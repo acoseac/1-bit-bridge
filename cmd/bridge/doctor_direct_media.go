@@ -139,6 +139,9 @@ func directMediaCheck(cfg *config.Config, s *directmedia.Snapshot, root bool, re
 	case m.State == directmedia.StateUntrusted && root:
 		fail("the state is untrusted: this process runs as root, which can prove nothing out of its own reach",
 			"run bridge serve, and this check, as the bridge's own user")
+	case m.State == directmedia.StateUntrusted && m.Reason == directmedia.ReasonUninspectable:
+		fail("the state is untrusted: the "+m.Element+"'s trust could not be established, since it could not be inspected",
+			"the bridge opens each of the state's files as a path and reads its owner, which failed here: check the filesystem the state directory is on")
 	case m.State == directmedia.StateUntrusted && m.Reason == directmedia.ReasonStateDir:
 		fail("the state is untrusted: directMedia.stateDir names no directory the bridge can reach ("+m.Element+")",
 			"the control plane makes the state directory when it provisions the tenant: check directMedia.stateDir")

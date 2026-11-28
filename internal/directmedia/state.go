@@ -60,8 +60,9 @@ const (
 	MigrationDirectEnabled Migration = "direct_enabled"
 	// StateUntrusted is the marker's state where the way to it, the state
 	// directory or the marker could have been written by the bridge's own
-	// UID (the plan's §4.4): its originals read as migrated, and no policy is
-	// taken.
+	// UID, or where the marker's trust could not be judged (the plan's
+	// §4.4): its originals read as migrated, and no policy is taken at that
+	// poll, the one taken before it staying in force.
 	StateUntrusted Migration = "untrusted"
 )
 
@@ -81,6 +82,10 @@ const (
 	ReasonOwner            = "owner"
 	ReasonLink             = "link"
 	ReasonStateDir         = "state_dir"
+	// ReasonUninspectable is a file whose trust could not be judged: its
+	// path open failed, its absence aside, or its path descriptor's first
+	// stat did, so neither its owner nor its writes were asked.
+	ReasonUninspectable = "uninspectable"
 	// The library hold's own.
 	ReasonStateUnknown   = "state_unknown"
 	ReasonEpochRegressed = "epoch_regressed"

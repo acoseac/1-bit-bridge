@@ -130,6 +130,9 @@ func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 		{"a state directory out of reach", hosted, func(s *directmedia.Snapshot) {
 			s.Marker = directmedia.MarkerReading{State: directmedia.StateUntrusted, Reason: "state_dir", Element: "directory"}
 		}, false, doctor.Fail, "directMedia.stateDir names no directory the bridge can reach"},
+		{"a marker whose trust could not be established", hosted, func(s *directmedia.Snapshot) {
+			s.Marker = directmedia.MarkerReading{State: directmedia.StateUntrusted, Reason: directmedia.ReasonUninspectable, Element: directmedia.ElementMarker}
+		}, false, doctor.Fail, "the state is untrusted: the marker's trust could not be established"},
 		{"a marker not taken", hosted, func(s *directmedia.Snapshot) {
 			s.Marker = directmedia.MarkerReading{State: directmedia.MigrationDirectEnabled, Reason: "not_json"}
 		}, false, doctor.Warn, "the marker is not taken (not_json) and reads as direct_enabled"},
@@ -195,6 +198,9 @@ func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 			}
 			if strings.Contains(c.Summary+c.Hint, "/run/dm") {
 				t.Errorf("the line names the state directory's path: %q %q", c.Summary, c.Hint)
+			}
+			if strings.Contains(c.Summary, "no directory the bridge can reach") != strings.Contains(tc.says, "no directory the bridge can reach") {
+				t.Errorf("the line %q says whether the directory can be reached, where the reading says otherwise", c.Summary)
 			}
 		})
 	}

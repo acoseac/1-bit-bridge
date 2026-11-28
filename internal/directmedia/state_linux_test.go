@@ -203,6 +203,72 @@ func TestAPolicyBesideAConfigurationThatCannotRunIsNeverCurrent(t *testing.T) {
 	}
 }
 
+// TestAMarkerWhoseTrustCannotBeEstablishedIsUntrusted: on a reader's first
+// poll, a marker whose path open fails (but for ENOENT, its absence) or whose
+// path descriptor's first stat fails is untrusted (uninspectable, at the
+// marker): its owner and its writes were never judged, so no trust is
+// assumed, and the valid policy beside it is left unopened, none taken. The
+// faults are the seam's (Trust.OpenErr, Trust.StatErr): no test can make the
+// kernel give them.
+func TestAMarkerWhoseTrustCannotBeEstablishedIsUntrusted(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		fault func(tr *Trust)
+	}{
+		{"its first stat fails", func(tr *Trust) { tr.StatErr = map[string]error{ElementMarker: unix.EIO} }},
+		{"its path open fails", func(tr *Trust) { tr.OpenErr = map[string]error{ElementMarker: unix.EMFILE} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newFixture(t), newClock()
+			f.putJSON(MarkerFile, markerDoc(MigrationDirectEnabled))
+			f.putJSON(PolicyFile, policyDoc(c.Now(), 1, DeliveryDirect))
+			tr := f.trust()
+			tc.fault(&tr)
+			s := New(Config{StateDir: f.dir, DirectMedia: true, Owners: f.owners, Now: c.Now, Trust: tr}).Poll()
+			if want := (MarkerReading{State: StateUntrusted, Reason: ReasonUninspectable, Element: ElementMarker}); s.Marker != want {
+				t.Errorf("the marker reads %+v, want %+v", s.Marker, want)
+			}
+			if s.Policy.Taken != nil {
+				t.Errorf("a policy was taken beside it: %+v", s.Policy)
+			}
+		})
+	}
+}
+
+// TestAMarkerWhoseTrustCannotBeEstablishedOnALaterPollKeepsThePolicyTaken:
+// a poll that took version 1, then a valid version 2 written, the library
+// hold changed and the marker's first stat made to fail: the marker is
+// untrusted (uninspectable), the policy file is left unopened, so version 1
+// stays the policy taken and version 2 is not taken, and the library hold is
+// read at that poll all the same. No policy is taken only on a cold start.
+func TestAMarkerWhoseTrustCannotBeEstablishedOnALaterPollKeepsThePolicyTaken(t *testing.T) {
+	f, c := newFixture(t), newClock()
+	f.putJSON(MarkerFile, markerDoc(MigrationDirectEnabled))
+	f.putJSON(PolicyFile, policyDoc(c.Now(), 1, DeliveryDirect))
+	f.putJSON(HoldFile, holdDoc(c.Now(), 1, HoldActive, nil, 1))
+	tr := f.trust()
+	// The reader's copy of tr shares this map, so the fault set below
+	// reaches its next poll.
+	tr.StatErr = map[string]error{}
+	r := New(Config{StateDir: f.dir, DirectMedia: true, Owners: f.owners, Now: c.Now, Trust: tr})
+	first := r.Poll()
+	if first.Marker.State != MigrationDirectEnabled || first.Marker.Reason != "" || first.Policy.Taken == nil || first.Policy.Taken.Version != 1 {
+		t.Fatalf("the first poll reads %+v and %+v, want direct_enabled and version 1 taken", first.Marker, first.Policy)
+	}
+	c.advance(2 * time.Second)
+	f.putJSON(PolicyFile, policyDoc(c.Now(), 2, DeliveryDirect))
+	f.putJSON(HoldFile, holdDoc(c.Now(), 2, HoldHeld, []string{"fair_use"}, 2))
+	tr.StatErr[ElementMarker] = unix.EIO
+	s := r.Poll()
+	if want := (MarkerReading{State: StateUntrusted, Reason: ReasonUninspectable, Element: ElementMarker}); s.Marker != want {
+		t.Errorf("the marker reads %+v, want %+v", s.Marker, want)
+	}
+	if s.Policy.Taken == nil || s.Policy.Taken.Version != 1 {
+		t.Errorf("the policy taken is %+v, want version 1 kept", s.Policy.Taken)
+	}
+	requireHold(t, s.Hold, HoldHeld, 2, "fair_use")
+}
+
 // chmod sets p's mode; the test's UID owns every entry, so the way need not
 // be unsealed.
 func chmod(f *fixture, p string, mode os.FileMode) {

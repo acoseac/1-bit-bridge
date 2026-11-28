@@ -22,8 +22,9 @@ import (
 // writes, asked of the kernel as an open would ask (faccessat2, W_OK,
 // AT_EACCESS, AT_EMPTY_PATH) on the element's own descriptor. Of each
 // element, link, then owner, then writable: the first refusal met is the one
-// reported. A file that passes is read through that same inode, never opened
-// by its name again. A bridge that runs as root can prove nothing out of its
+// reported, and a file whose descriptor cannot be had or stat'ed is refused
+// too (uninspectable), its trust unjudged. A file that passes is read through
+// that same inode, never opened by its name again. A bridge that runs as root can prove nothing out of its
 // own reach, so its state is untrusted (writable, at the way's first element).
 
 // pathFlags opens an element as a path alone, a link at it as the link.
@@ -92,24 +93,29 @@ func openStateDir(j judge, dir string) (*stateDir, *problem) {
 	}
 }
 
-// entry opens name in d as a path alone and judges it as element: a link is
-// link, then owner and writable on that descriptor, then anything but a
-// regular file is unreadable, never opened. A file that passes is reopened
-// for reading through /proc's link to that descriptor, so the bytes read
-// are the inode judged (its device and inode compared), and its identity is
-// the reopened file's.
+// entry opens name in d as a path alone and judges it as element. A path
+// open that fails is missing for ENOENT, and otherwise, like a first stat of
+// the descriptor that fails, uninspectable: a refusal of trust, since nothing
+// was judged. Then a link is link, then owner and writable on that
+// descriptor, then anything but a regular file is unreadable, never opened;
+// unreadable is only ever a read's failure once trust is established. A file
+// that passes is reopened for reading through /proc's link to that
+// descriptor, so the bytes read are the inode judged (its device and inode
+// compared), and its identity is the reopened file's.
 func (d *stateDir) entry(j judge, name, element string) (*os.File, fileID, *problem) {
 	pfd, err := j.trust.openPath(d.fd, name, element)
 	if err != nil {
 		if errors.Is(err, unix.ENOENT) {
 			return nil, fileID{}, &problem{kind: problemMissing, reason: ReasonMissing}
 		}
-		return nil, fileID{}, &problem{kind: problemRead, reason: ReasonUnreadable}
+		// No descriptor to judge, so no trust can be established.
+		return nil, fileID{}, trustProblem(ReasonUninspectable, element)
 	}
 	defer unix.Close(pfd)
 	var st unix.Stat_t
 	if err := j.trust.statPath(pfd, &st, element); err != nil {
-		return nil, fileID{}, &problem{kind: problemRead, reason: ReasonUnreadable}
+		// No owner to judge, so no trust can be established.
+		return nil, fileID{}, trustProblem(ReasonUninspectable, element)
 	}
 	if st.Mode&unix.S_IFMT == unix.S_IFLNK {
 		return nil, fileID{}, trustProblem(ReasonLink, element)
