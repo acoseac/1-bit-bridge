@@ -103,3 +103,73 @@ func TestAPolicyAStepPastABoundIsFieldInvalid(t *testing.T) {
 		t.Errorf("a path whose escaped token is within the bound is refused: %s", reason)
 	}
 }
+
+// esc is a JSON escape of the rune whose four hex digits are given.
+func esc(hex string) string { return string(rune(92)) + "u" + hex }
+
+// TestARepeatedMemberIsFieldInvalid: a member whose name is repeated, at the
+// top or in an object inside, names compared as decoded, is field_invalid in
+// each file: a plain decode would keep the last.
+func TestARepeatedMemberIsFieldInvalid(t *testing.T) {
+	policy := func(mode string) []byte {
+		b := atBounds()
+		b.n = 1
+		return []byte(strings.Replace(string(b.bytes()), `"deliveryMode":"bridge"`, mode, 1))
+	}
+	for _, tc := range []struct {
+		name string
+		got  func() string
+	}{
+		{"the policy's deliveryMode twice", func() string {
+			_, r := decodePolicy(policy(`"deliveryMode":"bridge","deliveryMode":"direct"`))
+			return r
+		}},
+		{"the policy's deliveryMode twice, once escaped", func() string {
+			_, r := decodePolicy(policy(`"deliveryMode":"bridge","deliveryMod` + esc("0065") + `":"direct"`))
+			return r
+		}},
+		{"an entry's path twice", func() string {
+			b := atBounds()
+			b.n = 1
+			raw := strings.Replace(string(b.bytes()), `{"path":"`, `{"path":"x","path":"`, 1)
+			_, r := decodePolicy([]byte(raw))
+			return r
+		}},
+		{"the marker's migration twice", func() string {
+			_, _, r := decodeMarker([]byte(`{"schema":1,"migration":"direct_enabled","migration":"local","since":"2026-11-24T11:00:00Z"}`))
+			return r
+		}},
+		{"the library hold's state twice", func() string {
+			_, r := decodeHold([]byte(`{"schema":1,"version":2,"issuedAt":"2026-11-24T12:00:00Z","validUntil":"2026-11-24T12:10:00Z",` +
+				`"libraryHold":{"state":"held","state":"active","reasons":[],"epoch":1,"since":"2026-11-24T10:00:00Z"}}`))
+			return r
+		}},
+	} {
+		if got := tc.got(); got != ReasonFieldInvalid {
+			t.Errorf("%s: decoded as %q, want field_invalid", tc.name, got)
+		}
+	}
+}
+
+// TestAPendingPathOfAnotherFormIsFieldInvalid: a pending entry's path in
+// another form than the signer's (a NUL, a leading slash, an empty, "." or
+// ".." element) is field_invalid; a backslash, a percent sign and the other
+// bytes of a name are taken.
+func TestAPendingPathOfAnotherFormIsFieldInvalid(t *testing.T) {
+	decode := func(path string) string {
+		b := atBounds()
+		b.n, b.path = 1, path
+		_, r := decodePolicy(b.bytes())
+		return r
+	}
+	for _, path := range []string{"../x", "a/../b", "a/..", "/abs", "a//b", "a/./b", "a/", "./a", "a" + esc("0000") + "b"} {
+		if got := decode(path); got != ReasonFieldInvalid {
+			t.Errorf("path %q: decoded as %q, want field_invalid", path, got)
+		}
+	}
+	for _, path := range []string{"A/50%25 off" + string(rune(92)) + string(rune(92)) + "live.flac", "a/b...c/...", "a b/+c"} {
+		if got := decode(path); got != "" {
+			t.Errorf("path %q: refused as %q", path, got)
+		}
+	}
+}

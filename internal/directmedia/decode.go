@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -55,17 +56,37 @@ type members struct {
 }
 
 // object decodes raw as one JSON object with nothing after it but white
-// space; ok is false for anything else (not_json).
+// space; ok is false for anything else (not_json). A member whose name is
+// repeated, names compared as decoded (an escape spells no second name),
+// marks the object bad (field_invalid): a plain decode keeps the last.
 func object(raw []byte) (*members, bool) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
-	var m map[string]json.RawMessage
-	if err := dec.Decode(&m); err != nil || m == nil {
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, false
+	}
+	ms := &members{m: map[string]json.RawMessage{}}
+	for dec.More() {
+		tok, err := dec.Token()
+		name, isName := tok.(string)
+		if err != nil || !isName {
+			return nil, false
+		}
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return nil, false
+		}
+		if _, seen := ms.m[name]; seen {
+			ms.bad = true
+		}
+		ms.m[name] = v
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
 		return nil, false
 	}
 	if _, err := dec.Token(); err != io.EOF {
 		return nil, false
 	}
-	return &members{m: m}, true
+	return ms, true
 }
 
 // value is the member name's raw value, or nil, marking the object bad,
@@ -275,7 +296,7 @@ func decodePending(raw json.RawMessage) (Representation, bool) {
 		return Representation{}, false
 	}
 	path, n := e.str("path")
-	if e.bad || path == "" || n > maxPendingPathBytes {
+	if e.bad || n > maxPendingPathBytes || !pathForm(path) {
 		return Representation{}, false
 	}
 	rep := Representation{Path: path}
@@ -288,6 +309,22 @@ func decodePending(raw json.RawMessage) (Representation, bool) {
 	}
 	rep.Variant = &v
 	return rep, true
+}
+
+// pathForm reports whether p is a path below the media host's mount in the
+// form the signer takes (the plan's §2.4): no NUL, no leading slash, and no
+// empty, "." or ".." element. A backslash, a percent sign and every other
+// byte are a name's own.
+func pathForm(p string) bool {
+	if p == "" || strings.ContainsRune(p, 0) || strings.HasPrefix(p, "/") {
+		return false
+	}
+	for _, el := range strings.Split(p, "/") {
+		if el == "" || el == "." || el == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // holdFile is the library hold's file as decoded: what the hold says, the
@@ -340,6 +377,8 @@ func decodeHold(raw []byte) (holdFile, string) {
 	if ms.bad || lh.bad || !validity(h.IssuedAt, h.ValidUntil) {
 		return holdFile{}, ReasonFieldInvalid
 	}
+	// A set: its order means nothing.
+	slices.Sort(h.Reasons)
 	switch h.State {
 	case HoldActive, HoldHeld, HoldDeleting:
 	default:

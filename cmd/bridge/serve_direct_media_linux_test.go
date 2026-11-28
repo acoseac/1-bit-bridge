@@ -88,6 +88,16 @@ func holdFileDoc(version int64, state string, reasons []string, epoch int64) map
 	}
 }
 
+// policyFileDoc is a policy at version, issued now for ten minutes.
+func policyFileDoc(version int64) map[string]any {
+	now := time.Now().UTC()
+	return map[string]any{
+		"schema": 1, "version": version, "issuedAt": now.Format(time.RFC3339Nano),
+		"validUntil": now.Add(10 * time.Minute).Format(time.RFC3339Nano), "inventoryGeneration": 1,
+		"deliveryMode": "direct", "legacyCutoff": nil, "publicationPending": []any{},
+	}
+}
+
 // setMirrorOnly sets the variables of a copy-only tenant, as its control
 // plane does: direct media off, the mirror on, and the shared leaves alone.
 func setMirrorOnly(t *testing.T, stateDir string) {
@@ -246,5 +256,54 @@ func TestBothDoctorsCarryTheDirectMediaLine(t *testing.T) {
 	}
 	if console != "warn "+want {
 		t.Errorf("the console's doctor's line is %q, want %q", console, "warn "+want)
+	}
+}
+
+// TestServePublishesAPolicyBesideASettingThatCannotRunAsNeverCurrent: a real
+// environment load where a direct-media setting cannot run (directMedia.enabled
+// that does not parse; a libraryRoot that is none of the roots), beside a
+// trusted directory, a direct_enabled marker and a valid policy: serve's
+// reader takes the policy and publishes it unvouched, never current.
+func TestServePublishesAPolicyBesideASettingThatCannotRunAsNeverCurrent(t *testing.T) {
+	for _, tc := range []struct {
+		name, cannot string
+		env          map[string]string
+	}{
+		{"directMedia.enabled that does not parse", "directMedia.enabled",
+			map[string]string{"BRIDGE_DIRECT_MEDIA_ENABLED": "yes-please"}},
+		{"a libraryRoot that is none of the roots", "directMedia.libraryRoot",
+			map[string]string{"BRIDGE_DIRECT_MEDIA_ENABLED": "true", "BRIDGE_DIRECT_MEDIA_LIBRARY_ROOT": "/srv/not-a-root"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, trust, put := trustedStateDir(t)
+			put(directmedia.MarkerFile, map[string]any{"schema": 1, "migration": "direct_enabled", "since": "2026-11-24T11:00:00Z"})
+			put(directmedia.PolicyFile, policyFileDoc(7))
+			unsetDirectMediaVars(t)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			t.Setenv("BRIDGE_DIRECT_MEDIA_STATE_DIR", dir)
+			t.Setenv("BRIDGE_DIRECT_MEDIA_SIGNER_UID", strconv.Itoa(os.Geteuid()))
+			started := make(chan *directmedia.Reader, 1)
+			opts := serveOpts{configPath: writeValidConfig(t), addrOverride: "127.0.0.1:0", tailscaleCLI: noTailscaleCLI(),
+				directMedia: directMediaWiring{Trust: trust, Started: func(r *directmedia.Reader) { started <- r }}}
+			launchServe(t, func(ctx context.Context, stdout, stderr io.Writer) int {
+				return runServe(ctx, opts, stdout, stderr)
+			})
+			r := <-started
+			if r == nil {
+				t.Fatal("serve started no reader")
+			}
+			s := r.Snapshot()
+			if !slices.Contains(s.CannotRun, tc.cannot) || s.Marker.State != directmedia.MigrationDirectEnabled {
+				t.Fatalf("cannot run %v, the marker %+v", s.CannotRun, s.Marker)
+			}
+			if s.Policy.Taken == nil || s.Policy.Taken.Version != 7 {
+				t.Fatalf("the policy taken is %+v, want version 7", s.Policy.Taken)
+			}
+			if s.Policy.State != directmedia.PolicyUnvouched || s.PolicyCurrentAt(time.Now()) {
+				t.Errorf("the policy reads %s, current %v; want unvouched, never current", s.Policy.State, s.PolicyCurrentAt(time.Now()))
+			}
+		})
 	}
 }

@@ -152,7 +152,7 @@ func (r *Reader) nextHold(dir *stateDir, j judge, dirProblem *problem, now time.
 		return confirmedHold(f, now)
 	case holdKeep:
 		if prev.State == HoldUnknown {
-			return prev
+			return unknownHold(reason, "")
 		}
 		if !now.Before(prev.ValidUntil) {
 			return unknownHold(ReasonStale, "")
@@ -172,30 +172,28 @@ const (
 )
 
 // judgeHold is the library hold's rules for a file next, beside the last
-// file taken: a lower version is ignored (version_regressed); a file never
-// leaves deleting (left_deleting, the snapshot staying deleting); the same
-// version is taken where nothing but issuedAt and validUntil moved
-// (version_reused otherwise); and, whatever the version, an epoch below the
-// one taken, or a change of the state or the reasons at an unchanged epoch,
-// is refused.
+// file taken, in the contract's order: a file never leaves deleting
+// (left_deleting, the snapshot staying deleting); then, whatever the
+// version, an epoch below the one taken (epoch_regressed) and a change of
+// the state or of the set of reasons at an unchanged epoch (epoch_reused)
+// are refused; then a lower version is ignored (version_regressed), and the
+// same version is taken only where nothing but issuedAt and validUntil moved
+// (version_reused otherwise).
 func judgeHold(taken *holdFile, next holdFile) (int, string) {
 	if taken == nil {
 		return holdTake, ""
 	}
 	switch {
-	case next.Version < taken.Version:
-		return holdKeep, ReasonVersionRegressed
 	case taken.State == HoldDeleting && next.State != HoldDeleting:
 		return holdKeep, ReasonLeftDeleting
-	case next.Version == taken.Version:
-		if sameHoldButTimes(next, *taken) {
-			return holdTake, ""
-		}
-		return holdRefuse, ReasonVersionReused
 	case next.Epoch < taken.Epoch:
 		return holdRefuse, ReasonEpochRegressed
 	case next.Epoch == taken.Epoch && (next.State != taken.State || !slices.Equal(next.Reasons, taken.Reasons)):
 		return holdRefuse, ReasonEpochReused
+	case next.Version < taken.Version:
+		return holdKeep, ReasonVersionRegressed
+	case next.Version == taken.Version && !sameHoldButTimes(next, *taken):
+		return holdRefuse, ReasonVersionReused
 	}
 	return holdTake, ""
 }

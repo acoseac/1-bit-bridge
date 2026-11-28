@@ -448,3 +448,80 @@ func (w *watcher) stop() {
 		w.t.Fatal("the watcher's Run did not return within 10 s of its context's end")
 	}
 }
+
+// TestALowerVersionAtALowerEpochIsUnknownAtOnce: the epoch's rules come
+// before the version's, so a file of a lower version at a lower epoch is
+// refused (epoch_regressed) and the hold is unknown at its poll, never kept
+// active until the confirmation ages.
+func TestALowerVersionAtALowerEpochIsUnknownAtOnce(t *testing.T) {
+	f, c := newFixture(t), newClock()
+	f.putJSON(HoldFile, holdDoc(c.Now(), 10, HoldActive, nil, 5))
+	r := f.reader(c, true)
+	requireHold(t, r.Poll().Hold, HoldActive, 5)
+	f.putJSON(HoldFile, holdDoc(c.Now(), 9, HoldActive, nil, 4))
+	h := r.Poll().Hold
+	if h.State != HoldUnknown || h.Reason != ReasonEpochRegressed {
+		t.Fatalf("the hold is %s (%q), want unknown (epoch_regressed)", h.State, h.Reason)
+	}
+	if r.HoldAdmits(5) {
+		t.Error("a writer at the old epoch is admitted at the poll that found the regression")
+	}
+}
+
+// TestTheHoldsReasonsAreASet: the reasons are taken sorted, so the same set
+// written in another order, at the same version or a later one, keeps the
+// state and the generation.
+func TestTheHoldsReasonsAreASet(t *testing.T) {
+	f, c := newFixture(t), newClock()
+	f.putJSON(HoldFile, holdDoc(c.Now(), 1, HoldHeld, []string{"storage", "fair_use"}, 1))
+	r := f.reader(c, true)
+	first := r.Poll().Hold
+	requireHold(t, first, HoldHeld, 1, "fair_use", "storage")
+	for _, v := range []int64{1, 2} {
+		c.advance(2 * time.Second)
+		f.putJSON(HoldFile, holdDoc(c.Now(), v, HoldHeld, []string{"fair_use", "storage"}, 1))
+		h := r.Poll().Hold
+		requireHold(t, h, HoldHeld, 1, "fair_use", "storage")
+		if h.Generation != first.Generation {
+			t.Errorf("version %d: the same reasons in another order moved the generation from %d to %d", v, first.Generation, h.Generation)
+		}
+	}
+}
+
+// TestAKeptUnknownHoldTakesTheNewReason: an unknown hold that a refusal keeps
+// (here a lower version, version_regressed) is unknown for that refusal's
+// reason, the element of the trust refusal before it cleared.
+func TestAKeptUnknownHoldTakesTheNewReason(t *testing.T) {
+	f, c := newFixture(t), newClock()
+	f.putJSON(HoldFile, holdDoc(c.Now(), 5, HoldActive, nil, 2))
+	r := f.reader(c, true)
+	requireHold(t, r.Poll().Hold, HoldActive, 2)
+	chmod(f, filepath.Join(f.dir, HoldFile), 0o644)
+	if h := r.Poll().Hold; h.State != HoldUnknown || h.Reason != ReasonWritable || h.Element != ElementHold {
+		t.Fatalf("a hold file the bridge could write reads %s (%q at %q)", h.State, h.Reason, h.Element)
+	}
+	f.putJSON(HoldFile, holdDoc(c.Now(), 4, HoldActive, nil, 2))
+	if h := r.Poll().Hold; h.State != HoldUnknown || h.Reason != ReasonVersionRegressed || h.Element != "" {
+		t.Errorf("the kept unknown hold reads %s (%q at %q), want unknown (version_regressed), no element", h.State, h.Reason, h.Element)
+	}
+}
+
+// TestAWriterStopsAtTheHoldsValidUntil: a hold confirmed within the bound
+// admits no write at or past the validUntil of the file it was read from,
+// with no poll after that instant.
+func TestAWriterStopsAtTheHoldsValidUntil(t *testing.T) {
+	f, c := newFixture(t), newClock()
+	d := holdDoc(c.Now(), 1, HoldActive, nil, 1)
+	d["validUntil"] = ts(c.Now().Add(2 * time.Second))
+	f.putJSON(HoldFile, d)
+	r := f.reader(c, true)
+	requireHold(t, r.Poll().Hold, HoldActive, 1)
+	c.advance(2*time.Second - time.Nanosecond)
+	if !r.HoldAdmits(1) {
+		t.Fatal("a nanosecond before its validUntil, the hold admits no write")
+	}
+	c.advance(time.Nanosecond)
+	if r.HoldAdmits(1) {
+		t.Error("at its validUntil, the hold still admits a write")
+	}
+}

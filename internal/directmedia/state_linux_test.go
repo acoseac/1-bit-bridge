@@ -179,6 +179,30 @@ func TestADirectoryThatGrantsOnlySearchIsJudged(t *testing.T) {
 	}
 }
 
+// TestAPolicyBesideAConfigurationThatCannotRunIsNeverCurrent: a valid policy
+// taken beside a setting that cannot run is unvouched, never current, and
+// stays the policy taken; with every setting able to run it is current.
+func TestAPolicyBesideAConfigurationThatCannotRunIsNeverCurrent(t *testing.T) {
+	for _, cannot := range [][]string{{"directMedia.enabled"}, {"directMedia.libraryRoot"}, nil} {
+		t.Run(strings.Join(cannot, ","), func(t *testing.T) {
+			f, c := newFixture(t), newClock()
+			f.putJSON(MarkerFile, markerDoc(MigrationDirectEnabled))
+			f.putJSON(PolicyFile, policyDoc(c.Now(), 7, DeliveryDirect))
+			s := New(Config{StateDir: f.dir, DirectMedia: true, Owners: f.owners, Now: c.Now, Trust: f.trust(), CannotRun: cannot}).Poll()
+			if s.Policy.Taken == nil || s.Policy.Taken.Version != 7 {
+				t.Fatalf("the policy taken is %+v, want version 7", s.Policy.Taken)
+			}
+			want, current := PolicyUnvouched, false
+			if cannot == nil {
+				want, current = PolicyCurrent, true
+			}
+			if s.Policy.State != want || s.PolicyCurrentAt(c.Now()) != current {
+				t.Errorf("beside %v the policy reads %s, current %v; want %s, %v", cannot, s.Policy.State, s.PolicyCurrentAt(c.Now()), want, current)
+			}
+		})
+	}
+}
+
 // chmod sets p's mode; the test's UID owns every entry, so the way need not
 // be unsealed.
 func chmod(f *fixture, p string, mode os.FileMode) {

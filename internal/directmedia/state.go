@@ -104,12 +104,18 @@ type PolicyState string
 
 // The policy's states.
 const (
-	// PolicyCurrent: a policy was taken and the poll was before its
-	// validUntil.
+	// PolicyCurrent: a policy was taken, the poll was before its validUntil,
+	// and every direct-media setting can run.
 	PolicyCurrent PolicyState = "current"
 	// PolicyStale: a policy was taken and the poll was at or past its
 	// validUntil.
 	PolicyStale PolicyState = "stale"
+	// PolicyUnvouched: a policy was taken and the poll was before its
+	// validUntil, beside a configuration that cannot run
+	// (Snapshot.CannotRun), which cannot vouch that the bridge runs as the
+	// control plane set it (the plan's §4.9): it is never current, and its
+	// values decide as a stale policy's do (§4.6).
+	PolicyUnvouched PolicyState = "unvouched"
 	// PolicyNone: no policy was taken in this process, or the marker leaves
 	// the file unopened.
 	PolicyNone PolicyState = "none"
@@ -142,9 +148,9 @@ type Policy struct {
 	PublicationPending []Representation
 }
 
-// CurrentAt reports whether p was taken and now is before its validUntil;
-// the classifier asks it at its own now, the configuration's validity and
-// the metrics socket beside it (the plan's §4.6).
+// CurrentAt reports whether p was taken and now is before its validUntil:
+// the policy's own half of currency. A consumer asks
+// Snapshot.PolicyCurrentAt, which adds the configuration's (the plan's §4.6).
 func (p *Policy) CurrentAt(now time.Time) bool {
 	return p != nil && now.Before(p.ValidUntil)
 }
@@ -201,8 +207,9 @@ type PolicyReading struct {
 // HoldState is the library hold's state.
 type HoldState string
 
-// The library hold's states. Unknown fails closed: a byte route or a copy
-// route refuses with 503 policy_unavailable, never with the held message.
+// The library hold's states. Unknown fails closed: PR 3b's byte routes and
+// B1's copy route are to refuse it with 503 policy_unavailable, never with
+// the held message.
 const (
 	HoldActive   HoldState = "active"
 	HoldHeld     HoldState = "held"
@@ -217,12 +224,14 @@ type Hold struct {
 	State HoldState
 	// Reason is why the hold is unknown, or why the newest file was refused
 	// while the snapshot kept what it said (version_regressed,
-	// left_deleting); "" otherwise.
+	// left_deleting); "" otherwise. A refusal that keeps an unknown hold
+	// makes it unknown for that refusal's reason, its element cleared.
 	Reason string
-	// Element is where a refusal of trust was met.
+	// Element is where a refusal of trust was met, "" for any other reason.
 	Element string
-	// Reasons are the hold's own codes, as the file wrote them, known or
-	// not: non-empty exactly while State is held. Nil while unknown.
+	// Reasons are the hold's own codes, known or not, a set: sorted, none
+	// repeated, so the file's order means nothing. Non-empty exactly while
+	// State is held; nil while unknown.
 	Reasons []string
 	// Epoch and Since are the file's, 0 and zero while unknown.
 	Epoch int64
@@ -230,9 +239,9 @@ type Hold struct {
 	// CheckedAt is the instant, on the Reader's clock, of the last poll that
 	// confirmed this hold; zero while unknown.
 	CheckedAt time.Time
-	// Generation increments when State, Reasons, Epoch or Since change, and
-	// never for a rewrite that moves only issuedAt or validUntil (the control
-	// plane's heartbeat).
+	// Generation increments when State, the set of Reasons, Epoch or Since
+	// change, and never for a rewrite that moves only issuedAt or validUntil
+	// (the control plane's heartbeat) or the reasons' order.
 	Generation uint64
 	// Version and ValidUntil are the taken file's.
 	Version    int64
@@ -241,12 +250,20 @@ type Hold struct {
 
 // AdmitsAt is the writer's rule (backlog B1004 PR 3a, pinned): a body
 // admitted at epoch is written at now only while the hold is active at that
-// epoch and a poll confirmed it within ConfirmBound before now. A stopped
-// watcher therefore fails closed within the bound; so does a clock that ran
-// back past the confirmation.
+// epoch, a poll confirmed it within ConfirmBound before now, and now is
+// before the taken file's validUntil. A stopped watcher therefore fails
+// closed within the bound, and a file the control plane stopped rewriting
+// at its validUntil; so does a clock that ran back past the confirmation.
 func (h Hold) AdmitsAt(epoch int64, now time.Time) bool {
 	return h.State == HoldActive && epoch > 0 && h.Epoch == epoch && !h.CheckedAt.IsZero() &&
-		!now.Before(h.CheckedAt) && now.Sub(h.CheckedAt) <= ConfirmBound
+		!now.Before(h.CheckedAt) && now.Sub(h.CheckedAt) <= ConfirmBound && now.Before(h.ValidUntil)
+}
+
+// PolicyCurrentAt reports whether s's policy is current at now: taken,
+// before its validUntil, and beside a configuration every setting of which
+// can run (the plan's §4.6, §4.9). PR 3b adds the metrics socket's half.
+func (s *Snapshot) PolicyCurrentAt(now time.Time) bool {
+	return len(s.CannotRun) == 0 && s.Policy.Taken.CurrentAt(now)
 }
 
 // Snapshot is one poll's reading of the state directory, immutable once
@@ -517,11 +534,14 @@ func (r *Reader) readPolicy(dir *stateDir, j judge, now time.Time) (reason, elem
 func (r *Reader) policyReading(opened bool, m MarkerReading, reason, element string, now time.Time) PolicyReading {
 	taken := r.policyTaken
 	state := PolicyNone
-	if taken != nil {
+	switch {
+	case taken == nil:
+	case !taken.CurrentAt(now):
 		state = PolicyStale
-		if taken.CurrentAt(now) {
-			state = PolicyCurrent
-		}
+	case len(r.cfg.CannotRun) > 0:
+		state = PolicyUnvouched
+	default:
+		state = PolicyCurrent
 	}
 	switch {
 	case !opened && m.State == StateUntrusted:
