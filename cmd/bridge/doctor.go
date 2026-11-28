@@ -441,6 +441,9 @@ func buildDoctorDepsRun(ctx context.Context, cfgPath string, absentIsPreSetup bo
 			// playback (B676): bridge doctor's own, beside the running
 			// bridge's groups, or the serving process's, in the console.
 			d.PlayerDAC = doctorPlayerDAC(cfg, dacHost)
+			// The direct-media settings and state (backlog B1004 PR 3a), from
+			// one read of the state directory, for both doctors.
+			d.DirectMedia = doctorDirectMedia(cfg)
 			// Where the console answers (backlog B989): bridge doctor asks the
 			// running bridge, and reads the file and its own environment
 			// apart; the console's doctor hands its own process's state

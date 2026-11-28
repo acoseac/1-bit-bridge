@@ -378,6 +378,16 @@ type Deps struct {
 	// PlayerStorage, before the output checklist, which stays last.
 	PlayerDAC func(ctx context.Context) []Check
 
+	// DirectMedia is the direct-media line (backlog B1004 PR 3a): whether
+	// the direct-media settings can run, and the state directory's marker,
+	// policy and library hold as one read of it finds them, the trust's
+	// refusal by its reason and element (cmd/bridge's doctorDirectMedia,
+	// one source for bridge doctor and the console's doctor). It returns
+	// nothing where directMedia.enabled and mirror.enabled are both off, and
+	// a nil func skips it. Run appends it right after PlayerDAC, before the
+	// output checklist, which stays last.
+	DirectMedia func(ctx context.Context) []Check
+
 	// OutputChecklist is the checklist of a bridge that is a player
 	// (internal/outputcheck): Player, DAC, Music and Phone, the lines the
 	// console's checklist panel shows, in the same words. Run appends them
@@ -587,6 +597,9 @@ func Run(ctx context.Context, d Deps) Report {
 	}
 	if d.PlayerDAC != nil {
 		out = append(out, d.PlayerDAC(ctx)...)
+	}
+	if d.DirectMedia != nil {
+		out = append(out, d.DirectMedia(ctx)...)
 	}
 	if d.OutputChecklist != nil {
 		out = append(out, d.OutputChecklist(ctx)...)

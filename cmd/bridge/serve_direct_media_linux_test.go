@@ -1,0 +1,250 @@
+//go:build linux
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/directmedia"
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
+)
+
+// Serve's direct-media state and both doctors over a real state directory,
+// the trust check real but for its seam: the bridge's UID is not the test's,
+// and the way begins at the fixture's top.
+
+// trustedStateDir makes a state directory the trust check takes, as the
+// test's UID with the test's UID among the owners: top and the directory
+// mode 0555, each file 0444, written by put. It returns the directory and
+// the trust seam.
+func trustedStateDir(t *testing.T) (string, directmedia.Trust, func(name string, v any)) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("the trust check's fixtures need writes the kernel refuses to this UID, and root's are never refused")
+	}
+	base := t.TempDir()
+	top := filepath.Join(base, "top")
+	dir := filepath.Join(top, "state")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				_ = os.Chmod(p, 0o755)
+			}
+			return nil
+		})
+	})
+	seal := func(mode os.FileMode) {
+		for _, d := range []string{top, dir} {
+			if err := os.Chmod(d, mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	seal(0o555)
+	put := func(name string, v any) {
+		t.Helper()
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seal(0o755)
+		defer seal(0o555)
+		tmp := filepath.Join(dir, "."+name+".tmp")
+		if err := os.WriteFile(tmp, raw, 0o444); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bridge := os.Geteuid() + 1_000_000
+	return dir, directmedia.Trust{BridgeUID: &bridge, Root: top}, put
+}
+
+// holdFileDoc is a library hold file issued now for ten minutes.
+func holdFileDoc(version int64, state string, reasons []string, epoch int64) map[string]any {
+	now := time.Now().UTC()
+	if reasons == nil {
+		reasons = []string{}
+	}
+	return map[string]any{
+		"schema": 1, "version": version, "issuedAt": now.Format(time.RFC3339Nano),
+		"validUntil":  now.Add(10 * time.Minute).Format(time.RFC3339Nano),
+		"libraryHold": map[string]any{"state": state, "reasons": reasons, "epoch": epoch, "since": "2026-11-24T10:00:00Z"},
+	}
+}
+
+// setMirrorOnly sets the variables of a copy-only tenant, as its control
+// plane does: direct media off, the mirror on, and the shared leaves alone.
+func setMirrorOnly(t *testing.T, stateDir string) {
+	t.Helper()
+	unsetDirectMediaVars(t)
+	t.Setenv("BRIDGE_MIRROR_ENABLED", "true")
+	t.Setenv("BRIDGE_DIRECT_MEDIA_STATE_DIR", stateDir)
+	t.Setenv("BRIDGE_DIRECT_MEDIA_SIGNER_SOCKET", "/run/signer/tenant.sock")
+	t.Setenv("BRIDGE_DIRECT_MEDIA_SIGNER_UID", strconv.Itoa(os.Geteuid()))
+	t.Setenv("BRIDGE_DIRECT_MEDIA_CAPABILITY_HOST", "media.example")
+}
+
+// TestServeReadsTheLibraryHoldOfACopyOnlyTenantBeforeItListens: a real
+// environment load with direct media off, the mirror on, a trusted local
+// marker and only the shared leaves set: the configuration can run, serve
+// reads the state once before its banner (the hold held, the marker local,
+// the policy unopened), its watcher takes the next file at its next tick,
+// and serve's return has joined the watcher.
+func TestServeReadsTheLibraryHoldOfACopyOnlyTenantBeforeItListens(t *testing.T) {
+	dir, trust, put := trustedStateDir(t)
+	put(directmedia.MarkerFile, map[string]any{"schema": 1, "migration": "local", "since": "2026-11-24T11:00:00Z"})
+	put(directmedia.HoldFile, holdFileDoc(1, "held", []string{"fair_use"}, 2))
+	setMirrorOnly(t, dir)
+	rec := loggingtest.Record(t)
+	ticks := make(chan time.Time)
+	polled := make(chan *directmedia.Snapshot, 1)
+	started := make(chan *directmedia.Reader, 1)
+	opts := serveOpts{configPath: writeValidConfig(t), addrOverride: "127.0.0.1:0", tailscaleCLI: noTailscaleCLI(),
+		directMedia: directMediaWiring{Trust: trust, Ticks: ticks, OnPoll: func(s *directmedia.Snapshot) { polled <- s },
+			Started: func(r *directmedia.Reader) { started <- r }}}
+	s := launchServe(t, func(ctx context.Context, stdout, stderr io.Writer) int {
+		return runServe(ctx, opts, stdout, stderr)
+	})
+	var r *directmedia.Reader
+	select {
+	case r = <-started:
+	default:
+		t.Fatal("serve listens and never started its direct-media state")
+	}
+	if r == nil {
+		t.Fatal("serve started no reader for a copy-only tenant")
+	}
+	snap := r.Snapshot()
+	if snap.Hold.State != directmedia.HoldHeld || snap.Hold.Epoch != 2 || len(snap.CannotRun) != 0 {
+		t.Errorf("before the banner the hold reads %+v, cannot run %v", snap.Hold, snap.CannotRun)
+	}
+	if snap.Marker.State != directmedia.MigrationLocal || snap.Policy != (directmedia.PolicyReading{State: directmedia.PolicyNone}) {
+		t.Errorf("the marker reads %+v and the policy %+v, want local and unopened", snap.Marker, snap.Policy)
+	}
+	if lines := rec.Lines("direct media: the configuration can run"); len(lines) != 1 || !strings.Contains(lines[0], "mirror=true") {
+		t.Errorf("serve's start said\n%s", strings.Join(lines, "\n"))
+	}
+	put(directmedia.HoldFile, holdFileDoc(2, "active", nil, 3))
+	select {
+	case ticks <- time.Now():
+	case <-time.After(30 * time.Second):
+		t.Fatal("serve's watcher took no tick")
+	}
+	select {
+	case snap = <-polled:
+	case <-time.After(30 * time.Second):
+		t.Fatal("serve's watcher published no poll")
+	}
+	if snap.Hold.State != directmedia.HoldActive || snap.Hold.Epoch != 3 || r.Snapshot() != snap {
+		t.Errorf("after the tick the hold reads %+v", snap.Hold)
+	}
+	s.stop()
+	select {
+	case <-s.exited:
+	case <-time.After(30 * time.Second):
+		t.Fatal("serve did not return after its stop")
+	}
+	select {
+	case ticks <- time.Now():
+		t.Error("the watcher still takes ticks once serve has returned")
+	default:
+	}
+}
+
+// TestServeSaysWhichDirectMediaSettingCannotRun: at a real start, with the
+// variables set in the process's environment, each setting that cannot run
+// is named by its path, never its value: a switch that does not parse, white
+// space alone, a UID that does not parse, a socket past sun_path, a library
+// root that is none of the roots; the state is then untrusted, and its owner
+// root alone.
+func TestServeSaysWhichDirectMediaSettingCannotRun(t *testing.T) {
+	unsetDirectMediaVars(t)
+	t.Setenv("BRIDGE_DIRECT_MEDIA_ENABLED", "zz-not-a-switch")
+	t.Setenv("BRIDGE_DIRECT_MEDIA_RESOLVER_ENABLED", "zz-not-either")
+	t.Setenv("BRIDGE_DIRECT_MEDIA_STATE_DIR", "   ")
+	t.Setenv("BRIDGE_DIRECT_MEDIA_SIGNER_UID", "zz-not-a-uid")
+	t.Setenv("BRIDGE_DIRECT_MEDIA_METRICS_SOCKET", "/"+strings.Repeat("m", 120))
+	t.Setenv("BRIDGE_DIRECT_MEDIA_LIBRARY_ROOT", "/srv/not-a-root")
+	rec := loggingtest.Record(t)
+	started := make(chan *directmedia.Reader, 1)
+	opts := serveOpts{configPath: writeValidConfig(t), addrOverride: "127.0.0.1:0", tailscaleCLI: noTailscaleCLI(),
+		directMedia: directMediaWiring{Started: func(r *directmedia.Reader) { started <- r }}}
+	launchServe(t, func(ctx context.Context, stdout, stderr io.Writer) int {
+		return runServe(ctx, opts, stdout, stderr)
+	})
+	r := <-started
+	if r == nil {
+		t.Fatal("serve started no reader where directMedia.enabled reads as on")
+	}
+	want := []string{"directMedia.enabled", "directMedia.libraryRoot", "directMedia.metricsSocket",
+		"directMedia.resolverEnabled", "directMedia.signerUID", "directMedia.stateDir"}
+	s := r.Snapshot()
+	if !slices.Equal(s.CannotRun, want) {
+		t.Errorf("cannot run = %v, want %v", s.CannotRun, want)
+	}
+	if s.Marker.State != directmedia.StateUntrusted || s.Marker.Reason != directmedia.ReasonStateDir || !slices.Equal(s.Owners, []int{0}) {
+		t.Errorf("the state reads %+v, owners %v; want untrusted (state_dir), root alone", s.Marker, s.Owners)
+	}
+	lines := rec.Lines("direct media: a configuration that cannot run fails closed")
+	if len(lines) != 1 {
+		t.Fatalf("serve said %d lines of what cannot run", len(lines))
+	}
+	for _, path := range want {
+		if !strings.Contains(lines[0], path) {
+			t.Errorf("serve's line does not name %s: %s", path, lines[0])
+		}
+	}
+	if got := rec.Carrying("zz-not", strings.Repeat("m", 120), "/srv/not-a-root"); len(got) != 0 {
+		t.Errorf("a line carries a value:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// TestBothDoctorsCarryTheDirectMediaLine: bridge doctor and the console's
+// doctor say the same line of a copy-only tenant's state, from one source.
+func TestBothDoctorsCarryTheDirectMediaLine(t *testing.T) {
+	dir, trust, put := trustedStateDir(t)
+	put(directmedia.MarkerFile, map[string]any{"schema": 1, "migration": "local", "since": "2026-11-24T11:00:00Z"})
+	put(directmedia.HoldFile, holdFileDoc(1, "held", []string{"fair_use"}, 2))
+	setMirrorOnly(t, dir)
+	prev := directMediaDoctorTrust
+	directMediaDoctorTrust = trust
+	t.Cleanup(func() { directMediaDoctorTrust = prev })
+	path := writeValidConfig(t)
+	var out, errOut bytes.Buffer
+	doctorCmd([]string{"--config", path}, &out, &errOut)
+	want := "the mirror on; the marker reads local; the library is held (fair_use)"
+	var cli string
+	for _, l := range strings.Split(out.String(), "\n") {
+		if strings.Contains(l, directMediaCheckName) {
+			cli = l
+		}
+	}
+	if !strings.Contains(cli, "[warn]") || !strings.Contains(cli, want) {
+		t.Errorf("bridge doctor's line is %q, want a warn saying %q:\n%s", cli, want, out.String())
+	}
+	var console string
+	for _, c := range adminDoctorRunnerFor(path, nil, nil, newDACBox().host(), hostLogs())(context.Background()).Checks {
+		if c.Name == directMediaCheckName {
+			console = string(c.Status) + " " + c.Summary
+		}
+	}
+	if console != "warn "+want {
+		t.Errorf("the console's doctor's line is %q, want %q", console, "warn "+want)
+	}
+}
