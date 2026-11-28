@@ -347,6 +347,9 @@ type Reader struct {
 
 var _ Facts = (*Reader)(nil)
 
+// pkgLog is the package's logger.
+var pkgLog = logging.Component("directmedia")
+
 // New is a Reader for cfg, which has read nothing yet: its snapshot says so
 // (the marker untrusted and the hold unknown, both unread) until its first
 // Poll, which serve makes before any listener accepts.
@@ -356,7 +359,7 @@ func New(cfg Config) *Reader {
 	}
 	cfg.Owners = slices.Clone(cfg.Owners)
 	cfg.CannotRun = slices.Clone(cfg.CannotRun)
-	r := &Reader{cfg: cfg, log: logging.Component("directmedia"), said: map[string]string{}}
+	r := &Reader{cfg: cfg, log: pkgLog, said: map[string]string{}}
 	r.holdSnap = Hold{State: HoldUnknown, Reason: ReasonUnread}
 	r.snap.Store(&Snapshot{
 		CannotRun: slices.Clone(cfg.CannotRun),
