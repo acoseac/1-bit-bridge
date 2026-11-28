@@ -99,7 +99,7 @@ func openStateDir(j judge, dir string) (*stateDir, *problem) {
 // are the inode judged (its device and inode compared), and its identity is
 // the reopened file's.
 func (d *stateDir) entry(j judge, name, element string) (*os.File, fileID, *problem) {
-	pfd, err := unix.Openat(d.fd, name, pathFlags, 0)
+	pfd, err := j.trust.openPath(d.fd, name, element)
 	if err != nil {
 		if errors.Is(err, unix.ENOENT) {
 			return nil, fileID{}, &problem{kind: problemMissing, reason: ReasonMissing}
@@ -108,7 +108,7 @@ func (d *stateDir) entry(j judge, name, element string) (*os.File, fileID, *prob
 	}
 	defer unix.Close(pfd)
 	var st unix.Stat_t
-	if err := unix.Fstat(pfd, &st); err != nil {
+	if err := j.trust.statPath(pfd, &st, element); err != nil {
 		return nil, fileID{}, &problem{kind: problemRead, reason: ReasonUnreadable}
 	}
 	if st.Mode&unix.S_IFMT == unix.S_IFLNK {
@@ -182,6 +182,24 @@ func immutable(fd int) bool {
 		return false
 	}
 	return stx.Attributes_mask&unix.STATX_ATTR_IMMUTABLE != 0 && stx.Attributes&unix.STATX_ATTR_IMMUTABLE != 0
+}
+
+// openPath opens name in dirfd as a path alone, for element: the kernel's
+// answer, or the error Trust.OpenErr gives a test for that element.
+func (t Trust) openPath(dirfd int, name, element string) (int, error) {
+	if err, ok := t.OpenErr[element]; ok && err != nil {
+		return -1, err
+	}
+	return unix.Openat(dirfd, name, pathFlags, 0)
+}
+
+// statPath is the first stat of element's path descriptor fd: the kernel's
+// answer, or the error Trust.StatErr gives a test for that element.
+func (t Trust) statPath(fd int, st *unix.Stat_t, element string) error {
+	if err, ok := t.StatErr[element]; ok && err != nil {
+		return err
+	}
+	return unix.Fstat(fd, st)
 }
 
 // refusalAt is why the directory name in fd did not open: a link is link,

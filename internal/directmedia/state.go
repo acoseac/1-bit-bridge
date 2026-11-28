@@ -314,6 +314,13 @@ type Trust struct {
 	// AccessErr, a test's alone, is the answer the write probe gives for an
 	// element in place of the kernel's (faccessat2).
 	AccessErr map[string]error
+	// OpenErr, a test's alone, is the error the path open of a file gives
+	// for its element (ElementMarker, ElementPolicy, ElementHold) in place
+	// of the kernel's answer: a fault no test can make the kernel give.
+	OpenErr map[string]error
+	// StatErr, a test's alone, is the error the first stat of a file's path
+	// descriptor gives for its element in place of the kernel's answer.
+	StatErr map[string]error
 }
 
 func (t Trust) uid() int {
