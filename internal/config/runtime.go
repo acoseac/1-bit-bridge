@@ -682,6 +682,13 @@ func Clone(cfg *Config) *Config {
 	if cfg.envSet != nil {
 		out.envSet = append([]string(nil), cfg.envSet...)
 	}
+	if cfg.envUnparsed != nil {
+		out.envUnparsed = append([]string(nil), cfg.envUnparsed...)
+	}
+	if cfg.DirectMedia.SignerUID != nil {
+		v := *cfg.DirectMedia.SignerUID
+		out.DirectMedia.SignerUID = &v
+	}
 	out.filed = nil
 	// UPnPUpstream: the Servers slice + its per-element SkipTopLevelContainers
 	// slice both need deep copies so mutations on the clone don't leak back.

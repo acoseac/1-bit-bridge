@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -893,6 +894,17 @@ func TestConfigCloneIsDeep(t *testing.T) {
 		if *clone.Backup.IntervalHours == 99 {
 			t.Fatal("clone Backup.IntervalHours shares pointer")
 		}
+	}
+	// The record of the direct-media leaves whose variables did not parse
+	// (backlog B1004) is unexported, so fillNonZero leaves it: set here.
+	cfg.envUnparsed = []string{"directMedia.enabled"}
+	clone = Clone(cfg)
+	if !slices.Equal(clone.envUnparsed, cfg.envUnparsed) {
+		t.Fatalf("the clone's record of the leaves that cannot run is %v, want %v", clone.envUnparsed, cfg.envUnparsed)
+	}
+	cfg.envUnparsed[0] = "mutated"
+	if clone.envUnparsed[0] == "mutated" {
+		t.Fatal("the clone shares the record of the leaves that cannot run")
 	}
 }
 

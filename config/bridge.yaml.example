@@ -406,3 +406,28 @@ libraryName: "My Music Library"
 # demo:
 #   enabled: true
 #   tokenSHA256: "0000000000000000000000000000000000000000000000000000000000000000"
+
+# directMedia (backlog B1004): direct media delivery for a hosted library,
+#   off by default. Its control plane sets these through the environment
+#   alone, never in this file, which a bridge older than this one refuses
+#   while it holds them. A variable that does not parse, white space alone
+#   included, fails closed and is named by its path, never its value: enabled
+#   reads as on, resolverEnabled as invalid (neither served nor advertised),
+#   and any other leaf as unable to run.
+#   enabled         BRIDGE_DIRECT_MEDIA_ENABLED: read the state directory,
+#                   and guard and count the byte routes by it
+#   resolverEnabled BRIDGE_DIRECT_MEDIA_RESOLVER_ENABLED: serve
+#                   POST /v1/media-url; off while enabled is off
+#   libraryRoot     BRIDGE_DIRECT_MEDIA_LIBRARY_ROOT: the library root that is
+#                   the media host's mount, one of libraryRoots
+#   stateDir        BRIDGE_DIRECT_MEDIA_STATE_DIR: the directory the control
+#                   plane writes the migration marker, the policy and the
+#                   library hold into, it and they owned by root or signerUID
+#   metricsSocket   BRIDGE_DIRECT_MEDIA_METRICS_SOCKET: the counters' socket
+#   signerSocket    BRIDGE_DIRECT_MEDIA_SIGNER_SOCKET: the signer's socket
+#   signerUID       BRIDGE_DIRECT_MEDIA_SIGNER_UID: the UID the signer runs as
+#   capabilityHost  BRIDGE_DIRECT_MEDIA_CAPABILITY_HOST: the media host a
+#                   capability URL must name
+# mirror.enabled    BRIDGE_MIRROR_ENABLED: a tenant whose library is a
+#   bridge's copy; off by default, it reads the library hold beside stateDir,
+#   signerSocket, signerUID and capabilityHost.
