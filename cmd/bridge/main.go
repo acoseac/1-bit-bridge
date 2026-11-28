@@ -4194,8 +4194,9 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// Direct media's state (backlog B1004 PR 3a), from the boot snapshot:
 	// read once here, before any listener accepts, then watched on serve's
 	// context; its stop, deferred after the store's close, joins the
-	// watcher before the store closes. Nothing on the wire reads it yet.
-	_, stopDirectMedia := startDirectMedia(ctx, cfg, opts.directMedia)
+	// watcher before the store closes. The console's doctor reads it; nothing
+	// on the wire does yet.
+	directMediaState, stopDirectMedia := startDirectMedia(ctx, cfg, opts.directMedia)
 	defer stopDirectMedia()
 	// bgWriters tracks the background goroutines that WRITE the manifest store
 	// (periodic scanner, enricher, fs watcher, atlas harvester, and the admin
@@ -6730,7 +6731,10 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		// the port checks from knowledge rather than a bind probe that
 		// can only fail against our own listeners.
 		DoctorRun: adminDoctorRunnerForServing(absCfgPath, ownedListenPorts(cfg), checklistDoctorChecks(checklistSrc), doctorDAC, hostLogs(),
-			func() admin.ConsoleLANState { return consoleLANServer.Load().ConsoleLAN() }),
+			func() admin.ConsoleLANState { return consoleLANServer.Load().ConsoleLAN() },
+			// The direct-media state serve's own reader publishes, beside the
+			// settings it started with (backlog B1004 PR 3a).
+			servingDirectMediaCheck(cfg, directMediaState)),
 		OutputChecklist:       consoleOutputChecklist(checklistSrc),
 		PlayerOutput:          playerConsole,
 		PlayerControl:         playerControl,

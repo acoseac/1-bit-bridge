@@ -380,12 +380,14 @@ type Deps struct {
 
 	// DirectMedia is the direct-media line (backlog B1004 PR 3a): whether
 	// the direct-media settings can run, and the state directory's marker,
-	// policy and library hold as one read of it finds them, the trust's
-	// refusal by its reason and element (cmd/bridge's doctorDirectMedia,
-	// one source for bridge doctor and the console's doctor). It returns
-	// nothing where directMedia.enabled and mirror.enabled are both off, and
-	// a nil func skips it. Run appends it right after PlayerDAC, before the
-	// output checklist, which stays last.
+	// policy and library hold, the trust's refusal by its reason and
+	// element, from one function for both doctors (cmd/bridge's
+	// directMediaCheck): bridge doctor's a reading it takes now
+	// (doctorDirectMedia), the console's the state serve's own reader
+	// published (servingDirectMediaCheck). It returns nothing where
+	// directMedia.enabled and mirror.enabled are both off, and a nil func
+	// skips it. Run appends it right after PlayerDAC, before the output
+	// checklist, which stays last.
 	DirectMedia func(ctx context.Context) []Check
 
 	// OutputChecklist is the checklist of a bridge that is a player

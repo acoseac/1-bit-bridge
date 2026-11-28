@@ -414,10 +414,10 @@ libraryName: "My Music Library"
 #   included, fails closed and is named by its path, never its value: enabled
 #   reads as on, resolverEnabled as invalid (neither served nor advertised),
 #   and any other leaf as unable to run.
-#   enabled         BRIDGE_DIRECT_MEDIA_ENABLED: read the state directory,
-#                   and guard and count the byte routes by it
-#   resolverEnabled BRIDGE_DIRECT_MEDIA_RESOLVER_ENABLED: serve
-#                   POST /v1/media-url; off while enabled is off
+#   enabled         BRIDGE_DIRECT_MEDIA_ENABLED: read the tenant's state
+#                   directory
+#   resolverEnabled BRIDGE_DIRECT_MEDIA_RESOLVER_ENABLED: the resolver's
+#                   switch; off while enabled is off
 #   libraryRoot     BRIDGE_DIRECT_MEDIA_LIBRARY_ROOT: the library root that is
 #                   the media host's mount, one of libraryRoots
 #   stateDir        BRIDGE_DIRECT_MEDIA_STATE_DIR: the directory the control

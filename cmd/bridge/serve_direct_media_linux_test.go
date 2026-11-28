@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/directmedia"
+	"github.com/acoseac/1-bit-bridge/internal/doctor"
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 )
 
@@ -225,8 +226,11 @@ func TestServeSaysWhichDirectMediaSettingCannotRun(t *testing.T) {
 	}
 }
 
-// TestBothDoctorsCarryTheDirectMediaLine: bridge doctor and the console's
-// doctor say the same line of a copy-only tenant's state, from one source.
+// TestBothDoctorsCarryTheDirectMediaLine: bridge doctor's line is a reading
+// it takes now, and the console's is the state serve's own reader published,
+// beside the settings serve started with: a file changed since the start
+// leaves the console's line serve's, saying the change waits for the next
+// start, where bridge doctor reads the file as it is now.
 func TestBothDoctorsCarryTheDirectMediaLine(t *testing.T) {
 	dir, trust, put := trustedStateDir(t)
 	put(directmedia.MarkerFile, map[string]any{"schema": 1, "migration": "local", "since": "2026-11-24T11:00:00Z"})
@@ -235,28 +239,53 @@ func TestBothDoctorsCarryTheDirectMediaLine(t *testing.T) {
 	prev := directMediaDoctorTrust
 	directMediaDoctorTrust = trust
 	t.Cleanup(func() { directMediaDoctorTrust = prev })
-	path := writeValidConfig(t)
+	b := startConsoleBridge(t, "", nil, func(o *serveOpts) { o.directMedia = directMediaWiring{Trust: trust} })
+	const state = "the mirror on; the marker reads local; the library is held (fair_use)"
+	if c := consoleDoctor(t, b)[directMediaCheckName]; c.Status != doctor.Warn || c.Summary != "serve's reading: "+state {
+		t.Errorf("the console's line is %s %q, want warn %q", c.Status, c.Summary, "serve's reading: "+state)
+	}
+	cfgPath := filepath.Join(filepath.Dir(b.dataDir), "bridge.yaml")
+	if cli := bridgeDoctorLine(t, cfgPath); !strings.Contains(cli, "[warn]") || !strings.Contains(cli, "a reading taken now: "+state) {
+		t.Errorf("bridge doctor's line is %q, want a warn of a reading taken now", cli)
+	}
+	appendToFile(t, cfgPath, "directMedia:\n  enabled: true\n")
+	c := consoleDoctor(t, b)[directMediaCheckName]
+	if !strings.HasPrefix(c.Summary, "serve's reading: "+state) || !strings.Contains(c.Summary, "differ from serve's and take effect at the next start") {
+		t.Errorf("after the file changed the console's line is %q, want serve's reading and the change for the next start", c.Summary)
+	}
+	if cli := bridgeDoctorLine(t, cfgPath); !strings.Contains(cli, "a reading taken now: direct media on (resolver off), the mirror on") {
+		t.Errorf("after the file changed bridge doctor's line is %q, want the file's settings now", cli)
+	}
+}
+
+// TestTheConsolesLineSaysASwitchTurnedOnSinceTheStartWaitsForTheNext: serve
+// started with direct media and the mirror off starts no reader, and a file
+// that turns the mirror on since is a warn that it takes effect at the next
+// start.
+func TestTheConsolesLineSaysASwitchTurnedOnSinceTheStartWaitsForTheNext(t *testing.T) {
+	unsetDirectMediaVars(t)
+	b := startConsoleBridge(t, "", nil)
+	if c, ok := consoleDoctor(t, b)[directMediaCheckName]; ok {
+		t.Fatalf("with both switches off the console has the line %+v", c)
+	}
+	appendToFile(t, filepath.Join(filepath.Dir(b.dataDir), "bridge.yaml"), "mirror:\n  enabled: true\n")
+	if c := consoleDoctor(t, b)[directMediaCheckName]; c.Status != doctor.Warn || !strings.Contains(c.Summary, "takes effect at the next start") {
+		t.Errorf("the console's line is %s %q, want a warn that the switch takes effect at the next start", c.Status, c.Summary)
+	}
+}
+
+// bridgeDoctorLine is the direct-media line bridge doctor prints for cfgPath,
+// or "" for none.
+func bridgeDoctorLine(t *testing.T, cfgPath string) string {
+	t.Helper()
 	var out, errOut bytes.Buffer
-	doctorCmd([]string{"--config", path}, &out, &errOut)
-	want := "the mirror on; the marker reads local; the library is held (fair_use)"
-	var cli string
+	doctorCmd([]string{"--config", cfgPath}, &out, &errOut)
 	for _, l := range strings.Split(out.String(), "\n") {
 		if strings.Contains(l, directMediaCheckName) {
-			cli = l
+			return l
 		}
 	}
-	if !strings.Contains(cli, "[warn]") || !strings.Contains(cli, want) {
-		t.Errorf("bridge doctor's line is %q, want a warn saying %q:\n%s", cli, want, out.String())
-	}
-	var console string
-	for _, c := range adminDoctorRunnerFor(path, nil, nil, newDACBox().host(), hostLogs())(context.Background()).Checks {
-		if c.Name == directMediaCheckName {
-			console = string(c.Status) + " " + c.Summary
-		}
-	}
-	if console != "warn "+want {
-		t.Errorf("the console's doctor's line is %q, want %q", console, "warn "+want)
-	}
+	return ""
 }
 
 // TestServePublishesAPolicyBesideASettingThatCannotRunAsNeverCurrent: a real

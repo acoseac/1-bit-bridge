@@ -96,15 +96,19 @@ func directMediaSnapshot() *directmedia.Snapshot {
 	}
 }
 
-// TestTheDirectMediaLineSaysWhatRefuses: the line fails for each thing that
-// refuses (a setting that cannot run, an untrusted state, a root run's
-// among them, no policy or a stale one beside a migrated marker, a hold that
-// cannot be read), warns for a library held or being deleted, and says it
-// all by settings and states, never a path.
-func TestTheDirectMediaLineSaysWhatRefuses(t *testing.T) {
+// TestTheDirectMediaLineStatesTheState: the line fails for a setting that
+// cannot run, an untrusted state (a root run's in its own words), no policy,
+// a stale or unvouched one, a library hold that cannot be read, and any
+// state this bridge does not know; warns for a marker not taken, a newest
+// policy not taken beside one in force, and a library held or being
+// deleted; is ok otherwise; opens with whose reading it is; and says the
+// state alone: no summary claims a refusal, and none names the state
+// directory's path.
+func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 	uid := 990
 	hosted := &config.Config{DirectMedia: config.DirectMediaConfig{Enabled: true, StateDir: "/run/dm/state", SignerUID: &uid}}
 	mirror := &config.Config{Mirror: config.MirrorConfig{Enabled: true}, DirectMedia: config.DirectMediaConfig{StateDir: "/run/dm/state"}}
+	local := func(s *directmedia.Snapshot) { s.Marker = directmedia.MarkerReading{State: directmedia.MigrationLocal} }
 	for _, tc := range []struct {
 		name   string
 		cfg    *config.Config
@@ -123,29 +127,52 @@ func TestTheDirectMediaLineSaysWhatRefuses(t *testing.T) {
 		{"a link on the way", hosted, func(s *directmedia.Snapshot) {
 			s.Marker = directmedia.MarkerReading{State: directmedia.StateUntrusted, Reason: "link", Element: "way"}
 		}, false, doctor.Fail, "the state is untrusted: link at the way"},
+		{"a state directory out of reach", hosted, func(s *directmedia.Snapshot) {
+			s.Marker = directmedia.MarkerReading{State: directmedia.StateUntrusted, Reason: "state_dir", Element: "directory"}
+		}, false, doctor.Fail, "directMedia.stateDir names no directory the bridge can reach"},
+		{"a marker not taken", hosted, func(s *directmedia.Snapshot) {
+			s.Marker = directmedia.MarkerReading{State: directmedia.MigrationDirectEnabled, Reason: "not_json"}
+		}, false, doctor.Warn, "the marker is not taken (not_json) and reads as direct_enabled"},
+		{"no marker", hosted, func(s *directmedia.Snapshot) {
+			s.Marker = directmedia.MarkerReading{State: directmedia.MigrationLocal, Reason: "missing"}
+		}, false, doctor.OK, "no marker in the state directory: the library reads as local"},
+		{"a marker of a state this bridge does not know", hosted, func(s *directmedia.Snapshot) {
+			s.Marker = directmedia.MarkerReading{State: "migrating"}
+		}, false, doctor.Fail, "the marker reads a state this bridge does not know"},
 		{"no policy taken", hosted, func(s *directmedia.Snapshot) {
 			s.Policy = directmedia.PolicyReading{State: directmedia.PolicyNone, Reason: "missing"}
-		}, false, doctor.Fail, "no policy taken (missing): every migrated original is refused"},
+		}, false, doctor.Fail, "no policy taken (missing)"},
+		{"a refused file and no policy taken", hosted, func(s *directmedia.Snapshot) {
+			s.Policy = directmedia.PolicyReading{State: directmedia.PolicyInvalid, Reason: "writable", Element: "policy"}
+		}, false, doctor.Fail, "no policy taken (writable)"},
 		{"a stale policy", hosted, func(s *directmedia.Snapshot) { s.Policy.State = directmedia.PolicyStale },
 			false, doctor.Fail, "policy version 42 is stale"},
+		{"an unvouched policy", hosted, func(s *directmedia.Snapshot) { s.Policy.State = directmedia.PolicyUnvouched },
+			false, doctor.Fail, "policy version 42 is not current beside a setting that cannot run"},
 		{"a newest policy not taken", hosted, func(s *directmedia.Snapshot) {
 			s.Policy.State, s.Policy.Reason = directmedia.PolicyInvalid, "version_regressed"
 		}, false, doctor.Warn, "the newest policy is not taken (version_regressed); version 42 stays in force"},
+		{"a policy of a state this bridge does not know", hosted, func(s *directmedia.Snapshot) { s.Policy.State = "pending" },
+			false, doctor.Fail, "the policy reads a state this bridge does not know"},
 		{"a hold that cannot be read", mirror, func(s *directmedia.Snapshot) {
-			s.Marker = directmedia.MarkerReading{State: directmedia.MigrationLocal}
+			local(s)
 			s.Hold = directmedia.Hold{State: directmedia.HoldUnknown, Reason: "stale"}
 		}, false, doctor.Fail, "the library hold cannot be read (stale)"},
 		{"a library held", mirror, func(s *directmedia.Snapshot) {
-			s.Marker = directmedia.MarkerReading{State: directmedia.MigrationLocal}
+			local(s)
 			s.Hold = directmedia.Hold{State: directmedia.HoldHeld, Reasons: []string{"fair_use"}, Epoch: 4}
 		}, false, doctor.Warn, "the library is held (fair_use)"},
 		{"a library being deleted", mirror, func(s *directmedia.Snapshot) {
-			s.Marker = directmedia.MarkerReading{State: directmedia.MigrationLocal}
+			local(s)
 			s.Hold = directmedia.Hold{State: directmedia.HoldDeleting, Epoch: 4}
 		}, false, doctor.Warn, "the library is being deleted"},
+		{"a hold of a state this bridge does not know", mirror, func(s *directmedia.Snapshot) {
+			local(s)
+			s.Hold = directmedia.Hold{State: "paused"}
+		}, false, doctor.Fail, "the library hold reads a state this bridge does not know"},
 		{"root alone owns", mirror, func(s *directmedia.Snapshot) {
+			local(s)
 			s.Owners = []int{0}
-			s.Marker = directmedia.MarkerReading{State: directmedia.MigrationLocal}
 		}, false, doctor.OK, "the state's owner is root alone"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -153,12 +180,18 @@ func TestTheDirectMediaLineSaysWhatRefuses(t *testing.T) {
 			if tc.change != nil {
 				tc.change(s)
 			}
-			c := directMediaCheck(tc.cfg, s, tc.root)
+			c := directMediaCheck(tc.cfg, s, tc.root, "a reading taken now: ")
 			if c.Name != directMediaCheckName || c.Status != tc.status || !strings.Contains(c.Summary, tc.says) {
 				t.Errorf("the line is %s %q, want %s saying %q", c.Status, c.Summary, tc.status, tc.says)
 			}
+			if !strings.HasPrefix(c.Summary, "a reading taken now: ") {
+				t.Errorf("the line %q does not say whose reading it is", c.Summary)
+			}
 			if (c.Status == doctor.OK) != (c.Hint == "") {
 				t.Errorf("a %s line's hint is %q", c.Status, c.Hint)
+			}
+			if strings.Contains(strings.ToLower(c.Summary), "refus") {
+				t.Errorf("the line claims a refusal: %q", c.Summary)
 			}
 			if strings.Contains(c.Summary+c.Hint, "/run/dm") {
 				t.Errorf("the line names the state directory's path: %q %q", c.Summary, c.Hint)

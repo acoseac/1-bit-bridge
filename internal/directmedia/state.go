@@ -351,6 +351,9 @@ type Config struct {
 	// OnPoll, set by a test alone, is told each snapshot a poll of Run
 	// publishes.
 	OnPoll func(*Snapshot)
+	// Quiet says nothing of the states in the log: bridge doctor's one
+	// reading, whose line says what it found.
+	Quiet bool
 }
 
 // Reader reads the state directory, a poll at a time, and publishes each
@@ -578,6 +581,9 @@ func samePolicyButTimes(a, b *Policy) bool {
 // say logs each change of the marker's, the policy's and the hold's state
 // once, by its state, reason and element, never a value.
 func (r *Reader) say(s *Snapshot) {
+	if r.cfg.Quiet {
+		return
+	}
 	for _, l := range []struct{ what, state, reason, element string }{
 		{"marker", string(s.Marker.State), s.Marker.Reason, s.Marker.Element},
 		{"policy", string(s.Policy.State), s.Policy.Reason, s.Policy.Element},

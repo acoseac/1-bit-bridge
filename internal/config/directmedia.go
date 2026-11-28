@@ -21,13 +21,14 @@ import (
 // included, applies its leaf's restrictive side and records the leaf's yaml
 // path (DirectMediaCannotRun), never its value.
 type DirectMediaConfig struct {
-	// Enabled reads the state directory and runs the byte routes' guard and
-	// counters. A variable that does not parse reads as on.
+	// Enabled reads the tenant's state directory (internal/directmedia),
+	// which the byte routes' guard and counters read once PR 3b lands. A
+	// variable that does not parse reads as on.
 	Enabled bool `yaml:"enabled,omitempty"`
-	// ResolverEnabled serves POST /v1/media-url and advertises
-	// directMediaV1; with Enabled off it stays off. A variable that does not
-	// parse leaves the resolver invalid (DirectMediaResolver): neither served
-	// nor advertised, and the signer never asked.
+	// ResolverEnabled is the resolver's switch (POST /v1/media-url and
+	// directMediaV1, PR 3c's); with Enabled off it stays off. A variable
+	// that does not parse leaves the resolver invalid (DirectMediaResolver),
+	// which PR 3c neither serves nor advertises, nor asks the signer for.
 	ResolverEnabled bool `yaml:"resolverEnabled,omitempty"`
 	// LibraryRoot is the library root that is the media host's mount, one of
 	// libraryRoots as resolvePaths writes them.
