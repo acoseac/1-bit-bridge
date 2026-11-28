@@ -6,10 +6,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,8 +24,9 @@ import (
 // The signer's transport over a real Unix socket and the kernel's peer
 // credentials, against the fake signer.
 
-// requireFailure fails the test unless err is the transport's f, and says
-// no more than f.
+// requireFailure fails the test unless err is the transport's f, says no
+// more than f, and hands on as its cause an errno or one of the sentinels
+// alone, never an error that can name the socket or quote the signer.
 func requireFailure(t *testing.T, err error, f Failure) {
 	t.Helper()
 	var e *Error
@@ -31,6 +35,13 @@ func requireFailure(t *testing.T, err error, f Failure) {
 	}
 	if e.Error() != "signer: "+string(f) {
 		t.Errorf("the failure says %q, more than its outcome", e.Error())
+	}
+	switch u := errors.Unwrap(e); u.(type) {
+	case nil, syscall.Errno:
+	default:
+		if !slices.Contains([]error{os.ErrDeadlineExceeded, context.DeadlineExceeded, io.ErrUnexpectedEOF, io.EOF, errNoPeerCheck}, u) {
+			t.Errorf("the %s failure's cause is %T (%v), neither an errno nor a sentinel", f, u, u)
+		}
 	}
 }
 
@@ -207,5 +218,42 @@ func TestTheSignersHealthDecodes(t *testing.T) {
 	}
 	if reqs := fake.Requests(); len(reqs) != 3 || !bytes.HasPrefix(reqs[0], []byte("GET /v1/health HTTP/1.1\r\n")) {
 		t.Errorf("the health requests were %q", reqs)
+	}
+}
+
+// TestTheSignersAnswerHeadAndBodyAreBoundedApart: the answer's head, to the
+// blank line that ends it, and its body, as decoded, each have their own
+// 16 KiB: a 12 KiB head with a 12 KiB body written at once is taken, and so
+// is a 16 KiB body in chunks of one byte, whose framing runs past 16 KiB on
+// the wire; a 17 KiB head and a chunked body a byte past 16 KiB are too large.
+func TestTheSignersAnswerHeadAndBodyAreBoundedApart(t *testing.T) {
+	head := func(pad int) string {
+		return "HTTP/1.1 200 OK\r\nX-Pad: " + strings.Repeat("a", pad) + "\r\n"
+	}
+	chunked := func(n int) string {
+		return "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + strings.Repeat("1\r\nc\r\n", n) + "0\r\n\r\n"
+	}
+	for _, tc := range []struct {
+		name string
+		raw  string
+		body int
+		fail Failure
+	}{
+		{"a 12 KiB head and a 12 KiB body at once", head(12<<10) + "Content-Length: 12288\r\n\r\n" + strings.Repeat("b", 12<<10), 12 << 10, ""},
+		{"a 17 KiB head", head(17<<10) + "Content-Length: 2\r\n\r\n{}", 0, FailTooLarge},
+		{"a 16 KiB body in chunks of one byte", chunked(16 << 10), 16 << 10, ""},
+		{"a chunked body a byte past 16 KiB", chunked(16<<10 + 1), 0, FailTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := directmediatest.Start(t, directmediatest.Answer{Raw: []byte(tc.raw)})
+			a, err := signerFor(fake).Do(context.Background(), http.MethodPost, "/v1/mint", []byte(`{}`), nil)
+			if tc.fail != "" {
+				requireFailure(t, err, tc.fail)
+				return
+			}
+			if err != nil || a.Status != 200 || len(a.Body) != tc.body {
+				t.Fatalf("the answer is %v, %v; want 200 with a body of %d bytes", a, err, tc.body)
+			}
+		})
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 	"syscall"
 	"time"
@@ -106,13 +107,37 @@ type Error struct {
 	Failure Failure
 	// Status is GET /v1/health's where it answered (FailUnhealthy).
 	Status int
-	err    error
+	cause  error
 }
 
 func (e *Error) Error() string { return "signer: " + string(e.Failure) }
 
-// Unwrap is the error beneath, for errors.Is; it may name the socket.
-func (e *Error) Unwrap() error { return e.err }
+// Unwrap is the cause beneath, for errors.Is: an errno or one of a few
+// sentinels (a deadline, an end of file, no peer check), never the network's
+// or the parser's own error, which can name the socket or quote the signer's
+// bytes; nil where neither is beneath.
+func (e *Error) Unwrap() error { return e.cause }
+
+// fail is f's Error, its cause what err holds of causeOf's.
+func fail(f Failure, err error) *Error { return &Error{Failure: f, cause: causeOf(err)} }
+
+// causeOf is the errno err holds, or the first of the sentinels it matches,
+// or nil: what an Error may hand on without naming a path or quoting a byte.
+func causeOf(err error) error {
+	if err == nil {
+		return nil
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return errno
+	}
+	for _, s := range []error{os.ErrDeadlineExceeded, context.DeadlineExceeded, io.ErrUnexpectedEOF, io.EOF, errNoPeerCheck} {
+		if errors.Is(err, s) {
+			return s
+		}
+	}
+	return nil
+}
 
 // Do sends one request to the signer on a connection of its own and reads
 // its answer, the whole exchange within its bound. body, where not nil, is
@@ -121,7 +146,7 @@ func (e *Error) Unwrap() error { return e.err }
 // error: the client went away, which a route answers 499.
 func (s *Signer) Do(ctx context.Context, method, path string, body []byte, header http.Header) (*Answer, error) {
 	if s.Socket == "" || !peerCheck {
-		return nil, &Error{Failure: FailCannotRun, err: errNoPeerCheck}
+		return nil, fail(FailCannotRun, errNoPeerCheck)
 	}
 	deadline := time.Now().Add(durationOr(s.ExchangeTimeout, DefaultExchangeTimeout))
 	exch, cancel := context.WithDeadline(ctx, deadline)
@@ -140,7 +165,7 @@ func (s *Signer) Do(ctx context.Context, method, path string, body []byte, heade
 	}
 	req, err := http.NewRequest(method, "http://signer"+path, rd)
 	if err != nil {
-		return nil, &Error{Failure: FailMalformed, err: err}
+		return nil, fail(FailMalformed, err)
 	}
 	for k, vs := range header {
 		req.Header[k] = append([]string(nil), vs...)
@@ -152,19 +177,31 @@ func (s *Signer) Do(ctx context.Context, method, path string, body []byte, heade
 	if err := req.Write(conn); err != nil {
 		return nil, failure(ctx, exch, err, true)
 	}
-	in := &countingReader{r: io.LimitReader(conn, 2*MaxAnswerBytes+1)}
-	resp, err := http.ReadResponse(bufio.NewReader(in), req)
+	// The answer's head, to the blank line that ends it, is bounded at
+	// MaxAnswerBytes: the reader lets the head's bound and one buffer more
+	// through, and what the head took is what was read less what the buffer
+	// still holds of the body. The body has a bound of its own, on its bytes
+	// as decoded, its framing (a chunked body's sizes and line ends) read
+	// under a looser one, and the exchange's deadline over all of it.
+	in := &boundedReader{r: conn, left: MaxAnswerBytes + answerBuffer}
+	br := bufio.NewReaderSize(in, answerBuffer)
+	resp, err := http.ReadResponse(br, req)
+	head := in.read - br.Buffered()
 	if err != nil {
-		if in.n > 2*MaxAnswerBytes {
-			return nil, &Error{Failure: FailTooLarge}
+		if in.exhausted || head > MaxAnswerBytes {
+			return nil, fail(FailTooLarge, nil)
 		}
-		return nil, failure(ctx, exch, err, in.n == 0)
+		return nil, failure(ctx, exch, err, in.read == 0)
 	}
 	defer resp.Body.Close()
+	if head > MaxAnswerBytes {
+		return nil, fail(FailTooLarge, nil)
+	}
+	in.left = maxAnswerWire
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxAnswerBytes+1))
 	switch {
 	case len(raw) > MaxAnswerBytes:
-		return nil, &Error{Failure: FailTooLarge}
+		return nil, fail(FailTooLarge, nil)
 	case err != nil:
 		return nil, failure(ctx, exch, err, false)
 	}
@@ -210,12 +247,12 @@ func (s *Signer) dial(ctx context.Context) (*net.UnixConn, error) {
 	uc, ok := c.(*net.UnixConn)
 	if !ok {
 		_ = c.Close()
-		return nil, &Error{Failure: FailCannotRun}
+		return nil, fail(FailCannotRun, nil)
 	}
 	uid, err := PeerUID(uc)
 	if err != nil {
 		_ = c.Close()
-		return nil, &Error{Failure: FailCannotRun, err: err}
+		return nil, fail(FailCannotRun, err)
 	}
 	if uid != s.UID {
 		_ = c.Close()
@@ -223,7 +260,7 @@ func (s *Signer) dial(ctx context.Context) (*net.UnixConn, error) {
 			pkgLog.Warn("the signer's socket is held by a process of another UID than signerUID; nothing is sent to it",
 				"uid", uid, "signerUID", s.UID)
 		}
-		return nil, &Error{Failure: FailPeer}
+		return nil, fail(FailPeer, nil)
 	}
 	return uc, nil
 }
@@ -242,29 +279,48 @@ func failure(ctx, exch context.Context, err error, nothingRead bool) error {
 	}
 	var ne net.Error
 	if exch.Err() != nil || (errors.As(err, &ne) && ne.Timeout()) {
-		return &Error{Failure: FailDeadline, err: err}
+		return fail(FailDeadline, err)
 	}
 	switch {
 	case errors.Is(err, syscall.ENOENT):
-		return &Error{Failure: FailMissing, err: err}
+		return fail(FailMissing, err)
 	case errors.Is(err, syscall.ECONNREFUSED):
-		return &Error{Failure: FailRefused, err: err}
+		return fail(FailRefused, err)
 	case nothingRead && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)):
-		return &Error{Failure: FailClosedUnread, err: err}
+		return fail(FailClosedUnread, err)
 	}
-	return &Error{Failure: FailMalformed, err: err}
+	return fail(FailMalformed, err)
 }
 
-// countingReader counts the bytes read through it.
-type countingReader struct {
-	r io.Reader
-	n int
+// answerBuffer is the answer's reader's buffer; maxAnswerWire bounds the
+// bytes a body's framing may take on the wire, its decoded bytes bounded at
+// MaxAnswerBytes: a body of 16 KiB in chunks of one byte runs to about 96 KiB.
+const (
+	answerBuffer  = 4 << 10
+	maxAnswerWire = 1 << 20
+)
+
+// boundedReader lets left bytes more through, then answers io.EOF and says
+// so (exhausted), counting what it let through.
+type boundedReader struct {
+	r         io.Reader
+	left      int
+	read      int
+	exhausted bool
 }
 
-func (c *countingReader) Read(p []byte) (int, error) {
-	n, err := c.r.Read(p)
-	c.n += n
+func (b *boundedReader) Read(p []byte) (int, error) {
+	if b.left <= 0 {
+		b.exhausted = true
+		return 0, io.EOF
+	}
+	if len(p) > b.left {
+		p = p[:b.left]
+	}
+	n, err := b.r.Read(p)
+	b.read += n
+	b.left -= n
 	return n, err
 }
 
