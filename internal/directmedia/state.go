@@ -289,6 +289,14 @@ type Trust struct {
 	BridgeUID *int
 	// Root is the way's first element; "" for "/".
 	Root string
+	// OwnerFor, a test's alone, is the owner the check reads for an element
+	// (ElementMarker, ElementHold and the rest) in place of the one its
+	// descriptor's stat reports: a test's UID owns every entry it makes, and
+	// the check's order is asked of one element so.
+	OwnerFor map[string]int
+	// AccessErr, a test's alone, is the answer the write probe gives for an
+	// element in place of the kernel's (faccessat2).
+	AccessErr map[string]error
 }
 
 func (t Trust) uid() int {

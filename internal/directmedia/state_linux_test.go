@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // The marker and the policy through the Reader and the real trust check
@@ -96,6 +98,84 @@ func TestEachRefusalOfTrustIsReportedByItsReasonAndElement(t *testing.T) {
 				t.Errorf("the hold reads %s (%q at %q), want unknown with the refusal", s.Hold.State, s.Hold.Reason, s.Hold.Element)
 			}
 		})
+	}
+}
+
+// TestAMarkerNoOneMayReadIsJudgedForItsOwnerFirst: a migration.json at
+// mode 0000 that the bridge's UID owns, or a third UID, beside a valid policy
+// the signer owns, reads untrusted, owner at the marker, and no policy is
+// taken: its owner is asked of a descriptor that needs no read (O_PATH),
+// before the read its mode refuses. The read's refusal stays the kernel's;
+// only the owner the marker's descriptor reports is the seam's. The same
+// marker of the signer's own reads as not taken (unreadable), as a marker
+// that is there and cannot be read does.
+func TestAMarkerNoOneMayReadIsJudgedForItsOwnerFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		owner  func(f *fixture) int
+		marker MarkerReading
+		policy bool
+	}{
+		{"the bridge's", func(f *fixture) int { return f.bridge },
+			MarkerReading{State: StateUntrusted, Reason: ReasonOwner, Element: ElementMarker}, false},
+		{"a third UID's", func(f *fixture) int { return f.uid + 2_000_000 },
+			MarkerReading{State: StateUntrusted, Reason: ReasonOwner, Element: ElementMarker}, false},
+		{"the signer's", func(f *fixture) int { return f.uid },
+			MarkerReading{State: MigrationDirectEnabled, Reason: ReasonUnreadable}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newFixture(t), newClock()
+			f.putJSON(MarkerFile, markerDoc(MigrationDirectEnabled))
+			f.putJSON(PolicyFile, policyDoc(c.Now(), 1, DeliveryDirect))
+			chmod(f, filepath.Join(f.dir, MarkerFile), 0)
+			if _, err := os.ReadFile(filepath.Join(f.dir, MarkerFile)); err == nil {
+				t.Fatal("a file of mode 0000 reads: this test needs the kernel to refuse it")
+			}
+			tr := f.trust()
+			tr.OwnerFor = map[string]int{ElementMarker: tc.owner(f)}
+			s := New(Config{StateDir: f.dir, DirectMedia: true, Owners: f.owners, Now: c.Now, Trust: tr}).Poll()
+			if s.Marker != tc.marker {
+				t.Errorf("the marker reads %+v, want %+v", s.Marker, tc.marker)
+			}
+			if got := s.Policy.Taken != nil; got != tc.policy {
+				t.Errorf("a policy taken is %v, want %v: %+v", got, tc.policy, s.Policy)
+			}
+		})
+	}
+}
+
+// TestAWriteProbeThatAnswersEPERMLeavesItsElementUntrusted: EPERM from the
+// write probe, on an element statx does not show immutable, cannot be told
+// from a security module's refusal, so the element is untrusted (writable),
+// never read as one the bridge cannot write.
+func TestAWriteProbeThatAnswersEPERMLeavesItsElementUntrusted(t *testing.T) {
+	for _, element := range []string{ElementWay, ElementDirectory, ElementMarker} {
+		t.Run(element, func(t *testing.T) {
+			f, c := newFixture(t), newClock()
+			f.putJSON(MarkerFile, markerDoc(MigrationLocal))
+			tr := f.trust()
+			tr.AccessErr = map[string]error{element: unix.EPERM}
+			s := New(Config{StateDir: f.dir, Owners: f.owners, Now: c.Now, Trust: tr}).Poll()
+			want := MarkerReading{State: StateUntrusted, Reason: ReasonWritable, Element: element}
+			if s.Marker != want {
+				t.Errorf("the marker reads %+v, want %+v", s.Marker, want)
+			}
+		})
+	}
+}
+
+// TestADirectoryThatGrantsOnlySearchIsJudged: the way and the state
+// directory are opened as paths alone (O_PATH|O_DIRECTORY|O_NOFOLLOW), so a
+// directory this process may enter and not list (mode 0111) is judged by its
+// owner and its writes like any other, never refused for the read a walk does
+// not need.
+func TestADirectoryThatGrantsOnlySearchIsJudged(t *testing.T) {
+	f, c := newFixture(t), newClock()
+	f.putJSON(MarkerFile, markerDoc(MigrationLocal))
+	chmod(f, filepath.Join(f.top, "a"), 0o111)
+	chmod(f, f.dir, 0o111)
+	if m := f.reader(c, false).Poll().Marker; m.State != MigrationLocal || m.Reason != "" {
+		t.Errorf("behind directories of mode 0111 the marker reads %+v, want local and taken", m)
 	}
 }
 
