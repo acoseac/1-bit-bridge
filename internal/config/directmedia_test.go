@@ -254,9 +254,6 @@ func TestTheDirectMediaShapeCheck(t *testing.T) {
 			[]string{"directMedia.signerUID"}},
 		{"hosted, signerUID -1", with(hosted, func(d *DirectMediaConfig) { d.SignerUID = uid(-1) }), false,
 			[]string{"directMedia.signerUID"}},
-		{"hosted, the resolver off, signerUID past a UID", with(hosted, func(d *DirectMediaConfig) {
-			d.ResolverEnabled, d.SignerUID = false, uid(int(maxSignerUID)+1)
-		}), false, []string{"directMedia.signerUID"}},
 		{"hosted, capabilityHost with a port", with(hosted, func(d *DirectMediaConfig) { d.CapabilityHost = "media.example:443" }), false,
 			[]string{"directMedia.capabilityHost"}},
 		{"hosted, capabilityHost an address", with(hosted, func(d *DirectMediaConfig) { d.CapabilityHost = "192.0.2.1" }), false,
@@ -270,6 +267,18 @@ func TestTheDirectMediaShapeCheck(t *testing.T) {
 			}
 		})
 	}
+	t.Run("hosted, the resolver off, signerUID past a UID", func(t *testing.T) {
+		if strconv.IntSize < 64 {
+			t.Skip("an int of 32 bits holds no number past a UID")
+		}
+		past := int64(maxSignerUID) + 1
+		n := int(past)
+		dm := with(hosted, func(d *DirectMediaConfig) { d.ResolverEnabled, d.SignerUID = false, &n })
+		cfg := &Config{LibraryRoots: []string{lib}, DirectMedia: dm}
+		if got := cfg.DirectMediaCannotRun(); !slices.Equal(got, []string{"directMedia.signerUID"}) {
+			t.Errorf("cannot run = %v, want signerUID", got)
+		}
+	})
 }
 
 // with is d changed by f.
