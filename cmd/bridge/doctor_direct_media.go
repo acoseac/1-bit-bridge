@@ -150,7 +150,7 @@ func directMediaCheck(cfg *config.Config, s *directmedia.Snapshot, root bool, re
 			"the state directory, every directory above it and its files must be owned by root or signerUID, refuse the bridge's user's writes, and be reached through no link")
 	case m.State == directmedia.MigrationLocal && m.Reason == directmedia.ReasonMissing:
 		said = append(said, "no marker in the state directory: the library reads as local")
-	case m.Reason != "":
+	case m.State == directmedia.MigrationDirectEnabled && m.Reason != "":
 		warn(fmt.Sprintf("the marker is not taken (%s) and reads as direct_enabled", m.Reason),
 			"the control plane writes a marker the bridge can take")
 	case m.State == directmedia.MigrationLocal, m.State == directmedia.MigrationCopying,

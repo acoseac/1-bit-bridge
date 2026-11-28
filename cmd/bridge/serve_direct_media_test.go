@@ -142,6 +142,9 @@ func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 		{"a marker of a state this bridge does not know", hosted, func(s *directmedia.Snapshot) {
 			s.Marker = directmedia.MarkerReading{State: "migrating"}
 		}, false, doctor.Fail, "the marker reads a state this bridge does not know"},
+		{"a marker of a state this bridge does not know, with a reason", hosted, func(s *directmedia.Snapshot) {
+			s.Marker = directmedia.MarkerReading{State: "migrating", Reason: directmedia.ReasonNotJSON}
+		}, false, doctor.Fail, "the marker reads a state this bridge does not know"},
 		{"no policy taken", hosted, func(s *directmedia.Snapshot) {
 			s.Policy = directmedia.PolicyReading{State: directmedia.PolicyNone, Reason: "missing"}
 		}, false, doctor.Fail, "no policy taken (missing)"},
