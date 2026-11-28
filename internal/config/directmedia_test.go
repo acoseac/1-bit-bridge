@@ -183,16 +183,18 @@ func TestADirectMediaVariableThatDoesNotParseFailsClosed(t *testing.T) {
 	}
 }
 
-// TestADirectMediaVariableThatParsesIsTakenAsWritten: the switches, a UID
-// and a relative path, which resolves against the config's directory as the
-// file's own does.
+// TestADirectMediaVariableThatParsesIsTakenAsWritten: the switches, a UID,
+// a relative path, which resolves against the config's directory as the
+// file's own does, and an absolute one in the host's own form (absTestPath),
+// which is cleaned.
 func TestADirectMediaVariableThatParsesIsTakenAsWritten(t *testing.T) {
 	clearDirectMediaEnv(t)
+	sep := string(filepath.Separator)
 	t.Setenv("BRIDGE_DIRECT_MEDIA_ENABLED", "true")
 	t.Setenv("BRIDGE_DIRECT_MEDIA_RESOLVER_ENABLED", "1")
 	t.Setenv("BRIDGE_DIRECT_MEDIA_SIGNER_UID", "990")
 	t.Setenv("BRIDGE_DIRECT_MEDIA_STATE_DIR", "state/./x/../dm")
-	t.Setenv("BRIDGE_DIRECT_MEDIA_SIGNER_SOCKET", "/run//signer/<tenant>.sock")
+	t.Setenv("BRIDGE_DIRECT_MEDIA_SIGNER_SOCKET", absTestPath()+"run"+sep+sep+"signer"+sep+"tenant.sock")
 	path := envSaveConfig(t, "")
 	cfg := loadAt(t, path)
 	dm := cfg.DirectMedia
@@ -202,8 +204,8 @@ func TestADirectMediaVariableThatParsesIsTakenAsWritten(t *testing.T) {
 	if want := filepath.Join(filepath.Dir(path), "state", "dm"); dm.StateDir != want {
 		t.Errorf("stateDir = %q, want %q, resolved against the config's directory", dm.StateDir, want)
 	}
-	if dm.SignerSocket != "/run/signer/<tenant>.sock" {
-		t.Errorf("signerSocket = %q, want it cleaned", dm.SignerSocket)
+	if want := absTestPath("run", "signer", "tenant.sock"); dm.SignerSocket != want {
+		t.Errorf("signerSocket = %q, want %q, cleaned", dm.SignerSocket, want)
 	}
 	if got := cfg.DirectMediaOwners(); !slices.Equal(got, []int{0, 990}) {
 		t.Errorf("owners = %v, want root's and the signer's", got)
@@ -215,19 +217,27 @@ func TestADirectMediaVariableThatParsesIsTakenAsWritten(t *testing.T) {
 
 // TestTheDirectMediaShapeCheck is DirectMediaCannotRun over each leaf's
 // bounds, hosted and mirror-only: what is required where, and what can never
-// run.
+// run. Every path is in the host's own absolute form (absTestPath), and the
+// socket's bound is met from the shortest, the root of the working
+// directory's volume ("/" here, a drive's root on Windows), so each case
+// runs as written on every host.
 func TestTheDirectMediaShapeCheck(t *testing.T) {
 	uid := func(n int) *int { return &n }
-	lib := "/srv/music"
+	lib := absTestPath("srv", "music")
+	state, metrics, signer := absTestPath("run", "dm", "state"), absTestPath("run", "dm", "metrics.sock"), absTestPath("run", "signer", "t.sock")
 	hosted := DirectMediaConfig{
-		Enabled: true, ResolverEnabled: true, LibraryRoot: lib, StateDir: "/run/dm/state",
-		MetricsSocket: "/run/dm/metrics.sock", SignerSocket: "/run/signer/t.sock", SignerUID: uid(990),
+		Enabled: true, ResolverEnabled: true, LibraryRoot: lib, StateDir: state,
+		MetricsSocket: metrics, SignerSocket: signer, SignerUID: uid(990),
 		CapabilityHost: "media.example",
 	}
 	shared := DirectMediaConfig{
-		StateDir: "/run/dm/state", SignerSocket: "/run/signer/t.sock", SignerUID: uid(990), CapabilityHost: "media.example",
+		StateDir: state, SignerSocket: signer, SignerUID: uid(990), CapabilityHost: "media.example",
 	}
-	long := "/" + strings.Repeat("s", maxSocketPath)
+	root := absTestPath()
+	long := root + strings.Repeat("s", maxSocketPath+1-len(root))
+	if len(long) != maxSocketPath+1 || !filepath.IsAbs(long) {
+		t.Fatalf("the socket fixture %q is %d bytes, want an absolute path of %d", long, len(long), maxSocketPath+1)
+	}
 	for _, c := range []struct {
 		name   string
 		dm     DirectMediaConfig
@@ -238,10 +248,10 @@ func TestTheDirectMediaShapeCheck(t *testing.T) {
 		{"mirror-only, the shared leaves", shared, true, nil},
 		{"both off", DirectMediaConfig{StateDir: "relative"}, false, nil},
 		{"hosted, the resolver off, no signer", DirectMediaConfig{
-			Enabled: true, LibraryRoot: lib, StateDir: "/s", MetricsSocket: "/m.sock"}, false, nil},
+			Enabled: true, LibraryRoot: lib, StateDir: absTestPath("s"), MetricsSocket: absTestPath("m.sock")}, false, nil},
 		{"mirror-only, nothing", DirectMediaConfig{}, true, []string{
 			"directMedia.capabilityHost", "directMedia.signerSocket", "directMedia.signerUID", "directMedia.stateDir"}},
-		{"hosted, libraryRoot no root", with(hosted, func(d *DirectMediaConfig) { d.LibraryRoot = "/srv" }), false,
+		{"hosted, libraryRoot no root", with(hosted, func(d *DirectMediaConfig) { d.LibraryRoot = absTestPath("srv") }), false,
 			[]string{"directMedia.libraryRoot"}},
 		{"hosted, libraryRoot empty", with(hosted, func(d *DirectMediaConfig) { d.LibraryRoot = "" }), false,
 			[]string{"directMedia.libraryRoot"}},
@@ -331,13 +341,14 @@ func TestADirectMediaVariableThatDoesNotParseIsNeverSaved(t *testing.T) {
 }
 
 // TestAMirrorOnlyEnvironmentLoadCanRun: direct media off, the mirror on and
-// only the shared leaves set, by the variables production sets: nothing is
-// unable to run, and the resolver is off.
+// only the shared leaves set, by the variables production sets, each path in
+// the host's own absolute form: nothing is unable to run, and the resolver
+// is off.
 func TestAMirrorOnlyEnvironmentLoadCanRun(t *testing.T) {
 	clearDirectMediaEnv(t)
 	t.Setenv("BRIDGE_MIRROR_ENABLED", "true")
-	t.Setenv("BRIDGE_DIRECT_MEDIA_STATE_DIR", "/run/dm/state")
-	t.Setenv("BRIDGE_DIRECT_MEDIA_SIGNER_SOCKET", "/run/signer/t.sock")
+	t.Setenv("BRIDGE_DIRECT_MEDIA_STATE_DIR", absTestPath("run", "dm", "state"))
+	t.Setenv("BRIDGE_DIRECT_MEDIA_SIGNER_SOCKET", absTestPath("run", "signer", "t.sock"))
 	t.Setenv("BRIDGE_DIRECT_MEDIA_SIGNER_UID", "990")
 	t.Setenv("BRIDGE_DIRECT_MEDIA_CAPABILITY_HOST", "media.example")
 	cfg := loadAt(t, envSaveConfig(t, ""))
