@@ -1,0 +1,288 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/config"
+	"github.com/acoseac/1-bit-bridge/internal/directmedia"
+	"github.com/acoseac/1-bit-bridge/internal/doctor"
+)
+
+// Serve's direct-media state and the doctors' line (backlog B1004 PR 3a).
+
+// directMediaVarNames is every direct-media variable.
+var directMediaVarNames = []string{
+	"BRIDGE_DIRECT_MEDIA_ENABLED", "BRIDGE_DIRECT_MEDIA_RESOLVER_ENABLED", "BRIDGE_DIRECT_MEDIA_LIBRARY_ROOT",
+	"BRIDGE_DIRECT_MEDIA_STATE_DIR", "BRIDGE_DIRECT_MEDIA_METRICS_SOCKET", "BRIDGE_DIRECT_MEDIA_SIGNER_SOCKET",
+	"BRIDGE_DIRECT_MEDIA_SIGNER_UID", "BRIDGE_DIRECT_MEDIA_CAPABILITY_HOST", "BRIDGE_MIRROR_ENABLED",
+}
+
+// unsetDirectMediaVars unsets every direct-media variable for the test, so a
+// host that sets one decides nothing here.
+func unsetDirectMediaVars(t *testing.T) {
+	t.Helper()
+	for _, name := range directMediaVarNames {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestServeWithDirectMediaOffStartsNoStateAndAnswersAsBefore: with every
+// direct-media setting off, serve starts no reader and says nothing of
+// direct media, /v1/health names nothing of it, and a byte route's refusal
+// carries none of its vocabulary's headers.
+func TestServeWithDirectMediaOffStartsNoStateAndAnswersAsBefore(t *testing.T) {
+	unsetDirectMediaVars(t)
+	started := make(chan *directmedia.Reader, 1)
+	opts := serveOpts{configPath: writeValidConfig(t), addrOverride: "127.0.0.1:0", tailscaleCLI: noTailscaleCLI(),
+		directMedia: directMediaWiring{Started: func(r *directmedia.Reader) { started <- r }}}
+	s := launchServe(t, func(ctx context.Context, stdout, stderr io.Writer) int {
+		return runServe(ctx, opts, stdout, stderr)
+	})
+	select {
+	case r := <-started:
+		if r != nil {
+			t.Fatal("serve started a direct-media reader with every setting off")
+		}
+	default:
+		t.Fatal("serve listens and never decided its direct-media state")
+	}
+	client := &http.Client{Timeout: 10 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, DisableKeepAlives: true}}
+	resp, err := client.Get("https://" + s.addr + "/v1/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	var health map[string]any
+	if resp.StatusCode != 200 || json.Unmarshal(body, &health) != nil {
+		t.Fatalf("/v1/health answered %d %s", resp.StatusCode, body)
+	}
+	if strings.Contains(strings.ToLower(string(body)), "directmedia") {
+		t.Errorf("/v1/health names direct media: %s", body)
+	}
+	resp, err = client.Get("https://" + s.addr + "/v1/download?path=a.flac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("X-Onebit-Error-Code") != "" || resp.Header.Get("X-Onebit-Error-Scope") != "" {
+		t.Errorf("an unauthenticated download answered %d with %v", resp.StatusCode, resp.Header)
+	}
+	if out := s.stdout.String() + s.stderr.String(); strings.Contains(out, "direct media") {
+		t.Errorf("serve says something of direct media:\n%s", out)
+	}
+}
+
+// dmNow is the fixed clock the direct-media line is asked at.
+var dmNow = time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+
+// directMediaSnapshot is a reading published at dmNow whose every part can
+// run, its policy and its library hold in time and the hold confirmed then,
+// for a test to change one part of.
+func directMediaSnapshot() *directmedia.Snapshot {
+	return &directmedia.Snapshot{
+		PolledAt: dmNow,
+		Owners:   []int{0, 990},
+		Marker:   directmedia.MarkerReading{State: directmedia.MigrationDirectEnabled},
+		Policy: directmedia.PolicyReading{State: directmedia.PolicyCurrent, Taken: &directmedia.Policy{
+			Version: 42, IssuedAt: dmNow.Add(-time.Minute), ValidUntil: dmNow.Add(10 * time.Minute)}},
+		Hold: directmedia.Hold{State: directmedia.HoldActive, Epoch: 3, CheckedAt: dmNow,
+			Version: 1, ValidUntil: dmNow.Add(10 * time.Minute)},
+	}
+}
+
+// TestTheDirectMediaLineStatesTheState: the line fails for a setting that
+// cannot run, an untrusted state (a root run's in its own words), no policy,
+// a stale or unvouched one, a library hold that cannot be read, and any
+// state this bridge does not know; warns for a marker not taken, a newest
+// policy not taken beside one in force, and a library held or being
+// deleted; is ok otherwise; opens with whose reading it is; and says the
+// state alone: no summary claims a refusal, and none names the state
+// directory's path.
+func TestTheDirectMediaLineStatesTheState(t *testing.T) {
+	uid := 990
+	hosted := &config.Config{DirectMedia: config.DirectMediaConfig{Enabled: true, StateDir: "/run/dm/state", SignerUID: &uid}}
+	mirror := &config.Config{Mirror: config.MirrorConfig{Enabled: true}, DirectMedia: config.DirectMediaConfig{StateDir: "/run/dm/state"}}
+	local := func(s *directmedia.Snapshot) { s.Marker = directmedia.MarkerReading{State: directmedia.MigrationLocal} }
+	for _, tc := range []struct {
+		name   string
+		cfg    *config.Config
+		change func(s *directmedia.Snapshot)
+		root   bool
+		status doctor.Status
+		says   string
+	}{
+		{"every part can run", hosted, nil, false, doctor.OK, "policy version 42 current; the library hold active at epoch 3"},
+		{"a setting that cannot run", hosted, func(s *directmedia.Snapshot) {
+			s.CannotRun = []string{"directMedia.enabled", "directMedia.signerUID"}
+		}, false, doctor.Fail, "cannot run: directMedia.enabled, directMedia.signerUID"},
+		{"a root run", hosted, func(s *directmedia.Snapshot) {
+			s.Marker = directmedia.MarkerReading{State: directmedia.StateUntrusted, Reason: "writable", Element: "way"}
+		}, true, doctor.Fail, "this process runs as root"},
+		{"a link on the way", hosted, func(s *directmedia.Snapshot) {
+			s.Marker = directmedia.MarkerReading{State: directmedia.StateUntrusted, Reason: "link", Element: "way"}
+		}, false, doctor.Fail, "the state is untrusted: link at the way"},
+		{"a state directory out of reach", hosted, func(s *directmedia.Snapshot) {
+			s.Marker = directmedia.MarkerReading{State: directmedia.StateUntrusted, Reason: "state_dir", Element: "directory"}
+		}, false, doctor.Fail, "directMedia.stateDir names no directory the bridge can reach"},
+		{"a marker whose trust could not be established", hosted, func(s *directmedia.Snapshot) {
+			s.Marker = directmedia.MarkerReading{State: directmedia.StateUntrusted, Reason: directmedia.ReasonUninspectable, Element: directmedia.ElementMarker}
+		}, false, doctor.Fail, "the state is untrusted: the marker's trust could not be established"},
+		{"a marker not taken", hosted, func(s *directmedia.Snapshot) {
+			s.Marker = directmedia.MarkerReading{State: directmedia.MigrationDirectEnabled, Reason: "not_json"}
+		}, false, doctor.Warn, "the marker is not taken (not_json) and reads as direct_enabled"},
+		{"no marker", hosted, func(s *directmedia.Snapshot) {
+			s.Marker = directmedia.MarkerReading{State: directmedia.MigrationLocal, Reason: "missing"}
+		}, false, doctor.OK, "no marker in the state directory: the library reads as local"},
+		{"a marker of a state this bridge does not know", hosted, func(s *directmedia.Snapshot) {
+			s.Marker = directmedia.MarkerReading{State: "migrating"}
+		}, false, doctor.Fail, "the marker reads a state this bridge does not know"},
+		{"a marker of a state this bridge does not know, with a reason", hosted, func(s *directmedia.Snapshot) {
+			s.Marker = directmedia.MarkerReading{State: "migrating", Reason: directmedia.ReasonNotJSON}
+		}, false, doctor.Fail, "the marker reads a state this bridge does not know"},
+		{"no policy taken", hosted, func(s *directmedia.Snapshot) {
+			s.Policy = directmedia.PolicyReading{State: directmedia.PolicyNone, Reason: "missing"}
+		}, false, doctor.Fail, "no policy taken (missing)"},
+		{"a refused file and no policy taken", hosted, func(s *directmedia.Snapshot) {
+			s.Policy = directmedia.PolicyReading{State: directmedia.PolicyInvalid, Reason: "writable", Element: "policy"}
+		}, false, doctor.Fail, "no policy taken (writable)"},
+		{"a stale policy", hosted, func(s *directmedia.Snapshot) {
+			s.Policy.State, s.Policy.Taken.ValidUntil = directmedia.PolicyStale, dmNow
+		}, false, doctor.Fail, "policy version 42 is stale"},
+		{"an unvouched policy", hosted, func(s *directmedia.Snapshot) {
+			s.Policy.State, s.CannotRun = directmedia.PolicyUnvouched, []string{"directMedia.libraryRoot"}
+		}, false, doctor.Fail, "policy version 42 is not current beside a setting that cannot run"},
+		{"a policy published current, past its validUntil when asked", hosted, func(s *directmedia.Snapshot) {
+			s.Policy.Taken.ValidUntil = dmNow
+		}, false, doctor.Fail, "policy version 42 is stale"},
+		{"a newest policy not taken", hosted, func(s *directmedia.Snapshot) {
+			s.Policy.State, s.Policy.Reason = directmedia.PolicyInvalid, "version_regressed"
+		}, false, doctor.Warn, "the newest policy is not taken (version_regressed); version 42 stays in force"},
+		{"a newest policy not taken beside one past its validUntil", hosted, func(s *directmedia.Snapshot) {
+			s.Policy.State, s.Policy.Reason = directmedia.PolicyInvalid, "version_regressed"
+			s.Policy.Taken.ValidUntil = dmNow.Add(-time.Second)
+		}, false, doctor.Fail, "the newest policy is not taken (version_regressed), and version 42, the one in force, is stale"},
+		{"a newest policy not taken beside one a setting that cannot run leaves unvouched", hosted, func(s *directmedia.Snapshot) {
+			s.Policy.State, s.Policy.Reason = directmedia.PolicyInvalid, "version_regressed"
+			s.CannotRun = []string{"directMedia.libraryRoot"}
+		}, false, doctor.Fail, "the newest policy is not taken (version_regressed), and version 42, the one in force, is not current beside a setting that cannot run"},
+		{"a policy of a state this bridge does not know", hosted, func(s *directmedia.Snapshot) { s.Policy.State = "pending" },
+			false, doctor.Fail, "the policy reads a state this bridge does not know"},
+		{"an active hold no poll has confirmed within the bound when asked", mirror, func(s *directmedia.Snapshot) {
+			local(s)
+			s.Hold.CheckedAt = dmNow.Add(-directmedia.ConfirmBound - time.Second)
+		}, false, doctor.Fail, "the library hold read active at epoch 3 is unconfirmed"},
+		{"a hold that cannot be read", mirror, func(s *directmedia.Snapshot) {
+			local(s)
+			s.Hold = directmedia.Hold{State: directmedia.HoldUnknown, Reason: "stale"}
+		}, false, doctor.Fail, "the library hold cannot be read (stale)"},
+		{"a library held", mirror, func(s *directmedia.Snapshot) {
+			local(s)
+			s.Hold = directmedia.Hold{State: directmedia.HoldHeld, Reasons: []string{"fair_use"}, Epoch: 4}
+		}, false, doctor.Warn, "the library is held (fair_use)"},
+		{"a library being deleted", mirror, func(s *directmedia.Snapshot) {
+			local(s)
+			s.Hold = directmedia.Hold{State: directmedia.HoldDeleting, Epoch: 4}
+		}, false, doctor.Warn, "the library is being deleted"},
+		{"a hold of a state this bridge does not know", mirror, func(s *directmedia.Snapshot) {
+			local(s)
+			s.Hold = directmedia.Hold{State: "paused"}
+		}, false, doctor.Fail, "the library hold reads a state this bridge does not know"},
+		{"root alone owns", mirror, func(s *directmedia.Snapshot) {
+			local(s)
+			s.Owners = []int{0}
+		}, false, doctor.OK, "the state's owner is root alone"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := directMediaSnapshot()
+			if tc.change != nil {
+				tc.change(s)
+			}
+			c := directMediaCheck(tc.cfg, s, tc.root, "a reading taken now: ", dmNow)
+			if c.Name != directMediaCheckName || c.Status != tc.status || !strings.Contains(c.Summary, tc.says) {
+				t.Errorf("the line is %s %q, want %s saying %q", c.Status, c.Summary, tc.status, tc.says)
+			}
+			if !strings.HasPrefix(c.Summary, "a reading taken now: ") {
+				t.Errorf("the line %q does not say whose reading it is", c.Summary)
+			}
+			if (c.Status == doctor.OK) != (c.Hint == "") {
+				t.Errorf("a %s line's hint is %q", c.Status, c.Hint)
+			}
+			if strings.Contains(strings.ToLower(c.Summary), "refus") {
+				t.Errorf("the line claims a refusal: %q", c.Summary)
+			}
+			if strings.Contains(c.Summary+c.Hint, "/run/dm") {
+				t.Errorf("the line names the state directory's path: %q %q", c.Summary, c.Hint)
+			}
+			if strings.Contains(c.Summary, "no directory the bridge can reach") != strings.Contains(tc.says, "no directory the bridge can reach") {
+				t.Errorf("the line %q says whether the directory can be reached, where the reading says otherwise", c.Summary)
+			}
+		})
+	}
+	if got := doctorDirectMedia(&config.Config{})(context.Background()); got != nil {
+		t.Errorf("with direct media and the mirror off, the doctor has the line %v", got)
+	}
+}
+
+// TestTheConsoleJudgesServesSnapshotAtTheTimeOfAsking: the console's line is
+// asked twice of one snapshot serve's reader published, the clock alone
+// moved between: ok the first time, and the second time an active library
+// hold whose confirmation has lapsed (its file's validUntil two seconds after
+// the confirmation, the clock run back behind it, a nanosecond past the
+// five-second bound) and a policy past its validUntil are each said, never
+// shown healthy; at the bound itself the hold is still confirmed.
+func TestTheConsoleJudgesServesSnapshotAtTheTimeOfAsking(t *testing.T) {
+	uid := 990
+	boot := &config.Config{DirectMedia: config.DirectMediaConfig{Enabled: true, StateDir: "/run/dm/state", SignerUID: &uid}}
+	const healthy = "serve's reading: direct media on (resolver off); the marker reads direct_enabled; policy version 42 current; the library hold active at epoch 3"
+	for _, tc := range []struct {
+		name   string
+		change func(s *directmedia.Snapshot)
+		then   time.Time
+		status doctor.Status
+		says   string
+	}{
+		{"the hold's file expires two seconds after its confirmation", func(s *directmedia.Snapshot) {
+			s.Hold.ValidUntil = s.Hold.CheckedAt.Add(2 * time.Second)
+		}, dmNow.Add(2 * time.Second), doctor.Fail, "the library hold read active at epoch 3 is unconfirmed: its file's validUntil has passed"},
+		{"the clock run back behind the confirmation", nil, dmNow.Add(-time.Second),
+			doctor.Fail, "the library hold read active at epoch 3 is unconfirmed: the clock is behind its last confirmation"},
+		{"exactly the five-second bound", nil, dmNow.Add(directmedia.ConfirmBound), doctor.OK, healthy},
+		{"a nanosecond past the bound", nil, dmNow.Add(directmedia.ConfirmBound + time.Nanosecond),
+			doctor.Fail, "the library hold read active at epoch 3 is unconfirmed: no poll has confirmed it within 5s"},
+		{"the policy's validUntil reached", func(s *directmedia.Snapshot) {
+			s.Policy.Taken.ValidUntil = dmNow.Add(3 * time.Second)
+		}, dmNow.Add(3 * time.Second), doctor.Fail, "policy version 42 is stale; the library hold active at epoch 3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := directMediaSnapshot()
+			if tc.change != nil {
+				tc.change(s)
+			}
+			published := s
+			now := dmNow
+			check := servingDirectMediaCheck(boot, func() *directmedia.Snapshot { return published }, func() time.Time { return now })
+			first := check(boot)(context.Background())
+			if len(first) != 1 || first[0].Status != doctor.OK || first[0].Summary != healthy {
+				t.Fatalf("asked at the poll, the line is %+v, want ok %q", first, healthy)
+			}
+			now = tc.then
+			second := check(boot)(context.Background())
+			if len(second) != 1 || second[0].Status != tc.status || !strings.Contains(second[0].Summary, tc.says) {
+				t.Errorf("asked %v after the poll, the line is %+v, want %s saying %q", tc.then.Sub(dmNow), second, tc.status, tc.says)
+			}
+		})
+	}
+}

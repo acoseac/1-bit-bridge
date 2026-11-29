@@ -146,8 +146,9 @@ export function engineCanPlay(contentType) {
 /**
  * Resolve what to actually request for a track, if anything.
  *
- * Returns { url, contentType, degraded } or null when nothing here can
- * play it. `degraded` marks a variant substitution so the UI can say
+ * Returns { url, contentType, degraded, key } or null when nothing here can
+ * play it; `key` is the source chosen, which a confirmed decode failure is
+ * recorded by. `degraded` marks a variant substitution so the UI can say
  * so — the web player is explicitly not a bit-exact path, and quietly
  * serving a different file than the one named would undercut that
  * honesty.
@@ -155,33 +156,165 @@ export function engineCanPlay(contentType) {
 export function resolvePlayable(track, audioURLFor) {
   const play = track?.play;
   if (!play) return null;
-  if (play.kind !== "none" && engineCanPlay(play.contentType)) {
-    return { url: audioURLFor(track.path, null), contentType: play.contentType, degraded: false };
+  const own = sourceKey(track, null);
+  if (play.kind !== "none" && engineCanPlay(play.contentType) && !failed.has(own)) {
+    return { url: audioURLFor(track.path, null), contentType: play.contentType, degraded: false, key: own };
   }
-  if (play.variantId && engineCanPlay(play.variantContentType)) {
+  const variant = sourceKey(track, play.variantId);
+  if (play.variantId && engineCanPlay(play.variantContentType) && !failed.has(variant)) {
     return {
       url: audioURLFor(track.path, play.variantId),
       contentType: play.variantContentType,
       degraded: true,
+      key: variant,
     };
   }
   // Engine-dependent with no variant: attempt it anyway. canPlayType
   // under-reports (notably ALAC), and a failed attempt costs one
   // request and surfaces a precise error, where refusing up front
   // would hide a track the browser could actually have played.
-  if (play.kind === "engine-dependent") {
-    return { url: audioURLFor(track.path, null), contentType: play.contentType, degraded: false };
+  if (play.kind === "engine-dependent" && !failed.has(own)) {
+    return { url: audioURLFor(track.path, null), contentType: play.contentType, degraded: false, key: own };
   }
   return null;
 }
 
+// The sources this page's browser confirmed it cannot decode (B1021), each a
+// row's path and the variant its play names (sourceKey, never a URL), until
+// the page reloads: a source replaced at the same path and variant too.
+const failed = new Set();
+const sourceKey = (track, variantId) => `${track.path}\n${variantId || ""}`;
+
+/** markUnplayable records the source resolvePlayable chose, confirmed undecodable here. */
+export function markUnplayable(source) {
+  if (source) failed.add(source);
+}
+
+/** How many sources this page has recorded as undecodable. */
+export const failures = () => failed.size;
+
 /** Short reason for the "can't play here" chip. */
 export function unplayableReason(track) {
   if (!track || !track.play) return "";
-  if (track.play.kind === "none") {
+  if (track.play.kind === "none" || failed.has(sourceKey(track, null))) {
     return track.isDsd ? "DSD — not playable in a browser" : "Not playable in a browser";
   }
   return "May not play in this browser";
+}
+
+// ---- The bridge's player (B634) ----
+
+const DSD_RATES = { 2822400: "DSD64", 5644800: "DSD128", 11289600: "DSD256", 22579200: "DSD512" };
+
+/** "DSD128" for a DSD rate in Hz, "DSD" for one this table does not name. */
+export function dsdName(rateHz) {
+  return DSD_RATES[rateHz] || "DSD";
+}
+
+/** Why the bridge's player does not play a track: the row's bridge.reason (§6.7). */
+const BRIDGE_WHY = {
+  routed: "On another server: the bridge's player plays this bridge's own files",
+  sacd_virtual_track: "An SACD image's track: the bridge's player plays it from the image's own files",
+  unknown_container: "WavPack or Monkey's Audio: the bridge's player does not play it",
+  lossy_refused: "Lossy: the bridge's player plays lossless files",
+  not_a_container: "Not a file the bridge's player plays",
+  dsd_rate_not_played: "A DSD rate the bridge's DAC does not take",
+};
+
+export function bridgeWhy(reason) {
+  return BRIDGE_WHY[reason] || (reason ? `Not playable on the bridge's player (${reason})` : "Not playable on the bridge's player");
+}
+
+/**
+ * The chip a row carries for the bridge's player: its DSD way ("DSD64,
+ * native", "DSD128, DoP", "DSD256, converted to PCM": converted is never
+ * called bit-exact), nothing for PCM it plays, or why it does not.
+ */
+export function bridgeWayChip(track) {
+  const b = track?.bridge;
+  if (!b) return "";
+  switch (b.way) {
+    case "native": return `${dsdName(track.rateHz)}, native`;
+    case "dop": return `${dsdName(track.rateHz)}, DoP`;
+    case "converted": return `${dsdName(track.rateHz)}, converted to PCM`;
+    case "pcm": return "";
+  }
+  return bridgeWhy(b.reason);
+}
+
+/**
+ * The one decision of a row's playability for the chosen output (§7.6):
+ * the browser's (its play field, as it always was) or the bridge's player's
+ * (its bridge field, which the catalog carries while the player runs). It
+ * answers whether the row plays, and the chip it carries when it does not,
+ * or the way it plays on the bridge.
+ *
+ * A row plays here where the queue plays it (resolvePlayable: its own file
+ * this browser's decoder takes, its fresh variant, or an engine-dependent
+ * attempt), so the row, the album's count line and its controls agree with
+ * what Play does. One that does not says why, and beside it what the
+ * bridge's player does with it, by its catalog way (B1021): converted is said
+ * so, never bit-exact.
+ */
+export function playFor(track, output) {
+  const b = track?.bridge;
+  if (output === "bridge") {
+    if (!b) return { playable: false, chip: "The bridge's player has not said what it plays", why: true };
+    if (b.way === "none") return { playable: false, chip: bridgeWhy(b.reason), why: true };
+    return { playable: true, chip: bridgeWayChip(track), why: false };
+  }
+  const playable = resolvePlayable(track, () => "") !== null;
+  if (playable) return { playable, chip: "", why: false };
+  const way = b && b.way !== "none" ? bridgeWayChip(track) : null;
+  const there = way === null ? "" : ` · the bridge's player plays it${way ? ` (${way})` : ""}`;
+  return { playable, chip: (unplayableReason(track) || "Not playable in a browser") + there, why: true };
+}
+
+// The bridge's player's ways, the better first (B1023): DSD as itself, PCM as
+// itself, then DSD converted to PCM, which is never bit-exact.
+const WAY_RANK = { native: 4, dop: 3, pcm: 2, converted: 1 };
+
+/**
+ * rankFor is what an album's edition order asks of a row on the output chosen
+ * (B1023), by the decisions it plays by: null where it does not play there
+ * (playFor), else its terms, the greater first. On the bridge's player its
+ * way, then a DSD way's 1-bit rate or PCM's depth and rate; in this browser
+ * its own file before a variant (resolvePlayable's degraded: an own lossy file
+ * before a lossless copy), then the depth and the rate of what plays.
+ */
+export function rankFor(track, output) {
+  if (!playFor(track, output).playable) return null;
+  if (output === "bridge") {
+    const way = track.bridge.way;
+    return way === "pcm" ? [WAY_RANK.pcm, track.bits || 0, track.rateHz || 0] : [WAY_RANK[way] || 0, track.rateHz || 0, 0];
+  }
+  const v = resolvePlayable(track, () => "").degraded ? track.play : null;
+  return [v ? 0 : 1, (v ? v.variantBits : track.bits) || 0, (v ? v.variantRateHz : track.rateHz) || 0];
+}
+
+/**
+ * The bar's chip for what the bridge's DAC receives (§4.3): the codec and
+ * the PCM it is, or the DSD rate and its way. Converted DSD says so, and is
+ * never called bit-exact.
+ */
+export function signalChip(track, signal) {
+  if (!track) return "";
+  // The backend names native DSD's transport by no word at all ("").
+  const kind = signal?.transport || "";
+  const rate = track.rateHz;
+  const dsd = track.codec === "DSD" || track.bits === 1;
+  if (dsd || kind === "dop" || kind === "converted") {
+    const name = dsdName(rate);
+    if (signal && (kind === "" || kind === "native")) return `${name} native`;
+    if (kind === "dop") return `${name} DoP`;
+    if (kind === "converted") {
+      const khz = signal.rateHz ? (signal.rateHz / 1000).toFixed(signal.rateHz % 1000 ? 1 : 0) : "";
+      return khz ? `${name} converted to PCM ${khz}/${signal.validBits || ""}`.replace(/\/$/, "") : `${name} converted to PCM`;
+    }
+    return name;
+  }
+  const chip = formatChip({ codec: track.codec, rateHz: rate, bits: track.bits });
+  return track.channels > 2 ? `${chip} · ${track.channels} ch` : chip;
 }
 
 /**
