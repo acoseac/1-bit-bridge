@@ -1005,7 +1005,7 @@ The long form of `output.md`'s second bullet under "The player's DSD check (B728
 
   It is inert: no `init`; nothing in production calls `Check`, `StopCheck`, `CloseChecks` or `CheckStatus`; building a backend starts no goroutine or timer of it; and every branch it adds to a shared path (`hold`, the probe's and the tone's slots, `takeLease`, `ToneOutput`, the refresh's reconciliation, containment) is taken only while a check holds the slot (`b.checking`), a no-op otherwise. PR 4 wires the check only on these guarantees: complete admission, identity, containment and cleanup.
 
-  The tests through the real sinks live in `internal/alsapcm` (package `alsapcm_test`), where the fake kernel is, as the tone's backend tests do, and the slot's steps in `internal/player/playback`. The check's panic rows take the opening worker's panic, with a confirmed release and with a failed one.
+  The tests through the real sinks live in `internal/alsapcm` (package `alsapcm_test`), where the fake kernel is, as the tone's backend tests do, and the slot's steps in `internal/player/playback`. Two of the check's cases inject the opening worker's panic, one with its release confirmed and one with its close failing.
 
   Residuals: nothing in serve can start, stop or answer a check until PR 4; a listen of the chime on a real DAC is owed before any route exposes it; the preparation's bound is unmeasured on a Pi 4.
 

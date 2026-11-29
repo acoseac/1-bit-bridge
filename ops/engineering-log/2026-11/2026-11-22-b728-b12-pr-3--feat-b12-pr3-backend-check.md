@@ -154,8 +154,8 @@ Three of the brief's rows took a shape the code at the base required:
   plays`, `failed` `release_unconfirmed`); `output_gone` is the word of a disconnect the cleanup
   confirms: `Locate`'s failure and the node gone at its open (`TestEveryEndOfTheCheckEndsItWithinItsBound`).
 
-W1's panic rows take the opening worker's panic (`unit.panics`), with a confirmed release and with
-a failed one.
+Two cases inject the opening worker's panic (`unit.panics`): one with its release confirmed, one
+with its close failing.
 
 ### Red first, against the draft
 
