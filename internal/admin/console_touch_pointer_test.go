@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -335,8 +336,11 @@ func TestMoresColumnsKeepTheTitlesSquare(t *testing.T) {
 // height, and that the times keep their words' width: a time past an hour
 // (h:mm:ss) shrank to its 3.2em minimum and ran its words over the seek, and
 // at 1024 by 500 the seek was 40.9px wide, 25.9px beside a classic scrollbar.
-// No rule from 769px hides the seek or its row with More open. Its width in a
-// window is the browser's measurement, which no Go guard can see.
+// No rule in a block whose query names a coarse pointer, whatever else it
+// names and in whatever order, hides the seek or its row with More open, the
+// short window's block among them; the phone's own hiding up to 768px names
+// no pointer and is the phone's. Its width in a window is the browser's
+// measurement, which no Go guard can see.
 func TestMoresSeekTakesAFingerBothWays(t *testing.T) {
 	const wide = "(any-pointer: coarse) and (min-width: 769px)"
 	if !anyRule(mediaRulesOf(t, "static/player.css", wide), ".npbar-more .np-seek", "min-width", "44px") {
@@ -349,17 +353,61 @@ func TestMoresSeekTakesAFingerBothWays(t *testing.T) {
 	if !anyRule(touchRulesOf(outsideMedia(css)), ".np-time", "flex-shrink", "0") {
 		t.Error("a time shrinks below its words' width, so a time past an hour runs over the seek")
 	}
-	for _, b := range cssMediaBlocks(css, wide) {
+	queries, blocks := coarseMediaBlocks(css)
+	for _, q := range []string{"(any-pointer: coarse)", wide, wide + " and (max-height: 500px)"} {
+		if !slices.Contains(queries, q) {
+			t.Fatalf("the scan of the coarse pointer's blocks did not reach %s (it read %q): the reader has stopped finding them", q, queries)
+		}
+	}
+	for i, b := range blocks {
 		for _, r := range touchRulesOf(b) {
 			for _, s := range strings.Split(r.sel, ",") {
 				s = strings.TrimSpace(s)
 				hides := r.declares("display", "none") && (strings.HasSuffix(s, ".np-seek") || strings.HasSuffix(s, ".np-scrub"))
 				if hides && !strings.Contains(s, ":not(.npbar-more)") {
-					t.Errorf("%s hides the seek with More open (%s { %s })", wide, s, strings.TrimSpace(r.decl))
+					t.Errorf("%s hides the seek with More open (%s { %s })", queries[i], s, strings.TrimSpace(r.decl))
 				}
 			}
 		}
 	}
+}
+
+// coarsePointerQuery is a media query's clause on a coarse pointer, any
+// pointer's or the main one's, in either case.
+var coarsePointerQuery = regexp.MustCompile(`(?i)\b(any-)?pointer\s*:\s*coarse\b`)
+
+// coarseMediaBlocks is the body of every @media block of css whose query
+// names a coarse pointer, whatever else the query names and in whatever
+// order, a block inside another's included, each beside its query.
+func coarseMediaBlocks(css string) (queries, blocks []string) {
+	for i := strings.Index(css, "@media"); i >= 0; {
+		open := strings.IndexByte(css[i:], '{')
+		if open < 0 {
+			break
+		}
+		open += i
+		query := strings.TrimSpace(css[i+len("@media") : open])
+		depth, j := 0, open
+		for ; j < len(css); j++ {
+			if css[j] == '{' {
+				depth++
+			} else if css[j] == '}' {
+				if depth--; depth == 0 {
+					break
+				}
+			}
+		}
+		if coarsePointerQuery.MatchString(query) {
+			queries = append(queries, query)
+			blocks = append(blocks, css[open+1:j])
+		}
+		next := strings.Index(css[open+1:], "@media")
+		if next < 0 {
+			break
+		}
+		i = open + 1 + next
+	}
+	return queries, blocks
 }
 
 // outsideMedia is css with every @media block, its query included, taken out.
