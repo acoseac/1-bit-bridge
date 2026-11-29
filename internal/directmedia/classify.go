@@ -65,8 +65,9 @@ type LearnedFacts interface {
 
 // State is what the classifier decides from.
 type State struct {
-	// Snapshot is the Reader's last snapshot; nil decides as a state
-	// nothing was read of: every migrated original refused.
+	// Snapshot is the Reader's last snapshot, never nil from a Reader; nil
+	// decides as a state nothing was read of: every request but a routed
+	// track's and a rendition's refused.
 	Snapshot *Snapshot
 	// Learned is the facts learned from the signer; nil for none.
 	Learned LearnedFacts

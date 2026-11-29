@@ -213,9 +213,9 @@ type PolicyReading struct {
 // HoldState is the library hold's state.
 type HoldState string
 
-// The library hold's states. Unknown fails closed: PR 3b's byte routes and
-// B1's copy route are to refuse it with 503 policy_unavailable, never with
-// the held message.
+// The library hold's states. Unknown fails closed: the byte routes refuse
+// it with 503 policy_unavailable (Classify), as B1's copy route is to,
+// never with the held message.
 const (
 	HoldActive   HoldState = "active"
 	HoldHeld     HoldState = "held"
