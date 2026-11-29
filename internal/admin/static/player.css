@@ -1760,6 +1760,14 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
   .npbar:not(.npbar-more):not(.npbar-empty) .np-rail { display: block; }
   .npbar.npbar-more { grid-template-areas: "now now extra" "ctl ctl ctl" "scrub scrub scrub"; row-gap: var(--space-2); }
   .npbar-more .np-transport { justify-content: center; }
+  /* More's format chip: a box 9em wide, its whole text on two lines at
+   * most, its lines ending by the extras. On one line the extras' auto
+   * column took its whole width first, and the bridge's "DSD converted to
+   * PCM 176.4/24" (195px in DejaVu Sans) left the words' block of a 1024px
+   * player page's bar 0px, the title link no square and the cover over the
+   * chip; the short window's extras, beside the times, ran the chip over
+   * them (CON025). */
+  .npbar-more .np-chip { max-width: 9em; white-space: normal; text-align: end; }
 }
 /* A phone held sideways, or a touch laptop's short window, 500px tall or
  * less, where More's three rows would take a third of the window: two, in two
