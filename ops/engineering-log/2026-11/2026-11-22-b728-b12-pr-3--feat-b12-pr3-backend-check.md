@@ -154,15 +154,9 @@ Three of the brief's rows took a shape the code at the base required:
   plays`, `failed` `release_unconfirmed`); `output_gone` is the word of a disconnect the cleanup
   confirms: `Locate`'s failure and the node gone at its open (`TestEveryEndOfTheCheckEndsItWithinItsBound`).
 
-The sink's writer's panic is not among the cleanup's rows: on the check's path the native writer
-reads the fake's clock first under the sink's lock (`beginReleaseLocked`, from `setNativeError` or
-`beginRelease`), so `PanicAtNextClockRead` fires with `s.mu` held, `setNativeError` (no deferred
-unlock) leaves it held, and `loopNative`'s recover deadlocks on it in `setNativeError(fault)` while
-the check's `WriteDSD` waits on the same lock: two such rows hung to their 20 s watchdog in the first
-run, their goroutine dumps showing both goroutines in `sync.Mutex.Lock` on the sink's lock beneath
-the panic's frame in `beginReleaseLocked`. That is B12 PR 0's residual, not this PR's to change; W1's panic rows
-take the opening worker's panic (`unit.panics`), which PR 0 contains, with a confirmed release and
-with a failed one.
+The sink's writer's panic is not among the cleanup's rows (see the backlog entry B987); W1's panic
+rows take the opening worker's panic (`unit.panics`), which PR 0 contains, with a confirmed release
+and with a failed one.
 
 ### Red first, against the draft
 
@@ -315,8 +309,7 @@ given back only once the cleanup has answered, the device fenced where its own r
 - Nothing in serve can start, stop or answer a check until PR 4.
 - A listen of the chime as built on a real DAC is owed before any route exposes the check.
 - The preparation's bound is unmeasured on a Pi 4 (above).
-- The native writer's panic under the sink's lock (above) is B12 PR 0's, to go with backlog B987's
-  residuals.
+- B12 PR 0's residuals: backlog B987.
 - A DAC unplugged while the chime plays fences the device until serve restarts, as a native
   session's unplug does (`releaseNative` keeps the DROP's and HW_FREE's `ENODEV`): a scratch test
   overlaid into `internal/alsapcm` (not kept) played native DSD64 through the engine, unplugged the
@@ -485,5 +478,5 @@ control ran again against predictions written before that pass:
 
 - A panic in `reserveCheck`'s deferred stop after admission (above): the real stop does not panic.
 - The residuals above, unchanged: nothing in serve can start, stop or answer a check until PR 4; the
-  chime's listen on a real DAC; the preparation's bound on a Pi 4; B12 PR 0's writer panic under the
-  sink's lock (backlog B987); a native unplug that fences the device as a native session's does.
+  chime's listen on a real DAC; the preparation's bound on a Pi 4; B12 PR 0's residuals (backlog
+  B987); a native unplug that fences the device as a native session's does.

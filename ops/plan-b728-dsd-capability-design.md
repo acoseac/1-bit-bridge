@@ -510,8 +510,8 @@ The choice is the DAC's own, or the state's `defaultMode` for a DAC with none (�
   `listener_rejected`, `dop_gain_unverifiable`, `dop_gain_not_unity`, `dop_confirmation_required`,
   `dsd_rate_above_choice`.
 - **`native_check_required` carries a candidate** (B12 PR 3, round 3): the plan the row's
-  explicit `native` gives at r once the DAC is vouched for (`decide` asked again with vouched
-  true), where that is native: native offered, no rejection, r ≤ `maxBitRate`. The bridge's blind
+  explicit `native` gives at r once the DAC is vouched for (`explicitNative` asked again with
+  vouched true), where that is native: native offered, no rejection, r ≤ `maxBitRate`. The bridge's blind
   spot is asked before the cap, so a rate above it is refused with the same word and carries
   none. No session plays a candidate, which is no row's plan; the DSD check of native at r plays it
   alone (§6.2), so the listener's clean answer at r that makes it the row's plan can be earned on

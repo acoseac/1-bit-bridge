@@ -32,8 +32,11 @@ no base line changed, but for the plan's row:
   (PR 0's), once, then B1022's long form of the player checklist, the order of their pointers
   in the merged `.claude/rules/output.md`. At the file's end: B1022's section, PR 0's once,
   then PR 3's whole, the order they merged in, which is main's file with PR 3's section after
-  it. The file has no merge attribute (`git check-attr merge` answers unspecified), so git
-  merges it as any other text, and showed both blocks.
+  it. The repository sets no merge attribute for the file, and the checkout that made the
+  merge set none of its own (`git check-attr merge` answered unspecified there), so git merged
+  it as any other text and showed both blocks. A checkout can set one in its own
+  `.git/info/attributes`; one that sets `merge=union` for it keeps both sides' lines with no
+  conflict shown, which can repeat a block.
 - `ops/b470-native-qualification.md`, at its end: main's "Version 58 covers B728 B12 PR 0
   merged with version 57's tree" paragraph in place of this branch's "Version 57 covers B728
   B12 PR 0 (2026-11-22)", the very lines PR 0's renumbering (`77a8eeba`) replaced with it,
