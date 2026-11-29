@@ -130,12 +130,13 @@ func TestTheOutputMenuScrollsRatherThanSqueezeAPick(t *testing.T) {
 // may be (CON025) at the source: up to 768px whatever the pointer, and from
 // 769px under a coarse pointer, it is one row of its controls (up to 768px the
 // words, Play and Next, Output and More, over the times' row; from 769px the
-// words, the transport, the times with the seek between them and the extras),
-// each layout leaving out of the folded bar what its row has no room for (the
-// toggles, Previous, Stop, the queue's button and Mute up to 768px; the
-// toggles, Mute, the volume and the chip from 769px), which its More lays out
-// again in rows of the bar's own nodes, by one template and one override after
-// it for a window 500px tall or less, so no window height falls between two
+// words, Previous, Play and Next, the extras, the rail on its top edge), each
+// layout leaving out of the folded bar what its row has no room for (the
+// toggles, Previous, Stop, the queue's button and Mute up to 768px; the times
+// and the seek, the toggles, Stop, Mute, the volume and the chip from 769px,
+// where a player page's bar can be 556px wide), which its More lays out again
+// in rows of the bar's own nodes, by one template and one override after it
+// for a window 500px tall or less, so no window height falls between two
 // blocks (500.5px fell between 500 and 501). More is no control of the bar's
 // three zones or of the empty strip, and the rows B1021 gave the folded bar
 // under a coarse pointer from 641px and on a phone up to 480px are gone.
@@ -152,7 +153,7 @@ func TestTheBarIsOneRowAndItsMoreLaysOutTheRest(t *testing.T) {
 		leaves []string
 	}{
 		{phone, []string{"now ctl extra", "scrub scrub scrub"}, []string{".np-btn-toggle", ".np-prev", ".np-stop", ".np-queue-toggle", ".np-mute"}},
-		{wide, []string{"now ctl scrub extra"}, []string{".np-btn-toggle", ".np-mute", ".np-vol", ".np-chip"}},
+		{wide, []string{"now ctl extra"}, []string{".np-scrub", ".np-btn-toggle", ".np-stop", ".np-mute", ".np-vol", ".np-chip"}},
 	} {
 		rules := mediaRulesOf(t, "static/player.css", c.query)
 		if areas, rows := areasOf(rules, ".npbar"); strings.Join(rows, "|") != strings.Join(c.rows, "|") {
@@ -172,8 +173,12 @@ func TestTheBarIsOneRowAndItsMoreLaysOutTheRest(t *testing.T) {
 			}
 		}
 	}
-	if !anyRule(mediaRulesOf(t, "static/player.css", wide), ".npbar", "grid-template-columns", "minmax(0, 1fr) auto minmax(0, 1fr) auto") {
-		t.Error("from 769px under a coarse pointer the words and the times do not share the row's room the transport and the extras leave")
+	wideRules := mediaRulesOf(t, "static/player.css", wide)
+	if !anyRule(wideRules, ".npbar", "grid-template-columns", "minmax(0, 1fr) auto auto") {
+		t.Error("from 769px under a coarse pointer the words do not take the row's room the transport and the extras leave")
+	}
+	if !anyRule(wideRules, ".npbar:not(.npbar-more):not(.npbar-empty) .np-rail", "display", "block") {
+		t.Error("from 769px under a coarse pointer the folded bar, holding no seek, does not show where the track is on its rail")
 	}
 	for _, c := range []struct {
 		query string

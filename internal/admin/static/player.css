@@ -1125,7 +1125,9 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
   .detail-album .album-editions, .detail-album .album-parts, .detail-album .detail-head > p { grid-column: 1 / -1; }
   .detail-album .edition-picker { margin-top: 0; }
   .detail-album .edition-picker, .detail-album .edition-options { width: 100%; }
-  .detail-album .edition-btn { flex: 1 1 6rem; }
+  /* Each option its words' width, the row's room shared out, so a long label
+   * takes a row of its own: two of them side by side wrapped to seven lines. */
+  .detail-album .edition-btn { flex: 1 1 auto; }
   .detail-album .detail-actions { margin-top: 0; }
   .detail-album .detail-actions .btn-primary { flex: 1 1 100%; min-height: 48px; }
 }
@@ -1710,20 +1712,23 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
   .np-seek, .np-vol { height: 44px; }
 }
 
-/* The bar under a finger from 769px (CON025): one row, the words, the
- * transport, the times with the seek between them and the extras, its 44px
- * buttons 8px apart, in auto columns beside the words' and the times' shares;
- * what the row has no room for (the toggles, Mute, the volume a pointer that
- * hovers keeps, the chip) More lays out again. B1021 gave the bar three rows
- * from 641px, since its three zones' centre had 265px of the 316px the
- * bridge's transport needs at 834px; More's rows are those, the words beside
- * the extras, the transport, then the times, by one template and one override
- * after it, so no window height falls between two blocks. Up to 768px the
- * phone's row is any pointer's (above). */
+/* The bar under a finger from 769px (CON025): one row, the words, Previous,
+ * Play and Next, the bridge's Queue, Output and More, its 44px buttons 8px
+ * apart, the 2px rail on its top edge where the track is; what the row has no
+ * room for (the times and the seek, the toggles, Stop, Mute, the volume a
+ * pointer that hovers keeps, the chip) More lays out again. On a player page
+ * the bar starts after the Browse band, and from 1024px the sidebar too, so a
+ * tablet's bar can be 556px wide: a row that also held the times, the seek
+ * and Stop left the bridge's title 4px there, and at 820px 34px with a seek
+ * of 4px. B1021 gave the bar three rows from 641px, since its three zones'
+ * centre had 265px of the 316px the bridge's transport needs at 834px; More's
+ * rows are those, the words beside the extras, the transport, then the times,
+ * by one template and one override after it, so no window height falls
+ * between two blocks. Up to 768px the phone's row is any pointer's (above). */
 @media (any-pointer: coarse) and (min-width: 769px) {
   .npbar {
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; column-gap: var(--space-3);
-    grid-template-areas: "now ctl scrub extra";
+    grid-template-columns: minmax(0, 1fr) auto auto; column-gap: var(--space-3);
+    grid-template-areas: "now ctl extra";
   }
   .np-center { display: contents; }
   .np-now { grid-area: now; }
@@ -1731,12 +1736,10 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
   .np-scrub { grid-area: scrub; }
   .np-extra { grid-area: extra; }
   .np-more { display: grid; }
-  .npbar:not(.npbar-more) .np-btn-toggle, .npbar:not(.npbar-more) .np-mute,
-  .npbar:not(.npbar-more) .np-vol, .npbar:not(.npbar-more) .np-chip { display: none; }
-  .npbar.npbar-more {
-    grid-template-columns: minmax(0, 1fr) auto auto; row-gap: var(--space-2);
-    grid-template-areas: "now now extra" "ctl ctl ctl" "scrub scrub scrub";
-  }
+  .npbar:not(.npbar-more) .np-scrub, .npbar:not(.npbar-more) .np-btn-toggle, .npbar:not(.npbar-more) .np-stop,
+  .npbar:not(.npbar-more) .np-mute, .npbar:not(.npbar-more) .np-vol, .npbar:not(.npbar-more) .np-chip { display: none; }
+  .npbar:not(.npbar-more):not(.npbar-empty) .np-rail { display: block; }
+  .npbar.npbar-more { grid-template-areas: "now now extra" "ctl ctl ctl" "scrub scrub scrub"; row-gap: var(--space-2); }
   .npbar-more .np-transport { justify-content: center; }
 }
 /* A phone held sideways, or a touch laptop's short window, 500px tall or

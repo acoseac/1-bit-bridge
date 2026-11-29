@@ -102,7 +102,9 @@ func areasOf(rules []touchRule, sel string) (areas string, rows []string) {
 // lands only at its change, which WebKit fires after no touch) and the elapsed
 // and total times at its two ends, read-only, the 2px rail standing between
 // them in that row, which no rule hides up to 768px and one hides from 769px,
-// where the seek shows; above it the bar's controls are one row at every width
+// where the seek shows (a coarse pointer's folded bar, which holds no seek
+// there, shows it on its top edge: TestTheBarIsOneRowAndItsMoreLaysOutTheRest);
+// above it the bar's controls are one row at every width
 // up to 768px (the words beside the transport and the extras), which no rule
 // up to 640px, 480px or 359px lays out in rows of its own (B1021 gave the
 // words a row over the transport up to 480px); and the bar's buttons up to
