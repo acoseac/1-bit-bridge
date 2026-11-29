@@ -24,10 +24,8 @@ import (
 
 // The API's byte routes with direct media on (backlog B1004 PR 3b),
 // through Server.Handler(), the chain production runs, over a stand-in for
-// the state reader on a clock the test moves; no sleeps.
-
-// dmAt is the instant the fixtures' state is read at.
-var dmAt = time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+// the state reader on the wall clock, which a real transport's deadline
+// is set on, moved ahead of it by the test; no sleeps.
 
 // dmFixture is a bridge with direct media on over two roots, R2 the media
 // host's mount and Other outside it, a rendition of a small original, and
@@ -63,7 +61,8 @@ func dmSnapshot(now time.Time) *directmedia.Snapshot {
 }
 
 // newDMFixture is the fixture, its transports' deadlines deadline's (nil
-// for the response's own).
+// for the response's own, at the wall times the stand-in's clock stands
+// for).
 func newDMFixture(t *testing.T, deadline func(http.ResponseWriter) directmedia.WriteDeadline) *dmFixture {
 	t.Helper()
 	dir := t.TempDir()
@@ -106,17 +105,15 @@ func newDMFixture(t *testing.T, deadline func(http.ResponseWriter) directmedia.W
 	if err != nil {
 		t.Fatal(err)
 	}
-	fx := &dmFixture{t: t, dir: dir, r2: r2, facts: directmediafake.NewFacts(dmAt, dmSnapshot(dmAt)), token: token}
+	fx := &dmFixture{t: t, dir: dir, r2: r2, facts: directmediafake.NewWallFacts(dmSnapshot(time.Now())), token: token}
 	fx.learned = directmedia.NewLearned(fx.facts.Now)
-	fx.counters = directmedia.NewCounters(dmAt)
-	guard := directmedia.NewGuard(directmedia.GuardConfig{Facts: fx.facts, Polls: fx.facts, Now: fx.facts.Now,
-		Learned: fx.learned, Counters: fx.counters, LibraryRoot: r2, Deadline: deadline})
+	fx.counters = directmedia.NewCounters(fx.facts.Now())
 	cfg := &config.Config{LibraryRoots: []string{r2, other}, ListenAddress: ":7788", LibraryName: "DM"}
 	fx.srv = New(cfg, store, nil, "AB:CD").
 		WithUpscale(func() bool { return true }, variants).
 		WithUPnPRouting(routing).
-		WithUPnPHostResolver(&stubHostResolver{host: u.Host, ok: true}).
-		WithDirectMedia(guard)
+		WithUPnPHostResolver(&stubHostResolver{host: u.Host, ok: true})
+	fx.rewire(deadline)
 	fx.hs = httptest.NewServer(fx.srv.Handler())
 	t.Cleanup(fx.hs.Close)
 	return fx
@@ -219,7 +216,7 @@ func TestAHeldLibraryRefusesAnEligibleOriginalOnBothRoutes(t *testing.T) {
 	for _, st := range states {
 		for _, q := range routes {
 			t.Run(st.name+": "+q.method+" "+q.target, func(t *testing.T) {
-				fx.facts = directmediafake.NewFacts(dmAt, nil)
+				fx.facts = directmediafake.NewWallFacts(nil)
 				fx.rewire(nil)
 				fx.set(st.change)
 				fx.facts.Advance(st.after)
@@ -240,11 +237,14 @@ func TestAHeldLibraryRefusesAnEligibleOriginalOnBothRoutes(t *testing.T) {
 	}
 }
 
-// rewire rebuilds the fixture's server over its stand-in now, keeping the
-// rest.
+// rewire hands the fixture's server a guard over its stand-in now, its
+// transports' deadlines deadline's, nil for the response's own.
 func (fx *dmFixture) rewire(deadline func(http.ResponseWriter) directmedia.WriteDeadline) {
-	fx.srv.directMedia = directmedia.NewGuard(directmedia.GuardConfig{Facts: fx.facts, Polls: fx.facts, Now: fx.facts.Now,
-		Learned: fx.learned, Counters: fx.counters, LibraryRoot: fx.r2, Deadline: deadline})
+	if deadline == nil {
+		deadline = fx.facts.WallDeadline
+	}
+	fx.srv.WithDirectMedia(directmedia.NewGuard(directmedia.GuardConfig{Facts: fx.facts, Polls: fx.facts, Now: fx.facts.Now,
+		Learned: fx.learned, Counters: fx.counters, LibraryRoot: fx.r2, Deadline: deadline}))
 }
 
 // TestAHeldLibraryServesEveryClassButTheEligibleOne: under the same held

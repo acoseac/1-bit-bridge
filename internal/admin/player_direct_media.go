@@ -45,7 +45,12 @@ type errorCodeMark struct{ http.ResponseWriter }
 
 func (m *errorCodeMark) Unwrap() http.ResponseWriter { return m.ResponseWriter }
 
-func (m *errorCodeMark) Flush() { _ = http.NewResponseController(m.ResponseWriter).Flush() }
+func (m *errorCodeMark) Flush() { _ = m.FlushError() }
+
+// FlushError hands on the flush's error, which the library hold's guard reads.
+func (m *errorCodeMark) FlushError() error {
+	return http.NewResponseController(m.ResponseWriter).Flush()
+}
 
 // markedForErrorCodes reports whether w, or a writer it wraps, carries the
 // mark.

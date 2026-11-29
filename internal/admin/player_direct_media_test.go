@@ -317,3 +317,29 @@ func receiveWithin[T any](t *testing.T, ch <-chan T, what string) T {
 	var zero T
 	return zero
 }
+
+// consoleFlushWriter is a transport that takes a write deadline and whose
+// flush answers err.
+type consoleFlushWriter struct {
+	*httptest.ResponseRecorder
+	err error
+}
+
+func (w *consoleFlushWriter) SetWriteDeadline(time.Time) error { return nil }
+
+func (w *consoleFlushWriter) FlushError() error { return w.err }
+
+// TestAConsoleFlushTheDeadlineEndsCutsTheBody: an eligible original the
+// console plays through its handler, the library hold admitting it, its
+// end's flush ended by the write deadline through every writer of the
+// console's chain: the body is cut, as a write the deadline ends is.
+func TestAConsoleFlushTheDeadlineEndsCutsTheBody(t *testing.T) {
+	p := newPlayerDM(t, directmedia.ResponseDeadline)
+	req := httptest.NewRequest(http.MethodGet, "/api/player/audio?path="+playerDMSmall, nil)
+	req.RemoteAddr = "127.0.0.1:1"
+	req.Host = testConsoleHost
+	w := &consoleFlushWriter{ResponseRecorder: httptest.NewRecorder(), err: os.ErrDeadlineExceeded}
+	if v := receiveWithin(t, directmediafake.ServeAsync(p.srv.Handler(), w, req), "the handler's end"); v != http.ErrAbortHandler {
+		t.Fatalf("the handler ended with %v after answering %d, want it aborted", v, w.Code)
+	}
+}

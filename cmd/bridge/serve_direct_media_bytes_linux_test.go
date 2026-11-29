@@ -13,10 +13,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/directmedia"
+	"github.com/acoseac/1-bit-bridge/internal/doctor"
 )
 
 // Serve's byte routes beside its direct-media state (backlog B1004 PR 3b),
@@ -340,5 +343,59 @@ func occupyMetricsSocket(t *testing.T, path string, listener bool) func() error 
 			return fmt.Errorf("the occupying listener is not reachable: %w", err)
 		}
 		return c.Close()
+	}
+}
+
+// TestBridgeDoctorTiesTheMetricsSocketToTheServeOfItsDataDir: bridge
+// doctor takes the metrics socket for its bridge's only where the process
+// listening on it is the serve the data dir's server.pid names: another
+// process of this user listening there does not serve it, a fail; a socket
+// this user may not connect to, or a data dir that records no serve, leaves
+// it unverified, a warn; the bridge's own socket is ok.
+func TestBridgeDoctorTiesTheMetricsSocketToTheServeOfItsDataDir(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		pid       int // server.pid's, 0 for none
+		noConnect bool
+		status    doctor.Status
+		says      string
+	}{
+		{"the bridge's own", os.Getpid(), false, doctor.OK, "policy version 7 current; the library hold active at epoch 2"},
+		{"another process of this user", os.Getppid(), false, doctor.Fail, "the metrics socket does not serve"},
+		{"a data dir that records no serve", 0, false, doctor.Warn, "is not verified"},
+		{"a socket this user may not connect to", os.Getpid(), true, doctor.Warn, "is not verified"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, trust, put := trustedStateDir(t)
+			put(directmedia.MarkerFile, map[string]any{"schema": 1, "migration": "direct_enabled", "since": "2026-11-24T11:00:00Z"})
+			put(directmedia.PolicyFile, dmEligiblePolicy(7))
+			put(directmedia.HoldFile, holdFileDoc(1, "active", nil, 2))
+			prev := directMediaDoctorTrust
+			directMediaDoctorTrust = trust
+			t.Cleanup(func() { directMediaDoctorTrust = prev })
+			socket := filepath.Join(shortSocketDir(t), "m.sock")
+			occupyMetricsSocket(t, socket, true)
+			if c.noConnect {
+				if err := os.Chmod(socket, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dataDir, root := t.TempDir(), t.TempDir()
+			if c.pid != 0 {
+				if err := os.WriteFile(filepath.Join(dataDir, serverPIDFileName), []byte(strconv.Itoa(c.pid)), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			uid := os.Geteuid()
+			cfg := &config.Config{DataDir: dataDir, LibraryRoots: []string{root}, DirectMedia: config.DirectMediaConfig{
+				Enabled: true, StateDir: dir, SignerUID: &uid, LibraryRoot: root, MetricsSocket: socket}}
+			checks := doctorDirectMedia(cfg)(context.Background())
+			if len(checks) != 1 || checks[0].Status != c.status || !strings.Contains(checks[0].Summary, c.says) {
+				t.Fatalf("the line is %+v, want %s saying %q", checks, c.status, c.says)
+			}
+			if c.status == doctor.OK && strings.Contains(checks[0].Summary, "metrics socket") {
+				t.Errorf("the bridge's own socket is said: %q", checks[0].Summary)
+			}
+		})
 	}
 }

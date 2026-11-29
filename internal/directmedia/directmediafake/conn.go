@@ -25,26 +25,88 @@ type Conn struct {
 	// Partial is how many bytes a write the deadline ends takes.
 	Partial int
 
-	mu       sync.Mutex
-	status   int
-	body     bytes.Buffer
-	writes   int
-	held     bool
-	deadline time.Time
-	cleared  int
+	mu        sync.Mutex
+	status    int
+	body      bytes.Buffer
+	writes    int
+	held      bool
+	flushHeld bool
+	flushErr  error
+	flushN    int
+	deadline  time.Time
+	cleared   int
 
-	entered chan int
-	release chan struct{}
-	poke    chan struct{}
-	sets    chan time.Time
-	looks   chan time.Time
+	entered  chan int
+	release  chan struct{}
+	letFlush chan struct{}
+	flushes  chan int
+	poke     chan struct{}
+	sets     chan time.Time
+	looks    chan time.Time
 }
 
 // NewConn is a transport on f's clock whose writes go through at once.
 func NewConn(f *Facts) *Conn {
 	return &Conn{facts: f, hdr: http.Header{}, entered: make(chan int, 4096),
-		release: make(chan struct{}), poke: make(chan struct{}, 1), sets: make(chan time.Time, 4096),
-		looks: make(chan time.Time, 4096)}
+		release: make(chan struct{}), letFlush: make(chan struct{}), flushes: make(chan int, 4096),
+		poke: make(chan struct{}, 1), sets: make(chan time.Time, 4096), looks: make(chan time.Time, 4096)}
+}
+
+// HoldFlush makes every flush from now hold what the writes took in the
+// transport until the test lets it go (LetFlush), or until a poke finds the
+// deadline passed on the clock, which ends it with the deadline's error.
+func (c *Conn) HoldFlush() {
+	c.mu.Lock()
+	c.flushHeld = true
+	c.mu.Unlock()
+}
+
+// FailFlush makes every flush from now answer err, as a transport whose
+// client went away does.
+func (c *Conn) FailFlush(err error) {
+	c.mu.Lock()
+	c.flushErr = err
+	c.mu.Unlock()
+}
+
+// LetFlush lets the flush held now go, within d, reporting whether one took
+// it.
+func (c *Conn) LetFlush(d time.Duration) bool {
+	select {
+	case c.letFlush <- struct{}{}:
+		return true
+	case <-time.After(d):
+		return false
+	}
+}
+
+// Flushes is each flush's index as it begins.
+func (c *Conn) Flushes() <-chan int { return c.flushes }
+
+// Flush hands on what the writes took; see HoldFlush and FailFlush. A
+// flush that finds the deadline passed answers the deadline's error.
+func (c *Conn) Flush() error {
+	c.mu.Lock()
+	held, err, i := c.flushHeld, c.flushErr, c.flushN
+	c.flushN++
+	c.mu.Unlock()
+	c.flushes <- i
+	for held {
+		select {
+		case <-c.letFlush:
+			return err
+		case <-c.poke:
+			now, expired := c.facts.Now(), c.expired()
+			c.looks <- now
+			if expired {
+				return os.ErrDeadlineExceeded
+			}
+		}
+	}
+	if c.expired() {
+		return os.ErrDeadlineExceeded
+	}
+	return err
 }
 
 // Header is the response's header.
@@ -185,13 +247,12 @@ func (c *Conn) Cleared() int {
 	return c.cleared
 }
 
-// Set bounds the writes to remaining from now on the clock.
-func (c *Conn) Set(remaining time.Duration) error {
-	d := c.facts.Now().Add(remaining)
+// Set bounds the writes to at on the clock.
+func (c *Conn) Set(at time.Time) error {
 	c.mu.Lock()
-	c.deadline = d
+	c.deadline = at
 	c.mu.Unlock()
-	c.sets <- d
+	c.sets <- at
 	return nil
 }
 
@@ -227,13 +288,29 @@ func AcceptDeadline(http.ResponseWriter) directmedia.WriteDeadline { return acce
 
 type acceptDeadline struct{}
 
-func (acceptDeadline) Set(time.Duration) error { return nil }
-func (acceptDeadline) Clear() error            { return nil }
+func (acceptDeadline) Set(time.Time) error { return nil }
+func (acceptDeadline) Clear() error        { return nil }
+func (acceptDeadline) Flush() error        { return nil }
 
 // noDeadline is a writer that reaches no transport.
 type noDeadline struct{}
 
-func (noDeadline) Set(time.Duration) error { return http.ErrNotSupported }
-func (noDeadline) Clear() error            { return http.ErrNotSupported }
+func (noDeadline) Set(time.Time) error { return http.ErrNotSupported }
+func (noDeadline) Clear() error        { return http.ErrNotSupported }
+func (noDeadline) Flush() error        { return http.ErrNotSupported }
+
+// WallDeadline is a Guard's Deadline seam over a real transport for a Guard
+// on f's clock, where f is NewWallFacts': production's ResponseDeadline,
+// each instant set at the wall time it stands for.
+func (f *Facts) WallDeadline(w http.ResponseWriter) directmedia.WriteDeadline {
+	return wallDeadline{WriteDeadline: directmedia.ResponseDeadline(w), f: f}
+}
+
+type wallDeadline struct {
+	directmedia.WriteDeadline
+	f *Facts
+}
+
+func (d wallDeadline) Set(at time.Time) error { return d.WriteDeadline.Set(d.f.Wall(at)) }
 
 var _ directmedia.WriteDeadline = (*Conn)(nil)

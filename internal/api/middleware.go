@@ -126,6 +126,8 @@ type statusWriter struct {
 	// cut is set by direct media's library hold (markCut) on a body it
 	// ended: the response is recorded as cut, its handler aborted.
 	cut bool
+	// unflushed is set by a flush that failed: no completed download.
+	unflushed bool
 }
 
 func (s *statusWriter) WriteHeader(code int) {
@@ -162,7 +164,9 @@ func (s *statusWriter) Flush() {
 // matches the void Flush() above at this level and always returns nil — making
 // the SSE handlers' `if err := rc.Flush(); err != nil` disconnect check dead.
 func (s *statusWriter) FlushError() error {
-	return http.NewResponseController(s.ResponseWriter).Flush()
+	err := http.NewResponseController(s.ResponseWriter).Flush()
+	s.unflushed = s.unflushed || err != nil
+	return err
 }
 
 // Unwrap returns the wrapped ResponseWriter so the stdlib's
@@ -310,7 +314,7 @@ func recordRequest(ctx context.Context, reqLogger *slog.Logger, r, rc *http.Requ
 	// NEVER log the file path here: it lives in the query string the
 	// middleware deliberately omits as PII. request_id (already bound
 	// on reqLogger) correlates this line with the `http` line above.
-	if !sw.cut && (labelPath == "GET /v1/download" || labelPath == "GET /v1/read") &&
+	if !sw.cut && !sw.unflushed && (labelPath == "GET /v1/download" || labelPath == "GET /v1/read") &&
 		(status == http.StatusOK || status == http.StatusPartialContent) &&
 		sw.bytes >= downloadThroughputMinBytes && duration > 0 {
 		// Mbit/s is decimal megabits (10^6 bits/s) by network-telemetry

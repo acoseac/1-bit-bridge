@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"slices"
@@ -26,9 +28,9 @@ var directMediaDoctorTrust directmedia.Trust
 // mirror.enabled are both off; else one line from a reading of the state
 // directory taken now, by a reader that says nothing in the log, as the
 // process the doctor runs in sees it, which the line says it is. Where
-// direct media is on, the reading asks whether a process answers on the
-// metrics socket (PR 3b), as serve's reading asks whether its socket
-// serves, so the line never shows healthy what the classifier refuses.
+// direct media is on, the reading asks whether the bridge's own serve
+// answers on the metrics socket (metricsSocketFound), so the line never
+// shows healthy what the classifier refuses.
 func doctorDirectMedia(cfg *config.Config) func(context.Context) []doctor.Check {
 	return func(context.Context) []doctor.Check {
 		if !cfg.DirectMedia.Enabled && !cfg.Mirror.Enabled {
@@ -39,29 +41,51 @@ func doctorDirectMedia(cfg *config.Config) func(context.Context) []doctor.Check 
 			Owners: cfg.DirectMediaOwners(), CannotRun: cfg.DirectMediaCannotRun(),
 			Trust: directMediaDoctorTrust, Quiet: true,
 		}
+		var unverified string
 		if cfg.DirectMedia.Enabled && !slices.Contains(rc.CannotRun, metricsSocketSetting) {
-			rc.MetricsServing = func() bool { return metricsSocketAnswers(cfg.DirectMedia.MetricsSocket) }
+			rc.MetricsServing = func() (serves bool) {
+				serves, unverified = metricsSocketFound(cfg.DirectMedia.MetricsSocket, cfg.DataDir)
+				return serves
+			}
 		}
 		s := directmedia.New(rc).Poll()
 		uid := os.Geteuid()
 		if directMediaDoctorTrust.BridgeUID != nil {
 			uid = *directMediaDoctorTrust.BridgeUID
 		}
-		return []doctor.Check{directMediaCheck(cfg, s, uid == 0, "a reading taken now: ", time.Now())}
+		c := directMediaCheck(cfg, s, uid == 0, "a reading taken now: ", time.Now())
+		if unverified != "" {
+			c.Summary += "; the metrics socket answers, but that it is this bridge's is not verified: " + unverified
+			if c.Status == doctor.OK {
+				c.Status, c.Hint = doctor.Warn, "run bridge doctor as the bridge's own user while bridge serve runs"
+			}
+		}
+		return []doctor.Check{c}
 	}
 }
 
-// metricsSocketAnswers reports whether a process listens on the metrics
-// socket at path: bridge doctor's reading of whether serve's socket serves,
-// a connection made and closed with nothing sent, which the socket closes
-// unread from any peer but the one it serves.
-func metricsSocketAnswers(path string) bool {
+// metricsSocketFound is bridge doctor's reading of the metrics socket at
+// path, a connection made and closed: it serves where its listener's
+// credentials (SO_PEERCRED) name the serve dataDir's server.pid names, not
+// where nothing or another process listens, and where that cannot be told
+// it is taken to serve, unverified saying why.
+func metricsSocketFound(path, dataDir string) (serves bool, unverified string) {
 	c, err := net.DialTimeout("unix", path, time.Second)
-	if err != nil {
-		return false
+	if errors.Is(err, fs.ErrPermission) {
+		return true, "this user may not connect to it"
+	} else if err != nil {
+		return false, ""
 	}
-	_ = c.Close()
-	return true
+	defer c.Close()
+	pid, err := directmedia.PeerPID(c.(*net.UnixConn))
+	switch serve := recordedServePID(dataDir); {
+	case err != nil:
+		return true, "its listener's credentials cannot be read"
+	case serve == 0:
+		return true, "the data dir records no running bridge serve"
+	default:
+		return pid == serve, ""
+	}
 }
 
 // servingDirectMedia is the console doctor's direct-media line, for the

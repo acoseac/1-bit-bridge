@@ -21,12 +21,45 @@ type Facts struct {
 	mu   sync.Mutex
 	snap *directmedia.Snapshot
 	now  time.Time
+	step time.Duration
+	wall bool          // the clock is the wall's, off ahead of it
+	off  time.Duration // how far Advance moved a wall clock
 	next chan struct{}
+}
+
+// Step makes the clock move on by d after each reading, as a clock does
+// between two of a caller's readings.
+func (f *Facts) Step(d time.Duration) {
+	f.mu.Lock()
+	f.step = d
+	f.mu.Unlock()
 }
 
 // NewFacts is a stand-in at now, holding s.
 func NewFacts(now time.Time, s *directmedia.Snapshot) *Facts {
 	return &Facts{snap: s, now: now, next: make(chan struct{})}
+}
+
+// NewWallFacts is a stand-in on the wall clock, holding s, for a test over
+// a real transport, whose deadline is a wall time: Advance moves its clock
+// ahead of the wall's, and Wall answers the wall time an instant on it
+// stands for.
+func NewWallFacts(s *directmedia.Snapshot) *Facts {
+	return &Facts{snap: s, wall: true, next: make(chan struct{})}
+}
+
+// Wall is the wall time at, an instant on the stand-in's clock, stands for.
+func (f *Facts) Wall(at time.Time) time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return at.Add(-f.off)
+}
+
+func (f *Facts) nowLocked() time.Time {
+	if f.wall {
+		return time.Now().Add(f.off)
+	}
+	return f.now
 }
 
 // Snapshot is the snapshot set last.
@@ -40,14 +73,16 @@ func (f *Facts) Snapshot() *directmedia.Snapshot {
 func (f *Facts) HoldAdmits(epoch int64) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.snap.Hold.AdmitsAt(epoch, f.now)
+	return f.snap.Hold.AdmitsAt(epoch, f.nowLocked())
 }
 
 // Now is the stand-in's clock.
 func (f *Facts) Now() time.Time {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.now
+	now := f.nowLocked()
+	f.now = f.now.Add(f.step)
+	return now
 }
 
 // Next is a channel closed at the next Publish.
@@ -69,7 +104,7 @@ func (f *Facts) Publish(s *directmedia.Snapshot) {
 // Advance moves the clock by d.
 func (f *Facts) Advance(d time.Duration) {
 	f.mu.Lock()
-	f.now = f.now.Add(d)
+	f.now, f.off = f.now.Add(d), f.off+d
 	f.mu.Unlock()
 }
 

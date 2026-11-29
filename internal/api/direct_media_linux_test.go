@@ -19,11 +19,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/directmedia"
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 	"github.com/quic-go/quic-go/http3"
 )
 
@@ -401,4 +403,48 @@ func selfSignedLoopback(t *testing.T) (tls.Certificate, *x509.CertPool) {
 	pool := x509.NewCertPool()
 	pool.AddCert(leaf)
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, pool
+}
+
+// flushFailingWriter is a transport that takes a write deadline and whose
+// flush answers err, as one whose client went away does.
+type flushFailingWriter struct {
+	*httptest.ResponseRecorder
+	err     error
+	flushes int
+}
+
+func (w *flushFailingWriter) SetWriteDeadline(time.Time) error { return nil }
+
+func (w *flushFailingWriter) FlushError() error {
+	w.flushes++
+	return w.err
+}
+
+// TestAFlushThatFailsThroughTheChainEndsNoCompletedDownload: an eligible
+// download through Server.Handler(), the library hold admitting it, its
+// end's flush failing through every writer of the chain as a client gone
+// away fails it: it is not cut, the bytes its writes took stay counted,
+// and the request log records it with no download_complete line.
+func TestAFlushThatFailsThroughTheChainEndsNoCompletedDownload(t *testing.T) {
+	rec := loggingtest.Record(t)
+	fx := newDMFixture(t, nil)
+	metrics := fx.dmMetrics()
+	w := &flushFailingWriter{ResponseRecorder: httptest.NewRecorder(), err: errors.New("the client went away")}
+	req := httptest.NewRequest(http.MethodGet, "/v1/download?path="+dmBig, nil)
+	req.Header.Set("Authorization", "Bearer "+fx.token)
+	req.Header.Set("X-Client-Version", "2.4")
+	before := metrics()
+	fx.srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Body.Len() != dmBigSize || w.flushes == 0 {
+		t.Fatalf("answered %d with %d bytes after %d flushes, want the whole body and its end's flush", w.Code, w.Body.Len(), w.flushes)
+	}
+	if got := classBytes(metrics(), directmedia.ClassEligible) - classBytes(before, directmedia.ClassEligible); got != dmBigSize {
+		t.Errorf("counted %d eligible bytes, want the %d its writes took", got, dmBigSize)
+	}
+	if got := rec.Lines("download_complete"); len(got) != 0 {
+		t.Errorf("a body whose flush failed was recorded as a completed download: %q", got)
+	}
+	if got := rec.Lines("http"); len(got) != 1 || strings.Contains(got[0], "cut=true") {
+		t.Errorf("the access records are %q, want one, not cut", got)
+	}
 }

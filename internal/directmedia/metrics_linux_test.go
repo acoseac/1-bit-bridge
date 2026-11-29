@@ -130,8 +130,8 @@ func TestTheMetricsDocumentIsItsGolden(t *testing.T) {
 
 // TestTheMetricsSocketServesItsOneRouteToItsPeerAlone: the socket is its
 // owner's alone (0600), GET /v1/metrics is its one route (another path 404,
-// another method 405), and a peer of another UID than the one served is
-// closed unread.
+// another method, HEAD among them, 405 with Allow: GET), and a peer of
+// another UID than the one served is closed unread.
 func TestTheMetricsSocketServesItsOneRouteToItsPeerAlone(t *testing.T) {
 	metricsDir(t)
 	f := directmediafake.NewFacts(classifyAt, eligibleSnapshot(classifyAt, 7))
@@ -146,8 +146,10 @@ func TestTheMetricsSocketServesItsOneRouteToItsPeerAlone(t *testing.T) {
 	if resp, _ := getMetrics(t, http.MethodGet, "/v1/other"); resp.StatusCode != http.StatusNotFound {
 		t.Errorf("another path answered %d", resp.StatusCode)
 	}
-	if resp, _ := getMetrics(t, http.MethodPost, "/v1/metrics"); resp.StatusCode != http.StatusMethodNotAllowed {
-		t.Errorf("another method answered %d", resp.StatusCode)
+	for _, method := range []string{http.MethodPost, http.MethodHead} {
+		if resp, _ := getMetrics(t, method, "/v1/metrics"); resp.StatusCode != http.StatusMethodNotAllowed || resp.Header.Get("Allow") != http.MethodGet {
+			t.Errorf("%s answered %d, Allow %q; want 405 and GET alone", method, resp.StatusCode, resp.Header.Get("Allow"))
+		}
 	}
 	metricsDir(t)
 	if _, ok := startMetrics(t, f, c, nil, os.Geteuid()+1); !ok {
@@ -162,6 +164,56 @@ func TestTheMetricsSocketServesItsOneRouteToItsPeerAlone(t *testing.T) {
 	if _, err := io.WriteString(conn, "GET /v1/metrics HTTP/1.1\r\nHost: m\r\n\r\n"); err == nil {
 		if n, err := conn.Read(make([]byte, 64)); n != 0 || err == nil {
 			t.Errorf("a peer of another UID read %d bytes of an answer", n)
+		}
+	}
+}
+
+// TestTwoStartersOfOneSocketPathLeaveTheWinnerServing: round after round,
+// two metrics sockets started at once on one path where a stale socket
+// lies: one serves and the other is refused, the refused one's close
+// leaves the winner's socket answering, and the winner's close leaves the
+// path empty.
+func TestTwoStartersOfOneSocketPathLeaveTheWinnerServing(t *testing.T) {
+	f := directmediafake.NewFacts(classifyAt, eligibleSnapshot(classifyAt, 7))
+	c := dm.NewCounters(classifyAt)
+	for round := 0; round < 20; round++ {
+		metricsDir(t)
+		ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: metricsName, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln.SetUnlinkOnClose(false)
+		_ = ln.Close()
+		var servers [2]*dm.MetricsServer
+		var served [2]bool
+		start, done := make(chan struct{}), make(chan int, 2)
+		for i := range servers {
+			servers[i] = dm.NewMetricsServer(dm.MetricsConfig{Socket: metricsName, Peer: os.Geteuid(), Facts: f,
+				Counters: c, Resolver: "off", Now: f.Now})
+			go func() {
+				<-start
+				served[i] = servers[i].Listen()
+				done <- i
+			}()
+		}
+		close(start)
+		<-done
+		<-done
+		if served[0] == served[1] {
+			t.Fatalf("round %d: the two starters answered %v and %v, want one serving", round, served[0], served[1])
+		}
+		winner, loser := servers[0], servers[1]
+		if served[1] {
+			winner, loser = loser, winner
+		}
+		go winner.Serve()
+		loser.Close()
+		if resp, _ := getMetrics(t, http.MethodGet, "/v1/metrics"); resp.StatusCode != http.StatusOK {
+			t.Fatalf("round %d: the winner's socket answered %d", round, resp.StatusCode)
+		}
+		winner.Close()
+		if _, err := os.Lstat(metricsName); !os.IsNotExist(err) {
+			t.Fatalf("round %d: after the winner's close the path holds %v", round, err)
 		}
 	}
 }

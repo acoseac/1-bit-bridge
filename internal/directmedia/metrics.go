@@ -7,11 +7,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/handshakelog"
 )
 
@@ -23,6 +25,8 @@ import (
 // left at the path by a process that no longer listens is removed; anything
 // else there, a live socket included, is left as it is, and the endpoint
 // stays closed, which refuses the eligible class (Config.MetricsServing).
+// A starter holds <socket>.lock from before it proves a socket stale until
+// its server closes, so two starters never remove each other's socket.
 
 // MetricsConfig is the metrics socket's.
 type MetricsConfig struct {
@@ -50,6 +54,7 @@ type MetricsServer struct {
 	srv     *http.Server
 	ln      *net.UnixListener
 	bound   os.FileInfo // the socket Listen made, as its path named it
+	lock    *os.File    // the lock beside the socket, held while it serves
 	serving atomic.Bool
 	served  chan struct{}
 	said    sync.Map // a peer UID whose refusal was said
@@ -62,7 +67,7 @@ func NewMetricsServer(cfg MetricsConfig) *MetricsServer {
 	}
 	m := &MetricsServer{cfg: cfg, served: make(chan struct{})}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/metrics", m.metrics)
+	mux.HandleFunc("/v1/metrics", m.metrics)
 	m.srv = &http.Server{
 		Handler:           mux,
 		ErrorLog:          handshakelog.ErrorLog(),
@@ -86,6 +91,23 @@ func (m *MetricsServer) Listen() bool {
 			"setting", cannotRunMetricsSocket)
 		return false
 	}
+	lock, err := fsutil.OpenLockFile(filepath.Dir(path), filepath.Base(path)+".lock")
+	if err == nil {
+		if err = fsutil.TryLock(lock); err != nil {
+			_ = lock.Close()
+		}
+	}
+	if err != nil {
+		pkgLog.Warn("direct media: another starter holds the metrics socket's path, or its lock cannot be taken; the eligible class is refused",
+			"setting", cannotRunMetricsSocket, "err", fsErrno(err))
+		return false
+	}
+	m.lock = lock
+	defer func() {
+		if !m.serving.Load() {
+			m.unlock()
+		}
+	}()
 	if why := clearStaleSocket(path); why != "" {
 		pkgLog.Warn("direct media: the metrics socket is not served, and its path is left as it is; the eligible class is refused",
 			"setting", cannotRunMetricsSocket, "why", why)
@@ -153,6 +175,16 @@ func (m *MetricsServer) Close() {
 		pkgLog.Warn("direct media: the metrics socket's server did not stop within its bound")
 	}
 	removeIfSame(m.cfg.Socket, m.bound)
+	m.unlock()
+}
+
+// unlock lets the lock beside the socket go: Linux's flock goes with its
+// descriptor.
+func (m *MetricsServer) unlock() {
+	if m.lock != nil {
+		_ = m.lock.Close()
+		m.lock = nil
+	}
 }
 
 // clearStaleSocket leaves path free for the socket, or says why it is not:
@@ -233,7 +265,12 @@ func (l peerListener) Accept() (net.Conn, error) {
 }
 
 // metrics answers the document.
-func (m *MetricsServer) metrics(w http.ResponseWriter, _ *http.Request) {
+func (m *MetricsServer) metrics(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(m.Document())

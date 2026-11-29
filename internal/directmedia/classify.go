@@ -190,6 +190,9 @@ func mountPath(abs, libraryRoot string, cannotRun []string) (string, bool) {
 	root := filepath.Clean(libraryRoot)
 	prefix := strings.TrimSuffix(root, string(filepath.Separator)) + string(filepath.Separator)
 	p := filepath.Clean(abs)
+	if p == root {
+		return "", true
+	}
 	if !strings.HasPrefix(p, prefix) {
 		return "", false
 	}

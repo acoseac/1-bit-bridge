@@ -75,6 +75,8 @@ func TestTheClassifierDecidesEachRowInItsOrder(t *testing.T) {
 		{name: "an original with nothing read", req: v1("2.4"), nilSnap: true, want: refused(dm.RefusalPolicyUnavailable)},
 		{name: "a file outside the mount", req: dm.Request{Surface: dm.SurfaceV1, Path: "/srv/other/x.flac"}, snap: held, want: served(dm.ClassNonR2Source)},
 		{name: "a file beside the mount sharing its prefix", req: dm.Request{Surface: dm.SurfaceV1, Path: "/srv/musicology/x.flac"}, want: served(dm.ClassNonR2Source)},
+		{name: "the mount itself, a file", req: dm.Request{Surface: dm.SurfaceV1, ClientVersion: "2.4", Path: testMount},
+			snap: both(held, eligibleCutoff), want: refused(dm.RefusalLibraryHeld)},
 		{name: "a local marker", req: v1(""), snap: both(held, func(s *dm.Snapshot) { s.Marker = dm.MarkerReading{State: dm.MigrationLocal} }), want: served(dm.ClassNotMigrated)},
 		{name: "no marker in a trusted directory", req: v1(""), snap: func(s *dm.Snapshot) {
 			s.Marker = dm.MarkerReading{State: dm.MigrationLocal, Reason: dm.ReasonMissing}

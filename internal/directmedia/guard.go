@@ -13,28 +13,29 @@ import (
 
 // WriteDeadline is one response's write deadline on its transport.
 type WriteDeadline interface {
-	// Set bounds the response's writes to remaining from now, on the
-	// transport's own clock.
-	Set(remaining time.Duration) error
+	// Set bounds the response's writes, and its flushes, to at.
+	Set(at time.Time) error
 	// Clear lifts it.
 	Clear() error
+	// Flush hands the transport what the response's writer still holds.
+	Flush() error
 }
 
 // ResponseDeadline is production's WriteDeadline for w: its
-// http.ResponseController's, on the wall clock; where no transport is
-// reached (a writer that unwraps to none), Set answers
-// http.ErrNotSupported, which refuses the body.
+// http.ResponseController's, at on the Reader's clock, the wall clock;
+// where no transport is reached (a writer that unwraps to none), Set
+// answers http.ErrNotSupported, which refuses the body.
 func ResponseDeadline(w http.ResponseWriter) WriteDeadline {
 	return responseDeadline{rc: http.NewResponseController(w)}
 }
 
 type responseDeadline struct{ rc *http.ResponseController }
 
-func (d responseDeadline) Set(remaining time.Duration) error {
-	return d.rc.SetWriteDeadline(time.Now().Add(remaining))
-}
+func (d responseDeadline) Set(at time.Time) error { return d.rc.SetWriteDeadline(at) }
 
 func (d responseDeadline) Clear() error { return d.rc.SetWriteDeadline(time.Time{}) }
+
+func (d responseDeadline) Flush() error { return d.rc.Flush() }
 
 // GuardConfig is a Guard's.
 type GuardConfig struct {
@@ -103,9 +104,9 @@ func (g *Guard) Admit(w http.ResponseWriter, r *http.Request, req Request, onCut
 	if d.Class != ClassEligible {
 		return d, cw, func() {}
 	}
-	h := &bodyHold{g: g, epoch: d.Epoch, dl: g.cfg.Deadline(w), surface: req.Surface, onCut: onCut,
+	h := &bodyHold{g: g, cw: cw, epoch: d.Epoch, dl: g.cfg.Deadline(w), surface: req.Surface, onCut: onCut,
 		stop: make(chan struct{}), done: make(chan struct{})}
-	if err := h.dl.Set(holdDeadline(s.Hold).Sub(now)); err != nil {
+	if err := h.dl.Set(holdDeadline(s.Hold)); err != nil {
 		g.cfg.Counters.refuse(RefusalPolicyUnavailable)
 		pkgLog.Warn("direct media: an eligible body was refused, its write deadline cannot be set", "surface", req.Surface.String())
 		return Decision{Refusal: RefusalPolicyUnavailable}, nil, func() {}
@@ -133,6 +134,7 @@ func holdDeadline(h Hold) time.Time {
 // confirmation's bound.
 type bodyHold struct {
 	g       *Guard
+	cw      *countingWriter
 	epoch   int64
 	dl      WriteDeadline
 	surface Surface
@@ -159,7 +161,7 @@ func (h *bodyHold) renew(next <-chan struct{}) {
 		s := h.g.cfg.Facts.Snapshot()
 		now := h.g.cfg.Now()
 		if s.Hold.AdmitsAt(h.epoch, now) {
-			_ = h.dl.Set(holdDeadline(s.Hold).Sub(now))
+			_ = h.dl.Set(holdDeadline(s.Hold))
 		}
 	}
 }
@@ -177,13 +179,32 @@ func (h *bodyHold) cut(written int64) {
 	panic(http.ErrAbortHandler)
 }
 
-// end stops the renewer and joins it, then, for a body not cut, lifts the
-// deadline, so what the transport still holds of the body after the
-// handler returns is flushed as on any streaming route.
+// end flushes a body written and not cut under its deadline, its renewer
+// running (flushed), so none of it waits in the transport past the handler;
+// then joins the renewer, and cuts the body where its flush did not stand,
+// or lifts its deadline. A panic under way only joins the renewer.
 func (h *bodyHold) end() {
+	p := recover()
+	cut := p == nil && !h.cutDone && h.cw.status != 0 && !h.flushed()
 	close(h.stop)
 	<-h.done
-	if !h.cutDone {
+	switch {
+	case p != nil:
+		panic(p)
+	case cut:
+		h.cut(h.cw.written)
+	case !h.cutDone:
 		_ = h.dl.Clear()
 	}
+}
+
+// flushed asks the hold, then flushes: false where the hold no longer
+// admits the body, nothing handed on, or the flush fails on the deadline or
+// once the hold no longer admits it; any other failure is a client gone.
+func (h *bodyHold) flushed() bool {
+	if !h.admits() {
+		return false
+	}
+	err := h.dl.Flush()
+	return err == nil || (!isDeadline(err) && h.admits())
 }

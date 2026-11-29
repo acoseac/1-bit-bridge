@@ -262,6 +262,160 @@ func TestTwoBlockedTransfersRenewApartAndAFinishedOneStops(t *testing.T) {
 	}
 }
 
+// TestAHoldPlacedWhileTheLastBytesWaitInTheTransportCutsThem: every write
+// of an eligible body taken, its last bytes held in the transport at the
+// route's end, the library held and the clock past the deadline no poll
+// extends: the end's flush ends with the deadline, the body is cut and onCut
+// told, and its deadline is not lifted.
+func TestAHoldPlacedWhileTheLastBytesWaitInTheTransportCutsThem(t *testing.T) {
+	f := directmediafake.NewFacts(classifyAt, eligibleSnapshot(classifyAt, 7))
+	g, counters := guardOver(f)
+	conn := directmediafake.NewConn(f)
+	conn.HoldFlush()
+	var cuts atomic.Int32
+	_, body, end := g.Admit(conn, getFrom(), original, func() { cuts.Add(1) })
+	within(t, conn.Sets(), "the admission's deadline")
+	done := stream(body, end, bytes.Repeat([]byte{5}, 4<<10))
+	within(t, conn.Flushes(), "the end's flush")
+	f.Publish(heldSnapshot(classifyAt, 8))
+	f.Advance(dm.ConfirmBound)
+	conn.Poke()
+	within(t, conn.Looks(), "the flush's look at its deadline")
+	if v := within(t, done, "the end of the body"); v != http.ErrAbortHandler {
+		t.Fatalf("the body ended with %v, want the handler aborted", v)
+	}
+	if cuts.Load() != 1 || conn.Cleared() != 0 {
+		t.Errorf("onCut told %d times and the deadline lifted %d, want once and never", cuts.Load(), conn.Cleared())
+	}
+	if got := counters.Bytes(dm.ClassEligible); got != 4<<10 {
+		t.Errorf("counted %d, want the %d bytes the writes took", got, 4<<10)
+	}
+}
+
+// endOnce runs a route's end on the test's goroutine and answers the value
+// it panicked with, nil where it returned.
+func endOnce(end func()) (v any) {
+	defer func() { v = recover() }()
+	end()
+	return nil
+}
+
+// TestAHoldPlacedBeforeTheBodysEndCutsItWithoutAFlush: every write taken,
+// the library held before the route's end: the end cuts the body and hands
+// the transport nothing more, no flush begun.
+func TestAHoldPlacedBeforeTheBodysEndCutsItWithoutAFlush(t *testing.T) {
+	f := directmediafake.NewFacts(classifyAt, eligibleSnapshot(classifyAt, 7))
+	g, _ := guardOver(f)
+	conn := directmediafake.NewConn(f)
+	var cuts atomic.Int32
+	_, body, end := g.Admit(conn, getFrom(), original, func() { cuts.Add(1) })
+	if v := writeOnce(body, []byte("every byte")); v != nil {
+		t.Fatalf("the write ended %v", v)
+	}
+	f.Publish(heldSnapshot(classifyAt, 8))
+	if v := endOnce(end); v != http.ErrAbortHandler || cuts.Load() != 1 {
+		t.Fatalf("the end answered %v, onCut told %d times; want the cut, once", v, cuts.Load())
+	}
+	select {
+	case i := <-conn.Flushes():
+		t.Errorf("flush %d began after the hold was placed", i)
+	default:
+	}
+}
+
+// TestAFlushHeldAcrossAConfirmingPollEndsTheBodyWhole: the route's end's
+// flush held in the transport past the admission's deadline while a poll
+// confirms the hold: the deadline is extended, the flush answers, and the
+// body ends whole, its deadline lifted once.
+func TestAFlushHeldAcrossAConfirmingPollEndsTheBodyWhole(t *testing.T) {
+	f := directmediafake.NewFacts(classifyAt, eligibleSnapshot(classifyAt, 7))
+	g, _ := guardOver(f)
+	conn := directmediafake.NewConn(f)
+	conn.HoldFlush()
+	var cuts atomic.Int32
+	_, body, end := g.Admit(conn, getFrom(), original, func() { cuts.Add(1) })
+	within(t, conn.Sets(), "the admission's deadline")
+	done := stream(body, end, []byte("the body"))
+	within(t, conn.Flushes(), "the end's flush")
+	f.Advance(4 * time.Second)
+	f.Publish(eligibleSnapshot(f.Now(), 7))
+	if set := within(t, conn.Sets(), "the renewal"); !set.Equal(classifyAt.Add(4*time.Second + dm.ConfirmBound)) {
+		t.Fatalf("the renewal set the deadline at %s", set)
+	}
+	f.Advance(2 * time.Second)
+	conn.Poke()
+	within(t, conn.Looks(), "the flush's look at its deadline")
+	if !conn.LetFlush(guardWait) {
+		t.Fatal("the flush ended before it was let go")
+	}
+	if v := within(t, done, "the end of the body"); v != nil || cuts.Load() != 0 || conn.Cleared() != 1 {
+		t.Fatalf("the body ended %v, onCut told %d times, its deadline lifted %d; want it whole, never cut, lifted once",
+			v, cuts.Load(), conn.Cleared())
+	}
+}
+
+// TestAFlushThatFailsWhileTheHoldAdmitsIsNoCut: the route's end's flush
+// fails as a transport whose client went away does, the hold still
+// admitting: the body is not cut, and the bytes the writes took stay
+// counted.
+func TestAFlushThatFailsWhileTheHoldAdmitsIsNoCut(t *testing.T) {
+	f := directmediafake.NewFacts(classifyAt, eligibleSnapshot(classifyAt, 7))
+	g, counters := guardOver(f)
+	conn := directmediafake.NewConn(f)
+	conn.FailFlush(errors.New("the client went away"))
+	var cuts atomic.Int32
+	_, body, end := g.Admit(conn, getFrom(), original, func() { cuts.Add(1) })
+	done := stream(body, end, []byte("the body"))
+	within(t, conn.Flushes(), "the end's flush")
+	if v := within(t, done, "the end of the body"); v != nil || cuts.Load() != 0 {
+		t.Fatalf("the body ended %v, onCut told %d times; want no cut", v, cuts.Load())
+	}
+	if got := counters.Bytes(dm.ClassEligible); got != uint64(len("the body")) {
+		t.Errorf("counted %d", got)
+	}
+}
+
+// TestTheDeadlineIsExactlyTheEarlierOfTheConfirmationsBoundAndValidUntil: on
+// a clock that moves on at each reading, the admission's deadline and a
+// renewal's are the earlier of the confirmation plus ConfirmBound and the
+// file's validUntil, exactly, never a duration added to a later reading;
+// where the file's validUntil comes first, it is the deadline.
+func TestTheDeadlineIsExactlyTheEarlierOfTheConfirmationsBoundAndValidUntil(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		validUntil time.Duration
+	}{{"the confirmation's bound first", 10 * time.Minute}, {"the file's validUntil first", 3 * time.Second}} {
+		t.Run(c.name, func(t *testing.T) {
+			at := func(now time.Time) *dm.Snapshot {
+				s := eligibleSnapshot(now, 7)
+				s.Hold.ValidUntil = now.Add(c.validUntil)
+				return s
+			}
+			f := directmediafake.NewFacts(classifyAt, at(classifyAt))
+			f.Step(time.Millisecond)
+			g, _ := guardOver(f)
+			conn := directmediafake.NewConn(f)
+			conn.Hold()
+			_, body, end := g.Admit(conn, getFrom(), original, nil)
+			want := classifyAt.Add(min(dm.ConfirmBound, c.validUntil))
+			if set := within(t, conn.Sets(), "the admission's deadline"); !set.Equal(want) {
+				t.Errorf("the admission set the deadline at %s, want %s", set, want)
+			}
+			done := stream(body, end, []byte("x"))
+			within(t, conn.Entered(), "the write")
+			confirmed := f.Now()
+			f.Publish(at(confirmed))
+			want = confirmed.Add(min(dm.ConfirmBound, c.validUntil))
+			if set := within(t, conn.Sets(), "the renewal"); !set.Equal(want) {
+				t.Errorf("the renewal set the deadline at %s, want %s", set, want)
+			}
+			conn.Unhold()
+			conn.Let(guardWait)
+			within(t, done, "the end of the body")
+		})
+	}
+}
+
 // writeOnce writes p to body on the test's goroutine, as a handler does,
 // and answers the value the write panicked with, nil where it returned.
 func writeOnce(body http.ResponseWriter, p []byte) (v any) {
@@ -311,8 +465,9 @@ func TestAReleaseAdmitsNewBodiesAndRevivesNoneItCut(t *testing.T) {
 // failingDeadline is a transport no deadline can be set on.
 type failingDeadline struct{}
 
-func (failingDeadline) Set(time.Duration) error { return http.ErrNotSupported }
-func (failingDeadline) Clear() error            { return http.ErrNotSupported }
+func (failingDeadline) Set(time.Time) error { return http.ErrNotSupported }
+func (failingDeadline) Clear() error        { return http.ErrNotSupported }
+func (failingDeadline) Flush() error        { return http.ErrNotSupported }
 
 // TestAnEligibleBodyWhoseDeadlineCannotBeSetIsRefused: where no write
 // deadline can be set, the eligible body is refused 503 before its first
