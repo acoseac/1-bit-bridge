@@ -266,6 +266,34 @@ func TestTheBarsTitleLinkTakesAFingersSquare(t *testing.T) {
 	}
 }
 
+// TestMoresChipLeavesTheTitleItsSquare pins at the source (CON025) that with
+// More open under a coarse pointer from 769px the format chip takes a box 9em
+// wide and wraps, its whole text on two lines at most, its lines ending by
+// the extras: the extras' auto column takes its whole width first, and on one
+// line the bridge's "DSD converted to PCM 176.4/24", 195px in the rendered
+// font, left the words' block 0px of a 1024px player page's bar, so the
+// title link had no square and the cover ran onto the chip. The short
+// window's override sets no chip of its own, so the bound holds there too.
+// The square and the lines are the browser's measurement, which no Go guard
+// can see.
+func TestMoresChipLeavesTheTitleItsSquare(t *testing.T) {
+	const wide = "(any-pointer: coarse) and (min-width: 769px)"
+	rules := mediaRulesOf(t, "static/player.css", wide)
+	for _, w := range [][3]string{
+		{".npbar-more .np-chip", "max-width", "9em"}, {".npbar-more .np-chip", "white-space", "normal"},
+		{".npbar-more .np-chip", "text-align", "end"},
+	} {
+		if !anyRule(rules, w[0], w[1], w[2]) {
+			t.Errorf("%s: %s does not set %s: %s, so a long chip takes the title's column", wide, w[0], w[1], w[2])
+		}
+	}
+	for _, r := range mediaRulesOf(t, "static/player.css", wide+" and (max-height: 500px)") {
+		if strings.Contains(r.sel, ".np-chip") {
+			t.Errorf("the short window's override sets the chip (%s { %s }), which More's bound alone sizes", r.sel, strings.TrimSpace(r.decl))
+		}
+	}
+}
+
 // barDeclarations is, in source order, the query of every declaration of prop
 // on sel in css's @media blocks whose query is exactly one of queries.
 func barDeclarations(css, sel, prop string, queries ...string) []string {
