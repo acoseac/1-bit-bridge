@@ -1,0 +1,404 @@
+//go:build linux
+
+package api
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"errors"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/directmedia"
+	"github.com/quic-go/quic-go/http3"
+)
+
+// The classes and counts read back from the metrics socket, never from the
+// counters' fields (the plan's §5.3 and §6.3). The socket is bound by its
+// basename in a directory of the test's own, which the test moves into, so
+// these tests are not parallel.
+
+// dmMetrics serves the fixture's metrics socket and answers a reader of its
+// document.
+func (fx *dmFixture) dmMetrics() func() directmedia.MetricsDocument {
+	t := fx.t
+	t.Chdir(t.TempDir())
+	m := directmedia.NewMetricsServer(directmedia.MetricsConfig{Socket: "m.sock", Peer: os.Geteuid(), Facts: fx.facts,
+		Learned: fx.learned, Counters: fx.counters, Resolver: "off", Now: fx.facts.Now})
+	if !m.Listen() {
+		t.Fatal("the metrics socket was not made")
+	}
+	go m.Serve()
+	t.Cleanup(m.Close)
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", "m.sock")
+		}}}
+	return func() directmedia.MetricsDocument {
+		t.Helper()
+		resp, err := client.Get("http://metrics/v1/metrics")
+		if err != nil {
+			t.Fatalf("the metrics socket: %v", err)
+		}
+		defer resp.Body.Close()
+		var doc directmedia.MetricsDocument
+		if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+}
+
+// classBytes is doc's count for c.
+func classBytes(doc directmedia.MetricsDocument, c directmedia.Class) uint64 {
+	b := doc.Bytes
+	return map[directmedia.Class]uint64{
+		directmedia.ClassEligible: b.Eligible, directmedia.ClassPreCutoff: b.PreCutoff,
+		directmedia.ClassPublicationPending: b.PublicationPending, directmedia.ClassOperatorRollback: b.OperatorRollback,
+		directmedia.ClassNotMigrated: b.NotMigrated, directmedia.ClassVerified: b.Verified,
+		directmedia.ClassLocalVariant: b.LocalVariant, directmedia.ClassNonR2Source: b.NonR2Source,
+	}[c]
+}
+
+// refusedCount is doc's count for r.
+func refusedCount(doc directmedia.MetricsDocument, r directmedia.Refusal) uint64 {
+	return map[directmedia.Refusal]uint64{
+		directmedia.RefusalDirectMediaRequired: doc.Refused.DirectMediaRequired,
+		directmedia.RefusalPolicyUnavailable:   doc.Refused.PolicyUnavailable,
+		directmedia.RefusalLibraryHeld:         doc.Refused.LibraryHeld,
+	}[r]
+}
+
+// totalBytes is every class's count.
+func totalBytes(doc directmedia.MetricsDocument) uint64 {
+	var n uint64
+	for _, c := range directmedia.Classes() {
+		n += classBytes(doc, c)
+	}
+	return n
+}
+
+// TestEachRowOfTheTableIsServedAndCountedInItsClassOnEveryRoute: §5.3's
+// rows, the marker's rows and the classes decided before the policy, in
+// each of its three columns (the policy current, stale, none taken), on a
+// ranged /v1/read, a /v1/download and a HEAD of each: what each serves or
+// refuses, its code, and its class's bytes, or its refusal, read back from
+// the metrics socket.
+func TestEachRowOfTheTableIsServedAndCountedInItsClassOnEveryRoute(t *testing.T) {
+	fx := newDMFixture(t, nil)
+	metrics := fx.dmMetrics()
+	old := "2.0"
+	type outcome struct {
+		class   directmedia.Class
+		refusal directmedia.Refusal
+	}
+	served := func(c directmedia.Class) outcome { return outcome{class: c} }
+	refused := func(r directmedia.Refusal) outcome { return outcome{refusal: r} }
+	noCutoff := func(s *directmedia.Snapshot) { s.Policy.Taken.LegacyCutoff = nil }
+	rows := []struct {
+		name    string
+		path    string
+		variant bool
+		version *string
+		change  func(*directmedia.Snapshot)
+		want    [3]outcome // current, stale, none taken
+	}{
+		{name: "row 1: a local marker", path: dmSmall, change: func(s *directmedia.Snapshot) {
+			s.Marker = directmedia.MarkerReading{State: directmedia.MigrationLocal}
+		}, want: [3]outcome{served(directmedia.ClassNotMigrated), served(directmedia.ClassNotMigrated), served(directmedia.ClassNotMigrated)}},
+		{name: "row 2: a verified marker", path: dmSmall, change: func(s *directmedia.Snapshot) {
+			s.Marker = directmedia.MarkerReading{State: directmedia.MigrationVerified}
+		}, want: [3]outcome{served(directmedia.ClassVerified), served(directmedia.ClassVerified), served(directmedia.ClassVerified)}},
+		{name: "row 3: a rollback", path: dmSmall, change: func(s *directmedia.Snapshot) {
+			s.Policy.Taken.DeliveryMode = directmedia.DeliveryBridge
+		}, want: [3]outcome{served(directmedia.ClassOperatorRollback), served(directmedia.ClassOperatorRollback), refused(directmedia.RefusalPolicyUnavailable)}},
+		{name: "row 4: a publication listed", path: dmSmall, change: func(s *directmedia.Snapshot) {
+			s.Policy.Taken.PublicationPending = []directmedia.Representation{{Path: "Artist/Album/small.flac"}}
+		}, want: [3]outcome{served(directmedia.ClassPublicationPending), served(directmedia.ClassPublicationPending), refused(directmedia.RefusalPolicyUnavailable)}},
+		{name: "row 5: before the cutoff", path: dmSmall, change: noCutoff,
+			want: [3]outcome{served(directmedia.ClassPreCutoff), served(directmedia.ClassPreCutoff), refused(directmedia.RefusalPolicyUnavailable)}},
+		{name: "row 6: eligible", path: dmSmall,
+			want: [3]outcome{served(directmedia.ClassEligible), refused(directmedia.RefusalPolicyUnavailable), refused(directmedia.RefusalPolicyUnavailable)}},
+		{name: "row 7: an app below the cutoff", path: dmSmall, version: &old,
+			want: [3]outcome{refused(directmedia.RefusalDirectMediaRequired), refused(directmedia.RefusalDirectMediaRequired), refused(directmedia.RefusalPolicyUnavailable)}},
+		{name: "a rendition", path: dmSmall, variant: true,
+			want: [3]outcome{served(directmedia.ClassLocalVariant), served(directmedia.ClassLocalVariant), served(directmedia.ClassLocalVariant)}},
+		{name: "a routed track", path: "Upstream/ok.flac",
+			want: [3]outcome{served(directmedia.ClassNonR2Source), served(directmedia.ClassNonR2Source), served(directmedia.ClassNonR2Source)}},
+		{name: "a file outside the mount", path: dmOutside,
+			want: [3]outcome{served(directmedia.ClassNonR2Source), served(directmedia.ClassNonR2Source), served(directmedia.ClassNonR2Source)}},
+	}
+	columns := []struct {
+		name   string
+		change func(*directmedia.Snapshot)
+	}{
+		{"the policy current", nil},
+		{"the policy stale", func(s *directmedia.Snapshot) {
+			s.Policy.State = directmedia.PolicyStale
+			s.Policy.Taken.ValidUntil = s.PolledAt
+		}},
+		{"no policy taken", func(s *directmedia.Snapshot) { s.Policy = directmedia.PolicyReading{State: directmedia.PolicyNone} }},
+	}
+	codes := map[directmedia.Refusal]struct {
+		status int
+		code   string
+	}{
+		directmedia.RefusalDirectMediaRequired: {http.StatusForbidden, "direct_media_required"},
+		directmedia.RefusalPolicyUnavailable:   {http.StatusServiceUnavailable, "policy_unavailable"},
+	}
+	for _, row := range rows {
+		for ci, col := range columns {
+			for _, route := range []struct {
+				method, endpoint, rng string
+				status                int
+			}{
+				{http.MethodGet, "/v1/read", "bytes=0-99", http.StatusPartialContent},
+				{http.MethodGet, "/v1/download", "", http.StatusOK},
+				{http.MethodHead, "/v1/read", "bytes=0-99", http.StatusPartialContent},
+				{http.MethodHead, "/v1/download", "", http.StatusOK},
+			} {
+				t.Run(row.name+", "+col.name+", "+route.method+" "+route.endpoint, func(t *testing.T) {
+					fx.set(func(s *directmedia.Snapshot) {
+						if row.change != nil {
+							row.change(s)
+						}
+						if col.change != nil && s.Policy.Taken != nil {
+							col.change(s)
+						}
+					})
+					target := route.endpoint + "?path=" + row.path
+					if row.variant {
+						target += "&variant=" + dmVariant
+					}
+					q := dmRequest{method: route.method, target: target, version: row.version}
+					if route.rng != "" {
+						q.header = map[string]string{"Range": route.rng}
+					}
+					before := metrics()
+					resp, body := fx.do(q)
+					after := metrics()
+					want := row.want[ci]
+					if want.refusal != "" {
+						c := codes[want.refusal]
+						if resp.StatusCode != c.status || resp.Header.Get("X-Onebit-Error-Code") != c.code {
+							t.Fatalf("answered %d, code %q; want %d %q", resp.StatusCode, resp.Header.Get("X-Onebit-Error-Code"), c.status, c.code)
+						}
+						if got := refusedCount(after, want.refusal) - refusedCount(before, want.refusal); got != 1 || totalBytes(after) != totalBytes(before) {
+							t.Errorf("the refusal counted %d, and %d bytes; want 1 and none", got, totalBytes(after)-totalBytes(before))
+						}
+						return
+					}
+					if resp.StatusCode >= 300 || resp.Header.Get("X-Onebit-Error-Code") != "" {
+						t.Fatalf("answered %d, code %q; want it served", resp.StatusCode, resp.Header.Get("X-Onebit-Error-Code"))
+					}
+					got := classBytes(after, want.class) - classBytes(before, want.class)
+					if got != uint64(len(body)) || totalBytes(after)-totalBytes(before) != got {
+						t.Errorf("counted %d bytes as %s and %d in all, for a body of %d", got, want.class,
+							totalBytes(after)-totalBytes(before), len(body))
+					}
+					if route.method == http.MethodGet && len(body) == 0 {
+						t.Error("a GET served no body")
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestTheCountersCountTheBodyBytesEachTransportTook: a full GET adds the
+// file's size; a range a-b, b-a+1; a HEAD, a 304, a 412 and a 416 nothing;
+// a routed track's body its length, its upstream's error and a 203
+// nothing; a rendition through either route, local_variant; a client that
+// hangs up mid-body what its writer accepted, never more than the size;
+// concurrent transfers sum exactly.
+func TestTheCountersCountTheBodyBytesEachTransportTook(t *testing.T) {
+	fx := newDMFixture(t, nil)
+	metrics := fx.dmMetrics()
+	fx.set(func(s *directmedia.Snapshot) { s.Marker = directmedia.MarkerReading{State: directmedia.MigrationLocal} })
+	notMigrated := func() uint64 { return classBytes(metrics(), directmedia.ClassNotMigrated) }
+	for _, c := range []struct {
+		name  string
+		q     dmRequest
+		class directmedia.Class
+		want  uint64
+	}{
+		{"a full GET", dmRequest{target: "/v1/download?path=" + dmSmall}, directmedia.ClassNotMigrated, dmSmallLen},
+		{"a range", dmRequest{target: "/v1/download?path=" + dmSmall, header: map[string]string{"Range": "bytes=100-299"}}, directmedia.ClassNotMigrated, 200},
+		{"a HEAD", dmRequest{method: http.MethodHead, target: "/v1/download?path=" + dmSmall}, directmedia.ClassNotMigrated, 0},
+		{"a 304", dmRequest{target: "/v1/download?path=" + dmSmall, header: map[string]string{"If-Modified-Since": goldenModTime.Format(http.TimeFormat)}}, directmedia.ClassNotMigrated, 0},
+		{"a 412", dmRequest{target: "/v1/download?path=" + dmSmall, header: map[string]string{"If-Unmodified-Since": goldenModTime.Add(-time.Hour).Format(http.TimeFormat)}}, directmedia.ClassNotMigrated, 0},
+		{"a 416", dmRequest{target: "/v1/download?path=" + dmSmall, header: map[string]string{"Range": "bytes=90000-90001"}}, directmedia.ClassNotMigrated, 0},
+		{"a routed body", dmRequest{target: "/v1/download?path=Upstream/ok.flac"}, directmedia.ClassNonR2Source, 14},
+		{"a routed track's upstream error", dmRequest{target: "/v1/download?path=Upstream/refused.flac"}, directmedia.ClassNonR2Source, 0},
+		{"a routed track's 203", dmRequest{target: "/v1/download?path=Upstream/nonauthoritative.flac"}, directmedia.ClassNonR2Source, 0},
+		{"a rendition downloaded", dmRequest{target: "/v1/download?path=" + dmSmall + "&variant=" + dmVariant}, directmedia.ClassLocalVariant, 512},
+		{"a rendition read", dmRequest{target: "/v1/read?path=" + dmSmall + "&variant=" + dmVariant, header: map[string]string{"Range": "bytes=0-9"}}, directmedia.ClassLocalVariant, 10},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			before := metrics()
+			fx.do(c.q)
+			after := metrics()
+			if got := classBytes(after, c.class) - classBytes(before, c.class); got != c.want || totalBytes(after)-totalBytes(before) != c.want {
+				t.Errorf("counted %d as %s, %d in all; want %d", got, c.class, totalBytes(after)-totalBytes(before), c.want)
+			}
+		})
+	}
+	t.Run("a client that hangs up mid-body", func(t *testing.T) {
+		before := notMigrated()
+		ended := make(chan struct{})
+		h := fx.srv.Handler()
+		hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer close(ended)
+			h.ServeHTTP(w, r)
+		}))
+		defer hs.Close()
+		req, _ := http.NewRequest(http.MethodGet, hs.URL+"/v1/download?path="+dmBig, nil)
+		req.Header.Set("Authorization", "Bearer "+fx.token)
+		tr := &http.Transport{DisableKeepAlives: true}
+		resp, err := (&http.Client{Transport: tr}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(resp.Body, make([]byte, 64<<10)); err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		tr.CloseIdleConnections()
+		// The handler ends once its writes fail; its count is final then.
+		within(t, ended, "the handler's end")
+		got := notMigrated() - before
+		if got == 0 || got > dmBigSize {
+			t.Errorf("a body the client left counted %d, want what was accepted, at most %d", got, dmBigSize)
+		}
+	})
+	t.Run("concurrent transfers", func(t *testing.T) {
+		before := notMigrated()
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				fx.do(dmRequest{target: "/v1/download?path=" + dmSmall})
+			}()
+		}
+		wg.Wait()
+		if got := notMigrated() - before; got != 8*dmSmallLen {
+			t.Errorf("eight transfers counted %d, want %d", got, 8*dmSmallLen)
+		}
+	})
+}
+
+// TestARootAddedBetweenTheResolutionAndTheOpenChangesNothing: one root,
+// the mount; a root named like the path's first element is added between
+// the resolution and the open; the request is opened, classified and
+// counted as the mount's file it resolved to, never the new root's (§5.8).
+func TestARootAddedBetweenTheResolutionAndTheOpenChangesNothing(t *testing.T) {
+	fx := newDMFixture(t, nil)
+	metrics := fx.dmMetrics()
+	fx.set(func(s *directmedia.Snapshot) { s.Policy.Taken.LegacyCutoff = nil })
+	fx.srv.resolver.SetRoots([]string{fx.r2})
+	inMount, other := filepath.Join(fx.r2, "B", "song.flac"), filepath.Join(fx.dir, "B", "song.flac")
+	for p, seed := range map[string]byte{inMount: 31, other: 37} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeGoldenFile(t, p, goldenBytes(4096, seed))
+	}
+	fx.srv.afterResolve = func() { fx.srv.resolver.SetRoots([]string{fx.r2, filepath.Join(fx.dir, "B")}) }
+	before := metrics()
+	resp, body := fx.do(dmRequest{target: "/v1/download?path=B/song.flac"})
+	after := metrics()
+	if resp.StatusCode != http.StatusOK || string(body) != string(goldenBytes(4096, 31)) {
+		t.Fatalf("answered %d with %d bytes, want the mount's file", resp.StatusCode, len(body))
+	}
+	if got := classBytes(after, directmedia.ClassPreCutoff) - classBytes(before, directmedia.ClassPreCutoff); got != 4096 ||
+		classBytes(after, directmedia.ClassNonR2Source) != classBytes(before, directmedia.ClassNonR2Source) {
+		t.Errorf("counted %d as pre_cutoff and %d as non_r2_source; want the mount's 4096 and none",
+			got, classBytes(after, directmedia.ClassNonR2Source)-classBytes(before, directmedia.ClassNonR2Source))
+	}
+}
+
+// TestAnHTTP3StreamIsCutWhereTheHoldIsPlaced: the API serves HTTP/3 through
+// the same chain; an eligible download over it is admitted, its write
+// deadline set through quic-go's response writer, and the hold placed
+// mid-body resets the stream with the abort's error code, short of the
+// file.
+func TestAnHTTP3StreamIsCutWhereTheHoldIsPlaced(t *testing.T) {
+	fx := newDMFixture(t, nil)
+	cert, pool := selfSignedLoopback(t)
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h3 := &http3.Server{Handler: fx.srv.Handler(),
+		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, NextProtos: []string{http3.NextProtoH3}}}
+	go func() { _ = h3.Serve(pc) }()
+	t.Cleanup(func() { _ = h3.Close(); _ = pc.Close() })
+	tr := &http3.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool, NextProtos: []string{http3.NextProtoH3}}}
+	t.Cleanup(func() { _ = tr.Close() })
+	req, _ := http.NewRequest(http.MethodGet, "https://"+pc.LocalAddr().String()+"/v1/download?path="+dmBig, nil)
+	req.Header.Set("Authorization", "Bearer "+fx.token)
+	req.Header.Set("X-Client-Version", "2.4")
+	ctx, cancel := context.WithTimeout(context.Background(), guardWait)
+	defer cancel()
+	resp, err := (&http.Client{Transport: tr}).Do(req.WithContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("an eligible download over HTTP/3 answered %d, want it admitted", resp.StatusCode)
+	}
+	if _, err := io.ReadFull(resp.Body, make([]byte, 64<<10)); err != nil {
+		t.Fatal(err)
+	}
+	fx.set(heldBy("fair_use"))
+	n, err := io.Copy(io.Discard, resp.Body)
+	var h3Err *http3.Error
+	if !errors.As(err, &h3Err) || !h3Err.Remote || h3Err.ErrorCode != http3.ErrCodeInternalError {
+		t.Fatalf("the stream ended with %v (%T), want the server's reset", err, err)
+	}
+	if n+64<<10 >= dmBigSize {
+		t.Errorf("the client read %d bytes of %d, want the stream cut short", n+64<<10, dmBigSize)
+	}
+}
+
+// selfSignedLoopback is a certificate for 127.0.0.1 and the pool that
+// trusts it.
+func selfSignedLoopback(t *testing.T) (tls.Certificate, *x509.CertPool) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "dm-test"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, KeyUsage: x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(leaf)
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, pool
+}
