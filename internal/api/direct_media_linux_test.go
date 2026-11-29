@@ -472,9 +472,9 @@ func (l smallWriteBuffers) Accept() (net.Conn, error) {
 // mid-body on small kernel buffers while it reads nothing more, the library
 // held: the client reads on and its body ends in an error, short of the
 // file, past the hold no more than was on its way when the next bounded
-// write was cut (under 1 MiB, where a body ended only by its deadline reads
-// on for seconds), and the request log holds one record of the response,
-// marked cut.
+// write was cut (under 256 KiB, where a body ended only by its deadline
+// reads on for seconds), the cut said once, and the request log holds one
+// record of the response, marked cut.
 func TestARealClientSeesTheCutAsAnIncompleteResponse(t *testing.T) {
 	for _, h2 := range []bool{false, true} {
 		t.Run(map[bool]string{false: "HTTP/1.1", true: "HTTP/2"}[h2], func(t *testing.T) {
@@ -518,8 +518,11 @@ func TestARealClientSeesTheCutAsAnIncompleteResponse(t *testing.T) {
 			if err == nil || n+64<<10 >= dmBigSize {
 				t.Fatalf("the client read %d of %d bytes and its body ended %v, want an error short of the file", n+64<<10, dmBigSize, err)
 			}
-			if n >= 1<<20 {
-				t.Errorf("the client read %d bytes past the hold, want only what was on its way, under %d", n, 1<<20)
+			if n >= 256<<10 {
+				t.Errorf("the client read %d bytes past the hold, want only what was on its way, under %d", n, 256<<10)
+			}
+			if got := rec.Lines("direct media: the library hold cut a body it no longer admits"); len(got) != 1 {
+				t.Errorf("the cut was said %d times, want once", len(got))
 			}
 			if got := rec.Lines("http"); len(got) != 1 || !strings.Contains(got[0], "cut=true") {
 				t.Errorf("the access records are %q, want one, marked cut", got)
