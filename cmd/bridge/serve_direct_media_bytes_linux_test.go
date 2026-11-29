@@ -5,11 +5,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -266,14 +268,58 @@ func TestADirectMediaStartHoldsItsLibraryAndServesItsMetrics(t *testing.T) {
 	}
 }
 
-// TestAnOccupiedMetricsSocketPathRefusesTheEligibleClass: a live listener
-// at the metrics socket's path before serve starts is left as it is: the
-// endpoint stays closed, serve's reading names the socket among what cannot
-// run, an eligible original is refused 503 policy_unavailable, the
-// listener stays reachable, and serve's return leaves it in place.
+// TestAnOccupiedMetricsSocketPathRefusesTheEligibleClass: a live listener,
+// or a regular file, at the metrics socket's path before serve starts is
+// left as it is: the endpoint stays closed, serve's reading names the
+// socket among what cannot run, an eligible original is refused 503
+// policy_unavailable with no scope, and serve's return leaves the path as
+// it was, the listener still reachable.
 func TestAnOccupiedMetricsSocketPathRefusesTheEligibleClass(t *testing.T) {
-	socket := filepath.Join(shortSocketDir(t), "m.sock")
-	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	for _, occupant := range []string{"a live listener", "a regular file"} {
+		t.Run(occupant, func(t *testing.T) {
+			socket := filepath.Join(shortSocketDir(t), "m.sock")
+			stillThere := occupyMetricsSocket(t, socket, occupant == "a live listener")
+			b, r := startDirectMediaBridge(t, socket, holdFileDoc(1, "active", nil, 2))
+			if s := r.Snapshot(); s.PolicyCurrentAt(time.Now()) || s.Policy.State != directmedia.PolicyUnvouched ||
+				!slices.Contains(s.CannotRun, metricsSocketSetting) {
+				t.Fatalf("beside an occupied socket path the policy reads %s, current %v, cannot run %v",
+					s.Policy.State, s.PolicyCurrentAt(time.Now()), s.CannotRun)
+			}
+			token := dmToken(t, b)
+			if resp, _ := dmGet(t, b, http.MethodGet, "/v1/download?path="+dmTrack, token, nil); resp.StatusCode != http.StatusServiceUnavailable ||
+				resp.Header.Get("X-Onebit-Error-Code") != "policy_unavailable" || resp.Header.Get("X-Onebit-Error-Scope") != "" {
+				t.Errorf("an eligible original answered %d, code %q, scope %q; want 503 policy_unavailable with no scope",
+					resp.StatusCode, resp.Header.Get("X-Onebit-Error-Code"), resp.Header.Get("X-Onebit-Error-Scope"))
+			}
+			b.stop()
+			select {
+			case <-b.exited:
+			case <-time.After(30 * time.Second):
+				t.Fatal("serve did not return after its stop")
+			}
+			if err := stillThere(); err != nil {
+				t.Fatalf("after serve's return: %v", err)
+			}
+		})
+	}
+}
+
+// occupyMetricsSocket puts a live listener, or a regular file, at path,
+// and answers the check that it is still there as it was.
+func occupyMetricsSocket(t *testing.T, path string, listener bool) func() error {
+	t.Helper()
+	if !listener {
+		if err := os.WriteFile(path, []byte("not a socket"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return func() error {
+			if b, err := os.ReadFile(path); err != nil || string(b) != "not a socket" {
+				return fmt.Errorf("the regular file reads %q, %v", b, err)
+			}
+			return nil
+		}
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,25 +334,11 @@ func TestAnOccupiedMetricsSocketPathRefusesTheEligibleClass(t *testing.T) {
 			_ = c.Close()
 		}
 	}()
-	b, r := startDirectMediaBridge(t, socket, holdFileDoc(1, "active", nil, 2))
-	if s := r.Snapshot(); s.PolicyCurrentAt(time.Now()) || s.Policy.State != directmedia.PolicyUnvouched {
-		t.Fatalf("beside an occupied socket path the policy reads %s, current %v", s.Policy.State, s.PolicyCurrentAt(time.Now()))
+	return func() error {
+		c, err := net.Dial("unix", path)
+		if err != nil {
+			return fmt.Errorf("the occupying listener is not reachable: %w", err)
+		}
+		return c.Close()
 	}
-	token := dmToken(t, b)
-	if resp, _ := dmGet(t, b, http.MethodGet, "/v1/download?path="+dmTrack, token, nil); resp.StatusCode != http.StatusServiceUnavailable ||
-		resp.Header.Get("X-Onebit-Error-Code") != "policy_unavailable" || resp.Header.Get("X-Onebit-Error-Scope") != "" {
-		t.Errorf("an eligible original answered %d, code %q, scope %q; want 503 policy_unavailable with no scope",
-			resp.StatusCode, resp.Header.Get("X-Onebit-Error-Code"), resp.Header.Get("X-Onebit-Error-Scope"))
-	}
-	b.stop()
-	select {
-	case <-b.exited:
-	case <-time.After(30 * time.Second):
-		t.Fatal("serve did not return after its stop")
-	}
-	c, err := net.Dial("unix", socket)
-	if err != nil {
-		t.Fatalf("the occupying listener is not reachable after serve's return: %v", err)
-	}
-	_ = c.Close()
 }
