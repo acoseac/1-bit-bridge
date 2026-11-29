@@ -1,0 +1,243 @@
+//go:build linux
+
+package directmedia_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"testing"
+	"time"
+
+	dm "github.com/acoseac/1-bit-bridge/internal/directmedia"
+	"github.com/acoseac/1-bit-bridge/internal/directmedia/directmediafake"
+)
+
+// The metrics socket, bound by its basename in the test's temporary
+// directory, the test's working directory moved there so a deep checkout
+// stays inside sun_path; the tests are not parallel.
+
+const metricsName = "metrics.sock"
+
+// metricsDir moves the test into a temporary directory of its own, where
+// the socket is made by its basename.
+func metricsDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Chdir(dir)
+	return dir
+}
+
+// startMetrics makes and serves a metrics socket over f for peer, closed
+// at the test's end; ok is Listen's answer.
+func startMetrics(t *testing.T, f *directmediafake.Facts, c *dm.Counters, l *dm.Learned, peer int) (*dm.MetricsServer, bool) {
+	t.Helper()
+	m := dm.NewMetricsServer(dm.MetricsConfig{Socket: metricsName, Peer: peer, Facts: f, Learned: l, Counters: c,
+		Resolver: "off", Now: f.Now})
+	ok := m.Listen()
+	go m.Serve()
+	t.Cleanup(m.Close)
+	return m, ok
+}
+
+// metricsClient is a client that dials the socket by its basename.
+func metricsClient() *http.Client {
+	return &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", metricsName)
+		},
+	}}
+}
+
+// getMetrics is GET /v1/metrics' answer and body.
+func getMetrics(t *testing.T, method, path string) (*http.Response, []byte) {
+	t.Helper()
+	req, err := http.NewRequest(method, "http://metrics"+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := metricsClient().Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp, body
+}
+
+var bootIDForm = regexp.MustCompile(`"bootId": "[0-9a-f]{32}"`)
+
+// TestTheMetricsDocumentIsItsGolden: every key of the document is present,
+// zeros and nulls included, its library hold's state, reasons, epoch and
+// confirmation beside the plan's members, the boot ID 128 bits of hex; the
+// golden is written where BRIDGE_WRITE_METRICS_GOLDEN is 1.
+func TestTheMetricsDocumentIsItsGolden(t *testing.T) {
+	path, err := filepath.Abs("testdata/metrics_document.golden.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metricsDir(t)
+	f := directmediafake.NewFacts(classifyAt, eligibleSnapshot(classifyAt, 7))
+	c, err := dm.NewCounters(classifyAt.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := startMetrics(t, f, c, dm.NewLearned(f.Now), os.Geteuid()); !ok {
+		t.Fatal("the socket was not made")
+	}
+	resp, body := getMetrics(t, http.MethodGet, "/v1/metrics")
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/json" {
+		t.Fatalf("GET /v1/metrics answered %d %q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	var doc any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatal(err)
+	}
+	pretty, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bootIDForm.Match(pretty) {
+		t.Fatalf("the document's boot ID is not 128 bits of hex:\n%s", pretty)
+	}
+	got := bootIDForm.ReplaceAll(pretty, []byte(`"bootId": "<boot-id>"`))
+	if os.Getenv("BRIDGE_WRITE_METRICS_GOLDEN") == "1" {
+		if err := os.WriteFile(path, append(got, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(bytes.TrimSpace(want), bytes.TrimSpace(got)) {
+		t.Errorf("the document is\n%s\nthe golden\n%s", got, want)
+	}
+}
+
+// TestTheMetricsSocketServesItsOneRouteToItsPeerAlone: the socket is its
+// owner's alone (0600), GET /v1/metrics is its one route (another path 404,
+// another method 405), and a peer of another UID than the one served is
+// closed unread.
+func TestTheMetricsSocketServesItsOneRouteToItsPeerAlone(t *testing.T) {
+	metricsDir(t)
+	f := directmediafake.NewFacts(classifyAt, eligibleSnapshot(classifyAt, 7))
+	c, _ := dm.NewCounters(classifyAt)
+	if _, ok := startMetrics(t, f, c, nil, os.Geteuid()); !ok {
+		t.Fatal("the socket was not made")
+	}
+	fi, err := os.Lstat(metricsName)
+	if err != nil || fi.Mode()&fs.ModeSocket == 0 || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("the socket is %v, %v; want a socket of mode 0600", fi.Mode(), err)
+	}
+	if resp, _ := getMetrics(t, http.MethodGet, "/v1/other"); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("another path answered %d", resp.StatusCode)
+	}
+	if resp, _ := getMetrics(t, http.MethodPost, "/v1/metrics"); resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("another method answered %d", resp.StatusCode)
+	}
+	metricsDir(t)
+	if _, ok := startMetrics(t, f, c, nil, os.Geteuid()+1); !ok {
+		t.Fatal("the second socket was not made")
+	}
+	conn, err := net.Dial("unix", metricsName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.WriteString(conn, "GET /v1/metrics HTTP/1.1\r\nHost: m\r\n\r\n"); err == nil {
+		if n, err := conn.Read(make([]byte, 64)); n != 0 || err == nil {
+			t.Errorf("a peer of another UID read %d bytes of an answer", n)
+		}
+	}
+}
+
+// TestAStaleSocketIsReplacedAndAnythingElseIsLeft: a socket no process
+// listens on is removed and the endpoint made; a regular file, and a socket
+// another process listens on, are left as they are, the endpoint closed and
+// the socket's state not serving, the live listener still reachable and
+// still there after the teardown; the teardown of a socket it made leaves
+// nothing at the path.
+func TestAStaleSocketIsReplacedAndAnythingElseIsLeft(t *testing.T) {
+	f := directmediafake.NewFacts(classifyAt, eligibleSnapshot(classifyAt, 7))
+	c, _ := dm.NewCounters(classifyAt)
+	t.Run("a stale socket", func(t *testing.T) {
+		metricsDir(t)
+		ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: metricsName, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln.SetUnlinkOnClose(false)
+		_ = ln.Close()
+		m, ok := startMetrics(t, f, c, nil, os.Geteuid())
+		if !ok || !m.Serving() {
+			t.Fatal("a stale socket was not replaced")
+		}
+		if resp, _ := getMetrics(t, http.MethodGet, "/v1/metrics"); resp.StatusCode != http.StatusOK {
+			t.Fatalf("the replacement answered %d", resp.StatusCode)
+		}
+		m.Close()
+		if _, err := os.Lstat(metricsName); !os.IsNotExist(err) || m.Serving() {
+			t.Fatalf("after the teardown the path holds %v, serving %v", err, m.Serving())
+		}
+	})
+	t.Run("a regular file", func(t *testing.T) {
+		metricsDir(t)
+		if err := os.WriteFile(metricsName, []byte("not a socket"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		m, ok := startMetrics(t, f, c, nil, os.Geteuid())
+		if ok || m.Serving() {
+			t.Fatal("a regular file at the path was taken for the socket")
+		}
+		m.Close()
+		if b, err := os.ReadFile(metricsName); err != nil || string(b) != "not a socket" {
+			t.Fatalf("the regular file is now %q, %v", b, err)
+		}
+	})
+	t.Run("a socket another process listens on", func(t *testing.T) {
+		metricsDir(t)
+		ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: metricsName, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln.SetUnlinkOnClose(false)
+		t.Cleanup(func() { _ = ln.Close() })
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				_ = c.Close()
+			}
+		}()
+		m, ok := startMetrics(t, f, c, nil, os.Geteuid())
+		if ok || m.Serving() {
+			t.Fatal("an occupied path was taken")
+		}
+		m.Close()
+		conn, err := net.Dial("unix", metricsName)
+		if err != nil {
+			t.Fatalf("the occupying listener is no longer reachable after the teardown: %v", err)
+		}
+		_ = conn.Close()
+	})
+}

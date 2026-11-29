@@ -116,10 +116,11 @@ const (
 	// validUntil.
 	PolicyStale PolicyState = "stale"
 	// PolicyUnvouched: a policy was taken and the poll was before its
-	// validUntil, beside a configuration that cannot run
-	// (Snapshot.CannotRun), which cannot vouch that the bridge runs as the
-	// control plane set it (the plan's §4.9): it is never current, and its
-	// values decide as a stale policy's do (§4.6).
+	// validUntil, beside a configuration that cannot run or a metrics
+	// socket that does not serve (Snapshot.CannotRun), which cannot vouch
+	// that the bridge runs as the control plane set it (the plan's §4.9,
+	// §6.1): it is never current, and its values decide as a stale
+	// policy's do (§4.6).
 	PolicyUnvouched PolicyState = "unvouched"
 	// PolicyNone: no policy was taken in this process, or the marker leaves
 	// the file unopened.
@@ -266,7 +267,9 @@ func (h Hold) AdmitsAt(epoch int64, now time.Time) bool {
 
 // PolicyCurrentAt reports whether s's policy is current at now: taken,
 // before its validUntil, and beside a configuration every setting of which
-// can run (the plan's §4.6, §4.9). PR 3b adds the metrics socket's half.
+// can run and a metrics socket that serves (the plan's §4.6, §4.9, §6.1):
+// a socket that does not serve is named in CannotRun at the poll
+// (Config.MetricsServing).
 func (s *Snapshot) PolicyCurrentAt(now time.Time) bool {
 	return len(s.CannotRun) == 0 && s.Policy.Taken.CurrentAt(now)
 }
@@ -277,8 +280,9 @@ type Snapshot struct {
 	// PolledAt is the poll's instant, on the Reader's clock.
 	PolledAt time.Time
 	// CannotRun is the yaml path of each direct-media setting that cannot
-	// run (config.DirectMediaCannotRun): a policy is never current beside
-	// one.
+	// run (config.DirectMediaCannotRun), and directMedia.metricsSocket
+	// where the metrics socket does not serve at this poll
+	// (Config.MetricsServing): a policy is never current beside one.
 	CannotRun []string
 	// Owners is the UIDs the state's trust took as its owners.
 	Owners []int
@@ -366,7 +370,21 @@ type Config struct {
 	// Quiet says nothing of the states in the log: bridge doctor's one
 	// reading, whose line says what it found.
 	Quiet bool
+	// MetricsServing, where set, is asked at each poll whether the metrics
+	// socket serves (PR 3b): where it does not, the snapshot's CannotRun
+	// names directMedia.metricsSocket, so no policy is current beside it
+	// (the plan's §4.6, §6.1) for the classifier, the doctors and the
+	// metrics document alike. Nil asks nothing: a mirror-only tenant, and
+	// bridge doctor's reading of its own process.
+	MetricsServing func() bool
+	// Polls, where set, is fired inside each Poll once its snapshot is
+	// stored (PR 3b): the signal every eligible body's renewer waits on.
+	Polls *PollSignal
 }
+
+// cannotRunMetricsSocket is metricsSocket's yaml path in CannotRun: the
+// socket does not serve, whatever the reason.
+const cannotRunMetricsSocket = "directMedia.metricsSocket"
 
 // Reader reads the state directory, a poll at a time, and publishes each
 // poll's Snapshot. It implements Facts.
@@ -469,7 +487,7 @@ func (r *Reader) Poll() *Snapshot {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.cfg.Now()
-	s := &Snapshot{PolledAt: now, CannotRun: slices.Clone(r.cfg.CannotRun), Owners: slices.Clone(r.cfg.Owners)}
+	s := &Snapshot{PolledAt: now, CannotRun: r.cannotRun(), Owners: slices.Clone(r.cfg.Owners)}
 	j := judge{trust: r.cfg.Trust, owners: r.cfg.Owners}
 	var dir *stateDir
 	var dirProblem *problem
@@ -491,11 +509,25 @@ func (r *Reader) Poll() *Snapshot {
 	if opened {
 		reason, element = r.readPolicy(dir, j, now)
 	}
-	s.Policy = r.policyReading(opened, s.Marker, reason, element, now)
+	s.Policy = r.policyReading(opened, s.Marker, reason, element, s.CannotRun, now)
 	s.Hold = r.readHold(dir, j, dirProblem, now)
 	r.say(s)
 	r.snap.Store(s)
+	if r.cfg.Polls != nil {
+		r.cfg.Polls.fire()
+	}
 	return s
+}
+
+// cannotRun is the settings that cannot run at this poll: the config's,
+// and the metrics socket where MetricsServing says it does not serve.
+func (r *Reader) cannotRun() []string {
+	out := slices.Clone(r.cfg.CannotRun)
+	if r.cfg.MetricsServing != nil && !r.cfg.MetricsServing() && !slices.Contains(out, cannotRunMetricsSocket) {
+		out = append(out, cannotRunMetricsSocket)
+		slices.Sort(out)
+	}
+	return out
 }
 
 // readMarker reads the marker in the trusted directory dir.
@@ -545,15 +577,15 @@ func (r *Reader) readPolicy(dir *stateDir, j judge, now time.Time) (reason, elem
 }
 
 // policyReading is the policy's state for a poll that opened its file or
-// left it unopened.
-func (r *Reader) policyReading(opened bool, m MarkerReading, reason, element string, now time.Time) PolicyReading {
+// left it unopened, beside the settings that cannot run at that poll.
+func (r *Reader) policyReading(opened bool, m MarkerReading, reason, element string, cannotRun []string, now time.Time) PolicyReading {
 	taken := r.policyTaken
 	state := PolicyNone
 	switch {
 	case taken == nil:
 	case !taken.CurrentAt(now):
 		state = PolicyStale
-	case len(r.cfg.CannotRun) > 0:
+	case len(cannotRun) > 0:
 		state = PolicyUnvouched
 	default:
 		state = PolicyCurrent

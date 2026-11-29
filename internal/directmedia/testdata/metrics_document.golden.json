@@ -1,0 +1,52 @@
+{
+  "bootId": "<boot-id>",
+  "bytes": {
+    "eligible": 0,
+    "local_variant": 0,
+    "non_r2_source": 0,
+    "not_migrated": 0,
+    "operator_rollback": 0,
+    "pre_cutoff": 0,
+    "publication_pending": 0,
+    "verified": 0
+  },
+  "config": {
+    "invalid": [],
+    "owners": [
+      0
+    ],
+    "state": "valid"
+  },
+  "facts": {
+    "publication": 0,
+    "rollback": null
+  },
+  "libraryHold": {
+    "checkedAt": "2026-11-29T12:00:00Z",
+    "epoch": 7,
+    "reasons": [],
+    "state": "active"
+  },
+  "marker": {
+    "element": null,
+    "reason": null,
+    "state": "direct_enabled"
+  },
+  "policy": {
+    "element": null,
+    "inventoryGeneration": 0,
+    "reason": null,
+    "state": "current",
+    "validUntil": "2026-11-29T12:10:00Z",
+    "version": 42
+  },
+  "refused": {
+    "direct_media_required": 0,
+    "library_held": 0,
+    "policy_unavailable": 0
+  },
+  "resolver": "off",
+  "sampledAt": "2026-11-29T12:00:00Z",
+  "schema": 1,
+  "startedAt": "2026-11-29T11:00:00Z"
+}
