@@ -8,7 +8,7 @@ import (
 
 // The console by touch, by the pointer and on a phone's and a tablet's pages
 // (B1021's second PR): what player.css and app.css give a coarse pointer at
-// every width, the bar's rows for a finger from 641px, the hover paints that
+// every width, the bar's one row and its More (CON025), the hover paints that
 // wait for a pointer that hovers, a phone's text, the tablet band and the
 // narrow grids, pinned at the source on every host. What the rules do in a
 // real engine is the record's WebKit evidence, which no Go guard can see.
