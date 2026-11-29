@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net"
+	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -41,10 +45,10 @@ func doctorDirectMedia(cfg *config.Config) func(context.Context) []doctor.Check 
 			Owners: cfg.DirectMediaOwners(), CannotRun: cfg.DirectMediaCannotRun(),
 			Trust: directMediaDoctorTrust, Quiet: true,
 		}
-		var unverified string
+		var note, hint string
 		if cfg.DirectMedia.Enabled && !slices.Contains(rc.CannotRun, metricsSocketSetting) {
 			rc.MetricsServing = func() (serves bool) {
-				serves, unverified = metricsSocketFound(cfg.DirectMedia.MetricsSocket, cfg.DataDir)
+				serves, note, hint = metricsSocketFound(cfg.DirectMedia.MetricsSocket, cfg.DataDir)
 				return serves
 			}
 		}
@@ -54,10 +58,10 @@ func doctorDirectMedia(cfg *config.Config) func(context.Context) []doctor.Check 
 			uid = *directMediaDoctorTrust.BridgeUID
 		}
 		c := directMediaCheck(cfg, s, uid == 0, "a reading taken now: ", time.Now())
-		if unverified != "" {
-			c.Summary += "; the metrics socket answers, but that it is this bridge's is not verified: " + unverified
+		if note != "" {
+			c.Summary += "; " + note
 			if c.Status == doctor.OK {
-				c.Status, c.Hint = doctor.Warn, "run bridge doctor as the bridge's own user while bridge serve runs"
+				c.Status, c.Hint = doctor.Warn, hint
 			}
 		}
 		return []doctor.Check{c}
@@ -65,27 +69,44 @@ func doctorDirectMedia(cfg *config.Config) func(context.Context) []doctor.Check 
 }
 
 // metricsSocketFound is bridge doctor's reading of the metrics socket at
-// path, a connection made and closed: it serves where its listener's
-// credentials (SO_PEERCRED) name the serve dataDir's server.pid names, not
-// where nothing or another process listens, and where that cannot be told
-// it is taken to serve, unverified saying why.
-func metricsSocketFound(path, dataDir string) (serves bool, unverified string) {
+// path: it serves where the document it answers carries the instance
+// dataDir's serve recorded (directMediaInstanceFile), and not where nothing
+// listens; where that cannot be told, or the document is another bridge's,
+// it is taken to serve, note saying why, in the words of what the dial did,
+// and hint what to do.
+func metricsSocketFound(path, dataDir string) (serves bool, note, hint string) {
 	c, err := net.DialTimeout("unix", path, time.Second)
 	if errors.Is(err, fs.ErrPermission) {
-		return true, "this user may not connect to it"
+		return true, "whether the metrics socket serves is not verified: this user may not reach its path", "run bridge doctor as root"
 	} else if err != nil {
-		return false, ""
+		return false, "", ""
 	}
 	defer c.Close()
-	pid, err := directmedia.PeerPID(c.(*net.UnixConn))
-	switch serve := recordedServePID(dataDir); {
-	case err != nil:
-		return true, "its listener's credentials cannot be read"
-	case serve == 0:
-		return true, "the data dir records no running bridge serve"
-	default:
-		return pid == serve, ""
+	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+	req, _ := http.NewRequest(http.MethodGet, "http://metrics/v1/metrics", nil)
+	var doc struct{ Instance string }
+	var resp *http.Response
+	if err = req.Write(c); err == nil {
+		resp, err = http.ReadResponse(bufio.NewReader(c), req)
 	}
+	if err == nil {
+		defer resp.Body.Close()
+		err = json.NewDecoder(resp.Body).Decode(&doc)
+	}
+	recorded, rerr := os.ReadFile(filepath.Join(dataDir, directMediaInstanceFile))
+	const unverified = "the metrics socket answers, but that it is this bridge's is not verified: "
+	switch {
+	case err != nil:
+		return true, unverified + "it answered this user no document", "run bridge doctor as root, the one user the metrics socket serves"
+	case errors.Is(rerr, fs.ErrNotExist):
+		return true, unverified + "no running bridge serve has recorded itself here", "start bridge serve, which records itself in its data dir"
+	case rerr != nil:
+		return true, unverified + "this user may not read what its serve recorded", "run bridge doctor as root"
+	case doc.Instance == "" || doc.Instance != strings.TrimSpace(string(recorded)):
+		return true, "the metrics socket answers, but its listener is not this data dir's bridge",
+			"give each data dir's bridge a directMedia.metricsSocket of its own and restart bridge serve"
+	}
+	return true, "", ""
 }
 
 // servingDirectMedia is the console doctor's direct-media line, for the

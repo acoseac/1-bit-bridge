@@ -41,7 +41,7 @@ func metricsDir(t *testing.T) string {
 func startMetrics(t *testing.T, f *directmediafake.Facts, c *dm.Counters, l *dm.Learned, peer int) (*dm.MetricsServer, bool) {
 	t.Helper()
 	m := dm.NewMetricsServer(dm.MetricsConfig{Socket: metricsName, Peer: peer, Facts: f, Learned: l, Counters: c,
-		Resolver: "off", Now: f.Now})
+		Resolver: "off", Now: f.Now, Instance: "0123456789abcdef0123456789abcdef"})
 	ok := m.Listen()
 	go m.Serve()
 	t.Cleanup(m.Close)

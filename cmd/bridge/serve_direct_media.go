@@ -2,11 +2,16 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"path/filepath"
 	"slices"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/directmedia"
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
 // directMediaWiring is a boot test's seams for serve's direct-media state
@@ -28,6 +33,24 @@ type directMediaWiring struct {
 
 // metricsSocketSetting is the metrics socket's yaml path.
 const metricsSocketSetting = "directMedia.metricsSocket"
+
+// directMediaInstanceFile is where serve records in its data dir the
+// instance its metrics socket's document carries.
+const directMediaInstanceFile = "direct-media-instance"
+
+// recordDirectMediaInstance draws this start's instance and records it in
+// dataDir, 0600 and replaced whole; a record that fails is said, and leaves
+// bridge doctor unable to tie the metrics socket to this serve.
+func recordDirectMediaInstance(dataDir string) string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	id := hex.EncodeToString(b[:])
+	if err := atomicwrite.WriteBytesInExisting(filepath.Join(dataDir, directMediaInstanceFile), []byte(id+"\n"), ".direct-media-instance-"); err != nil {
+		logger.Warn("direct media: this start's instance cannot be recorded in the data dir, so bridge doctor cannot tie the metrics socket to it",
+			"err", fsutil.ErrorWithoutPath(err))
+	}
+	return id
+}
 
 // startDirectMedia starts serve's direct-media state from the boot snapshot
 // cfg where directMedia.enabled or mirror.enabled is on (serve reads the
@@ -81,7 +104,7 @@ func startDirectMedia(ctx context.Context, cfg *config.Config, w directMediaWiri
 		rc.MetricsServing = func() bool { return metrics.Serving() }
 		r := directmedia.New(rc)
 		mc := directmedia.MetricsConfig{Socket: cfg.DirectMedia.MetricsSocket, Facts: r, Learned: learned,
-			Counters: counters, Resolver: cfg.DirectMediaResolver(), Now: now}
+			Counters: counters, Resolver: cfg.DirectMediaResolver(), Now: now, Instance: recordDirectMediaInstance(cfg.DataDir)}
 		if w.MetricsPeer != nil {
 			mc.Peer = *w.MetricsPeer
 		}

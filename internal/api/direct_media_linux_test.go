@@ -27,6 +27,9 @@ import (
 
 	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
+	"github.com/acoseac/1-bit-bridge/internal/metrics"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
@@ -454,6 +457,128 @@ func TestAFlushThatFailsThroughTheChainEndsNoCompletedDownload(t *testing.T) {
 	}
 }
 
+// panickingWriter is a transport that takes a write deadline and panics
+// with boom once it has taken after bytes.
+type panickingWriter struct {
+	*httptest.ResponseRecorder
+	after int
+	boom  error
+}
+
+func (w *panickingWriter) SetWriteDeadline(time.Time) error { return nil }
+
+func (w *panickingWriter) Write(p []byte) (int, error) {
+	if w.Body.Len() >= w.after {
+		panic(w.boom)
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+// throughputSamples is how many samples proto's download throughput
+// histogram holds.
+func throughputSamples(t *testing.T, proto string) uint64 {
+	t.Helper()
+	var m dto.Metric
+	if err := metrics.HTTPDownloadThroughputMbps.WithLabelValues(proto).(prometheus.Metric).Write(&m); err != nil {
+		t.Fatal(err)
+	}
+	return m.GetHistogram().GetSampleCount()
+}
+
+// TestARecoveredPanicIsNoCompletedDownload: an eligible download through
+// Server.Handler() whose transport panics once it has taken 2 MiB: the
+// recoverer logs the panic and returns, and the request log records the
+// response, its 2 MiB taken, as no completed download, no throughput sample
+// observed.
+func TestARecoveredPanicIsNoCompletedDownload(t *testing.T) {
+	rec := loggingtest.Record(t)
+	fx := newDMFixture(t, nil)
+	w := &panickingWriter{ResponseRecorder: httptest.NewRecorder(), after: 2 << 20, boom: errors.New("boom")}
+	req := httptest.NewRequest(http.MethodGet, "/v1/download?path="+dmBig, nil)
+	req.Header.Set("Authorization", "Bearer "+fx.token)
+	req.Header.Set("X-Client-Version", "2.4")
+	samples := throughputSamples(t, "http/1.1")
+	fx.srv.Handler().ServeHTTP(w, req)
+	if got := rec.Lines("http"); len(got) != 1 || !strings.Contains(got[0], "status=200") || !strings.Contains(got[0], "bytes=2097152") {
+		t.Errorf("the access records are %q, want one 200 with its 2 MiB taken", got)
+	}
+	if got := rec.Lines("panic recovered"); len(got) != 1 || !strings.Contains(got[0], "panic=boom") {
+		t.Errorf("the panic was logged as %q, want once, carrying boom", got)
+	}
+	if got := rec.Lines("download_complete"); len(got) != 0 {
+		t.Errorf("a body a panic ended was recorded as a completed download: %q", got)
+	}
+	if got := throughputSamples(t, "http/1.1"); got != samples {
+		t.Errorf("the throughput histogram holds %d samples, %d before; want none observed", got, samples)
+	}
+}
+
+// headerHook is a transport that runs then once a status is written.
+type headerHook struct {
+	http.ResponseWriter
+	then func()
+}
+
+func (h headerHook) WriteHeader(code int) {
+	h.ResponseWriter.WriteHeader(code)
+	h.then()
+}
+
+func (h headerHook) Unwrap() http.ResponseWriter { return h.ResponseWriter }
+
+// TestAHeadIsAnsweredWholeWhenTheLibraryIsHeldAfterItsHeaders: an admitted
+// HEAD of an eligible original, the library held once its status is
+// written: a 200, and a 416 for a range past the file, whose error text the
+// transport suppresses: the client receives its status and no body, and no
+// cut is recorded or said.
+func TestAHeadIsAnsweredWholeWhenTheLibraryIsHeldAfterItsHeaders(t *testing.T) {
+	for _, c := range []struct {
+		name, rng string
+		status    int
+	}{
+		{"a HEAD's 200", "", http.StatusOK},
+		{"a HEAD of a range past the file", "bytes=99999999-", http.StatusRequestedRangeNotSatisfiable},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rec := loggingtest.ParkOn(t, "http")
+			defer rec.Release()
+			fx := newDMFixture(t, nil)
+			h := fx.srv.Handler()
+			hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				h.ServeHTTP(headerHook{w, func() { fx.set(heldBy("fair_use")) }}, r)
+			}))
+			t.Cleanup(hs.Close)
+			// A cut response's record is held where it is logged, which holds
+			// the cut from its transport: the request is bounded past it.
+			ctx, cancel := context.WithTimeout(context.Background(), guardWait)
+			defer cancel()
+			req, _ := http.NewRequestWithContext(ctx, http.MethodHead, hs.URL+"/v1/download?path="+dmSmall, nil)
+			req.Header.Set("Authorization", "Bearer "+fx.token)
+			req.Header.Set("X-Client-Version", "2.4")
+			if c.rng != "" {
+				req.Header.Set("Range", c.rng)
+			}
+			resp, err := (&http.Client{Transport: &http.Transport{DisableKeepAlives: true}}).Do(req)
+			if err != nil {
+				t.Fatalf("the HEAD was not answered: %v", err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != c.status || len(body) != 0 {
+				t.Fatalf("the HEAD answered %d with %d bytes, want %d and none", resp.StatusCode, len(body), c.status)
+			}
+			rec.Wait(t)
+			rec.Release()
+			if got := rec.Lines("http"); len(got) != 1 || strings.Contains(got[0], "cut=true") {
+				t.Errorf("the access records are %q, want one, not cut", got)
+			}
+			if got := rec.Lines("direct media: the library hold cut a body it no longer admits"); len(got) != 0 {
+				t.Errorf("a cut was said: %q", got)
+			}
+		})
+	}
+}
+
 // smallWriteBuffers is a listener whose connections send through a small
 // kernel buffer, so a body the client does not read blocks its writer
 // mid-body.
@@ -474,7 +599,10 @@ func (l smallWriteBuffers) Accept() (net.Conn, error) {
 // file, past the hold no more than was on its way when the next bounded
 // write was cut (under 256 KiB, where a body ended only by its deadline
 // reads on for seconds), the cut said once, and the request log holds one
-// record of the response, marked cut.
+// record of the response, marked cut. HTTP/1.1's bound is its buffers'.
+// HTTP/2's client reads the stream into a buffer of its own ahead of the
+// test, so its stream window is 64 KiB: past the hold it holds at most that
+// beside the one 32 KiB write under way and the kernel's buffers.
 func TestARealClientSeesTheCutAsAnIncompleteResponse(t *testing.T) {
 	for _, h2 := range []bool{false, true} {
 		t.Run(map[bool]string{false: "HTTP/1.1", true: "HTTP/2"}[h2], func(t *testing.T) {
@@ -496,6 +624,9 @@ func TestARealClientSeesTheCutAsAnIncompleteResponse(t *testing.T) {
 					_ = tc.SetReadBuffer(16 << 10)
 				}
 				return c, err
+			}
+			if h2 {
+				tr.HTTP2 = &http.HTTP2Config{MaxReceiveBufferPerStream: 64 << 10}
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), guardWait)
 			defer cancel()
@@ -531,30 +662,19 @@ func TestARealClientSeesTheCutAsAnIncompleteResponse(t *testing.T) {
 	}
 }
 
-// TestAnHTTP2TailWaitingForFlowControlIsCutAtTheBodysEnd: a real HTTP/2
-// client that grants no flow-control credit asks for an eligible range of
-// 1,000 bytes, which the handler's writes leave in the HTTP/2 writer's
-// buffer; the response's headers come as the body's end flushes it, the
-// library is held then, and the flush, blocked on the credit, ends at the
-// write deadline: the stream is reset with none of the body sent, and the
-// request log records the cut, 1,000 bytes taken, no completed download.
-// HTTP/2 resets the stream at the deadline, before the handler's flush
-// returns, so the record is waited for where it is logged.
-func TestAnHTTP2TailWaitingForFlowControlIsCutAtTheBodysEnd(t *testing.T) {
-	rec := loggingtest.ParkOn(t, "http")
-	defer rec.Release()
-	fx := newDMFixture(t, nil)
-	hs := httptest.NewUnstartedServer(fx.srv.Handler())
-	hs.EnableHTTP2 = true
-	hs.StartTLS()
-	t.Cleanup(hs.Close)
+// zeroCreditRequest connects to hs as an HTTP/2 client that grants no
+// flow-control credit and asks on stream 1 for the first 1,000 bytes of an
+// eligible original, answering the framer; the connection ends with the
+// test.
+func zeroCreditRequest(t *testing.T, fx *dmFixture, hs *httptest.Server) *http2.Framer {
+	t.Helper()
 	conf := hs.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
 	conf.NextProtos = []string{"h2"}
 	conn, err := tls.Dial("tcp", hs.Listener.Addr().String(), conf)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	t.Cleanup(func() { _ = conn.Close() })
 	_ = conn.SetDeadline(time.Now().Add(guardWait))
 	if _, err := io.WriteString(conn, http2.ClientPreface); err != nil {
 		t.Fatal(err)
@@ -563,9 +683,6 @@ func TestAnHTTP2TailWaitingForFlowControlIsCutAtTheBodysEnd(t *testing.T) {
 	if err := fr.WriteSettings(http2.Setting{ID: http2.SettingInitialWindowSize, Val: 0}); err != nil {
 		t.Fatal(err)
 	}
-	// The admitting confirmation 3 s old: the deadline 2 s ahead, no poll to
-	// extend it.
-	fx.set(func(s *directmedia.Snapshot) { s.Hold.CheckedAt = s.Hold.CheckedAt.Add(-3 * time.Second) })
 	var block bytes.Buffer
 	enc := hpack.NewEncoder(&block)
 	for _, f := range [][2]string{{":method", "GET"}, {":scheme", "https"}, {":authority", hs.Listener.Addr().String()},
@@ -576,11 +693,33 @@ func TestAnHTTP2TailWaitingForFlowControlIsCutAtTheBodysEnd(t *testing.T) {
 	if err := fr.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, BlockFragment: block.Bytes(), EndStream: true, EndHeaders: true}); err != nil {
 		t.Fatal(err)
 	}
-	headers, reset := false, false
-	for !reset {
+	return fr
+}
+
+// statusOf is the :status a HEADERS frame carries, the first of its
+// connection.
+func statusOf(t *testing.T, f *http2.HeadersFrame) string {
+	t.Helper()
+	fields, err := hpack.NewDecoder(4096, nil).DecodeFull(f.HeaderBlockFragment())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, hf := range fields {
+		if hf.Name == ":status" {
+			return hf.Value
+		}
+	}
+	return ""
+}
+
+// readToHeaders reads fr's frames, answering its peer's settings, until
+// stream 1's headers, a 206, and fails on any byte of the body.
+func readToHeaders(t *testing.T, fr *http2.Framer) {
+	t.Helper()
+	for {
 		f, err := fr.ReadFrame()
 		if err != nil {
-			t.Fatalf("reading the answer: %v (headers %v)", err, headers)
+			t.Fatalf("reading the answer: %v", err)
 		}
 		switch f := f.(type) {
 		case *http2.SettingsFrame:
@@ -588,18 +727,87 @@ func TestAnHTTP2TailWaitingForFlowControlIsCutAtTheBodysEnd(t *testing.T) {
 				_ = fr.WriteSettingsAck()
 			}
 		case *http2.HeadersFrame:
-			headers = f.StreamID == 1
-			fx.set(heldBy("fair_use"))
+			if f.StreamID == 1 {
+				if s := statusOf(t, f); s != "206" {
+					t.Fatalf("the range answered %s, want 206", s)
+				}
+				return
+			}
 		case *http2.DataFrame:
 			if len(f.Data()) > 0 {
-				t.Fatalf("%d bytes of the body were sent past the hold", len(f.Data()))
+				t.Fatalf("%d bytes of the body were sent with no credit", len(f.Data()))
+			}
+		case *http2.RSTStreamFrame:
+			t.Fatalf("stream %d was reset before its headers came", f.StreamID)
+		}
+	}
+}
+
+// TestAnHTTP2TailWaitingForFlowControlIsCutAtTheBodysEnd: a real HTTP/2
+// client that grants no flow-control credit asks for an eligible range of
+// 1,000 bytes, which the handler's writes leave in the HTTP/2 writer's
+// buffer; the response's headers, a 206, come as the body's end flushes it,
+// and the flush, blocked on the credit, ends at the write deadline, which no
+// poll extends: the admitting confirmation is 3 s old, so it expires 2 s on
+// and the server resets the stream, none of the body sent; the request log
+// records the cut, 1,000 bytes taken, no completed download. HTTP/2 resets
+// the stream at the deadline, before the handler's flush returns, so the
+// record is waited for where it is logged.
+func TestAnHTTP2TailWaitingForFlowControlIsCutAtTheBodysEnd(t *testing.T) {
+	rec := loggingtest.ParkOn(t, "http")
+	defer rec.Release()
+	fx := newDMFixture(t, nil)
+	hs := httptest.NewUnstartedServer(fx.srv.Handler())
+	hs.EnableHTTP2 = true
+	hs.StartTLS()
+	t.Cleanup(hs.Close)
+	fx.set(func(s *directmedia.Snapshot) { s.Hold.CheckedAt = s.Hold.CheckedAt.Add(-3 * time.Second) })
+	fr := zeroCreditRequest(t, fx, hs)
+	readToHeaders(t, fr)
+	for reset := false; !reset; {
+		f, err := fr.ReadFrame()
+		if err != nil {
+			t.Fatalf("waiting for the server's reset: %v", err)
+		}
+		switch f := f.(type) {
+		case *http2.DataFrame:
+			if len(f.Data()) > 0 {
+				t.Fatalf("%d bytes of the body were sent with no credit", len(f.Data()))
 			}
 		case *http2.RSTStreamFrame:
 			reset = f.StreamID == 1
 		}
 	}
-	if !headers {
-		t.Fatal("the stream was reset before its headers came")
+	rec.Wait(t)
+	rec.Release()
+	if got := rec.Lines("http"); len(got) != 1 || !strings.Contains(got[0], "cut=true") || !strings.Contains(got[0], "bytes=1000") {
+		t.Errorf("the access records are %q, want one, marked cut, 1000 bytes taken", got)
+	}
+	if got := rec.Lines("download_complete"); len(got) != 0 {
+		t.Errorf("a cut tail was recorded as a completed download: %q", got)
+	}
+}
+
+// TestAnHTTP2TailItsClientResetsIsCutWhereTheLibraryIsHeld: the same
+// client, its confirmation fresh, the library held as the 206's headers
+// come, then the stream reset from the client: the end's flush fails as a
+// client gone fails it, and only the library hold, which no longer admits
+// the body, makes that a cut: the request log records it, 1,000 bytes
+// taken, no completed download. The server sends no reset on a stream its
+// client reset, so the record is what is waited for.
+func TestAnHTTP2TailItsClientResetsIsCutWhereTheLibraryIsHeld(t *testing.T) {
+	rec := loggingtest.ParkOn(t, "http")
+	defer rec.Release()
+	fx := newDMFixture(t, nil)
+	hs := httptest.NewUnstartedServer(fx.srv.Handler())
+	hs.EnableHTTP2 = true
+	hs.StartTLS()
+	t.Cleanup(hs.Close)
+	fr := zeroCreditRequest(t, fx, hs)
+	readToHeaders(t, fr)
+	fx.set(heldBy("fair_use"))
+	if err := fr.WriteRSTStream(1, http2.ErrCodeCancel); err != nil {
+		t.Fatal(err)
 	}
 	rec.Wait(t)
 	rec.Release()

@@ -126,7 +126,8 @@ type statusWriter struct {
 	// cut is set by direct media's library hold (markCut) on a body it
 	// ended: the response is recorded as cut, its handler aborted.
 	cut bool
-	// unflushed is set by a flush that failed: no completed download.
+	// unflushed is set by a flush that failed, or a panic the recoverer
+	// took: no completed download.
 	unflushed bool
 }
 
@@ -360,9 +361,12 @@ func recoverer(next http.Handler) http.Handler {
 				"panic", fmt.Sprint(rec),
 				"stack", string(debug.Stack()),
 			)
-			if sw, ok := w.(*statusWriter); ok && !sw.wroteHeader {
-				writeError(w, http.StatusInternalServerError, "internal",
-					"the bridge encountered an internal error")
+			if sw, ok := w.(*statusWriter); ok {
+				sw.unflushed = true // a body a panic ended is no completed download
+				if !sw.wroteHeader {
+					writeError(w, http.StatusInternalServerError, "internal",
+						"the bridge encountered an internal error")
+				}
 			}
 		}()
 		next.ServeHTTP(w, r)

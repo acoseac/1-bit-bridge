@@ -99,12 +99,19 @@ func consoleClassBytes(doc directmedia.MetricsDocument, c directmedia.Class) uin
 	}[c]
 }
 
+// consoleTotalBytes is doc's count over every class.
+func consoleTotalBytes(doc directmedia.MetricsDocument) uint64 {
+	b := doc.Bytes
+	return b.Eligible + b.PreCutoff + b.PublicationPending + b.OperatorRollback + b.NotMigrated + b.Verified +
+		b.LocalVariant + b.NonR2Source
+}
+
 // TestEachRowOfTheTableIsServedAndCountedOnTheConsolesRoutes: the API's
 // table on the console's two routes, a ranged play, a download and a HEAD
 // of each row in each of its three columns (the policy current, stale, none
 // taken): the console never meets the cutoff, so an app below it is
 // eligible there; every refusal is 503 policy_unavailable, counted and no
-// byte; every body counts in its class exactly.
+// byte; every body counts in its class exactly, and in no other.
 func TestEachRowOfTheTableIsServedAndCountedOnTheConsolesRoutes(t *testing.T) {
 	p := newPlayerDM(t, nil)
 	metrics := p.metrics(t)
@@ -184,13 +191,18 @@ func TestEachRowOfTheTableIsServedAndCountedOnTheConsolesRoutes(t *testing.T) {
 						if got := after.Refused.PolicyUnavailable - before.Refused.PolicyUnavailable; got != 1 {
 							t.Errorf("the refusal counted %d, want 1", got)
 						}
+						if got := consoleTotalBytes(after) - consoleTotalBytes(before); got != 0 {
+							t.Errorf("the refusal counted %d body bytes", got)
+						}
 						return
 					}
 					if w.Code >= 300 || w.Header().Get("X-Onebit-Error-Code") != "" {
 						t.Fatalf("answered %d, code %q; want it served", w.Code, w.Header().Get("X-Onebit-Error-Code"))
 					}
-					if got := consoleClassBytes(after, want.Class) - consoleClassBytes(before, want.Class); got != uint64(w.Body.Len()) {
-						t.Errorf("counted %d bytes as %s for a body of %d", got, want.Class, w.Body.Len())
+					if got := consoleClassBytes(after, want.Class) - consoleClassBytes(before, want.Class); got != uint64(w.Body.Len()) ||
+						consoleTotalBytes(after)-consoleTotalBytes(before) != got {
+						t.Errorf("counted %d bytes as %s, %d in all, for a body of %d", got, want.Class,
+							consoleTotalBytes(after)-consoleTotalBytes(before), w.Body.Len())
 					}
 					if route.method == http.MethodGet && w.Body.Len() == 0 {
 						t.Error("a GET served no body")

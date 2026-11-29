@@ -16,6 +16,3 @@ var errNoPeerCheck = errors.New("this host reads no peer credentials")
 
 // PeerUID answers errNoPeerCheck: only Linux reads a peer's credentials.
 func PeerUID(*net.UnixConn) (int, error) { return 0, errNoPeerCheck }
-
-// PeerPID answers errNoPeerCheck: only Linux reads a peer's credentials.
-func PeerPID(*net.UnixConn) (int, error) { return 0, errNoPeerCheck }

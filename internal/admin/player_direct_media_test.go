@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 	"github.com/acoseac/1-bit-bridge/internal/directmedia/directmediafake"
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/upnpproxy"
 )
@@ -341,5 +343,27 @@ func TestAConsoleFlushTheDeadlineEndsCutsTheBody(t *testing.T) {
 	w := &consoleFlushWriter{ResponseRecorder: httptest.NewRecorder(), err: os.ErrDeadlineExceeded}
 	if v := receiveWithin(t, directmediafake.ServeAsync(p.srv.Handler(), w, req), "the handler's end"); v != http.ErrAbortHandler {
 		t.Fatalf("the handler ended with %v after answering %d, want it aborted", v, w.Code)
+	}
+}
+
+// TestAConsoleFlushThatFailsAsAClientGoneIsNoCut: the same play, its end's
+// flush failing through the console's chain as a client gone away fails it,
+// the library hold admitting the body: the handler returns, no cut is said,
+// and the bytes its writes took stay counted, eligible.
+func TestAConsoleFlushThatFailsAsAClientGoneIsNoCut(t *testing.T) {
+	rec := loggingtest.Record(t)
+	p := newPlayerDM(t, directmedia.ResponseDeadline)
+	req := httptest.NewRequest(http.MethodGet, "/api/player/audio?path="+playerDMSmall, nil)
+	req.RemoteAddr = "127.0.0.1:1"
+	req.Host = testConsoleHost
+	w := &consoleFlushWriter{ResponseRecorder: httptest.NewRecorder(), err: errors.New("the client went away")}
+	if v := receiveWithin(t, directmediafake.ServeAsync(p.srv.Handler(), w, req), "the handler's end"); v != nil {
+		t.Fatalf("the handler ended with %v after answering %d, want it returned", v, w.Code)
+	}
+	if got := rec.Lines("direct media: the library hold cut a body it no longer admits"); len(got) != 0 {
+		t.Errorf("a cut was said: %q", got)
+	}
+	if got := p.counters.Bytes(directmedia.ClassEligible); got == 0 || got != uint64(w.Body.Len()) {
+		t.Errorf("counted %d eligible bytes for a body of %d", got, w.Body.Len())
 	}
 }

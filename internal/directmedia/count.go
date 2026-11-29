@@ -84,14 +84,20 @@ func (c *Counters) refuse(r Refusal) {
 // a GET and that status is 200 or 206, so a HEAD, a 304, a 412, a 416 and
 // any error body count nothing. It implements Unwrap and Flush and no
 // ReadFrom, so every byte passes its Write. An eligible body's writer holds
-// it to the library hold too (bodyHold).
+// it to the library hold too (bodyHold), a body that reaches the wire alone.
 type countingWriter struct {
 	http.ResponseWriter
-	counter *atomic.Uint64
-	get     bool
-	status  int
-	written int64
-	hold    *bodyHold
+	counter   *atomic.Uint64
+	get, head bool
+	status    int
+	written   int64
+	hold      *bodyHold
+}
+
+// bodied reports whether the response's body reaches the wire: never a
+// HEAD's, nor that of a status the transport sends no body for.
+func (w *countingWriter) bodied() bool {
+	return !w.head && w.status >= 200 && w.status != http.StatusNoContent && w.status != http.StatusNotModified
 }
 
 func (w *countingWriter) WriteHeader(code int) {
@@ -113,7 +119,7 @@ func (w *countingWriter) Write(p []byte) (int, error) {
 	total := 0
 	for len(p) > 0 {
 		piece := p
-		if w.hold != nil {
+		if w.hold != nil && w.bodied() {
 			if len(piece) > MaxBoundedWrite {
 				piece = piece[:MaxBoundedWrite]
 			}
@@ -137,7 +143,7 @@ func (w *countingWriter) Write(p []byte) (int, error) {
 			// deadline ended is cut here, on the handler's goroutine: by its
 			// timeout, or, where a transport says it otherwise (HTTP/2 resets
 			// the stream), by the hold that no longer admits the body.
-			if w.hold != nil && (isDeadline(err) || !w.hold.admits()) {
+			if w.hold != nil && w.bodied() && (isDeadline(err) || !w.hold.admits()) {
 				w.hold.cut(w.written)
 			}
 			return total, err

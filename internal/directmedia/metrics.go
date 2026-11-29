@@ -43,6 +43,9 @@ type MetricsConfig struct {
 	Counters *Counters
 	// Resolver is config.DirectMediaResolver(): on, off or invalid.
 	Resolver string
+	// Instance is the start's instance serve records in its data dir, for
+	// bridge doctor to tie the socket to that data dir's serve.
+	Instance string
 	// Now is the clock; nil for time.Now.
 	Now func() time.Time
 }
@@ -282,6 +285,7 @@ func (m *MetricsServer) metrics(w http.ResponseWriter, r *http.Request) {
 type MetricsDocument struct {
 	Schema      int               `json:"schema"`
 	BootID      string            `json:"bootId"`
+	Instance    string            `json:"instance"`
 	StartedAt   string            `json:"startedAt"`
 	SampledAt   string            `json:"sampledAt"`
 	Config      MetricsConfigDoc  `json:"config"`
@@ -361,7 +365,7 @@ func (m *MetricsServer) Document() MetricsDocument {
 	s := m.cfg.Facts.Snapshot()
 	c := m.cfg.Counters
 	d := MetricsDocument{
-		Schema: 1, BootID: c.BootID(), StartedAt: timeOf(c.StartedAt()), SampledAt: timeOf(now),
+		Schema: 1, BootID: c.BootID(), Instance: m.cfg.Instance, StartedAt: timeOf(c.StartedAt()), SampledAt: timeOf(now),
 		Config:   MetricsConfigDoc{State: "valid", Invalid: nonNil(s.CannotRun), Owners: append([]int{}, s.Owners...)},
 		Resolver: m.cfg.Resolver,
 		Marker:   MetricsMarkerDoc{State: string(s.Marker.State), Reason: orNull(s.Marker.Reason), Element: orNull(s.Marker.Element)},

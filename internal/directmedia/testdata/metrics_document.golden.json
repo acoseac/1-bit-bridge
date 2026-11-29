@@ -21,6 +21,7 @@
     "publication": 0,
     "rollback": null
   },
+  "instance": "0123456789abcdef0123456789abcdef",
   "libraryHold": {
     "checkedAt": "2026-11-29T12:00:00Z",
     "epoch": 7,

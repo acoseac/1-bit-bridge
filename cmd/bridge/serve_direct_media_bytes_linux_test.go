@@ -260,6 +260,13 @@ func TestADirectMediaStartHoldsItsLibraryAndServesItsMetrics(t *testing.T) {
 		t.Errorf("the metrics socket answers hold %q, %d refused, config %q, policy %q", doc.LibraryHold.State,
 			doc.Refused.LibraryHeld, doc.Config.State, doc.Policy.State)
 	}
+	recorded := filepath.Join(b.dataDir, directMediaInstanceFile)
+	if raw, err := os.ReadFile(recorded); err != nil || len(doc.Instance) != 32 || strings.TrimSpace(string(raw)) != doc.Instance {
+		t.Errorf("the data dir records instance %q (%v), the metrics socket answers %q", raw, err, doc.Instance)
+	}
+	if fi, err := os.Stat(recorded); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("the instance's record is %v (%v), want 0600", fi, err)
+	}
 	b.stop()
 	select {
 	case <-b.exited:
@@ -346,26 +353,58 @@ func occupyMetricsSocket(t *testing.T, path string, listener bool) func() error 
 	}
 }
 
+// serveMetricsDocument puts a listener at path that answers every request
+// with body, as a metrics socket answers its document.
+func serveMetricsDocument(t *testing.T, path, body string) {
+	t.Helper()
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, body)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+}
+
 // TestBridgeDoctorTiesTheMetricsSocketToTheServeOfItsDataDir: bridge
-// doctor takes the metrics socket for its bridge's only where the process
-// listening on it is the serve the data dir's server.pid names: another
-// process of this user listening there does not serve it, a fail; a socket
-// this user may not connect to, or a data dir that records no serve, leaves
-// it unverified, a warn; the bridge's own socket is ok.
+// doctor takes the metrics socket for its bridge's only where the document
+// it answers carries the instance the data dir's serve recorded: another
+// data dir's bridge on the socket's path, or a document with no instance,
+// is a listener that is not this data dir's bridge, a warn; a data dir no
+// serve has recorded itself in, or a socket that answers this user no
+// document, leaves it unverified, a warn; an instance left by a serve that
+// is gone, nothing listening, is a socket that does not serve, a fail; a
+// path this user may not reach is said so, never as a socket that answers;
+// the bridge's own socket is ok.
 func TestBridgeDoctorTiesTheMetricsSocketToTheServeOfItsDataDir(t *testing.T) {
+	const own, other = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
 	for _, c := range []struct {
-		name      string
-		pid       int // server.pid's, 0 for none
-		noConnect bool
-		status    doctor.Status
-		says      string
+		name     string
+		recorded string // the data dir's instance, "" for none
+		listener string // a document, "unread", "none" or "unreachable"
+		status   doctor.Status
+		says     string
+		never    string
 	}{
-		{"the bridge's own", os.Getpid(), false, doctor.OK, "policy version 7 current; the library hold active at epoch 2"},
-		{"another process of this user", os.Getppid(), false, doctor.Fail, "the metrics socket does not serve"},
-		{"a data dir that records no serve", 0, false, doctor.Warn, "is not verified"},
-		{"a socket this user may not connect to", os.Getpid(), true, doctor.Warn, "is not verified"},
+		{"this data dir's bridge", own, `{"schema":1,"instance":"` + own + `"}`, doctor.OK,
+			"policy version 7 current; the library hold active at epoch 2", "metrics socket"},
+		{"another data dir's bridge on its path", own, `{"schema":1,"instance":"` + other + `"}`, doctor.Warn,
+			"its listener is not this data dir's bridge", ""},
+		{"a document with no instance", own, `{"schema":1}`, doctor.Warn, "its listener is not this data dir's bridge", ""},
+		{"no serve recorded here", "", `{"schema":1,"instance":"` + own + `"}`, doctor.Warn,
+			"no running bridge serve has recorded itself here", ""},
+		{"a socket that answers this user no document", own, "unread", doctor.Warn, "it answered this user no document", ""},
+		{"an instance left by a serve that is gone", own, "none", doctor.Fail, "the metrics socket does not serve", ""},
+		{"a path this user may not reach", own, "unreachable", doctor.Warn,
+			"whether the metrics socket serves is not verified: this user may not reach its path", "answers"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			if c.listener == "unreachable" && os.Geteuid() == 0 {
+				t.Skip("root reaches every path")
+			}
 			dir, trust, put := trustedStateDir(t)
 			put(directmedia.MarkerFile, map[string]any{"schema": 1, "migration": "direct_enabled", "since": "2026-11-24T11:00:00Z"})
 			put(directmedia.PolicyFile, dmEligiblePolicy(7))
@@ -373,16 +412,23 @@ func TestBridgeDoctorTiesTheMetricsSocketToTheServeOfItsDataDir(t *testing.T) {
 			prev := directMediaDoctorTrust
 			directMediaDoctorTrust = trust
 			t.Cleanup(func() { directMediaDoctorTrust = prev })
-			socket := filepath.Join(shortSocketDir(t), "m.sock")
-			occupyMetricsSocket(t, socket, true)
-			if c.noConnect {
-				if err := os.Chmod(socket, 0); err != nil {
+			sockets := shortSocketDir(t)
+			socket := filepath.Join(sockets, "m.sock")
+			switch c.listener {
+			case "unread":
+				occupyMetricsSocket(t, socket, true)
+			case "none":
+			case "unreachable":
+				if err := os.Chmod(sockets, 0); err != nil {
 					t.Fatal(err)
 				}
+				t.Cleanup(func() { _ = os.Chmod(sockets, 0o700) })
+			default:
+				serveMetricsDocument(t, socket, c.listener)
 			}
 			dataDir, root := t.TempDir(), t.TempDir()
-			if c.pid != 0 {
-				if err := os.WriteFile(filepath.Join(dataDir, serverPIDFileName), []byte(strconv.Itoa(c.pid)), 0o644); err != nil {
+			if c.recorded != "" {
+				if err := os.WriteFile(filepath.Join(dataDir, directMediaInstanceFile), []byte(c.recorded+"\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -393,8 +439,8 @@ func TestBridgeDoctorTiesTheMetricsSocketToTheServeOfItsDataDir(t *testing.T) {
 			if len(checks) != 1 || checks[0].Status != c.status || !strings.Contains(checks[0].Summary, c.says) {
 				t.Fatalf("the line is %+v, want %s saying %q", checks, c.status, c.says)
 			}
-			if c.status == doctor.OK && strings.Contains(checks[0].Summary, "metrics socket") {
-				t.Errorf("the bridge's own socket is said: %q", checks[0].Summary)
+			if c.never != "" && strings.Contains(checks[0].Summary, c.never) {
+				t.Errorf("the line says %q: %q", c.never, checks[0].Summary)
 			}
 		})
 	}

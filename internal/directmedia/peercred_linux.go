@@ -19,34 +19,19 @@ var errNoPeerCheck = errors.New("no socket configured")
 // transport asks it before it sends a byte, and the metrics socket before
 // it reads one (PR 3b).
 func PeerUID(c *net.UnixConn) (int, error) {
-	cred, err := peerCred(c)
-	if err != nil {
-		return 0, err
-	}
-	return int(cred.Uid), nil
-}
-
-// PeerPID is the process ID PeerUID's credentials name: bridge doctor asks
-// it of the metrics socket, to tell its own bridge's listener from another.
-func PeerPID(c *net.UnixConn) (int, error) {
-	cred, err := peerCred(c)
-	if err != nil {
-		return 0, err
-	}
-	return int(cred.Pid), nil
-}
-
-func peerCred(c *net.UnixConn) (*syscall.Ucred, error) {
 	raw, err := c.SyscallConn()
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	var cred *syscall.Ucred
 	var cerr error
 	if err := raw.Control(func(fd uintptr) {
 		cred, cerr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
 	}); err != nil {
-		return nil, err
+		return 0, err
 	}
-	return cred, cerr
+	if cerr != nil {
+		return 0, cerr
+	}
+	return int(cred.Uid), nil
 }

@@ -100,7 +100,8 @@ func (g *Guard) Admit(w http.ResponseWriter, r *http.Request, req Request, onCut
 		g.cfg.Counters.refuse(d.Refusal)
 		return d, nil, func() {}
 	}
-	cw := &countingWriter{ResponseWriter: w, counter: g.cfg.Counters.counter(d.Class), get: r.Method == http.MethodGet}
+	cw := &countingWriter{ResponseWriter: w, counter: g.cfg.Counters.counter(d.Class), get: r.Method == http.MethodGet,
+		head: r.Method == http.MethodHead}
 	if d.Class != ClassEligible {
 		return d, cw, func() {}
 	}
@@ -180,14 +181,26 @@ func (h *bodyHold) cut(written int64) {
 }
 
 // end flushes a body written and not cut under its deadline, its renewer
-// running (flushed), so none of it waits in the transport past the handler;
-// then joins the renewer, and cuts the body where its flush did not stand,
-// or lifts its deadline. A panic under way only joins the renewer.
+// running (flushed): a flush that answers has handed the body over, and the
+// transport may still hold some of it for flow-control credit, no deadline
+// of the library hold's on it (quic-go up to 1,452 bytes of a stream). A
+// response no body of which reaches the wire is flushed with no hold asked
+// and never cut. The renewer is joined whatever the flush does, a panic in
+// it included; then the body is cut where its flush did not stand, or its
+// deadline lifted. A panic under way only joins the renewer.
 func (h *bodyHold) end() {
 	p := recover()
-	cut := p == nil && !h.cutDone && h.cw.status != 0 && !h.flushed()
-	close(h.stop)
-	<-h.done
+	cut := false
+	func() {
+		defer func() { close(h.stop); <-h.done }()
+		switch {
+		case p != nil || h.cutDone || h.cw.status == 0:
+		case !h.cw.bodied():
+			_ = h.dl.Flush()
+		default:
+			cut = !h.flushed()
+		}
+	}()
 	switch {
 	case p != nil:
 		panic(p)

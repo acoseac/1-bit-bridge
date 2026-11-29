@@ -325,8 +325,9 @@ func TestAHoldPlacedBeforeTheBodysEndCutsItWithoutAFlush(t *testing.T) {
 
 // TestAFlushHeldAcrossAConfirmingPollEndsTheBodyWhole: the route's end's
 // flush held in the transport past the admission's deadline while a poll
-// confirms the hold: the deadline is extended, the flush answers, and the
-// body ends whole, its deadline lifted once.
+// confirms the hold, the library then held while it still waits: the
+// deadline is extended, the flush answers nil, and the body ends whole,
+// never cut once its flush has answered, its deadline lifted once.
 func TestAFlushHeldAcrossAConfirmingPollEndsTheBodyWhole(t *testing.T) {
 	f := directmediafake.NewFacts(classifyAt, eligibleSnapshot(classifyAt, 7))
 	g, _ := guardOver(f)
@@ -345,6 +346,7 @@ func TestAFlushHeldAcrossAConfirmingPollEndsTheBodyWhole(t *testing.T) {
 	f.Advance(2 * time.Second)
 	conn.Poke()
 	within(t, conn.Looks(), "the flush's look at its deadline")
+	f.Publish(heldSnapshot(f.Now(), 8))
 	if !conn.LetFlush(guardWait) {
 		t.Fatal("the flush ended before it was let go")
 	}
@@ -400,6 +402,92 @@ func TestAPanicUnderWayAtTheBodysEndKeepsItsValue(t *testing.T) {
 	case i := <-conn.Flushes():
 		t.Errorf("flush %d began under the panic", i)
 	default:
+	}
+}
+
+// panickingFlush is a transport whose deadlines are a Conn's and whose
+// flush panics with errFlushPanic.
+type panickingFlush struct{ dm.WriteDeadline }
+
+var errFlushPanic = errors.New("the flush panicked")
+
+func (panickingFlush) Flush() error { panic(errFlushPanic) }
+
+// TestAFlushThatPanicsLetsTheRenewerGo: an eligible body whose route's end
+// panics in its flush: the panic comes out as it was, and the body's renewer
+// has returned by then, so no confirming poll after the end reaches the
+// finished response.
+func TestAFlushThatPanicsLetsTheRenewerGo(t *testing.T) {
+	f := directmediafake.NewFacts(classifyAt, eligibleSnapshot(classifyAt, 7))
+	g := dm.NewGuard(dm.GuardConfig{Facts: f, Polls: f, Now: f.Now, Counters: dm.NewCounters(f.Now()), LibraryRoot: testMount,
+		Deadline: func(w http.ResponseWriter) dm.WriteDeadline { return panickingFlush{directmediafake.ConnDeadline(w)} }})
+	_, body, end := g.Admit(directmediafake.NewConn(f), getFrom(), original, nil)
+	if v := writeOnce(body, []byte("x")); v != nil {
+		t.Fatalf("the write ended %v", v)
+	}
+	if v := endOnce(end); v != errFlushPanic {
+		t.Fatalf("the end answered %v, want the flush's panic", v)
+	}
+	select {
+	case <-dm.HoldEndedForTest(body):
+	default:
+		t.Fatal("the flush's panic left the body's renewer running")
+	}
+}
+
+// headFrom is a HEAD from an app at 2.4.
+func headFrom() *http.Request {
+	r := getFrom()
+	r.Method = http.MethodHead
+	return r
+}
+
+// TestAResponseWithNoBodyIsNeverCut: an admitted response no body of which
+// reaches the wire, a HEAD's or a 304's, the library held once its status is
+// written: a write the transport suppresses is neither cut nor counted, and
+// the end asks no hold and cuts nothing: it flushes once and lifts the
+// deadline, and no cut is said.
+func TestAResponseWithNoBodyIsNeverCut(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		req    func() *http.Request
+		status int
+		write  []byte
+	}{
+		{"a HEAD's 200", headFrom, http.StatusOK, nil},
+		{"a HEAD's 416, its error text suppressed", headFrom, http.StatusRequestedRangeNotSatisfiable, []byte("invalid range\n")},
+		{"a GET's 304", getFrom, http.StatusNotModified, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rec := loggingtest.Record(t)
+			f := directmediafake.NewFacts(classifyAt, eligibleSnapshot(classifyAt, 7))
+			g, counters := guardOver(f)
+			conn := directmediafake.NewConn(f)
+			var cuts atomic.Int32
+			_, body, end := g.Admit(conn, c.req(), original, func() { cuts.Add(1) })
+			body.WriteHeader(c.status)
+			f.Publish(heldSnapshot(classifyAt, 8))
+			if c.write != nil {
+				if v := writeOnce(body, c.write); v != nil {
+					t.Fatalf("the suppressed write ended %v", v)
+				}
+			}
+			if v := endOnce(end); v != nil || cuts.Load() != 0 || conn.Cleared() != 1 {
+				t.Fatalf("the end answered %v, onCut told %d times, its deadline lifted %d; want no cut, lifted once",
+					v, cuts.Load(), conn.Cleared())
+			}
+			select {
+			case <-conn.Flushes():
+			default:
+				t.Error("the end flushed nothing")
+			}
+			if got := rec.Lines("direct media: the library hold cut a body it no longer admits"); len(got) != 0 {
+				t.Errorf("a cut was said: %q", got)
+			}
+			if got := counters.Bytes(dm.ClassEligible); got != 0 {
+				t.Errorf("counted %d body bytes", got)
+			}
+		})
 	}
 }
 
