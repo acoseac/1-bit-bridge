@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"slices"
 	"strings"
@@ -24,23 +25,43 @@ var directMediaDoctorTrust directmedia.Trust
 // (backlog B1004 PR 3a): nothing where directMedia.enabled and
 // mirror.enabled are both off; else one line from a reading of the state
 // directory taken now, by a reader that says nothing in the log, as the
-// process the doctor runs in sees it, which the line says it is.
+// process the doctor runs in sees it, which the line says it is. Where
+// direct media is on, the reading asks whether a process answers on the
+// metrics socket (PR 3b), as serve's reading asks whether its socket
+// serves, so the line never shows healthy what the classifier refuses.
 func doctorDirectMedia(cfg *config.Config) func(context.Context) []doctor.Check {
 	return func(context.Context) []doctor.Check {
 		if !cfg.DirectMedia.Enabled && !cfg.Mirror.Enabled {
 			return nil
 		}
-		s := directmedia.New(directmedia.Config{
+		rc := directmedia.Config{
 			StateDir: cfg.DirectMedia.StateDir, DirectMedia: cfg.DirectMedia.Enabled,
 			Owners: cfg.DirectMediaOwners(), CannotRun: cfg.DirectMediaCannotRun(),
 			Trust: directMediaDoctorTrust, Quiet: true,
-		}).Poll()
+		}
+		if cfg.DirectMedia.Enabled && !slices.Contains(rc.CannotRun, metricsSocketSetting) {
+			rc.MetricsServing = func() bool { return metricsSocketAnswers(cfg.DirectMedia.MetricsSocket) }
+		}
+		s := directmedia.New(rc).Poll()
 		uid := os.Geteuid()
 		if directMediaDoctorTrust.BridgeUID != nil {
 			uid = *directMediaDoctorTrust.BridgeUID
 		}
 		return []doctor.Check{directMediaCheck(cfg, s, uid == 0, "a reading taken now: ", time.Now())}
 	}
+}
+
+// metricsSocketAnswers reports whether a process listens on the metrics
+// socket at path: bridge doctor's reading of whether serve's socket serves,
+// a connection made and closed with nothing sent, which the socket closes
+// unread from any peer but the one it serves.
+func metricsSocketAnswers(path string) bool {
+	c, err := net.DialTimeout("unix", path, time.Second)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
 }
 
 // servingDirectMedia is the console doctor's direct-media line, for the
@@ -146,9 +167,20 @@ func directMediaCheck(cfg *config.Config, s *directmedia.Snapshot, root bool, re
 		on = append(on, "the mirror on")
 	}
 	said = append(said, reading+strings.Join(on, ", "))
-	if len(s.CannotRun) > 0 {
-		fail("cannot run: "+strings.Join(s.CannotRun, ", "),
+	// The metrics socket named among what cannot run where the settings
+	// can run it is a socket that does not serve: said apart.
+	cannot, socket := s.CannotRun, false
+	if slices.Contains(cannot, metricsSocketSetting) && !slices.Contains(cfg.DirectMediaCannotRun(), metricsSocketSetting) {
+		cannot = slices.DeleteFunc(slices.Clone(cannot), func(p string) bool { return p == metricsSocketSetting })
+		socket = true
+	}
+	if len(cannot) > 0 {
+		fail("cannot run: "+strings.Join(cannot, ", "),
 			"set each through its BRIDGE_ variable, as the control plane does: a value that does not parse, white space alone included, fails closed")
+	}
+	if socket {
+		fail("the metrics socket does not serve, so no policy is current",
+			"serve makes the metrics socket as it starts, and leaves a path that holds anything but a socket no process listens on as it is: free directMedia.metricsSocket's path and restart bridge serve")
 	}
 	if len(s.Owners) == 1 {
 		said = append(said, "the state's owner is root alone (signerUID unset or unable to run)")
@@ -211,6 +243,10 @@ func directMediaCheck(cfg *config.Config, s *directmedia.Snapshot, root bool, re
 			default:
 				fail(fmt.Sprintf("policy version %d is not current beside a setting that cannot run", v), vouch)
 			}
+		}
+		if p.Taken != nil && directmedia.UnusableCutoff(p.Taken, now) {
+			fail(fmt.Sprintf("policy version %d's legacy cutoff is in force with a minClientVersion that does not parse as a version, so no app can be judged against it", p.Taken.Version),
+				"the control plane writes minClientVersion as the app's version, 2.4 or 2.4.1")
 		}
 	}
 	switch h := s.Hold; h.State {

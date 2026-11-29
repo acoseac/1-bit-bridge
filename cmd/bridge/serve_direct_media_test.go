@@ -115,6 +115,8 @@ func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 	uid := 990
 	hosted := &config.Config{DirectMedia: config.DirectMediaConfig{Enabled: true, StateDir: "/run/dm/state", SignerUID: &uid}}
 	mirror := &config.Config{Mirror: config.MirrorConfig{Enabled: true}, DirectMedia: config.DirectMediaConfig{StateDir: "/run/dm/state"}}
+	runs := &config.Config{LibraryRoots: []string{"/srv/music"}, DirectMedia: config.DirectMediaConfig{Enabled: true,
+		StateDir: "/run/dm/state", SignerUID: &uid, LibraryRoot: "/srv/music", MetricsSocket: "/run/dm/metrics.sock"}}
 	local := func(s *directmedia.Snapshot) { s.Marker = directmedia.MarkerReading{State: directmedia.MigrationLocal} }
 	for _, tc := range []struct {
 		name   string
@@ -164,6 +166,15 @@ func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 		{"an unvouched policy", hosted, func(s *directmedia.Snapshot) {
 			s.Policy.State, s.CannotRun = directmedia.PolicyUnvouched, []string{"directMedia.libraryRoot"}
 		}, false, doctor.Fail, "policy version 42 is not current beside a setting that cannot run"},
+		{"a metrics socket that does not serve, the settings able to run it", runs, func(s *directmedia.Snapshot) {
+			s.Policy.State, s.CannotRun = directmedia.PolicyUnvouched, []string{"directMedia.metricsSocket"}
+		}, false, doctor.Fail, "the metrics socket does not serve, so no policy is current"},
+		{"a legacy cutoff in force whose version does not parse", runs, func(s *directmedia.Snapshot) {
+			s.Policy.Taken.LegacyCutoff = &directmedia.Cutoff{Since: dmNow.Add(-time.Hour), MinClientVersion: "next"}
+		}, false, doctor.Fail, "policy version 42's legacy cutoff is in force with a minClientVersion that does not parse"},
+		{"a legacy cutoff not in force whose version does not parse", runs, func(s *directmedia.Snapshot) {
+			s.Policy.Taken.LegacyCutoff = &directmedia.Cutoff{Since: dmNow.Add(time.Hour), MinClientVersion: "next"}
+		}, false, doctor.OK, "policy version 42 current"},
 		{"a policy published current, past its validUntil when asked", hosted, func(s *directmedia.Snapshot) {
 			s.Policy.Taken.ValidUntil = dmNow
 		}, false, doctor.Fail, "policy version 42 is stale"},

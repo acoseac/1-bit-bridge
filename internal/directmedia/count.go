@@ -33,13 +33,12 @@ type Counters struct {
 }
 
 // NewCounters is every counter at zero, under 128 random bits of boot ID
-// drawn now, started at startedAt.
-func NewCounters(startedAt time.Time) (*Counters, error) {
+// drawn now (crypto/rand, which never fails but by ending the process),
+// started at startedAt.
+func NewCounters(startedAt time.Time) *Counters {
 	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return nil, err
-	}
-	return &Counters{bootID: hex.EncodeToString(b[:]), startedAt: startedAt}, nil
+	_, _ = rand.Read(b[:])
+	return &Counters{bootID: hex.EncodeToString(b[:]), startedAt: startedAt}
 }
 
 // BootID is the counters' boot ID, in hex.

@@ -220,6 +220,16 @@ func ConnDeadline(w http.ResponseWriter) directmedia.WriteDeadline {
 	}
 }
 
+// AcceptDeadline is a Guard's Deadline seam that takes every deadline and
+// enforces none: a test's writer, an httptest.ResponseRecorder among them,
+// reaches no transport.
+func AcceptDeadline(http.ResponseWriter) directmedia.WriteDeadline { return acceptDeadline{} }
+
+type acceptDeadline struct{}
+
+func (acceptDeadline) Set(time.Duration) error { return nil }
+func (acceptDeadline) Clear() error            { return nil }
+
 // noDeadline is a writer that reaches no transport.
 type noDeadline struct{}
 

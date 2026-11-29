@@ -4194,9 +4194,11 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// Direct media's state (backlog B1004 PR 3a), from the boot snapshot:
 	// read once here, before any listener accepts, then watched on serve's
 	// context; its stop, deferred after the store's close, joins the
-	// watcher before the store closes. The console's doctor reads it; nothing
-	// on the wire does yet.
-	directMediaState, stopDirectMedia := startDirectMedia(ctx, cfg, opts.directMedia)
+	// watcher, and the metrics socket where direct media is on (PR 3b),
+	// before the store closes. The console's doctor reads the state, and the
+	// byte routes of both surfaces ask the guard, nil while direct media is
+	// off.
+	directMediaState, directMediaGuard, stopDirectMedia := startDirectMedia(ctx, cfg, opts.directMedia)
 	defer stopDirectMedia()
 	// bgWriters tracks the background goroutines that WRITE the manifest store
 	// (periodic scanner, enricher, fs watcher, atlas harvester, and the admin
@@ -5007,6 +5009,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		}).
 		WithAtlasMeta(cfg.Atlas.Enabled, cfg.Atlas.EffectiveMetaTTL(), manifestStore).
 		WithPlaylistCoverStore(manifestStore).
+		WithDirectMedia(directMediaGuard).
 		WithDemoMode(cfg.Demo.Enabled)
 	// The live holder is told the bytes its snapshot was read from, and the
 	// file the config's name opened for that read, resolved at the read and
@@ -6670,6 +6673,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		UPnPSources:          playerUPnPSourcesAdapter(upnpLC, cfgHolder),
 		UPnPWalkProgress:     playerUPnPWalkAdapter(upnpLC),
 		BeginPlaybackSession: playerSessionAdapter(sessions),
+		DirectMedia:          directMediaGuard,
 		AdminAuth:            adminAuthStore,
 		LoginLimiter:         loginLimiter,
 		TLSConfig:            adminTLSConfig,

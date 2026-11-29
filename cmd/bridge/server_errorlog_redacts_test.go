@@ -56,7 +56,7 @@ func TestEveryServeHTTPServerRedactsPeerAddresses(t *testing.T) {
 			}
 		}
 	}
-	for _, dir := range []string{"cmd/bridge", "internal/admin", "internal/dlna", "internal/player/openhome"} {
+	for _, dir := range []string{"cmd/bridge", "internal/admin", "internal/directmedia", "internal/dlna", "internal/player/openhome"} {
 		if found[dir] == 0 {
 			t.Errorf("found no http.Server literal in %s, which builds one; the sweep has stopped seeing its servers", dir)
 		}

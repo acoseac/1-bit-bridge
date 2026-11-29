@@ -107,9 +107,7 @@ func newDMFixture(t *testing.T, deadline func(http.ResponseWriter) directmedia.W
 	}
 	fx := &dmFixture{t: t, dir: dir, r2: r2, facts: directmediafake.NewFacts(dmAt, dmSnapshot(dmAt)), token: token}
 	fx.learned = directmedia.NewLearned(fx.facts.Now)
-	if fx.counters, err = directmedia.NewCounters(dmAt); err != nil {
-		t.Fatal(err)
-	}
+	fx.counters = directmedia.NewCounters(dmAt)
 	guard := directmedia.NewGuard(directmedia.GuardConfig{Facts: fx.facts, Polls: fx.facts, Now: fx.facts.Now,
 		Learned: fx.learned, Counters: fx.counters, LibraryRoot: r2, Deadline: deadline})
 	cfg := &config.Config{LibraryRoots: []string{r2, other}, ListenAddress: ":7788", LibraryName: "DM"}

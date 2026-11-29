@@ -90,10 +90,7 @@ func TestTheMetricsDocumentIsItsGolden(t *testing.T) {
 	}
 	metricsDir(t)
 	f := directmediafake.NewFacts(classifyAt, eligibleSnapshot(classifyAt, 7))
-	c, err := dm.NewCounters(classifyAt.Add(-time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := dm.NewCounters(classifyAt.Add(-time.Hour))
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +135,7 @@ func TestTheMetricsDocumentIsItsGolden(t *testing.T) {
 func TestTheMetricsSocketServesItsOneRouteToItsPeerAlone(t *testing.T) {
 	metricsDir(t)
 	f := directmediafake.NewFacts(classifyAt, eligibleSnapshot(classifyAt, 7))
-	c, _ := dm.NewCounters(classifyAt)
+	c := dm.NewCounters(classifyAt)
 	if _, ok := startMetrics(t, f, c, nil, os.Geteuid()); !ok {
 		t.Fatal("the socket was not made")
 	}
@@ -177,7 +174,7 @@ func TestTheMetricsSocketServesItsOneRouteToItsPeerAlone(t *testing.T) {
 // nothing at the path.
 func TestAStaleSocketIsReplacedAndAnythingElseIsLeft(t *testing.T) {
 	f := directmediafake.NewFacts(classifyAt, eligibleSnapshot(classifyAt, 7))
-	c, _ := dm.NewCounters(classifyAt)
+	c := dm.NewCounters(classifyAt)
 	t.Run("a stale socket", func(t *testing.T) {
 		metricsDir(t)
 		ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: metricsName, Net: "unix"})

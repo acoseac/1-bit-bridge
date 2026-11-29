@@ -42,6 +42,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/auth"
 	"github.com/acoseac/1-bit-bridge/internal/backup"
 	"github.com/acoseac/1-bit-bridge/internal/config"
+	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 	bridgefs "github.com/acoseac/1-bit-bridge/internal/fs"
 	"github.com/acoseac/1-bit-bridge/internal/handshakelog"
 	"github.com/acoseac/1-bit-bridge/internal/integrity"
@@ -428,6 +429,14 @@ type Deps struct {
 	// same lock so a self-update can't swap the binary mid-stream;
 	// without it, an auto-install kills playback mid-track.
 	BeginPlaybackSession func() (end func())
+
+	// DirectMedia is direct media's guard (backlog B1004 PR 3b), the one
+	// /v1's byte routes ask: /api/player/audio and /api/player/download
+	// classify what they open, count it, and hold an eligible original to
+	// the library hold, and their errors carry X-Onebit-Error-Code. Nil
+	// while direct media is off at serve's start: the routes answer as
+	// they did.
+	DirectMedia *directmedia.Guard
 
 	ArtworkPath     func(mbid string, size int) string
 	ArtistImagePath func(mbid string) string
@@ -1576,6 +1585,10 @@ type Server struct {
 	testExportCap  int
 	testExportPage int
 
+	// testAfterResolve, when set, runs between the byte routes' resolution
+	// of a source and their open of it (a test's).
+	testAfterResolve func()
+
 	// testPlayerWriteWaits, when set, is told each time one of the Player
 	// page's writes finds mu held and is about to wait for it
 	// (lockPlayerWrite). Tests only: nil in production, and set before the
@@ -2140,8 +2153,8 @@ func (s *Server) Handler() http.Handler {
 	// method, because that check is what rejects everything else.
 	// (<audio> probes with HEAD before it streams, so this path is
 	// load-bearing even though it needs no extra route.)
-	mux.HandleFunc("GET /api/player/audio", s.apiPlayerAudio)
-	mux.HandleFunc("GET /api/player/download", s.apiPlayerDownload)
+	mux.HandleFunc("GET /api/player/audio", s.markErrorCodes(s.apiPlayerAudio))
+	mux.HandleFunc("GET /api/player/download", s.markErrorCodes(s.apiPlayerDownload))
 
 	mux.HandleFunc("GET /api/library/browse-projection", s.apiLibraryBrowseProjection)
 	mux.HandleFunc("GET /api/library/search", s.apiLibrarySearch)

@@ -139,12 +139,12 @@ func Classify(req Request, st State) Decision {
 	if c == nil || st.Now.Before(c.Since) {
 		return Decision{Class: ClassPreCutoff}
 	}
-	floor, ok := versionOf(c.MinClientVersion)
-	if !ok {
+	if UnusableCutoff(p, st.Now) {
 		// A floor in force that does not parse makes the policy unusable:
 		// an operator's error to fix, never the app's to update for.
 		return Decision{Refusal: RefusalPolicyUnavailable}
 	}
+	floor, _ := versionOf(c.MinClientVersion)
 	if req.Surface != SurfaceConsole {
 		client, ok := versionOf(req.ClientVersion)
 		if !ok || semver.Compare(client, floor) < 0 {
@@ -161,6 +161,19 @@ func Classify(req Request, st State) Decision {
 		return Decision{Class: ClassEligible, Epoch: h.Epoch}
 	}
 	return Decision{Refusal: RefusalPolicyUnavailable}
+}
+
+// UnusableCutoff reports whether p's legacy cutoff is in force at now with
+// a minClientVersion that does not parse as a version, which the decode
+// takes by its alphabet ("next"): the policy cannot then tell an app below
+// it from one above, the eligible class and every app the cutoff would
+// judge are refused 503 policy_unavailable, and the doctors say so.
+func UnusableCutoff(p *Policy, now time.Time) bool {
+	if p == nil || p.LegacyCutoff == nil || now.Before(p.LegacyCutoff.Since) {
+		return false
+	}
+	_, ok := versionOf(p.LegacyCutoff.MinClientVersion)
+	return !ok
 }
 
 // mountPath is abs made relative to the mount, with forward slashes, the

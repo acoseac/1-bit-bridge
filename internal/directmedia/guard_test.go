@@ -37,10 +37,7 @@ func heldSnapshot(now time.Time, epoch int64) *dm.Snapshot {
 
 // guardOver is a guard over f, its transports' deadlines Conns'.
 func guardOver(f *directmediafake.Facts) (*dm.Guard, *dm.Counters) {
-	c, err := dm.NewCounters(f.Now())
-	if err != nil {
-		panic(err)
-	}
+	c := dm.NewCounters(f.Now())
 	return dm.NewGuard(dm.GuardConfig{Facts: f, Polls: f, Now: f.Now, Counters: c, LibraryRoot: testMount,
 		Deadline: directmediafake.ConnDeadline}), c
 }
@@ -322,10 +319,7 @@ func (failingDeadline) Clear() error            { return http.ErrNotSupported }
 // byte and counted; a body of another class needs none.
 func TestAnEligibleBodyWhoseDeadlineCannotBeSetIsRefused(t *testing.T) {
 	f := directmediafake.NewFacts(classifyAt, eligibleSnapshot(classifyAt, 7))
-	c, err := dm.NewCounters(classifyAt)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := dm.NewCounters(classifyAt)
 	g := dm.NewGuard(dm.GuardConfig{Facts: f, Polls: f, Now: f.Now, Counters: c, LibraryRoot: testMount,
 		Deadline: func(http.ResponseWriter) dm.WriteDeadline { return failingDeadline{} }})
 	d, body, _ := g.Admit(httptest.NewRecorder(), getFrom(), original, nil)
