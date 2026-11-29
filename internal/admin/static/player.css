@@ -912,7 +912,9 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
  * entirely — omitting the -moz- half leaves Firefox with an invisible
  * control, not a default one. */
 .np-scrub { display: flex; align-items: center; gap: var(--space-2); width: 100%; }
-.np-time { font-size: var(--text-xs); color: var(--np-muted); font-variant-numeric: tabular-nums; min-width: 3.2em; }
+/* A time keeps its words' width, never less: past an hour (h:mm:ss) it shrank
+ * to its 3.2em and ran its words over the seek (CON025). */
+.np-time { font-size: var(--text-xs); color: var(--np-muted); font-variant-numeric: tabular-nums; min-width: 3.2em; flex-shrink: 0; }
 .np-time-total { text-align: right; }
 
 .np-seek, .np-vol {
@@ -1735,7 +1737,8 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
  * Play and Next, the bridge's Queue, Output and More, its 44px buttons 8px
  * apart, the 2px rail on its top edge where the track is; what the row has no
  * room for (the times and the seek, the toggles, Stop, Mute, the volume a
- * pointer that hovers keeps, the chip) More lays out again. On a player page
+ * pointer that hovers keeps but the bridge's, the chip) More lays out again,
+ * the words' column and the seek kept at their floors. On a player page
  * the bar starts after the Browse band, and from 1024px the sidebar too, so a
  * tablet's bar can be 556px wide: a row that also held the times, the seek
  * and Stop left the bridge's title 4px there, and at 820px 34px with a seek
@@ -1758,8 +1761,26 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
   .npbar:not(.npbar-more) .np-scrub, .npbar:not(.npbar-more) .np-btn-toggle, .npbar:not(.npbar-more) .np-stop,
   .npbar:not(.npbar-more) .np-mute, .npbar:not(.npbar-more) .np-vol, .npbar:not(.npbar-more) .np-chip { display: none; }
   .npbar:not(.npbar-more):not(.npbar-empty) .np-rail { display: block; }
-  .npbar.npbar-more { grid-template-areas: "now now extra" "ctl ctl ctl" "scrub scrub scrub"; row-gap: var(--space-2); }
+  /* More's words' column is the layout's to keep, never what the extras leave:
+   * 104px at least, the cover's 48, its 12px gap and the title link's 44px
+   * square. Beside a classic scrollbar a 1024px player page's bar is 541px,
+   * and the column the extras left held the title link's square to 33.5px
+   * beside the bridge's chip (CON025). */
+  .npbar.npbar-more {
+    grid-template-columns: minmax(104px, 1fr) auto auto;
+    grid-template-areas: "now now extra" "ctl ctl ctl" "scrub scrub scrub"; row-gap: var(--space-2);
+  }
   .npbar-more .np-transport { justify-content: center; }
+  /* The seek More shows takes a finger's width as its height (CON025): in a
+   * short window it had 40.9px of what the extras left, 25.9px beside a
+   * classic scrollbar. */
+  .npbar-more .np-seek { min-width: 44px; }
+  /* The bridge's volume, fixed while its player is chosen and so disabled,
+   * gives More its 92px: beside it the words' 104px, the chip's two lines and
+   * the bridge's extras needed 516px of the 509 a 1024px player page's bar
+   * has beside a classic scrollbar, and a short window's seek found no 44px
+   * (CON025). Its Mute, disabled too, still names the output menu's line. */
+  .npbar[data-output="bridge"] .np-vol { display: none; }
   /* More's format chip: a box 9em wide, its whole text on two lines at
    * most, its lines ending by the extras. On one line the extras' auto
    * column took its whole width first, and the bridge's "DSD converted to
@@ -1775,7 +1796,10 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
  * Beside the words, the extras with the volume a pointer that hovers keeps
  * from 769px took 240px of the 495px at 769px and laid the cover over
  * Previous; and the times, across a third column, widened the transport's by
- * their own width. */
+ * their own width. The words' column holds the times and the seek here too,
+ * so it keeps 160px: two times past an hour, their two 8px gaps and the
+ * seek's 44px (155.4px in DejaVu Sans), where the title's square needs 104
+ * (CON025). */
 @media (any-pointer: coarse) and (min-width: 769px) and (max-height: 500px) {
-  .npbar.npbar-more { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "now ctl" "scrub extra"; }
+  .npbar.npbar-more { grid-template-columns: minmax(160px, 1fr) auto; grid-template-areas: "now ctl" "scrub extra"; }
 }
