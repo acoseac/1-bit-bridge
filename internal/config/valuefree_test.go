@@ -260,7 +260,9 @@ func TestARefusalOfAKeyWrittenTwiceNamesTheSecondKeysOwnLine(t *testing.T) {
 // value does not read as its setting is ignored, and the warning names the
 // variable alone: the value, and strconv's error, which repeats it, stay out.
 // The two opt-outs take such a value as off instead, under a warning of their
-// own that names the variable alone too (unreadableSwitchEnv, backlog B617).
+// own that names the variable alone too (unreadableSwitchEnv, backlog B617),
+// and the direct-media leaves fail closed, under another (unparseableDirectMediaEnv,
+// backlog B1004).
 func TestNoEnvironmentOverrideWarningCarriesAValue(t *testing.T) {
 	for _, b := range envBindings() {
 		if b.kind == reflect.String || b.kind == reflect.Slice {
@@ -282,6 +284,9 @@ func TestNoEnvironmentOverrideWarningCarriesAValue(t *testing.T) {
 			}
 			if switchEnvPaths[b.YAMLPath] {
 				want = unreadableSwitchEnv
+			}
+			if failsClosed(b.YAMLPath) {
+				want = unparseableDirectMediaEnv
 			}
 			var named bool
 			for _, l := range rec.Lines(want) {

@@ -3215,11 +3215,21 @@ type serveOpts struct {
 	// test that leaves mDNS on pins the responder to loopback, so it
 	// answers nothing on the LAN. Per invocation for tailscaleCLI's reason.
 	mdnsPick func() (*net.Interface, error)
+	// mdnsStart stands in for the responder's start (bridgemdns.Advertise).
+	// Nil in production. A boot test forces a responder that fails to start.
+	mdnsStart mdnsStartFunc
 	// beforeAdminServe runs immediately before ServeListener on the
 	// handed admin path. Nil in production. A test holds serve there,
 	// where the port already accepts and the console does not yet
 	// (backlog B313).
 	beforeAdminServe func()
+	// consoleLAN stands in, field by field, for the home-network socket's
+	// production reading, hold, Windows table, bind, .local name and tick
+	// (backlog B989, consoleLANProduction): a field left zero is
+	// production's. No boot test binds the host's LAN addresses: each hands
+	// a reading and a bind of its own. Per invocation for tailscaleCLI's
+	// reason.
+	consoleLAN consoleLANSeams
 	// dataDirTryLock stands in for fsutil.TryLock on the data dir's lock
 	// file (lockServeDataDirWith). Nil (the kernel's answer) everywhere
 	// but the boot tests, which answer what a filesystem that keeps no
@@ -3292,6 +3302,9 @@ type serveOpts struct {
 	// production.
 	playerSeams  *servePlayerSeams
 	playerBounds servePlayerBounds
+	// playerControlSeams are a boot test's holds on the console's control of
+	// the player (B634); nil in production.
+	playerControlSeams *controlSeams
 	// playerOpenHome is a boot test's box for the player's OpenHome
 	// surface (its addresses and listeners) and its hold on it; the zero
 	// value is production's. Per invocation for tailscaleCLI's reason.
@@ -3341,6 +3354,16 @@ type serveOpts struct {
 	// server of their own and count what it is asked (backlog B761). Per
 	// invocation for tailscaleCLI's reason.
 	updateReleases *updater.Client
+	// windowsService stands in for isWindowsService where serve tells the
+	// console's off of update checks whether it is the bridge's Windows
+	// service, which another process's swap stops (updater.ChecksOffWait,
+	// backlog B831; asWindowsService). Nil in production; a boot test stands
+	// in for the service. Per invocation for tailscaleCLI's reason.
+	windowsService func() bool
+	// updaterBuilt is handed serve's updater once it is built, before
+	// anything serves. Nil in production; a boot test stands in for an
+	// install of serve's own through it (updater.Updater.NoteArmedForTest).
+	updaterBuilt func(*updater.Updater)
 	// backupProbeTimeout is how long the early rollback gives its backup to
 	// say its version (backupProbeBound). Zero in production, which gives it
 	// updater.VersionProbeTimeout. A boot test whose backup is a fresh copy
@@ -3409,6 +3432,10 @@ type serveOpts struct {
 	// its own (a minute). A boot test runs ticks enough to show what a
 	// switch-off leaves of the pending covers with it (backlog B617).
 	harvestPoll time.Duration
+	// directMedia is a boot test's seams for the direct-media state (backlog
+	// B1004 PR 3a): its trust check, its clock and its watcher's poll, and
+	// the reader serve started. The zero value is production's.
+	directMedia directMediaWiring
 }
 
 // adoptHandedListener returns lis when it is nil or when its address is
@@ -4164,6 +4191,13 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// at the next start (backlog B651), and holds its identity, which the
 	// marker in it holds first (backlog B741).
 	recordServeDataDir(dataDirRecord, cfg.DataDir, opts.dataDirRecording)
+	// Direct media's state (backlog B1004 PR 3a), from the boot snapshot:
+	// read once here, before any listener accepts, then watched on serve's
+	// context; its stop, deferred after the store's close, joins the
+	// watcher before the store closes. The console's doctor reads it; nothing
+	// on the wire does yet.
+	directMediaState, stopDirectMedia := startDirectMedia(ctx, cfg, opts.directMedia)
+	defer stopDirectMedia()
 	// bgWriters tracks the background goroutines that WRITE the manifest store
 	// (periodic scanner, enricher, fs watcher, atlas harvester, and the admin
 	// server whose bgScans drain is the SQLite guard). On shutdown they MUST
@@ -4755,6 +4789,14 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		}
 	}
 	upd := updater.New(updOpts)
+	if opts.updaterBuilt != nil {
+		opts.updaterBuilt(upd)
+	}
+	// The console's off of update checks waits for the install marker's lock
+	// behind another open's hold as serve says (backlog B831): whether it is
+	// the bridge's Windows service, its version and its own updater, whose
+	// installs are never another process's.
+	checksOffWait := updater.ChecksOffWait{Service: opts.asWindowsService(), Current: version.ServerVersion, Updater: upd}
 	// Start the background poll loop: it refreshes the GitHub-release status on
 	// the configured cadence AND drives the opt-in auto-installer (maybeAutoInstall
 	// runs ONLY from Run). Lives off scanCtx so a SIGINT cancels it alongside the
@@ -5253,6 +5295,10 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// started below.
 	playerHosts, playerHostsDLNA := newPlayerHosts(apiSrv.HealthEndpoints, cfg)
 	var player *bridgePlayer
+	// The console's control of the player (B634), built below over the same
+	// player: joined once the player has stopped, so every step an operation
+	// waits on has its answer, and before the store closes.
+	var playerControl *consoleControl
 	discoveryStopped := false
 	// Cover an early return before the DLNA teardown is registered. The
 	// full teardown below runs before upstream resolution is stopped.
@@ -5261,6 +5307,9 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 			player.closeTones()
 			player.refuseOpenHome(context.Background())
 			player.stop()
+			if playerControl != nil {
+				playerControl.stop()
+			}
 		}
 	}()
 	player = startServePlayer(playerPlan, servePlayerWiring{
@@ -5306,6 +5355,16 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		Plan: playerPlan, Player: player, View: playerView, Boot: cfg,
 		GOOS: opts.playerGOOS, LockHeld: lockErr == nil, StateErr: playerStateErr,
 		Trees: opts.playerTrees, Store: manifestStore,
+	})
+	// The console's player bar drives the same player through its control
+	// (B634): operations run one at a time, every state ordered by one
+	// publisher's revision, the engine's queue edited as every OpenHome
+	// controller edits it, a console entry's reference on the first host an
+	// Insert would take (playerHosts).
+	playerControl = newConsoleControl(consoleControlWiring{
+		Plan: playerPlan, Player: player, View: playerConsole, Boot: cfg,
+		Live: cfgHolder.Load, Watch: cfgHolder.Changed, Store: manifestStore,
+		Hosts: playerHosts, GOOS: opts.playerGOOS, Seams: opts.playerControlSeams,
 	})
 	// The console's doctor checks the serving process's own access to the
 	// player's DAC node (B676), and says when the config names another DAC
@@ -5376,6 +5435,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	dlnaOwner := dlnaLC
 	if dlnaLC != nil && dlnaLC.server != nil {
 		playerHostsDLNA(dlnaLC.server)
+		playerControl.setDLNA(dlnaLC.server)
 	}
 	defer func() {
 		discoveryStopped = true
@@ -5410,6 +5470,9 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		}
 		if player != nil {
 			player.stop()
+		}
+		if playerControl != nil {
+			playerControl.stop()
 		}
 	}()
 	apiSrv.WithDLNA(dlnaEnabled)
@@ -6567,7 +6630,9 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// The player checklist (Player, DAC, Music, Phone) for the dashboard's
 	// panel and the console's doctor: one source, over this process's own
 	// GET /v1/outputs builder, with its caches and its lazy MPD session,
-	// so the console reads the box the way the app does.
+	// so the console reads the box the way the app does. Its DAC line reads
+	// the player's gate as serve decided it at boot (B1022), since the body
+	// lists the player's element only once the player has an identity.
 	checklistSrc := outputChecklistSource{
 		Active:          apiSrv.LocalOutputsActive,
 		Outputs:         apiSrv.LocalOutputsResponse,
@@ -6575,7 +6640,11 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		LoopbackBaseURL: outLoop.BaseURL,
 		LoopbackErr:     outLoop.StartErr,
 		Tokens:          store.List,
+		BridgePlayerOn:  playerView.Enabled,
 	}
+	// The console's doctor reads its own process's home-network socket
+	// (backlog B989) through this, set once the console exists.
+	var consoleLANServer atomic.Pointer[admin.Server]
 	adminSrv, err := admin.New(admin.Deps{
 		CfgHolder:    cfgHolder,
 		CfgPath:      absCfgPath,
@@ -6661,9 +6730,15 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		// Ports this process bound, so the console's preflight answers
 		// the port checks from knowledge rather than a bind probe that
 		// can only fail against our own listeners.
-		DoctorRun:             adminDoctorRunnerFor(absCfgPath, ownedListenPorts(cfg), checklistDoctorChecks(checklistSrc), doctorDAC, hostLogs()),
+		DoctorRun: adminDoctorRunnerForServing(absCfgPath, ownedListenPorts(cfg), checklistDoctorChecks(checklistSrc), doctorDAC, hostLogs(),
+			func() admin.ConsoleLANState { return consoleLANServer.Load().ConsoleLAN() },
+			// The direct-media state serve's own reader publishes, beside the
+			// settings it started with, judged when the console asks
+			// (backlog B1004 PR 3a).
+			servingDirectMediaCheck(cfg, readerSnapshot(directMediaState), time.Now)),
 		OutputChecklist:       consoleOutputChecklist(checklistSrc),
 		PlayerOutput:          playerConsole,
+		PlayerControl:         playerControl,
 		AnalysisSweep:         analysisSweepClosure(analysisSweepState),
 		TriggerAnalysisSweep:  nudgeTriggerClosure(analysisNudge),
 		AnalysisSchemaVersion: analyze.WaveformSchemaVersion,
@@ -6714,8 +6789,9 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		// its cadence for an on.
 		UpdateChecksSwitched: upd.ChecksSwitched,
 		// A save that turns update checks off takes the install marker's lock
-		// first, and is decided under it (backlog B761's round 3).
-		UpdateChecksOffSave: updateChecksOffSave(cfg.DataDir, binaryPath, *configPath, opts.backupProbeTimeout),
+		// first, and is decided under it (backlog B761's round 3); its wait as
+		// checksOffWait says (backlog B831).
+		UpdateChecksOffSave: updateChecksOffSave(cfg.DataDir, binaryPath, *configPath, opts.backupProbeTimeout, checksOffWait),
 		DuplicatesSweepRun:  jobRunClosure(duplicatesSweepState),
 		// The orphan sweep's and the variant watcher's refusal latches, so
 		// the Jobs card says each is refusing rather than "on" (nil when the
@@ -7007,6 +7083,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// Drain the post-scan nudge into the player's catalog invalidation.
 	// Started here, after adminSrv exists; the nudge channel's buffer
 	// carries anything fired in the gap.
+	consoleLANServer.Store(adminSrv)
 	startCatalogInvalidator(scanCtx, catalogNudge, adminSrv)
 
 	// Build the player's library snapshot ahead of the first request.
@@ -7023,6 +7100,18 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 
 	adminCtx, adminCancel := context.WithCancel(context.Background())
 	defer adminCancel()
+	// The console on the home network (backlog B989): its plan is opened
+	// here, before the console's goroutine starts, so the loop ServeListener
+	// starts is the plan's, and its first attempt is made once the mDNS
+	// responder's start has answered (BeginConsoleLAN, below), so the first
+	// reading holds the box's .local name exactly while the responder runs.
+	// The loop that retries and reads the box again runs from ServeListener,
+	// which stops it and retires the socket at the shutdown; every other way
+	// out of the console's goroutine retires it first (AbortConsoleLAN). A
+	// bind that fails never reaches adminErr: the console serves loopback
+	// alone and says why.
+	consoleLANSeamsNow := opts.consoleLAN.over(consoleLANProduction(func() bool { return mdnsLife.Load().Running() }))
+	adminSrv.PrepareConsoleLAN(adminCtx, consoleLANPlanFor(cfg, consoleLANSeamsNow))
 	adminErr := make(chan error, 1)
 	bgWriters.Add(1)
 	go func() {
@@ -7031,6 +7120,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 			want := adminListenAddress(cfg)
 			lis, aerr := adoptHandedListener(opts.adminListener, want)
 			if aerr != nil {
+				adminSrv.AbortConsoleLAN()
 				adminErr <- fmt.Errorf("admin listen %s: %w", want, aerr)
 				return
 			}
@@ -7164,6 +7254,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		}
 		ml := newMDNSLifecycle(boundAddr.Port, version.ProtocolVersion, nameSource, stdout, stderr)
 		ml.pick = opts.mdnsPick
+		ml.start = opts.mdnsStart
 		// Resolve the effective initial state. Catch-up apply:
 		// if an admin PATCH arrived during the pre-listener
 		// window, mdnsDesired carries its target value — that
@@ -7182,6 +7273,12 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	}
 	if ml := mdnsLife.Load(); ml != nil {
 		defer ml.Close()
+	}
+	// The home-network socket's first attempt, now that the responder's
+	// start has answered (backlog B989), and the banner's line on it.
+	consoleLANState := adminSrv.BeginConsoleLAN(adminCtx)
+	if !cfg.IsPublic() {
+		consoleLANBanner(stdout, consoleLANState, consoleLANPortOf(cfg))
 	}
 
 	var lanH3 *lanHTTP3

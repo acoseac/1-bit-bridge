@@ -122,6 +122,7 @@ var reviewedBuildSites = map[string][]string{
 		"run: go test -tags @TAGS@ -timeout 30m ./...",
 		"go run -tags @TAGS@ ./scripts/dac-profiles/ios-export -check",
 		"go test -tags @TAGS@ ./internal/player/dacprofile ./scripts/dac-profiles/ios-export -count=1 -v",
+		"go test -c -tags @TAGS@ -o \"$RUNNER_TEMP/consolelan.test\" ./internal/consolelan",
 	},
 	".goreleaser.yaml": {
 		"- go run ./scripts/third-party-licenses",
@@ -138,7 +139,7 @@ var reviewedBuildSites = map[string][]string{
 		"GOOS=linux GOARCH=amd64 go build -tags \"$(GO_TAGS)\" -p $(P) -ldflags \"$(LDFLAGS)\" -o $(DIST)/$(BINARY)-linux-amd64 $(PKG)",
 		"GOOS=windows GOARCH=amd64 go build -tags \"$(GO_TAGS)\" -p $(P) -ldflags \"$(LDFLAGS)\" -o $(DIST)/$(BINARY)-windows-amd64.exe $(PKG)",
 		"GOOS=windows GOARCH=arm64 go build -tags \"$(GO_TAGS)\" -p $(P) -ldflags \"$(LDFLAGS)\" -o $(DIST)/$(BINARY)-windows-arm64.exe $(PKG)",
-		"TMPDIR=\"$(TMPDIR)\" go test -tags \"$(GO_TAGS)\" -p $(P) -race -timeout 30m $(TEST_PKGS)",
+		"TMPDIR=\"$(TMPDIR)\" go test -tags \"$(GO_TAGS)\" -p $(P) -race -timeout 45m $(TEST_PKGS)",
 		"TMPDIR=\"$(TMPDIR)\" go test -tags \"$(GO_TAGS)\" -p $(P) $(TEST_PKGS)",
 		"BRIDGE_DSD_FIXTURE_TESTS=1 go test -tags \"$(GO_TAGS)\" ./internal/transcode/ -run 'TestDSDRender_|TestDSDLowpass|TestRunDSD' -count=1 -v",
 		"BRIDGE_INSTALL_TEST_SHELLS=\"$(INSTALLER_SHELLS)\" go test -tags \"$(GO_TAGS)\" -count=1 ./scripts/install-test/",

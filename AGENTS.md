@@ -69,7 +69,7 @@ it).
 |---|---|
 | `make build` | Builds `./bin/bridge` for the host OS (injects `VERSION` from `git describe` into `internal/version.ServerVersion`). |
 | `make build-all` | Cross-compiles all 6 targets into `dist/bridge-<os>-<arch>{.exe}`. |
-| `make test` | Full suite: `go test -p $(P) -race -timeout 30m ./...`. |
+| `make test` | Full suite: `go test -p $(P) -race -timeout 45m ./...`. |
 | `make test-fast` | Same without `-race` — the inner-loop option. |
 | `make check` | Per-change gate: `fmt` + `vet` + `test` (race), sequentially; skips `build-all`. |
 | `make fmt` / `make vet` | `go fmt ./...` / `go vet ./...`. |
@@ -85,10 +85,13 @@ it).
   `make test P=2`, raise with `P=$(sysctl -n hw.ncpu)` on a roomy box.
 - **Pre-push gate: `make fmt vet test build-all`.** `make check` in the inner
   loop; `make build-all` once before pushing. CI mirrors this
-  command-for-command — keep CI and Makefile in lockstep.
-- The 30m test timeout (not the 10m default) exists because
+  command-for-command — keep CI and Makefile in lockstep. The one intended
+  difference is the timeout: `make test` takes 45m per package, while CI's
+  race shards (slices of packages) and its native legs (no `-race`) keep 30m.
+- The 45m test timeout (not the 10m default) exists because
   `internal/adminauth`'s suite pays real bcrypt cost-12 per simulated login
-  under `-race`.
+  under `-race`, and `cmd/bridge`'s whole package took 1,741 s of 30m on a
+  loaded Linux test box (backlog B897).
 - There is **no `make fixtures` target yet** — `CONTRIBUTING.md` mentions it
   as "to be added".
 
@@ -165,8 +168,9 @@ automation is unaffected.
 
 Runtime shape: two listeners — the **client API** on `:7788` (HTTPS, H2+H3,
 bearer auth) and the **admin console** on `127.0.0.1:7789` (loopback-only, no
-auth in default `loopback` deployment mode; bcrypt session login in `public`
-mode). iOS never talks to the admin listener.
+auth in default `loopback` deployment mode, unless the operator also opens it
+on the home network with `adminLANAddress`, still with no auth; bcrypt session
+login in `public` mode). iOS never talks to the admin listener.
 
 ## Wire protocol & the mirror-PR rule
 
@@ -218,7 +222,7 @@ mode). iOS never talks to the admin listener.
 
 ## Testing instructions
 
-- `make test` (race, 30m timeout) before pushing; `make test-fast` or
+- `make test` (race, 45m timeout) before pushing; `make test-fast` or
   `go test ./internal/<pkg>/` while iterating. The suite is ~2,400 test
   functions across `internal/…` and `cmd/bridge`.
 - Tests are pure Go (no cgo); table-driven tests pin most documented
@@ -272,7 +276,11 @@ mode). iOS never talks to the admin listener.
   theatre. Loopback means the request's source AND its `Host`: a Host
   that names another host is a 421 (`loopbackHostOnly`), since a page that
   re-points its own name at 127.0.0.1 is otherwise same-origin with the
-  console. Don't expose admin behind Tailscale/reverse-proxy in loopback
+  console. The one way beyond loopback in loopback mode is the operator's
+  `adminLANAddress` (B989): a second socket at a private address of the box,
+  held by the kernel to that address's interface, answering its own network
+  alone, with no login (`.claude/rules/auth-tls.md`). Don't expose admin
+  behind Tailscale/reverse-proxy in loopback
   mode; `public` mode (VPS) is the supported non-loopback posture and gates
   everything behind `adminauth`, `/metrics` included: a scraper without a
   session needs its address in `metrics.allowCidrs` and a direct connection,

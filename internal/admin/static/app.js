@@ -1987,6 +1987,8 @@ function wireUpload(signal) {
   // banner and the list agreeing (B797 round 4).
   renderResumable();
   refreshResumable();
+  // Before any upload: what a page with no SubtleCrypto checks (B989).
+  uploadLengthOnlyNote();
 
   filesInput?.addEventListener("change", () => stageFiles(collectFromInput(filesInput)));
   folderInput?.addEventListener("change", () => stageFiles(collectFromInput(folderInput)));
@@ -2844,6 +2846,30 @@ async function transferAll(run, session) {
   if (failure !== null) throw failure;
 }
 
+// uploadLengthOnlyNoteText and uploadLengthOnlyEndText say, before an upload
+// and at its end, what a page with no SubtleCrypto checks: the browser gives
+// the console SHA-256 only in a secure context, which plain HTTP on the home
+// network is not (backlog B989, the plan's section 6.3). The end names that
+// cause, where it once blamed the browser.
+// Functions rather than constants, so a harness that carries what a page's
+// functions reach carries these too.
+function uploadLengthOnlyNoteText() {
+  return "From this device, uploads are checked for length only: the browser gives the console SHA-256 only on the bridge's own machine or over HTTPS.";
+}
+function uploadLengthOnlyEndText() {
+  return "Note: each chunk was checked for its length only, since the browser gives the console SHA-256 only on the bridge's own machine or over HTTPS.";
+}
+
+// uploadLengthOnlyNote shows uploadLengthOnlyNoteText on the upload page where
+// the page is no secure context, before any upload begins.
+function uploadLengthOnlyNote() {
+  const el = document.getElementById("upload-length-only");
+  if (!el) return;
+  const secure = globalThis.isSecureContext !== false && !!globalThis.crypto?.subtle;
+  el.textContent = secure ? "" : uploadLengthOnlyNoteText();
+  el.hidden = secure;
+}
+
 // chunkDigestHeaders builds the RFC 9530 Content-Digest for one chunk.
 //
 // Each chunk is checked against the bytes in that request. That does not say
@@ -2853,14 +2879,17 @@ async function transferAll(run, session) {
 // of a different version. A client that declares a whole-file digest still
 // gets that check on the completing chunk; this console does not declare one.
 //
-// crypto.subtle exists only in a secure context. Both supported admin
-// deployments are one (loopback is potentially-trustworthy; public mode serves
-// the console over TLS), so this is populated in practice. An unusual
-// deployment must lose verification rather than the ability to upload, so a
-// missing or failing SubtleCrypto degrades to no header — and says so at the
-// end, because silently dropping an integrity guarantee is worse than not
-// having offered one: null here, which the chunk's run records on its own
-// upload (putUploadChunk), never on whatever upload the page holds by then.
+// crypto.subtle exists only in a secure context. Loopback is one (it is
+// potentially-trustworthy) and public mode serves the console over TLS, but
+// the console a loopback bridge opens on the home network (adminLANAddress,
+// backlog B989) is plain HTTP on a private address, which is not: there each
+// chunk is checked for its length and its offset alone, and the page says so
+// before an upload begins (uploadLengthOnlyNote) and at its end. A page with
+// no SubtleCrypto must lose verification rather than the ability to upload,
+// so a missing or failing SubtleCrypto degrades to no header, and says so,
+// because silently dropping an integrity guarantee is worse than not having
+// offered one: null here, which the chunk's run records on its own upload
+// (putUploadChunk), never on whatever upload the page holds by then.
 async function chunkDigestHeaders(bytes) {
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) return null;
@@ -2967,11 +2996,7 @@ function reportCommit(state, res) {
   }
   const failed = (res.outcomes || []).filter((o) => o.status === "failed");
   if (failed.length) msg += ` First failure: ${failed[0].path} (${failed[0].reason}).`;
-  if (state.digestUnavailable) {
-    msg +=
-      " Note: this browser did not expose SHA-256 for chunk checks, so each" +
-      " chunk was checked for length only.";
-  }
+  if (state.digestUnavailable) msg += " " + uploadLengthOnlyEndText();
   uploadAwaitingScan = !!res.committed;
   showUploadResult(msg, !!res.committed);
   resetUpload();
@@ -3472,6 +3497,13 @@ function initPairModal() {
   };
 }
 
+// lanRotationWarning is the rotation's confirmation on a page the
+// home-network socket served (backlog B989, the plan's §6.2): it names no
+// remedy that sends a new credential across the network.
+function lanRotationWarning() {
+  return "This page is not encrypted: the new token would cross your network in the clear, as the old one did. Rotate from the bridge's own machine, or over an SSH tunnel to it.";
+}
+
 function initDevices() {
   initConsoleSessions();
   const modal = document.getElementById("pair-modal");
@@ -3512,7 +3544,14 @@ function initDevices() {
       const tr = btn.closest("tr");
       const id = tr.dataset.id;
       const name = tr.dataset.name || tr.querySelector("td").textContent;
-      if (!confirm(`Rotate the token for ${name}?\n\nThe device will need to scan a fresh QR (or paste the new raw token) before it can reach the bridge again. The previous raw token stops working immediately.`)) return;
+      // A page the home-network socket served (backlog B989) is plain
+      // HTTP: the rotation's answer carries the new token across the
+      // network as the old one crossed it, so the confirmation says so
+      // before anything is sent, and the result step keeps the advice the
+      // layout renders for that socket alone.
+      let ask = `Rotate the token for ${name}?\n\nThe device will need to scan a fresh QR (or paste the new raw token) before it can reach the bridge again. The previous raw token stops working immediately.`;
+      if (document.body && document.body.dataset.socket === "lan") ask += `\n\n${lanRotationWarning()}`;
+      if (!confirm(ask)) return;
       try {
         const r = await API.post(`/api/tokens/${id}/rotate`, {});
         document.getElementById("pair-qr-img").src = r.qrDataURL;
@@ -4627,10 +4666,10 @@ function applyTrayManaged(entry) {
 // console cannot tell whether the off was saved or what stopped it, so the
 // words claim no cause and say to check the switch once the bridge answers.
 // The off waits for an install of another process that is past its decision
-// and is saved after its swap (round 4). What stays open here, for the
-// bridge's Windows service, is backlog B831. A refusal the bridge answered,
-// the 503 of a stop among them, says what happened in its own words, and gets
-// nothing.
+// and is saved after its swap (round 4); on the bridge's Windows service,
+// which that swap stops, it is refused at once instead, a 409 with words of
+// its own. A refusal the bridge answered, the 503 of a stop among them, says
+// what happened in its own words, and gets nothing.
 function updateChecksOffLost(sent, err) {
   if (sent?.updateCheckEnabled !== false || err?.status) return "";
   return "; update checks may not have been turned off: once the bridge answers, " +
@@ -6058,7 +6097,38 @@ let activeEventSource = null;
 let lastEventSourceSeenAt = 0;
 const SSE_RECONNECT_IDLE_THRESHOLD_MS = 60 * 1000;
 
+// The serial of the stream's connections, for the player bar (B634). Every
+// open is a connection of its own, a native reconnection of one EventSource
+// included, and a connection's first player frame is the only one the bar
+// takes a new epoch from; a frame of a connection it has left is dropped.
+// handlePlayerStream hands the bar each open and each error with its serial,
+// and each player frame with the serial it arrived on, and drops whatever a
+// retired EventSource still dispatches (recycleEventStream replaces it).
+let playerStreamSerial = 0;
+
+function playerStreamEvent(es, kind) {
+  if (es !== activeEventSource) return;
+  if (kind === "open") {
+    playerStreamSerial += 1;
+    es.bridgeSerial = playerStreamSerial;
+  }
+  window.dispatchEvent(new CustomEvent("bridge:player-stream", {
+    detail: { kind, serial: es.bridgeSerial || 0 },
+  }));
+}
+
+function playerFrame(es, data) {
+  if (es !== activeEventSource) return;
+  window.dispatchEvent(new CustomEvent("bridge:player", {
+    detail: { data, serial: es.bridgeSerial || 0 },
+  }));
+}
+
 function startEventStream() {
+  // A source replaced (recycleEventStream, a long sleep's restore) ends its
+  // connection: the bar hears it as an error of that connection, so it
+  // holds what another epoch says until the new connection's first frame.
+  if (activeEventSource) playerStreamEvent(activeEventSource, "error");
   // EventSource is a built-in browser API; no polyfill needed for
   // any iOS / desktop browser the admin console targets.
   const es = new EventSource("/api/events");
@@ -6082,10 +6152,14 @@ function startEventStream() {
   es.addEventListener("tailscale",   seen((e) => safeApply("tailscale",   e.data, renderTailscaleTile)));
   es.addEventListener("upscale",     seen((e) => safeApply("upscale",     e.data, applyUpscale)));
   es.addEventListener("analysis",    seen((e) => safeApply("analysis",    e.data, applyAnalysisStats)));
+  // The bridge's own player's state (B634): handed to the bar, which orders
+  // it by its epoch and revision, as a bridge:player window event.
+  es.addEventListener("player",      seen((e) => playerFrame(es, e.data)));
 
   es.onopen = () => {
     lastEventSourceSeenAt = Date.now();
     applyConnState("connected");
+    playerStreamEvent(es, "open");
   };
   // EventSource fires onerror on every transport hiccup AND between
   // reconnect attempts. Transient network blips → readyState === 0
@@ -6094,6 +6168,7 @@ function startEventStream() {
   // we surface "disconnected" instead of "reconnecting".
   es.onerror = () => {
     applyConnState(es.readyState === EventSource.CLOSED ? "disconnected" : "reconnecting");
+    playerStreamEvent(es, "error");
   };
 }
 
@@ -8028,11 +8103,12 @@ function renderPlayerOutputRunning(run) {
 }
 
 // renderPlayerOutputTransports paints each transport's row: whether it plays,
-// and the three facts it rests on.
+// and the three facts it rests on (what the DAC takes, what it is set to, the
+// rates it plays at).
 function renderPlayerOutputTransports(transports) {
   const body = document.getElementById("player-output-transports");
   if (!body) return;
-  const names = { pcm: "PCM", dop: "DoP", native: "Native DSD" };
+  const names = { pcm: "PCM", dop: "DoP", native: "Native DSD", converted: "DSD converted to PCM" };
   body.replaceChildren();
   for (const t of transports) {
     const tr = document.createElement("tr");
@@ -8045,7 +8121,7 @@ function renderPlayerOutputTransports(transports) {
       name.appendChild(note);
     }
     tr.appendChild(name);
-    for (const text of [t.plays ? "yes" : "no", t.capable, t.mode, t.approved.length ? t.approved.join(", ") : "none"]) {
+    for (const text of [t.plays ? "yes" : "no", t.capable, t.mode, t.rates.length ? t.rates.join(", ") : "none"]) {
       const td = document.createElement("td");
       td.textContent = text;
       tr.appendChild(td);

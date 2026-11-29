@@ -378,6 +378,18 @@ type Deps struct {
 	// PlayerStorage, before the output checklist, which stays last.
 	PlayerDAC func(ctx context.Context) []Check
 
+	// DirectMedia is the direct-media line (backlog B1004 PR 3a): whether
+	// the direct-media settings can run, and the state directory's marker,
+	// policy and library hold, the trust's refusal by its reason and
+	// element, from one function for both doctors (cmd/bridge's
+	// directMediaCheck): bridge doctor's a reading it takes now
+	// (doctorDirectMedia), the console's the state serve's own reader
+	// published (servingDirectMediaCheck). It returns nothing where
+	// directMedia.enabled and mirror.enabled are both off, and a nil func
+	// skips it. Run appends it right after PlayerDAC, before the output
+	// checklist, which stays last.
+	DirectMedia func(ctx context.Context) []Check
+
 	// OutputChecklist is the checklist of a bridge that is a player
 	// (internal/outputcheck): Player, DAC, Music and Phone, the lines the
 	// console's checklist panel shows, in the same words. Run appends them
@@ -393,6 +405,15 @@ type Deps struct {
 	// the player's lines. A nil func skips them, as `bridge init`'s preflight
 	// does: an install it is about to write has no snapshot to grade.
 	Backups func(ctx context.Context) []Check
+
+	// ConsoleLAN is what this run knows of the console's home-network
+	// posture (backlog B989): the running bridge's report of its socket, and
+	// apart from it what bridge.yaml and this process's environment say now.
+	// Run places its two lines, console-lan and console-lan-rollback, right
+	// after port-admin, each only where it has something to say; nil says
+	// nothing, as `bridge init`'s preflight does, which says its own before
+	// it saves.
+	ConsoleLAN *ConsoleLANFacts
 
 	// LogPath is the file the log-file-size line grades, cmd/bridge's
 	// doctorLogs: for bridge doctor run from a shell the installed bridge's
@@ -534,7 +555,7 @@ func Run(ctx context.Context, d Deps) Report {
 		checkTLSCertSANs,
 		checkPairingURL,
 		checkAPIPort,
-		checkAdminPort,
+		checkAdminPort, // adminPortCheckAt
 		checkLibraryRoots,
 		checkServiceManager,
 		checkBrowserOpener,
@@ -562,8 +583,13 @@ func Run(ctx context.Context, d Deps) Report {
 	if d.InstallProbation != nil {
 		out = append(out, d.InstallProbation(ctx)...)
 	}
-	for _, fn := range checks {
+	for i, fn := range checks {
 		out = append(out, fn(ctx, d))
+		// The console's home-network lines sit right after port-admin
+		// (backlog B989); a run that says nothing of the posture has none.
+		if i == adminPortCheckAt {
+			out = append(out, consoleLANChecks(d)...)
+		}
 	}
 	if d.Backups != nil {
 		out = append(out, d.Backups(ctx)...)
@@ -573,6 +599,9 @@ func Run(ctx context.Context, d Deps) Report {
 	}
 	if d.PlayerDAC != nil {
 		out = append(out, d.PlayerDAC(ctx)...)
+	}
+	if d.DirectMedia != nil {
+		out = append(out, d.DirectMedia(ctx)...)
 	}
 	if d.OutputChecklist != nil {
 		out = append(out, d.OutputChecklist(ctx)...)

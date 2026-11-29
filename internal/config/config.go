@@ -47,14 +47,20 @@ var validateLogger = logging.Component("config")
 
 // Config mirrors the on-disk bridge.yaml shape. See config/bridge.yaml.example.
 type Config struct {
-	LibraryRoots    []string `yaml:"libraryRoots"`
-	ListenAddress   string   `yaml:"listenAddress"`
-	AdminAddress    string   `yaml:"adminAddress,omitempty"`
-	DataDir         string   `yaml:"dataDir"`
-	TLSCertPath     string   `yaml:"tlsCertPath,omitempty"`
-	TLSKeyPath      string   `yaml:"tlsKeyPath,omitempty"`
-	ScanIntervalSec int      `yaml:"scanIntervalSec"`
-	LibraryName     string   `yaml:"libraryName"`
+	LibraryRoots  []string `yaml:"libraryRoots"`
+	ListenAddress string   `yaml:"listenAddress"`
+	AdminAddress  string   `yaml:"adminAddress,omitempty"`
+	// AdminLANAddress, set, is a private IP address of this box on which a
+	// loopback install serves its console too, at adminAddress's port, to
+	// devices on the network that address belongs to, with no login
+	// (backlog B989). Empty, the default, is a console on loopback alone.
+	// Only serve's start reads it to bind (internal/admin's ConsoleLANPlan).
+	AdminLANAddress string `yaml:"adminLANAddress,omitempty"`
+	DataDir         string `yaml:"dataDir"`
+	TLSCertPath     string `yaml:"tlsCertPath,omitempty"`
+	TLSKeyPath      string `yaml:"tlsKeyPath,omitempty"`
+	ScanIntervalSec int    `yaml:"scanIntervalSec"`
+	LibraryName     string `yaml:"libraryName"`
 	// CustomEndpoints lets operators advertise URLs that aren't
 	// discoverable from the host's interface table — e.g. a reverse
 	// proxy, a port-forwarded WAN URL, or a non-default Tailscale
@@ -98,6 +104,10 @@ type Config struct {
 	Demo            DemoConfig           `yaml:"demo,omitempty"`
 	Retention       RetentionConfig      `yaml:"retention,omitempty"`
 	Output          OutputConfig         `yaml:"output,omitempty"`
+	// DirectMedia and Mirror are set through the environment alone and fail
+	// closed (directmedia.go, backlog B1004).
+	DirectMedia DirectMediaConfig `yaml:"directMedia,omitempty"`
+	Mirror      MirrorConfig      `yaml:"mirror,omitempty"`
 
 	// DisableHTTP3 prevents the server from binding UDP ports and
 	// advertising Alt-Svc headers for HTTP/3 upgrades. Defaults to false.
@@ -117,11 +127,21 @@ type Config struct {
 	// value for each one an update left as it was (filedEnvValues, backlog
 	// B761). Clone copies it.
 	envSet []string
+	// envUnparsed is the yaml path of each direct-media leaf a variable set
+	// at that load to a value that does not parse (applyFailClosed), sorted,
+	// each in envSet too: the leaf holds its restrictive side, and
+	// DirectMediaCannotRun names it. Clone copies it.
+	envUnparsed []string
 	// filed is the yaml path of each of those leaves that the holder's save
 	// writes as the file holds it, which that save writes as no key at its
 	// zero value, whatever the field's tag (filedEnvValues, marshal). It is
 	// set on that save's copy alone, and Clone drops it.
 	filed []string
+	// fileLANKey is the adminLANAddress key of the file the load that made
+	// this config read, as its bytes held it (LANKeyOf, backlog B989): its
+	// presence, empty or not, and its own value, apart from what a variable
+	// made of the leaf. Clone copies it.
+	fileLANKey LANKey
 }
 
 // OutputConfig is the bridge reporting the player beside it. MPD is
@@ -1260,7 +1280,9 @@ func (t TailscaleConfig) EffectiveMode() (TailscaleMode, error) {
 
 // DeploymentConfig selects the overall deployment posture. `loopback`
 // (default) preserves the historical single-operator-on-trusted-LAN
-// shape: admin console is loopback-only with no auth, mDNS advertises
+// shape: admin console is loopback-only with no auth (unless its operator
+// also opens it on the home network with adminLANAddress, backlog B989,
+// with no auth there either), mDNS advertises
 // freely, Tailscale auto-pilot runs by default, the self-signed TLS
 // cert is the pinning anchor for iOS clients.
 //
@@ -2648,13 +2670,13 @@ func (d DuplicatesConfig) EffectiveFilter() (string, error) {
 
 // SmartPlaylistsConfig governs the optional server-side smart/dynamic
 // playlist generator (Heavy Rotation, Auto Mix, Forgotten Favorites,
-// time-of-day, Daily Mix, The Finish Line). Disabled by default; opt in
-// here. Composes with the analysis + history features it draws from: the
-// listening families work from playback history alone, while the harmonic
-// Auto Mix + Daily Mix discovery self-omit unless `analysis.enabled` is on
-// (the generator gates them internally). Results are precomputed on a daily
-// cadence into the `smart_playlists` cache table and served by
-// GET /v1/smart-playlists.
+// time-of-day, Daily Mix, The Finish Line). On by default since 0.2.0
+// (Enabled, below); `enabled: false` here turns it off. Composes with the
+// analysis + history features it draws from: the listening families work
+// from playback history alone, while the harmonic Auto Mix + Daily Mix
+// discovery self-omit unless `analysis.enabled` is on (the generator gates
+// them internally). Results are precomputed on a daily cadence into the
+// `smart_playlists` cache table and served by GET /v1/smart-playlists.
 type SmartPlaylistsConfig struct {
 	// Enabled is the master toggle. Default ON — nil means on; only an
 	// explicit `enabled: false` turns it off.
@@ -2762,8 +2784,11 @@ func (l LibraryWatchConfig) EffectiveDebounceSeconds() int {
 
 // BackupConfig configures the periodic state-snapshot ticker that
 // `bridge serve` runs alongside the manifest scanner. The CLI
-// `bridge backup` / `bridge restore` work regardless of this section
-// — these knobs only govern the in-process automatic schedule.
+// `bridge backup` / `bridge restore` work regardless of this section.
+// IntervalHours governs the in-process automatic schedule alone; Keep is
+// the retention every snapshot's prune applies: the ticker's, the
+// console's, and `bridge backup`'s unless its --keep is given (backlog
+// B1035).
 //
 // Default state (section absent): IntervalHours=24, Keep=7 (one
 // snapshot per day, a week retained). Setting `intervalHours: 0`
@@ -2782,10 +2807,11 @@ type BackupConfig struct {
 	IntervalHours *int `yaml:"intervalHours,omitempty"`
 
 	// Keep is the maximum number of snapshots to retain after a
-	// rotation. Older snapshots beyond this count are deleted on each
-	// periodic snapshot. A NEGATIVE value (e.g. `keep: -1`) disables
-	// pruning — the operator manages backup-disk usage by hand in that
-	// case (a negative value won't trip Validate).
+	// rotation. Older snapshots beyond this count are deleted after each
+	// snapshot (bridge backup's --keep, where given, in its place). A
+	// NEGATIVE value (e.g. `keep: -1`) disables pruning — the operator
+	// manages backup-disk usage by hand in that case (a negative value
+	// won't trip Validate).
 	//
 	// Zero or an omitted `backup` section BOTH fall back to
 	// DefaultBackupKeep: `keep,omitempty` can't distinguish "absent" from
@@ -2805,9 +2831,9 @@ func (b BackupConfig) EffectiveIntervalHours() int {
 	return *b.IntervalHours
 }
 
-// EffectiveKeep returns the rotation count to apply on each
-// periodic snapshot. Mirrors EffectiveIntervalHours so call sites
-// have one helper per field.
+// EffectiveKeep returns the rotation count to apply after each
+// snapshot, `bridge backup`'s without --keep included. Mirrors
+// EffectiveIntervalHours so call sites have one helper per field.
 func (b BackupConfig) EffectiveKeep() int {
 	if b.Keep == 0 {
 		return DefaultBackupKeep
@@ -3185,6 +3211,11 @@ func loadData(path string, data []byte) (*Config, error) {
 		reason := ValueFreeYAMLError(err)
 		return nil, &RefusedError{err: fmt.Errorf("parse config %q: %w", path, reason), reason: reason}
 	}
+	// The adminLANAddress key as the bytes hold it, before any variable
+	// (backlog B989): DecodeFile took the bytes, so LANKeyOf does too.
+	if key, err := LANKeyOf(data); err == nil {
+		cfg.fileLANKey = key
+	}
 	cfg.applyDefaults()
 	cfg.applyEnvOverrides()
 	absPath, err := filepath.Abs(path)
@@ -3326,6 +3357,13 @@ func (c *Config) resolvePaths(baseDir string) {
 	// route can set this field without going through Load().
 	c.Upscale.VariantsDir = ResolvePath(baseDir, c.Upscale.VariantsDir)
 	c.Upscale.TempDir = ResolvePath(baseDir, c.Upscale.TempDir)
+	// Direct media's paths (backlog B1004), so a variable's relative or
+	// unclean path resolves and cleans as the file's does, and libraryRoot
+	// compares with libraryRoots as both are written here.
+	c.DirectMedia.LibraryRoot = ResolvePath(baseDir, c.DirectMedia.LibraryRoot)
+	c.DirectMedia.StateDir = ResolvePath(baseDir, c.DirectMedia.StateDir)
+	c.DirectMedia.MetricsSocket = ResolvePath(baseDir, c.DirectMedia.MetricsSocket)
+	c.DirectMedia.SignerSocket = ResolvePath(baseDir, c.DirectMedia.SignerSocket)
 }
 
 // ResolvePath canonicalises a single config path against baseDir: an empty
@@ -4007,7 +4045,9 @@ func (c *Config) validate(warn bool) error {
 	}
 	// AdminAddress: loopback installs enforce the historical loopback
 	// trust boundary (admin console has no auth in loopback mode, so
-	// loopback binding IS the security boundary). Public installs
+	// loopback binding IS the security boundary; the one socket beyond
+	// it is AdminLANAddress's, the operator's explicit opt-in, checked
+	// below, backlog B989). Public installs
 	// require a parseable host:port but allow non-loopback binds —
 	// the admin auth layer (gated on IsPublic) becomes the trust
 	// boundary instead. See internal/adminauth and the
@@ -4067,6 +4107,12 @@ func (c *Config) validate(warn bool) error {
 			}
 		}
 	} else if err := ValidateLoopbackAddress("adminAddress", c.AdminAddress); err != nil {
+		return err
+	}
+	// AdminLANAddress (backlog B989): a shape check of the console's
+	// home-network address, never a question about the host, which serve's
+	// bind asks.
+	if err := c.validateConsoleLAN(); err != nil {
 		return err
 	}
 	// Demo-mode static token: must be a well-formed SHA-256 hex digest
@@ -4162,10 +4208,10 @@ func (c *Config) validate(warn bool) error {
 	if c.Integrity.VariantSweepMaxDeletePercent != nil && (*c.Integrity.VariantSweepMaxDeletePercent < 0 || *c.Integrity.VariantSweepMaxDeletePercent > 100) {
 		return fmt.Errorf("integrity.variantSweepMaxDeletePercent: must be between 0 and 100 (100 disables the guard, omit for default %d)", DefaultVariantSweepMaxDeletePercent)
 	}
-	// backup.Keep: any non-positive value disables pruning. No
-	// upper-bound check — an operator who wants 1000 retained
-	// snapshots is making a disk-space choice we don't second-
-	// guess.
+	// backup.Keep: a negative value disables pruning, and 0 is the
+	// default (EffectiveKeep). No upper-bound check — an operator who
+	// wants 1000 retained snapshots is making a disk-space choice we
+	// don't second-guess.
 
 	// CustomEndpoints is deliberately NOT checked here. It is
 	// prune-and-warn, never fatal (ValidateCustomEndpoints returns
@@ -4785,7 +4831,9 @@ func ValidateLoopbackAddress(field, addr string) error {
 // validateLoopbackAddress enforces that the admin listener binds only to a
 // loopback interface. Accepts "127.0.0.1:N", "[::1]:N", and "localhost:N" —
 // an empty host (":N" = all interfaces) or any non-loopback IP is rejected.
-// The admin console has no auth layer; loopback binding is the trust boundary.
+// The admin console has no auth layer; loopback binding is the trust boundary,
+// and adminLANAddress, which the operator sets to open the console to the
+// home network as well, the one socket beyond it (backlog B989).
 // Its errors quote nothing of addr (ValidateBindAddress says why).
 func validateLoopbackAddress(addr string) error {
 	host, port, err := net.SplitHostPort(addr)
