@@ -135,15 +135,18 @@ func TestTheOutputMenuScrollsRatherThanSqueezeAPick(t *testing.T) {
 // toggles, Previous, Stop, the queue's button and Mute up to 768px; the times
 // and the seek, the toggles, Stop, Mute, the volume and the chip from 769px,
 // where a player page's bar can be 556px wide), which its More lays out again
-// in rows of the bar's own nodes, by one template and one override after it
-// for a window 500px tall or less, so no window height falls between two
-// blocks (500.5px fell between 500 and 501). More is no control of the bar's
-// three zones or of the empty strip, and the rows B1021 gave the folded bar
-// under a coarse pointer from 641px and on a phone up to 480px are gone.
+// in rows of the bar's own nodes, 8px apart, by one template and one override
+// after it for a window 500px tall or less, so no window height falls between
+// two blocks (500.5px fell between 500 and 501); up to 768px that override,
+// every control in one row, only from 720px, where the bridge's ten buttons
+// leave its words 80px (at 641px they left none, and below it eight buttons
+// overlapped the transport at 375px). More is no control of the bar's three
+// zones or of the empty strip, and the rows B1021 gave the folded bar under a
+// coarse pointer from 641px and on a phone up to 480px are gone.
 func TestTheBarIsOneRowAndItsMoreLaysOutTheRest(t *testing.T) {
 	const (
 		phone      = "(max-width: 768px)"
-		phoneShort = "(max-width: 768px) and (max-height: 500px)"
+		phoneShort = "(min-width: 720px) and (max-width: 768px) and (max-height: 500px)"
 		wide       = "(any-pointer: coarse) and (min-width: 769px)"
 		wideShort  = "(any-pointer: coarse) and (min-width: 769px) and (max-height: 500px)"
 	)
@@ -193,6 +196,16 @@ func TestTheBarIsOneRowAndItsMoreLaysOutTheRest(t *testing.T) {
 			t.Errorf("%s: More lays the bar out in %q, want %q", c.query, areas, c.rows)
 		}
 	}
+	for _, q := range []string{phone, wide} {
+		if !anyRule(mediaRulesOf(t, "static/player.css", q), ".npbar.npbar-more", "row-gap", "var(--space-2)") {
+			t.Errorf("%s: More's rows do not stand 8px apart, the extras 4px over the transport", q)
+		}
+	}
+	for _, r := range mediaRulesOf(t, "static/player.css", "(max-width: 768px) and (max-height: 500px)") {
+		if r.selects(".npbar.npbar-more") && r.sets("grid-template-areas") {
+			t.Error("More lays every control in one row in a short window narrower than 720px, where the bridge's ten buttons leave its words nothing")
+		}
+	}
 	css := cssCommentRe.ReplaceAllString(readFile(t, "static/player.css"), "")
 	if strings.Contains(css, "(min-height: 501px)") {
 		t.Error("a block for windows taller than 500px is back: a template by two height blocks leaves the heights between them none")
@@ -222,6 +235,30 @@ func TestTheBarIsOneRowAndItsMoreLaysOutTheRest(t *testing.T) {
 				if r.selects(".npbar") && r.sets("grid-template-areas") {
 					t.Errorf("a %s block gives the folded bar rows of its own (%s): its controls are one row", q, strings.TrimSpace(r.decl))
 				}
+			}
+		}
+	}
+}
+
+// TestTheBarsTitleLinkTakesAFingersSquare pins at the source (CON025) that
+// wherever a finger may be (up to 640px, and wherever any pointer is coarse)
+// the bar's title link takes its words' whole block, at least 44px tall and
+// as wide as the words' column: the block (.np-meta) is the link's positioned
+// box, grown to the column and centring the words where they stood, and the
+// link's ::after covers it. Its box was one line of its words, a one-letter
+// title's 11 by 16px, and it is B1061's link. The square a finger meets is
+// the browser's measurement, which no Go guard can see.
+func TestTheBarsTitleLinkTakesAFingersSquare(t *testing.T) {
+	for _, q := range []string{"(max-width: 640px)", "(any-pointer: coarse)"} {
+		rules := mediaRulesOf(t, "static/player.css", q)
+		for _, w := range [][3]string{
+			{".np-meta", "position", "relative"}, {".np-meta", "flex", "1 1 auto"}, {".np-meta", "min-height", "44px"},
+			{".np-meta", "justify-content", "center"},
+			{".np-title a[data-route]::after", "content", `""`}, {".np-title a[data-route]::after", "position", "absolute"},
+			{".np-title a[data-route]::after", "inset", "0"},
+		} {
+			if !anyRule(rules, w[0], w[1], w[2]) {
+				t.Errorf("%s: %s does not set %s: %s, so the title link is one line of its words", q, w[0], w[1], w[2])
 			}
 		}
 	}

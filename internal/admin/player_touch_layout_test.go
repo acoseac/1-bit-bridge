@@ -494,7 +494,9 @@ func TestAnAlbumsControlsTakeAFingerOnATouchScreen(t *testing.T) {
 // and the stat line, the editions, the count line, the controls (Play the
 // head's width) and the booklet across the head under them, .detail-head's own
 // box given to its children (display: contents) by that class, so no other
-// head moves.
+// head moves; and the artist's name wraps inside its column there, where one
+// word of 24 letters ran a 320px page 37px sideways, by the album's class
+// alone.
 func TestTheAlbumsHeadIsItsOwnOnAPhone(t *testing.T) {
 	views := stripJSComments(readFile(t, "static/player/views.js"))
 	album := extractJSFunction(t, views, "renderAlbum")
@@ -514,6 +516,7 @@ func TestTheAlbumsHeadIsItsOwnOnAPhone(t *testing.T) {
 		{".detail-album .detail-head", "display", "contents"},
 		{".detail-album .detail-art", "grid-row", "1 / span 2"},
 		{".detail-album .detail-artist", "grid-column", "2"},
+		{".detail-album .detail-artist", "overflow-wrap", "anywhere"},
 		{".detail-album .album-stats", "grid-column", "2"},
 		{".detail-album .album-editions", "grid-column", "1 / -1"},
 		{".detail-album .album-parts", "grid-column", "1 / -1"},
@@ -532,6 +535,9 @@ func TestTheAlbumsHeadIsItsOwnOnAPhone(t *testing.T) {
 			}
 			if strings.Contains(r.decl, "132px") && !strings.Contains(s, ".detail-album") {
 				t.Errorf("%s lays a head out by the album's 132px cover", strings.TrimSpace(s))
+			}
+			if strings.Contains(s, "detail-artist") && r.sets("overflow-wrap") && !strings.Contains(s, ".detail-album") {
+				t.Errorf("%s wraps the artist of a head the album's phone layout leaves as it was", strings.TrimSpace(s))
 			}
 		}
 	}

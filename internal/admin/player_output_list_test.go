@@ -92,6 +92,28 @@ func TestBackFromAnOperatorPageReturnsTheListToItsPlace(t *testing.T) {
 	listScenario(t, 3, boostScriptFile(t))
 }
 
+// TestBackFromAnOperatorPageReturnsTheListToItsPlaceWhicheverListenerComesFirst
+// (CON025): the same with app.js's router listening before boot.js's link
+// listener, the order nothing but the scripts' load order rules out. The
+// router's swap takes the operator link's click and writes the outgoing
+// list's place first; until it did, boot.js's listener met the click
+// prevented and wrote nothing, and Back restored an older place.
+func TestBackFromAnOperatorPageReturnsTheListToItsPlaceWhicheverListenerComesFirst(t *testing.T) {
+	listScenario(t, 3, boostScriptFile(t))
+}
+
+// TestAPlayerLinkOnAPlayerPageIsThePlayersWhicheverListenerComesFirst
+// (CON025): with app.js's router listening before boot.js's link listener, an
+// album tile, a player link on a player page, asks the server for no page,
+// renders its album in the player view it began in and pushes one entry.
+// Until the router left such a link alone where the page holds a player view,
+// it took the click, fetched the page and swapped the view in again, and
+// boot.js's listener, meeting the click prevented, ran neither its place's
+// write nor its route.
+func TestAPlayerLinkOnAPlayerPageIsThePlayersWhicheverListenerComesFirst(t *testing.T) {
+	listScenario(t, 3, boostScriptFile(t))
+}
+
 // boostScriptFile writes app.js's boost router, assembled from the shipped
 // app.js, to a file of the test's own for the list harness to run.
 func boostScriptFile(t *testing.T) string {
@@ -117,9 +139,11 @@ func boostScriptFile(t *testing.T) string {
 // and where the boost fails, the router loads the page as it always has,
 // pushing nothing. Until the fix the address changed and the operator page
 // stayed: boot.js's link handler pushed a route that nothing on an operator
-// page renders.
+// page renders. The album's tile it starts from, a player link on a player
+// page, asks the server for no page, renders in the player view it began in
+// and pushes one entry (CON025), the listeners in a page load's order.
 func TestABarLinkOnAnOperatorPageRendersItsPage(t *testing.T) {
-	listScenario(t, 11, boostScriptFile(t))
+	listScenario(t, 14, boostScriptFile(t))
 }
 
 // TestTheBridgesBarLinkOnAnOperatorPageRendersItsPage (backlog B1061): an

@@ -548,7 +548,11 @@ function shell(main) {
 // rig opens the page at path and boots the shipped player there, as a page
 // load does: one entry, its state null (or `state`, an entry an older build
 // recorded); with `operator`, an operator page, whose main holds no player
-// shell, is the page loaded.
+// shell, is the page loaded. app.js's boost router, where a case is given it,
+// adds its click listener after boot.js's, as a page load's scripts do now:
+// boot.js's module runs as it loads and the router waits for
+// DOMContentLoaded; with `routerFirst` it adds it before, the order nothing
+// but that load order rules out.
 async function rig(path = "/albums", o = {}) {
   library(o.library);
   Object.assign(layout, o.layout || {});
@@ -558,9 +562,11 @@ async function rig(path = "/albums", o = {}) {
   makePage(!!o.operator);
   if (o.output) store.set("bridge-player-output", o.output);
   const nowHeld = o.holdNow ? hold("/api/output/player/now") : null;
+  const router = () => vm.runInThisContext(readFileSync(boostScript, "utf8"), { filename: "app-boost.js" });
+  if (boostScript && o.routerFirst) router();
   const views = await import(new URL("views.js", dirURL));
   await import(new URL("boot.js", dirURL));
-  if (boostScript) vm.runInThisContext(readFileSync(boostScript, "utf8"), { filename: "app-boost.js" });
+  if (boostScript && !o.routerFirst) router();
   await settle();
   return { views, nowHeld };
 }
@@ -905,7 +911,21 @@ S.TestBackFromAnOperatorPageReturnsTheListToItsPlace = async () => {
     check("app.js's boost router is given", false, "no boost script");
     return;
   }
-  await rig("/albums");
+  await backFromAnOperatorPage({});
+};
+
+// The same with the router listening first: its swap takes the operator
+// link's click, and the list's place is written before it does.
+S.TestBackFromAnOperatorPageReturnsTheListToItsPlaceWhicheverListenerComesFirst = async () => {
+  if (!boostScript) {
+    check("app.js's boost router is given", false, "no boost script");
+    return;
+  }
+  await backFromAnOperatorPage({ routerFirst: true });
+};
+
+async function backFromAnOperatorPage(o) {
+  await rig("/albums", o);
   await readerAt(150, -37);
   scrollTo(win.scrollY + 3);
   await settle();
@@ -916,7 +936,7 @@ S.TestBackFromAnOperatorPageReturnsTheListToItsPlace = async () => {
     [location.pathname, here().state]);
   await back();
   check("Back swaps the shell in and the list stands at its place", same(topRow(), before), [topRow(), before]);
-};
+}
 
 S.TestTheFilterNarrowsTheListInPlace = async () => {
   await rig("/albums?sort=title");
@@ -1805,6 +1825,17 @@ const barRows = (a) => [1, 2].map((n) => ({ id: `${a.id}-${n}`, path: `Lib/${a.i
 const npBar = () => doc.getElementById("nowplaying");
 const mainHeading = () => doc.querySelector("main h1")?.textContent || "";
 const albumShown = (id) => location.pathname === `/album/${id}` && !!doc.getElementById("player-view")?.querySelector(".detail");
+// ownClick follows a player link on a player page and says what it took: the
+// requests for a page (X-Bridge-Partial, a boost's) made while it ran, the
+// history entries it pushed, and whether its route rendered in the player view
+// it began in.
+async function ownClick(link) {
+  const view = doc.getElementById("player-view");
+  const asked = log.length;
+  const pushes = H.pushes;
+  await navigate(link);
+  return { pages: log.slice(asked).filter((e) => e.partial).map((e) => e.path), pushed: H.pushes - pushes, sameView: doc.getElementById("player-view") === view };
+}
 
 S.TestABarLinkOnAnOperatorPageRendersItsPage = async () => {
   if (!boostScript) {
@@ -1815,7 +1846,11 @@ S.TestABarLinkOnAnOperatorPageRendersItsPage = async () => {
   const a = lib.albums[0];
   a.artworkMBID = "local-a";
   lib.tracks.set(a.id, barRows(a));
-  await navigate(tile(0));
+  // A player link on a player page stays the player's own (CON025).
+  const own = await ownClick(tile(0));
+  check("a player link on a player page asks the server for no page", own.pages.length === 0, own.pages);
+  check("and renders its album in the player view it began in", own.sameView && albumShown(a.id), [own.sameView, location.pathname]);
+  check("pushing one history entry", own.pushed === 1, own.pushed);
   await navigate(button("Play"));
   const el = doc.getElementById("bridge-audio");
   check("this browser plays the album", location.pathname === `/album/${a.id}` && el?.paused === false, [location.pathname, el?.paused]);
@@ -1842,6 +1877,24 @@ S.TestABarLinkOnAnOperatorPageRendersItsPage = async () => {
   await navigate(npBar().querySelector(".np-title a"));
   check("a boost that fails loads the album's page as it always has, pushing nothing", R.assigned === `http://x/album/${a.id}` && H.pushes === pushes,
     [R.assigned, H.pushes - pushes]);
+};
+
+// With app.js's router listening before boot.js's (rig's routerFirst), a
+// player link on a player page is still the player's: the router leaves it to
+// boot.js wherever the page holds a player view, whichever listener hears the
+// click first.
+S.TestAPlayerLinkOnAPlayerPageIsThePlayersWhicheverListenerComesFirst = async () => {
+  if (!boostScript) {
+    check("app.js's boost router is given", false, "no boost script");
+    return;
+  }
+  await rig("/albums", { routerFirst: true });
+  const a = lib.albums[0];
+  const own = await ownClick(tile(0));
+  check("the router listening first, a player link on a player page asks the server for no page", own.pages.length === 0, own.pages);
+  check("and renders its album in the player view it began in", own.sameView && albumShown(a.id) && title() === a.title,
+    [own.sameView, location.pathname, title()]);
+  check("pushing one history entry", own.pushed === 1, own.pushed);
 };
 
 // bridgeState is the bridge's player playing entry 11 of a queue of two rows
