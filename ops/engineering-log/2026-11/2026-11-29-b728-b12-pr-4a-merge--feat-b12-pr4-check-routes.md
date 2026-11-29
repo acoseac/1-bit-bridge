@@ -21,8 +21,8 @@ guarded path and no path this branch changes, and reads 59.
 
 ### The merge, `f5d796ca`
 
-A merge commit whose parents are `c1e45ce0`, the first, and `e68bb466` (tree `dc39db54`), made
-without `git merge`. `git merge-tree --write-tree --merge-base=da3c1098 c1e45ce0 e68bb466`
+A merge commit (tree `dc39db54`) whose parents are `c1e45ce0`, the first, and `e68bb466` (tree
+`6ea80478`), made without `git merge`. `git merge-tree --write-tree --merge-base=da3c1098 c1e45ce0 e68bb466`
 (git 2.53.0), its output and exit status written to files and never piped, exited 1 with tree
 `061877d2`, which holds the two conflicted files with their markers, and merged with no
 conflict the four other files the two sides changed apart: `.claude/rules/output.md`,
@@ -76,8 +76,8 @@ renumbering's.
   among them: `internal/player/policy/policy.go` and PR 3's entry of 2026-11-22 are main's byte
   for byte.
 - The two conflicted files differ from the branch's change by what main already had and the
-  resolutions alone: in the runbook, four of the five references read 59 on main already, and
-  line 252 takes the branch's wording over main's; in the plan, the candidate paragraph is
+  resolutions alone: in the runbook, all five references read 59 on main: four carry over
+  word for word, and line 252 takes the branch's wording over main's, still at 59 in the merge commit; in the plan, the candidate paragraph is
   main's, so the branch's rewording of it is not in the merge, and the B12 row is the resolution
   above. At the renumbering's head the same comparison adds to these `version.go` at 60, the
   runbook's five references and PR 4a's paragraph, and the row's version cell, and nothing else.
@@ -132,8 +132,24 @@ after it.
 - Both native-integration suites as `gate.yml` runs them, under `-race`, the overlay generated
   by `scripts/native-integration-overlay.py` from the committed tree, with `-count=1`: 16
   `TestNativeIntegration` tests in cmd/bridge and 33 in playback passed, `go test` exit 0 for
-  each, every one CI requires among them and `TestNativeIntegrationSuccessfulCutReplacement` by
-  name.
+  each. The lines CI requires by name, and `TestNativeIntegrationSuccessfulCutReplacement`, as the
+  two runs printed them:
+
+  ```
+  cmd/bridge (ok, 20.198s):
+  --- PASS: TestNativeIntegrationDoPProbeRequiresAcknowledgement (0.10s)
+  --- PASS: TestNativeIntegrationDoPProbeEvidence (4.49s)
+  --- PASS: TestNativeIntegrationDoPProductionRefusals (0.67s)
+  --- PASS: TestNativeIntegrationDoPEnvelope (2.60s)
+  --- PASS: TestNativeIntegrationDoPBackendLifecycle (1.98s)
+  --- PASS: TestNativeIntegrationApprovedNativeDoPNative (1.93s)
+  internal/player/playback (ok, 2.981s):
+  --- PASS: TestNativeIntegrationDoPThroughEngine (0.20s)
+  --- PASS: TestNativeIntegrationDoPRetiring (0.18s)
+  --- PASS: TestNativeIntegrationDoPTransitions (0.14s)
+  --- PASS: TestNativeIntegrationApprovedDoPConstructor (0.48s)
+  --- PASS: TestNativeIntegrationSuccessfulCutReplacement (0.02s)
+  ```
 - `TestQualificationRunbookVersion`, its five references at 60: ok.
 
 ### What stays open
