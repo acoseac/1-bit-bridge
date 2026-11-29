@@ -260,3 +260,38 @@
   `TestTheDuplicatesPolicyIsOnlyOfferedWhereTheOperatorOwnsIt` and
   `TestTheCarPlayTrayBlurbCountsOnlySwitchesTheReaderCanSee` run the shipped
   functions under node.
+
+- **The variant panel redraws IN PLACE after a tray save** (2026-09-29,
+  backlog B68). A save in the panel's gear called `onChanged`, the whole
+  route's re-render: after turning PCM upscaling on from the Variants tab,
+  `document.activeElement` was `#player-title`, the panel had no gear left
+  and the tray's "Saved." was gone (Chrome 152). The panel now takes
+  `refresh` (a fresh `variants` block: the album view and the artist view
+  fetch their detail again) and `alive` (`gen() === at`, whether the route
+  is still the one it was drawn for), and repaints around its gears.
+  **Every node the panel owns is built once** and `paint` updates text,
+  disabled states and attributes on them; `reconcile` adds and removes only
+  the nodes a state needs and **never moves one that is already in place,
+  because detaching a node takes the focus out of its subtree**, and the
+  reader is in the tray's switch. The gears stay once built (a note, and the
+  gear beside it, are `switchNote`; the note's text follows the state and
+  the gear outlives it), so the panel's tray answers for the CarPlay switch
+  too once generation is on, and a redraw for that field is skipped while
+  generation is off. Concurrent redraws end on the newest one's answer
+  (`seq`), and a FAILURE a newer redraw has overtaken is left to it, since
+  handing over to the route there would re-render it away under the newer
+  redraw (CodeRabbit on #1094); an answer after the route moved on, an
+  aborted fetch, and an answer with no summary paint nothing; the newest
+  redraw's failed fetch hands over to `onChanged`, whose re-render fetches
+  again and shows its own error state; a panel given no `refresh` (the
+  folder view has no trays) calls `onChanged` as it always did, and an
+  `alive` that is not a function reads as no route check. **Not redrawn in place, still whole-route:
+  Delete (the numbers are true when it answers, and the track marks beside
+  the panel change with them) and the live refresh
+  (`onVariantChange`, every 8 s while a batch runs).**
+  `TestAVariantTraySaveRedrawsThePanelInPlace` runs the shipped panel on a
+  DOM that models the focus rules (a `reconcile` that rebuilds its children
+  is red on the focus lines alone), and
+  `TestTheAlbumAndArtistViewsLetTheirVariantPanelRedrawInPlace` the shipped
+  views: a panel that can redraw and is never handed the fetch falls back to
+  the re-render without a word.
