@@ -9952,8 +9952,10 @@ function wireBoostRouter() {
   if (!BOOST_ENABLED) return;
 
   // Delegated click on the persistent nav. A player link (a[data-route]) is
-  // boot.js's job where the page holds a player view, and it prevents the
-  // click's default there, which this handler's first line reads.
+  // boot.js's job where the page holds a player view, and this handler leaves
+  // it there whichever of the two listeners the click reaches first (CON025):
+  // boot.js's module adds its own as it loads, before this one, by the
+  // scripts' load order alone.
   document.addEventListener("click", (e) => {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     // The persistent nav, plus any link that opts in with data-boost.
@@ -9971,6 +9973,10 @@ function wireBoostRouter() {
     // audio element playing on.
     const a = e.target.closest("#primary-nav a, .subnav a, a[data-boost], a[data-route]");
     if (!a) return;
+    // Where a player view renders the player's routes, a player link is
+    // boot.js's to route: taken here, it was a fetch of its page and a swap of
+    // the view, with boot.js's place and route never run.
+    if (a.hasAttribute("data-route") && document.getElementById("player-view")) return;
     // Respect a link that explicitly opens elsewhere or downloads — a boost
     // swap would wrongly load it in place. None ship in the nav today; this
     // keeps the router correct if one is ever added.
@@ -9981,6 +9987,11 @@ function wireBoostRouter() {
     // A hash on the current page (Settings jump list) is not a navigation.
     if (url.pathname === location.pathname && url.hash) return;
     if (url.href === location.href) { e.preventDefault(); return; }
+    // The outgoing player's place, written into its own entry before this swap
+    // takes the click (CON025): boot.js writes it from its own listener only
+    // where that listener hears the click before this one, since a click
+    // prevented here it leaves alone.
+    window.__player?.savePlace?.();
     e.preventDefault();
     boostNavigate(url.href);
   });

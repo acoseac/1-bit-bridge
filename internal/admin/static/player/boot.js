@@ -58,8 +58,10 @@ function boot() {
   // (app.js) can re-mount the player after it swaps the shell back into
   // <main> — that is what lets audio survive a round trip out to a Server
   // page and back to the library. isPlayerPath lets the router recognise
-  // which paths are ours without duplicating the route table.
-  window.__player = { isPlayerPath, mountShell, route };
+  // which paths are ours without duplicating the route table. savePlace lets
+  // it write the outgoing page's place before a swap takes a click this
+  // module's listener did not hear first (CON025).
+  window.__player = { isPlayerPath, mountShell, route, savePlace };
 
   if (document.getElementById("player-root")) mountShell();
 }
@@ -190,7 +192,8 @@ function wireLinks() {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     // Any link's click, a boosted operator page's included (app.js pushes
     // its entry after a fetch, never through pushRoute): the page's place,
-    // while its DOM and its entry are still current.
+    // while its DOM and its entry are still current. A click the boost router
+    // heard first and prevented, it writes itself before its swap (CON025).
     if (e.target.closest("a[href]")) savePlace();
     const a = e.target.closest("a[data-route]");
     if (!a) return;

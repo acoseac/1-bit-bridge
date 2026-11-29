@@ -201,12 +201,14 @@ func TestTheBarIsOneRowAndItsMoreLaysOutTheRest(t *testing.T) {
 			t.Errorf("%s: More's rows do not stand 8px apart, the extras 4px over the transport", q)
 		}
 	}
-	for _, r := range mediaRulesOf(t, "static/player.css", "(max-width: 768px) and (max-height: 500px)") {
-		if r.selects(".npbar.npbar-more") && r.sets("grid-template-areas") {
-			t.Error("More lays every control in one row in a short window narrower than 720px, where the bridge's ten buttons leave its words nothing")
+	css := cssCommentRe.ReplaceAllString(readFile(t, "static/player.css"), "")
+	for _, b := range cssMediaBlocks(css, "(max-width: 768px) and (max-height: 500px)") {
+		for _, r := range touchRulesOf(b) {
+			if r.selects(".npbar.npbar-more") && r.sets("grid-template-areas") {
+				t.Error("More lays every control in one row in a short window narrower than 720px, where the bridge's ten buttons leave its words nothing")
+			}
 		}
 	}
-	css := cssCommentRe.ReplaceAllString(readFile(t, "static/player.css"), "")
 	if strings.Contains(css, "(min-height: 501px)") {
 		t.Error("a block for windows taller than 500px is back: a template by two height blocks leaves the heights between them none")
 	}
