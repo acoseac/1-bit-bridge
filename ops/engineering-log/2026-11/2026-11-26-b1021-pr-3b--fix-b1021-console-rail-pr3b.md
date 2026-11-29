@@ -92,7 +92,7 @@ The reports, read at the base (`c2306c2a`, PR 3a merged over main `a23aab63`):
 
 - **No `(min-height: 501px)` block.** The finger's column is the `(any-pointer: coarse)` block's
   default and the short window's `(max-height: 500px)` block after it is the one override,
-  because `TestTheBarTakesRowsForAFingerFrom641px` refuses any `(min-height: 501px)` in
+  because `…TheBarTakesRowsForAFingerFrom641px` refuses any `(min-height: 501px)` in
   player.css: two height blocks leave a window 500.5px tall in neither. The pin reads the coarse
   block and the order of the two.
 - **`touch-action: none` on the rail outside every media block**, so every pointer the scrub takes

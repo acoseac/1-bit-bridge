@@ -258,6 +258,15 @@ func TestAnOutputSwitchRedrawsAnAlbumsRowsLineAndControls(t *testing.T) { barSce
 // padding, the output menu, the queue panel, the A–Z rail).
 func TestTheBarCarriesItsSeekAndBothTimesAndSaysHowTallItIs(t *testing.T) { barScenario(t, 4) }
 
+// TestTheBarsMoreLaysItsOwnControlsOutAgain pins CON025's More: the bar holds
+// one, the last of its extras, folded and naming the bar (aria-controls), a
+// press laying the bar out again (npbar-more, aria-expanded) and a second
+// folding it, neither asking the console or this browser anything; every
+// action of this browser and of the bridge's player is one button of the bar,
+// none a copy, the bridge's Stop and Queue shown; and the empty strip, with
+// nothing more to lay out, folds the bar.
+func TestTheBarsMoreLaysItsOwnControlsOutAgain(t *testing.T) { barScenario(t, 8) }
+
 // TestTheSeekLandsOnlyAtItsChange pins the seek where it is shown, wider than
 // 768px, as it always was: in this browser an input and the pointer's lift
 // seek nothing and the change lands one seek where the value was let go, and
@@ -476,6 +485,15 @@ func TestAnEditionKeepsThePagesFailedSources(t *testing.T) { barScenario(t, 6) }
 // edition spanning two sources at once, source filter and all, and a pick on
 // a page the route has left paints nothing.
 func TestAPickRepaintsThePageInPlace(t *testing.T) { barScenario(t, 6) }
+
+// TestTheAlbumsHeadIsItsOwnAndAPickMovesItsDeleteIntoItsRow pins CON025's
+// album head: a class of its own beside the shared .detail, its stat line,
+// editions and controls each a box of its own, its editions one enclosure of
+// separate buttons with the group's word outside it, Play first and primary;
+// a pick builds the edition's row anew with the album's one Delete moved
+// into it, its Play, Shuffle and Add to queue disabled together, each naming
+// the count line beside them; and an album of one edition draws no picker.
+func TestTheAlbumsHeadIsItsOwnAndAPickMovesItsDeleteIntoItsRow(t *testing.T) { barScenario(t, 7) }
 
 // TestAReloadShowsTheDefaultEdition pins the slot's page life: a pick stands
 // through a redraw, and a reload or a link opened afresh opens the default.

@@ -148,7 +148,7 @@ field. The bar's harness (`bar_harness.mjs`), with their checks:
 `TestARenderPaintsThisBrowsersTimesRailAndBandForTheTrackItShows` 6: the harness's 181 cases
 become 189. The source pins (`console_touch_pointer_test.go`):
 `TestEveryControlTakesAFingerWhereACoarsePointerIs`,
-`TestTheOutputMenuScrollsRatherThanSqueezeAPick`, `TestTheBarTakesRowsForAFingerFrom641px`,
+`TestTheOutputMenuScrollsRatherThanSqueezeAPick`, `…TheBarTakesRowsForAFingerFrom641px`,
 `TestTheBarAndTheSectionsHoverOnlyForAPointerThatHovers`, `TestAPhonesTextIsReadable`,
 `TestTheTabletBandEndsWhereTheContentBegins`, `TestNoNarrowGridKeepsAMinContentTrack` and
 `TestTheBarDrawsNothingToMuteAndTheSectionsSayTheyScroll`. Every scenario and pin on main
@@ -288,7 +288,7 @@ with its own cover); `TestAHandedOverAlbumWithNoCoverKeepsTheMarkAfterAReload` r
 what the take stored, where it seeded the value (2); the route's test gives one track of two
 the cover and the album a stored version after the upsert (`SetArtworkVersionAndBumpIndex`,
 one row), required in the detail and in every answer; `TestTheVolumeTakesAFingerAndLooksDisabledWhileItIs`,
-and `TestEveryControlTakesAFingerWhereACoarsePointerIs` and `TestTheBarTakesRowsForAFingerFrom641px`
+and `TestEveryControlTakesAFingerWhereACoarsePointerIs` and `…TheBarTakesRowsForAFingerFrom641px`
 extended. The harness: 193 cases. Red first at `7fd5c47b`, over `9dbec301`'s production: each
 output's retry 1 check, the gone entry 1, the pins 7, 3 and 2 assertions; the route's test, the
 reload's case and the survivors' case green there. Controls, 15 of 15 as predicted at
