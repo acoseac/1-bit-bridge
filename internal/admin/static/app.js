@@ -9951,8 +9951,9 @@ function boostNavigate(href) {
 function wireBoostRouter() {
   if (!BOOST_ENABLED) return;
 
-  // Delegated click on the persistent nav. Player-internal links
-  // (a[data-route]) are boot.js's job and are not matched here.
+  // Delegated click on the persistent nav. A player link (a[data-route]) is
+  // boot.js's job where the page holds a player view, and it prevents the
+  // click's default there, which this handler's first line reads.
   document.addEventListener("click", (e) => {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     // The persistent nav, plus any link that opts in with data-boost.
@@ -9963,7 +9964,12 @@ function wireBoostRouter() {
     // that handler routes every match through the player and /upload is not a
     // player path (PLAYER_HEADS). So such a link was a full page load, which
     // tears down the persistent DOM and stops playback.
-    const a = e.target.closest("#primary-nav a, .subnav a, a[data-boost]");
+    //
+    // And a player link on a page with no player view: the now-playing bar's
+    // title and cover on an operator page, which boot.js leaves to this
+    // router (B1061), so the album they name is swapped in, the bar and its
+    // audio element playing on.
+    const a = e.target.closest("#primary-nav a, .subnav a, a[data-boost], a[data-route]");
     if (!a) return;
     // Respect a link that explicitly opens elsewhere or downloads — a boost
     // swap would wrongly load it in place. None ship in the nav today; this

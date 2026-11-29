@@ -677,14 +677,17 @@ function fitsTheBridge(rows) {
 /**
  * The edition picker: the word Edition and a button an edition ("DSD64 · 13",
  * named "DSD64, 13 tracks"), built once a render, so a pick moves aria-pressed
- * alone and the pressed option keeps the focus.
+ * alone and the pressed option keeps the focus. The buttons stand in one
+ * enclosure (CON025), each a target of its own 8px from the next, the word
+ * outside it.
  */
 function editionPicker(eds, onPick) {
+  const options = el("div", { class: "edition-options" });
   const bar = el("div", { class: "edition-picker", attrs: { role: "group", "aria-labelledby": "edition-word" } },
-    el("span", { class: "edition-word", text: "Edition", attrs: { id: "edition-word" } }));
+    el("span", { class: "edition-word", text: "Edition", attrs: { id: "edition-word" } }), options);
   for (const ed of eds) {
     ed.button = el("button", { class: "edition-btn", text: ed.label, attrs: { type: "button", "aria-label": ed.name }, on: { click: () => onPick(ed) } });
-    bar.appendChild(ed.button);
+    options.appendChild(ed.button);
   }
   return bar;
 }
@@ -781,9 +784,12 @@ export async function renderAlbum(view, ctx) {
   });
 
   // A pick repaints these in place from the album fetched, the picker kept.
-  const statBox = el("div");
-  const pickerBox = el("div");
-  const partsBox = el("div");
+  // Each is a box of its own, which a phone's head lays out by its class
+  // (CON025): the stat line beside the cover, the editions and the parts (the
+  // count line, the row of controls) across the head under it.
+  const statBox = el("div", { class: "album-stats" });
+  const pickerBox = el("div", { class: "album-editions" });
+  const partsBox = el("div", { class: "album-parts" });
   const tracksBox = el("div");
   let shown = null;
   let actions = null;
@@ -848,7 +854,10 @@ export async function renderAlbum(view, ctx) {
     if (del) actions.appendChild(del);
   }, () => {});
 
-  view.appendChild(el("div", { class: "detail" },
+  // The album's head has a class of its own beside the layout the artist's
+  // and a collection's heads share, so a phone's layout of it moves no other
+  // head (CON025).
+  view.appendChild(el("div", { class: "detail detail-album" },
     el("div", { class: "detail-art" }, cover(art, a.title)),
     el("div", { class: "detail-head" },
       // No title here: setAxisTitle above has put it in the page heading,

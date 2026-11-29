@@ -26,6 +26,11 @@
 // is shown, and a Queue button opens the engine's queue. On a box that
 // offers its player the bar stays, as an empty strip, with nothing chosen,
 // so the bridge's player can be picked before any track is (§7.1).
+//
+// Wherever a finger may be (up to 768px, and from 769px under a coarse
+// pointer) the bar is one row of its controls (CON025), and More, the last of
+// its extras, lays its own nodes out again in rows to reach the rest: no
+// second set of controls, and More calls neither audio.js nor output.js.
 
 import { el, clear, link, setDisabled } from "./ui.js";
 import { coverURL } from "./api.js";
@@ -67,11 +72,15 @@ export function mount() {
   refs.title = el("span", { class: "np-title" });
   refs.sub = el("span", { class: "np-sub" });
   refs.prev = iconButton("Previous", "prev", () => onPrevious());
+  // Named for the layouts that leave it, Stop, Shuffle and the queue's button
+  // out of the bar's one row, for More to lay out again (CON025).
+  refs.prev.classList.add("np-prev");
   refs.play = iconButton("Play", "play", () => onPlay(), "play");
   refs.next = iconButton("Next", "next", () => onNext());
   // Stop is the bridge's alone: it lets the DAC go at once, where a pause
   // lets it go after 30 s, and it ends the DSD check (§7.5).
   refs.stop = iconButton("Stop", "stop", () => out()?.command("stop"));
+  refs.stop.classList.add("np-stop");
   refs.stop.hidden = true;
   refs.elapsed = el("span", { class: "np-time", text: "0:00" });
   refs.total = el("span", { class: "np-time np-time-total", text: "0:00" });
@@ -101,6 +110,10 @@ export function mount() {
   refs.shuffle = iconButton("Shuffle", "shuffle", () => {
     if (!bridgeChosen(out()?.view())) audio.setShuffle(!audio.snapshot().shuffle);
   }, "toggle");
+  // Named for a phone's layout with the bridge chosen, where this Shuffle,
+  // disabled (the bridge's player plays the queue in order), gives its width
+  // to the words and the transport, as its Mute does (CON025).
+  refs.shuffle.classList.add("np-shuffle");
   refs.repeat = iconButton("Repeat off", "repeat", () => onRepeat(), "toggle");
   refs.chip = el("span", { class: "np-chip" });
   // Polite, not assertive: this line carries "loading", "playing a
@@ -149,6 +162,7 @@ export function mount() {
 
   // The engine's queue, while the bridge's player is chosen (§7.5).
   refs.queueBtn = iconButton("Queue", "queue", () => toggleQueue(), "small");
+  refs.queueBtn.classList.add("np-queue-toggle");
   refs.queueBtn.hidden = true;
   refs.queueBtn.setAttribute("aria-expanded", "false");
   refs.panel = el("div", { class: "np-queue", attrs: { id: "np-queue", role: "region", "aria-label": "The bridge's queue" } });
@@ -164,6 +178,17 @@ export function mount() {
 
   buildOutputMenu();
 
+  // More (CON025): where the bar is one row (up to 768px, and from 769px
+  // under a coarse pointer, player.css's layouts), what that row has no room
+  // for is reached by laying the bar's own nodes out again, in rows, never by
+  // a second set of controls; it asks neither the console nor this browser
+  // anything. The layouts that hold every control (the three zones a mouse
+  // keeps from 769px) and the empty strip do not draw it.
+  refs.more = iconButton("More controls", "more", () => setMore(!bar.classList.contains("npbar-more")), "small");
+  refs.more.classList.add("np-more");
+  refs.more.setAttribute("aria-expanded", "false");
+  refs.more.setAttribute("aria-controls", "nowplaying");
+
   bar.append(
     refs.rail,
     el("div", { class: "np-now" },
@@ -172,7 +197,7 @@ export function mount() {
     el("div", { class: "np-center" },
       el("div", { class: "np-transport" }, refs.shuffle, refs.prev, refs.play, refs.next, refs.stop, refs.repeat),
       el("div", { class: "np-scrub" }, refs.elapsed, refs.seek, refs.total)),
-    el("div", { class: "np-extra" }, refs.chip, refs.queueBtn, refs.output, refs.mute, refs.volume),
+    el("div", { class: "np-extra" }, refs.chip, refs.queueBtn, refs.output, refs.mute, refs.volume, refs.more),
   );
   // The menu and the queue panel are the bar's siblings: the bar clips its
   // children.
@@ -198,6 +223,12 @@ export function mount() {
   audio.subscribe(() => render());
   out()?.subscribe(() => render());
   setInterval(tick, 500);
+}
+
+/** More's state: the bar laid out again in rows (npbar-more), or its one row. */
+function setMore(open) {
+  bar.classList.toggle("npbar-more", open);
+  refs.more.setAttribute("aria-expanded", String(open));
 }
 
 // ---- The output button and its menu (§7.1) ----
@@ -528,6 +559,9 @@ function renderBrowser(s, o) {
   const strip = !s.track && !!o?.offered;
   bar.hidden = !s.track && !strip;
   bar.classList.toggle("npbar-empty", !s.track);
+  // With no track there is nothing more to lay out (CON025): the strip and a
+  // hidden bar are folded.
+  if (!s.track) setMore(false);
   if (bar.hidden) {
     document.body.classList.remove("has-player-bar");
     return;

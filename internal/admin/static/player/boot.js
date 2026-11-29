@@ -206,6 +206,12 @@ function wireLinks() {
     if (a.hasAttribute("download") || (a.target && a.target !== "_self")) return;
     const url = new URL(a.href, location.origin);
     if (url.origin !== location.origin) return;
+    // A page that holds no player view (an operator page, which the bar's
+    // title and cover reach) renders no route, so the link is not ours: the
+    // boost router swaps the page it names in, pushing its one history entry,
+    // and with boost off the browser loads it (B1061). Pushing a route here
+    // changed the address and nothing else.
+    if (!document.getElementById("player-view")) return;
     e.preventDefault();
     if (url.href === location.href) return;
     // A crumb whose page is an ancestor in this tab's history goes back to
