@@ -3,6 +3,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -27,6 +28,8 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 	"github.com/quic-go/quic-go/http3"
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/hpack"
 )
 
 // The classes and counts read back from the metrics socket, never from the
@@ -264,9 +267,11 @@ func TestTheCountersCountTheBodyBytesEachTransportTook(t *testing.T) {
 		before := notMigrated()
 		ended := make(chan struct{})
 		h := fx.srv.Handler()
+		var took summingWriter
 		hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer close(ended)
-			h.ServeHTTP(w, r)
+			took.ResponseWriter = w
+			h.ServeHTTP(&took, r)
 		}))
 		defer hs.Close()
 		req, _ := http.NewRequest(http.MethodGet, hs.URL+"/v1/download?path="+dmBig, nil)
@@ -284,8 +289,8 @@ func TestTheCountersCountTheBodyBytesEachTransportTook(t *testing.T) {
 		// The handler ends once its writes fail; its count is final then.
 		within(t, ended, "the handler's end")
 		got := notMigrated() - before
-		if got == 0 || got > dmBigSize {
-			t.Errorf("a body the client left counted %d, want what was accepted, at most %d", got, dmBigSize)
+		if got == 0 || got >= dmBigSize || got != uint64(took.n) {
+			t.Errorf("a body the client left counted %d, want the %d its transport took, short of %d", got, took.n, dmBigSize)
 		}
 	})
 	t.Run("concurrent transfers", func(t *testing.T) {
@@ -448,3 +453,165 @@ func TestAFlushThatFailsThroughTheChainEndsNoCompletedDownload(t *testing.T) {
 		t.Errorf("the access records are %q, want one, not cut", got)
 	}
 }
+
+// smallWriteBuffers is a listener whose connections send through a small
+// kernel buffer, so a body the client does not read blocks its writer
+// mid-body.
+type smallWriteBuffers struct{ net.Listener }
+
+func (l smallWriteBuffers) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.SetWriteBuffer(16 << 10)
+	}
+	return c, err
+}
+
+// TestARealClientSeesTheCutAsAnIncompleteResponse: over HTTP/1.1 and over
+// HTTP/2, a real client reading an eligible download, the writer blocked
+// mid-body on small kernel buffers while it reads nothing more, the library
+// held: the client reads on and its body ends in an error, short of the
+// file, and the request log holds one record of the response, marked cut.
+func TestARealClientSeesTheCutAsAnIncompleteResponse(t *testing.T) {
+	for _, h2 := range []bool{false, true} {
+		t.Run(map[bool]string{false: "HTTP/1.1", true: "HTTP/2"}[h2], func(t *testing.T) {
+			rec := loggingtest.Record(t)
+			fx := newDMFixture(t, nil)
+			hs := httptest.NewUnstartedServer(fx.srv.Handler())
+			hs.Listener = smallWriteBuffers{hs.Listener}
+			if hs.EnableHTTP2 = h2; h2 {
+				hs.StartTLS()
+			} else {
+				hs.Start()
+			}
+			t.Cleanup(hs.Close)
+			client := hs.Client()
+			tr := client.Transport.(*http.Transport)
+			tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+				if tc, ok := c.(*net.TCPConn); ok {
+					_ = tc.SetReadBuffer(16 << 10)
+				}
+				return c, err
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), guardWait)
+			defer cancel()
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, hs.URL+"/v1/download?path="+dmBig, nil)
+			req.Header.Set("Authorization", "Bearer "+fx.token)
+			req.Header.Set("X-Client-Version", "2.4")
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || (resp.ProtoMajor == 2) != h2 {
+				t.Fatalf("answered %d over %s, want 200 over HTTP/%d", resp.StatusCode, resp.Proto, map[bool]int{false: 1, true: 2}[h2])
+			}
+			if _, err := io.ReadFull(resp.Body, make([]byte, 64<<10)); err != nil {
+				t.Fatal(err)
+			}
+			fx.set(heldBy("fair_use"))
+			n, err := io.Copy(io.Discard, resp.Body)
+			if err == nil || n+64<<10 >= dmBigSize {
+				t.Fatalf("the client read %d of %d bytes and its body ended %v, want an error short of the file", n+64<<10, dmBigSize, err)
+			}
+			if got := rec.Lines("http"); len(got) != 1 || !strings.Contains(got[0], "cut=true") {
+				t.Errorf("the access records are %q, want one, marked cut", got)
+			}
+		})
+	}
+}
+
+// TestAnHTTP2TailWaitingForFlowControlIsCutAtTheBodysEnd: a real HTTP/2
+// client that grants no flow-control credit asks for an eligible range of
+// 1,000 bytes, which the handler's writes leave in the HTTP/2 writer's
+// buffer; the response's headers come as the body's end flushes it, the
+// library is held then, and the flush, blocked on the credit, ends at the
+// write deadline: the stream is reset with none of the body sent, and the
+// request log records the cut, 1,000 bytes taken, no completed download.
+// HTTP/2 resets the stream at the deadline, before the handler's flush
+// returns, so the record is waited for where it is logged.
+func TestAnHTTP2TailWaitingForFlowControlIsCutAtTheBodysEnd(t *testing.T) {
+	rec := loggingtest.ParkOn(t, "http")
+	defer rec.Release()
+	fx := newDMFixture(t, nil)
+	hs := httptest.NewUnstartedServer(fx.srv.Handler())
+	hs.EnableHTTP2 = true
+	hs.StartTLS()
+	t.Cleanup(hs.Close)
+	conf := hs.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	conf.NextProtos = []string{"h2"}
+	conn, err := tls.Dial("tcp", hs.Listener.Addr().String(), conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(guardWait))
+	if _, err := io.WriteString(conn, http2.ClientPreface); err != nil {
+		t.Fatal(err)
+	}
+	fr := http2.NewFramer(conn, conn)
+	if err := fr.WriteSettings(http2.Setting{ID: http2.SettingInitialWindowSize, Val: 0}); err != nil {
+		t.Fatal(err)
+	}
+	// The admitting confirmation 3 s old: the deadline 2 s ahead, no poll to
+	// extend it.
+	fx.set(func(s *directmedia.Snapshot) { s.Hold.CheckedAt = s.Hold.CheckedAt.Add(-3 * time.Second) })
+	var block bytes.Buffer
+	enc := hpack.NewEncoder(&block)
+	for _, f := range [][2]string{{":method", "GET"}, {":scheme", "https"}, {":authority", hs.Listener.Addr().String()},
+		{":path", "/v1/read?path=" + dmSmall}, {"authorization", "Bearer " + fx.token}, {"x-client-version", "2.4"},
+		{"range", "bytes=0-999"}} {
+		_ = enc.WriteField(hpack.HeaderField{Name: f[0], Value: f[1]})
+	}
+	if err := fr.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, BlockFragment: block.Bytes(), EndStream: true, EndHeaders: true}); err != nil {
+		t.Fatal(err)
+	}
+	headers, reset := false, false
+	for !reset {
+		f, err := fr.ReadFrame()
+		if err != nil {
+			t.Fatalf("reading the answer: %v (headers %v)", err, headers)
+		}
+		switch f := f.(type) {
+		case *http2.SettingsFrame:
+			if !f.IsAck() {
+				_ = fr.WriteSettingsAck()
+			}
+		case *http2.HeadersFrame:
+			headers = f.StreamID == 1
+			fx.set(heldBy("fair_use"))
+		case *http2.DataFrame:
+			if len(f.Data()) > 0 {
+				t.Fatalf("%d bytes of the body were sent past the hold", len(f.Data()))
+			}
+		case *http2.RSTStreamFrame:
+			reset = f.StreamID == 1
+		}
+	}
+	if !headers {
+		t.Fatal("the stream was reset before its headers came")
+	}
+	rec.Wait(t)
+	rec.Release()
+	if got := rec.Lines("http"); len(got) != 1 || !strings.Contains(got[0], "cut=true") || !strings.Contains(got[0], "bytes=1000") {
+		t.Errorf("the access records are %q, want one, marked cut, 1000 bytes taken", got)
+	}
+	if got := rec.Lines("download_complete"); len(got) != 0 {
+		t.Errorf("a cut tail was recorded as a completed download: %q", got)
+	}
+}
+
+// summingWriter sums what its transport's writes took.
+type summingWriter struct {
+	http.ResponseWriter
+	n int64
+}
+
+func (w *summingWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	w.n += int64(n)
+	return n, err
+}
+
+func (w *summingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

@@ -87,3 +87,116 @@ func TestTheConsolesBytesAreCountedInTheirClass(t *testing.T) {
 		})
 	}
 }
+
+// consoleClassBytes is doc's count for c.
+func consoleClassBytes(doc directmedia.MetricsDocument, c directmedia.Class) uint64 {
+	b := doc.Bytes
+	return map[directmedia.Class]uint64{
+		directmedia.ClassEligible: b.Eligible, directmedia.ClassPreCutoff: b.PreCutoff,
+		directmedia.ClassPublicationPending: b.PublicationPending, directmedia.ClassOperatorRollback: b.OperatorRollback,
+		directmedia.ClassNotMigrated: b.NotMigrated, directmedia.ClassVerified: b.Verified,
+		directmedia.ClassLocalVariant: b.LocalVariant, directmedia.ClassNonR2Source: b.NonR2Source,
+	}[c]
+}
+
+// TestEachRowOfTheTableIsServedAndCountedOnTheConsolesRoutes: the API's
+// table on the console's two routes, a ranged play, a download and a HEAD
+// of each row in each of its three columns (the policy current, stale, none
+// taken): the console never meets the cutoff, so an app below it is
+// eligible there; every refusal is 503 policy_unavailable, counted and no
+// byte; every body counts in its class exactly.
+func TestEachRowOfTheTableIsServedAndCountedOnTheConsolesRoutes(t *testing.T) {
+	p := newPlayerDM(t, nil)
+	metrics := p.metrics(t)
+	served := func(c directmedia.Class) directmedia.Decision { return directmedia.Decision{Class: c} }
+	refused := directmedia.Decision{Refusal: directmedia.RefusalPolicyUnavailable}
+	rows := []struct {
+		name    string
+		target  string
+		version string
+		change  func(*directmedia.Snapshot)
+		want    [3]directmedia.Decision // current, stale, none taken
+	}{
+		{"a local marker", "?path=" + playerDMSmall, "", func(s *directmedia.Snapshot) {
+			s.Marker = directmedia.MarkerReading{State: directmedia.MigrationLocal}
+		}, [3]directmedia.Decision{served(directmedia.ClassNotMigrated), served(directmedia.ClassNotMigrated), served(directmedia.ClassNotMigrated)}},
+		{"a verified marker", "?path=" + playerDMSmall, "", func(s *directmedia.Snapshot) {
+			s.Marker = directmedia.MarkerReading{State: directmedia.MigrationVerified}
+		}, [3]directmedia.Decision{served(directmedia.ClassVerified), served(directmedia.ClassVerified), served(directmedia.ClassVerified)}},
+		{"a rollback", "?path=" + playerDMSmall, "", func(s *directmedia.Snapshot) {
+			s.Policy.Taken.DeliveryMode = directmedia.DeliveryBridge
+		}, [3]directmedia.Decision{served(directmedia.ClassOperatorRollback), served(directmedia.ClassOperatorRollback), refused}},
+		{"a publication listed", "?path=" + playerDMSmall, "", func(s *directmedia.Snapshot) {
+			s.Policy.Taken.PublicationPending = []directmedia.Representation{{Path: playerDMSmall}}
+		}, [3]directmedia.Decision{served(directmedia.ClassPublicationPending), served(directmedia.ClassPublicationPending), refused}},
+		{"before the cutoff", "?path=" + playerDMSmall, "", func(s *directmedia.Snapshot) { s.Policy.Taken.LegacyCutoff = nil },
+			[3]directmedia.Decision{served(directmedia.ClassPreCutoff), served(directmedia.ClassPreCutoff), refused}},
+		{"eligible", "?path=" + playerDMSmall, "2.4", nil,
+			[3]directmedia.Decision{served(directmedia.ClassEligible), refused, refused}},
+		{"an app below the cutoff", "?path=" + playerDMSmall, "2.0", nil,
+			[3]directmedia.Decision{served(directmedia.ClassEligible), refused, refused}},
+		{"the compact tier's rendition", "?path=" + playerDMSmall + "&variant=" + playerDMCompact, "", nil,
+			[3]directmedia.Decision{served(directmedia.ClassLocalVariant), served(directmedia.ClassLocalVariant), served(directmedia.ClassLocalVariant)}},
+		{"a routed track", "?path=Upstream/ok.flac", "", nil,
+			[3]directmedia.Decision{served(directmedia.ClassNonR2Source), served(directmedia.ClassNonR2Source), served(directmedia.ClassNonR2Source)}},
+	}
+	columns := []struct {
+		name   string
+		change func(*directmedia.Snapshot)
+	}{
+		{"the policy current", nil},
+		{"the policy stale", func(s *directmedia.Snapshot) {
+			s.Policy.State = directmedia.PolicyStale
+			s.Policy.Taken.ValidUntil = s.PolledAt
+		}},
+		{"no policy taken", func(s *directmedia.Snapshot) { s.Policy = directmedia.PolicyReading{State: directmedia.PolicyNone} }},
+	}
+	for _, row := range rows {
+		for ci, col := range columns {
+			for _, route := range []struct {
+				method, path, rng string
+			}{
+				{http.MethodGet, "/api/player/audio", "bytes=0-99"},
+				{http.MethodGet, "/api/player/download", ""},
+				{http.MethodHead, "/api/player/audio", ""},
+			} {
+				t.Run(row.name+", "+col.name+", "+route.method+" "+route.path, func(t *testing.T) {
+					p.set(func(s *directmedia.Snapshot) {
+						if row.change != nil {
+							row.change(s)
+						}
+						if col.change != nil && s.Policy.Taken != nil {
+							col.change(s)
+						}
+					})
+					header := map[string]string{"X-Client-Version": row.version}
+					if route.rng != "" {
+						header["Range"] = route.rng
+					}
+					before := metrics()
+					w := p.get(route.method, route.path+row.target, header)
+					after := metrics()
+					want := row.want[ci]
+					if want.Refused() {
+						if w.Code != http.StatusServiceUnavailable || w.Header().Get("X-Onebit-Error-Code") != "policy_unavailable" {
+							t.Fatalf("answered %d, code %q; want 503 policy_unavailable", w.Code, w.Header().Get("X-Onebit-Error-Code"))
+						}
+						if got := after.Refused.PolicyUnavailable - before.Refused.PolicyUnavailable; got != 1 {
+							t.Errorf("the refusal counted %d, want 1", got)
+						}
+						return
+					}
+					if w.Code >= 300 || w.Header().Get("X-Onebit-Error-Code") != "" {
+						t.Fatalf("answered %d, code %q; want it served", w.Code, w.Header().Get("X-Onebit-Error-Code"))
+					}
+					if got := consoleClassBytes(after, want.Class) - consoleClassBytes(before, want.Class); got != uint64(w.Body.Len()) {
+						t.Errorf("counted %d bytes as %s for a body of %d", got, want.Class, w.Body.Len())
+					}
+					if route.method == http.MethodGet && w.Body.Len() == 0 {
+						t.Error("a GET served no body")
+					}
+				})
+			}
+		}
+	}
+}

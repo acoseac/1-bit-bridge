@@ -375,6 +375,34 @@ func TestAFlushThatFailsWhileTheHoldAdmitsIsNoCut(t *testing.T) {
 	}
 }
 
+// TestAPanicUnderWayAtTheBodysEndKeepsItsValue: a handler that panics
+// after its writes, the library held meanwhile: the route's deferred end
+// joins the renewer and lets the panic go on as it was, never a cut in its
+// place, and flushes nothing.
+func TestAPanicUnderWayAtTheBodysEndKeepsItsValue(t *testing.T) {
+	f := directmediafake.NewFacts(classifyAt, eligibleSnapshot(classifyAt, 7))
+	g, _ := guardOver(f)
+	conn := directmediafake.NewConn(f)
+	var cuts atomic.Int32
+	_, body, end := g.Admit(conn, getFrom(), original, func() { cuts.Add(1) })
+	boom := errors.New("boom")
+	v := func() (v any) {
+		defer func() { v = recover() }()
+		defer end()
+		_, _ = body.Write([]byte("written"))
+		f.Publish(heldSnapshot(classifyAt, 8))
+		panic(boom)
+	}()
+	if v != boom || cuts.Load() != 0 {
+		t.Fatalf("the panic came out as %v, onCut told %d times; want %v, no cut", v, cuts.Load(), boom)
+	}
+	select {
+	case i := <-conn.Flushes():
+		t.Errorf("flush %d began under the panic", i)
+	default:
+	}
+}
+
 // TestTheDeadlineIsExactlyTheEarlierOfTheConfirmationsBoundAndValidUntil: on
 // a clock that moves on at each reading, the admission's deadline and a
 // renewal's are the earlier of the confirmation plus ConfirmBound and the
