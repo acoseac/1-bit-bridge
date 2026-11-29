@@ -207,3 +207,112 @@ every one went red as predicted, by name, and the predicted greens stayed green:
   (`TestTheByteRoutesAnswerAsTheBaseWithDirectMediaOff`,
   `TestTheConsolesByteRoutesAnswerAsTheBaseWithDirectMediaOff`), and a mirror-only start the same
   (`TestAMirrorOnlyStartServesEveryByteRouteAsBefore`). `/v1/media-url` end to end is PR 3c's.
+
+### Since 44756870
+
+- **The body's end is flushed while the library hold still bounds it.** An HTTP/1.1 or HTTP/2
+  response writer keeps the last bytes a handler wrote (HTTP/2 up to 4 KiB a stream) until the
+  handler returns, so those bytes went to the transport after the guard had joined its renewer and
+  lifted the deadline, the library hold never asked about them. `bodyHold.end` now asks the rule,
+  flushes through the seam (`WriteDeadline.Flush`, `http.ResponseController`'s) while the renewer
+  runs, and only then joins it: a rule that no longer admits cuts the body unflushed, a flush that
+  ends on the deadline or fails once the rule no longer admits cuts it, and any other failure is a
+  client gone, no cut; a nil flush ends the body whole and its deadline is lifted. The cut's
+  `panic(http.ErrAbortHandler)` leaves the route's other deferred calls to run (each route defers
+  its file's close before the guard's end), and a panic already under way at the end joins the
+  renewer and goes on with its own value. Both error marks forward `FlushError`
+  (`internal/api/direct_media.go`, `internal/admin/player_direct_media.go`), so the guard and the
+  request log read a flush's error.
+- **Where completion is counted**: `recordRequest` (`internal/api/middleware.go`) writes
+  `download_complete` and the throughput sample once the handler has returned, for a 200 or 206 of
+  2 MiB or more, never for a response marked cut and now never for one whose flush failed
+  (`statusWriter.unflushed`, set by its `FlushError`); the class bytes are counted write by write
+  in the counting writer, whatever the end.
+- **The deadline is an instant**: `Set(at time.Time)`, the earlier of the confirmation's bound and
+  the file's `validUntil`, computed once from the snapshot (`holdDeadline`). The duration the seam
+  took before was added to a later reading of the clock, so the deadline drifted by the time
+  between the two readings. The fixtures that run a real transport take fake facts anchored to the
+  wall clock (`directmediafake.NewWallFacts`), whose seam converts the instant
+  (`Facts.WallDeadline`); the fake-clock cases stay exact, on a clock that steps 1 ms at each
+  reading, with a case where the file's `validUntil` comes first.
+- **The mount root itself is inside the mount**: a path equal to `libraryRoot` is classified as
+  one below it.
+- **`bridge doctor` ties the metrics socket to serve**: it reads the listener's pid by
+  `SO_PEERCRED` (`directmedia.PeerPID`) and compares it with the pid the data dir records for its
+  running serve; another process's listener is a socket that does not serve. Where the tie cannot
+  be made (this user may not connect, the listener's credentials cannot be read, or the data dir
+  records no running serve) the line says the socket answers unverified, and an ok becomes a warn
+  naming what to run. A doctor run as another UID meets a 0600 socket it may not connect to, which
+  the case stands in for by mode 0, a test being unable to change its UID.
+- **The metrics socket answers every method but GET 405 with `Allow: GET`**, HEAD included, in its
+  handler; the mux had answered HEAD as a GET.
+- **A start takes the lock beside the socket's path** (`<socket>.lock`, an flock) before it judges
+  and binds the path, and holds it while the socket serves; a start that cannot take it refuses,
+  the path left as it is. The two-starter case races its starters, and the window the lock closes,
+  a few microseconds between one starter proving the socket stale and removing it, is one a race
+  seldom lands in, so a second case holds the lock itself, as the other starter would.
+
+Red first: ten cases, predicted in writing, ran against 44756870's code with the new tests and
+went red as predicted, then green: `TestAHoldPlacedWhileTheLastBytesWaitInTheTransportCutsThem`,
+`TestAFlushHeldAcrossAConfirmingPollEndsTheBodyWhole` and
+`TestAFlushThatFailsWhileTheHoldAdmitsIsNoCut` (no flush came),
+`TestAHoldPlacedBeforeTheBodysEndCutsItWithoutAFlush` (the end answered nil),
+`TestTheDeadlineIsExactlyTheEarlierOfTheConfirmationsBoundAndValidUntil` (12:00:05.001 for
+12:00:05), `TestTheClassifierDecidesEachRowInItsOrder` (the mount itself `non_r2_source`),
+`TestTheMetricsSocketServesItsOneRouteToItsPeerAlone` (HEAD 200, POST's `Allow` "GET, HEAD"),
+`TestAFlushThatFailsThroughTheChainEndsNoCompletedDownload` (no flush reached the transport),
+`TestAConsoleFlushTheDeadlineEndsCutsTheBody` (the handler ended nil) and
+`TestBridgeDoctorTiesTheMetricsSocketToTheServeOfItsDataDir` (an unrelated listener called
+serving, a socket this user may not connect to called not serving).
+
+The change as real clients see it, and the counts:
+
+- `TestARealClientSeesTheCutAsAnIncompleteResponse`: over HTTP/1.1 and HTTP/2, the writer blocked
+  on 16 KiB kernel buffers and the library held, the body ends in an error short of the file, the
+  client reading past the hold only what was on its way (64 KiB at most in 26 runs, held under
+  256 KiB), the cut said once and the one access record marked cut.
+- `TestAnHTTP2TailWaitingForFlowControlIsCutAtTheBodysEnd`: a raw HTTP/2 client grants no
+  flow-control credit and asks for an eligible range of 1,000 bytes, which stay in the HTTP/2
+  writer's buffer; the headers come as the end flushes, the library is held then, and the flush
+  ends at the deadline (its confirmation 3 s old, so 2 s ahead with no poll to extend it): the
+  stream is reset with none of the body sent, the cut recorded with its 1,000 bytes and no
+  completed download. HTTP/2 resets the stream at the deadline before the handler's flush returns,
+  so the case waits for the access record where it is logged (`loggingtest.ParkOn`).
+- `TestTheCountersCountTheBodyBytesEachTransportTook`'s hang-up case counts exactly what the
+  transport's writes took, summed by a writer beneath the handler.
+- `TestEachRowOfTheTableIsServedAndCountedOnTheConsolesRoutes`: the table's nine rows in each of
+  its three columns on the console's ranged play, download and HEAD, 81 cases.
+
+Twenty controls, predicted in writing, each a mutation of the committed code alone through
+`go test -overlay`, its anchor asserted to occur once, the tree clean after each. Nineteen went red
+as predicted, by name, and the predicted greens stayed green; the API mark's went red wider than
+predicted. The doctor's pid check first failed to build, a variable left unused (an invalid
+control, never a pass), and went red as predicted once it kept it. The cut without its abort first
+went red on HTTP/2 alone: on HTTP/1.1 the small buffers kept the transfer past the write deadline,
+which still ended the body short, the client reading about 800 KB past the hold with the cut said
+once a write; the real-client case's bound and its count of cut lines came from that, and the
+control then went red on both transports.
+
+| Control | Red |
+|---|---|
+| the end's flush after the renewer's stop | `TestAFlushHeldAcrossAConfirmingPollEndsTheBodyWhole` |
+| the instant made from a duration added to a later reading of the clock | `TestTheDeadlineIsExactlyTheEarlierOfTheConfirmationsBoundAndValidUntil`, both its cases |
+| the mount root's equality out | `TestTheClassifierDecidesEachRowInItsOrder` |
+| the doctor's pid check out | `TestBridgeDoctorTiesTheMetricsSocketToTheServeOfItsDataDir`, its other-process case alone |
+| no flush at the end (two runs) | the guard's four end cases; `TestAFlushThatFailsThroughTheChainEndsNoCompletedDownload`, `TestAnHTTP2TailWaitingForFlowControlIsCutAtTheBodysEnd` |
+| the rule not asked before the flush | `TestAHoldPlacedBeforeTheBodysEndCutsItWithoutAFlush` |
+| every failed flush a cut (two runs) | `TestAFlushThatFailsWhileTheHoldAdmitsIsNoCut`; `TestAFlushThatFailsThroughTheChainEndsNoCompletedDownload` |
+| the API's mark drops a flush's error | `TestAnHTTP2TailWaitingForFlowControlIsCutAtTheBodysEnd` and, wider than predicted, `TestAFlushThatFailsThroughTheChainEndsNoCompletedDownload`: the mark sits outside the request log, so the error it drops is lost to the log as well as to the guard |
+| the console's mark drops a flush's error | `TestAConsoleFlushTheDeadlineEndsCutsTheBody` |
+| a failed flush still a completed download | `TestAFlushThatFailsThroughTheChainEndsNoCompletedDownload` |
+| no recover at the end | `TestAPanicUnderWayAtTheBodysEndKeepsItsValue` |
+| HEAD served by the metrics socket | `TestTheMetricsSocketServesItsOneRouteToItsPeerAlone` |
+| a socket this user may not connect to taken for one that does not serve | `TestBridgeDoctorTiesTheMetricsSocketToTheServeOfItsDataDir`, that case alone |
+| no running serve recorded taken as verified | `TestBridgeDoctorTiesTheMetricsSocketToTheServeOfItsDataDir`, that case alone |
+| each write counted whole, whatever its transport took | `TestTheCountersCountTheBodyBytesEachTransportTook`, its hang-up case (327,680 counted, 294,912 taken) |
+| the console held to the cutoff | `TestEachRowOfTheTableIsServedAndCountedOnTheConsolesRoutes`, the six cases of an app below it beside a policy taken |
+| a cut that does not abort | `TestARealClientSeesTheCutAsAnIncompleteResponse`, both transports (HTTP/1.1 819,200 bytes past the hold and the cut said 26 times, HTTP/2 the whole file) |
+| no lock on the socket's path | `TestAStarterThatFindsThePathsLockHeldLeavesItAsItIs` (`TestTwoStartersOfOneSocketPathLeaveTheWinnerServing` green, as predicted) |
+
+The production change since 44756870 is +117 lines net over nine files (+159, -42), within the
++120 the brief set; the test-only fakes (`internal/directmedia/directmediafake`) are +112 beside it.
