@@ -2,15 +2,15 @@
 
 Branch `feat/b12-pr3-backend-check` (PR #1550), head `21658ee9` before this entry's commit;
 the PR's earlier entries are its three of 2026-11-22, 2026-11-23 and 2026-11-29
-(`ops/engineering-log/2026-11/2026-11-2*-b728-b12-pr-3*--feat-b12-pr3-backend-check.md`).
+(`ops/engineering-log/2026-11/2026-11-2[23]-b728-b12-pr-3*--feat-b12-pr3-backend-check.md` and
+`ops/engineering-log/2026-11/2026-11-29-b728-b12-pr-3-merge--feat-b12-pr3-backend-check.md`).
 
 ### The change
 
-- Where this PR's records and one test comment described a residual that is backlog B987's,
-  they now name the entry and nothing more, as PR 0's records do ("The residuals are backlog
-  B987."): the 2026-11-22 entry's paragraph on the sink writer's panic and its two lists of
-  residuals, the long form in `ops/History-rules-output.md`, and the comment above
-  `TestAChecksCleanupThatIsNotConfirmedKeepsTheDevice`. What the tests cover is unchanged.
+- The 2026-11-22 entry's two lists of residuals name PR 0's by their backlog entry alone, as
+  PR 0's records do ("The residuals are backlog B987."). Where this PR's records said what its
+  panic rows test (the 2026-11-22 entry, the long form in `ops/History-rules-output.md`, one
+  test docblock), they now say that and nothing more. What the tests cover is unchanged.
 - The merge entry's sentence on the History file's merge attribute now says where it was
   read: the repository sets none, the checkout that made the merge set none of its own, and a
   checkout's own `.git/info/attributes` can set one.
@@ -26,8 +26,7 @@ On this entry's tree, before its commit:
 
 - The pinned gofmt (`go run cmd/gofmt -l internal/alsapcm/`, go1.27.3) lists nothing.
 - `make docs-check` and `make check-build-tags` ok.
-- `GOOS=linux go vet -tags ts_omit_webclient,ts_omit_debugeventbus ./internal/alsapcm/` ok: the
-  package's tests, which build on Linux alone, still compile with the shorter comment.
+- `GOOS=linux go vet -tags ts_omit_webclient,ts_omit_debugeventbus ./internal/alsapcm/` ok.
 - cmd/bridge's source guards (`TestNoDocblockNamesAnotherDeclaration`,
   `TestEveryCitedTestNameExists`, `TestNoBlankKeepers` and
   `TestEveryBackgroundGoroutineDrainsOnCleanup`) and internal/api's `TestDSDOutputProtocolTokens`

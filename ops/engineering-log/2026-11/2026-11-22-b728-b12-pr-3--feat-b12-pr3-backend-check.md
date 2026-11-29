@@ -154,9 +154,8 @@ Three of the brief's rows took a shape the code at the base required:
   plays`, `failed` `release_unconfirmed`); `output_gone` is the word of a disconnect the cleanup
   confirms: `Locate`'s failure and the node gone at its open (`TestEveryEndOfTheCheckEndsItWithinItsBound`).
 
-The sink's writer's panic is not among the cleanup's rows (see the backlog entry B987); W1's panic
-rows take the opening worker's panic (`unit.panics`), which PR 0 contains, with a confirmed release
-and with a failed one.
+W1's panic rows take the opening worker's panic (`unit.panics`), with a confirmed release and with
+a failed one.
 
 ### Red first, against the draft
 
