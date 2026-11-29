@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,6 +39,10 @@ type fakeControl struct {
 	// handoverPaths are the library paths a read back names its record's
 	// handover's tracks by.
 	handoverPaths []string
+	// queue is what Queue answers the queue holds.
+	queue []PlayerQueueEntry
+	// clock is what Clock answers: the control's clock as an answer is sent.
+	clock time.Time
 }
 
 func newFakeControl() *fakeControl {
@@ -61,6 +66,10 @@ func (f *fakeControl) called() []string {
 
 func (f *fakeControl) Platform() string { return f.platform }
 func (f *fakeControl) Lists() bool      { return f.lists }
+func (f *fakeControl) Clock() time.Time {
+	f.count("clock")
+	return f.clock
+}
 func (f *fakeControl) Now(context.Context) PlayerPublication {
 	f.count("now")
 	return f.pub
@@ -69,7 +78,7 @@ func (f *fakeControl) Latest() (PlayerPublication, bool) { return f.pub, true }
 func (f *fakeControl) Wake() <-chan struct{}             { return f.wake }
 func (f *fakeControl) Queue(context.Context) PlayerQueue {
 	f.count("queue")
-	return PlayerQueue{Epoch: f.pub.Epoch, ReadAt: f.pub.Revision, QueueRev: f.pub.QueueRev, Entries: []PlayerQueueEntry{}}
+	return PlayerQueue{Epoch: f.pub.Epoch, ReadAt: f.pub.Revision, QueueRev: f.pub.QueueRev, Entries: append([]PlayerQueueEntry{}, f.queue...)}
 }
 func (f *fakeControl) Plays() (PlayerPlays, bool) { return f.plays, f.runs }
 func (f *fakeControl) Replace(_ context.Context, r PlayerReplace) PlayerAnswer {
@@ -208,8 +217,9 @@ func TestAnUnreadablePlayerBlockStopsNothingTheControlAsks(t *testing.T) {
 			if code, body := playerRequest(t, srv.Handler(), http.MethodPost, "/api/output/player/transport", `{"op":`+testOp+`,"command":"stop"}`, nil); code != http.StatusOK {
 				t.Fatalf("a Stop = %d: %s", code, body)
 			}
-			if calls := fake.called(); strings.Join(calls, ",") != "now,transport" {
-				t.Fatalf("the control was asked %v, want now and the Stop", calls)
+			// GET now asks the control's clock as it answers (X-Bridge-Clock).
+			if calls := fake.called(); strings.Join(calls, ",") != "now,clock,transport" {
+				t.Fatalf("the control was asked %v, want now, its clock and the Stop", calls)
 			}
 		})
 	}
@@ -367,6 +377,65 @@ func TestEveryControlAnswerHasItsStatus(t *testing.T) {
 	}
 }
 
+// TestGETNowSaysTheServersClockAtSend pins M1 (P1): GET now's answer carries
+// X-Bridge-Clock, the control's clock as the answer is sent (PlayerControl's
+// Clock, asked after the publication is read, never a clock of the
+// handler's), in RFC 3339 with nanoseconds in UTC as a publication's at is
+// written, while the publication it answers was captured earlier; no other
+// control route carries it, and the event stream does not.
+func TestGETNowSaysTheServersClockAtSend(t *testing.T) {
+	srv, fake, _ := newControlTestServer(t)
+	captured := time.Date(2026, 11, 23, 9, 59, 51, 123456789, time.UTC)
+	fake.pub.Bytes = []byte(`{"epoch":"` + fake.pub.Epoch + `","revision":7,"at":"` + captured.Format(time.RFC3339Nano) + `"}`)
+	fake.clock = time.Date(2026, 11, 23, 11, 0, 0, 987654321, time.FixedZone("CET", 3600))
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		var r *http.Request
+		if body == "" {
+			r = httptest.NewRequest(method, path, nil)
+		} else {
+			r = httptest.NewRequest(method, path, strings.NewReader(body))
+			r.Header.Set("Content-Type", "application/json")
+		}
+		r.RemoteAddr = "127.0.0.1:54321"
+		r.Host = testConsoleHost
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, r)
+		return w
+	}
+	w := call(http.MethodGet, "/api/output/player/now", "")
+	if w.Code != http.StatusOK || w.Body.String() != string(fake.pub.Bytes) {
+		t.Fatalf("GET now = %d %s, want 200 and the publication", w.Code, w.Body.String())
+	}
+	if got, want := w.Header().Get("X-Bridge-Clock"), "2026-11-23T10:00:00.987654321Z"; got != want {
+		t.Fatalf("X-Bridge-Clock %q, want the control's clock at send, %q, after the publication's at %s", got, want, captured.Format(time.RFC3339Nano))
+	}
+	calls := fake.called()
+	if i, j := slices.Index(calls, "now"), slices.Index(calls, "clock"); i < 0 || j < i {
+		t.Fatalf("the route asked %v: want the publication read, then the clock", calls)
+	}
+	for _, route := range controlRoutes[1:] {
+		if w := call(route.method, route.path, route.body); w.Header().Get("X-Bridge-Clock") != "" {
+			t.Errorf("%s %s carries X-Bridge-Clock (%d): GET now alone says the clock", route.method, route.path, w.Code)
+		}
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := (&http.Client{Transport: &http.Transport{}}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.Header.Get("X-Bridge-Clock") != "" {
+		t.Error("the event stream carries X-Bridge-Clock: GET now alone says the clock")
+	}
+}
+
 // sseEvents connects to the console's event stream and answers the events
 // its first burst names within bound.
 func sseEvents(t *testing.T, srv *Server, bound time.Duration) []string {
@@ -496,6 +565,119 @@ func TestTheReadBackRouteHydratesItsHandoverThroughTheCatalog(t *testing.T) {
 			t.Fatalf("track %d: row %v, want the catalog's row titled %s", i, row, want.title)
 		}
 	}
+}
+
+// TestTheBridgesQueueAndItsHandoversCarryEachAlbumsCover pins B1021's bar
+// cover at the routes: the rows of GET /api/output/player/queue, of a read
+// back's handover and of a switch-out's answer carry the cover of the album
+// the catalog files each under, the one GET /api/player/albums/{id} answers,
+// and a row whose album has none says so with an empty artworkMBID, which
+// this browser's bar reads as the row's own answer rather than the queue's
+// cover; an entry the catalog holds no row for carries no row; the album
+// detail's own rows carry neither field.
+func TestTheBridgesQueueAndItsHandoversCarryEachAlbumsCover(t *testing.T) {
+	srv, fake, _ := newControlTestServer(t)
+	cover := "local-" + strings.Repeat("c0", 32)
+	// One of the album's two tracks carries the cover, so a row that copied
+	// its own track's fields would show for the other.
+	for _, tr := range []*manifest.Track{
+		{Path: "Lib/Covered/01.flac", Title: "One", Album: "Covered", ArtworkMBID: cover},
+		{Path: "Lib/Covered/02.flac", Title: "Two", Album: "Covered"},
+		{Path: "Lib/Bare/01.flac", Title: "Bare", Album: "Bare"},
+	} {
+		tr.AlbumArtist, tr.Artist, tr.Codec, tr.Size, tr.ModTime = "Artist", "Artist", "FLAC", 1000, time.Unix(1, 0)
+		if err := srv.deps.Manifest.UpsertTrack(t.Context(), tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A stored version, which UpsertTrack leaves empty: every answer below
+	// carries this literal for the covered album's rows.
+	const version = "v7"
+	if n, err := srv.deps.Manifest.SetArtworkVersionAndBumpIndex(t.Context(), cover, version); err != nil || n != 1 {
+		t.Fatalf("SetArtworkVersionAndBumpIndex = %d, %v; want the one row that carries the cover", n, err)
+	}
+	// Each album as its own detail answers it, and its rows as that detail has them.
+	_, list := playerGet(t, srv, "/api/player/albums?sort=title")
+	albums := map[string]map[string]any{}
+	for _, a := range list["albums"].([]any) {
+		a := a.(map[string]any)
+		w, d := playerGet(t, srv, "/api/player/albums/"+a["id"].(string))
+		if w.Code != http.StatusOK {
+			t.Fatalf("detail = %d: %s", w.Code, w.Body.String())
+		}
+		albums[a["title"].(string)] = d
+		for _, tr := range d["tracks"].([]any) {
+			for _, key := range []string{"artworkMBID", "artworkVersion"} {
+				if _, ok := tr.(map[string]any)[key]; ok {
+					t.Errorf("the album detail's row %v carries %s: no answer but the bridge's queue and a handover changes", tr, key)
+				}
+			}
+		}
+	}
+	covered, _ := albums["Covered"]["album"].(map[string]any)
+	if covered == nil || covered["artworkMBID"] != cover || covered["artworkVersion"] != version {
+		t.Fatalf("the covered album's detail %v, want its cover %s at version %s", albums["Covered"]["album"], cover, version)
+	}
+	// want is each path's cover as its album's detail answers it.
+	want := map[string]string{"Lib/Covered/01.flac": cover, "Lib/Covered/02.flac": cover, "Lib/Bare/01.flac": ""}
+	checkRows := func(where string, rows []any, paths []string) {
+		t.Helper()
+		if len(rows) != len(paths) {
+			t.Fatalf("%s: %d rows, want %d", where, len(rows), len(paths))
+		}
+		for i, p := range paths {
+			e, _ := rows[i].(map[string]any)
+			row, _ := e["track"].(map[string]any)
+			if _, known := want[p]; !known {
+				if row != nil {
+					t.Errorf("%s: %s carries a row %v, the catalog holds none", where, p, row)
+				}
+				continue
+			}
+			mbid, has := row["artworkMBID"]
+			if row == nil || !has || mbid != want[p] {
+				t.Errorf("%s: %s's row %v, want artworkMBID %q present, its album's", where, p, row, want[p])
+			}
+			got, hasVersion := row["artworkVersion"]
+			if want[p] == "" {
+				if _, bareHas := albums["Bare"]["album"].(map[string]any)["artworkVersion"]; hasVersion || bareHas {
+					t.Errorf("%s: %s's artworkVersion %v, its album has none", where, p, got)
+				}
+			} else if got != version {
+				t.Errorf("%s: %s's artworkVersion %v, want its album's %s", where, p, got, version)
+			}
+		}
+	}
+	paths := []string{"Lib/Covered/01.flac", "Lib/Bare/01.flac", "Lib/Gone/01.flac", "Lib/Covered/02.flac"}
+	for i, p := range paths {
+		fake.queue = append(fake.queue, PlayerQueueEntry{ID: uint32(11 + i), Path: p})
+	}
+	w, q := playerGet(t, srv, "/api/output/player/queue")
+	if w.Code != http.StatusOK {
+		t.Fatalf("the queue = %d: %s", w.Code, w.Body.String())
+	}
+	entries, _ := q["entries"].([]any)
+	checkRows("the queue", entries, paths)
+	fake.answer = PlayerAnswer{Record: &PlayerRecord{Tab: strings.Repeat("ab", 16), Seq: 1, Kind: "switch-out", Status: PlayerOpDone, Silence: 4,
+		Handover: &PlayerHandover{Tracks: []string{"id1", "id2", "id3", "id4"}, Selected: 0}}, HandoverPaths: paths, Player: fake.pub}
+	fake.handoverPaths = paths
+	w, back := playerGet(t, srv, "/api/output/player/operation?tab="+strings.Repeat("ab", 16)+"&seq=1&epoch="+strings.Repeat("e", 32))
+	if w.Code != http.StatusOK {
+		t.Fatalf("the read back = %d: %s", w.Code, w.Body.String())
+	}
+	rec, _ := back["record"].(map[string]any)
+	h, _ := rec["handover"].(map[string]any)
+	tracks, _ := h["tracks"].([]any)
+	checkRows("a read back's handover", tracks, paths)
+	code, raw := playerRequest(t, srv.Handler(), http.MethodPost, "/api/output/player/switch-out", `{"op":`+testOp+`,"take":true}`, nil)
+	var ans map[string]any
+	if err := json.Unmarshal([]byte(raw), &ans); err != nil || code != http.StatusOK {
+		t.Fatalf("the switch-out = %d: %s (%v)", code, raw, err)
+	}
+	rec, _ = ans["record"].(map[string]any)
+	h, _ = rec["handover"].(map[string]any)
+	tracks, _ = h["tracks"].([]any)
+	checkRows("a switch-out's handover", tracks, paths)
 }
 
 // TestTheCatalogSaysWhatTheBridgesPlayerPlays pins §6.7: each catalog row

@@ -1273,11 +1273,7 @@ func (panickyOpen) CompletionResult() error     { return nil }
 // failed, release_unconfirmed, fence the device until serve restarts, and say
 // so at Warn; an open's panic whose release was confirmed (alsapcm.ErrPanicked
 // alone) fences nothing. Each case runs in a child process
-// (RunEachCaseInAChild): a panic that escaped would end only it. The sink's
-// writer's panic is the opener's here: the fake's clock, the one way to make
-// the writer panic, is read on the check's path first under the sink's lock
-// (beginReleaseLocked), where a panic leaves that lock held for the writer's
-// own recover (a residual of B728 B12 PR 0's).
+// (RunEachCaseInAChild): a panic that escaped would end only it.
 func TestAChecksCleanupThatIsNotConfirmedKeepsTheDevice(t *testing.T) {
 	native := playbacktest.ChoiceState(dsdstate.ModeNative)
 	alsapcm.RunEachCaseInAChild(t, "TestAChecksCleanupThatIsNotConfirmedKeepsTheDevice", map[string]func(t *testing.T){

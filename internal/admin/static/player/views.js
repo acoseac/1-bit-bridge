@@ -4,14 +4,87 @@
 
 import { api, coverURL, artistImageURL, collectionCoverURL, bookletURL, downloadURL,
          playlistExportURL, isAborted } from "./api.js";
-import { duration, totalDuration, qualityLabel, formatChip, plural, unplayableReason,
+import { duration, totalDuration, qualityLabel, formatChip, plural, playFor, failures, rankFor, dsdName,
          bytes, variantKindLabel, variantSkipLabel, timeAgo } from "./format.js";
-import { el, clear, link, cover, chip, spinner, emptyState, errorState, chunkAppend, onVisible, alphabetRail, aboutBlock, detailTabs, crumbs, announce, setDisabled } from "./ui.js";
+import { el, clear, link, cover, chip, spinner, emptyState, errorState, chunkAppend, onVisible, indexRail, aboutBlock, detailTabs, crumbs, announce, setDisabled } from "./ui.js";
 import * as audio from "./audio.js";
 import { variantPanel, onVariantChange } from "./variants.js";
 import { bindTrackMarks } from "./trackmarks.js";
+import { chosenOutput, currentOutput, WORDS } from "./output.js";
+
+// ---- Rows by output (B634, §7.6) ----
+//
+// One decision, playFor, gives a row its playability, its chip and its
+// handler from the row and the chosen output: the browser's as it always
+// was, or the bridge's player's (the row's bridge field). Playing,
+// shuffling and adding go to the output chosen: the browser's queue, or the
+// bridge's engine through the console's control, an album and a playlist by
+// their ids, which the server expands.
+
+/** Play scope from start on the output chosen; tracks is what the browser plays. */
+function playOn(scope, tracks, start, albumArt) {
+  if (chosenOutput() === "bridge") {
+    currentOutput()?.replace(scope.album || scope.playlist ? scope : { tracks: tracks.map((t) => t.path) },
+      { start, play: true });
+    return;
+  }
+  audio.playQueue(tracks, start, { albumArt });
+}
+
+/** Add scope at the end of the output chosen's queue. */
+function addOn(scope, tracks) {
+  if (chosenOutput() === "bridge") {
+    currentOutput()?.append(scope.album || scope.playlist ? scope : { tracks: tracks.map((t) => t.path) });
+    return;
+  }
+  audio.enqueue(tracks);
+}
+
+/** The Shuffle button: the browser's, disabled with its words for the bridge (§7.5). */
+function shuffleButton(tracks, albumArt) {
+  const b = el("button", {
+    class: "btn", text: "Shuffle",
+    on: {
+      click: () => {
+        if (chosenOutput() === "bridge") return;
+        // Shuffle on and play, as one start the gate lets through or
+        // refuses whole (R1).
+        audio.playQueue(tracks, 0, { albumArt, shuffle: true });
+      },
+    },
+  });
+  if (chosenOutput() === "bridge") {
+    b.title = WORDS.noShuffle;
+    setDisabled(b, true);
+  }
+  return b;
+}
+
+/**
+ * "3 of 12 can't play in a browser", or on the bridge's player, for the
+ * output chosen. In this browser it says how many of those the bridge's
+ * player plays, pointing to Output, whose pick says whether it can be chosen
+ * now, and offers Download in words the page hides where it hides the link
+ * (B1021). Its id names it as the reason of the controls an album disables.
+ */
+function unplayableNote(tracks) {
+  const output = chosenOutput();
+  const left = tracks.filter((t) => !playFor(t, output).playable);
+  const n = left.length;
+  if (!n) return null;
+  const attrs = { id: "album-why" };
+  if (output === "bridge") return el("p", { class: "muted small", attrs, text: `${n} of ${tracks.length} can't play on the bridge's player.` });
+  const k = left.filter((t) => playFor(t, "bridge").playable).length;
+  const them = k < n ? `${k} of them` : (n === 1 ? "it" : "them");
+  return el("p", { class: "muted small", attrs }, `${n} of ${tracks.length} can't play in a browser.`,
+    k ? ` The bridge's player plays ${them}: choose it under Output, which says whether it can be chosen now.` : null,
+    el("span", { class: "track-dl-note", text: ` Download ${n === 1 ? "it" : "those"} instead.` }));
+}
 
 const PAGE = 60;
+
+// The count of undecodable sources an album's redraw was last asked for.
+let redrawnFor = 0;
 
 // The album-grid filters filterAlbums accepts. Kept as one list so a new
 // axis is forwarded and preserved by every helper below at once.
@@ -184,7 +257,9 @@ export async function renderAlbums(view, ctx) {
     // but the parameter's mere presence once read as "a filter is active"
     // and defeated the variant-free shortcut on every default load, and a
     // query that says nothing about a filter cannot be misread that way.
-    fetchPage: (offset) => api.albums({ sort, quality, needs: needs === "all" ? "" : needs, ...scope, offset, limit: PAGE }),
+    // tz is the reader's calendar, which Recently Added's rail files by.
+    fetchPage: (offset, limit, q) => api.albums({ sort, quality, needs: needs === "all" ? "" : needs, ...scope, q, offset, limit,
+      tz: new Date().getTimezoneOffset() }),
     pick: (r) => r.albums,
     make: albumTile,
     containerClass: "grid",
@@ -194,6 +269,7 @@ export async function renderAlbums(view, ctx) {
     emptyTitle: "No albums here",
     emptyDetail: emptyGridDetail({ needs, quality, scoped: Object.keys(scope).length > 0 }),
     emptyAction: emptyGridAction({ needs, quality, scoped: Object.keys(scope).length > 0 }),
+    filter: true,
   });
 }
 
@@ -322,9 +398,9 @@ function select(name, value, options) {
 
 // ---- Album detail ----
 
-// appendDeleteAction adds a Delete button to a detail toolbar when the console
-// allows deleting. It is fire-and-forget: a failure to learn the setting leaves
-// the toolbar as it was, which is the safe direction for a destructive control.
+// deleteButton is an album's Delete, made once a render where the console
+// allows deleting: a failure to learn the setting leaves the toolbar as it was,
+// which is the safe direction for a destructive control.
 //
 // ROUTED tracks are excluded here, not just refused server-side. Their bytes
 // live on an upstream UPnP server and their "path" is a DIDL container path
@@ -332,21 +408,35 @@ function select(name, value, options) {
 // button that renders, is pressed, and then reports a failure reads as a broken
 // console rather than as somebody else’s library. An album spanning both
 // keeps its button for the local half and says what it is leaving alone.
-async function appendDeleteAction(actions, tracks, label) {
+// An album in editions (B1023) keeps the one Delete: it moves every file of
+// every edition, never an SACD image's track, which is no file. Its
+// confirmation (B1036) names each edition whose files it moves, by its name,
+// with how many it moves of it, whichever edition is shown, and each edition it
+// leaves alone, with why: an SACD image's, or an upstream's. An album of one
+// edition keeps its words, and says its SACD image's tracks are left alone as
+// it says its routed ones are. Its request is the album's (trashing), so a
+// pick, which only moves the button, and a redraw, which builds another, show
+// it alike: Deleting… while it is out, then its answer.
+function deleteButton(id, tracks, label, editions, gen) {
   const all = (tracks || []).filter((t) => t?.path);
   const routed = all.filter((t) => t.routed).length;
-  const paths = all.filter((t) => !t.routed).map((t) => t.path);
-  if (!paths.length) return;
-  let cfg;
-  try {
-    cfg = await api.settings();
-  } catch {
-    return;
-  }
-  if (!cfg || !cfg.allowDelete) return;
+  const files = new Set(all.filter((t) => !t.routed && !imageOf(t.path)));
+  if (!files.size) return null;
+  const paths = [...files].map((t) => t.path);
+  // An edition's files are those of its rows the trash is sent, never a routed
+  // row; an edition with none is left alone.
+  const named = editions.length > 1 ? editions.map((ed) => ({ ed, k: ed.rows.filter((t) => files.has(t)).length })) : [];
+  const why = (ed) => (ed.rows.some((t) => imageOf(t?.path)) ? "an SACD image, whose tracks are not files" : "on an upstream server");
+  const moved = named.filter((e) => e.k).map((e) => `\n${e.ed.name}: ${plural(e.k, "file")}`).join("");
+  const kept = named.filter((e) => !e.k).map((e) => `\n${e.ed.name}: ${why(e.ed)}`).join("");
+  const images = named.length ? 0 : all.filter((t) => imageOf(t.path)).length;
+  const out = trashing.get(id);
+  if (out?.said) trashing.delete(id);
+  const same = out && out.paths.length === paths.length && out.paths.every((p, i) => p === paths[i]);
+  const words = !out ? "" : !out.said ? "Deleting…" : same ? out.said : "";
 
   const btn = el("button", {
-    class: "btn danger", text: "Delete…",
+    class: "btn danger", text: words || "Delete…", attrs: { id: "album-delete", "data-album": id },
     on: {
       click: async () => {
         const n = paths.length;
@@ -354,38 +444,265 @@ async function appendDeleteAction(actions, tracks, label) {
           ? `\n\n${routed} track${routed === 1 ? "" : "s"} on an upstream server ` +
             `${routed === 1 ? "is" : "are"} left alone.`
           : "";
+        const image = images
+          ? `\n\n${plural(images, "track")} of an SACD image ${images === 1 ? "is left alone: it is not a file" : "are left alone: they are not files"}.`
+          : "";
         if (!confirm(
-          `Move ${n} file${n === 1 ? "" : "s"} from "${label}" to the trash?\n\n` +
-          `They stay recoverable from the Library page until the trash is emptied.` +
-          upstream)) {
+          `Move ${n} file${n === 1 ? "" : "s"} from "${label}" to the trash?` +
+          (moved && `\n\nWhichever edition is shown, these files are moved:${moved}`) +
+          `\n\nThey stay recoverable from the Library page until the trash is emptied.` +
+          (kept && `\n\nLeft alone:${kept}`) +
+          upstream + image)) {
           return;
         }
         setDisabled(btn, true);
         btn.textContent = "Deleting…";
-        try {
-          const res = await api.trash(paths);
-          const failed = (res.outcomes || []).filter((o) => o.status === "failed");
-          btn.textContent = failed.length
-            ? `${res.ok} deleted, ${failed.length} failed`
-            : `${res.ok} moved to trash`;
-        } catch (e) {
-          setDisabled(btn, false);
-          btn.textContent = "Delete…";
-          alert(e?.message ? e.message : String(e));
-        }
+        trashAlbum(id, paths, gen);
       },
     },
   });
-  actions.appendChild(btn);
+  if (words) setDisabled(btn, true);
+  return btn;
 }
 
-export async function renderAlbum(view, { id, gen, setToolbar, setCrumb, trail }) {
+// An album's Delete request (B1023), by album id: the paths it asked, the
+// render of its album shown now (at, which each render of the album takes at
+// its start), and once answered with that render's Delete not built yet, what
+// the answer said (said), for that Delete; a later render lets it go.
+const trashing = new Map();
+
+/**
+ * trashAlbum sends album id's Delete and takes its answer holding no node: the
+ * answer goes on the album's Delete shown when it lands, else to the Delete
+ * the album's render shown then builds, else nowhere; a refusal gives the
+ * Delete shown back and is said wherever the reader is, as it always was.
+ */
+async function trashAlbum(id, paths, gen) {
+  const out = { paths, at: gen() };
+  trashing.set(id, out);
+  let said = "";
+  let err = null;
+  try {
+    const res = await api.trash(paths);
+    const failed = (res.outcomes || []).filter((o) => o.status === "failed");
+    said = failed.length ? `${res.ok} deleted, ${failed.length} failed` : `${res.ok} moved to trash`;
+  } catch (e) {
+    err = e;
+  }
+  const live = document.getElementById("album-delete");
+  const btn = live?.getAttribute("data-album") === id ? live : null;
+  if (!err && !btn && out.at === gen()) {
+    out.said = said;
+    return;
+  }
+  if (trashing.get(id) === out) trashing.delete(id);
+  if (err) {
+    if (btn) {
+      setDisabled(btn, false);
+      btn.textContent = "Delete…";
+    }
+    alert(err?.message ? err.message : String(err));
+  } else if (btn) {
+    btn.textContent = said;
+  }
+}
+
+// ---- An album's editions (B1023) ----
+//
+// The catalog's album is its tags', as the phone's is, so a DSD rip, a hi-res
+// download and a CD rip of one release are one album. Where a song repeats
+// across its folders the page shows one folder at a time, the best the output
+// plays by default; an album no song of which repeats draws as it always did.
+
+// The catalog's disc-folder rule (dupes.discNumberForFolderName): the whole
+// name, cd, disc, disk, vol or volume, each letter as unicode.ToLower folds
+// it (a dotted capital I an i, the Kelvin sign a k), between Go's white
+// space (unicode.IsSpace: U+0085 is, U+FEFF is not), then a number whose
+// last one or two digits past its zeros are the disc; a folder above it is
+// needed.
+const GO_SPACE = "[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*";
+const DISC_FOLDER = new RegExp(`^${GO_SPACE}(?:[vV][oO][lL][uU][mM][eE]|[dD][iI\\u0130][sS][cC]|[dD][iI\\u0130][sS][kK\\u212a]|[vV][oO][lL]|[cC][dD])` +
+  `${GO_SPACE}0*(\\d{1,2})${GO_SPACE}$`);
+
+/** folderOf is the folder a row's edition is, and its disc folder's number (null for none). */
+function folderOf(t) {
+  const parts = String(t.path || "").replace(/\\/g, "/").split("/").filter(Boolean);
+  parts.pop();
+  const m = parts.length > 1 ? DISC_FOLDER.exec(parts[parts.length - 1]) : null;
+  if (m) parts.pop();
+  return { folder: parts.join("/"), disc: m ? Number(m[1]) : null };
+}
+
+/** songOf is the name a row's song goes by (its title, else its file's name past a track number), "" for none. */
+function songOf(t) {
+  const name = String(t.title || "").trim() ||
+    String(t.path || "").split("/").pop().replace(/\.[^.]*$/, "").replace(/^\s*\d{1,3}[\s._\-–—]+/, "");
+  return name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+// An SACD image's virtual track (manifest.SACDVirtualContainer's grammar):
+// each carries the whole image's size, and none is a file the trash can move.
+const SACD_TRACK = /^(.*\.[iI][sS][oO])\/(?:st|mc)\/(?:0[1-9]|[1-9]\d|1\d\d|2[0-4]\d|25[0-5])\.dff$/;
+const imageOf = (path) => SACD_TRACK.exec(path || "")?.[1] || "";
+
+// An edition's format and its order on every output: DSD by its 1-bit rate,
+// then PCM by its depth and rate (dupes.outranks' order), then the rest.
+const formatOf = (t) => (t.isDsd ? dsdName(t.rateHz) : formatChip(t)) || "Other";
+const formatKey = (t) => (t.isDsd ? [2, t.rateHz || 0, 0] : t.rateHz ? [1, t.bits || 0, t.rateHz] : [0, 0, 0]);
+
+/** cmpKeys orders two keys term by term, the greater first. */
+const cmpKeys = (a, b) => a.reduce((d, x, i) => d || b[i] - x, 0);
+
+/** modal is the item most of items share by name, the greater key on a tie. */
+function modal(items) {
+  const n = new Map();
+  for (const it of items) n.set(it.name, { ...it, n: (n.get(it.name)?.n || 0) + 1 });
+  let best = null;
+  for (const c of n.values()) if (!best || c.n > best.n || (c.n === best.n && cmpKeys(c.key, best.key) < 0)) best = c;
+  return best;
+}
+
+/** folderOrder is dupes.outranks' own tail: the fewer folders, then the shorter path, then the one that sorts first, in UTF-8's bytes as Go's are. */
+const utf8 = new TextEncoder();
+const folderOrder = ({ folder: a }, { folder: b }) => {
+  const [x, y] = [utf8.encode(a), utf8.encode(b)];
+  const i = x.findIndex((c, k) => c !== y[k]);
+  return a.split("/").length - b.split("/").length || x.length - y.length || (i < 0 ? 0 : x[i] - y[i]);
+};
+
+/**
+ * albumEditions is an album's folders by the catalog's fold, in the picker's
+ * order (by format, then more rows, then the folder), where a song repeats
+ * across them (the same resolved disc and name, never a track number, which
+ * the scanner takes from a file's name too), else one edition of every row.
+ * Each has its format, the one most of its rows share; its words (its folder's
+ * name where another reads the same, the end of its path that tells it apart
+ * where the names match too); its stat line's numbers (an SACD image counted
+ * once); and its rows' heading discs (tag, else disc folder, else 1, where any
+ * of its rows has either).
+ */
+function albumEditions(tracks) {
+  const by = new Map();
+  const seen = new Map();
+  let repeats = false;
+  for (const t of tracks) {
+    const f = folderOf(t);
+    const ed = by.get(f.folder) || by.set(f.folder, { folder: f.folder, rows: [], at: [] }).get(f.folder);
+    ed.rows.push(t);
+    ed.at.push(f);
+    const song = songOf(t);
+    if (!song) continue;
+    const k = `${t.disc || (f.disc ?? 1)}\n${song}`;
+    if (!seen.has(k)) seen.set(k, f.folder);
+    else if (seen.get(k) !== f.folder) repeats = true;
+  }
+  const eds = repeats ? [...by.values()] : [{ folder: "", rows: tracks, at: tracks.map(folderOf) }];
+  for (const ed of eds) {
+    const f = modal(ed.rows.map((t) => ({ name: formatOf(t), key: formatKey(t) })));
+    ed.format = f?.name || "";
+    ed.key = f?.key || [0, 0, 0];
+    const disc = (t, i) => t.disc || (ed.at[i].disc ?? 1);
+    const marked = ed.rows.some((t, i) => t.disc || ed.at[i].disc !== null);
+    ed.discOf = new Map(ed.rows.map((t, i) => [t, marked ? disc(t, i) : null]));
+    const sizes = new Map(ed.rows.map((t) => [imageOf(t.path) || t.path, t.sizeBytes || 0]));
+    ed.stats = { discCount: new Set(ed.rows.map(disc)).size, trackCount: ed.rows.length,
+      duration: ed.rows.reduce((s, t) => s + (t.duration || 0), 0), sizeBytes: [...sizes.values()].reduce((s, n) => s + n, 0) };
+  }
+  eds.sort((a, b) => cmpKeys(a.key, b.key) || b.rows.length - a.rows.length || folderOrder(a, b));
+  for (const ed of eds) {
+    const twins = eds.filter((o) => o.format === ed.format && o.rows.length === ed.rows.length);
+    const segs = ed.folder.split("/");
+    let part = "";
+    for (let j = 1; twins.length > 1 && !part && j <= segs.length; j++) {
+      const tail = segs.slice(-j).join("/");
+      if (j === segs.length || twins.every((o) => o === ed || !`/${o.folder}`.endsWith(`/${tail}`))) part = tail;
+    }
+    ed.label = [ed.format, ed.rows.length, part].filter((x) => x !== "").join(" · ");
+    ed.name = [ed.format, plural(ed.rows.length, "track"), part].filter(Boolean).join(", ");
+  }
+  return eds;
+}
+
+/**
+ * bestFor is the edition the output chosen plays best, which an album opens
+ * on, compared term by term: whether any of its rows plays there, the
+ * key most of its playing rows share (rankFor; its format's where none plays),
+ * how many play, how many rows it has, then its folder.
+ */
+function bestFor(eds, output) {
+  const key = (ed) => {
+    const ranks = ed.rows.map((t) => rankFor(t, output)).filter(Boolean);
+    const top = ranks.length ? modal(ranks.map((k) => ({ name: k.join(), key: k }))).key : ed.key;
+    return [ranks.length ? 1 : 0, ...top, ranks.length, ed.rows.length];
+  };
+  return eds.map((ed) => ({ ed, k: key(ed) })).sort((x, y) => cmpKeys(x.k, y.k) || folderOrder(x.ed, y.ed))[0].ed;
+}
+
+// The edition an album page shows: one slot for the page's life, keyed by the
+// album and the output, as detailTabs' tab memory is, so a redraw keeps it and
+// another album, another output or a reload shows the default.
+const editionShown = { key: "", folder: "" };
+
+// An output change shows the default wherever it is made: the output's own
+// subscription (output.js's subscribe, which listen turns into boot.js's
+// redraw) lets the slot go at each change of the output in effect.
+let watched = null;
+function watchOutput() {
+  const o = currentOutput();
+  if (!o || o === watched) return;
+  watched = o;
+  let last = chosenOutput();
+  o.subscribe(() => {
+    if (currentOutput() !== o) return;
+    if (chosenOutput() !== last) editionShown.key = "";
+    last = chosenOutput();
+  });
+}
+
+// What the bridge's player's control takes a request (handlers_player_control.go),
+// a KiB left to the rest of the body: an edition goes as its paths (its album's
+// id is every edition's), and one past it is refused here, in words of its own,
+// on the toolbar, a title (its list) and a row's Add (its path); an album sent
+// by its id keeps its toolbar, its rows held to the same bounds.
+const SCOPE_WORDS = "This edition is more than the bridge's player takes in one request (20,000 tracks of " +
+  "4,096 bytes a path, 8 MiB in all): choose this browser under Output to play it, or add the tracks you want from their rows.";
+const ROW_WORDS = "A row's title here sends more than the bridge's player takes in one request (20,000 tracks of " +
+  "4,096 bytes a path, 8 MiB in all): play the album with Play, or add the tracks you want from their rows.";
+const fitsAPath = (p) => !!p && utf8.encode(p).length <= 4096;
+function fitsTheBridge(rows) {
+  const paths = rows.map((t) => t.path || "");
+  return paths.length <= 20000 && paths.every(fitsAPath) && utf8.encode(JSON.stringify(paths)).length + 1024 <= 8 << 20;
+}
+
+/**
+ * The edition picker: the word Edition and a button an edition ("DSD64 · 13",
+ * named "DSD64, 13 tracks"), built once a render, so a pick moves aria-pressed
+ * alone and the pressed option keeps the focus.
+ */
+function editionPicker(eds, onPick) {
+  const bar = el("div", { class: "edition-picker", attrs: { role: "group", "aria-labelledby": "edition-word" } },
+    el("span", { class: "edition-word", text: "Edition", attrs: { id: "edition-word" } }));
+  for (const ed of eds) {
+    ed.button = el("button", { class: "edition-btn", text: ed.label, attrs: { type: "button", "aria-label": ed.name }, on: { click: () => onPick(ed) } });
+    bar.appendChild(ed.button);
+  }
+  return bar;
+}
+
+export async function renderAlbum(view, ctx) {
+  const { id, gen, setToolbar, setCrumb, trail } = ctx;
   // Captured BEFORE any await. The album fetch is abort-guarded, but the
   // source-name lookup behind the crumb root is MEMOISED — after its
   // first resolution it is not a request at all, so abortReads cannot
   // reach it and a superseded render would sail past to write its crumb
   // over the page that replaced it.
   const at = gen();
+  // The album's Delete request, if one is out, is this render's to show; an
+  // answer kept for a render before this one goes.
+  const out = trashing.get(id);
+  if (out?.said) trashing.delete(id);
+  else if (out) out.at = at;
+  watchOutput();
   setToolbar(null);
   clear(view);
   view.appendChild(spinner());
@@ -393,7 +710,7 @@ export async function renderAlbum(view, { id, gen, setToolbar, setCrumb, trail }
   try {
     d = await api.album(id);
   } catch (e) {
-    if (isAborted(e)) return;
+    if (isAborted(e) || overtaken(ctx, at)) return;
     clear(view);
     view.appendChild(errorState(e));
     return;
@@ -424,7 +741,9 @@ export async function renderAlbum(view, { id, gen, setToolbar, setCrumb, trail }
        { label: a.albumArtist || "Unknown artist", href: scopedHref(`/artist/${a.artistId}`) }]
     : [scopedRoot(CRUMB_ROOTS.albums)];
   const crumbChain = await sourceRootedCrumbs(trail, structural);
-  if (gen() !== at) return;
+  // Nor once an operator page has replaced this one, which moves no
+  // generation (B1021): the page must still be this route's.
+  if (gen() !== at || !owned(ctx)) return;
   setCrumb(crumbs(crumbChain, albumName));
   // The heading names the album, the way every other detail page names
   // its subject. It used to stay the generic word "Album", which left the
@@ -432,33 +751,102 @@ export async function renderAlbum(view, { id, gen, setToolbar, setCrumb, trail }
   // trail and the title beside the cover.
   setAxisTitle(albumName);
 
-  const actions = el("div", { class: "detail-actions" },
-    el("button", {
-      class: "btn btn-primary", text: "Play",
-      on: { click: () => audio.playQueue(d.tracks, 0, { albumArt: art }) },
-    }),
-    el("button", {
-      class: "btn", text: "Shuffle",
-      on: {
-        click: () => {
-          audio.setShuffle(true);
-          audio.playQueue(d.tracks, 0, { albumArt: art });
-        },
-      },
-    }),
-    el("button", {
-      class: "btn", text: "Add to queue",
-      on: { click: () => audio.enqueue(d.tracks) },
-    }));
+  // An album in editions (B1023) shows the slot's, else the best the output
+  // plays; a mixed album's source names are read once, so a pick never waits.
+  const output = chosenOutput();
+  const slot = `${id}\n${output}`;
+  const eds = albumEditions(d.tracks);
+  // An album shown whole goes to the bridge's player by its id; one in
+  // editions, or one whose catalog counts tracks the page does not show (a
+  // row deleted or suppressed since the catalog was built, which the id would
+  // still expand to), as the paths it shows.
+  const byId = eds.length === 1 && a.trackCount === d.tracks.length;
+  const names = eds.some((e) => albumSourceIDs(e.rows).length > 1) ? await api.sourceNames().catch(() => null) : null;
+  // Nor, past the names, a page its route no longer owns: it subscribes, keeps
+  // an edition and paints nothing there (B1021).
+  if (gen() !== at || !owned(ctx)) return;
 
+  // A row that played here at render and no longer does (a source the
+  // browser confirmed it cannot decode) redraws the album, once a failure.
+  let live = [];
+  let off = null;
+  off = audio.subscribe(() => {
+    const lost = gen() === at && live.some((t) => !playFor(t, "browser").playable);
+    if (gen() === at && !lost) return;
+    off?.();
+    if (lost && failures() > redrawnFor) {
+      redrawnFor = failures();
+      rerenderView();
+    }
+  });
+
+  // A pick repaints these in place from the album fetched, the picker kept.
+  const statBox = el("div");
+  const pickerBox = el("div");
+  const partsBox = el("div");
+  const tracksBox = el("div");
+  let shown = null;
+  let actions = null;
   // Delete is appended ASYNCHRONOUSLY and only when the operator has turned
   // it on, so a bridge without it renders exactly the toolbar it did before.
   // Deleting moves the files to the library's trash rather than unlinking
   // them, which is why the confirm can be a plain one: it is recoverable, and
-  // the Library page is where the space is actually reclaimed.
-  appendDeleteAction(actions, d.tracks, a.title);
-
-  const unplayable = d.tracks.filter((t) => t.play?.kind === "none").length;
+  // the Library page is where the space is actually reclaimed. It is the
+  // album's, made once a render (deleteButton), and each paint moves it into
+  // its row.
+  let del = null;
+  const paint = () => {
+    const ed = shown;
+    live = ed.rows.filter((t) => playFor(t, "browser").playable);
+    for (const e of eds) e.button?.setAttribute("aria-pressed", String(e === ed));
+    clear(statBox);
+    statBox.appendChild(albumStatLine(a, byId ? null : ed));
+    const note = unplayableNote(ed.rows);
+    const scope = byId ? { album: id } : {};
+    actions = el("div", { class: "detail-actions" },
+      el("button", { class: "btn btn-primary", text: "Play", on: { click: () => playOn(scope, ed.rows, 0, art) } }),
+      shuffleButton(ed.rows, art),
+      el("button", { class: "btn", text: "Add to queue", on: { click: () => addOn(scope, ed.rows) } }));
+    // Where no row plays on the output chosen, the three are disabled, the
+    // count line saying why (B1021): a Play that can start nothing still asked
+    // the start's barrier of the bridge.
+    if (!ed.rows.some((t) => playFor(t, chosenOutput()).playable)) {
+      for (const b of [...actions.children]) {
+        setDisabled(b, true);
+        if (note) b.setAttribute("aria-describedby", note.getAttribute("id"));
+      }
+    }
+    const over = chosenOutput() === "bridge" && !fitsTheBridge(ed.rows)
+      ? el("p", { class: "muted small", text: byId ? ROW_WORDS : SCOPE_WORDS, attrs: { id: "album-scope" } }) : null;
+    if (over && !byId) for (const b of [actions.children[0], actions.children[2]]) {
+      setDisabled(b, true);
+      b.setAttribute("aria-describedby", [b.getAttribute("aria-describedby"), "album-scope"].filter(Boolean).join(" "));
+    }
+    if (del) actions.appendChild(del);
+    clear(partsBox);
+    for (const n of [note, over, actions]) if (n) partsBox.appendChild(n);
+    clear(tracksBox);
+    tracksBox.appendChild(albumTracksPanel(ed.rows, art, names, ed.discOf));
+  };
+  const setup = () => {
+    shown = (editionShown.key === slot && eds.find((e) => e.folder === editionShown.folder)) || bestFor(eds, output);
+    Object.assign(editionShown, { key: slot, folder: shown.folder });
+    clear(pickerBox);
+    if (eds.length > 1) pickerBox.appendChild(editionPicker(eds, (ed) => {
+      // A pick on a page another route or render has replaced paints nothing.
+      if (gen() !== at || ed === shown) return;
+      shown = ed;
+      editionShown.folder = ed.folder;
+      paint();
+    }));
+  };
+  setup();
+  paint();
+  if (d.tracks.some((t) => t?.path && !t.routed && !imageOf(t.path))) api.settings().then((cfg) => {
+    if (!cfg?.allowDelete || gen() !== at) return;
+    del = deleteButton(id, d.tracks, a.title, eds, gen);
+    if (del) actions.appendChild(del);
+  }, () => {});
 
   view.appendChild(el("div", { class: "detail" },
     el("div", { class: "detail-art" }, cover(art, a.title)),
@@ -467,12 +855,9 @@ export async function renderAlbum(view, { id, gen, setToolbar, setCrumb, trail }
       // and rendering it again beside the cover printed the album name
       // twice — the same reason renderCollectionDetail dropped its own.
       link(`/artist/${a.artistId}`, { class: "detail-artist", text: a.albumArtist || "" }),
-      albumStatLine(a),
-      unplayable > 0
-        ? el("p", { class: "muted small", text:
-            `${unplayable} of ${d.tracks.length} can't play in a browser — download those instead.` })
-        : null,
-      actions,
+      statBox,
+      pickerBox,
+      partsBox,
       d.booklet ? bookletLink(d.booklet) : null)));
 
   // Tracks, About and Variants are TABS rather than a stack. Stacked,
@@ -492,8 +877,6 @@ export async function renderAlbum(view, { id, gen, setToolbar, setCrumb, trail }
   // see variants.js. A tray save redraws the panel in place instead, from
   // `refresh` (a fresh summary) while `alive` says this route is still the
   // current one.
-  const tracksPanel = d.tracks.length ? await albumTracksPanel(d.tracks, art) : null;
-  if (gen() !== at) return;
   const variants = variantPanel(d.variants, { albumIds: [id] }, rerenderView, {
     plain: true,
     // A tray save redraws the panel in place from a fresh summary, so the
@@ -509,7 +892,7 @@ export async function renderAlbum(view, { id, gen, setToolbar, setCrumb, trail }
     {
       id: "tracks", label: "Tracks",
       panel: d.tracks.length
-        ? tracksPanel
+        ? tracksBox
         : emptyState("No tracks here",
             "This album's files are gone from the library — a rescan will remove it."),
     },
@@ -552,24 +935,27 @@ function rerenderView() {
  * out the detail nobody else shows. The DTO has carried rateHz, bits and
  * discCount all along — they were simply never rendered, so the page
  * said "Hi-Res" where it could say "FLAC 96/24".
+ *
+ * An album in editions states the edition shown (ed), with the album's year.
  */
-function albumStatLine(a) {
+function albumStatLine(a, ed = null) {
+  const s = ed ? ed.stats : a;
   const parts = [];
   if (a.year) parts.push(String(a.year));
-  if (a.discCount > 1) parts.push(plural(a.discCount, "disc"));
-  parts.push(plural(a.trackCount, "track"));
-  const dur = totalDuration(a.duration);
+  if (s.discCount > 1) parts.push(plural(s.discCount, "disc"));
+  parts.push(plural(s.trackCount, "track"));
+  const dur = totalDuration(s.duration);
   if (dur) parts.push(dur);
 
   // Size joins the line rather than the chip: it is a fact about the
   // files, like the track count, not a claim about their quality.
-  const size = bytes(a.sizeBytes);
+  const size = bytes(s.sizeBytes);
   if (size) parts.push(size);
 
   const line = el("p", { class: "detail-stats muted small", text: parts.join(" · ") });
   // Format rides as a chip rather than more grey text: it is the one
   // fact on this line a listener actually scans for.
-  const fmt = albumFormatLabel(a);
+  const fmt = ed ? ed.format : albumFormatLabel(a);
   if (fmt) line.appendChild(chip(fmt, "chip-quality"));
   return line;
 }
@@ -626,20 +1012,17 @@ function bookletLink(booklet) {
  * The list is NOT filtered to the source you browsed in. An album is one
  * release, and showing two of its five tracks because of how you arrived
  * would read as tracks missing rather than as a filter.
+ *
+ * Its caller reads the names, once a render (B1023); discOf is each row's disc,
+ * and each list it draws holds what its rows send to the bridge's player's bounds.
  */
-async function albumTracksPanel(tracks, art) {
+function albumTracksPanel(tracks, art, names, discOf) {
+  const bound = true;
   const ids = albumSourceIDs(tracks);
-  if (ids.length < 2) return trackList(tracks, art);
-
-  let names;
-  try {
-    names = await api.sourceNames();
-  } catch {
-    // The split is real whether or not we can name the halves; without
-    // names there is nothing useful to label them with, so fall back to
-    // the plain list rather than to "Unknown source" twice.
-    return trackList(tracks, art);
-  }
+  // The split is real whether or not we can name the halves; without names
+  // there is nothing useful to label them with, so fall back to the plain list
+  // rather than to "Unknown source" twice.
+  if (ids.length < 2 || !names) return trackList(tracks, art, { discOf, bound });
 
   const box = el("div");
   let current = "";
@@ -655,7 +1038,7 @@ async function albumTracksPanel(tracks, art) {
     // The per-track chip earns its cell only in the combined view: inside
     // a filtered one every row has the same answer, which the button
     // above already gives.
-    box.appendChild(trackList(shown, art, current ? {} : { sourceNames: names }));
+    box.appendChild(trackList(shown, art, current ? { discOf, bound } : { sourceNames: names, discOf, bound }));
   };
   paint();
   return box;
@@ -727,13 +1110,18 @@ function sourceFilterBar(ids, names, current, onPick) {
 
 function trackList(tracks, albumArt, opts = {}) {
   const list = el("ol", { class: "tracks" });
+  // The list a title sends, held once a list to the bridge's player's bounds
+  // where the album page asks (B1023).
+  const rowOpts = opts.bound && chosenOutput() === "bridge" ? { ...opts, fits: fitsTheBridge(tracks) } : opts;
   let disc = null;
   tracks.forEach((t, i) => {
-    if (!opts.collection && t.disc && t.disc !== disc) {
-      disc = t.disc;
+    // An album's page gives each row its heading disc, an untagged row's too.
+    const d = opts.discOf ? opts.discOf.get(t) ?? null : t.disc || null;
+    if (!opts.collection && d !== null && d !== disc) {
+      disc = d;
       list.appendChild(el("li", { class: "track-disc", text: `Disc ${disc}` }));
     }
-    list.appendChild(trackRow(t, i, tracks, albumArt, opts));
+    list.appendChild(trackRow(t, i, tracks, albumArt, rowOpts));
   });
   // Every list, not just the album page's: the row that is playing is
   // worth marking wherever a track list is rendered, and binding here is
@@ -743,7 +1131,9 @@ function trackList(tracks, albumArt, opts = {}) {
 }
 
 function trackRow(t, i, all, albumArt, opts = {}) {
-  const playable = !t.play || t.play.kind !== "none";
+  const output = chosenOutput();
+  const pf = playFor(t, output);
+  const playable = pf.playable;
   const row = el("li", { class: `track${playable ? "" : " track-unplayable"}` });
   const num = opts.collection ? i + 1 : (t.track || i + 1);
   // The digit is wrapped so the now-playing mark can cover it without
@@ -761,12 +1151,15 @@ function trackRow(t, i, all, albumArt, opts = {}) {
   // its Download links on lines of their own.
   row.appendChild(el("span", { class: "track-num" },
     el("span", { class: "track-n", text: String(num) })));
+  // A title whose list is past the bridge's bounds sends nothing, the album
+  // page's words saying why.
+  const sends = playable && opts.fits !== false;
   const title = el("button", {
     class: "track-title", text: t.title || t.path,
-    attrs: playable ? {} : { "aria-disabled": "true", "aria-describedby": "why-" + i },
+    attrs: sends ? {} : { "aria-disabled": "true", "aria-describedby": playable ? "album-scope" : "why-" + i },
   });
-  if (playable) {
-    title.addEventListener("click", () => audio.playQueue(all, i, { albumArt }));
+  if (sends) {
+    title.addEventListener("click", () => playOn({}, all, i, albumArt));
   }
   row.appendChild(title);
   // The reason cell is ALWAYS appended, empty for a playable track, so
@@ -783,9 +1176,11 @@ function trackRow(t, i, all, albumArt, opts = {}) {
   // Where the columns are not shared (the no-subgrid fallback, and
   // mobile) the stylesheet hides it, because there it would only add a
   // gap.
+  // With the bridge's player chosen a DSD row it plays reads its way here
+  // ("DSD128, DoP"), a plain chip, and one it does not play reads why.
   row.appendChild(el("span", { class: "track-why" },
-    playable ? null : el("span", {
-      class: "chip chip-warn", text: unplayableReason(t), attrs: { id: "why-" + i },
+    !pf.chip ? null : el("span", {
+      class: pf.why ? "chip chip-warn" : "chip", text: pf.chip, attrs: { id: "why-" + i },
     })));
   // Always appended, empty unless this album spans sources — the same
   // constant-cell rule .track-why documents above. A conditional cell
@@ -797,11 +1192,30 @@ function trackRow(t, i, all, albumArt, opts = {}) {
   row.appendChild(variantMarks(t));
   row.appendChild(el("span", { class: "track-size", text: bytes(t.sizeBytes) }));
   row.appendChild(el("span", { class: "track-dur", text: duration(t.duration) }));
-  row.appendChild(el("a", {
+  row.appendChild(downloadCell(t, output, playable, opts.bound));
+  return row;
+}
+
+/**
+ * A row's Download cell, and with the bridge's player chosen its own Add to
+ * queue beside it in that cell, so the row keeps its columns (§7.5); where
+ * the album page asks (bound), a path past the bridge's bound for one
+ * disables it, the page's words saying why (B1023).
+ */
+function downloadCell(t, output, playable, bound = false) {
+  const dl = el("a", {
     class: "track-dl", text: "Download",
     attrs: { href: downloadURL(t.path), download: "" },
-  }));
-  return row;
+  });
+  if (output !== "bridge") return dl;
+  const long = bound && !fitsAPath(t.path);
+  const add = el("button", {
+    class: "track-add", text: "Add",
+    attrs: { type: "button", "aria-label": `Add ${t.title || t.path} to the bridge's queue`, ...(long ? { "aria-describedby": "album-scope" } : {}) },
+    on: { click: () => currentOutput()?.append({ tracks: [t.path] }) },
+  });
+  setDisabled(add, !playable || long);
+  return el("span", { class: "track-dl-cell" }, dl, add);
 }
 
 /**
@@ -860,12 +1274,13 @@ export async function renderArtists(view, ctx) {
   const source = ctx.params.get("source") || "";
   await renderPagedList(view, ctx, {
     banner: sourceScopeBanner(source),
-    fetchPage: (offset) => api.artists({ source, offset, limit: PAGE }),
+    fetchPage: (offset, limit, q) => api.artists({ source, q, offset, limit }),
     pick: (r) => r.artists,
     make: artistTile,
     containerClass: "grid grid-round",
     countNoun: "artist",
     emptyTitle: "No artists yet",
+    filter: true,
   });
 }
 
@@ -910,7 +1325,8 @@ function monogram(name) {
 }
 
 
-export async function renderArtist(view, { id, gen, setToolbar, setCrumb, trail }) {
+export async function renderArtist(view, ctx) {
+  const { id, gen, setToolbar, setCrumb, trail } = ctx;
   // See renderAlbum: captured before any await, because the memoised
   // source-name lookup is not reachable by abortReads.
   const at = gen();
@@ -921,7 +1337,7 @@ export async function renderArtist(view, { id, gen, setToolbar, setCrumb, trail 
   try {
     d = await api.artist(id);
   } catch (e) {
-    if (isAborted(e)) return;
+    if (isAborted(e) || overtaken(ctx, at)) return;
     clear(view);
     view.appendChild(errorState(e));
     return;
@@ -934,7 +1350,7 @@ export async function renderArtist(view, { id, gen, setToolbar, setCrumb, trail 
   // case, and it would leave the page with no heading at all.
   const artistName = d.artist.name || "Unknown artist";
   const artistCrumbs = await sourceRootedCrumbs(trail, [scopedRoot(CRUMB_ROOTS.artists)]);
-  if (gen() !== at) return;
+  if (gen() !== at || !owned(ctx)) return;
   setCrumb(crumbs(artistCrumbs, artistName));
   setAxisTitle(artistName);
   const portrait = d.hasImage
@@ -979,7 +1395,7 @@ export async function renderArtist(view, { id, gen, setToolbar, setCrumb, trail 
   // After the grid is in the document, so the chunks land in a node the
   // reader can actually see fill. Skipped when the grid was replaced by
   // an empty state and is not in the document at all.
-  if (albums === grid) chunkAppend(grid, d.albums, albumTile, gen);
+  if (albums === grid) chunkAppend(grid, d.albums, albumTile, ownedGen(ctx, gen));
 }
 
 // ---- Genres / Composers ----
@@ -999,7 +1415,7 @@ async function renderAxis(view, ctx, fetcher, kind, emptyTitle, emptyDetail) {
   const source = ctx.params.get("source") || "";
   await renderPagedList(view, ctx, {
     banner: sourceScopeBanner(source),
-    fetchPage: (offset) => fetcher({ source, offset, limit: PAGE }),
+    fetchPage: (offset, limit, q) => fetcher({ source, q, offset, limit }),
     pick: (r) => r.entries,
     make: (e) => link(scopedHref(`/${kind}/${e.id}`), { class: "row" },
       el("span", { class: "row-title", text: e.name }),
@@ -1007,7 +1423,31 @@ async function renderAxis(view, ctx, fetcher, kind, emptyTitle, emptyDetail) {
         text: `${plural(e.albumCount, "album")} · ${plural(e.trackCount, "track")}` })),
     countNoun: kind,
     emptyTitle, emptyDetail,
+    filter: true,
   });
+}
+
+// Whether the page a view was routed for is still the page shown: its entry
+// current and its view in the document (boot.js's ctx.owns). A caller that
+// hands no check is its page's.
+function owned(ctx) {
+  return !ctx.owns || ctx.owns();
+}
+
+// The generation a chunked append (ui.js's chunkAppend) runs under, none
+// that any matches once the page is no longer its route's: a frame queued
+// before a boost to an operator page, which moves no generation, appends
+// nothing to the page it left.
+function ownedGen(ctx, gen) {
+  return () => (owned(ctx) ? gen() : NaN);
+}
+
+// Whether a render asked under generation at has been overtaken, by a newer
+// render of its entry or by a page its route no longer owns: its failure then
+// paints nothing (B1021). A refined search keeps the entry and the view while
+// route() moves the generation; a boost to an operator page moves none.
+function overtaken(ctx, at) {
+  return ctx.gen() !== at || !owned(ctx);
 }
 
 /**
@@ -1045,7 +1485,7 @@ export async function renderAxisAlbums(view, ctx, kind) {
   const myGen = ctx.gen();
   let chain = base;
   const rooted = await sourceRootedCrumbs(ctx.trail, [scopedRoot(root)]);
-  if (ctx.gen() !== myGen) return;
+  if (ctx.gen() !== myGen || !owned(ctx)) return;
   // Compared by LENGTH, not by reference: sourceRootedCrumbs builds its
   // own array from the same ancestors, so it is never the same object
   // even when it added nothing — and the only thing it can add is the one
@@ -1062,14 +1502,15 @@ export async function renderAxisAlbums(view, ctx, kind) {
   // whatever page the reader is now looking at. The generation counter
   // is what route() bumps on every navigation, so comparing it is the
   // reliable test rather than relying on which requests happen to share
-  // a key.
+  // a key. Nor does a boosted navigation to an operator page, which moves no
+  // generation: the page must still be this route's (B1021).
   let label = "";
   try {
     const r = await (kind === "genre" ? api.genres({ limit: 200 }) : api.composers({ limit: 200 }));
-    if (ctx.gen() !== myGen) return;
+    if (ctx.gen() !== myGen || !owned(ctx)) return;
     label = (r.entries || []).find((e) => e.id === id)?.name || "";
   } catch (e) {
-    if (isAborted(e) || ctx.gen() !== myGen) return;
+    if (isAborted(e) || ctx.gen() !== myGen || !owned(ctx)) return;
     // A missing label costs a heading, never the albums — the grid below
     // is driven by the id, not the name.
     label = "";
@@ -1108,26 +1549,54 @@ function setAxisTitle(label) {
  * server's own cap — a library with more than 200 artists showed the
  * first 200 with no count line and no hint that the rest existed.
  *
- * `fetchPage(offset)` returns the raw response; `pick` extracts the
- * items; `make` builds one node. `containerClass` chooses rows or a
+ * `fetchPage(offset, limit, q)` returns the raw response; `pick` extracts
+ * the items; `make` builds one node. `containerClass` chooses rows or a
  * grid, which is the only difference between the artist tiles and the
  * genre list.
+ *
+ * The list keeps the reader's place in its own history entry (B1021): its
+ * measure, the first row below what is pinned over it (its rows'
+ * scroll-margin-top), is what boot.js's writer records, and a list drawn on
+ * the URL it was measured on restores it: the rows from its window's start
+ * through that row, and on until the row can stand where it stood, in pages
+ * of 200 at once, then one scroll. A list with no place starts at its top;
+ * either way it is its page's one scroll writer. `filter` gives it a head
+ * holding its name filter (the URL's q), which a change leaves in place,
+ * its focus and caret too, while the count line, the rail and the rows
+ * below it are drawn again. `whole` is a list its endpoint answers at once
+ * from its first row, whatever the offset asked (Playlists, Smart Mixes):
+ * its window always starts there, and its place's row is found by its id.
  */
 async function renderPagedList(view, ctx, opts) {
   const { gen } = ctx;
   const { fetchPage, pick, make, containerClass = "rows",
     emptyTitle, emptyDetail, emptyAction = null,
-    countNoun = "", label = "", banner = null } = opts;
+    countNoun = "", label = "", banner = null, filter = false, whole = false } = opts;
+  const at = gen();
+  const key = history.state?.key;
+  let href = location.pathname + location.search;
+  const typing = document.activeElement?.classList?.contains("list-filter");
+  let q = filter ? (ctx.params.get("q") || "").trim() : "";
 
   clear(view);
-  view.appendChild(spinner());
+  if (banner) view.appendChild(banner);
+  let pause = 0;
+  const field = filter ? filterField() : null;
+  const body = el("div", { class: "list-body" }, spinner());
+  view.appendChild(body);
 
+  let start = 0; // the window's first offset: 0, a jump's or a place's
   let offset = 0;
   let total = 0;
   let loading = false;
   let disposeSentinel = null;
   let container = null;
+  let ids = [];
+  let snapshotAt = "";
   const sentinel = el("div", { class: "sentinel" });
+  // The way back to the first row from a window that starts past it, whose
+  // rows above come back by no scrolling: drawn with each body (paint).
+  let top = null;
 
   // renderGen invalidates a fetch that was in flight when a jump reset
   // the list.
@@ -1146,83 +1615,259 @@ async function renderPagedList(view, ctx, opts) {
   // `loading` at all: the superseded call's `finally` clears it while
   // the jump's own fetch is still running, which lets the sentinel start
   // a third page. That part is a real ordering defect today.
+  //
+  // And a load answered after a boosted navigation to an operator page, which
+  // replaces <main> and pushes its own entry with no route, is stale too: it
+  // must neither page on nor scroll the page that replaced the list's. Nor
+  // does a load or a page start once its route has moved on (`gone`): its
+  // request would cancel the next page's under a key they share, a genre's
+  // or a composer's name and the axis lists' pages both being "axis".
   let renderGen = 0;
+  const gone = () => gen() !== at || !owned(ctx);
+  const stale = (mine) => mine !== renderGen || gone();
+  const listGen = ownedGen(ctx, () => `${gen()}:${renderGen}`);
+  // The filter's commits so far: a body's callbacks (its rail's letters, its
+  // Back to the top, its Try again, its Clear) act only while no commit has
+  // come since it was drawn, so none drawn for the old q acts while the new
+  // q's rows are still on their way.
+  let commits = 0;
+  const whileDrawn = (fn) => {
+    const drawn = commits;
+    return (...a) => { if (drawn === commits) fn(...a); };
+  };
+  // A finger holds the rail: its jumps write no place as they land, and its
+  // lift writes the last one's, once its rows stand (B1021), where a drag
+  // across the rail wrote one a letter, past WebKit's rate of history writes.
+  let held = false;
+  const pinned = () => parseFloat(getComputedStyle(container).scrollMarginTop) || 0;
+  const countText = () => (label ? `${plural(total, countNoun)} in ${label}` : plural(total, countNoun));
+  const stopPaging = () => {
+    if (disposeSentinel) { disposeSentinel(); disposeSentinel = null; }
+    sentinel.remove();
+  };
+  const append = (items, atOnce) => {
+    ids.push(...items.map((i) => i.id));
+    if (atOnce) for (const i of items) container.appendChild(make(i));
+    else chunkAppend(container, items, make, listGen);
+    container.style.minHeight = "";
+  };
+  // A place's row: by its id where the window holds it and the catalog was
+  // rebuilt since it was measured, or the list is whole (whose window an
+  // earlier build re-based past its first row); else by its offset in the
+  // window it was measured in. And where the window's scroll puts it, its
+  // delta below the pinned edge.
+  const rowOf = (place) => {
+    const i = (whole || place.snapshotAt !== snapshotAt) && ids.includes(place.anchorId)
+      ? ids.indexOf(place.anchorId) : place.anchor - (whole ? place.start : start);
+    return container.children[Math.min(i, container.children.length - 1)];
+  };
+  const placeTop = (place, row) => window.scrollY + row.getBoundingClientRect().top - pinned() - place.delta;
+  const reachable = (place, row = rowOf(place)) =>
+    !!row && document.documentElement.scrollHeight - window.innerHeight >= placeTop(place, row);
+
+  // The first row whose bottom is below what is pinned over the list: its
+  // offset and id, and its top less that edge.
+  const measure = () => {
+    if (!container?.isConnected) return null;
+    const rows = container.children;
+    const edge = pinned();
+    let lo = 0;
+    for (let hi = rows.length; lo < hi;) {
+      const m = (lo + hi) >> 1;
+      if (rows[m].getBoundingClientRect().bottom > edge) hi = m;
+      else lo = m + 1;
+    }
+    return { href, start, anchor: start + lo, anchorId: ids[lo] ?? null,
+      delta: rows[lo] ? rows[lo].getBoundingClientRect().top - edge : 0, snapshotAt };
+  };
+
+  // A fresh window's count line, rail and rows, below the head. The banner
+  // and the head stay on the EMPTY view too: "no albums here" with no sign
+  // of an active filter reads as a broken library rather than a narrow view.
+  function paint(r) {
+    clear(body);
+    total = r.total ?? (pick(r) || []).length;
+    snapshotAt = r.snapshotAt || "";
+    if (total === 0) {
+      body.appendChild(q ? noMatch() : emptyState(emptyTitle, emptyDetail, emptyAction));
+      return;
+    }
+    if (countNoun) body.appendChild(el("p", { class: "muted small", text: countText() }));
+    // The rail takes no scrub, and ends one at its next move, once a filter
+    // has committed (its rows still to come) or the route has moved on.
+    held = false;
+    const drawn = commits;
+    const rail = indexRail(r.buckets, whileDrawn((b, scrub) => { held = !!scrub; void load(b.offset, null, "jump"); }), r.rail, {
+      live: () => drawn === commits && !gone(),
+      lift: whileDrawn(() => { held = false; if (!gone()) ctx.savePlace?.(); }),
+    });
+    if (rail) body.appendChild(rail);
+    top = el("button", { class: "btn btn-quiet", text: "Back to the top",
+      attrs: { type: "button", hidden: true }, on: { click: whileDrawn(() => void load(0, null, "jump")) } });
+    container = el("div", { class: containerClass });
+    for (const n of [top, container, sentinel]) body.appendChild(n);
+  }
 
   // A jump is a RESET, not an append. page() appends into the existing
   // container, so jumping to "S" (offset 240) while the reader has only
   // scrolled through offset 40 would splice 240 straight after 40 — one
   // list, two discontiguous alphabets, and a sentinel that then pages on
   // from the wrong place. So: tear down the observer, drop the nodes,
-  // reset the cursor, and let page() rebuild from the new offset.
-  function resetTo(newOffset) {
-    renderGen++;
-    if (disposeSentinel) { disposeSentinel(); disposeSentinel = null; }
-    sentinel.remove();
-    offset = newOffset;
-    loading = false;
-    if (container) clear(container);
-    void page({ jumped: true });
-  }
-
-  async function page({ jumped = false } = {}) {
-    if (loading) return;
+  // reset the cursor, and rebuild from the new offset, the rail kept.
+  //
+  // load draws the window from `from`: a jump's rows, or a fresh window
+  // through a place's row, scrolled to it, else to the page's top ("top")
+  // or, where the reader is past the list's top, to the list's ("keep").
+  // The list is measurable (boot.js's ready) only once a load's rows stand:
+  // never across its fetches, nor after one that failed or was superseded.
+  async function load(from, place, mode) {
+    if (gone()) return;
+    const mine = ++renderGen;
+    stopPaging();
+    ctx.listed?.(false);
     loading = true;
-    const myGen = renderGen;
+    start = offset = from;
+    ids = [];
+    if (mode === "jump" && container) {
+      // Its height kept until its rows land: emptied, the list shortened the
+      // page, and a short window's sticky rail stood 87px lower under a
+      // finger held on it, which then read the letter above.
+      container.style.minHeight = `${container.getBoundingClientRect().height}px`;
+      clear(container);
+    } else container = null;
     try {
-      const r = await fetchPage(offset);
-      if (myGen !== renderGen) return; // a jump superseded this page
-      const items = pick(r) || [];
-      const first = !container || jumped;
-      if (first) {
-        total = r.total ?? items.length;
-        if (total === 0) {
-          clear(view);
-          // The banner belongs on the EMPTY view too, and most of all
-          // there: "no albums here" with no sign of an active filter
-          // reads as a broken library rather than a narrow view.
-          if (banner) view.appendChild(banner);
-          view.appendChild(emptyState(emptyTitle, emptyDetail, emptyAction));
-          return;
-        }
-        if (!container) {
-          clear(view);
-          if (banner) view.appendChild(banner);
-          if (countNoun) {
-            view.appendChild(el("p", { class: "muted small",
-              text: label ? `${plural(total, countNoun)} in ${label}` : plural(total, countNoun) }));
-          }
-          const rail = alphabetRail(r.buckets, (b) => resetTo(b.offset));
-          if (rail) view.appendChild(rail);
-          container = el("div", { class: containerClass });
-          view.appendChild(container);
-        }
-        view.appendChild(sentinel);
-        disposeSentinel = onVisible(sentinel, () => {
-          if (offset < total) void page();
-        });
-        if (jumped) container.scrollIntoView({ block: "start", behavior: "auto" });
-      }
-      chunkAppend(container, items, make, gen);
-      offset += items.length;
-      // A page that returns nothing would otherwise leave the sentinel
-      // armed and spin: stop on a short page as well as a full one.
-      if (items.length === 0 || offset >= total) {
-        if (disposeSentinel) { disposeSentinel(); disposeSentinel = null; }
-        sentinel.remove();
+      // A window past the first row asks the first page for the rail and
+      // the total the server sends there alone.
+      const head = !container && from > 0 ? await fetchPage(0, 1, q) : null;
+      if (stale(mine)) return;
+      for (;;) {
+        const r = await fetchPage(offset, place ? 200 : PAGE, q);
+        if (stale(mine)) return;
+        if (!container) paint(head || r);
+        if (!container) return;
+        const items = pick(r) || [];
+        append(items, !!place);
+        offset += items.length;
+        if (!place || !items.length || offset >= total || (offset > place.anchor && reachable(place))) break;
       }
     } catch (e) {
-      if (isAborted(e) || myGen !== renderGen) return;
-      clear(view);
+      if (isAborted(e) || stale(mine)) return;
+      clear(body);
       container = null;
-      view.appendChild(errorState(e, () => { offset = 0; void page(); }));
+      // A refused request (the server's 400, a q past its bound) would be
+      // refused again: the field above is the way on, not Try again.
+      body.appendChild(errorState(e, e.status === 400 ? null : whileDrawn(() => void load(from, place, mode))));
+      return;
     } finally {
       // Only the CURRENT generation may release the flag: a superseded
       // page clearing it would let the sentinel fire while the jump's
       // own fetch is still in flight.
-      if (myGen === renderGen) loading = false;
+      if (mine === renderGen) loading = false;
+    }
+    top.hidden = start === 0;
+    const row = place && rowOf(place);
+    if (row) window.scrollTo({ top: placeTop(place, row) });
+    else if (mode === "jump" || (mode === "keep" && container.getBoundingClientRect().top < pinned())) {
+      container.scrollIntoView({ block: "start", behavior: "auto" });
+    } else if (mode === "top") window.scrollTo({ top: 0 });
+    // Armed once the rows stand, so its first answer pages on from them; put
+    // back below them first, since a jump keeps its container and paints
+    // nothing, and stopPaging took the sentinel out.
+    if (offset < total) {
+      body.appendChild(sentinel);
+      disposeSentinel = onVisible(sentinel, () => { if (offset < total) void page(); });
+    } else sentinel.remove();
+    ctx.listed?.(true);
+    if (mode !== "top" && !(mode === "jump" && held)) ctx.savePlace?.();
+  }
+
+  async function page() {
+    if (loading || gone()) return;
+    loading = true;
+    const mine = renderGen;
+    try {
+      const r = await fetchPage(offset, PAGE, q);
+      if (stale(mine)) return;
+      const items = pick(r) || [];
+      append(items, false);
+      offset += items.length;
+      // A page that returns nothing would otherwise leave the sentinel
+      // armed and spin: stop on a short page as well as a full one.
+      if (items.length === 0 || offset >= total) stopPaging();
+    } catch (e) {
+      if (isAborted(e) || stale(mine)) return;
+      clear(body);
+      container = null;
+      body.appendChild(errorState(e, whileDrawn(() => void load(start, null, "keep"))));
+    } finally {
+      if (mine === renderGen) loading = false;
     }
   }
-  await page();
+
+  // The name filter: the page-top search's pause, which belongs to this
+  // list's route and entry and, once either has moved on, writes and fetches
+  // nothing; Enter commits at once, Escape clears. A change writes q into the
+  // list's own entry, no new one, and draws the list below the head again.
+  function filterField() {
+    const noun = `${countNoun}s`;
+    const input = el("input", { class: "list-filter",
+      attrs: { type: "search", "aria-label": `Filter ${noun}`, placeholder: `Filter ${noun}` } });
+    input.value = q;
+    input.addEventListener("input", () => { clearTimeout(pause); pause = setTimeout(commit, 400); });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") input.value = "";
+      if (e.key === "Enter" || e.key === "Escape") void commit();
+    });
+    view.appendChild(el("div", { class: "list-head" }, input));
+    if (typing) input.focus();
+    return input;
+  }
+
+  async function commit() {
+    clearTimeout(pause);
+    if (gen() !== at || history.state?.key !== key) return;
+    const next = field.value.trim();
+    if (next === q) return;
+    q = next;
+    const u = new URL(location.href);
+    if (q) u.searchParams.set("q", q);
+    else u.searchParams.delete("q");
+    const { place: _, ...s } = history.state;
+    history.replaceState(s, "", u);
+    // The entry's URL has moved: a crumb whose trail recorded the old one
+    // must not go back to it, whatever this load answers; and the source
+    // banner's way out keeps the filter the URL now holds.
+    ctx.moved?.();
+    commits += 1;
+    const out = banner?.querySelector?.(".scope-clear");
+    if (out) {
+      const all = new URL(u);
+      all.searchParams.delete("source");
+      out.setAttribute("href", all.pathname + all.search);
+    }
+    href = u.pathname + u.search;
+    const mine = renderGen + 1;
+    await load(0, null, "keep");
+    if (mine === renderGen && gen() === at) announce(total ? countText() : `No ${countNoun}s match “${q}”`);
+  }
+
+  // Its Clear, once the route has moved on, empties and focuses nothing.
+  function noMatch() {
+    const box = emptyState(`No ${countNoun}s match “${q}”`);
+    box.appendChild(el("button", { class: "btn", text: "Clear", attrs: { type: "button" },
+      on: { click: whileDrawn(() => { if (gone()) return; field.value = ""; void commit(); field.focus(); }) } }));
+    return box;
+  }
+
+  ctx.listing?.(measure);
+  const saved = history.state?.place;
+  const place = saved?.href === href && [saved.start, saved.anchor, saved.delta].every(Number.isFinite) ? saved : null;
+  // Up to 1,000 rows of a window are restored; past them it starts again at
+  // the page that holds the place's row. A whole list starts at its first
+  // row, whatever start its place names.
+  let from = place && !whole ? place.start : 0;
+  if (place && !whole && place.anchor - from > 1000) from = place.anchor - ((place.anchor - from) % PAGE);
+  await load(from, place, "top");
 }
 
 // ---- Favorites / Playlists / Mixes / Folders / Search ----
@@ -1242,7 +1887,9 @@ async function renderPagedList(view, ctx, opts) {
  * screen, and the two are answers to different questions asked one at a
  * time.
  */
-export async function renderFavorites(view, { gen, setToolbar }) {
+export async function renderFavorites(view, ctx) {
+  const { gen, setToolbar } = ctx;
+  const at = gen();
   setToolbar(null);
   clear(view);
   view.appendChild(spinner());
@@ -1250,7 +1897,7 @@ export async function renderFavorites(view, { gen, setToolbar }) {
   try {
     r = await api.favorites();
   } catch (e) {
-    if (isAborted(e)) return;
+    if (isAborted(e) || overtaken(ctx, at)) return;
     clear(view);
     view.appendChild(errorState(e));
     return;
@@ -1304,7 +1951,7 @@ export async function renderFavorites(view, { gen, setToolbar }) {
   // After the grid is in the document, so the reader watches it fill —
   // and only when it actually got there, since a tab whose panel was
   // replaced by the unresolved notice never holds it.
-  if (albums.length) chunkAppend(grid, albums, albumTile, gen);
+  if (albums.length) chunkAppend(grid, albums, albumTile, ownedGen(ctx, gen));
 }
 
 /**
@@ -1357,7 +2004,7 @@ function favoriteTracksPanel(tracks, lost) {
 export async function renderPlaylists(view, ctx) {
   ctx.setToolbar(null);
   await renderPagedList(view, ctx, {
-    fetchPage: () => api.playlists(),
+    fetchPage: (offset, limit, q) => api.playlists({ q }),
     pick: (r) => r.collections || [],
     // Subtitle computed here rather than server-side: it is one line of
     // presentation over two fields the response already carries, and
@@ -1367,6 +2014,8 @@ export async function renderPlaylists(view, ctx) {
       `/playlist/${c.id}`, "playlist"),
     containerClass: "grid",
     countNoun: "playlist",
+    filter: true,
+    whole: true,
     emptyTitle: "No playlists backed up",
     emptyDetail: "Playlists appear here when a paired device has playlist backup switched on.",
     // The banner slot, not a section appended after the grid — and that
@@ -1578,7 +2227,7 @@ async function drawMixes(page) {
   try {
     r = await api.mixes();
   } catch (e) {
-    if (isAborted(e) || ctx.gen() !== at) return;
+    if (isAborted(e) || overtaken(ctx, at)) return;
     clear(view);
     view.appendChild(errorState(e, () => { void drawMixes(page); }));
     return;
@@ -1616,6 +2265,7 @@ async function drawMixes(page) {
     make: (c) => collectionTile(c, `/mix/${c.id}`, "smartmix"),
     containerClass: "grid",
     countNoun: "mix",
+    whole: true,
     emptyTitle: "No mixes generated yet",
     emptyDetail: "Mixes are rebuilt periodically once there is listening history to work from.",
   });
@@ -1838,17 +2488,21 @@ async function renderCollectionDetail(view, ctx, opts) {
   // and read as a third kind of button sandwiched between the two.
   const chain = crumbAncestors(ctx.trail, [opts.root]);
   ctx.setCrumb(crumbs(chain));
+  const at = ctx.gen();
   clear(view);
   view.appendChild(spinner());
   let d;
   try {
     d = await opts.fetch();
   } catch (e) {
-    if (isAborted(e)) return;
+    if (isAborted(e) || overtaken(ctx, at)) return;
     clear(view);
     view.appendChild(errorState(e));
     return;
   }
+  // Every route ends this request (abortReads); a boosted navigation to an
+  // operator page ends none, so the page must still be this route's (B1021).
+  if (!owned(ctx)) return;
   clear(view);
   const c = d.collection;
   const tracks = d.tracks || [];
@@ -1878,7 +2532,9 @@ async function renderCollectionDetail(view, ctx, opts) {
     seasonNote(c),
     collectionProvenance(c),
     unresolvedBlock(d),
-    collectionActions(tracks, art));
+    // A playlist travels to the bridge's player by its id, which the server
+    // expands, however long it is (K5); a smart mix by its tracks.
+    collectionActions(tracks, art, opts.scope === "playlist" ? { playlist: c.id } : {}));
 
   if (opts.actions) head.appendChild(opts.actions(c, view, ctx));
 
@@ -1897,21 +2553,21 @@ async function renderCollectionDetail(view, ctx, opts) {
   }
 }
 
-function collectionActions(tracks, art) {
-  const playable = tracks.filter((t) => !t.play || t.play.kind !== "none");
+function collectionActions(tracks, art, scope = {}) {
+  // Playable for the output chosen: a DSD-only playlist has its Play with
+  // the bridge's player chosen (§7.6).
+  const output = chosenOutput();
+  const playable = tracks.filter((t) => playFor(t, output).playable);
   const row = el("div", { class: "detail-actions" });
   if (!playable.length) return row;
   row.appendChild(el("button", {
     class: "btn btn-primary", text: "Play",
-    on: { click: () => audio.playQueue(tracks, 0, { albumArt: art }) },
+    on: { click: () => playOn(scope, tracks, 0, art) },
   }));
-  row.appendChild(el("button", {
-    class: "btn", text: "Shuffle",
-    on: { click: () => { audio.setShuffle(true); audio.playQueue(tracks, 0, { albumArt: art }); } },
-  }));
+  row.appendChild(shuffleButton(tracks, art));
   row.appendChild(el("button", {
     class: "btn", text: "Add to queue",
-    on: { click: () => audio.enqueue(tracks) },
+    on: { click: () => addOn(scope, tracks) },
   }));
   return row;
 }
@@ -2102,7 +2758,9 @@ function readAsDataURL(file) {
   });
 }
 
-export async function renderFolders(view, { params, setToolbar, setCrumb }) {
+export async function renderFolders(view, ctx) {
+  const { params, setToolbar, setCrumb } = ctx;
+  const at = ctx.gen();
   setToolbar(null);
   const path = params.get("path") || "";
   // Both derived from the path, so both are painted BEFORE the fetch:
@@ -2127,7 +2785,7 @@ export async function renderFolders(view, { params, setToolbar, setCrumb }) {
   try {
     r = await api.browse(path);
   } catch (e) {
-    if (isAborted(e)) return;
+    if (isAborted(e) || overtaken(ctx, at)) return;
     clear(view);
     view.appendChild(errorState(e));
     return;
@@ -2364,7 +3022,8 @@ function browseTrackRow(t) {
  * `/api/library/browse?camelot=` the Inspector used, which already
  * returns exactly a filtered track list and no folders.
  */
-export async function renderTracks(view, { params, setToolbar, setCrumb, trail }) {
+export async function renderTracks(view, ctx) {
+  const { params, setToolbar, setCrumb, trail } = ctx;
   setToolbar(null);
   const camelot = (params.get("camelot") || "").toUpperCase();
   clear(view);
@@ -2373,16 +3032,19 @@ export async function renderTracks(view, { params, setToolbar, setCrumb, trail }
       "Open a segment of the harmonic wheel on Smart Mixes to list the tracks in that key."));
     return;
   }
+  const at = ctx.gen();
   view.appendChild(spinner());
   let r;
   try {
     r = await api.browseByKey(camelot);
   } catch (e) {
-    if (isAborted(e)) return;
+    if (isAborted(e) || overtaken(ctx, at)) return;
     clear(view);
     view.appendChild(errorState(e));
     return;
   }
+  // As renderCollectionDetail's: every route ends the request, a boost none.
+  if (!owned(ctx)) return;
   clear(view);
   // The human pitch, not the wheel code: "A minor" names the page in the
   // same vocabulary the line below it uses.
@@ -2405,7 +3067,9 @@ export async function renderTracks(view, { params, setToolbar, setCrumb, trail }
   view.appendChild(list);
 }
 
-export async function renderSearch(view, { params, setToolbar }) {
+export async function renderSearch(view, ctx) {
+  const { params, setToolbar } = ctx;
+  const at = ctx.gen();
   setToolbar(null);
   const q = (params.get("q") || "").trim();
   if (q.length < 2) {
@@ -2433,7 +3097,7 @@ export async function renderSearch(view, { params, setToolbar }) {
   try {
     r = await api.search(q);
   } catch (e) {
-    if (isAborted(e)) return;
+    if (isAborted(e) || overtaken(ctx, at)) return;
     clear(view);
     view.appendChild(errorState(e));
     return;
