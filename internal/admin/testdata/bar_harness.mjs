@@ -4854,6 +4854,57 @@ S.TestTheRailFollowsTheTrackPastAPreview = async () => {
     [r.out.view().output, p, props["--np-progress"]]);
 };
 
+// ---- CON025: the bar is one row, and More lays its own controls out again ----
+//
+// Where a finger may be the bar is one row of its controls, and what that row
+// has no room for is reached through More, which lays the bar's own nodes out
+// again in rows: no second set of controls, and More asks neither the console
+// nor this browser anything.
+
+S.TestTheBarsMoreLaysItsOwnControlsOutAgain = async () => {
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  r.audio.playQueue([flac(1), flac(2)], 0);
+  r.el.metadata(200);
+  await settle();
+  const more = r.find("More controls");
+  const extra = r.byClass("np-extra");
+  check("the bar holds one More, the last of its extras, folded, naming the bar it lays out",
+    !!more && findAll(r.bar, (n) => n.attrs?.["aria-label"] === "More controls").length === 1 && extra?.children[extra.children.length - 1] === more &&
+    more.getAttribute("aria-expanded") === "false" && more.getAttribute("aria-controls") === "nowplaying" && !r.bar.classList.contains("npbar-more"),
+    [!!more, extra?.children.map((c) => c.attrs["aria-label"]), more?.getAttribute("aria-expanded"), more?.getAttribute("aria-controls")]);
+  const asked = r.s.log.length;
+  const plays = r.el.plays.length;
+  const was = () => JSON.stringify([r.audio.snapshot().playing, r.audio.snapshot().index, r.el.paused, r.el.currentTime]);
+  const before = was();
+  more?.click();
+  check("a press lays the bar out again and says so", r.bar.classList.contains("npbar-more") && more?.getAttribute("aria-expanded") === "true",
+    [r.bar.className, more?.getAttribute("aria-expanded")]);
+  more?.click();
+  check("a second press folds it", !r.bar.classList.contains("npbar-more") && more?.getAttribute("aria-expanded") === "false", [r.bar.className]);
+  await settle();
+  check("neither press asks the console or this browser anything", r.s.log.length === asked && r.el.plays.length === plays && was() === before,
+    [r.s.log.slice(asked).map((e) => e.path), r.el.plays.length - plays, was(), before]);
+  const once = (labels) => labels.filter((l) => findAll(r.bar, (n) => n.tagName === "BUTTON" && n.attrs["aria-label"] === l).length !== 1);
+  const mine = ["Shuffle", "Previous", "Pause", "Next", "Repeat off", "Mute", "Output: this browser", "More controls"];
+  check("this browser's every action is one button of the bar, none of them a copy", once(mine).length === 0, once(mine));
+  // Nothing more to lay out on the empty strip: a bar laid out again folds as its queue empties.
+  more?.click();
+  r.audio.clearQueue();
+  await settle();
+  check("the empty strip folds the bar", r.bar.classList.contains("npbar-empty") && !r.bar.classList.contains("npbar-more") && more?.getAttribute("aria-expanded") === "false",
+    [r.bar.className, more?.getAttribute("aria-expanded")]);
+  await r.out.pick("bridge");
+  await settle();
+  r.frame(playing({ revision: 5 }));
+  await settle();
+  const bridge = ["Shuffle", "Previous", "Pause", "Next", "Stop", "Repeat off", "Queue", "Mute", "Output: the bridge's player", "More controls"];
+  check("the bridge's every action is one button of the bar, its Stop and its Queue shown", r.bar.dataset.output === "bridge" && once(bridge).length === 0 &&
+    r.find("Stop")?.hidden === false && r.find("Queue")?.hidden === false, [r.bar.dataset.output, once(bridge), r.find("Stop")?.hidden, r.find("Queue")?.hidden]);
+  more?.click();
+  check("and More lays the bridge's bar out again", r.bar.classList.contains("npbar-more") && more?.getAttribute("aria-expanded") === "true", r.bar.className);
+};
+
 // ---- B1021 PR 2: the bar's cover in both outputs, its reasons in words, and
 // this browser's times, rail and band painted at every render ----
 
@@ -5989,6 +6040,48 @@ S.TestAPickRepaintsThePageInPlace = async () => {
     m.options[0]?.textContent === "FLAC 44.1/16 · 2 · Mix" && !!findAll(mixed.view, (x) => x.classList.contains("source-filter"))[0] &&
     JSON.stringify(listing(mixed.view)) === JSON.stringify(["M1", "M2"]) && mixed.log.filter((x) => x.path === "/api/player/sources").length === 1,
     [m.words, listing(mixed.view), mixed.log.map((x) => x.path)]);
+};
+
+// The album's head is its own (CON025): its class beside the one the artist's
+// and a collection's heads share, its stat line, editions and controls each a
+// box of its own; its editions one enclosure of buttons; and a pick builds the
+// edition's row of controls anew, Play first, its reason beside it, the
+// album's one Delete moved into that row.
+S.TestTheAlbumsHeadIsItsOwnAndAPickMovesItsDeleteIntoItsRow = async () => {
+  await pageRig();
+  const { view } = await editionPage(threeEditions(), { id: "head", allowDelete: true });
+  const head = findAll(view, (n) => n.classList.contains("detail"))[0] || null;
+  const box = (cls) => (head ? findAll(head, (n) => n.classList.contains(cls)) : []);
+  check("the album's head carries a class of its own beside the shared one", !!head && head.classList.contains("detail-album"), head?.className);
+  const e = editions(view);
+  const row = () => findAll(view, (n) => n.classList.contains("detail-actions"))[0] || null;
+  const stat = findAll(view, (n) => n.classList.contains("detail-stats"))[0] || null;
+  check("its stat line, its editions and its controls each in a box of its own",
+    box("album-stats").length === 1 && box("album-stats")[0].contains(stat) && box("album-editions").length === 1 && !!e.group && box("album-editions")[0].contains(e.group) &&
+    box("album-parts").length === 1 && box("album-parts")[0].contains(row()), [box("album-stats").length, box("album-editions").length, box("album-parts").length]);
+  const enclosure = e.group ? findAll(e.group, (n) => n.classList.contains("edition-options")) : [];
+  const word = e.group ? findAll(e.group, (n) => n.classList.contains("edition-word"))[0] : null;
+  check("its editions one enclosure inside their group, the group's word outside it, each edition a button of its own",
+    enclosure.length === 1 && e.options.length === 3 && e.options.every((b) => b.parentNode === enclosure[0] && b.attrs.type === "button" && !!b.getAttribute("aria-label")) &&
+    !!word && !enclosure[0].contains(word), [enclosure.length, e.options.map((b) => b.parentNode?.className)]);
+  const labels = (n) => (n ? n.children.map((b) => b.textContent) : []);
+  const first = row();
+  const del = deleteOf(view);
+  check("Play first, the primary, then Shuffle, Add to queue and the album's Delete, in one row",
+    JSON.stringify(labels(first)) === JSON.stringify(["Play", "Shuffle", "Add to queue", "Delete…"]) && first?.children[0].classList.contains("btn-primary") && !!del && first.contains(del),
+    labels(first));
+  e.options[0]?.click();
+  const next = row();
+  const p = albumParts(view);
+  check("a pick builds the edition's row anew and moves the album's one Delete into it",
+    !!next && next !== first && JSON.stringify(labels(next)) === JSON.stringify(["Play", "Shuffle", "Add to queue", "Delete…"]) && deletes(view).length === 1 &&
+    deleteOf(view) === del && next.contains(del), [labels(next), deletes(view).length]);
+  check("the edition's Play, Shuffle and Add to queue and their reason change together, each naming the count line, the line and the row in their box",
+    [p.play, p.shuffle, p.add].every((b) => b?.disabled === true && b.getAttribute("aria-describedby") === "album-why") && p.line?.getAttribute("id") === "album-why" &&
+    box("album-parts")[0]?.children[0] === p.line && box("album-parts")[0]?.children[1] === next, [p.play?.disabled, p.line?.textContent, box("album-parts")[0]?.children.length]);
+  const solo = await editionPage([flac(1), flac(2)], { id: "head-solo" });
+  check("an album of one edition keeps its editions' box empty, no picker drawn", !editions(solo.view).group &&
+    findAll(solo.view, (n) => n.classList.contains("album-editions"))[0]?.children.length === 0, !!editions(solo.view).group);
 };
 
 S.TestAReloadShowsTheDefaultEdition = async () => {

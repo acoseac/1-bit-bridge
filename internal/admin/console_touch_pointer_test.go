@@ -126,64 +126,105 @@ func TestTheOutputMenuScrollsRatherThanSqueezeAPick(t *testing.T) {
 	}
 }
 
-// TestTheBarTakesRowsForAFingerFrom641px pins B1021's bar under a coarse
-// pointer from 641px at the source: its centre's transport and times are
-// rows of the bar's own, by one template and one override after it, so no
-// window height falls between two blocks (500.5px fell between 500 and 501):
-// three rows (the words beside the extras, the transport, the times), and,
-// where the window is 500px tall or less, two, the words beside the transport
-// and the times beside the extras, its toggles and its chip hidden there as a
-// phone's are. In one row, or with the extras beside the words in a short
-// window, the volume a pointer that hovers keeps from 769px laid the cover
-// over Previous at 769 by 390.
-func TestTheBarTakesRowsForAFingerFrom641px(t *testing.T) {
-	const base, shortQuery = "(any-pointer: coarse) and (min-width: 641px)", "(any-pointer: coarse) and (min-width: 641px) and (max-height: 500px)"
-	wide := mediaRulesOf(t, "static/player.css", base)
-	for _, w := range [][3]string{
-		{".np-center", "display", "contents"}, {".np-now", "grid-area", "now"}, {".np-transport", "grid-area", "ctl"},
-		{".np-scrub", "grid-area", "scrub"}, {".np-extra", "grid-area", "extra"}, {".npbar", "grid-template-columns", "minmax(0, 1fr) auto auto"},
+// TestTheBarIsOneRowAndItsMoreLaysOutTheRest pins the bar wherever a finger
+// may be (CON025) at the source: up to 768px whatever the pointer, and from
+// 769px under a coarse pointer, it is one row of its controls (up to 768px the
+// words, Play and Next, Output and More, over the times' row; from 769px the
+// words, the transport, the times with the seek between them and the extras),
+// each layout leaving out of the folded bar what its row has no room for (the
+// toggles, Previous, Stop, the queue's button and Mute up to 768px; the
+// toggles, Mute, the volume and the chip from 769px), which its More lays out
+// again in rows of the bar's own nodes, by one template and one override after
+// it for a window 500px tall or less, so no window height falls between two
+// blocks (500.5px fell between 500 and 501). More is no control of the bar's
+// three zones or of the empty strip, and the rows B1021 gave the folded bar
+// under a coarse pointer from 641px and on a phone up to 480px are gone.
+func TestTheBarIsOneRowAndItsMoreLaysOutTheRest(t *testing.T) {
+	const (
+		phone      = "(max-width: 768px)"
+		phoneShort = "(max-width: 768px) and (max-height: 500px)"
+		wide       = "(any-pointer: coarse) and (min-width: 769px)"
+		wideShort  = "(any-pointer: coarse) and (min-width: 769px) and (max-height: 500px)"
+	)
+	for _, c := range []struct {
+		query  string
+		rows   []string
+		leaves []string
+	}{
+		{phone, []string{"now ctl extra", "scrub scrub scrub"}, []string{".np-btn-toggle", ".np-prev", ".np-stop", ".np-queue-toggle", ".np-mute"}},
+		{wide, []string{"now ctl scrub extra"}, []string{".np-btn-toggle", ".np-mute", ".np-vol", ".np-chip"}},
 	} {
-		if !anyRule(wide, w[0], w[1], w[2]) {
-			t.Errorf("under a coarse pointer from 641px %s does not set %s: %s", w[0], w[1], w[2])
+		rules := mediaRulesOf(t, "static/player.css", c.query)
+		if areas, rows := areasOf(rules, ".npbar"); strings.Join(rows, "|") != strings.Join(c.rows, "|") {
+			t.Errorf("%s: the folded bar's rows are %q, want one row of its controls %q", c.query, areas, c.rows)
 		}
+		for _, w := range [][3]string{
+			{".np-center", "display", "contents"}, {".np-now", "grid-area", "now"}, {".np-transport", "grid-area", "ctl"},
+			{".np-scrub", "grid-area", "scrub"}, {".np-extra", "grid-area", "extra"}, {".np-more", "display", "grid"},
+		} {
+			if !anyRule(rules, w[0], w[1], w[2]) {
+				t.Errorf("%s: %s does not set %s: %s", c.query, w[0], w[1], w[2])
+			}
+		}
+		for _, cls := range c.leaves {
+			if !anyRule(rules, ".npbar:not(.npbar-more) "+cls, "display", "none") {
+				t.Errorf("%s: the folded bar keeps %s, which its one row has no room for", c.query, cls)
+			}
+		}
+	}
+	if !anyRule(mediaRulesOf(t, "static/player.css", wide), ".npbar", "grid-template-columns", "minmax(0, 1fr) auto minmax(0, 1fr) auto") {
+		t.Error("from 769px under a coarse pointer the words and the times do not share the row's room the transport and the extras leave")
 	}
 	for _, c := range []struct {
 		query string
 		rows  []string
 	}{
-		{base, []string{"now now extra", "ctl ctl ctl", "scrub scrub scrub"}},
-		{shortQuery, []string{"now ctl", "scrub extra"}},
+		{phone, []string{"now now extra", "ctl ctl ctl", "scrub scrub scrub"}},
+		{phoneShort, []string{"now ctl extra", "scrub scrub scrub"}},
+		{wide, []string{"now now extra", "ctl ctl ctl", "scrub scrub scrub"}},
+		{wideShort, []string{"now ctl", "scrub extra"}},
 	} {
-		areas, rows := barAreas(mediaRulesOf(t, "static/player.css", c.query))
-		if strings.Join(rows, "|") != strings.Join(c.rows, "|") {
-			t.Errorf("%s: the bar's rows are %q, want %q", c.query, areas, c.rows)
+		if areas, rows := areasOf(mediaRulesOf(t, "static/player.css", c.query), ".npbar.npbar-more"); strings.Join(rows, "|") != strings.Join(c.rows, "|") {
+			t.Errorf("%s: More lays the bar out in %q, want %q", c.query, areas, c.rows)
 		}
-	}
-	short := mediaRulesOf(t, "static/player.css", shortQuery)
-	if !anyRule(short, ".npbar", "grid-template-columns", "minmax(0, 1fr) auto") {
-		t.Error("in a short window the times span a third column, which widens the transport's by their own width")
-	}
-	if !anyRule(short, ".np-btn-toggle", "display", "none") || !anyRule(short, ".np-chip", "display", "none") {
-		t.Error("in a short window under a coarse pointer the bar keeps its toggles or its chip, which a phone's two rows leave out")
 	}
 	css := cssCommentRe.ReplaceAllString(readFile(t, "static/player.css"), "")
 	if strings.Contains(css, "(min-height: 501px)") {
 		t.Error("a block for windows taller than 500px is back: a template by two height blocks leaves the heights between them none")
 	}
 	// What the cascade gives a short window is the last of these declarations:
-	// each property once in the template's block, then once in the short
-	// window's, so a second copy of the template after the override, which
-	// leaves both blocks' own rules as they are, is told.
-	for _, prop := range []string{"grid-template-areas", "grid-template-columns"} {
-		if got := barDeclarations(css, prop, base, shortQuery); strings.Join(got, " | ") != base+" | "+shortQuery {
-			t.Errorf(".npbar's %s under a coarse pointer from 641px is set in %q, want once in the template's block and then once in the short window's", prop, got)
+	// each once in the template's block, then once in the short window's, so a
+	// second copy of the template after the override, which leaves both blocks'
+	// own rules as they are, is told.
+	for _, pair := range [][2]string{{phone, phoneShort}, {wide, wideShort}} {
+		if got := barDeclarations(css, ".npbar.npbar-more", "grid-template-areas", pair[0], pair[1]); strings.Join(got, " | ") != pair[0]+" | "+pair[1] {
+			t.Errorf("More's rows are set in %q, want once in %s's block and then once in its short window's", got, pair[0])
+		}
+	}
+	rest := css
+	for _, b := range cssMediaBlocks(css, "") {
+		rest = strings.Replace(rest, b, "", 1)
+	}
+	if !anyRule(touchRulesOf(rest), ".np-more", "display", "none") {
+		t.Error("More is a control of the bar's three zones, where every control has its place")
+	}
+	if !anyRule(touchRulesOf(css), `.npbar-empty[data-output="browser"] .np-more`, "display", "none") {
+		t.Error("the empty strip offers More, with nothing more to lay out")
+	}
+	for _, q := range []string{"(any-pointer: coarse) and (min-width: 641px)", "(max-width: 480px)", "(max-width: 640px)"} {
+		for _, b := range cssMediaBlocks(css, q) {
+			for _, r := range touchRulesOf(b) {
+				if r.selects(".npbar") && r.sets("grid-template-areas") {
+					t.Errorf("a %s block gives the folded bar rows of its own (%s): its controls are one row", q, strings.TrimSpace(r.decl))
+				}
+			}
 		}
 	}
 }
 
 // barDeclarations is, in source order, the query of every declaration of prop
-// on .npbar in css's @media blocks whose query is exactly one of queries.
-func barDeclarations(css, prop string, queries ...string) []string {
+// on sel in css's @media blocks whose query is exactly one of queries.
+func barDeclarations(css, sel, prop string, queries ...string) []string {
 	var out []string
 	for i := strings.Index(css, "@media "); i >= 0; {
 		open := i + strings.Index(css[i:], "{")
@@ -201,7 +242,7 @@ func barDeclarations(css, prop string, queries ...string) []string {
 		if slices.Contains(queries, query) {
 			for _, r := range touchRulesOf(css[open+1 : j]) {
 				for _, d := range strings.Split(r.decl, ";") {
-					if k, _, ok := strings.Cut(d, ":"); ok && r.selects(".npbar") && strings.TrimSpace(k) == prop {
+					if k, _, ok := strings.Cut(d, ":"); ok && r.selects(sel) && strings.TrimSpace(k) == prop {
 						out = append(out, query)
 					}
 				}

@@ -109,6 +109,54 @@ func boostScriptFile(t *testing.T) string {
 	return path
 }
 
+// TestABarLinkOnAnOperatorPageRendersItsPage (backlog B1061): this browser
+// playing an album, an operator page swapped in through the boost router, and
+// the bar's title, then its cover, followed there: each renders the album,
+// pushes one history entry, leaves the same audio element playing, neither
+// paused nor loaded again, and Back returns to the operator page in one step;
+// and where the boost fails, the router loads the page as it always has,
+// pushing nothing. Until the fix the address changed and the operator page
+// stayed: boot.js's link handler pushed a route that nothing on an operator
+// page renders.
+func TestABarLinkOnAnOperatorPageRendersItsPage(t *testing.T) {
+	listScenario(t, 11, boostScriptFile(t))
+}
+
+// TestTheBridgesBarLinkOnAnOperatorPageRendersItsPage (backlog B1061): an
+// operator page loaded afresh with the bridge's player chosen and playing an
+// entry of an album the library holds: the bar's title, its queue row's
+// album, renders the album there with one history entry and nothing sent to
+// the bridge's player, and Back returns to the operator page in one step.
+func TestTheBridgesBarLinkOnAnOperatorPageRendersItsPage(t *testing.T) {
+	listScenario(t, 4, boostScriptFile(t))
+}
+
+// TestABarLinkWithTheBoostRouterOffIsTheBrowsersOwnLoad (backlog B1061): with
+// no boost router (?boost=0), an operator page loaded afresh with this
+// browser's queue restored: the bar's title is left to the browser, which
+// loads the album's page, and the player pushes no route of its own.
+func TestABarLinkWithTheBoostRouterOffIsTheBrowsersOwnLoad(t *testing.T) { listScenario(t, 2) }
+
+// TestABarLinkWithNoPlayerViewIsLeftToTheBoostRouter pins backlog B1061's fix
+// at the source, where node is not installed too: boot.js's link handler, on
+// a page that holds no player view (an operator page, where route() renders
+// nothing), returns before it prevents the click's default, and app.js's
+// boost router takes a player link (a[data-route]) beside its nav, so the
+// router swaps the target page in with its one history entry or, with boost
+// off, the browser loads it.
+func TestABarLinkWithNoPlayerViewIsLeftToTheBoostRouter(t *testing.T) {
+	links := extractJSFunction(t, stripJSComments(readFile(t, "static/player/boot.js")), "wireLinks")
+	yield := strings.Index(links, `if (!document.getElementById("player-view")) return;`)
+	prevent := strings.Index(links, "e.preventDefault();")
+	if yield < 0 || prevent < 0 || yield > prevent {
+		t.Errorf("boot.js's link handler prevents a player link's default on a page with no player view (its yield at %d, its preventDefault at %d)", yield, prevent)
+	}
+	router := extractJSFunction(t, stripJSComments(readFile(t, "static/app.js")), "wireBoostRouter")
+	if !strings.Contains(router, `e.target.closest("#primary-nav a, .subnav a, a[data-boost], a[data-route]")`) {
+		t.Error("app.js's boost router does not take a player link (a[data-route]), which boot.js leaves it on a page with no player view")
+	}
+}
+
 // TestTheFilterNarrowsTheListInPlace: three keystrokes make one request after
 // the pause, with q; the same field keeps the focus and its value; q is
 // written into the list's own entry; the count line, the rail and the words

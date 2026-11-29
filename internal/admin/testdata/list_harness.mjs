@@ -21,11 +21,13 @@
 // the list endpoints by offset, limit, sort and q from a generated library,
 // each first page with its rail's kind and buckets.
 // What boot.js needs to import and boot and is not a list's is stubbed: the
-// audio element's media methods, navigator.mediaSession, the bridge
-// player's GET now (no player offered, unless a case holds it), and the
-// detail pages' answers: an album's (its rows where a case sets them, else
-// none), an artist's, a playlist's, a smart mix's, a key's tracks (none) and
-// a search's albums. A reload keeps the
+// audio element, paused until a play and recording every play, pause and load
+// (Media), navigator.mediaSession, the bridge player's GET now (no player
+// offered, unless a case holds it or offers one, bridgeNow, with its queue),
+// and the detail pages' answers: an album's (its rows where a case sets them,
+// else none), an artist's, a playlist's, a smart mix's, a key's tracks (none)
+// and a search's albums. A case can load an operator page in place of a
+// player page (rig's `operator`). A reload keeps the
 // tab's history and its session storage and makes everything else anew, the
 // modules from a copy of their directory, since node evaluates a module once
 // per URL.
@@ -185,6 +187,30 @@ class El {
   canPlayType() { return "probably"; }
 }
 const text = (s) => { const t = new El("#text"); t.own = String(s); return t; };
+// An <audio> as far as a case follows it across a navigation: paused until a
+// play, its play and pause events as tasks, a play's promise settled after
+// its event, as a browser orders them (audio.js takes a play event with no
+// mark for the browser's own), and every play, pause and load recorded
+// (calls).
+class Media extends El {
+  constructor(tag) {
+    super(tag);
+    this.paused = true; this.currentTime = 0; this.duration = NaN; this.readyState = 0; this.ended = false; this.error = null;
+    this.buffered = { length: 0 }; this.volume = 1; this.calls = [];
+  }
+  play() {
+    this.calls.push("play");
+    if (!this.paused) return Promise.resolve();
+    this.paused = false;
+    this.readyState = 4;
+    return new Promise((resolve) => realTimeout(() => { this.fire("play"); resolve(); }, 0));
+  }
+  pause() {
+    this.calls.push("pause");
+    if (!this.paused) { this.paused = true; realTimeout(() => this.fire("pause"), 0); }
+  }
+  load() { this.calls.push("load"); this.paused = true; this.currentTime = 0; }
+}
 function mk(tag, attrs = {}, ...children) {
   const n = new El(tag);
   for (const [k, v] of Object.entries(attrs)) { if (k === "class") n.className = v; else n.setAttribute(k, v); }
@@ -450,10 +476,16 @@ function answer(e) {
   if (p === "/api/playlists/deleted") return { body: { deleted: [] } };
   if (p === "/api/player/sources") return { body: { sources: [{ id: "nas", name: "NAS" }] } };
   if (p === "/api/settings") return { body: { allowDelete: false } };
+  // The bridge's player where a case offers one (bridgeNow): its state now
+  // and its queue.
+  if (bridgeNow && p === "/api/output/player/now") return { body: bridgeNow.now, headers: { "X-Bridge-Clock": SNAP } };
+  if (bridgeNow && p === "/api/output/player/queue") return { body: bridgeNow.queue };
   if (p.startsWith("/api/output/player")) return { status: 503, body: { error: "player_not_offered" } };
   return { status: 404, body: { error: "not_found" } };
 }
 const log = [];
+// The bridge's player a case offers: GET now's state and GET queue's answer.
+let bridgeNow = null;
 const holds = new Map();
 // hold makes the next request for path (whose query meets when, if given)
 // wait until the case lets it go; a deaf hold's request answers then whatever
@@ -469,7 +501,7 @@ const fails = new Set();
 function fail(path) { fails.add(path); }
 globalThis.fetch = async (url, init = {}) => {
   const u = new URL(String(url), "http://x/");
-  const e = { path: u.pathname, query: u.searchParams, partial: !!init.headers?.["X-Bridge-Partial"] };
+  const e = { path: u.pathname, query: u.searchParams, partial: !!init.headers?.["X-Bridge-Partial"], method: init.method || "GET" };
   log.push(e);
   const gate = holds.get(e.path);
   const deaf = !!gate?.deaf && (!gate.when || gate.when(e.query));
@@ -515,14 +547,15 @@ function shell(main) {
 
 // rig opens the page at path and boots the shipped player there, as a page
 // load does: one entry, its state null (or `state`, an entry an older build
-// recorded).
+// recorded); with `operator`, an operator page, whose main holds no player
+// shell, is the page loaded.
 async function rig(path = "/albums", o = {}) {
   library(o.library);
   Object.assign(layout, o.layout || {});
   H.entries = [{ state: o.state ?? null, url: path }];
   H.index = 0;
   setURL(path);
-  makePage();
+  makePage(!!o.operator);
   if (o.output) store.set("bridge-player-output", o.output);
   const nowHeld = o.holdNow ? hold("/api/output/player/now") : null;
   const views = await import(new URL("views.js", dirURL));
@@ -560,18 +593,20 @@ async function reload() {
 }
 
 // makePage builds the document a player page loads into: the shell's
-// header, main and the player's mount points.
-function makePage() {
+// header, main and the player's mount points; an operator page's main holds
+// its heading alone.
+function makePage(operator = false) {
   const html = new El("html");
   const body = new El("body");
   html.appendChild(body);
   const main = mk("main");
   body.append(mk("header", { class: "sidebar" },
     mk("nav", { id: "primary-nav" }, mk("a", { href: "/stats", "data-tab": "stats" }, "Stats"), mk("a", { href: "/albums", "data-tab": "player" }, "Browse"))), main);
-  shell(main);
+  if (operator) main.append(mk("h1", {}, "Stats"));
+  else shell(main);
   doc = {
     documentElement: html, body, activeElement: body, listeners: {}, visibilityState: "visible", title: "",
-    createElement: (tag) => new El(tag),
+    createElement: (tag) => (String(tag).toLowerCase() === "audio" ? new Media(tag) : new El(tag)),
     createElementNS: (_ns, tag) => new El(tag),
     createTextNode: text,
     createDocumentFragment: () => new El("#fragment"),
@@ -1754,6 +1789,126 @@ S.TestTheOldRailTakesNoScrubWhileAFiltersRowsAreHeld = async () => {
   const want = titleOrder().filter((a) => fold(a.title).includes("ALBUM1") || fold(a.albumArtist).includes("ALBUM1"));
   check("the filtered list stands from its first row under a rail of its own", titleOf(rows()[0]) === want[0].title && railNav() !== rail && !!railNav(),
     [titleOf(rows()[0]), want[0].title]);
+};
+
+// ---- The bar's links from an operator page (backlog B1061) ----
+//
+// The bar is mounted on every page, so its title and its cover, links to the
+// album of what it plays, are there on an operator page, where route()
+// renders nothing: boot.js leaves such a link to the boost router, which
+// swaps the album in with one history entry, the same audio element playing
+// on, or to the browser's own load with boost off.
+
+// barRows are an album's rows, each naming its album, which this browser plays.
+const barRows = (a) => [1, 2].map((n) => ({ id: `${a.id}-${n}`, path: `Lib/${a.id}/0${n}.flac`, title: `${a.title} ${n}`, track: n, albumId: a.id,
+  codec: "FLAC", rateHz: 44100, bits: 16, duration: 300, play: { kind: "universal", contentType: "audio/flac" } }));
+const npBar = () => doc.getElementById("nowplaying");
+const mainHeading = () => doc.querySelector("main h1")?.textContent || "";
+const albumShown = (id) => location.pathname === `/album/${id}` && !!doc.getElementById("player-view")?.querySelector(".detail");
+
+S.TestABarLinkOnAnOperatorPageRendersItsPage = async () => {
+  if (!boostScript) {
+    check("app.js's boost router is given", false, "no boost script");
+    return;
+  }
+  await rig("/albums");
+  const a = lib.albums[0];
+  a.artworkMBID = "local-a";
+  lib.tracks.set(a.id, barRows(a));
+  await navigate(tile(0));
+  await navigate(button("Play"));
+  const el = doc.getElementById("bridge-audio");
+  check("this browser plays the album", location.pathname === `/album/${a.id}` && el?.paused === false, [location.pathname, el?.paused]);
+  await navigate(doc.getElementById("primary-nav").querySelector('a[href="/stats"]'));
+  check("an operator page is in, the bar's title and cover linking to the album", location.pathname === "/stats" && !doc.getElementById("player-view") &&
+    npBar()?.querySelector(".np-title a")?.attrs.href === `/album/${a.id}` && npBar()?.querySelector(".np-art a")?.attrs.href === `/album/${a.id}`,
+    [location.pathname, npBar()?.querySelector(".np-title a")?.attrs.href, npBar()?.querySelector(".np-art a")?.attrs.href]);
+  for (const [what, sel] of [["the bar's title", ".np-title a"], ["the bar's cover", ".np-art a"]]) {
+    const pushes = H.pushes;
+    const calls = el.calls.length;
+    await navigate(npBar().querySelector(sel));
+    const heading = doc.getElementById("player-title")?.textContent;
+    check(`${what} renders its album there`, albumShown(a.id) && heading === a.title, [location.pathname, heading, mainHeading()]);
+    check(`${what} pushes one history entry`, H.pushes === pushes + 1 && H.index === H.entries.length - 1, [H.pushes - pushes, H.index, H.entries.length]);
+    check(`${what}: the same audio element plays on, neither paused nor loaded`,
+      doc.getElementById("bridge-audio") === el && el.paused === false && el.calls.length === calls, el.calls.slice(calls));
+    await back();
+    check(`${what}: Back returns to the operator page in one step`, location.pathname === "/stats" && !doc.getElementById("player-view") && mainHeading() === "Stats",
+      [location.pathname, mainHeading()]);
+  }
+  // A boost that fails: the page is loaded as it always was, nothing pushed.
+  fail(`/album/${a.id}`);
+  const pushes = H.pushes;
+  await navigate(npBar().querySelector(".np-title a"));
+  check("a boost that fails loads the album's page as it always has, pushing nothing", R.assigned === `http://x/album/${a.id}` && H.pushes === pushes,
+    [R.assigned, H.pushes - pushes]);
+};
+
+// bridgeState is the bridge's player playing entry 11 of a queue of two rows
+// of album id, as GET now and GET queue answer it.
+function bridgeState(id) {
+  const epoch = "e1".repeat(16);
+  const path = `Lib/${id}/01.flac`;
+  return {
+    now: {
+      epoch, revision: 3, at: SNAP, running: true, why: "", offered: true, offeredWhy: "", transport: "playing", starting: false, pending: "", hold: "none",
+      release: { state: "confirmed" }, commands: ["stop", "pause", "repeat", "replace", "append", "delete", "play", "next", "previous", "index", "seek"],
+      silent: false, tone: false, generation: "0123456789abcdef.1", token: 1, length: 2, queueRev: 2, selected: 11, repeat: false,
+      track: { entry: 11, path, named: true, title: "Heard", artist: "Artist", album: "Album", codec: "FLAC", bits: 16, rateHz: 44100, channels: 2, duration: 300 },
+      anchor: { id: 4, occurrence: 1, entry: 11, seconds: 10, at: SNAP, advancing: true }, signal: null, seek: true,
+      lastStop: { reason: "", entry: 0 }, lastAttempt: { seq: 0, failed: false, busy: false, denied: false }, operations: [],
+    },
+    queue: { epoch, readAt: 3, queueRev: 2, token: 1, selected: 11, entries: [11, 12].map((e) => ({ id: e, path: `Lib/${id}/0${e - 10}.flac`,
+      track: { path: `Lib/${id}/0${e - 10}.flac`, title: e === 11 ? "Heard" : "Next", albumId: id, artworkMBID: "local-a" } })) },
+  };
+}
+
+S.TestTheBridgesBarLinkOnAnOperatorPageRendersItsPage = async () => {
+  if (!boostScript) {
+    check("app.js's boost router is given", false, "no boost script");
+    return;
+  }
+  // An operator page loaded afresh, the bridge's player chosen and playing an
+  // entry of the library's first album (its id is its place's, hex(1)).
+  const id = hex(1);
+  bridgeNow = bridgeState(id);
+  await rig("/stats", { operator: true, output: "bridge" });
+  lib.tracks.set(id, barRows(lib.albums[0]));
+  win.dispatchEvent({ type: "bridge:player-stream", detail: { kind: "open", serial: 1 } });
+  win.dispatchEvent({ type: "bridge:player", detail: { data: JSON.stringify(bridgeNow.now), serial: 1 } });
+  await settle();
+  const link = npBar()?.querySelector(".np-title a");
+  check("the bar shows the bridge's entry, its title linking to its album", npBar()?.dataset.output === "bridge" && link?.attrs.href === `/album/${id}`,
+    [npBar()?.dataset.output, link?.attrs.href]);
+  const pushes = H.pushes;
+  const sent = log.filter((e) => e.method !== "GET").length;
+  await navigate(link);
+  check("the bridge's title renders its album there", albumShown(id), [location.pathname, mainHeading()]);
+  check("one history entry, and nothing sent to the bridge's player", H.pushes === pushes + 1 && log.filter((e) => e.method !== "GET").length === sent,
+    [H.pushes - pushes, log.filter((e) => e.method !== "GET").map((e) => e.path)]);
+  await back();
+  check("Back returns to the operator page in one step", location.pathname === "/stats" && !doc.getElementById("player-view") && mainHeading() === "Stats",
+    [location.pathname, mainHeading()]);
+};
+
+S.TestABarLinkWithTheBoostRouterOffIsTheBrowsersOwnLoad = async () => {
+  if (boostScript) {
+    check("no boost router is given: boost is off", false, boostScript);
+    return;
+  }
+  // An operator page loaded afresh, this browser's queue restored, paused,
+  // as a load onto an operator page restores it.
+  const id = hex(1);
+  store.set("bridge-player-queue", JSON.stringify({ queue: barRows({ id, title: "A Album 0000" }), index: 0, shuffle: false, repeat: "off", at: 0, albumArt: null }));
+  await rig("/stats", { operator: true });
+  const link = npBar()?.querySelector(".np-title a");
+  check("the operator page's bar links its track to its album", link?.attrs.href === `/album/${id}`, link?.attrs.href);
+  const pushes = H.pushes;
+  const ev = link?.fire("click", { detail: 1 });
+  await settle();
+  check("the click is left to the browser, which loads the album's page, and the player pushes nothing",
+    !!ev && ev.defaultPrevented === false && H.pushes === pushes && location.pathname === "/stats" && mainHeading() === "Stats",
+    [ev?.defaultPrevented, H.pushes - pushes, location.pathname]);
 };
 
 const name = scenarioName;
