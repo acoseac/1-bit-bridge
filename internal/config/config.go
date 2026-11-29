@@ -104,6 +104,10 @@ type Config struct {
 	Demo            DemoConfig           `yaml:"demo,omitempty"`
 	Retention       RetentionConfig      `yaml:"retention,omitempty"`
 	Output          OutputConfig         `yaml:"output,omitempty"`
+	// DirectMedia and Mirror are set through the environment alone and fail
+	// closed (directmedia.go, backlog B1004).
+	DirectMedia DirectMediaConfig `yaml:"directMedia,omitempty"`
+	Mirror      MirrorConfig      `yaml:"mirror,omitempty"`
 
 	// DisableHTTP3 prevents the server from binding UDP ports and
 	// advertising Alt-Svc headers for HTTP/3 upgrades. Defaults to false.
@@ -123,6 +127,11 @@ type Config struct {
 	// value for each one an update left as it was (filedEnvValues, backlog
 	// B761). Clone copies it.
 	envSet []string
+	// envUnparsed is the yaml path of each direct-media leaf a variable set
+	// at that load to a value that does not parse (applyFailClosed), sorted,
+	// each in envSet too: the leaf holds its restrictive side, and
+	// DirectMediaCannotRun names it. Clone copies it.
+	envUnparsed []string
 	// filed is the yaml path of each of those leaves that the holder's save
 	// writes as the file holds it, which that save writes as no key at its
 	// zero value, whatever the field's tag (filedEnvValues, marshal). It is
@@ -3348,6 +3357,13 @@ func (c *Config) resolvePaths(baseDir string) {
 	// route can set this field without going through Load().
 	c.Upscale.VariantsDir = ResolvePath(baseDir, c.Upscale.VariantsDir)
 	c.Upscale.TempDir = ResolvePath(baseDir, c.Upscale.TempDir)
+	// Direct media's paths (backlog B1004), so a variable's relative or
+	// unclean path resolves and cleans as the file's does, and libraryRoot
+	// compares with libraryRoots as both are written here.
+	c.DirectMedia.LibraryRoot = ResolvePath(baseDir, c.DirectMedia.LibraryRoot)
+	c.DirectMedia.StateDir = ResolvePath(baseDir, c.DirectMedia.StateDir)
+	c.DirectMedia.MetricsSocket = ResolvePath(baseDir, c.DirectMedia.MetricsSocket)
+	c.DirectMedia.SignerSocket = ResolvePath(baseDir, c.DirectMedia.SignerSocket)
 }
 
 // ResolvePath canonicalises a single config path against baseDir: an empty

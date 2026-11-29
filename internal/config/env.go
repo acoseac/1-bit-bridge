@@ -230,7 +230,10 @@ func envBindings() []envBinding {
 // notice than one that ignored an override and said so. The warning names
 // the variable alone (unparseableBoolEnv, unparseableIntEnv). The opt-outs
 // (switchEnvPaths) read the other way: off is what they are for, so they
-// take the file's spellings of on and off, and anything else as off.
+// take the file's spellings of on and off, and anything else as off. The
+// direct-media leaves fail closed instead (failsClosed, applyFailClosed): a
+// value that does not parse, white space alone included, sets the leaf's
+// restrictive side and records its path (backlog B1004).
 //
 // It records in c the yaml path of each leaf a variable set (envSet): the
 // live holder's save writes the file's own value for each one an update
@@ -247,6 +250,7 @@ func (c *Config) applyEnvOverrides() { c.applyEnvOverridesAs(true) }
 func (c *Config) applyEnvOverridesAs(warn bool) {
 	byPath := make(map[string]envBinding, 128)
 	set := map[string]bool{}
+	c.envUnparsed = nil
 	for _, b := range envBindings() {
 		byPath[b.YAMLPath] = b
 		if v, ok := os.LookupEnv(b.EnvVar); ok && v != "" && c.applyEnvValueAs(b, b.EnvVar, v, warn) {
@@ -276,6 +280,7 @@ func (c *Config) applyEnvOverridesAs(warn bool) {
 		c.envSet = append(c.envSet, path)
 	}
 	slices.Sort(c.envSet)
+	slices.Sort(c.envUnparsed)
 }
 
 // The warnings for a BRIDGE_* variable that does not read as its setting's
@@ -380,6 +385,12 @@ func (c *Config) applyEnvValueAs(b envBinding, name, raw string, warn bool) bool
 	fv := envLeaf(c, b)
 	if !fv.CanSet() {
 		return false
+	}
+	if failsClosed(b.YAMLPath) {
+		// A direct-media leaf fails closed (backlog B1004): one that does
+		// not parse is set to its restrictive side and recorded, never
+		// ignored (directmedia.go).
+		return c.applyFailClosed(b, fv, name, raw, warn)
 	}
 	say := func(msg string) {
 		if warn {

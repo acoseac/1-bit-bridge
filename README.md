@@ -126,6 +126,7 @@ The settings in `bridge.yaml` that name paths:
 - `tlsCertPath` and `tlsKeyPath`
 - `autocert.cacheDir`
 - `upscale.variantsDir` and `upscale.tempDir`
+- `directMedia.libraryRoot`, `directMedia.stateDir`, `directMedia.metricsSocket` and `directMedia.signerSocket`, which a hosted bridge is given through their `BRIDGE_DIRECT_MEDIA_*` variables and never in the file
 
 A relative one resolves against the folder that holds `bridge.yaml`. A `BRIDGE_*` environment variable wins over the setting it names (`BRIDGE_DATA_DIR` over `dataDir`, `BRIDGE_LIBRARY_ROOTS` over `libraryRoots`), and a relative value it gives resolves beside `bridge.yaml` as well.
 

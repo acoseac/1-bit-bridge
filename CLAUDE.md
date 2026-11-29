@@ -28,6 +28,7 @@ Cross-platform Go companion server for the [1-bit](https://apps.apple.com/us/app
 | The DAC catalog (B730 B1): the player's DAC profile database as the iOS app's DAC registry's one source (`internal/player/dacprofile`, `scripts/dac-profiles`): a row with no USB match, iOS's alone, matching no unit; DoP evidence rate by rate and its statements; the iOS projection and its name-key lint; and the export, `DACCatalog.ios.json`, its golden and its parity with the iOS registry's baseline | `dac-catalog.md` |
 | Auth, pairing, sessions and login tickets, TLS and the pin, what logs and error bodies may say | `auth-tls.md` |
 | The admin console, the web player, uploads and the trash | `admin-console.md` |
+| Direct media delivery (B1004): the `directMedia` and `mirror` settings (environment-only, failing closed), the tenant's state directory and its trust, the marker, the policy and the library hold (`libraryhold.json`) read into one snapshot (`internal/directmedia`, the pinned `Facts`), the signer's Unix-socket transport and its fake (`directmediatest`), serve's start of the reader and the doctors' `direct-media` line | `direct-media.md` |
 | Test discipline, CI, SonarCloud and Docker (loads with every test file) | `build-ci-tests.md` |
 
 ## Build
@@ -83,6 +84,7 @@ Cross-platform Go companion server for the [1-bit](https://apps.apple.com/us/app
 | `internal/player/testtone` | The test tone's builder (B601), `bridge output pcm-test`'s and the console's: a 1 kHz sine of whole cycles packed for the rate, valid bits and format the kernel committed, at a level `internal/tonebounds` admits, asked before anything is computed |
 | `internal/tonebounds` | The test tone's bounds (B601), the standard library alone and outside `internal/player`, so the console checks them importing no player package: 1 kHz, -90 to -30 dBFS (`Check`, NaN and the infinities refused), 1 to 30 seconds (`CheckSeconds`) |
 | `internal/mdns` | Bonjour `_onebit-bridge._tcp` advertisement |
+| `internal/directmedia` | Direct media delivery's bridge half (B1004, off by default): the state the control plane writes into a directory of its own (the migration marker, the policy, the library hold), judged for trust on its descriptors, decoded with every member required and published as one immutable snapshot a 2 s watcher refreshes (`Facts`, the library hold's writer rule `Hold.AdmitsAt`); and the signer's transport, HTTP/1.1 on its Unix socket, the peer's UID checked first (`Signer`, `PeerUID`). Nothing on the wire reads it yet (PR 3b, 3c) |
 | `internal/version` | `ServerVersion` + `ProtocolVersion` constants (source of truth for `PROTOCOL.md`) |
 
 ## iOS companion (coupled repo)

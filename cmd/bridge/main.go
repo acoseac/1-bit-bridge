@@ -3432,6 +3432,10 @@ type serveOpts struct {
 	// its own (a minute). A boot test runs ticks enough to show what a
 	// switch-off leaves of the pending covers with it (backlog B617).
 	harvestPoll time.Duration
+	// directMedia is a boot test's seams for the direct-media state (backlog
+	// B1004 PR 3a): its trust check, its clock and its watcher's poll, and
+	// the reader serve started. The zero value is production's.
+	directMedia directMediaWiring
 }
 
 // adoptHandedListener returns lis when it is nil or when its address is
@@ -4187,6 +4191,13 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// at the next start (backlog B651), and holds its identity, which the
 	// marker in it holds first (backlog B741).
 	recordServeDataDir(dataDirRecord, cfg.DataDir, opts.dataDirRecording)
+	// Direct media's state (backlog B1004 PR 3a), from the boot snapshot:
+	// read once here, before any listener accepts, then watched on serve's
+	// context; its stop, deferred after the store's close, joins the
+	// watcher before the store closes. The console's doctor reads it; nothing
+	// on the wire does yet.
+	directMediaState, stopDirectMedia := startDirectMedia(ctx, cfg, opts.directMedia)
+	defer stopDirectMedia()
 	// bgWriters tracks the background goroutines that WRITE the manifest store
 	// (periodic scanner, enricher, fs watcher, atlas harvester, and the admin
 	// server whose bgScans drain is the SQLite guard). On shutdown they MUST
@@ -6720,7 +6731,11 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		// the port checks from knowledge rather than a bind probe that
 		// can only fail against our own listeners.
 		DoctorRun: adminDoctorRunnerForServing(absCfgPath, ownedListenPorts(cfg), checklistDoctorChecks(checklistSrc), doctorDAC, hostLogs(),
-			func() admin.ConsoleLANState { return consoleLANServer.Load().ConsoleLAN() }),
+			func() admin.ConsoleLANState { return consoleLANServer.Load().ConsoleLAN() },
+			// The direct-media state serve's own reader publishes, beside the
+			// settings it started with, judged when the console asks
+			// (backlog B1004 PR 3a).
+			servingDirectMediaCheck(cfg, readerSnapshot(directMediaState), time.Now)),
 		OutputChecklist:       consoleOutputChecklist(checklistSrc),
 		PlayerOutput:          playerConsole,
 		PlayerControl:         playerControl,
