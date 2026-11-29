@@ -18,6 +18,7 @@ import (
 
 	dm "github.com/acoseac/1-bit-bridge/internal/directmedia"
 	"github.com/acoseac/1-bit-bridge/internal/directmedia/directmediafake"
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
 // The metrics socket, bound by its basename in the test's temporary
@@ -215,6 +216,46 @@ func TestTwoStartersOfOneSocketPathLeaveTheWinnerServing(t *testing.T) {
 		if _, err := os.Lstat(metricsName); !os.IsNotExist(err) {
 			t.Fatalf("round %d: after the winner's close the path holds %v", round, err)
 		}
+	}
+}
+
+// TestAStarterThatFindsThePathsLockHeldLeavesItAsItIs: a stale socket at
+// the path, and its lock held as another starter holds it while it clears
+// and binds: a start refuses and leaves the stale socket as it is; once the
+// lock is let go, a start replaces it and serves.
+func TestAStarterThatFindsThePathsLockHeldLeavesItAsItIs(t *testing.T) {
+	f := directmediafake.NewFacts(classifyAt, eligibleSnapshot(classifyAt, 7))
+	c := dm.NewCounters(classifyAt)
+	metricsDir(t)
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: metricsName, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.SetUnlinkOnClose(false)
+	_ = ln.Close()
+	stale, err := os.Lstat(metricsName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := fsutil.OpenLockFile(".", metricsName+".lock")
+	if err == nil {
+		err = fsutil.TryLock(held)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, ok := startMetrics(t, f, c, nil, os.Geteuid()); ok || m.Serving() {
+		t.Fatal("a start served while another starter held the path's lock")
+	}
+	if now, err := os.Lstat(metricsName); err != nil || !os.SameFile(now, stale) {
+		t.Fatalf("the stale socket was not left as it was (%v)", err)
+	}
+	_ = held.Close()
+	if m, ok := startMetrics(t, f, c, nil, os.Geteuid()); !ok || !m.Serving() {
+		t.Fatal("a start once the lock was let go did not serve")
+	}
+	if resp, _ := getMetrics(t, http.MethodGet, "/v1/metrics"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("the socket answered %d", resp.StatusCode)
 	}
 }
 
