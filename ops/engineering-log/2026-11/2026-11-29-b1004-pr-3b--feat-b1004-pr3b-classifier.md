@@ -84,7 +84,7 @@ Every premise held.
   where the error-table guards read them; additive, `ProtocolVersion` stays 1. The app's copy
   follows in its mirror PR.
 
-### Readings taken where the plan and the brief are silent
+### Readings taken where the plan is silent
 
 - **The metrics socket's state reaches the classifier through the snapshot**: a socket that does
   not serve names `directMedia.metricsSocket` in `CannotRun` at each poll, so
@@ -314,5 +314,121 @@ control then went red on both transports.
 | a cut that does not abort | `TestARealClientSeesTheCutAsAnIncompleteResponse`, both transports (HTTP/1.1 819,200 bytes past the hold and the cut said 26 times, HTTP/2 the whole file) |
 | no lock on the socket's path | `TestAStarterThatFindsThePathsLockHeldLeavesItAsItIs` (`TestTwoStartersOfOneSocketPathLeaveTheWinnerServing` green, as predicted) |
 
-The production change since 44756870 is +117 lines net over nine files (+159, -42), within the
-+120 the brief set; the test-only fakes (`internal/directmedia/directmediafake`) are +112 beside it.
+The production change since 44756870 is +117 lines net over nine files (+159, -42), within its
+budget; the test-only fakes (`internal/directmedia/directmediafake`) are +112 beside it.
+
+### Since 04204311
+
+- **What an HTTP/3 transport keeps past a flush that answered is stated, and held from both
+  sides.** quic-go v0.65.0 returns a stream's write once what remains past the credit its peer
+  granted fits the stream's pending frame (`send_stream.go`: `write`, lines 263 to 284;
+  `canBufferStreamFrame`, lines 341 to 350, bound by `protocol.MaxPacketBufferSize`, 1,452 bytes,
+  `internal/protocol/protocol.go` line 111), the popper waking the writer at the pop that brings
+  the remainder within it (`getDataForWriting`, lines 547 to 561), and sends that frame when credit
+  arrives, past any deadline. http3 keeps a body under 4,096 bytes until its headers are written
+  (`response_writer.go`: `maxSmallResponseSize`, line 33; `Write`, lines 172 to 180), so the body's
+  end flush writes all of it (`FlushError`, lines 278 to 284). The library hold therefore bounds the
+  bridge's last eligible write and its final flush, and up to 1,452 bytes of stream data a response
+  stream, HTTP/3's framing included, may still arrive once that flush has answered: the rule's "What
+  stays" says so. `TestAnHTTP3ResponseKeepsNoMoreThanItsStreamsPendingFramePastItsFlush` runs a real
+  HTTP/3 client with a fixed stream window of 2,048 bytes: the two response headers that vary, the
+  request's id and the date, are pinned, each stream's HEADERS and DATA frames are measured from the
+  server's own trace, and the body is sized by asking and correcting until the stream comes to the
+  window and 1,452 bytes, a body of 3,332 bytes beside a HEADERS frame of 165, then 1,453, a body of
+  3,333 (the HEADERS under the quarter of the window whose reading would grant credit). At 1,452 the
+  flush answers and the handler ends uncut; the library is held once its record is logged, and the
+  body arrives whole as the client reads, its 3,332 bytes counted. At 1,453, the library held as the
+  end's flush begins, after the guard's last admission, the server's STREAM_DATA_BLOCKED names the
+  window, no record is logged, and the client's going away ends the response cut. A quic-go upgrade
+  is checked by this case: with `canBufferStreamFrame`'s bound one byte wider, in a whole copy of the
+  module through an alternate go.mod (`-modfile`, since the go command refuses an overlay of the
+  module cache), the 1,453 case went red, its record uncut, while the 1,452 case, and both cases over
+  the copy unwidened, stayed green.
+- **The end's renewer is joined whatever its flush does.** A panic out of the end's flush, or out
+  of its admission, skipped the renewer's stop and join, so the renewer ran on and extended the
+  finished response's write deadline at its next confirming poll: over HTTP/1.1 keep-alive, the
+  connection's next request; over HTTP/2, a stream the server had released. The stop and the join
+  run in a deferred call around the flush (`TestAFlushThatPanicsLetsTheRenewerGo`).
+- **A response no body of which reaches the wire is never cut.** The end decided on `status != 0`,
+  so a HEAD, a 304 or a 204 the library was held over after its headers was aborted with no body to
+  stop. `countingWriter.bodied` decides now (not a HEAD, and a status of 200 or more but 204 and
+  304): the end flushes such a response with no hold asked and lifts its deadline, and the counting
+  writer asks no hold of its writes, which the transport suppresses (a HEAD's 416 error text), and
+  counts none (`TestAResponseWithNoBodyIsNeverCut` at the guard;
+  `TestAHeadIsAnsweredWholeWhenTheLibraryIsHeldAfterItsHeaders` through a real client, a HEAD's 200
+  and its 416 for a range past the file, the library held after `WriteHeader`).
+- **A panic the recoverer takes is no completed download.** The recoverer logs a panic that is not
+  an abort and returns, and `recordRequest` then wrote `download_complete` and a throughput sample
+  for a 200 or 206 of 2 MiB or more. The recoverer marks the request log's writer unflushed wherever
+  that writer is its own, outside its `wroteHeader` branch, so a recovered panic's line and sample go
+  with direct media off as well (`TestARecoveredPanicIsNoCompletedDownload`: a transport that panics
+  past 2 MiB; one 200 record, the panic logged with its value, no line, the sample count unchanged).
+- **bridge doctor ties the metrics socket to its data dir's serve by an instance, never a pid.**
+  `server.pid` outlives a kill and a crash, so a process that inherits the pid it records and
+  listens at the path was read as serve, and a peer in another pid namespace reads as pid 0. At each
+  start serve draws an instance (16 random bytes, hex) and records it in its data dir,
+  `direct-media-instance`, 0600, replaced whole (`atomicwrite.WriteBytesInExisting`) before the
+  socket binds; the metrics document carries it (`instance`); the doctor asks the socket for its
+  document, reads the record, and compares them. The same is verified. Another, or none in the
+  document, is a listener that is not this data dir's bridge, a warn. No record leaves it
+  unverified, and so does a socket that answers this user no document, as it answers every user but
+  root. A dial that fails keeps its fail. A pid of 0 needs nothing of its own, since no pid is read.
+  Where this user may not reach the socket's path (a directory it may not search, a stale socket
+  nothing listens on), the line says whether the socket serves is not verified, never that it
+  answers. `PeerPID` goes, and `PeerUID` is as it was before it
+  (`TestBridgeDoctorTiesTheMetricsSocketToTheServeOfItsDataDir`, seven cases;
+  `TestADirectMediaStartHoldsItsLibraryAndServesItsMetrics` reads a real start's record and
+  document).
+- **The tests.** `TestAnHTTP2TailWaitingForFlowControlIsCutAtTheBodysEnd` keeps waiting for the
+  server's reset, its `:status` 206 decoded, and loses the hold it placed, which its expired
+  confirmation made no part of its cut;
+  `TestAnHTTP2TailItsClientResetsIsCutWhereTheLibraryIsHeld` holds the library on a fresh
+  confirmation as the headers come and resets the stream from the client, so the hold alone makes
+  the failed flush a cut. The real client's HTTP/2 stream window is 64 KiB
+  (`http.HTTP2Config.MaxReceiveBufferPerStream`): before it the client read ahead of the test into
+  a stream buffer of 4 MiB, and a sleep between its first 64 KiB and the hold let it read 32 to 128
+  KiB past the hold at 100 ms, 288 KiB to the whole file at 500 ms, and 0.7 to 1.3 MiB at 2 s (three
+  runs each, the case red from 500 ms on); with the window it read 98,304 bytes past the hold at
+  every sleep, the window and the one 32 KiB write under way. The console's ordinary disconnect
+  (`TestAConsoleFlushThatFailsAsAClientGoneIsNoCut`), its matrix's total counts beside each class's
+  (`TestEachRowOfTheTableIsServedAndCountedOnTheConsolesRoutes`), and a held snapshot published
+  while a flush waits, held to no cut once that flush answers nil
+  (`TestAFlushHeldAcrossAConfirmingPollEndsTheBodyWhole`), are cases too.
+
+Red first: the new cases, predicted in writing, ran against 04204311's code and went red as
+predicted, then green. `TestAFlushThatPanicsLetsTheRenewerGo` (the renewer left running);
+`TestAResponseWithNoBodyIsNeverCut`'s three cases (each cut, the HEAD's 416 at its write);
+`TestAHeadIsAnsweredWholeWhenTheLibraryIsHeldAfterItsHeaders`'s two (no answer, each response
+aborted); `TestARecoveredPanicIsNoCompletedDownload` (the line written, a throughput sample
+observed); six of `TestBridgeDoctorTiesTheMetricsSocketToTheServeOfItsDataDir`'s seven cases (the
+pid's tie, which data dirs recording no pid left unverified, and an unreachable path said as a
+socket that answers), its seventh, an instance left with nothing listening, green as predicted;
+and `TestARealClientSeesTheCutAsAnIncompleteResponse`'s HTTP/2 case with a sleep of 500 ms before
+the hold, green with the window. A sleep of 100 ms left that case green at the base, 128 KiB at
+most past the hold, so the sleep was raised to the 500 ms the reading above shows red. Green at the
+base, as predicted: the held snapshot during a nil flush, both HTTP/2 tail cases, the console's
+disconnect and its matrix's totals.
+
+Fifteen controls, predicted in writing, each a mutation of the committed code alone through
+`go test -overlay`, but quic-go's (the alternate go.mod above), its anchor asserted to occur once,
+the tree clean after each; every one went red as predicted, by name, and the predicted greens
+stayed green:
+
+| Control | Red |
+|---|---|
+| the renewer's stop and join back after the flush, in sequence | `TestAFlushThatPanicsLetsTheRenewerGo` |
+| the doctor compares nothing | `TestBridgeDoctorTiesTheMetricsSocketToTheServeOfItsDataDir`, its other bridge's and no-instance cases |
+| the recoverer's mark removed | `TestARecoveredPanicIsNoCompletedDownload` |
+| the end's body test back to the status (two runs) | `TestAResponseWithNoBodyIsNeverCut`, its three cases; `TestAHeadIsAnsweredWholeWhenTheLibraryIsHeldAfterItsHeaders`, both |
+| the writes' body test removed (two runs) | the HEAD's 416, in both of those tests |
+| the hold removed from the HTTP/2 reset case | `TestAnHTTP2TailItsClientResetsIsCutWhereTheLibraryIsHeld` |
+| the flush's second ask of the rule removed | `TestAnHTTP2TailItsClientResetsIsCutWhereTheLibraryIsHeld` and the 1,453 bytes of `TestAnHTTP3ResponseKeepsNoMoreThanItsStreamsPendingFramePastItsFlush` (`TestAnHTTP2TailWaitingForFlowControlIsCutAtTheBodysEnd` green) |
+| the HTTP/2 window removed, a sleep of 500 ms before the hold | `TestARealClientSeesTheCutAsAnIncompleteResponse`, its HTTP/2 case |
+| quic-go's pending frame one byte wider | the 1,453 bytes of `TestAnHTTP3ResponseKeepsNoMoreThanItsStreamsPendingFramePastItsFlush`, its record uncut |
+| the rule asked again after a nil flush | `TestAFlushHeldAcrossAConfirmingPollEndsTheBodyWhole` |
+| every failed flush a cut, on the console | `TestAConsoleFlushThatFailsAsAClientGoneIsNoCut` |
+| the instance kept out of the document | `TestADirectMediaStartHoldsItsLibraryAndServesItsMetrics` |
+| an unreachable path said as a socket that answers | `TestBridgeDoctorTiesTheMetricsSocketToTheServeOfItsDataDir`, that case |
+
+The production change since 04204311 is +53 lines net (+117, -64), within its budget, the removal of
+`PeerPID` among it; the test-only fakes are as they were.
