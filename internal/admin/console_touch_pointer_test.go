@@ -294,6 +294,98 @@ func TestMoresChipLeavesTheTitleItsSquare(t *testing.T) {
 	}
 }
 
+// TestMoresColumnsKeepTheTitlesSquare pins at the source (CON025) that with
+// More open under a coarse pointer from 769px the words' column is the
+// layout's to keep: 104px at least where More takes three rows (the cover's
+// 48, its 12px gap and the title link's 44px square) and 160px where the
+// window is 500px tall or less, where the column holds the times and the
+// seek too (two times past an hour and a 44px seek with their gaps, 155.4px
+// in the rendered font); and that the bridge's volume, fixed while its player
+// is chosen and so disabled, gives More its room. With a classic scrollbar a
+// 1024px player page's bar is 541px, and the column, sized by what the
+// extras left, held the title link's square to 33.5px beside the bridge's
+// chip. The folded bar's columns are as they were. The square and the
+// columns are the browser's measurement, which no Go guard can see.
+func TestMoresColumnsKeepTheTitlesSquare(t *testing.T) {
+	const (
+		wide      = "(any-pointer: coarse) and (min-width: 769px)"
+		wideShort = "(any-pointer: coarse) and (min-width: 769px) and (max-height: 500px)"
+	)
+	for _, c := range []struct{ query, sel, prop, value string }{
+		{wide, ".npbar", "grid-template-columns", "minmax(0, 1fr) auto auto"},
+		{wide, ".npbar.npbar-more", "grid-template-columns", "minmax(104px, 1fr) auto auto"},
+		{wideShort, ".npbar.npbar-more", "grid-template-columns", "minmax(160px, 1fr) auto"},
+		{wide, `.npbar[data-output="bridge"] .np-vol`, "display", "none"},
+	} {
+		if !anyRule(mediaRulesOf(t, "static/player.css", c.query), c.sel, c.prop, c.value) {
+			t.Errorf("%s: %s does not set %s: %s", c.query, c.sel, c.prop, c.value)
+		}
+	}
+	css := cssCommentRe.ReplaceAllString(readFile(t, "static/player.css"), "")
+	// What the cascade gives More's columns is the last declaration: once in the
+	// template's block, then once in the short window's.
+	if got := barDeclarations(css, ".npbar.npbar-more", "grid-template-columns", wide, wideShort); strings.Join(got, " | ") != wide+" | "+wideShort {
+		t.Errorf("More's columns are set in %q, want once in %s's block and then once in its short window's", got, wide)
+	}
+}
+
+// TestMoresSeekTakesAFingerBothWays pins at the source (CON025) that with
+// More open under a coarse pointer from 769px the seek, which the folded bar
+// hides with the times, is shown and takes a finger's 44px in width as in
+// height, and that the times keep their words' width: a time past an hour
+// (h:mm:ss) shrank to its 3.2em minimum and ran its words over the seek, and
+// at 1024 by 500 the seek was 40.9px wide, 25.9px beside a classic scrollbar.
+// No rule from 769px hides the seek or its row with More open. Its width in a
+// window is the browser's measurement, which no Go guard can see.
+func TestMoresSeekTakesAFingerBothWays(t *testing.T) {
+	const wide = "(any-pointer: coarse) and (min-width: 769px)"
+	if !anyRule(mediaRulesOf(t, "static/player.css", wide), ".npbar-more .np-seek", "min-width", "44px") {
+		t.Errorf("%s: More's seek takes no finger's width", wide)
+	}
+	if !anyRule(mediaRulesOf(t, "static/player.css", "(any-pointer: coarse)"), ".np-seek", "height", "44px") {
+		t.Error("(any-pointer: coarse): the seek takes no finger's height")
+	}
+	css := cssCommentRe.ReplaceAllString(readFile(t, "static/player.css"), "")
+	if !anyRule(touchRulesOf(outsideMedia(css)), ".np-time", "flex-shrink", "0") {
+		t.Error("a time shrinks below its words' width, so a time past an hour runs over the seek")
+	}
+	for _, b := range cssMediaBlocks(css, wide) {
+		for _, r := range touchRulesOf(b) {
+			for _, s := range strings.Split(r.sel, ",") {
+				s = strings.TrimSpace(s)
+				hides := r.declares("display", "none") && (strings.HasSuffix(s, ".np-seek") || strings.HasSuffix(s, ".np-scrub"))
+				if hides && !strings.Contains(s, ":not(.npbar-more)") {
+					t.Errorf("%s hides the seek with More open (%s { %s })", wide, s, strings.TrimSpace(r.decl))
+				}
+			}
+		}
+	}
+}
+
+// outsideMedia is css with every @media block, its query included, taken out.
+func outsideMedia(css string) string {
+	var b strings.Builder
+	for {
+		i := strings.Index(css, "@media ")
+		if i < 0 {
+			b.WriteString(css)
+			return b.String()
+		}
+		b.WriteString(css[:i])
+		depth, j := 0, i+strings.Index(css[i:], "{")
+		for ; j < len(css); j++ {
+			if css[j] == '{' {
+				depth++
+			} else if css[j] == '}' {
+				if depth--; depth == 0 {
+					break
+				}
+			}
+		}
+		css = css[min(j+1, len(css)):]
+	}
+}
+
 // barDeclarations is, in source order, the query of every declaration of prop
 // on sel in css's @media blocks whose query is exactly one of queries.
 func barDeclarations(css, sel, prop string, queries ...string) []string {
