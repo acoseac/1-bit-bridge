@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -443,6 +444,84 @@ func TestAReplacementBetweenResolutionAndOpenIsJudgedAsTheFileOpened(t *testing.
 				t.Errorf("served other bytes than the file opened")
 			}
 		})
+	}
+}
+
+// countingRouting is a routing lookup that counts what it is asked.
+type countingRouting struct {
+	inner UPnPRoutingLookup
+	asked int
+}
+
+func (c *countingRouting) GetUPnPRouting(ctx context.Context, p string) (*manifest.UPnPRouting, error) {
+	c.asked++
+	return c.inner.GetUPnPRouting(ctx, p)
+}
+
+// TestARequestForARenditionNeverAsksTheRoutingTable: a request with a
+// variant is a rendition before any routing (the plan's §3.5), so a routed
+// track's path asked with one is never proxied and the table is never
+// asked; without one it is.
+func TestARequestForARenditionNeverAsksTheRoutingTable(t *testing.T) {
+	fx := newDMFixture(t, nil)
+	routing := &countingRouting{inner: fx.srv.upnpRouting}
+	fx.srv.upnpRouting = routing
+	resp, body := fx.do(dmRequest{target: "/v1/download?path=Upstream/ok.flac&variant=" + dmVariant})
+	if routing.asked != 0 || resp.StatusCode == http.StatusOK || bytes.Contains(body, []byte("UPSTREAM")) {
+		t.Fatalf("a rendition's request asked the routing table %d times and answered %d %q", routing.asked, resp.StatusCode, body)
+	}
+	if resp, _ := fx.do(dmRequest{target: "/v1/download?path=Upstream/ok.flac"}); routing.asked != 1 || resp.StatusCode != http.StatusOK {
+		t.Fatalf("the routed track's own request asked %d times and answered %d", routing.asked, resp.StatusCode)
+	}
+}
+
+// TestALaterByteRequestIsJudgedAsTheStateStandsWhenItComes: the facts the
+// signer taught are read at each byte request (the plan's §5.4), under a
+// held hold: a publication fact serves its original pending at once and no
+// longer once its lifetime has passed; a rollback fact above the policy
+// serves it as a rollback, and a policy at its version ends that.
+func TestALaterByteRequestIsJudgedAsTheStateStandsWhenItComes(t *testing.T) {
+	fx := newDMFixture(t, nil)
+	held := heldBy("fair_use")
+	get := func() int {
+		resp, _ := fx.do(dmRequest{target: "/v1/download?path=" + dmSmall})
+		return resp.StatusCode
+	}
+	fx.set(held)
+	fx.learned.RecordPublication("Artist/Album/small.flac", dmSmallLen, goldenModTime.UnixNano())
+	if got := get(); got != http.StatusOK {
+		t.Fatalf("a fetch at once beside a publication fact answered %d, want it served pending", got)
+	}
+	fx.facts.Advance(directmedia.FactLifetime)
+	fx.set(held)
+	if got := get(); got != http.StatusForbidden {
+		t.Fatalf("a fetch past the fact's lifetime answered %d, want the eligible original refused", got)
+	}
+	fx.learned.RecordRollback(43)
+	if got := get(); got != http.StatusOK {
+		t.Fatalf("a fetch beside a rollback fact above the policy answered %d, want it served", got)
+	}
+	fx.set(func(s *directmedia.Snapshot) {
+		held(s)
+		s.Policy.Taken.Version = 43
+	})
+	if got := get(); got != http.StatusForbidden {
+		t.Fatalf("a fetch once a policy at the fact's version is taken answered %d, want the eligible original refused", got)
+	}
+}
+
+// TestACutoffInForceWhoseVersionDoesNotParseRefusesEveryApp: a policy whose
+// cutoff, in force, names a minClientVersion that does not parse is
+// unusable: an app at a valid version is refused 503 policy_unavailable,
+// never served nor told to update.
+func TestACutoffInForceWhoseVersionDoesNotParseRefusesEveryApp(t *testing.T) {
+	fx := newDMFixture(t, nil)
+	fx.set(func(s *directmedia.Snapshot) { s.Policy.Taken.LegacyCutoff.MinClientVersion = "next" })
+	for _, version := range []string{"2.4", "9.9.9"} {
+		resp, _ := fx.do(dmRequest{target: "/v1/download?path=" + dmSmall, version: &version})
+		if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("X-Onebit-Error-Code") != "policy_unavailable" {
+			t.Errorf("an app at %s answered %d %q", version, resp.StatusCode, resp.Header.Get("X-Onebit-Error-Code"))
+		}
 	}
 }
 

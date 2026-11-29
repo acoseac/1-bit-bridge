@@ -149,17 +149,25 @@ func TestTheConsolesByteRoutesRefuseAnEligibleOriginalOfAHeldLibrary(t *testing.
 		{"unconfirmed", nil, directmedia.ConfirmBound + time.Second, http.StatusServiceUnavailable, "policy_unavailable", ""},
 	} {
 		for _, route := range []string{"/api/player/audio", "/api/player/download"} {
-			for _, method := range []string{http.MethodGet, http.MethodHead} {
-				t.Run(c.name+" "+method+" "+route, func(t *testing.T) {
+			for _, q := range []struct {
+				method string
+				header map[string]string
+			}{{http.MethodGet, nil}, {http.MethodGet, map[string]string{"Range": "bytes=0-99"}}, {http.MethodHead, nil}} {
+				method := q.method
+				t.Run(c.name+" "+method+" "+route+" "+q.header["Range"], func(t *testing.T) {
 					p.facts = directmediafake.NewFacts(playerDMAt, nil)
 					p.srv.deps.DirectMedia = directmedia.NewGuard(directmedia.GuardConfig{Facts: p.facts, Polls: p.facts, Now: p.facts.Now,
 						Learned: p.learned, Counters: p.counters, LibraryRoot: p.root, Deadline: directmediafake.AcceptDeadline})
 					p.set(c.change)
 					p.facts.Advance(c.after)
-					w := p.get(method, route+"?path="+playerDMSmall, nil)
-					if w.Code != c.status || w.Header().Get("X-Onebit-Error-Code") != c.code || w.Header().Get("X-Onebit-Error-Scope") != c.scope {
+					w := p.get(method, route+"?path="+playerDMSmall, q.header)
+					status := c.status
+					if status == http.StatusOK && q.header != nil {
+						status = http.StatusPartialContent
+					}
+					if w.Code != status || w.Header().Get("X-Onebit-Error-Code") != c.code || w.Header().Get("X-Onebit-Error-Scope") != c.scope {
 						t.Fatalf("answered %d, code %q, scope %q; want %d %q %q", w.Code, w.Header().Get("X-Onebit-Error-Code"),
-							w.Header().Get("X-Onebit-Error-Scope"), c.status, c.code, c.scope)
+							w.Header().Get("X-Onebit-Error-Scope"), status, c.code, c.scope)
 					}
 				})
 			}
