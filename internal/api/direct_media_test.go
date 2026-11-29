@@ -535,7 +535,7 @@ func within[T any](t *testing.T, ch <-chan T, what string) T {
 	case v := <-ch:
 		return v
 	case <-time.After(guardWait):
-		t.Fatalf("no %s within %s", what, guardWait)
+		t.Fatalf("%s did not come within %s", what, guardWait)
 	}
 	var zero T
 	return zero

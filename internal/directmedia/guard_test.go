@@ -75,7 +75,7 @@ func within[T any](t *testing.T, ch <-chan T, what string) T {
 	case v := <-ch:
 		return v
 	case <-time.After(guardWait):
-		t.Fatalf("no %s within %s", what, guardWait)
+		t.Fatalf("%s did not come within %s", what, guardWait)
 	}
 	var zero T
 	return zero
@@ -98,7 +98,7 @@ func TestAHoldPlacedMidBodyCutsItAtTheNextBoundedWrite(t *testing.T) {
 		t.Fatalf("admitted %+v", d)
 	}
 	done := stream(body, end, bytes.Repeat([]byte{1}, 4*dm.MaxBoundedWrite))
-	within(t, conn.Entered(), "first piece")
+	within(t, conn.Entered(), "the first piece")
 	f.Publish(heldSnapshot(classifyAt, 8))
 	if !conn.Let(guardWait) {
 		t.Fatal("the first piece was never let go")

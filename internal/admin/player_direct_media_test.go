@@ -312,7 +312,7 @@ func receiveWithin[T any](t *testing.T, ch <-chan T, what string) T {
 	case v := <-ch:
 		return v
 	case <-time.After(20 * time.Second):
-		t.Fatalf("no %s within 20s", what)
+		t.Fatalf("%s did not come within 20s", what)
 	}
 	var zero T
 	return zero
