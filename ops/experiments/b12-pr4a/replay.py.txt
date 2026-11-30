@@ -1,0 +1,457 @@
+"""Replay the B728 B12 PR 4a reading-count experiment; README.md beside this
+file is its recipe. Python 3.8 or later, the standard library alone. Run it
+from the root of a checkout:
+
+  python3 -I -B ops/experiments/b12-pr4a/replay.py.txt replay
+  python3 -I -B ops/experiments/b12-pr4a/replay.py.txt watchdog
+
+replay    For each side, base (6d122d3f's test file, the data file beside
+          this one) and head (the checkout's test file), it writes the
+          overlay, builds one -race test binary of internal/player/playback
+          with it, runs each of the 32 named cases alone, and checks each
+          against its prediction: its status and the binary's exit status,
+          its failing assertions (how many, and the count each reports), and
+          its releases (how many, and what let each go); then each side's
+          totals, 157 releases. Exit 0 when every check holds, else 1.
+watchdog  Builds the head's overlay with one release point suppressed (the
+          generator's suppress parameter, "panic-drain": the panic case's
+          joinedWithin removed, so nothing lets its reading go), runs that
+          case alone by invoking the binary directly, and checks that the
+          watchdog expired, the case failed and the binary exited non-zero.
+          It earns no red-first credit: the replay's runs are the credited
+          ones.
+
+Everything it writes is under .tmp/b12-pr4a-replay in the checkout, TMPDIR
+and GOTMPDIR included. It runs go with GOTOOLCHAIN=go1.27.3 and GOPROXY=off,
+so that toolchain and the module's dependencies must be in the module cache
+first (README.md, "What the replay needs").
+"""
+import collections
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+PKG = "internal/player/playback"
+WORK = os.path.join(ROOT, ".tmp", "b12-pr4a-replay")
+TAGS = "ts_omit_webclient,ts_omit_debugeventbus"
+TOOLCHAIN = "go1.27.3"
+EXE = ".exe" if os.name == "nt" else ""
+
+# The files the experiment is defined on, by their Git blob ids: the base
+# test file (6d122d3f's, the data file beside this one), the head's, and the
+# two production files the overlay instruments, the same at 6d122d3f and at
+# the head (every other file of the package is as at 6d122d3f too, but the
+# test file).
+BASE_TEST = os.path.join(HERE, "dsd_check_gate_test.go.txt")
+BLOBS = {
+    BASE_TEST: "8aa0cb0dfef56026feebb7fd38aa6e725130b8f7",
+    os.path.join(ROOT, PKG, "dsd_check_gate_test.go"): "3391fc61021cb1a3bddb1d16c8dfba6c7fff66ae",
+    os.path.join(ROOT, PKG, "dsd_check.go"): "85a52d296602fdb9432c172344d27c51701acae7",
+    os.path.join(ROOT, PKG, "backend.go"): "9c8839360bf44f0c328f25294370c30d453497aa",
+}
+
+# The overlay's added production file: each reading of the policy on a
+# backend the running case armed gets a fresh gate before its send, and is
+# held past the send, before its goroutine returns and gives its count back,
+# until the gate is let go. The causes: "snapshot", a read of the count
+# (Running or Stats, after the read) under the mode snapshot; "wait", Wait,
+# once it has read b.zero and b.live, under either mode; "named", the test's
+# call at a named point; "watchdog", past handshakeBound. Nothing else lets a
+# reading go.
+REGISTRY = '''package playback
+
+import (
+	"sync"
+	"time"
+)
+
+// handshakeBound is the watchdog's bound on a held reading.
+const handshakeBound = 10 * time.Second
+
+type handshakeGate struct {
+	ch           chan struct{}
+	once         sync.Once
+	by           string
+	waitLive     int
+	waitReturned bool
+	timer        *time.Timer
+}
+
+type handshakeArmed struct {
+	mode  string
+	gates []*handshakeGate
+}
+
+var (
+	handshakeMu sync.Mutex
+	handshakeOn = map[*Backend]*handshakeArmed{}
+)
+
+func handshakeArm(b *Backend, mode string) {
+	handshakeMu.Lock()
+	handshakeOn[b] = &handshakeArmed{mode: mode}
+	handshakeMu.Unlock()
+}
+
+// handshakeGateFor is a fresh gate for one reading, armed before its send;
+// nil unless the running case armed b.
+func handshakeGateFor(b *Backend) *handshakeGate {
+	handshakeMu.Lock()
+	defer handshakeMu.Unlock()
+	a := handshakeOn[b]
+	if a == nil {
+		return nil
+	}
+	g := &handshakeGate{ch: make(chan struct{})}
+	g.timer = time.AfterFunc(handshakeBound, func() { handshakeLet(g, "watchdog", 0) })
+	a.gates = append(a.gates, g)
+	return g
+}
+
+func handshakeLet(g *handshakeGate, by string, live int) bool {
+	let := false
+	g.once.Do(func() {
+		g.by, g.waitLive, let = by, live, true
+		close(g.ch)
+	})
+	return let
+}
+
+func handshakeHold(g *handshakeGate) {
+	if g == nil {
+		return
+	}
+	<-g.ch
+	g.timer.Stop()
+}
+
+func handshakeGates(b *Backend) (*handshakeArmed, []*handshakeGate) {
+	handshakeMu.Lock()
+	defer handshakeMu.Unlock()
+	a := handshakeOn[b]
+	if a == nil {
+		return nil, nil
+	}
+	return a, append([]*handshakeGate(nil), a.gates...)
+}
+
+// handshakeSnapshot is a read of the count, after the read.
+func handshakeSnapshot(b *Backend) {
+	if a, gs := handshakeGates(b); a != nil && a.mode == "snapshot" {
+		for _, g := range gs {
+			handshakeLet(g, "snapshot", 0)
+		}
+	}
+}
+
+// handshakeRelease is the test's named release point.
+func handshakeRelease(b *Backend) {
+	_, gs := handshakeGates(b)
+	for _, g := range gs {
+		handshakeLet(g, "named", 0)
+	}
+}
+
+// handshakeWaitRelease is Wait's release, once it has read b.zero and b.live.
+func handshakeWaitRelease(b *Backend, live int) []*handshakeGate {
+	_, gs := handshakeGates(b)
+	var let []*handshakeGate
+	for _, g := range gs {
+		if handshakeLet(g, "wait", live) {
+			let = append(let, g)
+		}
+	}
+	return let
+}
+
+func handshakeWaitReturned(gs []*handshakeGate) {
+	handshakeMu.Lock()
+	defer handshakeMu.Unlock()
+	for _, g := range gs {
+		g.waitReturned = true
+	}
+}
+'''
+
+# The overlay's added test file: a case arms its backend when
+# BRIDGE_HANDSHAKE names a mode, and its cleanup waits for each of its
+# readings' gates, prints what let each go, and fails the case for one the
+# watchdog let go, or one Wait let go without having read it counted or
+# without returning.
+ARMING = '''package playback
+
+import (
+	"fmt"
+	"os"
+	"testing"
+)
+
+// handshakeArmT arms b for the running case when BRIDGE_HANDSHAKE names a
+// mode, and at the case's end fails it for a reading the watchdog let go, or
+// one Wait let go without waiting for it.
+func handshakeArmT(t *testing.T, b *Backend) {
+	mode := os.Getenv("BRIDGE_HANDSHAKE")
+	if mode == "" {
+		return
+	}
+	handshakeArm(b, mode)
+	t.Cleanup(func() {
+		_, gs := handshakeGates(b)
+		for i, g := range gs {
+			<-g.ch
+			handshakeMu.Lock()
+			by, live, ret := g.by, g.waitLive, g.waitReturned
+			handshakeMu.Unlock()
+			fmt.Fprintf(os.Stderr, "handshake: %s: reading %d let go by %s (Wait read %d counted, returned %v)\\n", t.Name(), i, by, live, ret)
+			switch {
+			case by == "watchdog":
+				t.Errorf("handshake: reading %d held past the watchdog's %v bound, never released", i, handshakeBound)
+			case by == "wait" && (live < 1 || !ret):
+				t.Errorf("handshake: reading %d let go by Wait, which read %d counted and returned %v", i, live, ret)
+			}
+		}
+	})
+}
+'''
+
+# The production files' instruments: the reading's gate, armed before its
+# send and held after it (dsd_check.go); the count's reads and Wait as release
+# points (backend.go). Each anchor must occur once.
+PROD = {
+    "dsd_check.go": [
+        ('\t\t\t_, err := b.refreshDSDWithin(ctx, req.Stop, "a DSD check\'s admission")\n\t\t\tread <- err\n',
+         '\t\t\t_, err := b.refreshDSDWithin(ctx, req.Stop, "a DSD check\'s admission")\n'
+         '\t\t\tg := handshakeGateFor(b)\n\t\t\tread <- err\n\t\t\thandshakeHold(g)\n'),
+    ],
+    "backend.go": [
+        ("func (b *Backend) Running() (goroutines, writes int) {\n\tb.gmu.Lock()\n",
+         "func (b *Backend) Running() (goroutines, writes int) {\n\tdefer handshakeSnapshot(b)\n\tb.gmu.Lock()\n"),
+        ("func (b *Backend) Stats() Stats {\n\tb.mu.Lock()\n",
+         "func (b *Backend) Stats() Stats {\n\tdefer handshakeSnapshot(b)\n\tb.mu.Lock()\n"),
+        ("\tz, n := b.zero, b.live\n\tb.gmu.Unlock()\n\tselect {\n\tcase <-z:\n\t\treturn nil\n",
+         "\tz, n := b.zero, b.live\n\tb.gmu.Unlock()\n\tlet := handshakeWaitRelease(b, n)\n\tselect {\n"
+         "\tcase <-z:\n\t\thandshakeWaitReturned(let)\n\t\treturn nil\n"),
+    ],
+}
+# The test file's: the fixture helpers arm the case's backend; at the head
+# the waiting helper lets its reading go at its named point, just before
+# synctest.Wait; the suppression removes the panic case's joinedWithin.
+ARM_HELPERS = [
+    ("\tb.RefreshDSD(true)\n\tb.ToneOutput(true, \"\")\n\treturn b\n}\n",
+     "\tb.RefreshDSD(true)\n\tb.ToneOutput(true, \"\")\n\thandshakeArmT(t, b)\n\treturn b\n}\n"),
+    ("\tb.RefreshDSD(true)\n\treturn b\n}\n", "\tb.RefreshDSD(true)\n\thandshakeArmT(t, b)\n\treturn b\n}\n"),
+]
+NAMED = ("\t\tsynctest.Wait()\n", "\t\thandshakeRelease(b)\n\t\tsynctest.Wait()\n")
+SUPPRESS = {"panic-drain": ("\t\tjoinedWithin(t, b, \"a check whose wait panicked\")\n", "")}
+
+T1 = "TestTheChecksGateReadsTheDeviceSlot"
+T2 = "TestTheCheckWaitsForAProbeOrAToneAmongTheWaiters"
+T3 = "TestAnEndedRequestAdmitsNothing"
+T4 = "TestTheChecksCountIsGivenBackOnEveryWayOut"
+T5 = "TestAStopBeforeTheSlotIsTakenEndsTheAdmission"
+T6 = "TestTheSlotsBoundKeepsTheRefusalsOrder"
+ONE = ": 1 goroutines and 0 writes counted"
+TWO = "a check waiting for the slot: 2 goroutines counted; want the check's"
+GATE_ROWS = ["another key", "a token another reading made", "a tuple the set plays the other way",
+             "a changed token beside a shut gate", "a changed token beside a lease",
+             "a tuple the set plays the other way beside the fence", "the gate as it starts",
+             "the gate shut withheld", "the gate shut for an output gone",
+             "the gate shut for a unit that changed", "the gate shut for a report the engine did not take",
+             "the gate shut for a stale snapshot", "the gate closed by the tones' stop",
+             "a release never confirmed", "a choice's lease", "a session's record", "the device's holder",
+             "another check"]
+
+# The 32 named cases: (test, subtest, the text the base's failing assertion
+# ends with, how many such assertions fail at the base, how many case runs it
+# makes, the base's releases by cause, the head's).
+CASES = [(T1, r.replace(" ", "_"), r + ONE, 1, 1, {"snapshot": 1}, {"wait": 1}) for r in GATE_ROWS] + [
+    (T1, "a_read_side_that_names_no_DAC", "no DAC" + ONE, 1, 1, {"snapshot": 1}, {"wait": 1}),
+    (T2, "a_probe_that_ends", TWO, 1, 1, {"snapshot": 1}, {"named": 1}),
+    (T2, "a_probe_past_ProbeWait", TWO, 1, 1, {"snapshot": 1}, {"named": 1}),
+    (T2, "a_tone,_ended_and_past_ToneYield", TWO, 1, 1, {"snapshot": 1}, {"named": 1}),
+    (T2, "its_request's_end", TWO, 1, 1, {"snapshot": 1}, {"named": 1}),
+    (T3, "as_the_probe_it_waits_for_ends", "as the probe it waits for ends" + ONE, 32, 32, {"snapshot": 32}, {"wait": 32}),
+    (T3, "as_its_wait's_bound_passes", "as its wait's bound passes" + ONE, 32, 32, {"snapshot": 32}, {"wait": 32}),
+    (T4, "a_panic_in_its_wait_for_a_probe", "a check whose wait panicked left 1 goroutines and 0 writes counted",
+     1, 1, {"snapshot": 1}, {"wait": 1}),
+    # The one fixture that spawns two readings: a refusal, then an admission.
+    (T4, "a_refusal,_then_an_admission", "a refused check left 1 goroutines and 0 writes counted",
+     1, 1, {"snapshot": 1, "wait": 1}, {"wait": 2}),
+    (T5, "while_it_waits_for_the_probe", "a stop while it waits for the probe" + ONE, 1, 1, {"snapshot": 1}, {"wait": 1}),
+    (T5, "as_the_probe_it_waits_for_ends", "a stop ready beside the probe's end" + ONE, 32, 32, {"snapshot": 32}, {"wait": 32}),
+    (T6, "a_token_another_reading_made_while_it_waits", "a token another reading made while it waits" + ONE,
+     1, 1, {"snapshot": 1}, {"wait": 1}),
+    (T6, "the_token_it_asked_with", "the token it asked with" + ONE, 1, 1, {"snapshot": 1}, {"wait": 1}),
+    (T6, "the_bound_and_the_probe's_end_ready_together", "the bound and the probe's end ready together" + ONE,
+     32, 32, {"snapshot": 32}, {"wait": 32}),
+]
+TOTALS = {"base": {"snapshot": 156, "wait": 1}, "head": {"wait": 153, "named": 4}}
+WATCHDOG_CASE = (T4, "a_panic_in_its_wait_for_a_probe")
+
+
+def blob(path):
+    data = open(path, "rb").read()
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def go_env():
+    tmp = os.path.join(WORK, "tmp")
+    os.makedirs(tmp, exist_ok=True)
+    env = dict(os.environ, GOTOOLCHAIN=TOOLCHAIN, GOPROXY="off", GOFLAGS="", TMPDIR=tmp, GOTMPDIR=tmp)
+    env.pop("BRIDGE_HANDSHAKE", None)
+    return env
+
+
+def check_inputs():
+    ok = True
+    for path, want in BLOBS.items():
+        got = blob(path)
+        print(f"input {os.path.relpath(path, ROOT)}: blob {got}" + ("" if got == want else f", WANT {want}"))
+        ok &= got == want
+    v = subprocess.run(["go", "version"], cwd=ROOT, env=go_env(), capture_output=True, text=True)
+    print("toolchain:", (v.stdout + v.stderr).strip())
+    ok &= v.returncode == 0 and (TOOLCHAIN + " ") in v.stdout
+    if not ok:
+        sys.exit("replay: the inputs are not the ones the experiment is defined on")
+
+
+def patch(text, old, new, what):
+    if text.count(old) != 1:
+        sys.exit(f"replay: {what}: its anchor occurs {text.count(old)} times")
+    return text.replace(old, new)
+
+
+def generate(side, suppress=None):
+    """Write side's overlay (base or head) under WORK/<side>[-<suppress>]/ and
+    return its directory."""
+    out = os.path.join(WORK, side + ("-" + suppress if suppress else ""))
+    os.makedirs(out, exist_ok=True)
+    replace = {}
+    for name, edits in PROD.items():
+        text = open(os.path.join(ROOT, PKG, name)).read()
+        for old, new in edits:
+            text = patch(text, old, new, name)
+        open(os.path.join(out, name), "w").write(text)
+        replace[os.path.join(ROOT, PKG, name)] = os.path.join(out, name)
+    for name, body in (("zz_handshake.go", REGISTRY), ("zz_handshake_test.go", ARMING)):
+        open(os.path.join(out, name), "w").write(body)
+        replace[os.path.join(ROOT, PKG, name)] = os.path.join(out, name)
+    text = open(BASE_TEST if side == "base" else os.path.join(ROOT, PKG, "dsd_check_gate_test.go")).read()
+    for old, new in ARM_HELPERS:
+        text = patch(text, old, new, "the fixture helpers")
+    if side == "head":
+        text = patch(text, *NAMED, what="the named point")
+    if suppress:
+        text = patch(text, *SUPPRESS[suppress], what="the suppression " + suppress)
+    open(os.path.join(out, "dsd_check_gate_test.go"), "w").write(text)
+    replace[os.path.join(ROOT, PKG, "dsd_check_gate_test.go")] = os.path.join(out, "dsd_check_gate_test.go")
+    open(os.path.join(out, "overlay.json"), "w").write(json.dumps({"Replace": replace}, indent=2) + "\n")
+    return out
+
+
+def build(out):
+    binary = os.path.join(out, "playback.test" + EXE)
+    cmd = ["go", "test", "-c", "-race", "-tags", TAGS, "-overlay", os.path.join(out, "overlay.json"),
+           "-o", binary, "./" + PKG + "/"]
+    print("$", " ".join(cmd))
+    p = subprocess.run(cmd, cwd=ROOT, env=go_env())
+    if p.returncode != 0:
+        sys.exit(f"replay: the build failed (exit {p.returncode})")
+    return binary
+
+
+def run_case(binary, mode, test, sub):
+    env = go_env()
+    env["BRIDGE_HANDSHAKE"] = mode
+    args = [binary, "-test.run", f"^{test}$/^{sub}$", "-test.count=1", "-test.v", "-test.timeout", "5m"]
+    p = subprocess.run(args, cwd=os.path.join(ROOT, PKG), env=env, capture_output=True, text=True)
+    return p.returncode, p.stdout + p.stderr
+
+
+def read(output, name):
+    """The case's status and duration, its failing assertions, and its
+    releases (cause, the count Wait read, whether Wait returned)."""
+    m = re.search(r"^\s*--- (PASS|FAIL): " + re.escape(name) + r" \(([\d.]+)s\)", output, re.M)
+    status, secs = (m.group(1), float(m.group(2))) if m else ("NO RESULT", 0.0)
+    failing = [l.strip() for l in output.splitlines() if re.match(r"^\s+\w+_test\.go:\d+: ", l)]
+    releases = [(by, int(live), ret == "true") for by, live, ret in re.findall(
+        r"handshake: " + re.escape(name) + r": reading \d+ let go by (\w+) \(Wait read (\d+) counted, returned (\w+)\)",
+        output)]
+    return status, secs, failing, releases
+
+
+def replay():
+    check_inputs()
+    agree, total = True, {}
+    for side, mode in (("base", "snapshot"), ("head", "wait")):
+        binary = build(generate(side))
+        print(f"{side}: BRIDGE_HANDSHAKE={mode}, each case run alone from {PKG}:")
+        print(f"$ BRIDGE_HANDSHAKE={mode} {os.path.relpath(binary, ROOT)} -test.run '^<test>$/^<subtest>$' "
+              "-test.count=1 -test.v -test.timeout 5m")
+        causes = collections.Counter()
+        log = open(os.path.join(WORK, side, "cases.log"), "w")
+        for test, sub, text, times, runs, base_let, head_let in CASES:
+            name = f"{test}/{sub}"
+            code, out = run_case(binary, mode, test, sub)
+            log.write(f"===== {name} (exit {code})\n{out}\n")
+            status, _, failing, releases = read(out, name)
+            let = collections.Counter(by for by, _, _ in releases)
+            causes.update(let)
+            bad_wait = [r for r in releases if r[0] == "wait" and (r[1] < 1 or not r[2])]
+            if side == "base":
+                seen = sum(1 for l in failing if l.endswith(text))
+                ok = status == "FAIL" and code != 0 and seen == times == len(failing) and let == base_let
+            else:
+                seen = 0
+                ok = status == "PASS" and code == 0 and not failing and let == head_let and sum(let.values()) > 0
+            ok = ok and not bad_wait and "watchdog" not in let
+            agree &= ok
+            lets = ", ".join(f"{c} x{n}" for c, n in sorted(let.items())) or "none"
+            print(f"  {'as predicted' if ok else 'DIFFERS     '} {side} {name}: {status}, exit {code}; "
+                  f"failing assertions {len(failing)} (predicted {times if side == 'base' else 0}"
+                  + (f", '{text}' x{seen}" if side == "base" else "") + f"); releases {lets}")
+            if not ok:
+                for l in failing[:4]:
+                    print("      " + l[:220])
+        total[side] = dict(causes)
+        want = TOTALS[side]
+        ok = dict(causes) == want
+        agree &= ok
+        print(f"{side} releases: {sum(causes.values())} in {sum(c[4] for c in CASES)} case runs, "
+              f"{dict(sorted(causes.items()))} ({'as predicted' if ok else 'WANT ' + str(want)})")
+    print("replay:", "as published" if agree else "DIFFERS from the published result")
+    return 0 if agree else 1
+
+
+def watchdog():
+    check_inputs()
+    binary = build(generate("head", suppress="panic-drain"))
+    test, sub = WATCHDOG_CASE
+    name = f"{test}/{sub}"
+    print(f"$ BRIDGE_HANDSHAKE=wait {os.path.relpath(binary, ROOT)} -test.run '^{test}$/^{sub}$' "
+          "-test.count=1 -test.v -test.timeout 5m")
+    code, out = run_case(binary, "wait", test, sub)
+    open(os.path.join(WORK, "head-panic-drain", "case.log"), "w").write(out)
+    status, secs, failing, releases = read(out, name)
+    fail_line = next((l.strip() for l in out.splitlines() if l.strip().startswith(f"--- FAIL: {name} ")), "none")
+    print("exit status:", code)
+    for l in failing:
+        print("diagnostic:", l)
+    print("FAIL line:", fail_line)
+    print("releases:", ", ".join(by for by, _, _ in releases) or "none")
+    ok = (code != 0 and status == "FAIL" and secs >= 10 and [r[0] for r in releases] == ["watchdog"]
+          and any("held past the watchdog's 10s bound, never released" in l for l in failing))
+    print("watchdog:", "expired, the case failed and the binary exited non-zero" if ok else "DIFFERS")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    what = sys.argv[1] if len(sys.argv) > 1 else ""
+    if what not in ("replay", "watchdog"):
+        sys.exit(__doc__)
+    sys.exit(replay() if what == "replay" else watchdog())

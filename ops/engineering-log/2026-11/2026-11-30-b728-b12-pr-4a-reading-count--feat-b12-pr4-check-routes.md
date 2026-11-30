@@ -1,16 +1,17 @@
 ## 2026-11-30 — B728 B12 PR 4a: the check's gate tests wait for its reading's count
 
 Branch `feat/b12-pr4-check-routes` (PR #1564), head `6d122d3f` before this entry's commits: the
-tests, `5d52f992` and `15a8e9fe`, `9a733815`, which added it beside the rule's words, and the
-one that corrects it. CI's gate on the PR's merge ref (`6d122d3f` with main's `230e2cbf`; run
-46320472764, job `test -race (rest)`) failed six cases of
-`internal/player/playback/dsd_check_gate_test.go`. Five were a count read right after a refused
-check, each "N goroutines and 0 writes counted": `TestTheChecksGateReadsTheDeviceSlot/the_gate_shut_for_an_output_gone`,
+tests, `5d52f992` and `15a8e9fe`, `9a733815`, which added it beside the rule's words, and those
+that correct it and publish its experiment. CI's gate on the PR's merge ref (`6d122d3f` with
+main's `230e2cbf`; run 46320472764, job `test -race (rest)`) failed six assertions in five
+subtests of `internal/player/playback/dsd_check_gate_test.go`. Five were a count read right
+after a refused check, each "N goroutines and 0 writes counted": `TestTheChecksGateReadsTheDeviceSlot/the_gate_shut_for_an_output_gone`,
 `TestTheCheckWaitsForAProbeOrAToneAmongTheWaiters/a_probe_past_ProbeWait`, both repetition
 cases of `TestAnEndedRequestAdmitsNothing` and one of
-`TestAStopBeforeTheSlotIsTakenEndsTheAdmission` (its repetition 14). The sixth came before any
-answer: it counted two goroutines while a check still waited for the slot, where the check's one
-was wanted. Each had passed in the runs made before.
+`TestAStopBeforeTheSlotIsTakenEndsTheAdmission` (its repetition 14). The sixth, in
+`a_probe_past_ProbeWait`, which failed twice, came before any answer: it counted two goroutines
+while that check still waited for the slot, where the check's one was wanted. Each had passed in
+the runs made before.
 
 ### The cause
 
@@ -21,8 +22,8 @@ answer on a buffered channel and then returns, and `spawn` counts a goroutine un
 returned (`backend.go:816`; `counted`'s deferred step, `:840`). So the admission can take the
 answer, refuse and return, and its caller read `Running`, while the reading's goroutine is
 between its send and its count's return. Under the race detector's load on CI's runner that
-window was open in five cases at a refusal and, in the sixth, while a check still waited for the
-slot. It is the window the entry of 2026-11-24 named
+window was open at five refusals and, once, while a check still waited for the slot. It is the
+window the entry of 2026-11-24 named
 (`ops/engineering-log/2026-11/2026-11-24-b728-b12-pr-4a-cancelled-refusal--feat-b12-pr4-check-routes.md:81`,
 backlog B1067).
 
@@ -86,12 +87,15 @@ On go1.27.3, under `-race`, the release tags, `TMPDIR` and `GOTMPDIR` under the 
   `TestTheChecksGateReadsTheDeviceSlot`, both of `TestTheChecksCountIsGivenBackOnEveryWayOut`,
   and three single cases of `TestAStopBeforeTheSlotIsTakenEndsTheAdmission` and
   `TestTheSlotsBoundKeepsTheRefusalsOrder`) and at all 32 repetitions of the four repetition
-  cases, and "2 goroutines counted; want the check's" in the four waiting cases; its readings
-  were let go by the count's read (156) and by `Wait` (1). At the head each passed, its readings
+  cases, and "2 goroutines counted; want the check's" in the four waiting cases. The 32 cases
+  make 156 case runs and 157 readings, `a_refusal,_then_an_admission` spawning two: at the base
+  let go by the count's read (156) and by `Wait` (1); at the head each case passed, its readings
   let go by `Wait`, each having read its reading counted and then returned (153), and at the
-  named point (4). The watchdog let none go. An earlier version also let a held reading go after
-  300 ms with nobody reading its count, so an old assertion run late could pass there: this one
-  replaces it.
+  named point (4). The watchdog let none go. The recipe, its program and the base test file as
+  data, is `ops/experiments/b12-pr4a/README.md`. The 300 ms release belonged only to a
+  superseded version of this experiment, never to the committed tests: its overlay let a held
+  reading go after 300 ms with nobody reading its count, so an old assertion run late could pass
+  there.
 - Controls, predicted before their runs, each as predicted: with `Check` counting a goroutine,
   held until the next read of the count, before its `bad_request` refusal, the four malformed
   requests failed at the zero ("refused before any reading: 1 goroutines and 0 writes counted"),
@@ -99,7 +103,10 @@ On go1.27.3, under `-race`, the release tags, `TMPDIR` and `GOTMPDIR` under the 
   waiter counted until its reading returns, the held reading's first snapshot failed ("1
   waiters"), where `9a733815`'s order, the slot read only after the join, passed; and at the
   head with the panic case's `joinedWithin` removed, that case failed at the watchdog ("held past
-  the watchdog's 10s bound, never released"), the case beside it passing.
+  the watchdog's 10s bound, never released"), the case beside it passing. That proof, the
+  recipe's `watchdog`, runs the binary directly: it exited 1 with the case's FAIL line (10.03 s).
+  At its bound the watchdog records its cause and closes the gate, which lets the reading go so
+  the run can end; the case's cleanup, waiting on that gate, then fails the case.
 - The stress, beside it: the base's tests (`6d122d3f`'s file, by overlay) and the change's
   (`5d52f992`), two `-race` test binaries built once, four lanes of each running at the same
   time, 50 runs a lane (200 a binary), each lane at `GOMAXPROCS=2`, beside eight busy
