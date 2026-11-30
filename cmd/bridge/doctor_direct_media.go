@@ -97,8 +97,8 @@ const asRootAndAsTheBridge = "run bridge doctor as root to verify the metrics so
 // framing alone takes its body past the budget is read no further. The
 // bridge's own answer, measured, is a head of 134 bytes and an 839-byte
 // body sent with its length in an ordinary state, and a head of 141 bytes
-// and a 2,255-byte body sent chunked, 2,267 bytes on the wire, in a held
-// state at its widest.
+// and a 2,255-byte body sent chunked, 2,267 bytes on the wire, for a
+// document built wider than any held state serve answers.
 func metricsSocketFound(path, dataDir string, dial func(network, address string, timeout time.Duration) (net.Conn, error)) (serves bool, note, hint string) {
 	c, err := dial("unix", path, time.Second)
 	if errors.Is(err, fs.ErrPermission) {
