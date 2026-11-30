@@ -108,10 +108,11 @@ exiting 0, with no failing assertion. Releases are by cause.
 | `TestTheSlotsBoundKeepsTheRefusalsOrder/a_token_another_reading_made_while_it_waits`, `/the_token_it_asked_with` | `<case>: 1 goroutines and 0 writes counted`, 1 | snapshot 1 | wait 1 |
 | `TestTheSlotsBoundKeepsTheRefusalsOrder/the_bound_and_the_probe's_end_ready_together` (32 repetitions) | `<case>: 1 goroutines and 0 writes counted`, 32 | snapshot 32 | wait 32 |
 
-The program holds the exact names, lines and counts (`CASES`). The 32 cases make 156 case runs
-(28 run once, four 32 times) and 157 readings, `a_refusal,_then_an_admission` spawning two: at
-the base 156 let go by the snapshot and one by `Wait`; at the head 153 by `Wait`, each having
-read its reading counted and then returned, and four at the named points; none by the watchdog.
+The program holds the case names and the predicted assertion suffixes and counts (`CASES`). The
+32 cases make 156 case runs (28 run once, four 32 times) and 157 readings,
+`a_refusal,_then_an_admission` spawning two: at the base 156 let go by the snapshot and one by
+`Wait`; at the head 153 by `Wait`, each having read its reading counted and then returned, and
+four at the named points; none by the watchdog.
 
 ## Reading the output
 
@@ -119,11 +120,11 @@ read its reading counted and then returned, and four at the named points; none b
 `as predicted` or `DIFFERS`, the side, the case, its status, the binary's exit status, its
 failing assertions against the prediction, and its releases by cause; then each side's totals
 and `replay: as published`, exiting 0, or `DIFFERS`, exiting 1. A case is credited only when
-all of these hold: its status and the binary's exit status as predicted, exactly the predicted
-failing assertions (none at the head), its releases exactly as the table gives them (a PASS
-with no release fails), every release by `Wait` having read a positive count and returned, and
-no release by the watchdog. The full output of every case is in
-`.tmp/b12-pr4a-replay/<side>/cases.log`.
+all of these hold: its status and the binary's exit status as predicted, its failing
+assertions the predicted count, each ending with the predicted suffix (none at the head), its
+releases exactly as the table gives them (a PASS with no release fails), every release by
+`Wait` having read a positive count and returned, and no release by the watchdog. The full
+output of every case is in `.tmp/b12-pr4a-replay/<side>/cases.log`.
 
 ## The watchdog, proven once on purpose
 
@@ -160,3 +161,9 @@ replay: as published
 
 exiting 0, with no release by the watchdog in either side's `cases.log`; `watchdog` printed the
 lines above and exited 0.
+
+Up to `6729a054` nothing kept the four inputs' line ends: a checkout made with
+`core.autocrlf=true` (Git for Windows' default) wrote them with CRLF, and both commands stopped
+at their check of the blobs, before any build. The commit after `6729a054` names this folder and
+the three package files in `.gitattributes` (`text eol=lf`), which changes none of their bytes,
+so from it on every checkout holds the blobs above, whatever its `core.autocrlf`.

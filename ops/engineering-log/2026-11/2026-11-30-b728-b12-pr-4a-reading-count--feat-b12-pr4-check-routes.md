@@ -103,10 +103,15 @@ On go1.27.3, under `-race`, the release tags, `TMPDIR` and `GOTMPDIR` under the 
   waiter counted until its reading returns, the held reading's first snapshot failed ("1
   waiters"), where `9a733815`'s order, the slot read only after the join, passed; and at the
   head with the panic case's `joinedWithin` removed, that case failed at the watchdog ("held past
-  the watchdog's 10s bound, never released"), the case beside it passing. That proof, the
-  recipe's `watchdog`, runs the binary directly: it exited 1 with the case's FAIL line (10.03 s).
-  At its bound the watchdog records its cause and closes the gate, which lets the reading go so
-  the run can end; the case's cleanup, waiting on that gate, then fails the case.
+  the watchdog's 10s bound, never released"). The recipe's `watchdog` is that proof, and runs
+  that case alone, invoking the binary directly, which exited 1 with the case's FAIL line
+  (10.03 s). It does not run the case beside it, `a_refusal,_then_an_admission`, whose pass is
+  shown by the head side of `replay`, where nothing is suppressed: there it passed, its two
+  readings let go by `Wait`. At its bound the watchdog records its cause and closes the gate,
+  which lets the reading go so the run can end; the case's cleanup, waiting on that gate, then
+  fails the case. That order is the experiment's by design, so a reading the watchdog lets go
+  always fails its case and earns no credit, and the proof observed it: one release, by the
+  watchdog, and the case's FAIL line before the binary exited 1.
 - The stress, beside it: the base's tests (`6d122d3f`'s file, by overlay) and the change's
   (`5d52f992`), two `-race` test binaries built once, four lanes of each running at the same
   time, 50 runs a lane (200 a binary), each lane at `GOMAXPROCS=2`, beside eight busy
@@ -152,6 +157,18 @@ On go1.27.3, under `-race`, the release tags, `TMPDIR` and `GOTMPDIR` under the 
 - cmd/bridge's source guards (`TestNoDocblockNamesAnotherDeclaration`,
   `TestEveryCitedTestNameExists`, `TestNoBlankKeepers` and
   `TestEveryBackgroundGoroutineDrainsOnCleanup`) before the commit: ok.
+- The recipe's checkout. The program checks its four inputs by the Git blob ids of their bytes
+  on disk, and up to `6729a054` nothing kept their line ends: a fresh clone of `6729a054` made
+  with `core.autocrlf=true`, Git for Windows' default, wrote all four with CRLF (blobs
+  `b952afef0b77a8b56ce567b10d31a1f785d194b9` for the base test file,
+  `38e666b584dc8bb6e8de8802a4ffbb80589399be` for the head's,
+  `0c60cabf1ac9728f646842bb4e5883469f5c092e` for `dsd_check.go` and
+  `9690d2a9d4c6b774e3e45e6bc3eac43a96674026` for `backend.go`), and `replay` and `watchdog`
+  each printed the four mismatches and the toolchain, go1.27.3 linux/amd64, and exited 1 before
+  any build. `.gitattributes` now keeps the recipe's folder and the three package files LF on
+  every checkout (`text eol=lf`), which changes none of their blobs, none holding a carriage
+  return; and the program reads and writes its text as UTF-8, writing LF line ends, whatever the
+  platform.
 
 ### What stays open
 

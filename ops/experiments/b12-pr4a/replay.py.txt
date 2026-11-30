@@ -313,7 +313,8 @@ def check_inputs():
         got = blob(path)
         print(f"input {os.path.relpath(path, ROOT)}: blob {got}" + ("" if got == want else f", WANT {want}"))
         ok &= got == want
-    v = subprocess.run(["go", "version"], cwd=ROOT, env=go_env(), capture_output=True, text=True)
+    v = subprocess.run(["go", "version"], cwd=ROOT, env=go_env(), capture_output=True, text=True,
+                       encoding="utf-8")
     print("toolchain:", (v.stdout + v.stderr).strip())
     ok &= v.returncode == 0 and (TOOLCHAIN + " ") in v.stdout
     if not ok:
@@ -333,24 +334,26 @@ def generate(side, suppress=None):
     os.makedirs(out, exist_ok=True)
     replace = {}
     for name, edits in PROD.items():
-        text = open(os.path.join(ROOT, PKG, name)).read()
+        text = open(os.path.join(ROOT, PKG, name), encoding="utf-8").read()
         for old, new in edits:
             text = patch(text, old, new, name)
-        open(os.path.join(out, name), "w").write(text)
+        open(os.path.join(out, name), "w", encoding="utf-8", newline="\n").write(text)
         replace[os.path.join(ROOT, PKG, name)] = os.path.join(out, name)
     for name, body in (("zz_handshake.go", REGISTRY), ("zz_handshake_test.go", ARMING)):
-        open(os.path.join(out, name), "w").write(body)
+        open(os.path.join(out, name), "w", encoding="utf-8", newline="\n").write(body)
         replace[os.path.join(ROOT, PKG, name)] = os.path.join(out, name)
-    text = open(BASE_TEST if side == "base" else os.path.join(ROOT, PKG, "dsd_check_gate_test.go")).read()
+    text = open(BASE_TEST if side == "base" else os.path.join(ROOT, PKG, "dsd_check_gate_test.go"),
+                encoding="utf-8").read()
     for old, new in ARM_HELPERS:
         text = patch(text, old, new, "the fixture helpers")
     if side == "head":
         text = patch(text, *NAMED, what="the named point")
     if suppress:
         text = patch(text, *SUPPRESS[suppress], what="the suppression " + suppress)
-    open(os.path.join(out, "dsd_check_gate_test.go"), "w").write(text)
+    open(os.path.join(out, "dsd_check_gate_test.go"), "w", encoding="utf-8", newline="\n").write(text)
     replace[os.path.join(ROOT, PKG, "dsd_check_gate_test.go")] = os.path.join(out, "dsd_check_gate_test.go")
-    open(os.path.join(out, "overlay.json"), "w").write(json.dumps({"Replace": replace}, indent=2) + "\n")
+    open(os.path.join(out, "overlay.json"), "w", encoding="utf-8", newline="\n").write(
+        json.dumps({"Replace": replace}, indent=2) + "\n")
     return out
 
 
@@ -369,7 +372,8 @@ def run_case(binary, mode, test, sub):
     env = go_env()
     env["BRIDGE_HANDSHAKE"] = mode
     args = [binary, "-test.run", f"^{test}$/^{sub}$", "-test.count=1", "-test.v", "-test.timeout", "5m"]
-    p = subprocess.run(args, cwd=os.path.join(ROOT, PKG), env=env, capture_output=True, text=True)
+    p = subprocess.run(args, cwd=os.path.join(ROOT, PKG), env=env, capture_output=True, text=True,
+                       encoding="utf-8")
     return p.returncode, p.stdout + p.stderr
 
 
@@ -394,7 +398,7 @@ def replay():
         print(f"$ BRIDGE_HANDSHAKE={mode} {os.path.relpath(binary, ROOT)} -test.run '^<test>$/^<subtest>$' "
               "-test.count=1 -test.v -test.timeout 5m")
         causes = collections.Counter()
-        log = open(os.path.join(WORK, side, "cases.log"), "w")
+        log = open(os.path.join(WORK, side, "cases.log"), "w", encoding="utf-8", newline="\n")
         for test, sub, text, times, runs, base_let, head_let in CASES:
             name = f"{test}/{sub}"
             code, out = run_case(binary, mode, test, sub)
@@ -436,7 +440,7 @@ def watchdog():
     print(f"$ BRIDGE_HANDSHAKE=wait {os.path.relpath(binary, ROOT)} -test.run '^{test}$/^{sub}$' "
           "-test.count=1 -test.v -test.timeout 5m")
     code, out = run_case(binary, "wait", test, sub)
-    open(os.path.join(WORK, "head-panic-drain", "case.log"), "w").write(out)
+    open(os.path.join(WORK, "head-panic-drain", "case.log"), "w", encoding="utf-8", newline="\n").write(out)
     status, secs, failing, releases = read(out, name)
     fail_line = next((l.strip() for l in out.splitlines() if l.strip().startswith(f"--- FAIL: {name} ")), "none")
     print("exit status:", code)
