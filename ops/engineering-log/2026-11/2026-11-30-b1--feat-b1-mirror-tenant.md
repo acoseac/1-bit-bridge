@@ -127,6 +127,31 @@ restored from memory, the tracked tree clean after each.
 The runner's first pass of 2a and 2b selected no test (`-run ^(Test)$`) and said ok; both ran
 again over every test of the package (`-run ^(.*)$`), with the results above.
 
+### Checks
+
+On go1.27.3 (`GOTOOLCHAIN=go1.27.3` for every make target), in two build-slot sessions:
+
+- `make fmt` rewrote nothing; `make vet`, and `make vet` for linux/386, linux/arm, windows/amd64 and
+  darwin/arm64, ok; `make docs-check` and `make check-build-tags` ok; `make build-all` ok (33 s).
+- `make test TEST_PKGS='-count=1 ./...'` at `35033eb1`: 94 packages ok, and `cmd/bridge` failed four
+  tests (`TestAMigrationWhoseRecordCannotBeWrittenDoesNotRun`,
+  `TestALateFirstStartOfTheInstalledVersionCompletesItsInstall`,
+  `TestATargetWhoseSettingsAreFixedConfirmsAnInterruptedRollback` and
+  `TestALaterCommandOfTheVersionRolledBackRefusesToMigrateOnceThePreviousVersionBoots`): their
+  helper `latestSchemaPresent` names the table of the ladder's last step, still v62's, so a store a
+  version behind, at v63, held it. `7bbf01df` names v64's `mirror_files`, as the helper's doc asks of
+  a new migration, and `scanner.md`'s migration bullet now says so; the four then passed alone.
+  The whole suite again at `7bbf01df`: 95 packages ok (cmd/bridge 2,071.2 s of its 45 minutes, manifest 1,654.0 s, admin 1,446.6 s, backup 669.6 s).
+- The brief's race run, `go test -tags ts_omit_webclient,ts_omit_debugeventbus -race -count=1
+  ./internal/auth/... ./internal/api/... ./internal/manifest/... ./internal/directmedia/...
+  ./cmd/bridge/...` (`TMPDIR` and `GOTMPDIR` under `.tmp`), at `7bbf01df`: ok (auth 11.7 s, api
+  161.1 s, manifest 1,594.4 s, directmedia 4.0 s, cmd/bridge 1,987.7 s).
+- The touched tests at `-race -count=50`, a lane a package, from `35033eb1` (the cmd/bridge lane's
+  tests call nothing `7bbf01df` changed): ok (auth 114 s, api 633 s, manifest 866 s, mirror 1,289 s,
+  config 5 s, cmd/bridge 964 s).
+- `PROTOCOL.md`'s SHA-256: `4ebe80dc00ac3a6d8a51aa493080f7c1f852020a30da08053035674b279817bf`
+  (362,497 bytes).
+
 ### Follow-ups
 
 - Whichever of this PR and B1004 PR 3b merges second folds `errorCodes` and
