@@ -30,15 +30,15 @@ import (
 func requireTheLatestSchema(t *testing.T, dataDir string, present bool) {
 	t.Helper()
 	if got := latestSchemaPresent(t, dataDir); got != present {
-		t.Errorf("the store has v62's table: %v, want %v", got, present)
+		t.Errorf("the store has v64's table: %v, want %v", got, present)
 	}
 }
 
 // latestSchemaPresent reports whether the store in dataDir has what this
-// build's last migration adds (v62: the waveform_regen_failures table,
-// backlog B652; v61's tracks.correction_key, backlog B489, until then, and
-// v60's sample-kind stat columns and index before it). A new migration
-// names its own here.
+// build's last migration adds (v64: the mirror_files table, backlog B1;
+// v62's waveform_regen_failures table, backlog B652, until then, v61's
+// tracks.correction_key, backlog B489, before it, and v60's sample-kind stat
+// columns and index before that). A new migration names its own here.
 func latestSchemaPresent(t *testing.T, dataDir string) bool {
 	t.Helper()
 	raw, err := sql.Open("sqlite", dsn.File(manifest.DefaultDBPath(dataDir), "_pragma=busy_timeout(5000)"))
@@ -47,7 +47,7 @@ func latestSchemaPresent(t *testing.T, dataDir string) bool {
 	}
 	defer raw.Close()
 	var tables int
-	if err := raw.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'waveform_regen_failures'`).Scan(&tables); err != nil {
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'mirror_files'`).Scan(&tables); err != nil {
 		t.Fatal(err)
 	}
 	return tables == 1
