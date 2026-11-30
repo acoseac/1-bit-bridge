@@ -332,7 +332,9 @@ function wireSearchShortcut() {
     const t = e.target;
     if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
     const input = document.getElementById("player-search-input");
-    if (!input) return; // not on a player page right now
+    // Not on a player page right now, or on one that does not draw the field
+    // (Now Playing): the key is left to the page (CON025).
+    if (!input || input.getClientRects().length === 0) return;
     e.preventDefault();
     input.focus();
     input.select();
@@ -669,6 +671,9 @@ function route() {
     history.replaceState(s, "");
   }
   recordURL(s.key);
+  // Whether this route draws the page shown again (its entry and its view),
+  // as an output's change or a variant job's redraw does, or enters one.
+  const redraw = shown.key === s.key && shown.view === view;
   const here = shown = { key: s.key, view, list: null, ready: false };
   // Whether the page is still this route's: its entry the one shown and its
   // view in the document. A boosted navigation to an operator page pushes its
@@ -797,11 +802,14 @@ function route() {
   //
   // The live region still fires: announcing costs nothing and moving
   // focus is the only part that was wrong. So for a list's name filter
-  // (B1021), whose list keeps the focus in it as it redraws.
+  // (B1021), whose list keeps the focus in it as it redraws: on a redraw of
+  // its own page alone, since another page's view takes the filter out or
+  // brings its own (CON025). And the search field only while the page draws
+  // it, which Now Playing does not.
   const typing = document.activeElement;
-  if (typing !== document.getElementById("player-search-input") && !typing?.classList?.contains("list-filter")) {
-    titleEl.focus({ preventScroll: true });
-  }
+  const kept = typing === document.getElementById("player-search-input") ? typing.getClientRects().length > 0
+    : redraw && !!typing?.classList?.contains("list-filter");
+  if (!kept) titleEl.focus({ preventScroll: true });
   syncNow();
   announce(title);
 

@@ -81,7 +81,13 @@ export function mount() {
   // second link under it nor read twice; elsewhere, and on /now, its album's
   // (paintTitle).
   refs.row = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 768px), (any-pointer: coarse)") : null;
-  refs.row?.addEventListener?.("change", () => keepFocus(render));
+  // Each condition player.css hides a control of the bar's or Now Playing's
+  // by: a change of any keeps the focus on what the bar shows. The row's own
+  // query cannot stand for them: a phone turned from 844px to 390px under a
+  // finger matches it throughout, while 768px folds its Queue (CON025).
+  if (refs.row) for (const q of ["(max-width: 768px)", "(max-width: 640px)", "(any-pointer: coarse)", "(hover: hover)"]) {
+    window.matchMedia(q).addEventListener?.("change", () => keepFocus(render));
+  }
   refs.title = el("span", { class: "np-title" });
   refs.sub = el("span", { class: "np-sub" });
   refs.prev = iconButton("Previous", "prev", () => onPrevious());
@@ -178,15 +184,25 @@ export function mount() {
   refs.queueBtn.classList.add("np-queue-toggle");
   refs.queueBtn.hidden = true;
   refs.queueBtn.setAttribute("aria-expanded", "false");
-  refs.panel = el("div", { class: "np-queue", attrs: { id: "np-queue", role: "region", "aria-label": "The bridge's queue" } });
+  // Focusable, as the menu is, so that an open queue with no live control
+  // holds the focus itself (CON025: open, it covers its own button on Now
+  // Playing, so the focus moves into it).
+  refs.panel = el("div", { class: "np-queue", attrs: { id: "np-queue", role: "region", "aria-label": "The bridge's queue", tabindex: "-1" } });
   refs.panel.hidden = true;
   refs.queueBtn.setAttribute("aria-controls", "np-queue");
   // Escape closes the queue, its focus back on the Queue button (C8).
   refs.panel.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      closeQueue();
-      refs.queueBtn.focus();
-    }
+    if (e.key === "Escape") keepFocus(closeQueue);
+  });
+  // The focus leaving the open queue closes it, as the menu's does, asked
+  // once the move has landed: a redraw that takes out the entry holding it,
+  // which keepFocus puts back inside, closes nothing. The button's own press
+  // keeps the focus, so that its click closes it once.
+  refs.panel.addEventListener("focusout", () => setTimeout(() => {
+    if (!refs.panel.hidden && !refs.panel.contains(document.activeElement)) closeQueue();
+  }));
+  refs.queueBtn.addEventListener("mousedown", (e) => {
+    if (!refs.panel.hidden) e.preventDefault();
   });
 
   buildOutputMenu();
@@ -244,8 +260,11 @@ export function mount() {
   // is left with no panel open and More folded (CON025).
   window.addEventListener("pagehide", () => keepFocus(dock));
 
-  audio.subscribe(() => render());
-  out()?.subscribe(() => render());
+  // What playback and the bridge's states repaint can take out what holds the
+  // focus (the album's link turned to words, a queue entry), as a layout's
+  // change can.
+  audio.subscribe(() => keepFocus(render));
+  out()?.subscribe(() => keepFocus(render));
   setInterval(tick, 500);
 }
 
@@ -264,13 +283,16 @@ function dock() {
 
 /**
  * Runs a change that can hide, fold or take out the node holding the focus
- * (CON025): the menu and the queue, which close, the controls the row folds
- * behind More, More where the three zones do not draw it, and the title's
- * album link where it becomes words under the opener. A focus left on such a
- * node goes to a control the bar shows: the closed panel's own button, else
- * the opener where the title was, else More, which holds what the row folds,
- * else Play, else Output. A focus elsewhere, on a node still shown, or taken
- * by something else meanwhile stays where it is.
+ * (CON025): the menu and the queue, which close, the controls a layout folds
+ * behind More or hides, More where the three zones do not draw it, the
+ * title's album link where it becomes words, and a repaint's. A focus left on
+ * such a node goes, inside the queue while it stays open, to its first live
+ * control, else the panel itself; elsewhere to a control the bar shows and
+ * takes (never a disabled one): the closed panel's own button, else the
+ * opener where the title was, else More, which holds what the row folds, else
+ * Play, else Output. A focus elsewhere, on a node still shown (a control
+ * disabled in place is setDisabled's to give back), or taken by something
+ * else meanwhile stays where it is.
  */
 function keepFocus(change) {
   const had = document.activeElement;
@@ -278,8 +300,14 @@ function keepFocus(change) {
   change();
   const now = document.activeElement;
   if (!from || (now && now !== had && now !== document.body) || shown(had)) return;
+  if (from === refs.panel && !refs.panel.hidden) return focusPanel();
   [from === refs.panel && refs.queueBtn, from === refs.menu && refs.output, from === refs.title && refs.open, refs.more, refs.play, refs.output]
-    .find((n) => n && shown(n))?.focus();
+    .find((n) => n && shown(n) && !n.disabled)?.focus();
+}
+
+/** The open queue's focus: its first live control, else the panel itself. */
+function focusPanel() {
+  ([...refs.panel.querySelectorAll("button")].find((b) => !b.disabled) || refs.panel).focus();
 }
 
 /** Whether a browser lays the node out: in the document, with a box. */
@@ -477,10 +505,13 @@ function onRepeat() {
 
 // ---- The queue panel (§7.5) ----
 
+/** Queue's press: opened, the focus goes into the panel, which covers it on Now Playing. */
 function toggleQueue() {
-  refs.panel.hidden = !refs.panel.hidden;
-  refs.queueBtn.setAttribute("aria-expanded", String(!refs.panel.hidden));
+  if (!refs.panel.hidden) return keepFocus(closeQueue);
+  refs.panel.hidden = false;
+  refs.queueBtn.setAttribute("aria-expanded", "true");
   render();
+  focusPanel();
 }
 
 function closeQueue() {
