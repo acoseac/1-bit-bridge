@@ -905,12 +905,18 @@ class El {
   append(...cs) { for (const c of cs) this.appendChild(typeof c === "string" ? textNode(c) : c); }
   insertBefore(c, ref) { this.appendChild(c); return c; }
   // A focused element taken out of the document leaves the focus on the
-  // body, as a browser's focus fixup does.
+  // body, as a browser's focus fixup does; Chromium tells it first, a
+  // focusout with no element after it, from the element still in place, the
+  // focus on the body already (measured, Chrome 159: CON025).
   removeChild(c) {
+    const d = globalThis.document;
+    const had = d && c.contains(d.activeElement) ? d.activeElement : null;
+    if (had) {
+      d.activeElement = d.body;
+      had.fire("focusout", { relatedTarget: null });
+    }
     this.children = this.children.filter((x) => x !== c);
     c.parentNode = null;
-    const d = globalThis.document;
-    if (d && c.contains(d.activeElement)) d.activeElement = d.body;
     return c;
   }
   remove() { if (this.parentNode) this.parentNode.removeChild(this); }
@@ -5585,11 +5591,10 @@ S.TestTheOpenQueueHoldsTheFocus = async () => {
   opened = await open();
   const held = document.activeElement;
   was = inside();
-  // The entry holding the focus removed: the queue's next revision, and the
-  // focusout a browser may send as it leaves (no element after it).
+  // The entry holding the focus removed by the queue's next revision, which
+  // tells the panel as it leaves (the model's removeChild, as Chromium does).
   r.s.on("GET", ROUTES.queue, async () => ({ body: { epoch: E1, readAt: 5, queueRev: 5, token: 3, selected: 12, entries: coveredQueue.slice(1) } }));
   r.frame(heardAt(12, { revision: 5, queueRev: 5, length: 3 }));
-  panel.fire("focusout", { target: held, relatedTarget: null });
   await settle();
   check("its focused entry removed by the queue's next revision: the panel open, the focus on its first live control, never on the covered Queue",
     was && !panel.hidden && !held.isConnected && buttons().length === 6 && document.activeElement === firstLive(),
