@@ -389,6 +389,12 @@ func TestTheFocusLeavesWhatTheBarFoldsOrHides(t *testing.T) {
 // which the opener does not name, are read in one row too.
 func TestTheOneRowTitleIsLeftToTheOpenersName(t *testing.T) { barScenario(t, 3) }
 
+// TestABrowserRowsAlbumJoinsItsArtistUnderTheTitle (CON025): under this
+// browser's title the bar says the artist and the album where its row names
+// them, as it says the bridge's, and the artist alone where its row names no
+// album (the catalog's rows name none).
+func TestABrowserRowsAlbumJoinsItsArtistUnderTheTitle(t *testing.T) { barScenario(t, 2) }
+
 // TestTheMenuSaysWhatTheBridgesPlayerDoesNotDoAndItsControlsNameIt pins the
 // bar's reasons in words: the output menu's line of what the bridge's player
 // does not do, which Shuffle, Repeat, Mute, the volume and the seek name while

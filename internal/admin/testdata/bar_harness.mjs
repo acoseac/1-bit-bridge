@@ -5427,6 +5427,19 @@ S.TestTheOneRowTitleIsLeftToTheOpenersName = async () => {
     openerOf(r)?.getAttribute("aria-label") === "Now playing", [title.textContent, title.getAttribute("aria-hidden"), openerOf(r)?.getAttribute("aria-label")]);
 };
 
+S.TestABrowserRowsAlbumJoinsItsArtistUnderTheTitle = async () => {
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  // One row naming its album, as the bridge's rows do; the catalog's rows name none.
+  r.audio.playQueue([flac(1, { artist: "Ada Fields", album: "First Light" }), flac(2, { artist: "Ada Fields" })], 0);
+  r.el.metadata(200);
+  await settle();
+  check("a row that names its album: its artist and its album under the title", r.byClass("np-sub").textContent === "Ada Fields — First Light", r.byClass("np-sub").textContent);
+  r.audio.advance(1);
+  await settle();
+  check("a row that names none: its artist alone", r.byClass("np-sub").textContent === "Ada Fields", r.byClass("np-sub").textContent);
+};
+
 S.TestTheMenuSaysWhatTheBridgesPlayerDoesNotDoAndItsControlsNameIt = async () => {
   store.set(OUTPUT_KEY, "bridge");
   const r = await barPage({ latest: playing({ revision: 3, seek: false }) });
