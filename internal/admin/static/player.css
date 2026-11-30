@@ -1809,8 +1809,8 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
 
 /* ---- Now Playing, /now (CON025) ------------------------------------------
  * The bar's own nodes laid out as the page, keyed on the view route() names
- * (#player-view's data-view), which a route or a boost replacing main takes
- * with the view, where a body class would outlive a boost. The head, one row
+ * (#player-view's data-view), which a route, or a boost swapping main's
+ * content, takes with the view, where a body class would outlive a boost. The head, one row
  * (the crumb, then the heading), then the bar fixed in the content well under
  * it: below the shell's top bar (65px) under 1024px, at the sidebar's edge
  * from 1024px, and under the top bar's z-index 30, so its drawer opens over

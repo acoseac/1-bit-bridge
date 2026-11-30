@@ -225,7 +225,8 @@ export function mount() {
   if (typeof ResizeObserver === "function") {
     new ResizeObserver(() => document.documentElement.style.setProperty("--np-bar-h", `${bar.offsetHeight}px`)).observe(bar);
   }
-  // A boost that swaps main runs no route(), so the bar follows /now there too.
+  // A boost swaps main's content (main itself stays, which this observes) and
+  // runs no route(), so the bar follows /now there too.
   const main = document.querySelector("main");
   if (main && typeof MutationObserver === "function") new MutationObserver(() => syncNow()).observe(main, { childList: true });
 

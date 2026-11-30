@@ -776,8 +776,8 @@ function route() {
   const key = routes[section] ? section : "albums";
   const [title, render] = routes[key];
   // The route rendered, named on its view (CON025): player.css keys Now
-  // Playing on it, which a route or a boost replacing main takes with the
-  // view, where a body class would outlive a boost; the bar follows it once
+  // Playing on it, which a route, or a boost swapping main's content, takes
+  // with the view, where a body class would outlive a boost; the bar follows it once
   // the focus is on the heading (below), so the bar moves no focus of its own
   // as it docks.
   view.setAttribute("data-view", key);

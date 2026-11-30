@@ -13,7 +13,8 @@ import (
 // which no Go guard can see.
 
 // nowKey is the selector /now's rules key on: the view route() renders, named
-// on itself, which a route or a boost swap replacing main takes away with it.
+// on itself, which a route, or a boost swapping main's content, takes away with
+// it.
 const nowKey = `#player-view[data-view="now"]`
 
 // queriedRule is a stylesheet's rule with the @media query it sits in, ""
