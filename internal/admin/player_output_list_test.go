@@ -133,18 +133,73 @@ func boostScriptFile(t *testing.T) string {
 
 // TestABarLinkOnAnOperatorPageRendersItsPage (backlog B1061): this browser
 // playing an album, an operator page swapped in through the boost router, and
-// the bar's title, then its cover, followed there: each renders the album,
-// pushes one history entry, leaves the same audio element playing, neither
-// paused nor loaded again, and Back returns to the operator page in one step;
-// and where the boost fails, the router loads the page as it always has,
-// pushing nothing. Until the fix the address changed and the operator page
-// stayed: boot.js's link handler pushed a route that nothing on an operator
-// page renders. The album's tile it starts from, a player link on a player
-// page, asks the server for no page, renders in the player view it began in
-// and pushes one entry (CON025), the listeners in a page load's order.
+// the bar's title followed there: it renders the album, pushes one history
+// entry, leaves the same audio element playing, neither paused nor loaded
+// again, and Back returns to the operator page in one step; and where the
+// boost fails, the router loads the page as it always has, pushing nothing.
+// Until the fix the address changed and the operator page stayed: boot.js's
+// link handler pushed a route that nothing on an operator page renders. The
+// album's tile it starts from, a player link on a player page, asks the
+// server for no page, renders in the player view it began in and pushes one
+// entry (CON025), the listeners in a page load's order. The cover holds no
+// link since Now Playing: its opener's case is
+// TestTheBarsOpenerOpensNowFromAnOperatorPage.
 func TestABarLinkOnAnOperatorPageRendersItsPage(t *testing.T) {
-	listScenario(t, 14, boostScriptFile(t))
+	listScenario(t, 10, boostScriptFile(t))
 }
+
+// TestTheBarsOpenerOpensNowOnAPlayerPage (CON025): this browser playing, the
+// albums scrolled to row 150, the bar's opener renders Now Playing in the
+// same player view with one entry, asking no page of the server and nothing
+// but reads, the audio element called for nothing, its heading focused and
+// its crumb Albums; Back, and its crumb on a second visit, put row 150 back at
+// its delta; its title opens the album with one entry and the album's crumb
+// stays Albums, and opened from that album its crumb is the album, which goes
+// back one entry.
+func TestTheBarsOpenerOpensNowOnAPlayerPage(t *testing.T) {
+	listScenario(t, 11, boostScriptFile(t))
+}
+
+// TestTheBarsOpenerOpensNowFromAnOperatorPage (CON025): from Stats, the
+// bar's opener is the boost router's (backlog B1061's path), rendering Now
+// Playing, its view named now, with one entry and nothing sent, this
+// browser's element playing on uncalled, its crumb Albums since an operator
+// page is never a crumb, and Back returns to Stats in one step; with this
+// browser's output and the bridge's, and with the router's listener added
+// before boot.js's; and with boost off the click is the browser's own load.
+func TestTheBarsOpenerOpensNowFromAnOperatorPage(t *testing.T) {
+	boost := boostScriptFile(t)
+	for _, c := range []struct {
+		name   string
+		checks int
+		args   []string
+	}{
+		{"ThisBrowser", 7, []string{boost}},
+		{"ThisBrowserTheRouterListeningFirst", 7, []string{boost}},
+		{"TheBridgesPlayer", 6, []string{boost}},
+		{"TheBoostRouterOff", 2, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) { listScenario(t, c.checks, c.args...) })
+	}
+}
+
+// TestLeavingNowDocksTheBar (CON025): Back, the crumb, the title and a nav
+// link to Stats, each taken from Now Playing with More and the queue or the
+// output menu open, leave no /now key in the document (the view's name, never
+// a body class a boost would leave behind), fold the bar, close its menu and
+// its queue with every aria-expanded false, and leave the focus on the page's
+// heading, outside the bar.
+func TestLeavingNowDocksTheBar(t *testing.T) { listScenario(t, 12, boostScriptFile(t)) }
+
+// TestNowSaysWhatPlaysOnAColdLoad (CON025): /now loaded afresh with nothing
+// playing and no player offered says Nothing playing, its crumb Albums; with
+// GET now answering after route() the bar hidden then this browser's strip,
+// the page's words following the bar; the bridge's player picked from the
+// strip sends nothing, its opener drawn; stopped with two queued it shows its
+// words, its count, Queue and Play, and its Queue lists them; playing, its
+// artist and album; and a reload keeps Now Playing, this browser's saved
+// queue paused, its row's artist alone and its album's link.
+func TestNowSaysWhatPlaysOnAColdLoad(t *testing.T) { listScenario(t, 11) }
 
 // TestTheBridgesBarLinkOnAnOperatorPageRendersItsPage (backlog B1061): an
 // operator page loaded afresh with the bridge's player chosen and playing an

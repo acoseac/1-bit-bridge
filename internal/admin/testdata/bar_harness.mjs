@@ -4934,14 +4934,16 @@ async function coveredBar() {
   return r;
 }
 
-// coverOf is the bar's cover square: its image, the link around it, and
-// whether it draws the mark of an album with no cover.
+// coverOf is the bar's cover square: its image, any link inside it (none
+// since CON025's Now Playing, the opener over the square opening /now), the
+// title's album link, and whether it draws the mark of an album with no cover.
 const coverOf = (r) => {
   const art = r.byClass("np-art");
   const imgs = findAll(art, (n) => n.tagName === "IMG");
   const a = findAll(art, (n) => n.tagName === "A")[0] || null;
+  const t = findAll(r.byClass("np-title"), (n) => n.tagName === "A")[0] || null;
   return { img: imgs[0] || null, images: imgs.length, src: imgs[0]?.getAttribute("src") || null, href: a?.getAttribute("href") || null,
-    label: a?.getAttribute("aria-label") || null, linked: !!a && !!imgs[0] && a.contains(imgs[0]), mark: art.classList.contains("cover-empty") };
+    album: t?.getAttribute("href") || null, mark: art.classList.contains("cover-empty") };
 };
 
 S.TestTheBarShowsTheCoverOfTheEntryTheBridgePlays = async () => {
@@ -4950,7 +4952,7 @@ S.TestTheBarShowsTheCoverOfTheEntryTheBridgePlays = async () => {
   await settle();
   let c = coverOf(r);
   check("the entry heard: one image, its album's cover at the album page's URL", c.images === 1 && c.src === "/api/library/artwork/local-a1?size=500&v=v1", [c.images, c.src]);
-  check("linked to its album, named for it", c.linked && c.href === "/album/a1" && c.label === "Go to Album a1", [c.linked, c.href, c.label]);
+  check("the square holds no link, its title the link to its album", c.href === null && c.album === "/album/a1", [c.href, c.album]);
   const first = c.img;
   r.frame(heardAt(11, { revision: 5 }));
   await settle();
@@ -4958,13 +4960,13 @@ S.TestTheBarShowsTheCoverOfTheEntryTheBridgePlays = async () => {
   r.frame(heardAt(12, { revision: 6 }));
   await settle();
   c = coverOf(r);
-  check("the next entry heard shows its own cover, linked to its album", c.src === "/api/library/artwork/local-b2?size=500" && c.href === "/album/a2" && c.linked, [c.src, c.href]);
+  check("the next entry heard shows its own cover, its title linked to its album", c.src === "/api/library/artwork/local-b2?size=500" && c.href === null && c.album === "/album/a2", [c.src, c.href, c.album]);
   const shared = c.img;
   r.frame(heardAt(13, { revision: 7 }));
   await settle();
   c = coverOf(r);
-  check("another album with the same cover: the same image, the second album's link and name", c.img === shared && c.linked && c.href === "/album/a3" && c.label === "Go to Album a3",
-    [c.img === shared, c.href, c.label]);
+  check("another album with the same cover: the same image, its title the second album's link", c.img === shared && c.href === null && c.album === "/album/a3",
+    [c.img === shared, c.href, c.album]);
   r.frame(heardAt(14, { revision: 8 }));
   await settle();
   c = coverOf(r);
@@ -4984,7 +4986,7 @@ S.TestACoverThatFailsGivesWayToTheMarkAndOneLeftBehindChangesNothing = async () 
   await settle();
   old?.fire("error");
   let c = coverOf(r);
-  check("an error of the image the bar moved past leaves the current cover", !!old && c.src === "/api/library/artwork/local-b2?size=500" && c.linked && !c.mark, [!!old, c.src, c.mark]);
+  check("an error of the image the bar moved past leaves the current cover", !!old && c.src === "/api/library/artwork/local-b2?size=500" && c.href === null && !c.mark, [!!old, c.src, c.mark]);
   c.img?.fire("error");
   c = coverOf(r);
   check("the current image's error: the mark, with no image and no link", c.images === 0 && c.href === null && c.mark, [c.images, c.href, c.mark]);
@@ -5000,7 +5002,7 @@ S.TestThisBrowserShowsTheCoverOfTheTrackItTookFromTheBridge = async () => {
   r.el.metadata(200);
   await settle();
   let c = coverOf(r);
-  check("a queue this browser built: the queue's cover, linked to the track's album", c.src === "/cover/a" && c.href === "/album/q1" && c.linked, [c.src, c.href]);
+  check("a queue this browser built: the queue's cover, its title linked to the track's album", c.src === "/cover/a" && c.href === null && c.album === "/album/q1", [c.src, c.href, c.album]);
   // The bridge's queue taken, its rows each stating their album's cover.
   r.audio.take({ queue: [flac(3, { albumId: "b2", artworkMBID: "" })], index: 0, position: 0, playing: false }, false);
   await settle();
@@ -5009,7 +5011,7 @@ S.TestThisBrowserShowsTheCoverOfTheTrackItTookFromTheBridge = async () => {
   r.audio.take({ queue: [flac(2, { albumId: "b1", artworkMBID: "local-b1" })], index: 0, position: 0, playing: false }, false);
   await settle();
   c = coverOf(r);
-  check("a track handed over with a cover: its own over the queue's", c.src === "/api/library/artwork/local-b1?size=500" && c.href === "/album/b1" && !c.mark, [c.src, c.href]);
+  check("a track handed over with a cover: its own over the queue's, its title linked to its album", c.src === "/api/library/artwork/local-b1?size=500" && c.href === null && c.album === "/album/b1" && !c.mark, [c.src, c.href, c.album]);
 };
 
 // reloadedBar is reloaded's page with the shipped bar mounted over it, from
@@ -5063,7 +5065,7 @@ S.TestACoverThatFailedIsAskedForAgainOnceTheBarHasShownAnother = async () => {
   r.frame(heardAt(11, { revision: 8 }));
   await settle();
   c = coverOf(r);
-  check("A heard again after B: asked for afresh, linked, the mark gone", c.images === 1 && c.src === "/api/library/artwork/local-a1?size=500&v=v1" && c.linked && !c.mark,
+  check("A heard again after B: asked for afresh, the mark gone, the square holding no link", c.images === 1 && c.src === "/api/library/artwork/local-a1?size=500&v=v1" && c.href === null && !c.mark,
     [c.images, c.src, c.mark]);
 };
 
@@ -5100,8 +5102,8 @@ S.TestTheBridgesEntryTheCatalogNoLongerHoldsShowsTheMark = async () => {
   r.frame(heardAt(11, { revision: 4, length: 5 }));
   await settle();
   let c = coverOf(r);
-  check("first the covered entry: its image, linked to its album", c.images === 1 && c.src === "/api/library/artwork/local-a1?size=500&v=v1" && c.linked && c.href === "/album/a1",
-    [c.images, c.src, c.href]);
+  check("first the covered entry: its image, its title linked to its album", c.images === 1 && c.src === "/api/library/artwork/local-a1?size=500&v=v1" && c.href === null && c.album === "/album/a1",
+    [c.images, c.src, c.album]);
   const reads = r.s.gets(ROUTES.queue).length;
   r.frame(playing({ revision: 5, queueRev: 4, length: 5, selected: 15, track: { ...playing().track, entry: 15, path: "Gone/01 E.flac", title: "E", album: "Gone" },
     anchor: { ...playing().anchor, entry: 15 } }));
@@ -5134,12 +5136,76 @@ S.TestASwitchToThisBrowserShowsTheCoverOfTheTrackThatSurvives = async () => {
     return coverOf(r);
   };
   let c = await move({ tracks: [gone("x1"), { id: "x2", path: "Album/02.flac", track: flac(2, { albumId: "b1", artworkMBID: "local-b1" }) }], selected: 0, position: 30, playing: false });
-  check("the selected entry gone: the next survivor's own cover, linked to its album, never the queue's", c.src === "/api/library/artwork/local-b1?size=500" && c.href === "/album/b1" && !c.mark,
-    [c.src, c.href, c.mark]);
+  check("the selected entry gone: the next survivor's own cover, its title linked to its album, never the queue's", c.src === "/api/library/artwork/local-b1?size=500" && c.href === null && c.album === "/album/b1" && !c.mark,
+    [c.src, c.album, c.mark]);
   c = await move({ tracks: [gone("x3"), { id: "x4", path: "Album/04.flac", track: flac(4, { albumId: "b2", artworkMBID: "" }) }], selected: 0, position: 0, playing: false });
   check("a survivor whose album has no cover: the mark, never the queue's cover", c.images === 0 && c.mark, [c.images, c.src, c.mark]);
   c = await move({ tracks: [gone("x5"), gone("x6")], selected: 0, position: 0, playing: false });
   check("no entry survives: an empty strip, without the mark", c.images === 0 && !c.mark && r.audio.snapshot().track === null, [c.images, c.src, c.mark, r.audio.snapshot().track]);
+};
+
+// ---- CON025 PR 2: the bar's opener of Now Playing ----
+
+// mediaRow stands in for the bar's one-row query (matchMedia), its matches
+// set by the case and its change told to its listeners, as a browser's is.
+function mediaRow(matches) {
+  const mq = { matches, listeners: [], addEventListener(t, fn) { if (t === "change") mq.listeners.push(fn); } };
+  mq.set = (v) => { mq.matches = v; for (const fn of mq.listeners) fn({ matches: v }); };
+  globalThis.matchMedia = () => mq;
+  return mq;
+}
+
+S.TestTheBarsOpenerIsOneLinkToNow = async () => {
+  // A fine pointer from 769px first: the three zones, the opener over the cover alone.
+  const mq = mediaRow(false);
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  await settle();
+  const toNow = () => findAll(r.bar, (n) => n.tagName === "A" && n.getAttribute("href") === "/now");
+  const titleLinks = () => findAll(r.byClass("np-title"), (n) => n.tagName === "A");
+  const opener = toNow()[0] || null;
+  check("the bar holds one link to /now, a player link", toNow().length === 1 && opener.hasAttribute("data-route"), toNow().length);
+  check("not drawn on this browser's empty strip", opener?.hidden === true, opener?.hidden);
+  r.audio.playQueue([flac(1, { albumId: "q1" }), flac(2, { albumId: "q2" })], 0);
+  r.el.metadata(200);
+  await settle();
+  check("drawn with a track, named for it", opener?.hidden === false && opener?.getAttribute("aria-label") === "Now playing: «T1»", [opener?.hidden, opener?.getAttribute("aria-label")]);
+  check("the three zones: the title its album's link beside the opener, the cover holding none",
+    titleLinks().length === 1 && titleLinks()[0].getAttribute("href") === "/album/q1" && findAll(r.byClass("np-art"), (n) => n.tagName === "A").length === 0,
+    [titleLinks().map((a) => a.getAttribute("href")), findAll(r.byClass("np-art"), (n) => n.tagName === "A").length]);
+  mq.set(true);
+  await settle();
+  const links = () => findAll(r.bar, (n) => n.tagName === "A");
+  check("one row: the opener the bar's one link, the title its words alone", links().length === 1 && links()[0] === opener && titleLinks().length === 0 &&
+    r.byClass("np-title").textContent === "T1", [links().map((a) => a.getAttribute("href")), r.byClass("np-title").textContent]);
+  r.audio.advance(1);
+  await settle();
+  check("the same element renamed with the track", toNow()[0] === opener && toNow().length === 1 && opener.getAttribute("aria-label") === "Now playing: «T2»",
+    opener?.getAttribute("aria-label"));
+  const asked = r.s.log.length;
+  const plays = r.el.plays.length;
+  const was = () => JSON.stringify([r.audio.snapshot().playing, r.audio.snapshot().index, r.el.paused, r.el.currentTime, r.out.view().output]);
+  const before = was();
+  opener?.fire("click");
+  await settle();
+  check("a press calls nothing of audio.js or output.js", r.s.log.length === asked && r.el.plays.length === plays && was() === before,
+    [r.s.log.slice(asked).map((e) => e.path), was(), before]);
+  // The bridge's player: the same opener, its entry's title the album's link.
+  r.audio.clearQueue();
+  await settle();
+  await r.out.pick("bridge");
+  r.s.on("GET", ROUTES.queue, async () => ({ body: { epoch: E1, readAt: 4, queueRev: 4, token: 2, selected: 11, entries: coveredQueue } }));
+  mq.set(false);
+  r.frame(heardAt(11, { revision: 4 }));
+  await settle();
+  check("the bridge's player: the same opener, named for its entry, the title its album's link, the cover holding none",
+    toNow()[0] === opener && toNow().length === 1 && opener.hidden === false && opener.getAttribute("aria-label") === "Now playing: «A»" &&
+    titleLinks()[0]?.getAttribute("href") === "/album/a1" && findAll(r.byClass("np-art"), (n) => n.tagName === "A").length === 0,
+    [opener?.hidden, opener?.getAttribute("aria-label"), titleLinks().map((a) => a.getAttribute("href"))]);
+  r.frame(pub({ revision: 5, queueRev: 4, length: 4, selected: 11 }));
+  await settle();
+  check("stopped with no entry heard: still drawn, named Now playing", opener?.hidden === false && opener?.getAttribute("aria-label") === "Now playing" &&
+    r.byClass("np-title").textContent === "Stopped", [opener?.hidden, opener?.getAttribute("aria-label"), r.byClass("np-title").textContent]);
 };
 
 S.TestTheMenuSaysWhatTheBridgesPlayerDoesNotDoAndItsControlsNameIt = async () => {

@@ -84,6 +84,21 @@ function matcher(sel) {
 
 let doc = null;
 const bubbling = new Set(["click", "keydown", "input", "change", "pointerdown", "submit"]);
+// A MutationObserver as far as the bar asks one: an observed element's
+// children changing tells its observer after a turn, once a turn.
+const mutationObservers = [];
+globalThis.MutationObserver = class {
+  constructor(cb) { this.cb = cb; this.targets = new Set(); mutationObservers.push(this); }
+  observe(t) { this.targets.add(t); }
+  disconnect() { this.targets.clear(); }
+};
+function mutated(n) {
+  for (const o of mutationObservers) {
+    if (!o.targets.has(n) || o.queued) continue;
+    o.queued = true;
+    realTimeout(() => { o.queued = false; o.cb([{ type: "childList", target: n }], o); }, 0);
+  }
+}
 
 class El {
   constructor(tag) {
@@ -123,6 +138,7 @@ class El {
     if (c.parentNode) c.parentNode.removeChild(c);
     this.children.push(c);
     c.parentNode = this;
+    mutated(this);
     return c;
   }
   append(...cs) { for (const c of cs) this.appendChild(typeof c === "string" ? text(c) : c); }
@@ -131,6 +147,7 @@ class El {
     if (c.parentNode) c.parentNode.removeChild(c);
     this.children.splice(this.children.indexOf(ref), 0, c);
     c.parentNode = this;
+    mutated(this);
     return c;
   }
   // A focused element taken out of the document leaves the focus on the
@@ -139,6 +156,7 @@ class El {
     this.children = this.children.filter((x) => x !== c);
     c.parentNode = null;
     if (doc && c.contains(doc.activeElement)) doc.activeElement = doc.body;
+    mutated(this);
     return c;
   }
   remove() { if (this.parentNode) this.parentNode.removeChild(this); }
@@ -575,16 +593,18 @@ async function rig(path = "/albums", o = {}) {
 // the tab's history (its entries and their states) and its session storage
 // stay; the document, the window's listeners, the timers, the frames, the
 // observers and every module are made anew, the modules from a copy of their
-// directory.
+// directory; with `holdNow`, the new page's GET now is held as rig's is.
 const copies = [];
 process.on("exit", () => { for (const d of copies) rmSync(d, { recursive: true, force: true }); });
-async function reload() {
+async function reload(o = {}) {
   await settle();
   for (const k of Object.keys(win.listeners)) delete win.listeners[k];
   held.clear();
   frames.length = 0;
   observers.clear();
   holds.clear();
+  mutationObservers.length = 0;
+  const nowHeld = o.holdNow ? hold("/api/output/player/now") : null;
   sy = 0;
   pendingScroll = false;
   setURL(here().url);
@@ -596,6 +616,7 @@ async function reload() {
   await import(new URL("views.js", dir));
   await import(new URL("boot.js", dir));
   await settle();
+  return { nowHeld };
 }
 
 // makePage builds the document a player page loads into: the shell's
@@ -1855,10 +1876,12 @@ S.TestABarLinkOnAnOperatorPageRendersItsPage = async () => {
   const el = doc.getElementById("bridge-audio");
   check("this browser plays the album", location.pathname === `/album/${a.id}` && el?.paused === false, [location.pathname, el?.paused]);
   await navigate(doc.getElementById("primary-nav").querySelector('a[href="/stats"]'));
-  check("an operator page is in, the bar's title and cover linking to the album", location.pathname === "/stats" && !doc.getElementById("player-view") &&
-    npBar()?.querySelector(".np-title a")?.attrs.href === `/album/${a.id}` && npBar()?.querySelector(".np-art a")?.attrs.href === `/album/${a.id}`,
+  // The cover is no link since CON025's Now Playing: the opener over it opens
+  // /now (TestTheBarsOpenerOpensNowFromAnOperatorPage), the title the album.
+  check("an operator page is in, the bar's title linking to the album and its cover to nothing", location.pathname === "/stats" && !doc.getElementById("player-view") &&
+    npBar()?.querySelector(".np-title a")?.attrs.href === `/album/${a.id}` && !npBar()?.querySelector(".np-art a"),
     [location.pathname, npBar()?.querySelector(".np-title a")?.attrs.href, npBar()?.querySelector(".np-art a")?.attrs.href]);
-  for (const [what, sel] of [["the bar's title", ".np-title a"], ["the bar's cover", ".np-art a"]]) {
+  for (const [what, sel] of [["the bar's title", ".np-title a"]]) {
     const pushes = H.pushes;
     const calls = el.calls.length;
     await navigate(npBar().querySelector(sel));
@@ -1962,6 +1985,267 @@ S.TestABarLinkWithTheBoostRouterOffIsTheBrowsersOwnLoad = async () => {
   check("the click is left to the browser, which loads the album's page, and the player pushes nothing",
     !!ev && ev.defaultPrevented === false && H.pushes === pushes && location.pathname === "/stats" && mainHeading() === "Stats",
     [ev?.defaultPrevented, H.pushes - pushes, location.pathname]);
+};
+
+// ---- Now Playing, /now (CON025) ----
+//
+// The bar's opener, a player link to /now, opens the page that lays the bar
+// out as itself: its view the heading, a crumb back and, while the bar is
+// hidden, "Nothing playing". Leaving it docks the bar.
+
+const opener = () => npBar()?.querySelector('a[href="/now"]') || null;
+const barButton = (label) => npBar()?.querySelectorAll("button").find((b) => b.attrs["aria-label"] === label) || null;
+const nowView = () => doc.querySelector('#player-view[data-view="now"]');
+const crumbsShown = () => doc.getElementById("player-crumb")?.querySelectorAll("a").map((a) => [a.textContent, a.attrs.href]) || [];
+const pageHeading = () => doc.getElementById("player-title") || doc.querySelector("main h1");
+const barShown = () => !npBar()?.hidden && doc.body.classList.contains("has-player-bar");
+// The page's "Nothing playing" shows while the body holds no bar, by
+// player.css's rule (TestNowIsKeyedOnTheViewsName pins it): its words in the
+// view, and the body's class the bar keeps.
+const saysNothing = () => (doc.getElementById("player-view")?.textContent || "").includes("Nothing playing") && !doc.body.classList.contains("has-player-bar");
+// nowKeys are where a /now key could stand in the document: the view's name,
+// and a class or data attribute of the body or the root that names now.
+function nowKeys() {
+  const out = nowView() ? ["the view's data-view"] : [];
+  for (const n of [doc.body, doc.documentElement]) {
+    if (/\bnow\b/i.test(n.className)) out.push(`${n.tagName} class ${n.className}`);
+    for (const [k, v] of Object.entries(n.attrs)) if (k.startsWith("data-") && /\bnow\b/i.test(v)) out.push(`${n.tagName} ${k}=${v}`);
+  }
+  return out;
+}
+// hasOpener checks that the bar holds its opener, which every case follows.
+function hasOpener() {
+  const o = opener();
+  check("the bar holds its opener, a player link to Now Playing", !!o && "data-route" in o.attrs && !o.hidden, [!!o, o?.attrs, o?.hidden]);
+  return o;
+}
+
+S.TestTheBarsOpenerOpensNowOnAPlayerPage = async () => {
+  if (!boostScript) {
+    check("app.js's boost router is given", false, "no boost script");
+    return;
+  }
+  await rig("/albums");
+  const a = lib.albums[0];
+  lib.tracks.set(a.id, barRows(a));
+  await navigate(tile(0));
+  await navigate(button("Play"));
+  const el = doc.getElementById("bridge-audio");
+  await back();
+  await readerAt(150, -37);
+  const before = topRow();
+  const view = doc.getElementById("player-view");
+  const asked = log.length;
+  const pushes = H.pushes;
+  const calls = el.calls.length;
+  const o = hasOpener();
+  if (!o) return;
+  await navigate(o);
+  check("the opener renders Now Playing in the view it began in, pushing one entry", location.pathname === "/now" && doc.getElementById("player-view") === view &&
+    !!nowView() && title() === "Now playing" && H.pushes === pushes + 1, [location.pathname, title(), H.pushes - pushes]);
+  check("asking the server for no page, and for nothing but reads", log.slice(asked).every((e) => !e.partial && e.method === "GET"),
+    log.slice(asked).map((e) => [e.method, e.path, e.partial]));
+  check("this browser plays on, its element called for nothing", el.paused === false && el.calls.length === calls, el.calls.slice(calls));
+  check("Now playing has the focus", doc.activeElement === doc.getElementById("player-title"), doc.activeElement?.attrs?.id);
+  check("its crumb is the page it came from, Albums", same(crumbsShown(), [["Albums", "/albums"]]), crumbsShown());
+  await back();
+  check("Back puts the list at row 150, at its delta", same(topRow(), before), [topRow(), before]);
+  await navigate(opener());
+  const gos = H.gos.length;
+  const length = history.length;
+  await navigate(crumb("Albums"));
+  check("on a second visit its crumb goes back one entry, the list at row 150 at its delta",
+    same(H.gos.slice(gos), [-1]) && history.length === length && location.pathname === "/albums" && same(topRow(), before), [H.gos.slice(gos), topRow(), before]);
+  // The title there is its album's link, which pushes as any player link
+  // does; Now Playing is no entry of a trail, so Albums stays the album's
+  // crumb, and Now Playing opened from the album names the album.
+  await navigate(opener());
+  const titlePushes = H.pushes;
+  await navigate(npBar().querySelector(".np-title a"));
+  check("the title on Now Playing opens its album with one entry, the album's crumb Albums, never Now Playing",
+    albumShown(a.id) && H.pushes === titlePushes + 1 && same(crumbsShown(), [["Albums", "/albums"]]), [location.pathname, H.pushes - titlePushes, crumbsShown()]);
+  await navigate(opener());
+  check("Now Playing opened from that album: its crumb is the album", same(crumbsShown(), [[a.title, `/album/${a.id}`]]), crumbsShown());
+  const gos2 = H.gos.length;
+  await navigate(crumb(a.title));
+  check("which goes back one entry to it", same(H.gos.slice(gos2), [-1]) && albumShown(a.id), [H.gos.slice(gos2), location.pathname]);
+};
+
+// playingThenStats plays the library's first album in this browser, then
+// leaves for Stats through the primary nav (the boost router's swap).
+async function playingThenStats(o = {}) {
+  await rig("/albums", o);
+  const a = lib.albums[0];
+  lib.tracks.set(a.id, barRows(a));
+  await navigate(tile(0));
+  await navigate(button("Play"));
+  await navigate(doc.getElementById("primary-nav").querySelector('a[href="/stats"]'));
+  return doc.getElementById("bridge-audio");
+}
+
+// opensNowFromStats follows the opener from Stats: the boost router renders
+// Now Playing with one entry, this browser's element (where given) playing on
+// uncalled, nothing sent, the crumb Albums (an operator page is never a
+// crumb), and Back returns to Stats in one step.
+async function opensNowFromStats(el) {
+  const o = hasOpener();
+  if (!o || location.pathname !== "/stats") return;
+  const asked = log.length;
+  const pushes = H.pushes;
+  const calls = el?.calls.length;
+  await navigate(o);
+  check("the boost router renders Now Playing there, its view named now", location.pathname === "/now" && !!nowView() && title() === "Now playing" &&
+    log.slice(asked).some((e) => e.partial && e.path === "/now"), [location.pathname, title(), log.slice(asked).filter((e) => e.partial).map((e) => e.path)]);
+  check("pushing one history entry", H.pushes === pushes + 1 && H.index === H.entries.length - 1, H.pushes - pushes);
+  if (el) {
+    check("this browser's element plays on, called for nothing", doc.getElementById("bridge-audio") === el && el.paused === false && el.calls.length === calls,
+      el.calls.slice(calls));
+  }
+  check("nothing sent to the bridge's player", log.slice(asked).every((e) => e.method === "GET"), log.slice(asked).filter((e) => e.method !== "GET").map((e) => e.path));
+  check("its crumb names Albums, never the operator page it came from", same(crumbsShown(), [["Albums", "/albums"]]), crumbsShown());
+  await back();
+  check("Back returns to Stats in one step", location.pathname === "/stats" && !doc.getElementById("player-view") && mainHeading() === "Stats",
+    [location.pathname, mainHeading()]);
+}
+
+S["TestTheBarsOpenerOpensNowFromAnOperatorPage/ThisBrowser"] = async () => {
+  if (!boostScript) return check("app.js's boost router is given", false, "no boost script");
+  await opensNowFromStats(await playingThenStats());
+};
+
+S["TestTheBarsOpenerOpensNowFromAnOperatorPage/ThisBrowserTheRouterListeningFirst"] = async () => {
+  if (!boostScript) return check("app.js's boost router is given", false, "no boost script");
+  await opensNowFromStats(await playingThenStats({ routerFirst: true }));
+};
+
+S["TestTheBarsOpenerOpensNowFromAnOperatorPage/TheBridgesPlayer"] = async () => {
+  if (!boostScript) return check("app.js's boost router is given", false, "no boost script");
+  const id = hex(1);
+  bridgeNow = bridgeState(id);
+  await rig("/stats", { operator: true, output: "bridge" });
+  lib.tracks.set(id, barRows(lib.albums[0]));
+  win.dispatchEvent({ type: "bridge:player-stream", detail: { kind: "open", serial: 1 } });
+  win.dispatchEvent({ type: "bridge:player", detail: { data: JSON.stringify(bridgeNow.now), serial: 1 } });
+  await settle();
+  await opensNowFromStats(null);
+};
+
+S["TestTheBarsOpenerOpensNowFromAnOperatorPage/TheBoostRouterOff"] = async () => {
+  if (boostScript) return check("no boost router is given: boost is off", false, boostScript);
+  const id = hex(1);
+  store.set("bridge-player-queue", JSON.stringify({ queue: barRows({ id, title: "A Album 0000" }), index: 0, shuffle: false, repeat: "off", at: 0, albumArt: null }));
+  await rig("/stats", { operator: true });
+  const o = hasOpener();
+  const pushes = H.pushes;
+  const ev = o?.fire("click", { detail: 1 });
+  await settle();
+  check("the click is left to the browser, which loads Now Playing, and the player pushes nothing",
+    !!ev && ev.defaultPrevented === false && H.pushes === pushes && location.pathname === "/stats" && mainHeading() === "Stats",
+    [ev?.defaultPrevented, H.pushes - pushes, location.pathname]);
+};
+
+S.TestLeavingNowDocksTheBar = async () => {
+  if (!boostScript) return check("app.js's boost router is given", false, "no boost script");
+  // The bridge's player chosen and playing, so its Queue is on the bar.
+  const id = hex(1);
+  bridgeNow = bridgeState(id);
+  await rig("/albums", { output: "bridge" });
+  lib.tracks.set(id, barRows(lib.albums[0]));
+  win.dispatchEvent({ type: "bridge:player-stream", detail: { kind: "open", serial: 1 } });
+  win.dispatchEvent({ type: "bridge:player", detail: { data: JSON.stringify(bridgeNow.now), serial: 1 } });
+  await settle();
+  const menu = doc.getElementById("np-output-menu");
+  const panel = doc.getElementById("np-queue");
+  const ways = [
+    ["Back", () => back()],
+    ["its crumb", () => navigate(crumb("Albums"))],
+    ["the title", () => navigate(npBar().querySelector(".np-title a"))],
+    ["a nav link to Stats", () => navigate(doc.getElementById("primary-nav").querySelector('a[href="/stats"]'))],
+  ];
+  for (const [i, [how, leave]] of ways.entries()) {
+    const o = opener();
+    if (!o) return check("the bar holds its opener", false, how);
+    await navigate(o);
+    // More, then the queue or the menu: a press outside either closes it.
+    barButton("More controls")?.click();
+    (i % 2 ? barButton("Output: the bridge's player") : barButton("Queue"))?.click();
+    await settle();
+    const opened = location.pathname === "/now" && npBar().classList.contains("npbar-more") && (i % 2 ? !menu.hidden : !panel.hidden);
+    await leave();
+    const expanded = ["More controls", "Queue", "Output: the bridge's player"].filter((l) => barButton(l)?.getAttribute("aria-expanded") !== "false");
+    const focus = doc.activeElement;
+    check(`${how} from Now Playing, More and ${i % 2 ? "the menu" : "the queue"} open, leaves no /now key in the document`,
+      opened && location.pathname !== "/now" && nowKeys().length === 0, [opened, location.pathname, nowKeys()]);
+    check(`${how}: the bar folded, its menu and its queue closed, every aria-expanded false`,
+      !npBar().classList.contains("npbar-more") && menu.hidden && panel.hidden && expanded.length === 0, [npBar().className, menu.hidden, panel.hidden, expanded]);
+    check(`${how}: the focus on the page's heading, outside the bar`, focus === pageHeading() && !npBar().contains(focus),
+      [focus?.tagName, focus?.attrs?.id, focus?.textContent]);
+  }
+};
+
+S.TestNowSaysWhatPlaysOnAColdLoad = async () => {
+  await rig("/now");
+  check("a cold load of /now renders Now Playing, its view named now", location.pathname === "/now" && !!nowView() && title() === "Now playing", [location.pathname, title()]);
+  check("nothing playing and no player offered: the bar hidden, the page saying Nothing playing", !barShown() && saysNothing(),
+    [npBar()?.hidden, doc.body.className, viewText()]);
+  check("its crumb Albums", same(crumbsShown(), [["Albums", "/albums"]]), crumbsShown());
+
+  // A player offered, its GET now answered after route(): the hidden bar
+  // becomes this browser's strip, and the page's words follow the bar.
+  const base = bridgeState(hex(1));
+  const stopped = (o) => ({ ...base.now, transport: "stopped", track: null, anchor: null, ...o });
+  bridgeNow = { now: stopped({ length: 0, selected: 0, queueRev: 1 }), queue: { ...base.queue, queueRev: 1, selected: 0, entries: [] } };
+  const { nowHeld } = await reload({ holdNow: true });
+  check("reloaded with GET now still out: the bar hidden, the page saying Nothing playing", location.pathname === "/now" && !barShown() && saysNothing(),
+    [npBar()?.hidden, viewText()]);
+  nowHeld();
+  await settle();
+  const output = barButton("Output: this browser");
+  check("GET now offering the player: the bar is this browser's strip, Output on it and no opener, the page's words giving way to it",
+    barShown() && !!output && !output.hidden && opener()?.hidden === true, [npBar()?.hidden, doc.body.className, output?.hidden, opener()?.hidden]);
+  const asked = log.length;
+  output?.click();
+  doc.getElementById("np-output-menu")?.querySelectorAll("button").find((b) => b.textContent.startsWith("The bridge's player"))?.click();
+  await settle();
+  check("the bridge's player picked from the strip: nothing sent, its opener drawn, named Now playing",
+    npBar()?.dataset.output === "bridge" && log.slice(asked).every((e) => e.method === "GET") && opener()?.hidden === false && opener()?.attrs["aria-label"] === "Now playing",
+    [npBar()?.dataset.output, log.slice(asked).filter((e) => e.method !== "GET").map((e) => e.path), opener()?.hidden, opener()?.attrs["aria-label"]]);
+
+  // Stopped with two queued: its words, its count, Queue and its commands.
+  bridgeNow = { now: stopped({ revision: 4, length: 2, selected: 11, queueRev: 2 }), queue: { ...base.queue, readAt: 4, queueRev: 2 } };
+  win.dispatchEvent({ type: "bridge:player-stream", detail: { kind: "open", serial: 1 } });
+  win.dispatchEvent({ type: "bridge:player", detail: { data: JSON.stringify(bridgeNow.now), serial: 1 } });
+  await settle();
+  const queue = barButton("Queue");
+  check("the bridge stopped with two queued: Stopped, its count, Queue and Play live, its opener still drawn",
+    npBar().querySelector(".np-title").textContent === "Stopped" && npBar().querySelector(".np-sub").textContent === "2 in the bridge's queue" &&
+    !!queue && !queue.hidden && barButton("Play")?.disabled === false && opener()?.hidden === false && barShown() && !saysNothing(),
+    [npBar().querySelector(".np-title").textContent, npBar().querySelector(".np-sub").textContent, queue?.hidden, barButton("Play")?.disabled, opener()?.hidden]);
+  queue?.click();
+  await settle();
+  check("and its Queue lists them", doc.getElementById("np-queue")?.hidden === false && doc.getElementById("np-queue").querySelectorAll("li").length === 2,
+    [doc.getElementById("np-queue")?.hidden, doc.getElementById("np-queue")?.querySelectorAll("li").length]);
+  // Playing: the engine's track names its artist and its album.
+  bridgeNow = { now: { ...base.now, revision: 5, queueRev: 2 }, queue: bridgeNow.queue };
+  win.dispatchEvent({ type: "bridge:player", detail: { data: JSON.stringify(bridgeNow.now), serial: 1 } });
+  await settle();
+  check("the bridge playing: its track's artist and album, its title the album's link", npBar().querySelector(".np-sub").textContent === "Artist — Album" &&
+    npBar().querySelector(".np-title a")?.attrs.href === `/album/${hex(1)}`, [npBar().querySelector(".np-sub").textContent, npBar().querySelector(".np-title a")?.attrs.href]);
+
+  // This browser's saved queue, its row as the catalog sends one (an artist
+  // and an album's id, no album's name), reloaded on /now: paused.
+  store.set("bridge-player-output", "browser");
+  const row = { path: `Lib/${hex(1)}/01.flac`, title: "First Light", artist: "Ada Fields", albumId: hex(1), track: 1, duration: 300, sizeBytes: 31457280,
+    codec: "FLAC", rateHz: 44100, bits: 16, play: { kind: "universal", contentType: "audio/flac" } };
+  store.set("bridge-player-queue", JSON.stringify({ queue: [row], index: 0, shuffle: false, repeat: "off", at: 42, albumArt: null }));
+  bridgeNow = null;
+  await reload();
+  const el = doc.getElementById("bridge-audio");
+  check("a reload stays on Now Playing", location.pathname === "/now" && !!nowView() && title() === "Now playing", [location.pathname, title()]);
+  check("this browser's saved queue there: its track paused, its artist alone as its row says, its title the album's link, the page's words giving way",
+    barShown() && el?.paused === true && npBar().querySelector(".np-title").textContent === "First Light" && npBar().querySelector(".np-sub").textContent === "Ada Fields" &&
+    npBar().querySelector(".np-title a")?.attrs.href === `/album/${hex(1)}`,
+    [npBar()?.hidden, el?.paused, npBar().querySelector(".np-title").textContent, npBar().querySelector(".np-sub").textContent, npBar().querySelector(".np-title a")?.attrs.href]);
 };
 
 const name = scenarioName;

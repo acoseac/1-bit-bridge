@@ -1,0 +1,261 @@
+package admin
+
+import (
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// Now Playing, /now (CON025), at the source: what player.css lays out for it
+// and what boot.js names it by. Its geometry (no page scroll, the head
+// uncovered, every control at its floor) is the record's browser evidence,
+// which no Go guard can see.
+
+// nowKey is the selector /now's rules key on: the view route() renders, named
+// on itself, which a route or a boost swap replacing main takes away with it.
+const nowKey = `#player-view[data-view="now"]`
+
+// queriedRule is a stylesheet's rule with the @media query it sits in, ""
+// at the top level.
+type queriedRule struct {
+	query string
+	touchRule
+}
+
+// stylesheetRules is every rule of the stylesheet at path (comments
+// stripped), each with its @media query; @supports and @keyframes blocks are
+// left out.
+func stylesheetRules(t *testing.T, path string) []queriedRule {
+	t.Helper()
+	css := cssCommentRe.ReplaceAllString(readFile(t, path), "")
+	var out []queriedRule
+	for i := 0; i < len(css); {
+		open := strings.IndexByte(css[i:], '{')
+		if open < 0 {
+			break
+		}
+		open += i
+		head := strings.TrimSpace(css[i:open])
+		depth, j := 0, open
+		for ; j < len(css); j++ {
+			if css[j] == '{' {
+				depth++
+			} else if css[j] == '}' {
+				if depth--; depth == 0 {
+					break
+				}
+			}
+		}
+		if j >= len(css) {
+			t.Fatalf("%s: a block opened at %d never closes", path, open)
+		}
+		switch {
+		case strings.HasPrefix(head, "@media"):
+			q := strings.TrimSpace(strings.TrimPrefix(head, "@media"))
+			for _, r := range touchRulesOf(css[open+1 : j]) {
+				out = append(out, queriedRule{q, r})
+			}
+		case !strings.HasPrefix(head, "@"):
+			out = append(out, queriedRule{"", touchRule{head, css[open+1 : j]}})
+		}
+		i = j + 1
+	}
+	return out
+}
+
+// nowRulesOf is every rule of rules whose selector names /now's key.
+func nowRulesOf(rules []queriedRule) []queriedRule {
+	var out []queriedRule
+	for _, r := range rules {
+		if strings.Contains(r.sel, nowKey) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// declValue is the value the rule gives prop, white space folded, or "".
+func (r touchRule) declValue(prop string) string {
+	v := ""
+	for _, d := range strings.Split(r.decl, ";") {
+		if k, val, ok := strings.Cut(d, ":"); ok && strings.TrimSpace(k) == prop {
+			v = strings.Join(strings.Fields(val), " ")
+		}
+	}
+	return v
+}
+
+// TestNowIsKeyedOnTheViewsName pins /now's key (CON025): route() names the
+// route it renders on the view (data-view), never on the body, and every
+// rule player.css gives /now keys on that name through the body's :has(), so
+// a boost that swaps an operator page into main takes the key with the view,
+// where a body class would outlive it (no route() runs there); no stylesheet
+// keys on a body class or attribute naming now; and the page's own "Nothing
+// playing" shows only while the body holds no bar, following the bar's
+// visibility.
+func TestNowIsKeyedOnTheViewsName(t *testing.T) {
+	route := extractJSFunction(t, stripJSComments(readFile(t, "static/player/boot.js")), "route")
+	if !strings.Contains(route, `view.setAttribute("data-view", `) {
+		t.Error(`route() does not name the route it renders on the view (view.setAttribute("data-view", …))`)
+	}
+	for _, body := range []string{"document.body.classList", "document.body.dataset", "document.body.setAttribute", "document.documentElement.classList"} {
+		if strings.Contains(route, body) {
+			t.Errorf("route() keys the page on the body (%s): a boost into an operator page runs no route() to take it back", body)
+		}
+	}
+	rules := stylesheetRules(t, "static/player.css")
+	now := nowRulesOf(rules)
+	if len(now) < 10 {
+		t.Fatalf("player.css gives /now %d rules keyed on %s: the reader or the key has moved", len(now), nowKey)
+	}
+	keyed := regexp.MustCompile(`^body(\.[\w-]+)*:has\(` + regexp.QuoteMeta(nowKey) + `\)`)
+	for _, r := range now {
+		for _, s := range strings.Split(r.sel, ",") {
+			if s = strings.TrimSpace(s); !keyed.MatchString(s) {
+				t.Errorf("%q (in %q) styles /now but does not key on the body's :has(%s)", s, r.query, nowKey)
+			}
+		}
+	}
+	bodyNow := regexp.MustCompile(`(^|[\s,>+~(])(body|html|:root)(\.[\w-]*now\b|\[data-[\w-]+="?now)`)
+	for _, path := range []string{"static/player.css", "static/app.css"} {
+		for _, r := range stylesheetRules(t, path) {
+			if bodyNow.MatchString(r.sel) {
+				t.Errorf("%s keys on a body class or attribute naming now (%q): a boost would leave it behind", path, r.sel)
+			}
+		}
+	}
+	shows := false
+	for _, r := range now {
+		if r.query == "" && strings.Contains(r.sel, "body.has-player-bar:has(") && strings.Contains(r.sel, ".player-empty") && r.declares("display", "none") {
+			shows = true
+		}
+	}
+	if !shows {
+		t.Error("no rule hides /now's Nothing playing while the body holds the bar (body.has-player-bar), so the words do not follow the bar")
+	}
+}
+
+// TestNowLaysTheBarOutInTheContentWell pins at the source (CON025) where the
+// bar stands on /now: fixed in the content well under the shell's top bar
+// (z-index 30), so the drawer opens over it, from the window's left edge below
+// 1024px and the sidebar's from 1024px; main's bottom inset and the menu's and
+// the queue's offset replaced by plain values of /now's own, no rule of /now
+// reading the bar's height (--np-bar-h, --player-bottom-inset), which the bar
+// itself sets; More and the opener not drawn there, nor the seek up to 768px;
+// and no floor a coarse pointer's control takes lowered.
+func TestNowLaysTheBarOutInTheContentWell(t *testing.T) {
+	now := nowRulesOf(stylesheetRules(t, "static/player.css"))
+	bar := `body:has(` + nowKey + `) .npbar`
+	body := `body:has(` + nowKey + `)`
+	var z string
+	for _, r := range now {
+		if r.query == "" && r.selects(bar) {
+			if v := r.declValue("z-index"); v != "" {
+				z = v
+			}
+			for _, w := range [][2]string{{"position", "fixed"}, {"bottom", "0"}} {
+				if !r.declares(w[0], w[1]) {
+					t.Errorf("%s does not set %s: %s", bar, w[0], w[1])
+				}
+			}
+			if r.declValue("top") == "" {
+				t.Errorf("%s sets no top: the bar is not placed in the content well under the page's head", bar)
+			}
+		}
+	}
+	if n, err := strconv.Atoi(z); err != nil || n >= 30 {
+		t.Errorf("the bar on /now stands at z-index %q, not under the shell's top bar's 30: the drawer would open under it", z)
+	}
+	insets := map[string]string{}
+	for _, r := range now {
+		for _, p := range []string{"--player-bottom-inset", "--np-panel-bottom", "--npbar-left"} {
+			if v := r.declValue(p); v != "" {
+				insets[p+" "+r.query] = v
+			}
+		}
+		for _, v := range []string{"var(--np-bar-h", "var(--player-bottom-inset"} {
+			if strings.Contains(r.decl, v) {
+				t.Errorf("%q (in %q) reads %s): on /now the bar's height is the page's, and a rule sizing by it feeds back", r.sel, r.query, v)
+			}
+		}
+	}
+	for p, want := range map[string]string{"--player-bottom-inset ": "", "--np-panel-bottom ": "", "--npbar-left ": "0px", "--npbar-left (min-width: 1024px)": "var(--sidebar-w)"} {
+		if got, ok := insets[p]; !ok || (want != "" && got != want) {
+			t.Errorf("/now does not set %s to %q (it sets %q)", strings.TrimSpace(p), want, got)
+		}
+	}
+	hidden := map[string]bool{}
+	for _, r := range now {
+		for _, s := range []string{".np-more", ".np-open"} {
+			if r.query == "" && strings.HasPrefix(r.sel, body+" ") && strings.Contains(r.sel, s) && r.declares("display", "none") {
+				hidden[s] = true
+			}
+		}
+		if strings.Contains(r.sel, ".np-seek") && r.declValue("display") != "" && r.declValue("display") != "none" &&
+			!strings.Contains(r.query, "min-width: 769px") {
+			t.Errorf("%q (in %q) draws the seek on /now up to 768px, where it lands only at its change", r.sel, r.query)
+		}
+		if regexp.MustCompile(`np-btn|np-open|np-seek|np-vol|np-pick|np-queue-title|np-queue-remove|crumb-link|np-title`).MatchString(r.sel) {
+			for _, p := range []string{"min-width", "min-height", "width", "height"} {
+				if m := regexp.MustCompile(`^(\d+(?:\.\d+)?)px$`).FindStringSubmatch(r.declValue(p)); m != nil {
+					if px, _ := strconv.ParseFloat(m[1], 64); px < 44 {
+						t.Errorf("%q (in %q) sets %s %spx, under a finger's 44px", r.sel, r.query, p, m[1])
+					}
+				}
+			}
+		}
+	}
+	for _, s := range []string{".np-more", ".np-open"} {
+		if !hidden[s] {
+			t.Errorf("/now draws %s, which the page does not draw", s)
+		}
+	}
+}
+
+// TestTheBarsOpenerTakesAFingersSquare replaces the docked bar's title link
+// square (CON025): the opener, a player link to /now, is positioned in the
+// words' block (.np-now) over the cover alone, 48px, where a fine pointer
+// keeps the three zones, and over the cover and the words wherever the bar is
+// one row (up to 768px, and wherever any pointer is coarse), the words' block
+// a finger's 44px tall and grown to its column; on /now, where the opener is
+// not drawn, the title is the album's link and its block takes the square.
+func TestTheBarsOpenerTakesAFingersSquare(t *testing.T) {
+	rules := stylesheetRules(t, "static/player.css")
+	top := func(sel, prop, value string) bool {
+		for _, r := range rules {
+			if r.query == "" && r.selects(sel) && r.declares(prop, value) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, w := range [][3]string{
+		{".np-now", "position", "relative"}, {".np-open", "position", "absolute"},
+		{".np-open", "width", "48px"}, {".np-open", "height", "48px"},
+	} {
+		if !top(w[0], w[1], w[2]) {
+			t.Errorf("%s does not set %s: %s, so the opener is not over the cover alone in the three zones", w[0], w[1], w[2])
+		}
+	}
+	if !anyRule(mediaRulesOf(t, "static/player.css", "(max-width: 768px), (any-pointer: coarse)"), ".np-open", "inset", "0") {
+		t.Error("where the bar is one row the opener does not cover the cover and the words (inset: 0)")
+	}
+	for _, q := range []string{"(max-width: 640px)", "(any-pointer: coarse)"} {
+		rs := mediaRulesOf(t, "static/player.css", q)
+		for _, w := range [][3]string{{".np-meta", "flex", "1 1 auto"}, {".np-meta", "min-height", "44px"}} {
+			if !anyRule(rs, w[0], w[1], w[2]) {
+				t.Errorf("%s: %s does not set %s: %s, so the opener over the words is no finger's square", q, w[0], w[1], w[2])
+			}
+		}
+	}
+	title := `body:has(` + nowKey + `) .np-title`
+	for _, w := range [][3]string{
+		{title, "position", "relative"}, {title, "min-height", "44px"},
+		{title + " a::after", "content", `""`}, {title + " a::after", "position", "absolute"}, {title + " a::after", "inset", "0"},
+	} {
+		if !top(w[0], w[1], w[2]) {
+			t.Errorf("%s does not set %s: %s, so the title's album link on /now is one line of its words", w[0], w[1], w[2])
+		}
+	}
+}

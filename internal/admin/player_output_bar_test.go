@@ -285,9 +285,10 @@ func TestTheRailFollowsTheTrackPastAPreview(t *testing.T) { barScenario(t, 3) }
 
 // TestTheBarShowsTheCoverOfTheEntryTheBridgePlays pins B1021's bar cover with
 // the bridge's player chosen: the heard entry's album cover at the album
-// page's URL, linked to its album and named for it; the image kept by a
-// render that changes nothing; the next entry's cover; for another album that
-// shares the cover, the same image with that album's link and name; the mark
+// page's URL, the square holding no link since CON025's Now Playing (the
+// opener over it opens /now) and the title its album's link; the image kept by
+// a render that changes nothing; the next entry's cover; for another album
+// that shares the cover, the same image, the title that album's link; the mark
 // for an album with no cover; and an empty square with no track.
 func TestTheBarShowsTheCoverOfTheEntryTheBridgePlays(t *testing.T) { barScenario(t, 7) }
 
@@ -326,8 +327,8 @@ func TestThisBrowserAsksAgainForACoverThatFailedOnceItHasShownAnother(t *testing
 
 // TestTheBridgesEntryTheCatalogNoLongerHoldsShowsTheMark pins the bridge's
 // heard entry whose row is read with no track: after a covered entry's image
-// and link, the no-cover mark, the square holding no image and no link, where
-// an entry whose row is not read yet is an empty square.
+// and its title's album link, the no-cover mark, the square holding no image
+// and no link, where an entry whose row is not read yet is an empty square.
 func TestTheBridgesEntryTheCatalogNoLongerHoldsShowsTheMark(t *testing.T) { barScenario(t, 2) }
 
 // TestASwitchToThisBrowserShowsTheCoverOfTheTrackThatSurvives pins the cover
@@ -336,6 +337,16 @@ func TestTheBridgesEntryTheCatalogNoLongerHoldsShowsTheMark(t *testing.T) { barS
 // cover, the mark for a survivor whose album has none, and an empty strip
 // where none survives, never the queue's cover.
 func TestASwitchToThisBrowserShowsTheCoverOfTheTrackThatSurvives(t *testing.T) { barScenario(t, 3) }
+
+// TestTheBarsOpenerIsOneLinkToNow (CON025): the bar's opener is one player
+// link to /now, the same element across renders and both outputs, renamed
+// with the track, not drawn on this browser's empty strip and drawn with the
+// bridge's player chosen, an entry heard or none; the cover holds no link; in
+// the three zones a fine pointer keeps from 769px the title is its album's
+// link beside the opener, and where the bar is one row (matchMedia's answer)
+// its words alone, the opener the bar's one link; and a press asks nothing of
+// audio.js or output.js.
+func TestTheBarsOpenerIsOneLinkToNow(t *testing.T) { barScenario(t, 9) }
 
 // TestTheMenuSaysWhatTheBridgesPlayerDoesNotDoAndItsControlsNameIt pins the
 // bar's reasons in words: the output menu's line of what the bridge's player
