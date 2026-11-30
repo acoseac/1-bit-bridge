@@ -185,11 +185,13 @@ func TestTheBarsOpenerOpensNowFromAnOperatorPage(t *testing.T) {
 
 // TestLeavingNowDocksTheBar (CON025): Back, the crumb, the title, a nav link
 // to Stats and Forward, each taken from Now Playing with More and the queue
-// or the output menu open, leave no /now key in the document (the view's
-// name, never a body class a boost would leave behind), fold the bar, close
-// its menu and its queue with every aria-expanded false, and leave the focus
-// on the page's heading, outside the bar.
-func TestLeavingNowDocksTheBar(t *testing.T) { listScenario(t, 15, boostScriptFile(t)) }
+// or the output menu open and the focus inside it, leave no /now key in the
+// document (the view's name, never a body class a boost would leave behind),
+// fold the bar, close its menu and its queue with every aria-expanded false,
+// and leave the focus on the page's heading, outside the bar, no focus moved
+// into the bar on the way: route() focuses its heading before it tells the
+// bar, and a boost its page's before the bar hears of the swap.
+func TestLeavingNowDocksTheBar(t *testing.T) { listScenario(t, 20, boostScriptFile(t)) }
 
 // TestThePhonesNavigationClosesTheQueueAndTheMenu (CON025): the hamburger
 // of app.js's phone navigation (initMobileNav), pressed while Now Playing's

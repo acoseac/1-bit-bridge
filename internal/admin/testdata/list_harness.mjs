@@ -2201,7 +2201,17 @@ S.TestLeavingNowDocksTheBar = async () => {
     (i % 2 ? barButton("Output: the bridge's player") : barButton("Queue"))?.click();
     await settle();
     const opened = location.pathname === "/now" && npBar().classList.contains("npbar-more") && (i % 2 ? !menu.hidden : !panel.hidden);
-    await leave();
+    // The focus inside the open one, as a keyboard leaves it, and every focus
+    // the way out moves, recorded.
+    (i % 2 ? menu : panel).querySelectorAll("button")[0]?.focus();
+    const moved = [];
+    const realFocus = El.prototype.focus;
+    El.prototype.focus = function () { moved.push(this); return realFocus.call(this); };
+    try {
+      await leave();
+    } finally {
+      El.prototype.focus = realFocus;
+    }
     const expanded = ["More controls", "Queue", "Output: the bridge's player"].filter((l) => barButton(l)?.getAttribute("aria-expanded") !== "false");
     const focus = doc.activeElement;
     check(`${how} from Now Playing, More and ${i % 2 ? "the menu" : "the queue"} open, leaves no /now key in the document`,
@@ -2210,6 +2220,11 @@ S.TestLeavingNowDocksTheBar = async () => {
       !npBar().classList.contains("npbar-more") && menu.hidden && panel.hidden && expanded.length === 0, [npBar().className, menu.hidden, panel.hidden, expanded]);
     check(`${how}: the focus on the page's heading, outside the bar`, focus === pageHeading() && !npBar().contains(focus),
       [focus?.tagName, focus?.attrs?.id, focus?.textContent]);
+    // The page's heading takes the focus before the bar docks, so the bar
+    // moves none of its own on the way.
+    check(`${how}: no focus moved into the bar or its panels on the way out`,
+      moved.length > 0 && moved.every((n) => !npBar().contains(n) && !menu.contains(n) && !panel.contains(n)),
+      moved.map((n) => [n.tagName, n.attrs?.id || n.attrs?.["aria-label"] || n.textContent]));
   }
 };
 
