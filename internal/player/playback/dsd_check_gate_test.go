@@ -129,10 +129,22 @@ func slotAsIs(t *testing.T, b *Backend, rec *checkHold, what string) {
 	joinedWithin(t, b, what)
 }
 
+// unread fails the test unless nothing is counted at a refusal whose fixture
+// refuses before any reading of the policy can be spawned: one Check makes
+// before it counts anything, or its admission's for a request ended or a stop
+// signal closed before Check, for which readForCheck starts no reading.
+func unread(t *testing.T, b *Backend, what string) {
+	t.Helper()
+	if n, w := b.Running(); n != 0 || w != 0 {
+		t.Errorf("%s, refused before any reading: %d goroutines and %d writes counted", what, n, w)
+	}
+}
+
 // TestTheChecksGateReadsTheDeviceSlot: a check is refused, by word and before
-// anything is counted, for a request that is none (bad_request), on a backend
-// with no DSD policy (dsd_not_in_this_release) and once CloseChecks has run
-// (serve_stopping); then, counted, past its reading of the policy, in one
+// anything is counted, nothing counted as it answers, for a request that is
+// none (bad_request), on a backend with no DSD policy
+// (dsd_not_in_this_release) and once CloseChecks has run (serve_stopping);
+// then, counted, past its reading of the policy, in one
 // step under the backend's lock, in the route's order (B728 B12 PR 4a): the
 // pair published, a read side that names no DAC (dac_unavailable) or another
 // key or token (dac_changed), and a tuple it does not play (its word) first,
@@ -159,34 +171,36 @@ func TestTheChecksGateReadsTheDeviceSlot(t *testing.T) {
 		set  func(b *Backend)
 		req  func(t *testing.T, b *Backend) CheckRequest
 		want string
+		// unread: the row's fixture refuses before anything is counted.
+		unread bool
 	}{
-		{"a transport that is not DSD's", open, bad(func(r *CheckRequest) { r.Transport = "pcm" }), CheckBadRequest},
-		{"a rate the check does not play", open, bad(func(r *CheckRequest) { r.BitRate = 2822401 }), CheckBadRequest},
-		{"a token of no token's form", open, bad(func(r *CheckRequest) { r.DACToken = "t1-XYZ" }), CheckBadRequest},
-		{"no stop signal", open, bad(func(r *CheckRequest) { r.Stop = nil }), CheckBadRequest},
-		{"serve's stop", func(b *Backend) { b.CloseChecks() }, otherToken, string(CheckServeStopping)},
-		{"another key", open, bad(func(r *CheckRequest) { r.DACKey = "d1-another" }), CheckDACChanged},
-		{"a token another reading made", open, otherToken, CheckDACChanged},
-		{"a tuple the set plays the other way", open, bad(func(r *CheckRequest) { r.Transport = dsdstate.TransportDoP }), CheckOtherTransport},
-		{"a changed token beside a shut gate", func(b *Backend) { b.ToneOutput(false, ToneWithheld) }, otherToken, CheckDACChanged},
-		{"a changed token beside a lease", func(b *Backend) { b.lease = &configLease{free: make(chan struct{})} }, otherToken, CheckDACChanged},
+		{"a transport that is not DSD's", open, bad(func(r *CheckRequest) { r.Transport = "pcm" }), CheckBadRequest, true},
+		{"a rate the check does not play", open, bad(func(r *CheckRequest) { r.BitRate = 2822401 }), CheckBadRequest, true},
+		{"a token of no token's form", open, bad(func(r *CheckRequest) { r.DACToken = "t1-XYZ" }), CheckBadRequest, true},
+		{"no stop signal", open, bad(func(r *CheckRequest) { r.Stop = nil }), CheckBadRequest, true},
+		{"serve's stop", func(b *Backend) { b.CloseChecks() }, otherToken, string(CheckServeStopping), true},
+		{"another key", open, bad(func(r *CheckRequest) { r.DACKey = "d1-another" }), CheckDACChanged, false},
+		{"a token another reading made", open, otherToken, CheckDACChanged, false},
+		{"a tuple the set plays the other way", open, bad(func(r *CheckRequest) { r.Transport = dsdstate.TransportDoP }), CheckOtherTransport, false},
+		{"a changed token beside a shut gate", func(b *Backend) { b.ToneOutput(false, ToneWithheld) }, otherToken, CheckDACChanged, false},
+		{"a changed token beside a lease", func(b *Backend) { b.lease = &configLease{free: make(chan struct{})} }, otherToken, CheckDACChanged, false},
 		{"a tuple the set plays the other way beside the fence", func(b *Backend) { b.terminalUnconfirmed = true },
-			bad(func(r *CheckRequest) { r.Transport = dsdstate.TransportDoP }), CheckOtherTransport},
-		{"the gate as it starts", starting, asIs, string(ToneOutputUnknown)},
-		{"the gate shut withheld", func(b *Backend) { b.ToneOutput(false, ToneWithheld) }, asIs, string(ToneWithheld)},
-		{"the gate shut for an output gone", func(b *Backend) { b.ToneOutput(false, ToneOutputUnavailable) }, asIs, string(ToneOutputUnavailable)},
-		{"the gate shut for a unit that changed", func(b *Backend) { b.ToneOutput(false, ToneOutputChanged) }, asIs, string(ToneOutputChanged)},
-		{"the gate shut for a report the engine did not take", func(b *Backend) { b.ToneOutput(false, ToneOutputUnknown) }, asIs, string(ToneOutputUnknown)},
-		{"the gate shut for a stale snapshot", func(b *Backend) { b.ToneOutput(false, ToneSnapshotStale) }, asIs, string(ToneSnapshotStale)},
-		{"the gate closed by the tones' stop", func(b *Backend) { b.CloseTones() }, asIs, string(ToneServeStopping)},
-		{"a release never confirmed", func(b *Backend) { b.terminalUnconfirmed = true }, asIs, string(CheckReleaseUnconfirmed)},
-		{"a choice's lease", func(b *Backend) { b.lease = &configLease{free: make(chan struct{})} }, asIs, string(CheckDeviceBusy)},
-		{"a session's record", func(b *Backend) { b.sessions[1] = newSession(b, 1) }, asIs, string(CheckDeviceBusy)},
-		{"the device's holder", func(b *Backend) { b.holder = newSession(b, 1) }, asIs, string(CheckDeviceBusy)},
+			bad(func(r *CheckRequest) { r.Transport = dsdstate.TransportDoP }), CheckOtherTransport, false},
+		{"the gate as it starts", starting, asIs, string(ToneOutputUnknown), false},
+		{"the gate shut withheld", func(b *Backend) { b.ToneOutput(false, ToneWithheld) }, asIs, string(ToneWithheld), false},
+		{"the gate shut for an output gone", func(b *Backend) { b.ToneOutput(false, ToneOutputUnavailable) }, asIs, string(ToneOutputUnavailable), false},
+		{"the gate shut for a unit that changed", func(b *Backend) { b.ToneOutput(false, ToneOutputChanged) }, asIs, string(ToneOutputChanged), false},
+		{"the gate shut for a report the engine did not take", func(b *Backend) { b.ToneOutput(false, ToneOutputUnknown) }, asIs, string(ToneOutputUnknown), false},
+		{"the gate shut for a stale snapshot", func(b *Backend) { b.ToneOutput(false, ToneSnapshotStale) }, asIs, string(ToneSnapshotStale), false},
+		{"the gate closed by the tones' stop", func(b *Backend) { b.CloseTones() }, asIs, string(ToneServeStopping), false},
+		{"a release never confirmed", func(b *Backend) { b.terminalUnconfirmed = true }, asIs, string(CheckReleaseUnconfirmed), false},
+		{"a choice's lease", func(b *Backend) { b.lease = &configLease{free: make(chan struct{})} }, asIs, string(CheckDeviceBusy), false},
+		{"a session's record", func(b *Backend) { b.sessions[1] = newSession(b, 1) }, asIs, string(CheckDeviceBusy), false},
+		{"the device's holder", func(b *Backend) { b.holder = newSession(b, 1) }, asIs, string(CheckDeviceBusy), false},
 		{"another check", func(b *Backend) {
 			ctx, cancel := context.WithCancelCause(context.Background())
 			b.checking = &checkHold{ctx: ctx, cancel: cancel, done: make(chan struct{})}
-		}, asIs, string(CheckDeviceBusy)},
+		}, asIs, string(CheckDeviceBusy), false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			b := publishedBackend(t, newCheckTimers().afterFunc, fixtureBox{})
@@ -199,6 +213,9 @@ func TestTheChecksGateReadsTheDeviceSlot(t *testing.T) {
 			checking := b.checking
 			b.mu.Unlock()
 			h, err := b.Check(context.Background(), req)
+			if c.unread {
+				unread(t, b, c.name)
+			}
 			if w := refusedWith(err); w != c.want || h != nil {
 				t.Errorf("the check answered %+v, %v; want refused %s", handleStatus(h), err, c.want)
 			}
@@ -235,6 +252,7 @@ func TestTheChecksGateReadsTheDeviceSlot(t *testing.T) {
 		if _, err := b.Check(context.Background(), checkRequest()); refusedWith(err) != string(ReasonDSD) {
 			t.Errorf("the check answered %v; want refused %s", err, ReasonDSD)
 		}
+		unread(t, b, "no DSD policy")
 		slotAsIs(t, b, nil, "no DSD policy")
 	})
 }
@@ -614,10 +632,12 @@ func reached(t *testing.T, ch <-chan struct{}, what string) {
 // they were, and the count once its reading has returned, wherever its
 // request ends: before Check, the slot
 // free (where the read side names no DAC it was refused dac_unavailable) or the
-// console's tone in it, which it leaves playing, never preempted; during its
-// reading of the policy, the tone in the slot, answered while that reading is
-// still held, which goes on counted and, let go, takes no slot (before B728
-// B12 PR 4a it answered only once the reading ended); and as its wait for the
+// console's tone in it, which it leaves playing, never preempted, nothing
+// counted as it answers; during its reading of the policy, the tone in the
+// slot, answered while that reading is still held, which goes on counted, the
+// slot, the record and the waiters as they were while it is held and once it
+// is let go, taking no slot (before B728 B12 PR 4a it answered only once the
+// reading ended); and as its wait for the
 // slot ends, the probe it waited for ended or its bound passed with the
 // request's end ready beside it: the wait's arming is held until both are
 // ready, and each such case runs 32 times, its select picking at random among
@@ -656,6 +676,19 @@ func TestAnEndedRequestAdmitsNothing(t *testing.T) {
 		}
 		slotAsIs(t, b, nil, what)
 	}
+	// heldAsIs reads b as the held reading leaves it, changing nothing: the
+	// console's tone tn in the slot, no record, no check, no waiter, and n
+	// goroutines and no write counted.
+	heldAsIs := func(t *testing.T, b *Backend, tn *toneHold, n int, what string) {
+		t.Helper()
+		b.mu.Lock()
+		toning, checking, rec, waiters := b.toning, b.checking, b.checkRec, b.waiters
+		b.mu.Unlock()
+		if g, w := b.Running(); toning != tn || checking != nil || rec != nil || waiters != 0 || g != n || w != 0 {
+			t.Errorf("%s: the tone in the slot %v, a check %v, a record %v, %d waiters, %d goroutines and %d writes; want the tone alone and %d goroutines",
+				what, toning == tn, checking != nil, rec != nil, waiters, g, w, n)
+		}
+	}
 	t.Run("before Check, the slot free", func(t *testing.T) {
 		b := checkBackend(t, newCheckTimers())
 		b.ToneOutput(true, "")
@@ -664,6 +697,7 @@ func TestAnEndedRequestAdmitsNothing(t *testing.T) {
 		b.checkRec = rec
 		b.mu.Unlock()
 		refusedEnded(t, answered(t, askCheck(b, ended(), checkRequest())), "a request ended before Check")
+		unread(t, b, "a request ended before Check")
 		slotAsIs(t, b, rec, "a request ended before Check")
 	})
 	t.Run("before Check, the console's tone in the slot", func(t *testing.T) {
@@ -671,6 +705,7 @@ func TestAnEndedRequestAdmitsNothing(t *testing.T) {
 		b.ToneOutput(true, "")
 		tn := toning(t, b)
 		refusedEnded(t, answered(t, askCheck(b, ended(), checkRequest())), "a request ended before Check beside the tone")
+		unread(t, b, "a request ended before Check beside the tone")
 		toneKept(t, b, tn, "a request ended before Check beside the tone")
 	})
 	t.Run("during its reading of the policy, the console's tone in the slot", func(t *testing.T) {
@@ -686,11 +721,10 @@ func TestAnEndedRequestAdmitsNothing(t *testing.T) {
 		reached(t, in, "the check's reading of the policy held in the box")
 		cancel()
 		refusedEnded(t, answered(t, ch), "a request ended during its reading")
-		if n, _ := b.Running(); n != 1 {
-			t.Errorf("a request answered during its reading left %d goroutines counted; want the reading's own", n)
-		}
+		heldAsIs(t, b, tn, 1, "a request answered during its reading")
 		letGo()
 		joinedWithin(t, b, "the reading let go")
+		heldAsIs(t, b, tn, 0, "the reading let go")
 		toneKept(t, b, tn, "a request ended during its reading")
 	})
 	for _, c := range []struct {
@@ -883,8 +917,9 @@ func probingIn(b *Backend) *probeHold {
 // TestAStopBeforeTheSlotIsTakenEndsTheAdmission (B728 B12 PR 4a): a
 // check whose hold's stop signal comes before it takes the device slot is
 // refused with the stop's word, the record (the last check's) and the waiters
-// as they were, and the count once its reading has returned: while it waits
-// for the probe in the slot, at once;
+// as they were, and the count once its reading has returned: closed before
+// Check, with no reading started and nothing counted as it answers; while it
+// waits for the probe in the slot, at once;
 // and where the probe's end is ready beside the stop as its wait resumes, 32
 // times, its select picking at random, by the step that would take the slot.
 func TestAStopBeforeTheSlotIsTakenEndsTheAdmission(t *testing.T) {
@@ -915,6 +950,18 @@ func TestAStopBeforeTheSlotIsTakenEndsTheAdmission(t *testing.T) {
 		b.mu.Unlock()
 		slotAsIs(t, b, rec, what)
 	}
+	t.Run("closed before Check", func(t *testing.T) {
+		b := publishedBackend(t, newCheckTimers().afterFunc, fixtureBox{})
+		req, stop := publishedRequest(t, b)
+		rec := &checkHold{id: "the last check's"}
+		b.mu.Lock()
+		b.checkRec = rec
+		b.mu.Unlock()
+		close(stop)
+		h, err := b.Check(context.Background(), req)
+		unread(t, b, "a stop closed before Check")
+		stopped(t, b, checkAnswer{handleStatus(h), err}, rec, "a stop closed before Check")
+	})
 	t.Run("while it waits for the probe", func(t *testing.T) {
 		b, p, stop, _, ch, rec := asked(t, false)
 		close(stop)
