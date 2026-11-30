@@ -25,8 +25,8 @@ type mirrorFixtureAnswer struct {
 // TestExportIOSMirrorFixtures renders, through the router production runs,
 // every answer of the copy route the app reads (backlog B1): the media URL
 // and each refusal the app falls through to the home bridge on or stops at
-// (PROTOCOL.md's Mirror section), and the status with the library hold
-// active and held. With BRIDGE_EXPORT_IOS_FIXTURES set it writes them to
+// (PROTOCOL.md's Mirror section), copy_unlinked among them, and the status
+// with the library hold active, held and unknown. With BRIDGE_EXPORT_IOS_FIXTURES set it writes them to
 // mirror_answers.json in that directory, for the iOS mirror to decode; its
 // assertions run either way.
 func TestExportIOSMirrorFixtures(t *testing.T) {
@@ -74,11 +74,16 @@ func TestExportIOSMirrorFixtures(t *testing.T) {
 	add("media_url_media_unavailable", "POST", "/v1/mirror/media-url", f.full, media, f, http.StatusServiceUnavailable, "media_unavailable")
 	f.signer.program("/v1/mirror/usage", signerOK(`{"quotaBytes":1000000,"reservedBytes":200}`))
 	add("status", "GET", "/v1/mirror/status", f.full, "", f, http.StatusOK, "")
+	if _, err := f.sync.RevokeBridge("home"); err != nil {
+		t.Fatal(err)
+	}
+	add("media_url_copy_unlinked", "POST", "/v1/mirror/media-url", f.full, media, f, http.StatusGone, "copy_unlinked")
 	f.hold.set(directmedia.HoldHeld, "lapsed")
 	add("media_url_library_held", "POST", "/v1/mirror/media-url", f.full, media, f, http.StatusForbidden, "library_held")
 	add("status_library_held", "GET", "/v1/mirror/status", f.full, "", f, http.StatusOK, "")
 	f.hold.set(directmedia.HoldUnknown)
 	add("media_url_policy_unavailable", "POST", "/v1/mirror/media-url", f.full, media, f, http.StatusServiceUnavailable, "policy_unavailable")
+	add("status_hold_unknown", "GET", "/v1/mirror/status", f.full, "", f, http.StatusOK, "")
 
 	b, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
