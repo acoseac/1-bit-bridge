@@ -77,18 +77,13 @@ func TestPrintedHintsSpeakToTheOperator(t *testing.T) {
 	}
 }
 
-// hintUnder returns the hint line printReport puts under check's line (it
-// begins "↳"), or "" when the next line is not one.
+// hintUnder returns the hint line printReport puts under check's own row
+// (reportRow; it begins "↳"), or "" when the next line is not one.
 func hintUnder(report, check string) string {
 	lines := strings.Split(report, "\n")
-	for i, l := range lines {
-		if strings.Contains(l, " "+check+" ") {
-			if i+1 < len(lines) {
-				if h := strings.TrimSpace(lines[i+1]); strings.HasPrefix(h, "↳") {
-					return h
-				}
-			}
-			return ""
+	if i := reportRow(lines, check); i >= 0 && i+1 < len(lines) {
+		if h := strings.TrimSpace(lines[i+1]); strings.HasPrefix(h, "↳") {
+			return h
 		}
 	}
 	return ""
