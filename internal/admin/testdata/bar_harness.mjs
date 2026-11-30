@@ -5552,6 +5552,51 @@ S["TestTheFocusLeavesWhatTheBarFoldsOrHides/ATrackWithNoAlbumTurnsItsLinkToWords
     [linked, r.byClass("np-title").textContent, focusName()]);
 };
 
+S["TestTheFocusLeavesWhatTheBarFoldsOrHides/AWidthBetweenTheBreakpoints"] = async () => {
+  // A finger's window 769px wide: the one row player.css gives a coarse
+  // pointer from 769px, More drawn; this browser playing.
+  const mq = media({ width: 769, coarse: true, hover: false });
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  r.audio.playQueue([flac(1, { albumId: "q1" })], 0);
+  r.el.metadata(200);
+  await settle();
+  const more = r.find("More controls");
+  const play = r.byClass("np-btn-play");
+  more.focus();
+  const onMore = document.activeElement === more;
+  // Zoomed to 768.5px: neither 768px's rules nor the coarse block from 769px
+  // hold, so More is not drawn, and only the 769px condition changes.
+  more.folded = true;
+  mq.set({ width: 768.5 });
+  await settle();
+  check("a finger's window zoomed from 769px to 768.5px, between the breakpoints: the focus on More, no longer drawn, goes to Play",
+    onMore && document.activeElement === play && shown(play), [onMore, focusName()]);
+};
+
+S["TestTheFocusLeavesWhatTheBarFoldsOrHides/AMainPointerThatNoLongerHovers"] = async () => {
+  // The three zones a mouse keeps from 769px, the volume drawn while the main
+  // pointer hovers; this browser playing.
+  const mq = media({ width: 1440 });
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  r.audio.playQueue([flac(1, { albumId: "q1" })], 0);
+  r.el.metadata(200);
+  await settle();
+  r.find("More controls").folded = true;
+  const vol = r.byClass("np-vol");
+  const play = r.byClass("np-btn-play");
+  vol.focus();
+  const onVolume = document.activeElement === vol;
+  // The main pointer no longer hovers, the width and the pointers as they
+  // were: `(hover: none)` hides the volume, and the hover alone changes.
+  vol.folded = true;
+  mq.set({ hover: false });
+  await settle();
+  check("the main pointer no longer hovering, no other condition changed: the focus on the volume, which hover: none hides, goes to Play",
+    onVolume && document.activeElement === play && shown(play), [onVolume, focusName()]);
+};
+
 // The open queue holds the focus (CON025): Queue puts it on the panel's first
 // live control, or on the panel itself (its tabindex) where none is; a
 // revision of the queue keeps it inside, on the panel itself where it takes

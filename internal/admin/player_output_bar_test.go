@@ -378,9 +378,12 @@ func TestTheAlbumLinkKeepsTheFocusAcrossPlaybackUpdates(t *testing.T) {
 // turns the focused album's link into words and leaves the focus on Play, or
 // on the opener; leaving Now Playing, the focus in its closed queue goes to
 // More, which holds the folded Queue, and on its album's link to the opener;
-// entering it, the focus in the closed output menu goes to Output. Where what
-// holds the focus stays shown (the empty strip's Output, the three zones'
-// Shuffle and album link) it stays.
+// entering it, the focus in the closed output menu goes to Output; a finger's
+// window zoomed from 769px to 768.5px, between the breakpoints, which matches
+// neither width's rules and changes no other condition, moves More's focus to
+// Play, and so does a main pointer that stops hovering, alone, the volume's.
+// Where what holds the focus stays shown (the empty strip's Output, the three
+// zones' Shuffle and album link) it stays.
 func TestTheFocusLeavesWhatTheBarFoldsOrHides(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -389,6 +392,7 @@ func TestTheFocusLeavesWhatTheBarFoldsOrHides(t *testing.T) {
 		{"TheRowChanging", 3}, {"LeavingNow", 3}, {"TheThreeZonesAndTheStripKeepTheirs", 4},
 		{"ARotationUnderAFinger", 2}, {"APlayItCannotTakeIsPassedOver", 2},
 		{"TheBridgeStoppingTurnsTheAlbumsLinkToWords", 1}, {"ATrackWithNoAlbumTurnsItsLinkToWords", 1},
+		{"AWidthBetweenTheBreakpoints", 1}, {"AMainPointerThatNoLongerHovers", 1},
 	} {
 		t.Run(c.name, func(t *testing.T) { barScenario(t, c.checks) })
 	}
