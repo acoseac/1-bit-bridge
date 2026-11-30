@@ -45,11 +45,13 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/advertise"
 	"github.com/acoseac/1-bit-bridge/internal/auth"
 	"github.com/acoseac/1-bit-bridge/internal/config"
+	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 	"github.com/acoseac/1-bit-bridge/internal/formatgate"
 	bridgefs "github.com/acoseac/1-bit-bridge/internal/fs"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/logging"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
+	"github.com/acoseac/1-bit-bridge/internal/mirror"
 	"github.com/acoseac/1-bit-bridge/internal/pairing"
 	"github.com/acoseac/1-bit-bridge/internal/upnpproxy"
 	"github.com/acoseac/1-bit-bridge/internal/version"
@@ -128,6 +130,9 @@ type Server struct {
 	pairing                *pairing.Store
 	pairingRateLimiter     *pairingRateLimiter
 	pairingCodes           PairingCodeTaker             // nil unless WithPairingCodes wired; POST /v1/pairing/redeem 404s without it
+	mirror                 *mirror.Service              // nil unless WithMirror wired: the copy route on at serve's start; /v1/mirror/* 404 without it
+	syncTokens             *auth.SyncStore              // nil unless WithMirror wired; the scope gate refuses no sync token without it
+	syncCodes              *auth.SyncCodes              // nil unless WithMirror wired; POST /v1/mirror/redeem's codes
 	certNotAfter           time.Time                    // zero when not wired (test harnesses)
 	leCertNotAfterProvider func() time.Time             // public-mode autocert; nil unless WithLECertExpiry wired
 	demoMode               bool                         // read-only demo posture; /v1/health advertises `demoMode`
@@ -1501,7 +1506,9 @@ func (s *Server) Handler() http.Handler {
 	// wrapping order matters there (authed before rate-limit
 	// so the limiter keys on Token.ID, not IP).
 	for _, rt := range s.routeRegistry() {
-		h := rt.handler
+		// The scope gate first, so a token outside the route's scopes is
+		// refused before its handler's authed records anything for it.
+		h := s.scopeGate(rt.scopes, rt.handler)
 		if rt.kind == boundedRoute {
 			d := rt.writeDeadline
 			if d == 0 {
@@ -1517,10 +1524,13 @@ func (s *Server) Handler() http.Handler {
 	//   - `requestLogging` wraps recoverer so the captured status (e.g.
 	//     500 on the recovery path) and request_id are emitted on the
 	//     same line.
+	//   - `errorCodes` wraps logging, outside it so its ordering invariant
+	//     holds, and marks the copy's routes (/v1/mirror/*) for
+	//     X-Onebit-Error-Code.
 	//   - `protocolHeader` wraps logging so the version header is injected.
 	//   - `withAltSvc` outermost ensures protocol hints reach the client
 	//     even on failure paths.
-	return s.withAltSvc(protocolHeader(requestLogging(recoverer(mux))))
+	return s.withAltSvc(protocolHeader(s.errorCodes(requestLogging(recoverer(mux)))))
 }
 
 // HealthResponse is the /v1/health JSON body. Field ordering must stay
@@ -3080,6 +3090,9 @@ func writeJSONGzip(w http.ResponseWriter, r *http.Request, status int, v any) {
 // writeError serializes an ErrorResponse with the given status + short code
 // and human-readable message. Matches the table in PROTOCOL.md.
 func writeError(w http.ResponseWriter, status int, code, message string) {
+	if markedForErrorCodes(w) {
+		w.Header().Set(directmedia.HeaderErrorCode, code)
+	}
 	writeJSON(w, status, ErrorResponse{Error: code, Message: message})
 }
 

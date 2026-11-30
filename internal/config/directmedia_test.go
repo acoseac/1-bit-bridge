@@ -27,6 +27,7 @@ var directMediaVars = map[string]string{
 	"directMedia.signerUID":       "BRIDGE_DIRECT_MEDIA_SIGNER_UID",
 	"directMedia.capabilityHost":  "BRIDGE_DIRECT_MEDIA_CAPABILITY_HOST",
 	"mirror.enabled":              "BRIDGE_MIRROR_ENABLED",
+	"mirror.uploadHost":           "BRIDGE_MIRROR_UPLOAD_HOST",
 }
 
 // clearDirectMediaEnv unsets every direct-media variable for the test, so a
@@ -69,8 +70,8 @@ func TestTheDirectMediaLeavesAreEnvSettable(t *testing.T) {
 func TestTheDirectMediaLeavesAreOffByDefault(t *testing.T) {
 	clearDirectMediaEnv(t)
 	cfg := loadAt(t, envSaveConfig(t, ""))
-	if !reflect.DeepEqual(cfg.DirectMedia, DirectMediaConfig{}) || cfg.Mirror.Enabled {
-		t.Errorf("direct media = %+v, mirror %v, want both off", cfg.DirectMedia, cfg.Mirror.Enabled)
+	if !reflect.DeepEqual(cfg.DirectMedia, DirectMediaConfig{}) || cfg.Mirror != (MirrorConfig{}) {
+		t.Errorf("direct media = %+v, mirror %+v, want both off", cfg.DirectMedia, cfg.Mirror)
 	}
 	if got := cfg.DirectMediaCannotRun(); got != nil {
 		t.Errorf("cannot run = %v, want nil", got)
@@ -145,6 +146,12 @@ func TestADirectMediaVariableThatDoesNotParseFailsClosed(t *testing.T) {
 		{"mirror.enabled", "maybe", func(c *Config) string {
 			if !c.Mirror.Enabled {
 				return "the mirror reads as off"
+			}
+			return ""
+		}},
+		{"mirror.uploadHost", " \t", func(c *Config) string {
+			if c.Mirror.UploadHost != "" {
+				return "uploadHost is set"
 			}
 			return ""
 		}},
@@ -271,9 +278,42 @@ func TestTheDirectMediaShapeCheck(t *testing.T) {
 		{"mirror-only, metricsSocket and libraryRoot empty", with(shared, func(d *DirectMediaConfig) { d.MetricsSocket = "" }), true, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			cfg := &Config{LibraryRoots: []string{lib}, DirectMedia: c.dm, Mirror: MirrorConfig{Enabled: c.mirror}}
+			mirror := MirrorConfig{Enabled: c.mirror}
+			if c.mirror {
+				mirror.UploadHost = "upload.example"
+			}
+			cfg := &Config{LibraryRoots: []string{lib}, DirectMedia: c.dm, Mirror: mirror}
 			if got := cfg.DirectMediaCannotRun(); !slices.Equal(got, c.want) {
 				t.Errorf("cannot run = %v, want %v", got, c.want)
+			}
+		})
+	}
+	// The upload host: required while the mirror is on, and never a host a
+	// capability URL cannot carry, whatever is on; the copy's own subset of
+	// what cannot run leaves the hosted half's leaves out.
+	for _, c := range []struct {
+		name          string
+		dm            DirectMediaConfig
+		mirror        MirrorConfig
+		want, mirrors []string
+	}{
+		{"mirror-only, no upload host", shared, MirrorConfig{Enabled: true}, []string{"mirror.uploadHost"}, []string{"mirror.uploadHost"}},
+		{"mirror-only, an upload host with a port", shared, MirrorConfig{Enabled: true, UploadHost: "upload.example:443"},
+			[]string{"mirror.uploadHost"}, []string{"mirror.uploadHost"}},
+		{"both off, an upload host that cannot run", DirectMediaConfig{}, MirrorConfig{UploadHost: "upload example"}, nil, nil},
+		{"hosted, an upload host that cannot run", hosted, MirrorConfig{UploadHost: "192.0.2.1"}, []string{"mirror.uploadHost"}, nil},
+		{"hosted and the mirror, the hosted half's leaves broken",
+			with(hosted, func(d *DirectMediaConfig) { d.LibraryRoot, d.MetricsSocket = "", "" }),
+			MirrorConfig{Enabled: true, UploadHost: "upload.example"},
+			[]string{"directMedia.libraryRoot", "directMedia.metricsSocket"}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := &Config{LibraryRoots: []string{lib}, DirectMedia: c.dm, Mirror: c.mirror}
+			if got := cfg.DirectMediaCannotRun(); !slices.Equal(got, c.want) {
+				t.Errorf("cannot run = %v, want %v", got, c.want)
+			}
+			if got := cfg.MirrorCannotRun(); !slices.Equal(got, c.mirrors) {
+				t.Errorf("the mirror's cannot run = %v, want %v", got, c.mirrors)
 			}
 		})
 	}
@@ -351,7 +391,14 @@ func TestAMirrorOnlyEnvironmentLoadCanRun(t *testing.T) {
 	t.Setenv("BRIDGE_DIRECT_MEDIA_SIGNER_SOCKET", absTestPath("run", "signer", "t.sock"))
 	t.Setenv("BRIDGE_DIRECT_MEDIA_SIGNER_UID", "990")
 	t.Setenv("BRIDGE_DIRECT_MEDIA_CAPABILITY_HOST", "media.example")
+	t.Setenv("BRIDGE_MIRROR_UPLOAD_HOST", "upload.example")
 	cfg := loadAt(t, envSaveConfig(t, ""))
+	if cfg.Mirror.UploadHost != "upload.example" {
+		t.Errorf("uploadHost = %q, want the variable's", cfg.Mirror.UploadHost)
+	}
+	if got := cfg.MirrorCannotRun(); got != nil {
+		t.Errorf("the mirror's cannot run = %v, want nil", got)
+	}
 	if cfg.DirectMedia.Enabled || !cfg.Mirror.Enabled {
 		t.Fatalf("direct media %v, mirror %v, want off and on", cfg.DirectMedia.Enabled, cfg.Mirror.Enabled)
 	}
