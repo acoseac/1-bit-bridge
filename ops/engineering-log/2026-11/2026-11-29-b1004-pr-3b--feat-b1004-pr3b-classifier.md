@@ -328,7 +328,7 @@ budget; the test-only fakes (`internal/directmedia/directmediafake`) are +112 be
   arrives, past any deadline. http3 keeps a body under 4,096 bytes until its headers are written
   (`response_writer.go`: `maxSmallResponseSize`, line 33; `Write`, lines 172 to 180), so the body's
   end flush writes all of it (`FlushError`, lines 278 to 284). The library hold therefore bounds the
-  bridge's last eligible write and its final flush, and up to 1,452 bytes of stream data a response
+  bridge's last eligible write and its final flush, and up to 1,452 bytes of stream data per response
   stream, HTTP/3's framing included, may still arrive once that flush has answered: the rule's "What
   stays" says so. `TestAnHTTP3ResponseKeepsNoMoreThanItsStreamsPendingFramePastItsFlush` runs a real
   HTTP/3 client with a fixed stream window of 2,048 bytes: the two response headers that vary, the
@@ -432,3 +432,105 @@ stayed green:
 
 The production change since 04204311 is +53 lines net (+117, -64), within its budget, the removal of
 `PeerPID` among it; the test-only fakes are as they were.
+
+### Since 0db29489
+
+- **A response no write gave a byte is never cut.** `http.ServeContent` answers a failed
+  `If-Unmodified-Since` with a 412 and writes nothing more (`checkPreconditions`), and
+  `countingWriter.bodied` counts a GET's 412 as a body, so with the library held once that header
+  was written the end asked the rule and cut a response that had none. The end's condition is
+  `!bodied() || written == 0`, `written` the bytes the transport took; the method and status checks
+  stay for the write path, so a HEAD's 416, its error text suppressed, is still neither cut nor
+  counted. `TestAResponseWithNoBodyIsNeverCut` holds a GET's 412 with nothing written and a GET's
+  204 beside its HEAD 416; `TestAFailedPreconditionIsAnsweredWholeWhenTheLibraryIsHeldAfterItsHeaders`
+  sends a real conditional GET to `/v1/download`, its `If-Unmodified-Since` an hour before the
+  file's time, the library held as the 412 is written: the client gets the 412 and no body, one
+  access record not cut, no cut said. It shares its helper with the HEAD case. The two hold timings
+  stay apart, both green: a hold placed after a write that succeeded and before `flushed` asks the
+  rule cuts the body (`TestAHoldPlacedBeforeTheBodysEndCutsItWithoutAFlush`); one placed after that
+  question while the flush waits lets a flush that succeeds end the body whole
+  (`TestAFlushHeldAcrossAConfirmingPollEndsTheBodyWhole`).
+- **The metrics socket binds only once its instance is recorded, under both locks.** Serve recorded
+  its instance before the metrics socket's start, so a write that failed left a socket serving an
+  instance the data dir did not hold, and a second starter wrote over the running serve's record
+  before it met the socket path's lock. `MetricsConfig.Record` now runs in `Listen` once the lock
+  beside the socket's path is held and before the path is judged, ahead of the stale socket's
+  removal and the bind; a record that fails makes no socket, said once by its errno (`EEXIST`, which
+  `os.Rename` answers where a directory stands at the record's path), and serve goes on, the
+  eligible class refused. Serve hands the start the record only where it holds the data dir's lock
+  (`startDirectMedia`'s `lockHeld`, runServe's `lockErr == nil`): one that does not records nothing,
+  makes no socket and says so, and a metrics socket setting that cannot run records nothing either.
+  `TestAStartRecordsItsInstanceHoldingThePathsLockBeforeItJudgesThePath`: the record comes with the
+  lock held and a stale socket still at the path; a record that fails leaves that socket, makes none
+  and says its errno, naming no path; a start beside a held lock records nothing.
+  `TestTheMetricsSocketIsMadeOnlyOnceItsInstanceIsRecordedUnderBothLocks` runs serve's start itself,
+  since a second whole serve stops at the data dir's lock before this code: a directory where the
+  data dir records its instance (no socket, the start saying why); a second starter of the socket's
+  path sharing the data dir (the running start's instance and socket as they were); a second starter
+  sharing the data dir beside a socket path of its own, its take of the data dir's lock answered
+  held (the running instance kept, no socket at its path, the start saying why).
+- **What bridge doctor reports where the instance was recorded and the bind then refused.** The
+  start finds the socket's path taken once the record is written, and makes no socket. A regular file
+  there answers no dial, so the doctor reads a socket that does not serve, a fail: "the metrics
+  socket does not serve, so no policy is current". Another bridge's listener there answers a
+  document of its own instance, which the record does not hold, a warn: "the metrics socket answers,
+  but its listener is not this data dir's bridge"
+  (`TestTheDoctorSaysWhatARecordedInstanceBesideASocketNotMadeIs`; green at 0db29489 as now, both
+  recording before the bind).
+- **The doctor's read is bounded.** It took the document under any status, read the head unbounded,
+  decoded the body's first JSON value and then drained the rest as it closed the body, up to the
+  dial's 2 s deadline, and read the record with `os.ReadFile`, which follows a link and waits on a
+  named pipe for a writer. It reads the head within 8 KiB (`metricsReadCap`), requires a 200, reads
+  the body to one byte past the same cap at most and requires it whole within it, closes the
+  connection undrained on every answer, and opens the record read-only, non-blocking and without
+  following a link, a regular file alone (`fsutil.OpenLockFileNoFollow`), read within the cap.
+  Anything else leaves the socket unverified, a warn, whose hint says what each run verifies: as
+  root, the metrics socket; as the bridge's own user, the state's trust, which the root run's
+  untrusted state says too. `TestBridgeDoctorReadsTheMetricsSocketAndItsRecordWithinTheirBounds`:
+  a 500 carrying the matching instance, an endless body after the matching document, a head past the
+  cap, a body past it, and white space taking the matching document one byte past it, each
+  unverified; the same document taken to the cap itself, this bridge's; a named pipe, a link to a
+  file holding the instance and a record past the cap where the data dir records its instance, each
+  unverified. Each case runs the doctor on a goroutine the test drains, under
+  `fsutiltest.AwaitPastFIFOs`, which plays the pipe's writer and joins the doctor where it waits.
+- **The tests.** The HTTP/3 case's 1,453-byte subtest read the server's third connection's trace,
+  so run alone it waited 20 s for a connection that never came and failed; each subtest takes the
+  index of its own client's connection before its first request, and the bodies the case derives
+  are held to HTTP/3's framing, a DATA frame's 3 bytes beside the HEADERS. The recovered panic's
+  case runs with direct media off too.
+
+Red first: the new cases, predicted in writing, ran against 0db29489's production code through
+overlays that name what they call (`MetricsConfig.Record` and `startDirectMedia`'s `lockHeld`, both
+unused there, and `metricsReadCap`), and went red as predicted: the guard's GET 412 (cut); the real
+conditional GET (unanswered, its abort held where its record is logged, past the case's bound);
+`TestAStartRecordsItsInstanceHoldingThePathsLockBeforeItJudgesThePath`'s record that succeeds (no
+record made) and record that fails (the socket made); the three cases of
+`TestTheMetricsSocketIsMadeOnlyOnceItsInstanceIsRecordedUnderBothLocks` (a socket made past the failed
+record, and the running start's instance written over by both second starters); eight of
+`TestBridgeDoctorReadsTheMetricsSocketAndItsRecordWithinTheirBounds`'s nine (each read as this
+bridge's, the endless body once its 2 s drain ended, and the named pipe still waited on at the
+watchdog's 5 s); and the root run's hint. Green at the base, as predicted: the GET's 204, the held
+lock's case, both cases of the doctor's report beside a socket not made, and the document taken to
+the cap. The HTTP/3 case's second subtest run alone failed with 0db29489's test file, 20 s waiting
+for connection 2, and passed with this one.
+
+Fourteen controls, predicted in writing, each a mutation of the committed code alone through
+`go test -overlay`, its anchor asserted to occur once, the tree clean after each; every one went
+red as predicted, by name, and the predicted greens stayed green:
+
+| Control | Red |
+|---|---|
+| the end's test back to `bodied()` alone (two packages) | the GET's 412 of `TestAResponseWithNoBodyIsNeverCut`; `TestAFailedPreconditionIsAnsweredWholeWhenTheLibraryIsHeldAfterItsHeaders` |
+| the record's failure ignored (two packages) | `TestAStartRecordsItsInstanceHoldingThePathsLockBeforeItJudgesThePath`, its record that fails; `TestTheMetricsSocketIsMadeOnlyOnceItsInstanceIsRecordedUnderBothLocks`, its instance that cannot be recorded |
+| the status check removed | `TestBridgeDoctorReadsTheMetricsSocketAndItsRecordWithinTheirBounds`, its 500 |
+| `os.ReadFile` back for the record | its named pipe (at the watchdog's 5 s), its link and its record past the cap |
+| the data dir's lock not asked | `TestTheMetricsSocketIsMadeOnlyOnceItsInstanceIsRecordedUnderBothLocks`, its second starter of the data dir |
+| the record before the path's lock (two packages) | `TestAStartRecordsItsInstanceHoldingThePathsLockBeforeItJudgesThePath`, its record that succeeds and its held lock; `TestTheMetricsSocketIsMadeOnlyOnceItsInstanceIsRecordedUnderBothLocks`, its second starter of the socket's path |
+| the record after the path is judged | `TestAStartRecordsItsInstanceHoldingThePathsLockBeforeItJudgesThePath`, both its records |
+| the head's cap lifted | `TestBridgeDoctorReadsTheMetricsSocketAndItsRecordWithinTheirBounds`, its head past the cap |
+| the body's cap not checked | its endless body, its document a byte past the cap and its record past the cap (its body past the cap stays unverified: cut at the cap, its JSON does not parse) |
+| an open that follows a link and waits | its named pipe and its link (its record past the cap stays unverified by the cap) |
+| the recoverer's mark removed | `TestARecoveredPanicIsNoCompletedDownload`, direct media on and off |
+
+The production change since 0db29489 is +51 lines net (+95, -44), within its budget; the test-only
+fakes are as they were.
