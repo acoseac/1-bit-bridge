@@ -100,10 +100,20 @@ function mutated(n) {
   }
 }
 
+// listenOn keeps a node's listener for the capture phase (true, or
+// { capture: true }) apart from its others, for fire to run first.
+function listenOn(n, t, fn, o) {
+  const k = o === true || o?.capture ? "capturing" : "listeners";
+  ((n[k] ||= {})[t] ||= []).push(fn);
+}
+function unlistenOn(n, t, fn) {
+  for (const k of ["capturing", "listeners"]) if (n[k]?.[t]) n[k][t] = n[k][t].filter((x) => x !== fn);
+}
+
 class El {
   constructor(tag) {
     this.tagName = String(tag).toUpperCase();
-    this.children = []; this.parentNode = null; this.attrs = {}; this.listeners = {};
+    this.children = []; this.parentNode = null; this.attrs = {}; this.listeners = {}; this.capturing = {};
     this.className = ""; this.dataset = {}; this.own = ""; this.value = ""; this.selectionStart = 0;
     this.style = { setProperty() {}, removeProperty() {}, getPropertyValue: () => "" };
     const self = this;
@@ -174,25 +184,38 @@ class El {
     walk(this);
     return out;
   }
-  addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); }
-  removeEventListener(t, fn) { this.listeners[t] = (this.listeners[t] || []).filter((x) => x !== fn); }
-  // fire dispatches an event at the element, bubbling through its ancestors
-  // to the document and the window where the event bubbles.
+  addEventListener(t, fn, o) { listenOn(this, t, fn, o); }
+  removeEventListener(t, fn) { unlistenOn(this, t, fn); }
+  // fire dispatches an event at the element as a browser does: the capture
+  // listeners from the window down to its parent, then its own, then, where
+  // the event bubbles, its ancestors', the document's and the window's;
+  // stopPropagation ends it once the listeners of the node it is at have run.
   fire(type, init = {}) {
     const ev = { type, target: this, button: 0, detail: 1, defaultPrevented: false, bubbles: bubbling.has(type), ...init };
+    let stopped = false;
     ev.preventDefault = () => { ev.defaultPrevented = true; };
-    ev.stopPropagation = () => {};
-    for (let n = this; n; n = ev.bubbles ? n.parentNode : null) for (const fn of [...(n.listeners[type] || [])]) fn(ev);
-    if (ev.bubbles && doc) {
-      for (const fn of [...(doc.listeners[type] || [])]) fn(ev);
-      for (const fn of [...(win.listeners[type] || [])]) fn(ev);
-    }
+    ev.stopPropagation = () => { stopped = true; };
+    const up = [];
+    for (let n = this.parentNode; n; n = n.parentNode) up.push(n);
+    if (doc) up.push(doc, win);
+    const run = (n, k) => { for (const fn of [...(n[k]?.[type] || [])]) fn(ev); return stopped; };
+    for (const n of [...up].reverse()) if (run(n, "capturing")) return ev;
+    if (run(this, "capturing") || run(this, "listeners") || !ev.bubbles) return ev;
+    for (const n of up) if (run(n, "listeners")) return ev;
     return ev;
   }
   click() { if (!this.disabled) this.fire("click", { detail: 1 }); }
   focus() { if (doc) doc.activeElement = this; }
   blur() { if (doc && doc.activeElement === this) doc.activeElement = doc.body; }
   getBoundingClientRect() { return rectOf(this); }
+  // The boxes a browser lays the element out in: none while it or an
+  // ancestor is hidden or out of the document, or while a case says the
+  // stylesheet gives it none (`folded`, a display: none no script here
+  // computes); one otherwise.
+  getClientRects() {
+    for (let x = this; x; x = x.parentNode) if (x.hidden || x.folded) return [];
+    return this.isConnected ? [rectOf(this)] : [];
+  }
   setPointerCapture(id) { (this.captures ||= []).push(id); }
   scrollIntoView() { if (isList(this)) { codeScrolls.push(["intoView", top(this)]); scrollTo(top(this) - layout.pinned); } }
   set innerHTML(h) { for (const c of [...this.children]) this.removeChild(c); if (h === "SHELL") shell(this); else if (h) this.append(mk("h1", {}, "Stats")); }
@@ -315,9 +338,10 @@ const history = {
 };
 const win = {
   listeners: {},
-  addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); },
-  removeEventListener(t, fn) { this.listeners[t] = (this.listeners[t] || []).filter((x) => x !== fn); },
-  dispatchEvent(e) { for (const fn of [...(this.listeners[e.type] || [])]) fn(e); return true; },
+  capturing: {},
+  addEventListener(t, fn, o) { listenOn(this, t, fn, o); },
+  removeEventListener(t, fn) { unlistenOn(this, t, fn); },
+  dispatchEvent(e) { for (const fn of [...(this.capturing[e.type] || []), ...(this.listeners[e.type] || [])]) fn(e); return true; },
   get scrollY() { if (sy > maxScroll()) { sy = maxScroll(); pendingScroll = true; } return sy; },
   get pageYOffset() { return this.scrollY; },
   get innerHeight() { return layout.innerHeight; },
@@ -599,6 +623,7 @@ process.on("exit", () => { for (const d of copies) rmSync(d, { recursive: true, 
 async function reload(o = {}) {
   await settle();
   for (const k of Object.keys(win.listeners)) delete win.listeners[k];
+  for (const k of Object.keys(win.capturing)) delete win.capturing[k];
   held.clear();
   frames.length = 0;
   observers.clear();
@@ -628,6 +653,7 @@ function makePage(operator = false) {
   html.appendChild(body);
   const main = mk("main");
   body.append(mk("header", { class: "sidebar" },
+    mk("button", { id: "nav-toggle", class: "nav-toggle", type: "button", "aria-controls": "sidebar-drawer", "aria-expanded": "false", "aria-label": "Menu" }),
     mk("nav", { id: "primary-nav" }, mk("a", { href: "/stats", "data-tab": "stats" }, "Stats"), mk("a", { href: "/albums", "data-tab": "player" }, "Browse"))), main);
   if (operator) main.append(mk("h1", {}, "Stats"));
   else shell(main);
@@ -642,8 +668,9 @@ function makePage(operator = false) {
     elementFromPoint: () => null,
     querySelector: (sel) => html.querySelector(sel),
     querySelectorAll: (sel) => html.querySelectorAll(sel),
-    addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); },
-    removeEventListener(t, fn) { this.listeners[t] = (this.listeners[t] || []).filter((x) => x !== fn); },
+    capturing: {},
+    addEventListener(t, fn, o) { listenOn(this, t, fn, o); },
+    removeEventListener(t, fn) { unlistenOn(this, t, fn); },
   };
   Object.defineProperty(html, "scrollHeight", { get: docHeight });
   globalThis.document = doc;
@@ -2161,11 +2188,14 @@ S.TestLeavingNowDocksTheBar = async () => {
     ["its crumb", () => navigate(crumb("Albums"))],
     ["the title", () => navigate(npBar().querySelector(".np-title a"))],
     ["a nav link to Stats", () => navigate(doc.getElementById("primary-nav").querySelector('a[href="/stats"]'))],
+    // Forward to the album its title opened, after Back to Now Playing.
+    ["Forward", () => forward(), async () => { await navigate(npBar().querySelector(".np-title a")); await back(); }],
   ];
-  for (const [i, [how, leave]] of ways.entries()) {
+  for (const [i, [how, leave, before]] of ways.entries()) {
     const o = opener();
     if (!o) return check("the bar holds its opener", false, how);
     await navigate(o);
+    if (before) await before();
     // More, then the queue or the menu: a press outside either closes it.
     barButton("More controls")?.click();
     (i % 2 ? barButton("Output: the bridge's player") : barButton("Queue"))?.click();
@@ -2180,6 +2210,82 @@ S.TestLeavingNowDocksTheBar = async () => {
       !npBar().classList.contains("npbar-more") && menu.hidden && panel.hidden && expanded.length === 0, [npBar().className, menu.hidden, panel.hidden, expanded]);
     check(`${how}: the focus on the page's heading, outside the bar`, focus === pageHeading() && !npBar().contains(focus),
       [focus?.tagName, focus?.attrs?.id, focus?.textContent]);
+  }
+};
+
+// bridgePlaying boots the player at path on the bridge's output, playing, so
+// its Queue is on the bar.
+async function bridgePlaying(path = "/albums") {
+  const id = hex(1);
+  bridgeNow = bridgeState(id);
+  await rig(path, { output: "bridge" });
+  lib.tracks.set(id, barRows(lib.albums[0]));
+  win.dispatchEvent({ type: "bridge:player-stream", detail: { kind: "open", serial: 1 } });
+  win.dispatchEvent({ type: "bridge:player", detail: { data: JSON.stringify(bridgeNow.now), serial: 1 } });
+  await settle();
+}
+
+S.TestThePhonesNavigationClosesTheQueueAndTheMenu = async () => {
+  if (!boostScript) return check("app.js's phone navigation is given", false, "no script");
+  await bridgePlaying();
+  const toggle = doc.getElementById("nav-toggle");
+  const header = doc.querySelector("header");
+  const panel = doc.getElementById("np-queue");
+  const menu = doc.getElementById("np-output-menu");
+  for (const [what, onNow, label, shut] of [
+    ["Now Playing's queue", true, "Queue", panel],
+    ["Now Playing's output menu", true, "Output: the bridge's player", menu],
+    ["a docked bar's queue", false, "Queue", panel],
+  ]) {
+    if (onNow && location.pathname !== "/now") await navigate(opener());
+    if (!onNow && location.pathname === "/now") await back();
+    barButton(label)?.click();
+    await settle();
+    const opened = !shut.hidden && (location.pathname === "/now") === onNow;
+    toggle.click();
+    await settle();
+    check(`${what}: the hamburger opens the navigation and closes it, its aria-expanded false`,
+      opened && header.dataset.navOpen === "true" && shut.hidden && barButton(label)?.getAttribute("aria-expanded") === "false",
+      [opened, header.dataset.navOpen, shut.hidden, barButton(label)?.getAttribute("aria-expanded")]);
+    toggle.click();
+    await settle();
+  }
+};
+
+S.TestAPageShownAgainFromTheBackForwardCacheHoldsNoOpenPanel = async () => {
+  await bridgePlaying();
+  const panel = doc.getElementById("np-queue");
+  const menu = doc.getElementById("np-output-menu");
+  // Left for another document and shown again from the cache: nothing else of
+  // this document runs between the two.
+  const awayAndBack = async () => {
+    win.dispatchEvent({ type: "pagehide", persisted: true });
+    win.dispatchEvent({ type: "pageshow", persisted: true });
+    await settle();
+  };
+  for (const [what, onNow, label, shut, to] of [
+    ["Now Playing's queue", true, "Queue", panel, "Queue"],
+    ["Now Playing's output menu", true, "Output: the bridge's player", menu, "Output: the bridge's player"],
+    ["a docked bar's queue, More open", false, "Queue", panel, "More controls"],
+  ]) {
+    if (onNow && location.pathname !== "/now") await navigate(opener());
+    if (!onNow && location.pathname === "/now") await back();
+    if (!onNow) barButton("More controls")?.click();
+    barButton(label)?.click();
+    await settle();
+    // The focus inside it, as a keyboard leaves it.
+    const inside = shut.querySelectorAll("button")[0] || null;
+    inside?.focus();
+    const opened = !!inside && !shut.hidden && doc.activeElement === inside;
+    // Where the bar is one row, More folded folds the Queue button (player.css).
+    if (!onNow) barButton("Queue").folded = true;
+    await awayAndBack();
+    const expanded = ["More controls", "Queue", "Output: the bridge's player"].filter((l) => barButton(l)?.getAttribute("aria-expanded") !== "false");
+    check(`${what}: shown again from the cache closed, More folded, every aria-expanded false`,
+      opened && shut.hidden && !npBar().classList.contains("npbar-more") && expanded.length === 0, [opened, shut.hidden, npBar().className, expanded]);
+    check(`${what}: the focus on ${to}, shown`, doc.activeElement === barButton(to) && barButton(to).getClientRects().length > 0,
+      [doc.activeElement?.tagName, doc.activeElement?.attrs?.["aria-label"]]);
+    if (!onNow) barButton("Queue").folded = false;
   }
 };
 

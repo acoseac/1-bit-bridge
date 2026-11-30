@@ -902,19 +902,30 @@ class El {
   appendChild(c) { if (c.parentNode) c.parentNode.removeChild(c); this.children.push(c); c.parentNode = this; return c; }
   append(...cs) { for (const c of cs) this.appendChild(typeof c === "string" ? textNode(c) : c); }
   insertBefore(c, ref) { this.appendChild(c); return c; }
-  removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parentNode = null; return c; }
+  // A focused element taken out of the document leaves the focus on the
+  // body, as a browser's focus fixup does.
+  removeChild(c) {
+    this.children = this.children.filter((x) => x !== c);
+    c.parentNode = null;
+    const d = globalThis.document;
+    if (d && c.contains(d.activeElement)) d.activeElement = d.body;
+    return c;
+  }
   remove() { if (this.parentNode) this.parentNode.removeChild(this); }
   get firstChild() { return this.children[0] || null; }
   addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); }
   removeEventListener(t, fn) { this.listeners[t] = (this.listeners[t] || []).filter((x) => x !== fn); }
   // fire runs the element's listeners, and a click and a keydown bubble to
   // the document's, as a browser's do; a pointerdown bubbles through the
-  // element's ancestors to the document.
+  // element's ancestors to the document. The document's capture listeners
+  // hear those three first, before the element's own.
   fire(t, e = {}) {
     const ev = { type: t, target: this, ...e };
+    const toDocument = t === "click" || t === "keydown" || t === "pointerdown";
+    if (toDocument) for (const fn of [...(globalThis.document?.capturing?.[t] || [])]) fn(ev);
     for (const fn of [...(this.listeners[t] || [])]) fn(ev);
     if (t === "pointerdown") for (let n = this.parentNode; n; n = n.parentNode) for (const fn of [...(n.listeners?.[t] || [])]) fn(ev);
-    if (t === "click" || t === "keydown" || t === "pointerdown") for (const fn of [...(globalThis.document?.listeners?.[t] || [])]) fn(ev);
+    if (toDocument) for (const fn of [...(globalThis.document?.listeners?.[t] || [])]) fn(ev);
   }
   click() { if (!this.disabled) this.fire("click"); }
   // The focus as a browser keeps it: on one element, and moved to the body
@@ -932,6 +943,14 @@ class El {
   setPointerCapture(id) { (this.captures ||= []).push(id); }
   releasePointerCapture() {}
   getBoundingClientRect() { return this.rect || { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0 }; }
+  // The boxes a browser lays the element out in: none while it or an
+  // ancestor is hidden or out of the document, or while a case says the
+  // stylesheet gives it none (`folded`: player.css's display: none, which no
+  // script here computes); one otherwise.
+  getClientRects() {
+    for (let x = this; x; x = x.parentNode) if (x.hidden || x.folded) return [];
+    return this.isConnected ? [this.getBoundingClientRect()] : [];
+  }
   get isConnected() { let x = this; while (x.parentNode) x = x.parentNode; return x === globalThis.document?.body; }
   // A tag or a class (".track"), in document order, as far as the modules the
   // cases load ask.
@@ -1069,7 +1088,10 @@ function page() {
     querySelectorAll: () => [],
     // Nothing is under a point until a case lays its elements out (railModel).
     elementFromPoint: () => null,
-    addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); },
+    // A listener for the capture phase (true, or { capture: true }) is kept
+    // apart, for fire to run first.
+    capturing: {},
+    addEventListener(t, fn, o) { (this[o === true || o?.capture ? "capturing" : "listeners"][t] ||= []).push(fn); },
   };
   // navigator is a getter on node's global (as crypto is), so it is
   // replaced by defineProperty, never assigned.
@@ -5206,6 +5228,201 @@ S.TestTheBarsOpenerIsOneLinkToNow = async () => {
   await settle();
   check("stopped with no entry heard: still drawn, named Now playing", opener?.hidden === false && opener?.getAttribute("aria-label") === "Now playing" &&
     r.byClass("np-title").textContent === "Stopped", [opener?.hidden, opener?.getAttribute("aria-label"), r.byClass("np-title").textContent]);
+};
+
+// ---- CON025 PR 2: what a render keeps of the title, and where the focus goes ----
+
+// titleLink is the title's album link, where it is one.
+const titleLink = (r) => findAll(r.byClass("np-title"), (n) => n.tagName === "A")[0] || null;
+// shown is whether a browser lays the node out (the model's getClientRects).
+const shown = (n) => !!n && n.getClientRects().length > 0;
+// focusName says where the focus is, for a check's detail.
+const focusName = () => { const f = document.activeElement; return f === document.body ? "body" : [f?.tagName, f?.getAttribute?.("aria-label") || f?.getAttribute?.("href") || f?.textContent]; };
+// openerOf is the bar's link to /now.
+const openerOf = (r) => findAll(r.bar, (n) => n.tagName === "A" && n.getAttribute("href") === "/now")[0] || null;
+
+// nowRoutes is the page as route() leaves it for the bar: a player view named
+// for the route it renders, the bar told (syncNow), and what player.css draws
+// on each page, which no script here computes: on Now Playing every control
+// and neither More nor the opener; on another page the opener, and where the
+// bar is one row (`row`) More, with the row's folded controls behind it.
+async function nowRoutes(r, { row, folds }) {
+  const np = await import(new URL("nowplaying.js", dirURL));
+  const view = document.createElement("div");
+  view.setAttribute("id", "player-view");
+  r.body.appendChild(view);
+  return async (key) => {
+    const now = key === "now";
+    view.setAttribute("data-view", key);
+    for (const c of folds) c.folded = !now;
+    r.find("More controls").folded = now || !row;
+    openerOf(r).folded = now;
+    np.syncNow();
+    await settle();
+  };
+}
+
+S["TestTheAlbumLinkKeepsTheFocusAcrossPlaybackUpdates/ThisBrowser"] = async () => {
+  // The three zones a fine pointer keeps from 769px, the title its album's link.
+  mediaRow(false);
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  r.audio.playQueue([flac(1, { albumId: "q1" }), flac(2, { albumId: "q1" }), flac(3, { albumId: "q3" })], 0);
+  r.el.metadata(200);
+  await settle();
+  const a = titleLink(r);
+  a?.focus();
+  r.el.currentTime = 12;
+  r.el.fire("timeupdate");
+  await settle();
+  check("a timeupdate keeps the album's link and the focus on it", !!a && titleLink(r) === a && a.isConnected && document.activeElement === a,
+    [!!a, titleLink(r) === a, a?.isConnected, focusName()]);
+  r.audio.advance(1);
+  await settle();
+  check("the album's next track: the same link, its words the track's, the focus on it", titleLink(r) === a && a?.textContent === "T2" && document.activeElement === a,
+    [titleLink(r) === a, a?.textContent, focusName()]);
+  r.audio.advance(1);
+  await settle();
+  check("another album's track: the same link, moved to that album, the focus on it", titleLink(r) === a && a?.getAttribute("href") === "/album/q3" && document.activeElement === a,
+    [titleLink(r)?.getAttribute("href"), focusName()]);
+};
+
+S["TestTheAlbumLinkKeepsTheFocusAcrossPlaybackUpdates/TheBridgesPlayer"] = async () => {
+  mediaRow(false);
+  const r = await coveredBar();
+  r.frame(heardAt(11, { revision: 4 }));
+  await settle();
+  const a = titleLink(r);
+  a?.focus();
+  r.frame(heardAt(11, { revision: 5, anchor: { ...playing().anchor, entry: 11, seconds: 40 } }));
+  await settle();
+  check("a state that repaints the same album keeps its link and the focus on it", !!a && a.getAttribute("href") === "/album/a1" && titleLink(r) === a && a.isConnected && document.activeElement === a,
+    [a?.getAttribute("href"), titleLink(r) === a, a?.isConnected, focusName()]);
+  r.frame(heardAt(12, { revision: 6 }));
+  await settle();
+  check("the next entry, another album's: the same link, moved to it, the focus on it", titleLink(r) === a && a?.getAttribute("href") === "/album/a2" && a?.textContent === "B" && document.activeElement === a,
+    [titleLink(r)?.getAttribute("href"), a?.textContent, focusName()]);
+};
+
+S["TestTheFocusLeavesWhatTheBarFoldsOrHides/TheRowChanging"] = async () => {
+  // The three zones first: every control drawn, More not (player.css).
+  const mq = mediaRow(false);
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  r.audio.playQueue([flac(1, { albumId: "q1" })], 0);
+  r.el.metadata(200);
+  await settle();
+  const more = r.find("More controls");
+  const play = r.byClass("np-btn-play");
+  const folds = [r.find("Shuffle"), r.find("Previous"), r.find("Mute")];
+  // One row draws More and folds Shuffle, Previous and Mute behind it.
+  const row = async (one) => {
+    more.folded = !one;
+    for (const c of folds) c.folded = one;
+    mq.set(one);
+    await settle();
+  };
+  await row(false);
+  titleLink(r)?.focus();
+  const linked = document.activeElement === titleLink(r) && !!titleLink(r);
+  await row(true);
+  check("one row: the focus on the album's link, now words under the opener, goes to the opener", linked && document.activeElement === openerOf(r) && shown(openerOf(r)),
+    [linked, focusName()]);
+  await row(false);
+  r.find("Shuffle").focus();
+  await row(true);
+  check("one row: the focus on Shuffle, which the row folds, goes to More", document.activeElement === more && shown(more), focusName());
+  await row(false);
+  check("the three zones: the focus on More, which they do not draw, goes to Play", document.activeElement === play && shown(play), focusName());
+};
+
+S["TestTheFocusLeavesWhatTheBarFoldsOrHides/LeavingNow"] = async () => {
+  // A phone, one row: the bridge's player playing, its queue read.
+  mediaRow(true);
+  const r = await coveredBar();
+  r.frame(heardAt(11, { revision: 4 }));
+  await settle();
+  const more = r.find("More controls");
+  const queue = r.find("Queue");
+  const output = r.find("Output: the bridge's player");
+  const panel = findAll(r.body, (n) => n.attrs?.id === "np-queue")[0];
+  const menu = findAll(r.body, (n) => n.attrs?.id === "np-output-menu")[0];
+  const routeTo = await nowRoutes(r, { row: true, folds: [r.find("Shuffle"), r.find("Previous"), r.find("Stop"), queue, r.find("Mute")] });
+  await routeTo("now");
+  queue.click();
+  await settle();
+  const entry = findAll(panel, (n) => n.tagName === "BUTTON")[0] || null;
+  entry?.focus();
+  const inQueue = !!entry && !panel.hidden && document.activeElement === entry;
+  await routeTo("albums");
+  check("leaving Now Playing with the focus in its queue: the queue closed, the focus on More, which holds the folded Queue",
+    inQueue && panel.hidden && document.activeElement === more && shown(more), [inQueue, panel.hidden, focusName()]);
+  await routeTo("now");
+  const a = titleLink(r);
+  a?.focus();
+  await routeTo("albums");
+  check("leaving it with the focus on the album's link, words under the opener on the docked row: the focus on the opener",
+    !!a && document.activeElement === openerOf(r) && shown(openerOf(r)), [!!a, focusName()]);
+  output.click();
+  await settle();
+  const inMenu = !menu.hidden && menu.contains(document.activeElement);
+  await routeTo("now");
+  check("entering Now Playing with the focus in the output menu: the menu closed, the focus on Output", inMenu && menu.hidden && document.activeElement === output && shown(output),
+    [inMenu, menu.hidden, focusName()]);
+};
+
+S["TestTheFocusLeavesWhatTheBarFoldsOrHides/TheThreeZonesAndTheStripKeepTheirs"] = async () => {
+  // A fine pointer from 769px, this browser's empty strip on a box that offers its player.
+  mediaRow(false);
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  await settle();
+  const output = r.find("Output: this browser");
+  const menu = findAll(r.body, (n) => n.attrs?.id === "np-output-menu")[0];
+  const routeTo = await nowRoutes(r, { row: false, folds: [] });
+  output.focus();
+  await routeTo("now");
+  check("the strip: the focus on Output stays as Now Playing comes", document.activeElement === output, focusName());
+  output.click();
+  await settle();
+  const inMenu = !menu.hidden && menu.contains(document.activeElement);
+  await routeTo("albums");
+  check("the strip: the focus in the output menu, which closes, goes to Output", inMenu && menu.hidden && document.activeElement === output, [inMenu, menu.hidden, focusName()]);
+  r.audio.playQueue([flac(1, { albumId: "q1" })], 0);
+  r.el.metadata(200);
+  await settle();
+  r.find("Shuffle").focus();
+  await routeTo("now");
+  await routeTo("albums");
+  check("the three zones: the focus on Shuffle stays through Now Playing's entry and exit", document.activeElement === r.find("Shuffle"), focusName());
+  const a = titleLink(r);
+  a?.focus();
+  await routeTo("now");
+  await routeTo("albums");
+  check("the three zones: the album's link kept through both, the focus on it", !!a && titleLink(r) === a && document.activeElement === a, [!!a, titleLink(r) === a, focusName()]);
+};
+
+S.TestTheOneRowTitleIsLeftToTheOpenersName = async () => {
+  const mq = mediaRow(true);
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  r.audio.playQueue([flac(1, { albumId: "q1" })], 0);
+  r.el.metadata(200);
+  await settle();
+  const title = r.byClass("np-title");
+  check("one row: the title, which the opener over it names, is out of the accessibility tree",
+    title.getAttribute("aria-hidden") === "true" && openerOf(r)?.getAttribute("aria-label") === "Now playing: «T1»", [title.getAttribute("aria-hidden"), openerOf(r)?.getAttribute("aria-label")]);
+  mq.set(false);
+  await settle();
+  check("the three zones: the title, its album's link, is read", title.getAttribute("aria-hidden") === null && !!titleLink(r), [title.getAttribute("aria-hidden"), !!titleLink(r)]);
+  mq.set(true);
+  r.audio.clearQueue();
+  await settle();
+  await r.out.pick("bridge");
+  r.frame(pub({ revision: 5, queueRev: 4, length: 2, selected: 11 }));
+  await settle();
+  check("one row, the bridge stopped: its words, which the opener does not name, are read", title.textContent === "Stopped" && title.getAttribute("aria-hidden") === null &&
+    openerOf(r)?.getAttribute("aria-label") === "Now playing", [title.textContent, title.getAttribute("aria-hidden"), openerOf(r)?.getAttribute("aria-label")]);
 };
 
 S.TestTheMenuSaysWhatTheBridgesPlayerDoesNotDoAndItsControlsNameIt = async () => {

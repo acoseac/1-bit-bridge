@@ -280,3 +280,87 @@ func TestTheBarsOpenerTakesAFingersSquare(t *testing.T) {
 		}
 	}
 }
+
+// TestNowsCoverStandsApartFromTheWordsInLandscape (CON025): wider than tall
+// from 769px, /now's cover keeps a gap of its own before the words, a margin
+// inside its column: everywhere else on /now the cover's box is its column's
+// width (width: 100%), and a margin beside a box that wide ran out of the
+// column, the cover meeting the words. The gap's rendered width is the
+// record's browser evidence.
+func TestNowsCoverStandsApartFromTheWordsInLandscape(t *testing.T) {
+	const landscape = "(min-width: 769px) and (orientation: landscape)"
+	art := `body:has(` + nowKey + `) .np-art`
+	margin, width := "", ""
+	for _, r := range nowRulesOf(stylesheetRules(t, "static/player.css")) {
+		if r.query == landscape && r.selects(art) {
+			if v := r.declValue("margin-inline-end"); v != "" {
+				margin = v
+			}
+			if v := r.declValue("width"); v != "" {
+				width = v
+			}
+		}
+	}
+	if margin == "" {
+		t.Fatalf("no rule in %s gives /now's cover a gap before the words (margin-inline-end)", landscape)
+	}
+	if width != "auto" {
+		t.Errorf("in %s /now's cover keeps the width %q beside its margin of %s: a box its column's width, with a margin past it, reaches the words (width: auto is the column less the margin)",
+			landscape, width, margin)
+	}
+}
+
+// TestNowsCoverlessAlbumKeepsTheCoversSquare (CON025): an album with no cover
+// draws its mark on /now in the square its cover would take, centred in the
+// cover's column, on the cover's ground with its radius and its ring: /now
+// gives the cover's box to the image, so the mark stood alone, a faint note
+// in an empty column. The square's rendered size is the record's browser
+// evidence.
+func TestNowsCoverlessAlbumKeepsTheCoversSquare(t *testing.T) {
+	mark := `body:has(` + nowKey + `) .np-art.cover-empty::after`
+	got := map[string]string{}
+	for _, r := range nowRulesOf(stylesheetRules(t, "static/player.css")) {
+		if r.query == "" && r.selects(mark) {
+			for _, p := range []string{"width", "height", "margin", "background", "border-radius", "box-shadow"} {
+				if v := r.declValue(p); v != "" {
+					got[p] = v
+				}
+			}
+		}
+	}
+	for p, want := range map[string]string{
+		"width": "min(100cqw, 100cqh)", "height": "min(100cqw, 100cqh)", "margin": "auto",
+		"background": "var(--bg-elev)", "border-radius": "var(--cover-radius)", "box-shadow": "var(--cover-ring)",
+	} {
+		if got[p] != want {
+			t.Errorf("/now's mark of an album with no cover sets %s %q, want %q: it is not the cover's square", p, got[p], want)
+		}
+	}
+}
+
+// TestNowsTitleAndShortWindowShowWhatTheirClipsHid (CON025): /now's title,
+// three lines at most, clips what overflows it, so the focus ring of its
+// album's link is drawn around the title's block (:has(a:focus-visible)),
+// which the clip does not reach; and a window 500px tall or less centres the
+// bar's rows only where they fit (align-content: safe center), so rows taller
+// than the window start at its top, where its scroll reaches them.
+func TestNowsTitleAndShortWindowShowWhatTheirClipsHid(t *testing.T) {
+	now := nowRulesOf(stylesheetRules(t, "static/player.css"))
+	ring := `body:has(` + nowKey + `) .np-title:has(a:focus-visible)`
+	bar := `body:has(` + nowKey + `) .npbar`
+	drawn, safe := false, false
+	for _, r := range now {
+		if r.query == "" && r.selects(ring) && r.declValue("outline") != "" && r.declValue("outline") != "none" {
+			drawn = true
+		}
+		if r.query == "(max-height: 500px)" && r.selects(bar) && r.declValue("align-content") == "safe center" {
+			safe = true
+		}
+	}
+	if !drawn {
+		t.Errorf("no rule draws the focus ring of /now's album link around the title's block (%s): the title's clip cuts the link's own", ring)
+	}
+	if !safe {
+		t.Error("a window 500px tall or less centres /now's rows whether they fit or not: rows taller than it begin above its top, out of the scroll's reach (align-content: safe center)")
+	}
+}

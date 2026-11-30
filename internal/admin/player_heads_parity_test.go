@@ -118,8 +118,12 @@ func TestNowIsAPlayerRoute(t *testing.T) {
 		if !strings.Contains(body, `id="player-view"`) || !strings.Contains(body, `id="player-title"`) {
 			t.Error("the body holds no player view and title: it is not the player's shell")
 		}
-		if got := strings.Contains(body, "<html") && strings.Contains(body, `<header class="sidebar"`); got != layout {
-			t.Errorf("the layout around the shell: %v, want %v", got, layout)
+		// Each of the layout's marks on its own: a fragment that carried the
+		// sidebar without the document's head is the layout leaking too.
+		for _, mark := range []string{"<html", `<header class="sidebar"`} {
+			if got := strings.Contains(body, mark); got != layout {
+				t.Errorf("the layout's %s around the shell: %v, want %v", mark, got, layout)
+			}
 		}
 	}
 	t.Run("page", func(t *testing.T) {

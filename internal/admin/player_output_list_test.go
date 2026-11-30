@@ -183,13 +183,54 @@ func TestTheBarsOpenerOpensNowFromAnOperatorPage(t *testing.T) {
 	}
 }
 
-// TestLeavingNowDocksTheBar (CON025): Back, the crumb, the title and a nav
-// link to Stats, each taken from Now Playing with More and the queue or the
-// output menu open, leave no /now key in the document (the view's name, never
-// a body class a boost would leave behind), fold the bar, close its menu and
-// its queue with every aria-expanded false, and leave the focus on the page's
-// heading, outside the bar.
-func TestLeavingNowDocksTheBar(t *testing.T) { listScenario(t, 12, boostScriptFile(t)) }
+// TestLeavingNowDocksTheBar (CON025): Back, the crumb, the title, a nav link
+// to Stats and Forward, each taken from Now Playing with More and the queue
+// or the output menu open, leave no /now key in the document (the view's
+// name, never a body class a boost would leave behind), fold the bar, close
+// its menu and its queue with every aria-expanded false, and leave the focus
+// on the page's heading, outside the bar.
+func TestLeavingNowDocksTheBar(t *testing.T) { listScenario(t, 15, boostScriptFile(t)) }
+
+// TestThePhonesNavigationClosesTheQueueAndTheMenu (CON025): the hamburger
+// of app.js's phone navigation (initMobileNav), pressed while Now Playing's
+// queue or output menu or a docked bar's queue is open, opens the navigation
+// and closes the panel, its aria-expanded false. The hamburger's click stops
+// its propagation, and the panels stand above the shell's top bar, so until
+// the bar heard the click first a panel left open covered the drawer's links.
+func TestThePhonesNavigationClosesTheQueueAndTheMenu(t *testing.T) {
+	listScenario(t, 3, navScriptFile(t))
+}
+
+// navScriptFile writes app.js's boost router and its phone navigation
+// (initMobileNav: the hamburger, whose click stops its propagation),
+// assembled from the shipped app.js and wired as a page load wires them, for
+// the list harness to run.
+func navScriptFile(t *testing.T) string {
+	t.Helper()
+	script := withReachedFunctions(t, boostPrefix+"initMobileNav();\n", readConsoleJS(t, "static/app.js"), "wireBoostRouter", "initMobileNav")
+	for _, s := range []string{"function initMobileNav(", "e.stopPropagation();", "function wireBoostRouter("} {
+		if !strings.Contains(script, s) {
+			t.Fatalf("%q is not in app.js: the case runs nothing of the shipped navigation", s)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "nav.js")
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestAPageShownAgainFromTheBackForwardCacheHoldsNoOpenPanel (CON025): a page
+// the browser keeps in its back/forward cache is left with pagehide and shown
+// again with pageshow, both persisted, its document and its script as they
+// were (no load, route or swap runs, so Back and Forward inside the document,
+// and a reload, cannot stand in for it). Shown again it holds no open panel:
+// Now Playing's queue and output menu, and a docked bar's queue with More,
+// each closed with every aria-expanded false, the focus on what opened it,
+// or on More where the row folds the Queue button with it.
+func TestAPageShownAgainFromTheBackForwardCacheHoldsNoOpenPanel(t *testing.T) {
+	listScenario(t, 6)
+}
 
 // TestNowSaysWhatPlaysOnAColdLoad (CON025): /now loaded afresh with nothing
 // playing and no player offered says Nothing playing, its crumb Albums; with

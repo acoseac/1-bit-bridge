@@ -348,6 +348,47 @@ func TestASwitchToThisBrowserShowsTheCoverOfTheTrackThatSurvives(t *testing.T) {
 // audio.js or output.js.
 func TestTheBarsOpenerIsOneLinkToNow(t *testing.T) { barScenario(t, 9) }
 
+// TestTheAlbumLinkKeepsTheFocusAcrossPlaybackUpdates (CON025): the title's
+// album link, focused, is the same element through what playback repaints:
+// this browser's timeupdate, its next track of the album and a track of
+// another album, which the link moves to; and the bridge's state repainting
+// the same album, then its next entry, another album's. Until then each render
+// built the link again, and the focus fell to the body.
+func TestTheAlbumLinkKeepsTheFocusAcrossPlaybackUpdates(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		checks int
+	}{{"ThisBrowser", 3}, {"TheBridgesPlayer", 2}} {
+		t.Run(c.name, func(t *testing.T) { barScenario(t, c.checks) })
+	}
+}
+
+// TestTheFocusLeavesWhatTheBarFoldsOrHides (CON025): where a change hides,
+// folds or takes out the node that holds the focus, the focus goes to a
+// control the bar shows: the album's link become words under the opener goes
+// to the opener, a control the one row folds to More, More where the three
+// zones do not draw it to Play, as the row's match changes; leaving Now
+// Playing, the focus in its closed queue goes to More, which holds the folded
+// Queue, and on its album's link to the opener; entering it, the focus in
+// the closed output menu goes to Output. Where what holds the focus stays
+// shown (the empty strip's Output, the three zones' Shuffle and album link)
+// it stays.
+func TestTheFocusLeavesWhatTheBarFoldsOrHides(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		checks int
+	}{{"TheRowChanging", 3}, {"LeavingNow", 3}, {"TheThreeZonesAndTheStripKeepTheirs", 4}} {
+		t.Run(c.name, func(t *testing.T) { barScenario(t, c.checks) })
+	}
+}
+
+// TestTheOneRowTitleIsLeftToTheOpenersName (CON025): where the bar is one row
+// the opener over the title names its track, so the title's words are out of
+// the accessibility tree there, read once; in the three zones the title, its
+// album's link, is read, and the bridge's words for no track ("Stopped"),
+// which the opener does not name, are read in one row too.
+func TestTheOneRowTitleIsLeftToTheOpenersName(t *testing.T) { barScenario(t, 3) }
+
 // TestTheMenuSaysWhatTheBridgesPlayerDoesNotDoAndItsControlsNameIt pins the
 // bar's reasons in words: the output menu's line of what the bridge's player
 // does not do, which Shuffle, Repeat, Mute, the volume and the seek name while
