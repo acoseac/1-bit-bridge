@@ -133,6 +133,13 @@ func TestNowIsAPlayerRoute(t *testing.T) {
 		if !strings.Contains(w.Body.String(), `<a href="/" data-tab="player" aria-current="page">`) {
 			t.Error("the sidebar's Browse entry is not the current one on /now")
 		}
+		// The page names the console's tab and section as the fragment's
+		// headers do (player, player); the seed's section is the route's own
+		// head, now, as every player route's is, which route() derives from
+		// the address again and nothing on the page reads.
+		if !strings.Contains(w.Body.String(), `<body data-active="player" data-section="player"`) {
+			t.Error("the page's body does not name the player's tab and section, as the fragment's X-Bridge-Active and X-Bridge-Section do")
+		}
 	})
 	t.Run("fragment", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/now", nil)

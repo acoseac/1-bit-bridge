@@ -15,6 +15,9 @@
 // list's rows carry as their scroll-margin-top; a pointer's capture recorded
 // on the element that takes it (its `captures`); an
 // IntersectionObserver that answers when the sentinel is within its margin;
+// a ResizeObserver that tells the bar's height as it changes (the page's on
+// Now Playing, the docked bar's elsewhere), and an inline style that keeps
+// what is set on it;
 // requestAnimationFrame queued and run by settle(); the shell's elements by
 // id; every timer of 50 ms or more held until the case advances the clock
 // (the filter's pause, the place writer's 500 ms); and a fetch that answers
@@ -115,7 +118,9 @@ class El {
     this.tagName = String(tag).toUpperCase();
     this.children = []; this.parentNode = null; this.attrs = {}; this.listeners = {}; this.capturing = {};
     this.className = ""; this.dataset = {}; this.own = ""; this.value = ""; this.selectionStart = 0;
-    this.style = { setProperty() {}, removeProperty() {}, getPropertyValue: () => "" };
+    // An inline style keeps what is set on it, a custom property included (the
+    // root's --np-bar-h, which the bar's ResizeObserver writes).
+    this.style = { setProperty(k, v) { this[k] = String(v); }, removeProperty(k) { delete this[k]; }, getPropertyValue(k) { return this[k] ?? ""; } };
     const self = this;
     this.classList = {
       add: (...c) => { for (const x of c) if (!self.classList.contains(x)) self.className = `${self.className} ${x}`.trim(); },
@@ -207,19 +212,27 @@ class El {
   click() { if (!this.disabled) this.fire("click", { detail: 1 }); }
   focus() { if (doc) doc.activeElement = this; }
   blur() { if (doc && doc.activeElement === this) doc.activeElement = doc.body; }
+  // A field's whole text selected, as a browser's select() does.
+  select() { this.selectionStart = 0; this.selectionEnd = this.value.length; }
   getBoundingClientRect() { return rectOf(this); }
   // The boxes a browser lays the element out in: none while it or an
   // ancestor is hidden or out of the document, or while a case says the
   // stylesheet gives it none (`folded`, a display: none no script here
   // computes); one otherwise.
   getClientRects() {
-    for (let x = this; x; x = x.parentNode) if (x.hidden || x.folded) return [];
+    for (let x = this; x; x = x.parentNode) if (x.hidden || x.folded || styleHides(x)) return [];
     return this.isConnected ? [rectOf(this)] : [];
   }
   setPointerCapture(id) { (this.captures ||= []).push(id); }
   scrollIntoView() { if (isList(this)) { codeScrolls.push(["intoView", top(this)]); scrollTo(top(this) - layout.pinned); } }
   set innerHTML(h) { for (const c of [...this.children]) this.removeChild(c); if (h === "SHELL") shell(this); else if (h) this.append(mk("h1", {}, "Stats")); }
-  get offsetHeight() { return 0; }
+  // The bar's rendered height, as player.css lays it out: none while hidden,
+  // the page's on Now Playing, the docked bar's elsewhere (layout's barH and
+  // nowBarH); any other element's none.
+  get offsetHeight() {
+    if (this.attrs.id !== "nowplaying" || this.getClientRects().length === 0) return 0;
+    return doc.querySelector('#player-view[data-view="now"]') ? layout.nowBarH : layout.barH;
+  }
   get clientWidth() { return 0; }
   get scrollWidth() { return 0; }
   load() {}
@@ -261,7 +274,11 @@ function mk(tag, attrs = {}, ...children) {
 
 // ---- Layout: the list's rows in a grid of `cols`, `rowH` tall, from `listTop` ----
 
-const layout = { cols: 5, rowH: 200, listTop: 400, tail: 300, pageH: 1600, pinned: 65, innerHeight: 800 };
+const layout = { cols: 5, rowH: 200, listTop: 400, tail: 300, pageH: 1600, pinned: 65, innerHeight: 800, barH: 112, nowBarH: 667 };
+// What player.css hides that no script here computes and a case reads: the
+// page-top search field on Now Playing (its rule `:is(.player-nav,
+// .player-search, …) { display: none }` under the view's name).
+const styleHides = (n) => n.classList.contains("player-search") && !!doc?.querySelector('#player-view[data-view="now"]');
 let sy = 0;
 let pendingScroll = false;
 const codeScrolls = [];
@@ -385,6 +402,27 @@ globalThis.IntersectionObserver = class {
     return fired;
   }
 };
+// A ResizeObserver as far as the bar asks one: each observed element's height
+// (offsetHeight) told to its observer at its first look and at each look that
+// finds it changed, grown or shrunk, as a browser tells it at its next
+// rendering step; settle() looks.
+const resizeObservers = new Set();
+globalThis.ResizeObserver = class {
+  constructor(cb) { this.cb = cb; this.heights = new Map(); resizeObservers.add(this); }
+  observe(t) { this.heights.set(t, undefined); }
+  disconnect() { this.heights.clear(); resizeObservers.delete(this); }
+  check() {
+    let told = false;
+    for (const [t, last] of this.heights) {
+      const h = t.offsetHeight;
+      if (h === last) continue;
+      this.heights.set(t, h);
+      this.cb([{ target: t, contentRect: { height: h } }], this);
+      told = true;
+    }
+    return told;
+  }
+};
 let clock = 0;
 let timerSeq = 1e6;
 const held = new Map();
@@ -419,6 +457,7 @@ async function settle() {
     if (pendingScroll) { pendingScroll = false; win.dispatchEvent({ type: "scroll" }); did = true; }
     if (frames.length) { for (const f of frames.splice(0)) f(0); did = true; }
     for (const o of [...observers]) if (o.check()) did = true;
+    for (const o of [...resizeObservers]) if (o.check()) did = true;
     if (!did && inflight === 0) return;
   }
 }
@@ -627,6 +666,7 @@ async function reload(o = {}) {
   held.clear();
   frames.length = 0;
   observers.clear();
+  resizeObservers.clear();
   holds.clear();
   mutationObservers.length = 0;
   const nowHeld = o.holdNow ? hold("/api/output/player/now") : null;
@@ -2207,11 +2247,18 @@ S.TestLeavingNowDocksTheBar = async () => {
     const moved = [];
     const realFocus = El.prototype.focus;
     El.prototype.focus = function () { moved.push(this); return realFocus.call(this); };
+    // The bar's height as its observer last wrote it: the page's on Now
+    // Playing, and once it is left the docked bar's, which the observer writes
+    // as the bar shrinks (what sits above the bar reads it).
+    const barH = () => doc.documentElement.style.getPropertyValue("--np-bar-h");
+    const pageH = barH();
     try {
       await leave();
     } finally {
       El.prototype.focus = realFocus;
     }
+    check(`${how}: the bar's height variable the page's before (${layout.nowBarH}px), the docked bar's after (${layout.barH}px)`,
+      pageH === `${layout.nowBarH}px` && barH() === `${layout.barH}px`, [pageH, barH()]);
     const expanded = ["More controls", "Queue", "Output: the bridge's player"].filter((l) => barButton(l)?.getAttribute("aria-expanded") !== "false");
     const focus = doc.activeElement;
     check(`${how} from Now Playing, More and ${i % 2 ? "the menu" : "the queue"} open, leaves no /now key in the document`,
@@ -2370,6 +2417,94 @@ S.TestNowSaysWhatPlaysOnAColdLoad = async () => {
     barShown() && el?.paused === true && npBar().querySelector(".np-title").textContent === "First Light" && npBar().querySelector(".np-sub").textContent === "Ada Fields" &&
     npBar().querySelector(".np-title a")?.attrs.href === `/album/${hex(1)}`,
     [npBar()?.hidden, el?.paused, npBar().querySelector(".np-title").textContent, npBar().querySelector(".np-sub").textContent, npBar().querySelector(".np-title a")?.attrs.href]);
+};
+
+// A page entered with the focus in a list's name filter, by Back, Forward or a
+// link, has its heading focused, whatever page it is (CON025): the filter's
+// own focus is kept only while its page draws itself again, and the search
+// field's only while the page entered draws it (Now Playing does not).
+S.TestEnteringAPageFromAListFilterFocusesItsHeading = async () => {
+  if (!boostScript) return check("app.js's boost router is given", false, "no boost script");
+  await rig("/albums");
+  const a = lib.albums[0];
+  lib.tracks.set(a.id, barRows(a));
+  const section = (s) => doc.getElementById("player-sections").querySelectorAll("a").find((x) => x.dataset.section === s);
+  // filtering puts the focus in the list's filter, as a reader's Tab does.
+  const filtering = () => { const f = field(); f?.focus(); return !!f && doc.activeElement === f; };
+  const onHeading = () => doc.activeElement === doc.getElementById("player-title");
+  const where = () => [location.pathname, doc.activeElement?.tagName, doc.activeElement?.attrs?.id || doc.activeElement?.className];
+  await navigate(tile(0));
+  await navigate(button("Play"));
+  await back();
+  let f = filtering();
+  await forward();
+  check("Forward from Filter albums to an album: the album's heading takes the focus", f && albumShown(a.id) && onHeading(), [f, ...where()]);
+  await back();
+  await navigate(opener());
+  await back();
+  f = filtering();
+  await forward();
+  check("Forward from Filter albums to Now Playing: its heading takes the focus", f && location.pathname === "/now" && !!nowView() && onHeading(), [f, ...where()]);
+  await back();
+  await navigate(section("artists"));
+  await back();
+  f = filtering();
+  await forward();
+  check("Forward from Filter albums to the artists: their heading takes the focus, never their own filter", f && location.pathname === "/artists" && onHeading(), [f, ...where()]);
+  f = filtering();
+  await back();
+  check("Back from Filter artists to the albums: their heading, never their filter", f && location.pathname === "/albums" && onHeading(), [f, ...where()]);
+  await navigate(section("playlists"));
+  await navigate(tile(0));
+  await back();
+  f = filtering();
+  await forward();
+  check("Forward from Filter playlists to a playlist: its heading", f && location.pathname === "/playlist/p0" && onHeading(), [f, ...where()]);
+  await navigate(section("mixes"));
+  await navigate(tile(0));
+  await navigate(section("albums"));
+  f = filtering();
+  await back();
+  check("Back from Filter albums to a smart mix: its heading", f && location.pathname === "/mix/m0" && onHeading(), [f, ...where()]);
+  // The same page drawn again (a variant job landing) keeps the focus in its
+  // filter, which its list keeps as it redraws.
+  await forward();
+  f = filtering();
+  win.dispatchEvent({ type: "player:rerender" });
+  await settle();
+  check("the albums drawn again while their filter holds the focus: the focus stays in their filter", f && location.pathname === "/albums" && doc.activeElement === field(), [f, ...where()]);
+  // Two characters typed into the search from the albums: /search, the caret
+  // still in the field.
+  const search = doc.getElementById("player-search-input");
+  search.focus();
+  await type(search, "ab");
+  await advance(400);
+  check("two characters of a search typed from the albums: the search's page, the caret still in its field",
+    location.pathname === "/search" && doc.activeElement === search && search.value === "ab" && search.selectionStart === 2, [search.value, search.selectionStart, ...where()]);
+  await navigate(opener());
+  await back();
+  search.focus();
+  await forward();
+  check("Forward to Now Playing from the search field, which Now Playing does not draw: its heading", location.pathname === "/now" && onHeading(), where());
+};
+
+// The / shortcut puts the focus in the search field only where the page draws
+// it (CON025): on Now Playing it takes nothing, the key left to the page.
+S.TestTheSearchShortcutFocusesOnlyAFieldThePageDraws = async () => {
+  await rig("/now");
+  const heading = doc.getElementById("player-title");
+  const search = doc.getElementById("player-search-input");
+  heading.focus();
+  const onNow = heading.fire("keydown", { key: "/" });
+  await settle();
+  check("on Now Playing, which draws no search field: / prevents nothing and leaves the focus on the heading",
+    location.pathname === "/now" && !onNow.defaultPrevented && doc.activeElement === heading, [location.pathname, onNow.defaultPrevented, doc.activeElement?.attrs?.id]);
+  await navigate(crumb("Albums"));
+  heading.focus();
+  const onAlbums = heading.fire("keydown", { key: "/" });
+  await settle();
+  check("on the albums: / puts the focus in the search field", location.pathname === "/albums" && onAlbums.defaultPrevented && doc.activeElement === search,
+    [location.pathname, onAlbums.defaultPrevented, doc.activeElement?.attrs?.id]);
 };
 
 const name = scenarioName;

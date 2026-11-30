@@ -365,22 +365,44 @@ func TestTheAlbumLinkKeepsTheFocusAcrossPlaybackUpdates(t *testing.T) {
 
 // TestTheFocusLeavesWhatTheBarFoldsOrHides (CON025): where a change hides,
 // folds or takes out the node that holds the focus, the focus goes to a
-// control the bar shows: the album's link become words under the opener goes
-// to the opener, a control the one row folds to More, More where the three
-// zones do not draw it to Play, as the row's match changes; leaving Now
-// Playing, the focus in its closed queue goes to More, which holds the folded
-// Queue, and on its album's link to the opener; entering it, the focus in
-// the closed output menu goes to Output. Where what holds the focus stays
-// shown (the empty strip's Output, the three zones' Shuffle and album link)
-// it stays.
+// control the bar shows and takes: the album's link become words under the
+// opener goes to the opener, a control the one row folds to More, More where
+// the three zones do not draw it to Play, as the row's match changes; a phone
+// turned upright under a finger, whose one-row query matches throughout,
+// moves the docked Queue's focus to More and Now Playing's seek's to Play
+// (the window's width, its pointer and its hover each a condition of their
+// own, as matchMedia answers them); a Play the engine does not take (the
+// bridge's empty queue) is passed over for Output; the bridge stopped by
+// another controller, or this browser's next track a row with no album,
+// turns the focused album's link into words and leaves the focus on Play, or
+// on the opener; leaving Now Playing, the focus in its closed queue goes to
+// More, which holds the folded Queue, and on its album's link to the opener;
+// entering it, the focus in the closed output menu goes to Output. Where what
+// holds the focus stays shown (the empty strip's Output, the three zones'
+// Shuffle and album link) it stays.
 func TestTheFocusLeavesWhatTheBarFoldsOrHides(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		checks int
-	}{{"TheRowChanging", 3}, {"LeavingNow", 3}, {"TheThreeZonesAndTheStripKeepTheirs", 4}} {
+	}{
+		{"TheRowChanging", 3}, {"LeavingNow", 3}, {"TheThreeZonesAndTheStripKeepTheirs", 4},
+		{"ARotationUnderAFinger", 2}, {"APlayItCannotTakeIsPassedOver", 2},
+		{"TheBridgeStoppingTurnsTheAlbumsLinkToWords", 1}, {"ATrackWithNoAlbumTurnsItsLinkToWords", 1},
+	} {
 		t.Run(c.name, func(t *testing.T) { barScenario(t, c.checks) })
 	}
 }
+
+// TestTheOpenQueueHoldsTheFocus (CON025): on Now Playing, where the open
+// queue covers its own button, Queue puts the focus on the panel's first live
+// control, or on the panel itself (its tabindex) where it has none, an empty
+// queue's or one whose every action a hold disables; a revision that takes out
+// the entry holding the focus keeps it inside; Escape, sent to what holds the
+// focus, closes the panel with the focus on Queue; the focus leaving the
+// panel closes it, a press of Queue while it is open closes it once, taking
+// no focus first, and the queue and the output menu never stand open
+// together.
+func TestTheOpenQueueHoldsTheFocus(t *testing.T) { barScenario(t, 11) }
 
 // TestTheOneRowTitleIsLeftToTheOpenersName (CON025): where the bar is one row
 // the opener over the title names its track, so the title's words are out of

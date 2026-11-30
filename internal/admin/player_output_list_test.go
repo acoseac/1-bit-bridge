@@ -190,8 +190,30 @@ func TestTheBarsOpenerOpensNowFromAnOperatorPage(t *testing.T) {
 // fold the bar, close its menu and its queue with every aria-expanded false,
 // and leave the focus on the page's heading, outside the bar, no focus moved
 // into the bar on the way: route() focuses its heading before it tells the
-// bar, and a boost its page's before the bar hears of the swap.
-func TestLeavingNowDocksTheBar(t *testing.T) { listScenario(t, 20, boostScriptFile(t)) }
+// bar, and a boost its page's before the bar hears of the swap. The bar's
+// height variable, --np-bar-h, is the page's on Now Playing and the docked
+// bar's again after each way out, which the bar's ResizeObserver writes as
+// the bar shrinks (the page model gives the two heights apart).
+func TestLeavingNowDocksTheBar(t *testing.T) { listScenario(t, 25, boostScriptFile(t)) }
+
+// TestEnteringAPageFromAListFilterFocusesItsHeading (CON025): a page entered
+// with the focus in a list's name filter, by Forward or Back, has its heading
+// focused: an album, Now Playing, the artists (never their own filter), the
+// albums, a playlist and a smart mix; the albums drawn again with their filter
+// focused keep the focus there, two characters typed into the search from the
+// albums keep the caret in the search field on its page, and Forward from the
+// search field to Now Playing, which does not draw it, focuses the heading.
+// Until then route() left the focus where a filter had held it, which the new
+// page's view took out, or which the new list's filter took.
+func TestEnteringAPageFromAListFilterFocusesItsHeading(t *testing.T) {
+	listScenario(t, 9, boostScriptFile(t))
+}
+
+// TestTheSearchShortcutFocusesOnlyAFieldThePageDraws (CON025): / on Now
+// Playing, which draws no search field, prevents nothing and leaves the focus
+// where it is; on the albums it puts the focus in the search field. Until then
+// it took the key on Now Playing and focused the field it does not draw.
+func TestTheSearchShortcutFocusesOnlyAFieldThePageDraws(t *testing.T) { listScenario(t, 2) }
 
 // TestThePhonesNavigationClosesTheQueueAndTheMenu (CON025): the hamburger
 // of app.js's phone navigation (initMobileNav), pressed while Now Playing's
