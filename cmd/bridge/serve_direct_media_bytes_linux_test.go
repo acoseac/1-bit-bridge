@@ -935,7 +935,9 @@ func TestTheBridgesOwnMetricsDocumentIsReadWholeWithinTheBudget(t *testing.T) {
 		s.CannotRun = []string{"directMedia.capabilityHost", "directMedia.enabled", "directMedia.libraryRoot",
 			"directMedia.metricsSocket", "directMedia.resolverEnabled", "directMedia.signerSocket", "directMedia.signerUID",
 			"directMedia.stateDir", "mirror.enabled"}
-		s.Owners = []int{0, 4294967294}
+		// The widest owner an int holds on every target, as many digits as
+		// the widest UID, 4294967294, has.
+		s.Owners = []int{0, math.MaxInt32}
 		s.Marker = directmedia.MarkerReading{State: directmedia.MigrationDirectEnabled, Reason: directmedia.ReasonSchemaUnknown,
 			Element: directmedia.ElementDirectory, Since: at}
 		s.Policy.State, s.Policy.Reason, s.Policy.Element = directmedia.PolicyInvalid, directmedia.ReasonVersionRegressed,
