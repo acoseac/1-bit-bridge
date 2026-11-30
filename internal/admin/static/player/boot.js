@@ -13,7 +13,7 @@
 
 import * as audio from "./audio.js";
 import { createOutput, installOutput, currentOutput, listen } from "./output.js";
-import { mount as mountBar } from "./nowplaying.js";
+import { mount as mountBar, syncNow } from "./nowplaying.js";
 import { el, clear, announce } from "./ui.js";
 import { wireVariantRefresh, clearVariantRefresh } from "./variants.js";
 import { clearTrackMarks } from "./trackmarks.js";
@@ -23,7 +23,7 @@ import {
   renderGenres, renderComposers,
   renderAxisAlbums, renderFavorites, renderPlaylists, renderPlaylistDetail,
   renderMixDetail,
-  renderMixes, renderFolders, renderSearch, renderTracks,
+  renderMixes, renderFolders, renderSearch, renderTracks, renderNow,
 } from "./views.js";
 
 const SECTIONS = [
@@ -145,7 +145,7 @@ export function mountShell() {
 const PLAYER_HEADS = new Set([
   "albums", "artists", "favorites", "playlists", "mixes",
   "composers", "genres", "folders", "search", "tracks",
-  "album", "artist", "genre", "composer", "playlist", "mix",
+  "album", "artist", "genre", "composer", "playlist", "mix", "now",
 ]);
 
 // isPlayerPath reports whether a pathname is a player client-side route, so
@@ -370,6 +370,9 @@ const maxTrail = 4;
  * imprecise but never wrong.
  */
 function currentCrumbEntry() {
+  // Now Playing is no place in the library (CON025): never a trail's entry,
+  // so a trail truncated at a destination it holds keeps the page left last.
+  if (splitPath(location.pathname).head === "now") return null;
   const h = document.getElementById("player-title");
   const label = (h?.textContent || "").trim();
   // Its entry's depth and key, which a crumb back to it reads (B1021).
@@ -764,12 +767,19 @@ function route() {
     folders: ["Folders", () => renderFolders(view, ctx)],
     search: ["Search", () => renderSearch(view, ctx)],
     tracks: ["Tracks", () => renderTracks(view, ctx)],
+    now: ["Now playing", () => renderNow(view, ctx)],
   };
-    // routes[section] || routes.albums is a silent fallback: a head that
-  // PLAYER_HEADS claims but this table forgets renders the album grid
-  // under the wrong title instead of failing. TestPlayerRoutesTableCovers
-  // EveryPlayerHead is what keeps the two in step.
-  const [title, render] = routes[section] || routes.albums;
+  // The albums are a silent fallback: a head that PLAYER_HEADS claims but
+  // this table forgets renders the album grid under the wrong title instead
+  // of failing. TestPlayerRoutesTableCoversEveryPlayerHead is what keeps the
+  // two in step.
+  const key = routes[section] ? section : "albums";
+  const [title, render] = routes[key];
+  // The route rendered, named on its view (CON025): player.css keys Now
+  // Playing on it, which a route or a boost replacing main takes with the
+  // view, where a body class would outlive a boost; the bar follows it.
+  view.setAttribute("data-view", key);
+  syncNow();
 
   titleEl.textContent = title;
   document.title = `${title} — ${seed.libraryName || "Library"}`;

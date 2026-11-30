@@ -22,7 +22,9 @@
  * exception was the source of a real bug rather than a style choice.
  *
  * z-index ledger, restated once so it stays one list:
- *   popovers 1–5 · now-playing bar 40 · sheets 60 · modals 100 · toast 9999
+ *   popovers 1–5 · the bar on /now 20, under the shell's top bar (30), so
+ *   its drawer opens over the page · now-playing bar 40 · sheets 60 ·
+ *   modals 100 · toast 9999
  */
 
 :root {
@@ -780,7 +782,7 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
   pointer-events: none;
 }
 
-.np-now { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+.np-now { display: flex; align-items: center; gap: var(--space-3); min-width: 0; position: relative; }
 .np-art {
   width: 48px; height: 48px; flex: 0 0 48px; border-radius: var(--cover-radius);
   overflow: hidden; background: var(--bg-elev); box-shadow: var(--cover-ring);
@@ -790,8 +792,12 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
  * inside the square by its position and sized for its box (B1021). */
 .np-art.cover-empty::after { font-size: 1.25rem; }
 .np-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.np-art-link { display: block; width: 100%; height: 100%; }
-.np-art-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* The opener of Now Playing (CON025), a link with no box of its words: over
+ * the cover alone in the three zones, which it is placed on, and over the
+ * cover and the words wherever the bar is one row (below). */
+.np-open { position: absolute; left: 0; top: 50%; translate: 0 -50%; width: 48px; height: 48px; z-index: 1; border-radius: var(--cover-radius); }
+.np-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 768px), (any-pointer: coarse) { .np-open { inset: 0; width: auto; height: auto; translate: none; } }
 .np-meta { display: flex; flex-direction: column; min-width: 0; }
 .np-title { font-size: 0.9rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .np-title a { color: inherit; text-decoration: none; }
@@ -1217,13 +1223,11 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
   }
   .np-transport { justify-content: center; gap: var(--space-2); }
   .np-btn, .np-btn-sm { min-width: 44px; min-height: 44px; }
-  /* The title's link takes its words' whole block, the column's width and a
-   * finger's 44px tall at least, the words centred where they stood (CON025):
-   * its box was one line of its words, a one-letter title's 11 by 16px, and it
-   * is the album's link where the cover is hidden (up to 359px). As wherever
-   * any pointer is coarse (below). */
-  .np-meta { position: relative; flex: 1 1 auto; min-height: 44px; justify-content: center; }
-  .np-title a[data-route]::after { content: ""; position: absolute; inset: 0; }
+  /* The words' block takes the column's width and a finger's 44px tall at
+   * least, the words centred where they stood, for the opener over it
+   * (CON025): the title's link had been one line of its words, a one-letter
+   * title's 11 by 16px. As wherever any pointer is coarse (below). */
+  .np-meta { flex: 1 1 auto; min-height: 44px; justify-content: center; }
   .np-art { width: 44px; height: 44px; flex-basis: 44px; }
   .np-now { gap: 10px; }
   /* Two lines is all the height the bar has down here. So when the notice
@@ -1712,9 +1716,8 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
  * box would lose it. */
 @media (any-pointer: coarse) {
   .np-btn, .np-btn-sm { min-width: 44px; min-height: 44px; }
-  /* The title's link over its words' whole block (CON025; up to 640px's note). */
-  .np-meta { position: relative; flex: 1 1 auto; min-height: 44px; justify-content: center; }
-  .np-title a[data-route]::after { content: ""; position: absolute; inset: 0; }
+  /* The words' block a finger's square under the opener (CON025; up to 640px's note). */
+  .np-meta { flex: 1 1 auto; min-height: 44px; justify-content: center; }
   .np-transport { gap: var(--space-2); }
   .np-pick { min-height: 44px; }
   /* 8px between entries: a mis-tap jumps the bridge's queue. */
@@ -1802,4 +1805,104 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
  * (CON025). */
 @media (any-pointer: coarse) and (min-width: 769px) and (max-height: 500px) {
   .npbar.npbar-more { grid-template-columns: minmax(160px, 1fr) auto; grid-template-areas: "now ctl" "scrub extra"; }
+}
+
+/* ---- Now Playing, /now (CON025) ------------------------------------------
+ * The bar's own nodes laid out as the page, keyed on the view route() names
+ * (#player-view's data-view), which a route or a boost replacing main takes
+ * with the view, where a body class would outlive a boost. The head, one row
+ * (the crumb, then the heading), then the bar fixed in the content well under
+ * it: below the shell's top bar (65px) under 1024px, at the sidebar's edge
+ * from 1024px, and under the top bar's z-index 30, so its drawer opens over
+ * the page. Main's inset and the menu's and the queue's offset are plain
+ * values here, never read from the bar's height, which the bar itself sets;
+ * they are the docked ones again as soon as the key goes. */
+body:has(#player-view[data-view="now"]) { --now-top: calc(65px + 68px); --npbar-left: 0px; --player-bottom-inset: 0px; }
+@media (min-width: 1024px) { body:has(#player-view[data-view="now"]) { --now-top: 68px; --npbar-left: var(--sidebar-w); } }
+body:has(#player-view[data-view="now"]) main { padding-top: 12px; }
+body:has(#player-view[data-view="now"]) .player { display: block; }
+body:has(#player-view[data-view="now"]) :is(.player-nav, .player-search, .player-toolbar, .np-more, .np-open) { display: none; }
+body:has(#player-view[data-view="now"]) .player-main {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: var(--space-3); min-height: 44px;
+}
+body:has(#player-view[data-view="now"]) #player-view { grid-column: 1 / -1; }
+body:has(#player-view[data-view="now"]) :is(.player-crumb, .player-title) { margin: 0; }
+body:has(#player-view[data-view="now"]) .player-title { font-size: var(--text-xl); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body:has(#player-view[data-view="now"]) .crumb-link { max-width: min(24ch, 40vw); }
+/* "Nothing playing" is the page's while the bar is hidden: the strip and the
+ * bridge's stopped words are the bar's own. */
+body.has-player-bar:has(#player-view[data-view="now"]) .player-empty { display: none; }
+body:has(#player-view[data-view="now"]) .npbar {
+  position: fixed; top: var(--now-top); bottom: 0; z-index: 20; overflow: auto;
+  border-top: 0; box-shadow: none; background: var(--bg); -webkit-backdrop-filter: none; backdrop-filter: none;
+  padding: 0 var(--shell-gutter) calc(var(--space-4) + env(safe-area-inset-bottom, 0px));
+  grid-template-columns: minmax(0, 1fr) repeat(4, auto) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) repeat(5, auto);
+  grid-template-areas: "art art art art art art" "meta meta meta meta meta meta" "chip chip chip chip chip chip"
+    "scrub scrub scrub scrub scrub scrub" "ctl ctl ctl ctl ctl ctl" ". q o m v .";
+  gap: var(--space-3) 0; align-items: center; text-align: center;
+}
+body:has(#player-view[data-view="now"]) :is(.np-now, .np-center, .np-extra) { display: contents; }
+body:has(#player-view[data-view="now"]) :is(.np-btn-toggle, .np-prev, .np-stop, .np-queue-toggle, .np-mute) { display: grid; }
+body:has(#player-view[data-view="now"]) :is(.np-chip, .np-sub) { display: block; }
+body:has(#player-view[data-view="now"]) .np-chip:empty { display: none; }
+body:has(#player-view[data-view="now"]) .np-scrub { display: flex; grid-area: scrub; }
+/* The cover, giving way first: the square its room allows. */
+body:has(#player-view[data-view="now"]) .np-art {
+  grid-area: art; display: grid; place-items: center; width: 100%; height: 100%; min-height: 0;
+  container-type: size; background: none; box-shadow: none; border-radius: 0;
+}
+body:has(#player-view[data-view="now"]) .np-art img {
+  width: min(100cqw, 100cqh); height: min(100cqw, 100cqh); border-radius: var(--cover-radius); box-shadow: var(--cover-ring);
+}
+body:has(#player-view[data-view="now"]) .np-meta { grid-area: meta; }
+/* The title three lines at most, the album's link over its block. */
+body:has(#player-view[data-view="now"]) .np-title {
+  position: relative; min-height: 44px; font-size: var(--text-xl); line-height: 1.25; white-space: normal; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3;
+}
+body:has(#player-view[data-view="now"]) .np-title a::after { content: ""; position: absolute; inset: 0; }
+body:has(#player-view[data-view="now"]) :is(.np-sub, .np-notice) { font-size: var(--text-sm); }
+body:has(#player-view[data-view="now"]) .np-chip { grid-area: chip; }
+body:has(#player-view[data-view="now"]) .np-transport { grid-area: ctl; justify-content: center; gap: var(--space-3); }
+body:has(#player-view[data-view="now"]) .np-btn-play { min-width: 64px; min-height: 64px; }
+body:has(#player-view[data-view="now"]) .np-queue-toggle { grid-area: q; }
+body:has(#player-view[data-view="now"]) [aria-controls="np-output-menu"] { grid-area: o; }
+body:has(#player-view[data-view="now"]) .np-mute { grid-area: m; }
+body:has(#player-view[data-view="now"]) .np-vol { grid-area: v; width: 84px; }
+body:has(#player-view[data-view="now"]) :is(.np-queue-toggle, [aria-controls="np-output-menu"], .np-mute, .np-vol) { margin-inline: var(--space-1); }
+body:has(#player-view[data-view="now"]) :is(.np-menu, .np-queue) { --np-panel-bottom: calc(var(--space-2) + env(safe-area-inset-bottom, 0px)); }
+/* What holds on the bar holds here: this browser's empty strip is its words
+ * and Output, the bridge's Shuffle and Mute go up to 640px, the volume needs a
+ * pointer that hovers, and the rail stands between a phone's times alone. */
+body:has(#player-view[data-view="now"]) .npbar-empty[data-output="browser"] :is(.np-center, .np-mute, .np-vol, .np-rail) { display: none; }
+@media (max-width: 640px) { body:has(#player-view[data-view="now"]) .npbar[data-output="bridge"] :is(.np-shuffle, .np-mute) { display: none; } }
+@media (hover: hover) { body:has(#player-view[data-view="now"]) .npbar[data-output="browser"]:not(.npbar-empty) .np-vol { display: block; } }
+@media (min-width: 769px) { body:has(#player-view[data-view="now"]) .np-rail { display: none; } }
+/* Wider than tall from 769px: the cover on the left, the rest on the right. */
+@media (min-width: 769px) and (orientation: landscape) {
+  body:has(#player-view[data-view="now"]) .npbar {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) repeat(4, auto) minmax(0, 1fr); grid-template-rows: 1fr repeat(5, auto) 1fr;
+    grid-template-areas: "art . . . . . ." "art meta meta meta meta meta meta" "art chip chip chip chip chip chip"
+      "art scrub scrub scrub scrub scrub scrub" "art ctl ctl ctl ctl ctl ctl" "art . q o m v ." "art . . . . . .";
+  }
+  body:has(#player-view[data-view="now"]) .np-art { margin-inline-end: var(--space-6); }
+}
+/* 500px tall or less: the cover small beside the words, the times, then the
+ * transport over the extras; from 560px wide, which holds the bridge's six
+ * buttons and three extras at a finger's floors (500px), one row of both. */
+@media (max-height: 500px) {
+  body:has(#player-view[data-view="now"]) .npbar {
+    grid-template-columns: auto minmax(0, 1fr) repeat(4, auto) minmax(0, 1fr); grid-template-rows: repeat(5, auto); align-content: center;
+    grid-template-areas: "art meta meta meta meta meta meta" "art chip chip chip chip chip chip"
+      "scrub scrub scrub scrub scrub scrub scrub" "ctl ctl ctl ctl ctl ctl ctl" ". . q o m v .";
+  }
+  body:has(#player-view[data-view="now"]) .np-art { width: 64px; height: 64px; margin-inline-end: var(--space-3); }
+  body:has(#player-view[data-view="now"]) .np-title { font-size: var(--text-lg); -webkit-line-clamp: 2; line-clamp: 2; }
+  body:has(#player-view[data-view="now"]) .np-btn-play { min-width: 56px; min-height: 56px; }
+}
+@media (max-height: 500px) and (min-width: 560px) {
+  body:has(#player-view[data-view="now"]) .npbar {
+    grid-template-areas: "art meta meta meta meta meta meta" "art chip chip chip chip chip chip"
+      "scrub scrub scrub scrub scrub scrub scrub" "ctl ctl q o m v .";
+  }
 }

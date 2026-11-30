@@ -75,6 +75,27 @@ func nowRulesOf(rules []queriedRule) []queriedRule {
 	return out
 }
 
+// topLevelSelectors is a selector list's selectors, split at its commas
+// outside parentheses (an :is() or :has() list stays whole).
+func topLevelSelectors(sel string) []string {
+	var out []string
+	depth, from := 0, 0
+	for i, c := range sel {
+		switch c {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case ',':
+			if depth == 0 {
+				out = append(out, strings.TrimSpace(sel[from:i]))
+				from = i + 1
+			}
+		}
+	}
+	return append(out, strings.TrimSpace(sel[from:]))
+}
+
 // declValue is the value the rule gives prop, white space folded, or "".
 func (r touchRule) declValue(prop string) string {
 	v := ""
@@ -111,8 +132,8 @@ func TestNowIsKeyedOnTheViewsName(t *testing.T) {
 	}
 	keyed := regexp.MustCompile(`^body(\.[\w-]+)*:has\(` + regexp.QuoteMeta(nowKey) + `\)`)
 	for _, r := range now {
-		for _, s := range strings.Split(r.sel, ",") {
-			if s = strings.TrimSpace(s); !keyed.MatchString(s) {
+		for _, s := range topLevelSelectors(r.sel) {
+			if !keyed.MatchString(s) {
 				t.Errorf("%q (in %q) styles /now but does not key on the body's :has(%s)", s, r.query, nowKey)
 			}
 		}

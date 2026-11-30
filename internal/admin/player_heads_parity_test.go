@@ -122,7 +122,14 @@ func TestNowIsAPlayerRoute(t *testing.T) {
 			t.Errorf("the layout around the shell: %v, want %v", got, layout)
 		}
 	}
-	t.Run("page", func(t *testing.T) { shell(t, smokeRequest(t, h, "/now"), true) })
+	t.Run("page", func(t *testing.T) {
+		w := smokeRequest(t, h, "/now")
+		shell(t, w, true)
+		// No sidebar entry of its own until the listening face: Browse is lit.
+		if !strings.Contains(w.Body.String(), `<a href="/" data-tab="player" aria-current="page">`) {
+			t.Error("the sidebar's Browse entry is not the current one on /now")
+		}
+	})
 	t.Run("fragment", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/now", nil)
 		req.RemoteAddr = "127.0.0.1:54321"

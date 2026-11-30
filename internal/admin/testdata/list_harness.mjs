@@ -2194,7 +2194,7 @@ S.TestNowSaysWhatPlaysOnAColdLoad = async () => {
   // becomes this browser's strip, and the page's words follow the bar.
   const base = bridgeState(hex(1));
   const stopped = (o) => ({ ...base.now, transport: "stopped", track: null, anchor: null, ...o });
-  bridgeNow = { now: stopped({ length: 0, selected: 0, queueRev: 1 }), queue: { ...base.queue, queueRev: 1, selected: 0, entries: [] } };
+  bridgeNow = { now: stopped({ length: 0, selected: 0, queueRev: 1 }), queue: { ...base.queue, readAt: 1, queueRev: 1, selected: 0, entries: [] } };
   const { nowHeld } = await reload({ holdNow: true });
   check("reloaded with GET now still out: the bar hidden, the page saying Nothing playing", location.pathname === "/now" && !barShown() && saysNothing(),
     [npBar()?.hidden, viewText()]);
@@ -2203,6 +2203,10 @@ S.TestNowSaysWhatPlaysOnAColdLoad = async () => {
   const output = barButton("Output: this browser");
   check("GET now offering the player: the bar is this browser's strip, Output on it and no opener, the page's words giving way to it",
     barShown() && !!output && !output.hidden && opener()?.hidden === true, [npBar()?.hidden, doc.body.className, output?.hidden, opener()?.hidden]);
+  // The player's state comes by the event stream, as a page's does.
+  win.dispatchEvent({ type: "bridge:player-stream", detail: { kind: "open", serial: 1 } });
+  win.dispatchEvent({ type: "bridge:player", detail: { data: JSON.stringify(bridgeNow.now), serial: 1 } });
+  await settle();
   const asked = log.length;
   output?.click();
   doc.getElementById("np-output-menu")?.querySelectorAll("button").find((b) => b.textContent.startsWith("The bridge's player"))?.click();
@@ -2212,8 +2216,7 @@ S.TestNowSaysWhatPlaysOnAColdLoad = async () => {
     [npBar()?.dataset.output, log.slice(asked).filter((e) => e.method !== "GET").map((e) => e.path), opener()?.hidden, opener()?.attrs["aria-label"]]);
 
   // Stopped with two queued: its words, its count, Queue and its commands.
-  bridgeNow = { now: stopped({ revision: 4, length: 2, selected: 11, queueRev: 2 }), queue: { ...base.queue, readAt: 4, queueRev: 2 } };
-  win.dispatchEvent({ type: "bridge:player-stream", detail: { kind: "open", serial: 1 } });
+  bridgeNow = { now: stopped({ revision: 4, length: 2, selected: 11, queueRev: 4 }), queue: { ...base.queue, readAt: 4, queueRev: 4 } };
   win.dispatchEvent({ type: "bridge:player", detail: { data: JSON.stringify(bridgeNow.now), serial: 1 } });
   await settle();
   const queue = barButton("Queue");
@@ -2226,7 +2229,7 @@ S.TestNowSaysWhatPlaysOnAColdLoad = async () => {
   check("and its Queue lists them", doc.getElementById("np-queue")?.hidden === false && doc.getElementById("np-queue").querySelectorAll("li").length === 2,
     [doc.getElementById("np-queue")?.hidden, doc.getElementById("np-queue")?.querySelectorAll("li").length]);
   // Playing: the engine's track names its artist and its album.
-  bridgeNow = { now: { ...base.now, revision: 5, queueRev: 2 }, queue: bridgeNow.queue };
+  bridgeNow = { now: { ...base.now, revision: 5, queueRev: 4 }, queue: bridgeNow.queue };
   win.dispatchEvent({ type: "bridge:player", detail: { data: JSON.stringify(bridgeNow.now), serial: 1 } });
   await settle();
   check("the bridge playing: its track's artist and album, its title the album's link", npBar().querySelector(".np-sub").textContent === "Artist — Album" &&

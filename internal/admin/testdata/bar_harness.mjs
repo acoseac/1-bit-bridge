@@ -5151,7 +5151,7 @@ S.TestASwitchToThisBrowserShowsTheCoverOfTheTrackThatSurvives = async () => {
 function mediaRow(matches) {
   const mq = { matches, listeners: [], addEventListener(t, fn) { if (t === "change") mq.listeners.push(fn); } };
   mq.set = (v) => { mq.matches = v; for (const fn of mq.listeners) fn({ matches: v }); };
-  globalThis.matchMedia = () => mq;
+  window.matchMedia = () => mq;
   return mq;
 }
 

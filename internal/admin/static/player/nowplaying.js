@@ -30,7 +30,9 @@
 // Wherever a finger may be (up to 768px, and from 769px under a coarse
 // pointer) the bar is one row of its controls (CON025), and More, the last of
 // its extras, lays its own nodes out again in rows to reach the rest: no
-// second set of controls, and More calls neither audio.js nor output.js.
+// second set of controls, and More calls neither audio.js nor output.js. Its
+// opener, a player link, opens Now Playing (/now), whose page lays these same
+// nodes out as itself.
 
 import { el, clear, link, setDisabled } from "./ui.js";
 import { coverURL } from "./api.js";
@@ -69,6 +71,16 @@ export function mount() {
   refs.rail = el("div", { class: "np-rail", attrs: { "aria-hidden": "true" } });
 
   refs.art = el("div", { class: "np-art" });
+  // The opener (CON025): a player link to Now Playing, /now, which lays this
+  // bar out again as the page, over the cover and the words where the bar is
+  // one row and over the cover alone in the three zones (player.css); named
+  // for the track.
+  refs.open = link("/now", { class: "np-open", attrs: { "aria-label": "Now playing" } });
+  refs.open.hidden = true;
+  // Where the opener covers the words the title is its words alone, never a
+  // second link under it; elsewhere, and on /now, its album's (titleLinked).
+  refs.row = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 768px), (any-pointer: coarse)") : null;
+  refs.row?.addEventListener?.("change", () => render());
   refs.title = el("span", { class: "np-title" });
   refs.sub = el("span", { class: "np-sub" });
   refs.prev = iconButton("Previous", "prev", () => onPrevious());
@@ -192,6 +204,7 @@ export function mount() {
   bar.append(
     refs.rail,
     el("div", { class: "np-now" },
+      refs.open,
       refs.art,
       el("div", { class: "np-meta" }, refs.title, refs.sub, refs.notice)),
     el("div", { class: "np-center" },
@@ -211,6 +224,9 @@ export function mount() {
   if (typeof ResizeObserver === "function") {
     new ResizeObserver(() => document.documentElement.style.setProperty("--np-bar-h", `${bar.offsetHeight}px`)).observe(bar);
   }
+  // A boost that swaps main runs no route(), so the bar follows /now there too.
+  const main = document.querySelector("main");
+  if (main && typeof MutationObserver === "function") new MutationObserver(() => syncNow()).observe(main, { childList: true });
 
   // A click outside the open menu or the open queue closes it, as Escape
   // does; a click on its own button is that button's toggle (C8).
@@ -229,6 +245,31 @@ export function mount() {
 function setMore(open) {
   bar.classList.toggle("npbar-more", open);
   refs.more.setAttribute("aria-expanded", String(open));
+}
+
+let nowShown = false;
+
+/**
+ * Whether the page is Now Playing (CON025), read from the view route() names,
+ * which boot.js asks at every route and a swap of main asks too. Entering or
+ * leaving it folds More and closes the menu and the queue, each aria-expanded
+ * with them, and the title is drawn again for the layout.
+ */
+export function syncNow() {
+  const now = document.getElementById("player-view")?.getAttribute("data-view") === "now";
+  if (!bar || now === nowShown) return;
+  nowShown = now;
+  closeMenu();
+  closeQueue();
+  setMore(false);
+  render();
+}
+
+/** The title is its album's link but where the opener covers the words. */
+const titleLinked = () => nowShown || !refs.row?.matches;
+
+function nameOpener(title) {
+  refs.open.setAttribute("aria-label", title ? `Now playing: «${title}»` : "Now playing");
 }
 
 // ---- The output button and its menu (§7.1) ----
@@ -559,6 +600,7 @@ function renderBrowser(s, o) {
   const strip = !s.track && !!o?.offered;
   bar.hidden = !s.track && !strip;
   bar.classList.toggle("npbar-empty", !s.track);
+  refs.open.hidden = !s.track;
   // With no track there is nothing more to lay out (CON025): the strip and a
   // hidden bar are folded.
   if (!s.track) setMore(false);
@@ -615,6 +657,7 @@ function renderBrowser(s, o) {
 function renderBridge(o) {
   bar.dataset.output = "bridge";
   bar.hidden = false;
+  refs.open.hidden = false;
   document.body.classList.add("has-player-bar");
   showBridgeControls(true);
   const st = o.state;
@@ -732,6 +775,7 @@ function paintBridgeTrack(o) {
   clear(refs.title);
   if (!t) {
     paintArt(null);
+    nameOpener("");
     refs.title.appendChild(document.createTextNode(st?.length > 0 ? "Stopped" : WORDS.nothing));
     refs.sub.textContent = st?.length > 0 ? `${st.length} in the bridge's queue` : "";
     refs.chip.textContent = "";
@@ -742,9 +786,10 @@ function paintBridgeTrack(o) {
   // The heard entry's cover, its queue row's (B1021): unknown, an empty
   // square, until its row is read, and the mark where its row holds no
   // track, the catalog no longer having it.
-  paintArt(entry?.track ? { url: coverURL(entry.track, 500), albumId, album: t.album } : entry ? { url: null } : null);
+  paintArt(entry?.track ? { url: coverURL(entry.track, 500) } : entry ? { url: null } : null);
   const name = t.named ? (t.title || t.path) : (t.path || "A track this library does not name");
-  refs.title.appendChild(albumId ? link(`/album/${albumId}`, { text: name }) : document.createTextNode(name));
+  refs.title.appendChild(albumId && titleLinked() ? link(`/album/${albumId}`, { text: name }) : document.createTextNode(name));
+  nameOpener(name);
   refs.sub.textContent = [t.artist, t.album].filter(Boolean).join(" — ");
   refs.chip.textContent = signalChip(t, st.signal);
   refs.chip.title = dacDetails(o);
@@ -759,16 +804,15 @@ function dacDetails(o) {
 
 /**
  * The cover square, in both outputs (B1021): empty with no track, as the strip
- * has always drawn it; with one, its cover, linked to its album where its row
- * names one, or the mark the pages draw for an album without one. The image is
+ * has always drawn it; with one, its cover, or the mark the pages draw for an
+ * album without one. It holds no link since Now Playing (CON025): the opener
+ * over it opens /now, and the title is the album's link. The image is
  * replaced only when its URL changes, so a render that changes nothing keeps
- * it, while the link follows the album whatever the image does: a local cover
- * is named by its bytes, so two albums can share one URL. An image that fails
- * to load gives way to the mark and is not asked for again while the bar shows
- * that cover; once the bar has moved to another, an album's with none
- * included, the failed one is asked for again when the bar comes back to it.
- * No cover (no track, a row not read yet) is no move, so a failure holds
- * across it.
+ * it. An image that fails to load gives way to the mark and is not asked for
+ * again while the bar shows that cover; once the bar has moved to another, an
+ * album's with none included, the failed one is asked for again when the bar
+ * comes back to it. No cover (no track, a row not read yet) is no move, so a
+ * failure holds across it.
  */
 function paintArt(cover) {
   if (cover && cover.url !== refs.artFailed) refs.artFailed = null;
@@ -783,22 +827,9 @@ function paintArt(cover) {
     });
     refs.artImg = img;
   }
-  let top = refs.artImg;
-  if (top && cover.albumId) {
-    // The cover is the largest target in the bar, and it goes where the title
-    // beside it goes.
-    refs.artLink ||= link("/", { class: "np-art-link" });
-    refs.artLink.setAttribute("href", `/album/${cover.albumId}`);
-    refs.artLink.setAttribute("aria-label", `Go to ${cover.album || "album"}`);
-    if (refs.artLink.firstChild !== top) {
-      clear(refs.artLink);
-      refs.artLink.appendChild(top);
-    }
-    top = refs.artLink;
-  }
-  if (refs.art.firstChild !== top) {
+  if (refs.art.firstChild !== refs.artImg) {
     clear(refs.art);
-    if (top) refs.art.appendChild(top);
+    if (refs.artImg) refs.art.appendChild(refs.artImg);
   }
   refs.art.classList.toggle("cover-empty", !!cover && !refs.artImg);
 }
@@ -817,11 +848,11 @@ function paintTrack(s) {
   // A row the bridge's queue hydrated states its album's cover, an empty one
   // included (a queue this browser took from the bridge's player); any other
   // takes the cover the queue was started with (B1021).
-  paintArt({ url: t.artworkMBID !== undefined ? coverURL(t, 500) : s.albumArt, albumId: t.albumId, album: t.album });
+  paintArt({ url: t.artworkMBID !== undefined ? coverURL(t, 500) : s.albumArt });
   clear(refs.title);
-  refs.title.appendChild(
-    t.albumId ? link(`/album/${t.albumId}`, { text: t.title || t.path })
-      : document.createTextNode(t.title || t.path));
+  const name = t.title || t.path;
+  refs.title.appendChild(t.albumId && titleLinked() ? link(`/album/${t.albumId}`, { text: name }) : document.createTextNode(name));
+  nameOpener(name);
   refs.sub.textContent = t.artist || "";
   refs.chip.textContent = formatChip(t);
 }
