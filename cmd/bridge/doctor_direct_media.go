@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
 	"net"
 	"net/http"
 	"os"
@@ -50,7 +49,7 @@ func doctorDirectMedia(cfg *config.Config) func(context.Context) []doctor.Check 
 		var note, hint string
 		if cfg.DirectMedia.Enabled && !slices.Contains(rc.CannotRun, metricsSocketSetting) {
 			rc.MetricsServing = func() (serves bool) {
-				serves, note, hint = metricsSocketFound(cfg.DirectMedia.MetricsSocket, cfg.DataDir)
+				serves, note, hint = metricsSocketFound(cfg.DirectMedia.MetricsSocket, cfg.DataDir, net.DialTimeout)
 				return serves
 			}
 		}
@@ -80,15 +79,28 @@ const metricsReadCap = 8 << 10
 const asRootAndAsTheBridge = "run bridge doctor as root to verify the metrics socket is this bridge's, and as the bridge's own user to verify the state's trust"
 
 // metricsSocketFound is bridge doctor's reading of the metrics socket at
-// path: it serves where the document it answers, a 200 whose head and whole
-// body each fit in metricsReadCap, carries the instance dataDir's serve
-// recorded (directMediaInstanceFile), read from a regular file of that size
-// at most, opened without following a link or waiting on a pipe; and not
-// where nothing listens; where that cannot be told, or the document is
-// another bridge's, it is taken to serve, note saying why, in the words of
-// what the dial did, and hint what to do. The connection is never drained.
-func metricsSocketFound(path, dataDir string) (serves bool, note, hint string) {
-	c, err := net.DialTimeout("unix", path, time.Second)
+// path, dialled through dial (net.DialTimeout in production): it serves
+// where the document it answers, a 200, carries the instance dataDir's serve
+// recorded (directMediaInstanceFile), read from a regular file of at most
+// metricsReadCap bytes, opened without following a link or waiting on a
+// pipe; and not where nothing listens; where that cannot be told, or the
+// document is another bridge's, it is taken to serve, note saying why, in
+// the words of what the dial did, and hint what to do. It reads one
+// response, every byte its connection's reads return counted: the head (the
+// status line, the headers and their blank line) within metricsReadCap
+// bytes; then the body on the wire, a chunked body's size lines, extensions
+// and CRLFs counted with its data, within metricsReadCap + 1 bytes more,
+// those the reader took with the head among them, so the connection returns
+// at most 2 × metricsReadCap + 1 bytes; and the decoded body within
+// metricsReadCap bytes, its end inside them. Past any of them the listener
+// is unverified and the connection is closed undrained: a document whose
+// framing alone takes its body past the budget is read no further. The
+// bridge's own answer, measured, is a head of 134 bytes and an 839-byte
+// body sent with its length in an ordinary state, and a head of 141 bytes
+// and a 2,255-byte body sent chunked, 2,267 bytes on the wire, in a held
+// state at its widest.
+func metricsSocketFound(path, dataDir string, dial func(network, address string, timeout time.Duration) (net.Conn, error)) (serves bool, note, hint string) {
+	c, err := dial("unix", path, time.Second)
 	if errors.Is(err, fs.ErrPermission) {
 		return true, "whether the metrics socket serves is not verified: this user may not reach its path", asRootAndAsTheBridge
 	} else if err != nil {
@@ -98,17 +110,20 @@ func metricsSocketFound(path, dataDir string) (serves bool, note, hint string) {
 	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
 	req, _ := http.NewRequest(http.MethodGet, "http://metrics/v1/metrics", nil)
 	head := &io.LimitedReader{R: c, N: metricsReadCap}
+	br := bufio.NewReader(head)
 	var doc struct{ Instance string }
 	var resp *http.Response
 	var body []byte
 	if err = req.Write(c); err == nil {
-		resp, err = http.ReadResponse(bufio.NewReader(head), req)
+		resp, err = http.ReadResponse(br, req)
 	}
 	if err == nil && resp.StatusCode != http.StatusOK {
 		err = errors.New(resp.Status)
 	}
 	if err == nil {
-		head.N = math.MaxInt64 // the head is read: the body has its own cap
+		// The body's wire budget, less what br took past the head: br's
+		// buffer is smaller than the head's cap, so the limit stays above 0.
+		head.N = metricsReadCap + 1 - int64(br.Buffered())
 		body, err = readWithinCap(resp.Body)
 	}
 	if err == nil {

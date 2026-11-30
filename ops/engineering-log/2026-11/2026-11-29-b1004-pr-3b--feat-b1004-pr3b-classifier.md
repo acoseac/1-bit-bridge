@@ -482,8 +482,9 @@ The production change since 04204311 is +53 lines net (+117, -64), within its bu
   decoded the body's first JSON value and then drained the rest as it closed the body, up to the
   dial's 2 s deadline, and read the record with `os.ReadFile`, which follows a link and waits on a
   named pipe for a writer. It reads the head within 8 KiB (`metricsReadCap`), requires a 200, reads
-  the body to one byte past the same cap at most and requires it whole within it, closes the
-  connection undrained on every answer, and opens the record read-only, non-blocking and without
+  the decoded body to one byte past the same cap at most and requires it whole within it, its
+  reads on the wire bounded since 471f0d17 (that section), closes the connection undrained on every
+  answer, and opens the record read-only, non-blocking and without
   following a link, a regular file alone (`fsutil.OpenLockFileNoFollow`), read within the cap.
   Anything else leaves the socket unverified, a warn, whose hint says what each run verifies: as
   root, the metrics socket; as the bridge's own user, the state's trust, which the root run's
@@ -539,3 +540,65 @@ red as predicted, by name, and the predicted greens stayed green:
 
 The production change since 0db29489 is +51 lines net (+95, -44), within its budget; the test-only
 fakes are as they were.
+
+### Since 471f0d17
+
+- **The doctor's read of the metrics socket is bounded on the wire.** It read the head through a
+  reader over a limit of `metricsReadCap` and then lifted the limit, so the body's reads took bytes
+  from the socket past the cap and one byte in the reader's 4 KiB refills, and a chunked body's
+  framing, which Go's chunked reader takes from the connection without counting it toward the
+  decoded body, let it read on until the dial's 2 s deadline; the decoded body alone was held to the
+  cap and one byte. It reads one response against four limits now, every byte its connection's reads
+  return counted: the head (the status line, the headers and their blank line) within
+  `metricsReadCap` bytes; the body on the wire, its size lines, extensions and CRLFs counted with its
+  data, within `metricsReadCap` + 1 bytes more, those the reader took with the head among them
+  (`metricsReadCap + 1 - br.Buffered()`, above 0 since the reader's buffer of 4 KiB is smaller than
+  the head's cap); the decoded body within `metricsReadCap` bytes, its end inside them; and past any
+  of them the listener is unverified, the connection closed undrained. So the connection returns at
+  most 2 × `metricsReadCap` + 1 bytes, whatever the listener sends, and a valid document whose framing
+  alone takes its body past the budget is unverified. The dial is a parameter of
+  `metricsSocketFound`, `net.DialTimeout` from its one caller.
+- **The bridge's own document, measured.** The metrics socket's real HTTP/1.1 answer, as the doctor
+  read it: in an ordinary state (a migrated library, its policy current, its library hold active,
+  nothing counted), a head of 134 bytes and a body of 839 bytes sent with its length; in a held state
+  at its widest (sixteen reasons of 64 bytes, every version, generation and epoch at 2^53 - 1, every
+  setting named as unable to run, two owners, the publication facts at their 10,000 and a rollback
+  fact at the widest an int64 is, the longest reasons and elements, the times to the nanosecond), a
+  head of 141 bytes and a body of 2,255 bytes sent chunked in one chunk, 2,267 bytes on the wire. The
+  counters are the members those states leave short: the eleven at 2^64 - 1 would add 209 bytes.
+  Either answer fits the budget with room
+  (`TestTheBridgesOwnMetricsDocumentIsReadWholeWithinTheBudget`, which requires too that the
+  connection's reads return that one response and nothing past it).
+- **The tests.** `TestBridgeDoctorReadsTheMetricsSocketWithinItsWireBudget` runs `metricsSocketFound`
+  over a scripted connection, each read returning at most one segment of its script, through a dial
+  that counts what each read returns, and requires exact counts: a fixed-length body past the cap,
+  the head alone in the first read, read to the head and exactly 8,193 bytes; one-byte chunks, and
+  chunks with 4,000-byte extensions, both far past the budget, the same; a body whose first 1,000
+  bytes come in the head's own read, the same, that first read's count asserted; a head past its cap,
+  exactly 8,192; and two chunked responses carrying the same matching document padded to 8,000
+  bytes, their size line's extension placing the trailer section's final LF at body wire byte 8,193,
+  this bridge's and read whole, and at 8,194, unverified and read to 8,193, every chunk line within
+  Go's limits. `TestBridgeDoctorReadsTheMetricsSocketAndItsRecordWithinTheirBounds`, its document
+  taken to the cap among its cases, stays green; the targeted runs were made as a user other than
+  root, each case shown by name.
+
+Red first: the new cases, predicted in writing, ran against 471f0d17's production code through an
+overlay of its doctor file that takes the dial as a parameter and dials through it, its reading
+otherwise as it was, and went red as predicted: the fixed-length body read 12,362 bytes against
+8,267, the one-byte chunks 53,315 against 8,272, the long extensions 20,203 against 8,272, and the
+body begun in the head's read 9,266 against 8,267; the document one framing byte longer was taken
+for this bridge's, 8,273 bytes read. Green there, as predicted: the document ending on the budget's
+last byte, the head past its cap, both of the bridge's own documents and the document taken to the
+cap.
+
+Three controls, predicted in writing, each a mutation of the code alone through `go test -overlay`,
+its anchor asserted to occur once, the tree as it was after each; every one went red as predicted,
+by name, and the predicted greens stayed green:
+
+| Control | Red |
+|---|---|
+| the limit lifted past the head, as at 471f0d17 | `TestBridgeDoctorReadsTheMetricsSocketWithinItsWireBudget`: its fixed-length body, both chunked bodies past the budget, its body begun in the head's read and its document one framing byte longer |
+| what the reader took with the head left out of the budget | its body begun in the head's read, alone |
+| the counter counting nothing, every read forwarded as it came | its seven cases, and both of `TestTheBridgesOwnMetricsDocumentIsReadWholeWithinTheBudget`'s |
+
+The production change since 471f0d17 is +6 and -6 lines of code, net 0, comments aside.

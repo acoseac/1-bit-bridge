@@ -4,11 +4,13 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -22,6 +24,7 @@ import (
 
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/directmedia"
+	"github.com/acoseac/1-bit-bridge/internal/directmedia/directmediafake"
 	"github.com/acoseac/1-bit-bridge/internal/doctor"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil/fsutiltest"
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
@@ -735,6 +738,252 @@ func TestBridgeDoctorReadsTheMetricsSocketAndItsRecordWithinTheirBounds(t *testi
 			if !strings.Contains(checks[0].Hint, c.hint) {
 				t.Errorf("the hint is %q, want it to say %q", checks[0].Hint, c.hint)
 			}
+		})
+	}
+}
+
+// countedConn is a connection that keeps what each of its reads returns:
+// the count of each read in turn, and the bytes.
+type countedConn struct {
+	net.Conn
+	reads []int
+	got   []byte
+}
+
+func (c *countedConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.counted(p[:n])
+	return n, err
+}
+
+// counted keeps one read's count and bytes.
+func (c *countedConn) counted(p []byte) {
+	c.reads = append(c.reads, len(p))
+	c.got = append(c.got, p...)
+}
+
+// dialCounted is a dial for metricsSocketFound that answers conn, counted,
+// whatever it is asked to dial, beside the count.
+func dialCounted(conn net.Conn) (func(string, string, time.Duration) (net.Conn, error), *countedConn) {
+	c := &countedConn{Conn: conn}
+	return func(string, string, time.Duration) (net.Conn, error) { return c, nil }, c
+}
+
+// dialSocketCounted is a dial for metricsSocketFound that dials the socket it
+// is asked for and answers it counted, beside the count.
+func dialSocketCounted() (func(string, string, time.Duration) (net.Conn, error), *countedConn) {
+	c := &countedConn{}
+	return func(network, address string, timeout time.Duration) (net.Conn, error) {
+		conn, err := net.DialTimeout(network, address, timeout)
+		if err != nil {
+			return nil, err
+		}
+		c.Conn = conn
+		return c, nil
+	}, c
+}
+
+// scriptedConn is a connection whose reads return its script in turn: each
+// read as much of the segment it has reached as it asks for, never past that
+// segment's end, and io.EOF once the script is done; what it is written goes
+// nowhere.
+type scriptedConn struct{ script []string }
+
+func (s *scriptedConn) Read(p []byte) (int, error) {
+	for len(s.script) > 0 && s.script[0] == "" {
+		s.script = s.script[1:]
+	}
+	if len(s.script) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, s.script[0])
+	s.script[0] = s.script[0][n:]
+	return n, nil
+}
+
+func (s *scriptedConn) Write(p []byte) (int, error)      { return len(p), nil }
+func (s *scriptedConn) Close() error                     { return nil }
+func (s *scriptedConn) LocalAddr() net.Addr              { return &net.UnixAddr{Net: "unix"} }
+func (s *scriptedConn) RemoteAddr() net.Addr             { return &net.UnixAddr{Net: "unix"} }
+func (s *scriptedConn) SetDeadline(time.Time) error      { return nil }
+func (s *scriptedConn) SetReadDeadline(time.Time) error  { return nil }
+func (s *scriptedConn) SetWriteDeadline(time.Time) error { return nil }
+
+// dmWireInstance is the instance the wire cases' documents and records carry.
+const dmWireInstance = "0123456789abcdef0123456789abcdef"
+
+// foundOverWire is metricsSocketFound's answer for the socket at path,
+// dialled through dial, beside a data dir that records dmWireInstance: true
+// where the socket is this bridge's, and the note where it is not.
+func foundOverWire(t *testing.T, path string, dial func(string, string, time.Duration) (net.Conn, error)) (bool, string) {
+	t.Helper()
+	dataDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dataDir, directMediaInstanceFile), []byte(dmWireInstance+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	serves, note, _ := metricsSocketFound(path, dataDir, dial)
+	if !serves {
+		t.Fatalf("a socket that answers was taken for one that does not serve")
+	}
+	return note == "", note
+}
+
+// TestBridgeDoctorReadsTheMetricsSocketWithinItsWireBudget: bridge doctor
+// reads one response from the metrics socket, every byte its connection's
+// reads return counted: the head within metricsReadCap bytes, and then the
+// body, its framing included, within metricsReadCap + 1 bytes more on the
+// wire, what the reader took past the head counted among them; past either
+// the listener is unverified. A fixed-length body past the cap, one-byte
+// chunks and long chunk extensions far past the budget, and a body begun in
+// the head's own read are each read to the head and exactly the budget; a
+// head past its cap to exactly the cap; a chunked document whose end is the
+// budget's last byte is this bridge's, read whole, and the same document one
+// framing byte longer is unverified, read to the budget.
+func TestBridgeDoctorReadsTheMetricsSocketWithinItsWireBudget(t *testing.T) {
+	budget := metricsReadCap + 1
+	fixed := func(body string) string {
+		return fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", len(body))
+	}
+	const chunked = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+	// framed is the matching document padded to 8,000 bytes in one chunk,
+	// its size line's extension taking the body to wire bytes on the wire,
+	// its last the final CRLF's LF; every chunk line within Go's limits.
+	framed := func(wire int) string {
+		data := `{"schema":1,"instance":"` + dmWireInstance + `"}`
+		data += strings.Repeat(" ", 8000-len(data))
+		line, end := fmt.Sprintf("%x;", len(data)), "\r\n0\r\n\r\n"
+		return line + strings.Repeat("e", wire-len(line)-2-len(data)-len(end)) + "\r\n" + data + end
+	}
+	past := strings.Repeat(" ", budget+4096+512)
+	begun := strings.Repeat(" ", 1000+budget+4096+512)
+	ones := strings.Repeat("1\r\nX\r\n", 9000) + "0\r\n\r\n"
+	extended := strings.Repeat("1;"+strings.Repeat("e", 4000)+"\r\nX\r\n", 20) + "0\r\n\r\n"
+	longHead := "HTTP/1.1 200 OK\r\nX-Pad: " + strings.Repeat("a", metricsReadCap) + "\r\nContent-Length: 0\r\n\r\n"
+	if len(framed(budget)) != budget || len(framed(budget+1)) != budget+1 {
+		t.Fatalf("the framed documents are %d and %d bytes on the wire, want %d and %d", len(framed(budget)), len(framed(budget+1)), budget, budget+1)
+	}
+	for _, c := range []struct {
+		name     string
+		script   []string
+		verified bool
+		read     int // what the connection's reads return, in all
+		first    int // the first read's count, where it is asked
+	}{
+		{"a fixed-length body past the cap", []string{fixed(past), past}, false, len(fixed(past)) + budget, 0},
+		{"one-byte chunks past the budget", []string{chunked, ones}, false, len(chunked) + budget, 0},
+		{"long chunk extensions past the budget", []string{chunked, extended}, false, len(chunked) + budget, 0},
+		{"a body begun in the head's own read", []string{fixed(begun) + begun[:1000], begun[1000:]}, false,
+			len(fixed(begun)) + budget, len(fixed(begun)) + 1000},
+		{"a chunked document whose end is the budget's last byte", []string{chunked, framed(budget)}, true, len(chunked) + budget, 0},
+		{"the same document one framing byte longer", []string{chunked, framed(budget + 1)}, false, len(chunked) + budget, 0},
+		{"a head past its cap", []string{longHead}, false, metricsReadCap, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dial, conn := dialCounted(&scriptedConn{script: slices.Clone(c.script)})
+			verified, note := foundOverWire(t, "/run/dm/metrics.sock", dial)
+			if verified != c.verified || (!verified && !strings.Contains(note, "it answered this user no document")) {
+				t.Errorf("the socket was taken for this bridge's %v (%q), want %v", verified, note, c.verified)
+			}
+			if got := len(conn.got); got != c.read {
+				t.Errorf("the connection's reads returned %d bytes, want exactly %d", got, c.read)
+			}
+			if c.first != 0 && (len(conn.reads) == 0 || conn.reads[0] != c.first) {
+				t.Errorf("the reads returned %v, want the first %d bytes, the head and what follows it", conn.reads, c.first)
+			}
+		})
+	}
+}
+
+// dmServedDocument serves the metrics socket over s, its instance
+// dmWireInstance, its facts learned, and answers its path.
+func dmServedDocument(t *testing.T, s *directmedia.Snapshot, learned *directmedia.Learned, resolver string) string {
+	t.Helper()
+	socket := filepath.Join(shortSocketDir(t), "m.sock")
+	f := directmediafake.NewFacts(s.PolledAt, s)
+	m := directmedia.NewMetricsServer(directmedia.MetricsConfig{Socket: socket, Peer: os.Geteuid(), Facts: f, Learned: learned,
+		Counters: directmedia.NewCounters(s.PolledAt), Resolver: resolver, Instance: dmWireInstance, Now: f.Now})
+	if !m.Listen() {
+		t.Fatal("the metrics socket was not made")
+	}
+	go m.Serve()
+	t.Cleanup(m.Close)
+	return socket
+}
+
+// TestTheBridgesOwnMetricsDocumentIsReadWholeWithinTheBudget: the metrics
+// socket's own answer, in an ordinary state (a migrated library, its policy
+// current, its library hold active, nothing counted), sent with its length,
+// and in a held state at its widest (sixteen reasons of 64 bytes, every
+// version, generation and epoch at 2^53 - 1, every setting named as unable
+// to run, two owners, the publication facts at their bound and a rollback
+// fact at the widest an int64 is, the longest reasons and elements, the
+// times to the nanosecond), sent chunked, is read whole by bridge doctor and
+// taken for this bridge's: its connection's reads return exactly that one
+// response, which fits the budget with room; each body's length and framing
+// is logged as the measurement of its state.
+func TestTheBridgesOwnMetricsDocumentIsReadWholeWithinTheBudget(t *testing.T) {
+	at := time.Date(2026, 11, 30, 12, 34, 56, 123456789, time.UTC)
+	widest := func() (*directmedia.Snapshot, *directmedia.Learned) {
+		const big = 1<<53 - 1
+		p := directmediafake.Policy(at, big)
+		p.InventoryGeneration = big
+		reasons := make([]string, 16)
+		for i := range reasons {
+			reasons[i] = fmt.Sprintf("r%02d-", i) + strings.Repeat("x", 60)
+		}
+		s := directmediafake.Migrated(at, p, directmediafake.Held(at, big, reasons...))
+		s.CannotRun = []string{"directMedia.capabilityHost", "directMedia.enabled", "directMedia.libraryRoot",
+			"directMedia.metricsSocket", "directMedia.resolverEnabled", "directMedia.signerSocket", "directMedia.signerUID",
+			"directMedia.stateDir", "mirror.enabled"}
+		s.Owners = []int{0, 4294967294}
+		s.Marker = directmedia.MarkerReading{State: directmedia.MigrationDirectEnabled, Reason: directmedia.ReasonSchemaUnknown,
+			Element: directmedia.ElementDirectory, Since: at}
+		s.Policy.State, s.Policy.Reason, s.Policy.Element = directmedia.PolicyInvalid, directmedia.ReasonVersionRegressed,
+			directmedia.ElementDirectory
+		l := directmedia.NewLearned(func() time.Time { return at })
+		for i := range directmedia.MaxPublicationFacts {
+			l.RecordPublication(fmt.Sprintf("Artist/Album/%05d.flac", i), 1, 1)
+		}
+		l.RecordRollback(math.MaxInt64)
+		return s, l
+	}
+	for _, c := range []struct {
+		name    string
+		state   func() (*directmedia.Snapshot, *directmedia.Learned)
+		chunked bool
+	}{
+		{"an ordinary state", func() (*directmedia.Snapshot, *directmedia.Learned) {
+			return directmediafake.Migrated(at, directmediafake.Policy(at, 7), directmediafake.Active(at, 2)), nil
+		}, false},
+		{"a held state at its widest", widest, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, learned := c.state()
+			socket := dmServedDocument(t, s, learned, map[bool]string{false: "off", true: "invalid"}[c.chunked])
+			dial, conn := dialSocketCounted()
+			if verified, note := foundOverWire(t, socket, dial); !verified {
+				t.Fatalf("the bridge's own document was not taken for this bridge's: %q", note)
+			}
+			raw := bytes.NewReader(conn.got)
+			r := bufio.NewReader(raw)
+			resp, err := http.ReadResponse(r, nil)
+			if err != nil {
+				t.Fatalf("what the connection's reads returned is no response: %v", err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			if left := r.Buffered() + raw.Len(); err != nil || left != 0 {
+				t.Fatalf("the response's body read %v, %d bytes past it, want it whole and nothing after it", err, left)
+			}
+			headLen := bytes.Index(conn.got, []byte("\r\n\r\n")) + 4
+			wire := len(conn.got) - headLen
+			if (resp.ContentLength < 0) != c.chunked || slices.Equal(resp.TransferEncoding, []string{"chunked"}) != c.chunked {
+				t.Errorf("the body was sent with length %d and transfer encoding %v, want chunked %v", resp.ContentLength, resp.TransferEncoding, c.chunked)
+			}
+			if headLen > metricsReadCap/4 || wire > (metricsReadCap+1)/2 {
+				t.Errorf("a head of %d bytes and a body of %d on the wire, want each well within its budget", headLen, wire)
+			}
+			t.Logf("%s: a head of %d bytes, a body of %d bytes (%d on the wire, %s)", c.name, headLen, len(body), wire,
+				map[bool]string{false: "with its length", true: "chunked"}[c.chunked])
 		})
 	}
 }
