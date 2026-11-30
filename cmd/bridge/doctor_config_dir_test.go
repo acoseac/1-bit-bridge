@@ -166,13 +166,12 @@ func TestMenuDoctorPreviewsSetupOverAnInstallThisUserCannotRead(t *testing.T) {
 	}
 }
 
-// reportLine is the line of a printed doctor report that grades check, or
-// "" when there is none.
+// reportLine is the line of a printed doctor report that grades check, its
+// own row (reportRow), or "" when there is none.
 func reportLine(report, check string) string {
-	for _, l := range strings.Split(report, "\n") {
-		if strings.Contains(l, " "+check+" ") {
-			return strings.TrimSpace(l)
-		}
+	lines := strings.Split(report, "\n")
+	if i := reportRow(lines, check); i >= 0 {
+		return strings.TrimSpace(lines[i])
 	}
 	return ""
 }

@@ -184,6 +184,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
 - **`filepath.ToSlash` is a no-op on POSIX**, so a Windows-shaped path handed to
   it on a Mac keeps its backslashes.
 - **A test asserting that a message NAMES A PATH must not substring-match the raw path.** → History-rules-build-ci-tests.md
+- **A test reads a printed doctor report by a check's own row, the line whose first field is a status's badge and whose second, the name column, is the check (`reportRow`), and its hint only on the line right under that row, never by the check's name anywhere in a line** (2026-11-30, backlog B1022FU: on Linux the player-dac line's hint, `… or with bridge output dac bind`, comes before the checklist's dac row, and `reportHint`, which matched the name anywhere, read the player row under that hint as no fix). **Don't find a report's row by a substring.** `TestTheReportsHelpersReadACheckByItsOwnRow` pins it.
 - **CI's cost is SQLite under the race detector, not the tests' shape.** → History-rules-build-ci-tests.md
 - **…and its WALL CLOCK is one package's SEQUENTIAL runtime, which no number of cores touches.** → History-rules-build-ci-tests.md
 - **A sharded suite's whole risk is a test that runs in NO shard** → History-rules-build-ci-tests.md
