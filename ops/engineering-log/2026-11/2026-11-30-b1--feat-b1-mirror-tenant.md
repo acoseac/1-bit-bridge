@@ -167,7 +167,7 @@ On go1.27.3 (`GOTOOLCHAIN=go1.27.3` for every make target), in two build-slot se
 A reading of the branch at `ffacd24e` found gaps. Each was shown by a case red at that commit,
 predicted before it ran, or refuted with lines; each fix has a negative control on its commit.
 v63 and v64 are unreleased, so both changed in place. Commits `b85deab3`, `cb391a0c`,
-`35d9803e`, `f7c1e089`, `f732172e` and `eefa6f3f`, and this entry's.
+`35d9803e`, `f7c1e089`, `f732172e`, `eefa6f3f`, `b3188f17` and `216d8483`, and this entry's.
 
 #### Fixed, each red at `ffacd24e` first (lines at `ffacd24e`)
 
@@ -317,6 +317,25 @@ Each on its commit, an exact-once mutation in the working tree, the named tests 
   settled as serve starts; an abort of an object listed for deletion.
 
 The record's `synchronous = FULL` has no control: only a power cut tells it from `NORMAL`.
+
+#### Checks
+
+On go1.27.3, in two build-slot sessions:
+
+- At `18fb203d`: the pinned gofmt and `make fmt` rewrote nothing; `make vet`, and for
+  linux/386, linux/arm, windows/amd64 and darwin/arm64, ok; `make docs-check` and
+  `make check-build-tags` ok; `make build-all` ok (33 s). `make test TEST_PKGS='-count=1 ./...'`
+  (race-enabled, 2,213 s): every package ok but `cmd/bridge`, which failed one test,
+  `TestNoDocblockNamesAnotherDeclaration`: a helper the mirror rig gained sat between its
+  neighbour's doc comment and its function, which `b3188f17` moved.
+- The changed tests at `-race -count=50`, a lane a package: auth 123 s, config 5 s, manifest
+  1,498 s, mirror 1,228 s, api 1,415 s, ok; cmd/bridge's lane was stopped unfinished by the
+  session's own time limit, and ran in the second session.
+- At `216d8483`: `make test` over `cmd/bridge`, `internal/api` and `internal/mirror`, ok
+  (1,975.2 s, 178.7 s, 27.0 s); cmd/bridge's changed tests at `-race -count=50`, ok (855.5 s).
+- `PROTOCOL.md`'s SHA-256: `2eb83669568bbc065de5003fa45b3e410cec61a5bf2929f6bd64ef59a1b92c94`
+  (366,428 bytes), for the app's copy; `mirror_answers.json` gains the media URL's
+  `copy_unlinked` and a status of an unknown hold (`216d8483`).
 
 #### What the signer's side owes, outside this repository
 
