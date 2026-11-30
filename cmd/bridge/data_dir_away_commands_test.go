@@ -128,6 +128,12 @@ func awayCommands(snap, dacRoot string) []awayCommand {
 	return []awayCommand{
 		{name: "scan", run: cli("scan", "CFG")},
 		{name: "pair", run: cli("pair", "CFG", "--name", "phone")},
+		{name: "pair", label: "--scope sync", run: cli("pair", "CFG", "--scope", "sync", "--bridge-id", "home", "--code-only")},
+		{name: "mirror drop", run: cli("mirror", "drop", "CFG", "--bridge", "home", "--all")},
+		{name: "mirror pending-deletions", run: cli("mirror", "pending-deletions", "CFG")},
+		{name: "mirror deleted", run: cli("mirror", "deleted", "CFG", "home/o1")},
+		{name: "mirror usage", run: cli("mirror", "usage", "CFG")},
+		{name: "token revoke-scope", run: cli("token", "revoke-scope", "sync", "CFG", "--bridge", "home")},
 		{name: "upscale", run: cli("upscale", "CFG", "--gc")},
 		{name: "optimize", run: cli("optimize", "CFG", "--gc")},
 		{name: "render", run: cli("render", "CFG", "--gc")},

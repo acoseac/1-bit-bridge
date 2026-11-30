@@ -40,9 +40,10 @@ const (
 // reserved for an insufficient scope until the copy route sent it.
 const msgForbiddenScope = "this token does not reach this route"
 
-// ctxKeySyncToken carries the sync token the gate admitted.
+// ctxKeySyncTokenType is the context key's type.
 type ctxKeySyncTokenType struct{}
 
+// ctxKeySyncToken carries the sync token the gate admitted.
 var ctxKeySyncToken ctxKeySyncTokenType
 
 // syncTokenFromContext is the sync token the gate admitted for the request.
