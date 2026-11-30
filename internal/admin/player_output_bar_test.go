@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -397,12 +398,65 @@ func TestTheFocusLeavesWhatTheBarFoldsOrHides(t *testing.T) {
 // queue covers its own button, Queue puts the focus on the panel's first live
 // control, or on the panel itself (its tabindex) where it has none, an empty
 // queue's or one whose every action a hold disables; a revision that takes out
-// the entry holding the focus keeps it inside; Escape, sent to what holds the
-// focus, closes the panel with the focus on Queue; the focus leaving the
-// panel closes it, a press of Queue while it is open closes it once, taking
-// no focus first, and the queue and the output menu never stand open
-// together.
+// the entry holding the focus keeps it inside, on the panel itself, never on
+// another entry's control; Escape, sent to what holds the focus, closes the
+// panel with the focus on Queue; the focus leaving the panel closes it, a
+// press of Queue while it is open closes it once, taking no focus first, and
+// the queue and the output menu never stand open together.
 func TestTheOpenQueueHoldsTheFocus(t *testing.T) { barScenario(t, 11) }
+
+// TestTheOpenQueuesFocusStaysOnItsEntryAcrossARedraw (CON025): a redraw of the
+// open queue keeps the focus on the action of the entry that held it, found by
+// the entry's id: another controller's append while the queue is read again,
+// every entry's pick waiting, then its removal of the first entry, and the
+// read that moves the entry up a row; Enter on what holds the focus then
+// removes that entry, by its id. Until then a redraw gave the focus to the
+// panel's first live control, another entry's Remove.
+func TestTheOpenQueuesFocusStaysOnItsEntryAcrossARedraw(t *testing.T) { barScenario(t, 4) }
+
+// TestADisabledControlHandsItsFocusOn (CON025): a control the bar disables
+// under the focus counts as gone: on Now Playing, Play disabled when another
+// controller empties the bridge's queue hands the focus to Output, or, where
+// Output has no box, to the page's heading, where the focus stayed on the
+// body; and a switch of the output, which disables the bridge's commands only
+// while it runs, leaves Play's focus to app.js's own setDisabled (cut from
+// app.js and published on window as the console publishes it), which gives it
+// back as the switch ends.
+func TestADisabledControlHandsItsFocusOn(t *testing.T) {
+	script := sharedControlsScript(t)
+	for _, c := range []struct {
+		name   string
+		checks int
+	}{{"APlayTheEngineNoLongerTakes", 2}, {"ASwitchUnderWayLeavesItToSetDisabled", 2}} {
+		t.Run(c.name, func(t *testing.T) { harnessScenario(t, "bar_harness.mjs", c.checks, script) })
+	}
+}
+
+// sharedControlsScript writes app.js's setDisabled and its publication on
+// window, each cut from the shipped app.js, for a bar case whose controls must
+// give their focus back as the console's do: the player's modules reach the
+// helper only through window.BridgeControls, and without it ui.js disables by
+// a plain assignment, which gives nothing back.
+func sharedControlsScript(t *testing.T) string {
+	t.Helper()
+	src := readFile(t, "static/app.js")
+	publication := regexp.MustCompile(`window\.BridgeControls = \{[^}]*\};`).FindString(src)
+	if publication == "" {
+		t.Fatal("app.js does not publish window.BridgeControls, so no player control can give focus back")
+	}
+	path := filepath.Join(t.TempDir(), "controls.js")
+	if err := os.WriteFile(path, []byte(extractJSFunction(t, src, "setDisabled")+"\n"+publication+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestNowPlayingsHeadingTakesTheFocusWhenTheBarHides (CON025): where the whole
+// bar hides on Now Playing (a box that offers no player, the lock screen's
+// Stop emptying this browser's queue), the focus on its album link goes to the
+// page's heading, where every control it could take was in the hidden bar;
+// on another page no heading takes it.
+func TestNowPlayingsHeadingTakesTheFocusWhenTheBarHides(t *testing.T) { barScenario(t, 2) }
 
 // TestTheOneRowTitleIsLeftToTheOpenersName (CON025): where the bar is one row
 // the opener over the title names its track, so the title's words are out of

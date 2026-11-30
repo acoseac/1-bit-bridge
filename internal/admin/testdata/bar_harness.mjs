@@ -5,12 +5,14 @@
 // any check that failed, or on too few checks (a scenario that stopped
 // checking anything).
 //
-//   node bar_harness.mjs <player module directory URL> <scenario>
+//   node bar_harness.mjs <player module directory URL> <scenario> [app.js's controls]
 //
 // Every race is made by holding a request (hold), never by a timer: a held
-// request answers when the scenario lets it go.
+// request answers when the scenario lets it go. The script after the scenario,
+// where its Go test hands one over, is app.js's setDisabled and its
+// publication on window, cut from the shipped app.js (sharedControls).
 
-const [, , dirURL, scenarioName] = process.argv;
+const [, , dirURL, scenarioName, controlsScript] = process.argv;
 const R = { pass: [], fail: [], log: [] };
 const check = (name, cond, detail) => {
   if (cond) R.pass.push(name);
@@ -5288,9 +5290,15 @@ const openerOf = (r) => findAll(r.bar, (n) => n.tagName === "A" && n.getAttribut
 // to its own), and what player.css draws on each page, which no script here
 // computes: on Now Playing every control and neither More nor the opener; on
 // another page the opener, and where the bar is one row (`row`) More, with
-// the row's folded controls behind it.
+// the row's folded controls behind it. The page's heading stands before the
+// view and outside it, taking the focus by its tabindex, as player.html draws
+// it.
 async function nowRoutes(r, { row, folds }) {
   const np = await import(new URL("nowplaying.js", dirURL));
+  const heading = document.createElement("h1");
+  heading.setAttribute("id", "player-title");
+  heading.setAttribute("tabindex", "-1");
+  r.body.appendChild(heading);
   const view = document.createElement("div");
   view.setAttribute("id", "player-view");
   r.body.appendChild(view);
@@ -5546,11 +5554,12 @@ S["TestTheFocusLeavesWhatTheBarFoldsOrHides/ATrackWithNoAlbumTurnsItsLinkToWords
 
 // The open queue holds the focus (CON025): Queue puts it on the panel's first
 // live control, or on the panel itself (its tabindex) where none is; a
-// revision of the queue keeps it inside; Escape from what holds it closes the
-// panel, the focus on Queue; the focus leaving it closes it, as the output
-// menu's does; and the two never stand open together. Each step starts from
-// the panels closed by a click outside, so no check reads what an earlier one
-// left.
+// revision of the queue keeps it inside, on the panel itself where it takes
+// out the entry or disables the action that held it (never another entry's
+// control); Escape from what holds it closes the panel, the focus on Queue;
+// the focus leaving it closes it, as the output menu's does; and the two never
+// stand open together. Each step starts from the panels closed by a click
+// outside, so no check reads what an earlier one left.
 S.TestTheOpenQueueHoldsTheFocus = async () => {
   // Now Playing on a 320px phone, the panel over its own Queue button: the
   // bridge's player playing, its four entries read.
@@ -5592,15 +5601,18 @@ S.TestTheOpenQueueHoldsTheFocus = async () => {
   const held = document.activeElement;
   was = inside();
   // The entry holding the focus removed by the queue's next revision, which
-  // tells the panel as it leaves (the model's removeChild, as Chromium does).
+  // tells the panel as it leaves (the model's removeChild, as Chromium does):
+  // drawn first from the queue it had, its pick waiting, then without it.
   r.s.on("GET", ROUTES.queue, async () => ({ body: { epoch: E1, readAt: 5, queueRev: 5, token: 3, selected: 12, entries: coveredQueue.slice(1) } }));
   r.frame(heardAt(12, { revision: 5, queueRev: 5, length: 3 }));
   await settle();
-  check("its focused entry removed by the queue's next revision: the panel open, the focus on its first live control, never on the covered Queue",
-    was && !panel.hidden && !held.isConnected && buttons().length === 6 && document.activeElement === firstLive(),
+  check("its focused entry removed by the queue's next revision: the panel open, the focus on the panel itself, never on another entry's control or the covered Queue",
+    was && !panel.hidden && !held.isConnected && buttons().length === 6 && document.activeElement === panel,
     [was, panel.hidden, held.isConnected, buttons().length, focusName()]);
-  // A hold: the engine takes no action but Stop, so every entry's is disabled.
-  was = inside();
+  // A hold: the engine takes no action but Stop, so every entry's is
+  // disabled; from a live entry's control, which the focus is on again.
+  firstLive()?.focus();
+  was = inside() && document.activeElement !== panel;
   r.frame(heardAt(12, { revision: 6, queueRev: 5, length: 3, hold: "check", commands: ["stop"] }));
   await settle();
   check("a revision that disables every action of its entries: the focus on the panel itself, which takes it by its tabindex",
@@ -5659,6 +5671,163 @@ S.TestTheOpenQueueHoldsTheFocus = async () => {
   check("the queue opened beside the open menu: the menu closed, its aria-expanded false, the focus in the queue",
     menuOpen && !panel.hidden && menu.hidden && output.getAttribute("aria-expanded") === "false" && panel.contains(document.activeElement),
     [menuOpen, panel.hidden, menu.hidden, output.getAttribute("aria-expanded"), focusName()]);
+};
+
+// A redraw of the open queue keeps the focus on the action of the entry that
+// held it, found by the entry's id, never by its row (CON025): another
+// controller appends an entry and removes the first while the queue is read
+// again, the read held, then answered with the entry a row up; Enter on what
+// holds the focus then removes that entry.
+S.TestTheOpenQueuesFocusStaysOnItsEntryAcrossARedraw = async () => {
+  media({ width: 320, coarse: true, hover: false });
+  const r = await coveredBar();
+  const [A, B, C, D] = coveredQueue;
+  r.s.on("GET", ROUTES.queue, async () => ({ body: { epoch: E1, readAt: 4, queueRev: 4, token: 2, selected: 12, entries: [A, B, C] } }));
+  r.frame(heardAt(12, { revision: 4, length: 3 }));
+  await settle();
+  const queue = r.find("Queue");
+  const panel = findAll(r.body, (n) => n.attrs?.id === "np-queue")[0];
+  const routeTo = await nowRoutes(r, { row: true, folds: [r.find("Shuffle"), r.find("Previous"), r.find("Stop"), queue, r.find("Mute")] });
+  await routeTo("now");
+  queue.focus();
+  queue.click();
+  await settle();
+  const removeOf = (t) => findAll(panel, (n) => n.tagName === "BUTTON" && n.getAttribute("aria-label") === `Remove ${t} from the bridge's queue`)[0] || null;
+  const picks = () => findAll(panel, (n) => n.tagName === "BUTTON" && n.classList.contains("np-queue-title"));
+  removeOf("C")?.focus();
+  const onC = !panel.hidden && !!removeOf("C") && document.activeElement === removeOf("C");
+  const g = gate();
+  r.s.on("GET", ROUTES.queue, async () => { await g.p; return { body: { epoch: E1, readAt: 6, queueRev: 6, token: 3, selected: 12, entries: [B, C, D] } }; });
+  r.frame(heardAt(12, { revision: 5, queueRev: 5, length: 4 }));
+  await settle();
+  check("another controller's append while the queue is read again: C's Remove, drawn again, keeps the focus, every entry's pick waiting",
+    onC && !panel.hidden && picks().length === 3 && picks().every((b) => b.disabled) && document.activeElement === removeOf("C"),
+    [onC, panel.hidden, picks().map((b) => b.disabled), focusName()]);
+  r.frame(heardAt(12, { revision: 6, queueRev: 6, length: 3 }));
+  await settle();
+  check("its removal of the first entry, the read still held: C's Remove keeps the focus", !panel.hidden && document.activeElement === removeOf("C"), focusName());
+  g.open();
+  await settle();
+  const rows = findAll(panel, (n) => n.tagName === "LI");
+  check("the read answered, the first entry gone and D after C: C's Remove, now the second row's, keeps the focus",
+    rows.length === 3 && !!rows[1] && rows[1].contains(document.activeElement) && document.activeElement === removeOf("C"), [rows.length, focusName()]);
+  r.s.on("POST", ROUTES.remove, async (e) => answer(recOf(e, { kind: "delete" }), heardAt(12, { revision: 7, queueRev: 7, length: 2 })));
+  document.activeElement.click();
+  await settle();
+  const removals = r.s.posts(ROUTES.remove).map((e) => e.body.entry);
+  check("Enter on it asks the bridge to remove C, by C's id", JSON.stringify(removals) === JSON.stringify([C.id]), [removals, r.s.posts().map((e) => e.path)]);
+};
+
+// sharedControls runs app.js's own setDisabled and its publication on window,
+// cut from the shipped app.js by the case's Go test (the harness's last
+// argument), so the bar's controls disable and give the focus back as the
+// console's do, never by ui.js's plain assignment; it answers whether the
+// helper was published.
+async function sharedControls() {
+  if (!controlsScript) return false;
+  const fs = await import("node:fs");
+  const vm = await import("node:vm");
+  vm.runInThisContext(fs.readFileSync(controlsScript, "utf8"), { filename: "app-controls.js" });
+  return typeof window.BridgeControls?.setDisabled === "function";
+}
+
+S["TestADisabledControlHandsItsFocusOn/APlayTheEngineNoLongerTakes"] = async () => {
+  const wired = await sharedControls();
+  // Now Playing on a phone: the bridge's player chosen and stopped, one entry
+  // queued, so the engine offers its play.
+  media({ width: 390, coarse: true, hover: false });
+  store.set(OUTPUT_KEY, "bridge");
+  const r = await barPage({ latest: pub({ revision: 3, queueRev: 3, length: 1 }) });
+  r.out.subscribe(() => {});
+  await settle();
+  const play = r.byClass("np-btn-play");
+  const output = r.find("Output: the bridge's player");
+  const routeTo = await nowRoutes(r, { row: true, folds: [r.find("Shuffle"), r.find("Previous"), r.find("Stop"), r.find("Queue"), r.find("Mute")] });
+  await routeTo("now");
+  const heading = document.getElementById("player-title");
+  play.focus();
+  const onPlay = wired && !play.disabled && document.activeElement === play;
+  // Another controller removes the entry: the engine offers no play.
+  r.frame(pub({ revision: 4, queueRev: 4, length: 0 }));
+  await settle();
+  check("another controller empties the queue: Play, disabled under the focus, hands it to Output, shown and live",
+    onPlay && play.disabled && document.activeElement === output && shown(output) && !output.disabled, [wired, onPlay, play.disabled, focusName()]);
+  // An entry back, then removed again, Output given no box: the heading.
+  r.frame(pub({ revision: 5, queueRev: 5, length: 1 }));
+  await settle();
+  play.focus();
+  const again = !play.disabled && document.activeElement === play;
+  output.folded = true;
+  r.frame(pub({ revision: 6, queueRev: 6, length: 0 }));
+  await settle();
+  check("emptied again where Output has no box: Now Playing's heading takes the focus", again && play.disabled && document.activeElement === heading,
+    [again, play.disabled, focusName()]);
+  output.folded = false;
+};
+
+S["TestADisabledControlHandsItsFocusOn/ASwitchUnderWayLeavesItToSetDisabled"] = async () => {
+  const wired = await sharedControls();
+  // The three zones a fine pointer keeps from 769px, which draw no More; the
+  // bridge's player playing, its Play (named Pause) focused.
+  media({ width: 1440 });
+  store.set(OUTPUT_KEY, "bridge");
+  const r = await barPage({ latest: playing({ revision: 3 }) });
+  r.out.subscribe(() => {});
+  await settle();
+  r.find("More controls").folded = true;
+  const play = r.byClass("np-btn-play");
+  play.focus();
+  const onPlay = wired && !play.disabled && document.activeElement === play;
+  // A switch to this browser, its barrier held: the bridge's commands wait.
+  const g = gate();
+  const handover = { tracks: [{ id: "x1", path: "Album/01.flac", track: flac(1) }], selected: 0, position: 0, playing: false };
+  r.s.on("POST", ROUTES.switchOut, async (e) => { await g.p; return answer(recOf(e, { kind: "switch-out", silence: 5, handover }), pub({ revision: 5, silent: true })); });
+  const p = r.out.pick("browser");
+  await settle();
+  check("a switch under way disables Play, whose focus is left to setDisabled, not handed on",
+    onPlay && play.disabled && document.activeElement === document.body && play.dataset.refocus === "1", [wired, onPlay, play.disabled, focusName(), play.dataset.refocus]);
+  g.open();
+  await p;
+  await settle();
+  check("the switch done, this browser's track taken: Play live again, setDisabled gives it the focus back",
+    r.out.view().output === "browser" && !play.disabled && document.activeElement === play && shown(play), [r.out.view().output, play.disabled, focusName()]);
+};
+
+// Where the whole bar hides on Now Playing, the page's heading takes the
+// focus, and only there (CON025): a box that offers no player, this browser's
+// track ended by the lock screen's Stop, which empties its queue (a queue's
+// own end pauses and keeps the track).
+S.TestNowPlayingsHeadingTakesTheFocusWhenTheBarHides = async () => {
+  media({ width: 390, coarse: true, hover: false });
+  const r = await barPage({ noFrame: true });
+  r.s.on("GET", ROUTES.now, async () => ({ status: 409, body: { error: "player_not_offered", message: "no player" } }));
+  await r.out.sampleNow();
+  await settle();
+  r.audio.playQueue([flac(1, { albumId: "q1" })], 0);
+  r.el.metadata(200);
+  await settle();
+  const routeTo = await nowRoutes(r, { row: true, folds: [r.find("Shuffle"), r.find("Previous"), r.find("Mute")] });
+  await routeTo("now");
+  const heading = document.getElementById("player-title");
+  const a = titleLink(r);
+  a?.focus();
+  const linked = r.out.view().notOffered && !!a && document.activeElement === a && typeof session.handlers.stop === "function";
+  session.handlers.stop();
+  await settle();
+  check("no player offered, Now Playing's album link focused: the lock screen's Stop hides the bar, the focus on the page's heading",
+    linked && r.bar.hidden === true && r.audio.snapshot().track === null && document.activeElement === heading,
+    [linked, r.bar.hidden, r.audio.snapshot().track, focusName()]);
+  r.audio.playQueue([flac(1, { albumId: "q1" })], 0);
+  r.el.metadata(200);
+  await settle();
+  await routeTo("albums");
+  const opener = openerOf(r);
+  opener?.focus();
+  const onOpener = !!opener && document.activeElement === opener;
+  session.handlers.stop();
+  await settle();
+  check("on another page the bar hides with the focus on its opener: no heading takes it", onOpener && r.bar.hidden === true && document.activeElement !== heading,
+    [onOpener, r.bar.hidden, focusName()]);
 };
 
 S.TestTheOneRowTitleIsLeftToTheOpenersName = async () => {
