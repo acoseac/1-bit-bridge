@@ -1887,22 +1887,26 @@ body:has(#player-view[data-view="now"]) .npbar-empty[data-output="browser"] :is(
   }
   body:has(#player-view[data-view="now"]) .np-art { margin-inline-end: var(--space-6); }
 }
-/* 500px tall or less: the cover small beside the words, the times, then the
- * transport over the extras; from 560px wide, which holds the bridge's six
- * buttons and three extras at a finger's floors (500px), one row of both. */
+/* 500px tall or less: the cover small beside the words, one row of them, the
+ * chip, the times, then the transport over the extras, each centred; from
+ * 560px wide, which holds the bridge's six buttons and three extras at a
+ * finger's floors (500px), one row of both. */
 @media (max-height: 500px) {
   body:has(#player-view[data-view="now"]) .npbar {
-    grid-template-columns: auto minmax(0, 1fr) repeat(4, auto) minmax(0, 1fr); grid-template-rows: repeat(5, auto); align-content: center;
-    grid-template-areas: "art meta meta meta meta meta meta" "art chip chip chip chip chip chip"
+    grid-template-columns: minmax(0, 1fr) repeat(5, auto) minmax(0, 1fr); grid-template-rows: repeat(5, auto); align-content: center;
+    grid-template-areas: "now now now now now now now" "chip chip chip chip chip chip chip"
       "scrub scrub scrub scrub scrub scrub scrub" "ctl ctl ctl ctl ctl ctl ctl" ". . q o m v .";
   }
-  body:has(#player-view[data-view="now"]) .np-art { width: 64px; height: 64px; margin-inline-end: var(--space-3); }
+  body:has(#player-view[data-view="now"]) .np-now { display: flex; grid-area: now; text-align: start; }
+  body:has(#player-view[data-view="now"]) .np-art { width: 64px; height: 64px; flex: 0 0 64px; margin-inline-end: 0; }
+  body:has(#player-view[data-view="now"]) .np-meta { flex: 1 1 auto; }
   body:has(#player-view[data-view="now"]) .np-title { font-size: var(--text-lg); -webkit-line-clamp: 2; line-clamp: 2; }
   body:has(#player-view[data-view="now"]) .np-btn-play { min-width: 56px; min-height: 56px; }
 }
 @media (max-height: 500px) and (min-width: 560px) {
   body:has(#player-view[data-view="now"]) .npbar {
-    grid-template-areas: "art meta meta meta meta meta meta" "art chip chip chip chip chip chip"
-      "scrub scrub scrub scrub scrub scrub scrub" "ctl ctl q o m v .";
+    grid-template-rows: repeat(4, auto);
+    grid-template-areas: "now now now now now now now" "chip chip chip chip chip chip chip"
+      "scrub scrub scrub scrub scrub scrub scrub" ". ctl q o m v .";
   }
 }
