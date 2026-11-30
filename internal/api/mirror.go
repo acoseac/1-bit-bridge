@@ -52,7 +52,7 @@ func (s *Server) mirrorRoute(next http.HandlerFunc) http.HandlerFunc {
 func readMirrorBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, mirror.MaxBodyBytes))
 	if err != nil {
-		writeErrorLog(w, r, http.StatusBadRequest, "bad_request", "the body must be one JSON object of at most 4 KiB", err)
+		writeErrorLog(w, r, http.StatusBadRequest, "bad_request", "the body must be one JSON object of at most 64 KiB", err)
 		return nil, false
 	}
 	return raw, true

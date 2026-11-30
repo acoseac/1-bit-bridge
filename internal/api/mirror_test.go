@@ -401,6 +401,25 @@ func TestEveryCopyRouteIs503WhileItsSettingsCannotRun(t *testing.T) {
 	wantMirrorAnswer(t, f.do(t, "POST", "/v1/mirror/upload", f.full, "{}"), http.StatusForbidden, "forbidden")
 }
 
+// TestACopyRouteTakesABodyUpToItsBound: an upload of exactly
+// mirror.MaxBodyBytes reaches the signer, and one a byte longer is 400
+// bad_request with its code.
+func TestACopyRouteTakesABodyUpToItsBound(t *testing.T) {
+	f := newMirrorFixture(t, true)
+	home := f.syncToken(t, "home")
+	body := uploadBody("A/1.flac", "v1", 100, mshaA)
+	padded := func(n int) string { return "{" + strings.Repeat(" ", n-len(body)) + body[1:] }
+	f.signer.program("/v1/mirror/admit", signerOK(`{"objectId":"o1","url":"https://upload.example/u","expiresAt":"`+capabilityExpiry()+`","partSize":33554432}`))
+	if a := f.do(t, "POST", "/v1/mirror/upload", home, padded(mirror.MaxBodyBytes)); a.status != http.StatusOK {
+		t.Fatalf("a body of exactly the bound: %d %s", a.status, a.raw)
+	}
+	a := f.do(t, "POST", "/v1/mirror/upload", home, padded(mirror.MaxBodyBytes+1))
+	wantMirrorAnswer(t, a, http.StatusBadRequest, "bad_request")
+	if a.header.Get(directmedia.HeaderErrorCode) != "bad_request" {
+		t.Fatalf("a body past the bound carries no error code: %v", a.header)
+	}
+}
+
 // TestACopyThroughTheRouter: an upload's capability, its commit, the
 // file's read capability and the status, each with its answer's shape; and
 // every error with its code.

@@ -23,8 +23,11 @@ import (
 
 // The bounds of a request (PROTOCOL.md's mirror section).
 const (
-	// MaxBodyBytes bounds every request body of the copy's routes.
-	MaxBodyBytes = 4 << 10
+	// MaxBodyBytes bounds every request body of the copy's routes: 64 KiB,
+	// which holds every body whose members are within their bounds however
+	// a JSON encoder escapes them (six bytes for one at worst: a root and a
+	// path at their bounds are 30,720 bytes escaped).
+	MaxBodyBytes = 64 << 10
 	// MaxSize is the largest size a file declares: every JSON reader holds
 	// it exactly.
 	MaxSize          = 1<<53 - 1

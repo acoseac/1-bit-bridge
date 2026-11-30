@@ -1,6 +1,7 @@
 package mirror
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +75,35 @@ func TestABodyIsExactlyItsMembers(t *testing.T) {
 	}
 	if _, ok := DecodeRedeem([]byte(`{"code":1}`)); ok {
 		t.Error("a redemption of a number was taken")
+	}
+}
+
+// TestABodyAtEveryMembersBoundFitsItsRoute: a body whose every member is at
+// its bound, each byte of its text one encoding/json writes as six (a
+// control character in the root and the path, `<` in the version), is
+// within MaxBodyBytes and decodes on each route that takes it.
+func TestABodyAtEveryMembersBoundFitsItsRoute(t *testing.T) {
+	root, path := strings.Repeat("\x01", maxRootBytes), strings.Repeat("\x01", maxPathBytes)
+	version, id := strings.Repeat("<", maxVersionBytes), strings.Repeat("o", maxObjectIDBytes)
+	encode := func(v map[string]any) []byte {
+		t.Helper()
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(raw) > MaxBodyBytes {
+			t.Fatalf("a body at its members' bounds is %d bytes, past MaxBodyBytes (%d)", len(raw), MaxBodyBytes)
+		}
+		return raw
+	}
+	if r, ok := DecodeUpload(encode(map[string]any{"root": root, "path": path, "version": version, "size": int64(MaxSize), "sha256": digest, "objectId": id})); !ok || r.Path != path {
+		t.Error("an upload at its members' bounds was refused")
+	}
+	if r, ok := DecodeCommit(encode(map[string]any{"objectId": id, "root": root, "path": path, "version": version, "size": int64(MaxSize), "sha256": digest})); !ok || r.Root != root {
+		t.Error("a commit at its members' bounds was refused")
+	}
+	if r, ok := DecodeMediaURL(encode(map[string]any{"bridgeId": strings.Repeat("b", 64), "root": root, "path": path, "version": version})); !ok || r.Version != version {
+		t.Error("a media-url at its members' bounds was refused")
 	}
 }
 
