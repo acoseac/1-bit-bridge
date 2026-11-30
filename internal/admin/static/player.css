@@ -1909,4 +1909,6 @@ body:has(#player-view[data-view="now"]) .npbar-empty[data-output="browser"] :is(
     grid-template-areas: "now now now now now now now" "chip chip chip chip chip chip chip"
       "scrub scrub scrub scrub scrub scrub scrub" ". ctl q o m v .";
   }
+  /* With the extras' own 4px, 8px between the transport and the first of them. */
+  body:has(#player-view[data-view="now"]) .np-transport { margin-inline-end: var(--space-1); }
 }
