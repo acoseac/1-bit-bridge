@@ -1,4 +1,4 @@
-## 2026-11-30 — B1: the tenant bridge's copy route, its two tables and the sync scope
+## 2026-11-30 — B1: the tenant bridge's copy route, its tables and the sync scope
 
 Branch `feat/b1-mirror-tenant`, from main `230e2cbf` (B1004 PR 3a merged there as `ed64e8f6`,
 #1591). A tenant bridge keeps a home bridge's copy: the home bridge uploads through routes a new
@@ -53,8 +53,10 @@ entry's one exception), `wire.md`, `sqlite.md`, `direct-media.md`, `config-lifec
   and the closed mapping of their answers, the capability checks, the service the handlers call),
   `internal/api/mirror.go` (the six routes, the error header's helper) and serve's wiring
   (`cmd/bridge/serve_mirror.go`).
-- **The CLI.** `bridge mirror drop | pending-deletions | deleted | usage` and `bridge token
-  revoke-scope sync --bridge <id>`, each with `--json`, each asking `refuseDataDirAway` first.
+- **The CLI.** `bridge mirror drop --bridge <id>` (with `--all`, or `--root` and `--path`),
+  `pending-deletions`, `deleted` and `usage`, and `bridge token revoke-scope sync --bridge <id>`,
+  each with `--json`, each asking `refuseDataDirAway` first: `drop` and `revoke-scope` require
+  `--bridge`, and `usage` reports every bridge's totals by default, `--bridge` a filter.
 - **The setting.** `mirror.uploadHost` (`BRIDGE_MIRROR_UPLOAD_HOST`), environment only, failing
   closed, required while the copy is on; `config.MirrorCannotRun` names what the copy cannot run
   without.
@@ -159,3 +161,179 @@ On go1.27.3 (`GOTOOLCHAIN=go1.27.3` for every make target), in two build-slot se
 - The signer's side implements the mirror requests this PR proposes, and the fixture both sides
   share gains their cases.
 - The app's companion PR copies `PROTOCOL.md` and decodes `mirror_answers.json`.
+
+### Afterwards: the gaps found at `ffacd24e`, and three contracts
+
+A reading of the branch at `ffacd24e` found gaps. Each was shown by a case red at that commit,
+predicted before it ran, or refuted with lines; each fix has a negative control on its commit.
+v63 and v64 are unreleased, so both changed in place. Commits `b85deab3`, `cb391a0c`,
+`35d9803e`, `f7c1e089`, `f732172e` and `eefa6f3f`, and this entry's.
+
+#### Fixed, each red at `ffacd24e` first (lines at `ffacd24e`)
+
+- A redemption spent its code while the library was held (`internal/api/mirror.go:315` took it
+  with no look at the hold): `TestARedemptionWhileTheLibraryIsHeldSpendsNoCode`, 200 where 403.
+  The hold first (`Service.HoldRefusal`).
+- A write was fenced at whatever epoch the hold held when it published
+  (`internal/mirror/service.go:66`), so a hold placed and released while a commit was verified
+  let it through: `TestACommitAdmittedBeforeAHoldIsRefusedAfterIt`, 200 where 503. The fence
+  asks the epoch its request was admitted at.
+- A late commit of an object already published moved its file back
+  (`internal/manifest/mirror.go:144-145`, `:174`): `TestADelayedCommitOfAnEarlierObjectMovesNoFileBack`,
+  200 where 409. A replay changes no row and holds only while the file is at that version of
+  that digest.
+- A verified object whose publication a fence refused was left at the signer, neither published
+  nor listed (`service.go:175-194`): `TestAVerifiedObjectAHoldRefusesIsPublishedByARetry`, 410
+  where 200, and `TestAVerifiedObjectADeletingHoldRefusesIsPendingDeletion`, nothing listed. The
+  publication is recorded first and settled (below).
+- A demo bridge served the copy route (`cmd/bridge/serve_mirror.go:39`):
+  `TestADemoBridgeServesNoCopyRoute`.
+- An upload host that could not run made a hosted policy unvouched
+  (`internal/config/directmedia.go:254`), and a value only the file wrote was taken (`env.go`'s
+  `applyEnvOverridesAs`): `TestAnUploadHostThatCannotRunLeavesTheHostedHalfCurrent` and
+  `TestAnUploadHostTheFileAloneWritesIsNone`. The mirror's check alone judges it; the
+  environment alone sets it; both doctors name the mirror's own leaves.
+- A capability's expiry was judged at the time the request went out (`signer.go:231`, `:394`):
+  `TestACapabilityThatExpiresWhileTheSignerAnswersIsRefused`, 200 where 503.
+- The sync token store could grow past what its reader takes (`synctokens.go:436` against
+  `:252`): `TestASyncStoreNeverGrowsPastItsReadersBound`. Its first form passed at the base: the
+  seed left room for the mint's record. It was reshaped to cross the bound whatever the room
+  (`cb391a0c`), and red then; the store is written compact and refuses a write past the bound,
+  and a mint drops the tokens left unredeemed past the code's ten minutes.
+- Issuers in processes of their own left more than 32 live codes (`synccode.go:127-133`
+  counted before it wrote): `TestIssuersOfTheirOwnNeverHoldMoreThanTheCapBetweenThem`, 47 codes
+  from 31 and 16 issuers released together. An issue writes, then counts, and removes its own
+  past the cap.
+- A string member was decoded with replacements (`shape.go:163`), so two names could be one:
+  `TestAStringDecodingWouldReplaceIsRefused`.
+- A sync token met 401 on a full token's route while the copy was off (`internal/api/api.go:134`,
+  `scopes.go:76`): `TestASyncTokenOfACopyTurnedOffIsRefusedOnEveryOtherRoute`.
+- A token minted and not redeemed authenticated (`synctokens.go:172-188`):
+  `TestAnUnredeemedSyncTokenAuthenticatesNothing`.
+- A code's file was read by a plain open, which waits on a named pipe (`synccode.go:158`):
+  `TestANamedPipeAtACodesNameIsNoCodeAndHoldsNothingUp`.
+- A store another schema or a damage wrote kept the tokens read before, and a rewrite within its
+  timestamp's granularity was not read again (`synctokens.go:213-216`):
+  `TestASyncStoreThatDoesNotReadValidatesNothing` and
+  `TestASyncStoreRewrittenWithinItsTimestampIsReadAgain`.
+- A drop's folder written with its slash dropped nothing (`manifest/mirror.go:338`):
+  `TestADropOfAFolderWrittenWithItsSlashDropsWhatIsBelowIt`.
+- An empty file was refused (`shape.go:209`, `:240`; `signer.go:327`, `:382`):
+  `TestAnEmptyFileIsAFileToCopy`.
+- A file below 5 MiB could not be uploaded, and a fresh reservation the bridge refused stayed
+  open (`signer.go:220`): `TestAnUploadOfASmallFileTakesAPartOfItsOwnSize` and
+  `TestAnAdmissionTheChecksRefuseReleasesItsReservation`.
+- Smaller: an object's figures could go below 0 (`TestAnObjectsFiguresHoldTheirSigns`, now
+  `CHECK` in v63); a full token listed twice, a live entry before an expired one, was not held
+  (`auth.go:721-728`, `TestTheFullStoreHoldsATokenListedTwiceWhileAnEntryIsLive`); the
+  `object_committed` message told a commit it could not replay; `PROTOCOL.md` gave the status no
+  errors and the routes' common refusals nowhere.
+
+#### Refuted, with lines
+
+- Reads of the copy's tables meeting `SQLITE_BUSY` on a pool connection without the busy wait:
+  every connection opens with `busy_timeout(5000)` and WAL from the DSN
+  (`internal/manifest/store.go:387`), which modernc applies to each connection (`driver.go:297`,
+  `conn.go:168`, `sqlite.go:474`), and in WAL a reader runs beside a `BEGIN IMMEDIATE` writer.
+- A request to `//v1/mirror/status` or `/x/../v1/mirror/status` missing the error header: Go's
+  server answers an uncleaned path with a 307 to the cleaned one before any handler
+  (`net/http/server.go:2761-2768`); a path or a method no route serves is the router's plain 404
+  or 405 (`:2776-2780`), as on every `/v1` path, which `PROTOCOL.md` now says.
+- `latestSchemaPresent` not updated in `cmd/bridge`: it is
+  (`cmd/bridge/serve_refused_install_r4_test.go:42-54`, `7bbf01df`).
+- An upload host variable that does not parse falling back unseen:
+  `internal/config/directmedia.go:118` records it and `directmedia_test.go:152` pins it; the two
+  cases above stand beside it.
+- Backup carrying the sync token store: its list is explicit (`internal/backup/backup.go:348-359`)
+  and holds neither the store nor a code.
+- A code file that cannot be read answering 500, not 410: the login ticket's rule, which a sync
+  code follows (`auth-tls.md`'s ticket bullet: such a file is a 500 and stays unspent).
+
+#### Three contracts
+
+- **The status during a hold.** It stays 404 `mirror_not_supported` while the copy is off, the
+  hosted routes a client's release path there; with the copy on it is exempt from the hold's
+  refusal alone. It reads the hold once its other reads are done, carries `libraryHold.epoch`
+  (`null` while unknown) and answers `unknown` for a hold past its file's `validUntil`; a client
+  clears a hold it recorded only on an `active` status of the same account.
+  `TestTheStatusReadsTheHoldOnceItsUsageCallIsDone` holds the signer's usage call across a hold
+  placed (held at epoch 2, no figures) and across one placed and released (active at epoch 5),
+  on a tenant with a hosted library whose marker reads `local`, the policy never opened.
+- **One live object a digest a bridge**, through v63's partial unique index, and an
+  acknowledgement names an object's id: `TestAnOldAcknowledgementNeverRemovesTheLiveObjectOfItsDigest`
+  (a file dropped, the same bytes uploaded again, the old acknowledgement delivered twice) and
+  `TestTwoFirstCommitsOfOneDigestKeepOneObject` (two object ids, two paths, both commits in
+  flight: the second published is pending deletion from its own transaction, and once the store
+  is opened again both paths read the first, usage counts it once and the deletions list the
+  other's id).
+- **An unlink at the tenant.** A redemption gives the bridge's next writer generation, kept past
+  a revocation; every copy request carries its token's id and generation and is judged at
+  admission, inside the fence and once the signer has answered an upload or a read: 410
+  `copy_unlinked`. A read capability handed out is not revoked and serves until its own
+  `expiresAt`, 630 s at most. `TestAnUnredeemedCodeLeavesAKeptCopyLinked`,
+  `TestAMintPausedAcrossAnUnlinkAndARelinkIsRefused`,
+  `TestACommitPausedAcrossAnUnlinkAndARelinkIsRefused` and
+  `TestAnUploadPausedAcrossAnUnlinkIsRefusedAndReleased`.
+
+A reply lost after the signer verified is settled: the commit records its publication
+(`mirror_publications`, on a connection at `synchronous = FULL`) before it asks the signer, and
+where the reservation is gone it asks the signer's record of the object
+(`POST /v1/mirror/outcome`); serve settles what a stop left recorded before it listens.
+`TestARestartSettlesThePublicationsTheSignerKept` reopens the store over a recorded
+publication: published; kept while held and published once released; listed for deletion under
+a deleting hold, an unlink, a link made again, or a newer placement of the file.
+`TestServeSettlesAPublicationARestartLeftRecorded` does it through a real serve.
+
+#### The budget
+
+At most 450 production lines more. By `git diff --numstat ffacd24e` over production Go (no
+`_test.go`, docs or testdata): 657 lines added and 252 removed, 405 net, ten of the added the
+generated ladder schema. The net growth is within the 450; the lines added are not, most of
+them lines rewritten (the sync token store's writer took the whole file to carry the
+generations). Nothing required was cut.
+
+#### Negative controls, predicted and actual
+
+Each on its commit, an exact-once mutation in the working tree, the named tests run with
+`-race`, the file put back with `git restore`, the tracked tree clean after each.
+
+- The unredeemed token validating; a damaged store keeping its tokens; the racy stamp trusted;
+  the cap counted before the write; a code opened plainly; a full token's later expired entry
+  overwriting an earlier live one: red as predicted, each its own case.
+- The store's write bound removed: green at `b85deab3`, against the prediction (the case's seed
+  left the mint room); after `cb391a0c`, red as predicted (4,194,338 bytes).
+- The upload host judged by the hosted check; the file's upload host kept; the doctor leaving
+  the mirror's leaves out: red as predicted.
+- At `eefa6f3f`, 23 controls, each red as predicted: the code spent before the hold; the fence
+  at whatever epoch (`cmp.Or` turned); a late commit taken as a replay; no outcome asked where
+  the reservation is gone (the retry, and two cases of the restart's); a deleting hold leaving
+  the object unlisted; a later placement fencing nothing (the restart's newer placement);
+  the copy route on a demo bridge; the clock read before the signer's answer; a string decoded
+  with replacements; a folder's slash kept; an empty file refused; a small file's part size
+  refused; a refused fresh reservation kept; a negative count taken; a link judged by its bridge
+  alone (the paused mint and commit, and the restart's link made again); the mint and the upload
+  not judged again once the signer answers; the hold read before the usage call; no epoch on the
+  wire; the copy's routes gated while it is off; the sync store unwired while it is off; nothing
+  settled as serve starts; an abort of an object listed for deletion.
+
+The record's `synchronous = FULL` has no control: only a power cut tells it from `NORMAL`.
+
+#### What the signer's side owes, outside this repository
+
+An answer to `POST /v1/mirror/outcome` (bridge and object id) for an object whose reservation
+ended, `verified` with its size and digest while it keeps the object, `verifying`, `mismatch`,
+or 404 `object_not_found`, for as long as the object exists; a deletion of an object id it holds
+no object of taken as done; and, if a reservation should be bound to a link's generation, its
+own refusal of another generation's commit, since the tenant sends no generation. Objects
+committed after a restore's snapshot are the signer's ledger to find, which the tenant cannot.
+
+#### Left for one follow-up
+
+- The usage query's `(?1 = '' OR bridge_id = ?1)` scans every bridge's rows for a sync token:
+  bounded by a tenant's few bridges; split statements when a tenant holds many.
+- A large `bridge mirror drop` beside serve's commits rests on SQLite's 5 s busy wait: drop in
+  batches, or through serve.
+- `bridge mirror usage --bridge <id>` for a bridge with nothing copied prints no line: say so.
+- A resume of another bridge's reservation is untested: the fixture both sides share holds it.
+- A token minted where its code's issue then fails is pruned by the next mint once past the
+  code's ten minutes, and authenticates nothing meanwhile: no more is needed.
