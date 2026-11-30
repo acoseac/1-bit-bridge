@@ -55,3 +55,8 @@ internal/player/openhome/testdata/upstream/** -text
 # the digest. Its entries are checked by the same script on every OS.
 ops/engineering-log.md text eol=lf
 ops/engineering-log/** text eol=lf
+# The B12 PR 4a replay hashes its inputs as checked out; CRLF would fail it.
+ops/experiments/b12-pr4a/** text eol=lf
+internal/player/playback/dsd_check_gate_test.go text eol=lf
+internal/player/playback/dsd_check.go text eol=lf
+internal/player/playback/backend.go text eol=lf
