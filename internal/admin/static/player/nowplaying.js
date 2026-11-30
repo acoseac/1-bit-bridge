@@ -87,8 +87,9 @@ export function mount() {
   // Each condition player.css hides a control of the bar's or Now Playing's
   // by: a change of any keeps the focus on what the bar shows. The row's own
   // query cannot stand for them: a phone turned from 844px to 390px under a
-  // finger matches it throughout, while 768px folds its Queue (CON025).
-  if (refs.row) for (const q of ["(max-width: 768px)", "(max-width: 640px)", "(any-pointer: coarse)", "(hover: hover)"]) {
+  // finger matches it throughout, while 768px folds its Queue (CON025); and a
+  // window zoomed between 768px and 769px matches neither width's rules.
+  if (refs.row) for (const q of ["(max-width: 768px)", "(min-width: 769px)", "(max-width: 640px)", "(any-pointer: coarse)", "(hover: hover)"]) {
     window.matchMedia(q).addEventListener?.("change", () => keepFocus(render));
   }
   refs.title = el("span", { class: "np-title" });
