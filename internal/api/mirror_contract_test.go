@@ -285,3 +285,28 @@ func TestTwoFirstCommitsOfOneDigestKeepOneObject(t *testing.T) {
 		t.Fatalf("pending deletions %v, want home/o1", got)
 	}
 }
+
+// TestAnUploadPausedAcrossAnUnlinkIsRefusedAndReleased: an upload whose
+// link ends while the signer admits it is refused, and the reservation the
+// signer made for it released.
+func TestAnUploadPausedAcrossAnUnlinkIsRefusedAndReleased(t *testing.T) {
+	f := newMirrorFixture(t, true)
+	home := f.syncToken(t, "home")
+	h := holdAt(f, "/v1/mirror/admit")
+	f.signer.program("/v1/mirror/admit", uploadAnswer("o1"))
+	f.signer.program("/v1/mirror/abort", signerOK(`{"state":"released"}`))
+	done := make(chan mirrorAnswer, 1)
+	go func() { done <- f.do(t, "POST", "/v1/mirror/upload", home, uploadBody("A/1.flac", "v1", 100, mshaA)) }()
+	<-h.held
+	if _, err := f.sync.RevokeBridge("home"); err != nil {
+		t.Fatal(err)
+	}
+	close(h.release)
+	wantMirrorAnswer(t, <-done, 410, "copy_unlinked")
+	for _, r := range f.signer.requests() {
+		if r.path == "/v1/mirror/abort" && r.body["objectId"] == "o1" {
+			return
+		}
+	}
+	t.Fatalf("no release of o1 among the signer's requests: %+v", f.signer.requests())
+}

@@ -23,6 +23,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 	"github.com/acoseac/1-bit-bridge/internal/directmedia/directmediatest"
 	"github.com/acoseac/1-bit-bridge/internal/flactest"
+	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/version"
 )
 
@@ -188,7 +189,8 @@ func TestADemoBridgeServesNoCopyRoute(t *testing.T) {
 // TestASyncTokenOfACopyTurnedOffIsRefusedOnEveryOtherRoute: a bridge whose
 // copy route is off and whose data dir holds a sync token refuses that
 // token 403 forbidden on a hosted route, as with the copy on, while its copy
-// routes answer 404 mirror_not_supported before any token is asked for.
+// routes answer 404 mirror_not_supported before any token is asked for, to a
+// sync token and a full token alike.
 func TestASyncTokenOfACopyTurnedOffIsRefusedOnEveryOtherRoute(t *testing.T) {
 	unsetDirectMediaVars(t)
 	cfgPath := writeValidConfig(t)
@@ -205,6 +207,7 @@ func TestASyncTokenOfACopyTurnedOffIsRefusedOnEveryOtherRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	full := pairFull(t, cfgPath)
 	opts := serveOpts{configPath: cfgPath, addrOverride: "127.0.0.1:0", tailscaleCLI: noTailscaleCLI()}
 	s := launchServe(t, func(ctx context.Context, stdout, stderr io.Writer) int {
 		return runServe(ctx, opts, stdout, stderr)
@@ -212,8 +215,12 @@ func TestASyncTokenOfACopyTurnedOffIsRefusedOnEveryOtherRoute(t *testing.T) {
 	if m := callServed(t, s, "GET", "/v1/manifest", token, ""); m.status != 403 || m.field(t, "error") != "forbidden" {
 		t.Fatalf("a sync token on /v1/manifest with the copy off: %d %s", m.status, m.body)
 	}
-	if u := callServed(t, s, "POST", "/v1/mirror/upload", token, "{}"); u.status != 404 || u.header.Get(directmedia.HeaderErrorCode) != "mirror_not_supported" {
-		t.Fatalf("a sync token on the copy's upload with the copy off: %d %s", u.status, u.body)
+	for _, c := range []struct{ path, bearer string }{
+		{"/v1/mirror/upload", token}, {"/v1/mirror/upload", full}, {"/v1/mirror/media-url", token},
+	} {
+		if u := callServed(t, s, "POST", c.path, c.bearer, "{}"); u.status != 404 || u.header.Get(directmedia.HeaderErrorCode) != "mirror_not_supported" {
+			t.Errorf("POST %s with the copy off: %d %s", c.path, u.status, u.body)
+		}
 	}
 }
 
@@ -553,5 +560,57 @@ func TestTheStatusReadsTheHoldOnceItsUsageCallIsDone(t *testing.T) {
 	off := callServed(t, plain.s, "GET", "/v1/mirror/status", plain.token, "")
 	if off.status != 404 || off.header.Get(directmedia.HeaderErrorCode) != "mirror_not_supported" {
 		t.Fatalf("the status of a tenant without the copy route: %d %s", off.status, off.body)
+	}
+}
+
+// TestServeSettlesAPublicationARestartLeftRecorded: a commit recorded, and
+// verified by the signer, whose reply a stop lost, is settled as serve
+// starts, by the signer's record of the object, before any listener accepts.
+func TestServeSettlesAPublicationARestartLeftRecorded(t *testing.T) {
+	dir, trust, put := trustedStateDir(t)
+	put(directmedia.MarkerFile, map[string]any{"schema": 1, "migration": "local", "since": "2026-11-24T11:00:00Z"})
+	put(directmedia.HoldFile, holdFileDoc(1, "active", nil, 1))
+	setMirrorOnly(t, dir)
+	cfgPath := writeValidConfig(t)
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	links := auth.OpenSyncStore(filepath.Join(cfg.DataDir, auth.SyncTokensFileName))
+	_, tok, err := links.Mint("home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := links.Redeem(tok.ID, tok.Hash); err != nil {
+		t.Fatal(err)
+	}
+	_, gen, _ := links.LinkOf("home")
+	store, err := manifest.OpenStore(manifest.DefaultDBPath(cfg.DataDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := strings.Repeat("e", 64)
+	if err := store.MirrorRecord(context.Background(), manifest.MirrorPublication{BridgeID: "home", ObjectID: "obj-1", Generation: gen,
+		Placement: manifest.MirrorPlacement{Root: "Music", Path: "Away/1.flac", Version: "v1"}, Size: 1234, SHA256: sha}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sig := directmediatest.Start(t,
+		directmediatest.Answer{Status: 404, Header: http.Header{directmedia.HeaderErrorCode: {"reservation_not_found"}}, Body: `{"error":"reservation_not_found","message":"m"}`},
+		directmediatest.Answer{Status: 200, Body: `{"state":"verified","size":1234,"sha256":"` + sha + `"}`})
+	opts := serveOpts{configPath: cfgPath, addrOverride: "127.0.0.1:0", tailscaleCLI: noTailscaleCLI(),
+		directMedia: directMediaWiring{Trust: trust},
+		mirror:      mirrorWiring{Signer: &directmedia.Signer{Socket: sig.Socket, UID: os.Getuid()}}}
+	launchServe(t, func(ctx context.Context, stdout, stderr io.Writer) int {
+		return runServe(ctx, opts, stdout, stderr)
+	})
+	var usage struct {
+		VerifiedBytes int64 `json:"verifiedBytes"`
+	}
+	stdout, stderr, exit := runCapture(t, "mirror", "usage", "--json", "--config", cfgPath)
+	if exit != 0 || json.Unmarshal([]byte(stdout), &usage) != nil || usage.VerifiedBytes != 1234 {
+		t.Fatalf("bridge mirror usage once serve started: %d %q %s, want the settled object's 1234 bytes", exit, stdout, stderr)
 	}
 }
