@@ -288,8 +288,6 @@ func TestAVerifiedCommitPublishesAndReleasesTheEarlierObject(t *testing.T) {
 	}
 }
 
-// earlierStillServed asks for A/1.flac at v1 and wants o1's capability: the
-// file's earlier copy, untouched.
 // listedForDeletion fails unless the bridge lists id for deletion, pending
 // with no reference: a verified object no file will point at.
 func (r *serviceRig) listedForDeletion(t *testing.T, id string) {
@@ -299,6 +297,8 @@ func (r *serviceRig) listedForDeletion(t *testing.T, id string) {
 	}
 }
 
+// earlierStillServed asks for A/1.flac at v1 and wants o1's capability: the
+// file's earlier copy, untouched.
 func (r *serviceRig) earlierStillServed(t *testing.T) {
 	t.Helper()
 	r.signer.Program(readCapability(100))
