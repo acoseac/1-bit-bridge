@@ -444,8 +444,9 @@ The production change since 04204311 is +53 lines net (+117, -64), within its bu
   counted. `TestAResponseWithNoBodyIsNeverCut` holds a GET's 412 with nothing written and a GET's
   204 beside its HEAD 416; `TestAFailedPreconditionIsAnsweredWholeWhenTheLibraryIsHeldAfterItsHeaders`
   sends a real conditional GET to `/v1/download`, its `If-Unmodified-Since` an hour before the
-  file's time, the library held as the 412 is written: the client gets the 412 and no body, one
-  access record not cut, no cut said. It shares its helper with the HEAD case. The two hold timings
+  file's time, the library held as the 412 is written: the client gets the 412 and, once the
+  response's record, held where it is logged, is let go, a body that ends with no byte; one access
+  record, not cut; no cut said. It shares its helper with the HEAD case. The two hold timings
   stay apart, both green: a hold placed after a write that succeeded and before `flushed` asks the
   rule cuts the body (`TestAHoldPlacedBeforeTheBodysEndCutsItWithoutAFlush`); one placed after that
   question while the flush waits lets a flush that succeeds end the body whole
@@ -497,7 +498,11 @@ The production change since 04204311 is +53 lines net (+117, -64), within its bu
   so run alone it waited 20 s for a connection that never came and failed; each subtest takes the
   index of its own client's connection before its first request, and the bodies the case derives
   are held to HTTP/3's framing, a DATA frame's 3 bytes beside the HEADERS. The recovered panic's
-  case runs with direct media off too.
+  case runs with direct media off too. A first version of the helper the HEAD and the
+  failed-precondition cases share read the body while the response's record was held, its read's
+  error unchecked: the 412, sent chunked once the end flushes it, ended only by the request's 20 s
+  bound, and the gate's fifty runs of it took 1,215 s, every one passing. The helper lets the record
+  go before it reads the body, which must end with no byte, and the case takes 0.05 s.
 
 Red first: the new cases, predicted in writing, ran against 0db29489's production code through
 overlays that name what they call (`MetricsConfig.Record` and `startDirectMedia`'s `lockHeld`, both
