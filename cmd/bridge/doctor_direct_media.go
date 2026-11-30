@@ -6,11 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"math"
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 	"github.com/acoseac/1-bit-bridge/internal/doctor"
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
 // directMediaCheckName is the direct-media line's name in both doctors.
@@ -68,45 +70,81 @@ func doctorDirectMedia(cfg *config.Config) func(context.Context) []doctor.Check 
 	}
 }
 
+// metricsReadCap is the most bridge doctor reads of the metrics socket's
+// answer, its head and its body each, and of a data dir's record of its
+// serve's instance: past the largest document a serve answers.
+const metricsReadCap = 8 << 10
+
+// asRootAndAsTheBridge is the hint where a run cannot tie the socket: a run
+// as root verifies the socket, and one as the bridge's user the state.
+const asRootAndAsTheBridge = "run bridge doctor as root to verify the metrics socket is this bridge's, and as the bridge's own user to verify the state's trust"
+
 // metricsSocketFound is bridge doctor's reading of the metrics socket at
-// path: it serves where the document it answers carries the instance
-// dataDir's serve recorded (directMediaInstanceFile), and not where nothing
-// listens; where that cannot be told, or the document is another bridge's,
-// it is taken to serve, note saying why, in the words of what the dial did,
-// and hint what to do.
+// path: it serves where the document it answers, a 200 whose head and whole
+// body each fit in metricsReadCap, carries the instance dataDir's serve
+// recorded (directMediaInstanceFile), read from a regular file of that size
+// at most, opened without following a link or waiting on a pipe; and not
+// where nothing listens; where that cannot be told, or the document is
+// another bridge's, it is taken to serve, note saying why, in the words of
+// what the dial did, and hint what to do. The connection is never drained.
 func metricsSocketFound(path, dataDir string) (serves bool, note, hint string) {
 	c, err := net.DialTimeout("unix", path, time.Second)
 	if errors.Is(err, fs.ErrPermission) {
-		return true, "whether the metrics socket serves is not verified: this user may not reach its path", "run bridge doctor as root"
+		return true, "whether the metrics socket serves is not verified: this user may not reach its path", asRootAndAsTheBridge
 	} else if err != nil {
 		return false, "", ""
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
 	req, _ := http.NewRequest(http.MethodGet, "http://metrics/v1/metrics", nil)
+	head := &io.LimitedReader{R: c, N: metricsReadCap}
 	var doc struct{ Instance string }
 	var resp *http.Response
+	var body []byte
 	if err = req.Write(c); err == nil {
-		resp, err = http.ReadResponse(bufio.NewReader(c), req)
+		resp, err = http.ReadResponse(bufio.NewReader(head), req)
+	}
+	if err == nil && resp.StatusCode != http.StatusOK {
+		err = errors.New(resp.Status)
 	}
 	if err == nil {
-		defer resp.Body.Close()
-		err = json.NewDecoder(resp.Body).Decode(&doc)
+		head.N = math.MaxInt64 // the head is read: the body has its own cap
+		body, err = readWithinCap(resp.Body)
 	}
-	recorded, rerr := os.ReadFile(filepath.Join(dataDir, directMediaInstanceFile))
+	if err == nil {
+		err = json.Unmarshal(body, &doc)
+	}
+	f, rerr := fsutil.OpenLockFileNoFollow(dataDir, directMediaInstanceFile, "", 0, false)
+	var recorded []byte
+	if rerr == nil {
+		recorded, rerr = readWithinCap(f)
+		_ = f.Close()
+	}
 	const unverified = "the metrics socket answers, but that it is this bridge's is not verified: "
 	switch {
 	case err != nil:
-		return true, unverified + "it answered this user no document", "run bridge doctor as root, the one user the metrics socket serves"
+		return true, unverified + "it answered this user no document", asRootAndAsTheBridge
 	case errors.Is(rerr, fs.ErrNotExist):
 		return true, unverified + "no running bridge serve has recorded itself here", "start bridge serve, which records itself in its data dir"
+	case errors.Is(rerr, fs.ErrPermission):
+		return true, unverified + "this user may not read what its serve recorded", asRootAndAsTheBridge
 	case rerr != nil:
-		return true, unverified + "this user may not read what its serve recorded", "run bridge doctor as root"
+		return true, unverified + "its data dir's record is not a file a serve writes", "restart bridge serve, which writes the record anew"
 	case doc.Instance == "" || doc.Instance != strings.TrimSpace(string(recorded)):
 		return true, "the metrics socket answers, but its listener is not this data dir's bridge",
 			"give each data dir's bridge a directMedia.metricsSocket of its own and restart bridge serve"
 	}
 	return true, "", ""
+}
+
+// readWithinCap reads r to its end, which must come within metricsReadCap
+// bytes: it reads one byte past them at most.
+func readWithinCap(r io.Reader) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, metricsReadCap+1))
+	if err == nil && len(b) > metricsReadCap {
+		err = errors.New("past its cap")
+	}
+	return b, err
 }
 
 // servingDirectMedia is the console doctor's direct-media line, for the
@@ -234,7 +272,7 @@ func directMediaCheck(cfg *config.Config, s *directmedia.Snapshot, root bool, re
 	switch {
 	case m.State == directmedia.StateUntrusted && root:
 		fail("the state is untrusted: this process runs as root, which can prove nothing out of its own reach",
-			"run bridge serve, and this check, as the bridge's own user")
+			"run bridge serve, and this check, as the bridge's own user, which verifies the state's trust: run as root, bridge doctor verifies the metrics socket alone")
 	case m.State == directmedia.StateUntrusted && m.Reason == directmedia.ReasonUninspectable:
 		fail("the state is untrusted: the "+m.Element+"'s trust could not be established, since it could not be inspected",
 			"the bridge opens each of the state's files as a path and reads its owner, which failed here: check the filesystem the state directory is on")

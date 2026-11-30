@@ -184,10 +184,12 @@ func (h *bodyHold) cut(written int64) {
 // running (flushed): a flush that answers has handed the body over, and the
 // transport may still hold some of it for flow-control credit, no deadline
 // of the library hold's on it (quic-go up to 1,452 bytes of a stream). A
-// response no body of which reaches the wire is flushed with no hold asked
-// and never cut. The renewer is joined whatever the flush does, a panic in
-// it included; then the body is cut where its flush did not stand, or its
-// deadline lifted. A panic under way only joins the renewer.
+// response no body of which reaches the wire (a HEAD's, one of a status sent
+// with none, one no write gave a byte, as http.ServeContent's 412) is
+// flushed with no hold asked and never cut. The renewer is joined whatever
+// the flush does, a panic in it included; then the body is cut where its
+// flush did not stand, or its deadline lifted. A panic under way only joins
+// the renewer.
 func (h *bodyHold) end() {
 	p := recover()
 	cut := false
@@ -195,7 +197,7 @@ func (h *bodyHold) end() {
 		defer func() { close(h.stop); <-h.done }()
 		switch {
 		case p != nil || h.cutDone || h.cw.status == 0:
-		case !h.cw.bodied():
+		case !h.cw.bodied() || h.cw.written == 0:
 			_ = h.dl.Flush()
 		default:
 			cut = !h.flushed()

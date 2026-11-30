@@ -231,6 +231,9 @@ func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 			if (c.Status == doctor.OK) != (c.Hint == "") {
 				t.Errorf("a %s line's hint is %q", c.Status, c.Hint)
 			}
+			if tc.root && !strings.Contains(c.Hint, "the metrics socket") {
+				t.Errorf("a root run's hint %q does not say what a run as root verifies", c.Hint)
+			}
 			if strings.Contains(strings.ToLower(c.Summary), "refus") {
 				t.Errorf("the line claims a refusal: %q", c.Summary)
 			}

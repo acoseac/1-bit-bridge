@@ -3,8 +3,10 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,12 +16,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 	"github.com/acoseac/1-bit-bridge/internal/doctor"
+	"github.com/acoseac/1-bit-bridge/internal/fsutil/fsutiltest"
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 )
 
 // Serve's byte routes beside its direct-media state (backlog B1004 PR 3b),
@@ -441,6 +446,294 @@ func TestBridgeDoctorTiesTheMetricsSocketToTheServeOfItsDataDir(t *testing.T) {
 			}
 			if c.never != "" && strings.Contains(checks[0].Summary, c.never) {
 				t.Errorf("the line says %q: %q", c.never, checks[0].Summary)
+			}
+		})
+	}
+}
+
+// dmMetricsStart is serve's direct-media start for dataDir and the metrics
+// socket at socket, over a trusted state directory whose policy is current
+// and whose library is active, by a serve that holds its data dir's lock or
+// does not: its reader, stopped at the test's end, its config and its trust.
+func dmMetricsStart(t *testing.T, dataDir, socket string, lockHeld bool) (*directmedia.Reader, *config.Config, directmedia.Trust) {
+	t.Helper()
+	dir, trust, put := trustedStateDir(t)
+	put(directmedia.MarkerFile, map[string]any{"schema": 1, "migration": "direct_enabled", "since": "2026-11-24T11:00:00Z"})
+	put(directmedia.PolicyFile, dmEligiblePolicy(7))
+	put(directmedia.HoldFile, holdFileDoc(1, "active", nil, 2))
+	uid, root := os.Geteuid(), t.TempDir()
+	cfg := &config.Config{DataDir: dataDir, LibraryRoots: []string{root}, DirectMedia: config.DirectMediaConfig{
+		Enabled: true, StateDir: dir, SignerUID: &uid, LibraryRoot: root, MetricsSocket: socket}}
+	r, _, stop := startDirectMedia(context.Background(), cfg, directMediaWiring{Trust: trust, MetricsPeer: &uid}, lockHeld)
+	t.Cleanup(stop)
+	return r, cfg, trust
+}
+
+// dmRecorded is the instance dataDir records.
+func dmRecorded(t *testing.T, dataDir string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dataDir, directMediaInstanceFile))
+	if err != nil {
+		t.Fatalf("the data dir's record: %v", err)
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+// dmNotServing requires r's reading to name the metrics socket among what
+// cannot run, and no socket at socket.
+func dmNotServing(t *testing.T, r *directmedia.Reader, socket string) {
+	t.Helper()
+	if s := r.Snapshot(); !slices.Contains(s.CannotRun, metricsSocketSetting) {
+		t.Errorf("the reading names %v among what cannot run, want the metrics socket", s.CannotRun)
+	}
+	if _, err := os.Lstat(socket); !os.IsNotExist(err) {
+		t.Errorf("a socket was made at the path (%v)", err)
+	}
+}
+
+// TestTheMetricsSocketIsMadeOnlyOnceItsInstanceIsRecordedUnderBothLocks:
+// serve's direct-media start records its instance in its data dir only
+// while it holds the data dir's lock and the metrics socket path's, and makes
+// the socket only once it has: a record that fails makes no socket, the start
+// says why and goes on, its reading naming the socket among what cannot run;
+// a second starter of the socket's path, and one that lost the data dir's
+// lock beside a socket path of its own, leave the running start's instance
+// and socket as they were and make none.
+func TestTheMetricsSocketIsMadeOnlyOnceItsInstanceIsRecordedUnderBothLocks(t *testing.T) {
+	t.Run("an instance that cannot be recorded", func(t *testing.T) {
+		rec := loggingtest.Record(t)
+		dataDir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dataDir, directMediaInstanceFile), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		socket := filepath.Join(shortSocketDir(t), "m.sock")
+		r, _, _ := dmMetricsStart(t, dataDir, socket, true)
+		dmNotServing(t, r, socket)
+		// os.Rename answers EEXIST where a directory stands at its target.
+		got := rec.Lines("direct media: this start's instance cannot be recorded, so the metrics socket is not made; the eligible class is refused")
+		if len(got) != 1 || !strings.Contains(got[0], "err="+syscall.EEXIST.Error()) || strings.Contains(got[0], dataDir) {
+			t.Errorf("the start said %q, want once why, by its errno and naming no path", got)
+		}
+	})
+	t.Run("a second starter of the socket's path", func(t *testing.T) {
+		dataDir := t.TempDir()
+		socket := filepath.Join(shortSocketDir(t), "m.sock")
+		dmMetricsStart(t, dataDir, socket, true)
+		first := dmRecorded(t, dataDir)
+		r, _, _ := dmMetricsStart(t, dataDir, socket, true)
+		if s := r.Snapshot(); !slices.Contains(s.CannotRun, metricsSocketSetting) {
+			t.Errorf("the second start's reading names %v among what cannot run, want the metrics socket", s.CannotRun)
+		}
+		if got := dmRecorded(t, dataDir); got != first {
+			t.Errorf("the data dir records %q, the running start's %q", got, first)
+		}
+		if doc := readMetricsSocket(t, socket); doc.Instance != first {
+			t.Errorf("the socket answers instance %q, want the running start's %q", doc.Instance, first)
+		}
+	})
+	t.Run("a second starter of the data dir beside a socket path of its own", func(t *testing.T) {
+		rec := loggingtest.Record(t)
+		dataDir, sockets := t.TempDir(), shortSocketDir(t)
+		release, err := lockServeDataDir(dataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(release)
+		running := filepath.Join(sockets, "running.sock")
+		dmMetricsStart(t, dataDir, running, true)
+		first := dmRecorded(t, dataDir)
+		_, lost := lockServeDataDir(dataDir)
+		var held *serveDataDirHeldError
+		if !errors.As(lost, &held) {
+			t.Fatalf("a second take of the data dir's lock answered %v, want it held", lost)
+		}
+		second := filepath.Join(sockets, "second.sock")
+		r, _, _ := dmMetricsStart(t, dataDir, second, lost == nil)
+		dmNotServing(t, r, second)
+		if got := dmRecorded(t, dataDir); got != first {
+			t.Errorf("the data dir records %q, the running start's %q", got, first)
+		}
+		if doc := readMetricsSocket(t, running); doc.Instance != first {
+			t.Errorf("the running socket answers instance %q, want %q", doc.Instance, first)
+		}
+		if got := rec.Lines("direct media: this serve does not hold its data dir's lock, so it records no instance and makes no metrics socket; the eligible class is refused"); len(got) != 1 {
+			t.Errorf("the second start said %q, want once why", got)
+		}
+	})
+}
+
+// TestTheDoctorSaysWhatARecordedInstanceBesideASocketNotMadeIs: serve's
+// start records its instance, holding both locks, and then finds the
+// socket's path taken, so it makes no socket: a regular file there, which
+// answers no dial, is bridge doctor's metrics socket that does not serve, a
+// fail; another bridge's listener there, answering a document of its own
+// instance, is a listener that is not this data dir's bridge, a warn.
+func TestTheDoctorSaysWhatARecordedInstanceBesideASocketNotMadeIs(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		occupy func(t *testing.T, socket string)
+		status doctor.Status
+		says   string
+	}{
+		{"a regular file at the path", func(t *testing.T, socket string) { occupyMetricsSocket(t, socket, false) },
+			doctor.Fail, "the metrics socket does not serve, so no policy is current"},
+		{"another bridge's listener at the path", func(t *testing.T, socket string) {
+			serveMetricsDocument(t, socket, `{"schema":1,"instance":"fedcba9876543210fedcba9876543210"}`)
+		}, doctor.Warn, "the metrics socket answers, but its listener is not this data dir's bridge"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			socket := filepath.Join(shortSocketDir(t), "m.sock")
+			c.occupy(t, socket)
+			r, cfg, trust := dmMetricsStart(t, dataDir, socket, true)
+			if s := r.Snapshot(); !slices.Contains(s.CannotRun, metricsSocketSetting) {
+				t.Fatalf("serve's reading names %v among what cannot run, want the metrics socket", s.CannotRun)
+			}
+			if got := dmRecorded(t, dataDir); len(got) != 32 {
+				t.Fatalf("the data dir records %q, want the start's instance", got)
+			}
+			prev := directMediaDoctorTrust
+			directMediaDoctorTrust = trust
+			t.Cleanup(func() { directMediaDoctorTrust = prev })
+			checks := doctorDirectMedia(cfg)(context.Background())
+			if len(checks) != 1 || checks[0].Status != c.status || !strings.Contains(checks[0].Summary, c.says) {
+				t.Fatalf("the line is %+v, want %s saying %q", checks, c.status, c.says)
+			}
+		})
+	}
+}
+
+// answerMetricsRaw puts a listener at path that reads each request's head
+// and answers it with what answer writes, as written.
+func answerMetricsRaw(t *testing.T, path string, answer func(w io.Writer)) {
+	t.Helper()
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+				if _, err := http.ReadRequest(bufio.NewReader(c)); err == nil {
+					answer(c)
+				}
+			}()
+		}
+	}()
+}
+
+// TestBridgeDoctorReadsTheMetricsSocketAndItsRecordWithinTheirBounds: bridge
+// doctor takes the metrics socket for this data dir's bridge only from a 200
+// whose head and whole body each fit in metricsReadCap, and from a record
+// that is a regular file of that size at most, opened without following a
+// link or waiting on a named pipe: a 500 carrying the matching instance, an
+// endless body, a head past the cap, a body past it, the document taken a
+// byte past it by white space, and a named pipe, a link and a record past
+// the cap where the data dir records its instance, each leave it unverified,
+// a warn saying what each run verifies, within its bound; the document taken
+// to the cap itself by white space is the bridge's own.
+func TestBridgeDoctorReadsTheMetricsSocketAndItsRecordWithinTheirBounds(t *testing.T) {
+	const own = "0123456789abcdef0123456789abcdef"
+	doc := `{"schema":1,"instance":"` + own + `"}`
+	answer := func(status, head, body string) func(io.Writer) {
+		return func(w io.Writer) {
+			_, _ = fmt.Fprintf(w, "HTTP/1.1 %s\r\nContent-Type: application/json\r\n%sContent-Length: %d\r\n\r\n%s", status, head, len(body), body)
+		}
+	}
+	padded := func(n int) string { return doc + strings.Repeat(" ", n-len(doc)) }
+	endless := func(w io.Writer) {
+		_, _ = io.WriteString(w, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"+doc)
+		spaces := []byte(strings.Repeat(" ", 4096))
+		for {
+			if _, err := w.Write(spaces); err != nil {
+				return
+			}
+		}
+	}
+	write := func(body string) func(t *testing.T, p string) string {
+		return func(t *testing.T, p string) string {
+			if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return ""
+		}
+	}
+	const bothRuns, restart = "as the bridge's own user", "restart bridge serve"
+	for _, c := range []struct {
+		name   string
+		answer func(io.Writer)
+		record func(t *testing.T, path string) (fifo string)
+		status doctor.Status
+		hint   string
+	}{
+		{"a 500 carrying this data dir's instance", answer("500 Internal Server Error", "", doc), write(own + "\n"), doctor.Warn, bothRuns},
+		{"an endless body", endless, write(own + "\n"), doctor.Warn, bothRuns},
+		{"a head past its cap", answer("200 OK", "X-Pad: "+strings.Repeat("a", metricsReadCap)+"\r\n", doc), write(own + "\n"), doctor.Warn, bothRuns},
+		{"a body past its cap", answer("200 OK", "", `{"schema":1,"instance":"`+own+`","pad":"`+strings.Repeat("a", metricsReadCap)+`"}`),
+			write(own + "\n"), doctor.Warn, bothRuns},
+		{"white space taking the document a byte past the cap", answer("200 OK", "", padded(metricsReadCap+1)), write(own + "\n"), doctor.Warn, bothRuns},
+		{"white space taking the document to the cap", answer("200 OK", "", padded(metricsReadCap)), write(own + "\n"), doctor.OK, ""},
+		{"a named pipe where the data dir records its instance", answer("200 OK", "", doc), func(t *testing.T, p string) string {
+			fsutiltest.MakeFIFO(t, p)
+			return p
+		}, doctor.Warn, restart},
+		{"a link where the data dir records its instance", answer("200 OK", "", doc), func(t *testing.T, p string) string {
+			target := filepath.Join(t.TempDir(), "instance")
+			if err := os.WriteFile(target, []byte(own+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, p); err != nil {
+				t.Fatal(err)
+			}
+			return ""
+		}, doctor.Warn, restart},
+		{"a record past the cap", answer("200 OK", "", doc), write(own + "\n" + strings.Repeat(" ", metricsReadCap)), doctor.Warn, restart},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, trust, put := trustedStateDir(t)
+			put(directmedia.MarkerFile, map[string]any{"schema": 1, "migration": "direct_enabled", "since": "2026-11-24T11:00:00Z"})
+			put(directmedia.PolicyFile, dmEligiblePolicy(7))
+			put(directmedia.HoldFile, holdFileDoc(1, "active", nil, 2))
+			prev := directMediaDoctorTrust
+			directMediaDoctorTrust = trust
+			t.Cleanup(func() { directMediaDoctorTrust = prev })
+			socket := filepath.Join(shortSocketDir(t), "m.sock")
+			answerMetricsRaw(t, socket, c.answer)
+			dataDir, root := t.TempDir(), t.TempDir()
+			var fifos []string
+			if fifo := c.record(t, filepath.Join(dataDir, directMediaInstanceFile)); fifo != "" {
+				fifos = append(fifos, fifo)
+			}
+			uid := os.Geteuid()
+			cfg := &config.Config{DataDir: dataDir, LibraryRoots: []string{root}, DirectMedia: config.DirectMediaConfig{
+				Enabled: true, StateDir: dir, SignerUID: &uid, LibraryRoot: root, MetricsSocket: socket}}
+			var checks []doctor.Check
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				checks = doctorDirectMedia(cfg)(ctx)
+			}()
+			drainLoopOnCleanup(t, cancel, done, "bridge doctor's direct-media line")
+			if !fsutiltest.AwaitPastFIFOs(t, "bridge doctor's direct-media line", fsutiltest.ServeBound, done, fifos...) {
+				return
+			}
+			const unverified = "the metrics socket answers, but that it is this bridge's is not verified"
+			if len(checks) != 1 || checks[0].Status != c.status || (c.status == doctor.Warn) != strings.Contains(checks[0].Summary, unverified) {
+				t.Fatalf("the line is %+v, want %s, unverified %v", checks, c.status, c.status == doctor.Warn)
+			}
+			if c.status == doctor.OK && strings.Contains(checks[0].Summary, "metrics socket") {
+				t.Errorf("the line says %q of its own bridge's socket", checks[0].Summary)
+			}
+			if !strings.Contains(checks[0].Hint, c.hint) {
+				t.Errorf("the hint is %q, want it to say %q", checks[0].Hint, c.hint)
 			}
 		})
 	}

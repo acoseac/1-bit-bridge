@@ -4198,7 +4198,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// before the store closes. The console's doctor reads the state, and the
 	// byte routes of both surfaces ask the guard, nil while direct media is
 	// off.
-	directMediaState, directMediaGuard, stopDirectMedia := startDirectMedia(ctx, cfg, opts.directMedia)
+	directMediaState, directMediaGuard, stopDirectMedia := startDirectMedia(ctx, cfg, opts.directMedia, lockErr == nil)
 	defer stopDirectMedia()
 	// bgWriters tracks the background goroutines that WRITE the manifest store
 	// (periodic scanner, enricher, fs watcher, atlas harvester, and the admin

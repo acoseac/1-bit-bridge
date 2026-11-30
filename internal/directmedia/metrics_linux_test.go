@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net"
@@ -13,12 +14,15 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	dm "github.com/acoseac/1-bit-bridge/internal/directmedia"
 	"github.com/acoseac/1-bit-bridge/internal/directmedia/directmediafake"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 )
 
 // The metrics socket, bound by its basename in the test's temporary
@@ -329,5 +333,102 @@ func TestAStaleSocketIsReplacedAndAnythingElseIsLeft(t *testing.T) {
 			t.Fatalf("the occupying listener is no longer reachable after the teardown: %v", err)
 		}
 		_ = conn.Close()
+	})
+}
+
+// startRecording makes and serves a metrics socket whose start records its
+// instance through record, closed at the test's end; ok is Listen's answer.
+func startRecording(t *testing.T, record func() error) (*dm.MetricsServer, bool) {
+	t.Helper()
+	f := directmediafake.NewFacts(classifyAt, eligibleSnapshot(classifyAt, 7))
+	m := dm.NewMetricsServer(dm.MetricsConfig{Socket: metricsName, Peer: os.Geteuid(), Facts: f,
+		Counters: dm.NewCounters(classifyAt), Resolver: "off", Now: f.Now,
+		Instance: "0123456789abcdef0123456789abcdef", Record: record})
+	ok := m.Listen()
+	go m.Serve()
+	t.Cleanup(m.Close)
+	return m, ok
+}
+
+// staleMetricsSocket leaves at the path a socket no process listens on, and
+// answers it as it was made.
+func staleMetricsSocket(t *testing.T) os.FileInfo {
+	t.Helper()
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: metricsName, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.SetUnlinkOnClose(false)
+	_ = ln.Close()
+	fi, err := os.Lstat(metricsName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi
+}
+
+// TestAStartRecordsItsInstanceHoldingThePathsLockBeforeItJudgesThePath: a
+// start records its instance once it holds the lock beside the socket's path
+// and before it judges what the path holds, then makes the socket: the record
+// comes with the lock held and a stale socket still at the path; a record
+// that fails leaves the path as it is, the stale socket included, makes no
+// socket and says why by its errno, naming no path; a start that cannot take
+// the lock records nothing.
+func TestAStartRecordsItsInstanceHoldingThePathsLockBeforeItJudgesThePath(t *testing.T) {
+	t.Run("a record that succeeds", func(t *testing.T) {
+		metricsDir(t)
+		stale := staleMetricsSocket(t)
+		records := 0
+		m, ok := startRecording(t, func() error {
+			records++
+			other, err := fsutil.OpenLockFile(".", metricsName+".lock")
+			if err != nil {
+				return err
+			}
+			defer other.Close()
+			if err := fsutil.TryLock(other); !errors.Is(err, fsutil.ErrLocked) {
+				t.Errorf("the record came with the path's lock answering %v, want it held", err)
+			}
+			if now, err := os.Lstat(metricsName); err != nil || !os.SameFile(now, stale) {
+				t.Errorf("the record came once the path was judged (%v)", err)
+			}
+			return nil
+		})
+		if !ok || !m.Serving() || records != 1 {
+			t.Fatalf("the start answered %v, serving %v, after %d records; want it serving after one", ok, m.Serving(), records)
+		}
+	})
+	t.Run("a record that fails", func(t *testing.T) {
+		rec := loggingtest.Record(t)
+		metricsDir(t)
+		stale := staleMetricsSocket(t)
+		failed := func() error {
+			return &fs.PathError{Op: "rename", Path: "/data/direct-media-instance", Err: syscall.EISDIR}
+		}
+		if m, ok := startRecording(t, failed); ok || m.Serving() {
+			t.Fatal("a start whose record failed made the socket")
+		}
+		if now, err := os.Lstat(metricsName); err != nil || !os.SameFile(now, stale) {
+			t.Fatalf("the path was not left as it was (%v)", err)
+		}
+		got := rec.Lines("direct media: this start's instance cannot be recorded, so the metrics socket is not made; the eligible class is refused")
+		if len(got) != 1 || !strings.Contains(got[0], syscall.EISDIR.Error()) || strings.Contains(got[0], "/data") {
+			t.Errorf("the start said %q, want once why, by its errno and naming no path", got)
+		}
+	})
+	t.Run("the path's lock held by another starter", func(t *testing.T) {
+		metricsDir(t)
+		held, err := fsutil.OpenLockFile(".", metricsName+".lock")
+		if err == nil {
+			err = fsutil.TryLock(held)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = held.Close() })
+		records := 0
+		if m, ok := startRecording(t, func() error { records++; return nil }); ok || m.Serving() || records != 0 {
+			t.Fatalf("a start beside a held lock answered %v, serving %v, after %d records; want neither, and none", ok, m.Serving(), records)
+		}
 	})
 }

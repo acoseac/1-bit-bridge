@@ -485,31 +485,38 @@ func throughputSamples(t *testing.T, proto string) uint64 {
 	return m.GetHistogram().GetSampleCount()
 }
 
-// TestARecoveredPanicIsNoCompletedDownload: an eligible download through
-// Server.Handler() whose transport panics once it has taken 2 MiB: the
-// recoverer logs the panic and returns, and the request log records the
-// response, its 2 MiB taken, as no completed download, no throughput sample
-// observed.
+// TestARecoveredPanicIsNoCompletedDownload: a download of the eligible
+// original through Server.Handler() whose transport panics once it has taken
+// 2 MiB, with direct media on and off: the recoverer logs the panic and
+// returns, and the request log records the response, its 2 MiB taken, as no
+// completed download, no throughput sample observed.
 func TestARecoveredPanicIsNoCompletedDownload(t *testing.T) {
-	rec := loggingtest.Record(t)
-	fx := newDMFixture(t, nil)
-	w := &panickingWriter{ResponseRecorder: httptest.NewRecorder(), after: 2 << 20, boom: errors.New("boom")}
-	req := httptest.NewRequest(http.MethodGet, "/v1/download?path="+dmBig, nil)
-	req.Header.Set("Authorization", "Bearer "+fx.token)
-	req.Header.Set("X-Client-Version", "2.4")
-	samples := throughputSamples(t, "http/1.1")
-	fx.srv.Handler().ServeHTTP(w, req)
-	if got := rec.Lines("http"); len(got) != 1 || !strings.Contains(got[0], "status=200") || !strings.Contains(got[0], "bytes=2097152") {
-		t.Errorf("the access records are %q, want one 200 with its 2 MiB taken", got)
-	}
-	if got := rec.Lines("panic recovered"); len(got) != 1 || !strings.Contains(got[0], "panic=boom") {
-		t.Errorf("the panic was logged as %q, want once, carrying boom", got)
-	}
-	if got := rec.Lines("download_complete"); len(got) != 0 {
-		t.Errorf("a body a panic ended was recorded as a completed download: %q", got)
-	}
-	if got := throughputSamples(t, "http/1.1"); got != samples {
-		t.Errorf("the throughput histogram holds %d samples, %d before; want none observed", got, samples)
+	for _, on := range []bool{true, false} {
+		t.Run(map[bool]string{true: "direct media on", false: "direct media off"}[on], func(t *testing.T) {
+			rec := loggingtest.Record(t)
+			fx := newDMFixture(t, nil)
+			if !on {
+				fx.srv.WithDirectMedia(nil)
+			}
+			w := &panickingWriter{ResponseRecorder: httptest.NewRecorder(), after: 2 << 20, boom: errors.New("boom")}
+			req := httptest.NewRequest(http.MethodGet, "/v1/download?path="+dmBig, nil)
+			req.Header.Set("Authorization", "Bearer "+fx.token)
+			req.Header.Set("X-Client-Version", "2.4")
+			samples := throughputSamples(t, "http/1.1")
+			fx.srv.Handler().ServeHTTP(w, req)
+			if got := rec.Lines("http"); len(got) != 1 || !strings.Contains(got[0], "status=200") || !strings.Contains(got[0], "bytes=2097152") {
+				t.Errorf("the access records are %q, want one 200 with its 2 MiB taken", got)
+			}
+			if got := rec.Lines("panic recovered"); len(got) != 1 || !strings.Contains(got[0], "panic=boom") {
+				t.Errorf("the panic was logged as %q, want once, carrying boom", got)
+			}
+			if got := rec.Lines("download_complete"); len(got) != 0 {
+				t.Errorf("a body a panic ended was recorded as a completed download: %q", got)
+			}
+			if got := throughputSamples(t, "http/1.1"); got != samples {
+				t.Errorf("the throughput histogram holds %d samples, %d before; want none observed", got, samples)
+			}
+		})
 	}
 }
 
@@ -540,42 +547,65 @@ func TestAHeadIsAnsweredWholeWhenTheLibraryIsHeldAfterItsHeaders(t *testing.T) {
 		{"a HEAD of a range past the file", "bytes=99999999-", http.StatusRequestedRangeNotSatisfiable},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			rec := loggingtest.ParkOn(t, "http")
-			defer rec.Release()
-			fx := newDMFixture(t, nil)
-			h := fx.srv.Handler()
-			hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				h.ServeHTTP(headerHook{w, func() { fx.set(heldBy("fair_use")) }}, r)
-			}))
-			t.Cleanup(hs.Close)
-			// A cut response's record is held where it is logged, which holds
-			// the cut from its transport: the request is bounded past it.
-			ctx, cancel := context.WithTimeout(context.Background(), guardWait)
-			defer cancel()
-			req, _ := http.NewRequestWithContext(ctx, http.MethodHead, hs.URL+"/v1/download?path="+dmSmall, nil)
-			req.Header.Set("Authorization", "Bearer "+fx.token)
-			req.Header.Set("X-Client-Version", "2.4")
+			header := map[string]string{}
 			if c.rng != "" {
-				req.Header.Set("Range", c.rng)
+				header["Range"] = c.rng
 			}
-			resp, err := (&http.Client{Transport: &http.Transport{DisableKeepAlives: true}}).Do(req)
-			if err != nil {
-				t.Fatalf("the HEAD was not answered: %v", err)
-			}
-			body, _ := io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-			if resp.StatusCode != c.status || len(body) != 0 {
-				t.Fatalf("the HEAD answered %d with %d bytes, want %d and none", resp.StatusCode, len(body), c.status)
-			}
-			rec.Wait(t)
-			rec.Release()
-			if got := rec.Lines("http"); len(got) != 1 || strings.Contains(got[0], "cut=true") {
-				t.Errorf("the access records are %q, want one, not cut", got)
-			}
-			if got := rec.Lines("direct media: the library hold cut a body it no longer admits"); len(got) != 0 {
-				t.Errorf("a cut was said: %q", got)
-			}
+			answeredWholeOnceHeldAfterItsHeaders(t, http.MethodHead, header, c.status)
 		})
+	}
+}
+
+// TestAFailedPreconditionIsAnsweredWholeWhenTheLibraryIsHeldAfterItsHeaders:
+// an admitted GET of an eligible original whose If-Unmodified-Since names a
+// time before the file's, the library held once http.ServeContent has
+// written its 412, for which it writes nothing more: the client receives
+// the 412 and no body, and no cut is recorded or said.
+func TestAFailedPreconditionIsAnsweredWholeWhenTheLibraryIsHeldAfterItsHeaders(t *testing.T) {
+	answeredWholeOnceHeldAfterItsHeaders(t, http.MethodGet, map[string]string{
+		"If-Unmodified-Since": goldenModTime.Add(-time.Hour).Format(http.TimeFormat)}, http.StatusPreconditionFailed)
+}
+
+// answeredWholeOnceHeldAfterItsHeaders sends method for the eligible small
+// original with header, a real client over HTTP/1.1, the library held once
+// the response's status is written, and requires status with no body, one
+// access record of it, not cut, and no cut said.
+func answeredWholeOnceHeldAfterItsHeaders(t *testing.T, method string, header map[string]string, status int) {
+	t.Helper()
+	rec := loggingtest.ParkOn(t, "http")
+	defer rec.Release()
+	fx := newDMFixture(t, nil)
+	h := fx.srv.Handler()
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(headerHook{w, func() { fx.set(heldBy("fair_use")) }}, r)
+	}))
+	t.Cleanup(hs.Close)
+	// A cut response's record is held where it is logged, which holds the
+	// cut from its transport: the request is bounded past it.
+	ctx, cancel := context.WithTimeout(context.Background(), guardWait)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, method, hs.URL+"/v1/download?path="+dmSmall, nil)
+	req.Header.Set("Authorization", "Bearer "+fx.token)
+	req.Header.Set("X-Client-Version", "2.4")
+	for k, v := range header {
+		req.Header.Set(k, v)
+	}
+	resp, err := (&http.Client{Transport: &http.Transport{DisableKeepAlives: true}}).Do(req)
+	if err != nil {
+		t.Fatalf("the %s was not answered: %v", method, err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != status || len(body) != 0 {
+		t.Fatalf("the %s answered %d with %d bytes, want %d and none", method, resp.StatusCode, len(body), status)
+	}
+	rec.Wait(t)
+	rec.Release()
+	if got := rec.Lines("http"); len(got) != 1 || strings.Contains(got[0], "cut=true") {
+		t.Errorf("the access records are %q, want one, not cut", got)
+	}
+	if got := rec.Lines("direct media: the library hold cut a body it no longer admits"); len(got) != 0 {
+		t.Errorf("a cut was said: %q", got)
 	}
 }
 

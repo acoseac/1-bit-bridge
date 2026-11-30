@@ -11,7 +11,6 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/directmedia"
-	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
 // directMediaWiring is a boot test's seams for serve's direct-media state
@@ -38,20 +37,6 @@ const metricsSocketSetting = "directMedia.metricsSocket"
 // instance its metrics socket's document carries.
 const directMediaInstanceFile = "direct-media-instance"
 
-// recordDirectMediaInstance draws this start's instance and records it in
-// dataDir, 0600 and replaced whole; a record that fails is said, and leaves
-// bridge doctor unable to tie the metrics socket to this serve.
-func recordDirectMediaInstance(dataDir string) string {
-	var b [16]byte
-	_, _ = rand.Read(b[:])
-	id := hex.EncodeToString(b[:])
-	if err := atomicwrite.WriteBytesInExisting(filepath.Join(dataDir, directMediaInstanceFile), []byte(id+"\n"), ".direct-media-instance-"); err != nil {
-		logger.Warn("direct media: this start's instance cannot be recorded in the data dir, so bridge doctor cannot tie the metrics socket to it",
-			"err", fsutil.ErrorWithoutPath(err))
-	}
-	return id
-}
-
 // startDirectMedia starts serve's direct-media state from the boot snapshot
 // cfg where directMedia.enabled or mirror.enabled is on (serve reads the
 // settings once, as it starts): it says which settings cannot run, by their
@@ -62,8 +47,11 @@ func recordDirectMediaInstance(dataDir string) string {
 // nil reader. Where directMedia.enabled is on (PR 3b) it also makes the
 // metrics socket, before that first reading, so the reading asks whether it
 // serves, and the guard the byte routes ask, both stopped by stop; with it
-// off the guard is nil and the byte routes answer as before.
-func startDirectMedia(ctx context.Context, cfg *config.Config, w directMediaWiring) (*directmedia.Reader, *directmedia.Guard, func()) {
+// off the guard is nil and the byte routes answer as before. The socket's
+// start records the start's instance in the data dir, 0600 and replaced
+// whole, before it binds, and only where serve holds the data dir's lock
+// (lockHeld): a serve beside the data dir's own makes no socket.
+func startDirectMedia(ctx context.Context, cfg *config.Config, w directMediaWiring, lockHeld bool) (*directmedia.Reader, *directmedia.Guard, func()) {
 	if !cfg.DirectMedia.Enabled && !cfg.Mirror.Enabled {
 		if w.Started != nil {
 			w.Started(nil)
@@ -103,13 +91,23 @@ func startDirectMedia(ctx context.Context, cfg *config.Config, w directMediaWiri
 		// socket before that first poll.
 		rc.MetricsServing = func() bool { return metrics.Serving() }
 		r := directmedia.New(rc)
+		var b [16]byte
+		_, _ = rand.Read(b[:])
+		id := hex.EncodeToString(b[:])
 		mc := directmedia.MetricsConfig{Socket: cfg.DirectMedia.MetricsSocket, Facts: r, Learned: learned,
-			Counters: counters, Resolver: cfg.DirectMediaResolver(), Now: now, Instance: recordDirectMediaInstance(cfg.DataDir)}
+			Counters: counters, Resolver: cfg.DirectMediaResolver(), Now: now, Instance: id, Record: func() error {
+				return atomicwrite.WriteBytesInExisting(filepath.Join(cfg.DataDir, directMediaInstanceFile), []byte(id+"\n"), ".direct-media-instance-")
+			}}
 		if w.MetricsPeer != nil {
 			mc.Peer = *w.MetricsPeer
 		}
 		metrics = directmedia.NewMetricsServer(mc)
-		if !slices.Contains(cannot, metricsSocketSetting) && metrics.Listen() {
+		switch {
+		case slices.Contains(cannot, metricsSocketSetting):
+		case !lockHeld:
+			logger.Warn("direct media: this serve does not hold its data dir's lock, so it records no instance and makes no metrics socket; the eligible class is refused",
+				"setting", metricsSocketSetting)
+		case metrics.Listen():
 			logger.Info("direct media: the metrics socket serves")
 		}
 		guard = directmedia.NewGuard(directmedia.GuardConfig{Facts: r, Polls: polls, Now: now, Learned: learned,

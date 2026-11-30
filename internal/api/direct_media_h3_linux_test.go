@@ -157,6 +157,14 @@ func newH3Server(t *testing.T, fx *dmFixture) *h3Server {
 	return s
 }
 
+// connections is how many connections the server has made: the index of
+// the trace of the next one, which a client's first request makes.
+func (s *h3Server) connections() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.traces)
+}
+
 func (s *h3Server) trace(t *testing.T, n int) *h3Trace {
 	t.Helper()
 	for {
@@ -267,11 +275,18 @@ func TestAnHTTP3ResponseKeepsNoMoreThanItsStreamsPendingFramePastItsFlush(t *tes
 		t.Fatalf("HEADERS of %d and a body of %d: the client's read of the headers would grant credit, or the body would not wait for the end's flush",
 			headers, past)
 	}
+	// A body of 64 bytes to 16 KiB goes in one DATA frame with 3 bytes of
+	// framing, its type and a 2-byte length, so the bodies found are these.
+	if within != h3Window+1452-headers-3 || past != within+1 {
+		t.Fatalf("bodies of %d and %d bytes beside HEADERS of %d, want %d and %d", within, past, headers,
+			h3Window+1452-headers-3, h3Window+1453-headers-3)
+	}
 
 	t.Run("1,452 bytes past its credit", func(t *testing.T) {
 		rec := loggingtest.ParkOn(t, "http")
 		defer rec.Release()
 		before := fx.counters.Bytes(directmedia.ClassEligible)
+		conn := s.connections()
 		resp := s.rangeOf(t, s.client(t, h3Window), fx, within)
 		defer resp.Body.Close()
 		rec.Wait(t)
@@ -287,7 +302,7 @@ func TestAnHTTP3ResponseKeepsNoMoreThanItsStreamsPendingFramePastItsFlush(t *tes
 		if got := fx.counters.Bytes(directmedia.ClassEligible) - before; got != uint64(within) {
 			t.Errorf("counted %d eligible bytes, want the %d the writes took", got, within)
 		}
-		if got := s.trace(t, 1).streamBytes(0); got != h3Window+1452 {
+		if got := s.trace(t, conn).streamBytes(0); got != h3Window+1452 {
 			t.Errorf("the response stream came to %d bytes, want %d", got, h3Window+1452)
 		}
 	})
@@ -298,8 +313,9 @@ func TestAnHTTP3ResponseKeepsNoMoreThanItsStreamsPendingFramePastItsFlush(t *tes
 		fx.set(nil)
 		armed.Store(true)
 		defer armed.Store(false)
+		conn := s.connections()
 		resp := s.rangeOf(t, s.client(t, h3Window), fx, past)
-		trace := s.trace(t, 2)
+		trace := s.trace(t, conn)
 		select {
 		case b := <-trace.blocked:
 			if b.StreamID != 0 || int64(b.MaximumStreamData) != h3Window {

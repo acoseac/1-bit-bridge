@@ -25,8 +25,9 @@ import (
 // left at the path by a process that no longer listens is removed; anything
 // else there, a live socket included, is left as it is, and the endpoint
 // stays closed, which refuses the eligible class (Config.MetricsServing).
-// A starter holds <socket>.lock from before it proves a socket stale until
-// its server closes, so two starters never remove each other's socket.
+// A starter holds <socket>.lock from before it records its instance and
+// proves a socket stale until its server closes, so two starters never
+// remove each other's socket.
 
 // MetricsConfig is the metrics socket's.
 type MetricsConfig struct {
@@ -46,6 +47,10 @@ type MetricsConfig struct {
 	// Instance is the start's instance serve records in its data dir, for
 	// bridge doctor to tie the socket to that data dir's serve.
 	Instance string
+	// Record, where set, records Instance once Listen holds the lock beside
+	// the path and before it judges the path; its error, an errno said and
+	// never its words, leaves the socket unmade.
+	Record func() error
 	// Now is the clock; nil for time.Now.
 	Now func() time.Time
 }
@@ -82,9 +87,10 @@ func NewMetricsServer(cfg MetricsConfig) *MetricsServer {
 	return m
 }
 
-// Listen makes the socket at cfg.Socket, mode 0600, after removing a socket
-// a process that no longer listens left there, and reports whether it
-// serves: false, said once, where the host reads no peer's credentials, the
+// Listen makes the socket at cfg.Socket, mode 0600, after recording the
+// start's instance and removing a socket a process that no longer listens
+// left there, and reports whether it serves: false, said once, where the
+// host reads no peer's credentials, the instance cannot be recorded, the
 // path holds anything else (a live socket, a regular file, a directory) or
 // the socket cannot be made.
 func (m *MetricsServer) Listen() bool {
@@ -111,6 +117,13 @@ func (m *MetricsServer) Listen() bool {
 			m.unlock()
 		}
 	}()
+	if r := m.cfg.Record; r != nil {
+		if err := r(); err != nil {
+			pkgLog.Warn("direct media: this start's instance cannot be recorded, so the metrics socket is not made; the eligible class is refused",
+				"setting", cannotRunMetricsSocket, "err", fsErrno(err))
+			return false
+		}
+	}
 	if why := clearStaleSocket(path); why != "" {
 		pkgLog.Warn("direct media: the metrics socket is not served, and its path is left as it is; the eligible class is refused",
 			"setting", cannotRunMetricsSocket, "why", why)

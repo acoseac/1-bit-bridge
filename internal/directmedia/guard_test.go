@@ -443,10 +443,12 @@ func headFrom() *http.Request {
 }
 
 // TestAResponseWithNoBodyIsNeverCut: an admitted response no body of which
-// reaches the wire, a HEAD's or a 304's, the library held once its status is
-// written: a write the transport suppresses is neither cut nor counted, and
-// the end asks no hold and cuts nothing: it flushes once and lifts the
-// deadline, and no cut is said.
+// reaches the wire, the library held once its status is written: a HEAD's,
+// whose writes the transport suppresses (its 416's error text, neither cut
+// nor counted), a GET's of a status the transport sends no body for (204,
+// 304), and a GET's 412 for which nothing was written, as http.ServeContent
+// answers a failed If-Unmodified-Since: the end asks no hold and cuts
+// nothing: it flushes once and lifts the deadline, and no cut is said.
 func TestAResponseWithNoBodyIsNeverCut(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -456,7 +458,9 @@ func TestAResponseWithNoBodyIsNeverCut(t *testing.T) {
 	}{
 		{"a HEAD's 200", headFrom, http.StatusOK, nil},
 		{"a HEAD's 416, its error text suppressed", headFrom, http.StatusRequestedRangeNotSatisfiable, []byte("invalid range\n")},
+		{"a GET's 204", getFrom, http.StatusNoContent, nil},
 		{"a GET's 304", getFrom, http.StatusNotModified, nil},
+		{"a GET's 412, no body written", getFrom, http.StatusPreconditionFailed, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rec := loggingtest.Record(t)
