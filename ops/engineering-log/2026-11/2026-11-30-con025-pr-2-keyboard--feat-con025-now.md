@@ -127,10 +127,10 @@ focusout closed the open panel, the focus then on Queue, and the two after it be
 
 ### In a browser
 
-Chrome for Testing 159.0.8154.6 (chrome-headless-shell, the DevTools pipe), each build's console
-over the test library, the bridge's player simulated (its GET now and queue answered through the
-Fetch domain, its states as the event stream's), touch emulation, focus emulation on, three runs
-of each build, all three alike. `89f24f91` (the base's production files) and `df660cd1`:
+Chrome 159, each build's console over the test library, the bridge's player simulated (its GET
+now and queue given fixed answers, its states sent as the event stream sends them), a touch
+screen's coarse pointer that does not hover, the window focused, three runs of each build, all
+three alike. `89f24f91` (the base's production files) and `df660cd1`:
 
 - **The turn, 844x390 to 390x844.** The docked Queue focused on the albums: the body, then More
   (`button.np-more`, one box, visible). Now Playing's seek focused: the body, then Play (shown,
