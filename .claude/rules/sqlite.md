@@ -5,6 +5,7 @@ paths:
   - "internal/manifest/retention*.go"
   - "internal/manifest/sqlhelpers*.go"
   - "internal/manifest/analysis_failure*.go"
+  - "internal/manifest/mirror*.go"
   - "internal/backup/vacuum*.go"
   - "internal/dsn/**"
   - "internal/sqlitetest/**"
@@ -73,6 +74,8 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   `user_version`, so a crash leaves version 54 and the old triggers.
   (`TestFTSDeleteAddressesTheRowMap`,
   `TestFTSCountsStayEqualAndMatchStaysRight`, the v54 reopen tests.)
+
+- **`mirror_objects`' live digest is unique through a partial index, and every dedupe carries its predicate verbatim** (v63, 2026-11-30, backlog B1): `idx_mirror_objects_live_sha ON mirror_objects(bridge_id, sha256) WHERE pending_since = 0`, so an object marked pending deletion leaves its digest free and a second object of a digest a live one holds is inserted pending at once; the dedupe asks `pending_since = 0` beside the bridge and the digest and searches that index (`TestTheDedupeAsksThePartialIndex`, on the plan). Each change of the copy's two tables (`mirror_files`, v64) is one `BEGIN IMMEDIATE` under `Store.mu` that asks the library hold's fence first (`mirrorWrite`), a drop's path scope is a byte range, and usage reads each live object once, never the files joined to their objects (`TestUsageCountsEachObjectOnce`). **Don't drop the predicate from a dedupe, or count usage over the files.** The rest is `mirror.md`'s.
 
 ## Database compaction and retention
 
