@@ -568,7 +568,8 @@ func TestAFailedPreconditionIsAnsweredWholeWhenTheLibraryIsHeldAfterItsHeaders(t
 
 // answeredWholeOnceHeldAfterItsHeaders sends method for the eligible small
 // original with header, a real client over HTTP/1.1, the library held once
-// the response's status is written, and requires status with no body, one
+// the response's status is written, and requires status, then, its record
+// let go, a body that ends with no byte before the request's bound, one
 // access record of it, not cut, and no cut said.
 func answeredWholeOnceHeldAfterItsHeaders(t *testing.T, method string, header map[string]string, status int) {
 	t.Helper()
@@ -594,13 +595,17 @@ func answeredWholeOnceHeldAfterItsHeaders(t *testing.T, method string, header ma
 	if err != nil {
 		t.Fatalf("the %s was not answered: %v", method, err)
 	}
-	body, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != status || len(body) != 0 {
-		t.Fatalf("the %s answered %d with %d bytes, want %d and none", method, resp.StatusCode, len(body), status)
+	defer resp.Body.Close()
+	if resp.StatusCode != status {
+		t.Fatalf("the %s answered %d, want %d", method, resp.StatusCode, status)
 	}
+	// The response's end comes after its record, which is held where it is
+	// logged: the record is let go before the body is read to its end.
 	rec.Wait(t)
 	rec.Release()
+	if body, err := io.ReadAll(resp.Body); err != nil || len(body) != 0 {
+		t.Fatalf("the %s's body read %d bytes and ended %v, want none and its end", method, len(body), err)
+	}
 	if got := rec.Lines("http"); len(got) != 1 || strings.Contains(got[0], "cut=true") {
 		t.Errorf("the access records are %q, want one, not cut", got)
 	}
