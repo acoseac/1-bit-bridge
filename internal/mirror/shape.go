@@ -93,9 +93,10 @@ func validRoot(r string) bool {
 }
 
 // validPath: a file's path as the home bridge's manifest names it, 1 to
-// 4096 bytes of UTF-8 with no NUL. The tenant never resolves it: it is a key.
+// 4096 bytes of UTF-8 with no NUL, never ending in "/" (a folder). The tenant
+// never resolves it: it is a key.
 func validPath(p string) bool {
-	return p != "" && len(p) <= maxPathBytes && utf8.ValidString(p) && !strings.ContainsRune(p, 0)
+	return p != "" && len(p) <= maxPathBytes && utf8.ValidString(p) && !strings.ContainsRune(p, 0) && !strings.HasSuffix(p, "/")
 }
 
 // fields is one JSON object's members, raw, by name; bad records that a
@@ -163,11 +164,37 @@ func (f *fields) has(name string) bool {
 func (f *fields) str(name string) string {
 	v, ok := f.m[name]
 	var s string
-	if !ok || len(v) == 0 || v[0] != '"' || json.Unmarshal(v, &s) != nil {
+	if !ok || len(v) == 0 || v[0] != '"' || json.Unmarshal(v, &s) != nil || !exactString(v) {
 		f.bad = true
 		return ""
 	}
 	return s
+}
+
+// exactString reports whether the JSON string token v decodes as written:
+// UTF-8 throughout, and each surrogate's escape one half of a pair, since a
+// decoder puts U+FFFD in place of anything else and two names would be one.
+// v has decoded, so each escape is whole.
+func exactString(v []byte) bool {
+	hex := func(i int) uint64 { n, _ := strconv.ParseUint(string(v[i:i+4]), 16, 32); return n }
+	for i := 0; i < len(v); i++ {
+		if v[i] != '\\' {
+			continue
+		}
+		if i++; v[i] != 'u' {
+			continue
+		}
+		switch r := hex(i + 1); {
+		case r >= 0xdc00 && r <= 0xdfff:
+			return false
+		case r >= 0xd800 && r <= 0xdbff:
+			if v[i+5] != '\\' || v[i+6] != 'u' || hex(i+7) < 0xdc00 || hex(i+7) > 0xdfff {
+				return false
+			}
+			i += 6
+		}
+	}
+	return utf8.Valid(v)
 }
 
 // integer is the member name as a JSON integer in lo..hi: a number token of
@@ -206,7 +233,7 @@ func DecodeUpload(raw []byte) (UploadRequest, bool) {
 	f.only("root", "path", "version", "size", "sha256", "objectId")
 	r := UploadRequest{
 		Root: f.str("root"), Path: f.str("path"), Version: f.str("version"),
-		Size: f.integer("size", 1, MaxSize), SHA256: f.str("sha256"),
+		Size: f.integer("size", 0, MaxSize), SHA256: f.str("sha256"),
 	}
 	if f.has("objectId") {
 		r.ObjectID = f.str("objectId")
@@ -237,7 +264,7 @@ func DecodeCommit(raw []byte) (CommitRequest, bool) {
 	f.only("objectId", "root", "path", "version", "size", "sha256")
 	r := CommitRequest{
 		ObjectID: f.str("objectId"), Root: f.str("root"), Path: f.str("path"), Version: f.str("version"),
-		Size: f.integer("size", 1, MaxSize), SHA256: f.str("sha256"),
+		Size: f.integer("size", 0, MaxSize), SHA256: f.str("sha256"),
 	}
 	if f.bad || !ValidObjectID(r.ObjectID) || !validRoot(r.Root) || !validPath(r.Path) ||
 		!validVersion(r.Version) || !ValidSHA256(r.SHA256) {

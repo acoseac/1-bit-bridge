@@ -31,7 +31,6 @@ func TestABodyIsExactlyItsMembers(t *testing.T) {
 		"a repeated member":               strings.TrimSuffix(good, "}") + `,"size":11}`,
 		"a null":                          strings.Replace(good, `"v1"`, `null`, 1),
 		"a size as a string":              strings.Replace(good, `10`, `"10"`, 1),
-		"a size of 0":                     strings.Replace(good, `"size":10`, `"size":0`, 1),
 		"a fraction":                      strings.Replace(good, `10`, `10.5`, 1),
 		"an exponent":                     strings.Replace(good, `10`, `1e1`, 1),
 		"a size past 2^53-1":              strings.Replace(good, `10`, `9007199254740992`, 1),
@@ -75,6 +74,54 @@ func TestABodyIsExactlyItsMembers(t *testing.T) {
 	}
 	if _, ok := DecodeRedeem([]byte(`{"code":1}`)); ok {
 		t.Error("a redemption of a number was taken")
+	}
+}
+
+// bs is a backslash, so a JSON escape is written here as JSON holds it.
+const bs = "\x5c"
+
+// TestAStringDecodingWouldReplaceIsRefused: a member whose JSON text is not
+// UTF-8, or holds a surrogate's escape that is not one half of a pair, is
+// refused, since decoding would put U+FFFD in its place and two files would
+// be one; a pair, U+FFFD written as itself or escaped, and an escaped
+// backslash before a u are taken as they are.
+func TestAStringDecodingWouldReplaceIsRefused(t *testing.T) {
+	body := func(path string) []byte {
+		return []byte(`{"root":"Music","path":"` + path + `","version":"v1","size":10,"sha256":"` + digest + `"}`)
+	}
+	for name, path := range map[string]string{
+		"a byte that is no UTF-8":              "A/\xff.flac",
+		"a lone high surrogate":                "A/" + bs + "ud800.flac",
+		"a lone low surrogate":                 "A/" + bs + "udc00.flac",
+		"a high surrogate before no low one":   "A/" + bs + "ud800" + bs + "u0041.flac",
+		"a high surrogate at the string's end": "A/" + bs + "ud800",
+		"two high surrogates":                  "A/" + bs + "ud800" + bs + "ud800.flac",
+		"a low surrogate before its high one":  "A/" + bs + "udc00" + bs + "ud800.flac",
+		"a folder written with its slash":      "A/",
+	} {
+		if _, ok := DecodeUpload(body(path)); ok {
+			t.Errorf("a path with %s was taken", name)
+		}
+	}
+	for name, path := range map[string]string{
+		"a surrogate pair":              "A/" + bs + "ud83c" + bs + "udfb5.flac",
+		"U+FFFD written as itself":      "A/\xef\xbf\xbd.flac",
+		"U+FFFD escaped":                "A/" + bs + "ufffd.flac",
+		"an escaped backslash before u": "A/" + bs + bs + "ud800.flac",
+	} {
+		if _, ok := DecodeUpload(body(path)); !ok {
+			t.Errorf("a path with %s was refused", name)
+		}
+	}
+}
+
+// TestAnEmptyFileIsAFileToCopy: a size of 0, an empty file's, is taken.
+func TestAnEmptyFileIsAFileToCopy(t *testing.T) {
+	if r, ok := DecodeUpload([]byte(`{"root":"Music","path":"A/empty.flac","version":"v1","size":0,"sha256":"` + digest + `"}`)); !ok || r.Size != 0 {
+		t.Errorf("an upload of an empty file: %+v %v", r, ok)
+	}
+	if r, ok := DecodeCommit([]byte(`{"objectId":"o1","root":"Music","path":"A/empty.flac","version":"v1","size":0,"sha256":"` + digest + `"}`)); !ok || r.Size != 0 {
+		t.Errorf("a commit of an empty file: %+v %v", r, ok)
 	}
 }
 
