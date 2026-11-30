@@ -58,6 +58,9 @@ function bridgeChosen(o) {
   return !!o && o.output === "bridge" && !o.notOffered;
 }
 
+/** An output's switch under way, which keeps the bridge's commands disabled until it ends. */
+const switching = (o) => o?.phase === PHASE.toBridge || o?.phase === PHASE.toBrowser;
+
 export function mount() {
   if (bar) return;
   bar = el("div", { class: "npbar", attrs: { id: "nowplaying", role: "region", "aria-label": "Now playing" } });
@@ -282,32 +285,41 @@ function dock() {
 }
 
 /**
- * Runs a change that can hide, fold or take out the node holding the focus
- * (CON025): the menu and the queue, which close, the controls a layout folds
- * behind More or hides, More where the three zones do not draw it, the
- * title's album link where it becomes words, and a repaint's. A focus left on
- * such a node goes, inside the queue while it stays open, to its first live
- * control, else the panel itself; elsewhere to a control the bar shows and
- * takes (never a disabled one): the closed panel's own button, else the
- * opener where the title was, else More, which holds what the row folds, else
- * Play, else Output. A focus elsewhere, on a node still shown (a control
- * disabled in place is setDisabled's to give back), or taken by something
- * else meanwhile stays where it is.
+ * Runs a change that can hide, fold, disable or take out the node holding the
+ * focus (CON025): the menu and the queue, which close, the controls a layout
+ * folds behind More or hides, More where the three zones do not draw it, the
+ * title's album link where it becomes words, and a repaint's, a control it
+ * disables included. A focus left on such a node goes, inside the queue while
+ * it stays open, to the same action of the same entry, else the panel itself
+ * (focusPanel); elsewhere to a control the bar shows and takes (never a
+ * disabled one): the closed panel's own button, else the opener where the
+ * title was, else More, which holds what the row folds, else Play, else
+ * Output, and on Now Playing, where the bar shows none (hidden whole), the
+ * page's heading. The focus of a control an output's switch disables is left
+ * to setDisabled, which gives it back as the switch ends; a focus elsewhere,
+ * on a node still shown and live, or taken by something else meanwhile stays.
  */
 function keepFocus(change) {
   const had = document.activeElement;
   const from = had && [refs.panel, refs.menu, refs.title, bar].find((n) => n.contains(had));
   change();
   const now = document.activeElement;
-  if (!from || (now && now !== had && now !== document.body) || shown(had)) return;
-  if (from === refs.panel && !refs.panel.hidden) return focusPanel();
-  [from === refs.panel && refs.queueBtn, from === refs.menu && refs.output, from === refs.title && refs.open, refs.more, refs.play, refs.output]
-    .find((n) => n && shown(n) && !n.disabled)?.focus();
+  if (!from || (now && now !== had && now !== document.body)) return;
+  if (shown(had) && (!had.disabled || switching(out()?.view()))) return;
+  if (from === refs.panel && !refs.panel.hidden) return focusPanel(had);
+  const to = [from === refs.panel && refs.queueBtn, from === refs.menu && refs.output, from === refs.title && refs.open, refs.more, refs.play, refs.output]
+    .find((n) => n && shown(n) && !n.disabled);
+  (to || (nowShown ? document.getElementById("player-title") : null))?.focus();
 }
 
-/** The open queue's focus: its first live control, else the panel itself. */
-function focusPanel() {
-  ([...refs.panel.querySelectorAll("button")].find((b) => !b.disabled) || refs.panel).focus();
+/**
+ * The open queue's focus: opened, its first live control; after a redraw took
+ * out the one that held it (`had`), the same action of the same entry, by its
+ * id (`data-action`), never its row, while that is live, else the panel itself.
+ */
+function focusPanel(had) {
+  const live = [...refs.panel.querySelectorAll("button")].filter((b) => !b.disabled);
+  ((had ? live.find((b) => b.getAttribute("data-action") === had.getAttribute("data-action")) : live[0]) || refs.panel).focus();
 }
 
 /** Whether a browser lays the node out: in the document, with a box. */
@@ -551,10 +563,12 @@ function paintPanel(o) {
   q.entries.forEach((e, i) => {
     const name = e.track?.title || e.path || e.word || `Entry ${e.id}`;
     const row = el("li", { class: `np-queue-row${e.id === heard || (!heard && e.id === st?.selected) ? " np-queue-current" : ""}` });
+    // Each control names its action and its entry's id, by which a redraw
+    // keeps the focus on it (focusPanel).
     const play = el("button", {
       class: "np-queue-title", text: name,
       attrs: { type: "button", "aria-current": e.id === heard ? "true" : null, title: behind ? WORDS.queueBehind : null,
-        "aria-describedby": behind ? "np-queue-behind" : null },
+        "aria-describedby": behind ? "np-queue-behind" : null, "data-action": `index ${e.id}` },
       on: { click: () => out()?.command("index", { index: i }) },
     });
     setDisabled(play, !o.commands.has("index") || behind);
@@ -565,7 +579,7 @@ function paintPanel(o) {
     }
     const del = el("button", {
       class: "np-queue-remove", text: "Remove",
-      attrs: { type: "button", "aria-label": `Remove ${name} from the bridge's queue` },
+      attrs: { type: "button", "aria-label": `Remove ${name} from the bridge's queue`, "data-action": `delete ${e.id}` },
       on: { click: () => out()?.remove(e.id) },
     });
     setDisabled(del, !o.commands.has("delete"));
@@ -751,8 +765,7 @@ function renderBridge(o) {
   document.body.classList.add("has-player-bar");
   showBridgeControls(true);
   const st = o.state;
-  const moving = o.phase === PHASE.toBridge || o.phase === PHASE.toBrowser;
-  const can = (c) => !moving && o.commands.has(c);
+  const can = (c) => !switching(o) && o.commands.has(c);
   const t = st?.track || null;
   bar.classList.toggle("npbar-empty", !t);
   paintBridgeTrack(o);
