@@ -721,8 +721,10 @@ func (s *Store) Holds(rawToken string) bool {
 	found := false
 	for i := range s.tokens {
 		if subtle.ConstantTimeCompare([]byte(s.tokens[i].Hash), []byte(hashHex)) == 1 {
-			exp := s.tokens[i].ExpiresAt
-			found = exp == nil || exp.IsZero() || !now.After(*exp)
+			// Any live entry of the hash holds it, whatever entries follow.
+			if exp := s.tokens[i].ExpiresAt; exp == nil || exp.IsZero() || !now.After(*exp) {
+				found = true
+			}
 		}
 	}
 	if !found && s.staticHash != nil && subtle.ConstantTimeCompare(hashBytes[:], s.staticHash) == 1 {

@@ -60,12 +60,19 @@ type SyncToken struct {
 	Hash      string     `json:"hash"`
 	CreatedAt time.Time  `json:"createdAt"`
 	RotatedAt *time.Time `json:"rotatedAt,omitempty"`
+	// Generation is the bridge's writer generation its redemption activated,
+	// 0 until a code redeems it: an unredeemed token authenticates nothing,
+	// so a link is active only once its code is redeemed.
+	Generation int64 `json:"generation,omitempty"`
 }
 
-// syncStoreFile is the file's whole shape.
+// syncStoreFile is the file's whole shape. Generations is each bridge's last
+// writer generation, kept past its tokens' revocation, so a link made again
+// never takes an earlier one's.
 type syncStoreFile struct {
-	Schema int         `json:"schema"`
-	Tokens []SyncToken `json:"tokens"`
+	Schema      int              `json:"schema"`
+	Tokens      []SyncToken      `json:"tokens"`
+	Generations map[string]int64 `json:"generations,omitempty"`
 }
 
 // Errors of the sync token store.
@@ -76,6 +83,9 @@ var (
 	// ErrSyncStoreUnlocked is a write on storage that grants no lock, which
 	// writes nothing.
 	ErrSyncStoreUnlocked = errors.New("the sync token store's directory grants no lock, so nothing was written")
+	// ErrSyncStoreFull is a write that would take the file past what its
+	// reader takes, which writes nothing: the store stays readable.
+	ErrSyncStoreFull = errors.New("the sync token store is at its bound; revoke a bridge's tokens first")
 	// errSyncStoreDamaged is a file that is there and does not read as a
 	// store of this schema.
 	errSyncStoreDamaged = errors.New("the sync token store does not read as a store of this version")
@@ -112,8 +122,11 @@ type SyncStore struct {
 	tokens []SyncToken
 	// stamp is the file the tokens were read from, by its handle's stat:
 	// nil where none was read since the last write, which makes the next
-	// Validate read it again.
+	// Validate read it again. stampAt is when it was read: a stamp read
+	// within racyStamp of its file's modification time is never trusted,
+	// since a rewrite in that tick (or a file index reused) can match it.
 	stamp      os.FileInfo
+	stampAt    time.Time
 	unreadable bool
 
 	// lockWait and tryLock are the lock's seams: a test shortens the wait
@@ -131,6 +144,11 @@ var syncStoreLockWait = atomicwrite.RenameRetryBudget() + time.Second
 
 // syncStoreLockRetry is how often a write asks again for a lock another holds.
 const syncStoreLockRetry = 10 * time.Millisecond
+
+// racyStamp is how long after its file's modification time a stamp is read
+// again whatever it says: past the coarsest timestamp a filesystem the
+// bridge runs on keeps (FAT's two seconds).
+const racyStamp = 2 * time.Second
 
 // OpenSyncStore is the store at path, which may not exist yet. Nothing is
 // read until a call needs it.
@@ -164,11 +182,12 @@ func newRawToken() (raw, hash string) {
 	return raw, hashRaw(raw)
 }
 
-// Validate reports the sync token raw names, comparing every hash in
-// constant time. It writes nothing: a sync token's use is recorded nowhere,
-// and no client version or device is kept for it. The file is read again
-// whenever it is not the one last read; a read that fails keeps the tokens
-// last read, said once each way.
+// Validate reports the redeemed sync token raw names, comparing every hash in
+// constant time; a token no code has redeemed is none. It writes nothing: a
+// sync token's use is recorded nowhere, and no client version or device is
+// kept for it. The file is read again whenever it is not the one last read; a
+// read that fails keeps the tokens last read, said once each way, and a file
+// that does not read as this schema's store validates nothing.
 func (s *SyncStore) Validate(raw string) (SyncToken, bool) {
 	if raw == "" {
 		return SyncToken{}, false
@@ -180,11 +199,26 @@ func (s *SyncStore) Validate(raw string) (SyncToken, bool) {
 	var hit SyncToken
 	found := false
 	for _, t := range s.tokens {
-		if subtle.ConstantTimeCompare([]byte(t.Hash), want) == 1 {
+		if subtle.ConstantTimeCompare([]byte(t.Hash), want) == 1 && t.Generation > 0 {
 			hit, found = t, true
 		}
 	}
 	return hit, found
+}
+
+// LinkOf is bridgeID's active link: the id and the writer generation of its
+// redeemed sync token; ok is false while it has none (unlinked, or linked by
+// a code no one has redeemed yet).
+func (s *SyncStore) LinkOf(bridgeID string) (tokenID string, generation int64, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refreshLocked()
+	for _, t := range s.tokens {
+		if t.BridgeID == bridgeID && t.Generation > 0 {
+			return t.ID, t.Generation, true
+		}
+	}
+	return "", 0, false
 }
 
 // List is every sync token, read afresh where the file changed.
@@ -207,15 +241,22 @@ func (s *SyncStore) refreshLocked() {
 	case err != nil:
 		s.noteReadLocked(err)
 		return
-	case s.stamp != nil && os.SameFile(s.stamp, fi) && fi.Size() == s.stamp.Size() && fi.ModTime().Equal(s.stamp.ModTime()):
+	case s.stamp != nil && os.SameFile(s.stamp, fi) && fi.Size() == s.stamp.Size() &&
+		fi.ModTime().Equal(s.stamp.ModTime()) && s.stampAt.Sub(fi.ModTime()) > racyStamp:
 		return
 	}
-	toks, stamp, err := readSyncStore(s.path)
-	if err != nil {
+	f, stamp, err := readSyncStore(s.path)
+	switch {
+	case errors.Is(err, errSyncStoreDamaged):
+		// Another schema's file or a damaged one validates nothing.
+		s.tokens, s.stamp = nil, nil
+		s.noteReadLocked(err)
+		return
+	case err != nil:
 		s.noteReadLocked(err)
 		return
 	}
-	s.tokens, s.stamp = toks, stamp
+	s.tokens, s.stamp, s.stampAt = f.Tokens, stamp, time.Now()
 	s.noteReadLocked(nil)
 }
 
@@ -233,56 +274,62 @@ func (s *SyncStore) noteReadLocked(err error) {
 	}
 }
 
-// readSyncStore reads the file whole: nil tokens and a nil stamp where it is
-// not there, errSyncStoreDamaged where it does not read as this schema's.
+// readSyncStore reads the file whole: an empty store and a nil stamp where it
+// is not there, errSyncStoreDamaged where it does not read as this schema's.
 // The stamp is the stat of the handle the bytes came from.
-func readSyncStore(path string) ([]SyncToken, os.FileInfo, error) {
+func readSyncStore(path string) (syncStoreFile, os.FileInfo, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, nil
+		return syncStoreFile{Schema: syncStoreSchema}, nil, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return syncStoreFile{}, nil, err
 	}
 	defer f.Close()
 	stamp, err := f.Stat()
 	if err != nil {
-		return nil, nil, err
+		return syncStoreFile{}, nil, err
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxSyncStoreBytes+1))
 	if err != nil {
-		return nil, nil, err
+		return syncStoreFile{}, nil, err
 	}
 	if len(raw) > maxSyncStoreBytes {
-		return nil, nil, fmt.Errorf("%w: past %d bytes", errSyncStoreDamaged, maxSyncStoreBytes)
+		return syncStoreFile{}, nil, fmt.Errorf("%w: past %d bytes", errSyncStoreDamaged, maxSyncStoreBytes)
 	}
 	var file syncStoreFile
 	if err := json.Unmarshal(raw, &file); err != nil {
-		return nil, nil, fmt.Errorf("%w: %v", errSyncStoreDamaged, err)
+		return syncStoreFile{}, nil, fmt.Errorf("%w: %v", errSyncStoreDamaged, err)
 	}
 	if file.Schema != syncStoreSchema {
-		return nil, nil, fmt.Errorf("%w: schema %d", errSyncStoreDamaged, file.Schema)
+		return syncStoreFile{}, nil, fmt.Errorf("%w: schema %d", errSyncStoreDamaged, file.Schema)
 	}
 	for _, t := range file.Tokens {
 		if t.ID == "" || len(t.Hash) != hex.EncodedLen(sha256.Size) || !ValidBridgeID(t.BridgeID) {
-			return nil, nil, fmt.Errorf("%w: a record is incomplete", errSyncStoreDamaged)
+			return syncStoreFile{}, nil, fmt.Errorf("%w: a record is incomplete", errSyncStoreDamaged)
 		}
 	}
-	return file.Tokens, stamp, nil
+	return file, stamp, nil
 }
 
 // Mint makes a sync token for bridgeID and returns its raw form, which the
 // store never holds. `bridge pair --scope sync` prints none of it: it binds a
 // code to the record (SyncCodes.Issue), and the redemption of the code
 // rotates the token, so the secret a home bridge holds exists nowhere else.
+// A token no code can redeem any more, unredeemed past SyncCodeTTL, is
+// dropped in the same write, so abandoned links do not pile up.
 func (s *SyncStore) Mint(bridgeID string) (raw string, tok SyncToken, err error) {
 	if !ValidBridgeID(bridgeID) {
 		return "", SyncToken{}, errors.New("a bridge id is 1 to 64 letters, digits, '_' or '-'")
 	}
 	raw, hash := newRawToken()
-	tok = SyncToken{ID: hash[:tokenIDLen], BridgeID: bridgeID, Hash: hash, CreatedAt: s.clock().UTC()}
-	err = s.write(func(cur []SyncToken) ([]SyncToken, error) {
-		return append(slices.Clone(cur), tok), nil
+	now := s.clock().UTC()
+	tok = SyncToken{ID: hash[:tokenIDLen], BridgeID: bridgeID, Hash: hash, CreatedAt: now}
+	err = s.write(func(f *syncStoreFile) error {
+		f.Tokens = append(slices.DeleteFunc(f.Tokens, func(t SyncToken) bool {
+			return t.Generation == 0 && now.Sub(t.CreatedAt) > SyncCodeTTL
+		}), tok)
+		return nil
 	})
 	if err != nil {
 		return "", SyncToken{}, err
@@ -291,31 +338,31 @@ func (s *SyncStore) Mint(bridgeID string) (raw string, tok SyncToken, err error)
 }
 
 // Redeem rotates the sync token id while it still carries wantHash, the hash
-// its code was issued for (RotateIfHash's rule, backlog B160), and ends every
-// other sync token of its bridge in the same write: a bridge holds the token
-// its last code redeemed, and none it was linked with before. ErrNotFound for
-// a token gone (revoked) and ErrTokenChanged for one rotated since the code
-// was issued, each with nothing written.
+// its code was issued for (RotateIfHash's rule, backlog B160), activates the
+// bridge's next writer generation on it, and ends every other sync token of
+// its bridge in the same write: a bridge holds the token its last code
+// redeemed, and none it was linked with before. ErrNotFound for a token gone
+// (revoked) and ErrTokenChanged for one rotated since the code was issued,
+// each with nothing written.
 func (s *SyncStore) Redeem(id, wantHash string) (raw string, tok SyncToken, err error) {
 	raw, hash := newRawToken()
 	at := s.clock().UTC()
-	err = s.write(func(cur []SyncToken) ([]SyncToken, error) {
-		i := slices.IndexFunc(cur, func(t SyncToken) bool { return t.ID == id })
+	err = s.write(func(f *syncStoreFile) error {
+		i := slices.IndexFunc(f.Tokens, func(t SyncToken) bool { return t.ID == id })
 		if i < 0 {
-			return nil, ErrNotFound
+			return ErrNotFound
 		}
-		if cur[i].Hash != wantHash || wantHash == "" {
-			return nil, ErrTokenChanged
+		if f.Tokens[i].Hash != wantHash || wantHash == "" {
+			return ErrTokenChanged
 		}
-		tok = cur[i]
-		tok.Hash, tok.RotatedAt = hash, &at
-		next := []SyncToken{}
-		for _, t := range cur {
-			if t.BridgeID != tok.BridgeID {
-				next = append(next, t)
-			}
+		tok = f.Tokens[i]
+		if f.Generations == nil {
+			f.Generations = map[string]int64{}
 		}
-		return append(next, tok), nil
+		f.Generations[tok.BridgeID]++
+		tok.Hash, tok.RotatedAt, tok.Generation = hash, &at, f.Generations[tok.BridgeID]
+		f.Tokens = append(slices.DeleteFunc(f.Tokens, func(t SyncToken) bool { return t.BridgeID == tok.BridgeID }), tok)
+		return nil
 	})
 	if err != nil {
 		return "", SyncToken{}, err
@@ -330,17 +377,11 @@ func (s *SyncStore) RevokeBridge(bridgeID string) (int, error) {
 		return 0, errors.New("a bridge id is 1 to 64 letters, digits, '_' or '-'")
 	}
 	ended := 0
-	err := s.write(func(cur []SyncToken) ([]SyncToken, error) {
-		ended = 0
-		next := []SyncToken{}
-		for _, t := range cur {
-			if t.BridgeID == bridgeID {
-				ended++
-				continue
-			}
-			next = append(next, t)
-		}
-		return next, nil
+	err := s.write(func(f *syncStoreFile) error {
+		n := len(f.Tokens)
+		f.Tokens = slices.DeleteFunc(f.Tokens, func(t SyncToken) bool { return t.BridgeID == bridgeID })
+		ended = n - len(f.Tokens)
+		return nil
 	})
 	if err != nil {
 		return 0, err
@@ -350,20 +391,21 @@ func (s *SyncStore) RevokeBridge(bridgeID string) (int, error) {
 
 // Revoke ends the sync token id; ErrNotFound where it is not there.
 func (s *SyncStore) Revoke(id string) error {
-	return s.write(func(cur []SyncToken) ([]SyncToken, error) {
-		i := slices.IndexFunc(cur, func(t SyncToken) bool { return t.ID == id })
+	return s.write(func(f *syncStoreFile) error {
+		i := slices.IndexFunc(f.Tokens, func(t SyncToken) bool { return t.ID == id })
 		if i < 0 {
-			return nil, ErrNotFound
+			return ErrNotFound
 		}
-		return slices.Delete(slices.Clone(cur), i, i+1), nil
+		f.Tokens = slices.Delete(f.Tokens, i, i+1)
+		return nil
 	})
 }
 
 // write is every write of the store: under s.mu and the store's lock, the
-// file read, build's list written in its place, and the store's memory
-// taken from it. build must not change the list it is handed; an error from
-// it ends the write with nothing written.
-func (s *SyncStore) write(build func(cur []SyncToken) ([]SyncToken, error)) error {
+// file read, changed by build and written in its place, and the store's
+// memory taken from it. build changes the store it is handed, a read of its
+// own; an error from it ends the write with nothing written.
+func (s *SyncStore) write(build func(f *syncStoreFile) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	release, err := s.lockLocked()
@@ -371,18 +413,17 @@ func (s *SyncStore) write(build func(cur []SyncToken) ([]SyncToken, error)) erro
 		return err
 	}
 	defer release()
-	cur, _, err := readSyncStore(s.path)
+	f, _, err := readSyncStore(s.path)
 	if err != nil {
 		return fmt.Errorf("read the sync token store; nothing written: %w", err)
 	}
-	next, err := build(cur)
-	if err != nil {
+	if err := build(&f); err != nil {
 		return err
 	}
-	if err := s.writeFileLocked(next); err != nil {
+	if err := s.writeFileLocked(f); err != nil {
 		return err
 	}
-	s.tokens, s.stamp = next, nil
+	s.tokens, s.stamp = f.Tokens, nil
 	return nil
 }
 
@@ -423,15 +464,22 @@ func (s *SyncStore) lockLocked() (func(), error) {
 	}
 }
 
-// writeFileLocked stages tokens beside the store, 0600 and with the owner of
-// the file it replaces, and renames them over it.
-func (s *SyncStore) writeFileLocked(tokens []SyncToken) error {
-	if tokens == nil {
-		tokens = []SyncToken{}
+// writeFileLocked stages f beside the store, 0600 and with the owner of the
+// file it replaces, and renames it over it; a file past what its reader takes
+// is never written (ErrSyncStoreFull). Written compact, so a write that adds
+// no token is never larger than the store its reader took: a revocation
+// always lands.
+func (s *SyncStore) writeFileLocked(f syncStoreFile) error {
+	f.Schema = syncStoreSchema
+	if f.Tokens == nil {
+		f.Tokens = []SyncToken{}
 	}
-	data, err := json.MarshalIndent(syncStoreFile{Schema: syncStoreSchema, Tokens: tokens}, "", "  ")
+	data, err := json.Marshal(f)
 	if err != nil {
 		return err
+	}
+	if len(data)+1 > maxSyncStoreBytes {
+		return ErrSyncStoreFull
 	}
 	return writeFileBeside(s.path, append(data, '\n'))
 }

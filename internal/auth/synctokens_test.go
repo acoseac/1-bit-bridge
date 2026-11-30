@@ -52,12 +52,16 @@ func TestASyncTokenIsNeverInTokensJSON(t *testing.T) {
 	if err := os.WriteFile(tokensPath, []byte(golden), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	syncRaw, tok, err := sync.Mint("home-1")
+	_, minted, err := sync.Mint("home-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncRaw, tok, err := sync.Redeem(minted.ID, minted.Hash)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(tokensPath); string(got) != golden {
-		t.Fatalf("the sync mint changed tokens.json:\n%s", got)
+		t.Fatalf("the sync mint and redemption changed tokens.json:\n%s", got)
 	}
 	full, err := OpenStore(tokensPath)
 	if err != nil {
@@ -145,7 +149,11 @@ func TestARedemptionEndsTheBridgesOtherTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = oldRaw
-	neighbour, _, _ := s.Mint("abcd")
+	_, nb, _ := s.Mint("abcd")
+	neighbour, _, err := s.Redeem(nb.ID, nb.Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, relink, _ := s.Mint("abc")
 	fresh, _, err := s.Redeem(relink.ID, relink.Hash)
 	if err != nil {
@@ -279,10 +287,10 @@ func TestTwoWritersInterleavedLoseNothing(t *testing.T) {
 	}
 }
 
-// TestADamagedStoreIsJudgedByTheTokensLastRead: a file that does not read,
-// or of another schema, refuses every write and leaves validation to the
-// tokens last read; a first read of one validates nothing.
-func TestADamagedStoreIsJudgedByTheTokensLastRead(t *testing.T) {
+// TestADamagedStoreValidatesNothingAndTakesNoWrite: a file that does not
+// read, or of another schema, refuses every write and validates no token,
+// whether read first or after a store that read.
+func TestADamagedStoreValidatesNothingAndTakesNoWrite(t *testing.T) {
 	s, _ := newSyncStore(t)
 	_, tok, _ := s.Mint("home-1")
 	fresh, _, _ := s.Redeem(tok.ID, tok.Hash)
@@ -293,8 +301,8 @@ func TestADamagedStoreIsJudgedByTheTokensLastRead(t *testing.T) {
 		if err := os.WriteFile(s.Path(), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := s.Validate(fresh); !ok {
-			t.Errorf("%q: the token last read no longer validates", body)
+		if _, ok := s.Validate(fresh); ok {
+			t.Errorf("%q: a damaged store validates the token last read", body)
 		}
 		if _, _, err := s.Mint("home-2"); err == nil {
 			t.Errorf("%q: a mint wrote over a store it cannot read", body)

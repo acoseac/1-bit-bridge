@@ -8,12 +8,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
 // Sync codes (backlog B1): the one-time code a home bridge redeems for its
@@ -124,13 +127,6 @@ func (c *SyncCodes) Issue(tok SyncToken) (string, time.Time, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.clock()
-	live, err := c.pruneLocked(now)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	if live >= maxLiveSyncCodes {
-		return "", time.Time{}, errors.New("too many live sync codes; wait for one to expire")
-	}
 	var buf [32]byte
 	_, _ = rand.Read(buf[:])
 	code := base64.RawURLEncoding.EncodeToString(buf[:])
@@ -148,6 +144,15 @@ func (c *SyncCodes) Issue(tok SyncToken) (string, time.Time, error) {
 	if err := writeFileBeside(c.pathOf(code), body); err != nil {
 		return "", time.Time{}, err
 	}
+	// Counted once its own file is there, so issuers in processes of their
+	// own, which share no mutex, never leave more than the cap between them.
+	if live, err := c.pruneLocked(now); err != nil || live > maxLiveSyncCodes {
+		_ = os.Remove(c.pathOf(code))
+		if err == nil {
+			err = errors.New("too many live sync codes; wait for one to expire")
+		}
+		return "", time.Time{}, err
+	}
 	return code, expires, nil
 }
 
@@ -155,7 +160,18 @@ func (c *SyncCodes) Issue(tok SyncToken) (string, time.Time, error) {
 var errSyncCodeDamaged = errors.New("a sync code file is damaged")
 
 func readSyncCodeFile(path string) (syncCodeFile, error) {
-	b, err := os.ReadFile(path)
+	// Opened as a file: a named pipe at a code's name is refused at once,
+	// never waited on, and is no code (damaged), as any entry no mint wrote.
+	file, _, err := fsutil.OpenAsFile(path)
+	var notFile *fsutil.NotAFileError
+	if errors.As(err, &notFile) {
+		return syncCodeFile{}, fmt.Errorf("%w: %v", errSyncCodeDamaged, err)
+	}
+	if err != nil {
+		return syncCodeFile{}, err
+	}
+	defer file.Close()
+	b, err := io.ReadAll(io.LimitReader(file, 4<<10))
 	if err != nil {
 		return syncCodeFile{}, err
 	}
