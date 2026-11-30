@@ -509,40 +509,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   shipped `buildFeatureTray` and save under node, and
   `TestAVariantTraySaveRedrawsThePanelWhereTheSwitchChangesIt` the shipped
   panel on the summaries the album detail serves.
-- **…and a page that redraws after a save reads what it draws from the
-  server, never the page seed** (2026-09-28, backlog B35). The Smart mixes
-  page drew its off state from `seed.mixesEnabled`, read once per page load,
-  and handed its tray no `onSaved`, so after its own gear saved the switch
-  on the page said "Smart mixes are off" beside "Saved.", and the player's
-  own navigation back to it said it again, until a reload (seen in a
-  browser). The seed is read once per page load and neither a save nor the
-  player's navigation reloads it, so **nothing a gear on a player page can
-  save belongs in it**. `GET /api/player/mixes` answers `enabled` per
-  request, and `managed` when the control plane owns the switch, so the off
-  state points at the gear only where the gear can turn it on. The page
-  redraws for `smartPlaylistsEnabled` alone, and IN PLACE: toolbar and tray
-  are built once per route, the redraw repaints the view and the bar ahead
-  of the gear, and is refused once the route has moved on, so the tray and
-  its "Saved." survive, as the variant panel's do since 2026-09-29 (its
-  bullet, below). **The player also drops the
-  trays' shared settings snapshot on every route**
-  (`BridgeFeatureTray.invalidate`, from boot.js's `route()`), the drop an
-  operator page gets from its page init, which the player never runs: a
-  player tray showed a switch as it was at page load, beside a view that
-  now reads the server fresh.
-  `TestTheSmartMixesPageRedrawsInPlaceAfterItsGearSavesTheSwitch` runs the
-  shipped view under node; `TestThePlayerRouteDropsTheTraySnapshot` pins
-  the drop structurally, since `route()` cannot run without booting the
-  player. **A drop also discards the answer to a request made before it**
-  (CodeRabbit on #1088): `invalidateTraySettings` nulled the promise and
-  left the request running, so its answer still became the snapshot, over
-  a newer answer or in place of the one the new page waited for, and its
-  failure dropped the newer request. In a browser, with the older answer
-  held back: the Jobs page's Smart mixes switch rendered off at the next
-  tray sync while the server held on. `traySettingsSnapshot` caches an
-  answer, and drops a failed request, only while its request is still
-  `traySettingsPromise`
-  (`TestADroppedTraySnapshotIsNotCachedWhenItsAnswerArrives`).
+- **…and a page that redraws after a save reads what it draws from the server, never the page seed** (2026-09-28, backlog B35) **nothing a gear on a player page can save belongs in it** **The player also drops the trays' shared settings snapshot on every route** **A drop also discards the answer to a request made before it** → History-rules-admin-console.md
 - **…and a tray save gives focus back to its switch** (2026-09-28). A save
   disables its switch while the PATCH is out, and a browser moves focus off
   a focused control that becomes disabled (the focus fixup rule) and does
@@ -559,37 +526,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   console disables while a request is out lost focus the same way** (the
   Jobs page's `wireJobButton` buttons among them, measured on "Scan now"),
   until 2026-09-29: the next bullet is the rule for all of them.
-- **Every control that disables itself around a request goes through
-  `setDisabled`, which gives focus back** (2026-09-29, backlog B68). The
-  Jobs page's "Scan now" read `document.activeElement` as the body while its
-  handler had it disabled, and still 4.5 s later once it was enabled again
-  (Chrome 152), so a keyboard or screen-reader user lost their place after
-  every "Scan now", "Retry missing" and the like; `saveTrayField` had given
-  focus back for a tray's switch alone. `setDisabled(control, disabled)` in
-  app.js is that rule for the 36 sites that disabled a control by a literal
-  (app.js's 29 and the player's 7), and the enables that ended them:
-  disabling notes on the control (`dataset.refocus`) whether it
-  had focus, and enabling gives focus back to a control that had it, unless
-  something else took focus meanwhile (`document.body` or nothing has it),
-  never to a control that did not (Safari focuses no button on a click), and
-  to nothing a redraw replaced. The note is on the control so the enabling
-  call, a `finally` or a 4 s timer away, needs no variable carried to it,
-  and `saveTrayField` no longer holds a copy of the rule. **The player
-  reaches it through `window.BridgeControls`** (app.js is a classic script
-  and the modules cannot import it, the `BridgeFeatureTray` handshake), with
-  `ui.js`'s `setDisabled` as the forwarding wrapper whose fallback is a plain
-  assignment: one implementation, and a page without app.js only loses the
-  focus. **Never write `.disabled = true` or `= false`, or the attribute
-  forms, outside the helper**: `TestNoConsoleControlDisablesItselfOutsideSetDisabled`
-  sweeps app.js and every player module for them (a value computed from state,
-  `gen.disabled = !actionable`, is not a request in flight, and the variant
-  panel routes even those through the helper because an in-place repaint can
-  disable a control the reader is on). `TestSetDisabledGivesFocusBackToAControlThatHadIt`
-  and `TestAJobButtonGivesFocusBackAfterItsRequest` run the shipped helper and
-  `wireJobButton` under node with the fixup rule modelled in the DOM.
-  **Not covered: a control that VANISHES on success** (the fingerprint Enable
-  button hides once the switch is on, a Delete re-renders the route), which
-  has no control left to give focus to.
+- **Every control that disables itself around a request goes through `setDisabled`, which gives focus back** (2026-09-29, backlog B68) **The player reaches it through `window.BridgeControls`** **Never write `.disabled = true` or `= false`, or the attribute forms, outside the helper** **Not covered: a control that VANISHES on success** → History-rules-admin-console.md
 - **A tray offers no switch the control plane owns** (2026-09-28, backlog
   B35). Trays ignored `deployment.managedSettings`, so on a managed bridge
   they offered switches the settings PATCH refuses whole: the album page's
