@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/alsa"
@@ -22,11 +23,12 @@ import (
 
 // The DSD check's admission at the device slot (B728 B12 PR 3), the step
 // under the backend's lock that follows its reading of the policy: its
-// refusals by word, in order, each leaving the record, the waiters and the
-// count as they were; its waits for a probe and for a tone, counted among the
-// waiters and bounded; and the words a probe, a tone and a choice's write
-// meet while it holds the slot. Its run through the real sinks is
-// internal/alsapcm's (playback_dsd_check_test.go), where the fake kernel is.
+// refusals by word, in order, each leaving the record and the waiters as they
+// were and, once its reading's goroutine has returned, the count; its waits
+// for a probe and for a tone, counted among the waiters and bounded; and the
+// words a probe, a tone and a choice's write meet while it holds the slot.
+// Its run through the real sinks is internal/alsapcm's
+// (playback_dsd_check_test.go), where the fake kernel is.
 
 // checkTimer is one timer the backend armed, for a test to fire.
 type checkTimer struct {
@@ -107,8 +109,12 @@ func refusedWith(err error) string {
 }
 
 // slotAsIs fails the test unless b's slot, record and waiters are as a
-// refusal leaves them: the record rec, no check in the slot, no waiter, and
-// no goroutine counted.
+// refusal leaves them, read as it is answered: the record rec, no check in the
+// slot, no waiter and no write counted; then unless every goroutine b counted
+// returns (Wait). Check gives its admission's count back before it answers,
+// but its reading of the policy sends its answer before its goroutine returns
+// and gives that count back, so the reading's count may still be held as the
+// refusal is answered: Wait is how a caller waits for it.
 func slotAsIs(t *testing.T, b *Backend, rec *checkHold, what string) {
 	t.Helper()
 	b.mu.Lock()
@@ -117,9 +123,10 @@ func slotAsIs(t *testing.T, b *Backend, rec *checkHold, what string) {
 	if checking != nil || got != rec || waiters != 0 {
 		t.Errorf("%s: the check in the slot %v, the record %p (want %p), %d waiters", what, checking != nil, got, rec, waiters)
 	}
-	if n, w := b.Running(); n != 0 || w != 0 {
-		t.Errorf("%s: %d goroutines and %d writes counted", what, n, w)
+	if _, w := b.Running(); w != 0 {
+		t.Errorf("%s: %d writes counted", what, w)
 	}
+	joinedWithin(t, b, what)
 }
 
 // TestTheChecksGateReadsTheDeviceSlot: a check is refused, by word and before
@@ -133,8 +140,8 @@ func slotAsIs(t *testing.T, b *Backend, rec *checkHold, what string) {
 // starts, for each shut, and closed by serve's stop), a release never
 // confirmed (release_unconfirmed), a choice's lease, a session's record, the
 // device's holder or another check (device_busy). No refusal makes, replaces
-// or changes the record, leaves a waiter or keeps the count, and each one past
-// the reading carries the pair it was decided on.
+// or changes the record, leaves a waiter or keeps a count past its reading's
+// return, and each one past the reading carries the pair it was decided on.
 func TestTheChecksGateReadsTheDeviceSlot(t *testing.T) {
 	asIs := func(t *testing.T, b *Backend) CheckRequest { r, _ := publishedRequest(t, b); return r }
 	bad := func(edit func(*CheckRequest)) func(*testing.T, *Backend) CheckRequest {
@@ -239,8 +246,15 @@ func TestTheChecksGateReadsTheDeviceSlot(t *testing.T) {
 // preempted and waits at most ToneYield; once the slot is free it is admitted
 // in the same step it stops waiting, here a check of the DAC the backend
 // publishes, which runs to its end; its request's end ends the wait with its
-// error. Every way out stops its timer and leaves no waiter and no count.
+// error. Each case runs in a synctest bubble, so the count of a check waiting
+// for the slot is read once its reading of the policy, which answers before
+// its goroutine returns, has returned, the slot still held: the check's
+// alone. Every way out stops its timer and leaves no waiter and, its reading
+// returned, no count.
 func TestTheCheckWaitsForAProbeOrAToneAmongTheWaiters(t *testing.T) {
+	inBubble := func(name string, f func(*testing.T)) {
+		t.Run(name, func(t *testing.T) { synctest.Test(t, f) })
+	}
 	type answer struct {
 		st  CheckStatus
 		err error
@@ -278,8 +292,12 @@ func TestTheCheckWaitsForAProbeOrAToneAmongTheWaiters(t *testing.T) {
 		if waiters != 1 || checking != nil {
 			t.Errorf("a check waiting for the slot: %d waiters, the slot taken %v; want one waiter and the slot not taken", waiters, checking != nil)
 		}
+		// Once every other goroutine of the bubble is durably blocked, the
+		// check in its wait for the slot the probe or the tone still holds,
+		// its reading's goroutine has returned and given its count back.
+		synctest.Wait()
 		if n, _ := b.Running(); n != 1 {
-			t.Errorf("a check waiting for the slot: %d goroutines counted; want the check's", n)
+			t.Errorf("a check waiting for the slot, its reading returned: %d goroutines counted; want the check's", n)
 		}
 	}
 	stopped := func(t *testing.T, tm *checkTimer) {
@@ -297,7 +315,7 @@ func TestTheCheckWaitsForAProbeOrAToneAmongTheWaiters(t *testing.T) {
 		b.mu.Unlock()
 		return p
 	}
-	t.Run("a probe that ends", func(t *testing.T) {
+	inBubble("a probe that ends", func(t *testing.T) {
 		timers := newCheckTimers()
 		b := backend(t, timers)
 		p := probing(b)
@@ -318,7 +336,7 @@ func TestTheCheckWaitsForAProbeOrAToneAmongTheWaiters(t *testing.T) {
 			t.Errorf("the check admitted with no unit to locate ended %s %s; want failed output_gone", st.Phase, st.Reason)
 		}
 	})
-	t.Run("a probe past ProbeWait", func(t *testing.T) {
+	inBubble("a probe past ProbeWait", func(t *testing.T) {
 		timers := newCheckTimers()
 		b := backend(t, timers)
 		probing(b)
@@ -334,7 +352,7 @@ func TestTheCheckWaitsForAProbeOrAToneAmongTheWaiters(t *testing.T) {
 		b.mu.Unlock()
 		slotAsIs(t, b, nil, "past ProbeWait")
 	})
-	t.Run("a tone, ended and past ToneYield", func(t *testing.T) {
+	inBubble("a tone, ended and past ToneYield", func(t *testing.T) {
 		timers := newCheckTimers()
 		b := backend(t, timers)
 		tn, why := b.reserveTone(context.Background(), toneRequest)
@@ -356,7 +374,7 @@ func TestTheCheckWaitsForAProbeOrAToneAmongTheWaiters(t *testing.T) {
 		b.mu.Unlock()
 		slotAsIs(t, b, nil, "past ToneYield")
 	})
-	t.Run("its request's end", func(t *testing.T) {
+	inBubble("its request's end", func(t *testing.T) {
 		timers := newCheckTimers()
 		b := backend(t, timers)
 		probing(b)
@@ -592,8 +610,9 @@ func reached(t *testing.T, ch <-chan struct{}, what string) {
 }
 
 // TestAnEndedRequestAdmitsNothing: a check whose request has ended is refused
-// with the request's error, leaving the slot, the waiters, the count and the
-// record as they were, wherever its request ends: before Check, the slot
+// with the request's error, leaving the slot, the waiters and the record as
+// they were, and the count once its reading has returned, wherever its
+// request ends: before Check, the slot
 // free (where the read side names no DAC it was refused dac_unavailable) or the
 // console's tone in it, which it leaves playing, never preempted; during its
 // reading of the policy, the tone in the slot, answered while that reading is
@@ -770,7 +789,9 @@ func TestTheCheckAnswersItsOwnRecord(t *testing.T) {
 // back on every way out before its hand-over to its run: a panic on its way
 // (here its wait's AfterFunc, a probe in the slot), which leaves no waiter
 // and no check in the slot, so Wait answers; and a refusal, then an
-// admission, its run ended, each leaving nothing counted.
+// admission, its run ended, each leaving nothing counted once Wait has
+// answered, its reading of the policy, which answers before its goroutine
+// returns, given back with it.
 func TestTheChecksCountIsGivenBackOnEveryWayOut(t *testing.T) {
 	t.Run("a panic in its wait for a probe", func(t *testing.T) {
 		b := publishedBackend(t, func(time.Duration, func()) func() bool { panic("the wait's timer") }, fixtureBox{})
@@ -793,14 +814,10 @@ func TestTheChecksCountIsGivenBackOnEveryWayOut(t *testing.T) {
 		if waiters != 0 || checking != nil {
 			t.Errorf("a check whose wait panicked left %d waiters, the slot taken %v", waiters, checking != nil)
 		}
-		if n, w := b.Running(); n != 0 || w != 0 {
-			t.Fatalf("a check whose wait panicked left %d goroutines and %d writes counted", n, w)
+		if _, w := b.Running(); w != 0 {
+			t.Errorf("a check whose wait panicked left %d writes counted", w)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := b.Wait(ctx); err != nil {
-			t.Error(err)
-		}
+		joinedWithin(t, b, "a check whose wait panicked")
 	})
 	t.Run("a refusal, then an admission", func(t *testing.T) {
 		b := publishedBackend(t, newCheckTimers().afterFunc, fixtureBox{})
@@ -809,9 +826,10 @@ func TestTheChecksCountIsGivenBackOnEveryWayOut(t *testing.T) {
 		if _, err := b.Check(context.Background(), other); refusedWith(err) != CheckDACChanged {
 			t.Fatalf("a check of another DAC answered %v; want dac_changed", err)
 		}
-		if n, w := b.Running(); n != 0 || w != 0 {
-			t.Errorf("a refused check left %d goroutines and %d writes counted", n, w)
+		if _, w := b.Running(); w != 0 {
+			t.Errorf("a refused check left %d writes counted", w)
 		}
+		joinedWithin(t, b, "a refused check")
 		req, stop := publishedRequest(t, b)
 		if _, err := b.Check(context.Background(), req); err != nil {
 			t.Fatalf("the check was refused: %v", err)
@@ -864,8 +882,9 @@ func probingIn(b *Backend) *probeHold {
 
 // TestAStopBeforeTheSlotIsTakenEndsTheAdmission (B728 B12 PR 4a): a
 // check whose hold's stop signal comes before it takes the device slot is
-// refused with the stop's word, the record (the last check's), the waiters and
-// the count as they were: while it waits for the probe in the slot, at once;
+// refused with the stop's word, the record (the last check's) and the waiters
+// as they were, and the count once its reading has returned: while it waits
+// for the probe in the slot, at once;
 // and where the probe's end is ready beside the stop as its wait resumes, 32
 // times, its select picking at random, by the step that would take the slot.
 func TestAStopBeforeTheSlotIsTakenEndsTheAdmission(t *testing.T) {
