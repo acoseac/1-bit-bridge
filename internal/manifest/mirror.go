@@ -1,11 +1,13 @@
 package manifest
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // The copy route's index on a tenant bridge (backlog B1): mirror_objects
@@ -46,6 +48,18 @@ type MirrorPlacement struct {
 	Root, Path, Version string
 }
 
+// MirrorPublication is a commit's publication, recorded before its signer
+// is asked (MirrorRecord) and settled by its commit or by a restart's; a
+// later placement of its file, or a drop, fences it, and it then settles as
+// an object no file will point at (MirrorStrand).
+type MirrorPublication struct {
+	BridgeID, ObjectID string
+	Generation         int64
+	Placement          MirrorPlacement
+	Size               int64
+	SHA256             string
+}
+
 // MirrorEntry is a file's row and the object it is served from.
 type MirrorEntry struct {
 	Version     string
@@ -64,6 +78,9 @@ var (
 	// ErrMirrorObjectPending: the object id names an object pending
 	// deletion, which is never published or taken again.
 	ErrMirrorObjectPending = errors.New("mirror: the object is pending deletion")
+	// ErrMirrorSuperseded: the publication is not recorded, or a later
+	// placement of its file or a drop fenced it.
+	ErrMirrorSuperseded = errors.New("mirror: a later placement or a drop fenced the publication")
 	// errMirrorCount is a reference count the rows do not explain.
 	errMirrorCount = errors.New("mirror: an object's reference count does not match its rows")
 )
@@ -122,8 +139,11 @@ func (s *Store) MirrorDedupe(ctx context.Context, admit func() error, bridgeID s
 }
 
 // MirrorPublish publishes the verified object objectID of bridgeID, of size
-// and digest sha, and points the file p at it. Published again, it changes
-// no count. Where the bridge already has a live object of that digest (two
+// and digest sha, and points the file p at it, ending its recorded
+// publication (ErrMirrorSuperseded where none is left). Published again, it
+// changes no row but its record and holds while the file is at p's version
+// of that digest.
+// Where the bridge already has a live object of that digest (two
 // uploads of one content), the file points at that one and objectID is
 // recorded pending deletion at once. released is each object whose count
 // reached 0 in this transaction: the file's earlier object, and such a
@@ -139,13 +159,31 @@ func (s *Store) MirrorPublish(ctx context.Context, admit func() error, bridgeID,
 			bridgeID, objectID).Scan(&haveSize, &haveSHA, &pending); {
 		case err == nil && (haveSize != size || haveSHA != sha):
 			return ErrMirrorObjectConflict
-		case err == nil && pending != 0:
-			return ErrMirrorObjectPending
 		case err == nil:
-			// A replay of this publication: the object is there.
+			var version, fileSHA string
+			if err := tx.QueryRowContext(ctx, `SELECT f.version, o.sha256 FROM mirror_files f JOIN mirror_objects o
+				ON o.bridge_id = f.bridge_id AND o.object_id = f.object_id WHERE f.bridge_id = ? AND f.root = ? AND f.path = ?`,
+				bridgeID, p.Root, p.Path).Scan(&version, &fileSHA); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			switch {
+			case version == p.Version && fileSHA == sha:
+				_, err := tx.ExecContext(ctx, `DELETE FROM mirror_publications WHERE bridge_id = ? AND object_id = ?`, bridgeID, objectID)
+				return err
+			case pending != 0:
+				return ErrMirrorObjectPending
+			}
+			return ErrMirrorObjectConflict
 		case !errors.Is(err, sql.ErrNoRows):
 			return err
 		default:
+			res, err := tx.ExecContext(ctx, `DELETE FROM mirror_publications WHERE bridge_id = ? AND object_id = ? AND fenced = 0`, bridgeID, objectID)
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err != nil || n != 1 {
+				return cmp.Or(err, ErrMirrorSuperseded)
+			}
 			var live string
 			var liveSize int64
 			switch err := tx.QueryRowContext(ctx,
@@ -184,11 +222,70 @@ func (s *Store) MirrorPublish(ctx context.Context, admit func() error, bridgeID,
 	return released, nil
 }
 
+// MirrorRecord records r durably, its commit synced (synchronous FULL on its
+// connection), before the signer is asked to verify its object: a reply the
+// bridge never takes leaves r for a restart to settle.
+func (s *Store) MirrorRecord(ctx context.Context, r MirrorPublication) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `PRAGMA synchronous = FULL`); err != nil {
+		return err
+	}
+	defer func() { _, _ = conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA synchronous = NORMAL`) }()
+	_, err = conn.ExecContext(ctx, `INSERT INTO mirror_publications(bridge_id, object_id, generation, root, path, version, size, sha256, recorded_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, r.BridgeID, r.ObjectID, r.Generation,
+		r.Placement.Root, r.Placement.Path, r.Placement.Version, r.Size, r.SHA256, s.now().UnixNano())
+	return err
+}
+
+// MirrorPublications is every publication recorded and not settled.
+func (s *Store) MirrorPublications(ctx context.Context) ([]MirrorPublication, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT bridge_id, object_id, generation, root, path, version, size, sha256
+		FROM mirror_publications ORDER BY recorded_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MirrorPublication
+	for rows.Next() {
+		var r MirrorPublication
+		p := &r.Placement
+		if err := rows.Scan(&r.BridgeID, &r.ObjectID, &r.Generation, &p.Root, &p.Path, &p.Version, &r.Size, &r.SHA256); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// MirrorStrand settles r as an object no file will point at: its record
+// ends and the object, of which the bridge holds no row, is pending deletion
+// at once, so the deletion helper deletes what the signer kept.
+func (s *Store) MirrorStrand(ctx context.Context, r MirrorPublication) error {
+	return s.mirrorWrite(ctx, nil, func(tx *immediateTx, now int64) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM mirror_publications WHERE bridge_id = ? AND object_id = ?`, r.BridgeID, r.ObjectID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO mirror_objects(bridge_id, object_id, size, sha256, refs, pending_since, committed_at)
+			VALUES (?, ?, ?, ?, 0, ?, ?) ON CONFLICT DO NOTHING`, r.BridgeID, r.ObjectID, r.Size, r.SHA256, now, now)
+		return err
+	})
+}
+
 // pointFile points the file p of bridgeID at target with p's version: a row
 // new or moved takes a reference of target, and the object a moved row
 // pointed at gives one up, marked pending deletion where its count reached 0
 // (released). A row already at target changes its version and time alone.
 func pointFile(ctx context.Context, tx *immediateTx, bridgeID string, p MirrorPlacement, target string, now int64) ([]MirrorObjectKey, error) {
+	// A placement fences the file's other publications still recorded.
+	if _, err := tx.ExecContext(ctx, `UPDATE mirror_publications SET fenced = 1 WHERE bridge_id = ? AND root = ? AND path = ?`, bridgeID, p.Root, p.Path); err != nil {
+		return nil, err
+	}
 	var prev string
 	err := tx.QueryRowContext(ctx,
 		`SELECT object_id FROM mirror_files WHERE bridge_id = ? AND root = ? AND path = ?`,
@@ -335,7 +432,8 @@ func (d MirrorDropScope) statements() (mirrorDropStatements, []any) {
 	case d.Path == "":
 		return mirrorDropRoot, []any{d.BridgeID, d.Root}
 	}
-	return mirrorDropPath, []any{d.BridgeID, d.Root, d.Path, d.Path + "/", d.Path + "0"}
+	p := strings.TrimRight(d.Path, "/")
+	return mirrorDropPath, []any{d.BridgeID, d.Root, p, p + "/", p + "0"}
 }
 
 // MirrorDrop removes the files of scope in one write transaction, takes their
@@ -343,6 +441,9 @@ func (d MirrorDropScope) statements() (mirrorDropStatements, []any) {
 // pending deletion, returning those (marked) and how many files went
 // (dropped). A drop that finds nothing changes nothing, so it is idempotent.
 func (s *Store) MirrorDrop(ctx context.Context, scope MirrorDropScope) (dropped int64, marked []MirrorObjectKey, err error) {
+	if scope.Path != "" && strings.TrimRight(scope.Path, "/") == "" {
+		return 0, nil, errors.New("mirror: a drop's path names no file or folder")
+	}
 	stmts, args := scope.statements()
 	err = s.mirrorWrite(ctx, nil, func(tx *immediateTx, now int64) error {
 		dropped, marked = 0, nil
@@ -355,6 +456,10 @@ func (s *Store) MirrorDrop(ctx context.Context, scope MirrorDropScope) (dropped 
 			return err
 		}
 		if dropped, err = res.RowsAffected(); err != nil {
+			return err
+		}
+		// A drop fences the publications of its scope still recorded.
+		if _, err := tx.ExecContext(ctx, strings.Replace(stmts.drop, "DELETE FROM mirror_files", "UPDATE mirror_publications SET fenced = 1", 1), args...); err != nil {
 			return err
 		}
 		for _, c := range counts {

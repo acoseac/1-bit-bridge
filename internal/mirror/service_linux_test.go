@@ -68,7 +68,7 @@ func newServiceRig(t *testing.T, answers ...directmediatest.Answer) *serviceRig 
 	facts.set(directmedia.HoldActive, false)
 	return &serviceRig{
 		svc: &Service{
-			Facts: facts, Signer: &directmedia.Signer{Socket: sig.Socket, UID: os.Getuid()}, Store: store,
+			Facts: facts, Signer: &directmedia.Signer{Socket: sig.Socket, UID: os.Getuid()}, Store: store, Links: linkedLinks{},
 			CapabilityHost: "media.example", UploadHost: "upload.example",
 		},
 		facts: facts, store: store, signer: sig,
@@ -126,10 +126,23 @@ func (r *serviceRig) requestBody(t *testing.T, n int) map[string]any {
 
 func (r *serviceRig) publish(t *testing.T, bridge, id, path, version string, size int64, sha string) {
 	t.Helper()
-	if _, err := r.store.MirrorPublish(context.Background(), nil, bridge, id, manifest.MirrorPlacement{Root: "Music", Path: path, Version: version}, size, sha); err != nil {
+	p := manifest.MirrorPlacement{Root: "Music", Path: path, Version: version}
+	if err := r.store.MirrorRecord(context.Background(), manifest.MirrorPublication{BridgeID: bridge, ObjectID: id, Generation: 1,
+		Placement: p, Size: size, SHA256: sha}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.MirrorPublish(context.Background(), nil, bridge, id, p, size, sha); err != nil {
 		t.Fatal(err)
 	}
 }
+
+// linkedLinks links every bridge at generation 1 by the token "t".
+type linkedLinks struct{}
+
+func (linkedLinks) LinkOf(string) (string, int64, bool) { return "t", 1, true }
+
+// link is bridge's link as linkedLinks holds it.
+func link(bridge string) Link { return Link{BridgeID: bridge, TokenID: "t", Generation: 1} }
 
 func wantRefusal(t *testing.T, f *Failure, want Refusal) {
 	t.Helper()
@@ -142,7 +155,7 @@ func wantRefusal(t *testing.T, f *Failure, want Refusal) {
 func TestADedupeAddsAReferenceAndAsksTheSignerNothing(t *testing.T) {
 	r := newServiceRig(t)
 	r.publish(t, "home", "o1", "A/1.flac", "v1", 100, shaA)
-	a, f := r.svc.Upload(context.Background(), "home", upload("B/1.flac", "v1", 100, shaA), "rid")
+	a, f := r.svc.Upload(context.Background(), link("home"), upload("B/1.flac", "v1", 100, shaA), "rid")
 	if f != nil || !a.Deduped {
 		t.Fatalf("answer %+v, failure %+v, want deduped", a, f)
 	}
@@ -160,7 +173,7 @@ func TestADedupeAddsAReferenceAndAsksTheSignerNothing(t *testing.T) {
 // lifetime; the capability is the upload host's.
 func TestAFreshUploadIsTheSignersAdmission(t *testing.T) {
 	r := newServiceRig(t, uploadCapability("obj-9"))
-	a, f := r.svc.Upload(context.Background(), "home", upload("A/1.flac", "v1", 100, shaA), "rid-1")
+	a, f := r.svc.Upload(context.Background(), link("home"), upload("A/1.flac", "v1", 100, shaA), "rid-1")
 	if f != nil || a.Deduped || a.Capability.ObjectID != "obj-9" || a.Capability.PartSize != 33554432 {
 		t.Fatalf("answer %+v, failure %+v", a, f)
 	}
@@ -179,7 +192,7 @@ func TestTheSignersQuotaRefusalIsPlanFull(t *testing.T) {
 	r := newServiceRig(t, directmediatest.Answer{Status: 403,
 		Header: http.Header{directmedia.HeaderErrorCode: {"plan_full"}, "Content-Type": {"application/json"}},
 		Body:   `{"error":"plan_full","message":"m","quotaBytes":2000,"verifiedBytes":1990,"reservedBytes":"x"}`})
-	_, f := r.svc.Upload(context.Background(), "home", upload("A/1.flac", "v1", 100, shaA), "")
+	_, f := r.svc.Upload(context.Background(), link("home"), upload("A/1.flac", "v1", 100, shaA), "")
 	wantRefusal(t, f, RefusalPlanFull)
 	if f.Plan.QuotaBytes == nil || *f.Plan.QuotaBytes != 2000 || *f.Plan.VerifiedBytes != 1990 || f.Plan.ReservedBytes != nil {
 		t.Fatalf("figures = %+v", f.Plan)
@@ -193,18 +206,18 @@ func TestAResumedUploadNamesItsReservation(t *testing.T) {
 	r := newServiceRig(t, uploadCapability("obj-1"), refusal(404, "reservation_not_found"))
 	req := upload("A/1.flac", "v1", 100, shaA)
 	req.ObjectID = "obj-1"
-	if a, f := r.svc.Upload(context.Background(), "home", req, ""); f != nil || a.Capability.ObjectID != "obj-1" {
+	if a, f := r.svc.Upload(context.Background(), link("home"), req, ""); f != nil || a.Capability.ObjectID != "obj-1" {
 		t.Fatalf("a resumed upload: %+v, %+v", a, f)
 	}
 	if body := r.requestBody(t, 0); body["objectId"] != "obj-1" {
 		t.Fatalf("the admission named %v", body["objectId"])
 	}
-	_, f := r.svc.Upload(context.Background(), "home", req, "")
+	_, f := r.svc.Upload(context.Background(), link("home"), req, "")
 	wantRefusal(t, f, RefusalReservationGone)
 	r.publish(t, "home", "obj-2", "B/1.flac", "v1", 100, shaB)
 	req.ObjectID = "obj-2"
 	before := len(r.signer.Requests())
-	_, f = r.svc.Upload(context.Background(), "home", req, "")
+	_, f = r.svc.Upload(context.Background(), link("home"), req, "")
 	wantRefusal(t, f, RefusalObjectCommitted)
 	if len(r.signer.Requests()) != before {
 		t.Fatal("the signer was asked for a published object's upload")
@@ -231,10 +244,10 @@ func TestTheLibraryHoldComesFirstOnEveryRoute(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			c.set()
-			_, f := r.svc.Upload(ctx, "home", upload("B/1.flac", "v1", 100, shaA), "")
+			_, f := r.svc.Upload(ctx, link("home"), upload("B/1.flac", "v1", 100, shaA), "")
 			wantRefusal(t, f, c.refus)
-			wantRefusal(t, r.svc.Commit(ctx, "home", commit("o1", "C/1.flac", "v1", 100, shaA), ""), c.refus)
-			wantRefusal(t, r.svc.Abort(ctx, "home", "obj-x", ""), c.refus)
+			wantRefusal(t, r.svc.Commit(ctx, link("home"), commit("o1", "C/1.flac", "v1", 100, shaA), ""), c.refus)
+			wantRefusal(t, r.svc.Abort(ctx, link("home"), "obj-x", ""), c.refus)
 			_, f = r.svc.MediaURL(ctx, MediaURLRequest{BridgeID: "home", Root: "Music", Path: "missing.flac", Version: "v1"}, "")
 			wantRefusal(t, f, c.refus)
 			_, f = r.svc.MediaURL(ctx, MediaURLRequest{BridgeID: "home", Root: "Music", Path: "A/1.flac", Version: "stale"}, "")
@@ -258,7 +271,7 @@ func TestTheLibraryHoldComesFirstOnEveryRoute(t *testing.T) {
 func TestAVerifiedCommitPublishesAndReleasesTheEarlierObject(t *testing.T) {
 	r := newServiceRig(t, answer(200, `{"state":"verified","size":120,"sha256":"`+shaB+`"}`))
 	r.publish(t, "home", "o1", "A/1.flac", "v1", 100, shaA)
-	if f := r.svc.Commit(context.Background(), "home", commit("o2", "A/1.flac", "v2", 120, shaB), ""); f != nil {
+	if f := r.svc.Commit(context.Background(), link("home"), commit("o2", "A/1.flac", "v2", 120, shaB), ""); f != nil {
 		t.Fatalf("commit: %+v", f)
 	}
 	body := r.requestBody(t, 0)
@@ -277,6 +290,15 @@ func TestAVerifiedCommitPublishesAndReleasesTheEarlierObject(t *testing.T) {
 
 // earlierStillServed asks for A/1.flac at v1 and wants o1's capability: the
 // file's earlier copy, untouched.
+// listedForDeletion fails unless the bridge lists id for deletion, pending
+// with no reference: a verified object no file will point at.
+func (r *serviceRig) listedForDeletion(t *testing.T, id string) {
+	t.Helper()
+	if o, ok, err := r.store.MirrorObjectOf(context.Background(), "home", id); err != nil || !ok || o.PendingSince == 0 || o.Refs != 0 {
+		t.Fatalf("%s: %+v, ok %v, err %v; want it listed for deletion", id, o, ok, err)
+	}
+}
+
 func (r *serviceRig) earlierStillServed(t *testing.T) {
 	t.Helper()
 	r.signer.Program(readCapability(100))
@@ -294,7 +316,7 @@ func (r *serviceRig) earlierStillServed(t *testing.T) {
 func TestAVerifyingCommitPublishesNothingAndTheEarlierCopyIsServed(t *testing.T) {
 	r := newServiceRig(t, directmediatest.Answer{Status: 200, Header: http.Header{"Retry-After": {"7"}}, Body: `{"state":"verifying"}`})
 	r.publish(t, "home", "o1", "A/1.flac", "v1", 100, shaA)
-	f := r.svc.Commit(context.Background(), "home", commit("o2", "A/1.flac", "v2", 120, shaB), "")
+	f := r.svc.Commit(context.Background(), link("home"), commit("o2", "A/1.flac", "v2", 120, shaB), "")
 	wantRefusal(t, f, RefusalVerificationPending)
 	if f.RetryAfter != 7 {
 		t.Fatalf("Retry-After %d, want 7", f.RetryAfter)
@@ -306,20 +328,20 @@ func TestAVerifyingCommitPublishesNothingAndTheEarlierCopyIsServed(t *testing.T)
 }
 
 // TestAMismatchedCommitPublishesNothingAndTheEarlierCopyIsServed: the
-// verifier's mismatch.
+// verifier's mismatch publishes nothing, and its object is listed for
+// deletion.
 func TestAMismatchedCommitPublishesNothingAndTheEarlierCopyIsServed(t *testing.T) {
 	r := newServiceRig(t, answer(200, `{"state":"mismatch"}`))
 	r.publish(t, "home", "o1", "A/1.flac", "v1", 100, shaA)
-	wantRefusal(t, r.svc.Commit(context.Background(), "home", commit("o2", "A/1.flac", "v2", 120, shaB), ""), RefusalDigestMismatch)
-	if _, ok, _ := r.store.MirrorObjectOf(context.Background(), "home", "o2"); ok {
-		t.Fatal("a mismatched commit published its object")
-	}
+	wantRefusal(t, r.svc.Commit(context.Background(), link("home"), commit("o2", "A/1.flac", "v2", 120, shaB), ""), RefusalDigestMismatch)
+	r.listedForDeletion(t, "o2")
 	r.earlierStillServed(t)
 }
 
 // TestAVerifiedAnswerOfOtherBytesIsAMismatch: a record that says verified
 // with another digest, or another size, than the commit declares publishes
-// nothing: the bridge holds the record to the declaration itself.
+// nothing, and lists its object for deletion: the bridge holds the record to
+// the declaration itself.
 func TestAVerifiedAnswerOfOtherBytesIsAMismatch(t *testing.T) {
 	for name, body := range map[string]string{
 		"another digest": `{"state":"verified","size":120,"sha256":"` + strings.Repeat("c", 64) + `"}`,
@@ -328,10 +350,8 @@ func TestAVerifiedAnswerOfOtherBytesIsAMismatch(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := newServiceRig(t, answer(200, body))
 			r.publish(t, "home", "o1", "A/1.flac", "v1", 100, shaA)
-			wantRefusal(t, r.svc.Commit(context.Background(), "home", commit("o2", "A/1.flac", "v2", 120, shaB), ""), RefusalDigestMismatch)
-			if _, ok, _ := r.store.MirrorObjectOf(context.Background(), "home", "o2"); ok {
-				t.Fatal("a verified record of other bytes published its object")
-			}
+			wantRefusal(t, r.svc.Commit(context.Background(), link("home"), commit("o2", "A/1.flac", "v2", 120, shaB), ""), RefusalDigestMismatch)
+			r.listedForDeletion(t, "o2")
 			r.earlierStillServed(t)
 		})
 	}
@@ -347,7 +367,7 @@ func TestADeletingHoldFencesACommitAlreadyVerified(t *testing.T) {
 	r := newServiceRig(t, a)
 	done := make(chan *Failure, 1)
 	go func() {
-		done <- r.svc.Commit(context.Background(), "home", commit("o2", "A/1.flac", "v1", 120, shaB), "")
+		done <- r.svc.Commit(context.Background(), link("home"), commit("o2", "A/1.flac", "v1", 120, shaB), "")
 	}()
 	deadline := time.Now().Add(10 * time.Second)
 	for len(r.signer.Requests()) == 0 {
@@ -420,13 +440,13 @@ func TestACapabilityTheChecksRefuseIsMediaUnavailable(t *testing.T) {
 	}
 	t.Run("upload, the media host", func(t *testing.T) {
 		r := newServiceRig(t, answer(200, `{"objectId":"o9","url":"https://media.example/u","expiresAt":"`+soon()+`","partSize":33554432}`))
-		_, f := r.svc.Upload(context.Background(), "home", upload("A/1.flac", "v1", 100, shaA), "")
+		_, f := r.svc.Upload(context.Background(), link("home"), upload("A/1.flac", "v1", 100, shaA), "")
 		wantRefusal(t, f, RefusalMediaUnavailable)
 	})
 	t.Run("upload, a published object's id", func(t *testing.T) {
 		r := newServiceRig(t, uploadCapability("o1"))
 		r.publish(t, "home", "o1", "B/1.flac", "v1", 50, shaB)
-		_, f := r.svc.Upload(context.Background(), "home", upload("A/1.flac", "v1", 100, shaA), "")
+		_, f := r.svc.Upload(context.Background(), link("home"), upload("A/1.flac", "v1", 100, shaA), "")
 		wantRefusal(t, f, RefusalMediaUnavailable)
 	})
 }
@@ -450,7 +470,7 @@ func TestTheSignersOtherAnswersAreMapped(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newServiceRig(t, c.a)
-			_, f := r.svc.Upload(context.Background(), "home", upload("A/1.flac", "v1", 100, shaA), "")
+			_, f := r.svc.Upload(context.Background(), link("home"), upload("A/1.flac", "v1", 100, shaA), "")
 			wantRefusal(t, f, c.want)
 			if f.RetryAfter != c.retry {
 				t.Fatalf("Retry-After %d, want %d", f.RetryAfter, c.retry)
@@ -459,18 +479,19 @@ func TestTheSignersOtherAnswersAreMapped(t *testing.T) {
 	}
 }
 
-// TestABridgesRequestsNameItsOwnBridge: abc's upload, commit and abort ask
-// the signer for abc alone, and abc's commit of an object abcd published is
-// the signer's question about abc, which holds no such reservation.
+// TestABridgesRequestsNameItsOwnBridge: abc's upload, commit and the record
+// asked of its object ask the signer for abc alone, and abc's commit of an
+// object abcd published is the signer's question about abc, which holds no
+// such reservation or object; abc's abort of it then names no reservation.
 func TestABridgesRequestsNameItsOwnBridge(t *testing.T) {
 	r := newServiceRig(t, uploadCapability("o5"), refusal(404, "reservation_not_found"), refusal(404, "reservation_not_found"))
 	r.publish(t, "abcd", "o7", "A/1.flac", "v1", 100, shaB)
 	ctx := context.Background()
-	if _, f := r.svc.Upload(ctx, "abc", upload("A/1.flac", "v1", 100, shaA), ""); f != nil {
+	if _, f := r.svc.Upload(ctx, link("abc"), upload("A/1.flac", "v1", 100, shaA), ""); f != nil {
 		t.Fatal(f)
 	}
-	wantRefusal(t, r.svc.Commit(ctx, "abc", commit("o7", "A/1.flac", "v1", 100, shaB), ""), RefusalReservationGone)
-	wantRefusal(t, r.svc.Abort(ctx, "abc", "o7", ""), RefusalReservationGone)
+	wantRefusal(t, r.svc.Commit(ctx, link("abc"), commit("o7", "A/1.flac", "v1", 100, shaB), ""), RefusalReservationGone)
+	wantRefusal(t, r.svc.Abort(ctx, link("abc"), "o7", ""), RefusalReservationGone)
 	for i := 0; i < 3; i++ {
 		if b := r.requestBody(t, i); b["bridgeId"] != "abc" {
 			t.Fatalf("request %d named %v", i+1, b["bridgeId"])

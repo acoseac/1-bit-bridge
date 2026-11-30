@@ -5018,7 +5018,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		WithDemoMode(cfg.Demo.Enabled)
 	// The copy route (backlog B1), from the boot snapshot, over the library
 	// hold the state reader above holds, before any listener accepts.
-	if m := newServeMirror(cfg, directMediaState, manifestStore, opts.mirror); m != nil {
+	if m := newServeMirror(ctx, cfg, directMediaState, manifestStore, opts.mirror); m != nil {
 		apiSrv.WithMirror(m.svc, m.tokens, m.codes)
 	}
 	// The live holder is told the bytes its snapshot was read from, and the

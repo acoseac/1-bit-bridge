@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -28,16 +30,25 @@ type serveMirror struct {
 }
 
 // newServeMirror builds the copy route from the boot snapshot cfg where
-// mirror.enabled is on (serve reads the settings once, as it starts): its
-// work over the library hold the state reader holds (startDirectMedia's,
-// which runs while the mirror is on), the store, the signer's transport, and
-// the data dir's sync tokens and codes. Nil where the mirror is off: every
-// /v1/mirror route then answers 404 and no sync token is taken. A setting it
+// mirror.enabled is on (serve reads the settings once, as it starts), on a
+// bridge that is no demo: its work over the library hold the state reader
+// holds (startDirectMedia's, which runs while the mirror is on), the store,
+// the signer's transport, and the data dir's sync tokens and codes; the
+// publications a commit recorded and never settled are settled first. Off,
+// every /v1/mirror route answers 404, and the sync tokens a data dir holds
+// are still known, so one is refused 403 on every other route. A setting it
 // needs that cannot run leaves it wired and refusing (503), said here by its
 // path.
-func newServeMirror(cfg *config.Config, facts *directmedia.Reader, store *manifest.Store, w mirrorWiring) *serveMirror {
-	if !cfg.Mirror.Enabled {
-		return nil
+func newServeMirror(ctx context.Context, cfg *config.Config, facts *directmedia.Reader, store *manifest.Store, w mirrorWiring) *serveMirror {
+	tokens := filepath.Join(cfg.DataDir, auth.SyncTokensFileName)
+	if !cfg.Mirror.Enabled || cfg.Demo.Enabled {
+		if cfg.Mirror.Enabled {
+			logger.Warn("mirror: a demo bridge keeps no copy; the copy route is off")
+		}
+		if _, err := os.Lstat(tokens); err != nil {
+			return nil
+		}
+		return &serveMirror{tokens: auth.OpenSyncStore(tokens)}
 	}
 	cannot := cfg.MirrorCannotRun()
 	signer := w.Signer
@@ -56,14 +67,13 @@ func newServeMirror(cfg *config.Config, facts *directmedia.Reader, store *manife
 	if facts != nil {
 		svc.Facts = facts
 	}
+	m := &serveMirror{svc: svc, tokens: auth.OpenSyncStore(tokens), codes: auth.NewSyncCodes(cfg.DataDir)}
+	svc.Links = m.tokens
 	if len(cannot) > 0 {
 		logger.Warn("mirror: the copy route cannot run with its settings and refuses every request", "cannotRun", cannot)
 	} else {
 		logger.Info("mirror: the copy route serves a home bridge's copy")
+		svc.Recover(ctx)
 	}
-	return &serveMirror{
-		svc:    svc,
-		tokens: auth.OpenSyncStore(filepath.Join(cfg.DataDir, auth.SyncTokensFileName)),
-		codes:  auth.NewSyncCodes(cfg.DataDir),
-	}
+	return m
 }

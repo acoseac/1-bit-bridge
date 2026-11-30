@@ -60,8 +60,8 @@ func withSyncToken(r *http.Request, tok auth.SyncToken) *http.Request {
 }
 
 // scopeGate holds a route to its scopes. While no sync token store is wired
-// (the copy route off) it changes nothing: every bearer is a full token's
-// or none, and the copy's routes answer 404 themselves. With one:
+// it changes nothing: every bearer is a full token's or none; nor, for the
+// copy's routes, while the copy is off: they answer 404 themselves. With one:
 //   - scopesFull: a sync token is refused 403; anything else goes on to the
 //     handler's authed, as before.
 //   - scopesSync: a sync token goes on, carried in the context; a full token
@@ -73,7 +73,7 @@ func (s *Server) scopeGate(scopes routeScopes, next http.HandlerFunc) http.Handl
 		return next
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.syncTokens == nil {
+		if s.syncTokens == nil || (s.mirror == nil && marksErrorCodes(r)) {
 			next(w, r)
 			return
 		}

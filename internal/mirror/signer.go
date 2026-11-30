@@ -1,6 +1,7 @@
 package mirror
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,10 @@ const (
 	signerAbortPath  = "/v1/mirror/abort"
 	signerReadPath   = "/v1/mirror/read"
 	signerUsagePath  = "/v1/mirror/usage"
+	// signerOutcomePath is the signer's record of an object whose
+	// reservation is gone: verified (it keeps it), verifying or mismatch, as
+	// a commit answers, or 404 object_not_found.
+	signerOutcomePath = "/v1/mirror/outcome"
 )
 
 // The bounds of a capability (the plan's §2.6, which a direct answer meets).
@@ -83,6 +88,8 @@ const (
 	RefusalRateLimited
 	// RefusalInternal: the bridge's own fault.
 	RefusalInternal
+	// RefusalUnlinked: the bridge's link is not the request's any more.
+	RefusalUnlinked
 )
 
 // Failure is a refusal and what goes with it. Err is logged, never relayed.
@@ -194,8 +201,10 @@ type admitRequest struct {
 
 // admit asks the signer to admit a file of size and digest sha for bridgeID
 // and hand over an upload capability: for a fresh object id where objectID
-// is "", else again for the reservation objectID names.
-func admit(ctx context.Context, t Transport, bridgeID string, size int64, sha, objectID, uploadHost, requestID string, now time.Time) (UploadCapability, *Failure) {
+// is "", else again for the reservation objectID names. The capability is
+// held to its bounds at now() after the answer, its part size the file's own
+// below the multipart minimum, and a fresh reservation it refuses released.
+func admit(ctx context.Context, t Transport, bridgeID string, size int64, sha, objectID, uploadHost, requestID string, now func() time.Time) (UploadCapability, *Failure) {
 	req := admitRequest{BridgeID: bridgeID, Size: size, SHA256: sha}
 	if objectID != "" {
 		req.ObjectID = &objectID
@@ -217,19 +226,19 @@ func admit(ctx context.Context, t Transport, bridgeID string, size int64, sha, o
 	if f2 == nil {
 		return UploadCapability{}, fail(RefusalMediaUnavailable, errAnswerShape)
 	}
-	c := UploadCapability{ObjectID: f2.str("objectId"), URL: f2.str("url"), PartSize: f2.integer("partSize", minPartSize, maxPartSize)}
-	exp := f2.str("expiresAt")
-	switch {
-	case f2.bad || !ValidObjectID(c.ObjectID):
-		return UploadCapability{}, fail(RefusalMediaUnavailable, errAnswerShape)
-	case objectID != "" && c.ObjectID != objectID:
+	c := UploadCapability{ObjectID: f2.str("objectId"), URL: f2.str("url"),
+		PartSize: f2.integer("partSize", min(minPartSize, max(size, 1)), maxPartSize)}
+	if objectID != "" && c.ObjectID != objectID {
 		return UploadCapability{}, fail(RefusalMediaUnavailable, errors.New("mirror: the signer answered for another object id"))
 	}
-	if err := checkCapabilityURL(c.URL, uploadHost); err != nil {
-		return UploadCapability{}, fail(RefusalMediaUnavailable, err)
+	at, err := checkExpiry(f2.str("expiresAt"), now())
+	if e := checkCapabilityURL(c.URL, uploadHost); e != nil || f2.bad || !ValidObjectID(c.ObjectID) {
+		err = cmp.Or(e, errAnswerShape)
 	}
-	at, err := checkExpiry(exp, now)
 	if err != nil {
+		if objectID == "" && ValidObjectID(c.ObjectID) {
+			_ = release(ctx, t, bridgeID, c.ObjectID, requestID)
+		}
 		return UploadCapability{}, fail(RefusalMediaUnavailable, err)
 	}
 	c.ExpiresAt = at
@@ -299,17 +308,19 @@ type commitRequest struct {
 	SHA256   string `json:"sha256"`
 }
 
-// verify asks the signer for the verifier's record of objectID, declaring
-// the size and the digest the commit names; where the record says verified,
-// the signer ends the object's reservation as a published object.
-func verify(ctx context.Context, t Transport, bridgeID, objectID string, size int64, sha, requestID string) (verificationAnswer, *Failure) {
-	a, f := ask(ctx, t, http.MethodPost, signerCommitPath, commitRequest{BridgeID: bridgeID, ObjectID: objectID, Size: size, SHA256: sha}, requestID)
+// verify asks the signer at path for the verifier's record of an object:
+// a commit (signerCommitPath), declaring the size and the digest the commit
+// names, where a record that says verified ends the object's reservation as a
+// published object; or the record of one whose reservation is gone
+// (signerOutcomePath). Its 404 is reservation_gone.
+func verify(ctx context.Context, t Transport, path string, body any, requestID string) (verificationAnswer, *Failure) {
+	a, f := ask(ctx, t, http.MethodPost, path, body, requestID)
 	if f != nil {
 		return verificationAnswer{}, f
 	}
-	switch {
+	switch code := answerCode(a); {
 	case a.Status == http.StatusOK:
-	case a.Status == http.StatusNotFound && answerCode(a) == "reservation_not_found":
+	case a.Status == http.StatusNotFound && (code == "reservation_not_found" || code == "object_not_found"):
 		return verificationAnswer{}, &Failure{Refusal: RefusalReservationGone, SignerStatus: a.Status, SignerCode: a.Code}
 	default:
 		return verificationAnswer{}, common(a)
@@ -325,7 +336,7 @@ func verify(ctx context.Context, t Transport, bridgeID, objectID string, size in
 	case state == "mismatch":
 		return verificationAnswer{state: Mismatched}, nil
 	case state == "verified":
-		v := verificationAnswer{state: Verified, size: b.integer("size", 1, MaxSize), sha256: b.str("sha256")}
+		v := verificationAnswer{state: Verified, size: b.integer("size", 0, MaxSize), sha256: b.str("sha256")}
 		if !b.bad && ValidSHA256(v.sha256) {
 			return v, nil
 		}
@@ -364,7 +375,7 @@ type ReadCapability struct {
 
 // read asks the signer for a read capability for the object o of bridgeID,
 // held to the media host (capabilityHost) and to o's size.
-func read(ctx context.Context, t Transport, bridgeID, objectID string, size int64, capabilityHost, requestID string, now time.Time) (ReadCapability, *Failure) {
+func read(ctx context.Context, t Transport, bridgeID, objectID string, size int64, capabilityHost, requestID string, now func() time.Time) (ReadCapability, *Failure) {
 	a, f := ask(ctx, t, http.MethodPost, signerReadPath, objectRequest{BridgeID: bridgeID, ObjectID: objectID}, requestID)
 	if f != nil {
 		return ReadCapability{}, f
@@ -380,7 +391,7 @@ func read(ctx context.Context, t Transport, bridgeID, objectID string, size int6
 	if b == nil {
 		return ReadCapability{}, fail(RefusalMediaUnavailable, errAnswerShape)
 	}
-	c := ReadCapability{URL: b.str("url"), Size: b.integer("size", 1, MaxSize)}
+	c := ReadCapability{URL: b.str("url"), Size: b.integer("size", 0, MaxSize)}
 	exp := b.str("expiresAt")
 	switch {
 	case b.bad:
@@ -391,7 +402,7 @@ func read(ctx context.Context, t Transport, bridgeID, objectID string, size int6
 	if err := checkCapabilityURL(c.URL, capabilityHost); err != nil {
 		return ReadCapability{}, fail(RefusalMediaUnavailable, err)
 	}
-	at, err := checkExpiry(exp, now)
+	at, err := checkExpiry(exp, now())
 	if err != nil {
 		return ReadCapability{}, fail(RefusalMediaUnavailable, err)
 	}

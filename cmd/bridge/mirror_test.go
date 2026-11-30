@@ -17,7 +17,8 @@ import (
 // tenant's user.
 
 // seedCopy opens the data dir's store and publishes the copy files names,
-// each file's object of the digest of its letter.
+// each file's object of the digest of its letter: the first file of a letter
+// commits it and the others deduplicate to it, as a home bridge's do.
 func seedCopy(t *testing.T, cfgPath string, bridge string, files map[string]byte) {
 	t.Helper()
 	store, err := manifest.OpenStore(manifest.DefaultDBPath(filepath.Join(filepath.Dir(cfgPath), "data")))
@@ -27,7 +28,17 @@ func seedCopy(t *testing.T, cfgPath string, bridge string, files map[string]byte
 	defer store.Close()
 	for path, c := range files {
 		sha := strings.Repeat(string(c), 64)
-		if _, err := store.MirrorPublish(context.Background(), nil, bridge, "o"+string(c), manifest.MirrorPlacement{Root: "Music", Path: path, Version: "v1"}, 100, sha); err != nil {
+		p := manifest.MirrorPlacement{Root: "Music", Path: path, Version: "v1"}
+		if deduped, _, err := store.MirrorDedupe(context.Background(), nil, bridge, p, 100, sha); err != nil {
+			t.Fatal(err)
+		} else if deduped {
+			continue
+		}
+		r := manifest.MirrorPublication{BridgeID: bridge, ObjectID: "o" + string(c), Generation: 1, Placement: p, Size: 100, SHA256: sha}
+		if err := store.MirrorRecord(context.Background(), r); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.MirrorPublish(context.Background(), nil, bridge, r.ObjectID, p, 100, sha); err != nil {
 			t.Fatal(err)
 		}
 	}

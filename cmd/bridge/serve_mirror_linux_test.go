@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -17,9 +18,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/auth"
+	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 	"github.com/acoseac/1-bit-bridge/internal/directmedia/directmediatest"
 	"github.com/acoseac/1-bit-bridge/internal/flactest"
+	"github.com/acoseac/1-bit-bridge/internal/version"
 )
 
 // The copy route (backlog B1) in a real serve: the code the CLI issues,
@@ -65,16 +69,21 @@ func callServed(t *testing.T, s servedBridge, method, path, bearer, body string)
 	return servedAnswer{status: resp.StatusCode, header: resp.Header, body: raw}
 }
 
-// pairSync runs `bridge pair --scope sync` on cfgPath and returns its code
-// and token id.
+// pairSync runs `bridge pair --scope sync` on cfgPath in a process of its
+// own, a copy of the bridge, as the control plane does beside a serve, and
+// returns its code and token id.
 func pairSync(t *testing.T, cfgPath, bridge string) (code, tokenID string) {
 	t.Helper()
-	stdout, stderr, exit := runCapture(t, "pair", "--scope", "sync", "--bridge-id", bridge, "--code-only", "--json", "--config", cfgPath)
-	if exit != 0 {
-		t.Fatalf("bridge pair --scope sync: %d %s", exit, stderr)
+	bin := installBridgeCopy(t, filepath.Join(t.TempDir(), "bridge"), version.ServerVersion)
+	var stderr bytes.Buffer
+	cmd := exec.Command(bin, "pair", "--scope", "sync", "--bridge-id", bridge, "--code-only", "--json", "--config", cfgPath)
+	cmd.Stderr = &stderr
+	stdout, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("bridge pair --scope sync: %v %s", err, stderr.String())
 	}
 	var out struct{ Code, TokenID string }
-	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+	if err := json.Unmarshal(stdout, &out); err != nil {
 		t.Fatalf("bridge pair --scope sync printed %q: %v", stdout, err)
 	}
 	return out.Code, out.TokenID
@@ -145,6 +154,66 @@ func TestServeRedeemsTheSyncCodeTheCLIIssued(t *testing.T) {
 	}
 	if st := callServed(t, s, "GET", "/v1/mirror/status", token, ""); st.status != 401 {
 		t.Fatalf("a revoked sync token's status: %d %s", st.status, st.body)
+	}
+}
+
+// TestADemoBridgeServesNoCopyRoute: the copy route stays off on a demo
+// bridge whatever its settings say, each of its routes 404
+// mirror_not_supported, so the demo's public full token mints no read of a
+// copied file.
+func TestADemoBridgeServesNoCopyRoute(t *testing.T) {
+	dir, trust, put := trustedStateDir(t)
+	put(directmedia.MarkerFile, map[string]any{"schema": 1, "migration": "local", "since": "2026-11-24T11:00:00Z"})
+	put(directmedia.HoldFile, holdFileDoc(1, "active", nil, 1))
+	setMirrorOnly(t, dir)
+	sig := directmediatest.Start(t)
+	cfgPath := writeValidConfig(t)
+	appendToFile(t, cfgPath, "demo:\n  enabled: true\n")
+	full := pairFull(t, cfgPath)
+	opts := serveOpts{configPath: cfgPath, addrOverride: "127.0.0.1:0", tailscaleCLI: noTailscaleCLI(),
+		directMedia: directMediaWiring{Trust: trust},
+		mirror:      mirrorWiring{Signer: &directmedia.Signer{Socket: sig.Socket, UID: os.Getuid()}}}
+	s := launchServe(t, func(ctx context.Context, stdout, stderr io.Writer) int {
+		return runServe(ctx, opts, stdout, stderr)
+	})
+	for _, c := range []struct{ method, path, bearer string }{
+		{"GET", "/v1/mirror/status", full}, {"POST", "/v1/mirror/media-url", full}, {"POST", "/v1/mirror/redeem", ""},
+	} {
+		if a := callServed(t, s, c.method, c.path, c.bearer, "{}"); a.status != 404 || a.header.Get(directmedia.HeaderErrorCode) != "mirror_not_supported" {
+			t.Errorf("%s %s on a demo bridge: %d %s", c.method, c.path, a.status, a.body)
+		}
+	}
+}
+
+// TestASyncTokenOfACopyTurnedOffIsRefusedOnEveryOtherRoute: a bridge whose
+// copy route is off and whose data dir holds a sync token refuses that
+// token 403 forbidden on a hosted route, as with the copy on, while its copy
+// routes answer 404 mirror_not_supported before any token is asked for.
+func TestASyncTokenOfACopyTurnedOffIsRefusedOnEveryOtherRoute(t *testing.T) {
+	unsetDirectMediaVars(t)
+	cfgPath := writeValidConfig(t)
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := auth.OpenSyncStore(filepath.Join(cfg.DataDir, auth.SyncTokensFileName))
+	_, tok, err := store.Mint("home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := store.Redeem(tok.ID, tok.Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := serveOpts{configPath: cfgPath, addrOverride: "127.0.0.1:0", tailscaleCLI: noTailscaleCLI()}
+	s := launchServe(t, func(ctx context.Context, stdout, stderr io.Writer) int {
+		return runServe(ctx, opts, stdout, stderr)
+	})
+	if m := callServed(t, s, "GET", "/v1/manifest", token, ""); m.status != 403 || m.field(t, "error") != "forbidden" {
+		t.Fatalf("a sync token on /v1/manifest with the copy off: %d %s", m.status, m.body)
+	}
+	if u := callServed(t, s, "POST", "/v1/mirror/upload", token, "{}"); u.status != 404 || u.header.Get(directmedia.HeaderErrorCode) != "mirror_not_supported" {
+		t.Fatalf("a sync token on the copy's upload with the copy off: %d %s", u.status, u.body)
 	}
 }
 
@@ -231,8 +300,15 @@ var trackMTime = time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
 // route on where mirror is set, and waits for its scan of the one track.
 func startHostedTenant(t *testing.T, mirror bool, signer *directmediatest.Signer) hostedTenant {
 	t.Helper()
+	return startTenant(t, mirror, signer, "direct_enabled", nil)
+}
+
+// startTenant is startHostedTenant with its marker's migration, and its
+// reader polled at each of ticks where they are set.
+func startTenant(t *testing.T, mirror bool, signer *directmediatest.Signer, migration string, ticks <-chan time.Time) hostedTenant {
+	t.Helper()
 	dir, trust, put := trustedStateDir(t)
-	put(directmedia.MarkerFile, map[string]any{"schema": 1, "migration": "direct_enabled", "since": "2026-11-24T11:00:00Z"})
+	put(directmedia.MarkerFile, map[string]any{"schema": 1, "migration": migration, "since": "2026-11-24T11:00:00Z"})
 	put(directmedia.PolicyFile, policyFileDoc(42))
 	put(directmedia.HoldFile, holdFileDoc(1, "active", nil, 1))
 	cfgPath := writeValidConfig(t)
@@ -277,7 +353,7 @@ func startHostedTenant(t *testing.T, mirror bool, signer *directmediatest.Signer
 	token := pairFull(t, cfgPath)
 	started := make(chan *directmedia.Reader, 1)
 	opts := serveOpts{configPath: cfgPath, addrOverride: "127.0.0.1:0", tailscaleCLI: noTailscaleCLI(),
-		directMedia: directMediaWiring{Trust: trust, Started: func(r *directmedia.Reader) { started <- r }},
+		directMedia: directMediaWiring{Trust: trust, Ticks: ticks, Started: func(r *directmedia.Reader) { started <- r }},
 		mirror:      mirrorWiring{Signer: &directmedia.Signer{Socket: signer.Socket, UID: os.Getuid()}}}
 	s := launchServe(t, func(ctx context.Context, stdout, stderr io.Writer) int {
 		return runServe(ctx, opts, stdout, stderr)
@@ -407,5 +483,75 @@ func TestATenantWithAHostedLibraryAndAMirror(t *testing.T) {
 	}
 	if !bytes.Contains(held.body, []byte(`"error":"library_held"`)) {
 		t.Fatalf("the refusal's body: %s", held.body)
+	}
+}
+
+// TestTheStatusReadsTheHoldOnceItsUsageCallIsDone: a tenant with a hosted
+// library whose marker reads local, and a mirror. A status whose call for the
+// signer's figures is held while a hold is placed answers held at the new
+// epoch with no figures; one held while a hold is placed and released answers
+// active at the newest epoch: never the hold it read before the call. The
+// hosted policy file, beside a local marker, is never opened; and the same
+// tenant without the copy route answers the status 404.
+func TestTheStatusReadsTheHoldOnceItsUsageCallIsDone(t *testing.T) {
+	sig := directmediatest.Start(t)
+	ticks := make(chan time.Time)
+	h := startTenant(t, true, sig, "local", ticks)
+	poll := func(version int64, state string, epoch int64) {
+		t.Helper()
+		var reasons []string
+		if state == "held" {
+			reasons = []string{"lapsed"}
+		}
+		h.put(directmedia.HoldFile, holdFileDoc(version, state, reasons, epoch))
+		ticks <- time.Now()
+		deadline := serveGiveUpTime(t)
+		for hold := h.reader.Snapshot().Hold; hold.Epoch != epoch || string(hold.State) != state || hold.Version != version; hold = h.reader.Snapshot().Hold {
+			if !deadline.IsZero() && time.Now().After(deadline) {
+				t.Fatalf("the reader never took the hold at version %d: %+v", version, hold)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	status := func(meanwhile func()) (map[string]any, map[string]any) {
+		t.Helper()
+		release := make(chan struct{})
+		sig.Program(directmediatest.Answer{Status: 200, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: `{"quotaBytes":2000,"reservedBytes":0}`, Hold: release})
+		before := len(sig.Requests())
+		done := make(chan servedAnswer, 1)
+		go func() { done <- callServed(t, h.s, "GET", "/v1/mirror/status", h.token, "") }()
+		deadline := serveGiveUpTime(t)
+		for len(sig.Requests()) == before {
+			if !deadline.IsZero() && time.Now().After(deadline) {
+				close(release)
+				t.Fatal("the status never asked the signer for its figures")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		meanwhile()
+		close(release)
+		a := <-done
+		hold, _ := a.field(t, "libraryHold").(map[string]any)
+		usage, _ := a.field(t, "usage").(map[string]any)
+		return hold, usage
+	}
+	poll(1, "active", 1)
+	hold, usage := status(func() { poll(2, "held", 2) })
+	if hold["state"] != "held" || hold["epoch"] != float64(2) || usage["quotaBytes"] != nil {
+		t.Fatalf("a status across a hold placed: %v %v, want held at epoch 2 with no figures", hold, usage)
+	}
+	poll(3, "active", 3)
+	hold, usage = status(func() { poll(4, "held", 4); poll(5, "active", 5) })
+	if hold["state"] != "active" || hold["epoch"] != float64(5) || usage["quotaBytes"] != float64(2000) {
+		t.Fatalf("a status across a hold placed and released: %v %v, want active at epoch 5", hold, usage)
+	}
+	if s := h.reader.Snapshot(); s.Marker.State != directmedia.MigrationLocal || s.Policy != (directmedia.PolicyReading{State: directmedia.PolicyNone}) {
+		t.Fatalf("the marker %+v, the policy %+v: want local, and the policy never opened", s.Marker, s.Policy)
+	}
+	plain := startHostedTenant(t, false, sig)
+	off := callServed(t, plain.s, "GET", "/v1/mirror/status", plain.token, "")
+	if off.status != 404 || off.header.Get(directmedia.HeaderErrorCode) != "mirror_not_supported" {
+		t.Fatalf("the status of a tenant without the copy route: %d %s", off.status, off.body)
 	}
 }

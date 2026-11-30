@@ -30,6 +30,19 @@ func place(path, version string) MirrorPlacement {
 	return MirrorPlacement{Root: "Music", Path: path, Version: version}
 }
 
+// mustRecord records the publication of id as a commit does before it asks
+// the signer, unless the bridge holds the object (a replay records nothing).
+func mustRecord(t *testing.T, s *Store, bridge, id string, p MirrorPlacement, size int64, digest string) {
+	t.Helper()
+	if _, ok, err := s.MirrorObjectOf(context.Background(), bridge, id); err != nil || ok {
+		return
+	}
+	if err := s.MirrorRecord(context.Background(), MirrorPublication{BridgeID: bridge, ObjectID: id, Generation: 1,
+		Placement: p, Size: size, SHA256: digest}); err != nil {
+		t.Fatalf("record %s/%s: %v", bridge, id, err)
+	}
+}
+
 func objectOf(t *testing.T, s *Store, bridge, id string) MirrorObject {
 	t.Helper()
 	o, ok, err := s.MirrorObjectOf(context.Background(), bridge, id)
@@ -41,6 +54,7 @@ func objectOf(t *testing.T, s *Store, bridge, id string) MirrorObject {
 
 func mustPublish(t *testing.T, s *Store, bridge, id string, p MirrorPlacement, size int64, digest string) []MirrorObjectKey {
 	t.Helper()
+	mustRecord(t, s, bridge, id, p, size, digest)
 	released, err := s.MirrorPublish(context.Background(), nil, bridge, id, p, size, digest)
 	if err != nil {
 		t.Fatalf("publish %s/%s: %v", bridge, id, err)

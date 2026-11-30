@@ -125,6 +125,7 @@ type mirrorFixture struct {
 	sync       *auth.SyncStore
 	codes      *auth.SyncCodes
 	mstore     *manifest.Store
+	dbPath     string
 	signer     *stubSigner
 	hold       *mirrorHold
 	registrar  *countingRegistrar
@@ -150,7 +151,8 @@ func newMirrorFixture(t *testing.T, on bool, cannotRun ...string) *mirrorFixture
 		t.Fatal(err)
 	}
 	f.full, f.fullID = raw, tok.ID
-	if f.mstore, err = manifest.OpenStore(filepath.Join(dir, "bridge.db")); err != nil {
+	f.dbPath = filepath.Join(dir, "bridge.db")
+	if f.mstore, err = manifest.OpenStore(f.dbPath); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.mstore.Close() })
@@ -161,7 +163,7 @@ func newMirrorFixture(t *testing.T, on bool, cannotRun ...string) *mirrorFixture
 	f.srv = New(cfg, f.store, nil, "fp").WithDeviceRegistrar(f.registrar).WithPairingCodes(f.pairing)
 	if on {
 		f.srv.WithMirror(&mirror.Service{
-			Facts: f.hold, Signer: f.signer, Store: f.mstore,
+			Facts: f.hold, Signer: f.signer, Store: f.mstore, Links: f.sync,
 			CapabilityHost: "media.example", UploadHost: "upload.example", CannotRun: cannotRun,
 		}, f.sync, f.codes)
 	}
@@ -491,7 +493,11 @@ func TestTheStatusShowsASyncTokenItsOwnBridge(t *testing.T) {
 	f := newMirrorFixture(t, true)
 	ctx := context.Background()
 	for _, b := range []string{"abc", "abcd"} {
-		if _, err := f.mstore.MirrorPublish(ctx, nil, b, "o1", manifest.MirrorPlacement{Root: "Music", Path: "A/1.flac", Version: "v1"}, 100, mshaA); err != nil {
+		p := manifest.MirrorPlacement{Root: "Music", Path: "A/1.flac", Version: "v1"}
+		if err := f.mstore.MirrorRecord(ctx, manifest.MirrorPublication{BridgeID: b, ObjectID: "o1", Generation: 1, Placement: p, Size: 100, SHA256: mshaA}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.mstore.MirrorPublish(ctx, nil, b, "o1", p, 100, mshaA); err != nil {
 			t.Fatal(err)
 		}
 	}

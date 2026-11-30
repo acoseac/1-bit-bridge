@@ -2793,10 +2793,10 @@ var migrations = []migration{
 		CREATE TABLE IF NOT EXISTS mirror_objects (
 			bridge_id      TEXT NOT NULL,
 			object_id      TEXT NOT NULL,
-			size           INTEGER NOT NULL,
+			size           INTEGER NOT NULL CHECK (size >= 0),
 			sha256         TEXT NOT NULL,
-			refs           INTEGER NOT NULL DEFAULT 0,
-			pending_since  INTEGER NOT NULL DEFAULT 0,
+			refs           INTEGER NOT NULL DEFAULT 0 CHECK (refs >= 0),
+			pending_since  INTEGER NOT NULL DEFAULT 0 CHECK (pending_since >= 0),
 			committed_at   INTEGER NOT NULL,
 			PRIMARY KEY (bridge_id, object_id)
 		);
@@ -2811,7 +2811,9 @@ var migrations = []migration{
 		// the version token its manifest gave the file (opaque text) and the
 		// object it is served from (v63). A commit moves a row to its new
 		// object and releases the old one's reference in one transaction, so
-		// a reference count reaches 0 once.
+		// a reference count reaches 0 once. mirror_publications is a commit's
+		// publication recorded before the signer is asked, until it settles;
+		// a later placement of its file, or a drop, fences it.
 		//
 		// Append-only / idempotent per the ladder contract.
 		version: 64,
@@ -2828,6 +2830,20 @@ var migrations = []migration{
 			FOREIGN KEY (bridge_id, object_id) REFERENCES mirror_objects(bridge_id, object_id)
 		);
 		CREATE INDEX IF NOT EXISTS idx_mirror_files_object ON mirror_files(bridge_id, object_id);
+		CREATE TABLE IF NOT EXISTS mirror_publications (
+			bridge_id    TEXT NOT NULL,
+			object_id    TEXT NOT NULL,
+			generation   INTEGER NOT NULL,
+			root         TEXT NOT NULL,
+			path         TEXT NOT NULL,
+			version      TEXT NOT NULL,
+			size         INTEGER NOT NULL,
+			sha256       TEXT NOT NULL,
+			recorded_at  INTEGER NOT NULL,
+			fenced       INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (bridge_id, object_id)
+		);
+		CREATE INDEX IF NOT EXISTS idx_mirror_publications_file ON mirror_publications(bridge_id, root, path);
 		`,
 	},
 }

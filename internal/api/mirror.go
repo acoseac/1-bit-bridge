@@ -64,15 +64,15 @@ func writeBadMirrorBody(w http.ResponseWriter) {
 		"the body must be one JSON object holding exactly the route's members, each of its shape")
 }
 
-// mirrorSyncBridge is the bridge of the sync token the gate admitted: its
-// bridge id, never one a body names.
-func mirrorSyncBridge(w http.ResponseWriter, r *http.Request) (string, bool) {
+// mirrorSyncLink is the link of the sync token the gate admitted: its
+// bridge id, never one a body names, its id and its writer generation.
+func mirrorSyncLink(w http.ResponseWriter, r *http.Request) (mirror.Link, bool) {
 	tok, ok := syncTokenFromContext(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "a sync token is required")
-		return "", false
+		return mirror.Link{}, false
 	}
-	return tok.BridgeID, true
+	return mirror.Link{BridgeID: tok.BridgeID, TokenID: tok.ID, Generation: tok.Generation}, true
 }
 
 // mirrorUploadCapabilityResponse is an upload's answer where it is to upload.
@@ -92,7 +92,7 @@ type mirrorStateResponse struct {
 
 // mirrorUpload handles POST /v1/mirror/upload.
 func (s *Server) mirrorUpload(w http.ResponseWriter, r *http.Request) {
-	bridge, ok := mirrorSyncBridge(w, r)
+	link, ok := mirrorSyncLink(w, r)
 	if !ok {
 		return
 	}
@@ -105,7 +105,7 @@ func (s *Server) mirrorUpload(w http.ResponseWriter, r *http.Request) {
 		writeBadMirrorBody(w)
 		return
 	}
-	a, f := s.mirror.Upload(r.Context(), bridge, req, RequestIDFromContext(r.Context()))
+	a, f := s.mirror.Upload(r.Context(), link, req, RequestIDFromContext(r.Context()))
 	if f != nil {
 		writeMirrorFailure(w, r, f)
 		return
@@ -123,7 +123,7 @@ func (s *Server) mirrorUpload(w http.ResponseWriter, r *http.Request) {
 
 // mirrorCommit handles POST /v1/mirror/commit.
 func (s *Server) mirrorCommit(w http.ResponseWriter, r *http.Request) {
-	bridge, ok := mirrorSyncBridge(w, r)
+	link, ok := mirrorSyncLink(w, r)
 	if !ok {
 		return
 	}
@@ -136,7 +136,7 @@ func (s *Server) mirrorCommit(w http.ResponseWriter, r *http.Request) {
 		writeBadMirrorBody(w)
 		return
 	}
-	if f := s.mirror.Commit(r.Context(), bridge, req, RequestIDFromContext(r.Context())); f != nil {
+	if f := s.mirror.Commit(r.Context(), link, req, RequestIDFromContext(r.Context())); f != nil {
 		writeMirrorFailure(w, r, f)
 		return
 	}
@@ -145,7 +145,7 @@ func (s *Server) mirrorCommit(w http.ResponseWriter, r *http.Request) {
 
 // mirrorAbort handles POST /v1/mirror/abort.
 func (s *Server) mirrorAbort(w http.ResponseWriter, r *http.Request) {
-	bridge, ok := mirrorSyncBridge(w, r)
+	link, ok := mirrorSyncLink(w, r)
 	if !ok {
 		return
 	}
@@ -158,7 +158,7 @@ func (s *Server) mirrorAbort(w http.ResponseWriter, r *http.Request) {
 		writeBadMirrorBody(w)
 		return
 	}
-	if f := s.mirror.Abort(r.Context(), bridge, id, RequestIDFromContext(r.Context())); f != nil {
+	if f := s.mirror.Abort(r.Context(), link, id, RequestIDFromContext(r.Context())); f != nil {
 		writeMirrorFailure(w, r, f)
 		return
 	}
@@ -205,6 +205,7 @@ type mirrorHoldResponse struct {
 	State   string     `json:"state"`
 	Reasons []string   `json:"reasons"`
 	Since   *time.Time `json:"since"`
+	Epoch   *int64     `json:"epoch"`
 }
 
 // mirrorUsageResponse is the copy's verified bytes, each object once, and
@@ -256,6 +257,9 @@ func (s *Server) mirrorStatus(w http.ResponseWriter, r *http.Request) {
 		since := a.Hold.Since.UTC()
 		resp.LibraryHold.Since = &since
 	}
+	if a.Hold.Epoch != 0 {
+		resp.LibraryHold.Epoch = &a.Hold.Epoch
+	}
 	for _, u := range a.Bridges {
 		b := mirrorBridgeResponse{
 			BridgeID: u.BridgeID, VerifiedBytes: u.VerifiedBytes, Objects: u.Objects, Files: u.Files,
@@ -306,6 +310,11 @@ func (s *Server) mirrorRedeem(w http.ResponseWriter, r *http.Request) {
 	code, ok := mirror.DecodeRedeem(raw)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "bad_request", `the body must be {"code": "..."}`)
+		return
+	}
+	// The library hold first: a code is spent only while the hold admits.
+	if f := s.mirror.HoldRefusal(); f != nil {
+		writeMirrorFailure(w, r, f)
 		return
 	}
 	if !auth.ValidSyncCodeShape(code) {
@@ -387,7 +396,7 @@ func writeMirrorFailure(w http.ResponseWriter, r *http.Request, f *mirror.Failur
 			"the copy holds another version of that file")
 	case mirror.RefusalObjectCommitted:
 		writeError(w, http.StatusConflict, "object_committed",
-			"that object id names a published object, which no upload, commit or abort may take")
+			"that object id names an object already committed, which no upload or abort may take; its commit holds only while the file is at its version")
 	case mirror.RefusalReservationGone:
 		writeError(w, http.StatusGone, "reservation_gone",
 			"no upload is open for that object id; upload the file again without it")
@@ -400,6 +409,9 @@ func writeMirrorFailure(w http.ResponseWriter, r *http.Request, f *mirror.Failur
 	case mirror.RefusalRateLimited:
 		writeError(w, http.StatusTooManyRequests, "rate_limited",
 			"too many requests to the signer; retry after the Retry-After window")
+	case mirror.RefusalUnlinked:
+		writeError(w, http.StatusGone, "copy_unlinked",
+			"this home bridge's link to the copy has ended; link it again with a new sync code")
 	case mirror.RefusalMediaUnavailable:
 		writeErrorLog(w, r, http.StatusServiceUnavailable, "media_unavailable",
 			"the cloud copy cannot be reached now; ask again later", f.Err)
