@@ -65,3 +65,9 @@ Before the gate, on Go 1.27.3 with the release tags: the same 80 tests under `-r
 `TestNoDocblockNamesAnotherDeclaration`, `TestEveryCitedTestNameExists`, `TestNoBlankKeepers` and
 `TestEveryBackgroundGoroutineDrainsOnCleanup` among them; the pinned gofmt over the three
 changed files listed none.
+
+The gate at ea4244c8, the record's commit, in one build-slot session on Go 1.27.3: `make fmt`
+rewrote nothing; `make vet` clean on the host and for windows, darwin, linux/386 and linux/arm;
+`make docs-check` ok; `make test` with `TEST_PKGS='-count=1 ./...'`, 94 packages ok under
+`-race` (`cmd/bridge` 2,048 s of its 45m, `internal/manifest` 1,632 s, `internal/admin`
+1,438 s); `make build-all`, its build-tag check OK and six binaries.
