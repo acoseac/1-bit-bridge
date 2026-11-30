@@ -163,6 +163,9 @@ func TestADirectMediaVariableThatDoesNotParseFailsClosed(t *testing.T) {
 			if c.path != "directMedia.enabled" && c.path != "mirror.enabled" {
 				t.Setenv("BRIDGE_DIRECT_MEDIA_ENABLED", "true")
 			}
+			if c.path == "mirror.uploadHost" {
+				t.Setenv("BRIDGE_MIRROR_ENABLED", "true")
+			}
 			rec := loggingtest.Record(t)
 			cfg := loadAt(t, envSaveConfig(t, ""))
 			if msg := c.check(cfg); msg != "" {
@@ -171,8 +174,12 @@ func TestADirectMediaVariableThatDoesNotParseFailsClosed(t *testing.T) {
 			if !slices.Contains(cfg.DirectMediaEnvUnparsed(), c.path) {
 				t.Errorf("unparsed = %v, want %s among them", cfg.DirectMediaEnvUnparsed(), c.path)
 			}
-			if !slices.Contains(cfg.DirectMediaCannotRun(), c.path) {
-				t.Errorf("cannot run = %v, want %s among them", cfg.DirectMediaCannotRun(), c.path)
+			cannot := cfg.DirectMediaCannotRun()
+			if strings.HasPrefix(c.path, "mirror.") {
+				cannot = cfg.MirrorCannotRun()
+			}
+			if !slices.Contains(cannot, c.path) {
+				t.Errorf("cannot run = %v, want %s among them", cannot, c.path)
 			}
 			if !slices.Contains(cfg.envSet, c.path) {
 				t.Errorf("envSet = %v, want %s among them", cfg.envSet, c.path)
@@ -288,20 +295,23 @@ func TestTheDirectMediaShapeCheck(t *testing.T) {
 			}
 		})
 	}
-	// The upload host: required while the mirror is on, and never a host a
-	// capability URL cannot carry, whatever is on; the copy's own subset of
-	// what cannot run leaves the hosted half's leaves out.
+	// The upload host: required while the mirror is on, and judged by the
+	// mirror's check alone, so one that cannot run leaves the hosted half's
+	// policy current; the copy's own subset leaves the hosted half's leaves
+	// out.
 	for _, c := range []struct {
 		name          string
 		dm            DirectMediaConfig
 		mirror        MirrorConfig
 		want, mirrors []string
 	}{
-		{"mirror-only, no upload host", shared, MirrorConfig{Enabled: true}, []string{"mirror.uploadHost"}, []string{"mirror.uploadHost"}},
+		{"mirror-only, no upload host", shared, MirrorConfig{Enabled: true}, nil, []string{"mirror.uploadHost"}},
 		{"mirror-only, an upload host with a port", shared, MirrorConfig{Enabled: true, UploadHost: "upload.example:443"},
-			[]string{"mirror.uploadHost"}, []string{"mirror.uploadHost"}},
+			nil, []string{"mirror.uploadHost"}},
 		{"both off, an upload host that cannot run", DirectMediaConfig{}, MirrorConfig{UploadHost: "upload example"}, nil, nil},
-		{"hosted, an upload host that cannot run", hosted, MirrorConfig{UploadHost: "192.0.2.1"}, []string{"mirror.uploadHost"}, nil},
+		{"hosted, an upload host that cannot run", hosted, MirrorConfig{UploadHost: "192.0.2.1"}, nil, nil},
+		{"hosted and the mirror, an upload host that cannot run", hosted, MirrorConfig{Enabled: true, UploadHost: "192.0.2.1"},
+			nil, []string{"mirror.uploadHost"}},
 		{"hosted and the mirror, the hosted half's leaves broken",
 			with(hosted, func(d *DirectMediaConfig) { d.LibraryRoot, d.MetricsSocket = "", "" }),
 			MirrorConfig{Enabled: true, UploadHost: "upload.example"},
@@ -369,8 +379,8 @@ func TestADirectMediaVariableThatDoesNotParseIsNeverSaved(t *testing.T) {
 			if !rc.Load().DirectMedia.Enabled && !rc.Load().Mirror.Enabled {
 				t.Errorf("the holder no longer publishes %s on", leaf)
 			}
-			if got := loadAt(t, path); !slices.Contains(got.DirectMediaCannotRun(), leaf) {
-				t.Errorf("a reload with the variable: cannot run = %v, want %s", got.DirectMediaCannotRun(), leaf)
+			if got := loadAt(t, path); !slices.Contains(append(got.DirectMediaCannotRun(), got.MirrorCannotRun()...), leaf) {
+				t.Errorf("a reload with the variable: cannot run = %v %v, want %s", got.DirectMediaCannotRun(), got.MirrorCannotRun(), leaf)
 			}
 			clearDirectMediaEnv(t)
 			if got := loadAt(t, path); got.DirectMedia.Enabled || got.Mirror.Enabled {

@@ -103,7 +103,8 @@ func sameDirectMediaSettings(a, b *config.Config) bool {
 	}
 	x.SignerUID, y.SignerUID = nil, nil
 	return x == y && a.Mirror == b.Mirror &&
-		strings.Join(a.DirectMediaCannotRun(), ",") == strings.Join(b.DirectMediaCannotRun(), ",")
+		strings.Join(a.DirectMediaCannotRun(), ",") == strings.Join(b.DirectMediaCannotRun(), ",") &&
+		strings.Join(a.MirrorCannotRun(), ",") == strings.Join(b.MirrorCannotRun(), ",")
 }
 
 // directMediaCheck is the line for cfg and a reading s, by a process that
@@ -146,8 +147,16 @@ func directMediaCheck(cfg *config.Config, s *directmedia.Snapshot, root bool, re
 		on = append(on, "the mirror on")
 	}
 	said = append(said, reading+strings.Join(on, ", "))
-	if len(s.CannotRun) > 0 {
-		fail("cannot run: "+strings.Join(s.CannotRun, ", "),
+	// The reading's leaves, and the mirror's own, which only the mirror's
+	// check judges (an upload host that cannot run leaves a policy current).
+	cannot := slices.Clone(s.CannotRun)
+	for _, p := range cfg.MirrorCannotRun() {
+		if strings.HasPrefix(p, "mirror.") && !slices.Contains(cannot, p) {
+			cannot = append(cannot, p)
+		}
+	}
+	if len(cannot) > 0 {
+		fail("cannot run: "+strings.Join(cannot, ", "),
 			"set each through its BRIDGE_ variable, as the control plane does: a value that does not parse, white space alone included, fails closed")
 	}
 	if len(s.Owners) == 1 {

@@ -72,18 +72,25 @@ var mirrorLeaves = []string{
 }
 
 // MirrorCannotRun is the yaml path of each setting the copy's routes need
-// that cannot run (DirectMediaCannotRun's, among mirrorLeaves), sorted;
-// nil while the mirror is off or every one of them can run. Never a value.
+// that cannot run, sorted: the shared leaves DirectMediaCannotRun judges, a
+// mirror variable that does not parse, and mirror.uploadHost where it names
+// no host; nil while the mirror is off or every one of them can run. Never a
+// value. The mirror's own leaves are judged here alone, so one that cannot
+// run never leaves a hosted policy unvouched.
 func (c *Config) MirrorCannotRun() []string {
 	if !c.Mirror.Enabled {
 		return nil
 	}
 	var out []string
-	for _, p := range c.DirectMediaCannotRun() {
-		if slices.Contains(mirrorLeaves, p) {
+	for _, p := range append(c.DirectMediaCannotRun(), c.envUnparsed...) {
+		if slices.Contains(mirrorLeaves, p) && !slices.Contains(out, p) {
 			out = append(out, p)
 		}
 	}
+	if !hostCanRun(c.Mirror.UploadHost) && !slices.Contains(out, "mirror.uploadHost") {
+		out = append(out, "mirror.uploadHost")
+	}
+	slices.Sort(out)
 	return out
 }
 
@@ -208,14 +215,14 @@ func (c *Config) directMediaSignerUID() (int, bool) {
 // cannot run, sorted, never a value; nil while directMedia.enabled and
 // mirror.enabled are both off, or where every leaf can run. It is the
 // shape check of the plan's §4.9 and of the mirror-only start, and touches
-// nothing on disk: a variable that does not parse; stateDir empty, relative,
+// nothing on disk: a variable that does not parse, but a mirror leaf's
+// (MirrorCannotRun's); stateDir empty, relative,
 // too long or holding a NUL while either switch is on; libraryRoot empty or
 // equal to no library root, and metricsSocket empty, relative or past
 // sun_path, while directMedia.enabled is on (a copy-only tenant may leave
 // them empty); signerSocket empty, relative or past sun_path, signerUID
 // unset, and capabilityHost empty, while the resolver is on or the mirror
-// is; mirror.uploadHost empty while the mirror is on; and signerUID,
-// capabilityHost or mirror.uploadHost set to what no process or host can
+// is; and signerUID or capabilityHost set to what no process or host can
 // be, whatever else is on. A directory that is not there is the state's to
 // say (internal/directmedia), never the config's.
 func (c *Config) DirectMediaCannotRun() []string {
@@ -224,7 +231,7 @@ func (c *Config) DirectMediaCannotRun() []string {
 	if !hosted && !mirror {
 		return nil
 	}
-	out := slices.Clone(c.envUnparsed)
+	out := slices.DeleteFunc(slices.Clone(c.envUnparsed), func(p string) bool { return strings.HasPrefix(p, "mirror.") })
 	add := func(path string) {
 		if !slices.Contains(out, path) {
 			out = append(out, path)
@@ -250,9 +257,6 @@ func (c *Config) DirectMediaCannotRun() []string {
 	}
 	if (dm.CapabilityHost != "" || signer) && !hostCanRun(dm.CapabilityHost) {
 		add("directMedia.capabilityHost")
-	}
-	if (c.Mirror.UploadHost != "" || mirror) && !hostCanRun(c.Mirror.UploadHost) {
-		add("mirror.uploadHost")
 	}
 	slices.Sort(out)
 	if len(out) == 0 {
