@@ -148,6 +148,71 @@ func TestServeRedeemsTheSyncCodeTheCLIIssued(t *testing.T) {
 	}
 }
 
+// TestAMirrorOnlyTenantHoldsTheSignersAnswersToItsHosts: with direct media
+// off and the copy route on, serve still holds every capability the signer
+// answers to its host and its expiry's bounds: an upload capability on the
+// media host or past its bound, and a read capability on the upload host or
+// expired, are each 503 media_unavailable, and the answers on their own
+// hosts within their bounds are served.
+func TestAMirrorOnlyTenantHoldsTheSignersAnswersToItsHosts(t *testing.T) {
+	dir, trust, put := trustedStateDir(t)
+	put(directmedia.MarkerFile, map[string]any{"schema": 1, "migration": "local", "since": "2026-11-24T11:00:00Z"})
+	put(directmedia.HoldFile, holdFileDoc(1, "active", nil, 1))
+	setMirrorOnly(t, dir)
+	sig := directmediatest.Start(t)
+	cfgPath := writeValidConfig(t)
+	full := pairFull(t, cfgPath)
+	opts := serveOpts{configPath: cfgPath, addrOverride: "127.0.0.1:0", tailscaleCLI: noTailscaleCLI(),
+		directMedia: directMediaWiring{Trust: trust},
+		mirror:      mirrorWiring{Signer: &directmedia.Signer{Socket: sig.Socket, UID: os.Getuid()}}}
+	s := launchServe(t, func(ctx context.Context, stdout, stderr io.Writer) int {
+		return runServe(ctx, opts, stdout, stderr)
+	})
+	code, _ := pairSync(t, cfgPath, "home")
+	redeemed := callServed(t, s, "POST", "/v1/mirror/redeem", "", `{"code":"`+code+`"}`)
+	syncToken, _ := redeemed.field(t, "token").(string)
+	if redeemed.status != 200 || syncToken == "" {
+		t.Fatalf("the redemption: %d %s", redeemed.status, redeemed.body)
+	}
+	sha := strings.Repeat("e", 64)
+	now := time.Now().UTC()
+	soon, late, past := now.Add(5*time.Minute).Format(time.RFC3339), now.Add(time.Hour).Format(time.RFC3339), now.Add(-time.Minute).Format(time.RFC3339)
+	refused := func(what string, a servedAnswer) {
+		t.Helper()
+		if a.status != 503 || a.header.Get(directmedia.HeaderErrorCode) != "media_unavailable" {
+			t.Fatalf("%s: %d %s, want 503 media_unavailable", what, a.status, a.body)
+		}
+	}
+	upload := `{"root":"Music","path":"A/1.flac","version":"v1","size":1234,"sha256":"` + sha + `"}`
+	for _, c := range []struct{ what, url, expiry string }{
+		{"an upload capability on the media host", "https://media.example/u?t=1", soon},
+		{"an upload capability past its bound", "https://upload.example/u?t=1", late},
+	} {
+		sig.Program(directmediatest.Answer{Status: 200, Body: `{"objectId":"obj-1","url":"` + c.url + `","expiresAt":"` + c.expiry + `","partSize":33554432}`})
+		refused(c.what, callServed(t, s, "POST", "/v1/mirror/upload", syncToken, upload))
+	}
+	sig.Program(directmediatest.Answer{Status: 200, Body: `{"objectId":"obj-1","url":"https://upload.example/u?t=1","expiresAt":"` + soon + `","partSize":33554432}`})
+	if up := callServed(t, s, "POST", "/v1/mirror/upload", syncToken, upload); up.status != 200 || up.field(t, "url") != "https://upload.example/u?t=1" {
+		t.Fatalf("the upload on its own host: %d %s", up.status, up.body)
+	}
+	sig.Program(directmediatest.Answer{Status: 200, Body: `{"state":"verified","size":1234,"sha256":"` + sha + `"}`})
+	if cm := callServed(t, s, "POST", "/v1/mirror/commit", syncToken, `{"objectId":"obj-1","root":"Music","path":"A/1.flac","version":"v1","size":1234,"sha256":"`+sha+`"}`); cm.status != 200 {
+		t.Fatalf("the commit: %d %s", cm.status, cm.body)
+	}
+	media := `{"bridgeId":"home","root":"Music","path":"A/1.flac","version":"v1"}`
+	for _, c := range []struct{ what, url, expiry string }{
+		{"a read capability on the upload host", "https://upload.example/m?t=1", soon},
+		{"an expired read capability", "https://media.example/m?t=1", past},
+	} {
+		sig.Program(directmediatest.Answer{Status: 200, Body: `{"url":"` + c.url + `","expiresAt":"` + c.expiry + `","size":1234}`})
+		refused(c.what, callServed(t, s, "POST", "/v1/mirror/media-url", full, media))
+	}
+	sig.Program(directmediatest.Answer{Status: 200, Body: `{"url":"https://media.example/m?t=1","expiresAt":"` + soon + `","size":1234}`})
+	if mu := callServed(t, s, "POST", "/v1/mirror/media-url", full, media); mu.status != 200 || mu.field(t, "url") != "https://media.example/m?t=1" {
+		t.Fatalf("the media URL on its own host: %d %s", mu.status, mu.body)
+	}
+}
+
 // hostedTenant is one run of a tenant with a hosted library, its copy route
 // on or off.
 type hostedTenant struct {
