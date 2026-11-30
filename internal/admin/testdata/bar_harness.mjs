@@ -5241,11 +5241,13 @@ const focusName = () => { const f = document.activeElement; return f === documen
 // openerOf is the bar's link to /now.
 const openerOf = (r) => findAll(r.bar, (n) => n.tagName === "A" && n.getAttribute("href") === "/now")[0] || null;
 
-// nowRoutes is the page as route() leaves it for the bar: a player view named
-// for the route it renders, the bar told (syncNow), and what player.css draws
-// on each page, which no script here computes: on Now Playing every control
-// and neither More nor the opener; on another page the opener, and where the
-// bar is one row (`row`) More, with the row's folded controls behind it.
+// nowRoutes is the page as a route or a swap of main leaves it for the bar: a
+// player view named for the route it renders, the bar told (syncNow) with the
+// focus where the case put it (route() moves it to its heading first, a swap
+// to its own), and what player.css draws on each page, which no script here
+// computes: on Now Playing every control and neither More nor the opener; on
+// another page the opener, and where the bar is one row (`row`) More, with
+// the row's folded controls behind it.
 async function nowRoutes(r, { row, folds }) {
   const np = await import(new URL("nowplaying.js", dirURL));
   const view = document.createElement("div");

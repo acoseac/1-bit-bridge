@@ -78,9 +78,10 @@ export function mount() {
   refs.open = link("/now", { class: "np-open", attrs: { "aria-label": "Now playing" } });
   refs.open.hidden = true;
   // Where the opener covers the words the title is its words alone, never a
-  // second link under it; elsewhere, and on /now, its album's (titleLinked).
+  // second link under it nor read twice; elsewhere, and on /now, its album's
+  // (paintTitle).
   refs.row = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 768px), (any-pointer: coarse)") : null;
-  refs.row?.addEventListener?.("change", () => render());
+  refs.row?.addEventListener?.("change", () => keepFocus(render));
   refs.title = el("span", { class: "np-title" });
   refs.sub = el("span", { class: "np-sub" });
   refs.prev = iconButton("Previous", "prev", () => onPrevious());
@@ -229,12 +230,18 @@ export function mount() {
   if (main && typeof MutationObserver === "function") new MutationObserver(() => syncNow()).observe(main, { childList: true });
 
   // A click outside the open menu or the open queue closes it, as Escape
-  // does; a click on its own button is that button's toggle (C8).
+  // does; a click on its own button is that button's toggle (C8). It is heard
+  // on its way down (the capture phase), before what it lands on: the phone's
+  // hamburger stops its own click, and a panel, which stands above the shell's
+  // top bar, left open covered the drawer it opens (CON025).
   document.addEventListener("click", (e) => {
     const t = e.target;
     if (!refs.menu.hidden && !refs.menu.contains(t) && !refs.output.contains(t)) closeMenu();
     if (!refs.panel.hidden && !refs.panel.contains(t) && !refs.queueBtn.contains(t)) closeQueue();
-  });
+  }, true);
+  // A page the back/forward cache keeps is shown again as it was left, so it
+  // is left with no panel open and More folded (CON025).
+  window.addEventListener("pagehide", () => keepFocus(dock));
 
   audio.subscribe(() => render());
   out()?.subscribe(() => render());
@@ -247,26 +254,77 @@ function setMore(open) {
   refs.more.setAttribute("aria-expanded", String(open));
 }
 
+/** The menu and the queue closed and More folded, each aria-expanded with them. */
+function dock() {
+  closeMenu();
+  closeQueue();
+  setMore(false);
+}
+
+/**
+ * Runs a change that can hide, fold or take out the node holding the focus
+ * (CON025): the menu and the queue, which close, the controls the row folds
+ * behind More, More where the three zones do not draw it, and the title's
+ * album link where it becomes words under the opener. A focus left on such a
+ * node goes to a control the bar shows: the closed panel's own button, else
+ * the opener where the title was, else More, which holds what the row folds,
+ * else Play, else Output. A focus elsewhere, on a node still shown, or taken
+ * by something else meanwhile stays where it is.
+ */
+function keepFocus(change) {
+  const had = document.activeElement;
+  const from = had && [refs.panel, refs.menu, refs.title, bar].find((n) => n.contains(had));
+  change();
+  const now = document.activeElement;
+  if (!from || (now && now !== had && now !== document.body) || shown(had)) return;
+  [from === refs.panel && refs.queueBtn, from === refs.menu && refs.output, from === refs.title && refs.open, refs.more, refs.play, refs.output]
+    .find((n) => n && shown(n))?.focus();
+}
+
+/** Whether a browser lays the node out: in the document, with a box. */
+const shown = (n) => n.isConnected && n.getClientRects().length > 0;
+
 let nowShown = false;
 
 /**
  * Whether the page is Now Playing (CON025), read from the view route() names,
  * which boot.js asks at every route and a swap of main asks too. Entering or
- * leaving it folds More and closes the menu and the queue, each aria-expanded
- * with them, and the title is drawn again for the layout.
+ * leaving it docks the bar (dock), and the title is drawn again for the
+ * layout, the focus kept on what the bar shows (keepFocus).
  */
 export function syncNow() {
   const now = document.getElementById("player-view")?.getAttribute("data-view") === "now";
   if (!bar || now === nowShown) return;
   nowShown = now;
-  closeMenu();
-  closeQueue();
-  setMore(false);
-  render();
+  keepFocus(() => {
+    dock();
+    render();
+  });
 }
 
 /** The title is its album's link but where the opener covers the words. */
 const titleLinked = () => nowShown || !refs.row?.matches;
+
+/**
+ * The title's words: its album's link but where the opener covers them
+ * (titleLinked), there out of the accessibility tree while the opener names
+ * their track (`named`), so they are read once (CON025). A link already drawn
+ * is kept and moved to the album, so what playback repaints leaves the focus
+ * on it.
+ */
+function paintTitle(name, albumId, named) {
+  const href = albumId && titleLinked() ? `/album/${albumId}` : "";
+  const a = refs.title.firstChild?.tagName === "A" ? refs.title.firstChild : null;
+  if (href && a) {
+    if (a.getAttribute("href") !== href) a.setAttribute("href", href);
+    if (a.textContent !== name) a.textContent = name;
+  } else {
+    clear(refs.title);
+    refs.title.appendChild(href ? link(href, { text: name }) : document.createTextNode(name));
+  }
+  if (named && !titleLinked()) refs.title.setAttribute("aria-hidden", "true");
+  else refs.title.removeAttribute("aria-hidden");
+}
 
 function nameOpener(title) {
   refs.open.setAttribute("aria-label", title ? `Now playing: «${title}»` : "Now playing");
@@ -772,11 +830,10 @@ function clockTime(iso) {
 function paintBridgeTrack(o) {
   const st = o.state;
   const t = st?.track || null;
-  clear(refs.title);
   if (!t) {
     paintArt(null);
     nameOpener("");
-    refs.title.appendChild(document.createTextNode(st?.length > 0 ? "Stopped" : WORDS.nothing));
+    paintTitle(st?.length > 0 ? "Stopped" : WORDS.nothing, null, false);
     refs.sub.textContent = st?.length > 0 ? `${st.length} in the bridge's queue` : "";
     refs.chip.textContent = "";
     return;
@@ -788,7 +845,7 @@ function paintBridgeTrack(o) {
   // track, the catalog no longer having it.
   paintArt(entry?.track ? { url: coverURL(entry.track, 500) } : entry ? { url: null } : null);
   const name = t.named ? (t.title || t.path) : (t.path || "A track this library does not name");
-  refs.title.appendChild(albumId && titleLinked() ? link(`/album/${albumId}`, { text: name }) : document.createTextNode(name));
+  paintTitle(name, albumId, true);
   nameOpener(name);
   refs.sub.textContent = [t.artist, t.album].filter(Boolean).join(" — ");
   refs.chip.textContent = signalChip(t, st.signal);
@@ -836,8 +893,7 @@ function paintArt(cover) {
 
 function paintEmpty() {
   paintArt(null);
-  clear(refs.title);
-  refs.title.appendChild(document.createTextNode(WORDS.nothing));
+  paintTitle(WORDS.nothing, null, false);
   refs.sub.textContent = "";
   refs.chip.textContent = "";
 }
@@ -849,11 +905,11 @@ function paintTrack(s) {
   // included (a queue this browser took from the bridge's player); any other
   // takes the cover the queue was started with (B1021).
   paintArt({ url: t.artworkMBID !== undefined ? coverURL(t, 500) : s.albumArt });
-  clear(refs.title);
   const name = t.title || t.path;
-  refs.title.appendChild(t.albumId && titleLinked() ? link(`/album/${t.albumId}`, { text: name }) : document.createTextNode(name));
+  paintTitle(name, t.albumId, true);
   nameOpener(name);
-  refs.sub.textContent = t.artist || "";
+  // The artist and the album where the row supplies them (CON025).
+  refs.sub.textContent = [t.artist, t.album].filter(Boolean).join(" — ");
   refs.chip.textContent = formatChip(t);
 }
 

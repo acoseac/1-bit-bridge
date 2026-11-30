@@ -1854,6 +1854,13 @@ body:has(#player-view[data-view="now"]) .np-art {
 body:has(#player-view[data-view="now"]) .np-art img {
   width: min(100cqw, 100cqh); height: min(100cqw, 100cqh); border-radius: var(--cover-radius); box-shadow: var(--cover-ring);
 }
+/* An album with no cover: its mark on the square the cover would take, the
+ * cover's ground, radius and ring, the mark as faint as the pages' own. */
+body:has(#player-view[data-view="now"]) .np-art.cover-empty::after {
+  width: min(100cqw, 100cqh); height: min(100cqw, 100cqh); margin: auto; font-size: min(20cqw, 20cqh);
+  opacity: 1; color: color-mix(in srgb, var(--fg-muted) 35%, transparent);
+  background: var(--bg-elev); border-radius: var(--cover-radius); box-shadow: var(--cover-ring);
+}
 body:has(#player-view[data-view="now"]) .np-meta { grid-area: meta; }
 /* The title three lines at most, the album's link over its block. */
 body:has(#player-view[data-view="now"]) .np-title {
@@ -1861,6 +1868,9 @@ body:has(#player-view[data-view="now"]) .np-title {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3;
 }
 body:has(#player-view[data-view="now"]) .np-title a::after { content: ""; position: absolute; inset: 0; }
+/* The link's focus ring around the title's block, which its clip does not reach. */
+body:has(#player-view[data-view="now"]) .np-title:has(a:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+body:has(#player-view[data-view="now"]) .np-title a:focus-visible { outline: none; }
 body:has(#player-view[data-view="now"]) :is(.np-sub, .np-notice) { font-size: var(--text-sm); }
 body:has(#player-view[data-view="now"]) .np-chip { grid-area: chip; }
 body:has(#player-view[data-view="now"]) .np-transport { grid-area: ctl; justify-content: center; gap: var(--space-3); }
@@ -1885,15 +1895,19 @@ body:has(#player-view[data-view="now"]) .npbar-empty[data-output="browser"] :is(
     grid-template-areas: "art . . . . . ." "art meta meta meta meta meta meta" "art chip chip chip chip chip chip"
       "art scrub scrub scrub scrub scrub scrub" "art ctl ctl ctl ctl ctl ctl" "art . q o m v ." "art . . . . . .";
   }
-  body:has(#player-view[data-view="now"]) .np-art { margin-inline-end: var(--space-6); }
+  /* The gap inside the cover's column: a box the column's width (above) with
+   * a margin past it reached the words. */
+  body:has(#player-view[data-view="now"]) .np-art { width: auto; margin-inline-end: var(--space-6); }
 }
 /* 500px tall or less: the cover small beside the words, one row of them, the
- * chip, the times, then the transport over the extras, each centred; from
- * 560px wide, which holds the bridge's six buttons and three extras at a
- * finger's floors (500px), one row of both. */
+ * chip, the times, then the transport over the extras, each centred, and the
+ * rows centred where they fit, from the top where they do not, so the scroll
+ * reaches them all; from 560px wide, which holds the bridge's six buttons and
+ * three extras at a finger's floors (500px), one row of both. */
 @media (max-height: 500px) {
   body:has(#player-view[data-view="now"]) .npbar {
-    grid-template-columns: minmax(0, 1fr) repeat(5, auto) minmax(0, 1fr); grid-template-rows: repeat(5, auto); align-content: center;
+    grid-template-columns: minmax(0, 1fr) repeat(5, auto) minmax(0, 1fr); grid-template-rows: repeat(5, auto);
+    align-content: center; align-content: safe center;
     grid-template-areas: "now now now now now now now" "chip chip chip chip chip chip chip"
       "scrub scrub scrub scrub scrub scrub scrub" "ctl ctl ctl ctl ctl ctl ctl" ". . q o m v .";
   }
