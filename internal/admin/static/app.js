@@ -8103,11 +8103,12 @@ function renderPlayerOutputRunning(run) {
 }
 
 // renderPlayerOutputTransports paints each transport's row: whether it plays,
-// and the three facts it rests on.
+// and the three facts it rests on (what the DAC takes, what it is set to, the
+// rates it plays at).
 function renderPlayerOutputTransports(transports) {
   const body = document.getElementById("player-output-transports");
   if (!body) return;
-  const names = { pcm: "PCM", dop: "DoP", native: "Native DSD" };
+  const names = { pcm: "PCM", dop: "DoP", native: "Native DSD", converted: "DSD converted to PCM" };
   body.replaceChildren();
   for (const t of transports) {
     const tr = document.createElement("tr");
@@ -8120,7 +8121,7 @@ function renderPlayerOutputTransports(transports) {
       name.appendChild(note);
     }
     tr.appendChild(name);
-    for (const text of [t.plays ? "yes" : "no", t.capable, t.mode, t.approved.length ? t.approved.join(", ") : "none"]) {
+    for (const text of [t.plays ? "yes" : "no", t.capable, t.mode, t.rates.length ? t.rates.join(", ") : "none"]) {
       const td = document.createElement("td");
       td.textContent = text;
       tr.appendChild(td);
@@ -8430,6 +8431,7 @@ const PLAYER_TONE_WORDS = {
   start_waiting: "The player is about to play.",
   session_holds: "The player holds its DAC.",
   tone_playing: "A test tone is playing already: stop it first, or wait for its end.",
+  check_running: "The player's DSD check is playing on the DAC: try again once it ends.",
   request_ended: "The tone's request ended, and the tone with it.",
   played: "The tone played to its end.",
   preempted: "The player started to play, and the tone stopped.",
@@ -9950,8 +9952,11 @@ function boostNavigate(href) {
 function wireBoostRouter() {
   if (!BOOST_ENABLED) return;
 
-  // Delegated click on the persistent nav. Player-internal links
-  // (a[data-route]) are boot.js's job and are not matched here.
+  // Delegated click on the persistent nav. A player link (a[data-route]) is
+  // boot.js's job where the page holds a player view, and this handler leaves
+  // it there whichever of the two listeners the click reaches first (CON025):
+  // boot.js's module adds its own as it loads, before this one, by the
+  // scripts' load order alone.
   document.addEventListener("click", (e) => {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     // The persistent nav, plus any link that opts in with data-boost.
@@ -9962,8 +9967,17 @@ function wireBoostRouter() {
     // that handler routes every match through the player and /upload is not a
     // player path (PLAYER_HEADS). So such a link was a full page load, which
     // tears down the persistent DOM and stops playback.
-    const a = e.target.closest("#primary-nav a, .subnav a, a[data-boost]");
+    //
+    // And a player link on a page with no player view: the now-playing bar's
+    // title and cover on an operator page, which boot.js leaves to this
+    // router (B1061), so the album they name is swapped in, the bar and its
+    // audio element playing on.
+    const a = e.target.closest("#primary-nav a, .subnav a, a[data-boost], a[data-route]");
     if (!a) return;
+    // Where a player view renders the player's routes, a player link is
+    // boot.js's to route: taken here, it was a fetch of its page and a swap of
+    // the view, with boot.js's place and route never run.
+    if (a.hasAttribute("data-route") && document.getElementById("player-view")) return;
     // Respect a link that explicitly opens elsewhere or downloads — a boost
     // swap would wrongly load it in place. None ship in the nav today; this
     // keeps the router correct if one is ever added.
@@ -9974,6 +9988,11 @@ function wireBoostRouter() {
     // A hash on the current page (Settings jump list) is not a navigation.
     if (url.pathname === location.pathname && url.hash) return;
     if (url.href === location.href) { e.preventDefault(); return; }
+    // The outgoing player's place, written into its own entry before this swap
+    // takes the click (CON025): boot.js writes it from its own listener only
+    // where that listener hears the click before this one, since a click
+    // prevented here it leaves alone.
+    window.__player?.savePlace?.();
     e.preventDefault();
     boostNavigate(url.href);
   });

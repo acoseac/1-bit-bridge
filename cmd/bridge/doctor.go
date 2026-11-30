@@ -247,7 +247,7 @@ func runFixes(w io.Writer, r *doctor.Report, d doctor.Deps) {
 // advises (B1022FU): `bridge output dac inspect`, run as printed, resolves a
 // config of its own. The launcher's row and the console's doctor name none.
 func buildDoctorDeps(cfgPath string) doctor.Deps {
-	return buildDoctorDepsRun(context.Background(), cfgPath, cfgPath, false, doctorDACHost(), doctorLogs{host: hostLogs()}, cliRootProbes.BeginRun())
+	return buildDoctorDepsRun(context.Background(), cfgPath, cfgPath, false, doctorDACHost(), doctorLogs{host: hostLogs()}, cliRootProbes.BeginRun(), nil)
 }
 
 // inContainerFunc is fsutil.InContainer, a seam so a test decides the
@@ -293,7 +293,7 @@ var cliRootProbes = doctor.NewRootProbes()
 // run of the CLI's works on the library roots (cliRootProbes) that no caller
 // stops.
 func buildDoctorDepsWith(cfgPath string, absentIsPreSetup bool, dacHost dacAccessHost, logs doctorLogs) doctor.Deps {
-	return buildDoctorDepsRun(context.Background(), cfgPath, "", absentIsPreSetup, dacHost, logs, cliRootProbes.BeginRun())
+	return buildDoctorDepsRun(context.Background(), cfgPath, "", absentIsPreSetup, dacHost, logs, cliRootProbes.BeginRun(), nil)
 }
 
 // buildDoctorDepsRun is buildDoctorDepsWith as run, a run of a runner's works
@@ -302,7 +302,10 @@ func buildDoctorDepsWith(cfgPath string, absentIsPreSetup bool, dacHost dacAcces
 // is one of those works (loadDoctorConfig), and the Deps carry the run, so
 // every check that touches a root waits on the same runner's works. typed is
 // the --config the checklist's advice names, "" for none (buildDoctorDeps).
-func buildDoctorDepsRun(ctx context.Context, cfgPath, typed string, absentIsPreSetup bool, dacHost dacAccessHost, logs doctorLogs, run *doctor.ProbeRun) doctor.Deps {
+// dm, the console's alone, is the serving process's direct-media line, given
+// the config this run loaded, nil where it loaded none, and installed either
+// way; nil is bridge doctor's own reading (doctorDirectMedia).
+func buildDoctorDepsRun(ctx context.Context, cfgPath, typed string, absentIsPreSetup bool, dacHost dacAccessHost, logs doctorLogs, run *doctor.ProbeRun, dm servingDirectMedia) doctor.Deps {
 	lf := logs.choose()
 	d := doctor.Deps{
 		RootProbes: run,
@@ -448,6 +451,14 @@ func buildDoctorDepsRun(ctx context.Context, cfgPath, typed string, absentIsPreS
 			// playback (B676): bridge doctor's own, beside the running
 			// bridge's groups, or the serving process's, in the console.
 			d.PlayerDAC = doctorPlayerDAC(cfg, dacHost)
+			// The direct-media settings and state (backlog B1004 PR 3a):
+			// bridge doctor's reading taken now, or the console's, the state
+			// serve's reader published, beside this run's config.
+			if dm != nil {
+				d.DirectMedia = dm(cfg)
+			} else {
+				d.DirectMedia = doctorDirectMedia(cfg)
+			}
 			// Where the console answers (backlog B989): bridge doctor asks the
 			// running bridge, and reads the file and its own environment
 			// apart; the console's doctor hands its own process's state
@@ -587,6 +598,11 @@ func buildDoctorDepsRun(ctx context.Context, cfgPath, typed string, absentIsPreS
 	// line: there is no config for serve to refuse.
 	if d.ConfigFile.LoadErr != nil {
 		d.DataDirPreparation = doctorDataDirNotChecked(d.ConfigFile)
+	}
+	// The console's direct-media line is serve's state, whatever the file
+	// says now: a run that loaded no config still carries it.
+	if dm != nil && d.DirectMedia == nil {
+		d.DirectMedia = dm(nil)
 	}
 	return d
 }
@@ -1155,9 +1171,10 @@ func adminDoctorRunnerFor(cfgPath string, ownedPorts []int, checklist func(conte
 }
 
 // adminDoctorRunnerForServing is adminDoctorRunnerFor with the serving
-// process's home-network socket, serve's (adminDoctorRunnerServing).
-func adminDoctorRunnerForServing(cfgPath string, ownedPorts []int, checklist func(context.Context) []doctor.Check, dacHost dacAccessHost, logs logsHost, lan func() admin.ConsoleLANState) func(context.Context) *admin.DoctorReport {
-	return adminDoctorRunnerServing(cfgPath, ownedPorts, checklist, dacHost, logs, doctor.NewRootProbes(), lan)
+// process's home-network socket and direct-media state, serve's
+// (adminDoctorRunnerServing).
+func adminDoctorRunnerForServing(cfgPath string, ownedPorts []int, checklist func(context.Context) []doctor.Check, dacHost dacAccessHost, logs logsHost, lan func() admin.ConsoleLANState, dm servingDirectMedia) func(context.Context) *admin.DoctorReport {
+	return adminDoctorRunnerServing(cfgPath, ownedPorts, checklist, dacHost, logs, doctor.NewRootProbes(), lan, dm)
 }
 
 // adminDoctorRunnerWith is adminDoctorRunnerFor over probes, the runner's
@@ -1169,16 +1186,18 @@ func adminDoctorRunnerForServing(cfgPath string, ownedPorts []int, checklist fun
 // Each run is stopped by its request's context. A test hands it probes whose
 // roots it stands in for.
 func adminDoctorRunnerWith(cfgPath string, ownedPorts []int, checklist func(context.Context) []doctor.Check, dacHost dacAccessHost, logs logsHost, probes *doctor.RootProbes) func(context.Context) *admin.DoctorReport {
-	return adminDoctorRunnerServing(cfgPath, ownedPorts, checklist, dacHost, logs, probes, nil)
+	return adminDoctorRunnerServing(cfgPath, ownedPorts, checklist, dacHost, logs, probes, nil, nil)
 }
 
 // adminDoctorRunnerServing is adminDoctorRunnerWith with the serving
 // process's home-network socket (backlog B989): lan, when set, is that
 // socket's state now, which the console's doctor reports beside what the
-// file says now; nil reports nothing of it.
-func adminDoctorRunnerServing(cfgPath string, ownedPorts []int, checklist func(context.Context) []doctor.Check, dacHost dacAccessHost, logs logsHost, probes *doctor.RootProbes, lan func() admin.ConsoleLANState) func(context.Context) *admin.DoctorReport {
+// file says now; nil reports nothing of it. dm, when set, is the serving
+// process's direct-media line (servingDirectMediaCheck); nil is a reading of
+// the console doctor's own, as bridge doctor's.
+func adminDoctorRunnerServing(cfgPath string, ownedPorts []int, checklist func(context.Context) []doctor.Check, dacHost dacAccessHost, logs logsHost, probes *doctor.RootProbes, lan func() admin.ConsoleLANState, dm servingDirectMedia) func(context.Context) *admin.DoctorReport {
 	return func(ctx context.Context) *admin.DoctorReport {
-		d := buildDoctorDepsRun(ctx, cfgPath, "", false, dacHost, doctorLogs{host: logs, console: true}, probes.BeginRun())
+		d := buildDoctorDepsRun(ctx, cfgPath, "", false, dacHost, doctorLogs{host: logs, console: true}, probes.BeginRun(), dm)
 		d.OwnedPorts = ownedPorts
 		// From what the run's own load set (the port, the posture), never a
 		// second load, which could wait on a root the run's works bound.
