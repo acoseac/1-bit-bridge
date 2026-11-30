@@ -1,15 +1,16 @@
 ## 2026-11-30 — B728 B12 PR 4a: the check's gate tests wait for its reading's count
 
-Branch `feat/b12-pr4-check-routes` (PR #1564), head `6d122d3f` before this entry's two commits:
-`5d52f992`, the tests, and this entry's, which adds it beside the rule's words. CI's gate on
-the PR's merge ref (`6d122d3f` with main's `230e2cbf`; run 46320472764, job `test -race
-(rest)`) failed six cases of `internal/player/playback/dsd_check_gate_test.go`, each a count
-read right after a refused check: `TestTheChecksGateReadsTheDeviceSlot/the_gate_shut_for_an_output_gone`,
+Branch `feat/b12-pr4-check-routes` (PR #1564), head `6d122d3f` before this entry's commits: the
+tests, `5d52f992` and `15a8e9fe`, `9a733815`, which added it beside the rule's words, and the
+one that corrects it. CI's gate on the PR's merge ref (`6d122d3f` with main's `230e2cbf`; run
+46320472764, job `test -race (rest)`) failed six cases of
+`internal/player/playback/dsd_check_gate_test.go`. Five were a count read right after a refused
+check, each "N goroutines and 0 writes counted": `TestTheChecksGateReadsTheDeviceSlot/the_gate_shut_for_an_output_gone`,
 `TestTheCheckWaitsForAProbeOrAToneAmongTheWaiters/a_probe_past_ProbeWait`, both repetition
 cases of `TestAnEndedRequestAdmitsNothing` and one of
-`TestAStopBeforeTheSlotIsTakenEndsTheAdmission` (its repetition 14), each "N goroutines and 0
-writes counted", and the count of a check waiting for the slot, two where one was wanted. Each
-had passed in the runs made before.
+`TestAStopBeforeTheSlotIsTakenEndsTheAdmission` (its repetition 14). The sixth came before any
+answer: it counted two goroutines while a check still waited for the slot, where the check's one
+was wanted. Each had passed in the runs made before.
 
 ### The cause
 
@@ -20,7 +21,8 @@ answer on a buffered channel and then returns, and `spawn` counts a goroutine un
 returned (`backend.go:816`; `counted`'s deferred step, `:840`). So the admission can take the
 answer, refuse and return, and its caller read `Running`, while the reading's goroutine is
 between its send and its count's return. Under the race detector's load on CI's runner that
-window was open for six cases at once. It is the window the entry of 2026-11-24 named
+window was open in five cases at a refusal and, in the sixth, while a check still waited for the
+slot. It is the window the entry of 2026-11-24 named
 (`ops/engineering-log/2026-11/2026-11-24-b728-b12-pr-4a-cancelled-refusal--feat-b12-pr4-check-routes.md:81`,
 backlog B1067).
 
@@ -53,6 +55,13 @@ stays as it is.
 - The drain still fails a refusal that keeps its count: with `Check`'s deferred `leave` removed
   by an overlay, `Wait` answered "1 goroutines still run" in each case sampled, the bubbled one
   at once on the bubble's clock and the others at the 10 s bound.
+- `15a8e9fe`: where the fixture refuses before any reading can be spawned, nothing is counted at
+  the refusal itself, read before the drain (`unread`): the three refusals `Check` makes before
+  it counts anything (the gate table's rows say which), both requests ended before `Check`, and
+  a new case, a live request whose stop signal is closed before `Check`, refused `stop`. The
+  request ended during its reading reads the backend twice, changing nothing: at the refusal,
+  the tone in the slot, no record, check or waiter and the reading alone counted; then, the
+  reading let go and joined, the same with nothing counted, the tone cleared only after.
 
 ### The rule
 
@@ -65,21 +74,32 @@ reading's return.
 
 On go1.27.3, under `-race`, the release tags, `TMPDIR` and `GOTMPDIR` under the worktree's `.tmp`.
 
-- The window forced, by an overlay that edits nothing tracked: the reading, once it has sent its
-  answer, is held before its goroutine returns until the count is next read (`Running` or
-  `Stats` after the read, `Wait` at its start), or 300 pulses of 1 ms have passed, every channel
-  it waits on made by a goroutine outside any bubble, so the hold never blocks durably in one.
-  At `6d122d3f`'s tests 32 of the file's 43 cases failed, as predicted, each with CI's shape: 19
-  of `TestTheChecksGateReadsTheDeviceSlot` (every refusal past the reading), the four waiting
-  cases ("2 goroutines counted"), both repetition cases of `TestAnEndedRequestAdmitsNothing`,
-  both cases of `TestTheChecksCountIsGivenBackOnEveryWayOut`, both of
-  `TestAStopBeforeTheSlotIsTakenEndsTheAdmission` and the three of
-  `TestTheSlotsBoundKeepsTheRefusalsOrder`, each loop at every repetition; the 11 that passed
-  are refused before the reading, admitted, or the held-reading case. With the change, none.
-  With one piece of the change put back in a copy of the test file each: `slotAsIs` read at the
-  refusal, 26 (the 32 but the four waiting cases, whose reading had returned at their wait, and
-  the two direct reads); the waiting cases read without `synctest.Wait`, those four; the two
-  direct reads at once, those two.
+- The window forced by a handshake, an overlay that edits nothing tracked: each reading on a
+  backend its case armed gets a gate of its own before its send and is held there, before its
+  goroutine returns, until the test lets it go, by no other release: at `6d122d3f`'s tests by
+  the count's read (`Running` or `Stats` after the read, or `Wait`); at the head by `Wait`
+  alone, once it has read `b.zero` and `b.live`, after which it must return, and in the four
+  waiting cases at a named point just before `synctest.Wait`. A watchdog lets a reading go past
+  10 s and fails its case by name. The 32 cases that read the count after a reading, predicted
+  before the run and each run alone by its pattern, at `6d122d3f`'s tests each failed for its
+  predicted count and nothing else: "1 goroutines and 0 writes counted" once in 24 cases (19 of
+  `TestTheChecksGateReadsTheDeviceSlot`, both of `TestTheChecksCountIsGivenBackOnEveryWayOut`,
+  and three single cases of `TestAStopBeforeTheSlotIsTakenEndsTheAdmission` and
+  `TestTheSlotsBoundKeepsTheRefusalsOrder`) and at all 32 repetitions of the four repetition
+  cases, and "2 goroutines counted; want the check's" in the four waiting cases; its readings
+  were let go by the count's read (156) and by `Wait` (1). At the head each passed, its readings
+  let go by `Wait`, each having read its reading counted and then returned (153), and at the
+  named point (4). The watchdog let none go. An earlier version also let a held reading go after
+  300 ms with nobody reading its count, so an old assertion run late could pass there: this one
+  replaces it.
+- Controls, predicted before their runs, each as predicted: with `Check` counting a goroutine,
+  held until the next read of the count, before its `bad_request` refusal, the four malformed
+  requests failed at the zero ("refused before any reading: 1 goroutines and 0 writes counted"),
+  their drain green once it was let go, and serve's stop passed; with `readForCheck` keeping a
+  waiter counted until its reading returns, the held reading's first snapshot failed ("1
+  waiters"), where `9a733815`'s order, the slot read only after the join, passed; and at the
+  head with the panic case's `joinedWithin` removed, that case failed at the watchdog ("held past
+  the watchdog's 10s bound, never released"), the case beside it passing.
 - The stress, beside it: the base's tests (`6d122d3f`'s file, by overlay) and the change's
   (`5d52f992`), two `-race` test binaries built once, four lanes of each running at the same
   time, 50 runs a lane (200 a binary), each lane at `GOMAXPROCS=2`, beside eight busy
@@ -92,12 +112,13 @@ On go1.27.3, under `-race`, the release tags, `TMPDIR` and `GOTMPDIR` under the 
   so its rate is the control's under the stress too. A first attempt, its lanes one after
   another at nice 10 beside sixteen busy processes, was stopped after about ten runs of its
   first lane: the race binary got too little of the CPU to finish within hours.
-- The gate at `5d52f992`, in one build slot session from 01:08 to 01:47 UTC, the tree clean
-  before and after: `make fmt` (nothing rewritten), `make vet`, `make test` (`-race -p 4
-  -count=1 ./...`: 2,129 s, 94 packages ok, none failed; cmd/bridge 2,043 s), `make build-all`,
-  `make docs-check`, `make check-build-tags`, `go test -race -count=1` over
+- The gate at `15a8e9fe`, as at `5d52f992` before it, in one build slot session from 04:46 to
+  05:25 UTC, the tree clean before and after: `make fmt` (nothing rewritten), `make vet`, `make
+  test` (`-race -p 4 -count=1 ./...`: 2,135 s, 94 packages ok, none failed; cmd/bridge 2,044 s),
+  `make build-all`, `make docs-check`, `make check-build-tags`, `go test -race -count=1` over
   `./internal/player/...` and `./internal/alsapcm/...` (18 packages ok), and `go vet ./...` for
-  GOOS linux, darwin and windows: each exit 0.
+  GOOS linux, darwin and windows: each exit 0. The file's 13 tests at `-race -count=50`: all 50
+  of each passed.
 - Both native-integration suites as `gate.yml` runs them, under `-race`, the overlay generated
   by `scripts/native-integration-overlay.py` from the committed tree, with `-count=1`: 16
   `TestNativeIntegration` tests in cmd/bridge and 33 in playback passed, `go test` exit 0 for
@@ -105,22 +126,22 @@ On go1.27.3, under `-race`, the release tags, `TMPDIR` and `GOTMPDIR` under the 
   the two runs printed them:
 
   ```
-  cmd/bridge (ok, 20.199s):
-  --- PASS: TestNativeIntegrationDoPProbeRequiresAcknowledgement (0.11s)
+  cmd/bridge (ok, 20.177s):
+  --- PASS: TestNativeIntegrationDoPProbeRequiresAcknowledgement (0.09s)
   --- PASS: TestNativeIntegrationDoPProbeEvidence (4.51s)
   --- PASS: TestNativeIntegrationDoPProductionRefusals (0.68s)
-  --- PASS: TestNativeIntegrationDoPEnvelope (2.63s)
-  --- PASS: TestNativeIntegrationDoPBackendLifecycle (1.96s)
-  --- PASS: TestNativeIntegrationApprovedNativeDoPNative (1.89s)
-  internal/player/playback (ok, 2.974s):
-  --- PASS: TestNativeIntegrationDoPThroughEngine (0.20s)
-  --- PASS: TestNativeIntegrationDoPRetiring (0.18s)
-  --- PASS: TestNativeIntegrationDoPTransitions (0.15s)
-  --- PASS: TestNativeIntegrationApprovedDoPConstructor (0.48s)
+  --- PASS: TestNativeIntegrationDoPEnvelope (2.65s)
+  --- PASS: TestNativeIntegrationDoPBackendLifecycle (1.93s)
+  --- PASS: TestNativeIntegrationApprovedNativeDoPNative (1.91s)
+  internal/player/playback (ok, 3.093s):
+  --- PASS: TestNativeIntegrationDoPThroughEngine (0.23s)
+  --- PASS: TestNativeIntegrationDoPRetiring (0.22s)
+  --- PASS: TestNativeIntegrationDoPTransitions (0.17s)
+  --- PASS: TestNativeIntegrationApprovedDoPConstructor (0.52s)
   --- PASS: TestNativeIntegrationSuccessfulCutReplacement (0.02s)
   ```
 - CI's version gate, as `gate.yml`'s step runs it, the merge base of main (`230e2cbf`) and
-  `5d52f992` being `e68bb466`: "qualification version OK". The change touches no guarded path.
+  `15a8e9fe` being `e68bb466`: "qualification version OK". The change touches no guarded path.
 - cmd/bridge's source guards (`TestNoDocblockNamesAnotherDeclaration`,
   `TestEveryCitedTestNameExists`, `TestNoBlankKeepers` and
   `TestEveryBackgroundGoroutineDrainsOnCleanup`) before the commit: ok.
