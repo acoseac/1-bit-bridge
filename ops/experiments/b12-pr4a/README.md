@@ -97,7 +97,7 @@ exiting 0, with no failing assertion. Releases are by cause.
 
 | Case | Base: failing assertion, how many | Base releases | Head releases |
 |---|---|---|---|
-| 18 rows of `TestTheChecksGateReadsTheDeviceSlot` (every row the slot refuses past the reading: `another_key` to `another_check`) | `<row>: 1 goroutines and 0 writes counted`, 1 | snapshot 1 | wait 1 |
+| `TestTheChecksGateReadsTheDeviceSlot/` `another_key`, `a_token_another_reading_made`, `a_tuple_the_set_plays_the_other_way`, `a_changed_token_beside_a_shut_gate`, `a_changed_token_beside_a_lease`, `a_tuple_the_set_plays_the_other_way_beside_the_fence`, `the_gate_as_it_starts`, `the_gate_shut_withheld`, `the_gate_shut_for_an_output_gone`, `the_gate_shut_for_a_unit_that_changed`, `the_gate_shut_for_a_report_the_engine_did_not_take`, `the_gate_shut_for_a_stale_snapshot`, `the_gate_closed_by_the_tones'_stop`, `a_release_never_confirmed`, `a_choice's_lease`, `a_session's_record`, `the_device's_holder`, `another_check` (18 rows the slot refuses past the reading) | `<row, its underscores spaces>: 1 goroutines and 0 writes counted`, 1 | snapshot 1 | wait 1 |
 | `TestTheChecksGateReadsTheDeviceSlot/a_read_side_that_names_no_DAC` | `no DAC: 1 goroutines and 0 writes counted`, 1 | snapshot 1 | wait 1 |
 | `TestTheCheckWaitsForAProbeOrAToneAmongTheWaiters/` `a_probe_that_ends`, `a_probe_past_ProbeWait`, `a_tone,_ended_and_past_ToneYield`, `its_request's_end` | `a check waiting for the slot: 2 goroutines counted; want the check's`, 1 | snapshot 1 | named 1 |
 | `TestAnEndedRequestAdmitsNothing/as_the_probe_it_waits_for_ends`, `/as_its_wait's_bound_passes` (32 repetitions each) | `<case>: 1 goroutines and 0 writes counted`, 32 | snapshot 32 | wait 32 |
@@ -145,3 +145,18 @@ FAIL line: --- FAIL: TestTheChecksCountIsGivenBackOnEveryWayOut/a_panic_in_its_w
 releases: watchdog
 watchdog: expired, the case failed and the binary exited non-zero
 ```
+
+## As published
+
+From a fresh `git worktree` of `1ab4d774`, the commit that published this recipe, on go1.27.3,
+linux/amd64, with the module cache already filled: `replay` printed each of the 64 case lines
+`as predicted` and
+
+```text
+base releases: 157 in 156 case runs, {'snapshot': 156, 'wait': 1} (as predicted)
+head releases: 157 in 156 case runs, {'named': 4, 'wait': 153} (as predicted)
+replay: as published
+```
+
+exiting 0, with no release by the watchdog in either side's `cases.log`; `watchdog` printed the
+lines above and exited 0.
