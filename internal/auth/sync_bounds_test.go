@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -101,15 +102,17 @@ func TestASyncStoreRewrittenWithinItsTimestampIsReadAgain(t *testing.T) {
 
 // TestASyncStoreNeverGrowsPastItsReadersBound: a write that would take the
 // file past what its reader takes is refused, so the store stays readable
-// and a revocation still works.
+// and a revocation still works. The store is filled with records of one
+// length to less than one of them below the bound, and the mint's record is
+// longer than such a record, so its write always crosses the bound.
 func TestASyncStoreNeverGrowsPastItsReadersBound(t *testing.T) {
 	s, _ := newSyncStore(t)
 	var b strings.Builder
 	b.WriteString(`{"schema":1,"tokens":[`)
 	hash := strings.Repeat("ab", 32)
 	for i := 0; ; i++ {
-		rec := fmt.Sprintf(`{"id":"%012d","bridgeId":"b-%d","hash":"%s","createdAt":"2026-11-30T00:00:00Z","rotatedAt":"2026-11-30T00:00:00Z","generation":1}`, i, i, hash)
-		if b.Len()+len(rec)+3 > maxSyncStoreBytes-256 {
+		rec := fmt.Sprintf(`{"id":"%012d","bridgeId":"b-%08d","hash":"%s","createdAt":"2026-11-30T00:00:00Z","rotatedAt":"2026-11-30T00:00:00Z","generation":1}`, i, i, hash)
+		if b.Len()+len(rec)+4 > maxSyncStoreBytes {
 			break
 		}
 		if i > 0 {
@@ -121,11 +124,13 @@ func TestASyncStoreNeverGrowsPastItsReadersBound(t *testing.T) {
 	if err := os.WriteFile(s.Path(), []byte(b.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _ = s.Mint("home-x")
+	if _, _, err := s.Mint(strings.Repeat("x", 64)); !errors.Is(err, ErrSyncStoreFull) {
+		t.Errorf("a mint past the bound: %v, want ErrSyncStoreFull", err)
+	}
 	if fi, err := os.Stat(s.Path()); err != nil || fi.Size() > maxSyncStoreBytes {
 		t.Fatalf("the store is %d bytes (%v), past its reader's %d", fi.Size(), err, maxSyncStoreBytes)
 	}
-	if n, err := s.RevokeBridge("b-0"); err != nil || n != 1 {
+	if n, err := s.RevokeBridge("b-00000000"); err != nil || n != 1 {
 		t.Fatalf("a revocation beside a store at its bound: %d, %v", n, err)
 	}
 }
