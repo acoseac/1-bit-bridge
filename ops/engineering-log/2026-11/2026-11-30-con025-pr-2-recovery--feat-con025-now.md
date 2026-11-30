@@ -1,11 +1,12 @@
 ## 2026-11-30 — CON025 PR 2: the focus a queue redraw, a control disabled under it and a bar hidden on Now Playing left behind
 
 #1595's review after the keyboard entry's fixes found three more ways the console's keyboard
-focus went where it should not, and two smaller items in the same code. Each was shown red in a
-test first, its failures written down before the run; each fix has a negative control. The tests
-first in `c5064ba8` (against `47eb6726`'s production files, which that commit leaves as they
-were), the fix in `daea7321`; the smaller items' tests in `51257ca4` and their fix in `60251c92`;
-the keyboard entry's browser paragraph corrected in `e311cd20`; then the rules and this entry.
+focus went where it should not, and two smaller items. Each was shown red in a test first, its
+failures written down before the run, or pinned by a case of its own; each fix has a negative
+control. The tests first in `c5064ba8` (against `47eb6726`'s production files, which that
+commit leaves as they were), the fix in `daea7321`; the width's and the hover's cases in
+`51257ca4`, the width's fix in `60251c92`; the keyboard entry's browser paragraph corrected in
+`e311cd20`; then the rules and this entry.
 Against `47eb6726` the production files gain 38 lines and lose 24, in `nowplaying.js` alone; no
 shell file, template, `app.js`, `audio.js` or `output.js` changes.
 
