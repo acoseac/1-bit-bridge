@@ -1295,9 +1295,11 @@ func TestTheSwitchsLateAnswerLeavesThePhaseARowsLostBarrierSet(t *testing.T) { b
 // again, where it said so before this change. GET now then answers that
 // state as its frame carried it, and the answer, held until then, the
 // publication of the switch's own silence, the bridge paused; another tab's
-// barrier after it pauses the bridge again.
+// barrier after it is refused before it runs where its tab is malformed or
+// its body is not labelled JSON, and as the shipped client sends it pauses
+// the bridge again.
 func TestTheSwitchsAnswerAfterTheBridgePlaysAgainSaysSoAndTakesNothing(t *testing.T) {
-	barScenario(t, 12)
+	barScenario(t, 14)
 }
 
 // TestAPausesEventAfterThePickOfThisBrowserLetsItsHandoverPlay pins that a
@@ -1492,4 +1494,23 @@ func TestAResumeHeldAcrossTheStopAfterThreeUnplayableTracksStartsNothingAfterIt(
 // removed, send no barrier and play nothing.
 func TestAResumeHeldAcrossTheSkipsStopAtTheQueuesEndStartsNothingAfterIt(t *testing.T) {
 	barScenario(t, 5)
+}
+
+// TestAHeldBarriersAnswerCarriesOnlyWhatItsRevisionPublished pins that a
+// barrier's answer the network holds is the publication of its own
+// revision: the browser's own resume run to done at revision 5, GET now and
+// the queue answering 5 while its answer is held, another tab's barrier run
+// to done at 6 carrying both records in order, and the answer of 5, let go
+// after that, carrying its own record and nothing of 6's, GET now and the
+// queue staying at 6.
+func TestAHeldBarriersAnswerCarriesOnlyWhatItsRevisionPublished(t *testing.T) {
+	barScenario(t, 5)
+}
+
+// TestTwoSwitchesHeldTogetherAnswerEachWithItsOwnRecord pins that another
+// tab's switch to its own browser, admitted after this one's and run to done
+// at 42 while both answers are held, leaves each answer its own request's
+// record and the publication of its own silence, 40 and 42.
+func TestTwoSwitchesHeldTogetherAnswerEachWithItsOwnRecord(t *testing.T) {
+	barScenario(t, 9)
 }
