@@ -4465,12 +4465,16 @@ S.TestTheBarsPlayOverASourceTheBrowserCannotUseIsAStartThoughAResumeWaits = asyn
   const held = await resumeQueued(r);
   r.el.fail(4);
   await settle();
+  const plays = r.el.plays.length;
   r.find("Play")?.click();
   await settle();
+  check("the bar's Play over the failed track while the resume's barrier is held: no play attempted before its answer",
+    r.el.plays.length === plays && r.el.paused, [r.el.plays.slice(plays), r.el.paused]);
   held.open();
   await settle();
-  check("the bar's Play over the failed track while the resume waits: a start, which plays track 2 on the barrier's answer",
-    r.audio.snapshot().index === 1 && /02\.flac/.test(r.el.plays.at(-1) || "") && !r.el.paused, [r.audio.snapshot().index, r.el.plays, r.el.paused]);
+  check("the bar's Play over the failed track while the resume waits: a start, which plays track 2 on the barrier's answer, one attempt",
+    r.audio.snapshot().index === 1 && r.el.plays.length === plays + 1 && /02\.flac/.test(r.el.plays[plays] || "") && !r.el.paused,
+    [r.audio.snapshot().index, r.el.plays.slice(plays), r.el.paused]);
 };
 
 S.TestAResumesRefusalAfterASourceTheBrowserCannotUseStillEndsItsSkip = async () => {

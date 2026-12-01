@@ -1430,10 +1430,10 @@ func TestASourceTheBrowserCannotUseShowsNoSpinnerForTheResumeItLeaves(t *testing
 
 // TestTheBarsPlayOverASourceTheBrowserCannotUseIsAStartThoughAResumeWaits pins
 // that the bar's Play over the failed track while such a resume waits is a
-// start, never that resume's cancel: it plays the next track on the
-// barrier's answer.
+// start, never that resume's cancel: nothing is played while the barrier is
+// held, and its answer plays the next track, one attempt.
 func TestTheBarsPlayOverASourceTheBrowserCannotUseIsAStartThoughAResumeWaits(t *testing.T) {
-	barScenario(t, 2)
+	barScenario(t, 3)
 }
 
 // TestAResumesRefusalAfterASourceTheBrowserCannotUseStillEndsItsSkip pins
