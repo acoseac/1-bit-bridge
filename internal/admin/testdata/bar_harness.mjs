@@ -13,7 +13,7 @@
 // publication on window, cut from the shipped app.js (sharedControls).
 
 const [, , dirURL, scenarioName, controlsScript] = process.argv;
-const styleFirst = process.argv.includes("style-first");
+let styleFirst = process.argv.includes("style-first");
 const R = { pass: [], fail: [], log: [] };
 const check = (name, cond, detail) => {
   if (cond) R.pass.push(name);
@@ -1120,10 +1120,11 @@ function page() {
     createTextNode: textNode,
     // The first element under the body with that id, as a browser's.
     getElementById: (id) => findAll(body, (n) => n.getAttribute("id") === id)[0] || null,
-    // setDisabled's claims, by their dataset, the one selector the modules and
-    // app.js ask of the document here (CON025).
+    // setDisabled's claims, by their dataset, and a tag (an operator page's
+    // main), the selectors the modules and app.js ask of the document here.
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
-    querySelectorAll: (sel) => (sel === "[data-refocus]" ? findAll(body, (n) => "refocus" in n.dataset) : []),
+    querySelectorAll: (sel) => (sel === "[data-refocus]" ? findAll(body, (n) => "refocus" in n.dataset)
+      : /^[a-z]+$/.test(sel) ? findAll(body, (n) => n.tagName === sel.toUpperCase()) : []),
     // Nothing is under a point until a case lays its elements out (railModel).
     elementFromPoint: () => null,
     // A listener for the capture phase (true, or { capture: true }) is kept
@@ -5883,7 +5884,7 @@ S["TestADisabledControlHandsItsFocusOn/ASwitchUnderWayLeavesItToSetDisabled"] = 
 // claimedBySwitch opens the bar on the bridge's player in st, on `page` (a
 // player route, or none for an operator page), focuses `label`'s control, and
 // starts a switch to this browser that `answer` answers once land() lets it go.
-async function claimedBySwitch(st, label, answer, page = "now") {
+async function claimedBySwitch(st, label, answer, page = "now", operator = false) {
   media({ width: 1440 });
   store.set(OUTPUT_KEY, "bridge");
   const r = await barPage({ latest: st, controls: true });
@@ -5891,6 +5892,7 @@ async function claimedBySwitch(st, label, answer, page = "now") {
   await settle();
   r.find("More controls").folded = true;
   if (page) await (await nowRoutes(r, { row: false, folds: [] }))(page);
+  if (operator) operatorHeading(r);
   const c = label === "Play" ? r.byClass("np-btn-play") : r.find(label);
   c?.focus();
   const on = r.wired && !!c && document.activeElement === c;
@@ -5979,7 +5981,7 @@ S["TestTheBarSettlesTheClaimASwitchLeaves/AnAnswerLostLeavesPlayDisabled"] = asy
 // bar hides whole; then the player offered again, the bridge's player picked,
 // its Stop live. It says the focus after each.
 async function aStopClaimAsThePlayerGoes(page) {
-  const { r, c: stop, claimed, land } = await claimedBySwitch(playing({ revision: 3 }), "Stop", () => refusal("player_not_offered", null, 409, "no player"), page);
+  const { r, c: stop, claimed, land } = await claimedBySwitch(playing({ revision: 3 }), "Stop", () => refusal("player_not_offered", null, 409, "no player"), page, !page);
   await land();
   const hid = { gone: claimed && r.bar.hidden === true && !("refocus" in stop.dataset), at: document.activeElement };
   r.s.on("GET", ROUTES.now, async () => ({ body: playing({ revision: 6 }), headers: { [CLOCK_HEADER]: new Date(r.c.now()).toISOString() } }));
@@ -6040,6 +6042,80 @@ S.TestNowPlayingsHeadingTakesTheFocusWhenTheBarHides = async () => {
   check("on the albums the bar hides with the focus on its opener: their heading takes it", onOpener && r.bar.hidden === true && document.activeElement === heading,
     [onOpener, r.bar.hidden, focusName()]);
 };
+
+// ---- The focus a withdrawal, a refusal or a click away leaves (B1093) ----
+
+// operatorHeading gives the page an operator page's main and its heading,
+// with no tabindex, as a cold load draws it.
+function operatorHeading(r) {
+  const main = document.createElement("main");
+  main.appendChild(Object.assign(document.createElement("h1"), { own: "Devices" }));
+  r.body.appendChild(main);
+  return main.firstChild;
+}
+
+// escapeAfterTheOfferGoes opens this browser's empty strip's output menu on
+// `page` (a player route, or an operator page), withdraws the player as
+// production does (GET now's typed refusal), then sends Escape to the pick
+// that holds the focus.
+async function escapeAfterTheOfferGoes(page) {
+  const r = await barPage({ latest: pub({ revision: 3, silent: true }), controls: true });
+  r.out.subscribe(() => {});
+  await settle();
+  const heading = page ? (await (await nowRoutes(r, { row: false, folds: [] }))(page), document.getElementById("player-title")) : operatorHeading(r);
+  const output = r.find("Output: this browser");
+  output.focus();
+  output.click();
+  await settle();
+  const menu = document.getElementById("np-output-menu");
+  r.s.on("GET", ROUTES.now, async () => ({ status: 409, body: { error: "player_not_offered", message: "no player" } }));
+  await r.out.sampleNow();
+  await settle();
+  const open = !menu.hidden && r.bar.hidden && menu.contains(document.activeElement);
+  document.activeElement.fire("keydown", { key: "Escape" });
+  await settle();
+  check("the menu open on a pick as the player goes, the bar hidden whole: Escape gives the page's heading the focus",
+    open && menu.hidden && document.activeElement === heading, [open, menu.hidden, focusName()]);
+}
+S["TestEscapeAfterThePlayerGoesLandsOnTheHeading/OnTheAlbums"] = () => escapeAfterTheOfferGoes("albums");
+S["TestEscapeAfterThePlayerGoesLandsOnTheHeading/OnAnOperatorPage"] = () => escapeAfterTheOfferGoes(null);
+
+// A switch refused for no player offered, this browser's queue empty, with
+// Play focused: the bar gives Play back before it hides whole, so the focus
+// landed on Play, then on the heading. It lands once.
+S.TestASwitchRefusedForNoPlayerLandsTheFocusOnce = async () => {
+  const seen = [];
+  const { r, c: play, claimed, land } = await claimedBySwitch(playing({ revision: 3 }), "Play", () => refusal("player_not_offered", null, 409, "no player"), "albums");
+  const heading = document.getElementById("player-title");
+  document.addEventListener("focusin", (e) => seen.push(e.target === play ? "Play" : e.target === heading ? "heading" : "other"), true);
+  await land();
+  check("the bar hidden whole: one landing, on the albums' heading", claimed && r.bar.hidden && seen.join() === "heading", seen);
+};
+
+// A click on the page's words from a pick of the open output menu: the menu
+// closes as the focus leaves it, and the focus stays where the reader put it,
+// nowhere, through the bar's next repaint.
+S.TestAClickAwayFromTheOutputMenuStaysAway = async () => {
+  const r = await barPage({ latest: pub({ revision: 3, silent: true }), controls: true });
+  r.out.subscribe(() => {});
+  await settle();
+  r.find("Output: this browser").click();
+  await settle();
+  const pick = document.activeElement;
+  const onPick = document.getElementById("np-output-menu").contains(pick);
+  document.activeElement = document.body;
+  pick.fire("focusout", { relatedTarget: null });
+  await settle();
+  r.frame(pub({ revision: 4, silent: true }));
+  await settle();
+  check("the menu closed, the focus on the body through the next repaint", onPick && document.getElementById("np-output-menu").hidden && document.activeElement === document.body, focusName());
+};
+
+// The layout changes again, the stylesheet's change laid out before the
+// queries' listeners hear it, the order the browser gave (B1093).
+for (const n of ["TheRowChanging", "ARotationUnderAFinger", "APlayItCannotTakeIsPassedOver", "AMainPointerThatNoLongerHovers"]) {
+  S[`TestTheFocusLeavesWhatTheBarFoldsOrHides/${n}LaidOutFirst`] = () => { styleFirst = true; return S[`TestTheFocusLeavesWhatTheBarFoldsOrHides/${n}`](); };
+}
 
 S.TestTheOneRowTitleIsLeftToTheOpenersName = async () => {
   const mq = media({ width: 390, coarse: true, hover: false });

@@ -20,6 +20,28 @@ func listScenario(t *testing.T, checks int, args ...string) {
 	harnessScenario(t, "list_harness.mjs", checks, args...)
 }
 
+// TestACrumbSetAgainKeepsTheReadersPlace (B1093): a crumb set again as its
+// page's reads answer (a genre's source root, then its name; a composer's
+// name; a playlist's; a mix's) leaves the focus of a reader on one of its
+// links on the link to the same place, wherever it now stands, where the
+// re-set took the link out and the focus fell to the body.
+func TestACrumbSetAgainKeepsTheReadersPlace(t *testing.T) {
+	boost, controls := boostScriptFile(t), sharedControlsScript(t)
+	for _, c := range []struct {
+		name   string
+		checks int
+	}{{"AGenresSourceThenName", 2}, {"AComposersName", 1}, {"APlaylist", 1}, {"AMix", 1}} {
+		t.Run(c.name, func(t *testing.T) { listScenario(t, c.checks, boost, controls) })
+	}
+}
+
+// TestARenderLetGoAfterTheReaderMovedOnLandsNothing (B1093): an album's
+// render held while the reader goes Back to the albums, or to an operator
+// page by the console's navigation, lands no focus when it is let go.
+func TestARenderLetGoAfterTheReaderMovedOnLandsNothing(t *testing.T) {
+	listScenario(t, 2, boostScriptFile(t), sharedControlsScript(t))
+}
+
 // TestBackReturnsTheAlbumListToItsPlace: Albums by Recently Added scrolled to
 // row 150, a tile opened, Back: the window starts at row 0, rows 0 to 150
 // are loaded in pages of 200, and row 150 is the top row again at its delta,

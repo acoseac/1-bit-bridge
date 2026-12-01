@@ -2375,8 +2375,10 @@ S.TestAPageShownAgainFromTheBackForwardCacheHoldsNoOpenPanel = async () => {
   const panel = doc.getElementById("np-queue");
   const menu = doc.getElementById("np-output-menu");
   // Left for another document and shown again from the cache: nothing else of
-  // this document runs between the two.
+  // this document runs between the two. A loss told just before (a focusout
+  // to nowhere, its repair queued for the next frame) moves nothing it lands.
   const awayAndBack = async () => {
+    doc.activeElement.fire("focusout", { relatedTarget: null });
     win.dispatchEvent({ type: "pagehide", persisted: true });
     win.dispatchEvent({ type: "pageshow", persisted: true });
     await settle();
@@ -2869,6 +2871,60 @@ S["TestAClaimEndsWhereTheFocusLands/TheReaderMovedWhileASwitchRuns"] = async () 
   await settle();
   check("the switch lands, this browser the output with Play live: the focus stays on the heading", npBar().dataset.output === "browser" && !play.disabled && headingFocused(),
     [npBar().dataset.output, play.disabled, focusOf()]);
+};
+
+// ---- A crumb set again keeps the reader's place (B1093) ----
+//
+// A page whose crumb is set again as its reads answer (a genre's source root,
+// then its name; a composer's name; a playlist's or a mix's) leaves the focus
+// of a reader on one of its links on the link to the same place, wherever it
+// now stands. crumbSetAgain holds each read, focuses the link named before
+// letting it go, and says per read: on it, taken out, the same place now.
+async function crumbSetAgain(path, reads, label) {
+  const go = reads.map((p) => hold(p));
+  await rig(path);
+  const out = [];
+  for (const release of go) {
+    const was = crumb(label);
+    was?.focus();
+    const on = !!was && doc.activeElement === was;
+    release();
+    await settle();
+    out.push([on, !was?.isConnected, doc.activeElement !== was && doc.activeElement?.getAttribute?.("href") === was?.getAttribute("href")]);
+  }
+  return out;
+}
+S["TestACrumbSetAgainKeepsTheReadersPlace/AGenresSourceThenName"] = async () => {
+  const [root, name] = await crumbSetAgain(`/genre/${hex(0x20000)}?source=nas`, ["/api/player/sources", "/api/player/genres"], "Genres");
+  check("its source's root put before it: the focus on the link to the genres, now second", root.every(Boolean), [root, focusOf()]);
+  check("then its name after it: the focus on that link", name.every(Boolean), [name, focusOf()]);
+};
+for (const [n, path, read, label] of [["AComposersName", `/composer/${hex(0x30000)}`, "/api/player/composers", "Composers"],
+  ["APlaylist", "/playlist/p1", "/api/player/playlists/p1", "Playlists"], ["AMix", "/mix/m1", "/api/player/mixes/m1", "Smart Mixes"]]) {
+  S[`TestACrumbSetAgainKeepsTheReadersPlace/${n}`] = async () => {
+    const [r] = await crumbSetAgain(path, [read], label);
+    check("its read answered: the focus on the link to the same place", r.every(Boolean), [r, focusOf()]);
+  };
+}
+
+// A render held while the reader goes on (Back to the albums, the console's
+// navigation to an operator page) lands no focus when it is let go.
+S.TestARenderLetGoAfterTheReaderMovedOnLandsNothing = async () => {
+  await rig("/albums");
+  for (const [n, what, away] of [[0, "Back to the albums", back], [1, "an operator page", () => navigate(doc.getElementById("primary-nav").querySelector('a[href="/stats"]'))]]) {
+    const path = `/api/player/albums/${lib.albums[n].id}`;
+    const go = hold(path, null, true);
+    await navigate(doc.getElementById("player-view").appendChild(mk("a", { href: `/album/${lib.albums[n].id}`, "data-route": "" })));
+    const held = !holds.has(path);
+    await away();
+    let landings = 0;
+    const count = () => { landings += 1; };
+    doc.addEventListener("focusin", count, true);
+    go();
+    await settle();
+    doc.removeEventListener("focusin", count);
+    check(`an album's render let go after the reader moved on to ${what}: no landing`, held && landings === 0, [held, landings, focusOf()]);
+  }
 };
 
 const name = scenarioName;

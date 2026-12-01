@@ -198,6 +198,113 @@ func TestSetDisabledGivesFocusBackToAControlThatHadIt(t *testing.T) {
 	}
 }
 
+// endedRequestHarness runs the SHIPPED initConsoleSessions (Devices' Sign out
+// all other browsers, which enables its button only on a failure) and
+// wireVariantsDirChange (the variants folder's dialog) over a page with an
+// operator heading, each request held until the case answers it, a frame
+// after each step as a browser's rendering step: a focus on a control
+// disabled or hidden since goes to the body there, told by a focusout.
+const endedRequestHarness = `
+const els = {};
+class El {
+  constructor(id, parent) { this.id = id; this.attrs = {}; this.dataset = {}; this.children = []; this.parentNode = parent || null; this.listeners = {}; this.isDisabled = false; this.value = ""; this.textContent = ""; if (parent) parent.children.push(this); els[id] = this; }
+  get disabled() { return this.isDisabled; }
+  set disabled(v) { this.isDisabled = Boolean(v); }
+  get isConnected() { return true; }
+  getClientRects() { for (let x = this; x; x = x.parentNode) if (x.open === false) return []; return [{}]; }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  hasAttribute(k) { return k in this.attrs; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); }
+  querySelector() { return els.h1; }
+  focus() {
+    if (this.isDisabled || !this.getClientRects().length || document.activeElement === this) return;
+    document.activeElement = this;
+    for (const fn of document.capturing.focusin || []) fn({ type: "focusin", target: this });
+  }
+  click() { return Promise.all((this.listeners.click || []).map((fn) => fn({ target: this }))); }
+  showModal() { this.open = true; }
+  close() { this.open = false; }
+}
+globalThis.document = {
+  capturing: {},
+  addEventListener(t, fn, capture) { if (capture === true) (this.capturing[t] ||= []).push(fn); },
+  getElementById: (id) => els[id] || null,
+  querySelector: (sel) => (sel === "main" ? els.main : sel === "dialog[open]" && els["variants-dir-dialog"].open ? els["variants-dir-dialog"] : null),
+};
+document.body = new El("body");
+document.activeElement = document.body;
+new El("h1", new El("main", document.body));
+for (const id of ["sign-out-others", "console-sessions-count", "variants-change", "variants-status"]) new El(id, els.main);
+const dialog = Object.assign(new El("variants-dir-dialog", document.body), { open: false });
+for (const id of ["variants-dir-input", "variants-dir-default", "variants-dir-error", "variants-dir-save", "variants-dir-cancel"]) new El(id, dialog);
+let pending = null;
+let variantsDirState = null;
+const API = { post: () => new Promise((ok, no) => { pending = { ok, no }; }) };
+async function refreshVariantsDir() {}
+const frames = [];
+globalThis.requestAnimationFrame = (f) => frames.push(f);
+const frame = async () => {
+  const a = document.activeElement;
+  if (a !== document.body && (a.isDisabled || !a.getClientRects().length)) {
+    document.activeElement = document.body;
+    for (const fn of document.capturing.focusout || []) fn({ type: "focusout", target: a, relatedTarget: null });
+  }
+  for (const f of frames.splice(0)) f(0);
+  await new Promise((r) => setTimeout(r, 0));
+};
+initConsoleSessions();
+wireVariantsDirChange();
+const at = () => { const a = document.activeElement; return a === document.body ? "body" : a.id; };
+const out = {};
+for (const [name, button, open, then, answer] of [
+  ["sign-out answered", "sign-out-others", false, null, "ok"], ["sign-out refused", "sign-out-others", false, null, "no"],
+  ["dialog's Save refused", "variants-dir-save", true, null, "no"], ["dialog's Save refused, the reader on Cancel", "variants-dir-save", true, "variants-dir-cancel", "no"]]) {
+  if (open) await els["variants-change"].click();
+  els[button].isDisabled = false;
+  els[button].focus();
+  const seen = [at()];
+  const done = els[button].click();
+  await frame();
+  seen.push(at());
+  if (then) els[then].focus();
+  if (answer === "ok") pending.ok({ ended: 1 }); else pending.no(new Error("refused"));
+  await done;
+  await frame();
+  seen.push(at());
+  out[name] = seen;
+  dialog.open = false;
+}
+console.log(JSON.stringify(out));
+`
+
+// TestARequestsEndGivesTheFocusBackOrToThePage (B1093) runs the shipped Sign
+// out all other browsers and the variants folder's dialog from their buttons
+// focused, as the bar's harness runs its modules: a request answered that
+// never enables its button again settles its end, the focus on the page's
+// heading where it stayed on the body; one refused enables it, the focus back
+// on it; and inside the open dialog Save refused takes the focus back, which
+// a reader who moved on to Cancel meanwhile keeps.
+func TestARequestsEndGivesTheFocusBackOrToThePage(t *testing.T) {
+	node := barNode(t)
+	src := readConsoleJS(t, "static/app.js")
+	script := withReachedFunctions(t, endedRequestHarness, src, "initConsoleSessions", "wireVariantsDirChange")
+	raw := runScriptUnderNode(t, node, script, nil)
+	var got map[string][]string
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("the harness answered %s: %v", raw, err)
+	}
+	for name, want := range map[string]string{
+		"sign-out answered": "sign-out-others,body,h1", "sign-out refused": "sign-out-others,body,sign-out-others",
+		"dialog's Save refused":                       "variants-dir-save,body,variants-dir-save",
+		"dialog's Save refused, the reader on Cancel": "variants-dir-save,body,variants-dir-cancel",
+	} {
+		if strings.Join(got[name], ",") != want {
+			t.Errorf("%s: the focus before the press, while the request was out and after its end was %v, want %s", name, got[name], want)
+		}
+	}
+}
+
 // claimRegistration is app.js's registration of the listener that ends
 // setDisabled's claims, a capture listener on the document.
 var claimRegistration = regexp.MustCompile(`document\.addEventListener\("focusin", endRefocusClaims, true\);`)
