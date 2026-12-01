@@ -124,3 +124,11 @@ On the pinned toolchain, offline:
 - With this entry staged, `cmd/bridge`'s source guards by name, each passed:
   `TestNoDocblockNamesAnotherDeclaration`, `TestEveryCitedTestNameExists`, `TestNoBlankKeepers`
   and `TestEveryBackgroundGoroutineDrainsOnCleanup`.
+- At `72d5797c`, the full build-and-test target (formatting, the vets, the race-checked suite
+  with every package run again uncached, the six release builds and the doc checks) in one
+  session holding the build slot: exit 0 in 2,120 s. The formatting step rewrote nothing; the
+  race-checked suite ran 94 packages, none failing, 16 more with no tests, `cmd/bridge` in
+  2,061 s and `internal/admin` in 1,586 s; in the same session the release-tag vets for
+  linux/arm64, darwin/arm64, darwin/amd64, windows/amd64, windows/arm64, linux/arm and
+  linux/386, each exit 0; the doc checks counted 100 entries since the archive, this one among
+  them.
