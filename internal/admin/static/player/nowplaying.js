@@ -295,22 +295,28 @@ function dock() {
  * (focusPanel); elsewhere to a control the bar shows and takes (never a
  * disabled one): the closed panel's own button, else the opener where the
  * title was, else More, which holds what the row folds, else Play, else
- * Output, and on Now Playing, where the bar shows none (hidden whole), the
+ * Output, and on a player page, where the bar shows none (hidden whole), the
  * page's heading. The focus of a control an output's switch disables is left
  * to setDisabled, which gives it back as the switch ends; a focus elsewhere,
  * on a node still shown and live, or taken by something else meanwhile stays.
+ * A focus nowhere is a standing claim's (setDisabled's data-refocus, which a
+ * landing ends): its control live again takes it, one a switch still disables
+ * keeps it, and any other is handed on, the claim cleared even where nothing
+ * takes it (an operator page has no heading).
  */
 function keepFocus(change) {
-  const had = document.activeElement;
+  const had = document.activeElement === document.body ? document.querySelector("[data-refocus]") : document.activeElement;
   const from = had && [refs.panel, refs.menu, refs.title, bar].find((n) => n.contains(had));
   change();
   const now = document.activeElement;
   if (!from || (now && now !== had && now !== document.body)) return;
+  if (now !== had && shown(had) && !had.disabled) return had.focus();
   if (shown(had) && (!had.disabled || switching(out()?.view()))) return;
   if (from === refs.panel && !refs.panel.hidden) return focusPanel(had);
   const to = [from === refs.panel && refs.queueBtn, from === refs.menu && refs.output, from === refs.title && refs.open, refs.more, refs.play, refs.output]
     .find((n) => n && shown(n) && !n.disabled);
-  (to || (nowShown ? document.getElementById("player-title") : null))?.focus();
+  delete had.dataset.refocus;
+  (to || document.getElementById("player-title"))?.focus();
 }
 
 /**

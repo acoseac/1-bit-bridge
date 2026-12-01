@@ -811,6 +811,7 @@ function route() {
   // it, which Now Playing does not. And on a redraw at the URL its entry held,
   // a focus its rendering leaves (the bar's, the shell's, or a control's that
   // setDisabled is to give back), shown, never the body or what route() draws.
+  // That claim stands only until the focus lands anywhere (endRefocusClaims).
   const typing = document.activeElement;
   const live = typing === document.body ? document.querySelector("[data-refocus]") : typing;
   const kept = typing === document.getElementById("player-search-input") ? typing.getClientRects().length > 0
