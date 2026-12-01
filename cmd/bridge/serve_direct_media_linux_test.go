@@ -109,6 +109,7 @@ func setMirrorOnly(t *testing.T, stateDir string) {
 	t.Setenv("BRIDGE_DIRECT_MEDIA_SIGNER_SOCKET", "/run/signer/tenant.sock")
 	t.Setenv("BRIDGE_DIRECT_MEDIA_SIGNER_UID", strconv.Itoa(os.Geteuid()))
 	t.Setenv("BRIDGE_DIRECT_MEDIA_CAPABILITY_HOST", "media.example")
+	t.Setenv("BRIDGE_MIRROR_UPLOAD_HOST", "upload.example")
 }
 
 // TestServeReadsTheLibraryHoldOfACopyOnlyTenantBeforeItListens: a real

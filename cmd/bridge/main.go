@@ -3016,7 +3016,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return restoreCmd(ctx, args[1:], os.Stdin, stdout, stderr)
 	case "reset-player":
 		return playerResetCmd(ctx, args[1:], os.Stdin, stdout, stderr)
-	case "token":
+	case "token", "tokens":
 		return tokenCmd(args[1:], stdout, stderr)
 	case "cert":
 		return certCmd(args[1:], os.Stdin, stdout, stderr)
@@ -3032,6 +3032,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return adminCmd(args[1:], os.Stdin, stdout, stderr)
 	case "manifest":
 		return manifestCmd(ctx, args[1:], os.Stdin, stdout, stderr)
+	case "mirror":
+		return mirrorCmd(ctx, args[1:], stdout, stderr)
 	case "output":
 		return outputCmd(ctx, args[1:], stdout, stderr)
 	case "tsnet":
@@ -3076,7 +3078,10 @@ Subcommands:
            folders rows marked missing across recent scans (typed-WIPE confirmation;
            --yes for scripts).
   admin    Manage admin console credentials (public-mode deployments).
-  pair     Generate a new bearer token for an iOS client.
+  pair     Generate a new bearer token for an iOS client; --scope sync --bridge-id <id>
+           --code-only prints a home bridge's one-time sync code (a tenant's copy route).
+  mirror   A tenant's copy of a home bridge: bridge mirror drop | pending-deletions |
+           deleted | usage (the control plane's verbs, --json).
   scan     Force a full library rescan.
   analyze  Generate peak-envelope waveform sidecars for the iOS scrubber (requires sox +
            opt-in flag). bridge analyze --gc removes orphan sidecars.
@@ -3127,7 +3132,7 @@ Subcommands:
            floor. With the service stopped:
            bridge reset-player [--config X] [--yes] [--discard-floor].
            --discard-floor drops the floor and permanently seals identity restores.
-  token    Manage paired tokens (list / rotate / expire / revoke).
+  token    Manage paired tokens (list / rotate / expire / revoke / revoke-scope).
   cert     Inspect or rotate the TLS cert (info / rotate).
   tsnet    Embedded tailnet node management (auth | status | logout).
   version  Print version and protocol version.
@@ -3436,6 +3441,9 @@ type serveOpts struct {
 	// B1004 PR 3a): its trust check, its clock and its watcher's poll, and
 	// the reader serve started. The zero value is production's.
 	directMedia directMediaWiring
+	// mirror is a boot test's seams for the copy route (backlog B1): the
+	// signer's transport and the copy's clock. The zero value is production's.
+	mirror mirrorWiring
 }
 
 // adoptHandedListener returns lis when it is nil or when its address is
@@ -5008,6 +5016,11 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		WithAtlasMeta(cfg.Atlas.Enabled, cfg.Atlas.EffectiveMetaTTL(), manifestStore).
 		WithPlaylistCoverStore(manifestStore).
 		WithDemoMode(cfg.Demo.Enabled)
+	// The copy route (backlog B1), from the boot snapshot, over the library
+	// hold the state reader above holds, before any listener accepts.
+	if m := newServeMirror(ctx, cfg, directMediaState, manifestStore, opts.mirror); m != nil {
+		apiSrv.WithMirror(m.svc, m.tokens, m.codes)
+	}
 	// The live holder is told the bytes its snapshot was read from, and the
 	// file the config's name opened for that read, resolved at the read and
 	// not here, before anything can save through it: a console save then
@@ -7567,7 +7580,30 @@ func pairCmd(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	configPath := fs.String("config", "", configFlagUsage)
 	name := fs.String("name", "", "client name (e.g. \"iPhone 15 Pro\")")
+	scope := fs.String("scope", "full", "the token's scope: full, a device's, or sync, a home bridge's for a tenant's copy route (with --bridge-id and --code-only)")
+	bridgeID := fs.String("bridge-id", "", "with --scope sync: the home bridge the sync token is for")
+	codeOnly := fs.Bool("code-only", false, "with --scope sync: print a one-time code the home bridge redeems, never the token")
+	asJSON := fs.Bool("json", false, "with --scope sync: print the code as JSON")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	switch {
+	case *scope == "sync" && *name != "":
+		fmt.Fprintln(stderr, "pair: a sync token is named by its bridge (--bridge-id), never --name")
+		return 2
+	case *scope == "sync" && !*codeOnly:
+		fmt.Fprintln(stderr, "pair: a sync token is handed over as a one-time code alone: add --code-only")
+		return 2
+	case *scope == "sync" && !auth.ValidBridgeID(*bridgeID):
+		fmt.Fprintln(stderr, "pair: --bridge-id is 1 to 64 letters, digits, '_' or '-'")
+		return 2
+	case *scope == "sync":
+		return pairSyncCmd(*configPath, *bridgeID, *asJSON, stdout, stderr)
+	case *scope != "full":
+		fmt.Fprintln(stderr, "pair: --scope is full or sync")
+		return 2
+	case *bridgeID != "" || *codeOnly || *asJSON:
+		fmt.Fprintln(stderr, "pair: --bridge-id, --code-only and --json are for --scope sync")
 		return 2
 	}
 	if *name == "" {

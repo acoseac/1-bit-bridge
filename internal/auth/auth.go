@@ -704,6 +704,35 @@ func (s *Store) Validate(rawToken string) (Token, bool) {
 	return Token{}, false
 }
 
+// Holds reports whether rawToken is a token Validate would take, the static
+// one included, and records nothing: no LastUsedAt, no write. A route a full
+// token does not reach (a sync token's, backlog B1) asks it to answer such a
+// token 403 rather than 401, without counting the refusal as the token's use.
+func (s *Store) Holds(rawToken string) bool {
+	if rawToken == "" {
+		return false
+	}
+	hashBytes := sha256.Sum256([]byte(rawToken))
+	hashHex := hex.EncodeToString(hashBytes[:])
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_ = s.reloadIfStale() // best-effort; a failure is reported once (noteReadLocked)
+	now := time.Now()
+	found := false
+	for i := range s.tokens {
+		if subtle.ConstantTimeCompare([]byte(s.tokens[i].Hash), []byte(hashHex)) == 1 {
+			// Any live entry of the hash holds it, whatever entries follow.
+			if exp := s.tokens[i].ExpiresAt; exp == nil || exp.IsZero() || !now.After(*exp) {
+				found = true
+			}
+		}
+	}
+	if !found && s.staticHash != nil && subtle.ConstantTimeCompare(hashBytes[:], s.staticHash) == 1 {
+		found = true
+	}
+	return found
+}
+
 // FlushLastUsed forces a persist of any in-memory LastUsedAt updates
 // that the debounce in Validate has not yet written. Call on clean
 // shutdown so a just-before-exit validate doesn't lose its timestamp.

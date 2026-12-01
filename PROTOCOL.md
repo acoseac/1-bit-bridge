@@ -34,17 +34,18 @@ mDNS is a LAN convenience only — once paired, the client stores a durable endp
 ## Authentication
 
 - The default rule: every request must carry `Authorization: Bearer <token>` where `<token>` is a minted bearer.
-- Four documented exceptions:
+- Five documented exceptions:
   - **`GET /v1/health`** — no auth, so the iOS "Add Bridge" sheet can surface a useful error before the user has pasted a token.
   - **`POST /v1/pairing/requests`** — no auth. The body's `pollSecretHash` (SHA-256 hex of the iOS-generated `pollSecret`) IS the binding: subsequent polls present the matching `pollSecret` raw, server hashes and constant-time-compares.
   - **`POST /v1/pairing/redeem`** — no auth. The body's one-time `code`, from a pairing link, IS the credential (see that endpoint and "Pairing URL scheme").
+  - **`POST /v1/mirror/redeem`** — no auth. The body's one-time sync `code` IS the credential (see "Mirror: a home bridge's cloud copy").
   - **`GET /v1/pairing/{requestId}` and `DELETE /v1/pairing/{requestId}`** — `Authorization: Bearer <pollSecret>` where `<pollSecret>` is the request-creator's textual encoded form (see "pollSecret wire encoding" below). Server applies `SHA-256` to the bytes of the bearer string and constant-time-compares against the stored hash.
 - Tokens are minted by `bridge pair` (or by approving an admin-approval pairing request) and stored server-side as a salted hash.
 - An unauthenticated request is answered with `401 Unauthorized` and a JSON body:
   ```json
   { "error": "unauthorized" }
   ```
-- A valid token with insufficient scope (reserved for future use) returns `403`.
+- A token outside a route's scope gets `403` `forbidden`. A paired device's token is a **full token**, which reaches every authenticated route but the copy's upload, commit and abort. A **sync token** is a home bridge's on a tenant bridge (see "Mirror: a home bridge's cloud copy"): it reaches `POST /v1/mirror/upload`, `POST /v1/mirror/commit`, `POST /v1/mirror/abort` and `GET /v1/mirror/status` and nothing else, and `GET /v1/health` gives it the payload an unauthenticated caller gets.
 
 ### pollSecret wire encoding (additive, since v1.2)
 
@@ -2475,6 +2476,145 @@ Server-side library search over the FTS5 index the bridge already maintains. A c
 
 **Feature flag:** `search` in `/v1/health.features`, gated on the same runtime probe as the endpoint, so a bridge that advertises it can serve it.
 
+### Mirror: a home bridge's cloud copy (additive)
+
+A **tenant bridge**, a 1-bit Cloud space, can keep a **copy** of a home bridge's library, so that away from home the app plays a copied track from the media host while the home bridge stays its source. The home bridge uploads; the app only reads. These routes are served only where the tenant bridge's operator turned its copy route on: anywhere else each answers `404` `mirror_not_supported`, before any token is asked for. `ProtocolVersion` stays `1`.
+
+**Tokens.** The app's token is a paired device's **full token**. The home bridge's is a **sync token**, which it redeems from a one-time sync code (`POST /v1/mirror/redeem`). A sync token reaches `POST /v1/mirror/upload`, `POST /v1/mirror/commit`, `POST /v1/mirror/abort` and `GET /v1/mirror/status`, and every other authenticated route answers it `403` `forbidden`; a full token presented to upload, commit or abort gets the same `403`. A sync token names one home bridge (its `bridgeId`): every route that takes it acts on that bridge's copy alone, and its body never names a bridge.
+
+**A copied file** is named by its home bridge's `bridgeId`, its `root` (at most 1,024 bytes, and may be empty) and its `path` (1 to 4,096 bytes, never ending in `/`), each UTF-8 with no NUL, as the home bridge's manifest names them, and its `version`, a token the home bridge's manifest gives the file that changes whenever the file's bytes may have: opaque text of 1 to 256 bytes of visible ASCII, which the tenant compares and never reads. A `bridgeId` is 1 to 64 bytes and an `objectId` 1 to 128 bytes of ASCII letters, digits, `_` and `-`; a `sha256` is 64 lower-case hexadecimal digits; a `size` is a byte count from 0 (an empty file) to 2^53 − 1. The copy is no source: it adds no track to the tenant's manifest, and the tenant reads none of its objects.
+
+**The library hold.** Every copy route but the status reads the tenant's library hold first, before it looks at a file, a dedupe or the signer. A hold that says held or being deleted is `403` `library_held` with `X-Onebit-Error-Scope: library`: a refusal of the account's whole cloud route, never of one track. A hold the bridge cannot read now, or has not confirmed within the last 5 s, is `503` `policy_unavailable`; so is a write admitted before a hold was placed and released while it ran (send it again). The status shows the hold, with its `epoch`, and is never refused for it: a client learns a hold's release there, and clears a hold it recorded only on a status of the same account that answers `active`. On a tenant whose copy route is off the status answers `404` `mirror_not_supported`, and a client of its hosted routes learns a release from those routes, as before.
+
+**The link.** A home bridge's link to the copy is active from the redemption of its sync code until its sync tokens are revoked or another code for that bridge is redeemed, which ends the earlier link; a code issued and not redeemed changes nothing. Upload, commit, abort and `media-url` for a bridge whose link is not active, or begun under a link that ended or was replaced while they ran, answer `410` `copy_unlinked`. A read capability already handed out is not revoked: it serves until its own `expiresAt`, at most 630 s after the bridge handed it out (ten minutes and 30 s of clock skew).
+
+**Errors.** Every error of a copy route carries `X-Onebit-Error-Code` with its code, and the JSON body repeats it. Beside its own refusals, any copy route may answer `400` `bad_request`, `401` `unauthorized`, `404` `mirror_not_supported`, `500` `internal` and `503` `media_unavailable` (the copy route cannot run with its settings). A body is one JSON object of at most 64 KiB (room for every member at its bound) holding exactly the route's members, each of its shape and none repeated, each string UTF-8 as written and a surrogate escaped only as one half of a pair; anything else is `400` `bad_request`. A path below `/v1/mirror/` that names no route, or a method a route does not serve, is the router's plain `404` or `405`, as on every `/v1` path, without the header.
+
+**How the app loads a copied track**, per load: a local copy of the exact version first, then the home bridge's LAN endpoints, then the cloud copy, then the home bridge's remote endpoints. On `POST /v1/mirror/media-url`, a `404`, a `412` or a `410` `copy_unlinked` falls through to the home bridge's remote endpoints; a `401`, a `403` (`library_held` among them) or any other refusal stops, and the app fetches nothing for it elsewhere.
+
+### `POST /v1/mirror/redeem` (unauthenticated — additive)
+
+Trades a one-time sync code for the home bridge's sync token. The tenant's operator issues the code for one home bridge (`bridge pair --scope sync --bridge-id <id> --code-only`), the app hands it to the home bridge, and the home bridge redeems it here over a connection that validates the tenant's certificate.
+
+**Request body**:
+```json
+{ "code": "<the sync code>" }
+```
+
+**Response** (`200 OK`, `Cache-Control: no-store`):
+```json
+{ "token": "<43-char base64url sync token>", "tokenId": "<token record id>", "bridgeId": "<the home bridge's id>" }
+```
+
+`token` is a fresh secret, minted at this redemption: it has never travelled anywhere before. A code is single-use and valid for 10 minutes from its issue, and a redemption ends every sync token the bridge was linked with before. A code for a pairing link redeems nothing here, and a sync code nothing at `POST /v1/pairing/redeem`.
+
+**Errors**:
+- **`400 bad_request`** — the body is not `{"code": "..."}`.
+- **`410 sync_code_invalid`** — the code is unknown, malformed, already redeemed or expired, or its token was revoked since. One answer for all of them.
+- **`429 rate_limited`** with `Retry-After` — the per-IP limiter `POST /v1/pairing/redeem` draws from.
+- **`403 library_held`** and **`503 policy_unavailable`** — the library hold first, as on every write: the code is not spent.
+- **`404 mirror_not_supported`**, **`503 media_unavailable`** (the copy route cannot run with its settings), **`500 persist_failed`** (the token could not be written; the code is spent) and **`500 internal`**.
+
+### `POST /v1/mirror/upload` (sync token — additive)
+
+Asks to copy one file. Its rate limit is the write bucket, a bucket of the sync token's own.
+
+**Request body**:
+```json
+{ "root": "<root>", "path": "<path>", "version": "<version>", "size": 123456789, "sha256": "<64 hex>" }
+```
+
+To resume an upload, after a restart or past its capability's `expiresAt`, the same body carries `"objectId": "<the id its first answer gave>"`.
+
+**Response** (`200 OK`), one of:
+```json
+{ "state": "deduped" }
+```
+The bridge's copy already holds a verified object of that `sha256`: the file now points at it, and nothing is uploaded.
+
+```json
+{
+  "state": "upload",
+  "objectId": "<object id>",
+  "url": "https://upload.example/<opaque-capability>",
+  "expiresAt": "2026-11-30T12:10:00Z",
+  "partSize": 33554432
+}
+```
+The home bridge uploads the file to `url`, the upload host, in parts of `partSize` bytes (the last may be shorter; at least 5 MiB, or the file's own size below that, one part), with no bearer, until `expiresAt`, at most ten minutes away (`Cache-Control: no-store`), and then commits it. Space is reserved for the file until it is committed, aborted or abandoned.
+
+**Errors**: `403 plan_full`, the plan has no room for the file, its body carrying `quotaBytes`, `verifiedBytes` and `reservedBytes` (each `null` where unknown); `403 library_held`; `409 object_committed`, the `objectId` names an object already published, which no upload may write; `410 reservation_gone`, no upload is open for the `objectId`, so the home bridge asks again without it; `410 copy_unlinked`, the link is not active (an upload it reserved meanwhile is released); `422 digest_mismatch`, the copy's object of that `sha256` has another size; `429 rate_limited` with `Retry-After`; `503 media_unavailable` (may carry `Retry-After`) and `503 policy_unavailable`.
+
+### `POST /v1/mirror/commit` (sync token — additive)
+
+Publishes an uploaded object as a file's copy. Its rate limit is the write bucket.
+
+**Request body**:
+```json
+{ "objectId": "<object id>", "root": "<root>", "path": "<path>", "version": "<version>", "size": 123456789, "sha256": "<64 hex>" }
+```
+
+**Response** (`200 OK`): `{ "state": "committed" }`. The object is published only once the verifier has read it whole and found exactly `size` bytes hashing to `sha256`; the file then points at it, and an object no file points at any more is left to the account's deletion. The bridge records the commit before it asks the verifier, so one whose answer was lost is settled when it is sent again, or when the bridge restarts. A commit sent again once it has answered changes nothing, and answers `200` while the file is at that `version` of that `sha256`.
+
+**Errors**: `409 verification_pending` with `Retry-After`, the verifier has not read the object yet; `422 digest_mismatch`, it read other bytes: nothing is published, the file's earlier copy is still served, and the object is left to the account's deletion; `409 object_committed`, the `objectId` names an object already committed, and the file is no longer at that version of it (a commit sent late moves no file back); `412 object_changed`, another placement of the file, or a drop of it, came after this commit began: nothing is published and the object is left to the account's deletion; `410 reservation_gone`, no upload is open for the `objectId` and the verifier holds no record of it; `410 copy_unlinked`, the link ended or was replaced while the commit ran: nothing is published and the object is left to the account's deletion; `403 library_held` (a hold placed while the commit was verified refuses it too, and publishes nothing: a hold being deleted leaves the object to the account's deletion, and once a held library is released the commit sent again publishes it); `429 rate_limited`; `503 media_unavailable` and `503 policy_unavailable`.
+
+### `POST /v1/mirror/abort` (sync token — additive)
+
+Releases an upload's reservation the home bridge will never commit. Its rate limit is the write bucket.
+
+**Request body**: `{ "objectId": "<object id>" }`
+
+**Response** (`200 OK`): `{ "state": "released" }`.
+
+**Errors**: `409 object_committed`, the object is published (a published copy goes when the account removes it, never by an abort); `410 reservation_gone`, also for an object left to the account's deletion; `410 copy_unlinked`; `403 library_held`; `429 rate_limited`; `503 media_unavailable` and `503 policy_unavailable`.
+
+### `GET /v1/mirror/status` (sync or full token — additive)
+
+The copy as the tenant holds it. A sync token sees its own bridge's copy alone, a full token every bridge's.
+
+**Response** (`200 OK`, `Cache-Control: no-store`):
+```json
+{
+  "libraryHold": { "state": "held", "reasons": ["lapsed"], "since": "2026-11-28T09:00:00Z", "epoch": 7 },
+  "usage": { "verifiedBytes": 1440000000000, "reservedBytes": 0, "quotaBytes": 2000000000000 },
+  "bridges": [
+    {
+      "bridgeId": "<home bridge id>",
+      "verifiedBytes": 1440000000000,
+      "objects": 23590,
+      "files": 23630,
+      "pendingDeletionBytes": 0,
+      "roots": [ { "root": "<root>", "files": 23630 } ],
+      "lastCommitAt": "2026-11-30T11:58:02Z"
+    }
+  ]
+}
+```
+
+- `libraryHold.state` is `active`, `held`, `deleting` or `unknown` (the bridge cannot read its hold now; a client keeps a hold it recorded until a status shows `active`). `reasons` is the hold's codes while `held` (`lapsed`, `fair_use`, …; a client takes a code it does not know), `[]` otherwise; `since` is when the hold's state began, and `epoch` the hold's epoch, an integer that moves whenever a hold is placed or released, each `null` while `unknown` (the bridge's hold file past its `validUntil`, or not confirmed within 5 s). The hold is read once the status's other reads are done, so it is never older than the figures beside it. A client clears a hold it recorded only on a status of the same account that answers `active`; an `unknown` status, another account's, or an answer it did not get clears nothing.
+- `verifiedBytes` counts each verified object once, however many files it serves; `pendingDeletionBytes` the objects no file points at that wait for the account's deletion. `reservedBytes` and `quotaBytes` are the account's, the signer's figures, `null` where the bridge could not read them or the hold does not admit.
+- `files` and `roots[].files` count copied files; `lastCommitAt` is the latest commit of a file still copied, `null` for none.
+
+**Errors**: `401 unauthorized`, `404 mirror_not_supported`, `503 media_unavailable` (the copy route cannot run with its settings) and `500 internal`; never `library_held` or `policy_unavailable`, since the status shows the hold.
+
+### `POST /v1/mirror/media-url` (full token — additive)
+
+A read capability for a copied track, the app's away from home.
+
+**Request body**:
+```json
+{ "bridgeId": "<home bridge id>", "root": "<root>", "path": "<path>", "version": "<version>" }
+```
+`version` is the one the app's track row holds.
+
+**Response** (`200 OK`, `Cache-Control: no-store`):
+```json
+{ "url": "https://media.example/media?t=<opaque-capability>", "expiresAt": "2026-11-30T12:10:00Z", "size": 123456789, "sha256": "<64 hex>" }
+```
+The client fetches `url` from a session of its own: no bearer token, cookie or client credential, ordinary certificate and host validation, redirects refused, the bridge's pinning untouched. The URL serves GET and HEAD and one range a request until `expiresAt`, at most ten minutes away; `size` and `sha256` are the bytes it serves.
+
+**Errors**: `404 not_found`, the copy holds no such file; `412 object_changed`, the copy holds another version of it; `410 copy_unlinked`, the home bridge's link to the copy is not active, or ended while the capability was made: on any of these, the app falls through to the home bridge; `403 library_held`; `403 forbidden` for a sync token; `429 rate_limited`; `503 media_unavailable` and `503 policy_unavailable`.
+
 ## Error responses
 
 Errors are JSON, with the exceptions listed under the table:
@@ -2492,10 +2632,12 @@ Errors are JSON, with the exceptions listed under the table:
 |    400 | `base_revision_required` | `PUT /v1/favorites` with a negative `baseRevision` |
 |    400 | `validate`               | `POST /v1/atlas-ingest` whose `release` or `artist` fails validation: an `mbid` that is not a UUID, or a field over its cap |
 |    401 | `unauthorized`           | Missing / invalid bearer token (or pollSecret)    |
-|    403 | `forbidden`              | Valid token, insufficient scope (reserved; no route sends it) |
+|    403 | `forbidden`              | A token outside the route's scope: a sync token on any route but `POST /v1/mirror/upload`, `/commit`, `/abort` and `GET /v1/mirror/status`, or a full token on upload, commit or abort |
+|    403 | `library_held`           | A `/v1/mirror` route but the status while the library hold says held or being deleted; carries `X-Onebit-Error-Scope: library` |
+|    403 | `plan_full`              | `POST /v1/mirror/upload`: the plan has no room for the file; the body carries `quotaBytes`, `verifiedBytes` and `reservedBytes`, each `null` where unknown |
 |    403 | `demo_read_only`         | Demo bridge: the four upscale mutations (`POST /v1/upscale`, `POST /v1/upscale/batch`, `DELETE /v1/upscale/batches/{id}`, `DELETE /v1/upscale/variants`), `POST /v1/atlas-ingest`, `DELETE /v1/atlas-harvest/credential`, and `POST /v1/atlas-harvest/credential` while `atlas.harvestBaseUrl` is unset |
 |    403 | `harvest_base_url_not_allowed` | `POST /v1/atlas-harvest/credential` whose `atlasBaseUrl` is not the configured `atlas.harvestBaseUrl`, in any mode |
-|    404 | `not_found`              | Path does not exist in any library root (`/v1/list`, `/v1/stat`, `/v1/read`, `/v1/download`, `/v1/waveform`, `/v1/spectrum`, `/v1/lyrics`, `POST /v1/upscale`); an artwork or artist-image key that no track references; no booklet, custom cover, cached Atlas metadata or playlist for the key; `/v1/booklet` or `/v1/renderers` with the feature off |
+|    404 | `not_found`              | Path does not exist in any library root (`/v1/list`, `/v1/stat`, `/v1/read`, `/v1/download`, `/v1/waveform`, `/v1/spectrum`, `/v1/lyrics`, `POST /v1/upscale`); an artwork or artist-image key that no track references; no booklet, custom cover, cached Atlas metadata or playlist for the key; `/v1/booklet` or `/v1/renderers` with the feature off; `POST /v1/mirror/media-url`: the copy holds no such file |
 |    404 | `no_image`               | Artwork / artist-image enrichment complete; no image exists upstream (terminal). Also while enrichment is switched off on the bridge (not terminal: `202` again once it is on; not cached for good) |
 |    404 | `variant_not_found`      | `/v1/download?variant=` (or `/v1/read`) names no rendition of the track, or `DELETE /v1/upscale/variants` while upscaling is not active |
 |    404 | `waveform_not_found`     | `GET /v1/waveform`: no waveform cached for the track yet |
@@ -2504,6 +2646,7 @@ Errors are JSON, with the exceptions listed under the table:
 |    404 | `unknown_request`        | Pairing request ID unknown / cleaned up           |
 |    404 | `pairing_not_supported`  | Bridge build doesn't expose tap-to-pair           |
 |    404 | `pairing_code_not_supported` | Bridge doesn't issue pairing-link codes (`POST /v1/pairing/redeem`) |
+|    404 | `mirror_not_supported`   | Every `/v1/mirror` route on a bridge whose copy route is off |
 |    404 | `events_not_supported`   | `GET /v1/events` on a demo bridge, or either event stream with no event broker running (`serve` always starts one); iOS falls back to polling |
 |    404 | `smart_playlists_not_supported` | `smartPlaylists.enabled` is off (no `smartPlaylists` flag) — no `/v1/smart-playlists` |
 |    404 | `local_outputs_not_supported` | `GET /v1/outputs` when `localOutputs` is absent (neither the MPD gate, `output.mpd` resolving on on a Linux host, nor the bridge's own player's gate holds), `GET /v1/outputs/{id}/reading` when `outputReading` is absent (`output.mpd` resolves off, or this host is not Linux), or `PUT /v1/outputs/{id}/dsd` when neither gate of `GET /v1/outputs` holds |
@@ -2523,7 +2666,12 @@ Errors are JSON, with the exceptions listed under the table:
 |    409 | `dop_confirmation_required` | `PUT /v1/outputs/{id}/dsd`: a `dop` choice without `confirmDoP` where a rate DoP is offered at needs the user's confirmation |
 |    409 | `first_use_unacknowledged` | `PUT /v1/outputs/{id}/dsd`: an earlier bridge's refusal of an explicit `native` or `dop` choice without `firstUseAcknowledged` whose transport's first use was not acknowledged at every rate, or which a listener rejected, on the DAC's firmware; this bridge's write refuses none (step 16) |
 |    409 | `state_unreadable`       | `PUT /v1/outputs/{id}/dsd`: the player's DSD state did not open, or cannot be written |
+|    409 | `verification_pending`   | `POST /v1/mirror/commit`: the verifier has not read the object yet; carries `Retry-After` |
+|    409 | `object_committed`       | `POST /v1/mirror/upload` or `/abort` naming a published object's id, or `/commit` naming it with another size or digest, or once its file has moved on from that version of it |
 |    410 | `pairing_code_invalid`   | Pairing-link code unknown, already redeemed or expired, or its token revoked or expired since |
+|    410 | `sync_code_invalid`      | `POST /v1/mirror/redeem`: the sync code is unknown, malformed, already redeemed or expired, or its token revoked since |
+|    410 | `reservation_gone`       | `POST /v1/mirror/upload` resuming, `/commit` or `/abort`: no upload is open for the object id (released, expired, another bridge's, or its object left to the account's deletion) |
+|    410 | `copy_unlinked`          | `POST /v1/mirror/upload`, `/commit`, `/abort` or `/media-url`: the home bridge's link to the copy is not active, or ended or was replaced while the request ran |
 |    410 | `variant_stale`          | `?variant=`: the source's mtime (beyond 2 s) or size changed since the rendition was made |
 |    410 | `variant_missing_on_disk` | `?variant=`: the rendition's row exists but its file is gone, is not a regular file, or is still arriving |
 |    410 | `waveform_stale`         | `GET /v1/waveform`: the source changed (mtime beyond 2 s, or size) since the waveform was computed |
@@ -2532,12 +2680,16 @@ Errors are JSON, with the exceptions listed under the table:
 |    410 | `playlist_files_stale`   | `GET /v1/playlist-files?after=`: the cursor's version is not the feed's (something a page could show changed since, or the request declares other formats in `X-Bridge-Formats`); start again from the first page |
 |    410 | `manifest_cursor_view`   | `GET /v1/manifest?cursor=`: the cursor was made for other formats than the request declares in `X-Bridge-Formats`; start again from the first page |
 |    410 | `lyrics_stale`           | `GET /v1/lyrics`: the lyrics source changed since extraction (a network-tier document never answers it) |
-|    429 | `rate_limited`           | Per-IP pairing rate-limit (a join request or a code redemption), or a per-token `/v1/manifest`, write or search rate-limit tripped |
+|    412 | `object_changed`         | `POST /v1/mirror/media-url`: the copy holds another version of the file than the request names; `POST /v1/mirror/commit`: another placement of the file, or a drop of it, came after the commit began |
+|    422 | `digest_mismatch`        | `POST /v1/mirror/commit`: the verifier read other bytes than the commit declares, and nothing was published; `POST /v1/mirror/upload`: the copy's object of that digest has another size |
+|    429 | `rate_limited`           | Per-IP pairing rate-limit (a join request or a code redemption, a sync code's included), a per-token `/v1/manifest`, write or search rate-limit tripped, or the signer's own limit on a `/v1/mirror` route |
 |    500 | `internal`               | Server-side failure                               |
-|    500 | `persist_failed`         | The bridge could not write a harvest credential change (`POST /v1/atlas-harvest/credential` or `DELETE /v1/atlas-harvest/credential`), the token a pairing code redeems (`POST /v1/pairing/redeem`) or a DAC's DSD choice (`PUT /v1/outputs/{id}/dsd`: the bridge stopping, the route's time running out before the write, or a write that did not reach the state's file; nothing was written) |
+|    500 | `persist_failed`         | The bridge could not write a harvest credential change (`POST /v1/atlas-harvest/credential` or `DELETE /v1/atlas-harvest/credential`), the token a pairing code or a sync code redeems (`POST /v1/pairing/redeem`, `POST /v1/mirror/redeem`) or a DAC's DSD choice (`PUT /v1/outputs/{id}/dsd`: the bridge stopping, the route's time running out before the write, or a write that did not reach the state's file; nothing was written) |
 |    500 | `persist_uncertain`      | `PUT /v1/outputs/{id}/dsd`: the choice reached the bridge's file and is not known to be kept, or an earlier write of the player's DSD state did and the bridge's player has not restarted since |
 |    502 | `upnp_bad_res_url`       | `/v1/read` / `/v1/download` of a track proxied from an upstream UPnP server whose `<res>` URL could not be built |
 |    502 | `upnp_upstream_unreachable` | `/v1/read` / `/v1/download` of a UPnP-proxied track: the request to the upstream server failed before it answered |
+|    503 | `media_unavailable`      | A `/v1/mirror` route while the copy route cannot run with its settings, or its signer gave no answer the bridge takes (none at all, a capability for another host or past its bounds among them); may carry `Retry-After` |
+|    503 | `policy_unavailable`     | A `/v1/mirror` route but the status while the library hold cannot be read now (missing, untrusted, stale, or not confirmed within 5 s), or the signer holds no current policy |
 |    503 | `scan_in_progress`       | `/v1/manifest`, the artwork and artist-image routes or a cover route on a server built without its manifest provider, artwork cache or config; `serve` wires all three before it listens, so a running bridge never sends it, mid-scan included |
 |    503 | `queue_full`             | Pending pairing requests at the cap, or `POST /v1/upscale` when every eligible file met a full transcode queue |
 |    503 | `search_unavailable`     | `GET /v1/search` on a bridge whose SQLite driver has no FTS5 module (terminal) |
@@ -2567,9 +2719,11 @@ Operators can disable the limiter by setting `limits.manifest.requestsPerMinute:
 
 Every **mutating** `/v1` route draws from a second per-token bucket, sized via `limits.write.requestsPerMinute` (default `120`) and `limits.write.burst` (default `300`). The routes covered are:
 
-`POST /v1/upscale` · `POST /v1/upscale/batch` · `DELETE /v1/upscale/batches/{id}` · `DELETE /v1/upscale/variants` · `PUT /v1/playlists/{id}` · `DELETE /v1/playlists/{id}` · `PUT /v1/favorites` · `POST /v1/history/batch` · `POST /v1/atlas-ingest` · `POST /v1/atlas-harvest/credential` · `DELETE /v1/atlas-harvest/credential` · `PUT /v1/outputs/{id}/dsd`
+`POST /v1/upscale` · `POST /v1/upscale/batch` · `DELETE /v1/upscale/batches/{id}` · `DELETE /v1/upscale/variants` · `PUT /v1/playlists/{id}` · `DELETE /v1/playlists/{id}` · `PUT /v1/favorites` · `POST /v1/history/batch` · `POST /v1/atlas-ingest` · `POST /v1/atlas-harvest/credential` · `DELETE /v1/atlas-harvest/credential` · `PUT /v1/outputs/{id}/dsd` · `POST /v1/mirror/upload` · `POST /v1/mirror/commit` · `POST /v1/mirror/abort`
 
-Pairing routes are excluded: they are unauthenticated (no token to key a bucket on) and carry their own per-IP limiter. **Read routes are deliberately unlimited** — the artwork sweep legitimately issues hundreds of requests in a burst, and a bucket there would break it.
+A sync token's bucket is its own. Its uploads and commits arrive at the pace of its transfers: a full copy of 23,600 files at 1.44 TB, an upload and a commit each, over a 185 Mbit/s link, is about 0.8 requests a second, below the bucket's 2. A home bridge waits out a `429`'s `Retry-After` and goes on.
+
+Pairing routes, the sync code's redemption among them, are excluded: they are unauthenticated (no token to key a bucket on) and carry their own per-IP limiter. `POST /v1/mirror/media-url` is a read, and draws from no bucket of the bridge's. **Read routes are deliberately unlimited** — the artwork sweep legitimately issues hundreds of requests in a burst, and a bucket there would break it.
 
 The response shape is identical to the manifest limit — `429`, `Retry-After: <seconds>`, `{"error": "rate_limited", "message": "too many write requests; retry after the Retry-After window"}`.
 

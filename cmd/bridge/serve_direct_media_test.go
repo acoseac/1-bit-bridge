@@ -23,6 +23,7 @@ var directMediaVarNames = []string{
 	"BRIDGE_DIRECT_MEDIA_ENABLED", "BRIDGE_DIRECT_MEDIA_RESOLVER_ENABLED", "BRIDGE_DIRECT_MEDIA_LIBRARY_ROOT",
 	"BRIDGE_DIRECT_MEDIA_STATE_DIR", "BRIDGE_DIRECT_MEDIA_METRICS_SOCKET", "BRIDGE_DIRECT_MEDIA_SIGNER_SOCKET",
 	"BRIDGE_DIRECT_MEDIA_SIGNER_UID", "BRIDGE_DIRECT_MEDIA_CAPABILITY_HOST", "BRIDGE_MIRROR_ENABLED",
+	"BRIDGE_MIRROR_UPLOAD_HOST",
 }
 
 // unsetDirectMediaVars unsets every direct-media variable for the test, so a
@@ -114,7 +115,8 @@ func directMediaSnapshot() *directmedia.Snapshot {
 func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 	uid := 990
 	hosted := &config.Config{DirectMedia: config.DirectMediaConfig{Enabled: true, StateDir: "/run/dm/state", SignerUID: &uid}}
-	mirror := &config.Config{Mirror: config.MirrorConfig{Enabled: true}, DirectMedia: config.DirectMediaConfig{StateDir: "/run/dm/state"}}
+	mirror := &config.Config{Mirror: config.MirrorConfig{Enabled: true, UploadHost: "upload.example"}, DirectMedia: config.DirectMediaConfig{StateDir: "/run/dm/state"}}
+	noUpload := &config.Config{Mirror: config.MirrorConfig{Enabled: true, UploadHost: "192.0.2.1"}, DirectMedia: config.DirectMediaConfig{StateDir: "/run/dm/state"}}
 	local := func(s *directmedia.Snapshot) { s.Marker = directmedia.MarkerReading{State: directmedia.MigrationLocal} }
 	for _, tc := range []struct {
 		name   string
@@ -128,6 +130,8 @@ func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 		{"a setting that cannot run", hosted, func(s *directmedia.Snapshot) {
 			s.CannotRun = []string{"directMedia.enabled", "directMedia.signerUID"}
 		}, false, doctor.Fail, "cannot run: directMedia.enabled, directMedia.signerUID"},
+		{"an upload host that cannot run, which the reading leaves out", noUpload, local,
+			false, doctor.Fail, "cannot run: mirror.uploadHost"},
 		{"a root run", hosted, func(s *directmedia.Snapshot) {
 			s.Marker = directmedia.MarkerReading{State: directmedia.StateUntrusted, Reason: "writable", Element: "way"}
 		}, true, doctor.Fail, "this process runs as root"},

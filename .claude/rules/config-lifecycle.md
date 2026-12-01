@@ -191,7 +191,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   `time.NewTicker` PANICS, crashing `bridge serve` at startup; a single seconds
   cap applied to an hours field still overflows. Port `0` is the documented
   OS-picks-an-ephemeral-port mode used by every `:0` test fixture.
-- **The direct-media and mirror leaves (`directMedia.*`, `mirror.enabled`; backlog B1004 PR 3a) are set through the environment alone and fail closed: a variable of theirs that does not parse, white space alone included, sets its leaf's restrictive side, its path recorded (`envUnparsed`, never its value) and kept in `envSet`.** **Don't ignore such a variable, read one as off, or let a save write it.** The rest is `direct-media.md`'s.
+- **The direct-media and mirror leaves (`directMedia.*`, `mirror.*`; backlog B1004 PR 3a, B1) are set through the environment alone and fail closed: a variable of theirs that does not parse, white space alone included, sets its leaf's restrictive side, its path recorded (`envUnparsed`, never its value) and kept in `envSet`.** **Don't ignore such a variable, read one as off, or let a save write it.** The rest is `direct-media.md`'s.
 - **Env overrides are DERIVED from the Config struct.** Only `libraryRoots` uses
   the OS path separator; everything else is comma-separated, because
   `customEndpoints` holds URLs and splitting `https://host:7788` on `:` yields

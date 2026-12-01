@@ -2772,6 +2772,80 @@ var migrations = []migration{
 		);
 		`,
 	},
+	{
+		// v63 is a tenant bridge's index of the objects a home bridge copied
+		// into its cloud space (backlog B1, the copy route): one row an
+		// object, its size and the SHA-256 the verifier found, under the
+		// prefix of the bridge that uploaded it, so a dedupe stays inside one
+		// bridge's copy. `refs` counts the mirror_files rows that point at it
+		// (v64); `pending_since` is 0 for a live object and the instant a
+		// drop or a displacing commit took its count to 0 otherwise: such an
+		// object is listed for the deletion helper until it acknowledges it
+		// (`bridge mirror deleted`), and never taken by a dedupe again. The
+		// partial unique index keeps one live object a digest a bridge.
+		// Nothing here reaches a track, a root or the manifest: the copy is no
+		// source, and the tenant reads no object (no mount, no tag read).
+		//
+		// Append-only / idempotent per the ladder contract.
+		version: 63,
+		name:    "mirror_objects (a home bridge's copied objects, by bridge and digest)",
+		sql: `
+		CREATE TABLE IF NOT EXISTS mirror_objects (
+			bridge_id      TEXT NOT NULL,
+			object_id      TEXT NOT NULL,
+			size           INTEGER NOT NULL CHECK (size >= 0),
+			sha256         TEXT NOT NULL,
+			refs           INTEGER NOT NULL DEFAULT 0 CHECK (refs >= 0),
+			pending_since  INTEGER NOT NULL DEFAULT 0 CHECK (pending_since >= 0),
+			committed_at   INTEGER NOT NULL,
+			PRIMARY KEY (bridge_id, object_id)
+		);
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_mirror_objects_live_sha
+			ON mirror_objects(bridge_id, sha256) WHERE pending_since = 0;
+		CREATE INDEX IF NOT EXISTS idx_mirror_objects_pending
+			ON mirror_objects(pending_since) WHERE pending_since != 0;
+		`,
+	},
+	{
+		// v64 is the copy's files: one row a home bridge's root and path,
+		// the version token its manifest gave the file (opaque text) and the
+		// object it is served from (v63). A commit moves a row to its new
+		// object and releases the old one's reference in one transaction, so
+		// a reference count reaches 0 once. mirror_publications is a commit's
+		// publication recorded before the signer is asked, until it settles;
+		// a later placement of its file, or a drop, fences it.
+		//
+		// Append-only / idempotent per the ladder contract.
+		version: 64,
+		name:    "mirror_files (a home bridge's copied files, by bridge, root and path)",
+		sql: `
+		CREATE TABLE IF NOT EXISTS mirror_files (
+			bridge_id     TEXT NOT NULL,
+			root          TEXT NOT NULL,
+			path          TEXT NOT NULL,
+			version       TEXT NOT NULL,
+			object_id     TEXT NOT NULL,
+			committed_at  INTEGER NOT NULL,
+			PRIMARY KEY (bridge_id, root, path),
+			FOREIGN KEY (bridge_id, object_id) REFERENCES mirror_objects(bridge_id, object_id)
+		);
+		CREATE INDEX IF NOT EXISTS idx_mirror_files_object ON mirror_files(bridge_id, object_id);
+		CREATE TABLE IF NOT EXISTS mirror_publications (
+			bridge_id    TEXT NOT NULL,
+			object_id    TEXT NOT NULL,
+			generation   INTEGER NOT NULL,
+			root         TEXT NOT NULL,
+			path         TEXT NOT NULL,
+			version      TEXT NOT NULL,
+			size         INTEGER NOT NULL,
+			sha256       TEXT NOT NULL,
+			recorded_at  INTEGER NOT NULL,
+			fenced       INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (bridge_id, object_id)
+		);
+		CREATE INDEX IF NOT EXISTS idx_mirror_publications_file ON mirror_publications(bridge_id, root, path);
+		`,
+	},
 }
 
 // healTransitionBandBandwidths is migration v34's post(): every wf7
@@ -4038,6 +4112,12 @@ func (t *immediateTx) QueryRowContext(ctx context.Context, query string, args ..
 
 func (t *immediateTx) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
 	return t.conn.PrepareContext(ctx, query)
+}
+
+// QueryContext runs a query of several rows inside the transaction (the
+// copy route's drop); the caller closes the rows before it commits.
+func (t *immediateTx) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return t.conn.QueryContext(ctx, query, args...)
 }
 
 func (t *immediateTx) Commit() error {

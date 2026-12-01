@@ -34,6 +34,8 @@ func tokenCmd(args []string, stdout, stderr io.Writer) int {
 		return tokenExpireCmd(args[1:], stdout, stderr)
 	case "revoke":
 		return tokenRevokeCmd(args[1:], stdout, stderr)
+	case "revoke-scope":
+		return tokenRevokeScopeCmd(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		tokenUsage(stdout)
 		return 0
@@ -52,6 +54,8 @@ Subcommands:
   rotate    Replace the raw bytes of an existing token (preserves ID).
   expire    Set or clear the ExpiresAt cutoff for a token.
   revoke    Permanently delete a token.
+  revoke-scope sync --bridge <id>
+            End every sync token of a home bridge (a tenant's copy route): an unlink.
 
 Run "bridge token <subcommand> -h" for subcommand-specific flags.
 `)

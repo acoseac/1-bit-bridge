@@ -49,14 +49,49 @@ type DirectMediaConfig struct {
 	CapabilityHost string `yaml:"capabilityHost,omitempty"`
 }
 
-// MirrorConfig is a tenant whose library is a bridge's copy (brief 03a).
-// Only its switch is here: it starts the library hold's reader
-// (internal/directmedia), which needs the shared direct-media leaves; its
-// other leaves are the copy route's.
+// MirrorConfig is a tenant that keeps a home bridge's copy (backlog B1, the
+// copy route: internal/mirror, the /v1/mirror routes). Set through the
+// environment alone, as the direct-media leaves are, and failing closed.
 type MirrorConfig struct {
-	// Enabled starts the library hold's reader. Off by default; a variable
-	// that does not parse reads as on and cannot run.
+	// Enabled starts the library hold's reader and serves the copy's routes,
+	// which need the shared direct-media leaves (the state directory, the
+	// signer's socket and UID, the media host) and UploadHost. Off by
+	// default; a variable that does not parse reads as on and cannot run.
 	Enabled bool `yaml:"enabled,omitempty"`
+	// UploadHost is the host an upload capability's URL must name: the
+	// upload Worker's, never the media host's. Required while Enabled is on.
+	UploadHost string `yaml:"uploadHost,omitempty"`
+}
+
+// mirrorLeaves is every setting the copy's routes need: a cannot-run of
+// any other leaf (the hosted half's libraryRoot or metricsSocket, or
+// directMedia.enabled's own switch) leaves them running.
+var mirrorLeaves = []string{
+	"directMedia.capabilityHost", "directMedia.signerSocket", "directMedia.signerUID",
+	"directMedia.stateDir", "mirror.enabled", "mirror.uploadHost",
+}
+
+// MirrorCannotRun is the yaml path of each setting the copy's routes need
+// that cannot run, sorted: the shared leaves DirectMediaCannotRun judges, a
+// mirror variable that does not parse, and mirror.uploadHost where it names
+// no host; nil while the mirror is off or every one of them can run. Never a
+// value. The mirror's own leaves are judged here alone, so one that cannot
+// run never leaves a hosted policy unvouched.
+func (c *Config) MirrorCannotRun() []string {
+	if !c.Mirror.Enabled {
+		return nil
+	}
+	var out []string
+	for _, p := range append(c.DirectMediaCannotRun(), c.envUnparsed...) {
+		if slices.Contains(mirrorLeaves, p) && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	if !hostCanRun(c.Mirror.UploadHost) && !slices.Contains(out, "mirror.uploadHost") {
+		out = append(out, "mirror.uploadHost")
+	}
+	slices.Sort(out)
+	return out
 }
 
 // unparseableDirectMediaEnv is said, naming the variable and never its
@@ -75,9 +110,9 @@ const maxSignerUID = math.MaxUint32 - 1
 
 // failsClosed reports whether a variable for the leaf at path applies its
 // restrictive side where it does not parse (the direct-media leaves and the
-// mirror's switch), rather than being ignored as every other variable is.
+// mirror's), rather than being ignored as every other variable is.
 func failsClosed(path string) bool {
-	return strings.HasPrefix(path, "directMedia.") || path == "mirror.enabled"
+	return strings.HasPrefix(path, "directMedia.") || strings.HasPrefix(path, "mirror.")
 }
 
 // applyFailClosed sets the direct-media leaf b names from raw, the value of
@@ -180,22 +215,23 @@ func (c *Config) directMediaSignerUID() (int, bool) {
 // cannot run, sorted, never a value; nil while directMedia.enabled and
 // mirror.enabled are both off, or where every leaf can run. It is the
 // shape check of the plan's §4.9 and of the mirror-only start, and touches
-// nothing on disk: a variable that does not parse; stateDir empty, relative,
+// nothing on disk: a variable that does not parse, but a mirror leaf's
+// (MirrorCannotRun's); stateDir empty, relative,
 // too long or holding a NUL while either switch is on; libraryRoot empty or
 // equal to no library root, and metricsSocket empty, relative or past
 // sun_path, while directMedia.enabled is on (a copy-only tenant may leave
 // them empty); signerSocket empty, relative or past sun_path, signerUID
 // unset, and capabilityHost empty, while the resolver is on or the mirror
-// is; and signerUID or capabilityHost set to what no process or host can be,
-// whatever else is on. A directory that is not there is the state's to say
-// (internal/directmedia), never the config's.
+// is; and signerUID or capabilityHost set to what no process or host can
+// be, whatever else is on. A directory that is not there is the state's to
+// say (internal/directmedia), never the config's.
 func (c *Config) DirectMediaCannotRun() []string {
 	dm := c.DirectMedia
 	hosted, mirror := dm.Enabled, c.Mirror.Enabled
 	if !hosted && !mirror {
 		return nil
 	}
-	out := slices.Clone(c.envUnparsed)
+	out := slices.DeleteFunc(slices.Clone(c.envUnparsed), func(p string) bool { return strings.HasPrefix(p, "mirror.") })
 	add := func(path string) {
 		if !slices.Contains(out, path) {
 			out = append(out, path)

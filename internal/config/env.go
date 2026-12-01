@@ -275,6 +275,11 @@ func (c *Config) applyEnvOverridesAs(warn bool) {
 			set[path] = true
 		}
 	}
+	// mirror.uploadHost is the environment's alone: a value only the file
+	// writes is none, so the mirror cannot run for want of it.
+	if !set["mirror.uploadHost"] {
+		c.Mirror.UploadHost = ""
+	}
 	c.envSet = nil
 	for path := range set {
 		c.envSet = append(c.envSet, path)

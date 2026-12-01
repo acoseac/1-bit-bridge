@@ -41,6 +41,12 @@ func TestRouteRegistry_everyMutatingRouteIsRateWrite(t *testing.T) {
 		// of its own, so it too has no bearer to key a write bucket on, and
 		// it draws from the same per-IP pairing limiter.
 		"POST /v1/pairing/redeem": "unauthenticated; shares the per-IP pairing limiter",
+		// The copy route's sync code is redeemed before the home bridge
+		// holds a token, on the same per-IP pairing limiter.
+		"POST /v1/mirror/redeem": "unauthenticated; shares the per-IP pairing limiter",
+		// A copied track's read capability is playback's, a read the
+		// signer's own per-tenant limit bounds, as POST /v1/media-url's is.
+		"POST /v1/mirror/media-url": "a read; the signer's own limit bounds it",
 	}
 	s := newRouteRegistryTestServer(t)
 	for _, rt := range s.routeRegistry() {

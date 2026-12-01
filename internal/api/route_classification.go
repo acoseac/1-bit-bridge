@@ -167,6 +167,13 @@ type route struct {
 	// the dangerous one — a new route that forgets to choose would
 	// silently get no limit, which is the gap this exists to close.
 	rateClass rateClass
+
+	// scopes is the tokens the route takes (scopes.go): its zero value is a
+	// full token's route, which the gate (Handler's scopeGate) holds every
+	// sync token out of, so a new route that forgets to choose is closed to
+	// them. A route that reads no bearer of its own, or reads one as
+	// /v1/health does, is scopesPublic.
+	scopes routeScopes
 }
 
 // routeRegistry returns the complete route table for this Server.
@@ -193,7 +200,7 @@ func (s *Server) routeRegistry() []route {
 		// ~the iOS UI's "still alive?" poll interval. A wedged
 		// CountTracks should surface as 5xx within 2 s rather
 		// than backing up the goroutine queue.
-		{pattern: "GET /v1/health", kind: boundedRoute, rateClass: rateNone, handler: withCtxTimeout(2*time.Second, s.health)},
+		{pattern: "GET /v1/health", kind: boundedRoute, rateClass: rateNone, scopes: scopesPublic, handler: withCtxTimeout(2*time.Second, s.health)},
 
 		// Browse — short JSON responses except `/v1/read` and
 		// `/v1/download`, which stream file bytes.
@@ -352,13 +359,37 @@ func (s *Server) routeRegistry() []route {
 		// SSE — long-lived per-connection write stream; MUST opt
 		// out of the per-route write deadline.
 		{pattern: "GET /v1/events", kind: streamingRoute, rateClass: rateNone, handler: s.authed(s.events)},
-		{pattern: "GET /v1/pairing/{requestID}/events", kind: streamingRoute, rateClass: rateNone, handler: s.pairingEvents},
+		{pattern: "GET /v1/pairing/{requestID}/events", kind: streamingRoute, rateClass: rateNone, scopes: scopesPublic, handler: s.pairingEvents},
 
 		// Pairing — small JSON / 204 responses (unauthed by
 		// design; pollSecret + cert pin are the trust anchors).
-		{pattern: "POST /v1/pairing/requests", kind: boundedRoute, rateClass: rateNone, handler: s.pairingRequest},
-		{pattern: "POST /v1/pairing/redeem", kind: boundedRoute, rateClass: rateNone, handler: s.pairingRedeem},
-		{pattern: "GET /v1/pairing/{requestID}", kind: boundedRoute, rateClass: rateNone, handler: s.pairingPoll},
-		{pattern: "DELETE /v1/pairing/{requestID}", kind: boundedRoute, rateClass: rateNone, handler: s.pairingDelete},
+		{pattern: "POST /v1/pairing/requests", kind: boundedRoute, rateClass: rateNone, scopes: scopesPublic, handler: s.pairingRequest},
+		{pattern: "POST /v1/pairing/redeem", kind: boundedRoute, rateClass: rateNone, scopes: scopesPublic, handler: s.pairingRedeem},
+		{pattern: "GET /v1/pairing/{requestID}", kind: boundedRoute, rateClass: rateNone, scopes: scopesPublic, handler: s.pairingPoll},
+		{pattern: "DELETE /v1/pairing/{requestID}", kind: boundedRoute, rateClass: rateNone, scopes: scopesPublic, handler: s.pairingDelete},
+
+		// The copy route (backlog B1): a home bridge's copy kept on a tenant
+		// bridge, off unless serve wired it (WithMirror), each route 404
+		// mirror_not_supported then. The home bridge redeems its one-time
+		// code before it holds a token, on the pairing routes' per-IP
+		// limiter; upload, commit and abort are its sync token's mutations
+		// and draw from the write bucket (each a bucket of the sync token's
+		// own: a full sync of 23,600 files, an upload and a commit each, is
+		// paced by its transfers, below the bucket's rate, which the test
+		// beside the bucket's sizing shows); the status is a read either
+		// token makes; the media URL is the app's, a full token's, and a
+		// read the signer's own limit bounds, as POST /v1/media-url is.
+		{pattern: "POST /v1/mirror/redeem", kind: boundedRoute, rateClass: rateNone, scopes: scopesPublic,
+			handler: withCtxTimeout(10*time.Second, s.mirrorRoute(s.mirrorRedeem))},
+		{pattern: "POST /v1/mirror/upload", kind: boundedRoute, rateClass: rateWrite, scopes: scopesSync,
+			handler: withCtxTimeout(10*time.Second, s.mirrorRoute(s.rateLimitWrite(s.mirrorUpload)))},
+		{pattern: "POST /v1/mirror/commit", kind: boundedRoute, rateClass: rateWrite, scopes: scopesSync,
+			handler: withCtxTimeout(10*time.Second, s.mirrorRoute(s.rateLimitWrite(s.mirrorCommit)))},
+		{pattern: "POST /v1/mirror/abort", kind: boundedRoute, rateClass: rateWrite, scopes: scopesSync,
+			handler: withCtxTimeout(10*time.Second, s.mirrorRoute(s.rateLimitWrite(s.mirrorAbort)))},
+		{pattern: "GET /v1/mirror/status", kind: boundedRoute, rateClass: rateNone, scopes: scopesSyncOrFull,
+			handler: withCtxTimeout(10*time.Second, s.mirrorRoute(s.syncOrAuthed(s.mirrorStatus)))},
+		{pattern: "POST /v1/mirror/media-url", kind: boundedRoute, rateClass: rateNone, scopes: scopesFull,
+			handler: withCtxTimeout(10*time.Second, s.mirrorRoute(s.authed(s.mirrorMediaURL)))},
 	}
 }

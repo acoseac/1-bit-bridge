@@ -74,6 +74,12 @@ func TestRouteRegistry_completeness(t *testing.T) {
 		"POST /v1/pairing/redeem",
 		"GET /v1/pairing/{requestID}",
 		"DELETE /v1/pairing/{requestID}",
+		"POST /v1/mirror/redeem",
+		"POST /v1/mirror/upload",
+		"POST /v1/mirror/commit",
+		"POST /v1/mirror/abort",
+		"GET /v1/mirror/status",
+		"POST /v1/mirror/media-url",
 	}
 	sort.Strings(expected)
 

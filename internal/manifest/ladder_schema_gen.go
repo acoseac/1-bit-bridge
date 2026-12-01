@@ -4,7 +4,7 @@ package manifest
 
 // ladderSchemaTop is the ladder's top when ladderColumns was written; the
 // test that writes it fails while it is not LadderTop().
-const ladderSchemaTop = 62
+const ladderSchemaTop = 64
 
 // ladderColumns is every column of every table the ladder makes, with the
 // first and last version that has it (ladderColumn).
@@ -86,6 +86,29 @@ var ladderColumns = []ladderColumn{
 	{"folders", "path", 1, 0},
 	{"manifest_deletions", "deleted_at", 41, 0},
 	{"manifest_deletions", "path", 41, 0},
+	{"mirror_files", "bridge_id", 64, 0},
+	{"mirror_files", "committed_at", 64, 0},
+	{"mirror_files", "object_id", 64, 0},
+	{"mirror_files", "path", 64, 0},
+	{"mirror_files", "root", 64, 0},
+	{"mirror_files", "version", 64, 0},
+	{"mirror_objects", "bridge_id", 63, 0},
+	{"mirror_objects", "committed_at", 63, 0},
+	{"mirror_objects", "object_id", 63, 0},
+	{"mirror_objects", "pending_since", 63, 0},
+	{"mirror_objects", "refs", 63, 0},
+	{"mirror_objects", "sha256", 63, 0},
+	{"mirror_objects", "size", 63, 0},
+	{"mirror_publications", "bridge_id", 64, 0},
+	{"mirror_publications", "fenced", 64, 0},
+	{"mirror_publications", "generation", 64, 0},
+	{"mirror_publications", "object_id", 64, 0},
+	{"mirror_publications", "path", 64, 0},
+	{"mirror_publications", "recorded_at", 64, 0},
+	{"mirror_publications", "root", 64, 0},
+	{"mirror_publications", "sha256", 64, 0},
+	{"mirror_publications", "size", 64, 0},
+	{"mirror_publications", "version", 64, 0},
 	{"playback_history", "codec", 12, 0},
 	{"playback_history", "device_name", 12, 0},
 	{"playback_history", "device_token", 12, 0},
