@@ -107,7 +107,7 @@ harnesses (`internal/admin/testdata`):
   `4e3832c1`, `ba207069` and the merge, `3bedfc23`;
 - harnesses: 136 scenarios at `10987990`; 151 from `1ae65a01` to `a353c9f8`, 15 added; 159 at
   `03bfb173` and `15b29b0a`, 8 added; 160 from `f3438deb` to `4eb68e7f`, the three-document
-  case added; 165 at `0ca3cf71` and `4802c532`, 6 added and the code-4 case renamed for the mark;
+  case added; 165 at `0ca3cf71` and `4802c532`, 5 added and the code-4 case renamed for the mark;
   167 from `4a7fb4ef` to the merge, 2 added.
 
 Its runs name their scenarios by these groups:
@@ -213,12 +213,13 @@ On the pinned toolchain, offline:
 - At `4685e58d`, the console's source guards by name, each passed:
   `TestEveryStartOfThisBrowserAsksTheGate`, `TestTheGateGuardReadsWhatAGateCallRunsAtOnce`,
   `TestNoSoundSourceOfTheConsoleBypassesTheGate`,
-  `TestTheHistoryListsTheMediaSessionsStartsAsTheyAreSet`,
-  `TestEveryNodeLookupOfTheOutputsTestsIsBarNode`, `TestFailureAutoAdvanceIsGuarded`,
+  `TestTheHistoryListsTheMediaSessionsStartsAsTheyAreSet`, `TestFailureAutoAdvanceIsGuarded`,
   `TestThePlayerFrameIsWiredFromTheStreamToTheBar`, `TestEveryRowDecidesByTheOutputChosen`,
   `TestEveryPlayerControlStateFieldIsRenderedSomewhere`,
   `TestNoConsoleControlDisablesItselfOutsideSetDisabled` and
-  `TestTheBarsPromiseIsSaidWordForWord`, beside both resume cases' wrappers.
+  `TestTheBarsPromiseIsSaidWordForWord`, and the guard that holds every test file of the player
+  output to one lookup of the program that runs the shipped modules, so that none of them skips
+  under CI, beside both resume cases' wrappers.
 - At `423e132d`, `cmd/bridge`'s source guards by name, each passed:
   `TestNoDocblockNamesAnotherDeclaration`, `TestEveryCitedTestNameExists`, `TestNoBlankKeepers`
   and `TestEveryBackgroundGoroutineDrainsOnCleanup`.
