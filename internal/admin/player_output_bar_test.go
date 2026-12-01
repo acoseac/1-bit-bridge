@@ -1294,9 +1294,10 @@ func TestTheSwitchsLateAnswerLeavesThePhaseARowsLostBarrierSet(t *testing.T) { b
 // reader's Pause, the answer takes nothing and the bar says the bridge plays
 // again, where it said so before this change. GET now then answers that
 // state as its frame carried it, and the answer, held until then, the
-// publication of the switch's own silence, the bridge paused.
+// publication of the switch's own silence, the bridge paused; another tab's
+// barrier after it pauses the bridge again.
 func TestTheSwitchsAnswerAfterTheBridgePlaysAgainSaysSoAndTakesNothing(t *testing.T) {
-	barScenario(t, 11)
+	barScenario(t, 12)
 }
 
 // TestAPausesEventAfterThePickOfThisBrowserLetsItsHandoverPlay pins that a

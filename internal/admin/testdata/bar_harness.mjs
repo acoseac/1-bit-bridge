@@ -4022,6 +4022,17 @@ S.TestTheSwitchsAnswerAfterTheBridgePlaysAgainSaysSoAndTakesNothing = async () =
   const v = r.out.view();
   check("this browser the output, in its own phase, saying the bridge plays again",
     v.output === "browser" && v.phase === PHASE.browser && v.line === WORDS.bridgeAgain, [v.output, v.phase, v.line]);
+  // Another tab's barrier, over a connection of its own, pauses the bridge
+  // again, in place of the playing the console's state took from that Play.
+  const other = server(clock());
+  k.routes(other);
+  const sent = await other.fetch(ROUTES.switchOut, { method: "POST", body: JSON.stringify({ op: { tab: "another", seq: 1, epoch: E1 }, take: false }) });
+  const barrier = (await sent.json())?.record;
+  const paused = (await readRoute(r.s, ROUTES.now)).body;
+  check("another tab's barrier then pauses the bridge: GET now answers that barrier's silence, the bridge paused on 09.flac",
+    barrier?.status === "done" && paused?.revision === barrier.silence && paused.revision === k.revs.after.at(-1) && paused.transport === "paused" &&
+      paused.silent && paused.track?.path === "Album/09.flac" && recordIn(paused, barrier)?.status === "done",
+    [barrier, paused && [paused.revision, paused.transport, paused.silent, paused.track?.path]]);
 };
 
 S.TestAPausesEventAfterThePickOfThisBrowserLetsItsHandoverPlay = async () => {
