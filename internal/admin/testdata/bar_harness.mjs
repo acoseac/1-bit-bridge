@@ -13,6 +13,7 @@
 // publication on window, cut from the shipped app.js (sharedControls).
 
 const [, , dirURL, scenarioName, controlsScript] = process.argv;
+const styleFirst = process.argv.includes("style-first");
 const R = { pass: [], fail: [], log: [] };
 const check = (name, cond, detail) => {
   if (cond) R.pass.push(name);
@@ -22,7 +23,22 @@ const check = (name, cond, detail) => {
 // leaves to settle.
 const realTimeout = globalThis.setTimeout;
 const realClear = globalThis.clearTimeout;
-const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => realTimeout(r, 0)); };
+// A frame, as a browser's rendering step: a focus on a node disabled, hidden
+// or folded since goes to the body there, told by a focusout from it with no
+// element after it (a disable and a hidden ancestor tell nothing at once, and
+// a stylesheet's change can come before its media query's event: B1093), and
+// the frame's callbacks run.
+const frames = [];
+globalThis.requestAnimationFrame = (f) => frames.push(f);
+function frameStep() {
+  const d = globalThis.document, a = d?.activeElement;
+  if (a && a !== d.body && (a.disabled || a.getClientRects().length === 0)) {
+    d.activeElement = d.body;
+    a.fire("focusout", { relatedTarget: null });
+  }
+  for (const f of frames.splice(0)) f(0);
+}
+const settle = async () => { for (let i = 0; i < 12; i++) { if (i === 6) frameStep(); await new Promise((r) => realTimeout(r, 0)); } };
 
 // ---- The page the modules see (enough for import, then each case's own) ----
 
@@ -932,7 +948,7 @@ class El {
   // capture listeners hear those four first, before the element's own.
   fire(t, e = {}) {
     const ev = { type: t, target: this, ...e };
-    const toDocument = t === "click" || t === "keydown" || t === "pointerdown" || t === "focusin";
+    const toDocument = t === "click" || t === "keydown" || t === "pointerdown" || t === "focusin" || t === "focusout";
     if (toDocument) for (const fn of [...(globalThis.document?.capturing?.[t] || [])]) fn(ev);
     for (const fn of [...(this.listeners[t] || [])]) fn(ev);
     if (t === "pointerdown" || t === "keydown" || t === "focusout") for (let n = this.parentNode; n; n = n.parentNode) for (const fn of [...(n.listeners?.[t] || [])]) fn(ev);
@@ -942,9 +958,10 @@ class El {
   // The focus as a browser keeps it: on one element, which takes it only where
   // it is a control not disabled, a link or anything with a tabindex, and is
   // laid out (CON025: a disabled Play, a plain div and a folded control take
-  // none, focus() doing nothing); moved to the body when the element that
-  // holds it is disabled (the focus fixup rule). A move to it is told, a
-  // focusin from it; a move to the body tells nothing, as a browser's.
+  // none, focus() doing nothing); moved to the body at the next frame when the
+  // element that holds it is disabled (the focus fixup rule, frameStep). A
+  // move to it is told, a focusin from it; a move to the body tells nothing
+  // but its focusout, as a browser's.
   focus() {
     const takes = ["BUTTON", "INPUT", "SELECT", "TEXTAREA"].includes(this.tagName) ? !this.disabled
       : this.tagName === "A" ? this.hasAttribute("href") : this.hasAttribute("tabindex");
@@ -954,10 +971,7 @@ class El {
     this.fire("focusin");
   }
   get disabled() { return !!this._disabled; }
-  set disabled(v) {
-    this._disabled = !!v;
-    if (v && globalThis.document && globalThis.document.activeElement === this) globalThis.document.activeElement = globalThis.document.body;
-  }
+  set disabled(v) { this._disabled = !!v; }
   contains(n) { for (let x = n; x; x = x.parentNode) if (x === this) return true; return false; }
   // A pointer's capture is the browser's, each one an element takes recorded
   // (`captures`); the box is the one a case lays out (railModel), none by
@@ -5218,8 +5232,12 @@ function media(o = {}) {
     lists.push(l);
     return l;
   };
+  // A browser can lay the change out, and take the focus off a control it
+  // hides, before it tells the queries' listeners (B1093): `styleFirst` (the
+  // case's, or the scenario's argument) runs that frame first.
   m.set = (to) => {
     Object.assign(m, to);
+    if (m.styleFirst ?? styleFirst) frameStep();
     for (const l of lists) {
       if (l.matches === l.last) continue;
       l.last = l.matches;
@@ -5301,7 +5319,10 @@ const openerOf = (r) => findAll(r.bar, (n) => n.tagName === "A" && n.getAttribut
 // another page the opener, and where the bar is one row (`row`) More, with
 // the row's folded controls behind it. The page's heading stands before the
 // view and outside it, taking the focus by its tabindex, as player.html draws
-// it.
+// it. route() and the boost router focus a heading before they tell the bar,
+// so the cases that leave the focus in the bar across a route (LeavingNow,
+// TheThreeZonesAndTheStripKeepTheirs) check the bar's own hand-off alone, a
+// state no route of the browser's reaches (B1093).
 async function nowRoutes(r, { row, folds }) {
   const np = await import(new URL("nowplaying.js", dirURL));
   const heading = document.createElement("h1");

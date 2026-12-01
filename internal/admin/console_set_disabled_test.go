@@ -34,25 +34,41 @@ import (
 // A control is "connected" until a step replaces it, as a redraw does.
 const setDisabledHarness = `
 class El {
-  constructor(name) { this.name = name; this.isDisabled = false; this.isConnected = true; this.dataset = {}; }
+  constructor(name) { this.name = name; this.isDisabled = false; this.isConnected = true; this.dataset = {}; this.parentNode = null; this.children = []; }
   get disabled() { return this.isDisabled; }
-  set disabled(v) {
-    this.isDisabled = Boolean(v);
-    if (this.isDisabled && document.activeElement === this) document.activeElement = document.body;
-  }
+  set disabled(v) { this.isDisabled = Boolean(v); }
+  getClientRects() { return this.isConnected ? [{}] : []; }
+  getAttribute() { return null; }
   focus() {
     if (this.isDisabled || !this.isConnected || document.activeElement === this) return;
     document.activeElement = this;
-    for (const fn of document.capturing) fn({ type: "focusin", target: this });
+    for (const fn of document.capturing.focusin || []) fn({ type: "focusin", target: this });
   }
 }
 globalThis.document = {
-  capturing: [], els: [],
-  addEventListener(t, fn, capture) { if (t === "focusin" && capture === true) this.capturing.push(fn); },
+  capturing: {}, els: [],
+  addEventListener(t, fn, capture) { if (capture === true) (this.capturing[t] ||= []).push(fn); },
   querySelectorAll(sel) { return sel === "[data-refocus]" ? this.els.filter((e) => e.isConnected && "refocus" in e.dataset) : []; },
+  querySelector() { return null; },
+  getElementById() { return null; },
 };
 document.body = new El("body");
 document.activeElement = document.body;
+// A frame after each step, as a browser's rendering step: a focus on a
+// control disabled or taken out since goes to the body there, told by a
+// focusout (a disable tells nothing at once: B1093), and the frame's
+// callbacks run, then their tasks.
+const frames = [];
+globalThis.requestAnimationFrame = (f) => frames.push(f);
+const frame = async () => {
+  const a = document.activeElement;
+  if (a !== document.body && (a.isDisabled || !a.isConnected)) {
+    document.activeElement = document.body;
+    for (const fn of document.capturing.focusout || []) fn({ type: "focusout", target: a, relatedTarget: null });
+  }
+  for (const f of frames.splice(0)) f(0);
+  await new Promise((r) => setTimeout(r, 0));
+};
 /*claim listener*/
 const cases = JSON.parse(await (await import("node:fs/promises")).readFile(process.argv[2], "utf8"));
 const where = (btn, other) => {
@@ -75,6 +91,7 @@ for (const c of cases) {
       case "replace": btn.isConnected = false; break;
       default: throw new Error("unknown step " + step);
     }
+    await frame();
     seen.push(where(btn, other));
   }
   out.push({ name: c.name, seen, disabled: btn.disabled });

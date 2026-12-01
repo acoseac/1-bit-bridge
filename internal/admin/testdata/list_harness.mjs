@@ -97,7 +97,7 @@ function matcher(sel) {
 // ---- Elements ----
 
 let doc = null;
-const bubbling = new Set(["click", "keydown", "input", "change", "pointerdown", "submit", "focusin"]);
+const bubbling = new Set(["click", "keydown", "input", "change", "pointerdown", "submit", "focusin", "focusout"]);
 // A MutationObserver as far as the bar asks one: an observed element's
 // children changing tells its observer after a turn, once a turn.
 const mutationObservers = [];
@@ -153,12 +153,11 @@ class El {
   get id() { return this.attrs.id || ""; }
   set id(v) { this.attrs.id = String(v); }
   get disabled() { return "disabled" in this.attrs; }
-  // A focused control disabled leaves the focus on the body, as a browser's
-  // focus fixup does (app.js's setDisabled says so, measured).
+  // A focused control disabled leaves the focus on the body at the next frame,
+  // as a browser's focus fixup does (settle's frame: B1093, measured).
   set disabled(v) {
     if (!v) { delete this.attrs.disabled; return; }
     this.attrs.disabled = "";
-    if (doc && doc.activeElement === this) doc.activeElement = doc.body;
   }
   get hidden() { return "hidden" in this.attrs; }
   set hidden(v) { if (v) this.attrs.hidden = ""; else delete this.attrs.hidden; }
@@ -196,11 +195,13 @@ class El {
     return c;
   }
   // A focused element taken out of the document leaves the focus on the
-  // body, as a browser's focus fixup does.
+  // body, as a browser's focus fixup does, told first by a focusout with no
+  // element after it from the element still in place (Chrome 159, CON025).
   removeChild(c) {
+    const had = doc && c.contains(doc.activeElement) ? doc.activeElement : null;
+    if (had) { doc.activeElement = doc.body; had.fire("focusout", { relatedTarget: null }); }
     this.children = this.children.filter((x) => x !== c);
     c.parentNode = null;
-    if (doc && c.contains(doc.activeElement)) doc.activeElement = doc.body;
     mutated(this);
     return c;
   }
@@ -248,7 +249,7 @@ class El {
     doc.activeElement = this;
     this.fire("focusin");
   }
-  blur() { if (doc && doc.activeElement === this) doc.activeElement = doc.body; }
+  blur() { if (doc && doc.activeElement === this) { doc.activeElement = doc.body; this.fire("focusout", { relatedTarget: null }); } }
   // A field's whole text selected, as a browser's select() does.
   select() { this.selectionStart = 0; this.selectionEnd = this.value.length; }
   getBoundingClientRect() { return rectOf(this); }
@@ -494,6 +495,14 @@ async function settle() {
   for (let i = 0; i < 400; i++) {
     for (let k = 0; k < 4; k++) await turn();
     let did = false;
+    // The frame's focus fixup: a focus on a node disabled, hidden or folded
+    // since goes to the body, told by a focusout from it (B1093).
+    const a = doc?.activeElement;
+    if (a && a !== doc.body && (a.disabled || a.getClientRects().length === 0)) {
+      doc.activeElement = doc.body;
+      a.fire("focusout", { relatedTarget: null });
+      did = true;
+    }
     if (pendingScroll) { pendingScroll = false; win.dispatchEvent({ type: "scroll" }); did = true; }
     if (frames.length) { for (const f of frames.splice(0)) f(0); did = true; }
     for (const o of [...observers]) if (o.check()) did = true;
