@@ -4595,6 +4595,39 @@ S.TestAResumeHeldAcrossTheStopAfterThreeUnplayableTracksStartsNothingAfterIt = a
     [r.s.posts(ROUTES.switchOut).length - posts, r.el.plays.slice(plays), r.el.paused]);
 };
 
+S.TestAResumeHeldAcrossTheSkipsStopAtTheQueuesEndStartsNothingAfterIt = async () => {
+  // The queue's last track fails while the browser's own resume waits on its
+  // held barrier, and no player is offered by the time the skip's timer
+  // fires: the skip goes on at once and finds the queue's end, so the
+  // resume's admission after it leaves nothing for a later removal to play.
+  const { r, t } = await sourceFails({ tracks: [flac(1)] });
+  const held = await resumeQueued(r);
+  r.s.on("GET", ROUTES.now, async () => ({ status: 409, body: { error: "player_not_offered", message: "no player" } }));
+  await r.out.sampleNow();
+  await settle();
+  check("no player offered now, the resume's barrier held", r.out.view().notOffered && r.s.posts(ROUTES.switchOut).length === 2,
+    [r.out.view().notOffered, r.s.posts(ROUTES.switchOut).length]);
+  const plays = r.el.plays.length;
+  r.el.fail(4);
+  await settle();
+  t.fire(1200);
+  await settle();
+  check("the last track's skip finds the queue's end: stopped on that track, nothing played",
+    r.audio.snapshot().index === 0 && r.el.paused && !r.audio.snapshot().playing && r.el.plays.length === plays,
+    [r.audio.snapshot().index, r.el.paused, r.audio.snapshot().playing, r.el.plays.slice(plays)]);
+  held.open();
+  await settle();
+  check("the resume's barrier admitted after that stop: nothing played", r.el.plays.length === plays && r.el.paused,
+    [r.el.plays.slice(plays), r.el.paused]);
+  const posts = r.s.posts(ROUTES.switchOut).length;
+  r.audio.enqueue([flac(2)]);
+  r.audio.removeAt(0);
+  await settle();
+  check("a playable track added and the failed row removed: no barrier sent and no play attempted, its successor loaded paused",
+    r.s.posts(ROUTES.switchOut).length === posts && r.el.plays.length === plays && r.el.paused && r.audio.snapshot().track?.path === "Album/02.flac",
+    [r.s.posts(ROUTES.switchOut).length - posts, r.el.plays.slice(plays), r.el.paused, r.audio.snapshot().track?.path]);
+};
+
 // ---- The console by touch (B1021): where a DSD row plays, the album's
 // controls, the phone's times ----
 //

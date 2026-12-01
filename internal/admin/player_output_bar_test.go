@@ -1473,3 +1473,12 @@ func TestASkipTimerBeforeAResumesAnswerPlaysNothingOfTheNextTrack(t *testing.T) 
 func TestAResumeHeldAcrossTheStopAfterThreeUnplayableTracksStartsNothingAfterIt(t *testing.T) {
 	barScenario(t, 4)
 }
+
+// TestAResumeHeldAcrossTheSkipsStopAtTheQueuesEndStartsNothingAfterIt pins
+// that the stop at the queue's end ends a resume a source the browser cannot
+// use marked: the last track's skip, with no player offered, finds that end,
+// and the resume's admission after it, then a track added and the failed row
+// removed, send no barrier and play nothing.
+func TestAResumeHeldAcrossTheSkipsStopAtTheQueuesEndStartsNothingAfterIt(t *testing.T) {
+	barScenario(t, 5)
+}
