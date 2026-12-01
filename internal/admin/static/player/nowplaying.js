@@ -34,7 +34,7 @@
 // opener, a player link, opens Now Playing (/now), whose page lays these same
 // nodes out as itself.
 
-import { el, clear, link, setDisabled } from "./ui.js";
+import { el, clear, link, setDisabled, focusOwner } from "./ui.js";
 import { coverURL } from "./api.js";
 import { duration, formatChip, signalChip } from "./format.js";
 import * as audio from "./audio.js";
@@ -200,10 +200,11 @@ export function mount() {
   });
   // The focus leaving the open queue closes it, as the menu's does, asked
   // once the move has landed: a redraw that takes out the entry holding it,
-  // which keepFocus puts back inside, closes nothing. The button's own press
-  // keeps the focus, so that its click closes it once.
+  // which keepFocus puts back inside, closes nothing, and the reader's
+  // departure stays where it went (left). The button's own press keeps the
+  // focus, so that its click closes it once.
   refs.panel.addEventListener("focusout", () => setTimeout(() => {
-    if (!refs.panel.hidden && !refs.panel.contains(document.activeElement)) closeQueue();
+    if (!refs.panel.hidden && !refs.panel.contains(document.activeElement)) { focusOwner().left(refs.panel); closeQueue(); }
   }));
   refs.queueBtn.addEventListener("mousedown", (e) => {
     if (!refs.panel.hidden) e.preventDefault();
@@ -239,6 +240,13 @@ export function mount() {
   document.body.appendChild(refs.menu);
   document.body.appendChild(refs.panel);
   document.body.classList.add("has-player-bar");
+  // Where a focus the bar takes goes, in keepFocus's order.
+  const focus = focusOwner();
+  focus.region(bar, { resolve: (key, lost, how) => (lost.disabled && shown(lost) && switching(out()?.view()) ? "wait"
+    : [lost.tagName === "A" && refs.open, refs.more, refs.play, refs.output].find((n) => n && shown(n) && !n.disabled)
+      || (how === "move" || document.getElementById("player-title") ? null : "stay")) });
+  focus.region(refs.menu, { parent: bar, resolve: () => refs.output });
+  focus.region(refs.panel, { parent: bar, keys: true, resolve: () => (refs.panel.hidden ? refs.queueBtn : refs.panel) });
   // The height the bar renders at, for what sits above it (B1021): main's
   // bottom padding, the output menu, the queue panel and the A–Z rail. A
   // phone's bar wraps to rows that --bar-h alone does not know of.
@@ -292,41 +300,18 @@ function dock() {
  * title's album link where it becomes words, and a repaint's, a control it
  * disables included. A focus left on such a node goes, inside the queue while
  * it stays open, to the same action of the same entry, else the panel itself
- * (focusPanel); elsewhere to a control the bar shows and takes (never a
+ * (by its id); elsewhere to a control the bar shows and takes (never a
  * disabled one): the closed panel's own button, else the opener where the
  * title was, else More, which holds what the row folds, else Play, else
  * Output, and on a player page, where the bar shows none (hidden whole), the
  * page's heading. The focus of a control an output's switch disables is left
  * to setDisabled, which gives it back as the switch ends; a focus elsewhere,
  * on a node still shown and live, or taken by something else meanwhile stays.
- * A focus nowhere is a standing claim's (setDisabled's data-refocus, which a
- * landing ends): its control live again takes it, one a switch still disables
- * keeps it, and any other is handed on, the claim cleared even where nothing
- * takes it (an operator page has no heading).
+ * This is the bar's regions' settle (mount, focusOwner), once at the change's
+ * end; on an operator page a focus the bar takes stays nowhere but on a move.
  */
 function keepFocus(change) {
-  const had = document.activeElement === document.body ? document.querySelector("[data-refocus]") : document.activeElement;
-  const from = had && [refs.panel, refs.menu, refs.title, bar].find((n) => n.contains(had));
-  change();
-  const now = document.activeElement;
-  if (!from || (now && now !== had && now !== document.body)) return;
-  if (now !== had && shown(had) && !had.disabled) return had.focus();
-  if (shown(had) && (!had.disabled || switching(out()?.view()))) return;
-  if (from === refs.panel && !refs.panel.hidden) return focusPanel(had);
-  const to = [from === refs.panel && refs.queueBtn, from === refs.menu && refs.output, from === refs.title && refs.open, refs.more, refs.play, refs.output]
-    .find((n) => n && shown(n) && !n.disabled);
-  delete had.dataset.refocus;
-  (to || document.getElementById("player-title"))?.focus();
-}
-
-/**
- * The open queue's focus: opened, its first live control; after a redraw took
- * out the one that held it (`had`), the same action of the same entry, by its
- * id (`data-action`), never its row, while that is live, else the panel itself.
- */
-function focusPanel(had) {
-  const live = [...refs.panel.querySelectorAll("button")].filter((b) => !b.disabled);
-  ((had ? live.find((b) => b.getAttribute("data-action") === had.getAttribute("data-action")) : live[0]) || refs.panel).focus();
+  focusOwner().settled(bar, change);
 }
 
 /** Whether a browser lays the node out: in the document, with a box. */
@@ -388,9 +373,10 @@ function buildOutputMenu() {
   refs.menu.hidden = true;
   // The focus leaving the menu (focusable, so a click on its words keeps it)
   // closes it, for the Output button too, whose press keeps the focus so that
-  // its click closes it once.
+  // its click closes it once; the reader's departure, told before the menu
+  // closes, stays where it went (left).
   refs.menu.addEventListener("focusout", (e) => {
-    if (!refs.menu.hidden && !refs.menu.contains(e.relatedTarget)) closeMenu();
+    if (!refs.menu.hidden && !refs.menu.contains(e.relatedTarget)) { focusOwner().left(refs.menu); closeMenu(); }
   });
   refs.output.addEventListener("mousedown", (e) => {
     if (!refs.menu.hidden) e.preventDefault();
@@ -421,7 +407,7 @@ function buildOutputMenu() {
   refs.menu.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       closeMenu();
-      refs.output.focus();
+      focusOwner().move(refs.output);
     }
   });
 }
@@ -436,7 +422,7 @@ function openMenu() {
   refs.output.setAttribute("aria-expanded", "true");
   readDACName();
   render();
-  (refs.pickBridge.disabled ? refs.pickBrowser : refs.pickBridge).focus();
+  focusOwner().move(refs.pickBridge.disabled ? refs.pickBrowser : refs.pickBridge);
 }
 
 function closeMenu() {
@@ -459,7 +445,7 @@ async function readDACName() {
 function pickOutput(which) {
   closeMenu();
   out()?.pick(which);
-  refs.output.focus();
+  focusOwner().move(refs.output);
 }
 
 function paintOutputButton(o) {
@@ -479,7 +465,7 @@ function paintOutputButton(o) {
   // A pick that goes disabled while it holds the focus would hand the focus
   // to the page, out of the open menu and its Escape: it goes to the other
   // pick first (C9).
-  if (off && document.activeElement === refs.pickBridge) refs.pickBrowser.focus();
+  if (off && document.activeElement === refs.pickBridge) focusOwner().move(refs.pickBrowser);
   setDisabled(refs.pickBridge, off);
 }
 
@@ -530,7 +516,7 @@ function toggleQueue() {
   refs.panel.hidden = false;
   refs.queueBtn.setAttribute("aria-expanded", "true");
   render();
-  focusPanel();
+  focusOwner().move([...refs.panel.querySelectorAll("button")].find((b) => !b.disabled) || refs.panel);
 }
 
 function closeQueue() {
@@ -571,7 +557,7 @@ function paintPanel(o) {
     const name = e.track?.title || e.path || e.word || `Entry ${e.id}`;
     const row = el("li", { class: `np-queue-row${e.id === heard || (!heard && e.id === st?.selected) ? " np-queue-current" : ""}` });
     // Each control names its action and its entry's id, by which a redraw
-    // keeps the focus on it (focusPanel).
+    // keeps the focus on it (the queue's region, mount).
     const play = el("button", {
       class: "np-queue-title", text: name,
       attrs: { type: "button", "aria-current": e.id === heard ? "true" : null, title: behind ? WORDS.queueBehind : null,

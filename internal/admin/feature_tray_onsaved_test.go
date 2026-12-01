@@ -22,10 +22,10 @@ import (
 //
 // Focus is modelled as a browser applies the focus fixup rule: a focused
 // control that becomes disabled loses focus to the body, and enabling it
-// again does not give focus back (measured on Chrome 152: a focused
-// checkbox reads document.activeElement as the body after disabled = true,
-// and still after disabled = false). focus() moves focus to an enabled
-// element; focusDuringSave, when set, takes focus while the PATCH is out.
+// again does not give focus back (measured on Chrome 152 and 159; the browser
+// moves it at its next frame, which this harness does at once). focus() moves
+// focus to an enabled element, a landing app.js's focusOwner hears;
+// focusDuringSave, when set, takes focus while the PATCH is out.
 const trayHarnessPreamble = `
 class El {
   constructor(tag) {
@@ -47,9 +47,17 @@ class El {
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
   async dispatch(type) { for (const fn of this.listeners[type] || []) await fn(); }
   querySelector() { return null; }
-  focus() { if (!this.isDisabled && this.isConnected) document.activeElement = this; }
+  getAttribute(k) { return this.attributes[k] ?? null; }
+  getClientRects() { return this.isConnected && !this.hidden ? [{}] : []; }
+  focus() {
+    if (this.isDisabled || !this.isConnected || document.activeElement === this) return;
+    document.activeElement = this;
+    for (const fn of capturing.focusin || []) fn({ type: "focusin", target: this });
+  }
 }
-globalThis.document = { createElement: (tag) => new El(tag) };
+const capturing = {};
+globalThis.document = { createElement: (tag) => new El(tag), querySelector: () => null,
+  addEventListener: (t, fn, capture) => { if (capture === true) (capturing[t] ||= []).push(fn); } };
 document.body = new El("body");
 document.activeElement = document.body;
 
@@ -82,7 +90,7 @@ function markRestartPending() {}
 var trayHarnessFunctions = []string{
 	"escapeHTML", "pruneDetachedTrays", "traySettingsSnapshot", "trayFieldManaged",
 	"buildFeatureTray", "buildTrayRow", "trayControlFor", "trayLabelFor", "trayValueOf",
-	"trayApplyValue", "syncTray", "applyTrayManaged", "applyStatusFor", "saveTrayField", "setDisabled",
+	"trayApplyValue", "syncTray", "applyTrayManaged", "applyStatusFor", "saveTrayField", "setDisabled", "focusOwner",
 	"updateChecksOffLost",
 }
 

@@ -134,7 +134,7 @@ class El {
     this.children = []; this.parentNode = null; this.attrs = {}; this.listeners = {}; this.capturing = {};
     this.className = ""; this.own = ""; this.value = ""; this.selectionStart = 0;
     // What a script sets through dataset is its data- attribute too, so a
-    // selector finds it (setDisabled's data-refocus).
+    // selector finds it.
     this.dataset = new Proxy({}, {
       set: (o, k, v) => { o[k] = String(v); this.attrs[dataAttr(k)] = String(v); return true; },
       deleteProperty: (o, k) => { delete o[k]; delete this.attrs[dataAttr(k)]; return true; },
@@ -2579,6 +2579,8 @@ S.TestTheSearchShortcutFocusesOnlyAFieldThePageDraws = async () => {
 
 const SWITCH_OUT = "/api/output/player/switch-out";
 const headingFocused = () => doc.activeElement === doc.getElementById("player-title");
+// ownerHold is the control the owner holds the focus for (app.js's focusOwner).
+const ownerHold = () => win.BridgeControls?.focus?.held();
 const focusOf = () => (doc.activeElement === doc.body ? "body"
   : [doc.activeElement?.tagName, doc.activeElement?.attrs?.id || doc.activeElement?.attrs?.["aria-label"] || doc.activeElement?.textContent]);
 
@@ -2672,8 +2674,8 @@ async function playFocusedAsTheSwitchStarts() {
   void currentOutput()?.pick("browser");
   await settle();
   check("Play focused as a switch to this browser starts: the switch disables it, setDisabled noting its focus, which is on the body",
-    onPlay && play.disabled && doc.activeElement === doc.body && play.dataset.refocus === "1" && log.some((e) => e.method === "POST" && e.path === SWITCH_OUT),
-    [onPlay, play?.disabled, focusOf(), play?.dataset.refocus]);
+    onPlay && play.disabled && doc.activeElement === doc.body && ownerHold() === play && log.some((e) => e.method === "POST" && e.path === SWITCH_OUT),
+    [onPlay, play?.disabled, focusOf(), ownerHold()?.className]);
   return { play, release };
 }
 
@@ -2692,7 +2694,7 @@ S["TestAnOutputSwitchKeepsTheFocusWhereItIs/OnPlayPastARedrawWhileItRuns"] = asy
   win.dispatchEvent({ type: "player:rerender" });
   await settle();
   check("Now Playing drawn again while the switch runs, before the bar's paint of its end: the heading takes no focus setDisabled is to give back",
-    redrawn(before) && doc.activeElement === doc.body && play.dataset.refocus === "1", [redrawn(before), focusOf(), play.dataset.refocus]);
+    redrawn(before) && doc.activeElement === doc.body && ownerHold() === play, [redrawn(before), focusOf(), ownerHold()?.className]);
   release();
   await settle();
   check("the switch lands: Play has the focus setDisabled gave it back", npBar().dataset.output === "browser" && !play.disabled && doc.activeElement === play,
@@ -2795,7 +2797,7 @@ S["TestARedrawGivesTheHeadingAFocusItCannotKeep/OnASearchItsQueryMoved"] = async
 
 // ---- A claim ends where the focus lands (CON025) ----
 //
-// setDisabled's claim (data-refocus) stands only until the focus lands
+// setDisabled's claim (the owner's hold) stands only until the focus lands
 // anywhere: once the bar has handed a disabled Play's focus on, or the reader
 // has moved, a redraw at the URL the entry holds that leaves the focus nowhere
 // (the album's crumb link it takes out, which the reader reached by the
@@ -2832,8 +2834,8 @@ S["TestAClaimEndsWhereTheFocusLands/TheReaderMovedToACrumb"] = async () => {
   await settle();
   const handed = doc.activeElement;
   check("another controller empties the queue: Play, disabled under the focus, hands it to a control the bar shows and takes, no claim standing",
-    onPlay && play.disabled && npBar().contains(handed) && handed !== play && handed.getClientRects().length > 0 && !handed.disabled && !("refocus" in play.dataset),
-    [onPlay, play?.disabled, focusOf(), play?.dataset.refocus]);
+    onPlay && play.disabled && npBar().contains(handed) && handed !== play && handed.getClientRects().length > 0 && !handed.disabled && ownerHold() !== play,
+    [onPlay, play?.disabled, focusOf(), ownerHold()?.className]);
   const link = crumbLink();
   link?.focus();
   const onLink = !!link && link.tagName === "A" && link.hasAttribute("href") && link.classList.contains("crumb-link") && doc.activeElement === link;
@@ -2859,7 +2861,7 @@ S["TestAClaimEndsWhereTheFocusLands/TheReaderMovedWhileASwitchRuns"] = async () 
   const { currentOutput } = await import(new URL("output.js", dirURL));
   void currentOutput()?.pick("browser");
   await settle();
-  const claimed = onPlay && play.disabled && doc.activeElement === doc.body && play.dataset.refocus === "1";
+  const claimed = onPlay && play.disabled && doc.activeElement === doc.body && ownerHold() === play;
   const link = crumbLink();
   link?.focus();
   const onLink = !!link && doc.activeElement === link;

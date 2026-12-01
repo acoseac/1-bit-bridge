@@ -1120,11 +1120,10 @@ function page() {
     createTextNode: textNode,
     // The first element under the body with that id, as a browser's.
     getElementById: (id) => findAll(body, (n) => n.getAttribute("id") === id)[0] || null,
-    // setDisabled's claims, by their dataset, and a tag (an operator page's
-    // main), the selectors the modules and app.js ask of the document here.
+    // A tag (an operator page's main), the selector app.js asks of the
+    // document here.
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
-    querySelectorAll: (sel) => (sel === "[data-refocus]" ? findAll(body, (n) => "refocus" in n.dataset)
-      : /^[a-z]+$/.test(sel) ? findAll(body, (n) => n.tagName === sel.toUpperCase()) : []),
+    querySelectorAll: (sel) => (/^[a-z]+$/.test(sel) ? findAll(body, (n) => n.tagName === sel.toUpperCase()) : []),
     // Nothing is under a point until a case lays its elements out (railModel).
     elementFromPoint: () => null,
     // A listener for the capture phase (true, or { capture: true }) is kept
@@ -1146,9 +1145,9 @@ function page() {
 // shipped audio.js's own exports.
 async function pageRig(o = {}) {
   const p = page();
-  // app.js's helper, its publication and its listener, once the document
-  // they register on exists, before any module (`controls`).
-  if (o.controls) p.wired = await sharedControls();
+  // app.js's helper, its focus owner and their publication, once the
+  // document they register on exists, before any module.
+  p.wired = await sharedControls();
   if (o.saved) store.set("bridge-player-queue", JSON.stringify(o.saved));
   const audio = await import(new URL("audio.js", dirURL));
   audio.init();
@@ -5583,6 +5582,27 @@ S["TestTheFocusLeavesWhatTheBarFoldsOrHides/ATrackWithNoAlbumTurnsItsLinkToWords
     [linked, r.byClass("np-title").textContent, focusName()]);
 };
 
+// The same link left first by a click on words: a repaint that takes it out
+// after the reader left it lands nothing (B1093).
+S["TestTheFocusLeavesWhatTheBarFoldsOrHides/ALinkLeftByAClickStaysLeft"] = async () => {
+  media({ width: 1440 });
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  r.audio.playQueue([flac(1, { albumId: "q1" }), flac(2)], 0);
+  r.el.metadata(200);
+  await settle();
+  const a = titleLink(r);
+  a?.focus();
+  const linked = !!a && document.activeElement === a;
+  document.activeElement = document.body;
+  a?.fire("focusout", { relatedTarget: null });
+  await settle();
+  r.audio.advance(1);
+  await settle();
+  check("this browser's next track takes out the link the reader left: the focus stays on the body",
+    linked && !titleLink(r) && document.activeElement === document.body, [linked, focusName()]);
+};
+
 S["TestTheFocusLeavesWhatTheBarFoldsOrHides/AWidthBetweenTheBreakpoints"] = async () => {
   // A finger's window 769px wide: the one row player.css gives a coarse
   // pointer from 769px, More drawn; this browser playing.
@@ -5800,6 +5820,9 @@ S.TestTheOpenQueuesFocusStaysOnItsEntryAcrossARedraw = async () => {
 // controls disable and give the focus back as the console's do, never by
 // ui.js's plain assignment; it answers whether the helper was published.
 // pageRig runs it (`controls`) once the page's document exists.
+// ownerHold is the control the owner holds the focus for, its claim.
+const ownerHold = () => window.BridgeControls?.focus?.held();
+
 async function sharedControls() {
   if (!controlsScript) return false;
   const fs = await import("node:fs");
@@ -5863,7 +5886,7 @@ S["TestADisabledControlHandsItsFocusOn/ASwitchUnderWayLeavesItToSetDisabled"] = 
   const p = r.out.pick("browser");
   await settle();
   check("a switch under way disables Play, whose focus is left to setDisabled, not handed on",
-    onPlay && play.disabled && document.activeElement === document.body && play.dataset.refocus === "1", [wired, onPlay, play.disabled, focusName(), play.dataset.refocus]);
+    onPlay && play.disabled && document.activeElement === document.body && ownerHold() === play, [wired, onPlay, play.disabled, focusName(), ownerHold()?.className]);
   g.open();
   await p;
   await settle();
@@ -5873,11 +5896,11 @@ S["TestADisabledControlHandsItsFocusOn/ASwitchUnderWayLeavesItToSetDisabled"] = 
 
 // ---- What becomes of a claim a switch leaves (CON025) ----
 //
-// setDisabled's claim on a control an output's switch disables stands until
-// the focus lands anywhere (app.js's endRefocusClaims, run on the page's
-// document) or the switch's phase ends: the bar then gives the focus to the
-// control where it is live again, else hands it on by its chain, clearing the
-// claim even where nothing takes it. Each case starts its switch by the
+// setDisabled's claim on a control an output's switch disables (the owner's
+// hold, app.js's focusOwner) stands until the focus lands anywhere or the
+// switch's phase ends: the bar then gives the focus to the control where it
+// is live again, else hands it on by its chain, ending the hold even where
+// nothing takes it. Each case starts its switch by the
 // output's own pick (a start by program: the menu's pick leaves the focus on
 // Output, ThroughTheMenuNoneIsMade), the bar in the three zones.
 
@@ -5900,7 +5923,7 @@ async function claimedBySwitch(st, label, answer, page = "now", operator = false
   r.s.on("POST", ROUTES.switchOut, async (e) => { await g.p; return answer(e); });
   void r.out.pick("browser");
   await settle();
-  const claimed = on && c.disabled && document.activeElement === document.body && c.dataset.refocus === "1";
+  const claimed = on && c.disabled && document.activeElement === document.body && ownerHold() === c;
   return { r, c, claimed, output: r.find("Output: the bridge's player"), land: async () => { g.open(); await settle(); } };
 }
 
@@ -5940,8 +5963,8 @@ S["TestTheBarSettlesTheClaimASwitchLeaves/ThroughTheMenuNoneIsMade"] = async () 
   g.open();
   await settle();
   check("This browser picked from the menu, the switch refused with Play disabled: Output keeps the focus and Play holds no claim",
-    running && r.wired && r.out.view().output === "bridge" && play.disabled && document.activeElement === output && !("refocus" in play.dataset),
-    [running, r.out.view().output, play.disabled, focusName(), play.dataset.refocus]);
+    running && r.wired && r.out.view().output === "bridge" && play.disabled && document.activeElement === output && ownerHold() !== play,
+    [running, r.out.view().output, play.disabled, focusName(), ownerHold()?.className]);
 };
 
 S["TestTheBarSettlesTheClaimASwitchLeaves/APlayThatTakesItsBoxAsTheSwitchLands"] = async () => {
@@ -5983,7 +6006,7 @@ S["TestTheBarSettlesTheClaimASwitchLeaves/AnAnswerLostLeavesPlayDisabled"] = asy
 async function aStopClaimAsThePlayerGoes(page) {
   const { r, c: stop, claimed, land } = await claimedBySwitch(playing({ revision: 3 }), "Stop", () => refusal("player_not_offered", null, 409, "no player"), page, !page);
   await land();
-  const hid = { gone: claimed && r.bar.hidden === true && !("refocus" in stop.dataset), at: document.activeElement };
+  const hid = { gone: claimed && r.bar.hidden === true && ownerHold() !== stop, at: document.activeElement };
   r.s.on("GET", ROUTES.now, async () => ({ body: playing({ revision: 6 }), headers: { [CLOCK_HEADER]: new Date(r.c.now()).toISOString() } }));
   await r.out.sampleNow();
   await r.out.pick("bridge");

@@ -121,7 +121,7 @@ globalThis.document = {
   createElement: () => new PageEl(""),
   createTextNode: (data) => ({ data }),
   activeElement: null,
-  body: {},
+  body: {}, addEventListener() {},
 };
 let uploadState = null;
 let resumableSessions = [];

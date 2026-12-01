@@ -161,7 +161,7 @@ globalThis.document = {
   querySelector: (sel) => (sel === ".panel-head .panel-actions" ? panelActions : null),
   createElement: () => new PanelEl(""),
   createTextNode: (data) => ({ data }),
-  activeElement: null,
+  activeElement: null, addEventListener() {},
 };
 const panelNow = Date.parse("2026-11-04T12:00:00Z");
 Date.now = () => panelNow;

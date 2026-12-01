@@ -25,11 +25,11 @@ import (
 // setDisabledHarness models the focus fixup rule in a small DOM (a focused
 // control that becomes disabled loses focus to the body, and enabling it
 // again gives none back), runs the SHIPPED setDisabled from app.js over a
-// script of steps per case, and prints where focus is after each one. The
-// listener that ends its claims (claimListener) is registered once the
-// document exists, as app.js registers it: a focus() that moves the focus
-// tells the document's capture listeners (focusin), a move to the body tells
-// nothing, as a browser's.
+// script of steps per case, and prints where focus is after each one. Its
+// focus owner (focusOwner) is made once the document exists, as app.js's
+// publication makes it: a focus() that moves the focus tells the document's
+// capture listeners (focusin), a move to the body tells nothing, as a
+// browser's.
 //
 // A control is "connected" until a step replaces it, as a redraw does.
 const setDisabledHarness = `
@@ -46,9 +46,8 @@ class El {
   }
 }
 globalThis.document = {
-  capturing: {}, els: [],
+  capturing: {},
   addEventListener(t, fn, capture) { if (capture === true) (this.capturing[t] ||= []).push(fn); },
-  querySelectorAll(sel) { return sel === "[data-refocus]" ? this.els.filter((e) => e.isConnected && "refocus" in e.dataset) : []; },
   querySelector() { return null; },
   getElementById() { return null; },
 };
@@ -69,7 +68,7 @@ const frame = async () => {
   for (const f of frames.splice(0)) f(0);
   await new Promise((r) => setTimeout(r, 0));
 };
-/*claim listener*/
+focusOwner();
 const cases = JSON.parse(await (await import("node:fs/promises")).readFile(process.argv[2], "utf8"));
 const where = (btn, other) => {
   const at = document.activeElement;
@@ -78,7 +77,6 @@ const where = (btn, other) => {
 const out = [];
 for (const c of cases) {
   const btn = new El("btn"), other = new El("other");
-  document.els = [btn, other];
   document.activeElement = document.body;
   const seen = [];
   for (const step of c.steps) {
@@ -107,9 +105,8 @@ console.log(JSON.stringify(out));
 // keyboard user their place; it takes none the control did not have (Safari
 // does not focus a button on a click), none from what the reader moved to
 // while the request was out, none once the focus has landed anywhere since,
-// even where it went nowhere after (app.js's endRefocusClaims ends the claim at
-// the landing, CON025), and none for a control a redraw replaced. It fails,
-// once every case has run, where app.js registers no such listener.
+// even where it went nowhere after (focusOwner ends the hold at the landing),
+// and none for a control a redraw replaced.
 func TestSetDisabledGivesFocusBackToAControlThatHadIt(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -156,9 +153,8 @@ func TestSetDisabledGivesFocusBackToAControlThatHadIt(t *testing.T) {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "set_disabled.mjs")
 	src := readFile(t, "static/app.js")
-	listener := claimListener(src)
-	harness := strings.Replace(setDisabledHarness, "/*claim listener*/\n", listener, 1)
-	if err := os.WriteFile(script, []byte(extractJSFunction(t, src, "setDisabled")+"\n"+harness), 0o600); err != nil {
+	owner := extractJSFunction(t, src, "setDisabled") + "\n" + extractJSFunction(t, src, "focusOwner") + "\n"
+	if err := os.WriteFile(script, []byte(owner+setDisabledHarness), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	blob, err := json.Marshal(cases)
@@ -192,9 +188,6 @@ func TestSetDisabledGivesFocusBackToAControlThatHadIt(t *testing.T) {
 		if r.Disabled {
 			t.Errorf("%s: the control is still disabled after the last enable", c.Name)
 		}
-	}
-	if listener == "" {
-		t.Error("app.js registers no endRefocusClaims on the document's focusin: a claim outlives the focus landing elsewhere")
 	}
 }
 
@@ -305,22 +298,6 @@ func TestARequestsEndGivesTheFocusBackOrToThePage(t *testing.T) {
 	}
 }
 
-// claimRegistration is app.js's registration of the listener that ends
-// setDisabled's claims, a capture listener on the document.
-var claimRegistration = regexp.MustCompile(`document\.addEventListener\("focusin", endRefocusClaims, true\);`)
-
-// claimListener cuts app.js's endRefocusClaims and its registration, or
-// answers nothing where app.js has either missing, so a case that runs the
-// helper reaches its own checks before a missing listener is reported.
-func claimListener(src string) string {
-	fn, ok := extractJSFunctionIfPresent(src, "endRefocusClaims")
-	registration := claimRegistration.FindString(src)
-	if !ok || registration == "" {
-		return ""
-	}
-	return fn + "\n" + registration + "\n"
-}
-
 // jobButtonHarness runs the SHIPPED wireJobButton (and setDisabled) under
 // node, with the focus fixup rule in the DOM and the 4 s timer that
 // re-enables the button under the harness's hand: the click's handler runs
@@ -329,8 +306,10 @@ const jobButtonHarness = `
 class El {
   constructor(id) {
     this.id = id; this.isDisabled = false; this.isConnected = true; this.dataset = {};
-    this.listeners = {}; this.text = "";
+    this.listeners = {}; this.text = ""; this.children = []; this.parentNode = null;
   }
+  getClientRects() { return [{}]; }
+  getAttribute() { return null; }
   get disabled() { return this.isDisabled; }
   set disabled(v) {
     this.isDisabled = Boolean(v);
@@ -340,12 +319,20 @@ class El {
   set textContent(v) { this.text = String(v); }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
   async click() { for (const fn of this.listeners.click || []) await fn(); }
-  focus() { if (!this.isDisabled && this.isConnected) document.activeElement = this; }
+  focus() {
+    if (this.isDisabled || !this.isConnected || document.activeElement === this) return;
+    document.activeElement = this;
+    for (const fn of capturing.focusin || []) fn({ type: "focusin", target: this });
+  }
 }
 const byId = new Map();
-globalThis.document = { getElementById: (id) => byId.get(id) || null };
+const capturing = {};
+globalThis.document = { getElementById: (id) => byId.get(id) || null, querySelector: () => null,
+  addEventListener: (t, fn, capture) => { if (capture === true) (capturing[t] ||= []).push(fn); } };
+globalThis.requestAnimationFrame = () => {};
 document.body = new El("body");
 document.activeElement = document.body;
+focusOwner();
 const timers = [];
 globalThis.setTimeout = (fn) => { timers.push(fn); return timers.length; };
 console.warn = () => {};
@@ -401,7 +388,7 @@ func TestAJobButtonGivesFocusBackAfterItsRequest(t *testing.T) {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "job_button.mjs")
 	src := readFile(t, "static/app.js")
-	body := extractJSFunction(t, src, "setDisabled") + "\n" + extractJSFunction(t, src, "wireJobButton") + "\n" + jobButtonHarness
+	body := extractJSFunction(t, src, "setDisabled") + "\n" + extractJSFunction(t, src, "focusOwner") + "\n" + extractJSFunction(t, src, "wireJobButton") + "\n" + jobButtonHarness
 	if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -455,17 +442,17 @@ func TestAJobButtonGivesFocusBackAfterItsRequest(t *testing.T) {
 // shipped helper; then with nothing published, where it must still disable.
 const handshakeHarness = `
 globalThis.window = {};
-globalThis.document = { activeElement: null, body: { name: "body" } };
+globalThis.document = { activeElement: null, body: { name: "body" }, addEventListener() {}, querySelector: () => null };
 ` + "%s" + `
-const { setDisabled: fromThePlayer } = await import(process.argv[2]);
+const { setDisabled: fromThePlayer, focusOwner: ownerOfThePlayer } = await import(process.argv[2]);
 let refocused = false;
-const control = { dataset: {}, disabled: false, isConnected: true, focus() { refocused = true; } };
+const control = { dataset: {}, disabled: false, isConnected: true, getClientRects: () => [{}], focus() { refocused = true; } };
 document.activeElement = control;
 fromThePlayer(control, true);
-const marked = control.dataset.refocus === "1";
+const owner = ownerOfThePlayer() === window.BridgeControls.focus && ownerOfThePlayer().held() === control;
 document.activeElement = document.body;
 fromThePlayer(control, false);
-const shared = { marked, refocused, disabledAfterEnable: control.disabled };
+const shared = { owner, refocused, disabledAfterEnable: control.disabled };
 window.BridgeControls = undefined;
 const plain = { dataset: {}, disabled: false };
 fromThePlayer(plain, true);
@@ -494,7 +481,7 @@ func TestThePlayerReachesSetDisabledThroughTheWindowHandshake(t *testing.T) {
 	}
 	dir := t.TempDir()
 	script := filepath.Join(dir, "handshake.mjs")
-	body := fmt.Sprintf(handshakeHarness, extractJSFunction(t, src, "setDisabled")+"\n"+publication)
+	body := fmt.Sprintf(handshakeHarness, extractJSFunction(t, src, "setDisabled")+"\n"+extractJSFunction(t, src, "focusOwner")+"\n"+publication)
 	if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -508,7 +495,7 @@ func TestThePlayerReachesSetDisabledThroughTheWindowHandshake(t *testing.T) {
 	}
 	var out struct {
 		Shared struct {
-			Marked              bool `json:"marked"`
+			Owner               bool `json:"owner"`
 			Refocused           bool `json:"refocused"`
 			DisabledAfterEnable bool `json:"disabledAfterEnable"`
 		} `json:"shared"`
@@ -517,10 +504,10 @@ func TestThePlayerReachesSetDisabledThroughTheWindowHandshake(t *testing.T) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatalf("the harness printed %q: %v", raw, err)
 	}
-	if !out.Shared.Marked || !out.Shared.Refocused || out.Shared.DisabledAfterEnable {
-		t.Errorf("a player control disabled and enabled through ui.js: focus noted=%v, given back=%v, still "+
-			"disabled=%v; want the shipped helper's behaviour (noted, given back, enabled)",
-			out.Shared.Marked, out.Shared.Refocused, out.Shared.DisabledAfterEnable)
+	if !out.Shared.Owner || !out.Shared.Refocused || out.Shared.DisabledAfterEnable {
+		t.Errorf("a player control disabled and enabled through ui.js: held by the owner ui.js reaches=%v, given back=%v, still "+
+			"disabled=%v; want the shipped helper's behaviour (held, given back, enabled)",
+			out.Shared.Owner, out.Shared.Refocused, out.Shared.DisabledAfterEnable)
 	}
 	if !out.PlainDisabled {
 		t.Errorf("with nothing published, ui.js's setDisabled left the control enabled: the fallback is a plain assignment")

@@ -17,6 +17,10 @@ import (
 // is, with args after it.
 func listScenario(t *testing.T, checks int, args ...string) {
 	t.Helper()
+	args = append(args, "", "")[:max(len(args), 2)]
+	if args[1] == "" {
+		args[1] = sharedControlsScript(t)
+	}
 	harnessScenario(t, "list_harness.mjs", checks, args...)
 }
 
@@ -290,7 +294,7 @@ func TestARedrawGivesTheHeadingAFocusItCannotKeep(t *testing.T) {
 
 // TestAClaimEndsWhereTheFocusLands (CON025): setDisabled's claim on a control
 // that held the focus as it was disabled stands only until the focus lands
-// anywhere (app.js's endRefocusClaims). On an album page, Play disabled under
+// anywhere (app.js's focusOwner). On an album page, Play disabled under
 // the focus by another controller's emptying the queue hands it to a control
 // the bar shows, no claim standing; the reader moved to the album's crumb link
 // (by the keyboard: focused, not followed) and a variant job's redraw at the

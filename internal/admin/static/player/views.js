@@ -6,7 +6,7 @@ import { api, coverURL, artistImageURL, collectionCoverURL, bookletURL, download
          playlistExportURL, isAborted } from "./api.js";
 import { duration, totalDuration, qualityLabel, formatChip, plural, playFor, failures, rankFor, dsdName,
          bytes, variantKindLabel, variantSkipLabel, timeAgo } from "./format.js";
-import { el, clear, link, cover, chip, spinner, emptyState, errorState, chunkAppend, onVisible, indexRail, aboutBlock, detailTabs, crumbs, announce, setDisabled } from "./ui.js";
+import { el, clear, link, cover, chip, spinner, emptyState, errorState, chunkAppend, onVisible, indexRail, aboutBlock, detailTabs, crumbs, announce, setDisabled, focusOwner } from "./ui.js";
 import * as audio from "./audio.js";
 import { variantPanel, onVariantChange } from "./variants.js";
 import { bindTrackMarks } from "./trackmarks.js";
@@ -843,7 +843,7 @@ export async function renderAlbum(view, ctx) {
       if (gen() !== at || ed === shown) return;
       shown = ed;
       editionShown.folder = ed.folder;
-      paint();
+      focusOwner().settled(view, paint);
     }));
   };
   setup();
@@ -1034,12 +1034,13 @@ function albumTracksPanel(tracks, art, names, discOf) {
   if (ids.length < 2 || !names) return trackList(tracks, art, { discOf, bound });
 
   const box = el("div");
+  focusOwner().region(box, { keys: true });
   let current = "";
   const paint = () => {
     clear(box);
     box.appendChild(sourceFilterBar(ids, names, current, (v) => {
       current = v;
-      paint();
+      focusOwner().settled(box, paint);
     }));
     const shown = current
       ? tracks.filter((t) => (t.sourceId || LOCAL_SOURCE_ID) === current)
@@ -1109,7 +1110,7 @@ function sourceFilterBar(ids, names, current, onPick) {
   for (const [value, label] of opts) {
     const b = el("button", {
       class: `source-filter-btn${value === current ? " active" : ""}`,
-      text: label, attrs: { type: "button", "aria-pressed": String(value === current) },
+      text: label, attrs: { type: "button", "aria-pressed": String(value === current), "data-focus-key": `source ${value}` },
       on: { click: () => onPick(value) },
     });
     bar.appendChild(b);
@@ -1788,6 +1789,7 @@ async function renderPagedList(view, ctx, opts) {
     } else sentinel.remove();
     ctx.listed?.(true);
     if (mode !== "top" && !(mode === "jump" && held)) ctx.savePlace?.();
+    focusOwner().settled(view);
   }
 
   async function page() {
@@ -1811,6 +1813,7 @@ async function renderPagedList(view, ctx, opts) {
     } finally {
       if (mine === renderGen) loading = false;
     }
+    focusOwner().settled(view);
   }
 
   // The name filter: the page-top search's pause, which belongs to this
@@ -1828,7 +1831,7 @@ async function renderPagedList(view, ctx, opts) {
       if (e.key === "Enter" || e.key === "Escape") void commit();
     });
     view.appendChild(el("div", { class: "list-head" }, input));
-    if (typing) input.focus();
+    if (typing) focusOwner().move(input);
     return input;
   }
 
@@ -1864,7 +1867,7 @@ async function renderPagedList(view, ctx, opts) {
   function noMatch() {
     const box = emptyState(`No ${countNoun}s match “${q}”`);
     box.appendChild(el("button", { class: "btn", text: "Clear", attrs: { type: "button" },
-      on: { click: whileDrawn(() => { if (gone()) return; field.value = ""; void commit(); field.focus(); }) } }));
+      on: { click: whileDrawn(() => { if (gone()) return; field.value = ""; void commit(); focusOwner().move(field); }) } }));
     return box;
   }
 
@@ -2088,6 +2091,7 @@ async function loadDeletedPlaylists(box) {
       }));
     box.removeAttribute("hidden");
   }
+  focusOwner().settled(box);
 }
 
 function fillDeletedPlaylists(box, r) {
@@ -2239,7 +2243,7 @@ async function drawMixes(page) {
     if (isAborted(e) || overtaken(ctx, at)) return;
     clear(view);
     view.appendChild(errorState(e, () => { void drawMixes(page); }));
-    return;
+    return focusOwner().settled(view);
   }
   if (ctx.gen() !== at) return;
   // `!== false`: an answer that does not say reads as on, and the grid (or
@@ -2263,7 +2267,7 @@ async function drawMixes(page) {
     view.appendChild(emptyState("Smart mixes are off", r.managed
       ? "They are generated from your listening history, and are switched off for this bridge."
       : "Turn them on with the gear above — they are generated from your listening history."));
-    return;
+    return focusOwner().settled(view);
   }
   // "Regenerate all" came from the retired /smartmixes page. It belongs
   // on the grid rather than on a mix: it runs the whole engine, and
@@ -2624,20 +2628,21 @@ function mixActions(c, view, ctx) {
     });
     const confirm = el("button", { class: "btn btn-primary", text: "Save" });
     const form = el("form", { class: "save-form" }, input, confirm);
+    focusOwner().region(form, { resolve: () => save });
     form.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       setDisabled(confirm, true);
       try {
         const r = await api.saveMixAsPlaylist(c.id, input.value.trim() || c.name);
         status.textContent = `Saved "${r?.name || input.value}" as a playlist.`;
-        form.remove();
+        focusOwner().settled(box, () => form.remove());
       } catch (e) {
         status.textContent = e.message || "Could not save.";
         setDisabled(confirm, false);
       }
     });
     box.appendChild(form);
-    input.focus();
+    focusOwner().move(input);
     input.select();
   });
   box.appendChild(save);

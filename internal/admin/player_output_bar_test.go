@@ -90,7 +90,7 @@ func TestEveryNodeLookupOfTheOutputsTestsIsBarNode(t *testing.T) {
 // requires checks of its checks to pass and none to fail.
 func barScenario(t *testing.T, checks int) {
 	t.Helper()
-	harnessScenario(t, "bar_harness.mjs", checks)
+	harnessScenario(t, "bar_harness.mjs", checks, sharedControlsScript(t))
 }
 
 // harnessScenario runs the scenario named as the calling test is of the
@@ -393,7 +393,7 @@ func TestTheFocusLeavesWhatTheBarFoldsOrHides(t *testing.T) {
 	}{
 		{"TheRowChanging", 3}, {"LeavingNow", 3}, {"TheThreeZonesAndTheStripKeepTheirs", 4},
 		{"ARotationUnderAFinger", 2}, {"APlayItCannotTakeIsPassedOver", 2},
-		{"TheBridgeStoppingTurnsTheAlbumsLinkToWords", 1}, {"ATrackWithNoAlbumTurnsItsLinkToWords", 1},
+		{"TheBridgeStoppingTurnsTheAlbumsLinkToWords", 1}, {"ATrackWithNoAlbumTurnsItsLinkToWords", 1}, {"ALinkLeftByAClickStaysLeft", 1},
 		{"AWidthBetweenTheBreakpoints", 1}, {"AMainPointerThatNoLongerHovers", 1},
 		{"TheRowChangingLaidOutFirst", 3}, {"ARotationUnderAFingerLaidOutFirst", 2},
 		{"APlayItCannotTakeIsPassedOverLaidOutFirst", 2}, {"AMainPointerThatNoLongerHoversLaidOutFirst", 1},
@@ -441,8 +441,8 @@ func TestADisabledControlHandsItsFocusOn(t *testing.T) {
 }
 
 // TestTheBarSettlesTheClaimASwitchLeaves (CON025): a control an output's
-// switch disables under the focus keeps a claim on it (setDisabled's
-// data-refocus) only until the focus lands anywhere or the switch's phase
+// switch disables under the focus keeps a claim on it (setDisabled's hold,
+// app.js's focusOwner) only until the focus lands anywhere or the switch's phase
 // ends, the bar then giving the focus to it where it is live again and
 // handing it on where it is not. A switch refused with Play left disabled
 // hands Play's focus to Output, and Play live again takes nothing; picked
@@ -468,14 +468,11 @@ func TestTheBarSettlesTheClaimASwitchLeaves(t *testing.T) {
 	}
 }
 
-// sharedControlsScript writes app.js's setDisabled and its publication on
-// window, each cut from the shipped app.js, for a bar case whose controls must
-// give their focus back as the console's do: the player's modules reach the
-// helper only through window.BridgeControls, and without it ui.js disables by
-// a plain assignment, which gives nothing back. The listener that ends the
-// helper's claims at a landing goes with them where app.js has it
-// (claimListener); TestSetDisabledGivesFocusBackToAControlThatHadIt fails
-// where it does not, so a case here reaches its own checks either way.
+// sharedControlsScript writes app.js's setDisabled, its focus owner
+// (focusOwner) and their publication on window, each cut from the shipped
+// app.js, which every bar and list case loads: the player's modules reach
+// both only through window.BridgeControls, and without it ui.js disables by
+// a plain assignment and settles nothing, which gives nothing back.
 func sharedControlsScript(t *testing.T) string {
 	t.Helper()
 	src := readFile(t, "static/app.js")
@@ -484,7 +481,7 @@ func sharedControlsScript(t *testing.T) string {
 		t.Fatal("app.js does not publish window.BridgeControls, so no player control can give focus back")
 	}
 	path := filepath.Join(t.TempDir(), "controls.js")
-	if err := os.WriteFile(path, []byte(extractJSFunction(t, src, "setDisabled")+"\n"+publication+"\n"+claimListener(src)), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(extractJSFunction(t, src, "setDisabled")+"\n"+extractJSFunction(t, src, "focusOwner")+"\n"+publication), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path

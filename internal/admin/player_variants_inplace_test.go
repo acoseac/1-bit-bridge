@@ -69,8 +69,14 @@ class Node {
   }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
   async click() { for (const fn of this.listeners.click || []) await fn(); }
-  focus() { if (!this.isDisabled && this.isConnected) document.activeElement = this; }
+  getClientRects() { return this.isConnected && !this.hidden ? [{}] : []; }
+  focus() {
+    if (this.isDisabled || !this.isConnected || document.activeElement === this) return;
+    document.activeElement = this;
+    for (const fn of capturing.focusin || []) fn({ type: "focusin", target: this });
+  }
 }
+const capturing = {};
 const docRoot = new Node("root");
 const docBody = new Node("body");
 docBody.parentNode = docRoot;
@@ -79,6 +85,7 @@ globalThis.document = {
   activeElement: docBody,
   createElement: (tag) => new Node(tag),
   createTextNode: (s) => { const n = new Node("#text"); n.own = String(s); return n; },
+  querySelector: () => null, addEventListener: (t, fn, capture) => { if (capture === true) (capturing[t] ||= []).push(fn); },
 };
 globalThis.window = {};
 globalThis.confirm = () => true;
@@ -448,7 +455,7 @@ func runVariantsInPlaceHarness(t *testing.T) inPlaceOutcome {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "inplace.mjs")
 	app := readFile(t, "static/app.js")
-	if err := os.WriteFile(script, []byte(extractJSFunction(t, app, "setDisabled")+"\n"+variantsInPlaceHarness), 0o600); err != nil {
+	if err := os.WriteFile(script, []byte(extractJSFunction(t, app, "setDisabled")+"\n"+extractJSFunction(t, app, "focusOwner")+"\n"+variantsInPlaceHarness), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	module, err := filepath.Abs(filepath.Join("static", "player", "variants.js"))
