@@ -66,13 +66,15 @@ function gate() {
 
 // server is a fake console: each route answers from a handler, which can
 // hold the answer until the scenario lets it go; every request is logged,
-// with what its route answered (res).
+// with what its route answered (res). Its clock is c, which a route sends
+// as X-Bridge-Clock.
 function server(c) {
   const log = [];
   const handlers = [];
   const s = {
     log,
     order: [],
+    clock: c,
     on(method, path, fn) { handlers.unshift({ method, path, fn }); return s; },
     posts(path) { return log.filter((e) => e.method === "POST" && (!path || e.path === path)); },
     gets(path) { return log.filter((e) => e.method === "GET" && e.path === path); },
@@ -222,6 +224,10 @@ const answer = (record, st, status) => ({
 });
 
 const rec = (r, o = {}) => ({ tab: r.out.identity().tab, seq: r.out.identity().seq, kind: "transport", status: "done", effect: "some", sent: 1, of: 1, last: "ok", release: "none", ...o });
+
+// summariesOf is what a publication carries of records, as serve's control
+// gives them: the eight most recent, their handovers left out.
+const summariesOf = (records) => records.slice(-8).map((x) => ({ ...x, handover: null }));
 
 // ---- Scenarios ----
 
@@ -1899,16 +1905,22 @@ S.TestAPickThatGoesDisabledHandsItsFocusToTheOtherPick = async () => {
 // gatedPlaying is a page with the gate wired as boot.js wires it, the bridge
 // silent, every barrier answering done at a revision of its own (r.hold
 // holds the next one until the case lets it go; r.records keeps each record
-// answered), and this browser playing tracks from a row's start through the
-// gate, its metadata in; with `pend`, its element leaves a play's promise
-// pending (playMode "pend"), as a browser does while the source has not
-// loaded, and no metadata has come; with `bar`, the shipped bar is mounted
-// over it (barPage).
+// answered), its answer's publication carrying the records as serve's do,
+// its own among them, and GET now and the queue answering the latest
+// publication (r.published); and this browser playing tracks from a row's
+// start through the gate, its metadata in; with `pend`, its element leaves a
+// play's promise pending (playMode "pend"), as a browser does while the
+// source has not loaded, and no metadata has come; with `bar`, the shipped
+// bar is mounted over it (barPage).
 async function gatedPlaying(o = {}) {
   const r = await (o.bar ? barPage : pageRig)({ gate: true, latest: pub({ revision: 3, silent: true }), ...o });
   let n = 0;
   r.hold = null;
   r.records = [];
+  r.published = r.latest;
+  r.s.on("GET", ROUTES.now, async () => ({ body: r.published, headers: { [CLOCK_HEADER]: new Date(r.c.now()).toISOString() } }));
+  r.s.on("GET", ROUTES.queue, async () => ({ body: { epoch: r.published.epoch, readAt: r.published.revision, queueRev: r.published.queueRev,
+    token: r.published.token, selected: r.published.selected, entries: [] } }));
   r.s.on("POST", ROUTES.switchOut, async (e) => {
     n += 1;
     const rev = 3 + n;
@@ -1917,7 +1929,9 @@ async function gatedPlaying(o = {}) {
     if (g) await g.p;
     const rec = recOf(e, { kind: "switch-out", silence: rev });
     r.records.push(rec);
-    return answer(rec, pub({ revision: rev, silent: true }));
+    const st = pub({ revision: rev, silent: true, operations: summariesOf(r.records) });
+    if (rev > r.published.revision) r.published = st;
+    return answer(rec, st);
   });
   if (o.pend) r.el.playMode = "pend";
   r.audio.playQueue(o.tracks || [flac(1), flac(2), flac(3)], 0);
@@ -3687,31 +3701,35 @@ async function libraryRows(tracks, { id = "a1", base = dirURL, shown = tracks.le
 // theConsole is the console a switch to this browser meets, keeping its
 // records as serve's control does: each tab's last operation alone, so that a
 // read back of an older one answers operation_gone, and the eight most recent,
-// which every publication it makes carries, their handovers left out (k.pub(o)
-// is its latest publication, k.playsAgain() a new one of its queue playing
-// again, as another controller's Play makes it); k.seed(recs) keeps the
-// records of the barriers answered before its routes
-// were put on a connection, gatedPlaying's start among them. Its queue is one,
-// which its queue route answers and every publication carries (length,
+// which every publication it makes carries, their handovers left out (k.pub()
+// is its latest publication, which its GET now answers; k.playsAgain() a new
+// one, the bridge playing its queue again as another controller's Play makes
+// it, which every later publication shows until a barrier pauses it);
+// k.seed(recs) keeps the records of the barriers answered before its routes
+// were put on a connection, gatedPlaying's start among them. Its queue is
+// one, which its queue route answers and every publication carries (length,
 // selection, token, and queueRev, the revision at which its ids last
 // changed): the empty queue the first document read until another
-// controller put 09.flac in it, at revision 37 (k.revs.queued). routes(s)
-// puts its routes on a connection, a reload's too. Its first barrier
-// (k.setup) is lost while it runs, read back running at revision 38; the
-// switch that takes the bridge's queue, admitted next, ends that barrier's
-// unsent steps (cancelled) and runs to done, its silence 40, handing over
-// 09.flac playing, which every publication from then on shows paused: its
-// answer waits for k.held, or, with `lost`, is lost, and a read back of it
-// waits for k.readBack. Each later barrier runs to done at a revision above
-// the switch's: its answer waits for k.hold where set (once) and, with
-// `lostAfter`, is lost, and a read back of it waits for k.backHold; with
-// k.stuck (once) it is still running as its answer is lost, its admission
-// published above the switch's silence too. A read back of a sequence in
-// k.unreachable fails once, as a dropped connection does. k.revs records the
-// revisions that history ran at.
+// controller put 09.flac in it and played it, at revision 37
+// (k.revs.queued). routes(s) puts its routes on a connection, a reload's
+// too. Its first barrier (k.setup) is admitted at a revision of its own,
+// 38 (k.revs.setup), while the bridge plays, and is lost while it runs, its
+// pause not sent, read back running at 38; the switch that takes the
+// bridge's queue, admitted next, finds the bridge playing, ends that
+// barrier's unsent steps (cancelled), pauses the bridge and runs to done,
+// its silence 40, handing over 09.flac playing, which every publication from
+// then on shows paused: its answer, the publication of its silence, waits
+// for k.held, or, with `lost`, is lost, and a read back of it waits for
+// k.readBack. Each later barrier pauses the bridge and runs to done at a
+// revision above the switch's: its answer waits for k.hold where set (once)
+// and, with `lostAfter`, is lost, and a read back of it waits for
+// k.backHold; with k.stuck (once) it is still running as its answer is
+// lost, its admission published above the switch's silence too. A read back
+// of a sequence in k.unreachable fails once, as a dropped connection does.
+// k.revs records the revisions that history ran at.
 function theConsole({ lost = false, lostAfter = false } = {}) {
   const k = { held: gate(), readBack: { p: Promise.resolve() }, backHold: { p: Promise.resolve() }, hold: null,
-    unreachable: new Set(), setup: null, switched: null, revs: { queued: 0, running: 0, switched: 0, after: [], stuck: 0 } };
+    unreachable: new Set(), setup: null, switched: null, revs: { queued: 0, setup: 0, running: 0, switched: 0, after: [], stuck: 0 } };
   const last = new Map();
   const recent = [];
   const keep = (rec) => {
@@ -3720,8 +3738,9 @@ function theConsole({ lost = false, lostAfter = false } = {}) {
     if (recent.length > 8) recent.shift();
     return rec;
   };
-  const summaries = () => recent.map((r) => ({ ...r, handover: null }));
-  const handover = { tracks: [{ id: "x9", path: "Album/09.flac", track: flac(9) }], selected: 0, position: 0, playing: true };
+  const summaries = () => summariesOf(recent);
+  const handover = { tracks: [{ id: "x9", path: "Album/09.flac", track: flac(9) }], selected: 0, position: 0 };
+  const nine = { entry: 9, path: "Album/09.flac", named: true, title: "T9", artist: "", album: "", codec: "FLAC", bits: 16, rateHz: 44100, channels: 2, duration: 200 };
   let rev = 37;
   // The queue, as pub's defaults and pageRig's queue route gave it: its
   // queueRev moves to the revision of a change of its ids, its token with it.
@@ -3734,33 +3753,46 @@ function theConsole({ lost = false, lostAfter = false } = {}) {
     queue.entries = entries;
     queue.selected = selected;
   };
-  setQueue([{ id: 9, path: "Album/09.flac" }], 9);
-  k.revs.queued = queue.queueRev;
-  rev = 38;
+  // The bridge's player as its publications show it: plays() its queue's
+  // selection from its start, as a controller's Play makes it, and pauses()
+  // it on the track heard, as a barrier does.
   let player = {};
+  const plays = () => {
+    player = { transport: "playing", silent: false, seek: true, track: nine,
+      anchor: { id: rev, occurrence: 1, entry: queue.selected, seconds: 0, at: new Date(T0).toISOString(), advancing: true } };
+  };
+  const pauses = () => { player = { transport: "paused", track: player.track || nine }; };
+  setQueue([{ id: 9, path: "Album/09.flac" }], 9);
+  plays();
+  k.revs.queued = queue.queueRev;
   const queued = () => ({ queueRev: queue.queueRev, token: queue.token, length: queue.entries.length, selected: queue.selected });
   k.pub = (o = {}) => pub({ revision: rev, silent: true, ...player, ...queued(), ...o, operations: summaries() });
   k.playsAgain = () => {
     rev += 1;
-    return k.pub({ transport: "playing", silent: false, seek: true,
-      anchor: { id: rev, occurrence: 1, entry: queue.selected, seconds: 0, at: new Date(T0).toISOString(), advancing: true } });
+    plays();
+    return k.pub();
   };
   k.seed = (recs) => { for (const rec of recs) keep(rec); };
   k.routes = (s) => {
+    s.on("GET", ROUTES.now, async () => ({ body: k.pub(), headers: { [CLOCK_HEADER]: new Date(s.clock.now()).toISOString() } }));
     s.on("GET", ROUTES.queue, async () => ({ body: { epoch: E1, readAt: rev, queueRev: queue.queueRev, token: queue.token, selected: queue.selected,
       entries: queue.entries.map((x) => ({ ...x })) } }));
     s.on("POST", ROUTES.switchOut, async (e) => {
       if (!k.setup) {
+        rev += 1;
+        k.revs.setup = rev;
         k.setup = keep(recOf(e, { kind: "switch-out", status: "running", effect: "none", sent: 0, last: "" }));
         return "lost";
       }
       if (e.body.take) {
+        // As serve's switch: whether the bridge plays as it begins, then its
+        // pause, and the queue it finds handed over with that.
+        const playing = player.transport === "playing";
         Object.assign(k.setup, { status: "cancelled", sent: 0, of: 1, last: "" });
         rev = 40;
         k.revs.switched = rev;
-        player = { transport: "paused", track: { entry: 9, path: "Album/09.flac", named: true, title: "T9", artist: "", album: "",
-          codec: "FLAC", bits: 16, rateHz: 44100, channels: 2, duration: 200 } };
-        k.switched = keep(recOf(e, { kind: "switch-out", silence: rev, handover }));
+        pauses();
+        k.switched = keep(recOf(e, { kind: "switch-out", silence: rev, handover: { ...handover, playing } }));
         const st = k.pub();
         if (lost) return "lost";
         await k.held.p;
@@ -3776,6 +3808,7 @@ function theConsole({ lost = false, lostAfter = false } = {}) {
       }
       rev += 1;
       k.revs.after.push(rev);
+      pauses();
       const rec = keep(recOf(e, { kind: "switch-out", silence: rev }));
       const st = k.pub();
       const h = k.hold;
