@@ -257,8 +257,17 @@ undisturbed switches main pins stay green with their assertions unchanged, among
 `TestTheSwitchToTheBrowserStartsItOnlyOnSilence`, `TestACopiedTabTakesTheMoveStoppedAndStartsNothing`
 and `TestAReloadKeepsANewerPicksSupersession`, and so does every scenario before this.
 
-The controls, each a mutation of a copy of the committed modules run through every scenario
-(the tracked tree untouched), each prediction written before its run, all as predicted:
+The controls, each a mutation of a copy of the committed modules run through every scenario of
+the harness then in the tree (the tracked tree untouched), each prediction written before its
+run, all as predicted; a control red "alone", or with "no other", left every other scenario of
+that harness green, as each run printed. From the answer's comparison to `enqueue` they ran on
+`1aa02b06`'s modules (`a353c9f8`'s) over the 151 scenarios of `1ae65a01`'s harness; phase
+equality, the moving words, the line, the lost entry of any pick and the two `resumeWait = null`
+controls on `15b29b0a`'s modules (`4eb68e7f`'s) over the 159 of its harness; the inherited
+operations' on those modules over the 160 of `f3438deb`'s. (Corrected in place on 2026-12-01 by
+bridge lows 20: this named no revision, so no set of scenarios a control was alone in; each
+control, made again on those revisions, reddens the same scenarios, which
+`ops/engineering-log/2026-12/2026-12-01-bridge-lows-20--fix-lows20.md` names.)
 
 - the answer's comparison removed: the Stop, Pause, row, lost-row and bridge-again cases red,
   no other;
@@ -286,8 +295,8 @@ The controls, each a mutation of a copy of the committed modules run through eve
 - `resumeWait = null` removed past the retry: both failure cases; removed for a source the
   browser cannot use, at `4eb68e7f`: its case alone.
 
-The mark's controls, the same way on `4a7fb4ef`'s modules, all as predicted, and no other case
-red in any:
+The mark's controls, the same way on `4a7fb4ef`'s modules over the 167 scenarios of its harness,
+all as predicted, and no other case red in any:
 
 - the mark replaced by the wait's end, as at `4eb68e7f`: the refusal, admission-after-pause and
   timer-first cases red;
@@ -346,8 +355,9 @@ At `6d972d88`, on the pinned toolchain, offline, with the release tags:
   `TestEveryPlayerControlStateFieldIsRenderedSomewhere`,
   `TestNoConsoleControlDisablesItselfOutsideSetDisabled`, `TestTheBarsPromiseIsSaidWordForWord`
   and `cmd/bridge`'s `TestEveryCitedTestNameExists`.
-- The browser-module scenarios: all 151 run, none failing. Against main's modules the 136 older
-  ones pass and 11 of the 15 new ones fail, as listed above.
+- The browser-module scenarios, the harness at this commit (`1ae65a01`'s, 151 scenarios): all 151
+  run, none failing. Against main's modules (`10987990`) the 136 that main's harness holds pass
+  and 11 of the 15 new ones fail, as listed above.
 - The race-checked bar tests (`player_output_bar_test.go`, 152 tests), ten times each: 1,520
   passed, none failed or skipped, on an idle machine (207 s); and 1,520 passed, none failed,
   beside four CPU-bound processes started for the run and stopped by their process IDs after it
@@ -360,9 +370,10 @@ At `ccbbd67b`, the same way, with what the switch's end settles and the resume's
   race-checked suite, the six release builds and the doc checks passing; in the same session the
   release-tag vets for the same seven targets, each exit 0.
 - The same twelve source guards by name, each passed.
-- The browser-module scenarios: all 160 run, none failing. Against `a353c9f8`'s modules the 151
-  before pass and 8 of the 9 new ones fail, all but the older pick's pin; against main's, 8 of
-  the 9 new ones fail, all but the start made with no permit, and the 11 listed first.
+- The browser-module scenarios, the harness at this commit (`f3438deb`'s, 160 scenarios): all 160
+  run, none failing. Against `a353c9f8`'s modules the 151 before pass and 8 of the 9 new ones
+  fail, all but the older pick's pin; against main's (`10987990`), 19 fail: 8 of the 9 new ones,
+  all but the start made with no permit, and the 11 listed first.
 - The race-checked bar tests (161 tests), ten times each: 1,610 passed, none failed or skipped, on
   an idle machine (215 s); and 1,610 passed, none failed, beside four CPU-bound processes started
   for the run and stopped by their process IDs after it (184 s, a load average of about 4.4).
@@ -374,13 +385,18 @@ At `4e3832c1`, the same way, with the mark (its modules those of `4a7fb4ef`):
   race-checked suite, the six release builds and the doc checks passing; in the same session the
   release-tag vets for the same seven targets, each exit 0.
 - The same twelve source guards by name, each passed.
-- The browser-module scenarios: all 167 run, none failing. Against `4eb68e7f`'s modules the 164
-  others pass and 3 of the 7 new fail: the refusal, the admission after the browser's own pause
-  and the timer first. Against `a353c9f8`'s, 13 fail: 5 of the 7 new, all but the refusal and the
-  timer first, and the eight listed as red at `a353c9f8`, the three-document case among them.
-  Against main's, 23 fail: 4 of the 7 new, all but those two and the next-track retry, the 11
-  listed first, and 8 of the 9 for what a switch's end settles and the resume's wait, all but the
-  start made with no permit.
+- The browser-module scenarios, the harness at this commit (`4a7fb4ef`'s, 167 scenarios, the one
+  #1567 merged): all 167 run, none failing. Against `4eb68e7f`'s modules 3 fail, all of them new:
+  the refusal, the admission after the browser's own pause and the timer first; the other 4 new
+  and the 160 others pass. (Corrected in place on 2026-12-01 by bridge lows 20: this said the 164
+  others pass and 3 of the 7 new fail, 171 in all; 164 is every scenario that passed.) Against
+  `a353c9f8`'s, 13 fail: 5 of the 7 new, all but the refusal and the timer first, and the eight
+  listed as red at `a353c9f8`, the three-document case among them. Against main's (`10987990`),
+  23 fail: 4 of the 7 new, all but those two and the next-track retry, the 11 listed first, and 8
+  of the 9 for what a switch's end settles and the resume's wait, all but the start made with no
+  permit. (Corrected in place on 2026-12-01 by bridge lows 20: these runs named no harness or
+  modules by revision; the failing names of each, run again on these revisions, are in
+  `ops/engineering-log/2026-12/2026-12-01-bridge-lows-20--fix-lows20.md`.)
 - The race-checked bar tests (168 tests), ten times each: 1,680 passed, none failed or skipped, on
   an idle machine (223 s); and 1,680 passed, none failed, beside four CPU-bound processes started
   for the run and stopped by their process IDs after it (194 s, a load average of about 4.3).
