@@ -670,6 +670,9 @@ function route() {
     s = { ...s, depth: depthOf(s), key: typeof s.key === "string" ? s.key : newKey() };
     history.replaceState(s, "");
   }
+  // Whether the URL is the one the entry held (a list's filter moves it in
+  // place; a sort's or a search's words move it with this route), for the focus.
+  const same = recordedURLs().find(([k]) => k === s.key)?.[1] === location.pathname + location.search;
   recordURL(s.key);
   // Whether this route draws the page shown again (its entry and its view),
   // as an output's change or a variant job's redraw does, or enters one.
@@ -805,10 +808,14 @@ function route() {
   // (B1021), whose list keeps the focus in it as it redraws: on a redraw of
   // its own page alone, since another page's view takes the filter out or
   // brings its own (CON025). And the search field only while the page draws
-  // it, which Now Playing does not.
+  // it, which Now Playing does not. And on a redraw at the URL its entry held,
+  // a focus its rendering leaves (the bar's, the shell's, or a control's that
+  // setDisabled is to give back), shown, never the body or what route() draws.
   const typing = document.activeElement;
+  const live = typing === document.body ? document.querySelector("[data-refocus]") : typing;
   const kept = typing === document.getElementById("player-search-input") ? typing.getClientRects().length > 0
-    : redraw && !!typing?.classList?.contains("list-filter");
+    : (redraw && !!typing?.classList?.contains("list-filter")) ||
+      (redraw && same && !!live && !live.closest("#player-view, #player-crumb, #player-toolbar") && live.getClientRects().length > 0);
   if (!kept) titleEl.focus({ preventScroll: true });
   syncNow();
   announce(title);
