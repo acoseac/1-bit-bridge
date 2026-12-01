@@ -215,6 +215,57 @@ func TestEnteringAPageFromAListFilterFocusesItsHeading(t *testing.T) {
 // it took the key on Now Playing and focused the field it does not draw.
 func TestTheSearchShortcutFocusesOnlyAFieldThePageDraws(t *testing.T) { listScenario(t, 2) }
 
+// TestAnOutputSwitchKeepsTheFocusWhereItIs (CON025): a switch of the output
+// that lands redraws the page in place (wireOutput's onOutput, the shipped
+// listener), and a focus its rendering leaves stays: Output's, This browser
+// picked from its menu, on Now Playing and on the albums once their filter has
+// moved their URL; Play's, the switch started with it focused, which app.js's
+// own setDisabled gives back as the switch ends, past a redraw of the page
+// while the switch runs too, which stands for the output's listeners run the
+// other way round; the console's navigation link the reader moved to
+// meanwhile; and Play's again where the bar hands it the focus from the Queue
+// the switch takes away. Back from Output focuses the albums' heading. Each
+// case also requires the redraw itself (Now Playing's crumb, or the albums'
+// toolbar, made anew), since a listener's fault is its own. Until then route()
+// gave each of these to the page's heading.
+func TestAnOutputSwitchKeepsTheFocusWhereItIs(t *testing.T) {
+	boost, controls := boostScriptFile(t), sharedControlsScript(t)
+	for _, c := range []struct {
+		name   string
+		checks int
+	}{
+		{"OnOutput", 4},
+		{"OnAListItsFilterMoved", 1},
+		{"OnPlayAsSetDisabledGivesItBack", 2},
+		{"OnPlayPastARedrawWhileItRuns", 3},
+		{"WhereTheReaderMovedIt", 1},
+		{"WhereTheBarHandsItOn", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) { listScenario(t, c.checks, boost, controls) })
+	}
+}
+
+// TestARedrawGivesTheHeadingAFocusItCannotKeep (CON025): a redraw of the page
+// in place gives its heading a focus it takes out, one with no box and one
+// under a URL the redraw moves: Now Playing's crumb as an output's switch
+// lands, an album's tile as a variant job draws the albums again, the
+// console's navigation link once a stylesheet gives it no box, and Output's
+// where a search commits the query typed before the reader moved on.
+func TestARedrawGivesTheHeadingAFocusItCannotKeep(t *testing.T) {
+	boost, controls := boostScriptFile(t), sharedControlsScript(t)
+	for _, c := range []struct {
+		name   string
+		checks int
+	}{
+		{"OnNowPlayingsCrumb", 1},
+		{"OnAnAlbumTile", 1},
+		{"OnALinkTheStylesheetHides", 1},
+		{"OnASearchItsQueryMoved", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) { listScenario(t, c.checks, boost, controls) })
+	}
+}
+
 // TestThePhonesNavigationClosesTheQueueAndTheMenu (CON025): the hamburger
 // of app.js's phone navigation (initMobileNav), pressed while Now Playing's
 // queue or output menu or a docked bar's queue is open, opens the navigation
