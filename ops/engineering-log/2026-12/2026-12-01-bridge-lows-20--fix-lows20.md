@@ -219,3 +219,17 @@ On the pinned toolchain, offline:
   `TestEveryPlayerControlStateFieldIsRenderedSomewhere`,
   `TestNoConsoleControlDisablesItselfOutsideSetDisabled` and
   `TestTheBarsPromiseIsSaidWordForWord`, beside both resume cases' wrappers.
+- At `423e132d`, `cmd/bridge`'s source guards by name, each passed:
+  `TestNoDocblockNamesAnotherDeclaration`, `TestEveryCitedTestNameExists`, `TestNoBlankKeepers`
+  and `TestEveryBackgroundGoroutineDrainsOnCleanup`.
+- At `423e132d`, the full build-and-test target (formatting, the vets, the race-checked suite
+  with every package run again uncached, the six release builds and the doc checks) in one
+  session holding the build slot: exit 0 in 2,205 s. The formatting step rewrote nothing; the
+  race-checked suite ran 94 packages, none failing, 16 more with no tests, `cmd/bridge` in
+  2,063 s and `internal/admin` in 1,587 s; in the same session the release-tag vets for
+  linux/arm64, darwin/arm64, darwin/amd64, windows/amd64, windows/arm64, linux/arm and
+  linux/386, each exit 0; the doc checks counted 98 entries since the archive, this one among
+  them.
+- After it, `internal/admin` whole without the race detector: 1,352 tests passed, none failed,
+  one skipped (`TestAnUploadOfOneFolderUnderTwoSpellingsScansItOnce`: this volume folds no
+  case); the three cases this branch touches passed among them.
