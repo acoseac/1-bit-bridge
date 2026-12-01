@@ -1586,6 +1586,10 @@ async function renderPagedList(view, ctx, opts) {
   const key = history.state?.key;
   let href = location.pathname + location.search;
   const typing = document.activeElement?.classList?.contains("list-filter");
+  // The field this entry drew before this redraw (an output's change, a rerender): its draft, its
+  // selection and its pause go on in the new field; another entry's field never does.
+  const drawn = view.querySelector(".list-filter");
+  const draft = drawn?.entry === key ? drawn : null;
   let q = filter ? (ctx.params.get("q") || "").trim() : "";
 
   clear(view);
@@ -1824,7 +1828,8 @@ async function renderPagedList(view, ctx, opts) {
     const noun = `${countNoun}s`;
     const input = el("input", { class: "list-filter",
       attrs: { type: "search", "aria-label": `Filter ${noun}`, placeholder: `Filter ${noun}` } });
-    input.value = q;
+    input.entry = key;
+    input.value = draft ? draft.value : q;
     input.addEventListener("input", () => { clearTimeout(pause); pause = setTimeout(commit, 400); });
     input.addEventListener("keydown", (e) => {
       if (e.key === "Escape") input.value = "";
@@ -1832,6 +1837,8 @@ async function renderPagedList(view, ctx, opts) {
     });
     view.appendChild(el("div", { class: "list-head" }, input));
     if (typing) focusOwner().move(input);
+    if (typing && draft) input.setSelectionRange(draft.selectionStart, draft.selectionEnd, draft.selectionDirection);
+    if (draft && draft.value.trim() !== q) pause = setTimeout(commit, 400);
     return input;
   }
 
@@ -2091,7 +2098,8 @@ async function loadDeletedPlaylists(box) {
       }));
     box.removeAttribute("hidden");
   }
-  focusOwner().settled(box);
+  // Settled only on the page it is still on: a navigation away leaves it detached.
+  if (box.isConnected) focusOwner().settled(box);
 }
 
 function fillDeletedPlaylists(box, r) {
@@ -2245,7 +2253,7 @@ async function drawMixes(page) {
     view.appendChild(errorState(e, () => { void drawMixes(page); }));
     return focusOwner().settled(view);
   }
-  if (ctx.gen() !== at) return;
+  if (overtaken(ctx, at)) return;
   // `!== false`: an answer that does not say reads as on, and the grid (or
   // its own empty state) is what the reader then sees.
   const on = r.enabled !== false;
@@ -2635,7 +2643,9 @@ function mixActions(c, view, ctx) {
       try {
         const r = await api.saveMixAsPlaylist(c.id, input.value.trim() || c.name);
         status.textContent = `Saved "${r?.name || input.value}" as a playlist.`;
-        focusOwner().settled(box, () => form.remove());
+        // Settled on its page alone: a navigation meanwhile left the row detached.
+        if (box.isConnected) focusOwner().settled(box, () => form.remove());
+        else form.remove();
       } catch (e) {
         status.textContent = e.message || "Could not save.";
         setDisabled(confirm, false);

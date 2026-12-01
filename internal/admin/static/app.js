@@ -65,9 +65,12 @@ const API = {
  * the enabling call (a `finally`, a timer, another handler) needs no variable
  * carried to it. Enabling gives focus back to a control that had it, unless
  * something else took focus while it was disabled, and never takes focus a
- * control did not have (Safari does not focus a button on a click). A control
- * that is gone or hidden by then hands it on as its region says, and a request
- * that ends with no enable settles its control (initConsoleSessions).
+ * control did not have (Safari does not focus a button on a click); an enable
+ * that comes while the control still holds the focus (before the browser's
+ * next frame) ends the hold there. A control that is gone or hidden by then
+ * hands it on as its region says, and a request that ends with no enable
+ * settles its control (initConsoleSessions) or the list it draws again
+ * (applyPairing).
  *
  * Every control that disables itself goes through here, and never sets
  * `.disabled` to a literal itself: TestNoConsoleControlDisablesItselfOutsideSetDisabled
@@ -97,8 +100,10 @@ function setDisabled(control, disabled) {
  * (`keys`), else `resolve(key, lost, how)`: an element, "wait" (held until it
  * settles again), "stay" (nowhere) or null (the region around it); past them
  * the player's heading, else main's h1, and while a modal dialog is open
- * nothing outside it. `settled(el, change)` resolves a take inside el once,
- * at the change's end (a settle inside it waits for this one), and `move(el)`
+ * nothing outside it: its first live control, as the browser's own opening
+ * chooses. `settled(el, change)` resolves a take inside el once, at the
+ * change's end (a settle inside it is left to this one's), a focus the
+ * reader had already left when the change began staying left, and `move(el)`
  * every intentional move, as a take where el is not live. A focus gone
  * nowhere with no settle (a removal, a layout's style hiding it before or
  * after the media's change) is resolved a task after the next frame, unless
@@ -138,14 +143,17 @@ function focusOwner() {
       if (to === "wait" || to === "stay") return;
       if (live(to)) return land(to);
     }
-    const h = !modal && (document.getElementById("player-title") || document.querySelector("main")?.querySelector("h1"));
-    if (h && !h.hasAttribute("tabindex")) h.setAttribute("tabindex", "-1");
+    const h = modal ? [...modal.querySelectorAll("input, select, textarea, button, a[href]")].find(live)
+      : document.getElementById("player-title") || document.querySelector("main")?.querySelector("h1");
+    if (h && !modal && !h.hasAttribute("tabindex")) h.setAttribute("tabindex", "-1");
     if (h) land(h);
   }
   function repair(scope, how) {
     const a = document.activeElement;
     const rec = held || last;
-    if ((a && a !== document.body && live(a)) || !rec || (how === "loss" && rec === held)) return;
+    // Live where it is: a hold on that very control ends (enabled before the frame that would move it).
+    if (a && a !== document.body && live(a)) { if (held?.el === a) held = null; return; }
+    if (!rec || (how === "loss" && rec === held)) return;
     // Gone nowhere while it stands live: the reader left it, for good.
     const left = rec !== held && live(rec.el);
     if (left && how === "loss") last = null;
@@ -171,6 +179,8 @@ function focusOwner() {
       else if (el) resolve(record(el), "move");
     },
     settled(el, change) {
+      // Left before the change began (still live, the focus off it, not held): left, whatever the change takes out.
+      if (!depth && last && last.el !== held?.el && live(last.el) && document.activeElement !== last.el) last = null;
       depth += 1;
       try { change?.(); } finally { depth -= 1; }
       if (!depth) repair(el, "settle");
@@ -3320,18 +3330,21 @@ function applyPairing(entries) {
     // timed out. Drop the latch so a fresh request landing in the
     // same `id` slot doesn't inherit stale optimistic state.
     pendingActionLatch.clear();
-    panel.hidden = true;
-    list.innerHTML = "";
+    focusOwner().settled(list, () => { panel.hidden = true; list.innerHTML = ""; });
     return;
   }
-  panel.hidden = false;
   // Drop latch entries that the server no longer reports — once the
   // row is gone the optimistic flip has served its purpose.
   const live = new Set(entries.map((e) => e.id));
   for (const id of pendingActionLatch.keys()) {
     if (!live.has(id)) pendingActionLatch.delete(id);
   }
-  list.innerHTML = entries.map((e) => renderPendingPairingCard(e)).join("");
+  // A card's button holding the focus keeps it as the countdown draws it again (initDevices' region);
+  // one an action took out (its card answered) hands it on, at this settle, to the page's heading.
+  focusOwner().settled(list, () => {
+    panel.hidden = false;
+    list.innerHTML = entries.map((e) => renderPendingPairingCard(e)).join("");
+  });
 
   // Wire approve / decline buttons every render — innerHTML wiped any
   // prior listeners.
@@ -3400,8 +3413,10 @@ async function renderPendingPairing() {
   try {
     applyPairing(await API.get("/api/pairing"));
   } catch (e) {
-    panel.hidden = false;
-    list.innerHTML = `<p class="pairing-error"><em>Couldn't load pending requests: ${escapeHTML(e.message)}</em></p>`;
+    focusOwner().settled(list, () => {
+      panel.hidden = false;
+      list.innerHTML = `<p class="pairing-error"><em>Couldn't load pending requests: ${escapeHTML(e.message)}</em></p>`;
+    });
   }
 }
 
@@ -3421,8 +3436,8 @@ function renderPendingPairingCard(e) {
       badge = `<span class="badge running">expires in ${formatPairingCountdown(e.secondsUntilExpiry)}</span>`;
       actions = `
         <div class="pairing-actions">
-          <button type="button" class="btn" data-pairing-decline data-id="${escapeHTML(e.id)}">Decline</button>
-          <button type="button" class="btn primary" data-pairing-approve data-id="${escapeHTML(e.id)}">Approve</button>
+          <button type="button" class="btn" data-pairing-decline data-id="${escapeHTML(e.id)}" data-focus-key="decline ${escapeHTML(e.id)}">Decline</button>
+          <button type="button" class="btn primary" data-pairing-approve data-id="${escapeHTML(e.id)}" data-focus-key="approve ${escapeHTML(e.id)}">Approve</button>
         </div>`;
       break;
     case "approved":
@@ -3531,6 +3546,10 @@ function initPairModal() {
   const stepForm = document.getElementById("pair-step-form");
   const stepResult = document.getElementById("pair-step-result");
   if (!modal || !form || !stepForm || !stepResult) return null;
+  // Each opening is its own (Pair manually, the checklist's QR, a rotation all reuse these nodes): a
+  // mint answered once its opening has closed shows nothing and settles nothing.
+  let openings = 0;
+  modal.addEventListener("close", () => { openings += 1; });
 
   modal.querySelectorAll("[data-close]").forEach((b) =>
     b.addEventListener("click", () => {
@@ -3545,17 +3564,20 @@ function initPairModal() {
     const name = form.name.value.trim();
     const url = form.url.value.trim();
     if (!name || !url) return;
+    const at = openings;
+    const mine = () => at === openings && modal.open;
     try {
       const r = await API.post("/api/tokens", { name, url });
+      if (!mine()) return;
       document.getElementById("pair-qr-img").src = r.qrDataURL;
       document.getElementById("pair-url").textContent = r.url;
       document.getElementById("pair-token").textContent = r.rawToken;
       document.getElementById("pair-fp").textContent = r.fingerprint;
       renderPairAlternates(r.alternates || [], r.url);
-      stepForm.hidden = true;
-      stepResult.hidden = false;
+      // Generate token goes with its form: the focus to the result's first control (the dialog's fallback).
+      focusOwner().settled(stepForm, () => { stepForm.hidden = true; stepResult.hidden = false; });
     } catch (err) {
-      alert("Pair failed: " + err.message);
+      if (mine()) alert("Pair failed: " + err.message);
     }
   });
 
@@ -3611,6 +3633,9 @@ function initDevices() {
   // and on the per-second SecondsUntilExpiry countdown while requests
   // are pending. handlePairingAction still calls renderPendingPairing
   // for instant post-tap visual feedback.
+  // Registered here, before the stream's first snapshot: a card's button keeps a focus the
+  // countdown's redraw takes by its key, and past the list the page's heading (Paired devices).
+  focusOwner().region(document.getElementById("pending-pairing-list"), { keys: true });
 
   const openPair = initPairModal();
   if (openBtn && openPair) openBtn.addEventListener("click", openPair);
@@ -4534,7 +4559,8 @@ function buildFeatureTray(spec) {
           status.textContent = `Could not read settings: ${err.message || err}`;
         });
     }
-    focusOwner().move(tray.querySelector("input, select, button, a"));
+    // Its first control the reader can take: a switch still loading or a managed row's is passed over.
+    focusOwner().move([...tray.querySelectorAll("input, select, button, a")].find((n) => !n.disabled && n.getClientRects().length));
   });
   tray.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
@@ -5635,15 +5661,18 @@ function initUpscaleClearAllModal() {
   const input = document.getElementById("upscale-clear-modal-input");
   const submitBtn = document.getElementById("upscale-clear-modal-submit");
   const statusEl = document.getElementById("upscale-clear-modal-status");
+  // The readback's auto-close belongs to the opening it was set in: a close or a new opening ends it.
+  let autoClose = 0;
+  modal.addEventListener("close", () => clearTimeout(autoClose));
 
   btn.addEventListener("click", () => {
+    clearTimeout(autoClose);
     input.value = "";
     setDisabled(submitBtn, true);
     statusEl.hidden = true;
     statusEl.textContent = "";
+    // The browser's opening puts the focus in the field, the dialog's first control.
     modal.showModal();
-    // Defer focus to next tick so the dialog has time to mount.
-    setTimeout(() => focusOwner().move(input), 0);
   });
 
   modal.querySelectorAll("[data-close]").forEach((closeBtn) =>
@@ -5695,9 +5724,13 @@ function initUpscaleClearAllModal() {
       // would catch up within 5 s anyway, but this one-shot fetch closes
       // the visual loop on the operator's action immediately.
       refreshUpscaleStats();
+      // The submit stays disabled: its focus goes, for the readback, to the dialog's first live
+      // control (the field); the close then gives it to the opener, or the page's heading once the
+      // emptied cache has disabled the opener.
+      focusOwner().settled(submitBtn);
       // Auto-close after a short readback window so the operator
       // sees the result before the modal disappears.
-      setTimeout(() => {
+      autoClose = setTimeout(() => {
         if (modal.open) modal.close();
       }, 1500);
     } catch (err) {

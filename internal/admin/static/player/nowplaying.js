@@ -262,11 +262,13 @@ export function mount() {
   // does; a click on its own button is that button's toggle (C8). It is heard
   // on its way down (the capture phase), before what it lands on: the phone's
   // hamburger stops its own click, and a panel, which stands above the shell's
-  // top bar, left open covered the drawer it opens (CON025).
+  // top bar, left open covered the drawer it opens (CON025). The reader's
+  // departure from the queue is told here, before it closes: its focusout's
+  // check, a task later, finds it closed where the click came first.
   document.addEventListener("click", (e) => {
     const t = e.target;
     if (!refs.menu.hidden && !refs.menu.contains(t) && !refs.output.contains(t)) closeMenu();
-    if (!refs.panel.hidden && !refs.panel.contains(t) && !refs.queueBtn.contains(t)) closeQueue();
+    if (!refs.panel.hidden && !refs.panel.contains(t) && !refs.queueBtn.contains(t)) { focusOwner().left(refs.panel); closeQueue(); }
   }, true);
   // A page the back/forward cache keeps is shown again as it was left, so it
   // is left with no panel open and More folded (CON025).
@@ -438,7 +440,7 @@ async function readDACName() {
     if (!r.ok) return;
     const s = await r.json();
     dacName = s?.running?.dac?.name || "";
-    render();
+    keepFocus(render);
   } catch { /* the menu says the player's state without the name */ }
 }
 

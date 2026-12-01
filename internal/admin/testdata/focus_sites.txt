@@ -3,13 +3,14 @@
 # path, where (a script's top-level function, a stylesheet's rule, - in a template), kind,
 # count, and where a focus taken there goes (app.js's focusOwner), by these words:
 #   page      the player's heading, else main's h1, given tabindex -1 (no region of its own);
-#             while a modal dialog is open, nothing outside it
+#             while a modal dialog is open, nothing outside it: its first live control
 #   bar       keepFocus's chain: a control the bar shows and takes, else the page (nowplaying.js)
 #   menu      the output menu's region: Output, then the bar
 #   queue     the queue's region: the same action of the same entry, the open panel, Queue, the bar
 #   crumb     the crumb's region: the link of the same href, then the page; toolbar likewise by key
 #   source    the album's source filter: the same choice, by its key
 #   saveform  the mix's Save as playlist, its form's region
+#   pairing   the pending requests' list: the same card's button by its key, then the page
 #   owner     the owner's own code: its landing, setDisabled's hold and settle, ui.js's stand-in
 #             where app.js is not loaded
 #   dialog    the browser's: into the open dialog, back to its opener at close
@@ -42,8 +43,8 @@ static/app.js	applyDupesPolicyManaged()	hiddenWrite	2	page
 static/app.js	applyDupesPolicyManaged()	setDisabled	1	owner: held while disabled under the focus, settled at its enable
 static/app.js	applyEndpoints()	rerender	2	page
 static/app.js	applyEnrichment()	hiddenWrite	9	page
-static/app.js	applyPairing()	hiddenWrite	2	page
-static/app.js	applyPairing()	rerender	2	page
+static/app.js	applyPairing()	hiddenWrite	2	pairing: settled as the list is drawn again
+static/app.js	applyPairing()	rerender	2	pairing: settled as the list is drawn again
 static/app.js	applySources()	hiddenWrite	2	page
 static/app.js	applySources()	rerender	1	page
 static/app.js	applyStats()	hiddenWrite	1	page
@@ -72,7 +73,7 @@ static/app.js	endUploadRun()	hiddenWrite	1	page
 static/app.js	focusOwner()	focus	1	owner: its one landing, for every move and resolution
 static/app.js	focusOwner()	tabindex	1	owner: main's h1 made focusable before the owner lands on it
 static/app.js	handlePairingAction()	confirm	1	native: the browser's own dialog
-static/app.js	handlePairingAction()	setDisabled	1	owner: held while disabled under the focus, settled at its enable
+static/app.js	handlePairingAction()	setDisabled	1	owner: held while disabled under the focus; no enable: settled as applyPairing draws its card again (pairing)
 static/app.js	hideEl()	hiddenWrite	1	page
 static/app.js	hideManagedSettings()	hiddenWrite	2	page
 static/app.js	hideUploadRetry()	hiddenWrite	1	page
@@ -94,7 +95,7 @@ static/app.js	initLibrary()	rerender	1	page
 static/app.js	initLogout()	setDisabled	1	owner: held while disabled under the focus, settled at its enable
 static/app.js	initPairModal()	confirm	1	native: the browser's own dialog
 static/app.js	initPairModal()	dialog	2	dialog: the browser moves the focus in, and back to the opener at its close
-static/app.js	initPairModal()	hiddenWrite	4	page
+static/app.js	initPairModal()	hiddenWrite	4	page: two before its opening's showModal; the mint's two settled, for its own opening alone, in the open dialog
 static/app.js	initSettings()	confirm	2	native: the browser's own dialog
 static/app.js	initSettings()	hiddenWrite	3	page
 static/app.js	initSettings()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
@@ -106,7 +107,7 @@ static/app.js	initUpload()	hiddenWrite	2	page
 static/app.js	initUpscaleClearAllModal()	dialog	3	dialog: the browser moves the focus in, and back to the opener at its close
 static/app.js	initUpscaleClearAllModal()	disabledWrite	1	dialog: the typed phrase's gate; the reader is in the field beside it
 static/app.js	initUpscaleClearAllModal()	hiddenWrite	2	page
-static/app.js	initUpscaleClearAllModal()	setDisabled	4	owner: held while disabled under the focus, settled at its enable
+static/app.js	initUpscaleClearAllModal()	setDisabled	4	owner: held while disabled under the focus, settled at its enable; a delete that lands settles it in the open dialog
 static/app.js	initUpscaleClearAllModal()	textContent	1	none: a status line, a bar or a table's text
 static/app.js	initUpscaleTarget()	setDisabled	3	owner: held while disabled under the focus, settled at its enable
 static/app.js	jobsCancel()	confirm	2	native: the browser's own dialog
@@ -163,8 +164,8 @@ static/app.js	renderMaintenanceLine()	hiddenWrite	1	page
 static/app.js	renderMaintenanceLine()	textContent	1	none: a status line, a bar or a table's text
 static/app.js	renderPairAlternates()	hiddenWrite	2	page
 static/app.js	renderPairAlternates()	rerender	1	page
-static/app.js	renderPendingPairing()	hiddenWrite	1	page
-static/app.js	renderPendingPairing()	rerender	1	page
+static/app.js	renderPendingPairing()	hiddenWrite	1	pairing: settled as its error is drawn in the list
+static/app.js	renderPendingPairing()	rerender	1	pairing: settled as its error is drawn in the list
 static/app.js	renderPlayerChecklist()	rerender	1	page
 static/app.js	renderPlayerOutput()	hiddenWrite	2	page
 static/app.js	renderPlayerOutputDACs()	disabledWrite	1	none: an option of the DAC list, unavailable
@@ -332,7 +333,7 @@ static/player/views.js	drawMixes()	rerender	4	page
 static/player/views.js	fillDeletedPlaylists()	hiddenWrite	1	page
 static/player/views.js	loadDeletedPlaylists()	hiddenWrite	2	page
 static/player/views.js	loadDeletedPlaylists()	rerender	2	page
-static/player/views.js	mixActions()	rerender	1	saveform: the form's end settles on Save as playlist
+static/player/views.js	mixActions()	rerender	2	saveform: the form's end settles on Save as playlist, on its page alone
 static/player/views.js	mixActions()	setDisabled	4	owner: held while disabled under the focus, settled at its enable
 static/player/views.js	mixActions()	textContent	1	none: the mix's status line
 static/player/views.js	regenerateAllControls()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
