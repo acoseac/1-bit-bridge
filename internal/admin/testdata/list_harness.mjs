@@ -35,7 +35,9 @@
 // modules from a copy of their directory, since node evaluates a module once
 // per URL.
 // The focus as a browser keeps it: a focused element taken out of the document,
-// or a focused control disabled, leaves it on the body; an element's boxes
+// or a focused control disabled, leaves it on the body, telling nothing; focus()
+// moves it only to an element not disabled with a box, a focusin telling the
+// landing; an element's boxes
 // (getClientRects) none while it or an ancestor is hidden, a case folds it, or
 // player.css hides it under the view's name on Now Playing (styleHides); a
 // data- attribute and its dataset entry one. The bridge's player answers a
@@ -95,7 +97,7 @@ function matcher(sel) {
 // ---- Elements ----
 
 let doc = null;
-const bubbling = new Set(["click", "keydown", "input", "change", "pointerdown", "submit"]);
+const bubbling = new Set(["click", "keydown", "input", "change", "pointerdown", "submit", "focusin"]);
 // A MutationObserver as far as the bar asks one: an observed element's
 // children changing tells its observer after a turn, once a turn.
 const mutationObservers = [];
@@ -238,7 +240,14 @@ class El {
     return ev;
   }
   click() { if (!this.disabled) this.fire("click", { detail: 1 }); }
-  focus() { if (doc) doc.activeElement = this; }
+  // The focus moves to an element not disabled with a box, as a browser's,
+  // and its landing is told (focusin, capture listeners first); a move to the
+  // body (a removal, a disable, blur()) tells nothing (CON025).
+  focus() {
+    if (!doc || doc.activeElement === this || this.disabled || this.getClientRects().length === 0) return;
+    doc.activeElement = this;
+    this.fire("focusin");
+  }
   blur() { if (doc && doc.activeElement === this) doc.activeElement = doc.body; }
   // A field's whole text selected, as a browser's select() does.
   select() { this.selectionStart = 0; this.selectionEnd = this.value.length; }
@@ -2771,6 +2780,86 @@ S["TestARedrawGivesTheHeadingAFocusItCannotKeep/OnASearchItsQueryMoved"] = async
   check("a search's query moved in place while Output held the focus: the search drawn at its new query, its heading takes the focus",
     onOutput && location.pathname === "/search" && new URLSearchParams(location.search).get("q") === "abc" && H.entries.length === entries && headingFocused(),
     [onOutput, location.search, H.entries.length - entries, focusOf()]);
+};
+
+// ---- A claim ends where the focus lands (CON025) ----
+//
+// setDisabled's claim (data-refocus) stands only until the focus lands
+// anywhere: once the bar has handed a disabled Play's focus on, or the reader
+// has moved, a redraw at the URL the entry holds that leaves the focus nowhere
+// (the album's crumb link it takes out, which the reader reached by the
+// keyboard) gives the page's heading the focus, and Play live again takes
+// none. The redraw is a variant job's, rerenderView's player:rerender.
+
+// crumbLink is the first link of the page's crumb (an album's: Artists).
+const crumbLink = () => doc.getElementById("player-crumb")?.querySelector("a.crumb-link") || null;
+
+S["TestAClaimEndsWhereTheFocusLands/TheReaderMovedToACrumb"] = async () => {
+  // An album page, the bridge's player chosen and stopped with one entry
+  // queued, so the engine offers its play.
+  const id = hex(1);
+  const base = bridgeState(id);
+  const stopped = (length, revision) => {
+    const now = { ...base.now, transport: "stopped", track: null, anchor: null, revision, queueRev: revision, length, selected: length ? 11 : 0,
+      commands: ["stop", "repeat", "replace", "append", "delete", ...(length ? ["play", "next", "previous", "index"] : [])] };
+    return { now, queue: { ...base.queue, readAt: revision, queueRev: revision, selected: now.selected, entries: base.queue.entries.slice(0, length) } };
+  };
+  const state = (length, revision) => {
+    bridgeNow = stopped(length, revision);
+    win.dispatchEvent({ type: "bridge:player", detail: { data: JSON.stringify(bridgeNow.now), serial: 1 } });
+  };
+  bridgeNow = stopped(1, 3);
+  await rig(`/album/${id}`, { output: "bridge" });
+  win.dispatchEvent({ type: "bridge:player-stream", detail: { kind: "open", serial: 1 } });
+  state(1, 3);
+  await settle();
+  const play = npBar().querySelector(".np-btn-play");
+  play?.focus();
+  const onPlay = !!play && !play.disabled && doc.activeElement === play && play.getClientRects().length > 0 && typeof win.BridgeControls?.setDisabled === "function";
+  // Another controller removes the entry: the engine offers no play.
+  state(0, 4);
+  await settle();
+  const handed = doc.activeElement;
+  check("another controller empties the queue: Play, disabled under the focus, hands it to a control the bar shows and takes, no claim standing",
+    onPlay && play.disabled && npBar().contains(handed) && handed !== play && handed.getClientRects().length > 0 && !handed.disabled && !("refocus" in play.dataset),
+    [onPlay, play?.disabled, focusOf(), play?.dataset.refocus]);
+  const link = crumbLink();
+  link?.focus();
+  const onLink = !!link && link.tagName === "A" && link.hasAttribute("href") && link.classList.contains("crumb-link") && doc.activeElement === link;
+  const where = [location.href, history.state?.key, H.entries.length];
+  win.dispatchEvent({ type: "player:rerender" });
+  await settle();
+  const still = same(where, [location.href, history.state?.key, H.entries.length]);
+  check("the reader on the album's crumb link, the album drawn again at its URL, the link taken out: the page's heading takes the focus",
+    onLink && !link.isConnected && !!crumbLink() && still && play.getClientRects().length > 0 && headingFocused(), [onLink, link?.isConnected, still, focusOf()]);
+  state(1, 5);
+  await settle();
+  check("an entry queued again: Play, live again, takes nothing, the focus staying on the heading", !play.disabled && headingFocused(), [play.disabled, focusOf()]);
+};
+
+S["TestAClaimEndsWhereTheFocusLands/TheReaderMovedWhileASwitchRuns"] = async () => {
+  // An album page, the bridge's player playing, Play (named Pause) focused as
+  // a switch to this browser starts by the output's own pick, held.
+  await bridgePlaying(`/album/${hex(1)}`);
+  const release = switchLands();
+  const play = npBar().querySelector(".np-btn-play");
+  play?.focus();
+  const onPlay = !!play && !play.disabled && doc.activeElement === play;
+  const { currentOutput } = await import(new URL("output.js", dirURL));
+  void currentOutput()?.pick("browser");
+  await settle();
+  const claimed = onPlay && play.disabled && doc.activeElement === doc.body && play.dataset.refocus === "1";
+  const link = crumbLink();
+  link?.focus();
+  const onLink = !!link && doc.activeElement === link;
+  win.dispatchEvent({ type: "player:rerender" });
+  await settle();
+  check("Play's claim made as the switch starts, the reader then on the album's crumb link, the album drawn again: the page's heading takes the focus",
+    claimed && onLink && !link.isConnected && headingFocused(), [claimed, onLink, link?.isConnected, focusOf()]);
+  release();
+  await settle();
+  check("the switch lands, this browser the output with Play live: the focus stays on the heading", npBar().dataset.output === "browser" && !play.disabled && headingFocused(),
+    [npBar().dataset.output, play.disabled, focusOf()]);
 };
 
 const name = scenarioName;

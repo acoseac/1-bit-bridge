@@ -266,6 +266,28 @@ func TestARedrawGivesTheHeadingAFocusItCannotKeep(t *testing.T) {
 	}
 }
 
+// TestAClaimEndsWhereTheFocusLands (CON025): setDisabled's claim on a control
+// that held the focus as it was disabled stands only until the focus lands
+// anywhere (app.js's endRefocusClaims). On an album page, Play disabled under
+// the focus by another controller's emptying the queue hands it to a control
+// the bar shows, no claim standing; the reader moved to the album's crumb link
+// (by the keyboard: focused, not followed) and a variant job's redraw at the
+// URL the entry holds, which takes that link out, gives the page's heading the
+// focus, and Play live again takes none. So too with Play's claim made as a
+// switch to this browser starts and the reader then on the crumb link: the
+// redraw gives the heading the focus, and the switch's landing leaves it
+// there. Until then route() kept the focus nowhere for the stale claim, and
+// Play's enabling took it back.
+func TestAClaimEndsWhereTheFocusLands(t *testing.T) {
+	boost, controls := boostScriptFile(t), sharedControlsScript(t)
+	for _, c := range []struct {
+		name   string
+		checks int
+	}{{"TheReaderMovedToACrumb", 3}, {"TheReaderMovedWhileASwitchRuns", 2}} {
+		t.Run(c.name, func(t *testing.T) { listScenario(t, c.checks, boost, controls) })
+	}
+}
+
 // TestThePhonesNavigationClosesTheQueueAndTheMenu (CON025): the hamburger
 // of app.js's phone navigation (initMobileNav), pressed while Now Playing's
 // queue or output menu or a docked bar's queue is open, opens the navigation

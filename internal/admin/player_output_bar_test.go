@@ -420,18 +420,46 @@ func TestTheOpenQueuesFocusStaysOnItsEntryAcrossARedraw(t *testing.T) { barScena
 
 // TestADisabledControlHandsItsFocusOn (CON025): a control the bar disables
 // under the focus counts as gone: on Now Playing, Play disabled when another
-// controller empties the bridge's queue hands the focus to Output, or, where
-// Output has no box, to the page's heading, where the focus stayed on the
-// body; and a switch of the output, which disables the bridge's commands only
-// while it runs, leaves Play's focus to app.js's own setDisabled (cut from
-// app.js and published on window as the console publishes it), which gives it
-// back as the switch ends.
+// controller empties the bridge's queue hands the focus to Output, which an
+// entry back leaves there, or, where Output has no box, to the page's heading,
+// where the focus stayed on the body; and a switch of the output, which
+// disables the bridge's commands only while it runs, leaves Play's focus to
+// app.js's own setDisabled (cut from app.js and published on window as the
+// console publishes it), which gives it back as the switch ends.
 func TestADisabledControlHandsItsFocusOn(t *testing.T) {
 	script := sharedControlsScript(t)
 	for _, c := range []struct {
 		name   string
 		checks int
-	}{{"APlayTheEngineNoLongerTakes", 2}, {"ASwitchUnderWayLeavesItToSetDisabled", 2}} {
+	}{{"APlayTheEngineNoLongerTakes", 3}, {"ASwitchUnderWayLeavesItToSetDisabled", 2}} {
+		t.Run(c.name, func(t *testing.T) { harnessScenario(t, "bar_harness.mjs", c.checks, script) })
+	}
+}
+
+// TestTheBarSettlesTheClaimASwitchLeaves (CON025): a control an output's
+// switch disables under the focus keeps a claim on it (setDisabled's
+// data-refocus) only until the focus lands anywhere or the switch's phase
+// ends, the bar then giving the focus to it where it is live again and
+// handing it on where it is not. A switch refused with Play left disabled
+// hands Play's focus to Output, and Play live again takes nothing; picked
+// through the menu, the focus is Output's throughout and no claim is made; a
+// Play this browser's empty bar hides as the switch lands has the focus once
+// the queue taken shows it; a switch whose answer is lost hands a disabled
+// Play's focus to Output as its phase ends, and the record read back moves
+// nothing; and where a switch refused for no player offered hides the bar
+// whole, an operator page leaves the focus on the body and the albums give it
+// to their heading, the claim cleared either way, so the bridge's Stop live
+// again takes nothing. Until then the claim outlived these and took the focus
+// back once its control was enabled, wherever the reader was.
+func TestTheBarSettlesTheClaimASwitchLeaves(t *testing.T) {
+	script := sharedControlsScript(t)
+	for _, c := range []struct {
+		name   string
+		checks int
+	}{
+		{"ARefusedSwitchLeavesPlayDisabled", 2}, {"ThroughTheMenuNoneIsMade", 1}, {"APlayThatTakesItsBoxAsTheSwitchLands", 1},
+		{"AnAnswerLostLeavesPlayDisabled", 2}, {"OnAnOperatorPage", 2}, {"OnAPlayerPageOffNow", 2},
+	} {
 		t.Run(c.name, func(t *testing.T) { harnessScenario(t, "bar_harness.mjs", c.checks, script) })
 	}
 }
@@ -440,7 +468,10 @@ func TestADisabledControlHandsItsFocusOn(t *testing.T) {
 // window, each cut from the shipped app.js, for a bar case whose controls must
 // give their focus back as the console's do: the player's modules reach the
 // helper only through window.BridgeControls, and without it ui.js disables by
-// a plain assignment, which gives nothing back.
+// a plain assignment, which gives nothing back. The listener that ends the
+// helper's claims at a landing goes with them where app.js has it
+// (claimListener); TestSetDisabledGivesFocusBackToAControlThatHadIt fails
+// where it does not, so a case here reaches its own checks either way.
 func sharedControlsScript(t *testing.T) string {
 	t.Helper()
 	src := readFile(t, "static/app.js")
@@ -449,7 +480,7 @@ func sharedControlsScript(t *testing.T) string {
 		t.Fatal("app.js does not publish window.BridgeControls, so no player control can give focus back")
 	}
 	path := filepath.Join(t.TempDir(), "controls.js")
-	if err := os.WriteFile(path, []byte(extractJSFunction(t, src, "setDisabled")+"\n"+publication+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(extractJSFunction(t, src, "setDisabled")+"\n"+publication+"\n"+claimListener(src)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -458,8 +489,9 @@ func sharedControlsScript(t *testing.T) string {
 // TestNowPlayingsHeadingTakesTheFocusWhenTheBarHides (CON025): where the whole
 // bar hides on Now Playing (a box that offers no player, the lock screen's
 // Stop emptying this browser's queue), the focus on its album link goes to the
-// page's heading, where every control it could take was in the hidden bar;
-// on another page no heading takes it.
+// page's heading, where every control it could take was in the hidden bar; and
+// on the albums, another player page, the focus on the opener goes to their
+// heading too (until the claim's rule only Now Playing's took it).
 func TestNowPlayingsHeadingTakesTheFocusWhenTheBarHides(t *testing.T) { barScenario(t, 2) }
 
 // TestTheOneRowTitleIsLeftToTheOpenersName (CON025): where the bar is one row
