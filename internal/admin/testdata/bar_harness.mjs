@@ -5774,7 +5774,7 @@ S.TestTheOpenQueuesFocusStaysOnItsEntryAcrossARedraw = async () => {
 
 // sharedControls runs app.js's own setDisabled and its publication on window,
 // and the listener that ends its claims on the document, cut from the shipped
-// app.js by the case's Go test (the harness's last argument), so the bar's
+// app.js by the case's test (the harness's last argument), so the bar's
 // controls disable and give the focus back as the console's do, never by
 // ui.js's plain assignment; it answers whether the helper was published.
 // pageRig runs it (`controls`) once the page's document exists.
