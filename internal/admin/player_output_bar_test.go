@@ -1258,58 +1258,66 @@ func TestAStopLetsGoOfAStartWaitingOnItsBarrier(t *testing.T) { barScenario(t, 4
 // sent from an unconfirmed bar with this browser chosen, the console keeping
 // each tab's last record alone, as serve's control does; a row is the
 // library album page's own (views.js's renderAlbum and its rows' buttons).
+// Each case over the switch's fixture (the harness's switchOutstanding),
+// here and below, counts three checks of the console's history, read from
+// GET now as the fixture goes (two in the case that picks this browser
+// itself, after the fixture): the start's barrier published at revision 4
+// with its record, the bridge playing 09.flac at 37 and the row's barrier
+// first published at 38, and the switch's silence, 40, the bridge paused.
 
 // TestAStopWhileASwitchToThisBrowserIsOutstandingTakesNothing pins that the
 // lock screen's Stop while the switch is outstanding stands: its answer, done
 // beside a silent bridge, takes nothing and plays nothing, the queue empty at
 // no track and this browser the output in its own phase.
-func TestAStopWhileASwitchToThisBrowserIsOutstandingTakesNothing(t *testing.T) { barScenario(t, 6) }
+func TestAStopWhileASwitchToThisBrowserIsOutstandingTakesNothing(t *testing.T) { barScenario(t, 9) }
 
 // TestAPauseWhileASwitchToThisBrowserIsOutstandingTakesNothing pins the same
 // for the lock screen's Pause: this browser's own queue stays paused on its
 // track, and the bar's Play then plays it through a barrier of its own.
-func TestAPauseWhileASwitchToThisBrowserIsOutstandingTakesNothing(t *testing.T) { barScenario(t, 7) }
+func TestAPauseWhileASwitchToThisBrowserIsOutstandingTakesNothing(t *testing.T) { barScenario(t, 10) }
 
 // TestARowWhileASwitchToThisBrowserIsOutstandingPlaysAndTakesNothing pins
 // that a row of the library played while the switch is outstanding plays
 // through a barrier of its own and stays: the switch's answer, the console
 // having run it first, takes nothing and plays nothing.
 func TestARowWhileASwitchToThisBrowserIsOutstandingPlaysAndTakesNothing(t *testing.T) {
-	barScenario(t, 8)
+	barScenario(t, 11)
 }
 
 // TestTheSwitchsLateAnswerLeavesThePhaseARowsLostBarrierSet pins that the
 // switch's answer after a row whose barrier was lost takes nothing and leaves
 // the bar unconfirmed with its line, as that loss left it.
-func TestTheSwitchsLateAnswerLeavesThePhaseARowsLostBarrierSet(t *testing.T) { barScenario(t, 8) }
+func TestTheSwitchsLateAnswerLeavesThePhaseARowsLostBarrierSet(t *testing.T) { barScenario(t, 11) }
 
 // TestTheSwitchsAnswerAfterTheBridgePlaysAgainSaysSoAndTakesNothing pins that
 // with a state showing the bridge playing before the answer, after the
 // reader's Pause, the answer takes nothing and the bar says the bridge plays
-// again, where it said so before this change.
+// again, where it said so before this change. GET now then answers that
+// state as its frame carried it, and the answer, held until then, the
+// publication of the switch's own silence, the bridge paused.
 func TestTheSwitchsAnswerAfterTheBridgePlaysAgainSaysSoAndTakesNothing(t *testing.T) {
-	barScenario(t, 6)
+	barScenario(t, 11)
 }
 
 // TestAPausesEventAfterThePickOfThisBrowserLetsItsHandoverPlay pins that a
 // pause event is no action of the reader's: the lock screen's Pause, then the
 // pick of this browser before the Pause's own event, then that event and the
 // answer with silence, and the handover is taken and plays once.
-func TestAPausesEventAfterThePickOfThisBrowserLetsItsHandoverPlay(t *testing.T) { barScenario(t, 5) }
+func TestAPausesEventAfterThePickOfThisBrowserLetsItsHandoverPlay(t *testing.T) { barScenario(t, 7) }
 
 // TestASeekOrAnAddWhileASwitchToThisBrowserIsOutstandingLeavesItsHandoverToPlay
 // pins what is no action of the reader's for the switch: an album's Add to
 // queue, a seek, the level, shuffle and repeat, after which the answer takes
 // the bridge's queue and plays it, as before this change.
 func TestASeekOrAnAddWhileASwitchToThisBrowserIsOutstandingLeavesItsHandoverToPlay(t *testing.T) {
-	barScenario(t, 7)
+	barScenario(t, 10)
 }
 
 // TestAStopBeforeTheSwitchsLostAnswerIsReadBackTakesAndStartsNothing pins the
 // switch whose answer was lost: its record read back done after the lock
 // screen's Stop takes nothing and asks no barrier for its handover.
 func TestAStopBeforeTheSwitchsLostAnswerIsReadBackTakesAndStartsNothing(t *testing.T) {
-	barScenario(t, 8)
+	barScenario(t, 11)
 }
 
 // TestAStopBeforeAReloadIsNotSeenAndTheMoveComesBackPaused pins what this
@@ -1317,12 +1325,12 @@ func TestAStopBeforeTheSwitchsLostAnswerIsReadBackTakesAndStartsNothing(t *testi
 // a reload whose document reads the switch back takes the bridge's queue back
 // paused over the Stop made before it, playing nothing and saying to press
 // Play.
-func TestAStopBeforeAReloadIsNotSeenAndTheMoveComesBackPaused(t *testing.T) { barScenario(t, 7) }
+func TestAStopBeforeAReloadIsNotSeenAndTheMoveComesBackPaused(t *testing.T) { barScenario(t, 10) }
 
 // TestARowPlayedAfterAReloadStaysWhenTheMoveIsReadBack pins that a row the
 // reader plays in the reloaded document, while its read back of the earlier
 // document's switch is held, stays when that record comes: nothing taken.
-func TestARowPlayedAfterAReloadStaysWhenTheMoveIsReadBack(t *testing.T) { barScenario(t, 9) }
+func TestARowPlayedAfterAReloadStaysWhenTheMoveIsReadBack(t *testing.T) { barScenario(t, 12) }
 
 // TestAHandoverPlaysAndGoesOnWithNoReaderActionBetween pins the switch with
 // no action of the reader's between its sending and its answer: the handover
@@ -1364,7 +1372,7 @@ func TestAnErrorWhileAResumeWaitsPlaysOnlyOnTheResumesAdmission(t *testing.T) { 
 // which left this browser's phase, still retires its own moving words: an
 // empty line, an empty queue, nothing played, nothing pending.
 func TestAStopAfterARowRetiresTheSwitchsMovingWordsWhenItIsAnswered(t *testing.T) {
-	barScenario(t, 11)
+	barScenario(t, 14)
 }
 
 // TestAnInheritedSwitchLeavesTheWarningOfARowLostSinceTheReload pins that a
@@ -1372,7 +1380,7 @@ func TestAStopAfterARowRetiresTheSwitchsMovingWordsWhenItIsAnswered(t *testing.T
 // lost its barrier's answer, leaves that row's unconfirmed and its words, which
 // the row's own read back then settles.
 func TestAnInheritedSwitchLeavesTheWarningOfARowLostSinceTheReload(t *testing.T) {
-	barScenario(t, 10)
+	barScenario(t, 13)
 }
 
 // TestAnInheritedSwitchLeavesTheWarningOfAnInheritedBarrierStillUnresolved
@@ -1383,26 +1391,26 @@ func TestAnInheritedSwitchLeavesTheWarningOfARowLostSinceTheReload(t *testing.T)
 // one queue, which a reload reads as its publications carry it, and to the
 // records it ran, its first completed barrier among them.
 func TestAnInheritedSwitchLeavesTheWarningOfAnInheritedBarrierStillUnresolved(t *testing.T) {
-	barScenario(t, 12)
+	barScenario(t, 15)
 }
 
 // TestAGoneSwitchLeavesTheWarningOfARowLostSinceItWasSent pins the same in one
 // document for a switch whose record the console no longer keeps: its
 // operation_gone leaves the row's unconfirmed and its words.
-func TestAGoneSwitchLeavesTheWarningOfARowLostSinceItWasSent(t *testing.T) { barScenario(t, 9) }
+func TestAGoneSwitchLeavesTheWarningOfARowLostSinceItWasSent(t *testing.T) { barScenario(t, 12) }
 
 // TestASwitchsReadBackClearsItsOwnWarningBesideAnOlderPicksLostBarrier pins
 // that a barrier lost under an older pick holds no warning for the switch: the
 // switch's record read back clears its own unconfirmed at once.
 func TestASwitchsReadBackClearsItsOwnWarningBesideAnOlderPicksLostBarrier(t *testing.T) {
-	barScenario(t, 6)
+	barScenario(t, 9)
 }
 
 // TestTheSwitchsAnswerKeepsTheGatesWordsAsItSettlesThePhase pins that the
 // phase and the line settle apart: a row refused beside the bridge playing
 // leaves the gate's words, which the switch's answer keeps as it moves the
 // phase to this browser's.
-func TestTheSwitchsAnswerKeepsTheGatesWordsAsItSettlesThePhase(t *testing.T) { barScenario(t, 8) }
+func TestTheSwitchsAnswerKeepsTheGatesWordsAsItSettlesThePhase(t *testing.T) { barScenario(t, 11) }
 
 // TestAFailurePastItsRetryEndsAResumeWait pins that a network error past its
 // retry while a resume of the browser's own waits on its barrier ends that

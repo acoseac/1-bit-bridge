@@ -65,7 +65,8 @@ function gate() {
 }
 
 // server is a fake console: each route answers from a handler, which can
-// hold the answer until the scenario lets it go; every request is logged.
+// hold the answer until the scenario lets it go; every request is logged,
+// with what its route answered (res).
 function server(c) {
   const log = [];
   const handlers = [];
@@ -85,6 +86,7 @@ function server(c) {
       const h = handlers.find((x) => x.method === method && x.path === path);
       if (!h) throw new TypeError("no route");
       const res = await h.fn(e);
+      e.res = res;
       if (res === "lost") throw new TypeError("the connection was lost");
       return response(res, () => { e.reads = (e.reads || 0) + 1; });
     },
@@ -3801,31 +3803,72 @@ function afterTheSwitch(k) {
     k.revs.after.length > 0 && k.revs.after.every((x) => x > k.revs.switched), k.revs);
 }
 
+// readRoute is what a GET of path on s answers now, read as a client reads
+// it: its status, its body and the clock it was sent with.
+async function readRoute(s, path) {
+  const res = await s.fetch(path);
+  return { status: res.status, body: await res.json(), clock: res.headers.get(CLOCK_HEADER) };
+}
+
+// recordIn is the record of op, by its tab and its count, that st carries.
+function recordIn(st, op) {
+  return (st?.operations || []).find((x) => op && x.tab === op.tab && x.seq === op.seq);
+}
+
 // switchOutstanding is gatedPlaying beside theConsole, o the options of both:
 // a row of the library played, its barrier lost while the console runs it, so
 // the bar is unconfirmed with this browser chosen and track 1 playing on;
 // then, unless o.pick is false, this browser picked again, which sends the
-// switch that takes the bridge's queue (r.switchSeq; its promise k.p).
+// switch that takes the bridge's queue (r.switchSeq; its promise k.p). It
+// reads GET now and the queue as it goes, and holds the console to one
+// history: before the console's routes go on the connection, both read the
+// publication of the start's barrier, answered done at revision 4, its record
+// among its operations; at 37 the bridge plays 09.flac, and the row's
+// barrier, admitted as it plays, is first published at 38, running; the
+// switch finds the bridge playing, hands its queue over playing and
+// publishes its silence, 40, the bridge paused.
 async function switchOutstanding(o = {}) {
   const r = await gatedPlaying(o);
+  const start = r.s.posts(ROUTES.switchOut)[0]?.body.op;
+  const took = r.out.view().state;
+  const now = (await readRoute(r.s, ROUTES.now)).body;
+  const queue = (await readRoute(r.s, ROUTES.queue)).body;
+  check("the start's barrier answered done at revision 4: its publication, which GET now answers, carries its record, and the queue is read at it",
+    took?.revision === 4 && recordIn(took, start)?.status === "done" && recordIn(took, start)?.silence === 4 && JSON.stringify(now) === JSON.stringify(took) &&
+      queue?.readAt === took.revision && queue.queueRev === took.queueRev && queue.token === took.token && queue.selected === took.selected &&
+      queue.entries?.length === took.length,
+    [start, took && [took.revision, took.operations], now && [now.revision, now.operations], queue]);
   const k = theConsole(o);
   k.seed(r.records);
   k.routes(r.s);
+  const nine = (st) => st?.transport === "playing" && !st.silent && st.track?.path === "Album/09.flac";
+  const queued = (await readRoute(r.s, ROUTES.now)).body;
   (await libraryRows([flac(5), flac(6)], { id: "a5" }))[0].click();
   await settle();
+  const admitted = (await readRoute(r.s, ROUTES.now)).body;
   const v = r.out.view();
   check("a row's barrier lost: unconfirmed, this browser chosen, track 1 playing on",
     v.phase === PHASE.unconfirmed && v.output === "browser" && !r.el.paused && r.audio.snapshot().track?.path === "Album/01.flac",
     [v.phase, v.output, r.el.paused, r.audio.snapshot().track?.path]);
+  check("the console at 37 plays 09.flac, the queue another controller put it in, and the row's barrier, admitted as it plays, is first published at 38, running",
+    queued?.revision === k.revs.queued && nine(queued) && !recordIn(queued, k.setup) &&
+      admitted?.revision === k.revs.queued + 1 && nine(admitted) && recordIn(admitted, k.setup)?.status === "running",
+    [queued && [queued.revision, queued.transport, queued.silent, queued.operations], admitted && [admitted.revision, admitted.transport, admitted.silent, admitted.operations], k.revs]);
   if (o.pick === false) return { r, k };
   k.p = r.out.pick("browser");
   r.switchSeq = r.out.identity().seq;
   await settle();
+  const switched = (await readRoute(r.s, ROUTES.now)).body;
   check("the switch to this browser sent to take the bridge's queue, unanswered",
     r.s.posts(ROUTES.switchOut).some((e) => e.body.take === true && e.body.op.seq === r.switchSeq) && r.out.view().phase === (o.lost ? PHASE.unconfirmed : PHASE.toBrowser),
     [r.s.posts(ROUTES.switchOut).map((e) => [e.body.take, e.body.op.seq]), r.out.view().phase]);
   check("the console's history: the setup barrier's running read back at a revision below the switch's silence",
     k.revs.running > 0 && k.revs.running < k.revs.switched, k.revs);
+  check("the switch found the bridge playing and handed its queue over playing; its silence, 40, published with the bridge paused on 09.flac, its record done, the row's barrier cancelled",
+    k.switched?.handover?.playing === true && switched?.revision === k.revs.switched && switched.transport === "paused" && switched.silent &&
+      switched.track?.path === "Album/09.flac" && recordIn(switched, k.switched)?.status === "done" && recordIn(switched, k.switched)?.silence === k.revs.switched &&
+      recordIn(switched, k.setup)?.status === "cancelled",
+    [k.switched?.handover?.playing, switched && [switched.revision, switched.transport, switched.silent, switched.track?.path, switched.operations], k.revs]);
   return { r, k };
 }
 
@@ -3927,9 +3970,21 @@ S.TestTheSwitchsAnswerAfterTheBridgePlaysAgainSaysSoAndTakesNothing = async () =
   const { r, k } = await switchOutstanding();
   session.handlers.pause();
   await settle();
-  r.frame(k.playsAgain());
+  const again = k.playsAgain();
+  r.frame(again);
   await settle();
+  // GET now is read here as it answers: the bar takes no revision it holds
+  // already, so its view would not show GET now answering otherwise.
+  const now = (await readRoute(r.s, ROUTES.now)).body;
+  check("GET now answers the bridge playing again, the publication its frame carried, past the switch's silence",
+    now?.revision === k.revs.switched + 1 && now.transport === "playing" && !now.silent && JSON.stringify(now) === JSON.stringify(again),
+    [now && [now.revision, now.transport, now.silent], again.revision, k.revs.switched]);
   await answered(k);
+  const held = r.s.posts(ROUTES.switchOut).find((e) => e.body.take === true)?.res?.body;
+  const heldSt = held?.player ? JSON.parse(held.player) : null;
+  check("the switch's answer, held until then, carries the publication of its own silence, 40, the bridge paused",
+    held?.record?.status === "done" && heldSt?.revision === k.revs.switched && heldSt.transport === "paused" && heldSt.silent,
+    [held?.record?.status, heldSt && [heldSt.revision, heldSt.transport, heldSt.silent], k.revs.switched]);
   pausedOnTrack1(r, "the bridge playing again before the switch's answer, after the lock screen's Pause");
   const v = r.out.view();
   check("this browser the output, in its own phase, saying the bridge plays again",
