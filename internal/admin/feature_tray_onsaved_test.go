@@ -21,10 +21,11 @@ import (
 // change the PATCH stand-in then answers as the case says.
 //
 // Focus is modelled as a browser applies the focus fixup rule: a focused
-// control that becomes disabled loses focus to the body, and enabling it
-// again does not give focus back (measured on Chrome 152 and 159; the browser
-// moves it at its next frame, which this harness does at once). focus() moves
-// focus to an enabled element, a landing app.js's focusOwner hears;
+// control that becomes disabled keeps the focus until the next frame
+// (frame()), which moves it to the body, told by a focusout, and enabling it
+// again does not give focus back (measured on Chrome 152 and 159). A slow save
+// (patchSlow) is out across a frame, a fast one answers before any. focus()
+// moves focus to an enabled element, a landing app.js's focusOwner hears;
 // focusDuringSave, when set, takes focus while the PATCH is out.
 const trayHarnessPreamble = `
 class El {
@@ -34,10 +35,7 @@ class El {
     this.isDisabled = false; this.checked = false; this.value = ""; this.isConnected = true;
   }
   get disabled() { return this.isDisabled; }
-  set disabled(v) {
-    this.isDisabled = Boolean(v);
-    if (this.isDisabled && document.activeElement === this) document.activeElement = document.body;
-  }
+  set disabled(v) { this.isDisabled = Boolean(v); }
   get textContent() { return this.children.length ? this.children.map((c) => c.textContent).join("") : this.own; }
   set textContent(v) { this.children = []; this.own = String(v); }
   set innerHTML(v) { this.children = []; this.own = ""; }
@@ -60,6 +58,19 @@ globalThis.document = { createElement: (tag) => new El(tag), querySelector: () =
   addEventListener: (t, fn, capture) => { if (capture === true) (capturing[t] ||= []).push(fn); } };
 document.body = new El("body");
 document.activeElement = document.body;
+const frames = [];
+globalThis.requestAnimationFrame = (f) => frames.push(f);
+const blurTo = (a) => {
+  document.activeElement = document.body;
+  for (const fn of capturing.focusout || []) fn({ type: "focusout", target: a, relatedTarget: null });
+};
+const frame = async () => {
+  const a = document.activeElement;
+  if (a !== document.body && (a.isDisabled || !a.getClientRects().length)) blurTo(a);
+  for (const f of frames.splice(0)) f(0);
+  await new Promise((r) => setTimeout(r, 0));
+};
+let patchSlow = false;
 
 let traySeq = 0;
 let traySettings = null;
@@ -76,6 +87,7 @@ const API = {
   patch: async (url, body) => {
     patches.push(body);
     if (focusDuringSave) focusDuringSave.focus();
+    if (patchSlow) await frame();
     if (patchAnswer instanceof Error) throw patchAnswer;
     return patchAnswer;
   },
@@ -111,6 +123,7 @@ for (const c of cases) {
   document.activeElement = document.body;
   const elsewhere = document.createElement("button");
   focusDuringSave = c.focus === "elsewhere" ? elsewhere : null;
+  patchSlow = !!c.slow;
   patchAnswer = c.error ? new Error(c.error) : c.answer;
   const calls = [];
   let status = null;
@@ -136,10 +149,19 @@ for (const c of cases) {
   input.checked = true;
   let rejected = "";
   try { await input.dispatch("change"); } catch (e) { rejected = e.message; }
+  // The save over: whether the switch held the focus through it, a fast save's order.
+  const kept = document.activeElement === input;
+  // A click on words, then another tray's save syncing every tray: the reader's departure stands.
+  if (c.after === "words") {
+    blurTo(document.activeElement);
+    await frame();
+    for (const e of mountedTrays) syncTray(e);
+    await frame();
+  }
   const at = document.activeElement;
   out.push({
     name: c.name, calls, status: status.textContent, stored: traySettings?.[c.field] ?? null,
-    rejected, wasDisabled, focusedBefore,
+    rejected, wasDisabled, focusedBefore, kept,
     focus: at === input ? "switch" : at === elsewhere ? "elsewhere" : at === document.body ? "body" : "other",
   });
 }
@@ -160,6 +182,8 @@ type traySaveCase struct {
 	Error  string         `json:"error,omitempty"`
 	Hook   string         `json:"hook"`
 	Focus  string         `json:"focus,omitempty"`
+	Slow   bool           `json:"slow,omitempty"`  // the PATCH is out across a frame
+	After  string         `json:"after,omitempty"` // "words": a click on words, then every tray synced
 
 	wantCall   bool   // whether onSaved is called, once, with Field
 	wantStatus string // the tray's status line afterwards, as a prefix
@@ -185,6 +209,7 @@ type traySaveResult struct {
 	Rejected      string         `json:"rejected"`
 	WasDisabled   bool           `json:"wasDisabled"`
 	FocusedBefore bool           `json:"focusedBefore"`
+	Kept          bool           `json:"kept"` // the switch held the focus once the save was over
 	Focus         string         `json:"focus"`
 }
 
@@ -325,7 +350,10 @@ func TestATrayCallsOnSavedOnlyAfterASaveTheServerAppliedLive(t *testing.T) {
 // seen in a browser on the Smart mixes page (Chrome 152) for the switch
 // whose save redraws the page and for one whose save redraws nothing. The
 // save gives focus back to its switch, unless something else took focus
-// while it was out, and never takes focus the switch did not have.
+// while it was out, and never takes focus the switch did not have. A save
+// that answers before the browser's next frame never lost the focus: its end
+// ends the owner's hold, so a click on words after it, then another tray's
+// save syncing this one (B1093), leaves the focus on the body.
 func TestATraySaveGivesFocusBackToItsSwitch(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -337,11 +365,17 @@ func TestATraySaveGivesFocusBackToItsSwitch(t *testing.T) {
 			"fields": map[string]any{optimize: map[string]any{"status": status}}}
 	}
 	cases := []traySaveCase{
-		{Name: "live", Field: optimize, Answer: answer("live"), Hook: "record", Focus: "switch",
+		{Name: "live", Field: optimize, Answer: answer("live"), Hook: "record", Focus: "switch", Slow: true,
 			wantFocus: "switch"},
-		{Name: "restart", Field: optimize, Answer: answer("restart"), Focus: "switch", wantFocus: "switch"},
-		{Name: "unchanged", Field: optimize, Answer: answer("unchanged"), Focus: "switch", wantFocus: "switch"},
-		{Name: "refused", Field: optimize, Error: "HTTP 400: validate", Focus: "switch", wantFocus: "switch"},
+		{Name: "restart", Field: optimize, Answer: answer("restart"), Focus: "switch", Slow: true, wantFocus: "switch"},
+		{Name: "unchanged", Field: optimize, Answer: answer("unchanged"), Focus: "switch", Slow: true, wantFocus: "switch"},
+		{Name: "refused", Field: optimize, Error: "HTTP 400: validate", Focus: "switch", Slow: true, wantFocus: "switch"},
+		// The pair of the browser's orders: answered before the next frame, the
+		// switch never lost the focus; then the reader clicks words, and
+		// another tray's save syncs this one: nothing pulls the focus back.
+		{Name: "fast", Field: optimize, Answer: answer("unchanged"), Focus: "switch", wantFocus: "switch"},
+		{Name: "fast, then a click on words and another save's sync", Field: optimize, Answer: answer("unchanged"),
+			Focus: "switch", After: "words", wantFocus: "body"},
 		// The reader moved on while the save was out: the save must not
 		// pull focus back from where they went.
 		{Name: "focus taken during the save", Field: optimize, Answer: answer("live"), Focus: "elsewhere",
@@ -360,6 +394,10 @@ func TestATraySaveGivesFocusBackToItsSwitch(t *testing.T) {
 		if c.Focus != "" && !r.FocusedBefore {
 			t.Fatalf("%s: the switch did not take focus before the change, so the harness's "+
 				"focus model measures nothing", r.Name)
+		}
+		if c.Focus == "switch" && !c.Slow && !r.Kept {
+			t.Fatalf("%s: the switch lost the focus during a save answered before any frame, "+
+				"so the case did not run the fast order it names", r.Name)
 		}
 		if r.Focus != c.wantFocus {
 			t.Errorf("%s: focus ended on %q after the save, want %q", r.Name, r.Focus, c.wantFocus)

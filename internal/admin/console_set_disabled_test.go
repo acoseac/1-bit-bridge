@@ -80,16 +80,20 @@ for (const c of cases) {
   document.activeElement = document.body;
   const seen = [];
   for (const step of c.steps) {
-    switch (step) {
+    switch (step.replace(/!$/, "")) {
       case "focus": btn.focus(); break;
       case "focus-other": other.focus(); break;
       case "blur": document.activeElement = document.body; break;
+      case "words": { const a = document.activeElement; document.activeElement = document.body;
+        for (const fn of document.capturing.focusout || []) fn({ type: "focusout", target: a, relatedTarget: null }); break; }
       case "disable": setDisabled(btn, true); break;
       case "enable": setDisabled(btn, false); break;
+      case "settle": focusOwner().settled(btn); break;
       case "replace": btn.isConnected = false; break;
       default: throw new Error("unknown step " + step);
     }
-    await frame();
+    // A step marked ! comes before the browser's next frame.
+    if (!step.endsWith("!")) await frame();
     seen.push(where(btn, other));
   }
   out.push({ name: c.name, seen, disabled: btn.disabled });
@@ -106,7 +110,8 @@ console.log(JSON.stringify(out));
 // does not focus a button on a click), none from what the reader moved to
 // while the request was out, none once the focus has landed anywhere since,
 // even where it went nowhere after (focusOwner ends the hold at the landing),
-// and none for a control a redraw replaced.
+// none for a control a redraw replaced, and none for one enabled before the
+// browser's next frame that the reader then left (the enable ends the hold).
 func TestSetDisabledGivesFocusBackToAControlThatHadIt(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -149,6 +154,11 @@ func TestSetDisabledGivesFocusBackToAControlThatHadIt(t *testing.T) {
 		// claim, so the enable takes nothing back.
 		{Name: "moved, then nowhere", Steps: []string{"focus", "disable", "focus-other", "blur", "enable"},
 			want: []string{"control", "body", "other", "body", "body"}},
+		// Enabled before the browser's next frame, it never lost the focus:
+		// the enable ends the hold (B1093), so a click on words and a later
+		// settle of the control (a tray's sync) pull nothing back.
+		{Name: "enabled before the frame, then left", Steps: []string{"focus", "disable!", "enable", "words", "settle"},
+			want: []string{"control", "control", "control", "body", "body"}},
 	}
 	dir := t.TempDir()
 	script := filepath.Join(dir, "set_disabled.mjs")
@@ -301,7 +311,10 @@ func TestARequestsEndGivesTheFocusBackOrToThePage(t *testing.T) {
 // jobButtonHarness runs the SHIPPED wireJobButton (and setDisabled) under
 // node, with the focus fixup rule in the DOM and the 4 s timer that
 // re-enables the button under the harness's hand: the click's handler runs
-// to its end, focus is read, the timer is fired, focus is read again.
+// to its end, a frame moves the focus off the disabled button (told by a
+// focusout, the owner's check a task after it), focus is read, the timer is
+// fired, focus is read again. The timer always comes after a frame, so the
+// Jobs page has no order where the enable beats the browser's.
 const jobButtonHarness = `
 class El {
   constructor(id) {
@@ -311,10 +324,7 @@ class El {
   getClientRects() { return [{}]; }
   getAttribute() { return null; }
   get disabled() { return this.isDisabled; }
-  set disabled(v) {
-    this.isDisabled = Boolean(v);
-    if (this.isDisabled && document.activeElement === this) document.activeElement = document.body;
-  }
+  set disabled(v) { this.isDisabled = Boolean(v); }
   get textContent() { return this.text; }
   set textContent(v) { this.text = String(v); }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
@@ -329,12 +339,23 @@ const byId = new Map();
 const capturing = {};
 globalThis.document = { getElementById: (id) => byId.get(id) || null, querySelector: () => null,
   addEventListener: (t, fn, capture) => { if (capture === true) (capturing[t] ||= []).push(fn); } };
-globalThis.requestAnimationFrame = () => {};
+const frames = [];
+globalThis.requestAnimationFrame = (f) => frames.push(f);
 document.body = new El("body");
 document.activeElement = document.body;
 focusOwner();
 const timers = [];
 globalThis.setTimeout = (fn) => { timers.push(fn); return timers.length; };
+const frame = () => {
+  const a = document.activeElement;
+  if (a !== document.body && a.isDisabled) {
+    document.activeElement = document.body;
+    for (const fn of capturing.focusout || []) fn({ type: "focusout", target: a, relatedTarget: null });
+  }
+  const queued = timers.length;
+  for (const f of frames.splice(0)) f(0);
+  for (const fn of timers.splice(queued)) fn();
+};
 console.warn = () => {};
 const cases = JSON.parse(await (await import("node:fs/promises")).readFile(process.argv[2], "utf8"));
 const out = [];
@@ -347,6 +368,7 @@ for (const c of cases) {
   wireJobButton("jobs-scan-now", async () => { if (c.fails) throw new Error("boom"); return "started"; }, "Done");
   if (c.focus) btn.focus();
   await btn.click();
+  frame();
   const at = () => document.activeElement === btn ? "button" : document.activeElement === other ? "other" : document.activeElement === document.body ? "body" : "?";
   const during = { focus: at(), disabled: btn.disabled, text: btn.textContent };
   if (c.moveTo === "other") other.focus();

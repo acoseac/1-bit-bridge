@@ -383,7 +383,9 @@ func TestTheAlbumLinkKeepsTheFocusAcrossPlaybackUpdates(t *testing.T) {
 // neither width's rules and changes no other condition, moves More's focus to
 // Play, and so does a main pointer that stops hovering, alone, the volume's.
 // Where what holds the focus stays shown (the empty strip's Output, the three
-// zones' Shuffle and album link) it stays. Each layout change runs again laid
+// zones' Shuffle and album link) it stays, and an album link the reader left
+// by a click stays left, the next track's repaint before the owner's look
+// after the frame included. Each layout change runs again laid
 // out before its queries' listeners hear it (`LaidOutFirst`), the order the
 // browser gave, where the focus is on the body by then (B1093).
 func TestTheFocusLeavesWhatTheBarFoldsOrHides(t *testing.T) {
@@ -394,6 +396,7 @@ func TestTheFocusLeavesWhatTheBarFoldsOrHides(t *testing.T) {
 		{"TheRowChanging", 3}, {"LeavingNow", 3}, {"TheThreeZonesAndTheStripKeepTheirs", 4},
 		{"ARotationUnderAFinger", 2}, {"APlayItCannotTakeIsPassedOver", 2},
 		{"TheBridgeStoppingTurnsTheAlbumsLinkToWords", 1}, {"ATrackWithNoAlbumTurnsItsLinkToWords", 1}, {"ALinkLeftByAClickStaysLeft", 1},
+		{"ALinkLeftBeforeARepaintThatTakesItStaysLeft", 1},
 		{"AWidthBetweenTheBreakpoints", 1}, {"AMainPointerThatNoLongerHovers", 1},
 		{"TheRowChangingLaidOutFirst", 4}, {"ARotationUnderAFingerLaidOutFirst", 3},
 		{"APlayItCannotTakeIsPassedOverLaidOutFirst", 3}, {"AMainPointerThatNoLongerHoversLaidOutFirst", 2},
@@ -421,6 +424,12 @@ func TestTheOpenQueueHoldsTheFocus(t *testing.T) { barScenario(t, 11) }
 // removes that entry, by its id. Until then a redraw gave the focus to the
 // panel's first live control, another entry's Remove.
 func TestTheOpenQueuesFocusStaysOnItsEntryAcrossARedraw(t *testing.T) { barScenario(t, 4) }
+
+// TestAClickOutsideTheQueueBeforeItsCheckLeavesTheFocusOnTheBody (B1093): a
+// click on words outside the open queue that comes before its focusout's
+// check closes the queue having told the reader's departure, so the focus
+// stays on the body, where the owner's look would have taken it to Queue.
+func TestAClickOutsideTheQueueBeforeItsCheckLeavesTheFocusOnTheBody(t *testing.T) { barScenario(t, 1) }
 
 // TestADisabledControlHandsItsFocusOn (CON025): a control the bar disables
 // under the focus counts as gone: on Now Playing, Play disabled when another

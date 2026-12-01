@@ -132,7 +132,7 @@ class El {
   constructor(tag) {
     this.tagName = String(tag).toUpperCase();
     this.children = []; this.parentNode = null; this.attrs = {}; this.listeners = {}; this.capturing = {};
-    this.className = ""; this.own = ""; this.value = ""; this.selectionStart = 0;
+    this.className = ""; this.own = ""; this.value = ""; this.selectionStart = 0; this.selectionEnd = 0; this.selectionDirection = "none";
     // What a script sets through dataset is its data- attribute too, so a
     // selector finds it.
     this.dataset = new Proxy({}, {
@@ -252,6 +252,7 @@ class El {
   blur() { if (doc && doc.activeElement === this) { doc.activeElement = doc.body; this.fire("focusout", { relatedTarget: null }); } }
   // A field's whole text selected, as a browser's select() does.
   select() { this.selectionStart = 0; this.selectionEnd = this.value.length; }
+  setSelectionRange(s, e, dir = "none") { this.selectionStart = s; this.selectionEnd = e; this.selectionDirection = dir; }
   getBoundingClientRect() { return rectOf(this); }
   // The boxes a browser lays the element out in: none while it or an
   // ancestor is hidden or out of the document, or while a case says the
@@ -1151,6 +1152,35 @@ S.TestTheFilterNarrowsTheListInPlace = async () => {
   field().fire("keydown", { key: "Enter" });
   await settle();
   check("a filter past the server's bound offers no Try again", !button("Try again") && viewText().includes("longer than 256 bytes") && !!field(), viewText());
+};
+
+// A redraw of the list's own entry inside its filter's pause (an output's change, a variant job's): the
+// new field holds the draft, its selection and their direction, and the pause commits it once (B1093);
+// with the reader on a shell link meanwhile, the link keeps the focus and the draft still commits once.
+S.TestAFiltersDraftOutlivesARedrawOfItsEntry = async () => {
+  await rig("/albums?sort=title&q=bra");
+  for (const [draft, shell] of [["brXa", false], ["brY", true]]) {
+    const f = field();
+    f.focus();
+    f.value = draft;
+    f.setSelectionRange(1, 3, "backward");
+    f.fire("input");
+    await advance(100);
+    const link = doc.getElementById("primary-nav").querySelector('a[href="/stats"]');
+    if (shell) link.focus();
+    const asked = log.length;
+    win.dispatchEvent({ type: "player:rerender" });
+    await settle();
+    const g = field();
+    const kept = shell ? doc.activeElement === link
+      : doc.activeElement === g && same([g.selectionStart, g.selectionEnd, g.selectionDirection], [1, 3, "backward"]);
+    const how = shell ? "the reader on a shell link" : "the field focused";
+    check(`${how}: the redraw's field holds the draft, the focus where it was`, g !== f && g.value === draft && kept,
+      [g !== f, g.value, g.selectionStart, g.selectionEnd, g.selectionDirection, doc.activeElement?.tagName]);
+    await advance(400);
+    const gets = listGets("/api/player/albums").filter((e) => log.indexOf(e) >= asked && e.query.get("q") === draft);
+    check(`${how}: the pause commits the draft once`, gets.length === 1 && location.search === `?sort=title&q=${draft}`, [gets.length, location.search]);
+  }
 };
 
 S.TestAFilterPauseWritesNothingAfterANavigation = async () => {

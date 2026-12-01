@@ -411,6 +411,12 @@ func TestABarLinkWithNoPlayerViewIsLeftToTheBoostRouter(t *testing.T) {
 // server's 256 bytes offers no Try again.
 func TestTheFilterNarrowsTheListInPlace(t *testing.T) { listScenario(t, 16) }
 
+// TestAFiltersDraftOutlivesARedrawOfItsEntry: a draft typed into the filter,
+// then the same entry drawn again inside the pause: the new field holds the
+// draft and its backward selection, the focus stays where the reader had it
+// (the field, or a shell link), and the pause commits the draft once (B1093).
+func TestAFiltersDraftOutlivesARedrawOfItsEntry(t *testing.T) { listScenario(t, 4) }
+
 // TestAFilterPauseWritesNothingAfterANavigation: a keystroke, then a row
 // opened inside the pause: the album's URL and entry stay as the navigation
 // left them, and no list is asked for.

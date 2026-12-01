@@ -5606,6 +5606,26 @@ S["TestTheFocusLeavesWhatTheBarFoldsOrHides/ALinkLeftByAClickStaysLeft"] = async
     linked && !titleLink(r) && document.activeElement === document.body, [linked, focusName()]);
 };
 
+// The same with the next track's repaint before the owner's look after the frame (B1093): the
+// departure is told as the repaint begins, the link still there to show it.
+S["TestTheFocusLeavesWhatTheBarFoldsOrHides/ALinkLeftBeforeARepaintThatTakesItStaysLeft"] = async () => {
+  media({ width: 1440 });
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  r.audio.playQueue([flac(1, { albumId: "q1" }), flac(2)], 0);
+  r.el.metadata(200);
+  await settle();
+  const a = titleLink(r);
+  a?.focus();
+  const linked = !!a && document.activeElement === a;
+  document.activeElement = document.body;
+  a?.fire("focusout", { relatedTarget: null });
+  r.audio.advance(1);
+  await settle();
+  check("a click on words, then this browser's next track before the loss check: the focus stays on the body",
+    linked && !titleLink(r) && document.activeElement === document.body, [linked, focusName()]);
+};
+
 S["TestTheFocusLeavesWhatTheBarFoldsOrHides/AWidthBetweenTheBreakpoints"] = async () => {
   // A finger's window 769px wide: the one row player.css gives a coarse
   // pointer from 769px, More drawn; this browser playing.
@@ -5777,6 +5797,32 @@ S.TestTheOpenQueueHoldsTheFocus = async () => {
 // controller appends an entry and removes the first while the queue is read
 // again, the read held, then answered with the entry a row up; Enter on what
 // holds the focus then removes that entry.
+// A click on words outside the open queue before its focusout's check, a task later: the click
+// closes the queue and tells the reader's departure first, so the owner's look after the frame
+// leaves the focus on the body, never on Queue (B1093).
+S.TestAClickOutsideTheQueueBeforeItsCheckLeavesTheFocusOnTheBody = async () => {
+  media({ width: 320, coarse: true, hover: false });
+  const r = await coveredBar();
+  r.frame(heardAt(11, { revision: 4 }));
+  await settle();
+  const queue = r.find("Queue");
+  const panel = findAll(r.body, (n) => n.attrs?.id === "np-queue")[0];
+  const routeTo = await nowRoutes(r, { row: true, folds: [r.find("Shuffle"), r.find("Previous"), r.find("Stop"), queue, r.find("Mute")] });
+  await routeTo("now");
+  queue.focus();
+  queue.click();
+  await settle();
+  const remove = findAll(panel, (n) => n.tagName === "BUTTON" && n.classList.contains("np-queue-remove"))[0];
+  remove?.focus();
+  const on = !panel.hidden && !!remove && document.activeElement === remove;
+  document.activeElement = document.body;
+  remove?.fire("focusout", { relatedTarget: null });
+  r.body.fire("click");
+  await settle();
+  check("a click on words outside, before the queue's check: the queue closed, the focus on the body",
+    on && panel.hidden && document.activeElement === document.body, [on, panel.hidden, focusName()]);
+};
+
 S.TestTheOpenQueuesFocusStaysOnItsEntryAcrossARedraw = async () => {
   media({ width: 320, coarse: true, hover: false });
   const r = await coveredBar();
