@@ -56,10 +56,12 @@ have shown on the bar, which takes no revision it holds; and a later barrier pau
 again (`pauses()`). The switch's answer, held until the case lets it go, still carries the
 publication of its own silence, 40, read before the hold.
 
-The switch cases' first document keeps the empty queue it read at revision 3: it samples GET
-now as its stream opens and in none of the sixteen after the console's routes go on, so it
-takes no publication of the console's before the switch's answer, and the three-document case's
-queue check fails where it does (a control below).
+In the three-document case the first document keeps the empty queue it read at revision 3: it
+samples GET now as its stream opens and, in none of the switch cases, after the console's routes
+go on, and that case hands it no publication of the console's before it reads that queue, so its
+queue check fails where it does (a control below). Other cases hand it one first, and it then
+reads the console's queue: the frame of the bridge playing again, at 41, before the switch's
+answer, and a later barrier's answer.
 
 ### What the cases check
 
