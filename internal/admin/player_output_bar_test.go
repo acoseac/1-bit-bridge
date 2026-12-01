@@ -395,8 +395,8 @@ func TestTheFocusLeavesWhatTheBarFoldsOrHides(t *testing.T) {
 		{"ARotationUnderAFinger", 2}, {"APlayItCannotTakeIsPassedOver", 2},
 		{"TheBridgeStoppingTurnsTheAlbumsLinkToWords", 1}, {"ATrackWithNoAlbumTurnsItsLinkToWords", 1}, {"ALinkLeftByAClickStaysLeft", 1},
 		{"AWidthBetweenTheBreakpoints", 1}, {"AMainPointerThatNoLongerHovers", 1},
-		{"TheRowChangingLaidOutFirst", 3}, {"ARotationUnderAFingerLaidOutFirst", 2},
-		{"APlayItCannotTakeIsPassedOverLaidOutFirst", 2}, {"AMainPointerThatNoLongerHoversLaidOutFirst", 1},
+		{"TheRowChangingLaidOutFirst", 4}, {"ARotationUnderAFingerLaidOutFirst", 3},
+		{"APlayItCannotTakeIsPassedOverLaidOutFirst", 3}, {"AMainPointerThatNoLongerHoversLaidOutFirst", 2},
 	} {
 		t.Run(c.name, func(t *testing.T) { barScenario(t, c.checks) })
 	}

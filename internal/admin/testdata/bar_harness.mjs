@@ -5237,7 +5237,10 @@ function media(o = {}) {
   // case's, or the scenario's argument) runs that frame first.
   m.set = (to) => {
     Object.assign(m, to);
+    const had = globalThis.document?.activeElement;
     if (m.styleFirst ?? styleFirst) frameStep();
+    // Where the change hid the focus: on the body as its listeners are entered?
+    if (had && had !== document.body && !had.getClientRects().length) entered.push(document.activeElement === document.body);
     for (const l of lists) {
       if (l.matches === l.last) continue;
       l.last = l.matches;
@@ -6137,8 +6140,14 @@ S.TestAClickAwayFromTheOutputMenuStaysAway = async () => {
 // The layout changes again, the stylesheet's change laid out before the
 // queries' listeners hear it, the order the browser gave (B1093).
 for (const n of ["TheRowChanging", "ARotationUnderAFinger", "APlayItCannotTakeIsPassedOver", "AMainPointerThatNoLongerHovers"]) {
-  S[`TestTheFocusLeavesWhatTheBarFoldsOrHides/${n}LaidOutFirst`] = () => { styleFirst = true; return S[`TestTheFocusLeavesWhatTheBarFoldsOrHides/${n}`](); };
+  S[`TestTheFocusLeavesWhatTheBarFoldsOrHides/${n}LaidOutFirst`] = async () => {
+    styleFirst = true;
+    await S[`TestTheFocusLeavesWhatTheBarFoldsOrHides/${n}`]();
+    check("each change that hid the focus reached the queries' listeners with it on the body", entered.length > 0 && entered.every(Boolean), entered);
+  };
 }
+
+const entered = [];
 
 S.TestTheOneRowTitleIsLeftToTheOpenersName = async () => {
   const mq = media({ width: 390, coarse: true, hover: false });
