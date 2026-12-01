@@ -1379,9 +1379,11 @@ func TestAnInheritedSwitchLeavesTheWarningOfARowLostSinceTheReload(t *testing.T)
 // pins that an operation another earlier document left, of the switch's pick
 // and unresolved, holds the warning too: the switch read back in a third
 // document, after that document's lock-screen Stop, which sends nothing,
-// leaves that barrier's unconfirmed, it alone pending.
+// leaves that barrier's unconfirmed, it alone pending. Its console is held to
+// one queue, which a reload reads as its publications carry it, and to the
+// records it ran, its first completed barrier among them.
 func TestAnInheritedSwitchLeavesTheWarningOfAnInheritedBarrierStillUnresolved(t *testing.T) {
-	barScenario(t, 10)
+	barScenario(t, 12)
 }
 
 // TestAGoneSwitchLeavesTheWarningOfARowLostSinceItWasSent pins the same in one
