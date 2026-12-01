@@ -141,3 +141,14 @@ On the pinned toolchain, offline:
   (`player_output_bar_test.go`, `player_output_list_test.go`, `player_rail_test.go`), by name,
   uncached: 261 passed, none failing or skipped, every scenario of both harnesses, 225 and 34,
   among them through its wrapper.
+- With this entry staged, `cmd/bridge`'s source guards by name, each passed:
+  `TestNoDocblockNamesAnotherDeclaration`, `TestEveryCitedTestNameExists`, `TestNoBlankKeepers`
+  and `TestEveryBackgroundGoroutineDrainsOnCleanup`.
+- At `7133ea05`, the full build-and-test target (formatting, the vets, the race-checked suite
+  with every package run again uncached, the six release builds and the doc checks) in one
+  session holding the build slot: exit 0 in 2,116 s. The formatting step rewrote nothing; the
+  race-checked suite ran 94 packages, none failing, 16 more with no tests, `cmd/bridge` in
+  2,058 s and `internal/admin` in 1,587 s; in the same session the release-tag vets for
+  linux/arm64, darwin/arm64, darwin/amd64, windows/amd64, windows/arm64, linux/arm and
+  linux/386, each exit 0; the doc checks counted 99 entries since the archive, this one among
+  them.
