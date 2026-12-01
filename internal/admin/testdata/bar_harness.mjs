@@ -66,8 +66,8 @@ function gate() {
 
 // server is a fake console: each route answers from a handler, which can
 // hold the answer until the scenario lets it go; every request is logged,
-// with what its route answered (res). Its clock is c, which a route sends
-// as X-Bridge-Clock.
+// its headers by their lower-cased names, with what its route answered
+// (res). Its clock is c, which a route sends as X-Bridge-Clock.
 function server(c) {
   const log = [];
   const handlers = [];
@@ -82,7 +82,8 @@ function server(c) {
       const method = init.method || "GET";
       const [path, query] = url.split("?");
       const body = init.body ? JSON.parse(init.body) : null;
-      const e = { method, path, query: new URLSearchParams(query || ""), body, at: c.now() };
+      const headers = Object.fromEntries(Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
+      const e = { method, path, query: new URLSearchParams(query || ""), body, headers, at: c.now() };
       log.push(e);
       s.order.push(`fetch ${method} ${path}`);
       const h = handlers.find((x) => x.method === method && x.path === path);
@@ -1269,6 +1270,24 @@ S.TestTheBarDisablesWhatTheEngineDoesNotDo = async () => {
 
 const findAll = (root, pred) => { const out = []; const walk = (n) => { for (const c of n.children || []) { if (pred(c)) out.push(c); walk(c); } }; walk(root); return out; };
 const refusal = (error, st, status = 409, message) => ({ status, body: { error, message: message || `refused: ${error}`, ...(st ? { player: JSON.stringify(st) } : {}) } });
+
+// refusedAtAdmission is what the console answers a switch-out it refuses
+// before running anything, as its routes do: a body not labelled JSON (the
+// admin guard's 415, its words as text), and an operation whose identity is
+// not a tab and an epoch of 32 lower-case hexadecimal digits and a count
+// above 0 (400 bad_operation, the latest publication beside it); null for a
+// request it admits.
+function refusedAtAdmission(e, latest) {
+  const type = (e.headers?.["content-type"] || "").split(";")[0].trim().toLowerCase();
+  if (e.body && type !== "application/json") return { status: 415, body: "admin refused: Content-Type must be application/json" };
+  const op = e.body?.op;
+  const hex = /^[0-9a-f]{32}$/;
+  if (!op || !hex.test(op.tab ?? "") || !(op.seq > 0) || !hex.test(op.epoch ?? "")) {
+    return refusal("bad_operation", latest, 400,
+      "op is the command's identity: {tab: 32 lower-case hexadecimal digits, seq: a count above 0, epoch: the epoch the page took}");
+  }
+  return null;
+}
 const recOf = (e, o = {}) => ({ tab: e.body.op.tab, seq: e.body.op.seq, kind: "transport", status: "done", effect: "some", sent: 1, of: 1, last: "ok", release: "none", ...o });
 const handoverOf = (o = {}) => ({ tracks: [{ id: "x1", path: "Album/01 A.flac", track: { path: "Album/01 A.flac", title: "A" } }, { id: "x2", path: "Album/02 B.flac", track: { path: "Album/02 B.flac", title: "B" } }], selected: 1, position: 61, playing: true, ...o });
 const readBackOf = (e, o = {}) => ({ body: { epoch: E1, revision: 9, record: { tab: e.query.get("tab"), seq: Number(e.query.get("seq")), kind: "switch-out", status: "done", effect: "some", sent: 1, of: 1, last: "ok", release: "none", ...o } } });
@@ -1903,15 +1922,16 @@ S.TestAPickThatGoesDisabledHandsItsFocusToTheOtherPick = async () => {
 // ---- Round 3: no start outside the gate, no latch that outlives its barrier ----
 
 // gatedPlaying is a page with the gate wired as boot.js wires it, the bridge
-// silent, every barrier answering done at a revision of its own (r.hold
-// holds the next one until the case lets it go; r.records keeps each record
-// answered), its answer's publication carrying the records as serve's do,
-// its own among them, and GET now and the queue answering the latest
-// publication (r.published); and this browser playing tracks from a row's
-// start through the gate, its metadata in; with `pend`, its element leaves a
-// play's promise pending (playMode "pend"), as a browser does while the
-// source has not loaded, and no metadata has come; with `bar`, the shipped
-// bar is mounted over it (barPage).
+// silent, every barrier the console admits (refusedAtAdmission) run to done
+// as it comes, at a revision of its own, and published then, its record
+// among the records that publication carries as serve's do (r.records keeps
+// each), GET now and the queue answering the latest publication
+// (r.published), and its answer that publication, which r.hold holds for
+// the next one until the case lets it go; and this browser playing tracks
+// from a row's start through the gate, its metadata in; with `pend`, its
+// element leaves a play's promise pending (playMode "pend"), as a browser
+// does while the source has not loaded, and no metadata has come; with
+// `bar`, the shipped bar is mounted over it (barPage).
 async function gatedPlaying(o = {}) {
   const r = await (o.bar ? barPage : pageRig)({ gate: true, latest: pub({ revision: 3, silent: true }), ...o });
   let n = 0;
@@ -1922,15 +1942,17 @@ async function gatedPlaying(o = {}) {
   r.s.on("GET", ROUTES.queue, async () => ({ body: { epoch: r.published.epoch, readAt: r.published.revision, queueRev: r.published.queueRev,
     token: r.published.token, selected: r.published.selected, entries: [] } }));
   r.s.on("POST", ROUTES.switchOut, async (e) => {
+    const refused = refusedAtAdmission(e, r.published);
+    if (refused) return refused;
     n += 1;
     const rev = 3 + n;
-    const g = r.hold;
-    r.hold = null;
-    if (g) await g.p;
     const rec = recOf(e, { kind: "switch-out", silence: rev });
     r.records.push(rec);
     const st = pub({ revision: rev, silent: true, operations: summariesOf(r.records) });
     if (rev > r.published.revision) r.published = st;
+    const g = r.hold;
+    r.hold = null;
+    if (g) await g.p;
     return answer(rec, st);
   });
   if (o.pend) r.el.playMode = "pend";
@@ -3712,15 +3734,18 @@ async function libraryRows(tracks, { id = "a1", base = dirURL, shown = tracks.le
 // changed): the empty queue the first document read until another
 // controller put 09.flac in it and played it, at revision 37
 // (k.revs.queued). routes(s) puts its routes on a connection, a reload's
-// too. Its first barrier (k.setup) is admitted at a revision of its own,
-// 38 (k.revs.setup), while the bridge plays, and is lost while it runs, its
-// pause not sent, read back running at 38; the switch that takes the
-// bridge's queue, admitted next, finds the bridge playing, ends that
-// barrier's unsent steps (cancelled), pauses the bridge and runs to done,
-// its silence 40, handing over 09.flac playing, which every publication from
-// then on shows paused: its answer, the publication of its silence, waits
-// for k.held, or, with `lost`, is lost, and a read back of it waits for
-// k.readBack. Each later barrier pauses the bridge and runs to done at a
+// too; its switch-out route refuses before it runs anything what the
+// console's routes refuse (refusedAtAdmission). Its first barrier (k.setup)
+// is admitted at a revision of its own, 38 (k.revs.setup), while the bridge
+// plays, and is lost while it runs, its pause not sent, read back running at
+// 38; the switch that takes the bridge's queue, admitted next, finds the
+// bridge playing, ends that barrier's unsent steps (cancelled), pauses the
+// bridge and runs to done, its admission and its silence each a revision of
+// its own, its silence 40 (k.revs.switched, a later switch's above it),
+// handing over 09.flac playing, which every publication from then on shows
+// paused: its answer, its own record and the publication of its silence,
+// waits for k.held, or, with `lost`, is lost, and a read back of it waits
+// for k.readBack. Each later barrier pauses the bridge and runs to done at a
 // revision above the switch's: its answer waits for k.hold where set (once)
 // and, with `lostAfter`, is lost, and a read back of it waits for
 // k.backHold; with k.stuck (once) it is still running as its answer is
@@ -3778,6 +3803,8 @@ function theConsole({ lost = false, lostAfter = false } = {}) {
     s.on("GET", ROUTES.queue, async () => ({ body: { epoch: E1, readAt: rev, queueRev: queue.queueRev, token: queue.token, selected: queue.selected,
       entries: queue.entries.map((x) => ({ ...x })) } }));
     s.on("POST", ROUTES.switchOut, async (e) => {
+      const refused = refusedAtAdmission(e, k.pub());
+      if (refused) return refused;
       if (!k.setup) {
         rev += 1;
         k.revs.setup = rev;
@@ -3786,17 +3813,19 @@ function theConsole({ lost = false, lostAfter = false } = {}) {
       }
       if (e.body.take) {
         // As serve's switch: whether the bridge plays as it begins, then its
-        // pause, and the queue it finds handed over with that.
+        // pause, and the queue it finds handed over with that; its answer
+        // is its own record and publication, taken before it waits.
         const playing = player.transport === "playing";
         Object.assign(k.setup, { status: "cancelled", sent: 0, of: 1, last: "" });
-        rev = 40;
+        rev += 2;
         k.revs.switched = rev;
         pauses();
-        k.switched = keep(recOf(e, { kind: "switch-out", silence: rev, handover: { ...handover, playing } }));
+        const rec = keep(recOf(e, { kind: "switch-out", silence: rev, handover: { ...handover, playing } }));
+        k.switched = rec;
         const st = k.pub();
         if (lost) return "lost";
         await k.held.p;
-        return answer(k.switched, st);
+        return answer(rec, st);
       }
       if (k.stuck) {
         // Still running as its answer is lost: its Pause not answered yet.

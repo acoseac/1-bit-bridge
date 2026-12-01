@@ -1512,5 +1512,5 @@ func TestAHeldBarriersAnswerCarriesOnlyWhatItsRevisionPublished(t *testing.T) {
 // at 42 while both answers are held, leaves each answer its own request's
 // record and the publication of its own silence, 40 and 42.
 func TestTwoSwitchesHeldTogetherAnswerEachWithItsOwnRecord(t *testing.T) {
-	barScenario(t, 9)
+	barScenario(t, 10)
 }
