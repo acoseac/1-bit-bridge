@@ -1145,8 +1145,8 @@ function page() {
 // shipped audio.js's own exports.
 async function pageRig(o = {}) {
   const p = page();
-  // app.js's helper, its focus owner and their publication, once the
-  // document they register on exists, before any module.
+  // app.js's helper, its publication and its listener, once the document
+  // they register on exists, before any module.
   p.wired = await sharedControls();
   if (o.saved) store.set("bridge-player-queue", JSON.stringify(o.saved));
   const audio = await import(new URL("audio.js", dirURL));
@@ -5896,11 +5896,11 @@ S["TestADisabledControlHandsItsFocusOn/ASwitchUnderWayLeavesItToSetDisabled"] = 
 
 // ---- What becomes of a claim a switch leaves (CON025) ----
 //
-// setDisabled's claim on a control an output's switch disables (the owner's
-// hold, app.js's focusOwner) stands until the focus lands anywhere or the
-// switch's phase ends: the bar then gives the focus to the control where it
-// is live again, else hands it on by its chain, ending the hold even where
-// nothing takes it. Each case starts its switch by the
+// setDisabled's claim on a control an output's switch disables stands until
+// the focus lands anywhere (app.js's focusOwner, run on the page's
+// document) or the switch's phase ends: the bar then gives the focus to the
+// control where it is live again, else hands it on by its chain, clearing the
+// claim even where nothing takes it. Each case starts its switch by the
 // output's own pick (a start by program: the menu's pick leaves the focus on
 // Output, ThroughTheMenuNoneIsMade), the bar in the three zones.
 

@@ -441,8 +441,8 @@ func TestADisabledControlHandsItsFocusOn(t *testing.T) {
 }
 
 // TestTheBarSettlesTheClaimASwitchLeaves (CON025): a control an output's
-// switch disables under the focus keeps a claim on it (setDisabled's hold,
-// app.js's focusOwner) only until the focus lands anywhere or the switch's phase
+// switch disables under the focus keeps a claim on it (setDisabled's
+// hold) only until the focus lands anywhere or the switch's phase
 // ends, the bar then giving the focus to it where it is live again and
 // handing it on where it is not. A switch refused with Play left disabled
 // hands Play's focus to Output, and Play live again takes nothing; picked
@@ -468,11 +468,13 @@ func TestTheBarSettlesTheClaimASwitchLeaves(t *testing.T) {
 	}
 }
 
-// sharedControlsScript writes app.js's setDisabled, its focus owner
-// (focusOwner) and their publication on window, each cut from the shipped
-// app.js, which every bar and list case loads: the player's modules reach
-// both only through window.BridgeControls, and without it ui.js disables by
-// a plain assignment and settles nothing, which gives nothing back.
+// sharedControlsScript writes app.js's setDisabled and its publication on
+// window, each cut from the shipped app.js, for a bar case whose controls must
+// give their focus back as the console's do: the player's modules reach the
+// helper only through window.BridgeControls, and without it ui.js disables by
+// a plain assignment, which gives nothing back. Its focus owner (focusOwner),
+// which ends the helper's claims at a landing, goes with them; every bar and
+// list case loads them.
 func sharedControlsScript(t *testing.T) string {
 	t.Helper()
 	src := readFile(t, "static/app.js")
@@ -501,9 +503,8 @@ func TestNowPlayingsHeadingTakesTheFocusWhenTheBarHides(t *testing.T) { barScena
 // the page's heading the focus, the albums' or a cold-loaded operator page's
 // h1, where it gave it to the hidden Output and the focus fell to the body.
 func TestEscapeAfterThePlayerGoesLandsOnTheHeading(t *testing.T) {
-	script := sharedControlsScript(t)
 	for _, name := range []string{"OnTheAlbums", "OnAnOperatorPage"} {
-		t.Run(name, func(t *testing.T) { harnessScenario(t, "bar_harness.mjs", 1, script) })
+		t.Run(name, func(t *testing.T) { barScenario(t, 1) })
 	}
 }
 
@@ -512,14 +513,14 @@ func TestEscapeAfterThePlayerGoesLandsOnTheHeading(t *testing.T) {
 // the bar whole; the focus lands once, on the albums' heading, where the bar
 // gave it to Play first as it enabled Play, then to the heading as it hid.
 func TestASwitchRefusedForNoPlayerLandsTheFocusOnce(t *testing.T) {
-	harnessScenario(t, "bar_harness.mjs", 1, sharedControlsScript(t))
+	barScenario(t, 1)
 }
 
 // TestAClickAwayFromTheOutputMenuStaysAway (B1093): a click on the page's
 // words from a pick of the open output menu closes it, and the focus stays
 // on the body through the bar's next repaint, never taken back to Output.
 func TestAClickAwayFromTheOutputMenuStaysAway(t *testing.T) {
-	harnessScenario(t, "bar_harness.mjs", 1, sharedControlsScript(t))
+	barScenario(t, 1)
 }
 
 // TestTheOneRowTitleIsLeftToTheOpenersName (CON025): where the bar is one row

@@ -25,11 +25,11 @@ import (
 // setDisabledHarness models the focus fixup rule in a small DOM (a focused
 // control that becomes disabled loses focus to the body, and enabling it
 // again gives none back), runs the SHIPPED setDisabled from app.js over a
-// script of steps per case, and prints where focus is after each one. Its
-// focus owner (focusOwner) is made once the document exists, as app.js's
-// publication makes it: a focus() that moves the focus tells the document's
-// capture listeners (focusin), a move to the body tells nothing, as a
-// browser's.
+// script of steps per case, and prints where focus is after each one. The
+// listener that ends its claims (focusOwner's) is registered once the
+// document exists, as app.js registers it: a focus() that moves the focus
+// tells the document's capture listeners (focusin), a move to the body tells
+// nothing, as a browser's.
 //
 // A control is "connected" until a step replaces it, as a redraw does.
 const setDisabledHarness = `
