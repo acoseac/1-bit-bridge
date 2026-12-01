@@ -4383,11 +4383,15 @@ S.TestAnInheritedSwitchLeavesTheWarningOfAnInheritedBarrierStillUnresolved = asy
   const st = d1.out.view().state;
   const q = d1.out.view().queue;
   const empty = r.out.view().queue;
-  check("the reload reads the bridge's queue its publication selects, 09.flac alone, at the queueRev its ids moved to, past the first document's read of the empty queue",
-    st && q && empty && empty.entries.length === 0 && st.queueRev === k.revs.queued && st.queueRev > empty.readAt && q.queueRev === st.queueRev &&
+  const handed = k.switched?.handover;
+  check("the reload reads the bridge's queue its publication selects, 09.flac alone, the path the switch handed over, at the queueRev its ids moved to, past the first document's read of the empty queue",
+    st && q && empty && handed && empty.entries.length === 0 && st.queueRev === k.revs.queued && st.queueRev > empty.readAt && q.queueRev === st.queueRev &&
       q.token === st.token && q.selected === st.selected && st.length === 1 && JSON.stringify(q.entries.map((x) => x.id)) === JSON.stringify([st.selected]) &&
+      JSON.stringify(q.entries.map((x) => x.path)) === JSON.stringify(handed.tracks.map((x) => x.path)) &&
+      q.entries.find((x) => x.id === q.selected)?.path === handed.tracks[handed.selected]?.path && q.entries[0]?.path === "Album/09.flac" &&
       !d1.out.view().queueBehind,
-    [st && [st.queueRev, st.token, st.selected, st.length], q && [q.queueRev, q.token, q.selected, q.entries], empty && [empty.readAt, empty.entries], k.revs.queued]);
+    [st && [st.queueRev, st.token, st.selected, st.length], q && [q.queueRev, q.token, q.selected, q.entries], empty && [empty.readAt, empty.entries], k.revs.queued,
+      handed && [handed.tracks.map((x) => x.path), handed.selected]]);
   // gatedPlaying's start is the first completed barrier: its answer, at
   // revision 4, before the console's own first, which ends cancelled.
   const start = r.s.posts(ROUTES.switchOut)[0]?.body.op;
