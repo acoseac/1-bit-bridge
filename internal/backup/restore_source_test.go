@@ -199,20 +199,22 @@ func awaitEntered(t *testing.T, entered <-chan struct{}, what string) {
 // the backups folder marked until the test's end, which lets the check go and
 // joins it; it requires that mark, the check's, standing as it returns. The
 // check is given up by its grace's own timer, half of StopWriteBound
-// (runCheck), which graceBegunOf leaves in place; the write of its
-// INCOMPLETE and the read of the record after it are held at their gates, so
-// neither is given up by its bound of a second and each ends when it
-// answers. The give-up is timed from the check's entry into its grace to the
-// worker's arrival at the write it holds, each as the worker recorded it
-// (awaitParkedAndGivenUpAt), against what the verification budgets from that
-// entry on: the grace and the bounds of the two steps the gates hold, half of
-// StopWriteBound each. The arrival follows the grace and a give-up that asks
-// no filesystem, so the two bounds the gates take over are the slack, never a
-// guess at the host's speed (backlog B1092: timed from before the call was
-// launched to the answer as this goroutine received it, a bound of the
-// deadline, the grace and two seconds also had to cover the slot, the lock,
-// the record's read and both later steps' I/O, and a Windows run answered
-// 3.6 s in).
+// (runCheck), which graceBegunOf leaves in place; the read of its record
+// before the check, the write of its INCOMPLETE and the read of the record
+// after it are held at their gates, so none is given up by its bound and
+// each ends when it answers: the read before the check, given up at its own
+// (the deadline and half of StopWriteBound from the lock), would leave no
+// check to park. The give-up is timed from the check's entry into its grace
+// to the worker's arrival at the write it holds, each as the worker recorded
+// it (awaitParkedAndGivenUpAt), against what the verification budgets from
+// that entry on: the grace and the bounds of the two steps after it, which the
+// gates hold, half of StopWriteBound each. The arrival follows the grace and
+// a give-up that asks no filesystem, so the two bounds the gates take over
+// are the slack, never a guess at the host's speed (backlog B1092: timed from
+// before the call was launched to the answer as this goroutine received it, a
+// bound of the deadline, the grace and two seconds also had to cover the
+// slot, the lock, the record's read and both later steps' I/O, and a Windows
+// run answered 3.6 s in).
 func givenUpCheckOf(t *testing.T, c *backup.Capture) {
 	t.Helper()
 	const deadline = 300 * time.Millisecond
@@ -220,7 +222,7 @@ func givenUpCheckOf(t *testing.T, c *backup.Capture) {
 	root := filepath.Dir(c.Dir)
 	// Put back once the callers' cleanup, which fires every gate first, has
 	// joined the verification and drained its holds.
-	gate, restoreGate := backup.SetStepGateForTest(root, filepath.Base(c.Dir), stepOfIncomplete, stepOfReadBack)
+	gate, restoreGate := backup.SetStepGateForTest(root, filepath.Base(c.Dir), stepOfReadRecord, stepOfIncomplete, stepOfReadBack)
 	t.Cleanup(restoreGate)
 	grace := graceBegunOf(t, c.Dir)
 	entered, release := parkCheck(t, c.Dir)
@@ -235,11 +237,16 @@ func givenUpCheckOf(t *testing.T, c *backup.Capture) {
 	if !errors.Is(res.VerifyErr, backup.ErrCheckGivenUp) {
 		t.Fatalf("premise: the verification answered %v, want its check given up", res.VerifyErr)
 	}
-	requireGatesHeld(t, gate, stepOfIncomplete, stepOfReadBack)
+	requireGatesHeld(t, gate, stepOfReadRecord, stepOfIncomplete, stepOfReadBack)
 	if s, held := backup.StuckCheckHere(root); !held || s.Snapshot != filepath.Base(c.Dir) || s.Step != "its check" {
 		t.Fatalf("premise: the backups folder's mark is %+v (held %v), want its check given up still holding it", s, held)
 	}
 }
+
+// stepOfReadRecord is a verification's read of its snapshot's record before
+// its check, in the backup package's words, which givenUpCheckOf holds at its
+// gate beside stepOfIncomplete and stepOfReadBack.
+const stepOfReadRecord = "its read of the snapshot's record"
 
 // graceEntry is when the check of one snapshot entered its grace past its
 // deadline (graceBegunOf): at is written once, on the verification's worker,
@@ -273,10 +280,11 @@ func graceBegunOf(t *testing.T, dir string) *graceEntry {
 
 // await waits until the check has entered its grace and answers when, as the
 // worker recorded it. The check enters its grace before it is given up, so
-// before the verification answers: an answer with no grace entered is a check
-// that ended before its deadline, which no hold keeps, and fails the test at
-// once, as a wait past 30 s does. An answer taken here beside a grace entered
-// goes back to done, whose one value it is.
+// before the verification answers: an answer with no grace entered is a
+// verification whose check ended before its deadline, or that never ran one
+// (a step before it given up, which its answer names), and no check keeps
+// its hold, so it fails the test at once, as a wait past 30 s does. An answer
+// taken here beside a grace entered goes back to done, whose one value it is.
 func (g *graceEntry) await(t *testing.T, done chan backup.Result) time.Time {
 	t.Helper()
 	timeout := time.NewTimer(30 * time.Second)
