@@ -106,7 +106,8 @@ const marks = [];
 // The protective pauses of the browser's own plays, whose `pause` events are
 // the bar's own (W3), and the one such play waiting on the gate (W4); one
 // whose source the browser cannot use is marked (skip), its answer settling
-// only whether that source's skip goes on, until a load or the skips' stop.
+// only whether that source's skip goes on, until a load, the skips' stop or
+// the queue's end.
 let ownPauses = 0;
 let resumeWait = null;
 // What the reader does to playback (a transport call, a pick's suspend or
@@ -977,6 +978,9 @@ function nextPlayableFrom(start, delta) {
 
 function stopAtEnd() {
   intent = false;
+  // A skip that finds the queue's end has nowhere to go on to: the resume its
+  // source marked ends with it, as at a load, so its admission sets no intent.
+  if (resumeWait?.skip) resumeWait = null;
   state.playing = false;
   state.loading = false;
   state.el.pause();
