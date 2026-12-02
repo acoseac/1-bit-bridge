@@ -1,0 +1,780 @@
+package admin
+
+import (
+	"encoding/json"
+	"errors"
+	"html"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"os/exec"
+	"reflect"
+	"regexp"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/acoseac/1-bit-bridge/internal/config"
+	"github.com/acoseac/1-bit-bridge/internal/consolelan"
+)
+
+// The Settings switch for the console on the home network (backlog B1106):
+// offered to, and taken from, a loopback install's request on its own socket
+// alone, an SSH tunnel to its port included; it writes adminLANAddress
+// through the settings save, which a restart applies, and never rides Save's
+// payload.
+
+// The box's addresses these tests offer, both in the test network's prefix.
+const (
+	lanSwitchA = "192.168.77.20"
+	lanSwitchB = "192.168.77.21"
+)
+
+// lanSwitchIface is an interface up and running, named and indexed as
+// given, holding addrs (prefixes), with flags beside its own.
+func lanSwitchIface(name string, index int, flags net.Flags, addrs ...string) consolelan.Interface {
+	in := consolelan.Interface{Name: name, Index: index, Flags: net.FlagUp | net.FlagRunning | flags}
+	for _, a := range addrs {
+		in.Addrs = append(in.Addrs, netip.MustParsePrefix(a))
+	}
+	return in
+}
+
+// lanSwitchBox is a reading of a box whose one interface holds addrs.
+func lanSwitchBox(addrs ...string) func() ([]consolelan.Interface, error) {
+	in := lanSwitchIface("en-test", 7, net.FlagBroadcast|net.FlagMulticast, addrs...)
+	return func() ([]consolelan.Interface, error) { return []consolelan.Interface{in}, nil }
+}
+
+// newLANSwitchServer is a loopback console whose file holds extra (an
+// adminLANAddress line, or nothing) beside newTestServer's settings, loaded
+// as serve's boot read loads it with BRIDGE_ADMIN_LAN_ADDRESS set to env ("",
+// which sets nothing, for none), over the box read reads.
+func newLANSwitchServer(t *testing.T, env, extra string, read func() ([]consolelan.Interface, error)) (*Server, string) {
+	t.Helper()
+	t.Setenv("BRIDGE_ADMIN_LAN_ADDRESS", env)
+	srv, _, cfgPath := newTestServer(t)
+	srv.deps.ConsoleLANInterfaces = read
+	writePlayerConfig(t, srv, cfgPath, extra)
+	return srv, cfgPath
+}
+
+// lanSwitchKey is the file's adminLANAddress key as its bytes hold it now.
+func lanSwitchKey(t *testing.T, cfgPath string) config.LANKey {
+	t.Helper()
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := config.LANKeyOf(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+// lanSwitchAnswer is what a settings PATCH answered: its status, the error
+// code and message of a refusal, and the switch's field in the report.
+type lanSwitchAnswer struct {
+	code    int
+	err     string
+	message string
+	field   fieldApply
+	fields  applyReport
+}
+
+// lanSwitchPatch sends body as PATCH /api/settings on r's socket: through the
+// loopback socket from 127.0.0.1 under host, where lan is nil, else through
+// lan's home-network socket from a neighbour; origin, where not "", is the
+// Origin a browser's fetch sends.
+func lanSwitchPatch(t *testing.T, srv *Server, lan *lanPolicy, host, origin string, body any) lanSwitchAnswer {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r *http.Request
+	if lan != nil {
+		r = lanRequest(lan, http.MethodPatch, "/api/settings", testLANPeer, host, strings.NewReader(string(raw)))
+	} else {
+		r = loopbackRequest(http.MethodPatch, "/api/settings", host, strings.NewReader(string(raw)))
+	}
+	r.Header.Set("Content-Type", "application/json")
+	if origin != "" {
+		r.Header.Set("Origin", origin)
+	}
+	rr := serveTo(srv, r)
+	return lanSwitchRead(t, rr.Code, rr.Body.Bytes())
+}
+
+// lanSwitchRead reads a settings PATCH's answer, its status code and body.
+func lanSwitchRead(t *testing.T, code int, body []byte) lanSwitchAnswer {
+	t.Helper()
+	got := lanSwitchAnswer{code: code}
+	if code == http.StatusOK {
+		var resp settingsPatchResponse
+		if err := json.Unmarshal(body, &resp); err != nil {
+			t.Fatalf("decode %q: %v", body, err)
+		}
+		got.fields, got.field = resp.Fields, resp.Fields["adminLANAddress"]
+		return got
+	}
+	var refusal struct{ Error, Message string }
+	_ = json.Unmarshal(body, &refusal)
+	got.err, got.message = refusal.Error, refusal.Message
+	if got.message == "" {
+		got.message = string(body)
+	}
+	return got
+}
+
+// lanSwitchEdit replaces old with new in the config file, once, and loads it
+// into the console's holder as serve's boot read would.
+func lanSwitchEdit(t *testing.T, srv *Server, cfgPath, old, new string) {
+	t.Helper()
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(raw), old); n != 1 {
+		t.Fatalf("%q is in the config %d times:\n%s", old, n, raw)
+	}
+	if err := os.WriteFile(cfgPath, []byte(strings.Replace(string(raw), old, new, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writePlayerConfig(t, srv, cfgPath, "")
+}
+
+// lanSwitchShown is the switch as GET /api/settings carries it, nil where
+// the answer carries none.
+type lanSwitchShown struct {
+	Address     string   `json:"address"`
+	Choices     []string `json:"choices"`
+	Gone        bool     `json:"gone"`
+	Unreadable  bool     `json:"unreadable"`
+	Port        string   `json:"port"`
+	Environment string   `json:"environment"`
+	Pending     string   `json:"pending"`
+}
+
+// lanSwitchGet reads the switch from GET /api/settings on r's socket, as
+// lanSwitchPatch sends.
+func lanSwitchGet(t *testing.T, srv *Server, lan *lanPolicy, host string) *lanSwitchShown {
+	t.Helper()
+	var r *http.Request
+	if lan != nil {
+		r = lanRequest(lan, http.MethodGet, "/api/settings", testLANPeer, host, nil)
+	} else {
+		r = loopbackRequest(http.MethodGet, "/api/settings", host, nil)
+	}
+	rr := serveTo(srv, r)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/settings: %d %s", rr.Code, rr.Body)
+	}
+	var got struct {
+		ConsoleLAN *lanSwitchShown `json:"consoleLAN"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	return got.ConsoleLAN
+}
+
+// TestTheSwitchIsOfferedOnlyOnALoopbackInstallsOwnSocket: the Settings page
+// and GET /api/settings carry the switch for a request on a loopback
+// install's own socket, an SSH tunnel's to the same port included, and for
+// none on its home-network socket, in public mode (whose session is signed
+// in), or where a control plane owns the setting.
+func TestTheSwitchIsOfferedOnlyOnALoopbackInstallsOwnSocket(t *testing.T) {
+	srv, _ := newLANSwitchServer(t, "", "", lanSwitchBox(lanSwitchA+"/24"))
+	if got := lanSwitchGet(t, srv, nil, testConsoleHost); got == nil || !reflect.DeepEqual(got.Choices, []string{lanSwitchA}) || got.Port != "7789" {
+		t.Errorf("GET /api/settings on the loopback socket: %+v", got)
+	}
+	if got := lanSwitchGet(t, srv, nil, "localhost:7789"); got == nil {
+		t.Error("GET /api/settings through an SSH tunnel to the same port carries no switch")
+	}
+	if !strings.Contains(pageOn(t, srv, "/settings", false), `id="console-lan-on"`) {
+		t.Error("the Settings page on the loopback socket offers no switch")
+	}
+	lan := testLANPolicy(t, testLANAddr, testLANNet, 7789, "")
+	if got := lanSwitchGet(t, srv, lan, testLANHost); got != nil {
+		t.Errorf("GET /api/settings on the home-network socket carries the switch: %+v", got)
+	}
+	if strings.Contains(pageOn(t, srv, "/settings", true), "console-lan-on") {
+		t.Error("the Settings page on the home-network socket offers the switch")
+	}
+
+	pub, store, _ := newPublicTestServer(t, signInPassword)
+	pub.deps.ConsoleLANInterfaces = lanSwitchBox(lanSwitchA + "/24")
+	ts := httptest.NewServer(pub.Handler())
+	defer ts.Close()
+	session := signIn(t, store)
+	for _, path := range []string{"/api/settings", "/settings"} {
+		status, body := consoleRequest(t, ts, publicOrigin, http.MethodGet, path, session)
+		if status != http.StatusOK || strings.Contains(body, "consoleLAN") || strings.Contains(body, "console-lan-on") {
+			t.Errorf("public mode, %s: %d, the switch carried: %v", path, status, strings.Contains(body, "console-lan"))
+		}
+	}
+
+	managed, _ := newLANSwitchServer(t, "", "deployment:\n  managedSettings: [adminLANAddress]\n", lanSwitchBox(lanSwitchA+"/24"))
+	if got := lanSwitchGet(t, managed, nil, testConsoleHost); got != nil {
+		t.Errorf("a managed setting's switch is offered: %+v", got)
+	}
+	if got := lanSwitchPatch(t, managed, nil, testConsoleHost, "", map[string]any{"adminLANAddress": lanSwitchA}); got.code != http.StatusForbidden || got.err != "managed-setting" {
+		t.Errorf("a managed setting's save: %+v", got)
+	}
+}
+
+// TestALoopbackWriteWithNoSessionOpensAndClosesTheConsoleInTheFile: the
+// switch's save from the loopback socket, which carries no session, and
+// through an SSH tunnel to the same port, writes the address into the file
+// and the live config, reported restart; turned off, the key itself leaves
+// the file; each save leaves every other setting as it was; and the save of
+// a value already held is unchanged.
+func TestALoopbackWriteWithNoSessionOpensAndClosesTheConsoleInTheFile(t *testing.T) {
+	srv, cfgPath := newLANSwitchServer(t, "", "", lanSwitchBox(lanSwitchA+"/24", lanSwitchB+"/24"))
+	before, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := lanSwitchPatch(t, srv, nil, testConsoleHost, "", map[string]any{"adminLANAddress": lanSwitchA})
+	if got.code != http.StatusOK || got.field.Status != applyRestart || got.field.Reason != "" {
+		t.Fatalf("on: %+v", got)
+	}
+	if k := lanSwitchKey(t, cfgPath); k.State != config.LANKeyAddress || k.Address != lanSwitchA {
+		t.Fatalf("the file after on: %+v", k)
+	}
+	if live := srv.deps.CfgHolder.Load().AdminLANAddress; live != lanSwitchA {
+		t.Errorf("the live config after on: %q", live)
+	}
+	if shown := lanSwitchGet(t, srv, nil, testConsoleHost); shown == nil || shown.Address != lanSwitchA || shown.Gone {
+		t.Errorf("the switch after on: %+v", shown)
+	}
+	got = lanSwitchPatch(t, srv, nil, "localhost:7789", "http://localhost:7789", map[string]any{"adminLANAddress": lanSwitchB})
+	if got.code != http.StatusOK || got.field.Status != applyRestart {
+		t.Fatalf("another address, through an SSH tunnel: %+v", got)
+	}
+	if k := lanSwitchKey(t, cfgPath); k.State != config.LANKeyAddress || k.Address != lanSwitchB {
+		t.Fatalf("the file after another address: %+v", k)
+	}
+	if got := lanSwitchPatch(t, srv, nil, testConsoleHost, "", map[string]any{"adminLANAddress": lanSwitchB}); got.code != http.StatusOK || got.field.Status != applyUnchanged {
+		t.Errorf("the address already held: %+v", got)
+	}
+	got = lanSwitchPatch(t, srv, nil, testConsoleHost, "http://127.0.0.1:7789", map[string]any{"adminLANAddress": ""})
+	if got.code != http.StatusOK || got.field.Status != applyRestart {
+		t.Fatalf("off: %+v", got)
+	}
+	if k := lanSwitchKey(t, cfgPath); k.InFile() {
+		t.Fatalf("off left the key in the file: %+v", k)
+	}
+	after, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before.AdminLANAddress, after.AdminLANAddress = "", ""
+	if !reflect.DeepEqual(before, after) {
+		t.Errorf("the round trip changed other settings:\nbefore %+v\nafter  %+v", before, after)
+	}
+}
+
+// TestTheHomeNetworkSocketAndAPublicSessionCannotSwitchIt: the switch's save
+// arriving on the home-network socket, a browser there sending the socket's
+// own Origin, and a public console's signed-in session's are refused, 403,
+// and leave the file's bytes as they were.
+func TestTheHomeNetworkSocketAndAPublicSessionCannotSwitchIt(t *testing.T) {
+	srv, cfgPath := newLANSwitchServer(t, "", "adminLANAddress: \""+lanSwitchA+"\"\n", lanSwitchBox(lanSwitchA+"/24"))
+	before, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lan := testLANPolicy(t, testLANAddr, testLANNet, 7789, "")
+	for _, v := range []string{"", lanSwitchB} {
+		got := lanSwitchPatch(t, srv, lan, testLANHost, "http://"+testLANHost, map[string]any{"adminLANAddress": v})
+		if got.code != http.StatusForbidden || got.err != "console-lan-loopback-only" {
+			t.Errorf("from the home-network socket, %q: %+v", v, got)
+		}
+	}
+	if after, _ := os.ReadFile(cfgPath); string(after) != string(before) {
+		t.Errorf("a save from the home-network socket changed the file:\n%s", after)
+	}
+
+	pub, store, _, _ := newPublicTestServerAt(t, signInPassword)
+	pubPath := pub.deps.CfgPath
+	pubBefore, err := os.ReadFile(pubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(pub.Handler())
+	defer ts.Close()
+	req, err := http.NewRequest(http.MethodPatch, ts.URL+"/api/settings", strings.NewReader(`{"adminLANAddress":"`+lanSwitchA+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", publicOrigin)
+	req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: signIn(t, store)})
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if got := lanSwitchRead(t, resp.StatusCode, body); got.code != http.StatusForbidden || got.err != "console-lan-loopback-only" {
+		t.Errorf("a public console's signed-in session: %+v", got)
+	}
+	if after, _ := os.ReadFile(pubPath); string(after) != string(pubBefore) {
+		t.Errorf("a public session's save changed the file:\n%s", after)
+	}
+}
+
+// TestTheSwitchRefusesWhatInitRefusesAndNamesNoValue: the switch's save
+// takes an address through the field's check, init's (config.
+// ValidateConsoleLANAddress): a public, loopback, unspecified, link-local,
+// Tailscale, mapped or zoned address, a name, an address with a port and
+// one beside an admin port of 0 are refused, 400, the refusal naming the
+// field and never the value, the file untouched.
+func TestTheSwitchRefusesWhatInitRefusesAndNamesNoValue(t *testing.T) {
+	srv, cfgPath := newLANSwitchServer(t, "", "", lanSwitchBox(lanSwitchA+"/24"))
+	before, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"8.8.8.8", "127.0.0.1", "0.0.0.0", "::", "169.254.10.20", "fe80::1%eth0",
+		"100.64.0.7", "::ffff:192.168.77.20", "bridge.local", lanSwitchA + ":7789", "[fd12::20]", " " + lanSwitchA} {
+		got := lanSwitchPatch(t, srv, nil, testConsoleHost, "", map[string]any{"adminLANAddress": v})
+		// The two unspecified addresses are named by the refusal's own words.
+		named := v != "0.0.0.0" && v != "::" && strings.Contains(got.message, strings.TrimSpace(v))
+		if got.code != http.StatusBadRequest || got.err != "validate" || !strings.Contains(got.message, "adminLANAddress") || named {
+			t.Errorf("%q: %+v", v, got)
+		}
+	}
+	if after, _ := os.ReadFile(cfgPath); string(after) != string(before) {
+		t.Errorf("a refused save changed the file:\n%s", after)
+	}
+
+	zero, zeroPath := newLANSwitchServer(t, "", "", lanSwitchBox(lanSwitchA+"/24"))
+	lanSwitchEdit(t, zero, zeroPath, "adminAddress: 127.0.0.1:7789", "adminAddress: 127.0.0.1:0")
+	if got := lanSwitchPatch(t, zero, nil, testConsoleHost, "", map[string]any{"adminLANAddress": lanSwitchA}); got.code != http.StatusBadRequest ||
+		!strings.Contains(got.message, "port 0") || strings.Contains(got.message, lanSwitchA) {
+		t.Errorf("beside an admin port of 0: %+v", got)
+	}
+}
+
+// TestTheSwitchSaysWhenTheEnvironmentHoldsTheAddress: where
+// BRIDGE_ADMIN_LAN_ADDRESS set the address at the start, over a file with
+// no key, with an address or with an empty key, the switch says so and what
+// turning it off takes; a save of another setting writes the file's own
+// value back, never the variable's; and the switch's own save is restart
+// with the variable named.
+func TestTheSwitchSaysWhenTheEnvironmentHoldsTheAddress(t *testing.T) {
+	for _, c := range []struct {
+		name, line string
+		file       config.LANKey
+	}{
+		{"the environment alone", "", config.LANKey{State: config.LANKeyAbsent}},
+		{"over the file's address", "adminLANAddress: \"" + lanSwitchB + "\"\n", config.LANKey{State: config.LANKeyAddress, Address: lanSwitchB}},
+		// Any console save writes no key for an empty value (B989's plan,
+		// §2.5 item 6): the file keeps no address.
+		{"over an empty key", "adminLANAddress: \"\"\n", config.LANKey{State: config.LANKeyAbsent}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			srv, cfgPath := newLANSwitchServer(t, lanSwitchA, c.line, lanSwitchBox(lanSwitchA+"/24", lanSwitchB+"/24"))
+			shown := lanSwitchGet(t, srv, nil, testConsoleHost)
+			if shown == nil || shown.Address != lanSwitchA || !strings.Contains(shown.Environment, "BRIDGE_ADMIN_LAN_ADDRESS") ||
+				!strings.Contains(shown.Environment, "where the service is started") {
+				t.Fatalf("the switch: %+v", shown)
+			}
+			if got := lanSwitchPatch(t, srv, nil, testConsoleHost, "", map[string]any{"libraryName": "Renamed"}); got.code != http.StatusOK {
+				t.Fatalf("another setting's save: %+v", got)
+			}
+			if k := lanSwitchKey(t, cfgPath); k != c.file {
+				t.Errorf("another setting's save left the file's key %+v, want %+v", k, c.file)
+			}
+			got := lanSwitchPatch(t, srv, nil, testConsoleHost, "", map[string]any{"adminLANAddress": ""})
+			if got.code != http.StatusOK || got.field.Status != applyRestart || !strings.Contains(got.field.Reason, "BRIDGE_ADMIN_LAN_ADDRESS") {
+				t.Fatalf("off: %+v", got)
+			}
+			if k := lanSwitchKey(t, cfgPath); k.InFile() {
+				t.Errorf("off left the key in the file: %+v", k)
+			}
+			if shown := lanSwitchGet(t, srv, nil, testConsoleHost); shown == nil || shown.Address != "" || shown.Environment == "" {
+				t.Errorf("the switch after off: %+v", shown)
+			}
+		})
+	}
+}
+
+// TestTheSwitchOffersTheBoxsOwnAddresses: the switch offers the addresses of
+// the box the home-network socket could hold, none where it holds none or
+// cannot be read, so it cannot be turned on there; and an address the file
+// holds that the box no longer does is shown as gone, beside the ones it
+// holds, the switch still on so it can be turned off.
+func TestTheSwitchOffersTheBoxsOwnAddresses(t *testing.T) {
+	unreadable := func() ([]consolelan.Interface, error) { return nil, errors.New("netlink refused") }
+	for _, c := range []struct {
+		name, line string
+		read       func() ([]consolelan.Interface, error)
+		want       lanSwitchShown
+		page       []string
+	}{
+		{"none", "", lanSwitchBox("100.64.3.4/10", "169.254.3.4/16", "10.1.2.3/32"),
+			lanSwitchShown{Port: "7789"}, []string{"holds no home-network address", `id="console-lan-on" data-port="7789" disabled`}},
+		{"one", "", lanSwitchBox(lanSwitchA + "/24"),
+			lanSwitchShown{Choices: []string{lanSwitchA}, Port: "7789"}, []string{"<option>" + lanSwitchA + "</option>"}},
+		{"several", "", lanSwitchBox(lanSwitchA+"/24", "fd12::20/64", lanSwitchB+"/24"),
+			lanSwitchShown{Choices: []string{lanSwitchA, "fd12::20", lanSwitchB}, Port: "7789"}, []string{"<option>" + lanSwitchB + "</option>"}},
+		{"unreadable", "", unreadable,
+			lanSwitchShown{Unreadable: true, Port: "7789"}, []string{"could not be read", `data-port="7789" disabled`}},
+		{"gone", "adminLANAddress: \"" + lanSwitchA + "\"\n", lanSwitchBox(lanSwitchB + "/24"),
+			lanSwitchShown{Address: lanSwitchA, Choices: []string{lanSwitchB}, Gone: true, Port: "7789"},
+			[]string{lanSwitchA + " is not on this box now", `data-port="7789" checked`, "<option selected>" + lanSwitchA + "</option>"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			srv, _ := newLANSwitchServer(t, "", c.line, c.read)
+			if c.name == "several" && !consoleLANHoldsIPv6Here() {
+				c.want.Choices = []string{lanSwitchA, lanSwitchB}
+			}
+			got := lanSwitchGet(t, srv, nil, testConsoleHost)
+			if got == nil {
+				t.Fatal("no switch")
+			}
+			got.Pending = ""
+			if !reflect.DeepEqual(*got, c.want) {
+				t.Errorf("the switch: %+v, want %+v", *got, c.want)
+			}
+			page := pageOn(t, srv, "/settings", false)
+			for _, want := range c.page {
+				if !strings.Contains(page, want) {
+					t.Errorf("the page does not say %q", want)
+				}
+			}
+		})
+	}
+}
+
+// consoleLANHoldsIPv6Here reports whether this platform holds an IPv6 home-
+// network socket (consolelan.Decide): macOS does not.
+func consoleLANHoldsIPv6Here() bool {
+	_, err := consolelan.Decide(runtime.GOOS, true)
+	return err == nil
+}
+
+// TestTheChoicesAreWhatTheSocketsReadingAdmits: an address the switch offers
+// is one a reading of the box admits as the socket's (consoleLAN.read), on a
+// platform that holds its family, and one the field's check takes: never an
+// address held twice (on two interfaces, or twice on one), one on a tunnel
+// or a loopback interface, one on an interface down, one with no network, a
+// link-local, Tailscale or public one, nor an IPv6 unique local address on
+// macOS.
+func TestTheChoicesAreWhatTheSocketsReadingAdmits(t *testing.T) {
+	const bcast = net.FlagBroadcast | net.FlagMulticast
+	eth := lanSwitchIface("eth0", 2, bcast, lanSwitchA+"/24", "fd12::20/64", "169.254.3.4/16", "100.80.1.2/10", "8.8.4.4/24")
+	wlan := lanSwitchIface("wlan0", 3, bcast, "192.168.50.7/24", "10.0.0.9/8")
+	twice := lanSwitchIface("eth1", 4, bcast, "10.0.0.9/8", "172.16.5.5/16", "172.16.5.5/16")
+	tun := lanSwitchIface("tun0", 5, net.FlagPointToPoint, "10.8.0.2/24")
+	lo := lanSwitchIface("lo", 1, net.FlagLoopback, "127.0.0.1/8", "10.9.9.9/24")
+	down := consolelan.Interface{Name: "eth2", Index: 6, Flags: net.FlagUp | bcast, Addrs: []netip.Prefix{netip.MustParsePrefix("192.168.60.2/24")}}
+	host := lanSwitchIface("eth3", 7, bcast, "192.168.70.2/32")
+	ifs := []consolelan.Interface{eth, wlan, twice, tun, lo, down, host}
+	for _, c := range []struct {
+		goos string
+		want []string
+	}{
+		{"linux", []string{lanSwitchA, "fd12::20", "192.168.50.7"}},
+		{"windows", []string{lanSwitchA, "fd12::20", "192.168.50.7"}},
+		{"darwin", []string{lanSwitchA, "192.168.50.7"}},
+		{"freebsd", nil},
+	} {
+		if got := consoleLANChoices(ifs, c.goos); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.goos, got, c.want)
+		}
+	}
+	if got := consoleLANChoices(nil, "linux"); got != nil {
+		t.Errorf("no interfaces: %v", got)
+	}
+}
+
+// TestTheSwitchSaysWhatItOpensBeforeItOpens: the page says, before the
+// switch is turned on, what init says before it saves (the console with no
+// password and over plain HTTP, and the rollback the key costs), that a
+// restart applies the switch and what an open page on the home network
+// keeps until then; and, once saved, what runs until the restart.
+func TestTheSwitchSaysWhatItOpensBeforeItOpens(t *testing.T) {
+	srv, _ := newLANSwitchServer(t, "", "", lanSwitchBox(lanSwitchA+"/24"))
+	page := html.UnescapeString(pageOn(t, srv, "/settings", false))
+	for _, want := range []string{consolelan.NoLoginWords, consolelan.RollbackWarning,
+		`Open this console on the home network <span class="badge warn">restart</span>`,
+		"when the bridge restarts", "a page open there keeps working until then"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page does not say %q", want)
+		}
+	}
+	if shown := lanSwitchGet(t, srv, nil, testConsoleHost); shown == nil || shown.Pending != "" {
+		t.Errorf("a switch in step with the running bridge says something is pending: %+v", shown)
+	}
+	listeningState(t, srv, consolelan.SourceFile, config.LANKey{State: config.LANKeyAddress, Address: testLANAddr})
+	shown := lanSwitchGet(t, srv, nil, testConsoleHost)
+	if shown == nil || !strings.Contains(shown.Pending, "until the bridge restarts") || !strings.Contains(shown.Pending, "http://"+testLANHost) {
+		t.Fatalf("the running socket's address, the file's none: %+v", shown)
+	}
+	if !strings.Contains(html.UnescapeString(pageOn(t, srv, "/settings", false)), shown.Pending) {
+		t.Error("the page does not say what is pending")
+	}
+}
+
+// lanSwitchRun drives the switch as the Settings page ships it, under node:
+// the switch's own elements as the page rendered them, wired by the shipped
+// wireConsoleLANSwitch, each step a change a reader makes (turning it off,
+// on with the confirmation declined, on, another address, off), its request
+// sent through the console's API to the test's server; then a Save from a
+// tab rendered while the switch was on, its payload the shipped
+// buildSettingsPayload's over that tab's form. After each step it prints the
+// bodies sent, the confirmation's text, the switch, its message, whether the
+// restart button shows, and the config file's text.
+const lanSwitchRun = `
+function lanSwitchEl(id, props) {
+  const el = { id, hidden: false, disabled: false, checked: false, value: "", textContent: "", className: "",
+    dataset: {}, isConnected: true, listeners: {}, focus() {}, closest() { return null; } };
+  el.addEventListener = (type, fn) => { (el.listeners[type] ||= []).push(fn); };
+  return Object.assign(el, props);
+}
+const input = JSON.parse(await (await import("node:fs/promises")).readFile(process.argv[2], "utf8"));
+const lanSwitchEls = new Map();
+for (const el of [
+  lanSwitchEl("console-lan-on", { checked: input.page.on, dataset: { port: input.page.port } }),
+  lanSwitchEl("console-lan-address", { value: input.page.address }),
+  lanSwitchEl("console-lan-warning", { textContent: input.page.warning }),
+  lanSwitchEl("console-lan-msg", { hidden: true }),
+  lanSwitchEl("restart-btn", { hidden: true }),
+]) lanSwitchEls.set(el.id, el);
+globalThis.document = { getElementById: (id) => lanSwitchEls.get(id) ?? null, activeElement: null, body: {} };
+globalThis.CSS = { escape: (s) => s };
+globalThis.sessionStorage = { setItem() {}, removeItem() {}, getItem() { return null; } };
+const RESTART_PENDING_KEY = "restartPending";
+let lanSwitchAnswer = true;
+const lanSwitchConfirms = [];
+globalThis.confirm = (text) => { lanSwitchConfirms.push(text); return lanSwitchAnswer; };
+const lanSwitchSent = [];
+const lanSwitchFetch = globalThis.fetch;
+globalThis.fetch = (url, init) => {
+  if (init?.body) lanSwitchSent.push(JSON.parse(init.body));
+  return lanSwitchFetch(input.base + url, init);
+};
+async function lanSwitchChange(el) {
+  for (const fn of el.listeners.change || []) await fn();
+}
+wireConsoleLANSwitch();
+const on = lanSwitchEls.get("console-lan-on");
+const pick = lanSwitchEls.get("console-lan-address");
+const out = [];
+for (const step of input.steps) {
+  lanSwitchSent.length = 0;
+  lanSwitchConfirms.length = 0;
+  lanSwitchAnswer = step.confirm;
+  if (step.kind === "check") {
+    on.checked = step.on;
+    await lanSwitchChange(on);
+  } else if (step.kind === "pick") {
+    pick.value = step.address;
+    await lanSwitchChange(pick);
+  } else {
+    const fd = { get: (name) => input.stale.values[name] ?? null };
+    const form = { querySelector: (sel) => {
+      const name = (sel.split('name="')[1] || "").split('"')[0];
+      return input.stale.offered.includes(name) ? lanSwitchEl(name, {}) : null;
+    } };
+    await API.patch("/api/settings", buildSettingsPayload(form, fd, mapEnrichSourceToBases(fd)));
+  }
+  const msg = lanSwitchEls.get("console-lan-msg");
+  out.push({ sent: lanSwitchSent.map((b) => JSON.stringify(b)), confirms: lanSwitchConfirms.slice(), on: on.checked,
+    address: pick.value, message: msg.hidden ? "" : msg.textContent, restartShown: !lanSwitchEls.get("restart-btn").hidden,
+    file: await (await import("node:fs/promises")).readFile(input.cfgPath, "utf8") });
+}
+console.log(JSON.stringify(out));
+`
+
+// lanSwitchStep is one step of lanSwitchRun: a check of the switch (on or
+// off), a pick of another address, or a stale tab's Save; confirm is the
+// answer its confirmation gets.
+type lanSwitchStep struct {
+	Kind    string `json:"kind"`
+	On      bool   `json:"on"`
+	Address string `json:"address"`
+	Confirm bool   `json:"confirm"`
+}
+
+// lanSwitchStepShown is what a step of lanSwitchRun printed.
+type lanSwitchStepShown struct {
+	Sent         []string `json:"sent"`
+	Confirms     []string `json:"confirms"`
+	On           bool     `json:"on"`
+	Address      string   `json:"address"`
+	Message      string   `json:"message"`
+	RestartShown bool     `json:"restartShown"`
+	File         string   `json:"file"`
+}
+
+// The settings form's named controls in a rendered page, as a browser's
+// FormData reads them.
+var (
+	lanSwitchFormRe     = regexp.MustCompile(`(?s)<form id="settings-form".*?</form>`)
+	lanSwitchInputRe    = regexp.MustCompile(`<input\b[^>]*>`)
+	lanSwitchSelectRe   = regexp.MustCompile(`(?s)<select\b([^>]*)>(.*?)</select>`)
+	lanSwitchTextareaRe = regexp.MustCompile(`(?s)<textarea\b([^>]*)>(.*?)</textarea>`)
+	lanSwitchOptionRe   = regexp.MustCompile(`<option\b([^>]*)>([^<]*)</option>`)
+	lanSwitchAttrRe     = regexp.MustCompile(`\b(name|type|value|id|data-port)="([^"]*)"`)
+)
+
+// lanSwitchAttrs is a tag's attributes that lanSwitchAttrRe reads.
+func lanSwitchAttrs(tag string) map[string]string {
+	out := map[string]string{}
+	for _, m := range lanSwitchAttrRe.FindAllStringSubmatch(tag, -1) {
+		out[m[1]] = html.UnescapeString(m[2])
+	}
+	return out
+}
+
+// lanSwitchForm is the settings form of page as FormData holds it: each
+// named control's value (a checked checkbox "on", an unchecked one none, a
+// select its selected option), and every name the form offers.
+func lanSwitchForm(t *testing.T, page string) (values map[string]string, offered []string) {
+	t.Helper()
+	form := lanSwitchFormRe.FindString(page)
+	if form == "" {
+		t.Fatal("no settings form in the page")
+	}
+	values = map[string]string{}
+	for _, tag := range lanSwitchInputRe.FindAllString(form, -1) {
+		a := lanSwitchAttrs(tag)
+		if a["name"] == "" {
+			continue
+		}
+		offered = append(offered, a["name"])
+		switch {
+		case a["type"] == "checkbox" && regexp.MustCompile(`\schecked\b`).MatchString(tag):
+			values[a["name"]] = "on"
+		case a["type"] != "checkbox":
+			values[a["name"]] = a["value"]
+		}
+	}
+	for _, m := range lanSwitchSelectRe.FindAllStringSubmatch(form, -1) {
+		name := lanSwitchAttrs(m[1])["name"]
+		if name == "" {
+			continue
+		}
+		offered = append(offered, name)
+		for i, o := range lanSwitchOptionRe.FindAllStringSubmatch(m[2], -1) {
+			v, ok := lanSwitchAttrs(o[1])["value"]
+			if !ok {
+				v = html.UnescapeString(o[2])
+			}
+			if i == 0 || strings.Contains(o[1], "selected") {
+				values[name] = v
+			}
+		}
+	}
+	for _, m := range lanSwitchTextareaRe.FindAllStringSubmatch(form, -1) {
+		if name := lanSwitchAttrs(m[1])["name"]; name != "" {
+			offered = append(offered, name)
+			values[name] = html.UnescapeString(m[2])
+		}
+	}
+	if len(offered) < 20 {
+		t.Fatalf("only %d named controls read from the form: the scan has stopped matching", len(offered))
+	}
+	return values, offered
+}
+
+// TestTheSwitchSavesOnItsOwnAndAStaleTabsSaveCannotReopenIt runs the switch
+// as the Settings page ships it, under node, where node is installed,
+// against the console's real handler and file: turning it off sends the
+// clear alone and takes the key out of the file; turning it on asks first,
+// in the words the page shows (the console's URL, no password over plain
+// HTTP, the rollback the key costs), sends nothing when declined and the
+// address when accepted; another address is sent as itself; each save that
+// changes the file shows the restart button; and a Save from a tab rendered
+// while the switch was on sends no adminLANAddress, so the console stays
+// off the home network.
+func TestTheSwitchSavesOnItsOwnAndAStaleTabsSaveCannotReopenIt(t *testing.T) {
+	srv, cfgPath := newLANSwitchServer(t, "", "adminLANAddress: \""+lanSwitchA+"\"\n", lanSwitchBox(lanSwitchA+"/24", lanSwitchB+"/24"))
+	page := pageOn(t, srv, "/settings", false)
+	values, offered := lanSwitchForm(t, page)
+	at := strings.Index(page, `id="console-lan-on"`)
+	if at < 0 {
+		t.Fatal("the Settings page offers no switch")
+	}
+	on := page[strings.LastIndex(page[:at], "<input"):]
+	on = on[:strings.Index(on, ">")+1]
+	warning := regexp.MustCompile(`(?s)id="console-lan-warning">(.*?)</small>`).FindStringSubmatch(page)
+	if !strings.Contains(on, "checked") || warning == nil || !strings.Contains(page, "<option selected>"+lanSwitchA+"</option>") {
+		t.Fatalf("the page's switch: %q", on)
+	}
+	src := readConsoleJS(t, "static/app.js")
+	harness := extractJSConst(t, src, "API") + jsStatement(t, src, "const PATCH_INPUT_NAMES = ") + lanSwitchRun
+	script := withReachedFunctions(t, harness, src, "wireConsoleLANSwitch", "buildSettingsPayload",
+		"mapEnrichSourceToBases", "errorFromResponse")
+	requireCarried(t, harness, script[len(harness):], src)
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; this test executes the shipped console source")
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	steps := []lanSwitchStep{
+		{Kind: "check", On: false, Confirm: true},
+		{Kind: "check", On: true, Confirm: false},
+		{Kind: "check", On: true, Confirm: true},
+		{Kind: "pick", Address: lanSwitchB, Confirm: true},
+		{Kind: "check", On: false, Confirm: true},
+		{Kind: "save"},
+	}
+	raw := runScriptUnderNode(t, node, script, map[string]any{
+		"base": ts.URL, "cfgPath": cfgPath, "steps": steps,
+		"page":  map[string]any{"on": true, "port": lanSwitchAttrs(on)["data-port"], "address": lanSwitchA, "warning": strings.TrimSpace(html.UnescapeString(warning[1]))},
+		"stale": map[string]any{"values": values, "offered": offered},
+	})
+	var got []lanSwitchStepShown
+	if err := json.Unmarshal(raw, &got); err != nil || len(got) != len(steps) {
+		t.Fatalf("node answered %s: %v", raw, err)
+	}
+	key := func(i int) config.LANKey {
+		k, err := config.LANKeyOf([]byte(got[i].File))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	url := "http://" + lanSwitchA + ":7789"
+	if s := got[0]; !reflect.DeepEqual(s.Sent, []string{`{"adminLANAddress":""}`}) || len(s.Confirms) != 0 || s.On || key(0).InFile() ||
+		!s.RestartShown || !strings.Contains(s.Message, "a page open there keeps working until then") {
+		t.Errorf("off: %+v", s)
+	}
+	if s := got[1]; len(s.Sent) != 0 || len(s.Confirms) != 1 || s.On || key(1).InFile() {
+		t.Errorf("on, declined: %+v", s)
+	}
+	if s := got[2]; !reflect.DeepEqual(s.Sent, []string{`{"adminLANAddress":"` + lanSwitchA + `"}`}) || !s.On ||
+		key(2) != (config.LANKey{State: config.LANKeyAddress, Address: lanSwitchA}) || !strings.Contains(s.Message, url) {
+		t.Errorf("on: %+v", s)
+	}
+	if c := strings.Join(got[2].Confirms, ""); !strings.Contains(c, url) || !strings.Contains(c, consolelan.NoLoginWords) ||
+		!strings.Contains(c, consolelan.RollbackWarning) {
+		t.Errorf("on's confirmation: %q", c)
+	}
+	if s := got[3]; !reflect.DeepEqual(s.Sent, []string{`{"adminLANAddress":"` + lanSwitchB + `"}`}) || len(s.Confirms) != 1 ||
+		key(3) != (config.LANKey{State: config.LANKeyAddress, Address: lanSwitchB}) {
+		t.Errorf("another address: %+v", s)
+	}
+	if s := got[4]; !reflect.DeepEqual(s.Sent, []string{`{"adminLANAddress":""}`}) || key(4).InFile() {
+		t.Errorf("off again: %+v", s)
+	}
+	s := got[5]
+	if len(s.Sent) != 1 || strings.Contains(s.Sent[0], "adminLANAddress") || !strings.Contains(s.Sent[0], `"libraryName"`) {
+		t.Errorf("the stale tab's Save sent %v", s.Sent)
+	}
+	if key(5).InFile() || srv.deps.CfgHolder.Load().AdminLANAddress != "" {
+		t.Errorf("the stale tab's Save opened the console again: %+v, live %q", key(5), srv.deps.CfgHolder.Load().AdminLANAddress)
+	}
+}

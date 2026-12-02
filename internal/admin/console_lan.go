@@ -1048,3 +1048,7 @@ func (s *Server) consoleLANLine() string {
 func (s *Server) apiConsole(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]ConsoleLANState{"lan": s.ConsoleLAN()})
 }
+
+// consoleLANChoices is the Settings switch's choices of a home-network
+// address among ifs on goos (backlog B1106): none yet.
+func consoleLANChoices(_ []consolelan.Interface, _ string) []string { return nil }

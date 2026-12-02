@@ -42,6 +42,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/auth"
 	"github.com/acoseac/1-bit-bridge/internal/backup"
 	"github.com/acoseac/1-bit-bridge/internal/config"
+	"github.com/acoseac/1-bit-bridge/internal/consolelan"
 	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 	bridgefs "github.com/acoseac/1-bit-bridge/internal/fs"
 	"github.com/acoseac/1-bit-bridge/internal/handshakelog"
@@ -909,6 +910,10 @@ type Deps struct {
 	// Transitions INTO cli/tsnet still require restart (auto-
 	// pilot + listener composition need a clean boot).
 	TailscaleDisable func()
+	// ConsoleLANInterfaces reads the box's interfaces, whole or failing
+	// (serve's lan reading), for the Settings switch's choices of a
+	// home-network address (backlog B1106); nil offers none.
+	ConsoleLANInterfaces func() ([]consolelan.Interface, error)
 
 	// UPnPUpstream is the admin-side gateway to the upstream
 	// MediaServer feature (bridge PR E). Wired to an adapter around

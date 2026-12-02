@@ -381,6 +381,8 @@ func currentValuesForEveryPatchField(t *testing.T, cfg *config.Config) map[strin
 		// with.
 		"retentionPlaybackHistoryDays":    cfg.Retention.PlaybackHistoryDays,
 		"retentionDeviceRegistrationDays": cfg.Retention.DeviceRegistrationDays,
+		// The console on the home network's switch (backlog B1106): "" is off.
+		"adminLANAddress": cfg.AdminLANAddress,
 	}
 }
 
@@ -576,6 +578,10 @@ func differentValueFor(t *testing.T, field string) (any, bool) {
 		return "https://mirror.example.test/ws/2", true
 	case "enrichCoverArtBaseURL":
 		return "https://mirror.example.test", true
+	// The switch's save takes any address the field's check takes, the box's
+	// own or not (backlog B1106); the fixture's is off.
+	case "adminLANAddress":
+		return "192.168.77.20", true
 	}
 	return nil, false
 }
