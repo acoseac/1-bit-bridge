@@ -18,6 +18,7 @@ import (
 
 	"github.com/acoseac/1-bit-bridge/internal/auth"
 	"github.com/acoseac/1-bit-bridge/internal/config"
+	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 	bridgefs "github.com/acoseac/1-bit-bridge/internal/fs"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/librarycat"
@@ -4277,5 +4278,8 @@ func writeJSON(w http.ResponseWriter, code int, body any) {
 }
 
 func writeError(w http.ResponseWriter, code int, short, msg string) {
+	if markedForErrorCodes(w) {
+		w.Header().Set(directmedia.HeaderErrorCode, short)
+	}
 	writeJSON(w, code, map[string]string{"error": short, "message": msg})
 }

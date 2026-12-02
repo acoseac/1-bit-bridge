@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -113,8 +114,20 @@ func directMediaSnapshot() *directmedia.Snapshot {
 // directory's path.
 func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 	uid := 990
-	hosted := &config.Config{DirectMedia: config.DirectMediaConfig{Enabled: true, StateDir: "/run/dm/state", SignerUID: &uid}}
-	mirror := &config.Config{Mirror: config.MirrorConfig{Enabled: true}, DirectMedia: config.DirectMediaConfig{StateDir: "/run/dm/state"}}
+	// Each path absolute on every target, rooted at the working directory's
+	// volume ("/" off Windows), and short enough for sun_path.
+	abs := func(parts ...string) string {
+		root := string(filepath.Separator)
+		if wd, err := os.Getwd(); err == nil && filepath.VolumeName(wd) != "" {
+			root = filepath.VolumeName(wd) + root
+		}
+		return filepath.Join(append([]string{root}, parts...)...)
+	}
+	state, music := abs("run", "dm", "state"), abs("srv", "music")
+	hosted := &config.Config{DirectMedia: config.DirectMediaConfig{Enabled: true, StateDir: state, SignerUID: &uid}}
+	mirror := &config.Config{Mirror: config.MirrorConfig{Enabled: true}, DirectMedia: config.DirectMediaConfig{StateDir: state}}
+	runs := &config.Config{LibraryRoots: []string{music}, DirectMedia: config.DirectMediaConfig{Enabled: true,
+		StateDir: state, SignerUID: &uid, LibraryRoot: music, MetricsSocket: abs("run", "dm", "metrics.sock")}}
 	local := func(s *directmedia.Snapshot) { s.Marker = directmedia.MarkerReading{State: directmedia.MigrationLocal} }
 	for _, tc := range []struct {
 		name   string
@@ -164,6 +177,15 @@ func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 		{"an unvouched policy", hosted, func(s *directmedia.Snapshot) {
 			s.Policy.State, s.CannotRun = directmedia.PolicyUnvouched, []string{"directMedia.libraryRoot"}
 		}, false, doctor.Fail, "policy version 42 is not current beside a setting that cannot run"},
+		{"a metrics socket that does not serve, the settings able to run it", runs, func(s *directmedia.Snapshot) {
+			s.Policy.State, s.CannotRun = directmedia.PolicyUnvouched, []string{"directMedia.metricsSocket"}
+		}, false, doctor.Fail, "the metrics socket does not serve, so no policy is current"},
+		{"a legacy cutoff in force whose version does not parse", runs, func(s *directmedia.Snapshot) {
+			s.Policy.Taken.LegacyCutoff = &directmedia.Cutoff{Since: dmNow.Add(-time.Hour), MinClientVersion: "next"}
+		}, false, doctor.Fail, "policy version 42's legacy cutoff is in force with a minClientVersion that does not parse"},
+		{"a legacy cutoff not in force whose version does not parse", runs, func(s *directmedia.Snapshot) {
+			s.Policy.Taken.LegacyCutoff = &directmedia.Cutoff{Since: dmNow.Add(time.Hour), MinClientVersion: "next"}
+		}, false, doctor.OK, "policy version 42 current"},
 		{"a policy published current, past its validUntil when asked", hosted, func(s *directmedia.Snapshot) {
 			s.Policy.Taken.ValidUntil = dmNow
 		}, false, doctor.Fail, "policy version 42 is stale"},
@@ -220,10 +242,13 @@ func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 			if (c.Status == doctor.OK) != (c.Hint == "") {
 				t.Errorf("a %s line's hint is %q", c.Status, c.Hint)
 			}
+			if tc.root && !strings.Contains(c.Hint, "the metrics socket") {
+				t.Errorf("a root run's hint %q does not say what a run as root verifies", c.Hint)
+			}
 			if strings.Contains(strings.ToLower(c.Summary), "refus") {
 				t.Errorf("the line claims a refusal: %q", c.Summary)
 			}
-			if strings.Contains(c.Summary+c.Hint, "/run/dm") {
+			if strings.Contains(c.Summary+c.Hint, filepath.Dir(state)) {
 				t.Errorf("the line names the state directory's path: %q %q", c.Summary, c.Hint)
 			}
 			if strings.Contains(c.Summary, "no directory the bridge can reach") != strings.Contains(tc.says, "no directory the bridge can reach") {

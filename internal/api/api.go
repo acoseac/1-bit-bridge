@@ -45,6 +45,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/advertise"
 	"github.com/acoseac/1-bit-bridge/internal/auth"
 	"github.com/acoseac/1-bit-bridge/internal/config"
+	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 	"github.com/acoseac/1-bit-bridge/internal/formatgate"
 	bridgefs "github.com/acoseac/1-bit-bridge/internal/fs"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
@@ -133,6 +134,8 @@ type Server struct {
 	demoMode               bool                         // read-only demo posture; /v1/health advertises `demoMode`
 	syncEvents             bool                         // favorites.changed, playlists.changed and library.changed are published
 	variantStore           VariantStore                 // nil unless WithUpscale wired one; production wires it whatever the gate says
+	directMedia            *directmedia.Guard           // nil unless WithDirectMedia wired it: direct media on at serve's start
+	afterResolve           func()                       // a test's: run between serveFile's resolution and its open
 	upnpRouting            UPnPRoutingLookup            // nil unless WithUPnPRouting wired (UPnP upstream feature)
 	upnpHostResolver       UPnPServerHostResolver       // nil unless WithUPnPHostResolver wired (UPnP upstream feature)
 	upnpProxy              *upnpproxy.Proxy             // cached after both halves are wired; nil otherwise. See refreshUPnPProxy.
@@ -1517,10 +1520,14 @@ func (s *Server) Handler() http.Handler {
 	//   - `requestLogging` wraps recoverer so the captured status (e.g.
 	//     500 on the recovery path) and request_id are emitted on the
 	//     same line.
+	//   - `errorCodes` wraps logging, outside it so its ordering invariant
+	//     holds, and marks /v1/read and /v1/download for
+	//     X-Onebit-Error-Code while direct media is on (the handler itself
+	//     while it is off).
 	//   - `protocolHeader` wraps logging so the version header is injected.
 	//   - `withAltSvc` outermost ensures protocol hints reach the client
 	//     even on failure paths.
-	return s.withAltSvc(protocolHeader(requestLogging(recoverer(mux))))
+	return s.withAltSvc(protocolHeader(s.errorCodes(requestLogging(recoverer(mux)))))
 }
 
 // HealthResponse is the /v1/health JSON body. Field ordering must stay
@@ -3080,6 +3087,9 @@ func writeJSONGzip(w http.ResponseWriter, r *http.Request, status int, v any) {
 // writeError serializes an ErrorResponse with the given status + short code
 // and human-readable message. Matches the table in PROTOCOL.md.
 func writeError(w http.ResponseWriter, status int, code, message string) {
+	if markedForErrorCodes(w) {
+		w.Header().Set(directmedia.HeaderErrorCode, code)
+	}
 	writeJSON(w, status, ErrorResponse{Error: code, Message: message})
 }
 

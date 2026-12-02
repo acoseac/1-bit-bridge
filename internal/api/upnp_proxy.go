@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/upnpproxy"
 )
@@ -101,7 +102,17 @@ func (s *Server) proxyUPnP(w http.ResponseWriter, r *http.Request, rt *manifest.
 			"the bridge UPnP proxy isn't wired", nil)
 		return
 	}
-	perr := s.upnpProxy.Serve(r.Context(), w, r.Method, r.Header, rt)
+	// While direct media is on the relay alone goes through the writer
+	// that counts it, non_r2_source, a GET's 200 or 206 body only, and
+	// through relayStripWriter; the refusals below are written as they
+	// were and count nothing.
+	relay := w
+	if s.directMedia != nil {
+		body, end, _ := s.admitDirectMedia(w, r, directmedia.Request{Routed: true})
+		defer end()
+		relay = &relayStripWriter{ResponseWriter: body}
+	}
+	perr := s.upnpProxy.Serve(r.Context(), relay, r.Method, r.Header, rt)
 	if perr == nil {
 		return
 	}
