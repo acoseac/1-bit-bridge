@@ -15,3 +15,17 @@ var dialResourceFailures = []dialFailure{
 	{"no memory for the socket", "socket", syscall.ENOMEM, "memory or buffer space"},
 	{"no memory for the peer's socket", "connect", syscall.ENOMEM, "memory or buffer space"},
 }
+
+// dialDeniedFailures are the failures a dial of the metrics socket meets
+// off Windows where this user may not reach its path.
+var dialDeniedFailures = []dialFailure{
+	{"a path this user may not reach", "connect", syscall.EACCES, ""},
+}
+
+// dialAbsentFailures are the failures a dial of the metrics socket meets off
+// Windows where nothing serves it: a socket no process listens on, and no
+// socket at its path.
+var dialAbsentFailures = []dialFailure{
+	{"nothing listening", "connect", syscall.ECONNREFUSED, ""},
+	{"nothing there", "connect", syscall.ENOENT, ""},
+}

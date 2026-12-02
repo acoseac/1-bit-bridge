@@ -312,9 +312,10 @@ type dialFailure struct {
 // Winsock's and Windows' own there), says first that this process or its
 // host had none of it to spare for a connection to the metrics socket, then
 // that whether it serves is therefore not verified, naming no path, its hint
-// to run the doctor again once there is; a path this user may not reach
-// keeps its own note; a dial refused, or of nothing there, is a socket that
-// does not serve.
+// to run the doctor again once there is; a dial this user is denied, by its
+// platform's errors (dialDeniedFailures), keeps the permission note and its
+// hint; a dial refused, or of nothing there (dialAbsentFailures), is a
+// socket that does not serve.
 func TestADialTheDoctorHadNoResourceForLeavesTheSocketUnverified(t *testing.T) {
 	type row struct {
 		dialFailure
@@ -327,11 +328,12 @@ func TestADialTheDoctorHadNoResourceForLeavesTheSocketUnverified(t *testing.T) {
 			"this process or its host had no " + f.lacked + " to spare for a connection to the metrics socket, so whether it serves is not verified",
 			"run bridge doctor again once this process and its host have " + f.lacked + " to spare"})
 	}
-	rows = append(rows,
-		row{dialFailure{"a path this user may not reach", "connect", syscall.EACCES, ""}, true,
-			"whether the metrics socket serves is not verified: this user may not reach its path", asRootAndAsTheBridge},
-		row{dialFailure{"nothing listening", "connect", syscall.ECONNREFUSED, ""}, false, "", ""},
-		row{dialFailure{"nothing there", "connect", syscall.ENOENT, ""}, false, "", ""})
+	for _, f := range dialDeniedFailures {
+		rows = append(rows, row{f, true, "whether the metrics socket serves is not verified: this user may not reach its path", asRootAndAsTheBridge})
+	}
+	for _, f := range dialAbsentFailures {
+		rows = append(rows, row{f, false, "", ""})
+	}
 	for _, c := range rows {
 		t.Run(c.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "m.sock")
