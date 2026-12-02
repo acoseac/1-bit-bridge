@@ -4,14 +4,18 @@ Branch `fix/b1004-pr3b-lows`, from main a4d77146, which carries #1592 (B1004 PR 
 Lows #1592 left open, each read on a4d77146 before it was changed. Commit
 40d88020 holds the code and the tests; the commit after it holds this record, the rules
 (`.claude/rules/direct-media.md`) and a correction to PR 3b's own entry. A second pass, on the
-review of bc384f45, the PR's head then, is under "Since bc384f45". Production code: +45 and -7
-lines of Go against main, comments and blank lines aside (`cmd/bridge/doctor_direct_media.go`
-and its two platform files, `internal/directmedia/metrics.go`): the first pass +18 and -7, its
-cap +120/-40, and the second +33 and -6 against bc384f45, its cap +60/-20.
+review of bc384f45, the PR's head then, is under "Since bc384f45", and a third, on the review
+of 2bf909ec, under "Since 2bf909ec". Production code: +51 and -7 lines of Go against main,
+comments and blank lines aside (`cmd/bridge/doctor_direct_media.go` and its two platform
+files, `internal/directmedia/metrics.go`): the first pass +18 and -7, its cap +120/-40; the
+second +33 and -6 against bc384f45, its cap +60/-20; the third +7 and -1 against 2bf909ec, its
+cap +20/-5.
 
-Each red-first run below laid main's file in place of the fix's for that run alone, the
-committed tree unchanged; each control mutated one file the same way. Every prediction was
-written before its run, and every run went as predicted unless it says otherwise.
+In the first pass, each red-first run laid main's file in place of the fix's for that run
+alone, the committed tree unchanged; each control mutated one file the same way. The later
+passes name each run's baseline where they give it: bc384f45's file, main's, or a commit of
+the rows alone. Every prediction was written before its run, and every run went as predicted
+unless it says otherwise.
 
 ### 1. A timed-out wait no longer feeds a counter comparison (`internal/api`)
 
@@ -75,10 +79,11 @@ descriptors and ENOMEM and ENOBUFS for memory or buffer space off Windows
 handles and WSAENOBUFS, ERROR_NOT_ENOUGH_MEMORY and ERROR_OUTOFMEMORY for memory or buffer
 space, never `syscall.EMFILE` and its kin, which Go invents on Windows and nothing there returns.
 `TestADialTheDoctorHadNoResourceForLeavesTheSocketUnverified` runs it through a stub dial, its
-resource rows its platform's (`dialResourceFailures`). Red first with main's file: the first
-pass's three rows (EMFILE, ENFILE, ENOBUFS), each "after 1 dials: serves false, note ""; …";
-the second pass's are under "Since bc384f45". Its EACCES, ECONNREFUSED and ENOENT rows pass at
-main and at the fix.
+rows its platform's (`dialResourceFailures`, `dialDeniedFailures`, `dialAbsentFailures`). Red
+first with main's file: the first pass's three rows (EMFILE, ENFILE, ENOBUFS), each "after 1
+dials: serves false, note ""; …"; the second pass's are under "Since bc384f45". Off Windows
+its EACCES, ECONNREFUSED and ENOENT rows pass at main and at the fix; a denied dial on
+Windows, and that platform's rows, are under "Since 2bf909ec".
 
 ### 3. The metrics socket answers 404 to every other spelling of its path (`internal/directmedia`)
 
@@ -196,7 +201,8 @@ and control below was predicted in writing first and went as predicted.
   connect's, by the verdict, "serves false, note """: bc384f45 took ENOMEM for a socket that does
   not serve. Control, ENOMEM dropped from `dialLacked`: those two rows red, alone. The Windows
   rows (`doctor_direct_media_dial_windows_test.go`, Winsock's and Windows' own errors) compile here
-  (`go vet` for Windows) and run on CI's Windows leg alone.
+  (`go vet` for Windows) and run only on CI's Windows leg ("Since 2bf909ec" names it). No native
+  run of ab02ba38 or 2bf909ec is on record here: on those SHAs they are cross-compiled only.
 - **The route's order** (`MetricsServer.metrics`, `metrics.go` 287-288). It asks the path before
   the method, so `POST` and `HEAD` of `/v1//metrics` answer 404 and the route's own `POST` and
   `HEAD` 405 with `Allow: GET`; `TestTheMetricsSocketServesItsOneRouteToItsPeerAlone` asserts
@@ -209,30 +215,62 @@ and control below was predicted in writing first and went as predicted.
 - **The measurement bounds nothing** (section 4): the rule, the doctor's two comments, the test's
   comment and the label it prints, this entry and PR 3b's.
 - **Section 5's scope** is the forced-writer paragraph it changed, as its heading now says.
-- **The repeat run**, before this record's commit: each package's tests below with
-  `go test -tags ts_omit_webclient,ts_omit_debugeventbus -race -count=50 -timeout 60m -run
-  '^(…)$' <package>`, the three packages at once:
-  - `./internal/api/`: `TestEachRowOfTheTableIsServedAndCountedInItsClassOnEveryRoute`,
-    `TestTheCountersCountTheBodyBytesEachTransportTook` and
-    `TestARootAddedBetweenTheResolutionAndTheOpenChangesNothing`;
-  - `./internal/directmedia/`: `TestTheMetricsDocumentIsItsGolden`,
-    `TestTheMetricsSocketServesItsOneRouteToItsPeerAlone`,
-    `TestTwoStartersOfOneSocketPathLeaveTheWinnerServing`,
-    `TestAStarterThatFindsThePathsLockHeldLeavesItAsItIs`,
-    `TestAStaleSocketIsReplacedAndAnythingElseIsLeft` and
-    `TestAStartRecordsItsInstanceHoldingThePathsLockBeforeItJudgesThePath`;
-  - `./cmd/bridge/`: `TestABindRefusedOnceTheInstanceIsRecordedKeepsTheRecordAndLetsThePathGo`,
-    `TestADialTheDoctorHadNoResourceForLeavesTheSocketUnverified`,
-    `TestARootRunOfAMirrorOnlyDoctorClaimsNoMetricsSocket`, `TestTheDirectMediaLineStatesTheState`,
-    `TestTheBridgesOwnMetricsDocumentIsReadWholeWithinTheBudget`,
-    `TestTheDoctorSaysWhatARecordedInstanceBesideASocketNotMadeIs`,
-    `TestTheMetricsSocketIsMadeOnlyOnceItsInstanceIsRecordedUnderBothLocks`,
-    `TestBridgeDoctorTiesTheMetricsSocketToTheServeOfItsDataDir`,
-    `TestBridgeDoctorReadsTheMetricsSocketWithinItsWireBudget` and
-    `TestBridgeDoctorReadsTheMetricsSocketAndItsRecordWithinTheirBounds`.
+- **The repeat run** of the named tests, written out under "Since 2bf909ec" (the same three
+  commands), as UID 1000. On ab02ba38, the pass's last code commit, each test passed 50 runs of
+  50 with no top-level skip, the three packages in 71 s; that run counted each test's top-level
+  results alone, its subtests uncounted (the third pass counts them). On 2bf909ec, which changes
+  the records alone, the same run passed each test 50 of 50 in 50 s, and the gate there passed:
+  `make fmt vet test build-all`, 94 packages ok in 2,132 s, and `make docs-check`.
 
-  Every test passed 50 runs of 50, none skipped, the three packages in 71 s. The same run on the
-  commit that holds this record, and the gate there, are reported with the PR.
+### Since 2bf909ec
+
+The review of 2bf909ec found a Windows denial read as a socket that does not serve, and asked
+for the head's own evidence in this record. Three commits: 5a67cca1 moves the dial test's
+rows into the platform files, tests alone, before the fix; aa5435a1 is the fix and its
+rule, +7 and -1 lines of production Go, comments and blank lines aside (+18 and -4 with them;
+the pass's cap +20/-5); the commit after it changes this record alone.
+
+- **A Windows denial is unverified, never "does not serve"** (`dialDenied`, beside
+  `dialLacked`). On Windows Go's `errors.Is` takes `fs.ErrPermission` for `ERROR_ACCESS_DENIED`
+  and the invented `EACCES` and `EPERM` alone (`src/syscall/syscall_windows.go` 189-194 in Go
+  1.27.3), so a dial that failed with Winsock's `WSAEACCES` fell to "the metrics socket does not
+  serve". `dialDenied` takes `fs.ErrPermission` everywhere and, on Windows, `WSAEACCES` too;
+  `metricsSocketFound`'s permission case (`doctor_direct_media.go` 110) asks it.
+- **The rows, per platform.** The permission, refused and nothing-there rows moved beside the
+  resource rows: off Windows `EACCES`, `ECONNREFUSED` and `ENOENT`, as before; on Windows
+  `WSAEACCES` and `ERROR_ACCESS_DENIED`, each wrapped as the dial wraps it and each giving the
+  permission note and its hint, and `WSAECONNREFUSED` for nothing listening. They show how a
+  wrapped errno is classified, not which errno a real denial gives: Microsoft's AF_UNIX
+  announcement ("AF_UNIX comes to Windows") says a connecting process needs write permission on
+  the socket and names no error for a denial, and Winsock's `connect` reference names
+  `WSAEACCES` only for a datagram socket connecting to a broadcast address; no Windows run was
+  measured here. For the same reason no Windows row stands for a path with no socket: neither
+  source names the error Winsock gives an AF_UNIX connect there, so that row runs off Windows
+  only.
+- **The red, and where it runs.** On 5a67cca1 the Windows `WSAEACCES` row is expected to fail
+  on "serves false", the doctor reading the denial as a socket that does not serve, while the
+  `ERROR_ACCESS_DENIED` row passes; on aa5435a1 both pass. That run is CI's: the Windows
+  leg is the `cross-platform` job, `test (windows-latest)` in `.github/workflows/gate.yml`
+  (638-747), which runs `go vet` and then `go test -tags ts_omit_webclient,ts_omit_debugeventbus
+  -timeout 30m ./...` without `-v`: every package, `cmd/bridge` among them, its output naming a
+  failing row and never a passing one. No native run of either SHA is on record here: on a SHA
+  without one the Windows rows are cross-compiled only. Here, on both commits, `GOOS=windows go
+  vet ./cmd/bridge/` and `GOOS=windows go test -c -o /dev/null ./cmd/bridge/` exit 0, with and
+  without the release tags. Off Windows, a control made `dialDenied` answer false: the `EACCES`
+  row red alone, "serves false, note "", hint """, the other seven green.
+
+The repeat run, on aa5435a1 (aa5435a15af4346d961d75c3d707141556799dc0, the last code commit),
+as UID 1000, the three commands at once:
+
+```text
+go test -tags ts_omit_webclient,ts_omit_debugeventbus -race -count=50 -timeout 60m -v -run '^(TestEachRowOfTheTableIsServedAndCountedInItsClassOnEveryRoute|TestTheCountersCountTheBodyBytesEachTransportTook|TestARootAddedBetweenTheResolutionAndTheOpenChangesNothing)$' ./internal/api/
+go test -tags ts_omit_webclient,ts_omit_debugeventbus -race -count=50 -timeout 60m -v -run '^(TestTheMetricsDocumentIsItsGolden|TestTheMetricsSocketServesItsOneRouteToItsPeerAlone|TestTwoStartersOfOneSocketPathLeaveTheWinnerServing|TestAStarterThatFindsThePathsLockHeldLeavesItAsItIs|TestAStaleSocketIsReplacedAndAnythingElseIsLeft|TestAStartRecordsItsInstanceHoldingThePathsLockBeforeItJudgesThePath)$' ./internal/directmedia/
+go test -tags ts_omit_webclient,ts_omit_debugeventbus -race -count=50 -timeout 60m -v -run '^(TestABindRefusedOnceTheInstanceIsRecordedKeepsTheRecordAndLetsThePathGo|TestADialTheDoctorHadNoResourceForLeavesTheSocketUnverified|TestARootRunOfAMirrorOnlyDoctorClaimsNoMetricsSocket|TestTheDirectMediaLineStatesTheState|TestTheBridgesOwnMetricsDocumentIsReadWholeWithinTheBudget|TestTheDoctorSaysWhatARecordedInstanceBesideASocketNotMadeIs|TestTheMetricsSocketIsMadeOnlyOnceItsInstanceIsRecordedUnderBothLocks|TestBridgeDoctorTiesTheMetricsSocketToTheServeOfItsDataDir|TestBridgeDoctorReadsTheMetricsSocketWithinItsWireBudget|TestBridgeDoctorReadsTheMetricsSocketAndItsRecordWithinTheirBounds)$' ./cmd/bridge/
+```
+
+Each of the 19 tests passed 50 runs of 50, and so did each of their 205 subtests (133, 6 and
+66), with no `--- SKIP` line at any depth: the refused-bind test and the unreachable-path
+subtest, which skip as root, ran in all 50. The three took 71 s.
 
 ### The rules
 
@@ -243,5 +281,6 @@ the first answer whatever its method, and that a bind refused once the instance 
 makes no socket, keeps the record and lets the path's lock go; the doctors' bullet says a dial
 that lacked a resource of the doctor's process or its host, read by its platform's own errors,
 leaves the socket unverified, gives the synthetic document's figures as observations and no
-bound, and adds the root hint's socket clause only where direct media is on. The three new
-tests are cited.
+bound, and adds the root hint's socket clause only where direct media is on; and a dial this user
+is denied, by its platform's errors (`dialDenied`), is unverified, never a socket that does not
+serve. The three new tests are cited.
