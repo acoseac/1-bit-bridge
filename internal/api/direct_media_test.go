@@ -44,6 +44,7 @@ type dmFixture struct {
 	token    string
 	ended    sync.Map     // a request's dmRequestID → its handler's end
 	sent     atomic.Int64 // the requests fx.do has sent
+	unseen   atomic.Int64 // the requests fx.do sent whose handler's end it did not see
 }
 
 // dmRequestID names each request fx.do sends to endsEachRequest.
@@ -164,7 +165,10 @@ type dmRequest struct {
 }
 
 // do sends q and answers its response and body once its handler has ended
-// (endsEachRequest), its body closed first.
+// (endsEachRequest), its body closed first. A handler whose end it does not
+// see within guardWait is reported and may still write: the timeout reaches
+// the caller, and every later comparison of the fixture's, through
+// countsFinal.
 func (fx *dmFixture) do(q dmRequest) (*http.Response, []byte) {
 	fx.t.Helper()
 	method := q.method
@@ -190,6 +194,7 @@ func (fx *dmFixture) do(q dmRequest) (*http.Response, []byte) {
 	}
 	id, done := strconv.FormatInt(fx.sent.Add(1), 10), make(chan struct{})
 	fx.ended.Store(id, done)
+	fx.unseen.Add(1)
 	req.Header.Set(dmRequestID, id)
 	client := &http.Client{Transport: &http.Transport{DisableCompression: true, DisableKeepAlives: true}}
 	resp, err := client.Do(req)
@@ -203,10 +208,25 @@ func (fx *dmFixture) do(q dmRequest) (*http.Response, []byte) {
 	}
 	select { // its body read, its counts wait for its handler's end
 	case <-done:
+		fx.unseen.Add(-1)
 	case <-time.After(guardWait):
 		fx.t.Errorf("%s %s: the handler did not end within %s", method, q.target, guardWait)
 	}
 	return resp, body
+}
+
+// countsFinal reports whether the fixture's counts are final: every request
+// fx.do has sent seen to end. Where one was not, fx.do reported it, and its
+// handler may still add a write to this comparison or to any later one, so
+// t is told that the counts are not compared, and none is from then on: the
+// timeout is the failure, never a count it left short or long.
+func (fx *dmFixture) countsFinal(t *testing.T) bool {
+	t.Helper()
+	if n := fx.unseen.Load(); n != 0 {
+		t.Logf("the counts are not compared: %d request(s) were not seen to end, and may still write", n)
+		return false
+	}
+	return true
 }
 
 // heldBy holds the library at epoch 8 for reasons.
