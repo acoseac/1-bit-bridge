@@ -247,16 +247,40 @@ func bridgeDoctorOver(t *testing.T, path string) (doctorPrinted, time.Duration) 
 	})
 }
 
+// reportRow is the index in a printed doctor report's lines of check's own
+// row, or -1 when there is none: the line printReport writes for the check,
+// its first field a status's badge (its colour stripped) and its second, the
+// name column, check itself. A lookup of check's name anywhere in a line took
+// another line for the row: on Linux the player-dac line's hint, "… or with
+// bridge output dac bind", holds " dac " above the checklist's dac row
+// (B1022FU).
+func reportRow(lines []string, check string) int {
+	for i, l := range lines {
+		if f := strings.Fields(stripANSI(l)); len(f) >= 2 && f[1] == check && isStatusBadge(f[0]) {
+			return i
+		}
+	}
+	return -1
+}
+
+// isStatusBadge reports whether field is the badge printReport writes for one
+// of the doctor's statuses (badgeForStatus), its colour stripped.
+func isStatusBadge(field string) bool {
+	for _, s := range []doctor.Status{doctor.OK, doctor.Warn, doctor.Fail} {
+		if field == strings.TrimSpace(stripANSI(badgeForStatus(s))) {
+			return true
+		}
+	}
+	return false
+}
+
 // reportHint is the hint printed under check's line in a doctor report, or ""
-// when there is none.
+// when there is none: only the line right after check's own row (reportRow).
 func reportHint(report, check string) string {
 	lines := strings.Split(report, "\n")
-	for i, l := range lines {
-		if strings.Contains(l, " "+check+" ") && i+1 < len(lines) {
-			if h := strings.TrimSpace(lines[i+1]); strings.HasPrefix(h, "↳ ") {
-				return strings.TrimPrefix(h, "↳ ")
-			}
-			return ""
+	if i := reportRow(lines, check); i >= 0 && i+1 < len(lines) {
+		if h := strings.TrimSpace(lines[i+1]); strings.HasPrefix(h, "↳ ") {
+			return strings.TrimPrefix(h, "↳ ")
 		}
 	}
 	return ""
@@ -277,6 +301,53 @@ func reportNames(report string) []string {
 		}
 	}
 	return names
+}
+
+// TestTheReportsHelpersReadACheckByItsOwnRow: reportHint, reportLine and
+// hintUnder find a check by its own row in a printed doctor report, a status's
+// badge and the name column (reportRow), never by its name inside another
+// line, and read a hint only on the line right under that row. The report is
+// printReport's own, in the shape bridge doctor prints on Linux, so the case
+// runs on every platform: the player-dac line, its hint naming `bridge output
+// dac bind`, above the checklist's dac row and a fix of its own, which a
+// lookup of " dac " anywhere read as no fix (B1022FU).
+func TestTheReportsHelpersReadACheckByItsOwnRow(t *testing.T) {
+	const dacFix = "Check the player's DAC binding before changing MPD's output."
+	var b strings.Builder
+	printReport(&b, doctor.Report{Checks: []doctor.Check{
+		{Name: playerDACCheckName, Status: doctor.Warn, Summary: "not checked: no DAC is bound to the player",
+			Hint: "bind one on the console's Player page, or with bridge output dac bind"},
+		{Name: "player", Status: doctor.Fail, Summary: "Volumio is installed, but MPD is not answering on port 6600",
+			Hint: "Start MPD on this box."},
+		{Name: "dac", Status: doctor.Warn, Summary: "The bridge's own player is on", Hint: dacFix},
+		{Name: "music", Status: doctor.OK, Summary: "Ready"},
+		{Name: "phone", Status: doctor.Warn, Summary: "No phone is paired", Hint: "Pair a phone."},
+	}})
+	report := stripANSI(b.String())
+	if got := reportHint(report, "dac"); got != dacFix {
+		t.Errorf("reportHint read the dac row's fix as %q, want %q; the report:\n%s", got, dacFix, report)
+	}
+	if got, want := hintUnder(report, "dac"), "↳ "+dacFix; got != want {
+		t.Errorf("hintUnder read the dac row's fix as %q, want %q", got, want)
+	}
+	if got, want := reportLine(report, "dac"), printedLine(doctor.Warn, "dac", "The bridge's own player is on"); got != want {
+		t.Errorf("reportLine read the dac row as %q, want %q", got, want)
+	}
+	// An ok row prints no hint, and the next row's is not its; a check the
+	// report does not grade has neither a line nor a hint.
+	if got := reportHint(report, "music"); got != "" {
+		t.Errorf("reportHint read %q under the music row, which prints none", got)
+	}
+	if line, hint := reportLine(report, "player-storage"), reportHint(report, "player-storage"); line != "" || hint != "" {
+		t.Errorf("a check the report does not grade read as the line %q and the hint %q", line, hint)
+	}
+	// The first field is a status's badge, its colour stripped: a hint whose
+	// second word is the name is no row.
+	lines := []string{"    ↳ dac first: a hint whose second word is a check's name",
+		"  " + ansiYellow + "[warn]" + cReset + " dac                 the row"}
+	if got := reportRow(lines, "dac"); got != 1 {
+		t.Errorf("reportRow found the dac row at line %d, want 1", got)
+	}
 }
 
 // consoleRun runs the console's doctor runner on ctx, bounded by the test's

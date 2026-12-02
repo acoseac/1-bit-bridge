@@ -112,7 +112,7 @@ Made where the brief left a choice:
 
 - **The head pins by default and a window 500px tall or less un-pins it** (`@media (max-height:
   500px)`), where the brief's pin named a `(min-height: 501px)` block: main's
-  `TestTheBarTakesRowsForAFingerFrom641px` (B1021 PR 2) refuses any `(min-height: 501px)` in
+  `…TheBarTakesRowsForAFingerFrom641px` (B1021 PR 2) refuses any `(min-height: 501px)` in
   player.css, since two height blocks leave the heights between them (a fractional 500.5px) with
   neither. The default with one override covers every height, and the windows the head pins in are
   the brief's.

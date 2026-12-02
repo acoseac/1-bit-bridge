@@ -53,13 +53,39 @@ func TestTheConsoleFoldsDiscFoldersAsTheCatalogDoes(t *testing.T) {
 	}
 }
 
-// TestTheEditionPickerTakesAFinger pins at the source that each option of an
-// album's edition picker is at least 44px square where the pointer is a
-// finger, as the album's own controls are
-// (TestAnAlbumsControlsTakeAFingerOnATouchScreen).
+// TestTheEditionPickerTakesAFinger pins at the source that an album's editions
+// are one enclosure of separate targets (CON025): each option a button of its
+// own inside one box that draws the enclosure's border (.edition-options),
+// the group's word outside it, the options 8px apart wherever they stand, a
+// row's or a wrapped one's, and each at least 44px square wherever any
+// pointer is coarse, as the album's own controls are
+// (TestAnAlbumsControlsTakeAFingerOnATouchScreen); until CON025 they were 4px
+// apart, under a (pointer: coarse) floor a touch laptop reads as false.
 func TestTheEditionPickerTakesAFinger(t *testing.T) {
-	touch := playerCSSBlocks(t, "(pointer: coarse)")
+	touch := mediaRulesOf(t, "static/player.css", "(any-pointer: coarse)")
 	if !anyRule(touch, ".edition-btn", "min-width", "44px") || !anyRule(touch, ".edition-btn", "min-height", "44px") {
-		t.Error("on a touch screen the edition picker's options are not at least 44px square")
+		t.Error("wherever any pointer is coarse the edition picker's options are not at least 44px square")
+	}
+	css := cssCommentRe.ReplaceAllString(readFile(t, "static/player.css"), "")
+	for _, b := range cssMediaBlocks(css, "") {
+		css = strings.Replace(css, b, "", 1)
+	}
+	rules := touchRulesOf(css)
+	if !anyRule(rules, ".edition-options", "display", "flex") || !anyRule(rules, ".edition-options", "flex-wrap", "wrap") ||
+		!anyRule(rules, ".edition-options", "gap", "var(--space-2)") {
+		t.Error("the editions are not 8px apart in one wrapping enclosure, a row's and a wrapped one's")
+	}
+	border := false
+	for _, r := range rules {
+		if r.selects(".edition-options") && r.sets("border") {
+			border = true
+		}
+	}
+	if !border {
+		t.Error("the editions' enclosure draws no border: the options read as loose buttons, not one control")
+	}
+	picker := extractJSFunction(t, stripJSComments(readFile(t, "static/player/views.js")), "editionPicker")
+	if !strings.Contains(picker, `el("div", { class: "edition-options" })`) || !strings.Contains(picker, "options.appendChild(ed.button)") {
+		t.Error("the picker's options are not each a button of their own inside one enclosure")
 	}
 }

@@ -776,27 +776,40 @@ func TestNoSoundSourceOfTheConsoleBypassesTheGate(t *testing.T) {
 }
 
 // TestThePhoneBarKeepsItsWordsWithTheBridgeChosen pins R10 at the source: in
-// a max-width 640px block, with the bridge chosen, the bar draws neither the
-// cover nor the Mute, which it disables (the level is fixed), so their widths
-// are the words', which the bridge's lines need (about 63px at 375px before
-// the words took a row of their own; the cover is painted since B1021's
-// second PR, and hidden there for the words alone); the bar says which output
-// it shows (data-output) and the Mute carries np-mute. The browser session
+// a max-width 640px block, with the bridge chosen, the bar draws neither its
+// Mute nor its Shuffle, both disabled there (its level is fixed, it plays the
+// queue in order, which the output menu's line says), so their widths go to
+// the words and the transport, which at 320px fit More's rows only without
+// them; and the cover is drawn in both outputs down to 360px, hidden in both
+// only up to 359px, where the one row's words need its width (CON025: B1021
+// hid the bridge's alone up to 640px, when the words shared their row with the
+// bridge's transport). The bar says which output it shows (data-output), and
+// its Mute and its Shuffle carry np-mute and np-shuffle. The browser session
 // measures .np-meta's width.
 func TestThePhoneBarKeepsItsWordsWithTheBridgeChosen(t *testing.T) {
-	css := cssCommentRe.ReplaceAllString(readFile(t, "static/player.css"), "")
-	found := false
-	for _, block := range cssMediaBlocks(css, "(max-width: 640px)") {
-		rule := regexp.MustCompile(`\.npbar\[data-output="bridge"\] \.np-art,\s*\.npbar\[data-output="bridge"\] \.np-mute\s*\{\s*display:\s*none;\s*\}`)
-		if rule.MatchString(block) {
-			found = true
+	phone := mediaRulesOf(t, "static/player.css", "(max-width: 640px)")
+	for _, sel := range []string{`.npbar[data-output="bridge"] .np-mute`, `.npbar[data-output="bridge"] .np-shuffle`} {
+		if !anyRule(phone, sel, "display", "none") {
+			t.Errorf("up to 640px the bar draws %s with the bridge chosen, disabled, in the words' room", sel)
 		}
 	}
-	if !found {
-		t.Error("no max-width 640px block hides the cover and the Mute with the bridge chosen")
+	css := cssCommentRe.ReplaceAllString(readFile(t, "static/player.css"), "")
+	for _, q := range []string{"(max-width: 768px)", "(max-width: 640px)", "(max-width: 480px)"} {
+		for _, block := range cssMediaBlocks(css, q) {
+			for _, r := range touchRulesOf(block) {
+				for _, s := range strings.Split(r.sel, ",") {
+					if strings.HasSuffix(strings.TrimSpace(s), ".np-art") && r.declares("display", "none") {
+						t.Errorf("a rule up to %s hides the bar's cover (%s): it is drawn down to 360px in both outputs", q, strings.TrimSpace(s))
+					}
+				}
+			}
+		}
+	}
+	if !anyRule(mediaRulesOf(t, "static/player.css", "(max-width: 359px)"), ".np-art", "display", "none") {
+		t.Error("up to 359px the bar keeps its cover in the one row's words' room")
 	}
 	np := stripJSComments(readFile(t, "static/player/nowplaying.js"))
-	for _, want := range []string{`refs.mute.classList.add("np-mute")`, `bar.dataset.output = "bridge"`, `bar.dataset.output = "browser"`, `refs.art = el("div", { class: "np-art" })`} {
+	for _, want := range []string{`refs.mute.classList.add("np-mute")`, `refs.shuffle.classList.add("np-shuffle")`, `bar.dataset.output = "bridge"`, `bar.dataset.output = "browser"`, `refs.art = el("div", { class: "np-art" })`} {
 		if !strings.Contains(np, want) {
 			t.Errorf("nowplaying.js lacks %s", want)
 		}

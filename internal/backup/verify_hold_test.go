@@ -892,9 +892,9 @@ func TestAGivenUpVerificationReadsItsRecordBack(t *testing.T) {
 }
 
 // The steps a verification takes once its check is given up, in the backup
-// package's words, that TestAGivenUpVerificationReadsItsRecordBack and
-// TestAnAbandonedCheckKeepsItsHoldsUntilItsCheckerEnds hold at their gates
-// (backup.SetStepGateForTest).
+// package's words, that TestAGivenUpVerificationReadsItsRecordBack,
+// TestAnAbandonedCheckKeepsItsHoldsUntilItsCheckerEnds and givenUpCheckOf
+// hold at their gates (backup.SetStepGateForTest).
 const (
 	stepOfIncomplete = "its write of INCOMPLETE"
 	stepOfReadBack   = "its read of the record after it"
@@ -902,15 +902,17 @@ const (
 
 // requireGatesHeld fails the test where no hold came to one of the steps
 // named, each held at its gate by gate, once the verification has answered:
-// a gate that matches no hold, by its folder or its snapshot, holds nothing,
-// and its step keeps its bound.
+// a gate that matches no hold, by its folder, its snapshot or the step's
+// words, holds nothing, and its step keeps its bound, whatever that is (a
+// second from its start for a step after the check, the deadline and half of
+// StopWriteBound from the lock for the read of the record before it).
 func requireGatesHeld(t *testing.T, gate *backup.StepGate, steps ...string) {
 	t.Helper()
 	for _, step := range steps {
 		select {
 		case <-gate.Entered(step):
 		default:
-			t.Errorf("no gate held %s: it kept its bound of a second", step)
+			t.Errorf("no gate held %s: it kept its own bound", step)
 		}
 	}
 }
