@@ -604,3 +604,67 @@ by name, and the predicted greens stayed green:
 | the counter counting nothing, every read forwarded as it came | its seven cases, and both of `TestTheBridgesOwnMetricsDocumentIsReadWholeWithinTheBudget`'s |
 
 The production change since 471f0d17 is +6 and -6 lines of code, net 0, comments aside.
+
+### Since 5d6c3385
+
+Two CI failures at 5d6c3385, each in a test's own fixture, neither in the code under test.
+
+- **The doctor's line on Windows.** `TestTheDirectMediaLineStatesTheState` built its settings from
+  `/run/dm/…` paths, which are not absolute on Windows, so the configuration's shape check named
+  `directMedia.metricsSocket` among the settings that cannot run, and the subtest whose premise is
+  a socket its settings can run read `cannot run: directMedia.metricsSocket`. 740b6e6e roots the
+  fixture's paths at the working directory's volume, short enough for `sun_path`, expects the same
+  line on every target, and runs the leak check on the fixture's own state directory.
+- **The counters read a write early.** The table test (`counted 0 bytes as not_migrated and 0 in
+  all, for a body of 8192`) and the counters test's eight concurrent transfers (`eight transfers
+  counted 57344, want 65536`) read the counters as soon as `fx.do`'s `io.ReadAll` had ended.
+  `countingWriter.Write` adds a write's `n` once the transport's `Write` has returned, and an
+  8,192-byte write passes net/http's 2 KiB and 4 KiB buffers straight to the socket, so the client
+  can hold the whole body before the write that carried it has returned and been counted.
+- **The fix, in the fixture alone.** `fx.do` sends a request id and, its body read and closed,
+  waits, bounded by `guardWait`, for that request's own handler to end; `endsEachRequest`, around
+  the fixture's handler, closes that request's channel in a defer once `ServeHTTP` has returned or
+  panicked, as a cut does. Repeated and concurrent requests each wait for their own. Its docblock
+  states the contract the tests read by: each write of a counted body (a GET's 200 or 206) adds
+  what the transport accepted as that write returns, an error's `n` included, so a reader
+  meanwhile sees a partial sum and a client can hold the whole body before the last write is
+  counted; a request's final count, a refusal's included, stands once its handler has returned; a
+  metrics document loads each counter apart, so its sum is no one instant's while a transfer runs.
+- **The readers, checked against it.** In `internal/api` the four `fx.do`-then-counters reads (the
+  table, the counters test's cases and its concurrent case, the root-change case) are ordered by
+  that wait; the hang-up case by its own handler's end; the flush-failure case by an in-process
+  `ServeHTTP` that has returned; the HTTP/3 tail by its access record, which the request log
+  writes once the handler has returned. The guard's own tests read after a synchronous write or
+  the writing goroutine's end, the console's after an in-process `ServeHTTP` or `ServeAsync`'s
+  end. The metrics document is independent atomic loads, and the doctor decodes its `instance`
+  alone. One reader assumes more than the contract: serve's metrics-socket test reads three
+  refusals as each client has its answer; `Guard.Admit` counts a refusal before the route writes a
+  byte, so the read holds, and the test stays as it is.
+
+Red first, forced: at 740b6e6e, a writer under the whole chain (`go test -overlay`, never
+committed) held the write that completes each counted GET body: it registered the hold before the
+transport's `Write`, flushed the body to the client, and let it go at the test's next read of the
+counters, which then waited for the handler's end, or after 300 ms. As predicted in writing, the
+table test's 44 served GET subtests failed (`counted 0 bytes as <class> and 0 in all`), with the
+counters test's five bodies, its concurrent case (`eight transfers counted 0, want 65536`) and the
+root-change case, and nothing else: 5 runs of 5 quiet and 20 of 20 beside 16 busy loops on 16
+CPUs, every hold let go by the test's own read. A first such writer, which registered its hold
+after the transport's `Write`, let three late counts into the next subtest under load, since that
+`Write` puts an 8,192-byte body on the wire itself; the writer above registers first. With the fix
+and the same writer, beside the same load, 4 lanes of 50 at `GOMAXPROCS` 4: 200 of 200 of each
+test and each subtest, 2,900 holds a lane and no read of the counters meeting one (the first writer
+gave the same). Unforced, under that load: 740b6e6e failed the table test 71 times in 200 and the
+counters test 32 (its concurrent case 28), each failure a late 8,192-byte count; the fix, none.
+
+Controls, predicted in writing, each through the overlay with the writer in place, the committed
+tree unchanged: the wait removed from `fx.do`, the same reds as at 740b6e6e, 3 runs of 3; every
+request registered under one id instead of its own, the sequential cases pass and the counters
+test fails 3 of 3 by its concurrent callers' bounded waits (`the handler did not end within 20s`,
+reported on the fixture's test), the eight-transfer count itself passing; and eight concurrent
+`fx.do` calls with one identified request held inside its write until the test lets it go: the
+seven others return with their counts final, the held caller has read its whole body inside
+`fx.do` and stays there while held, then returns and its count lands (20 of 20 quiet, 80 of 80
+under the load), red 5 of 5 with the wait removed (the held caller returns while held) and 3 of 3
+with one id.
+
+The change since 5d6c3385 is test code alone, no production line; main is merged after this entry.
