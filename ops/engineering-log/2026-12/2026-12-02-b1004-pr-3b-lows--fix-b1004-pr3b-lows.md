@@ -202,7 +202,7 @@ and control below was predicted in writing first and went as predicted.
   not serve. Control, ENOMEM dropped from `dialLacked`: those two rows red, alone. The Windows
   rows (`doctor_direct_media_dial_windows_test.go`, Winsock's and Windows' own errors) compile here
   (`go vet` for Windows) and run only on CI's Windows leg ("Since 2bf909ec" names it). ab02ba38
-  had no CI run of its own, so there they are cross-compiled only; on 2bf909ec gate run
+  had no gate run, so there the Windows rows are cross-compiled only; on 2bf909ec gate run
   46934264325's `test (windows-latest)` (job 143651448764) passed, at the package level (the job
   runs without `-v`, so it names a failing row and never a passing one).
 - **The route's order** (`MetricsServer.metrics`, `metrics.go` 287-288). It asks the path before
@@ -257,9 +257,9 @@ the pass's cap +20/-5); the commit after it changes this record alone.
   exactly `TestADialTheDoctorHadNoResourceForLeavesTheSocketUnverified/a_path_this_user_may_not_reach_(WSAEACCES)`,
   at `serve_direct_media_test.go:348`, "after 1 dials: serves false, note "", hint """ (the doctor
   reading the denial as a socket that does not serve), `cmd/bridge` the only failing package; the
-  `ERROR_ACCESS_DENIED` row passed. On 6003db7a (aa5435a1's fix with this log's earlier text),
+  `ERROR_ACCESS_DENIED` row was not among the failures (the job names failing rows only). On 6003db7a (aa5435a1's fix with this log's earlier text),
   gate run 46964278269's `test (windows-latest)` (job 143760671294) passed, `cmd/bridge`
-  included, at the package level. Here, on both commits, `GOOS=windows go
+  included, at the package level. Here, on 5a67cca1 and aa5435a1, `GOOS=windows go
   vet ./cmd/bridge/` and `GOOS=windows go test -c -o /dev/null ./cmd/bridge/` exit 0, with and
   without the release tags. Off Windows, a control made `dialDenied` answer false: the `EACCES`
   row red alone, "serves false, note "", hint """, the other seven green.
