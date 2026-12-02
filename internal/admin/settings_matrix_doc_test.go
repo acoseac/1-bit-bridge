@@ -101,6 +101,9 @@ func TestMatrixDocMatchesWhatTheHandlerReports(t *testing.T) {
 			// the conditional rows say so in their own status cell.
 			srv.deps.TriggerAutoOptimizeSweep = func() bool { return true }
 			srv.deps.TriggerCadenceRearm = func() {}
+			// The console-LAN switch's save takes only an address the box
+			// offers (backlog B1106): this box holds differentValueFor's.
+			srv.deps.ConsoleLANInterfaces = lanSwitchBox("192.168.77.20/24")
 
 			var resp settingsPatchResponse
 			if code := doJSON(t, srv.Handler(), "PATCH", "/api/settings",

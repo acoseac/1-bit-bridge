@@ -1092,7 +1092,8 @@ func (s *Server) consoleLANSwitchFor(r *http.Request, cfg *config.Config) *conso
 		"adminLANAddress in bridge.yaml, and when the bridge restarts " + consolelan.NoLoginWords + ". " + consolelan.RollbackWarning}
 	if read := s.deps.ConsoleLANInterfaces; read != nil {
 		if ifs, err := read(); err == nil {
-			sw.Choices, sw.Unreadable = consoleLANChoices(ifs, runtime.GOOS), false
+			sw.Choices, _ = consoleLANChoices(ifs, runtime.GOOS, "", nil)
+			sw.Unreadable = false
 		}
 	}
 	sw.Gone = sw.Address != "" && !slices.Contains(sw.Choices, sw.Address)
@@ -1116,7 +1117,7 @@ func (s *Server) consoleLANSwitchFor(r *http.Request, cfg *config.Config) *conso
 // consoleLANChoices is each address of ifs that a reading of the box admits
 // as the home-network socket's (consoleLAN.read), whose family goos holds
 // (consolelan.Decide) and which the field's check takes.
-func consoleLANChoices(ifs []consolelan.Interface, goos string) []string {
+func consoleLANChoices(ifs []consolelan.Interface, goos, _ string, _ func(bool) (consolelan.Table, error)) ([]string, bool) {
 	var out []string
 	read := func() ([]consolelan.Interface, error) { return ifs, nil }
 	for _, in := range ifs {
@@ -1132,5 +1133,5 @@ func consoleLANChoices(ifs []consolelan.Interface, goos string) []string {
 			}
 		}
 	}
-	return out
+	return out, false
 }
