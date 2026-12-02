@@ -232,6 +232,13 @@ carries 9ad35102's behaviour under the seams the tests drive), and the fix, by l
     (the control "an unreadable box said to have lost the address", above), not a red run at
     268761fc.
 
+Three assertions were added after the fixes, each shown red by a control in the runs below:
+the switch checked with the placeholder still chosen sends nothing and says to choose an
+address (`TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff`, `app.js:5278-5279`); an
+off under the variable promises no closure (the same test, `app.js:5294`); and the
+confirmation asks to have the bridge try the address
+(`TestTheSwitchSavesOnItsOwnAndAStaleTabsSaveCannotReopenIt`, `app.js:5283`).
+
 Out of scope, as decided: bridge.yaml's comments and mode, which every console save loses
 ("What a save cannot keep", above).
 

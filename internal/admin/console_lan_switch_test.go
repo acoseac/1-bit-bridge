@@ -862,8 +862,9 @@ func lanSwitchForm(t *testing.T, page string) (values map[string]string, offered
 // against the console's real handler and file: turning it off sends the
 // clear alone and takes the key out of the file, saying what an open page on
 // the home network keeps; turning it on asks first, in the words the page
-// shows (the console's URL, no password over plain HTTP, the rollback the key
-// costs), sends nothing when declined and the address when accepted, and
+// shows (to have the bridge try the console's URL from its next start, no
+// password over plain HTTP, the rollback the key costs), sends nothing when
+// declined and the address when accepted, and
 // then says, read again from the bridge, the address the next start tries;
 // another address is sent as itself; each save that changes the file shows
 // the restart button and names it; and a Save from a tab rendered while the
@@ -898,7 +899,8 @@ func TestTheSwitchSavesOnItsOwnAndAStaleTabsSaveCannotReopenIt(t *testing.T) {
 		!strings.Contains(s.Message, "At its next start the bridge tries to open the console at "+url+".") {
 		t.Errorf("on: %+v", s)
 	}
-	if c := strings.Join(got[2].Confirms, ""); !strings.Contains(c, url) || !strings.Contains(c, consolelan.NoLoginWords) ||
+	if c := strings.Join(got[2].Confirms, ""); !strings.Contains(c, "Have the bridge try this console at "+url+" from its next start?") ||
+		!strings.Contains(c, consolelan.NoLoginWords) ||
 		!strings.Contains(c, consolelan.RollbackWarning) {
 		t.Errorf("on's confirmation: %q", c)
 	}

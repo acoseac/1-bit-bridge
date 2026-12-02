@@ -290,11 +290,13 @@ func TestTheSwitchSavesOneRequestAtATime(t *testing.T) {
 // TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff runs the switch
 // under node, where node is installed: with the file's address gone and one
 // other offered, the select shows its placeholder, so picking that address
-// is a change, which saves it; with none offered, off saves and the switch
-// stays disabled, saying the stop and the start an unsupervised bridge
-// needs; and under BRIDGE_ADMIN_LAN_ADDRESS the confirmation and the save's
-// words name the variable, the confirmation's read again after the off, so
-// it names no address of bridge.yaml's.
+// is a change, which saves it, and the switch checked with the placeholder
+// still chosen sends nothing and says to choose an address; with none
+// offered, off saves and the switch stays disabled, saying the stop and the
+// start an unsupervised bridge needs; and under BRIDGE_ADMIN_LAN_ADDRESS the
+// confirmation and the save's words name the variable, an off promising no
+// closure, the confirmation's read again after the off, so it names no
+// address of bridge.yaml's.
 func TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff(t *testing.T) {
 	t.Run("one other offered", func(t *testing.T) {
 		srv, cfgPath := newLANSwitchServer(t, "", "adminLANAddress: \""+lanSwitchA+"\"\n", lanSwitchBox(lanSwitchB+"/24"))
@@ -305,6 +307,13 @@ func TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff(t *testing.T) {
 		if s := got[0]; !reflect.DeepEqual(s.Sent, []string{`{"adminLANAddress":"` + lanSwitchB + `"}`}) ||
 			s.key(t) != (config.LANKey{State: config.LANKeyAddress, Address: lanSwitchB}) {
 			t.Errorf("moving to the one offered: %+v", s)
+		}
+	})
+	t.Run("on with no address picked", func(t *testing.T) {
+		srv, cfgPath := newLANSwitchServer(t, "", "adminLANAddress: \""+lanSwitchA+"\"\n", lanSwitchBox(lanSwitchB+"/24"))
+		got := runLANSwitch(t, srv, cfgPath, true, nil, []lanSwitchStep{{Kind: "check", On: false, Confirm: true}, {Kind: "check", On: true, Confirm: true}})
+		if s := got[1]; len(s.Sent) != 0 || s.On || !strings.Contains(s.Message, "Choose an address first.") || s.key(t).InFile() {
+			t.Errorf("on with the placeholder chosen: %+v", s)
 		}
 	})
 	t.Run("none offered, unsupervised", func(t *testing.T) {
@@ -322,7 +331,8 @@ func TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff(t *testing.T) {
 			{Kind: "pick", Address: lanSwitchB, Confirm: true},
 			{Kind: "check", On: true, Confirm: true},
 		})
-		if s := got[0]; !strings.Contains(s.Message, "BRIDGE_ADMIN_LAN_ADDRESS sets "+lanSwitchA+" at every start") || s.key(t).InFile() {
+		if s := got[0]; !strings.Contains(s.Message, "BRIDGE_ADMIN_LAN_ADDRESS sets "+lanSwitchA+" at every start") || s.key(t).InFile() ||
+			strings.Contains(s.Message, "keeps working until the bridge restarts") {
 			t.Errorf("off under the variable: %+v", s)
 		}
 		if c := strings.Join(got[2].Confirms, ""); len(got[2].Confirms) != 1 || !strings.Contains(c, "BRIDGE_ADMIN_LAN_ADDRESS sets "+lanSwitchA) ||
