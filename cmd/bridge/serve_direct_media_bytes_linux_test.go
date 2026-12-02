@@ -26,6 +26,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 	"github.com/acoseac/1-bit-bridge/internal/directmedia/directmediafake"
 	"github.com/acoseac/1-bit-bridge/internal/doctor"
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil/fsutiltest"
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 )
@@ -606,6 +607,67 @@ func TestTheDoctorSaysWhatARecordedInstanceBesideASocketNotMadeIs(t *testing.T) 
 	}
 }
 
+// TestABindRefusedOnceTheInstanceIsRecordedKeepsTheRecordAndLetsThePathGo:
+// serve's start takes the lock beside the metrics socket's path, records its
+// instance, finds the path free, and then the bind itself is refused: the
+// socket's directory grants this UID search and no write (0555), the lock
+// file there before and writable, the data dir a directory of its own. What
+// Listen promises there: it makes no socket and answers that it does not
+// serve, saying why once, by the bind's errno and naming no path, so serve's
+// start never says the socket serves; it keeps the record, taking nothing
+// back of what it recorded, so bridge doctor finds this data dir's instance
+// beside a path nothing listens on; and it lets go of the path's lock as it
+// returns, so a later start may take the path. Serve's reading names the
+// metrics socket among what cannot run, and bridge doctor fails the line:
+// the socket does not serve. Root binds whatever the directory's mode, so
+// the case is a non-root one.
+func TestABindRefusedOnceTheInstanceIsRecordedKeepsTheRecordAndLetsThePathGo(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a directory's mode refuses root no bind")
+	}
+	rec := loggingtest.Record(t)
+	dataDir, sockets := t.TempDir(), filepath.Join(shortSocketDir(t), "s")
+	if err := os.Mkdir(sockets, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(sockets, "m.sock")
+	if err := os.WriteFile(socket+".lock", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sockets, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sockets, 0o755) })
+	r, cfg, trust := dmMetricsStart(t, dataDir, socket, true)
+	dmNotServing(t, r, socket)
+	got := rec.Lines("direct media: the metrics socket cannot be made; the eligible class is refused")
+	if len(got) != 1 || !strings.Contains(got[0], "err="+syscall.EACCES.Error()) || strings.Contains(got[0], sockets) {
+		t.Errorf("the start said %q, want once that the bind was refused, by its errno and naming no path", got)
+	}
+	if got := rec.Lines("direct media: the metrics socket serves"); len(got) != 0 {
+		t.Errorf("the start said %q of a socket whose bind was refused", got)
+	}
+	if id := dmRecorded(t, dataDir); len(id) != 32 {
+		t.Errorf("the data dir records %q, want the start's instance kept", id)
+	}
+	lock, err := fsutil.OpenLockFile(sockets, "m.sock.lock")
+	if err == nil {
+		err = fsutil.TryLock(lock)
+		_ = lock.Close()
+	}
+	if err != nil {
+		t.Errorf("the lock beside the path could not be taken once the bind was refused (%v), want it let go", err)
+	}
+	prev := directMediaDoctorTrust
+	directMediaDoctorTrust = trust
+	t.Cleanup(func() { directMediaDoctorTrust = prev })
+	checks := doctorDirectMedia(cfg)(context.Background())
+	if len(checks) != 1 || checks[0].Status != doctor.Fail ||
+		!strings.Contains(checks[0].Summary, "the metrics socket does not serve, so no policy is current") {
+		t.Fatalf("the line is %+v, want a fail: the metrics socket does not serve", checks)
+	}
+}
+
 // answerMetricsRaw puts a listener at path that reads each request's head
 // and answers it with what answer writes, as written.
 func answerMetricsRaw(t *testing.T, path string, answer func(w io.Writer)) {
@@ -913,14 +975,18 @@ func dmServedDocument(t *testing.T, s *directmedia.Snapshot, learned *directmedi
 // TestTheBridgesOwnMetricsDocumentIsReadWholeWithinTheBudget: the metrics
 // socket's own answer, in an ordinary state (a migrated library, its policy
 // current, its library hold active, nothing counted), sent with its length,
-// and in a held state at its widest (sixteen reasons of 64 bytes, every
-// version, generation and epoch at 2^53 - 1, every setting named as unable
-// to run, two owners, the publication facts at their bound and a rollback
-// fact at the widest an int64 is, the longest reasons and elements, the
-// times to the nanosecond), sent chunked, is read whole by bridge doctor and
-// taken for this bridge's: its connection's reads return exactly that one
-// response, which fits the budget with room; each body's length and framing
-// is logged as the measurement of its state.
+// and for a synthetic document wider than any held state serve answers
+// (sixteen reasons of 64 bytes, every version, generation and epoch at
+// 2^53 - 1, every setting named as unable to run, two owners, the
+// publication facts at their bound and a rollback fact at the widest an
+// int64 is, the longest reasons and elements, the times to the nanosecond),
+// sent chunked, is read whole by bridge doctor and taken for this bridge's:
+// its connection's reads return exactly that one response, which fits the
+// budget with room; each body's length and framing is logged as the
+// measurement of its document. The synthetic document is no state serve
+// answers: it names the metrics socket among what cannot run, where serve
+// makes no socket, and the state directory, where serve reads the library
+// hold unknown.
 func TestTheBridgesOwnMetricsDocumentIsReadWholeWithinTheBudget(t *testing.T) {
 	at := time.Date(2026, 11, 30, 12, 34, 56, 123456789, time.UTC)
 	widest := func() (*directmedia.Snapshot, *directmedia.Learned) {
@@ -957,7 +1023,7 @@ func TestTheBridgesOwnMetricsDocumentIsReadWholeWithinTheBudget(t *testing.T) {
 		{"an ordinary state", func() (*directmedia.Snapshot, *directmedia.Learned) {
 			return directmediafake.Migrated(at, directmediafake.Policy(at, 7), directmediafake.Active(at, 2)), nil
 		}, false},
-		{"a held state at its widest", widest, true},
+		{"a synthetic document wider than any held state serve answers", widest, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, learned := c.state()

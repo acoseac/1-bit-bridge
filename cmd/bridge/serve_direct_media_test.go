@@ -5,10 +5,12 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -114,15 +116,7 @@ func directMediaSnapshot() *directmedia.Snapshot {
 // directory's path.
 func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 	uid := 990
-	// Each path absolute on every target, rooted at the working directory's
-	// volume ("/" off Windows), and short enough for sun_path.
-	abs := func(parts ...string) string {
-		root := string(filepath.Separator)
-		if wd, err := os.Getwd(); err == nil && filepath.VolumeName(wd) != "" {
-			root = filepath.VolumeName(wd) + root
-		}
-		return filepath.Join(append([]string{root}, parts...)...)
-	}
+	abs := dmAbs
 	state, music := abs("run", "dm", "state"), abs("srv", "music")
 	hosted := &config.Config{DirectMedia: config.DirectMediaConfig{Enabled: true, StateDir: state, SignerUID: &uid}}
 	mirror := &config.Config{Mirror: config.MirrorConfig{Enabled: true}, DirectMedia: config.DirectMediaConfig{StateDir: state}}
@@ -258,6 +252,93 @@ func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 	}
 	if got := doctorDirectMedia(&config.Config{})(context.Background()); got != nil {
 		t.Errorf("with direct media and the mirror off, the doctor has the line %v", got)
+	}
+}
+
+// dmAbs is the path of parts, absolute on every target: rooted at the
+// working directory's volume ("/" off Windows), and short enough for
+// sun_path.
+func dmAbs(parts ...string) string {
+	root := string(filepath.Separator)
+	if wd, err := os.Getwd(); err == nil && filepath.VolumeName(wd) != "" {
+		root = filepath.VolumeName(wd) + root
+	}
+	return filepath.Join(append([]string{root}, parts...)...)
+}
+
+// TestARootRunOfAMirrorOnlyDoctorClaimsNoMetricsSocket: bridge doctor run
+// as root (UID 0 through its trust seam) over a mirror-only configuration
+// whose every setting can run fails the line for the root run's untrusted
+// state, and its hint says to run the check as the bridge's own user and
+// names no metrics socket, which a mirror-only run never asks; a root run
+// with direct media on keeps the socket in its hint
+// (TestTheDirectMediaLineStatesTheState's root row).
+func TestARootRunOfAMirrorOnlyDoctorClaimsNoMetricsSocket(t *testing.T) {
+	root, signer := 0, 990
+	cfg := &config.Config{Mirror: config.MirrorConfig{Enabled: true}, DirectMedia: config.DirectMediaConfig{
+		StateDir: dmAbs("run", "dm", "state"), SignerSocket: dmAbs("run", "dm", "signer.sock"), SignerUID: &signer,
+		CapabilityHost: "media.example"}}
+	if cannot := cfg.DirectMediaCannotRun(); cannot != nil {
+		t.Fatalf("the mirror-only settings name %v among what cannot run, want none", cannot)
+	}
+	prev := directMediaDoctorTrust
+	directMediaDoctorTrust = directmedia.Trust{BridgeUID: &root}
+	t.Cleanup(func() { directMediaDoctorTrust = prev })
+	checks := doctorDirectMedia(cfg)(context.Background())
+	if len(checks) != 1 || checks[0].Status != doctor.Fail ||
+		!strings.Contains(checks[0].Summary, "the state is untrusted: this process runs as root") {
+		t.Fatalf("the line is %+v, want a fail for the root run's untrusted state", checks)
+	}
+	if hint := checks[0].Hint; !strings.Contains(hint, "run bridge serve, and this check, as the bridge's own user") ||
+		strings.Contains(hint, "metrics socket") {
+		t.Errorf("the hint is %q, want it to say to run the check as the bridge's own user, naming no metrics socket", hint)
+	}
+}
+
+// TestADialTheDoctorHadNoResourceForLeavesTheSocketUnverified: a dial of the
+// metrics socket that fails for want of a file descriptor or buffer space in
+// the doctor's process or its host (EMFILE, ENFILE, ENOBUFS) says, as a path
+// this user may not reach does, that whether the socket serves is not
+// verified, naming the errno and no path, its hint to run the doctor again;
+// a dial refused, or of nothing there, is a socket that does not serve.
+func TestADialTheDoctorHadNoResourceForLeavesTheSocketUnverified(t *testing.T) {
+	const unverified = "whether the metrics socket serves is not verified: "
+	for _, c := range []struct {
+		name   string
+		call   string
+		errno  syscall.Errno
+		serves bool
+		says   string
+	}{
+		{"too many open files in the process", "socket", syscall.EMFILE, true,
+			unverified + "this process could not open a connection to it (" + syscall.EMFILE.Error() + ")"},
+		{"too many open files in the system", "socket", syscall.ENFILE, true,
+			unverified + "this process could not open a connection to it (" + syscall.ENFILE.Error() + ")"},
+		{"no buffer space", "socket", syscall.ENOBUFS, true,
+			unverified + "this process could not open a connection to it (" + syscall.ENOBUFS.Error() + ")"},
+		{"a path this user may not reach", "connect", syscall.EACCES, true, unverified + "this user may not reach its path"},
+		{"nothing listening", "connect", syscall.ECONNREFUSED, false, ""},
+		{"nothing there", "connect", syscall.ENOENT, false, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "m.sock")
+			dialled := 0
+			dial := func(network, address string, _ time.Duration) (net.Conn, error) {
+				dialled++
+				return nil, &net.OpError{Op: "dial", Net: network, Addr: &net.UnixAddr{Name: address, Net: network},
+					Err: os.NewSyscallError(c.call, c.errno)}
+			}
+			serves, note, hint := metricsSocketFound(path, t.TempDir(), dial)
+			if dialled != 1 || serves != c.serves || note != c.says {
+				t.Fatalf("after %d dials: serves %v, note %q; want one dial, serves %v, note %q", dialled, serves, note, c.serves, c.says)
+			}
+			if strings.Contains(note+hint, path) {
+				t.Errorf("the note %q or the hint %q names the socket's path", note, hint)
+			}
+			if c.errno != syscall.EACCES && c.serves && !strings.Contains(hint, "run bridge doctor again") {
+				t.Errorf("the hint is %q, want it to say to run bridge doctor again", hint)
+			}
+		})
 	}
 }
 

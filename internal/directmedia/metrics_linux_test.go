@@ -52,9 +52,12 @@ func startMetrics(t *testing.T, f *directmediafake.Facts, c *dm.Counters, l *dm.
 	return m, ok
 }
 
-// metricsClient is a client that dials the socket by its basename.
+// metricsClient is a client that dials the socket by its basename and
+// follows no redirect, so the status it answers is the first response's.
 func metricsClient() *http.Client {
-	return &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
+	return &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}, Transport: &http.Transport{
 		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
@@ -134,9 +137,11 @@ func TestTheMetricsDocumentIsItsGolden(t *testing.T) {
 }
 
 // TestTheMetricsSocketServesItsOneRouteToItsPeerAlone: the socket is its
-// owner's alone (0600), GET /v1/metrics is its one route (another path 404,
-// another method, HEAD among them, 405 with Allow: GET), and a peer of
-// another UID than the one served is closed unread.
+// owner's alone (0600), GET /v1/metrics is its one route (another path 404
+// as its first response, a spelling a ServeMux would clean or redirect to
+// the route, `//` and a dot segment, and an escaped `/` included; another
+// method, HEAD among them, 405 with Allow: GET), and a peer of another UID
+// than the one served is closed unread.
 func TestTheMetricsSocketServesItsOneRouteToItsPeerAlone(t *testing.T) {
 	metricsDir(t)
 	f := directmediafake.NewFacts(classifyAt, eligibleSnapshot(classifyAt, 7))
@@ -148,8 +153,10 @@ func TestTheMetricsSocketServesItsOneRouteToItsPeerAlone(t *testing.T) {
 	if err != nil || fi.Mode()&fs.ModeSocket == 0 || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("the socket is %v, %v; want a socket of mode 0600", fi.Mode(), err)
 	}
-	if resp, _ := getMetrics(t, http.MethodGet, "/v1/other"); resp.StatusCode != http.StatusNotFound {
-		t.Errorf("another path answered %d", resp.StatusCode)
+	for _, path := range []string{"/v1/other", "/v1//metrics", "//v1/metrics", "/v1/./metrics", "/v1%2Fmetrics", "/v1/metrics/"} {
+		if resp, _ := getMetrics(t, http.MethodGet, path); resp.StatusCode != http.StatusNotFound {
+			t.Errorf("GET %s answered %d first, want 404", path, resp.StatusCode)
+		}
 	}
 	for _, method := range []string{http.MethodPost, http.MethodHead} {
 		if resp, _ := getMetrics(t, method, "/v1/metrics"); resp.StatusCode != http.StatusMethodNotAllowed || resp.Header.Get("Allow") != http.MethodGet {

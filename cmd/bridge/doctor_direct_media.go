@@ -13,6 +13,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/config"
@@ -83,9 +84,11 @@ const asRootAndAsTheBridge = "run bridge doctor as root to verify the metrics so
 // where the document it answers, a 200, carries the instance dataDir's serve
 // recorded (directMediaInstanceFile), read from a regular file of at most
 // metricsReadCap bytes, opened without following a link or waiting on a
-// pipe; and not where nothing listens; where that cannot be told, or the
-// document is another bridge's, it is taken to serve, note saying why, in
-// the words of what the dial did, and hint what to do. It reads one
+// pipe; and not where nothing listens; where that cannot be told (this user
+// may not reach the path, or the dial failed for want of a file descriptor
+// or buffer space here: EMFILE, ENFILE, ENOBUFS), or the document is
+// another bridge's, it is taken to serve, note saying why, in the words of
+// what the dial did, and hint what to do. It reads one
 // response, every byte its connection's reads return counted: the head (the
 // status line, the headers and their blank line) within metricsReadCap
 // bytes; then the body on the wire, a chunked body's size lines, extensions
@@ -101,9 +104,14 @@ const asRootAndAsTheBridge = "run bridge doctor as root to verify the metrics so
 // document built wider than any held state serve answers.
 func metricsSocketFound(path, dataDir string, dial func(network, address string, timeout time.Duration) (net.Conn, error)) (serves bool, note, hint string) {
 	c, err := dial("unix", path, time.Second)
-	if errors.Is(err, fs.ErrPermission) {
+	var errno syscall.Errno
+	switch {
+	case errors.Is(err, fs.ErrPermission):
 		return true, "whether the metrics socket serves is not verified: this user may not reach its path", asRootAndAsTheBridge
-	} else if err != nil {
+	case errors.As(err, &errno) && (errno == syscall.EMFILE || errno == syscall.ENFILE || errno == syscall.ENOBUFS):
+		return true, "whether the metrics socket serves is not verified: this process could not open a connection to it (" + errno.Error() + ")",
+			"run bridge doctor again once this process and the host have file descriptors and buffer space to spare"
+	case err != nil:
 		return false, "", ""
 	}
 	defer c.Close()
@@ -286,8 +294,13 @@ func directMediaCheck(cfg *config.Config, s *directmedia.Snapshot, root bool, re
 	m := s.Marker
 	switch {
 	case m.State == directmedia.StateUntrusted && root:
-		fail("the state is untrusted: this process runs as root, which can prove nothing out of its own reach",
-			"run bridge serve, and this check, as the bridge's own user, which verifies the state's trust: run as root, bridge doctor verifies the metrics socket alone")
+		// Run as root, bridge doctor verifies the metrics socket alone, and
+		// asks it only where direct media is on.
+		hint := "run bridge serve, and this check, as the bridge's own user, which verifies the state's trust"
+		if cfg.DirectMedia.Enabled {
+			hint += ": run as root, bridge doctor verifies the metrics socket alone"
+		}
+		fail("the state is untrusted: this process runs as root, which can prove nothing out of its own reach", hint)
 	case m.State == directmedia.StateUntrusted && m.Reason == directmedia.ReasonUninspectable:
 		fail("the state is untrusted: the "+m.Element+"'s trust could not be established, since it could not be inspected",
 			"the bridge opens each of the state's files as a path and reads its owner, which failed here: check the filesystem the state directory is on")

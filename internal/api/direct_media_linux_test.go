@@ -206,6 +206,9 @@ func TestEachRowOfTheTableIsServedAndCountedInItsClassOnEveryRoute(t *testing.T)
 						if resp.StatusCode != c.status || resp.Header.Get("X-Onebit-Error-Code") != c.code {
 							t.Fatalf("answered %d, code %q; want %d %q", resp.StatusCode, resp.Header.Get("X-Onebit-Error-Code"), c.status, c.code)
 						}
+						if !fx.countsFinal(t) {
+							return
+						}
 						if got := refusedCount(after, want.refusal) - refusedCount(before, want.refusal); got != 1 || totalBytes(after) != totalBytes(before) {
 							t.Errorf("the refusal counted %d, and %d bytes; want 1 and none", got, totalBytes(after)-totalBytes(before))
 						}
@@ -214,13 +217,16 @@ func TestEachRowOfTheTableIsServedAndCountedInItsClassOnEveryRoute(t *testing.T)
 					if resp.StatusCode >= 300 || resp.Header.Get("X-Onebit-Error-Code") != "" {
 						t.Fatalf("answered %d, code %q; want it served", resp.StatusCode, resp.Header.Get("X-Onebit-Error-Code"))
 					}
+					if route.method == http.MethodGet && len(body) == 0 {
+						t.Error("a GET served no body")
+					}
+					if !fx.countsFinal(t) {
+						return
+					}
 					got := classBytes(after, want.class) - classBytes(before, want.class)
 					if got != uint64(len(body)) || totalBytes(after)-totalBytes(before) != got {
 						t.Errorf("counted %d bytes as %s and %d in all, for a body of %d", got, want.class,
 							totalBytes(after)-totalBytes(before), len(body))
-					}
-					if route.method == http.MethodGet && len(body) == 0 {
-						t.Error("a GET served no body")
 					}
 				})
 			}
@@ -261,6 +267,9 @@ func TestTheCountersCountTheBodyBytesEachTransportTook(t *testing.T) {
 			before := metrics()
 			fx.do(c.q)
 			after := metrics()
+			if !fx.countsFinal(t) {
+				return
+			}
 			if got := classBytes(after, c.class) - classBytes(before, c.class); got != c.want || totalBytes(after)-totalBytes(before) != c.want {
 				t.Errorf("counted %d as %s, %d in all; want %d", got, c.class, totalBytes(after)-totalBytes(before), c.want)
 			}
@@ -292,6 +301,9 @@ func TestTheCountersCountTheBodyBytesEachTransportTook(t *testing.T) {
 		// The handler ends once its writes fail; its count is final then.
 		within(t, ended, "the handler's end")
 		got := notMigrated() - before
+		if !fx.countsFinal(t) {
+			return
+		}
 		if got == 0 || got >= dmBigSize || got != uint64(took.n) {
 			t.Errorf("a body the client left counted %d, want the %d its transport took, short of %d", got, took.n, dmBigSize)
 		}
@@ -306,8 +318,11 @@ func TestTheCountersCountTheBodyBytesEachTransportTook(t *testing.T) {
 				fx.do(dmRequest{target: "/v1/download?path=" + dmSmall})
 			}()
 		}
+		// Every worker has returned, so countsFinal reads every one's
+		// result: a request any of them did not see end leaves the sum
+		// uncompared.
 		wg.Wait()
-		if got := notMigrated() - before; got != 8*dmSmallLen {
+		if got := notMigrated() - before; fx.countsFinal(t) && got != 8*dmSmallLen {
 			t.Errorf("eight transfers counted %d, want %d", got, 8*dmSmallLen)
 		}
 	})
@@ -335,6 +350,9 @@ func TestARootAddedBetweenTheResolutionAndTheOpenChangesNothing(t *testing.T) {
 	after := metrics()
 	if resp.StatusCode != http.StatusOK || string(body) != string(goldenBytes(4096, 31)) {
 		t.Fatalf("answered %d with %d bytes, want the mount's file", resp.StatusCode, len(body))
+	}
+	if !fx.countsFinal(t) {
+		return
 	}
 	if got := classBytes(after, directmedia.ClassPreCutoff) - classBytes(before, directmedia.ClassPreCutoff); got != 4096 ||
 		classBytes(after, directmedia.ClassNonR2Source) != classBytes(before, directmedia.ClassNonR2Source) {
