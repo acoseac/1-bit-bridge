@@ -975,21 +975,22 @@ func dmServedDocument(t *testing.T, s *directmedia.Snapshot, learned *directmedi
 // TestTheBridgesOwnMetricsDocumentIsReadWholeWithinTheBudget: the metrics
 // socket's own answer, in an ordinary state (a migrated library, its policy
 // current, its library hold active, nothing counted), sent with its length,
-// and for a synthetic document wider than any held state serve answers
+// and for a synthetic held-state document built for the measurement
 // (sixteen reasons of 64 bytes, every version, generation and epoch at
 // 2^53 - 1, every setting named as unable to run, two owners, the
 // publication facts at their bound and a rollback fact at the widest an
-// int64 is, the longest reasons and elements, the times to the nanosecond),
-// sent chunked, is read whole by bridge doctor and taken for this bridge's:
-// its connection's reads return exactly that one response, which fits the
-// budget with room; each body's length and framing is logged as the
-// measurement of its document. The synthetic document is no state serve
-// answers: it names the metrics socket among what cannot run, where serve
-// makes no socket, and the state directory, where serve reads the library
-// hold unknown.
+// int64 is, the longest reasons and elements, the times to the nanosecond,
+// every counter at zero), sent chunked, is read whole by bridge doctor and
+// taken for this bridge's: its connection's reads return exactly that one
+// response, which fits the budget with room; each body's length and framing
+// is logged as an observation of its document, which bounds nothing a serve
+// may answer (the counters alone, eleven of them at 2^64 - 1, would add 209
+// bytes). Serve never answers the synthetic document whole: it names the
+// metrics socket among what cannot run, where serve makes no socket, and the
+// state directory, where serve reads the library hold unknown.
 func TestTheBridgesOwnMetricsDocumentIsReadWholeWithinTheBudget(t *testing.T) {
 	at := time.Date(2026, 11, 30, 12, 34, 56, 123456789, time.UTC)
-	widest := func() (*directmedia.Snapshot, *directmedia.Learned) {
+	synthetic := func() (*directmedia.Snapshot, *directmedia.Learned) {
 		const big = 1<<53 - 1
 		p := directmediafake.Policy(at, big)
 		p.InventoryGeneration = big
@@ -1023,7 +1024,7 @@ func TestTheBridgesOwnMetricsDocumentIsReadWholeWithinTheBudget(t *testing.T) {
 		{"an ordinary state", func() (*directmedia.Snapshot, *directmedia.Learned) {
 			return directmediafake.Migrated(at, directmediafake.Policy(at, 7), directmediafake.Active(at, 2)), nil
 		}, false},
-		{"a synthetic document wider than any held state serve answers", widest, true},
+		{"a synthetic held-state document", synthetic, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, learned := c.state()

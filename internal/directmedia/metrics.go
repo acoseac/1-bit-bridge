@@ -279,8 +279,11 @@ func (l peerListener) Accept() (net.Conn, error) {
 }
 
 // metrics answers the document at its one path, as the request spells it,
-// and 404 to every other spelling, one a ServeMux would clean and redirect
-// to it (`//`, a dot segment) or decode to it (an escaped `/`) included.
+// and 404 to every other path, asked before the method, so another path is
+// 404 whatever its method and the route's own 405 to any method but GET: a
+// spelling a ServeMux would clean and redirect to the route (`//`, a dot
+// segment) included, and an escaped `/` (`/v1%2Fmetrics`), which a
+// comparison of the decoded URL.Path would take for the route.
 func (m *MetricsServer) metrics(w http.ResponseWriter, r *http.Request) {
 	if r.URL.EscapedPath() != "/v1/metrics" {
 		http.NotFound(w, r)

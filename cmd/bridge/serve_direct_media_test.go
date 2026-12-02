@@ -295,31 +295,44 @@ func TestARootRunOfAMirrorOnlyDoctorClaimsNoMetricsSocket(t *testing.T) {
 	}
 }
 
+// dialFailure is a failure a stub dial of the metrics socket answers: the
+// call that gave it, its errno, and what the doctor's note says the dial
+// lacked ("" for no resource).
+type dialFailure struct {
+	name   string
+	call   string
+	errno  syscall.Errno
+	lacked string
+}
+
 // TestADialTheDoctorHadNoResourceForLeavesTheSocketUnverified: a dial of the
-// metrics socket that fails for want of a file descriptor or buffer space in
-// the doctor's process or its host (EMFILE, ENFILE, ENOBUFS) says, as a path
-// this user may not reach does, that whether the socket serves is not
-// verified, naming the errno and no path, its hint to run the doctor again;
-// a dial refused, or of nothing there, is a socket that does not serve.
+// metrics socket that fails for want of a resource of the doctor's process
+// or its host, by the errors its platform gives for it
+// (dialResourceFailures: EMFILE, ENFILE, ENOBUFS and ENOMEM off Windows,
+// Winsock's and Windows' own there), says first that this process or its
+// host had none of it to spare for a connection to the metrics socket, then
+// that whether it serves is therefore not verified, naming no path, its hint
+// to run the doctor again once there is; a path this user may not reach
+// keeps its own note; a dial refused, or of nothing there, is a socket that
+// does not serve.
 func TestADialTheDoctorHadNoResourceForLeavesTheSocketUnverified(t *testing.T) {
-	const unverified = "whether the metrics socket serves is not verified: "
-	for _, c := range []struct {
-		name   string
-		call   string
-		errno  syscall.Errno
-		serves bool
-		says   string
-	}{
-		{"too many open files in the process", "socket", syscall.EMFILE, true,
-			unverified + "this process could not open a connection to it (" + syscall.EMFILE.Error() + ")"},
-		{"too many open files in the system", "socket", syscall.ENFILE, true,
-			unverified + "this process could not open a connection to it (" + syscall.ENFILE.Error() + ")"},
-		{"no buffer space", "socket", syscall.ENOBUFS, true,
-			unverified + "this process could not open a connection to it (" + syscall.ENOBUFS.Error() + ")"},
-		{"a path this user may not reach", "connect", syscall.EACCES, true, unverified + "this user may not reach its path"},
-		{"nothing listening", "connect", syscall.ECONNREFUSED, false, ""},
-		{"nothing there", "connect", syscall.ENOENT, false, ""},
-	} {
+	type row struct {
+		dialFailure
+		serves     bool
+		says, hint string
+	}
+	var rows []row
+	for _, f := range dialResourceFailures {
+		rows = append(rows, row{f, true,
+			"this process or its host had no " + f.lacked + " to spare for a connection to the metrics socket, so whether it serves is not verified",
+			"run bridge doctor again once this process and its host have " + f.lacked + " to spare"})
+	}
+	rows = append(rows,
+		row{dialFailure{"a path this user may not reach", "connect", syscall.EACCES, ""}, true,
+			"whether the metrics socket serves is not verified: this user may not reach its path", asRootAndAsTheBridge},
+		row{dialFailure{"nothing listening", "connect", syscall.ECONNREFUSED, ""}, false, "", ""},
+		row{dialFailure{"nothing there", "connect", syscall.ENOENT, ""}, false, "", ""})
+	for _, c := range rows {
 		t.Run(c.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "m.sock")
 			dialled := 0
@@ -329,14 +342,12 @@ func TestADialTheDoctorHadNoResourceForLeavesTheSocketUnverified(t *testing.T) {
 					Err: os.NewSyscallError(c.call, c.errno)}
 			}
 			serves, note, hint := metricsSocketFound(path, t.TempDir(), dial)
-			if dialled != 1 || serves != c.serves || note != c.says {
-				t.Fatalf("after %d dials: serves %v, note %q; want one dial, serves %v, note %q", dialled, serves, note, c.serves, c.says)
+			if dialled != 1 || serves != c.serves || note != c.says || hint != c.hint {
+				t.Fatalf("after %d dials: serves %v, note %q, hint %q; want one dial, serves %v, note %q, hint %q",
+					dialled, serves, note, hint, c.serves, c.says, c.hint)
 			}
 			if strings.Contains(note+hint, path) {
 				t.Errorf("the note %q or the hint %q names the socket's path", note, hint)
-			}
-			if c.errno != syscall.EACCES && c.serves && !strings.Contains(hint, "run bridge doctor again") {
-				t.Errorf("the hint is %q, want it to say to run bridge doctor again", hint)
 			}
 		})
 	}

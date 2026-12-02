@@ -140,8 +140,9 @@ func TestTheMetricsDocumentIsItsGolden(t *testing.T) {
 // owner's alone (0600), GET /v1/metrics is its one route (another path 404
 // as its first response, a spelling a ServeMux would clean or redirect to
 // the route, `//` and a dot segment, and an escaped `/` included; another
-// method, HEAD among them, 405 with Allow: GET), and a peer of another UID
-// than the one served is closed unread.
+// method, HEAD among them, 405 with Allow: GET; the path judged first, so
+// POST and HEAD of /v1//metrics are 404, no Allow, no redirect), and a peer
+// of another UID than the one served is closed unread.
 func TestTheMetricsSocketServesItsOneRouteToItsPeerAlone(t *testing.T) {
 	metricsDir(t)
 	f := directmediafake.NewFacts(classifyAt, eligibleSnapshot(classifyAt, 7))
@@ -161,6 +162,10 @@ func TestTheMetricsSocketServesItsOneRouteToItsPeerAlone(t *testing.T) {
 	for _, method := range []string{http.MethodPost, http.MethodHead} {
 		if resp, _ := getMetrics(t, method, "/v1/metrics"); resp.StatusCode != http.StatusMethodNotAllowed || resp.Header.Get("Allow") != http.MethodGet {
 			t.Errorf("%s answered %d, Allow %q; want 405 and GET alone", method, resp.StatusCode, resp.Header.Get("Allow"))
+		}
+		if resp, _ := getMetrics(t, method, "/v1//metrics"); resp.StatusCode != http.StatusNotFound || resp.Header.Get("Allow") != "" {
+			t.Errorf("%s /v1//metrics answered %d first, Allow %q; want 404, the path judged before the method", method,
+				resp.StatusCode, resp.Header.Get("Allow"))
 		}
 	}
 	metricsDir(t)
