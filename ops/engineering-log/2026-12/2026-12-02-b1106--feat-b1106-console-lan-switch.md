@@ -98,3 +98,27 @@ after each save and after each restart.
 
 Production lines against a4d77146 (`git diff --numstat` over the Go, the template and app.js,
 comments included): +190, −0, of a budget of +200, −20.
+
+### Runs on the switch's commit, aa143b3a
+
+The commit after it adds this section alone, so these runs are of the code it records.
+
+- **Negative controls**, sixteen, each an exact-once mutation of the committed files, the
+  failing tests predicted by name before the run, the bytes put back from memory and the tree
+  clean after each; every one went red where predicted: the switch sent by
+  `buildSettingsPayload` with its select named (the stale tab's Save opens the console again);
+  the PATCH's refusal taken out with the page still gated; the socket's half and the posture's
+  half of `consoleLANSwitchable` each taken out; the variable's reason dropped; `restart`
+  reported as `live` (the admin tests, the matrix test and both serve tests); the platform's
+  rule and the socket's reading each skipped in `consoleLANChoices`; the rollback sentence
+  dropped from the warning; the confirmation skipped; off sending the address; the pending line
+  without the running URL; serve handing the console no reading; an unreadable box said to
+  have lost the address; an unchanged value reported `restart`.
+- **The gate** in the build slot: `make fmt` changing nothing, `make vet` and `go vet ./...` for
+  windows, darwin and linux/386, `make docs-check`, `make test P=8 TEST_PKGS='-count=1 ./...'`
+  with node on PATH (94 packages ok in 2,172 s; cmd/bridge 2,134 s, internal/admin 1,656 s),
+  and `make build-all` (38 s).
+- **`-race -count=20`** of the console-LAN tests, in parallel lanes: internal/admin's 55 (its
+  `console_lan*_test.go` files, this switch's included) in 1,720 s, cmd/bridge's 28 (the B989,
+  B1047 and switch tests) as four lanes of five runs, 255 to 265 s each, and
+  internal/consolelan whole, internal/config's and internal/doctor's console-LAN tests, all ok.
