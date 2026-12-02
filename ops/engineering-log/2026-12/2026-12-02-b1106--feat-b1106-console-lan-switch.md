@@ -443,3 +443,42 @@ and cmd/bridge's two serve tests.
 The code alone against main ba960ee7 (`git diff -U0 ba960ee7` over internal's and cmd's Go,
 JavaScript and HTML, tests and `.mjs` files left out, blank and comment lines not counted):
 net +218 (+220, −2), at its cap of +218.
+
+### Runs on the switch offered where it is simple, fd763a72
+
+The commit after it adds this section alone, so these runs are of the code it records.
+
+- **Negative controls**, twenty-eight, each an exact-once mutation of the committed files, the
+  failing tests predicted by name before the run, the bytes put back from memory and the tree
+  clean after each; every one went red where predicted, some also in the tests beside it that
+  read the same answer, none skipped: `BRIDGE_ADMIN_ADDRESS` not read; a variable set to the
+  empty string read as set; bridge.yaml decoded without the next start's validation; the
+  file's reason said as the environment's; port 0 read as the spelling `"0"`; the save
+  refusing an off for the lack of an address; the page offering no off where only that lack
+  stands; an unread Windows table said as a weak one; the choices starting nil (internal/admin
+  and cmd/bridge); the GET leaving an empty list out; the answer corrected by a read of
+  bridge.yaml after the lock (F1); an empty line's going not said, and an empty line read as a
+  line (F6); the confirmed port not checked, the page sending no port, and the page keeping the
+  port it was drawn with; the holder's early refusals keeping the holder's answer; an address
+  the judgment does not offer taken; the redraw keeping the old options, the select shown with
+  none offered, the switch enabled again whatever the judgment says, and a refusal not drawn
+  again (F2); the warning saying the console answers at the next start, and the confirmation
+  asking to open it (F3); Save's payload carrying the checked switch's address (F4); a pick
+  while the switch is off sending a save (F5); the reason not said where the switch cannot
+  move; and the page's switch never disabled by the judgment.
+- **One assertion was added after the fix**: the redraw keeping the old options first passed
+  every test, since no test read the options a redraw drew. fd763a72 has the harness print the
+  options' values and the gone-address cases require the placeholder and the addresses offered
+  now (`TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff`); that control then went red.
+- **The gate** in the build slot: `make fmt` changing nothing, `make vet`,
+  `GOOS=windows go vet ./internal/admin/ ./cmd/bridge/`, `go vet ./...` for windows, darwin
+  and linux/386, `make docs-check`, `make test P=8 TEST_PKGS='-count=1 ./...'` with node on
+  PATH (94 packages ok in 2,104 s; cmd/bridge 2,070 s, internal/admin 1,659 s), and `make build-all` (33 s).
+- **`-race -count=20`** of the tests in the files these commits touched: internal/admin's 25
+  (the switch's three files and the matrix test) as four lanes of five runs, 408 s each,
+  cmd/bridge's 5 (the switch's serve tests and the writers' census) in 186 s, and
+  internal/config's 9 console-LAN tests in 3 s, all ok.
+- **The rule's move**: `scripts/doc-split/verify_moves.py --base 33e5acd9` finds two blocks
+  gone, both rewritten by ccc36385 (the rule's entry, now its line and its long form in
+  `ops/History-rules-auth-tls.md`, and the matrix table, whose `adminLANAddress` row changed),
+  and none of the 38 phrases the repository cites in instruction files broken.
