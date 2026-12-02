@@ -540,6 +540,9 @@ type settingsResponse struct {
 	// checkbox in public mode — Validate would refuse an
 	// enabled toggle anyway).
 	IsPublic bool `json:"isPublic"`
+	// ConsoleLAN is the switch for the console on the home network (backlog
+	// B1106), nil for a request consoleLANSwitchable refuses.
+	ConsoleLAN *consoleLANSwitch `json:"consoleLAN,omitempty"`
 	// DLNAEnabled is the persisted cfg.DLNA.Enabled flag — the
 	// operator opt-in for the UPnP/DLNA server. Restart-required
 	// to take effect (the listener + SSDP advertisers are wired
@@ -2569,6 +2572,7 @@ func deriveEnrichSource(mbBase, caBase string) (source, atlasURL string) {
 func (s *Server) apiSettingsGet(w http.ResponseWriter, r *http.Request) {
 	cfg := s.deps.CfgHolder.Load()
 	resp := settingsResponseFromConfig(cfg, s.deps.IsSupervised)
+	resp.ConsoleLAN = s.consoleLANSwitchFor(r, cfg)
 	// Probe sox availability so the Settings UI can warn before the operator
 	// enables the feature. Cheap (LookPath + a 2 s --version check inside
 	// PrecheckSox); logged-but-swallowed on failure. The JSON API needs only
@@ -2749,6 +2753,11 @@ type settingsPatch struct {
 	// the listener + SSDP advertisers are wired once at `bridge
 	// serve` startup (same rationale as UpscaleEnabled).
 	DLNAEnabled *bool `json:"dlnaEnabled,omitempty"`
+	// AdminLANAddress is the Settings switch's (backlog B1106): the console
+	// also on the home network at this address, "" for none, taken only
+	// where consoleLANSwitchable admits the request. Restart-required:
+	// serve builds the home-network socket's plan once, at its start.
+	AdminLANAddress *string `json:"adminLANAddress,omitempty"`
 }
 
 type settingsPatchResponse struct {
@@ -2817,6 +2826,11 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "managed-setting",
 			"these settings are managed by the control plane on this bridge and cannot be "+
 				"changed here: "+strings.Join(bad, ", "))
+		return
+	}
+	if p.AdminLANAddress != nil && !consoleLANSwitchable(r, s.deps.CfgHolder.Load()) {
+		writeError(w, http.StatusForbidden, "console-lan-loopback-only", "adminLANAddress: only a loopback install's "+
+			"console, on its own machine or through an SSH tunnel to its port, opens or closes it on the home network; nothing was saved")
 		return
 	}
 
@@ -2956,6 +2970,17 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			} else {
 				report.unchanged("adminAddress")
 			}
+		}
+		if p.AdminLANAddress != nil {
+			switch {
+			case *p.AdminLANAddress == next.AdminLANAddress:
+				report.unchanged("adminLANAddress")
+			case next.LANAddressSetByEnvironment():
+				report.restartBecause("adminLANAddress", consoleLANEnvWords)
+			default:
+				report.restart("adminLANAddress")
+			}
+			next.AdminLANAddress = *p.AdminLANAddress
 		}
 		if p.ScanIntervalSec != nil {
 			if *p.ScanIntervalSec != next.ScanIntervalSec {

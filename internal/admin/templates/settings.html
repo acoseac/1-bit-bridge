@@ -622,6 +622,29 @@
         </small>
       </div>
 
+      {{/* The console on the home network (backlog B1106): its own request,
+           never Save's, and offered on a loopback install's own socket alone. */}}
+      {{with .Data.ConsoleLAN}}
+      <div class="field" id="console-lan">
+        <label class="checkbox">
+          <input type="checkbox" role="switch" id="console-lan-on" data-port="{{.Port}}" {{if .Address}}checked{{else if not .Choices}}disabled{{end}}>
+          Open this console on the home network <span class="badge warn">restart</span>
+        </label>
+        {{if or .Address .Choices}}<label>Its address on the home network
+          <select id="console-lan-address">{{if .Gone}}<option selected>{{.Address}}</option>{{end}}{{range .Choices}}<option{{if eq . $.Data.ConsoleLAN.Address}} selected{{end}}>{{.}}</option>{{end}}</select>
+        </label>{{end}}
+        <small class="hint" id="console-lan-warning">{{.Warning}}</small>
+        <small class="hint">
+          {{if and .Gone (not .Unreadable)}}{{.Address}} is not on this box now: choose another address, or turn this off.{{end}}
+          {{if .Unreadable}}This box's network interfaces could not be read, so no address is offered.{{else if not .Choices}}This box holds no home-network address the console could open on: a private IPv4 address, or an IPv6 unique local address, on an interface that is up.{{end}}
+          Turned off, the line leaves bridge.yaml, and the console closes on the home network when the bridge restarts; a page open there keeps working until then.
+          {{.Environment}}
+        </small>
+        {{with .Pending}}<p class="hint warn">{{.}}</p>{{end}}
+        <p class="status" id="console-lan-msg" hidden></p>
+      </div>
+      {{end}}
+
       {{/*
         PR 4 — Tailscale mode dropdown + mDNS checkbox. Both are
         scope-limited by deployment posture:

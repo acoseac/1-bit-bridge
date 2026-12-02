@@ -431,6 +431,11 @@ func TestTheSwitchOffersTheBoxsOwnAddresses(t *testing.T) {
 		{"gone", "adminLANAddress: \"" + lanSwitchA + "\"\n", lanSwitchBox(lanSwitchB + "/24"),
 			lanSwitchShown{Address: lanSwitchA, Choices: []string{lanSwitchB}, Gone: true, Port: "7789"},
 			[]string{lanSwitchA + " is not on this box now", `data-port="7789" checked`, "<option selected>" + lanSwitchA + "</option>"}},
+		// The box unread says nothing of whether it holds the address, and
+		// the switch stays on, so it can be turned off.
+		{"held, the box unreadable", "adminLANAddress: \"" + lanSwitchA + "\"\n", unreadable,
+			lanSwitchShown{Address: lanSwitchA, Gone: true, Unreadable: true, Port: "7789"},
+			[]string{"could not be read", `data-port="7789" checked`, "<option selected>" + lanSwitchA + "</option>"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv, _ := newLANSwitchServer(t, "", c.line, c.read)
@@ -450,6 +455,9 @@ func TestTheSwitchOffersTheBoxsOwnAddresses(t *testing.T) {
 				if !strings.Contains(page, want) {
 					t.Errorf("the page does not say %q", want)
 				}
+			}
+			if gone := strings.Contains(page, "is not on this box now"); gone != (c.want.Gone && !c.want.Unreadable) {
+				t.Errorf("the page says the address is not on the box: %v", gone)
 			}
 		})
 	}

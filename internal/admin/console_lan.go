@@ -1049,6 +1049,88 @@ func (s *Server) apiConsole(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]ConsoleLANState{"lan": s.ConsoleLAN()})
 }
 
-// consoleLANChoices is the Settings switch's choices of a home-network
-// address among ifs on goos (backlog B1106): none yet.
-func consoleLANChoices(_ []consolelan.Interface, _ string) []string { return nil }
+// consoleLANSwitchable reports whether r may see and use the Settings switch
+// for the console on the home network (backlog B1106): a loopback install's
+// request on its own socket, an SSH tunnel to its port included; never the
+// home-network socket's, public mode's (which refuses the key), or where a
+// control plane owns the setting.
+func consoleLANSwitchable(r *http.Request, cfg *config.Config) bool {
+	return cfg != nil && !cfg.IsPublic() && !onLANSocket(r) &&
+		!cfg.Deployment.IsManagedSettingOrImplied(config.ConsoleLANField)
+}
+
+// consoleLANSwitch is the switch: the address the config holds ("" off); the
+// box's addresses the socket could hold (consoleLANChoices), Gone where the
+// one held is not among them, Unreadable where the box could not be read;
+// the console's port; what the variable takes, what runs until a restart
+// applies a save, and what turning it on costs.
+type consoleLANSwitch struct {
+	Address     string   `json:"address"`
+	Choices     []string `json:"choices,omitempty"`
+	Gone        bool     `json:"gone,omitempty"`
+	Unreadable  bool     `json:"unreadable,omitempty"`
+	Port        string   `json:"port"`
+	Environment string   `json:"environment,omitempty"`
+	Pending     string   `json:"pending,omitempty"`
+	Warning     string   `json:"-"`
+}
+
+// consoleLANEnvWords is what the switch and its save say where
+// BRIDGE_ADMIN_LAN_ADDRESS set the address at the start.
+var consoleLANEnvWords = func() string {
+	_, clear := consolelan.SourceWords(consolelan.SourceEnvironment, "", "")
+	return "BRIDGE_ADMIN_LAN_ADDRESS set this address at the bridge's start and sets it again at the next, " +
+		"whatever bridge.yaml says: " + clear
+}()
+
+// consoleLANSwitchFor is r's switch, nil where consoleLANSwitchable refuses.
+func (s *Server) consoleLANSwitchFor(r *http.Request, cfg *config.Config) *consoleLANSwitch {
+	if !consoleLANSwitchable(r, cfg) {
+		return nil
+	}
+	sw := &consoleLANSwitch{Address: cfg.AdminLANAddress, Unreadable: true, Warning: "Turned on, it saves " +
+		"adminLANAddress in bridge.yaml, and when the bridge restarts " + consolelan.NoLoginWords + ". " + consolelan.RollbackWarning}
+	if read := s.deps.ConsoleLANInterfaces; read != nil {
+		if ifs, err := read(); err == nil {
+			sw.Choices, sw.Unreadable = consoleLANChoices(ifs, runtime.GOOS), false
+		}
+	}
+	sw.Gone = sw.Address != "" && !slices.Contains(sw.Choices, sw.Address)
+	admin := cfg.AdminAddress
+	if admin == "" {
+		admin = config.DefaultAdminAddress
+	}
+	_, sw.Port, _ = net.SplitHostPort(admin)
+	if cfg.LANAddressSetByEnvironment() {
+		sw.Environment = consoleLANEnvWords
+	}
+	if run := s.ConsoleLAN(); run.Address != sw.Address {
+		sw.Pending = "Saved, not in effect yet: the bridge applies it when it restarts."
+		if run.State == ConsoleLANListening {
+			sw.Pending = "Saved, not in effect yet: until the bridge restarts, the console stays open on the home network at " + run.URL + "."
+		}
+	}
+	return sw
+}
+
+// consoleLANChoices is each address of ifs that a reading of the box admits
+// as the home-network socket's (consoleLAN.read), whose family goos holds
+// (consolelan.Decide) and which the field's check takes.
+func consoleLANChoices(ifs []consolelan.Interface, goos string) []string {
+	var out []string
+	read := func() ([]consolelan.Interface, error) { return ifs, nil }
+	for _, in := range ifs {
+		for _, p := range in.Addrs {
+			a := p.Addr().Unmap().WithZone("")
+			c := &consoleLAN{plan: ConsoleLANPlan{Address: a, Read: read}}
+			if _, err := consolelan.Decide(goos, a.Is6()); err != nil ||
+				config.ValidateConsoleLANAddress(config.ConsoleLANField, a.String(), "") != nil {
+				continue
+			}
+			if _, err := c.read(); err == nil {
+				out = append(out, a.String())
+			}
+		}
+	}
+	return out
+}

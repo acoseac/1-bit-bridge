@@ -5261,6 +5261,54 @@ function buildSettingsPayload(form, fd, enrichBases) {
   return body;
 }
 
+// The console on the home network (backlog B1106): its switch sends a request
+// of its own, never Save's payload, so a stale tab's Save cannot open it again.
+function wireConsoleLANSwitch() {
+  const on = document.getElementById("console-lan-on");
+  if (!on) return;
+  const pick = document.getElementById("console-lan-address");
+  const msg = document.getElementById("console-lan-msg");
+  let saved = { on: on.checked, at: pick ? pick.value : "" };
+  const undo = () => {
+    on.checked = saved.on;
+    if (pick) pick.value = saved.at;
+  };
+  const put = async () => {
+    const at = on.checked && pick ? pick.value : "";
+    const url = consoleLANURL(at, on.dataset.port);
+    const warning = document.getElementById("console-lan-warning")?.textContent.trim() || "";
+    if (at && !confirm("Open this console at " + url + "?\n\n" + warning)) return undo();
+    setDisabled(on, true);
+    try {
+      const r = await API.patch("/api/settings", { adminLANAddress: at });
+      saved = { on: on.checked, at: pick ? pick.value : "" };
+      const f = r?.fields?.adminLANAddress || {};
+      const restartBtn = document.getElementById("restart-btn");
+      let text = at ? "Saved: the console opens at " + url + " when the bridge restarts."
+        : "Saved: the console closes on the home network when the bridge restarts; a page open there keeps working until then.";
+      if (f.status === "unchanged") text = "Nothing to save: bridge.yaml says this already.";
+      if (f.reason) text += " " + f.reason + ".";
+      showMsg(msg, "warn", text + (r?.restartRequired && restartBtn ? " Restart now is at the foot of this page." : ""));
+      if (r?.restartRequired) {
+        markRestartPending(true);
+        if (restartBtn) restartBtn.hidden = false;
+      }
+    } catch (err) {
+      undo();
+      showMsg(msg, "err", "Save failed: " + err.message);
+    } finally {
+      setDisabled(on, false);
+    }
+  };
+  on.addEventListener("change", put);
+  pick?.addEventListener("change", () => (on.checked ? put() : undefined));
+}
+
+// consoleLANURL is the console's URL at address a and port.
+function consoleLANURL(a, port) {
+  return "http://" + (a.includes(":") ? "[" + a + "]" : a) + ":" + port;
+}
+
 function initSettings() {
   initSettingsTabs();
   // Hide control-plane-owned settings before anything else wires them:
@@ -5455,6 +5503,7 @@ function initSettings() {
   });
 
   restartBtn?.addEventListener("click", () => requestBridgeRestart(restartBtn, msg, ""));
+  wireConsoleLANSwitch();
 
   // Audio-quality + audio-analysis tiles are driven by the SSE
   // `upscale` / `analysis` events (applyUpscaleStats / applyAnalysisStats)
