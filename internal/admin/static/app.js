@@ -5267,7 +5267,7 @@ function wireConsoleLANSwitch() {
   const on = document.getElementById("console-lan-on");
   if (!on) return;
   const pick = document.getElementById("console-lan-address");
-  const msg = document.getElementById("console-lan-msg");
+  const msg = document.getElementById("console-lan-status");
   let saved = { on: on.checked, at: pick ? pick.value : "" };
   const undo = () => {
     on.checked = saved.on;
@@ -5275,20 +5275,27 @@ function wireConsoleLANSwitch() {
   };
   const put = async () => {
     const at = on.checked && pick ? pick.value : "";
+    if (on.checked && !at) showMsg(msg, "err", "Choose an address first.");
+    if (on.checked && !at) return undo();
     const url = consoleLANURL(at, on.dataset.port);
     const warning = document.getElementById("console-lan-warning")?.textContent.trim() || "";
-    if (at && !confirm("Open this console at " + url + "?\n\n" + warning)) return undo();
+    const envWords = document.getElementById("console-lan-env")?.textContent.trim();
+    if (at && !confirm("Have the bridge try this console at " + url + " from its next start?\n\n" + warning + (envWords ? "\n\n" + envWords : ""))) return undo();
     setDisabled(on, true);
+    if (pick) setDisabled(pick, true); // one save at a time
     try {
       const r = await API.patch("/api/settings", { adminLANAddress: at });
-      saved = { on: on.checked, at: pick ? pick.value : "" };
+      saved = { on: at !== "", at: at || saved.at };
       const f = r?.fields?.adminLANAddress || {};
       const restartBtn = document.getElementById("restart-btn");
-      let text = at ? "Saved: the console opens at " + url + " when the bridge restarts."
-        : "Saved: the console closes on the home network when the bridge restarts; a page open there keeps working until then.";
-      if (f.status === "unchanged") text = "Nothing to save: bridge.yaml says this already.";
+      const now = (await API.get("/api/settings").catch(() => null))?.consoleLAN;
+      const env = document.getElementById("console-lan-env");
+      if (env && now) env.textContent = now.environment || "";
+      let text = at || f.reason ? "Saved." : "Saved; a page open on the home network keeps working until the bridge restarts.";
+      if (f.status === "unchanged") text = "Nothing changed in bridge.yaml.";
       if (f.reason) text += " " + f.reason + ".";
-      showMsg(msg, "warn", text + (r?.restartRequired && restartBtn ? " Restart now is at the foot of this page." : ""));
+      const how = restartBtn?.dataset.supervised === "true" ? " Restart now is at the foot of this page." : " Stop now is at the foot of this page; then start the bridge again.";
+      showMsg(msg, "warn", text + " " + (now?.status || "") + (r?.restartRequired && restartBtn ? how : ""));
       if (r?.restartRequired) {
         markRestartPending(true);
         if (restartBtn) restartBtn.hidden = false;
@@ -5297,7 +5304,8 @@ function wireConsoleLANSwitch() {
       undo();
       showMsg(msg, "err", "Save failed: " + err.message);
     } finally {
-      setDisabled(on, false);
+      setDisabled(on, !saved.on && !pick);
+      if (pick) setDisabled(pick, false);
     }
   };
   on.addEventListener("change", put);

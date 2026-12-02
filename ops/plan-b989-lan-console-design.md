@@ -178,7 +178,8 @@ value alone does not show (§2.7), is read apart, by `config.LANKeyOf`.
    Superseded on 2026-12-02 by backlog B1106, at the owner's request: the PATCH takes
    `adminLANAddress` from the Settings page's switch, from a loopback install's own socket alone
    (an SSH tunnel to its port included), never from the LAN socket or public mode, through the
-   field's check, applied at restart (`ops/settings-apply-semantics.md`, its row; the record is
+   field's check and to an address the switch offers, applied at restart
+   (`ops/settings-apply-semantics.md`, its row; the record is
    `ops/engineering-log/2026-12/2026-12-02-b1106--feat-b1106-console-lan-switch.md`).
 3. **The runtime config** holds it, and nothing reads it there (§2.4).
 4. **`bridge init`.** `--admin-address` is unchanged: a loopback run's must name a loopback host

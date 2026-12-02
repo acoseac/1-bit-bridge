@@ -2909,7 +2909,8 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		dsdRenderFlipped bool
 		dsdRenderOn      bool
 	)
-	updateErr := s.deps.CfgHolder.Update(s.deps.CfgPath, func(next *config.Config) error {
+	var lanBefore config.LANKey // bridge.yaml's adminLANAddress line as the turn found it, for the answer alone
+	updateErr := s.deps.CfgHolder.UpdateChecked(s.deps.CfgPath, func(next *config.Config, check func() error) error {
 		if p.LibraryName != nil {
 			// Trimmed and without its control characters, read as runes
 			// (config.CleanTypedLibraryName, backlog B744), as Load serves a
@@ -2976,9 +2977,16 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			case *p.AdminLANAddress == next.AdminLANAddress:
 				report.unchanged("adminLANAddress")
 			case next.LANAddressSetByEnvironment():
-				report.restartBecause("adminLANAddress", consoleLANEnvWords)
+				report.restartBecause("adminLANAddress", consoleLANEnvWords())
 			default:
 				report.restart("adminLANAddress")
+			}
+			// Asked through a value no address writes, so an explicit write is
+			// the holder's conflict over another writer's line (refuseMerge).
+			lanBefore, next.AdminLANAddress = consoleLANFileKey(s.deps.CfgPath), "-"
+			var outside *config.ChangedOutsideError
+			if err := check(); errors.As(err, &outside) && outside.Kind == config.OutsideConflict {
+				return err
 			}
 			next.AdminLANAddress = *p.AdminLANAddress
 		}
@@ -3606,11 +3614,20 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 				report.live("customEndpoints")
 			}
 		}
+		if p.AdminLANAddress != nil {
+			if sw := s.consoleLANSwitchFor(r, next); sw == nil || sw.Gone {
+				return &cfgAbort{status: http.StatusBadRequest, code: "validate",
+					msg: "adminLANAddress: not an address this box offers the console on now: choose one the Settings page lists"}
+			}
+		}
 		return nil
 	})
 	if updateErr != nil {
 		writeCfgUpdateErr(w, updateErr)
 		return
+	}
+	if p.AdminLANAddress != nil && consoleLANFileKey(s.deps.CfgPath) == lanBefore {
+		report.unchanged("adminLANAddress") // what the save committed: under the variable, the file's own line (B761)
 	}
 
 	// Fire hot-reload side effects AFTER persisting + publishing

@@ -910,13 +910,13 @@ type Deps struct {
 	// Transitions INTO cli/tsnet still require restart (auto-
 	// pilot + listener composition need a clean boot).
 	TailscaleDisable func()
-	// ConsoleLANInterfaces reads the box's interfaces, whole or failing, and
-	// ConsoleLANHostTable Windows' interface table of a family, serve's own,
-	// for the Settings switch's choices of a home-network address on
-	// ConsoleLANGOOS ("" this platform; backlog B1106); nil reads offer none.
+	// ConsoleLANInterfaces reads the box's interfaces, whole or failing
+	// (serve's lan reading), for the Settings switch's choices of a
+	// home-network address (backlog B1106); nil offers none.
 	ConsoleLANInterfaces func() ([]consolelan.Interface, error)
-	ConsoleLANHostTable  func(ipv6 bool) (consolelan.Table, error)
-	ConsoleLANGOOS       string
+	// ConsoleLANHostTable and ConsoleLANGOOS are serve's Windows table and platform ("" this one) for them.
+	ConsoleLANHostTable func(ipv6 bool) (consolelan.Table, error)
+	ConsoleLANGOOS      string
 
 	// UPnPUpstream is the admin-side gateway to the upstream
 	// MediaServer feature (bridge PR E). Wired to an adapter around

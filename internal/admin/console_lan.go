@@ -1,11 +1,13 @@
 package admin
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"runtime"
 	"slices"
 	"strconv"
@@ -1063,7 +1065,8 @@ func consoleLANSwitchable(r *http.Request, cfg *config.Config) bool {
 // box's addresses the socket could hold (consoleLANChoices), Gone where the
 // one held is not among them, Unreadable where the box could not be read;
 // the console's port; what the variable takes, what runs until a restart
-// applies a save, and what turning it on costs.
+// applies a save, what bridge.yaml says, what the next start does and why no
+// address is offered (Status), and what turning it on costs.
 type consoleLANSwitch struct {
 	Address     string   `json:"address"`
 	Choices     []string `json:"choices,omitempty"`
@@ -1071,17 +1074,23 @@ type consoleLANSwitch struct {
 	Unreadable  bool     `json:"unreadable,omitempty"`
 	Port        string   `json:"port"`
 	Environment string   `json:"environment,omitempty"`
-	Pending     string   `json:"pending,omitempty"`
+	Status      string   `json:"status"`
 	Warning     string   `json:"-"`
 }
 
 // consoleLANEnvWords is what the switch and its save say where
 // BRIDGE_ADMIN_LAN_ADDRESS set the address at the start.
-var consoleLANEnvWords = func() string {
-	_, clear := consolelan.SourceWords(consolelan.SourceEnvironment, "", "")
-	return "BRIDGE_ADMIN_LAN_ADDRESS set this address at the bridge's start and sets it again at the next, " +
-		"whatever bridge.yaml says: " + clear
-}()
+func consoleLANEnvWords() string {
+	return "BRIDGE_ADMIN_LAN_ADDRESS sets " + os.Getenv("BRIDGE_ADMIN_LAN_ADDRESS") + " at every start of this bridge, whatever bridge.yaml says"
+}
+
+// consoleLANFileKey is bridge.yaml's adminLANAddress line as its bytes hold
+// it now (config.LANKeyOf): the switch's words and answer, never its save.
+func consoleLANFileKey(path string) config.LANKey {
+	raw, _ := os.ReadFile(path)
+	k, _ := config.LANKeyOf(raw)
+	return k
+}
 
 // consoleLANSwitchFor is r's switch, nil where consoleLANSwitchable refuses.
 func (s *Server) consoleLANSwitchFor(r *http.Request, cfg *config.Config) *consoleLANSwitch {
@@ -1090,9 +1099,13 @@ func (s *Server) consoleLANSwitchFor(r *http.Request, cfg *config.Config) *conso
 	}
 	sw := &consoleLANSwitch{Address: cfg.AdminLANAddress, Unreadable: true, Warning: "Turned on, it saves " +
 		"adminLANAddress in bridge.yaml, and when the bridge restarts " + consolelan.NoLoginWords + ". " + consolelan.RollbackWarning}
+	if a, err := netip.ParseAddr(sw.Address); err == nil {
+		sw.Address = a.String() // as the choices and the socket write it, whatever the file's spelling
+	}
+	var tableUnread bool
 	if read := s.deps.ConsoleLANInterfaces; read != nil {
 		if ifs, err := read(); err == nil {
-			sw.Choices, _ = consoleLANChoices(ifs, runtime.GOOS, "", nil)
+			sw.Choices, tableUnread = consoleLANChoices(ifs, cmp.Or(s.deps.ConsoleLANGOOS, runtime.GOOS), cfg.AdminAddress, s.deps.ConsoleLANHostTable)
 			sw.Unreadable = false
 		}
 	}
@@ -1102,36 +1115,63 @@ func (s *Server) consoleLANSwitchFor(r *http.Request, cfg *config.Config) *conso
 		admin = config.DefaultAdminAddress
 	}
 	_, sw.Port, _ = net.SplitHostPort(admin)
+	key, tries := consoleLANFileKey(s.deps.CfgPath), ""
 	if cfg.LANAddressSetByEnvironment() {
-		sw.Environment = consoleLANEnvWords
+		src := map[bool]string{false: consolelan.SourceEnvironment, true: consolelan.SourceBoth}[key.InFile()]
+		_, clear := consolelan.SourceWords(src, string(key.State), key.Address)
+		sw.Environment, tries = consoleLANEnvWords()+": "+clear+".", os.Getenv("BRIDGE_ADMIN_LAN_ADDRESS")
+	}
+	sw.Status = map[config.LANKeyState]string{config.LANKeyAbsent: "bridge.yaml has no adminLANAddress line.",
+		config.LANKeyEmpty: "bridge.yaml's adminLANAddress line is empty.", config.LANKeyAddress: "bridge.yaml's adminLANAddress is " +
+			key.Address + ".", config.LANKeyNotAnAddress: "bridge.yaml's adminLANAddress does not read as an address."}[key.State]
+	switch tries = cmp.Or(tries, key.Address); {
+	case tries != "":
+		sw.Status += " At its next start the bridge tries to open the console at http://" + net.JoinHostPort(tries, sw.Port) + "."
+	case key.State == config.LANKeyNotAnAddress:
+		sw.Status += " Its next start refuses bridge.yaml."
+	default:
+		sw.Status += " At its next start the console answers on this machine only."
 	}
 	if run := s.ConsoleLAN(); run.Address != sw.Address {
-		sw.Pending = "Saved, not in effect yet: the bridge applies it when it restarts."
 		if run.State == ConsoleLANListening {
-			sw.Pending = "Saved, not in effect yet: until the bridge restarts, the console stays open on the home network at " + run.URL + "."
+			sw.Status += " Until the bridge restarts it also answers at " + run.URL + "."
 		}
+	}
+	switch {
+	case config.PortZero(sw.Port):
+		sw.Status += " adminAddress names port 0, which the system picks at each start: give the console a fixed port, above, and restart before this switch can open it."
+	case sw.Unreadable:
+		sw.Status += " This box's network interfaces could not be read, so no address is offered."
+	case len(sw.Choices) == 0:
+		sw.Status += " This box holds no home-network address the console could open on: a private IPv4 address, or an IPv6 unique local address, on an interface that is up."
+	case sw.Gone:
+		sw.Status += " " + sw.Address + " is not one this box offers now: choose another address, or turn this off."
+	}
+	if tableUnread {
+		sw.Status += " Windows' interface table could not be read here, so the bridge checks at its restart that every interface keeps the strong host model."
 	}
 	return sw
 }
 
 // consoleLANChoices is each address of ifs that a reading of the box admits
 // as the home-network socket's (consoleLAN.read), whose family goos holds
-// (consolelan.Decide) and which the field's check takes.
-func consoleLANChoices(ifs []consolelan.Interface, goos, _ string, _ func(bool) (consolelan.Table, error)) ([]string, bool) {
-	var out []string
+// (consolelan.Decide, on Windows by table: one unread offers what Decide
+// admits, the second answer) and which the field's check takes beside admin.
+func consoleLANChoices(ifs []consolelan.Interface, goos, admin string, table func(bool) (consolelan.Table, error)) (out []string, tableUnread bool) {
 	read := func() ([]consolelan.Interface, error) { return ifs, nil }
 	for _, in := range ifs {
 		for _, p := range in.Addrs {
 			a := p.Addr().Unmap().WithZone("")
-			c := &consoleLAN{plan: ConsoleLANPlan{Address: a, Read: read}}
-			if _, err := consolelan.Decide(goos, a.Is6()); err != nil ||
-				config.ValidateConsoleLANAddress(config.ConsoleLANField, a.String(), "") != nil {
+			hold, err := consolelan.Decide(goos, a.Is6())
+			c := &consoleLAN{hold: hold, plan: ConsoleLANPlan{Address: a, Read: read, HostTable: table}}
+			if err != nil ||
+				config.ValidateConsoleLANAddress(config.ConsoleLANField, a.String(), admin) != nil {
 				continue
 			}
-			if _, err := c.read(); err == nil {
-				out = append(out, a.String())
+			if _, err := c.read(); err == nil || reasonOf(err) == consolelan.ReasonHostModelUnreadable {
+				out, tableUnread = append(out, a.String()), tableUnread || err != nil
 			}
 		}
 	}
-	return out, false
+	return out, tableUnread
 }

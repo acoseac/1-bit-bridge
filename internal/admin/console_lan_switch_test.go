@@ -406,8 +406,10 @@ func lanSwitchValueForms(v string) []string {
 // BRIDGE_ADMIN_LAN_ADDRESS set the address at the start, over a file with
 // no key, with an address or with an empty key, the switch says so and what
 // turning it off takes; a save of another setting writes the file's own
-// value back, never the variable's; and the switch's own save is restart
-// with the variable named.
+// value back, never the variable's; and the switch's off is answered by what
+// it did to bridge.yaml: an address taken out is restart with the variable
+// named, since it sets its own again at the next start, and a file that held
+// none is unchanged.
 func TestTheSwitchSaysWhenTheEnvironmentHoldsTheAddress(t *testing.T) {
 	for _, c := range []struct {
 		name, line string
@@ -433,7 +435,12 @@ func TestTheSwitchSaysWhenTheEnvironmentHoldsTheAddress(t *testing.T) {
 				t.Errorf("another setting's save left the file's key %+v, want %+v", k, c.file)
 			}
 			got := lanSwitchPatch(t, srv, nil, testConsoleHost, "", map[string]any{"adminLANAddress": ""})
-			if got.code != http.StatusOK || got.field.Status != applyRestart || !strings.Contains(got.field.Reason, "BRIDGE_ADMIN_LAN_ADDRESS") {
+			want := applyUnchanged
+			if c.file.InFile() {
+				want = applyRestart
+			}
+			if got.code != http.StatusOK || got.field.Status != want || got.restart != c.file.InFile() ||
+				c.file.InFile() != strings.Contains(got.field.Reason, "BRIDGE_ADMIN_LAN_ADDRESS") {
 				t.Fatalf("off: %+v", got)
 			}
 			if k := lanSwitchKey(t, cfgPath); k.InFile() {

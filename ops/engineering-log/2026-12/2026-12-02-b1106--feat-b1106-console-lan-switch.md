@@ -2,6 +2,8 @@
 
 Branch `feat/b1106-console-lan-switch`, from main a4d77146. Commit 268761fc holds the tests, the
 seam they drive and the matrix row, the next commit the switch, its rule and this record.
+Commit 04cf665e holds the tests of what that switch got wrong and the seams they drive, the
+commit after it the fixes, their rule and "What the first switch got wrong", below.
 
 ### The request
 
@@ -13,8 +15,9 @@ box (the Pi) that person has the file only over SSH.
 
 ### What the switch is
 
-- **One field of the settings PATCH**, `adminLANAddress` (`settingsPatch`), through
-  `CfgHolder.Update` like every other: the managed-field refusal reaches it by reflection, the
+- **One field of the settings PATCH**, `adminLANAddress` (`settingsPatch`), through the
+  holder's turn like every other (`CfgHolder.UpdateChecked`, since the fixes below, for the
+  holder's check): the managed-field refusal reaches it by reflection, the
   report says `restart` or `unchanged`, and the matrix in `ops/settings-apply-semantics.md` has
   its row, which `TestMatrixDocMatchesWhatTheHandlerReports` drives. `""` is off: the field is
   `omitempty`, so the save writes no key, the line itself gone, and the doctors'
@@ -29,39 +32,43 @@ box (the Pi) that person has the file only over SSH.
   `adminLANAddress` is hidden and refused as every managed field is.
 - **The check is init's**: Validate's `validateConsoleLAN`, which calls
   `config.ValidateConsoleLANAddress`, the function `bridge init` checks its flag with. A
-  refusal is 400 `validate`, naming the field and never the value. The save takes any address
-  that check takes, as the file and the flag do: whether the box holds it is runtime state,
-  which the socket reports (`waiting`, `address_not_on_this_box`), and Validate is a shape
-  check.
+  refusal is 400 `validate`, naming the field and never the value. Validate stays a shape
+  check, and the file and the flag take any address it takes; the switch's save takes, past
+  it, only an address the switch offers in the save's own turn (below, item 4).
 - **Restart-bound, both ways.** Serve builds the socket's plan once, from its boot snapshot
   (`consoleLANPlanFor`), and B989 has no live rebind; making one would change the listener's
   lifecycle beyond B989's, which the brief's exit forbids. After an off the socket serves until
   the bridge stops, a page open on it included; after an on it binds at the next start, or
   says `waiting` where the box does not hold the address then, and binds at a later reading
   once it does. The page says a restart applies it, what an open page keeps until then, and,
-  once saved, what runs until the restart (`Pending`, read from the socket's state).
+  read again after each save, what bridge.yaml holds, the address the next start tries and
+  what answers until the restart (`Status`, the socket's state among it).
 - **The environment.** Where `BRIDGE_ADMIN_LAN_ADDRESS` set the address at the start, the switch
-  says so and what turning it off takes (`consolelan.SourceWords`' words for the variable), and
-  its save's reason names the variable: it sets the address again at the next start. A save
+  says so, with the variable's address and what turning it off takes by what bridge.yaml holds
+  (`consolelan.SourceWords`, by the file's line), and its save's reason names the variable and
+  its address: it sets it again at every start. A save
   of any other setting writes the file's own value, never the variable's (B761's rule,
   `filedEnvValues`); over an empty key that value writes no key, as any console save of B989's
   drops an empty key (the plan's §2.5, item 6).
 - **The choices** are the box's addresses that a reading admits as the socket's
   (`consoleLANChoices`): each address goes through the socket's own `consoleLAN.read` (held
   once, on an interface up and running, neither loopback nor point-to-point, with a network),
-  `consolelan.Decide` for the platform (macOS holds no IPv6 address) and the field's check.
-  Serve hands the console its reading (`admin.Deps.ConsoleLANInterfaces`, the plan's seam).
-  None, or a box that cannot be read, offers no address and the switch cannot be turned on; an
-  address the file holds that is not among them is shown and selected (`Gone`), the switch
-  still on, so it can be turned off or moved. On Windows the strong host table is not judged
-  here: the socket's state says it at the restart.
+  `consolelan.Decide` for the platform (macOS holds no IPv6 address), under the hold it gives,
+  and the field's check beside the configured admin address. Serve hands the console its
+  reading and its Windows table (`admin.Deps.ConsoleLANInterfaces`, `ConsoleLANHostTable`, the
+  plan's seams). None, or a box that cannot be read, offers no address and the switch cannot
+  be turned on; an address the file holds that is not among them is said as status (`Gone`),
+  never a choice, the switch still on, so it can be turned off or moved.
 - **Never part of Save.** The switch's controls have no name, so neither FormData nor
   `buildSettingsPayload` sees them, and `wireConsoleLANSwitch` sends a request of its own on a
   deliberate change: the address after a confirmation in the page's words (the URL,
   `consolelan.NoLoginWords`, `consolelan.RollbackWarning`), or the clear. A Save from a tab
   rendered while the switch was on cannot open the console again after another tab closed it.
-- **What a save cannot keep**: comments in bridge.yaml. Every console save marshals the config
-  whole, as it always has (B761's rule refuses re-encoding through a `yaml.Node`).
+- **What a save cannot keep**: comments in bridge.yaml, and its mode. Every console save
+  marshals the config whole, as it always has (B761's rule refuses re-encoding through a
+  `yaml.Node`), and stages it through `os.CreateTemp`, so the file lands 0600 whatever mode it
+  had (`internal/config/lock.go:546`). Both are every console save's, which the switch does not
+  change; they are left for a later item.
 
 ### Red first
 
@@ -97,7 +104,8 @@ after each save and after each restart.
 ### The budget
 
 Production lines against a4d77146 (`git diff --numstat` over the Go, the template and app.js,
-comments included): +190, −0, of a budget of +200, −20.
+comments included): +190, −0, of a budget of +200, −20. The fixes, against 9ad35102: +114, −39,
+of a budget of +120, −40.
 
 ### Runs on the switch's commit, aa143b3a
 
@@ -122,3 +130,120 @@ The commit after it adds this section alone, so these runs are of the code it re
   `console_lan*_test.go` files, this switch's included) in 1,720 s, cmd/bridge's 28 (the B989,
   B1047 and switch tests) as four lanes of five runs, 255 to 265 s each, and
   internal/consolelan whole, internal/config's and internal/doctor's console-LAN tests, all ok.
+
+### What the first switch got wrong
+
+Each item says what 9ad35102 did, the test that fails there by assertion (at 04cf665e, which
+carries 9ad35102's behaviour under the seams the tests drive), and the fix, by line.
+
+1. **Under `BRIDGE_ADMIN_LAN_ADDRESS` the page promised what the next start does not do.** It
+   said the variable's words for the variable alone, whatever bridge.yaml held, so over a file
+   with an address its advice (unset the variable and restart) opened the console at the
+   file's address; and an off's message said the console closed at the restart, which the
+   variable opens again. The switch now says, by bridge.yaml's line as its bytes hold it
+   (`consoleLANFileKey`, `internal/admin/console_lan.go:1089`), what the file holds, the
+   address the next start tries and what unsetting the variable does (`:1118-1134`), a line
+   that does not read as an address as one the next start refuses without the variable, never
+   by its value; the save's reason names the variable and its address (`:1083`,
+   `internal/admin/handlers_api.go:2980`); an off's message promises nothing where that reason
+   is given (`internal/admin/static/app.js:5294`); and the confirmation asks to have the bridge
+   try the address from its next start, never says it will answer there, since the bind can
+   still fail (`app.js:5283`). `TestTheSwitchSaysWhatBridgeYAMLAndTheVariableEachDo`,
+   `TestAnInvalidLineTheVariableMasksIsSaidWithoutItsValue` and
+   `TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff`'s case under the variable.
+2. **The answer was the live value's, which the variable overlays.** A save that left
+   bridge.yaml's line as it was could answer `restart`: under the variable B761 writes the
+   file's own line back where the save leaves the variable's value (`filedEnvValues`,
+   `internal/config/runtime.go:496`), and an off over a file with no line changes nothing. The
+   turn's answer is kept, and corrected by what the save committed: the line is read in the
+   save's turn and after it, and one as it was answers `unchanged`
+   (`handlers_api.go:2986`, `:3629-3631`). `TestTheSwitchSaysWhatBridgeYAMLAndTheVariableEachDo`
+   saves the variable's address over the file's, starts without the variable, and saves the
+   same address twice; `TestTheSwitchSaysWhenTheEnvironmentHoldsTheAddress`'s off over a file
+   with no line now expects `unchanged`, a change made with the fix, shown red at 04cf665e's
+   tree (its two cases whose file holds no line, answered `restart`).
+3. **An off answered `unchanged` over another writer's line.** With the bridge started off and
+   an address written into the file since, an off compared `""` with the holder's `""`, and
+   the holder's merge (B535) kept that writer's address for the next start. An explicit write
+   of the line, off or on, is now asked through the holder's own conflict rule with a value no
+   address writes (`refuseMerge`, `handlers_api.go:2984-2991`): a line another writer changed
+   since the bridge read it is 500 `save-config`, naming the setting and no value, the line
+   kept. `TestAnExplicitWriteOverAnotherWritersLineIsRefusedAndLeavesIt` edits the file
+   without loading it into the holder.
+4. **The save took any address the field's check took**: one the box does not hold, one on a
+   tunnel, or any while the box could not be read, each of which opens the console wherever it
+   later becomes eligible. The save now takes only an address the switch offers in its own
+   turn, the choices read again (the switch's own `Gone`, `handlers_api.go:3617-3622`), 400
+   `validate` naming no value; off is always taken. `TestASaveTakesOnlyAnAddressTheSwitchOffers`;
+   the matrix test's box now offers its probe address (`internal/admin/settings_matrix_doc_test.go:106`), and the
+   rule's "Don't … ask the save whether the box holds the address" is replaced in the fix's
+   commit.
+5. **Port 0 was a spelling.** The choices were judged beside the default admin address, so an
+   install on port 0 offered addresses whose URL ended in `:0`, which the save then refused;
+   and the field's check compared the port with `"0"` while Validate reads it as a number, so
+   `:00` passed it. One numeric check, `config.PortZero` (`internal/config/console_lan.go:143`),
+   is the field's (`:136`) and the page's (`console_lan.go:1141`), and the choices are judged
+   beside the configured admin address (`:1108`, `:1168`).
+   `TestAPortZeroInstallIsOfferedNothingAndToldWhy`, and `:00` in
+   `TestTheSwitchRefusesWhatInitRefusesAndNamesNoValue`.
+6. **Windows' choices skipped the strong host table.** The choices dropped the hold
+   `consolelan.Decide` gave and read the box with no table, so on Windows they offered
+   addresses the restart's hold refuses. They now read it under that hold with serve's table
+   (`console_lan.go:1165-1166`, `admin.Deps.ConsoleLANHostTable`,
+   `cmd/bridge/main.go:6684-6685`); a table that cannot be read offers what `Decide` admits
+   and the page says the bridge checks the hold at its restart (`console_lan.go:1150-1152`).
+   `TestWindowsChoicesAreJudgedWithItsTable`.
+7. **A gone address stayed selectable.** The file's address the box no longer offers was a
+   selected option, so after an off the page could turn the switch on there again; and with it
+   gone and one other offered, the browser selected that one, so picking it fired no change.
+   It is now status, never a choice, the choices behind a placeholder
+   (`internal/admin/templates/settings.html:634`, `app.js:5278-5279`); with none offered, off
+   saves and the switch stays disabled (`app.js:5307`). `TestTheSwitchOffersTheBoxsOwnAddresses`
+   and `TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff`.
+8. **Two saves could overlap.** Only the switch was disabled while a save was out: a pick sent
+   a second request, each recorded the select's value at its answer, and a failure could put
+   back an address never saved. Both controls are disabled while a save is out, and a save that
+   lands keeps the address it sent (`app.js:5284-5288`). `TestTheSwitchSavesOneRequestAtATime`.
+9. **Equivalent IPv6 spellings.** An address the file spells at length was compared as text with
+   the box's short form, so it read as gone and as waiting for a restart. The switch's address
+   is netip's form (`console_lan.go:1102-1104`). `TestAnEquivalentSpellingIsTheSameAddress`.
+10. **The restart words.** The message pointed at Restart now whatever the page's button said;
+    an unsupervised bridge's says Stop now, and then a start (`app.js:5297-5298`).
+    `TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff`'s unsupervised case.
+11. **The page's lines after a save.** The pending line, the gone hint and the variable's words
+    were rendered once and went stale after a save; the page now reads its words again from the
+    bridge after each save (`app.js:5291-5293`), the status in one line
+    (`settings.html:641`). `TestTheSwitchSavesOnItsOwnAndAStaleTabsSaveCannotReopenIt` reads it
+    after each save.
+12. **The page's wiring.** The form-level test calls `wireConsoleLANSwitch` and Save's payload
+    builder itself; `TestTheSettingsPageWiresTheSwitch` pins the two calls `initSettings`
+    makes, and is green at 9ad35102 by design.
+13. **The refusal test** now checks that no spelling of a refused value, the address in it
+    unmapped included, is named, and that the live config is as it was after each refusal
+    (`TestTheSwitchRefusesWhatInitRefusesAndNamesNoValue`).
+14. **The first commit's red-first record**: `TestTheSwitchOffersTheBoxsOwnAddresses`' case of a
+    held address with the box unreadable, and its assertion that such a page does not say the
+    address left the box, first appear in aa143b3a, so that behaviour has control evidence only
+    (the control "an unreadable box said to have lost the address", above), not a red run at
+    268761fc.
+
+Out of scope, as decided: bridge.yaml's comments and mode, which every console save loses
+("What a save cannot keep", above).
+
+### Red first, for the fixes
+
+Commit 04cf665e carries the tests and the seams they drive (`admin.Deps.ConsoleLANHostTable` and
+`ConsoleLANGOOS`, `consoleLANChoices` taking the admin address and the table) with 9ad35102's
+behaviour. There `go test ./internal/admin/` fails by assertion in fourteen tests:
+`TestTheSwitchSaysWhatBridgeYAMLAndTheVariableEachDo`,
+`TestAnInvalidLineTheVariableMasksIsSaidWithoutItsValue`,
+`TestAnExplicitWriteOverAnotherWritersLineIsRefusedAndLeavesIt`,
+`TestASaveTakesOnlyAnAddressTheSwitchOffers`, `TestAPortZeroInstallIsOfferedNothingAndToldWhy`,
+`TestWindowsChoicesAreJudgedWithItsTable`, `TestAnEquivalentSpellingIsTheSameAddress`,
+`TestTheSwitchSavesOneRequestAtATime`, `TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff`,
+`TestTheSwitchRefusesWhatInitRefusesAndNamesNoValue`, `TestTheSwitchOffersTheBoxsOwnAddresses`,
+`TestTheChoicesAreWhatTheSocketsReadingAdmits`, `TestTheSwitchSaysWhatItOpensBeforeItOpens` and
+`TestTheSwitchSavesOnItsOwnAndAStaleTabsSaveCannotReopenIt`; `TestTheSettingsPageWiresTheSwitch`
+passes there, and cmd/bridge's console-LAN tests and the source guards pass. The env test's
+changed off (item 2) was run at 04cf665e's tree from `git archive`, this test file copied in:
+its two cases whose file holds no line fail by assertion, the third passes.

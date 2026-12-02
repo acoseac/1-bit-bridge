@@ -630,18 +630,15 @@
           <input type="checkbox" role="switch" id="console-lan-on" data-port="{{.Port}}" {{if .Address}}checked{{else if not .Choices}}disabled{{end}}>
           Open this console on the home network <span class="badge warn">restart</span>
         </label>
-        {{if or .Address .Choices}}<label>Its address on the home network
-          <select id="console-lan-address">{{if .Gone}}<option selected>{{.Address}}</option>{{end}}{{range .Choices}}<option{{if eq . $.Data.ConsoleLAN.Address}} selected{{end}}>{{.}}</option>{{end}}</select>
+        {{if .Choices}}<label>Its address on the home network
+          <select id="console-lan-address"><option value="">Choose an address</option>{{range .Choices}}<option{{if eq . $.Data.ConsoleLAN.Address}} selected{{end}}>{{.}}</option>{{end}}</select>
         </label>{{end}}
         <small class="hint" id="console-lan-warning">{{.Warning}}</small>
         <small class="hint">
-          {{if and .Gone (not .Unreadable)}}{{.Address}} is not on this box now: choose another address, or turn this off.{{end}}
-          {{if .Unreadable}}This box's network interfaces could not be read, so no address is offered.{{else if not .Choices}}This box holds no home-network address the console could open on: a private IPv4 address, or an IPv6 unique local address, on an interface that is up.{{end}}
-          Turned off, the line leaves bridge.yaml, and the console closes on the home network when the bridge restarts; a page open there keeps working until then.
-          {{.Environment}}
+          Turned off, the line leaves bridge.yaml; unless BRIDGE_ADMIN_LAN_ADDRESS sets an address, the console then closes on the home network when the bridge restarts, and a page open there keeps working until then.
         </small>
-        {{with .Pending}}<p class="hint warn">{{.}}</p>{{end}}
-        <p class="status" id="console-lan-msg" hidden></p>
+        {{with .Environment}}<p class="hint warn" id="console-lan-env">{{.}}</p>{{end}}
+        <p class="status" id="console-lan-status">{{.Status}}</p>
       </div>
       {{end}}
 
