@@ -259,3 +259,33 @@ behaviour. There `go test ./internal/admin/` fails by assertion in fourteen test
 passes there, and cmd/bridge's console-LAN tests and the source guards pass. The env test's
 changed off (item 2) was run at 04cf665e's tree from `git archive`, this test file copied in:
 its two cases whose file holds no line fail by assertion, the third passes.
+
+### Runs on the fixes, 9e542a95
+
+The commit after it adds this section alone, so these runs are of the code it records.
+
+- **Negative controls**, thirty, each an exact-once mutation of the committed files, the
+  failing tests predicted by name before the run, the bytes put back from memory and the tree
+  clean after each; every one went red where predicted and nowhere else, none skipped: the
+  variable's words blind to bridge.yaml's line, the next start's address blind to the
+  variable, and the reason without its address; the answer left to the turn; the holder's
+  conflict not asked; the offered-only check dropped; port 0 read as the spelling `"0"`, the
+  page silent on it, and the choices judged beside the default admin address; the Windows
+  table dropped from the choices' reading, in the console and through serve, and an unread
+  table offering nothing; serve handing the console no table, or no platform; the gone
+  address a selected choice again; the select live while a save is out, a landed save keeping
+  the page's address, and the switch enabled again with nothing offered; the restart words
+  blind to supervision; the status, or the variable's words, not read again after a save, and
+  the confirmation without the variable's words; the placeholder sending an off; the address
+  compared as the file spells it; the page silent on an unread table, on a gone address, on
+  what answers until the restart and on a file with no line; the confirmation saying the
+  console opens; and an off under the variable promising the page's end.
+- **The gate** in the build slot: `make fmt` changing nothing, `make vet`,
+  `GOOS=windows go vet ./internal/admin/ ./cmd/bridge/`, `go vet ./...` for windows, darwin
+  and linux/386, `make docs-check`, `make test P=8 TEST_PKGS='-count=1 ./...'` with node on
+  PATH (94 packages ok in 2,097 s; cmd/bridge 2,063 s, internal/admin 1,643 s), and
+  `make build-all` (33 s).
+- **`-race -count=20`** of the tests in the files these fixes touched: internal/admin's 20
+  (the switch's two files and the matrix test) as four lanes of five runs, 315 s each,
+  cmd/bridge's 5 (the switch's serve tests and the writers' census) in 186 s, and
+  internal/config's 9 console-LAN tests, all ok.
