@@ -1078,6 +1078,23 @@ type consoleLANSwitch struct {
 	Warning     string   `json:"-"`
 }
 
+// The reasons the switch is not offered, or a save of it is refused (backlog
+// B1106), one sentence each, naming no value: the environment's, the file's
+// and the port's refuse an off too; the five after them are the lack of an
+// address, which an off is never refused for; the last is a save's whose
+// confirmation named another port than the next start's.
+const (
+	lanWhyEnv      = "The environment sets this; change it where the service starts."
+	lanWhyFile     = "bridge.yaml cannot be read as a file, or its next start would refuse it: correct it first."
+	lanWhyPortZero = "The console's port is 0, which the system picks at each start: give it a fixed port, above, and restart."
+	lanWhyUnread   = "This box's network interfaces could not be read, so no address is offered."
+	lanWhyTable    = "Windows' interface table could not be read, so no address is offered."
+	lanWhyHost     = "Not every interface keeps Windows' strong host model, so no address is offered."
+	lanWhyPlatform = "This platform cannot hold the console to the interface of an address this box holds, so no address is offered."
+	lanWhyNone     = "This box holds no home-network address the console could open on, on an interface that is up."
+	lanWhyPort     = "The console's port changed since this page showed it: confirm the address again."
+)
+
 // consoleLANEnvWords is what the switch and its save say where
 // BRIDGE_ADMIN_LAN_ADDRESS set the address at the start.
 func consoleLANEnvWords() string {
@@ -1102,13 +1119,14 @@ func (s *Server) consoleLANSwitchFor(r *http.Request, cfg *config.Config) *conso
 	if a, err := netip.ParseAddr(sw.Address); err == nil {
 		sw.Address = a.String() // as the choices and the socket write it, whatever the file's spelling
 	}
-	var tableUnread bool
+	var why string
 	if read := s.deps.ConsoleLANInterfaces; read != nil {
 		if ifs, err := read(); err == nil {
-			sw.Choices, tableUnread = consoleLANChoices(ifs, cmp.Or(s.deps.ConsoleLANGOOS, runtime.GOOS), cfg.AdminAddress, s.deps.ConsoleLANHostTable)
+			sw.Choices, why = consoleLANChoices(ifs, cmp.Or(s.deps.ConsoleLANGOOS, runtime.GOOS), cfg.AdminAddress, s.deps.ConsoleLANHostTable)
 			sw.Unreadable = false
 		}
 	}
+	tableUnread := why == lanWhyTable
 	sw.Gone = sw.Address != "" && !slices.Contains(sw.Choices, sw.Address)
 	admin := cfg.AdminAddress
 	if admin == "" {
@@ -1157,7 +1175,7 @@ func (s *Server) consoleLANSwitchFor(r *http.Request, cfg *config.Config) *conso
 // as the home-network socket's (consoleLAN.read), whose family goos holds
 // (consolelan.Decide, on Windows by table: one unread offers what Decide
 // admits, the second answer) and which the field's check takes beside admin.
-func consoleLANChoices(ifs []consolelan.Interface, goos, admin string, table func(bool) (consolelan.Table, error)) (out []string, tableUnread bool) {
+func consoleLANChoices(ifs []consolelan.Interface, goos, admin string, table func(bool) (consolelan.Table, error)) (out []string, why string) {
 	read := func() ([]consolelan.Interface, error) { return ifs, nil }
 	for _, in := range ifs {
 		for _, p := range in.Addrs {
@@ -1169,9 +1187,12 @@ func consoleLANChoices(ifs []consolelan.Interface, goos, admin string, table fun
 				continue
 			}
 			if _, err := c.read(); err == nil || reasonOf(err) == consolelan.ReasonHostModelUnreadable {
-				out, tableUnread = append(out, a.String()), tableUnread || err != nil
+				out = append(out, a.String())
+				if err != nil {
+					why = lanWhyTable
+				}
 			}
 		}
 	}
-	return out, tableUnread
+	return out, why
 }

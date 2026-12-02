@@ -1616,6 +1616,13 @@ type Server struct {
 	// and set before the server serves anything, as the fields above are.
 	testSettingsWriteWaits func()
 
+	// testAfterSettingsSave, when set, runs in a settings PATCH once the
+	// holder's update has returned, its file lock let go, and before the
+	// answer is written: the window another writer's edit of bridge.yaml can
+	// land in after the save (backlog B1106). Tests only: nil in production,
+	// and set before the server serves anything, as the fields above are.
+	testAfterSettingsSave func()
+
 	// testNow, when set, is the clock the smart mixes' views read to mark
 	// the Christmas family out of season (now). Tests only: nil in
 	// production, where it is time.Now, and set before the server serves

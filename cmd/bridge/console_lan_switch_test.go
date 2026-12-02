@@ -225,7 +225,8 @@ func TestTheSettingsSwitchOpensTheConsoleOnTheHomeNetworkAtTheNextStart(t *testi
 // TestServeJudgesTheSwitchsChoicesWithItsOwnTable: serve hands the Settings
 // switch its own reading of the box, its platform and its Windows interface
 // table (admin.Deps), so on Windows the switch offers the box's address only
-// while every interface keeps the strong host model.
+// while every interface keeps the strong host model, and an empty list where
+// one is weak.
 func TestServeJudgesTheSwitchsChoicesWithItsOwnTable(t *testing.T) {
 	t.Setenv("BRIDGE_ADMIN_LAN_ADDRESS", "")
 	for _, c := range []struct {
@@ -234,7 +235,7 @@ func TestServeJudgesTheSwitchsChoicesWithItsOwnTable(t *testing.T) {
 		want  []string
 	}{
 		{"every interface strong", consolelan.Table{{Index: 41}}, []string{serveLANAddr}},
-		{"one interface weak", consolelan.Table{{Index: 41, WeakHostReceive: true}}, nil},
+		{"one interface weak", consolelan.Table{{Index: 41, WeakHostReceive: true}}, []string{}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			adminLn := holdAdmin(t)

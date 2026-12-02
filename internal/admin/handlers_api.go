@@ -3626,6 +3626,9 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		writeCfgUpdateErr(w, updateErr)
 		return
 	}
+	if h := s.testAfterSettingsSave; h != nil {
+		h()
+	}
 	if p.AdminLANAddress != nil && consoleLANFileKey(s.deps.CfgPath) == lanBefore {
 		report.unchanged("adminLANAddress") // what the save committed: under the variable, the file's own line (B761)
 	}
