@@ -625,8 +625,8 @@ func TestTheSwitchSaysWhatItOpensBeforeItOpens(t *testing.T) {
 // step has read the switch while it waits (and has shown another address in
 // the select, as a stale DOM would), or answered 500 without reaching the
 // bridge. After each step it prints the bodies sent and their URLs, the
-// confirmations' text, the switch, whether its select is hidden, the port it
-// would confirm, its status line, whether the restart button shows, what it
+// confirmations' text, the switch, whether its select is hidden and the values
+// of the options it was last drawn with, the port it would confirm, its status line, whether the restart button shows, what it
 // read while the PATCH waited, and the config file's text.
 const lanSwitchRun = `
 function lanSwitchEl(id, props) {
@@ -717,7 +717,7 @@ for (const step of input.steps) {
   const status = lanSwitchEls.get("console-lan-status");
   out.push({ sent: lanSwitchSent.map((b) => JSON.stringify(b)), urls: lanSwitchURLs.slice(), confirms: lanSwitchConfirms.slice(),
     on: on.checked, onDisabled: on.disabled, address: pick ? pick.value : "", pickHidden: pick ? pick.hidden : false,
-    port: on.dataset.port, message: status.textContent, statusClass: status.className,
+    options: pick ? pick.options.map((o) => o.value) : [], port: on.dataset.port, message: status.textContent, statusClass: status.className,
     restartShown: !lanSwitchEls.get("restart-btn").hidden, during,
     file: await (await import("node:fs/promises")).readFile(input.cfgPath, "utf8") });
 }
@@ -748,6 +748,7 @@ type lanSwitchStepShown struct {
 	OnDisabled   bool     `json:"onDisabled"`
 	Address      string   `json:"address"`
 	PickHidden   bool     `json:"pickHidden"`
+	Options      []string `json:"options"`
 	Port         string   `json:"port"`
 	Message      string   `json:"message"`
 	StatusClass  string   `json:"statusClass"`

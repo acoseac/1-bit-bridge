@@ -421,13 +421,15 @@ func TestTheSwitchSavesOneRequestAtATime(t *testing.T) {
 // TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff runs the switch
 // under node: with the file's address gone and one other offered, the select
 // shows its placeholder, so picking that address is a change, which saves
-// it, and the switch checked with the placeholder still chosen sends nothing
+// it, the select drawn again with that address alone behind the placeholder,
+// and the switch checked with the placeholder still chosen sends nothing
 // and says to choose an address; with none offered, off saves and the switch
 // can then no longer be moved, saying the stop and the start an unsupervised
 // bridge needs; and the switch draws itself again from the bridge after every
 // answer, a refusal's included: the last address gone before an off reaches
 // the save's turn or after the save, or before an on, leaves the switch off,
-// unmovable and with no address to choose, and a pick while the switch is off
+// unmovable and with no address to choose, its select drawn again with the
+// placeholder alone, and a pick while the switch is off
 // sends nothing.
 func TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff(t *testing.T) {
 	t.Run("one other offered", func(t *testing.T) {
@@ -437,7 +439,8 @@ func TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff(t *testing.T) {
 		}
 		got := runLANSwitch(t, srv, cfgPath, true, nil, []lanSwitchStep{{Kind: "pick", Address: lanSwitchB, Confirm: true}})
 		if s := got[0]; !reflect.DeepEqual(s.Sent, []string{`{"adminLANAddress":"` + lanSwitchB + `"}`}) ||
-			s.key(t) != (config.LANKey{State: config.LANKeyAddress, Address: lanSwitchB}) {
+			s.key(t) != (config.LANKey{State: config.LANKeyAddress, Address: lanSwitchB}) ||
+			!reflect.DeepEqual(s.Options, []string{"", lanSwitchB}) || s.Address != lanSwitchB {
 			t.Errorf("moving to the one offered: %+v", s)
 		}
 	})
@@ -479,7 +482,7 @@ func TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff(t *testing.T) {
 			}
 			got := runLANSwitchOn(t, srv, cfgPath, state, nil, c.steps)
 			last := got[len(got)-1]
-			if last.On || !last.OnDisabled || !last.PickHidden || last.key(t).InFile() {
+			if last.On || !last.OnDisabled || !last.PickHidden || !reflect.DeepEqual(last.Options, []string{""}) || last.key(t).InFile() {
 				t.Errorf("the switch after the last address went: %+v", last)
 			}
 			if len(got) > 1 && (len(got[0].Sent) != 0 || !strings.Contains(last.Message, "Save failed: "+lanWhyNone)) {
