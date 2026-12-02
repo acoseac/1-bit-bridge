@@ -201,8 +201,10 @@ and control below was predicted in writing first and went as predicted.
   connect's, by the verdict, "serves false, note """: bc384f45 took ENOMEM for a socket that does
   not serve. Control, ENOMEM dropped from `dialLacked`: those two rows red, alone. The Windows
   rows (`doctor_direct_media_dial_windows_test.go`, Winsock's and Windows' own errors) compile here
-  (`go vet` for Windows) and run only on CI's Windows leg ("Since 2bf909ec" names it). No native
-  run of ab02ba38 or 2bf909ec is on record here: on those SHAs they are cross-compiled only.
+  (`go vet` for Windows) and run only on CI's Windows leg ("Since 2bf909ec" names it). ab02ba38
+  had no CI run of its own, so there they are cross-compiled only; on 2bf909ec gate run
+  46934264325's `test (windows-latest)` (job 143651448764) passed, at the package level (the job
+  runs without `-v`, so it names a failing row and never a passing one).
 - **The route's order** (`MetricsServer.metrics`, `metrics.go` 287-288). It asks the path before
   the method, so `POST` and `HEAD` of `/v1//metrics` answer 404 and the route's own `POST` and
   `HEAD` 405 with `Allow: GET`; `TestTheMetricsSocketServesItsOneRouteToItsPeerAlone` asserts
@@ -247,14 +249,17 @@ the pass's cap +20/-5); the commit after it changes this record alone.
   measured here. For the same reason no Windows row stands for a path with no socket: neither
   source names the error Winsock gives an AF_UNIX connect there, so that row runs off Windows
   only.
-- **The red, and where it runs.** On 5a67cca1 the Windows `WSAEACCES` row is expected to fail
-  on "serves false", the doctor reading the denial as a socket that does not serve, while the
-  `ERROR_ACCESS_DENIED` row passes; on aa5435a1 both pass. That run is CI's: the Windows
-  leg is the `cross-platform` job, `test (windows-latest)` in `.github/workflows/gate.yml`
-  (638-747), which runs `go vet` and then `go test -tags ts_omit_webclient,ts_omit_debugeventbus
-  -timeout 30m ./...` without `-v`: every package, `cmd/bridge` among them, its output naming a
-  failing row and never a passing one. No native run of either SHA is on record here: on a SHA
-  without one the Windows rows are cross-compiled only. Here, on both commits, `GOOS=windows go
+- **The red, and where it runs.** The Windows leg is the `cross-platform` job, `test
+  (windows-latest)` in `.github/workflows/gate.yml` (638-747), which runs `go vet` and then `go
+  test -tags ts_omit_webclient,ts_omit_debugeventbus -timeout 30m ./...` without `-v`: every
+  package, `cmd/bridge` among them, its output naming a failing row and never a passing one.
+  5a67cca1 (the rows alone) was pushed by itself: gate run 46959155250, job 143741907096, failed
+  exactly `TestADialTheDoctorHadNoResourceForLeavesTheSocketUnverified/a_path_this_user_may_not_reach_(WSAEACCES)`,
+  at `serve_direct_media_test.go:348`, "after 1 dials: serves false, note "", hint """ (the doctor
+  reading the denial as a socket that does not serve), `cmd/bridge` the only failing package; the
+  `ERROR_ACCESS_DENIED` row passed. On 6003db7a (aa5435a1's fix with this log's earlier text),
+  gate run 46964278269's `test (windows-latest)` (job 143760671294) passed, `cmd/bridge`
+  included, at the package level. Here, on both commits, `GOOS=windows go
   vet ./cmd/bridge/` and `GOOS=windows go test -c -o /dev/null ./cmd/bridge/` exit 0, with and
   without the release tags. Off Windows, a control made `dialDenied` answer false: the `EACCES`
   row red alone, "serves false, note "", hint """, the other seven green.
