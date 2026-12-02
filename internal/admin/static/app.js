@@ -5262,59 +5262,54 @@ function buildSettingsPayload(form, fd, enrichBases) {
 }
 
 // The console on the home network (backlog B1106): its switch sends a request
-// of its own, never Save's payload, so a stale tab's Save cannot open it again.
+// of its own, never Save's payload, so a stale tab's Save cannot open it again,
+// carrying the console's port it confirmed, one at a time, and draws itself
+// again from the bridge after every answer, a refusal's included.
 function wireConsoleLANSwitch() {
   const on = document.getElementById("console-lan-on");
   if (!on) return;
   const pick = document.getElementById("console-lan-address");
   const msg = document.getElementById("console-lan-status");
   let saved = { on: on.checked, at: pick ? pick.value : "" };
-  const undo = () => {
-    on.checked = saved.on;
-    if (pick) pick.value = saved.at;
-  };
+  const undo = (why) => { on.checked = saved.on; if (pick) pick.value = saved.at; if (why) showMsg(msg, "err", why); };
   const put = async () => {
     const at = on.checked && pick ? pick.value : "";
-    if (on.checked && !at) showMsg(msg, "err", "Choose an address first.");
-    if (on.checked && !at) return undo();
-    const url = consoleLANURL(at, on.dataset.port);
-    const warning = document.getElementById("console-lan-warning")?.textContent.trim() || "";
-    const envWords = document.getElementById("console-lan-env")?.textContent.trim();
-    if (at && !confirm("Have the bridge try this console at " + url + " from its next start?\n\n" + warning + (envWords ? "\n\n" + envWords : ""))) return undo();
+    if (on.checked && !at) return undo("Choose an address first.");
+    const url = "http://" + (at.includes(":") ? "[" + at + "]" : at) + ":" + on.dataset.port;
+    if (at && !confirm("Have the bridge try this console at " + url + " from its next start?\n\n" + (document.getElementById("console-lan-warning")?.textContent.trim() || ""))) return undo();
     setDisabled(on, true);
     if (pick) setDisabled(pick, true); // one save at a time
+    let text, kind = "warn";
     try {
-      const r = await API.patch("/api/settings", { adminLANAddress: at });
-      saved = { on: at !== "", at: at || saved.at };
+      const r = await API.patch("/api/settings?consoleLANPort=" + on.dataset.port, { adminLANAddress: at });
       const f = r?.fields?.adminLANAddress || {};
       const restartBtn = document.getElementById("restart-btn");
-      const now = (await API.get("/api/settings").catch(() => null))?.consoleLAN;
-      const env = document.getElementById("console-lan-env");
-      if (env && now) env.textContent = now.environment || "";
-      let text = at || f.reason ? "Saved." : "Saved; a page open on the home network keeps working until the bridge restarts.";
-      if (f.status === "unchanged") text = "Nothing changed in bridge.yaml.";
-      if (f.reason) text += " " + f.reason + ".";
-      const how = restartBtn?.dataset.supervised === "true" ? " Restart now is at the foot of this page." : " Stop now is at the foot of this page; then start the bridge again.";
-      showMsg(msg, "warn", text + " " + (now?.status || "") + (r?.restartRequired && restartBtn ? how : ""));
-      if (r?.restartRequired) {
-        markRestartPending(true);
-        if (restartBtn) restartBtn.hidden = false;
-      }
+      text = f.reason ? "Saved: " + f.reason + "." : f.status === "unchanged" ? "Nothing changed in bridge.yaml." : at ? "Saved." : "Saved; a page open on the home network keeps working until the bridge restarts.";
+      if (r?.restartRequired) markRestartPending(true);
+      if (r?.restartRequired && restartBtn) restartBtn.hidden = false;
+      if (r?.restartRequired && restartBtn) text += restartBtn.dataset.supervised === "true" ? " Restart now is at the foot of this page." : " Stop now is at the foot of this page; then start the bridge again.";
     } catch (err) {
-      undo();
-      showMsg(msg, "err", "Save failed: " + err.message);
-    } finally {
-      setDisabled(on, !saved.on && !pick);
-      if (pick) setDisabled(pick, false);
+      [text, kind] = ["Save failed: " + err.message, "err"];
     }
+    // The switch as the bridge reads it now, after any answer.
+    const now = (await API.get("/api/settings").catch(() => null))?.consoleLAN;
+    if (now) {
+      on.checked = now.address !== "";
+      on.dataset.port = now.port;
+      if (pick) {
+        const keep = pick.value;
+        pick.replaceChildren(new Option("Choose an address", ""), ...now.choices.map((a) => new Option(a)));
+        pick.value = [now.address, keep].find((a) => now.choices.includes(a)) || "";
+        (pick.closest("label") || pick).hidden = now.choices.length === 0;
+      }
+    } else undo();
+    saved = { on: on.checked, at: pick ? pick.value : "" };
+    showMsg(msg, kind, text + " " + (now?.status || ""));
+    setDisabled(on, now ? !now.usable : false);
+    if (pick) setDisabled(pick, false);
   };
   on.addEventListener("change", put);
   pick?.addEventListener("change", () => (on.checked ? put() : undefined));
-}
-
-// consoleLANURL is the console's URL at address a and port.
-function consoleLANURL(a, port) {
-  return "http://" + (a.includes(":") ? "[" + a + "]" : a) + ":" + port;
 }
 
 function initSettings() {

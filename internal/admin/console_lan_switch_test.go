@@ -821,9 +821,16 @@ func runLANSwitchOn(t *testing.T, srv *Server, cfgPath string, state, stale map[
 	script := withReachedFunctions(t, harness, src, "wireConsoleLANSwitch", "buildSettingsPayload",
 		"mapEnrichSourceToBases", "errorFromResponse")
 	requireCarried(t, harness, script[len(harness):], src)
+	// No case passes by skipping: without node it fails, unless the run
+	// names its skip (make test sets BRIDGE_SKIP_NODE_TESTS only where node
+	// is missing; CI's runners carry node, so there the cases run).
 	node, err := exec.LookPath("node")
 	if err != nil {
-		t.Skip("node not installed; this test executes the shipped console source")
+		if os.Getenv("BRIDGE_SKIP_NODE_TESTS") == "" {
+			t.Fatal("node is not on PATH, so the switch's page case cannot run: install node, or set BRIDGE_SKIP_NODE_TESTS=1 " +
+				"to skip it by name, as make test does where node is missing")
+		}
+		t.Skip("BRIDGE_SKIP_NODE_TESTS is set and node is not on PATH: the switch's page case is skipped")
 	}
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()

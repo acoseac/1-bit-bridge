@@ -323,6 +323,11 @@ func loadsAtNextStart(path string, data []byte) (*Config, error) {
 	return &c, nil
 }
 
+// LoadsAtNextStart is data, the config file's bytes at path, loaded as the
+// next start would load them, quietly (loadsAtNextStart): the console's
+// switch for the home network is judged by it (backlog B1106).
+func LoadsAtNextStart(path string, data []byte) (*Config, error) { return loadsAtNextStart(path, data) }
+
 // openHomeClashes is the setting of each other listener of serve whose port
 // c's OpenHome surface sits on, while the surface is on (openHomePortClashes),
 // and none for a config that did not load. Load turns the player off over such

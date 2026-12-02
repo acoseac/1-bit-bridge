@@ -20,6 +20,12 @@ P ?= 4
 # Narrow the ordinary suites for an inner-loop run.
 TEST_PKGS ?= ./...
 
+# The Settings switch's page cases (internal/admin, backlog B1106) run the
+# shipped console script under node, and fail where node is missing unless
+# this names their skip: it is set here only where node is not on PATH.
+BRIDGE_SKIP_NODE_TESTS ?= $(if $(shell command -v node 2>/dev/null),,1)
+export BRIDGE_SKIP_NODE_TESTS
+
 # VERSION is injected into internal/version.ServerVersion so that
 # `make build` artefacts report something meaningful in the admin
 # console and update-poll User-Agent. Auto-derives from `git describe`

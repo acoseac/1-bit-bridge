@@ -2909,7 +2909,6 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		dsdRenderFlipped bool
 		dsdRenderOn      bool
 	)
-	var lanBefore config.LANKey // bridge.yaml's adminLANAddress line as the turn found it, for the answer alone
 	updateErr := s.deps.CfgHolder.UpdateChecked(s.deps.CfgPath, func(next *config.Config, check func() error) error {
 		if p.LibraryName != nil {
 			// Trimmed and without its control characters, read as runes
@@ -2973,22 +2972,31 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if p.AdminLANAddress != nil {
-			switch {
-			case *p.AdminLANAddress == next.AdminLANAddress:
-				report.unchanged("adminLANAddress")
-			case next.LANAddressSetByEnvironment():
-				report.restartBecause("adminLANAddress", consoleLANEnvWords())
+			// The switch's offer, judged again in this turn by what the next
+			// start reads (consoleLANOfferNow): its reason refuses the save,
+			// an off for the lack of an address aside; and the answer is the
+			// line this turn found against the one the save writes, which no
+			// variable sets (the offer refuses where one does).
+			o, at := s.consoleLANOfferNow(r.Context()), *p.AdminLANAddress
+			switch port := r.URL.Query().Get("consoleLANPort"); {
+			case o.why != "" && (at != "" || !o.offOK):
+				return &cfgAbort{status: http.StatusConflict, code: "console-lan-unavailable", msg: o.why}
+			case at != "" && port != "" && port != o.port:
+				return &cfgAbort{status: http.StatusConflict, code: "console-lan-unavailable", msg: lanWhyPort}
+			case at != "" && !slices.Contains(o.choices, at):
+				return &cfgAbort{status: http.StatusBadRequest, code: "validate", msg: "adminLANAddress: not an address this box offers the console on now: choose one the Settings page lists"}
+			case at == o.line.Address: // an empty line is no line: it goes, and nothing changes at the next start
+				report.set("adminLANAddress", applyUnchanged, map[bool]string{true: "bridge.yaml's empty adminLANAddress line goes, and nothing changes at the next start"}[o.line.State == config.LANKeyEmpty])
 			default:
 				report.restart("adminLANAddress")
 			}
 			// Asked through a value no address writes, so an explicit write is
 			// the holder's conflict over another writer's line (refuseMerge).
-			lanBefore, next.AdminLANAddress = consoleLANFileKey(s.deps.CfgPath), "-"
 			var outside *config.ChangedOutsideError
-			if err := check(); errors.As(err, &outside) && outside.Kind == config.OutsideConflict {
-				return err
+			if next.AdminLANAddress = "-"; errors.As(check(), &outside) && outside.Kind == config.OutsideConflict {
+				return outside
 			}
-			next.AdminLANAddress = *p.AdminLANAddress
+			next.AdminLANAddress = at
 		}
 		if p.ScanIntervalSec != nil {
 			if *p.ScanIntervalSec != next.ScanIntervalSec {
@@ -3614,23 +3622,24 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 				report.live("customEndpoints")
 			}
 		}
-		if p.AdminLANAddress != nil {
-			if sw := s.consoleLANSwitchFor(r, next); sw == nil || sw.Gone {
-				return &cfgAbort{status: http.StatusBadRequest, code: "validate",
-					msg: "adminLANAddress: not an address this box offers the console on now: choose one the Settings page lists"}
-			}
-		}
 		return nil
 	})
 	if updateErr != nil {
+		// A turn the holder refused before its callback ran (the lock's read
+		// of a file that is no file, compareTurn's refusal of one that does
+		// not decode or that the next start would refuse) is answered in the
+		// switch's sentence where the environment, the file or the port is
+		// its reason; any other refusal keeps its own answer.
+		if p.AdminLANAddress != nil && !errors.As(updateErr, new(*cfgAbort)) {
+			if o := s.consoleLANOfferNow(r.Context()); !o.offOK {
+				updateErr = &cfgAbort{status: http.StatusConflict, code: "console-lan-unavailable", msg: o.why}
+			}
+		}
 		writeCfgUpdateErr(w, updateErr)
 		return
 	}
 	if h := s.testAfterSettingsSave; h != nil {
 		h()
-	}
-	if p.AdminLANAddress != nil && consoleLANFileKey(s.deps.CfgPath) == lanBefore {
-		report.unchanged("adminLANAddress") // what the save committed: under the variable, the file's own line (B761)
 	}
 
 	// Fire hot-reload side effects AFTER persisting + publishing
