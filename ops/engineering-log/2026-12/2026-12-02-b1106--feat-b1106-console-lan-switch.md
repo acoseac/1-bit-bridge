@@ -192,7 +192,10 @@ carries 9ad35102's behaviour under the seams the tests drive), and the fix, by l
    (`console_lan.go:1165-1166`, `admin.Deps.ConsoleLANHostTable`,
    `cmd/bridge/main.go:6684-6685`); a table that cannot be read offers what `Decide` admits
    and the page says the bridge checks the hold at its restart (`console_lan.go:1150-1152`).
-   `TestWindowsChoicesAreJudgedWithItsTable`.
+   `TestWindowsChoicesAreJudgedWithItsTable`, and cmd/bridge's
+   `TestServeJudgesTheSwitchsChoicesWithItsOwnTable`, which drives serve's wiring of the table
+   and the platform with a Windows stand-in (added after the fix: red at 04cf665e's tree, its
+   weak interface's address offered).
 7. **A gone address stayed selectable.** The file's address the box no longer offers was a
    selected option, so after an off the page could turn the switch on there again; and with it
    gone and one other offered, the browser selected that one, so picking it fired no change.
@@ -214,7 +217,9 @@ carries 9ad35102's behaviour under the seams the tests drive), and the fix, by l
     were rendered once and went stale after a save; the page now reads its words again from the
     bridge after each save (`app.js:5291-5293`), the status in one line
     (`settings.html:641`). `TestTheSwitchSavesOnItsOwnAndAStaleTabsSaveCannotReopenIt` reads it
-    after each save.
+    after each save, and `TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff` (an
+    assertion added after the fix) requires the confirmation after an off under the variable to
+    name no address of bridge.yaml's, so the variable's words are the ones read again.
 12. **The page's wiring.** The form-level test calls `wireConsoleLANSwitch` and Save's payload
     builder itself; `TestTheSettingsPageWiresTheSwitch` pins the two calls `initSettings`
     makes, and is green at 9ad35102 by design.

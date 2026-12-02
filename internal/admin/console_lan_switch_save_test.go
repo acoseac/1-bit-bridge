@@ -293,7 +293,8 @@ func TestTheSwitchSavesOneRequestAtATime(t *testing.T) {
 // is a change, which saves it; with none offered, off saves and the switch
 // stays disabled, saying the stop and the start an unsupervised bridge
 // needs; and under BRIDGE_ADMIN_LAN_ADDRESS the confirmation and the save's
-// words name the variable.
+// words name the variable, the confirmation's read again after the off, so
+// it names no address of bridge.yaml's.
 func TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff(t *testing.T) {
 	t.Run("one other offered", func(t *testing.T) {
 		srv, cfgPath := newLANSwitchServer(t, "", "adminLANAddress: \""+lanSwitchA+"\"\n", lanSwitchBox(lanSwitchB+"/24"))
@@ -324,7 +325,8 @@ func TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff(t *testing.T) {
 		if s := got[0]; !strings.Contains(s.Message, "BRIDGE_ADMIN_LAN_ADDRESS sets "+lanSwitchA+" at every start") || s.key(t).InFile() {
 			t.Errorf("off under the variable: %+v", s)
 		}
-		if c := strings.Join(got[2].Confirms, ""); len(got[2].Confirms) != 1 || !strings.Contains(c, "BRIDGE_ADMIN_LAN_ADDRESS sets "+lanSwitchA) {
+		if c := strings.Join(got[2].Confirms, ""); len(got[2].Confirms) != 1 || !strings.Contains(c, "BRIDGE_ADMIN_LAN_ADDRESS sets "+lanSwitchA) ||
+			strings.Contains(c, "bridge.yaml's address") {
 			t.Errorf("on's confirmation under the variable: %q", c)
 		}
 	})

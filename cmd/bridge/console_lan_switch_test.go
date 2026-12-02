@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -217,5 +219,48 @@ func TestTheSettingsSwitchOpensTheConsoleOnTheHomeNetworkAtTheNextStart(t *testi
 	requireLANServes(t, box2, serveLANAddr, port)
 	if console, _ := lanSwitchDoctor(t, s2, "console-lan"); !strings.Contains(console[1], "answers on the home network at http://"+serveLANAddr+":"+port) {
 		t.Errorf("console-lan after the restart: %q", console)
+	}
+}
+
+// TestServeJudgesTheSwitchsChoicesWithItsOwnTable: serve hands the Settings
+// switch its own reading of the box, its platform and its Windows interface
+// table (admin.Deps), so on Windows the switch offers the box's address only
+// while every interface keeps the strong host model.
+func TestServeJudgesTheSwitchsChoicesWithItsOwnTable(t *testing.T) {
+	t.Setenv("BRIDGE_ADMIN_LAN_ADDRESS", "")
+	for _, c := range []struct {
+		name  string
+		table consolelan.Table
+		want  []string
+	}{
+		{"every interface strong", consolelan.Table{{Index: 41}}, []string{serveLANAddr}},
+		{"one interface weak", consolelan.Table{{Index: 41, WeakHostReceive: true}}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			adminLn := holdAdmin(t)
+			cfg := writeConsoleLANConfig(t, t.TempDir(), adminLn.Addr().String(), "")
+			box := newServeBox(serveLANAddr + "/24")
+			seams := box.seams(make(chan time.Time))
+			seams.goos, seams.hostTable = "windows", func(bool) (consolelan.Table, error) { return c.table, nil }
+			opts := serveOpts{configPath: cfg, adminListener: adminLn, tailscaleCLI: noTailscaleCLI(), consoleLAN: seams}
+			s := &lanServe{admin: adminLn.Addr().String(), cfgPath: cfg, box: box}
+			s.served = launchServe(t, func(ctx context.Context, stdout, stderr io.Writer) int {
+				return runServe(ctx, opts, stdout, stderr)
+			})
+			defer s.stop(t)
+			ctx, cancel := lanWaitContext(s, serveGiveUpTime(t))
+			defer cancel()
+			var settings struct {
+				ConsoleLAN *struct {
+					Choices []string `json:"choices"`
+				} `json:"consoleLAN"`
+			}
+			if err := fetchAdminJSON(ctx, s.admin, "/api/settings", &settings); err != nil {
+				t.Fatal(err)
+			}
+			if settings.ConsoleLAN == nil || !reflect.DeepEqual(settings.ConsoleLAN.Choices, c.want) {
+				t.Errorf("the switch serve offers: %+v, want %v", settings.ConsoleLAN, c.want)
+			}
+		})
 	}
 }
