@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,7 +42,12 @@ type dmFixture struct {
 	srv      *Server
 	hs       *httptest.Server
 	token    string
+	ended    sync.Map     // a request's dmRequestID → its handler's end
+	sent     atomic.Int64 // the requests fx.do has sent
 }
+
+// dmRequestID names each request fx.do sends to endsEachRequest.
+const dmRequestID = "X-Dm-Test-Request"
 
 const (
 	dmBig      = "R2/Artist/Album/01.flac"
@@ -114,9 +121,28 @@ func newDMFixture(t *testing.T, deadline func(http.ResponseWriter) directmedia.W
 		WithUPnPRouting(routing).
 		WithUPnPHostResolver(&stubHostResolver{host: u.Host, ok: true})
 	fx.rewire(deadline)
-	fx.hs = httptest.NewServer(fx.srv.Handler())
+	fx.hs = httptest.NewServer(fx.endsEachRequest(fx.srv.Handler()))
 	t.Cleanup(fx.hs.Close)
 	return fx
+}
+
+// endsEachRequest is h with the end of each request fx.do sent told to that
+// request's own wait: a deferred close once ServeHTTP has returned, or
+// panicked as a cut does (http.ErrAbortHandler). It orders a test's read of
+// the counters after fx.do. Each write of a counted body (a GET's 200 or
+// 206) adds what the transport accepted as that write returns, an error's n
+// included (directmedia's countingWriter), so a reader meanwhile sees a
+// partial sum, and the client can hold the whole body before the last write
+// has returned and been counted; a request's final count, a refusal's
+// included, stands once its handler has returned. A metrics document loads
+// each counter apart, so its sum is no one instant's while a transfer runs.
+func (fx *dmFixture) endsEachRequest(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if done, ok := fx.ended.LoadAndDelete(r.Header.Get(dmRequestID)); ok {
+			defer close(done.(chan struct{}))
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 // set publishes the base state with change applied, as a poll at now.
@@ -137,7 +163,8 @@ type dmRequest struct {
 	version        *string
 }
 
-// do sends q and answers its response and body.
+// do sends q and answers its response and body once its handler has ended
+// (endsEachRequest), its body closed first.
 func (fx *dmFixture) do(q dmRequest) (*http.Response, []byte) {
 	fx.t.Helper()
 	method := q.method
@@ -161,15 +188,23 @@ func (fx *dmFixture) do(q dmRequest) (*http.Response, []byte) {
 	for k, v := range q.header {
 		req.Header.Set(k, v)
 	}
+	id, done := strconv.FormatInt(fx.sent.Add(1), 10), make(chan struct{})
+	fx.ended.Store(id, done)
+	req.Header.Set(dmRequestID, id)
 	client := &http.Client{Transport: &http.Transport{DisableCompression: true, DisableKeepAlives: true}}
 	resp, err := client.Do(req)
 	if err != nil {
 		fx.t.Fatalf("%s %s: %v", method, q.target, err)
 	}
-	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
 	if err != nil {
 		fx.t.Fatalf("%s %s: read the body: %v", method, q.target, err)
+	}
+	select { // its body read, its counts wait for its handler's end
+	case <-done:
+	case <-time.After(guardWait):
+		fx.t.Errorf("%s %s: the handler did not end within %s", method, q.target, guardWait)
 	}
 	return resp, body
 }
