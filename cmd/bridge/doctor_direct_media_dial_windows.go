@@ -4,9 +4,18 @@ package main
 
 import (
 	"errors"
+	"io/fs"
 
 	"golang.org/x/sys/windows"
 )
+
+// dialDenied reports whether a dial of the metrics socket that failed with
+// err was denied this user's reach of its path: fs.ErrPermission, which
+// Windows' ERROR_ACCESS_DENIED is, or Winsock's WSAEACCES, which Go's
+// errors.Is does not take for fs.ErrPermission.
+func dialDenied(err error) bool {
+	return errors.Is(err, fs.ErrPermission) || errors.Is(err, windows.WSAEACCES)
+}
 
 // dialLacked is what a dial of the metrics socket that failed with err
 // lacked in this process or its host, by the errors Winsock and Windows

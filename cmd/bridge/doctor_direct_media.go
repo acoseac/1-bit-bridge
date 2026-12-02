@@ -87,9 +87,9 @@ const asRootAndAsTheBridge = "run bridge doctor as root to verify the metrics so
 // metricsReadCap bytes, opened without following a link or waiting on a
 // pipe; and not where nothing listens; where that cannot be told (this user
 // may not reach the path, or the dial lacked a resource of this process or
-// its host, as dialLacked reads its platform's errors), or the document is
-// another bridge's, it is taken to serve, note saying why, in the words of
-// what the dial did, and hint what to do. It reads one
+// its host, as dialDenied and dialLacked read their platform's errors), or
+// the document is another bridge's, it is taken to serve, note saying why,
+// in the words of what the dial did, and hint what to do. It reads one
 // response, every byte its connection's reads return counted: the head (the
 // status line, the headers and their blank line) within metricsReadCap
 // bytes; then the body on the wire, a chunked body's size lines, extensions
@@ -107,7 +107,7 @@ const asRootAndAsTheBridge = "run bridge doctor as root to verify the metrics so
 func metricsSocketFound(path, dataDir string, dial func(network, address string, timeout time.Duration) (net.Conn, error)) (serves bool, note, hint string) {
 	c, err := dial("unix", path, time.Second)
 	switch lacked := dialLacked(err); {
-	case errors.Is(err, fs.ErrPermission):
+	case dialDenied(err):
 		return true, "whether the metrics socket serves is not verified: this user may not reach its path", asRootAndAsTheBridge
 	case lacked != "":
 		return true, "this process or its host had no " + lacked + " to spare for a connection to the metrics socket, so whether it serves is not verified",

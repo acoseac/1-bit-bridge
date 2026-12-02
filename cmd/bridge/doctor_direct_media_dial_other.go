@@ -4,8 +4,13 @@ package main
 
 import (
 	"errors"
+	"io/fs"
 	"syscall"
 )
+
+// dialDenied reports whether a dial of the metrics socket that failed with
+// err was denied this user's reach of its path (fs.ErrPermission).
+func dialDenied(err error) bool { return errors.Is(err, fs.ErrPermission) }
 
 // dialLacked is what a dial of the metrics socket that failed with err
 // lacked in this process or its host, as the kernel answers socket(2) and
