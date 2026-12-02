@@ -74,10 +74,8 @@ func NewMetricsServer(cfg MetricsConfig) *MetricsServer {
 		cfg.Now = time.Now
 	}
 	m := &MetricsServer{cfg: cfg, served: make(chan struct{})}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/metrics", m.metrics)
 	m.srv = &http.Server{
-		Handler:           mux,
+		Handler:           http.HandlerFunc(m.metrics),
 		ErrorLog:          handshakelog.ErrorLog(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
@@ -280,8 +278,17 @@ func (l peerListener) Accept() (net.Conn, error) {
 	}
 }
 
-// metrics answers the document.
+// metrics answers the document at its one path, as the request spells it,
+// and 404 to every other path, asked before the method, so another path is
+// 404 whatever its method and the route's own 405 to any method but GET: a
+// spelling a ServeMux would clean and redirect to the route (`//`, a dot
+// segment) included, and an escaped `/` (`/v1%2Fmetrics`), which a
+// comparison of the decoded URL.Path would take for the route.
 func (m *MetricsServer) metrics(w http.ResponseWriter, r *http.Request) {
+	if r.URL.EscapedPath() != "/v1/metrics" {
+		http.NotFound(w, r)
+		return
+	}
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
