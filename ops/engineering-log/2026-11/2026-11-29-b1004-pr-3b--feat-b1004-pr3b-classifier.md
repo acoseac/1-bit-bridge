@@ -560,14 +560,15 @@ fakes are as they were.
   `metricsSocketFound`, `net.DialTimeout` from its one caller.
 - **The bridge's own document, measured.** The metrics socket's real HTTP/1.1 answer, as the doctor
   read it: in an ordinary state (a migrated library, its policy current, its library hold active,
-  nothing counted), a head of 134 bytes and a body of 839 bytes sent with its length; for a document
-  built wider than any held state serve answers (sixteen reasons of 64 bytes, every version, generation and epoch at 2^53 - 1, every
+  nothing counted), a head of 134 bytes and a body of 839 bytes sent with its length; for a synthetic
+  held-state document built for the measurement (sixteen reasons of 64 bytes, every version, generation and epoch at 2^53 - 1, every
   setting named as unable to run, two owners, the publication facts at their 10,000 and a rollback
   fact at the widest an int64 is, the longest reasons and elements, the times to the nanosecond), a
   head of 141 bytes and a body of 2,255 bytes sent chunked in one chunk, 2,267 bytes on the wire. Serve
   never answers that document whole: with the metrics socket's setting unable to run it makes no
-  socket, and with the state directory's it reports the hold unknown; each such entry only adds
-  bytes, so the document bounds every held state serve can answer. The counters are the members those states leave short: the eleven at 2^64 - 1 would add 209 bytes.
+  socket, and with the state directory's it reports the hold unknown. Both figures are observations of
+  those two documents, never a bound on what serve answers: the synthetic one's counters are at
+  zero, and eleven of them at 2^64 - 1 would add 209 bytes.
   Either answer fits the budget with room
   (`TestTheBridgesOwnMetricsDocumentIsReadWholeWithinTheBudget`, which requires too that the
   connection's reads return that one response and nothing past it).
