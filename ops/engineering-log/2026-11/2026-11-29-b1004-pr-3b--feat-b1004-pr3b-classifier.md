@@ -641,10 +641,11 @@ Two CI failures at 5d6c3385, each in a test's own fixture, neither in the code u
   refusals as each client has its answer; `Guard.Admit` counts a refusal before the route writes a
   byte, so the read holds, and the test stays as it is.
 
-Red first, forced: at 740b6e6e, a writer under the whole chain (`go test -overlay`, never
-committed) held the write that completes each counted GET body: it registered the hold before the
-transport's `Write`, flushed the body to the client, and let it go at the test's next read of the
-counters, which then waited for the handler's end, or after 300 ms. As predicted in writing, the
+Red first, forced: at 740b6e6e, a temporary writer, laid under the whole handler chain for these
+runs alone and never committed, held the write that completes each counted GET body where it sits
+below the counting writer, after the transport took it and before it returned to be counted: it
+registered the hold before the transport's `Write`, flushed the body to the client, and let it go
+at the test's next read of the counters, which then waited for the handler's end, or after 300 ms. As predicted in writing, the
 table test's 44 served GET subtests failed (`counted 0 bytes as <class> and 0 in all`), with the
 counters test's five bodies, its concurrent case (`eight transfers counted 0, want 65536`) and the
 root-change case, and nothing else: 5 runs of 5 quiet and 20 of 20 beside 16 busy loops on 16
@@ -656,8 +657,8 @@ test and each subtest, 2,900 holds a lane and no read of the counters meeting on
 gave the same). Unforced, under that load: 740b6e6e failed the table test 71 times in 200 and the
 counters test 32 (its concurrent case 28), each failure a late 8,192-byte count; the fix, none.
 
-Controls, predicted in writing, each through the overlay with the writer in place, the committed
-tree unchanged: the wait removed from `fx.do`, the same reds as at 740b6e6e, 3 runs of 3; every
+Controls, predicted in writing, each with that temporary writer in place, the committed tree
+unchanged: the wait removed from `fx.do`, the same reds as at 740b6e6e, 3 runs of 3; every
 request registered under one id instead of its own, the sequential cases pass and the counters
 test fails 3 of 3 by its concurrent callers' bounded waits (`the handler did not end within 20s`,
 reported on the fixture's test), the eight-transfer count itself passing; and eight concurrent
