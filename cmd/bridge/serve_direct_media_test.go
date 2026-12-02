@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -113,10 +114,20 @@ func directMediaSnapshot() *directmedia.Snapshot {
 // directory's path.
 func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 	uid := 990
-	hosted := &config.Config{DirectMedia: config.DirectMediaConfig{Enabled: true, StateDir: "/run/dm/state", SignerUID: &uid}}
-	mirror := &config.Config{Mirror: config.MirrorConfig{Enabled: true}, DirectMedia: config.DirectMediaConfig{StateDir: "/run/dm/state"}}
-	runs := &config.Config{LibraryRoots: []string{"/srv/music"}, DirectMedia: config.DirectMediaConfig{Enabled: true,
-		StateDir: "/run/dm/state", SignerUID: &uid, LibraryRoot: "/srv/music", MetricsSocket: "/run/dm/metrics.sock"}}
+	// Each path absolute on every target, rooted at the working directory's
+	// volume ("/" off Windows), and short enough for sun_path.
+	abs := func(parts ...string) string {
+		root := string(filepath.Separator)
+		if wd, err := os.Getwd(); err == nil && filepath.VolumeName(wd) != "" {
+			root = filepath.VolumeName(wd) + root
+		}
+		return filepath.Join(append([]string{root}, parts...)...)
+	}
+	state, music := abs("run", "dm", "state"), abs("srv", "music")
+	hosted := &config.Config{DirectMedia: config.DirectMediaConfig{Enabled: true, StateDir: state, SignerUID: &uid}}
+	mirror := &config.Config{Mirror: config.MirrorConfig{Enabled: true}, DirectMedia: config.DirectMediaConfig{StateDir: state}}
+	runs := &config.Config{LibraryRoots: []string{music}, DirectMedia: config.DirectMediaConfig{Enabled: true,
+		StateDir: state, SignerUID: &uid, LibraryRoot: music, MetricsSocket: abs("run", "dm", "metrics.sock")}}
 	local := func(s *directmedia.Snapshot) { s.Marker = directmedia.MarkerReading{State: directmedia.MigrationLocal} }
 	for _, tc := range []struct {
 		name   string
@@ -237,7 +248,7 @@ func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 			if strings.Contains(strings.ToLower(c.Summary), "refus") {
 				t.Errorf("the line claims a refusal: %q", c.Summary)
 			}
-			if strings.Contains(c.Summary+c.Hint, "/run/dm") {
+			if strings.Contains(c.Summary+c.Hint, filepath.Dir(state)) {
 				t.Errorf("the line names the state directory's path: %q %q", c.Summary, c.Hint)
 			}
 			if strings.Contains(c.Summary, "no directory the bridge can reach") != strings.Contains(tc.says, "no directory the bridge can reach") {
