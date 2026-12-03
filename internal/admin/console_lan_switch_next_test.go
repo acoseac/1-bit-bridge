@@ -250,10 +250,11 @@ func TestTheSwitchsSaveIsItsFieldAloneWithThePortItConfirmed(t *testing.T) {
 // TestATakenSaveStaysDrawnWhereSettingsCannotBeReadAgain runs the switch under
 // node: a save the bridge took, on or off, whose reading after it fails stays
 // drawn as taken, the restart asked, saying the page could not read the
-// settings again; a save whose answer was lost after the bridge took it, the
-// reading after it failing too, is said unknown and the switch withheld, never
-// drawn as it was before; and a reading that answers and withdraws the switch
-// is drawn so, unlike one that fails (F1).
+// settings again, while a save the bridge refused is drawn as it was before;
+// a save whose answer was lost after the bridge took it, the reading after it
+// failing too, is said unknown and the switch withheld, never drawn as it was
+// before; and a reading that answers and withdraws the switch is drawn so,
+// unlike one that fails (F1).
 func TestATakenSaveStaysDrawnWhereSettingsCannotBeReadAgain(t *testing.T) {
 	onAtA := config.LANKey{State: config.LANKeyAddress, Address: lanSwitchA}
 	t.Run("on, then the reading fails", func(t *testing.T) {
@@ -271,6 +272,18 @@ func TestATakenSaveStaysDrawnWhereSettingsCannotBeReadAgain(t *testing.T) {
 		if s := got[0]; s.On || !s.RestartShown || s.ControlsHidden || s.OnDisabled ||
 			!strings.Contains(s.Message, "could not read the bridge's settings again") || s.key(t).InFile() {
 			t.Errorf("off, its reading failed: %+v", s)
+		}
+	})
+	t.Run("on refused, then the reading fails", func(t *testing.T) {
+		box := &lanSwitchLiveBox{addrs: []string{lanSwitchA + "/24"}}
+		srv, cfgPath := newLANSwitchServer(t, "", "", box.read)
+		state := lanSwitchPageState(t, pageOn(t, srv, "/settings", false), true)
+		box.set()
+		got := runLANSwitchOn(t, srv, cfgPath, state, nil, []lanSwitchStep{{Kind: "pick", Address: lanSwitchA},
+			{Kind: "check", On: true, Confirm: true, GetFail: true}})
+		if s := got[1]; s.On || s.ControlsHidden || !strings.Contains(s.Message, "Save failed: "+lanWhyNone) ||
+			!strings.Contains(s.Message, "could not read the bridge's settings again") || s.key(t).InFile() {
+			t.Errorf("on refused, its reading failed: %+v", s)
 		}
 	})
 	t.Run("on, its answer lost, then the reading fails", func(t *testing.T) {

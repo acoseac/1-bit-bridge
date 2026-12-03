@@ -5286,7 +5286,6 @@ function wireConsoleLANSwitch() {
     let text, kind = "warn", lost = false;
     try {
       const r = await API.patch("/api/settings?consoleLANPort=" + on.dataset.port, { adminLANAddress: at });
-      saved = { on: at !== "", at }; // taken: drawn so, whatever the reading after it
       const f = r?.fields?.adminLANAddress || {};
       const restartBtn = document.getElementById("restart-btn");
       text = f.reason ? "Saved: " + f.reason + "." : f.status === "unchanged" ? "Nothing changed in bridge.yaml." : at ? "Saved." : "Saved; a page open on the home network keeps working until the bridge restarts.";
@@ -5295,7 +5294,7 @@ function wireConsoleLANSwitch() {
       if (r?.restartRequired && restartBtn) text += restartBtn.dataset.supervised === "true" ? " Restart now is at the foot of this page." : " Stop now is at the foot of this page; then start the bridge again.";
     } catch (err) {
       [text, kind, lost] = ["Save failed: " + err.message, "err", !err.status];
-      if (!lost) undo(); // refused: nothing was written
+      if (!lost) undo(); // refused: nothing was written; a save taken is never undone
     }
     await draw(text, kind, lost);
   };
