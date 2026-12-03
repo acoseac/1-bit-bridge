@@ -211,24 +211,13 @@ func TestBridgeBackupVerifySaysWhatAGivenUpVerificationsRecordReads(t *testing.T
 				t.Cleanup(backup.SetVerdictWriteFailuresForTest(func(string) error { return errors.New("injected: the staging failed") }, nil, nil))
 			}
 			mpath := filepath.Join(dir, backup.ManifestFile)
-			gate, restoreGate := backup.SetStepGateForTest(root, filepath.Base(dir), stepOfIncomplete, stepOfReadBack)
-			t.Cleanup(restoreGate)
+			gate := gateGivenUpSteps(t, root, filepath.Base(dir))
 			stalled := make(chan struct{})
 			var letGo sync.Once
 			// The barrier after the write's rename says the rename has landed;
 			// in "whose write did not finish" it does not answer until the
 			// test's end.
-			landed := make(chan struct{})
-			var land sync.Once
-			t.Cleanup(backup.SetSyncVerdictForTest(func(path string) error {
-				if path == mpath {
-					land.Do(func() { close(landed) })
-					if tc.name == "whose write did not finish" {
-						<-stalled
-					}
-				}
-				return fsutil.SyncParentDir(path)
-			}))
+			landed := landedAt(t, func(path string) bool { return path == mpath }, tc.name == "whose write did not finish", stalled)
 			// The read-back of "whose record was not read back" parks before
 			// it reads anything, until the test's end.
 			parked := make(chan struct{})
@@ -271,7 +260,7 @@ func TestBridgeBackupVerifySaysWhatAGivenUpVerificationsRecordReads(t *testing.T
 				code = backupCmdContext(ctx, []string{"--config", cfgPath, "--verify", dir}, &stdout, &stderr)
 			}()
 			if held != nil {
-				reachedBeforeTheAnswer(t, held, answered, &heldAtAnswer, heldWhat)
+				reachedBeforeTheAnswer(t, held, answered, &heldAtAnswer, "bridge backup --verify", heldWhat)
 				gate.Fire(heldStep)
 			}
 			select {
@@ -352,12 +341,51 @@ func TestBridgeBackupVerifySaysWhatAGivenUpVerificationsRecordReads(t *testing.T
 }
 
 // The steps of a verification given up, in the backup package's words, that
-// TestBridgeBackupVerifySaysWhatAGivenUpVerificationsRecordReads holds at
-// their gates (backup.SetStepGateForTest).
+// TestBridgeBackupVerifySaysWhatAGivenUpVerificationsRecordReads and
+// TestTheTickerSaysWhatAGivenUpVerificationsRecordReads hold at their gates
+// (gateGivenUpSteps).
 const (
+	stepOfReadRecord = "its read of the snapshot's record"
 	stepOfIncomplete = "its write of INCOMPLETE"
 	stepOfReadBack   = "its read of the record after it"
 )
+
+// gateGivenUpSteps holds at their gates (backup.SetStepGateForTest), on every
+// hold on the backups folder at root of the snapshot named, or of any where
+// snapshot is "", the steps a verification given up still runs: the read of
+// its record before its check, whose bound, the deadline and half of
+// StopWriteBound from the lock, leaves no check to give up once passed, and
+// the write of its INCOMPLETE and the read of the record after it, a second
+// each from its start (laterBound), which windows-latest passed (backlog B910,
+// B1001). Each ends when it answers, given up only where a case fires its
+// gate. The seam is put back at the test's end, after parkChecks' wait for
+// the holds, which is registered after it.
+func gateGivenUpSteps(t *testing.T, root, snapshot string) *backup.StepGate {
+	t.Helper()
+	gate, restore := backup.SetStepGateForTest(root, snapshot, stepOfReadRecord, stepOfIncomplete, stepOfReadBack)
+	t.Cleanup(restore)
+	return gate
+}
+
+// landedAt puts in place the barrier a verdict's write runs once its rename
+// has landed (backup.SetSyncVerdictForTest), put back at the test's end, and
+// answers a channel closed as a write of a record ours names first reaches
+// it; where stall is set, that barrier then answers only once stalled closes.
+func landedAt(t *testing.T, ours func(path string) bool, stall bool, stalled <-chan struct{}) <-chan struct{} {
+	t.Helper()
+	landed := make(chan struct{})
+	var land sync.Once
+	t.Cleanup(backup.SetSyncVerdictForTest(func(path string) error {
+		if ours(path) {
+			land.Do(func() { close(landed) })
+			if stall {
+				<-stalled
+			}
+		}
+		return fsutil.SyncParentDir(path)
+	}))
+	return landed
+}
 
 // reachedBeforeTheAnswer waits until reached closes, the step a case holds a
 // verification at reached, or the command answers, and fails the test where
@@ -369,8 +397,10 @@ const (
 // (reachedAtAnswer, by noteReached), never reached as it stands then: a step
 // that a worker the verification abandoned reaches after the answer reads as
 // reached to a look that comes later, and with both closed a select takes
-// either.
-func reachedBeforeTheAnswer(t testing.TB, reached, answered <-chan struct{}, reachedAtAnswer *atomic.Bool, what string) {
+// either. who names what answered, in the failure's words: bridge backup
+// --verify, or the backup ticker, whose answer is its pass's line of the
+// verification given up (verdictWriter).
+func reachedBeforeTheAnswer(t testing.TB, reached, answered <-chan struct{}, reachedAtAnswer *atomic.Bool, who, what string) {
 	t.Helper()
 	select {
 	case <-reached:
@@ -379,14 +409,15 @@ func reachedBeforeTheAnswer(t testing.TB, reached, answered <-chan struct{}, rea
 		t.Fatalf("%s did not come within a minute", what)
 	}
 	if closedNow(answered) && !reachedAtAnswer.Load() {
-		t.Fatalf("bridge backup --verify answered before %s", what)
+		t.Fatalf("%s answered before %s", who, what)
 	}
 }
 
 // noteReached records in reachedAtAnswer whether reached has closed. The
 // command's goroutine defers it after the close of its answer, so it runs as
 // backupCmdContext returns, before the answer closes, and
-// reachedBeforeTheAnswer reads what it noted once the answer is in.
+// reachedBeforeTheAnswer reads what it noted once the answer is in; the
+// ticker's stderr runs it before its answer's line reaches the buffer.
 func noteReached(reached <-chan struct{}, reachedAtAnswer *atomic.Bool) {
 	reachedAtAnswer.Store(closedNow(reached))
 }
@@ -433,7 +464,7 @@ func TestReachedBeforeTheAnswerJudgesTheStepAsItStoodAtTheAnswer(t *testing.T) {
 			ended := make(chan struct{})
 			go func() { // rec's Fatalf ends the goroutine calling it
 				defer close(ended)
-				reachedBeforeTheAnswer(rec, reached, answered, &reachedAtAnswer, "the step")
+				reachedBeforeTheAnswer(rec, reached, answered, &reachedAtAnswer, "bridge backup --verify", "the step")
 			}()
 			// Nothing holds it: it ends by itself, at rec's Goexit or its return.
 			drainLoopOnCleanup(t, func() {}, ended, "reachedBeforeTheAnswer")
@@ -475,6 +506,16 @@ func (r *fatalRecorder) Fatalf(format string, args ...any) {
 // wrote (the fifth round). A record over a FAILED is not one a pass
 // verifies. Red on the round before, which said "it wrote nothing" wherever
 // what was found was not recorded.
+//
+// Its steps after the check's give-up, and the read of the record before the
+// check, are held at their gates as the verify case's are (gateGivenUpSteps):
+// windows-latest passed the write's bound twice, its rename skipped and the
+// record read PENDING (backlog B1001). The write's gate is fired only where
+// "whose write did not finish" means it given up, once its rename has landed
+// on the record of the snapshot the pass makes under root and the barrier
+// after it stalls; and an answer before that fails the case, judged by what
+// the ticker's stderr noted as the pass wrote its line of the verification
+// given up (verdictWriter), never at the ticker's end, which comes later.
 func TestTheTickerSaysWhatAGivenUpVerificationsRecordReads(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -490,38 +531,49 @@ func TestTheTickerSaysWhatAGivenUpVerificationsRecordReads(t *testing.T) {
 			if tc.name == "whose INCOMPLETE is not written" {
 				t.Cleanup(backup.SetVerdictWriteFailuresForTest(func(string) error { return errors.New("injected: the staging failed") }, nil, nil))
 			}
+			// The pass makes the only snapshot, so the gates hold any.
+			gate := gateGivenUpSteps(t, root, "")
 			stalled := make(chan struct{})
-			var letGo, first sync.Once
-			if tc.name == "whose write did not finish" {
-				// The first verdict's rename lands, and the folder's sync after
-				// it does not answer until the test's end.
-				t.Cleanup(backup.SetSyncVerdictForTest(func(path string) error {
-					stall := false
-					first.Do(func() { stall = true })
-					if stall {
-						<-stalled
-					}
-					return fsutil.SyncParentDir(path)
-				}))
-			}
+			var letGo sync.Once
+			landed := landedAt(t, func(path string) bool {
+				return filepath.Base(path) == backup.ManifestFile && filepath.Dir(filepath.Dir(path)) == root
+			}, tc.name == "whose write did not finish", stalled)
 			releaseChecks := parkChecks(t, root)
 			// Registered after parkChecks, so run before its wait for the holds.
 			t.Cleanup(func() { letGo.Do(func() { close(stalled) }) })
+			var held <-chan struct{}
+			if tc.name == "whose write did not finish" {
+				held = landed
+			}
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan struct{})
-			drainLoopOnCleanup(t, func() { letGo.Do(func() { close(stalled) }); releaseChecks(); cancel() }, done, "the backup ticker")
-			var stdout, stderr safeBuffer
+			// Every gate fires before the ticker is joined, on a failure too.
+			drainLoopOnCleanup(t, func() { letGo.Do(func() { close(stalled) }); gate.FireAll(); releaseChecks(); cancel() }, done, "the backup ticker")
+			var stdout safeBuffer
+			stderr := &verdictWriter{held: held, answered: make(chan struct{})}
 			go func() {
 				defer close(done)
-				runBackupTicker(ctx, src, func() int { return 7 }, staticInterval(24*time.Hour), nil, &stdout, &stderr, &sweepStatus[struct{}]{})
+				runBackupTicker(ctx, src, func() int { return 7 }, staticInterval(24*time.Hour), nil, &stdout, stderr, &sweepStatus[struct{}]{})
 			}()
-			for deadline := time.Now().Add(60 * time.Second); !strings.Contains(stderr.String(), "was given up"); time.Sleep(10 * time.Millisecond) {
-				if time.Now().After(deadline) {
-					t.Fatalf("the pass never said its verification was given up\nstdout %s\nstderr %s", stdout.String(), stderr.String())
+			if held != nil {
+				reachedBeforeTheAnswer(t, held, stderr.answered, &stderr.heldAtAnswer, "the backup ticker", "the write's rename")
+				gate.Fire(stepOfIncomplete)
+			}
+			select {
+			case <-stderr.answered:
+			case <-time.After(time.Minute):
+				t.Fatalf("the pass never said its verification was given up\nstdout %s\nstderr %s", stdout.String(), stderr.String())
+			}
+			for _, step := range []string{stepOfReadRecord, stepOfIncomplete, stepOfReadBack} {
+				select {
+				case <-gate.Entered(step):
+				default:
+					t.Errorf("no gate held %s: it kept its own bound", step)
 				}
 			}
-			cancel()
-			waitClosed(t, done, "the backup ticker")
+			if held != nil && !stderr.heldAtAnswer.Load() {
+				t.Fatal("the backup ticker answered before the write's rename, which came after it")
+			}
 			errs := stderr.String()
 			if !strings.Contains(errs, "its step still holds the snapshots until it ends; "+tc.wrote) {
 				t.Errorf("the pass did not say %q:\n%s", tc.wrote, errs)
@@ -534,6 +586,33 @@ func TestTheTickerSaysWhatAGivenUpVerificationsRecordReads(t *testing.T) {
 			}
 		})
 	}
+}
+
+// verdictWriter is the ticker's stderr in
+// TestTheTickerSaysWhatAGivenUpVerificationsRecordReads: the first write of
+// the pass's line of a verification given up notes whether held, the step
+// its case holds the pass at, has come (noteReached), before the line reaches
+// the buffer, then closes answered, so the case judges the order at the
+// verdict, never at the ticker's end, which a write the pass abandoned can
+// reach the barrier before.
+type verdictWriter struct {
+	safeBuffer
+	held         <-chan struct{}
+	heldAtAnswer atomic.Bool
+	answered     chan struct{}
+	once         sync.Once
+}
+
+func (w *verdictWriter) Write(p []byte) (int, error) {
+	verdict := false
+	if bytes.Contains(p, []byte("was given up, and its step still holds the snapshots until it ends")) {
+		w.once.Do(func() { verdict = true; noteReached(w.held, &w.heldAtAnswer) })
+	}
+	n, err := w.safeBuffer.Write(p)
+	if verdict {
+		close(w.answered)
+	}
+	return n, err
 }
 
 // TestTheDoctorNamesAHoldGivenUpWhileTheBackupsFolderDoesNotAnswer is backlog
