@@ -2,10 +2,12 @@ package manifest
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/xml"
 	"errors"
 	"flag"
 	"fmt"
+	"html"
 	"io"
 	"os"
 	"os/exec"
@@ -54,6 +56,12 @@ func hdiutilBusy(err error) bool {
 	return errors.As(err, &exit) && exit.ExitCode() == hdiutilBusyStatus
 }
 
+// hdiutilGone reports a run failing as a gone device's detach: exit status 1, No such file or directory.
+func hdiutilGone(a attempt) bool {
+	var exit *exec.ExitError
+	return errors.As(a.err, &exit) && exit.ExitCode() == 1 && bytes.Contains(a.out, []byte("No such file or directory"))
+}
+
 // attempt is one run of a command retryBusy made: what it printed and how it
 // ended.
 type attempt struct {
@@ -97,6 +105,14 @@ func backoffWithin(deadline func() (time.Time, bool), sleep func(time.Duration))
 		sleep(d)
 		return true
 	}
+}
+
+// boundWithin is bound, or half of what the test binary's deadline leaves if less.
+func boundWithin(deadline func() (time.Time, bool), bound time.Duration) time.Duration {
+	if end, ok := deadline(); ok {
+		return min(bound, time.Until(end)/2)
+	}
+	return bound
 }
 
 // describeAttempts lists every run retryBusy made, one line each: how it
@@ -167,6 +183,62 @@ func wholeDisk(plist []byte) (string, error) {
 	return "", fmt.Errorf("no whole disk among the dev-entries %q", entries)
 }
 
+// plistNode is an XML property list's element: name, text, children (a dict's keys and values).
+type plistNode struct {
+	XMLName xml.Name
+	Text    string      `xml:",chardata"`
+	Kids    []plistNode `xml:",any"`
+}
+
+// value is what the dict n holds under key, and whether that is a kind.
+func (n plistNode) value(key, kind string) (plistNode, bool) {
+	for i := 1; n.XMLName.Local == "dict" && i < len(n.Kids); i += 2 {
+		if n.Kids[i-1].XMLName.Local == "key" && n.Kids[i-1].Text == key {
+			return n.Kids[i], n.Kids[i].XMLName.Local == kind
+		}
+	}
+	return plistNode{}, false
+}
+
+// listedIn reads hdiutil info -plist: the devices of each image whose path is
+// self (listedAs), and whether one is. Any shape but a dict of an images array
+// (dicts of an image-path and system-entities with dev-entries) is an error.
+func listedIn(plist []byte, self string) (devices []string, named bool, err error) {
+	var root plistNode
+	err = xml.Unmarshal(plist, &root)
+	images, ok := plistNode{}, err == nil && root.XMLName.Local == "plist" && len(root.Kids) == 1
+	if ok {
+		images, ok = root.Kids[0].value("images", "array")
+	}
+	for _, img := range images.Kids {
+		path, pok := img.value("image-path", "string")
+		ents, eok := img.value("system-entities", "array")
+		mine := pok && listedAs(path.Text) == self
+		named, ok = named || mine, ok && pok && eok
+		for _, e := range ents.Kids {
+			dev, dok := e.value("dev-entry", "string")
+			if ok = ok && dok; mine {
+				devices = append(devices, dev.Text)
+			}
+		}
+	}
+	if !ok {
+		return nil, false, fmt.Errorf("no inventory (%v): %q", err, plist)
+	}
+	return devices, named, nil
+}
+
+// listedAs is a path hdiutil info lists, its links resolved as the image's
+// own path is: through its folder where its file is gone, else as written.
+func listedAs(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	} else if dir, err := filepath.EvalSymlinks(filepath.Dir(p)); err == nil {
+		return filepath.Join(dir, filepath.Base(p))
+	}
+	return filepath.Clean(p)
+}
+
 // The scripted hdiutil's environment: this test binary run again as a stand-in
 // for hdiutil, or for a process that exits as told (TestHdiutilHelperProcess).
 const (
@@ -210,8 +282,8 @@ const scriptedAttachPlist = `<?xml version="1.0" encoding="UTF-8"?>
 `
 
 // scriptedInfoPlist is the plist the scripted hdiutil info prints, in the
-// shape of hdiutil info -plist: another image's disk, then, where %s is its
-// entry, the scripted image's.
+// shape of hdiutil info -plist: an image whose file is gone, then the entry
+// %s (scriptedInfoEntry), if any.
 const scriptedInfoPlist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -236,17 +308,17 @@ const scriptedInfoPlist = `<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 `
 
-// scriptedInfoEntry is the scripted image as hdiutil info lists it while its
-// device is attached.
+// scriptedInfoEntry is an image as hdiutil info lists it: its file %s on
+// the device %s.
 const scriptedInfoEntry = `
 		<dict>
 			<key>image-path</key>
-			<string>b1046.dmg</string>
+			<string>%s</string>
 			<key>system-entities</key>
 			<array>
 				<dict>
 					<key>dev-entry</key>
-					<string>/dev/disk9</string>
+					<string>%s</string>
 				</dict>
 			</array>
 		</dict>`
@@ -280,11 +352,9 @@ func TestHdiutilHelperProcess(t *testing.T) {
 
 // scriptedHdiutil answers one call of the scripted hdiutil and returns its
 // exit status. It appends the call's arguments to the state folder's calls
-// file; answers info with scriptedInfoPlist, listing scriptedDevice unless
-// the folder's info file says gone; and answers each attach or detach with
-// the next status its subcommand's file lists (16 busy, 1 no such device, 0),
-// counting its calls in a file of its own, an attach that answers 0 printing
-// scriptedAttachPlist at its mount point.
+// file, answering each with its subcommand's next planned answer: a status (an
+// attach's 0 printing scriptedAttachPlist, slices with no whole disk), or info's
+// mine or other (b1046.dmg, other.dmg on scriptedDevice), elsewhere, gone, empty, bare or text.
 func scriptedHdiutil(state string, args []string) int {
 	if state == "" || len(args) == 0 {
 		fmt.Fprintln(os.Stderr, "no state folder, or no subcommand")
@@ -302,15 +372,6 @@ func scriptedHdiutil(state string, args []string) int {
 		return 2
 	}
 	sub := args[0]
-	if sub == "info" {
-		info, _ := os.ReadFile(filepath.Join(state, "info"))
-		entry := scriptedInfoEntry
-		if strings.TrimSpace(string(info)) == "gone" {
-			entry = ""
-		}
-		fmt.Printf(scriptedInfoPlist, entry)
-		return 0
-	}
 	plan, err := os.ReadFile(filepath.Join(state, sub))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -330,22 +391,33 @@ func scriptedHdiutil(state string, args []string) int {
 		fmt.Fprintf(os.Stderr, "no answer planned for %s call %d\n", sub, n+1)
 		return 2
 	}
-	switch statuses[n] {
-	case "16":
-		fmt.Fprintf(os.Stderr, "hdiutil: %s failed - Resource busy\n", sub)
-		return hdiutilBusyStatus
-	case "1":
-		fmt.Fprintf(os.Stderr, "hdiutil: %s failed - No such file or directory\n", sub)
-		return 1
+	self, other := html.EscapeString(filepath.Join(state, "b1046.dmg")), html.EscapeString(filepath.Join(state, "other.dmg"))
+	info := map[string]string{
+		"mine":      fmt.Sprintf(scriptedInfoPlist, fmt.Sprintf(scriptedInfoEntry, self, scriptedDevice)),
+		"other":     fmt.Sprintf(scriptedInfoPlist, fmt.Sprintf(scriptedInfoEntry, other, scriptedDevice)),
+		"elsewhere": fmt.Sprintf(scriptedInfoPlist, fmt.Sprintf(scriptedInfoEntry, self, "/dev/disk8")),
+		"gone":      fmt.Sprintf(scriptedInfoPlist, ""), "empty": "", "bare": "<plist/>", "text": "hdiutil: no images\n",
 	}
-	if sub == "attach" {
-		var at bytes.Buffer
-		if i := slices.Index(args, "-mountpoint"); i >= 0 && i+1 < len(args) {
-			_ = xml.EscapeText(&at, []byte(args[i+1]))
-		}
-		fmt.Printf(scriptedAttachPlist, at.String())
+	at, plist := "", scriptedAttachPlist
+	if i := slices.Index(args, "-mountpoint"); i >= 0 && i+1 < len(args) {
+		at = html.EscapeString(args[i+1])
 	}
-	return 0
+	if out, ok := info[statuses[n]]; ok && sub == "info" {
+		fmt.Print(out)
+		return 0
+	} else if statuses[n] == "slices" && sub == "attach" {
+		plist, statuses[n] = strings.Replace(plist, "<string>/dev/disk9</string>", "<string>/dev/disk9s2</string>", 1), "0"
+	}
+	status, err := strconv.Atoi(statuses[n])
+	if err != nil || sub == "info" {
+		fmt.Fprintf(os.Stderr, "no answer %q for %s\n", statuses[n], sub)
+		return 2
+	} else if why := map[int]string{hdiutilBusyStatus: "Resource busy", 1: "No such file or directory"}[status]; status != 0 {
+		fmt.Fprintf(os.Stderr, "hdiutil: %s failed - %s\n", sub, cmp.Or(why, "status "+statuses[n]))
+	} else if sub == "attach" {
+		fmt.Printf(plist, at)
+	}
+	return status
 }
 
 // helperExit runs this test binary as the helper in mode and returns the
@@ -441,8 +513,8 @@ func TestACommandBusyTwiceThenSucceedingRunsThreeTimes(t *testing.T) {
 		t.Fatalf("the command ran %d times, want 3", cmd.runs)
 	}
 	requireRuns(t, tries, nil, "busy 1", "busy 2", "done")
-	if !slices.Equal(waits.indexes, []int{0, 1}) || !slices.Equal(waits.slept, hdiutilBackoff[:2]) {
-		t.Fatalf("the retry waited after runs %v, sleeping %v; want after 0 and 1, sleeping %v", waits.indexes, waits.slept, hdiutilBackoff[:2])
+	if want := []time.Duration{250 * time.Millisecond, 500 * time.Millisecond}; !slices.Equal(waits.indexes, []int{0, 1}) || !slices.Equal(waits.slept, want) {
+		t.Fatalf("the retry waited after runs %v, sleeping %v; want after 0 and 1, sleeping %v", waits.indexes, waits.slept, want)
 	}
 }
 
@@ -458,12 +530,12 @@ func TestACommandBusyEveryTimeRunsFiveTimesAndFails(t *testing.T) {
 	cmd := &scriptedRuns{t: t, answers: answers}
 	waits := &recordedWaits{}
 	tries := retryBusy(hdiutilAttempts, cmd.run, hdiutilBusy, waits.wait(noDeadline))
-	if cmd.runs != hdiutilAttempts {
-		t.Fatalf("the command ran %d times, want %d", cmd.runs, hdiutilAttempts)
+	if cmd.runs != 5 {
+		t.Fatalf("the command ran %d times, want 5", cmd.runs)
 	}
 	requireRuns(t, tries, busy, "busy 1", "busy 2", "busy 3", "busy 4", "busy 5")
-	if !slices.Equal(waits.indexes, []int{0, 1, 2, 3}) || !slices.Equal(waits.slept, hdiutilBackoff[:]) {
-		t.Fatalf("the retry waited after runs %v, sleeping %v; want after 0, 1, 2 and 3, sleeping %v", waits.indexes, waits.slept, hdiutilBackoff)
+	if want := []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second}; !slices.Equal(waits.indexes, []int{0, 1, 2, 3}) || !slices.Equal(waits.slept, want) {
+		t.Fatalf("the retry waited after runs %v, sleeping %v; want after 0, 1, 2 and 3, sleeping %v", waits.indexes, waits.slept, want)
 	}
 	said := describeAttempts(tries)
 	for i := 1; i <= hdiutilAttempts; i++ {
@@ -501,8 +573,8 @@ func TestABusyRunThenAnotherStatusStopsAtTheSecond(t *testing.T) {
 		t.Fatalf("the command ran %d times, want twice", cmd.runs)
 	}
 	requireRuns(t, tries, exit1, "busy", "no such device")
-	if !slices.Equal(waits.indexes, []int{0}) || !slices.Equal(waits.slept, hdiutilBackoff[:1]) {
-		t.Fatalf("the retry waited after runs %v, sleeping %v; want after 0 alone, sleeping %v", waits.indexes, waits.slept, hdiutilBackoff[:1])
+	if !slices.Equal(waits.indexes, []int{0}) || !slices.Equal(waits.slept, []time.Duration{250 * time.Millisecond}) {
+		t.Fatalf("the retry waited after runs %v, sleeping %v; want after 0 alone, sleeping 250ms", waits.indexes, waits.slept)
 	}
 }
 
@@ -521,6 +593,17 @@ func TestTheBackoffStopsTheRetryNearTheDeadline(t *testing.T) {
 	requireRuns(t, tries, busy, "busy")
 	if !slices.Equal(waits.indexes, []int{0}) || len(waits.slept) != 0 {
 		t.Fatalf("the retry waited after runs %v, sleeping %v; want one wait, after run 0, that slept nothing", waits.indexes, waits.slept)
+	}
+}
+
+// TestTheBackoffKeepsHalfOfWhatTheDeadlineLeaves: 250 ms is refused with 400 ms
+// left and slept with 600 ms or an hour (left/2 governs: watchWaitReserve is 30 s).
+func TestTheBackoffKeepsHalfOfWhatTheDeadlineLeaves(t *testing.T) {
+	for left, want := range map[time.Duration][]time.Duration{400 * time.Millisecond: nil, 600 * time.Millisecond: {250 * time.Millisecond}, time.Hour: {250 * time.Millisecond}} {
+		waits := &recordedWaits{}
+		if ok := waits.wait(func() (time.Time, bool) { return time.Now().Add(left), true })(0); ok != (want != nil) || !slices.Equal(waits.slept, want) {
+			t.Errorf("with %v left the first wait answered %v, sleeping %v; want %v", left, ok, waits.slept, want)
+		}
 	}
 }
 
@@ -580,7 +663,7 @@ func TestTheAttachPlistNamesItsWholeDisk(t *testing.T) {
 	for _, c := range []struct {
 		entry string
 		want  []string
-	}{{scriptedInfoEntry, []string{"/dev/disk2", "/dev/disk9"}}, {"", []string{"/dev/disk2"}}} {
+	}{{fmt.Sprintf(scriptedInfoEntry, "/v/b1046.dmg", scriptedDevice), []string{"/dev/disk2", "/dev/disk9"}}, {"", []string{"/dev/disk2"}}} {
 		if got, err := plistDevEntries([]byte(fmt.Sprintf(scriptedInfoPlist, c.entry))); err != nil || !slices.Equal(got, c.want) {
 			t.Errorf("plistDevEntries(info's plist) = %q, %v; want %q", got, err, c.want)
 		}
