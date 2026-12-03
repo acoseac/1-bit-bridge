@@ -6,7 +6,9 @@ Commit 04cf665e holds the tests of what that switch got wrong and the seams they
 commit after it the fixes, their rule and "What the first switch got wrong", below.
 Commit 33e5acd9 holds the tests of the switch offered only where it is simple and the seams
 they drive, the commit after it that switch, its rule and the sections from "The switch
-offered only where it is simple" on.
+offered only where it is simple" on. Commit 9ed822d5 holds the tests of the switch offered
+only where its state is the next start's and their seam, 3f9698e3 that switch, and the commit
+after it its rule and the sections from "The findings on 2c1dd320" on.
 
 ### The request
 
@@ -351,20 +353,27 @@ unmovable after it, with `TestTheChoicesAreWhatTheSocketsReadingAdmits`,
 
 ### What the contract removes
 
-F9: each item of "What the first switch got wrong" that the contract removes, one line each.
+F9 of bd139ab4's findings: each finding on 37e7aefc, one line each, its disposition read from
+the source at 37e7aefc and here (this list indexed the first switch's items until F10 of
+2c1dd320's findings corrected it).
 
-- 1, the page's words for the variable by bridge.yaml's line, a masked line said without its value, the save's reason naming the variable and an off's promise under it: removed; the switch is not offered under either variable.
-- 2, the answer corrected by bridge.yaml's line read after the save: removed; the answer is the turn's own read (F1), and with no variable there is no line for B761 to write back.
-- 4, the choices read a second time in the save's turn (`Gone`): replaced by the one judgment the page and the save share.
-- 5, port 0 refused as 400 `validate`: now `lanWhyPortZero`, 409, an off refused too.
-- 6, an unreadable Windows table offering what `Decide` admits: removed; it offers nothing, `lanWhyTable`.
-- 11, the variable's words read again after a save: removed with 1.
+- The Settings sidebar's advice under `BRIDGE_ADMIN_LAN_ADDRESS`: removed by the contract, the switch withdrawn under either variable; the sidebar returns to main's text (`layout.html` and `internal/consolelan/words.go` as at ba960ee7).
+- The confirmation naming an address the variable overrides: removed by the contract, the switch withdrawn under either variable; its "then also answers" was F3 of bd139ab4's.
+- The answer read from bridge.yaml after the lock (`handlers_api.go:3629` at 37e7aefc): F1 of bd139ab4's, the answer decided in the turn.
+- A file not read or not decoded said as a next start that answers locally, a named pipe waited on (`os.ReadFile` in `consoleLANFileKey`, `console_lan.go:1089-1090` at 37e7aefc): removed by the contract, `config.ReadFile` and the next start's load saying `lanWhyFile`.
+- Port 0 from `BRIDGE_ADMIN_ADDRESS` under a fixed port saved in Settings: removed by the contract, the switch withdrawn under either variable.
+- A gone address left selectable after an off on the page: F2 of bd139ab4's.
+- The empty choice said as no address on the box on macOS, on a platform with no hold and over a weak Windows table: the contract's reasons (`lanWhyPlatform`, `lanWhyHost`, `lanWhyTable`).
+- The stale tab's Save run with its switch unchecked: F4 of bd139ab4's.
+- An off over an empty line said as nothing changed: F6 of bd139ab4's.
+- An address the field's check refuses, masked by the variable, said as where the next start opens: removed by the contract, the variable withdrawing the switch and, without it, the next start's load refusing the file (`lanWhyFile`).
+- A pick while the switch is off sending an off: refuted by line, the select's listener saving only while the switch is on (`app.js:5312` at 37e7aefc).
+- No CI run on 37e7aefc: a run of the process, not of this code; CI runs after each push.
 
 `…TheSwitchSaysWhatBridgeYAMLAndTheVariableEachDo`,
 `…AnInvalidLineTheVariableMasksIsSaidWithoutItsValue` and the case under the variable of
-`TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff` are retired with them, and
-`TestTheSwitchSaysWhenTheEnvironmentHoldsTheAddress` now pins `lanWhyEnv`. Items 3, 7, 8, 9,
-10, 12 and 13 stand.
+`TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff` were retired with the variable's
+words, and `TestTheSwitchSaysWhenTheEnvironmentHoldsTheAddress` pins `lanWhyEnv`.
 
 ### F1 to F8
 
@@ -482,3 +491,105 @@ The commit after it adds this section alone, so these runs are of the code it re
   gone, both rewritten by ccc36385 (the rule's entry, now its line and its long form in
   `ops/History-rules-auth-tls.md`, and the matrix table, whose `adminLANAddress` row changed),
   and none of the 38 phrases the repository cites in instruction files broken.
+
+### The findings on 2c1dd320, F1 to F10
+
+F1 to F10 here are the findings on 2c1dd320; those under "F1 to F8", above, were bd139ab4's.
+Each says what 2c1dd320 did, the test that fails at 9ed822d5 (2c1dd320's behaviour under the
+seam its tests drive, the two new reasons' sentences) by assertion, and the fix in 3f9698e3.
+
+- **F1** A save the bridge took, the reading of the settings after it failing, was drawn as
+  before it (`undo()`, `app.js:5305` at 2c1dd320): an on read as off. The switch now records
+  what the bridge took before that reading, undoes at once a refusal the bridge answered, and
+  draws itself from the reading, or, where it fails, keeps the taken save and says the page
+  could not read the settings again; a save whose answer was lost (no status: the bridge may
+  have taken it), its reading failing too, is said unknown and the switch withheld (its
+  controls hidden) until a reading answers. `TestATakenSaveStaysDrawnWhereSettingsCannotBeReadAgain`:
+  on and off with the reading failed, the real PATCH taken with its answer dropped and the
+  reading failed, and a reading that withdraws the switch.
+- **F2** An address saved with no confirmed port, or beside another setting in one request, was
+  taken (`handlers_api.go:2984` at 2c1dd320 compared a port only where one was sent). The PATCH
+  takes `adminLANAddress` only as its request's one member, judged by the members the request
+  carried (a decode of the object as sent: the settings' own decode drops a member they lack and
+  reads a null as none), and an address only with its confirmed port: 400 `validate`
+  otherwise, nothing written. `TestTheSwitchsSaveIsItsFieldAloneWithThePortItConfirmed`: no
+  port, an empty one, the old port beside a new `adminAddress`, an off beside port 0, a member
+  the settings lack, a null one and the field null, each 400, the file's bytes unchanged; a
+  stale port 409; an off alone with no port taken; each success read back by the next start's
+  load. The all-fields report test saves the field in a request of its own, and the matrix
+  test, the admin helper and serve's helper confirm the console's port.
+- **F3** A `!!binary` address, which the next start decodes, read to the raw key as none: the
+  page said the console answers locally and an off answered `unchanged`. The judgment takes the
+  address the next start's load decodes, as netip writes it, the raw key telling an empty line
+  from none alone. `TestTheSwitchReadsTheAddressTheNextStartDecodes`, two files of their own: the
+  switch on at the decoded address and its save `unchanged`; and an off as a fresh file's first
+  write, `restart`, the restart asked and the key gone.
+- **F4** Under `BRIDGE_ADMIN_LAN_ADDRESS` with no line in the file, the page drew the switch
+  off beside the variable's sentence. Where the switch cannot move, the page draws its reason
+  alone: no switch, no select, no word of where the next start answers (`settings.html`, the
+  controls inside `{{if .Usable}}`; the status said only where the switch can move).
+  `TestTheSwitchSaysWhenTheEnvironmentHoldsTheAddress`, each variable; and
+  `TestAPortZeroInstallIsOfferedNothingAndToldWhy` and `TestTheSwitchOffersTheBoxsOwnAddresses`,
+  changed with the fix.
+- **F5** A bridge.yaml changed on disk to public mode, with no LAN key, drew the switch and the
+  assurance that the next start answers locally. The judgment withdraws the switch where the
+  next start's console is not the one running: public mode, the setting the control plane's,
+  or another admin host or port than this console started on (`Server.bootAdmin`, recorded at
+  `New`: the holder publishes a saved `adminAddress` at once, while the socket serves the old
+  one), in `lanWhyStaged`, which the turn's refusal of a deployment another writer changed
+  answers too. `TestTheSwitchIsOfferedOnlyWhereTheNextStartsConsoleIsTheOneRunning`, each
+  change on disk alone, the running console loopback and the operator's: public mode at the
+  same host and port, the setting the control plane's and another loopback host at the same
+  port, the page and both saves; `TestTheSwitchSavesThePortItConfirmed`, a port another tab
+  saved (it took a save at the new port before; changed on purpose, its comment says why), and
+  a confirmed port a page from another start drew; and
+  `TestASameTabSaveOfTheConsolesPortWithdrawsTheSwitchAtOnce`, the page's own Save drawing the
+  switch again as it lands, which `TestTheSettingsPageWiresTheSwitch` pins in `initSettings`.
+- **F6** A failure the save's turn met before its callback was answered by reading bridge.yaml
+  again after the lock (`handlers_api.go:3633` at 2c1dd320), so a file repaired in between read
+  as the holder's error. The answer comes from the failure the turn returned: its read's
+  (`config.TurnReadError`, which keeps the read's words), a file found not decoding, gone or
+  left unloadable in the file's sentence, a deployment changed in `lanWhyStaged`, every other
+  failure the holder's own answer. `TestTheTurnsOwnFailureIsTheOneTheSaveAnswers`: bytes that do
+  not decode and a read that fails in the turn, the file reading well after it, each 409 in the
+  file's sentence; a lock held past its wait and a write that fails keep the holder's answers.
+- **F7** On Windows the switch's fixtures read their box beside no host table, which refuses
+  every address there, so the page drew no select and the page cases failed. Both fixtures hand
+  a table keeping the strong host model on each interface their box lists
+  (`lanSwitchStrongTable`, in `newLANSwitchServer` and the matrix test); the windows-latest run
+  after the push is its test.
+- **F8** A Windows table read without a row for an interface holding an address was said as one
+  that could not be read. It has a sentence of its own (`lanWhyPartial`), ranked after the
+  unread table's. `TestAReadingNotWholeIsSaidApartFromATableThatCannotBeRead`.
+- **F9** Over a file with an address and a box offering none, the page drew no select
+  (`{{if .Choices}}`), so an address back by the reading after an off could not be chosen until
+  a reload. The select is drawn in every offered switch, hidden where there is no choice.
+  `TestAnOffOnlySwitchDrawsTheAddressThatReturns`: the select there and hidden, the off, the
+  address back by the reading after it, chosen and turned on.
+- **F10** This record's list of what the contract removes indexed the first switch's items, and
+  the History file's header called its entry a verbatim move. The list now gives each finding
+  on 37e7aefc its disposition, read from the source at 37e7aefc and here, and the header names
+  the rewrites, ccc36385's and the one for 3f9698e3's code.
+
+### Red first, for the switch offered where its state is the next start's
+
+Commit 9ed822d5 carries the tests and their seam, the two new reasons' sentences, with
+2c1dd320's behaviour. There `go test ./internal/admin/` fails by assertion in twelve tests:
+`TestTheSwitchReadsTheAddressTheNextStartDecodes`,
+`TestTheSwitchIsOfferedOnlyWhereTheNextStartsConsoleIsTheOneRunning`,
+`TestASameTabSaveOfTheConsolesPortWithdrawsTheSwitchAtOnce`,
+`TestAnOffOnlySwitchDrawsTheAddressThatReturns`,
+`TestTheSwitchsSaveIsItsFieldAloneWithThePortItConfirmed`,
+`TestATakenSaveStaysDrawnWhereSettingsCannotBeReadAgain`,
+`TestTheTurnsOwnFailureIsTheOneTheSaveAnswers`,
+`TestAReadingNotWholeIsSaidApartFromATableThatCannotBeRead`, `TestTheSettingsPageWiresTheSwitch`,
+`TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff`, `TestTheSwitchSavesThePortItConfirmed`
+and `TestTheSwitchSaysWhenTheEnvironmentHoldsTheAddress`; the other twenty-two pass there, and so
+do cmd/bridge's console-LAN tests and its source guards. The two tests 3f9698e3 changed,
+`TestAPortZeroInstallIsOfferedNothingAndToldWhy` and `TestTheSwitchOffersTheBoxsOwnAddresses`,
+fail by assertion at 9ed822d5's tree from `git archive`, the three switch test files copied in.
+
+### The budget, for the switch offered where its state is the next start's
+
+`git diff --numstat 2c1dd320` over the production Go, JavaScript and template, comments and blank
+lines counted: +89, −42, net +47, of a cap of +120 added and +50 net.
