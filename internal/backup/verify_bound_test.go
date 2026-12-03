@@ -123,7 +123,10 @@ func TestAStopWhileTheLocksOpenHangsReturnsWithinItsBoundAndTakesNoLockLate(t *t
 // verification's worker, which keeps this process's slot until then, before
 // it puts either seam back (backlog B653's third round). The outer-expiry
 // case blocks recovery and the answer independently, proves Unknown at expiry,
-// then releases recovery and reads INCOMPLETE from disk (ninth round).
+// then releases recovery and reads INCOMPLETE from disk (ninth round). Its
+// recovery is awaited before or after the expiry under one deadline, taken late
+// only beside the check's own mark, the expiry timed where the caller returns
+// and the write after recovery held at its gate (backlog B1097).
 func TestAVerificationPastItsDeadlineReturnsWithItsCallerStillWaiting(t *testing.T) {
 	t.Run("worker answer", func(t *testing.T) {
 		src := storeWithTracks(t, 5)
@@ -172,10 +175,13 @@ func TestAVerificationPastItsDeadlineReturnsWithItsCallerStillWaiting(t *testing
 			done <- err
 		})
 		err = receiveWithin(t, done, time.Minute, "a verification past its deadline")
-		select { // a launched check enters its grace before the answer; none means the read before it ended the run
+		select { // a launched check enters its grace before the answer
 		case <-grace.begun:
 		default:
-			t.Fatalf("premise: the verification answered %v before any check entered its grace: its read of the snapshot's record did not end by early, or failed", err)
+			if locked.Load() == nil {
+				t.Fatalf("the verification answered %v with its folder's lock never taken", err)
+			}
+			t.Fatalf("premise: the verification answered %v before any check entered its grace", err)
 		}
 		at := locked.Load()
 		if at == nil {
@@ -232,25 +238,67 @@ func TestAVerificationPastItsDeadlineReturnsWithItsCallerStillWaiting(t *testing
 				expired.Store(true)
 			}
 		}))
-		callers := joinBackupCallers(t, func() { check.release(); recovery.release(); answer.release() })
-		done := make(chan backup.Result, 1)
+		// The write of INCOMPLETE after recovery is held at its gate, so it ends when it answers,
+		// never at its own second; the callers' release fires the gate before they are joined.
+		gate, restoreGate := backup.SetStepGateForTest(filepath.Dir(c.Dir), filepath.Base(c.Dir), stepOfIncomplete)
+		t.Cleanup(restoreGate)
+		grace := graceBegunOf(t, c.Dir) // the check's grace entry, recorded on the worker; its timer kept
+		graceBegun := func() bool {
+			select {
+			case <-grace.begun:
+				return true
+			default:
+				return false
+			}
+		}
+		callers := joinBackupCallers(t, func() { check.release(); recovery.release(); answer.release(); gate.FireAll() })
+		type returned struct {
+			res backup.Result
+			at  time.Time // taken on the caller's goroutine as FinishCapture returns
+		}
+		done := make(chan returned, 1)
 		start := time.Now()
 		callers.start(func() {
-			done <- backup.FinishCapture(context.Background(), c, nil, backup.VerifyOptions{LockWait: time.Millisecond})
+			res := backup.FinishCapture(context.Background(), c, nil, backup.VerifyOptions{LockWait: time.Millisecond})
+			done <- returned{res, time.Now()}
 		})
-		select {
-		case <-recovery.entered:
-		case r := <-done: // its caller answered: with the barrier reached both were ready; without it no check ran
+		// The worker comes to recovery before or after its caller's expiry answers, all under one
+		// deadline; its answer before recovery, or a caller's answer that is no expiry, ends the case.
+		timeout, wait := time.After(30*time.Second), done
+		var ret returned
+		for recovered := false; !recovered; {
 			select {
 			case <-recovery.entered:
-				done <- r
-			default:
-				t.Fatalf("premise: the verification answered %v before its worker reached the recovery barrier: its read of the snapshot's record did not end by early, or failed", r.VerifyErr)
+				recovered = true
+			case ret = <-wait:
+				wait = nil
+				if !expired.Load() {
+					t.Fatalf("the verification answered %v with no expiry of its caller", ret.res.VerifyErr)
+				}
+			case <-answer.entered:
+				t.Fatalf("premise: the worker reached its answer before the recovery barrier, its check's grace begun %v; its caller answered %v (%v)", graceBegun(), wait == nil, ret.res.VerifyErr)
+			case <-timeout:
+				if graceBegun() {
+					t.Fatalf("a check entered its grace but never reached the recovery barrier; its caller answered %v (%v)", wait == nil, ret.res.VerifyErr)
+				}
+				t.Fatalf("the worker reached neither the recovery barrier nor its answer, no check entering its grace; its caller answered %v (%v)", wait == nil, ret.res.VerifyErr)
 			}
-		case <-time.After(30 * time.Second):
-			t.Fatal("worker never reached the recovery barrier")
 		}
-		res := requireReturnedWithin(t, done, start, deadline+3*backup.StopWriteBound+time.Second, "outer expiration")
+		// Recovery after the caller's expiry is taken only where the check gave up first: its mark.
+		if s, held := backup.StuckCheckHere(filepath.Dir(c.Dir)); !held || s.Snapshot != filepath.Base(c.Dir) || s.Step != "its check" {
+			t.Fatalf("at recovery the backups folder's mark is %+v (held %v), want this snapshot's check given up", s, held)
+		}
+		if wait != nil {
+			select {
+			case ret = <-wait:
+			case <-timeout:
+				t.Fatal("its caller never answered")
+			}
+		}
+		res := ret.res
+		if took, bound := ret.at.Sub(start), deadline+3*backup.StopWriteBound+time.Second; took > bound {
+			t.Errorf("outer expiration returned %v after its start; its bound is %v", took, bound)
+		}
 		if !expired.Load() || res.Verify.Write != backup.WriteUnknown || !errors.Is(res.VerifyErr, context.DeadlineExceeded) {
 			t.Fatalf("want forced outer expiry with unknown write and deadline, got expired=%v, %+v", expired.Load(), res)
 		}
@@ -266,6 +314,7 @@ func TestAVerificationPastItsDeadlineReturnsWithItsCallerStillWaiting(t *testing
 		case <-time.After(30 * time.Second):
 			t.Fatal("worker never reached its independent answer barrier")
 		}
+		requireGatesHeld(t, gate, stepOfIncomplete)
 		requireVerdict(t, "recovery after outer expiry", listed(t, c.Dir), backup.StateIncomplete, backup.ReasonDeadline, backup.StateIncomplete, backup.ReasonDeadline)
 		check.release()
 		answer.release()
