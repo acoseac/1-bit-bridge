@@ -175,6 +175,12 @@ value alone does not show (§2.7), is read apart, by `config.LANKeyOf`.
    visitor who moves its port moves both sockets at the restart, and a LAN visitor who does so may
    lock themselves out of the LAN socket's old URL; nothing else changes. No managed-settings name
    is needed: a field the PATCH does not take is nothing a control plane must hide or refuse.
+   Superseded on 2026-12-02 by backlog B1106, at the owner's request: the PATCH takes
+   `adminLANAddress` from the Settings page's switch, from a loopback install's own socket alone
+   (an SSH tunnel to its port included), never from the LAN socket or public mode, through the
+   field's check and to an address the switch offers, applied at restart
+   (`ops/settings-apply-semantics.md`, its row; the record is
+   `ops/engineering-log/2026-12/2026-12-02-b1106--feat-b1106-console-lan-switch.md`).
 3. **The runtime config** holds it, and nothing reads it there (§2.4).
 4. **`bridge init`.** `--admin-address` is unchanged: a loopback run's must name a loopback host
    (`cmd/bridge/init.go:141-161`). A new flag, `--admin-lan-address <A>`, writes the field, checked
@@ -1031,7 +1037,9 @@ TCP's checksum and each link's CRC already check. The PR corrects `chunkDigestHe
    a browser needs roots and pairing, and two consoles that differ are a second policy to keep in
    step.
 9. A Settings switch for the posture: lost: the console would change its own reach, a LAN visitor
-   could not turn it on in any case, and a person at the box has the file.
+   could not turn it on in any case, and a person at the box has the file. Taken on 2026-12-02 by
+   backlog B1106 (§2.5, item 2): a headless box's owner has the file only over SSH; the switch is
+   the loopback socket's alone, so the console changes its reach only from the box's own machine.
 10. The console's own SHA-256 for chunk digests on the LAN: lost (§6.3).
 11. Refusing a write with no Origin on the LAN socket: deferred to a measurement (§4.3).
 12. An exemption from the derived variables: lost (§2.3).

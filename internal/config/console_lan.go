@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"strconv"
 
 	"gopkg.in/yaml.v3"
 )
@@ -132,10 +133,16 @@ func ValidateConsoleLANAddress(field, value, adminAddress string) error {
 	if adminAddress == "" {
 		adminAddress = DefaultAdminAddress
 	}
-	if _, port, err := net.SplitHostPort(adminAddress); err == nil && port == "0" {
+	if _, port, err := net.SplitHostPort(adminAddress); err == nil && PortZero(port) {
 		return errors.New(field + ": " + errLANPortZero)
 	}
 	return nil
+}
+
+// PortZero reports whether port is 0 as Validate reads a port, "00" too.
+func PortZero(port string) bool {
+	n, err := strconv.Atoi(port)
+	return err == nil && n == 0
 }
 
 // ConsoleLANPublicRefusal is public mode's refusal of the field (or of the

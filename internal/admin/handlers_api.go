@@ -540,6 +540,9 @@ type settingsResponse struct {
 	// checkbox in public mode — Validate would refuse an
 	// enabled toggle anyway).
 	IsPublic bool `json:"isPublic"`
+	// ConsoleLAN is the switch for the console on the home network (backlog
+	// B1106), nil for a request consoleLANSwitchable refuses.
+	ConsoleLAN *consoleLANSwitch `json:"consoleLAN,omitempty"`
 	// DLNAEnabled is the persisted cfg.DLNA.Enabled flag — the
 	// operator opt-in for the UPnP/DLNA server. Restart-required
 	// to take effect (the listener + SSDP advertisers are wired
@@ -2569,6 +2572,7 @@ func deriveEnrichSource(mbBase, caBase string) (source, atlasURL string) {
 func (s *Server) apiSettingsGet(w http.ResponseWriter, r *http.Request) {
 	cfg := s.deps.CfgHolder.Load()
 	resp := settingsResponseFromConfig(cfg, s.deps.IsSupervised)
+	resp.ConsoleLAN = s.consoleLANSwitchFor(r, cfg)
 	// Probe sox availability so the Settings UI can warn before the operator
 	// enables the feature. Cheap (LookPath + a 2 s --version check inside
 	// PrecheckSox); logged-but-swallowed on failure. The JSON API needs only
@@ -2749,6 +2753,11 @@ type settingsPatch struct {
 	// the listener + SSDP advertisers are wired once at `bridge
 	// serve` startup (same rationale as UpscaleEnabled).
 	DLNAEnabled *bool `json:"dlnaEnabled,omitempty"`
+	// AdminLANAddress is the Settings switch's (backlog B1106): the console
+	// also on the home network at this address, "" for none, taken only
+	// where consoleLANSwitchable admits the request. Restart-required:
+	// serve builds the home-network socket's plan once, at its start.
+	AdminLANAddress *string `json:"adminLANAddress,omitempty"`
 }
 
 type settingsPatchResponse struct {
@@ -2804,7 +2813,12 @@ func openHomePortClashRefusal(err error) *cfgAbort {
 
 func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	var p settingsPatch
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, adminMaxBodyBytes)).Decode(&p); err != nil {
+	var raw json.RawMessage // the object as sent, whose members the switch's check reads
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, adminMaxBodyBytes)).Decode(&raw)
+	if err == nil {
+		err = json.Unmarshal(raw, &p)
+	}
+	if err != nil {
 		writeError(w, http.StatusBadRequest, errCodeBadJSON, err.Error())
 		return
 	}
@@ -2818,6 +2832,21 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			"these settings are managed by the control plane on this bridge and cannot be "+
 				"changed here: "+strings.Join(bad, ", "))
 		return
+	}
+	if p.AdminLANAddress != nil && !consoleLANSwitchable(r, s.deps.CfgHolder.Load()) {
+		writeError(w, http.StatusForbidden, "console-lan-loopback-only", "adminLANAddress: only a loopback install's "+
+			"console, on its own machine or through an SSH tunnel to its port, opens or closes it on the home network; nothing was saved")
+		return
+	}
+	// The switch's save is its field alone, an address with the console's port its page confirmed (backlog B1106), judged by
+	// the members sent, named as the decode matches them, whatever their case: it drops one the settings lack, a null as none.
+	sent := map[string]json.RawMessage{}
+	_ = json.Unmarshal(raw, &sent)
+	for name := range sent {
+		if strings.EqualFold(name, "adminLANAddress") && (len(sent) != 1 || p.AdminLANAddress == nil || *p.AdminLANAddress != "" && r.URL.Query().Get("consoleLANPort") == "") {
+			writeError(w, http.StatusBadRequest, "validate", "adminLANAddress: the Settings switch saves it alone, an address with the console's port its page confirmed; nothing was saved")
+			return
+		}
 	}
 
 	// An off of the update check's switch is decided and saved under the
@@ -2895,7 +2924,7 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		dsdRenderFlipped bool
 		dsdRenderOn      bool
 	)
-	updateErr := s.deps.CfgHolder.Update(s.deps.CfgPath, func(next *config.Config) error {
+	updateErr := s.deps.CfgHolder.UpdateChecked(s.deps.CfgPath, func(next *config.Config, check func() error) error {
 		if p.LibraryName != nil {
 			// Trimmed and without its control characters, read as runes
 			// (config.CleanTypedLibraryName, backlog B744), as Load serves a
@@ -2956,6 +2985,33 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			} else {
 				report.unchanged("adminAddress")
 			}
+		}
+		if p.AdminLANAddress != nil {
+			// The switch's offer, judged again in this turn by what the next
+			// start reads (consoleLANOfferNow): its reason refuses the save,
+			// an off for the lack of an address aside; and the answer is the
+			// line this turn found against the one the save writes, which no
+			// variable sets (the offer refuses where one does).
+			o, at := s.consoleLANOfferNow(r.Context()), *p.AdminLANAddress
+			switch port := r.URL.Query().Get("consoleLANPort"); {
+			case o.why != "" && (at != "" || !o.offOK):
+				return &cfgAbort{status: http.StatusConflict, code: "console-lan-unavailable", msg: o.why}
+			case at != "" && port != o.port:
+				return &cfgAbort{status: http.StatusConflict, code: "console-lan-unavailable", msg: lanWhyPort}
+			case at != "" && !slices.Contains(o.choices, at):
+				return &cfgAbort{status: http.StatusBadRequest, code: "validate", msg: "adminLANAddress: not an address this box offers the console on now: choose one the Settings page lists"}
+			case at == o.line.Address: // an empty line is no line: it goes, and nothing changes at the next start
+				report.set("adminLANAddress", applyUnchanged, map[bool]string{true: "bridge.yaml's empty adminLANAddress line goes, and nothing changes at the next start"}[o.line.State == config.LANKeyEmpty])
+			default:
+				report.restart("adminLANAddress")
+			}
+			// Asked through a value no address writes, so an explicit write is
+			// the holder's conflict over another writer's line (refuseMerge).
+			var outside *config.ChangedOutsideError
+			if next.AdminLANAddress = "-"; errors.As(check(), &outside) && outside.Kind == config.OutsideConflict {
+				return outside
+			}
+			next.AdminLANAddress = at
 		}
 		if p.ScanIntervalSec != nil {
 			if *p.ScanIntervalSec != next.ScanIntervalSec {
@@ -3584,8 +3640,22 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if updateErr != nil {
+		// The failure the switch's turn itself met, never a read after it let go:
+		// a read of bridge.yaml that failed, or a file it found not decoding, gone
+		// or left for a next start that refuses it, is the file's sentence, and a
+		// deployment another writer changed the running console's; a held lock, a
+		// conflict and a failed write keep the holder's own answers.
+		var out *config.ChangedOutsideError
+		file := errors.As(updateErr, new(*config.TurnReadError)) || errors.As(updateErr, &out) &&
+			(out.Kind == config.OutsideUndecodable || out.Kind == config.OutsideRemoved || out.Kind == config.OutsideLeftUnloadable)
+		if staged := out != nil && out.Kind == config.OutsideDeployment; p.AdminLANAddress != nil && (file || staged) {
+			updateErr = &cfgAbort{status: http.StatusConflict, code: "console-lan-unavailable", msg: map[bool]string{true: lanWhyFile, false: lanWhyStaged}[file]}
+		}
 		writeCfgUpdateErr(w, updateErr)
 		return
+	}
+	if h := s.testAfterSettingsSave; h != nil {
+		h()
 	}
 
 	// Fire hot-reload side effects AFTER persisting + publishing

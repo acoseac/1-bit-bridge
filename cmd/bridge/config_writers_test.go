@@ -49,7 +49,7 @@ var configWriters = map[string]string{
 	"cmd/bridge/upnp_upstream_admin.go:upnpAdminAdapter.updateCfg":            "cfgHolder.Update",
 	"internal/admin/handlers_api.go:Server.applyRootAddition":                 "CfgHolder.UpdateChecked",
 	"internal/admin/handlers_api.go:Server.applyRootRemoval":                  "CfgHolder.UpdateChecked",
-	"internal/admin/handlers_api.go:Server.apiSettingsPatch":                  "CfgHolder.Update",
+	"internal/admin/handlers_api.go:Server.apiSettingsPatch":                  "CfgHolder.UpdateChecked",
 	"internal/admin/handlers_player_output.go:Server.apiPlayerOutputDAC":      "CfgHolder.UpdateChecked",
 	"internal/admin/handlers_player_output.go:Server.apiPlayerOutputEnabled":  "CfgHolder.UpdateChecked",
 	"internal/admin/handlers_player_output.go:Server.apiPlayerOutputOpenHome": "CfgHolder.UpdateChecked",

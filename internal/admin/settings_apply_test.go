@@ -55,9 +55,19 @@ func TestEveryPatchFieldIsReported(t *testing.T) {
 		}
 	}
 
-	var resp settingsPatchResponse
+	// The console-LAN switch's field is saved alone (backlog B1106), so it
+	// goes in a request of its own, its report joined to the rest.
+	lan := map[string]any{"adminLANAddress": body["adminLANAddress"]}
+	delete(body, "adminLANAddress")
+	var resp, lanResp settingsPatchResponse
 	if code := doJSON(t, srv.Handler(), "PATCH", "/api/settings", body, &resp); code != 200 {
 		t.Fatalf("patch: %d", code)
+	}
+	if code := doJSON(t, srv.Handler(), "PATCH", "/api/settings", lan, &lanResp); code != 200 {
+		t.Fatalf("patch of adminLANAddress: %d", code)
+	}
+	for tag, f := range lanResp.Fields {
+		resp.Fields[tag] = f
 	}
 
 	for _, tag := range tags {
@@ -381,6 +391,8 @@ func currentValuesForEveryPatchField(t *testing.T, cfg *config.Config) map[strin
 		// with.
 		"retentionPlaybackHistoryDays":    cfg.Retention.PlaybackHistoryDays,
 		"retentionDeviceRegistrationDays": cfg.Retention.DeviceRegistrationDays,
+		// The console on the home network's switch (backlog B1106): "" is off.
+		"adminLANAddress": cfg.AdminLANAddress,
 	}
 }
 
@@ -576,6 +588,10 @@ func differentValueFor(t *testing.T, field string) (any, bool) {
 		return "https://mirror.example.test/ws/2", true
 	case "enrichCoverArtBaseURL":
 		return "https://mirror.example.test", true
+	// The switch's save takes any address the field's check takes, the box's
+	// own or not (backlog B1106); the fixture's is off.
+	case "adminLANAddress":
+		return "192.168.77.20", true
 	}
 	return nil, false
 }

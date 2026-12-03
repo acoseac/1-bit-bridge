@@ -243,7 +243,9 @@ libraryName: "My Music Library"
 #   needs every interface of the family to keep its strong host model, with
 #   weak host send, weak host receive and forwarding off; where it cannot,
 #   the console stays on this machine and says why. Leave it unset for
-#   loopback alone; public mode refuses it.
+#   loopback alone; public mode refuses it. The console's Settings page
+#   (Networking) writes this line, or takes it out, from the console on
+#   this machine, never from the home network; a restart applies it.
 #   While this key is in the file, even empty, bridge 0.2.3 and earlier
 #   refuse the file: an update's automatic rollback to one of them is not
 #   made, and one installed by hand will not start. Remove the whole line

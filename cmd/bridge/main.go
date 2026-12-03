@@ -6680,6 +6680,9 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		AutocertStatus:       autocertStatusClosure,
 		MDNSToggle:           mdnsToggleCallback,
 		TailscaleDisable:     tailscaleDisableCallback,
+		ConsoleLANInterfaces: opts.consoleLAN.over(consoleLANProduction(nil)).read,
+		ConsoleLANHostTable:  opts.consoleLAN.over(consoleLANProduction(nil)).hostTable,
+		ConsoleLANGOOS:       opts.consoleLAN.over(consoleLANProduction(nil)).goos,
 		StartedAt:            time.Now().UTC(),
 		ScanCtx:              scanCtx,
 		// The same cancel SIGINT and SIGTERM reach, marked so serve exits

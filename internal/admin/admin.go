@@ -42,6 +42,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/auth"
 	"github.com/acoseac/1-bit-bridge/internal/backup"
 	"github.com/acoseac/1-bit-bridge/internal/config"
+	"github.com/acoseac/1-bit-bridge/internal/consolelan"
 	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 	bridgefs "github.com/acoseac/1-bit-bridge/internal/fs"
 	"github.com/acoseac/1-bit-bridge/internal/handshakelog"
@@ -909,6 +910,13 @@ type Deps struct {
 	// Transitions INTO cli/tsnet still require restart (auto-
 	// pilot + listener composition need a clean boot).
 	TailscaleDisable func()
+	// ConsoleLANInterfaces reads the box's interfaces, whole or failing
+	// (serve's lan reading), for the Settings switch's choices of a
+	// home-network address (backlog B1106); nil offers none.
+	ConsoleLANInterfaces func() ([]consolelan.Interface, error)
+	// ConsoleLANHostTable and ConsoleLANGOOS are serve's Windows table and platform ("" this one) for them.
+	ConsoleLANHostTable func(ipv6 bool) (consolelan.Table, error)
+	ConsoleLANGOOS      string
 
 	// UPnPUpstream is the admin-side gateway to the upstream
 	// MediaServer feature (bridge PR E). Wired to an adapter around
@@ -1608,6 +1616,13 @@ type Server struct {
 	// and set before the server serves anything, as the fields above are.
 	testSettingsWriteWaits func()
 
+	// testAfterSettingsSave, when set, runs in a settings PATCH once the
+	// holder's update has returned, its file lock let go, and before the
+	// answer is written: the window another writer's edit of bridge.yaml can
+	// land in after the save (backlog B1106). Tests only: nil in production,
+	// and set before the server serves anything, as the fields above are.
+	testAfterSettingsSave func()
+
 	// testNow, when set, is the clock the smart mixes' views read to mark
 	// the Christmas family out of season (now). Tests only: nil in
 	// production, where it is time.Now, and set before the server serves
@@ -1847,6 +1862,8 @@ type Server struct {
 	// never writes it: its requests carry their own socket's
 	// description (descOf, backlog B989).
 	boundAdminAddr string
+	// bootAdmin is adminAddress as this console started on it (backlog B1106).
+	bootAdmin string
 
 	// consoleLAN is the home-network socket's plan once OpenConsoleLAN
 	// has opened one, nil for no posture (console_lan.go).
@@ -1943,7 +1960,7 @@ func New(deps Deps) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("admin: parse login.html: %w", err)
 	}
-	return &Server{deps: deps, pageTmpls: tmpls, loginTmpl: loginTmpl}, nil
+	return &Server{deps: deps, pageTmpls: tmpls, loginTmpl: loginTmpl, bootAdmin: deps.CfgHolder.Load().AdminAddress}, nil
 }
 
 // Handler returns the root http.Handler for the admin console. Exposed
