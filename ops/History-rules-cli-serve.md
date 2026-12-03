@@ -6605,3 +6605,62 @@ literal's key of the name, no finding, and the seam's address in a composite
 literal's value, one). The rule's line names no scope rule and is unchanged.
 The record is in
 `ops/engineering-log/2026-11/2026-11-18-bridge-lows-5--fix-bridge-lows5-1118.md`.
+
+## B927 — a restore reads its whole snapshot before its first write (2026-12-03)
+
+- **…and a restore's context stops it before its first write (the lock's wait, then each read of the snapshot, all made first), never a write** (2026-12-03, B927). **Don't read the snapshot after the first write, or stop a write.** Every read of the snapshot comes before the first write, each on a worker the restore gives up `StopWriteBound` after its context ends (`backup.readFirst`): the migration probe, the database's admission stat, the console account, the player's identity, its DSD state, the reservation's snapshot half and its bound, each file's stat, bridge.yaml's bytes and every copy staged beside its target. A stop seen right after a read's answer refuses too, nothing restored and every lock let go by the defers in place; once the last read has answered the restore runs to its end, its writes in their order, the live database's `-wal` and `-shm` going only once its stage has answered whole. The bound is a stalled snapshot's beside a destination that answers, whose waits (the locks, their unlocks) it does not stop. Don't let a read's worker write, rename or remove anything of the destination but its own staging file, take a read's answer once the stop has come, or stage a copy before the config's check.
+  `TestARestoreStoppedAtAReadThatDoesNotAnswerWritesNothing`,
+  `TestARestoreStoppedOnceItsLastReadHasAnsweredRunsToItsEnd`,
+  `TestADatabaseThatCannotBeReadLeavesTheLiveOneAndItsSidecars`,
+  `TestARestoreStagesATargetWhoseDirectoryIsNotThereYet`,
+  `TestAConfigChangedWhileTheDatabaseIsStagedRefusesTheRestore`,
+  `TestAFloorlessSnapshotOfThisBridgeIsRefusedBeforeTheRestoresRecord` and
+  cmd/bridge's `TestBridgeRestoreStoppedInItsDatabasesStageSaysWhatItLeaves`
+  pin it.
+
+*What was true.* `bridge restore` handed the command's signal context to
+`RestoreWithOptions`, which used it for the wait for the snapshot folder's
+lock alone (B826's `holdSource`). Once that lock was held the restore held
+the store's lifetime lock, the folder's, the install marker's (where it
+replaces the database) and bridge.yaml's, and read the snapshot with no bound
+and no stop: the migration probe, the console account, the player's identity
+and its DSD state before its first write (the install marker's record), and
+the reservation's snapshot half, each file's stat, bridge.yaml and every
+copy, the database's included, after it. A snapshot on a mount that stopped
+answering parked a read in the kernel, which no Ctrl-C ended: only a kill did.
+And for `bridge.db` the live `-wal` and `-shm` went before the copy read the
+snapshot's database, so a read that failed there left the live database
+without the frames its WAL held, for a source never read whole.
+
+*The extension.* The contract stays: a restore stopped between two writes
+would leave the install half restored, so its context never stops a write.
+What it stops grew from the lock's wait to everything before the first
+write, every read of the snapshot now among it. Each read runs on a worker
+(`readFirst`) that writes nothing of the destination but a staging file of
+its own (`stageCopy`, in the target's directory, or in its nearest ancestor
+that is there while the directory is not, the directory made at the file's
+turn); the restore waits for it until its context ends, then `StopWriteBound`
+more, as `awaitSourceWorker` waits, without its watchdog (a large database
+read from a slow mount is legitimate), and then refuses, naming the read and
+the staging file it was writing, which the worker removes when its read
+returns and which the process's end may leave. A stop seen before a read
+begins, or right after its answer, refuses alike, whatever the read answered;
+a copy's stage reads through an unpaced pacer, so a stop ends it between two
+chunks. Each stage handed over is the restore's, removed on any return before
+its rename; one whose hand-over loses to the give-up is its worker's to
+remove. The migration probe's own errors are still read as nothing to
+migrate, its give-up never. The config is compared before any stage is made,
+where the targets may no longer be its, and again once the last read has
+answered. The reservation's bound for a floorless snapshot of this bridge
+(`floorlessSnapshotBound`) moved with its read: its refusal now comes before
+the record and the seal's completion, ahead of a seal that would fail.
+
+*What it does not cover.* Snapshots live under the data directory by
+default, so a snapshot and its destination can share the stalled mount: the
+config's and the install marker's unlocks, the store's, and every write touch
+the destination synchronously, and are not stopped. The snapshot folder's
+unlock stays as B826 left it, bounded by `releaseBound`, the folder marked in
+this process past it. Nothing checks free space first: every stage exists at
+once before the first rename, beside the live files and their sidecars.
+The record is in
+`ops/engineering-log/2026-12/2026-12-03-b927--fix-b927-restore-reads-first.md`.
