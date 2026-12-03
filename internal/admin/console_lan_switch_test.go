@@ -493,7 +493,8 @@ func TestTheSwitchSaysWhenTheEnvironmentHoldsTheAddress(t *testing.T) {
 // TestTheSwitchOffersTheBoxsOwnAddresses: the switch offers the addresses of
 // the box the home-network socket could hold, as a list never null; none
 // where the box holds none or cannot be read, the switch withdrawn there and
-// its reason said alone (F4); and an address the file holds that the box no
+// its reason said alone, with no word of where the next start answers (F4);
+// and an address the file holds that the box no
 // longer offers is said as status and never offered as a choice, the switch
 // still movable so it can be turned off, the choices behind a placeholder so
 // that picking the only one there is a change.
@@ -531,6 +532,9 @@ func TestTheSwitchOffersTheBoxsOwnAddresses(t *testing.T) {
 			got := lanSwitchGet(t, srv, nil, testConsoleHost)
 			if got == nil {
 				t.Fatal("no switch")
+			}
+			if !c.want.Usable && strings.Contains(got.Status, "on this machine only") {
+				t.Errorf("the withdrawn switch says where the next start answers: %q", got.Status)
 			}
 			got.Status = ""
 			if !reflect.DeepEqual(*got, c.want) {
