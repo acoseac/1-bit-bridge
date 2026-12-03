@@ -387,7 +387,10 @@ func (r *Resolver) SplitRoot(clientPath string) (root, suffix string, err error)
 // But one, on Windows (backlog B766): ERROR_INVALID_NAME is a bad path,
 // answered 400. Windows refuses to look such a name up, a drive inside the
 // path (Join keeps `C:\x` below the root, as `<root>\C:\x`) or a `?` or `*`
-// in a name, so the client named what no file can be. It counts only while
+// in a name, usually the client's own. All it establishes is that Windows
+// refused to look up a name below a root that stats: a link below the root
+// whose target Windows refuses, or a filesystem that answers errno 123 for
+// another cause, takes the same branch, 400 not 500. It counts only while
 // the root itself stats: nothing checks a configured root's name before
 // serve starts, and an invalid name there fails every path below it, the
 // server's fault, which stays an error. Elsewhere isInvalidName is false.

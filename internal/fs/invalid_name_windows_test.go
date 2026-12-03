@@ -40,14 +40,32 @@ func TestANameWindowsRefusesIsABadPath(t *testing.T) {
 
 // TestARootWhoseNameWindowsRefusesStaysAnError: a configured root whose own
 // name Windows refuses fails every path below it alike, which is the server's
-// fault, not the client's, so ResolveChecked keeps the refusal an error the
-// routes answer 500, never ErrBadPath, whichever step refuses it: the root's
-// filepath.Abs, which the resolver keeps, or the stat. Nor is it not found,
-// which would mean the name was looked up after all.
+// fault, not the client's, so ResolveChecked keeps the child's stat's refusal
+// an error the routes answer 500, never ErrBadPath or ErrNotFound. Its
+// premises come first: the root's filepath.Abs succeeds, the resolver joins
+// the child below it, and Windows refuses the root's stat and the child's
+// alike, so the case reaches the guard's stat of the root; the error it
+// keeps is the child's stat's, by its path, never the root's.
 func TestARootWhoseNameWindowsRefusesStaysAnError(t *testing.T) {
-	r := New([]string{filepath.Join(t.TempDir(), "Mu?ic")})
-	_, _, err := r.ResolveChecked("Album/track.flac")
-	if err == nil || errors.Is(err, ErrBadPath) || errors.Is(err, ErrNotFound) {
-		t.Fatalf("ResolveChecked below a root whose name Windows refuses: %v (%#v), want that refusal, neither ErrBadPath nor ErrNotFound", err, err)
+	root := filepath.Join(t.TempDir(), "Mu?ic")
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		t.Fatalf("premise: filepath.Abs(%q): %v", root, err)
+	}
+	r, child := New([]string{root}), filepath.Join(rootAbs, "Album", "track.flac")
+	if got, err := r.Resolve("Album/track.flac"); err != nil || got != child {
+		t.Fatalf("premise: Resolve(Album/track.flac) = %q, %v; want %q", got, err, child)
+	}
+	for _, p := range []string{root, child} {
+		if _, err := os.Stat(p); !errors.Is(err, windows.ERROR_INVALID_NAME) {
+			t.Fatalf("premise: the stat of %q: %v (%#v), want ERROR_INVALID_NAME", p, err, err)
+		}
+	}
+	_, _, err = r.ResolveChecked("Album/track.flac")
+	if errors.Is(err, ErrBadPath) || errors.Is(err, ErrNotFound) || !errors.Is(err, windows.ERROR_INVALID_NAME) {
+		t.Errorf("ResolveChecked below that root: %v (%#v), want ERROR_INVALID_NAME, neither ErrBadPath nor ErrNotFound", err, err)
+	}
+	if pe := (*os.PathError)(nil); !errors.As(err, &pe) || pe.Path != child {
+		t.Errorf("ResolveChecked's error %v is not the stat of %q", err, child)
 	}
 }

@@ -903,12 +903,17 @@ func TestWavPackMonkeysAudioAndCorrectionFilesAreServedAsTheyAre(t *testing.T) {
 	// A climb out of the root and a NUL are refused as bad paths (400). An
 	// absolute path is read below the root: off Windows a name where nothing
 	// is (404); on Windows a drive inside the path is a name Windows refuses,
-	// a bad path (400, backlog B766), and the host's own temp path, which may
-	// be a share's, is held to the byte check alone. Each is asked from byte 0
-	// to the end, so a route that served the outside file would show it.
+	// a bad path (400, backlog B766). The host's own temp path is one when its
+	// volume is a plain drive letter; any other volume form (a share, a device
+	// path such as \\?\C:) lands below the root otherwise and keeps the byte
+	// check alone. Each is asked from byte 0 to the end, so a route that
+	// served the outside file would show it.
 	drive, absolute := http.StatusNotFound, http.StatusNotFound
 	if runtime.GOOS == "windows" {
 		drive, absolute = http.StatusBadRequest, 0
+		if v := filepath.VolumeName(outside); len(v) == 2 && v[1] == ':' && 'A' <= v[0]&^0x20 && v[0]&^0x20 <= 'Z' {
+			absolute = http.StatusBadRequest
+		}
 	}
 	for _, tc := range []struct {
 		path   string
@@ -916,12 +921,19 @@ func TestWavPackMonkeysAudioAndCorrectionFilesAreServedAsTheyAre(t *testing.T) {
 	}{
 		{"../outside.wvc", http.StatusBadRequest},
 		{"Artist/../../outside.wvc", http.StatusBadRequest},
-		{"Artist/Packed/01 a.wv\x00.flac", http.StatusBadRequest},
+		{"Artist/Packed/01 a&b.wv\x00.flac", http.StatusBadRequest},
 		{`C:\x\outside.wvc`, drive},
 		{outside, absolute},
 	} {
+		// safeQuery keeps a `+` literal: a space travels as %20, and `&`
+		// and `=` escaped (url.PathEscape leaves them) keep the value whole.
+		q := "path=" + strings.ReplaceAll(url.QueryEscape(tc.path), "+", "%20")
+		if asked := safeQuery(httptest.NewRequest(http.MethodGet, "/?"+q, nil)).Get("path"); asked != tc.path {
+			t.Errorf("premise: the query %q asks for %q, not %q", q, asked, tc.path)
+			continue
+		}
 		for _, route := range []string{"/v1/download", "/v1/read"} {
-			resp := authGetRange(t, hs, route+"?path="+url.QueryEscape(tc.path), tok, "bytes=0-")
+			resp := authGetRange(t, hs, route+"?"+q, tok, "bytes=0-")
 			got := read(resp)
 			if tc.status != 0 && resp.StatusCode != tc.status {
 				t.Errorf("%s of %q: status %d, want %d", route, tc.path, resp.StatusCode, tc.status)
