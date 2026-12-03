@@ -446,6 +446,12 @@ func ReadFile(ctx context.Context, path string) ([]byte, error) {
 	return data, err
 }
 
+// TurnReadError is a turn's failure to read the config file it locked (find),
+// told apart from its write's: the read's error, its words as they were.
+type TurnReadError struct{ error }
+
+func (e *TurnReadError) Unwrap() error { return e.error }
+
 // find reads the config file as the turn finds it once it is taken
 // (ReadFile).
 func (l *FileLock) find() error {
@@ -454,7 +460,7 @@ func (l *FileLock) find() error {
 	case errors.Is(err, fs.ErrNotExist):
 		l.found, l.absent = nil, true
 	case err != nil:
-		return fmt.Errorf("read %s in its turn: %w", l.path, err)
+		return &TurnReadError{fmt.Errorf("read %s in its turn: %w", l.path, err)}
 	default:
 		l.found, l.absent = data, false
 	}

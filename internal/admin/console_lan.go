@@ -1078,10 +1078,11 @@ type consoleLANSwitch struct {
 }
 
 // The reasons the switch is not offered, or a save of it is refused (backlog
-// B1106), one sentence each, naming no value: the environment's, the file's
-// and the port's refuse an off too; the five after them are the lack of an
-// address, which an off is never refused for; the last is a save's whose
-// confirmation named another port than the next start's.
+// B1106), one sentence each, naming no value: the environment's, the file's,
+// the port's and a next start's console not the running one (lanWhyStaged)
+// refuse an off too; the lack of an address (lanWhyUnread to lanWhyNone, and
+// lanWhyPartial) never does; lanWhyPort is a save's whose confirmation named
+// another port than the next start's.
 const (
 	lanWhyEnv      = "The environment sets this; change it where the service starts."
 	lanWhyFile     = "bridge.yaml cannot be read as a file, or its next start would refuse it: correct it first."
@@ -1112,7 +1113,8 @@ type consoleLANOffer struct {
 // environment (a variable holding a value, as the loader reads one), then
 // bridge.yaml read as a file (config.ReadFile, which waits on nothing that is
 // not one) and loaded as the next start loads it (config.LoadsAtNextStart,
-// its validation whole), then that start's admin port, then the box.
+// its validation whole) and the address that start decodes, then its admin
+// port and whether its console is the running one, then the box.
 func (s *Server) consoleLANOfferNow(ctx context.Context) (o consoleLANOffer) {
 	o.choices = []string{}
 	data, err := config.ReadFile(ctx, s.deps.CfgPath)
@@ -1125,8 +1127,18 @@ func (s *Server) consoleLANOfferNow(ctx context.Context) (o consoleLANOffer) {
 		o.why = map[bool]string{true: lanWhyEnv, false: lanWhyFile}[env]
 		return o
 	}
+	if a, err := netip.ParseAddr(next.AdminLANAddress); err == nil {
+		o.line = config.LANKey{State: config.LANKeyAddress, Address: a.String()} // as the choices write it
+	} else if o.line.InFile() {
+		o.line = config.LANKey{State: config.LANKeyEmpty} // a key that decodes to no address
+	}
 	if _, o.port, _ = net.SplitHostPort(cmp.Or(next.AdminAddress, config.DefaultAdminAddress)); config.PortZero(o.port) {
 		o.why = lanWhyPortZero
+		return o
+	}
+	if next.IsPublic() || next.Deployment.IsManagedSettingOrImplied(config.ConsoleLANField) ||
+		cmp.Or(next.AdminAddress, config.DefaultAdminAddress) != cmp.Or(s.bootAdmin, config.DefaultAdminAddress) {
+		o.why = lanWhyStaged // its posture, its owner or the address it started on
 		return o
 	}
 	o.why, o.offOK = lanWhyUnread, true
@@ -1147,13 +1159,10 @@ func (s *Server) consoleLANSwitchFor(r *http.Request, cfg *config.Config) *conso
 	sw := &consoleLANSwitch{Address: o.line.Address, Choices: o.choices, Port: o.port, Usable: o.why == "" || o.offOK && o.line.Address != "",
 		Warning: "Turned on, it saves adminLANAddress in bridge.yaml, and the next start tries to open the console on the home network at that address, " +
 			"with no password and over plain HTTP: once it answers there, anyone on that network can watch it and change the bridge's settings, music and devices. " + consolelan.RollbackWarning}
-	if a, err := netip.ParseAddr(sw.Address); err == nil {
-		sw.Address = a.String() // as the choices and the socket write it, whatever the file's spelling
-	}
-	// What the next start does is said only where the environment, the file
-	// and the port leave it to the line.
+	// What the next start does is said only where the switch can move: the
+	// reason alone elsewhere.
 	st := []string{o.why}
-	if o.offOK {
+	if sw.Usable {
 		st = []string{map[bool]string{false: "At its next start the console answers on this machine only.",
 			true: "At its next start the bridge tries to open the console at http://" + net.JoinHostPort(sw.Address, sw.Port) + "."}[sw.Address != ""], o.why}
 		if o.why == "" && sw.Address != "" && !slices.Contains(o.choices, sw.Address) {
@@ -1171,11 +1180,11 @@ func (s *Server) consoleLANSwitchFor(r *http.Request, cfg *config.Config) *conso
 // as the home-network socket's (consoleLAN.read) and the field's check takes
 // beside admin, under the hold consolelan.Decide gives its family on goos and,
 // on Windows, by table; never nil. Where it admits none, why says what dropped
-// the addresses the field's check takes: an unread table first, then a weak
-// one, then the platform's family, else lanWhyNone.
+// the addresses the field's check takes: an unread table first, then one read
+// without a row, then a weak one, then the platform's family, else lanWhyNone.
 func consoleLANChoices(ifs []consolelan.Interface, goos, admin string, table func(bool) (consolelan.Table, error)) (out []string, why string) {
 	out, why = []string{}, lanWhyNone
-	rank := []string{lanWhyTable, lanWhyHost, lanWhyPlatform, lanWhyNone}
+	rank := []string{lanWhyTable, lanWhyPartial, lanWhyHost, lanWhyPlatform, lanWhyNone}
 	read := func() ([]consolelan.Interface, error) { return ifs, nil }
 	for _, in := range ifs {
 		for _, p := range in.Addrs {
@@ -1188,7 +1197,7 @@ func consoleLANChoices(ifs []consolelan.Interface, goos, admin string, table fun
 				_, err = (&consoleLAN{hold: hold, plan: ConsoleLANPlan{Address: a, Read: read, HostTable: table}}).read()
 			}
 			dropped := map[string]string{consolelan.ReasonNotSupportedHere: lanWhyPlatform, consolelan.ReasonHostModelUnreadable: lanWhyTable,
-				consolelan.ReasonInterfacesUnreadable: lanWhyTable, consolelan.ReasonInterfaceNotStrongHost: lanWhyHost}[reasonOf(err)]
+				consolelan.ReasonInterfacesUnreadable: lanWhyPartial, consolelan.ReasonInterfaceNotStrongHost: lanWhyHost}[reasonOf(err)]
 			switch {
 			case err == nil:
 				out = append(out, a.String())

@@ -2813,7 +2813,12 @@ func openHomePortClashRefusal(err error) *cfgAbort {
 
 func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	var p settingsPatch
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, adminMaxBodyBytes)).Decode(&p); err != nil {
+	var raw json.RawMessage // the object as sent, whose members the switch's check reads
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, adminMaxBodyBytes)).Decode(&raw)
+	if err == nil {
+		err = json.Unmarshal(raw, &p)
+	}
+	if err != nil {
 		writeError(w, http.StatusBadRequest, errCodeBadJSON, err.Error())
 		return
 	}
@@ -2831,6 +2836,13 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	if p.AdminLANAddress != nil && !consoleLANSwitchable(r, s.deps.CfgHolder.Load()) {
 		writeError(w, http.StatusForbidden, "console-lan-loopback-only", "adminLANAddress: only a loopback install's "+
 			"console, on its own machine or through an SSH tunnel to its port, opens or closes it on the home network; nothing was saved")
+		return
+	}
+	// The switch's save is its field alone, an address with the console's port its page confirmed (backlog
+	// B1106), judged by the members sent: the decode drops one the settings lack and reads a null as none.
+	if sent := map[string]json.RawMessage{}; json.Unmarshal(raw, &sent) == nil && sent["adminLANAddress"] != nil &&
+		(len(sent) != 1 || p.AdminLANAddress == nil || *p.AdminLANAddress != "" && r.URL.Query().Get("consoleLANPort") == "") {
+		writeError(w, http.StatusBadRequest, "validate", "adminLANAddress: the Settings switch saves it alone, an address with the console's port its page confirmed; nothing was saved")
 		return
 	}
 
@@ -2981,7 +2993,7 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			switch port := r.URL.Query().Get("consoleLANPort"); {
 			case o.why != "" && (at != "" || !o.offOK):
 				return &cfgAbort{status: http.StatusConflict, code: "console-lan-unavailable", msg: o.why}
-			case at != "" && port != "" && port != o.port:
+			case at != "" && port != o.port:
 				return &cfgAbort{status: http.StatusConflict, code: "console-lan-unavailable", msg: lanWhyPort}
 			case at != "" && !slices.Contains(o.choices, at):
 				return &cfgAbort{status: http.StatusBadRequest, code: "validate", msg: "adminLANAddress: not an address this box offers the console on now: choose one the Settings page lists"}
@@ -3625,15 +3637,16 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if updateErr != nil {
-		// A turn the holder refused before its callback ran (the lock's read
-		// of a file that is no file, compareTurn's refusal of one that does
-		// not decode or that the next start would refuse) is answered in the
-		// switch's sentence where the environment, the file or the port is
-		// its reason; any other refusal keeps its own answer.
-		if p.AdminLANAddress != nil && !errors.As(updateErr, new(*cfgAbort)) {
-			if o := s.consoleLANOfferNow(r.Context()); !o.offOK {
-				updateErr = &cfgAbort{status: http.StatusConflict, code: "console-lan-unavailable", msg: o.why}
-			}
+		// The failure the switch's turn itself met, never a read after it let go:
+		// a read of bridge.yaml that failed, or a file it found not decoding, gone
+		// or left for a next start that refuses it, is the file's sentence, and a
+		// deployment another writer changed the running console's; a held lock, a
+		// conflict and a failed write keep the holder's own answers.
+		var out *config.ChangedOutsideError
+		file := errors.As(updateErr, new(*config.TurnReadError)) || errors.As(updateErr, &out) &&
+			(out.Kind == config.OutsideUndecodable || out.Kind == config.OutsideRemoved || out.Kind == config.OutsideLeftUnloadable)
+		if staged := out != nil && out.Kind == config.OutsideDeployment; p.AdminLANAddress != nil && (file || staged) {
+			updateErr = &cfgAbort{status: http.StatusConflict, code: "console-lan-unavailable", msg: map[bool]string{true: lanWhyFile, false: lanWhyStaged}[file]}
 		}
 		writeCfgUpdateErr(w, updateErr)
 		return

@@ -308,8 +308,9 @@ func TestASaveTakesOnlyAnAddressTheSwitchOffers(t *testing.T) {
 
 // TestAPortZeroInstallIsOfferedNothingAndToldWhy: with adminAddress on port
 // 0, written 0 or 00, which the field's check reads as one number, the switch
-// offers no address, cannot be moved and says the console needs a fixed
-// port, and a save of an address is refused in that sentence.
+// offers no address and is withdrawn, the page saying alone that the console
+// needs a fixed port (F4), and a save of an address is refused in that
+// sentence.
 func TestAPortZeroInstallIsOfferedNothingAndToldWhy(t *testing.T) {
 	for _, admin := range []string{"127.0.0.1:0", "127.0.0.1:00"} {
 		if config.ValidateConsoleLANAddress(config.ConsoleLANField, lanSwitchA, admin) == nil {
@@ -321,9 +322,7 @@ func TestAPortZeroInstallIsOfferedNothingAndToldWhy(t *testing.T) {
 		if shown == nil || len(shown.Choices) != 0 || shown.Usable || shown.Status != lanWhyPortZero {
 			t.Errorf("beside %s: %+v", admin, shown)
 		}
-		if st := lanSwitchPageState(t, pageOn(t, srv, "/settings", false), true); st["disabled"] != true {
-			t.Errorf("beside %s the switch can be turned on: %v", admin, st)
-		}
+		lanSwitchPageHasNoSwitch(t, srv, lanWhyPortZero)
 		if got := lanSwitchPatch(t, srv, nil, testConsoleHost, "", map[string]any{"adminLANAddress": lanSwitchA}); !lanSwitchUnavailable(got, lanWhyPortZero) {
 			t.Errorf("beside %s, a save: %+v", admin, got)
 		}

@@ -492,8 +492,8 @@ func TestTheSwitchSaysWhenTheEnvironmentHoldsTheAddress(t *testing.T) {
 
 // TestTheSwitchOffersTheBoxsOwnAddresses: the switch offers the addresses of
 // the box the home-network socket could hold, as a list never null; none
-// where the box holds none or cannot be read, which the switch says, so it
-// cannot be turned on there; and an address the file holds that the box no
+// where the box holds none or cannot be read, the switch withdrawn there and
+// its reason said alone (F4); and an address the file holds that the box no
 // longer offers is said as status and never offered as a choice, the switch
 // still movable so it can be turned off, the choices behind a placeholder so
 // that picking the only one there is a change.
@@ -506,14 +506,14 @@ func TestTheSwitchOffersTheBoxsOwnAddresses(t *testing.T) {
 		page       []string
 	}{
 		{"none", "", lanSwitchBox("100.64.3.4/10", "169.254.3.4/16", "10.1.2.3/32"),
-			lanSwitchShown{Choices: []string{}, Port: "7789"}, []string{lanWhyNone, `id="console-lan-on" data-port="7789" disabled>`}},
+			lanSwitchShown{Choices: []string{}, Port: "7789"}, []string{lanWhyNone}},
 		{"one", "", lanSwitchBox(lanSwitchA + "/24"),
 			lanSwitchShown{Choices: []string{lanSwitchA}, Usable: true, Port: "7789"}, []string{"<option>" + lanSwitchA + "</option>"}},
 		{"several", "", lanSwitchBox(lanSwitchA+"/24", "fd12::20/64", lanSwitchB+"/24"),
 			lanSwitchShown{Choices: []string{lanSwitchA, "fd12::20", lanSwitchB}, Usable: true, Port: "7789"},
 			[]string{"<option>" + lanSwitchB + "</option>"}},
 		{"unreadable", "", unreadable,
-			lanSwitchShown{Choices: []string{}, Port: "7789"}, []string{lanWhyUnread, `data-port="7789" disabled>`}},
+			lanSwitchShown{Choices: []string{}, Port: "7789"}, []string{lanWhyUnread}},
 		{"gone", "adminLANAddress: \"" + lanSwitchA + "\"\n", lanSwitchBox(lanSwitchB + "/24"),
 			lanSwitchShown{Address: lanSwitchA, Choices: []string{lanSwitchB}, Usable: true, Port: "7789"},
 			[]string{lanSwitchA + " is not one this box offers now", `data-port="7789" checked>`, `<option value="">Choose an address</option>`}},
@@ -542,6 +542,9 @@ func TestTheSwitchOffersTheBoxsOwnAddresses(t *testing.T) {
 				if !strings.Contains(page, want) && !strings.Contains(text, want) {
 					t.Errorf("the page does not say %q", want)
 				}
+			}
+			if offered := strings.Contains(page, `id="console-lan-on"`); offered != c.want.Usable {
+				t.Errorf("the page offers the switch: %v, want %v (withdrawn where it cannot move)", offered, c.want.Usable)
 			}
 			if gone := strings.Contains(text, "is not one this box offers now"); gone != (c.name == "gone") {
 				t.Errorf("the page says the address is not one the box offers: %v", gone)

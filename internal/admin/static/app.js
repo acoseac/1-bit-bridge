@@ -5264,11 +5264,15 @@ function buildSettingsPayload(form, fd, enrichBases) {
 // The console on the home network (backlog B1106): its switch sends a request
 // of its own, never Save's payload, so a stale tab's Save cannot open it again,
 // carrying the console's port it confirmed, one at a time, and draws itself
-// again from the bridge after every answer, a refusal's included.
+// again from the bridge after every answer, a refusal's included, withdrawn
+// where the bridge withdraws it; a save the bridge took stays drawn where that
+// reading fails, and one whose answer was lost is said unknown, the switch
+// withheld. It hands Save that redraw.
 function wireConsoleLANSwitch() {
   const on = document.getElementById("console-lan-on");
-  if (!on) return;
+  if (!on) return null;
   const pick = document.getElementById("console-lan-address");
+  const box = document.getElementById("console-lan-controls");
   const msg = document.getElementById("console-lan-status");
   let saved = { on: on.checked, at: pick ? pick.value : "" };
   const undo = (why) => { on.checked = saved.on; if (pick) pick.value = saved.at; if (why) showMsg(msg, "err", why); };
@@ -5279,9 +5283,10 @@ function wireConsoleLANSwitch() {
     if (at && !confirm("Have the bridge try this console at " + url + " from its next start?\n\n" + (document.getElementById("console-lan-warning")?.textContent.trim() || ""))) return undo();
     setDisabled(on, true);
     if (pick) setDisabled(pick, true); // one save at a time
-    let text, kind = "warn";
+    let text, kind = "warn", lost = false;
     try {
       const r = await API.patch("/api/settings?consoleLANPort=" + on.dataset.port, { adminLANAddress: at });
+      saved = { on: at !== "", at }; // taken: drawn so, whatever the reading after it
       const f = r?.fields?.adminLANAddress || {};
       const restartBtn = document.getElementById("restart-btn");
       text = f.reason ? "Saved: " + f.reason + "." : f.status === "unchanged" ? "Nothing changed in bridge.yaml." : at ? "Saved." : "Saved; a page open on the home network keeps working until the bridge restarts.";
@@ -5289,8 +5294,12 @@ function wireConsoleLANSwitch() {
       if (r?.restartRequired && restartBtn) restartBtn.hidden = false;
       if (r?.restartRequired && restartBtn) text += restartBtn.dataset.supervised === "true" ? " Restart now is at the foot of this page." : " Stop now is at the foot of this page; then start the bridge again.";
     } catch (err) {
-      [text, kind] = ["Save failed: " + err.message, "err"];
+      [text, kind, lost] = ["Save failed: " + err.message, "err", !err.status];
+      if (!lost) undo(); // refused: nothing was written
     }
+    await draw(text, kind, lost);
+  };
+  const draw = async (text = "", kind = "warn", lost = false) => {
     // The switch as the bridge reads it now, after any answer.
     const now = (await API.get("/api/settings").catch(() => null))?.consoleLAN;
     if (now) {
@@ -5302,14 +5311,17 @@ function wireConsoleLANSwitch() {
         pick.value = [now.address, keep].find((a) => now.choices.includes(a)) || "";
         (pick.closest("label") || pick).hidden = now.choices.length === 0;
       }
-    } else undo();
+    }
     saved = { on: on.checked, at: pick ? pick.value : "" };
-    showMsg(msg, kind, text + " " + (now?.status || ""));
-    setDisabled(on, now ? !now.usable : false);
+    showMsg(msg, kind, (text + " " + (now ? now.status : lost ? "Whether the bridge saved it is not known: reload this page."
+      : "This page could not read the bridge's settings again: reload it.")).trim());
+    box.hidden = now ? !now.usable : lost;
+    setDisabled(on, box.hidden);
     if (pick) setDisabled(pick, false);
   };
   on.addEventListener("change", put);
   pick?.addEventListener("change", () => (on.checked ? put() : undefined));
+  return () => draw();
 }
 
 function initSettings() {
@@ -5484,6 +5496,7 @@ function initSettings() {
           : `Saved. Applies when the host next restarts this bridge: ${pending.join(", ")}.`;
       }
       showMsg(msg, r.restartRequired ? "warn" : "ok", saved);
+      void lanDraw?.(); // the console's switch as this save leaves it (backlog B1106)
       // Sticky across navigation: a save that needs a restart must still
       // be pending when the operator comes back to this page. Never
       // CLEAR it here — an unrelated hot-applied save doesn't undo a
@@ -5506,7 +5519,7 @@ function initSettings() {
   });
 
   restartBtn?.addEventListener("click", () => requestBridgeRestart(restartBtn, msg, ""));
-  wireConsoleLANSwitch();
+  const lanDraw = wireConsoleLANSwitch();
 
   // Audio-quality + audio-analysis tiles are driven by the SSE
   // `upscale` / `analysis` events (applyUpscaleStats / applyAnalysisStats)

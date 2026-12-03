@@ -1862,6 +1862,8 @@ type Server struct {
 	// never writes it: its requests carry their own socket's
 	// description (descOf, backlog B989).
 	boundAdminAddr string
+	// bootAdmin is adminAddress as this console started on it (backlog B1106).
+	bootAdmin string
 
 	// consoleLAN is the home-network socket's plan once OpenConsoleLAN
 	// has opened one, nil for no posture (console_lan.go).
@@ -1958,7 +1960,7 @@ func New(deps Deps) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("admin: parse login.html: %w", err)
 	}
-	return &Server{deps: deps, pageTmpls: tmpls, loginTmpl: loginTmpl}, nil
+	return &Server{deps: deps, pageTmpls: tmpls, loginTmpl: loginTmpl, bootAdmin: deps.CfgHolder.Load().AdminAddress}, nil
 }
 
 // Handler returns the root http.Handler for the admin console. Exposed
