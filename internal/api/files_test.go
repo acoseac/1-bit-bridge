@@ -830,8 +830,14 @@ func BenchmarkSortEntriesByName1000(b *testing.B) {
 // and a file that is no track (a cover beside them) still downloads.
 func TestWavPackMonkeysAudioAndCorrectionFilesAreServedAsTheyAre(t *testing.T) {
 	hs, tok, root := fileFixture(t)
+	rels := []string{"Artist/Packed/01 a.wv", "Artist/Packed/01 a.wvc", "Artist/Monkey/01 b.ape", "Artist/Packed/cover.jpg"}
+	if runtime.GOOS != "windows" {
+		// Off Windows a drive-shaped folder and a `?` are names like any
+		// other, served as they are: backlog B766 changes Windows alone.
+		rels = append(rels, "X:/what?.flac")
+	}
 	files := map[string][]byte{}
-	for i, rel := range []string{"Artist/Packed/01 a.wv", "Artist/Packed/01 a.wvc", "Artist/Monkey/01 b.ape", "Artist/Packed/cover.jpg"} {
+	for i, rel := range rels {
 		data := make([]byte, 3000+i*17)
 		for j := range data {
 			data[j] = byte((j*7 + i*31) & 0xFF)
@@ -887,13 +893,22 @@ func TestWavPackMonkeysAudioAndCorrectionFilesAreServedAsTheyAre(t *testing.T) {
 			t.Errorf("stat of %s: status %d", rel, resp.StatusCode)
 		}
 	}
-	// A climb out of the root and a NUL are refused as bad paths (400); an
-	// absolute path names a path inside the root, where nothing is (404), or on
-	// Windows an invalid name there, whose stat fails (500; backlog B766).
-	// Neither ever serves the file outside the root.
-	absolute := http.StatusNotFound
+	// A leading slash is a redundant prefix of the root's, never the host's
+	// root: the file below it is served.
+	slashed := "/Artist/Packed/01 a.wv"
+	resp := authGet(t, hs, "/v1/download?path="+url.PathEscape(slashed), tok)
+	if got := read(resp); resp.StatusCode != http.StatusOK || !bytes.Equal(got, files[slashed[1:]]) {
+		t.Errorf("download of %s: status %d, %d bytes of %d", slashed, resp.StatusCode, len(got), len(files[slashed[1:]]))
+	}
+	// A climb out of the root and a NUL are refused as bad paths (400). An
+	// absolute path is read below the root: off Windows a name where nothing
+	// is (404); on Windows a drive inside the path is a name Windows refuses,
+	// a bad path (400, backlog B766), and the host's own temp path, which may
+	// be a share's, is held to the byte check alone. Each is asked from byte 0
+	// to the end, so a route that served the outside file would show it.
+	drive, absolute := http.StatusNotFound, http.StatusNotFound
 	if runtime.GOOS == "windows" {
-		absolute = http.StatusInternalServerError
+		drive, absolute = http.StatusBadRequest, 0
 	}
 	for _, tc := range []struct {
 		path   string
@@ -902,12 +917,17 @@ func TestWavPackMonkeysAudioAndCorrectionFilesAreServedAsTheyAre(t *testing.T) {
 		{"../outside.wvc", http.StatusBadRequest},
 		{"Artist/../../outside.wvc", http.StatusBadRequest},
 		{"Artist/Packed/01 a.wv\x00.flac", http.StatusBadRequest},
+		{`C:\x\outside.wvc`, drive},
 		{outside, absolute},
 	} {
 		for _, route := range []string{"/v1/download", "/v1/read"} {
-			resp := authGetRange(t, hs, route+"?path="+url.QueryEscape(tc.path), tok, "bytes=0-9")
-			if got := read(resp); resp.StatusCode != tc.status || bytes.Contains(got, []byte("not the library's")) {
+			resp := authGetRange(t, hs, route+"?path="+url.QueryEscape(tc.path), tok, "bytes=0-")
+			got := read(resp)
+			if tc.status != 0 && resp.StatusCode != tc.status {
 				t.Errorf("%s of %q: status %d, want %d", route, tc.path, resp.StatusCode, tc.status)
+			}
+			if bytes.Contains(got, []byte("not the library's")) {
+				t.Errorf("%s of %q served the file outside the root: status %d, body %q", route, tc.path, resp.StatusCode, got)
 			}
 		}
 	}

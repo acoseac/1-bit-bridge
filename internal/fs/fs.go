@@ -383,14 +383,27 @@ func (r *Resolver) SplitRoot(clientPath string) (root, suffix string, err error)
 // Every other failure is a stat that could not look (EACCES, EIO, a stale
 // NFS handle) and stays an error, which a route answers 500: a client must
 // not take it for a missing track.
+//
+// But one, on Windows (backlog B766): ERROR_INVALID_NAME is a bad path,
+// answered 400. Windows refuses to look such a name up, a drive inside the
+// path (Join keeps `C:\x` below the root, as `<root>\C:\x`) or a `?` or `*`
+// in a name, so the client named what no file can be. It counts only while
+// the root itself stats: nothing checks a configured root's name before
+// serve starts, and an invalid name there fails every path below it, the
+// server's fault, which stays an error. Elsewhere isInvalidName is false.
 func (r *Resolver) ResolveChecked(clientPath string) (string, os.FileInfo, error) {
-	abs, err := r.Resolve(clientPath)
+	root, _, abs, err := r.resolveParts(clientPath)
 	if err != nil {
 		return "", nil, err
 	}
 	info, err := os.Stat(abs)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return "", nil, ErrNotFound
+	}
+	if isInvalidName(err) {
+		if _, rootErr := os.Stat(root); rootErr == nil {
+			return "", nil, ErrBadPath
+		}
 	}
 	if err != nil {
 		return "", nil, err
