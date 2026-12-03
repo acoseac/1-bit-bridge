@@ -194,7 +194,7 @@ func (d *diskImage) detachNow(t *testing.T) bool {
 		d.said += d.holders(d.mounted)
 		d.failed = true
 		return false
-	} else if len(tries) != 1 {
+	} else if len(tries) != 1 || tries[0].err != nil {
 		t.Logf("hdiutil detach of %s done:\n%s", target, d.said)
 	}
 	d.mounted, d.device, d.failed = "", "", false
