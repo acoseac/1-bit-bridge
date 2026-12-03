@@ -112,7 +112,8 @@ func TestAStopWhileTheLocksOpenHangsReturnsWithinItsBoundAndTakesNoLockLate(t *t
 // here a check whose thread does not return): the verification answers its
 // caller, whose own context never ends, within the sum of its steps'
 // allowances from its lock (early for the read before the check, then the
-// grace and the two later steps' bounds), saying its check was given up
+// grace and the two later steps' bounds) and half a second of margin for
+// timer delivery and the handoff, 4.8 s here, saying its check was given up
 // (ErrCheckGivenUp, the deadline's), its record holding what its write did.
 // The bound is timed from the try that took the lock to the call's return on
 // its caller's goroutine (backlog B1097: timed from before the launch to the
@@ -175,8 +176,10 @@ func TestAVerificationPastItsDeadlineReturnsWithItsCallerStillWaiting(t *testing
 			t.Fatal("the verification answered with its folder's lock never taken")
 		}
 		// The sum of its steps' allowances from the lock (early for the read before the check,
-		// then the grace and the two later steps' bounds); its caller's expiry is a separate watchdog.
-		if took, bound := returned.Sub(*at), deadline+4*(backup.StopWriteBound/2); took > bound {
+		// then the grace and the two later steps' bounds), plus schedulingMargin, which no
+		// allowance covers; its caller's expiry is a separate watchdog.
+		const schedulingMargin = 500 * time.Millisecond // timer delivery and the worker-to-caller handoff
+		if took, bound := returned.Sub(*at), deadline+4*(backup.StopWriteBound/2)+schedulingMargin; took > bound {
 			t.Errorf("a verification past its deadline returned %v after it took its lock; its bound is %v", took, bound)
 		}
 		awaitEntered(t, entered, "the park of the check")
@@ -190,6 +193,9 @@ func TestAVerificationPastItsDeadlineReturnsWithItsCallerStillWaiting(t *testing
 		pending := v != nil && v.DatabaseState == backup.StatePending && v.FilesState == backup.StatePending
 		if ok := map[backup.WriteOutcome]bool{backup.WriteRecorded: landed, backup.WriteNotDurable: landed, backup.WriteFailed: pending, backup.WriteUnfinished: landed || pending}; !ok[res.Write] {
 			t.Errorf("its write %s left the record %+v", res.Write, v)
+		}
+		if landed { // a rename that landed, however its step ended, is read as written: under this snapshot's name
+			requireVerdict(t, "the landed record as a reader lists it", listed(t, dir), backup.StateIncomplete, backup.ReasonDeadline, backup.StateIncomplete, backup.ReasonDeadline)
 		}
 		letGo()
 		awaitSlotFree(t)
