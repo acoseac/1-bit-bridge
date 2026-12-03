@@ -28,7 +28,8 @@ func scriptedImage(t *testing.T, plans map[string]string) (*diskImage, string) {
 		}
 	}
 	d := &diskImage{
-		path: filepath.Join(state, "b1046.dmg"),
+		scripted: true,
+		path:     filepath.Join(state, "b1046.dmg"),
 		command: func(ctx context.Context, args ...string) *exec.Cmd {
 			cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestHdiutilHelperProcess$", "-test.timeout=2m", "--"}, args...)...)
 			cmd.Env = append(os.Environ(), hdiutilHelperModeEnv+"=script", hdiutilHelperStateEnv+"="+state)
@@ -124,6 +125,23 @@ func TestADetachThatFailsAfterABusyRunIsDoneOnlyOnceTheImageIsShownDetached(t *t
 				t.Errorf("after its attach the scripted hdiutil answered %q, want %q", got, c.calls)
 			}
 		})
+	}
+}
+
+// TestADetachSaysEveryRunAndEveryLookInOrder: three runs, then two looks, each with the probe's answer.
+func TestADetachSaysEveryRunAndEveryLookInOrder(t *testing.T) {
+	d, _ := scriptedImage(t, map[string]string{"attach": "0", "detach": "16 16 0", "info": "mine mine"})
+	looks := 0
+	d.probe = func(string) (bool, error) { looks++; return looks == 1, nil }
+	d.attach(t, t.TempDir(), true)
+	ok := d.detachNow(t)
+	rest := d.said
+	for _, s := range []string{"run 1: exit status 16", "run 2: exit status 16", "run 3: exit status 0", "look after run 1: ", "a volume mounted true", "look after run 2: ", "a volume mounted false"} {
+		i := strings.Index(rest, s)
+		if !ok || i < 0 {
+			t.Fatalf("the detach succeeded %v, and does not say %q after what came before it:\n%s", ok, s, d.said)
+		}
+		rest = rest[i+len(s):]
 	}
 }
 

@@ -45,6 +45,8 @@ import (
 // every run's answer and the holders.
 type diskImage struct {
 	path string
+	// scripted marks an image scriptedImage made: a refused first attach fails the case.
+	scripted bool
 	// command makes the hdiutil command that runs args: the host's hdiutil,
 	// or a scripted stand-in.
 	command func(ctx context.Context, args ...string) *exec.Cmd
@@ -101,17 +103,17 @@ func (d *diskImage) detachAtEnd(t *testing.T) {
 }
 
 // attach mounts the image on the folder at (attachNow): a first attach hdiutil
-// refuses skips the test, saying so, and a later one that fails fails it.
+// refuses skips the test, saying so, and a later one, or a scripted image's, fails it.
 func (d *diskImage) attach(t *testing.T, at string, first bool) {
 	t.Helper()
-	if why, ok := d.attachNow(t, at, first); !ok && first {
+	if why, ok := d.attachNow(t, at, first); !ok && first && !d.scripted {
 		t.Skipf("hdiutil refused to attach a disk image:\n%s", why)
 	} else if !ok {
-		t.Fatalf("hdiutil attach did not succeed:\n%s", why)
+		t.Fatalf("hdiutil attach did not succeed:\n%s%s", why, d.holders(at)) // lsof where it fails alone: a skip waits for none
 	}
 }
 
-// attachNow is attach's runs (retryBusy), why saying each and the holders. A
+// attachNow is attach's runs (retryBusy), why saying each (attach adds the holders). A
 // plist naming no whole disk is logged, and the disk is the one hdiutil info
 // lists for the image's file (listed); with none, the detach names the folder.
 func (d *diskImage) attachNow(t *testing.T, at string, first bool) (why string, ok bool) {
@@ -130,9 +132,9 @@ func (d *diskImage) attachNow(t *testing.T, at string, first bool) (why string, 
 		attempts = 1
 	}
 	if tries := retryBusy(attempts, run, hdiutilBusy, backoffWithin(t.Deadline, d.sleep)); tries[len(tries)-1].err != nil {
-		return describeAttempts(tries) + d.holders(at), false
+		return describeAttempts(tries), false
 	}
-	d.mounted = at
+	d.mounted, d.failed = at, false
 	device, err := wholeDisk(plist)
 	if err != nil {
 		devices, _, ierr := d.listed(t)
@@ -166,10 +168,15 @@ func (d *diskImage) detachNow(t *testing.T) bool {
 	if target == "" {
 		target, attempts = d.mounted, 1
 	}
-	owned, gone, found := true, false, ""
+	owned, gone, looks := true, false, ""
+	lookAt := func(when string) (owned, gone bool) { // every look kept, labelled with its run
+		owned, gone, found := d.look(t)
+		looks += "look " + when + ": " + found
+		return owned, gone
+	}
 	if d.failed && d.device != "" {
-		if owned, gone, found = d.look(t); !owned {
-			found = "no detach run on " + d.device + ": " + found
+		if owned, gone = lookAt("before run 1"); !owned {
+			looks += "no detach run on " + d.device + "\n"
 		}
 	}
 	var tries []attempt
@@ -180,17 +187,17 @@ func (d *diskImage) detachNow(t *testing.T) bool {
 			if !backoffWithin(t.Deadline, d.sleep)(i) {
 				return false
 			}
-			owned, gone, found = d.look(t)
+			owned, gone = lookAt(fmt.Sprintf("after run %d", i+1))
 			return owned
 		})
 	}
 	done := !owned && gone
 	if n := len(tries); owned && n > 0 {
 		if done = tries[n-1].err == nil; n > 1 && hdiutilGone(tries[n-1]) {
-			_, done, found = d.look(t)
+			_, done = lookAt(fmt.Sprintf("after run %d", n))
 		}
 	}
-	if d.said = describeAttempts(tries) + found; !done {
+	if d.said = describeAttempts(tries) + looks; !done {
 		d.said += d.holders(d.mounted)
 		d.failed = true
 		return false
@@ -216,11 +223,13 @@ func (d *diskImage) look(t *testing.T) (owned, gone bool, found string) {
 // listed is what hdiutil info -plist, run within infoBound (boundWithin),
 // lists for this image's file (listedIn).
 func (d *diskImage) listed(t *testing.T) (devices []string, named bool, err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), boundWithin(t.Deadline, infoBound))
+	b := boundWithin(t.Deadline, infoBound)
+	g := min(time.Second, b/4) // Run's wait for a pipe a child of hdiutil holds open past the kill, inside b
+	ctx, cancel := context.WithTimeout(context.Background(), b-g)
 	defer cancel()
 	var stdout, stderr bytes.Buffer
 	cmd := d.command(ctx, "info", "-plist")
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.Stdout, cmd.Stderr, cmd.WaitDelay = &stdout, &stderr, g
 	if err := cmd.Run(); err != nil {
 		return nil, false, fmt.Errorf("hdiutil info: %v, output %q", err, bytes.TrimSpace(append(stderr.Bytes(), stdout.Bytes()...)))
 	}

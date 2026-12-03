@@ -190,39 +190,65 @@ type plistNode struct {
 	Kids    []plistNode `xml:",any"`
 }
 
-// value is what the dict n holds under key, and whether that is a kind.
-func (n plistNode) value(key, kind string) (plistNode, bool) {
-	for i := 1; n.XMLName.Local == "dict" && i < len(n.Kids); i += 2 {
-		if n.Kids[i-1].XMLName.Local == "key" && n.Kids[i-1].Text == key {
-			return n.Kids[i], n.Kids[i].XMLName.Local == kind
-		}
+// dict is the dict n's values by key: no text, a key (text alone) and its value in turn, no key twice.
+func (n plistNode) dict() (map[string]plistNode, bool) {
+	m, ok := map[string]plistNode{}, n.XMLName.Local == "dict" && strings.TrimSpace(n.Text) == "" && len(n.Kids)%2 == 0
+	for i := 0; ok && i < len(n.Kids); i += 2 {
+		ok, m[n.Kids[i].Text] = n.Kids[i].XMLName.Local == "key" && len(n.Kids[i].Kids) == 0, n.Kids[i+1]
 	}
-	return plistNode{}, false
+	return m, ok && len(m) == len(n.Kids)/2
 }
 
-// listedIn reads hdiutil info -plist: the devices of each image whose path is
-// self (listedAs), and whether one is. Any shape but a dict of an images array
-// (dicts of an image-path and system-entities with dev-entries) is an error.
-func listedIn(plist []byte, self string) (devices []string, named bool, err error) {
-	var root plistNode
-	err = xml.Unmarshal(plist, &root)
-	images, ok := plistNode{}, err == nil && root.XMLName.Local == "plist" && len(root.Kids) == 1
-	if ok {
-		images, ok = root.Kids[0].value("images", "array")
+// dicts is the array n's dicts (dict), where n is an array of dicts alone and no text.
+func (n plistNode) dicts() (ds []map[string]plistNode, ok bool) {
+	ok = n.XMLName.Local == "array" && strings.TrimSpace(n.Text) == ""
+	for _, k := range n.Kids {
+		d, dok := k.dict()
+		ds, ok = append(ds, d), ok && dok
 	}
-	for _, img := range images.Kids {
-		path, pok := img.value("image-path", "string")
-		ents, eok := img.value("system-entities", "array")
-		mine := pok && listedAs(path.Text) == self
+	return ds, ok
+}
+
+// str is the string n's text, where n is a string with no child.
+func (n plistNode) str() (string, bool) {
+	return n.Text, n.XMLName.Local == "string" && len(n.Kids) == 0
+}
+
+// listedIn reads hdiutil info -plist: the devices of each image whose image-path (str) is self (listedAs), and whether
+// one is; outside its grammar, a plist of one dict and no text amid whitespace, declaration, DOCTYPE and comments, none.
+func listedIn(plist []byte, self string) (devices []string, named bool, err error) {
+	dec, root, roots, ok := xml.NewDecoder(bytes.NewReader(plist)), plistNode{}, 0, true
+	var tok xml.Token
+	for tok, err = dec.Token(); err == nil; tok, err = dec.Token() {
+		switch tk := tok.(type) {
+		case xml.StartElement:
+			roots, ok = roots+1, dec.DecodeElement(&root, &tk) == nil && ok
+		case xml.CharData:
+			ok = ok && len(bytes.TrimSpace(tk)) == 0
+		case xml.ProcInst:
+			ok = ok && tk.Target == "xml"
+		case xml.Directive:
+			ok = ok && bytes.HasPrefix(tk, []byte("DOCTYPE"))
+		}
+	}
+	top, ok := map[string]plistNode(nil), ok && errors.Is(err, io.EOF) && roots == 1 && root.XMLName.Local == "plist" && strings.TrimSpace(root.Text) == "" && len(root.Kids) == 1
+	if ok {
+		top, ok = root.Kids[0].dict()
+	}
+	images, iok := top["images"].dicts()
+	for _, img := range images {
+		path, pok := img["image-path"].str()
+		ents, eok := img["system-entities"].dicts()
+		mine := pok && listedAs(path) == self
 		named, ok = named || mine, ok && pok && eok
-		for _, e := range ents.Kids {
-			dev, dok := e.value("dev-entry", "string")
+		for _, e := range ents {
+			dev, dok := e["dev-entry"].str()
 			if ok = ok && dok; mine {
-				devices = append(devices, dev.Text)
+				devices = append(devices, dev)
 			}
 		}
 	}
-	if !ok {
+	if !ok || !iok {
 		return nil, false, fmt.Errorf("no inventory (%v): %q", err, plist)
 	}
 	return devices, named, nil
@@ -326,7 +352,7 @@ const scriptedInfoEntry = `
 // TestHdiutilHelperProcess is the helper the hdiutil retry's tests run as a
 // second process; it skips unless its environment names a mode:
 //
-//   - exit16, exit1: exits with that status at once.
+//   - exit16, exit1, exit2: exits with that status at once.
 //   - hang: waits a minute, for its parent to end it with a signal.
 //   - script: a scripted hdiutil over the state folder its environment names
 //     (scriptedHdiutil).
@@ -340,6 +366,8 @@ func TestHdiutilHelperProcess(t *testing.T) {
 		os.Exit(hdiutilBusyStatus)
 	case "exit1":
 		os.Exit(1)
+	case "exit2":
+		os.Exit(2)
 	case "hang":
 		time.Sleep(time.Minute)
 		os.Exit(0)
@@ -627,26 +655,92 @@ func TestHdiutilBusyIsExitStatus16Alone(t *testing.T) {
 		}
 	}
 	t.Run("a process a signal ended", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("Windows ends a process with an exit status, not a signal")
-		}
-		cmd := exec.Command(os.Args[0], "-test.run=^TestHdiutilHelperProcess$", "-test.timeout=2m")
-		cmd.Env = append(os.Environ(), hdiutilHelperModeEnv+"=hang")
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		if err := cmd.Process.Kill(); err != nil {
-			t.Fatal(err)
-		}
-		err := cmd.Wait()
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != -1 {
-			t.Fatalf("premise: the killed helper answered %v, want an *exec.ExitError a signal ended (exit code -1)", err)
-		}
-		if hdiutilBusy(err) {
+		if err := killedHelper(t); hdiutilBusy(err) {
 			t.Errorf("hdiutilBusy(%v) = true, want false", err)
 		}
 	})
+}
+
+// killedHelper is the error of the helper's run a signal ended; Windows, which ends it with an exit status, skips.
+func killedHelper(t *testing.T) error {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows ends a process with an exit status, not a signal")
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHdiutilHelperProcess$", "-test.timeout=2m")
+	cmd.Env = append(os.Environ(), hdiutilHelperModeEnv+"=hang")
+	if err := cmd.Start(); err != nil || cmd.Process.Kill() != nil {
+		t.Fatalf("the helper did not start, or would not end: %v", err)
+	}
+	err, exit := cmd.Wait(), (*exec.ExitError)(nil)
+	if !errors.As(err, &exit) || exit.ExitCode() != -1 {
+		t.Fatalf("premise: the killed helper answered %v, want an *exec.ExitError a signal ended (exit code -1)", err)
+	}
+	return err
+}
+
+// TestHdiutilGoneIsExitStatus1SayingNoSuchFileAlone: the first row alone, not other words, status 2, nil or a signal.
+func TestHdiutilGoneIsExitStatus1SayingNoSuchFileAlone(t *testing.T) {
+	_, exit1 := exitErrors(t)
+	exit2, gone := helperExit(t, "exit2"), []byte("hdiutil: detach failed - No such file or directory")
+	if exit := (*exec.ExitError)(nil); !errors.As(exit2, &exit) || exit.ExitCode() != 2 {
+		t.Fatalf("premise: the helper answered %v, want an *exec.ExitError of exit status 2", exit2)
+	}
+	for i, c := range []attempt{{gone, exit1}, {[]byte("hdiutil: detach failed - Resource busy"), exit1}, {gone, exit2}, {gone, nil}} {
+		if got := hdiutilGone(c); got != (i == 0) {
+			t.Errorf("hdiutilGone(%q, %v) = %v, want %v", c.out, c.err, got, i == 0)
+		}
+	}
+	t.Run("a process a signal ended", func(t *testing.T) {
+		if err := killedHelper(t); hdiutilGone(attempt{gone, err}) {
+			t.Errorf("hdiutilGone(%v) = true, want false", err)
+		}
+	})
+}
+
+// TestBoundWithinIsTheBoundOrHalfOfWhatTheDeadlineLeaves: min(bound, time.Until(end)/2), bracketed by the clock.
+func TestBoundWithinIsTheBoundOrHalfOfWhatTheDeadlineLeaves(t *testing.T) {
+	const bound = 30 * time.Second
+	for i, left := range []time.Duration{3 * bound, 3 * bound, bound} { // the first with no deadline: bound
+		end, before := time.Now().Add(left), time.Now()
+		got, after := boundWithin(func() (time.Time, bool) { return end, i > 0 }, bound), time.Now()
+		if lo, hi := min(bound, end.Sub(after)/2), min(bound, end.Sub(before)/2); got < lo || got > hi {
+			t.Errorf("row %d, %v left: boundWithin = %v, want %v to %v", i, left, got, lo, hi)
+		}
+	}
+}
+
+// TestTheInventoryParseRefusesEveryShapeOutsideItsGrammar: hdiutil info -plist's grammar alone is an inventory.
+func TestTheInventoryParseRefusesEveryShapeOutsideItsGrammar(t *testing.T) {
+	const in = "<plist><dict><key>images</key><array>%s</array></dict></plist>"
+	mine := fmt.Sprintf(scriptedInfoEntry, "/b1046/self.dmg", scriptedDevice)
+	self, none, empty := listedAs("/b1046/self.dmg"), "[] false no inventory", fmt.Sprintf(in, "")
+	for _, c := range []struct{ name, plist, want string }{
+		{"an empty inventory", scriptedInfoPlist[:strings.Index(scriptedInfoPlist, "<plist")] + empty, "[] false <nil>"},
+		{"this image on one device", fmt.Sprintf(scriptedInfoPlist, mine), "[/dev/disk9] true <nil>"},
+		{"another image's path alone", fmt.Sprintf(scriptedInfoPlist, ""), "[] false <nil>"},
+		{"empty output", "", none},
+		{"<plist/>", "<plist/>", none},
+		{"text", "hdiutil: no images", none},
+		{"a root that is no dict", "<plist><array/></plist>", none},
+		{"no images key", "<plist><dict><key>framework</key><string>683</string></dict></plist>", none},
+		{"text inside images", fmt.Sprintf(in, "text"), none},
+		{"a string inside images", fmt.Sprintf(in, "<string>x</string>"), none},
+		{"an element after the root", empty + "<plist/>", none},
+		{"text after the root", empty + "text", none},
+		{"images twice, the second this image's", strings.Replace(fmt.Sprintf(in, mine), "<dict>", "<dict><key>images</key><array/>", 1), none},
+		{"text before the root", "text" + empty, none},
+		{"text inside the root", strings.Replace(empty, "<dict>", "text<dict>", 1), none},
+		{"text inside a dict", strings.Replace(empty, "<dict>", "<dict>text", 1), none},
+		{"a last key with no value", strings.Replace(empty, "</array>", "</array><key>vendor</key>", 1), none},
+		{"a key with a child", strings.Replace(empty, "images", "images<x/>", 1), none},
+		{"text inside system-entities", fmt.Sprintf(in, strings.Replace(mine, "<array>", "<array>text", 1)), none},
+		{"an image-path with a child", fmt.Sprintf(in, strings.Replace(mine, "/b1046/self.dmg", "<x/>", 1)), none},
+	} {
+		if got := fmt.Sprint(listedIn([]byte(c.plist), self)); !strings.HasPrefix(got, c.want) {
+			t.Errorf("%s: listedIn = %s, want %s", c.name, got, c.want)
+		}
+	}
 }
 
 // TestTheAttachPlistNamesItsWholeDisk: the parse of hdiutil's plists finds an
