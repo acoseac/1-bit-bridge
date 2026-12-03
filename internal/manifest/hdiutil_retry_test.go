@@ -1,0 +1,593 @@
+package manifest
+
+import (
+	"bytes"
+	"encoding/xml"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The macOS mount cases (nested_roots_mount_test.go, watcher_mount_test.go)
+// attach and detach a disk image with hdiutil. Backlog B1046: on CI's macOS
+// runner the forced detach returned exit status 16, hdiutil's "Resource
+// busy", twice, each time on a tree that changed nothing near it, and each
+// rerun passed; the holder is unknown. So the helpers run hdiutil's detach,
+// and every attach but a case's first, again while it answers 16, five runs
+// at most, and a failure says every run's status and output and who holds
+// the volume or the image. The retry's parts are here, with no build tag, so
+// every host the gate runs tests them; the helpers that run hdiutil are
+// darwin's.
+
+// hdiutilBusyStatus is the exit status hdiutil answers for "Resource busy"
+// (EBUSY).
+const hdiutilBusyStatus = 16
+
+// hdiutilAttempts is how many times a helper runs an hdiutil command that
+// answers busy.
+const hdiutilAttempts = 5
+
+// hdiutilBackoff is the wait before each run after the first: 3.75 s in all,
+// so a detach and a later attach that both run out wait 7.5 s, inside the
+// part of the test binary's deadline backoffWithin leaves them.
+var hdiutilBackoff = [hdiutilAttempts - 1]time.Duration{
+	250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second,
+}
+
+// hdiutilBusy reports whether err is hdiutil's busy answer: an
+// *exec.ExitError whose process exited with hdiutilBusyStatus. Another
+// status, a process a signal ended, an error that is no exit and nil are
+// not.
+func hdiutilBusy(err error) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() == hdiutilBusyStatus
+}
+
+// attempt is one run of a command retryBusy made: what it printed and how it
+// ended.
+type attempt struct {
+	out []byte
+	err error
+}
+
+// retryBusy runs run until it succeeds, fails with an error busy does not
+// match (at once, never again), or has run attempts times, attempts being one
+// at least. Between two runs it calls wait with the index of the run that
+// answered busy, 0 for the first, and stops where wait answers false; it
+// never sleeps itself. It returns every run's output and error, in order: the
+// last one's error is its outcome.
+func retryBusy(attempts int, run func() ([]byte, error), busy func(error) bool, wait func(int) bool) []attempt {
+	var tries []attempt
+	for i := 0; i < attempts; i++ {
+		out, err := run()
+		tries = append(tries, attempt{out, err})
+		if err == nil || !busy(err) || i == attempts-1 || !wait(i) {
+			break
+		}
+	}
+	return tries
+}
+
+// backoffWithin returns retryBusy's wait over hdiutilBackoff: after run i it
+// sleeps hdiutilBackoff[i] through sleep, unless that sleep would end past
+// the test binary's deadline less watchWaitReserve, or less half of what is
+// left where that is less (watchGiveUp's rule): then it sleeps nothing and
+// stops the retry, so the case fails with what its runs said while there is
+// time to say it.
+func backoffWithin(deadline func() (time.Time, bool), sleep func(time.Duration)) func(int) bool {
+	return func(i int) bool {
+		d := hdiutilBackoff[i]
+		if end, ok := deadline(); ok {
+			left := time.Until(end)
+			if d > left-min(watchWaitReserve, left/2) {
+				return false
+			}
+		}
+		sleep(d)
+		return true
+	}
+}
+
+// describeAttempts lists every run retryBusy made, one line each: how it
+// ended and what it printed, so a failure says each answer hdiutil gave.
+func describeAttempts(tries []attempt) string {
+	var b strings.Builder
+	for i, a := range tries {
+		status := "exit status 0"
+		if a.err != nil {
+			status = a.err.Error()
+		}
+		fmt.Fprintf(&b, "run %d: %s, output %q\n", i+1, status, bytes.TrimSpace(a.out))
+	}
+	return b.String()
+}
+
+// plistDevEntries returns every dev-entry an hdiutil -plist answer names, in
+// its order: an attach's system-entities, or those of each image hdiutil info
+// lists.
+func plistDevEntries(plist []byte) ([]string, error) {
+	dec := xml.NewDecoder(bytes.NewReader(plist))
+	var entries []string
+	key := ""
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return entries, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		start, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		var text string
+		if start.Name.Local == "key" || start.Name.Local == "string" {
+			if err := dec.DecodeElement(&text, &start); err != nil {
+				return nil, err
+			}
+		}
+		if start.Name.Local == "string" && key == "dev-entry" {
+			entries = append(entries, text)
+		}
+		key = ""
+		if start.Name.Local == "key" {
+			key = text
+		}
+	}
+}
+
+// wholeDiskNode is a whole disk's device node, never a slice of one:
+// /dev/disk4, not /dev/disk4s1.
+var wholeDiskNode = regexp.MustCompile(`^/dev/disk[0-9]+$`)
+
+// wholeDisk picks the whole disk an attach's plist names first: the image's
+// own, which hdiutil lists ahead of its slices.
+func wholeDisk(plist []byte) (string, error) {
+	entries, err := plistDevEntries(plist)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range entries {
+		if wholeDiskNode.MatchString(e) {
+			return e, nil
+		}
+	}
+	return "", fmt.Errorf("no whole disk among the dev-entries %q", entries)
+}
+
+// The scripted hdiutil's environment: this test binary run again as a stand-in
+// for hdiutil, or for a process that exits as told (TestHdiutilHelperProcess).
+const (
+	hdiutilHelperModeEnv  = "BRIDGE_HDIUTIL_HELPER"
+	hdiutilHelperStateEnv = "BRIDGE_HDIUTIL_STATE"
+)
+
+// scriptedDevice is the whole disk the scripted hdiutil's attach names.
+const scriptedDevice = "/dev/disk9"
+
+// scriptedAttachPlist is the plist the scripted hdiutil's attach prints, in
+// the shape of hdiutil attach -plist: the whole disk, then the slice mounted
+// at %s.
+const scriptedAttachPlist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>system-entities</key>
+	<array>
+		<dict>
+			<key>content-hint</key>
+			<string>GUID_partition_scheme</string>
+			<key>dev-entry</key>
+			<string>/dev/disk9</string>
+			<key>potentially-mountable</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>content-hint</key>
+			<string>48465300-0000-11AA-AA11-00306543ECAC</string>
+			<key>dev-entry</key>
+			<string>/dev/disk9s1</string>
+			<key>mount-point</key>
+			<string>%s</string>
+			<key>potentially-mountable</key>
+			<true/>
+		</dict>
+	</array>
+</dict>
+</plist>
+`
+
+// scriptedInfoPlist is the plist the scripted hdiutil info prints, in the
+// shape of hdiutil info -plist: another image's disk, then, where %s is its
+// entry, the scripted image's.
+const scriptedInfoPlist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>framework</key>
+	<string>683</string>
+	<key>images</key>
+	<array>
+		<dict>
+			<key>image-path</key>
+			<string>/private/var/tmp/other.dmg</string>
+			<key>system-entities</key>
+			<array>
+				<dict>
+					<key>dev-entry</key>
+					<string>/dev/disk2</string>
+				</dict>
+			</array>
+		</dict>%s
+	</array>
+</dict>
+</plist>
+`
+
+// scriptedInfoEntry is the scripted image as hdiutil info lists it while its
+// device is attached.
+const scriptedInfoEntry = `
+		<dict>
+			<key>image-path</key>
+			<string>b1046.dmg</string>
+			<key>system-entities</key>
+			<array>
+				<dict>
+					<key>dev-entry</key>
+					<string>/dev/disk9</string>
+				</dict>
+			</array>
+		</dict>`
+
+// TestHdiutilHelperProcess is the helper the hdiutil retry's tests run as a
+// second process; it skips unless its environment names a mode:
+//
+//   - exit16, exit1: exits with that status at once.
+//   - hang: waits a minute, for its parent to end it with a signal.
+//   - script: a scripted hdiutil over the state folder its environment names
+//     (scriptedHdiutil).
+func TestHdiutilHelperProcess(t *testing.T) {
+	mode := os.Getenv(hdiutilHelperModeEnv)
+	if mode == "" {
+		t.Skip("the hdiutil retry's helper process: run by its tests alone")
+	}
+	switch mode {
+	case "exit16":
+		os.Exit(hdiutilBusyStatus)
+	case "exit1":
+		os.Exit(1)
+	case "hang":
+		time.Sleep(time.Minute)
+		os.Exit(0)
+	case "script":
+		os.Exit(scriptedHdiutil(os.Getenv(hdiutilHelperStateEnv), flag.Args()))
+	}
+	fmt.Fprintf(os.Stderr, "unknown mode %q\n", mode)
+	os.Exit(2)
+}
+
+// scriptedHdiutil answers one call of the scripted hdiutil and returns its
+// exit status. It appends the call's arguments to the state folder's calls
+// file; answers info with scriptedInfoPlist, listing scriptedDevice unless
+// the folder's info file says gone; and answers each attach or detach with
+// the next status its subcommand's file lists (16 busy, 1 no such device, 0),
+// counting its calls in a file of its own, an attach that answers 0 printing
+// scriptedAttachPlist at its mount point.
+func scriptedHdiutil(state string, args []string) int {
+	if state == "" || len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "no state folder, or no subcommand")
+		return 2
+	}
+	calls, err := os.OpenFile(filepath.Join(state, "calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err == nil {
+		_, err = fmt.Fprintln(calls, strings.Join(args, " "))
+		if cerr := calls.Close(); err == nil {
+			err = cerr
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	sub := args[0]
+	if sub == "info" {
+		info, _ := os.ReadFile(filepath.Join(state, "info"))
+		entry := scriptedInfoEntry
+		if strings.TrimSpace(string(info)) == "gone" {
+			entry = ""
+		}
+		fmt.Printf(scriptedInfoPlist, entry)
+		return 0
+	}
+	plan, err := os.ReadFile(filepath.Join(state, sub))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	counter := filepath.Join(state, sub+".count")
+	n := 0
+	if b, err := os.ReadFile(counter); err == nil {
+		n, _ = strconv.Atoi(string(b))
+	}
+	if err := os.WriteFile(counter, []byte(strconv.Itoa(n+1)), 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	statuses := strings.Fields(string(plan))
+	if n >= len(statuses) {
+		fmt.Fprintf(os.Stderr, "no answer planned for %s call %d\n", sub, n+1)
+		return 2
+	}
+	switch statuses[n] {
+	case "16":
+		fmt.Fprintf(os.Stderr, "hdiutil: %s failed - Resource busy\n", sub)
+		return hdiutilBusyStatus
+	case "1":
+		fmt.Fprintf(os.Stderr, "hdiutil: %s failed - No such file or directory\n", sub)
+		return 1
+	}
+	if sub == "attach" {
+		var at bytes.Buffer
+		if i := slices.Index(args, "-mountpoint"); i >= 0 && i+1 < len(args) {
+			_ = xml.EscapeText(&at, []byte(args[i+1]))
+		}
+		fmt.Printf(scriptedAttachPlist, at.String())
+	}
+	return 0
+}
+
+// helperExit runs this test binary as the helper in mode and returns the
+// error its run answered.
+func helperExit(t *testing.T, mode string) error {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHdiutilHelperProcess$", "-test.timeout=2m")
+	cmd.Env = append(os.Environ(), hdiutilHelperModeEnv+"="+mode)
+	_, err := cmd.CombinedOutput()
+	return err
+}
+
+// exitErrors runs the helper once for each mode and returns what each run
+// answered, requiring each a real *exec.ExitError with the status it was
+// told.
+func exitErrors(t *testing.T) (busy, exit1 error) {
+	t.Helper()
+	busy, exit1 = helperExit(t, "exit16"), helperExit(t, "exit1")
+	for _, c := range []struct {
+		err  error
+		want int
+	}{{busy, hdiutilBusyStatus}, {exit1, 1}} {
+		var exit *exec.ExitError
+		if !errors.As(c.err, &exit) || exit.ExitCode() != c.want {
+			t.Fatalf("premise: the helper answered %v, want an *exec.ExitError of exit status %d", c.err, c.want)
+		}
+	}
+	return busy, exit1
+}
+
+// scriptedRuns is a command for retryBusy that answers its i-th run with
+// answers[i] and counts its runs; a run past them fails the case.
+type scriptedRuns struct {
+	t       *testing.T
+	answers []attempt
+	runs    int
+}
+
+func (s *scriptedRuns) run() ([]byte, error) {
+	s.t.Helper()
+	if s.runs >= len(s.answers) {
+		s.t.Fatalf("run %d: the command was run more times than it has answers", s.runs+1)
+	}
+	a := s.answers[s.runs]
+	s.runs++
+	return a.out, a.err
+}
+
+// recordedWaits is retryBusy's wait as the helpers make it (backoffWithin),
+// with a sleeper that records what it was asked to sleep instead of sleeping,
+// and the index of every call.
+type recordedWaits struct {
+	indexes []int
+	slept   []time.Duration
+}
+
+func (w *recordedWaits) wait(deadline func() (time.Time, bool)) func(int) bool {
+	inner := backoffWithin(deadline, func(d time.Duration) { w.slept = append(w.slept, d) })
+	return func(i int) bool {
+		w.indexes = append(w.indexes, i)
+		return inner(i)
+	}
+}
+
+// noDeadline is a test binary's deadline where it runs with none.
+func noDeadline() (time.Time, bool) { return time.Time{}, false }
+
+// requireRuns requires retryBusy's answer to hold exactly the outputs want,
+// in order, ending with the error last.
+func requireRuns(t *testing.T, tries []attempt, last error, want ...string) {
+	t.Helper()
+	var got []string
+	for _, a := range tries {
+		got = append(got, string(a.out))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the retry returned the outputs %q, want %q", got, want)
+	}
+	if err := tries[len(tries)-1].err; err != last {
+		t.Fatalf("the retry ended with %v, want %v", err, last)
+	}
+}
+
+// TestACommandBusyTwiceThenSucceedingRunsThreeTimes: the retry runs a command
+// that answers busy twice again until it succeeds, waiting after the first
+// two runs alone.
+func TestACommandBusyTwiceThenSucceedingRunsThreeTimes(t *testing.T) {
+	busy, _ := exitErrors(t)
+	cmd := &scriptedRuns{t: t, answers: []attempt{{[]byte("busy 1"), busy}, {[]byte("busy 2"), busy}, {[]byte("done"), nil}, {[]byte("again"), nil}}}
+	waits := &recordedWaits{}
+	tries := retryBusy(hdiutilAttempts, cmd.run, hdiutilBusy, waits.wait(noDeadline))
+	if cmd.runs != 3 {
+		t.Fatalf("the command ran %d times, want 3", cmd.runs)
+	}
+	requireRuns(t, tries, nil, "busy 1", "busy 2", "done")
+	if !slices.Equal(waits.indexes, []int{0, 1}) || !slices.Equal(waits.slept, hdiutilBackoff[:2]) {
+		t.Fatalf("the retry waited after runs %v, sleeping %v; want after 0 and 1, sleeping %v", waits.indexes, waits.slept, hdiutilBackoff[:2])
+	}
+}
+
+// TestACommandBusyEveryTimeRunsFiveTimesAndFails: a command that answers busy
+// every time runs five times, waits the whole backoff between them and none
+// after the last, and fails, every run's output returned and described.
+func TestACommandBusyEveryTimeRunsFiveTimesAndFails(t *testing.T) {
+	busy, _ := exitErrors(t)
+	var answers []attempt
+	for i := 1; i <= hdiutilAttempts+1; i++ {
+		answers = append(answers, attempt{[]byte("busy " + strconv.Itoa(i)), busy})
+	}
+	cmd := &scriptedRuns{t: t, answers: answers}
+	waits := &recordedWaits{}
+	tries := retryBusy(hdiutilAttempts, cmd.run, hdiutilBusy, waits.wait(noDeadline))
+	if cmd.runs != hdiutilAttempts {
+		t.Fatalf("the command ran %d times, want %d", cmd.runs, hdiutilAttempts)
+	}
+	requireRuns(t, tries, busy, "busy 1", "busy 2", "busy 3", "busy 4", "busy 5")
+	if !slices.Equal(waits.indexes, []int{0, 1, 2, 3}) || !slices.Equal(waits.slept, hdiutilBackoff[:]) {
+		t.Fatalf("the retry waited after runs %v, sleeping %v; want after 0, 1, 2 and 3, sleeping %v", waits.indexes, waits.slept, hdiutilBackoff)
+	}
+	said := describeAttempts(tries)
+	for i := 1; i <= hdiutilAttempts; i++ {
+		if want := fmt.Sprintf("run %d: exit status 16, output %q\n", i, "busy "+strconv.Itoa(i)); !strings.Contains(said, want) {
+			t.Errorf("the description does not say %q:\n%s", want, said)
+		}
+	}
+}
+
+// TestACommandFailingWithAnotherStatusRunsOnce: a command that answers exit
+// status 1 is never run again, and nothing is waited.
+func TestACommandFailingWithAnotherStatusRunsOnce(t *testing.T) {
+	_, exit1 := exitErrors(t)
+	cmd := &scriptedRuns{t: t, answers: []attempt{{[]byte("no"), exit1}, {[]byte("done"), nil}}}
+	waits := &recordedWaits{}
+	tries := retryBusy(hdiutilAttempts, cmd.run, hdiutilBusy, waits.wait(noDeadline))
+	if cmd.runs != 1 {
+		t.Fatalf("the command ran %d times, want once", cmd.runs)
+	}
+	requireRuns(t, tries, exit1, "no")
+	if len(waits.indexes) != 0 {
+		t.Fatalf("the retry waited after runs %v, want no wait", waits.indexes)
+	}
+}
+
+// TestABusyRunThenAnotherStatusStopsAtTheSecond: busy, then exit status 1,
+// then a run that would succeed: the retry stops at the second run, with one
+// wait between, both outputs in order and status 1 its outcome.
+func TestABusyRunThenAnotherStatusStopsAtTheSecond(t *testing.T) {
+	busy, exit1 := exitErrors(t)
+	cmd := &scriptedRuns{t: t, answers: []attempt{{[]byte("busy"), busy}, {[]byte("no such device"), exit1}, {[]byte("done"), nil}}}
+	waits := &recordedWaits{}
+	tries := retryBusy(hdiutilAttempts, cmd.run, hdiutilBusy, waits.wait(noDeadline))
+	if cmd.runs != 2 {
+		t.Fatalf("the command ran %d times, want twice", cmd.runs)
+	}
+	requireRuns(t, tries, exit1, "busy", "no such device")
+	if !slices.Equal(waits.indexes, []int{0}) || !slices.Equal(waits.slept, hdiutilBackoff[:1]) {
+		t.Fatalf("the retry waited after runs %v, sleeping %v; want after 0 alone, sleeping %v", waits.indexes, waits.slept, hdiutilBackoff[:1])
+	}
+}
+
+// TestTheBackoffStopsTheRetryNearTheDeadline: where the next wait would end
+// inside what the deadline leaves for the case's report, the wait sleeps
+// nothing and the retry stops with the busy run its outcome.
+func TestTheBackoffStopsTheRetryNearTheDeadline(t *testing.T) {
+	busy, _ := exitErrors(t)
+	cmd := &scriptedRuns{t: t, answers: []attempt{{[]byte("busy"), busy}, {[]byte("done"), nil}}}
+	waits := &recordedWaits{}
+	end := time.Now().Add(100 * time.Millisecond)
+	tries := retryBusy(hdiutilAttempts, cmd.run, hdiutilBusy, waits.wait(func() (time.Time, bool) { return end, true }))
+	if cmd.runs != 1 {
+		t.Fatalf("the command ran %d times, want once", cmd.runs)
+	}
+	requireRuns(t, tries, busy, "busy")
+	if !slices.Equal(waits.indexes, []int{0}) || len(waits.slept) != 0 {
+		t.Fatalf("the retry waited after runs %v, sleeping %v; want one wait, after run 0, that slept nothing", waits.indexes, waits.slept)
+	}
+}
+
+// TestHdiutilBusyIsExitStatus16Alone: the predicate takes a process's exit
+// status 16 for busy, and nothing else: another status, an error that only
+// says the words, nil, and a process a signal ended.
+func TestHdiutilBusyIsExitStatus16Alone(t *testing.T) {
+	busy, exit1 := exitErrors(t)
+	for _, c := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"exit status 16", busy, true},
+		{"exit status 1", exit1, false},
+		{"an error that is no exit", errors.New("exit status 16"), false},
+		{"nil", nil, false},
+	} {
+		if got := hdiutilBusy(c.err); got != c.want {
+			t.Errorf("%s: hdiutilBusy(%v) = %v, want %v", c.name, c.err, got, c.want)
+		}
+	}
+	t.Run("a process a signal ended", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows ends a process with an exit status, not a signal")
+		}
+		cmd := exec.Command(os.Args[0], "-test.run=^TestHdiutilHelperProcess$", "-test.timeout=2m")
+		cmd.Env = append(os.Environ(), hdiutilHelperModeEnv+"=hang")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		err := cmd.Wait()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != -1 {
+			t.Fatalf("premise: the killed helper answered %v, want an *exec.ExitError a signal ended (exit code -1)", err)
+		}
+		if hdiutilBusy(err) {
+			t.Errorf("hdiutilBusy(%v) = true, want false", err)
+		}
+	})
+}
+
+// TestTheAttachPlistNamesItsWholeDisk: the parse of hdiutil's plists finds an
+// attach's whole disk ahead of its slice, every device info lists, and
+// refuses an answer that names no whole disk or is no plist.
+func TestTheAttachPlistNamesItsWholeDisk(t *testing.T) {
+	attach := fmt.Sprintf(scriptedAttachPlist, "/private/var/folders/x/b1046 &lt;mnt&gt;")
+	if got, err := wholeDisk([]byte(attach)); err != nil || got != scriptedDevice {
+		t.Errorf("wholeDisk(the attach's plist) = %q, %v; want %q", got, err, scriptedDevice)
+	}
+	if got, err := plistDevEntries([]byte(attach)); err != nil || !slices.Equal(got, []string{"/dev/disk9", "/dev/disk9s1"}) {
+		t.Errorf("plistDevEntries(the attach's plist) = %q, %v", got, err)
+	}
+	for _, c := range []struct {
+		entry string
+		want  []string
+	}{{scriptedInfoEntry, []string{"/dev/disk2", "/dev/disk9"}}, {"", []string{"/dev/disk2"}}} {
+		if got, err := plistDevEntries([]byte(fmt.Sprintf(scriptedInfoPlist, c.entry))); err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("plistDevEntries(info's plist) = %q, %v; want %q", got, err, c.want)
+		}
+	}
+	for _, refused := range []string{"", "hdiutil: attach failed - Resource busy", strings.Replace(attach, "<string>/dev/disk9</string>", "<string>/dev/disk9s2</string>", 1), "<plist><dict><key>dev-entry</key><string>/dev/disk9"} {
+		if got, err := wholeDisk([]byte(refused)); err == nil {
+			t.Errorf("wholeDisk(%q) = %q, want an error", refused, got)
+		}
+	}
+}

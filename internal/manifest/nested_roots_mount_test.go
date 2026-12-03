@@ -3,11 +3,16 @@
 package manifest
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -31,56 +36,196 @@ import (
 // diskImage is a disk image of a few megabytes, made and attached with
 // hdiutil, which macOS lets any user run: the volume a test mounts on a folder
 // and unmounts.
+//
+// Backlog B1046: the forced detach returned exit status 16, hdiutil's
+// "Resource busy", on CI's macOS runner, twice, with nothing after the colon:
+// its -quiet threw hdiutil's own words away, and the holder is unknown. So the
+// detach and every attach but a case's first run again while hdiutil answers
+// busy (retryBusy, hdiutil_retry_test.go), quiet no more, and a failure says
+// every run's answer and the holders.
 type diskImage struct {
-	hdiutil, path string
+	path string
+	// command makes the hdiutil command that runs args: the host's hdiutil,
+	// or a scripted stand-in.
+	command func(args ...string) *exec.Cmd
 	// mounted is the folder the image is attached at, "" while it is not.
 	mounted string
+	// device is the whole disk the image's attach named, which its detach
+	// detaches, "" while it is not attached.
+	device string
 }
+
+// holdersBound is how long a failure waits for lsof to list the holders.
+const holdersBound = 10 * time.Second
 
 // newDiskImage makes an image in a folder of its own, and detaches it, if it
 // is still attached, when the test ends: after the watcher's join, which a
-// test registers later, and before the temporary folders are removed. A host
-// whose hdiutil refuses to make one skips the test, saying so.
+// test registers later, and before the temporary folders are removed, a
+// detach that does not succeed logging every run's answer and the holders
+// ahead of what their removal reports. A host whose hdiutil refuses to make
+// one skips the test, saying so.
 func newDiskImage(t *testing.T) *diskImage {
 	t.Helper()
 	hdiutil, err := exec.LookPath("hdiutil")
 	if err != nil {
 		t.Skipf("no hdiutil on this host, so no disk image to mount: %v", err)
 	}
-	d := &diskImage{hdiutil: hdiutil, path: filepath.Join(t.TempDir(), "b651.dmg")}
-	out, err := exec.Command(hdiutil, "create", "-quiet", "-size", "8m", "-fs", "HFS+", "-volname", "B651", d.path).CombinedOutput()
+	d := &diskImage{
+		path:    filepath.Join(t.TempDir(), "b651.dmg"),
+		command: func(args ...string) *exec.Cmd { return exec.Command(hdiutil, args...) },
+	}
+	out, err := d.command("create", "-quiet", "-size", "8m", "-fs", "HFS+", "-volname", "B651", d.path).CombinedOutput()
 	if err != nil {
 		t.Skipf("hdiutil refused to make a disk image: %v: %s", err, out)
 	}
 	t.Cleanup(func() {
-		if d.mounted != "" {
-			_ = exec.Command(d.hdiutil, "detach", "-quiet", "-force", d.mounted).Run()
+		if d.device == "" && d.mounted == "" {
+			return
+		}
+		if why, ok := d.detachNow(t); !ok {
+			t.Logf("the image's detach at the test's end did not succeed:\n%s", why)
 		}
 	})
 	return d
 }
 
-// attach mounts the image on the folder at. The first attach that hdiutil
-// refuses skips the test, saying so; a later one fails it.
+// attach mounts the image on the folder at and records the whole disk its
+// plist names. The first attach is tried once, and one that hdiutil refuses
+// skips the test, saying so; a later one runs again while hdiutil answers busy
+// (retryBusy), and one that does not succeed fails the test with every run's
+// answer and the holders.
 func (d *diskImage) attach(t *testing.T, at string, first bool) {
 	t.Helper()
-	out, err := exec.Command(d.hdiutil, "attach", "-quiet", "-nobrowse", "-noautoopen", "-noverify", "-mountpoint", at, d.path).CombinedOutput()
-	switch {
-	case err != nil && first:
-		t.Skipf("hdiutil refused to attach a disk image: %v: %s", err, out)
-	case err != nil:
-		t.Fatalf("hdiutil attach: %v: %s", err, out)
+	var plist []byte
+	run := func() ([]byte, error) {
+		var stdout, stderr bytes.Buffer
+		cmd := d.command("attach", "-plist", "-nobrowse", "-noautoopen", "-noverify", "-mountpoint", at, d.path)
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		plist = stdout.Bytes()
+		return append(stderr.Bytes(), stdout.Bytes()...), err
+	}
+	if first {
+		if out, err := run(); err != nil {
+			t.Skipf("hdiutil refused to attach a disk image: %v: %s", err, out)
+		}
+	} else if tries := retryBusy(hdiutilAttempts, run, hdiutilBusy, backoffWithin(t.Deadline, time.Sleep)); tries[len(tries)-1].err != nil {
+		t.Fatalf("hdiutil attach did not succeed:\n%s%s", describeAttempts(tries), d.holders(at))
 	}
 	d.mounted = at
+	device, err := wholeDisk(plist)
+	if err != nil {
+		t.Fatalf("hdiutil attach: %v: %s", err, plist)
+	}
+	d.device = device
 }
 
-// detach unmounts the image, leaving the folder it covered.
+// detach unmounts the image and detaches its device (detachNow), leaving the
+// folder it covered, and fails the test where it does not succeed.
 func (d *diskImage) detach(t *testing.T) {
 	t.Helper()
-	if out, err := exec.Command(d.hdiutil, "detach", "-quiet", "-force", d.mounted).CombinedOutput(); err != nil {
-		t.Fatalf("hdiutil detach: %v: %s", err, out)
+	if why, ok := d.detachNow(t); !ok {
+		t.Fatalf("hdiutil detach did not succeed:\n%s", why)
 	}
-	d.mounted = ""
+}
+
+// detachNow runs hdiutil detach -force on the image's whole disk, again while
+// it answers busy (retryBusy). hdiutil unmounts the volume and then detaches
+// the device, either of which can answer busy, so the detach names the
+// device, which a run after the unmount still finds, never the folder; and a
+// run that fails otherwise after a busy one counts as done where hdiutil info
+// lists the device no more and nothing is mounted at the folder
+// (detachedAfterAll). ok says the image is detached, its records cleared;
+// otherwise why holds every run's status and output, what that look found,
+// and the holders.
+func (d *diskImage) detachNow(t *testing.T) (why string, ok bool) {
+	t.Helper()
+	target := d.device
+	if target == "" {
+		// An attach whose plist named no whole disk: its folder.
+		target = d.mounted
+	}
+	tries := retryBusy(hdiutilAttempts, func() ([]byte, error) {
+		return d.command("detach", "-force", target).CombinedOutput()
+	}, hdiutilBusy, backoffWithin(t.Deadline, time.Sleep))
+	err := tries[len(tries)-1].err
+	found := ""
+	if err != nil && len(tries) > 1 && !hdiutilBusy(err) && d.device != "" {
+		var gone bool
+		if gone, found = d.detachedAfterAll(); gone {
+			err = nil
+		}
+	}
+	if err == nil {
+		d.mounted, d.device = "", ""
+		return "", true
+	}
+	return describeAttempts(tries) + found + d.holders(d.mounted), false
+}
+
+// detachedAfterAll answers whether a detach that failed after a busy run had
+// detached the image after all: hdiutil info lists its device no more, and
+// nothing is mounted at its folder. found says what it saw otherwise.
+func (d *diskImage) detachedAfterAll() (gone bool, found string) {
+	var stdout, stderr bytes.Buffer
+	cmd := d.command("info", "-plist")
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return false, fmt.Sprintf("hdiutil info: %v, output %q\n", err, bytes.TrimSpace(append(stderr.Bytes(), stdout.Bytes()...)))
+	}
+	entries, err := plistDevEntries(stdout.Bytes())
+	switch {
+	case err != nil:
+		return false, fmt.Sprintf("hdiutil info's plist: %v\n", err)
+	case slices.Contains(entries, d.device):
+		return false, fmt.Sprintf("hdiutil info still lists %s\n", d.device)
+	}
+	if mounted, err := mountedAt(d.mounted); err != nil || mounted {
+		return false, fmt.Sprintf("hdiutil info lists %s no more, but a volume is mounted at %s, or that could not be read (%v)\n", d.device, d.mounted, err)
+	}
+	return true, ""
+}
+
+// mountedAt reports whether a volume is mounted at the folder p: whether p
+// is on another device than the folder above it.
+func mountedAt(p string) (bool, error) {
+	var at, above syscall.Stat_t
+	if err := syscall.Lstat(p, &at); err != nil {
+		return false, err
+	}
+	if err := syscall.Lstat(filepath.Dir(p), &above); err != nil {
+		return false, err
+	}
+	return at.Dev != above.Dev, nil
+}
+
+// holders lists, for a failure's message, who holds the volume still mounted
+// at the folder at (lsof +f takes a mounted file system's name), or, where
+// none is, the image file. lsof runs within holdersBound, and its own failure
+// or timeout is said in its place: it never fails the case.
+func (d *diskImage) holders(at string) string {
+	what, args := "the image file "+d.path, []string{"-nP", "--", d.path}
+	if mounted, err := mountedAt(at); err == nil && mounted {
+		what, args = "the volume mounted at "+at, []string{"-nP", "+f", "--", at}
+	}
+	lsof, err := exec.LookPath("lsof")
+	if err != nil {
+		return fmt.Sprintf("holders of %s: no lsof on this host: %v\n", what, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), holdersBound)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, lsof, args...).CombinedOutput()
+	status := "exit status 0"
+	var exit *exec.ExitError
+	switch {
+	case ctx.Err() != nil:
+		status = fmt.Sprintf("no answer within %v (%v)", holdersBound, err)
+	case errors.As(err, &exit) && exit.ExitCode() == 1 && len(bytes.TrimSpace(out)) == 0:
+		status = "exit status 1 with no output: no holder this unprivileged user can see"
+	case err != nil:
+		status = err.Error()
+	}
+	return fmt.Sprintf("holders of %s (lsof %s): %s, output %q\n", what, strings.Join(args, " "), status, bytes.TrimSpace(out))
 }
 
 // fileID is a file's device and inode number.
