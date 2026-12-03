@@ -15,6 +15,9 @@
 // list's rows carry as their scroll-margin-top; a pointer's capture recorded
 // on the element that takes it (its `captures`); an
 // IntersectionObserver that answers when the sentinel is within its margin;
+// a ResizeObserver that tells the bar's height as it changes (the page's on
+// Now Playing, the docked bar's elsewhere), and an inline style that keeps
+// what is set on it;
 // requestAnimationFrame queued and run by settle(); the shell's elements by
 // id; every timer of 50 ms or more held until the case advances the clock
 // (the filter's pause, the place writer's 500 ms); and a fetch that answers
@@ -31,6 +34,17 @@
 // tab's history and its session storage and makes everything else anew, the
 // modules from a copy of their directory, since node evaluates a module once
 // per URL.
+// The focus as a browser keeps it: a focused element taken out of the document,
+// or a focused control disabled, leaves it on the body, telling nothing; focus()
+// moves it only to an element not disabled with a box, a focusin telling the
+// landing; an element's boxes
+// (getClientRects) none while it or an ancestor is hidden, a case folds it, or
+// player.css hides it under the view's name on Now Playing (styleHides); a
+// data- attribute and its dataset entry one. The bridge's player answers a
+// POST a case sets an answer for (posts), its JSON body on the request's log
+// entry. A script after the boost router, where its Go test hands one over, is
+// app.js's setDisabled and its publication on window, run before boot.js as
+// app.js runs before it on a page.
 
 import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -38,7 +52,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 
-const [, , dirURL, scenarioName, boostScript] = process.argv;
+const [, , dirURL, scenarioName, boostScript, controlsScript] = process.argv;
 const R = { pass: [], fail: [] };
 const check = (name, cond, detail) => {
   if (cond) R.pass.push(name);
@@ -83,14 +97,51 @@ function matcher(sel) {
 // ---- Elements ----
 
 let doc = null;
-const bubbling = new Set(["click", "keydown", "input", "change", "pointerdown", "submit"]);
+const bubbling = new Set(["click", "keydown", "input", "change", "pointerdown", "submit", "focusin", "focusout"]);
+// A MutationObserver as far as the bar asks one: an observed element's
+// children changing tells its observer after a turn, once a turn.
+const mutationObservers = [];
+globalThis.MutationObserver = class {
+  constructor(cb) { this.cb = cb; this.targets = new Set(); mutationObservers.push(this); }
+  observe(t) { this.targets.add(t); }
+  disconnect() { this.targets.clear(); }
+};
+function mutated(n) {
+  for (const o of mutationObservers) {
+    if (!o.targets.has(n) || o.queued) continue;
+    o.queued = true;
+    realTimeout(() => { o.queued = false; o.cb([{ type: "childList", target: n }], o); }, 0);
+  }
+}
+
+// listenOn keeps a node's listener for the capture phase (true, or
+// { capture: true }) apart from its others, for fire to run first.
+function listenOn(n, t, fn, o) {
+  const k = o === true || o?.capture ? "capturing" : "listeners";
+  ((n[k] ||= {})[t] ||= []).push(fn);
+}
+function unlistenOn(n, t, fn) {
+  for (const k of ["capturing", "listeners"]) if (n[k]?.[t]) n[k][t] = n[k][t].filter((x) => x !== fn);
+}
+
+// A dataset key's data- attribute, and an attribute's key, as a browser maps them.
+const dataAttr = (k) => `data-${String(k).replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`;
+const dataKey = (a) => a.slice(5).replace(/-(\w)/g, (_, c) => c.toUpperCase());
 
 class El {
   constructor(tag) {
     this.tagName = String(tag).toUpperCase();
-    this.children = []; this.parentNode = null; this.attrs = {}; this.listeners = {};
-    this.className = ""; this.dataset = {}; this.own = ""; this.value = ""; this.selectionStart = 0;
-    this.style = { setProperty() {}, removeProperty() {}, getPropertyValue: () => "" };
+    this.children = []; this.parentNode = null; this.attrs = {}; this.listeners = {}; this.capturing = {};
+    this.className = ""; this.own = ""; this.value = ""; this.selectionStart = 0; this.selectionEnd = 0; this.selectionDirection = "none";
+    // What a script sets through dataset is its data- attribute too, so a
+    // selector finds it.
+    this.dataset = new Proxy({}, {
+      set: (o, k, v) => { o[k] = String(v); this.attrs[dataAttr(k)] = String(v); return true; },
+      deleteProperty: (o, k) => { delete o[k]; delete this.attrs[dataAttr(k)]; return true; },
+    });
+    // An inline style keeps what is set on it, a custom property included (the
+    // root's --np-bar-h, which the bar's ResizeObserver writes).
+    this.style = { setProperty(k, v) { this[k] = String(v); }, removeProperty(k) { delete this[k]; }, getPropertyValue(k) { return this[k] ?? ""; } };
     const self = this;
     this.classList = {
       add: (...c) => { for (const x of c) if (!self.classList.contains(x)) self.className = `${self.className} ${x}`.trim(); },
@@ -102,7 +153,12 @@ class El {
   get id() { return this.attrs.id || ""; }
   set id(v) { this.attrs.id = String(v); }
   get disabled() { return "disabled" in this.attrs; }
-  set disabled(v) { if (v) this.attrs.disabled = ""; else delete this.attrs.disabled; }
+  // A focused control disabled leaves the focus on the body at the next frame,
+  // as a browser's focus fixup does (settle's frame: B1093, measured).
+  set disabled(v) {
+    if (!v) { delete this.attrs.disabled; return; }
+    this.attrs.disabled = "";
+  }
   get hidden() { return "hidden" in this.attrs; }
   set hidden(v) { if (v) this.attrs.hidden = ""; else delete this.attrs.hidden; }
   get href() { return this.attrs.href === undefined ? "" : new URL(this.attrs.href, "http://x/").href; }
@@ -112,10 +168,13 @@ class El {
   set textContent(v) { for (const c of [...this.children]) this.removeChild(c); this.own = String(v); }
   setAttribute(k, v) {
     this.attrs[k] = String(v);
-    if (k.startsWith("data-")) this.dataset[k.slice(5).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = String(v);
+    if (k.startsWith("data-")) this.dataset[dataKey(k)] = String(v);
   }
   getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
-  removeAttribute(k) { delete this.attrs[k]; }
+  removeAttribute(k) {
+    delete this.attrs[k];
+    if (k.startsWith("data-")) delete this.dataset[dataKey(k)];
+  }
   hasAttribute(k) { return k in this.attrs; }
   get attributes() { return Object.entries(this.attrs).map(([name, value]) => ({ name, value })); }
   appendChild(c) {
@@ -123,6 +182,7 @@ class El {
     if (c.parentNode) c.parentNode.removeChild(c);
     this.children.push(c);
     c.parentNode = this;
+    mutated(this);
     return c;
   }
   append(...cs) { for (const c of cs) this.appendChild(typeof c === "string" ? text(c) : c); }
@@ -131,14 +191,18 @@ class El {
     if (c.parentNode) c.parentNode.removeChild(c);
     this.children.splice(this.children.indexOf(ref), 0, c);
     c.parentNode = this;
+    mutated(this);
     return c;
   }
   // A focused element taken out of the document leaves the focus on the
-  // body, as a browser's focus fixup does.
+  // body, as a browser's focus fixup does, told first by a focusout with no
+  // element after it from the element still in place (Chrome 159, CON025).
   removeChild(c) {
+    const had = doc && c.contains(doc.activeElement) ? doc.activeElement : null;
+    if (had) { doc.activeElement = doc.body; had.fire("focusout", { relatedTarget: null }); }
     this.children = this.children.filter((x) => x !== c);
     c.parentNode = null;
-    if (doc && c.contains(doc.activeElement)) doc.activeElement = doc.body;
+    mutated(this);
     return c;
   }
   remove() { if (this.parentNode) this.parentNode.removeChild(this); }
@@ -156,29 +220,58 @@ class El {
     walk(this);
     return out;
   }
-  addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); }
-  removeEventListener(t, fn) { this.listeners[t] = (this.listeners[t] || []).filter((x) => x !== fn); }
-  // fire dispatches an event at the element, bubbling through its ancestors
-  // to the document and the window where the event bubbles.
+  addEventListener(t, fn, o) { listenOn(this, t, fn, o); }
+  removeEventListener(t, fn) { unlistenOn(this, t, fn); }
+  // fire dispatches an event at the element as a browser does: the capture
+  // listeners from the window down to its parent, then its own, then, where
+  // the event bubbles, its ancestors', the document's and the window's;
+  // stopPropagation ends it once the listeners of the node it is at have run.
   fire(type, init = {}) {
     const ev = { type, target: this, button: 0, detail: 1, defaultPrevented: false, bubbles: bubbling.has(type), ...init };
+    let stopped = false;
     ev.preventDefault = () => { ev.defaultPrevented = true; };
-    ev.stopPropagation = () => {};
-    for (let n = this; n; n = ev.bubbles ? n.parentNode : null) for (const fn of [...(n.listeners[type] || [])]) fn(ev);
-    if (ev.bubbles && doc) {
-      for (const fn of [...(doc.listeners[type] || [])]) fn(ev);
-      for (const fn of [...(win.listeners[type] || [])]) fn(ev);
-    }
+    ev.stopPropagation = () => { stopped = true; };
+    const up = [];
+    for (let n = this.parentNode; n; n = n.parentNode) up.push(n);
+    if (doc) up.push(doc, win);
+    const run = (n, k) => { for (const fn of [...(n[k]?.[type] || [])]) fn(ev); return stopped; };
+    for (const n of [...up].reverse()) if (run(n, "capturing")) return ev;
+    if (run(this, "capturing") || run(this, "listeners") || !ev.bubbles) return ev;
+    for (const n of up) if (run(n, "listeners")) return ev;
     return ev;
   }
   click() { if (!this.disabled) this.fire("click", { detail: 1 }); }
-  focus() { if (doc) doc.activeElement = this; }
-  blur() { if (doc && doc.activeElement === this) doc.activeElement = doc.body; }
+  // The focus moves to an element not disabled with a box, as a browser's,
+  // and its landing is told (focusin, capture listeners first); a move to the
+  // body (a removal, a disable, blur()) tells nothing (CON025).
+  focus() {
+    if (!doc || doc.activeElement === this || this.disabled || this.getClientRects().length === 0) return;
+    doc.activeElement = this;
+    this.fire("focusin");
+  }
+  blur() { if (doc && doc.activeElement === this) { doc.activeElement = doc.body; this.fire("focusout", { relatedTarget: null }); } }
+  // A field's whole text selected, as a browser's select() does.
+  select() { this.selectionStart = 0; this.selectionEnd = this.value.length; }
+  setSelectionRange(s, e, dir = "none") { this.selectionStart = s; this.selectionEnd = e; this.selectionDirection = dir; }
   getBoundingClientRect() { return rectOf(this); }
+  // The boxes a browser lays the element out in: none while it or an
+  // ancestor is hidden or out of the document, or while a case says the
+  // stylesheet gives it none (`folded`, a display: none no script here
+  // computes); one otherwise.
+  getClientRects() {
+    for (let x = this; x; x = x.parentNode) if (x.hidden || x.folded || styleHides(x)) return [];
+    return this.isConnected ? [rectOf(this)] : [];
+  }
   setPointerCapture(id) { (this.captures ||= []).push(id); }
   scrollIntoView() { if (isList(this)) { codeScrolls.push(["intoView", top(this)]); scrollTo(top(this) - layout.pinned); } }
   set innerHTML(h) { for (const c of [...this.children]) this.removeChild(c); if (h === "SHELL") shell(this); else if (h) this.append(mk("h1", {}, "Stats")); }
-  get offsetHeight() { return 0; }
+  // The bar's rendered height, as player.css lays it out: none while hidden,
+  // the page's on Now Playing, the docked bar's elsewhere (layout's barH and
+  // nowBarH); any other element's none.
+  get offsetHeight() {
+    if (this.attrs.id !== "nowplaying" || this.getClientRects().length === 0) return 0;
+    return doc.querySelector('#player-view[data-view="now"]') ? layout.nowBarH : layout.barH;
+  }
   get clientWidth() { return 0; }
   get scrollWidth() { return 0; }
   load() {}
@@ -220,7 +313,14 @@ function mk(tag, attrs = {}, ...children) {
 
 // ---- Layout: the list's rows in a grid of `cols`, `rowH` tall, from `listTop` ----
 
-const layout = { cols: 5, rowH: 200, listTop: 400, tail: 300, pageH: 1600, pinned: 65, innerHeight: 800 };
+const layout = { cols: 5, rowH: 200, listTop: 400, tail: 300, pageH: 1600, pinned: 65, innerHeight: 800, barH: 112, nowBarH: 667 };
+// What player.css hides that no script here computes and a case reads: on Now
+// Playing, the shell's sections, its search field and its toolbar, and the
+// bar's More and its opener (its rule `:is(.player-nav, .player-search,
+// .player-toolbar, .np-more, .np-open) { display: none }` under the view's
+// name), so the boxes route() and the bar ask for follow the view's name.
+const NOW_HIDES = ["player-nav", "player-search", "player-toolbar", "np-more", "np-open"];
+const styleHides = (n) => NOW_HIDES.some((c) => n.classList.contains(c)) && !!doc?.querySelector('#player-view[data-view="now"]');
 let sy = 0;
 let pendingScroll = false;
 const codeScrolls = [];
@@ -297,9 +397,10 @@ const history = {
 };
 const win = {
   listeners: {},
-  addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); },
-  removeEventListener(t, fn) { this.listeners[t] = (this.listeners[t] || []).filter((x) => x !== fn); },
-  dispatchEvent(e) { for (const fn of [...(this.listeners[e.type] || [])]) fn(e); return true; },
+  capturing: {},
+  addEventListener(t, fn, o) { listenOn(this, t, fn, o); },
+  removeEventListener(t, fn) { unlistenOn(this, t, fn); },
+  dispatchEvent(e) { for (const fn of [...(this.capturing[e.type] || []), ...(this.listeners[e.type] || [])]) fn(e); return true; },
   get scrollY() { if (sy > maxScroll()) { sy = maxScroll(); pendingScroll = true; } return sy; },
   get pageYOffset() { return this.scrollY; },
   get innerHeight() { return layout.innerHeight; },
@@ -343,6 +444,27 @@ globalThis.IntersectionObserver = class {
     return fired;
   }
 };
+// A ResizeObserver as far as the bar asks one: each observed element's height
+// (offsetHeight) told to its observer at its first look and at each look that
+// finds it changed, grown or shrunk, as a browser tells it at its next
+// rendering step; settle() looks.
+const resizeObservers = new Set();
+globalThis.ResizeObserver = class {
+  constructor(cb) { this.cb = cb; this.heights = new Map(); resizeObservers.add(this); }
+  observe(t) { this.heights.set(t, undefined); }
+  disconnect() { this.heights.clear(); resizeObservers.delete(this); }
+  check() {
+    let told = false;
+    for (const [t, last] of this.heights) {
+      const h = t.offsetHeight;
+      if (h === last) continue;
+      this.heights.set(t, h);
+      this.cb([{ target: t, contentRect: { height: h } }], this);
+      told = true;
+    }
+    return told;
+  }
+};
 let clock = 0;
 let timerSeq = 1e6;
 const held = new Map();
@@ -374,9 +496,18 @@ async function settle() {
   for (let i = 0; i < 400; i++) {
     for (let k = 0; k < 4; k++) await turn();
     let did = false;
+    // The frame's focus fixup: a focus on a node disabled, hidden or folded
+    // since goes to the body, told by a focusout from it (B1093).
+    const a = doc?.activeElement;
+    if (a && a !== doc.body && (a.disabled || a.getClientRects().length === 0)) {
+      doc.activeElement = doc.body;
+      a.fire("focusout", { relatedTarget: null });
+      did = true;
+    }
     if (pendingScroll) { pendingScroll = false; win.dispatchEvent({ type: "scroll" }); did = true; }
     if (frames.length) { for (const f of frames.splice(0)) f(0); did = true; }
     for (const o of [...observers]) if (o.check()) did = true;
+    for (const o of [...resizeObservers]) if (o.check()) did = true;
     if (!did && inflight === 0) return;
   }
 }
@@ -480,12 +611,15 @@ function answer(e) {
   // and its queue.
   if (bridgeNow && p === "/api/output/player/now") return { body: bridgeNow.now, headers: { "X-Bridge-Clock": SNAP } };
   if (bridgeNow && p === "/api/output/player/queue") return { body: bridgeNow.queue };
+  if (e.method === "POST" && posts.has(p)) return posts.get(p)(e);
   if (p.startsWith("/api/output/player")) return { status: 503, body: { error: "player_not_offered" } };
   return { status: 404, body: { error: "not_found" } };
 }
 const log = [];
-// The bridge's player a case offers: GET now's state and GET queue's answer.
+// The bridge's player a case offers: GET now's state and GET queue's answer;
+// and a POST's answer by its path, where a case sets one (posts).
 let bridgeNow = null;
+const posts = new Map();
 const holds = new Map();
 // hold makes the next request for path (whose query meets when, if given)
 // wait until the case lets it go; a deaf hold's request answers then whatever
@@ -501,7 +635,9 @@ const fails = new Set();
 function fail(path) { fails.add(path); }
 globalThis.fetch = async (url, init = {}) => {
   const u = new URL(String(url), "http://x/");
-  const e = { path: u.pathname, query: u.searchParams, partial: !!init.headers?.["X-Bridge-Partial"], method: init.method || "GET" };
+  let sent = null;
+  try { sent = typeof init.body === "string" ? JSON.parse(init.body) : null; } catch { /* not JSON: no body read */ }
+  const e = { path: u.pathname, query: u.searchParams, partial: !!init.headers?.["X-Bridge-Partial"], method: init.method || "GET", body: sent };
   log.push(e);
   const gate = holds.get(e.path);
   const deaf = !!gate?.deaf && (!gate.when || gate.when(e.query));
@@ -540,7 +676,7 @@ function shell(main) {
         mk("form", { id: "player-search-form", class: "player-search" }, mk("input", { id: "player-search-input", type: "search" })),
         mk("nav", { id: "player-crumb", class: "player-crumb" }),
         mk("h1", { id: "player-title", class: "player-title" }, "Library"),
-        mk("div", { id: "player-toolbar" }),
+        mk("div", { id: "player-toolbar", class: "player-toolbar" }),
         mk("div", { id: "player-view", class: "player-view" }))),
     mk("p", { id: "player-live" }));
 }
@@ -552,7 +688,8 @@ function shell(main) {
 // adds its click listener after boot.js's, as a page load's scripts do now:
 // boot.js's module runs as it loads and the router waits for
 // DOMContentLoaded; with `routerFirst` it adds it before, the order nothing
-// but that load order rules out.
+// but that load order rules out. app.js's setDisabled, where a case is given
+// it, is published before boot.js runs.
 async function rig(path = "/albums", o = {}) {
   library(o.library);
   Object.assign(layout, o.layout || {});
@@ -564,6 +701,7 @@ async function rig(path = "/albums", o = {}) {
   const nowHeld = o.holdNow ? hold("/api/output/player/now") : null;
   const router = () => vm.runInThisContext(readFileSync(boostScript, "utf8"), { filename: "app-boost.js" });
   if (boostScript && o.routerFirst) router();
+  if (controlsScript) vm.runInThisContext(readFileSync(controlsScript, "utf8"), { filename: "app-controls.js" });
   const views = await import(new URL("views.js", dirURL));
   await import(new URL("boot.js", dirURL));
   if (boostScript && !o.routerFirst) router();
@@ -575,16 +713,20 @@ async function rig(path = "/albums", o = {}) {
 // the tab's history (its entries and their states) and its session storage
 // stay; the document, the window's listeners, the timers, the frames, the
 // observers and every module are made anew, the modules from a copy of their
-// directory.
+// directory; with `holdNow`, the new page's GET now is held as rig's is.
 const copies = [];
 process.on("exit", () => { for (const d of copies) rmSync(d, { recursive: true, force: true }); });
-async function reload() {
+async function reload(o = {}) {
   await settle();
   for (const k of Object.keys(win.listeners)) delete win.listeners[k];
+  for (const k of Object.keys(win.capturing)) delete win.capturing[k];
   held.clear();
   frames.length = 0;
   observers.clear();
+  resizeObservers.clear();
   holds.clear();
+  mutationObservers.length = 0;
+  const nowHeld = o.holdNow ? hold("/api/output/player/now") : null;
   sy = 0;
   pendingScroll = false;
   setURL(here().url);
@@ -596,6 +738,7 @@ async function reload() {
   await import(new URL("views.js", dir));
   await import(new URL("boot.js", dir));
   await settle();
+  return { nowHeld };
 }
 
 // makePage builds the document a player page loads into: the shell's
@@ -607,6 +750,7 @@ function makePage(operator = false) {
   html.appendChild(body);
   const main = mk("main");
   body.append(mk("header", { class: "sidebar" },
+    mk("button", { id: "nav-toggle", class: "nav-toggle", type: "button", "aria-controls": "sidebar-drawer", "aria-expanded": "false", "aria-label": "Menu" }),
     mk("nav", { id: "primary-nav" }, mk("a", { href: "/stats", "data-tab": "stats" }, "Stats"), mk("a", { href: "/albums", "data-tab": "player" }, "Browse"))), main);
   if (operator) main.append(mk("h1", {}, "Stats"));
   else shell(main);
@@ -621,8 +765,9 @@ function makePage(operator = false) {
     elementFromPoint: () => null,
     querySelector: (sel) => html.querySelector(sel),
     querySelectorAll: (sel) => html.querySelectorAll(sel),
-    addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); },
-    removeEventListener(t, fn) { this.listeners[t] = (this.listeners[t] || []).filter((x) => x !== fn); },
+    capturing: {},
+    addEventListener(t, fn, o) { listenOn(this, t, fn, o); },
+    removeEventListener(t, fn) { unlistenOn(this, t, fn); },
   };
   Object.defineProperty(html, "scrollHeight", { get: docHeight });
   globalThis.document = doc;
@@ -1007,6 +1152,35 @@ S.TestTheFilterNarrowsTheListInPlace = async () => {
   field().fire("keydown", { key: "Enter" });
   await settle();
   check("a filter past the server's bound offers no Try again", !button("Try again") && viewText().includes("longer than 256 bytes") && !!field(), viewText());
+};
+
+// A redraw of the list's own entry inside its filter's pause (an output's change, a variant job's): the
+// new field holds the draft, its selection and their direction, and the pause commits it once (B1093);
+// with the reader on a shell link meanwhile, the link keeps the focus and the draft still commits once.
+S.TestAFiltersDraftOutlivesARedrawOfItsEntry = async () => {
+  await rig("/albums?sort=title&q=bra");
+  for (const [draft, shell] of [["brXa", false], ["brY", true]]) {
+    const f = field();
+    f.focus();
+    f.value = draft;
+    f.setSelectionRange(1, 3, "backward");
+    f.fire("input");
+    await advance(100);
+    const link = doc.getElementById("primary-nav").querySelector('a[href="/stats"]');
+    if (shell) link.focus();
+    const asked = log.length;
+    win.dispatchEvent({ type: "player:rerender" });
+    await settle();
+    const g = field();
+    const kept = shell ? doc.activeElement === link
+      : doc.activeElement === g && same([g.selectionStart, g.selectionEnd, g.selectionDirection], [1, 3, "backward"]);
+    const how = shell ? "the reader on a shell link" : "the field focused";
+    check(`${how}: the redraw's field holds the draft, the focus where it was`, g !== f && g.value === draft && kept,
+      [g !== f, g.value, g.selectionStart, g.selectionEnd, g.selectionDirection, doc.activeElement?.tagName]);
+    await advance(400);
+    const gets = listGets("/api/player/albums").filter((e) => log.indexOf(e) >= asked && e.query.get("q") === draft);
+    check(`${how}: the pause commits the draft once`, gets.length === 1 && location.search === `?sort=title&q=${draft}`, [gets.length, location.search]);
+  }
 };
 
 S.TestAFilterPauseWritesNothingAfterANavigation = async () => {
@@ -1855,10 +2029,12 @@ S.TestABarLinkOnAnOperatorPageRendersItsPage = async () => {
   const el = doc.getElementById("bridge-audio");
   check("this browser plays the album", location.pathname === `/album/${a.id}` && el?.paused === false, [location.pathname, el?.paused]);
   await navigate(doc.getElementById("primary-nav").querySelector('a[href="/stats"]'));
-  check("an operator page is in, the bar's title and cover linking to the album", location.pathname === "/stats" && !doc.getElementById("player-view") &&
-    npBar()?.querySelector(".np-title a")?.attrs.href === `/album/${a.id}` && npBar()?.querySelector(".np-art a")?.attrs.href === `/album/${a.id}`,
+  // The cover is no link since CON025's Now Playing: the opener over it opens
+  // /now (TestTheBarsOpenerOpensNowFromAnOperatorPage), the title the album.
+  check("an operator page is in, the bar's title linking to the album and its cover to nothing", location.pathname === "/stats" && !doc.getElementById("player-view") &&
+    npBar()?.querySelector(".np-title a")?.attrs.href === `/album/${a.id}` && !npBar()?.querySelector(".np-art a"),
     [location.pathname, npBar()?.querySelector(".np-title a")?.attrs.href, npBar()?.querySelector(".np-art a")?.attrs.href]);
-  for (const [what, sel] of [["the bar's title", ".np-title a"], ["the bar's cover", ".np-art a"]]) {
+  for (const [what, sel] of [["the bar's title", ".np-title a"]]) {
     const pushes = H.pushes;
     const calls = el.calls.length;
     await navigate(npBar().querySelector(sel));
@@ -1962,6 +2138,825 @@ S.TestABarLinkWithTheBoostRouterOffIsTheBrowsersOwnLoad = async () => {
   check("the click is left to the browser, which loads the album's page, and the player pushes nothing",
     !!ev && ev.defaultPrevented === false && H.pushes === pushes && location.pathname === "/stats" && mainHeading() === "Stats",
     [ev?.defaultPrevented, H.pushes - pushes, location.pathname]);
+};
+
+// ---- Now Playing, /now (CON025) ----
+//
+// The bar's opener, a player link to /now, opens the page that lays the bar
+// out as itself: its view the heading, a crumb back and, while the bar is
+// hidden, "Nothing playing". Leaving it docks the bar.
+
+const opener = () => npBar()?.querySelector('a[href="/now"]') || null;
+const barButton = (label) => npBar()?.querySelectorAll("button").find((b) => b.attrs["aria-label"] === label) || null;
+const nowView = () => doc.querySelector('#player-view[data-view="now"]');
+const crumbsShown = () => doc.getElementById("player-crumb")?.querySelectorAll("a").map((a) => [a.textContent, a.attrs.href]) || [];
+const pageHeading = () => doc.getElementById("player-title") || doc.querySelector("main h1");
+const barShown = () => !npBar()?.hidden && doc.body.classList.contains("has-player-bar");
+// The page's "Nothing playing" shows while the body holds no bar, by
+// player.css's rule (TestNowIsKeyedOnTheViewsName pins it): its words in the
+// view, and the body's class the bar keeps.
+const saysNothing = () => (doc.getElementById("player-view")?.textContent || "").includes("Nothing playing") && !doc.body.classList.contains("has-player-bar");
+// nowKeys are where a /now key could stand in the document: the view's name,
+// and a class or data attribute of the body or the root that names now.
+function nowKeys() {
+  const out = nowView() ? ["the view's data-view"] : [];
+  for (const n of [doc.body, doc.documentElement]) {
+    if (/\bnow\b/i.test(n.className)) out.push(`${n.tagName} class ${n.className}`);
+    for (const [k, v] of Object.entries(n.attrs)) if (k.startsWith("data-") && /\bnow\b/i.test(v)) out.push(`${n.tagName} ${k}=${v}`);
+  }
+  return out;
+}
+// hasOpener checks that the bar holds its opener, which every case follows.
+function hasOpener() {
+  const o = opener();
+  check("the bar holds its opener, a player link to Now Playing", !!o && "data-route" in o.attrs && !o.hidden, [!!o, o?.attrs, o?.hidden]);
+  return o;
+}
+
+S.TestTheBarsOpenerOpensNowOnAPlayerPage = async () => {
+  if (!boostScript) {
+    check("app.js's boost router is given", false, "no boost script");
+    return;
+  }
+  await rig("/albums");
+  const a = lib.albums[0];
+  lib.tracks.set(a.id, barRows(a));
+  await navigate(tile(0));
+  await navigate(button("Play"));
+  const el = doc.getElementById("bridge-audio");
+  await back();
+  await readerAt(150, -37);
+  const before = topRow();
+  const view = doc.getElementById("player-view");
+  const asked = log.length;
+  const pushes = H.pushes;
+  const calls = el.calls.length;
+  const o = hasOpener();
+  if (!o) return;
+  await navigate(o);
+  check("the opener renders Now Playing in the view it began in, pushing one entry", location.pathname === "/now" && doc.getElementById("player-view") === view &&
+    !!nowView() && title() === "Now playing" && H.pushes === pushes + 1, [location.pathname, title(), H.pushes - pushes]);
+  check("asking the server for no page, and for nothing but reads", log.slice(asked).every((e) => !e.partial && e.method === "GET"),
+    log.slice(asked).map((e) => [e.method, e.path, e.partial]));
+  check("this browser plays on, its element called for nothing", el.paused === false && el.calls.length === calls, el.calls.slice(calls));
+  check("Now playing has the focus", doc.activeElement === doc.getElementById("player-title"), doc.activeElement?.attrs?.id);
+  check("its crumb is the page it came from, Albums", same(crumbsShown(), [["Albums", "/albums"]]), crumbsShown());
+  await back();
+  check("Back puts the list at row 150, at its delta", same(topRow(), before), [topRow(), before]);
+  await navigate(opener());
+  const gos = H.gos.length;
+  const length = history.length;
+  await navigate(crumb("Albums"));
+  check("on a second visit its crumb goes back one entry, the list at row 150 at its delta",
+    same(H.gos.slice(gos), [-1]) && history.length === length && location.pathname === "/albums" && same(topRow(), before), [H.gos.slice(gos), topRow(), before]);
+  // The title there is its album's link, which pushes as any player link
+  // does; Now Playing is no entry of a trail, so Albums stays the album's
+  // crumb, and Now Playing opened from the album names the album.
+  await navigate(opener());
+  const titlePushes = H.pushes;
+  await navigate(npBar().querySelector(".np-title a"));
+  check("the title on Now Playing opens its album with one entry, the album's crumb Albums, never Now Playing",
+    albumShown(a.id) && H.pushes === titlePushes + 1 && same(crumbsShown(), [["Albums", "/albums"]]), [location.pathname, H.pushes - titlePushes, crumbsShown()]);
+  await navigate(opener());
+  check("Now Playing opened from that album: its crumb is the album", same(crumbsShown(), [[a.title, `/album/${a.id}`]]), crumbsShown());
+  const gos2 = H.gos.length;
+  await navigate(crumb(a.title));
+  check("which goes back one entry to it", same(H.gos.slice(gos2), [-1]) && albumShown(a.id), [H.gos.slice(gos2), location.pathname]);
+};
+
+// playingThenStats plays the library's first album in this browser, then
+// leaves for Stats through the primary nav (the boost router's swap).
+async function playingThenStats(o = {}) {
+  await rig("/albums", o);
+  const a = lib.albums[0];
+  lib.tracks.set(a.id, barRows(a));
+  await navigate(tile(0));
+  await navigate(button("Play"));
+  await navigate(doc.getElementById("primary-nav").querySelector('a[href="/stats"]'));
+  return doc.getElementById("bridge-audio");
+}
+
+// opensNowFromStats follows the opener from Stats: the boost router renders
+// Now Playing with one entry, this browser's element (where given) playing on
+// uncalled, nothing sent, the crumb Albums (an operator page is never a
+// crumb), and Back returns to Stats in one step.
+async function opensNowFromStats(el) {
+  const o = hasOpener();
+  if (!o || location.pathname !== "/stats") return;
+  const asked = log.length;
+  const pushes = H.pushes;
+  const calls = el?.calls.length;
+  await navigate(o);
+  check("the boost router renders Now Playing there, its view named now", location.pathname === "/now" && !!nowView() && title() === "Now playing" &&
+    log.slice(asked).some((e) => e.partial && e.path === "/now"), [location.pathname, title(), log.slice(asked).filter((e) => e.partial).map((e) => e.path)]);
+  check("pushing one history entry", H.pushes === pushes + 1 && H.index === H.entries.length - 1, H.pushes - pushes);
+  if (el) {
+    check("this browser's element plays on, called for nothing", doc.getElementById("bridge-audio") === el && el.paused === false && el.calls.length === calls,
+      el.calls.slice(calls));
+  }
+  check("nothing sent to the bridge's player", log.slice(asked).every((e) => e.method === "GET"), log.slice(asked).filter((e) => e.method !== "GET").map((e) => e.path));
+  check("its crumb names Albums, never the operator page it came from", same(crumbsShown(), [["Albums", "/albums"]]), crumbsShown());
+  await back();
+  check("Back returns to Stats in one step", location.pathname === "/stats" && !doc.getElementById("player-view") && mainHeading() === "Stats",
+    [location.pathname, mainHeading()]);
+}
+
+S["TestTheBarsOpenerOpensNowFromAnOperatorPage/ThisBrowser"] = async () => {
+  if (!boostScript) return check("app.js's boost router is given", false, "no boost script");
+  await opensNowFromStats(await playingThenStats());
+};
+
+S["TestTheBarsOpenerOpensNowFromAnOperatorPage/ThisBrowserTheRouterListeningFirst"] = async () => {
+  if (!boostScript) return check("app.js's boost router is given", false, "no boost script");
+  await opensNowFromStats(await playingThenStats({ routerFirst: true }));
+};
+
+S["TestTheBarsOpenerOpensNowFromAnOperatorPage/TheBridgesPlayer"] = async () => {
+  if (!boostScript) return check("app.js's boost router is given", false, "no boost script");
+  const id = hex(1);
+  bridgeNow = bridgeState(id);
+  await rig("/stats", { operator: true, output: "bridge" });
+  lib.tracks.set(id, barRows(lib.albums[0]));
+  win.dispatchEvent({ type: "bridge:player-stream", detail: { kind: "open", serial: 1 } });
+  win.dispatchEvent({ type: "bridge:player", detail: { data: JSON.stringify(bridgeNow.now), serial: 1 } });
+  await settle();
+  await opensNowFromStats(null);
+};
+
+S["TestTheBarsOpenerOpensNowFromAnOperatorPage/TheBoostRouterOff"] = async () => {
+  if (boostScript) return check("no boost router is given: boost is off", false, boostScript);
+  const id = hex(1);
+  store.set("bridge-player-queue", JSON.stringify({ queue: barRows({ id, title: "A Album 0000" }), index: 0, shuffle: false, repeat: "off", at: 0, albumArt: null }));
+  await rig("/stats", { operator: true });
+  const o = hasOpener();
+  const pushes = H.pushes;
+  const ev = o?.fire("click", { detail: 1 });
+  await settle();
+  check("the click is left to the browser, which loads Now Playing, and the player pushes nothing",
+    !!ev && ev.defaultPrevented === false && H.pushes === pushes && location.pathname === "/stats" && mainHeading() === "Stats",
+    [ev?.defaultPrevented, H.pushes - pushes, location.pathname]);
+};
+
+S.TestLeavingNowDocksTheBar = async () => {
+  if (!boostScript) return check("app.js's boost router is given", false, "no boost script");
+  // The bridge's player chosen and playing, so its Queue is on the bar.
+  const id = hex(1);
+  bridgeNow = bridgeState(id);
+  await rig("/albums", { output: "bridge" });
+  lib.tracks.set(id, barRows(lib.albums[0]));
+  win.dispatchEvent({ type: "bridge:player-stream", detail: { kind: "open", serial: 1 } });
+  win.dispatchEvent({ type: "bridge:player", detail: { data: JSON.stringify(bridgeNow.now), serial: 1 } });
+  await settle();
+  const menu = doc.getElementById("np-output-menu");
+  const panel = doc.getElementById("np-queue");
+  const ways = [
+    ["Back", () => back()],
+    ["its crumb", () => navigate(crumb("Albums"))],
+    ["the title", () => navigate(npBar().querySelector(".np-title a"))],
+    ["a nav link to Stats", () => navigate(doc.getElementById("primary-nav").querySelector('a[href="/stats"]'))],
+    // Forward to the album its title opened, after Back to Now Playing.
+    ["Forward", () => forward(), async () => { await navigate(npBar().querySelector(".np-title a")); await back(); }],
+  ];
+  for (const [i, [how, leave, before]] of ways.entries()) {
+    const o = opener();
+    if (!o) return check("the bar holds its opener", false, how);
+    await navigate(o);
+    if (before) await before();
+    // More, then the queue or the menu: a press outside either closes it.
+    barButton("More controls")?.click();
+    (i % 2 ? barButton("Output: the bridge's player") : barButton("Queue"))?.click();
+    await settle();
+    const opened = location.pathname === "/now" && npBar().classList.contains("npbar-more") && (i % 2 ? !menu.hidden : !panel.hidden);
+    // The focus inside the open one, as a keyboard leaves it, and every focus
+    // the way out moves, recorded.
+    (i % 2 ? menu : panel).querySelectorAll("button")[0]?.focus();
+    const moved = [];
+    const realFocus = El.prototype.focus;
+    El.prototype.focus = function () { moved.push(this); return realFocus.call(this); };
+    // The bar's height as its observer last wrote it: the page's on Now
+    // Playing, and once it is left the docked bar's, which the observer writes
+    // as the bar shrinks (what sits above the bar reads it).
+    const barH = () => doc.documentElement.style.getPropertyValue("--np-bar-h");
+    const pageH = barH();
+    try {
+      await leave();
+    } finally {
+      El.prototype.focus = realFocus;
+    }
+    check(`${how}: the bar's height variable the page's before (${layout.nowBarH}px), the docked bar's after (${layout.barH}px)`,
+      pageH === `${layout.nowBarH}px` && barH() === `${layout.barH}px`, [pageH, barH()]);
+    const expanded = ["More controls", "Queue", "Output: the bridge's player"].filter((l) => barButton(l)?.getAttribute("aria-expanded") !== "false");
+    const focus = doc.activeElement;
+    check(`${how} from Now Playing, More and ${i % 2 ? "the menu" : "the queue"} open, leaves no /now key in the document`,
+      opened && location.pathname !== "/now" && nowKeys().length === 0, [opened, location.pathname, nowKeys()]);
+    check(`${how}: the bar folded, its menu and its queue closed, every aria-expanded false`,
+      !npBar().classList.contains("npbar-more") && menu.hidden && panel.hidden && expanded.length === 0, [npBar().className, menu.hidden, panel.hidden, expanded]);
+    check(`${how}: the focus on the page's heading, outside the bar`, focus === pageHeading() && !npBar().contains(focus),
+      [focus?.tagName, focus?.attrs?.id, focus?.textContent]);
+    // The page's heading takes the focus before the bar docks, so the bar
+    // moves none of its own on the way.
+    check(`${how}: no focus moved into the bar or its panels on the way out`,
+      moved.length > 0 && moved.every((n) => !npBar().contains(n) && !menu.contains(n) && !panel.contains(n)),
+      moved.map((n) => [n.tagName, n.attrs?.id || n.attrs?.["aria-label"] || n.textContent]));
+  }
+};
+
+// bridgePlaying boots the player at path on the bridge's output, playing, so
+// its Queue is on the bar.
+async function bridgePlaying(path = "/albums") {
+  const id = hex(1);
+  bridgeNow = bridgeState(id);
+  await rig(path, { output: "bridge" });
+  lib.tracks.set(id, barRows(lib.albums[0]));
+  win.dispatchEvent({ type: "bridge:player-stream", detail: { kind: "open", serial: 1 } });
+  win.dispatchEvent({ type: "bridge:player", detail: { data: JSON.stringify(bridgeNow.now), serial: 1 } });
+  await settle();
+}
+
+S.TestThePhonesNavigationClosesTheQueueAndTheMenu = async () => {
+  if (!boostScript) return check("app.js's phone navigation is given", false, "no script");
+  await bridgePlaying();
+  const toggle = doc.getElementById("nav-toggle");
+  const header = doc.querySelector("header");
+  const panel = doc.getElementById("np-queue");
+  const menu = doc.getElementById("np-output-menu");
+  for (const [what, onNow, label, shut] of [
+    ["Now Playing's queue", true, "Queue", panel],
+    ["Now Playing's output menu", true, "Output: the bridge's player", menu],
+    ["a docked bar's queue", false, "Queue", panel],
+  ]) {
+    if (onNow && location.pathname !== "/now") await navigate(opener());
+    if (!onNow && location.pathname === "/now") await back();
+    barButton(label)?.click();
+    await settle();
+    const opened = !shut.hidden && (location.pathname === "/now") === onNow;
+    toggle.click();
+    await settle();
+    check(`${what}: the hamburger opens the navigation and closes it, its aria-expanded false`,
+      opened && header.dataset.navOpen === "true" && shut.hidden && barButton(label)?.getAttribute("aria-expanded") === "false",
+      [opened, header.dataset.navOpen, shut.hidden, barButton(label)?.getAttribute("aria-expanded")]);
+    toggle.click();
+    await settle();
+  }
+};
+
+S.TestAPageShownAgainFromTheBackForwardCacheHoldsNoOpenPanel = async () => {
+  await bridgePlaying();
+  const panel = doc.getElementById("np-queue");
+  const menu = doc.getElementById("np-output-menu");
+  // Left for another document and shown again from the cache: nothing else of
+  // this document runs between the two. A loss told just before (a focusout
+  // to nowhere, its repair queued for the next frame) moves nothing it lands.
+  const awayAndBack = async () => {
+    doc.activeElement.fire("focusout", { relatedTarget: null });
+    win.dispatchEvent({ type: "pagehide", persisted: true });
+    win.dispatchEvent({ type: "pageshow", persisted: true });
+    await settle();
+  };
+  for (const [what, onNow, label, shut, to] of [
+    ["Now Playing's queue", true, "Queue", panel, "Queue"],
+    ["Now Playing's output menu", true, "Output: the bridge's player", menu, "Output: the bridge's player"],
+    ["a docked bar's queue, More open", false, "Queue", panel, "More controls"],
+  ]) {
+    if (onNow && location.pathname !== "/now") await navigate(opener());
+    if (!onNow && location.pathname === "/now") await back();
+    if (!onNow) barButton("More controls")?.click();
+    barButton(label)?.click();
+    await settle();
+    // The focus inside it, as a keyboard leaves it.
+    const inside = shut.querySelectorAll("button")[0] || null;
+    inside?.focus();
+    const opened = !!inside && !shut.hidden && doc.activeElement === inside;
+    // Where the bar is one row, More folded folds the Queue button (player.css).
+    if (!onNow) barButton("Queue").folded = true;
+    await awayAndBack();
+    const expanded = ["More controls", "Queue", "Output: the bridge's player"].filter((l) => barButton(l)?.getAttribute("aria-expanded") !== "false");
+    check(`${what}: shown again from the cache closed, More folded, every aria-expanded false`,
+      opened && shut.hidden && !npBar().classList.contains("npbar-more") && expanded.length === 0, [opened, shut.hidden, npBar().className, expanded]);
+    check(`${what}: the focus on ${to}, shown`, doc.activeElement === barButton(to) && barButton(to).getClientRects().length > 0,
+      [doc.activeElement?.tagName, doc.activeElement?.attrs?.["aria-label"]]);
+    if (!onNow) barButton("Queue").folded = false;
+  }
+};
+
+S.TestNowSaysWhatPlaysOnAColdLoad = async () => {
+  await rig("/now");
+  check("a cold load of /now renders Now Playing, its view named now", location.pathname === "/now" && !!nowView() && title() === "Now playing", [location.pathname, title()]);
+  check("nothing playing and no player offered: the bar hidden, the page saying Nothing playing", !barShown() && saysNothing(),
+    [npBar()?.hidden, doc.body.className, viewText()]);
+  check("its crumb Albums", same(crumbsShown(), [["Albums", "/albums"]]), crumbsShown());
+
+  // A player offered, its GET now answered after route(): the hidden bar
+  // becomes this browser's strip, and the page's words follow the bar.
+  const base = bridgeState(hex(1));
+  const stopped = (o) => ({ ...base.now, transport: "stopped", track: null, anchor: null, ...o });
+  bridgeNow = { now: stopped({ length: 0, selected: 0, queueRev: 1 }), queue: { ...base.queue, readAt: 1, queueRev: 1, selected: 0, entries: [] } };
+  const { nowHeld } = await reload({ holdNow: true });
+  check("reloaded with GET now still out: the bar hidden, the page saying Nothing playing", location.pathname === "/now" && !barShown() && saysNothing(),
+    [npBar()?.hidden, viewText()]);
+  nowHeld();
+  await settle();
+  const output = barButton("Output: this browser");
+  check("GET now offering the player: the bar is this browser's strip, Output on it and no opener, the page's words giving way to it",
+    barShown() && !!output && !output.hidden && opener()?.hidden === true, [npBar()?.hidden, doc.body.className, output?.hidden, opener()?.hidden]);
+  // The player's state comes by the event stream, as a page's does.
+  win.dispatchEvent({ type: "bridge:player-stream", detail: { kind: "open", serial: 1 } });
+  win.dispatchEvent({ type: "bridge:player", detail: { data: JSON.stringify(bridgeNow.now), serial: 1 } });
+  await settle();
+  const asked = log.length;
+  output?.click();
+  doc.getElementById("np-output-menu")?.querySelectorAll("button").find((b) => b.textContent.startsWith("The bridge's player"))?.click();
+  await settle();
+  check("the bridge's player picked from the strip: nothing sent, its opener drawn, named Now playing",
+    npBar()?.dataset.output === "bridge" && log.slice(asked).every((e) => e.method === "GET") && opener()?.hidden === false && opener()?.attrs["aria-label"] === "Now playing",
+    [npBar()?.dataset.output, log.slice(asked).filter((e) => e.method !== "GET").map((e) => e.path), opener()?.hidden, opener()?.attrs["aria-label"]]);
+
+  // Stopped with two queued: its words, its count, Queue and its commands.
+  bridgeNow = { now: stopped({ revision: 4, length: 2, selected: 11, queueRev: 4 }), queue: { ...base.queue, readAt: 4, queueRev: 4 } };
+  win.dispatchEvent({ type: "bridge:player", detail: { data: JSON.stringify(bridgeNow.now), serial: 1 } });
+  await settle();
+  const queue = barButton("Queue");
+  check("the bridge stopped with two queued: Stopped, its count, Queue and Play live, its opener still drawn",
+    npBar().querySelector(".np-title").textContent === "Stopped" && npBar().querySelector(".np-sub").textContent === "2 in the bridge's queue" &&
+    !!queue && !queue.hidden && barButton("Play")?.disabled === false && opener()?.hidden === false && barShown() && !saysNothing(),
+    [npBar().querySelector(".np-title").textContent, npBar().querySelector(".np-sub").textContent, queue?.hidden, barButton("Play")?.disabled, opener()?.hidden]);
+  queue?.click();
+  await settle();
+  check("and its Queue lists them", doc.getElementById("np-queue")?.hidden === false && doc.getElementById("np-queue").querySelectorAll("li").length === 2,
+    [doc.getElementById("np-queue")?.hidden, doc.getElementById("np-queue")?.querySelectorAll("li").length]);
+  // Playing: the engine's track names its artist and its album.
+  bridgeNow = { now: { ...base.now, revision: 5, queueRev: 4 }, queue: bridgeNow.queue };
+  win.dispatchEvent({ type: "bridge:player", detail: { data: JSON.stringify(bridgeNow.now), serial: 1 } });
+  await settle();
+  check("the bridge playing: its track's artist and album, its title the album's link", npBar().querySelector(".np-sub").textContent === "Artist — Album" &&
+    npBar().querySelector(".np-title a")?.attrs.href === `/album/${hex(1)}`, [npBar().querySelector(".np-sub").textContent, npBar().querySelector(".np-title a")?.attrs.href]);
+
+  // This browser's saved queue, its row as the catalog sends one (an artist
+  // and an album's id, no album's name), reloaded on /now: paused.
+  store.set("bridge-player-output", "browser");
+  const row = { path: `Lib/${hex(1)}/01.flac`, title: "First Light", artist: "Ada Fields", albumId: hex(1), track: 1, duration: 300, sizeBytes: 31457280,
+    codec: "FLAC", rateHz: 44100, bits: 16, play: { kind: "universal", contentType: "audio/flac" } };
+  store.set("bridge-player-queue", JSON.stringify({ queue: [row], index: 0, shuffle: false, repeat: "off", at: 42, albumArt: null }));
+  bridgeNow = null;
+  await reload();
+  const el = doc.getElementById("bridge-audio");
+  check("a reload stays on Now Playing", location.pathname === "/now" && !!nowView() && title() === "Now playing", [location.pathname, title()]);
+  check("this browser's saved queue there: its track paused, its artist alone as its row says, its title the album's link, the page's words giving way",
+    barShown() && el?.paused === true && npBar().querySelector(".np-title").textContent === "First Light" && npBar().querySelector(".np-sub").textContent === "Ada Fields" &&
+    npBar().querySelector(".np-title a")?.attrs.href === `/album/${hex(1)}`,
+    [npBar()?.hidden, el?.paused, npBar().querySelector(".np-title").textContent, npBar().querySelector(".np-sub").textContent, npBar().querySelector(".np-title a")?.attrs.href]);
+};
+
+// A page entered with the focus in a list's name filter, by Back, Forward or a
+// link, has its heading focused, whatever page it is (CON025): the filter's
+// own focus is kept only while its page draws itself again, and the search
+// field's only while the page entered draws it (Now Playing does not).
+S.TestEnteringAPageFromAListFilterFocusesItsHeading = async () => {
+  if (!boostScript) return check("app.js's boost router is given", false, "no boost script");
+  await rig("/albums");
+  const a = lib.albums[0];
+  lib.tracks.set(a.id, barRows(a));
+  const section = (s) => doc.getElementById("player-sections").querySelectorAll("a").find((x) => x.dataset.section === s);
+  // filtering puts the focus in the list's filter, as a reader's Tab does.
+  const filtering = () => { const f = field(); f?.focus(); return !!f && doc.activeElement === f; };
+  const onHeading = () => doc.activeElement === doc.getElementById("player-title");
+  const where = () => [location.pathname, doc.activeElement?.tagName, doc.activeElement?.attrs?.id || doc.activeElement?.className];
+  await navigate(tile(0));
+  await navigate(button("Play"));
+  await back();
+  let f = filtering();
+  await forward();
+  check("Forward from Filter albums to an album: the album's heading takes the focus", f && albumShown(a.id) && onHeading(), [f, ...where()]);
+  await back();
+  await navigate(opener());
+  await back();
+  f = filtering();
+  await forward();
+  check("Forward from Filter albums to Now Playing: its heading takes the focus", f && location.pathname === "/now" && !!nowView() && onHeading(), [f, ...where()]);
+  await back();
+  await navigate(section("artists"));
+  await back();
+  f = filtering();
+  await forward();
+  check("Forward from Filter albums to the artists: their heading takes the focus, never their own filter", f && location.pathname === "/artists" && onHeading(), [f, ...where()]);
+  f = filtering();
+  await back();
+  check("Back from Filter artists to the albums: their heading, never their filter", f && location.pathname === "/albums" && onHeading(), [f, ...where()]);
+  await navigate(section("playlists"));
+  await navigate(tile(0));
+  await back();
+  f = filtering();
+  await forward();
+  check("Forward from Filter playlists to a playlist: its heading", f && location.pathname === "/playlist/p0" && onHeading(), [f, ...where()]);
+  await navigate(section("mixes"));
+  await navigate(tile(0));
+  await navigate(section("albums"));
+  f = filtering();
+  await back();
+  check("Back from Filter albums to a smart mix: its heading", f && location.pathname === "/mix/m0" && onHeading(), [f, ...where()]);
+  // The same page drawn again (a variant job landing) keeps the focus in its
+  // filter, which its list keeps as it redraws.
+  await forward();
+  f = filtering();
+  win.dispatchEvent({ type: "player:rerender" });
+  await settle();
+  check("the albums drawn again while their filter holds the focus: the focus stays in their filter", f && location.pathname === "/albums" && doc.activeElement === field(), [f, ...where()]);
+  // Two characters typed into the search from the albums: /search, the caret
+  // still in the field.
+  const search = doc.getElementById("player-search-input");
+  search.focus();
+  await type(search, "ab");
+  await advance(400);
+  check("two characters of a search typed from the albums: the search's page, the caret still in its field",
+    location.pathname === "/search" && doc.activeElement === search && search.value === "ab" && search.selectionStart === 2, [search.value, search.selectionStart, ...where()]);
+  await navigate(opener());
+  await back();
+  search.focus();
+  await forward();
+  check("Forward to Now Playing from the search field, which Now Playing does not draw: its heading", location.pathname === "/now" && onHeading(), where());
+};
+
+// The / shortcut puts the focus in the search field only where the page draws
+// it (CON025): on Now Playing it takes nothing, the key left to the page.
+S.TestTheSearchShortcutFocusesOnlyAFieldThePageDraws = async () => {
+  await rig("/now");
+  const heading = doc.getElementById("player-title");
+  const search = doc.getElementById("player-search-input");
+  heading.focus();
+  const onNow = heading.fire("keydown", { key: "/" });
+  await settle();
+  check("on Now Playing, which draws no search field: / prevents nothing and leaves the focus on the heading",
+    location.pathname === "/now" && !onNow.defaultPrevented && doc.activeElement === heading, [location.pathname, onNow.defaultPrevented, doc.activeElement?.attrs?.id]);
+  await navigate(crumb("Albums"));
+  heading.focus();
+  const onAlbums = heading.fire("keydown", { key: "/" });
+  await settle();
+  check("on the albums: / puts the focus in the search field", location.pathname === "/albums" && onAlbums.defaultPrevented && doc.activeElement === search,
+    [location.pathname, onAlbums.defaultPrevented, doc.activeElement?.attrs?.id]);
+};
+
+// ---- An output's switch and the focus (CON025) ----
+//
+// A switch of the output that lands redraws the page in place (wireOutput's
+// onOutput, route()). The output's listeners run as boot() registers them, the
+// bar's subscription (mount) before that redraw, so the bar has painted the
+// switch's end, and setDisabled given back a focus it noted, before route()
+// decides; a redraw while the switch runs stands for the other order. On a
+// redraw at its entry's URL, route() keeps a live focus its rendering leaves
+// (the bar's, the shell's, a control's setDisabled is to give back) and gives
+// the page's heading one it takes out, the body, one with no box, and one
+// under a URL that moved.
+
+const SWITCH_OUT = "/api/output/player/switch-out";
+const headingFocused = () => doc.activeElement === doc.getElementById("player-title");
+// ownerHold is the control the owner holds the focus for (app.js's focusOwner).
+const ownerHold = () => win.BridgeControls?.focus?.held();
+const focusOf = () => (doc.activeElement === doc.body ? "body"
+  : [doc.activeElement?.tagName, doc.activeElement?.attrs?.id || doc.activeElement?.attrs?.["aria-label"] || doc.activeElement?.textContent]);
+
+// switchLands answers the next switch to this browser as the bridge's control
+// answers one that lands, held until the case lets it go: its record done, the
+// bridge silent for 5 s, its queue handed over stopped at the entry it played,
+// as the catalog's rows, and the state that answers it.
+function switchLands() {
+  posts.set(SWITCH_OUT, (e) => {
+    const rows = barRows(lib.albums[0]);
+    const player = { ...bridgeNow.now, revision: bridgeNow.now.revision + 1, transport: "paused", silent: true, anchor: { ...bridgeNow.now.anchor, advancing: false } };
+    const handover = { tracks: bridgeNow.queue.entries.map((x, i) => ({ id: x.id, path: x.path, track: rows[i] })), selected: 0, position: 0, playing: false };
+    const record = { tab: e.body?.op?.tab, seq: e.body?.op?.seq, kind: "switch-out", status: "done", effect: "some", sent: 1, of: 1, last: "ok", release: "none", silence: 5, handover };
+    return { body: { record, player: JSON.stringify(player) } };
+  });
+  return hold(SWITCH_OUT);
+}
+
+// nowOnTheBridge opens Now Playing from the albums by the bar's opener, the
+// bridge's player chosen and playing.
+async function nowOnTheBridge() {
+  await bridgePlaying("/albums");
+  await navigate(opener());
+  return location.pathname === "/now" && !!nowView();
+}
+
+// pickThisBrowser opens Output's menu by its press and picks This browser by
+// its own button, focused and pressed as a keyboard presses it: the switch is
+// sent, and held where the case holds it.
+async function pickThisBrowser() {
+  const output = barButton("Output: the bridge's player");
+  output?.click();
+  await settle();
+  const pick = doc.getElementById("np-output-menu").querySelectorAll("button").find((b) => b.textContent === "This browser");
+  pick?.focus();
+  pick?.click();
+  await settle();
+  return { output, sent: !!pick && log.some((e) => e.method === "POST" && e.path === SWITCH_OUT) };
+}
+
+// redrawn says whether route() drew Now Playing again in place since its crumb
+// was `before`: a crumb made anew, the old one gone. A listener's fault is its
+// own (output.js's emit), so the focus alone cannot say the redraw ran.
+const redrawn = (before) => !!before && !before.isConnected && !!crumb("Albums") && crumb("Albums") !== before;
+
+S["TestAnOutputSwitchKeepsTheFocusWhereItIs/OnOutput"] = async () => {
+  const onNow = await nowOnTheBridge();
+  const release = switchLands();
+  const { output, sent } = await pickThisBrowser();
+  check("This browser picked from Output's menu on Now Playing: the switch sent and held, the menu closed, the focus on Output",
+    onNow && sent && doc.getElementById("np-output-menu").hidden && doc.activeElement === output, [onNow, sent, focusOf()]);
+  const before = crumb("Albums");
+  release();
+  await settle();
+  check("the switch lands: this browser the output, Now Playing drawn again in place", npBar().dataset.output === "browser" && location.pathname === "/now" && redrawn(before),
+    [npBar().dataset.output, location.pathname, redrawn(before)]);
+  check("Output keeps the focus, shown and live", doc.activeElement === output && output.getClientRects().length > 0 && !output.disabled, focusOf());
+  await back();
+  check("Back to the albums from Output: their heading takes the focus", location.pathname === "/albums" && headingFocused(), [location.pathname, focusOf()]);
+};
+
+S["TestAnOutputSwitchKeepsTheFocusWhereItIs/OnAListItsFilterMoved"] = async () => {
+  await bridgePlaying("/albums");
+  const f = field();
+  f?.focus();
+  if (f) await type(f, "al");
+  await advance(400);
+  const moved = location.pathname === "/albums" && new URLSearchParams(location.search).get("q") === "al";
+  const release = switchLands();
+  const { output, sent } = await pickThisBrowser();
+  const tools = doc.getElementById("player-toolbar").firstChild;
+  release();
+  await settle();
+  check("the albums' filter moved their URL in place, then the switch lands from Output: the albums drawn again at that URL, Output keeps the focus",
+    moved && sent && npBar().dataset.output === "browser" && new URLSearchParams(location.search).get("q") === "al" && !!tools && !tools.isConnected &&
+    doc.activeElement === output, [moved, sent, location.search, !!tools && !tools.isConnected, focusOf()]);
+};
+
+// playFocusedAsTheSwitchStarts starts the switch to this browser with the bar's
+// Play focused (named Pause while the bridge plays), by the output's own pick,
+// since a press of the menu's pick leaves the focus on Output: app.js's
+// setDisabled notes Play's focus as the switch disables it, and the focus goes
+// to the body, as a browser's focus fixup leaves it.
+async function playFocusedAsTheSwitchStarts() {
+  const onNow = await nowOnTheBridge();
+  const release = switchLands();
+  const play = npBar().querySelector(".np-btn-play");
+  play?.focus();
+  const onPlay = onNow && !!play && !play.disabled && doc.activeElement === play && typeof win.BridgeControls?.setDisabled === "function";
+  const { currentOutput } = await import(new URL("output.js", dirURL));
+  void currentOutput()?.pick("browser");
+  await settle();
+  check("Play focused as a switch to this browser starts: the switch disables it, setDisabled noting its focus, which is on the body",
+    onPlay && play.disabled && doc.activeElement === doc.body && ownerHold() === play && log.some((e) => e.method === "POST" && e.path === SWITCH_OUT),
+    [onPlay, play?.disabled, focusOf(), ownerHold()?.className]);
+  return { play, release };
+}
+
+S["TestAnOutputSwitchKeepsTheFocusWhereItIs/OnPlayAsSetDisabledGivesItBack"] = async () => {
+  const { play, release } = await playFocusedAsTheSwitchStarts();
+  const before = crumb("Albums");
+  release();
+  await settle();
+  check("the switch lands, Now Playing drawn again in place: Play, live again, keeps the focus setDisabled gave it back",
+    npBar().dataset.output === "browser" && redrawn(before) && !play.disabled && doc.activeElement === play, [npBar().dataset.output, redrawn(before), play.disabled, focusOf()]);
+};
+
+S["TestAnOutputSwitchKeepsTheFocusWhereItIs/OnPlayPastARedrawWhileItRuns"] = async () => {
+  const { play, release } = await playFocusedAsTheSwitchStarts();
+  const before = crumb("Albums");
+  win.dispatchEvent({ type: "player:rerender" });
+  await settle();
+  check("Now Playing drawn again while the switch runs, before the bar's paint of its end: the heading takes no focus setDisabled is to give back",
+    redrawn(before) && doc.activeElement === doc.body && ownerHold() === play, [redrawn(before), focusOf(), ownerHold()?.className]);
+  release();
+  await settle();
+  check("the switch lands: Play has the focus setDisabled gave it back", npBar().dataset.output === "browser" && !play.disabled && doc.activeElement === play,
+    [npBar().dataset.output, play.disabled, focusOf()]);
+};
+
+S["TestAnOutputSwitchKeepsTheFocusWhereItIs/WhereTheReaderMovedIt"] = async () => {
+  const onNow = await nowOnTheBridge();
+  const release = switchLands();
+  const { sent } = await pickThisBrowser();
+  // While the switch runs the reader moves to the console's navigation.
+  const stats = doc.getElementById("primary-nav").querySelector('a[href="/stats"]');
+  stats.focus();
+  const before = crumb("Albums");
+  release();
+  await settle();
+  check("the focus moved to the console's navigation while the switch ran: it stays there as the switch lands and Now Playing is drawn again",
+    onNow && sent && npBar().dataset.output === "browser" && redrawn(before) && doc.activeElement === stats, [onNow, sent, redrawn(before), focusOf()]);
+};
+
+S["TestAnOutputSwitchKeepsTheFocusWhereItIs/WhereTheBarHandsItOn"] = async () => {
+  const onNow = await nowOnTheBridge();
+  const release = switchLands();
+  const { sent } = await pickThisBrowser();
+  // While the switch runs the reader moves to Queue, which the switch's end
+  // takes away: this browser plays no queue of the bridge's.
+  const queue = barButton("Queue");
+  queue?.focus();
+  const onQueue = !!queue && doc.activeElement === queue && queue.getClientRects().length > 0 && !queue.disabled;
+  const play = npBar().querySelector(".np-btn-play");
+  const before = crumb("Albums");
+  release();
+  await settle();
+  check("Queue focused as the switch lands, which takes Queue away: the bar hands the focus to Play (More has no box on Now Playing), and Now Playing drawn again keeps it there",
+    onNow && sent && onQueue && queue.hidden && redrawn(before) && doc.activeElement === play && !play.disabled, [onQueue, queue?.hidden, redrawn(before), focusOf()]);
+};
+
+// ---- What a redraw gives the page's heading (CON025) ----
+//
+// A focus route() takes out (Now Playing's crumb, an album's tile), one no box
+// holds, and one under a URL the redraw moves go to the page's heading, as
+// before.
+
+S["TestARedrawGivesTheHeadingAFocusItCannotKeep/OnNowPlayingsCrumb"] = async () => {
+  const onNow = await nowOnTheBridge();
+  const release = switchLands();
+  const { sent } = await pickThisBrowser();
+  const before = crumb("Albums");
+  before?.focus();
+  const onCrumb = !!before && doc.activeElement === before;
+  release();
+  await settle();
+  check("Now Playing's crumb focused as the switch lands: the redraw makes the crumb anew, and the page's heading takes the focus",
+    onNow && sent && onCrumb && npBar().dataset.output === "browser" && redrawn(before) && headingFocused(), [onCrumb, redrawn(before), focusOf()]);
+};
+
+S["TestARedrawGivesTheHeadingAFocusItCannotKeep/OnAnAlbumTile"] = async () => {
+  await rig("/albums");
+  const t = tile(0);
+  t.focus();
+  const onTile = doc.activeElement === t;
+  // A variant job's landing draws the page again (player:rerender).
+  win.dispatchEvent({ type: "player:rerender" });
+  await settle();
+  check("an album's tile focused, the albums drawn again in place: the grid made anew, the page's heading has the focus once it has rendered",
+    onTile && !t.isConnected && !!tile(0) && headingFocused(), [onTile, t.isConnected, focusOf()]);
+};
+
+S["TestARedrawGivesTheHeadingAFocusItCannotKeep/OnALinkTheStylesheetHides"] = async () => {
+  await rig("/albums");
+  const nav = doc.getElementById("primary-nav");
+  const stats = nav.querySelector('a[href="/stats"]');
+  stats.focus();
+  // A window narrowed below 1024px folds the console's navigation into its
+  // closed drawer, whose stylesheet gives it no box (folded).
+  nav.folded = true;
+  win.dispatchEvent({ type: "player:rerender" });
+  await settle();
+  check("the console's navigation link focused, then given no box, the albums drawn again in place: the page's heading takes the focus",
+    stats.isConnected && stats.getClientRects().length === 0 && headingFocused(), [stats.isConnected, focusOf()]);
+  nav.folded = false;
+};
+
+S["TestARedrawGivesTheHeadingAFocusItCannotKeep/OnASearchItsQueryMoved"] = async () => {
+  await bridgePlaying("/search?q=ab");
+  const search = doc.getElementById("player-search-input");
+  search.focus();
+  await type(search, "c");
+  // The reader moves to Output before the pause ends, and the search commits
+  // the query typed: the page's URL moves in place, its entry kept.
+  const output = barButton("Output: the bridge's player");
+  output?.focus();
+  const onOutput = !!output && doc.activeElement === output;
+  const entries = H.entries.length;
+  await advance(400);
+  check("a search's query moved in place while Output held the focus: the search drawn at its new query, its heading takes the focus",
+    onOutput && location.pathname === "/search" && new URLSearchParams(location.search).get("q") === "abc" && H.entries.length === entries && headingFocused(),
+    [onOutput, location.search, H.entries.length - entries, focusOf()]);
+};
+
+// ---- A claim ends where the focus lands (CON025) ----
+//
+// setDisabled's claim (the owner's hold) stands only until the focus lands
+// anywhere: once the bar has handed a disabled Play's focus on, or the reader
+// has moved, a redraw at the URL the entry holds that leaves the focus nowhere
+// (the album's crumb link it takes out, which the reader reached by the
+// keyboard) gives the page's heading the focus, and Play live again takes
+// none. The redraw is a variant job's, rerenderView's player:rerender.
+
+// crumbLink is the first link of the page's crumb (an album's: Artists).
+const crumbLink = () => doc.getElementById("player-crumb")?.querySelector("a.crumb-link") || null;
+
+S["TestAClaimEndsWhereTheFocusLands/TheReaderMovedToACrumb"] = async () => {
+  // An album page, the bridge's player chosen and stopped with one entry
+  // queued, so the engine offers its play.
+  const id = hex(1);
+  const base = bridgeState(id);
+  const stopped = (length, revision) => {
+    const now = { ...base.now, transport: "stopped", track: null, anchor: null, revision, queueRev: revision, length, selected: length ? 11 : 0,
+      commands: ["stop", "repeat", "replace", "append", "delete", ...(length ? ["play", "next", "previous", "index"] : [])] };
+    return { now, queue: { ...base.queue, readAt: revision, queueRev: revision, selected: now.selected, entries: base.queue.entries.slice(0, length) } };
+  };
+  const state = (length, revision) => {
+    bridgeNow = stopped(length, revision);
+    win.dispatchEvent({ type: "bridge:player", detail: { data: JSON.stringify(bridgeNow.now), serial: 1 } });
+  };
+  bridgeNow = stopped(1, 3);
+  await rig(`/album/${id}`, { output: "bridge" });
+  win.dispatchEvent({ type: "bridge:player-stream", detail: { kind: "open", serial: 1 } });
+  state(1, 3);
+  await settle();
+  const play = npBar().querySelector(".np-btn-play");
+  play?.focus();
+  const onPlay = !!play && !play.disabled && doc.activeElement === play && play.getClientRects().length > 0 && typeof win.BridgeControls?.setDisabled === "function";
+  // Another controller removes the entry: the engine offers no play.
+  state(0, 4);
+  await settle();
+  const handed = doc.activeElement;
+  check("another controller empties the queue: Play, disabled under the focus, hands it to a control the bar shows and takes, no claim standing",
+    onPlay && play.disabled && npBar().contains(handed) && handed !== play && handed.getClientRects().length > 0 && !handed.disabled && ownerHold() !== play,
+    [onPlay, play?.disabled, focusOf(), ownerHold()?.className]);
+  const link = crumbLink();
+  link?.focus();
+  const onLink = !!link && link.tagName === "A" && link.hasAttribute("href") && link.classList.contains("crumb-link") && doc.activeElement === link;
+  const where = [location.href, history.state?.key, H.entries.length];
+  win.dispatchEvent({ type: "player:rerender" });
+  await settle();
+  const still = same(where, [location.href, history.state?.key, H.entries.length]);
+  check("the reader on the album's crumb link, the album drawn again at its URL, the link taken out: the page's heading takes the focus",
+    onLink && !link.isConnected && !!crumbLink() && still && play.getClientRects().length > 0 && headingFocused(), [onLink, link?.isConnected, still, focusOf()]);
+  state(1, 5);
+  await settle();
+  check("an entry queued again: Play, live again, takes nothing, the focus staying on the heading", !play.disabled && headingFocused(), [play.disabled, focusOf()]);
+};
+
+S["TestAClaimEndsWhereTheFocusLands/TheReaderMovedWhileASwitchRuns"] = async () => {
+  // An album page, the bridge's player playing, Play (named Pause) focused as
+  // a switch to this browser starts by the output's own pick, held.
+  await bridgePlaying(`/album/${hex(1)}`);
+  const release = switchLands();
+  const play = npBar().querySelector(".np-btn-play");
+  play?.focus();
+  const onPlay = !!play && !play.disabled && doc.activeElement === play;
+  const { currentOutput } = await import(new URL("output.js", dirURL));
+  void currentOutput()?.pick("browser");
+  await settle();
+  const claimed = onPlay && play.disabled && doc.activeElement === doc.body && ownerHold() === play;
+  const link = crumbLink();
+  link?.focus();
+  const onLink = !!link && doc.activeElement === link;
+  win.dispatchEvent({ type: "player:rerender" });
+  await settle();
+  check("Play's claim made as the switch starts, the reader then on the album's crumb link, the album drawn again: the page's heading takes the focus",
+    claimed && onLink && !link.isConnected && headingFocused(), [claimed, onLink, link?.isConnected, focusOf()]);
+  release();
+  await settle();
+  check("the switch lands, this browser the output with Play live: the focus stays on the heading", npBar().dataset.output === "browser" && !play.disabled && headingFocused(),
+    [npBar().dataset.output, play.disabled, focusOf()]);
+};
+
+// ---- A crumb set again keeps the reader's place (B1093) ----
+//
+// A page whose crumb is set again as its reads answer (a genre's source root,
+// then its name; a composer's name; a playlist's or a mix's) leaves the focus
+// of a reader on one of its links on the link to the same place, wherever it
+// now stands. crumbSetAgain holds each read, focuses the link named before
+// letting it go, and says per read: on it, taken out, the same place now.
+async function crumbSetAgain(path, reads, label) {
+  const go = reads.map((p) => hold(p));
+  await rig(path);
+  const out = [];
+  for (const release of go) {
+    const was = crumb(label);
+    was?.focus();
+    const on = !!was && doc.activeElement === was;
+    release();
+    await settle();
+    out.push([on, !was?.isConnected, doc.activeElement !== was && doc.activeElement?.getAttribute?.("href") === was?.getAttribute("href")]);
+  }
+  return out;
+}
+S["TestACrumbSetAgainKeepsTheReadersPlace/AGenresSourceThenName"] = async () => {
+  const [root, name] = await crumbSetAgain(`/genre/${hex(0x20000)}?source=nas`, ["/api/player/sources", "/api/player/genres"], "Genres");
+  check("its source's root put before it: the focus on the link to the genres, now second", root.every(Boolean), [root, focusOf()]);
+  check("then its name after it: the focus on that link", name.every(Boolean), [name, focusOf()]);
+};
+for (const [n, path, read, label] of [["AComposersName", `/composer/${hex(0x30000)}`, "/api/player/composers", "Composers"],
+  ["APlaylist", "/playlist/p1", "/api/player/playlists/p1", "Playlists"], ["AMix", "/mix/m1", "/api/player/mixes/m1", "Smart Mixes"]]) {
+  S[`TestACrumbSetAgainKeepsTheReadersPlace/${n}`] = async () => {
+    const [r] = await crumbSetAgain(path, [read], label);
+    check("its read answered: the focus on the link to the same place", r.every(Boolean), [r, focusOf()]);
+  };
+}
+
+// A render held while the reader goes on (Back to the albums, the console's
+// navigation to an operator page) lands no focus when it is let go.
+S.TestARenderLetGoAfterTheReaderMovedOnLandsNothing = async () => {
+  await rig("/albums");
+  for (const [n, what, away] of [[0, "Back to the albums", back], [1, "an operator page", () => navigate(doc.getElementById("primary-nav").querySelector('a[href="/stats"]'))]]) {
+    const path = `/api/player/albums/${lib.albums[n].id}`;
+    const go = hold(path, null, true);
+    await navigate(doc.getElementById("player-view").appendChild(mk("a", { href: `/album/${lib.albums[n].id}`, "data-route": "" })));
+    const held = !holds.has(path);
+    await away();
+    let landings = 0;
+    const count = () => { landings += 1; };
+    doc.addEventListener("focusin", count, true);
+    go();
+    await settle();
+    doc.removeEventListener("focusin", count);
+    check(`an album's render let go after the reader moved on to ${what}: no landing`, held && landings === 0, [held, landings, focusOf()]);
+  }
 };
 
 const name = scenarioName;

@@ -47,6 +47,11 @@ export function setDisabled(control, disabled) {
   else control.disabled = disabled;
 }
 
+/** The console's focus owner (app.js's focusOwner), by the same handshake; without it a plain focus. */
+export function focusOwner() {
+  return window.BridgeControls?.focus || { region() {}, left() {}, held: () => null, move: (n) => n?.focus(), settled: (_, change) => change?.() };
+}
+
 /**
  * An <svg><use> pointing at one of layout.html's transport sprite symbols.
  *
@@ -564,7 +569,7 @@ export function detailTabs(key, specs) {
       if (next < 0) return;
       e.preventDefault();
       show(next);
-      buttons[next].focus();
+      focusOwner().move(buttons[next]);
     });
     buttons.push(btn);
     strip.appendChild(btn);

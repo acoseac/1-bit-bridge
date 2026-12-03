@@ -24,7 +24,8 @@ import (
 // variantsInPlaceHarness imports the SHIPPED variants.js under node on a DOM
 // that models what matters here: the browser's focus rules (removing a node,
 // or moving it, takes the focus out of its subtree, and disabling the
-// focused control does too) and which nodes are in the document. The tray is
+// focused control does too, at the next frame, told by a focusout) and which
+// nodes are in the document. The tray is
 // a stand-in for app.js's, which is a classic script this harness does not
 // load: it records the spec and hands back a gear and a tray holding a
 // switch and the "Saved." line a real save would have written, so a scenario
@@ -43,10 +44,7 @@ class Node {
     };
   }
   get disabled() { return this.isDisabled; }
-  set disabled(v) {
-    this.isDisabled = Boolean(v);
-    if (this.isDisabled && document.activeElement === this) document.activeElement = docBody;
-  }
+  set disabled(v) { this.isDisabled = Boolean(v); }
   get isConnected() { let n = this; while (n.parentNode) n = n.parentNode; return n === docRoot; }
   contains(x) { for (let n = x; n; n = n.parentNode) if (n === this) return true; return false; }
   get textContent() { return this.children.length ? this.children.map((c) => c.textContent).join("") : this.own; }
@@ -69,8 +67,14 @@ class Node {
   }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
   async click() { for (const fn of this.listeners.click || []) await fn(); }
-  focus() { if (!this.isDisabled && this.isConnected) document.activeElement = this; }
+  getClientRects() { return this.isConnected && !this.hidden ? [{}] : []; }
+  focus() {
+    if (this.isDisabled || !this.isConnected || document.activeElement === this) return;
+    document.activeElement = this;
+    for (const fn of capturing.focusin || []) fn({ type: "focusin", target: this });
+  }
 }
+const capturing = {};
 const docRoot = new Node("root");
 const docBody = new Node("body");
 docBody.parentNode = docRoot;
@@ -79,10 +83,25 @@ globalThis.document = {
   activeElement: docBody,
   createElement: (tag) => new Node(tag),
   createTextNode: (s) => { const n = new Node("#text"); n.own = String(s); return n; },
+  querySelector: () => null, getElementById: () => null,
+  addEventListener: (t, fn, capture) => { if (capture === true) (capturing[t] ||= []).push(fn); },
 };
 globalThis.window = {};
 globalThis.confirm = () => true;
 const settle = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)); };
+// The browser's next frame: a focused control disabled since keeps the focus until it, then the body,
+// told by a focusout; the frame's callbacks run, then their tasks.
+const frames = [];
+globalThis.requestAnimationFrame = (f) => frames.push(f);
+const frame = async () => {
+  const a = document.activeElement;
+  if (a !== docBody && a.isDisabled) {
+    document.activeElement = docBody;
+    for (const fn of capturing.focusout || []) fn({ type: "focusout", target: a, relatedTarget: null });
+  }
+  for (const f of frames.splice(0)) f(0);
+  await new Promise((r) => setTimeout(r, 0));
+};
 
 const builds = [];
 window.BridgeFeatureTray = {
@@ -278,7 +297,8 @@ const out = {};
 {
   const covered = { ...S.on, upscale: cov(1, 2) };
   const deleteOf = (root) => { let b = null; walk(root, (n) => { if (n.tagName === "button" && n.textContent === "Delete" && !b) b = n; }); return b; };
-  globalThis.fetch = async () => ({ ok: false, status: 500, json: async () => ({ message: "boom" }) });
+  // Its request out across a frame, as a browser's: the disabled Delete loses the focus there.
+  globalThis.fetch = async () => { await frame(); return { ok: false, status: 500, json: async () => ({ message: "boom" }) }; };
   window.BridgeControls = { setDisabled };
   let root = make(covered);
   let del = deleteOf(root);
@@ -448,7 +468,7 @@ func runVariantsInPlaceHarness(t *testing.T) inPlaceOutcome {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "inplace.mjs")
 	app := readFile(t, "static/app.js")
-	if err := os.WriteFile(script, []byte(extractJSFunction(t, app, "setDisabled")+"\n"+variantsInPlaceHarness), 0o600); err != nil {
+	if err := os.WriteFile(script, []byte(extractJSFunction(t, app, "setDisabled")+"\n"+extractJSFunction(t, app, "focusOwner")+"\n"+variantsInPlaceHarness), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	module, err := filepath.Abs(filepath.Join("static", "player", "variants.js"))

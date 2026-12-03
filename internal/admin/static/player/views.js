@@ -6,7 +6,7 @@ import { api, coverURL, artistImageURL, collectionCoverURL, bookletURL, download
          playlistExportURL, isAborted } from "./api.js";
 import { duration, totalDuration, qualityLabel, formatChip, plural, playFor, failures, rankFor, dsdName,
          bytes, variantKindLabel, variantSkipLabel, timeAgo } from "./format.js";
-import { el, clear, link, cover, chip, spinner, emptyState, errorState, chunkAppend, onVisible, indexRail, aboutBlock, detailTabs, crumbs, announce, setDisabled } from "./ui.js";
+import { el, clear, link, cover, chip, spinner, emptyState, errorState, chunkAppend, onVisible, indexRail, aboutBlock, detailTabs, crumbs, announce, setDisabled, focusOwner } from "./ui.js";
 import * as audio from "./audio.js";
 import { variantPanel, onVariantChange } from "./variants.js";
 import { bindTrackMarks } from "./trackmarks.js";
@@ -843,7 +843,7 @@ export async function renderAlbum(view, ctx) {
       if (gen() !== at || ed === shown) return;
       shown = ed;
       editionShown.folder = ed.folder;
-      paint();
+      focusOwner().settled(view, paint);
     }));
   };
   setup();
@@ -1034,12 +1034,13 @@ function albumTracksPanel(tracks, art, names, discOf) {
   if (ids.length < 2 || !names) return trackList(tracks, art, { discOf, bound });
 
   const box = el("div");
+  focusOwner().region(box, { keys: true });
   let current = "";
   const paint = () => {
     clear(box);
     box.appendChild(sourceFilterBar(ids, names, current, (v) => {
       current = v;
-      paint();
+      focusOwner().settled(box, paint);
     }));
     const shown = current
       ? tracks.filter((t) => (t.sourceId || LOCAL_SOURCE_ID) === current)
@@ -1109,7 +1110,7 @@ function sourceFilterBar(ids, names, current, onPick) {
   for (const [value, label] of opts) {
     const b = el("button", {
       class: `source-filter-btn${value === current ? " active" : ""}`,
-      text: label, attrs: { type: "button", "aria-pressed": String(value === current) },
+      text: label, attrs: { type: "button", "aria-pressed": String(value === current), "data-focus-key": `source ${value}` },
       on: { click: () => onPick(value) },
     });
     bar.appendChild(b);
@@ -1585,6 +1586,10 @@ async function renderPagedList(view, ctx, opts) {
   const key = history.state?.key;
   let href = location.pathname + location.search;
   const typing = document.activeElement?.classList?.contains("list-filter");
+  // The field this entry drew before this redraw (an output's change, a rerender): its draft, its
+  // selection and its pause go on in the new field; another entry's field never does.
+  const drawn = view.querySelector(".list-filter");
+  const draft = drawn?.entry === key ? drawn : null;
   let q = filter ? (ctx.params.get("q") || "").trim() : "";
 
   clear(view);
@@ -1788,6 +1793,7 @@ async function renderPagedList(view, ctx, opts) {
     } else sentinel.remove();
     ctx.listed?.(true);
     if (mode !== "top" && !(mode === "jump" && held)) ctx.savePlace?.();
+    focusOwner().settled(view);
   }
 
   async function page() {
@@ -1811,6 +1817,7 @@ async function renderPagedList(view, ctx, opts) {
     } finally {
       if (mine === renderGen) loading = false;
     }
+    focusOwner().settled(view);
   }
 
   // The name filter: the page-top search's pause, which belongs to this
@@ -1821,14 +1828,17 @@ async function renderPagedList(view, ctx, opts) {
     const noun = `${countNoun}s`;
     const input = el("input", { class: "list-filter",
       attrs: { type: "search", "aria-label": `Filter ${noun}`, placeholder: `Filter ${noun}` } });
-    input.value = q;
+    input.entry = key;
+    input.value = draft ? draft.value : q;
     input.addEventListener("input", () => { clearTimeout(pause); pause = setTimeout(commit, 400); });
     input.addEventListener("keydown", (e) => {
       if (e.key === "Escape") input.value = "";
       if (e.key === "Enter" || e.key === "Escape") void commit();
     });
     view.appendChild(el("div", { class: "list-head" }, input));
-    if (typing) input.focus();
+    if (typing) focusOwner().move(input);
+    if (typing && draft) input.setSelectionRange(draft.selectionStart, draft.selectionEnd, draft.selectionDirection);
+    if (draft && draft.value.trim() !== q) pause = setTimeout(commit, 400);
     return input;
   }
 
@@ -1864,7 +1874,7 @@ async function renderPagedList(view, ctx, opts) {
   function noMatch() {
     const box = emptyState(`No ${countNoun}s match “${q}”`);
     box.appendChild(el("button", { class: "btn", text: "Clear", attrs: { type: "button" },
-      on: { click: whileDrawn(() => { if (gone()) return; field.value = ""; void commit(); field.focus(); }) } }));
+      on: { click: whileDrawn(() => { if (gone()) return; field.value = ""; void commit(); focusOwner().move(field); }) } }));
     return box;
   }
 
@@ -2088,6 +2098,8 @@ async function loadDeletedPlaylists(box) {
       }));
     box.removeAttribute("hidden");
   }
+  // Settled only on the page it is still on: a navigation away leaves it detached.
+  if (box.isConnected) focusOwner().settled(box);
 }
 
 function fillDeletedPlaylists(box, r) {
@@ -2239,9 +2251,9 @@ async function drawMixes(page) {
     if (isAborted(e) || overtaken(ctx, at)) return;
     clear(view);
     view.appendChild(errorState(e, () => { void drawMixes(page); }));
-    return;
+    return focusOwner().settled(view);
   }
-  if (ctx.gen() !== at) return;
+  if (overtaken(ctx, at)) return;
   // `!== false`: an answer that does not say reads as on, and the grid (or
   // its own empty state) is what the reader then sees.
   const on = r.enabled !== false;
@@ -2263,7 +2275,7 @@ async function drawMixes(page) {
     view.appendChild(emptyState("Smart mixes are off", r.managed
       ? "They are generated from your listening history, and are switched off for this bridge."
       : "Turn them on with the gear above — they are generated from your listening history."));
-    return;
+    return focusOwner().settled(view);
   }
   // "Regenerate all" came from the retired /smartmixes page. It belongs
   // on the grid rather than on a mix: it runs the whole engine, and
@@ -2624,20 +2636,23 @@ function mixActions(c, view, ctx) {
     });
     const confirm = el("button", { class: "btn btn-primary", text: "Save" });
     const form = el("form", { class: "save-form" }, input, confirm);
+    focusOwner().region(form, { resolve: () => save });
     form.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       setDisabled(confirm, true);
       try {
         const r = await api.saveMixAsPlaylist(c.id, input.value.trim() || c.name);
         status.textContent = `Saved "${r?.name || input.value}" as a playlist.`;
-        form.remove();
+        // Settled on its page alone: a navigation meanwhile left the row detached.
+        if (box.isConnected) focusOwner().settled(box, () => form.remove());
+        else form.remove();
       } catch (e) {
         status.textContent = e.message || "Could not save.";
         setDisabled(confirm, false);
       }
     });
     box.appendChild(form);
-    input.focus();
+    focusOwner().move(input);
     input.select();
   });
   box.appendChild(save);
@@ -3018,6 +3033,20 @@ function browseTrackRow(t) {
     marks,
     el("span", { class: "row-meta", text:
       [t.codec, bytes(t.sizeBytes)].filter(Boolean).join(" · ") }));
+}
+
+/**
+ * Now Playing, /now (CON025): player.css lays the bar's own nodes out as the
+ * page, keyed on this view's name. The view is the way back, one crumb to the
+ * player page the reader came from (an operator page is never one, so after a
+ * boost from it the crumb names Albums and Back returns there), and the words
+ * a hidden bar leaves, which player.css shows only while the body holds no bar.
+ */
+export function renderNow(view, ctx) {
+  ctx.setToolbar(null);
+  ctx.setCrumb(crumbs([ctx.trail?.at(-1) || CRUMB_ROOTS.albums]));
+  clear(view);
+  view.appendChild(emptyState(WORDS.nothing));
 }
 
 /**

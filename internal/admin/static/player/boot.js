@@ -13,8 +13,8 @@
 
 import * as audio from "./audio.js";
 import { createOutput, installOutput, currentOutput, listen } from "./output.js";
-import { mount as mountBar } from "./nowplaying.js";
-import { el, clear, announce } from "./ui.js";
+import { mount as mountBar, syncNow } from "./nowplaying.js";
+import { el, clear, announce, focusOwner } from "./ui.js";
 import { wireVariantRefresh, clearVariantRefresh } from "./variants.js";
 import { clearTrackMarks } from "./trackmarks.js";
 import { abortReads } from "./api.js";
@@ -23,7 +23,7 @@ import {
   renderGenres, renderComposers,
   renderAxisAlbums, renderFavorites, renderPlaylists, renderPlaylistDetail,
   renderMixDetail,
-  renderMixes, renderFolders, renderSearch, renderTracks,
+  renderMixes, renderFolders, renderSearch, renderTracks, renderNow,
 } from "./views.js";
 
 const SECTIONS = [
@@ -130,6 +130,7 @@ export function mountShell() {
   if (!root) return;
   seed = readSeed();
   root.removeAttribute("data-booting");
+  for (const id of ["player-crumb", "player-toolbar"]) focusOwner().region(document.getElementById(id), { keys: true });
   renderSections();
   wireSearchInput();
   route();
@@ -145,7 +146,7 @@ export function mountShell() {
 const PLAYER_HEADS = new Set([
   "albums", "artists", "favorites", "playlists", "mixes",
   "composers", "genres", "folders", "search", "tracks",
-  "album", "artist", "genre", "composer", "playlist", "mix",
+  "album", "artist", "genre", "composer", "playlist", "mix", "now",
 ]);
 
 // isPlayerPath reports whether a pathname is a player client-side route, so
@@ -332,9 +333,11 @@ function wireSearchShortcut() {
     const t = e.target;
     if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
     const input = document.getElementById("player-search-input");
-    if (!input) return; // not on a player page right now
+    // Not on a player page right now, or on one that does not draw the field
+    // (Now Playing): the key is left to the page (CON025).
+    if (!input || input.getClientRects().length === 0) return;
     e.preventDefault();
-    input.focus();
+    focusOwner().move(input);
     input.select();
   });
 }
@@ -370,6 +373,9 @@ const maxTrail = 4;
  * imprecise but never wrong.
  */
 function currentCrumbEntry() {
+  // Now Playing is no place in the library (CON025): never a trail's entry,
+  // so a trail truncated at a destination it holds keeps the page left last.
+  if (splitPath(location.pathname).head === "now") return null;
   const h = document.getElementById("player-title");
   const label = (h?.textContent || "").trim();
   // Its entry's depth and key, which a crumb back to it reads (B1021).
@@ -665,7 +671,13 @@ function route() {
     s = { ...s, depth: depthOf(s), key: typeof s.key === "string" ? s.key : newKey() };
     history.replaceState(s, "");
   }
+  // Whether the URL is the one the entry held (a list's filter moves it in
+  // place; a sort's or a search's words move it with this route), for the focus.
+  const same = recordedURLs().find(([k]) => k === s.key)?.[1] === location.pathname + location.search;
   recordURL(s.key);
+  // Whether this route draws the page shown again (its entry and its view),
+  // as an output's change or a variant job's redraw does, or enters one.
+  const redraw = shown.key === s.key && shown.view === view;
   const here = shown = { key: s.key, view, list: null, ready: false };
   // Whether the page is still this route's: its entry the one shown and its
   // view in the document. A boosted navigation to an operator page pushes its
@@ -698,19 +710,19 @@ function route() {
   const setToolbar = (node) => {
     const bar = document.getElementById("player-toolbar");
     if (!bar) return;
-    clear(bar);
-    if (node) bar.appendChild(node);
+    focusOwner().settled(bar, () => { clear(bar); if (node) bar.appendChild(node); });
   };
   // The breadcrumb is cleared HERE, up front, rather than by each view the
   // way the toolbar is. Only three views ever set one, so leaving it to the
   // views would mean the other eleven had to remember to clear it — and the
   // failure mode of forgetting is a stale "← Smart Mixes" sitting above an
   // unrelated page, pointing somewhere the reader never was.
+  // A crumb or a tool of the same key as one a re-set takes out keeps its
+  // focus (mountShell's regions), as a crumb set again once its read answers.
   const setCrumb = (node) => {
     const bar = document.getElementById("player-crumb");
     if (!bar) return;
-    clear(bar);
-    if (node) bar.appendChild(node);
+    focusOwner().settled(bar, () => { clear(bar); if (node) bar.appendChild(node); });
   };
   setCrumb(null);
   // Same reasoning as the crumb: cleared up front, so a view that
@@ -764,12 +776,20 @@ function route() {
     folders: ["Folders", () => renderFolders(view, ctx)],
     search: ["Search", () => renderSearch(view, ctx)],
     tracks: ["Tracks", () => renderTracks(view, ctx)],
+    now: ["Now playing", () => renderNow(view, ctx)],
   };
-    // routes[section] || routes.albums is a silent fallback: a head that
-  // PLAYER_HEADS claims but this table forgets renders the album grid
-  // under the wrong title instead of failing. TestPlayerRoutesTableCovers
-  // EveryPlayerHead is what keeps the two in step.
-  const [title, render] = routes[section] || routes.albums;
+  // The albums are a silent fallback: a head that PLAYER_HEADS claims but
+  // this table forgets renders the album grid under the wrong title instead
+  // of failing. TestPlayerRoutesTableCoversEveryPlayerHead is what keeps the
+  // two in step.
+  const key = routes[section] ? section : "albums";
+  const [title, render] = routes[key];
+  // The route rendered, named on its view (CON025): player.css keys Now
+  // Playing on it, which a route, or a boost swapping main's content, takes
+  // with the view, where a body class would outlive a boost; the bar follows it once
+  // the focus is on the heading (below), so the bar moves no focus of its own
+  // as it docks.
+  view.setAttribute("data-view", key);
 
   titleEl.textContent = title;
   document.title = `${title} — ${seed.libraryName || "Library"}`;
@@ -786,11 +806,20 @@ function route() {
   //
   // The live region still fires: announcing costs nothing and moving
   // focus is the only part that was wrong. So for a list's name filter
-  // (B1021), whose list keeps the focus in it as it redraws.
+  // (B1021), whose list keeps the focus in it as it redraws: on a redraw of
+  // its own page alone, since another page's view takes the filter out or
+  // brings its own (CON025). And the search field only while the page draws
+  // it, which Now Playing does not. And on a redraw at the URL its entry held,
+  // a focus its rendering leaves (the bar's, the shell's, or a control's that
+  // setDisabled is to give back), shown, never the body or what route() draws.
+  // That hold stands only until the focus lands anywhere (focusOwner).
   const typing = document.activeElement;
-  if (typing !== document.getElementById("player-search-input") && !typing?.classList?.contains("list-filter")) {
-    titleEl.focus({ preventScroll: true });
-  }
+  const live = typing === document.body ? focusOwner().held() : typing;
+  const kept = typing === document.getElementById("player-search-input") ? typing.getClientRects().length > 0
+    : (redraw && !!typing?.classList?.contains("list-filter")) ||
+      (redraw && same && !!live && !live.closest("#player-view, #player-crumb, #player-toolbar") && live.getClientRects().length > 0);
+  if (!kept) focusOwner().move(titleEl);
+  syncNow();
   announce(title);
 
   // Generation-guarded, like chunkAppend: a render that has been
@@ -807,8 +836,11 @@ function route() {
   // (views.js's renderPagedList), and its loads say when it is ready: this
   // restore is for every other page, and only while it is this route's (an
   // operator page boosted in meanwhile moved no generation).
+  // The view is settled first, on any page still this route's: a focus its
+  // render took lands once, at its end (focusOwner).
   const myGen = gen();
   void Promise.resolve(render()).then(() => {
+    if (myGen === gen() && owns()) focusOwner().settled(view);
     if (myGen !== gen() || !owns() || here.list) return;
     window.scrollTo({ top: s.scrollY || 0 });
     here.ready = true;

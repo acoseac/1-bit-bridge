@@ -17,7 +17,33 @@ import (
 // is, with args after it.
 func listScenario(t *testing.T, checks int, args ...string) {
 	t.Helper()
+	args = append(args, "", "")[:max(len(args), 2)]
+	if args[1] == "" {
+		args[1] = sharedControlsScript(t)
+	}
 	harnessScenario(t, "list_harness.mjs", checks, args...)
+}
+
+// TestACrumbSetAgainKeepsTheReadersPlace (B1093): a crumb set again as its
+// page's reads answer (a genre's source root, then its name; a composer's
+// name; a playlist's; a mix's) leaves the focus of a reader on one of its
+// links on the link to the same place, wherever it now stands, where the
+// re-set took the link out and the focus fell to the body.
+func TestACrumbSetAgainKeepsTheReadersPlace(t *testing.T) {
+	boost, controls := boostScriptFile(t), sharedControlsScript(t)
+	for _, c := range []struct {
+		name   string
+		checks int
+	}{{"AGenresSourceThenName", 2}, {"AComposersName", 1}, {"APlaylist", 1}, {"AMix", 1}} {
+		t.Run(c.name, func(t *testing.T) { listScenario(t, c.checks, boost, controls) })
+	}
+}
+
+// TestARenderLetGoAfterTheReaderMovedOnLandsNothing (B1093): an album's
+// render held while the reader goes Back to the albums, or to an operator
+// page by the console's navigation, lands no focus when it is let go.
+func TestARenderLetGoAfterTheReaderMovedOnLandsNothing(t *testing.T) {
+	listScenario(t, 2, boostScriptFile(t), sharedControlsScript(t))
 }
 
 // TestBackReturnsTheAlbumListToItsPlace: Albums by Recently Added scrolled to
@@ -133,18 +159,211 @@ func boostScriptFile(t *testing.T) string {
 
 // TestABarLinkOnAnOperatorPageRendersItsPage (backlog B1061): this browser
 // playing an album, an operator page swapped in through the boost router, and
-// the bar's title, then its cover, followed there: each renders the album,
-// pushes one history entry, leaves the same audio element playing, neither
-// paused nor loaded again, and Back returns to the operator page in one step;
-// and where the boost fails, the router loads the page as it always has,
-// pushing nothing. Until the fix the address changed and the operator page
-// stayed: boot.js's link handler pushed a route that nothing on an operator
-// page renders. The album's tile it starts from, a player link on a player
-// page, asks the server for no page, renders in the player view it began in
-// and pushes one entry (CON025), the listeners in a page load's order.
+// the bar's title followed there: it renders the album, pushes one history
+// entry, leaves the same audio element playing, neither paused nor loaded
+// again, and Back returns to the operator page in one step; and where the
+// boost fails, the router loads the page as it always has, pushing nothing.
+// Until the fix the address changed and the operator page stayed: boot.js's
+// link handler pushed a route that nothing on an operator page renders. The
+// album's tile it starts from, a player link on a player page, asks the
+// server for no page, renders in the player view it began in and pushes one
+// entry (CON025), the listeners in a page load's order. The cover holds no
+// link since Now Playing: its opener's case is
+// TestTheBarsOpenerOpensNowFromAnOperatorPage.
 func TestABarLinkOnAnOperatorPageRendersItsPage(t *testing.T) {
-	listScenario(t, 14, boostScriptFile(t))
+	listScenario(t, 10, boostScriptFile(t))
 }
+
+// TestTheBarsOpenerOpensNowOnAPlayerPage (CON025): this browser playing, the
+// albums scrolled to row 150, the bar's opener renders Now Playing in the
+// same player view with one entry, asking no page of the server and nothing
+// but reads, the audio element called for nothing, its heading focused and
+// its crumb Albums; Back, and its crumb on a second visit, put row 150 back at
+// its delta; its title opens the album with one entry and the album's crumb
+// stays Albums, and opened from that album its crumb is the album, which goes
+// back one entry.
+func TestTheBarsOpenerOpensNowOnAPlayerPage(t *testing.T) {
+	listScenario(t, 11, boostScriptFile(t))
+}
+
+// TestTheBarsOpenerOpensNowFromAnOperatorPage (CON025): from Stats, the
+// bar's opener is the boost router's (backlog B1061's path), rendering Now
+// Playing, its view named now, with one entry and nothing sent, this
+// browser's element playing on uncalled, its crumb Albums since an operator
+// page is never a crumb, and Back returns to Stats in one step; with this
+// browser's output and the bridge's, and with the router's listener added
+// before boot.js's; and with boost off the click is the browser's own load.
+func TestTheBarsOpenerOpensNowFromAnOperatorPage(t *testing.T) {
+	boost := boostScriptFile(t)
+	for _, c := range []struct {
+		name   string
+		checks int
+		args   []string
+	}{
+		{"ThisBrowser", 7, []string{boost}},
+		{"ThisBrowserTheRouterListeningFirst", 7, []string{boost}},
+		{"TheBridgesPlayer", 6, []string{boost}},
+		{"TheBoostRouterOff", 2, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) { listScenario(t, c.checks, c.args...) })
+	}
+}
+
+// TestLeavingNowDocksTheBar (CON025): Back, the crumb, the title, a nav link
+// to Stats and Forward, each taken from Now Playing with More and the queue
+// or the output menu open and the focus inside it, leave no /now key in the
+// document (the view's name, never a body class a boost would leave behind),
+// fold the bar, close its menu and its queue with every aria-expanded false,
+// and leave the focus on the page's heading, outside the bar, no focus moved
+// into the bar on the way: route() focuses its heading before it tells the
+// bar, and a boost its page's before the bar hears of the swap. The bar's
+// height variable, --np-bar-h, is the page's on Now Playing and the docked
+// bar's again after each way out, which the bar's ResizeObserver writes as
+// the bar shrinks (the page model gives the two heights apart).
+func TestLeavingNowDocksTheBar(t *testing.T) { listScenario(t, 25, boostScriptFile(t)) }
+
+// TestEnteringAPageFromAListFilterFocusesItsHeading (CON025): a page entered
+// with the focus in a list's name filter, by Forward or Back, has its heading
+// focused: an album, Now Playing, the artists (never their own filter), the
+// albums, a playlist and a smart mix; the albums drawn again with their filter
+// focused keep the focus there, two characters typed into the search from the
+// albums keep the caret in the search field on its page, and Forward from the
+// search field to Now Playing, which does not draw it, focuses the heading.
+// Until then route() left the focus where a filter had held it, which the new
+// page's view took out, or which the new list's filter took.
+func TestEnteringAPageFromAListFilterFocusesItsHeading(t *testing.T) {
+	listScenario(t, 9, boostScriptFile(t))
+}
+
+// TestTheSearchShortcutFocusesOnlyAFieldThePageDraws (CON025): / on Now
+// Playing, which draws no search field, prevents nothing and leaves the focus
+// where it is; on the albums it puts the focus in the search field. Until then
+// it took the key on Now Playing and focused the field it does not draw.
+func TestTheSearchShortcutFocusesOnlyAFieldThePageDraws(t *testing.T) { listScenario(t, 2) }
+
+// TestAnOutputSwitchKeepsTheFocusWhereItIs (CON025): a switch of the output
+// that lands redraws the page in place (wireOutput's onOutput, the shipped
+// listener), and a focus its rendering leaves stays: Output's, This browser
+// picked from its menu, on Now Playing and on the albums once their filter has
+// moved their URL; Play's, the switch started with it focused, which app.js's
+// own setDisabled gives back as the switch ends, past a redraw of the page
+// while the switch runs too, which stands for the output's listeners run the
+// other way round; the console's navigation link the reader moved to
+// meanwhile; and Play's again where the bar hands it the focus from the Queue
+// the switch takes away. Back from Output focuses the albums' heading. Each
+// case also requires the redraw itself (Now Playing's crumb, or the albums'
+// toolbar, made anew), since a listener's fault is its own. Until then route()
+// gave each of these to the page's heading.
+func TestAnOutputSwitchKeepsTheFocusWhereItIs(t *testing.T) {
+	boost, controls := boostScriptFile(t), sharedControlsScript(t)
+	for _, c := range []struct {
+		name   string
+		checks int
+	}{
+		{"OnOutput", 4},
+		{"OnAListItsFilterMoved", 1},
+		{"OnPlayAsSetDisabledGivesItBack", 2},
+		{"OnPlayPastARedrawWhileItRuns", 3},
+		{"WhereTheReaderMovedIt", 1},
+		{"WhereTheBarHandsItOn", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) { listScenario(t, c.checks, boost, controls) })
+	}
+}
+
+// TestARedrawGivesTheHeadingAFocusItCannotKeep (CON025): a redraw of the page
+// in place gives its heading a focus it takes out, one with no box and one
+// under a URL the redraw moves: Now Playing's crumb as an output's switch
+// lands, an album's tile as a variant job draws the albums again, the
+// console's navigation link once a stylesheet gives it no box, and Output's
+// where a search commits the query typed before the reader moved on.
+func TestARedrawGivesTheHeadingAFocusItCannotKeep(t *testing.T) {
+	boost, controls := boostScriptFile(t), sharedControlsScript(t)
+	for _, c := range []struct {
+		name   string
+		checks int
+	}{
+		{"OnNowPlayingsCrumb", 1},
+		{"OnAnAlbumTile", 1},
+		{"OnALinkTheStylesheetHides", 1},
+		{"OnASearchItsQueryMoved", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) { listScenario(t, c.checks, boost, controls) })
+	}
+}
+
+// TestAClaimEndsWhereTheFocusLands (CON025): setDisabled's claim on a control
+// that held the focus as it was disabled stands only until the focus lands
+// anywhere (app.js's focusOwner). On an album page, Play disabled under
+// the focus by another controller's emptying the queue hands it to a control
+// the bar shows, no claim standing; the reader moved to the album's crumb link
+// (by the keyboard: focused, not followed) and a variant job's redraw at the
+// URL the entry holds, which takes that link out, gives the page's heading the
+// focus, and Play live again takes none. So too with Play's claim made as a
+// switch to this browser starts and the reader then on the crumb link: the
+// redraw gives the heading the focus, and the switch's landing leaves it
+// there. Until then route() kept the focus nowhere for the stale claim, and
+// Play's enabling took it back.
+func TestAClaimEndsWhereTheFocusLands(t *testing.T) {
+	boost, controls := boostScriptFile(t), sharedControlsScript(t)
+	for _, c := range []struct {
+		name   string
+		checks int
+	}{{"TheReaderMovedToACrumb", 3}, {"TheReaderMovedWhileASwitchRuns", 2}} {
+		t.Run(c.name, func(t *testing.T) { listScenario(t, c.checks, boost, controls) })
+	}
+}
+
+// TestThePhonesNavigationClosesTheQueueAndTheMenu (CON025): the hamburger
+// of app.js's phone navigation (initMobileNav), pressed while Now Playing's
+// queue or output menu or a docked bar's queue is open, opens the navigation
+// and closes the panel, its aria-expanded false. The hamburger's click stops
+// its propagation, and the panels stand above the shell's top bar, so until
+// the bar heard the click first a panel left open covered the drawer's links.
+func TestThePhonesNavigationClosesTheQueueAndTheMenu(t *testing.T) {
+	listScenario(t, 3, navScriptFile(t))
+}
+
+// navScriptFile writes app.js's boost router and its phone navigation
+// (initMobileNav: the hamburger, whose click stops its propagation),
+// assembled from the shipped app.js and wired as a page load wires them, for
+// the list harness to run.
+func navScriptFile(t *testing.T) string {
+	t.Helper()
+	script := withReachedFunctions(t, boostPrefix+"initMobileNav();\n", readConsoleJS(t, "static/app.js"), "wireBoostRouter", "initMobileNav")
+	for _, s := range []string{"function initMobileNav(", "e.stopPropagation();", "function wireBoostRouter("} {
+		if !strings.Contains(script, s) {
+			t.Fatalf("%q is not in app.js: the case runs nothing of the shipped navigation", s)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "nav.js")
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestAPageShownAgainFromTheBackForwardCacheHoldsNoOpenPanel (CON025): a page
+// the browser keeps in its back/forward cache is left with pagehide and shown
+// again with pageshow, both persisted, its document and its script as they
+// were (no load, route or swap runs, so Back and Forward inside the document,
+// and a reload, cannot stand in for it). Shown again it holds no open panel:
+// Now Playing's queue and output menu, and a docked bar's queue with More,
+// each closed with every aria-expanded false, the focus on what opened it,
+// or on More where the row folds the Queue button with it.
+func TestAPageShownAgainFromTheBackForwardCacheHoldsNoOpenPanel(t *testing.T) {
+	listScenario(t, 6)
+}
+
+// TestNowSaysWhatPlaysOnAColdLoad (CON025): /now loaded afresh with nothing
+// playing and no player offered says Nothing playing, its crumb Albums; with
+// GET now answering after route() the bar hidden then this browser's strip,
+// the page's words following the bar; the bridge's player picked from the
+// strip sends nothing, its opener drawn; stopped with two queued it shows its
+// words, its count, Queue and Play, and its Queue lists them; playing, its
+// artist and album; and a reload keeps Now Playing, this browser's saved
+// queue paused, its row's artist alone and its album's link.
+func TestNowSaysWhatPlaysOnAColdLoad(t *testing.T) { listScenario(t, 11) }
 
 // TestTheBridgesBarLinkOnAnOperatorPageRendersItsPage (backlog B1061): an
 // operator page loaded afresh with the bridge's player chosen and playing an
@@ -191,6 +410,12 @@ func TestABarLinkWithNoPlayerViewIsLeftToTheBoostRouter(t *testing.T) {
 // banner leads out of the source with the filter kept; and a filter past the
 // server's 256 bytes offers no Try again.
 func TestTheFilterNarrowsTheListInPlace(t *testing.T) { listScenario(t, 16) }
+
+// TestAFiltersDraftOutlivesARedrawOfItsEntry: a draft typed into the filter,
+// then the same entry drawn again inside the pause: the new field holds the
+// draft and its backward selection, the focus stays where the reader had it
+// (the field, or a shell link), and the pause commits the draft once (B1093).
+func TestAFiltersDraftOutlivesARedrawOfItsEntry(t *testing.T) { listScenario(t, 4) }
 
 // TestAFilterPauseWritesNothingAfterANavigation: a keystroke, then a row
 // opened inside the pause: the album's URL and entry stay as the navigation

@@ -1148,7 +1148,7 @@ globalThis.document = {
   createElement: () => new PageEl("", page.els),
   createTextNode: (data) => ({ data }),
   activeElement: null,
-  body: {},
+  body: {}, addEventListener() {},
 };
 
 let uploadState = null;

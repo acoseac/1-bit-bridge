@@ -134,7 +134,7 @@ func TestTheFingerprintEnableButtonIsOnlyOfferedWhereTheOperatorOwnsTheSwitch(t 
 	// What the click reaches that the card render does not, added only where
 	// the base has not already extracted it: a module refuses a function
 	// declared twice.
-	script := withFunctions(t, jobsToolStateBase(t), src, "enableFingerprint", "setDisabled", "trayFieldManaged") +
+	script := withFunctions(t, jobsToolStateBase(t), src, "enableFingerprint", "setDisabled", "focusOwner", "trayFieldManaged") +
 		fingerprintEnableRun
 	raw := runScriptUnderNode(t, node, script, map[string]any{"cases": cases})
 	var results []enableResult
@@ -225,7 +225,7 @@ const ids = ["dupes-policy", "dupes-policy-hint", "dupes-policy-managed", "dupes
 const els = new Map();
 const radios = ["highest-quality", "same-format", "off"].map((v) => { const r = new El(v); r.value = v; return r; });
 globalThis.document = {
-  body: new El("body"), activeElement: null,
+  body: new El("body"), activeElement: null, addEventListener() {},
   getElementById: (id) => els.get(id) || null,
   querySelectorAll: (sel) => (sel === "#dupes-policy input" ? radios : []),
 };
@@ -290,6 +290,7 @@ func TestTheDuplicatesPolicyIsOnlyOfferedWhereTheOperatorOwnsIt(t *testing.T) {
 		extractJSFunction(t, src, "applyDupesPolicyManaged"), extractJSFunction(t, src, "saveDupesPolicy"),
 		extractJSFunction(t, src, "dupesPolicyName"), extractJSFunction(t, src, "trayFieldManaged"),
 		extractJSFunction(t, src, "setDisabled"),
+		extractJSFunction(t, src, "focusOwner"),
 	}, "\n") + "\n" + dupesPolicyRun
 	raw := runScriptUnderNode(t, node, script, map[string]any{"cases": cases})
 	var results []policyResult

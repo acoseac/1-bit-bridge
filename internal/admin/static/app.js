@@ -53,20 +53,24 @@ const API = {
  *
  * A browser moves focus off a focused control that becomes disabled (the
  * focus fixup rule) and does not give it back when the control is enabled
- * again (measured on Chrome 152: a focused button reads document.activeElement
- * as the body after `disabled = true`, and still after `disabled = false`).
+ * again (measured on Chrome 152 and 159: the focus leaves at the next frame,
+ * not in the handler, and stays on the body after `disabled = false`).
  * So every control that disabled itself around a request left a keyboard or
  * screen-reader user on the body, whatever the answer: the Jobs page's "Scan
  * now" did, and every button beside it (backlog B68). `saveTrayField` gave
  * focus back for a tray's switch alone, and this is that rule for every other
  * control.
  *
- * Disabling notes whether the control had focus, on the control itself, so
+ * Disabling notes whether the control had focus, in focusOwner's hold, so
  * the enabling call (a `finally`, a timer, another handler) needs no variable
  * carried to it. Enabling gives focus back to a control that had it, unless
  * something else took focus while it was disabled, and never takes focus a
- * control did not have (Safari does not focus a button on a click). A control
- * that is gone or hidden by then, because a redraw replaced it, takes none.
+ * control did not have (Safari does not focus a button on a click); an enable
+ * that comes while the control still holds the focus (before the browser's
+ * next frame) ends the hold there. A control that is gone or hidden by then
+ * hands it on as its region says, and a request that ends with no enable
+ * settles its control (initConsoleSessions) or the list it draws again
+ * (applyPairing).
  *
  * Every control that disables itself goes through here, and never sets
  * `.disabled` to a literal itself: TestNoConsoleControlDisablesItselfOutsideSetDisabled
@@ -76,20 +80,119 @@ const API = {
  */
 function setDisabled(control, disabled) {
   if (disabled) {
-    if (document.activeElement === control) control.dataset.refocus = "1";
+    if (document.activeElement === control) focusOwner().hold(control);
     control.disabled = true;
     return;
   }
   control.disabled = false;
-  if (!control.dataset.refocus) return;
-  delete control.dataset.refocus;
-  const at = document.activeElement;
-  if ((!at || at === document.body) && control.isConnected) {
-    control.focus({ preventScroll: true });
-  }
+  focusOwner().settled(control);
 }
 
-window.BridgeControls = { setDisabled };
+/**
+ * focusOwner is the console's one owner of the keyboard focus (B1093): the
+ * focus stays where the reader put it; when something takes the element that
+ * holds it (removes, hides, folds or disables it) it goes once to the nearest
+ * standing place that element's regions name; when the reader leaves it (a
+ * click on words, a blur) it stays nowhere. A landing (a capture focusin)
+ * records the element, its key (data-focus-key, data-action, else href) and
+ * its regions, and ends a hold. A region, `region(container, {parent, keys,
+ * resolve})`, gives a focus taken inside it the live element of the same key
+ * (`keys`), else `resolve(key, lost, how)`: an element, "wait" (held until it
+ * settles again), "stay" (nowhere) or null (the region around it); past them
+ * the player's heading, else main's h1, and while a modal dialog is open
+ * nothing outside it: its first live control, as the browser's own opening
+ * chooses. `settled(el, change)` resolves a take inside el once, at the
+ * change's end (a settle inside it is left to this one's), a focus the
+ * reader had already left when the change began staying left, and `move(el)`
+ * every intentional move, as a take where el is not live. A focus gone
+ * nowhere with no settle (a removal, a layout's style hiding it before or
+ * after the media's change) is resolved a task after the next frame, unless
+ * held, left (`left(region)`, the focus gone from it: a window's blur keeps
+ * it) or still live.
+ */
+function focusOwner() {
+  if (focusOwner.it) return focusOwner.it;
+  const regions = new Map();
+  let last = null;
+  let held = null;
+  let depth = 0;
+  const live = (n) => !!n?.isConnected && n.getClientRects().length > 0 && !n.disabled;
+  const keyOf = (n) => n.getAttribute?.("data-focus-key") || n.getAttribute?.("data-action") || n.getAttribute?.("href") || "";
+  const record = (el) => {
+    const anc = [];
+    for (let x = el; x; x = regions.get(x)?.parent || x.parentNode) anc.push(x);
+    return { el, key: keyOf(el), anc };
+  };
+  const find = (n, key) => {
+    for (const c of n.children || []) {
+      const hit = keyOf(c) === key && live(c) ? c : find(c, key);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const land = (n) => n.focus({ preventScroll: true });
+  function resolve(rec, how) {
+    held = null;
+    if (live(rec.el)) return land(rec.el);
+    const modal = document.querySelector("dialog[open]");
+    for (const x of rec.anc) {
+      const r = regions.get(x);
+      if (!r || (modal && !modal.contains(x))) continue;
+      const to = (r.keys && rec.key && find(x, rec.key)) || r.resolve?.(rec.key, rec.el, how);
+      if (to === "wait") held = rec;
+      if (to === "wait" || to === "stay") return;
+      if (live(to)) return land(to);
+    }
+    const h = modal ? [...modal.querySelectorAll("input, select, textarea, button, a[href]")].find(live)
+      : document.getElementById("player-title") || document.querySelector("main")?.querySelector("h1");
+    if (h && !modal && !h.hasAttribute("tabindex")) h.setAttribute("tabindex", "-1");
+    if (h) land(h);
+  }
+  function repair(scope, how) {
+    const a = document.activeElement;
+    const rec = held || last;
+    // Live where it is: a hold on that very control ends (enabled before the frame that would move it).
+    if (a && a !== document.body && live(a)) { if (held?.el === a) held = null; return; }
+    if (!rec || (how === "loss" && rec === held)) return;
+    // Gone nowhere while it stands live: the reader left it, for good.
+    const left = rec !== held && live(rec.el);
+    if (left && how === "loss") last = null;
+    if (left || (scope && !rec.anc.includes(scope))) return;
+    last = null;
+    resolve(rec, how);
+  }
+  document.addEventListener("focusin", (e) => {
+    if (e.target === document.body) return;
+    last = record(e.target);
+    held = null;
+  }, true);
+  document.addEventListener("focusout", (e) => {
+    if (!e.relatedTarget) requestAnimationFrame(() => setTimeout(() => repair(null, "loss")));
+  }, true);
+  focusOwner.it = {
+    region(el, o) {
+      for (const k of regions.keys()) if (!k.isConnected) regions.delete(k);
+      if (el) regions.set(el, o);
+    },
+    move(el) {
+      if (live(el)) land(el);
+      else if (el) resolve(record(el), "move");
+    },
+    settled(el, change) {
+      // Left before the change began (still live, the focus off it, not held): left, whatever the change takes out.
+      if (!depth && last && last.el !== held?.el && live(last.el) && document.activeElement !== last.el) last = null;
+      depth += 1;
+      try { change?.(); } finally { depth -= 1; }
+      if (!depth) repair(el, "settle");
+    },
+    hold(el) { held = record(el); },
+    held: () => held?.el || null,
+    left(region) { if (last?.anc.includes(region) && document.activeElement !== last.el) last = null; },
+  };
+  return focusOwner.it;
+}
+
+window.BridgeControls = { setDisabled, focus: focusOwner() };
 
 // Returns true when the update payload's `lastCheck` field reflects
 // a Go `time.Time{}` zero value rather than a real timestamp. The
@@ -3227,18 +3330,21 @@ function applyPairing(entries) {
     // timed out. Drop the latch so a fresh request landing in the
     // same `id` slot doesn't inherit stale optimistic state.
     pendingActionLatch.clear();
-    panel.hidden = true;
-    list.innerHTML = "";
+    focusOwner().settled(list, () => { panel.hidden = true; list.innerHTML = ""; });
     return;
   }
-  panel.hidden = false;
   // Drop latch entries that the server no longer reports — once the
   // row is gone the optimistic flip has served its purpose.
   const live = new Set(entries.map((e) => e.id));
   for (const id of pendingActionLatch.keys()) {
     if (!live.has(id)) pendingActionLatch.delete(id);
   }
-  list.innerHTML = entries.map((e) => renderPendingPairingCard(e)).join("");
+  // A card's button holding the focus keeps it as the countdown draws it again (initDevices' region);
+  // one an action took out (its card answered) hands it on, at this settle, to the page's heading.
+  focusOwner().settled(list, () => {
+    panel.hidden = false;
+    list.innerHTML = entries.map((e) => renderPendingPairingCard(e)).join("");
+  });
 
   // Wire approve / decline buttons every render — innerHTML wiped any
   // prior listeners.
@@ -3307,8 +3413,10 @@ async function renderPendingPairing() {
   try {
     applyPairing(await API.get("/api/pairing"));
   } catch (e) {
-    panel.hidden = false;
-    list.innerHTML = `<p class="pairing-error"><em>Couldn't load pending requests: ${escapeHTML(e.message)}</em></p>`;
+    focusOwner().settled(list, () => {
+      panel.hidden = false;
+      list.innerHTML = `<p class="pairing-error"><em>Couldn't load pending requests: ${escapeHTML(e.message)}</em></p>`;
+    });
   }
 }
 
@@ -3328,8 +3436,8 @@ function renderPendingPairingCard(e) {
       badge = `<span class="badge running">expires in ${formatPairingCountdown(e.secondsUntilExpiry)}</span>`;
       actions = `
         <div class="pairing-actions">
-          <button type="button" class="btn" data-pairing-decline data-id="${escapeHTML(e.id)}">Decline</button>
-          <button type="button" class="btn primary" data-pairing-approve data-id="${escapeHTML(e.id)}">Approve</button>
+          <button type="button" class="btn" data-pairing-decline data-id="${escapeHTML(e.id)}" data-focus-key="decline ${escapeHTML(e.id)}">Decline</button>
+          <button type="button" class="btn primary" data-pairing-approve data-id="${escapeHTML(e.id)}" data-focus-key="approve ${escapeHTML(e.id)}">Approve</button>
         </div>`;
       break;
     case "approved":
@@ -3417,6 +3525,7 @@ function initConsoleSessions() {
       count.textContent = r?.saved === false
         ? `${ended} The bridge could not save that yet: a restart before it does would sign them back in.`
         : `${ended} Only this browser is signed in to this console now.`;
+      focusOwner().settled(btn);
     } catch (err) {
       setDisabled(btn, false);
       count.textContent = `Could not sign the other browsers out: ${err.message}`;
@@ -3437,6 +3546,10 @@ function initPairModal() {
   const stepForm = document.getElementById("pair-step-form");
   const stepResult = document.getElementById("pair-step-result");
   if (!modal || !form || !stepForm || !stepResult) return null;
+  // Each opening is its own (Pair manually, the checklist's QR, a rotation all reuse these nodes): a
+  // mint answered once its opening has closed shows nothing and settles nothing.
+  let openings = 0;
+  modal.addEventListener("close", () => { openings += 1; });
 
   modal.querySelectorAll("[data-close]").forEach((b) =>
     b.addEventListener("click", () => {
@@ -3451,17 +3564,20 @@ function initPairModal() {
     const name = form.name.value.trim();
     const url = form.url.value.trim();
     if (!name || !url) return;
+    const at = openings;
+    const mine = () => at === openings && modal.open;
     try {
       const r = await API.post("/api/tokens", { name, url });
+      if (!mine()) return;
       document.getElementById("pair-qr-img").src = r.qrDataURL;
       document.getElementById("pair-url").textContent = r.url;
       document.getElementById("pair-token").textContent = r.rawToken;
       document.getElementById("pair-fp").textContent = r.fingerprint;
       renderPairAlternates(r.alternates || [], r.url);
-      stepForm.hidden = true;
-      stepResult.hidden = false;
+      // Generate token goes with its form: the focus to the result's first control (the dialog's fallback).
+      focusOwner().settled(stepForm, () => { stepForm.hidden = true; stepResult.hidden = false; });
     } catch (err) {
-      alert("Pair failed: " + err.message);
+      if (mine()) alert("Pair failed: " + err.message);
     }
   });
 
@@ -3517,6 +3633,9 @@ function initDevices() {
   // and on the per-second SecondsUntilExpiry countdown while requests
   // are pending. handlePairingAction still calls renderPendingPairing
   // for instant post-tap visual feedback.
+  // Registered here, before the stream's first snapshot: a card's button keeps a focus the
+  // countdown's redraw takes by its key, and past the list the page's heading (Paired devices).
+  focusOwner().region(document.getElementById("pending-pairing-list"), { keys: true });
 
   const openPair = initPairModal();
   if (openBtn && openPair) openBtn.addEventListener("click", openPair);
@@ -4440,14 +4559,14 @@ function buildFeatureTray(spec) {
           status.textContent = `Could not read settings: ${err.message || err}`;
         });
     }
-    const first = tray.querySelector("input, select, button, a");
-    if (first) first.focus();
+    // Its first control the reader can take: a switch still loading or a managed row's is passed over.
+    focusOwner().move([...tray.querySelectorAll("input, select, button, a")].find((n) => !n.disabled && n.getClientRects().length));
   });
   tray.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
     e.stopPropagation();
     close();
-    button.focus();
+    focusOwner().move(button);
   });
 
   return { button, tray };
@@ -5542,15 +5661,18 @@ function initUpscaleClearAllModal() {
   const input = document.getElementById("upscale-clear-modal-input");
   const submitBtn = document.getElementById("upscale-clear-modal-submit");
   const statusEl = document.getElementById("upscale-clear-modal-status");
+  // The readback's auto-close belongs to the opening it was set in: a close or a new opening ends it.
+  let autoClose = 0;
+  modal.addEventListener("close", () => clearTimeout(autoClose));
 
   btn.addEventListener("click", () => {
+    clearTimeout(autoClose);
     input.value = "";
     setDisabled(submitBtn, true);
     statusEl.hidden = true;
     statusEl.textContent = "";
+    // The browser's opening puts the focus in the field, the dialog's first control.
     modal.showModal();
-    // Defer focus to next tick so the dialog has time to mount.
-    setTimeout(() => input.focus(), 0);
   });
 
   modal.querySelectorAll("[data-close]").forEach((closeBtn) =>
@@ -5602,9 +5724,13 @@ function initUpscaleClearAllModal() {
       // would catch up within 5 s anyway, but this one-shot fetch closes
       // the visual loop on the operator's action immediately.
       refreshUpscaleStats();
+      // The submit stays disabled: its focus goes, for the readback, to the dialog's first live
+      // control (the field); the close then gives it to the opener, or the page's heading once the
+      // emptied cache has disabled the opener.
+      focusOwner().settled(submitBtn);
       // Auto-close after a short readback window so the operator
       // sees the result before the modal disappears.
-      setTimeout(() => {
+      autoClose = setTimeout(() => {
         if (modal.open) modal.close();
       }, 1500);
     } catch (err) {
@@ -7378,7 +7504,7 @@ function initMobileNav() {
     toggle.setAttribute("aria-expanded", open ? "true" : "false");
     // ARIA disclosure pattern: move keyboard focus into the menu
     // on open. Mouse users don't see the ring (:focus-visible).
-    if (open) nav.querySelector("a")?.focus();
+    if (open) focusOwner().move(nav.querySelector("a"));
   }
 
   toggle.addEventListener("click", (e) => {
@@ -7396,7 +7522,7 @@ function initMobileNav() {
       setOpen(false);
       // Return focus to the toggle so a keyboard user can re-open
       // without re-tabbing — completes the disclosure-pattern loop.
-      toggle.focus();
+      focusOwner().move(toggle);
     }
   });
 
@@ -7644,7 +7770,7 @@ function armLogExport(level) {
   // DEBUG has no "and above" of its own — it IS everything.
   sel.value = level === "debug" ? "all" : level;
   panel.scrollIntoView({ behavior: "smooth", block: "center" });
-  sel.focus({ preventScroll: true });
+  focusOwner().move(sel);
 }
 
 // logExportQuery serialises the three controls.
@@ -9847,7 +9973,7 @@ function boostFocusMain(main) {
   const label = h?.textContent.trim() || "";
   if (h) {
     if (!h.hasAttribute("tabindex")) h.setAttribute("tabindex", "-1");
-    try { h.focus({ preventScroll: true }); } catch { /* ignore */ }
+    try { focusOwner().move(h); } catch { /* ignore */ }
   }
   if (label) {
     boostAnnounce(label);

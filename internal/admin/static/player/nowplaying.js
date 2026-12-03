@@ -30,9 +30,11 @@
 // Wherever a finger may be (up to 768px, and from 769px under a coarse
 // pointer) the bar is one row of its controls (CON025), and More, the last of
 // its extras, lays its own nodes out again in rows to reach the rest: no
-// second set of controls, and More calls neither audio.js nor output.js.
+// second set of controls, and More calls neither audio.js nor output.js. Its
+// opener, a player link, opens Now Playing (/now), whose page lays these same
+// nodes out as itself.
 
-import { el, clear, link, setDisabled } from "./ui.js";
+import { el, clear, link, setDisabled, focusOwner } from "./ui.js";
 import { coverURL } from "./api.js";
 import { duration, formatChip, signalChip } from "./format.js";
 import * as audio from "./audio.js";
@@ -56,6 +58,9 @@ function bridgeChosen(o) {
   return !!o && o.output === "bridge" && !o.notOffered;
 }
 
+/** An output's switch under way, which keeps the bridge's commands disabled until it ends. */
+const switching = (o) => o?.phase === PHASE.toBridge || o?.phase === PHASE.toBrowser;
+
 export function mount() {
   if (bar) return;
   bar = el("div", { class: "npbar", attrs: { id: "nowplaying", role: "region", "aria-label": "Now playing" } });
@@ -69,6 +74,24 @@ export function mount() {
   refs.rail = el("div", { class: "np-rail", attrs: { "aria-hidden": "true" } });
 
   refs.art = el("div", { class: "np-art" });
+  // The opener (CON025): a player link to Now Playing, /now, which lays this
+  // bar out again as the page, over the cover and the words where the bar is
+  // one row and over the cover alone in the three zones (player.css); named
+  // for the track.
+  refs.open = link("/now", { class: "np-open", attrs: { "aria-label": "Now playing" } });
+  refs.open.hidden = true;
+  // Where the opener covers the words the title is its words alone, never a
+  // second link under it nor read twice; elsewhere, and on /now, its album's
+  // (paintTitle).
+  refs.row = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 768px), (any-pointer: coarse)") : null;
+  // Each condition player.css hides a control of the bar's or Now Playing's
+  // by: a change of any keeps the focus on what the bar shows. The row's own
+  // query cannot stand for them: a phone turned from 844px to 390px under a
+  // finger matches it throughout, while 768px folds its Queue (CON025); and a
+  // window zoomed between 768px and 769px matches neither width's rules.
+  if (refs.row) for (const q of ["(max-width: 768px)", "(min-width: 769px)", "(max-width: 640px)", "(any-pointer: coarse)", "(hover: hover)"]) {
+    window.matchMedia(q).addEventListener?.("change", () => keepFocus(render));
+  }
   refs.title = el("span", { class: "np-title" });
   refs.sub = el("span", { class: "np-sub" });
   refs.prev = iconButton("Previous", "prev", () => onPrevious());
@@ -165,15 +188,26 @@ export function mount() {
   refs.queueBtn.classList.add("np-queue-toggle");
   refs.queueBtn.hidden = true;
   refs.queueBtn.setAttribute("aria-expanded", "false");
-  refs.panel = el("div", { class: "np-queue", attrs: { id: "np-queue", role: "region", "aria-label": "The bridge's queue" } });
+  // Focusable, as the menu is, so that an open queue with no live control
+  // holds the focus itself (CON025: open, it covers its own button on Now
+  // Playing, so the focus moves into it).
+  refs.panel = el("div", { class: "np-queue", attrs: { id: "np-queue", role: "region", "aria-label": "The bridge's queue", tabindex: "-1" } });
   refs.panel.hidden = true;
   refs.queueBtn.setAttribute("aria-controls", "np-queue");
   // Escape closes the queue, its focus back on the Queue button (C8).
   refs.panel.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      closeQueue();
-      refs.queueBtn.focus();
-    }
+    if (e.key === "Escape") keepFocus(closeQueue);
+  });
+  // The focus leaving the open queue closes it, as the menu's does, asked
+  // once the move has landed: a redraw that takes out the entry holding it,
+  // which keepFocus puts back inside, closes nothing, and the reader's
+  // departure stays where it went (left). The button's own press keeps the
+  // focus, so that its click closes it once.
+  refs.panel.addEventListener("focusout", () => setTimeout(() => {
+    if (!refs.panel.hidden && !refs.panel.contains(document.activeElement)) { focusOwner().left(refs.panel); closeQueue(); }
+  }));
+  refs.queueBtn.addEventListener("mousedown", (e) => {
+    if (!refs.panel.hidden) e.preventDefault();
   });
 
   buildOutputMenu();
@@ -192,6 +226,7 @@ export function mount() {
   bar.append(
     refs.rail,
     el("div", { class: "np-now" },
+      refs.open,
       refs.art,
       el("div", { class: "np-meta" }, refs.title, refs.sub, refs.notice)),
     el("div", { class: "np-center" },
@@ -205,23 +240,45 @@ export function mount() {
   document.body.appendChild(refs.menu);
   document.body.appendChild(refs.panel);
   document.body.classList.add("has-player-bar");
+  // Where a focus the bar takes goes, in keepFocus's order.
+  const focus = focusOwner();
+  focus.region(bar, { resolve: (key, lost, how) => (lost.disabled && shown(lost) && switching(out()?.view()) ? "wait"
+    : [lost.tagName === "A" && refs.open, refs.more, refs.play, refs.output].find((n) => n && shown(n) && !n.disabled)
+      || (how === "move" || document.getElementById("player-title") ? null : "stay")) });
+  focus.region(refs.menu, { parent: bar, resolve: () => refs.output });
+  focus.region(refs.panel, { parent: bar, keys: true, resolve: () => (refs.panel.hidden ? refs.queueBtn : refs.panel) });
   // The height the bar renders at, for what sits above it (B1021): main's
   // bottom padding, the output menu, the queue panel and the A–Z rail. A
   // phone's bar wraps to rows that --bar-h alone does not know of.
   if (typeof ResizeObserver === "function") {
     new ResizeObserver(() => document.documentElement.style.setProperty("--np-bar-h", `${bar.offsetHeight}px`)).observe(bar);
   }
+  // A boost swaps main's content (main itself stays, which this observes) and
+  // runs no route(), so the bar follows /now there too.
+  const main = document.querySelector("main");
+  if (main && typeof MutationObserver === "function") new MutationObserver(() => syncNow()).observe(main, { childList: true });
 
   // A click outside the open menu or the open queue closes it, as Escape
-  // does; a click on its own button is that button's toggle (C8).
+  // does; a click on its own button is that button's toggle (C8). It is heard
+  // on its way down (the capture phase), before what it lands on: the phone's
+  // hamburger stops its own click, and a panel, which stands above the shell's
+  // top bar, left open covered the drawer it opens (CON025). The reader's
+  // departure from the queue is told here, before it closes: its focusout's
+  // check, a task later, finds it closed where the click came first.
   document.addEventListener("click", (e) => {
     const t = e.target;
     if (!refs.menu.hidden && !refs.menu.contains(t) && !refs.output.contains(t)) closeMenu();
-    if (!refs.panel.hidden && !refs.panel.contains(t) && !refs.queueBtn.contains(t)) closeQueue();
-  });
+    if (!refs.panel.hidden && !refs.panel.contains(t) && !refs.queueBtn.contains(t)) { focusOwner().left(refs.panel); closeQueue(); }
+  }, true);
+  // A page the back/forward cache keeps is shown again as it was left, so it
+  // is left with no panel open and More folded (CON025).
+  window.addEventListener("pagehide", () => keepFocus(dock));
 
-  audio.subscribe(() => render());
-  out()?.subscribe(() => render());
+  // What playback and the bridge's states repaint can take out what holds the
+  // focus (the album's link turned to words, a queue entry), as a layout's
+  // change can.
+  audio.subscribe(() => keepFocus(render));
+  out()?.subscribe(() => keepFocus(render));
   setInterval(tick, 500);
 }
 
@@ -229,6 +286,83 @@ export function mount() {
 function setMore(open) {
   bar.classList.toggle("npbar-more", open);
   refs.more.setAttribute("aria-expanded", String(open));
+}
+
+/** The menu and the queue closed and More folded, each aria-expanded with them. */
+function dock() {
+  closeMenu();
+  closeQueue();
+  setMore(false);
+}
+
+/**
+ * Runs a change that can hide, fold, disable or take out the node holding the
+ * focus (CON025): the menu and the queue, which close, the controls a layout
+ * folds behind More or hides, More where the three zones do not draw it, the
+ * title's album link where it becomes words, and a repaint's, a control it
+ * disables included. A focus left on such a node goes, inside the queue while
+ * it stays open, to the same action of the same entry, else the panel itself
+ * (by its id); elsewhere to a control the bar shows and takes (never a
+ * disabled one): the closed panel's own button, else the opener where the
+ * title was, else More, which holds what the row folds, else Play, else
+ * Output, and on a player page, where the bar shows none (hidden whole), the
+ * page's heading. The focus of a control an output's switch disables is left
+ * to setDisabled, which gives it back as the switch ends; a focus elsewhere,
+ * on a node still shown and live, or taken by something else meanwhile stays.
+ * This is the bar's regions' settle (mount, focusOwner), once at the change's
+ * end; on an operator page a focus the bar takes stays nowhere but on a move.
+ */
+function keepFocus(change) {
+  focusOwner().settled(bar, change);
+}
+
+/** Whether a browser lays the node out: in the document, with a box. */
+const shown = (n) => n.isConnected && n.getClientRects().length > 0;
+
+let nowShown = false;
+
+/**
+ * Whether the page is Now Playing (CON025), read from the view route() names,
+ * which boot.js asks at every route and a swap of main asks too. Entering or
+ * leaving it docks the bar (dock), and the title is drawn again for the
+ * layout, the focus kept on what the bar shows (keepFocus).
+ */
+export function syncNow() {
+  const now = document.getElementById("player-view")?.getAttribute("data-view") === "now";
+  if (!bar || now === nowShown) return;
+  nowShown = now;
+  keepFocus(() => {
+    dock();
+    render();
+  });
+}
+
+/** The title is its album's link but where the opener covers the words. */
+const titleLinked = () => nowShown || !refs.row?.matches;
+
+/**
+ * The title's words: its album's link but where the opener covers them
+ * (titleLinked), there out of the accessibility tree while the opener names
+ * their track (`named`), so they are read once (CON025). A link already drawn
+ * is kept and moved to the album, so what playback repaints leaves the focus
+ * on it.
+ */
+function paintTitle(name, albumId, named) {
+  const href = albumId && titleLinked() ? `/album/${albumId}` : "";
+  const a = refs.title.firstChild?.tagName === "A" ? refs.title.firstChild : null;
+  if (href && a) {
+    if (a.getAttribute("href") !== href) a.setAttribute("href", href);
+    if (a.textContent !== name) a.textContent = name;
+  } else {
+    clear(refs.title);
+    refs.title.appendChild(href ? link(href, { text: name }) : document.createTextNode(name));
+  }
+  if (named && !titleLinked()) refs.title.setAttribute("aria-hidden", "true");
+  else refs.title.removeAttribute("aria-hidden");
+}
+
+function nameOpener(title) {
+  refs.open.setAttribute("aria-label", title ? `Now playing: «${title}»` : "Now playing");
 }
 
 // ---- The output button and its menu (§7.1) ----
@@ -241,9 +375,10 @@ function buildOutputMenu() {
   refs.menu.hidden = true;
   // The focus leaving the menu (focusable, so a click on its words keeps it)
   // closes it, for the Output button too, whose press keeps the focus so that
-  // its click closes it once.
+  // its click closes it once; the reader's departure, told before the menu
+  // closes, stays where it went (left).
   refs.menu.addEventListener("focusout", (e) => {
-    if (!refs.menu.hidden && !refs.menu.contains(e.relatedTarget)) closeMenu();
+    if (!refs.menu.hidden && !refs.menu.contains(e.relatedTarget)) { focusOwner().left(refs.menu); closeMenu(); }
   });
   refs.output.addEventListener("mousedown", (e) => {
     if (!refs.menu.hidden) e.preventDefault();
@@ -274,7 +409,7 @@ function buildOutputMenu() {
   refs.menu.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       closeMenu();
-      refs.output.focus();
+      focusOwner().move(refs.output);
     }
   });
 }
@@ -289,7 +424,7 @@ function openMenu() {
   refs.output.setAttribute("aria-expanded", "true");
   readDACName();
   render();
-  (refs.pickBridge.disabled ? refs.pickBrowser : refs.pickBridge).focus();
+  focusOwner().move(refs.pickBridge.disabled ? refs.pickBrowser : refs.pickBridge);
 }
 
 function closeMenu() {
@@ -305,14 +440,14 @@ async function readDACName() {
     if (!r.ok) return;
     const s = await r.json();
     dacName = s?.running?.dac?.name || "";
-    render();
+    keepFocus(render);
   } catch { /* the menu says the player's state without the name */ }
 }
 
 function pickOutput(which) {
   closeMenu();
   out()?.pick(which);
-  refs.output.focus();
+  focusOwner().move(refs.output);
 }
 
 function paintOutputButton(o) {
@@ -332,7 +467,7 @@ function paintOutputButton(o) {
   // A pick that goes disabled while it holds the focus would hand the focus
   // to the page, out of the open menu and its Escape: it goes to the other
   // pick first (C9).
-  if (off && document.activeElement === refs.pickBridge) refs.pickBrowser.focus();
+  if (off && document.activeElement === refs.pickBridge) focusOwner().move(refs.pickBrowser);
   setDisabled(refs.pickBridge, off);
 }
 
@@ -377,10 +512,13 @@ function onRepeat() {
 
 // ---- The queue panel (§7.5) ----
 
+/** Queue's press: opened, the focus goes into the panel, which covers it on Now Playing. */
 function toggleQueue() {
-  refs.panel.hidden = !refs.panel.hidden;
-  refs.queueBtn.setAttribute("aria-expanded", String(!refs.panel.hidden));
+  if (!refs.panel.hidden) return keepFocus(closeQueue);
+  refs.panel.hidden = false;
+  refs.queueBtn.setAttribute("aria-expanded", "true");
   render();
+  focusOwner().move([...refs.panel.querySelectorAll("button")].find((b) => !b.disabled) || refs.panel);
 }
 
 function closeQueue() {
@@ -420,10 +558,12 @@ function paintPanel(o) {
   q.entries.forEach((e, i) => {
     const name = e.track?.title || e.path || e.word || `Entry ${e.id}`;
     const row = el("li", { class: `np-queue-row${e.id === heard || (!heard && e.id === st?.selected) ? " np-queue-current" : ""}` });
+    // Each control names its action and its entry's id, by which a redraw
+    // keeps the focus on it (the queue's region, mount).
     const play = el("button", {
       class: "np-queue-title", text: name,
       attrs: { type: "button", "aria-current": e.id === heard ? "true" : null, title: behind ? WORDS.queueBehind : null,
-        "aria-describedby": behind ? "np-queue-behind" : null },
+        "aria-describedby": behind ? "np-queue-behind" : null, "data-action": `index ${e.id}` },
       on: { click: () => out()?.command("index", { index: i }) },
     });
     setDisabled(play, !o.commands.has("index") || behind);
@@ -434,7 +574,7 @@ function paintPanel(o) {
     }
     const del = el("button", {
       class: "np-queue-remove", text: "Remove",
-      attrs: { type: "button", "aria-label": `Remove ${name} from the bridge's queue` },
+      attrs: { type: "button", "aria-label": `Remove ${name} from the bridge's queue`, "data-action": `delete ${e.id}` },
       on: { click: () => out()?.remove(e.id) },
     });
     setDisabled(del, !o.commands.has("delete"));
@@ -559,6 +699,7 @@ function renderBrowser(s, o) {
   const strip = !s.track && !!o?.offered;
   bar.hidden = !s.track && !strip;
   bar.classList.toggle("npbar-empty", !s.track);
+  refs.open.hidden = !s.track;
   // With no track there is nothing more to lay out (CON025): the strip and a
   // hidden bar are folded.
   if (!s.track) setMore(false);
@@ -615,11 +756,11 @@ function renderBrowser(s, o) {
 function renderBridge(o) {
   bar.dataset.output = "bridge";
   bar.hidden = false;
+  refs.open.hidden = false;
   document.body.classList.add("has-player-bar");
   showBridgeControls(true);
   const st = o.state;
-  const moving = o.phase === PHASE.toBridge || o.phase === PHASE.toBrowser;
-  const can = (c) => !moving && o.commands.has(c);
+  const can = (c) => !switching(o) && o.commands.has(c);
   const t = st?.track || null;
   bar.classList.toggle("npbar-empty", !t);
   paintBridgeTrack(o);
@@ -729,10 +870,10 @@ function clockTime(iso) {
 function paintBridgeTrack(o) {
   const st = o.state;
   const t = st?.track || null;
-  clear(refs.title);
   if (!t) {
     paintArt(null);
-    refs.title.appendChild(document.createTextNode(st?.length > 0 ? "Stopped" : WORDS.nothing));
+    nameOpener("");
+    paintTitle(st?.length > 0 ? "Stopped" : WORDS.nothing, null, false);
     refs.sub.textContent = st?.length > 0 ? `${st.length} in the bridge's queue` : "";
     refs.chip.textContent = "";
     return;
@@ -742,9 +883,10 @@ function paintBridgeTrack(o) {
   // The heard entry's cover, its queue row's (B1021): unknown, an empty
   // square, until its row is read, and the mark where its row holds no
   // track, the catalog no longer having it.
-  paintArt(entry?.track ? { url: coverURL(entry.track, 500), albumId, album: t.album } : entry ? { url: null } : null);
+  paintArt(entry?.track ? { url: coverURL(entry.track, 500) } : entry ? { url: null } : null);
   const name = t.named ? (t.title || t.path) : (t.path || "A track this library does not name");
-  refs.title.appendChild(albumId ? link(`/album/${albumId}`, { text: name }) : document.createTextNode(name));
+  paintTitle(name, albumId, true);
+  nameOpener(name);
   refs.sub.textContent = [t.artist, t.album].filter(Boolean).join(" — ");
   refs.chip.textContent = signalChip(t, st.signal);
   refs.chip.title = dacDetails(o);
@@ -759,16 +901,15 @@ function dacDetails(o) {
 
 /**
  * The cover square, in both outputs (B1021): empty with no track, as the strip
- * has always drawn it; with one, its cover, linked to its album where its row
- * names one, or the mark the pages draw for an album without one. The image is
+ * has always drawn it; with one, its cover, or the mark the pages draw for an
+ * album without one. It holds no link since Now Playing (CON025): the opener
+ * over it opens /now, and the title is the album's link. The image is
  * replaced only when its URL changes, so a render that changes nothing keeps
- * it, while the link follows the album whatever the image does: a local cover
- * is named by its bytes, so two albums can share one URL. An image that fails
- * to load gives way to the mark and is not asked for again while the bar shows
- * that cover; once the bar has moved to another, an album's with none
- * included, the failed one is asked for again when the bar comes back to it.
- * No cover (no track, a row not read yet) is no move, so a failure holds
- * across it.
+ * it. An image that fails to load gives way to the mark and is not asked for
+ * again while the bar shows that cover; once the bar has moved to another, an
+ * album's with none included, the failed one is asked for again when the bar
+ * comes back to it. No cover (no track, a row not read yet) is no move, so a
+ * failure holds across it.
  */
 function paintArt(cover) {
   if (cover && cover.url !== refs.artFailed) refs.artFailed = null;
@@ -783,30 +924,16 @@ function paintArt(cover) {
     });
     refs.artImg = img;
   }
-  let top = refs.artImg;
-  if (top && cover.albumId) {
-    // The cover is the largest target in the bar, and it goes where the title
-    // beside it goes.
-    refs.artLink ||= link("/", { class: "np-art-link" });
-    refs.artLink.setAttribute("href", `/album/${cover.albumId}`);
-    refs.artLink.setAttribute("aria-label", `Go to ${cover.album || "album"}`);
-    if (refs.artLink.firstChild !== top) {
-      clear(refs.artLink);
-      refs.artLink.appendChild(top);
-    }
-    top = refs.artLink;
-  }
-  if (refs.art.firstChild !== top) {
+  if (refs.art.firstChild !== refs.artImg) {
     clear(refs.art);
-    if (top) refs.art.appendChild(top);
+    if (refs.artImg) refs.art.appendChild(refs.artImg);
   }
   refs.art.classList.toggle("cover-empty", !!cover && !refs.artImg);
 }
 
 function paintEmpty() {
   paintArt(null);
-  clear(refs.title);
-  refs.title.appendChild(document.createTextNode(WORDS.nothing));
+  paintTitle(WORDS.nothing, null, false);
   refs.sub.textContent = "";
   refs.chip.textContent = "";
 }
@@ -817,12 +944,12 @@ function paintTrack(s) {
   // A row the bridge's queue hydrated states its album's cover, an empty one
   // included (a queue this browser took from the bridge's player); any other
   // takes the cover the queue was started with (B1021).
-  paintArt({ url: t.artworkMBID !== undefined ? coverURL(t, 500) : s.albumArt, albumId: t.albumId, album: t.album });
-  clear(refs.title);
-  refs.title.appendChild(
-    t.albumId ? link(`/album/${t.albumId}`, { text: t.title || t.path })
-      : document.createTextNode(t.title || t.path));
-  refs.sub.textContent = t.artist || "";
+  paintArt({ url: t.artworkMBID !== undefined ? coverURL(t, 500) : s.albumArt });
+  const name = t.title || t.path;
+  paintTitle(name, t.albumId, true);
+  nameOpener(name);
+  // The artist and the album where the row supplies them (CON025).
+  refs.sub.textContent = [t.artist, t.album].filter(Boolean).join(" — ");
   refs.chip.textContent = formatChip(t);
 }
 
