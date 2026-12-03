@@ -40,8 +40,9 @@ const lastBackupCacheTTL = 30 * time.Second
 
 // backupListTimeout bounds one snapshot listing. Larger than
 // snapshotDBTimeout because this is filesystem work whose cost scales
-// with the number of retained snapshots — and with `backup.keep <= 0`
-// the create path skips Prune, so that number has no ceiling.
+// with the number of retained snapshots — and with a negative
+// `backup.keep` the prune deletes no snapshot (its orphan sweep still
+// runs; 0 is the default, 7), so that number has no ceiling.
 const backupListTimeout = 5 * time.Second
 
 // jobsScanner — the library scanner card. NextScanDue derives from the
@@ -452,8 +453,8 @@ func refusalOf[K ~string](status func() integrity.RefusalStatus[K], running bool
 // that inline — as this did — put unbounded, uncached filesystem work on a
 // hot polling path, right beside a database query the same handler was
 // careful to bound at 2s. It is also unbounded in the case that matters
-// most: with `backup.keep <= 0` the prune keeps every snapshot, so the
-// listing grows with them.
+// most: with a negative `backup.keep` (0 is the default, 7) the prune
+// keeps every snapshot, so the listing grows with them.
 //
 // The entry stands for lastBackupCacheTTL while the backups folder's
 // modification time is the one it was filled at, one stat a poll: a
