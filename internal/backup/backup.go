@@ -518,7 +518,9 @@ func Restore(snapshotDir string, dst Targets) error {
 // it looks at its snapshot. A restore refused at any step before its first
 // write leaves the destination as it was but for those two, where it made
 // them, and the install marker's lock file, where it took that lock and
-// found none. Then, before it touches anything else of the
+// found none, and the staging file a read its stop gave up was writing
+// (backlog B927), unless that read returns. Then, before it touches anything
+// else of the
 // destination, it takes the lock of the folder that holds the snapshot, the
 // one every verification, claim and prune of that folder takes (holdSource,
 // backlog B826), and holds it until it returns: so no prune removes the
@@ -550,8 +552,8 @@ func Restore(snapshotDir string, dst Targets) error {
 // to the end: so a writer that takes turns at the config (a library add, an
 // init) waits for the whole restore and then reads the restored file, and a
 // config another writer holds refuses the restore with nothing restored,
-// never half of it. Once it has read the snapshot, and before its first
-// write, it compares the config with the bytes its caller read (whose data
+// never half of it. Before it stages a copy, and again once it has read the
+// snapshot (all of it before its first write, backlog B927), it compares the config with the bytes its caller read (whose data
 // dir and TLS pair the targets came from) and with what the turn found, read
 // again (configStillAsRead): a config changed since, while the caller asked
 // for confirmation or after the turn's own read, or one whose name a link
@@ -614,11 +616,15 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 	// so no install is armed between the admission, the record and the
 	// replacement (backlog B653 PR 2a's third round). Let go at the latest as
 	// the restore returns.
-	if err := restoreMigrationHeld(snap, dst.ManifestDB, m.Files); err != nil {
+	if err := restoreMigrationHeld(ctx, snap, dst.ManifestDB, m.Files); err != nil {
+		return err
+	}
+	replaces, err := restoreReplacesDatabase(ctx, snap, dst.ManifestDB, m.Files)
+	if err != nil {
 		return err
 	}
 	var marker *updater.RestoreHold
-	if restoreReplacesDatabase(snap, dst.ManifestDB, m.Files) {
+	if replaces {
 		if marker, err = holdRestoreMarker(dst.ManifestDB); err != nil {
 			return err
 		}
@@ -671,23 +677,29 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 	// and an account that does not parse left a half-restored install
 	// (CodeRabbit on PR #1200).
 	var account []byte
-	accountRead := false
 	if dst.AdminAuth != "" && slices.Contains(m.Files, AdminAuthFileName) {
-		account, accountRead, err = signedOutAdminAuth(filepath.Join(snap, AdminAuthFileName))
+		account, err = readFirst(ctx, snap, "read", AdminAuthFileName, func(func(string)) ([]byte, error) {
+			out, _, err := signedOutAdminAuth(filepath.Join(snap, AdminAuthFileName))
+			return out, err
+		}, nil)
 		if err != nil {
 			return err
 		}
 	}
+	accountRead := account != nil
 	// The player's identity is read before the loop for the same reason:
 	// the manifest lists it last.
 	var playerUUID string
-	playerUUIDRead := false
 	if dst.PlayerUUID != "" && slices.Contains(m.Files, PlayerUUIDFileName) {
-		playerUUID, playerUUIDRead, err = snapshotPlayerUUID(filepath.Join(snap, PlayerUUIDFileName))
+		playerUUID, err = readFirst(ctx, snap, "read", PlayerUUIDFileName, func(func(string)) (string, error) {
+			id, _, err := snapshotPlayerUUID(filepath.Join(snap, PlayerUUIDFileName))
+			return id, err
+		}, nil)
 		if err != nil {
 			return err
 		}
 	}
+	playerUUIDRead := playerUUID != ""
 	// The player's DSD state is read before the loop as well, and written
 	// before it, after the identity: so a state the box cannot write durably
 	// (no directory barrier, as on Windows, or a data directory on storage
@@ -697,18 +709,16 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 	var dsdState []byte
 	dsdStateRead := false
 	if dst.PlayerDSD != "" && slices.Contains(m.Files, PlayerDSDFileName) {
-		data, err := readSnapshotFile(filepath.Join(snap, PlayerDSDFileName))
+		data, err := readFileFirst(ctx, snap, PlayerDSDFileName)
 		switch {
 		case errors.Is(err, os.ErrNotExist):
 		case err != nil:
-			return fmt.Errorf("restore %s: %w; nothing was restored", PlayerDSDFileName, err)
+			return err
 		default:
 			dsdState, dsdStateRead = data, true
 		}
 	}
-	if opts.beforeWrites != nil {
-		opts.beforeWrites()
-	}
+	// Compared before any copy is staged, and after the last read (B927).
 	if configTurn != nil {
 		if err := configStillAsRead(configTurn, opts.ConfigAsRead); err != nil {
 			return err
@@ -723,6 +733,66 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 	// snapshot holds both once its player has run.
 	if (playerUUIDRead || dsdStateRead) && !atomicwrite.HasDirectoryBarrier() {
 		return playerFilesNeedABarrier(m, playerUUIDRead, dsdStateRead)
+	}
+	// The reservation's snapshot half and its bound, whose refusals so come
+	// before the record and the seal's completion, nothing written.
+	var floor engine.Reservation
+	if playerUUIDRead {
+		floor, err = readFirst(ctx, snap, "read", engine.ReservationFileName, func(func(string)) (engine.Reservation, error) {
+			r, _, err := snapshotReservationFloor(snap, playerUUID, m)
+			return r, err
+		}, nil)
+		if err == nil {
+			floor, err = floorlessSnapshotBound(floor, slices.Contains(m.Files, engine.ReservationFileName), m)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	// Each file the loop writes stat'ed (bridge.db's by the admission), one
+	// not there skipped; bridge.yaml's bytes read; every other copy staged
+	// beside its target, removed on a return before its rename.
+	present := map[string]bool{ManifestDBFileName: replaces}
+	var configData []byte
+	staged := map[string]string{}
+	defer func() {
+		for _, tmp := range staged {
+			_ = os.Remove(tmp)
+		}
+	}()
+	for _, name := range m.Files {
+		if name != ManifestDBFileName && name != PlayerUUIDFileName && mapping[name] != "" {
+			err := statFirst(ctx, snap, name)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			present[name] = err == nil
+		}
+		srcPath, target := filepath.Join(snap, name), mapping[name]
+		switch {
+		case !present[name] || name == AdminAuthFileName:
+		case name == "bridge.yaml":
+			configData, err = readFileFirst(ctx, snap, name)
+		default:
+			var tmp string
+			if tmp, err = readFirst(ctx, snap, "stage", name, func(created func(string)) (string, error) {
+				return stageCopy(ctx, srcPath, target, "stage "+name, 0o600, created)
+			}, func(tmp string) { _ = os.Remove(tmp) }); err == nil {
+				staged[name] = tmp
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
+	// The last read has answered: the restore runs to its end from here.
+	if opts.beforeWrites != nil {
+		opts.beforeWrites()
+	}
+	if configTurn != nil {
+		if err := configStillAsRead(configTurn, opts.ConfigAsRead); err != nil {
+			return err
+		}
 	}
 	// The store change recorded in an armed install, whatever the snapshot's
 	// version, under the hold its admission took, once every check of the
@@ -752,7 +822,7 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 		if completionErr != nil {
 			return completionErr
 		}
-		if err := restorePlayerReservation(snap, dst.PlayerUUID, playerUUID, m, opts); err != nil {
+		if err := restorePlayerReservation(dst.PlayerUUID, playerUUID, floor, m, opts); err != nil {
 			return err
 		}
 		// A replacement identity must never expose this box's old entries,
@@ -788,20 +858,8 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 			continue
 		}
 		target, ok := mapping[name]
-		if !ok || target == "" {
+		if !ok || target == "" || !present[name] {
 			continue
-		}
-		srcPath := filepath.Join(snap, name)
-		if _, err := os.Stat(srcPath); errors.Is(err, os.ErrNotExist) {
-			continue
-		} else if err != nil {
-			// A non-ErrNotExist stat error (permission flap, transient
-			// I/O, symlink loop) MUST abort here — NOT fall through to
-			// the bridge.db block below, which removes the live -wal/-shm
-			// BEFORE copyFile and would then fail at its own os.Open,
-			// deleting the WAL for a source we never actually read. This
-			// mirrors Snapshot's non-ErrNotExist stat handling.
-			return fmt.Errorf("stat snapshot file %s: %w", name, err)
 		}
 		if name == "bridge.yaml" {
 			// Written in the restore's turn of the config file's lock, as
@@ -812,10 +870,7 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 			if opts.beforeConfig != nil {
 				opts.beforeConfig()
 			}
-			data, err := readSnapshotFile(srcPath)
-			if err == nil {
-				err = configTurn.SaveBytes(data)
-			}
+			err := configTurn.SaveBytes(configData)
 			if configMovedOn(err) {
 				return &partialRestoreError{path: dst.BridgeYAML, restored: restored,
 					unrestored: unrestoredFrom(m.Files[i:], mapping), err: err}
@@ -843,7 +898,7 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 			if !accountRead {
 				return fmt.Errorf("restore %s: the snapshot changed during the restore", AdminAuthFileName)
 			}
-			if err := writeFrom(target, bytes.NewReader(account), 0o600); err != nil {
+			if err := writeFrom(target, bytes.NewReader(account), mode); err != nil {
 				return fmt.Errorf("restore %s: %w", AdminAuthFileName, err)
 			}
 			restored = append(restored, name)
@@ -856,10 +911,12 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 			// disk belongs to the DB we're about to replace — SQLite
 			// would otherwise replay those stale frames onto the restored
 			// (older, different) main file on next open and corrupt it.
-			// Order is load-bearing: copyFile is an atomic temp+rename,
+			// Order is load-bearing: the copy is an atomic temp+rename,
 			// so removing WAL/SHM first means a crash in the gap leaves
 			// the OLD db with no wal (clean, restore just didn't finish —
 			// re-runnable) rather than NEW db + OLD wal (corruption).
+			// They go once the snapshot's database is staged whole (B927):
+			// a read of it that fails leaves both as they were.
 			// Restore requires the bridge stopped (docblock), so there is
 			// no concurrent writer. A non-ErrNotExist failure (permission,
 			// path-is-a-dir) must ABORT — proceeding would leave the stale
@@ -875,9 +932,10 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 				}
 			}
 		}
-		if err := copyFile(srcPath, target, mode); err != nil {
+		if err := atomicwrite.RenameWithRetry(staged[name], target); err != nil {
 			return fmt.Errorf("restore %s: %w", name, err)
 		}
+		delete(staged, name)
 		if name == ManifestDBFileName {
 			// The database is replaced: its epoch is owed (dbReplaced), and the
 			// install marker's lock goes now, before the epoch's open, which
@@ -937,16 +995,23 @@ func mintRestoredEpoch(target string, opts RestoreOptions) error {
 // lock file in the snapshot (backlog B653 PR 2a). The record every restore
 // of the database makes after it (recordRestoredStore) refuses under the
 // same hold whatever the snapshot's version; this refusal's words name the
-// migration.
-func restoreMigrationHeld(snapshotDir, dbTarget string, files []string) error {
+// migration. Its read of the version is given up on a stop (readFirst,
+// backlog B927), a refusal, never read as no migration pending.
+func restoreMigrationHeld(ctx context.Context, snapshotDir, dbTarget string, files []string) error {
 	if dbTarget == "" || !slices.Contains(files, ManifestDBFileName) {
 		return nil
 	}
-	current, err := snapshotUserVersion(filepath.Join(snapshotDir, ManifestDBFileName))
-	if err != nil {
-		return nil
+	current, err := readFirst(ctx, snapshotDir, "version", ManifestDBFileName, func(func(string)) (*int, error) {
+		v, err := snapshotUserVersion(filepath.Join(snapshotDir, ManifestDBFileName))
+		if err != nil {
+			return nil, nil
+		}
+		return &v, nil
+	}, nil)
+	if err != nil || current == nil {
+		return err
 	}
-	pending := manifest.PendingFrom(current)
+	pending := manifest.PendingFrom(*current)
 	if pending == 0 {
 		return nil
 	}
@@ -1687,6 +1752,19 @@ func readSnapshotFile(srcPath string) ([]byte, error) {
 	return data, err
 }
 
+// readFileFirst is a restore's readSnapshotFile of the snapshot's file name
+// before its first write, on readFirst's worker, refusing on any failure
+// (the file's absence too, which errors.Is still reads).
+func readFileFirst(ctx context.Context, snap, name string) ([]byte, error) {
+	return readFirst(ctx, snap, "read", name, func(func(string)) ([]byte, error) {
+		data, err := readSnapshotFile(filepath.Join(snap, name))
+		if err != nil {
+			err = fmt.Errorf("restore %s: %w; nothing was restored", name, err)
+		}
+		return data, err
+	}, nil)
+}
+
 // copyFile is an atomic byte-for-byte copy: write to `<dir>/.tmp-*`
 // then rename onto `dstPath`. The intermediate file is mode `mode`
 // so a power-loss after rename leaves the right perms.
@@ -1750,11 +1828,21 @@ func writeFromHashed(dstPath string, r io.Reader, mode os.FileMode) (int64, stri
 
 // writeFromHashedWithHook exposes the staged pathname immediately before chmod.
 func writeFromHashedWithHook(dstPath string, r io.Reader, mode os.FileMode, beforeMode func(string)) (int64, string, error) {
-	tmp, err := os.CreateTemp(filepath.Dir(dstPath), ".bridge-bak-*")
+	return stageHashed(filepath.Dir(dstPath), dstPath, dstPath, r, mode, beforeMode, nil)
+}
+
+// stageHashed is writeFromHashedWithHook staging r in dir, given ref's owner,
+// its name handed created (where set) as soon as it is made, and renamed over
+// commit unless that is "", a restore's stage (backlog B927).
+func stageHashed(dir, ref, commit string, r io.Reader, mode os.FileMode, beforeMode, created func(string)) (int64, string, error) {
+	tmp, err := os.CreateTemp(dir, ".bridge-bak-*")
 	if err != nil {
 		return 0, "", err
 	}
 	tmpName := tmp.Name()
+	if created != nil {
+		created(tmpName)
+	}
 	committed := false
 	defer func() {
 		if !committed {
@@ -1766,7 +1854,7 @@ func writeFromHashedWithHook(dstPath string, r io.Reader, mode os.FileMode, befo
 	defer func() { _ = tmp.Close() }()
 	// The owner of what this replaces (a restore's live file), or of the
 	// directory (a snapshot's copy): the service must read both.
-	if err := fsutil.KeepOwner(tmp, dstPath); err != nil {
+	if err := fsutil.KeepOwner(tmp, ref); err != nil {
 		return 0, "", err
 	}
 
@@ -1789,11 +1877,41 @@ func writeFromHashedWithHook(dstPath string, r io.Reader, mode os.FileMode, befo
 	if err := tmp.Close(); err != nil {
 		return 0, "", err
 	}
-	if err := atomicwrite.RenameWithRetry(tmpName, dstPath); err != nil {
-		return 0, "", err
+	if commit != "" {
+		if err := atomicwrite.RenameWithRetry(tmpName, commit); err != nil {
+			return 0, "", err
+		}
 	}
 	committed = true
 	return n, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// stageCopy is a restore's stage of the snapshot's file at srcPath (backlog
+// B927), renamed over dstPath at the file's turn: made in dstPath's directory
+// or, while that is not there, in its nearest ancestor that is (the same
+// filesystem), whose owner it takes, and read through an unpaced pacer
+// (dbFile), so that a stop ends it between two chunks.
+func stageCopy(ctx context.Context, srcPath, dstPath, step string, mode os.FileMode, created func(string)) (tmp string, err error) {
+	defer func() {
+		if err != nil {
+			tmp, err = "", fmt.Errorf("restore %s: %w; nothing was restored", filepath.Base(srcPath), err)
+		}
+	}()
+	var in *os.File
+	if err = atomicwrite.ReadWithRetryCtx(ctx, func() (err error) {
+		in, _, err = fsutil.OpenAsFile(srcPath)
+		return err
+	}); err != nil {
+		return "", err
+	}
+	defer in.Close()
+	dir, ref := filepath.Dir(dstPath), dstPath
+	for _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) && filepath.Dir(dir) != dir; _, err = os.Stat(dir) {
+		dir, ref = filepath.Dir(dir), dir
+	}
+	_, _, err = stageHashed(dir, ref, "", &dbFile{f: in, p: &pacer{ctx: ctx}}, mode,
+		func(string) { readStep(step, "staged") }, func(name string) { tmp = name; created(name) })
+	return tmp, err
 }
 
 // signedOutAdminAuth reads a snapshot's console account and returns it
