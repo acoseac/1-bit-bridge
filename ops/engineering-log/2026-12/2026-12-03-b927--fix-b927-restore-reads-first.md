@@ -3,8 +3,9 @@
 Branch `fix/b927-restore-reads-first`, from main 4e936338, two commits past 1de8a147; neither
 touches `internal/backup` or `cmd/bridge/backup.go`, so every line cited below at 1de8a147 is
 the same at 4e936338. Commits: 6b8c23d1 (the change and its tests), 59aef7a6 (one row of the
-stop table), and the commit that holds this record and the rule (`cli-serve.md`'s line after
-B826's restore entry, its long form at the end of `ops/History-rules-cli-serve.md`).
+stop table), 0ea6c8c7 (this record and the rule: `cli-serve.md`'s line after B826's restore
+entry, its long form at the end of `ops/History-rules-cli-serve.md`), a17482c3 (a file a
+manifest lists twice, staged once), and the commit that adds that one here.
 
 ### The sequence
 
@@ -61,7 +62,9 @@ directory is made at the file's turn as before, and the rename lands on the same
 worker only reads: into memory, or into its staging file, handed to the restore as soon as it
 is made. A stage handed over is the restore's, removed on any return before its rename (a later
 read's give-up or error, the config's refusal, the barrier's, a failed rename); one whose
-hand-over loses to a give-up is its worker's to remove.
+hand-over loses to a give-up is its worker's to remove. A file a damaged manifest lists twice
+is staged once and renamed once: before, it was copied twice; staged twice, its first stage
+would be left behind and its second rename would fail once the first had landed.
 
 The writes keep their order: the install marker's record, the seal's completion, the
 reservation's live half (the adoption, the floor's read, the jump, the durable raise), the
@@ -136,14 +139,15 @@ rows let the read go before the give-up: bridge.yaml's, the last read, and a sta
 `TestADatabaseThatCannotBeReadLeavesTheLiveOneAndItsSidecars` (the snapshot's `bridge.db` a
 directory), `TestARestoreStagesATargetWhoseDirectoryIsNotThereYet`,
 `TestAConfigChangedWhileTheDatabaseIsStagedRefusesTheRestore` and
-`TestAFloorlessSnapshotOfThisBridgeIsRefusedBeforeTheRestoresRecord` cover the rest;
+`TestAFloorlessSnapshotOfThisBridgeIsRefusedBeforeTheRestoresRecord` and
+`TestAManifestThatListsAFileTwiceRestoresItOnce` cover the rest;
 `requireUntouched` now also fails on a staging file left, so the config-turn refusals check it.
 cmd/bridge's `TestBridgeRestoreStoppedInItsDatabasesStageSaysWhatItLeaves` runs bridge restore
 as a process, its database's stage parked once written, and SIGINTs it: exit 1, the give-up's
 words naming the staging file, the data dir unchanged but for that file (lock files aside, made
 before the first read). No existing case asserted files written before a source error.
 
-Seven controls, each a `go test -overlay` over the commit's files, predicted before they ran:
+Eight controls, each a `go test -overlay` over the commit's files, predicted before they ran:
 the stage committed inside its worker turned the database stage's row red at its check after
 the late answer; the sidecars removed before the stage turned the unreadable database's case
 red on both; a wait with no context turned every row not let go early red, "the restore did not
@@ -151,4 +155,5 @@ give up"; the reservation's read moved after the record turned its row red on th
 record; the store's hold kept turned every row red at the other process's take; the check after
 each answer dropped turned bridge.yaml's row red (the restore wrote), and the early stage's
 row, whose refusal then came at the next read's own check, naming it; the floorless bound run
-where it was turned its case red on the marker's record and the seal.
+where it was turned its case red on the marker's record and the seal; the guard for a file
+listed twice removed turned its case red at the second rename.
