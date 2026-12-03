@@ -26,9 +26,11 @@ under the root's prefix. Windows refuses to look that name up, ERROR_INVALID_NAM
 it refuses a `?`, `*`, `"`, `<`, `>` or `|` in a name. `ResolveChecked`'s stat (386-399 at
 1de8a147) failed with neither not-exist nor ENOTDIR, so it returned the error, and
 `writeResolveError` (`internal/api/files.go` 757-775) answered 500 `internal` and logged an error.
-A temp path on a share (`\\host\share\…`) is another case: the `Clean` that ends `Join` folds the
-separators that lead it into one, the path is an ordinary name below the root, and the answer is
-404.
+A temp path on another volume form lands below the root otherwise: on a share (`\\host\share\…`)
+the `Clean` that ends `Join` folds the separators that lead it into one and the path is an
+ordinary name below the root, and a device path (`\\?\C:\…`) keeps its `?` below the root. That is
+reasoning, not a measurement, and the test asserts no status for those forms: its byte check
+proves only that the response omitted the outside file's marker.
 
 ### The rule
 
@@ -51,6 +53,11 @@ stats: one more stat, on that failure alone.
 B414's rule is unchanged: ENOTDIR stays the only widening of not found, and this maps to a bad
 path, never to not found.
 
+The residual: all the branch establishes is that Windows refused to look up a name below a root
+that stats, so a link below the root whose target Windows refuses, or a filesystem answering
+errno 123 for another cause, is answered 400 where it was 500, the operator's own broken link,
+which no client can play under either answer.
+
 ### Windows alone
 
 Refusing a drive-shaped name on every platform was weighed and refused:
@@ -58,7 +65,7 @@ Refusing a drive-shaped name on every platform was weighed and refused:
 - on Linux and macOS `X:` is a legal folder name, and a file below it is served as any other;
 - a file trashed from under such a folder (the trash's own check, `internal/trash/trash.go` 269,
   refuses a NUL and a backslash alone) would fail its restore, which resolves the origin again
-  (`restore.go` 430);
+  (`internal/trash/restore.go` 430);
 - a configured root named `X:` would be listed and stat'ed (`internal/api/files.go` 70 and 186)
   but refused when browsed.
 
@@ -76,7 +83,9 @@ ERROR_INVALID_NAME (naming the error where it does not), then that `ResolveCheck
 the drive case is a folder `C:` with a file below it. `TestARootWhoseNameWindowsRefusesStaysAnError`
 asks `Album/track.flac` below a root `<temp>\Mu?ic`: an error, neither `ErrBadPath` nor
 `ErrNotFound`, whichever step refuses it (the root's `filepath.Abs`, which the resolver keeps, or
-the stat). Both run on the Windows CI leg; on Linux, `go vet` for windows type-checks them.
+the stat). Both run on the Windows CI leg; on Linux, `go vet` for windows type-checks them. At
+e9d4d0cd the second states its premises and names the stat whose error it keeps (the last
+section).
 
 `TestWavPackMonkeysAudioAndCorrectionFilesAreServedAsTheyAre` (`internal/api/files_test.go`
 831-934):
@@ -86,7 +95,8 @@ the stat). Both run on the Windows CI leg; on Linux, `go vet` for windows type-c
   and a 10-byte body (`bytes=0-9`) could never hold the 17-byte marker, so the byte half was dead;
 - `C:\x\outside.wvc` answers 400 on Windows and 404 elsewhere (909-912, 920);
 - the host's own absolute path keeps its 404 off Windows, and on Windows the byte check alone, its
-  temp folder possibly a share's;
+  temp folder possibly a share's (at e9d4d0cd, 400 where its volume is a plain drive letter: the
+  last section);
 - a request for `/Artist/Packed/01 a.wv`, escaped with `url.PathEscape`, answers 200 and that
   file's bytes on every platform (896-902);
 - off Windows a file at `X:/what?.flac` is served as the other fixtures are, its downloads, a
@@ -118,9 +128,14 @@ each, an overlay touching nothing tracked. Every one as predicted:
 ### The near-clones, reported and not changed
 
 Each traced on Windows for `C:\x`, `C:/x` and `Artist/a?b` below a single root. In a multi-root
-library the first segment names no root, so `ErrUnknownRoot` answers before any stat, 400 on the
-routes that answer through `writeResolveError` and 404 on the upscale request's own mapping, before
-and after.
+library the answer turns on whether the first segment matches a configured root's basename
+(`fs.go` 280-284). Where it does not (`C:\x`, whose first segment is the whole value, `C:/x`, and
+`Artist/a?b` beside no root named `Artist`), `ErrUnknownRoot` answers before any stat, 400 on the
+routes that answer through `writeResolveError` and 404 on the upscale request's own mapping
+(`internal/api/upscale.go` 306-307), before and after. Where it does, as `Artist/a?b` beside a
+configured root named `Artist`, that root is chosen, the stat is reached, and every route answers
+as for a single root below: 500 before and 400 after, the upscale request included, and the
+console's player 404 throughout.
 
 - `/v1/download` and `/v1/read` (`files.go` 229-305; `/v1/read` with a valid `Range`, else 400
   `range_required` first): no routing row names these paths, so `ResolveChecked` runs: 500
@@ -130,13 +145,16 @@ and after.
   three, each being neither empty nor a lone root's name, so it changes no answer: 500 before, 400
   after.
 - `/v1/list` (67-156): 500 before, 400 after.
-- `/v1/lyrics` (`internal/api/lyrics.go` 104-136): 404 `lyrics_not_found` before any stat where
-  lyrics are off; else the track's `ResolveChecked` (114), 500 before and 400 after. The sidecar's
-  stat (56) runs only for a track that resolved, on a name the scanner found, and answers 410
-  `lyrics_stale` for any error, unchanged.
+- `/v1/lyrics` (`internal/api/lyrics.go` 104-136): it answers 404 `lyrics_not_found` before any
+  stat only while its store is nil (105), and serve wires the store unconditionally
+  (`cmd/bridge/main.go` 5004), so in production the requested track's `ResolveChecked` (114) is
+  reached: 500 before, 400 after. A failure resolving its stored sidecar (56) answers 410
+  `lyrics_stale`, unchanged; that stat runs only for a track that resolved, on a name the scanner
+  found.
 - `/v1/waveform` and `/v1/spectrum` (`lookupAnalysisForRequest`, `internal/api/waveform.go`
-  107-134): 404 `waveform_not_found` or `spectrum_not_found` where analysis is off; else 500
-  before, 400 after.
+  107-134): they answer 404 `waveform_not_found` or `spectrum_not_found` before the stat only
+  while the analysis store is nil (108), and serve wires it even with analysis disabled
+  (`cmd/bridge/main.go` 5003), so both reach the resolver: 500 before, 400 after.
 - the upscale request (`internal/api/upscale.go` 298-313): 503 where upscaling is off and 400 for
   an unknown kind, both before the stat; the body's backslashes become slashes (251), so `C:\x` is
   asked as `C:/x`; then its own mapping, 500 `internal` before and 400 `bad_request` after, all
@@ -159,3 +177,59 @@ On 000073bd: `go vet` of `./internal/fs/` and `./internal/api/` for linux, windo
 the release tags is clean, so the Windows test file type-checks; `internal/fs`'s tests and the
 route test pass on Linux. The runs on this record's own commit are in the branch's report: a
 record cannot hold the runs made on its own commit.
+
+### The query each row asks, the root test's premises and the comment
+
+Commit e9d4d0cd changes `internal/api/files_test.go`, `internal/fs/invalid_name_windows_test.go`
+and the comment above `ResolveChecked`, no production code line; the commit after it holds this
+section, the corrections above and the rules line's edit. Lines here are e9d4d0cd's.
+
+- The refused paths' requests (`files_test.go` 928-936). `url.QueryEscape` sent a space as `+`,
+  which `safeQuery` keeps as a `+` (`internal/api/query.go` 34-41), so a path holding a space was
+  asked as another path, and the host's temp path, held to the byte check alone on Windows, would
+  have probed nothing where it held one. Each row now sends
+  `strings.ReplaceAll(url.QueryEscape(path), "+", "%20")` and first requires `safeQuery` to read
+  exactly its path back from that query, the row's requests skipped otherwise (931-934); the
+  space-and-NUL row holds an `&` too (924), which `url.PathEscape` leaves unescaped. Red first,
+  with the check in place and the old encoding: `files_test.go:925: premise: the query
+  "path=Artist%2FPacked%2F01+a%26b.wv%00.flac" asks for "Artist/Packed/01+a&b.wv\x00.flac", not
+  "Artist/Packed/01 a&b.wv\x00.flac"`; green with the new one.
+- The host's temp path on Windows (911-916) expects 400 where `filepath.VolumeName` is exactly a
+  letter and a colon, as the `C:\x\outside.wvc` row does, and keeps the byte check alone for any
+  other volume form: a share, or a device path such as `\\?\C:` (Go's `VolumeName` takes any byte
+  before a colon as a drive, `internal/filepathlite/path_windows.go` 206-216 in Go 1.27.3). Off
+  Windows it stays 404.
+- `TestARootWhoseNameWindowsRefusesStaysAnError` (`invalid_name_windows_test.go` 41-71) states its
+  premises, each a `Fatalf`: the root's `filepath.Abs` succeeds (53), `Resolve` joins the child
+  below it (57), and Windows refuses the stat of the root and of the child alike (61). It then
+  requires the error kept to wrap ERROR_INVALID_NAME and to be neither `ErrBadPath` nor
+  `ErrNotFound` (65-66), and to be an `*os.PathError` naming the child (68-69): both stats wrap
+  the same errno, so only the path tells the child's stat from the root's.
+- The comment above `ResolveChecked` (`fs.go` 387-396) says what the guard establishes, the
+  residual under The rule; no code changed.
+
+Controls, predicted in writing before each ran, on e9d4d0cd, each restored and the tree checked
+byte-equal to the commit after it, every one as predicted:
+
+- the encoding switched to `url.PathEscape`: red, one message, `files_test.go:932: premise: the
+  query "path=Artist%2FPacked%2F01%20a&b.wv%00.flac" asks for "Artist/Packed/01 a", not
+  "Artist/Packed/01 a&b.wv\x00.flac"`;
+- the root test laid over on Linux as an untagged file (an overlay), EACCES standing in for
+  ERROR_INVALID_NAME, its root below a folder of mode 000, `isInvalidName`'s other-platform twin
+  answering a permission error: green at e9d4d0cd; with the root's stat taken out of the mapping,
+  red by both verdict assertions (66 and 69 in the Windows file); with the root's stat error
+  returned in place of the child's, red by the path assertion alone (69).
+
+What the Windows job is predicted to show at e9d4d0cd: `windows-latest` keeps its Go temp folder
+on a plain drive (`%TEMP%`, `C:\Users\RUNNER~1\AppData\Local\Temp`, `.github/workflows/gate.yml`
+709-710), so the host-path row expects 400 and gets it, `<root>\C:\Users\…` being refused at its
+`C:` below a root that stats; the root test is green, every premise holding. On a head without
+the root's stat it is red at 66, `ErrBadPath`, and at 69, which says why.
+
+Runs on e9d4d0cd's code: `go vet` and `go test -c` of `./internal/fs/` and `./internal/api/` for
+windows/amd64, the target of the PR's `windows-latest` leg (`.github/workflows/gate.yml` 654), are
+clean, and the two test binaries hold the new tests; on Linux, `go vet` of both packages is
+clean, `go test` of both once passed 840 tests and 739 subtests, none failed, one skipped
+(`TestResolveAcceptsFilesystemRootWindows`, Windows' alone), and `-race -count=3` passed 2,520 and
+2,217, three times as many, none failed, that one skipped each time (`internal/api` 424 s); `make
+fmt vet` is clean.
