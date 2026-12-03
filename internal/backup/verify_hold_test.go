@@ -395,13 +395,13 @@ func receiveWithin[T any](t *testing.T, ch <-chan T, bound time.Duration, what s
 // bounded, and required given up (backlog B872's second round: parked at
 // SQLite's open behind its deadline, it could end as a retry past its
 // deadline and pass all the same). Its give-up is timed as givenUpCheckOf
-// times one (backlog B1097): from the check's entry into its grace to the
-// worker's arrival at its write of INCOMPLETE, against the grace and the two
-// later steps' bounds, the read of its record, its veto, that write and the
-// read-back held at their gates, and those gates and the check's mark
-// required as it answers; timed from the launch, the bound took in the slot,
-// the lock and the two steps before the check, which their own bound, 1.3 s
-// from the lock, could give up before any check parked.
+// times one (backlog B1097), from the check's entry into its grace to the
+// worker's arrival at its held write of INCOMPLETE, against the grace and the
+// bounds of the two gated steps after it, which the arrival precedes: nothing
+// more. The read of its record, its veto, that write and the read-back are
+// held at their gates, the gates and the check's mark required as it answers,
+// its record's bytes unchanged once it has drained; timed from the launch, the
+// bound took in the slot, the lock and the two steps before the check.
 //
 // The retry past its deadline takes B886's arrangement (backlog B901): its
 // check alone is parked on its thread before it reads anything (parkCheckOf)
@@ -442,10 +442,11 @@ func TestAVetoThatStoodBeforeAVerificationStaysOverTheVERIFIEDItCarries(t *testi
 				t.Fatal("no veto stands beside the VERIFIED: the test did not reach the case")
 			}
 			ctx := context.Background()
-			// The check a given-up retry leaves parked, let go once it has
-			// answered, so its hold can end before the record is read.
+			// The check a given-up retry leaves parked, let go once it has answered so its
+			// hold can end before the record is read, and the record's bytes before it.
 			release := func() {}
 			var parked <-chan struct{}
+			var recordBefore []byte
 			const givenUpDeadline = 300 * time.Millisecond
 			// The retry past its deadline's park and grace, and what the
 			// test's end lets go before it joins the retry.
@@ -494,11 +495,12 @@ func TestAVetoThatStoodBeforeAVerificationStaysOverTheVERIFIEDItCarries(t *testi
 				grace := graceBegunOf(t, dir)
 				callers := joinBackupCallers(t, func() { release(); gate.FireAll() })
 				done := make(chan backup.Result, 1)
+				recordBefore = readBytes(t, filepath.Join(dir, backup.ManifestFile))
 				callers.start(func() {
 					r, err := backup.VerifySnapshot(ctx, dir, backup.VerifyOptions{Level: level})
 					done <- backup.Result{Verify: r, VerifyErr: err}
 				})
-				a := awaitParkedAndGivenUpAt(t, parked, gate, stepOfIncomplete, done, finishAnswer, grace.await(t, done), 3*(backup.StopWriteBound/2))
+				a := awaitParkedAndGivenUpAt(t, parked, gate, stepOfIncomplete, done, finishAnswer, grace.await(t, done), 3*(backup.StopWriteBound/2)) // the grace and the two gated steps' bounds from the grace's entry, nothing more
 				if !errors.Is(a.VerifyErr, backup.ErrCheckGivenUp) {
 					t.Fatalf("the retry answered %v, want its check given up: the test did not reach the case", a.VerifyErr)
 				}
@@ -544,6 +546,9 @@ func TestAVetoThatStoodBeforeAVerificationStaysOverTheVERIFIEDItCarries(t *testi
 			}
 			release()
 			awaitClean(t)
+			if recordBefore != nil && string(readBytes(t, filepath.Join(dir, backup.ManifestFile))) != string(recordBefore) {
+				t.Error("the record changed once the retry given up had drained: its recovery wrote over the VERIFIED it carries")
+			}
 			if !pathExists(t, filepath.Join(dir, backup.VetoFileName)) {
 				t.Error("the veto an earlier write left was removed over the VERIFIED the record carries")
 			}
@@ -575,11 +580,12 @@ func TestAVetoThatStoodBeforeAVerificationStaysOverTheVERIFIEDItCarries(t *testi
 // round: the call was made on the test's goroutine, waited for no park, and
 // had no bound of the test's). Its give-up is timed as givenUpCheckOf times
 // one (backlog B1097), from the check's entry into its grace to the worker's
-// arrival at its write of INCOMPLETE, against the grace and the two later
-// steps' bounds, never from the launch; its steps under the lock but the
-// check are held at their gates, the gates and the check's mark required as
-// it answers, and put back before the check that finishes, which keeps every
-// step's own bound.
+// arrival at its held write of INCOMPLETE, against the grace and the bounds
+// of the two gated steps after it, which the arrival precedes: nothing more.
+// Its steps under the lock but the check are held at their gates, the gates
+// and the check's mark required as it answers, its record's bytes unchanged
+// once it has drained, and the gates put back before the check that
+// finishes, which keeps every step's own bound.
 func TestARecheckGivenUpLeavesTheVetoItMade(t *testing.T) {
 	requireDirectorySync(t)
 	src := storeWithTracks(t, 20)
@@ -606,11 +612,12 @@ func TestARecheckGivenUpLeavesTheVetoItMade(t *testing.T) {
 	})
 	callers := joinBackupCallers(t, func() { p.release(); gate.FireAll() })
 	done := make(chan backup.Result, 1)
+	recordBefore := readBytes(t, filepath.Join(dir, backup.ManifestFile))
 	callers.start(func() {
 		res, err := backup.VerifySnapshot(context.Background(), dir, backup.VerifyOptions{})
 		done <- backup.Result{Verify: res, VerifyErr: err}
 	})
-	a := awaitParkedAndGivenUpAt(t, p.entered, gate, stepOfIncomplete, done, finishAnswer, grace.await(t, done), 3*(backup.StopWriteBound/2))
+	a := awaitParkedAndGivenUpAt(t, p.entered, gate, stepOfIncomplete, done, finishAnswer, grace.await(t, done), 3*(backup.StopWriteBound/2)) // the grace and the two gated steps' bounds from the grace's entry, nothing more
 	res, err := a.Verify, a.VerifyErr
 	if !errors.Is(err, backup.ErrCheckGivenUp) {
 		t.Fatalf("the recheck answered %v; want it given up", err)
@@ -624,6 +631,9 @@ func TestARecheckGivenUpLeavesTheVetoItMade(t *testing.T) {
 	}
 	p.release()
 	awaitClean(t)
+	if string(readBytes(t, filepath.Join(dir, backup.ManifestFile))) != string(recordBefore) {
+		t.Error("the record changed once the recheck given up had drained, over the VERIFIED it keeps")
+	}
 	if !vetoes() {
 		t.Error("the veto the recheck given up made was removed")
 	}
@@ -833,12 +843,13 @@ func TestARecheckWhereNoDirectoryCanBeSyncedChecksAndRecordsNothing(t *testing.T
 // them, which follows it at once, each as the worker recorded it
 // (StepGate.EnteredAt), never by the answer, which a held step leaves to the
 // host, or by when the test's goroutine saw it (awaitParkedAndGivenUpAt),
-// against the grace and the two held steps' bounds; the read of the record
-// before the check is held at its gate too (backlog B1097: timed from the
-// launch, the bound took in the slot, the lock and that read, which its own
-// bound could give up before any check parked); and each case requires how
-// far its write went and that its record was read back (Write, RecordRead,
-// ReadErr), which Recorded alone does not tell apart.
+// against the grace and the two held steps' bounds, which the arrival
+// precedes: nothing more; the read of the record before the check is held at
+// its gate too (backlog B1097: timed from the launch, the bound took in the
+// slot, the lock and that read, which its own bound could give up before any
+// check parked); and each case requires how far its write went and that its
+// record was read back (Write, RecordRead, ReadErr), which Recorded alone
+// does not tell apart.
 func TestAGivenUpVerificationReadsItsRecordBack(t *testing.T) {
 	for _, tc := range []string{"over a PENDING", "over a FAILED", "whose INCOMPLETE is not written"} {
 		t.Run(tc, func(t *testing.T) {
@@ -886,7 +897,7 @@ func TestAGivenUpVerificationReadsItsRecordBack(t *testing.T) {
 				res, err := backup.VerifySnapshot(context.Background(), dir, backup.VerifyOptions{})
 				done <- backup.Result{Verify: res, VerifyErr: err}
 			})
-			a := awaitParkedAndGivenUpAt(t, p.entered, gate, stepOfIncomplete, done, finishAnswer, grace.await(t, done), 3*(backup.StopWriteBound/2))
+			a := awaitParkedAndGivenUpAt(t, p.entered, gate, stepOfIncomplete, done, finishAnswer, grace.await(t, done), 3*(backup.StopWriteBound/2)) // the grace and the two gated steps' bounds from the grace's entry, nothing more
 			res, err := a.Verify, a.VerifyErr
 			if !errors.Is(err, backup.ErrCheckGivenUp) {
 				t.Fatalf("the verification answered %v, want it given up", err)

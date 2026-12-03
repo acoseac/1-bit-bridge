@@ -455,7 +455,7 @@ func backupsLockHeld(root string) (bool, error) {
 // give-up from its entry into its grace (graceBegunOf) to the arrival the
 // worker recorded, never from the launch or to the answer
 // (awaitParkedAndGivenUpAt), against the grace and the two held steps'
-// bounds (backlog B1097).
+// bounds, which the arrival precedes: nothing more (backlog B1097).
 func TestAnAbandonedCheckKeepsItsHoldsUntilItsCheckerEnds(t *testing.T) {
 	src := storeWithTracks(t, 5)
 	oldest := verifiedSnapshot(t, src)
@@ -483,7 +483,7 @@ func TestAnAbandonedCheckKeepsItsHoldsUntilItsCheckerEnds(t *testing.T) {
 	callers := joinBackupCallers(t, func() { release(); gate.FireAll(); unlock.release() })
 	done := make(chan backup.Result, 1)
 	callers.start(func() { done <- backup.FinishCapture(context.Background(), c, keepOne, backup.VerifyOptions{}) })
-	res := awaitParkedAndGivenUpAt(t, entered, gate, stepOfIncomplete, done, finishAnswer, grace.await(t, done), 3*(backup.StopWriteBound/2))
+	res := awaitParkedAndGivenUpAt(t, entered, gate, stepOfIncomplete, done, finishAnswer, grace.await(t, done), 3*(backup.StopWriteBound/2)) // the grace and the two gated steps' bounds from the grace's entry, nothing more
 	if !errors.Is(res.VerifyErr, backup.ErrCheckGivenUp) || !errors.Is(res.VerifyErr, context.DeadlineExceeded) {
 		t.Errorf("the verification answered %v, want its check given up at the deadline", res.VerifyErr)
 	}
@@ -684,11 +684,12 @@ func TestAVerificationBegunBeforeItsEndHookNeverRunsIt(t *testing.T) {
 // passed the case. With that order put back, the hold makes the second find
 // the first given up with no notice heard, and the case fails saying so. The
 // first's give-up is timed as givenUpCheckOf times one (backlog B1097): from
-// its check's entry into its grace to its worker's arrival at its write of
-// INCOMPLETE, against the grace and the two later steps' bounds, its steps
-// under the lock but the check held at their gates; timed from the lock's
-// let-go to the answer, the bound took in the next try of the lock, the read
-// before the check and the later steps' I/O.
+// its check's entry into its grace to its worker's arrival at its held write
+// of INCOMPLETE, against the grace and the bounds of the two gated steps after
+// it, which the arrival precedes: nothing more, its steps under the lock but
+// the check held at their gates; timed from the lock's let-go to the answer,
+// the bound took in the next try of the lock, the read before the check and
+// the later steps' I/O.
 func TestAVerificationWaitingItsTurnHearsOfACheckGivenUp(t *testing.T) {
 	first, err := backup.Snapshot(t.Context(), storeWithTracks(t, 5))
 	if err != nil {
@@ -754,7 +755,7 @@ func TestAVerificationWaitingItsTurnHearsOfACheckGivenUp(t *testing.T) {
 	// The first takes its lock at its next try, its deadline counted from it,
 	// and is given up while the second is held at its wait.
 	unlock()
-	err = awaitParkedAndGivenUpAt(t, entered, gate, stepOfIncomplete, firstDone, finishAnswer, grace.await(t, firstDone), 3*(backup.StopWriteBound/2)).VerifyErr
+	err = awaitParkedAndGivenUpAt(t, entered, gate, stepOfIncomplete, firstDone, finishAnswer, grace.await(t, firstDone), 3*(backup.StopWriteBound/2)).VerifyErr // the grace and the two gated steps' bounds from the grace's entry, nothing more
 	if !errors.Is(err, backup.ErrCheckGivenUp) {
 		t.Fatalf("the first verification answered %v, want its check given up", err)
 	}
