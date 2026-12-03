@@ -158,7 +158,8 @@ func requireLocksFree(t *testing.T, b *restorableBox) {
 func TestARestoreStoppedAtAReadThatDoesNotAnswerWritesNothing(t *testing.T) {
 	for _, tc := range []struct {
 		step, at string
-		// early lets the read go before the restore gives it up.
+		// early lets the read go before the restore gives it up: bridge.yaml's
+		// is the last read, which no later read's own check follows.
 		early bool
 	}{
 		{"version bridge.db", "begin", false},
@@ -168,7 +169,7 @@ func TestARestoreStoppedAtAReadThatDoesNotAnswerWritesNothing(t *testing.T) {
 		{"stat tokens.json", "begin", false},
 		{"stage bridge.db", "staged", false},
 		{"stage tokens.json", "staged", false},
-		{"read player-uuid", "begin", true},
+		{"read bridge.yaml", "begin", true},
 		{"stage server.key", "staged", true},
 	} {
 		t.Run(tc.step, func(t *testing.T) {
