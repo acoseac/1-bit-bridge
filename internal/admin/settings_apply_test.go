@@ -55,9 +55,19 @@ func TestEveryPatchFieldIsReported(t *testing.T) {
 		}
 	}
 
-	var resp settingsPatchResponse
+	// The console-LAN switch's field is saved alone (backlog B1106), so it
+	// goes in a request of its own, its report joined to the rest.
+	lan := map[string]any{"adminLANAddress": body["adminLANAddress"]}
+	delete(body, "adminLANAddress")
+	var resp, lanResp settingsPatchResponse
 	if code := doJSON(t, srv.Handler(), "PATCH", "/api/settings", body, &resp); code != 200 {
 		t.Fatalf("patch: %d", code)
+	}
+	if code := doJSON(t, srv.Handler(), "PATCH", "/api/settings", lan, &lanResp); code != 200 {
+		t.Fatalf("patch of adminLANAddress: %d", code)
+	}
+	for tag, f := range lanResp.Fields {
+		resp.Fields[tag] = f
 	}
 
 	for _, tag := range tags {

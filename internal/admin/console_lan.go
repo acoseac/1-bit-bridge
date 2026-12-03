@@ -1092,6 +1092,8 @@ const (
 	lanWhyPlatform = "This platform cannot hold the console to the interface of an address this box holds, so no address is offered."
 	lanWhyNone     = "This box holds no home-network address the console could open on, on an interface that is up."
 	lanWhyPort     = "The console's port changed since this page showed it: confirm the address again."
+	lanWhyStaged   = "bridge.yaml's console address, mode or owner is not the running bridge's: restart the bridge first."
+	lanWhyPartial  = "Windows' interface table was read without a row for every interface, so no address is offered: reload this page to read it again."
 )
 
 // consoleLANOffer is the switch judged by what the next start reads (backlog

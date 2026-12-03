@@ -385,15 +385,20 @@ func TestAnEquivalentSpellingIsTheSameAddress(t *testing.T) {
 }
 
 // TestTheSettingsPageWiresTheSwitch pins the Settings page's own wiring of
-// the switch, which the node runs call directly: initSettings wires it, and
-// Save's submit sends buildSettingsPayload's body, which carries no switch.
+// the switch, which the node runs call directly: initSettings wires it, Save's
+// submit sends buildSettingsPayload's body, which carries no switch, and once
+// the bridge has taken that save, Save draws the switch again with the redraw
+// the wiring hands it (F5).
 func TestTheSettingsPageWiresTheSwitch(t *testing.T) {
 	body := stripJSComments(extractJSFunction(t, readConsoleJS(t, "static/app.js"), "initSettings"))
-	for _, want := range []string{"wireConsoleLANSwitch();", "const body = buildSettingsPayload(form, fd, enrichBases);",
-		`await API.patch("/api/settings", body);`} {
+	for _, want := range []string{"const lanDraw = wireConsoleLANSwitch();", "const body = buildSettingsPayload(form, fd, enrichBases);",
+		`await API.patch("/api/settings", body);`, "void lanDraw?.();"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("initSettings has no %s", want)
 		}
+	}
+	if save, draw := strings.Index(body, `await API.patch("/api/settings", body);`), strings.Index(body, "void lanDraw?.();"); draw < save {
+		t.Error("Save draws the switch again before its save is taken")
 	}
 }
 
@@ -454,7 +459,7 @@ func TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff(t *testing.T) {
 	t.Run("none offered, unsupervised", func(t *testing.T) {
 		srv, cfgPath := newLANSwitchServer(t, "", "adminLANAddress: \""+lanSwitchA+"\"\n", lanSwitchBox())
 		got := runLANSwitch(t, srv, cfgPath, false, nil, []lanSwitchStep{{Kind: "check", On: false, Confirm: true}})
-		if s := got[0]; s.key(t).InFile() || s.On || !s.OnDisabled ||
+		if s := got[0]; s.key(t).InFile() || s.On || !s.OnDisabled || !s.ControlsHidden ||
 			!strings.Contains(s.Message, "Stop now is at the foot of this page; then start the bridge again") {
 			t.Errorf("off with none offered: %+v", s)
 		}
@@ -482,7 +487,8 @@ func TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff(t *testing.T) {
 			}
 			got := runLANSwitchOn(t, srv, cfgPath, state, nil, c.steps)
 			last := got[len(got)-1]
-			if last.On || !last.OnDisabled || !last.PickHidden || !reflect.DeepEqual(last.Options, []string{""}) || last.key(t).InFile() {
+			if last.On || !last.OnDisabled || !last.ControlsHidden || !last.PickHidden || !reflect.DeepEqual(last.Options, []string{""}) ||
+				last.key(t).InFile() {
 				t.Errorf("the switch after the last address went: %+v", last)
 			}
 			if len(got) > 1 && (len(got[0].Sent) != 0 || !strings.Contains(last.Message, "Save failed: "+lanWhyNone)) {
@@ -495,9 +501,14 @@ func TestAGoneAddressMovesToTheOneOfferedAndAnEmptyBoxStaysOff(t *testing.T) {
 // TestTheSwitchSavesThePortItConfirmed runs the switch under node: a page
 // drawn at the console's port 7789, whose port another tab then saved as
 // 7790, asks to have the bridge try the address at 7789, and that save is
-// refused in the one fixed sentence, nothing written; the switch, drawn again
-// from the bridge, then asks at 7790, and that save, carrying the port it
-// confirmed, is taken.
+// refused, nothing written, and the switch, drawn again from the bridge, is
+// withdrawn in the one fixed sentence: until the bridge restarts, the next
+// start's console is not the one running. Before the switch was offered only
+// where the next start's console is the one running (F5), the redrawn switch
+// asked again at 7790 and took that save: a save the running console's
+// listener does not yet answer at. And a save confirming a port the next start
+// does not use, a page another start of the bridge drew, is refused in its own
+// sentence.
 func TestTheSwitchSavesThePortItConfirmed(t *testing.T) {
 	srv, cfgPath := newLANSwitchServer(t, "", "", lanSwitchBox(lanSwitchA+"/24"))
 	state := lanSwitchPageState(t, pageOn(t, srv, "/settings", false), true)
@@ -507,16 +518,14 @@ func TestTheSwitchSavesThePortItConfirmed(t *testing.T) {
 	got := runLANSwitchOn(t, srv, cfgPath, state, nil, []lanSwitchStep{
 		{Kind: "pick", Address: lanSwitchA},
 		{Kind: "check", On: true, Confirm: true},
-		{Kind: "pick", Address: lanSwitchA},
-		{Kind: "check", On: true, Confirm: true},
 	})
 	if s := got[1]; !strings.Contains(strings.Join(s.Confirms, ""), "http://"+lanSwitchA+":7789") ||
-		!strings.Contains(s.Message, lanWhyPort) || s.key(t).InFile() || s.Port != "7790" {
-		t.Errorf("the save a stale port confirmed: %+v", s)
+		!strings.Contains(s.Message, lanWhyStaged) || s.key(t).InFile() || !s.ControlsHidden || !s.OnDisabled {
+		t.Errorf("the save the other tab's port left unconfirmed: %+v", s)
 	}
-	if s := got[3]; !strings.Contains(strings.Join(s.Confirms, ""), "http://"+lanSwitchA+":7790") ||
-		!strings.Contains(strings.Join(s.URLs, " "), "consoleLANPort=7790") ||
-		s.key(t) != (config.LANKey{State: config.LANKeyAddress, Address: lanSwitchA}) {
-		t.Errorf("the save the bridge's own port confirmed: %+v", s)
+	other, otherPath := newLANSwitchServer(t, "", "", lanSwitchBox(lanSwitchA+"/24"))
+	if got := lanSwitchPatchTo(t, other, nil, testConsoleHost, "", "/api/settings?consoleLANPort=7790",
+		map[string]any{"adminLANAddress": lanSwitchA}); !lanSwitchUnavailable(got, lanWhyPort) || lanSwitchKey(t, otherPath).InFile() {
+		t.Errorf("a save confirming a port the next start does not use: %+v", got)
 	}
 }

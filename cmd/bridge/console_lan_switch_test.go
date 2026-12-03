@@ -24,8 +24,8 @@ import (
 // what the next start does.
 
 // lanSwitchSave sends the switch's save, PATCH /api/settings with address,
-// to s's loopback socket, as the Settings page does, and answers the status
-// its report gives the field.
+// to s's loopback socket, as the Settings page does, confirming the console's
+// port, and answers the status its report gives the field.
 func lanSwitchSave(t *testing.T, s *lanServe, address string) string {
 	t.Helper()
 	ctx, cancel := lanWaitContext(s, serveGiveUpTime(t))
@@ -34,7 +34,8 @@ func lanSwitchSave(t *testing.T, s *lanServe, address string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, "http://"+s.admin+"/api/settings", bytes.NewReader(body))
+	_, port, _ := net.SplitHostPort(s.admin)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, "http://"+s.admin+"/api/settings?consoleLANPort="+port, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}

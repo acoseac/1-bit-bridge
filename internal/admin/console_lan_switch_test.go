@@ -53,14 +53,29 @@ func lanSwitchBox(addrs ...string) func() ([]consolelan.Interface, error) {
 // newLANSwitchServer is a loopback console whose file holds extra (an
 // adminLANAddress line, or nothing) beside newTestServer's settings, loaded
 // as serve's boot read loads it with BRIDGE_ADMIN_LAN_ADDRESS set to env ("",
-// which sets nothing, for none), over the box read reads.
+// which sets nothing, for none), over the box read reads and, on Windows, a
+// table that keeps the strong host model on each of its interfaces, as serve
+// hands the console its own (F7).
 func newLANSwitchServer(t *testing.T, env, extra string, read func() ([]consolelan.Interface, error)) (*Server, string) {
 	t.Helper()
 	t.Setenv("BRIDGE_ADMIN_LAN_ADDRESS", env)
 	srv, _, cfgPath := newTestServer(t)
-	srv.deps.ConsoleLANInterfaces = read
+	srv.deps.ConsoleLANInterfaces, srv.deps.ConsoleLANHostTable = read, lanSwitchStrongTable(read)
 	writePlayerConfig(t, srv, cfgPath, extra)
 	return srv, cfgPath
+}
+
+// lanSwitchStrongTable is a Windows interface table of a row for each
+// interface read lists, each keeping the strong host model.
+func lanSwitchStrongTable(read func() ([]consolelan.Interface, error)) func(bool) (consolelan.Table, error) {
+	return func(bool) (consolelan.Table, error) {
+		ifs, err := read()
+		var table consolelan.Table
+		for _, in := range ifs {
+			table = append(table, consolelan.Row{Index: in.Index})
+		}
+		return table, err
+	}
 }
 
 // lanSwitchKey is the file's adminLANAddress key as its bytes hold it now.
@@ -92,8 +107,16 @@ type lanSwitchAnswer struct {
 // lanSwitchPatch sends body as PATCH /api/settings on r's socket: through the
 // loopback socket from 127.0.0.1 under host, where lan is nil, else through
 // lan's home-network socket from a neighbour; origin, where not "", is the
-// Origin a browser's fetch sends.
+// Origin a browser's fetch sends. It confirms the console's port the page
+// shows now, as the page's switch does (lanSwitchPatchTo sends any other).
 func lanSwitchPatch(t *testing.T, srv *Server, lan *lanPolicy, host, origin string, body any) lanSwitchAnswer {
+	t.Helper()
+	_, port, _ := net.SplitHostPort(srv.deps.CfgHolder.Load().AdminAddress)
+	return lanSwitchPatchTo(t, srv, lan, host, origin, "/api/settings?consoleLANPort="+port, body)
+}
+
+// lanSwitchPatchTo is lanSwitchPatch to target, the path and its query.
+func lanSwitchPatchTo(t *testing.T, srv *Server, lan *lanPolicy, host, origin, target string, body any) lanSwitchAnswer {
 	t.Helper()
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -101,9 +124,9 @@ func lanSwitchPatch(t *testing.T, srv *Server, lan *lanPolicy, host, origin stri
 	}
 	var r *http.Request
 	if lan != nil {
-		r = lanRequest(lan, http.MethodPatch, "/api/settings", testLANPeer, host, strings.NewReader(string(raw)))
+		r = lanRequest(lan, http.MethodPatch, target, testLANPeer, host, strings.NewReader(string(raw)))
 	} else {
-		r = loopbackRequest(http.MethodPatch, "/api/settings", host, strings.NewReader(string(raw)))
+		r = loopbackRequest(http.MethodPatch, target, host, strings.NewReader(string(raw)))
 	}
 	r.Header.Set("Content-Type", "application/json")
 	if origin != "" {
@@ -402,9 +425,9 @@ func lanSwitchValueForms(v string) []string {
 
 // TestTheSwitchSaysWhenTheEnvironmentHoldsTheAddress: where
 // BRIDGE_ADMIN_LAN_ADDRESS or BRIDGE_ADMIN_ADDRESS holds a value, which the
-// next start reads over bridge.yaml, the switch cannot be moved and says so
-// in the one fixed sentence, whatever the file holds, and a save of it, on or
-// off, is refused with that sentence, nothing written; a save of another
+// next start reads over bridge.yaml, the switch is withdrawn, the page saying
+// the one fixed sentence alone whatever the file holds (F4), and a save of it,
+// on or off, is refused with that sentence, nothing written; a save of another
 // setting still writes the file's own line back; and a variable set to the
 // empty string sets nothing, as the loader reads it, so the switch is
 // offered.
@@ -433,10 +456,7 @@ func TestTheSwitchSaysWhenTheEnvironmentHoldsTheAddress(t *testing.T) {
 			if shown := lanSwitchGet(t, srv, nil, testConsoleHost); shown == nil || shown.Usable || shown.Status != lanWhyEnv {
 				t.Errorf("the switch: %+v", shown)
 			}
-			page := pageOn(t, srv, "/settings", false)
-			if st := lanSwitchPageState(t, page, true); st["disabled"] != true || !strings.Contains(html.UnescapeString(page), lanWhyEnv) {
-				t.Errorf("the page's switch: %v", st)
-			}
+			lanSwitchPageHasNoSwitch(t, srv, lanWhyEnv)
 			if got := lanSwitchPatch(t, srv, nil, testConsoleHost, "", map[string]any{"libraryName": "Renamed"}); got.code != http.StatusOK {
 				t.Fatalf("another setting's save: %+v", got)
 			}
@@ -642,12 +662,13 @@ function Option(text, value = text) {
 const input = JSON.parse(await (await import("node:fs/promises")).readFile(process.argv[2], "utf8"));
 const lanSwitchEls = new Map();
 const lanSwitchPage = [
+  lanSwitchEl("console-lan-controls", {}),
   lanSwitchEl("console-lan-on", { checked: input.page.on, disabled: input.page.disabled, dataset: { port: input.page.port } }),
   lanSwitchEl("console-lan-warning", { textContent: input.page.warning }),
   lanSwitchEl("console-lan-status", { className: "status", textContent: input.page.status }),
   lanSwitchEl("restart-btn", { hidden: true, dataset: { supervised: input.page.supervised } }),
 ];
-if (input.page.select) lanSwitchPage.push(lanSwitchEl("console-lan-address", { value: input.page.address }));
+if (input.page.select) lanSwitchPage.push(lanSwitchEl("console-lan-address", { value: input.page.address, hidden: input.page.selectHidden }));
 if (input.page.env) lanSwitchPage.push(lanSwitchEl("console-lan-env", { textContent: input.page.env }));
 for (const el of lanSwitchPage) lanSwitchEls.set(el.id, el);
 globalThis.document = { getElementById: (id) => lanSwitchEls.get(id) ?? null, activeElement: null, body: {} };
@@ -661,6 +682,8 @@ const lanSwitchSent = [];
 const lanSwitchURLs = [];
 let lanSwitchHold = null;
 let lanSwitchFail = false;
+let lanSwitchDrop = false;
+let lanSwitchGetFail = false;
 const lanSwitchFetch = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
   if (init?.body) {
@@ -671,13 +694,19 @@ globalThis.fetch = async (url, init) => {
         json: async () => ({ error: "save-config", message: "the save failed" }) };
     }
     if (lanSwitchHold) await lanSwitchHold;
+    if (lanSwitchDrop) {
+      await (await lanSwitchFetch(input.base + url, init)).text();
+      throw new TypeError("the answer was lost");
+    }
+  } else if (lanSwitchGetFail) {
+    throw new TypeError("the settings could not be read");
   }
   return lanSwitchFetch(input.base + url, init);
 };
 function lanSwitchChange(el) {
   return Promise.all((el.listeners.change || []).map((fn) => fn()));
 }
-wireConsoleLANSwitch();
+const lanDraw = wireConsoleLANSwitch();
 const on = lanSwitchEls.get("console-lan-on");
 const pick = lanSwitchEls.get("console-lan-address");
 const out = [];
@@ -687,6 +716,8 @@ for (const step of input.steps) {
   lanSwitchConfirms.length = 0;
   lanSwitchAnswer = step.confirm;
   lanSwitchFail = step.fail;
+  lanSwitchDrop = step.drop;
+  lanSwitchGetFail = step.getFail;
   let release = null;
   lanSwitchHold = step.hold ? new Promise((r) => { release = r; }) : null;
   let done;
@@ -696,6 +727,8 @@ for (const step of input.steps) {
   } else if (step.kind === "pick") {
     pick.value = step.address;
     done = lanSwitchChange(pick);
+  } else if (step.kind === "form") {
+    done = API.patch("/api/settings", step.body).then(() => lanDraw?.());
   } else {
     on.checked = input.stale.on;
     if (pick) pick.value = input.stale.address;
@@ -717,7 +750,8 @@ for (const step of input.steps) {
   const status = lanSwitchEls.get("console-lan-status");
   out.push({ sent: lanSwitchSent.map((b) => JSON.stringify(b)), urls: lanSwitchURLs.slice(), confirms: lanSwitchConfirms.slice(),
     on: on.checked, onDisabled: on.disabled, address: pick ? pick.value : "", pickHidden: pick ? pick.hidden : false,
-    options: pick ? pick.options.map((o) => o.value) : [], port: on.dataset.port, message: status.textContent, statusClass: status.className,
+    options: pick ? pick.options.map((o) => o.value) : [], port: on.dataset.port,
+    controlsHidden: lanSwitchEls.get("console-lan-controls").hidden, message: status.textContent, statusClass: status.className,
     restartShown: !lanSwitchEls.get("restart-btn").hidden, during,
     file: await (await import("node:fs/promises")).readFile(input.cfgPath, "utf8") });
 }
@@ -725,35 +759,44 @@ console.log(JSON.stringify(out));
 `
 
 // lanSwitchStep is one step of lanSwitchRun: a check of the switch (on or
-// off), a pick of an address, or a stale tab's Save ("save"); confirm is the
-// answer its confirmation gets; hold holds its PATCH until the step has read
-// the switch while it waits, setDuring what the select then shows; fail
-// answers its PATCH 500 without reaching the bridge.
+// off), a pick of an address, a stale tab's Save ("save"), or a Save on the
+// switch's own page ("form": body sent as the settings form's Save sends it,
+// then the redraw wireConsoleLANSwitch hands that Save); confirm is the answer
+// its confirmation gets; hold holds its PATCH until the step has read the
+// switch while it waits, setDuring what the select then shows; fail answers
+// its PATCH 500 without reaching the bridge, drop lets the PATCH reach the
+// bridge and loses its answer, and getFail fails every reading of the
+// settings the step makes.
 type lanSwitchStep struct {
-	Kind      string `json:"kind"`
-	On        bool   `json:"on"`
-	Address   string `json:"address"`
-	Confirm   bool   `json:"confirm"`
-	Hold      bool   `json:"hold"`
-	SetDuring string `json:"setDuring"`
-	Fail      bool   `json:"fail"`
+	Kind      string         `json:"kind"`
+	On        bool           `json:"on"`
+	Address   string         `json:"address"`
+	Confirm   bool           `json:"confirm"`
+	Hold      bool           `json:"hold"`
+	SetDuring string         `json:"setDuring"`
+	Fail      bool           `json:"fail"`
+	Drop      bool           `json:"drop"`
+	GetFail   bool           `json:"getFail"`
+	Body      map[string]any `json:"body,omitempty"`
 }
 
 // lanSwitchStepShown is what a step of lanSwitchRun printed.
 type lanSwitchStepShown struct {
-	Sent         []string `json:"sent"`
-	URLs         []string `json:"urls"`
-	Confirms     []string `json:"confirms"`
-	On           bool     `json:"on"`
-	OnDisabled   bool     `json:"onDisabled"`
-	Address      string   `json:"address"`
-	PickHidden   bool     `json:"pickHidden"`
-	Options      []string `json:"options"`
-	Port         string   `json:"port"`
-	Message      string   `json:"message"`
-	StatusClass  string   `json:"statusClass"`
-	RestartShown bool     `json:"restartShown"`
-	During       *struct {
+	Sent       []string `json:"sent"`
+	URLs       []string `json:"urls"`
+	Confirms   []string `json:"confirms"`
+	On         bool     `json:"on"`
+	OnDisabled bool     `json:"onDisabled"`
+	Address    string   `json:"address"`
+	PickHidden bool     `json:"pickHidden"`
+	Options    []string `json:"options"`
+	Port       string   `json:"port"`
+	// ControlsHidden is whether the switch's controls are withdrawn.
+	ControlsHidden bool   `json:"controlsHidden"`
+	Message        string `json:"message"`
+	StatusClass    string `json:"statusClass"`
+	RestartShown   bool   `json:"restartShown"`
+	During         *struct {
 		On   bool `json:"on"`
 		Pick bool `json:"pick"`
 		Sent int  `json:"sent"`
@@ -773,7 +816,8 @@ func (s lanSwitchStepShown) key(t *testing.T) config.LANKey {
 
 // lanSwitchPageState is the switch as a rendered page holds it, the state
 // lanSwitchRun starts from: on or off and disabled or not, its port, whether
-// it offers a select and the address selected there ("" the placeholder),
+// it offers a select, hidden or not, and the address selected there ("" the
+// placeholder),
 // the warning, the variable's words, the status line, and the restart
 // button's supervision.
 func lanSwitchPageState(t *testing.T, page string, supervised bool) map[string]any {
@@ -799,7 +843,8 @@ func lanSwitchPageState(t *testing.T, page string, supervised bool) map[string]a
 	}
 	return map[string]any{"on": strings.Contains(on, " checked"), "disabled": strings.Contains(on, " disabled"),
 		"port": lanSwitchAttrs(on)["data-port"], "select": sel != nil, "address": address,
-		"warning": text(`(?s)id="console-lan-warning">(.*?)</small>`), "env": text(`(?s)id="console-lan-env">(.*?)</p>`),
+		"selectHidden": regexp.MustCompile(`<label hidden>Its address on the home network`).MatchString(page),
+		"warning":      text(`(?s)id="console-lan-warning">(.*?)</small>`), "env": text(`(?s)id="console-lan-env">(.*?)</p>`),
 		"status": text(`(?s)id="console-lan-status">(.*?)</p>`), "supervised": strconv.FormatBool(supervised)}
 }
 

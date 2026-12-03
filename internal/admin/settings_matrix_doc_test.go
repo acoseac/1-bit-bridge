@@ -102,11 +102,14 @@ func TestMatrixDocMatchesWhatTheHandlerReports(t *testing.T) {
 			srv.deps.TriggerAutoOptimizeSweep = func() bool { return true }
 			srv.deps.TriggerCadenceRearm = func() {}
 			// The console-LAN switch's save takes only an address the box
-			// offers (backlog B1106): this box holds differentValueFor's.
+			// offers (backlog B1106): this box holds differentValueFor's, its
+			// Windows table keeping the strong host model, and the save
+			// confirms the console's port, as the page's switch does.
 			srv.deps.ConsoleLANInterfaces = lanSwitchBox("192.168.77.20/24")
+			srv.deps.ConsoleLANHostTable = lanSwitchStrongTable(srv.deps.ConsoleLANInterfaces)
 
 			var resp settingsPatchResponse
-			if code := doJSON(t, srv.Handler(), "PATCH", "/api/settings",
+			if code := doJSON(t, srv.Handler(), "PATCH", "/api/settings?consoleLANPort=7789",
 				map[string]any{field: newValue}, &resp); code != 200 {
 				t.Fatalf("patch %s=%v: %d", field, newValue, code)
 			}
