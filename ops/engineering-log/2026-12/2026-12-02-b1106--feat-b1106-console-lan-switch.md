@@ -8,7 +8,9 @@ Commit 33e5acd9 holds the tests of the switch offered only where it is simple an
 they drive, the commit after it that switch, its rule and the sections from "The switch
 offered only where it is simple" on. Commit 9ed822d5 holds the tests of the switch offered
 only where its state is the next start's and their seam, 3f9698e3 that switch, and the commit
-after it its rule and the sections from "The findings on 2c1dd320" on.
+after it its rule and the sections from "The findings on 2c1dd320" on; 59037856, f22b22f1 and
+3f8f24e0 follow from its controls and a reading of its code, e326883f names the last in the
+rule, and the commit after it adds the section on its runs.
 
 ### The request
 
@@ -499,22 +501,26 @@ Each says what 2c1dd320 did, the test that fails at 9ed822d5 (2c1dd320's behavio
 seam its tests drive, the two new reasons' sentences) by assertion, and the fix in 3f9698e3.
 
 - **F1** A save the bridge took, the reading of the settings after it failing, was drawn as
-  before it (`undo()`, `app.js:5305` at 2c1dd320): an on read as off. The switch now records
-  what the bridge took before that reading, undoes at once a refusal the bridge answered, and
-  draws itself from the reading, or, where it fails, keeps the taken save and says the page
-  could not read the settings again; a save whose answer was lost (no status: the bridge may
-  have taken it), its reading failing too, is said unknown and the switch withheld (its
-  controls hidden) until a reading answers. `TestATakenSaveStaysDrawnWhereSettingsCannotBeReadAgain`:
-  on and off with the reading failed, the real PATCH taken with its answer dropped and the
-  reading failed, and a reading that withdraws the switch.
+  before it (`undo()`, `app.js:5305` at 2c1dd320): an on read as off. The switch never undoes
+  a save the bridge took, undoes at once a refusal the bridge answered, and draws itself from
+  the reading, or, where it fails, keeps the taken save and says the page could not read the
+  settings again; a save whose answer was lost (no status: the bridge may have taken it), its
+  reading failing too, is said unknown and the switch withheld (its controls hidden) until a
+  reading answers; and a reading that fails never draws a withdrawn switch again (3f8f24e0).
+  `TestATakenSaveStaysDrawnWhereSettingsCannotBeReadAgain`: on and off with the reading failed,
+  a refusal with the reading failed (59037856), the real PATCH taken with its answer dropped and
+  the reading failed, and a reading that withdraws the switch.
 - **F2** An address saved with no confirmed port, or beside another setting in one request, was
   taken (`handlers_api.go:2984` at 2c1dd320 compared a port only where one was sent). The PATCH
   takes `adminLANAddress` only as its request's one member, judged by the members the request
   carried (a decode of the object as sent: the settings' own decode drops a member they lack and
   reads a null as none), and an address only with its confirmed port: 400 `validate`
-  otherwise, nothing written. `TestTheSwitchsSaveIsItsFieldAloneWithThePortItConfirmed`: no
-  port, an empty one, the old port beside a new `adminAddress`, an off beside port 0, a member
-  the settings lack, a null one and the field null, each 400, the file's bytes unchanged; a
+  otherwise, nothing written; each member is named as the decode matches it, whatever its case,
+  since 3f8f24e0: the field spelled `AdminLANAddress` beside a new `adminAddress` was taken
+  before it. `TestTheSwitchsSaveIsItsFieldAloneWithThePortItConfirmed`: no port, an empty one,
+  the old port beside a new `adminAddress`, an off beside port 0, a member the settings lack, a
+  null one, the field null, and the field named in another case beside a new `adminAddress` or
+  with no port (3f8f24e0), each 400, the file's bytes unchanged; a
   stale port 409; an off alone with no port taken; each success read back by the next start's
   load. The all-fields report test saves the field in a request of its own, and the matrix
   test, the admin helper and serve's helper confirm the console's port.
@@ -530,7 +536,8 @@ seam its tests drive, the two new reasons' sentences) by assertion, and the fix 
   controls inside `{{if .Usable}}`; the status said only where the switch can move).
   `TestTheSwitchSaysWhenTheEnvironmentHoldsTheAddress`, each variable; and
   `TestAPortZeroInstallIsOfferedNothingAndToldWhy` and `TestTheSwitchOffersTheBoxsOwnAddresses`,
-  changed with the fix.
+  changed with the fix, the second requiring since f22b22f1 that a withdrawn switch's status
+  say nothing of where the next start answers.
 - **F5** A bridge.yaml changed on disk to public mode, with no LAN key, drew the switch and the
   assurance that the next start answers locally. The judgment withdraws the switch where the
   next start's console is not the one running: public mode, the setting the control plane's,
@@ -544,7 +551,8 @@ seam its tests drive, the two new reasons' sentences) by assertion, and the fix 
   saved (it took a save at the new port before; changed on purpose, its comment says why), and
   a confirmed port a page from another start drew; and
   `TestASameTabSaveOfTheConsolesPortWithdrawsTheSwitchAtOnce`, the page's own Save drawing the
-  switch again as it lands, which `TestTheSettingsPageWiresTheSwitch` pins in `initSettings`.
+  switch again as it lands, and a later Save whose reading fails leaving it withdrawn
+  (3f8f24e0), which `TestTheSettingsPageWiresTheSwitch` pins in `initSettings`.
 - **F6** A failure the save's turn met before its callback was answered by reading bridge.yaml
   again after the lock (`handlers_api.go:3633` at 2c1dd320), so a file repaired in between read
   as the holder's error. The answer comes from the failure the turn returned: its read's
@@ -592,4 +600,51 @@ fail by assertion at 9ed822d5's tree from `git archive`, the three switch test f
 ### The budget, for the switch offered where its state is the next start's
 
 `git diff --numstat 2c1dd320` over the production Go, JavaScript and template, comments and blank
-lines counted: +89, −42, net +47, of a cap of +120 added and +50 net.
+lines counted: +91, −42, net +49, of a cap of +120 added and +50 net (+89 at 3f9698e3; 59037856
+drops a line, and 3f8f24e0 adds three).
+
+### Runs on the switch offered where its state is the next start's, e326883f
+
+The commit after it adds this section alone, so these runs are of the code it records.
+
+- **Negative controls**, twenty-eight, each an exact-once mutation of the committed files, the
+  failing tests predicted by name before the run, the bytes put back from memory and the tree
+  clean after each; every one went red where predicted, some also in the tests beside it that
+  read the same answer, none skipped: the address read from the raw key (F3); a staged public
+  mode, a staged control plane's setting, the next start's admin address not compared, and the
+  running address taken from the live holder in place of the boot's (F5); where the next start
+  answers said wherever an off is taken, and the switch drawn where it cannot move (F4); an
+  off-only switch not offered, the select shown with no choice, and the select drawn only with
+  choices (F9); the field taken beside other members, an address with no confirmed port, the
+  field null, a stale confirmed port taken, and the field matched by its exact name alone (F2);
+  the turn's read failure, a file found not decoding, a file left unloadable and a changed
+  deployment each keeping the holder's answer, every failure of the turn said in the switch's
+  sentence, and the read failure not marked in `internal/config` (F6); a refusal not undone, a
+  lost answer taken for a refusal, the switch never withdrawn on a redraw, and a failed reading
+  drawing a withdrawn switch again (F1); Save drawing the switch no more, and the wiring handing
+  Save no redraw (F5); a reading not whole said as an unread table (F8).
+- **Two controls needed a second run.** Where the next start answers said wherever an off is
+  taken first passed every test, since none read a withdrawn switch's status where the box
+  offers no address and the file holds no line; f22b22f1 asserts it, and the control then went
+  red. Every failure of the turn said in the switch's sentence first failed to build, its
+  mutation leaving a variable unused, which proves nothing; restated to compile, it went red.
+- **What followed the fix**: 59037856 drops the record of a taken save made before the reading
+  after it, which the redraw overwrites from the same controls, disabled until then, before
+  anything reads it, a line a control would have left green; and a reading of the code found two
+  more, which 3f8f24e0 fixes, each with its case red at f22b22f1 and a control: the member
+  matched by its exact name while the decode takes it in any case, and a failed reading drawing
+  a withdrawn switch again.
+- **The gate** in the build slot: `make fmt` changing nothing, `make vet`,
+  `GOOS=windows go vet ./internal/admin/ ./internal/config/ ./cmd/bridge/`, `go vet ./...` for
+  windows, darwin and linux/386, `make docs-check`, `make test P=8 TEST_PKGS='-count=1 ./...'`
+  with node on PATH (94 packages ok in 2,100 s; cmd/bridge 2,073 s, internal/admin 1,684 s),
+  and `make build-all` (34 s).
+- **`-race -count=20`** of the tests in the files these commits touched: internal/admin's 34
+  (the switch's four files, the matrix test and the all-fields report test) as four lanes of
+  five runs, 530 s each, cmd/bridge's 5 (the switch's serve tests and the writers' census) in
+  185 s, and internal/config's 54 (its console-LAN tests and the config lock's, Windows' aside) in
+  130 s, all ok.
+- **The rule's change**: `scripts/doc-split/verify_moves.py --base 3f9698e3` finds four blocks
+  gone, each rewritten by ec801356 (the rule's line, the History file's header and entry, and
+  the matrix table, whose `adminLANAddress` row changed), and none of the 38 phrases the
+  repository cites in instruction files broken.
