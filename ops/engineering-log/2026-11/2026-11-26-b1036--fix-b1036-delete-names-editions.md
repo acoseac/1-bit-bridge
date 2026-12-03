@@ -69,7 +69,7 @@ Controls, each predicted in a file before it ran, each an exact-once change of `
 
 ### Runs
 
-On e8c04b35, in one session of the shared build lock: formatting (no file rewritten), the static checks, the docs' check, and the album, edition and Delete wrappers (22 of the harness's) with the two edition Go tests and three of the console's source guards (`TestAppJSHasNoCallsToDeletedHelpers` among them) under the race detector once (27 tests, ok, 28.5 s). Outside it: the whole `internal/admin` package without the race detector, node on the path (ok, 386 s), cmd/bridge's citation, docblock and keeper guards, and the harness's 222 scenarios. The commit that adds this entry changes it alone; on it the docs' check and the citation guard ran again.
+On e8c04b35, in one session of the shared build lock: formatting (no file rewritten), the static checks, the docs' check, and the album, edition and Delete wrappers (22 of the harness's) with the two edition Go tests and three of the console's source guards (`TestAppJSHasNoCallsToDeletedHelpers` among them) under the race detector once (27 tests, ok, 28.5 s). Outside it: the whole `internal/admin` package without the race detector (ok, 386 s), cmd/bridge's citation, docblock and keeper guards, and the harness's 222 scenarios. The commit that adds this entry changes it alone; on it the docs' check and the citation guard ran again.
 
 ### Lines
 

@@ -2787,8 +2787,8 @@ func (l LibraryWatchConfig) EffectiveDebounceSeconds() int {
 // `bridge backup` / `bridge restore` work regardless of this section.
 // IntervalHours governs the in-process automatic schedule alone; Keep is
 // the retention every snapshot's prune applies: the ticker's, the
-// console's, and `bridge backup`'s unless its --keep is given (backlog
-// B1035).
+// console's unless its create request names its own keep, and `bridge
+// backup`'s unless its --keep is given (backlog B1035).
 //
 // Default state (section absent): IntervalHours=24, Keep=7 (one
 // snapshot per day, a week retained). Setting `intervalHours: 0`
@@ -2806,9 +2806,9 @@ type BackupConfig struct {
 	// >0 → cadence in hours (negative values rejected at Validate).
 	IntervalHours *int `yaml:"intervalHours,omitempty"`
 
-	// Keep is the maximum number of snapshots to retain after a
-	// rotation. Older snapshots beyond this count are deleted after each
-	// snapshot (bridge backup's --keep, where given, in its place). A
+	// Keep is N: each snapshot's prune keeps the newest N and what recovery
+	// needs, and deletes the older rest (bridge backup's --keep, or the
+	// console's create request's own keep, where given, in its place). A
 	// NEGATIVE value (e.g. `keep: -1`) disables pruning — the operator
 	// manages backup-disk usage by hand in that case (a negative value
 	// won't trip Validate).
