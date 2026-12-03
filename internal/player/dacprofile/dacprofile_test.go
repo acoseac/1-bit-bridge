@@ -405,9 +405,9 @@ func TestAnIOSOnlyRowMatchesNoUnit(t *testing.T) {
 	}
 	if i := slices.IndexFunc(db.Profiles, func(p Profile) bool { return p.ID == "fiio.btr17" }); i < 0 {
 		t.Error("the embedded database holds no fiio.btr17 row")
-	} else if p := db.Profiles[i]; len(p.Match) != 0 || p.Native != nil || p.Timing != nil {
-		t.Errorf("fiio.btr17 holds %d match alternatives, a native claim %v and a timing %v: it is iOS's row alone, with none of them",
-			len(p.Match), p.Native != nil, p.Timing != nil)
+	} else if p := db.Profiles[i]; p.Match == nil || len(p.Match) != 0 || p.Native != nil || p.Timing != nil {
+		t.Errorf("fiio.btr17 holds %d match alternatives (null: %v), a native claim %v and a timing %v: it is iOS's row alone, with an empty match and none of them",
+			len(p.Match), p.Match == nil, p.Native != nil, p.Timing != nil)
 	}
 	for _, u := range units {
 		if p, ok := db.Match(u); ok && iosOnly[p.ID] {
