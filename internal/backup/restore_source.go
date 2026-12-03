@@ -320,13 +320,12 @@ func awaitSourceWorker[T any](ctx context.Context, wait time.Duration, out <-cha
 	}
 }
 
-// readFirst is one read a restore makes of its snapshot before its first
-// write (backlog B927), named by verb and the file's name: read runs on a
-// worker that writes nothing of the destination but a staging file of its
-// own, handed staged once it is made. The restore waits for it until ctx ends,
-// then StopWriteBound more (awaitSourceWorker's shape, without its watchdog:
-// a large database read from a slow mount has no bound), and then gives up,
-// the worker's answer dropped once it comes (drop). A stop seen before the
+// readFirst is a restore's read (verb) of its snapshot's file name before its
+// first write (backlog B927), on a worker that writes nothing of the
+// destination but a staging file of its own, handed staged once made. The
+// restore waits until ctx ends, then StopWriteBound more (awaitSourceWorker's
+// shape, without its watchdog: a large database's read has no bound), then
+// gives up, the answer dropped once it comes (drop). A stop seen before the
 // read or right after its answer refuses alike, whatever it answered.
 func readFirst[T any](ctx context.Context, snap, verb, name string, read func(staged func(string)) (T, error), drop func(T)) (v T, err error) {
 	step := verb + " " + name

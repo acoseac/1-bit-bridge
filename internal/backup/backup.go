@@ -553,7 +553,8 @@ func Restore(snapshotDir string, dst Targets) error {
 // init) waits for the whole restore and then reads the restored file, and a
 // config another writer holds refuses the restore with nothing restored,
 // never half of it. Before it stages a copy, and again once it has read the
-// snapshot (all of it before its first write, backlog B927), it compares the config with the bytes its caller read (whose data
+// snapshot (all of it before its first write, backlog B927), it compares
+// the config with the bytes its caller read (whose data
 // dir and TLS pair the targets came from) and with what the turn found, read
 // again (configStillAsRead): a config changed since, while the caller asked
 // for confirmation or after the turn's own read, or one whose name a link
@@ -770,7 +771,7 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 		}
 		srcPath, target := filepath.Join(snap, name), mapping[name]
 		switch {
-		case !present[name] || name == AdminAuthFileName:
+		case !present[name] || name == AdminAuthFileName || staged[name] != "":
 		case name == "bridge.yaml":
 			configData, err = readFileFirst(ctx, snap, name)
 		default:
@@ -902,6 +903,9 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 				return fmt.Errorf("restore %s: %w", AdminAuthFileName, err)
 			}
 			restored = append(restored, name)
+			continue
+		}
+		if _, ok := staged[name]; !ok {
 			continue
 		}
 		if name == ManifestDBFileName {

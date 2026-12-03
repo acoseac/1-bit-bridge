@@ -341,3 +341,20 @@ func TestAFloorlessSnapshotOfThisBridgeIsRefusedBeforeTheRestoresRecord(t *testi
 		t.Error("the refused restore completed the player's seal")
 	}
 }
+
+// TestAManifestThatListsAFileTwiceRestoresItOnce: a file a damaged manifest
+// lists twice is staged once and renamed once, no staging file left (backlog
+// B927: a second stage would have been left behind, its rename failing).
+func TestAManifestThatListsAFileTwiceRestoresItOnce(t *testing.T) {
+	b := newReadsBox(t)
+	editManifest(t, b.snap, func(m map[string]any) { m["files"] = append(m["files"].([]any), "tokens.json") })
+	if err := backup.RestoreWithOptions(b.snap, b.targets, backup.RestoreOptions{Random: bytes.NewReader([]byte{0, 0, 7})}); err != nil {
+		t.Fatalf("a restore whose manifest lists tokens.json twice: %v", err)
+	}
+	if got, want := readBytes(t, b.src.TokensJSON), readBytes(t, filepath.Join(b.snap, "tokens.json")); !bytes.Equal(got, want) {
+		t.Errorf("tokens.json holds %q, want the snapshot's %q", got, want)
+	}
+	if left := stagingFiles(t, b.src.DataDir); len(left) != 0 {
+		t.Errorf("the restore left %v", left)
+	}
+}
