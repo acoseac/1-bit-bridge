@@ -110,9 +110,13 @@ func TestAStopWhileTheLocksOpenHangsReturnsWithinItsBoundAndTakesNoLockLate(t *t
 // TestAVerificationPastItsDeadlineReturnsWithItsCallerStillWaiting: the
 // deadline frees a check its context cannot reach (a read of a hung mount,
 // here a check whose thread does not return): the verification answers its
-// caller, whose own context never ends, within its deadline and half of
-// StopWriteBound, saying its check was given up (ErrCheckGivenUp, the
-// deadline's), and records INCOMPLETE (deadline). The check's thread ends,
+// caller, whose own context never ends, within what it budgets from its lock,
+// the deadline, the grace and the two later steps' bounds, saying its check
+// was given up (ErrCheckGivenUp, the deadline's), and records INCOMPLETE
+// (deadline). The bound is timed from the try that took the lock to the
+// call's return on its caller's goroutine (backlog B1097: timed from before
+// the launch to the test's receipt, against 2.3 s, it took in the slot, the
+// lock and the handoffs). The check's thread ends,
 // without a check, once the test lets it go, and the test joins the
 // verification's worker, which keeps this process's slot until then, before
 // it puts either seam back (backlog B653's third round). The outer-expiry
@@ -138,6 +142,16 @@ func TestAVerificationPastItsDeadlineReturnsWithItsCallerStillWaiting(t *testing
 				runtime.Goexit()
 			}
 		}))
+		// The deadline counts from the lock (verifyHeld), taken as the try of
+		// its file answers: the bound's start.
+		var locked atomic.Pointer[time.Time]
+		t.Cleanup(backup.SetTryLockBackupsForTest(func(f *os.File) error {
+			err := fsutil.TryLock(f)
+			if now := time.Now(); err == nil && filepath.Dir(f.Name()) == filepath.Dir(dir) {
+				locked.CompareAndSwap(nil, &now)
+			}
+			return err
+		}))
 		// Registered last, so run first: the thread let go and the worker
 		// joined before the seams are put back.
 		letGo := sync.OnceFunc(func() { close(hung) })
@@ -147,13 +161,23 @@ func TestAVerificationPastItsDeadlineReturnsWithItsCallerStillWaiting(t *testing
 		})
 		callers := joinBackupCallers(t, letGo)
 		done := make(chan error, 1)
-		start := time.Now()
+		var returned time.Time
 		callers.start(func() {
 			_, err := backup.VerifySnapshot(context.Background(), dir, backup.VerifyOptions{})
+			returned = time.Now()
 			done <- err
 		})
-		err = requireReturnedWithin(t, done, start, deadline+backup.StopWriteBound/2+time.Second, "a verification past its deadline")
-		<-entered
+		err = receiveWithin(t, done, time.Minute, "a verification past its deadline")
+		at := locked.Load()
+		if at == nil {
+			t.Fatal("the verification answered with its folder's lock never taken")
+		}
+		// What it budgets from the lock: the deadline, the grace and the two
+		// later steps' bounds, half of StopWriteBound each.
+		if took, bound := returned.Sub(*at), deadline+3*(backup.StopWriteBound/2); took > bound {
+			t.Errorf("a verification past its deadline returned %v after it took its lock; its bound is %v", took, bound)
+		}
+		awaitEntered(t, entered, "the park of the check")
 		if !errors.Is(err, backup.ErrCheckGivenUp) || !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("a verification past its deadline answered %v, want its check given up at the deadline", err)
 		}

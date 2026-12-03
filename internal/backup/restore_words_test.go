@@ -269,8 +269,11 @@ func TestEveryAdmissionRefusalNamesTheSnapshotAsItWasGiven(t *testing.T) {
 			src := storeWithTracks(t, 5)
 			c := captureT(t, src)
 			other := snapshotOf(t, src)
+			// Made first, so where no link can be made the case skips before
+			// givenUpCheckOf gives a check up.
+			given := throughALinkedFolder(t, other)
 			givenUpCheckOf(t, c)
-			return refusal{given: throughALinkedFolder(t, other), resolved: other, carries: heldBy(filepath.Base(c.Dir))}
+			return refusal{given: given, resolved: other, carries: heldBy(filepath.Base(c.Dir))}
 		}},
 		{"another process's hold given up, by its marker beside the lock it holds", func(t *testing.T) refusal {
 			src := storeWithTracks(t, 5)
