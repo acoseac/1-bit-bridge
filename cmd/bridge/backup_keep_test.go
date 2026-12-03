@@ -130,8 +130,9 @@ func TestBridgeBackupPrunesByTheConfigsRetention(t *testing.T) {
 // TestBridgeBackupsKeepOverridesTheConfig: --keep given on the command line
 // is the retention whatever the config says, its 0 or less retention off,
 // told by its presence and never by its value: --keep 2 over a backup.keep
-// of 5 keeps two, --keep 0 over 3 keeps all eight, --keep 7 over 3 keeps
-// seven, and --keep 2 over BRIDGE_BACKUP_KEEP's -1 keeps two.
+// of 5 keeps two, --keep 0 over 3 keeps all eight, and so does --keep -1,
+// --keep 7 over 3 keeps seven, and --keep 2 over BRIDGE_BACKUP_KEEP's -1
+// keeps two.
 func TestBridgeBackupsKeepOverridesTheConfig(t *testing.T) {
 	for _, tc := range []struct {
 		name, yaml, env, keep string
@@ -139,6 +140,7 @@ func TestBridgeBackupsKeepOverridesTheConfig(t *testing.T) {
 	}{
 		{name: "two over five", yaml: "backup:\n  keep: 5\n", keep: "2", kept: 2},
 		{name: "zero over three", yaml: "backup:\n  keep: 3\n", keep: "0", kept: 8},
+		{name: "minus one over three", yaml: "backup:\n  keep: 3\n", keep: "-1", kept: 8},
 		{name: "seven over three", yaml: "backup:\n  keep: 3\n", keep: "7", kept: 7},
 		{name: "two over the variable's off", env: "-1", keep: "2", kept: 2},
 	} {
