@@ -161,12 +161,17 @@ func TestTheSwitchIsOfferedOnlyWhereTheNextStartsConsoleIsTheOneRunning(t *testi
 // TestASameTabSaveOfTheConsolesPortWithdrawsTheSwitchAtOnce runs the switch
 // under node: a Save on its own page that moves the console's port draws the
 // switch again from the bridge as it lands, before another click: withdrawn,
-// the fixed sentence in its place (F5).
+// the fixed sentence in its place (F5); and a later Save whose reading fails
+// leaves it withdrawn.
 func TestASameTabSaveOfTheConsolesPortWithdrawsTheSwitchAtOnce(t *testing.T) {
 	srv, cfgPath := newLANSwitchServer(t, "", "", lanSwitchBox(lanSwitchA+"/24"))
-	got := runLANSwitch(t, srv, cfgPath, true, nil, []lanSwitchStep{{Kind: "form", Body: map[string]any{"adminAddress": "127.0.0.1:7790"}}})
+	got := runLANSwitch(t, srv, cfgPath, true, nil, []lanSwitchStep{{Kind: "form", Body: map[string]any{"adminAddress": "127.0.0.1:7790"}},
+		{Kind: "form", Body: map[string]any{"libraryName": "Renamed"}, GetFail: true}})
 	if s := got[0]; !s.ControlsHidden || !s.OnDisabled || !strings.Contains(s.Message, lanWhyStaged) || strings.Contains(s.Message, "on this machine only") {
 		t.Errorf("the switch after the Save: %+v", s)
+	}
+	if s := got[1]; !s.ControlsHidden || !s.OnDisabled || !strings.Contains(s.Message, "could not read the bridge's settings again") {
+		t.Errorf("the switch after a Save whose reading failed: %+v", s)
 	}
 }
 
@@ -205,7 +210,8 @@ func TestAnOffOnlySwitchDrawsTheAddressThatReturns(t *testing.T) {
 // console's port its page confirmed: an address with no port or an empty one,
 // the field beside another setting (the old port confirmed beside a new
 // adminAddress, an off beside port 0), beside a member the settings do not
-// have or a null one, and the field null are 400, nothing written; an address
+// have or a null one, the field null, and the field named in another case,
+// which the decode takes as it, are 400, nothing written; an address
 // whose confirmed port is not the next start's is 409 in the fixed sentence;
 // an off alone needs no port; and each save taken is what the next start
 // loads (F2).
@@ -227,6 +233,8 @@ func TestTheSwitchsSaveIsItsFieldAloneWithThePortItConfirmed(t *testing.T) {
 		{"an address beside a member the settings do not have", "?consoleLANPort=7789", map[string]any{"adminLANAddress": lanSwitchA, "noSuchSetting": 1}},
 		{"an address beside a null setting", "?consoleLANPort=7789", map[string]any{"adminLANAddress": lanSwitchA, "adminAddress": nil}},
 		{"the field null", "?consoleLANPort=7789", map[string]any{"adminLANAddress": nil}},
+		{"the field in another case beside a new adminAddress", "?consoleLANPort=7789", map[string]any{"AdminLANAddress": lanSwitchA, "adminAddress": "127.0.0.1:7790"}},
+		{"the field in another case with no port", "", map[string]any{"ADMINLANADDRESS": lanSwitchA}},
 	} {
 		if got := lanSwitchPatchTo(t, srv, nil, testConsoleHost, "", "/api/settings"+c.query, c.body); got.code != http.StatusBadRequest || got.err != "validate" {
 			t.Errorf("%s: %+v", c.name, got)

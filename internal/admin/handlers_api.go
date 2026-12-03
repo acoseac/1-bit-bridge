@@ -2838,12 +2838,15 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			"console, on its own machine or through an SSH tunnel to its port, opens or closes it on the home network; nothing was saved")
 		return
 	}
-	// The switch's save is its field alone, an address with the console's port its page confirmed (backlog
-	// B1106), judged by the members sent: the decode drops one the settings lack and reads a null as none.
-	if sent := map[string]json.RawMessage{}; json.Unmarshal(raw, &sent) == nil && sent["adminLANAddress"] != nil &&
-		(len(sent) != 1 || p.AdminLANAddress == nil || *p.AdminLANAddress != "" && r.URL.Query().Get("consoleLANPort") == "") {
-		writeError(w, http.StatusBadRequest, "validate", "adminLANAddress: the Settings switch saves it alone, an address with the console's port its page confirmed; nothing was saved")
-		return
+	// The switch's save is its field alone, an address with the console's port its page confirmed (backlog B1106), judged by
+	// the members sent, named as the decode matches them, whatever their case: it drops one the settings lack, a null as none.
+	sent := map[string]json.RawMessage{}
+	_ = json.Unmarshal(raw, &sent)
+	for name := range sent {
+		if strings.EqualFold(name, "adminLANAddress") && (len(sent) != 1 || p.AdminLANAddress == nil || *p.AdminLANAddress != "" && r.URL.Query().Get("consoleLANPort") == "") {
+			writeError(w, http.StatusBadRequest, "validate", "adminLANAddress: the Settings switch saves it alone, an address with the console's port its page confirmed; nothing was saved")
+			return
+		}
 	}
 
 	// An off of the update check's switch is decided and saved under the

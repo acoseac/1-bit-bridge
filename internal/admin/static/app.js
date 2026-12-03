@@ -5314,7 +5314,7 @@ function wireConsoleLANSwitch() {
     saved = { on: on.checked, at: pick ? pick.value : "" };
     showMsg(msg, kind, (text + " " + (now ? now.status : lost ? "Whether the bridge saved it is not known: reload this page."
       : "This page could not read the bridge's settings again: reload it.")).trim());
-    box.hidden = now ? !now.usable : lost;
+    box.hidden = now ? !now.usable : lost || box.hidden; // a reading that failed shows nothing again
     setDisabled(on, box.hidden);
     if (pick) setDisabled(pick, false);
   };
