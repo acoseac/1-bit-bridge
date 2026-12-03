@@ -154,6 +154,7 @@ func TestAVerificationPastItsDeadlineReturnsWithItsCallerStillWaiting(t *testing
 			}
 			return err
 		}))
+		grace := graceBegunOf(t, dir) // the check's grace entry, recorded on the worker; its timer kept
 		// Registered last, so run first: the thread let go and the worker
 		// joined before the seams are put back.
 		letGo := sync.OnceFunc(func() { close(hung) })
@@ -171,6 +172,11 @@ func TestAVerificationPastItsDeadlineReturnsWithItsCallerStillWaiting(t *testing
 			done <- err
 		})
 		err = receiveWithin(t, done, time.Minute, "a verification past its deadline")
+		select { // a launched check enters its grace before the answer; none means the read before it ended the run
+		case <-grace.begun:
+		default:
+			t.Fatalf("premise: the verification answered %v before any check entered its grace: its read of the snapshot's record did not end by early, or failed", err)
+		}
 		at := locked.Load()
 		if at == nil {
 			t.Fatal("the verification answered with its folder's lock never taken")
@@ -234,6 +240,13 @@ func TestAVerificationPastItsDeadlineReturnsWithItsCallerStillWaiting(t *testing
 		})
 		select {
 		case <-recovery.entered:
+		case r := <-done: // its caller answered: with the barrier reached both were ready; without it no check ran
+			select {
+			case <-recovery.entered:
+				done <- r
+			default:
+				t.Fatalf("premise: the verification answered %v before its worker reached the recovery barrier: its read of the snapshot's record did not end by early, or failed", r.VerifyErr)
+			}
 		case <-time.After(30 * time.Second):
 			t.Fatal("worker never reached the recovery barrier")
 		}
