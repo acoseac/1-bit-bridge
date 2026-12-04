@@ -17,8 +17,8 @@ this entry. Against `51b7fc68` the production files gain 62 lines and lose 23, i
   seek: no change event, so `keepFocus` never ran and the focus stayed on a control with no box.
   The bar follows each condition player.css hides a control of the bar's or Now Playing's by,
   `(max-width: 768px)`, `(max-width: 640px)`, `(any-pointer: coarse)` and `(hover: hover)`, each
-  change through `keepFocus`: the docked Queue's focus goes to More, the seek's to Play. In Chrome
-  159, touch, turned from 844x390 to 390x844, only `(max-width: 768px)` and `(max-width: 640px)`
+  change through `keepFocus`: the docked Queue's focus goes to More, the seek's to Play. In a
+  browser, touch, turned from 844x390 to 390x844, only `(max-width: 768px)` and `(max-width: 640px)`
   told a change; the one-row query, `(any-pointer: coarse)` and `(hover: hover)` stayed silent.
   At the base Chrome dropped the focus to the body (a focusout with no element after it, 1 to 2 ms
   after the queries' events), from the docked Queue and from Now Playing's seek; since, the focus
@@ -46,7 +46,7 @@ this entry. Against `51b7fc68` the production files gain 62 lines and lose 23, i
   panel, on its first live control, never on the covered button; Escape, heard from the entry or
   the panel, closes it and gives the focus to Queue; the focus leaving the open panel closes it, as
   the output menu's does, asked once the move has landed (a `setTimeout`), so a repaint that takes
-  out the entry holding the focus closes nothing: Chrome 159 tells a removed focused element's
+  out the entry holding the focus closes nothing: the browser tells a removed focused element's
   blur and focusout during `removeChild`, from the element still in place, with no element after
   it and the focus already on the body, which a check made at once reads as the focus leaving
   (the bar harness tells it so since `41fc951d`, and K13 below); and Queue's own press keeps
@@ -127,7 +127,7 @@ focusout closed the open panel, the focus then on Queue, and the two after it be
 
 ### In a browser
 
-Chrome 159, each build's console over the test library, the bridge's player simulated (its GET
+A browser, each build's console over the test library, the bridge's player simulated (its GET
 now and queue given fixed answers, its states sent as the event stream sends them), a touch
 screen's coarse pointer that does not hover, the window focused, three runs of each build, all
 three alike. `89f24f91` (the base's production files) and `df660cd1`:

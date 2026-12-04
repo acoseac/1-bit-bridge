@@ -95,8 +95,8 @@ entry. Against `26d676bd` the production files gain 102 lines and lose 29 (the f
 ### Not reproduced, fixed all the same
 
 **"A back/forward cache can show Now Playing again with its queue open."** A real cross-document
-round trip, `/stats` loaded, `/now` loaded, Queue opened, Back, Forward: Chromium (Chrome for
-Testing 159) and WebKit 27.2 loaded both returns afresh, every pageshow's `persisted` false, and
+round trip, `/stats` loaded, `/now` loaded, Queue opened, Back, Forward: Chromium and WebKit
+loaded both returns afresh, every pageshow's `persisted` false, and
 Chromium said why, verbatim: `MainResourceHasCacheControlNoStore`,
 `JsNetworkRequestReceivedCacheControlNoStoreResource`, `BrowsingInstanceNotSwapped`,
 `BackForwardCacheDisabledForDelegate`; WebKit restored no console page with no interception at
