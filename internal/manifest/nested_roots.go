@@ -3,6 +3,7 @@ package manifest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -364,6 +365,98 @@ func (s *Scanner) nestedRootsUnder(roots []string, root string) []nestedRoot {
 		}
 	}
 	return out
+}
+
+// NestedRootLinkError is CheckNestedRootLinks's refusal: the library root
+// Inner lies inside the root Outer through a link, both as configured, and
+// Replacement is Inner's folder spelled below Outer as configured.
+type NestedRootLinkError struct {
+	Inner, Outer, Replacement string
+}
+
+func (e *NestedRootLinkError) Error() string {
+	return fmt.Sprintf("library root %s is the folder %s inside library root %s through a link: configure it as %s",
+		e.Inner, e.Replacement, e.Outer, e.Replacement)
+}
+
+// CheckNestedRootLinks refuses library roots one of which lies inside another
+// through a link (backlog B796), checked before they are served, scanned or
+// added: nestedRootsUnder compares the roots as configured, so a walk of the
+// outer root spared nothing of the inner root's folder while its volume was
+// away, and reaped its tracks there, and a console write into the outer root
+// landed on the bare mount point. A pair is refused where the outer root's
+// folder is one of the inner root's resolved folders above it (os.SameFile)
+// and the inner root, as configured, is not the outer root as configured
+// joined with what lies below that folder (caseLook.under, as which root a
+// path is compares). Roots that resolve to one folder, and a root whose folder
+// cannot be told (physicalForm), are never refused; a link changed after the
+// check is not seen until the next one.
+func CheckNestedRootLinks(roots []string) error {
+	if len(roots) < 2 {
+		return nil
+	}
+	type form struct {
+		root, abs, phys string
+		info            fs.FileInfo
+	}
+	var forms []form
+	for _, r := range roots {
+		abs, err := filepath.Abs(r)
+		if err != nil {
+			continue
+		}
+		if phys, ok := physicalForm(abs); ok {
+			info, _ := os.Stat(phys)
+			forms = append(forms, form{r, abs, phys, info})
+		}
+	}
+	c := (&Scanner{}).caseLook()
+	for _, in := range forms {
+		for dir := filepath.Dir(in.phys); ; dir = filepath.Dir(dir) {
+			if info, err := os.Stat(dir); err == nil {
+				for _, out := range forms {
+					if out.info == nil || out.phys == in.phys || !os.SameFile(info, out.info) {
+						continue
+					}
+					tail, _ := filepath.Rel(dir, in.phys)
+					if _, ok := c.under(out.abs, in.abs, false); ok {
+						if rest, ok := c.under(filepath.Join(out.abs, tail), in.abs, false); ok && rest == "." {
+							continue
+						}
+					}
+					return &NestedRootLinkError{Inner: in.root, Outer: out.root, Replacement: filepath.Join(out.abs, tail)}
+				}
+			}
+			if filepath.Dir(dir) == dir {
+				break
+			}
+		}
+	}
+	return nil
+}
+
+// physicalForm is abs with its links resolved (fsutil.ResolveLinks), or, where
+// abs is not there, the nearest folder above it that resolves with the names
+// below it kept, only where the first of those is not there (os.Lstat): a link
+// to nothing, or any other failure, leaves abs's folder unknown (false).
+// fsutil.EvalSymlinksOrClean keeps the names on any error, which proves no
+// absence.
+func physicalForm(abs string) (string, bool) {
+	if p, err := fsutil.ResolveLinks(abs); err == nil {
+		return p, true
+	}
+	for cur, below := abs, ""; filepath.Dir(cur) != cur; cur = filepath.Dir(cur) {
+		below = filepath.Join(filepath.Base(cur), below)
+		dir, err := fsutil.ResolveLinks(filepath.Dir(cur))
+		if err != nil {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(dir, filepath.Base(cur))); errors.Is(err, fs.ErrNotExist) {
+			return filepath.Join(dir, below), true
+		}
+		return "", false
+	}
+	return "", false
 }
 
 // nestedPass is the folders of nested roots a walk passes over.

@@ -415,7 +415,8 @@ func buildDoctorDepsRun(ctx context.Context, cfgPath, typed string, absentIsPreS
 			// An install of this version that awaits its confirmation (backlog
 			// B660), from the marker in that data dir, for the CLI and the
 			// console alike.
-			d.InstallProbation = doctorInstallProbation(cfg.DataDir)
+			// And serve's refusal of the roots in effect after it (backlog B796).
+			d.InstallProbation = withNestedRootLinks(doctorInstallProbation(cfg.DataDir), run, cfg.LibraryRoots)
 			// The newest snapshot written and the newest whose database is
 			// verified, from their manifests (backlog B653).
 			d.Backups = doctorBackups(cfg)
@@ -693,6 +694,29 @@ func loadDoctorConfig(ctx context.Context, run *doctor.ProbeRun, path string) (c
 		return nil, roots, &doctor.UnfinishedLoadError{Wait: wait}
 	}
 	return got.cfg, nil, got.err
+}
+
+// nestedRootLinkSteps is what serve, bridge scan and bridge doctor say to do
+// with the change manifest.CheckNestedRootLinks names (backlog B796).
+const nestedRootLinkSteps = "stop the bridge, then make that change in place in the library roots in effect (BRIDGE_LIBRARY_ROOTS " +
+	"where it is set and not empty, which overrides bridge.yaml), keeping the number of roots and the root's folder name; " +
+	"where directMedia.enabled is on and directMedia.libraryRoot names that root, set it to match exactly; while the " +
+	"volume is not mounted, move any upload that landed in that folder outside both roots, keeping it; and before the " +
+	"bridge starts again, check that the volume is mounted there with its tracks"
+
+// withNestedRootLinks is next's lines and the nested-root-links line: serve's
+// refusal of roots, run as a work of run on them, its fail naming the change.
+func withNestedRootLinks(next func(context.Context) []doctor.Check, run *doctor.ProbeRun, roots []string) func(context.Context) []doctor.Check {
+	return func(ctx context.Context) []doctor.Check {
+		err, wait := doctor.Bounded(ctx, run, "nested-root-links\x00"+strings.Join(roots, "\x00"), func() error { return manifest.CheckNestedRootLinks(roots) })
+		switch {
+		case !wait.Answered():
+			return append(next(ctx), doctor.Check{Name: "nested-root-links", Status: doctor.Warn, Summary: "not checked: a library root did not answer in time"})
+		case err != nil:
+			return append(next(ctx), doctor.Check{Name: "nested-root-links", Status: doctor.Fail, Summary: err.Error(), Hint: nestedRootLinkSteps})
+		}
+		return next(ctx)
+	}
 }
 
 // doctorConfigKey is the key of the doctor's load of the config at path,

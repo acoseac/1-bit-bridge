@@ -1918,7 +1918,9 @@ const (
 	errMsgRootNotFound     = "there is no folder at that path on this machine: check it, and type the folder's absolute path"
 	errMsgRootNotPermitted = "the bridge is not allowed to reach that folder: give the user the bridge runs as " +
 		"permission to open each folder on the way to it, then add it again"
-	errMsgRootNotAFolder = "that path names a file, not a folder: type the path of the folder that holds the music"
+	errMsgRootNotAFolder   = "that path names a file, not a folder: type the path of the folder that holds the music"
+	errMsgRootThroughALink = "the library roots would then hold one folder inside another through a link, which the scans would index " +
+		"twice and could drop from the library while a volume is away, so nothing was added: add the inner folder by its path inside the outer root"
 )
 
 // rootStatRefusal is what the console says of err, the stat of a root it was
@@ -2010,6 +2012,11 @@ func (s *Server) apiRootsAdd(w http.ResponseWriter, r *http.Request) {
 	newList := append(append([]string(nil), current...), abs)
 	if err := bridgefs.ValidateRoots(newList); err != nil {
 		writeError(w, http.StatusConflict, "basename-collision", rootBasenameCollision(abs, current))
+		return
+	}
+	// A root inside another through a link (backlog B796), in fixed words.
+	if manifest.CheckNestedRootLinks(newList) != nil {
+		writeError(w, http.StatusConflict, "nested-through-link", errMsgRootThroughALink)
 		return
 	}
 
