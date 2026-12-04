@@ -500,6 +500,39 @@ var additions = declared{
 			Failed:    []failed{{Rate: "dsd512", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-03")}}},
 			Statement: statement{Case: "dop", UpTo: ptr("dsd256"), Source: &source{Kind: "maker", Date: ptr("2026-12-03")}},
 		},
+	}, {
+		// The FiiO BTR15 (B1143), from its wizard submission of 2026-12-04
+		// (app 2.3 (18), iOS 27.2.1, its port USBAudio, not classed as
+		// Headphones) by the iOS procedure's rules, and FiiO's BTR15 parameters
+		// page read that day: DSD64 and DSD128 heard, 3 of 3 attempts at each
+		// at the lock proxy at iOS volume 0.3; DSD256 refused on every attempt,
+		// its 705.6 kHz carrier not negotiated; DSD512, never attempted, its
+		// 1411.2 kHz carrier asked in the PCM sweep and 384 kHz negotiated,
+		// refused, a failure from the submission held apart from FiiO's
+		// statement, which would refuse DSD512 by itself; so DSD128 its legacy
+		// ceiling; every PCM rate from 44.1 to 384 kHz negotiated exactly, so
+		// 384 kHz, the submitter's 32 bits FiiO's USB figure too (PCM: support
+		// up to 384KHz/32bit); a volume control of its own that the iOS slider
+		// does not move, and DoP held below iOS maximum with the tone heard, so
+		// the volume unknown; every time null: the IO buffer not granted at
+		// 384 kHz, the settle, the PCM entry and the cold start each clean
+		// within its iOS default, and the transition cushion unset, no clicks
+		// heard; and FiiO's DSD256 (DSD: Support up to DSD256), a figure that
+		// names no transport, dated the day it was read.
+		ID: "fiio.btr15", Name: "FiiO BTR15", Maker: "FiiO", LegacyPatterns: []string{"FIIO BTR15"},
+		LegacyCeiling: "dsd128", PCM: dacprofile.IOSPCM{MaxRateHz: 384000, BitDepth: 32}, VolumeTopology: "unknown",
+		NameKeys: nameKeys{PortNames: []string{"FIIO BTR15 "}, Tokens: []string{"FIIO BTR15"}, ExcludedTokens: []string{}, Scope: "model"},
+		Evidence: evidence{
+			Heard: []heard{
+				{Rate: "dsd64", Source: source{Kind: "submission", Date: ptr("2026-12-04")}},
+				{Rate: "dsd128", Source: source{Kind: "submission", Date: ptr("2026-12-04")}},
+			},
+			Failed: []failed{
+				{Rate: "dsd256", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-04")}},
+				{Rate: "dsd512", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-04")}},
+			},
+			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd256"), Source: &source{Kind: "maker", Date: ptr("2026-12-04")}},
+		},
 	}},
 	// The name iOS reported for each added row's port, verbatim, with a
 	// trailing space and in two other cases: the ZH3's, and the Magic-ARC's;
@@ -509,7 +542,8 @@ var additions = declared{
 	// disagreement its strict-only declaration permits; in three other cases;
 	// and its siblings' names, which neither matcher answers with a row; then
 	// the BTR17's, verbatim with its one trailing space and trimmed, each its
-	// row's exact match, and in two other cases, each its row's by the token.
+	// row's exact match, and in two other cases, each its row's by the token;
+	// and the BTR15's the same way.
 	names: slices.Concat([]corpusName{
 		{Name: "Fosi Audio ZH3", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
 		{Name: "Fosi Audio ZH3 ", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
@@ -526,6 +560,10 @@ var additions = declared{
 		{Name: "FIIO BTR17", Live: ptr("fiio.btr17"), Strict: known("fiio.btr17", "exact")},
 		{Name: "fiio btr17", Live: ptr("fiio.btr17"), Strict: known("fiio.btr17", "token")},
 		{Name: "FiiO BTR17", Live: ptr("fiio.btr17"), Strict: known("fiio.btr17", "token")},
+		{Name: "FIIO BTR15 ", Live: ptr("fiio.btr15"), Strict: known("fiio.btr15", "exact")},
+		{Name: "FIIO BTR15", Live: ptr("fiio.btr15"), Strict: known("fiio.btr15", "exact")},
+		{Name: "fiio btr15", Live: ptr("fiio.btr15"), Strict: known("fiio.btr15", "token")},
+		{Name: "FiiO BTR15", Live: ptr("fiio.btr15"), Strict: known("fiio.btr15", "token")},
 	}),
 	// Fosi Audio's products that take USB audio from a host, as its store
 	// listed them on 2026-11-19, each named as the ZH3 names itself; then
@@ -555,13 +593,14 @@ var kiwiEarsSiblings = noMatch("AD1 Pro", "Allegro", "Allegro Mini", "Allegro Na
 	"Kiwi Ears Coda", "Kiwi Ears Stardust", "B-Media Chorus", "Belle", "S-link", "S-Link-Typec-0.78-Mic")
 
 // fiioBTRSiblings are FiiO's other BTR models that take USB audio from a host
-// (B1116): the BTR25, BTR15, BTR13, BTR7 and BTR3K, as fiio.com listed its
-// BTR line on 2026-12-03 (the BTR11's USB port charges it alone), and the
-// BTR5, a model FiiO no longer lists, each named as the BTR17 names itself,
-// FiiO's name and the model's. Only the BTR15's name has been seen reported,
-// by a public Linux hardware probe; the others are inferred from that naming.
-// No row may reach one, by either matcher.
-var fiioBTRSiblings = noMatch("FIIO BTR25", "FIIO BTR15", "FIIO BTR13", "FIIO BTR7", "FIIO BTR5", "FIIO BTR3K")
+// and have no row of their own (B1116): the BTR25, BTR13, BTR7 and BTR3K, as
+// fiio.com listed its BTR line on 2026-12-03 (the BTR11's USB port charges it
+// alone), and the BTR5, a model FiiO no longer lists, each named as the BTR17
+// and the BTR15 name themselves, FiiO's name and the model's. None of these
+// names has been seen reported: each is inferred from that naming. The BTR15,
+// the one whose name a public Linux hardware probe had shown, left them when
+// its row came (B1143). No row may reach one, by either matcher.
+var fiioBTRSiblings = noMatch("FIIO BTR25", "FIIO BTR13", "FIIO BTR7", "FIIO BTR5", "FIIO BTR3K")
 
 // ptr is a pointer to v.
 func ptr[T any](v T) *T { return &v }

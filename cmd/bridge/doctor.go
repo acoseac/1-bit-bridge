@@ -1173,7 +1173,7 @@ func adminDoctorRunnerFor(cfgPath string, ownedPorts []int, checklist func(conte
 // adminDoctorRunnerForServing is adminDoctorRunnerFor with the serving
 // process's home-network socket and direct-media state, serve's
 // (adminDoctorRunnerServing).
-func adminDoctorRunnerForServing(cfgPath string, ownedPorts []int, checklist func(context.Context) []doctor.Check, dacHost dacAccessHost, logs logsHost, lan func() admin.ConsoleLANState, dm servingDirectMedia) func(context.Context) *admin.DoctorReport {
+func adminDoctorRunnerForServing(cfgPath string, ownedPorts []int, checklist func(context.Context) []doctor.Check, dacHost dacAccessHost, logs logsHost, lan func() (admin.ConsoleLANState, int), dm servingDirectMedia) func(context.Context) *admin.DoctorReport {
 	return adminDoctorRunnerServing(cfgPath, ownedPorts, checklist, dacHost, logs, doctor.NewRootProbes(), lan, dm)
 }
 
@@ -1191,18 +1191,18 @@ func adminDoctorRunnerWith(cfgPath string, ownedPorts []int, checklist func(cont
 
 // adminDoctorRunnerServing is adminDoctorRunnerWith with the serving
 // process's home-network socket (backlog B989): lan, when set, is that
-// socket's state now, which the console's doctor reports beside what the
+// socket's state now and its plan's port, which the console's doctor reports beside what the
 // file says now; nil reports nothing of it. dm, when set, is the serving
 // process's direct-media line (servingDirectMediaCheck); nil is a reading of
 // the console doctor's own, as bridge doctor's.
-func adminDoctorRunnerServing(cfgPath string, ownedPorts []int, checklist func(context.Context) []doctor.Check, dacHost dacAccessHost, logs logsHost, probes *doctor.RootProbes, lan func() admin.ConsoleLANState, dm servingDirectMedia) func(context.Context) *admin.DoctorReport {
+func adminDoctorRunnerServing(cfgPath string, ownedPorts []int, checklist func(context.Context) []doctor.Check, dacHost dacAccessHost, logs logsHost, probes *doctor.RootProbes, lan func() (admin.ConsoleLANState, int), dm servingDirectMedia) func(context.Context) *admin.DoctorReport {
 	return func(ctx context.Context) *admin.DoctorReport {
 		d := buildDoctorDepsRun(ctx, cfgPath, "", false, dacHost, doctorLogs{host: logs, console: true}, probes.BeginRun(), dm)
 		d.OwnedPorts = ownedPorts
-		// From what the run's own load set (the port, the posture), never a
+		// The file's facts from what the run's own load set, never a
 		// second load, which could wait on a root the run's works bound.
-		if lan != nil && d.ConfigFile != nil && d.ConfigFile.LoadErr == nil && d.ConfigFile.Path != "" && d.DataDir != "" {
-			d.ConsoleLAN = servingConsoleLAN(d.ConfigFile.Path, d.PublicMode, d.AdminPort, lan())
+		if lan != nil {
+			d.ConsoleLAN = servingConsoleLAN(lan, d)
 		}
 		// The player checklist from the serving process's own source, the
 		// one the dashboard's panel shows, rather than the one-shot outputs

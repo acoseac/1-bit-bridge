@@ -133,14 +133,13 @@ func consoleLANPlanFor(cfg *config.Config, seams consoleLANSeams) *admin.Console
 	return plan
 }
 
-// consoleLANBanner writes the serve banner's home-network line (the plan's
-// §5.4) for the state the first attempt left, and the rollback sentence where
-// the file held the key at the start; nothing where the plan says nothing.
+// consoleLANBanner writes the serve banner's home-network lines (the plan's
+// §5.4) from the first attempt's state alone: for a socket that listens or
+// waits, that state, consolelan.TurnOff and RollbackWords; nothing for off.
 func consoleLANBanner(w io.Writer, st admin.ConsoleLANState, port int) {
 	switch st.State {
 	case admin.ConsoleLANListening:
-		where, _ := consolelan.SourceWords(st.Source, st.FileKeyAtBoot, st.FileAddressAtBoot)
-		fmt.Fprintf(w, "Home network: %s/ (no password: anyone on your network can use it), %s\n", st.URL, where)
+		fmt.Fprintf(w, "Home network: %s/ (no password: anyone on your network can use it), %s\n", st.URL, consolelan.SourceWords(st.Source))
 	case admin.ConsoleLANWaiting:
 		line := "Home network: not open yet: " + consolelan.ReasonWords(st.Reason, st.Address, port, st.Interface)
 		if consolelan.Retried(st.Reason) {
@@ -148,10 +147,8 @@ func consoleLANBanner(w io.Writer, st admin.ConsoleLANState, port int) {
 		}
 		fmt.Fprintln(w, line)
 	}
-	if st.State != admin.ConsoleLANOff && st.Source == consolelan.SourceEnvironment && !st.KeyInFile() {
-		fmt.Fprintln(w, "Home network: "+consolelan.EnvironmentRollbackWords)
-	}
-	if st.KeyInFile() {
+	if st.State != admin.ConsoleLANOff {
+		fmt.Fprintln(w, "Home network: "+consolelan.TurnOff())
 		fmt.Fprintln(w, "Home network: "+consolelan.RollbackWords)
 	}
 }

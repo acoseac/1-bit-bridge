@@ -409,10 +409,9 @@ type Deps struct {
 	// ConsoleLAN is what this run knows of the console's home-network
 	// posture (backlog B989): the running bridge's report of its socket, and
 	// apart from it what bridge.yaml and this process's environment say now.
-	// Run places its two lines, console-lan and console-lan-rollback, right
-	// after port-admin, each only where it has something to say; nil says
-	// nothing, as `bridge init`'s preflight does, which says its own before
-	// it saves.
+	// Run places its two lines right after port-admin: console-lan on every
+	// run, nil saying the running bridge was not asked, as `bridge init`'s
+	// preflight does, and console-lan-rollback only from facts.
 	ConsoleLAN *ConsoleLANFacts
 
 	// LogPath is the file the log-file-size line grades, cmd/bridge's
@@ -586,7 +585,7 @@ func Run(ctx context.Context, d Deps) Report {
 	for i, fn := range checks {
 		out = append(out, fn(ctx, d))
 		// The console's home-network lines sit right after port-admin
-		// (backlog B989); a run that says nothing of the posture has none.
+		// (backlog B989).
 		if i == adminPortCheckAt {
 			out = append(out, consoleLANChecks(d)...)
 		}

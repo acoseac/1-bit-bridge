@@ -4,9 +4,9 @@ Branch `fix/b1001-ticker-step-gates`, from main 4e936338 (#1607, which touches n
 code), one commit past 90ab0548. Commit 280f2672 changes one test file of `cmd/bridge`
 (`backup_round4_test.go`, 121 lines added and 42 removed), the B910 rule's line in
 `.claude/rules/build-ci-tests.md` and its long form in `ops/History-rules-build-ci-tests.md`;
-the commit after it holds this record. No production code changes: `git diff --stat 4e936338
-HEAD -- '*.go' ':!*_test.go'` is empty, so every production line cited here is the same at
-4e936338 and on the branch.
+the commit after it holds this record and changes the ticker case's doc paragraph (Runs,
+below). No production code changes: `git diff --stat 4e936338 HEAD -- '*.go' ':!*_test.go'`
+is empty, so every production line cited here is the same at 4e936338 and on the branch.
 
 ### The sightings
 
@@ -200,7 +200,13 @@ lines' order in `-v`'s output, in `whose write did not finish`:
   (`heldAtAnswer=true` in `whose write did not finish`): red 3 of 3.
 - C2b, its edits (1), (2), (3) and (5) on 807fe142's file, which leaves no call for (4), the
   wait for `done` bounded at a minute: the three gates held, `heldAtAnswer=true`, no failure of
-  the order, the pass saying INCOMPLETE: green 3 of 3, as at 280f2672.
+  the order, the pass saying INCOMPLETE: green 3 of 3, as at 280f2672. That run had no wait for
+  `landed`, which (4)'s helper made first at 280f2672 (C2b above). The recipe, corrected for
+  `whose write did not finish`, the one subtest that holds its write (`held != nil`), waits for
+  `landed`, bounded at a minute, just before (5)'s `cancel()`, so the note (3) defers cannot be
+  taken before the rename lands; `whose INCOMPLETE is not written` fails its staging before any
+  rename, so `landed` never closes there and no such wait belongs in it. The 3 of 3 above is
+  the recorded run's, made without that wait; the corrected recipe was not run.
 
 Runs at 807fe142: `go test -count=3 -v -run
 '^(TestTheTickerSaysWhatAGivenUpVerificationsRecordReads|TestBridgeBackupVerifySaysWhatAGivenUpVerificationsRecordReads|TestReachedBeforeTheAnswerJudgesTheStepAsItStoodAtTheAnswer)$'

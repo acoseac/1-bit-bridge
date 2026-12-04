@@ -273,11 +273,11 @@ func TestBridgeBackupVerifySaysWhatAGivenUpVerificationsRecordReads(t *testing.T
 			if held != nil && !heldAtAnswer.Load() {
 				t.Fatalf("bridge backup --verify answered before %s, which came after it", heldWhat)
 			}
-			for _, step := range []string{stepOfIncomplete, stepOfReadBack} {
+			for _, step := range []string{stepOfReadRecord, stepOfIncomplete, stepOfReadBack} {
 				select {
 				case <-gate.Entered(step):
 				default:
-					t.Errorf("no gate held %s: it kept its bound of a second", step)
+					t.Errorf("no gate held %s: it kept its own bound", step)
 				}
 			}
 			out, errs := stdout.String(), stderr.String()
@@ -565,7 +565,7 @@ func TestTheTickerSaysWhatAGivenUpVerificationsRecordReads(t *testing.T) {
 					gate.Fire(stepOfIncomplete)
 				case <-stderr.answered:
 				case <-time.After(time.Minute):
-					t.Fatal("the write's rename did not come within a minute")
+					t.Fatalf("the write's rename did not come within a minute\nstdout %s\nstderr %s", stdout.String(), stderr.String())
 				}
 			}
 			select {

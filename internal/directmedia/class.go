@@ -11,8 +11,8 @@ type Class string
 // The classes, in the metrics document's order.
 const (
 	// ClassEligible is a migrated original, published, no rollback, after
-	// the legacy cutoff: the one class that counts toward the ceilings and
-	// the one the library hold holds.
+	// the legacy cutoff: the one class that counts toward the ceilings, and
+	// the one the library hold holds where the hosted switch is off.
 	ClassEligible Class = "eligible"
 	// ClassPreCutoff is such an original before the cutoff.
 	ClassPreCutoff Class = "pre_cutoff"
@@ -33,13 +33,17 @@ const (
 	// ClassNonR2Source is a track proxied from an upstream server, or a file
 	// outside the library root that is the media host's mount.
 	ClassNonR2Source Class = "non_r2_source"
+	// ClassLapsedExport is an export of a migrated original that the hosted
+	// switch admits under a lapse alone (B1004 PR 3h) and no policy classes:
+	// none taken, or one not current once the cutoff is in force.
+	ClassLapsedExport Class = "lapsed_export"
 )
 
 // classes is every class, in the metrics document's order; a Class's index
 // here is its counter's.
 var classes = [...]Class{
 	ClassEligible, ClassPreCutoff, ClassPublicationPending, ClassOperatorRollback,
-	ClassNotMigrated, ClassVerified, ClassLocalVariant, ClassNonR2Source,
+	ClassNotMigrated, ClassVerified, ClassLocalVariant, ClassNonR2Source, ClassLapsedExport,
 }
 
 // Classes is every class, in the metrics document's order.
@@ -58,12 +62,12 @@ func (c Class) index() int {
 // Reason is the reason a bridge answer of the resolver gives for c (the
 // plan's §3.1, §5.1): its own name, verified sent as not_migrated, and ""
 // for eligible and pre_cutoff, which the resolver asks the signer for and
-// never answers itself.
+// never answers itself, and lapsed_export, which no mint answers while held.
 func (c Class) Reason() string {
 	switch c {
 	case ClassVerified:
 		return string(ClassNotMigrated)
-	case ClassEligible, ClassPreCutoff:
+	case ClassEligible, ClassPreCutoff, ClassLapsedExport:
 		return ""
 	}
 	if c.index() < 0 {
@@ -82,11 +86,13 @@ const (
 	RefusalDirectMediaRequired Refusal = "direct_media_required"
 	// RefusalPolicyUnavailable is an eligible original, or every migrated
 	// original where no policy was taken, beside no current policy, an
-	// unusable one or a library hold that cannot be read or is unconfirmed:
-	// 503, a client asking again later.
+	// unusable one or a library hold that cannot be read or is unconfirmed
+	// (under the hosted switch, any request but a routed track's): 503, a
+	// client asking again later.
 	RefusalPolicyUnavailable Refusal = "policy_unavailable"
 	// RefusalLibraryHeld is an eligible original of a library held or being
-	// deleted: 403 with the library scope.
+	// deleted, and under the hosted switch any request but a routed track's
+	// or an export under a lapse alone: 403 with the library scope.
 	RefusalLibraryHeld Refusal = "library_held"
 )
 

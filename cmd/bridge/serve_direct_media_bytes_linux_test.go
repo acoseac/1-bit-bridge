@@ -198,8 +198,9 @@ func TestAMirrorOnlyStartServesEveryByteRouteAsBefore(t *testing.T) {
 
 // startDirectMediaBridge starts serve with direct media on over a trusted
 // state directory holding marker, policy and hold, the library root the
-// mount and the metrics socket at socket, served to this test's UID.
-func startDirectMediaBridge(t *testing.T, socket string, hold map[string]any) (*consoleBridge, *directmedia.Reader) {
+// mount and the metrics socket at socket, served to this test's UID; each of
+// with then sets what else the start takes.
+func startDirectMediaBridge(t *testing.T, socket string, hold map[string]any, with ...func(*serveOpts)) (*consoleBridge, *directmedia.Reader) {
 	t.Helper()
 	dir, trust, put := trustedStateDir(t)
 	put(directmedia.MarkerFile, map[string]any{"schema": 1, "migration": "direct_enabled", "since": "2026-11-24T11:00:00Z"})
@@ -215,6 +216,9 @@ func startDirectMediaBridge(t *testing.T, socket string, hold map[string]any) (*
 	b := startConsoleBridge(t, "", fillDMTrack(t), func(o *serveOpts) {
 		t.Setenv("BRIDGE_DIRECT_MEDIA_LIBRARY_ROOT", filepath.Join(filepath.Dir(o.configPath), "Music"))
 		o.directMedia = directMediaWiring{Trust: trust, MetricsPeer: &peer, Started: func(r *directmedia.Reader) { started <- r }}
+		for _, set := range with {
+			set(o)
+		}
 	})
 	return b, <-started
 }

@@ -144,6 +144,13 @@ type mediaServerRig struct {
 // track.
 func startMediaServerOn(t *testing.T, listenAddress string, at []string, ifs ...hostIface) *mediaServerRig {
 	t.Helper()
+	return startMediaServerWith(t, nil, listenAddress, at, ifs...)
+}
+
+// startMediaServerWith is startMediaServerOn over a config change made to,
+// where it is set.
+func startMediaServerWith(t *testing.T, change func(*config.Config), listenAddress string, at []string, ifs ...hostIface) *mediaServerRig {
+	t.Helper()
 	root := filepath.Join(t.TempDir(), "Music")
 	if err := os.MkdirAll(filepath.Join(root, "Glasswing", "Harbour"), 0o755); err != nil {
 		t.Fatal(err)
@@ -216,6 +223,9 @@ func startMediaServerOn(t *testing.T, listenAddress string, at []string, ifs ...
 	cfg := &config.Config{LibraryRoots: []string{root}, DataDir: t.TempDir()}
 	cfg.DLNA.Enabled = true
 	cfg.DLNA.ListenAddress = listenAddress
+	if change != nil {
+		change(cfg)
+	}
 	lc, enabled := startDLNAIfEnabled(ctx, dlnaWiring{
 		Cfg:      cfg,
 		Store:    store,

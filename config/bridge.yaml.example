@@ -4,9 +4,10 @@
 # earlier bridge refuses a file that holds any of them, whatever its value,
 # and does not start, so an update's automatic rollback to one is not made:
 # adminLANAddress, enrich.enabled, enrich.deezerEnabled, update.checkEnabled
-# and tailscale.uploadDiagnosticLogs. Remove each one you set before you go
-# back. Their BRIDGE_ variables cost no rollback: an earlier version ignores
-# them, and what they set does not hold there.
+# and tailscale.uploadDiagnosticLogs. Remove every definition of each one you
+# set, a merged (<<) one and an empty one included, before you go back. Their
+# BRIDGE_ variables cost no rollback: an earlier version ignores them, and
+# what they set does not hold there.
 #
 # libraryRoots:    absolute paths the server will expose. All client paths are
 #                  resolved relative to one of these; traversal (..) is rejected.
@@ -242,14 +243,17 @@ libraryName: "My Music Library"
 #   5.6 with CAP_NET_RAW, macOS holds an IPv4 address alone, and Windows
 #   needs every interface of the family to keep its strong host model, with
 #   weak host send, weak host receive and forwarding off; where it cannot,
-#   the console stays on this machine and says why. Leave it unset for
-#   loopback alone; public mode refuses it.
-#   While this key is in the file, even empty, bridge 0.2.3 and earlier
-#   refuse the file: an update's automatic rollback to one of them is not
-#   made, and one installed by hand will not start. Remove the whole line
-#   before you go back to one. BRIDGE_ADMIN_LAN_ADDRESS instead costs no
-#   rollback: earlier versions ignore it and keep the console on this
-#   machine.
+#   the console stays on this machine and says why. Public mode refuses it.
+#   To close that socket, follow the steps bridge doctor's console-lan line
+#   gives on every run, which the console's menu also gives while the socket
+#   is open or waiting.
+#   Bridge 0.2.3 and earlier refuse a bridge.yaml that defines
+#   adminLANAddress in any way: before you go back to one of them, remove
+#   every definition of adminLANAddress, a merged (<<) one and an empty one
+#   included. Over such a file an update's automatic rollback to one of them
+#   is not made, and one installed by hand will not start.
+#   BRIDGE_ADMIN_LAN_ADDRESS instead costs no rollback: earlier versions
+#   ignore it.
 # adminLANAddress: "192.168.1.20"
 #
 # public: VPS deployment posture. Admin console accepts non-loopback
@@ -412,8 +416,8 @@ libraryName: "My Music Library"
 #   alone, never in this file, which a bridge older than this one refuses
 #   while it holds them. A variable that does not parse, white space alone
 #   included, fails closed and is named by its path, never its value: enabled
-#   reads as on, resolverEnabled as invalid (neither served nor advertised),
-#   and any other leaf as unable to run.
+#   and hostedTenant read as on, resolverEnabled as invalid (neither served
+#   nor advertised), and any other leaf as unable to run.
 #   enabled         BRIDGE_DIRECT_MEDIA_ENABLED: read the tenant's state
 #                   directory
 #   resolverEnabled BRIDGE_DIRECT_MEDIA_RESOLVER_ENABLED: the resolver's
@@ -428,6 +432,11 @@ libraryName: "My Music Library"
 #   signerUID       BRIDGE_DIRECT_MEDIA_SIGNER_UID: the UID the signer runs as
 #   capabilityHost  BRIDGE_DIRECT_MEDIA_CAPABILITY_HOST: the media host a
 #                   capability URL must name
+#   hostedTenant    BRIDGE_DIRECT_MEDIA_HOSTED_TENANT: a hosted tenant's
+#                   library hold, which the tenant deployment alone sets: it
+#                   reads the library hold beside stateDir and holds the whole
+#                   library on the byte routes, and no DLNA listener or
+#                   loopback track route starts
 # mirror.enabled    BRIDGE_MIRROR_ENABLED: a tenant whose library is a
 #   bridge's copy; off by default, it reads the library hold beside stateDir,
 #   signerSocket, signerUID and capabilityHost.

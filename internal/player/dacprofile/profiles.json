@@ -104,7 +104,6 @@
     "S-link",
     "S-Link-Typec-0.78-Mic",
     "FIIO BTR25",
-    "FIIO BTR15",
     "FIIO BTR13",
     "FIIO BTR7",
     "FIIO BTR5",
@@ -2700,6 +2699,68 @@
       "provenance": [
         "dop: heard DSD64, DSD128, DSD256: submission 2026-12-03 (3 of 3 attempts at each at the lock proxy, at iOS volume 1.0, each carrier negotiated exactly and none refused, and a clean tone heard); refused DSD512: submission 2026-12-03 (no DSD512 attempt: the PCM sweep asked its 1411.2 kHz carrier and 768 kHz was negotiated); stated DoP to DSD256: maker 2026-12-03 (its BTR17 parameters page, read that day, DSD: Up to DSD512 (Native), DOP256, its DSD512 native USB DSD, which iOS cannot play)",
         "ios: wizard submission 2026-12-03 (app 2.3 (18), iOS 27.2.1): the name iOS reported for its port, FIIO BTR17 with one trailing space (USBAudio, not as headphones), verbatim as its port name, and FIIO BTR17 as its legacy pattern and token, as the FiiO KA17's are its own: FiiO's own name and the model's, as FiiO names each model's port (FIIO KA11, FIIO KA17 and FIIO QX13 on iOS, FIIO BTR15 in a public Linux hardware probe database), and no board's or chip's string (the UID's manufacturer field FiiO's company, its USB chip an XMOS XU316, whose vendor the name does not carry), so an ordinary row; DSD256, the highest rate heard, as its legacy ceiling; PCM negotiated exactly at every rate from 44.1 to 768 kHz and 1411.2 kHz renegotiated to 768 kHz, so 768 kHz, at 32 bits, the submitter's figure and FiiO's for USB (its BTR17 parameters page, read 2026-12-03: PCM: Up to 768kHz/32bit); the DAC owning its gain: the answers give it a volume control of its own that the iOS slider does not move, and every DSD attempt ran at iOS volume 1.0, so no attempt below iOS maximum splits the answers, and whether iOS scales the samples below maximum on it is not measured; and every time null: the IO buffer on the iOS default, a 40 ms request granted at 44.1 kHz and 1.3 ms at 768 kHz; the DSD settle clean at every rung from 150 to 700 ms on DSD256, the shortest, 150 ms, within the 400 ms DSD default; PCM after DoP and a PCM rate change each clean at 150 ms, within the 150 ms PCM default; the cold start clean at +0 ms on one cold DSD64 try 1.07 s after a replug, which on battery reconnects the unit rather than power-cycling it; and the transition cushion unset, as on every row but the Chord ones, the soft clicks heard across PCM 44.1 kHz, DSD64, PCM 96 kHz and DSD64, every step negotiated"
+      ]
+    },
+    {
+      "id": "fiio.btr15",
+      "name": "FiiO BTR15",
+      "match": [],
+      "native": null,
+      "dop": {
+        "heardBitRates": [
+          2822400,
+          5644800
+        ],
+        "statedMaxBitRate": 0,
+        "statedWithoutDoP": {
+          "kind": "dsd",
+          "maxBitRate": 11289600
+        },
+        "refusedBitRates": [
+          11289600,
+          22579200
+        ],
+        "analogVolumeControls": [],
+        "unityAtRawMax": [],
+        "source": {
+          "kind": "listening",
+          "ref": "wizard submission 2026-12-04 (app 2.3 (18), iOS 27.2.1)"
+        }
+      },
+      "timing": null,
+      "caveats": [],
+      "ios": {
+        "order": 26,
+        "maker": "FiiO",
+        "legacyPatterns": [
+          "FIIO BTR15"
+        ],
+        "legacyCeilingBitRate": 5644800,
+        "portNames": [
+          "FIIO BTR15 "
+        ],
+        "nameTokens": [
+          "FIIO BTR15"
+        ],
+        "excludedTokens": [],
+        "nameScope": "model",
+        "siblingNote": null,
+        "pcm": {
+          "maxRateHz": 384000,
+          "bitDepth": 32
+        },
+        "volumeTopology": "unknown",
+        "timing": {
+          "ioBufferMs": null,
+          "dsdResyncMs": null,
+          "pcmEntryResyncMs": null,
+          "coldStartExtraMs": null,
+          "transitionCushionMs": null
+        }
+      },
+      "provenance": [
+        "dop: heard DSD64, DSD128: submission 2026-12-04 (3 of 3 attempts at each at the lock proxy, at iOS volume 0.3, and a clean tone heard); refused DSD256: submission 2026-12-04 (its 705.6 kHz carrier not negotiated on any of 3 attempts, the lock proxy never reached, so nothing played and nothing was asked); refused DSD512: submission 2026-12-04 (no DSD512 attempt: the PCM sweep asked its 1411.2 kHz carrier and 384 kHz was negotiated); stated DSD to DSD256: maker 2026-12-04 (its BTR15 parameters page, read that day, DSD: Support up to DSD256, a figure that names no transport, DoP at DSD256 needing a 705.6 kHz carrier, above the page's own PCM figure, up to 384KHz/32bit)",
+        "ios: wizard submission 2026-12-04 (app 2.3 (18), iOS 27.2.1): the name iOS reported for its port, FIIO BTR15 with one trailing space (USBAudio, not as headphones), verbatim as its port name, and FIIO BTR15 as its legacy pattern and token, as the FiiO BTR17's are its own: FiiO's own name and the model's, and one model's, the public Linux hardware probes inspected showing it at one USB ID alone, 2972:0074, which the driver listing inspected binds as the BTR15 alone (its name under UAC 1.0 not observed), and no board's or chip's string (the UID's manufacturer field FiiO's company, its USB chip an XMOS XU316, whose vendor the name does not carry), so an ordinary row; DSD128, the highest rate heard, as its legacy ceiling; PCM negotiated exactly at every rate from 44.1 to 384 kHz and 705.6, 768 and 1411.2 kHz renegotiated to 384 kHz, so 384 kHz as measured, at 32 bits, the submitter's figure and FiiO's for USB (its BTR15 parameters page, read 2026-12-04: PCM: support up to 384KHz/32bit); the volume unknown, the iOS procedure's split, as the draft wrote it: the answers give it a volume control of its own that the iOS slider does not move, which reads as dacOwnsGain, while DoP held at DSD64 and DSD128 with the tone heard at iOS volume 0.3, below maximum, so iOS did not scale the samples there, which dacOwnsGain says it does, and the slider does not move the level, which hostSyncedDACGain needs; and every time null: the IO buffer on the iOS default, a 40 ms request granted at 44.1 kHz and 2.67 ms at 384 kHz; the DSD settle clean at every rung from 150 to 700 ms on DSD128, the shortest, 150 ms, within the 400 ms DSD default; PCM after DoP and a PCM rate change each clean at 150 ms, within the 150 ms PCM default; the cold start clean at +0 ms on one cold DSD64 try 1.06 s after a replug, which on battery reconnects the unit rather than power-cycling it; and the transition cushion unset, as on every row but the Chord ones, no clicks heard at the transitions the run stepped through, every step negotiated"
       ]
     }
   ]

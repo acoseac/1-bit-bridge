@@ -26,6 +26,7 @@ var directMediaVars = map[string]string{
 	"directMedia.signerSocket":    "BRIDGE_DIRECT_MEDIA_SIGNER_SOCKET",
 	"directMedia.signerUID":       "BRIDGE_DIRECT_MEDIA_SIGNER_UID",
 	"directMedia.capabilityHost":  "BRIDGE_DIRECT_MEDIA_CAPABILITY_HOST",
+	"directMedia.hostedTenant":    "BRIDGE_DIRECT_MEDIA_HOSTED_TENANT",
 	"mirror.enabled":              "BRIDGE_MIRROR_ENABLED",
 }
 
@@ -148,12 +149,24 @@ func TestADirectMediaVariableThatDoesNotParseFailsClosed(t *testing.T) {
 			}
 			return ""
 		}},
+		{"directMedia.hostedTenant", "hosted", func(c *Config) string {
+			if !c.DirectMedia.HostedTenant || c.DirectMedia.Enabled {
+				return "the hosted-tenant hold reads as off, or direct media as on"
+			}
+			return ""
+		}},
+		{"directMedia.hostedTenant", " ", func(c *Config) string {
+			if !c.DirectMedia.HostedTenant {
+				return "the hosted-tenant hold reads as off"
+			}
+			return ""
+		}},
 	} {
 		t.Run(c.path+"="+strconv.Quote(c.value), func(t *testing.T) {
 			clearDirectMediaEnv(t)
 			name := directMediaVars[c.path]
 			t.Setenv(name, c.value)
-			if c.path != "directMedia.enabled" && c.path != "mirror.enabled" {
+			if c.path != "directMedia.enabled" && c.path != "mirror.enabled" && c.path != "directMedia.hostedTenant" {
 				t.Setenv("BRIDGE_DIRECT_MEDIA_ENABLED", "true")
 			}
 			rec := loggingtest.Record(t)
@@ -216,7 +229,8 @@ func TestADirectMediaVariableThatParsesIsTakenAsWritten(t *testing.T) {
 }
 
 // TestTheDirectMediaShapeCheck is DirectMediaCannotRun over each leaf's
-// bounds, hosted and mirror-only: what is required where, and what can never
+// bounds, hosted, mirror-only and under the hosted-tenant hold alone, which
+// needs stateDir and nothing else: what is required where, and what can never
 // run. Every path is in the host's own absolute form (absTestPath), and the
 // socket's bound is met from the shortest, the root of the working
 // directory's volume ("/" here, a drive's root on Windows), so each case
@@ -269,6 +283,16 @@ func TestTheDirectMediaShapeCheck(t *testing.T) {
 		{"hosted, capabilityHost an address", with(hosted, func(d *DirectMediaConfig) { d.CapabilityHost = "192.0.2.1" }), false,
 			[]string{"directMedia.capabilityHost"}},
 		{"mirror-only, metricsSocket and libraryRoot empty", with(shared, func(d *DirectMediaConfig) { d.MetricsSocket = "" }), true, nil},
+		{"the hosted-tenant hold alone, its stateDir", DirectMediaConfig{HostedTenant: true, StateDir: state}, false, nil},
+		{"the hosted-tenant hold alone, nothing", DirectMediaConfig{HostedTenant: true}, false, []string{"directMedia.stateDir"}},
+		{"the hosted-tenant hold alone, a relative stateDir", DirectMediaConfig{HostedTenant: true, StateDir: "state"}, false,
+			[]string{"directMedia.stateDir"}},
+		{"the hosted-tenant hold alone, signerUID -1", DirectMediaConfig{HostedTenant: true, StateDir: state, SignerUID: uid(-1)}, false,
+			[]string{"directMedia.signerUID"}},
+		{"the hosted-tenant hold beside direct media, every leaf", with(hosted, func(d *DirectMediaConfig) { d.HostedTenant = true }), false, nil},
+		{"the hosted-tenant hold beside direct media, libraryRoot empty", with(hosted, func(d *DirectMediaConfig) {
+			d.HostedTenant, d.LibraryRoot = true, ""
+		}), false, []string{"directMedia.libraryRoot"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cfg := &Config{LibraryRoots: []string{lib}, DirectMedia: c.dm, Mirror: MirrorConfig{Enabled: c.mirror}}
@@ -298,17 +322,19 @@ func with(d DirectMediaConfig, f func(*DirectMediaConfig)) DirectMediaConfig {
 }
 
 // TestADirectMediaVariableThatDoesNotParseIsNeverSaved: an invalid
-// directMedia.enabled or mirror.enabled, then a console save of another
-// setting, then a reload: the file holds no directMedia or mirror key, so a
-// start without the variable is off, as the file says.
+// directMedia.enabled, mirror.enabled or directMedia.hostedTenant, then a
+// console save of another setting, then a reload: the file holds no
+// directMedia or mirror key, so a start without the variable is off, as the
+// file says.
 func TestADirectMediaVariableThatDoesNotParseIsNeverSaved(t *testing.T) {
-	for _, leaf := range []string{"directMedia.enabled", "mirror.enabled"} {
+	on := func(c *Config) bool { return c.DirectMedia.Enabled || c.Mirror.Enabled || c.DirectMedia.HostedTenant }
+	for _, leaf := range []string{"directMedia.enabled", "mirror.enabled", "directMedia.hostedTenant"} {
 		t.Run(leaf, func(t *testing.T) {
 			clearDirectMediaEnv(t)
 			t.Setenv(directMediaVars[leaf], "not-a-bool")
 			path := envSaveConfig(t, "")
 			rc := bootHolder(t, path)
-			if !rc.Load().DirectMedia.Enabled && !rc.Load().Mirror.Enabled {
+			if !on(rc.Load()) {
 				t.Fatalf("the invalid %s did not read as on", leaf)
 			}
 			if err := rc.Update(path, func(next *Config) error {
@@ -326,15 +352,16 @@ func TestADirectMediaVariableThatDoesNotParseIsNeverSaved(t *testing.T) {
 					t.Errorf("the save wrote a %s key:\n%s", key, raw)
 				}
 			}
-			if !rc.Load().DirectMedia.Enabled && !rc.Load().Mirror.Enabled {
+			if !on(rc.Load()) {
 				t.Errorf("the holder no longer publishes %s on", leaf)
 			}
 			if got := loadAt(t, path); !slices.Contains(got.DirectMediaCannotRun(), leaf) {
 				t.Errorf("a reload with the variable: cannot run = %v, want %s", got.DirectMediaCannotRun(), leaf)
 			}
 			clearDirectMediaEnv(t)
-			if got := loadAt(t, path); got.DirectMedia.Enabled || got.Mirror.Enabled {
-				t.Errorf("a reload without the variable reads direct media %v, mirror %v, want both off", got.DirectMedia.Enabled, got.Mirror.Enabled)
+			if got := loadAt(t, path); on(got) {
+				t.Errorf("a reload without the variable reads direct media %v, mirror %v, hosted tenant %v, want each off",
+					got.DirectMedia.Enabled, got.Mirror.Enabled, got.DirectMedia.HostedTenant)
 			}
 		})
 	}

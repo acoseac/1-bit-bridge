@@ -173,15 +173,17 @@ func TestTheClassifierDecidesEachRowInItsOrder(t *testing.T) {
 
 // TestAClassNamesItsWireReason: a class's reason in a bridge answer is its
 // own name, verified sent as not_migrated, and none for eligible and
-// pre_cutoff, which the resolver asks the signer for.
+// pre_cutoff, which the resolver asks the signer for, and lapsed_export,
+// which no mint answers while the library is held.
 func TestAClassNamesItsWireReason(t *testing.T) {
 	want := map[dm.Class]string{
 		dm.ClassEligible: "", dm.ClassPreCutoff: "", dm.ClassPublicationPending: "publication_pending",
 		dm.ClassOperatorRollback: "operator_rollback", dm.ClassNotMigrated: "not_migrated", dm.ClassVerified: "not_migrated",
-		dm.ClassLocalVariant: "local_variant", dm.ClassNonR2Source: "non_r2_source", dm.Class("bogus"): "",
+		dm.ClassLocalVariant: "local_variant", dm.ClassNonR2Source: "non_r2_source", dm.ClassLapsedExport: "",
+		dm.Class("bogus"): "",
 	}
-	if n := len(dm.Classes()); n != 8 {
-		t.Fatalf("%d classes, want the plan's eight", n)
+	if n := len(dm.Classes()); n != 9 {
+		t.Fatalf("%d classes, want the plan's eight and the hosted lapse's export", n)
 	}
 	for c, r := range want {
 		if got := c.Reason(); got != r {

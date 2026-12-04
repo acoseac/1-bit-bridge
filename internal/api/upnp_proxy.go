@@ -102,7 +102,7 @@ func (s *Server) proxyUPnP(w http.ResponseWriter, r *http.Request, rt *manifest.
 			"the bridge UPnP proxy isn't wired", nil)
 		return
 	}
-	// While direct media is on the relay alone goes through the writer
+	// While a guard is wired the relay alone goes through the writer
 	// that counts it, non_r2_source, a GET's 200 or 206 body only, and
 	// through relayStripWriter; the refusals below are written as they
 	// were and count nothing.

@@ -29,8 +29,8 @@ const directMediaCheckName = "direct-media"
 var directMediaDoctorTrust directmedia.Trust
 
 // doctorDirectMedia is bridge doctor's doctor.Deps.DirectMedia for cfg
-// (backlog B1004 PR 3a): nothing where directMedia.enabled and
-// mirror.enabled are both off; else one line from a reading of the state
+// (backlog B1004 PR 3a): nothing where directMedia.enabled, mirror.enabled
+// and directMedia.hostedTenant are all off; else one line from a reading of the state
 // directory taken now, by a reader that says nothing in the log, as the
 // process the doctor runs in sees it, which the line says it is. Where
 // direct media is on, the reading asks whether the bridge's own serve
@@ -38,7 +38,7 @@ var directMediaDoctorTrust directmedia.Trust
 // shows healthy what the classifier refuses.
 func doctorDirectMedia(cfg *config.Config) func(context.Context) []doctor.Check {
 	return func(context.Context) []doctor.Check {
-		if !cfg.DirectMedia.Enabled && !cfg.Mirror.Enabled {
+		if !cfg.DirectMedia.Enabled && !cfg.Mirror.Enabled && !cfg.DirectMedia.HostedTenant {
 			return nil
 		}
 		rc := directmedia.Config{
@@ -180,21 +180,21 @@ type servingDirectMedia func(current *config.Config) func(context.Context) []doc
 // readerSnapshot's), judged at now() when the console asks, so a snapshot a
 // stopped watcher left is never shown healthy, beside the settings serve
 // started with (boot), whatever the file says now, which serve reads at its
-// next start alone. snapshot is nil where serve started no reader (both
+// next start alone. snapshot is nil where serve started no reader (the three
 // switches off at its start), a branch of its own: no line, or, where the
-// settings read now turn either switch on, a warn that this takes effect at
+// settings read now turn a switch on, a warn that this takes effect at
 // the next start. With a reader, settings read now that differ from boot's
 // add that they take effect at the next start.
 func servingDirectMediaCheck(boot *config.Config, snapshot func() *directmedia.Snapshot, now func() time.Time) servingDirectMedia {
 	return func(current *config.Config) func(context.Context) []doctor.Check {
 		return func(context.Context) []doctor.Check {
 			if snapshot == nil {
-				if current == nil || (!current.DirectMedia.Enabled && !current.Mirror.Enabled) {
+				if current == nil || (!current.DirectMedia.Enabled && !current.Mirror.Enabled && !current.DirectMedia.HostedTenant) {
 					return nil
 				}
 				return []doctor.Check{{
 					Name: directMediaCheckName, Status: doctor.Warn,
-					Summary: "serve started with direct media and the mirror off and reads no direct-media state; the settings read now turn one on, which takes effect at the next start",
+					Summary: "serve started with direct media, the mirror and the hosted-tenant hold off and reads no direct-media state; the settings read now turn one on, which takes effect at the next start",
 					Hint:    "restart bridge serve to read the direct-media state",
 				}}
 			}
@@ -245,11 +245,12 @@ func sameDirectMediaSettings(a, b *config.Config) bool {
 // bridge does not know, no policy, a stale or unvouched one beside a migrated
 // marker, a newest policy not taken beside one in force that is stale or
 // unvouched, a policy in a state this bridge does not know, a library hold
-// that cannot be read, read active and now unconfirmed, or in a state this
+// that cannot be read, read active and now unconfirmed, held for a lapse
+// alone under the hosted-tenant hold and now unconfirmed, or in a state this
 // bridge does not know; a warn for a marker not taken, a newest policy not
-// taken beside one in force and current, and a library held or being
-// deleted; ok otherwise. It names settings and states, never a path or a
-// value.
+// taken beside one in force and current, and a library held (a hosted lapse
+// said confirmed) or being deleted; ok otherwise. It names settings and
+// states, never a path or a value.
 func directMediaCheck(cfg *config.Config, s *directmedia.Snapshot, root bool, reading string, now time.Time) doctor.Check {
 	c := doctor.Check{Name: directMediaCheckName, Status: doctor.OK}
 	var said []string
@@ -272,6 +273,9 @@ func directMediaCheck(cfg *config.Config, s *directmedia.Snapshot, root bool, re
 	}
 	if cfg.Mirror.Enabled {
 		on = append(on, "the mirror on")
+	}
+	if cfg.DirectMedia.HostedTenant {
+		on = append(on, "the hosted-tenant hold on")
 	}
 	said = append(said, reading+strings.Join(on, ", "))
 	// The metrics socket named among what cannot run where the settings
@@ -370,7 +374,17 @@ func directMediaCheck(cfg *config.Config, s *directmedia.Snapshot, root bool, re
 		}
 		said = append(said, fmt.Sprintf("the library hold active at epoch %d", h.Epoch))
 	case directmedia.HoldHeld:
-		warn("the library is held ("+strings.Join(h.Reasons, ", ")+")", "the control plane releases the library hold")
+		held, lapse := "the library is held ("+strings.Join(h.Reasons, ", ")+")", cfg.DirectMedia.HostedTenant && h.LapsedAlone()
+		switch {
+		case lapse && !h.ExportAdmitsAt(now):
+			// A hosted lapse's downloads go on only while it is confirmed.
+			fail(held+" and unconfirmed: "+unconfirmed(h, now),
+				"the library hold is confirmed at each of serve's polls, every two seconds: one unconfirmed for longer means the polls stopped or the file went stale; restart bridge serve")
+		case lapse:
+			warn(held+", the hold confirmed", "the control plane releases the library hold")
+		default:
+			warn(held, "the control plane releases the library hold")
+		}
 	case directmedia.HoldDeleting:
 		warn("the library is being deleted", "the control plane deletes the library")
 	case directmedia.HoldUnknown:
