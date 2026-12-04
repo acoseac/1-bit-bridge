@@ -795,6 +795,10 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 			return err
 		}
 	}
+	// An account its read missed and its stat found: refused before any write.
+	if present[AdminAuthFileName] && !accountRead {
+		return fmt.Errorf("restore %s: the snapshot changed during the restore; nothing was restored", AdminAuthFileName)
+	}
 	// The store change recorded in an armed install, whatever the snapshot's
 	// version, under the hold its admission took, once every check of the
 	// config and the snapshot has passed and before the restore's first write,
@@ -896,9 +900,7 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 			// One write of the account signed out before the loop. copyFile
 			// would land the live sessions, and a second write to strip
 			// them would hand the file to its owner twice.
-			if !accountRead {
-				return fmt.Errorf("restore %s: the snapshot changed during the restore", AdminAuthFileName)
-			}
+			// One its read missed was refused before the record (B927).
 			if err := writeFrom(target, bytes.NewReader(account), mode); err != nil {
 				return fmt.Errorf("restore %s: %w", AdminAuthFileName, err)
 			}
@@ -1894,7 +1896,7 @@ func stageHashed(dir, ref, commit string, r io.Reader, mode os.FileMode, beforeM
 // B927), renamed over dstPath at the file's turn: made in dstPath's directory
 // or, while that is not there, in its nearest ancestor that is (the same
 // filesystem), whose owner it takes, and read through an unpaced pacer
-// (dbFile), so that a stop ends it between two chunks.
+// (dbFile): a stop ends it between two chunks, and one before it makes none.
 func stageCopy(ctx context.Context, srcPath, dstPath, step string, mode os.FileMode, created func(string)) (tmp string, err error) {
 	defer func() {
 		if err != nil {
@@ -1913,6 +1915,9 @@ func stageCopy(ctx context.Context, srcPath, dstPath, step string, mode os.FileM
 	dir, ref := filepath.Dir(dstPath), dstPath
 	for _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) && filepath.Dir(dir) != dir; _, err = os.Stat(dir) {
 		dir, ref = filepath.Dir(dir), dir
+	}
+	if err = ctx.Err(); err != nil {
+		return "", err
 	}
 	_, _, err = stageHashed(dir, ref, "", &dbFile{f: in, p: &pacer{ctx: ctx}}, mode,
 		func(string) { readStep(step, "staged") }, func(name string) { tmp = name; created(name); readStep(step, "made") })

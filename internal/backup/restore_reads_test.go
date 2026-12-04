@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,12 +66,14 @@ func within[T any](t *testing.T, c <-chan T, what string) (v T) {
 }
 
 // stalledRestore is a restore of a box run on a goroutine of its own, one of
-// its reads parked (backup.SetRestoreReadHookForTest).
+// its reads parked (backup.SetRestoreReadHookForTest); madeLate is whether
+// that read made a staging file once stopped was set.
 type stalledRestore struct {
 	parked, ended, release chan struct{}
 	free                   func()
 	done                   chan error
 	answered               bool
+	stopped, madeLate      atomic.Bool
 }
 
 // startStalled starts b's restore with opts, its read step parked once it is
@@ -88,6 +91,8 @@ func startStalled(t *testing.T, b *restorableBox, opts backup.RestoreOptions, st
 			parked.Do(func() { first = true; close(s.parked) })
 		case st == step && a == "end":
 			ended.Do(func() { close(s.ended) })
+		case st == step && a == "made" && s.stopped.Load():
+			s.madeLate.Store(true)
 		}
 		if first {
 			<-s.release
@@ -152,34 +157,36 @@ func requireLocksFree(t *testing.T, b *restorableBox) {
 // B927): it answers within its bound, wrapping the stop, naming the read and,
 // for a stage, the staging file it was writing, with every lock let go and
 // nothing of the destination changed, the install marker's record included;
-// a read let go before the give-up is refused all the same; and the read's
-// late answer changes nothing either, and leaves no staging file. A stage
-// parked with the stages before it handed over leaves only its own.
+// a read let go at its answer before the give-up is refused all the same,
+// unnamed as one that did not answer; and the read's late answer changes
+// nothing either, and leaves no staging file, a stage whose open returns
+// after the stop making none. A stage parked with the stages before it
+// handed over leaves only its own.
 func TestARestoreStoppedAtAReadThatDoesNotAnswerWritesNothing(t *testing.T) {
-	for _, tc := range []struct {
-		step, at string
-		// early lets the read go before the restore gives it up: bridge.yaml's
-		// is the last read, which no later read's own check follows.
-		early bool
-	}{
-		{"version bridge.db", "begin", false},
-		{"stat bridge.db", "begin", false},
-		{"read player-dsd.json", "begin", false},
-		{"read player-ids.json", "begin", false},
-		{"stat tokens.json", "begin", false},
-		{"stage bridge.db", "staged", false},
-		{"stage tokens.json", "staged", false},
-		{"read bridge.yaml", "begin", true},
-		{"stage server.key", "staged", true},
+	for _, tc := range []struct{ step, at string }{
+		{"version bridge.db", "begin"},
+		{"stat bridge.db", "begin"},
+		{"read player-dsd.json", "begin"},
+		{"read player-ids.json", "begin"},
+		{"stat tokens.json", "begin"},
+		{"stage bridge.db", "opened"},
+		{"stage bridge.db", "staged"},
+		{"stage tokens.json", "staged"},
+		// Let go at their answer, before the give-up: bridge.yaml's is the
+		// last read, which no later read's own check follows.
+		{"read bridge.yaml", "answered"},
+		{"stage server.key", "answered"},
 	} {
-		t.Run(tc.step, func(t *testing.T) {
+		t.Run(tc.step+" at "+tc.at, func(t *testing.T) {
 			b := newReadsBox(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			s := startStalled(t, b, backup.RestoreOptions{Context: ctx, Random: bytes.NewReader([]byte{0, 0, 7})}, tc.step, tc.at)
 			within(t, s.parked, "the read to park")
+			s.stopped.Store(true)
 			cancel()
-			if tc.early {
+			early := tc.at == "answered"
+			if early {
 				s.free()
 			}
 			err := s.await(t)
@@ -188,8 +195,11 @@ func TestARestoreStoppedAtAReadThatDoesNotAnswerWritesNothing(t *testing.T) {
 				!strings.Contains(err.Error(), "nothing was restored") || strings.Contains(err.Error(), "run the restore again") {
 				t.Fatalf("a restore stopped at its %s = %v, want the stop, naming the read, and nothing restored", tc.step, err)
 			}
+			if strings.Contains(err.Error(), "which did not answer within") == early || strings.Contains(err.Error(), ".bridge-bak-") != (tc.at == "staged") {
+				t.Errorf("a restore stopped at its %s at %s = %v: want a read given up said so, and its stage named alone", tc.step, tc.at, err)
+			}
 			left := stagingFiles(t, b.src.DataDir)
-			if tc.at == "staged" && !tc.early {
+			if tc.at == "staged" {
 				if len(left) != 1 || !strings.Contains(err.Error(), left[0]) {
 					t.Errorf("staging files %v beside the give-up %q: want the parked stage's alone, named", left, err)
 				}
@@ -201,6 +211,9 @@ func TestARestoreStoppedAtAReadThatDoesNotAnswerWritesNothing(t *testing.T) {
 			s.free()
 			within(t, s.ended, "the parked read's worker to end")
 			b.requireUntouched(t)
+			if s.madeLate.Load() {
+				t.Errorf("the restore's %s made a staging file after the stop", tc.step)
+			}
 		})
 	}
 }
@@ -356,5 +369,88 @@ func TestAManifestThatListsAFileTwiceRestoresItOnce(t *testing.T) {
 	}
 	if left := stagingFiles(t, b.src.DataDir); len(left) != 0 {
 		t.Errorf("the restore left %v", left)
+	}
+}
+
+// listAnAccountNotHeld lists the console account in b's snapshot, which does
+// not hold it, and gives b a live one, answering where the snapshot's goes.
+func listAnAccountNotHeld(t *testing.T, b *restorableBox) string {
+	t.Helper()
+	editManifest(t, b.snap, func(m map[string]any) { m["files"] = append(m["files"].([]any), backup.AdminAuthFileName) })
+	b.targets.AdminAuth = filepath.Join(b.src.DataDir, backup.AdminAuthFileName)
+	if err := os.WriteFile(b.targets.AdminAuth, []byte(`{"the box's":"account"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.live[b.targets.AdminAuth] = readBytes(t, b.targets.AdminAuth)
+	return filepath.Join(b.snap, backup.AdminAuthFileName)
+}
+
+// appearDuringItsStat restores b with its account's stat parked, runs during
+// it, and answers the restore's error.
+func appearDuringItsStat(t *testing.T, b *restorableBox, during func()) error {
+	t.Helper()
+	s := startStalled(t, b, backup.RestoreOptions{Random: bytes.NewReader([]byte{0, 0, 7})}, "stat "+backup.AdminAuthFileName, "begin")
+	within(t, s.parked, "the account's stat to park")
+	during()
+	s.free()
+	return s.await(t)
+}
+
+// TestAnAccountThatAppearsBetweenItsReadAndItsStatRefusesBeforeAnyWrite: a
+// console account the snapshot lists, not there at its read and there at its
+// stat, refuses the restore before its first write (backlog B927), nothing of
+// the destination changed, the install marker's record and the live account
+// included, and every lock let go.
+func TestAnAccountThatAppearsBetweenItsReadAndItsStatRefusesBeforeAnyWrite(t *testing.T) {
+	b := newReadsBox(t)
+	account := listAnAccountNotHeld(t, b)
+	err := appearDuringItsStat(t, b, func() {
+		if err := os.WriteFile(account, []byte("{}"), 0o600); err != nil {
+			t.Error(err)
+		}
+	})
+	if err == nil || !strings.Contains(err.Error(), "the snapshot changed during the restore") || !strings.Contains(err.Error(), "nothing was restored") {
+		t.Errorf("a restore whose account appeared after its read = %v, want its refusal with nothing restored", err)
+	}
+	b.requireUntouched(t)
+	requireLocksFree(t, b)
+}
+
+// TestAConfigChangeOutranksAnAccountThatAppeared: a config changed during
+// the reads, beside an account that appeared after its read, refuses the
+// restore as the config's change, which the account's refusal comes after.
+func TestAConfigChangeOutranksAnAccountThatAppeared(t *testing.T) {
+	b := newReadsBox(t)
+	account := listAnAccountNotHeld(t, b)
+	var edited []byte
+	err := appearDuringItsStat(t, b, func() {
+		edited = edit(t, b.src.BridgeYAML)
+		if err := os.WriteFile(account, []byte("{}"), 0o600); err != nil {
+			t.Error(err)
+		}
+	})
+	if !errors.Is(err, config.ErrChangedInTurn) || strings.Contains(err.Error(), "the snapshot changed during the restore") {
+		t.Errorf("a restore whose config changed and whose account appeared = %v, want the config's change", err)
+	}
+	b.requireUntouched(t, b.src.BridgeYAML)
+	if got := readBytes(t, b.src.BridgeYAML); !bytes.Equal(got, edited) {
+		t.Errorf("the restore wrote over the changed bridge.yaml:\n%s", got)
+	}
+}
+
+// TestAListedAccountTheSnapshotDoesNotHoldIsSkipped: an account the snapshot
+// lists and holds at neither its read nor its stat is skipped: the restore
+// restores the rest, and the live account keeps its bytes.
+func TestAListedAccountTheSnapshotDoesNotHoldIsSkipped(t *testing.T) {
+	b := newReadsBox(t)
+	listAnAccountNotHeld(t, b)
+	if err := backup.RestoreWithOptions(b.snap, b.targets, backup.RestoreOptions{Random: bytes.NewReader([]byte{0, 0, 7})}); err != nil {
+		t.Fatalf("a restore of a snapshot listing an account it does not hold: %v", err)
+	}
+	if got, want := readBytes(t, b.src.TokensJSON), readBytes(t, filepath.Join(b.snap, "tokens.json")); !bytes.Equal(got, want) {
+		t.Errorf("tokens.json holds %q, want the snapshot's %q", got, want)
+	}
+	if got := readBytes(t, b.targets.AdminAuth); !bytes.Equal(got, b.live[b.targets.AdminAuth]) {
+		t.Errorf("the live account holds %q, want its own bytes", got)
 	}
 }
