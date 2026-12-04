@@ -458,7 +458,7 @@ function answer(e) {
   if (p === "/api/player/artists") return { body: page(named(lib.artists, q, "name"), q, (a) => initial(a.name), "artists") };
   if ((m = /^\/api\/player\/artists\/(\w+)$/.exec(p))) {
     const a = lib.artists.find((x) => x.id === m[1]);
-    return { body: { artist: { ...a, artistMBID: "" }, albums: lib.albums.filter((x) => x.artistId === m[1]).slice(0, 3), hasImage: false, variants: null } };
+    return { body: { artist: { ...a, artistMBID: "" }, albums: lib.albums.filter((x) => x.artistId === m[1]).slice(0, manyAlbums || 3), hasImage: false, variants: null } };
   }
   if (p === "/api/player/genres") return { body: page(named(lib.genres, q, "name"), q, null, "entries") };
   if (p === "/api/player/composers") return { body: page(named(lib.composers, q, "name"), q, (c) => initial(c.name), "entries") };
@@ -473,6 +473,7 @@ function answer(e) {
     const f = fold(q.get("q") || "");
     return { body: { albums: lib.albums.filter((a) => fold(a.title).includes(f)).slice(0, 12).map((a) => ({ id: a.id, name: a.title, detail: a.albumArtist })), artists: [], tracks: [] } };
   }
+  if (p === "/api/player/favorites" && manyAlbums) return { body: { albums: lib.albums.slice(0, manyAlbums), tracks: [] } };
   if (p === "/api/playlists/deleted") return { body: { deleted: [] } };
   if (p === "/api/player/sources") return { body: { sources: [{ id: "nas", name: "NAS" }] } };
   if (p === "/api/settings") return { body: { allowDelete: false } };
@@ -486,6 +487,10 @@ function answer(e) {
 const log = [];
 // The bridge's player a case offers: GET now's state and GET queue's answer.
 let bridgeNow = null;
+// manyAlbums, where a case sets it, is how many of its own albums an artist's
+// detail answers (else three) and how many albums the favorites answer (else
+// a 404).
+let manyAlbums = 0;
 const holds = new Map();
 // hold makes the next request for path (whose query meets when, if given)
 // wait until the case lets it go; a deaf hold's request answers then whatever
@@ -1773,6 +1778,36 @@ S.TestAFrameQueuedBeforeABoostAppendsNothing = async () => {
   await settle();
   check("the frame, let go after, appends nothing to the list its page left", list.children.length === n, [list.children.length, n]);
 };
+
+// gridFrameBeforeABoost: a detail page whose 45 albums chunkAppend fills,
+// opened from the artists' list by the link open names, its first 40 in and
+// a frame holding the rest, then an operator page replacing it through app.js's
+// own boost router: let go after, the frame appends nothing to its grid.
+async function gridFrameBeforeABoost(open) {
+  if (!boostScript) {
+    check("app.js's boost router is given", false, "no boost script");
+    return;
+  }
+  manyAlbums = 45;
+  await rig("/artists", { library: { artists: 20 } });
+  const artists = listEl();
+  open().fire("click", { detail: 1 });
+  for (let i = 0; i < 50 && (listEl() === artists || !listEl()?.children.length); i++) await turn();
+  const grid = listEl();
+  const n = grid?.children.length;
+  const queued = frames.splice(0);
+  check("its first 40 albums are in, a frame holding the rest", grid !== artists && n === 40 && queued.length > 0, [n, queued.length]);
+  await navigate(doc.getElementById("primary-nav").querySelector('a[href="/stats"]'));
+  check("an operator page replaces it", location.pathname === "/stats" && !grid?.isConnected, [location.pathname, grid?.isConnected]);
+  for (const f of queued) f(0);
+  await settle();
+  check("the frame, let go after, appends nothing to the grid its page left", grid?.children.length === 40, grid?.children.length);
+}
+
+S.TestAnArtistsAlbumsFrameQueuedBeforeABoostAppendsNothing = () => gridFrameBeforeABoost(() => tile(2));
+
+S.TestTheFavoritesFrameQueuedBeforeABoostAppendsNothing = () =>
+  gridFrameBeforeABoost(() => doc.getElementById("player-sections").querySelectorAll("a").find((a) => a.dataset.section === "favorites"));
 
 S.TestTheOldRailTakesNoScrubWhileAFiltersRowsAreHeld = async () => {
   await rig("/albums?sort=title");

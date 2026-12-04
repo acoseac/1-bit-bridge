@@ -469,6 +469,37 @@ var additions = declared{
 			},
 			Statement: statement{Case: "unrecorded"},
 		},
+	}, {
+		// The FiiO BTR17 (B1116), from its wizard submission of 2026-12-03
+		// (app 2.3 (18), iOS 27.2.1, its port USBAudio, not classed as
+		// Headphones) by the iOS procedure's rules, and FiiO's BTR17 parameters
+		// page read that day: DSD64, DSD128 and DSD256 heard, 3 of 3 attempts
+		// at each at the lock proxy at iOS volume 1.0, each carrier negotiated
+		// exactly and none refused; DSD512, never attempted, its 1411.2 kHz
+		// carrier asked in the PCM sweep and 768 kHz negotiated, refused, a
+		// failure from the submission held apart from FiiO's statement, which
+		// would refuse DSD512 by itself; so DSD256 its legacy ceiling; every PCM
+		// rate from 44.1 to 768 kHz negotiated exactly, so 768 kHz, the
+		// submitter's 32 bits FiiO's USB figure too (PCM: Up to 768kHz/32bit);
+		// a volume control of its own that the iOS slider does not move, and
+		// no DSD attempt below iOS maximum, so the DAC owns its gain; every time
+		// null: the IO buffer not granted at 768 kHz, the settle, the PCM entry
+		// and the cold start each clean within its iOS default, and the
+		// transition cushion unset, its soft clicks on a DAC that is no Chord's;
+		// and FiiO's statement of DoP to DSD256 (DSD: Up to DSD512 (Native),
+		// DOP256), dated the day it was read.
+		ID: "fiio.btr17", Name: "FiiO BTR17", Maker: "FiiO", LegacyPatterns: []string{"FIIO BTR17"},
+		LegacyCeiling: "dsd256", PCM: dacprofile.IOSPCM{MaxRateHz: 768000, BitDepth: 32}, VolumeTopology: "dacOwnsGain",
+		NameKeys: nameKeys{PortNames: []string{"FIIO BTR17 "}, Tokens: []string{"FIIO BTR17"}, ExcludedTokens: []string{}, Scope: "model"},
+		Evidence: evidence{
+			Heard: []heard{
+				{Rate: "dsd64", Source: source{Kind: "submission", Date: ptr("2026-12-03")}},
+				{Rate: "dsd128", Source: source{Kind: "submission", Date: ptr("2026-12-03")}},
+				{Rate: "dsd256", Source: source{Kind: "submission", Date: ptr("2026-12-03")}},
+			},
+			Failed:    []failed{{Rate: "dsd512", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-03")}}},
+			Statement: statement{Case: "dop", UpTo: ptr("dsd256"), Source: &source{Kind: "maker", Date: ptr("2026-12-03")}},
+		},
 	}},
 	// The name iOS reported for each added row's port, verbatim, with a
 	// trailing space and in two other cases: the ZH3's, and the Magic-ARC's;
@@ -476,7 +507,9 @@ var additions = declared{
 	// matcher, trimming a name and keeping its case, answers with its row
 	// and the live matcher, which the row gives no pattern, with none, the
 	// disagreement its strict-only declaration permits; in three other cases;
-	// and its siblings' names, which neither matcher answers with a row.
+	// and its siblings' names, which neither matcher answers with a row; then
+	// the BTR17's, verbatim with its one trailing space and trimmed, each its
+	// row's exact match, and in two other cases, each its row's by the token.
 	names: slices.Concat([]corpusName{
 		{Name: "Fosi Audio ZH3", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
 		{Name: "Fosi Audio ZH3 ", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
@@ -488,13 +521,18 @@ var additions = declared{
 		{Name: "IKKO MAGIC-ARC", Live: ptr("ikko.magicarc"), Strict: known("ikko.magicarc", "token")},
 		{Name: "AD1", Strict: known("kiwiears.ad1", "exact"), Exception: true},
 		{Name: "AD1 ", Strict: known("kiwiears.ad1", "exact"), Exception: true},
-	}, noMatch("ad1", "Ad1", "aD1"), kiwiEarsSiblings),
+	}, noMatch("ad1", "Ad1", "aD1"), kiwiEarsSiblings, []corpusName{
+		{Name: "FIIO BTR17 ", Live: ptr("fiio.btr17"), Strict: known("fiio.btr17", "exact")},
+		{Name: "FIIO BTR17", Live: ptr("fiio.btr17"), Strict: known("fiio.btr17", "exact")},
+		{Name: "fiio btr17", Live: ptr("fiio.btr17"), Strict: known("fiio.btr17", "token")},
+		{Name: "FiiO BTR17", Live: ptr("fiio.btr17"), Strict: known("fiio.btr17", "token")},
+	}),
 	// Fosi Audio's products that take USB audio from a host, as its store
 	// listed them on 2026-11-19, each named as the ZH3 names itself; then
 	// iKKO's, as its store listed them on 2026-11-20 and, for the ITM line's
 	// earlier two, as it listed them before, each named as the Magic-ARC names
-	// itself; then Kiwi Ears' (kiwiEarsSiblings): no row may reach one, by
-	// either matcher.
+	// itself; then Kiwi Ears' (kiwiEarsSiblings); then FiiO's
+	// (fiioBTRSiblings): no row may reach one, by either matcher.
 	siblings: slices.Concat(
 		noMatch("Fosi Audio ZD3", "Fosi Audio K7", "Fosi Audio DS1", "Fosi Audio DS2", "Fosi Audio SK02",
 			"Fosi Audio GR40", "Fosi Audio ZH1", "Fosi Audio Q6", "Fosi Audio DS3", "Fosi Audio MD3", "Fosi Audio K5 Pro",
@@ -502,6 +540,7 @@ var additions = declared{
 		noMatch("Ikko Zerda ITM01", "Ikko Zerda ITM02", "Ikko Milestone ITM07", "Ikko Heimdallr ITB03", "Ikko ITX05",
 			"Ikko Zerda ITM03", "Ikko Music Patch ITM05"),
 		kiwiEarsSiblings,
+		fiioBTRSiblings,
 	),
 	strictOnly: []strictOnly{{"kiwiears.ad1", "a port name too short for a legacy pattern that leaves its sibling out"}},
 }
@@ -514,6 +553,15 @@ var additions = declared{
 // archived. No row may reach one, by either matcher.
 var kiwiEarsSiblings = noMatch("AD1 Pro", "Allegro", "Allegro Mini", "Allegro Nano", "Allegro Pro", "Allegro BAL",
 	"Kiwi Ears Coda", "Kiwi Ears Stardust", "B-Media Chorus", "Belle", "S-link", "S-Link-Typec-0.78-Mic")
+
+// fiioBTRSiblings are FiiO's other BTR models that take USB audio from a host
+// (B1116): the BTR25, BTR15, BTR13, BTR7 and BTR3K, as fiio.com listed its
+// BTR line on 2026-12-03 (the BTR11's USB port charges it alone), and the
+// BTR5, a model FiiO no longer lists, each named as the BTR17 names itself,
+// FiiO's name and the model's. Only the BTR15's name has been seen reported,
+// by a public Linux hardware probe; the others are inferred from that naming.
+// No row may reach one, by either matcher.
+var fiioBTRSiblings = noMatch("FIIO BTR25", "FIIO BTR15", "FIIO BTR13", "FIIO BTR7", "FIIO BTR5", "FIIO BTR3K")
 
 // ptr is a pointer to v.
 func ptr[T any](v T) *T { return &v }

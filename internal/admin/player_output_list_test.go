@@ -326,6 +326,20 @@ func TestAFrameQueuedBeforeABoostAppendsNothing(t *testing.T) {
 	listScenario(t, 3, boostScriptFile(t))
 }
 
+// TestAnArtistsAlbumsFrameQueuedBeforeABoostAppendsNothing: through app.js's
+// own boost router, an artist's 45 albums, the first 40 in and a frame holding
+// the rest when an operator page replaces the artist's: let go after, the
+// frame appends nothing to the grid its page left.
+func TestAnArtistsAlbumsFrameQueuedBeforeABoostAppendsNothing(t *testing.T) {
+	listScenario(t, 3, boostScriptFile(t))
+}
+
+// TestTheFavoritesFrameQueuedBeforeABoostAppendsNothing: the same for the
+// favorites' 45 albums.
+func TestTheFavoritesFrameQueuedBeforeABoostAppendsNothing(t *testing.T) {
+	listScenario(t, 3, boostScriptFile(t))
+}
+
 // TestTheOldRailTakesNoScrubWhileAFiltersRowsAreHeld: a finger on the rail
 // while a filter commits, its rows held: the finger's next move asks for
 // nothing and ends the callout, and a new finger on the old rail is not taken

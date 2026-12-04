@@ -5666,8 +5666,9 @@ S.TestAnAlbumOfOneEditionDrawsAsItDid = async () => {
       taken = true;
       deleteOf(view)?.click();
       await settle();
-      check("taken, it asks the same words and sends the album's files once, in its order",
-        asked.length === 2 && asked[1] === asked[0] && JSON.stringify(trashPosts(log)) === JSON.stringify([{ paths: solo.map((t) => t.path) }]), [asked, trashPosts(log)]);
+      check("taken, it asks the same words again", asked.length === 2 && asked[1] === asked[0], asked);
+      check("taken, it sends the album's files once, in its order",
+        JSON.stringify(trashPosts(log)) === JSON.stringify([{ paths: solo.map((t) => t.path) }]), trashPosts(log));
     }
   }
   store.set(OUTPUT_KEY, "bridge");
@@ -6562,12 +6563,25 @@ S.TestAnAlbumsDeleteAnswerIsSaidOnTheDeleteShown = async () => {
 };
 
 S.TestEachAlbumsDeleteKeepsItsOwnRequest = async () => {
+  // Every rejection nothing handles, counted by a listener the case takes
+  // off as it ends, however it ends.
+  const thrown = [];
+  const count = (e) => thrown.push(String(e));
+  process.on("unhandledRejection", count);
+  try {
+    await eachAlbumsOwnRequest(thrown);
+  } finally {
+    process.off("unhandledRejection", count);
+  }
+};
+
+// eachAlbumsOwnRequest is TestEachAlbumsDeleteKeepsItsOwnRequest's body,
+// thrown the rejections nothing handled while it runs.
+const eachAlbumsOwnRequest = async (thrown) => {
   await pageRig();
   globalThis.confirm = () => true;
   const alerts = [];
   globalThis.alert = (m) => { alerts.push(String(m)); };
-  const thrown = [];
-  process.on("unhandledRejection", (e) => thrown.push(String(e)));
   let g = 1;
   const gen = () => g;
   albums.set("album-b", [1, 2, 3].flatMap((k) => [edHi(k, { path: `Lib/Other/Hi/${nn(k)}.flac` }), edCd(k, { path: `Lib/Other/CD/${nn(k)}.flac` })]));

@@ -30,11 +30,14 @@ type RestoreOptions struct {
 	// the caller read the config from when it worked out the targets: nil
 	// when the caller read none.
 	ConfigAsRead []byte
-	// Context stops the restore while it waits for the lock of the folder
-	// that holds its snapshot (holdSource), and nothing after: once the
-	// restore holds that lock it runs to its end, since a restore stopped
-	// between its writes would leave the install half restored. Nil is
-	// context.Background().
+	// Context stops the restore anywhere before its first write: in its wait
+	// for the lock of the folder that holds its snapshot (holdSource), and at
+	// every read of the snapshot, a copy's stage included, all made before
+	// that write (readFirst: given up StopWriteBound after the stop; backlog
+	// B927), nothing restored. It never stops a write: a restore stopped
+	// between its writes would leave the install half restored. Its bound is
+	// a stalled snapshot's beside a destination that answers: its waits there
+	// (the locks, their unlocks) are not stopped. Nil is context.Background().
 	Context context.Context
 	// LockWait is how long the restore waits for another holder of that lock
 	// (a verification, a claim, a prune, another restore) to let it go before
@@ -144,8 +147,8 @@ func unlistedFloorError(err error) error {
 // when its source upgraded after the snapshot. Restore adds its jump on top.
 const floorlessSnapshotCeiling = 1<<31 + restoreMargin
 
-// floorlessSnapshotBound is the snapshot bound restorePlayerReservation takes
-// after snapshotReservationFloor, and its one treatment of a snapshot whose
+// floorlessSnapshotBound is the snapshot bound a restore takes after
+// snapshotReservationFloor, and its one treatment of a snapshot whose
 // manifest lists no floor and that holds none (!marked), which cannot bound
 // what its identity handed out. This bridge lists the floor beside every UUID
 // it captures and says so in the manifest (Manifest.PlayerFloorRequired), so
@@ -165,15 +168,11 @@ func floorlessSnapshotBound(snap engine.Reservation, marked bool, m Manifest) (e
 
 // restorePlayerReservation preflights both counters, draws its jump (after a
 // UUID-only destination's adoption has drawn first), then makes the new
-// floor durable before the caller writes any identity file.
-func restorePlayerReservation(snapshotDir, target, id string, m Manifest, opts RestoreOptions) error {
-	snap, marked, err := snapshotReservationFloor(snapshotDir, id, m)
-	if err != nil {
-		return err
-	}
-	if snap, err = floorlessSnapshotBound(snap, marked, m); err != nil {
-		return err
-	}
+// floor durable before the caller writes any identity file. snap is the
+// snapshot's floor, which its caller read and bounded before its first write
+// (backlog B927), marked where the manifest lists it.
+func restorePlayerReservation(target, id string, snap engine.Reservation, m Manifest, opts RestoreOptions) error {
+	marked := slices.Contains(m.Files, engine.ReservationFileName)
 	dataDir := filepath.Dir(target)
 	livePath := filepath.Join(dataDir, engine.ReservationFileName)
 	sealed, sealErr := playerRestoresSealed(dataDir)
