@@ -946,9 +946,9 @@ func TestTheIOSNameKeysLint(t *testing.T) {
 // token widened to the iKKO name every iKKO sibling holds, for the AD1,
 // which has no token, a Kiwi Ears sibling's name as its port name and Kiwi
 // Ears' name given it as a token, which two Kiwi Ears siblings' names hold,
-// and for the FiiO BTR17 a BTR sibling's name as its port name and its token
-// widened to FIIO BTR, which every BTR sibling's name holds, are each
-// refused.
+// and for the FiiO BTR17, and the FiiO BTR15 beside it (B1143), a BTR
+// sibling's name as its port name and its token widened to FIIO BTR, which
+// every BTR sibling's name holds, are each refused.
 func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 	for _, tc := range []struct {
 		name, id, sibling string
@@ -979,12 +979,18 @@ func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 		{"the AD1 given its maker's name as a token", "kiwiears.ad1", "Kiwi Ears Coda",
 			func(x *IOS) { x.NameTokens = []string{"Kiwi Ears"} },
 			`"Kiwi Ears Coda" reaches this model row through the strict matcher, by its token`},
-		{"a BTR sibling's name as the BTR17's port name", "fiio.btr17", "FIIO BTR15",
-			func(x *IOS) { x.PortNames = append(x.PortNames, "FIIO BTR15") },
-			`"FIIO BTR15" reaches this model row through the strict matcher, by its port name`},
+		{"a BTR sibling's name as the BTR17's port name", "fiio.btr17", "FIIO BTR13",
+			func(x *IOS) { x.PortNames = append(x.PortNames, "FIIO BTR13") },
+			`"FIIO BTR13" reaches this model row through the strict matcher, by its port name`},
 		{"the BTR17's token widened to FiiO's BTR line", "fiio.btr17", "FIIO BTR25",
 			func(x *IOS) { x.NameTokens = []string{"FIIO BTR"} },
 			`"FIIO BTR25" reaches this model row through the strict matcher, by its token`},
+		{"a BTR sibling's name as the BTR15's port name", "fiio.btr15", "FIIO BTR7",
+			func(x *IOS) { x.PortNames = append(x.PortNames, "FIIO BTR7") },
+			`"FIIO BTR7" reaches this model row through the strict matcher, by its port name`},
+		{"the BTR15's token widened to FiiO's BTR line", "fiio.btr15", "FIIO BTR13",
+			func(x *IOS) { x.NameTokens = []string{"FIIO BTR"} },
+			`"FIIO BTR13" reaches this model row through the strict matcher, by its token`},
 	} {
 		db := mustDefault(t)
 		i := slices.IndexFunc(db.Profiles, func(p Profile) bool { return p.ID == tc.id })
