@@ -444,9 +444,9 @@ func (p *bridgePlayer) stop() {
 
 // closeTones closes the console's test tones for good (CloseTones, B601): the
 // one that plays ends with serve_stopping, and none is counted from then on.
-// Serve calls it as its stop begins, before its servers drain and the
-// console's requests end, and stop and the supervisor's shutdown call it again
-// first; any goroutine may, any number of times. The backend is set before
+// Serve calls it as its stop begins, on a goroutine nothing orders, and before
+// its console's requests end (B1033); stop and the supervisor's shutdown call it
+// again first; any goroutine may, any number of times. The backend is set before
 // ready closes, and a player not ready yet has admitted no tone, since the
 // console's view asks only a player that runs.
 func (p *bridgePlayer) closeTones() {

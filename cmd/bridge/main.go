@@ -5333,9 +5333,9 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		Hosts:    playerHosts,
 	})
 	// The console's test tones end as serve's stop begins (B601): a tone that
-	// plays ends with serve_stopping, answering its request while the console
-	// still serves, and none is counted from then on, before the servers drain
-	// and well before the player's own teardown, which closes them again.
+	// plays ends with serve_stopping, and none is counted from then on, but on
+	// a goroutine nothing orders; the closes deferred beside adminCancel and
+	// ml.Close come before the console's requests end (B1033).
 	stopTones := context.AfterFunc(ctx, player.closeTones)
 	defer stopTones()
 
@@ -5450,9 +5450,8 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		defer cancel()
 		if player != nil {
 			// The console's test tones close first, before the OpenHome
-			// surface is refused (B601): serve closed them as its stop
-			// began, on a goroutine of its own, which nothing orders
-			// against this.
+			// surface is refused (B601): serve closed them before its
+			// console's requests ended (B1033), and as its stop began.
 			player.closeTones()
 			player.refuseOpenHome(stopCtx)
 		}
@@ -7104,6 +7103,9 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 
 	adminCtx, adminCancel := context.WithCancel(context.Background())
 	defer adminCancel()
+	// Registered after adminCancel, this runs before it: the console's test
+	// tones close before its requests end (B1033).
+	defer player.closeTones()
 	// The console on the home network (backlog B989): its plan is opened
 	// here, before the console's goroutine starts, so the loop ServeListener
 	// starts is the plan's, and its first attempt is made once the mDNS
@@ -7277,6 +7279,8 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	}
 	if ml := mdnsLife.Load(); ml != nil {
 		defer ml.Close()
+		// And before the responder stops, after which a tick retires the home-network socket.
+		defer player.closeTones()
 	}
 	// The home-network socket's first attempt, now that the responder's
 	// start has answered (backlog B989), and the banner's line on it.
