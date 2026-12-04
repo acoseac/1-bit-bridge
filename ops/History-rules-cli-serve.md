@@ -6614,7 +6614,11 @@ The record is in
   `TestADatabaseThatCannotBeReadLeavesTheLiveOneAndItsSidecars`,
   `TestARestoreStagesATargetWhoseDirectoryIsNotThereYet`,
   `TestAConfigChangedWhileTheDatabaseIsStagedRefusesTheRestore`,
-  `TestAFloorlessSnapshotOfThisBridgeIsRefusedBeforeTheRestoresRecord` and
+  `TestAFloorlessSnapshotOfThisBridgeIsRefusedBeforeTheRestoresRecord`,
+  `TestAManifestThatListsAFileTwiceRestoresItOnce`,
+  `TestAnAccountThatAppearsBetweenItsReadAndItsStatRefusesBeforeAnyWrite`,
+  `TestAConfigChangeOutranksAnAccountThatAppeared`,
+  `TestAListedAccountTheSnapshotDoesNotHoldIsSkipped` and
   cmd/bridge's `TestBridgeRestoreStoppedInItsDatabasesStageSaysWhatItLeaves`
   pin it.
 

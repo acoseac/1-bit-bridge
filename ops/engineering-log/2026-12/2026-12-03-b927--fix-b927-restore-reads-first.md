@@ -157,3 +157,82 @@ each answer dropped turned bridge.yaml's row red (the restore wrote), and the ea
 row, whose refusal then came at the next read's own check, naming it; the floorless bound run
 where it was turned its case red on the marker's record and the seal; the guard for a file
 listed twice removed turned its case red at the second rename.
+
+### Round 2
+
+Resumed at 51f56d0d; every line below is cited there. Commits: c0285d0c (the seams alone),
+4289ccf7 (the change and its cases), and the commit that adds this section and the cases to the
+History's list. `legacy_restore_test.go` 253 is in `restoreBefore5a0`, a frozen copy of the
+restore at 71af3f26 that stands in for an older release, not a mirror of the live loop: it is
+unchanged.
+
+**A stage whose open returned after the give-up made a staging file.** `stageCopy`
+(`backup.go` 1898-1919) opened the snapshot's file through `atomicwrite.ReadWithRetryCtx`
+(1905-1910), which asks no context once the open has succeeded (`internal/atomicwrite/read.go`
+21-27), then walked the target's ancestors (1913-1915) and called `stageHashed`, whose
+`os.CreateTemp` (1842) made a `.bridge-bak-*` and handed its name over (1847-1848), though
+`readFirst` might have given the read up already and answered with no staging name
+(`restore_source.go` 362-367), its locks let go. The pacer's first chunk check ended the copy
+and the deferred removal took the file away (1851-1855), but a process that ended in that
+window, as bridge restore does right after the give-up, left a file no answer named. The stage
+now asks its context once the open has returned and the walk is done, immediately before
+`stageHashed`, and returns the stop, the open file closed by the defer already there: nothing is
+created, chowned or renamed past it. What that guarantees is the bound's scope: an open of the
+snapshot's file that returns after the stop makes no staging file, beside a destination that
+answers; a stall in the destination's own `os.Stat` during the walk, or between `os.CreateTemp`
+and the name's hand-over, is outside it.
+
+**The account's refusal came after writes had begun.** "the snapshot changed during the
+restore" fired at the account's turn in the write loop (899-901), after `beforeWrites`
+(789-792), `recordRestoredStore` (803-807), the seal's completion and every file listed ahead of
+the account, though both its inputs were known before the first write: `accountRead` from the
+read before the loop (680-690) and `present[AdminAuthFileName]` from the stat loop (764-770).
+It is refused now right after the final config check (793-797) and before the record, with
+"; nothing was restored" added; the loop's check is gone, a one-line comment there naming where
+it went. After the config check and not before `beforeWrites`: `configStillAsRead`'s refusal is
+a typed `*configChangedError` its callers match, which an earlier account refusal would mask.
+A listed account the snapshot holds at neither its read nor its stat is still skipped
+(660-663).
+
+**Two early rows put disk work inside the bound.** The table let the server key's stage go at
+`staged`, before its chmod, sync and close, and bridge.yaml's read at `begin`, before the read:
+both had to finish within `StopWriteBound` after the stop, or the give-up won on a loaded host.
+A third seam point, `answered`, fires in `readFirst`'s worker once the read has returned; both
+early rows park there now, so nothing but the hand-over follows their release. The table
+requires "which did not answer within" of every read it gave up and its absence from the two
+answered early.
+
+The History's list for the rule lacked `TestAManifestThatListsAFileTwiceRestoresItOnce`; it and
+this round's cases are in it now.
+
+The seams (`readStep` at "opened" once the stage's open has returned, at "made" in its `created`
+wrapper, and at "answered") change nothing else, and the hook's docblock lists every point. At
+c0285d0c the new cases ran red by name: the table's row that parks the database's stage at
+`opened` ("made a staging file after the stop"), and
+`TestAnAccountThatAppearsBetweenItsReadAndItsStatRefusesBeforeAnyWrite` (the old words, then
+twelve files of the destination written or removed, the install marker's record among them).
+With the change: that row and that case;
+`TestAConfigChangeOutranksAnAccountThatAppeared` (the config changed while the account's stat
+was parked, and the account appeared: the config's change answers, `config.ErrChangedInTurn`);
+`TestAListedAccountTheSnapshotDoesNotHoldIsSkipped` (the restore succeeds, the token store is
+restored, the live account keeps its bytes); the box's live account sits in its live set, so
+`requireUntouched` checks it.
+
+Four controls, each a `go test -overlay` of the change's `backup.go`, predicted in writing first:
+the stage's new context check removed turned the `opened` row red, "made a staging file after
+the stop", and no other; the new refusal moved, its words and all, back to the account's turn
+in the loop turned the appearing account's case red on twelve destination files and the
+marker's record, not on its words; the refusal moved ahead of the final config check turned the
+config's case red, the account's words answering; the refusal widened to every listed account
+its read missed turned the skipped account's case red. In each the other cases stayed green.
+
+Runs at 4289ccf7: the stop table, `TestARestoreStoppedOnceItsLastReadHasAnsweredRunsToItsEnd`,
+the file listed twice and the three account cases, `-race -count=5`, ok in 224.8 s (30 test runs,
+50 rows); the stop table `-count=20` without `-race` beside two busy CPU loops, ok in 387.9 s,
+all 200 rows, each early row 20 times of 20; the package once beside that load, ok in 372.2 s;
+cmd/bridge's CLI case `-count=3`; `make fmt vet` and the windows and darwin vets; `make
+docs-check` and the citation guards once this section was in.
+
+Left for the follow-up: a damaged manifest that lists the config file or the console account
+twice writes each twice, as the base did; and a stage that `stageHashed` removed, whose
+`in.Close()` then stalls, is still named as left behind.
