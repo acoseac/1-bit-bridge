@@ -343,11 +343,14 @@ func TestBridgeBackupVerifySaysWhatAGivenUpVerificationsRecordReads(t *testing.T
 // The steps of a verification given up, in the backup package's words, that
 // TestBridgeBackupVerifySaysWhatAGivenUpVerificationsRecordReads and
 // TestTheTickerSaysWhatAGivenUpVerificationsRecordReads hold at their gates
-// (gateGivenUpSteps).
+// (gateGivenUpSteps), and that
+// TestTheDoctorNamesAHoldGivenUpWhileTheBackupsFolderDoesNotAnswer holds, its
+// verdict's write among them.
 const (
 	stepOfReadRecord = "its read of the snapshot's record"
 	stepOfIncomplete = "its write of INCOMPLETE"
 	stepOfReadBack   = "its read of the record after it"
+	stepOfWrite      = "its verdict's write"
 )
 
 // gateGivenUpSteps holds at their gates (backup.SetStepGateForTest), on every
@@ -635,6 +638,14 @@ func (w *verdictWriter) Write(p []byte) (int, error) {
 // which asks no filesystem, and backup-newest says the folder did not answer.
 // Red on the round before, whose doctor listed the folder first, with no
 // bound, beside a write that was never given up.
+//
+// Backlog B1148: CI's test (macos-latest) job gave this verification up at
+// its check, not at its verdict's write: on a loaded runner the check, on
+// its thread of the lowest priority, outlasted its grace, and the INCOMPLETE
+// written after it reached the write's stall in its place. The check's grace
+// now lasts until the case's end, and the read of the record, the write and
+// the read-back are held at their gates, so that the write alone can be given
+// up, fired at its gate once it has reached its staging.
 func TestTheDoctorNamesAHoldGivenUpWhileTheBackupsFolderDoesNotAnswer(t *testing.T) {
 	cfgPath, dataDir, root := backupInstall(t)
 	cfg, _, err := loadCLIConfig(cfgPath)
@@ -655,26 +666,64 @@ func TestTheDoctorNamesAHoldGivenUpWhileTheBackupsFolderDoesNotAnswer(t *testing
 		}
 		return nil
 	}, nil, nil))
+	// Put back after the drain's join: the write is given up at its gate
+	// alone, and the check's grace lasts until the release (backlog B1148).
+	gate, restoreGate := backup.SetStepGateForTest(root, filepath.Base(c.Dir), stepOfReadRecord, stepOfWrite, stepOfReadBack)
+	t.Cleanup(restoreGate)
+	checked := make(chan struct{})
+	t.Cleanup(backup.SetCheckGraceForTest(func(d string) <-chan struct{} {
+		if d != c.Dir {
+			return nil
+		}
+		return checked
+	}))
 	callerDone := make(chan struct{})
 	release := func() {
-		letGo.Do(func() { close(out) })
+		letGo.Do(func() { close(out); close(checked); gate.FireAll() })
 		waitClosed(t, callerDone, "finish capture")
 		awaitHoldsLetGo(t, root)
 	}
 	drainLoopOnCleanup(t, release, callerDone, "finish capture")
 	done := make(chan backup.Result, 1)
+	var atAnswer atomic.Bool
 	go func() {
 		defer close(callerDone)
-		done <- backup.FinishCapture(context.Background(), c, nil, backup.VerifyOptions{})
+		res := backup.FinishCapture(context.Background(), c, nil, backup.VerifyOptions{})
+		noteReached(entered, &atAnswer)
+		done <- res
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case <-callerDone:
+	case <-time.After(time.Minute):
+		t.Fatal("the verdict's write never reached its staging")
+	}
+	if closedNow(callerDone) && !atAnswer.Load() {
+		t.Fatalf("the verification answered %v before its verdict's write was held", (<-done).VerifyErr)
+	}
+	for _, step := range []string{stepOfReadRecord, stepOfWrite} {
+		select {
+		case <-gate.Entered(step):
+		default:
+			t.Errorf("no gate held %s: it kept its own bound", step)
+		}
+	}
+	gate.Fire(stepOfWrite)
 	select {
 	case res := <-done:
+		if !atAnswer.Load() {
+			t.Fatalf("the verification answered %v before its verdict's write was held, which came after it", res.VerifyErr)
+		}
 		if !errors.Is(res.VerifyErr, backup.ErrCheckGivenUp) || !strings.Contains(res.VerifyErr.Error(), "its verdict's write") {
 			t.Fatalf("the verification answered %v, want it given up at its verdict's write", res.VerifyErr)
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("the verification whose write hangs was never given up")
+	}
+	select {
+	case <-gate.Entered(stepOfReadBack):
+	default:
+		t.Errorf("no gate held %s: it kept its own bound", stepOfReadBack)
 	}
 	awaitMarked(t, root)
 	// The folder stops answering: every read of it waits until the test's end.

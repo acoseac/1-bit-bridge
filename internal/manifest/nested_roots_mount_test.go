@@ -59,9 +59,11 @@ type diskImage struct {
 	said   string                     // what the last detach had to say
 	sleep  func(time.Duration)        // time.Sleep, or a scripted case's
 	probe  func(string) (bool, error) // mountedAt, or a scripted case's
+	// logf logs what the helpers say: t.Logf, or a case's that keeps it too.
+	logf func(format string, args ...any)
 }
 
-// holdersBound is how long a failure waits for lsof to list the holders.
+// holdersBound is the most a failure waits for lsof to list the holders (boundWithin).
 const holdersBound, infoBound = 10 * time.Second, 30 * time.Second // infoBound: a look's, for hdiutil info
 
 // newDiskImage makes an image in a folder of its own, and detaches it, if it
@@ -81,6 +83,7 @@ func newDiskImage(t *testing.T) *diskImage {
 		command: func(ctx context.Context, args ...string) *exec.Cmd { return exec.CommandContext(ctx, hdiutil, args...) },
 		sleep:   time.Sleep,
 		probe:   mountedAt,
+		logf:    t.Logf,
 	}
 	out, err := d.command(context.Background(), "create", "-quiet", "-size", "8m", "-fs", "HFS+", "-volname", "B651", d.path).CombinedOutput()
 	if err != nil {
@@ -97,7 +100,7 @@ func (d *diskImage) detachAtEnd(t *testing.T) {
 			return
 		}
 		if !d.detachNow(t) {
-			t.Logf("the image's detach at the test's end did not succeed:\n%s", d.said)
+			d.logf("the image's detach at the test's end did not succeed:\n%s", d.said)
 		}
 	})
 }
@@ -109,11 +112,12 @@ func (d *diskImage) attach(t *testing.T, at string, first bool) {
 	if why, ok := d.attachNow(t, at, first); !ok && first && !d.scripted {
 		t.Skipf("hdiutil refused to attach a disk image:\n%s", why)
 	} else if !ok {
-		t.Fatalf("hdiutil attach did not succeed:\n%s%s", why, d.holders(at)) // lsof where it fails alone: a skip waits for none
+		t.Fatalf("hdiutil attach did not succeed:\n%s", why)
 	}
 }
 
-// attachNow is attach's runs (retryBusy), why saying each (attach adds the holders). A
+// attachNow is attach's runs (retryBusy), why saying each and the holders, after the first busy
+// run and where its failure fails the case; one done after busy runs is logged so. A
 // plist naming no whole disk is logged, and the disk is the one hdiutil info
 // lists for the image's file (listed); with none, the detach names the folder.
 func (d *diskImage) attachNow(t *testing.T, at string, first bool) (why string, ok bool) {
@@ -127,12 +131,23 @@ func (d *diskImage) attachNow(t *testing.T, at string, first bool) (why string, 
 		plist = stdout.Bytes()
 		return append(stderr.Bytes(), stdout.Bytes()...), err
 	}
-	attempts := hdiutilAttempts
+	attempts, wait, early := hdiutilAttempts, backoffWithin(t.Deadline, d.sleep), ""
 	if first {
 		attempts = 1
 	}
-	if tries := retryBusy(attempts, run, hdiutilBusy, backoffWithin(t.Deadline, d.sleep)); tries[len(tries)-1].err != nil {
-		return describeAttempts(tries), false
+	tries := retryBusy(attempts, run, hdiutilBusy, func(i int) bool {
+		if i == 0 { // the holders right after the first busy run, before its wait
+			early = "holders after run 1: " + d.holders(t, at)
+		}
+		return wait(i)
+	})
+	if why = describeAttempts(tries, early); tries[len(tries)-1].err != nil {
+		if !first || d.scripted { // lsof where the failure fails the case: a skip waits for none
+			why += d.holders(t, at)
+		}
+		return why, false
+	} else if len(tries) > 1 {
+		d.logf("hdiutil attach at %s done:\n%s", at, why)
 	}
 	d.mounted, d.failed = at, false
 	device, err := wholeDisk(plist)
@@ -141,7 +156,7 @@ func (d *diskImage) attachNow(t *testing.T, at string, first bool) (why string, 
 		if i := slices.IndexFunc(devices, wholeDiskNode.MatchString); i >= 0 {
 			device = devices[i]
 		}
-		t.Logf("hdiutil attach: %v: %s\nhdiutil info lists %q for its file (%v): the detach names %q, or the folder", err, plist, devices, ierr, device)
+		d.logf("hdiutil attach: %v: %s\nhdiutil info lists %q for its file (%v): the detach names %q, or the folder", err, plist, devices, ierr, device)
 	}
 	d.device = device
 	return "", true
@@ -161,14 +176,15 @@ func (d *diskImage) detach(t *testing.T) {
 // each run after the first, or the first after a failed detach: a disk detached
 // in the wait can be the next image's), done where a look before a run or after
 // a gone device's failure after a busy run (hdiutilGone) finds the image gone.
-// With no whole disk it runs once by the folder. said is every run and look.
+// With no whole disk it runs once by the folder. said is every run, the holders
+// after the first busy one beside it, and then every look.
 func (d *diskImage) detachNow(t *testing.T) bool {
 	t.Helper()
 	target, attempts := d.device, hdiutilAttempts
 	if target == "" {
 		target, attempts = d.mounted, 1
 	}
-	owned, gone, looks := true, false, ""
+	owned, gone, looks, early := true, false, "", ""
 	lookAt := func(when string) (owned, gone bool) { // every look kept, labelled with its run
 		owned, gone, found := d.look(t)
 		looks += "look " + when + ": " + found
@@ -184,6 +200,9 @@ func (d *diskImage) detachNow(t *testing.T) bool {
 		tries = retryBusy(attempts, func() ([]byte, error) {
 			return d.command(context.Background(), "detach", "-force", target).CombinedOutput()
 		}, hdiutilBusy, func(i int) bool {
+			if i == 0 { // the holders right after the first busy run, before its wait
+				early = "holders after run 1: " + d.holders(t, d.mounted)
+			}
 			if !backoffWithin(t.Deadline, d.sleep)(i) {
 				return false
 			}
@@ -197,12 +216,12 @@ func (d *diskImage) detachNow(t *testing.T) bool {
 			_, done = lookAt(fmt.Sprintf("after run %d", n))
 		}
 	}
-	if d.said = describeAttempts(tries) + looks; !done {
-		d.said += d.holders(d.mounted)
+	if d.said = describeAttempts(tries, early) + looks; !done {
+		d.said += d.holders(t, d.mounted)
 		d.failed = true
 		return false
 	} else if len(tries) != 1 || tries[0].err != nil {
-		t.Logf("hdiutil detach of %s done:\n%s", target, d.said)
+		d.logf("hdiutil detach of %s done:\n%s", target, d.said)
 	}
 	d.mounted, d.device, d.failed = "", "", false
 	return true
@@ -255,9 +274,10 @@ func mountedAt(p string) (bool, error) {
 
 // holders lists, for a failure's message, who holds the volume still mounted
 // at the folder at (lsof +f takes a mounted file system's name), or, where
-// none is, the image file. lsof runs within holdersBound, and its own failure
-// or timeout is said in its place: it never fails the case.
-func (d *diskImage) holders(at string) string {
+// none is, the image file. lsof runs within holdersBound, or half of what the
+// test binary's deadline leaves if less, as listed runs info, and its own
+// failure or timeout is said in its place: it never fails the case.
+func (d *diskImage) holders(t *testing.T, at string) string {
 	what, args := "the image file "+d.path, []string{"-nP", "--", d.path}
 	if mounted, err := mountedAt(at); err == nil && mounted {
 		what, args = "the volume mounted at "+at, []string{"-nP", "+f", "--", at}
@@ -266,14 +286,18 @@ func (d *diskImage) holders(at string) string {
 	if err != nil {
 		return fmt.Sprintf("holders of %s: no lsof on this host: %v\n", what, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), holdersBound)
+	b := boundWithin(t.Deadline, holdersBound)
+	g := min(time.Second, b/4) // CombinedOutput's wait for a pipe a child of lsof holds open past the kill, inside b
+	ctx, cancel := context.WithTimeout(context.Background(), b-g)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, lsof, args...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, lsof, args...)
+	cmd.WaitDelay = g
+	out, err := cmd.CombinedOutput()
 	status := "exit status 0"
 	var exit *exec.ExitError
 	switch {
 	case ctx.Err() != nil:
-		status = fmt.Sprintf("no answer within %v (%v)", holdersBound, err)
+		status = fmt.Sprintf("no answer within %v (%v)", b, err)
 	case errors.As(err, &exit) && exit.ExitCode() == 1 && len(bytes.TrimSpace(out)) == 0:
 		status = "exit status 1 with no output: no holder this unprivileged user can see"
 	case err != nil:
