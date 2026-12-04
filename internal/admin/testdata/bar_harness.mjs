@@ -128,6 +128,9 @@ const playing = (o = {}) => pub({
   ...o,
 });
 
+// The bridge's pick's reason once the bridge has said it offers no player (B1096).
+const WITHDRAWN = "The bridge offers no player now";
+
 // browser is the web player as the switch needs it, every call recorded in
 // the server's order beside the requests.
 function browser(s, o = {}) {
@@ -1299,6 +1302,7 @@ S.TestARefusalBeforeAdmissionEndsTheSwitchToTheBridge = async () => {
     await r.out.pick("bridge");
     await settle();
     check("not offered: the browser's, no barrier, resumed", r.v().output === "browser" && r.v().notOffered && r.b.calls.includes("resume") && r.s.posts(ROUTES.switchOut).length === 0, [r.v().notOffered, r.b.calls, r.s.posts()]);
+    check("not offered: the bridge's pick refused, saying why", !r.v().canPick && r.v().pickWhy === WITHDRAWN, [r.v().canPick, r.v().pickWhy]);
   }
   for (const k of [{ name: "an unclassified 5xx", ans: () => refusal("internal_failure", null, 500) }, { name: "a network error", ans: () => "lost" }]) {
     // V2: neither proves the command never ran: unconfirmed, for its record.
@@ -1890,6 +1894,104 @@ S.TestAPickThatGoesDisabledHandsItsFocusToTheOtherPick = async () => {
   r.frame(pub({ revision: 4, silent: true, hold: "check" }));
   await settle();
   check("its pick disabled, the focus on the other pick, inside the menu", bridgePick.disabled && document.activeElement === browserPick, [bridgePick.disabled, document.activeElement?.className]);
+};
+
+// withdrawnMenu is the bar beside the bridge's player offered and playing, the
+// DAC's line shown, its menu open on the bridge's pick, this browser the output
+// unless `output` says the bridge; withdraw() asks GET now while it is offered,
+// holds it, and answers it with the typed refusal (B1096).
+async function withdrawnMenu(output) {
+  if (output) store.set(OUTPUT_KEY, output);
+  const sig = { transport: "", format: "S24_3LE", rateHz: 96000, channels: 2, validBits: 24, state: "running" };
+  const r = await barPage({ latest: playing({ revision: 3, signal: sig }) });
+  r.out.subscribe(() => {});
+  await settle();
+  r.find(output ? "Output: the bridge's player" : "Output: this browser").click();
+  await settle();
+  const [browserPick, bridgePick] = findAll(r.body, (n) => n.tagName === "BUTTON" && n.classList.contains("np-pick"));
+  const lines = () => findAll(bridgePick, (n) => n.classList.contains("np-pick-line")).map((n) => n.textContent);
+  const menu = findAll(r.body, (n) => n.attrs?.id === "np-output-menu")[0];
+  check("the menu open on the bridge's pick, saying what plays and what the DAC is handed", document.activeElement === bridgePick &&
+    lines()[0] === "playing «A»" && lines()[1] === "What the DAC is handed: S24_3LE · 2 ch · running", [document.activeElement?.className, lines()]);
+  const withdraw = async () => {
+    const g = gate();
+    const asked = r.s.gets(ROUTES.now).length;
+    r.s.on("GET", ROUTES.now, async () => { await g.p; return { status: 409, body: { error: "player_not_offered", message: "no player" } }; });
+    const sample = r.out.sampleNow();
+    await settle();
+    check("GET now asked while offered: the pick as it was until it answers", r.s.gets(ROUTES.now).length === asked + 1 && !bridgePick.disabled &&
+      lines()[0] === "playing «A»", [r.s.gets(ROUTES.now).length - asked, bridgePick.disabled, lines()]);
+    g.open();
+    await sample;
+    await settle();
+  };
+  return { ...r, browserPick, bridgePick, lines, menu, withdraw };
+}
+
+S.TestAWithdrawnOfferDisablesTheBridgesPickAndSaysWhy = async () => {
+  const r = await withdrawnMenu();
+  await r.withdraw();
+  check("withdrawn: the bridge's player cannot be picked", r.out.view().notOffered && !r.out.view().canPick, r.out.view().canPick);
+  check("the bridge's pick disabled", r.bridgePick.disabled, r.bridgePick.disabled);
+  check("the focus on This browser, inside the open menu", document.activeElement === r.browserPick && !r.menu.hidden && r.menu.contains(r.browserPick),
+    [document.activeElement?.className, r.menu.hidden]);
+  check("the pick's line says the bridge offers no player now", r.lines()[0] === WITHDRAWN, r.lines());
+  check("its DAC's line empty", (r.lines()[1] ?? "") === "", r.lines());
+  const got = await r.out.pick("bridge");
+  await settle();
+  check("a pick of the bridge refused, nothing sent, this browser still the output", got?.refused === "not_offered" && r.s.posts().length === 0 &&
+    r.out.view().output === "browser" && store.get(OUTPUT_KEY) !== "bridge", [got, r.s.posts().length, r.out.view().output, store.get(OUTPUT_KEY)]);
+};
+
+S.TestAWithdrawnOfferSaysWhyWhereTheBridgeWasChosen = async () => {
+  const r = await withdrawnMenu("bridge");
+  await r.withdraw();
+  check("withdrawn with the bridge chosen: its pick disabled, the focus on This browser, inside the open menu",
+    r.bridgePick.disabled && document.activeElement === r.browserPick && !r.menu.hidden, [r.bridgePick.disabled, document.activeElement?.className, r.menu.hidden]);
+  check("its line says the bridge offers no player now, never what the last state played", r.lines()[0] === WITHDRAWN, r.lines());
+  check("its DAC's line empty", (r.lines()[1] ?? "") === "", r.lines());
+};
+
+S.TestAWithdrawnOfferSendsNoSwitchFromABrowserWithAQueue = async () => {
+  const r = await started({ latest: playing({ revision: 3 }) });
+  r.s.on("POST", ROUTES.replace, async () => answer(rec(r, { kind: "replace" }), playing({ revision: 4 })));
+  check("offered and pickable, a queue in this browser", r.v().offered && r.v().canPick && r.b.hasQueue(), [r.v().offered, r.v().canPick]);
+  r.s.on("GET", ROUTES.now, async () => ({ status: 409, body: { error: "player_not_offered", message: "no player" } }));
+  await r.out.sampleNow();
+  await settle();
+  const got = await r.out.pick("bridge");
+  await settle();
+  check("withdrawn: the pick refused, no replace sent, this browser neither suspended nor moved", got?.refused === "not_offered" &&
+    r.s.posts(ROUTES.replace).length === 0 && !r.b.calls.includes("suspend") && r.v().output === "browser", [got, r.s.posts(ROUTES.replace).length, r.b.calls, r.v().output]);
+};
+
+S.TestAWithdrawnOfferIsSaidBeforeTheFirstState = async () => {
+  const r = await barPage({ noFrame: true });
+  r.out.subscribe(() => {});
+  await r.out.sampleNow();
+  await settle();
+  r.find("Output: this browser").click();
+  await settle();
+  const [browserPick, bridgePick] = findAll(r.body, (n) => n.tagName === "BUTTON" && n.classList.contains("np-pick"));
+  const line = () => findAll(bridgePick, (n) => n.classList.contains("np-pick-line"))[0]?.textContent;
+  check("offered with no state yet: the menu open on This browser, the bridge's pick disabled with no line", r.out.view().offered && !r.out.view().state &&
+    document.activeElement === browserPick && bridgePick.disabled && line() === "", [r.out.view().offered, document.activeElement?.className, bridgePick.disabled, line()]);
+  r.s.on("GET", ROUTES.now, async () => ({ status: 409, body: { error: "player_not_offered", message: "no player" } }));
+  await r.out.sampleNow();
+  await settle();
+  check("withdrawn: the pick's line says the bridge offers no player now", line() === WITHDRAWN, line());
+};
+
+S.TestTheOfferBackMakesTheBridgesPickLiveAgain = async () => {
+  const r = await withdrawnMenu();
+  await r.withdraw();
+  r.frame(playing({ revision: 4, transport: "paused", silent: true }));
+  await settle();
+  const btn = r.find("Output: this browser");
+  check("a frame of a higher revision: the bridge's player can be picked again", r.out.view().offered && r.out.view().canPick, [r.out.view().offered, r.out.view().canPick]);
+  check("the Output button shown", !r.bar.hidden && !!btn && !btn.hidden, [r.bar.hidden, btn?.hidden]);
+  check("the bridge's pick enabled", !r.bridgePick.disabled, r.bridgePick.disabled);
+  check("its line the new state's", r.lines()[0] === "paused on «A»", r.lines());
 };
 
 // ---- Round 3: no start outside the gate, no latch that outlives its barrier ----
