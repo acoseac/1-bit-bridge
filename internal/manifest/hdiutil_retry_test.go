@@ -215,7 +215,7 @@ func (n plistNode) str() (string, bool) {
 }
 
 // listedIn reads hdiutil info -plist: the devices of each image whose image-path (str) is self (listedAs), and whether
-// one is; outside its grammar, a plist of one dict and no text amid whitespace, declaration, DOCTYPE and comments, none.
+// one is; outside its grammar, a plist of one dict and no text amid whitespace and comments, after a declaration and DOCTYPE before the root, none.
 func listedIn(plist []byte, self string) (devices []string, named bool, err error) {
 	dec, root, roots, ok := xml.NewDecoder(bytes.NewReader(plist)), plistNode{}, 0, true
 	var tok xml.Token
@@ -226,9 +226,9 @@ func listedIn(plist []byte, self string) (devices []string, named bool, err erro
 		case xml.CharData:
 			ok = ok && len(bytes.TrimSpace(tk)) == 0
 		case xml.ProcInst:
-			ok = ok && tk.Target == "xml"
+			ok = ok && tk.Target == "xml" && roots == 0
 		case xml.Directive:
-			ok = ok && bytes.HasPrefix(tk, []byte("DOCTYPE"))
+			ok = ok && bytes.HasPrefix(tk, []byte("DOCTYPE")) && roots == 0
 		}
 	}
 	top, ok := map[string]plistNode(nil), ok && errors.Is(err, io.EOF) && roots == 1 && root.XMLName.Local == "plist" && strings.TrimSpace(root.Text) == "" && len(root.Kids) == 1
@@ -380,9 +380,9 @@ func TestHdiutilHelperProcess(t *testing.T) {
 
 // scriptedHdiutil answers one call of the scripted hdiutil and returns its
 // exit status. It appends the call's arguments to the state folder's calls
-// file, answering each with its subcommand's next planned answer: a status (an
-// attach's 0 printing scriptedAttachPlist, slices with no whole disk), or info's
-// mine or other (b1046.dmg, other.dmg on scriptedDevice), elsewhere, gone, empty, bare or text.
+// file, answering each with its subcommand's next planned answer: a status, its exit status (an
+// attach's 0 printing scriptedAttachPlist, slices with no whole disk; info a non-zero one alone),
+// or info's mine or other (b1046.dmg, other.dmg on scriptedDevice), elsewhere, gone, empty, bare or text.
 func scriptedHdiutil(state string, args []string) int {
 	if state == "" || len(args) == 0 {
 		fmt.Fprintln(os.Stderr, "no state folder, or no subcommand")
@@ -437,7 +437,7 @@ func scriptedHdiutil(state string, args []string) int {
 		plist, statuses[n] = strings.Replace(plist, "<string>/dev/disk9</string>", "<string>/dev/disk9s2</string>", 1), "0"
 	}
 	status, err := strconv.Atoi(statuses[n])
-	if err != nil || sub == "info" {
+	if err != nil || sub == "info" && status == 0 {
 		fmt.Fprintf(os.Stderr, "no answer %q for %s\n", statuses[n], sub)
 		return 2
 	} else if why := map[int]string{hdiutilBusyStatus: "Resource busy", 1: "No such file or directory"}[status]; status != 0 {
@@ -669,8 +669,12 @@ func killedHelper(t *testing.T) error {
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestHdiutilHelperProcess$", "-test.timeout=2m")
 	cmd.Env = append(os.Environ(), hdiutilHelperModeEnv+"=hang")
-	if err := cmd.Start(); err != nil || cmd.Process.Kill() != nil {
-		t.Fatalf("the helper did not start, or would not end: %v", err)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("the helper did not start: %v", err)
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		_ = cmd.Wait() // the helper's -test.timeout=2m bounds this wait
+		t.Fatalf("the helper would not end: %v", err)
 	}
 	err, exit := cmd.Wait(), (*exec.ExitError)(nil)
 	if !errors.As(err, &exit) || exit.ExitCode() != -1 {
@@ -698,12 +702,15 @@ func TestHdiutilGoneIsExitStatus1SayingNoSuchFileAlone(t *testing.T) {
 	})
 }
 
-// TestBoundWithinIsTheBoundOrHalfOfWhatTheDeadlineLeaves: min(bound, time.Until(end)/2), bracketed by the clock.
+// TestBoundWithinIsTheBoundOrHalfOfWhatTheDeadlineLeaves: the bound with no deadline, else min(bound, time.Until(end)/2), bracketed by the clock.
 func TestBoundWithinIsTheBoundOrHalfOfWhatTheDeadlineLeaves(t *testing.T) {
 	const bound = 30 * time.Second
-	for i, left := range []time.Duration{3 * bound, 3 * bound, bound} { // the first with no deadline: bound
+	if got := boundWithin(noDeadline, bound); got != bound {
+		t.Errorf("with no deadline: boundWithin = %v, want %v", got, bound)
+	}
+	for i, left := range []time.Duration{3 * bound, bound} {
 		end, before := time.Now().Add(left), time.Now()
-		got, after := boundWithin(func() (time.Time, bool) { return end, i > 0 }, bound), time.Now()
+		got, after := boundWithin(func() (time.Time, bool) { return end, true }, bound), time.Now()
 		if lo, hi := min(bound, end.Sub(after)/2), min(bound, end.Sub(before)/2); got < lo || got > hi {
 			t.Errorf("row %d, %v left: boundWithin = %v, want %v to %v", i, left, got, lo, hi)
 		}
@@ -728,6 +735,8 @@ func TestTheInventoryParseRefusesEveryShapeOutsideItsGrammar(t *testing.T) {
 		{"a string inside images", fmt.Sprintf(in, "<string>x</string>"), none},
 		{"an element after the root", empty + "<plist/>", none},
 		{"text after the root", empty + "text", none},
+		{"a declaration after the root", empty + "<?xml version=\"1.0\"?>", none},
+		{"a DOCTYPE after the root", empty + "<!DOCTYPE plist>", none},
 		{"images twice, the second this image's", strings.Replace(fmt.Sprintf(in, mine), "<dict>", "<dict><key>images</key><array/>", 1), none},
 		{"text before the root", "text" + empty, none},
 		{"text inside the root", strings.Replace(empty, "<dict>", "text<dict>", 1), none},
