@@ -1,11 +1,11 @@
-## 2026-12-04 — Lows 23: five Lows from Lows 21, comments and records only
+## 2026-12-04 — Lows 23: five Lows from Lows 21, comments, records and a test's failure message
 
 Branch `fix/lows23-records-and-tests`, from main d53f946c. Each item was read at that base before
 it changed, and none needed a change of what any production code does. Commits: 5d4e8001 (the
-comments), 6dac20d9 (the records' corrections) and the commit that adds this entry. Lines against
-the base outside the records, comments and one failure message alone: `internal/config/config.go`
-5 added and 3 removed, `internal/config/config_test.go` 2 and 2,
-`internal/admin/testdata/list_harness.mjs` 1 added.
+comments and `TestEffectiveKeepZeroVsNegative`'s failure message), 6dac20d9 (the records'
+corrections) and the commit that adds this entry. Lines against the base outside the records,
+comments and one failure message alone: `internal/config/config.go` 5 added and 3 removed,
+`internal/config/config_test.go` 2 and 2, `internal/admin/testdata/list_harness.mjs` 1 added.
 
 ### B1035's retention in the config's comments
 
@@ -35,9 +35,9 @@ the base outside the records, comments and one failure message alone: `internal/
    fix. Read against the branch's commits: 4f68f4aa before the fix, df088d05 the fix, ebe72076
    after it, which added two checks (`TestAnAlbumsDeleteKeepsItsRequestThroughARedraw`'s count
    from 5 to 7) and strengthened a third (`TestEachAlbumsDeleteKeepsItsOwnRequest`'s check of the
-   other album's answer, through a redraw too); no other commit after f073f0c7 touched the bar's
-   harness or its wrappers. The paragraph now gives that order, and keeps the 12 red checks in five
-   scenarios with the run against `views.js` at f073f0c7, credited to no commit.
+   other album's answer, through a redraw too); no other commit in `f073f0c7..ebe72076` touched
+   the bar's harness or its wrappers. The paragraph now gives that order, and keeps the 12 red
+   checks in five scenarios with the run against `views.js` at f073f0c7, credited to no commit.
 4. The second B1021 PR 3b entry said the check of the moves "passed the merge". The merge,
    2b79efa6, still held the console's rules at 100,319 bytes; eeb7aea6, the commit after it, moved
    the block (98,020 bytes), and its message says the check ran with the merge as its base. The
@@ -55,9 +55,10 @@ the base outside the records, comments and one failure message alone: `internal/
 
 ### Runs
 
-Every Go command on go1.27.3 with `GOPROXY=off`, the release tags, `GOTMPDIR` unset and a scratch
-`TMPDIR` under `.tmp`; the console's cases with `CI=1`, so that one whose JavaScript runtime is
-missing fails rather than skips.
+Every direct `go` invocation on go1.27.3 with `GOPROXY=off`, the release tags, `GOTMPDIR` unset
+and a scratch `TMPDIR` under `.tmp` (`make fmt` runs the Makefile's `go fmt ./...`, which takes
+no tags: `Makefile` 132); the console's cases with `CI=1`, so that one whose JavaScript runtime
+is missing fails rather than skips.
 
 - On 6dac20d9: `go vet` of `./internal/config`, clean; `TestEffectiveKeepZeroVsNegative`, PASS;
   `TestBridgeBackupPrunesByTheConfigsRetention/retention_off` (eight snapshots kept, the orphan
