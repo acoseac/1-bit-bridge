@@ -325,7 +325,8 @@ function paintOutputButton(o) {
   refs.pickBridge.setAttribute("aria-pressed", String(bridge));
   refs.pickBridgeName.textContent = dacName ? `The bridge's player: ${dacName}` : "The bridge's player";
   refs.pickBridgeLine.textContent = bridgeLine(o);
-  const handed = o?.state?.transport === "playing" ? dacDetails(o) : "";
+  // Past a withdrawn offer the menu paints nothing of the last state (B1096).
+  const handed = o?.state?.transport === "playing" && !o.notOffered ? dacDetails(o) : "";
   refs.pickBridgeDAC.textContent = handed ? `What the DAC is handed: ${handed}` : "";
   refs.menuLimits.hidden = !o?.offered;
   const off = !o || (!o.canPick && !bridge);
@@ -338,6 +339,8 @@ function paintOutputButton(o) {
 
 /** What the bridge's player is doing, or why it cannot be picked (§7.1). */
 function bridgeLine(o) {
+  // A withdrawn offer says why, with a state or none, whatever the output (B1096).
+  if (o?.notOffered) return o.pickWhy;
   if (!o?.state) return "";
   if (!o.canPick && o.output !== "bridge") return o.pickWhy;
   const st = o.state;
