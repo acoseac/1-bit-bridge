@@ -21,6 +21,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/consolelan"
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 	"github.com/acoseac/1-bit-bridge/internal/player/lan"
+	"github.com/acoseac/1-bit-bridge/internal/player/lan/lantest"
 )
 
 // The home-network socket on real sockets of the test's (backlog B989): a
@@ -49,8 +50,6 @@ type lanBox struct {
 	tableErr  error
 	holds     []int
 	listeners []*standIn
-	sources   map[int]netip.Addr
-	sourced   chan struct{}
 	stallNext bool
 	conns     []*standInConn
 	events    []string
@@ -58,8 +57,7 @@ type lanBox struct {
 }
 
 func newLANBox(t *testing.T) *lanBox {
-	return &lanBox{t: t, ifs: []consolelan.Interface{enTest(7, "en-test", testLANAddr+"/24")}, sources: map[int]netip.Addr{},
-		sourced: make(chan struct{})}
+	return &lanBox{t: t, ifs: []consolelan.Interface{enTest(7, "en-test", testLANAddr+"/24")}}
 }
 
 func (b *lanBox) note(e string) {
@@ -149,33 +147,7 @@ func (b *lanBox) dial(from netip.Addr) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	b.mu.Lock()
-	b.sources[c.LocalAddr().(*net.TCPAddr).Port] = from
-	close(b.sourced)
-	b.sourced = make(chan struct{})
-	b.mu.Unlock()
-	return c, nil
-}
-
-// sourceOf is the source a dial from port stands for, waiting for the dial
-// to record it: its connect can return after the listener accepts.
-func (b *lanBox) sourceOf(port int) netip.Addr {
-	deadline := time.NewTimer(socketWait)
-	defer deadline.Stop()
-	for {
-		b.mu.Lock()
-		src, ok := b.sources[port]
-		wait := b.sourced
-		b.mu.Unlock()
-		if ok {
-			return src
-		}
-		select {
-		case <-wait:
-		case <-deadline.C:
-			return netip.Addr{}
-		}
-	}
+	return lantest.WriteSource(c, from)
 }
 
 type standIn struct {
@@ -198,7 +170,7 @@ func (l *standIn) Accept() (net.Conn, error) {
 	}
 	port := c.RemoteAddr().(*net.TCPAddr).Port
 	l.box.mu.Unlock()
-	src := l.box.sourceOf(port)
+	src, _ := lantest.ReadSource(c, socketWait)
 	l.box.mu.Lock()
 	sc := &standInConn{Conn: c, local: net.TCPAddrFromAddrPort(l.lan),
 		remote: net.TCPAddrFromAddrPort(netip.AddrPortFrom(src, uint16(port))), box: l.box,
