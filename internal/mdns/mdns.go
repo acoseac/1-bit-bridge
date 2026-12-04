@@ -39,11 +39,11 @@ const Service = "_onebit-bridge._tcp"
 // that an operator switching networks (Wi-Fi roam, Ethernet plug,
 // docking station) sees discovery work again within a minute,
 // long enough that the rebuild cost (tear down + restart of the
-// hashicorp/mdns server) doesn't fire on every spurious interface
+// responder) doesn't fire on every spurious interface
 // flap.
 //
-// The hazard this defends against is real: hashicorp/mdns
-// snapshots the IP set at NewServer() time and never re-binds.
+// The hazard this defends against is real: a responder's records
+// snapshot the IP set when it is built, and it never re-binds.
 // After 5 days uptime on a typical macOS dev machine the bridge
 // was logging "advertising" while `dns-sd -B _onebit-bridge._tcp`
 // found nothing — the cached sockets were tied to a now-gone IP.
@@ -59,7 +59,7 @@ const defaultRebindInterval = 60 * time.Second
 type Advertiser struct {
 	cfg      Config
 	rebindMu sync.Mutex // guards server + running + closed against the rebind goroutine
-	server   *hcmdns.Server
+	server   *responder
 	running  advertisement // what server advertises; compared against a fresh one in maybeRebind
 	closed   bool
 
@@ -126,8 +126,8 @@ type Config struct {
 	// answers with nil (cmd/bridge's `lanInterfaceSource` logs one per
 	// streak).
 	//
-	// When the source returns nil, hashicorp/mdns falls through to
-	// `net.ListenMulticastUDP(network, nil, ...)` and the OS picks
+	// When the source returns nil, the responder's listeners join the
+	// group with no interface (listenMDNS) and the OS picks
 	// the multicast interface by default-route / metric. On
 	// multi-homed Windows hosts with Tailscale (tunnel adapter
 	// metric 5 < LAN adapter metric 30), the OS picks the Tailscale
@@ -155,8 +155,8 @@ type Config struct {
 // interfaces and the InterfaceSource every defaultRebindInterval (60 s)
 // and rebuilds the underlying mDNS server when the interface picked or
 // the addresses on it change, or any address when none is picked
-// (maybeRebind) — hashicorp/mdns snapshots IPs at
-// construction time and never re-binds, so without this loop a Wi-Fi
+// (maybeRebind) — a responder's records snapshot IPs at
+// construction time and it never re-binds, so without this loop a Wi-Fi
 // roam / Ethernet plug / docking-station handoff silently kills
 // discovery until process restart.
 // Goroutine stops on Close().
@@ -276,11 +276,11 @@ func (a *Advertiser) advertisementNow() advertisement {
 	return advertisementOf(ips, iface, ifaceAddrs)
 }
 
-// rebuildLocked tears down the existing hashicorp/mdns server (if
+// rebuildLocked tears down the existing responder (if
 // any) and stands a fresh one up making adv. The caller MUST hold
 // a.rebindMu so concurrent rebinds and Close calls don't race the
-// server pointer. Returns the error from NewServer when the new
-// server fails to start; in that case the previous server (none, at
+// server pointer. Returns the error from newResponder when the new
+// responder fails to start; in that case the previous one (none, at
 // the first advertise) keeps running and the next tick retries.
 func (a *Advertiser) rebuildLocked(adv advertisement) error {
 	instance := sanitizeInstance(a.cfg.InstanceName)
@@ -297,26 +297,24 @@ func (a *Advertiser) rebuildLocked(adv advertisement) error {
 	if err != nil {
 		return fmt.Errorf("mdns: NewMDNSService: %w", err)
 	}
-	// Pin the multicast listener to the operator-chosen interface
-	// when available. Without `Iface`, hashicorp/mdns falls through
-	// to `net.ListenMulticastUDP(..., nil, ...)` which lets the OS
-	// pick a default multicast interface — broken on multi-homed
-	// Windows hosts with Tailscale (see Config.InterfaceSource
-	// docblock). `Iface == nil` is also a valid input to hashicorp/mdns
-	// (its own fallback to OS-default).
-	srv, err := hcmdns.NewServer(&hcmdns.Config{
-		Zone:  svc,
-		Iface: adv.iface,
-	})
+	// Pin the multicast listeners to the operator-chosen interface
+	// when available, the bridge's own responder in place of
+	// hashicorp/mdns's server (backlog B769: on Linux it also answered
+	// the questions arriving on the host's other interfaces). With no
+	// interface the OS picks a default multicast interface — broken on
+	// multi-homed Windows hosts with Tailscale (see
+	// Config.InterfaceSource docblock), and still a valid input.
+	srv, err := newResponder(svc, adv.iface, &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353},
+		&net.UDPAddr{IP: net.ParseIP("ff02::fb"), Port: 5353})
 	if err != nil {
-		return fmt.Errorf("mdns: NewServer: %w", err)
+		return fmt.Errorf("mdns: newResponder: %w", err)
 	}
 	if a.server != nil {
-		// Best-effort shutdown of the previous server; we already
-		// have the replacement built so a Shutdown error here is
-		// logged but not fatal — the new server is the source of
+		// Best-effort shutdown of the previous responder; we already
+		// have the replacement built so a close error here is
+		// logged but not fatal — the new responder is the source of
 		// truth for the next tick.
-		if shutdownErr := a.server.Shutdown(); shutdownErr != nil {
+		if shutdownErr := a.server.close(); shutdownErr != nil {
 			logger.Warn("mdns: shutdown previous server", "err", shutdownErr)
 		}
 	}
@@ -335,7 +333,7 @@ func (a *Advertiser) rebuildLocked(adv advertisement) error {
 // Cheap when nothing changes: two walks of the host's interfaces (the
 // ipSource's and the picker's) and an address-set compare. Expensive
 // only on the (rare) tick that changes the advertisement: tears down
-// and rebuilds the hashicorp/mdns listener pair, which costs a couple
+// and rebuilds the responder's listener pair, which costs a couple
 // of UDP sockets.
 func (a *Advertiser) rebindLoop() {
 	t := time.NewTicker(a.rebindInterval)
@@ -386,7 +384,7 @@ func (a *Advertiser) maybeRebind() {
 }
 
 // ifaceForLog names the interface for the `iface` log attribute:
-// "" for none, where hashicorp/mdns lets the OS pick.
+// "" for none, where the responder lets the OS pick.
 func ifaceForLog(iface *net.Interface) string {
 	if iface == nil {
 		return ""
@@ -461,8 +459,8 @@ func filterIPsToAddrs(ips []net.IP, addrs []net.Addr) []net.IP {
 }
 
 // Close stops the advertisement and the rebind loop. Safe to call
-// multiple times and from concurrent goroutines. hashicorp/mdns's
-// Shutdown() tears down the UDP listeners but does NOT send TTL-0
+// multiple times and from concurrent goroutines. The responder's
+// close tears down the UDP listeners but does NOT send TTL-0
 // "goodbye" packets, so clients may see a stale entry until the
 // record's TTL expires.
 func (a *Advertiser) Close() error {
@@ -477,7 +475,7 @@ func (a *Advertiser) Close() error {
 		defer a.rebindMu.Unlock()
 		a.closed = true
 		if a.server != nil {
-			a.closeErr = a.server.Shutdown()
+			a.closeErr = a.server.close()
 			a.server = nil
 		}
 	})
@@ -718,9 +716,11 @@ func (cfg Config) advertisedHost() (host string, named bool) {
 // the instance). hashicorp/mdns does not check it: NewMDNSService takes a
 // longer one, Advertise succeeds and serve prints "mDNS: advertising as",
 // and every answer to a browse then fails to pack with "dns: bad rdata", so
-// the bridge is never discovered. The one trace is an INFO line per query,
+// the bridge is never discovered. The one trace was an INFO line per query,
 // the library's own "[ERR] mdns: Failed to handle query: ... dns: bad
-// rdata". Measured 2026-09-27 on a Linux LAN with hashicorp/mdns's client:
+// rdata"; since the bridge's own responder (backlog B769), a Warn per query,
+// "mdns: a query was not answered", with that error.
+// Measured 2026-09-27 on a Linux LAN with hashicorp/mdns's client:
 // 63 bytes packed, and a bridge named with 64 ASCII characters, or 22 CJK
 // ones (66 bytes), was not found until this cut. The library name it comes
 // from can be 256 runes; the TXT record's library= carries up to
