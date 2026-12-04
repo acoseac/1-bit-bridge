@@ -50,7 +50,6 @@ type lanBox struct {
 	tableErr  error
 	holds     []int
 	listeners []*standIn
-	sources   *lantest.Ledger
 	stallNext bool
 	conns     []*standInConn
 	events    []string
@@ -58,7 +57,7 @@ type lanBox struct {
 }
 
 func newLANBox(t *testing.T) *lanBox {
-	return &lanBox{t: t, ifs: []consolelan.Interface{enTest(7, "en-test", testLANAddr+"/24")}, sources: lantest.NewLedger()}
+	return &lanBox{t: t, ifs: []consolelan.Interface{enTest(7, "en-test", testLANAddr+"/24")}}
 }
 
 func (b *lanBox) note(e string) {
@@ -148,8 +147,7 @@ func (b *lanBox) dial(from netip.Addr) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	b.sources.Record(c, from)
-	return c, nil
+	return lantest.WriteSource(c, from)
 }
 
 type standIn struct {
@@ -167,13 +165,12 @@ func (l *standIn) Accept() (net.Conn, error) {
 	if l.box.failNext {
 		l.box.failNext = false
 		l.box.mu.Unlock()
-		l.box.sources.Take(c, socketWait)
 		_ = c.Close()
 		return nil, errors.New("the stand-in's accept failed")
 	}
 	port := c.RemoteAddr().(*net.TCPAddr).Port
 	l.box.mu.Unlock()
-	src, _ := l.box.sources.Take(c, socketWait)
+	src, _ := lantest.ReadSource(c, socketWait)
 	l.box.mu.Lock()
 	sc := &standInConn{Conn: c, local: net.TCPAddrFromAddrPort(l.lan),
 		remote: net.TCPAddrFromAddrPort(netip.AddrPortFrom(src, uint16(port))), box: l.box,
@@ -184,19 +181,8 @@ func (l *standIn) Accept() (net.Conn, error) {
 	return sc, nil
 }
 
-func (l *standIn) Close() error   { defer l.box.sources.Drop(l.real.Addr()); return l.real.Close() }
+func (l *standIn) Close() error   { return l.real.Close() }
 func (l *standIn) Addr() net.Addr { return net.TCPAddrFromAddrPort(l.lan) }
-
-// TestAFailedAcceptLeavesNoSource: the stand-in's accept that fails takes
-// the source its dial recorded before it returns (backlog B1135).
-func TestAFailedAcceptLeavesNoSource(t *testing.T) {
-	box := newLANBox(t)
-	l, _ := box.listen(context.Background(), &net.ListenConfig{}, "tcp4", testLANAddr+":7789")
-	failNextAccept(t, box)
-	if _, err := l.Accept(); err == nil || box.sources.Pending() != 0 {
-		t.Fatalf("the failed accept answered %v and left %d sources", err, box.sources.Pending())
-	}
-}
 
 // standInConn is an accepted connection with the addresses it stands for;
 // one made to stall blocks every write after the first until it is closed,

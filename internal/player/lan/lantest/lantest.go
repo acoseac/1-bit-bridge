@@ -4,14 +4,14 @@
 // report the LAN addresses the test names, the address the listener
 // stands for and the source a dial stands for. So the surface's admission,
 // its limits and its URLs are tested on loopback, and no test binds the
-// host's LAN addresses or reads its interfaces. Its Ledger serves the tests
-// of the console's home-network socket too (internal/admin, cmd/bridge).
+// host's LAN addresses or reads its interfaces. Its dial and accept helpers,
+// WriteSource and ReadSource, serve the console's home-network tests too.
 package lantest
 
 import (
 	"context"
 	"errors"
-	"maps"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -24,7 +24,7 @@ import (
 )
 
 // sourceWait bounds how long a listener's Accept waits for the source of
-// a connection Dial made: Dial records it the moment its connect returns,
+// a connection Dial made: Dial writes it the moment its connect returns,
 // which the kernel may complete before the listener's Accept runs, or
 // after.
 const sourceWait = 10 * time.Second
@@ -39,7 +39,6 @@ type Box struct {
 	listenErrs map[netip.Addr]error
 	listens    []netip.AddrPort
 	listeners  []*listener
-	sources    *Ledger
 	sndBuf     int
 	rcvBuf     int
 	memory     bool
@@ -49,7 +48,7 @@ type Box struct {
 // New is an empty LAN: no address, so a surface on it binds nothing until
 // the test Sets one.
 func New(t testing.TB) *Box {
-	return &Box{t: t, listenErrs: map[netip.Addr]error{}, sources: NewLedger()}
+	return &Box{t: t, listenErrs: map[netip.Addr]error{}}
 }
 
 // Address is a served address: the address with its on-link prefix
@@ -187,8 +186,7 @@ func (b *Box) Dial(to netip.AddrPort, from netip.Addr) (net.Conn, error) {
 	if tc, ok := c.(*net.TCPConn); ok && rcv > 0 {
 		_ = tc.SetReadBuffer(rcv)
 	}
-	b.sources.Record(c, from)
-	return c, nil
+	return WriteSource(c, from)
 }
 
 // Client is an HTTP client whose connections arrive from the source from,
@@ -206,77 +204,36 @@ func (b *Box) Client(from netip.Addr) *http.Client {
 	return &http.Client{Transport: tr, Timeout: time.Minute}
 }
 
-// Ledger is the source each dial of a test stands for, kept under both ends
-// of its connection until the accept of that connection takes it, so a
-// client port the kernel gives two connections to two listeners never lends
-// one's source to the other (backlog B1135).
-type Ledger struct {
-	mu      sync.Mutex
-	sources map[ledgerKey]netip.Addr
-	changed chan struct{}
-	missed  func() // told of each look of a take that finds no record
-}
+// marker opens a dial's header; a length byte and the source's binary form follow.
+const marker = "lantest-source"
 
-// ledgerKey is a connection's client end and server end.
-type ledgerKey struct{ client, server netip.AddrPort }
-
-// keyOf is the key of a connection between client and server, each end
-// unmapped, as a socket may report its IPv4 peer in the IPv6 form.
-func keyOf(client, server net.Addr) ledgerKey {
-	c, _ := client.(*net.TCPAddr)
-	s, _ := server.(*net.TCPAddr)
-	return ledgerKey{unmapped(c.AddrPort()), unmapped(s.AddrPort())}
-}
-
-func unmapped(a netip.AddrPort) netip.AddrPort { return netip.AddrPortFrom(a.Addr().Unmap(), a.Port()) }
-
-// NewLedger is a ledger that holds no source.
-func NewLedger() *Ledger {
-	return &Ledger{sources: map[ledgerKey]netip.Addr{}, changed: make(chan struct{}), missed: func() {}}
-}
-
-// Record keeps from as the source of c, a connection the test dialled.
-func (l *Ledger) Record(c net.Conn, from netip.Addr) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.sources[keyOf(c.LocalAddr(), c.RemoteAddr())] = from
-	close(l.changed)
-	l.changed = make(chan struct{})
-}
-
-// Take is the source of c, a connection a listener accepted, which it
-// forgets, waiting up to wait for its dial to record it; false where none did.
-func (l *Ledger) Take(c net.Conn, wait time.Duration) (netip.Addr, bool) {
-	key, deadline := keyOf(c.RemoteAddr(), c.LocalAddr()), time.After(wait)
-	for {
-		l.mu.Lock()
-		src, ok := l.sources[key]
-		delete(l.sources, key)
-		changed := l.changed
-		l.mu.Unlock()
-		if ok {
-			return src, true
-		}
-		l.missed()
-		select {
-		case <-changed:
-		case <-deadline:
-			return netip.Addr{}, false
-		}
+// WriteSource writes from into c, a connection the test dialled, before any
+// other byte, and answers c; a failed write closes c (no partial header).
+func WriteSource(c net.Conn, from netip.Addr) (net.Conn, error) {
+	b, _ := from.MarshalBinary()
+	if _, err := c.Write(append(append([]byte(marker), byte(len(b))), b...)); err != nil {
+		_ = c.Close()
+		return nil, err
 	}
+	return c, nil
 }
 
-// Drop forgets the source of every connection to server, a listener that
-// closes, so none is left for a later listener at its address.
-func (l *Ledger) Drop(server net.Addr) {
-	at := keyOf(nil, server).server
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	maps.DeleteFunc(l.sources, func(k ledgerKey, _ netip.Addr) bool { return k.server == at })
+// ReadSource reads from c, a connection a listener accepted, the source its
+// dial wrote and not a byte past it, waiting up to wait; false where no whole
+// header with the marker came (B1135: no accept can read another's source).
+func ReadSource(c net.Conn, wait time.Duration) (netip.Addr, bool) {
+	_ = c.SetReadDeadline(time.Now().Add(wait))
+	defer c.SetReadDeadline(time.Time{})
+	head := make([]byte, len(marker)+1)
+	if _, err := io.ReadFull(c, head); err != nil || string(head[:len(marker)]) != marker {
+		return netip.Addr{}, false
+	}
+	body, src := make([]byte, head[len(marker)]), netip.Addr{}
+	if _, err := io.ReadFull(c, body); err != nil || src.UnmarshalBinary(body) != nil {
+		return netip.Addr{}, false
+	}
+	return src, true
 }
-
-// Pending is how many sources no accept has taken.
-func (l *Ledger) Pending() int { l.mu.Lock(); defer l.mu.Unlock(); return len(l.sources) }
 
 // listener is a loopback listener that stands for a LAN address.
 type listener struct {
@@ -302,7 +259,7 @@ func (l *listener) Accept() (net.Conn, error) {
 		_ = tc.SetWriteBuffer(snd)
 	}
 	port := c.RemoteAddr().(*net.TCPAddr).Port
-	src, ok := l.box.sources.Take(c, sourceWait)
+	src, ok := ReadSource(c, sourceWait)
 	if !ok {
 		l.box.t.Errorf("lantest: a connection from port %d reached a listener of the box, and no Dial made it", port)
 	}
@@ -317,7 +274,6 @@ func (l *listener) Close() error {
 	l.mu.Lock()
 	l.closed = true
 	l.mu.Unlock()
-	defer l.box.sources.Drop(l.real.Addr())
 	return l.real.Close()
 }
 

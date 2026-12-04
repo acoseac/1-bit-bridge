@@ -47,7 +47,6 @@ type serveBox struct {
 	holdErr   error
 	listeners []net.Listener
 	reals     []net.Listener
-	sources   *lantest.Ledger
 	order     []string
 	// gate, set before serve starts and never after, holds the bind in the
 	// listen seam until it is let go (backlog B1047).
@@ -113,7 +112,7 @@ func (g *listenGate) release() {
 }
 
 func newServeBox(addrs ...string) *serveBox {
-	b := &serveBox{sources: lantest.NewLedger()}
+	b := &serveBox{}
 	b.setAddrs(addrs...)
 	return b
 }
@@ -155,7 +154,7 @@ func (b *serveBox) seams(tick <-chan time.Time) consoleLANSeams {
 			if err != nil {
 				return nil, err
 			}
-			l := &serveStandIn{box: b, real: real, lan: netip.MustParseAddrPort(address)}
+			l := &serveStandIn{real: real, lan: netip.MustParseAddrPort(address)}
 			if b.gate != nil && !b.gate.afterBind {
 				b.gate.hold()
 			}
@@ -197,15 +196,13 @@ func (b *serveBox) client(t *testing.T, from string) *http.Client {
 		if err != nil {
 			return nil, err
 		}
-		b.sources.Record(c, src)
-		return c, nil
+		return lantest.WriteSource(c, src)
 	}}
 	t.Cleanup(tr.CloseIdleConnections)
 	return &http.Client{Transport: tr, Timeout: 10 * time.Second}
 }
 
 type serveStandIn struct {
-	box  *serveBox
 	real net.Listener
 	lan  netip.AddrPort
 }
@@ -216,12 +213,12 @@ func (l *serveStandIn) Accept() (net.Conn, error) {
 		return nil, err
 	}
 	port := c.RemoteAddr().(*net.TCPAddr).Port
-	src, _ := l.box.sources.Take(c, 10*time.Second)
+	src, _ := lantest.ReadSource(c, 10*time.Second)
 	return &serveStandInConn{Conn: c, local: net.TCPAddrFromAddrPort(l.lan),
 		remote: net.TCPAddrFromAddrPort(netip.AddrPortFrom(src, uint16(port)))}, nil
 }
 
-func (l *serveStandIn) Close() error   { defer l.box.sources.Drop(l.real.Addr()); return l.real.Close() }
+func (l *serveStandIn) Close() error   { return l.real.Close() }
 func (l *serveStandIn) Addr() net.Addr { return net.TCPAddrFromAddrPort(l.lan) }
 
 type serveStandInConn struct {
