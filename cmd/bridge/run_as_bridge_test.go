@@ -15,6 +15,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/acoseac/1-bit-bridge/internal/backup"
 	"github.com/acoseac/1-bit-bridge/internal/updater"
 	"github.com/acoseac/1-bit-bridge/internal/version"
 )
@@ -48,11 +49,22 @@ const (
 	// ask), in place of production's five seconds, so a test of a real serve
 	// process waits that long for its readiness (backlog B660's third round).
 	runAsBridgeProbationAskEnv = "CMDBRIDGE_TEST_RUN_AS_BRIDGE_PROBATION_ASK"
+	// runAsBridgeRestoreStallEnv, a file's path, parks the copy's restore.
+	runAsBridgeRestoreStallEnv = "CMDBRIDGE_TEST_RUN_AS_BRIDGE_RESTORE_STALL"
 )
 
 // runAsBridge is the re-exec'd test binary's whole run.
 func runAsBridge() int {
 	holdIfSilent()
+	// Bridge restore's database stage parks once written, making ready.
+	if ready := os.Getenv(runAsBridgeRestoreStallEnv); ready != "" {
+		backup.SetRestoreReadHookForTest(func(step, at string) {
+			if step == "stage bridge.db" && at == "staged" {
+				_ = os.WriteFile(ready, nil, 0o600)
+				select {}
+			}
+		})
+	}
 	if v := os.Getenv(runAsBridgeVersionEnv); v != "" {
 		version.ServerVersion = v
 	}
