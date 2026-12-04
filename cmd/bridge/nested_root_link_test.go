@@ -11,7 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/acoseac/1-bit-bridge/internal/doctor"
 	"github.com/acoseac/1-bit-bridge/internal/dsn"
+	bridgefs "github.com/acoseac/1-bit-bridge/internal/fs"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
@@ -20,7 +22,7 @@ import (
 // linkNestLayout makes, in a temporary folder resolved first (backlog B796: no
 // link of the host's on the way), music/keeper.flac, other/jazz, music2,
 // outside, music/usb as usb says ("dir" holding Band/old.flac, "bare", "none",
-// "dangling": a link to nothing) and links (name, target; "." the folder).
+// "dangling": a link to nothing, "file") and links (name, target; "." the folder).
 func linkNestLayout(t *testing.T, usb string, links ...[2]string) string {
 	t.Helper()
 	base, err := fsutil.ResolveLinks(t.TempDir())
@@ -35,6 +37,8 @@ func linkNestLayout(t *testing.T, usb string, links ...[2]string) string {
 		files = append(files, "music/usb/Band/old.flac")
 	case "bare":
 		mkdirsUnder(t, base, "music/usb")
+	case "file":
+		files = append(files, "music/usb")
 	case "dangling":
 		links = append(links, [2]string{"music/usb", "external/absent"})
 	}
@@ -127,6 +131,7 @@ func TestServeRefusesLinkNestedRoots(t *testing.T) {
 		{name: "the folder in another case bare", usb: "bare", roots: []string{"music", "music/USB"}, public: true, stop: addr},
 		{name: "the folder in another case missing", usb: "none", roots: []string{"music", "music/USB"}, public: true, stop: addr},
 		{name: "public a missing child under the alias", usb: "none", links: alias, roots: []string{"music", "alias/usb"}, public: true, warns: true, refuse: "music/usb"},
+		{name: "public a file at the child's place", usb: "file", links: alias, roots: []string{"music", "alias/usb"}, public: true, warns: true, refuse: "music/usb"},
 		{name: "public a dangling child link", usb: "dangling", links: alias, roots: []string{"music", "alias/usb"}, public: true, warns: true, stop: addr},
 		{name: "public an unrelated root not there", usb: "dir", roots: []string{"music", "other/absent"}, public: true, warns: true, stop: addr},
 		{name: "loopback a missing child under the alias", usb: "none", links: alias, roots: []string{"music", "alias/usb"}, stop: access},
@@ -151,29 +156,38 @@ func TestServeRefusesLinkNestedRoots(t *testing.T) {
 			}
 		})
 	}
-	t.Run("an alias to the outer root's NFD spelling", func(t *testing.T) {
-		base := linkNestLayout(t, "none")
-		nfc, nfd := filepath.Join(base, "caf\xc3\xa9"), filepath.Join(base, "cafe\xcc\x81")
-		mkdirsUnder(t, nfc, "usb")
-		outer, _ := os.Stat(nfc)
-		other, err := os.Stat(nfd)
-		one := err == nil && os.SameFile(outer, other)
-		if !one {
-			mkdirsUnder(t, nfd, "usb")
-			if other, err = os.Stat(nfd); err != nil || os.SameFile(outer, other) {
-				t.Fatalf("the NFD spelling is neither the NFC folder nor one of its own: %v", err)
+	// An alias to another spelling of the outer root, NFD's of an NFC name or
+	// another case: one folder where the volume takes the two for one (APFS,
+	// a volume that folds case), refused; else two, the other populated.
+	for _, sp := range [][2]string{{"caf\xc3\xa9", "cafe\xcc\x81"}, {"music", "MUSIC"}} {
+		t.Run("an alias to another spelling of "+sp[0], func(t *testing.T) {
+			base := linkNestLayout(t, "dir")
+			outerDir, spelled := filepath.Join(base, sp[0]), filepath.Join(base, sp[1])
+			mkdirsUnder(t, outerDir, "usb")
+			outer, _ := os.Stat(outerDir)
+			other, err := os.Stat(spelled)
+			one := err == nil && os.SameFile(outer, other)
+			if !one {
+				mkdirsUnder(t, spelled, "usb/Band")
+				err = os.WriteFile(filepath.Join(spelled, "usb", "Band", "other.flac"), []byte("not a real flac"), 0o644)
+				if other, _ = os.Stat(spelled); err != nil || other == nil || os.SameFile(outer, other) {
+					t.Fatalf("%q is neither %q's folder nor one of its own: %v", sp[1], sp[0], err)
+				}
 			}
-		}
-		t.Logf("the volume takes the two spellings for one folder: %v", one)
-		linkCacheDirOrSkip(t, nfd, filepath.Join(base, "alias"))
-		cfgPath, _ := linkNestConfig(t, base, false, "caf\xc3\xa9", "alias/usb")
-		if code, stderr := runOver(true, cfgPath); one {
-			requireNestRefusal(t, code, stderr, filepath.Join(nfc, "usb"))
-		} else if code != 2 || !strings.Contains(stderr, addr) {
-			t.Errorf("serve exited %d over an alias to another folder, not at its --addr: %s", code, stderr)
-		}
-	})
+			t.Logf("the volume takes %q and %q for one folder: %v", sp[0], sp[1], one)
+			linkCacheDirOrSkip(t, spelled, filepath.Join(base, "alias"))
+			cfgPath, _ := linkNestConfig(t, base, false, sp[0], "alias/usb")
+			if code, stderr := runOver(true, cfgPath); one {
+				requireNestRefusal(t, code, stderr, filepath.Join(outerDir, "usb"))
+			} else if code != 2 || !strings.Contains(stderr, addr) {
+				t.Errorf("serve exited %d over an alias to another folder, not at its --addr: %s", code, stderr)
+			}
+		})
+	}
 	t.Run("BRIDGE_LIBRARY_ROOTS over good YAML", func(t *testing.T) {
+		p := doctor.NewRootProbes()
+		holdClock(p)
+		standInCLIProbes(t, p)
 		base := linkNestLayout(t, "dir", alias...)
 		usb, child := filepath.Join(base, "music", "usb"), filepath.Join(base, "alias", "usb")
 		cfgPath, _ := linkNestConfig(t, base, false, "music", "music/usb")
@@ -239,6 +253,7 @@ func TestScanRefusesLinkNestedRootsBeforeReaping(t *testing.T) {
 	}{
 		{"a bare mount point under the alias", "bare", "alias/usb", true},
 		{"no folder under the alias", "none", "alias/usb", true},
+		{"a file at the mount point under the alias", "file", "alias/usb", true},
 		{"no folder by its own path", "none", "music/usb", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -255,6 +270,11 @@ func TestScanRefusesLinkNestedRootsBeforeReaping(t *testing.T) {
 			}
 			if tc.usb == "bare" {
 				mkdirsUnder(t, usb, ".")
+			}
+			if tc.usb == "file" {
+				if err := os.WriteFile(usb, []byte("not a folder"), 0o644); err != nil {
+					t.Fatal(err)
+				}
 			}
 			var codes []int
 			var said []string
@@ -313,6 +333,85 @@ func TestOfflineLibraryAddRefusesLinkNestingBeforeWipe(t *testing.T) {
 				t.Errorf("library add wrote the config:\n%s", after)
 			}
 			requireRowsAsIndexed(t, data, []string{"keeper.flac", "usb/Band/old.flac"}, []string{"usb/Band"})
+		})
+	}
+}
+
+// TestTheRemedyFitsTheEditItNames (backlog B796): serve, bridge scan and both
+// doctors name only an edit that can be made: the folder name kept; another
+// folder name, said to change where the root's tracks are stored; and where
+// the edit would give two roots one folder name (a third root, archive/USB),
+// the conflict and distinct names, no edit. A managed deployment's doctors
+// fail path-free and refer the reader to its operator.
+func TestTheRemedyFitsTheEditItNames(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		link      [2]string
+		roots     []string
+		want, not []string
+	}{
+		{"the folder name kept", [2]string{"alias", "music"}, []string{"music", "alias/usb"},
+			[]string{"configure it as {usb}", "keeping the number of roots and its folder name, usb"}, []string{"folder name changes"}},
+		{"another folder name", [2]string{"incoming", "music/usb"}, []string{"music", "incoming"},
+			[]string{"configure it as {usb}", "its folder name changes from incoming to usb"}, []string{"keeping the number of roots and its folder name"}},
+		{"a folder name two roots would share", [2]string{"incoming", "music/usb"}, []string{"music", "incoming", "archive/USB"},
+			[]string{"would give two library roots one folder name", "a folder name of its own"}, []string{"configure it as", "in place"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := linkNestLayout(t, "dir", tc.link)
+			mkdirsUnder(t, base, "archive/USB")
+			usb, music := filepath.Join(base, "music", "usb"), filepath.Join(base, "music")
+			p := doctor.NewRootProbes()
+			holdClock(p)
+			standInCLIProbes(t, p)
+			cfgPath, _ := linkNestConfig(t, base, false, tc.roots...)
+			if orig := []string{music, filepath.Join(base, "incoming"), filepath.Join(base, "archive", "USB")}; len(tc.roots) == 3 &&
+				(bridgefs.ValidateRoots(orig) != nil || bridgefs.ValidateRoots([]string{music, usb, orig[2]}) == nil) {
+				t.Fatal("the three roots are not a list ValidateRoots takes whose edit it refuses")
+			}
+			check := func(where, said string) {
+				for _, w := range tc.want {
+					if w = strings.ReplaceAll(w, "{usb}", usb); !strings.Contains(said, w) {
+						t.Errorf("%s does not say %q: %s", where, w, said)
+					}
+				}
+				for _, n := range tc.not {
+					if strings.Contains(said, n) {
+						t.Errorf("%s says %q: %s", where, n, said)
+					}
+				}
+			}
+			_, stderr := runOver(true, cfgPath)
+			check("serve", stderr)
+			_, stderr = runOver(false, cfgPath)
+			check("bridge scan", stderr)
+			for _, managed := range []bool{false, true} {
+				if managed {
+					f, err := os.OpenFile(cfgPath, os.O_APPEND|os.O_WRONLY, 0)
+					if err == nil {
+						_, err = f.WriteString("deployment:\n  managedControls:\n    - restart\n")
+						f.Close()
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				status, said := runDoctorJSON(t, cfgPath, "nested-root-links")
+				cp := doctor.NewRootProbes()
+				holdClock(cp)
+				lines, _ := consoleRun(t, context.Background(), adminDoctorRunnerWith(cfgPath, nil, nil, servingDACHost(hostTrees, nil), hostLogs(), cp))
+				c := lines["nested-root-links"]
+				for where, got := range map[string][2]string{"bridge doctor": {status, said}, "the console's doctor": {c.Status, c.Summary + " | " + c.Hint}} {
+					switch {
+					case got[0] != "fail":
+						t.Errorf("%s (managed: %v): %q, want a fail", where, managed, got)
+					case !managed:
+						check(where, got[1])
+					case strings.Contains(got[1], base) || !strings.Contains(got[1], "operator"):
+						t.Errorf("%s of a managed bridge: %q, want no path and its operator named", where, got[1])
+					}
+				}
+			}
 		})
 	}
 }

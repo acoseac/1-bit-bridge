@@ -394,6 +394,12 @@ func (e *NestedRootLinkError) Error() string {
 // cannot be told (physicalForm), are never refused; a link changed after the
 // check is not seen until the next one.
 func CheckNestedRootLinks(roots []string) error {
+	return checkNestedRootLinks(roots, os.Stat)
+}
+
+// checkNestedRootLinks is CheckNestedRootLinks reading each identity through
+// stat, os.Stat but in a test that gives one no filesystem it makes gives.
+func checkNestedRootLinks(roots []string, stat func(string) (fs.FileInfo, error)) error {
 	if len(roots) < 2 {
 		return nil
 	}
@@ -408,14 +414,14 @@ func CheckNestedRootLinks(roots []string) error {
 			continue
 		}
 		if phys, ok := physicalForm(abs); ok {
-			info, _ := os.Stat(phys)
+			info, _ := stat(phys)
 			forms = append(forms, form{r, abs, phys, info})
 		}
 	}
 	c := (&Scanner{}).caseLook()
 	for _, in := range forms {
 		for dir := filepath.Dir(in.phys); ; dir = filepath.Dir(dir) {
-			if info, err := os.Stat(dir); err == nil {
+			if info, err := stat(dir); err == nil {
 				for _, out := range forms {
 					if out.info == nil || out.phys == in.phys || !os.SameFile(info, out.info) {
 						continue

@@ -704,11 +704,15 @@ const nestedRootLinkSteps = "stop the bridge, then make that change in place in 
 	"volume is not mounted, move any upload that landed in that folder outside both roots, keeping it; and before the " +
 	"bridge starts again, check that the volume is mounted there with its tracks"
 
+// doctorTopologyCheck is the doctor's check of the roots' topology,
+// manifest.CheckNestedRootLinks but in a test that holds it or answers for it.
+var doctorTopologyCheck = manifest.CheckNestedRootLinks
+
 // withNestedRootLinks is next's lines and the nested-root-links line: serve's
 // refusal of roots, run as a work of run on them, its fail naming the change.
 func withNestedRootLinks(next func(context.Context) []doctor.Check, run *doctor.ProbeRun, roots []string) func(context.Context) []doctor.Check {
 	return func(ctx context.Context) []doctor.Check {
-		err, wait := doctor.Bounded(ctx, run, "nested-root-links\x00"+strings.Join(roots, "\x00"), func() error { return manifest.CheckNestedRootLinks(roots) })
+		err, wait := doctor.Bounded(ctx, run, "nested-root-links\x00"+strings.Join(roots, "\x00"), func() error { return doctorTopologyCheck(roots) })
 		switch {
 		case !wait.Answered():
 			return append(next(ctx), doctor.Check{Name: "nested-root-links", Status: doctor.Warn, Summary: "not checked: a library root did not answer in time"})

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/doctor"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
+	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/mpd"
 )
 
@@ -1614,5 +1616,301 @@ func TestBridgeDoctorFixJoinsTheProbeOfARootStillOut(t *testing.T) {
 	}
 	if n := s.statsOf(healthy); n != 2 {
 		t.Errorf("bridge doctor --fix began %d probes of the root that answers, want two: its second run reads it again", n)
+	}
+}
+
+// heldClock is a runner's clock (doctor.RootProbes.SetClockForTest) whose time
+// stands still and whose timers fire only as a case fires them: a work that
+// answers ends its wait by its answer, however loaded the host (B796).
+type heldClock struct {
+	mu     sync.Mutex
+	timers []*heldTimer
+}
+
+// heldTimer is one timer a wait armed, and whether it was stopped or fired.
+type heldTimer struct {
+	c    chan time.Time
+	done bool
+}
+
+// holdClock makes a heldClock the clock of p's runs, before any run begins.
+func holdClock(p *doctor.RootProbes) *heldClock {
+	c := &heldClock{}
+	at := time.Unix(1_800_000_000, 0)
+	p.SetClockForTest(func() time.Time { return at }, c.timer)
+	return c
+}
+
+func (c *heldClock) timer(time.Duration) (<-chan time.Time, func() bool) {
+	ht := &heldTimer{c: make(chan time.Time, 1)}
+	c.mu.Lock()
+	c.timers = append(c.timers, ht)
+	c.mu.Unlock()
+	return ht.c, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		was := !ht.done
+		ht.done = true
+		return was
+	}
+}
+
+// fireArmed fires the one timer a wait has armed and not stopped, once there
+// is one: the wait a case knows is the run's only one out.
+func (c *heldClock) fireArmed(t *testing.T) {
+	t.Helper()
+	for deadline := time.Now().Add(doctorRootsDeadline); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		c.mu.Lock()
+		for _, ht := range c.timers {
+			if !ht.done {
+				ht.done = true
+				ht.c <- time.Time{}
+				c.mu.Unlock()
+				return
+			}
+		}
+		c.mu.Unlock()
+	}
+	t.Fatalf("no wait armed its timer within %s", doctorRootsDeadline)
+}
+
+// topologyStandIn stands in for the doctor's topology check
+// (doctorTopologyCheck) for the rest of a case: each check is counted, says its
+// roots on entered, waits where held until the case ends, and answers answer's,
+// or the real check's for a nil answer. Its cleanup, registered before any
+// check, lets them go and waits for p's works before it puts the check back.
+type topologyStandIn struct {
+	calls   atomic.Int32
+	entered chan []string
+}
+
+func standInTopology(t *testing.T, p *doctor.RootProbes, held bool, answer func(call int32, roots []string) error) *topologyStandIn {
+	t.Helper()
+	s := &topologyStandIn{entered: make(chan []string, 64)}
+	release, prev := make(chan struct{}), doctorTopologyCheck
+	t.Cleanup(func() {
+		close(release)
+		if !p.DrainForTest(30 * time.Second) {
+			t.Error("a topology check was still out 30s after the case")
+		}
+		doctorTopologyCheck = prev
+	})
+	doctorTopologyCheck = func(roots []string) error {
+		n := s.calls.Add(1)
+		select {
+		case s.entered <- append([]string(nil), roots...):
+		default:
+		}
+		if held {
+			<-release
+		}
+		if answer != nil {
+			return answer(n, roots)
+		}
+		return prev(roots)
+	}
+	return s
+}
+
+// enteredWith waits until a check of roots has begun.
+func (s *topologyStandIn) enteredWith(t *testing.T, roots ...string) {
+	t.Helper()
+	for {
+		select {
+		case got := <-s.entered:
+			if slices.Equal(got, roots) {
+				return
+			}
+		case <-time.After(doctorRootsDeadline):
+			t.Fatalf("no topology check of %q began within %s", roots, doctorRootsDeadline)
+		}
+	}
+}
+
+// writeRootsConfig writes path naming roots, dataDir and MPD off, with its
+// listeners on ports the kernel picks, and tail after it.
+func writeRootsConfig(t *testing.T, path, dataDir, tail string, roots ...string) {
+	t.Helper()
+	body := "libraryRoots:\n"
+	for _, r := range roots {
+		body += "  - " + r + "\n"
+	}
+	body += "listenAddress: \"127.0.0.1:0\"\nadminAddress: \"127.0.0.1:0\"\ndataDir: " + dataDir + "\noutput:\n  mpd: off\n" + tail
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// mkRoots makes each name a folder below base and returns their paths.
+func mkRoots(t *testing.T, base string, names ...string) []string {
+	t.Helper()
+	var out []string
+	for _, n := range names {
+		out = append(out, filepath.Join(base, n))
+		if err := os.MkdirAll(out[len(out)-1], 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return out
+}
+
+// TestTheConsolesDoctorLoadsItsConfigBesideFourHeldTopologyChecks (backlog
+// B796): four requests of the console's doctor over four pairs of roots, each
+// stopped once its topology check has begun, leave four checks out, held; the
+// next request loads a corrected config, its own data directory read: the
+// checks are works on the roots, apart from the config's four loads, which
+// they held back until then.
+func TestTheConsolesDoctorLoadsItsConfigBesideFourHeldTopologyChecks(t *testing.T) {
+	base := t.TempDir()
+	roots := mkRoots(t, base, "Root0", "Root1", "Root2", "Root3", "Root4")
+	path := filepath.Join(base, "bridge.yaml")
+	p := doctor.NewRootProbesForTest(doctorAnsweringBound, nil, nil)
+	holdClock(p)
+	checks := standInTopology(t, p, true, nil)
+	runner := adminDoctorRunnerWith(path, nil, nil, servingDACHost(hostTrees, nil), hostLogs(), p)
+	for _, r := range roots[1:] {
+		writeRootsConfig(t, path, filepath.Join(base, "data"), "", roots[0], r)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { defer close(done); runner(ctx) }()
+		checks.enteredWith(t, roots[0], r)
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(doctorRootsDeadline):
+			t.Fatalf("the stopped request over %s did not come back", r)
+		}
+	}
+	data := filepath.Join(base, "corrected")
+	writeRootsConfig(t, path, data, "", roots[0])
+	lines, _ := consoleRun(t, context.Background(), runner)
+	if c := lines["config-file"]; c.Status != "ok" || c.Summary != path {
+		t.Errorf("beside four held topology checks, config-file = %+v, want %s loaded", c, path)
+	}
+	if c := lines[dataDirCheckName]; !strings.Contains(c.Summary, data) {
+		t.Errorf("beside four held topology checks, %s = %+v, want the corrected load's %s", dataDirCheckName, c, data)
+	}
+}
+
+// TestTheTopologyCheckSaysWhyItGaveNoAnswer (backlog B796): the console's
+// doctor submits no topology check of fewer than two roots; with the root class
+// full it says the check could not start; a check its request stopped says so,
+// and one past its bound, on the runner's clock, that it did not answer.
+func TestTheTopologyCheckSaysWhyItGaveNoAnswer(t *testing.T) {
+	base := t.TempDir()
+	roots := mkRoots(t, base, "Music", "Jazz", "Folk")
+	path, data := filepath.Join(base, "bridge.yaml"), filepath.Join(base, "data")
+	line := func(t *testing.T, rep *admin.DoctorReport) admin.DoctorCheck {
+		for _, c := range rep.Checks {
+			if c.Name == "nested-root-links" {
+				return c
+			}
+		}
+		return admin.DoctorCheck{}
+	}
+	request := func(t *testing.T, p *doctor.RootProbes, ctx context.Context) chan *admin.DoctorReport {
+		out := make(chan *admin.DoctorReport, 1)
+		runner := adminDoctorRunnerWith(path, nil, nil, servingDACHost(hostTrees, nil), hostLogs(), p)
+		go func() { out <- runner(ctx) }()
+		return out
+	}
+	answered := func(t *testing.T, reports chan *admin.DoctorReport) *admin.DoctorReport {
+		select {
+		case rep := <-reports:
+			return rep
+		case <-time.After(doctorRootsDeadline):
+			t.Fatalf("the request did not come back within %s", doctorRootsDeadline)
+			return nil
+		}
+	}
+	t.Run("one root or none", func(t *testing.T) {
+		p := doctor.NewRootProbesForTest(doctorAnsweringBound, nil, nil)
+		holdClock(p)
+		checks := standInTopology(t, p, false, nil)
+		for _, tail := range []string{"", "deployment:\n  mode: public\n  adminTLSTerminatedByProxy: true\nautocert:\n  domain: bridge.example.com\n"} {
+			writeRootsConfig(t, path, data, tail, roots[:map[bool]int{true: 1}[tail == ""]]...)
+			if c := line(t, answered(t, request(t, p, context.Background()))); c.Name != "" {
+				t.Errorf("fewer than two roots have a nested-root-links line: %+v", c)
+			}
+		}
+		if n := checks.calls.Load(); n != 0 {
+			t.Errorf("fewer than two roots submitted %d topology checks, want none", n)
+		}
+	})
+	t.Run("the root class full", func(t *testing.T) {
+		var held []string
+		for i := range 16 {
+			held = append(held, filepath.Join(base, fmt.Sprintf("held-%02d", i)))
+		}
+		s := newRootStall(held...)
+		defer s.letGo()
+		p := stallProbes(t, s, doctorAnsweringBound)
+		holdClock(p)
+		checks := standInTopology(t, p, false, nil)
+		p.BeginRun().BeginRoots(held)
+		for deadline := time.Now().Add(doctorRootsDeadline); ; time.Sleep(5 * time.Millisecond) {
+			if !slices.ContainsFunc(held, func(r string) bool { return s.statsOf(r) == 0 }) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the sixteen held probes did not all begin")
+			}
+		}
+		writeRootsConfig(t, path, data, "", roots[0], roots[1])
+		c := line(t, answered(t, request(t, p, context.Background())))
+		if c.Status != "warn" || !strings.Contains(c.Summary, "could not start") || checks.calls.Load() != 0 {
+			t.Errorf("with the root class full: %+v and %d checks begun, want a warn that the check could not start", c, checks.calls.Load())
+		}
+	})
+	t.Run("a stopped check", func(t *testing.T) {
+		p := doctor.NewRootProbesForTest(doctorAnsweringBound, nil, nil)
+		holdClock(p)
+		checks := standInTopology(t, p, true, nil)
+		writeRootsConfig(t, path, data, "", roots[0], roots[1])
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		reports := request(t, p, ctx)
+		checks.enteredWith(t, roots[0], roots[1])
+		cancel()
+		if c := line(t, answered(t, reports)); c.Status != "warn" || !strings.Contains(c.Summary, "was stopped") {
+			t.Errorf("a stopped check: %+v, want a warn that it was stopped", c)
+		}
+	})
+	t.Run("a check past its bound", func(t *testing.T) {
+		p := doctor.NewRootProbesForTest(doctorAnsweringBound, nil, nil)
+		clock := holdClock(p)
+		checks := standInTopology(t, p, true, nil)
+		writeRootsConfig(t, path, data, "", roots[0], roots[2])
+		reports := request(t, p, context.Background())
+		checks.enteredWith(t, roots[0], roots[2])
+		clock.fireArmed(t)
+		if c := line(t, answered(t, reports)); c.Status != "warn" || !strings.Contains(c.Summary, "did not answer") {
+			t.Errorf("a check past its bound: %+v, want a warn that it did not answer in time", c)
+		}
+	})
+}
+
+// TestBridgeDoctorFixChecksTheRootsTopologyAgain (backlog B796): bridge doctor
+// --fix's second report is a run of its own, so the topology check of the same
+// roots, clear in the first, is asked again and its conflict printed. Before,
+// the check was bound to the first run, whose answer the second reused.
+func TestBridgeDoctorFixChecksTheRootsTopologyAgain(t *testing.T) {
+	base := linkNestLayout(t, "dir", [2]string{"alias", "music"})
+	path, _ := linkNestConfig(t, base, false, "music", "alias/usb")
+	p := doctor.NewRootProbes()
+	holdClock(p)
+	standInCLIProbes(t, p)
+	checks := standInTopology(t, p, false, func(n int32, roots []string) error {
+		if n == 1 {
+			return nil
+		}
+		return manifest.CheckNestedRootLinks(roots)
+	})
+	var out, errOut strings.Builder
+	run(context.Background(), []string{"doctor", "--fix", "--config", path}, &out, &errOut)
+	printed := out.String()
+	if n := checks.calls.Load(); n != 2 || !strings.Contains(printed, "nested-root-links") ||
+		!strings.Contains(printed, "configure it as "+filepath.Join(base, "music", "usb")) {
+		t.Errorf("bridge doctor --fix asked %d topology checks, want two, and printed:\n%s", n, printed)
 	}
 }
