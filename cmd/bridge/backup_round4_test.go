@@ -397,9 +397,8 @@ func landedAt(t *testing.T, ours func(path string) bool, stall bool, stalled <-c
 // (reachedAtAnswer, by noteReached), never reached as it stands then: a step
 // that a worker the verification abandoned reaches after the answer reads as
 // reached to a look that comes later, and with both closed a select takes
-// either. who names what answered, in the failure's words: bridge backup
-// --verify, or the backup ticker, whose answer is its pass's line of the
-// verification given up (verdictWriter).
+// either. who names the command that answered, in the failure's words:
+// bridge backup --verify.
 func reachedBeforeTheAnswer(t testing.TB, reached, answered <-chan struct{}, reachedAtAnswer *atomic.Bool, who, what string) {
 	t.Helper()
 	select {
@@ -514,9 +513,10 @@ func (r *fatalRecorder) Fatalf(format string, args ...any) {
 // skipped and the record read PENDING. The write's gate is fired only where
 // "whose write did not finish" means it given up, once its rename has landed
 // on the record of the snapshot the pass makes under root and the barrier
-// after it stalls; and an answer before that fails the case, judged by what
-// the ticker's stderr noted as the pass wrote its line of the verification
-// given up (verdictWriter), never at the ticker's end, which comes later.
+// after it stalls; and an answer before that fails the case, judged last,
+// once every gate is checked, by what the ticker's stderr noted as the pass
+// wrote its line of the verification given up (verdictWriter), never at the
+// ticker's end, which comes later.
 func TestTheTickerSaysWhatAGivenUpVerificationsRecordReads(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -557,8 +557,16 @@ func TestTheTickerSaysWhatAGivenUpVerificationsRecordReads(t *testing.T) {
 				runBackupTicker(ctx, src, func() int { return 7 }, staticInterval(24*time.Hour), nil, &stdout, stderr, &sweepStatus[struct{}]{})
 			}()
 			if held != nil {
-				reachedBeforeTheAnswer(t, held, stderr.answered, &stderr.heldAtAnswer, "the backup ticker", "the write's rename")
-				gate.Fire(stepOfIncomplete)
+				// Whichever comes first: the barrier fires the write's gate. The
+				// arm taken judges nothing: the order is judged last, by what was
+				// noted at the verdict, once the gates are checked.
+				select {
+				case <-held:
+					gate.Fire(stepOfIncomplete)
+				case <-stderr.answered:
+				case <-time.After(time.Minute):
+					t.Fatal("the write's rename did not come within a minute")
+				}
 			}
 			select {
 			case <-stderr.answered:
@@ -573,7 +581,7 @@ func TestTheTickerSaysWhatAGivenUpVerificationsRecordReads(t *testing.T) {
 				}
 			}
 			if held != nil && !stderr.heldAtAnswer.Load() {
-				t.Fatal("the backup ticker answered before the write's rename, which came after it")
+				t.Fatalf("the backup ticker answered before the write's rename:\n%s", stderr.String())
 			}
 			errs := stderr.String()
 			if !strings.Contains(errs, "its step still holds the snapshots until it ends; "+tc.wrote) {
