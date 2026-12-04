@@ -63,7 +63,7 @@ two are the two resolved lines above; of this branch's 59, 57 are in the diff fr
 verbatim and two are the same two lines. The edition picker came with main through both tips,
 alike. The merged rules file was 100,319 bytes: one entry neither side touched (a managed
 control's, B68) moved verbatim to History, leaving its pointer (98,020 bytes), and the check of
-the moves against the base passed the merge (one block moved).
+the moves, with the merge as its base, passed (one block moved).
 
 ### The changes
 

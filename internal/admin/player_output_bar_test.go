@@ -733,9 +733,10 @@ func TestTheBarDisablesWhatTheEngineDoesNotDo(t *testing.T) { barScenario(t, 7) 
 // switch to the bridge refused before it became an operation (epoch_changed,
 // operation_conflict with its new identity, a body's bound, the not-offered
 // words) ends back on this browser with the refusal's line, the browser
-// resumed only through the gate and only because it played; an unclassified
-// 5xx and a network error prove nothing and leave it unconfirmed.
-func TestARefusalBeforeAdmissionEndsTheSwitchToTheBridge(t *testing.T) { barScenario(t, 11) }
+// resumed only through the gate and only because it played, the not-offered
+// words leaving the bridge's pick refused with its reason (B1096); an
+// unclassified 5xx and a network error prove nothing and leave it unconfirmed.
+func TestARefusalBeforeAdmissionEndsTheSwitchToTheBridge(t *testing.T) { barScenario(t, 12) }
 
 // TestARefusalBeforeAdmissionEndsTheSwitchToThisBrowserAndTheBarrier pins R2
 // for the switch to this browser (back on the bridge with its line, or this
@@ -835,6 +836,50 @@ func TestTheMenuAndTheQueueCloseOnEscapeAndOutsideClicks(t *testing.T) { barScen
 // pick disabled while it holds the focus gives the focus to this browser's
 // pick, inside the open menu, never to the page.
 func TestAPickThatGoesDisabledHandsItsFocusToTheOtherPick(t *testing.T) { barScenario(t, 2) }
+
+// TestAWithdrawnOfferDisablesTheBridgesPickAndSaysWhy pins B1096: GET now's
+// typed refusal, asked while the bridge's playing player was offered and the
+// menu open on its pick, refuses that pick whatever the last state says: it
+// goes disabled, the focus to This browser inside the open menu, its line
+// says the bridge offers no player now, its DAC's line is empty, and a pick
+// of the bridge sends nothing.
+func TestAWithdrawnOfferDisablesTheBridgesPickAndSaysWhy(t *testing.T) { barScenario(t, 8) }
+
+// TestAWithdrawnOfferSaysWhyWhereTheBridgeWasChosen pins B1096 with the
+// bridge the output chosen: its pick goes disabled, the focus to This
+// browser, and its line says why, never what the last state played; a pick
+// of the bridge answers already and sends nothing, and a pick of this browser
+// sends one switch-out, whose typed refusal makes this browser the output.
+func TestAWithdrawnOfferSaysWhyWhereTheBridgeWasChosen(t *testing.T) { barScenario(t, 8) }
+
+// TestAWithdrawnOfferSendsNoSwitchFromABrowserWithAQueue pins B1096 where
+// this browser holds a queue: the pick live until a held GET now answers the
+// typed refusal, a pick of the bridge then sends no replace and leaves the
+// browser as it is.
+func TestAWithdrawnOfferSendsNoSwitchFromABrowserWithAQueue(t *testing.T) { barScenario(t, 3) }
+
+// TestAWithdrawnOfferIsSaidBeforeTheFirstState pins B1096 before any state:
+// a withdrawal after GET now offered the player, no frame yet, gives the
+// bridge's pick its reason.
+func TestAWithdrawnOfferIsSaidBeforeTheFirstState(t *testing.T) { barScenario(t, 2) }
+
+// TestTheOfferBackMakesTheBridgesPickLiveAgain pins B1096's way back: the pick
+// refused while withdrawn, a frame of a higher revision on the live stream
+// offers the bridge's player again, its Output button shown, its pick enabled
+// and its line the new state's.
+func TestTheOfferBackMakesTheBridgesPickLiveAgain(t *testing.T) { barScenario(t, 7) }
+
+// TestAGetNowAskedBeforeTheWithdrawalLeavesItWithdrawn pins B1096: a GET now
+// asked while the offer stood and answered OK after the typed refusal
+// withdrew it, its state not newer, brings nothing back: the pick refused and
+// disabled, its line the sentence, its DAC's line empty, a start goes on in
+// this browser, and a pick of the bridge sends nothing and moves nothing.
+func TestAGetNowAskedBeforeTheWithdrawalLeavesItWithdrawn(t *testing.T) { barScenario(t, 14) }
+
+// TestAGetNowWithANewerStateBringsTheOfferBack pins B1096's way back on GET
+// now: a held answer carrying a newer state, delivered after the withdrawal,
+// is taken, and the bridge's pick is live again with the new state's line.
+func TestAGetNowWithANewerStateBringsTheOfferBack(t *testing.T) { barScenario(t, 5) }
 
 // Round 3 (B634 PR 2): no start outside the gate, no latch that outlives its
 // barrier.

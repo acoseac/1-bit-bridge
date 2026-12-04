@@ -26,11 +26,12 @@ non-test files other than the records, comments alone, 19 changed (`internal/con
    sweep still runs.
 3. The B1035 entry: its runs before the fix lost every snapshot but the newest seven and what
    recovery needs (an older FAILED one among them), and its test's eight runs left seven on a
-   fixture that held nothing else recovery needs; `--verify` goes to `verifyCmd`, which loads the
-   config for its backups folder alone and applies no retention; its runs name the format and vet
-   checks by what they check; and its rules file's 99.5% stays for 22ce2c11 (99,490 bytes there)
-   beside 99.7% as merged (99,713 bytes at 9cbcca31, main's commit of B1035), each read from the
-   file at that commit.
+   fixture that held nothing else recovery needs; `--verify` goes to `verifyCmd`, which, after
+   recognising the snapshot, loads the config to check the data directory against the install's
+   record (`refuseDataDirAway`) and to find its backups folder, and applies no retention; its runs
+   name the format and vet checks by what they check; and its rules file's 99.5% stays for 22ce2c11
+   (99,490 bytes there) beside 99.7% as merged (99,713 bytes at 9cbcca31, main's commit of B1035),
+   each read from the file at that commit.
 4. `TestBridgeBackupsKeepOverridesTheConfig` takes `--keep -1` over a `backup.keep` of 3, which
    keeps all eight runs' snapshots, as the flag's help and the usage line say of 0 or less. The
    code agrees: the flag's value is the retention (`retain = *keep`), and the prune's keep-policy
@@ -77,7 +78,7 @@ non-test files other than the records, comments alone, 19 changed (`internal/con
     40. The History entry is as it was: each of `chunkAppend`'s three callers has a boost case.
 13. The second B1021 PR 3b entry says what its rules move did without the two scripts' names:
     the merged file's 100,319 bytes, one entry moved verbatim to History (98,020 bytes left), and
-    the check of the moves against the base passing the merge (one block moved).
+    the check of the moves, with the merge as its base, passing (one block moved).
 14. The first B1021 PR 3b entry takes the iOS app's index rules from "an earlier reading of
     them".
 
