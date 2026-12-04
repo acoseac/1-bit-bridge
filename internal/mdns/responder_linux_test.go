@@ -3,12 +3,14 @@
 package mdns
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"net"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/dlna"
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
@@ -118,6 +120,28 @@ func TestAListenerIsConfinedToItsInterfaceOrSaysWhyNot(t *testing.T) {
 				t.Errorf("a question asked on %s was not answered by the responder's instance once", on.Name)
 			}
 		})
+	}
+}
+
+// TestAnArrivalTheKernelDidNotReportIsNotAnswered pins listener.read's drop
+// of a datagram with no arrival report: a pinned IPv6 listener whose seam says
+// the report was granted without asking for it reads the question asked on
+// its own interface with no control message, and returns its bytes with no
+// sender, which serve answers with nothing.
+func TestAnArrivalTheKernelDidNotReportIsNotAnswered(t *testing.T) {
+	lan, group := lanForTest(t, "udp6"), testGroup("udp6")
+	joinsAt(t, lan, group)
+	l, err := listenMDNSWith(lan, "udp6", group, multicastAllOff, func(*ipv6.PacketConn) error { return nil })
+	if err != nil || l.v6 == nil {
+		t.Fatalf("a pinned IPv6 listener did not open with its arrivals checked: %v", err)
+	}
+	t.Cleanup(func() { _ = l.conn.Close() })
+	query := pack(t, 7, nil, qu(Service+".local.", dns.TypePTR))
+	ask(t, lan, group, query)
+	buf := make([]byte, 65536)
+	_ = l.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if n, from, err := l.read(buf); err != nil || from != nil || !bytes.Equal(buf[:n], query) {
+		t.Errorf("read %d bytes from %v (%v), want the question's %d bytes with no sender", n, from, err, len(query))
 	}
 }
 

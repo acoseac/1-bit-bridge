@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,18 +45,39 @@ func testZone(t *testing.T, instance string) *hcmdns.MDNSService {
 	return z
 }
 
-// startTestResponder starts r on groups joined on iface, closed when the test
-// ends, or skips where no listener opens.
-func startTestResponder(t *testing.T, r *responder, iface *net.Interface, groups ...*net.UDPAddr) *responder {
+// joinsAt skips the case unless a plain socket joins each of groups on iface
+// (net.ListenMulticastUDP, closed when the test ends), apart from the responder.
+func joinsAt(t *testing.T, iface *net.Interface, groups ...*net.UDPAddr) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows hands a listener nothing this host sends to the group (internal/dlna's B71 tests)")
 	}
+	for _, g := range groups {
+		family := "udp6"
+		if g.IP.To4() != nil {
+			family = "udp4"
+		}
+		c, err := net.ListenMulticastUDP(family, iface, g)
+		if err != nil {
+			t.Skipf("no plain socket joins %v on %q here: %v", g, ifaceForLog(iface), err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+	}
+}
+
+// startTestResponder starts r on groups joined on iface where joinsAt finds the
+// host can, closed when the test ends; one opening fewer listeners fails.
+func startTestResponder(t *testing.T, r *responder, iface *net.Interface, groups ...*net.UDPAddr) *responder {
+	t.Helper()
+	joinsAt(t, iface, groups...)
 	r, err := startResponder(r, iface, groups)
 	if err != nil {
-		t.Skipf("no listener on %v joined on %q here: %v", groups, ifaceForLog(iface), err)
+		t.Fatalf("%s: the responder did not start where plain sockets join each group: %v", t.Name(), err)
 	}
 	t.Cleanup(func() { _ = r.close() })
+	if len(r.listeners) != len(groups) {
+		t.Fatalf("%s: the responder opened %d listeners for %d groups that plain sockets join", t.Name(), len(r.listeners), len(groups))
+	}
 	return r
 }
 
@@ -149,11 +171,18 @@ func TestEachQuestionIsAnsweredOnItsOwnPath(t *testing.T) {
 // TestAQueryTheResponderMustIgnoreGetsNoAnswer pins what RFC 6762 §18 has a
 // responder ignore, as v1.0.7's server did: a packet that does not unpack, and
 // a query with a nonzero opcode or response code or the TC bit. A well-formed
-// query is answered, so the silence is the responder's.
+// query is answered, so the silence is the responder's. The cut query fails to
+// unpack only once its answerable first question is decoded, so only
+// Unpack's error keeps that question unanswered.
 func TestAQueryTheResponderMustIgnoreGetsNoAnswer(t *testing.T) {
 	lo, group := loopbackInterface(t), testGroup("udp4")
 	startTestResponder(t, &responder{zone: testZone(t, "b769-ignored")}, lo, group)
 	question := qu(Service+".local.", dns.TypePTR)
+	cut := pack(t, 7, nil, question, qu("b769-host.local.", dns.TypeA))
+	cut = cut[:len(cut)-1] // the second question's class, a byte short
+	if m := new(dns.Msg); m.Unpack(cut) == nil || len(m.Question) != 1 || m.Question[0] != question {
+		t.Fatalf("the cut query must fail to unpack after its first question; it unpacks to %v", m.Question)
+	}
 	for _, tc := range []struct {
 		name  string
 		query []byte
@@ -164,10 +193,13 @@ func TestAQueryTheResponderMustIgnoreGetsNoAnswer(t *testing.T) {
 		{"a nonzero response code", pack(t, 7, func(m *dns.Msg) { m.Rcode = dns.RcodeNameError }, question), 0},
 		{"the TC bit", pack(t, 7, func(m *dns.Msg) { m.Truncated = true }, question), 0},
 		{"bytes that do not unpack", []byte{0xb7, 0x69, 0x00}, 0},
+		{"an answerable question before one cut short", cut, 0},
 	} {
-		if got := ask(t, lo, group, tc.query); len(got) != tc.want {
-			t.Errorf("%s got %d replies, want %d", tc.name, len(got), tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ask(t, lo, group, tc.query); len(got) != tc.want {
+				t.Errorf("got %d replies, want %d", len(got), tc.want)
+			}
+		})
 	}
 }
 
@@ -191,32 +223,43 @@ func TestAnAnswerThatCannotPackIsAWarnForEachQuery(t *testing.T) {
 }
 
 // TestCloseReturnsOnceEveryReadLoopHasEnded pins the responder's shutdown:
-// close closes both listeners and returns only once both read loops have
-// ended, each held at its end (the loopEnded seam) until the test has looked.
+// close returns only once both read loops have ended. Each is held at its end
+// (loopEnded) on a gate of its own: with one let go and back from its gate,
+// close still waits half a second on, and returns once the other is let go.
 func TestCloseReturnsOnceEveryReadLoopHasEnded(t *testing.T) {
-	ending, hold := make(chan struct{}, 2), make(chan struct{})
-	r := startTestResponder(t, &responder{zone: testZone(t, "b769-close"), loopEnded: func() { ending <- struct{}{}; <-hold }},
-		loopbackInterface(t), testGroup("udp4"), testGroup("udp6"))
-	release := sync.OnceFunc(func() { close(hold) })
-	t.Cleanup(release)
-	if len(r.listeners) != 2 {
-		t.Skip("no IPv6 listener beside the IPv4 one on the loopback interface here")
+	var arrived atomic.Int32
+	var at, back, gate [2]chan struct{}
+	for i := range 2 {
+		at[i], back[i], gate[i] = make(chan struct{}), make(chan struct{}), make(chan struct{})
 	}
+	r := startTestResponder(t, &responder{zone: testZone(t, "b769-close"), loopEnded: func() {
+		i := arrived.Add(1) - 1
+		close(at[i])
+		<-gate[i]
+		close(back[i])
+	}}, loopbackInterface(t), testGroup("udp4"), testGroup("udp6"))
+	release := [2]func(){sync.OnceFunc(func() { close(gate[0]) }), sync.OnceFunc(func() { close(gate[1]) })}
+	t.Cleanup(release[0])
+	t.Cleanup(release[1])
 	closed := make(chan error, 1)
 	go func() { closed <- r.close() }()
-	for range 2 {
+	waitFor := func(c chan struct{}, what string) {
 		select {
-		case <-ending:
+		case <-c:
 		case <-time.After(10 * time.Second):
-			t.Fatal("a read loop did not end within 10 s of its listener's close")
+			t.Fatalf("%s within 10 s", what)
 		}
 	}
+	waitFor(at[0], "the first read loop did not reach its gate")
+	waitFor(at[1], "the second read loop did not reach its gate")
+	release[0]()
+	waitFor(back[0], "the read loop let go did not come back from its gate")
 	select {
 	case <-closed:
-		t.Error("close returned while both read loops were still ending")
-	default:
+		t.Fatal("close returned while a read loop was still held at its end")
+	case <-time.After(500 * time.Millisecond):
 	}
-	release()
+	release[1]()
 	select {
 	case err := <-closed:
 		if err != nil {

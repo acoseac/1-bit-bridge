@@ -24,8 +24,9 @@ import (
 // interface, so IP_MULTICAST_ALL = 0 confines the socket to its own, set in
 // the ListenConfig's Control BEFORE the bind, as SSDP's listener does
 // (internal/dlna's ssdp_listen_linux.go). IPv6's (inet6_mc_check) matches by
-// group alone, and reads IPV6_MULTICAST_ALL only for a socket holding no
-// membership, so the listener asks for each datagram's arrival interface and
+// group alone, and reads IPV6_MULTICAST_ALL only where no membership of the
+// socket is of the datagram's group (a socket that joined another group
+// included), so the listener asks for each datagram's arrival interface and
 // destination instead, and listener.read drops a group's datagram from
 // another interface. A unicast datagram is not touched. A kernel that refuses
 // either keeps the listener as it was, with one Warn naming the family and
