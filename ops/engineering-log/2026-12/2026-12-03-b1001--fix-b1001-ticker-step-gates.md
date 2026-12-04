@@ -106,9 +106,11 @@ own test file and at 280f2672 with this one. Predictions were written before the
   pass saying "it wrote nothing; its record was not read back: … its read of the snapshot's
   record did not end within its bound (context deadline exceeded)"; at 280f2672 green 3 of 3.
 
-A delay of the write cannot make the 2026-11-23 red, since that case's write fails at its
-staging at once; S2a and S2b each make a red of that subtest at 4e936338, and which of them,
-if either, that run met cannot be told without its message.
+Without the 2026-11-23 run's message, a delay of the write, of the record's read before the
+check or of the read-back each remains possible there. S1 made `whose INCOMPLETE is not
+written` red by delaying its staging, the hook that answers the case's injected failure: the
+write's step passed its second before that failure answered, and a worker delayed before it
+reaches the hook loses its second the same way. S2a and S2b each made that subtest red too.
 
 ### Controls, at 280f2672
 
@@ -127,8 +129,20 @@ line.
   write's rename", while the pass says "its write did not finish, and its record reads database
   INCOMPLETE: deadline, files INCOMPLETE: deadline", its rename landed, so only the order
   catches it; the others green.
-- C2b, C2's barrier with the note taken as the ticker's goroutine ends, once the case has
-  cancelled it: green 3 of 3.
+- C2b, the note taken as the ticker's goroutine ends, once the case has cancelled it, rather
+  than at the verdict line, by five edits of 280f2672's file: (1) C2's barrier; (2) the
+  ticker's stderr made with `held: nil` and C2's `answered`, so it notes nothing true at the
+  verdict line; (3) the ticker's goroutine deferring `noteReached(held,
+  &stderr.heldAtAnswer)` just before its `close(done)`, so the note is taken as
+  `runBackupTicker` returns; (4) `reachedBeforeTheAnswer` given `done` for the answer, so it
+  returns once `landed` closes, no answer in as it looks, failing nothing; (5) `cancel()` and a
+  wait for `done` just before the check after the answer, so the case reads the note only once
+  the ticker has ended. Each assertion then read: the gates, all three entered; the note,
+  true, `landed` having closed once the verdict line was written, before the cancel; the
+  pass's line, INCOMPLETE: green 3 of 3. The note's move alone is not this control: run at
+  280f2672 (C2 with only edit (3) added), it left the writer's note, false, for the helper to
+  read as the line came, red 3 of 3 there, "the backup ticker answered before the write's
+  rename".
 - C3, the gates' root another folder, so they match no hold: every subtest red 3 of 3, "no
   gate held …: it kept its own bound" for each of the three steps.
 - C4, the barrier keyed on `filepath.Join(root, backup.ManifestFile)`: `whose write did not
@@ -154,3 +168,43 @@ line.
   ok, its log checker counting this record.
 
 Windows' runs, windows-latest and a Windows host, come before any merge.
+
+### Since 4432b429
+
+At 280f2672 the ticker's case waited for the barrier or the answer through
+`reachedBeforeTheAnswer` and read the note again once the answer was in (the bullet above on
+the order), and the helper's `Fatalf` on an answer before the barrier ended the case before its
+gate checks: C1, C2 and C4 ended it before those checks ran. Commit 807fe142 judges the order
+once, last: the case waits, under the same one-minute bound, for whichever comes first, the
+barrier or the pass's line, the arm taken deciding only whether to fire the write's gate; then
+for the line; then checks every gate; then fails exactly where `held != nil &&
+!stderr.heldAtAnswer.Load()`, in the helper's words ("the backup ticker answered before the
+write's rename"), its one `Fatalf` on the order. `reachedBeforeTheAnswer` keeps its signature
+and the verify case its call; its comment names that caller alone. The test file: 17 lines
+added, 9 removed.
+
+The controls ran again at 807fe142, predicted in writing first, each by `go test -overlay`
+alone with three logging edits of its own, never committed (a `t.Logf` in each gate check's
+receiving arm, one of `heldAtAnswer` just before the order's check, a cleanup logging the
+pass's stderr), `-count=3 -v`, non-race, the tree clean after each; the order below is the
+lines' order in `-v`'s output, in `whose write did not finish`:
+
+- C1: the three gates held, `heldAtAnswer=false`, then "the backup ticker answered before the
+  write's rename", the pass saying its record reads PENDING: red 3 of 3; the two other
+  subtests green, their three gates held.
+- C2: the same order, the pass saying its record reads INCOMPLETE: red 3 of 3; the others
+  green.
+- C4: the same order, the pass saying "it wrote its record, which reads …": red 3 of 3; the
+  others green.
+- C3: in every subtest three "no gate held …" errors and no failure of the order
+  (`heldAtAnswer=true` in `whose write did not finish`): red 3 of 3.
+- C2b, its edits (1), (2), (3) and (5) on 807fe142's file, which leaves no call for (4), the
+  wait for `done` bounded at a minute: the three gates held, `heldAtAnswer=true`, no failure of
+  the order, the pass saying INCOMPLETE: green 3 of 3, as at 280f2672.
+
+Runs at 807fe142: `go test -count=3 -v -run
+'^(TestTheTickerSaysWhatAGivenUpVerificationsRecordReads|TestBridgeBackupVerifySaysWhatAGivenUpVerificationsRecordReads|TestReachedBeforeTheAnswerJudgesTheStepAsItStoodAtTheAnswer)$'
+./cmd/bridge/`, every subtest passed, 36 of 36; the same with `-race -count=20`, ok in 410.3 s;
+go1.27.3's gofmt over the test file listed nothing; `go test ./cmd/bridge -run
+'TestEveryCitedTestNameExists|TestNoDocblockNamesAnotherDeclaration'` passed, with this record
+staged; `make docs-check` ok.
