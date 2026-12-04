@@ -375,9 +375,9 @@ func TestNoTwoProfilesMatchOneIdentity(t *testing.T) {
 // built from any other profile's alternative, and not a unit whose product
 // string is one of the row's port names or tokens, under the placeholder
 // vendor or a captured unit's IDs. The rows are chosen by their empty match,
-// so the FiiO BTR17's (B1116) is also held by its ID: no match alternative,
-// native claim or timing, which a match given it would allow while taking it
-// out of the rows tried.
+// so the FiiO BTR17's (B1116) and the FiiO BTR15's (B1143) are also held by
+// their IDs: no match alternative, native claim or timing, which a match given
+// one would allow while taking it out of the rows tried.
 func TestAnIOSOnlyRowMatchesNoUnit(t *testing.T) {
 	db := mustDefault(t)
 	iosOnly := map[string]bool{}
@@ -403,11 +403,13 @@ func TestAnIOSOnlyRowMatchesNoUnit(t *testing.T) {
 	if len(iosOnly) == 0 {
 		t.Fatal("the embedded database holds no iOS-only row, so nothing was checked")
 	}
-	if i := slices.IndexFunc(db.Profiles, func(p Profile) bool { return p.ID == "fiio.btr17" }); i < 0 {
-		t.Error("the embedded database holds no fiio.btr17 row")
-	} else if p := db.Profiles[i]; p.Match == nil || len(p.Match) != 0 || p.Native != nil || p.Timing != nil {
-		t.Errorf("fiio.btr17 holds %d match alternatives (null: %v), a native claim %v and a timing %v: it is iOS's row alone, with an empty match and none of them",
-			len(p.Match), p.Match == nil, p.Native != nil, p.Timing != nil)
+	for _, id := range []string{"fiio.btr17", "fiio.btr15"} {
+		if i := slices.IndexFunc(db.Profiles, func(p Profile) bool { return p.ID == id }); i < 0 {
+			t.Errorf("the embedded database holds no %s row", id)
+		} else if p := db.Profiles[i]; p.Match == nil || len(p.Match) != 0 || p.Native != nil || p.Timing != nil {
+			t.Errorf("%s holds %d match alternatives (null: %v), a native claim %v and a timing %v: it is iOS's row alone, with an empty match and none of them",
+				id, len(p.Match), p.Match == nil, p.Native != nil, p.Timing != nil)
+		}
 	}
 	for _, u := range units {
 		if p, ok := db.Match(u); ok && iosOnly[p.ID] {
