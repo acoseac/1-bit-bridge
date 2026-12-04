@@ -131,3 +131,106 @@ The line after the bar's reasons in `.claude/rules/admin-console.md` (392 bytes;
 of its 100,000), its long form after theirs in `ops/History-rules-admin-console.md`: a withdrawn
 offer refuses the bridge's pick whatever the last state says, the pick's line says why and its
 DAC's line is empty, and the menu stays open.
+
+### Round 2: a withdrawn offer comes back only with a state the bar takes
+
+Commit 4bdb1fd1 changes `output.js` (6 lines added, 5 removed) and the harness cases; the commit
+after it holds this section, the rules line's new "Don't" sentence and the long form. Line numbers
+are 24f50d48's unless 4bdb1fd1 is named. Lines 41-43 above, round 1's account of the way back ("or
+a `GET now` that answers"), are superseded by this section.
+
+#### The findings
+
+1. A `GET now` asked before a withdrawal brought the withdrawn offer back. `sampleNow` asks
+   nothing once `offered` is false (643), but one asked earlier is still answered: answered OK
+   after a typed refusal had set `offered` false (GET now's at 667, a command's before admission
+   at 807), 675-676 set `offered` true again whether or not `take` accepted its state (570 refuses
+   a revision it holds), and `canPick()` (1400-1403) and `pickWhy` (1555) read the withdrawn
+   offer's last state again: the pick enabled, its line and its DAC's line that state's, and a
+   pick sent its switch. The race lies within one sampling generation, since `resetSamples`
+   raises `samplingGen` (637) and `sampleNow` drops an older generation's answer before it reads
+   it (661): the reachable overlaps are a pending `GET now` beside the reconnect poll with the
+   bridge chosen (1504-1506), or beside a command refused before admission.
+2. The records claimed pins no case made: the long form said the offer comes back on "a GET now
+   that answers", that with the bridge chosen `pick("bridge")` answers `already` and
+   `pick("browser")` sends the switch-out, and that its six cases pin it; none drove any of the
+   three. `TestTheOfferBackMakesTheBridgesPickLiveAgain` passed at the base, checking nothing
+   between the withdrawal and its frame.
+3. `TestAWithdrawnOfferSendsNoSwitchFromABrowserWithAQueue` answered its `409` at once, so nothing
+   showed that the answer was what withdrew the offer.
+
+#### The change (4bdb1fd1)
+
+- An OK `GET now` sets `offered` true only while it is `null`, an offer not known yet (676 at
+  4bdb1fd1). A withdrawn offer comes back only with a state `take` accepts (569-574): a frame, or
+  a `GET now`'s or a command's answer of a newer revision. The comments above it and above
+  `canPick` say so (673-675 and 1399-1400 at 4bdb1fd1). The answer's clock sample (680-686 at
+  4bdb1fd1) stays as it was: it measures the box's clock, not the offer.
+- `pick` stays: with the bridge chosen outside `PHASE.unconfirmed`, `pick("bridge")` answers
+  `already`, sending nothing; with an epoch known, `pick("browser")` sends one switch-out with
+  `take: true`: its typed refusal makes this browser the output (R2), a lost answer ends `unknown`.
+
+With this browser the output the tick starts no second `GET now` while one is held, so the new
+case calls `sampleNow()` twice for the two reachable withdrawals; the fix does not depend on which.
+
+#### What stays, with no code
+
+- A state of a newer revision, answered before the withdrawal and delivered after it, still brings
+  the offer back. A pick that sends a request (one with a queue in this browser) then sends its
+  switch, and the bridge's typed refusal withdraws the offer again (807); a pick with no queue in
+  this browser sends nothing and stores the bridge as the output.
+- A box that offers its player again with no new state shows no offer until its next accepted
+  state, as at the base: `sampleNow` asks nothing while the offer is withdrawn (643), and a frame
+  that repeats a revision leaves it withdrawn.
+- An OK `GET now` whose state `take` refuses still records its clock sample and emits while the
+  offer is withdrawn (680-686 at 4bdb1fd1).
+- A lost switch-out starts its operation's read-back (`lost`, 829), which can itself be refused
+  `player_not_offered` while the offer is withdrawn and leave the operation pending (`readBack`,
+  898: an answer with no record); a record read back done recovers the switch (G8), and one gone,
+  or an epoch changed, ends it unknown.
+
+#### Proof
+
+The cases (`bar_harness.mjs`, each wrapper's check count), under node:
+
+- `TestAGetNowAskedBeforeTheWithdrawalLeavesItWithdrawn` (14, new): the playing revision 3, this
+  browser the output, the menu open on the bridge's pick; a `GET now` asked while offered is held,
+  the next answered `409` `player_not_offered` (the pick refused), then the held one answers OK
+  with revision 3. Red at 24f50d48 by name, as predicted: the offer withdrawn (`notOffered`,
+  `canPick` false), `pickWhy`, the pick disabled, its line, its DAC's line, a start asked then going
+  on in this browser at once with no permit (the gate's withdrawn branch, 982-985: the fixture has
+  this browser the output, so this is its playback check), the pick refused, this browser still the
+  output and the stored output not the bridge. Green there, as predicted: the revision still 3 and
+  nothing sent (with no queue in this browser the base's pick answered `{ nothing: true }` and
+  stored `"bridge"`).
+- `TestAGetNowWithANewerStateBringsTheOfferBack` (5, new): the same, the held answer carrying a
+  paused revision 4: the pick live again, its line "paused on «A»". It passes at 24f50d48, where
+  `take` sets `offered` true for a newer revision; control (e) is its proof.
+- `TestAWithdrawnOfferSaysWhyWhereTheBridgeWasChosen` (5 to 8): `pick("bridge")` answers
+  `already` and sends nothing; with the switch-out answered `409` `player_not_offered`,
+  `pick("browser")` sends exactly one, `take: true`, after which this browser is the output and
+  the stored key is not the bridge.
+- `TestAWithdrawnOfferSendsNoSwitchFromABrowserWithAQueue` (2 to 3): the `409` held, the pick
+  still live until it answers.
+- `TestTheOfferBackMakesTheBridgesPickLiveAgain` (6 to 7): between the withdrawal and the frame,
+  the pick refused and its line the sentence.
+
+Negative controls, each on a copy of `static/player` over all 231 bar harness scenarios, predicted
+by check name before the run, each as predicted, every scenario not named green:
+
+- (c) 676's condition back to `offered !== true`: the new case's nine checks red, as at the base.
+- (d) `pick`'s `already` line moved after its `canPick` line: the bridge-chosen case's `already`
+  check red.
+- (e) `sampleNow` returning before `offer(body, "now")` while `offered` is false: both checks of
+  `TestAGetNowWithANewerStateBringsTheOfferBack` red, the pick and its line.
+- (a) round 1's control again, `canPick()` without the withdrawal's term: the offer-back case's
+  new check red, beside round 1's seven reds and the seven checks of the two new cases that read
+  `canPick` or the pick: fifteen checks over seven scenarios.
+
+Runs: the seven B1096 cases with `TestARefusalBeforeAdmissionEndsTheSwitchToTheBridge`,
+`TestAStartWaitsToKnowWhetherAPlayerIsOffered` and
+`TestAPickThatGoesDisabledHandsItsFocusToTheOtherPick`, `go test -v -count=3`, node on the path:
+30 PASS, no SKIP. The bar harness's 231 scenarios on the fix: 1,058 checks, none red.
+`internal/admin`'s whole `go test` once, node on the path: ok (392 s). `make fmt vet`
+and `make docs-check` clean; cmd/bridge's `TestEveryCitedTestNameExists` and
+`TestNoDocblockNamesAnotherDeclaration` pass with this section in place.
