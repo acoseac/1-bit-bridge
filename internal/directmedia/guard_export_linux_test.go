@@ -23,25 +23,34 @@ import (
 // exportRig is a hosted tenant's hold-only guard over a Reader the test
 // polls, through facts that can park a renewer.
 type exportRig struct {
-	t     *testing.T
-	fx    *dm.HoldFixture
-	clock *directmediafake.Facts // the clock alone, and the transports'
-	r     *dm.Reader
-	facts *parkedFacts
-	g     *dm.Guard
-	v     int64
+	t         *testing.T
+	fx        *dm.HoldFixture
+	clock     *directmediafake.Facts // the clock alone, and the transports'
+	r         *dm.Reader
+	facts     *parkedFacts
+	g         *dm.Guard
+	v         int64
+	transport bool // the write deadline is the transport's
 }
 
-func newExportRig(t *testing.T) *exportRig {
+func newExportRig(t *testing.T) *exportRig { return newExportRigOn(t, true) }
+
+// newExportRigOn is the rig, its guard's deadline seam the transport's where
+// transport is set, and otherwise one that enforces none, so that the export
+// rule alone ends a write.
+func newExportRigOn(t *testing.T, transport bool) *exportRig {
 	clock := directmediafake.NewFacts(classifyAt, nil)
 	fx := dm.NewHoldFixture(t)
 	polls := dm.NewPollSignal()
 	r := fx.Reader(clock.Now, polls)
 	facts := &parkedFacts{Reader: r, parked: make(chan struct{}), release: make(chan struct{})}
 	t.Cleanup(facts.letGo)
-	g := dm.NewGuard(dm.GuardConfig{Facts: facts, Polls: polls, Now: clock.Now, Hosted: true, HoldOnly: true,
-		Deadline: directmediafake.ConnDeadline})
-	return &exportRig{t: t, fx: fx, clock: clock, r: r, facts: facts, g: g}
+	deadline := directmediafake.AcceptDeadline
+	if transport {
+		deadline = directmediafake.ConnDeadline
+	}
+	g := dm.NewGuard(dm.GuardConfig{Facts: facts, Polls: polls, Now: clock.Now, Hosted: true, HoldOnly: true, Deadline: deadline})
+	return &exportRig{t: t, fx: fx, clock: clock, r: r, facts: facts, g: g, transport: transport}
 }
 
 // put writes the library hold at the next version, valid ten minutes.
@@ -66,7 +75,9 @@ func (x *exportRig) export(onCut func()) (*directmediafake.Conn, http.ResponseWr
 	if d.Refused() || d.Since == 0 || d.Class != dm.ClassNotMigrated {
 		x.t.Fatalf("the export was admitted as %+v", d)
 	}
-	within(x.t, conn.Sets(), "the admission's deadline")
+	if x.transport {
+		within(x.t, conn.Sets(), "the admission's deadline")
+	}
 	return conn, body, end
 }
 
@@ -358,7 +369,9 @@ func TestTwoExportsRenewApartAcrossALapse(t *testing.T) {
 // whose writer is paused past the last confirmation, kept by polls whose
 // file the rules ignore, or past its file's validUntil, is cut at its next
 // piece once a poll confirms the same hold afresh, since its run broke; a
-// fresh request is then admitted and served.
+// fresh request is then admitted and served. Its transport enforces no
+// deadline, so the run alone decides, whether the renewer's step for the
+// fresh poll comes before the next piece or after it.
 func TestAnExportWhoseConfirmationLapsedIsCutAndAFreshOneServed(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -379,7 +392,7 @@ func TestAnExportWhoseConfirmationLapsedIsCutAndAFreshOneServed(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			x := newExportRig(t)
+			x := newExportRigOn(t, false)
 			x.v = 1 // the first file is version 2, so the paused one can be lower
 			x.put(dm.HoldHeld, 1, "lapsed")
 			x.poll()
