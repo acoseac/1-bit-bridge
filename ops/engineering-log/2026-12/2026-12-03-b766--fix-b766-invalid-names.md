@@ -54,9 +54,9 @@ B414's rule is unchanged: ENOTDIR stays the only widening of not found, and this
 path, never to not found.
 
 The residual: all the branch establishes is that Windows refused to look up a name below a root
-that stats, so a link below the root whose target Windows refuses, or a filesystem answering
-errno 123 for another cause, is answered 400 where it was 500, the operator's own broken link,
-which no client can play under either answer.
+that stats, so a link below the root whose target Windows refuses (the operator's own broken link,
+which no client can play under either answer), or a filesystem answering errno 123 for another
+cause, is answered 400 where it was 500.
 
 ### Windows alone
 
@@ -193,7 +193,8 @@ section, the corrections above and the rules line's edit. Lines here are e9d4d0c
   space-and-NUL row holds an `&` too (924), which `url.PathEscape` leaves unescaped. Red first,
   with the check in place and the old encoding: `files_test.go:925: premise: the query
   "path=Artist%2FPacked%2F01+a%26b.wv%00.flac" asks for "Artist/Packed/01+a&b.wv\x00.flac", not
-  "Artist/Packed/01 a&b.wv\x00.flac"`; green with the new one.
+  "Artist/Packed/01 a&b.wv\x00.flac"`; green with the new one. Line 925 is the location the
+  red-first run reported with the old encoding; at `e9d4d0cd` the check is at line 932.
 - The host's temp path on Windows (911-916) expects 400 where `filepath.VolumeName` is exactly a
   letter and a colon, as the `C:\x\outside.wvc` row does, and keeps the byte check alone for any
   other volume form: a share, or a device path such as `\\?\C:` (Go's `VolumeName` takes any byte
