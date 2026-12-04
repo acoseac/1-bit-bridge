@@ -14,8 +14,7 @@ import (
 
 // Library roots may nest: neither the config's validation nor the console's
 // or `bridge library add`'s root add refuses a root configured inside another
-// (B651's fifth round, CodeRabbit on #1397); one inside another through a link
-// is refused (CheckNestedRootLinks, B796). A path under a nested root is the
+// (B651's fifth round, CodeRabbit on #1397). A path under a nested root is the
 // nested root's, the deepest root that holds it, whatever order the roots are
 // listed in: the watcher's events, the looks its dispatches make and the scans
 // it drops under a root it holds (rootOf), and a subtree scan's owning root
@@ -25,6 +24,8 @@ import (
 // scans, indexing its files under the outer root's path. A walk of the outer
 // root still passes through a nested root, as it always has, unless the nested
 // root reads as a volume that is not mounted (protectNestedRoots).
+//
+// A root inside another through a link is refused (CheckNestedRootLinks, B796).
 //
 // A path is compared with a root element by element, and an element that
 // differs in case alone is judged by the folder it is looked up in, as that
