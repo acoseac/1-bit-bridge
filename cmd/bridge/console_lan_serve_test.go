@@ -27,6 +27,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 	bridgemdns "github.com/acoseac/1-bit-bridge/internal/mdns"
 	"github.com/acoseac/1-bit-bridge/internal/player/lan"
+	"github.com/acoseac/1-bit-bridge/internal/player/lan/lantest"
 )
 
 // Serve's home-network socket (backlog B989), the real serve with a handed
@@ -46,8 +47,7 @@ type serveBox struct {
 	holdErr   error
 	listeners []net.Listener
 	reals     []net.Listener
-	sources   map[int]netip.Addr
-	sourced   chan struct{}
+	sources   *lantest.Ledger
 	order     []string
 	// gate, set before serve starts and never after, holds the bind in the
 	// listen seam until it is let go (backlog B1047).
@@ -113,7 +113,7 @@ func (g *listenGate) release() {
 }
 
 func newServeBox(addrs ...string) *serveBox {
-	b := &serveBox{sources: map[int]netip.Addr{}, sourced: make(chan struct{})}
+	b := &serveBox{sources: lantest.NewLedger()}
 	b.setAddrs(addrs...)
 	return b
 }
@@ -197,11 +197,7 @@ func (b *serveBox) client(t *testing.T, from string) *http.Client {
 		if err != nil {
 			return nil, err
 		}
-		b.mu.Lock()
-		b.sources[c.LocalAddr().(*net.TCPAddr).Port] = src
-		close(b.sourced)
-		b.sourced = make(chan struct{})
-		b.mu.Unlock()
+		b.sources.Record(c, src)
 		return c, nil
 	}}
 	t.Cleanup(tr.CloseIdleConnections)
@@ -220,27 +216,12 @@ func (l *serveStandIn) Accept() (net.Conn, error) {
 		return nil, err
 	}
 	port := c.RemoteAddr().(*net.TCPAddr).Port
-	deadline := time.Now().Add(10 * time.Second)
-	var src netip.Addr
-	for {
-		l.box.mu.Lock()
-		s, ok := l.box.sources[port]
-		wait := l.box.sourced
-		l.box.mu.Unlock()
-		if ok || time.Now().After(deadline) {
-			src = s
-			break
-		}
-		select {
-		case <-wait:
-		case <-time.After(time.Until(deadline)):
-		}
-	}
+	src, _ := l.box.sources.Take(c, 10*time.Second)
 	return &serveStandInConn{Conn: c, local: net.TCPAddrFromAddrPort(l.lan),
 		remote: net.TCPAddrFromAddrPort(netip.AddrPortFrom(src, uint16(port)))}, nil
 }
 
-func (l *serveStandIn) Close() error   { return l.real.Close() }
+func (l *serveStandIn) Close() error   { defer l.box.sources.Drop(l.real.Addr()); return l.real.Close() }
 func (l *serveStandIn) Addr() net.Addr { return net.TCPAddrFromAddrPort(l.lan) }
 
 type serveStandInConn struct {
