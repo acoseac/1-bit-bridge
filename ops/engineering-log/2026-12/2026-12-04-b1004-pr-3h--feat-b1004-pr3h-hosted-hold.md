@@ -180,6 +180,30 @@ order.
 file taken, since the unknown snapshot was never confirmed and the expiry rule begins a new run;
 the trail case's step that reads the unknown poll's own trail is what pins the break itself.
 
+### The runs
+
+On go1.27.3 (`GOTOOLCHAIN=go1.27.3`) at `1e1a63ee`, each session through the shared build lock,
+`TMPDIR` the worktree's `.tmp` and `GOTMPDIR` unset:
+
+- `make fmt vet test build-all` (`P=8`, `TEST_PKGS='-count=1 ./...'`): exit 0 in 2,173 s; `make fmt`
+  changed no file; 94 packages ok and none failed, `cmd/bridge` 2,087 s, `internal/manifest`
+  1,656 s and `internal/admin` 1,509 s of their 45 minutes; the six release builds made.
+- `go test -race -count=1 -tags ts_omit_webclient,ts_omit_debugeventbus -timeout 45m` over
+  `internal/directmedia/...`, `internal/config/...`, `internal/api/...`, `internal/admin/...`,
+  `internal/dlna/...` and `cmd/bridge/...`: every package ok, `cmd/bridge` 1,984 s and
+  `internal/admin` 1,413 s.
+- Each new test, and each test that gained rows, alone at `go test -race -count=50 -run '^Name$'` in
+  its package: 38 of them (13 in `internal/directmedia`, 4 in `internal/config`, 5 each in
+  `internal/api` and `internal/admin`, 11 in `cmd/bridge`), every one ok; the longest,
+  `TestBothDoctorsCarryTheDirectMediaLine`, 156 s for its 50.
+- `GOOS=windows go vet ./...` and `GOOS=darwin go vet ./...` clean; `make check-build-tags` OK;
+  `make docs-check` ok.
+- Before them, `cmd/bridge`'s four source guards (`TestNoDocblockNamesAnotherDeclaration`,
+  `TestEveryCitedTestNameExists`, `TestNoBlankKeepers`, `TestEveryBackgroundGoroutineDrainsOnCleanup`)
+  and `internal/api`'s protocol guards (`TestEverySentErrorCodeIsInTheProtocolTable`,
+  `TestEveryProtocolErrorRowIsSent`, `TestEveryDocumentedEndpointIsRouted`,
+  `TestEveryRoutedEndpointIsDocumented`) passed over the records.
+
 ### Not in this PR, recorded
 
 - **The control plane's guard**, which holds until PR 3h runs on the tenant fleet with the switch on
