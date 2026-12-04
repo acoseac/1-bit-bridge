@@ -48,8 +48,9 @@ ended; a loop ends on a closed socket and reads again after any other error, as 
 pinned IPv4 listener sets `IP_MULTICAST_ALL = 0` in the `ListenConfig`'s Control, before the bind,
 then joins through x/net's `JoinGroup`. IPv6 is confined another way: Linux's delivery check
 for IPv6 (`inet6_mc_check`, upstream `net/ipv6/mcast.c`; this host holds kernel headers only)
-matches a socket's membership by the group alone and reads `IPV6_MULTICAST_ALL` only for a socket
-that holds none, so the option would confine nothing on a listener that joined. A pinned IPv6
+matches a socket's membership by the group alone and reads `IPV6_MULTICAST_ALL` wherever no
+membership of the socket is of the datagram's group, a socket that joined another group
+included, so the option would confine nothing on a listener that joined the group. A pinned IPv6
 listener asks instead for each datagram's arrival interface and destination
 (`SetControlMessage(ipv6.FlagInterface|ipv6.FlagDst, true)`), records whether the kernel granted
 it, and only then does its read drop a datagram to a multicast destination that arrived on
@@ -126,3 +127,76 @@ off passed. `go vet` with the tags on `./internal/mdns` for linux, darwin and wi
 `make fmt vet`, clean, rewriting nothing. `make docs-check`, and the source guards
 (`TestEveryCitedTestNameExists`, `TestNoDocblockNamesAnotherDeclaration`), ran once this entry was
 final.
+
+### Round 2
+
+Commits: 54c226fa (the tests and `listen_linux.go`'s comment) and the commit that adds this
+section, the corrections above, the long form's and the rules line at `dlna-upnp.md` 1068's.
+Production is unchanged but for that comment.
+
+**A start that fails is a failure.** `startTestResponder` turned any error of `startResponder`
+into a skip, so a refusal row whose listener stopped opening ("IPv4, the kernel refuses the
+option", "IPv6, the kernel refuses the arrival report") would have ended as SKIP with CI green, as
+would the behaviour case, and the close test skipped where it saw fewer than two listeners.
+Whether the host can run a case is now asked first and apart from the responder: `joinsAt` joins
+a plain socket (`net.ListenMulticastUDP`) to each group on the interface, kept until the test
+ends, and skips with its error where one does not join. The Windows skip, `loopbackInterface`,
+`lanForTest` and the send in `ask` are as they were. After it, a responder that does not start, or
+opens fewer listeners than groups, fails the case by name, and the close test's own skip is gone.
+
+**The unpack row can see an ignored error.** The three bytes of "bytes that do not unpack" decode
+to no question, so an `answer` that ignored `Unpack`'s error sent nothing either. The row "an
+answerable question before one cut short" packs the browse question and a second one, and drops
+the last byte of the second's class: miekg/dns v1.1.73 returns "bad question qclass" there
+(`msg.go` 1140-1143) with the first question already decoded (841-853), which the fixture checks
+before the rows run (a packet that ends right after a question's name unpacks with no error,
+1130-1131). The rows run as subtests.
+
+**The nil arrival report is reached.** No read of a listener whose kernel granted the report
+returns a nil control message, so `listener.read`'s drop of one was never run, and without it that
+read panics at `cm.Dst`. `TestAnArrivalTheKernelDidNotReportIsNotAnswered` opens a pinned IPv6
+listener on the LAN interface through `listenMDNSWith`, with an arrivals seam that says the report
+was granted without asking for it, asks the browse question on that interface, and reads the
+listener itself: the question's bytes, no error and no sender.
+
+**Each read loop on a gate of its own.** One channel let both read loops go together, so a
+`close` that waited for one passed. Each loop now takes a gate in the order it reaches
+`loopEnded`; once both are held the first is let go, and once it is back from its gate `close` must
+not return for 500 ms; then the second is let go, and `close` returns. Both gates are let go again,
+idempotently, as the test ends.
+
+**The records.** IPv6's delivery reads `IPV6_MULTICAST_ALL` wherever none of the socket's
+memberships is of the datagram's group, not only for a socket that holds none: corrected in
+`listen_linux.go`'s comment, the long form and this entry. Two outgoing settings differ from
+`net.ListenMulticastUDP`'s, which turned multicast loopback off on every listener and, on a pinned
+one, set its outgoing multicast interface (Go 1.27.3 `net/udpsock_posix.go` 267-294): the Linux
+listeners join the group and leave both at the kernel's defaults. Neither changes anything, since
+the responder writes only unicast answers, to the querier's address; the long form said an
+unpinned listener keeps the options it always had, and now says this. The rebind tests' runs by
+name were Linux's; CI runs them on macOS without `-v`, where a skip would not show, which the line
+at `dlna-upnp.md` 1068 now says. `answer` returns after a first message that fails to pack or
+send, without sending the second, as v1.0.7's `handleQuery` did (`server.go` 238-241): kept, and
+said in the long form.
+
+**Controls**, each on 54c226fa, an exact-once edit, predicted in writing before it ran, the tree
+clean before and after. A, `listenMDNSWith` returning the refusal as its error (`return l,
+refused`): "IPv4, the kernel refuses the option" and "IPv6, the kernel refuses the arrival report"
+failed by `startTestResponder`'s "the responder did not start", neither skipped, and every other
+case passed. B, `answer` going on with what `Unpack` decoded despite its error: "an answerable
+question before one cut short" failed (1 reply, want 0); the other five rows and every other case
+passed. C, `cm == nil ||` deleted: `TestAnArrivalTheKernelDidNotReportIsNotAnswered`, run alone,
+failed by a nil pointer dereference in `listener.read`, a panic and not a reply; the rest of the
+package, run apart, passed. D, the WaitGroup counted once before the loop that starts the read
+loops, so `close` returns once either has ended: `TestCloseReturnsOnceEveryReadLoopHasEnded`, run
+alone, failed ("close returned while a read loop was still held at its end"). Its prediction for
+the rest of the package, all green, missed: the first test that closes an Advertiser,
+`TestAHostWithNoNameIsAnsweredForByANameOfItsOwn`, panicked (`sync: negative WaitGroup counter`),
+the production responder holding a listener per family; the single-group responder tests, run
+apart under D, passed.
+
+**Runs** at 54c226fa, with the tags, `TMPDIR` under `.tmp/` and `GOTMPDIR` unset: `go test -v
+-count=3 ./internal/mdns`, ok in 58.6 s, 225 PASS lines and none skipped, each refusal row, the
+three new or changed cases and `TestAClientResolvesTheASCIINameThroughTheBridgesResponder` and the
+two rebind cases three times each; `go test -race -count=1 ./internal/mdns`, ok, 75 PASS lines, no
+race; `go vet` on `./internal/mdns` for linux, darwin and windows, clean. `make fmt vet`, `make
+docs-check` and the source guards ran with this section in place.

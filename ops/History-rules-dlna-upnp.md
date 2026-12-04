@@ -538,7 +538,9 @@ declared view, or give an upstream row a codec its header was never read for.**
   records is not sent. An answer that fails to pack or send is one Warn per
   query, "mdns: a query was not answered", with the error: the one trace
   of #1046's over-long instance, which was the library's `[ERR] mdns:
-  Failed to handle query` line (the instance bullet in `wire.md`). It
+  Failed to handle query` line (the instance bullet in `wire.md`). As
+  v1.0.7's `handleQuery` did (its `server.go` 238-241), it returns after a
+  first message that fails to pack or send, without sending the second. It
   starts when one family's listener opens, saying of one that does not
   once at Info, and fails as `NewServer` did when none opens; its close
   closes both listeners and returns once both read loops have ended, a
@@ -548,8 +550,10 @@ declared view, or give an upstream row a codec its header was never read for.**
   listener sets `IP_MULTICAST_ALL = 0` in the `ListenConfig`'s Control,
   before the bind, as `listenSSDP` does. IPv6's (`inet6_mc_check`, upstream
   `net/ipv6/mcast.c`) matches by group alone and reads
-  `IPV6_MULTICAST_ALL` only for a socket that holds no membership, so that
-  option would confine nothing: a pinned IPv6 listener asks for each
+  `IPV6_MULTICAST_ALL` wherever no membership of the socket is of the
+  datagram's group, a socket that joined another group included, so on a
+  listener that joined the group that option would confine nothing: a
+  pinned IPv6 listener asks for each
   datagram's arrival interface and destination
   (`SetControlMessage(ipv6.FlagInterface|ipv6.FlagDst)`), and only where
   the kernel granted it does its read drop a datagram to a multicast
@@ -557,8 +561,13 @@ declared view, or give an upstream row a codec its header was never read for.**
   missing. A kernel that refuses either request keeps the listener
   answering as before, with one Warn naming the family and the interface: a
   responder that answers too widely is what every Linux bridge did, and one
-  that does not start is worse. An unpinned listener asks for neither and
-  keeps the options it always had. A unicast question to port 5353 reaches
+  that does not start is worse. An unpinned listener asks for neither. Two
+  outgoing settings differ from `net.ListenMulticastUDP`'s, which turned
+  multicast loopback off on every listener and, on a pinned one, set its
+  outgoing multicast interface (Go 1.27.3 `net/udpsock_posix.go` 267-294):
+  the bridge's Linux listeners join the group and leave both at the
+  kernel's defaults. Neither changes anything, since the responder writes
+  only unicast answers, to the querier's address. A unicast question to port 5353 reaches
   one wildcard socket whatever address it was sent to and is answered as
   before. macOS and Windows keep `net.ListenMulticastUDP`, whose membership
   confines it there. **Don't open its Linux listeners through `net.ListenMulticastUDP`, set the IPv4 option after the bind, confine IPv6 by `IPV6_MULTICAST_ALL`, or refuse to start where the kernel refuses either.** `TestAResponderAnswersOnlyTheMulticastQuestionsArrivingOnItsInterface` and `TestAListenerIsConfinedToItsInterfaceOrSaysWhyNot` pin it. The IPv6 half asks on the LAN interface

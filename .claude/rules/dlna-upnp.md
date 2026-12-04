@@ -1066,8 +1066,9 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   host with no LAN-eligible interface would print a line a minute), and
   `TestMDNSInterfaceSourceIsTheOncePerStreakOne` requires the Config literal
   to take it. The rebind tests pin the responder to the loopback interface,
-  which the bridge's own responder binds on macOS and on Linux (measured by
-  those tests since backlog B769).
+  which the bridge's own responder binds on Linux, measured by name in their
+  verbose runs (backlog B769); CI runs them on macOS too, without the
+  verbose output that would show a skip there.
 
 - **A folder's children sort by `RelativePath`, with `AbsolutePath` only
   as the tie-break.** Every UPnP-routed track has an EMPTY `AbsolutePath`
