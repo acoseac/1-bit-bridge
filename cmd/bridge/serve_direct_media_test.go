@@ -5,9 +5,12 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -113,8 +116,12 @@ func directMediaSnapshot() *directmedia.Snapshot {
 // directory's path.
 func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 	uid := 990
-	hosted := &config.Config{DirectMedia: config.DirectMediaConfig{Enabled: true, StateDir: "/run/dm/state", SignerUID: &uid}}
-	mirror := &config.Config{Mirror: config.MirrorConfig{Enabled: true}, DirectMedia: config.DirectMediaConfig{StateDir: "/run/dm/state"}}
+	abs := dmAbs
+	state, music := abs("run", "dm", "state"), abs("srv", "music")
+	hosted := &config.Config{DirectMedia: config.DirectMediaConfig{Enabled: true, StateDir: state, SignerUID: &uid}}
+	mirror := &config.Config{Mirror: config.MirrorConfig{Enabled: true}, DirectMedia: config.DirectMediaConfig{StateDir: state}}
+	runs := &config.Config{LibraryRoots: []string{music}, DirectMedia: config.DirectMediaConfig{Enabled: true,
+		StateDir: state, SignerUID: &uid, LibraryRoot: music, MetricsSocket: abs("run", "dm", "metrics.sock")}}
 	local := func(s *directmedia.Snapshot) { s.Marker = directmedia.MarkerReading{State: directmedia.MigrationLocal} }
 	for _, tc := range []struct {
 		name   string
@@ -164,6 +171,15 @@ func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 		{"an unvouched policy", hosted, func(s *directmedia.Snapshot) {
 			s.Policy.State, s.CannotRun = directmedia.PolicyUnvouched, []string{"directMedia.libraryRoot"}
 		}, false, doctor.Fail, "policy version 42 is not current beside a setting that cannot run"},
+		{"a metrics socket that does not serve, the settings able to run it", runs, func(s *directmedia.Snapshot) {
+			s.Policy.State, s.CannotRun = directmedia.PolicyUnvouched, []string{"directMedia.metricsSocket"}
+		}, false, doctor.Fail, "the metrics socket does not serve, so no policy is current"},
+		{"a legacy cutoff in force whose version does not parse", runs, func(s *directmedia.Snapshot) {
+			s.Policy.Taken.LegacyCutoff = &directmedia.Cutoff{Since: dmNow.Add(-time.Hour), MinClientVersion: "next"}
+		}, false, doctor.Fail, "policy version 42's legacy cutoff is in force with a minClientVersion that does not parse"},
+		{"a legacy cutoff not in force whose version does not parse", runs, func(s *directmedia.Snapshot) {
+			s.Policy.Taken.LegacyCutoff = &directmedia.Cutoff{Since: dmNow.Add(time.Hour), MinClientVersion: "next"}
+		}, false, doctor.OK, "policy version 42 current"},
 		{"a policy published current, past its validUntil when asked", hosted, func(s *directmedia.Snapshot) {
 			s.Policy.Taken.ValidUntil = dmNow
 		}, false, doctor.Fail, "policy version 42 is stale"},
@@ -220,10 +236,13 @@ func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 			if (c.Status == doctor.OK) != (c.Hint == "") {
 				t.Errorf("a %s line's hint is %q", c.Status, c.Hint)
 			}
+			if tc.root && !strings.Contains(c.Hint, "the metrics socket") {
+				t.Errorf("a root run's hint %q does not say what a run as root verifies", c.Hint)
+			}
 			if strings.Contains(strings.ToLower(c.Summary), "refus") {
 				t.Errorf("the line claims a refusal: %q", c.Summary)
 			}
-			if strings.Contains(c.Summary+c.Hint, "/run/dm") {
+			if strings.Contains(c.Summary+c.Hint, filepath.Dir(state)) {
 				t.Errorf("the line names the state directory's path: %q %q", c.Summary, c.Hint)
 			}
 			if strings.Contains(c.Summary, "no directory the bridge can reach") != strings.Contains(tc.says, "no directory the bridge can reach") {
@@ -233,6 +252,106 @@ func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 	}
 	if got := doctorDirectMedia(&config.Config{})(context.Background()); got != nil {
 		t.Errorf("with direct media and the mirror off, the doctor has the line %v", got)
+	}
+}
+
+// dmAbs is the path of parts, absolute on every target: rooted at the
+// working directory's volume ("/" off Windows), and short enough for
+// sun_path.
+func dmAbs(parts ...string) string {
+	root := string(filepath.Separator)
+	if wd, err := os.Getwd(); err == nil && filepath.VolumeName(wd) != "" {
+		root = filepath.VolumeName(wd) + root
+	}
+	return filepath.Join(append([]string{root}, parts...)...)
+}
+
+// TestARootRunOfAMirrorOnlyDoctorClaimsNoMetricsSocket: bridge doctor run
+// as root (UID 0 through its trust seam) over a mirror-only configuration
+// whose every setting can run fails the line for the root run's untrusted
+// state, and its hint says to run the check as the bridge's own user and
+// names no metrics socket, which a mirror-only run never asks; a root run
+// with direct media on keeps the socket in its hint
+// (TestTheDirectMediaLineStatesTheState's root row).
+func TestARootRunOfAMirrorOnlyDoctorClaimsNoMetricsSocket(t *testing.T) {
+	root, signer := 0, 990
+	cfg := &config.Config{Mirror: config.MirrorConfig{Enabled: true}, DirectMedia: config.DirectMediaConfig{
+		StateDir: dmAbs("run", "dm", "state"), SignerSocket: dmAbs("run", "dm", "signer.sock"), SignerUID: &signer,
+		CapabilityHost: "media.example"}}
+	if cannot := cfg.DirectMediaCannotRun(); cannot != nil {
+		t.Fatalf("the mirror-only settings name %v among what cannot run, want none", cannot)
+	}
+	prev := directMediaDoctorTrust
+	directMediaDoctorTrust = directmedia.Trust{BridgeUID: &root}
+	t.Cleanup(func() { directMediaDoctorTrust = prev })
+	checks := doctorDirectMedia(cfg)(context.Background())
+	if len(checks) != 1 || checks[0].Status != doctor.Fail ||
+		!strings.Contains(checks[0].Summary, "the state is untrusted: this process runs as root") {
+		t.Fatalf("the line is %+v, want a fail for the root run's untrusted state", checks)
+	}
+	if hint := checks[0].Hint; !strings.Contains(hint, "run bridge serve, and this check, as the bridge's own user") ||
+		strings.Contains(hint, "metrics socket") {
+		t.Errorf("the hint is %q, want it to say to run the check as the bridge's own user, naming no metrics socket", hint)
+	}
+}
+
+// dialFailure is a failure a stub dial of the metrics socket answers: the
+// call that gave it, its errno, and what the doctor's note says the dial
+// lacked ("" for no resource).
+type dialFailure struct {
+	name   string
+	call   string
+	errno  syscall.Errno
+	lacked string
+}
+
+// TestADialTheDoctorHadNoResourceForLeavesTheSocketUnverified: a dial of the
+// metrics socket that fails for want of a resource of the doctor's process
+// or its host, by the errors its platform gives for it
+// (dialResourceFailures: EMFILE, ENFILE, ENOBUFS and ENOMEM off Windows,
+// Winsock's and Windows' own there), says first that this process or its
+// host had none of it to spare for a connection to the metrics socket, then
+// that whether it serves is therefore not verified, naming no path, its hint
+// to run the doctor again once there is; a dial this user is denied, by its
+// platform's errors (dialDeniedFailures), keeps the permission note and its
+// hint; a dial refused, or of nothing there (dialAbsentFailures), is a
+// socket that does not serve.
+func TestADialTheDoctorHadNoResourceForLeavesTheSocketUnverified(t *testing.T) {
+	type row struct {
+		dialFailure
+		serves     bool
+		says, hint string
+	}
+	var rows []row
+	for _, f := range dialResourceFailures {
+		rows = append(rows, row{f, true,
+			"this process or its host had no " + f.lacked + " to spare for a connection to the metrics socket, so whether it serves is not verified",
+			"run bridge doctor again once this process and its host have " + f.lacked + " to spare"})
+	}
+	for _, f := range dialDeniedFailures {
+		rows = append(rows, row{f, true, "whether the metrics socket serves is not verified: this user may not reach its path", asRootAndAsTheBridge})
+	}
+	for _, f := range dialAbsentFailures {
+		rows = append(rows, row{f, false, "", ""})
+	}
+	for _, c := range rows {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "m.sock")
+			dialled := 0
+			dial := func(network, address string, _ time.Duration) (net.Conn, error) {
+				dialled++
+				return nil, &net.OpError{Op: "dial", Net: network, Addr: &net.UnixAddr{Name: address, Net: network},
+					Err: os.NewSyscallError(c.call, c.errno)}
+			}
+			serves, note, hint := metricsSocketFound(path, t.TempDir(), dial)
+			if dialled != 1 || serves != c.serves || note != c.says || hint != c.hint {
+				t.Fatalf("after %d dials: serves %v, note %q, hint %q; want one dial, serves %v, note %q, hint %q",
+					dialled, serves, note, hint, c.serves, c.says, c.hint)
+			}
+			if strings.Contains(note+hint, path) {
+				t.Errorf("the note %q or the hint %q names the socket's path", note, hint)
+			}
+		})
 	}
 }
 

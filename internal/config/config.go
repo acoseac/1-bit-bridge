@@ -2787,8 +2787,8 @@ func (l LibraryWatchConfig) EffectiveDebounceSeconds() int {
 // `bridge backup` / `bridge restore` work regardless of this section.
 // IntervalHours governs the in-process automatic schedule alone; Keep is
 // the retention every snapshot's prune applies: the ticker's, the
-// console's, and `bridge backup`'s unless its --keep is given (backlog
-// B1035).
+// console's unless its create request names its own keep, and `bridge
+// backup`'s unless its --keep is given (backlog B1035).
 //
 // Default state (section absent): IntervalHours=24, Keep=7 (one
 // snapshot per day, a week retained). Setting `intervalHours: 0`
@@ -2806,17 +2806,18 @@ type BackupConfig struct {
 	// >0 → cadence in hours (negative values rejected at Validate).
 	IntervalHours *int `yaml:"intervalHours,omitempty"`
 
-	// Keep is the maximum number of snapshots to retain after a
-	// rotation. Older snapshots beyond this count are deleted after each
-	// snapshot (bridge backup's --keep, where given, in its place). A
-	// NEGATIVE value (e.g. `keep: -1`) disables pruning — the operator
+	// Keep is N: each snapshot's prune keeps the newest N and what recovery
+	// needs, and deletes the older rest (bridge backup's --keep, or the
+	// console's create request's own keep, where given, in its place). A
+	// NEGATIVE value (e.g. `keep: -1`) deletes no snapshot by count, though a
+	// prune that runs still sweeps orphaned folders — the operator
 	// manages backup-disk usage by hand in that case (a negative value
 	// won't trip Validate).
 	//
 	// Zero or an omitted `backup` section BOTH fall back to
 	// DefaultBackupKeep: `keep,omitempty` can't distinguish "absent" from
 	// "explicit 0", and EffectiveKeep() maps zero to the default. So
-	// `keep: 0` does NOT disable pruning — use `keep: -1` for that.
+	// `keep: 0` does NOT stop deletion by count — use `keep: -1` for that.
 	Keep int `yaml:"keep,omitempty"`
 }
 
@@ -4208,7 +4209,8 @@ func (c *Config) validate(warn bool) error {
 	if c.Integrity.VariantSweepMaxDeletePercent != nil && (*c.Integrity.VariantSweepMaxDeletePercent < 0 || *c.Integrity.VariantSweepMaxDeletePercent > 100) {
 		return fmt.Errorf("integrity.variantSweepMaxDeletePercent: must be between 0 and 100 (100 disables the guard, omit for default %d)", DefaultVariantSweepMaxDeletePercent)
 	}
-	// backup.Keep: a negative value disables pruning, and 0 is the
+	// backup.Keep: a negative value deletes no snapshot by count (a prune
+	// that runs still sweeps orphaned folders), and 0 is the
 	// default (EffectiveKeep). No upper-bound check — an operator who
 	// wants 1000 retained snapshots is making a disk-space choice we
 	// don't second-guess.

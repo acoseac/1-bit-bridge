@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 	bridgefs "github.com/acoseac/1-bit-bridge/internal/fs"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
@@ -303,6 +304,9 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request) {
 	if ok := writeResolveError(w, r, clientPath, err); ok {
 		return
 	}
+	if s.afterResolve != nil {
+		s.afterResolve()
+	}
 	if info.IsDir() {
 		writeError(w, http.StatusBadRequest, "bad_request", "path is a directory")
 		return
@@ -350,6 +354,18 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
+
+	// Direct media decides the descriptor it will serve, by its own stat
+	// and the path of the one resolution above, before any header: it
+	// refuses, or the body goes through the writer that counts it, and holds
+	// an eligible one to the library hold.
+	w, end, admitted := s.admitDirectMedia(w, r, directmedia.Request{
+		Path: abs, Size: opened.Size(), MTimeNs: opened.ModTime().UnixNano(),
+	})
+	if !admitted {
+		return
+	}
+	defer end()
 
 	// Pre-set content-type: we treat every library file as opaque bytes —
 	// the iOS side already knows what format it asked for (the manifest
@@ -598,6 +614,11 @@ func (s *Server) serveVariant(w http.ResponseWriter, r *http.Request, sourcePath
 		return
 	}
 	defer f.Close()
+	w, end, admitted := s.admitDirectMedia(w, r, directmedia.Request{Rendition: true})
+	if !admitted {
+		return
+	}
+	defer end()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Accept-Ranges", "bytes")
 	http.ServeContent(w, r, info.Name(), info.ModTime(), f)

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/integrity"
 	"github.com/acoseac/1-bit-bridge/internal/librarycat"
@@ -313,7 +314,7 @@ func (s *Server) servePlayerBytes(w http.ResponseWriter, r *http.Request, downlo
 		return
 	}
 	variantID := safeQuery(r).Get("variant")
-	if variantID != "" && !variantIDPattern.MatchString(variantID) {
+	if variantID != "" && !s.variantIDPermitted(variantID) {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid variant id")
 		return
 	}
@@ -343,6 +344,9 @@ func (s *Server) servePlayerBytes(w http.ResponseWriter, r *http.Request, downlo
 	if resolveErr != nil {
 		writeError(w, http.StatusNotFound, "not_found", "no such track")
 		return
+	}
+	if s.testAfterResolve != nil {
+		s.testAfterResolve()
 	}
 	// A directory, a named pipe, a socket or a device, or a link to one, is
 	// refused on the resolver's stat, before anything opens it: opening a
@@ -424,6 +428,15 @@ func (s *Server) servePlayerBytes(w http.ResponseWriter, r *http.Request, downlo
 		return
 	}
 	defer f.Close()
+	// Direct media decides the descriptor it will serve, by its own stat
+	// and the path of the one resolution above, before any header.
+	w, end, admitted := s.admitPlayerBytes(w, r, directmedia.Request{
+		Rendition: variantID != "", Path: abs, Size: serveInfo.Size(), MTimeNs: serveInfo.ModTime().UnixNano(),
+	})
+	if !admitted {
+		return
+	}
+	defer end()
 
 	if download {
 		setAttachmentHeaders(w, path.Base(rel))
@@ -522,7 +535,12 @@ func (s *Server) serveRoutedAudio(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	ct := playerContentType(path.Ext(rel))
-	wrapped := &routedAudioWriter{ResponseWriter: w, contentType: ct}
+	// While direct media is on the relay alone goes through the writer that
+	// counts it, non_r2_source, and the upstream's own error headers are
+	// taken off it; the refusal below is written as it was.
+	relay, end, _ := s.admitPlayerBytes(w, r, directmedia.Request{Routed: true})
+	defer end()
+	wrapped := &routedAudioWriter{ResponseWriter: relay, contentType: ct, stripErrorHeaders: s.deps.DirectMedia != nil}
 	if download {
 		wrapped.disposition = "attachment; filename=\"" + asciiFallbackName(path.Base(rel)) +
 			"\"; filename*=UTF-8''" + url.PathEscape(path.Base(rel))
@@ -545,6 +563,11 @@ type routedAudioWriter struct {
 	disposition  string
 	wroteHeader  bool
 	rangeHonored bool
+	// stripErrorHeaders takes an upstream's X-Onebit-Error-Code and
+	// X-Onebit-Error-Scope off its relayed answer, while direct media is
+	// on: a client never reads an upstream's library hold as this
+	// bridge's.
+	stripErrorHeaders bool
 }
 
 func (w *routedAudioWriter) WriteHeader(status int) {
@@ -556,6 +579,10 @@ func (w *routedAudioWriter) WriteHeader(status int) {
 		if w.disposition != "" {
 			h.Del("Content-Disposition")
 			h.Set("Content-Disposition", w.disposition)
+		}
+		if w.stripErrorHeaders {
+			h.Del(directmedia.HeaderErrorCode)
+			h.Del(directmedia.HeaderErrorScope)
 		}
 		w.rangeHonored = status == http.StatusPartialContent
 		// Tell the client what it can rely on. An upstream that ignored
@@ -577,6 +604,12 @@ func (w *routedAudioWriter) Write(b []byte) (int, error) {
 	}
 	return w.ResponseWriter.Write(b)
 }
+
+// Unwrap is the writer this one wraps, for http.ResponseController.
+func (w *routedAudioWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// Flush flushes what the transport holds of the relayed body.
+func (w *routedAudioWriter) Flush() { _ = http.NewResponseController(w.ResponseWriter).Flush() }
 
 // attachVariant fills in the fresh-FLAC fallback for a track whose own
 // format this browser may not decode. No-op when the track has no

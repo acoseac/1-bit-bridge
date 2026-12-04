@@ -339,8 +339,8 @@ func TestRestoreMintsANewBackupEpoch(t *testing.T) {
 // A non-ErrNotExist stat error on a snapshot source file (permission
 // flap, symlink loop, transient I/O) MUST abort Restore BEFORE it
 // removes the live -wal/-shm sidecars — otherwise it deletes the WAL
-// for a source it never actually reads, then fails at copyFile's
-// os.Open, leaving the live DB inconsistent. Mirrors Snapshot's
+// for a source it never actually reads, then fails at the database's
+// stage, leaving the live DB inconsistent. Mirrors Snapshot's
 // non-ErrNotExist stat handling.
 func TestRestoreNonNotExistStatErrorPreservesLiveWAL(t *testing.T) {
 	tmp := t.TempDir()

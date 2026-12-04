@@ -123,6 +123,12 @@ type statusWriter struct {
 	status      int
 	bytes       int64
 	wroteHeader bool
+	// cut is set by direct media's library hold (markCut) on a body it
+	// ended: the response is recorded as cut, its handler aborted.
+	cut bool
+	// unflushed is set by a flush that failed, or a panic the recoverer
+	// took: no completed download.
+	unflushed bool
 }
 
 func (s *statusWriter) WriteHeader(code int) {
@@ -159,7 +165,9 @@ func (s *statusWriter) Flush() {
 // matches the void Flush() above at this level and always returns nil — making
 // the SSE handlers' `if err := rc.Flush(); err != nil` disconnect check dead.
 func (s *statusWriter) FlushError() error {
-	return http.NewResponseController(s.ResponseWriter).Flush()
+	err := http.NewResponseController(s.ResponseWriter).Flush()
+	s.unflushed = s.unflushed || err != nil
+	return err
 }
 
 // Unwrap returns the wrapped ResponseWriter so the stdlib's
@@ -230,77 +238,99 @@ func requestLogging(next http.Handler) http.Handler {
 		// and the download-throughput gate below would never match).
 		rc := r.WithContext(ctx)
 		start := time.Now()
+		// A body direct media's library hold cut aborts its handler
+		// (http.ErrAbortHandler), which would skip the record below: it
+		// is recorded here, once, as cut, and the abort goes on. Any
+		// other panic, every other abort included, is left as it was.
+		defer func() {
+			if rec := recover(); rec != nil {
+				if rec == http.ErrAbortHandler && sw.cut {
+					recordRequest(ctx, reqLogger, r, rc, sw, start)
+				}
+				panic(rec)
+			}
+		}()
 		next.ServeHTTP(sw, rc)
-
-		// If the handler returned without ever calling Write or
-		// WriteHeader (rare — typically only for handlers that hijack
-		// the connection or that crash before responding), record the
-		// status as 0 rather than misleadingly stamping 200.
-		status := sw.status
-		level := accessLogLevel(status)
-		duration := time.Since(start)
-		proto := transportProto(r)
-		reqLogger.LogAttrs(ctx, level, "http",
-			slog.Int("status", status),
-			slog.Int64("duration_ms", duration.Milliseconds()),
-			slog.Int64("bytes", sw.bytes),
-			slog.String("proto", proto),
-		)
-		// Prometheus mirrors. Pattern (route template) over the raw
-		// path so cardinality stays bounded — `/v1/list?path=...` is
-		// the same line of code as `/v1/list?path=other`, and
-		// counting each query string as a distinct path label would
-		// blow the metric out. We approximate the template via
-		// `r.Pattern`, which on Go 1.22+ exposes the registered
-		// pattern; if empty (defensive — handler registered without
-		// a method pattern, or 404 fallthroughs that ServeMux didn't
-		// match), collapse to the constant `"_unmatched"` so the
-		// label cardinality stays bounded by the route count + 1
-		// rather than the request-path cardinality (which can be
-		// arbitrary attacker-controlled garbage).
-		labelPath := rc.Pattern
-		if labelPath == "" {
-			labelPath = "_unmatched"
-		}
-		metrics.HTTPRequestsTotal.WithLabelValues(
-			labelPath,
-			fmt.Sprintf("%d", status),
-			proto,
-		).Inc()
-		metrics.HTTPRequestDurationHist.WithLabelValues(labelPath).Observe(duration.Seconds())
-
-		// Download-throughput telemetry — the signal that answers "does
-		// HTTP/3 actually beat HTTP/2 on our links?". Strictly gated to
-		// the two file-delivery endpoints: the broad `streamingRoute`
-		// kind also covers /v1/manifest and the long-lived SSE routes
-		// (/v1/events, /v1/pairing/{id}/events), and an SSE channel held
-		// open for hours with a handful of heartbeat bytes would poison
-		// the distribution with a near-zero ratio. 206 is accepted
-		// alongside 200 because /v1/read always serves a range and a
-		// ranged /v1/download is partial-content too. The byte floor
-		// drops tiny range probes; the duration guard keeps a +Inf
-		// (zero-duration division) out of the histogram.
-		//
-		// NEVER log the file path here: it lives in the query string the
-		// middleware deliberately omits as PII. request_id (already bound
-		// on reqLogger) correlates this line with the `http` line above.
-		if (labelPath == "GET /v1/download" || labelPath == "GET /v1/read") &&
-			(status == http.StatusOK || status == http.StatusPartialContent) &&
-			sw.bytes >= downloadThroughputMinBytes && duration > 0 {
-			// Mbit/s is decimal megabits (10^6 bits/s) by network-telemetry
-			// convention — NOT mebibits (2^20). Keep 1_000_000 so the value
-			// matches the metric's "Mbit/s" help text and standard tooling.
-			mbps := float64(sw.bytes) * 8 / (duration.Seconds() * 1_000_000)
-			reqLogger.LogAttrs(ctx, slog.LevelInfo, "download_complete",
-				slog.String("proto", proto),
-				slog.Int64("bytes_sent", sw.bytes),
-				slog.Int64("duration_ms", duration.Milliseconds()),
-				slog.Float64("throughput_mbps", mbps),
-				slog.Int("status", status),
-			)
-			metrics.HTTPDownloadThroughputMbps.WithLabelValues(proto).Observe(mbps)
-		}
+		recordRequest(ctx, reqLogger, r, rc, sw, start)
 	})
+}
+
+// recordRequest is a request's access record, its metrics and, for a file
+// delivery, its throughput: a response the library hold cut (sw.cut) is
+// marked so, and is no completed download.
+func recordRequest(ctx context.Context, reqLogger *slog.Logger, r, rc *http.Request, sw *statusWriter, start time.Time) {
+	// If the handler returned without ever calling Write or
+	// WriteHeader (rare — typically only for handlers that hijack
+	// the connection or that crash before responding), record the
+	// status as 0 rather than misleadingly stamping 200.
+	status := sw.status
+	level := accessLogLevel(status)
+	duration := time.Since(start)
+	proto := transportProto(r)
+	attrs := []slog.Attr{
+		slog.Int("status", status),
+		slog.Int64("duration_ms", duration.Milliseconds()),
+		slog.Int64("bytes", sw.bytes),
+		slog.String("proto", proto),
+	}
+	if sw.cut {
+		attrs = append(attrs, slog.Bool("cut", true))
+	}
+	reqLogger.LogAttrs(ctx, level, "http", attrs...)
+	// Prometheus mirrors. Pattern (route template) over the raw
+	// path so cardinality stays bounded — `/v1/list?path=...` is
+	// the same line of code as `/v1/list?path=other`, and
+	// counting each query string as a distinct path label would
+	// blow the metric out. We approximate the template via
+	// `r.Pattern`, which on Go 1.22+ exposes the registered
+	// pattern; if empty (defensive — handler registered without
+	// a method pattern, or 404 fallthroughs that ServeMux didn't
+	// match), collapse to the constant `"_unmatched"` so the
+	// label cardinality stays bounded by the route count + 1
+	// rather than the request-path cardinality (which can be
+	// arbitrary attacker-controlled garbage).
+	labelPath := rc.Pattern
+	if labelPath == "" {
+		labelPath = "_unmatched"
+	}
+	metrics.HTTPRequestsTotal.WithLabelValues(
+		labelPath,
+		fmt.Sprintf("%d", status),
+		proto,
+	).Inc()
+	metrics.HTTPRequestDurationHist.WithLabelValues(labelPath).Observe(duration.Seconds())
+
+	// Download-throughput telemetry — the signal that answers "does
+	// HTTP/3 actually beat HTTP/2 on our links?". Strictly gated to
+	// the two file-delivery endpoints: the broad `streamingRoute`
+	// kind also covers /v1/manifest and the long-lived SSE routes
+	// (/v1/events, /v1/pairing/{id}/events), and an SSE channel held
+	// open for hours with a handful of heartbeat bytes would poison
+	// the distribution with a near-zero ratio. 206 is accepted
+	// alongside 200 because /v1/read always serves a range and a
+	// ranged /v1/download is partial-content too. The byte floor
+	// drops tiny range probes; the duration guard keeps a +Inf
+	// (zero-duration division) out of the histogram.
+	//
+	// NEVER log the file path here: it lives in the query string the
+	// middleware deliberately omits as PII. request_id (already bound
+	// on reqLogger) correlates this line with the `http` line above.
+	if !sw.cut && !sw.unflushed && (labelPath == "GET /v1/download" || labelPath == "GET /v1/read") &&
+		(status == http.StatusOK || status == http.StatusPartialContent) &&
+		sw.bytes >= downloadThroughputMinBytes && duration > 0 {
+		// Mbit/s is decimal megabits (10^6 bits/s) by network-telemetry
+		// convention — NOT mebibits (2^20). Keep 1_000_000 so the value
+		// matches the metric's "Mbit/s" help text and standard tooling.
+		mbps := float64(sw.bytes) * 8 / (duration.Seconds() * 1_000_000)
+		reqLogger.LogAttrs(ctx, slog.LevelInfo, "download_complete",
+			slog.String("proto", proto),
+			slog.Int64("bytes_sent", sw.bytes),
+			slog.Int64("duration_ms", duration.Milliseconds()),
+			slog.Float64("throughput_mbps", mbps),
+			slog.Int("status", status),
+		)
+		metrics.HTTPDownloadThroughputMbps.WithLabelValues(proto).Observe(mbps)
+	}
 }
 
 // recoverer catches panics in downstream handlers, logs them via the
@@ -331,9 +361,12 @@ func recoverer(next http.Handler) http.Handler {
 				"panic", fmt.Sprint(rec),
 				"stack", string(debug.Stack()),
 			)
-			if sw, ok := w.(*statusWriter); ok && !sw.wroteHeader {
-				writeError(w, http.StatusInternalServerError, "internal",
-					"the bridge encountered an internal error")
+			if sw, ok := w.(*statusWriter); ok {
+				sw.unflushed = true // a body a panic ended is no completed download
+				if !sw.wroteHeader {
+					writeError(w, http.StatusInternalServerError, "internal",
+						"the bridge encountered an internal error")
+				}
 			}
 		}()
 		next.ServeHTTP(w, r)

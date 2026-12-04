@@ -55,6 +55,7 @@ Audited PR-by-PR; verified clean at the time of this section's introduction. Re-
   `ListTracks`/`StreamTracks`, `UnenrichedTracks`, `GetTrack`, `GetTrackWithStat` (the output reading's row), and every admin
   rollup (operator truth). `/v1/list|stat|read|download` are path-keyed and
   unfiltered so stale clients keep working.
+- **`/v1/read` and `/v1/download` are classified, counted and held to the library hold while direct media is on at serve's start (B1004 PR 3b): an eligible original of a library held or being deleted is 403 `library_held` with `X-Onebit-Error-Scope: library`, an app below the legacy cutoff 403 `direct_media_required`, and every other refusal 503 `policy_unavailable`, PROTOCOL.md's rows, and every error the two routes write carries `X-Onebit-Error-Code`; with it off they answer as before, byte for byte, headers included; `ProtocolVersion` stays 1.** **Don't hold a class but the eligible one, mark an error while direct media is off, or relay an upstream's two error headers while it is on.** The rules are `direct-media.md`'s; `TestTheByteRoutesAnswerAsTheBaseWithDirectMediaOff`, `TestAHeldLibraryRefusesAnEligibleOriginalOnBothRoutes` and `TestEveryErrorOfTheByteRoutesCarriesItsCodeWhileDirectMediaIsOn` pin it.
 - **A WavPack or Monkey's Audio row reaches only a request that declares its
   format in `X-Bridge-Formats`, judged by its path's extension, never its
   codec; `/v1/health.features` says `wavpackApe`** (2026-11-06, backlog B489;
@@ -636,8 +637,10 @@ Audited PR-by-PR; verified clean at the time of this section's introduction. Re-
   does not check it** (#1046). The instance is the library name:
   `NewMDNSService` takes a longer one, `Advertise` succeeds, serve prints
   "mDNS: advertising as", and every answer to a browse then fails to pack
-  (`dns: bad rdata`), so the bridge is never discovered; the one trace is an
-  INFO line per query ("[ERR] mdns: Failed to handle query"). 64 ASCII
+  (`dns: bad rdata`), so the bridge is never discovered; the one trace was an
+  INFO line per query ("[ERR] mdns: Failed to handle query"), and is since
+  B769 a Warn per query from the bridge's own responder ("mdns: a query
+  was not answered", with the error). 64 ASCII
   characters, or 22 CJK ones, were enough (measured on a Linux LAN).
   `sanitizeInstance` cuts it to `maxInstanceLen` bytes on a rune boundary,
   once the dots and every control the library name's entries strip are

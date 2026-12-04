@@ -515,6 +515,67 @@ declared view, or give an upstream row a codec its header was never read for.**
   `dlna.listenAddress` advertises on the picker's interface, which need
   not hold that address (B121).
 
+- **The mDNS responder hears only the multicast questions that arrive on its pinned interface (Linux), and a kernel that refuses the confinement keeps it answering, with one Warn** (2026-12-04, backlog B769). The responder was hashicorp/mdns
+  v1.0.7's server, whose `NewServer` opens both listeners itself,
+  `net.ListenMulticastUDP` for udp4 and udp6 on the wildcard address and port
+  5353, with no hook on the sockets. On Linux such a socket is handed the
+  group's datagrams arriving on every interface where any socket on the host
+  joined the group (avahi joins every interface; so can docker0, a tunnel, or
+  a second responder), and the server answered those questions with its
+  pinned interface's records. Measured at 1b33ac26's successor 5294c3bb,
+  once: a responder pinned to the loopback interface answered a QU question
+  for its instance asked on the LAN interface at TTL 0. SSDP had the same
+  defect, fixed in B71 (the bullet above). **The responder is now the
+  bridge's own** (`internal/mdns/responder.go`), and answers as v1.0.7's
+  server did: nothing for a packet that does not unpack or carries a
+  nonzero opcode, response code or the TC bit (RFC 6762 §18); each
+  question's records from the zone (hashicorp/mdns's `MDNSService`, which
+  stays), those of the questions with the unicast-response bit in one
+  message under the query's ID and the others' in one under ID 0, both
+  authoritative responses sent to the querier's address from the listener
+  that read the query (v1.0.7's `sendResponse` ignored its unicast
+  argument, and multicast answers stay out of scope); a message with no
+  records is not sent. An answer that fails to pack or send is one Warn per
+  query, "mdns: a query was not answered", with the error: the one trace
+  of #1046's over-long instance, which was the library's `[ERR] mdns:
+  Failed to handle query` line (the instance bullet in `wire.md`). As
+  v1.0.7's `handleQuery` did (its `server.go` 238-241), it returns after a
+  first message that fails to pack or send, without sending the second. It
+  starts when one family's listener opens, saying of one that does not
+  once at Info, and fails as `NewServer` did when none opens; its close
+  closes both listeners and returns once both read loops have ended, a
+  loop ending on a closed socket and reading again after any other error.
+  **Its listeners** (`listenMDNS`): IPv4's delivery (`ip_mc_sf_allow`)
+  matches a socket's memberships by group and interface, so a pinned IPv4
+  listener sets `IP_MULTICAST_ALL = 0` in the `ListenConfig`'s Control,
+  before the bind, as `listenSSDP` does. IPv6's (`inet6_mc_check`, upstream
+  `net/ipv6/mcast.c`) matches by group alone and reads
+  `IPV6_MULTICAST_ALL` wherever no membership of the socket is of the
+  datagram's group, a socket that joined another group included, so on a
+  listener that joined the group that option would confine nothing: a
+  pinned IPv6 listener asks for each
+  datagram's arrival interface and destination
+  (`SetControlMessage(ipv6.FlagInterface|ipv6.FlagDst)`), and only where
+  the kernel granted it does its read drop a datagram to a multicast
+  destination that arrived on another interface, or whose report is
+  missing. A kernel that refuses either request keeps the listener
+  answering as before, with one Warn naming the family and the interface: a
+  responder that answers too widely is what every Linux bridge did, and one
+  that does not start is worse. An unpinned listener asks for neither. Two
+  outgoing settings differ from `net.ListenMulticastUDP`'s, which turned
+  multicast loopback off on every listener and, on a pinned one, set its
+  outgoing multicast interface (Go 1.27.3 `net/udpsock_posix.go` 267-294):
+  the bridge's Linux listeners join the group and leave both at the
+  kernel's defaults. Neither changes anything, since the responder writes
+  only unicast answers, to the querier's address. A unicast question to port 5353 reaches
+  one wildcard socket whatever address it was sent to and is answered as
+  before. macOS and Windows keep `net.ListenMulticastUDP`, whose membership
+  confines it there. **Don't open its Linux listeners through `net.ListenMulticastUDP`, set the IPv4 option after the bind, confine IPv6 by `IPV6_MULTICAST_ALL`, or refuse to start where the kernel refuses either.** `TestAResponderAnswersOnlyTheMulticastQuestionsArrivingOnItsInterface` and `TestAListenerIsConfinedToItsInterfaceOrSaysWhyNot` pin it. The IPv6 half asks on the LAN interface
+  alone: Linux sends no IPv6 multicast out of the loopback interface
+  (`sendto: network is unreachable`, measured), so a responder joined there
+  is checked by its silence to the LAN's question. The record is
+  `ops/engineering-log/2026-12/2026-12-04-b769--fix-b769-mdns-own-interface.md`.
+
 - **A test that starts an SSDP advertiser binds it to the loopback
   interface, and a discovery test client sends no M-SEARCH** (2026-09-28,
   backlog B38). Two `internal/dlna` tests bound the OS default, so one run of

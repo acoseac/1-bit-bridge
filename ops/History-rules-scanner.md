@@ -178,6 +178,50 @@
   `TestResolveCheckedKeepsAStatThatCouldNotLookAnError`,
   `TestAnSACDVirtualPathAnswers404NotFound`).
 
+- **…and on Windows a path whose name Windows refuses to look up (a drive
+  inside the path, a `?` or `*` in a name) is a bad path, because
+  `ResolveChecked` counts a stat's `ERROR_INVALID_NAME` as `ErrBadPath`
+  while the root the path was joined to stats: `GET /v1/download`,
+  `/v1/read`, `/v1/stat`, `/v1/list`, `/v1/lyrics`, `/v1/waveform`,
+  `/v1/spectrum` and `POST /v1/upscale` answer it 400 `bad_request`, and the
+  console's player 404 `not_found`, as it answers every resolver error**
+  (2026-12-03, backlog B766). The resolver's `..` refusal and
+  `path.Clean` split on `/` alone, and its containment check is a prefix:
+  Go's Windows `filepath.Join` keeps a later drive inside its result, so
+  `C:\x\y.wvc` resolves to `<root>\C:\x\y.wvc`, inside the root, a name
+  Windows refuses to look up (errno 123), as it refuses a `?`, `*`, `"`,
+  `<`, `>` or `|` in a name. That stat failed with neither not-exist nor
+  ENOTDIR, so the routes answered 500 `internal` and logged an error for a
+  client's malformed path (Windows CI, 2026-11-07, the host's absolute path
+  in `TestWavPackMonkeysAudioAndCorrectionFilesAreServedAsTheyAre`); nothing
+  outside the root was served. `isInvalidName` (`invalid_name_windows.go`,
+  false on every other platform) is the predicate. All the branch
+  establishes is that Windows refused to look up a name below a root that
+  stats, usually the client's own; a link below the root whose target
+  Windows refuses (the operator's own broken link, which no client can
+  play under either answer), or a filesystem answering errno 123 for
+  another cause, takes it too and answers 400 where it answered 500. The root is
+  asked because nothing checks a configured root's existence or name before
+  serve starts (`config.Validate`): a root whose own name Windows refuses fails
+  every path below it alike, the server's fault, so that refusal stays an
+  error and a 500. B414's 404 is unchanged: ENOTDIR stays the only widening
+  of not found, and this is a bad path, never not found. Windows alone, on
+  purpose: on Linux and macOS a drive-shaped name is a name like any other,
+  a file trashed from under such a folder is restored by resolving its
+  origin again (`internal/trash`), which a refusal would fail, and a
+  configured root named `X:` would still be listed and stat'ed (the
+  multi-root top level of `/v1/list`, `/v1/stat`'s root match) but refused
+  when browsed. **Don't count it as not
+  found, count it where the root's own stat fails (a configured root whose
+  name Windows refuses stays a 500), count any other failure (one from
+  `filepath.Abs` included) as a bad path, or refuse a drive-shaped name on
+  Linux or macOS, where it is a name like any other.**
+  (`TestANameWindowsRefusesIsABadPath` and
+  `TestARootWhoseNameWindowsRefusesStaysAnError` on Windows,
+  `TestWavPackMonkeysAudioAndCorrectionFilesAreServedAsTheyAre` on every
+  platform; the record is
+  `ops/engineering-log/2026-12/2026-12-03-b766--fix-b766-invalid-names.md`.)
+
 - **A file the walk reaches through a link is indexed under its TARGET's
   stat** (2026-09-28). `filepath.WalkDir` hands an entry its lstat, so a
   symlinked audio file was indexed under the LINK's size (the length of the

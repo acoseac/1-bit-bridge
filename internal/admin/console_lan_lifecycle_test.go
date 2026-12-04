@@ -32,7 +32,9 @@ func failNextAccept(t *testing.T, box *lanBox) {
 	box.mu.Lock()
 	box.failNext = true
 	box.mu.Unlock()
-	if c, err := box.dial(netip.MustParseAddr("192.168.77.6")); err == nil {
+	if c, err := net.Dial("tcp4", box.current().real.Addr().String()); err != nil {
+		t.Fatal(err)
+	} else { // a raw connection, no source header: that accept closes it unread
 		_ = c.Close()
 	}
 }

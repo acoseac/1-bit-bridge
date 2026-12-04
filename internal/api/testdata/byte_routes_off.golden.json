@@ -1,0 +1,695 @@
+[
+  {
+    "name": "download an original",
+    "status": 200,
+    "header": {
+      "Accept-Ranges": [
+        "bytes"
+      ],
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "4096"
+      ],
+      "Content-Type": [
+        "application/octet-stream"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "Last-Modified": [
+        "Fri, 02 Jan 2026 03:04:05 GMT"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": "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"
+  },
+  {
+    "name": "download an original, ranged",
+    "status": 206,
+    "header": {
+      "Accept-Ranges": [
+        "bytes"
+      ],
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "100"
+      ],
+      "Content-Range": [
+        "bytes 100-199/4096"
+      ],
+      "Content-Type": [
+        "application/octet-stream"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "Last-Modified": [
+        "Fri, 02 Jan 2026 03:04:05 GMT"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": "w8rR2N/m7fT7AgkQFx4lLDM6QUhPVl1ka3J5gIeOlZyjqrG4v8bN1Nvi6fD3/gUMExohKC82PURLUllgZ251fIOKkZifpq20u8LJ0Nfe5ezz+gEIDxYdJCsyOUBHTlVcY2pxeA=="
+  },
+  {
+    "name": "download an original, HEAD",
+    "status": 200,
+    "header": {
+      "Accept-Ranges": [
+        "bytes"
+      ],
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "4096"
+      ],
+      "Content-Type": [
+        "application/octet-stream"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "Last-Modified": [
+        "Fri, 02 Jan 2026 03:04:05 GMT"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": ""
+  },
+  {
+    "name": "download an original, not modified",
+    "status": 304,
+    "header": {
+      "Accept-Ranges": [
+        "bytes"
+      ],
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "Last-Modified": [
+        "Fri, 02 Jan 2026 03:04:05 GMT"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": ""
+  },
+  {
+    "name": "download an original, unsatisfiable range",
+    "status": 416,
+    "header": {
+      "Accept-Ranges": [
+        "bytes"
+      ],
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "33"
+      ],
+      "Content-Range": [
+        "bytes */4096"
+      ],
+      "Content-Type": [
+        "text/plain; charset=utf-8"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Content-Type-Options": [
+        "nosniff"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": "aW52YWxpZCByYW5nZTogZmFpbGVkIHRvIG92ZXJsYXAK"
+  },
+  {
+    "name": "download an original, two ranges",
+    "status": 206,
+    "header": {
+      "Accept-Ranges": [
+        "bytes"
+      ],
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "366"
+      ],
+      "Content-Type": [
+        "multipart/byteranges; boundary=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "Last-Modified": [
+        "Fri, 02 Jan 2026 03:04:05 GMT"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": "LS1iYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmINCkNvbnRlbnQtUmFuZ2U6IGJ5dGVzIDAtOS80MDk2DQpDb250ZW50LVR5cGU6IGFwcGxpY2F0aW9uL29jdGV0LXN0cmVhbQ0KDQoHDhUcIyoxOD9GDQotLWJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYg0KQ29udGVudC1SYW5nZTogYnl0ZXMgMjAtMjkvNDA5Ng0KQ29udGVudC1UeXBlOiBhcHBsaWNhdGlvbi9vY3RldC1zdHJlYW0NCg0Kk5qhqK+2vcTL0g0KLS1iYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmItLQ0K"
+  },
+  {
+    "name": "read an original",
+    "status": 206,
+    "header": {
+      "Accept-Ranges": [
+        "bytes"
+      ],
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "64"
+      ],
+      "Content-Range": [
+        "bytes 0-63/4096"
+      ],
+      "Content-Type": [
+        "application/octet-stream"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "Last-Modified": [
+        "Fri, 02 Jan 2026 03:04:05 GMT"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": "Bw4VHCMqMTg/Rk1UW2JpcHd+hYyTmqGor7a9xMvS2eDn7vX8AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wA=="
+  },
+  {
+    "name": "read an original, HEAD",
+    "status": 206,
+    "header": {
+      "Accept-Ranges": [
+        "bytes"
+      ],
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "64"
+      ],
+      "Content-Range": [
+        "bytes 0-63/4096"
+      ],
+      "Content-Type": [
+        "application/octet-stream"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "Last-Modified": [
+        "Fri, 02 Jan 2026 03:04:05 GMT"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": ""
+  },
+  {
+    "name": "read without a range",
+    "status": 400,
+    "header": {
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "109"
+      ],
+      "Content-Type": [
+        "application/json; charset=utf-8"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": "eyJlcnJvciI6InJhbmdlX3JlcXVpcmVkIiwibWVzc2FnZSI6InVzZSAvdjEvZG93bmxvYWQgZm9yIHVucmFuZ2VkIHJlYWRzOyAvdjEvcmVhZCByZXF1aXJlcyBhIFJhbmdlIGhlYWRlciJ9Cg=="
+  },
+  {
+    "name": "download a rendition",
+    "status": 200,
+    "header": {
+      "Accept-Ranges": [
+        "bytes"
+      ],
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "512"
+      ],
+      "Content-Type": [
+        "application/octet-stream"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "Last-Modified": [
+        "Fri, 02 Jan 2026 03:04:05 GMT"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": "AwYJDA8SFRgbHiEkJyotMDM2OTw/QkVIS05RVFdaXWBjZmlsb3J1eHt+gYSHio2Qk5aZnJ+ipairrrG0t7q9wMPGyczP0tXY297h5Ofq7fDz9vn8/wIFCAsOERQXGh0gIyYpLC8yNTg7PkFER0pNUFNWWVxfYmVoa25xdHd6fYCDhomMj5KVmJueoaSnqq2ws7a5vL/CxcjLztHU19rd4OPm6ezv8vX4+/4BBAcKDRATFhkcHyIlKCsuMTQ3Oj1AQ0ZJTE9SVVhbXmFkZ2ptcHN2eXx/goWIi46RlJeanaCjpqmsr7K1uLu+wcTHys3Q09bZ3N/i5ejr7vH09/r9AAMGCQwPEhUYGx4hJCcqLTAzNjk8P0JFSEtOUVRXWl1gY2ZpbG9ydXh7foGEh4qNkJOWmZyfoqWoq66xtLe6vcDDxsnMz9LV2Nve4eTn6u3w8/b5/P8CBQgLDhEUFxodICMmKSwvMjU4Oz5BREdKTVBTVllcX2JlaGtucXR3en2Ag4aJjI+SlZibnqGkp6qtsLO2uby/wsXIy87R1Nfa3eDj5uns7/L1+Pv+AQQHCg0QExYZHB8iJSgrLjE0Nzo9QENGSUxPUlVYW15hZGdqbXBzdnl8f4KFiIuOkZSXmp2go6aprK+ytbi7vsHEx8rN0NPW2dzf4uXo6+7x9Pf6/QA="
+  },
+  {
+    "name": "download a rendition, HEAD",
+    "status": 200,
+    "header": {
+      "Accept-Ranges": [
+        "bytes"
+      ],
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "512"
+      ],
+      "Content-Type": [
+        "application/octet-stream"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "Last-Modified": [
+        "Fri, 02 Jan 2026 03:04:05 GMT"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": ""
+  },
+  {
+    "name": "read a rendition",
+    "status": 206,
+    "header": {
+      "Accept-Ranges": [
+        "bytes"
+      ],
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "10"
+      ],
+      "Content-Range": [
+        "bytes 0-9/512"
+      ],
+      "Content-Type": [
+        "application/octet-stream"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "Last-Modified": [
+        "Fri, 02 Jan 2026 03:04:05 GMT"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": "AwYJDA8SFRgbHg=="
+  },
+  {
+    "name": "download a rendition the track lacks",
+    "status": 404,
+    "header": {
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "58"
+      ],
+      "Content-Type": [
+        "application/json; charset=utf-8"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": "eyJlcnJvciI6InZhcmlhbnRfbm90X2ZvdW5kIiwibWVzc2FnZSI6Im5vIHN1Y2ggdmFyaWFudCJ9Cg=="
+  },
+  {
+    "name": "download a stale rendition",
+    "status": 410,
+    "header": {
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "121"
+      ],
+      "Content-Type": [
+        "application/json; charset=utf-8"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": "eyJlcnJvciI6InZhcmlhbnRfc3RhbGUiLCJtZXNzYWdlIjoidmFyaWFudCBpcyBvdXQgb2YgZGF0ZSByZWxhdGl2ZSB0byBzb3VyY2U7IGZhbGxpbmcgYmFjayB0byBvcmlnaW5hbCBpcyByZWNvbW1lbmRlZCJ9Cg=="
+  },
+  {
+    "name": "download a missing file",
+    "status": 404,
+    "header": {
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "49"
+      ],
+      "Content-Type": [
+        "application/json; charset=utf-8"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": "eyJlcnJvciI6Im5vdF9mb3VuZCIsIm1lc3NhZ2UiOiJwYXRoIG5vdCBmb3VuZCJ9Cg=="
+  },
+  {
+    "name": "download a directory",
+    "status": 400,
+    "header": {
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "56"
+      ],
+      "Content-Type": [
+        "application/json; charset=utf-8"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": "eyJlcnJvciI6ImJhZF9yZXF1ZXN0IiwibWVzc2FnZSI6InBhdGggaXMgYSBkaXJlY3RvcnkifQo="
+  },
+  {
+    "name": "download a path that climbs",
+    "status": 400,
+    "header": {
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "78"
+      ],
+      "Content-Type": [
+        "application/json; charset=utf-8"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": "eyJlcnJvciI6ImJhZF9yZXF1ZXN0IiwibWVzc2FnZSI6InBhdGggaXMgbm90IGEgdmFsaWQgbGlicmFyeS1yZWxhdGl2ZSBwYXRoIn0K"
+  },
+  {
+    "name": "download without a token",
+    "status": 401,
+    "header": {
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "58"
+      ],
+      "Content-Type": [
+        "application/json; charset=utf-8"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": "eyJlcnJvciI6InVuYXV0aG9yaXplZCIsIm1lc3NhZ2UiOiJtaXNzaW5nIGJlYXJlciB0b2tlbiJ9Cg=="
+  },
+  {
+    "name": "read without a token",
+    "status": 401,
+    "header": {
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "58"
+      ],
+      "Content-Type": [
+        "application/json; charset=utf-8"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": "eyJlcnJvciI6InVuYXV0aG9yaXplZCIsIm1lc3NhZ2UiOiJtaXNzaW5nIGJlYXJlciB0b2tlbiJ9Cg=="
+  },
+  {
+    "name": "download a routed track",
+    "status": 200,
+    "header": {
+      "Accept-Ranges": [
+        "bytes"
+      ],
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "14"
+      ],
+      "Content-Type": [
+        "audio/x-flac"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": "VVBTVFJFQU0tQllURVM="
+  },
+  {
+    "name": "download a routed track, HEAD",
+    "status": 200,
+    "header": {
+      "Accept-Ranges": [
+        "bytes"
+      ],
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "14"
+      ],
+      "Content-Type": [
+        "audio/x-flac"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": ""
+  },
+  {
+    "name": "read a routed track",
+    "status": 206,
+    "header": {
+      "Accept-Ranges": [
+        "bytes"
+      ],
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "4"
+      ],
+      "Content-Range": [
+        "bytes 0-3/14"
+      ],
+      "Content-Type": [
+        "audio/x-flac"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": "VVBTVA=="
+  },
+  {
+    "name": "download a routed track the upstream refuses",
+    "status": 403,
+    "header": {
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "50"
+      ],
+      "Content-Type": [
+        "application/json"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Onebit-Error-Code": [
+        "library_held"
+      ],
+      "X-Onebit-Error-Scope": [
+        "library"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": "eyJlcnJvciI6ImxpYnJhcnlfaGVsZCIsIm1lc3NhZ2UiOiJoZWxkIHVwc3RyZWFtIn0="
+  },
+  {
+    "name": "download a routed track the upstream answers 203",
+    "status": 203,
+    "header": {
+      "Alt-Svc": [
+        "h3=\":7788\"; ma=2592000"
+      ],
+      "Content-Length": [
+        "17"
+      ],
+      "Content-Type": [
+        "audio/x-flac"
+      ],
+      "Date": [
+        "\u003cdate\u003e"
+      ],
+      "X-Bridge-Protocol": [
+        "1"
+      ],
+      "X-Request-Id": [
+        "\u003cx-request-id\u003e"
+      ]
+    },
+    "body": "Tk9ULUFVVEhPUklUQVRJVkU="
+  }
+]

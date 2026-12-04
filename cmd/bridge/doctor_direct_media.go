@@ -1,8 +1,15 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -11,6 +18,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 	"github.com/acoseac/1-bit-bridge/internal/doctor"
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
 // directMediaCheckName is the direct-media line's name in both doctors.
@@ -24,23 +32,143 @@ var directMediaDoctorTrust directmedia.Trust
 // (backlog B1004 PR 3a): nothing where directMedia.enabled and
 // mirror.enabled are both off; else one line from a reading of the state
 // directory taken now, by a reader that says nothing in the log, as the
-// process the doctor runs in sees it, which the line says it is.
+// process the doctor runs in sees it, which the line says it is. Where
+// direct media is on, the reading asks whether the bridge's own serve
+// answers on the metrics socket (metricsSocketFound), so the line never
+// shows healthy what the classifier refuses.
 func doctorDirectMedia(cfg *config.Config) func(context.Context) []doctor.Check {
 	return func(context.Context) []doctor.Check {
 		if !cfg.DirectMedia.Enabled && !cfg.Mirror.Enabled {
 			return nil
 		}
-		s := directmedia.New(directmedia.Config{
+		rc := directmedia.Config{
 			StateDir: cfg.DirectMedia.StateDir, DirectMedia: cfg.DirectMedia.Enabled,
 			Owners: cfg.DirectMediaOwners(), CannotRun: cfg.DirectMediaCannotRun(),
 			Trust: directMediaDoctorTrust, Quiet: true,
-		}).Poll()
+		}
+		var note, hint string
+		if cfg.DirectMedia.Enabled && !slices.Contains(rc.CannotRun, metricsSocketSetting) {
+			rc.MetricsServing = func() (serves bool) {
+				serves, note, hint = metricsSocketFound(cfg.DirectMedia.MetricsSocket, cfg.DataDir, net.DialTimeout)
+				return serves
+			}
+		}
+		s := directmedia.New(rc).Poll()
 		uid := os.Geteuid()
 		if directMediaDoctorTrust.BridgeUID != nil {
 			uid = *directMediaDoctorTrust.BridgeUID
 		}
-		return []doctor.Check{directMediaCheck(cfg, s, uid == 0, "a reading taken now: ", time.Now())}
+		c := directMediaCheck(cfg, s, uid == 0, "a reading taken now: ", time.Now())
+		if note != "" {
+			c.Summary += "; " + note
+			if c.Status == doctor.OK {
+				c.Status, c.Hint = doctor.Warn, hint
+			}
+		}
+		return []doctor.Check{c}
 	}
+}
+
+// metricsReadCap is the most bridge doctor reads of the metrics socket's
+// answer, its head and its body each, and of a data dir's record of its
+// serve's instance: 8 KiB, over three times the largest body the bridge's
+// own answer was measured at (below), a margin and no proven bound on what a
+// serve answers.
+const metricsReadCap = 8 << 10
+
+// asRootAndAsTheBridge is the hint where a run cannot tie the socket: a run
+// as root verifies the socket, and one as the bridge's user the state.
+const asRootAndAsTheBridge = "run bridge doctor as root to verify the metrics socket is this bridge's, and as the bridge's own user to verify the state's trust"
+
+// metricsSocketFound is bridge doctor's reading of the metrics socket at
+// path, dialled through dial (net.DialTimeout in production): it serves
+// where the document it answers, a 200, carries the instance dataDir's serve
+// recorded (directMediaInstanceFile), read from a regular file of at most
+// metricsReadCap bytes, opened without following a link or waiting on a
+// pipe; and not where nothing listens; where that cannot be told (this user
+// may not reach the path, or the dial lacked a resource of this process or
+// its host, as dialDenied and dialLacked read their platform's errors), or
+// the document is another bridge's, it is taken to serve, note saying why,
+// in the words of what the dial did, and hint what to do. It reads one
+// response, every byte its connection's reads return counted: the head (the
+// status line, the headers and their blank line) within metricsReadCap
+// bytes; then the body on the wire, a chunked body's size lines, extensions
+// and CRLFs counted with its data, within metricsReadCap + 1 bytes more,
+// those the reader took with the head among them, so the connection returns
+// at most 2 × metricsReadCap + 1 bytes; and the decoded body within
+// metricsReadCap bytes, its end inside them. Past any of them the listener
+// is unverified and the connection is closed undrained: a document whose
+// framing alone takes its body past the budget is read no further. The
+// bridge's own answer, measured, was a head of 134 bytes and an 839-byte
+// body sent with its length in an ordinary state, and a head of 141 bytes
+// and a 2,255-byte body sent chunked, 2,267 bytes on the wire, for a
+// synthetic held-state document built for the measurement: observations of
+// those two documents, which bound nothing a serve may answer.
+func metricsSocketFound(path, dataDir string, dial func(network, address string, timeout time.Duration) (net.Conn, error)) (serves bool, note, hint string) {
+	c, err := dial("unix", path, time.Second)
+	switch lacked := dialLacked(err); {
+	case dialDenied(err):
+		return true, "whether the metrics socket serves is not verified: this user may not reach its path", asRootAndAsTheBridge
+	case lacked != "":
+		return true, "this process or its host had no " + lacked + " to spare for a connection to the metrics socket, so whether it serves is not verified",
+			"run bridge doctor again once this process and its host have " + lacked + " to spare"
+	case err != nil:
+		return false, "", ""
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+	req, _ := http.NewRequest(http.MethodGet, "http://metrics/v1/metrics", nil)
+	head := &io.LimitedReader{R: c, N: metricsReadCap}
+	br := bufio.NewReader(head)
+	var doc struct{ Instance string }
+	var resp *http.Response
+	var body []byte
+	if err = req.Write(c); err == nil {
+		resp, err = http.ReadResponse(br, req)
+	}
+	if err == nil && resp.StatusCode != http.StatusOK {
+		err = errors.New(resp.Status)
+	}
+	if err == nil {
+		// The body's wire budget, less what br took past the head: br's
+		// buffer is smaller than the head's cap, so the limit stays above 0.
+		head.N = metricsReadCap + 1 - int64(br.Buffered())
+		body, err = readWithinCap(resp.Body)
+	}
+	if err == nil {
+		err = json.Unmarshal(body, &doc)
+	}
+	f, rerr := fsutil.OpenLockFileNoFollow(dataDir, directMediaInstanceFile, "", 0, false)
+	var recorded []byte
+	if rerr == nil {
+		recorded, rerr = readWithinCap(f)
+		_ = f.Close()
+	}
+	const unverified = "the metrics socket answers, but that it is this bridge's is not verified: "
+	switch {
+	case err != nil:
+		return true, unverified + "it answered this user no document", asRootAndAsTheBridge
+	case errors.Is(rerr, fs.ErrNotExist):
+		return true, unverified + "no running bridge serve has recorded itself here", "start bridge serve, which records itself in its data dir"
+	case errors.Is(rerr, fs.ErrPermission):
+		return true, unverified + "this user may not read what its serve recorded", asRootAndAsTheBridge
+	case rerr != nil:
+		return true, unverified + "its data dir's record is not a file a serve writes", "restart bridge serve, which writes the record anew"
+	case doc.Instance == "" || doc.Instance != strings.TrimSpace(string(recorded)):
+		return true, "the metrics socket answers, but its listener is not this data dir's bridge",
+			"give each data dir's bridge a directMedia.metricsSocket of its own and restart bridge serve"
+	}
+	return true, "", ""
+}
+
+// readWithinCap reads r to its end, which must come within metricsReadCap
+// bytes: it reads one byte past them at most.
+func readWithinCap(r io.Reader) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, metricsReadCap+1))
+	if err == nil && len(b) > metricsReadCap {
+		err = errors.New("past its cap")
+	}
+	return b, err
 }
 
 // servingDirectMedia is the console doctor's direct-media line, for the
@@ -146,9 +274,20 @@ func directMediaCheck(cfg *config.Config, s *directmedia.Snapshot, root bool, re
 		on = append(on, "the mirror on")
 	}
 	said = append(said, reading+strings.Join(on, ", "))
-	if len(s.CannotRun) > 0 {
-		fail("cannot run: "+strings.Join(s.CannotRun, ", "),
+	// The metrics socket named among what cannot run where the settings
+	// can run it is a socket that does not serve: said apart.
+	cannot, socket := s.CannotRun, false
+	if slices.Contains(cannot, metricsSocketSetting) && !slices.Contains(cfg.DirectMediaCannotRun(), metricsSocketSetting) {
+		cannot = slices.DeleteFunc(slices.Clone(cannot), func(p string) bool { return p == metricsSocketSetting })
+		socket = true
+	}
+	if len(cannot) > 0 {
+		fail("cannot run: "+strings.Join(cannot, ", "),
 			"set each through its BRIDGE_ variable, as the control plane does: a value that does not parse, white space alone included, fails closed")
+	}
+	if socket {
+		fail("the metrics socket does not serve, so no policy is current",
+			"serve makes the metrics socket as it starts, and leaves a path that holds anything but a socket no process listens on as it is: free directMedia.metricsSocket's path and restart bridge serve")
 	}
 	if len(s.Owners) == 1 {
 		said = append(said, "the state's owner is root alone (signerUID unset or unable to run)")
@@ -156,8 +295,13 @@ func directMediaCheck(cfg *config.Config, s *directmedia.Snapshot, root bool, re
 	m := s.Marker
 	switch {
 	case m.State == directmedia.StateUntrusted && root:
-		fail("the state is untrusted: this process runs as root, which can prove nothing out of its own reach",
-			"run bridge serve, and this check, as the bridge's own user")
+		// Run as root, bridge doctor verifies the metrics socket alone, and
+		// asks it only where direct media is on.
+		hint := "run bridge serve, and this check, as the bridge's own user, which verifies the state's trust"
+		if cfg.DirectMedia.Enabled {
+			hint += ": run as root, bridge doctor verifies the metrics socket alone"
+		}
+		fail("the state is untrusted: this process runs as root, which can prove nothing out of its own reach", hint)
 	case m.State == directmedia.StateUntrusted && m.Reason == directmedia.ReasonUninspectable:
 		fail("the state is untrusted: the "+m.Element+"'s trust could not be established, since it could not be inspected",
 			"the bridge opens each of the state's files as a path and reads its owner, which failed here: check the filesystem the state directory is on")
@@ -211,6 +355,10 @@ func directMediaCheck(cfg *config.Config, s *directmedia.Snapshot, root bool, re
 			default:
 				fail(fmt.Sprintf("policy version %d is not current beside a setting that cannot run", v), vouch)
 			}
+		}
+		if p.Taken != nil && directmedia.UnusableCutoff(p.Taken, now) {
+			fail(fmt.Sprintf("policy version %d's legacy cutoff is in force with a minClientVersion that does not parse as a version, so no app can be judged against it", p.Taken.Version),
+				"the control plane writes minClientVersion as the app's version, 2.4 or 2.4.1")
 		}
 	}
 	switch h := s.Hold; h.State {

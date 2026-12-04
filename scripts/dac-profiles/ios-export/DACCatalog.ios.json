@@ -1395,6 +1395,82 @@
         },
         "siblingNote": null
       }
+    },
+    {
+      "id": "fiio.btr17",
+      "name": "FiiO BTR17",
+      "maker": "FiiO",
+      "legacyPatterns": [
+        "FIIO BTR17"
+      ],
+      "legacyCeiling": "dsd256",
+      "pcm": {
+        "maxRateHz": 768000,
+        "bitDepth": 32
+      },
+      "volumeTopology": "dacOwnsGain",
+      "timing": {
+        "ioBufferMs": null,
+        "dsdResyncMs": null,
+        "pcmEntryResyncMs": null,
+        "coldStartExtraMs": null,
+        "transitionCushionMs": null
+      },
+      "hiddenMode": false,
+      "nameKeys": {
+        "portNames": [
+          "FIIO BTR17 "
+        ],
+        "tokens": [
+          "FIIO BTR17"
+        ],
+        "excludedTokens": [],
+        "scope": "model"
+      },
+      "evidence": {
+        "heard": [
+          {
+            "rate": "dsd64",
+            "source": {
+              "kind": "submission",
+              "date": "2026-12-03"
+            }
+          },
+          {
+            "rate": "dsd128",
+            "source": {
+              "kind": "submission",
+              "date": "2026-12-03"
+            }
+          },
+          {
+            "rate": "dsd256",
+            "source": {
+              "kind": "submission",
+              "date": "2026-12-03"
+            }
+          }
+        ],
+        "failed": [
+          {
+            "rate": "dsd512",
+            "failure": "carrierRefused",
+            "source": {
+              "kind": "submission",
+              "date": "2026-12-03"
+            }
+          }
+        ],
+        "statement": {
+          "case": "dop",
+          "upTo": "dsd256",
+          "source": {
+            "kind": "maker",
+            "date": "2026-12-03"
+          }
+        },
+        "siblingNote": null
+      }
     }
   ]
 }

@@ -450,9 +450,12 @@ func backupsLockHeld(root string) (bool, error) {
 // given up (laterBound), as the read of the record after it is: a host that
 // ran that write past its second would leave the record PENDING, its rename
 // skipped. Both steps are held at their gates until they answer, as
-// TestAGivenUpVerificationReadsItsRecordBack holds them (backlog B945), the
-// bound timing the check's give-up by the arrival the worker recorded, never
-// the answer (awaitParkedAndGivenUpAt).
+// TestAGivenUpVerificationReadsItsRecordBack holds them (backlog B945), with
+// the read of the record before the check, the bound timing the check's
+// give-up from its entry into its grace (graceBegunOf) to the arrival the
+// worker recorded, the write's admission, never from the launch or to the
+// answer (awaitParkedAndGivenUpAt), against the grace plus the two held steps'
+// allowances as the margin for its resumption (backlog B1097).
 func TestAnAbandonedCheckKeepsItsHoldsUntilItsCheckerEnds(t *testing.T) {
 	src := storeWithTracks(t, 5)
 	oldest := verifiedSnapshot(t, src)
@@ -471,20 +474,20 @@ func TestAnAbandonedCheckKeepsItsHoldsUntilItsCheckerEnds(t *testing.T) {
 	t.Cleanup(restoreDeadline)
 	// Put back once the callers' cleanup, which fires every gate first, has
 	// joined the verification and drained its holds.
-	gate, restoreGate := backup.SetStepGateForTest(root, filepath.Base(c.Dir), stepOfIncomplete, stepOfReadBack)
+	gate, restoreGate := backup.SetStepGateForTest(root, filepath.Base(c.Dir), stepOfReadRecord, stepOfIncomplete, stepOfReadBack)
 	t.Cleanup(restoreGate)
+	grace := graceBegunOf(t, c.Dir)
 	unlock := holdUnlockOf(t, root)
 	entered, release := parkCheck(t, c.Dir)
 
 	callers := joinBackupCallers(t, func() { release(); gate.FireAll(); unlock.release() })
 	done := make(chan backup.Result, 1)
-	start := time.Now()
 	callers.start(func() { done <- backup.FinishCapture(context.Background(), c, keepOne, backup.VerifyOptions{}) })
-	res := awaitParkedAndGivenUpAt(t, entered, gate, stepOfIncomplete, done, finishAnswer, start, deadline+backup.StopWriteBound/2+2*time.Second)
+	res := awaitParkedAndGivenUpAt(t, entered, gate, stepOfIncomplete, done, finishAnswer, grace.await(t, done), 3*(backup.StopWriteBound/2)) // the grace, timed to the held write's admission, then the write's and the read-back's allowances reused as margin
 	if !errors.Is(res.VerifyErr, backup.ErrCheckGivenUp) || !errors.Is(res.VerifyErr, context.DeadlineExceeded) {
 		t.Errorf("the verification answered %v, want its check given up at the deadline", res.VerifyErr)
 	}
-	requireGatesHeld(t, gate, stepOfIncomplete, stepOfReadBack)
+	requireGatesHeld(t, gate, stepOfReadRecord, stepOfIncomplete, stepOfReadBack)
 	if !res.PruneSkipped {
 		t.Errorf("the verification's own prune ran beside the check it gave up: %+v", res.Prune)
 	}
@@ -679,7 +682,14 @@ func TestAVerificationBegunBeforeItsEndHookNeverRunsIt(t *testing.T) {
 // never ended; and takeSlot signalled the wait before it asked whether the
 // slot's holder was given up, so a second refused as it looked, never told,
 // passed the case. With that order put back, the hold makes the second find
-// the first given up with no notice heard, and the case fails saying so.
+// the first given up with no notice heard, and the case fails saying so. The
+// first's give-up is timed as givenUpCheckOf times one (backlog B1097): from
+// its check's entry into its grace to its held write of INCOMPLETE's
+// admission, the grace and scheduling alone, against the grace plus that
+// write's and the read-back's allowances as the margin for its resumption, its
+// steps under the lock but the check held at their gates; timed from the
+// lock's let-go to the answer, the bound took in the next try of the lock, the
+// read before the check and the later steps' I/O.
 func TestAVerificationWaitingItsTurnHearsOfACheckGivenUp(t *testing.T) {
 	first, err := backup.Snapshot(t.Context(), storeWithTracks(t, 5))
 	if err != nil {
@@ -716,13 +726,16 @@ func TestAVerificationWaitingItsTurnHearsOfACheckGivenUp(t *testing.T) {
 		})
 	}))
 	t.Cleanup(backup.SetOnSlotNoticeForTest(func() { noticed.Do(func() { close(heard) }) }))
+	gate, restoreGate := backup.SetStepGateForTest(filepath.Dir(first), filepath.Base(first), stepOfReadRecord, stepOfIncomplete, stepOfReadBack)
+	t.Cleanup(restoreGate)
+	grace := graceBegunOf(t, first)
 	entered, release := parkCheck(t, "")
 	letGo := sync.OnceFunc(func() { close(abort) })
-	callers := joinBackupCallers(t, func() { letGo(); unlock(); release() })
-	firstDone := make(chan error, 1)
+	callers := joinBackupCallers(t, func() { letGo(); unlock(); release(); gate.FireAll() })
+	firstDone := make(chan backup.Result, 1)
 	callers.start(func() {
-		_, err := backup.VerifySnapshot(context.Background(), first, backup.VerifyOptions{})
-		firstDone <- err
+		r, err := backup.VerifySnapshot(context.Background(), first, backup.VerifyOptions{})
+		firstDone <- backup.Result{Verify: r, VerifyErr: err}
 	})
 	awaitEntered(t, lockWaiting, "the first verification's wait for its backups folder's lock, this process's slot held")
 	secondDone := make(chan error, 1)
@@ -741,12 +754,12 @@ func TestAVerificationWaitingItsTurnHearsOfACheckGivenUp(t *testing.T) {
 	}
 	// The first takes its lock at its next try, its deadline counted from it,
 	// and is given up while the second is held at its wait.
-	unlocked := time.Now()
 	unlock()
-	err = requireReturnedWithin(t, firstDone, unlocked, deadline+backup.StopWriteBound/2+2*time.Second, "the verification whose check is given up")
+	err = awaitParkedAndGivenUpAt(t, entered, gate, stepOfIncomplete, firstDone, finishAnswer, grace.await(t, firstDone), 3*(backup.StopWriteBound/2)).VerifyErr // the grace, timed to the held write's admission, then the write's and the read-back's allowances reused as margin
 	if !errors.Is(err, backup.ErrCheckGivenUp) {
 		t.Fatalf("the first verification answered %v, want its check given up", err)
 	}
+	requireGatesHeld(t, gate, stepOfReadRecord, stepOfIncomplete, stepOfReadBack)
 	if _, marked := backup.StuckCheckHere(filepath.Dir(first)); !marked {
 		t.Fatal("the first verification answered its check given up with no mark of it standing")
 	}

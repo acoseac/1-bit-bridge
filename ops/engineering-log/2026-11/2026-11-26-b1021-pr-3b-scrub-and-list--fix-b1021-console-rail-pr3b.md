@@ -61,9 +61,9 @@ Proven by content: of PR 3a's 103 hunks since that base, 100 are in the merge's 
 branch verbatim, one more with its leading blank line aligned at the other end, and the other
 two are the two resolved lines above; of this branch's 59, 57 are in the diff from PR 3a's head
 verbatim and two are the same two lines. The edition picker came with main through both tips,
-alike. The merged rules file was 100,319 bytes: `move_entry.py` moved one entry neither side
-touched (a managed control's, B68) verbatim to History, leaving its pointer (98,020 bytes), and
-`verify_moves.py --base` the merge passed (one block moved).
+alike. The merged rules file was 100,319 bytes: one entry neither side touched (a managed
+control's, B68) moved verbatim to History, leaving its pointer (98,020 bytes), and the check of
+the moves, with the merge as its base, passed (one block moved).
 
 ### The changes
 

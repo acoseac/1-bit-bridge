@@ -83,9 +83,15 @@ func newRestorableBoxOf(t *testing.T, liveUUID string, withQueue bool) *restorab
 }
 
 // requireUntouched fails the test for each file a restore can write that no
-// longer holds what it held before the restore, but those in except.
+// longer holds what it held before the restore, and each staging file a
+// restore left beside them (backlog B927), but those in except.
 func (b *restorableBox) requireUntouched(t *testing.T, except ...string) {
 	t.Helper()
+	for _, p := range stagingFiles(t, b.src.DataDir) {
+		if !slicesContains(except, p) {
+			t.Errorf("the refused restore left its staging file %s", filepath.Base(p))
+		}
+	}
 	for p, want := range b.live {
 		if slicesContains(except, p) {
 			continue

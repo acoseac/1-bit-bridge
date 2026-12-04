@@ -568,7 +568,8 @@ func restoreCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	// waiting for a verification or prune there as bridge backup --verify
 	// waits (backlog B826), and reads the snapshot again under it, since a
 	// prune can have removed it while the prompt waited. ctx stops that wait
-	// and nothing after it.
+	// and every read of the snapshot before the restore's first write
+	// (backlog B927), never a write.
 	targets := buildRestoreTargets(cfg, resolvedCfgPath)
 	opts := backup.RestoreOptions{
 		Random: restoreRandom, Warn: func(s string) { fmt.Fprintln(stdout, s) }, ConfigAsRead: cfgRead,

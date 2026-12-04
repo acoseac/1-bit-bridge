@@ -18,8 +18,8 @@ import (
 // by the other; each result's Paths, which the handler retires whatever the
 // result's counts, holds exactly the files that request moved; and every file
 // restores with its own bytes, its root record naming its own path. The
-// requests' stamps differ in one case and are one nanosecond in the other, so
-// both requests move files into one stamp's folder.
+// requests' stamps differ in one case and are equal in the other, so both
+// requests move files into one stamp's folder.
 func TestTwoTrashesOfOneListMoveEachFileOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name string
