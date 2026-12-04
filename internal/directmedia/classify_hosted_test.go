@@ -127,6 +127,14 @@ func TestTheHostedHoldDecidesBeforeThePolicyAndTheCutoff(t *testing.T) {
 	if got := dm.Classify(dm.Request{Surface: dm.SurfaceV1, Rendition: true}, dm.State{Now: classifyAt, Hosted: true}); got != (dm.Decision{Refusal: dm.RefusalPolicyUnavailable}) {
 		t.Errorf("a rendition with nothing read: %+v", got)
 	}
+	// No hold the reader confirms is published on a broken run, so an export
+	// a snapshot would admit on none fails closed rather than go unheld.
+	s := hostedSnapshot()
+	s.HoldTrail.Since = 0
+	st := dm.State{Snapshot: s, LibraryRoot: testMount, Now: classifyAt, Hosted: true, DirectMedia: true}
+	if got := dm.Classify(dm.Request{Surface: dm.SurfaceV1, Path: testFile, Export: true}, st); got != (dm.Decision{Refusal: dm.RefusalPolicyUnavailable}) {
+		t.Errorf("an export on no run: %+v", got)
+	}
 }
 
 // hostedWant is the precedence table's answer, row by row, for a request
