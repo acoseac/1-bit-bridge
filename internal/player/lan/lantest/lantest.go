@@ -4,12 +4,14 @@
 // report the LAN addresses the test names, the address the listener
 // stands for and the source a dial stands for. So the surface's admission,
 // its limits and its URLs are tested on loopback, and no test binds the
-// host's LAN addresses or reads its interfaces.
+// host's LAN addresses or reads its interfaces. Its dial and accept helpers,
+// WriteSource and ReadSource, serve the console's home-network tests too.
 package lantest
 
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -22,7 +24,7 @@ import (
 )
 
 // sourceWait bounds how long a listener's Accept waits for the source of
-// a connection Dial made: Dial records it the moment its connect returns,
+// a connection Dial made: Dial writes it the moment its connect returns,
 // which the kernel may complete before the listener's Accept runs, or
 // after.
 const sourceWait = 10 * time.Second
@@ -37,8 +39,6 @@ type Box struct {
 	listenErrs map[netip.Addr]error
 	listens    []netip.AddrPort
 	listeners  []*listener
-	sources    map[int]netip.Addr
-	sourced    chan struct{}
 	sndBuf     int
 	rcvBuf     int
 	memory     bool
@@ -48,7 +48,7 @@ type Box struct {
 // New is an empty LAN: no address, so a surface on it binds nothing until
 // the test Sets one.
 func New(t testing.TB) *Box {
-	return &Box{t: t, listenErrs: map[netip.Addr]error{}, sources: map[int]netip.Addr{}, sourced: make(chan struct{})}
+	return &Box{t: t, listenErrs: map[netip.Addr]error{}}
 }
 
 // Address is a served address: the address with its on-link prefix
@@ -186,12 +186,7 @@ func (b *Box) Dial(to netip.AddrPort, from netip.Addr) (net.Conn, error) {
 	if tc, ok := c.(*net.TCPConn); ok && rcv > 0 {
 		_ = tc.SetReadBuffer(rcv)
 	}
-	b.mu.Lock()
-	b.sources[c.LocalAddr().(*net.TCPAddr).Port] = from
-	close(b.sourced)
-	b.sourced = make(chan struct{})
-	b.mu.Unlock()
-	return c, nil
+	return WriteSource(c, from)
 }
 
 // Client is an HTTP client whose connections arrive from the source from,
@@ -209,27 +204,35 @@ func (b *Box) Client(from netip.Addr) *http.Client {
 	return &http.Client{Transport: tr, Timeout: time.Minute}
 }
 
-// sourceOf is the source the dial from port stands for, waiting for Dial
-// to record it; the zero Addr, which no admission takes, for a connection
-// no Dial made.
-func (b *Box) sourceOf(port int) netip.Addr {
-	deadline := time.NewTimer(sourceWait)
-	defer deadline.Stop()
-	for {
-		b.mu.Lock()
-		src, ok := b.sources[port]
-		wait := b.sourced
-		b.mu.Unlock()
-		if ok {
-			return src
-		}
-		select {
-		case <-wait:
-		case <-deadline.C:
-			b.t.Errorf("lantest: a connection from port %d reached a listener of the box, and no Dial made it", port)
-			return netip.Addr{}
-		}
+// marker opens a dial's header; a length byte and the source's binary form follow.
+const marker = "lantest-source"
+
+// WriteSource writes from into c, a connection the test dialled, before any
+// other byte, and answers c; a failed write closes c (no partial header).
+func WriteSource(c net.Conn, from netip.Addr) (net.Conn, error) {
+	b, _ := from.MarshalBinary()
+	if _, err := c.Write(append(append([]byte(marker), byte(len(b))), b...)); err != nil {
+		_ = c.Close()
+		return nil, err
 	}
+	return c, nil
+}
+
+// ReadSource reads from c, a connection a listener accepted, the source its
+// dial wrote and not a byte past it, waiting up to wait; false where no whole
+// header with the marker came (B1135: no accept can read another's source).
+func ReadSource(c net.Conn, wait time.Duration) (netip.Addr, bool) {
+	_ = c.SetReadDeadline(time.Now().Add(wait))
+	defer c.SetReadDeadline(time.Time{})
+	head := make([]byte, len(marker)+1)
+	if _, err := io.ReadFull(c, head); err != nil || string(head[:len(marker)]) != marker {
+		return netip.Addr{}, false
+	}
+	body, src := make([]byte, head[len(marker)]), netip.Addr{}
+	if _, err := io.ReadFull(c, body); err != nil || src.UnmarshalBinary(body) != nil {
+		return netip.Addr{}, false
+	}
+	return src, true
 }
 
 // listener is a loopback listener that stands for a LAN address.
@@ -256,7 +259,10 @@ func (l *listener) Accept() (net.Conn, error) {
 		_ = tc.SetWriteBuffer(snd)
 	}
 	port := c.RemoteAddr().(*net.TCPAddr).Port
-	src := l.box.sourceOf(port)
+	src, ok := ReadSource(c, sourceWait)
+	if !ok {
+		l.box.t.Errorf("lantest: a connection from port %d reached a listener of the box, and no Dial made it", port)
+	}
 	return &conn{Conn: c, local: net.TCPAddrFromAddrPort(l.lan), remote: net.TCPAddrFromAddrPort(netip.AddrPortFrom(src, uint16(port)))}, nil
 }
 
