@@ -325,7 +325,7 @@
   shipped view under node; `TestThePlayerRouteDropsTheTraySnapshot` pins
   the drop structurally, since `route()` cannot run without booting the
   player. **A drop also discards the answer to a request made before it**
-  (CodeRabbit on #1088): `invalidateTraySettings` nulled the promise and
+  (the review on #1088): `invalidateTraySettings` nulled the promise and
   left the request running, so its answer still became the snapshot, over
   a newer answer or in place of the one the new page waited for, and its
   failure dropped the newer request. In a browser, with the older answer
