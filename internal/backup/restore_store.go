@@ -49,16 +49,34 @@ func snapshotUserVersion(path string) (int, error) {
 
 // restoreReplacesDatabase reports whether the restore will replace the live
 // database: its target is set, the snapshot lists the database, and its file
-// is there (one whose stat fails otherwise is attempted, and fails, in the
-// loop). That, and nothing else, is what records a store change in an armed
-// install (B653 PR 2a's brief review, finding 4): a snapshot that holds no
-// database, or a restore whose targets leave it out, changes no store.
-func restoreReplacesDatabase(snapshotDir, dbTarget string, files []string) bool {
+// is there (one whose stat fails otherwise refuses the restore, nothing
+// written, as statFirst says). That, and nothing else, is what records a
+// store change in an armed install (B653 PR 2a's brief review, finding 4): a
+// snapshot that holds no database, or a restore whose targets leave it out,
+// changes no store. Its one stat is also the copy's (backlog B927).
+func restoreReplacesDatabase(ctx context.Context, snapshotDir, dbTarget string, files []string) (bool, error) {
 	if dbTarget == "" || !slices.Contains(files, ManifestDBFileName) {
-		return false
+		return false, nil
 	}
-	_, err := os.Stat(filepath.Join(snapshotDir, ManifestDBFileName))
-	return !errors.Is(err, fs.ErrNotExist)
+	err := statFirst(ctx, snapshotDir, ManifestDBFileName)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// statFirst is a restore's stat of the snapshot's file name before its first
+// write, on readFirst's worker: nil, a not-exist error, or the refusal (a
+// permission flap, transient I/O, a link loop), nothing written.
+func statFirst(ctx context.Context, snap, name string) error {
+	_, err := readFirst(ctx, snap, "stat", name, func(func(string)) (struct{}, error) {
+		_, err := os.Stat(filepath.Join(snap, name))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			err = fmt.Errorf("stat snapshot file %s: %w; nothing was restored", name, err)
+		}
+		return struct{}{}, err
+	}, nil)
+	return err
 }
 
 // holdRestoreMarker takes the install marker's lock in the data dir that
@@ -73,8 +91,9 @@ func restoreReplacesDatabase(snapshotDir, dbTarget string, files []string) bool 
 // record and the database's replacement, so no install is armed between
 // them (backlog B653 PR 2a's third round), and lets it go right after the
 // database's copy, before the epoch's open, which can take it again. Its wait
-// is LockState's, never stopped by the restore's context, which stops
-// nothing once the source's lock is held.
+// is LockState's, never stopped by the restore's context, which once the
+// source's lock is held stops only the restore's reads of its snapshot
+// (backlog B927), never a wait on the destination.
 func holdRestoreMarker(dbTarget string) (*updater.RestoreHold, error) {
 	h, err := updater.HoldMarkerForRestore(context.Background(), filepath.Dir(dbTarget), version.ServerVersion)
 	if err != nil {
