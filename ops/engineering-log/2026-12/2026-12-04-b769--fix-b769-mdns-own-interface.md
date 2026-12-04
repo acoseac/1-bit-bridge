@@ -200,3 +200,45 @@ three new or changed cases and `TestAClientResolvesTheASCIINameThroughTheBridges
 two rebind cases three times each; `go test -race -count=1 ./internal/mdns`, ok, 75 PASS lines, no
 race; `go vet` on `./internal/mdns` for linux, darwin and windows, clean. `make fmt vet`, `make
 docs-check` and the source guards ran with this section in place.
+
+### Round 3
+
+Commits: f6211415 (the two cases) and the commit that adds this section. Production is unchanged.
+
+**A partial start fails the close test by name.** `startTestResponder` registers the responder's
+close as a cleanup before it fails a start that opened fewer listeners than groups, and the close
+test registered its gates' releases only once it had returned. So a start that opened one listener
+of two failed, its cleanup's `close` waited on the read loop it had opened, held at its gate, and
+the package ended at `go test`'s timeout as a goroutine dump, the named failure kept only by `-v`.
+The gates now hold nothing until their releases are registered (`armed`), so such a start's
+cleanup ends its loop and the case fails by name; the releases still run before the cleanup's
+close.
+
+**The responder's own IPv6 membership.** `joinsAt` keeps each probe's membership until the test
+ends, and a responder socket that holds no membership of the group still takes the group's
+datagrams on that interface by `IPV6_MULTICAST_ALL`'s default, so a responder that left out its own
+join passed the live browse. Both pinned IPv6 rows of
+`TestAListenerIsConfinedToItsInterfaceOrSaysWhyNot`, "IPv6, pinned" and "IPv6, the kernel refuses
+the arrival report" (whose listener reads no arrivals but must still join), now leave the group on
+the responder's own socket as the case ends, a cleanup registered as the responder starts, so it
+runs after the browse and before the socket's close: leaving a group the socket never joined
+fails ("cannot assign requested address").
+
+**Red first and the controls**, each predicted in writing, the tree committed and clean before and
+after each. On 01014a85 unmodified, both refusal rows and the close test passed by name. E, the
+close test's responder given a `listen` that refuses IPv6 and opens IPv4 through `listenMDNS`: at
+01014a85, the case run alone under `-timeout 60s` logged its Fatalf ("the responder opened 1
+listeners for 2 groups that plain sockets join") and ended 60.1 s in with "panic: test timed out
+after 1m0s", no `--- FAIL` line, its stack in the cleanup's `close`; at f6211415 the same edit
+failed the case by name with that message in under a second. F, the responder's own IPv6
+`JoinGroup` skipped in `listen_linux.go`: at 01014a85 every case passed (75 PASS lines), both
+pinned IPv6 browses included, the probe's membership masking the missing join; at f6211415 "IPv6,
+pinned" and "IPv6, the kernel refuses the arrival report" failed by the leave's own message, their
+browses still answered, and every other case passed (72 PASS lines). The tree was restored and
+clean before the runs below.
+
+**Runs** at f6211415, with the tags, `TMPDIR` under `.tmp/` and `GOTMPDIR` unset: `go test -v
+-count=3 ./internal/mdns`, ok in 58.6 s, 225 PASS lines and none skipped, each refusal row, "IPv6,
+pinned" and the close test three times each; `go test -race -count=1 ./internal/mdns`, ok, 75 PASS
+lines, no race; `go vet` on `./internal/mdns` for linux, darwin and windows, clean. `make fmt vet`,
+`make docs-check` and the source guards ran with this section in place.
