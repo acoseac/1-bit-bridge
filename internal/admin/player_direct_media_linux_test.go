@@ -96,6 +96,7 @@ func consoleClassBytes(doc directmedia.MetricsDocument, c directmedia.Class) uin
 		directmedia.ClassPublicationPending: b.PublicationPending, directmedia.ClassOperatorRollback: b.OperatorRollback,
 		directmedia.ClassNotMigrated: b.NotMigrated, directmedia.ClassVerified: b.Verified,
 		directmedia.ClassLocalVariant: b.LocalVariant, directmedia.ClassNonR2Source: b.NonR2Source,
+		directmedia.ClassLapsedExport: b.LapsedExport,
 	}[c]
 }
 
@@ -103,7 +104,7 @@ func consoleClassBytes(doc directmedia.MetricsDocument, c directmedia.Class) uin
 func consoleTotalBytes(doc directmedia.MetricsDocument) uint64 {
 	b := doc.Bytes
 	return b.Eligible + b.PreCutoff + b.PublicationPending + b.OperatorRollback + b.NotMigrated + b.Verified +
-		b.LocalVariant + b.NonR2Source
+		b.LocalVariant + b.NonR2Source + b.LapsedExport
 }
 
 // TestEachRowOfTheTableIsServedAndCountedOnTheConsolesRoutes: the API's

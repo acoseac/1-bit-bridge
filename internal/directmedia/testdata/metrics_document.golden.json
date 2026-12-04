@@ -2,6 +2,7 @@
   "bootId": "<boot-id>",
   "bytes": {
     "eligible": 0,
+    "lapsed_export": 0,
     "local_variant": 0,
     "non_r2_source": 0,
     "not_migrated": 0,

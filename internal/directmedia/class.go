@@ -32,7 +32,8 @@ const (
 	ClassLocalVariant Class = "local_variant"
 	// ClassNonR2Source is a track proxied from an upstream server, or a file
 	// outside the library root that is the media host's mount.
-	ClassNonR2Source Class = "non_r2_source"
+	ClassNonR2Source  Class = "non_r2_source"
+	ClassLapsedExport Class = "lapsed_export"
 )
 
 // classes is every class, in the metrics document's order; a Class's index

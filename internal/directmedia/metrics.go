@@ -361,6 +361,7 @@ type MetricsBytesDoc struct {
 	Verified           uint64 `json:"verified"`
 	LocalVariant       uint64 `json:"local_variant"`
 	NonR2Source        uint64 `json:"non_r2_source"`
+	LapsedExport       uint64 `json:"-"`
 }
 
 // MetricsRefusedDoc is the requests each refusal refused.

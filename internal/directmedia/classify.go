@@ -51,6 +51,7 @@ type Request struct {
 	// Size and MTimeNs are the stat of the descriptor the route opened and
 	// will serve, never the resolution's (§5.2).
 	Size, MTimeNs int64
+	Export        bool
 }
 
 // LearnedFacts is what the classifier reads of the facts the bridge learned
@@ -76,7 +77,8 @@ type State struct {
 	// root the mount, and the pending list match nothing (§4.9).
 	LibraryRoot string
 	// Now is the Reader's clock.
-	Now time.Time
+	Now                 time.Time
+	Hosted, DirectMedia bool
 }
 
 // Decision is the classifier's answer: the class a byte route serves, or
@@ -87,6 +89,7 @@ type Decision struct {
 	// Epoch is the library hold's epoch an eligible body is admitted at:
 	// each of its writes is checked against it (Hold.AdmitsAt).
 	Epoch int64
+	Since uint64
 }
 
 // Refused reports whether d refuses the request.

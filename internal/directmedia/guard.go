@@ -55,13 +55,18 @@ type GuardConfig struct {
 	LibraryRoot string
 	// Deadline is the seam a test hands a writer's deadline through; nil
 	// for ResponseDeadline.
-	Deadline func(http.ResponseWriter) WriteDeadline
+	Deadline         func(http.ResponseWriter) WriteDeadline
+	Hosted, HoldOnly bool
 }
 
 // Guard is the byte routes' guard. Safe for concurrent use.
 type Guard struct {
 	cfg GuardConfig
 }
+
+func (g *Guard) DirectMedia() bool { return g != nil }
+
+func (g *Guard) Hosted() bool { return false }
 
 // NewGuard is a guard over cfg.
 func NewGuard(cfg GuardConfig) *Guard {

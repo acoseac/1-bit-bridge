@@ -47,6 +47,7 @@ type DirectMediaConfig struct {
 	SignerUID *int `yaml:"signerUID,omitempty"`
 	// CapabilityHost is the media host a capability URL must name.
 	CapabilityHost string `yaml:"capabilityHost,omitempty"`
+	HostedTenant   bool   `yaml:"hostedTenant,omitempty"`
 }
 
 // MirrorConfig is a tenant whose library is a bridge's copy (brief 03a).

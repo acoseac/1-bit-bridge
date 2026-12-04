@@ -265,6 +265,12 @@ func (h Hold) AdmitsAt(epoch int64, now time.Time) bool {
 		!now.Before(h.CheckedAt) && now.Sub(h.CheckedAt) <= ConfirmBound && now.Before(h.ValidUntil)
 }
 
+func (h Hold) ExportAdmitsAt(now time.Time) bool { return false }
+
+func (h Hold) LapsedAlone() bool { return false }
+
+type HoldTrail struct{ Seq, Since uint64 }
+
 // PolicyCurrentAt reports whether s's policy is current at now: taken,
 // before its validUntil, and beside a configuration every setting of which
 // can run and a metrics socket that serves (the plan's §4.6, §4.9, §6.1):
@@ -285,10 +291,11 @@ type Snapshot struct {
 	// (Config.MetricsServing): a policy is never current beside one.
 	CannotRun []string
 	// Owners is the UIDs the state's trust took as its owners.
-	Owners []int
-	Marker MarkerReading
-	Policy PolicyReading
-	Hold   Hold
+	Owners    []int
+	Marker    MarkerReading
+	Policy    PolicyReading
+	Hold      Hold
+	HoldTrail HoldTrail
 }
 
 // Facts is the pinned fact interface (backlog B1004 PR 3a) that the byte

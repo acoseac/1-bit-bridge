@@ -45,6 +45,7 @@ type outputLoopbackWiring struct {
 	Enabled func() bool
 	Port    int
 	Logger  *slog.Logger
+	Hosted  bool
 }
 
 func newOutputLoopback(w outputLoopbackWiring) *outputLoopback {
