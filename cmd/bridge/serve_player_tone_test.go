@@ -111,8 +111,10 @@ func (l *toneLog) expect(t *testing.T, what string, want ...string) {
 // toneStandIn is playerStandIn with the console's test tone (toneBackend),
 // standing in for the backend's: a gate the supervisor sets, each call logged
 // with the engine's output generation as it is made; a Tone that holds, while
-// the gate is open and no tone plays, until the gate shuts, CloseTones runs or
-// its context ends, answering the word that ended it, or answers at once
+// the gate is open, no tone plays and its request has not ended, until the
+// gate shuts, CloseTones runs or its request ends, answering by the word of
+// the first of them, request_ended for the request's own end, as the backend's
+// Tone answers its first cause (B1033), or answers at once
 // (answer); a ToneStatus the test sets (status), or, where it sets none, its
 // own tone's, playing while one is held; and Facts, an observation of
 // a stream (stream, "" for none). player is the bridgePlayer serve decided,
@@ -129,7 +131,7 @@ type toneStandIn struct {
 	open      bool
 	shut      playback.ToneOutcome
 	closed    bool
-	ends      chan playback.ToneOutcome
+	ends      context.CancelCauseFunc
 	req       playback.ToneRequest
 	tones     int
 	admitted  int
@@ -139,7 +141,15 @@ type toneStandIn struct {
 	stream    string
 	holdStart chan struct{}
 	tchanged  chan struct{}
+	// onAdmit, when set, runs once a tone is admitted, before it reads its
+	// end, given its request's context; set and read under tmu, as holdStart.
+	onAdmit func(context.Context)
 }
+
+// toneEnd is the cause a stand-in's tone is ended with: its word.
+type toneEnd playback.ToneOutcome
+
+func (e toneEnd) Error() string { return string(e) }
 
 func newToneStandIn(log *toneLog) *toneStandIn {
 	return &toneStandIn{playerStandIn: newPlayerStandIn(), log: log, shut: playback.ToneOutputUnknown, tchanged: make(chan struct{})}
@@ -209,25 +219,29 @@ func (s *toneStandIn) Tone(ctx context.Context, req playback.ToneRequest) playba
 		why = s.shut
 	case s.ends != nil:
 		why = playback.TonePlaying
+	case ctx.Err() != nil:
+		why = playback.ToneRequestEnded
 	}
 	if why != "" {
 		s.tmu.Unlock()
 		return playback.ToneResult{Outcome: why}
 	}
-	ends := make(chan playback.ToneOutcome, 1)
-	s.ends, s.req = ends, req
+	tctx, end := context.WithCancelCause(ctx)
+	s.ends, s.req = end, req
 	s.admitted++
+	admit := s.onAdmit
 	s.signalT()
 	s.tmu.Unlock()
-	select {
-	case why = <-ends:
-	case <-ctx.Done():
-		why = playback.ToneRequestEnded
+	if admit != nil {
+		admit(ctx)
+	}
+	<-tctx.Done()
+	why = playback.ToneRequestEnded
+	if c, ok := context.Cause(tctx).(toneEnd); ok {
+		why = playback.ToneOutcome(c)
 	}
 	s.tmu.Lock()
-	if s.ends == ends {
-		s.ends = nil
-	}
+	s.ends = nil
 	s.signalT()
 	s.tmu.Unlock()
 	return playback.ToneResult{Outcome: why, Admitted: true}
@@ -237,10 +251,7 @@ func (s *toneStandIn) Tone(ctx context.Context, req playback.ToneRequest) playba
 // caller holds tmu.
 func (s *toneStandIn) endLocked(why playback.ToneOutcome) {
 	if s.ends != nil {
-		select {
-		case s.ends <- why:
-		default:
-		}
+		s.ends(toneEnd(why))
 	}
 }
 
@@ -881,22 +892,47 @@ func TestAWithholdEndsTheToneAndTheWriteAnswersNotInterrupted(t *testing.T) {
 // TestServesStopClosesTonesFirst pins serve's stop (B601): the tones close as
 // it begins, while the engine still runs and the OpenHome surface still
 // answers, before it is refused and withdrawn; a tone in the slot answers
-// serve_stopping, through the console that still serves it; the player says
-// it shut down, and serve exits 0.
+// serve_stopping, through the console that still serves it, though the first
+// close waits until another has begun, as a close on a goroutine the scheduler
+// runs late would, and the tone reads its end only once its request has ended:
+// serve closes the tones before it ends the console's requests (B1033); the
+// player says it shut down, and serve exits 0.
 func TestServesStopClosesTonesFirst(t *testing.T) {
 	t.Run("through the console", func(t *testing.T) {
 		rec := loggingtest.Record(t)
 		cs, tone := bootToneServe(t)
 		var mu sync.Mutex
 		var first *bool
+		entered, another := 0, make(chan struct{})
 		tone.onClose = func() {
 			mu.Lock()
-			defer mu.Unlock()
 			if first == nil {
 				running := !signalled(cs.player.eng.Done())
 				first = &running
 			}
+			entered++
+			n := entered
+			mu.Unlock()
+			if n == 2 {
+				close(another)
+			}
+			if n == 1 {
+				select {
+				case <-another:
+				case <-serveGiveUp(t):
+					t.Errorf("the first close of the tones waited for another that never began")
+				}
+			}
 		}
+		tone.set(func(s *toneStandIn) {
+			s.onAdmit = func(ctx context.Context) {
+				select {
+				case <-ctx.Done():
+				case <-serveGiveUp(t):
+					t.Errorf("the tone waited for its request's end, which never came")
+				}
+			}
+		})
 		call := toneCall(cs.console)
 		tone.awaitTone(t, "the tone admitted", func(s *toneStandIn) bool { return s.admitted == 1 })
 		cs.stop()
