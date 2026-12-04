@@ -226,13 +226,19 @@ func TestAnAnswerThatCannotPackIsAWarnForEachQuery(t *testing.T) {
 // close returns only once both read loops have ended. Each is held at its end
 // (loopEnded) on a gate of its own: with one let go and back from its gate,
 // close still waits half a second on, and returns once the other is let go.
+// The gates hold nothing until their releases are registered, so a start that
+// fails is closed by its cleanup and fails by name.
 func TestCloseReturnsOnceEveryReadLoopHasEnded(t *testing.T) {
 	var arrived atomic.Int32
+	var armed atomic.Bool
 	var at, back, gate [2]chan struct{}
 	for i := range 2 {
 		at[i], back[i], gate[i] = make(chan struct{}), make(chan struct{}), make(chan struct{})
 	}
 	r := startTestResponder(t, &responder{zone: testZone(t, "b769-close"), loopEnded: func() {
+		if !armed.Load() {
+			return
+		}
 		i := arrived.Add(1) - 1
 		close(at[i])
 		<-gate[i]
@@ -241,6 +247,7 @@ func TestCloseReturnsOnceEveryReadLoopHasEnded(t *testing.T) {
 	release := [2]func(){sync.OnceFunc(func() { close(gate[0]) }), sync.OnceFunc(func() { close(gate[1]) })}
 	t.Cleanup(release[0])
 	t.Cleanup(release[1])
+	armed.Store(true)
 	closed := make(chan error, 1)
 	go func() { closed <- r.close() }()
 	waitFor := func(c chan struct{}, what string) {

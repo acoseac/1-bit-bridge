@@ -73,7 +73,9 @@ func lanForTest(t *testing.T, family string) *net.Interface {
 // B769): a pinned IPv4 listener has IP_MULTICAST_ALL off, a pinned IPv6 one
 // reads each datagram's arrival, and an unpinned one neither. A kernel that
 // refuses either (the seams) leaves a listener that still answers, with one
-// Warn naming the family and the interface (IPv4's loopback, IPv6's LAN).
+// Warn naming the family and the interface (IPv4's loopback, IPv6's LAN). A
+// pinned IPv6 listener's own socket leaves the group as the case ends, so the
+// probe's membership cannot stand in for a join the responder left out.
 func TestAListenerIsConfinedToItsInterfaceOrSaysWhyNot(t *testing.T) {
 	refuseOption := func(uintptr) error { return unix.ENOPROTOOPT }
 	refuseReport := func(*ipv6.PacketConn) error { return unix.ENOPROTOOPT }
@@ -105,6 +107,13 @@ func TestAListenerIsConfinedToItsInterfaceOrSaysWhyNot(t *testing.T) {
 				listen: func(iface *net.Interface, family string, g *net.UDPAddr) (listener, error) {
 					return listenMDNSWith(iface, family, g, tc.confine, tc.arrivals)
 				}}, iface, group).listeners[0]
+			if tc.family == "udp6" && tc.pinned {
+				t.Cleanup(func() {
+					if err := ipv6.NewPacketConn(l.conn).LeaveGroup(iface, group); err != nil {
+						t.Errorf("the responder's own socket cannot leave %v on %s, so it never joined it: %v", group.IP, iface.Name, err)
+					}
+				})
+			}
 			confined := tc.pinned && tc.warns == 0
 			if tc.family == "udp4" && (multicastAll(t, l.conn) == 0) != confined {
 				t.Errorf("IP_MULTICAST_ALL is %d, want it off exactly when confined (%v)", multicastAll(t, l.conn), confined)
