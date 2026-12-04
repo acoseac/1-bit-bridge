@@ -4027,3 +4027,28 @@
   (the design review): an `Lstat` then a rename lost the entry a racing creator made in 459 to 511 of 1,000
   rounds on ext4 and 360 to 395 on tmpfs, where the call lost none.
   `TestARenameThatNeverReplacesLeavesAnEntryAtItsTarget` pins it.
+
+## B796 — library roots one inside another through a link (2026-12-04)
+
+- **Library roots one of which lies inside another through a link are refused wherever roots are admitted, before anything is written (`manifest.CheckNestedRootLinks`): serve after its roots' accessibility check and before the data dir's lock, the start's count and the console, public or loopback; `bridge scan` before it opens the store; the console's root add after its basename check, under its root-change lock, 409 `nested-through-link` in fixed words that name no path; the offline `bridge library add` in its config turn before the wipe; and `bridge doctor`'s `nested-root-links` line, a bounded work on the roots in effect, says the same. Each root is resolved once (`fsutil.ResolveLinks`), a missing suffix kept only where `os.Lstat` proves its first name absent, and a pair is refused where the outer root's folder is, by `os.SameFile`, one of the inner root's resolved folders above it and the inner root as configured is not the outer root as configured joined with the tail below that folder (`caseLook.under`)** (2026-12-04, backlog B796). **Don't decide the descent by a string, configured or resolved, trust a suffix a dangling link or another failure left, refuse roots that resolve to one folder or a root whose folder cannot be told, ask it in `Config.Validate` or `serve --validate-config`, move serve's refusal past the data dir's lock or the start's count, refuse a removal, or put a path in the console's answer.**
+  With `libraryRoots: [/music, /alias/usb]`, `/alias` a link to `/music` and `/music/usb` a
+  volume's mount point, `nestedRootsUnder` compared the configured spellings, so the outer walk
+  protected no `music/usb` prefix: with the volume away (a bare mount point, or no folder), each
+  full scan counted the outer copy of its tracks missing and the third reaped it, its folder and a
+  tombstone with it, the inner copy spared; and a console upload into `music` passed the write
+  guard's fast path and landed on the bare mount point, disarming the inner root's empty guard.
+  One check where roots are admitted closes both for a configuration already detectable, its rows
+  included; a live ownership rule across several paths, or a write-side refusal that leaves the
+  scans free to reap, was not taken. Serve's refusal is of the accessibility check's kind, never a
+  settings refusal: no early rollback is asked and no start is counted, so an upgraded install
+  with such a pair stops starting until its owner corrects the root in effect, and never rolls
+  back to a version that reaps. Serve, scan and the doctor name the remedy: the inner root changed
+  in place to the folder's path inside the outer one, in BRIDGE_LIBRARY_ROOTS where it is set,
+  keeping the count and the folder name, directMedia.libraryRoot matched where it names that
+  root, an upload that landed on the bare mount point kept outside both roots, and the volume
+  checked mounted before the start. What stays open: a link changed after the check, roots that
+  resolve to one folder, bind mounts, the two keys healthy real-path nesting makes, rows already
+  reaped, a folder name the change cannot keep, a check waiting on a slow mount. Pinned by
+  `TestServeRefusesLinkNestedRoots`, `TestScanRefusesLinkNestedRootsBeforeReaping`,
+  `TestOfflineLibraryAddRefusesLinkNestingBeforeWipe` and `TestConsoleRootAddRefusesLinkNestingBeforeWipe`;
+  the record is `ops/engineering-log/2026-12/2026-12-04-b796--fix-b796-nested-root-link.md`.
