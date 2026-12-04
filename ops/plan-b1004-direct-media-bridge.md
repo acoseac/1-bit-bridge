@@ -1544,6 +1544,8 @@ on, with no control-plane code in PR 3h:
 - **Until PR 3h runs on the tenant fleet with the switch on and a fresh, trusted hold file**, no
   `lapsed` hold is placed on a hosted library, queued and retried commands included, and a deploy
   check fails on a hosted tenant's switch before PR 3h or on a `lapsed` hosted hold file.
+- **Each change of the hold's state or reasons moves its epoch by exactly one**: the bridge reads a
+  larger step as a change no poll saw, which cuts every export in flight.
 
 ## 8. What this plan does not do
 
