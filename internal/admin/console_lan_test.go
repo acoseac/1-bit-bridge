@@ -13,7 +13,9 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/consolelan"
@@ -669,36 +671,152 @@ func TestTheMenuSaysWhereTheConsoleAnswers(t *testing.T) {
 	}
 }
 
-// TestTheMenuLineSaysWhereTheAddressCameFromAndWhatItCostsTheRollback: the
-// source's words per source, the rollback sentence where the file held the
-// key at the start, the variable's case apart, and an empty key's line while
-// off (D7, D8, D16).
+// TestTheMenuLineSaysWhereTheAddressCameFromAndWhatItCostsTheRollback: for
+// each source and whatever the file held at the start, the source's words,
+// then TurnOff and RollbackWords, the same for every one; and an empty key's
+// line while off, RollbackWords alone (D7, D8, D16).
 func TestTheMenuLineSaysWhereTheAddressCameFromAndWhatItCostsTheRollback(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 	line := func() string { return srv.consoleLANLine() }
-	listeningState(t, srv, consolelan.SourceFile, config.LANKey{State: config.LANKeyAddress, Address: testLANAddr})
-	if l := line(); !strings.Contains(l, "set in bridge.yaml (adminLANAddress)") || !strings.Contains(l, "remove the adminLANAddress line") ||
-		!strings.Contains(l, "Bridge 0.2.3 and earlier refuse this bridge.yaml while it holds the adminLANAddress line, even empty") {
-		t.Errorf("file: %q", l)
-	}
-	listeningState(t, srv, consolelan.SourceEnvironment, config.LANKey{State: config.LANKeyAbsent})
-	if l := line(); !strings.Contains(l, "set by BRIDGE_ADMIN_LAN_ADDRESS in the bridge's environment") ||
-		!strings.Contains(l, "ignore that variable, so a rollback to one of them starts with the console on this machine only") ||
-		strings.Contains(l, "refuse this bridge.yaml") {
-		t.Errorf("environment: %q", l)
-	}
-	listeningState(t, srv, consolelan.SourceBoth, config.LANKey{State: config.LANKeyEmpty})
-	if l := line(); !strings.Contains(l, "over bridge.yaml's adminLANAddress") || !strings.Contains(l, "turns the console off the home network") ||
-		!strings.Contains(l, "refuse this bridge.yaml") {
-		t.Errorf("both over an empty key: %q", l)
+	way := " " + consolelan.TurnOff() + " " + consolelan.RollbackWords
+	for _, c := range []struct {
+		source string
+		key    config.LANKey
+		where  string
+	}{
+		{consolelan.SourceFile, config.LANKey{State: config.LANKeyAddress, Address: testLANAddr}, "set in bridge.yaml (adminLANAddress)"},
+		{consolelan.SourceEnvironment, config.LANKey{State: config.LANKeyAbsent}, "set by BRIDGE_ADMIN_LAN_ADDRESS in the bridge's environment"},
+		{consolelan.SourceBoth, config.LANKey{State: config.LANKeyEmpty}, "over bridge.yaml's adminLANAddress"},
+		{consolelan.SourceBoth, config.LANKey{State: config.LANKeyNotAnAddress}, "over bridge.yaml's adminLANAddress"},
+	} {
+		listeningState(t, srv, c.source, c.key)
+		if l := line(); !strings.Contains(l, c.where+"."+way) || !strings.HasSuffix(l, way) {
+			t.Errorf("%s over a key %s: %q", c.source, c.key.State, l)
+		}
 	}
 	// Off, with an empty key at the start: the rollback sentence alone.
 	c := &consoleLAN{s: srv, plan: ConsoleLANPlan{Port: 7789, FileKey: config.LANKey{State: config.LANKeyEmpty}}}
 	st := c.base(ConsoleLANOff, "")
 	c.state.Store(&st)
 	srv.consoleLAN = c
-	if l := line(); !strings.HasPrefix(l, "Bridge 0.2.3 and earlier refuse this bridge.yaml") || strings.Contains(l, "home network at") {
+	if l := line(); l != consolelan.RollbackWords {
 		t.Errorf("off with an empty key: %q", l)
+	}
+}
+
+// TestTheMenuLineCarriesTheWayInEveryStateOfAPlanWithAnAddress: a plan with
+// an address is taken through its states, each held while the menu line is
+// read: opened before its first attempt (waiting, starting), its first
+// attempt refused (waiting, the address not on the box), listening, a
+// retirement held once its server has closed (waiting, reopening) and the
+// stop held there too (waiting, stopping). In each the line carries the
+// status words, TurnOff and RollbackWords. A server with no plan, and a plan
+// with no address, carry no status words.
+func TestTheMenuLineCarriesTheWayInEveryStateOfAPlanWithAnAddress(t *testing.T) {
+	way := consolelan.TurnOff() + " " + consolelan.RollbackWords
+	requireLine := func(t *testing.T, srv *Server, status string) {
+		t.Helper()
+		if l := srv.consoleLANLine(); !strings.HasPrefix(l, status) || !strings.HasSuffix(l, way) {
+			t.Errorf("the menu line reads %q, want %q first and the way last", l, status)
+		}
+	}
+	srv, _, _ := newTestServer(t)
+	box := newLANBox(t)
+	box.set(enTest(7, "en-test", "192.168.77.21/24"))
+	var mu sync.Mutex
+	var hold chan struct{}
+	closed := make(chan struct{}, 1)
+	seams := &ConsoleLANSeams{RetirementClosed: func() {
+		mu.Lock()
+		h := hold
+		hold = nil
+		mu.Unlock()
+		if h != nil {
+			closed <- struct{}{}
+			<-h
+		}
+	}}
+	ticked := make(chan struct{}, 4)
+	seams.Ticked = func() { ticked <- struct{}{} }
+	tick := make(chan time.Time)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	srv.PrepareConsoleLAN(ctx, testLANPlan(box, tick, seams))
+	requireLine(t, srv, "Not open on your home network yet: the bridge is starting")
+	srv.BeginConsoleLAN(ctx)
+	requireLine(t, srv, "Not open on your home network yet: "+testLANAddr+" is not on this box")
+	loop, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- srv.ServeListener(ctx, loop) }()
+	step := func() {
+		t.Helper()
+		select {
+		case tick <- time.Now():
+		case <-time.After(socketWait):
+			t.Fatal("the loop took no tick")
+		}
+	}
+	waitTicked := func() {
+		t.Helper()
+		select {
+		case <-ticked:
+		case <-time.After(socketWait):
+			t.Fatal("the loop did not finish its tick")
+		}
+	}
+	box.set(enTest(7, "en-test", testLANAddr+"/24"))
+	step()
+	waitTicked()
+	requireLine(t, srv, "Open on your home network at http://"+testLANHost)
+	// heldAt arms the next retirement to be held once its server has closed,
+	// begins it, and returns the hold's release once it is held.
+	heldAt := func(begin func()) func() {
+		t.Helper()
+		h := make(chan struct{})
+		letGo := letGoOnce(t, h)
+		mu.Lock()
+		hold = h
+		mu.Unlock()
+		begin()
+		select {
+		case <-closed:
+		case <-time.After(socketWait):
+			t.Fatal("the retirement never closed its server")
+		}
+		return letGo
+	}
+	letGo := heldAt(func() {
+		box.set(enTest(9, "en-other", testLANAddr+"/24"))
+		step()
+	})
+	requireLine(t, srv, "Not open on your home network yet: the home-network socket is being reopened")
+	letGo()
+	waitTicked()
+	step()
+	waitTicked()
+	requireLine(t, srv, "Open on your home network at http://"+testLANHost)
+	letGo = heldAt(cancel)
+	requireLine(t, srv, "Not open on your home network yet: the bridge is stopping")
+	letGo()
+	select {
+	case <-served:
+	case <-time.After(socketWait):
+		t.Fatal("the console did not stop")
+	}
+
+	none, _, _ := newTestServer(t)
+	if l := none.consoleLANLine(); l != "" {
+		t.Errorf("a server with no plan has the menu line %q", l)
+	}
+	for _, key := range []config.LANKey{{State: config.LANKeyEmpty}, {State: config.LANKeyAbsent}} {
+		addressless, _, _ := newTestServer(t)
+		addressless.PrepareConsoleLAN(context.Background(), &ConsoleLANPlan{Port: 7789, FileKey: key})
+		if l := addressless.consoleLANLine(); strings.Contains(l, "home network") {
+			t.Errorf("a plan with no address and the key %s at the start has status words: %q", key.State, l)
+		}
 	}
 }
 
