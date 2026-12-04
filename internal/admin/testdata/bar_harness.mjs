@@ -912,7 +912,7 @@ class El {
   // A focused element taken out of the document leaves the focus on the
   // body, as a browser's focus fixup does; Chromium tells it first, a
   // focusout with no element after it, from the element still in place, the
-  // focus on the body already (measured, Chrome 159: CON025).
+  // focus on the body already (measured in a browser: CON025).
   removeChild(c) {
     const d = globalThis.document;
     const had = d && c.contains(d.activeElement) ? d.activeElement : null;

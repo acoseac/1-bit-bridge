@@ -164,7 +164,7 @@ variant event's path to `rerenderView` is unchanged and not run by these cases.
 
 ### Measured in a browser
 
-In Chrome 159, a page with buttons, a link, a heading with a tabindex of -1 and a plain block in
+In a browser, a page with buttons, a link, a heading with a tabindex of -1 and a plain block in
 a `main` with none, a capture `focusin` listener on the document heard exactly one landing for
 each of Tab, Shift+Tab, a click on a link, a click on a button and a script's `focus()` on a
 button and on the heading; and none for a focused button disabled (the focus on the body about

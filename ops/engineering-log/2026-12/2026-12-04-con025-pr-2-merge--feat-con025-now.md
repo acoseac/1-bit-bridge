@@ -18,7 +18,7 @@ at 605 and 2615, this branch's; `manyAlbums` at 582, 597 and 1927, main's.
 
 ### The focus replayed on main, this branch and the merge
 
-The 25 rows of B1093's focus record, replayed in Chrome 159 at its five checkpoints (in the
+The 25 rows of B1093's focus record, replayed in a browser at its five checkpoints (in the
 handler that moved the focus, after a microtask, in the next frame's callback, a task after it,
 settled) on main (`583bf90a`), on `57bd147d` and on the merge, the page given the window's focus
 and the bridge's player answered by a stand-in. B1093's steps are unchanged but for two additions:
@@ -41,7 +41,7 @@ route), `57bd147d` and the merge are judged against the target and B1093's recor
 | 8 | A switch with Play focused; a redraw meanwhile | the empty bar: the heading (target Play); Now Playing not there | Play (the target); Now Playing the target | as `57bd147d` | better | better | same |
 | 9 | A switch through the menu lands, the reader on Output, a link, Queue, the crumb | the heading, three times (targets Output, the link, Play); no crumb on the albums | Output, the link, Play, the heading (Now Playing and the albums) | as `57bd147d` | better | better | same |
 | 10 | A switch refused or its answer lost, Play disabled | body then Play; the heading; the menu's case the target | Output, Output; Output, Output; the menu's case the target | as `57bd147d` | better | better | same |
-| 11 | Refused for no player, Stop focused | operator page: body; albums: the heading; the last step's premise not reached | operator page: body, Stop live, body (the target); albums: the heading (the target) | as main (the premise not reached), its landings as `57bd147d`'s | same | same | same |
+| 11 | Refused for no player, Stop focused | operator page: body; albums: the heading; the last step's premise not reached | operator page: body, Stop live, body (the target); albums: the heading (the target) | as main (the premise not reached), its landings as `57bd147d`'s | same, to the refusal | same, to the refusal | same, to the refusal |
 | 12 | Repaints with the album link focused | body, four times | the link (the target) | as `57bd147d` | better | better | same |
 | 13 | That link turned to words | body; Now Playing not there | the opener (the target); Now Playing: Play (the target) | as `57bd147d` | better | better | same |
 | 14 | Narrowed past 768 px, the link focused | body (both variants) | the opener (the target) | as `57bd147d` | better | better | same |
@@ -68,7 +68,43 @@ Shift+Tab in 1 (on Now Playing 17 of 18, and 1); in row 2 the bar is not shown a
 Output is drawn. Those two rows stay with B1093 and B1094. Row 11's last step brought the offer
 back as the bar harness's case did, by `sampleNow()` and then the pick, and so on main and the
 merge it reached no picked bridge, for the cause found under "Two of the claim's cases" below; its
-landing is the target's on all three.
+landing is the target's on all three. With the offer back by a frame, the step is measured under
+"Row 11's last step (round 9)" below.
+
+#### Row 11's last step (round 9)
+
+Measured on main `e274e26e` and on the PR's merge into it, `e251b105`, built here from its two
+parents (`e274e26e` and `8f71e585` merge cleanly; the console's scripts are `8f71e585`'s), in the
+bar harness case's order: the bar on the bridge's player at revision 3, playing; Stop focused, and
+the switch to this browser started by the output's own pick, by program; before its answer, Stop
+disabled, the focus on the body and Stop's `data-refocus="1"` on both builds and pages; the switch
+refused for no player offered (409 `player_not_offered`), this browser's queue empty; then a frame
+of revision 6, the pick of the bridge by program and a frame of revision 7, nothing focused by
+script after Stop. Three replays a build and page; every cell held at all five checkpoints, in all
+three:
+
+| Build | Page | The refusal | Stop's claim | Revision 6 | The pick | Revision 7 | Target |
+|---|---|---|---|---|---|---|---|
+| `e274e26e` | the operator page | the body, the bar hidden whole | standing | the body | Stop, from the handler on | Stop | the body: missed |
+| `e274e26e` | the albums | the heading, the bar hidden whole | standing | the heading | the heading | the heading | the heading: met |
+| `e251b105` | the operator page | the body, the bar hidden whole | cleared | the body | the body | the body | the body: met |
+| `e251b105` | the albums | the heading, the bar hidden whole | cleared | the heading | the heading | the heading | the heading: met |
+
+The pick, not the revision-7 frame, makes Stop live again: with this browser's queue empty it makes
+the bridge the output at once and sends nothing (`output.js` 1196-1202), and the frame repaints.
+Every build and page ends with the bar on the bridge, Stop shown and enabled. On main's operator
+page Stop's claim, never cleared, is given back by `setDisabled` as the pick enables Stop with the
+focus on the body; on main's albums the same enabling spends it, the focus being on the heading,
+which route() gave it at the refusal.
+
+The reach from the settled landing, one fresh replay a key, is the same on both builds (Tab, then
+Shift+Tab: the presses to Play, named Pause, to Stop and to Output; the cycle): the operator page
+51, 53 and 4, then 2, 53 and 49, a cycle of 53; the albums 14, 16 and 20, then 31, 29 and 25, a
+cycle of 44. From the body on the merge's operator page the keys start where Stop was, as they do
+from main's Stop.
+
+The last step's verdict, the merge against main, outside the totals: better (the operator page's
+body where main lands on Stop; the albums the same).
 
 ### One rules entry moved
 
@@ -166,7 +202,7 @@ folds neither. B1096's ten suites, three runs: 30 PASS lines, each name three ti
 
 ### Not measured
 
-Row 11's last step in a browser with the offer back by a frame: the replays ran the case's old
-steps, which on main and the merge reach no picked bridge; the bar harness's case covers it now.
-Row 25's state, its page not restored from the back/forward cache (no-store pages). The rows in
-any browser but Chrome 159.
+Row 11's last step on `583bf90a` and `62341593`, whose replays reached no picked bridge
+(`57bd147d`'s reached it by its `GET now`): it is measured on `e274e26e` and `e251b105` instead,
+under "Row 11's last step (round 9)". Row 25's state, its page not restored from the back/forward
+cache (no-store pages). The rows in any other browser.
