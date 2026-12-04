@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/acoseac/1-bit-bridge/internal/consolelan"
 )
 
 // lanSecret is planted in every refused value that can carry it, so a
@@ -250,22 +252,39 @@ func TestAnAliasedLANAddressLoadsAndKeepsItsSource(t *testing.T) {
 }
 
 // TestTheConfigExampleSaysWhatTheKeyCostsTheRollback: the example's block for
-// the field carries §2.7's sentence (D8).
+// the field carries §2.7's sentence as bridge init says it
+// (consolelan.RollbackWarning, D8); its text from "To close that socket" up to
+// that sentence is the pointer alone, to the way bridge doctor's console-lan
+// line gives on every run and the console's menu gives while the socket is
+// open or waiting, with no step of its own; and each of its two sites that
+// name every definition, the rollback paragraph at its head and the field's,
+// names them in one wording.
 func TestTheConfigExampleSaysWhatTheKeyCostsTheRollback(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "config", "bridge.yaml.example"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := strings.Join(strings.Fields(strings.ReplaceAll(string(raw), "#", " ")), " ")
-	for _, want := range []string{
-		"adminLANAddress",
-		"While this key is in the file, even empty, bridge 0.2.3 and earlier refuse the file: an update's automatic rollback to one of them is not made, and one installed by hand will not start.",
-		"Remove the whole line before you go back to one.",
-		"BRIDGE_ADMIN_LAN_ADDRESS instead costs no rollback: earlier versions ignore it and keep the console on this machine.",
-		"no password",
-	} {
+	for _, want := range []string{consolelan.RollbackWarning, "no password"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the example does not say %q", want)
+		}
+	}
+	const pointer = "To close that socket, follow the steps bridge doctor's console-lan line gives on every run, " +
+		"which the console's menu also gives while the socket is open or waiting."
+	if i := strings.Index(text, "To close that socket"); i < 0 {
+		t.Errorf("the example does not say %q", pointer)
+	} else if j := strings.Index(text[i:], "Bridge 0.2.3 and earlier refuse"); j < 0 {
+		t.Errorf("the example says nothing of the rollback after %q", "To close that socket")
+	} else if span := strings.TrimSpace(text[i : i+j]); span != pointer {
+		t.Errorf("the example's way to close the socket is %q, want the pointer alone, %q", span, pointer)
+	}
+	if n := strings.Count(text, ", a merged (<<) one and an empty one included"); n != 2 {
+		t.Errorf("the example names every definition in one wording %d times, want 2 (the head and the rollback)", n)
+	}
+	for _, gone := range []string{"Remove the whole line", "Remove each one you set before", "Leave it unset for loopback alone"} {
+		if strings.Contains(text, gone) {
+			t.Errorf("the example still says %q", gone)
 		}
 	}
 }

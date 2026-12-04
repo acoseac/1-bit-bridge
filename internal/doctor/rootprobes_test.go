@@ -335,7 +335,7 @@ func runCheckNames() []string {
 	return []string{
 		"platform", "config-file", "config-dir", "tls-cert", "tls-cert-sans",
 		"pairing-url",
-		"port-api", "port-admin",
+		"port-api", "port-admin", "console-lan",
 		"library-roots", "service-manager", "browser-opener",
 		watchLimitRow, "audio-toolchain", "flac-32-bit", "dsd-render-toolchain",
 		"fingerprint-toolchain", "log-file-size", "sidecar-paths",

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/acoseac/1-bit-bridge/internal/config"
+	"github.com/acoseac/1-bit-bridge/internal/consolelan"
 )
 
 // bridge init's --admin-lan-address (backlog B989, the plan's §2.5 items 4
@@ -83,7 +84,8 @@ func TestInitWritesTheLANAddressItIsGiven(t *testing.T) {
 	for _, want := range []string{
 		"Home network: http://192.168.1.20:7811/ (no password: anyone on your network can use it)",
 		"with no password and over plain HTTP",
-		"bridge 0.2.3 and earlier refuse the file",
+		"adminLANAddress: " + consolelan.RollbackWarning,
+		"  " + consolelan.RollbackWords,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("init did not say %q", want)
@@ -148,7 +150,7 @@ type saveWatch struct {
 }
 
 func (w *saveWatch) Write(p []byte) (int, error) {
-	if !w.sentence && strings.Contains(string(p), "bridge 0.2.3 and earlier refuse the file") {
+	if !w.sentence && strings.Contains(string(p), consolelan.RollbackWarning) {
 		w.sentence = true
 		w.atSentence, _ = os.ReadFile(w.path)
 		w.beforeSave = !w.saved

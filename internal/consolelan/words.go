@@ -3,6 +3,7 @@ package consolelan
 import (
 	"net"
 	"net/netip"
+	"runtime"
 	"strconv"
 )
 
@@ -174,58 +175,61 @@ func ReasonHint(reason, iface string) string {
 	return "see the bridge's log"
 }
 
-// SourceWords are where the address came from at the start, and what
-// clears it, in one wording for both doctors, the console's line and the
-// banner (the plan's §2.6). For "both", the file's key at the start says
-// what unsetting the variable alone does; fileAddr is the file's own
-// address where the key held one.
-func SourceWords(source, fileKey, fileAddr string) (where, clear string) {
+// SourceWords are where the address came from at the start, in one wording
+// for both doctors, the console's line and the banner (the plan's §2.6).
+func SourceWords(source string) string {
 	switch source {
 	case SourceFile:
-		return "set in bridge.yaml (adminLANAddress)",
-			"to turn it off, remove the adminLANAddress line from bridge.yaml, the key itself, and restart"
+		return "set in bridge.yaml (adminLANAddress)"
 	case SourceEnvironment:
-		return "set by BRIDGE_ADMIN_LAN_ADDRESS in the bridge's environment",
-			"to turn it off, unset BRIDGE_ADMIN_LAN_ADDRESS where the service is started " +
-				"(the systemd unit's Environment= or EnvironmentFile=, launchd's EnvironmentVariables, " +
-				"the container's -e or Compose's environment:) and restart; a variable set to the empty string sets nothing"
+		return "set by BRIDGE_ADMIN_LAN_ADDRESS in the bridge's environment"
 	case SourceBoth:
-		where = "set by BRIDGE_ADMIN_LAN_ADDRESS in the bridge's environment, over bridge.yaml's adminLANAddress"
-		clear = "to turn it off, unset BRIDGE_ADMIN_LAN_ADDRESS where the service is started and remove the adminLANAddress line from bridge.yaml, then restart"
-		switch fileKey {
-		case FileKeyAddress:
-			clear += "; unsetting the variable alone opens the console at bridge.yaml's address"
-			if fileAddr != "" {
-				clear += ", " + fileAddr + ","
-			}
-			clear += " at the next start"
-		case FileKeyEmpty:
-			clear += "; unsetting the variable alone turns the console off the home network at the next start; " +
-				"bridge.yaml's empty adminLANAddress line still costs the rollback: remove it"
-		case FileKeyNotAnAddress:
-			clear += "; unsetting the variable alone makes the next start refuse bridge.yaml: its adminLANAddress does not read as an address"
-		}
-		return where, clear
+		return "set by BRIDGE_ADMIN_LAN_ADDRESS in the bridge's environment, over bridge.yaml's adminLANAddress"
 	}
-	return "", ""
+	return ""
+}
+
+// definitions is what both TurnOff and RollbackWords say to remove.
+const definitions = "every definition of adminLANAddress, a merged (<<) one and an empty one included"
+
+// TurnOff is the one way to close the console's home-network socket, the
+// same wherever it is shown and built from nothing read: the files it names
+// are every place this platform's start without --config looks
+// (cmd/bridge's configSearchPaths over packaging.DefaultConfigDir).
+func TurnOff() string {
+	dir := "$XDG_CONFIG_HOME/1-bit-bridge/bridge.yaml, or ~/.config/1-bit-bridge/bridge.yaml where its XDG_CONFIG_HOME is unset or empty"
+	switch runtime.GOOS {
+	case "darwin":
+		dir = "~/Library/Application Support/1-bit-bridge/bridge.yaml"
+	case "windows":
+		dir = `%LOCALAPPDATA%\1-bit-bridge\bridge.yaml, or %USERPROFILE%\AppData\Local\1-bit-bridge\bridge.yaml where its LOCALAPPDATA is unset or empty`
+	}
+	return "To close the console's home-network socket, which adminLANAddress or BRIDGE_ADMIN_LAN_ADDRESS opens with no password: " +
+		"1) Remove " + definitions + ", from the bridge.yaml the service starts with: the file its --config names, or, for a service " +
+		"started without --config, each of these that exists: ./bridge.yaml in the working directory it starts in, and, in the config " +
+		"directory of the user it runs as, " + dir + ". A backup restored later brings back whatever its bridge.yaml held. " +
+		"2) Unset BRIDGE_ADMIN_LAN_ADDRESS wherever the service's environment sets it (a systemd unit's Environment= or " +
+		"EnvironmentFile=, or a container's -e, for example); a variable set to the empty string sets nothing. 3) Where the " +
+		"service's definition was edited and its manager needs a separate reload, have it read the definition again before the " +
+		"restart, for example systemctl --user daemon-reload for a systemd user unit. Restart the " +
+		"service so that it starts from that file and that environment; where a restart keeps the environment it had (a " +
+		"container's restart does, for one), start the service anew instead (re-create the container). 4) Check it: on the " +
+		"bridge's own machine, load its console afresh, with the browser's reload or in a new tab, not through a link inside the " +
+		"console; open the menu (its Menu button) if it is collapsed, find the line \"bridge … · protocol v…\" and read what is " +
+		"directly below it: neither \"Open on your home network\" nor \"Not open on your home network yet\" may be there. That " +
+		"shows only that this bridge, as restarted, holds no console socket opened by adminLANAddress or BRIDGE_ADMIN_LAN_ADDRESS, " +
+		"the one that answers with no password; it says nothing of another bridge process."
 }
 
 // RollbackWords is the rollback the key costs, for the console's line and
 // the banner (the plan's §2.7).
-const RollbackWords = "bridge 0.2.3 and earlier refuse this bridge.yaml while it holds the adminLANAddress line, even empty: " +
-	"remove the line before you go back to one"
-
-// EnvironmentRollbackWords is the variable's case, said where the source is
-// the environment alone.
-const EnvironmentRollbackWords = "set by BRIDGE_ADMIN_LAN_ADDRESS: bridge 0.2.3 and earlier ignore that variable, " +
-	"so a rollback to one of them starts with the console on this machine only"
+const RollbackWords = "Bridge 0.2.3 and earlier refuse a bridge.yaml that defines adminLANAddress in any way: before you go back to one of " +
+	"them, remove " + definitions + "."
 
 // RollbackWarning is what bridge init says before it saves a file with the
 // key, and the config example's sentence (the plan's §2.7, D15).
-const RollbackWarning = "While this key is in the file, even empty, bridge 0.2.3 and earlier refuse the file: " +
-	"an update's automatic rollback to one of them is not made, and one installed by hand will not start. " +
-	"Remove the whole line before you go back to one. BRIDGE_ADMIN_LAN_ADDRESS instead costs no rollback: " +
-	"earlier versions ignore it and keep the console on this machine."
+const RollbackWarning = RollbackWords + " Over such a file an update's automatic rollback to one of them is not made, and one " +
+	"installed by hand will not start. BRIDGE_ADMIN_LAN_ADDRESS instead costs no rollback: earlier versions ignore it."
 
 // NoLoginWords is what the posture opens, said by bridge init before it
 // saves and in the doctor's line.
@@ -233,8 +237,8 @@ const NoLoginWords = "the console then also answers on the home network, with no
 	"anyone on that network can watch it and change the bridge's settings, music and devices"
 
 // Line is the console's menu line for st (the plan's §5.1), "" for none:
-// the posture's words, the source's and what clears it, and the rollback
-// sentence where the file held the key at the start.
+// for a socket that listens or waits, its words, the source's, TurnOff and
+// RollbackWords; for any other, RollbackWords where the file held the key at the start.
 func Line(st State, port int) string {
 	var out string
 	switch st.State {
@@ -248,25 +252,13 @@ func Line(st State, port int) string {
 		out += ". Until then this console answers on this machine only."
 	}
 	if out != "" {
-		if where, clear := SourceWords(st.Source, st.FileKeyAtBoot, st.FileAddressAtBoot); where != "" {
-			out += " It is " + where + "; " + clear + "."
+		if where := SourceWords(st.Source); where != "" {
+			out += " It is " + where + "."
 		}
-		if st.Source == SourceEnvironment && !st.KeyInFile() {
-			out += " " + upperFirst(EnvironmentRollbackWords) + "."
-		}
+		return out + " " + TurnOff() + " " + RollbackWords
 	}
 	if st.KeyInFile() {
-		if out != "" {
-			out += " "
-		}
-		out += upperFirst(RollbackWords) + "."
+		return RollbackWords
 	}
 	return out
-}
-
-func upperFirst(s string) string {
-	if s == "" || s[0] < 'a' || s[0] > 'z' {
-		return s
-	}
-	return string(s[0]-'a'+'A') + s[1:]
 }

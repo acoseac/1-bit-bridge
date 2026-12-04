@@ -6735,7 +6735,9 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		// the port checks from knowledge rather than a bind probe that
 		// can only fail against our own listeners.
 		DoctorRun: adminDoctorRunnerForServing(absCfgPath, ownedListenPorts(cfg), checklistDoctorChecks(checklistSrc), doctorDAC, hostLogs(),
-			func() admin.ConsoleLANState { return consoleLANServer.Load().ConsoleLAN() },
+			func() (admin.ConsoleLANState, int) {
+				return consoleLANServer.Load().ConsoleLAN(), consoleLANPortOf(cfg)
+			},
 			// The direct-media state serve's own reader publishes, beside the
 			// settings it started with, judged when the console asks
 			// (backlog B1004 PR 3a).

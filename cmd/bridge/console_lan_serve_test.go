@@ -51,6 +51,9 @@ type serveBox struct {
 	// gate, set before serve starts and never after, holds the bind in the
 	// listen seam until it is let go (backlog B1047).
 	gate *listenGate
+	// bindErr, set before serve starts and never after, is every bind's
+	// answer where it is not nil.
+	bindErr error
 }
 
 // listenGate holds the box's bind at one point of its listen seam, outside
@@ -150,6 +153,9 @@ func (b *serveBox) seams(tick <-chan time.Time) consoleLANSeams {
 			}
 		},
 		listen: func(ctx context.Context, lc *net.ListenConfig, network, address string) (net.Listener, error) {
+			if b.bindErr != nil {
+				return nil, b.bindErr
+			}
 			real, err := lc.Listen(ctx, "tcp4", "127.0.0.1:0")
 			if err != nil {
 				return nil, err
@@ -818,7 +824,7 @@ func TestALANSocketThatDoesNotBindIsNoFailedStart(t *testing.T) {
 
 // TestRemovingTheKeyLeavesTheVariablesListenerAndTheDoctorSaysSo: serve with
 // the variable and a file without the key listens, source environment, and
-// the console's doctor names the variable and what clears it (D7).
+// the console's doctor names the variable and gives TurnOff (D7).
 func TestRemovingTheKeyLeavesTheVariablesListenerAndTheDoctorSaysSo(t *testing.T) {
 	t.Setenv("BRIDGE_ADMIN_LAN_ADDRESS", serveLANAddr)
 	adminLn := holdAdmin(t)
@@ -832,7 +838,7 @@ func TestRemovingTheKeyLeavesTheVariablesListenerAndTheDoctorSaysSo(t *testing.T
 		t.Fatalf("state %+v", st)
 	}
 	if _, line := consoleDoctorLine(t, s, "console-lan"); !strings.Contains(line, "set by BRIDGE_ADMIN_LAN_ADDRESS in the bridge's environment") ||
-		!strings.Contains(line, "unset BRIDGE_ADMIN_LAN_ADDRESS where the service is started") {
+		!strings.Contains(line, consolelan.TurnOff()) {
 		t.Errorf("the console's doctor: %q", line)
 	}
 }
@@ -903,7 +909,8 @@ func TestBridgeDoctorReadsTheRunningBridgesConsole(t *testing.T) {
 	defer s.stop(t)
 	waitLANState(t, s, "listening", lanListening)
 	status, line := runDoctorJSON(t, cfg, "console-lan")
-	if status != "warn" || !strings.Contains(line, "http://"+serveLANAddr+":"+port) || !strings.Contains(line, "eth-test") {
+	if status != "warn" || !strings.Contains(line, "http://"+serveLANAddr+":"+port) || !strings.Contains(line, "eth-test") ||
+		!strings.Contains(line, consolelan.TurnOff()) {
 		t.Fatalf("bridge doctor's console-lan: %s %q", status, line)
 	}
 	if status, line := runDoctorJSON(t, cfg, "console-lan-rollback"); status != "warn" || !strings.Contains(line, "0.2.3 and earlier refuse this file") {
@@ -912,13 +919,16 @@ func TestBridgeDoctorReadsTheRunningBridgesConsole(t *testing.T) {
 }
 
 // TestUnsettingTheVariableMakesTheFilesAddressTheOneServed: a file with A and
-// a variable with A2 binds A2, source both; restarted without the variable
-// it binds A, source file; the line said so before (D14).
+// a variable with A2 binds A2, source both, and the console's doctor gives
+// TurnOff and says nothing of what one step alone does; started again without
+// the variable, on an admin socket of its own (BRIDGE_ADMIN_ADDRESS), it binds
+// A, source file (D14).
 func TestUnsettingTheVariableMakesTheFilesAddressTheOneServed(t *testing.T) {
 	const a2 = "192.168.88.30"
 	dir := t.TempDir()
 	adminLn := holdAdmin(t)
-	cfg := writeConsoleLANConfig(t, dir, adminLn.Addr().String(), "adminLANAddress: \""+serveLANAddr+"\"\n")
+	t.Setenv("BRIDGE_ADMIN_ADDRESS", adminLn.Addr().String())
+	cfg := writeConsoleLANConfig(t, dir, "127.0.0.1:7789", "adminLANAddress: \""+serveLANAddr+"\"\n")
 	t.Setenv("BRIDGE_ADMIN_LAN_ADDRESS", a2)
 	box := newServeBox(serveLANAddr+"/24", a2+"/24")
 	s := startLANServe(t, cfg, adminLn, box)
@@ -928,16 +938,14 @@ func TestUnsettingTheVariableMakesTheFilesAddressTheOneServed(t *testing.T) {
 	if st.Address != a2 || st.Source != consolelan.SourceBoth || st.FileAddressAtBoot != serveLANAddr {
 		t.Fatalf("with the variable: %+v", st)
 	}
-	if _, line := consoleDoctorLine(t, s, "console-lan"); !strings.Contains(line, "opens the console at bridge.yaml's address, "+serveLANAddr+",") {
-		t.Errorf("the line did not say what unsetting the variable does: %q", line)
+	if _, line := consoleDoctorLine(t, s, "console-lan"); !strings.Contains(line, consolelan.TurnOff()) ||
+		strings.Contains(line, "alone") || strings.Contains(line, "next start") {
+		t.Errorf("the console's doctor does not give the way alone: %q", line)
 	}
 	s.stop(t)
 	t.Setenv("BRIDGE_ADMIN_LAN_ADDRESS", "")
-	adminLn2, err := net.Listen("tcp4", adminLn.Addr().String())
-	if err != nil {
-		t.Skipf("the admin port could not be bound again: %v", err)
-	}
-	t.Cleanup(func() { _ = adminLn2.Close() })
+	adminLn2 := holdAdmin(t)
+	t.Setenv("BRIDGE_ADMIN_ADDRESS", adminLn2.Addr().String())
 	s2 := startLANServe(t, cfg, adminLn2, newServeBox(serveLANAddr+"/24", a2+"/24"))
 	defer s2.stop(t)
 	// The second boot's address and source are its plan's from the start:
@@ -950,7 +958,7 @@ func TestUnsettingTheVariableMakesTheFilesAddressTheOneServed(t *testing.T) {
 
 // TestAnEmptyKeyIsReportedAsCostingTheRollback: a file with an empty key
 // opens no LAN socket, /api/console reports the key at boot, empty, and the
-// console's doctor's rollback line says to remove the line (D16).
+// console's doctor's rollback line gives RollbackWords (D16).
 func TestAnEmptyKeyIsReportedAsCostingTheRollback(t *testing.T) {
 	// The case is the file's empty key alone: a variable the test's own
 	// environment sets would be the address served.
@@ -973,8 +981,8 @@ func TestAnEmptyKeyIsReportedAsCostingTheRollback(t *testing.T) {
 	if box.count() != 0 {
 		t.Fatal("an empty key opened a LAN socket")
 	}
-	if status, line := consoleDoctorLine(t, s, "console-lan-rollback"); status != "warn" || !strings.Contains(line, "holds adminLANAddress, empty") ||
-		!strings.Contains(line, "remove the whole adminLANAddress line") {
+	if status, line := consoleDoctorLine(t, s, "console-lan-rollback"); status != "warn" || !strings.Contains(line, "defines adminLANAddress") ||
+		!strings.Contains(line, consolelan.RollbackWords) {
 		t.Fatalf("the console's doctor: %s %q", status, line)
 	}
 	if status, _ := runDoctorJSON(t, cfg, "console-lan-rollback"); status != "warn" {
@@ -984,8 +992,8 @@ func TestAnEmptyKeyIsReportedAsCostingTheRollback(t *testing.T) {
 
 // TestAVariableOverAnEmptyKeyIsBothAndCostsTheRollback: an empty key with
 // the variable set binds the variable's address, source both, the file's key
-// empty at boot; the line says unsetting the variable turns the console off
-// the home network and that the line costs the rollback (F7).
+// empty at boot; the line gives TurnOff and RollbackWords, and the rollback
+// line warns (F7).
 func TestAVariableOverAnEmptyKeyIsBothAndCostsTheRollback(t *testing.T) {
 	t.Setenv("BRIDGE_ADMIN_LAN_ADDRESS", serveLANAddr)
 	adminLn := holdAdmin(t)
@@ -999,8 +1007,7 @@ func TestAVariableOverAnEmptyKeyIsBothAndCostsTheRollback(t *testing.T) {
 	if st.State != consolelan.StateListening || st.Source != consolelan.SourceBoth || st.FileKeyAtBoot != consolelan.FileKeyEmpty {
 		t.Fatalf("state %+v", st)
 	}
-	if _, line := consoleDoctorLine(t, s, "console-lan"); !strings.Contains(line, "turns the console off the home network") ||
-		!strings.Contains(line, "still costs the rollback") {
+	if _, line := consoleDoctorLine(t, s, "console-lan"); !strings.Contains(line, consolelan.TurnOff()+" "+consolelan.RollbackWords) {
 		t.Errorf("the console's doctor: %q", line)
 	}
 	if status, _ := consoleDoctorLine(t, s, "console-lan-rollback"); status != "warn" {
@@ -1024,25 +1031,24 @@ func TestTheConsoleNamesTheBootFilesAddressBesideTheEffectiveOne(t *testing.T) {
 	// The fields asserted are the plan's from the start, but the bind's log
 	// line and the banner, which the search below reads, come once the
 	// attempt has answered, and the banner writes its lines one at a time: the
-	// wait is for the bind, then for the banner's second complete line, the one
-	// a key in the file adds, whatever it says, so a line that is not the
-	// rollback sentence fails at its words and at the search below, never in
-	// the wait (backlog B1047).
+	// wait is for the bind, then for the banner's third complete line,
+	// whatever it says, so lines that are not the ones asserted fail at their
+	// words and at the search below, never in the wait (backlog B1047).
 	waitLANState(t, s, "listening", lanListening)
-	second := waitLANStdout(t, s, "second home-network banner line", func(out string) (string, bool) {
+	after := waitLANStdout(t, s, "third home-network banner line", func(out string) (string, bool) {
 		var lines []string
 		for _, line := range strings.SplitAfter(out, "\n") {
 			if strings.HasPrefix(line, "Home network: ") && strings.HasSuffix(line, "\n") {
 				lines = append(lines, strings.TrimSuffix(line, "\n"))
 			}
 		}
-		if len(lines) < 2 {
+		if len(lines) < 3 {
 			return "", false
 		}
-		return lines[1], true
+		return strings.Join(lines[1:], "\n"), true
 	})
-	if want := "Home network: " + consolelan.RollbackWords; second != want {
-		t.Errorf("the banner's second home-network line is %q, want %q", second, want)
+	if want := "Home network: " + consolelan.TurnOff() + "\nHome network: " + consolelan.RollbackWords; after != want {
+		t.Errorf("the banner's home-network lines after the first are %q, want %q", after, want)
 	}
 	// The reads below go on lanWaitContext, so none outlasts serve's give-up or
 	// its exit (backlog B1047). The answer is searched as the console sent it,
