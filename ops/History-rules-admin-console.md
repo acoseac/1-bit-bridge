@@ -299,3 +299,38 @@
   `TestTheAlbumAndArtistViewsLetTheirVariantPanelRedrawInPlace` the shipped
   views: a panel that can redraw and is never handed the fetch falls back to
   the re-render without a word.
+
+- **…and a page that redraws after a save reads what it draws from the
+  server, never the page seed** (2026-09-28, backlog B35). The Smart mixes
+  page drew its off state from `seed.mixesEnabled`, read once per page load,
+  and handed its tray no `onSaved`, so after its own gear saved the switch
+  on the page said "Smart mixes are off" beside "Saved.", and the player's
+  own navigation back to it said it again, until a reload (seen in a
+  browser). The seed is read once per page load and neither a save nor the
+  player's navigation reloads it, so **nothing a gear on a player page can
+  save belongs in it**. `GET /api/player/mixes` answers `enabled` per
+  request, and `managed` when the control plane owns the switch, so the off
+  state points at the gear only where the gear can turn it on. The page
+  redraws for `smartPlaylistsEnabled` alone, and IN PLACE: toolbar and tray
+  are built once per route, the redraw repaints the view and the bar ahead
+  of the gear, and is refused once the route has moved on, so the tray and
+  its "Saved." survive, as the variant panel's do since 2026-09-29 (its
+  bullet, above). **The player also drops the
+  trays' shared settings snapshot on every route**
+  (`BridgeFeatureTray.invalidate`, from boot.js's `route()`), the drop an
+  operator page gets from its page init, which the player never runs: a
+  player tray showed a switch as it was at page load, beside a view that
+  now reads the server fresh.
+  `TestTheSmartMixesPageRedrawsInPlaceAfterItsGearSavesTheSwitch` runs the
+  shipped view under node; `TestThePlayerRouteDropsTheTraySnapshot` pins
+  the drop structurally, since `route()` cannot run without booting the
+  player. **A drop also discards the answer to a request made before it**
+  (the review on #1088): `invalidateTraySettings` nulled the promise and
+  left the request running, so its answer still became the snapshot, over
+  a newer answer or in place of the one the new page waited for, and its
+  failure dropped the newer request. In a browser, with the older answer
+  held back: the Jobs page's Smart mixes switch rendered off at the next
+  tray sync while the server held on. `traySettingsSnapshot` caches an
+  answer, and drops a failed request, only while its request is still
+  `traySettingsPromise`
+  (`TestADroppedTraySnapshotIsNotCachedWhenItsAnswerArrives`).

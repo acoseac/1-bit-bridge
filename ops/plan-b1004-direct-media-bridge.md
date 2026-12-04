@@ -1525,6 +1525,28 @@ the migration out of `local` (§4.2), all three written by the control plane alo
   places no hold: nothing stops minting or reaches the media host for it, and the bridge, which
   evaluates no threshold, refuses nothing for it (§1).
 
+### 7.7 The hosted-tenant library hold: a standing condition of the handoff (PR 3h)
+
+PR 3h holds a hosted tenant's whole library on disk under `directMedia.hostedTenant`
+(`BRIDGE_DIRECT_MEDIA_HOSTED_TENANT`, off by default, set by the tenant deployment alone): every
+byte request but a routed track's is judged by the library hold first, a lapse alone refusing
+playback and admitting an export, and neither the DLNA listener nor the loopback track route starts
+(`.claude/rules/direct-media.md`). That enforcement is the bridge's alone, and only while the switch
+is on: a serve without it, a rollback to a release before PR 3h among them, makes no guard where
+direct media and the mirror are off, and serves a held library's files from disk again. So the
+handoff to the control plane carries a standing condition from a hosted library's first activation
+on, with no control-plane code in PR 3h:
+
+- **After activation, a rollout or a rollback that leaves any serving hosted instance without
+  enforcement is refused**: a release without PR 3h, or a unit without the switch, for any hosted
+  tenant.
+- **The refund drill through PR 3h and the app's gate, from a cold app, stays the activation gate.**
+- **Until PR 3h runs on the tenant fleet with the switch on and a fresh, trusted hold file**, no
+  `lapsed` hold is placed on a hosted library, queued and retried commands included, and a deploy
+  check fails on a hosted tenant's switch before PR 3h or on a `lapsed` hosted hold file.
+- **Each change of the hold's state or reasons moves its epoch by exactly one**: the bridge reads a
+  larger step as a change no poll saw, which cuts every export in flight.
+
 ## 8. What this plan does not do
 
 - No code, no served route, no change to `PROTOCOL.md` (§3.1 is its draft), no rules file and no log

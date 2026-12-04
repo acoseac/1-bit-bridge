@@ -4,7 +4,7 @@ import "sync"
 
 // PollSignal tells whoever waits on it that a poll of the Reader published a
 // snapshot: the Reader fires it inside Poll, once the snapshot is stored,
-// and every eligible body's renewer waits on it to extend its write deadline
+// and every held body's renewer waits on it to extend its write deadline
 // at each confirming poll (Guard). A broadcast that never blocks the poll:
 // each firing closes the channel every waiter holds and opens the next, so
 // one slow transfer never stalls a confirmation. The zero value is ready.

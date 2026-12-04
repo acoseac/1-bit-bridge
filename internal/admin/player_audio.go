@@ -432,6 +432,7 @@ func (s *Server) servePlayerBytes(w http.ResponseWriter, r *http.Request, downlo
 	// and the path of the one resolution above, before any header.
 	w, end, admitted := s.admitPlayerBytes(w, r, directmedia.Request{
 		Rendition: variantID != "", Path: abs, Size: serveInfo.Size(), MTimeNs: serveInfo.ModTime().UnixNano(),
+		Export: download,
 	})
 	if !admitted {
 		return
@@ -535,9 +536,10 @@ func (s *Server) serveRoutedAudio(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	ct := playerContentType(path.Ext(rel))
-	// While direct media is on the relay alone goes through the writer that
+	// While a guard is wired the relay alone goes through the writer that
 	// counts it, non_r2_source, and the upstream's own error headers are
-	// taken off it; the refusal below is written as it was.
+	// taken off it; the refusal below is written as it was. It carries no
+	// intent: a routed track is never held, and no variant is ever routed.
 	relay, end, _ := s.admitPlayerBytes(w, r, directmedia.Request{Routed: true})
 	defer end()
 	wrapped := &routedAudioWriter{ResponseWriter: relay, contentType: ct, stripErrorHeaders: s.deps.DirectMedia != nil}
@@ -564,8 +566,8 @@ type routedAudioWriter struct {
 	wroteHeader  bool
 	rangeHonored bool
 	// stripErrorHeaders takes an upstream's X-Onebit-Error-Code and
-	// X-Onebit-Error-Scope off its relayed answer, while direct media is
-	// on: a client never reads an upstream's library hold as this
+	// X-Onebit-Error-Scope off its relayed answer, while a guard is
+	// wired: a client never reads an upstream's library hold as this
 	// bridge's.
 	stripErrorHeaders bool
 }

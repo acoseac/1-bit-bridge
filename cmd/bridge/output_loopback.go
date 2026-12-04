@@ -23,9 +23,10 @@ import (
 // checklist's Music line says what to do, rather than a bind and a warning
 // on every /v1/health poll.
 type outputLoopback struct {
-	srv  *dlna.LoopbackServer
-	log  *slog.Logger
-	port int
+	srv    *dlna.LoopbackServer
+	log    *slog.Logger
+	port   int
+	hosted bool
 
 	mu      sync.Mutex
 	tried   bool
@@ -45,6 +46,10 @@ type outputLoopbackWiring struct {
 	Enabled func() bool
 	Port    int
 	Logger  *slog.Logger
+	// Hosted is the boot snapshot's directMedia.hostedTenant (B1004 PR 3h):
+	// the route serves the library outside the byte routes' guard, so it
+	// never starts while the hosted tenant's library is held whole.
+	Hosted bool
 }
 
 func newOutputLoopback(w outputLoopbackWiring) *outputLoopback {
@@ -57,17 +62,19 @@ func newOutputLoopback(w outputLoopbackWiring) *outputLoopback {
 		srv: dlna.NewLoopbackServer(dlna.LoopbackConfig{
 			Library: w.Library, Roots: w.Roots, Enabled: w.Enabled, Port: w.Port, Logger: log,
 		}),
-		log:  log,
-		port: w.Port,
+		log:    log,
+		port:   w.Port,
+		hosted: w.Hosted,
 	}
 }
 
-// ensureStarted starts the route once. It is the gate's OnActive, called
-// on every true answer, so after the first call it costs a lock.
+// ensureStarted starts the route once, and never under the hosted switch.
+// It is the gate's OnActive, called on every true answer, so after the
+// first call it costs a lock.
 func (o *outputLoopback) ensureStarted() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.tried || o.stopped {
+	if o.tried || o.stopped || o.hosted {
 		return
 	}
 	o.tried = true

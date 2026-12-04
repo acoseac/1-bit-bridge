@@ -38,21 +38,24 @@ const metricsSocketSetting = "directMedia.metricsSocket"
 const directMediaInstanceFile = "direct-media-instance"
 
 // startDirectMedia starts serve's direct-media state from the boot snapshot
-// cfg where directMedia.enabled or mirror.enabled is on (serve reads the
-// settings once, as it starts): it says which settings cannot run, by their
+// cfg where directMedia.enabled, mirror.enabled or directMedia.hostedTenant
+// is on (serve reads the settings once, as it starts): it says which settings cannot run, by their
 // paths and never their values, and whose the state's owners are, reads the
 // state once, before any listener accepts, and polls it on serve's context
 // on a goroutine of its own, which stop, the teardown's, ends and joins
-// within the shutdown grace. With both off it starts nothing and returns a
+// within the shutdown grace. With all three off it starts nothing and returns a
 // nil reader. Where directMedia.enabled is on (PR 3b) it also makes the
 // metrics socket, before that first reading, so the reading asks whether it
 // serves, and the guard the byte routes ask, both stopped by stop; with it
-// off the guard is nil and the byte routes answer as before. The socket's
+// off the guard is nil and the byte routes answer as before, but where
+// directMedia.hostedTenant is on (PR 3h), whose guard holds the whole
+// library: a hold-only one, its poll signal beside it, with no counters
+// and no metrics socket. The socket's
 // start records the start's instance in the data dir, 0600 and replaced
 // whole, before it binds, and only where serve holds the data dir's lock
 // (lockHeld): a serve beside the data dir's own makes no socket.
 func startDirectMedia(ctx context.Context, cfg *config.Config, w directMediaWiring, lockHeld bool) (*directmedia.Reader, *directmedia.Guard, func()) {
-	if !cfg.DirectMedia.Enabled && !cfg.Mirror.Enabled {
+	if !cfg.DirectMedia.Enabled && !cfg.Mirror.Enabled && !cfg.DirectMedia.HostedTenant {
 		if w.Started != nil {
 			w.Started(nil)
 		}
@@ -60,7 +63,7 @@ func startDirectMedia(ctx context.Context, cfg *config.Config, w directMediaWiri
 	}
 	cannot := cfg.DirectMediaCannotRun()
 	attrs := []any{
-		"directMedia", cfg.DirectMedia.Enabled, "mirror", cfg.Mirror.Enabled,
+		"directMedia", cfg.DirectMedia.Enabled, "mirror", cfg.Mirror.Enabled, "hostedTenant", cfg.DirectMedia.HostedTenant,
 		"resolver", cfg.DirectMediaResolver(), "owners", cfg.DirectMediaOwners(),
 	}
 	if len(cannot) > 0 {
@@ -111,8 +114,15 @@ func startDirectMedia(ctx context.Context, cfg *config.Config, w directMediaWiri
 			logger.Info("direct media: the metrics socket serves")
 		}
 		guard = directmedia.NewGuard(directmedia.GuardConfig{Facts: r, Polls: polls, Now: now, Learned: learned,
-			Counters: counters, LibraryRoot: cfg.DirectMedia.LibraryRoot})
+			Counters: counters, LibraryRoot: cfg.DirectMedia.LibraryRoot, Hosted: cfg.DirectMedia.HostedTenant})
 		return startDirectMediaReader(ctx, r, w, metrics, guard)
+	}
+	if cfg.DirectMedia.HostedTenant {
+		polls := directmedia.NewPollSignal()
+		rc.Polls = polls
+		r := directmedia.New(rc)
+		guard = directmedia.NewGuard(directmedia.GuardConfig{Facts: r, Polls: polls, Now: now, Hosted: true, HoldOnly: true})
+		return startDirectMediaReader(ctx, r, w, nil, guard)
 	}
 	return startDirectMediaReader(ctx, directmedia.New(rc), w, nil, nil)
 }

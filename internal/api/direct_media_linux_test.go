@@ -80,6 +80,7 @@ func classBytes(doc directmedia.MetricsDocument, c directmedia.Class) uint64 {
 		directmedia.ClassPublicationPending: b.PublicationPending, directmedia.ClassOperatorRollback: b.OperatorRollback,
 		directmedia.ClassNotMigrated: b.NotMigrated, directmedia.ClassVerified: b.Verified,
 		directmedia.ClassLocalVariant: b.LocalVariant, directmedia.ClassNonR2Source: b.NonR2Source,
+		directmedia.ClassLapsedExport: b.LapsedExport,
 	}[c]
 }
 

@@ -51,6 +51,10 @@ type Request struct {
 	// Size and MTimeNs are the stat of the descriptor the route opened and
 	// will serve, never the resolution's (§5.2).
 	Size, MTimeNs int64
+	// Export is an export download, set by the route alone (/v1/download,
+	// /api/player/download), never read from a header: the hosted switch
+	// admits one under a lapse alone (B1004 PR 3h).
+	Export bool
 }
 
 // LearnedFacts is what the classifier reads of the facts the bridge learned
@@ -77,6 +81,11 @@ type State struct {
 	LibraryRoot string
 	// Now is the Reader's clock.
 	Now time.Time
+	// Hosted is directMedia.hostedTenant (B1004 PR 3h): the library hold
+	// covers every request but a routed track's (hostedHold). DirectMedia is
+	// directMedia.enabled, read only under it: off, what it admits is
+	// local_variant or not_migrated, the steps after it never run.
+	Hosted, DirectMedia bool
 }
 
 // Decision is the classifier's answer: the class a byte route serves, or
@@ -84,76 +93,106 @@ type State struct {
 type Decision struct {
 	Class   Class
 	Refusal Refusal
-	// Epoch is the library hold's epoch an eligible body is admitted at:
-	// each of its writes is checked against it (Hold.AdmitsAt).
+	// Epoch is the library hold's epoch a body held by the playback rule is
+	// admitted at (an eligible original's, or any playback under the hosted
+	// switch): each of its writes is checked against it (Hold.AdmitsAt).
 	Epoch int64
+	// Since is the hold trail's run an export is admitted on under the
+	// hosted switch (B1004 PR 3h): each of its writes is checked by the
+	// export rule (Hold.ExportAdmitsAt) on that run alone.
+	Since uint64
 }
 
 // Refused reports whether d refuses the request.
 func (d Decision) Refused() bool { return d.Refusal != "" }
 
+// as is d with c its class.
+func (d Decision) as(c Class) Decision {
+	d.Class = c
+	return d
+}
+
 // cannotRunLibraryRoot is libraryRoot's yaml path in Snapshot.CannotRun.
 const cannotRunLibraryRoot = "directMedia.libraryRoot"
 
-// Classify decides req from st, in §5.2's order: a routed track, a
-// rendition and a file outside the mount by the request alone; then the
-// marker's migration; then, for a migrated original, no policy taken
-// (refused), a rollback, a pending publication, the legacy cutoff
-// (refused below its version on /v1, and on every surface where its version
-// does not parse), and last the eligible class, served only while the
-// policy is current and the library hold admits it (refused 503 for a
-// policy not current, a hold that cannot be read or is unconfirmed, and 403
-// library_held for a library held or being deleted). Refusals come in the
+// Classify decides req from st, in §5.2's order: a routed track by the
+// request alone; then, under the hosted switch (B1004 PR 3h), the library
+// hold over every other request (hostedHold), else a rendition by the
+// request alone; then a file outside the mount; then the marker's
+// migration; then, for a migrated original, no policy taken (refused), a
+// rollback, a pending publication, the legacy cutoff (refused below its
+// version on /v1, and on every surface where its version does not parse),
+// and last the eligible class, served only while the policy is current and,
+// without the switch, the library hold admits it (refused 503 for a policy
+// not current, a hold that cannot be read or is unconfirmed, and 403
+// library_held for a library held or being deleted). An export the switch
+// admits under a lapse alone is asked neither the cutoff's floor nor the
+// client's version, and is lapsed_export where the policy decides nothing:
+// none taken, or one not current past the cutoff. Refusals come in the
 // plan's order: no policy, then the cutoff, then freshness, then the hold.
 func Classify(req Request, st State) Decision {
-	switch {
-	case req.Routed && !req.Rendition:
+	if req.Routed && !req.Rendition {
 		return Decision{Class: ClassNonR2Source}
-	case req.Rendition:
+	}
+	var held Decision
+	if st.Hosted {
+		if held = hostedHold(req, st); held.Refused() || held.Class != "" {
+			return held
+		}
+	} else if req.Rendition {
 		return Decision{Class: ClassLocalVariant}
 	}
 	s := st.Snapshot
 	if s == nil {
 		return Decision{Refusal: RefusalPolicyUnavailable}
 	}
+	lapsed := held.Since > 0 && s.Hold.State == HoldHeld
 	rel, inMount := mountPath(req.Path, st.LibraryRoot, s.CannotRun)
 	if !inMount {
-		return Decision{Class: ClassNonR2Source}
+		return held.as(ClassNonR2Source)
 	}
 	switch {
 	case s.Marker.State == MigrationVerified:
-		return Decision{Class: ClassVerified}
+		return held.as(ClassVerified)
 	case !s.Marker.Migrated():
-		return Decision{Class: ClassNotMigrated}
+		return held.as(ClassNotMigrated)
 	}
 	p := s.Policy.Taken
-	if p == nil {
+	switch {
+	case p == nil && lapsed:
+		return held.as(ClassLapsedExport)
+	case p == nil:
 		return Decision{Refusal: RefusalPolicyUnavailable}
 	}
 	if p.DeliveryMode == DeliveryBridge || rollbackAbove(st.Learned, p.Version) {
-		return Decision{Class: ClassOperatorRollback}
+		return held.as(ClassOperatorRollback)
 	}
 	if pending(p, st.Learned, rel, req) {
-		return Decision{Class: ClassPublicationPending}
+		return held.as(ClassPublicationPending)
 	}
 	c := p.LegacyCutoff
 	if c == nil || st.Now.Before(c.Since) {
-		return Decision{Class: ClassPreCutoff}
+		return held.as(ClassPreCutoff)
 	}
-	if UnusableCutoff(p, st.Now) {
+	if UnusableCutoff(p, st.Now) && !lapsed {
 		// A floor in force that does not parse makes the policy unusable:
 		// an operator's error to fix, never the app's to update for.
 		return Decision{Refusal: RefusalPolicyUnavailable}
 	}
 	floor, _ := versionOf(c.MinClientVersion)
-	if req.Surface != SurfaceConsole {
+	if req.Surface != SurfaceConsole && !lapsed {
 		client, ok := versionOf(req.ClientVersion)
 		if !ok || semver.Compare(client, floor) < 0 {
 			return Decision{Refusal: RefusalDirectMediaRequired}
 		}
 	}
-	if !s.PolicyCurrentAt(st.Now) {
+	switch {
+	case !s.PolicyCurrentAt(st.Now) && lapsed:
+		return held.as(ClassLapsedExport)
+	case !s.PolicyCurrentAt(st.Now):
 		return Decision{Refusal: RefusalPolicyUnavailable}
+	case st.Hosted:
+		return held.as(ClassEligible)
 	}
 	switch h := s.Hold; {
 	case h.State == HoldHeld, h.State == HoldDeleting:
@@ -162,6 +201,40 @@ func Classify(req Request, st State) Decision {
 		return Decision{Class: ClassEligible, Epoch: h.Epoch}
 	}
 	return Decision{Refusal: RefusalPolicyUnavailable}
+}
+
+// hostedHold is the hosted switch's step (B1004 PR 3h): the library hold
+// over every request it reaches, before the mount, the marker, the policy
+// and the cutoff, from the snapshot at st.Now. Deleting, or held for any
+// reasons but exactly lapsed, refuses 403, and so does a lapse alone to
+// anything but an export, which it admits on the trail's run while
+// confirmed (Hold.ExportAdmitsAt); active admits playback at its epoch and
+// an export on the run, confirmed; anything else is 503. What it admits is
+// local_variant for a rendition, not_migrated for any other request with
+// direct media off, and otherwise the steps after it class it.
+func hostedHold(req Request, st State) Decision {
+	s := st.Snapshot
+	if s == nil {
+		return Decision{Refusal: RefusalPolicyUnavailable}
+	}
+	var d Decision
+	switch h := s.Hold; {
+	case h.State == HoldDeleting, h.State == HoldHeld && !(req.Export && h.LapsedAlone()):
+		return Decision{Refusal: RefusalLibraryHeld}
+	case req.Export && s.HoldTrail.Since > 0 && h.ExportAdmitsAt(st.Now):
+		d.Since = s.HoldTrail.Since
+	case !req.Export && h.AdmitsAt(h.Epoch, st.Now):
+		d.Epoch = h.Epoch
+	default:
+		return Decision{Refusal: RefusalPolicyUnavailable}
+	}
+	switch {
+	case req.Rendition:
+		d.Class = ClassLocalVariant
+	case !st.DirectMedia:
+		d.Class = ClassNotMigrated
+	}
+	return d
 }
 
 // UnusableCutoff reports whether p's legacy cutoff is in force at now with

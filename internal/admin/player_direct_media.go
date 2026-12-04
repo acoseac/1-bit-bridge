@@ -10,8 +10,9 @@ import (
 // Direct media on the console's two byte routes (backlog B1004 PR 3b, the
 // plan's §5.7): with Deps.DirectMedia set, /api/player/audio and
 // /api/player/download ask the guard /v1's byte routes ask, after their
-// open, mark their errors with X-Onebit-Error-Code, and take a rendition id
-// in the alphabet /v1/media-url takes. With it nil they answer as they did.
+// open, mark their errors with X-Onebit-Error-Code, and, where the guard is
+// direct media's and not the hosted switch's alone (PR 3h), take a rendition
+// id in the alphabet /v1/media-url takes. With it nil they answer as they did.
 
 // mediaVariantIDPattern is a rendition id's alphabet while direct media is
 // on (the plan's §3.2): the DSD compact tier's id among them, which
@@ -20,13 +21,13 @@ var mediaVariantIDPattern = regexp.MustCompile(`^[a-z0-9-]{1,128}$`)
 
 // variantIDPermitted reports whether id may name a rendition here.
 func (s *Server) variantIDPermitted(id string) bool {
-	if s.deps.DirectMedia != nil {
+	if s.deps.DirectMedia.DirectMedia() {
 		return mediaVariantIDPattern.MatchString(id)
 	}
 	return variantIDPattern.MatchString(id)
 }
 
-// markErrorCodes marks h's writer while direct media is on, so the
+// markErrorCodes marks h's writer while a guard is wired, so the
 // console's writeError sets X-Onebit-Error-Code on each error h writes (the
 // plan's §3.3); the console's boundary, which answers before any route,
 // sets none.
@@ -79,7 +80,7 @@ func (s *Server) admitPlayerBytes(w http.ResponseWriter, r *http.Request, req di
 	req.Surface = directmedia.SurfaceConsole
 	d, body, end := g.Admit(w, r, req, nil)
 	if d.Refused() {
-		writePlayerRefusal(w, d)
+		writePlayerRefusal(w, d, g.Hosted())
 		return nil, nil, false
 	}
 	return body, end, true
@@ -88,13 +89,17 @@ func (s *Server) admitPlayerBytes(w http.ResponseWriter, r *http.Request, req di
 // writePlayerRefusal answers a refusal of the guard in the console's
 // envelope, with the codes /v1 sends: 403 library_held with the library
 // scope for a held library, 503 policy_unavailable otherwise. An <audio>
-// element sees only the status.
-func writePlayerRefusal(w http.ResponseWriter, d directmedia.Decision) {
+// element sees only the status. Under the hosted switch the held library's
+// words say none of its music is played.
+func writePlayerRefusal(w http.ResponseWriter, d directmedia.Decision, hosted bool) {
 	switch d.Refusal {
 	case directmedia.RefusalLibraryHeld:
 		w.Header().Set(directmedia.HeaderErrorScope, directmedia.ScopeLibrary)
-		writeError(w, http.StatusForbidden, string(directmedia.RefusalLibraryHeld),
-			"this library is held: the bridge plays none of its music delivered directly")
+		msg := "this library is held: the bridge plays none of its music delivered directly"
+		if hosted {
+			msg = "this library is held: the bridge plays none of its music"
+		}
+		writeError(w, http.StatusForbidden, string(directmedia.RefusalLibraryHeld), msg)
 	case directmedia.RefusalDirectMediaRequired:
 		writeError(w, http.StatusForbidden, string(directmedia.RefusalDirectMediaRequired),
 			"this library's music is delivered directly now")

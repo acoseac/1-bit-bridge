@@ -230,47 +230,74 @@ func TestServeSaysWhichDirectMediaSettingCannotRun(t *testing.T) {
 // it takes now, and the console's is the state serve's own reader published,
 // beside the settings serve started with: a file changed since the start
 // leaves the console's line serve's, saying the change waits for the next
-// start, where bridge doctor reads the file as it is now.
+// start, where bridge doctor reads the file as it is now; so for the mirror
+// alone, and for the hosted-tenant hold alone.
 func TestBothDoctorsCarryTheDirectMediaLine(t *testing.T) {
-	dir, trust, put := trustedStateDir(t)
-	put(directmedia.MarkerFile, map[string]any{"schema": 1, "migration": "local", "since": "2026-11-24T11:00:00Z"})
-	put(directmedia.HoldFile, holdFileDoc(1, "held", []string{"fair_use"}, 2))
-	setMirrorOnly(t, dir)
-	prev := directMediaDoctorTrust
-	directMediaDoctorTrust = trust
-	t.Cleanup(func() { directMediaDoctorTrust = prev })
-	b := startConsoleBridge(t, "", nil, func(o *serveOpts) { o.directMedia = directMediaWiring{Trust: trust} })
-	const state = "the mirror on; the marker reads local; the library is held (fair_use)"
-	if c := consoleDoctor(t, b)[directMediaCheckName]; c.Status != doctor.Warn || c.Summary != "serve's reading: "+state {
-		t.Errorf("the console's line is %s %q, want warn %q", c.Status, c.Summary, "serve's reading: "+state)
-	}
-	cfgPath := filepath.Join(filepath.Dir(b.dataDir), "bridge.yaml")
-	if cli := bridgeDoctorLine(t, cfgPath); !strings.Contains(cli, "[warn]") || !strings.Contains(cli, "a reading taken now: "+state) {
-		t.Errorf("bridge doctor's line is %q, want a warn of a reading taken now", cli)
-	}
-	appendToFile(t, cfgPath, "directMedia:\n  enabled: true\n")
-	c := consoleDoctor(t, b)[directMediaCheckName]
-	if !strings.HasPrefix(c.Summary, "serve's reading: "+state) || !strings.Contains(c.Summary, "differ from serve's and take effect at the next start") {
-		t.Errorf("after the file changed the console's line is %q, want serve's reading and the change for the next start", c.Summary)
-	}
-	if cli := bridgeDoctorLine(t, cfgPath); !strings.Contains(cli, "a reading taken now: direct media on (resolver off), the mirror on") {
-		t.Errorf("after the file changed bridge doctor's line is %q, want the file's settings now", cli)
+	for _, c := range []struct {
+		name string
+		set  func(t *testing.T, dir string)
+		on   string
+	}{
+		{"the mirror alone", setMirrorOnly, "the mirror on"},
+		{"the hosted-tenant hold alone", setHostedOnly, "the hosted-tenant hold on"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, trust, put := trustedStateDir(t)
+			put(directmedia.MarkerFile, map[string]any{"schema": 1, "migration": "local", "since": "2026-11-24T11:00:00Z"})
+			put(directmedia.HoldFile, holdFileDoc(1, "held", []string{"fair_use"}, 2))
+			c.set(t, dir)
+			prev := directMediaDoctorTrust
+			directMediaDoctorTrust = trust
+			t.Cleanup(func() { directMediaDoctorTrust = prev })
+			b := startConsoleBridge(t, "", nil, func(o *serveOpts) { o.directMedia = directMediaWiring{Trust: trust} })
+			state := c.on + "; the marker reads local; the library is held (fair_use)"
+			if l := consoleDoctor(t, b)[directMediaCheckName]; l.Status != doctor.Warn || l.Summary != "serve's reading: "+state {
+				t.Errorf("the console's line is %s %q, want warn %q", l.Status, l.Summary, "serve's reading: "+state)
+			}
+			cfgPath := filepath.Join(filepath.Dir(b.dataDir), "bridge.yaml")
+			if cli := bridgeDoctorLine(t, cfgPath); !strings.Contains(cli, "[warn]") || !strings.Contains(cli, "a reading taken now: "+state) {
+				t.Errorf("bridge doctor's line is %q, want a warn of a reading taken now", cli)
+			}
+			appendToFile(t, cfgPath, "directMedia:\n  enabled: true\n")
+			l := consoleDoctor(t, b)[directMediaCheckName]
+			if !strings.HasPrefix(l.Summary, "serve's reading: "+state) || !strings.Contains(l.Summary, "differ from serve's and take effect at the next start") {
+				t.Errorf("after the file changed the console's line is %q, want serve's reading and the change for the next start", l.Summary)
+			}
+			if cli := bridgeDoctorLine(t, cfgPath); !strings.Contains(cli, "a reading taken now: direct media on (resolver off), "+c.on) {
+				t.Errorf("after the file changed bridge doctor's line is %q, want the file's settings now", cli)
+			}
+		})
 	}
 }
 
-// TestTheConsolesLineSaysASwitchTurnedOnSinceTheStartWaitsForTheNext: serve
-// started with direct media and the mirror off starts no reader, and a file
-// that turns the mirror on since is a warn that it takes effect at the next
-// start.
-func TestTheConsolesLineSaysASwitchTurnedOnSinceTheStartWaitsForTheNext(t *testing.T) {
+// setHostedOnly sets the variables of a hosted tenant whose library is held
+// whole with direct media off (B1004 PR 3h), as its deployment does: the
+// switch and the state directory alone, signerUID the state's owner.
+func setHostedOnly(t *testing.T, stateDir string) {
+	t.Helper()
 	unsetDirectMediaVars(t)
-	b := startConsoleBridge(t, "", nil)
-	if c, ok := consoleDoctor(t, b)[directMediaCheckName]; ok {
-		t.Fatalf("with both switches off the console has the line %+v", c)
-	}
-	appendToFile(t, filepath.Join(filepath.Dir(b.dataDir), "bridge.yaml"), "mirror:\n  enabled: true\n")
-	if c := consoleDoctor(t, b)[directMediaCheckName]; c.Status != doctor.Warn || !strings.Contains(c.Summary, "takes effect at the next start") {
-		t.Errorf("the console's line is %s %q, want a warn that the switch takes effect at the next start", c.Status, c.Summary)
+	t.Setenv("BRIDGE_DIRECT_MEDIA_HOSTED_TENANT", "true")
+	t.Setenv("BRIDGE_DIRECT_MEDIA_STATE_DIR", stateDir)
+	t.Setenv("BRIDGE_DIRECT_MEDIA_SIGNER_UID", strconv.Itoa(os.Geteuid()))
+}
+
+// TestTheConsolesLineSaysASwitchTurnedOnSinceTheStartWaitsForTheNext: serve
+// started with direct media, the mirror and the hosted-tenant hold off
+// starts no reader, and a file that turns the mirror or the hosted-tenant
+// hold on since is a warn that it takes effect at the next start.
+func TestTheConsolesLineSaysASwitchTurnedOnSinceTheStartWaitsForTheNext(t *testing.T) {
+	for _, on := range []string{"mirror:\n  enabled: true\n", "directMedia:\n  hostedTenant: true\n"} {
+		t.Run(strings.SplitN(on, ":", 2)[0], func(t *testing.T) {
+			unsetDirectMediaVars(t)
+			b := startConsoleBridge(t, "", nil)
+			if c, ok := consoleDoctor(t, b)[directMediaCheckName]; ok {
+				t.Fatalf("with every switch off the console has the line %+v", c)
+			}
+			appendToFile(t, filepath.Join(filepath.Dir(b.dataDir), "bridge.yaml"), on)
+			if c := consoleDoctor(t, b)[directMediaCheckName]; c.Status != doctor.Warn || !strings.Contains(c.Summary, "takes effect at the next start") {
+				t.Errorf("the console's line is %s %q, want a warn that the switch takes effect at the next start", c.Status, c.Summary)
+			}
+		})
 	}
 }
 

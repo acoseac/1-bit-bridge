@@ -6,10 +6,10 @@ import (
 )
 
 // The byte routes' guard: the one place a byte route asks the classifier,
-// counts what it serves and holds an eligible body to the library hold
-// (the plan's §5, §6.3, and the library hold's contract). Serve makes one,
-// only while directMedia.enabled is on at its start, and hands it to both
-// surfaces.
+// counts what it serves and holds a body to the library hold (the plan's
+// §5, §6.3, and the library hold's contract). Serve makes one, only while
+// directMedia.enabled or directMedia.hostedTenant is on at its start, and
+// hands it to both surfaces.
 
 // WriteDeadline is one response's write deadline on its transport.
 type WriteDeadline interface {
@@ -56,12 +56,25 @@ type GuardConfig struct {
 	// Deadline is the seam a test hands a writer's deadline through; nil
 	// for ResponseDeadline.
 	Deadline func(http.ResponseWriter) WriteDeadline
+	// Hosted is directMedia.hostedTenant (B1004 PR 3h): the library hold
+	// covers every request but a routed track's. HoldOnly is the guard serve
+	// makes under it with direct media off, which keeps no counters, classes
+	// what it admits not_migrated or local_variant, and leaves the console's
+	// rendition ids as they were (DirectMedia).
+	Hosted, HoldOnly bool
 }
 
 // Guard is the byte routes' guard. Safe for concurrent use.
 type Guard struct {
 	cfg GuardConfig
 }
+
+// DirectMedia reports whether g is direct media's guard: false for none and
+// for a hold-only one.
+func (g *Guard) DirectMedia() bool { return g != nil && !g.cfg.HoldOnly }
+
+// Hosted reports whether g holds a hosted tenant's whole library.
+func (g *Guard) Hosted() bool { return g != nil && g.cfg.Hosted }
 
 // NewGuard is a guard over cfg.
 func NewGuard(cfg GuardConfig) *Guard {
@@ -79,19 +92,20 @@ func NewGuard(cfg GuardConfig) *Guard {
 // Where it refuses, it counts the refusal and answers no writer: the route
 // writes the refusal and returns. Where it admits, body is the writer the
 // route serves the body through, which counts it in its class, and end,
-// which the route defers, joins what the body started; an eligible body is
-// admitted at the library hold's epoch, its write deadline set from the
-// hold's confirmation and extended at each confirming poll, and each of its
-// writes asked of the hold, a body the hold stops admitting cut at once:
-// onCut, where set, is told just before the handler is aborted. An eligible
-// body whose write deadline cannot be set is refused, before its first
-// byte.
+// which the route defers, joins what the body started; a held body (an
+// eligible original's, or under the hosted switch any but a routed track's)
+// is admitted by its rule, playback at the library hold's epoch and an
+// export on the hold trail's run, its write deadline set from the hold's
+// confirmation and extended at each poll its rule confirms, and each of its
+// writes asked of its rule, a body the rule stops admitting cut at once:
+// onCut, where set, is told just before the handler is aborted. A held body
+// whose write deadline cannot be set is refused, before its first byte.
 func (g *Guard) Admit(w http.ResponseWriter, r *http.Request, req Request, onCut func()) (d Decision, body http.ResponseWriter, end func()) {
 	next := g.cfg.Polls.Next()
 	s := g.cfg.Facts.Snapshot()
 	now := g.cfg.Now()
 	req.ClientVersion = r.Header.Get("X-Client-Version")
-	st := State{Snapshot: s, LibraryRoot: g.cfg.LibraryRoot, Now: now}
+	st := State{Snapshot: s, LibraryRoot: g.cfg.LibraryRoot, Now: now, Hosted: g.cfg.Hosted, DirectMedia: !g.cfg.HoldOnly}
 	if g.cfg.Learned != nil {
 		st.Learned = g.cfg.Learned
 	}
@@ -102,14 +116,15 @@ func (g *Guard) Admit(w http.ResponseWriter, r *http.Request, req Request, onCut
 	}
 	cw := &countingWriter{ResponseWriter: w, counter: g.cfg.Counters.counter(d.Class), get: r.Method == http.MethodGet,
 		head: r.Method == http.MethodHead}
-	if d.Class != ClassEligible {
+	if d.Epoch == 0 && d.Since == 0 {
 		return d, cw, func() {}
 	}
-	h := &bodyHold{g: g, cw: cw, epoch: d.Epoch, dl: g.cfg.Deadline(w), surface: req.Surface, onCut: onCut,
-		stop: make(chan struct{}), done: make(chan struct{})}
+	h := &bodyHold{g: g, cw: cw, epoch: d.Epoch, since: d.Since, class: d.Class, dl: g.cfg.Deadline(w), surface: req.Surface,
+		onCut: onCut, stop: make(chan struct{}), done: make(chan struct{})}
 	if err := h.dl.Set(holdDeadline(s.Hold)); err != nil {
 		g.cfg.Counters.refuse(RefusalPolicyUnavailable)
-		pkgLog.Warn("direct media: an eligible body was refused, its write deadline cannot be set", "surface", req.Surface.String())
+		pkgLog.Warn("direct media: a held body was refused, its write deadline cannot be set", "class", string(d.Class),
+			"surface", req.Surface.String())
 		return Decision{Refusal: RefusalPolicyUnavailable}, nil, func() {}
 	}
 	cw.hold = h
@@ -127,16 +142,19 @@ func holdDeadline(h Hold) time.Time {
 	return d
 }
 
-// bodyHold holds one eligible body to the library hold: the writer's rule
-// before each write (Facts.HoldAdmits at the epoch it was admitted at), and
-// a renewer that extends the write deadline at each poll that confirms the
-// hold still admits it, so a slow or paused reader under an admitting hold
-// is never cut, and a write blocked past the hold's change ends within the
-// confirmation's bound.
+// bodyHold holds one body to the library hold by its rule, asked before
+// each write: the playback rule (Hold.AdmitsAt at the epoch it was admitted
+// at), or an export's under the hosted switch (Hold.ExportAdmitsAt, the
+// trail on the run it was admitted on, B1004 PR 3h); and a renewer that
+// extends the write deadline at each poll whose snapshot its rule admits,
+// so a slow or paused reader under an admitting hold is never cut, and a
+// write blocked past the hold's change ends within the confirmation's bound.
 type bodyHold struct {
 	g       *Guard
 	cw      *countingWriter
 	epoch   int64
+	since   uint64
+	class   Class
 	dl      WriteDeadline
 	surface Surface
 	onCut   func()
@@ -145,11 +163,27 @@ type bodyHold struct {
 	done    chan struct{}
 }
 
-// admits is the writer's rule, on the Reader's own clock.
-func (h *bodyHold) admits() bool { return h.g.cfg.Facts.HoldAdmits(h.epoch) }
+// admits is the body's rule now: a playback body's on the Reader's own
+// clock (Facts.HoldAdmits), an export's on the guard's (passes).
+func (h *bodyHold) admits() bool {
+	if h.since == 0 {
+		return h.g.cfg.Facts.HoldAdmits(h.epoch)
+	}
+	return h.passes(h.g.cfg.Facts.Snapshot(), h.g.cfg.Now())
+}
 
-// renew extends the deadline at each poll that confirms the hold admits
-// the body, waiting on next and then on each poll's next, until end.
+// passes reports whether s admits the body at now by its rule: the
+// playback rule at its epoch, or the export rule with s's trail still on
+// the body's run.
+func (h *bodyHold) passes(s *Snapshot, now time.Time) bool {
+	if h.since == 0 {
+		return s.Hold.AdmitsAt(h.epoch, now)
+	}
+	return s.HoldTrail.Since == h.since && s.Hold.ExportAdmitsAt(now)
+}
+
+// renew extends the deadline at each poll whose snapshot the body's rule
+// admits, waiting on next and then on each poll's next, until end.
 func (h *bodyHold) renew(next <-chan struct{}) {
 	defer close(h.done)
 	for {
@@ -161,19 +195,19 @@ func (h *bodyHold) renew(next <-chan struct{}) {
 		next = h.g.cfg.Polls.Next()
 		s := h.g.cfg.Facts.Snapshot()
 		now := h.g.cfg.Now()
-		if s.Hold.AdmitsAt(h.epoch, now) {
+		if h.passes(s, now) {
 			_ = h.dl.Set(holdDeadline(s.Hold))
 		}
 	}
 }
 
-// cut ends a body the hold no longer admits: said at Info with its class,
+// cut ends a body its rule no longer admits: said at Info with its class,
 // its surface and the bytes it took, never a path; onCut told; then the
 // handler aborted, which ends the response short of its length.
 func (h *bodyHold) cut(written int64) {
 	h.cutDone = true
 	pkgLog.Info("direct media: the library hold cut a body it no longer admits",
-		"class", string(ClassEligible), "surface", h.surface.String(), "bytes", written)
+		"class", string(h.class), "surface", h.surface.String(), "bytes", written)
 	if h.onCut != nil {
 		h.onCut()
 	}

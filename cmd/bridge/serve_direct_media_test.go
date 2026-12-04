@@ -26,6 +26,7 @@ var directMediaVarNames = []string{
 	"BRIDGE_DIRECT_MEDIA_ENABLED", "BRIDGE_DIRECT_MEDIA_RESOLVER_ENABLED", "BRIDGE_DIRECT_MEDIA_LIBRARY_ROOT",
 	"BRIDGE_DIRECT_MEDIA_STATE_DIR", "BRIDGE_DIRECT_MEDIA_METRICS_SOCKET", "BRIDGE_DIRECT_MEDIA_SIGNER_SOCKET",
 	"BRIDGE_DIRECT_MEDIA_SIGNER_UID", "BRIDGE_DIRECT_MEDIA_CAPABILITY_HOST", "BRIDGE_MIRROR_ENABLED",
+	"BRIDGE_DIRECT_MEDIA_HOSTED_TENANT",
 }
 
 // unsetDirectMediaVars unsets every direct-media variable for the test, so a
@@ -108,18 +109,27 @@ func directMediaSnapshot() *directmedia.Snapshot {
 
 // TestTheDirectMediaLineStatesTheState: the line fails for a setting that
 // cannot run, an untrusted state (a root run's in its own words), no policy,
-// a stale or unvouched one, a library hold that cannot be read, and any
-// state this bridge does not know; warns for a marker not taken, a newest
-// policy not taken beside one in force, and a library held or being
-// deleted; is ok otherwise; opens with whose reading it is; and says the
-// state alone: no summary claims a refusal, and none names the state
-// directory's path.
+// a stale or unvouched one, a library hold that cannot be read, a hosted
+// lapse no poll has confirmed within the bound when asked, and any state
+// this bridge does not know; warns for a marker not taken, a newest policy
+// not taken beside one in force, and a library held (a hosted lapse said
+// confirmed, either side of the bound) or being deleted; is ok otherwise;
+// opens with whose reading it is, the hosted-tenant hold among the switches
+// on; and says the state alone: no summary claims a refusal, and none names
+// the state directory's path.
 func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 	uid := 990
 	abs := dmAbs
 	state, music := abs("run", "dm", "state"), abs("srv", "music")
 	hosted := &config.Config{DirectMedia: config.DirectMediaConfig{Enabled: true, StateDir: state, SignerUID: &uid}}
 	mirror := &config.Config{Mirror: config.MirrorConfig{Enabled: true}, DirectMedia: config.DirectMediaConfig{StateDir: state}}
+	hostedAlone := &config.Config{DirectMedia: config.DirectMediaConfig{HostedTenant: true, StateDir: state}}
+	lapse := func(checked time.Duration, reasons ...string) func(s *directmedia.Snapshot) {
+		return func(s *directmedia.Snapshot) {
+			s.Hold = directmedia.Hold{State: directmedia.HoldHeld, Reasons: reasons, Epoch: 4,
+				CheckedAt: dmNow.Add(-checked), Version: 2, ValidUntil: dmNow.Add(10 * time.Minute)}
+		}
+	}
 	runs := &config.Config{LibraryRoots: []string{music}, DirectMedia: config.DirectMediaConfig{Enabled: true,
 		StateDir: state, SignerUID: &uid, LibraryRoot: music, MetricsSocket: abs("run", "dm", "metrics.sock")}}
 	local := func(s *directmedia.Snapshot) { s.Marker = directmedia.MarkerReading{State: directmedia.MigrationLocal} }
@@ -220,6 +230,23 @@ func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 			local(s)
 			s.Owners = []int{0}
 		}, false, doctor.OK, "the state's owner is root alone"},
+		{"the hosted-tenant hold alone, the policy not read", hostedAlone, nil, false, doctor.OK,
+			"a reading taken now: the hosted-tenant hold on; the marker reads direct_enabled; the library hold active at epoch 3"},
+		{"a hosted lapse confirmed", hostedAlone, lapse(0, "lapsed"), false, doctor.Warn, "the library is held (lapsed), the hold confirmed"},
+		{"a hosted lapse at its confirmation's bound", hostedAlone, lapse(directmedia.ConfirmBound, "lapsed"), false, doctor.Warn,
+			"the library is held (lapsed), the hold confirmed"},
+		{"a hosted lapse past its confirmation's bound", hostedAlone, lapse(directmedia.ConfirmBound+time.Nanosecond, "lapsed"), false,
+			doctor.Fail, "the library is held (lapsed) and unconfirmed: no poll has confirmed it within 5s"},
+		{"a hosted lapse past its file's validUntil", hostedAlone, func(s *directmedia.Snapshot) {
+			lapse(0, "lapsed")(s)
+			s.Hold.ValidUntil = dmNow
+		}, false, doctor.Fail, "the library is held (lapsed) and unconfirmed: its file's validUntil has passed"},
+		{"a hosted lapse beside fair use", hostedAlone, lapse(time.Minute, "fair_use", "lapsed"), false, doctor.Warn,
+			"the library is held (fair_use, lapsed)"},
+		{"a lapse with no hosted-tenant hold", mirror, func(s *directmedia.Snapshot) {
+			local(s)
+			lapse(time.Minute, "lapsed")(s)
+		}, false, doctor.Warn, "the library is held (lapsed)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := directMediaSnapshot()
@@ -241,6 +268,9 @@ func TestTheDirectMediaLineStatesTheState(t *testing.T) {
 			}
 			if strings.Contains(strings.ToLower(c.Summary), "refus") {
 				t.Errorf("the line claims a refusal: %q", c.Summary)
+			}
+			if strings.Contains(c.Summary, "confirmed") && !strings.Contains(tc.says, "confirmed") {
+				t.Errorf("the line %q speaks of a confirmation its case has no words for", c.Summary)
 			}
 			if strings.Contains(c.Summary+c.Hint, filepath.Dir(state)) {
 				t.Errorf("the line names the state directory's path: %q %q", c.Summary, c.Hint)
