@@ -6125,14 +6125,14 @@ S["TestTheBarSettlesTheClaimASwitchLeaves/AnAnswerLostLeavesPlayDisabled"] = asy
 
 // aStopClaimAsThePlayerGoes: the bridge's Stop focused as a switch starts,
 // which is refused for no player offered, this browser's queue empty, so the
-// bar hides whole; then the player offered again, the bridge's player picked,
-// its Stop live. It says the focus after each.
+// bar hides whole; then the player offered again by a newer revision's frame,
+// the bridge's player picked, its Stop live. It says the focus after each.
 async function aStopClaimAsThePlayerGoes(page) {
   const { r, c: stop, claimed, land } = await claimedBySwitch(playing({ revision: 3 }), "Stop", () => refusal("player_not_offered", null, 409, "no player"), page);
   await land();
   const hid = { gone: claimed && r.bar.hidden === true && !("refocus" in stop.dataset), at: document.activeElement };
-  r.s.on("GET", ROUTES.now, async () => ({ body: playing({ revision: 6 }), headers: { [CLOCK_HEADER]: new Date(r.c.now()).toISOString() } }));
-  await r.out.sampleNow();
+  r.frame(playing({ revision: 6 }));
+  await settle();
   await r.out.pick("bridge");
   r.frame(playing({ revision: 7 }));
   await settle();
