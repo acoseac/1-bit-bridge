@@ -422,7 +422,7 @@ func TestAFailedVariantIsThatSourceAlone(t *testing.T) { barScenario(t, 6) }
 // line, controls, stat line and Delete's words, its Delete called off sending
 // nothing and taken sending the album's files once, in its order; and on the
 // bridge's player Play and Add to queue send the album by its id.
-func TestAnAlbumOfOneEditionDrawsAsItDid(t *testing.T) { barScenario(t, 23) }
+func TestAnAlbumOfOneEditionDrawsAsItDid(t *testing.T) { barScenario(t, 24) }
 
 // TestAnAlbumsEditionsAreItsFoldersOneShownAtATime pins B1023's editions and
 // their picker: an album whose three folders hold the same songs offers three editions in the
