@@ -847,24 +847,39 @@ func TestAWithdrawnOfferDisablesTheBridgesPickAndSaysWhy(t *testing.T) { barScen
 
 // TestAWithdrawnOfferSaysWhyWhereTheBridgeWasChosen pins B1096 with the
 // bridge the output chosen: its pick goes disabled, the focus to This
-// browser, and its line says why, never what the last state played.
-func TestAWithdrawnOfferSaysWhyWhereTheBridgeWasChosen(t *testing.T) { barScenario(t, 5) }
+// browser, and its line says why, never what the last state played; a pick
+// of the bridge answers already and sends nothing, and a pick of this browser
+// sends one switch-out, whose typed refusal makes this browser the output.
+func TestAWithdrawnOfferSaysWhyWhereTheBridgeWasChosen(t *testing.T) { barScenario(t, 8) }
 
 // TestAWithdrawnOfferSendsNoSwitchFromABrowserWithAQueue pins B1096 where
-// this browser holds a queue: a pick of the bridge once the offer is
-// withdrawn sends no replace and leaves the browser as it is.
-func TestAWithdrawnOfferSendsNoSwitchFromABrowserWithAQueue(t *testing.T) { barScenario(t, 2) }
+// this browser holds a queue: the pick live until a held GET now answers the
+// typed refusal, a pick of the bridge then sends no replace and leaves the
+// browser as it is.
+func TestAWithdrawnOfferSendsNoSwitchFromABrowserWithAQueue(t *testing.T) { barScenario(t, 3) }
 
 // TestAWithdrawnOfferIsSaidBeforeTheFirstState pins B1096 before any state:
 // a withdrawal after GET now offered the player, no frame yet, gives the
 // bridge's pick its reason.
 func TestAWithdrawnOfferIsSaidBeforeTheFirstState(t *testing.T) { barScenario(t, 2) }
 
-// TestTheOfferBackMakesTheBridgesPickLiveAgain pins B1096's way back: a frame
-// of a higher revision on the live stream after a withdrawal offers the
-// bridge's player again, its Output button shown, its pick enabled and its
-// line the new state's.
-func TestTheOfferBackMakesTheBridgesPickLiveAgain(t *testing.T) { barScenario(t, 6) }
+// TestTheOfferBackMakesTheBridgesPickLiveAgain pins B1096's way back: the pick
+// refused while withdrawn, a frame of a higher revision on the live stream
+// offers the bridge's player again, its Output button shown, its pick enabled
+// and its line the new state's.
+func TestTheOfferBackMakesTheBridgesPickLiveAgain(t *testing.T) { barScenario(t, 7) }
+
+// TestAGetNowAskedBeforeTheWithdrawalLeavesItWithdrawn pins B1096: a GET now
+// asked while the offer stood and answered OK after the typed refusal
+// withdrew it, its state not newer, brings nothing back: the pick refused and
+// disabled, its line the sentence, its DAC's line empty, a start goes on in
+// this browser, and a pick of the bridge sends nothing and moves nothing.
+func TestAGetNowAskedBeforeTheWithdrawalLeavesItWithdrawn(t *testing.T) { barScenario(t, 14) }
+
+// TestAGetNowWithANewerStateBringsTheOfferBack pins B1096's way back on GET
+// now: a held answer carrying a newer state, delivered after the withdrawal,
+// is taken, and the bridge's pick is live again with the new state's line.
+func TestAGetNowWithANewerStateBringsTheOfferBack(t *testing.T) { barScenario(t, 5) }
 
 // Round 3 (B634 PR 2): no start outside the gate, no latch that outlives its
 // barrier.

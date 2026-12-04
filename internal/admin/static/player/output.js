@@ -670,9 +670,10 @@ export function createOutput(env) {
       }
       return;
     }
-    // GET now answered: this box offers its player, which the empty bar
-    // shows at once, before the stream's first frame (K1, §7.1).
-    if (offered !== true && body && typeof body === "object") {
+    // GET now answered: an offer not known yet is this box's, which the empty
+    // bar shows at once, before the stream's first frame (K1, §7.1). A withdrawn
+    // one comes back only with a state take accepts, this answer's included (B1096).
+    if (offered === null && body && typeof body === "object") {
       offered = true;
       emit();
     }
@@ -1395,8 +1396,8 @@ export function createOutput(env) {
 
   // ---- The picks and the commands ----
 
-  // canPick: a withdrawn offer (GET now's or a command's typed refusal)
-  // refuses the pick until a frame or GET now offers the player again (B1096).
+  // canPick: a withdrawn offer (GET now's or a command's typed refusal) refuses
+  // the pick until a state take accepts offers the player again (B1096).
   function canPick() {
     const st = state;
     return offered !== false && !!(st && st.offered && st.hold === "none" && st.release?.state === "confirmed");

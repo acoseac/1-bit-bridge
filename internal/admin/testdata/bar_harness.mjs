@@ -1950,14 +1950,29 @@ S.TestAWithdrawnOfferSaysWhyWhereTheBridgeWasChosen = async () => {
     r.bridgePick.disabled && document.activeElement === r.browserPick && !r.menu.hidden, [r.bridgePick.disabled, document.activeElement?.className, r.menu.hidden]);
   check("its line says the bridge offers no player now, never what the last state played", r.lines()[0] === WITHDRAWN, r.lines());
   check("its DAC's line empty", (r.lines()[1] ?? "") === "", r.lines());
+  const already = await r.out.pick("bridge");
+  check("a pick of the bridge answers already and sends nothing", already?.already === true && r.s.posts().length === 0, [already, r.s.posts().length]);
+  r.s.on("POST", ROUTES.switchOut, async () => refusal("player_not_offered", null, 409, "no player"));
+  await r.out.pick("browser");
+  await settle();
+  const outs = r.s.posts(ROUTES.switchOut);
+  check("a pick of this browser sends one switch-out, take true", outs.length === 1 && outs[0].body.take === true && r.s.posts().length === 1,
+    [outs.length, outs[0]?.body]);
+  check("its typed refusal makes this browser the output", r.out.view().output === "browser" && store.get(OUTPUT_KEY) !== "bridge",
+    [r.out.view().output, store.get(OUTPUT_KEY)]);
 };
 
 S.TestAWithdrawnOfferSendsNoSwitchFromABrowserWithAQueue = async () => {
   const r = await started({ latest: playing({ revision: 3 }) });
   r.s.on("POST", ROUTES.replace, async () => answer(rec(r, { kind: "replace" }), playing({ revision: 4 })));
   check("offered and pickable, a queue in this browser", r.v().offered && r.v().canPick && r.b.hasQueue(), [r.v().offered, r.v().canPick]);
-  r.s.on("GET", ROUTES.now, async () => ({ status: 409, body: { error: "player_not_offered", message: "no player" } }));
-  await r.out.sampleNow();
+  const g = gate();
+  r.s.on("GET", ROUTES.now, async () => { await g.p; return { status: 409, body: { error: "player_not_offered", message: "no player" } }; });
+  const sample = r.out.sampleNow();
+  await settle();
+  check("GET now asked while offered: the pick still live until it answers", r.v().canPick, r.v().canPick);
+  g.open();
+  await sample;
   await settle();
   const got = await r.out.pick("bridge");
   await settle();
@@ -1985,12 +2000,65 @@ S.TestAWithdrawnOfferIsSaidBeforeTheFirstState = async () => {
 S.TestTheOfferBackMakesTheBridgesPickLiveAgain = async () => {
   const r = await withdrawnMenu();
   await r.withdraw();
+  check("withdrawn before the frame: the pick refused, its line the sentence", !r.out.view().canPick && r.lines()[0] === WITHDRAWN,
+    [r.out.view().canPick, r.lines()]);
   r.frame(playing({ revision: 4, transport: "paused", silent: true }));
   await settle();
   const btn = r.find("Output: this browser");
   check("a frame of a higher revision: the bridge's player can be picked again", r.out.view().offered && r.out.view().canPick, [r.out.view().offered, r.out.view().canPick]);
   check("the Output button shown", !r.bar.hidden && !!btn && !btn.hidden, [r.bar.hidden, btn?.hidden]);
   check("the bridge's pick enabled", !r.bridgePick.disabled, r.bridgePick.disabled);
+  check("its line the new state's", r.lines()[0] === "paused on «A»", r.lines());
+};
+
+// heldNow holds a GET now asked while the offer stands, answers the next one
+// with the typed refusal, then lets the held one answer OK with st (B1096).
+async function heldNow(r, st) {
+  const g = gate();
+  let calls = 0;
+  r.s.on("GET", ROUTES.now, async () => {
+    calls += 1;
+    if (calls > 1) return { status: 409, body: { error: "player_not_offered", message: "no player" } };
+    await g.p;
+    return { body: st, headers: { [CLOCK_HEADER]: new Date(r.c.now()).toISOString() } };
+  });
+  const held = r.out.sampleNow();
+  await settle();
+  check("a GET now asked while offered, held", calls === 1, calls);
+  await r.out.sampleNow();
+  await settle();
+  check("the next answered with the typed refusal: the pick refused", calls === 2 && !r.out.view().canPick, [calls, r.out.view().canPick]);
+  g.open();
+  await held;
+  await settle();
+}
+
+S.TestAGetNowAskedBeforeTheWithdrawalLeavesItWithdrawn = async () => {
+  const r = await withdrawnMenu();
+  await heldNow(r, r.latest);
+  const v = r.out.view();
+  check("the held OK answer leaves the offer withdrawn", v.notOffered && !v.canPick, [v.notOffered, v.canPick]);
+  check("pickWhy the withdrawal's sentence", v.pickWhy === WITHDRAWN, v.pickWhy);
+  check("the bridge's pick disabled", r.bridgePick.disabled, r.bridgePick.disabled);
+  check("its line the withdrawal's sentence", r.lines()[0] === WITHDRAWN, r.lines());
+  check("its DAC's line empty", (r.lines()[1] ?? "") === "", r.lines());
+  check("the answer's state not taken: revision 3", v.state?.revision === 3, v.state?.revision);
+  const permits = [];
+  r.out.gateStart((p) => permits.push(p));
+  check("a start asked now goes on in this browser at once, with no permit", permits.length === 1 && permits[0] === null, permits);
+  const got = await r.out.pick("bridge");
+  await settle();
+  check("a pick of the bridge refused", got?.refused === "not_offered", got);
+  check("nothing sent", r.s.posts().length === 0, r.s.posts().length);
+  check("this browser still the output", r.out.view().output === "browser", r.out.view().output);
+  check("the stored output not the bridge", store.get(OUTPUT_KEY) !== "bridge", store.get(OUTPUT_KEY));
+};
+
+S.TestAGetNowWithANewerStateBringsTheOfferBack = async () => {
+  const r = await withdrawnMenu();
+  await heldNow(r, playing({ revision: 4, transport: "paused", silent: true }));
+  check("a newer state on the held answer: the bridge's player can be picked again, its pick enabled",
+    r.out.view().offered && r.out.view().canPick && !r.bridgePick.disabled, [r.out.view().offered, r.out.view().canPick, r.bridgePick.disabled]);
   check("its line the new state's", r.lines()[0] === "paused on «A»", r.lines());
 };
 
