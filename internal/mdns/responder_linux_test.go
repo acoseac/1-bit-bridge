@@ -110,7 +110,7 @@ func TestAListenerIsConfinedToItsInterfaceOrSaysWhyNot(t *testing.T) {
 			if tc.family == "udp6" && tc.pinned {
 				t.Cleanup(func() {
 					if err := ipv6.NewPacketConn(l.conn).LeaveGroup(iface, group); err != nil {
-						t.Errorf("the responder's own socket cannot leave %v on %s, so it never joined it: %v", group.IP, iface.Name, err)
+						t.Errorf("the responder's own socket cannot leave %v on %s: %v", group.IP, iface.Name, err)
 					}
 				})
 			}
