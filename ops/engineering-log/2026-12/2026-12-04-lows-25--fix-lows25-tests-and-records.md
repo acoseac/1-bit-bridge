@@ -85,14 +85,6 @@ there; S1 is what shows the red.
 
 ### B1133: B1046's Lows and round 2's leftovers (`internal/manifest`)
 
-13. `diskImage` has a `logf` field, `t.Logf` in `newDiskImage` and `scriptedImage`; the end's
-    failure (`nested_roots_mount_test.go` 103), the attach's plist note (159), a detach done
-    (223) and item 7's line log through it. `recorded` (`hdiutil_retry_darwin_test.go` 48) keeps
-    what a case's image logs and sleeps. `TestTheDetachAtTheTestsEndRunsNoneOnADiskAnotherImageHolds`
-    now requires its end's log to say `hdiutil detach of /dev/disk9 done:` and
-    `no detach run on /dev/disk9` and not `did not succeed`: with `info: "other"` the end runs no
-    detach and succeeds. `TestTheDetachAtTheTestsEndSaysItDidNotSucceed` is the end's failure,
-    with `info: "elsewhere"`.
 2.  `TestBoundWithinIsTheBoundOrHalfOfWhatTheDeadlineLeaves` asks with `noDeadline` and wants the
     bound exactly (709); its row with no deadline and 90 s left, which answered the bound whether
     or not `ok` was read, is gone, the two rows with a deadline kept.
@@ -101,7 +93,8 @@ there; S1 is what shows the red.
 4.  `attachNow` adds the holders at its failure behind `!first || d.scripted` (146), so `attach`'s
     failure prints `why` alone, and its doc no longer says attach adds them.
 5.  `killedHelper` reports a failed `Start` and a failed `Kill` each with its own error, waiting
-    for the helper first on a failed `Kill` (677), its `-test.timeout=2m` bounding that wait.
+    for the helper first on a failed `Kill` (676 at `38a908c5`), its `-test.timeout=2m` bounding
+    that wait.
 6.  `holders` takes `t` and runs lsof within `boundWithin(t.Deadline, holdersBound)`, a context of
     that less `min(time.Second, b/4)`, and that remainder as `cmd.WaitDelay`, set before the output
     is collected (279-293); its timeout says the bound it used; its callers and the two comments
@@ -110,7 +103,8 @@ there; S1 is what shows the red.
     `tries` hoisted out of the `if`.
 8.  The holders right after the first busy run, labelled `holders after run 1: `: in the attach's
     wait (140), in its `why` and item 7's log, and in the detach's wait at its first index before
-    the backoff (203), in its `said`, in the order taken.
+    the backoff (203), in its `said`. At `38a908c5` both reports printed that snapshot after all
+    runs.
 9.  `TestTheDetachAtTheTestsEndRunsAgainWhileHdiutilIsBusy`: the end's detach busy twice, then
     done; the calls after the attach, both records cleared, the log's line and the sleeps
     `[250ms 500ms]`, checked in a cleanup registered before `scriptedImage`.
@@ -122,6 +116,14 @@ there; S1 is what shows the red.
     `[250ms 500ms 250ms 500ms]` and reads its log apart for the detach (what was logged before the
     later attach) and the later attach (after it): each its own header, then runs 1, 2 and 3 in
     order, and the holders after run 1 exactly once.
+13. `diskImage` has a `logf` field, `t.Logf` in `newDiskImage` and `scriptedImage`; the end's
+    failure (`nested_roots_mount_test.go` 103), the attach's plist note (159), a detach done
+    (223) and item 7's line log through it. `recorded` (`hdiutil_retry_darwin_test.go` 48) keeps
+    what a case's image logs and sleeps. `TestTheDetachAtTheTestsEndRunsNoneOnADiskAnotherImageHolds`
+    now requires its end's log to say `hdiutil detach of /dev/disk9 done:` and
+    `no detach run on /dev/disk9` and not `did not succeed`: with `info: "other"` the end runs no
+    detach and succeeds. `TestTheDetachAtTheTestsEndSaysItDidNotSucceed` is the end's failure,
+    with `info: "elsewhere"`.
 14. `TestADetachSaysEveryRunAndEveryLookInOrder` wraps `d.command` and requires two info runs,
     each with a context deadline in (0, `infoBound`] (188).
 
@@ -159,8 +161,10 @@ Controls on 8eab5990, both sets at once, `-count=1`, each as predicted, every ot
 - B1129 was done at 6ab07003: the B766 entry names `e9d4d0cd`'s lines, the check at 932, and the
   broken-link reason on the link example alone, as `ops/History-rules-scanner.md` and
   `internal/fs/fs.go` do.
-- B1149 is left to the next bundle: its sibling comment is on main since B1143 (`ad1758bc`), at
-  `scripts/dac-profiles/ios-export/main_test.go` 636.
+- B1149 is left to the next bundle: its sibling comment is
+  `scripts/dac-profiles/ios-export/main_test.go` 595–602 (the inference is at 600). `1de8a147`
+  (B1116) documented that the sibling names other than BTR15's were inferred, and `ad1758bc`
+  (B1143) revised the comment when BTR15 gained its own row.
 - B1046's entry stays as written: it is true of its commits.
 
 ### Checks
@@ -172,3 +176,45 @@ entries since the archive, 115 before), and `TestEveryCitedTestNameExists` and
 `TestNoDocblockNamesAnotherDeclaration` passed; a test name nothing declares, planted in the staged
 entry, turned the first red naming this entry, and its bytes were put back. Both passed again on
 the commit that adds it.
+
+### Round 2
+
+Commits on 38a908c5: 222ca33f (the tests) and the commit that corrects this entry. Round 1's
+lines above are 38a908c5's. The tests' lines against 38a908c5, added and removed:
+`hdiutil_retry_test.go` 14 and 4, `nested_roots_mount_test.go` 6 and 5,
+`hdiutil_retry_darwin_test.go` 16 and 1.
+
+- The first holders snapshot is printed where it was taken. Round 1 took it right after run 1
+  and printed it after every run: the attach appended it to the runs `describeAttempts`
+  described, the detach to its looks, and the case counted its label alone. `describeAttempts`
+  takes it as `first` and prints it right after run 1's line, with a second run or none
+  (`hdiutil_retry_test.go` 118-134); the attach (`nested_roots_mount_test.go` 144) and the
+  detach (219) pass it there, the detach's looks after the runs in their order, the holders at
+  a failure last, and a first attach takes none.
+  `TestTheImagesDetachAndALaterAttachRunAgainWhileHdiutilIsBusy` requires the label between runs
+  1 and 2 in each log (97), still once; `TestACommandBusyEveryTimeRunsFiveTimesAndFails`, one
+  run and its snapshot exactly (580-583); the five-failure attach, run 5's line and then the
+  holders (288-290); the failed detach row, its look after run 2 and then the holders (154-156).
+- The end cases' cleanups return before reading what a setup stopped by a failed plan write
+  never made: the failure-log case's recorder (230), and the other two's state folder (205,
+  257), whose `calls` file would be read from the package's folder.
+- `listedIn`'s comment says the grammar its loop takes at top level (221-224).
+- This entry: the B1133 list in order, 2 to 14; the B1149 pointer and its history; item 5's
+  line of the wait; item 8's placement at 38a908c5.
+
+Runs on Linux through round 1's overlay. The brief's two sets, `-count=3 -v`: every case and
+subtest passed 3 of 3 (9 cases, 12 subtests). Controls on 222ca33f, `-count=1`, each predicted
+in writing before its run and red as predicted, the tree clean after each:
+
+| Control | Mutation | Predicted, and seen |
+|---|---|---|
+| O1 | the snapshot printed after the loop | red in both halves: after the late label neither finds `run 2: exit status 16` nor `run 3: exit status 0` (99, four errors), each label still once |
+| O2 | the snapshot only beside a second run | `TestACommandBusyEveryTimeRunsFiveTimesAndFails` red: one run described as its run line alone (582) |
+| O3 | the final attach snapshot before run 5, the final detach snapshot before the last look | both final-line checks red (289, and 155 in the row), both snapshots still present |
+| F1 | the failure-log case's plan written under a missing folder, its guard removed, then kept | the plan error (239) and a nil-pointer panic; then the plan error alone |
+| F2, F3 | the same in the other two end cases (215, 271) | the plan error and `open calls: no such file or directory` (208, 261); then the plan error alone |
+| K13 | round 1's: `detachAtEnd` logging nothing, setup valid | red: `the end's log does not say` both lines (235) |
+
+`gofmt -l` printed nothing, and `go vet` with the tags was clean for linux, windows and darwin.
+With this entry staged, `make docs-check` was ok and `TestEveryCitedTestNameExists` and
+`TestNoDocblockNamesAnotherDeclaration` passed, and both passed again on the commit that adds it.
