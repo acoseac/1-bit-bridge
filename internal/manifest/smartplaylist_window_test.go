@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/formatgate"
 )
 
 // The analyzed pool used to be ORDER BY path LIMIT, a permanent prefix.
@@ -94,7 +96,7 @@ func TestLovedArtistDeepCuts_WeekSeedRotatesArtistsAndTracks(t *testing.T) {
 	const limit = 6
 	window := func(seed uint64) []string {
 		t.Helper()
-		rows, err := s.LovedArtistDeepCuts(ctx,
+		rows, err := s.LovedArtistDeepCuts(ctx, formatgate.All(),
 			now-30*day, 3, now-90*day, 30, perArtist, limit, seed)
 		if err != nil {
 			t.Fatalf("seed %d: %v", seed, err)
