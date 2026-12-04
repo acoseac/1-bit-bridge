@@ -3820,7 +3820,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// public or not, before the data dir's lock, the start's count and the
 	// console: its scans and writes would put rows the volume holds at risk.
 	if err := manifest.CheckNestedRootLinks(cfg.LibraryRoots); err != nil {
-		fmt.Fprintf(stderr, "config: %v; %s\n", err, nestedRootLinkSteps)
+		fmt.Fprintf(stderr, "config: %v; %s\n", err, nestedRootLinkSteps(err))
 		return 2
 	}
 	// Load reported the configured player's refusal, if any. An override
@@ -7636,7 +7636,7 @@ func scanCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// Serve's refusal of a root inside another through a link (backlog B796),
 	// before the store opens: this scan is no serve's.
 	if err := manifest.CheckNestedRootLinks(cfg.LibraryRoots); err != nil {
-		fmt.Fprintf(stderr, "scan: %v; %s\n", err, nestedRootLinkSteps)
+		fmt.Fprintf(stderr, "scan: %v; %s\n", err, nestedRootLinkSteps(err))
 		return 1
 	}
 	store, err := manifest.OpenStore(manifest.DefaultDBPath(cfg.DataDir))

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -202,6 +203,9 @@ const (
 	workRoot  = "root"  // a root's probe: its stat and its listing
 	workCount = "count" // the count of what the watcher would hold under a root
 	workOther = "other" // a caller's work (Bounded): cmd/bridge's load of the config
+	// workTopology is the check of the roots' layout (Topology, backlog B796),
+	// a work on the roots: their class and limit, apart from the loads'.
+	workTopology = "topology"
 )
 
 // rootWork is one work: its key, when it began, and, once done is closed,
@@ -376,6 +380,38 @@ func Bounded[T any](ctx context.Context, r *ProbeRun, key string, fn func() T) (
 		v, _ = w.value.(T)
 	}
 	return v, wait
+}
+
+// Topology is check of roots, the roots in effect in their order (backlog B796),
+// as a work of r's runner in the root class, out under the roots: begun now,
+// or joined where it is out already, and waited for as a probe of a root is
+// (waitFor). It answers check's error where the work answered, and the Wait.
+func (r *ProbeRun) Topology(ctx context.Context, roots []string, check func([]string) error) (Wait, error) {
+	w := r.begin(workKey{workTopology, "nested-root-links\x00" + strings.Join(roots, "\x00")}, func() any { return check(roots) })
+	wait := r.waitFor(ctx, w, workTopology)
+	if !wait.Answered() {
+		return wait, nil
+	}
+	err, _ := w.value.(error)
+	return wait, err
+}
+
+// Unanswered says why the work what names gave its run no answer: the runner's
+// limit held it back, the run was stopped first, or its bound passed; "" for
+// a work that answered.
+func (w Wait) Unanswered(what string) string {
+	switch w.outcome {
+	case heldBack:
+		return what + " could not start: " + heldBackWords(w)
+	case stopped:
+		return what + " was stopped: the doctor's run ended before it answered"
+	case notAnswered:
+		if w.still {
+			return fmt.Sprintf("%s still has not answered, %s after the doctor began it: a mount may be stalled", what, w.since)
+		}
+		return fmt.Sprintf("%s did not answer within %s: a mount may be stalled", what, w.bound)
+	}
+	return ""
 }
 
 // BeginRoots begins the probe of each root, where none is out already, and

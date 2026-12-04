@@ -358,6 +358,14 @@ type Deps struct {
 	// it. Run places it right after the data-dir line.
 	InstallProbation func(ctx context.Context) []Check
 
+	// RootTopology is the line on library roots one inside another through a
+	// link or another spelling, which serve refuses to start over (backlog
+	// B796; cmd/bridge's doctorRootTopology): its check is a work of run, the
+	// run's own (RootProbes), and managed is whether a managed deployment's
+	// reader, who has no shell on the host, reads it (Managed). A nil func
+	// skips it. Run places it right after InstallProbation.
+	RootTopology func(ctx context.Context, run *ProbeRun, managed bool) []Check
+
 	// PlayerStorage is the line on the storage under the data directory of
 	// the bridge's own player (B470), from the medium check its strict
 	// writer makes as the player starts (cmd/bridge's doctorPlayerStorage,
@@ -581,6 +589,9 @@ func Run(ctx context.Context, d Deps) Report {
 	}
 	if d.InstallProbation != nil {
 		out = append(out, d.InstallProbation(ctx)...)
+	}
+	if d.RootTopology != nil {
+		out = append(out, d.RootTopology(ctx, d.RootProbes, d.Managed)...)
 	}
 	for i, fn := range checks {
 		out = append(out, fn(ctx, d))

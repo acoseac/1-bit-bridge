@@ -1919,8 +1919,10 @@ const (
 	errMsgRootNotPermitted = "the bridge is not allowed to reach that folder: give the user the bridge runs as " +
 		"permission to open each folder on the way to it, then add it again"
 	errMsgRootNotAFolder   = "that path names a file, not a folder: type the path of the folder that holds the music"
-	errMsgRootThroughALink = "the library roots would then hold one folder inside another through a link, which the scans would index " +
-		"twice and could drop from the library while a volume is away, so nothing was added: add the inner folder by its path inside the outer root"
+	errMsgRootThroughALink = "the library roots would then hold one folder inside another through a link or another spelling, which the " +
+		"scans would index twice and could drop from the library while a volume is away, so nothing was added: to add the inner " +
+		"folder, add it by its path inside the outer root; to add the outer root, first edit the inner root already configured " +
+		"in place to its path inside the outer root, then add the outer one again; either way, give each root a folder name of its own"
 )
 
 // rootStatRefusal is what the console says of err, the stat of a root it was

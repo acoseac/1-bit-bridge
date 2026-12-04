@@ -1773,6 +1773,7 @@ func TestTheConsolesDoctorLoadsItsConfigBesideFourHeldTopologyChecks(t *testing.
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		go func() { defer close(done); runner(ctx) }()
+		drainLoopOnCleanup(t, cancel, done, "the console's doctor request over "+r)
 		checks.enteredWith(t, roots[0], r)
 		cancel()
 		select {
