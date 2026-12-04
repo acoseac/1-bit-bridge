@@ -320,6 +320,93 @@ func awaitSourceWorker[T any](ctx context.Context, wait time.Duration, out <-cha
 	}
 }
 
+// readFirst is a restore's read (verb) of its snapshot's file name before its
+// first write (backlog B927), on a worker that writes nothing of the
+// destination but a staging file of its own, handed staged once made. The
+// restore waits until ctx ends, then StopWriteBound more (awaitSourceWorker's
+// shape, without its watchdog: a large database's read has no bound), then
+// gives up, the answer dropped once it comes (drop). A stop seen before the
+// read or right after its answer refuses alike, whatever it answered.
+func readFirst[T any](ctx context.Context, snap, verb, name string, read func(staged func(string)) (T, error), drop func(T)) (v T, err error) {
+	step := verb + " " + name
+	if err := ctx.Err(); err != nil {
+		return v, readStopped(snap, verb, name, "", false, err)
+	}
+	var staging atomic.Value
+	out, gone := make(chan func() (T, error)), make(chan struct{})
+	go func() {
+		defer readStep(step, "end")
+		readStep(step, "begin")
+		got, err := read(func(tmp string) { staging.Store(tmp) })
+		readStep(step, "answered")
+		select {
+		case out <- func() (T, error) { return got, err }:
+		case <-gone:
+			if drop != nil {
+				drop(got)
+			}
+		}
+	}()
+	stop := ctx.Done()
+	var expire <-chan time.Time
+	for {
+		select {
+		case answer := <-out:
+			got, err := answer()
+			if stopped := ctx.Err(); stopped != nil {
+				if drop != nil {
+					drop(got)
+				}
+				return v, readStopped(snap, verb, name, "", false, stopped)
+			}
+			return got, err
+		case <-stop:
+			stop, expire = nil, time.After(StopWriteBound)
+		case <-expire:
+			close(gone)
+			tmp, _ := staging.Load().(string)
+			return v, readStopped(snap, verb, name, tmp, true, ctx.Err())
+		}
+	}
+}
+
+// readStopped is the refusal, why the context's error, of a restore stopped
+// at its read (verb) of the snapshot's file name, below snap so the restore's
+// words spell it as given; where the read did not answer (gaveUp), the
+// staging file it was writing, which the process's end may leave.
+func readStopped(snap, verb, name, staging string, gaveUp bool, why error) error {
+	at := fmt.Sprintf("at its %s of %s", verb, filepath.Join(snap, name))
+	if gaveUp {
+		at += fmt.Sprintf(", which did not answer within %s of the stop", StopWriteBound)
+	}
+	if staging != "" {
+		why = fmt.Errorf("%w; that read was writing %s, which it removes once it returns, and which is left behind if this process ends first", why, staging)
+	}
+	return fmt.Errorf("the restore was stopped before it restored anything, %s: %w; nothing was restored", at, why)
+}
+
+// restoreReadHook, nil in production, runs on readFirst's workers with the
+// read's step ("stage bridge.db") and where the worker is: "begin" before the
+// read, "opened" once a stage's source is open, "made" once its staging file
+// is made, "staged" once that holds its bytes, "answered" once the read has
+// returned, and "end" once its answer is taken or dropped.
+var restoreReadHook atomic.Pointer[func(step, at string)]
+
+// SetRestoreReadHookForTest installs restoreReadHook's hook and returns the
+// restore. Process-global (no t.Parallel()), exported for cmd/bridge's tests
+// of bridge restore run as a process; production code never calls it.
+func SetRestoreReadHookForTest(fn func(step, at string)) (restore func()) {
+	prev := restoreReadHook.Swap(&fn)
+	return func() { restoreReadHook.Store(prev) }
+}
+
+// readStep runs restoreReadHook's hook, if any.
+func readStep(step, at string) {
+	if hook := restoreReadHook.Load(); hook != nil && *hook != nil {
+		(*hook)(step, at)
+	}
+}
+
 // takeSource is holdSource's work, on its worker, under h: the snapshot
 // resolved, the resolved folder's marks asked, its lock taken on h's context,
 // which a give-up ends (a lock taken once it has ended is let go at once), a
