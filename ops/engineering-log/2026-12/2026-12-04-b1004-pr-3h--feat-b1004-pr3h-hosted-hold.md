@@ -229,3 +229,14 @@ without the switch, reopens playback from disk under a hold: with direct media a
 serve makes no guard at all. So, with no control-plane code here: after activation, a rollout or
 rollback that leaves any serving hosted instance without enforcement is refused. The refund drill,
 from a cold app, stays the activation gate. The plan's §7.7 carries the same condition.
+
+**2026-12-04.** A poll judged the last confirmation at its start alone, so one that started inside the
+bound and read the hold file past it kept the run, and a paused export went on; `readHold` now reads
+the Reader's clock again after the file, a run beginning where either reading fails it. Red at
+`669ff743`: `TestAPollBeginsARunWhereTheLastConfirmationFailsBeforeOrAfterItReadsTheHold`'s forward
+case, by its trail; its reversal is a pin. `TestAStartWithBothSwitchesOnHoldsARenditionAndServesAnExportUnderALapse`
+pins serve's `Hosted:`; the B35 pointer has its three bold sentences again. Controls, each red as
+written beforehand: the expiry at the start alone, the forward case; at the later reading alone, the
+reversal; that reading before the file's, both on their version; `Hosted:` dropped, the new start alone.
+At `5a6868a9`, go1.27.3, build lock: `make fmt vet test build-all` (2,163 s), the race run over both
+trees (1,982 s), thirteen tests at `-race -count=50`, both GOOS vets, the tag and docs checks: all clean.
