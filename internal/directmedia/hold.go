@@ -115,11 +115,14 @@ func readBounded(f *os.File, limit int) ([]byte, string) {
 // reasons but exactly lapsed) breaks the run; a file taken begins a new run
 // where the run was broken, where its epoch is more than one above the last
 // file taken's (a placement and a release no poll saw), or where the last
-// confirmation had expired before this one; a snapshot kept as it was
+// confirmation had expired before this one, at the poll's start or at the
+// clock read again once the file is read, which judges nothing else (the
+// file is confirmed at the poll's start); a snapshot kept as it was
 // (version_regressed, left_deleting) leaves the run and that epoch as they are.
 func (r *Reader) readHold(dir *stateDir, j judge, dirProblem *problem, now time.Time) Hold {
 	prev, taken := r.holdSnap, r.holdTaken
 	next := r.nextHold(dir, j, dirProblem, now, prev)
+	after := r.cfg.Now()
 	next.Generation = prev.Generation
 	if holdChanged(prev, next) {
 		next.Generation++
@@ -130,7 +133,7 @@ func (r *Reader) readHold(dir *stateDir, j judge, dirProblem *problem, now time.
 	switch {
 	case next.State != HoldActive && !next.LapsedAlone():
 		r.trail.Since = 0
-	case took && (r.trail.Since == 0 || r.holdTaken.Epoch > r.trailEpoch+1 || !prev.confirmedAt(now)):
+	case took && (r.trail.Since == 0 || r.holdTaken.Epoch > r.trailEpoch+1 || !prev.confirmedAt(now) || !prev.confirmedAt(after)):
 		r.trail.Since = r.trail.Seq
 	}
 	if took {
