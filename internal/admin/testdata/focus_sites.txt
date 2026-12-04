@@ -1,0 +1,499 @@
+# The console's focus sites (B1093), pinned by TestEveryFocusSiteIsTheOwnersOrListed:
+# every file the console embeds, one row per file, place and kind. Columns, tab-separated:
+# path, where (a script's top-level function, a stylesheet's rule, - in a template), kind,
+# count, and where a focus taken there goes (app.js's focusOwner), by these words:
+#   page      the player's heading, else main's h1, given tabindex -1 (no region of its own);
+#             while a modal dialog is open, nothing outside it: its first live control
+#   bar       keepFocus's chain: a control the bar shows and takes, else the page (nowplaying.js)
+#   menu      the output menu's region: Output, then the bar
+#   queue     the queue's region: the same action of the same entry, the open panel, Queue, the bar
+#   crumb     the crumb's region: the link of the same href, then the page; toolbar likewise by key
+#   source    the album's source filter: the same choice, by its key
+#   saveform  the mix's Save as playlist, its form's region
+#   pairing   the pending requests' list: the same card's button by its key, then the page
+#   owner     the owner's own code: its landing, setDisabled's hold and settle, ui.js's stand-in
+#             where app.js is not loaded
+#   dialog    the browser's: into the open dialog, back to its opener at close
+#   native    the browser's: confirm, alert and prompt give the focus back where it was
+#   none      nothing focusable there, or no element (a scrollbar, a pseudo-element)
+#   scroller  a scroller holding nothing focusable, which the browser makes focusable itself
+static/app.css	#sources-list	cssScroll	1	scroller: text alone inside
+static/app.css	.conn-badge-bar	cssHide	1	none: text, an icon or an empty box
+static/app.css	.dupes-tier-table	cssScroll	1	scroller: text alone inside
+static/app.css	.dupes-tier-table th:nth-child(4), .dupes-tier-table td:nth-child(4)	cssHide	1	none: text, an icon or an empty box
+static/app.css	.enrich-miss-list	cssScroll	1	scroller: text alone inside
+static/app.css	.install-hint	cssScroll	1	scroller: text alone inside
+static/app.css	.nav-toggle	cssHide	1	page: the hamburger, hidden where the rail stands
+static/app.css	.pairing-badge-dot	cssHide	1	none: text, an icon or an empty box
+static/app.css	.player-output-scroll	cssScroll	1	scroller: text alone inside
+static/app.css	.settings .jump-nav	cssScroll	1	page: its links and controls take the focus, not the scroller
+static/app.css	.settings .jump-nav::-webkit-scrollbar	cssHide	1	none: a pseudo-element (a scrollbar, a marker, a label), no element
+static/app.css	.sidebar-drawer	cssHide	1	page: the drawer's links, hidden below 1024px until it opens
+static/app.css	.tab-nav	cssScroll	1	page: its links and controls take the focus, not the scroller
+static/app.css	.tab-nav::-webkit-scrollbar	cssHide	1	none: a pseudo-element (a scrollbar, a marker, a label), no element
+static/app.css	.upload-preview	cssScroll	1	scroller: text alone inside
+static/app.css	[hidden]	cssHide	1	page: every hidden attribute, each in its own region
+static/app.css	header.sidebar	cssScroll	1	page: its links and controls take the focus, not the scroller
+static/app.css	header[data-nav-open="true"] .sidebar-drawer	cssScroll	1	page: its links and controls take the focus, not the scroller
+static/app.css	table.rows td.row-actions::before	cssHide	1	none: a pseudo-element (a scrollbar, a marker, a label), no element
+static/app.js	applyAnalysisStats()	hiddenWrite	2	page
+static/app.js	applyAnalysisStats()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	applyComposition()	hiddenWrite	3	page
+static/app.js	applyComposition()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	applyConnState()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	applyDiagnostics()	hiddenWrite	1	page
+static/app.js	applyDupesPolicyManaged()	hiddenWrite	2	page
+static/app.js	applyDupesPolicyManaged()	setDisabled	1	owner: held while disabled under the focus, settled at its enable
+static/app.js	applyEndpoints()	rerender	2	page
+static/app.js	applyEnrichment()	hiddenWrite	9	page
+static/app.js	applyEnrichment()	textContent	4	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	applyPairing()	hiddenWrite	2	pairing: settled as the list is drawn again
+static/app.js	applyPairing()	rerender	2	pairing: settled as the list is drawn again
+static/app.js	applySidebarSourceStatus()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	applySources()	hiddenWrite	2	page
+static/app.js	applySources()	rerender	1	page
+static/app.js	applySources()	textContent	3	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	applyStats()	hiddenWrite	1	page
+static/app.js	applyStats()	rerender	1	page
+static/app.js	applyStats()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	applyTheme()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	applyTrayManaged()	hiddenWrite	3	page
+static/app.js	applyTrayManaged()	setDisabled	1	owner: held while disabled under the focus, settled at its enable
+static/app.js	applyTrayManaged()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	applyUpnpWalk()	hiddenWrite	1	page
+static/app.js	applyUpnpWalk()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	applyUpscaleStats()	disabledWrite	1	page: Clear all follows the cache's size, not a request
+static/app.js	applyUpscaleStats()	hiddenWrite	2	page
+static/app.js	bindInstallButton()	confirm	1	native: the browser's own dialog
+static/app.js	bindTailscaleRefreshButton()	confirm	1	native: the browser's own dialog
+static/app.js	bindTailscaleRefreshButton()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/app.js	bindTailscaleRefreshButton()	textContent	2	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	boostAnnounce()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	boostFocusMain()	tabindex	1	owner: a boosted page's h1 made focusable before its move
+static/app.js	boostSwap()	mainSwap	1	page: the boosted page's h1, moved through the owner (boostFocusMain)
+static/app.js	boostSwap()	rerender	1	page: main's content swapped; its h1 takes the focus (the mainSwap row)
+static/app.js	buildFeatureTray()	hiddenWrite	3	page
+static/app.js	buildFeatureTray()	rerender	1	page
+static/app.js	buildFeatureTray()	textContent	5	none: a status line, a bar or a table's text; its other writes are text where no control is
+static/app.js	buildTrayRow()	setDisabled	1	owner: held while disabled under the focus, settled at its enable
+static/app.js	buildTrayRow()	textContent	2	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	clearCamelot()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	collapseEmptySettingsSections()	hiddenWrite	2	page
+static/app.js	collapseSectionsIn()	hiddenWrite	2	page
+static/app.js	discardResumable()	hiddenWrite	1	page
+static/app.js	emptyTrash()	confirm	1	native: the browser's own dialog
+static/app.js	enableFingerprint()	setDisabled	3	owner: held while disabled under the focus, settled at its enable
+static/app.js	enableFingerprint()	textContent	2	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	endUploadRun()	hiddenWrite	1	page
+static/app.js	fillHistoryLeader()	textContent	4	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	focusOwner()	focus	1	owner: its one landing, for every move and resolution
+static/app.js	focusOwner()	tabindex	1	owner: main's h1 made focusable before the owner lands on it
+static/app.js	handlePairingAction()	confirm	1	native: the browser's own dialog
+static/app.js	handlePairingAction()	setDisabled	1	owner: held while disabled under the focus; no enable: settled as applyPairing draws its card again (pairing)
+static/app.js	handleVisibilityRestore()	close	1	none: an EventSource's close, no element
+static/app.js	hideEl()	hiddenWrite	1	page
+static/app.js	hideManagedSettings()	hiddenWrite	2	page
+static/app.js	hideUploadRetry()	hiddenWrite	1	page
+static/app.js	highlightCamelot()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	initCamelotWheel()	tabindex	1	page: the wheel's segments, focusable for its keys
+static/app.js	initCamelotWheel()	textContent	4	page: takes the wheel's focusable segments as it draws them again; its other writes are text where no control is
+static/app.js	initConsoleSessions()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/app.js	initConsoleSessions()	textContent	2	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	initDevices()	confirm	7	native: the browser's own dialog
+static/app.js	initDevices()	dialog	1	dialog: the browser moves the focus in, and back to the opener at its close
+static/app.js	initDevices()	hiddenWrite	2	page
+static/app.js	initDevices()	rerender	1	page
+static/app.js	initDevices()	textContent	5	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	initDuplicates()	confirm	1	native: the browser's own dialog
+static/app.js	initDuplicates()	hiddenWrite	1	page
+static/app.js	initDuplicates()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/app.js	initDuplicates()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	initEnrichmentSource()	detailsOpen	1	page: opens the advanced settings, taking nothing
+static/app.js	initEnrichmentSource()	hiddenWrite	1	page
+static/app.js	initJobs()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/app.js	initJobs()	textContent	4	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	initLibrary()	confirm	3	native: the browser's own dialog
+static/app.js	initLibrary()	rerender	1	page
+static/app.js	initLogout()	setDisabled	1	owner: held while disabled under the focus, settled at its enable
+static/app.js	initPairModal()	close	1	dialog: its close, the browser giving the focus back to its opener
+static/app.js	initPairModal()	confirm	1	native: the browser's own dialog
+static/app.js	initPairModal()	dialog	1	dialog: the browser moves the focus in, and back to the opener at its close
+static/app.js	initPairModal()	hiddenWrite	4	page: two before its opening's showModal; the mint's two settled, for its own opening alone, in the open dialog
+static/app.js	initPairModal()	textContent	5	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	initSettings()	confirm	2	native: the browser's own dialog
+static/app.js	initSettings()	hiddenWrite	3	page
+static/app.js	initSettings()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/app.js	initSettings()	textContent	2	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	initStats()	confirm	1	native: the browser's own dialog
+static/app.js	initStats()	hiddenWrite	1	page
+static/app.js	initStats()	setDisabled	6	owner: held while disabled under the focus, settled at its enable
+static/app.js	initStats()	textContent	5	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	initTrash()	hiddenWrite	1	page
+static/app.js	initUpload()	hiddenWrite	2	page
+static/app.js	initUpscaleClearAllModal()	close	2	dialog: its close, the browser giving the focus back to its opener
+static/app.js	initUpscaleClearAllModal()	dialog	1	dialog: the browser moves the focus in, and back to the opener at its close
+static/app.js	initUpscaleClearAllModal()	disabledWrite	1	dialog: the typed phrase's gate; the reader is in the field beside it
+static/app.js	initUpscaleClearAllModal()	hiddenWrite	2	page
+static/app.js	initUpscaleClearAllModal()	setDisabled	4	owner: held while disabled under the focus, settled at its enable; a delete that lands settles it in the open dialog
+static/app.js	initUpscaleClearAllModal()	textContent	5	none: a status line, a bar or a table's text; its other writes are text where no control is
+static/app.js	initUpscaleTarget()	setDisabled	3	owner: held while disabled under the focus, settled at its enable
+static/app.js	initUpscaleTarget()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	jobsCancel()	confirm	2	native: the browser's own dialog
+static/app.js	jobsRefresh()	hiddenWrite	2	page
+static/app.js	jobsRefresh()	rerender	1	page
+static/app.js	jobsRefresh()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	jobsRender()	hiddenWrite	2	page
+static/app.js	jobsRender()	rerender	5	page
+static/app.js	jobsRender()	textContent	7	none: a status line, a bar or a table's text; its other writes are text where no control is
+static/app.js	loadDupeGroups()	hiddenWrite	1	page
+static/app.js	loadDupeGroups()	rerender	1	page
+static/app.js	loadDupeGroups()	textContent	6	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	loadEnrichMisses()	rerender	1	page
+static/app.js	loadEnrichMisses()	textContent	2	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	loadHistoryDeviceFilter()	hiddenWrite	1	page
+static/app.js	loadHistoryDeviceFilter()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	loadHistoryEvents()	hiddenWrite	1	page
+static/app.js	loadHistoryEvents()	rerender	2	page
+static/app.js	loadLogStatus()	hiddenWrite	5	page
+static/app.js	loadLogStatus()	textContent	3	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	loadPlayerChecklist()	hiddenWrite	2	page
+static/app.js	loadPlayerChecklist()	textContent	2	none: a status line, a bar or a table's text; its other writes are text where no control is
+static/app.js	loadUpnpConfigured()	hiddenWrite	4	page
+static/app.js	loadUpnpConfigured()	rerender	1	page
+static/app.js	loadUpnpDiscovered()	hiddenWrite	3	page
+static/app.js	loadUpnpDiscovered()	rerender	1	page
+static/app.js	onUpnpRemoveClick()	confirm	2	native: the browser's own dialog
+static/app.js	onUpnpRemoveClick()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/app.js	onUpnpRemoveClick()	textContent	2	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	onUpnpRescanClick()	confirm	1	native: the browser's own dialog
+static/app.js	onUpnpRescanClick()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/app.js	onUpnpRescanClick()	textContent	2	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	openUpnpEditModal()	dialog	1	dialog: the browser moves the focus in, and back to the opener at its close
+static/app.js	openUpnpEditModal()	hiddenWrite	1	page
+static/app.js	openUpnpEditModal()	textContent	2	none: a status line, a bar or a table's text; its other writes are text where no control is
+static/app.js	playerOutputPost()	confirm	1	native: the browser's own dialog
+static/app.js	playerOutputText()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	recycleEventStream()	close	1	none: an EventSource's close, no element
+static/app.js	refreshAutocertTile()	hiddenWrite	3	page
+static/app.js	refreshAutocertTile()	rerender	2	page
+static/app.js	refreshAutocertTile()	textContent	2	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	refreshCertInfo()	rerender	2	page
+static/app.js	refreshCertInfo()	textContent	2	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	refreshDupesSummary()	hiddenWrite	10	page
+static/app.js	refreshDupesSummary()	rerender	1	page
+static/app.js	refreshDupesSummary()	textContent	7	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	refreshSpaceMeter()	hiddenWrite	1	page
+static/app.js	refreshSpaceMeter()	rerender	1	page
+static/app.js	refreshSpaceMeter()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	refreshTrash()	disabledWrite	1	page: Empty trash (trash-empty) follows the trash's state, not a request
+static/app.js	refreshTrash()	hiddenWrite	1	page
+static/app.js	refreshTrash()	rerender	1	page
+static/app.js	refreshTrash()	textContent	5	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	refreshVariantsDir()	disabledWrite	1	page: Clear follows the variants' size, not a request
+static/app.js	refreshVariantsDir()	hiddenWrite	1	page
+static/app.js	renderAnalysisCoverage()	hiddenWrite	2	page
+static/app.js	renderAnalysisCoverage()	textContent	4	none: a status line, a bar or a table's text; its other writes are text where no control is
+static/app.js	renderCoverageBar()	hiddenWrite	1	page
+static/app.js	renderCoverageBar()	textContent	3	none: a status line, a bar or a table's text; its other writes are text where no control is
+static/app.js	renderDistBar()	textContent	3	none: a status line, a bar or a table's text; its other writes are text where no control is
+static/app.js	renderDoctorReport()	rerender	1	page
+static/app.js	renderDoctorReport()	textContent	6	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	renderEnrichMisses()	rerender	1	page
+static/app.js	renderEnrichMisses()	textContent	5	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	renderEnrichSkipReasons()	textContent	4	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	renderHistogram()	rerender	2	page
+static/app.js	renderJobCards()	hiddenWrite	7	page
+static/app.js	renderLogEventCounts()	hiddenWrite	2	page
+static/app.js	renderLogEventCounts()	rerender	1	page
+static/app.js	renderLogEventCounts()	textContent	5	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	renderMaintenanceLine()	hiddenWrite	1	page
+static/app.js	renderMaintenanceLine()	textContent	4	none: a status line, a bar or a table's text; its other writes are text where no control is
+static/app.js	renderPairAlternates()	hiddenWrite	2	page
+static/app.js	renderPairAlternates()	rerender	1	page
+static/app.js	renderPairAlternates()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	renderPendingPairing()	hiddenWrite	1	pairing: settled as its error is drawn in the list
+static/app.js	renderPendingPairing()	rerender	1	pairing: settled as its error is drawn in the list
+static/app.js	renderPlayerChecklist()	rerender	1	page
+static/app.js	renderPlayerChecklist()	textContent	5	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	renderPlayerOutput()	hiddenWrite	2	page
+static/app.js	renderPlayerOutput()	textContent	2	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	renderPlayerOutputConfigured()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	renderPlayerOutputDACs()	classHide	1	none: a table built before it is in the document
+static/app.js	renderPlayerOutputDACs()	disabledWrite	1	none: an option of the DAC list, unavailable
+static/app.js	renderPlayerOutputDACs()	hiddenWrite	2	page
+static/app.js	renderPlayerOutputDACs()	rerender	2	page
+static/app.js	renderPlayerOutputDACs()	textContent	3	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	renderPlayerOutputOpenHome()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	renderPlayerOutputPending()	hiddenWrite	1	page
+static/app.js	renderPlayerOutputPending()	rerender	1	page
+static/app.js	renderPlayerOutputPending()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	renderPlayerOutputTransports()	rerender	1	page
+static/app.js	renderPlayerOutputTransports()	textContent	3	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	renderResumable()	hiddenWrite	3	page
+static/app.js	renderSettingsPrereqs()	hiddenWrite	1	page
+static/app.js	renderSettingsPrereqs()	textContent	3	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	renderTailscaleTile()	hiddenWrite	5	page
+static/app.js	renderTailscaleTile()	rerender	2	page
+static/app.js	renderTailscaleTile()	textContent	4	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	renderUnreadableTracks()	hiddenWrite	2	page
+static/app.js	renderUnreadableTracks()	textContent	7	none: a status line, a bar or a table's text; its other writes are text where no control is
+static/app.js	renderUpdateTile()	hiddenWrite	18	page
+static/app.js	renderUpdateTile()	rerender	15	page
+static/app.js	renderUpdateTile()	textContent	4	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	renderUploadReview()	hiddenWrite	4	page
+static/app.js	renderUploadReview()	rerender	1	page
+static/app.js	renderUploadReview()	textContent	2	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	renderUpnpConfiguredList()	rerender	2	page
+static/app.js	renderUpnpDiscoveredList()	rerender	2	page
+static/app.js	renderWorkerGrid()	hiddenWrite	2	page
+static/app.js	renderWorkerGrid()	textContent	7	none: a status line, a bar or a table's text; its other writes are text where no control is
+static/app.js	requestBridgeRestart()	confirm	1	native: the browser's own dialog
+static/app.js	resetUpload()	hiddenWrite	2	page
+static/app.js	retryUpload()	hiddenWrite	2	page
+static/app.js	runDoctor()	rerender	1	page
+static/app.js	runDoctor()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/app.js	runDoctor()	textContent	5	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	runInlineScripts()	rerender	1	page
+static/app.js	runInlineScripts()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	runInstall()	confirm	3	native: the browser's own dialog
+static/app.js	runInstall()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/app.js	runInstall()	textContent	4	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	saveDupesPolicy()	confirm	1	native: the browser's own dialog
+static/app.js	saveTrayField()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/app.js	saveTrayField()	textContent	6	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	setBadge()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	setDiagText()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	setDisabled()	disabledWrite	2	owner: the helper's own two writes
+static/app.js	setDisabled()	setDisabled	1	owner: the helper's declaration
+static/app.js	setEnrichCoverage()	hiddenWrite	2	page
+static/app.js	setEnrichCoverage()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	setText()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	setUploadBusy()	ariaDisabled	2	page: the drop target, a div no disabled state stops, named so while a run owns the page
+static/app.js	setUploadBusy()	hiddenWrite	1	page
+static/app.js	setUploadBusy()	setDisabled	1	owner: held while disabled under the focus, settled at its enable
+static/app.js	showError()	hiddenWrite	1	page
+static/app.js	showError()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	showJobDegraded()	hiddenWrite	1	page
+static/app.js	showJobDegraded()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	showMsg()	hiddenWrite	1	page
+static/app.js	showMsg()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	showPlayerToneAgain()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/app.js	showPlayerToneLine()	classHide	1	none: the tone's status line, text alone
+static/app.js	showPlayerToneLine()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	showUpdateCheckFailure()	hiddenWrite	2	page
+static/app.js	showUpdateCheckFailure()	rerender	1	page
+static/app.js	showUploadError()	hiddenWrite	1	page
+static/app.js	showUploadError()	rerender	1	page
+static/app.js	showUploadError()	textContent	2	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	showUploadFailure()	hiddenWrite	1	page
+static/app.js	showUploadResult()	hiddenWrite	1	page
+static/app.js	showUploadResult()	textContent	2	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	showUpnpRestartBanner()	rerender	1	page
+static/app.js	stageFiles()	hiddenWrite	1	page
+static/app.js	startUpload()	hiddenWrite	5	page
+static/app.js	startUpload()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	startWorkerElapsedTicker()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	syncFingerprintEnable()	hiddenWrite	1	page
+static/app.js	syncTray()	setDisabled	1	owner: held while disabled under the focus, settled at its enable
+static/app.js	trayControlFor()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	trayLabelFor()	textContent	3	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	unreadableRefresh()	hiddenWrite	3	page
+static/app.js	unreadableRefresh()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	updatePairingBadge()	hiddenWrite	2	page
+static/app.js	updatePairingBadge()	textContent	2	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	uploadLengthOnlyNote()	hiddenWrite	1	page
+static/app.js	uploadLengthOnlyNote()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	upnpConfiguredRowHTML()	hiddenWrite	1	page: a row's part drawn hidden, before any focus
+static/app.js	wireDatabaseCompact()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/app.js	wireDatabaseCompact()	textContent	7	none: a status line, a bar or a table's text; its other writes are text where no control is
+static/app.js	wireJobButton()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/app.js	wireJobButton()	textContent	4	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	wirePlayerOutputDACs()	hiddenWrite	1	page
+static/app.js	wirePlayerOutputDACs()	rerender	1	page
+static/app.js	wirePlayerOutputDACs()	setDisabled	4	owner: held while disabled under the focus, settled at its enable
+static/app.js	wirePlayerOutputOpenHome()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/app.js	wirePlayerOutputSwitch()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/app.js	wirePlayerOutputTone()	setDisabled	4	owner: held while disabled under the focus, settled at its enable
+static/app.js	wireUpdatePanel()	confirm	2	native: the browser's own dialog
+static/app.js	wireUpdatePanel()	setDisabled	4	owner: held while disabled under the focus, settled at its enable
+static/app.js	wireUpdatePanel()	textContent	5	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	wireUpnpEditModal()	close	2	dialog: its close, the browser giving the focus back to its opener
+static/app.js	wireUpnpEditModal()	hiddenWrite	1	page
+static/app.js	wireUpnpEditModal()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/app.js	wireVariantsClear()	close	1	dialog: its close, the browser giving the focus back to its opener
+static/app.js	wireVariantsClear()	dialog	1	dialog: the browser moves the focus in, and back to the opener at its close
+static/app.js	wireVariantsClear()	disabledWrite	1	dialog: the typed phrase's gate; the reader is in the field beside it
+static/app.js	wireVariantsClear()	setDisabled	3	owner: held while disabled under the focus, settled at its enable
+static/app.js	wireVariantsDirChange()	close	1	dialog: its close, the browser giving the focus back to its opener
+static/app.js	wireVariantsDirChange()	dialog	1	dialog: the browser moves the focus in, and back to the opener at its close
+static/app.js	wireVariantsDirChange()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/app.js	wireVariantsRetry()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/player.css	.deleted-list	cssScroll	1	page: its links and controls take the focus, not the scroller
+static/player.css	.np-art	cssHide	1	none: text, an icon or an empty box
+static/player.css	.np-btn-busy .np-ico	cssHide	1	none: text, an icon or an empty box
+static/player.css	.np-menu, .np-queue	cssScroll	1	menu: the menu and the queue hold their controls and take the focus themselves (tabindex -1)
+static/player.css	.np-menu[hidden], .np-queue[hidden]	cssHide	1	menu: the closed menu, and the queue's panel (queue)
+static/player.css	.np-meta:has(.np-notice:not(:empty)) .np-sub	cssHide	1	none: text, an icon or an empty box
+static/player.css	.np-more	cssHide	1	bar: a control the layout hides or folds; the chain's next
+static/player.css	.np-notice:empty	cssHide	1	none: text, an icon or an empty box
+static/player.css	.np-pick-line:empty	cssHide	1	none: text, an icon or an empty box
+static/player.css	.np-queue	cssScroll	1	queue: its entries take the focus, else the panel itself
+static/player.css	.np-rail	cssHide	1	none: text, an icon or an empty box
+static/player.css	.np-seek, .np-chip, .np-vol	cssHide	1	bar: a control the layout hides or folds; the chain's next
+static/player.css	.np-vol	cssHide	1	bar: a control the layout hides or folds; the chain's next
+static/player.css	.npbar-empty[data-output="browser"] .np-center, .npbar-empty[data-output="browser"] .np-mute, .npbar-empty[data-output="browser"] .np-vol, .npbar-empty[data-output="browser"] .np-more	cssHide	1	bar: a control the layout hides or folds; the chain's next
+static/player.css	.npbar-empty[data-output="browser"] .np-rail	cssHide	1	none: text, an icon or an empty box
+static/player.css	.npbar:not(.npbar-more) .np-btn-toggle, .npbar:not(.npbar-more) .np-prev, .npbar:not(.npbar-more) .np-stop, .npbar:not(.npbar-more) .np-queue-toggle, .npbar:not(.npbar-more) .np-mute	cssHide	1	bar: a control the layout hides or folds; the chain's next
+static/player.css	.npbar:not(.npbar-more) .np-scrub, .npbar:not(.npbar-more) .np-btn-toggle, .npbar:not(.npbar-more) .np-stop, .npbar:not(.npbar-more) .np-mute, .npbar:not(.npbar-more) .np-vol, .npbar:not(.npbar-more) .np-chip	cssHide	1	bar: a control the layout hides or folds; the chain's next
+static/player.css	.npbar[data-output="bridge"] .np-shuffle, .npbar[data-output="bridge"] .np-mute	cssHide	1	bar: a control the layout hides or folds; the chain's next
+static/player.css	.npbar[data-output="bridge"] .np-vol	cssHide	1	bar: a control the layout hides or folds; the chain's next
+static/player.css	.npbar[hidden]	cssHide	1	bar: the bar hidden whole; the page next
+static/player.css	.player-crumb:empty	cssHide	1	none: text, an icon or an empty box
+static/player.css	.player-nav nav	cssScroll	1	page: its links and controls take the focus, not the scroller
+static/player.css	.player-nav nav::-webkit-scrollbar	cssHide	1	none: a pseudo-element (a scrollbar, a marker, a label), no element
+static/player.css	.player[data-booting]	cssHide	1	page: the shell before its first route, which lands the heading
+static/player.css	.track-current .track-n	cssHide	1	none: text, an icon or an empty box
+static/player.css	.track-meta, .track-dl, .track-dl-cell, .track-dl-note	cssHide	1	page: a row's download cell, which a phone's layout hides
+static/player.css	.track-src:empty	cssHide	2	none: text, an icon or an empty box
+static/player.css	.track-waiting .track-ico	cssHide	1	none: text, an icon or an empty box
+static/player.css	.track-why:empty	cssHide	2	none: text, an icon or an empty box
+static/player.css	.unresolved-list	cssScroll	1	scroller: text alone inside
+static/player.css	.variant-status:empty	cssHide	1	none: text, an icon or an empty box
+static/player.css	.variants-disclosure > summary::-webkit-details-marker	cssHide	1	none: a pseudo-element (a scrollbar, a marker, a label), no element
+static/player.css	body.has-player-bar:has(#player-view[data-view="now"]) .player-empty	cssHide	1	none: text, an icon or an empty box
+static/player.css	body:has(#player-view[data-view="now"]) .np-chip:empty	cssHide	1	none: text, an icon or an empty box
+static/player.css	body:has(#player-view[data-view="now"]) .np-rail	cssHide	1	none: text, an icon or an empty box
+static/player.css	body:has(#player-view[data-view="now"]) .npbar	cssScroll	1	bar: its controls take the focus, not the scroller
+static/player.css	body:has(#player-view[data-view="now"]) .npbar-empty[data-output="browser"] :is(.np-center, .np-mute, .np-vol, .np-rail)	cssHide	1	bar: a control the layout hides or folds; the chain's next
+static/player.css	body:has(#player-view[data-view="now"]) .npbar[data-output="bridge"] :is(.np-shuffle, .np-mute)	cssHide	1	bar: a control the layout hides or folds; the chain's next
+static/player.css	body:has(#player-view[data-view="now"]) :is(.player-nav, .player-search, .player-toolbar, .np-more, .np-open)	cssHide	1	bar: Now Playing hides the shell's sections, search and toolbar, More and the opener; route() lands the heading first
+static/player/audio.js	init()	hiddenWrite	1	none: the audio elements
+static/player/boot.js	applySectionScope()	hiddenWrite	1	page: a section a source cannot narrow, never the one shown
+static/player/boot.js	renderSections()	rerender	1	page: the sections drawn as the shell mounts
+static/player/boot.js	route()	rerender	2	crumb: the crumb and the toolbar set again, settled by key
+static/player/boot.js	route()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/player/boot.js	wireSearchInput()	blur	1	page: the reader's Escape leaves the field; its navigation lands the heading
+static/player/nowplaying.js	buildOutputMenu()	hiddenWrite	1	menu
+static/player/nowplaying.js	buildOutputMenu()	tabindex	1	menu: the menu itself holds a press on its words
+static/player/nowplaying.js	closeMenu()	hiddenWrite	1	menu
+static/player/nowplaying.js	closeQueue()	hiddenWrite	1	queue
+static/player/nowplaying.js	iconButton()	classHide	1	bar: a class the stylesheet folds a control by, set as it is built
+static/player/nowplaying.js	mount()	classHide	7	bar: the classes the stylesheet folds the bar's controls by, set as they are built
+static/player/nowplaying.js	mount()	detailsOpen	1	none: the opener's reference, no details element
+static/player/nowplaying.js	mount()	hiddenWrite	5	bar: the bar, the opener, Stop, Queue and the panel as built
+static/player/nowplaying.js	mount()	tabindex	1	queue: the open panel holds the focus where no entry is live
+static/player/nowplaying.js	openMenu()	hiddenWrite	1	menu
+static/player/nowplaying.js	paintArt()	rerender	1	none: the cover square's image
+static/player/nowplaying.js	paintBridgeTrack()	textContent	4	none: the format chip's words; its other writes are text where no control is
+static/player/nowplaying.js	paintBrowserTimes()	textContent	2	none: text written where no control is (a line, a label, a cell, a badge)
+static/player/nowplaying.js	paintEmpty()	textContent	2	none: the sub line's and the chip's words
+static/player/nowplaying.js	paintLine()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/player/nowplaying.js	paintOutputButton()	hiddenWrite	2	bar: Output and the menu's limits line, as the offer stands
+static/player/nowplaying.js	paintOutputButton()	setDisabled	1	owner: held while disabled under the focus, settled at its enable
+static/player/nowplaying.js	paintOutputButton()	textContent	3	none: text written where no control is (a line, a label, a cell, a badge)
+static/player/nowplaying.js	paintPanel()	hiddenWrite	2	queue
+static/player/nowplaying.js	paintPanel()	rerender	1	queue: the entries drawn again, the same action by its key
+static/player/nowplaying.js	paintPanel()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/player/nowplaying.js	paintTitle()	rerender	1	bar: the title's link turned to words, the opener next
+static/player/nowplaying.js	paintTitle()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/player/nowplaying.js	paintTrack()	textContent	2	none: text written where no control is (a line, a label, a cell, a badge)
+static/player/nowplaying.js	renderBridge()	classHide	3	bar: the empty strip and the busy Play, inside keepFocus's render
+static/player/nowplaying.js	renderBridge()	hiddenWrite	2	bar
+static/player/nowplaying.js	renderBridge()	setDisabled	7	owner: held while disabled under the focus, settled at its enable
+static/player/nowplaying.js	renderBrowser()	classHide	4	bar: the empty strip and the busy Play, inside keepFocus's render
+static/player/nowplaying.js	renderBrowser()	hiddenWrite	2	bar
+static/player/nowplaying.js	renderBrowser()	setDisabled	1	owner: held while disabled under the focus, settled at its enable
+static/player/nowplaying.js	setMore()	classHide	1	bar: More's rows; a control folded under the focus goes on by keepFocus's chain
+static/player/nowplaying.js	showBridgeControls()	hiddenWrite	3	bar
+static/player/nowplaying.js	showBridgeControls()	setDisabled	7	owner: held while disabled under the focus, settled at its enable
+static/player/nowplaying.js	tickBridge()	textContent	2	none: text written where no control is (a line, a label, a cell, a badge)
+static/player/nowplaying.js	toggleQueue()	hiddenWrite	1	queue
+static/player/output.js	opKey()	disabledWrite	1	none: a key of the hold's words, no element
+static/player/trackmarks.js	paint()	classHide	2	none: a row's number or icon, no control
+static/player/trackmarks.js	paint()	rerender	1	none: the now-playing mark, an icon
+static/player/ui.js	aboutBlock()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/player/ui.js	announce()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/player/ui.js	clear()	rerender	2	page: the primitive's declaration and its loop; each caller is a row
+static/player/ui.js	cover()	rerender	1	none: a cover image that failed to load
+static/player/ui.js	detailTabs()	hiddenWrite	1	page: a tab's panel shown or hidden by its tab
+static/player/ui.js	detailTabs()	tabindex	1	page: the tab list's roving tabindex, its moves through the owner
+static/player/ui.js	el()	classHide	1	page: a node's class as el() builds it, before it is in the document
+static/player/ui.js	el()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/player/ui.js	focusOwner()	focus	1	owner: ui.js's stand-in where app.js is not loaded, a plain focus
+static/player/ui.js	indexRail()	ariaDisabled	1	page: an empty letter of the rail, disabled and named so
+static/player/ui.js	indexRail()	disabledWrite	1	none: an empty rail letter drawn disabled, which nothing focuses
+static/player/ui.js	indexRail()	hiddenWrite	4	page: the rail's parts shown as the list allows
+static/player/ui.js	indexRail()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/player/ui.js	setDisabled()	disabledWrite	1	owner: ui.js's stand-in where app.js is not loaded, a plain write
+static/player/ui.js	setDisabled()	setDisabled	1	owner: the player's wrapper's declaration
+static/player/variants.js	kindRow()	confirm	1	native: the browser's own dialog
+static/player/variants.js	kindRow()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/player/variants.js	kindRow()	textContent	3	none: text written where no control is (a line, a label, a cell, a badge)
+static/player/variants.js	paint()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/player/variants.js	reconcile()	rerender	1	page: a node not in place moved; one already in place stays
+static/player/variants.js	run()	rerender	1	page
+static/player/variants.js	run()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/player/variants.js	run()	textContent	3	none: text written where no control is (a line, a label, a cell, a badge)
+static/player/variants.js	switchNote()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/player/views.js	albumTracksPanel()	rerender	1	source: the same choice, by its key, settled at the pick
+static/player/views.js	coverControl()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/player/views.js	coverControl()	textContent	6	none: text written where no control is (a line, a label, a cell, a badge)
+static/player/views.js	deleteButton()	confirm	1	native: the browser's own dialog
+static/player/views.js	deleteButton()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/player/views.js	deleteButton()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/player/views.js	deletedPlaylistsPanel()	hiddenWrite	1	page: the panel built hidden, shown by its read
+static/player/views.js	downloadCell()	setDisabled	1	owner: held while disabled under the focus, settled at its enable
+static/player/views.js	drawMixes()	rerender	4	page
+static/player/views.js	fillDeletedPlaylists()	hiddenWrite	1	page
+static/player/views.js	loadDeletedPlaylists()	hiddenWrite	2	page
+static/player/views.js	loadDeletedPlaylists()	rerender	2	page
+static/player/views.js	mixActions()	rerender	2	saveform: the form's end settles on Save as playlist, on its page alone
+static/player/views.js	mixActions()	setDisabled	4	owner: held while disabled under the focus, settled at its enable
+static/player/views.js	mixActions()	textContent	8	none: the mix's status line; its other writes are text where no control is
+static/player/views.js	regenerateAllControls()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/player/views.js	regenerateAllControls()	textContent	5	none: the status line; its other writes are text where no control is
+static/player/views.js	renderAlbum()	rerender	7	page
+static/player/views.js	renderAlbum()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/player/views.js	renderArtist()	rerender	3	page
+static/player/views.js	renderCollectionDetail()	rerender	3	page
+static/player/views.js	renderFavorites()	rerender	3	page
+static/player/views.js	renderFolders()	rerender	3	page
+static/player/views.js	renderNow()	rerender	1	page
+static/player/views.js	renderPagedList()	hiddenWrite	2	page
+static/player/views.js	renderPagedList()	rerender	7	page
+static/player/views.js	renderSearch()	rerender	4	page
+static/player/views.js	renderTracks()	rerender	3	page
+static/player/views.js	restoreButton()	setDisabled	2	owner: held while disabled under the focus, settled at its enable
+static/player/views.js	restoreButton()	textContent	2	none: text written where no control is (a line, a label, a cell, a badge)
+static/player/views.js	setAxisTitle()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/player/views.js	shuffleButton()	setDisabled	1	owner: held while disabled under the focus, settled at its enable
+static/player/views.js	sourceScopeBanner()	textContent	1	none: text written where no control is (a line, a label, a cell, a badge)
+static/player/views.js	trackRow()	ariaDisabled	1	page: a row this output cannot send, focusable for its reason
+static/player/views.js	trashAlbum()	confirm	1	native: the browser's own dialog
+static/player/views.js	trashAlbum()	setDisabled	1	owner: held while disabled under the focus, settled at its enable
+static/player/views.js	trashAlbum()	textContent	2	none: text written where no control is (a line, a label, a cell, a badge)
+static/player/views.js	variantDisclosure()	detailsOpen	1	page: the folder's variant disclosure kept open or shut
+templates/dashboard.html	-	hiddenWrite	23	page: drawn hidden, before any focus
+templates/devices.html	-	disabledWrite	1	page: drawn disabled, before any focus
+templates/devices.html	-	hiddenWrite	1	page: drawn hidden, before any focus
+templates/diagnostics.html	-	hiddenWrite	6	page: drawn hidden, before any focus
+templates/duplicates.html	-	hiddenWrite	7	page: drawn hidden, before any focus
+templates/history.html	-	hiddenWrite	1	page: drawn hidden, before any focus
+templates/jobs.html	-	hiddenWrite	22	page: drawn hidden, before any focus
+templates/layout.html	-	dialog	1	dialog: the browser moves the focus in, and back to the opener at its close
+templates/layout.html	-	hiddenWrite	4	page: drawn hidden, before any focus
+templates/library.html	-	dialog	4	dialog: the browser moves the focus in, and back to the opener at its close
+templates/library.html	-	disabledWrite	1	page: drawn disabled, before any focus
+templates/library.html	-	hiddenWrite	5	page: drawn hidden, before any focus
+templates/login.html	-	disabledWrite	2	page: the login page's own script, where no app.js runs: Sign in around its request, the focus not given back
+templates/login.html	-	hiddenWrite	4	page: the login page's own script, where no app.js runs: its error and its steps; one drawn hidden
+templates/login.html	-	textContent	2	none: text written where no control is (a line, a label, a cell, a badge)
+templates/output.html	-	disabledWrite	1	page: drawn disabled, before any focus
+templates/output.html	-	hiddenWrite	10	page: drawn hidden, before any focus
+templates/player.html	-	tabindex	1	page: the player's heading, which route() and the owner land on
+templates/settings.html	-	dialog	1	dialog: the browser moves the focus in, and back to the opener at its close
+templates/settings.html	-	disabledWrite	4	page: drawn disabled, before any focus
+templates/settings.html	-	hiddenWrite	23	page: drawn hidden, before any focus
+templates/upload.html	-	hiddenWrite	11	page: drawn hidden, before any focus
+templates/upnp.html	-	dialog	1	dialog: the browser moves the focus in, and back to the opener at its close
+templates/upnp.html	-	hiddenWrite	4	page: drawn hidden, before any focus

@@ -14,7 +14,7 @@
 import * as audio from "./audio.js";
 import { createOutput, installOutput, currentOutput, listen } from "./output.js";
 import { mount as mountBar, syncNow } from "./nowplaying.js";
-import { el, clear, announce } from "./ui.js";
+import { el, clear, announce, focusOwner } from "./ui.js";
 import { wireVariantRefresh, clearVariantRefresh } from "./variants.js";
 import { clearTrackMarks } from "./trackmarks.js";
 import { abortReads } from "./api.js";
@@ -130,6 +130,7 @@ export function mountShell() {
   if (!root) return;
   seed = readSeed();
   root.removeAttribute("data-booting");
+  for (const id of ["player-crumb", "player-toolbar"]) focusOwner().region(document.getElementById(id), { keys: true });
   renderSections();
   wireSearchInput();
   route();
@@ -336,7 +337,7 @@ function wireSearchShortcut() {
     // (Now Playing): the key is left to the page (CON025).
     if (!input || input.getClientRects().length === 0) return;
     e.preventDefault();
-    input.focus();
+    focusOwner().move(input);
     input.select();
   });
 }
@@ -709,19 +710,19 @@ function route() {
   const setToolbar = (node) => {
     const bar = document.getElementById("player-toolbar");
     if (!bar) return;
-    clear(bar);
-    if (node) bar.appendChild(node);
+    focusOwner().settled(bar, () => { clear(bar); if (node) bar.appendChild(node); });
   };
   // The breadcrumb is cleared HERE, up front, rather than by each view the
   // way the toolbar is. Only three views ever set one, so leaving it to the
   // views would mean the other eleven had to remember to clear it — and the
   // failure mode of forgetting is a stale "← Smart Mixes" sitting above an
   // unrelated page, pointing somewhere the reader never was.
+  // A crumb or a tool of the same key as one a re-set takes out keeps its
+  // focus (mountShell's regions), as a crumb set again once its read answers.
   const setCrumb = (node) => {
     const bar = document.getElementById("player-crumb");
     if (!bar) return;
-    clear(bar);
-    if (node) bar.appendChild(node);
+    focusOwner().settled(bar, () => { clear(bar); if (node) bar.appendChild(node); });
   };
   setCrumb(null);
   // Same reasoning as the crumb: cleared up front, so a view that
@@ -811,13 +812,13 @@ function route() {
   // it, which Now Playing does not. And on a redraw at the URL its entry held,
   // a focus its rendering leaves (the bar's, the shell's, or a control's that
   // setDisabled is to give back), shown, never the body or what route() draws.
-  // That claim stands only until the focus lands anywhere (endRefocusClaims).
+  // That hold stands only until the focus lands anywhere (focusOwner).
   const typing = document.activeElement;
-  const live = typing === document.body ? document.querySelector("[data-refocus]") : typing;
+  const live = typing === document.body ? focusOwner().held() : typing;
   const kept = typing === document.getElementById("player-search-input") ? typing.getClientRects().length > 0
     : (redraw && !!typing?.classList?.contains("list-filter")) ||
       (redraw && same && !!live && !live.closest("#player-view, #player-crumb, #player-toolbar") && live.getClientRects().length > 0);
-  if (!kept) titleEl.focus({ preventScroll: true });
+  if (!kept) focusOwner().move(titleEl);
   syncNow();
   announce(title);
 
@@ -835,8 +836,11 @@ function route() {
   // (views.js's renderPagedList), and its loads say when it is ready: this
   // restore is for every other page, and only while it is this route's (an
   // operator page boosted in meanwhile moved no generation).
+  // The view is settled first, on any page still this route's: a focus its
+  // render took lands once, at its end (focusOwner).
   const myGen = gen();
   void Promise.resolve(render()).then(() => {
+    if (myGen === gen() && owns()) focusOwner().settled(view);
     if (myGen !== gen() || !owns() || here.list) return;
     window.scrollTo({ top: s.scrollY || 0 });
     here.ready = true;

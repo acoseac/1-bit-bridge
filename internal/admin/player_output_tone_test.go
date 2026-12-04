@@ -441,7 +441,7 @@ func tonePageScript(t *testing.T, src, run string, entries ...string) (script, a
 		extractJSConst(t, src, "PLAYER_TONE_STATES") + run
 	entries = append([]string{"wirePlayerOutputTone", "stopPlayerTone", "hidePlayerTone", "showPlayerToneAgain", "confirmPlayerToneStop",
 		"readPlayerOutputForTone", "loadPlayerOutput", "renderPlayerOutput", "renderPlayerOutputTone", "showPlayerToneLine", "showMsg",
-		"playerToneStatusText", "playerToneEndText", "playerToneFormatText", "playerRateText", "setDisabled", "pageSignal"}, entries...)
+		"playerToneStatusText", "playerToneEndText", "playerToneFormatText", "playerRateText", "setDisabled", "focusOwner", "pageSignal"}, entries...)
 	return script, withReachedFunctions(t, script, src, entries...)
 }
 

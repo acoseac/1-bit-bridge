@@ -17,7 +17,33 @@ import (
 // is, with args after it.
 func listScenario(t *testing.T, checks int, args ...string) {
 	t.Helper()
+	args = append(args, "", "")[:max(len(args), 2)]
+	if args[1] == "" {
+		args[1] = sharedControlsScript(t)
+	}
 	harnessScenario(t, "list_harness.mjs", checks, args...)
+}
+
+// TestACrumbSetAgainKeepsTheReadersPlace (B1093): a crumb set again as its
+// page's reads answer (a genre's source root, then its name; a composer's
+// name; a playlist's; a mix's) leaves the focus of a reader on one of its
+// links on the link to the same place, wherever it now stands, where the
+// re-set took the link out and the focus fell to the body.
+func TestACrumbSetAgainKeepsTheReadersPlace(t *testing.T) {
+	boost, controls := boostScriptFile(t), sharedControlsScript(t)
+	for _, c := range []struct {
+		name   string
+		checks int
+	}{{"AGenresSourceThenName", 2}, {"AComposersName", 1}, {"APlaylist", 1}, {"AMix", 1}} {
+		t.Run(c.name, func(t *testing.T) { listScenario(t, c.checks, boost, controls) })
+	}
+}
+
+// TestARenderLetGoAfterTheReaderMovedOnLandsNothing (B1093): an album's
+// render held while the reader goes Back to the albums, or to an operator
+// page by the console's navigation, lands no focus when it is let go.
+func TestARenderLetGoAfterTheReaderMovedOnLandsNothing(t *testing.T) {
+	listScenario(t, 2, boostScriptFile(t), sharedControlsScript(t))
 }
 
 // TestBackReturnsTheAlbumListToItsPlace: Albums by Recently Added scrolled to
@@ -268,7 +294,7 @@ func TestARedrawGivesTheHeadingAFocusItCannotKeep(t *testing.T) {
 
 // TestAClaimEndsWhereTheFocusLands (CON025): setDisabled's claim on a control
 // that held the focus as it was disabled stands only until the focus lands
-// anywhere (app.js's endRefocusClaims). On an album page, Play disabled under
+// anywhere (app.js's focusOwner). On an album page, Play disabled under
 // the focus by another controller's emptying the queue hands it to a control
 // the bar shows, no claim standing; the reader moved to the album's crumb link
 // (by the keyboard: focused, not followed) and a variant job's redraw at the
@@ -384,6 +410,12 @@ func TestABarLinkWithNoPlayerViewIsLeftToTheBoostRouter(t *testing.T) {
 // banner leads out of the source with the filter kept; and a filter past the
 // server's 256 bytes offers no Try again.
 func TestTheFilterNarrowsTheListInPlace(t *testing.T) { listScenario(t, 16) }
+
+// TestAFiltersDraftOutlivesARedrawOfItsEntry: a draft typed into the filter,
+// then the same entry drawn again inside the pause: the new field holds the
+// draft and its backward selection, the focus stays where the reader had it
+// (the field, or a shell link), and the pause commits the draft once (B1093).
+func TestAFiltersDraftOutlivesARedrawOfItsEntry(t *testing.T) { listScenario(t, 4) }
 
 // TestAFilterPauseWritesNothingAfterANavigation: a keystroke, then a row
 // opened inside the pause: the album's URL and entry stay as the navigation

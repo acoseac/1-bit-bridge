@@ -97,7 +97,7 @@ function matcher(sel) {
 // ---- Elements ----
 
 let doc = null;
-const bubbling = new Set(["click", "keydown", "input", "change", "pointerdown", "submit", "focusin"]);
+const bubbling = new Set(["click", "keydown", "input", "change", "pointerdown", "submit", "focusin", "focusout"]);
 // A MutationObserver as far as the bar asks one: an observed element's
 // children changing tells its observer after a turn, once a turn.
 const mutationObservers = [];
@@ -132,9 +132,9 @@ class El {
   constructor(tag) {
     this.tagName = String(tag).toUpperCase();
     this.children = []; this.parentNode = null; this.attrs = {}; this.listeners = {}; this.capturing = {};
-    this.className = ""; this.own = ""; this.value = ""; this.selectionStart = 0;
+    this.className = ""; this.own = ""; this.value = ""; this.selectionStart = 0; this.selectionEnd = 0; this.selectionDirection = "none";
     // What a script sets through dataset is its data- attribute too, so a
-    // selector finds it (setDisabled's data-refocus).
+    // selector finds it.
     this.dataset = new Proxy({}, {
       set: (o, k, v) => { o[k] = String(v); this.attrs[dataAttr(k)] = String(v); return true; },
       deleteProperty: (o, k) => { delete o[k]; delete this.attrs[dataAttr(k)]; return true; },
@@ -153,12 +153,11 @@ class El {
   get id() { return this.attrs.id || ""; }
   set id(v) { this.attrs.id = String(v); }
   get disabled() { return "disabled" in this.attrs; }
-  // A focused control disabled leaves the focus on the body, as a browser's
-  // focus fixup does (app.js's setDisabled says so, measured).
+  // A focused control disabled leaves the focus on the body at the next frame,
+  // as a browser's focus fixup does (settle's frame: B1093, measured).
   set disabled(v) {
     if (!v) { delete this.attrs.disabled; return; }
     this.attrs.disabled = "";
-    if (doc && doc.activeElement === this) doc.activeElement = doc.body;
   }
   get hidden() { return "hidden" in this.attrs; }
   set hidden(v) { if (v) this.attrs.hidden = ""; else delete this.attrs.hidden; }
@@ -196,11 +195,13 @@ class El {
     return c;
   }
   // A focused element taken out of the document leaves the focus on the
-  // body, as a browser's focus fixup does.
+  // body, as a browser's focus fixup does, told first by a focusout with no
+  // element after it from the element still in place (Chrome 159, CON025).
   removeChild(c) {
+    const had = doc && c.contains(doc.activeElement) ? doc.activeElement : null;
+    if (had) { doc.activeElement = doc.body; had.fire("focusout", { relatedTarget: null }); }
     this.children = this.children.filter((x) => x !== c);
     c.parentNode = null;
-    if (doc && c.contains(doc.activeElement)) doc.activeElement = doc.body;
     mutated(this);
     return c;
   }
@@ -248,9 +249,10 @@ class El {
     doc.activeElement = this;
     this.fire("focusin");
   }
-  blur() { if (doc && doc.activeElement === this) doc.activeElement = doc.body; }
+  blur() { if (doc && doc.activeElement === this) { doc.activeElement = doc.body; this.fire("focusout", { relatedTarget: null }); } }
   // A field's whole text selected, as a browser's select() does.
   select() { this.selectionStart = 0; this.selectionEnd = this.value.length; }
+  setSelectionRange(s, e, dir = "none") { this.selectionStart = s; this.selectionEnd = e; this.selectionDirection = dir; }
   getBoundingClientRect() { return rectOf(this); }
   // The boxes a browser lays the element out in: none while it or an
   // ancestor is hidden or out of the document, or while a case says the
@@ -494,6 +496,14 @@ async function settle() {
   for (let i = 0; i < 400; i++) {
     for (let k = 0; k < 4; k++) await turn();
     let did = false;
+    // The frame's focus fixup: a focus on a node disabled, hidden or folded
+    // since goes to the body, told by a focusout from it (B1093).
+    const a = doc?.activeElement;
+    if (a && a !== doc.body && (a.disabled || a.getClientRects().length === 0)) {
+      doc.activeElement = doc.body;
+      a.fire("focusout", { relatedTarget: null });
+      did = true;
+    }
     if (pendingScroll) { pendingScroll = false; win.dispatchEvent({ type: "scroll" }); did = true; }
     if (frames.length) { for (const f of frames.splice(0)) f(0); did = true; }
     for (const o of [...observers]) if (o.check()) did = true;
@@ -1148,6 +1158,35 @@ S.TestTheFilterNarrowsTheListInPlace = async () => {
   field().fire("keydown", { key: "Enter" });
   await settle();
   check("a filter past the server's bound offers no Try again", !button("Try again") && viewText().includes("longer than 256 bytes") && !!field(), viewText());
+};
+
+// A redraw of the list's own entry inside its filter's pause (an output's change, a variant job's): the
+// new field holds the draft, its selection and their direction, and the pause commits it once (B1093);
+// with the reader on a shell link meanwhile, the link keeps the focus and the draft still commits once.
+S.TestAFiltersDraftOutlivesARedrawOfItsEntry = async () => {
+  await rig("/albums?sort=title&q=bra");
+  for (const [draft, shell] of [["brXa", false], ["brY", true]]) {
+    const f = field();
+    f.focus();
+    f.value = draft;
+    f.setSelectionRange(1, 3, "backward");
+    f.fire("input");
+    await advance(100);
+    const link = doc.getElementById("primary-nav").querySelector('a[href="/stats"]');
+    if (shell) link.focus();
+    const asked = log.length;
+    win.dispatchEvent({ type: "player:rerender" });
+    await settle();
+    const g = field();
+    const kept = shell ? doc.activeElement === link
+      : doc.activeElement === g && same([g.selectionStart, g.selectionEnd, g.selectionDirection], [1, 3, "backward"]);
+    const how = shell ? "the reader on a shell link" : "the field focused";
+    check(`${how}: the redraw's field holds the draft, the focus where it was`, g !== f && g.value === draft && kept,
+      [g !== f, g.value, g.selectionStart, g.selectionEnd, g.selectionDirection, doc.activeElement?.tagName]);
+    await advance(400);
+    const gets = listGets("/api/player/albums").filter((e) => log.indexOf(e) >= asked && e.query.get("q") === draft);
+    check(`${how}: the pause commits the draft once`, gets.length === 1 && location.search === `?sort=title&q=${draft}`, [gets.length, location.search]);
+  }
 };
 
 S.TestAFilterPauseWritesNothingAfterANavigation = async () => {
@@ -2402,8 +2441,10 @@ S.TestAPageShownAgainFromTheBackForwardCacheHoldsNoOpenPanel = async () => {
   const panel = doc.getElementById("np-queue");
   const menu = doc.getElementById("np-output-menu");
   // Left for another document and shown again from the cache: nothing else of
-  // this document runs between the two.
+  // this document runs between the two. A loss told just before (a focusout
+  // to nowhere, its repair queued for the next frame) moves nothing it lands.
   const awayAndBack = async () => {
+    doc.activeElement.fire("focusout", { relatedTarget: null });
     win.dispatchEvent({ type: "pagehide", persisted: true });
     win.dispatchEvent({ type: "pageshow", persisted: true });
     await settle();
@@ -2604,6 +2645,8 @@ S.TestTheSearchShortcutFocusesOnlyAFieldThePageDraws = async () => {
 
 const SWITCH_OUT = "/api/output/player/switch-out";
 const headingFocused = () => doc.activeElement === doc.getElementById("player-title");
+// ownerHold is the control the owner holds the focus for (app.js's focusOwner).
+const ownerHold = () => win.BridgeControls?.focus?.held();
 const focusOf = () => (doc.activeElement === doc.body ? "body"
   : [doc.activeElement?.tagName, doc.activeElement?.attrs?.id || doc.activeElement?.attrs?.["aria-label"] || doc.activeElement?.textContent]);
 
@@ -2697,8 +2740,8 @@ async function playFocusedAsTheSwitchStarts() {
   void currentOutput()?.pick("browser");
   await settle();
   check("Play focused as a switch to this browser starts: the switch disables it, setDisabled noting its focus, which is on the body",
-    onPlay && play.disabled && doc.activeElement === doc.body && play.dataset.refocus === "1" && log.some((e) => e.method === "POST" && e.path === SWITCH_OUT),
-    [onPlay, play?.disabled, focusOf(), play?.dataset.refocus]);
+    onPlay && play.disabled && doc.activeElement === doc.body && ownerHold() === play && log.some((e) => e.method === "POST" && e.path === SWITCH_OUT),
+    [onPlay, play?.disabled, focusOf(), ownerHold()?.className]);
   return { play, release };
 }
 
@@ -2717,7 +2760,7 @@ S["TestAnOutputSwitchKeepsTheFocusWhereItIs/OnPlayPastARedrawWhileItRuns"] = asy
   win.dispatchEvent({ type: "player:rerender" });
   await settle();
   check("Now Playing drawn again while the switch runs, before the bar's paint of its end: the heading takes no focus setDisabled is to give back",
-    redrawn(before) && doc.activeElement === doc.body && play.dataset.refocus === "1", [redrawn(before), focusOf(), play.dataset.refocus]);
+    redrawn(before) && doc.activeElement === doc.body && ownerHold() === play, [redrawn(before), focusOf(), ownerHold()?.className]);
   release();
   await settle();
   check("the switch lands: Play has the focus setDisabled gave it back", npBar().dataset.output === "browser" && !play.disabled && doc.activeElement === play,
@@ -2820,7 +2863,7 @@ S["TestARedrawGivesTheHeadingAFocusItCannotKeep/OnASearchItsQueryMoved"] = async
 
 // ---- A claim ends where the focus lands (CON025) ----
 //
-// setDisabled's claim (data-refocus) stands only until the focus lands
+// setDisabled's claim (the owner's hold) stands only until the focus lands
 // anywhere: once the bar has handed a disabled Play's focus on, or the reader
 // has moved, a redraw at the URL the entry holds that leaves the focus nowhere
 // (the album's crumb link it takes out, which the reader reached by the
@@ -2857,8 +2900,8 @@ S["TestAClaimEndsWhereTheFocusLands/TheReaderMovedToACrumb"] = async () => {
   await settle();
   const handed = doc.activeElement;
   check("another controller empties the queue: Play, disabled under the focus, hands it to a control the bar shows and takes, no claim standing",
-    onPlay && play.disabled && npBar().contains(handed) && handed !== play && handed.getClientRects().length > 0 && !handed.disabled && !("refocus" in play.dataset),
-    [onPlay, play?.disabled, focusOf(), play?.dataset.refocus]);
+    onPlay && play.disabled && npBar().contains(handed) && handed !== play && handed.getClientRects().length > 0 && !handed.disabled && ownerHold() !== play,
+    [onPlay, play?.disabled, focusOf(), ownerHold()?.className]);
   const link = crumbLink();
   link?.focus();
   const onLink = !!link && link.tagName === "A" && link.hasAttribute("href") && link.classList.contains("crumb-link") && doc.activeElement === link;
@@ -2884,7 +2927,7 @@ S["TestAClaimEndsWhereTheFocusLands/TheReaderMovedWhileASwitchRuns"] = async () 
   const { currentOutput } = await import(new URL("output.js", dirURL));
   void currentOutput()?.pick("browser");
   await settle();
-  const claimed = onPlay && play.disabled && doc.activeElement === doc.body && play.dataset.refocus === "1";
+  const claimed = onPlay && play.disabled && doc.activeElement === doc.body && ownerHold() === play;
   const link = crumbLink();
   link?.focus();
   const onLink = !!link && doc.activeElement === link;
@@ -2896,6 +2939,60 @@ S["TestAClaimEndsWhereTheFocusLands/TheReaderMovedWhileASwitchRuns"] = async () 
   await settle();
   check("the switch lands, this browser the output with Play live: the focus stays on the heading", npBar().dataset.output === "browser" && !play.disabled && headingFocused(),
     [npBar().dataset.output, play.disabled, focusOf()]);
+};
+
+// ---- A crumb set again keeps the reader's place (B1093) ----
+//
+// A page whose crumb is set again as its reads answer (a genre's source root,
+// then its name; a composer's name; a playlist's or a mix's) leaves the focus
+// of a reader on one of its links on the link to the same place, wherever it
+// now stands. crumbSetAgain holds each read, focuses the link named before
+// letting it go, and says per read: on it, taken out, the same place now.
+async function crumbSetAgain(path, reads, label) {
+  const go = reads.map((p) => hold(p));
+  await rig(path);
+  const out = [];
+  for (const release of go) {
+    const was = crumb(label);
+    was?.focus();
+    const on = !!was && doc.activeElement === was;
+    release();
+    await settle();
+    out.push([on, !was?.isConnected, doc.activeElement !== was && doc.activeElement?.getAttribute?.("href") === was?.getAttribute("href")]);
+  }
+  return out;
+}
+S["TestACrumbSetAgainKeepsTheReadersPlace/AGenresSourceThenName"] = async () => {
+  const [root, name] = await crumbSetAgain(`/genre/${hex(0x20000)}?source=nas`, ["/api/player/sources", "/api/player/genres"], "Genres");
+  check("its source's root put before it: the focus on the link to the genres, now second", root.every(Boolean), [root, focusOf()]);
+  check("then its name after it: the focus on that link", name.every(Boolean), [name, focusOf()]);
+};
+for (const [n, path, read, label] of [["AComposersName", `/composer/${hex(0x30000)}`, "/api/player/composers", "Composers"],
+  ["APlaylist", "/playlist/p1", "/api/player/playlists/p1", "Playlists"], ["AMix", "/mix/m1", "/api/player/mixes/m1", "Smart Mixes"]]) {
+  S[`TestACrumbSetAgainKeepsTheReadersPlace/${n}`] = async () => {
+    const [r] = await crumbSetAgain(path, [read], label);
+    check("its read answered: the focus on the link to the same place", r.every(Boolean), [r, focusOf()]);
+  };
+}
+
+// A render held while the reader goes on (Back to the albums, the console's
+// navigation to an operator page) lands no focus when it is let go.
+S.TestARenderLetGoAfterTheReaderMovedOnLandsNothing = async () => {
+  await rig("/albums");
+  for (const [n, what, away] of [[0, "Back to the albums", back], [1, "an operator page", () => navigate(doc.getElementById("primary-nav").querySelector('a[href="/stats"]'))]]) {
+    const path = `/api/player/albums/${lib.albums[n].id}`;
+    const go = hold(path, null, true);
+    await navigate(doc.getElementById("player-view").appendChild(mk("a", { href: `/album/${lib.albums[n].id}`, "data-route": "" })));
+    const held = !holds.has(path);
+    await away();
+    let landings = 0;
+    const count = () => { landings += 1; };
+    doc.addEventListener("focusin", count, true);
+    go();
+    await settle();
+    doc.removeEventListener("focusin", count);
+    check(`an album's render let go after the reader moved on to ${what}: no landing`, held && landings === 0, [held, landings, focusOf()]);
+  }
 };
 
 const name = scenarioName;

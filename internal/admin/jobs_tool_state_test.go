@@ -58,7 +58,7 @@ const els = new Map();
 const el = (id) => { if (!els.has(id)) els.set(id, new El(id)); return els.get(id); };
 globalThis.document = {
   getElementById: (id) => el(id),
-  createElement: (tag) => new El(tag),
+  createElement: (tag) => new El(tag), addEventListener() {},
   querySelector: (sel) => (sel === 'input[name="upscaleEnabled"]' ? el("upscale-switch") : null),
 };
 let apiAnswers = {};

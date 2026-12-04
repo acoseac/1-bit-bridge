@@ -90,7 +90,7 @@ func TestEveryNodeLookupOfTheOutputsTestsIsBarNode(t *testing.T) {
 // requires checks of its checks to pass and none to fail.
 func barScenario(t *testing.T, checks int) {
 	t.Helper()
-	harnessScenario(t, "bar_harness.mjs", checks)
+	harnessScenario(t, "bar_harness.mjs", checks, sharedControlsScript(t))
 }
 
 // harnessScenario runs the scenario named as the calling test is of the
@@ -383,7 +383,11 @@ func TestTheAlbumLinkKeepsTheFocusAcrossPlaybackUpdates(t *testing.T) {
 // neither width's rules and changes no other condition, moves More's focus to
 // Play, and so does a main pointer that stops hovering, alone, the volume's.
 // Where what holds the focus stays shown (the empty strip's Output, the three
-// zones' Shuffle and album link) it stays.
+// zones' Shuffle and album link) it stays, and an album link the reader left
+// by a click stays left, the next track's repaint before the owner's look
+// after the frame included. Each layout change runs again laid
+// out before its queries' listeners hear it (`LaidOutFirst`), the order the
+// browser gave, where the focus is on the body by then (B1093).
 func TestTheFocusLeavesWhatTheBarFoldsOrHides(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -391,8 +395,11 @@ func TestTheFocusLeavesWhatTheBarFoldsOrHides(t *testing.T) {
 	}{
 		{"TheRowChanging", 3}, {"LeavingNow", 3}, {"TheThreeZonesAndTheStripKeepTheirs", 4},
 		{"ARotationUnderAFinger", 2}, {"APlayItCannotTakeIsPassedOver", 2},
-		{"TheBridgeStoppingTurnsTheAlbumsLinkToWords", 1}, {"ATrackWithNoAlbumTurnsItsLinkToWords", 1},
+		{"TheBridgeStoppingTurnsTheAlbumsLinkToWords", 1}, {"ATrackWithNoAlbumTurnsItsLinkToWords", 1}, {"ALinkLeftByAClickStaysLeft", 1},
+		{"ALinkLeftBeforeARepaintThatTakesItStaysLeft", 1},
 		{"AWidthBetweenTheBreakpoints", 1}, {"AMainPointerThatNoLongerHovers", 1},
+		{"TheRowChangingLaidOutFirst", 4}, {"ARotationUnderAFingerLaidOutFirst", 3},
+		{"APlayItCannotTakeIsPassedOverLaidOutFirst", 3}, {"AMainPointerThatNoLongerHoversLaidOutFirst", 2},
 	} {
 		t.Run(c.name, func(t *testing.T) { barScenario(t, c.checks) })
 	}
@@ -418,6 +425,12 @@ func TestTheOpenQueueHoldsTheFocus(t *testing.T) { barScenario(t, 11) }
 // panel's first live control, another entry's Remove.
 func TestTheOpenQueuesFocusStaysOnItsEntryAcrossARedraw(t *testing.T) { barScenario(t, 4) }
 
+// TestAClickOutsideTheQueueBeforeItsCheckLeavesTheFocusOnTheBody (B1093): a
+// click on words outside the open queue that comes before its focusout's
+// check closes the queue having told the reader's departure, so the focus
+// stays on the body, where the owner's look would have taken it to Queue.
+func TestAClickOutsideTheQueueBeforeItsCheckLeavesTheFocusOnTheBody(t *testing.T) { barScenario(t, 1) }
+
 // TestADisabledControlHandsItsFocusOn (CON025): a control the bar disables
 // under the focus counts as gone: on Now Playing, Play disabled when another
 // controller empties the bridge's queue hands the focus to Output, which an
@@ -438,7 +451,7 @@ func TestADisabledControlHandsItsFocusOn(t *testing.T) {
 
 // TestTheBarSettlesTheClaimASwitchLeaves (CON025): a control an output's
 // switch disables under the focus keeps a claim on it (setDisabled's
-// data-refocus) only until the focus lands anywhere or the switch's phase
+// hold) only until the focus lands anywhere or the switch's phase
 // ends, the bar then giving the focus to it where it is live again and
 // handing it on where it is not. A switch refused with Play left disabled
 // hands Play's focus to Output, and Play live again takes nothing; picked
@@ -468,10 +481,9 @@ func TestTheBarSettlesTheClaimASwitchLeaves(t *testing.T) {
 // window, each cut from the shipped app.js, for a bar case whose controls must
 // give their focus back as the console's do: the player's modules reach the
 // helper only through window.BridgeControls, and without it ui.js disables by
-// a plain assignment, which gives nothing back. The listener that ends the
-// helper's claims at a landing goes with them where app.js has it
-// (claimListener); TestSetDisabledGivesFocusBackToAControlThatHadIt fails
-// where it does not, so a case here reaches its own checks either way.
+// a plain assignment, which gives nothing back. Its focus owner (focusOwner),
+// which ends the helper's claims at a landing, goes with them; every bar and
+// list case loads them.
 func sharedControlsScript(t *testing.T) string {
 	t.Helper()
 	src := readFile(t, "static/app.js")
@@ -480,7 +492,7 @@ func sharedControlsScript(t *testing.T) string {
 		t.Fatal("app.js does not publish window.BridgeControls, so no player control can give focus back")
 	}
 	path := filepath.Join(t.TempDir(), "controls.js")
-	if err := os.WriteFile(path, []byte(extractJSFunction(t, src, "setDisabled")+"\n"+publication+"\n"+claimListener(src)), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(extractJSFunction(t, src, "setDisabled")+"\n"+extractJSFunction(t, src, "focusOwner")+"\n"+publication), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -493,6 +505,32 @@ func sharedControlsScript(t *testing.T) string {
 // on the albums, another player page, the focus on the opener goes to their
 // heading too (until the claim's rule only Now Playing's took it).
 func TestNowPlayingsHeadingTakesTheFocusWhenTheBarHides(t *testing.T) { barScenario(t, 2) }
+
+// TestEscapeAfterThePlayerGoesLandsOnTheHeading (B1093): the output menu
+// open on this browser's empty strip, the player withdrawn (GET now's typed
+// refusal) hides the bar whole and leaves the menu open; Escape then gives
+// the page's heading the focus, the albums' or a cold-loaded operator page's
+// h1, where it gave it to the hidden Output and the focus fell to the body.
+func TestEscapeAfterThePlayerGoesLandsOnTheHeading(t *testing.T) {
+	for _, name := range []string{"OnTheAlbums", "OnAnOperatorPage"} {
+		t.Run(name, func(t *testing.T) { barScenario(t, 1) })
+	}
+}
+
+// TestASwitchRefusedForNoPlayerLandsTheFocusOnce (B1093): a switch refused
+// for no player offered, Play focused and this browser's queue empty, hides
+// the bar whole; the focus lands once, on the albums' heading, where the bar
+// gave it to Play first as it enabled Play, then to the heading as it hid.
+func TestASwitchRefusedForNoPlayerLandsTheFocusOnce(t *testing.T) {
+	barScenario(t, 1)
+}
+
+// TestAClickAwayFromTheOutputMenuStaysAway (B1093): a click on the page's
+// words from a pick of the open output menu closes it, and the focus stays
+// on the body through the bar's next repaint, never taken back to Output.
+func TestAClickAwayFromTheOutputMenuStaysAway(t *testing.T) {
+	barScenario(t, 1)
+}
 
 // TestTheOneRowTitleIsLeftToTheOpenersName (CON025): where the bar is one row
 // the opener over the title names its track, so the title's words are out of

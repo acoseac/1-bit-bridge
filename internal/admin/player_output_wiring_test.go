@@ -846,8 +846,8 @@ func TestTheOutputMenuTakesTheFocusOfAPressOnItsWords(t *testing.T) {
 	if !regexp.MustCompile(`refs\.menu = el\("div", \{[^}]*attrs: \{[^}]*\btabindex: "-1"`).MatchString(menu) {
 		t.Error(`the output menu is not focusable: a press on its words moves the focus out of it, and its focusout closes it`)
 	}
-	if !strings.Contains(menu, "if (!refs.menu.hidden && !refs.menu.contains(e.relatedTarget)) closeMenu();") {
-		t.Error("the output menu's focusout does not close it for a focus that leaves it alone")
+	if !strings.Contains(menu, "if (!refs.menu.hidden && !refs.menu.contains(e.relatedTarget)) { focusOwner().left(refs.menu); closeMenu(); }") {
+		t.Error("the output menu's focusout does not close it, the reader's departure told first, for a focus that leaves it alone")
 	}
 }
 
