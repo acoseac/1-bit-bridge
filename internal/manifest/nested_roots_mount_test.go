@@ -141,7 +141,7 @@ func (d *diskImage) attachNow(t *testing.T, at string, first bool) (why string, 
 		}
 		return wait(i)
 	})
-	if why = describeAttempts(tries) + early; tries[len(tries)-1].err != nil {
+	if why = describeAttempts(tries, early); tries[len(tries)-1].err != nil {
 		if !first || d.scripted { // lsof where the failure fails the case: a skip waits for none
 			why += d.holders(t, at)
 		}
@@ -176,14 +176,15 @@ func (d *diskImage) detach(t *testing.T) {
 // each run after the first, or the first after a failed detach: a disk detached
 // in the wait can be the next image's), done where a look before a run or after
 // a gone device's failure after a busy run (hdiutilGone) finds the image gone.
-// With no whole disk it runs once by the folder. said is every run and look.
+// With no whole disk it runs once by the folder. said is every run, the holders
+// after the first busy one beside it, and then every look.
 func (d *diskImage) detachNow(t *testing.T) bool {
 	t.Helper()
 	target, attempts := d.device, hdiutilAttempts
 	if target == "" {
 		target, attempts = d.mounted, 1
 	}
-	owned, gone, looks := true, false, ""
+	owned, gone, looks, early := true, false, "", ""
 	lookAt := func(when string) (owned, gone bool) { // every look kept, labelled with its run
 		owned, gone, found := d.look(t)
 		looks += "look " + when + ": " + found
@@ -200,7 +201,7 @@ func (d *diskImage) detachNow(t *testing.T) bool {
 			return d.command(context.Background(), "detach", "-force", target).CombinedOutput()
 		}, hdiutilBusy, func(i int) bool {
 			if i == 0 { // the holders right after the first busy run, before its wait
-				looks += "holders after run 1: " + d.holders(t, d.mounted)
+				early = "holders after run 1: " + d.holders(t, d.mounted)
 			}
 			if !backoffWithin(t.Deadline, d.sleep)(i) {
 				return false
@@ -215,7 +216,7 @@ func (d *diskImage) detachNow(t *testing.T) bool {
 			_, done = lookAt(fmt.Sprintf("after run %d", n))
 		}
 	}
-	if d.said = describeAttempts(tries) + looks; !done {
+	if d.said = describeAttempts(tries, early) + looks; !done {
 		d.said += d.holders(t, d.mounted)
 		d.failed = true
 		return false

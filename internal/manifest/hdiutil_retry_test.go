@@ -116,8 +116,9 @@ func boundWithin(deadline func() (time.Time, bool), bound time.Duration) time.Du
 }
 
 // describeAttempts lists every run retryBusy made, one line each: how it
-// ended and what it printed, so a failure says each answer hdiutil gave.
-func describeAttempts(tries []attempt) string {
+// ended and what it printed, so a failure says each answer hdiutil gave; first,
+// what was taken right after the first run (its holders), follows that run's line.
+func describeAttempts(tries []attempt, first string) string {
 	var b strings.Builder
 	for i, a := range tries {
 		status := "exit status 0"
@@ -125,6 +126,9 @@ func describeAttempts(tries []attempt) string {
 			status = a.err.Error()
 		}
 		fmt.Fprintf(&b, "run %d: %s, output %q\n", i+1, status, bytes.TrimSpace(a.out))
+		if i == 0 {
+			b.WriteString(first)
+		}
 	}
 	return b.String()
 }
@@ -215,7 +219,9 @@ func (n plistNode) str() (string, bool) {
 }
 
 // listedIn reads hdiutil info -plist: the devices of each image whose image-path (str) is self (listedAs), and whether
-// one is; outside its grammar, a plist of one dict and no text amid whitespace and comments, after a declaration and DOCTYPE before the root, none.
+// one is; outside its grammar, a plist of one dict and no text amid whitespace and comments, none. At top level, the
+// loop accepts processing instructions targeting `xml` and directives whose bytes start with `DOCTYPE` only before
+// the root, in any count or relative order.
 func listedIn(plist []byte, self string) (devices []string, named bool, err error) {
 	dec, root, roots, ok := xml.NewDecoder(bytes.NewReader(plist)), plistNode{}, 0, true
 	var tok xml.Token
@@ -565,11 +571,15 @@ func TestACommandBusyEveryTimeRunsFiveTimesAndFails(t *testing.T) {
 	if want := []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second}; !slices.Equal(waits.indexes, []int{0, 1, 2, 3}) || !slices.Equal(waits.slept, want) {
 		t.Fatalf("the retry waited after runs %v, sleeping %v; want after 0, 1, 2 and 3, sleeping %v", waits.indexes, waits.slept, want)
 	}
-	said := describeAttempts(tries)
+	said := describeAttempts(tries, "")
 	for i := 1; i <= hdiutilAttempts; i++ {
 		if want := fmt.Sprintf("run %d: exit status 16, output %q\n", i, "busy "+strconv.Itoa(i)); !strings.Contains(said, want) {
 			t.Errorf("the description does not say %q:\n%s", want, said)
 		}
+	}
+	snapshot := "holders after run 1: known\n"
+	if got := describeAttempts(tries[:1], snapshot); got != "run 1: exit status 16, output \"busy 1\"\n"+snapshot {
+		t.Errorf("one run and its snapshot are described %q, want the run's line, then the snapshot", got)
 	}
 }
 

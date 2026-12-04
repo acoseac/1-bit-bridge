@@ -94,7 +94,7 @@ func TestTheImagesDetachAndALaterAttachRunAgainWhileHdiutilIsBusy(t *testing.T) 
 	}
 	for _, c := range [][2]string{{detached, "hdiutil detach of " + scriptedDevice + " done:"}, {strings.TrimPrefix(log.String(), detached), "hdiutil attach at " + at + " done:"}} {
 		rest := c[0]
-		for _, s := range []string{c[1], "run 1: exit status 16", "run 2: exit status 16", "run 3: exit status 0"} {
+		for _, s := range []string{c[1], "run 1: exit status 16", "holders after run 1: ", "run 2: exit status 16", "run 3: exit status 0"} {
 			if i := strings.Index(rest, s); i < 0 {
 				t.Errorf("the log does not say %q after what came before it:\n%s", s, c[0])
 			} else {
@@ -151,6 +151,9 @@ func TestADetachThatFailsAfterABusyRunIsDoneOnlyOnceTheImageIsShownDetached(t *t
 					t.Errorf("the detach does not say %q:\n%s", s, d.said)
 				}
 			}
+			if l := strings.Split(strings.TrimSuffix(d.said, "\n"), "\n"); c.name == "busy and then no such device while info still lists it" && (len(l) < 2 || !strings.HasPrefix(l[len(l)-2], "look after run 2: ") || !strings.HasPrefix(l[len(l)-1], "holders of the image file")) {
+				t.Errorf("the detach does not end with its look after run 2, then the holders at its end:\n%s", d.said)
+			}
 			if got := scriptedCalls(t, state)[1:]; !slices.Equal(got, c.calls) {
 				t.Errorf("after its attach the scripted hdiutil answered %q, want %q", got, c.calls)
 			}
@@ -199,6 +202,9 @@ func TestTheDetachAtTheTestsEndRunsNoneOnADiskAnotherImageHolds(t *testing.T) {
 	var state string
 	var log *strings.Builder
 	t.Cleanup(func() { // registered before the image's detach, so it runs after it
+		if state == "" { // its setup stopped before the image was made: nothing of it to check
+			return
+		}
 		if got, want := scriptedCalls(t, state)[1:], []string{"detach -force " + scriptedDevice, "info -plist"}; !slices.Equal(got, want) || d.device != "" || !strings.Contains(d.said, "no detach run on "+scriptedDevice) {
 			t.Errorf("at the test's end the scripted hdiutil answered %q (want %q), leaving device %q recorded, saying:\n%s", got, want, d.device, d.said)
 		}
@@ -221,6 +227,9 @@ func TestTheDetachAtTheTestsEndSaysItDidNotSucceed(t *testing.T) {
 	at := t.TempDir() // the test's first: the folders are removed after the check below
 	var log *strings.Builder
 	t.Cleanup(func() { // registered before the image's detach, so it runs after it
+		if log == nil { // its setup stopped before its recorder was installed
+			return
+		}
 		for _, s := range []string{"the image's detach at the test's end did not succeed", "no detach run on " + scriptedDevice} {
 			if !strings.Contains(log.String(), s) {
 				t.Errorf("the end's log does not say %q:\n%s", s, log)
@@ -245,6 +254,9 @@ func TestTheDetachAtTheTestsEndRunsAgainWhileHdiutilIsBusy(t *testing.T) {
 	var log *strings.Builder
 	var slept *[]time.Duration
 	t.Cleanup(func() { // registered before the image's detach, so it runs after it
+		if state == "" { // its setup stopped before the image was made: nothing of it to check
+			return
+		}
 		detach, info := "detach -force "+scriptedDevice, "info -plist"
 		if got, want := scriptedCalls(t, state)[1:], []string{detach, info, detach, info, detach}; !slices.Equal(got, want) || d.device != "" || d.mounted != "" {
 			t.Errorf("at the test's end the scripted hdiutil answered %q (want %q), leaving device %q at %q recorded", got, want, d.device, d.mounted)
@@ -272,6 +284,9 @@ func TestALaterAttachBusyFiveTimesSaysEveryRunAndTheHolders(t *testing.T) {
 	calls := scriptedCalls(t, state)
 	if ok || strings.Count(why, "holders of the image file") != 2 || len(calls) != hdiutilAttempts || slices.ContainsFunc(calls, func(c string) bool { return !strings.HasPrefix(c, "attach ") }) {
 		t.Errorf("the attach succeeded %v after the calls %q, saying (the holders twice wanted):\n%s", ok, calls, why)
+	}
+	if l := strings.Split(strings.TrimSuffix(why, "\n"), "\n"); len(l) < 2 || l[len(l)-2] != `run 5: exit status 16, output "hdiutil: attach failed - Resource busy"` || !strings.HasPrefix(l[len(l)-1], "holders of the image file") {
+		t.Errorf("the attach does not end with run 5's line, then the holders at its end:\n%s", why)
 	}
 	for i := 1; i <= hdiutilAttempts; i++ {
 		if s := fmt.Sprintf("run %d: exit status 16", i); !strings.Contains(why, s) {
