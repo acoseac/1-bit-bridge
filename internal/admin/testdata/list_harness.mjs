@@ -490,6 +490,7 @@ let bridgeNow = null;
 // manyAlbums, where a case sets it, is how many of its own albums an artist's
 // detail answers (else three) and how many albums the favorites answer (else
 // a 404).
+// Never reset: harnessScenario gives each scenario a node process of its own.
 let manyAlbums = 0;
 const holds = new Map();
 // hold makes the next request for path (whose query meets when, if given)

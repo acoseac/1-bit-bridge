@@ -159,6 +159,9 @@ const WHY = {
   binding_changed: "Another DAC is chosen: it plays once the bridge restarts",
 };
 
+/** Why the bridge's player cannot be picked once the bridge has said it offers none, whatever the last state says (B1096). */
+const WITHDRAWN = "The bridge offers no player now";
+
 /** The line a hold says (§4.3, §8). */
 const HOLD = {
   check: "The DSD check is playing on the DAC: Stop ends it",
@@ -667,9 +670,10 @@ export function createOutput(env) {
       }
       return;
     }
-    // GET now answered: this box offers its player, which the empty bar
-    // shows at once, before the stream's first frame (K1, §7.1).
-    if (offered !== true && body && typeof body === "object") {
+    // GET now answered: an offer not known yet is this box's, which the empty
+    // bar shows at once, before the stream's first frame (K1, §7.1). A withdrawn
+    // one comes back only with a state take accepts, this answer's included (B1096).
+    if (offered === null && body && typeof body === "object") {
       offered = true;
       emit();
     }
@@ -1392,9 +1396,11 @@ export function createOutput(env) {
 
   // ---- The picks and the commands ----
 
+  // canPick: a withdrawn offer (GET now's or a command's typed refusal) refuses
+  // the pick until a state take accepts offers the player again (B1096).
   function canPick() {
     const st = state;
-    return !!(st && st.offered && st.hold === "none" && st.release?.state === "confirmed");
+    return offered !== false && !!(st && st.offered && st.hold === "none" && st.release?.state === "confirmed");
   }
 
   // pick moves the output, a pick at a time: each takes the next pick
@@ -1547,7 +1553,7 @@ export function createOutput(env) {
       reconnecting,
       sampled: offset !== null,
       canPick: canPick(),
-      pickWhy: state ? (!state.offered ? whyWord(state.offeredWhy) : (state.hold !== "none" ? holdWord(state.hold) : (state.release?.state !== "confirmed" ? "The DAC has not confirmed it is free" : ""))) : "",
+      pickWhy: offered === false ? WITHDRAWN : state ? (!state.offered ? whyWord(state.offeredWhy) : (state.hold !== "none" ? holdWord(state.hold) : (state.release?.state !== "confirmed" ? "The DAC has not confirmed it is free" : ""))) : "",
       unconfirmed: phase === PHASE.unconfirmed,
       commands: new Set(state?.commands || []),
     };

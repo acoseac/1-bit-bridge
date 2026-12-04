@@ -198,9 +198,9 @@
   false on every other platform) is the predicate. All the branch
   establishes is that Windows refused to look up a name below a root that
   stats, usually the client's own; a link below the root whose target
-  Windows refuses, or a filesystem answering errno 123 for another cause,
-  takes it too and answers 400 where it answered 500, the operator's own
-  broken link, which no client can play under either answer. The root is
+  Windows refuses (the operator's own broken link, which no client can
+  play under either answer), or a filesystem answering errno 123 for
+  another cause, takes it too and answers 400 where it answered 500. The root is
   asked because nothing checks a configured root's existence or name before
   serve starts (`config.Validate`): a root whose own name Windows refuses fails
   every path below it alike, the server's fault, so that refusal stays an
