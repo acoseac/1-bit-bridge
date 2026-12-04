@@ -220,6 +220,46 @@ func TestServeReadsTheLibraryHoldOfAHostedTenantBeforeItListens(t *testing.T) {
 	}
 }
 
+// TestAStartWithBothSwitchesOnHoldsARenditionAndServesAnExportUnderALapse: a
+// real start with direct media and the hosted-tenant switch both on, over a
+// trusted direct_enabled marker, a current policy, the library root the mount
+// and a metrics socket, the library held for a lapse alone and confirmed just
+// before each request: a rendition of the indexed track on /v1/read is refused
+// 403 library_held with the library scope, which the hosted switch alone
+// holds, and an export of the migrated original is served whole, the metrics
+// socket's eligible class rising by exactly its length.
+func TestAStartWithBothSwitchesOnHoldsARenditionAndServesAnExportUnderALapse(t *testing.T) {
+	socket := filepath.Join(shortSocketDir(t), "m.sock")
+	h := &hostedBridge{ticks: make(chan time.Time), polled: make(chan *directmedia.Snapshot, 1)}
+	h.consoleBridge, h.r = startDirectMediaBridge(t, socket, holdFileDoc(1, "held", []string{"lapsed"}, 2), func(o *serveOpts) {
+		t.Setenv("BRIDGE_DIRECT_MEDIA_HOSTED_TENANT", "true")
+		o.directMedia.Ticks, o.directMedia.OnPoll = h.ticks, func(s *directmedia.Snapshot) { h.polled <- s }
+	})
+	waitForTracksIndexed(t, h.console, h.adminBase, 1, h.stderr)
+	made := seedWhatARunWithTheFeaturesOnLeft(t, h.consoleBridge, dmTrack)
+	h.token = dmToken(t, h.consoleBridge)
+	rendition := byteRoute{target: "/v1/read?path=" + dmTrack + "&variant=" + made.variantID, header: map[string]string{"Range": "bytes=0-3"}}
+	if resp, _ := h.get(t, rendition); resp.StatusCode != http.StatusForbidden ||
+		resp.Header.Get("X-Onebit-Error-Code") != "library_held" || resp.Header.Get("X-Onebit-Error-Scope") != "library" {
+		t.Errorf("a rendition on /v1/read answered %d, code %q, scope %q, want 403 library_held for the library",
+			resp.StatusCode, resp.Header.Get("X-Onebit-Error-Code"), resp.Header.Get("X-Onebit-Error-Scope"))
+	}
+	before := readMetricsSocket(t, socket).Bytes.Eligible
+	if resp, body := h.get(t, hostedByteRoutes[1]); resp.StatusCode != http.StatusOK || string(body) != string(dmTrackBytes) {
+		t.Fatalf("an export of the migrated original answered %d %q, want the track whole", resp.StatusCode, body)
+	}
+	// Each write is counted as it returns, which can come after the client
+	// holds the body: the count is compared once it has moved.
+	got, deadline := readMetricsSocket(t, socket).Bytes.Eligible, serveGiveUpTime(t)
+	for got == before && (deadline.IsZero() || time.Now().Before(deadline)) {
+		time.Sleep(20 * time.Millisecond)
+		got = readMetricsSocket(t, socket).Bytes.Eligible
+	}
+	if got-before != uint64(len(dmTrackBytes)) {
+		t.Errorf("the eligible class rose by %d bytes for the export, want its %d", got-before, len(dmTrackBytes))
+	}
+}
+
 // TestEveryErrorOfTheByteRoutesCarriesItsCodeUnderTheHostedSwitchAlone:
 // with direct media off and the hosted switch on, authed's 401,
 // range_required, a path the resolver refuses and a HEAD's 404 on /v1/read
