@@ -338,6 +338,7 @@ func readFirst[T any](ctx context.Context, snap, verb, name string, read func(st
 		defer readStep(step, "end")
 		readStep(step, "begin")
 		got, err := read(func(tmp string) { staging.Store(tmp) })
+		readStep(step, "answered")
 		select {
 		case out <- func() (T, error) { return got, err }:
 		case <-gone:
@@ -385,8 +386,10 @@ func readStopped(snap, verb, name, staging string, gaveUp bool, why error) error
 }
 
 // restoreReadHook, nil in production, runs on readFirst's workers with the
-// read's step ("stage bridge.db") and "begin", "staged" once a stage has
-// written its bytes, and "end" once its answer is taken or dropped.
+// read's step ("stage bridge.db") and where the worker is: "begin" before the
+// read, "opened" once a stage's source is open, "made" once its staging file
+// is made, "staged" once that holds its bytes, "answered" once the read has
+// returned, and "end" once its answer is taken or dropped.
 var restoreReadHook atomic.Pointer[func(step, at string)]
 
 // SetRestoreReadHookForTest installs restoreReadHook's hook and returns the

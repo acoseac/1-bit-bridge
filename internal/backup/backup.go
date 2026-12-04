@@ -1908,13 +1908,14 @@ func stageCopy(ctx context.Context, srcPath, dstPath, step string, mode os.FileM
 	}); err != nil {
 		return "", err
 	}
+	readStep(step, "opened")
 	defer in.Close()
 	dir, ref := filepath.Dir(dstPath), dstPath
 	for _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) && filepath.Dir(dir) != dir; _, err = os.Stat(dir) {
 		dir, ref = filepath.Dir(dir), dir
 	}
 	_, _, err = stageHashed(dir, ref, "", &dbFile{f: in, p: &pacer{ctx: ctx}}, mode,
-		func(string) { readStep(step, "staged") }, func(name string) { tmp = name; created(name) })
+		func(string) { readStep(step, "staged") }, func(name string) { tmp = name; created(name); readStep(step, "made") })
 	return tmp, err
 }
 
