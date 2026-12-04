@@ -637,8 +637,10 @@ Audited PR-by-PR; verified clean at the time of this section's introduction. Re-
   does not check it** (#1046). The instance is the library name:
   `NewMDNSService` takes a longer one, `Advertise` succeeds, serve prints
   "mDNS: advertising as", and every answer to a browse then fails to pack
-  (`dns: bad rdata`), so the bridge is never discovered; the one trace is an
-  INFO line per query ("[ERR] mdns: Failed to handle query"). 64 ASCII
+  (`dns: bad rdata`), so the bridge is never discovered; the one trace was an
+  INFO line per query ("[ERR] mdns: Failed to handle query"), and is since
+  B769 a Warn per query from the bridge's own responder ("mdns: a query
+  was not answered", with the error). 64 ASCII
   characters, or 22 CJK ones, were enough (measured on a Linux LAN).
   `sanitizeInstance` cuts it to `maxInstanceLen` bytes on a rune boundary,
   once the dots and every control the library name's entries strip are
