@@ -69,5 +69,6 @@ Every Go command on go1.27.3 with `GOPROXY=off`, the release tags and a scratch 
   ok, 50 passed, no race reported (188 s); in the shared build lock, `make fmt` (no file
   rewritten) and `make vet`, clean.
 - On this entry, staged before they ran: `make docs-check`, and cmd/bridge's citation and
-  docblock guards with `-count=1`, the citation guard reading this entry once it is tracked;
-  their results are in the branch's report, a record holding no run made on its own text.
+  docblock guards (`TestEveryCitedTestNameExists`, `TestNoDocblockNamesAnotherDeclaration`) with
+  `-count=1`, the citation guard reading this entry once it is tracked. The branch's report
+  gives their results: all three passed with this entry staged.

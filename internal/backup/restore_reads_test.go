@@ -195,10 +195,11 @@ func TestARestoreStoppedAtAReadThatDoesNotAnswerWritesNothing(t *testing.T) {
 				!strings.Contains(err.Error(), "nothing was restored") || strings.Contains(err.Error(), "run the restore again") {
 				t.Fatalf("a restore stopped at its %s = %v, want the stop, naming the read, and nothing restored", tc.step, err)
 			}
-			// The staging clause is looked for past the read's own path: that
-			// path holds the test's temp dir, whatever its name.
+			// Both clauses are looked for past the read's own path, the give-up's
+			// right after it: that path and the staging file's hold the test's
+			// temp dir, whatever its name.
 			_, rest, _ := strings.Cut(err.Error(), filepath.Join(b.snap, name))
-			if strings.Contains(err.Error(), "which did not answer within") == early || strings.Contains(rest, "that read was writing ") != (tc.at == "staged") {
+			if strings.HasPrefix(rest, ", which did not answer within ") == early || strings.Contains(rest, "that read was writing ") != (tc.at == "staged") {
 				t.Errorf("a restore stopped at its %s at %s = %v: want a read given up said so, and its stage named alone", tc.step, tc.at, err)
 			}
 			left := stagingFiles(t, b.src.DataDir)

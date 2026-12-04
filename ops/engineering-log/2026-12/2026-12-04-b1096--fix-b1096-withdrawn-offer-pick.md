@@ -127,10 +127,11 @@ in place.
 
 ### The rule
 
-The line after the bar's reasons in `.claude/rules/admin-console.md` (392 bytes; the file 99,680
-of its 100,000), its long form after theirs in `ops/History-rules-admin-console.md`: a withdrawn
-offer refuses the bridge's pick whatever the last state says, the pick's line says why and its
-DAC's line is empty, and the menu stays open.
+The line after the bar's reasons in `.claude/rules/admin-console.md` (round 1's figures, at
+24f50d48: 392 bytes with its newline, the file 99,680 of its 100,000; round 2's, at 2530ef75: 459
+bytes with its newline, the file 99,747 of its 100,000), its long form after theirs in
+`ops/History-rules-admin-console.md`: a withdrawn offer refuses the bridge's pick whatever the
+last state says, the pick's line says why and its DAC's line is empty, and the menu stays open.
 
 ### Round 2: a withdrawn offer comes back only with a state the bar takes
 
@@ -148,9 +149,14 @@ a `GET now` that answers"), are superseded by this section.
    a revision it holds), and `canPick()` (1400-1403) and `pickWhy` (1555) read the withdrawn
    offer's last state again: the pick enabled, its line and its DAC's line that state's, and a
    pick sent its switch. The race lies within one sampling generation, since `resetSamples`
-   raises `samplingGen` (637) and `sampleNow` drops an older generation's answer before it reads
-   it (661): the reachable overlaps are a pending `GET now` beside the reconnect poll with the
-   bridge chosen (1504-1506), or beside a command refused before admission.
+   raises `samplingGen` (637) and `sampleNow` drops an older generation's answer: it clears
+   `sampleInFlight` once the headers have come (655), awaits the body (657), and only then
+   compares the generation (661), before it uses the answer. The reachable overlaps are a
+   pending `GET now` beside the reconnect poll with the bridge chosen (1504-1506), beside a
+   command refused before admission, or, with this browser the output, a `GET now` whose body is
+   still coming beside the tick's retry (1503): a body still coming no longer counts as in
+   flight, so the retry asks again in the same generation once 5 s have passed since the last
+   ask, while the offer is not withdrawn and the clock's offset is unset.
 2. The records claimed pins no case made: the long form said the offer comes back on "a GET now
    that answers", that with the bridge chosen `pick("bridge")` answers `already` and
    `pick("browser")` sends the switch-out, and that its six cases pin it; none drove any of the
@@ -168,10 +174,20 @@ a `GET now` that answers"), are superseded by this section.
   4bdb1fd1) stays as it was: it measures the box's clock, not the offer.
 - `pick` stays: with the bridge chosen outside `PHASE.unconfirmed`, `pick("bridge")` answers
   `already`, sending nothing; with an epoch known, `pick("browser")` sends one switch-out with
-  `take: true`: its typed refusal makes this browser the output (R2), a lost answer ends `unknown`.
+  `take: true`: its typed refusal makes this browser the output (R2). A lost answer starts the
+  operation's read-back (`lost`, 829; `readBack`, 879-904; below): a read-back answered with no
+  record, its own `player_not_offered` refusal among them, leaves the operation pending, and so
+  does a record still `running` (899); a record `done` recovers the switch (G8, 1318-1321); a
+  record `refused` or `changed` ends the switch-out on the bridge with its own words, and one the
+  bridge recorded `cancelled` (`cmd/bridge/serve_player_control.go` 1902) or `unknown` with the
+  pick-again words (1323, `switchOutWord` 1336-1340); and an `operation_gone` or `epoch_changed`
+  answer, which carries no record, settles it `unknown` on a path of its own (893-897,
+  `settleUnknown` 918-928).
 
-With this browser the output the tick starts no second `GET now` while one is held, so the new
-case calls `sampleNow()` twice for the two reachable withdrawals; the fix does not depend on which.
+With this browser the output the tick starts no second `GET now` while one is held before its
+headers, as the harness holds it (`bar_harness.mjs` 2022-2023 at 4bdb1fd1), though one whose body
+is slow lets the tick's retry start a second (1503, above); so the new case calls `sampleNow()`
+twice for the reachable withdrawals; the fix does not depend on which.
 
 #### What stays, with no code
 
@@ -186,7 +202,7 @@ case calls `sampleNow()` twice for the two reachable withdrawals; the fix does n
   offer is withdrawn (680-686 at 4bdb1fd1).
 - A lost switch-out starts its operation's read-back (`lost`, 829), which can itself be refused
   `player_not_offered` while the offer is withdrawn and leave the operation pending (`readBack`,
-  898: an answer with no record); a record read back done recovers the switch (G8), and one gone,
+  899: an answer with no record); a record read back done recovers the switch (G8), and one gone,
   or an epoch changed, ends it unknown.
 
 #### Proof

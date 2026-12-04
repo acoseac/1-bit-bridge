@@ -188,8 +188,9 @@ passed. C, `cm == nil ||` deleted: `TestAnArrivalTheKernelDidNotReportIsNotAnswe
 failed by a nil pointer dereference in `listener.read`, a panic and not a reply; the rest of the
 package, run apart, passed. D, the WaitGroup counted once before the loop that starts the read
 loops, so `close` returns once either has ended: `TestCloseReturnsOnceEveryReadLoopHasEnded`, run
-alone, failed ("close returned while a read loop was still held at its end"). Its prediction for
-the rest of the package, all green, missed: the first test that closes an Advertiser,
+alone, failed ("close returned while a read loop was still held at its end"), and the
+`sync: negative WaitGroup counter` panic its prediction gave that run did not come. Its prediction
+for the rest of the package, all green, missed: the first test that closes an Advertiser,
 `TestAHostWithNoNameIsAnsweredForByANameOfItsOwn`, panicked (`sync: negative WaitGroup counter`),
 the production responder holding a listener per family; the single-group responder tests, run
 apart under D, passed.
