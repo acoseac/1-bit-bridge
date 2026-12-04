@@ -509,7 +509,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   shipped `buildFeatureTray` and save under node, and
   `TestAVariantTraySaveRedrawsThePanelWhereTheSwitchChangesIt` the shipped
   panel on the summaries the album detail serves.
-- **…and a page that redraws after a save reads what it draws from the server, never the page seed** (2026-09-28, backlog B35) → History-rules-admin-console.md
+- **…and a page that redraws after a save reads what it draws from the server, never the page seed** (2026-09-28, backlog B35) **nothing a gear on a player page can save belongs in it** **The player also drops the trays' shared settings snapshot on every route** **A drop also discards the answer to a request made before it** → History-rules-admin-console.md
 - **…and a tray save gives focus back to its switch** (2026-09-28). A save
   disables its switch while the PATCH is out, and a browser moves focus off
   a focused control that becomes disabled (the focus fixup rule) and does

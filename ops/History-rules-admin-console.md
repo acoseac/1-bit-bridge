@@ -315,7 +315,7 @@
   are built once per route, the redraw repaints the view and the bar ahead
   of the gear, and is refused once the route has moved on, so the tray and
   its "Saved." survive, as the variant panel's do since 2026-09-29 (its
-  bullet, below). **The player also drops the
+  bullet, above). **The player also drops the
   trays' shared settings snapshot on every route**
   (`BridgeFeatureTray.invalidate`, from boot.js's `route()`), the drop an
   operator page gets from its page init, which the player never runs: a
