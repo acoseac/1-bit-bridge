@@ -1,7 +1,7 @@
 ## 2026-12-03 — B1001: the ticker's given-up verification holds its steps at their gates
 
-Branch `fix/b1001-ticker-step-gates`, from main 4e936338, one commit past 90ab0548 (#1607,
-which touches no backup code). Commit 280f2672 changes one test file of `cmd/bridge`
+Branch `fix/b1001-ticker-step-gates`, from main 4e936338 (#1607, which touches no backup
+code), one commit past 90ab0548. Commit 280f2672 changes one test file of `cmd/bridge`
 (`backup_round4_test.go`, 121 lines added and 42 removed), the B910 rule's line in
 `.claude/rules/build-ci-tests.md` and its long form in `ops/History-rules-build-ci-tests.md`;
 the commit after it holds this record. No production code changes: `git diff --stat 4e936338
@@ -68,7 +68,7 @@ so this is no production finding.
   one `Fprintf` (`backup.go` 873) and the ticker then waits for its stop (`jobstate.go` 360),
   so a write the pass abandoned can reach the barrier between the two, and a note taken at the
   ticker's end passes an answer that came first (C2b below). The ticker's stderr
-  (`verdictWriter`, 598) notes the barrier (`noteReached`) on the first write that carries
+  (`verdictWriter`, 599) notes the barrier (`noteReached`) on the first write that carries
   "was given up, and its step still holds the snapshots until it ends", before the line
   reaches its `safeBuffer`, then closes `answered`. The case waits on `answered` through
   `reachedBeforeTheAnswer`, which now takes its caller's words ("the backup ticker"; `bridge
