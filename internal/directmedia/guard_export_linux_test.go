@@ -30,7 +30,8 @@ type exportRig struct {
 	facts     *parkedFacts
 	g         *dm.Guard
 	v         int64
-	transport bool // the write deadline is the transport's
+	transport bool                             // the write deadline is the transport's
+	at        atomic.Pointer[func() time.Time] // where set, the Reader's clock, never the guard's
 }
 
 func newExportRig(t *testing.T) *exportRig { return newExportRigOn(t, true) }
@@ -39,18 +40,25 @@ func newExportRig(t *testing.T) *exportRig { return newExportRigOn(t, true) }
 // transport is set, and otherwise one that enforces none, so that the export
 // rule alone ends a write.
 func newExportRigOn(t *testing.T, transport bool) *exportRig {
-	clock := directmediafake.NewFacts(classifyAt, nil)
-	fx := dm.NewHoldFixture(t)
+	x := &exportRig{t: t, fx: dm.NewHoldFixture(t), clock: directmediafake.NewFacts(classifyAt, nil), transport: transport}
 	polls := dm.NewPollSignal()
-	r := fx.Reader(clock.Now, polls)
-	facts := &parkedFacts{Reader: r, parked: make(chan struct{}), release: make(chan struct{})}
-	t.Cleanup(facts.letGo)
+	x.r = x.fx.Reader(x.readerNow, polls)
+	x.facts = &parkedFacts{Reader: x.r, parked: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(x.facts.letGo)
 	deadline := directmediafake.AcceptDeadline
 	if transport {
 		deadline = directmediafake.ConnDeadline
 	}
-	g := dm.NewGuard(dm.GuardConfig{Facts: facts, Polls: polls, Now: clock.Now, Hosted: true, HoldOnly: true, Deadline: deadline})
-	return &exportRig{t: t, fx: fx, clock: clock, r: r, facts: facts, g: g, transport: transport}
+	x.g = dm.NewGuard(dm.GuardConfig{Facts: x.facts, Polls: polls, Now: x.clock.Now, Hosted: true, HoldOnly: true, Deadline: deadline})
+	return x
+}
+
+// readerNow is the Reader's clock: the rig's, or the one a test armed (at).
+func (x *exportRig) readerNow() time.Time {
+	if at := x.at.Load(); at != nil {
+		return (*at)()
+	}
+	return x.clock.Now()
 }
 
 // put writes the library hold at the next version, valid ten minutes.
@@ -408,6 +416,71 @@ func TestAnExportWhoseConfirmationLapsedIsCutAndAFreshOneServed(t *testing.T) {
 			freshConn, freshBody, freshEnd := x.export(nil)
 			if v := within(t, stream(freshBody, freshEnd, bytes.Repeat([]byte{2}, 32<<10)), "a fresh export"); v != nil || len(freshConn.Body()) != 32<<10 {
 				t.Errorf("a fresh export ended with %v, %d bytes", v, len(freshConn.Body()))
+			}
+		})
+	}
+}
+
+// TestAPollBeginsARunWhereTheLastConfirmationFailsBeforeOrAfterItReadsTheHold:
+// the Reader's clock, read as a poll starts and again once it has read the
+// library hold, ends the run where the last confirmation fails at either
+// reading: a poll that starts within that confirmation's bound and reads the
+// clock past it once the file is read (the file then rewritten as a
+// heartbeat), and one whose clock ran back before that confirmation and
+// reads it within the bound after. Each publishes the file it read,
+// confirmed as it started; the export paused on the old run is cut at its
+// next piece, and a fresh request for a range from inside the file is
+// answered 206 on the new run.
+func TestAPollBeginsARunWhereTheLastConfirmationFailsBeforeOrAfterItReadsTheHold(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		start, read time.Duration // the poll's two readings, from the last confirmation
+	}{
+		{"past the bound once the file is read", 3 * time.Second, 6 * time.Second},
+		{"the clock run back before it as the poll starts", -3 * time.Second, time.Second},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			x := newExportRigOn(t, false)
+			x.put(dm.HoldHeld, 1, "lapsed")
+			last := x.poll().PolledAt
+			conn, body, end := x.export(nil)
+			pieces, wrote, done := pausedWriter(body, end)
+			requireWrote(t, pieces, wrote, bytes.Repeat([]byte{1}, 32<<10))
+			x.clock.Advance(c.start)
+			calls := 0
+			at := func() time.Time {
+				if calls++; calls == 2 {
+					x.put(dm.HoldHeld, 1, "lapsed")
+					return last.Add(c.read)
+				}
+				return x.clock.Now()
+			}
+			x.at.Store(&at)
+			s := x.r.Poll()
+			x.at.Store(nil)
+			if s.Hold.Version != 1 || !s.Hold.CheckedAt.Equal(s.PolledAt) {
+				t.Errorf("the poll published version %d confirmed at %s, want the version it read, 1, confirmed as it started, %s",
+					s.Hold.Version, s.Hold.CheckedAt, s.PolledAt)
+			}
+			if s.HoldTrail != (dm.HoldTrail{Seq: 2, Since: 2}) {
+				t.Fatalf("the poll's trail is %+v, want a run begun at it", s.HoldTrail)
+			}
+			requireCutAtTheNextPiece(t, conn, pieces, done, 32<<10)
+			payload := bytes.Repeat([]byte("0123456789"), 10_000)
+			fresh, req := directmediafake.NewConn(x.clock), getFrom()
+			req.Header.Set("Range", "bytes=4096-")
+			d, freshBody, freshEnd := x.g.Admit(fresh, req, dm.Request{Surface: dm.SurfaceV1, Path: testFile,
+				Size: int64(len(payload)), Export: true}, nil)
+			if d.Refused() || d.Since != 2 {
+				t.Fatalf("the fresh request was admitted as %+v", d)
+			}
+			func() {
+				defer freshEnd()
+				http.ServeContent(freshBody, req, "01.flac", time.Time{}, bytes.NewReader(payload))
+			}()
+			if got := fresh.Header().Get("Content-Range"); fresh.Status() != http.StatusPartialContent ||
+				got != "bytes 4096-99999/100000" || !bytes.Equal(fresh.Body(), payload[4096:]) {
+				t.Errorf("the fresh request was answered %d, %q, with %d bytes", fresh.Status(), got, len(fresh.Body()))
 			}
 		})
 	}
