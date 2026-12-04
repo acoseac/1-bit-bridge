@@ -5081,6 +5081,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		Enabled: apiSrv.LocalOutputsActiveNow,
 		Port:    cfg.Output.EffectiveLoopbackPort(),
 		Logger:  logger,
+		Hosted:  cfg.DirectMedia.HostedTenant,
 	})
 	defer func() {
 		stopCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)

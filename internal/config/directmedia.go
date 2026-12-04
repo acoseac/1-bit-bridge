@@ -47,7 +47,11 @@ type DirectMediaConfig struct {
 	SignerUID *int `yaml:"signerUID,omitempty"`
 	// CapabilityHost is the media host a capability URL must name.
 	CapabilityHost string `yaml:"capabilityHost,omitempty"`
-	HostedTenant   bool   `yaml:"hostedTenant,omitempty"`
+	// HostedTenant is the hosted-tenant library hold (B1004 PR 3h), which
+	// the tenant deployment alone sets, never a home bridge: it starts the
+	// state's reader, and the library hold covers the whole library on the
+	// four byte routes. A variable that does not parse reads as on.
+	HostedTenant bool `yaml:"hostedTenant,omitempty"`
 }
 
 // MirrorConfig is a tenant whose library is a bridge's copy (brief 03a).
@@ -178,11 +182,11 @@ func (c *Config) directMediaSignerUID() (int, bool) {
 }
 
 // DirectMediaCannotRun is the yaml path of each direct-media leaf that
-// cannot run, sorted, never a value; nil while directMedia.enabled and
-// mirror.enabled are both off, or where every leaf can run. It is the
-// shape check of the plan's §4.9 and of the mirror-only start, and touches
+// cannot run, sorted, never a value; nil while directMedia.enabled,
+// mirror.enabled and directMedia.hostedTenant are all off, or where every leaf can run. It is the
+// shape check of the plan's §4.9, of the mirror-only start and of the hosted-tenant hold's, and touches
 // nothing on disk: a variable that does not parse; stateDir empty, relative,
-// too long or holding a NUL while either switch is on; libraryRoot empty or
+// too long or holding a NUL while any switch is on (all the hosted-tenant hold needs); libraryRoot empty or
 // equal to no library root, and metricsSocket empty, relative or past
 // sun_path, while directMedia.enabled is on (a copy-only tenant may leave
 // them empty); signerSocket empty, relative or past sun_path, signerUID
@@ -192,8 +196,8 @@ func (c *Config) directMediaSignerUID() (int, bool) {
 // (internal/directmedia), never the config's.
 func (c *Config) DirectMediaCannotRun() []string {
 	dm := c.DirectMedia
-	hosted, mirror := dm.Enabled, c.Mirror.Enabled
-	if !hosted && !mirror {
+	direct, mirror := dm.Enabled, c.Mirror.Enabled
+	if !direct && !mirror && !dm.HostedTenant {
 		return nil
 	}
 	out := slices.Clone(c.envUnparsed)
@@ -205,7 +209,7 @@ func (c *Config) DirectMediaCannotRun() []string {
 	if !pathCanRun(dm.StateDir, maxStateDirPath) {
 		add("directMedia.stateDir")
 	}
-	if hosted {
+	if direct {
 		if dm.LibraryRoot == "" || !slices.Contains(c.LibraryRoots, dm.LibraryRoot) {
 			add("directMedia.libraryRoot")
 		}

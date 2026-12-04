@@ -361,7 +361,7 @@ type MetricsBytesDoc struct {
 	Verified           uint64 `json:"verified"`
 	LocalVariant       uint64 `json:"local_variant"`
 	NonR2Source        uint64 `json:"non_r2_source"`
-	LapsedExport       uint64 `json:"-"`
+	LapsedExport       uint64 `json:"lapsed_export"`
 }
 
 // MetricsRefusedDoc is the requests each refusal refused.
@@ -397,6 +397,7 @@ func (m *MetricsServer) Document() MetricsDocument {
 			PublicationPending: c.Bytes(ClassPublicationPending), OperatorRollback: c.Bytes(ClassOperatorRollback),
 			NotMigrated: c.Bytes(ClassNotMigrated), Verified: c.Bytes(ClassVerified),
 			LocalVariant: c.Bytes(ClassLocalVariant), NonR2Source: c.Bytes(ClassNonR2Source),
+			LapsedExport: c.Bytes(ClassLapsedExport),
 		},
 		Refused: MetricsRefusedDoc{
 			DirectMediaRequired: c.Refused(RefusalDirectMediaRequired),

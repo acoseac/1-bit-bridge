@@ -114,6 +114,11 @@ func startDLNAIfEnabled(ctx context.Context, w dlnaWiring) (lc *dlnaLifecycle, e
 	}
 	dlnaCfg := dlna.DLNAConfig{Enabled: cfg.DLNA.Enabled}
 	ok, reason := dlna.ShouldEnableDLNA(dlnaCfg, mode)
+	if ok && cfg.DirectMedia.HostedTenant {
+		// The file route serves the library outside the byte routes'
+		// guard, which holds a hosted tenant's whole library (B1004 PR 3h).
+		ok, reason = false, "the hosted-tenant library hold is on (directMedia.hostedTenant)"
+	}
 	if !ok {
 		// Only log at .info level when the operator explicitly
 		// asked for DLNA — silently skipping the unconfigured

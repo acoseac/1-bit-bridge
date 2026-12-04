@@ -412,8 +412,8 @@ libraryName: "My Music Library"
 #   alone, never in this file, which a bridge older than this one refuses
 #   while it holds them. A variable that does not parse, white space alone
 #   included, fails closed and is named by its path, never its value: enabled
-#   reads as on, resolverEnabled as invalid (neither served nor advertised),
-#   and any other leaf as unable to run.
+#   and hostedTenant read as on, resolverEnabled as invalid (neither served
+#   nor advertised), and any other leaf as unable to run.
 #   enabled         BRIDGE_DIRECT_MEDIA_ENABLED: read the tenant's state
 #                   directory
 #   resolverEnabled BRIDGE_DIRECT_MEDIA_RESOLVER_ENABLED: the resolver's
@@ -428,6 +428,11 @@ libraryName: "My Music Library"
 #   signerUID       BRIDGE_DIRECT_MEDIA_SIGNER_UID: the UID the signer runs as
 #   capabilityHost  BRIDGE_DIRECT_MEDIA_CAPABILITY_HOST: the media host a
 #                   capability URL must name
+#   hostedTenant    BRIDGE_DIRECT_MEDIA_HOSTED_TENANT: a hosted tenant's
+#                   library hold, which the tenant deployment alone sets: it
+#                   reads the library hold beside stateDir and holds the whole
+#                   library on the byte routes, and no DLNA listener or
+#                   loopback track route starts
 # mirror.enabled    BRIDGE_MIRROR_ENABLED: a tenant whose library is a
 #   bridge's copy; off by default, it reads the library hold beside stateDir,
 #   signerSocket, signerUID and capabilityHost.

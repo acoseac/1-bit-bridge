@@ -233,13 +233,13 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request) {
 			"use /v1/download for unranged reads; /v1/read requires a Range header")
 		return
 	}
-	s.serveFile(w, r)
+	s.serveFile(w, r, false)
 }
 
 // download handles GET /v1/download?path=<rel>. Supports Range; returns the
 // whole file when unranged.
 func (s *Server) download(w http.ResponseWriter, r *http.Request) {
-	s.serveFile(w, r)
+	s.serveFile(w, r, true)
 }
 
 // serveFile is the shared file-body path for /v1/read and /v1/download.
@@ -262,7 +262,12 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 // on the next playback. A row that exists but whose sidecar is
 // stale (source drift) yields 410 Gone, which iOS handles
 // identically to 404 modulo the error message.
-func (s *Server) serveFile(w http.ResponseWriter, r *http.Request) {
+//
+// export is the route's intent, true for /v1/download alone and never read
+// from a header: an export download, which the hosted-tenant library hold
+// admits under a lapse alone (B1004 PR 3h). A routed track carries none: it
+// is never held, and no request with a variant reaches the proxy.
+func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, export bool) {
 	if s.sessions != nil {
 		s.sessions.Begin()
 		defer s.sessions.End()
@@ -339,7 +344,7 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request) {
 		// share one fix (Gemini on PR #147). The API layer hands over
 		// the raw clientPath; the store applies path.Clean inside its
 		// case-folded fallback.
-		s.serveVariant(w, r, clientPath, info, variantID)
+		s.serveVariant(w, r, clientPath, info, variantID, export)
 		return
 	}
 
@@ -360,7 +365,7 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request) {
 	// refuses, or the body goes through the writer that counts it, and holds
 	// an eligible one to the library hold.
 	w, end, admitted := s.admitDirectMedia(w, r, directmedia.Request{
-		Path: abs, Size: opened.Size(), MTimeNs: opened.ModTime().UnixNano(),
+		Path: abs, Size: opened.Size(), MTimeNs: opened.ModTime().UnixNano(), Export: export,
 	})
 	if !admitted {
 		return
@@ -418,7 +423,7 @@ func SetBeforeVariantReapForTest(fn func(VariantRecord)) {
 // It reads the store and never the upscale gate: switching upscaling
 // off stops new renditions and withdraws none (WithUpscale, backlog
 // B108).
-func (s *Server) serveVariant(w http.ResponseWriter, r *http.Request, sourcePath string, sourceInfo os.FileInfo, variantID string) {
+func (s *Server) serveVariant(w http.ResponseWriter, r *http.Request, sourcePath string, sourceInfo os.FileInfo, variantID string, export bool) {
 	if s.variantStore == nil {
 		writeError(w, http.StatusNotFound, "variant_not_found", errMsgUpscalingNotEnabled)
 		return
@@ -614,7 +619,7 @@ func (s *Server) serveVariant(w http.ResponseWriter, r *http.Request, sourcePath
 		return
 	}
 	defer f.Close()
-	w, end, admitted := s.admitDirectMedia(w, r, directmedia.Request{Rendition: true})
+	w, end, admitted := s.admitDirectMedia(w, r, directmedia.Request{Rendition: true, Export: export})
 	if !admitted {
 		return
 	}

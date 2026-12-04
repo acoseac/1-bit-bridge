@@ -5,8 +5,8 @@
 // §4 says and published as one immutable snapshot that a consumer takes
 // without a lock (Reader, Facts); and the transport to the tenant's signer
 // (signer.go). It imports neither internal/api nor internal/admin, so both
-// surfaces share it. Serve starts a Reader only while directMedia.enabled or
-// mirror.enabled is on, both off by default.
+// surfaces share it. Serve starts a Reader only while directMedia.enabled,
+// mirror.enabled or directMedia.hostedTenant is on, each off by default.
 package directmedia
 
 import (
@@ -261,15 +261,35 @@ type Hold struct {
 // closed within the bound, and a file the control plane stopped rewriting
 // at its validUntil; so does a clock that ran back past the confirmation.
 func (h Hold) AdmitsAt(epoch int64, now time.Time) bool {
-	return h.State == HoldActive && epoch > 0 && h.Epoch == epoch && !h.CheckedAt.IsZero() &&
-		!now.Before(h.CheckedAt) && now.Sub(h.CheckedAt) <= ConfirmBound && now.Before(h.ValidUntil)
+	return h.State == HoldActive && epoch > 0 && h.Epoch == epoch && h.confirmedAt(now)
 }
 
-func (h Hold) ExportAdmitsAt(now time.Time) bool { return false }
+// ExportAdmitsAt is the export rule's half of the hold (B1004 PR 3h): an
+// export body is written at now only while the hold is active or held for a
+// lapse alone, confirmed as AdmitsAt asks; its other half is the trail's run
+// (HoldTrail), which a placement and a release no poll saw breaks.
+func (h Hold) ExportAdmitsAt(now time.Time) bool {
+	return (h.State == HoldActive || h.LapsedAlone()) && h.confirmedAt(now)
+}
 
-func (h Hold) LapsedAlone() bool { return false }
+// LapsedAlone reports whether h is held with its reasons exactly lapsed.
+func (h Hold) LapsedAlone() bool {
+	return h.State == HoldHeld && len(h.Reasons) == 1 && h.Reasons[0] == "lapsed"
+}
 
-type HoldTrail struct{ Seq, Since uint64 }
+// confirmedAt reports whether a poll confirmed h within ConfirmBound before
+// now, and now is before its file's validUntil.
+func (h Hold) confirmedAt(now time.Time) bool {
+	return !h.CheckedAt.IsZero() && !now.Before(h.CheckedAt) && now.Sub(h.CheckedAt) <= ConfirmBound && now.Before(h.ValidUntil)
+}
+
+// HoldTrail is the library hold's watermark (B1004 PR 3h), published with
+// the hold it judges: Seq counts the polls that published, and Since is the
+// Seq of the poll that began the current unbroken run of holds an export may
+// be written under, 0 while the run is broken (readHold's rules).
+type HoldTrail struct {
+	Seq, Since uint64
+}
 
 // PolicyCurrentAt reports whether s's policy is current at now: taken,
 // before its validUntil, and beside a configuration every setting of which
@@ -291,10 +311,11 @@ type Snapshot struct {
 	// (Config.MetricsServing): a policy is never current beside one.
 	CannotRun []string
 	// Owners is the UIDs the state's trust took as its owners.
-	Owners    []int
-	Marker    MarkerReading
-	Policy    PolicyReading
-	Hold      Hold
+	Owners []int
+	Marker MarkerReading
+	Policy PolicyReading
+	Hold   Hold
+	// HoldTrail is the hold's watermark at this poll (B1004 PR 3h).
 	HoldTrail HoldTrail
 }
 
@@ -385,7 +406,7 @@ type Config struct {
 	// bridge doctor's reading of its own process.
 	MetricsServing func() bool
 	// Polls, where set, is fired inside each Poll once its snapshot is
-	// stored (PR 3b): the signal every eligible body's renewer waits on.
+	// stored (PR 3b): the signal every held body's renewer waits on.
 	Polls *PollSignal
 }
 
@@ -406,6 +427,8 @@ type Reader struct {
 	policyTaken *Policy
 	holdTaken   *holdFile
 	holdSnap    Hold
+	trail       HoldTrail
+	trailEpoch  int64 // the epoch of the last hold file taken
 	said        map[string]string
 	panicked    atomic.Bool
 }
@@ -518,6 +541,7 @@ func (r *Reader) Poll() *Snapshot {
 	}
 	s.Policy = r.policyReading(opened, s.Marker, reason, element, s.CannotRun, now)
 	s.Hold = r.readHold(dir, j, dirProblem, now)
+	s.HoldTrail = r.trail
 	r.say(s)
 	r.snap.Store(s)
 	if r.cfg.Polls != nil {

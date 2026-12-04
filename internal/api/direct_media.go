@@ -7,9 +7,9 @@ import (
 )
 
 // Direct media on the API's byte routes (backlog B1004 PR 3b): serve hands
-// the guard over while directMedia.enabled is on at its start, and only
-// then does any of this run; with it off /v1/read and /v1/download answer
-// as before, byte for byte.
+// the guard over while directMedia.enabled or directMedia.hostedTenant (PR
+// 3h) is on at its start, and only then does any of this run; with both off
+// /v1/read and /v1/download answer as before, byte for byte.
 
 // The byte routes' refusals of direct media, constant pairs the error-table
 // guard reads.
@@ -21,16 +21,16 @@ const (
 
 // WithDirectMedia hands the byte routes the guard (internal/directmedia):
 // each original, rendition and routed track is classified, counted and, for
-// the eligible class, held to the library hold; every error /v1/read and
-// /v1/download write carries X-Onebit-Error-Code. Nil leaves them as they
-// were.
+// the eligible class (under the hosted switch every class but a routed
+// track's), held to the library hold; every error /v1/read and /v1/download
+// write carries X-Onebit-Error-Code. Nil leaves them as they were.
 func (s *Server) WithDirectMedia(g *directmedia.Guard) *Server {
 	s.directMedia = g
 	return s
 }
 
 // errorCodes marks the writer of every /v1/read and /v1/download request
-// while direct media is on, so writeError sets X-Onebit-Error-Code on each
+// while a guard is wired, so writeError sets X-Onebit-Error-Code on each
 // of its errors, authed's 401 and the recoverer's 500 included (the plan's
 // §3.3). It sits outside the request log and forwards the request it was
 // handed, so the log's ordering invariant holds; with direct media off it
@@ -79,8 +79,7 @@ func markedForErrorCodes(w http.ResponseWriter) bool {
 // admitDirectMedia asks the guard of req, after the route's open and
 // before any header. Where it refuses, the refusal is written and ok is
 // false; where it admits, body is the writer the route serves through and
-// end is deferred by the route. With direct media off, w is served as it
-// is.
+// end is deferred by the route. With no guard wired, w is served as it is.
 func (s *Server) admitDirectMedia(w http.ResponseWriter, r *http.Request, req directmedia.Request) (body http.ResponseWriter, end func(), ok bool) {
 	if s.directMedia == nil {
 		return w, func() {}, true
@@ -88,7 +87,7 @@ func (s *Server) admitDirectMedia(w http.ResponseWriter, r *http.Request, req di
 	req.Surface = directmedia.SurfaceV1
 	d, body, end := s.directMedia.Admit(w, r, req, func() { markCut(w) })
 	if d.Refused() {
-		writeDirectMediaRefusal(w, d)
+		writeDirectMediaRefusal(w, d, s.directMedia.Hosted())
 		return nil, nil, false
 	}
 	return body, end, true
@@ -97,13 +96,17 @@ func (s *Server) admitDirectMedia(w http.ResponseWriter, r *http.Request, req di
 // writeDirectMediaRefusal answers a refusal of the guard: 403 library_held
 // with the library scope for a held library, 403 direct_media_required for
 // an app below the cutoff, and 503 policy_unavailable for the rest, each
-// carrying X-Onebit-Error-Code through the route's mark.
-func writeDirectMediaRefusal(w http.ResponseWriter, d directmedia.Decision) {
+// carrying X-Onebit-Error-Code through the route's mark. Under the hosted
+// switch the held library's words say none of its music is served.
+func writeDirectMediaRefusal(w http.ResponseWriter, d directmedia.Decision, hosted bool) {
 	switch d.Refusal {
 	case directmedia.RefusalLibraryHeld:
 		w.Header().Set(directmedia.HeaderErrorScope, directmedia.ScopeLibrary)
-		writeError(w, http.StatusForbidden, codeLibraryHeld,
-			"this library is held: the bridge serves none of its music delivered directly")
+		msg := "this library is held: the bridge serves none of its music delivered directly"
+		if hosted {
+			msg = "this library is held: the bridge serves none of its music"
+		}
+		writeError(w, http.StatusForbidden, codeLibraryHeld, msg)
 	case directmedia.RefusalDirectMediaRequired:
 		writeError(w, http.StatusForbidden, codeDirectMediaRequired,
 			"this library's music is delivered directly now: update the app")
@@ -130,7 +133,7 @@ func markCut(w http.ResponseWriter) {
 }
 
 // relayStripWriter is the writer a routed track's relay goes through while
-// direct media is on: an upstream's X-Onebit-Error-Code and
+// a guard is wired: an upstream's X-Onebit-Error-Code and
 // X-Onebit-Error-Scope are taken off its relayed answer, its status and
 // body kept, so a client never reads an upstream's library hold as this
 // bridge's. internal/upnpproxy, which DLNA shares, relays as it always did.

@@ -19,7 +19,7 @@ import (
 // refusal's. Nothing is persisted: a restart starts at zero under a new
 // boot ID, which the collector reads as a gap (§6.4).
 
-// MaxBoundedWrite is the most one write of an eligible body hands the
+// MaxBoundedWrite is the most one write of a held body hands the
 // transport: a larger write is split, and the library hold is asked before
 // each piece.
 const MaxBoundedWrite = 256 << 10
@@ -83,8 +83,8 @@ func (c *Counters) refuse(r Refusal) {
 // net/http has it, and counts what each Write returned where the request is
 // a GET and that status is 200 or 206, so a HEAD, a 304, a 412, a 416 and
 // any error body count nothing. It implements Unwrap and Flush and no
-// ReadFrom, so every byte passes its Write. An eligible body's writer holds
-// it to the library hold too (bodyHold), a body that reaches the wire alone.
+// ReadFrom, so every byte passes its Write. A held body's writer holds it
+// to the library hold too (bodyHold), a body that reaches the wire alone.
 type countingWriter struct {
 	http.ResponseWriter
 	counter   *atomic.Uint64
