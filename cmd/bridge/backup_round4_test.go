@@ -508,9 +508,10 @@ func (r *fatalRecorder) Fatalf(format string, args ...any) {
 // what was found was not recorded.
 //
 // Its steps after the check's give-up, and the read of the record before the
-// check, are held at their gates as the verify case's are (gateGivenUpSteps):
-// windows-latest passed the write's bound twice, its rename skipped and the
-// record read PENDING (backlog B1001). The write's gate is fired only where
+// check, are held at their gates as bridge backup --verify's case holds its
+// own (gateGivenUpSteps): windows-latest failed this case twice (backlog
+// B1001), the second time with its write given up by its bound, its rename
+// skipped and the record read PENDING. The write's gate is fired only where
 // "whose write did not finish" means it given up, once its rename has landed
 // on the record of the snapshot the pass makes under root and the barrier
 // after it stalls; and an answer before that fails the case, judged by what
