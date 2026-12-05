@@ -73,8 +73,8 @@
   sent, what the console lists or counts, or what a saved playlist holds from a stored item of
   theirs but through `SmartPlaylistItem.ServedTo`; don't merge through `buildInEachView` a family
   whose builds do not already follow its family-seeded weekly order; and don't put `views` on the
-  wire.** The served-history write (`generate.go:517-528`, called at `:155,203`) and a per-family
-  regenerate's count (`generate.go:194,223`) use the full generated selection by design, picks held
+  wire.** The served-history write (`generate.go:522-533`, called at `:155,203`) and a per-family
+  regenerate's count (`generate.go:194,228`) use the full generated selection by design, picks held
   only by narrower views included. Tests:
   `TestFromArtistsYouLoveIsBuiltForEachViewFromTheTracksItTakes`,
   `TestLiftOffIsBuiltForEachViewFromTheTracksItTakes`,

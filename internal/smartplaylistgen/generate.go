@@ -211,10 +211,10 @@ func RegenerateFamily(ctx context.Context, store *manifest.Store, opts Options, 
 // distinct paths across its hourly pools. For a flat family it is
 // len(g.Items): for From Artists You Love, Lift Off and Wind Down the stored
 // union of their views' builds, and for Christmas up to 100 candidates for
-// each of its groups (ungated, WavPack, APE). The console counts the items a
-// client declaring every format is sent: ServedTo(formatgate.All()) for the
-// other flat families, and for Christmas the all-formats season.Pick (its cap
-// of 100, its floor ignored).
+// each of its groups (ungated, WavPack, APE). The console counts other flat
+// families with ServedTo(formatgate.All()), and Christmas by the all-formats
+// season.Pick (cap 100), even out of season or below the floor. The API omits
+// Christmas out of season or when the requesting client's pick misses the floor.
 func generatedItemCount(g smartplaylist.GeneratedPlaylist) int {
 	if g.Kind == smartplaylist.KindTimeOfDay {
 		seen := map[string]struct{}{}
