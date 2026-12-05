@@ -282,6 +282,7 @@ func TestRestoreRefusesAnUnlistedFloorEntryWithoutFollowingIt(t *testing.T) {
 // one this bridge wrote, which carries the record, was stripped and is
 // refused.
 func TestAnUnlistedFloorTheSnapshotDoesNotHoldIsStillAbsent(t *testing.T) {
+	ddScrub(t)
 	needsDirectorySync(t)
 	fastPlayerStorage(t)
 	for _, writer := range []string{"older_writer", "this_bridge"} {
@@ -431,6 +432,7 @@ func TestARefusedDamagedManifestOnlyCompletesTheLocalSeal(t *testing.T) {
 // It succeeds, and the box keeps its own identity and floor byte for byte, so
 // nothing the snapshot's identity handed out can come back.
 func TestRestoreKeepsTheBoxIdentityWhenItsUUIDEntryIsDamaged(t *testing.T) {
+	ddScrub(t)
 	needsDirectorySync(t)
 	fastPlayerStorage(t)
 	srcCfg, srcDir, _ := seedRestorableInstall(t, closedAdminAddr(t))

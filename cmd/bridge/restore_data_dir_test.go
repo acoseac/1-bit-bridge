@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -55,10 +56,31 @@ func ddMkdir(t *testing.T, dir string) string {
 	return dir
 }
 
+// ddScrub clears, for the test, every BRIDGE_ variable the process inherited
+// (by any case on Windows, whose names fold it), so that no selector but the
+// fixture's reaches a load, a backup or a restore; t.Setenv puts each back.
+func ddScrub(t *testing.T) {
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		key := name
+		if runtime.GOOS == "windows" {
+			key = strings.ToUpper(name)
+		}
+		if !strings.HasPrefix(key, "BRIDGE_") {
+			continue
+		}
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // ddNew is seedRestorableInstall's install, its admin port ephemeral, with
-// its live config to be written at base/cfgAt.
+// its live config to be written at base/cfgAt, the environment scrubbed first.
 func ddNew(t *testing.T, cfgAt string) *ddInstall {
 	t.Helper()
+	ddScrub(t)
 	cfg0, d1, _ := seedRestorableInstall(t, "127.0.0.1:0")
 	base := filepath.Dir(cfg0)
 	cfg := filepath.Join(base, filepath.FromSlash(cfgAt))
@@ -71,6 +93,26 @@ func ddNew(t *testing.T, cfgAt string) *ddInstall {
 func (i *ddInstall) yaml(line, note string) string {
 	return fmt.Sprintf("libraryRoots:\n  - %s\n%slistenAddress: 127.0.0.1:0\nadminAddress: 127.0.0.1:0\ndisableHttp3: true\nmdns:\n    enabled: false\n# %s\n",
 		filepath.Join(i.base, "Music"), line, note)
+}
+
+// ddTargets loads i's live config as the restore will and fails the test at
+// once unless it selects i's data dir, by identity, TLS files below i's base
+// and the fixture's admin address: an inherited selector reaches nothing.
+func ddTargets(t *testing.T, i *ddInstall) {
+	t.Helper()
+	cfg, err := config.Load(i.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tg := buildRestoreTargets(cfg, i.cfg)
+	for _, p := range []string{tg.ServerCert, tg.ServerKey} {
+		if rel, err := filepath.Rel(i.base, p); err != nil || !filepath.IsLocal(rel) {
+			t.Fatalf("the restore would write the TLS file %s, outside the fixture %s", p, i.base)
+		}
+	}
+	if !ddSame(cfg.DataDir, i.d1) || cfg.AdminAddress != "127.0.0.1:0" {
+		t.Fatalf("the restore would run on the data dir %s and the admin address %s, want the fixture's %s and 127.0.0.1:0", cfg.DataDir, cfg.AdminAddress, i.d1)
+	}
 }
 
 // capture snapshots captured, written at the live config, with the library
@@ -160,6 +202,7 @@ func ddSame(a, b string) bool {
 // library in i's data dir, which that config, loaded again here, selects.
 func ddAccepted(t *testing.T, i *ddInstall) {
 	t.Helper()
+	ddTargets(t, i)
 	code, out, errOut := runRestoreYes(t, i.cfg, i.snap)
 	if code != 0 || !strings.Contains(out, "Restore complete. Start the bridge service.") {
 		t.Fatalf("bridge restore = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
@@ -172,7 +215,7 @@ func ddAccepted(t *testing.T, i *ddInstall) {
 		t.Fatal(err)
 	}
 	if !ddSame(cfg.DataDir, i.d1) {
-		t.Errorf("the restored config selects the data dir %s, want %s", cfg.DataDir, i.d1)
+		t.Fatalf("the restored config selects the data dir %s, want %s", cfg.DataDir, i.d1)
 	}
 	store, err := manifest.OpenStore(manifest.DefaultDBPath(cfg.DataDir))
 	if err != nil {
@@ -203,6 +246,7 @@ type ddBaseline struct {
 // the backups folder's, the config's by its target), then reads the baseline.
 func ddArm(t *testing.T, i *ddInstall, d2 string) ddBaseline {
 	t.Helper()
+	ddTargets(t, i)
 	for _, name := range []string{"bridge.db-wal", "bridge.db-shm"} {
 		if err := os.WriteFile(filepath.Join(i.d1, name), []byte("live "+name), 0o600); err != nil {
 			t.Fatal(err)
@@ -380,8 +424,7 @@ func ddStalled(t *testing.T, b ddBaseline, stop bool, want string) {
 // first write, the install marker's record included. Red on main, which
 // installed it whatever it selected, through a link repointed while it asked.
 func TestRestoreEffectiveDataDir(t *testing.T) {
-	t.Setenv("BRIDGE_DATA_DIR", "")
-	_ = os.Unsetenv("BRIDGE_DATA_DIR")
+	ddScrub(t)
 	mismatch := func(t *testing.T, i *ddInstall, d2, snap string) {
 		t.Helper()
 		b := ddArm(t, i, d2)
@@ -450,8 +493,8 @@ func TestRestoreEffectiveDataDir(t *testing.T) {
 		}
 	})
 	t.Run("an empty override", func(t *testing.T) {
-		t.Setenv("BRIDGE_DATA_DIR", "")
 		i := ddNew(t, "conf/bridge.yaml")
+		t.Setenv("BRIDGE_DATA_DIR", "")
 		b := filepath.Join(i.base, "alt-b")
 		ddOther(t, b, false)
 		i.capture(t, i.yaml("dataDir: "+b+"\n", "captured"), true, i.d1)
@@ -575,5 +618,47 @@ func TestRestoreEffectiveDataDir(t *testing.T) {
 			i.capture(t, i.yaml("dataDir: "+i.d1+"\n", "captured"), true, i.d1)
 			ddStalled(t, ddArm(t, i, filepath.Join(i.base, "d2")), c.stop, c.want)
 		})
+	}
+}
+
+// TestARestoreFixtureIgnoresInheritedSelectors (backlog B1167): selectors
+// the test process inherits for another install, a disposable decoy here,
+// reach neither the fixture's setup nor its restore nor its checks: the
+// restore completes into the fixture's data dir, the decoy left as it was.
+func TestARestoreFixtureIgnoresInheritedSelectors(t *testing.T) {
+	decoy := t.TempDir()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	ddOther(t, filepath.Join(decoy, "data"), true)
+	for k, v := range map[string]string{"BRIDGE_DATA_DIR": filepath.Join(decoy, "data"), "BRIDGE_TLS_CERT_PATH": filepath.Join(decoy, "tls.crt"),
+		"BRIDGE_TLS_KEY_PATH": filepath.Join(decoy, "tls.key"), "BRIDGE_ADMIN_ADDRESS": ln.Addr().String()} {
+		t.Setenv(k, v)
+	}
+	i := ddNew(t, "conf/bridge.yaml")
+	i.capture(t, i.yaml("dataDir: "+i.d1+"\n", "captured"), true, i.d1)
+	store, err := manifest.OpenStore(manifest.DefaultDBPath(i.d1))
+	if err == nil {
+		err = errors.Join(store.DeleteTrack(context.Background(), ddCapturedTrack), store.Close())
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{i.d1, filepath.Join(decoy, "data")} {
+		store, err := manifest.OpenStore(manifest.DefaultDBPath(dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr, err := store.GetTrack(context.Background(), ddCapturedTrack)
+		if err = errors.Join(err, store.Close()); err != nil || tr != nil {
+			t.Fatalf("%s holds the captured track before the restore (%v): it would show nothing", dir, err)
+		}
+	}
+	before := treeOf(t, decoy)
+	ddAccepted(t, i)
+	if got := treeOf(t, decoy); !slices.Equal(got, before) {
+		t.Errorf("the restore changed the decoy %s: %v", decoy, ddChanged(got, before))
 	}
 }

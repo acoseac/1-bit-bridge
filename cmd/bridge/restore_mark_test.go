@@ -125,6 +125,7 @@ func TestBridgeRestoreAsksTheMarkerAgainstTheLockBeforeItsPrompt(t *testing.T) {
 		{"a marker beside a held lock, the snapshot named through a link", true, "link"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			ddScrub(t)
 			_, _, snapA := seedRestorableInstall(t, closedAdminAddr(t))
 			cfgB, dataB, _ := seedRestorableInstall(t, closedAdminAddr(t))
 			root, err := fsutil.ResolveLinks(filepath.Dir(snapA))
