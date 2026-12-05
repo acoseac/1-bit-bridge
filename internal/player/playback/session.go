@@ -1653,6 +1653,7 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 		}
 		break
 	}
+	s.b.resumeLooked()
 	l.lock()
 	between := s.between
 	if between == nil {

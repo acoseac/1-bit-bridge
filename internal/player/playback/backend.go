@@ -86,6 +86,10 @@ type Seams struct {
 	// playing out its last frames or has played them out, before Pause
 	// decides what the refusal means.
 	PauseRefused func()
+	// ResumeLooked runs in Resume once it has found no sink to resume (none
+	// current, or one that refused for playing out its last frames), with no
+	// lock held, before it reads the session again (B782).
+	ResumeLooked func()
 	// TransportDrained runs in the producer once the sink it drained for a
 	// change of transport has played out its last frames, still the current
 	// one, before the producer closes it and records the occurrence it opens
@@ -404,6 +408,13 @@ func (b *Backend) fenced(step string) {
 func (b *Backend) pauseRefused() {
 	if sm := b.cfg.Seams; sm != nil && sm.PauseRefused != nil {
 		sm.PauseRefused()
+	}
+}
+
+// resumeLooked is the ResumeLooked seam.
+func (b *Backend) resumeLooked() {
+	if sm := b.cfg.Seams; sm != nil && sm.ResumeLooked != nil {
+		sm.ResumeLooked()
 	}
 }
 

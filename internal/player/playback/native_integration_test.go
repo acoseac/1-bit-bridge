@@ -4,6 +4,7 @@ package playback
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -3174,7 +3175,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		s.mu.Lock()
 		sent := s.relSent
 		s.mu.Unlock()
-		if !r.k.View().Open || sent || r.count(fmt.Sprintf("devreleased:%d", r.sess.Load())) != 0 || r.eng.Snapshot().DeviceReleased() {
+		if !r.k.View().Open || sent || r.count(fmt.Sprintf("devreleased:%d:", r.sess.Load())) != 0 || r.eng.Snapshot().DeviceReleased() {
 			t.Fatalf("with the old node's close parked: node open %v, release sent %v, records %v; want nothing acknowledged", r.k.View().Open, sent, r.records())
 		}
 		unpark()
@@ -3203,7 +3204,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			t.Fatalf("%d releases armed at the minute", len(arms))
 		}
 		r.timers.fire(arms[0])
-		r.await("the release forwarded", func() bool { return r.has(fmt.Sprintf("devreleased:%d", r.sess.Load())) })
+		r.await("the release forwarded", func() bool { return r.has(fmt.Sprintf("devreleased:%d:", r.sess.Load())) })
 		r.gPauseRet.Load().open()
 		r.await("the Pause's end", func() bool { return r.has("pause:<nil>") })
 		r.releasedOnce("the release reported before the Pause's reply")
@@ -3275,7 +3276,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.k.Grant(time.Minute + time.Second)
-		r.await("the later pause's own release", func() bool { return r.count(fmt.Sprintf("devreleased:%d", r.sess.Load())) == 2 })
+		r.await("the later pause's own release", func() bool { return r.count(fmt.Sprintf("devreleased:%d:", r.sess.Load())) == 2 })
 		r.k.Free()
 		r.resume()
 		r.playsFresh(88200)
@@ -3582,7 +3583,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		}
 		r.timers.fire(arms[0])
 		r.step()
-		if n := r.count(fmt.Sprintf("devreleased:%d", r.sess.Load())); n != 0 {
+		if n := r.count(fmt.Sprintf("devreleased:%d:", r.sess.Load())); n != 0 {
 			t.Fatalf("%d releases forwarded with the settled open's close parked", n)
 		}
 		unpark()
@@ -3619,7 +3620,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 				}
 				r.timers.fire(arms[0])
 				r.step()
-				if n := r.count(fmt.Sprintf("devreleased:%d", sid)); n != 0 {
+				if n := r.count(fmt.Sprintf("devreleased:%d:", sid)); n != 0 {
 					t.Errorf("%d releases forwarded while the open holds the node", n)
 				}
 			}
@@ -3637,7 +3638,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 				r.k.Await(t, "the old sink's own release of its node", func(v alsapcm.KernelView) bool { return !v.Open })
 				r.step()
 				r.await("the pause's release confirmed", func() bool { return r.eng.Snapshot().DeviceReleased() })
-				if n := r.count(fmt.Sprintf("devreleased:%d", sid)); n != 1 {
+				if n := r.count(fmt.Sprintf("devreleased:%d:", sid)); n != 1 {
 					t.Fatalf("%d releases forwarded in the pause; want the sink's one", n)
 				}
 			}
@@ -3680,7 +3681,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			if failed {
 				want = 0
 			}
-			if n := r.count(fmt.Sprintf("devreleased:%d", sid)); n != want {
+			if n := r.count(fmt.Sprintf("devreleased:%d:", sid)); n != want {
 				t.Errorf("after the refused open, its close failed %v: %d releases forwarded; want %d", failed, n, want)
 			}
 			if failed {
@@ -3745,7 +3746,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			}
 			sid := r.sess.Load()
 			r.gRelEv.Load().open()
-			r.await("the first pause's release forwarded", func() bool { return r.count(fmt.Sprintf("devreleased:%d", sid)) == 1 })
+			r.await("the first pause's release forwarded", func() bool { return r.count(fmt.Sprintf("devreleased:%d:", sid)) == 1 })
 			r.barrier(heard)
 			if pending {
 				r.gPauseRet.Load().open()
@@ -3764,17 +3765,18 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 				t.Fatalf("past the second pause's deadline: release unconfirmed %v; want unconfirmed, a Play refused", unconfirmed)
 			}
 			r.k.Grant(time.Minute + time.Second)
-			r.await("the second pause's own release, confirmed late", func() bool {
-				_, unconfirmed := r.eng.Snapshot().ReleaseUnconfirmed()
-				return !unconfirmed && r.eng.Snapshot().DeviceReleased()
-			})
+			r.await("the second pause's own release", func() bool { return r.count(fmt.Sprintf("devreleased:%d:", sid)) == 2 })
+			r.barrier(heard)
+			if _, unconfirmed := r.eng.Snapshot().ReleaseUnconfirmed(); unconfirmed || !r.eng.Snapshot().DeviceReleased() {
+				t.Fatalf("the second pause's own release, late: release unconfirmed %v; want it confirmed", unconfirmed)
+			}
 			origins := map[string]int{}
 			for _, x := range r.records() {
-				if strings.HasPrefix(x, "origin:") {
-					origins[x]++
+				if o, ok := strings.CutPrefix(x, fmt.Sprintf("devreleased:%d:", sid)); ok && o != "0" {
+					origins[o]++
 				}
 			}
-			if len(origins) != 2 || r.count(fmt.Sprintf("devreleased:%d", sid)) != 2 {
+			if len(origins) != 2 || r.count(fmt.Sprintf("devreleased:%d:", sid)) != 2 {
 				t.Fatalf("releases by origin %v; want each pause's one", origins)
 			}
 		})
@@ -3822,7 +3824,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			}
 			sid := r.sess.Load()
 			r.gRelNo.Load().open()
-			r.await("the first pause's release forwarded", func() bool { return r.count(fmt.Sprintf("devreleased:%d", sid)) == 1 })
+			r.await("the first pause's release forwarded", func() bool { return r.count(fmt.Sprintf("devreleased:%d:", sid)) == 1 })
 			r.barrier(heard)
 			if pending {
 				r.gPauseRet.Load().open()
@@ -3841,21 +3843,76 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 				t.Fatalf("past the second pause's deadline: release unconfirmed %v; want unconfirmed, a Play refused", unconfirmed)
 			}
 			r.k.Grant(time.Minute + time.Second)
-			r.await("the second pause's own release, confirmed late", func() bool {
-				_, unconfirmed := r.eng.Snapshot().ReleaseUnconfirmed()
-				return !unconfirmed && r.eng.Snapshot().DeviceReleased()
-			})
+			r.await("the second pause's own release", func() bool { return r.count(fmt.Sprintf("devreleased:%d:", sid)) == 2 })
+			r.barrier(heard)
+			if _, unconfirmed := r.eng.Snapshot().ReleaseUnconfirmed(); unconfirmed || !r.eng.Snapshot().DeviceReleased() {
+				t.Fatalf("the second pause's own release, late: release unconfirmed %v; want it confirmed", unconfirmed)
+			}
 			origins := map[string]int{}
 			for _, x := range r.records() {
-				if strings.HasPrefix(x, "origin:") {
-					origins[x]++
+				if o, ok := strings.CutPrefix(x, fmt.Sprintf("devreleased:%d:", sid)); ok && o != "0" {
+					origins[o]++
 				}
 			}
-			if len(origins) != 2 || r.count(fmt.Sprintf("devreleased:%d", sid)) != 2 {
+			if len(origins) != 2 || r.count(fmt.Sprintf("devreleased:%d:", sid)) != 2 {
 				t.Fatalf("releases by origin %v; want each pause's one", origins)
 			}
 		})
 	}
+	t.Run("resume_after_an_adoption_into_its_pause", func(t *testing.T) {
+		r := newB782Rig(t, dsdstate.ModeConvert, full)
+		r.start(converted(176400))
+		r.gSinkRet.Load().arm()
+		r.k.Free()
+		r.await("the successor's open, held inside openOutput", func() bool { return r.has("held:sinkret") })
+		r.k.Hold()
+		if _, empty := r.pauseState(); !empty {
+			t.Fatal("a sink is current while the successor's open is held")
+		}
+		if err := r.eng.Pause(r.ctx); err != nil {
+			t.Fatal(err)
+		}
+		r.gLook.Load().arm()
+		played := r.play()
+		r.await("the Resume, held once it found no sink", func() bool { return r.has("held:looked") })
+		old := r.old.Load()
+		r.gSinkRet.Load().open()
+		r.await("the successor adopted into the pause", func() bool { return r.has(fmt.Sprintf("installed:%d", old)) })
+		pauses := r.count("cmd:176400:pause")
+		r.gLook.Load().open()
+		err := r.answer("the Play", played)
+		how, _ := r.eng.Snapshot().LastResume()
+		if resumes := r.count("cmd:176400:resume"); err != nil || pauses != 1 || resumes != 1 {
+			t.Fatalf("a Resume past a successor adopted into its pause: %v, %v, the adopted sink paused %d times and resumed %d; want it resumed", err, how, pauses, resumes)
+		}
+		r.k.Free()
+		r.await("the adopted successor heard", func() bool { return r.has(fmt.Sprintf("audible:%d", old)) })
+	})
+	t.Run("a_second_play_after_a_refused_open_whose_close_failed", func(t *testing.T) {
+		r := newB782Rig(t, dsdstate.ModeAuto, b782Alts(true, 44100, 88200, 176400), 2, 32, 10, 52)
+		r.start(native)
+		r.gDrained.Load().arm()
+		r.k.Free()
+		r.await("the predecessor drained", func() bool { return r.has("held:drained") })
+		if err := r.eng.Pause(r.ctx); err != nil {
+			t.Fatal(err)
+		}
+		r.gDrained.Load().open()
+		r.awaitState("the old successor waiting, paused, between transports", func(s *session) bool {
+			return s.cur == nil && s.paused && s.between != nil && uint64(s.between.id) == r.old.Load()
+		})
+		r.box.bcd.Store(&b782BCD)
+		r.k.FailNextClose(errors.New("b782: the refused node's close failed"))
+		if err := r.answer("the Resume's refused open", r.play()); err == nil || !errors.Is(err, alsapcm.ErrReleaseUnconfirmed) {
+			t.Fatalf("the Resume's open refused at its check, its close failed: %v; want the close's verdict", err)
+		}
+		r.box.bcd.Store(nil)
+		before := r.count("opener:native")
+		err := r.answer("the second Play", r.play())
+		if n := r.count("opener:native") - before; err == nil || !errors.Is(err, engine.ErrReleaseUnconfirmed) || engine.ReasonOf(err) != engine.ReasonBackend || n != 0 {
+			t.Fatalf("a second Play after a refused open whose close failed: %v (reason %q), %d opener calls; want the unconfirmed release, the backend's at the owner, no opener call", err, engine.ReasonOf(err), n)
+		}
+	})
 	t.Run("pause_due_before_the_detach", func(t *testing.T) {
 		r := newB782Rig(t, dsdstate.ModeConvert, full)
 		r.contest(converted(176400), retarget, converted(88200))
@@ -3869,13 +3926,13 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		r.gAct.Load().open()
 		r.waitFor("the old node's close, parked", entered)
 		r.step()
-		if n := r.count(fmt.Sprintf("devreleased:%d", r.sess.Load())); n != 0 {
+		if n := r.count(fmt.Sprintf("devreleased:%d:", r.sess.Load())); n != 0 {
 			t.Fatalf("%d releases reported with the old node's close parked", n)
 		}
 		unpark()
 		r.await("the old node closed", func() bool { return r.has(fmt.Sprintf("closed:%d", r.old.Load())) })
 		r.step()
-		if fresh, n := len(r.timers.at(time.Minute)), r.count(fmt.Sprintf("devreleased:%d", r.sess.Load())); fresh != 0 || n != 1 {
+		if fresh, n := len(r.timers.at(time.Minute)), r.count(fmt.Sprintf("devreleased:%d:", r.sess.Load())); fresh != 0 || n != 1 {
 			t.Fatalf("detached past the pause's due instant: %d fresh arms, %d releases once the close ended; want none and one", fresh, n)
 		}
 		r.gPub.Load().open()
@@ -3910,8 +3967,8 @@ type b782Rig struct {
 	gOpened, gClosed, gSinkRet, gAnswer, gPauseRet, gDrained atomic.Pointer[b782Gate]
 	// gRelEv holds a sink's release the reporter selected, at its note, before
 	// anything of it is forwarded; gRelNo a release no sink made, as it reaches
-	// the engine's events.
-	gRelEv, gRelNo atomic.Pointer[b782Gate]
+	// the engine's events; gLook a Resume once it has found no sink to resume.
+	gRelEv, gRelNo, gLook atomic.Pointer[b782Gate]
 	// ticks is the reporter's tick, which the test sends on as a timer does.
 	ticks chan time.Time
 	// early holds the old successor's activation and frees the DAC before
@@ -3923,8 +3980,8 @@ type b782Rig struct {
 	tick   chan struct{}
 
 	// now is the backend's time past fixtureT0 (DSDPolicy.Now), which the test
-	// moves.
-	now atomic.Int64
+	// moves; marks counts the barriers' position markers.
+	now, marks atomic.Int64
 }
 
 // b782Opts is a rig's DAC and queue: its choice, capped at max, the playback
@@ -3981,7 +4038,7 @@ func newB782RigWith(t *testing.T, opts b782Opts) *b782Rig {
 		Now:   func() time.Time { return fixtureT0.Add(time.Duration(r.now.Load())) }, Tick: func() (<-chan time.Time, func()) { return nil, func() {} }}
 	r.timers.now = func() time.Duration { return time.Duration(r.now.Load()) }
 	r.timers.onArm = func(d time.Duration) { r.add("arm:" + d.String()) }
-	r.b, err = New(Config{Resolver: files, Locator: nativeLocator{}, DSD: pol, OpenSink: r.openSink, OpenNative: r.k.OpenNativeSink,
+	r.b, err = New(Config{Resolver: files, Locator: nativeLocator{}, DSD: pol, OpenSink: r.openSink, OpenNative: r.openNative,
 		AfterFunc: r.timers.afterFunc, Notify: r.note, Tick: r.tickSource,
 		Installed: func(n Note) { r.add(fmt.Sprintf("installed:%d", n.Occurrence)) },
 		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)), Seams: r.seams()})
@@ -4003,14 +4060,23 @@ func newB782RigWith(t *testing.T, opts b782Opts) *b782Rig {
 	return r
 }
 
-// openSink is the fake kernel's opener, its return held at its gate once the
-// real open and its check after open have succeeded.
+// openSink is the fake kernel's opener, each call recorded at its entry, its
+// return held at its gate once the real open and its check after open have
+// succeeded.
 func (r *b782Rig) openSink(ctx context.Context, c alsapcm.SinkConfig) (*alsapcm.Sink, error) {
+	r.add("opener:pcm")
 	sk, err := r.k.OpenSink(ctx, c)
 	if err == nil {
 		r.hold(&r.gSinkRet, "sinkret")
 	}
 	return sk, err
+}
+
+// openNative is the fake kernel's native opener, each call recorded at its
+// entry.
+func (r *b782Rig) openNative(ctx context.Context, c alsapcm.DSDConfig) (*alsapcm.DSDSink, error) {
+	r.add("opener:native")
+	return r.k.OpenNativeSink(ctx, c)
 }
 
 // tickSource is the reporter's tick: the test's sends on ticks, beside a
@@ -4066,6 +4132,7 @@ func (r *b782Rig) seams() *Seams {
 		},
 		Fenced:           func(step string) { r.add("fenced:" + step) },
 		TransportDrained: func() { r.hold(&r.gDrained, "drained") },
+		ResumeLooked:     func() { r.hold(&r.gLook, "looked") },
 		SinkCall: func(context.Context) func(error) {
 			return func(err error) {
 				if err == nil {
@@ -4298,18 +4365,22 @@ func (r *b782Rig) releasedOnce(when string) {
 	sn := r.eng.Snapshot()
 	_, unconfirmed := sn.ReleaseUnconfirmed()
 	if _, empty := r.pauseState(); sn.State() != engine.Paused || !sn.DeviceReleased() || unconfirmed || !empty ||
-		r.count(fmt.Sprintf("devreleased:%d", r.sess.Load())) != 1 {
+		r.count(fmt.Sprintf("devreleased:%d:", r.sess.Load())) != 1 {
 		r.t.Fatalf("%s: %v, device released %v, unconfirmed %v, no current output %v, records %v; want paused, one release, confirmed", when, sn.State(), sn.DeviceReleased(), unconfirmed, empty, r.records())
 	}
 }
 
 // barrier waits until the engine has taken every message posted before it:
-// a position of the occurrence heard, published once handled.
+// a position of the occurrence heard with a marker of its own, read back from
+// the owner's snapshot.
 func (r *b782Rig) barrier(heard engine.OccurrenceID) {
 	r.t.Helper()
-	ch := r.eng.Changed()
-	r.session().ev.Position(engine.SessionID(r.sess.Load()), engine.Position{Occurrence: heard, Frames: 1<<40 + 1})
-	r.waitFor("the engine's taking a position posted after the deadline", ch)
+	mark := 1<<40 + r.marks.Add(1)
+	r.session().ev.Position(engine.SessionID(r.sess.Load()), engine.Position{Occurrence: heard, Frames: mark})
+	r.await("the engine's taking a position posted after the step", func() bool {
+		p := r.eng.Snapshot().Position()
+		return p.Occurrence == heard && p.Frames == mark
+	})
 }
 
 // closedUnwritten requires the old successor's node opened once, closed and
@@ -4467,7 +4538,7 @@ func (r *b782Rig) await(what string, cond func() bool) {
 
 func (r *b782Rig) gates() []*atomic.Pointer[b782Gate] {
 	return []*atomic.Pointer[b782Gate]{&r.gAct, &r.gPub, &r.gUnj, &r.gStep, &r.gPrep, &r.gRel, &r.gFault,
-		&r.gOpened, &r.gClosed, &r.gSinkRet, &r.gAnswer, &r.gPauseRet, &r.gDrained, &r.gRelEv, &r.gRelNo}
+		&r.gOpened, &r.gClosed, &r.gSinkRet, &r.gAnswer, &r.gPauseRet, &r.gDrained, &r.gRelEv, &r.gRelNo, &r.gLook}
 }
 
 // hold holds the goroutine that reaches slot's gate while it is armed, once,
@@ -4598,11 +4669,11 @@ func (v b782Events) CurrentOccurrence(s engine.SessionID, o engine.OccurrenceID,
 }
 
 // DeviceReleased is held at its gate for a release no sink made, then
-// recorded once the engine has been handed it.
+// recorded, naming no Pause, once the engine has been handed it.
 func (v b782Events) DeviceReleased(s engine.SessionID) {
 	v.r.hold(&v.r.gRelNo, "relno")
 	v.Events.DeviceReleased(s)
-	v.r.add(fmt.Sprintf("devreleased:%d", s))
+	v.r.add(fmt.Sprintf("devreleased:%d:0", s))
 }
 
 // DeviceReleasedFrom is DeviceReleased naming the Pause it releases, passed
@@ -4618,8 +4689,7 @@ func (v b782Events) DeviceReleasedFrom(s engine.SessionID, origin uint64, source
 	} else {
 		v.Events.DeviceReleased(s)
 	}
-	v.r.add(fmt.Sprintf("devreleased:%d", s))
-	v.r.add(fmt.Sprintf("origin:%d", origin))
+	v.r.add(fmt.Sprintf("devreleased:%d:%d", s, origin))
 }
 
 func (v b782Events) Retiring(t engine.ReleaseToken, n engine.NativeEvent) {
@@ -4681,7 +4751,7 @@ func (x *b782Timers) fireDue(upTo time.Duration) {
 		}
 	}
 	x.mu.Unlock()
-	slices.SortStableFunc(due, func(a, b *b782Arm) int { return int((a.at + a.d) - (b.at + b.d)) })
+	slices.SortStableFunc(due, func(a, b *b782Arm) int { return cmp.Compare(a.at+a.d, b.at+b.d) })
 	for _, a := range due {
 		x.fire(a)
 	}
