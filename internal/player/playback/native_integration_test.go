@@ -4057,7 +4057,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			r.awaitState("the old sink closing, drained and still current", func(s *session) bool { return s.cur == out && out.drained && out.closed })
 			pos, opens := len(r.records()), r.count("opener:")
 			unpark()
-			r.closeWait(fails, pos, opens, repl)
+			r.closeWait(fails, pos, repl)
 			s.mu.Lock()
 			fault, cleanup, cur := s.fault, s.releaseErr, s.cur
 			result := out.native.Result()
@@ -4139,7 +4139,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 				}
 				r.add("probed")
 			}()
-			func() { defer close(waited); r.closeWait(true, 0, 0, 0) }()
+			func() { defer close(waited); r.closeWait(true, 0, 0) }()
 			<-probed
 			if verdict != "" {
 				t.Fatal(verdict)
@@ -4881,17 +4881,36 @@ func (r *b782Rig) producerDone() {
 	}
 }
 
-// closeWait is B's wait once the revoked node's close is let go, from the
-// record position and the opener count taken before: the producer's next
-// open or its exit.
-func (r *b782Rig) closeWait(fails bool, pos, opens int, repl uint64) {
+// closeWait is B's wait once the revoked node's close is let go, reading the
+// records from pos, taken before, in order. A failed close waits for the
+// fault's delivery, held at its last record, then for the producer's exit,
+// which records and publishes nothing and wakes s.wakeR alone; a clean one
+// for an open entered, then repl's open, a fault before either failing.
+func (r *b782Rig) closeWait(fails bool, pos int, repl uint64) {
 	r.t.Helper()
-	s := r.session()
-	r.await("the producer's next open or its exit", func() bool {
-		s.mu.Lock()
-		done := s.producerDone
-		s.mu.Unlock()
-		return done || r.count("opener:") > opens
+	if fails {
+		r.since(pos, "held:fault", "")
+		r.producerDone()
+		return
+	}
+	r.since(pos, "opener:", "fault:")
+	r.since(pos, fmt.Sprintf("opened:%d:", repl), "fault:")
+}
+
+// since waits for a record from pos on that begins with want, read in order,
+// failing at one before it that begins with bad, unless bad is empty.
+func (r *b782Rig) since(pos int, want, bad string) {
+	r.t.Helper()
+	r.await(want, func() bool {
+		for _, x := range r.records()[pos:] {
+			if strings.HasPrefix(x, want) {
+				return true
+			}
+			if bad != "" && strings.HasPrefix(x, bad) {
+				r.t.Fatalf("%s before %s: %v", x, want, r.records()[pos:])
+			}
+		}
+		return false
 	})
 }
 
