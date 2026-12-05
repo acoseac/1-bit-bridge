@@ -143,10 +143,18 @@ func backupCmdContext(ctx context.Context, args []string, stdout, stderr io.Writ
 	return code
 }
 
+// restoreEnvHelp is bridge restore's help on the data dir's override: the
+// snapshot's bridge.yaml is checked against the data dir it selects with the
+// restore's own BRIDGE_DATA_DIR, which the next start must share.
+const restoreEnvHelp = "Run it with the BRIDGE_DATA_DIR the bridge's service starts with, or with none where the service has none, and keep that setting for the service's next start: the restored config's data directory is checked with it."
+
 // verifyCmdLockWait is how long bridge backup --verify waits for another
 // verification or prune of the snapshots: backup.VerifyCmdLockWait, which a
 // test shortens.
 var verifyCmdLockWait = backup.VerifyCmdLockWait
+
+// restoreWithOptions is backup.RestoreWithOptions, which a test counts.
+var restoreWithOptions = backup.RestoreWithOptions
 
 // verifyCmd is `bridge backup [--config X] --verify <snapshot> [--full]`: the
 // check of a snapshot in the backups folder of the install the config names,
@@ -438,19 +446,28 @@ var checkRestoreSource = backup.CheckRestoreSource
 // (manifest.HoldStoreExclusive: a command that has the library database open
 // refuses the restore), the restore's journal (an unfinished database restore
 // refuses it, before any snapshot is looked at), the snapshot's
-// look, the prompt, and the probe again.
+// look, the prompt, the probe again, and the data dir's identity again: the
+// directory its path led to once prepared, sampled before the lock, which its
+// path must still lead to (backlog B1167). The snapshot's bridge.yaml must select
+// that directory in this process's environment, so run it with the
+// BRIDGE_DATA_DIR the bridge's service starts with (restoreEnvHelp).
 func restoreCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	configPath := fs.String("config", "", configFlagUsage)
 	autoYes := fs.Bool("yes", false, "skip the interactive confirmation prompt")
 	fs.BoolVar(autoYes, "y", *autoYes, "alias for --yes")
+	fs.Usage = func() {
+		fmt.Fprintf(stderr, "Usage: bridge restore [--config bridge.yaml] [--yes] <snapshot-dir>\n%s\n", restoreEnvHelp)
+		fs.PrintDefaults()
+	}
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if fs.NArg() < 1 {
 		fmt.Fprintln(stderr, "restore: missing snapshot directory argument")
 		fmt.Fprintln(stderr, "Usage: bridge restore [--config bridge.yaml] [--yes] <snapshot-dir>")
+		fmt.Fprintln(stderr, restoreEnvHelp)
 		return 2
 	}
 	snapshotDir := backup.CleanSnapshotPath(fs.Arg(0))
@@ -473,7 +490,8 @@ func restoreCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	// port is fixed, including while this command holds the lock: a serve
 	// that continued after a lock error other than contention holds none.
 	// An ephemeral admin port cannot be probed; the lock alone decides.
-	releaseLock, fallback, refused := holdDataDirForMutation(resolvedCfgPath, cfg.DataDir, "restore", stderr)
+	// The data dir's identity is sampled before the lock (B1167).
+	dataDirID, releaseLock, fallback, refused := holdRestoreDataDir(ctx, resolvedCfgPath, cfg.DataDir, stderr)
 	defer releaseLock()
 	if refused {
 		return 1
@@ -563,6 +581,12 @@ func restoreCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	if probeAdminBesideTheLock(fallback, cfg) && refuseIfBridgeMayBeRunning(ctx, cfg, "restore", stderr) {
 		return 1
 	}
+	// The data dir's path must still lead to the directory sampled before the
+	// lock (B1167): a link repointed meanwhile would lead to another one.
+	if err := stillAt(ctx, cfg.DataDir, dataDirID); err != nil {
+		fmt.Fprintf(stderr, "restore: %v. Nothing was restored. Keep the bridge stopped, make the path lead to that directory again, and run this again.\n", err)
+		return 1
+	}
 
 	// The restore takes the lock of the folder that holds the snapshot first,
 	// waiting for a verification or prune there as bridge backup --verify
@@ -571,12 +595,19 @@ func restoreCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	// and every read of the snapshot before the restore's first write
 	// (backlog B927), never a write.
 	targets := buildRestoreTargets(cfg, resolvedCfgPath)
+	targets.DataDirID = dataDirID
 	opts := backup.RestoreOptions{
 		Random: restoreRandom, Warn: func(s string) { fmt.Fprintln(stdout, s) }, ConfigAsRead: cfgRead,
 		Context: ctx, LockWait: verifyCmdLockWait,
 	}
-	if err := backup.RestoreWithOptions(snapshotDir, targets, opts); err != nil {
-		if !sayRestoreRefusal(stderr, err) {
+	if err := restoreWithOptions(snapshotDir, targets, opts); err != nil {
+		// A snapshot config that selects another data dir is said by its own
+		// fields: the restore's words respell a path below the snapshot.
+		var mismatch *backup.DataDirMismatchError
+		switch {
+		case errors.As(err, &mismatch):
+			fmt.Fprintf(stderr, "restore: %s\n", mismatch)
+		case !sayRestoreRefusal(stderr, err):
 			fmt.Fprintf(stderr, "restore: %v\n", err)
 		}
 		return 1
@@ -1111,13 +1142,15 @@ func captureHeldBack(ctx context.Context, backupsRoot string) (why string, held 
 
 // buildRestoreTargets is the inverse of buildBackupSources — points
 // at the same live paths so a restore lands files exactly where
-// serve / pair / scan expect to find them.
+// serve / pair / scan expect to find them — and names the data dir the
+// restore locks, whose identity restoreCmd adds (Targets.DataDirID).
 func buildRestoreTargets(cfg *config.Config, configPath string) backup.Targets {
 	certPath, keyPath := cfg.TLSCertPath, cfg.TLSKeyPath
 	if certPath == "" || keyPath == "" {
 		certPath, keyPath = servertls.DefaultPaths(cfg.DataDir)
 	}
 	return backup.Targets{
+		DataDir:      cfg.DataDir,
 		ManifestDB:   manifest.DefaultDBPath(cfg.DataDir),
 		TokensJSON:   filepath.Join(cfg.DataDir, tokensFileName),
 		ServerCert:   certPath,
