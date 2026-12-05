@@ -203,6 +203,14 @@ type Targets struct {
 	// PlayerDSD is written in the data directory that holds it, which the
 	// restore's caller holds the lock of (dsdstate.WriteRestored).
 	PlayerDSD string
+	// DataDir is the data directory the caller locked, as its config spells
+	// it, and DataDirID that directory's identity, read through a handle on
+	// it as the lock was taken (fsutil.DirIdentity): with them, a snapshot's
+	// bridge.yaml the restore installs must select that directory
+	// (lookUpDataDir, backlog B1167). Empty skips the check, for a caller
+	// that restores files one by one; bridge restore sets both.
+	DataDir   string
+	DataDirID os.FileInfo
 }
 
 // afterIdentityCopy is a test seam, nil in production: Snapshot calls it once
@@ -540,7 +548,12 @@ func Restore(snapshotDir string, dst Targets) error {
 // error joined to the restore's). It completes a player seal the destination
 // left incomplete only once every refusal before its first write has passed,
 // the config's checks and the marker's record included, wherever it has a
-// player target. It reads the snapshot where it resolves, in the folder whose
+// player target. Where its caller names the data directory it locked
+// (Targets.DataDir), a bridge.yaml it installs must select that directory,
+// looked up on a bounded worker before its last read's cutoff and refused,
+// nothing restored, after the config's and the snapshot's last checks and
+// before the marker's record (lookUpDataDir, backlog B1167). It reads the
+// snapshot where it resolves, in the folder whose
 // lock it holds. The data directory's lock, its caller's, comes first, the
 // store's lifetime lock next, the snapshot's folder's after it, then the
 // install marker's, and bridge.yaml's last.
@@ -786,6 +799,9 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 			return err
 		}
 	}
+	// The data directory the snapshot's bridge.yaml selects, looked up as
+	// the restore's last read and decided on below (backlog B1167).
+	dataDirErr := lookUpDataDir(ctx, wait, snap, dst, present["bridge.yaml"], configData)
 	// The last read has answered: the restore runs to its end from here.
 	if opts.beforeWrites != nil {
 		opts.beforeWrites()
@@ -798,6 +814,12 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 	// An account its read missed and its stat found: refused before any write.
 	if present[AdminAuthFileName] && !accountRead {
 		return fmt.Errorf("restore %s: the snapshot changed during the restore; nothing was restored", AdminAuthFileName)
+	}
+	// A bridge.yaml that would not select the locked data directory, or whose
+	// lookup did not answer, is refused once every check of the config and the
+	// snapshot has passed, before the marker's record and any write.
+	if dataDirErr != nil {
+		return dataDirErr
 	}
 	// The store change recorded in an armed install, whatever the snapshot's
 	// version, under the hold its admission took, once every check of the
