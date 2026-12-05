@@ -1570,6 +1570,7 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 	// A sink that answers after another took its place (detach, a replacement)
 	// resumes nothing: the pause stands, and the resume decides again from what
 	// is current now (B782).
+	var refused *output
 	for {
 		l.lock()
 		if err := s.callableLocked(); err != nil {
@@ -1582,11 +1583,20 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 			return 0, errors.New(s.fault.Detail)
 		}
 		out := s.cur
-		if out != nil && (out.drained || out.closed) {
+		if out != nil && (out.drained || out.closed || out == refused) {
 			out = nil
 		}
 		l.unlock()
 		if out == nil {
+			s.b.resumeLooked()
+			l.lock()
+			// A sink the producer made current since that read (an adoption into
+			// the pause) is resumed as the current one; one that refused for
+			// playing out is not asked again (B782).
+			if c := s.cur; c != nil && c != refused && !c.drained && !c.closed {
+				l.unlock()
+				continue
+			}
 			break
 		}
 		released := out.position().State == alsapcm.SinkReleased
@@ -1651,10 +1661,8 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 		if !(st == alsapcm.SinkDraining && alsapcm.ReasonOf(err) == alsapcm.ReasonBadState) && st != alsapcm.SinkStopped {
 			return 0, resumeError(err)
 		}
-		break
+		refused = out
 	}
-	s.b.resumeLooked()
-	l.lock()
 	between := s.between
 	if between == nil {
 		if err := s.unpausedLocked(); err != nil {
