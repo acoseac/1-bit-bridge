@@ -4157,7 +4157,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			err  error
 			want bool
 		}{{errReleased, true}, {fmt.Errorf("resume:%w", errReleased), true}, {impostor, false}, {fmt.Errorf("resume: %w", errReleased), true}} {
-			if got := b782Released(fmt.Sprintf("bresume:%v:%v", engine.ResumeResult(0), c.err)); got != c.want {
+			if got := b782Released(c.err); got != c.want {
 				t.Fatalf("Stop's answer check on %q (%T): %v; want %v", c.err, c.err, got, c.want)
 			}
 		}
@@ -4260,6 +4260,10 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		if err := r.eng.Pause(r.ctx); err != nil {
 			t.Fatal(err)
 		}
+		n, arm, stopped, fired := r.timers.state(time.Minute)
+		if n != 1 || stopped || fired {
+			t.Fatalf("the Pause's release: %d arms of a minute, the first stopped %v, fired %v; want one, live", n, stopped, fired)
+		}
 		r.gLook.Load().arm()
 		r.async("play", func() error { return r.eng.Play(r.ctx) })
 		r.await("the Resume held at its look", func() bool { return r.has("held:looked") })
@@ -4273,27 +4277,21 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		})
 		opens, cmds := r.count("opener:"), r.count("cmd:")
 		r.gLook.Load().open()
-		r.await("the backend's Resume answer", func() bool {
-			for _, x := range r.records() {
-				if strings.HasPrefix(x, "bresume:") && x != "bresume:enter" {
-					return true
-				}
-			}
-			return false
-		})
+		r.await("the backend's Resume answer", func() bool { return r.resumeErr.Load() != nil })
+		// Its Release still held: the answer as the backend gave it, and the
+		// pause, its release and the counts as the look left them.
+		err := *r.resumeErr.Load()
 		paused, _ := r.pauseState()
-		var answer string
-		for _, x := range r.records() {
-			if strings.HasPrefix(x, "bresume:") && x != "bresume:enter" {
-				answer = x
-			}
+		m, a, stopped, fired := r.timers.state(time.Minute)
+		if !paused || r.count("opener:") != opens || r.count("cmd:") != cmds || m != 1 || a != arm || stopped || fired {
+			t.Fatalf("a Resume whose look a Stop's release overtook: %v (released %v), paused %v, %d opener calls after %d, %d sink commands after %d, %d arms of a minute, the Pause's %v, stopped %v, fired %v; want the pause and its release intact", err, b782Released(err), paused, r.count("opener:"), opens, r.count("cmd:"), cmds, m, a == arm, stopped, fired)
 		}
-		if !b782Released(answer) || !paused || r.count("opener:") != opens || r.count("cmd:") != cmds {
-			t.Fatalf("a Resume whose look a Stop's release overtook: %s, paused %v, %d opener calls after %d, %d sink commands after %d; want it released, the pause intact", answer, paused, r.count("opener:"), opens, r.count("cmd:"), cmds)
+		if !b782Released(err) {
+			t.Fatalf("a Resume whose look a Stop's release overtook answered %v (%T); want its release", err, err)
 		}
 		r.gRel.Load().open()
 		r.gSinkRet.Load().open()
-		r.await("the Stop's answer", func() bool { return r.has("stop:<nil>") })
+		r.await("the Stop's answer and the Play's", func() bool { return r.has("stop:<nil>") && r.has("play:") })
 	})
 	t.Run("a_clean_opener_panic_holds_its_claim_to_its_fault", func(t *testing.T) {
 		r := heldAdmission(t)
@@ -4430,10 +4428,12 @@ type b782Rig struct {
 	gWaiting, gInst, gCheck, gClassify, gRelAppend atomic.Pointer[b782Gate]
 	// checkHold makes the next native open's check wait at gCheck, then answer
 	// by checkVerdict ("refuse", "panic", or the real check); openErr is the
-	// last native opener's error.
+	// last native opener's error, resumeErr the last backend Resume's, as the
+	// backend answered it.
 	checkHold    atomic.Bool
 	checkVerdict atomic.Pointer[string]
 	openErr      atomic.Pointer[error]
+	resumeErr    atomic.Pointer[error]
 	// ticks is the reporter's tick, which the test sends on as a timer does.
 	ticks chan time.Time
 	// early holds the old successor's activation and frees the DAC before
@@ -4914,9 +4914,10 @@ func (r *b782Rig) since(pos int, want, bad string) {
 	})
 }
 
-// b782Released is Stop's answer check: whether a backend Resume's answer, as
-// b782Backend.Resume records it, is its session's release.
-func b782Released(answer string) bool { return strings.HasSuffix(answer, ":"+errReleased.Error()) }
+// b782Released is Stop's answer check: whether a backend Resume's error, as
+// the backend answered it, is its session's release, by identity: errReleased
+// or a wrap of it, never another error with its words.
+func b782Released(err error) bool { return errors.Is(err, errReleased) }
 
 // contestedStopped requires the wait's one arm, at engine.CallTimeout,
 // stopped once the producer has left it by exit.
@@ -5205,10 +5206,12 @@ func (w b782Backend) Pause(ctx context.Context, s engine.SessionID) error {
 	return err
 }
 
-// Resume records each entry and answer.
+// Resume records each entry and answer, the answer's error published first
+// as the backend answered it (resumeErr).
 func (w b782Backend) Resume(ctx context.Context, s engine.SessionID) (engine.ResumeResult, error) {
 	w.r.add("bresume:enter")
 	how, err := w.Backend.Resume(ctx, s)
+	w.r.resumeErr.Store(&err)
 	w.r.add(fmt.Sprintf("bresume:%v:%v", how, err))
 	return how, err
 }
@@ -5397,6 +5400,21 @@ func (x *b782Timers) at(d time.Duration) (out []*b782Arm) {
 		}
 	}
 	return out
+}
+
+// state is how many arms of d there are, and the first with its flags, read
+// under the fixture's lock.
+func (x *b782Timers) state(d time.Duration) (n int, first *b782Arm, stopped, fired bool) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for _, a := range x.arms {
+		if a.d == d {
+			if n++; n == 1 {
+				first, stopped, fired = a, a.stopped, a.fired
+			}
+		}
+	}
+	return n, first, stopped, fired
 }
 
 // stopped reports, under the fixture's lock, whether a was stopped.
