@@ -75,10 +75,11 @@ var dirStillIs = fsutil.DirStillIs
 // compareDataDir is the lookup's work: the data directory data, the
 // snapshot's bridge.yaml, selects at dst.BridgeYAML's name in this process's
 // environment (config.DataDirIn), compared by identity with the one the
-// caller locked (Targets.DataDirID): nil where it is that directory however
-// it is spelled; a *DataDirMismatchError where it is another directory or
-// nothing is there; and a refusal where the locked spelling no longer leads
-// to the locked directory, where data does not say which directory it
+// caller sampled at the locked spelling before its lock (Targets.DataDirID):
+// nil where it is that directory however it is spelled; a
+// *DataDirMismatchError where it is another directory or nothing is there;
+// and a refusal where the locked spelling no longer leads to the sampled
+// directory, where data does not say which directory it
 // selects, and where the two cannot be compared. It opens the two directories
 // for their identities, and makes nothing.
 func compareDataDir(dst Targets, data []byte) error {
@@ -88,9 +89,9 @@ func compareDataDir(dst Targets, data []byte) error {
 	}
 	switch err := dirStillIs(dst.DataDir, dst.DataDirID); {
 	case errors.Is(err, fsutil.ErrDirReplaced):
-		return fmt.Errorf("the data directory %q is no longer the directory this restore locked: %w; nothing was restored", dst.DataDir, err)
+		return fmt.Errorf("the data directory %q is no longer the directory this restore found there before its lock: %w; nothing was restored", dst.DataDir, err)
 	case err != nil:
-		return fmt.Errorf("the data directory %q could not be checked against the one this restore locked: %w; nothing was restored", dst.DataDir, err)
+		return fmt.Errorf("the data directory %q could not be checked against the one this restore found there before its lock: %w; nothing was restored", dst.DataDir, err)
 	}
 	switch err := fsutil.DirStillIs(selected, dst.DataDirID); {
 	case err == nil:

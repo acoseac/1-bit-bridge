@@ -6,59 +6,51 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
-// The probes of the data dir bridge restore holds, named by when they run.
+// The two observations of the data dir bridge restore makes (backlog B1167),
+// named by when they run: its identity sampled once it is prepared, before
+// its lock, and its path asked again after the confirmation.
 const (
 	probeBeforeLock = "before its lock"
-	probeLocked     = "once its lock was taken"
 	probeAsked      = "after the confirmation"
 )
 
-// dataDirProbeWait bounds each probe, beside its context (backlog B1167).
-var dataDirProbeWait = 10 * time.Second
+// probeWaits bounds each observation's wait beside its context, by phase,
+// 10 s where none is stored: a test stores a phase's before the command runs.
+var probeWaits = map[string]*atomic.Int64{probeBeforeLock: new(atomic.Int64), probeAsked: new(atomic.Int64)}
 
-// restoreProbeHook, nil in production, runs on a probe's worker at "begin"
-// (a non-nil answer is the read's error), "opened" (the first probe's root,
-// before its handover) and "end"; and at "open" and "held" on the lock's.
-var restoreProbeHook atomic.Pointer[func(phase, at string, r *os.Root) error]
+// probeWait is phase's bound.
+func probeWait(phase string) time.Duration {
+	if d := probeWaits[phase].Load(); d > 0 {
+		return time.Duration(d)
+	}
+	return 10 * time.Second
+}
+
+// restoreProbeHook, nil in production, runs on an observation's worker at
+// "begin" (a non-nil answer is the read's error) and "end", and on its
+// caller at "receipt", once the worker's answer is received.
+var restoreProbeHook atomic.Pointer[func(phase, at string) error]
 
 // probeStep runs restoreProbeHook's hook, if any.
-func probeStep(phase, at string, r *os.Root) error {
+func probeStep(phase, at string) error {
 	if hook := restoreProbeHook.Load(); hook != nil && *hook != nil {
-		return (*hook)(phase, at, r)
+		return (*hook)(phase, at)
 	}
 	return nil
 }
 
-// restoreDataDir is the data dir bridge restore holds: a root kept open until
-// the command returns, so no other directory takes the identity read through
-// it, the lock of the server.lock opened in it, and path, the config's spelling.
-type restoreDataDir struct {
-	path string
-	root *os.Root
-	id   os.FileInfo
-	lock *os.File
-}
+// restoreLockDataDir is main's pathname lock, which a test counts.
+var restoreLockDataDir = lockServeDataDir
 
-// release unlocks before it closes the lock's file, then closes the root.
-func (d *restoreDataDir) release() {
-	if d.lock != nil {
-		_ = fsutil.Unlock(d.lock)
-		_ = d.lock.Close()
-	}
-	_ = d.root.Close()
-}
-
-// restoreDataDirError is a probe that found the path moved (fsutil.ErrDirReplaced),
-// failed or did not answer: phase says when, err, which it wraps, why.
+// restoreDataDirError is an observation that found the path moved
+// (fsutil.ErrDirReplaced), failed or did not answer: phase says when, err,
+// which it wraps, why.
 type restoreDataDirError struct {
 	phase, path string
 	err         error
@@ -66,140 +58,87 @@ type restoreDataDirError struct {
 
 func (e *restoreDataDirError) Error() string {
 	if errors.Is(e.err, fsutil.ErrDirReplaced) {
-		return fmt.Sprintf("the data directory %q is no longer the directory this restore locked: it led to another one %s", e.path, e.phase)
+		return fmt.Sprintf("the data directory %q is no longer the directory this restore found there before its lock: it led to another one %s", e.path, e.phase)
 	}
 	return fmt.Sprintf("the data directory %q could not be checked %s: %v", e.path, e.phase, e.err)
 }
 
 func (e *restoreDataDirError) Unwrap() error { return e.err }
 
-// probeDataDir runs read on a worker, waited for until ctx ends or
-// dataDirProbeWait passes: an answer the caller takes is its own, and a worker
-// whose caller left drops what it read (drop), never waited for again.
-func probeDataDir[T any](ctx context.Context, phase string, r *os.Root, read func() (T, error), drop func(T)) (T, error) {
+// probeDataDir runs read, which hands back only an identity or an error, on a
+// worker that closes what it opens, holds nothing of the restore and makes
+// nothing; its caller waits until ctx ends or phase's wait passes (the read
+// can outlive it) and asks ctx again as it receives the answer, so a stop
+// that came with it refuses before the command's next step.
+func probeDataDir(ctx context.Context, phase, path string, read func() (os.FileInfo, error)) (os.FileInfo, error) {
 	type answer struct {
-		v   T
+		id  os.FileInfo
 		err error
 	}
-	out, gone := make(chan answer), make(chan struct{})
+	out := make(chan answer, 1)
 	go func() {
-		defer func() { _ = probeStep(phase, "end", r) }()
+		defer func() { _ = probeStep(phase, "end") }()
 		var a answer
-		if a.err = probeStep(phase, "begin", r); a.err == nil {
-			a.v, a.err = read()
+		if a.err = probeStep(phase, "begin"); a.err == nil {
+			a.id, a.err = read()
 		}
-		select {
-		case out <- a:
-		case <-gone:
-			if a.err == nil && drop != nil {
-				drop(a.v)
-			}
-		}
+		out <- a
 	}()
-	timer := time.NewTimer(dataDirProbeWait)
+	timer := time.NewTimer(probeWait(phase))
 	defer timer.Stop()
-	var zero T
+	var a answer
 	select {
-	case a := <-out:
-		return a.v, a.err
+	case a = <-out:
+		_ = probeStep(phase, "receipt")
 	case <-ctx.Done():
-		close(gone)
-		return zero, fmt.Errorf("stopped before it answered: %w", ctx.Err())
+		a.err = fmt.Errorf("stopped before it answered: %w", context.Cause(ctx))
 	case <-timer.C:
-		close(gone)
-		return zero, fmt.Errorf("it did not answer within %s: %w", dataDirProbeWait, context.DeadlineExceeded)
+		a.err = fmt.Errorf("it did not answer within %s: %w", probeWait(phase), context.DeadlineExceeded)
 	}
+	if a.err != nil {
+		return nil, &restoreDataDirError{phase: phase, path: path, err: a.err}
+	}
+	return a.id, nil
 }
 
-// lockRestoreDataDir opens a root on dataDir, reads its identity, locks the
-// server.lock opened in it and asks the path again: a failed probe refuses
-// before any lock file is opened; contention names the pid of a regular
-// server.pid in the root; a move once locked lets the lock go and refuses.
-func lockRestoreDataDir(ctx context.Context, dataDir string) (*restoreDataDir, error) {
-	d, err := probeDataDir(ctx, probeBeforeLock, nil, func() (*restoreDataDir, error) {
-		r, err := os.OpenRoot(dataDir)
-		if err != nil {
-			return nil, err
-		}
-		d := &restoreDataDir{path: dataDir, root: r}
-		f, err := r.Open(".")
-		if err == nil {
-			d.id, err = f.Stat()
-			_ = f.Close()
-		}
-		if err == nil {
-			err = probeStep(probeBeforeLock, "opened", r)
-		}
-		if err != nil {
-			d.release()
-			return nil, err
-		}
-		return d, nil
-	}, (*restoreDataDir).release)
-	if err != nil {
-		return nil, &restoreDataDirError{phase: probeBeforeLock, path: dataDir, err: err}
-	}
-	err = probeStep("lock", "open", d.root)
-	if err == nil {
-		d.lock, err = fsutil.OpenLockFileIn(d.root, serveLockFileName)
-	}
-	if err == nil {
-		if err = fsutil.TryLock(d.lock); err != nil {
-			_ = d.lock.Close()
-			d.lock = nil
-		}
-	}
-	if errors.Is(err, fsutil.ErrLocked) {
-		_ = probeStep("lock", "held", d.root)
-		b, _ := fsutil.ReadRegularIn(d.root, serverPIDFileName, 64)
-		pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
-		d.release()
-		return nil, &serveDataDirHeldError{dataDir: dataDir, pid: pid}
-	}
-	if err != nil {
-		d.release()
-		return nil, &dataDirUnlockedError{lockPath: filepath.Join(dataDir, serveLockFileName), noLocks: fsutil.KeepsNoLocks(err), err: err}
-	}
-	if err := d.stillAt(ctx, probeLocked); err != nil {
-		d.release()
-		return nil, err
-	}
-	return d, nil
+// stillAt asks, on a bounded worker, whether dataDir still leads to the
+// directory sampled as id before the lock.
+func stillAt(ctx context.Context, dataDir string, id os.FileInfo) error {
+	_, err := probeDataDir(ctx, probeAsked, dataDir, func() (os.FileInfo, error) {
+		return id, fsutil.DirStillIs(dataDir, id)
+	})
+	return err
 }
 
-// stillAt asks, on a bounded worker, whether d's path still leads to d's root.
-func (d *restoreDataDir) stillAt(ctx context.Context, phase string) error {
-	_, err := probeDataDir(ctx, phase, d.root, func() (struct{}, error) {
-		return struct{}{}, fsutil.DirStillIs(d.path, d.id)
-	}, nil)
-	if err != nil {
-		return &restoreDataDirError{phase: phase, path: d.path, err: err}
+// holdRestoreDataDir is holdDataDirForMutation for restore with its data
+// dir's identity sampled (B1167): the record's check, the preparation, the
+// sample on a bounded worker, then main's pathname lock, which a retarget
+// after the sample can put in another directory (backlog B1178). fallback is
+// a lock that could not be taken but for contention; refused, a refusal
+// written to stderr.
+func holdRestoreDataDir(ctx context.Context, cfgFile, dataDir string, stderr io.Writer) (id os.FileInfo, release func(), fallback, refused bool) {
+	release = func() {
+		// Nothing to release: no lock has been taken.
 	}
-	return nil
-}
-
-// holdRestoreDataDir is holdDataDirForMutation for restore over
-// lockRestoreDataDir; refused means its refusal is written to stderr.
-func holdRestoreDataDir(ctx context.Context, cfgFile, dataDir string, stderr io.Writer) (*restoreDataDir, bool) {
 	if refuseDataDirAway("restore", cfgFile, dataDir, stderr) {
-		return nil, true
+		return nil, release, false, true
 	}
 	if err := prepareServeDataDir(dataDir); err != nil {
-		fmt.Fprintf(stderr, "restore: %v.\nMove what stands in its way, or set dataDir in bridge.yaml to a directory, then re-run this command.\n", err)
-		return nil, true
+		fmt.Fprintf(stderr, "restore: %v.\n", err)
+		fmt.Fprintln(stderr, "Move what stands in its way, or set dataDir in bridge.yaml to a directory, then re-run this command.")
+		return nil, release, false, true
 	}
-	d, err := lockRestoreDataDir(ctx, dataDir)
-	var held *serveDataDirHeldError
-	var unlocked *dataDirUnlockedError
-	switch {
-	case err == nil:
-		return d, false
-	case errors.As(err, &held):
-		fmt.Fprintf(stderr, "restore: %s.\nStop it first, then re-run this command.\n", held.Error())
-	case errors.As(err, &unlocked):
-		fmt.Fprintf(stderr, "restore: the data directory's exclusive lock could not be taken (%v); fix its permissions or use storage that supports locking, then restore again.\n", unlocked.err)
-	default:
+	id, err := probeDataDir(ctx, probeBeforeLock, dataDir, func() (os.FileInfo, error) { return fsutil.DirIdentity(dataDir) })
+	if err != nil {
 		fmt.Fprintf(stderr, "restore: %v. Nothing was restored. Keep the bridge stopped and run this again.\n", err)
+		return nil, release, false, true
 	}
-	return nil, true
+	release, err = restoreLockDataDir(dataDir)
+	var held *serveDataDirHeldError
+	if errors.As(err, &held) {
+		fmt.Fprintf(stderr, "restore: %s.\n", held.Error())
+		fmt.Fprintln(stderr, "Stop it first, then re-run this command.")
+		return nil, release, false, true
+	}
+	return id, release, err != nil, false
 }

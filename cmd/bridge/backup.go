@@ -153,6 +153,9 @@ const restoreEnvHelp = "Run it with the BRIDGE_DATA_DIR the bridge's service sta
 // test shortens.
 var verifyCmdLockWait = backup.VerifyCmdLockWait
 
+// restoreWithOptions is backup.RestoreWithOptions, which a test counts.
+var restoreWithOptions = backup.RestoreWithOptions
+
 // verifyCmd is `bridge backup [--config X] --verify <snapshot> [--full]`: the
 // check of a snapshot in the backups folder of the install the config names,
 // under that folder's lock, however the path names it (a relative path, `.`,
@@ -444,8 +447,8 @@ var checkRestoreSource = backup.CheckRestoreSource
 // refuses the restore), the restore's journal (an unfinished database restore
 // refuses it, before any snapshot is looked at), the snapshot's
 // look, the prompt, the probe again, and the data dir's identity again: the
-// directory its lock was taken in, read as the lock was taken, which its path
-// must still lead to (backlog B1167). The snapshot's bridge.yaml must select
+// directory its path led to once prepared, sampled before the lock, which its
+// path must still lead to (backlog B1167). The snapshot's bridge.yaml must select
 // that directory in this process's environment, so run it with the
 // BRIDGE_DATA_DIR the bridge's service starts with (restoreEnvHelp).
 func restoreCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -487,13 +490,17 @@ func restoreCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	// port is fixed, including while this command holds the lock: a serve
 	// that continued after a lock error other than contention holds none.
 	// An ephemeral admin port cannot be probed; the lock alone decides.
-	// The lock is taken in the directory a root kept open holds (B1167).
-	held, refused := holdRestoreDataDir(ctx, resolvedCfgPath, cfg.DataDir, stderr)
+	// The data dir's identity is sampled before the lock (B1167).
+	dataDirID, releaseLock, fallback, refused := holdRestoreDataDir(ctx, resolvedCfgPath, cfg.DataDir, stderr)
+	defer releaseLock()
 	if refused {
 		return 1
 	}
-	defer held.release()
-	if probeAdminBesideTheLock(false, cfg) && refuseIfBridgeMayBeRunning(ctx, cfg, "restore", stderr) {
+	if fallback {
+		fmt.Fprintln(stderr, "restore: the data directory's exclusive lock could not be taken; fix its permissions or use storage that supports locking, then restore again.")
+		return 1
+	}
+	if probeAdminBesideTheLock(fallback, cfg) && refuseIfBridgeMayBeRunning(ctx, cfg, "restore", stderr) {
 		return 1
 	}
 
@@ -571,12 +578,12 @@ func restoreCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	// fallback a bridge can have started while the prompt waited. With
 	// the lock held, an unlocked serve can have bound its admin port in
 	// that window.
-	if probeAdminBesideTheLock(false, cfg) && refuseIfBridgeMayBeRunning(ctx, cfg, "restore", stderr) {
+	if probeAdminBesideTheLock(fallback, cfg) && refuseIfBridgeMayBeRunning(ctx, cfg, "restore", stderr) {
 		return 1
 	}
-	// The data dir's path must still lead to the directory locked before the
-	// prompt (B1167): a link repointed meanwhile would lead to another one.
-	if err := held.stillAt(ctx, probeAsked); err != nil {
+	// The data dir's path must still lead to the directory sampled before the
+	// lock (B1167): a link repointed meanwhile would lead to another one.
+	if err := stillAt(ctx, cfg.DataDir, dataDirID); err != nil {
 		fmt.Fprintf(stderr, "restore: %v. Nothing was restored. Keep the bridge stopped, make the path lead to that directory again, and run this again.\n", err)
 		return 1
 	}
@@ -588,12 +595,12 @@ func restoreCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	// and every read of the snapshot before the restore's first write
 	// (backlog B927), never a write.
 	targets := buildRestoreTargets(cfg, resolvedCfgPath)
-	targets.DataDirID = held.id
+	targets.DataDirID = dataDirID
 	opts := backup.RestoreOptions{
 		Random: restoreRandom, Warn: func(s string) { fmt.Fprintln(stdout, s) }, ConfigAsRead: cfgRead,
 		Context: ctx, LockWait: verifyCmdLockWait,
 	}
-	if err := backup.RestoreWithOptions(snapshotDir, targets, opts); err != nil {
+	if err := restoreWithOptions(snapshotDir, targets, opts); err != nil {
 		// A snapshot config that selects another data dir is said by its own
 		// fields: the restore's words respell a path below the snapshot.
 		var mismatch *backup.DataDirMismatchError

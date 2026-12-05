@@ -9,9 +9,11 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -88,11 +90,14 @@ func ddNew(t *testing.T, cfgAt string) *ddInstall {
 	return &ddInstall{base: base, cfg: cfg, d1: d1, snap: filepath.Join(base, "snaps", "backups", "snap")}
 }
 
+// ddDataDir is a dataDir line selecting p, quoted so that YAML reads it as written.
+func ddDataDir(p string) string { return "dataDir: " + strconv.Quote(p) + "\n" }
+
 // yaml is a config of i's library whose dataDir line is line ("" leaves the
 // key out) and whose last line is the comment note.
 func (i *ddInstall) yaml(line, note string) string {
 	return fmt.Sprintf("libraryRoots:\n  - %s\n%slistenAddress: 127.0.0.1:0\nadminAddress: 127.0.0.1:0\ndisableHttp3: true\nmdns:\n    enabled: false\n# %s\n",
-		filepath.Join(i.base, "Music"), line, note)
+		strconv.Quote(filepath.Join(i.base, "Music")), line, note)
 }
 
 // ddTargets loads i's live config as the restore will and fails the test at
@@ -144,7 +149,7 @@ func (i *ddInstall) capture(t *testing.T, captured string, withDB bool, live str
 		err = cerr
 	}
 	if err == nil {
-		err = os.WriteFile(i.cfg, []byte(i.yaml("dataDir: "+live+"\n", "live")), 0o600)
+		err = os.WriteFile(i.cfg, []byte(i.yaml(ddDataDir(live), "live")), 0o600)
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -173,13 +178,77 @@ func ddOther(t *testing.T, d2 string, withDB bool) {
 // ddMakeLink is os.Symlink, which a test stands in for.
 var ddMakeLink = os.Symlink
 
-// ddLink makes link a symbolic link to target, skipping only for Windows'
-// ERROR_PRIVILEGE_NOT_HELD (1314), and requires it there, in another folder.
-func ddLink(t *testing.T, target, link string) {
+// errNoFileLink is ddFileLink's answer to Windows' ERROR_PRIVILEGE_NOT_HELD.
+var errNoFileLink = errors.New("this user may not make a symbolic link here")
+
+// ddFileLink makes link, the config's name, a symbolic link to the file
+// target in another folder, and checks that it is one.
+func ddFileLink(target, link string) error {
 	if err := ddMakeLink(target, link); runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
-		t.Skipf("this user may not make a symbolic link here: %v", err)
+		return fmt.Errorf("%w: %v", errNoFileLink, err)
 	} else if got, rerr := os.Readlink(link); err != nil || rerr != nil || got != target || filepath.Dir(link) == filepath.Dir(target) {
-		t.Fatalf("%s is no link to %s in another folder: %v, %v, %q", link, target, err, rerr, got)
+		return fmt.Errorf("%s is no link to %s in another folder: %v, %v, %q", link, target, err, rerr, got)
+	}
+	return nil
+}
+
+// ddLink is ddFileLink, skipping only where Windows' 1314 refuses the link.
+func ddLink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := ddFileLink(target, link); errors.Is(err, errNoFileLink) {
+		t.Skip(err)
+	} else if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ddMakeDirLink makes link lead to the directory target: a junction on
+// Windows, made by PowerShell with both paths passed as values, never parsed
+// as words, and a symbolic link elsewhere. ddRemoveLink removes a link.
+var ddMakeDirLink, ddRemoveLink = func(target, link string) error {
+	if runtime.GOOS != "windows" {
+		return os.Symlink(target, link)
+	}
+	ps, err := exec.LookPath("powershell")
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(ps, "-NoProfile", "-NonInteractive", "-Command", "New-Item -ItemType Junction -Path $env:B1167_LINK -Target $env:B1167_TARGET | Out-Null")
+	cmd.Env = append(os.Environ(), "B1167_LINK="+link, "B1167_TARGET="+target)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%w: %s", err, out)
+	}
+	return nil
+}, os.Remove
+
+// ddDirLinkTo makes link lead to the directory target, in its folder or
+// another, replacing only a link there, and checks the entry is a link and
+// leads to target's directory.
+func ddDirLinkTo(target, link string) error {
+	if fi, err := os.Lstat(link); err == nil && fi.Mode()&(fs.ModeSymlink|fs.ModeIrregular) == 0 {
+		return fmt.Errorf("%s is there and is no link", link)
+	} else if err == nil {
+		if err := ddRemoveLink(link); err != nil {
+			return fmt.Errorf("the link %s could not be removed: %w", link, err)
+		}
+	}
+	if err := ddMakeDirLink(target, link); err != nil {
+		return fmt.Errorf("the link %s to %s could not be made: %w", link, target, err)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&(fs.ModeSymlink|fs.ModeIrregular) == 0 {
+		return fmt.Errorf("no link stands at %s: %v", link, err)
+	}
+	if !ddSame(link, target) {
+		return fmt.Errorf("the link %s does not lead to %s", link, target)
+	}
+	return nil
+}
+
+// ddDirLink is ddDirLinkTo, failing the test where it fails.
+func ddDirLink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := ddDirLinkTo(target, link); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -436,7 +505,7 @@ func TestRestoreEffectiveDataDir(t *testing.T) {
 	t.Run("an absolute D2 holding a database of its own", func(t *testing.T) {
 		i := ddNew(t, "conf/bridge.yaml")
 		d2 := filepath.Join(i.base, "d2")
-		i.capture(t, i.yaml("dataDir: "+d2+"\n", "captured"), true, i.d1)
+		i.capture(t, i.yaml(ddDataDir(d2), "captured"), true, i.d1)
 		ddOther(t, d2, true)
 		mismatch(t, i, d2, i.snap)
 	})
@@ -457,7 +526,7 @@ func TestRestoreEffectiveDataDir(t *testing.T) {
 			t.Fatal(err)
 		}
 		d2 := filepath.Join(resolved, filepath.Base(i.snap), "d2")
-		i.capture(t, i.yaml("dataDir: "+d2+"\n", "captured"), true, i.d1)
+		i.capture(t, i.yaml(ddDataDir(d2), "captured"), true, i.d1)
 		chdir(t, ddMkdir(t, filepath.Join(i.base, "work")))
 		mismatch(t, i, d2, filepath.Join("..", "snaps", "backups", "snap"))
 	})
@@ -476,7 +545,7 @@ func TestRestoreEffectiveDataDir(t *testing.T) {
 		a, b := filepath.Join(i.base, "alt-a"), filepath.Join(i.base, "alt-b")
 		ddOther(t, a, false)
 		ddOther(t, b, false)
-		i.capture(t, i.yaml("dataDir: "+b+"\n", "captured"), true, a)
+		i.capture(t, i.yaml(ddDataDir(b), "captured"), true, a)
 		chdir(t, ddMkdir(t, filepath.Join(i.base, "work", "deeper")))
 		// Relative: the data dir from the config's folder, another from here.
 		t.Setenv("BRIDGE_DATA_DIR", filepath.Join("..", "data"))
@@ -497,14 +566,14 @@ func TestRestoreEffectiveDataDir(t *testing.T) {
 		t.Setenv("BRIDGE_DATA_DIR", "")
 		b := filepath.Join(i.base, "alt-b")
 		ddOther(t, b, false)
-		i.capture(t, i.yaml("dataDir: "+b+"\n", "captured"), true, i.d1)
+		i.capture(t, i.yaml(ddDataDir(b), "captured"), true, i.d1)
 		mismatch(t, i, b, i.snap)
 	})
 	t.Run("an override set while it asks", func(t *testing.T) {
 		i := ddNew(t, "conf/bridge.yaml")
 		d2 := filepath.Join(i.base, "d2")
 		ddOther(t, d2, false)
-		i.capture(t, i.yaml("dataDir: "+i.d1+"\n", "captured"), true, i.d1)
+		i.capture(t, i.yaml(ddDataDir(i.d1), "captured"), true, i.d1)
 		b := ddArm(t, i, d2)
 		t.Setenv("BRIDGE_DATA_DIR", "")
 		code, out, errOut := ddAsk(t, i, func() {
@@ -518,17 +587,12 @@ func TestRestoreEffectiveDataDir(t *testing.T) {
 	t.Run("a link to the data dir repointed while it asks", func(t *testing.T) {
 		i := ddNew(t, "conf/bridge.yaml")
 		link, d2 := filepath.Join(i.base, "link"), filepath.Join(i.base, "d2")
-		linkCacheDirOrSkip(t, i.d1, link)
+		ddDirLink(t, i.d1, link)
 		ddOther(t, d2, false)
-		i.capture(t, i.yaml("dataDir: "+link+"\n", "captured"), true, link)
+		i.capture(t, i.yaml(ddDataDir(link), "captured"), true, link)
 		b := ddArm(t, i, d2)
-		code, out, errOut := ddAsk(t, i, func() {
-			if err := os.Remove(link); err != nil {
-				t.Fatal(err)
-			}
-			linkCacheDirOrSkip(t, d2, link)
-		})
-		ddRefused(t, code, out, errOut, "", "is no longer the directory this restore locked", "Nothing was restored")
+		code, out, errOut := ddAsk(t, i, func() { ddDirLink(t, d2, link) })
+		ddRefused(t, code, out, errOut, "", "is no longer the directory this restore found there before its lock", "Nothing was restored")
 		if strings.Contains(errOut, "the snapshot config selects") {
 			t.Errorf("the refusal of a data dir moved while it asked names a snapshot's choice:\n%s", errOut)
 		}
@@ -544,13 +608,13 @@ func TestRestoreEffectiveDataDir(t *testing.T) {
 		}},
 		{"the data dir reached through a link", func(t *testing.T, i *ddInstall) string {
 			link := filepath.Join(i.base, "alias")
-			linkCacheDirOrSkip(t, i.d1, link)
+			ddDirLink(t, i.d1, link)
 			return link
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			i := ddNew(t, "conf/bridge.yaml")
-			i.capture(t, i.yaml("dataDir: "+c.spell(t, i)+"\n", "captured"), true, i.d1)
+			i.capture(t, i.yaml(ddDataDir(c.spell(t, i)), "captured"), true, i.d1)
 			ddAccepted(t, i)
 		})
 	}
@@ -562,7 +626,7 @@ func TestRestoreEffectiveDataDir(t *testing.T) {
 		if !alias {
 			ddOther(t, variant, false)
 		}
-		i.capture(t, i.yaml("dataDir: "+variant+"\n", "captured"), true, i.d1)
+		i.capture(t, i.yaml(ddDataDir(variant), "captured"), true, i.d1)
 		if alias {
 			ddAccepted(t, i)
 			return
@@ -572,9 +636,76 @@ func TestRestoreEffectiveDataDir(t *testing.T) {
 	t.Run("a config without a database", func(t *testing.T) {
 		i := ddNew(t, "conf/bridge.yaml")
 		d2 := filepath.Join(i.base, "d2")
-		i.capture(t, i.yaml("dataDir: "+d2+"\n", "captured"), false, i.d1)
+		i.capture(t, i.yaml(ddDataDir(d2), "captured"), false, i.d1)
 		mismatch(t, i, d2, i.snap)
 	})
+	t.Run("a config without a database beside a player seal not completed", func(t *testing.T) {
+		i := ddNew(t, "conf/bridge.yaml")
+		d2 := filepath.Join(i.base, "d2")
+		i.capture(t, i.yaml(ddDataDir(d2), "captured"), false, i.d1)
+		ddWrite(t, filepath.Join(i.d1, "player-floor-discarded.json"), `{"version":2,"sealed":true}`)
+		if _, err := os.Lstat(filepath.Join(i.d1, "player-initialized")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("the seal's second record is there before the restore: %v", err)
+		}
+		mismatch(t, i, d2, i.snap)
+	})
+	t.Run("a snapshot in the data dir's backups folder beside a stale hold", func(t *testing.T) {
+		i := ddNew(t, "conf/bridge.yaml")
+		d2 := filepath.Join(i.base, "d2")
+		i.capture(t, i.yaml(ddDataDir(d2), "captured"), true, i.d1)
+		ddWrite(t, filepath.Join(i.d1, "player-floor-discarded.json"), `{"version":2,"sealed":true}`)
+		snap := filepath.Join(ddMkdir(t, filepath.Join(i.d1, "backups")), "snap")
+		if err := os.Rename(i.snap, snap); err != nil {
+			t.Fatal(err)
+		}
+		i.snap = snap
+		b := ddArm(t, i, d2)
+		marker := writeHoldMarker(t, filepath.Dir(snap), backup.StuckCheck{Snapshot: "snap", Step: "its check", Since: time.Now().UTC()})
+		if rrBusy(t, filepath.Dir(snap), backup.LockFileName) {
+			t.Fatal("the hold's lock is held: its marker is no stale one")
+		}
+		code, out, errOut := runRestoreYes(t, i.cfg, i.snap)
+		ddRefused(t, code, out, errOut, fmt.Sprintf(ddMismatch, i.d1, d2))
+		if _, err := os.Lstat(marker); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the stale hold's marker outlived the restore's admission: %v", err)
+		}
+		b.require(t, "after the refusal")
+	})
+	for _, c := range []struct {
+		name           string
+		link, retarget bool
+	}{
+		{"a data dir whose path holds YAML's and the shell's characters", false, false},
+		{"a link beside such a data dir, in its folder", true, false},
+		{"a link beside such a data dir repointed while it asks", true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			i := ddNew(t, "conf/bridge.yaml")
+			lit := ddMkdir(t, filepath.Join(i.base, map[bool]string{true: `lit 'q #$;&()`, false: "lit \"q' #$`;&|()"}[runtime.GOOS == "windows"]))
+			if err := os.Rename(i.d1, filepath.Join(lit, "data")); err != nil {
+				t.Fatal(err)
+			}
+			i.d1 = filepath.Join(lit, "data")
+			spelled, d2 := i.d1, filepath.Join(lit, "d2 #'")
+			if c.link {
+				spelled = filepath.Join(lit, "alias #'")
+				ddDirLink(t, i.d1, spelled)
+			}
+			i.capture(t, i.yaml(ddDataDir(spelled), "captured"), true, spelled)
+			if sel, err := config.DataDirIn(i.captured, i.cfg); err != nil || sel != spelled {
+				t.Fatalf("the captured config selects %q (%v), want %q as written", sel, err, spelled)
+			}
+			if !c.retarget {
+				ddAccepted(t, i)
+				return
+			}
+			ddOther(t, d2, false)
+			b := ddArm(t, i, d2)
+			code, out, errOut := ddAsk(t, i, func() { ddDirLink(t, d2, spelled) })
+			ddRefused(t, code, out, errOut, "", "is no longer the directory this restore found there before its lock", "Nothing was restored")
+			b.require(t, "after the refusal")
+		})
+	}
 	const sentinel = "b1167-sentinel-c0ffee"
 	for _, c := range []struct{ name, line string }{
 		{"an empty config", ""},
@@ -615,7 +746,7 @@ func TestRestoreEffectiveDataDir(t *testing.T) {
 				verifyCmdLockWait = 50 * time.Millisecond
 			}
 			i := ddNew(t, "conf/bridge.yaml")
-			i.capture(t, i.yaml("dataDir: "+i.d1+"\n", "captured"), true, i.d1)
+			i.capture(t, i.yaml(ddDataDir(i.d1), "captured"), true, i.d1)
 			ddStalled(t, ddArm(t, i, filepath.Join(i.base, "d2")), c.stop, c.want)
 		})
 	}
@@ -638,7 +769,7 @@ func TestARestoreFixtureIgnoresInheritedSelectors(t *testing.T) {
 		t.Setenv(k, v)
 	}
 	i := ddNew(t, "conf/bridge.yaml")
-	i.capture(t, i.yaml("dataDir: "+i.d1+"\n", "captured"), true, i.d1)
+	i.capture(t, i.yaml(ddDataDir(i.d1), "captured"), true, i.d1)
 	store, err := manifest.OpenStore(manifest.DefaultDBPath(i.d1))
 	if err == nil {
 		err = errors.Join(store.DeleteTrack(context.Background(), ddCapturedTrack), store.Close())
@@ -660,5 +791,41 @@ func TestARestoreFixtureIgnoresInheritedSelectors(t *testing.T) {
 	ddAccepted(t, i)
 	if got := treeOf(t, decoy); !slices.Equal(got, before) {
 		t.Errorf("the restore changed the decoy %s: %v", decoy, ddChanged(got, before))
+	}
+}
+
+// TestTheFixturesLinksCheckTheirOwnPrerequisites (backlog B1167): a directory
+// link the fixtures make, in its target's folder or another, replaces only a
+// link and is a link leading to its target; a config's file link must be one.
+func TestTheFixturesLinksCheckTheirOwnPrerequisites(t *testing.T) {
+	dir := t.TempDir()
+	target, other, link := ddMkdir(t, filepath.Join(dir, "target")), ddMkdir(t, filepath.Join(dir, "other")), filepath.Join(dir, "link")
+	ddDirLink(t, target, link)
+	ddDirLink(t, other, link)
+	if !ddSame(link, other) {
+		t.Fatalf("%s was not repointed at %s", link, other)
+	}
+	failed := errors.New("b1167 injected failure")
+	mk, rm := ddMakeDirLink, ddRemoveLink
+	t.Cleanup(func() { ddMakeDirLink, ddRemoveLink, ddMakeLink = mk, rm, os.Symlink })
+	for _, c := range []struct {
+		name, at, want string
+		mk             func(target, link string) error
+		rm             func(string) error
+	}{
+		{"a removal that fails", "link", "could not be removed", mk, func(string) error { return failed }},
+		{"a creation that fails", "fails", "could not be made", func(string, string) error { return failed }, rm},
+		{"a creation that makes no link", "nolink", "no link stands at", func(_, l string) error { return os.Mkdir(l, 0o755) }, rm},
+		{"a link to another directory", "wrong", "does not lead to", func(_, l string) error { return mk(other, l) }, rm},
+	} {
+		ddMakeDirLink, ddRemoveLink = c.mk, c.rm
+		if err := ddDirLinkTo(target, filepath.Join(dir, c.at)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want an error saying %q", c.name, err, c.want)
+		}
+	}
+	ddMakeLink = func(string, string) error { return nil }
+	cfg := filepath.Join(ddMkdir(t, filepath.Join(dir, "real")), "bridge.yaml")
+	if err := ddFileLink(cfg, filepath.Join(dir, "bridge.yaml")); err == nil || errors.Is(err, errNoFileLink) {
+		t.Errorf("a config link that was never made passed: %v", err)
 	}
 }

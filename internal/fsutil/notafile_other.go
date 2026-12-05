@@ -14,9 +14,6 @@ func openNoWait(name string) (*os.File, bool, error) {
 	return f, false, err
 }
 
-// openNoWaitFlag is none here, as openNoWait asks for none.
-const openNoWaitFlag = 0
-
 // setBlocking is never called here, since openNoWait leaves nothing to
 // clear; it exists for OpenAsFile to compile.
 func setBlocking(*os.File) error { return nil }
