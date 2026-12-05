@@ -790,16 +790,17 @@ func linkedLayout(t *testing.T) string {
 // volume root too. Since backlog B1165 the volume is the fixture's own, on
 // every platform, and each row asserts what the stand-in answered; since
 // backlog B1173 also the check's first stat of the root, whose value it keeps
-// and whose error it drops, and a volume root with a folder above it fails.
+// and whose error it drops, and the test fails if the derived root candidate
+// has a parent distinct from itself.
 func TestTheTopologyCheckWalksStrictAncestorsAlone(t *testing.T) {
 	// Absolute before it resolves: a relative TMPDIR gives a relative folder,
 	// which the check stats as an absolute one, and on Windows only an
 	// absolute path takes the resolver that follows a junction.
 	base, err := filepath.Abs(t.TempDir())
-	if err == nil {
-		base, err = fsutil.ResolveLinks(base)
-	}
 	if err != nil {
+		t.Fatal(err)
+	}
+	if base, err = fsutil.ResolveLinks(base); err != nil {
 		t.Fatal(err)
 	}
 	root := filepath.VolumeName(base) + string(filepath.Separator)
@@ -859,10 +860,13 @@ func TestTheTopologyCheckWalksStrictAncestorsAlone(t *testing.T) {
 		}
 		// The root's first stat is the one whose value the check keeps, its
 		// error dropped: withheld, it answers no identity beside its refusal.
-		if withheld := len(tc.withheld) > 0; withheld && (firstInfo != nil || !errors.Is(firstErr, fs.ErrPermission)) ||
-			!withheld && (firstErr != nil || !os.SameFile(firstInfo, rootInfo)) {
-			t.Errorf("%q (%q withheld): the volume root's first stat answered %v, %v, want no identity and a refusal where withheld, its identity and no error where read",
-				tc.roots, tc.withheld, firstInfo, firstErr)
+		if len(tc.withheld) > 0 {
+			if firstInfo != nil || !errors.Is(firstErr, fs.ErrPermission) {
+				t.Errorf("%q (%q withheld): the volume root's first stat answered %v, %v, want no identity and a refusal",
+					tc.roots, tc.withheld, firstInfo, firstErr)
+			}
+		} else if firstErr != nil || !os.SameFile(firstInfo, rootInfo) {
+			t.Errorf("%q: the volume root's first stat answered %v, %v, want its identity and no error", tc.roots, firstInfo, firstErr)
 		}
 	}
 	// The descendant link, a junction on Windows, made only now; a setup that
