@@ -301,6 +301,7 @@ func ddStalled(t *testing.T, b ddBaseline, stop bool, want string) {
 		defer close(finished)
 		done <- restoreCmd(ctx, []string{"--config", b.i.cfg, "--yes", b.i.snap}, strings.NewReader(""), &stdout, &stderr)
 	}()
+	drainLoopOnCleanup(t, cancel, finished, "the restore whose lookup was parked")
 	t.Cleanup(func() {
 		close(release)
 		joins := map[string]<-chan struct{}{"the command": finished}
