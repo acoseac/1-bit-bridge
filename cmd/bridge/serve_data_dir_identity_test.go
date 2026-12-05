@@ -889,6 +889,9 @@ func TestServeRefusesTheDataDirInAnotherCaseOnACaseInsensitiveVolume(t *testing.
 	configured := filepath.Join(folder, "bridge")
 	writeIdentityConfig(t, cfg, lib, configured)
 	requireServeRefuses(t, cfg, folder, "the data directory "+configured+" held this bridge's database")
+	if _, err := os.Lstat(folder); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("serve made %s again: %v", folder, err)
+	}
 }
 
 // serveWithOpts runs serve with opts, as bootServe runs it from a command
