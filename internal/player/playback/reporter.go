@@ -230,7 +230,9 @@ func (s *session) reportStep() bool {
 				s.b.notify(n)
 				s.ev.DeviceReleased(id)
 			})
-		case s.relFired && c == nil:
+		case s.relFired && c == nil && s.closing == 0:
+			// No sink detached is still closing (B782): a nil current sink
+			// or a close begun certifies no release.
 			s.relSent = true
 			evs = append(evs, func() { s.ev.DeviceReleased(id) })
 		}

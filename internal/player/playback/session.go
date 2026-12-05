@@ -80,9 +80,15 @@ type session struct {
 	decodeErr          *engine.Fault
 	faultSent, finSent bool
 
+	// currentNative is the transport installed last native DSD or DoP
+	// (installed, B782): a pause that holds no device is released after that
+	// transport's 30 s, as the engine expects, whatever sink was adopted since.
 	currentNative bool
 	cur           *output   // the sink that plays now, nil between two transports
 	outs          []*output // every sink the session opened
+	// closing counts the sinks detached and not yet closed (detach): a pause
+	// holding no device reports its release only once none is outstanding.
+	closing int
 
 	inWrite bool               // the producer is in a sink's Write, or about to be
 	wctx    context.Context    // that Write's context
@@ -675,7 +681,6 @@ func (s *session) start(ctx context.Context, req engine.StartRequest) (err error
 		return errReleased
 	}
 	s.cur = out
-	s.currentNative = out.native != nil
 	first.out, first.start, first.transport = out, 0, out.transport
 	first.claimed = true
 	s.writing = first
@@ -1347,9 +1352,15 @@ func (s *session) pause(ctx context.Context) (err error) {
 		err := s.call(ctx, func() error { return out.pause(ctx) })
 		if err == nil {
 			l.lock()
-			err := s.pausedLocked(false)
+			if s.cur == out && !out.drained && !out.closed {
+				err := s.pausedLocked(false)
+				l.unlock()
+				return err
+			}
+			// The sink that paused holds the session's pause no more (B782):
+			// the next turn pauses the sink current now, or none.
 			l.unlock()
-			return err
+			continue
 		}
 		// Anything but a sink playing out its last frames or done with them is
 		// the pause's refusal.
@@ -1373,21 +1384,28 @@ func (s *session) pausedLocked(noDevice bool) error {
 	s.pauseSeq++
 	s.relSent, s.relFired = false, false
 	if noDevice {
-		seq := s.pauseSeq
-		delay := s.opts.PauseRelease
-		if s.currentNative {
-			delay = 30 * time.Second
-		}
-		s.relStop = s.b.cfg.AfterFunc(delay, func() {
-			s.mu.Lock()
-			if s.paused && s.pauseSeq == seq {
-				s.relFired = true
-			}
-			s.mu.Unlock()
-			wake(s.wakeR)
-		})
+		s.armReleaseLocked()
 	}
 	return nil
+}
+
+// armReleaseLocked arms the release a pause that holds no device reports once
+// the pause release of the transport installed last has passed (30 s for
+// native DSD and DoP), as a sink's own would. s.mu is held.
+func (s *session) armReleaseLocked() {
+	seq := s.pauseSeq
+	delay := s.opts.PauseRelease
+	if s.currentNative {
+		delay = 30 * time.Second
+	}
+	s.relStop = s.b.cfg.AfterFunc(delay, func() {
+		s.mu.Lock()
+		if s.paused && s.pauseSeq == seq {
+			s.relFired = true
+		}
+		s.mu.Unlock()
+		wake(s.wakeR)
+	})
 }
 
 // stopReleaseLocked forgets the timer's stop before calling it. Its panic

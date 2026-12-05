@@ -815,7 +815,8 @@ func (o *occ) playedOutLocked() bool {
 // design's section 3.5): its plan; its own frames handed to its sink,
 // written to the kernel and played, counted from its first frame there; its
 // being heard; its output retiring (a released session's tail playing out);
-// and the identity its sink last opened. s.mu is held.
+// and the identity its sink last opened, or, with no sink, the identity a node
+// passed for it (checkedLocked, B782). s.mu is held.
 func (s *session) occurrenceFactsLocked(o *occ) policy.Occurrence {
 	f := policy.Occurrence{Plan: o.policyPlan, Audible: o.crossed}
 	if out := o.out; out != nil {
@@ -825,8 +826,27 @@ func (s *session) occurrenceFactsLocked(o *occ) policy.Occurrence {
 		f.Played = min(max(pos.Played-o.start, 0), o.written)
 		f.Retiring = s.releasing && !out.closed
 		f.Opened = out.openedIdentity()
+	} else {
+		f.Opened = s.checkedLocked(o)
 	}
 	return f
+}
+
+// checkedLocked is the identity a node passed for o while o has no output of
+// its own: an output registered for it and not closed, still opening or on
+// its way to the producer, else the copy kept as one was detached (detach);
+// nil where no check passed. An admission names none. s.mu is held.
+func (s *session) checkedLocked(o *occ) *policy.Identity {
+	for _, out := range slices.Backward(s.outs) {
+		if out.occurrence == o.id && !out.closed {
+			return out.openedIdentity()
+		}
+	}
+	if c := o.checked; c != nil {
+		id := *c
+		return &id
+	}
+	return nil
 }
 
 type dsdJudgement struct {
@@ -838,6 +858,31 @@ func (s *session) judgeDSDLocked(o *occ, next *dsdSet, replans bool) dsdJudgemen
 	if !o.opened() || o.admitted == nil || o.dropped || o.admitted == next || o.playedOutLocked() {
 		return dsdJudgement{}
 	}
+	return s.verdictLocked(o, next, replans)
+}
+
+// settleCheckedLocked judges o as out, the output a node passed for it, is
+// handed to the producer, where o's admission names another identity than
+// that node's: a judgment that kept it while no check was registered (B782).
+// It is reconciliation's own decision (verdictLocked), o marked stale where
+// it is handed off again; the caller delivers the hand-off or the revocation
+// with no lock held. s.mu is held.
+func (s *session) settleCheckedLocked(o *occ, out *output) (j dsdJudgement, re engine.ReplanEvents) {
+	id, a := out.openedIdentity(), o.admitted
+	if id == nil || a == nil || !a.computed || o.stale || o.dropped || id.Same(a.set.Identity()) {
+		return dsdJudgement{}, nil
+	}
+	re, replans := s.ev.(engine.ReplanEvents)
+	if j = s.verdictLocked(o, a, replans); j.stale {
+		o.stale = true
+	}
+	return j, re
+}
+
+// verdictLocked is reconciliation's decision for o under next (the design's
+// section 3.5): kept, handed off again (stale), or its session's DSD revoked.
+// s.mu is held.
+func (s *session) verdictLocked(o *occ, next *dsdSet, replans bool) dsdJudgement {
 	v := policy.Reconcile(next.set, s.occurrenceFactsLocked(o))
 	switch v.Action {
 	case policy.Keep:

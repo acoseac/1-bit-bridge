@@ -3868,8 +3868,8 @@ func (r *b782Rig) playsFresh(hz int) {
 		r.count(fmt.Sprintf("installed:%d", fresh)) != 1 || r.count(fmt.Sprintf("audible:%d", fresh)) != 1 || r.count(fmt.Sprintf("opened:%d:%d:S24_3LE:24", fresh, hz)) != 1 {
 		r.t.Fatalf("records %v; want %d handed off again, opened once and installed nowhere, and %d alone installed and heard once, at %d Hz and 24 bits", r.records(), old, fresh, hz)
 	}
-	if g := r.given(); len(g) != 3 || g[1] != 0 || g[2] == 0 {
-		r.t.Fatalf("bytes by open %v; want the PCM's, none to the old successor's open and the fresh one's content", g)
+	if g := r.given(); len(g) < 3 || g[1] != 0 || slices.Max(g[2:]) == 0 {
+		r.t.Fatalf("bytes by open %v; want the PCM's, none to the old successor's open and the fresh one's content (a reopen's included)", g)
 	}
 }
 

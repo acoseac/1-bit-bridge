@@ -157,6 +157,13 @@ func (b *Backend) observeNote(n Note) {
 }
 
 func (s *session) installed(o *occ, out *output, changedOutput bool) {
+	if changedOutput {
+		// The installation that supplies CurrentOccurrence sets the class
+		// of the transport installed last (B782).
+		s.mu.Lock()
+		s.currentNative = out.native != nil
+		s.mu.Unlock()
+	}
 	s.observeOccurrence(o, out)
 	if observe := s.b.cfg.Installed; observe != nil {
 		var plan *engine.NativePlan

@@ -577,6 +577,20 @@ func (s *session) transition(o *occ) bool {
 			s.closeOutput(out)
 			return true
 		case s.paused == sinkPaused:
+			if j, re := s.settleCheckedLocked(o, out); j.stale || j.revoke != "" {
+				// Kept by a judgment that saw no check, on another identity than
+				// its node's (B782): handed off again, never installed.
+				o.claimed = false
+				l.unlock()
+				s.closeOutput(out)
+				if j.revoke != "" {
+					s.b.Revoke(engine.RevokeInput{Session: s.id, Reason: j.revoke})
+				} else {
+					re.Replan(s.id, o.id, "its DSD plan left the effective set")
+				}
+				wake(s.wakeR)
+				return true
+			}
 			s.currentLocked(o, out, sinkPaused)
 			l.unlock()
 			err := s.activateOutput(s.ctx, o, out)
@@ -634,11 +648,17 @@ func (s *session) unadopt(o *occ, out *output) bool {
 
 // detach takes out, adopted for o and fenced before content reached it, back
 // from the session under its lock (no current output, no occurrence written,
-// a pause holding no device) and closes it outside the lock.
+// the identity its node passed kept for o, its close outstanding) and closes
+// it outside the lock (B782). A pause stays the pause it was: a release sent
+// stays sent, a release armed stays armed, and one the sink held is armed to
+// be reported once no device is held. The lock is held through a lockHold, so
+// an arm that panics lets it go.
 func (s *session) detach(o *occ, out *output) {
-	s.mu.Lock()
+	l := s.hold()
+	defer l.release()
+	l.lock()
 	if s.cur == out {
-		s.cur, s.currentNative = nil, false
+		s.cur = nil
 	}
 	if s.writing == o {
 		s.writing = nil
@@ -646,12 +666,18 @@ func (s *session) detach(o *occ, out *output) {
 			s.closeOcc(o)
 		}
 	}
+	o.checked = out.openedIdentity()
 	o.out, o.claimed = nil, false
-	if s.paused {
-		_ = s.pausedLocked(true)
+	s.closing++
+	if s.paused && !s.relSent && s.relStop == nil {
+		s.armReleaseLocked()
 	}
-	s.mu.Unlock()
+	l.unlock()
 	s.closeOutput(out)
+	l.lock()
+	s.closing--
+	l.unlock()
+	wake(s.wakeR)
 }
 
 // awaitReplan is an activation refused errUnjudged (B782): a set published
@@ -713,7 +739,6 @@ func (s *session) awaitReplan(o *occ, out *output, err error) bool {
 // session's pause. s.mu is held.
 func (s *session) currentLocked(o *occ, out *output, paused bool) {
 	s.cur = out
-	s.currentNative = out.native != nil
 	o.out, o.start, o.transport = out, 0, out.transport
 	s.writing = o
 	if paused {

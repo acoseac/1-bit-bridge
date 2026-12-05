@@ -1088,6 +1088,9 @@ type call struct {
 	// returned at or past it is late, whichever of the answer and the
 	// expiry reaches the owner first.
 	deadline time.Time
+	// released is a Pause's session's release of the device reported before
+	// the Pause answered (B782), committed with its successful answer alone.
+	released bool
 	// after and next are a Prepare's; from a Cut's.
 	after, next, from *occ
 }
@@ -1372,7 +1375,13 @@ func (e *Engine) pauseDone(c *call, r callResult) {
 	s.paused = true
 	o.state = Paused
 	e.visible()
-	e.armPauseDeadline(s)
+	if c.released {
+		// Its release came before its answer (B782): confirmed, no deadline.
+		s.devReleased = true
+		s.stopPause()
+	} else {
+		e.armPauseDeadline(s)
+	}
 	if w != nil {
 		e.answer(w, reply{})
 	}
@@ -1647,10 +1656,16 @@ func (e *Engine) onReplan(id SessionID, oid OccurrenceID, why string) {
 	e.reconcile(s)
 }
 
-// onDeviceReleased is a paused session's own release of the device.
+// onDeviceReleased is a paused session's own release of the device, or, while
+// the current live session's Pause has yet to answer, that Pause's alone to
+// commit with its successful answer (B782).
 func (e *Engine) onDeviceReleased(id SessionID) {
 	o := &e.o
 	s := e.current(id)
+	if s != nil && !s.paused && s.phase == sessLive && s.transportCall != nil && s.transportCall.kind == callPause {
+		s.transportCall.released = true
+		return
+	}
 	if s == nil || !s.paused {
 		return
 	}
