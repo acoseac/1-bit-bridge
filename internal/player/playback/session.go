@@ -1570,39 +1570,43 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 	// A sink that answers after another took its place (detach, a replacement)
 	// resumes nothing: the pause stands, and the resume decides again from what
 	// is current now (B782).
-	var refused *output
+	var refused, chosen *output
+sinks:
 	for {
-		l.lock()
-		if err := s.callableLocked(); err != nil {
-			l.unlock()
-			return 0, err
-		}
-		// A known fault must never release the sink's pause, even briefly:
-		// buffered frames may play, and a draining sink can refuse re-pause.
-		if s.fault != nil {
-			return 0, errors.New(s.fault.Detail)
-		}
-		// A cleanup that was never confirmed fences the device: nothing is
-		// resumed or opened again in this session (B782).
-		if s.releaseErr != nil {
-			return 0, s.releaseErr
-		}
-		out := s.cur
-		if out != nil && (out.drained || out.closed || out == refused) {
-			out = nil
-		}
-		l.unlock()
-		if out == nil {
-			s.b.resumeLooked()
+		out := chosen
+		if chosen = nil; out == nil {
 			l.lock()
-			// A sink the producer made current since that read (an adoption into
-			// the pause) is resumed as the current one; one that refused for
-			// playing out is not asked again (B782).
-			if c := s.cur; c != nil && c != refused && !c.drained && !c.closed {
+			if err := s.callableLocked(); err != nil {
 				l.unlock()
-				continue
+				return 0, err
 			}
-			break
+			// A known fault must never release the sink's pause, even briefly:
+			// buffered frames may play, and a draining sink can refuse re-pause.
+			if s.fault != nil {
+				return 0, errors.New(s.fault.Detail)
+			}
+			// A cleanup that was never confirmed fences the device: nothing is
+			// resumed or opened again in this session (B782).
+			if s.releaseErr != nil {
+				return 0, s.releaseErr
+			}
+			out = s.cur
+			if out != nil && (out.drained || out.closed || out == refused) {
+				out = nil
+			}
+			l.unlock()
+			if out == nil {
+				s.b.resumeLooked()
+				l.lock()
+				// A sink the producer made current since that read (an adoption
+				// into the pause) is resumed as the current one; one that refused
+				// for playing out is not asked again (B782).
+				if c := s.cur; c != nil && c != refused && !c.drained && !c.closed {
+					l.unlock()
+					continue
+				}
+				break
+			}
 		}
 		released := out.position().State == alsapcm.SinkReleased
 		err := s.call(ctx, func() error {
@@ -1668,6 +1672,7 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 		}
 		refused = out
 	}
+empty:
 	between := s.between
 	if between == nil {
 		if err := s.unpausedLocked(); err != nil {
@@ -1688,7 +1693,21 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 		l.unlock()
 		return 0, err
 	}
-	for {
+	for waited := false; ; waited = true {
+		if waited {
+			// What the producer did during the wait is read again in this one
+			// step (B782): a sink it made current, this Resume's handed open
+			// adopted, is resumed as the current one; with none, the slot is
+			// decided afresh.
+			if c := s.cur; c != nil && c != refused && !c.drained && !c.closed {
+				chosen = c
+				l.unlock()
+				goto sinks
+			}
+			if s.between != between {
+				goto empty
+			}
+		}
 		if !s.unjudgedLocked(between) {
 			break
 		}
