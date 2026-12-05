@@ -3051,6 +3051,9 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			r.b.RefreshDSD(true)
 			stale, current, unadopted := r.disposition()
 			t.Logf("judged before the handover: stale %v, admission repointed %v, no output %v", stale, current, unadopted)
+			if c.gate == "opened" && (!stale || current) {
+				t.Fatalf("judged with its check registered, before its handover: stale %v, admission repointed %v; want handed off by that judgment", stale, current)
+			}
 			gate.Load().open()
 			old := r.old.Load()
 			r.await("the old installation or its hand-off", func() bool {
@@ -3084,9 +3087,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		r.timers.fire(arms[0])
 		r.await("the pause's release reported", func() bool { return r.eng.Snapshot().DeviceReleased() })
 		r.releasedOnce("the pause's release")
-		if err := r.eng.Play(r.ctx); err != nil {
-			t.Fatal(err)
-		}
+		r.resume()
 		r.playsFresh(88200)
 	})
 	t.Run("pause_answers_to_a_fresh_sink", func(t *testing.T) {
@@ -3113,9 +3114,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			t.Fatalf("the Pause answered with the fresh sink current: %+v in %v; want it paused by a command of its own: %v", cur, state, r.records())
 		}
 		r.k.Free()
-		if err := r.eng.Play(r.ctx); err != nil {
-			t.Fatal(err)
-		}
+		r.resume()
 		r.playsFresh(88200)
 	})
 	for _, mark := range []string{"drained", "closed"} {
@@ -3181,9 +3180,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		r.releasedOnce("the release once the close ended")
 		r.gPub.Load().open()
 		r.k.Free()
-		if err := r.eng.Play(r.ctx); err != nil {
-			t.Fatal(err)
-		}
+		r.resume()
 		r.playsFresh(88200)
 	})
 	t.Run("release_before_the_pause_reply", func(t *testing.T) {
@@ -3204,9 +3201,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		r.await("the Pause's end", func() bool { return r.has("pause:<nil>") })
 		r.releasedOnce("the release reported before the Pause's reply")
 		r.gPub.Load().open()
-		if err := r.eng.Play(r.ctx); err != nil {
-			t.Fatal(err)
-		}
+		r.resume()
 		r.playsFresh(88200)
 	})
 	t.Run("installed_native_deadline", func(t *testing.T) {
@@ -3240,9 +3235,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		r.releasedOnce("the release before the engine's deadline")
 		r.gPub.Load().open()
 		r.await("the replacement prepared", func() bool { f := r.fresh(); return f != 0 && r.has(fmt.Sprintf("prepared:%d", f)) })
-		if err := r.eng.Play(r.ctx); err != nil {
-			t.Fatal(err)
-		}
+		r.resume()
 		r.playsFresh(88200)
 	})
 	t.Run("a_release_reported_before_the_detach", func(t *testing.T) {
@@ -3284,9 +3277,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		r.k.Grant(time.Minute + time.Second)
 		r.await("the later pause's own release", func() bool { return r.count(fmt.Sprintf("devreleased:%d", r.sess.Load())) == 2 })
 		r.k.Free()
-		if err := r.eng.Play(r.ctx); err != nil {
-			t.Fatal(err)
-		}
+		r.resume()
 		r.playsFresh(88200)
 	})
 	t.Run("a_panic_arming_the_detached_release", func(t *testing.T) {
@@ -3743,6 +3734,15 @@ func (r *b782Rig) pauseState() (paused, empty bool) {
 func (r *b782Rig) async(name string, f func() error) {
 	r.bg.Add(1)
 	go func() { defer r.bg.Done(); r.add(fmt.Sprintf("%s:%v", name, f())) }()
+}
+
+// resume plays on from the pause: its answer is success, or superseded where
+// the fresh content played out before the resume answered.
+func (r *b782Rig) resume() {
+	r.t.Helper()
+	if err := r.eng.Play(r.ctx); err != nil && engine.ReasonOf(err) != engine.ReasonSuperseded {
+		r.t.Fatal(err)
+	}
 }
 
 // waitFor waits for ch under the watchdog.
