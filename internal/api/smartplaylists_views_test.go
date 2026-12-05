@@ -19,7 +19,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -123,8 +122,11 @@ func wireItemsOf(t *testing.T, v xmasView, body []byte, least int) smartPlaylist
 			Items []map[string]any `json:"items"`
 		} `json:"playlists"`
 	}
-	if err := errors.Join(json.Unmarshal(body, &sp), json.Unmarshal(body, &wire)); err != nil {
-		t.Fatal(err)
+	if err := json.Unmarshal(body, &sp); err != nil {
+		t.Fatalf("view %s: typed response unmarshal: %v", v.name, err)
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		t.Fatalf("view %s: raw JSON unmarshal: %v", v.name, err)
 	}
 	if len(wire.Playlists) != len(sp.Playlists) {
 		t.Fatalf("view %s: %d playlists read as raw JSON, %d typed", v.name, len(wire.Playlists), len(sp.Playlists))
