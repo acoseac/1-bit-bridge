@@ -392,3 +392,51 @@ suite 138 lines and cmd/bridge's 84, none skipped, the DoP rows and both withdra
 9.5 s, engine 28.8 s; `./...` 95 packages (cmd/bridge 785.2 s). Added over 4e8d8d5e: backend.go 11 of 16,
 producer.go 26 of 75, session.go 62 of 130 (99 of 185), the test 487 of 820, the rules bullet 2,042 of 2,044
 bytes (the file 99,894), History 4 of 18, this section 61 of 65.
+
+### Round 6
+
+Over 768b67fe (3984f0dd with main 0dd901b3 merged, no playback, B782 record or qualification file touched): dd368e63
+adds a row, a control and the two decisions extracted unchanged, b2f4bc69 repairs B's wait, 91ef8af4 the Stop row's
+answer; the test file alone, no production line or seam, nothing cut. The fence map at 768b67fe (every
+`^TestNativeIntegration` row of playback, `-race`, the overlay): c4cf47f4 reverted, B's failed close alone red at
+its assertion, "1 replacement opener calls", its fault and cleanup both set, so B covers the guard whole; 46c35911
+reverted, the three refused-open Plays on a live session's unconfirmed cleanup and the Stop row on the release
+taken, `resumeRefusedLocked`'s first arm. No watchdog, timeout or stall; B's old wait, logging its exit flag, opener
+delta and held fault at its watchdog, logged nothing, nor in 40 runs on dd368e63.
+
+B's wait asked again only at a record or an engine publication; the producer's exit sets `producerDone` under the
+lock and wakes `s.wakeR` alone (producer.go:109-118): an exit after the fault's last record, its delivery held, left
+the wait to its watchdog. Moved unchanged into `closeWait`, shared by a `testing/synctest` row (the delivery held at
+`held:fault`, a probe finding it blocked with no exit or open, then running `producerExit` and reading under the
+lock whether it returned): red on dd368e63 as predicted, "the producer's exit true, the fault's delivery held, and
+the wait has not returned". The repair: a failed close waits for `held:fault`, then through `producerDone`, which
+reads the flag under the lock before each wait on `s.wakeR` (capacity one, session.go:304) and fails with its
+message at the watchdog, the reporter, its other receiver (reporter.go:34), held throughout; a clean close for an
+open entered, then the replacement's `opened:`, read in order from the position taken first, a fault first failing
+either.
+
+Stop's answer, its record's suffix in errReleased's words, moved unchanged into `b782Released` beside a control in
+the decorator's format: the sentinel and `resume:%w` accepted, `errors.New(errReleased.Error())` refused, then
+`resume: %w` accepted. Red on dd368e63 as predicted: the impostor accepted. The repair: the decorator publishes the
+backend's error first; with the Stop's Release held the row reads the pause, both counts and the Pause's one-minute
+arm (the same, neither stopped nor fired, under the fixture's lock), then the error by identity, where round 5 read
+the words and no arm. Greens: b2f4bc69 the bubble and both B rows, the impostor still red; 91ef8af4 all five.
+Controls by overlay, each predicted, red as named, green restored: the old wait in `closeWait` (the bubble's verdict
+again); `r.k.Busy(true)` before the clean close is let go (dd368e63's row passed on a failed open's entry,
+b2f4bc69's failed "fault:device_error before opened:3:"); the release stopped under the lock after the genuine
+refusal (the arm check, "stopped true", the rest as it was); the impostor substituted at the decorator, a mark
+written (b2f4bc69's row passed, 91ef8af4's failed on identity alone). On 91ef8af4 c4cf47f4 reverted turns B's failed
+close red at its assertion through the held fault and the exit, 46c35911 the Stop row at its arm check ("<nil>
+(released false), paused false, ... stopped true"); the guard cut to its fault turns no row red: `releaseErr` earns
+no credit alone. Neither row passes on a Resume between a failed native close's two publications.
+
+Runs on 91ef8af4 (Linux amd64, Go 1.27.3, the standing tags, 8 of 16 CPUs): pinned gofmt, `go vet ./...`, playback
+and engine for the four targets, clean; the Windows overlay test binary cross-compiled, not run; `-race` playback
+9.8 s, engine 28.7 s; the integration test `-race -count=3` 56 rows x3, the engine's 7 x3; the native suites 140
+lines and cmd/bridge's 84, none skipped, the DoP rows and both withdrawals passing; B's failed close
+`-race -count=50` quiet, beside eight busy loops pinned with it to CPUs 0-7 (10.1-10.8 s of CPU each) and at
+`-cpu 1`, 150 of 150, the stress proof beside CI's one `-race` run a row; `./...` 95 packages ok (cmd/bridge 787.4
+s). Not done here: the window in which a failed native close is published in two steps stays open, tracked as B1186;
+whether the producer's exit must precede its fault's forwarding predates this round, deferred, nothing showing a
+fault lost; B1174 keeps round 5's scope; one residual stays with B987. History's resume paragraph names B1186. Added
+over 768b67fe: the test 165 of 230, History 1 of 6, this section 48 of 48; rules unchanged (99,894 bytes).
