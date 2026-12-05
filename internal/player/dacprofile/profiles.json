@@ -77,7 +77,6 @@
     "Fosi Audio ZH1",
     "Fosi Audio Q6",
     "Fosi Audio DS3",
-    "Fosi Audio MD3",
     "Fosi Audio K5 Pro",
     "Fosi Audio Q4",
     "Fosi Audio C1",
@@ -2761,6 +2760,68 @@
       "provenance": [
         "dop: heard DSD64, DSD128: submission 2026-12-04 (3 of 3 attempts at each at the lock proxy, at iOS volume 0.3, and a clean tone heard); refused DSD256: submission 2026-12-04 (its 705.6 kHz carrier not negotiated on any of 3 attempts, the lock proxy never reached, so nothing played and nothing was asked); refused DSD512: submission 2026-12-04 (no DSD512 attempt: the PCM sweep asked its 1411.2 kHz carrier and 384 kHz was negotiated); stated DSD to DSD256: maker 2026-12-04 (its BTR15 parameters page, read that day, DSD: Support up to DSD256, a figure that names no transport, DoP at DSD256 needing a 705.6 kHz carrier, above the page's own PCM figure, up to 384KHz/32bit)",
         "ios: wizard submission 2026-12-04 (app 2.3 (18), iOS 27.2.1): the name iOS reported for its port, FIIO BTR15 with one trailing space (USBAudio, not as headphones), verbatim as its port name, and FIIO BTR15 as its legacy pattern and token, as the FiiO BTR17's are its own: FiiO's own name and the model's, and one model's, the public Linux hardware probes inspected showing it at one USB ID alone, 2972:0074, which the driver listing inspected binds as the BTR15 alone (its name under UAC 1.0 not observed), and no board's or chip's string (the UID's manufacturer field FiiO's company, its USB chip an XMOS XU316, whose vendor the name does not carry), so an ordinary row; DSD128, the highest rate heard, as its legacy ceiling; PCM negotiated exactly at every rate from 44.1 to 384 kHz and 705.6, 768 and 1411.2 kHz renegotiated to 384 kHz, so 384 kHz as measured, at 32 bits, the submitter's figure and FiiO's for USB (its BTR15 parameters page, read 2026-12-04: PCM: support up to 384KHz/32bit); the volume unknown, the iOS procedure's split, as the draft wrote it: the answers give it a volume control of its own that the iOS slider does not move, which reads as dacOwnsGain, while DoP held at DSD64 and DSD128 with the tone heard at iOS volume 0.3, below maximum, so iOS did not scale the samples there, which dacOwnsGain says it does, and the slider does not move the level, which hostSyncedDACGain needs; and every time null: the IO buffer on the iOS default, a 40 ms request granted at 44.1 kHz and 2.67 ms at 384 kHz; the DSD settle clean at every rung from 150 to 700 ms on DSD128, the shortest, 150 ms, within the 400 ms DSD default; PCM after DoP and a PCM rate change each clean at 150 ms, within the 150 ms PCM default; the cold start clean at +0 ms on one cold DSD64 try 1.06 s after a replug, which on battery reconnects the unit rather than power-cycling it; and the transition cushion unset, as on every row but the Chord ones, no clicks heard at the transitions the run stepped through, every step negotiated"
+      ]
+    },
+    {
+      "id": "fosiaudio.md3",
+      "name": "Fosi Audio MD3",
+      "match": [],
+      "native": null,
+      "dop": {
+        "heardBitRates": [
+          2822400,
+          5644800
+        ],
+        "statedMaxBitRate": 0,
+        "statedWithoutDoP": {
+          "kind": "dsd",
+          "maxBitRate": 11289600
+        },
+        "refusedBitRates": [
+          11289600,
+          22579200
+        ],
+        "analogVolumeControls": [],
+        "unityAtRawMax": [],
+        "source": {
+          "kind": "listening",
+          "ref": "wizard submission 2026-12-05 (app 2.3 (18), iOS 27.2.1)"
+        }
+      },
+      "timing": null,
+      "caveats": [],
+      "ios": {
+        "order": 27,
+        "maker": "Fosi Audio",
+        "legacyPatterns": [
+          "Fosi Audio MD3"
+        ],
+        "legacyCeilingBitRate": 5644800,
+        "portNames": [
+          "Fosi Audio MD3"
+        ],
+        "nameTokens": [
+          "Fosi Audio MD3"
+        ],
+        "excludedTokens": [],
+        "nameScope": "model",
+        "siblingNote": null,
+        "pcm": {
+          "maxRateHz": 384000,
+          "bitDepth": 32
+        },
+        "volumeTopology": "dacOwnsGain",
+        "timing": {
+          "ioBufferMs": null,
+          "dsdResyncMs": null,
+          "pcmEntryResyncMs": null,
+          "coldStartExtraMs": null,
+          "transitionCushionMs": null
+        }
+      },
+      "provenance": [
+        "dop: heard DSD64, DSD128: submission 2026-12-05 (click then tone at each rate, exact carrier and lock proxy on all three attempts at each, iOS volume 1.0); refused DSD256: submission 2026-12-05 (705.6 kHz refused on three attempts, no lock or listening answer); refused DSD512: submission 2026-12-05 (no DSD512 attempt: the PCM sweep asked its 1411.2 kHz carrier and 384 kHz was negotiated); stated DSD to DSD256: maker 2026-12-05 (its MD3 product page, read that day, under Max Sampling Rate: UAC 2.0: PCM 32bit/384kHz, DSD256 (Native), the UAC 2.0 mode's figure, native DSD, which names no DoP, DoP at DSD256 needing a 705.6 kHz carrier, above that mode's own PCM figure)",
+        "ios: wizard submission 2026-12-05 (app 2.3 (18), iOS 27.2.1): the name iOS reported for its port, Fosi Audio MD3, fourteen bytes with no trailing space (USBAudio, not as headphones, direct USB-C and bus-powered), verbatim as its port name, legacy pattern and token, as the Fosi Audio ZH3's are its own: Fosi Audio's name and the model's, which the intake found no other model reporting, and no board's or chip's string (the UID's manufacturer field Speed Dragon, which the name does not carry, and its DAC chip an ES9039Q2M by the maker's page), so an ordinary model row, MD3 alone being three characters, too short for a token; the name observed in UAC 2.0 mode, as the exact 384 kHz fits, its selector's position not reported and its name in UAC 1.0 mode not observed, the mode the maker's MD3 product page, read 2026-12-05, gives as UAC 1.0: PCM 16bit/48kHz, so that mode or another firmware keeping this name would take this row's higher figures; DSD128, the highest rate heard in testing on iOS, as its legacy ceiling; PCM negotiated exactly at 44.1, 48, 88.2, 96, 176.4, 192, 352.8 and 384 kHz, and 705.6, 768 and 1411.2 kHz each renegotiated to 384 kHz, so 384 kHz as measured, at 32 bits, the submitter's figure and the maker's for USB in UAC 2.0 mode (the same page: UAC 2.0: PCM 32bit/384kHz); the DAC owning its gain: the answers give it a volume control of its own that the iOS slider does not move, and every DSD attempt ran at iOS volume 1.0, so no attempt below iOS maximum splits the answers, and whether iOS scales the samples below maximum on it is not measured; and every time null: the IO buffer on the iOS default, a 40 ms request given 40 ms at 44.1 kHz and 2.667 ms at 384 kHz, not granted at every rate probed; the DSD settle clean at 150, 250, 400 and 700 ms on DSD128, the shortest, 150 ms, within the 400 ms DSD default; PCM after DoP (DSD64 to PCM 44.1 kHz) and a PCM rate change (44.1 to 96 kHz) each clean at 150 ms, within the 150 ms PCM default; the cold start clean at +0 ms on one counted DSD64 try after a bus-powered replug, 1.068 s after the reconnect, its UID unchanged and 176.4 kHz negotiated exactly; and the transition cushion unset, as on every row but the Chord ones, whose 30 ms the draft suggested with no tuning measured on this DAC: soft clicks heard across PCM 44.1 kHz, DSD64, PCM 96 kHz and DSD64, every step negotiated and no leg named"
       ]
     }
   ]
