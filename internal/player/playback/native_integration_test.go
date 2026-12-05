@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/alsa"
@@ -4054,14 +4055,9 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			r.gInst.Load().open()
 			r.await("the producer's transition to the replacement", func() bool { return r.has(fmt.Sprintf("step:transition:%d", repl)) })
 			r.awaitState("the old sink closing, drained and still current", func(s *session) bool { return s.cur == out && out.drained && out.closed })
-			opens := r.count("opener:")
+			pos, opens := len(r.records()), r.count("opener:")
 			unpark()
-			r.await("the producer's next open or its exit", func() bool {
-				s.mu.Lock()
-				done := s.producerDone
-				s.mu.Unlock()
-				return done || r.count("opener:") > opens
-			})
+			r.closeWait(fails, pos, opens, repl)
 			s.mu.Lock()
 			fault, cleanup, cur := s.fault, s.releaseErr, s.cur
 			result := out.native.Result()
@@ -4077,6 +4073,95 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			}
 		})
 	}
+	// B's failed-close wait in a bubble: the producer's exit, after the
+	// fault's last record and with no record or publication of its own, wakes
+	// s.wakeR alone, which the wait must take.
+	t.Run("the_failed_close_wait_wakes_at_the_producers_exit", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			nativeEngineStorage(t)
+			r := &b782Rig{t: t, tick: make(chan struct{})}
+			r.gFault.Store(newB782Gate())
+			var err error
+			if r.b, err = New(Config{Resolver: nativeFiles{}, Locator: nativeLocator{}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			if r.eng, err = engine.New(engine.Config{Backend: r.b, PlayerUUID: "0f8fad5b-d9cb-469f-a165-70867728950e", DataDir: dir, QueuePath: filepath.Join(dir, "queue.json")}); err != nil {
+				t.Fatal(err)
+			}
+			id := engine.SessionID(1)
+			s := r.b.session(id)
+			if r.sess.Store(uint64(id)); r.session() != s {
+				t.Fatal("the rig's session is not the backend's")
+			}
+			s.signalFirst(nil)
+			forwarded, probed, waited := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			t.Cleanup(func() { r.gFault.Load().open(); <-forwarded })
+			r.gFault.Load().arm()
+			go func() {
+				defer close(forwarded)
+				b782Events{&nativeEvents{done: make(chan struct{})}, r}.Fault(id, engine.Fault{Reason: ReasonFailed})
+			}()
+			synctest.Wait()
+			if rec := r.records(); len(rec) == 0 || rec[len(rec)-1] != "held:fault" {
+				t.Fatalf("forwarding: %v; want it held at its last record", rec)
+			}
+			// The probe: the wait blocked with no exit and no open, then the
+			// exit, then whether the wait returned; the exit always comes before
+			// its record, which wakes the old wait, so no watchdog decides.
+			var verdict string
+			t.Cleanup(func() { <-probed })
+			go func() {
+				defer close(probed)
+				synctest.Wait()
+				s.mu.Lock()
+				done := s.producerDone
+				s.mu.Unlock()
+				select {
+				case <-waited:
+					verdict = "the wait returned before the producer's exit"
+				default:
+					if done || r.count("opener:") != 0 {
+						verdict = fmt.Sprintf("before the exit: exited %v, %d opener calls", done, r.count("opener:"))
+					}
+				}
+				s.producerExit()
+				synctest.Wait()
+				s.mu.Lock()
+				done = s.producerDone
+				s.mu.Unlock()
+				select {
+				case <-waited:
+				default:
+					if verdict == "" {
+						verdict = fmt.Sprintf("the producer's exit %v, the fault's delivery held, and the wait has not returned", done)
+					}
+				}
+				r.add("probed")
+			}()
+			func() { defer close(waited); r.closeWait(true, 0, 0, 0) }()
+			<-probed
+			if verdict != "" {
+				t.Fatal(verdict)
+			}
+		})
+	})
+	// Stop's answer check takes a Resume's answer for the release only where
+	// it is the release: errReleased's words alone are not.
+	t.Run("stops_answer_check_tells_the_release_by_identity", func(t *testing.T) {
+		impostor := errors.New(errReleased.Error())
+		if impostor.Error() != errReleased.Error() || errors.Is(impostor, errReleased) {
+			t.Fatalf("%v: want errReleased's words and not errReleased", impostor)
+		}
+		for _, c := range []struct {
+			err  error
+			want bool
+		}{{errReleased, true}, {fmt.Errorf("resume:%w", errReleased), true}, {impostor, false}, {fmt.Errorf("resume: %w", errReleased), true}} {
+			if got := b782Released(fmt.Sprintf("bresume:%v:%v", engine.ResumeResult(0), c.err)); got != c.want {
+				t.Fatalf("Stop's answer check on %q (%T): %v; want %v", c.err, c.err, got, c.want)
+			}
+		}
+	})
 	// C and D: a producer's own native open held at its node's check.
 	heldAdmission := func(t *testing.T) *b782Rig {
 		t.Helper()
@@ -4203,7 +4288,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 				answer = x
 			}
 		}
-		if !strings.HasSuffix(answer, ":"+errReleased.Error()) || !paused || r.count("opener:") != opens || r.count("cmd:") != cmds {
+		if !b782Released(answer) || !paused || r.count("opener:") != opens || r.count("cmd:") != cmds {
 			t.Fatalf("a Resume whose look a Stop's release overtook: %s, paused %v, %d opener calls after %d, %d sink commands after %d; want it released, the pause intact", answer, paused, r.count("opener:"), opens, r.count("cmd:"), cmds)
 		}
 		r.gRel.Load().open()
@@ -4795,6 +4880,24 @@ func (r *b782Rig) producerDone() {
 		}
 	}
 }
+
+// closeWait is B's wait once the revoked node's close is let go, from the
+// record position and the opener count taken before: the producer's next
+// open or its exit.
+func (r *b782Rig) closeWait(fails bool, pos, opens int, repl uint64) {
+	r.t.Helper()
+	s := r.session()
+	r.await("the producer's next open or its exit", func() bool {
+		s.mu.Lock()
+		done := s.producerDone
+		s.mu.Unlock()
+		return done || r.count("opener:") > opens
+	})
+}
+
+// b782Released is Stop's answer check: whether a backend Resume's answer, as
+// b782Backend.Resume records it, is its session's release.
+func b782Released(answer string) bool { return strings.HasSuffix(answer, ":"+errReleased.Error()) }
 
 // contestedStopped requires the wait's one arm, at engine.CallTimeout,
 // stopped once the producer has left it by exit.
