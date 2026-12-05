@@ -670,7 +670,7 @@ func (s *session) detach(o *occ, out *output) {
 	o.out, o.claimed = nil, false
 	s.closing++
 	if s.paused && !s.relSent && s.relStop == nil {
-		s.armReleaseLocked()
+		s.armReleaseLocked(s.b.dsdNow())
 	}
 	l.unlock()
 	s.closeOutput(out)

@@ -115,6 +115,9 @@ type session struct {
 	relSent  bool
 	between  *occ    // the producer waits, paused, to open a sink for it
 	handed   *output // the sink a Resume opened for it
+	// relDue is when the pause's release falls due (pausedLocked), on the
+	// policy's clock (dsdNow).
+	relDue time.Time
 
 	firstIn   chan struct{} // closed once the first frames are in the sink, or the producer gave up
 	firstSent bool
@@ -1373,8 +1376,10 @@ func (s *session) pause(ctx context.Context) (err error) {
 	}
 }
 
-// pausedLocked records a pause; one that holds no device arms the release
-// it reports once the pause release has passed, as a sink's own would.
+// pausedLocked records a pause and the instant its release falls due, the
+// pause release of the transport installed last (30 s for native DSD and
+// DoP) from now (B782); one that holds no device arms the release it reports
+// then, as a sink's own would.
 func (s *session) pausedLocked(noDevice bool) error {
 	if s.stopReleaseLocked() {
 		return errors.New(s.fault.Detail)
@@ -1383,22 +1388,32 @@ func (s *session) pausedLocked(noDevice bool) error {
 	s.pausedFlag.Store(true)
 	s.pauseSeq++
 	s.relSent, s.relFired = false, false
-	if noDevice {
-		s.armReleaseLocked()
-	}
-	return nil
-}
-
-// armReleaseLocked arms the release a pause that holds no device reports once
-// the pause release of the transport installed last has passed (30 s for
-// native DSD and DoP), as a sink's own would. s.mu is held.
-func (s *session) armReleaseLocked() {
-	seq := s.pauseSeq
 	delay := s.opts.PauseRelease
 	if s.currentNative {
 		delay = 30 * time.Second
 	}
-	s.relStop = s.b.cfg.AfterFunc(delay, func() {
+	now := s.b.dsdNow()
+	s.relDue = now.Add(delay)
+	if noDevice {
+		s.armReleaseLocked(now)
+	}
+	return nil
+}
+
+// armReleaseLocked arms the release a pause that holds no device reports at
+// the pause's due instant (relDue), or makes it due at once where that has
+// passed: a detach arms what is left of the pause's interval, never a fresh
+// one (B782). now is the policy's clock read once by the caller. s.mu is
+// held.
+func (s *session) armReleaseLocked(now time.Time) {
+	seq := s.pauseSeq
+	left := s.relDue.Sub(now)
+	if left <= 0 {
+		s.relFired = true
+		wake(s.wakeR)
+		return
+	}
+	s.relStop = s.b.cfg.AfterFunc(left, func() {
 		s.mu.Lock()
 		if s.paused && s.pauseSeq == seq {
 			s.relFired = true
