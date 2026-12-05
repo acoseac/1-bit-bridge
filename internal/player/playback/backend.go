@@ -90,6 +90,10 @@ type Seams struct {
 	// current, or one that refused for playing out its last frames), with no
 	// lock held, before it reads the session again (B782).
 	ResumeLooked func()
+	// Waiting runs in the producer once it has published o as the occurrence
+	// it waits, paused, to open a sink for, with no lock held, before it can
+	// take a sink a Resume hands over (B782).
+	Waiting func(o engine.OccurrenceID)
 	// TransportDrained runs in the producer once the sink it drained for a
 	// change of transport has played out its last frames, still the current
 	// one, before the producer closes it and records the occurrence it opens
@@ -415,6 +419,13 @@ func (b *Backend) pauseRefused() {
 func (b *Backend) resumeLooked() {
 	if sm := b.cfg.Seams; sm != nil && sm.ResumeLooked != nil {
 		sm.ResumeLooked()
+	}
+}
+
+// waiting is the Waiting seam.
+func (b *Backend) waiting(o engine.OccurrenceID) {
+	if sm := b.cfg.Seams; sm != nil && sm.Waiting != nil {
+		sm.Waiting(o)
 	}
 }
 

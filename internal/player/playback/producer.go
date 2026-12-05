@@ -514,6 +514,7 @@ func (s *session) transition(o *occ) bool {
 		case s.paused:
 			s.between = o
 			l.unlock()
+			s.b.waiting(o.id)
 			wake(s.wakeR)
 			if !s.waitWake(nil) {
 				return false
