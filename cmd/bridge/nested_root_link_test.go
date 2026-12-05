@@ -353,7 +353,7 @@ func TestTheRemedyFitsTheEditItNames(t *testing.T) {
 		{"the folder name kept", [2]string{"alias", "music"}, []string{"music", "alias/usb"},
 			[]string{"configure it as {usb}", "keeping the number of roots and its folder name, usb"}, []string{"folder name changes"}},
 		{"another folder name", [2]string{"incoming", "music/usb"}, []string{"music", "incoming"},
-			[]string{"configure it as {usb}", "its folder name changes from incoming to usb"}, []string{"keeping the number of roots and its folder name"}},
+			[]string{"configure it as {usb}", "its folder name changes from incoming to usb, and with it every path its tracks are stored under"}, []string{"keeping the number of roots and its folder name"}},
 		{"a folder name two roots would share", [2]string{"incoming", "music/usb"}, []string{"music", "incoming", "archive/USB"},
 			[]string{"would give two library roots one folder name", "a folder name of its own"}, []string{"configure it as", "in place"}},
 	} {

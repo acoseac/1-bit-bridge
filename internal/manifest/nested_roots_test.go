@@ -2,8 +2,10 @@ package manifest
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -776,31 +778,81 @@ func linkedLayout(t *testing.T) string {
 }
 
 // TestTheTopologyCheckWalksStrictAncestorsAlone (backlog B796): a root at its
-// volume's root has no folder above it, so "/" beside a mirror folder that has
-// "/"'s identity is no pair one inside the other, with "/"'s first identity
-// withheld (the walk alone decides) and with both read, in either order.
-// Before, the walk visited "/" itself and named the mirror as its own
-// replacement. A hidden descendant is still refused, below "/" too.
+// volume's root has no folder above it, so that root beside a mirror folder
+// that has its identity is no pair one inside the other, with the root's first
+// identity withheld (the walk alone decides) and with both read, in either
+// order. Before, the walk visited the volume root itself and named the mirror
+// as its own replacement. A hidden descendant is still refused, below the
+// volume root too. Since backlog B1165 the volume is the fixture's own, on
+// every platform, and each row asserts what the stand-in answered.
 func TestTheTopologyCheckWalksStrictAncestorsAlone(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the volume root's case runs on Linux and macOS")
+	base, err := fsutil.ResolveLinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	base := linkedLayout(t)
-	mirror := filepath.Join(base, "outer")
+	root := filepath.VolumeName(base) + string(filepath.Separator)
+	if filepath.Dir(root) != root {
+		t.Skipf("no volume root is derived from %s: %s has a folder above it", base, root)
+	}
+	mirror, usb := filepath.Join(base, "outer"), filepath.Join(base, "outer", "usb")
+	if err := os.MkdirAll(usb, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The spellings the check stats, each root resolved.
+	rootPhys, err := fsutil.ResolveLinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirrorPhys, err := fsutil.ResolveLinks(mirror)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootInfo, err := os.Stat(rootPhys)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		roots    []string
 		withheld []string
 	}{
-		{[]string{"/", mirror}, []string{"/"}},
-		{[]string{"/", mirror}, nil},
-		{[]string{mirror, "/"}, nil},
+		{[]string{root, mirror}, []string{rootPhys}},
+		{[]string{root, mirror}, nil},
+		{[]string{mirror, root}, nil},
 	} {
-		if nl := nestedRefusal(tc.roots, statStandIn(map[string]string{mirror: "/"}, tc.withheld...)); nl != nil {
+		standIn, refused := statStandIn(map[string]string{mirrorPhys: rootPhys}, tc.withheld...), 0
+		var mirrored fs.FileInfo
+		stat := func(p string) (fs.FileInfo, error) {
+			info, err := standIn(p)
+			if p == mirrorPhys {
+				mirrored = info
+			}
+			if p == rootPhys && errors.Is(err, fs.ErrPermission) {
+				refused++
+			}
+			return info, err
+		}
+		if nl := nestedRefusal(tc.roots, stat); nl != nil {
 			t.Errorf("%q (%q withheld) refused: Inner %q, Outer %q, Replacement %q", tc.roots, tc.withheld, nl.Inner, nl.Outer, nl.Replacement)
 		}
+		if mirrored == nil || !os.SameFile(mirrored, rootInfo) {
+			t.Errorf("%q: the mirror's stat answered %v, want the volume root's identity", tc.roots, mirrored)
+		}
+		if refused != len(tc.withheld) {
+			t.Errorf("%q (%q withheld): the volume root's stat was refused %d times, want %d", tc.roots, tc.withheld, refused, len(tc.withheld))
+		}
 	}
-	usb, child := filepath.Join(mirror, "usb"), filepath.Join(base, "alias", "usb")
-	for _, roots := range [][]string{{mirror, child}, {"/", child}} {
+	// The descendant link, a junction on Windows, made only now; a setup that
+	// cannot make it fails.
+	alias := filepath.Join(base, "alias")
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", alias, mirror).CombinedOutput(); err != nil {
+			t.Fatalf("no junction %s: %v: %s", alias, err, out)
+		}
+	} else if err := os.Symlink(mirror, alias); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(alias, "usb")
+	for _, roots := range [][]string{{mirror, child}, {root, child}} {
 		if nl := nestedRefusal(roots, os.Stat); nl == nil || nl.Inner != child || nl.Replacement != usb {
 			t.Errorf("%q: %+v, want %s refused as %s", roots, nl, child, usb)
 		}
