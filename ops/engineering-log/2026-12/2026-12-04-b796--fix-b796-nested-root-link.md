@@ -114,7 +114,8 @@ line; race cmd/bridge 2,068 s, admin 1,544 s). With the line, the drain and blan
 the case they named passed, as did the round's tests at `-count=3` (129, 12 and 9 PASS lines, none
 skipped) and the cited-name and docblock guards. The full `make fmt vet test build-all` gate was
 not run here: it is pending before a push. `make docs-check` with these records staged: no result
-recorded; at the final head, a1199f38: no result recorded.
+recorded; at the final head, a1199f38, the PR head that was squash-merged as 940cda58 (as GitHub
+records it): no result recorded.
 
 Native results: Linux alone. The APFS and case-folding branches and the junction cases were not run
 on this host: pending a native run of a1199f38. The strict-ancestry (volume-root) case was not

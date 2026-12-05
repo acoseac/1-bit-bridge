@@ -1967,9 +1967,14 @@ func TestBridgeDoctorFixChecksTheRootsTopologyAgain(t *testing.T) {
 // one run asks the topology check of each list once, in order, answering each
 // its own, and joins the work of a list it asked already. Before, the work's
 // key joined the roots on NUL, so the three were one work, the first list's.
+// Since backlog B1173 its folder is absolute, as config.Load makes each root,
+// and its waits share one bound, a wait no answer ends failing at once.
 func TestEachListOfRootsIsATopologyWorkOfItsOwn(t *testing.T) {
 	unsetBridgeEnv(t, "BRIDGE_LIBRARY_ROOTS")
-	base := t.TempDir()
+	base, err := filepath.Abs(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	a, b, c := filepath.Join(base, "A"), filepath.Join(base, "B"), filepath.Join(base, "C")
 	want := [][]string{{a, b, c}, {a, b + "\x00" + c}, {a + "\x00" + b, c}}
 	path := filepath.Join(base, "bridge.yaml")
@@ -1996,9 +2001,17 @@ func TestEachListOfRootsIsATopologyWorkOfItsOwn(t *testing.T) {
 	p := doctor.NewRootProbesForTest(doctorAnsweringBound, nil, nil)
 	holdClock(p)
 	run := p.BeginRun()
+	// The probe's clock stands still, so only a work's answer or this bound
+	// ends a wait.
+	ctx, cancel := context.WithTimeout(context.Background(), doctorRootsDeadline)
+	defer cancel()
 	for _, roots := range append(lists, slices.Clone(lists[0])) {
-		if wait, err := run.Topology(context.Background(), roots, check); !wait.Answered() || err == nil || err.Error() != fmt.Sprintf("%q", roots) {
-			t.Errorf("the check of %q answered %v: %v", roots, wait.Answered(), err)
+		wait, err := run.Topology(ctx, roots, check)
+		if !wait.Answered() {
+			t.Fatalf("the check of %q gave no answer: %s", roots, wait.Unanswered("the topology check"))
+		}
+		if err == nil || err.Error() != fmt.Sprintf("%q", roots) {
+			t.Errorf("the check of %q answered %v", roots, err)
 		}
 	}
 	mu.Lock()
