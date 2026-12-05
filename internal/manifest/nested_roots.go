@@ -3,11 +3,14 @@ package manifest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	bridgefs "github.com/acoseac/1-bit-bridge/internal/fs"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
@@ -23,6 +26,8 @@ import (
 // scans, indexing its files under the outer root's path. A walk of the outer
 // root still passes through a nested root, as it always has, unless the nested
 // root reads as a volume that is not mounted (protectNestedRoots).
+//
+// A root inside another through a link is refused (CheckNestedRootLinks, B796).
 //
 // A path is compared with a root element by element, and an element that
 // differs in case alone is judged by the folder it is looked up in, as that
@@ -364,6 +369,121 @@ func (s *Scanner) nestedRootsUnder(roots []string, root string) []nestedRoot {
 		}
 	}
 	return out
+}
+
+// NestedRootLinkError is CheckNestedRootLinks's refusal: the library root
+// Inner lies inside the root Outer through a link or another spelling, both as
+// configured, and Replacement is Inner's folder spelled below Outer as
+// configured. Collision is the basename policy's refusal (bridgefs.ValidateRoots)
+// of the roots with Inner replaced by Replacement, nil where that edit is one.
+type NestedRootLinkError struct {
+	Inner, Outer, Replacement string
+	Collision                 error
+}
+
+func (e *NestedRootLinkError) Error() string {
+	s := fmt.Sprintf("library root %s is the folder %s inside library root %s, through a link or another spelling",
+		e.Inner, e.Replacement, e.Outer)
+	if e.Collision != nil {
+		return s + ", and configured so it would give two library roots one folder name: choose roots that each have a folder name of its own"
+	}
+	return s + ": configure it as " + e.Replacement
+}
+
+// CheckNestedRootLinks refuses library roots one of which lies inside another
+// through a link (backlog B796), checked before they are served, scanned or
+// added: nestedRootsUnder compares the roots as configured, so a walk of the
+// outer root spared nothing of the inner root's folder while its volume was
+// away, and reaped its tracks there, and a console write into the outer root
+// landed on the bare mount point. A pair is refused where the outer root's
+// folder is one of the inner root's resolved folders strictly above it
+// (os.SameFile) and the inner root, as configured, is not the outer root as
+// configured joined with what lies below that folder (caseLook.under, as which
+// root a path is compares); an inner root that is a file, or whose tail is
+// proven missing, is asked too. Roots that resolve to one spelling or to two
+// identities os.SameFile takes for one, and a root whose folder cannot be told
+// (physicalForm), are never refused; a link changed after the check is not
+// seen until the next one.
+func CheckNestedRootLinks(roots []string) error {
+	return checkNestedRootLinks(roots, os.Stat)
+}
+
+// checkNestedRootLinks is CheckNestedRootLinks reading each identity through
+// stat, os.Stat but in a test that gives one no filesystem it makes gives.
+func checkNestedRootLinks(roots []string, stat func(string) (fs.FileInfo, error)) error {
+	if len(roots) < 2 {
+		return nil
+	}
+	type form struct {
+		i               int
+		root, abs, phys string
+		info            fs.FileInfo
+	}
+	var forms []form
+	for i, r := range roots {
+		abs, err := filepath.Abs(r)
+		if err != nil {
+			continue
+		}
+		if phys, ok := physicalForm(abs); ok {
+			info, _ := stat(phys)
+			forms = append(forms, form{i, r, abs, phys, info})
+		}
+	}
+	c := (&Scanner{}).caseLook()
+	for _, in := range forms {
+		// The folders strictly above the inner root: a root at its volume's
+		// root has none, and is never its own outer root.
+		for dir := in.phys; filepath.Dir(dir) != dir; {
+			dir = filepath.Dir(dir)
+			info, err := stat(dir)
+			if err != nil {
+				continue
+			}
+			for _, out := range forms {
+				if out.info == nil || out.phys == in.phys || !os.SameFile(info, out.info) ||
+					in.info != nil && os.SameFile(in.info, out.info) {
+					continue
+				}
+				tail, _ := filepath.Rel(dir, in.phys)
+				if _, ok := c.under(out.abs, in.abs, false); ok {
+					if rest, ok := c.under(filepath.Join(out.abs, tail), in.abs, false); ok && rest == "." {
+						continue
+					}
+				}
+				e := &NestedRootLinkError{Inner: in.root, Outer: out.root, Replacement: filepath.Join(out.abs, tail)}
+				edited := slices.Clone(roots)
+				edited[in.i] = e.Replacement
+				e.Collision = bridgefs.ValidateRoots(edited)
+				return e
+			}
+		}
+	}
+	return nil
+}
+
+// physicalForm is abs with its links resolved (fsutil.ResolveLinks), or, where
+// abs is not there, the nearest folder above it that resolves with the names
+// below it kept, only where the first of those is not there (os.Lstat): a link
+// to nothing, or any other failure, leaves abs's folder unknown (false).
+// fsutil.EvalSymlinksOrClean keeps the names on any error, which proves no
+// absence.
+func physicalForm(abs string) (string, bool) {
+	if p, err := fsutil.ResolveLinks(abs); err == nil {
+		return p, true
+	}
+	for cur, below := abs, ""; filepath.Dir(cur) != cur; cur = filepath.Dir(cur) {
+		below = filepath.Join(filepath.Base(cur), below)
+		dir, err := fsutil.ResolveLinks(filepath.Dir(cur))
+		if err != nil {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(dir, filepath.Base(cur))); errors.Is(err, fs.ErrNotExist) {
+			return filepath.Join(dir, below), true
+		}
+		return "", false
+	}
+	return "", false
 }
 
 // nestedPass is the folders of nested roots a walk passes over.

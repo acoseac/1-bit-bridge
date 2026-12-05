@@ -733,3 +733,122 @@ func TestAFolderUnderAGoneNestedRootSpelledInAnotherCaseIsItsOwnOnlyWhereTheVolu
 		t.Errorf("on a case-sensitive volume, a subtree scan of %s, a folder of the outer root that went, kept its rows", filepath.Join(n.disk, "Band"))
 	}
 }
+
+// statStandIn is os.Stat but for each path ids maps, whose stat answers the
+// identity of the path it maps to, and each path withheld, whose first stat
+// fails: identities no filesystem a test makes gives (backlog B796).
+func statStandIn(ids map[string]string, withheld ...string) func(string) (fs.FileInfo, error) {
+	asked := map[string]bool{}
+	return func(p string) (fs.FileInfo, error) {
+		if slices.Contains(withheld, p) && !asked[p] {
+			asked[p] = true
+			return nil, fs.ErrPermission
+		}
+		if to, ok := ids[p]; ok {
+			p = to
+		}
+		return os.Stat(p)
+	}
+}
+
+// nestedRefusal is checkNestedRootLinks's refusal of roots over stat, nil for
+// none.
+func nestedRefusal(roots []string, stat func(string) (fs.FileInfo, error)) *NestedRootLinkError {
+	nl, _ := checkNestedRootLinks(roots, stat).(*NestedRootLinkError)
+	return nl
+}
+
+// linkedLayout makes, in a temporary folder resolved first, outer/usb and the
+// link alias, which leads to outer, and returns the folder.
+func linkedLayout(t *testing.T) string {
+	t.Helper()
+	base, err := fsutil.ResolveLinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(base, "outer", "usb"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(base, "outer"), filepath.Join(base, "alias")); err != nil {
+		t.Skipf("this host makes no symbolic link: %v", err)
+	}
+	return base
+}
+
+// TestTheTopologyCheckWalksStrictAncestorsAlone (backlog B796): a root at its
+// volume's root has no folder above it, so "/" beside a mirror folder that has
+// "/"'s identity is no pair one inside the other, with "/"'s first identity
+// withheld (the walk alone decides) and with both read, in either order.
+// Before, the walk visited "/" itself and named the mirror as its own
+// replacement. A hidden descendant is still refused, below "/" too.
+func TestTheTopologyCheckWalksStrictAncestorsAlone(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the volume root's case runs on Linux and macOS")
+	}
+	base := linkedLayout(t)
+	mirror := filepath.Join(base, "outer")
+	for _, tc := range []struct {
+		roots    []string
+		withheld []string
+	}{
+		{[]string{"/", mirror}, []string{"/"}},
+		{[]string{"/", mirror}, nil},
+		{[]string{mirror, "/"}, nil},
+	} {
+		if nl := nestedRefusal(tc.roots, statStandIn(map[string]string{mirror: "/"}, tc.withheld...)); nl != nil {
+			t.Errorf("%q (%q withheld) refused: Inner %q, Outer %q, Replacement %q", tc.roots, tc.withheld, nl.Inner, nl.Outer, nl.Replacement)
+		}
+	}
+	usb, child := filepath.Join(mirror, "usb"), filepath.Join(base, "alias", "usb")
+	for _, roots := range [][]string{{mirror, child}, {"/", child}} {
+		if nl := nestedRefusal(roots, os.Stat); nl == nil || nl.Inner != child || nl.Replacement != usb {
+			t.Errorf("%q: %+v, want %s refused as %s", roots, nl, child, usb)
+		}
+	}
+}
+
+// TestTheTopologyCheckTakesEqualEndpointsForOneFolder (backlog B796): the leaf
+// alias/mirror, alias leading to outer, whose folder has outer's own identity,
+// is no root inside outer, in either order, though its first folder up is
+// outer: only the two ends' identities tell. Before, it was refused on that
+// parent. The same leaf with an identity of its own is refused.
+func TestTheTopologyCheckTakesEqualEndpointsForOneFolder(t *testing.T) {
+	base := linkedLayout(t)
+	outer := filepath.Join(base, "outer")
+	if err := os.Mkdir(filepath.Join(outer, "mirror"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	leaf := filepath.Join(base, "alias", "mirror")
+	for _, roots := range [][]string{{outer, leaf}, {leaf, outer}} {
+		if nl := nestedRefusal(roots, statStandIn(map[string]string{filepath.Join(outer, "mirror"): outer})); nl != nil {
+			t.Errorf("%q refused: %+v", roots, nl)
+		}
+		if nl := nestedRefusal(roots, os.Stat); nl == nil || nl.Replacement != filepath.Join(outer, "mirror") {
+			t.Errorf("%q with an identity of its own: %+v, want the leaf refused", roots, nl)
+		}
+	}
+}
+
+// TestAReplacementTwoRootsWouldShareANameIsNoEdit (backlog B796): where the
+// inner root's path inside the outer one would give two roots one folder name
+// (incoming, a link to outer/usb, beside a third root archive/USB), the
+// refusal, which bridge library add prints as it is, says why and names no
+// edit; without the third root it names the edit.
+func TestAReplacementTwoRootsWouldShareANameIsNoEdit(t *testing.T) {
+	base := linkedLayout(t)
+	outer, incoming, archive := filepath.Join(base, "outer"), filepath.Join(base, "incoming"), filepath.Join(base, "archive", "USB")
+	if err := os.Symlink(filepath.Join(outer, "usb"), incoming); err != nil {
+		t.Skipf("this host makes no symbolic link: %v", err)
+	}
+	if err := os.MkdirAll(archive, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := CheckNestedRootLinks([]string{outer, incoming, archive})
+	if err == nil || strings.Contains(err.Error(), "configure it as") || !strings.Contains(err.Error(), "a folder name of its own") {
+		t.Errorf("a replacement two roots would share a name in: %v", err)
+	}
+	if err := CheckNestedRootLinks([]string{outer, incoming}); err == nil ||
+		!strings.Contains(err.Error(), "through a link or another spelling: configure it as "+filepath.Join(outer, "usb")) {
+		t.Errorf("the replacement that keeps the names apart: %v", err)
+	}
+}

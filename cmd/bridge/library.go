@@ -128,6 +128,11 @@ func libraryAddCmd(ctx context.Context, args []string, env libraryEnv, stdout, s
 			refused = err
 			return false, err
 		}
+		// Serve's refusal of a root inside another through a link (B796).
+		if err := manifest.CheckNestedRootLinks(newList); err != nil {
+			refused = err
+			return false, err
+		}
 		willTransition = len(cfg.LibraryRoots) == 1
 		if willTransition {
 			// 1 → N: stored path form changes from bare "Artist/…" to

@@ -416,6 +416,9 @@ func buildDoctorDepsRun(ctx context.Context, cfgPath, typed string, absentIsPreS
 			// B660), from the marker in that data dir, for the CLI and the
 			// console alike.
 			d.InstallProbation = doctorInstallProbation(cfg.DataDir)
+			// Serve's refusal of the roots in effect, a work of each run's own on
+			// the roots (backlog B796), placed right after it.
+			d.RootTopology = doctorRootTopology(cfg.LibraryRoots)
 			// The newest snapshot written and the newest whose database is
 			// verified, from their manifests (backlog B653).
 			d.Backups = doctorBackups(cfg)
@@ -693,6 +696,62 @@ func loadDoctorConfig(ctx context.Context, run *doctor.ProbeRun, path string) (c
 		return nil, roots, &doctor.UnfinishedLoadError{Wait: wait}
 	}
 	return got.cfg, nil, got.err
+}
+
+// nestedRootLinkSteps is what serve, bridge scan and the doctors outside a
+// managed deployment say to do of err, manifest.CheckNestedRootLinks's refusal
+// (backlog B796): the edit it names, in place, and the folder name it keeps or
+// changes (compared as the stored keys spell it); or, where that edit would
+// give two roots one folder name, no edit but distinct names; and the steps
+// around either.
+func nestedRootLinkSteps(err error) string {
+	after := "; while the volume is not mounted, move any upload that landed in that folder outside both roots, " +
+		"keeping it; and before the bridge starts again, check that the volume is mounted there with its tracks"
+	var nl *manifest.NestedRootLinkError
+	if !errors.As(err, &nl) || nl.Collision != nil {
+		return "stop the bridge and choose library roots that each have a folder name of its own, none reached inside " +
+			"another through a link or another spelling" + after
+	}
+	name := "keeping the number of roots and its folder name, " + filepath.Base(nl.Inner)
+	if old, now := filepath.Base(nl.Inner), filepath.Base(nl.Replacement); old != now {
+		name = "keeping the number of roots; its folder name changes from " + old + " to " + now +
+			", and with it every path its tracks are stored under"
+	}
+	return "stop the bridge, then make that change in place in the library roots in effect (BRIDGE_LIBRARY_ROOTS where " +
+		"it is set and not empty, which overrides bridge.yaml), " + name + "; where directMedia.enabled is on and " +
+		"directMedia.libraryRoot names that root, set it to match exactly" + after
+}
+
+// doctorTopologyCheck is the doctor's check of the roots' topology,
+// manifest.CheckNestedRootLinks but in a test that holds it or answers for it.
+var doctorTopologyCheck = manifest.CheckNestedRootLinks
+
+// doctorRootTopology is the nested-root-links line over roots, the roots in
+// effect (backlog B796): serve's own check, a work of the run on the roots,
+// asked of two roots or more alone; a fail where it refuses them, naming the
+// roots and the edit to a reader with a shell, and path-free, referring to the
+// operator, to a managed deployment's; a warn saying why where it gave no
+// answer, which shows no conflict; nothing where it refuses nothing.
+func doctorRootTopology(roots []string) func(context.Context, *doctor.ProbeRun, bool) []doctor.Check {
+	return func(ctx context.Context, run *doctor.ProbeRun, managed bool) []doctor.Check {
+		if len(roots) < 2 {
+			return nil
+		}
+		wait, err := run.Topology(ctx, roots, doctorTopologyCheck)
+		c := doctor.Check{Name: "nested-root-links", Status: doctor.Fail}
+		switch {
+		case !wait.Answered():
+			c.Status, c.Summary = doctor.Warn, "not checked: "+wait.Unanswered("the check of the roots' layout")
+		case err == nil:
+			return nil
+		case managed:
+			c.Summary = "a library root lies inside another through a link or another spelling, which stops bridge serve from starting"
+			c.Hint = "the library roots are this deployment's: ask the deployment's operator to correct them"
+		default:
+			c.Summary, c.Hint = err.Error(), nestedRootLinkSteps(err)
+		}
+		return []doctor.Check{c}
+	}
 }
 
 // doctorConfigKey is the key of the doctor's load of the config at path,

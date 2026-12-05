@@ -4027,3 +4027,51 @@
   (the design review): an `Lstat` then a rename lost the entry a racing creator made in 459 to 511 of 1,000
   rounds on ext4 and 360 to 395 on tmpfs, where the call lost none.
   `TestARenameThatNeverReplacesLeavesAnEntryAtItsTarget` pins it.
+
+## B796 — library roots one inside another through a link (2026-12-04)
+
+- **Library roots one of which lies inside another through a link or another spelling are refused where roots are admitted (`manifest.CheckNestedRootLinks`): serve after its roots' accessibility check (a seeded config may be written before it) and before the data dir's lock, the start's count and the console, public or loopback; `bridge scan` before it opens the store; the console's root add under its lock, after the basename check and before the wipe, the save and the live roots, 409 `nested-through-link` in one fixed message that names no path and says what to do in either order of the add; the offline `bridge library add` in its config turn (its lock file may be made first), before the wipe and the roots' save; and both doctors' `nested-root-links` line (cli-serve.md's B650 bullet). Each root is resolved once (`fsutil.ResolveLinks`), a missing suffix kept only where `os.Lstat` proves its first name absent, a dangling link or any other failure leaving the root unknown, never refused; a file, or a tail proven missing, is an inner root like any other. A pair is refused where the outer root's folder is, by `os.SameFile`, one of the inner root's resolved folders strictly above it, the two neither one resolved spelling nor two identities `os.SameFile` takes for one, and the inner root as configured is not the outer root as configured joined with the tail below that folder (`caseLook.under`); the edit named is the inner root replaced in a copy of the roots in effect, where `bridgefs.ValidateRoots` takes that copy, its folder name said to be kept or said to change with the paths its tracks are stored under, and otherwise no edit but folder names of their own** (2026-12-04, backlog B796, and its round 2). **Don't decide the descent by a string, configured or resolved, walk to the inner root itself, trust a suffix a dangling link or another failure left, refuse roots of one resolved spelling or one identity or a root that cannot be told, name an edit `ValidateRoots` refuses or keep a folder name the edit changes, ask it in `Config.Validate` or `serve --validate-config`, move serve's refusal past the data dir's lock or the start's count, refuse a removal, or put a path in the console's answer.** → History-rules-scanner.md
+  With `libraryRoots: [/music, /alias/usb]`, `/alias` a link to `/music` and `/music/usb` a
+  volume's mount point, `nestedRootsUnder` compared the configured spellings, so the outer walk
+  protected no `music/usb` prefix: with the volume away (a bare mount point, or no folder), each
+  full scan counted the outer copy of its tracks missing and the third reaped it, its folder and a
+  tombstone with it, the inner copy spared; and a console upload into `music` passed the write
+  guard's fast path and landed on the bare mount point, disarming the inner root's empty guard.
+  One check where roots are admitted closes both for a configuration already detectable, its rows
+  included; a live ownership rule across several paths, or a write-side refusal that leaves the
+  scans free to reap, was not taken. Serve's refusal is of the accessibility check's kind, never a
+  settings refusal: no early rollback is asked and no start is counted, so an upgraded install
+  with such a pair stops starting until its owner corrects the root in effect, and never rolls
+  back to a version that reaps. Serve, scan and the doctor name the remedy: the inner root changed
+  in place to the folder's path inside the outer one, in BRIDGE_LIBRARY_ROOTS where it is set,
+  keeping the count and the folder name, directMedia.libraryRoot matched where it names that
+  root, an upload that landed on the bare mount point kept outside both roots, and the volume
+  checked mounted before the start. What stays open: a link changed after the check, roots that
+  resolve to one folder, bind mounts, the two keys healthy real-path nesting makes, rows already
+  reaped, a folder name the change cannot keep, a check waiting on a slow mount. Pinned by
+  `TestServeRefusesLinkNestedRoots`, `TestScanRefusesLinkNestedRootsBeforeReaping`,
+  `TestOfflineLibraryAddRefusesLinkNestingBeforeWipe` and `TestConsoleRootAddRefusesLinkNestingBeforeWipe`;
+  the record is `ops/engineering-log/2026-12/2026-12-04-b796--fix-b796-nested-root-link.md`.
+
+  *Round 2 (2026-12-04).* A regular file at the mount point (the volume moved
+  aside, a file left at its folder's path) is refused as a folder is: three
+  refused scans keep every row and the journal empty, and public serve warns
+  and then refuses. The walk visited the inner root itself where it stood at
+  its volume's root and named the outer root as its own replacement; it takes
+  the folders strictly above the inner root now. A pair whose two ends
+  `os.SameFile` takes for one (a leaf reached through a link whose folder has
+  the outer root's identity) is no nesting, though its first folder up matches:
+  neither fix covers the other, and each has its own test and control. The
+  edit is validated before it is named: the inner root replaced in a copy of
+  the roots in effect, held to `bridgefs.ValidateRoots`; where that copy gives
+  two roots one folder name (`archive/USB` beside `incoming`, a link to
+  `music/usb`), the refusal names no edit but folder names of their own, and
+  offline `library add` prints it as it is. Where the edit keeps the inner
+  root's folder name the remedy says so; where it changes it (incoming to usb),
+  it says the paths its tracks are stored under change with it. "Through a
+  link or another spelling": APFS's normalization and Windows' short names
+  defeat the configured spellings as a link does. The console's 409 keeps one
+  fixed, path-free message that covers both orders of the add: the inner folder
+  (add it by its path inside the outer root) and the outer root beside an inner
+  root configured through a link (edit that root in place first). The doctor's
+  check and its two audiences are cli-serve.md's B650 bullet.
