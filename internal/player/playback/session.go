@@ -1532,22 +1532,28 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 	defer s.recoverCall("resume", &err)
 	l := s.hold()
 	defer l.release()
-	l.lock()
-	if err := s.callableLocked(); err != nil {
+	// A sink that answers after another took its place (detach, a replacement)
+	// resumes nothing: the pause stands, and the resume decides again from what
+	// is current now (B782).
+	for {
+		l.lock()
+		if err := s.callableLocked(); err != nil {
+			l.unlock()
+			return 0, err
+		}
+		// A known fault must never release the sink's pause, even briefly:
+		// buffered frames may play, and a draining sink can refuse re-pause.
+		if s.fault != nil {
+			return 0, errors.New(s.fault.Detail)
+		}
+		out := s.cur
+		if out != nil && (out.drained || out.closed) {
+			out = nil
+		}
 		l.unlock()
-		return 0, err
-	}
-	// A known fault must never release the sink's pause, even briefly:
-	// buffered frames may play, and a draining sink can refuse re-pause.
-	if s.fault != nil {
-		return 0, errors.New(s.fault.Detail)
-	}
-	out, between := s.cur, s.between
-	if out != nil && (out.drained || out.closed) {
-		out = nil
-	}
-	l.unlock()
-	if out != nil {
+		if out == nil {
+			break
+		}
 		released := out.position().State == alsapcm.SinkReleased
 		err := s.call(ctx, func() error {
 			// Asked here, where the command runs, which can be after a Stop
@@ -1565,6 +1571,14 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 		}
 		if err == nil {
 			l.lock()
+			if s.ctx.Err() != nil || s.releasedLocked() {
+				l.unlock()
+				return 0, errReleased
+			}
+			if s.cur != out || out.drained || out.closed {
+				l.unlock()
+				continue
+			}
 			if err := s.unpausedLocked(); err != nil {
 				l.unlock()
 				// The sink has already resumed, but the session cannot. Put
@@ -1602,9 +1616,11 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 		if !(st == alsapcm.SinkDraining && alsapcm.ReasonOf(err) == alsapcm.ReasonBadState) && st != alsapcm.SinkStopped {
 			return 0, resumeError(err)
 		}
+		break
 	}
+	l.lock()
+	between := s.between
 	if between == nil {
-		l.lock()
 		if err := s.unpausedLocked(); err != nil {
 			return 0, err
 		}
@@ -1619,7 +1635,6 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 	// runs (s.wg), joined by its release, which is never acknowledged while
 	// a node this open holds is open: until the check after open answers no
 	// sink exists to close the node with the session's life.
-	l.lock()
 	if err := s.callableLocked(); err != nil {
 		l.unlock()
 		return 0, err
@@ -1644,7 +1659,9 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 			return 0, err
 		}
 	}
-	if between.stale || between.dropped || s.between != between {
+	if h := s.handed; between.stale || between.dropped || s.between != between || h != nil && h.occurrence == between.id && !h.closed {
+		// Nothing to open, or its open already handed over to the producer,
+		// which takes it once (B782): the resume is served as it stands.
 		if err := s.unpausedLocked(); err != nil {
 			return 0, err
 		}
