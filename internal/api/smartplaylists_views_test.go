@@ -112,7 +112,7 @@ func feedOfAtLeast(t *testing.T, mstore *manifest.Store, kind string, at time.Ti
 // wireItemsOf is body, a response read in view v, decoded as the handler's
 // typed response. It decodes body as raw JSON too, stops the test where the
 // two hold different numbers of playlists, and fails it where a playlist
-// holds different numbers of items, where an item carries a views key (an
+// holds different numbers of items, where an item carries a views key in any letter case (an
 // item's views stay in the cache) or where the playlists hold fewer than
 // least items in all.
 func wireItemsOf(t *testing.T, v xmasView, body []byte, least int) smartPlaylistsResponse {
@@ -136,8 +136,10 @@ func wireItemsOf(t *testing.T, v xmasView, body []byte, least int) smartPlaylist
 		}
 		n += len(p.Items)
 		for _, it := range p.Items {
-			if _, ok := it["views"]; ok {
-				t.Errorf("view %s: item %v carries views on the wire", v.name, it["path"])
+			for k := range it {
+				if strings.EqualFold(k, "views") {
+					t.Errorf("view %s: item %v carries %s on the wire", v.name, it["path"], k)
+				}
 			}
 		}
 	}
