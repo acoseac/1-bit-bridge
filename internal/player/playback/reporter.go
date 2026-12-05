@@ -220,19 +220,23 @@ func (s *session) reportStep() bool {
 	// to the next transport (transition) and yet to record the occurrence it
 	// opens a sink for, so a resume told of the release then would find none
 	// to open; at the end of the session one is followed by Finished.
-	if s.paused && !s.relSent && s.fault == nil {
+	if s.paused && !s.relSent && s.fault == nil && s.releaseErr == nil {
 		c := s.cur
 		switch {
 		case c != nil && !c.closed && !c.drained && posOf(c).State == alsapcm.SinkReleased:
 			s.relSent = true
 			n := Note{Session: id, Occurrence: c.occurrence, output: c, Kind: NoteReleased, Params: c.sink.Params(), Transport: c.transport, Unit: c.unitLabel()}
+			origin := s.pauseOrigin
 			evs = append(evs, func() {
 				s.b.notify(n)
-				s.ev.DeviceReleased(id)
+				s.releasedFrom(id, origin, n.Occurrence)
 			})
-		case s.relFired && c == nil:
+		case s.relFired && c == nil && s.closing == 0:
+			// No sink detached is still closing (B782): a nil current sink
+			// or a close begun certifies no release.
 			s.relSent = true
-			evs = append(evs, func() { s.ev.DeviceReleased(id) })
+			origin := s.pauseOrigin
+			evs = append(evs, func() { s.releasedFrom(id, origin, 0) })
 		}
 	}
 	done := s.fault != nil
@@ -252,6 +256,18 @@ func (s *session) reportStep() bool {
 		e()
 	}
 	return done
+}
+
+// releasedFrom reports a pause's release of the device with the Pause it
+// answers, as selected under the session's lock (origin), and the occurrence
+// whose sink released it (0: none held the device), to an Events that takes
+// them (engine.ReleaseOriginEvents, B782); as DeviceReleased otherwise.
+func (s *session) releasedFrom(id engine.SessionID, origin uint64, source engine.OccurrenceID) {
+	if re, ok := s.ev.(engine.ReleaseOriginEvents); ok && origin != 0 {
+		re.DeviceReleasedFrom(id, origin, source)
+		return
+	}
+	s.ev.DeviceReleased(id)
 }
 
 // recoverReporter is deferred last by the reporter: a panic on it is

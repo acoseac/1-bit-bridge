@@ -176,6 +176,30 @@ type ReplanEvents interface {
 	Replan(s SessionID, o OccurrenceID, why string)
 }
 
+// ReleaseOriginEvents is an Events that takes a pause's release of the device
+// with the Pause it answers (B782): an addition, which Events' other
+// implementers need not make. origin is that Pause's call, PauseOrigin of the
+// context Backend.Pause was given, and source the occurrence whose sink
+// released the device, 0 where none held it. A backend whose session's Events
+// implements it reports a release so where its Pause carried an origin, and
+// as DeviceReleased otherwise. The engine's own Events implements it, and
+// takes such a release only for its own Pause, the one under way or the one
+// whose answer paused the session, while that session is current; a release
+// that names no Pause, a legacy peer's, keeps DeviceReleased's rule.
+type ReleaseOriginEvents interface {
+	DeviceReleasedFrom(s SessionID, origin uint64, source OccurrenceID)
+}
+
+// PauseOrigin is the Pause call a context the engine gave Backend.Pause
+// carries (B782), the origin ReleaseOriginEvents names, or 0 for none.
+func PauseOrigin(ctx context.Context) uint64 {
+	v, _ := ctx.Value(pauseOriginKey{}).(uint64)
+	return v
+}
+
+// pauseOriginKey is PauseOrigin's context key.
+type pauseOriginKey struct{}
+
 // Fault is a failure after content played: an xrun, a disconnect, a device
 // error, a decode failure. Playback stops and does not restart on its own.
 type Fault struct {

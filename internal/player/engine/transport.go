@@ -100,6 +100,7 @@ type session struct {
 	paused, devReleased       bool
 	pauseTimer                timer
 	pauseSeq                  uint64
+	pausedBy                  uint64 // the Pause call whose answer paused the session, which alone a release naming its Pause confirms (B782)
 	hasCurrent, currentNative bool
 	retiring                  *retiringLedger
 	releaseCall               *call
@@ -1088,6 +1089,9 @@ type call struct {
 	// returned at or past it is late, whichever of the answer and the
 	// expiry reaches the owner first.
 	deadline time.Time
+	// released is a Pause's session's release of the device reported before
+	// the Pause answered (B782), committed with its successful answer alone.
+	released bool
 	// after and next are a Prepare's; from a Cut's.
 	after, next, from *occ
 }
@@ -1171,6 +1175,10 @@ func (e *Engine) call(kind callKind, s *session, timeout time.Duration, fn func(
 				e.post(msgCallExpired{c: c})
 			}
 		})
+	}
+	if kind == callPause {
+		// The Pause's own call, which its release names (PauseOrigin, B782).
+		ctx = context.WithValue(ctx, pauseOriginKey{}, c.id)
 	}
 	o.calls[c.id] = c
 	e.spawn(func() any {
@@ -1369,10 +1377,16 @@ func (e *Engine) pauseDone(c *call, r callResult) {
 		}
 		return
 	}
-	s.paused = true
+	s.paused, s.pausedBy = true, c.id
 	o.state = Paused
 	e.visible()
-	e.armPauseDeadline(s)
+	if c.released {
+		// Its release came before its answer (B782): confirmed, no deadline.
+		s.devReleased = true
+		s.stopPause()
+	} else {
+		e.armPauseDeadline(s)
+	}
 	if w != nil {
 		e.answer(w, reply{})
 	}
@@ -1402,7 +1416,7 @@ func (e *Engine) resumeDone(c *call, r callResult) {
 		}
 		return
 	}
-	s.paused, s.devReleased = false, false
+	s.paused, s.devReleased, s.pausedBy = false, false, 0
 	s.stopPause()
 	o.state, o.resumed, o.resumeErr = Playing, r.resume, ""
 	e.visible()
@@ -1647,11 +1661,21 @@ func (e *Engine) onReplan(id SessionID, oid OccurrenceID, why string) {
 	e.reconcile(s)
 }
 
-// onDeviceReleased is a paused session's own release of the device.
-func (e *Engine) onDeviceReleased(id SessionID) {
+// onDeviceReleased is a paused session's own release of the device, or, while
+// the current live session's Pause has yet to answer, that Pause's alone to
+// commit with its successful answer (B782). A release that names its Pause
+// (origin, ReleaseOriginEvents) is that Pause's alone: the one under way, or
+// the one whose answer paused the session; one that names none, a legacy
+// peer's, the session's.
+func (e *Engine) onDeviceReleased(id SessionID, origin uint64) {
 	o := &e.o
 	s := e.current(id)
-	if s == nil || !s.paused {
+	if s != nil && !s.paused && s.phase == sessLive && s.transportCall != nil && s.transportCall.kind == callPause &&
+		(origin == 0 || s.transportCall.id == origin) {
+		s.transportCall.released = true
+		return
+	}
+	if s == nil || !s.paused || origin != 0 && s.pausedBy != origin {
 		return
 	}
 	s.devReleased = true

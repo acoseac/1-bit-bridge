@@ -127,6 +127,11 @@ type occ struct {
 	crossed   bool              // the played content has crossed its first frame
 	closed    bool              // its decoder and content are closed
 
+	// checked is the identity the node of an output detached from it last
+	// passed as (detach), a copy reconciliation reads while it has no output
+	// (B782); nil for none.
+	checked *policy.Identity
+
 	// What the reporter has reported of it; repDetails also a session's first
 	// occurrence's Details, which its Start reports.
 	repPrepared, repRefused, repSubmitted, repAudible, repDetails bool
