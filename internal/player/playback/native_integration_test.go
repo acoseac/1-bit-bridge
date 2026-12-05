@@ -3707,6 +3707,74 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			}
 		})
 	}
+	for _, pending := range []bool{true, false} {
+		t.Run(map[bool]string{true: "a_release_during_the_next_pauses_reply", false: "a_release_after_the_next_pause"}[pending], func(t *testing.T) {
+			r := newB782Rig(t, dsdstate.ModeConvert, full)
+			r.contest(converted(176400), retarget, converted(88200))
+			r.k.Hold()
+			if err := r.eng.Pause(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+			r.gRelEv.Load().arm()
+			r.k.Grant(time.Minute + time.Second)
+			r.await("the first pause's release, selected and held short of the engine", func() bool { return r.has("held:relev") })
+			if r.k.View().Open {
+				t.Fatal("the first pause's sink still holds its node")
+			}
+			if err := r.eng.Play(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if how, _ := r.eng.Snapshot().LastResume(); how != engine.ResumeReopened || !r.k.View().Open {
+				t.Fatalf("the Play after the release: %v, node open %v; want the node reopened", how, r.k.View().Open)
+			}
+			heard := r.session().chain[0].id
+			var second <-chan error
+			if pending {
+				r.gPauseRet.Load().arm()
+				ch := make(chan error, 1)
+				r.bg.Add(1)
+				go func() { defer r.bg.Done(); ch <- r.eng.Pause(r.ctx) }()
+				second = ch
+				r.await("the second pause answered, held short of the engine", func() bool { return r.has("held:pauseret") })
+			} else if err := r.eng.Pause(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+			sid := r.sess.Load()
+			r.gRelEv.Load().open()
+			r.await("the first pause's release forwarded", func() bool { return r.count(fmt.Sprintf("devreleased:%d", sid)) == 1 })
+			r.barrier(heard)
+			if pending {
+				r.gPauseRet.Load().open()
+				if err := r.answer("the second pause's answer", second); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if sn := r.eng.Snapshot(); sn.State() != engine.Paused || sn.DeviceReleased() || !r.k.View().Open {
+				t.Fatalf("the second pause, its node open: %v, device released %v; want it unreleased by the first pause's release", sn.State(), sn.DeviceReleased())
+			}
+			for _, a := range r.clock.live(time.Minute + engine.ReleaseTimeout) {
+				a.f()
+			}
+			r.barrier(heard)
+			if _, unconfirmed := r.eng.Snapshot().ReleaseUnconfirmed(); !unconfirmed || r.eng.Play(r.ctx) == nil {
+				t.Fatalf("past the second pause's deadline: release unconfirmed %v; want unconfirmed, a Play refused", unconfirmed)
+			}
+			r.k.Grant(time.Minute + time.Second)
+			r.await("the second pause's own release, confirmed late", func() bool {
+				_, unconfirmed := r.eng.Snapshot().ReleaseUnconfirmed()
+				return !unconfirmed && r.eng.Snapshot().DeviceReleased()
+			})
+			origins := map[string]int{}
+			for _, x := range r.records() {
+				if strings.HasPrefix(x, "origin:") {
+					origins[x]++
+				}
+			}
+			if len(origins) != 2 || r.count(fmt.Sprintf("devreleased:%d", sid)) != 2 {
+				t.Fatalf("releases by origin %v; want each pause's one", origins)
+			}
+		})
+	}
 	t.Run("pause_due_before_the_detach", func(t *testing.T) {
 		r := newB782Rig(t, dsdstate.ModeConvert, full)
 		r.contest(converted(176400), retarget, converted(88200))
@@ -3759,6 +3827,8 @@ type b782Rig struct {
 	// return, the next successful sink call's answer, a Pause's return to the
 	// engine and the predecessor drained for a change of transport.
 	gOpened, gClosed, gSinkRet, gAnswer, gPauseRet, gDrained atomic.Pointer[b782Gate]
+	// gRelEv holds a release the reporter selected, short of the engine.
+	gRelEv atomic.Pointer[b782Gate]
 	// ticks is the reporter's tick, which the test sends on as a timer does.
 	ticks chan time.Time
 	// early holds the old successor's activation and frees the DAC before
@@ -4312,7 +4382,7 @@ func (r *b782Rig) await(what string, cond func() bool) {
 
 func (r *b782Rig) gates() []*atomic.Pointer[b782Gate] {
 	return []*atomic.Pointer[b782Gate]{&r.gAct, &r.gPub, &r.gUnj, &r.gStep, &r.gPrep, &r.gRel, &r.gFault,
-		&r.gOpened, &r.gClosed, &r.gSinkRet, &r.gAnswer, &r.gPauseRet, &r.gDrained}
+		&r.gOpened, &r.gClosed, &r.gSinkRet, &r.gAnswer, &r.gPauseRet, &r.gDrained, &r.gRelEv}
 }
 
 // hold holds the goroutine that reaches slot's gate while it is armed, once,
@@ -4442,10 +4512,27 @@ func (v b782Events) CurrentOccurrence(s engine.SessionID, o engine.OccurrenceID,
 	v.Events.(engine.CurrentOccurrenceEvents).CurrentOccurrence(s, o, p)
 }
 
-// DeviceReleased is recorded once the engine has been handed it.
+// DeviceReleased is held at its gate, then recorded once the engine has been
+// handed it.
 func (v b782Events) DeviceReleased(s engine.SessionID) {
+	v.r.hold(&v.r.gRelEv, "relev")
 	v.Events.DeviceReleased(s)
 	v.r.add(fmt.Sprintf("devreleased:%d", s))
+}
+
+// DeviceReleasedFrom is DeviceReleased naming the Pause it releases, passed
+// on where the engine takes it and as DeviceReleased where it does not.
+func (v b782Events) DeviceReleasedFrom(s engine.SessionID, origin uint64, source engine.OccurrenceID) {
+	v.r.hold(&v.r.gRelEv, "relev")
+	if re, ok := v.Events.(interface {
+		DeviceReleasedFrom(engine.SessionID, uint64, engine.OccurrenceID)
+	}); ok {
+		re.DeviceReleasedFrom(s, origin, source)
+	} else {
+		v.Events.DeviceReleased(s)
+	}
+	v.r.add(fmt.Sprintf("devreleased:%d", s))
+	v.r.add(fmt.Sprintf("origin:%d", origin))
 }
 
 func (v b782Events) Retiring(t engine.ReleaseToken, n engine.NativeEvent) {
