@@ -815,7 +815,8 @@ func (o *occ) playedOutLocked() bool {
 // design's section 3.5): its plan; its own frames handed to its sink,
 // written to the kernel and played, counted from its first frame there; its
 // being heard; its output retiring (a released session's tail playing out);
-// and the identity its sink last opened. s.mu is held.
+// and the identity its sink last opened, or, with no sink, the identity a node
+// passed for it (checkedLocked, B782). s.mu is held.
 func (s *session) occurrenceFactsLocked(o *occ) policy.Occurrence {
 	f := policy.Occurrence{Plan: o.policyPlan, Audible: o.crossed}
 	if out := o.out; out != nil {
@@ -825,8 +826,27 @@ func (s *session) occurrenceFactsLocked(o *occ) policy.Occurrence {
 		f.Played = min(max(pos.Played-o.start, 0), o.written)
 		f.Retiring = s.releasing && !out.closed
 		f.Opened = out.openedIdentity()
+	} else {
+		f.Opened = s.checkedLocked(o)
 	}
 	return f
+}
+
+// checkedLocked is the identity a node passed for o while o has no output of
+// its own: an output registered for it and not closed, still opening or on
+// its way to the producer, else the copy kept as one was detached (detach);
+// nil where no check passed. An admission names none. s.mu is held.
+func (s *session) checkedLocked(o *occ) *policy.Identity {
+	for _, out := range slices.Backward(s.outs) {
+		if out.occurrence == o.id && !out.closed {
+			return out.openedIdentity()
+		}
+	}
+	if c := o.checked; c != nil {
+		id := *c
+		return &id
+	}
+	return nil
 }
 
 type dsdJudgement struct {
@@ -838,6 +858,31 @@ func (s *session) judgeDSDLocked(o *occ, next *dsdSet, replans bool) dsdJudgemen
 	if !o.opened() || o.admitted == nil || o.dropped || o.admitted == next || o.playedOutLocked() {
 		return dsdJudgement{}
 	}
+	return s.verdictLocked(o, next, replans)
+}
+
+// settleCheckedLocked judges o as out, the output a node passed for it, is
+// handed to the producer, where o's admission names another identity than
+// that node's: a judgment that kept it while no check was registered (B782).
+// It is reconciliation's own decision (verdictLocked), o marked stale where
+// it is handed off again; the caller delivers the hand-off or the revocation
+// with no lock held. s.mu is held.
+func (s *session) settleCheckedLocked(o *occ, out *output) (j dsdJudgement, re engine.ReplanEvents) {
+	id, a := out.openedIdentity(), o.admitted
+	if id == nil || a == nil || !a.computed || o.stale || o.dropped || id.Same(a.set.Identity()) {
+		return dsdJudgement{}, nil
+	}
+	re, replans := s.ev.(engine.ReplanEvents)
+	if j = s.verdictLocked(o, a, replans); j.stale {
+		o.stale = true
+	}
+	return j, re
+}
+
+// verdictLocked is reconciliation's decision for o under next (the design's
+// section 3.5): kept, handed off again (stale), or its session's DSD revoked.
+// s.mu is held.
+func (s *session) verdictLocked(o *occ, next *dsdSet, replans bool) dsdJudgement {
 	v := policy.Reconcile(next.set, s.occurrenceFactsLocked(o))
 	switch v.Action {
 	case policy.Keep:
@@ -941,6 +986,24 @@ func (s *session) judgeDSDStep(next *dsdSet) (revoke []string, replan []*occ, re
 
 var errReplanned = errors.New("player backend: the occurrence is being handed off again")
 
+// errUnjudged is an activation refused by a set published since its read of
+// the policy that no reconciliation has judged the occurrence by yet, while
+// that set plays the rate (awaitsReplanLocked; B782): the producer lets the
+// adopted output go unwritten and waits for the hand-off (awaitReplan). Its
+// words are the activation's refusal, which that wait's bound answers.
+var errUnjudged = errors.New("the effective DSD set no longer plays this occurrence's plan")
+
+// awaitsReplanLocked reports whether o, a non-leading successor claimed for
+// its activation with none of its frames written, refused by cur under
+// verdict v, is one cur's reconciliation will hand off again: cur computed
+// and playing o's rate, v a re-plan of o's facts, and an engine that takes
+// a re-plan (B782). s.mu is held.
+func (s *session) awaitsReplanLocked(o *occ, cur *dsdSet, v policy.Verdict) bool {
+	_, replans := s.ev.(engine.ReplanEvents)
+	return replans && v.Action == policy.Replan && cur.computed && plays(cur.set.At(o.policyPlan.BitRate).Plan) &&
+		o.claimed && !o.leading && o.written == 0
+}
+
 // checkDSDActivation is a native, DoP or converted occurrence's check as its
 // sink is about to write to the DAC (the design's section 3.5: every
 // activation reads the policy): the policy read afresh, which reconciles a
@@ -955,6 +1018,9 @@ var errReplanned = errors.New("player backend: the occurrence is being handed of
 // to the DAC (round 4). A refresh that publishes after the check judges the
 // occurrence as reconciliation judges any. Never a fallback: an occurrence
 // the set published now does not keep is refused, never played another way.
+// One that set plays its rate under another plan, published and not yet
+// reconciled, is refused errUnjudged (B782): its reconciliation hands it off
+// again, and the activation marks nothing.
 func (s *session) checkDSDActivation(o *occ) error {
 	if _, err := s.b.refreshDSD("an activation"); err != nil {
 		return err
@@ -972,9 +1038,15 @@ func (s *session) checkDSDActivation(o *occ) error {
 	case o.stale || o.dropped || o.admitted == nil:
 	case o.admitted == cur:
 		return nil
-	case policy.Reconcile(cur.set, s.occurrenceFactsLocked(o)).Action == policy.Keep:
-		o.admitted = cur
-		return nil
+	default:
+		v := policy.Reconcile(cur.set, s.occurrenceFactsLocked(o))
+		if v.Action == policy.Keep {
+			o.admitted = cur
+			return nil
+		}
+		if s.awaitsReplanLocked(o, cur, v) {
+			return errUnjudged
+		}
 	}
 	return errors.New("the effective DSD set no longer plays this occurrence's plan")
 }

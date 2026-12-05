@@ -80,9 +80,17 @@ type session struct {
 	decodeErr          *engine.Fault
 	faultSent, finSent bool
 
+	// currentNative is the transport installed last native DSD or DoP
+	// (installed, B782): a pause that holds no device is released after that
+	// transport's 30 s, as the engine expects, whatever sink was adopted since.
 	currentNative bool
 	cur           *output   // the sink that plays now, nil between two transports
 	outs          []*output // every sink the session opened
+	// closing counts the sinks that hold or may hold the device and are not
+	// current: opening, handed over, aligned, detached or settled and not yet
+	// closed (B782). A pause holding no device reports its release only once
+	// none is outstanding.
+	closing int
 
 	inWrite bool               // the producer is in a sink's Write, or about to be
 	wctx    context.Context    // that Write's context
@@ -109,6 +117,11 @@ type session struct {
 	relSent  bool
 	between  *occ    // the producer waits, paused, to open a sink for it
 	handed   *output // the sink a Resume opened for it
+	// relDue is when the pause's release falls due (pausedLocked), on the
+	// policy's clock (dsdNow); pauseOrigin is the engine's Pause it answers
+	// (engine.PauseOrigin), which its release names (B782).
+	relDue      time.Time
+	pauseOrigin uint64
 
 	firstIn   chan struct{} // closed once the first frames are in the sink, or the producer gave up
 	firstSent bool
@@ -675,7 +688,6 @@ func (s *session) start(ctx context.Context, req engine.StartRequest) (err error
 		return errReleased
 	}
 	s.cur = out
-	s.currentNative = out.native != nil
 	first.out, first.start, first.transport = out, 0, out.transport
 	first.claimed = true
 	s.writing = first
@@ -807,7 +819,16 @@ func (e *transportError) Unwrap() error { return e.err }
 // open, the unit not located) is returned as it is.
 func (s *session) openOutput(ctx context.Context, o *occ) (*output, error) {
 	if o.plan != nil {
-		return s.openNativeOutput(ctx, o)
+		out, err := s.openNativeOutput(ctx, o)
+		if errors.Is(err, alsapcm.ErrReleaseUnconfirmed) && !errors.Is(err, alsapcm.ErrPanicked) {
+			// A node refused and its close unconfirmed, with no panic: the
+			// device is fenced as after a panicked one (openNativeOutput),
+			// before the open's claim is let go (B782).
+			s.mu.Lock()
+			s.releaseErr = errors.Join(s.releaseErr, engine.ErrReleaseUnconfirmed, err)
+			s.mu.Unlock()
+		}
+		return out, err
 	}
 	u, err := s.b.cfg.Locator.Locate(ctx)
 	if err != nil {
@@ -1328,6 +1349,7 @@ func (s *session) pause(ctx context.Context) (err error) {
 	l := s.hold()
 	defer l.release()
 	var refused *output
+	origin := engine.PauseOrigin(ctx)
 	for {
 		l.lock()
 		if err := s.callableLocked(); err != nil {
@@ -1340,6 +1362,9 @@ func (s *session) pause(ctx context.Context) (err error) {
 		}
 		if out == nil || out == refused {
 			err := s.pausedLocked(true)
+			if err == nil {
+				s.pauseOrigin = origin
+			}
 			l.unlock()
 			return err
 		}
@@ -1347,9 +1372,18 @@ func (s *session) pause(ctx context.Context) (err error) {
 		err := s.call(ctx, func() error { return out.pause(ctx) })
 		if err == nil {
 			l.lock()
-			err := s.pausedLocked(false)
+			if s.cur == out && !out.drained && !out.closed {
+				err := s.pausedLocked(false)
+				if err == nil {
+					s.pauseOrigin = origin
+				}
+				l.unlock()
+				return err
+			}
+			// The sink that paused holds the session's pause no more (B782):
+			// the next turn pauses the sink current now, or none.
 			l.unlock()
-			return err
+			continue
 		}
 		// Anything but a sink playing out its last frames or done with them is
 		// the pause's refusal.
@@ -1362,8 +1396,10 @@ func (s *session) pause(ctx context.Context) (err error) {
 	}
 }
 
-// pausedLocked records a pause; one that holds no device arms the release
-// it reports once the pause release has passed, as a sink's own would.
+// pausedLocked records a pause and the instant its release falls due, the
+// pause release of the transport installed last (30 s for native DSD and
+// DoP) from now (B782); one that holds no device arms the release it reports
+// then, as a sink's own would.
 func (s *session) pausedLocked(noDevice bool) error {
 	if s.stopReleaseLocked() {
 		return errors.New(s.fault.Detail)
@@ -1372,22 +1408,39 @@ func (s *session) pausedLocked(noDevice bool) error {
 	s.pausedFlag.Store(true)
 	s.pauseSeq++
 	s.relSent, s.relFired = false, false
+	delay := s.opts.PauseRelease
+	if s.currentNative {
+		delay = 30 * time.Second
+	}
+	now := s.b.dsdNow()
+	s.relDue = now.Add(delay)
 	if noDevice {
-		seq := s.pauseSeq
-		delay := s.opts.PauseRelease
-		if s.currentNative {
-			delay = 30 * time.Second
-		}
-		s.relStop = s.b.cfg.AfterFunc(delay, func() {
-			s.mu.Lock()
-			if s.paused && s.pauseSeq == seq {
-				s.relFired = true
-			}
-			s.mu.Unlock()
-			wake(s.wakeR)
-		})
+		s.armReleaseLocked(now)
 	}
 	return nil
+}
+
+// armReleaseLocked arms the release a pause that holds no device reports at
+// the pause's due instant (relDue), or makes it due at once where that has
+// passed: a detach arms what is left of the pause's interval, never a fresh
+// one (B782). now is the policy's clock read once by the caller. s.mu is
+// held.
+func (s *session) armReleaseLocked(now time.Time) {
+	seq := s.pauseSeq
+	left := s.relDue.Sub(now)
+	if left <= 0 {
+		s.relFired = true
+		wake(s.wakeR)
+		return
+	}
+	s.relStop = s.b.cfg.AfterFunc(left, func() {
+		s.mu.Lock()
+		if s.paused && s.pauseSeq == seq {
+			s.relFired = true
+		}
+		s.mu.Unlock()
+		wake(s.wakeR)
+	})
 }
 
 // stopReleaseLocked forgets the timer's stop before calling it. Its panic
@@ -1423,7 +1476,7 @@ func (s *session) unpausedLocked() error {
 	}
 	s.paused = false
 	s.pausedFlag.Store(false)
-	s.relSent, s.relFired = false, false
+	s.relSent, s.relFired, s.pauseOrigin = false, false, 0
 	return nil
 }
 
@@ -1514,22 +1567,43 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 	defer s.recoverCall("resume", &err)
 	l := s.hold()
 	defer l.release()
-	l.lock()
-	if err := s.callableLocked(); err != nil {
+	// A sink that answers after another took its place (detach, a replacement)
+	// resumes nothing: the pause stands, and the resume decides again from what
+	// is current now (B782).
+	var refused *output
+	for {
+		l.lock()
+		if err := s.callableLocked(); err != nil {
+			l.unlock()
+			return 0, err
+		}
+		// A known fault must never release the sink's pause, even briefly:
+		// buffered frames may play, and a draining sink can refuse re-pause.
+		if s.fault != nil {
+			return 0, errors.New(s.fault.Detail)
+		}
+		// A cleanup that was never confirmed fences the device: nothing is
+		// resumed or opened again in this session (B782).
+		if s.releaseErr != nil {
+			return 0, s.releaseErr
+		}
+		out := s.cur
+		if out != nil && (out.drained || out.closed || out == refused) {
+			out = nil
+		}
 		l.unlock()
-		return 0, err
-	}
-	// A known fault must never release the sink's pause, even briefly:
-	// buffered frames may play, and a draining sink can refuse re-pause.
-	if s.fault != nil {
-		return 0, errors.New(s.fault.Detail)
-	}
-	out, between := s.cur, s.between
-	if out != nil && (out.drained || out.closed) {
-		out = nil
-	}
-	l.unlock()
-	if out != nil {
+		if out == nil {
+			s.b.resumeLooked()
+			l.lock()
+			// A sink the producer made current since that read (an adoption into
+			// the pause) is resumed as the current one; one that refused for
+			// playing out is not asked again (B782).
+			if c := s.cur; c != nil && c != refused && !c.drained && !c.closed {
+				l.unlock()
+				continue
+			}
+			break
+		}
 		released := out.position().State == alsapcm.SinkReleased
 		err := s.call(ctx, func() error {
 			// Asked here, where the command runs, which can be after a Stop
@@ -1547,6 +1621,14 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 		}
 		if err == nil {
 			l.lock()
+			if s.ctx.Err() != nil || s.releasedLocked() {
+				l.unlock()
+				return 0, errReleased
+			}
+			if s.cur != out || out.drained || out.closed {
+				l.unlock()
+				continue
+			}
 			if err := s.unpausedLocked(); err != nil {
 				l.unlock()
 				// The sink has already resumed, but the session cannot. Put
@@ -1584,9 +1666,10 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 		if !(st == alsapcm.SinkDraining && alsapcm.ReasonOf(err) == alsapcm.ReasonBadState) && st != alsapcm.SinkStopped {
 			return 0, resumeError(err)
 		}
+		refused = out
 	}
+	between := s.between
 	if between == nil {
-		l.lock()
 		if err := s.unpausedLocked(); err != nil {
 			return 0, err
 		}
@@ -1601,7 +1684,6 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 	// runs (s.wg), joined by its release, which is never acknowledged while
 	// a node this open holds is open: until the check after open answers no
 	// sink exists to close the node with the session's life.
-	l.lock()
 	if err := s.callableLocked(); err != nil {
 		l.unlock()
 		return 0, err
@@ -1626,7 +1708,9 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 			return 0, err
 		}
 	}
-	if between.stale || between.dropped || s.between != between {
+	if h := s.handed; between.stale || between.dropped || s.between != between || h != nil && h.occurrence == between.id && !h.closed {
+		// Nothing to open, or its open already handed over to the producer,
+		// which takes it once (B782): the resume is served as it stands.
 		if err := s.unpausedLocked(); err != nil {
 			return 0, err
 		}
@@ -1636,6 +1720,7 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 		return engine.ResumeContinued, nil
 	}
 	between.claimed = true
+	s.closing++ // the open's claim of the device (B782), the producer's once handed
 	s.wg.Add(1)
 	l.unlock()
 	defer s.wg.Done()
@@ -1643,6 +1728,10 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 	defer stop()
 	next, err := s.openOutput(cctx, between)
 	if err != nil {
+		l.lock()
+		s.closing--
+		l.unlock()
+		wake(s.wakeR)
 		if errors.Is(err, errReleased) {
 			return 0, errReleased
 		}
@@ -1674,14 +1763,14 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 		// Released while the sink opened: it is closed at once, never written
 		// to, and nothing is handed to the producer (B674 round 3).
 		l.unlock()
-		s.closeOutput(next)
+		s.closeClaimed(next)
 		s.b.fenced("adopt")
 		return 0, errReleased
 	}
 	if s.between != between || between.dropped {
 		between.claimed = false
 		l.unlock()
-		s.closeOutput(next)
+		s.closeClaimed(next)
 		l.lock()
 		if err := s.unpausedLocked(); err != nil {
 			return 0, err
@@ -1693,7 +1782,7 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 	if err := s.unpausedLocked(); err != nil {
 		between.claimed = false
 		l.unlock()
-		s.closeOutput(next)
+		s.closeClaimed(next)
 		return 0, err
 	}
 	// The claim stays with the sink handed to the producer, whose adoption and
