@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/updater"
 	"github.com/acoseac/1-bit-bridge/internal/version"
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -122,6 +125,28 @@ func ddOther(t *testing.T, d2 string, withDB bool) {
 	}
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// ddMakeLink is os.Symlink, which a test stands in for to answer a link's
+// creation.
+var ddMakeLink = os.Symlink
+
+// ddLink makes link a symbolic link to target, skipping only where Windows
+// refuses this user the privilege (ERROR_PRIVILEGE_NOT_HELD, 1314), and
+// requires a link there to target, its folder another than target's.
+func ddLink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := ddMakeLink(target, link); err != nil {
+		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+			t.Skipf("this user may not make a symbolic link here: %v", err)
+		}
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(link)
+	got, rerr := os.Readlink(link)
+	if err != nil || fi.Mode()&fs.ModeSymlink == 0 || rerr != nil || got != target || filepath.Dir(link) == filepath.Dir(target) {
+		t.Fatalf("%s is no link to %s in another folder: %v, %v, %q", link, target, err, rerr, got)
 	}
 }
 
@@ -283,12 +308,15 @@ func ddStalled(t *testing.T, b ddBaseline, stop bool, want string) {
 	t.Helper()
 	entered, release, ended, finished := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var in, out sync.Once
+	var same atomic.Int32
 	t.Cleanup(backup.SetRestoreReadHookForTest(func(step, at string) {
 		switch {
 		case step != ddLookupStep:
 		case at == "begin":
 			in.Do(func() { close(entered) })
 			<-release
+		case at == "same":
+			same.Add(1)
 		case at == "end":
 			out.Do(func() { close(ended) })
 		}
@@ -316,6 +344,9 @@ func ddStalled(t *testing.T, b ddBaseline, stop bool, want string) {
 			case <-time.After(30 * time.Second):
 				t.Errorf("%s did not end within 30 s of the lookup's release", what)
 			}
+		}
+		if got := same.Load(); got != 1 {
+			t.Errorf("the lookup let go found the locked data dir selected %d times, want once, late", got)
 		}
 		b.require(t, "once the lookup was let go")
 	})
@@ -371,10 +402,7 @@ func TestRestoreEffectiveDataDir(t *testing.T) {
 	t.Run("a relative D2 from the live config's name", func(t *testing.T) {
 		i := ddNew(t, "conf/bridge.yaml")
 		// A link at the name to a file a folder deeper: two folders, two answers.
-		file := filepath.Join(ddMkdir(t, filepath.Join(i.base, "real", "deeper")), "bridge.yaml")
-		if err := os.Symlink(file, i.cfg); err != nil && runtime.GOOS != "windows" {
-			t.Fatal(err)
-		}
+		ddLink(t, filepath.Join(ddMkdir(t, filepath.Join(i.base, "real", "deeper")), "bridge.yaml"), i.cfg)
 		i.capture(t, i.yaml("dataDir: d2rel\n", "captured"), true, i.d1)
 		mismatch(t, i, filepath.Join(i.base, "conf", "d2rel"), i.snap)
 	})
@@ -509,13 +537,19 @@ func TestRestoreEffectiveDataDir(t *testing.T) {
 	const sentinel = "b1167-sentinel-c0ffee"
 	for _, c := range []struct{ name, line string }{
 		{"an empty config", ""},
-		{"a dataDir that does not decode", "dataDir: [" + sentinel + "]\n"},
+		{"a dataDir that does not decode", "dataDir: *" + sentinel + "\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			i := ddNew(t, "conf/bridge.yaml")
 			captured := ""
 			if c.line != "" {
 				captured = i.yaml(c.line, "captured")
+				var doc struct {
+					DataDir string `yaml:"dataDir"`
+				}
+				if err := yaml.Unmarshal([]byte(captured), &doc); err == nil || !strings.Contains(err.Error(), sentinel) {
+					t.Fatalf("the raw decoder's error does not quote the sentinel, so the row shows nothing: %v", err)
+				}
 			}
 			i.capture(t, captured, true, i.d1)
 			b := ddArm(t, i, filepath.Join(i.base, "d2"))
@@ -541,9 +575,8 @@ func TestRestoreEffectiveDataDir(t *testing.T) {
 				verifyCmdLockWait = 50 * time.Millisecond
 			}
 			i := ddNew(t, "conf/bridge.yaml")
-			d2 := filepath.Join(i.base, "d2")
-			i.capture(t, i.yaml("dataDir: "+d2+"\n", "captured"), true, i.d1)
-			ddStalled(t, ddArm(t, i, d2), c.stop, c.want)
+			i.capture(t, i.yaml("dataDir: "+i.d1+"\n", "captured"), true, i.d1)
+			ddStalled(t, ddArm(t, i, filepath.Join(i.base, "d2")), c.stop, c.want)
 		})
 	}
 }

@@ -52,7 +52,11 @@ func lookUpDataDir(ctx context.Context, wait time.Duration, snap string, dst Tar
 	go func() {
 		defer readStep(dataDirLookupStep, "end")
 		readStep(dataDirLookupStep, "begin")
-		out <- compareDataDir(dst, data)
+		err := compareDataDir(dst, data)
+		if err == nil {
+			readStep(dataDirLookupStep, "same")
+		}
+		out <- err
 	}()
 	err, answered := awaitSourceWorker(ctx, wait, out)
 	switch stopped := ctx.Err(); {
@@ -64,6 +68,10 @@ func lookUpDataDir(ctx context.Context, wait time.Duration, snap string, dst Tar
 	}
 	return err
 }
+
+// dirStillIs is fsutil.DirStillIs, which a test stands in for to answer the
+// locked spelling's check with an error of its own.
+var dirStillIs = fsutil.DirStillIs
 
 // compareDataDir is the lookup's work: the data directory data, the
 // snapshot's bridge.yaml, selects at dst.BridgeYAML's name in this process's
@@ -79,7 +87,7 @@ func compareDataDir(dst Targets, data []byte) error {
 	if err != nil {
 		return fmt.Errorf("the snapshot's bridge.yaml could not be read for the data directory it selects: %w; nothing was restored", err)
 	}
-	if err := fsutil.DirStillIs(dst.DataDir, dst.DataDirID); err != nil {
+	if err := dirStillIs(dst.DataDir, dst.DataDirID); err != nil {
 		return fmt.Errorf("the data directory %q is no longer the directory this restore locked: %w; nothing was restored", dst.DataDir, err)
 	}
 	switch err := fsutil.DirStillIs(selected, dst.DataDirID); {

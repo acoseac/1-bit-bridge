@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/backup"
+	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
@@ -147,6 +148,11 @@ func TestBridgeRestoreAsksTheMarkerAgainstTheLockBeforeItsPrompt(t *testing.T) {
 			args := []string{"--config", cfgB, named}
 			if !tc.held {
 				args = []string{"--config", cfgB, "--yes", named}
+				// A's snapshot selects B's data dir under this override alone (B1167).
+				t.Setenv("BRIDGE_DATA_DIR", dataB)
+				if sel, err := config.DataDirIn(readFileT(t, filepath.Join(snapA, "bridge.yaml")), cfgB); err != nil || sel != dataB {
+					t.Errorf("A's snapshot config selects %q (%v) in the restore's environment, want B's %q", sel, err, dataB)
+				}
 			}
 			code := restoreCmd(context.Background(), args, strings.NewReader(""), &stdout, &stderr)
 			if tc.held {

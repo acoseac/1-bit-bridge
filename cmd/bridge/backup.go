@@ -588,7 +588,12 @@ func restoreCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	// prompt (backlog B1167): through a link repointed meanwhile the restore
 	// would hold, read and write another directory whose lock it does not
 	// hold. Asked before anything of the destination is made through it.
-	if err := fsutil.DirStillIs(cfg.DataDir, lockedID); err != nil {
+	err = probeStep(probeAsked, "begin", nil)
+	if err == nil {
+		err = fsutil.DirStillIs(cfg.DataDir, lockedID)
+	}
+	_ = probeStep(probeAsked, "end", nil)
+	if err != nil {
 		fmt.Fprintf(stderr, "restore: the data directory %q is no longer the directory this restore locked (%v). Nothing was restored. Keep the bridge stopped, make the path lead to that directory again, and run this again.\n", cfg.DataDir, err)
 		return 1
 	}

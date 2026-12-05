@@ -389,7 +389,9 @@ func readStopped(snap, verb, name, staging string, gaveUp bool, why error) error
 // read's step ("stage bridge.db") and where the worker is: "begin" before the
 // read, "opened" once a stage's source is open, "made" once its staging file
 // is made, "staged" once that holds its bytes, "answered" once the read has
-// returned, and "end" once its answer is taken or dropped.
+// returned, and "end" once its answer is taken or dropped; the data
+// directory's lookup also runs it at "same" once it found the snapshot's
+// bridge.yaml selecting the locked directory, before "end".
 var restoreReadHook atomic.Pointer[func(step, at string)]
 
 // SetRestoreReadHookForTest installs restoreReadHook's hook and returns the

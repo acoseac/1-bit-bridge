@@ -219,6 +219,7 @@ func lockServeDataDirWith(dataDir string, try func(*os.File) error) (release fun
 	if err := try(f); err != nil {
 		_ = f.Close()
 		if errors.Is(err, fsutil.ErrLocked) {
+			_ = probeStep("lock", "held", nil)
 			return release, &serveDataDirHeldError{dataDir: dataDir, pid: recordedServePID(dataDir)}
 		}
 		return release, &dataDirUnlockedError{lockPath: lockPath, noLocks: fsutil.KeepsNoLocks(err), err: err}
@@ -352,11 +353,18 @@ func holdDataDirIdentified(cfgFile, dataDir, cmd string, stderr io.Writer, id *o
 		}, false, true
 	}
 	if id != nil {
-		*id, _ = fsutil.DirIdentity(dataDir)
+		if probeStep(probeBeforeLock, "begin", nil) == nil {
+			*id, _ = fsutil.DirIdentity(dataDir)
+		}
+		_ = probeStep(probeBeforeLock, "end", nil)
+		_ = probeStep("lock", "open", nil)
 	}
 	release, err := lockServeDataDir(dataDir)
-	if id != nil && *id != nil && fsutil.DirStillIs(dataDir, *id) != nil {
-		*id = nil
+	if id != nil && *id != nil {
+		if probeStep(probeLocked, "begin", nil) != nil || fsutil.DirStillIs(dataDir, *id) != nil {
+			*id = nil
+		}
+		_ = probeStep(probeLocked, "end", nil)
 	}
 	if err == nil {
 		return release, false, false

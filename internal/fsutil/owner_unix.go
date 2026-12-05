@@ -363,6 +363,36 @@ func precreate(path string, perm os.FileMode, dst string) error {
 	return nil
 }
 
+// SimulateRootInForTest is SimulateRootForTest whose owner lookups and whose
+// chown are handed to the test as well: owner with the root an owner is looked
+// up through (nil for a lookup by path) and the name it is looked up for,
+// chown with the file given away, its name and the owner asked for, chown's answer the chown's
+// error. Tests only.
+func SimulateRootInForTest(uid, gid int, owner func(r *os.Root, dst string), chown func(f *os.File, dst string, uid, gid int) error) (restore func()) {
+	_, restoreRoot := SimulateRootForTest(uid, gid)
+	s := *activeOwnerSeams.Load()
+	byPath, lookup, give := s.target, s.targetIn, s.chown
+	s.target = func(dst string) (fileOwner, error) {
+		owner(nil, dst)
+		return byPath(dst)
+	}
+	s.targetIn = func(r *os.Root, dst string) (fileOwner, error) {
+		owner(r, dst)
+		return lookup(r, dst)
+	}
+	s.chown = func(f *os.File, dst string, o fileOwner) error {
+		if err := chown(f, dst, o.uid, o.gid); err != nil {
+			return err
+		}
+		return give(f, dst, o)
+	}
+	prev := activeOwnerSeams.Swap(&s)
+	return func() {
+		activeOwnerSeams.Store(prev)
+		restoreRoot()
+	}
+}
+
 // SimulateRootForTest makes KeepOwner, Precreate and the directory helpers
 // act as a process running as root that finds uid:gid as the owner of every
 // destination and every new directory, and records each change it would
