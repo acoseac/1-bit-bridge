@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -2060,4 +2061,229 @@ func TestEachRunnersTopologyCheckIsItsOwn(t *testing.T) {
 	default:
 		t.Error("the stand-in was never asked")
 	}
+}
+
+// TestConsoleDoctorLoadsRestoredConfigBytes (backlog B1172): the doctor's load
+// of its config validates the bytes its work is keyed by. A load reads
+// revision A, begins the probes of A's two roots and keys its work by A's
+// bytes; at the clock read that admits that work, before its worker starts,
+// the file becomes B, whose one root holds every validation that sees it. The
+// first load answers A, its roots in their order, and only the load keyed by
+// B's bytes meets B's root. With A restored byte for byte, past the first
+// work's bound and while B's load is still held, the console's doctor loads
+// the path, and its topology check, a stand-in refusing A's ordered roots
+// alone, fails with its marker. Before, the worker read the file again and
+// validated B under A's key, and the console's run joined it: config-file
+// failed as a load that had not finished, and no topology was checked.
+func TestConsoleDoctorLoadsRestoredConfigBytes(t *testing.T) {
+	var inherited []string
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(strings.ToUpper(name), "BRIDGE_") {
+			inherited = append(inherited, name)
+		}
+	}
+	unsetBridgeEnv(t, inherited...)
+	base, err := filepath.Abs(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := mkRoots(t, base, "Music", "Jazz", "Held")
+	path, data := filepath.Join(base, "bridge.yaml"), filepath.Join(base, "data")
+	writeRootsConfig(t, path, data, "", roots[0], roots[1])
+	bytesA, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aRoots, err := config.LibraryRootsOf(path, bytesA)
+	if err != nil || !slices.Equal(aRoots, roots[:2]) {
+		t.Fatalf("revision A names the roots %q (%v), want %q in that order", aRoots, err, roots[:2])
+	}
+	// late is a wait's real failure deadline, short of the test binary's.
+	late := func() <-chan time.Time {
+		if at := serveGiveUpTime(t); !at.IsZero() && time.Until(at) < doctorRootsDeadline {
+			return firesAt(at)
+		}
+		return time.After(doctorRootsDeadline)
+	}
+	await := func(what string, c <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-c:
+		case <-late():
+			t.Fatalf("%s did not come before its deadline", what)
+		}
+	}
+	// A hold lets go at its deadline too, and says so to the test's goroutine.
+	holdErrs := make(chan string, 8)
+	t.Cleanup(func() {
+		for len(holdErrs) > 0 {
+			t.Error(<-holdErrs)
+		}
+	})
+	hold := func(what string, open <-chan struct{}) {
+		select {
+		case <-open:
+		case <-late():
+			select {
+			case holdErrs <- what + " was never let go":
+			default:
+			}
+		}
+	}
+	clockIn, clockOpen, bOpen := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var clockOnce, bOnce sync.Once
+	openClock := func() { clockOnce.Do(func() { close(clockOpen) }) }
+	openGates := func() { openClock(); bOnce.Do(func() { close(bOpen) }) }
+	var now atomic.Int64
+	now.Store(time.Unix(1_800_000_000, 0).UnixNano())
+	var gate atomic.Pointer[func()]
+	p := doctor.NewRootProbesForTest(doctorAnsweringBound, nil, nil)
+	p.SetClockForTest(func() time.Time {
+		if g := gate.Swap(nil); g != nil {
+			(*g)()
+		}
+		return time.Unix(0, now.Load())
+	}, (&heldClock{}).timer)
+	const marker = "the stand-in refuses the restored roots"
+	p.SetTopologyForTest(func(rs []string) error {
+		if slices.Equal(rs, aRoots) {
+			return errors.New(marker)
+		}
+		return nil
+	})
+	var bEntries, bHeld atomic.Int32
+	bEntered := make(chan struct{}, 8)
+	t.Cleanup(config.SetRootContainmentForTest(func(candidate string, rs []string) string {
+		if slices.Contains(rs, roots[2]) {
+			bEntries.Add(1)
+			bHeld.Add(1)
+			bEntered <- struct{}{}
+			hold("a validation of B's root", bOpen)
+			bHeld.Add(-1)
+		}
+		return fsutil.IsUnderAny(candidate, rs)
+	}))
+	t.Cleanup(func() {
+		openGates()
+		if !p.DrainForTest(30 * time.Second) {
+			t.Error("a work was still out 30s after every gate opened")
+		}
+	})
+	type loaded struct {
+		cfg        *config.Config
+		unfinished []string
+		err        error
+	}
+	first := make(chan loaded, 1)
+	run := p.BeginRun()
+	run.BeginRoots(aRoots)
+	arm := func() { close(clockIn); hold("the clock read that admits the first load's work", clockOpen) }
+	gate.Store(&arm)
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	done1 := make(chan struct{})
+	drainLoopOnCleanup(t, cancel1, done1, "the first load")
+	t.Cleanup(openGates)
+	go func() {
+		defer close(done1)
+		cfg, unfinished, err := loadDoctorConfig(ctx1, run, path)
+		first <- loaded{cfg, unfinished, err}
+	}()
+	await("the clock read that admits the first load's work", clockIn)
+	writeRootsConfig(t, path, data, "upscale:\n  variantsDir: "+yamlQuoted(filepath.Join(base, "variants"))+"\n", roots[2])
+	openClock()
+	var got loaded
+	enteredB := false
+	select {
+	case got = <-first:
+	case <-bEntered:
+		enteredB = true
+		cancel1()
+		await("the first load, stopped", done1)
+		got = <-first
+	case <-late():
+		t.Fatal("the first load neither answered nor met B's root before its deadline")
+	}
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	done2 := make(chan struct{})
+	drainLoopOnCleanup(t, cancel2, done2, "the load of B")
+	t.Cleanup(openGates)
+	run2 := p.BeginRun()
+	go func() {
+		defer close(done2)
+		loadDoctorConfig(ctx2, run2, path)
+	}()
+	await("a validation of B's root by the load of B", bEntered)
+	cancel2()
+	await("the load of B, stopped", done2)
+	if err := os.WriteFile(path, bytesA, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now.Add(int64(doctorAnsweringBound + time.Second))
+	lines, _ := consoleRun(t, context.Background(), adminDoctorRunnerWith(path, nil, nil, servingDACHost(hostTrees, nil), hostLogs(), p))
+	cf := lines["config-file"]
+	nested, hasNested := lines["nested-root-links"]
+	var firstRoots []string
+	if got.cfg != nil {
+		firstRoots = got.cfg.LibraryRoots
+	}
+	t.Logf("the first load: met B's root first %v, roots %q, unfinished %q, error %v", enteredB, firstRoots, got.unfinished, got.err)
+	t.Logf("validations of B's root: %d begun, %d held at the console's run", bEntries.Load(), bHeld.Load())
+	t.Logf("config-file: %+v", cf)
+	if hasNested {
+		t.Logf("nested-root-links: %+v", nested)
+	} else {
+		t.Log("nested-root-links: absent")
+	}
+	if bHeld.Load() == 0 {
+		t.Error("no load of B was held at the console's run")
+	}
+	if enteredB || got.err != nil || !slices.Equal(firstRoots, aRoots) || bEntries.Load() != 1 ||
+		cf.Status != "ok" || cf.Summary != path || nested.Status != "fail" || nested.Summary != marker {
+		t.Error("restored A must load and report its topology")
+	}
+}
+
+// TestDoctorConfigReadErrors (backlog B1172): the doctor reads its config once,
+// through the reader config.Load reads with, before it begins any work. A link
+// to no file is refused naming the link and what to do, with both of its
+// causes, and the runner's clock is not read again, so no work was admitted;
+// an empty file is read, and refused by the decoder as one that holds nothing.
+func TestDoctorConfigReadErrors(t *testing.T) {
+	runOf := func() (*doctor.ProbeRun, *atomic.Int32) {
+		p := doctor.NewRootProbesForTest(doctorAnsweringBound, nil, nil)
+		reads := new(atomic.Int32)
+		p.SetClockForTest(func() time.Time { reads.Add(1); return time.Unix(1_800_000_000, 0) }, (&heldClock{}).timer)
+		run := p.BeginRun()
+		reads.Store(0)
+		return run, reads
+	}
+	t.Run("a link to no file", func(t *testing.T) {
+		base := t.TempDir()
+		link := filepath.Join(base, "bridge.yaml")
+		if err := os.Symlink(filepath.Join(base, "gone.yaml"), link); err != nil {
+			t.Skipf("not verified on this platform: no symbolic link could be made (%v)", err)
+		}
+		run, reads := runOf()
+		cfg, unfinished, err := loadDoctorConfig(context.Background(), run, link)
+		if cfg != nil || unfinished != nil || err == nil || !strings.Contains(err.Error(), link) ||
+			!strings.Contains(err.Error(), "point the link at the config file") ||
+			!errors.Is(err, fs.ErrNotExist) || !errors.Is(err, fsutil.ErrDanglingLink) {
+			t.Errorf("a link to no file loaded as %v, %q, %v; want its refusal naming %s, what to do and both causes", cfg, unfinished, err, link)
+		}
+		if n := reads.Load(); n != 0 {
+			t.Errorf("a config that could not be read admitted a work: the runner's clock was read %d times after the run began", n)
+		}
+	})
+	t.Run("an empty file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "bridge.yaml")
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run, _ := runOf()
+		cfg, unfinished, err := loadDoctorConfig(context.Background(), run, path)
+		var refused *config.RefusedError
+		if cfg != nil || unfinished != nil || !errors.As(err, &refused) || !errors.Is(err, io.EOF) {
+			t.Errorf("an empty file loaded as %v, %q, %v; want the decoder's refusal of a file that holds nothing", cfg, unfinished, err)
+		}
+	})
 }

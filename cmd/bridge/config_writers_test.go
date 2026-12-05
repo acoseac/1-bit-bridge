@@ -1322,6 +1322,14 @@ func statsInItsTurn(cfgPath string) {
 	_ = cfg.Save(l)
 }
 
+func readsItsBytesInItsTurn(cfgPath string) {
+	l, _ := config.LockFile(cfgPath)
+	defer l.Unlock()
+	cfg, _ := l.LoadFound()
+	_, _ = config.ReadConfigBytes(cfgPath)
+	_ = cfg.Save(l)
+}
+
 func decidesOnWhatItsTurnFound(cfgPath string) {
 	cfg, _ := config.Load(cfgPath)
 	l, _ := config.LockFile(cfgPath)
@@ -1770,6 +1778,7 @@ func reassignsItsNilCheckedTurnInAClosure(cfgPath string, cfg *config.Config, as
 		"x/x.go:readsBeforeItsLock":             "config.LockFile",
 		"x/x.go:readsAgainInItsTurn":            "config.LockFile",
 		"x/x.go:statsInItsTurn":                 "config.LockFile",
+		"x/x.go:readsItsBytesInItsTurn":         "config.LockFile",
 		"x/x.go:decidesOnWhatItsTurnFound":      "config.LockFile",
 		"x/x.go:savesOnlyWhereItsTurnFoundNone": "config.LockFile",
 
@@ -1871,6 +1880,7 @@ func reassignsItsNilCheckedTurnInAClosure(cfgPath string, cfg *config.Config, as
 		"x/x.go:readsBeforeItsLock saves the config without deciding on what its turn of config.LockFile found",
 		"x/x.go:readsAgainInItsTurn reads the config in its turn of config.LockFile through something other than the turn",
 		"x/x.go:statsInItsTurn reads the config in its turn of config.LockFile through something other than the turn",
+		"x/x.go:readsItsBytesInItsTurn reads the config in its turn of config.LockFile through something other than the turn",
 		"x/x.go:discardsWhatItsTurnFound saves a config not derived from what its turn of config.LockFile found",
 		"x/x.go:keepsWhatItsTurnFoundAside saves a config not derived from what its turn of config.LockFile found",
 		"x/x.go:checksWhatItsTurnFoundAndSavesItsOwn saves a config not derived from what its turn of config.LockFile found",
