@@ -531,6 +531,16 @@ func (s *session) transition(o *occ) bool {
 			if !s.waitWake(judged) {
 				return false
 			}
+		case s.releaseErr != nil || s.fault != nil:
+			// A cleanup never confirmed, or a fault, ends the session before
+			// anything more is claimed or opened (B782): its first fault, else
+			// the cleanup's.
+			if s.fault == nil {
+				s.fault = &engine.Fault{Reason: faultReason(s.releaseErr), Detail: s.releaseErr.Error()}
+			}
+			l.unlock()
+			wake(s.wakeR)
+			return false
 		default:
 			// The open claims the device from here: a pause holding no device
 			// reports its release only once the claim is current or closed (B782).
