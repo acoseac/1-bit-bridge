@@ -666,7 +666,10 @@ func asWrittenOrAsGiven(p string) string {
 }
 
 // loadDoctorConfig is the doctor's load of the config at path (backlog B650):
-// config.Load as a work of run's runner, waited for as a probe of a library
+// its bytes, read once before any work (config.ReadConfigBytes), a read that
+// fails answered at once, then loaded as a work of run's runner keyed by those
+// bytes (config.LoadBytes), so it validates the bytes it is keyed by, never a
+// revision written since (backlog B1172), waited for as a probe of a library
 // root is, since its validation of upscale.variantsDir and upscale.tempDir
 // resolves each root, and a root whose mount does not answer holds it in the
 // kernel with no end, before any check has run. The roots the file names,
@@ -676,20 +679,21 @@ func asWrittenOrAsGiven(p string) string {
 // no answer, err is a *doctor.UnfinishedLoadError and unfinished is those
 // roots; it is nil otherwise.
 func loadDoctorConfig(ctx context.Context, run *doctor.ProbeRun, path string) (cfg *config.Config, unfinished []string, err error) {
-	data, readErr := os.ReadFile(path)
+	data, err := config.ReadConfigBytes(path)
+	if err != nil {
+		return nil, nil, err
+	}
 	var roots []string
-	if readErr == nil {
-		if named, rootsErr := config.LibraryRootsOf(path, data); rootsErr == nil {
-			roots = named
-			run.BeginRoots(roots)
-		}
+	if named, rootsErr := config.LibraryRootsOf(path, data); rootsErr == nil {
+		roots = named
+		run.BeginRoots(roots)
 	}
 	type loaded struct {
 		cfg *config.Config
 		err error
 	}
 	got, wait := doctor.Bounded(ctx, run, doctorConfigKey(path, data), func() loaded {
-		cfg, err := config.Load(path)
+		cfg, err := config.LoadBytes(path, data)
 		return loaded{cfg, err}
 	})
 	if !wait.Answered() {
