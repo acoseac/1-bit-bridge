@@ -90,6 +90,9 @@ func probeDataDir(ctx context.Context, phase, path string, read func() (os.FileI
 	select {
 	case a = <-out:
 		_ = probeStep(phase, "receipt")
+		if ctx.Err() != nil {
+			a.err = fmt.Errorf("stopped as it answered: %w", context.Cause(ctx))
+		}
 	case <-ctx.Done():
 		a.err = fmt.Errorf("stopped before it answered: %w", context.Cause(ctx))
 	case <-timer.C:
