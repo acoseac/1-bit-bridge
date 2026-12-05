@@ -41,6 +41,10 @@ const (
 	ddMismatch = "restore: the locked data directory is %q, but the snapshot config selects %q. Nothing was restored. Keep the bridge stopped and retry with a snapshot whose config selects the locked directory.\n"
 )
 
+// ddSeal is a discard seal as the bridge's own marker writer writes it: one
+// completion takes, writing player-initialized beside it where that is absent.
+const ddSeal = "{\"version\":1}\n"
+
 // ddInstall is TestRestoreEffectiveDataDir's install: seedRestorableInstall's,
 // its data dir d1 (base/data) holding its track, a live config at cfg, and a
 // snapshot outside the data dir at snap whose bridge.yaml holds captured.
@@ -643,7 +647,7 @@ func TestRestoreEffectiveDataDir(t *testing.T) {
 		i := ddNew(t, "conf/bridge.yaml")
 		d2 := filepath.Join(i.base, "d2")
 		i.capture(t, i.yaml(ddDataDir(d2), "captured"), false, i.d1)
-		ddWrite(t, filepath.Join(i.d1, "player-floor-discarded.json"), `{"version":2,"sealed":true}`)
+		ddWrite(t, filepath.Join(i.d1, "player-floor-discarded.json"), ddSeal)
 		if _, err := os.Lstat(filepath.Join(i.d1, "player-initialized")); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("the seal's second record is there before the restore: %v", err)
 		}
@@ -653,7 +657,7 @@ func TestRestoreEffectiveDataDir(t *testing.T) {
 		i := ddNew(t, "conf/bridge.yaml")
 		d2 := filepath.Join(i.base, "d2")
 		i.capture(t, i.yaml(ddDataDir(d2), "captured"), true, i.d1)
-		ddWrite(t, filepath.Join(i.d1, "player-floor-discarded.json"), `{"version":2,"sealed":true}`)
+		ddWrite(t, filepath.Join(i.d1, "player-floor-discarded.json"), ddSeal)
 		snap := filepath.Join(ddMkdir(t, filepath.Join(i.d1, "backups")), "snap")
 		if err := os.Rename(i.snap, snap); err != nil {
 			t.Fatal(err)
