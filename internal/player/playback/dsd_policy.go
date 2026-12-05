@@ -941,6 +941,24 @@ func (s *session) judgeDSDStep(next *dsdSet) (revoke []string, replan []*occ, re
 
 var errReplanned = errors.New("player backend: the occurrence is being handed off again")
 
+// errUnjudged is an activation refused by a set published since its read of
+// the policy that no reconciliation has judged the occurrence by yet, while
+// that set plays the rate (awaitsReplanLocked; B782): the producer lets the
+// adopted output go unwritten and waits for the hand-off (awaitReplan). Its
+// words are the activation's refusal, which that wait's bound answers.
+var errUnjudged = errors.New("the effective DSD set no longer plays this occurrence's plan")
+
+// awaitsReplanLocked reports whether o, a non-leading successor claimed for
+// its activation with none of its frames written, refused by cur under
+// verdict v, is one cur's reconciliation will hand off again: cur computed
+// and playing o's rate, v a re-plan of o's facts, and an engine that takes
+// a re-plan (B782). s.mu is held.
+func (s *session) awaitsReplanLocked(o *occ, cur *dsdSet, v policy.Verdict) bool {
+	_, replans := s.ev.(engine.ReplanEvents)
+	return replans && v.Action == policy.Replan && cur.computed && plays(cur.set.At(o.policyPlan.BitRate).Plan) &&
+		o.claimed && !o.leading && o.written == 0
+}
+
 // checkDSDActivation is a native, DoP or converted occurrence's check as its
 // sink is about to write to the DAC (the design's section 3.5: every
 // activation reads the policy): the policy read afresh, which reconciles a
@@ -955,6 +973,9 @@ var errReplanned = errors.New("player backend: the occurrence is being handed of
 // to the DAC (round 4). A refresh that publishes after the check judges the
 // occurrence as reconciliation judges any. Never a fallback: an occurrence
 // the set published now does not keep is refused, never played another way.
+// One that set plays its rate under another plan, published and not yet
+// reconciled, is refused errUnjudged (B782): its reconciliation hands it off
+// again, and the activation marks nothing.
 func (s *session) checkDSDActivation(o *occ) error {
 	if _, err := s.b.refreshDSD("an activation"); err != nil {
 		return err
@@ -972,9 +993,15 @@ func (s *session) checkDSDActivation(o *occ) error {
 	case o.stale || o.dropped || o.admitted == nil:
 	case o.admitted == cur:
 		return nil
-	case policy.Reconcile(cur.set, s.occurrenceFactsLocked(o)).Action == policy.Keep:
-		o.admitted = cur
-		return nil
+	default:
+		v := policy.Reconcile(cur.set, s.occurrenceFactsLocked(o))
+		if v.Action == policy.Keep {
+			o.admitted = cur
+			return nil
+		}
+		if s.awaitsReplanLocked(o, cur, v) {
+			return errUnjudged
+		}
 	}
 	return errors.New("the effective DSD set no longer plays this occurrence's plan")
 }

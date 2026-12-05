@@ -2862,6 +2862,9 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			t.Fatalf("a Play at the wait: %v", err)
 		}
 		r.await("the resume", func() bool { return r.eng.Snapshot().State() == engine.Playing })
+		if r.count(fmt.Sprintf("opened:%d:88200:DSD_U32_BE:", r.old.Load())) != 1 {
+			t.Fatalf("the old successor's open was not native DSD64: %v", r.records())
+		}
 		r.closedUnwritten("past a Pause and a Play at the wait, its judgment held")
 		r.gPub.Load().open()
 		r.playsFresh(88200)
@@ -3185,7 +3188,7 @@ func (r *b782Rig) playsFresh(hz int) {
 	if s.LastStop().Reason != engine.ReasonEndOfQueue || len(s.Faults()) != 0 || len(s.Skips()) != 0 {
 		r.t.Fatalf("stopped %+v, faults %+v, skips %+v; want the queue's end alone", s.LastStop(), s.Faults(), s.Skips())
 	}
-	if fresh == 0 || !r.has(fmt.Sprintf("replan:%d", old)) || r.count(fmt.Sprintf("opened:%d:", old)) != 1 || r.has(fmt.Sprintf("installed:%d", old)) ||
+	if fresh == 0 || !r.has(fmt.Sprintf("replan:%d", old)) || !r.has(fmt.Sprintf("returned:%d:<nil>", fresh)) || r.count(fmt.Sprintf("opened:%d:", old)) != 1 || r.has(fmt.Sprintf("installed:%d", old)) ||
 		r.count(fmt.Sprintf("installed:%d", fresh)) != 1 || r.count(fmt.Sprintf("audible:%d", fresh)) != 1 || r.count(fmt.Sprintf("opened:%d:%d:S24_3LE:24", fresh, hz)) != 1 {
 		r.t.Fatalf("records %v; want %d handed off again, opened once and installed nowhere, and %d alone installed and heard once, at %d Hz and 24 bits", r.records(), old, fresh, hz)
 	}
@@ -3337,7 +3340,11 @@ func (w b782Backend) Prepare(ctx context.Context, s engine.SessionID, after engi
 			w.r.hold(&w.r.gPrep, "prepare")
 		}
 	}
-	return w.Backend.Prepare(ctx, s, after, next)
+	err := w.Backend.Prepare(ctx, s, after, next)
+	if next != nil {
+		w.r.add(fmt.Sprintf("returned:%d:%v", next.ID, err))
+	}
+	return err
 }
 
 func (w b782Backend) Release(ctx context.Context, s engine.SessionID) error {

@@ -593,6 +593,8 @@ func (s *session) transition(o *occ) bool {
 				return false
 			case revoked:
 				return s.openFailed(o, err)
+			case errors.Is(err, errUnjudged):
+				return s.awaitReplan(o, out, err)
 			case taken:
 				return s.unadopt(o, out)
 			}
@@ -624,6 +626,16 @@ func (s *session) transition(o *occ) bool {
 // unadopt closes an output fenced before content reached it and resumes
 // the queue. Its close still determines whether the device was released.
 func (s *session) unadopt(o *occ, out *output) bool {
+	s.detach(o, out)
+	wake(s.wakeP)
+	wake(s.wakeR)
+	return true
+}
+
+// detach takes out, adopted for o and fenced before content reached it, back
+// from the session under its lock (no current output, no occurrence written,
+// a pause holding no device) and closes it outside the lock.
+func (s *session) detach(o *occ, out *output) {
 	s.mu.Lock()
 	if s.cur == out {
 		s.cur, s.currentNative = nil, false
@@ -640,9 +652,60 @@ func (s *session) unadopt(o *occ, out *output) bool {
 	}
 	s.mu.Unlock()
 	s.closeOutput(out)
-	wake(s.wakeP)
+}
+
+// awaitReplan is an activation refused errUnjudged (B782): a set published
+// since its read of the policy plays o's rate under another plan and has not
+// judged o yet. The output is detached and closed, nothing written to it,
+// before anything waits, so no Pause, Resume or write finds it; then the
+// producer waits on its own goroutine for the reconciliation, which marks o
+// stale and hands it off again, and for the replacement or an edit that drops
+// it, then goes on to what follows. One bound, armed once here, covers both
+// waits. A release ends the wait at the activation's fence, a fault or a drop
+// goes on to the producer's next step, and the session's DSD stopped, the
+// bound's end or a judgment that hands nothing off answer the activation's
+// refusal (openFailed): the old plan is never opened again. A stale o stays
+// held back whatever a later judgment keeps.
+func (s *session) awaitReplan(o *occ, out *output, err error) bool {
+	expired := make(chan struct{})
+	defer s.b.cfg.AfterFunc(engine.CallTimeout, func() { close(expired) })()
+	s.detach(o, out)
 	wake(s.wakeR)
-	return true
+	l := s.hold()
+	defer l.release()
+	for {
+		l.lock()
+		s.serveLocked()
+		switch {
+		case s.ctx.Err() != nil:
+			l.unlock()
+			return false
+		case s.releasedLocked():
+			l.unlock()
+			s.b.fenced("activate")
+			return false
+		case o.dropped || s.fault != nil:
+			l.unlock()
+			return true
+		case s.nativeRevoked || signalled(expired) || !o.stale && !s.unjudgedLocked(o):
+			l.unlock()
+			return s.openFailed(o, err)
+		}
+		judged, stale := s.judged, o.stale
+		l.unlock()
+		if stale {
+			s.b.producerStep(s.id, step{kind: stepWait, o: o})
+		} else {
+			s.b.unjudged(o.id)
+		}
+		select {
+		case <-judged:
+		case <-s.wakeP:
+		case <-s.released:
+		case <-s.ctx.Done():
+		case <-expired:
+		}
+	}
 }
 
 // currentLocked makes out, the sink just opened for o, the current one,
