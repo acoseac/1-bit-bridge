@@ -88,7 +88,9 @@ func TestAPausesReleaseThatNeverComesIsUnconfirmed(t *testing.T) {
 // (ReleaseOriginEvents) is that Pause's alone: an earlier Pause's, taken
 // while the next Pause's reply is held or once it has committed, confirms
 // neither, the next one owing its own; a failed Resume keeps the origin of
-// the pause it leaves in place.
+// the pause it leaves in place; and a Pause call past its deadline releases
+// its session, whose late releases, named or not, move neither that
+// release's fence nor the session after it.
 func TestDeviceReleasedBeforePauseReply(t *testing.T) {
 	for _, c := range []struct {
 		name               string
@@ -226,6 +228,56 @@ func TestDeviceReleasedBeforePauseReply(t *testing.T) {
 		h.waitApplied("handled device released", m)
 		if sn := h.snap(); origin.Load() == 0 || sn.State() != Paused || !sn.DeviceReleased() {
 			t.Fatalf("the pause's release (origin %d) after a refused resume: %s, device released %v; want paused, released", origin.Load(), sn.State(), sn.DeviceReleased())
+		}
+	})
+	t.Run("a release from the session an expired Pause call retired", func(t *testing.T) {
+		h := startHarness(t)
+		_, s := h.playing(0, "a")
+		h.waitApplied("handled call prepare", 0)
+		var origin atomic.Uint64
+		never := newGate()
+		h.be.script(func() {
+			h.be.onPause = func(ctx context.Context, _ *fakeSession) error {
+				origin.Store(PauseOrigin(ctx))
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			h.be.onRelease = func(ctx context.Context, _ *fakeSession) error { return never.wait(ctx, h.be, true) }
+		})
+		paused := async(func() error { return h.eng.Pause(bg) })
+		h.be.waitFor("the pause", func() bool { return h.be.countLocked("pause") == 1 })
+		h.clk.Advance(CallTimeout)
+		if err := h.result("the pause past its deadline", paused); ReasonOf(err) != ReasonTimeout {
+			t.Fatalf("a Pause past its deadline answered %v, want a timeout", err)
+		}
+		h.be.waitFor("the expired pause's session released", func() bool { return h.be.countLocked("release") == 1 })
+		h.clk.Advance(ReleaseTimeout)
+		sn := h.waitSnap("that release unconfirmed", func(sn *Snapshot) bool { _, ok := sn.ReleaseUnconfirmed(); return ok })
+		fence, _ := sn.ReleaseUnconfirmed()
+		late := func() {
+			t.Helper()
+			m := h.appliedMark()
+			s.ev.(ReleaseOriginEvents).DeviceReleasedFrom(s.id, origin.Load(), s.first.ID)
+			h.waitApplied("handled device released", m)
+			m = h.appliedMark()
+			s.ev.DeviceReleased(s.id)
+			h.waitApplied("handled device released", m)
+		}
+		late()
+		if sn := h.snap(); origin.Load() == 0 || sn.State() == Paused || sn.DeviceReleased() {
+			t.Fatalf("the retired session's late releases (origin %d): %s, device released %v; want no pause, nothing released", origin.Load(), sn.State(), sn.DeviceReleased())
+		} else if f, ok := sn.ReleaseUnconfirmed(); !ok || f != fence || f.Paused {
+			t.Fatalf("the retired session's late releases moved its release's fence: %+v (%v), was %+v", f, ok, fence)
+		}
+		h.refused("a play while the retired session's release is unconfirmed", h.eng.Play(bg), ReasonReleaseUnconfirmed)
+		s.ack()
+		s.ev.Released(s.id)
+		h.waitSnap("the late acknowledgement", func(sn *Snapshot) bool { _, ok := sn.ReleaseUnconfirmed(); return !ok })
+		h.must("the later session's play", h.eng.Play(bg))
+		h.waitSnap("the later session playing", func(sn *Snapshot) bool { return sn.State() == Playing })
+		late()
+		if sn := h.snap(); sn.State() != Playing || sn.DeviceReleased() || h.be.starts() != 2 {
+			t.Fatalf("the later session after the retired one's late releases: %s, device released %v, %d starts; want playing, held, two starts", sn.State(), sn.DeviceReleased(), h.be.starts())
 		}
 	})
 }
