@@ -2,8 +2,11 @@ package smartplaylist
 
 import (
 	"encoding/binary"
+	"fmt"
 	"hash/fnv"
+	"slices"
 	"testing"
+	"time"
 )
 
 // hashSeedPathGoldenVectors are FNV-1a 64 over a seed's eight big-endian
@@ -47,5 +50,25 @@ func TestHashSeedPath_MatchesTheManifestGoldenVectors(t *testing.T) {
 		if got := hashSeedPath(v.seed, v.path); got != v.want {
 			t.Errorf("hashSeedPath(%#016x, %+q) = %#016x, want %#016x", v.seed, v.path, got, v.want)
 		}
+	}
+}
+
+// viewsBuiltAt is the instant internal/api's views tests build at.
+var viewsBuiltAt = time.Date(2026, 10, 14, 12, 0, 0, 0, time.UTC)
+
+// TestThePoolLimitCasesWavPackFileFallsInsideAPoolOfNine is the premise of
+// internal/api's pool_limit case: in the week of viewsBuiltAt, the weekly
+// order puts Lib/79.wv among the first nine of itself and Lib/00.flac to
+// Lib/08.flac, so a deep-cut pool of nine cut over every format holds it and
+// eight of the FLACs. The pool's SQL orders by mix_week_hash, which the golden
+// vectors above hold to hashSeedPath.
+func TestThePoolLimitCasesWavPackFileFallsInsideAPoolOfNine(t *testing.T) {
+	paths := []string{"Lib/79.wv"}
+	for i := 0; i < 9; i++ {
+		paths = append(paths, fmt.Sprintf("Lib/%02d.flac", i))
+	}
+	order := shufflePathsByWeek(paths, SeedFromISOWeek(viewsBuiltAt.ISOWeek()))
+	if i := slices.Index(order, "Lib/79.wv"); i < 0 || i > 8 {
+		t.Errorf("Lib/79.wv is at %d of the week's order %v, want 0 to 8", i, order)
 	}
 }

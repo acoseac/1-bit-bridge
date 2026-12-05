@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/formatgate"
 	"github.com/acoseac/1-bit-bridge/internal/logging"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/smartplaylist"
@@ -304,17 +305,27 @@ func assembleInputs(ctx context.Context, store *manifest.Store, opts Options) (s
 	// lowest paths. The pool stays larger than the display cap so the
 	// weekly shuffle still has room inside the window (Gemini + CodeRabbit
 	// on PR #431).
-	deepCuts, err := store.LovedArtistDeepCuts(ctx,
-		now-opts.LovedWindow.Nanoseconds(),
-		opts.LovedMinPlays,
-		now-opts.DeepCutsCutoff.Nanoseconds(),
-		opts.MinPlaySeconds,
-		opts.ArtistDeepCutsPerArtist,
-		opts.ArtistDeepCutsPoolLimit,
-		weekSeed,
-	)
-	if err != nil {
-		return smartplaylist.Inputs{}, err
+	//
+	// The pool is read once for each view a client can declare, over the
+	// tracks that view takes (backlog B764); deepCuts holds every pool's
+	// rows, for the hydration below.
+	deepCutsByView := map[formatgate.Set][]smartplaylist.PlayStat{}
+	var deepCuts []manifest.PlayStatRow
+	for _, view := range smartplaylist.ClientViews() {
+		rows, err := store.LovedArtistDeepCuts(ctx, view,
+			now-opts.LovedWindow.Nanoseconds(),
+			opts.LovedMinPlays,
+			now-opts.DeepCutsCutoff.Nanoseconds(),
+			opts.MinPlaySeconds,
+			opts.ArtistDeepCutsPerArtist,
+			opts.ArtistDeepCutsPoolLimit,
+			weekSeed,
+		)
+		if err != nil {
+			return smartplaylist.Inputs{}, err
+		}
+		deepCutsByView[view] = toStats(rows)
+		deepCuts = append(deepCuts, rows...)
 	}
 
 	// Mood bands. Gated on AnalysisEnabled — without analysis the BPM /
@@ -472,7 +483,7 @@ func assembleInputs(ctx context.Context, store *manifest.Store, opts Options) (s
 		AnalyzedPool:      poolFeats,
 		Drive:             toStats(drive),
 		OnRepeat:          toStats(onRepeat),
-		ArtistDeepCuts:    toStats(deepCuts),
+		ArtistDeepCuts:    deepCutsByView[formatgate.All()],
 		QuietSlowPool:     quietPoolFeats,
 		LoudFastPool:      loudPoolFeats,
 		Favorites:         favFeats,
@@ -483,6 +494,8 @@ func assembleInputs(ctx context.Context, store *manifest.Store, opts Options) (s
 		PreviouslyVisible: previouslyVisible,
 		WeekSeed:          weekSeed,
 		ServedRecently:    servedRecently,
+
+		ArtistDeepCutsByView: deepCutsByView,
 	}, nil
 }
 
@@ -609,7 +622,7 @@ func toBoolSet(m map[string]struct{}) map[string]bool {
 func toStoredItems(items []smartplaylist.Item) []manifest.SmartPlaylistItem {
 	out := make([]manifest.SmartPlaylistItem, len(items))
 	for i, it := range items {
-		out[i] = manifest.SmartPlaylistItem{Position: it.Position, Path: it.Path, Title: it.Title, Artist: it.Artist, Album: it.Album}
+		out[i] = manifest.SmartPlaylistItem{Position: it.Position, Path: it.Path, Title: it.Title, Artist: it.Artist, Album: it.Album, Views: it.Views}
 	}
 	return out
 }

@@ -14,16 +14,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"path"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/acoseac/1-bit-bridge/internal/auth"
-	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/formatgate"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/smartplaylist"
@@ -118,58 +113,7 @@ func xmasFeedOf(t *testing.T, mstore *manifest.Store) func(t *testing.T, v xmasV
 // xmasFeedIn is xmasFeedOf on 24 December of year.
 func xmasFeedIn(t *testing.T, mstore *manifest.Store, year int) func(t *testing.T, v xmasView) ([]string, bool) {
 	t.Helper()
-	dir := t.TempDir()
-	cfg := &config.Config{LibraryRoots: []string{dir}, DataDir: dir, ListenAddress: ":7788", LibraryName: "T"}
-	tokens, err := auth.OpenStore(filepath.Join(dir, "tokens.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, _, err := tokens.Mint("views")
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := New(cfg, tokens, nil, "fp").WithSmartPlaylistStore(mstore)
-	inSeason := time.Date(year, 12, 24, 18, 0, 0, 0, time.UTC)
-	srv.clockNow = func() time.Time { return inSeason }
-	hs := httptest.NewServer(srv.Handler())
-	t.Cleanup(hs.Close)
-	return func(t *testing.T, v xmasView) ([]string, bool) {
-		t.Helper()
-		req, err := http.NewRequest(http.MethodGet, hs.URL+"/v1/smart-playlists", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Authorization", "Bearer "+raw)
-		for _, f := range v.formats {
-			req.Header.Add(formatgate.HeaderName, f)
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("GET /v1/smart-playlists answered %d", resp.StatusCode)
-		}
-		var sp smartPlaylistsResponse
-		if err := json.NewDecoder(resp.Body).Decode(&sp); err != nil {
-			t.Fatal(err)
-		}
-		for _, p := range sp.Playlists {
-			if p.Kind != christmasKind {
-				continue
-			}
-			paths := make([]string, 0, len(p.Items))
-			for i, it := range p.Items {
-				if it.Position != i {
-					t.Errorf("view %s: item %d at position %d, want the positions closed up", v.name, i, it.Position)
-				}
-				paths = append(paths, it.Path)
-			}
-			return paths, true
-		}
-		return nil, false
-	}
+	return feedOf(t, mstore, christmasKind, time.Date(year, 12, 24, 18, 0, 0, 0, time.UTC))
 }
 
 // requireSentExactly fails unless the view is sent the family holding exactly

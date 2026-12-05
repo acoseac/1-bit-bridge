@@ -305,10 +305,18 @@ func smartPlaylistItemCount(row manifest.StoredSmartPlaylist) int {
 // picked from, up to 100 tracks of each format (round 5 of backlog B489), so
 // the console shows it as the pick of a client that declares every format
 // (season.Pick over formatgate.All()), the family as served, below its floor
-// or not; every other family's items are its items.
+// or not; every other family as that client is sent it (ServedTo), which
+// leaves out an item of a family built for each view (backlog B764) that
+// only views declaring less hold.
 func consoleMixItems(kind string, items []manifest.SmartPlaylistItem) []manifest.SmartPlaylistItem {
 	if kind != string(smartplaylist.KindChristmas) {
-		return items
+		served := make([]manifest.SmartPlaylistItem, 0, len(items))
+		for _, it := range items {
+			if it.ServedTo(formatgate.All()) {
+				served = append(served, it)
+			}
+		}
+		return served
 	}
 	picked, _ := season.Pick(items,
 		func(it manifest.SmartPlaylistItem) string { return it.Path },

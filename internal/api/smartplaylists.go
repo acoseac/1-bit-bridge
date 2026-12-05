@@ -118,8 +118,11 @@ type smartPlaylistsResponse struct {
 // Each family's items, the Christmas family's in its window among them, are
 // the view the request declared (formats.go): an item of a format the view
 // does not declare is left out and the positions after it close up, and a
-// family the gate leaves with no item is not sent. The Christmas family's
-// items are this request's view picked from what the regenerator stored
+// family the gate leaves with no item is not sent. From Artists You Love, Lift
+// Off and Wind Down are built for each of the four views at generation (backlog
+// B764), and an item of theirs that names its views is sent only to a view it
+// names (SmartPlaylistItem.ServedTo). The Christmas family's items are
+// this request's view picked from what the regenerator stored
 // (season.Pick, which the regenerator asks of the four views too), and it is
 // sent only while that pick clears its floor, so a client is never sent a
 // mix below the owner's floor, and a view whose pool clears it is sent one.
@@ -168,8 +171,9 @@ func (s *Server) smartPlaylists(w http.ResponseWriter, r *http.Request) {
 // The time-of-day family is special-cased: its blob is per-UTC-hour pools,
 // from which we union the window around nowUTCHour and retitle by the local
 // hour. ok=false drops the family from this response (an empty time-of-day
-// window, a family whose every item is of a format view does not declare,
-// or a Christmas family view leaves below its floor).
+// window, a family none of whose items is served to view, being of a format
+// it does not declare or, in a family built for each view, held by no build
+// of view's, or a Christmas family view leaves below its floor).
 func buildSmartPlaylistDTO(row manifest.StoredSmartPlaylist, nowUTCHour, localHour int, hasLocal bool, view formatgate.Set) (smartPlaylistDTO, bool) {
 	dto := smartPlaylistDTO{
 		Slug: row.Slug, Kind: row.Kind, Title: row.Title,
@@ -219,7 +223,7 @@ func buildSmartPlaylistDTO(row manifest.StoredSmartPlaylist, nowUTCHour, localHo
 	} else {
 		inView = make([]manifest.SmartPlaylistItem, 0, len(stored))
 		for _, it := range stored {
-			if view.Takes(it.Path) {
+			if it.ServedTo(view) {
 				inView = append(inView, it)
 			}
 		}
