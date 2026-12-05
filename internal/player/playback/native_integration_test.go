@@ -2822,6 +2822,13 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		})
 	}
 	refusing := func(p PlayerPolicy) bool { return !p.PlaysDSD() && p.Reason == "conversion_not_offered" }
+	natives := func(hz int) func(PlayerPolicy) bool {
+		return func(p PlayerPolicy) bool {
+			want := dsdconv.Plan{RateHz: hz, ValidBits: 24}
+			return slices.ContainsFunc(p.Tuples, func(n engine.NativePlan) bool { return n.Tuple.BitRate == dsdstate.DSD64 && n.Tuple.Transport == "" }) &&
+				slices.ContainsFunc(p.Converted, func(c ConvertedRate) bool { return c.BitRate == dsdstate.DSD128 && c.Plan == want })
+		}
+	}
 
 	t.Run("retarget_before_judgment", func(t *testing.T) {
 		r := newB782Rig(t, dsdstate.ModeConvert, full)
@@ -3205,13 +3212,6 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		r.playsFresh(88200)
 	})
 	t.Run("installed_native_deadline", func(t *testing.T) {
-		natives := func(hz int) func(PlayerPolicy) bool {
-			return func(p PlayerPolicy) bool {
-				want := dsdconv.Plan{RateHz: hz, ValidBits: 24}
-				return slices.ContainsFunc(p.Tuples, func(n engine.NativePlan) bool { return n.Tuple.BitRate == dsdstate.DSD64 && n.Tuple.Transport == "" }) &&
-					slices.ContainsFunc(p.Converted, func(c ConvertedRate) bool { return c.BitRate == dsdstate.DSD128 && c.Plan == want })
-			}
-		}
 		r := newB782RigWith(t, b782Opts{mode: dsdstate.ModeAuto, max: dsdstate.DSD64, alts: b782Alts(true, 44100, 88200, 176400), formats: []uint32{2, 32, 10, 52}, refs: []string{"n", "h"}})
 		r.early = true
 		r.contest(natives(176400), b782Alts(true, 44100, 88200), natives(88200))
@@ -3285,7 +3285,10 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		b, s := b782Session(t, &timers, nil)
 		o := openedOcc(b, 1)
 		out := &output{occurrence: 1, s: s, sink: b782Sink{}, admitted: b.dsd.Load()}
-		s.chain, s.outs, s.cur, s.writing, o.out, o.claimed, s.paused = []*occ{o}, []*output{out}, out, o, out, true, true
+		s.chain, s.outs, s.cur, s.writing, o.out, o.claimed = []*occ{o}, []*output{out}, out, o, out, true
+		s.mu.Lock()
+		_ = s.pausedLocked(false)
+		s.mu.Unlock()
 		timers.panicD.Store(int64(time.Minute))
 		var got any
 		func() {
@@ -3498,6 +3501,81 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			t.Fatalf("a Resume with the occurrence's open already handed over: %v, %v, paused %v, the handover kept %v, %d opens; want it served by that open", how, err, paused, kept, opens.Load())
 		}
 	})
+	for _, c := range []struct {
+		name   string
+		native bool
+	}{{"pause_due_across_the_detach_pcm", false}, {"pause_due_across_the_detach_native", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			var r *b782Rig
+			interval := time.Minute
+			if c.native {
+				r = newB782RigWith(t, b782Opts{mode: dsdstate.ModeAuto, max: dsdstate.DSD64, alts: b782Alts(true, 44100, 88200, 176400), formats: []uint32{2, 32, 10, 52}, refs: []string{"n", "h"}})
+				r.early, interval = true, 30*time.Second
+				r.contest(natives(176400), b782Alts(true, 44100, 88200), natives(88200))
+			} else {
+				r = newB782Rig(t, dsdstate.ModeConvert, full)
+				r.contest(converted(176400), retarget, converted(88200))
+			}
+			heard := r.session().chain[0].id
+			r.k.Hold()
+			if err := r.eng.Pause(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+			r.now.Store(int64(5 * time.Second))
+			if n := len(r.timers.at(engine.CallTimeout)); n != 0 {
+				t.Fatalf("%d waits armed before the detach", n)
+			}
+			r.gAct.Load().open()
+			r.awaitWait()
+			r.closedUnwritten("detached 5 s into the pause")
+			if left, whole := len(r.timers.at(interval-5*time.Second)), len(r.timers.at(interval)); left != 1 || whole != 0 {
+				t.Errorf("detached 5 s into the pause: %d releases armed for the %v left, %d for a whole %v; want the remaining interval alone", left, interval-5*time.Second, whole, interval)
+			}
+			r.gPub.Load().open()
+			r.awaitState("the fresh successor waiting, paused, between transports", func(s *session) bool {
+				f := r.fresh()
+				return f != 0 && s.cur == nil && s.paused && s.between != nil && uint64(s.between.id) == f
+			})
+			r.contestedStopped("the hand-off")
+			r.now.Store(int64(interval))
+			r.timers.fireDue(interval)
+			r.step()
+			overdue := r.clock.live(interval + engine.ReleaseTimeout)
+			if len(overdue) != 1 {
+				t.Fatalf("%d engine deadlines at %v", len(overdue), interval+engine.ReleaseTimeout)
+			}
+			overdue[0].f()
+			r.barrier(heard)
+			r.releasedOnce(fmt.Sprintf("past the pause's due instant %v and the engine's %v", interval, interval+engine.ReleaseTimeout))
+			r.resume()
+			r.k.Free()
+			r.playsFresh(88200)
+		})
+	}
+	t.Run("pause_due_before_the_detach", func(t *testing.T) {
+		r := newB782Rig(t, dsdstate.ModeConvert, full)
+		r.contest(converted(176400), retarget, converted(88200))
+		r.k.Hold()
+		if err := r.eng.Pause(r.ctx); err != nil {
+			t.Fatal(err)
+		}
+		r.now.Store(int64(time.Minute + time.Second))
+		entered, unpark := r.k.ParkNextClose()
+		r.parked = append(r.parked, unpark)
+		r.gAct.Load().open()
+		r.waitFor("the old node's close, parked", entered)
+		r.step()
+		if n := r.count(fmt.Sprintf("devreleased:%d", r.sess.Load())); n != 0 {
+			t.Fatalf("%d releases reported with the old node's close parked", n)
+		}
+		unpark()
+		r.await("the old node closed", func() bool { return r.has(fmt.Sprintf("closed:%d", r.old.Load())) })
+		r.step()
+		if fresh, n := len(r.timers.at(time.Minute)), r.count(fmt.Sprintf("devreleased:%d", r.sess.Load())); fresh != 0 || n != 1 {
+			t.Fatalf("detached past the pause's due instant: %d fresh arms, %d releases once the close ended; want none and one", fresh, n)
+		}
+		r.gPub.Load().open()
+	})
 }
 
 // b782Rig is the rig of TestNativeIntegrationPreparedDSDActivationAcrossPublication:
@@ -3535,6 +3613,10 @@ type b782Rig struct {
 	mu     sync.Mutex
 	log    []string
 	tick   chan struct{}
+
+	// now is the backend's time past fixtureT0 (DSDPolicy.Now), which the test
+	// moves.
+	now atomic.Int64
 }
 
 // b782Opts is a rig's DAC and queue: its choice, capped at max, the playback
@@ -3588,7 +3670,8 @@ func newB782RigWith(t *testing.T, opts b782Opts) *b782Rig {
 	st.DACs[0].Choice = &dsdstate.Choice{Mode: opts.mode, MaxBitRate: opts.max, Revision: 1, SetAt: fixtureT0, SetBy: dsdstate.ByApp}
 	pol := &DSDPolicy{Store: &fixtureStore{st: st}, Kernel: fixtureKernel, Box: r.box, Probes: alsapcm.NewProbeCache(), Profiles: db,
 		Bound: func() (BoundDAC, bool) { return BoundDAC{Card: 5, Identity: fixtureUSB(), Enumeration: "test/2"}, true },
-		Now:   func() time.Time { return fixtureT0 }, Tick: func() (<-chan time.Time, func()) { return nil, func() {} }}
+		Now:   func() time.Time { return fixtureT0.Add(time.Duration(r.now.Load())) }, Tick: func() (<-chan time.Time, func()) { return nil, func() {} }}
+	r.timers.now = func() time.Duration { return time.Duration(r.now.Load()) }
 	r.timers.onArm = func(d time.Duration) { r.add("arm:" + d.String()) }
 	r.b, err = New(Config{Resolver: files, Locator: nativeLocator{}, DSD: pol, OpenSink: r.openSink, OpenNative: r.k.OpenNativeSink,
 		AfterFunc: r.timers.afterFunc, Notify: r.note, Tick: r.tickSource,
@@ -4255,19 +4338,40 @@ type b782Timers struct {
 	arms   []*b782Arm
 	onArm  func(time.Duration)
 	panicD atomic.Int64
+	now    func() time.Duration
+}
+
+// fireDue fires, in the order they fall due, the arms neither stopped nor
+// fired whose instant (at and d) is upTo or earlier.
+func (x *b782Timers) fireDue(upTo time.Duration) {
+	x.mu.Lock()
+	var due []*b782Arm
+	for _, a := range x.arms {
+		if !a.stopped && !a.fired && a.at+a.d <= upTo {
+			due = append(due, a)
+		}
+	}
+	x.mu.Unlock()
+	slices.SortStableFunc(due, func(a, b *b782Arm) int { return int((a.at + a.d) - (b.at + b.d)) })
+	for _, a := range due {
+		x.fire(a)
+	}
 }
 
 // b782ArmPanic is what an arm the test makes panic panics with.
 const b782ArmPanic = "b782: the release timer's arm panics"
 
 type b782Arm struct {
-	d              time.Duration
+	d, at          time.Duration // its delay, and the time it was armed at (now)
 	f              func()
 	stopped, fired bool
 }
 
 func (x *b782Timers) afterFunc(d time.Duration, f func()) func() bool {
 	a := &b782Arm{d: d, f: f}
+	if x.now != nil {
+		a.at = x.now()
+	}
 	x.mu.Lock()
 	x.arms = append(x.arms, a)
 	x.mu.Unlock()
