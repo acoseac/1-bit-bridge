@@ -331,3 +331,64 @@ four targets); the Windows overlay binary cross-compiled, not run; the integrati
 x3 and the engine's 7 x3, none skipped; the suite 127 lines, DoP and both withdrawals passing; `-race` playback
 9.6 s, engine 28.6 s; `./...` 95 packages (cmd/bridge 788.0 s). Added over 34526a93: production 28 of 80, tests
 113 of 600, rules 1 of 4, History 5 of 12, this section 45 of 45.
+
+### Round 5
+
+Over 4e8d8d5e: 54e6a7fe adds the rows, their controls and a seam with no effect of its own where the producer
+has published the occurrence it waits to open (`Seams.Waiting`); then one fix a commit, each turning its own
+rows green while the later ones stayed red: 1bdeac2d (A), c4cf47f4 (B), 46c35911 (C), deac73b4 (D), 47a0c32a
+(E), and the records commit. Every first red below was predicted in writing and measured on 54e6a7fe, whose
+production code is 4e8d8d5e's but for the seam.
+
+A. A live Play, Pause, Play with the producer held once it published the converted DSD64 successor: the first
+Play opened once and was answered reopened, the Pause found no sink, a set adding native DSD128 kept DSD64's
+plan and packing, and the second Play waited for its judgment while the producer adopted the handed open into
+the pause. Red: "<nil>, 2 backend Resumes, 2 opener calls, the handed sink current true, 0 sink resumes". The
+fix reads the session again in the step that ends the wait, resuming a sink made current meanwhile without the
+look, else deciding the slot afresh. Green: one sink resume before any kernel time, the same output, the
+occurrence repointed with its checked identity, the successor heard. The old row seeded an isolated session and
+called Resume once, so it never met a live handed open adopted during a wait.
+
+B. A native successor activated and installed, held before its first write; deleting its entry revoked it and
+prepared the replacement, its node's close parked and set to fail. With the old sink still current, drained and
+closing, the close failed: result, fault and cleanup recorded. Red: "1 replacement opener calls". The fix stops
+the producer before it claims anything once a cleanup failed or a fault stands. Control: the same boundary with
+a clean close opens the replacement, on both sides.
+
+C. A producer's own native open held at its node's check, a Pause with no sink and none waiting. Reds: the Play
+whose look met the refused open before its fault (classification held through a one-shot `Is` on the opener's
+error) answered "<nil>, paused false, its release timer stopped true"; after the fault, and a fresh Play beside
+both, it answered the fault's words without the unconfirmed release; and a look a Stop's release overtook, its
+backend Release held, answered "bresume:continued:<nil>, paused false". The fix reads the release, then the
+cleanup, then the fault in the step that decides, at the entry, after the look and after each wait. Green:
+`backend_error` wrapping `engine.ErrReleaseUnconfirmed`, `errReleased` for the Stop, the pause and its timer
+intact, no opener call, no sink command.
+
+D. The same held open, its pause's release fired and due, the check panicking cleanly (`ErrPanicked`, one clean
+close, nothing written, no cleanup recorded). Red with the classification held: "claimed false, closing 0, fault
+<nil>, 1 releases". The fix keeps the claim through the classification and records `backend_failed` before the
+claim goes. Green: no release through the producer's exit, the owner's `backend_failed`. Control: a due clean
+empty pause delivers once, on both sides.
+
+E. The empty-slot and installed-native rows hold a forwarded release before its record. Red: "the released
+snapshot with 0 matching records: ready true". The fix makes readiness the snapshot and the complete record of
+that Pause's release; the ungated twins pass on both sides. The old readiness let a strict count run before the
+record it counts.
+
+Controls, each predicted in writing, on its fix's commit with only that file overlaid at its parent, the tests
+intact, each building, red as named and green again, the tree clean: A "0 sink resumes"; B "1 replacement opener
+calls"; C on each of its four rows ("paused false", "its release timer stopped true", the fresh Play's fault
+words, "bresume:continued:<nil>"); D "claimed false, closing 0, fault <nil>, 1 releases"; E on both gated rows
+("ready true", the readiness reverted, the probes kept). Unpredicted: none.
+
+Not done here: one residual stays with backlog B987; C4, the
+delayed alignment and the first native activation's ownership, the reachable ordering of an adopted sink's own
+release before `installed`, and the harness's release origin stay backlog B1174's.
+
+Runs on 47a0c32a (Linux amd64, Go 1.27.3, the standing tags): pinned gofmt and `go vet ./...` clean, playback
+and engine vetted for the four targets; the Windows overlay test binary cross-compiled, not run; the integration
+test `-race -count=3` 54 rows x3 (162) and the engine's 7 x3, none skipped; the playback native-integration
+suite 138 lines and cmd/bridge's 84, none skipped, the DoP rows and both withdrawals passing; `-race` playback
+9.5 s, engine 28.8 s; `./...` 95 packages (cmd/bridge 785.2 s). Added over 4e8d8d5e: backend.go 11 of 16,
+producer.go 26 of 75, session.go 62 of 130 (99 of 185), the test 487 of 820, the rules bullet 2,042 of 2,044
+bytes (the file 99,894), History 4 of 18, this section 61 of 65.
