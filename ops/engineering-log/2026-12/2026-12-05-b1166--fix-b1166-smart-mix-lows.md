@@ -76,7 +76,7 @@ flat family but Christmas through `ServedTo(formatgate.All())`, Christmas throug
 client picks Christmas for its own view above the floor and unions the current UTC hour and its
 two neighbours (`internal/api/smartplaylists.go:62-64,194,210-238,274-278`). The mix list counts
 by `smartPlaylistItemCount` and the mix detail hydrates the listed paths in order, counting the
-unresolved (`internal/admin/handlers_player_collections.go:268-274,316-342`), a save numbers from
+unresolved (`internal/admin/handlers_player_collections.go:268-274,316-342`). A save numbers from
 zero (`handlers_smartplaylists.go:198,218-225`). A per-family regenerate counts (`generate.go:194,223`)
 what `generatedItemCount` (`generate.go:213-224`) does: the stored union for the three view-built
 families, Time of Day's distinct paths across its hourly pools, and for Christmas the candidates kept
@@ -133,7 +133,8 @@ overlay deleted, HEAD clean, intact green after each), lines counted by `carries
 wire`: an untagged `Views []string` set from the item, 75 lines "carries Views" (both, APE, both, 25
 each), "view APE: item Lib/06.ape carries Views on the wire" among them, where e5291872's test passed;
 `json:"views,omitempty"` set, 11 APE lines, Lib/06.ape among them, none for both; `json:"views"`
-never set, 75 lines, both's 25 first, the same APE line among the APE read's 25.
+never set, 75 lines, both's 25 first, "view APE: item Lib/06.ape carries views on the wire" among the
+APE read's 25.
 Staged at 3b7c5bf0 with every record, 07:50-08:06 UTC: the pinned `gofmt -l` of the test file listed
 nothing, `go vet ./...` was clean, `go test -count=1 -timeout 45m ./...` gave 95 ok and no FAIL, `go test
 -race -count=1 -timeout 45m ./internal/api` ok (166.0 s), docs-check and both guards ok, and again with these lines. Added over 4565e6b0: test 5, smart-mixes.md 3, History 5, B764 entry 1, this entry 28.

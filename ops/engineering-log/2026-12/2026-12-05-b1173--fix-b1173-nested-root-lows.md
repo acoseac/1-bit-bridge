@@ -1,7 +1,8 @@
 ## 2026-12-05 — B1173: the topology tests pin the first stat, use absolute folders, bound their waits
 
 Branch `fix/b1173-nested-root-lows`, from main d3564b43 (B1165, #1625). Commit 0505313c changes two
-tests; the records commit after it adds this entry and item 5's sentence. No production file changes.
+tests; the records commit after it adds this entry and, for item 5, a clause in an existing sentence
+of the B796 entry that identifies the PR head squash-merged. No production file changes.
 
 ### What changed
 
@@ -15,8 +16,9 @@ tests; the records commit after it adds this entry and item 5's sentence. No pro
    absolute path), and `TestEachListOfRootsIsATopologyWorkOfItsOwn` before deriving its roots.
 3. The work-key test's four `Topology` waits share one context bounded by `doctorRootsDeadline`, a
    wait no answer ends failing at once (`Wait.Unanswered`): its probe clock stands still, so a work
-   that never answered held it to the package's timeout. A healthy wait still ends by its work.
-4. The volume-root test fails (`t.Fatalf`) on a root with a folder above it; its skip passed silently.
+   that never answered held it to the test binary's timeout. A healthy wait still ends by its work.
+4. The volume-root test fails (`t.Fatalf`) if the derived root candidate has a parent distinct from
+   itself; its skip passed silently.
 5. The B796 entry says a1199f38 was the PR head squash-merged as 940cda58; here `git diff a1199f38
    940cda58` equals `git diff 9a6e77a1 25a1c970` (Lows 25) byte for byte.
 
@@ -34,8 +36,9 @@ answering the identity first and refusing the next lookup, and answering it besi
 `fs.ErrPermission`, each failed the two withheld rows alone, at the first-stat assertion ("answered
 &{/ …}, <nil>" and "…, permission denied"), the count passing; d3564b43's test passed both. Item 3,
 the held stand-in (`standInTopology(t, p, true, nil)`) in the test's place: in d3564b43's test (by
-`go test -overlay`) the binary ran to its 2m30s timeout; on 0505313c the test failed in 90.04 s, "gave
-no answer: the topology check was stopped: …", its work let go and drained at cleanup; put back, PASS.
+`go test -overlay`) it ran to the test binary's timeout (the `go test` setting `-timeout 2m30s`); on
+0505313c the test failed in 90.04 s, "gave no answer: the topology check was stopped: …", its work
+let go and drained at cleanup; put back, PASS.
 
 On 0505313c, whose Go files are the head's, in one build-slot session: the pinned gofmt listed neither
 file and did list a misformatted probe; `go vet ./...` clean for linux/amd64, linux/arm64,
