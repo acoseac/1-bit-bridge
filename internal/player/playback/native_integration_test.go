@@ -3552,6 +3552,93 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			r.playsFresh(88200)
 		})
 	}
+	t.Run("a_settled_opens_close_holds_the_release", func(t *testing.T) {
+		r := newB782Rig(t, dsdstate.ModeConvert, full)
+		r.start(converted(176400))
+		r.gSinkRet.Load().arm()
+		r.gPrep.Load().arm()
+		r.k.Free()
+		r.await("the old open, checked, held before its registration", func() bool { return r.has("held:sinkret") })
+		r.box.bcd.Store(&b782BCD)
+		r.b.RefreshDSD(true)
+		entered, unpark := r.k.ParkNextClose()
+		r.parked = append(r.parked, unpark)
+		r.gSinkRet.Load().open()
+		r.waitFor("the settled open's close, parked", entered)
+		old := r.old.Load()
+		if _, empty := r.pauseState(); !empty || !r.has(fmt.Sprintf("checked:%d:%s", old, fixtureBCD)) || r.has(fmt.Sprintf("installed:%d", old)) || !r.k.View().Open {
+			t.Fatalf("the settled open: no current output %v, node open %v, records %v; want the old check, nothing installed, the node held", empty, r.k.View().Open, r.records())
+		}
+		if err := r.eng.Pause(r.ctx); err != nil {
+			t.Fatal(err)
+		}
+		arms := r.timers.at(time.Minute)
+		if len(arms) != 1 {
+			t.Fatalf("%d releases armed at the minute", len(arms))
+		}
+		r.timers.fire(arms[0])
+		r.step()
+		if n := r.count(fmt.Sprintf("devreleased:%d", r.sess.Load())); n != 0 {
+			t.Fatalf("%d releases forwarded with the settled open's close parked", n)
+		}
+		unpark()
+		r.await("the old node closed", func() bool { return r.has(fmt.Sprintf("closed:%d", old)) })
+		r.step()
+		r.await("the pause's release once the close ended", func() bool { return r.eng.Snapshot().DeviceReleased() })
+		r.releasedOnce("the release once the settled open's close ended")
+		if g := r.given(); len(g) < 2 || g[1] != 0 || len(r.timers.at(time.Minute)) != 1 {
+			t.Fatalf("bytes by open %v, %d arms at the minute; want none to the old open, no second arm", g, len(r.timers.at(time.Minute)))
+		}
+		r.gPrep.Load().open()
+		r.await("the replacement prepared", func() bool { f := r.fresh(); return f != 0 && r.has(fmt.Sprintf("prepared:%d", f)) })
+		r.resume()
+		r.playsFresh(176400)
+	})
+	for _, fire := range []bool{true, false} {
+		t.Run(map[bool]string{true: "a_release_owed_while_the_open_holds_the_node", false: "a_paused_adoption_keeps_its_pause"}[fire], func(t *testing.T) {
+			r := newB782Rig(t, dsdstate.ModeConvert, full)
+			r.start(converted(176400))
+			r.gSinkRet.Load().arm()
+			r.k.Free()
+			r.await("the old open, checked, held before its registration", func() bool { return r.has("held:sinkret") })
+			if err := r.eng.Pause(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+			s, sid := r.session(), r.sess.Load()
+			s.mu.Lock()
+			seq := s.pauseSeq
+			s.mu.Unlock()
+			if fire {
+				arms := r.timers.at(time.Minute)
+				if len(arms) != 1 {
+					t.Fatalf("%d releases armed at the minute", len(arms))
+				}
+				r.timers.fire(arms[0])
+				r.step()
+				if n := r.count(fmt.Sprintf("devreleased:%d", sid)); n != 0 {
+					t.Errorf("%d releases forwarded while the open holds the node", n)
+				}
+			}
+			r.gSinkRet.Load().open()
+			r.await("the old successor installed, paused", func() bool { return r.has(fmt.Sprintf("installed:%d", r.old.Load())) })
+			s.mu.Lock()
+			after := s.pauseSeq
+			s.mu.Unlock()
+			if after != seq {
+				t.Errorf("the adoption into the pause moved its sequence from %d to %d", seq, after)
+			}
+			if fire {
+				r.k.Hold()
+				r.k.Grant(time.Minute + time.Second)
+				r.k.Await(t, "the old sink's own release of its node", func(v alsapcm.KernelView) bool { return !v.Open })
+				r.step()
+				r.await("the pause's release confirmed", func() bool { return r.eng.Snapshot().DeviceReleased() })
+				if n := r.count(fmt.Sprintf("devreleased:%d", sid)); n != 1 {
+					t.Fatalf("%d releases forwarded in the pause; want the sink's one", n)
+				}
+			}
+		})
+	}
 	t.Run("pause_due_before_the_detach", func(t *testing.T) {
 		r := newB782Rig(t, dsdstate.ModeConvert, full)
 		r.contest(converted(176400), retarget, converted(88200))
