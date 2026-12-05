@@ -77,3 +77,66 @@ func TestAPausesReleaseThatNeverComesIsUnconfirmed(t *testing.T) {
 		t.Fatalf("resumed %s, want reopened", how)
 	}
 }
+
+// TestDeviceReleasedBeforePauseReply pins a paused session's release of the
+// device reported while its Pause call has yet to answer (B782): it is that
+// call's, committed with its successful reply, the pause confirmed released
+// and no deadline owed for it. A Pause that fails carries it to nothing, so
+// the next Pause owes its own release, and another session's release
+// confirms nothing of this one's.
+func TestDeviceReleasedBeforePauseReply(t *testing.T) {
+	for _, c := range []struct {
+		name               string
+		fails, other, kept bool
+	}{
+		{"its own release before a successful reply", false, false, true},
+		{"a failed Pause carries nothing to the next", true, false, false},
+		{"another session's release", false, true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := startHarness(t)
+			_, s := h.playing(0, "a")
+			h.waitApplied("handled call prepare", 0)
+			held := newGate()
+			h.be.script(func() {
+				h.be.onPause = func(ctx context.Context, _ *fakeSession) error {
+					if err := held.wait(ctx, h.be, false); err != nil || !c.fails {
+						return err
+					}
+					return errors.New("the backend could not pause")
+				}
+			})
+			pause := async(func() error { return h.eng.Pause(bg) })
+			h.be.waitFor("the pause", func() bool { return h.be.countLocked("pause") == 1 })
+			m := h.appliedMark()
+			if c.other {
+				s.ev.DeviceReleased(s.id + 1)
+			} else {
+				s.deviceReleased()
+			}
+			h.waitApplied("handled device released", m)
+			held.open()
+			err := h.result("pause", pause)
+			if c.fails {
+				if err == nil {
+					t.Fatal("the failed Pause answered success")
+				}
+				h.be.script(func() { h.be.onPause = nil })
+				h.must("the next pause", h.eng.Pause(bg))
+			} else {
+				h.must("pause", err)
+			}
+			if sn := h.snap(); sn.State() != Paused || sn.DeviceReleased() != c.kept {
+				t.Errorf("at the reply: %s, device released %v; want paused, released %v", sn.State(), sn.DeviceReleased(), c.kept)
+			}
+			h.clk.Advance(DefaultPauseRelease + ReleaseTimeout)
+			m = h.appliedMark()
+			s.ev.Position(s.id, Position{})
+			h.waitApplied("handled position", m)
+			sn := h.snap()
+			if _, overdue := sn.ReleaseUnconfirmed(); overdue == c.kept || sn.DeviceReleased() != c.kept {
+				t.Errorf("past PauseRelease and ReleaseTimeout: release unconfirmed %v, device released %v; want unconfirmed %v", overdue, sn.DeviceReleased(), !c.kept)
+			}
+		})
+	}
+}
