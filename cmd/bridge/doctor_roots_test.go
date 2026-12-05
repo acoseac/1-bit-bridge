@@ -1674,11 +1674,11 @@ func (c *heldClock) fireArmed(t *testing.T) {
 	t.Fatalf("no wait armed its timer within %s", doctorRootsDeadline)
 }
 
-// topologyStandIn stands in for the doctor's topology check
-// (doctorTopologyCheck) for the rest of a case: each check is counted, says its
-// roots on entered, waits where held until the case ends, and answers answer's,
-// or the real check's for a nil answer. Its cleanup, registered before any
-// check, lets them go and waits for p's works before it puts the check back.
+// topologyStandIn stands in for the topology check of p's runs alone
+// (doctor.RootProbes.SetTopologyForTest), set before any run of p: each check
+// is counted, says its roots on entered, waits where held until the case ends,
+// and answers answer's, or the real check's for a nil answer. Its cleanup,
+// registered before any check, lets them go and waits for p's works.
 type topologyStandIn struct {
 	calls   atomic.Int32
 	entered chan []string
@@ -1687,15 +1687,14 @@ type topologyStandIn struct {
 func standInTopology(t *testing.T, p *doctor.RootProbes, held bool, answer func(call int32, roots []string) error) *topologyStandIn {
 	t.Helper()
 	s := &topologyStandIn{entered: make(chan []string, 64)}
-	release, prev := make(chan struct{}), doctorTopologyCheck
+	release := make(chan struct{})
 	t.Cleanup(func() {
 		close(release)
 		if !p.DrainForTest(30 * time.Second) {
 			t.Error("a topology check was still out 30s after the case")
 		}
-		doctorTopologyCheck = prev
 	})
-	doctorTopologyCheck = func(roots []string) error {
+	p.SetTopologyForTest(func(roots []string) error {
 		n := s.calls.Add(1)
 		select {
 		case s.entered <- append([]string(nil), roots...):
@@ -1707,8 +1706,8 @@ func standInTopology(t *testing.T, p *doctor.RootProbes, held bool, answer func(
 		if answer != nil {
 			return answer(n, roots)
 		}
-		return prev(roots)
-	}
+		return manifest.CheckNestedRootLinks(roots)
+	})
 	return s
 }
 
