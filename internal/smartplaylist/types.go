@@ -10,6 +10,8 @@
 // discipline internal/analyze uses for its DSP).
 package smartplaylist
 
+import "github.com/acoseac/1-bit-bridge/internal/formatgate"
+
 // Kind discriminates a generated-playlist family. Stable strings — the iOS
 // client switches on them for section styling/icons, so do not rename.
 type Kind string
@@ -93,6 +95,11 @@ type Item struct {
 	// floor in each request's view (season.MeetsFloor); nothing puts it on
 	// the wire.
 	Album string
+	// Views is set on the items of a family built for each view a client
+	// can declare (buildInEachView): the keys of the views whose build holds
+	// the item, nil where that is every view that takes its path. Nothing
+	// puts it on the wire.
+	Views []string
 }
 
 // GeneratedPlaylist is one populated family the engine emits. For
@@ -142,8 +149,13 @@ type Inputs struct {
 	OnRepeat []PlayStat
 
 	// From Artists You Love: per-artist-capped deep cuts from currently-loved
-	// artists, NOT played in the deep-cut cutoff window.
-	ArtistDeepCuts []PlayStat
+	// artists, NOT played in the deep-cut cutoff window, the pool the
+	// regenerator read for each view a client can declare, over the tracks
+	// that view takes (ArtistDeepCutsByView). ArtistDeepCuts is the pool of a
+	// view the map lacks, less what that view does not take: the regenerator
+	// sets it to formatgate.All()'s, and the engine's tests set it alone.
+	ArtistDeepCuts       []PlayStat
+	ArtistDeepCutsByView map[formatgate.Set][]PlayStat
 
 	// Mood bands: BPM + ReplayGain band pools (full library cohorts; the
 	// engine shuffles deterministically by WeekSeed and caps the result).

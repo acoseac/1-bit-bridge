@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/formatgate"
 )
 
 // --- local helpers (uniquely named to avoid collisions with sibling tests) ---
@@ -621,7 +623,7 @@ func TestLovedArtistDeepCuts_PerArtistCapAndRecentExclusion(t *testing.T) {
 	}
 	// ColdC: no plays at all.
 
-	rows, err := s.LovedArtistDeepCuts(ctx,
+	rows, err := s.LovedArtistDeepCuts(ctx, formatgate.All(),
 		now-30*day, 3, // lovedSinceNS, lovedMinPlays
 		now-90*day, // deepCutCutoffNS — exclude anything played in last 90d
 		30.0,

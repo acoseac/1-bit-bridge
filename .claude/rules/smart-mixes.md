@@ -21,7 +21,9 @@ The record behind each rule is in `ops/engineering-log.md` (backlog B451, 2026-1
   `AnalyzedTrackFeatures` and `LovedArtistDeepCuts` order by
   `mix_week_hash(weekSeed, path)` — the same FNV-1a as
   `hashSeedPath`, seed bytes big-endian — and only then apply the cap
-  (5000 keyed rows; 3 per artist, then 200). The seed is the UTC ISO
+  (5000 keyed rows; 3 per artist, then 200, both deep-cut cuts made once
+  for each view a client can declare, over the tracks that view takes:
+  the B764 line below). The seed is the UTC ISO
   week (`SeedFromISOWeek`), passed as `int64(weekSeed)` because
   `database/sql` will not bind a uint64 with the high bit set. The same
   seed is the same window; a different week moves it, and every keyed
@@ -219,3 +221,15 @@ The record behind each rule is in `ops/engineering-log.md` (backlog B451, 2026-1
   `TestPickKeepsTheFloorWheneverTheItemsCan`,
   `TestKeepSpreadKeepsBothSpreadsAheadOfTheCut`,
   `TestTheConsoleShowsTheChristmasFamilyAsServedToEveryFormat`.
+- **From Artists You Love, Lift Off and Wind Down are built once for each
+  of the four views a client can declare, from the tracks that view
+  takes, and stored as one list whose items name the views whose build
+  holds them only where the build of a view that takes the item's path
+  missed it** (2026-12-05, backlog B764). **Apart from each mood band's
+  own SQL safety limit, 50,000 rows by path before the views' filters,
+  don't cut these families' pools, caps or floors over tracks a view does
+  not take; don't decide what a view is sent, what the console lists or
+  counts, or what a saved playlist holds from a stored item of theirs but
+  through `SmartPlaylistItem.ServedTo`; don't merge through `buildInEachView` a
+  family whose builds do not already follow its family-seeded weekly
+  order; and don't put `views` on the wire.** → History-rules-smart-mixes.md

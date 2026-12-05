@@ -3,6 +3,7 @@ package smartplaylist
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -668,16 +669,20 @@ func featurePath(f TrackFeature) string   { return f.Path }
 func featureAlbum(f TrackFeature) string  { return f.Album }
 func featureArtist(f TrackFeature) string { return f.Artist }
 
-// christmasViews are the four views a client can declare: nothing, WavPack,
+// clientViews are the four views a client can declare: nothing, WavPack,
 // Monkey's Audio, both.
-var christmasViews = []formatgate.Set{
+var clientViews = []formatgate.Set{
 	{}, formatgate.SetOf(formatgate.WavPack), formatgate.SetOf(formatgate.APE), formatgate.All(),
 }
+
+// ClientViews returns a copy of clientViews, the views the regenerator reads
+// a pool for each of (Inputs.ArtistDeepCutsByView).
+func ClientViews() []formatgate.Set { return slices.Clone(clientViews) }
 
 // someChristmasView reports whether the pick of one of the four views clears
 // the floor, which is whether some client would be sent the family.
 func someChristmasView(stored []TrackFeature) bool {
-	for _, view := range christmasViews {
+	for _, view := range clientViews {
 		if _, ok := season.Pick(stored, featurePath, featureAlbum, featureArtist, view); ok {
 			return true
 		}
@@ -800,9 +805,88 @@ func buildOnRepeat(in Inputs, opts Options) (GeneratedPlaylist, bool) {
 	}, true
 }
 
+// buildInEachView builds a family once for each view a client can declare,
+// each build from the tracks that view takes, and stores the builds as one
+// family (backlog B764): stored when one view's build is, ExclusionRelaxed
+// when one view's build was, its items every build's items, once each by
+// path, renumbered, in the order shufflePathsByWeek gives them for seed. Each
+// build takes its items in that order of its own seed, so a view's items are
+// its own build, in order: a family whose builds are not in that order is
+// not merged here. An item names the views whose build holds it (Item.Views),
+// nil where that is every view that takes its path, so a library with no
+// gated file stores what one build stored.
+func buildInEachView(seed uint64, build func(formatgate.Set) (GeneratedPlaylist, bool)) (GeneratedPlaylist, bool) {
+	var out GeneratedPlaylist
+	stored := false
+	items := map[string]Item{}
+	held := map[string][]string{}
+	var paths []string
+	for _, view := range clientViews {
+		p, ok := build(view)
+		if !ok {
+			continue
+		}
+		if !stored {
+			out, stored = p, true
+		}
+		out.ExclusionRelaxed = out.ExclusionRelaxed || p.ExclusionRelaxed
+		for _, it := range p.Items {
+			if _, seen := items[it.Path]; !seen {
+				items[it.Path], paths = it, append(paths, it.Path)
+			}
+			held[it.Path] = append(held[it.Path], view.Key())
+		}
+	}
+	if !stored {
+		return GeneratedPlaylist{}, false
+	}
+	out.Items = make([]Item, 0, len(paths))
+	order := shufflePathsByWeek(paths, seed)
+	for _, p := range order {
+		it := items[p]
+		it.Position = len(out.Items)
+		for _, view := range clientViews {
+			if view.Takes(p) && !slices.Contains(held[p], view.Key()) {
+				it.Views = held[p]
+				break
+			}
+		}
+		out.Items = append(out.Items, it)
+	}
+	return out, true
+}
+
+// takenBy is the members of xs whose path view takes, in their order.
+func takenBy[T any](xs []T, view formatgate.Set, path func(T) string) []T {
+	out := make([]T, 0, len(xs))
+	for _, x := range xs {
+		if view.Takes(path(x)) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
 // --- From Artists You Love (per-artist-capped library deep cuts) ---
 
+// buildArtistDeepCuts builds the family once for each view a client can
+// declare (buildInEachView, by the week seed), so a WavPack or Monkey's Audio
+// file takes no slot of a view that does not declare it.
 func buildArtistDeepCuts(in Inputs, opts Options) (GeneratedPlaylist, bool) {
+	return buildInEachView(in.WeekSeed, func(view formatgate.Set) (GeneratedPlaylist, bool) {
+		return buildDeepCutsForView(in, opts, view)
+	})
+}
+
+// buildDeepCutsForView is the family as view's build: the pool the
+// regenerator read for view (ArtistDeepCutsByView), else ArtistDeepCuts, less
+// the tracks view does not take, under every cut and floor of the family.
+func buildDeepCutsForView(in Inputs, opts Options, view formatgate.Set) (GeneratedPlaylist, bool) {
+	pool, ok := in.ArtistDeepCutsByView[view]
+	if !ok {
+		pool = in.ArtistDeepCuts
+	}
+	in.ArtistDeepCuts = takenBy(pool, view, func(s PlayStat) string { return s.Path })
 	// The manifest query already kept three tracks per artist and a pool,
 	// both ordered by the week seed. Re-order that pool with the same seed
 	// so the visible window rotates Monday-to-Monday without churning daily.
@@ -852,7 +936,19 @@ func buildLiftOff(in Inputs, opts Options) (GeneratedPlaylist, bool) {
 		"lift-off", KindLiftOff, "Lift Off", "Tracks to get moving")
 }
 
+// buildMoodBand builds a band once for each view a client can declare
+// (buildInEachView, by the band's own seed), each build from pool less the
+// tracks that view does not take: a WavPack or Monkey's Audio file carries
+// tag BPM and ReplayGain, and takes no slot of a view that does not declare it.
 func buildMoodBand(pool []TrackFeature, in Inputs, opts Options, seed uint64, slug string, kind Kind, title, subtitle string) (GeneratedPlaylist, bool) {
+	return buildInEachView(seed, func(view formatgate.Set) (GeneratedPlaylist, bool) {
+		return buildMoodBandForView(takenBy(pool, view, featurePath), in, opts, seed, slug, kind, title, subtitle)
+	})
+}
+
+// buildMoodBandForView is a band as one view's build, from that view's pool,
+// under every cut and floor of the band.
+func buildMoodBandForView(pool []TrackFeature, in Inputs, opts Options, seed uint64, slug string, kind Kind, title, subtitle string) (GeneratedPlaylist, bool) {
 	if len(pool) < opts.MinMoodBand {
 		return GeneratedPlaylist{}, false
 	}

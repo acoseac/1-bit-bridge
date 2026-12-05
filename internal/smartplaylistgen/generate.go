@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/formatgate"
 	"github.com/acoseac/1-bit-bridge/internal/logging"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/smartplaylist"
@@ -205,10 +206,15 @@ func RegenerateFamily(ctx context.Context, store *manifest.Store, opts Options, 
 	return fresh != nil, existed, itemCount, nil
 }
 
-// generatedItemCount reports a generated family's display size: distinct
-// track paths across the hourly pools for time-of-day, the flat item count
-// otherwise (mirrors the admin's smartPlaylistItemCount, computed here from
-// the engine output instead of the serialized blob).
+// generatedItemCount reports a generated family's size as a regeneration
+// counts it. For Time of Day both counts, this and the console's, are the
+// distinct paths across its hourly pools. For a flat family it is
+// len(g.Items): for From Artists You Love, Lift Off and Wind Down the stored
+// union of their views' builds, and for Christmas up to 100 candidates for
+// each of its groups (ungated, WavPack, APE). The console counts other flat
+// families with ServedTo(formatgate.All()), and Christmas by the all-formats
+// season.Pick (cap 100), even out of season or below the floor. The API omits
+// Christmas out of season or when the requesting client's pick misses the floor.
 func generatedItemCount(g smartplaylist.GeneratedPlaylist) int {
 	if g.Kind == smartplaylist.KindTimeOfDay {
 		seen := map[string]struct{}{}
@@ -304,17 +310,27 @@ func assembleInputs(ctx context.Context, store *manifest.Store, opts Options) (s
 	// lowest paths. The pool stays larger than the display cap so the
 	// weekly shuffle still has room inside the window (Gemini + CodeRabbit
 	// on PR #431).
-	deepCuts, err := store.LovedArtistDeepCuts(ctx,
-		now-opts.LovedWindow.Nanoseconds(),
-		opts.LovedMinPlays,
-		now-opts.DeepCutsCutoff.Nanoseconds(),
-		opts.MinPlaySeconds,
-		opts.ArtistDeepCutsPerArtist,
-		opts.ArtistDeepCutsPoolLimit,
-		weekSeed,
-	)
-	if err != nil {
-		return smartplaylist.Inputs{}, err
+	//
+	// The pool is read once for each view a client can declare, over the
+	// tracks that view takes (backlog B764); deepCuts holds every pool's
+	// rows, for the hydration below.
+	deepCutsByView := map[formatgate.Set][]smartplaylist.PlayStat{}
+	var deepCuts []manifest.PlayStatRow
+	for _, view := range smartplaylist.ClientViews() {
+		rows, err := store.LovedArtistDeepCuts(ctx, view,
+			now-opts.LovedWindow.Nanoseconds(),
+			opts.LovedMinPlays,
+			now-opts.DeepCutsCutoff.Nanoseconds(),
+			opts.MinPlaySeconds,
+			opts.ArtistDeepCutsPerArtist,
+			opts.ArtistDeepCutsPoolLimit,
+			weekSeed,
+		)
+		if err != nil {
+			return smartplaylist.Inputs{}, err
+		}
+		deepCutsByView[view] = toStats(rows)
+		deepCuts = append(deepCuts, rows...)
 	}
 
 	// Mood bands. Gated on AnalysisEnabled — without analysis the BPM /
@@ -472,7 +488,7 @@ func assembleInputs(ctx context.Context, store *manifest.Store, opts Options) (s
 		AnalyzedPool:      poolFeats,
 		Drive:             toStats(drive),
 		OnRepeat:          toStats(onRepeat),
-		ArtistDeepCuts:    toStats(deepCuts),
+		ArtistDeepCuts:    deepCutsByView[formatgate.All()],
 		QuietSlowPool:     quietPoolFeats,
 		LoudFastPool:      loudPoolFeats,
 		Favorites:         favFeats,
@@ -483,6 +499,8 @@ func assembleInputs(ctx context.Context, store *manifest.Store, opts Options) (s
 		PreviouslyVisible: previouslyVisible,
 		WeekSeed:          weekSeed,
 		ServedRecently:    servedRecently,
+
+		ArtistDeepCutsByView: deepCutsByView,
 	}, nil
 }
 
@@ -609,7 +627,7 @@ func toBoolSet(m map[string]struct{}) map[string]bool {
 func toStoredItems(items []smartplaylist.Item) []manifest.SmartPlaylistItem {
 	out := make([]manifest.SmartPlaylistItem, len(items))
 	for i, it := range items {
-		out[i] = manifest.SmartPlaylistItem{Position: it.Position, Path: it.Path, Title: it.Title, Artist: it.Artist, Album: it.Album}
+		out[i] = manifest.SmartPlaylistItem{Position: it.Position, Path: it.Path, Title: it.Title, Artist: it.Artist, Album: it.Album, Views: it.Views}
 	}
 	return out
 }

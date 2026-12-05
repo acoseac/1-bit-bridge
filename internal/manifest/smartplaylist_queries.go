@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/formatgate"
 )
 
 // This file holds the read-path aggregations + the cache read/write that
@@ -35,12 +37,27 @@ import (
 // B489), and is never on the wire: the handler's item DTO has no album. A
 // blob cached before it has none, so its family is judged on its artists
 // alone until the next build stores the albums.
+//
+// Views is stored on the items of From Artists You Love, Lift Off and Wind
+// Down, each built once for each view a client can declare (backlog B764):
+// the keys (formatgate.Set.Key) of the views whose build holds the item, nil
+// where that is every view that takes its path, so every other family's
+// items, and a blob cached before the field, read as they did. Like Album it
+// is never on the wire: the handler's item DTO has no such field.
 type SmartPlaylistItem struct {
 	Position int    `json:"position"`
 	Path     string `json:"path"`
 	Title    string `json:"title,omitempty"`
 	Artist   string `json:"artist,omitempty"`
 	Album    string `json:"album,omitempty"`
+
+	Views []string `json:"views,omitempty"`
+}
+
+// ServedTo reports whether a request in view is sent the item: view takes its
+// path and, where the item names its views, it names view.
+func (it SmartPlaylistItem) ServedTo(view formatgate.Set) bool {
+	return view.Takes(it.Path) && (len(it.Views) == 0 || slices.Contains(it.Views, view.Key()))
 }
 
 // SmartPlaylistHourlyBlob is the items_json shape for the time-of-day family:
@@ -714,11 +731,17 @@ func (s *Store) OnRepeatCandidates(ctx context.Context, sinceNS int64, minDurati
 // high-volume catalog still cannot dominate the list: the per-artist cap
 // stays.
 //
+// The tracks are the ones view takes: both cuts are made over them
+// (formatViewSQLT in the eligible set, its binds after the week seed's), in
+// the same order, so a WavPack or Monkey's Audio file takes no slot from a
+// view that does not declare it (backlog B764). The regenerator reads the
+// pool once for each view a client can declare.
+//
 // The returned rows are unplayed-or-stale tracks; Plays/LastPlayed/FirstPlayed
 // carry placeholder values (the engine shuffles deterministically by week and
 // doesn't read those fields for this family). Path is the sole load-bearing
 // column. Read path — no s.mu.
-func (s *Store) LovedArtistDeepCuts(ctx context.Context, lovedSinceNS int64, lovedMinPlays int, deepCutCutoffNS int64, minDuration float64, perArtistCap, limit int, weekSeed uint64) ([]PlayStatRow, error) {
+func (s *Store) LovedArtistDeepCuts(ctx context.Context, view formatgate.Set, lovedSinceNS int64, lovedMinPlays int, deepCutCutoffNS int64, minDuration float64, perArtistCap, limit int, weekSeed uint64) ([]PlayStatRow, error) {
 	limit = clampLimit(limit, 100, 5000)
 	if perArtistCap < 1 {
 		perArtistCap = 3
@@ -758,6 +781,7 @@ func (s *Store) LovedArtistDeepCuts(ctx context.Context, lovedSinceNS int64, lov
 			    ON la.artist = json_extract(t.tags_json, '$.artist')
 			 WHERE t.path NOT IN (SELECT path FROM recently_played)
 			   AND t.dupe_suppressed = 0
+			   AND ` + formatViewSQLT + `
 		),
 		ranked AS (
 			SELECT path, h,
@@ -772,11 +796,9 @@ func (s *Store) LovedArtistDeepCuts(ctx context.Context, lovedSinceNS int64, lov
 		 WHERE rn <= ?
 		 ORDER BY h, path
 		 LIMIT ?`
-	return s.scanPlayStats(ctx, q,
-		minDuration, lovedSinceNS, lovedMinPlays,
-		minDuration, deepCutCutoffNS,
-		int64(weekSeed),
-		perArtistCap, limit)
+	args := []any{minDuration, lovedSinceNS, lovedMinPlays, minDuration, deepCutCutoffNS, int64(weekSeed)}
+	args = append(append(args, formatViewArgs(view)...), perArtistCap, limit)
+	return s.scanPlayStats(ctx, q, args...)
 }
 
 // QuietSlowTrackFeatures returns the candidate pool for the "Wind Down" mood

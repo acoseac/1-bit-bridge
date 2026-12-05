@@ -92,6 +92,10 @@ type RootProbes struct {
 	// wait for a probe of it that has not answered: a test's hook
 	// (SetOnRootWaitForTest).
 	onRootWait func(root string)
+	// topology, when not nil, is the check of the roots' layout this runner's
+	// runs ask in place of the one their caller hands Topology: a test's
+	// stand-in (SetTopologyForTest), which answers no other runner's runs.
+	topology func(roots []string) error
 
 	mu  sync.Mutex
 	out map[workKey]*rootWork
@@ -101,6 +105,11 @@ type RootProbes struct {
 // wait for a probe of it that has not answered, on the run's goroutine; set it
 // before any run of p begins. Tests only.
 func (p *RootProbes) SetOnRootWaitForTest(fn func(root string)) { p.onRootWait = fn }
+
+// SetTopologyForTest makes fn the check of the roots' layout p's runs ask
+// (Topology), in place of their caller's; set it before any run of p begins.
+// Tests only.
+func (p *RootProbes) SetTopologyForTest(fn func(roots []string) error) { p.topology = fn }
 
 // SetClockForTest makes now and timer the clock p's runs read, in place of
 // time.Now and time.NewTimer's: when a run and a work began, and the timer a
@@ -386,14 +395,31 @@ func Bounded[T any](ctx context.Context, r *ProbeRun, key string, fn func() T) (
 // as a work of r's runner in the root class, out under the roots: begun now,
 // or joined where it is out already, and waited for as a probe of a root is
 // (waitFor). It answers check's error where the work answered, and the Wait.
+// A runner with a stand-in (SetTopologyForTest) asks it in check's place.
 func (r *ProbeRun) Topology(ctx context.Context, roots []string, check func([]string) error) (Wait, error) {
-	w := r.begin(workKey{workTopology, "nested-root-links\x00" + strings.Join(roots, "\x00")}, func() any { return check(roots) })
+	if r.p.topology != nil {
+		check = r.p.topology
+	}
+	w := r.begin(workKey{workTopology, topologyKey(roots)}, func() any { return check(roots) })
 	wait := r.waitFor(ctx, w, workTopology)
 	if !wait.Answered() {
 		return wait, nil
 	}
 	err, _ := w.value.(error)
 	return wait, err
+}
+
+// topologyKey is roots as the name of their topology work: each root's length
+// in bytes, a colon and the root, so every boundary between roots can be read
+// back and two lists share a work only where they are equal (backlog B1165).
+// A join on NUL, which a configured root may hold, made [a, b\x00c] and
+// [a\x00b, c] one.
+func topologyKey(roots []string) string {
+	var b strings.Builder
+	for _, r := range roots {
+		fmt.Fprintf(&b, "%d:%s", len(r), r)
+	}
+	return b.String()
 }
 
 // Unanswered says why the work what names gave its run no answer: the runner's

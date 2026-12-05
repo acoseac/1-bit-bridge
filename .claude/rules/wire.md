@@ -76,7 +76,17 @@ Audited PR-by-PR; verified clean at the time of this section's introduction. Re-
   smart mixes (an item left out, the positions after it closed up, an emptied
   family not sent, the Christmas family in its window among them, picked
   for each view at the response and sent only to a view whose pick clears
-  its floor: `smart-mixes.md`) and the
+  its floor; From Artists You Love, Lift Off and Wind Down built for each
+  view at generation, a cached item naming the views whose build holds it
+  only where the build of a view that takes its path missed it (a
+  membership kept in the cache, left out where it is empty), an item that
+  names views sent only to a view it names, a fresh one that names none
+  (every such build holds it) sent by its path alone, and the rest
+  renumbered, and, once a regeneration has run, no
+  family sent to a view whose own build is below the floor, a cache from
+  before it, whose items name no views, filtered by path until then (the
+  legacy deep cuts' four FLACs sent to the zero view, below the floor of
+  nine, are that rule): `smart-mixes.md`) and the
   playlist feed (a gated line unresolved, a line naming a suppressed
   duplicate the one served copy of its group the view takes, whatever the
   suppressed track's own format, else unresolved (`servedCopyIn`, round
@@ -124,6 +134,8 @@ Audited PR-by-PR; verified clean at the time of this section's introduction. Re-
   `TestTheChristmasFamilyServesEachViewItsItems`,
   `TestAViewLeftBelowTheChristmasFloorIsNotSentTheFamily`,
   `TestEachViewIsPickedItsChristmasItemsAtTheRequest`,
+  `TestFromArtistsYouLoveIsBuiltForEachViewFromTheTracksItTakes`,
+  `TestLiftOffIsBuiltForEachViewFromTheTracksItTakes`,
   `TestTheFilesystemViewsAreNotHeldBack`,
   `TestAnAllWavPackLibraryIsAnHonestEmptyFeedToAClientThatDeclaresNothing` and
   `TestTheGoldenManifestOfEachView` (its goldens in
