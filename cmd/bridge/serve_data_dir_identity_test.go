@@ -865,7 +865,7 @@ func TestTheEndOfARefusalCallsBackOnlyTheDataDirHoldingItsIdentity(t *testing.T)
 // away, and the config names `bridge`: serve refuses it, and makes nothing.
 func TestServeRefusesTheDataDirInAnotherCaseOnACaseInsensitiveVolume(t *testing.T) {
 	const env = "BRIDGE_TEST_CASE_INSENSITIVE_DIR"
-	root := os.Getenv(env)
+	root := optIn(env)
 	if root == "" {
 		t.Skip("set " + env + " to a directory on a volume that folds case, whose own name the folder above it compares with case, to run this")
 	}

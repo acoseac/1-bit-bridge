@@ -27,8 +27,9 @@ import (
 )
 
 // b261HolderEnv names the data dir a re-exec'd test process holds the
-// serve lock on, until the parent kills it.
-const b261HolderEnv = "BRIDGE_B261_HOLD_DATA_DIR"
+// serve lock on, until the parent kills it. The child reads it once m.Run has
+// started, past the suite's sweep of BRIDGE_ names (sweepBridgeEnv).
+const b261HolderEnv = "CMDBRIDGE_TEST_B261_HOLD_DATA_DIR"
 
 // seedRestorableInstall writes a one-track install and a snapshot of it.
 // adminAddr is the address the write gate probes.

@@ -159,7 +159,7 @@ func TestEachKindOfDACsWholeResponseIsItsGolden(t *testing.T) {
 				}
 			}
 			path := filepath.Join(dsdGoldenDir, c.name+".json")
-			if os.Getenv(writeDSDGoldens) != "" {
+			if optIn(writeDSDGoldens) != "" {
 				if err := os.WriteFile(path, body, 0o644); err != nil {
 					t.Fatal(err)
 				}
@@ -258,7 +258,7 @@ func TestEachChoiceAnswerShapeIsItsGolden(t *testing.T) {
 				}
 			}
 			path := filepath.Join(dsdGoldenDir, "choice_"+c.name+".json")
-			if os.Getenv(writeDSDGoldens) != "" {
+			if optIn(writeDSDGoldens) != "" {
 				if err := os.WriteFile(path, doc, 0o644); err != nil {
 					t.Fatal(err)
 				}
@@ -282,6 +282,12 @@ func TestEachChoiceAnswerShapeIsItsGolden(t *testing.T) {
 // BRIDGE_EXPORT_IOS_FIXTURES, after the manifest's and the API's exporters
 // (-p=1), whose fixtures-info.json it adds its records to.
 func TestExportIOSBridgeDSDFixtures(t *testing.T) {
+	exportIOSBridgeDSDFixtures(t, optIn("BRIDGE_EXPORT_IOS_FIXTURES"))
+}
+
+// exportIOSBridgeDSDFixtures builds the fixtures and their records, and
+// publishes them into dir unless dir is "".
+func exportIOSBridgeDSDFixtures(t *testing.T, dir string) {
 	document := api.OutputsResponse{Outputs: []api.OutputInfo{}}
 	records := []map[string]any{}
 	for i, c := range dsdGoldenCases(t) {
@@ -325,7 +331,7 @@ func TestExportIOSBridgeDSDFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := os.Getenv("BRIDGE_EXPORT_IOS_FIXTURES")
+	t.Logf("built %d DAC records and %d choice records", len(records), len(choiceRecords))
 	if dir == "" {
 		return
 	}
@@ -359,9 +365,8 @@ func TestExportIOSBridgeDSDFixtures(t *testing.T) {
 // export directory, no Git and no HEAD, still builds every kind through the
 // real route.
 func TestIOSBridgeDSDFixturesWithoutProvenance(t *testing.T) {
-	t.Setenv("BRIDGE_EXPORT_IOS_FIXTURES", "")
 	t.Setenv("BRIDGE_FIXTURE_COMMIT", "")
 	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), "missing.git"))
 	t.Setenv("PATH", t.TempDir())
-	TestExportIOSBridgeDSDFixtures(t)
+	exportIOSBridgeDSDFixtures(t, "")
 }

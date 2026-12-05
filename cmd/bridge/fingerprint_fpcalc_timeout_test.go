@@ -20,8 +20,10 @@ import (
 
 // fpcalcStandInEnv re-execs the test binary as fpcalc. TestMain checks it
 // before the suite starts. The child inherits it through acoustid.Compute's
-// environment, which is the process environment plus a pinned locale.
-const fpcalcStandInEnv = "BRIDGE_FPCALC_STAND_IN"
+// environment, which is the process environment plus a pinned locale. Its
+// name is the suite's own, never BRIDGE_FPCALC_STAND_IN, which a shell could
+// export (backlog B1181).
+const fpcalcStandInEnv = "CMDBRIDGE_TEST_FPCALC_STAND_IN"
 
 const (
 	fpcalcStandInPID  = "FPCALC_STANDIN_PID"
