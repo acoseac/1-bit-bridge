@@ -194,11 +194,11 @@ func checkConfigFile(_ context.Context, d Deps) Check {
 		if unfinished.Wait.outcome != notAnswered {
 			return warn(checkNameConfigFile, c.Path+" was not checked: "+unfinished.Error(), ranWithoutIt)
 		}
+		// The load's work reads no file: cmd/bridge reads it first (backlog B1172).
 		return fail(checkNameConfigFile, c.Path+": "+unfinished.Error(),
-			"root validation, or the load's slow read of the file, holds it: loading it checks upscale.variantsDir and "+
-				"upscale.tempDir against each library root, which a root whose mount does not answer holds (library-roots "+
-				"names such a root), and reads the file, which a mount slow to answer holds; bridge serve, and every command "+
-				"that loads this config, waits for it too ("+ranWithoutIt+")")
+			"root validation holds it: loading it checks upscale.variantsDir and upscale.tempDir against each library "+
+				"root, which a root whose mount does not answer holds (library-roots names such a root); bridge serve, "+
+				"and every command that loads this config, waits for it too ("+ranWithoutIt+")")
 	}
 	switch {
 	case c == nil:

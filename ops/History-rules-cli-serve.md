@@ -5854,7 +5854,7 @@ directory not handed to the unit, the gate moved after the preflight,
 2026-11-13, B664.
 ## B650 — the doctor's bound on a library root (2026-11-13)
 
-- **`bridge doctor` and the console's doctor wait on no library root without a bound: every step of a run that touches a root or anything below it is a work of the runner's `doctor.RootProbes`, on a goroutine of its own, waited for five seconds from when it began (each root's stat and listing; the watch-budget counts; the config's load, whose validation resolves every root where `upscale.variantsDir` or `upscale.tempDir` is set, beside a probe of each root the file names, `config.LibraryRootsOf`; and B796's check of the roots' layout, `ProbeRun.Topology`, its own kind in the roots' class, keyed by the roots in effect, asked of two roots or more and of each run's own `ProbeRun` through `Deps.RootTopology`); a root that does not answer is a fail naming it as configured, a load that does not finish fails config-file, a count that does not finish is never a low one, a layout check with no answer warns why (`Wait.Unanswered`: the limit, a stop or the bound), and the run goes on to every other check; the console's runner keeps its works across its runs (`adminDoctorRunnerWith`), one for a key until its worker returns, at most sixteen on the roots and four loads, and the CLI's commands share one for their process (`cliRootProbes`); a confirmed layout conflict alone names paths, the configured roots and the one spelling its edit derives, to a reader with a shell (install-layout names configured paths alone), and none to a managed deployment's, whose fail names its operator** (2026-11-13, backlog B650; B796, 2026-12-04). **Don't touch a root on a run's goroutine, keep the works anywhere but the runner, begin a second work for a key while one is out, say a root is stuck where the run's caller stopped the run, or name a path below a root but a confirmed layout conflict's to a reader with a shell, never a child a probe found or a filesystem error's words.** → History-rules-cli-serve.md
+- **`bridge doctor` and the console's doctor wait on no library root without a bound: every step of a run that touches a root or anything below it is a work of the runner's `doctor.RootProbes`, on a goroutine of its own, waited for five seconds from when it began (each root's stat and listing; the watch-budget counts; the config's load, which validates the bytes it is keyed by (B1172) and resolves every root where `upscale.variantsDir` or `upscale.tempDir` is set, beside a probe of each root the file names, `config.LibraryRootsOf`; and B796's check of the roots' layout, `ProbeRun.Topology`, its own kind in the roots' class, keyed by the roots in effect, asked of two roots or more and of each run's own `ProbeRun` through `Deps.RootTopology`); a root that does not answer is a fail naming it as configured, a load that does not finish fails config-file, a count that does not finish is never a low one, a layout check with no answer warns why (`Wait.Unanswered`: the limit, a stop or the bound), and the run goes on to every other check; the console's runner keeps its works across its runs (`adminDoctorRunnerWith`), one for a key until its worker returns, at most sixteen on the roots and four loads, and the CLI's commands share one for their process (`cliRootProbes`); a confirmed layout conflict alone names paths, the configured roots and the one spelling its edit derives, to a reader with a shell (install-layout names configured paths alone), and none to a managed deployment's, whose fail names its operator** (2026-11-13, backlog B650; B796, 2026-12-04). **Don't touch a root on a run's goroutine, keep the works anywhere but the runner, begin a second work for a key while one is out, say a root is stuck where the run's caller stopped the run, or name a path below a root but a confirmed layout conflict's to a reader with a shell, never a child a probe found or a filesystem error's words.** → History-rules-cli-serve.md
 
 *The hazard.* A library root on a network mount whose server has gone (NFS,
 SMB), or on a disk that spun down badly, holds a stat of it in the kernel for
@@ -5951,24 +5951,33 @@ did not finish added. A count is the walk the watcher itself makes, so a root
 whose own probe answers can still meet a folder below it on a mount that does
 not, which this line alone shows.
 
-*The config's load.* `loadDoctorConfig` runs `config.Load` as a `Bounded`
+*The config's load.* `loadDoctorConfig` reads the file once, before any work
+(`config.ReadConfigBytes`, Load's own read: a failure names the path, keeps
+its cause and says what to do of a link to no file, and is answered at once,
+no work begun; an empty file still reaches the decoder), and runs
+`config.LoadBytes` over those bytes as a `Bounded`
 work keyed by the path and a digest of what the load reads (the file's bytes
 and every BRIDGE_ variable, `doctorConfigKey`), so a load out over the file as
 it was, one a root that does not answer holds, is never taken for the file as
 it is now: once the console's operator removes that root, the next run loads
-the edited file. Before the load it reads the roots the file names without
+the edited file. The work validates the bytes it is keyed by (backlog B1172):
+until then it loaded the path again, so a file rewritten between the read and
+the worker's start was validated under the first revision's key, and a later
+run over that revision, the file restored, joined that work and failed
+config-file as a load that had not finished, with no topology checked.
+Before the load it reads the roots the file names without
 touching them (`config.LibraryRootsOf`: the file through `DecodeFile`,
 BRIDGE_LIBRARY_ROOTS, each entry resolved as `resolvePaths` resolves it) and
 begins their probes. A load that gives the run no answer is a
 `*doctor.UnfinishedLoadError`, and config-file fails in words of its own,
 never as a file that does not load: "<path>: its load did not finish within
 5s", or "its load still has not finished, <d> after the doctor began it", its
-hint saying that root validation, or the load's slow read of the file, holds
-it: that loading it checks those two settings against each library root,
-which a root whose mount does not answer holds (library-roots names it, from
-those roots), and reads the file, which a mount slow to answer holds (the
-read named since B650FU), and that bridge serve, and every command that
-loads the config, waits for it too. The lines that grade what the config sets
+hint saying that root validation holds it: that loading it checks those two
+settings against each library root, which a root whose mount does not answer
+holds (library-roots names it, from those roots), and that bridge serve, and
+every command that loads the config, waits for it too. The work reads no file,
+so the hint names no read of one (B650FU named one, until B1172).
+The lines that grade what the config sets
 say they were not checked, "the config that sets <what> did not finish
 loading" (`NotGradedReason`: the ports, tls-cert, data-dir). A load the run
 stopped waiting for, or one the loads' limit held back, is not checked, a
