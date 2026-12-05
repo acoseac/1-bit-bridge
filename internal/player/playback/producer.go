@@ -549,6 +549,21 @@ func (s *session) transition(o *occ) bool {
 			l.unlock()
 			var err error
 			if out, err = s.openOutput(s.ctx, o); err != nil {
+				if errors.Is(err, alsapcm.ErrPanicked) && !errors.Is(err, alsapcm.ErrReleaseUnconfirmed) {
+					// A clean opener panic is the session's fault, recorded
+					// before the open's claim goes, so no release is certified
+					// between them (B782).
+					released := s.ctx.Err() != nil || errors.Is(err, errReleased)
+					l.lock()
+					if !released && s.fault == nil {
+						s.fault = &engine.Fault{Reason: faultReason(err), Detail: "the device could not be opened for the next transport: " + err.Error()}
+					}
+					o.claimed = false
+					s.closing--
+					l.unlock()
+					wake(s.wakeR)
+					return false
+				}
 				l.lock()
 				o.claimed = false
 				s.closing--
