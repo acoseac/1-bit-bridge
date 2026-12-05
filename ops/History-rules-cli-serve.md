@@ -2730,6 +2730,30 @@ Windows-runner check, distinct from portable race-test results.
   such a serve hands its change to the console, and is refused the same
   way; a CLI writer that takes its own turn is not.
 
+  **A restore refuses a snapshot config that selects another data dir**
+  (2026-12-05, backlog B1167). Bridge restore locked the data dir its config
+  selects and installed the snapshot's bridge.yaml whatever dir that file
+  selects, so the next start opened, or made, a library there while the
+  restored one stayed in the locked dir, and a link to the data dir
+  repointed at the prompt took the restore's writes to another dir. The
+  data dir's identity is now read through a handle before its lock and
+  asked again after it (`holdDataDirIdentified`), and a path that no longer
+  leads there after the prompt refuses before anything is made through it.
+  As its last read, on a worker bounded by its context and its wait, the
+  restore looks up the dir the snapshot's bytes select at the live config's
+  name in its environment (`config.DataDirIn`, Load's own quiet default and
+  override routines), and decides after the config's and the snapshot's
+  last checks, before the install marker's record (`lookUpDataDir`): the
+  locked dir however spelled (dots, a link, a case alias) restores; another
+  dir, or none, refuses with both absolute paths, printed from the error's
+  fields (`DataDirMismatchError`), never the restore's respelled words; a
+  config that does not say, a moved path, a comparison that cannot be made
+  and a lookup past its bound each refuse in words of their own. Restore and
+  the next start agree only for one config name and one BRIDGE_DATA_DIR: run
+  restore with the value the service starts with, or none where it has
+  none, and keep it for that start (`restoreEnvHelp`).
+  `TestRestoreEffectiveDataDir` pins it.
+
   **Don't take the data dir's lock while holding bridge.yaml's, take
   bridge.yaml's across init's prompts or a restore's prompt, decide a
   library change on the read before the turn, restore into targets worked
@@ -2738,7 +2762,8 @@ Windows-runner check, distinct from portable race-test results.
   that a queue went that the restore kept, clean a config's name in an
   entry, resolve serve's config file anywhere but at its boot read, boot a
   holder on a file its boot read was not of, retry a writer on the file a
-  moved name opens, or write a restored bridge.yaml past its turn.**
+  moved name opens, write a restored bridge.yaml past its turn, or one that
+  selects another data dir (B1167).**
 
 ## Player floor and reset (B524 round 5, 2026-10-24)
 
