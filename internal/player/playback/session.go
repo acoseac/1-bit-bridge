@@ -118,8 +118,10 @@ type session struct {
 	between  *occ    // the producer waits, paused, to open a sink for it
 	handed   *output // the sink a Resume opened for it
 	// relDue is when the pause's release falls due (pausedLocked), on the
-	// policy's clock (dsdNow).
-	relDue time.Time
+	// policy's clock (dsdNow); pauseOrigin is the engine's Pause it answers
+	// (engine.PauseOrigin), which its release names (B782).
+	relDue      time.Time
+	pauseOrigin uint64
 
 	firstIn   chan struct{} // closed once the first frames are in the sink, or the producer gave up
 	firstSent bool
@@ -1347,6 +1349,7 @@ func (s *session) pause(ctx context.Context) (err error) {
 	l := s.hold()
 	defer l.release()
 	var refused *output
+	origin := engine.PauseOrigin(ctx)
 	for {
 		l.lock()
 		if err := s.callableLocked(); err != nil {
@@ -1359,6 +1362,9 @@ func (s *session) pause(ctx context.Context) (err error) {
 		}
 		if out == nil || out == refused {
 			err := s.pausedLocked(true)
+			if err == nil {
+				s.pauseOrigin = origin
+			}
 			l.unlock()
 			return err
 		}
@@ -1368,6 +1374,9 @@ func (s *session) pause(ctx context.Context) (err error) {
 			l.lock()
 			if s.cur == out && !out.drained && !out.closed {
 				err := s.pausedLocked(false)
+				if err == nil {
+					s.pauseOrigin = origin
+				}
 				l.unlock()
 				return err
 			}
@@ -1467,7 +1476,7 @@ func (s *session) unpausedLocked() error {
 	}
 	s.paused = false
 	s.pausedFlag.Store(false)
-	s.relSent, s.relFired = false, false
+	s.relSent, s.relFired, s.pauseOrigin = false, false, 0
 	return nil
 }
 
