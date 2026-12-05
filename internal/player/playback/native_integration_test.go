@@ -3639,6 +3639,74 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			}
 		})
 	}
+	for _, failed := range []bool{true, false} {
+		t.Run(map[bool]string{true: "a_refused_native_open_whose_close_failed", false: "a_refused_native_open_closed_cleanly"}[failed], func(t *testing.T) {
+			r := newB782Rig(t, dsdstate.ModeAuto, b782Alts(true, 44100, 88200, 176400), 2, 32, 10, 52)
+			r.start(native)
+			r.gDrained.Load().arm()
+			r.k.Free()
+			r.await("the predecessor drained", func() bool { return r.has("held:drained") })
+			if err := r.eng.Pause(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+			r.gDrained.Load().open()
+			r.awaitState("the old successor waiting, paused, between transports", func(s *session) bool {
+				return s.cur == nil && s.paused && s.between != nil && uint64(s.between.id) == r.old.Load()
+			})
+			r.box.bcd.Store(&b782BCD)
+			if failed {
+				r.k.FailNextClose(errors.New("b782: the refused node's close failed"))
+			}
+			err := r.answer("the Resume's refused open", r.play())
+			s, sid := r.session(), r.sess.Load()
+			s.mu.Lock()
+			handed := s.handed
+			s.mu.Unlock()
+			if err == nil || !strings.Contains(err.Error(), "is not the DAC the effective DSD set was computed for") || errors.Is(err, alsapcm.ErrReleaseUnconfirmed) != failed ||
+				handed != nil || r.has(fmt.Sprintf("installed:%d", r.old.Load())) {
+				t.Fatalf("the Resume's open refused at its check, its close failed %v: %v, handed %v; want the check's refusal and the close's verdict, nothing handed or installed", failed, err, handed != nil)
+			}
+			arms := r.timers.at(time.Minute)
+			if len(arms) != 1 {
+				t.Fatalf("%d releases armed at the minute", len(arms))
+			}
+			r.timers.fire(arms[0])
+			r.step()
+			want := 1
+			if failed {
+				want = 0
+			}
+			if n := r.count(fmt.Sprintf("devreleased:%d", sid)); n != want {
+				t.Errorf("after the refused open, its close failed %v: %d releases forwarded; want %d", failed, n, want)
+			}
+			if failed {
+				opens := r.k.View().Opens
+				if err := r.eng.Stop(r.ctx); err != nil {
+					t.Fatal(err)
+				}
+				r.await("the session's release", func() bool {
+					return r.eng.Snapshot().State() == engine.Stopped && r.b.known(engine.SessionID(sid)) == nil
+				})
+				_, unconfirmed := r.eng.Snapshot().ReleaseUnconfirmed()
+				err := r.eng.Play(r.ctx)
+				if !unconfirmed || err == nil || r.k.View().Opens != opens {
+					t.Fatalf("after a close that failed: release unconfirmed %v, the next Play %v, %d opens after %d; want the device fenced, the Play refused, nothing opened", unconfirmed, err, r.k.View().Opens, opens)
+				}
+				return
+			}
+			r.box.bcd.Store(nil)
+			if err := r.eng.Play(r.ctx); err != nil {
+				t.Fatalf("the next Play once the node checks again: %v", err)
+			}
+			r.await("the queue's end", func() bool {
+				s := r.eng.Snapshot()
+				return s.State() == engine.Stopped && s.LastStop().Reason == engine.ReasonEndOfQueue
+			})
+			if !r.has(fmt.Sprintf("installed:%d", r.old.Load())) {
+				t.Fatalf("the old successor did not play once its node checked: %v", r.records())
+			}
+		})
+	}
 	t.Run("pause_due_before_the_detach", func(t *testing.T) {
 		r := newB782Rig(t, dsdstate.ModeConvert, full)
 		r.contest(converted(176400), retarget, converted(88200))
