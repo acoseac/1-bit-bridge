@@ -151,7 +151,7 @@ var bridgeOptIns = map[string]string{"BRIDGE_EXPORT_IOS_FIXTURES": "", writeDSDG
 func sweepBridgeEnv() error {
 	for _, kv := range os.Environ() {
 		name, value, _ := strings.Cut(kv, "=")
-		if !strings.HasPrefix(hostName(name), "BRIDGE_") {
+		if !strings.HasPrefix(name, "BRIDGE_") {
 			continue
 		}
 		if _, ok := bridgeOptIns[hostName(name)]; ok {
