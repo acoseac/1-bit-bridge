@@ -86,8 +86,10 @@ type session struct {
 	currentNative bool
 	cur           *output   // the sink that plays now, nil between two transports
 	outs          []*output // every sink the session opened
-	// closing counts the sinks detached and not yet closed (detach): a pause
-	// holding no device reports its release only once none is outstanding.
+	// closing counts the sinks that hold or may hold the device and are not
+	// current: opening, handed over, aligned, detached or settled and not yet
+	// closed (B782). A pause holding no device reports its release only once
+	// none is outstanding.
 	closing int
 
 	inWrite bool               // the producer is in a sink's Write, or about to be
@@ -1686,6 +1688,7 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 		return engine.ResumeContinued, nil
 	}
 	between.claimed = true
+	s.closing++ // the open's claim of the device (B782), the producer's once handed
 	s.wg.Add(1)
 	l.unlock()
 	defer s.wg.Done()
@@ -1693,6 +1696,10 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 	defer stop()
 	next, err := s.openOutput(cctx, between)
 	if err != nil {
+		l.lock()
+		s.closing--
+		l.unlock()
+		wake(s.wakeR)
 		if errors.Is(err, errReleased) {
 			return 0, errReleased
 		}
@@ -1724,14 +1731,14 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 		// Released while the sink opened: it is closed at once, never written
 		// to, and nothing is handed to the producer (B674 round 3).
 		l.unlock()
-		s.closeOutput(next)
+		s.closeClaimed(next)
 		s.b.fenced("adopt")
 		return 0, errReleased
 	}
 	if s.between != between || between.dropped {
 		between.claimed = false
 		l.unlock()
-		s.closeOutput(next)
+		s.closeClaimed(next)
 		l.lock()
 		if err := s.unpausedLocked(); err != nil {
 			return 0, err
@@ -1743,7 +1750,7 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 	if err := s.unpausedLocked(); err != nil {
 		between.claimed = false
 		l.unlock()
-		s.closeOutput(next)
+		s.closeClaimed(next)
 		return 0, err
 	}
 	// The claim stays with the sink handed to the producer, whose adoption and
