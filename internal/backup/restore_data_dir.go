@@ -75,11 +75,10 @@ var dirStillIs = fsutil.DirStillIs
 // compareDataDir is the lookup's work: the data directory data, the
 // snapshot's bridge.yaml, selects at dst.BridgeYAML's name in this process's
 // environment (config.DataDirIn), compared by identity with the one the
-// caller sampled at the locked spelling before its lock (Targets.DataDirID):
-// nil where it is that directory however it is spelled; a
-// *DataDirMismatchError where it is another directory or nothing is there;
-// and a refusal where the locked spelling no longer leads to the sampled
-// directory, where data does not say which directory it
+// caller sampled before its lock (Targets.DataDirID): nil where it is that directory however
+// it is spelled; a *DataDirMismatchError where it is another directory or
+// nothing is there; and a refusal where the locked spelling no longer leads
+// to the sampled directory, where data does not say which directory it
 // selects, and where the two cannot be compared. It opens the two directories
 // for their identities, and makes nothing.
 func compareDataDir(dst Targets, data []byte) error {

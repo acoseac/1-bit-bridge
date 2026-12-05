@@ -203,14 +203,12 @@ type Targets struct {
 	// PlayerDSD is written in the data directory that holds it, which the
 	// restore's caller holds the lock of (dsdstate.WriteRestored).
 	PlayerDSD string
-	// DataDir is the data directory the caller locked by its path, as its
-	// config spells it, and DataDirID the identity of the directory that path
-	// led to, sampled through a handle on it before the lock
-	// (fsutil.DirIdentity), which a retarget can leave apart from the
-	// lock's: with them, a snapshot's bridge.yaml the restore installs must
-	// select that directory (lookUpDataDir, backlog B1167). An empty DataDir
-	// skips the check, for a caller that restores files one by one; bridge
-	// restore sets both.
+	// DataDir is the data directory the caller locked, as its config spells
+	// it, and DataDirID the identity its path led to, sampled through a handle
+	// before the lock (fsutil.DirIdentity): with them, a snapshot's
+	// bridge.yaml the restore installs must select that directory
+	// (lookUpDataDir, backlog B1167). An empty DataDir skips it, for a caller
+	// that restores files one by one; bridge restore sets both.
 	DataDir   string
 	DataDirID os.FileInfo
 }
@@ -551,12 +549,11 @@ func Restore(snapshotDir string, dst Targets) error {
 // left incomplete only once every refusal before its first write has passed,
 // the config's checks and the marker's record included, wherever it has a
 // player target. Where its caller names the data directory it locked
-// (Targets.DataDir), a bridge.yaml it installs must select the directory
-// sampled there (Targets.DataDirID), looked up as its last read on a worker
-// its caller waits for within ctx and its wait, and refused, nothing
-// restored, after the config's and the snapshot's last checks and before
-// the marker's record and the player seal's completion (lookUpDataDir,
-// backlog B1167). It reads the
+// (Targets.DataDir), a bridge.yaml it installs must select the one sampled,
+// looked up as its last read on a worker its caller waits for within ctx and
+// its wait, and refused,
+// nothing restored, after the config's and the snapshot's last checks and
+// before the marker's record and the seal (lookUpDataDir, B1167). It reads the
 // snapshot where it resolves, in the folder whose
 // lock it holds. The data directory's lock, its caller's, comes first, the
 // store's lifetime lock next, the snapshot's folder's after it, then the
