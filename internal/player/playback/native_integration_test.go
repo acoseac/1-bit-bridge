@@ -3425,6 +3425,79 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			t.Fatalf("the withdrawal after the hand-off: skip %+v (%v), faults %+v, records %v; want the fresh admission's conversion_not_offered", sk, ok, sn.Faults(), r.records())
 		}
 	})
+	for _, busy := range []bool{true, false} {
+		t.Run(map[bool]string{true: "resume_displaced_with_the_node_busy", false: "resume_displaced_with_the_node_free"}[busy], func(t *testing.T) {
+			r := newB782Rig(t, dsdstate.ModeConvert, full)
+			r.contest(converted(176400), retarget, converted(88200))
+			r.k.Hold()
+			if err := r.eng.Pause(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+			r.gAnswer.Load().arm()
+			played := r.play()
+			r.await("the old sink's answer to the Resume, held", func() bool { return r.has("held:answer") })
+			r.gAct.Load().open()
+			r.gPub.Load().open()
+			r.await("the old output closed and the fresh successor prepared", func() bool {
+				f := r.fresh()
+				return f != 0 && r.has(fmt.Sprintf("closed:%d", r.old.Load())) && r.has(fmt.Sprintf("prepared:%d", f))
+			})
+			r.awaitState("the fresh successor waiting, paused, between transports", func(s *session) bool {
+				return s.cur == nil && s.paused && s.between != nil && uint64(s.between.id) == r.fresh()
+			})
+			if busy {
+				r.k.Busy(true)
+			}
+			r.gAnswer.Load().open()
+			err := r.answer("the displaced Resume's answer", played)
+			sn := r.eng.Snapshot()
+			how, _ := sn.LastResume()
+			if busy {
+				if err == nil || !errors.Is(err, engine.ErrDeviceBusy) || sn.State() != engine.Paused {
+					t.Fatalf("a Resume answered by a displaced sink, the next node busy: %v, %v; want busy, paused", err, sn.State())
+				}
+				r.k.Busy(false)
+				err = r.answer("the Resume once the node is free", r.play())
+				how, _ = r.eng.Snapshot().LastResume()
+			}
+			if err != nil || how != engine.ResumeReopened {
+				t.Fatalf("a Resume answered by a displaced sink, the next node free: %v, %v; want the fresh node opened", err, how)
+			}
+			r.await("the fresh successor installed", func() bool { return r.has(fmt.Sprintf("installed:%d", r.fresh())) })
+			r.k.Free()
+			r.playsFresh(88200)
+			if n := r.count(fmt.Sprintf("closed:%d", r.old.Load())); n != 1 {
+				t.Fatalf("the old output closed %d times", n)
+			}
+		})
+	}
+	t.Run("resume_serves_the_open_handover", func(t *testing.T) {
+		k := alsapcm.NewFakeKernel(t)
+		k.Exclusive()
+		var opens atomic.Int32
+		b, s := b782Session(t, &b782Timers{}, nil)
+		b.cfg.Locator = nativeLocator{}
+		b.cfg.OpenSink = func(ctx context.Context, c alsapcm.SinkConfig) (*alsapcm.Sink, error) {
+			opens.Add(1)
+			return k.OpenSink(ctx, c)
+		}
+		done := make(chan struct{})
+		close(done)
+		o := &occ{owner: s, id: 2, done: done, pcm: format.PCM{RateHz: 48000, Channels: 2, ValidBits: 24}}
+		handed, err := s.openOutput(context.Background(), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.closeOutput(handed)
+		s.chain, s.paused, s.between, s.handed, o.claimed = []*occ{o}, true, o, handed, true
+		how, err := s.resume(context.Background())
+		s.mu.Lock()
+		paused, kept := s.paused, s.handed == handed
+		s.mu.Unlock()
+		if err != nil || how != engine.ResumeContinued || paused || !kept || opens.Load() != 1 {
+			t.Fatalf("a Resume with the occurrence's open already handed over: %v, %v, paused %v, the handover kept %v, %d opens; want it served by that open", how, err, paused, kept, opens.Load())
+		}
+	})
 }
 
 // b782Rig is the rig of TestNativeIntegrationPreparedDSDActivationAcrossPublication:
@@ -3704,6 +3777,47 @@ func (r *b782Rig) awaitWait() {
 	})
 	if s := r.eng.Snapshot(); !r.has(wait) {
 		r.t.Fatalf("the activation faulted where a hand-off was owed: faults %+v, stop %+v", s.Faults(), s.LastStop())
+	}
+}
+
+// play issues Play on a goroutine of the rig's, its answer on the channel.
+func (r *b782Rig) play() <-chan error {
+	ch := make(chan error, 1)
+	r.bg.Add(1)
+	go func() { defer r.bg.Done(); ch <- r.eng.Play(r.ctx) }()
+	return ch
+}
+
+// answer is the error ch carries, under the watchdog.
+func (r *b782Rig) answer(what string, ch <-chan error) error {
+	r.t.Helper()
+	select {
+	case err := <-ch:
+		return err
+	case <-time.After(alsapcm.Watchdog()):
+		r.t.Fatalf("%s did not come within %v: %v", what, alsapcm.Watchdog(), r.records())
+		return nil
+	}
+}
+
+// awaitState waits for cond, read under the session's lock, a whole reporter
+// step between two reads.
+func (r *b782Rig) awaitState(what string, cond func(*session) bool) {
+	r.t.Helper()
+	s, stall := r.session(), time.After(alsapcm.Watchdog())
+	for {
+		s.mu.Lock()
+		ok := cond(s)
+		s.mu.Unlock()
+		if ok {
+			return
+		}
+		select {
+		case <-stall:
+			r.t.Fatalf("%s did not come within %v: %v", what, alsapcm.Watchdog(), r.records())
+		default:
+		}
+		r.step()
 	}
 }
 
