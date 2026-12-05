@@ -180,3 +180,109 @@ the engine's 9, none skipped; the integration suite 110 PASS lines, the DoP case
 `-race` of playback, alsapcm and engine passed (10.9 s, 157.1 s, 28.9 s); `go test -count=1 ./...` passed,
 95 packages (cmd/bridge 789.1 s). With the records staged, `make docs-check` and cmd/bridge's
 `TestEveryCitedTestNameExists` and `TestNoDocblockNamesAnotherDeclaration` passed.
+
+### Round 3
+
+Over cb72587d, each item's tests before its fix: c6a71d74 and 3408897e (the Resume), e316856b and 6ceb141d
+(the due instant), 92e10479 and 96030430 (the claim), defa37cc and 5733785c (a refused native open whose
+close failed), b62a78be and 448cf653 (the release's origin), c13e5164 (a fixture correction, before the
+origin's controls ran again), then a8f80635, 6c4e8f4e and 0a90cb81, rows added after the origin's fix (the
+owner's, a release with no device, an expired Pause call), e14419bd (a correction of the due-instant rows
+the gate's race run found), and the records commit.
+
+What cb72587d still did, each measured on the parent of its fix (Linux amd64, `-count=1 -v`), each as
+predicted in writing first:
+
+- A Resume a displaced sink answered committed the resume: with the fresh node busy, Play answered nil and
+  the engine read playing (`resume_displaced_with_the_node_busy`); with it free, `ResumeContinued` for the
+  displaced output (`resume_displaced_with_the_node_free`). A Resume whose occurrence's open was already
+  handed to the producer opened it again and was refused busy on the session's own node, "another process
+  has /dev/snd/pcmC5D0p open" (`resume_serves_the_open_handover`).
+- A detach 5 s into a pause armed a whole interval: 0 arms for the 55 s left and 1 for a whole minute after
+  PCM (`pause_due_across_the_detach_pcm`), 0 for the 25 s left and 1 for a whole 30 s after native DSD
+  (`pause_due_across_the_detach_native`); past the due instants (60 s, 30 s) and the engine's (62 s, 32 s)
+  each pause read unconfirmed with its node closed. A detach past the due instant armed 1 fresh interval
+  and forwarded no release once its close ended (`pause_due_before_the_detach`).
+- A settled open's close parked: 1 release forwarded (`a_settled_opens_close_holds_the_release`). An open
+  holding the node: 1 forwarded, the adoption moving the pause's sequence from 1 to 2, then 2 forwarded in
+  the one pause (`a_release_owed_while_the_open_holds_the_node`; the sequence alone,
+  `a_paused_adoption_keeps_its_pause`). A Resume's native open refused at its check, its close failed with no
+  panic: 1 release forwarded, then the session's release confirmed, the next Play nil and a third open
+  after two (`a_refused_native_open_whose_close_failed`).
+- An earlier pause's release, selected and held before it was forwarded, delivered across a Play that
+  reopened the node and a second Pause that holds it, confirmed that Pause: "paused, device released true"
+  with the node open, during its reply and after it committed (`a_release_during_the_next_pauses_reply`,
+  `a_release_after_the_next_pause`). The rows for a release with no device, written after the fix, failed
+  alike against the parent's engine and backend files by overlay (`a_no_device_release_during_the_next_pauses_reply`,
+  `a_no_device_release_after_the_next_pause`).
+
+Green on the parents, as predicted: every round-1 and round-2 row, the D panic probe now set up through
+the pause's own bookkeeping, and the refused native open whose close succeeded
+(`a_refused_native_open_closed_cleanly`: one release, the next Play plays the old successor). Unpredicted,
+and recorded before any change: the open-holding row's last count read 1 on its first parent run, the test
+counting before the sink's own release; it now holds the DAC, grants the minute and waits for the node's
+close first, and read 2 as predicted. And the gate's `-race -count=3` run on 0a90cb81 failed the PCM
+due-instant row three times of three and the native one once, "0 engine deadlines at 1m2s" (or 32s),
+green without `-race`: the rows looked for the engine's deadline as live after the reporter had forwarded
+the release due first, which the owner takes and so stops it. e14419bd takes the deadline while it is
+live and dispatches it after a barrier behind that release, as round 2's `installed_native_deadline` does;
+the three rows then passed `-race -count=3`, still failed on the parent of the due-instant fix as before,
+and its two controls turned their rows red again.
+
+The fixes (the long form in `ops/History-rules-output.md`): Resume decides again under the lock after a
+successful answer and serves an open it already handed over; the pause records its due instant and a
+detach arms what is left; a successor's open holds the release's claim from the decision to open through
+its disposition, and a failed native cleanup is recorded before the claim goes, the reporter withholding
+the release; the engine carries each Pause call's id in its context and takes a release that names its
+Pause for that Pause alone, the backend capturing the origin as it selects the release.
+
+On the fixes: busy refused and paused, then once free a checked fresh reopen, `ResumeReopened`, the fresh
+occurrence installed and heard and the queue's end; with the node free `ResumeReopened`; one successor
+open served on the second Play. Arms of 55 s and 25 s at the detach, each release accepted by 60 s and 30 s
+and the owner confirmed through 62 s and 32 s; past due, no fresh arm and one release once the close ended.
+No release while the close or the open held the node, then one, confirmed by the owner; the sequence kept
+across the adoption. The failed close: none forwarded, the session's release unconfirmed, the next Play
+refused with no third open. Each pause's release counted once by its origin, two origins, two releases;
+the second pause overdue at 62 s, a Play refused, and confirmed late by its own release; the owner's rows
+measured the two Pauses' origins as calls 3 and 5.
+
+Owner rows, on the fix alone (they use the new event and origin, so the parent cannot build them): the
+earlier Pause's tagged release during the next Pause's reply and after it commits, a refused Resume keeping
+its pause's origin, and a Pause call past its deadline, which releases its session, whose late releases,
+tagged and legacy, move neither that release's fence nor the session after it (coverage).
+
+Controls, each predicted in writing, by `go test -overlay` over a scratch copy of the one file it changes,
+every anchor counted once, each building, its rows green again without it, the tree clean after:
+accepting a displaced sink's answer (busy answered nil and playing, free answered continued); skipping
+only the recognition of the handed open (busy on the second Play, the displaced-free row green); arming
+the whole installed interval at a detach (all three due-instant rows); never taking the due-at-once branch
+(the past-due row alone); letting the settled open's claim go before its close; taking the open's claim
+only at registration; a new pause at a paused adoption (the sequence row alone); a claim stranded on a
+clean refusal (0 releases where 1 is owed); the failed cleanup recorded only for a panic (1 forwarded,
+then the fence lost); the reporter's cleanup guard removed with the failure recorded and the claim settled
+(1 forwarded); the pending Pause's origin match removed (the during-reply rows, playback and owner, sink
+and no device); the committed Pause's match removed (the after rows); and pausedBy cleared by a refused
+Resume (the owner's failed-Resume row). Reading the origin at forwarding in the sink branch first stayed
+green, unpredicted: the rows parked the release inside the events decorator, after the callback had
+evaluated its argument. c13e5164 parks it at the sink's release note, before anything is forwarded; the
+rows still failed on the parent, and the control then turned both red. The same read in the branch with no
+device stays green, as predicted: that callback has no step before its read, and the round adds no hook.
+
+Not done, and why. The delayed PCM alignment's inherited deadline needs the sink's timer (`alsapcm`), the
+producer's ownership of a first native activation and a release accepted before a kept installation need
+`native.go`'s activation, and the lifecycle decorator's forwarding is `cmd/bridge/output_dsdtest_backend.go`:
+each is a path the qualification-version gate guards, whose version file is outside the round's files, so
+none was changed, and the decorator keeps the session-only rule. The coverage strengthening at the earlier
+rows' assertions was not reached. The leading converted Start's identity interval and the DoP publication
+fixture stay residuals.
+
+Runs (Linux amd64, Go 1.27.3, the standing tags): pinned gofmt listed none of the touched files; `go vet
+./...` and the four targets' vet of playback, engine, alsapcm and cmd/bridge passed on 0a90cb81; the
+overlay's Windows playback test binary cross-compiled on e14419bd, not run; the integration test
+`-race -count=3` passed its 41 rows in each of three runs on e14419bd (123, none skipped), and the engine's
+7 in each of three on 0a90cb81 (21); the integration suite passed 125 lines on e14419bd, none skipped, the
+DoP rows and both withdrawals among them; `-race` of playback, alsapcm and engine passed on 0a90cb81
+(9.6 s, 156.6 s, 28.8 s); `go test -count=1 ./...` passed on 0a90cb81, 95 packages (cmd/bridge 788.1 s);
+e14419bd changes only the tagged integration test, which neither untagged run builds. With the records
+staged, `make docs-check` and cmd/bridge's `TestEveryCitedTestNameExists` and
+`TestNoDocblockNamesAnotherDeclaration` passed.
