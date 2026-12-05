@@ -206,10 +206,15 @@ func RegenerateFamily(ctx context.Context, store *manifest.Store, opts Options, 
 	return fresh != nil, existed, itemCount, nil
 }
 
-// generatedItemCount reports a generated family's display size: distinct
-// track paths across the hourly pools for time-of-day, the flat item count
-// otherwise (mirrors the admin's smartPlaylistItemCount, computed here from
-// the engine output instead of the serialized blob).
+// generatedItemCount reports a generated family's size as a regeneration
+// counts it. For Time of Day both counts, this and the console's, are the
+// distinct paths across its hourly pools. For a flat family it is
+// len(g.Items): for From Artists You Love, Lift Off and Wind Down the stored
+// union of their views' builds, and for Christmas up to 100 candidates for
+// each of its groups (ungated, WavPack, APE). The console counts the items a
+// client declaring every format is sent: ServedTo(formatgate.All()) for the
+// other flat families, and for Christmas the all-formats season.Pick (its cap
+// of 100, its floor ignored).
 func generatedItemCount(g smartplaylist.GeneratedPlaylist) int {
 	if g.Kind == smartplaylist.KindTimeOfDay {
 		seen := map[string]struct{}{}
