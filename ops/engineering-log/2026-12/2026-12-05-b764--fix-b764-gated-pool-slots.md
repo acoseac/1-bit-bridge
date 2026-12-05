@@ -107,7 +107,7 @@ relaxed, logs the slug and can stamp its picks again each day. Each mood band's 
 with analysis on, orders by path and binds its own LIMIT of 50,000 rows before the four views'
 filters. `energy` and `modalRateHz` describe the union. The deep-cut query runs four times a
 build. The console keeps the stored positions, which a save reassigns, and counts and lists the
-all-formats selection, while the per-family regenerate's reply counts the stored union: a pick only
+all-formats selection of these three families, while the per-family regenerate's reply counts the stored union: a pick only
 a narrower view holds makes the two differ. The families fed by plays or hearts (Heavy Rotation,
 Daily Mix's familiar slice, Forgotten, Recently Played, Drive Mix, On Repeat, Time of Day, Finish
 Line, Favorites) still cut before the gate: they hold a gated path only once a client that plays

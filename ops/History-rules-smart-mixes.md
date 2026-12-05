@@ -69,10 +69,13 @@
   declares both formats from 2.3 on, so on a bridge a 2.3 app shares with an older one they can be
   thinned. Each needs a view in its SQL, as `LovedArtistDeepCuts` has. **Apart from each mood
   band's own SQL safety limit, 50,000 rows by path before the views' filters, don't cut these
-  families' pools, caps or floors over tracks a view does not take; don't read a stored item of
+  families' pools, caps or floors over tracks a view does not take; don't decide what a view is
+  sent, what the console lists or counts, or what a saved playlist holds from a stored item of
   theirs but through `SmartPlaylistItem.ServedTo`; don't merge through `buildInEachView` a family
   whose builds do not already follow its family-seeded weekly order; and don't put `views` on the
-  wire.** Tests:
+  wire.** The served-history write (`generate.go:517-528`, called at `:155,203`) and a per-family
+  regenerate's count (`generate.go:194,223`) use the full generated selection by design, picks held
+  only by narrower views included. Tests:
   `TestFromArtistsYouLoveIsBuiltForEachViewFromTheTracksItTakes`,
   `TestLiftOffIsBuiltForEachViewFromTheTracksItTakes`,
   `TestThePoolLimitCasesWavPackFileFallsInsideAPoolOfNine`,

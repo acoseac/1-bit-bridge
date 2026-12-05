@@ -43,7 +43,8 @@ legacy after its build (0 playlists, its four FLACs sent before it), the Christm
 one-artist cache without albums in every view, each view left below the floor); intact's day-one
 reads each held one playlist, liftOff, of 25 items.
 
-Controls on e5291872, each predicted in writing, each target replaced exactly once in a scratch
+Five API controls and one separate citation-guard control (the gate's paragraph). The five, on
+e5291872, each predicted in writing, each target replaced exactly once in a scratch
 copy laid over the package, run as item 5's command ending `^intact$`. Each RUN line came; after
 each, the overlay was deleted, HEAD was e5291872 with the tree clean, and intact passed again.
 - The raw `Playlists` tag unmatched: fatal at `:452`, "view both: 0 playlists read as raw JSON, 1
@@ -76,8 +77,14 @@ client picks Christmas for its own view above the floor and unions the current U
 two neighbours (`internal/api/smartplaylists.go:62-64,194,210-238,274-278`). The mix list counts
 by `smartPlaylistItemCount` and the mix detail hydrates the listed paths in order, counting the
 unresolved (`internal/admin/handlers_player_collections.go:268-274,316-342`), a save numbers from
-zero (`handlers_smartplaylists.go:198,218-225`), and a per-family regenerate counts the stored
-union (`generate.go:194,223`). The bands are read once each, only with analysis on
+zero (`handlers_smartplaylists.go:198,218-225`). A per-family regenerate counts (`generate.go:194,223`)
+what `generatedItemCount` (`generate.go:213-224`) does: the stored union for the three view-built
+families, Time of Day's distinct paths across its hourly pools, and for Christmas the candidates kept
+per format, up to `season.MaxTracks` (100) each from the ungated, WavPack and APE groups, so up to
+300 (`internal/smartplaylist/families.go:709-724`, `internal/smartplaylist/season/pick.go:5-7`),
+while the console makes its own all-formats pick of at most 100; generation's own `season.Pick`
+only checks that a view clears the floor before the family is written (`families.go:652,684-691`).
+The bands are read once each, only with analysis on
 (`generate.go:331-341`), each query ordered by path under its own `LIMIT` of 50,000
 (`smartplaylist_queries.go:822-824,841-843,853`) before the four views' filters (`families.go:674-676,824-825,929-946`):
 "one 50,000-row SQL ceiling" was false in the History file and in the B764 entry, whose sentence
@@ -112,4 +119,21 @@ listed nothing, `go vet ./...` was clean, `go test -count=1 -timeout 45m ./...` 
 FAIL (cmd/bridge 791.0 s), and `go test -race -count=1 -timeout 45m ./internal/api` ok (165.2 s);
 `make docs-check` and both guards passed then and with this paragraph, the citation guard red on
 a ghost name planted here first, bytes restored. Added (`git diff --numstat d3564b43`): test 52,
-wire.md 6, smart-mixes.md 9, History 28, B764 entry 3, this one 115. The committed head's runs follow.
+wire.md 6, smart-mixes.md 9, History 28, B764 entry 3, this one 115.
+
+### Round 2
+
+From 4565e6b0, anchors read there. The clause "don't read a stored item of theirs but through
+`SmartPlaylistItem.ServedTo`" also bound the served-history write and a per-family regenerate's
+count, which read the full generated selection by design: the bold sentence now names what it
+guards (what a view is sent, what the console lists or counts, what a saved playlist holds), and
+the long form those two readers. 3b7c5bf0 reports every key of an item that matches `views` in any
+letter case, by its spelling. Controls at 3b7c5bf0, predicted in writing and run as the five were (the
+overlay deleted, HEAD clean, intact green after each), lines counted by `carries [Vv]iews on the
+wire`: an untagged `Views []string` set from the item, 75 lines "carries Views" (both, APE, both, 25
+each), "view APE: item Lib/06.ape carries Views on the wire" among them, where e5291872's test passed;
+`json:"views,omitempty"` set, 11 APE lines, Lib/06.ape among them, none for both; `json:"views"`
+never set, 75 lines, both's 25 first, the same APE line among the APE read's 25.
+Staged at 3b7c5bf0 with every record, 07:50-08:06 UTC: the pinned `gofmt -l` of the test file listed
+nothing, `go vet ./...` was clean, `go test -count=1 -timeout 45m ./...` gave 95 ok and no FAIL, `go test
+-race -count=1 -timeout 45m ./internal/api` ok (166.0 s), docs-check and both guards ok, and again with these lines. Added over 4565e6b0: test 5, smart-mixes.md 3, History 5, B764 entry 1, this entry 28.
