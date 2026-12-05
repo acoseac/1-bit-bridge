@@ -4513,9 +4513,10 @@ func (r *b782Rig) pauseOrigin() uint64 {
 }
 
 // releaseReady is the release rows' readiness: the owner's snapshot says the
-// device was released.
+// device was released, and the complete record of the release of the Pause
+// origin names is in.
 func (r *b782Rig) releaseReady(origin uint64) bool {
-	return r.eng.Snapshot().DeviceReleased()
+	return r.eng.Snapshot().DeviceReleased() && r.has(fmt.Sprintf("devreleased:%d:%d", r.sess.Load(), origin))
 }
 
 // tickSource is the reporter's tick: the test's sends on ticks, beside a
