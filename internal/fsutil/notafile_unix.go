@@ -39,6 +39,9 @@ func openNoWait(name string) (*os.File, bool, error) {
 	return f, false, err
 }
 
+// openNoWaitFlag is openNoWait's flags for a rooted open (ReadRegularIn).
+const openNoWaitFlag = syscall.O_NONBLOCK | syscall.O_NOCTTY
+
 // setBlocking clears the O_NONBLOCK openNoWait set, once the file is known
 // to be one. POSIX leaves the flag without effect on a regular file's reads,
 // but not every file system is POSIX: a FUSE daemon (rclone, sshfs) is

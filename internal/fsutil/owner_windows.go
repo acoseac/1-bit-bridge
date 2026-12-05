@@ -32,6 +32,9 @@ func keepOwnerIn(*os.Root, *os.File, string) error { return nil }
 // its directory's ACL. See the POSIX version.
 func precreate(string, os.FileMode, string) error { return nil }
 
+// precreateIn does nothing on Windows, as precreate does.
+func precreateIn(*os.Root, string) error { return nil }
+
 // SimulateRootForTest is a no-op on Windows, where these helpers change no
 // owner; a test that uses it skips there. See the POSIX version.
 func SimulateRootForTest(int, int) (changes func() []OwnerChange, restore func()) {

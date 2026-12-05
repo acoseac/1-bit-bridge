@@ -69,8 +69,7 @@ func lookUpDataDir(ctx context.Context, wait time.Duration, snap string, dst Tar
 	return err
 }
 
-// dirStillIs is fsutil.DirStillIs, which a test stands in for to answer the
-// locked spelling's check with an error of its own.
+// dirStillIs is fsutil.DirStillIs, which a test stands in for.
 var dirStillIs = fsutil.DirStillIs
 
 // compareDataDir is the lookup's work: the data directory data, the
@@ -87,8 +86,11 @@ func compareDataDir(dst Targets, data []byte) error {
 	if err != nil {
 		return fmt.Errorf("the snapshot's bridge.yaml could not be read for the data directory it selects: %w; nothing was restored", err)
 	}
-	if err := dirStillIs(dst.DataDir, dst.DataDirID); err != nil {
+	switch err := dirStillIs(dst.DataDir, dst.DataDirID); {
+	case errors.Is(err, fsutil.ErrDirReplaced):
 		return fmt.Errorf("the data directory %q is no longer the directory this restore locked: %w; nothing was restored", dst.DataDir, err)
+	case err != nil:
+		return fmt.Errorf("the data directory %q could not be checked against the one this restore locked: %w; nothing was restored", dst.DataDir, err)
 	}
 	switch err := fsutil.DirStillIs(selected, dst.DataDirID); {
 	case err == nil:

@@ -219,7 +219,6 @@ func lockServeDataDirWith(dataDir string, try func(*os.File) error) (release fun
 	if err := try(f); err != nil {
 		_ = f.Close()
 		if errors.Is(err, fsutil.ErrLocked) {
-			_ = probeStep("lock", "held", nil)
 			return release, &serveDataDirHeldError{dataDir: dataDir, pid: recordedServePID(dataDir)}
 		}
 		return release, &dataDirUnlockedError{lockPath: lockPath, noLocks: fsutil.KeepsNoLocks(err), err: err}
@@ -327,19 +326,6 @@ func recordedServePID(dataDir string) int {
 // locked there; a lock file made in the bare mount point would have the next
 // serve take it for the data dir it served from.
 func holdDataDirForMutation(cfgFile, dataDir, cmd string, stderr io.Writer) (release func(), fallback, refused bool) {
-	return holdDataDirIdentified(cfgFile, dataDir, cmd, stderr, nil)
-}
-
-// holdDataDirIdentified is holdDataDirForMutation that, where id is not nil,
-// also sets *id to the identity of the directory its lock was taken in
-// (backlog B1167): read through a handle on the data dir once it is prepared
-// and before the lock is taken (fsutil.DirIdentity; a later stat of the path
-// can read another directory's identity on Windows), and asked again of the
-// path once the lock is taken (fsutil.DirStillIs). *id is nil where a read
-// failed or the path led to another directory after the lock than before it,
-// which bridge restore refuses; the other callers ask for no identity, and
-// their lock is taken as before.
-func holdDataDirIdentified(cfgFile, dataDir, cmd string, stderr io.Writer, id *os.FileInfo) (release func(), fallback, refused bool) {
 	if refuseDataDirAway(cmd, cfgFile, dataDir, stderr) {
 		return func() {
 			// Nothing to release: no lock has been taken.
@@ -352,20 +338,7 @@ func holdDataDirIdentified(cfgFile, dataDir, cmd string, stderr io.Writer, id *o
 			// Nothing to release: no lock has been taken.
 		}, false, true
 	}
-	if id != nil {
-		if probeStep(probeBeforeLock, "begin", nil) == nil {
-			*id, _ = fsutil.DirIdentity(dataDir)
-		}
-		_ = probeStep(probeBeforeLock, "end", nil)
-		_ = probeStep("lock", "open", nil)
-	}
 	release, err := lockServeDataDir(dataDir)
-	if id != nil && *id != nil {
-		if probeStep(probeLocked, "begin", nil) != nil || fsutil.DirStillIs(dataDir, *id) != nil {
-			*id = nil
-		}
-		_ = probeStep(probeLocked, "end", nil)
-	}
 	if err == nil {
 		return release, false, false
 	}

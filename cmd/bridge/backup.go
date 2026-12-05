@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,7 +15,6 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/backup"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/ctxerr"
-	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/player/dsdstate"
 	servertls "github.com/acoseac/1-bit-bridge/internal/tls"
@@ -489,21 +487,13 @@ func restoreCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	// port is fixed, including while this command holds the lock: a serve
 	// that continued after a lock error other than contention holds none.
 	// An ephemeral admin port cannot be probed; the lock alone decides.
-	var lockedID os.FileInfo
-	releaseLock, fallback, refused := holdDataDirIdentified(resolvedCfgPath, cfg.DataDir, "restore", stderr, &lockedID)
-	defer releaseLock()
+	// The lock is taken in the directory a root kept open holds (B1167).
+	held, refused := holdRestoreDataDir(ctx, resolvedCfgPath, cfg.DataDir, stderr)
 	if refused {
 		return 1
 	}
-	if fallback {
-		fmt.Fprintln(stderr, "restore: the data directory's exclusive lock could not be taken; fix its permissions or use storage that supports locking, then restore again.")
-		return 1
-	}
-	if lockedID == nil {
-		fmt.Fprintf(stderr, "restore: the directory the data directory %q leads to could not be identified as the one its lock was taken in. Nothing was restored. Keep the bridge stopped and run this again.\n", cfg.DataDir)
-		return 1
-	}
-	if probeAdminBesideTheLock(fallback, cfg) && refuseIfBridgeMayBeRunning(ctx, cfg, "restore", stderr) {
+	defer held.release()
+	if probeAdminBesideTheLock(false, cfg) && refuseIfBridgeMayBeRunning(ctx, cfg, "restore", stderr) {
 		return 1
 	}
 
@@ -581,20 +571,13 @@ func restoreCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	// fallback a bridge can have started while the prompt waited. With
 	// the lock held, an unlocked serve can have bound its admin port in
 	// that window.
-	if probeAdminBesideTheLock(fallback, cfg) && refuseIfBridgeMayBeRunning(ctx, cfg, "restore", stderr) {
+	if probeAdminBesideTheLock(false, cfg) && refuseIfBridgeMayBeRunning(ctx, cfg, "restore", stderr) {
 		return 1
 	}
 	// The data dir's path must still lead to the directory locked before the
-	// prompt (backlog B1167): through a link repointed meanwhile the restore
-	// would hold, read and write another directory whose lock it does not
-	// hold. Asked before anything of the destination is made through it.
-	err = probeStep(probeAsked, "begin", nil)
-	if err == nil {
-		err = fsutil.DirStillIs(cfg.DataDir, lockedID)
-	}
-	_ = probeStep(probeAsked, "end", nil)
-	if err != nil {
-		fmt.Fprintf(stderr, "restore: the data directory %q is no longer the directory this restore locked (%v). Nothing was restored. Keep the bridge stopped, make the path lead to that directory again, and run this again.\n", cfg.DataDir, err)
+	// prompt (B1167): a link repointed meanwhile would lead to another one.
+	if err := held.stillAt(ctx, probeAsked); err != nil {
+		fmt.Fprintf(stderr, "restore: %v. Nothing was restored. Keep the bridge stopped, make the path lead to that directory again, and run this again.\n", err)
 		return 1
 	}
 
@@ -605,7 +588,7 @@ func restoreCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	// and every read of the snapshot before the restore's first write
 	// (backlog B927), never a write.
 	targets := buildRestoreTargets(cfg, resolvedCfgPath)
-	targets.DataDirID = lockedID
+	targets.DataDirID = held.id
 	opts := backup.RestoreOptions{
 		Random: restoreRandom, Warn: func(s string) { fmt.Fprintln(stdout, s) }, ConfigAsRead: cfgRead,
 		Context: ctx, LockWait: verifyCmdLockWait,

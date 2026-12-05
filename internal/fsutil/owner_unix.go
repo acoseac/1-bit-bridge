@@ -363,11 +363,43 @@ func precreate(path string, perm os.FileMode, dst string) error {
 	return nil
 }
 
-// SimulateRootInForTest is SimulateRootForTest whose owner lookups and whose
-// chown are handed to the test as well: owner with the root an owner is looked
-// up through (nil for a lookup by path) and the name it is looked up for,
-// chown with the file given away, its name and the owner asked for, chown's answer the chown's
-// error. Tests only.
+// precreateIn, run as root where nothing is at name in r, makes a private file
+// there, gives it the owner name takes (targetIn) and links it to name, never
+// over another opener's file; it removes the private name, never name.
+func precreateIn(r *os.Root, name string) error {
+	s := currentOwnerSeams()
+	if _, err := r.Lstat(name); s.euid() != 0 || !errors.Is(err, fs.ErrNotExist) {
+		return nil // not root; or there, opened as it is, or the open says why not
+	}
+	want, err := s.targetIn(r, name)
+	if err != nil {
+		return fmt.Errorf("find the owner %s takes: %w", name, err)
+	}
+	private := fmt.Sprintf(".%s.%d.%d", name, os.Getpid(), privateSeq.Add(1))
+	f, err := r.OpenFile(private, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = r.Remove(private) }()
+	err = s.chown(f, name, want)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return fmt.Errorf("give %s to uid %d gid %d: %w", name, want.uid, want.gid, err)
+	}
+	if err := r.Link(private, name); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return nil
+}
+
+// privateSeq numbers precreateIn's private names within this process.
+var privateSeq atomic.Int64
+
+// SimulateRootInForTest is SimulateRootForTest that hands the test each owner
+// lookup (its root, nil for one by path, and name) and each chown (the file,
+// its name, the owner asked for; its answer the chown's error). Tests only.
 func SimulateRootInForTest(uid, gid int, owner func(r *os.Root, dst string), chown func(f *os.File, dst string, uid, gid int) error) (restore func()) {
 	_, restoreRoot := SimulateRootForTest(uid, gid)
 	s := *activeOwnerSeams.Load()

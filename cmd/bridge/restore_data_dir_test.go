@@ -128,25 +128,23 @@ func ddOther(t *testing.T, d2 string, withDB bool) {
 	}
 }
 
-// ddMakeLink is os.Symlink, which a test stands in for to answer a link's
-// creation.
+// ddMakeLink is os.Symlink, which a test stands in for.
 var ddMakeLink = os.Symlink
 
-// ddLink makes link a symbolic link to target, skipping only where Windows
-// refuses this user the privilege (ERROR_PRIVILEGE_NOT_HELD, 1314), and
-// requires a link there to target, its folder another than target's.
+// ddLink makes link a symbolic link to target, skipping only for Windows'
+// ERROR_PRIVILEGE_NOT_HELD (1314), and requires it there, in another folder.
 func ddLink(t *testing.T, target, link string) {
-	t.Helper()
-	if err := ddMakeLink(target, link); err != nil {
-		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
-			t.Skipf("this user may not make a symbolic link here: %v", err)
-		}
-		t.Fatal(err)
-	}
-	fi, err := os.Lstat(link)
-	got, rerr := os.Readlink(link)
-	if err != nil || fi.Mode()&fs.ModeSymlink == 0 || rerr != nil || got != target || filepath.Dir(link) == filepath.Dir(target) {
+	if err := ddMakeLink(target, link); runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+		t.Skipf("this user may not make a symbolic link here: %v", err)
+	} else if got, rerr := os.Readlink(link); err != nil || rerr != nil || got != target || filepath.Dir(link) == filepath.Dir(target) {
 		t.Fatalf("%s is no link to %s in another folder: %v, %v, %q", link, target, err, rerr, got)
+	}
+}
+
+// ddWrite writes body at path.
+func ddWrite(t *testing.T, path, body string) {
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -544,10 +542,9 @@ func TestRestoreEffectiveDataDir(t *testing.T) {
 			captured := ""
 			if c.line != "" {
 				captured = i.yaml(c.line, "captured")
-				var doc struct {
+				if err := yaml.Unmarshal([]byte(captured), &struct {
 					DataDir string `yaml:"dataDir"`
-				}
-				if err := yaml.Unmarshal([]byte(captured), &doc); err == nil || !strings.Contains(err.Error(), sentinel) {
+				}{}); err == nil || !strings.Contains(err.Error(), sentinel) {
 					t.Fatalf("the raw decoder's error does not quote the sentinel, so the row shows nothing: %v", err)
 				}
 			}
