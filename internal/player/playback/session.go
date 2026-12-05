@@ -1562,6 +1562,24 @@ func (e *causeError) Error() string { return e.err.Error() }
 
 func (e *causeError) Unwrap() []error { return []error{e.err, e.cause} }
 
+// resumeRefusedLocked is why a Resume can go no further, read under the
+// session's lock in the step that decides (B782): the session released, a
+// cleanup never confirmed, which a live session answers before its fault,
+// as an error that wraps engine.ErrReleaseUnconfirmed, or a fault, which
+// must never release the sink's pause, even briefly: buffered frames may
+// play, and a draining sink can refuse re-pause. Nil otherwise.
+func (s *session) resumeRefusedLocked() error {
+	switch {
+	case s.releasedLocked():
+		return errReleased
+	case s.releaseErr != nil:
+		return s.releaseErr
+	case s.fault != nil:
+		return errors.New(s.fault.Detail)
+	}
+	return nil
+}
+
 // resume is Resume.
 func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err error) {
 	defer s.recoverCall("resume", &err)
@@ -1576,19 +1594,9 @@ sinks:
 		out := chosen
 		if chosen = nil; out == nil {
 			l.lock()
-			if err := s.callableLocked(); err != nil {
+			if err := s.resumeRefusedLocked(); err != nil {
 				l.unlock()
 				return 0, err
-			}
-			// A known fault must never release the sink's pause, even briefly:
-			// buffered frames may play, and a draining sink can refuse re-pause.
-			if s.fault != nil {
-				return 0, errors.New(s.fault.Detail)
-			}
-			// A cleanup that was never confirmed fences the device: nothing is
-			// resumed or opened again in this session (B782).
-			if s.releaseErr != nil {
-				return 0, s.releaseErr
 			}
 			out = s.cur
 			if out != nil && (out.drained || out.closed || out == refused) {
@@ -1598,6 +1606,10 @@ sinks:
 			if out == nil {
 				s.b.resumeLooked()
 				l.lock()
+				if err := s.resumeRefusedLocked(); err != nil {
+					l.unlock()
+					return 0, err
+				}
 				// A sink the producer made current since that read (an adoption
 				// into the pause) is resumed as the current one; one that refused
 				// for playing out is not asked again (B782).
@@ -1722,7 +1734,7 @@ empty:
 			return 0, errReleased
 		}
 		l.lock()
-		if err := s.callableLocked(); err != nil {
+		if err := s.resumeRefusedLocked(); err != nil {
 			l.unlock()
 			return 0, err
 		}
