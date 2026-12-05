@@ -784,15 +784,23 @@ func linkedLayout(t *testing.T) string {
 // order. Before, the walk visited the volume root itself and named the mirror
 // as its own replacement. A hidden descendant is still refused, below the
 // volume root too. Since backlog B1165 the volume is the fixture's own, on
-// every platform, and each row asserts what the stand-in answered.
+// every platform, and each row asserts what the stand-in answered; since
+// backlog B1173 also the check's first stat of the root, whose value it keeps
+// and whose error it drops, and a volume root with a folder above it fails.
 func TestTheTopologyCheckWalksStrictAncestorsAlone(t *testing.T) {
-	base, err := fsutil.ResolveLinks(t.TempDir())
+	// Absolute before it resolves: a relative TMPDIR gives a relative folder,
+	// which the check stats as an absolute one, and on Windows only an
+	// absolute path takes the resolver that follows a junction.
+	base, err := filepath.Abs(t.TempDir())
+	if err == nil {
+		base, err = fsutil.ResolveLinks(base)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := filepath.VolumeName(base) + string(filepath.Separator)
 	if filepath.Dir(root) != root {
-		t.Skipf("no volume root is derived from %s: %s has a folder above it", base, root)
+		t.Fatalf("no volume root is derived from %s: %s has a folder above it", base, root)
 	}
 	mirror, usb := filepath.Join(base, "outer"), filepath.Join(base, "outer", "usb")
 	if err := os.MkdirAll(usb, 0o755); err != nil {
@@ -816,15 +824,20 @@ func TestTheTopologyCheckWalksStrictAncestorsAlone(t *testing.T) {
 		withheld []string
 	}{
 		{[]string{root, mirror}, []string{rootPhys}},
+		{[]string{mirror, root}, []string{rootPhys}},
 		{[]string{root, mirror}, nil},
 		{[]string{mirror, root}, nil},
 	} {
-		standIn, refused := statStandIn(map[string]string{mirrorPhys: rootPhys}, tc.withheld...), 0
-		var mirrored fs.FileInfo
+		standIn, refused, statted := statStandIn(map[string]string{mirrorPhys: rootPhys}, tc.withheld...), 0, false
+		var mirrored, firstInfo fs.FileInfo
+		var firstErr error
 		stat := func(p string) (fs.FileInfo, error) {
 			info, err := standIn(p)
 			if p == mirrorPhys {
 				mirrored = info
+			}
+			if p == rootPhys && !statted {
+				statted, firstInfo, firstErr = true, info, err
 			}
 			if p == rootPhys && errors.Is(err, fs.ErrPermission) {
 				refused++
@@ -839,6 +852,13 @@ func TestTheTopologyCheckWalksStrictAncestorsAlone(t *testing.T) {
 		}
 		if refused != len(tc.withheld) {
 			t.Errorf("%q (%q withheld): the volume root's stat was refused %d times, want %d", tc.roots, tc.withheld, refused, len(tc.withheld))
+		}
+		// The root's first stat is the one whose value the check keeps, its
+		// error dropped: withheld, it answers no identity beside its refusal.
+		if withheld := len(tc.withheld) > 0; withheld && (firstInfo != nil || !errors.Is(firstErr, fs.ErrPermission)) ||
+			!withheld && (firstErr != nil || !os.SameFile(firstInfo, rootInfo)) {
+			t.Errorf("%q (%q withheld): the volume root's first stat answered %v, %v, want no identity and a refusal where withheld, its identity and no error where read",
+				tc.roots, tc.withheld, firstInfo, firstErr)
 		}
 	}
 	// The descendant link, a junction on Windows, made only now; a setup that
