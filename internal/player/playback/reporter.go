@@ -220,7 +220,7 @@ func (s *session) reportStep() bool {
 	// to the next transport (transition) and yet to record the occurrence it
 	// opens a sink for, so a resume told of the release then would find none
 	// to open; at the end of the session one is followed by Finished.
-	if s.paused && !s.relSent && s.fault == nil {
+	if s.paused && !s.relSent && s.fault == nil && s.releaseErr == nil {
 		c := s.cur
 		switch {
 		case c != nil && !c.closed && !c.drained && posOf(c).State == alsapcm.SinkReleased:

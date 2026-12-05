@@ -817,7 +817,16 @@ func (e *transportError) Unwrap() error { return e.err }
 // open, the unit not located) is returned as it is.
 func (s *session) openOutput(ctx context.Context, o *occ) (*output, error) {
 	if o.plan != nil {
-		return s.openNativeOutput(ctx, o)
+		out, err := s.openNativeOutput(ctx, o)
+		if errors.Is(err, alsapcm.ErrReleaseUnconfirmed) && !errors.Is(err, alsapcm.ErrPanicked) {
+			// A node refused and its close unconfirmed, with no panic: the
+			// device is fenced as after a panicked one (openNativeOutput),
+			// before the open's claim is let go (B782).
+			s.mu.Lock()
+			s.releaseErr = errors.Join(s.releaseErr, engine.ErrReleaseUnconfirmed, err)
+			s.mu.Unlock()
+		}
+		return out, err
 	}
 	u, err := s.b.cfg.Locator.Locate(ctx)
 	if err != nil {
