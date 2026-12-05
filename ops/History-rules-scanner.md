@@ -4030,7 +4030,7 @@
 
 ## B796 — library roots one inside another through a link (2026-12-04)
 
-- **Library roots one of which lies inside another through a link are refused wherever roots are admitted, before anything is written (`manifest.CheckNestedRootLinks`): serve after its roots' accessibility check and before the data dir's lock, the start's count and the console, public or loopback; `bridge scan` before it opens the store; the console's root add after its basename check, under its root-change lock, 409 `nested-through-link` in fixed words that name no path; the offline `bridge library add` in its config turn before the wipe; and `bridge doctor`'s `nested-root-links` line, a bounded work on the roots in effect, says the same. Each root is resolved once (`fsutil.ResolveLinks`), a missing suffix kept only where `os.Lstat` proves its first name absent, and a pair is refused where the outer root's folder is, by `os.SameFile`, one of the inner root's resolved folders above it and the inner root as configured is not the outer root as configured joined with the tail below that folder (`caseLook.under`)** (2026-12-04, backlog B796). **Don't decide the descent by a string, configured or resolved, trust a suffix a dangling link or another failure left, refuse roots that resolve to one folder or a root whose folder cannot be told, ask it in `Config.Validate` or `serve --validate-config`, move serve's refusal past the data dir's lock or the start's count, refuse a removal, or put a path in the console's answer.**
+- **Library roots one of which lies inside another through a link or another spelling are refused where roots are admitted (`manifest.CheckNestedRootLinks`): serve after its roots' accessibility check (a seeded config may be written before it) and before the data dir's lock, the start's count and the console, public or loopback; `bridge scan` before it opens the store; the console's root add under its lock, after the basename check and before the wipe, the save and the live roots, 409 `nested-through-link` in one fixed message that names no path and says what to do in either order of the add; the offline `bridge library add` in its config turn (its lock file may be made first), before the wipe and the roots' save; and both doctors' `nested-root-links` line (cli-serve.md's B650 bullet). Each root is resolved once (`fsutil.ResolveLinks`), a missing suffix kept only where `os.Lstat` proves its first name absent, a dangling link or any other failure leaving the root unknown, never refused; a file, or a tail proven missing, is an inner root like any other. A pair is refused where the outer root's folder is, by `os.SameFile`, one of the inner root's resolved folders strictly above it, the two neither one resolved spelling nor two identities `os.SameFile` takes for one, and the inner root as configured is not the outer root as configured joined with the tail below that folder (`caseLook.under`); the edit named is the inner root replaced in a copy of the roots in effect, where `bridgefs.ValidateRoots` takes that copy, its folder name said to be kept or said to change with the paths its tracks are stored under, and otherwise no edit but folder names of their own** (2026-12-04, backlog B796, and its round 2). **Don't decide the descent by a string, configured or resolved, walk to the inner root itself, trust a suffix a dangling link or another failure left, refuse roots of one resolved spelling or one identity or a root that cannot be told, name an edit `ValidateRoots` refuses or keep a folder name the edit changes, ask it in `Config.Validate` or `serve --validate-config`, move serve's refusal past the data dir's lock or the start's count, refuse a removal, or put a path in the console's answer.** → History-rules-scanner.md
   With `libraryRoots: [/music, /alias/usb]`, `/alias` a link to `/music` and `/music/usb` a
   volume's mount point, `nestedRootsUnder` compared the configured spellings, so the outer walk
   protected no `music/usb` prefix: with the volume away (a bare mount point, or no folder), each
@@ -4052,3 +4052,26 @@
   `TestServeRefusesLinkNestedRoots`, `TestScanRefusesLinkNestedRootsBeforeReaping`,
   `TestOfflineLibraryAddRefusesLinkNestingBeforeWipe` and `TestConsoleRootAddRefusesLinkNestingBeforeWipe`;
   the record is `ops/engineering-log/2026-12/2026-12-04-b796--fix-b796-nested-root-link.md`.
+
+  *Round 2 (2026-12-04).* A regular file at the mount point (the volume moved
+  aside, a file left at its folder's path) is refused as a folder is: three
+  refused scans keep every row and the journal empty, and public serve warns
+  and then refuses. The walk visited the inner root itself where it stood at
+  its volume's root and named the outer root as its own replacement; it takes
+  the folders strictly above the inner root now. A pair whose two ends
+  `os.SameFile` takes for one (a leaf reached through a link whose folder has
+  the outer root's identity) is no nesting, though its first folder up matches:
+  neither fix covers the other, and each has its own test and control. The
+  edit is validated before it is named: the inner root replaced in a copy of
+  the roots in effect, held to `bridgefs.ValidateRoots`; where that copy gives
+  two roots one folder name (`archive/USB` beside `incoming`, a link to
+  `music/usb`), the refusal names no edit but folder names of their own, and
+  offline `library add` prints it as it is. Where the edit keeps the inner
+  root's folder name the remedy says so; where it changes it (incoming to usb),
+  it says the paths its tracks are stored under change with it. "Through a
+  link or another spelling": APFS's normalization and Windows' short names
+  defeat the configured spellings as a link does. The console's 409 keeps one
+  fixed, path-free message that covers both orders of the add: the inner folder
+  (add it by its path inside the outer root) and the outer root beside an inner
+  root configured through a link (edit that root in place first). The doctor's
+  check and its two audiences are cli-serve.md's B650 bullet.

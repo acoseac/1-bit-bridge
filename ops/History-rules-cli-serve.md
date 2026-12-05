@@ -5854,7 +5854,7 @@ directory not handed to the unit, the gate moved after the preflight,
 2026-11-13, B664.
 ## B650 — the doctor's bound on a library root (2026-11-13)
 
-- **`bridge doctor` and the console's doctor wait on no library root without a bound: every step of a run that touches a root or anything below it is a work of the runner's `doctor.RootProbes`, on a goroutine of its own, waited for five seconds from when it began (each root's stat and listing; the watch-budget counts; the config's load, whose validation resolves every root where `upscale.variantsDir` or `upscale.tempDir` is set, beside a probe of each root the file names, `config.LibraryRootsOf`); a root that does not answer is a fail naming it as configured, a load that does not finish fails config-file, a count that does not finish is never a low one, and the run goes on to every other check; the console's runner keeps its works across its runs (`adminDoctorRunnerWith`), one for a key until its worker returns, at most sixteen on the roots and four loads, and the CLI's commands share one for their process (`cliRootProbes`)** (2026-11-13, backlog B650). **Don't touch a root on a run's goroutine, keep the works anywhere but the runner, begin a second work for a key while one is out, say a root is stuck where the run's caller stopped the run, or name a path below a root.** → History-rules-cli-serve.md
+- **`bridge doctor` and the console's doctor wait on no library root without a bound: every step of a run that touches a root or anything below it is a work of the runner's `doctor.RootProbes`, on a goroutine of its own, waited for five seconds from when it began (each root's stat and listing; the watch-budget counts; the config's load, whose validation resolves every root where `upscale.variantsDir` or `upscale.tempDir` is set, beside a probe of each root the file names, `config.LibraryRootsOf`; and B796's check of the roots' layout, `ProbeRun.Topology`, its own kind in the roots' class, keyed by the roots in effect, asked of two roots or more and of each run's own `ProbeRun` through `Deps.RootTopology`); a root that does not answer is a fail naming it as configured, a load that does not finish fails config-file, a count that does not finish is never a low one, a layout check with no answer warns why (`Wait.Unanswered`: the limit, a stop or the bound), and the run goes on to every other check; the console's runner keeps its works across its runs (`adminDoctorRunnerWith`), one for a key until its worker returns, at most sixteen on the roots and four loads, and the CLI's commands share one for their process (`cliRootProbes`); a confirmed layout conflict alone names paths, the configured roots and the one spelling its edit derives, to a reader with a shell (install-layout names configured paths alone), and none to a managed deployment's, whose fail names its operator** (2026-11-13, backlog B650; B796, 2026-12-04). **Don't touch a root on a run's goroutine, keep the works anywhere but the runner, begin a second work for a key while one is out, say a root is stuck where the run's caller stopped the run, or name a path below a root but a confirmed layout conflict's to a reader with a shell, never a child a probe found or a filesystem error's words.** → History-rules-cli-serve.md
 
 *The hazard.* A library root on a network mount whose server has gone (NFS,
 SMB), or on a disk that spun down badly, holds a stat of it in the kernel for
@@ -6087,6 +6087,27 @@ the box, every other wait keeping bridge doctor's bound; and the shared
 inspection's cases read its deadline on the builder's clock
 (`lockedClock`). The record is in `ops/engineering-log.md`: B650 on
 2026-11-13, and its rounds 2 and 3 on 2026-11-14.
+
+*The layout check (B796's round 2, 2026-12-04).* The doctor's check of the
+roots' layout, serve's own refusal (`manifest.CheckNestedRootLinks`), was a
+caller's work (`Bounded`), the loads' kind and their four slots: four checks
+held on stalled mounts held back the console doctor's next config load, which
+then could not read a repaired config. It is a kind of its own in the roots'
+class now (`ProbeRun.Topology`), keyed by the roots in effect, asked of two
+roots or more alone (a one-root list submitted a work for nothing), and of the
+run `doctor.Run` hands it (`Deps.RootTopology`: bound to the first run, bridge
+doctor --fix's second report reused the first answer). A check that gave no
+answer says why from its Wait: the class's limit ("could not start"), the run's
+stop ("was stopped") or its bound ("did not answer within"); all three read as
+a timeout before. A confirmed conflict is the one line that names paths below
+the roots' own spelling: the configured roots and the one spelling the edit
+derives, to a reader with a shell. The install-layout line's precedent covers
+configured paths alone, and its managed skip covers shell advice: a managed
+deployment's reader gets a path-free fail that refers to its operator, since
+serve will not start. A child a probe found and a filesystem error's words are
+never printed. `TestTheConsolesDoctorLoadsItsConfigBesideFourHeldTopologyChecks`,
+`TestTheTopologyCheckSaysWhyItGaveNoAnswer`, `TestBridgeDoctorFixChecksTheRootsTopologyAgain`
+and `TestTheRemedyFitsTheEditItNames` pin it.
 
 ## B650FIX — bridge doctor --fix's second report is a run of its own (2026-11-14)
 
