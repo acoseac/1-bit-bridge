@@ -286,3 +286,48 @@ DoP rows and both withdrawals among them; `-race` of playback, alsapcm and engin
 e14419bd changes only the tagged integration test, which neither untagged run builds. With the records
 staged, `make docs-check` and cmd/bridge's `TestEveryCitedTestNameExists` and
 `TestNoDocblockNamesAnotherDeclaration` passed.
+
+### Round 4
+
+Over 34526a93: 5c5db5e6 adds the rows and a seam with no effect of its own (`Seams.ResumeLooked`, where Resume
+has looked for a sink), 91e410e4 fixes F1, 09685d29 fixes F2, and the records commit follows.
+
+F1. A Resume that found no current sink unlocked; the producer could adopt there the successor whose open was
+under way, into the pause, and the Resume, reading only `between`, cleared the pause and answered continued with
+that sink paused. Red at 34526a93 as predicted (`resume_after_an_adoption_into_its_pause`): "<nil>, continued,
+the adopted sink paused 1 times and resumed 0". The fix reads the session again after the look, resuming a sink
+made current meanwhile and keeping one that refused for playing out apart (`refused`). Green: one resume, the
+successor heard. The other entrance, a draining or stopped sink's refusal, adopts nothing in its window, by line
+reading: `s.paused` holds until this Resume clears it after the window, so the producer parks between transports
+(producer.go:514-520) and adopts only an open a Resume handed over (511-513). No row.
+
+F2. A refused native open whose close failed records `releaseErr` and leaves the session paused; a second Play
+reopened the device. Red at 34526a93 as predicted (`a_second_play_after_a_refused_open_whose_close_failed`, no
+Stop): "<nil> (reason ""), 1 opener calls". The fix answers `releaseErr` at Resume's entry, beside the fault:
+`backend_error` wrapping `engine.ErrReleaseUnconfirmed`, no opener call. By reading, a released current sink is
+never resumed with `releaseErr` set (the guard precedes the read of `s.cur`); a Resume with no `between` and the
+producer's own next open need `releaseErr` recorded where the producer opens next, which nothing here reached (a
+Resume's refused open leaves the producer parked; the producer's own faults through `openFailed`; at a
+transition `FailNextClose` left no `releaseErr` and no fault, and the injected cleanup failure faulted the sink
+at its drain): UNVERIFIED, no guard.
+
+F6a: producer.go:540-546 lets go of the open's claim and wakes the reporter before `openFailed` records the
+fault, so a fired release can be certified between; after a clean unwind no device is held and no cleanup
+failed, which the B782 rule admits, though round 3's brief asked the fault first. No hook reaches it:
+UNVERIFIED. F6b: Resume's between path answers an opener's recovered panic as a resumable refusal, where B523's
+long form has a Resume answer a panic `faulted`; nothing here panics inside the opener (a scratch
+`PanicAtNextClockRead` hit the release): UNVERIFIED. Neither changed.
+
+T1 needs the producer held between publishing `between` and taking `handed`; no seam reaches it and the one hook
+is Resume's: not done. T2: a release is one record naming its Pause, and a barrier posts its own marker and
+waits for the owner's snapshot to hold it; before, a count could see half a release and an assertion a snapshot
+older than the message. L1: `cmp.Compare`. F4 as first stated is unreachable (reporter.go:234, producer.go:514,
+755-767, session.go:1768 at 34526a93); its reachable ordering, C4, E and the harness's release origin are
+B1174's. A third row, the producer's next open after a failed native close, read `releaseErr` unset against its
+prediction and was dropped before the commit.
+
+Runs on 09685d29 (Linux amd64, Go 1.27.3, the standing tags): gofmt and vet clean (playback and engine for the
+four targets); the Windows overlay binary cross-compiled, not run; the integration test `-race -count=3` 43 rows
+x3 and the engine's 7 x3, none skipped; the suite 127 lines, DoP and both withdrawals passing; `-race` playback
+9.6 s, engine 28.6 s; `./...` 95 packages (cmd/bridge 788.0 s). Added over 34526a93: production 28 of 80, tests
+113 of 600, rules 1 of 4, History 5 of 12, this section 45 of 45.
