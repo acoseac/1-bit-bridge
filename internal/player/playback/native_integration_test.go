@@ -3537,13 +3537,17 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 				return f != 0 && s.cur == nil && s.paused && s.between != nil && uint64(s.between.id) == f
 			})
 			r.contestedStopped("the hand-off")
-			r.now.Store(int64(interval))
-			r.timers.fireDue(interval)
-			r.step()
+			// The engine's deadline is taken while it is live: the release due
+			// first stops it once the owner takes it, so it is dispatched after
+			// a barrier behind that release, live or stopped.
 			overdue := r.clock.live(interval + engine.ReleaseTimeout)
 			if len(overdue) != 1 {
 				t.Fatalf("%d engine deadlines at %v", len(overdue), interval+engine.ReleaseTimeout)
 			}
+			r.now.Store(int64(interval))
+			r.timers.fireDue(interval)
+			r.step()
+			r.barrier(heard)
 			overdue[0].f()
 			r.barrier(heard)
 			r.releasedOnce(fmt.Sprintf("past the pause's due instant %v and the engine's %v", interval, interval+engine.ReleaseTimeout))
