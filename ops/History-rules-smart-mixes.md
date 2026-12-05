@@ -6,7 +6,8 @@
 
 - **From Artists You Love, Lift Off and Wind Down are built once for each of the four views a
   client can declare, from the tracks that view takes, and stored as one list whose items name the
-  views they are sent to** (2026-12-05, backlog B764). The client format gate ran at the response,
+  views whose build holds them only where the build of a view that takes the item's path missed
+  it** (2026-12-05, backlog B764). The client format gate ran at the response,
   after every cap. An artist is loved by plays of any of its tracks and its deep-cut pool is every
   unplayed track by it, so its `.wv` albums took its three slots, the pool of 200 and the 20 shown,
   and the floor of 9 counted them: a client that declares nothing was sent fewer than its own
@@ -33,9 +34,15 @@
   its path, so every other family's items, and a library with no gated file, store what they
   stored before. `SmartPlaylistItem.ServedTo(view)` is the one reading: the view takes the path
   and, where the item names views, it names this one. The response keeps an item where it holds
-  and renumbers the rest, so a view whose own build is below the floor is sent no family; the
-  console shows every family but Christmas as a client that declares every format is sent it
-  (`ServedTo(formatgate.All())`). **Legacy items.** A cache from before the field names no views
+  and renumbers the rest, so a view whose own build is below the floor is sent no family.
+  **The console's readers.** These three families alone write `Views`, and the console reads
+  three shapes apart (`consoleMixItems`, `smartPlaylistItemCount`, `smartMixTracksForView`):
+  every flat family but Christmas is counted and listed as `ServedTo(formatgate.All())` keeps it,
+  which leaves out only a pick of these three that a narrower view's build alone holds;
+  Christmas as the all-formats `season.Pick`, its floor's answer dropped, where a client in
+  season is sent the pick of its own view and only above the floor; and Time of Day as its
+  distinct paths across the 24 hourly pools, where a client is sent the union of the current
+  UTC hour and the two beside it. **Legacy items.** A cache from before the field names no views
   and is served by path, as before, until the next regeneration: a deep-cut cache of four FLACs
   and eight WavPack files sends the zero view its four FLACs, below the floor of 9, until then.
   **The oracle.** The request tests compare each view with a store holding only the tracks that
@@ -45,19 +52,30 @@
   enters the one shared seven-day served history (`recordDiscoveryServed`), so a narrow view's
   pick can keep a track from a wider view the next day though the wider view was never sent it;
   one relaxing view marks the family relaxed, logs the slug, and can stamp its picks again each
-  day. The mood pools share one 50,000-row SQL ceiling. `energy` and `modalRateHz` describe the
-  union. The deep-cut query runs four times a build. The console keeps the stored positions, which
-  a save reassigns, and lists the all-formats selection, while the per-family regenerate's reply
-  counts the stored union, so a pick only a narrower view holds makes the two differ. The families
+  day. Each mood band reads a pool of its own, once a build and only with analysis on (Wind
+  Down's `QuietSlowTrackFeatures`, Lift Off's `LoudFastTrackFeatures`): each query orders by path
+  and binds its own `LIMIT` of 50,000 rows (`smartPlaylistPoolSafetyLimit`) before the four views'
+  filters, so a band that matches more keeps its first 50,000 paths whatever their formats, and
+  each view's build reads only those. `energy` and `modalRateHz` describe the
+  union. The deep-cut query runs four times a build. The console keeps the stored positions
+  (`smartMixTracksForView`, which the player's mix detail and a save read too): the player's mix
+  list counts by `smartPlaylistItemCount`, the mix detail hydrates the listed paths in order and
+  counts those it cannot resolve, and a save numbers the listed tracks from zero. For these three
+  families the per-family regenerate's reply counts the stored union, a pick only a narrower view
+  holds included, so it can differ from the console's count. The families
   fed by plays or hearts (Heavy Rotation, Daily Mix's familiar slice, Forgotten, Recently Played,
   Drive Mix, On Repeat, Time of Day, Finish Line, Favorites) still cut before the gate; they hold
   a gated path only once a client that plays one records a play or a heart, and the app plays and
   declares both formats from 2.3 on, so on a bridge a 2.3 app shares with an older one they can be
-  thinned. Each needs a view in its SQL, as `LovedArtistDeepCuts` has. **Apart from the mood
-  bands' SQL safety limit, don't cut these families' pools, caps or floors over tracks a view does
-  not take; don't read a stored item of theirs by its path alone; don't merge through
-  `buildInEachView` a family whose builds do not already follow its family-seeded weekly order;
-  and don't put `views` on the wire.** Tests:
+  thinned. Each needs a view in its SQL, as `LovedArtistDeepCuts` has. **Apart from each mood
+  band's own SQL safety limit, 50,000 rows by path before the views' filters, don't cut these
+  families' pools, caps or floors over tracks a view does not take; don't decide what a view is
+  sent, what the console lists or counts, or what a saved playlist holds from a stored item of
+  theirs but through `SmartPlaylistItem.ServedTo`; don't merge through `buildInEachView` a family
+  whose builds do not already follow its family-seeded weekly order; and don't put `views` on the
+  wire.** The served-history write (`generate.go:517-528`, called at `:155,203`) and a per-family
+  regenerate's count (`generate.go:194,223`) use the full generated selection by design, picks held
+  only by narrower views included. Tests:
   `TestFromArtistsYouLoveIsBuiltForEachViewFromTheTracksItTakes`,
   `TestLiftOffIsBuiltForEachViewFromTheTracksItTakes`,
   `TestThePoolLimitCasesWavPackFileFallsInsideAPoolOfNine`,

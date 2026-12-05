@@ -77,9 +77,12 @@ Audited PR-by-PR; verified clean at the time of this section's introduction. Re-
   family not sent, the Christmas family in its window among them, picked
   for each view at the response and sent only to a view whose pick clears
   its floor; From Artists You Love, Lift Off and Wind Down built for each
-  view at generation, each cached item naming the views whose build holds
-  it (a membership kept in the cache), an item sent only to a view it
-  names and the rest renumbered, and, once a regeneration has run, no
+  view at generation, a cached item naming the views whose build holds it
+  only where the build of a view that takes its path missed it (a
+  membership kept in the cache, left out where it is empty), an item that
+  names views sent only to a view it names, a fresh one that names none
+  (every such build holds it) sent by its path alone, and the rest
+  renumbered, and, once a regeneration has run, no
   family sent to a view whose own build is below the floor, a cache from
   before it, whose items name no views, filtered by path until then (the
   legacy deep cuts' four FLACs sent to the zero view, below the floor of
