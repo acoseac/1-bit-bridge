@@ -2754,6 +2754,47 @@ Windows-runner check, distinct from portable race-test results.
   none, and keep it for that start (`restoreEnvHelp`).
   `TestRestoreEffectiveDataDir` pins it.
 
+  **B1167's second round: the lock in the directory a root keeps** (2026-12-05).
+  The first round sampled the data dir's name, opened `server.lock` through
+  that name on its own and sampled it again: with the name at D2 between two
+  samples that both read D1, the kernel lock was D2's; its probes ran on the
+  command's goroutine and dropped their causes. Bridge restore now opens one
+  root on the data dir once the record's check and the preparation have
+  passed (`holdRestoreDataDir`, `lockRestoreDataDir`), reads its identity
+  through a handle opened in that root, and keeps the root open until the
+  command returns, so no other directory takes that identity; the lock file
+  is made and opened in the root (`fsutil.OpenLockFileIn`: as root, a
+  private file given the owner looked up through the root and linked into
+  place, never over another opener's file, the private name removed whatever
+  happens and the published one never; 0600; a create that loses the race
+  asked again) and the kernel lock taken on that file. Contention reads the
+  pid from a regular `server.pid` in the root alone (`fsutil.ReadRegularIn`:
+  a link or a named pipe gives none, without a wait) and checks no path.
+  Each probe (before the lock, once it is taken, after the confirmation)
+  runs on a worker bounded by the restore's context and `dataDirProbeWait`:
+  the handover is one send the caller takes or leaves, a worker whose caller
+  left closing what it opened, never waited for again. A failed probe
+  refuses before any lock file is opened (a permission error naming the
+  probe), a lock that cannot be taken keeps its lock-specific refusal with
+  its cause and is checked no further, and each refusal names its phase and
+  keeps its cause for `errors.Is`, a move (`fsutil.ErrDirReplaced`) told
+  from a read error, as the lookup's check of the locked spelling now does.
+  The observations: the root identifies D1 and supplies its lock; the path
+  is asked after a successful lock and after the confirmation, which shows
+  the spelling sampled first; the first store hold and the journal lookup
+  come before the prompt; where the snapshot holds bridge.yaml, the lookup
+  compares the locked and selected spellings with D1 and its answer is taken
+  before the install marker's record. A retarget between those observations,
+  or after the last, can still redirect the pathname operations (the store
+  hold, the journal, admission, staging and cleanup, the updater's and the
+  player's writes, the sidecars, promotion and the epoch): the separate
+  pathname item, there since 4f4e32cc. The restart agrees only under the same
+  config name, directory mapping and `BRIDGE_DATA_DIR`: run restore with the
+  service's setting and keep it. The rule's line, before this round
+  condensed it:
+
+  **A command that takes both the data dir's lock and bridge.yaml's takes the data dir's first and bridge.yaml's inside it: bind, restore (`backup.RestoreWithOptions`, before its first write, to its last write, bridge.yaml written through the turn's `SaveBytes`, its epoch minted after: B653 PR 2a's fourth round) and serve; library add and remove (`config.Edit`), init (`saveInitConfig`, its check and save alone) and serve's seed (`writeAutoInitConfig`) take bridge.yaml's alone, each deciding on what its turn found (`FileLock.LoadFound`, `Found`); a restore compares the config with the bytes `bridge restore` read before its lock and its prompt (`RestoreOptions.ConfigAsRead`), and with what its turn found, before its first write, refusing a change, or a name a link repointed since (`config.ErrNameMoved`), with nothing restored, and a refusal of either at bridge.yaml's own write names what it restored (a replaced identity's queue as let go only when the restore removed one) and says running it again finishes it; serve and init keep the config's name as written (`fsutil.AbsAsWritten`), serve's boot read resolves it before each read, reads the file it resolved, and resolves it again after (`loadServeConfigFile`, `config.LoadFileAt`), and tells its holder that file, or no file where no resolution could follow the name, its console then refusing every save until a restart, and init and the seed refuse a link to no file before anything is written; a save the turn refuses before a rename (`config.ErrChangedInTurn`) writes nothing, the seed then saying it wrote nothing and serve loading what appeared, init and bind saying the file changed, bind a failed read of its own comparison as that read's failure, and a turn whose name now opens another file than it locked (`config.ErrNameMoved`, at the lock after its read, at a rename after its comparisons, or at a check after its read) writes nothing, every CLI writer saying to run it again** (2026-10-24, backlog B506, five rounds).
+
   **Don't take the data dir's lock while holding bridge.yaml's, take
   bridge.yaml's across init's prompts or a restore's prompt, decide a
   library change on the read before the turn, restore into targets worked
