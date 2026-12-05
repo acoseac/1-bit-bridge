@@ -2,7 +2,8 @@
 
 Branch `fix/b1167-restore-data-dir-refusal`, from main 4f4e32cc: the test first (b0be718f, tightened
 in 8e03c5f7 with the same rows), the fix in 6a185bdf, the test's drain in ec911c05; the second
-round's tests and pass-through hooks in 3ea6e33e, its fix in 9610ea62.
+round's tests and pass-through hooks in 3ea6e33e, its fix in 9610ea62; then the fixtures' isolation
+in f3de7d52, main's lock in d1ec5f77, the stop asked at each answer in fa10469e, a seal in fb1ee669, words in ee2ca561.
 
 ### What was wrong
 
@@ -59,13 +60,13 @@ that row alone. The second round repairs that fixture; its gates are below.
 
 The first round sampled the name, opened `server.lock` through that name on its own and sampled the
 name again, so a D1-D2-D1 retarget left both samples on D1 and the kernel lock on D2; its probes ran
-on the command's goroutine, dropped their causes, and the pid was read by the name. Restore now keeps
+on the command's goroutine, dropped their causes, and the pid was read by the name. Restore then kept
 one root on the data dir (`holdRestoreDataDir`, `lockRestoreDataDir`): its identity through a handle
 opened in it, the lock file made and opened there (`fsutil.OpenLockFileIn`; as root a private file
 given the owner looked up through the root and linked into place, never over another opener's file),
 the pid from a regular `server.pid` there (`fsutil.ReadRegularIn`), each probe on a bounded worker
 that closes what it opened once its caller has left, and every refusal naming its phase and keeping
-its cause. Observations: the root identifies D1 and supplies its lock; the path is asked once the
+its cause. Its observations (withdrawn below): the root held D1's lock; the path was asked once the
 lock is taken and after the confirmation, which shows the spelling sampled first; the first store
 hold and journal lookup come before the prompt; the captured config's lookup compares the locked and
 selected spellings with D1 before the marker's record. A retarget between them, or after the last,
@@ -106,3 +107,69 @@ over cmd/bridge (2,158 s), internal/backup (798 s) and internal/config (17 s) ok
 packages ok, internal/player/qualification failing `TestQualificationVersionGate` and
 `TestAChangeOutsideTheDSDBytePathNeedsNoBump` ("git diff: exit status 128"): those variables reached
 the git their own fixtures run, and both pass, 44 rows, on the worktree at 9610ea62 without them.
+
+### Main's lock beside two bounded observations
+
+The root kept on the data dir (9610ea62) is withdrawn (d1ec5f77): restore takes main's pathname lock
+again, after the record's check and the preparation, and samples the data dir's identity on a bounded
+worker before it; after the confirmation another worker asks whether the spelling still leads to the
+sample, before `RestoreWithOptions`; each phase has its own wait (`probeWaits`), and the caller asks
+the context as it receives an answer (fa10469e). The rule's words are in the History. The lock is the
+path's: what a retarget does to the pathname operations is backlog B1178's, main's synchronous pid
+read included. Six forward reversions make `internal/fsutil` main's again (`lock_root.go` and its test
+deleted, `notafile_other.go`, `notafile_unix.go`, `owner_unix.go`, `owner_windows.go` restored) and
+delete `cmd/bridge/restore_root_unix_test.go`; `git diff 46bb127d` is empty for them, `serve_lock.go`,
+the qualification's guarded list, its files and prefixes and its version. Three commits are compared
+apart: 4f4e32cc (branch point) for the PR's file list, 46bb127d (main's tip) for those acceptance
+diffs, b9df30e0 (this pass's start) for its line budget.
+
+Fixtures first (f3de7d52): each restore fixture clears every inherited `BRIDGE_` variable before it
+seeds (`ddScrub`; the marker and both player fixtures too), sets its overrides after, and fails before a
+restore, a confirmation or the reload unless the live config selects the fixture's data dir, TLS files
+and admin address. `TestARestoreFixtureIgnoresInheritedSelectors` injects a decoy's data dir, TLS paths
+and admin listener: after the capture the live D1 loses the captured track and gains the live one, and
+neither D1 nor the decoy holds the captured track; after the restore D1, reloaded, holds it and not the
+live one, and the decoy's tree is unchanged. Red on mutations at f3de7d52: the scrub removed ("the
+restore would write the TLS file <decoy>/tls.crt, outside the fixture", before any restore); the
+deletion omitted (D1 "holds the captured track before the restore"); the reload given the decoy ("the
+restored config selects the data dir <decoy>/data", before its store opens). Main's fixtures inherit
+the same selectors: backlog B1181.
+
+Receipt: `TestRestoreAsksItsStopAsEachObservationAnswers` cancels on the caller as each answer arrives,
+with a cause. At d1ec5f77, before the check, both rows failed as predicted: the lock tried once, the
+restore entered once, neither the phase nor the cause said; at fa10469e both pass, and bypassing either
+phase's check alone fails that phase's row the same way. Timing (`…WhileAnObservationOfItsDataDirIsParked`):
+each phase parked, stopped and past a 300 ms wait of its own, refuses within an independent 5 s with
+D1's server and store locks free, then is let go, joined and compared again; the later row's healthy
+early read takes 600 ms and still arrives. 300 ms for both phases failed it ("answered 1 before its
+observation after the confirmation parked"); each observation made synchronous missed the 5 s bound.
+
+Literal paths: a data dir below `lit "q' #$`;&|()` (`lit 'q #$;&()` on Windows, compile-only), quoted
+into every fixture config (`ddDataDir`), round-trips through `config.DataDirIn` exactly and restores,
+as does a link beside it in its folder; that link repointed at the prompt refuses. Unquoted, the
+projection selected `…/lit "q'`; the file link's folder rule applied to directory links refused the
+same-folder setups. `ddDirLinkTo` replaces only a link and requires a link to its target (a junction
+from PowerShell, paths passed as values, on Windows); its row injects a failed removal, a failed
+creation, a directory for a link and a wrong target, each refused, and a config link never made fails.
+
+The config-only row beside an incomplete seal first seeded a seal of a newer version, which the
+completion refuses: moving the decision after the completion changed nothing until fb1ee669 seeded the
+writer's own bytes; then the exact mismatch printed and `player-initialized` was made. The row with
+the snapshot in D1's backups folder beside a stale hold: the admission removes the stale marker (an
+inherited effect), and the refusal keeps the database, its `-wal` and `-shm`, the live config, the
+seal, the armed `update-state.json` and D2; with that removal suppressed, the marker-removal check
+failed.
+
+Controls at fb1ee669 on archive copies, each predicted first: C1 9 pass, 14 fail, 0 skip, the
+original 18 rows 6 and 12 as at 88e5f933 (reproduced there the same way, selectors scrubbed: 6, 12, 0;
+the 25 controls of 9610ea62 were of the withdrawn root), the new rows 3 and 2; the config-only row
+wrote the config alone, the seal row also `player-initialized`, the database rows the database, its
+sidecars and the marker. C2 failed 12 rows by `update-state.json` alone, their refusals' words intact. C3:
+D2 gained `bridge.db-open.lock` and `update-state.lock` on both retarget rows. C4: no answer within
+20 s on both stalled rows. C5: the relative snapshot's row lost its absolute D2. Also red: the malformed
+config's raw decoder error, a late write gated on the lookup's nil, and the marker row's override removed.
+
+Runs at fb1ee669 on archive copies, the selectors scrubbed: `-race -count=3 -v` of the touched rows,
+cmd/bridge's 51 leaves, internal/backup's 8,303 restore leaves and internal/config's 48, each passed
+three times, none skipped; `go vet ./...` clean for the four targets; the four touched packages' tests
+compiled for Windows (compile-only); the pinned gofmt clean.
