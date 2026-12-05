@@ -3827,7 +3827,8 @@ type b782Rig struct {
 	// return, the next successful sink call's answer, a Pause's return to the
 	// engine and the predecessor drained for a change of transport.
 	gOpened, gClosed, gSinkRet, gAnswer, gPauseRet, gDrained atomic.Pointer[b782Gate]
-	// gRelEv holds a release the reporter selected, short of the engine.
+	// gRelEv holds a sink's release the reporter selected, at its note, before
+	// anything of it is forwarded.
 	gRelEv atomic.Pointer[b782Gate]
 	// ticks is the reporter's tick, which the test sends on as a timer does.
 	ticks chan time.Time
@@ -4004,7 +4005,7 @@ func (r *b782Rig) seams() *Seams {
 
 // note records each sink's open, with what the kernel committed and the
 // firmware its node passed as, and close, the old successor's held at their
-// gates.
+// gates, and holds a sink's release at its gate.
 func (r *b782Rig) note(n Note) {
 	old := n.Occurrence != 0 && uint64(n.Occurrence) == r.old.Load()
 	switch n.Kind {
@@ -4021,6 +4022,8 @@ func (r *b782Rig) note(n Note) {
 		if old {
 			r.hold(&r.gClosed, "closed")
 		}
+	case NoteReleased:
+		r.hold(&r.gRelEv, "relev")
 	}
 }
 
@@ -4512,10 +4515,8 @@ func (v b782Events) CurrentOccurrence(s engine.SessionID, o engine.OccurrenceID,
 	v.Events.(engine.CurrentOccurrenceEvents).CurrentOccurrence(s, o, p)
 }
 
-// DeviceReleased is held at its gate, then recorded once the engine has been
-// handed it.
+// DeviceReleased is recorded once the engine has been handed it.
 func (v b782Events) DeviceReleased(s engine.SessionID) {
-	v.r.hold(&v.r.gRelEv, "relev")
 	v.Events.DeviceReleased(s)
 	v.r.add(fmt.Sprintf("devreleased:%d", s))
 }
@@ -4523,7 +4524,6 @@ func (v b782Events) DeviceReleased(s engine.SessionID) {
 // DeviceReleasedFrom is DeviceReleased naming the Pause it releases, passed
 // on where the engine takes it and as DeviceReleased where it does not.
 func (v b782Events) DeviceReleasedFrom(s engine.SessionID, origin uint64, source engine.OccurrenceID) {
-	v.r.hold(&v.r.gRelEv, "relev")
 	if re, ok := v.Events.(interface {
 		DeviceReleasedFrom(engine.SessionID, uint64, engine.OccurrenceID)
 	}); ok {
