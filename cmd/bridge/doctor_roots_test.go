@@ -1674,11 +1674,11 @@ func (c *heldClock) fireArmed(t *testing.T) {
 	t.Fatalf("no wait armed its timer within %s", doctorRootsDeadline)
 }
 
-// topologyStandIn stands in for the doctor's topology check
-// (doctorTopologyCheck) for the rest of a case: each check is counted, says its
-// roots on entered, waits where held until the case ends, and answers answer's,
-// or the real check's for a nil answer. Its cleanup, registered before any
-// check, lets them go and waits for p's works before it puts the check back.
+// topologyStandIn stands in for the topology check of p's runs alone
+// (doctor.RootProbes.SetTopologyForTest), set before any run of p: each check
+// is counted, says its roots on entered, waits where held until the case ends,
+// and answers answer's, or the real check's for a nil answer. Its cleanup,
+// registered before any check, lets them go and waits for p's works.
 type topologyStandIn struct {
 	calls   atomic.Int32
 	entered chan []string
@@ -1687,15 +1687,14 @@ type topologyStandIn struct {
 func standInTopology(t *testing.T, p *doctor.RootProbes, held bool, answer func(call int32, roots []string) error) *topologyStandIn {
 	t.Helper()
 	s := &topologyStandIn{entered: make(chan []string, 64)}
-	release, prev := make(chan struct{}), doctorTopologyCheck
+	release := make(chan struct{})
 	t.Cleanup(func() {
 		close(release)
 		if !p.DrainForTest(30 * time.Second) {
 			t.Error("a topology check was still out 30s after the case")
 		}
-		doctorTopologyCheck = prev
 	})
-	doctorTopologyCheck = func(roots []string) error {
+	p.SetTopologyForTest(func(roots []string) error {
 		n := s.calls.Add(1)
 		select {
 		case s.entered <- append([]string(nil), roots...):
@@ -1707,8 +1706,8 @@ func standInTopology(t *testing.T, p *doctor.RootProbes, held bool, answer func(
 		if answer != nil {
 			return answer(n, roots)
 		}
-		return prev(roots)
-	}
+		return manifest.CheckNestedRootLinks(roots)
+	})
 	return s
 }
 
@@ -1733,11 +1732,27 @@ func writeRootsConfig(t *testing.T, path, dataDir, tail string, roots ...string)
 	t.Helper()
 	body := "libraryRoots:\n"
 	for _, r := range roots {
-		body += "  - " + r + "\n"
+		body += "  - " + yamlQuoted(r) + "\n"
 	}
-	body += "listenAddress: \"127.0.0.1:0\"\nadminAddress: \"127.0.0.1:0\"\ndataDir: " + dataDir + "\noutput:\n  mpd: off\n" + tail
+	body += "listenAddress: \"127.0.0.1:0\"\nadminAddress: \"127.0.0.1:0\"\ndataDir: " + yamlQuoted(dataDir) + "\noutput:\n  mpd: off\n" + tail
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// yamlQuoted is p as a YAML double-quoted scalar, a backslash, a quote and NUL
+// (as \0) escaped, so a Windows path or a root holding NUL loads as written.
+func yamlQuoted(p string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\x00", `\0`).Replace(p) + `"`
+}
+
+// unsetBridgeEnv unsets each variable for the rest of the test, so a config
+// loads as its file says. A test that calls it does not call t.Parallel.
+func unsetBridgeEnv(t *testing.T, names ...string) {
+	t.Helper()
+	for _, n := range names {
+		t.Setenv(n, "")
+		os.Unsetenv(n)
 	}
 }
 
@@ -1824,21 +1839,44 @@ func TestTheTopologyCheckSaysWhyItGaveNoAnswer(t *testing.T) {
 			return nil
 		}
 	}
+	byName := func(rep *admin.DoctorReport) map[string]admin.DoctorCheck {
+		out := map[string]admin.DoctorCheck{}
+		for _, c := range rep.Checks {
+			out[c.Name] = c
+		}
+		return out
+	}
+	// Each report loads its file, so the library-roots line counts the roots it
+	// names, and asks no topology check of fewer than two.
 	t.Run("one root or none", func(t *testing.T) {
+		unsetBridgeEnv(t, "BRIDGE_LIBRARY_ROOTS", "BRIDGE_DEPLOYMENT_MODE")
 		p := doctor.NewRootProbesForTest(doctorAnsweringBound, nil, nil)
 		holdClock(p)
 		checks := standInTopology(t, p, false, nil)
-		for _, tail := range []string{"", "deployment:\n  mode: public\n  adminTLSTerminatedByProxy: true\nautocert:\n  domain: bridge.example.com\n"} {
-			writeRootsConfig(t, path, data, tail, roots[:map[bool]int{true: 1}[tail == ""]]...)
-			if c := line(t, answered(t, request(t, p, context.Background()))); c.Name != "" {
-				t.Errorf("fewer than two roots have a nested-root-links line: %+v", c)
+		for _, tc := range []struct {
+			tail                  string
+			roots                 []string
+			status, summary, hint string
+		}{
+			{"", roots[:1], "warn", "1 empty root(s)", roots[0]},
+			{"deployment:\n  mode: public\n  adminTLSTerminatedByProxy: true\nautocert:\n  domain: bridge.example.com\n", nil,
+				"ok", "none configured (init will prompt)", ""},
+		} {
+			writeRootsConfig(t, path, data, tc.tail, tc.roots...)
+			lines := byName(answered(t, request(t, p, context.Background())))
+			if c := lines["config-file"]; c.Status != "ok" || c.Summary != path {
+				t.Errorf("%d root(s): config-file = %+v, want %s loaded", len(tc.roots), c, path)
 			}
-		}
-		if n := checks.calls.Load(); n != 0 {
-			t.Errorf("fewer than two roots submitted %d topology checks, want none", n)
+			if c := lines["library-roots"]; c.Status != tc.status || c.Summary != tc.summary || !strings.Contains(c.Hint, tc.hint) {
+				t.Errorf("%d root(s): library-roots = %+v, want %s %q naming %q", len(tc.roots), c, tc.status, tc.summary, tc.hint)
+			}
+			if c, ok := lines["nested-root-links"]; ok || checks.calls.Load() != 0 {
+				t.Errorf("%d root(s) have a nested-root-links line %+v, and %d checks began, want neither", len(tc.roots), c, checks.calls.Load())
+			}
 		}
 	})
 	t.Run("the root class full", func(t *testing.T) {
+		unsetBridgeEnv(t, "BRIDGE_LIBRARY_ROOTS")
 		var held []string
 		for i := range 16 {
 			held = append(held, filepath.Join(base, fmt.Sprintf("held-%02d", i)))
@@ -1848,19 +1886,27 @@ func TestTheTopologyCheckSaysWhyItGaveNoAnswer(t *testing.T) {
 		p := stallProbes(t, s, doctorAnsweringBound)
 		holdClock(p)
 		checks := standInTopology(t, p, false, nil)
+		// BeginRoots admits each probe before it returns, and its slot is held
+		// until the stall lets go, whether or not its worker has reached it.
 		p.BeginRun().BeginRoots(held)
-		for deadline := time.Now().Add(doctorRootsDeadline); ; time.Sleep(5 * time.Millisecond) {
-			if !slices.ContainsFunc(held, func(r string) bool { return s.statsOf(r) == 0 }) {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("the sixteen held probes did not all begin")
-			}
-		}
 		writeRootsConfig(t, path, data, "", roots[0], roots[1])
 		c := line(t, answered(t, request(t, p, context.Background())))
-		if c.Status != "warn" || !strings.Contains(c.Summary, "could not start") || checks.calls.Load() != 0 {
-			t.Errorf("with the root class full: %+v and %d checks begun, want a warn that the check could not start", c, checks.calls.Load())
+		if c.Status != "warn" || !strings.Contains(c.Summary, "could not start") ||
+			!strings.Contains(c.Summary, "16 earlier probes of the library roots") || checks.calls.Load() != 0 {
+			t.Errorf("with the root class full: %+v and %d checks begun, want a warn that it could not start behind 16 probes", c, checks.calls.Load())
+		}
+		// One root beside the full class, on the same runner: loaded, its probe
+		// held back, and no topology line.
+		writeRootsConfig(t, path, data, "", roots[2])
+		lines := byName(answered(t, request(t, p, context.Background())))
+		if c := lines["config-file"]; c.Status != "ok" || c.Summary != path {
+			t.Errorf("one root beside the full class: config-file = %+v, want %s loaded", c, path)
+		}
+		if c := lines["library-roots"]; c.Status != "warn" || c.Summary != "1 root(s) not checked" || !strings.Contains(c.Hint, roots[2]) {
+			t.Errorf("one root beside the full class: library-roots = %+v, want 1 root not checked naming %s", c, roots[2])
+		}
+		if c, ok := lines["nested-root-links"]; ok || checks.calls.Load() != 0 {
+			t.Errorf("one root beside the full class has a nested-root-links line %+v, and %d checks began, want neither", c, checks.calls.Load())
 		}
 	})
 	t.Run("a stopped check", func(t *testing.T) {
@@ -1913,5 +1959,92 @@ func TestBridgeDoctorFixChecksTheRootsTopologyAgain(t *testing.T) {
 	if n := checks.calls.Load(); n != 2 || !strings.Contains(printed, "nested-root-links") ||
 		!strings.Contains(printed, "configure it as "+filepath.Join(base, "music", "usb")) {
 		t.Errorf("bridge doctor --fix asked %d topology checks, want two, and printed:\n%s", n, printed)
+	}
+}
+
+// TestEachListOfRootsIsATopologyWorkOfItsOwn (backlog B1165): three configs
+// whose roots split one run of bytes differently at NUL load as written, and
+// one run asks the topology check of each list once, in order, answering each
+// its own, and joins the work of a list it asked already. Before, the work's
+// key joined the roots on NUL, so the three were one work, the first list's.
+func TestEachListOfRootsIsATopologyWorkOfItsOwn(t *testing.T) {
+	unsetBridgeEnv(t, "BRIDGE_LIBRARY_ROOTS")
+	base := t.TempDir()
+	a, b, c := filepath.Join(base, "A"), filepath.Join(base, "B"), filepath.Join(base, "C")
+	want := [][]string{{a, b, c}, {a, b + "\x00" + c}, {a + "\x00" + b, c}}
+	path := filepath.Join(base, "bridge.yaml")
+	var lists [][]string
+	for _, roots := range want {
+		writeRootsConfig(t, path, filepath.Join(base, "data"), "", roots...)
+		cfg, err := config.Load(path)
+		if err != nil {
+			t.Fatalf("the roots %q do not load: %v", roots, err)
+		}
+		if !slices.Equal(cfg.LibraryRoots, roots) {
+			t.Fatalf("the roots %q loaded as %q", roots, cfg.LibraryRoots)
+		}
+		lists = append(lists, cfg.LibraryRoots)
+	}
+	var mu sync.Mutex
+	var asked [][]string
+	check := func(roots []string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, slices.Clone(roots))
+		return fmt.Errorf("%q", roots)
+	}
+	p := doctor.NewRootProbesForTest(doctorAnsweringBound, nil, nil)
+	holdClock(p)
+	run := p.BeginRun()
+	for _, roots := range append(lists, slices.Clone(lists[0])) {
+		if wait, err := run.Topology(context.Background(), roots, check); !wait.Answered() || err == nil || err.Error() != fmt.Sprintf("%q", roots) {
+			t.Errorf("the check of %q answered %v: %v", roots, wait.Answered(), err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.EqualFunc(asked, want, slices.Equal) {
+		t.Errorf("the run asked the check of %q, want each list once, in order: %q", asked, want)
+	}
+}
+
+// TestEachRunnersTopologyCheckIsItsOwn (backlog B1165): a stand-in for one
+// runner's topology check answers that runner's runs alone. The console's
+// doctor over another runner refuses a link-nested pair by the real check,
+// naming its replacement, and the stand-in is asked once, of its own runner's
+// roots. Before, the stand-in replaced the process's check, and answered both.
+func TestEachRunnersTopologyCheckIsItsOwn(t *testing.T) {
+	unsetBridgeEnv(t, "BRIDGE_LIBRARY_ROOTS")
+	base := linkNestLayout(t, "dir", [2]string{"alias", "music"})
+	pathB, _ := linkNestConfig(t, base, false, "music", "alias/usb")
+	other := t.TempDir()
+	pathA, rootsA := filepath.Join(other, "bridge.yaml"), mkRoots(t, other, "Jazz", "Folk")
+	writeRootsConfig(t, pathA, filepath.Join(other, "data"), "", rootsA...)
+	pA, pB := doctor.NewRootProbes(), doctor.NewRootProbes()
+	holdClock(pA)
+	holdClock(pB)
+	refusal := errors.New("the stand-in refuses its own runner's roots")
+	checks := standInTopology(t, pA, false, func(int32, []string) error { return refusal })
+	over := func(path string, p *doctor.RootProbes) admin.DoctorCheck {
+		lines, _ := consoleRun(t, context.Background(), adminDoctorRunnerWith(path, nil, nil, servingDACHost(hostTrees, nil), hostLogs(), p))
+		return lines["nested-root-links"]
+	}
+	usb := filepath.Join(base, "music", "usb")
+	if c := over(pathB, pB); c.Status != "fail" || !strings.Contains(c.Summary+" | "+c.Hint, "configure it as "+usb) {
+		t.Errorf("the runner with no stand-in: %+v, want the real check's fail naming %s", c, usb)
+	}
+	if c := over(pathA, pA); c.Status != "fail" || c.Summary != refusal.Error() {
+		t.Errorf("the stand-in's runner: %+v, want its fail %q", c, refusal)
+	}
+	if n := checks.calls.Load(); n != 1 {
+		t.Errorf("the stand-in was asked %d times, want once", n)
+	}
+	select {
+	case got := <-checks.entered:
+		if !slices.Equal(got, rootsA) {
+			t.Errorf("the stand-in was first asked of %q, want its own runner's %q", got, rootsA)
+		}
+	default:
+		t.Error("the stand-in was never asked")
 	}
 }

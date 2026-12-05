@@ -722,10 +722,6 @@ func nestedRootLinkSteps(err error) string {
 		"directMedia.libraryRoot names that root, set it to match exactly" + after
 }
 
-// doctorTopologyCheck is the doctor's check of the roots' topology,
-// manifest.CheckNestedRootLinks but in a test that holds it or answers for it.
-var doctorTopologyCheck = manifest.CheckNestedRootLinks
-
 // doctorRootTopology is the nested-root-links line over roots, the roots in
 // effect (backlog B796): serve's own check, a work of the run on the roots,
 // asked of two roots or more alone; a fail where it refuses them, naming the
@@ -737,7 +733,7 @@ func doctorRootTopology(roots []string) func(context.Context, *doctor.ProbeRun, 
 		if len(roots) < 2 {
 			return nil
 		}
-		wait, err := run.Topology(ctx, roots, doctorTopologyCheck)
+		wait, err := run.Topology(ctx, roots, manifest.CheckNestedRootLinks)
 		c := doctor.Check{Name: "nested-root-links", Status: doctor.Fail}
 		switch {
 		case !wait.Answered():

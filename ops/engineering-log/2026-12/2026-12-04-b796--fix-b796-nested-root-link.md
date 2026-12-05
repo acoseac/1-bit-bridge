@@ -48,6 +48,11 @@ data dir red; the suffix trusted turned only public serve's dangling link red; t
 dropped turned only the doctor's half red; the ancestor identity replaced by `caseLook.under` turned
 nothing red on Linux, as predicted, its red being APFS's.
 
+Runs at 87ca20fe, as #1621's merge commit (940cda58) records them (go1.27.3, linux/amd64): the
+ordinary `go test ./...` passed across 95 packages; `-race` passed for `./cmd/bridge`,
+`./internal/admin` and `./internal/manifest`; vet on four targets was clean; `gofmt -l` listed
+nothing; `make docs-check` passed.
+
 ### What stays open
 
 A link changed after a check, or one first resolving later, is not seen until the next; roots that
@@ -76,13 +81,15 @@ roots' class, asked of two roots or more, of the run `doctor.Run` hands `Deps.Ro
 unanswered waits worded by `Wait.Unanswered`; a managed reader gets a path-free fail and its
 operator; the 409's one fixed message covers both orders.
 
-Red first, on 68c9988d (Linux): the volume-root rows refused with Inner "/" and Replacement equal to
+Red first, on 68c9988d, whose production code is 84e14c16's, the pre-fix baseline (Linux): the
+volume-root rows refused with Inner "/" and Replacement equal to
 Outer; the equal-identity leaf refused in both orders; the collision prescribed "configure it as";
 the fifth console load said 4 earlier loads had not finished; one root submitted two checks; a full
 root class still began one; a stopped check read as a timeout; --fix asked one check and printed no
 conflict; the remedy lacked its folder-name advice and the managed doctors printed paths; both 409
-orders lacked the two-order advice. The file row, the case-only alias on this case-sensitive volume
-(its distinct branch) and a check past its bound passed there, as coverage. 68c9988d also failed
+orders lacked the two-order advice. The public-serve and scan file rows, the distinct `MUSIC` target on
+this case-sensitive volume and the past-bound row passed there, as coverage, the past-bound row because
+its assertion matched the old timeout wording. 68c9988d also failed
 cmd/bridge's goroutine-drain guard, which its pre-commit check did not run: the four-request test did
 not drain its requests on cleanup; 16c6be4c adds the drain.
 
@@ -106,7 +113,9 @@ package's test binary compiled and linked (95); the four packages uncached, ordi
 line; race cmd/bridge 2,068 s, admin 1,544 s). With the line, the drain and blank-keeper guards and
 the case they named passed, as did the round's tests at `-count=3` (129, 12 and 9 PASS lines, none
 skipped) and the cited-name and docblock guards. The full `make fmt vet test build-all` gate was
-not run here: it is pending before a push.
+not run here: it is pending before a push. `make docs-check` with these records staged: no result
+recorded; at the final head, a1199f38: no result recorded.
 
-Native results: Linux alone. The APFS and case-folding branches, the junction cases and a Windows
-volume-root case were not run on this host: pending a native run of the round-2 head.
+Native results: Linux alone. The APFS and case-folding branches and the junction cases were not run
+on this host: pending a native run of a1199f38. The strict-ancestry (volume-root) case was not
+pending: at that head it skipped on Windows always, so no native run there could cover it.
