@@ -1582,6 +1582,11 @@ func (s *session) resume(ctx context.Context) (how engine.ResumeResult, err erro
 		if s.fault != nil {
 			return 0, errors.New(s.fault.Detail)
 		}
+		// A cleanup that was never confirmed fences the device: nothing is
+		// resumed or opened again in this session (B782).
+		if s.releaseErr != nil {
+			return 0, s.releaseErr
+		}
 		out := s.cur
 		if out != nil && (out.drained || out.closed || out == refused) {
 			out = nil
