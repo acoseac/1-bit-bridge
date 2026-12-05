@@ -760,12 +760,16 @@ func nestedRefusal(roots []string, stat func(string) (fs.FileInfo, error)) *Nest
 	return nl
 }
 
-// linkedLayout makes, in a temporary folder resolved first, outer/usb and the
-// link alias, which leads to outer, and returns the folder.
+// linkedLayout makes, in a temporary folder made absolute (a link's relative
+// target is read from the link's folder) and resolved, outer/usb and the link
+// alias, which leads to outer, and returns the folder.
 func linkedLayout(t *testing.T) string {
 	t.Helper()
-	base, err := fsutil.ResolveLinks(t.TempDir())
+	base, err := filepath.Abs(t.TempDir())
 	if err != nil {
+		t.Fatal(err)
+	}
+	if base, err = fsutil.ResolveLinks(base); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(base, "outer", "usb"), 0o755); err != nil {
