@@ -420,3 +420,103 @@ qualification under `-race` passed (10.0 s, 28.9 s, 3.8 s); the whole module und
 alsapcm 165.0 s, cmd/bridge 2,109.9 s); `make fmt vet test build-all` passed, fmt changing nothing, vet
 clean, 95 packages ok (cmd/bridge 2,104.0 s), the build tags' check and all six targets built (2,172.9
 s); the tree clean after each. Native Windows and macOS runs are the PR's CI's.
+
+### A reporter's panic before a detach, and a selected open's rollback
+
+Over 09a3e0b6 (2026-12-06): one commit holds both fixes, their rows, the rule's clarification, the long
+form's correction and this section through the first green; a records-only commit adds the controls
+and the final checks. These are this section's own runs, apart from the sections above.
+
+What 09a3e0b6 still did:
+
+- A reporter's panic before a detach. The unwritten native successor's producer held at its activation
+  check (`checkDSDActivation`, before it takes the lock), its entry deleted and its node's close failing:
+  the reporter's sample of that sink panicked inside its step's hold, and the hold's release let the lock
+  go with nothing collected; the producer, let go, met `errReplanned` and detached the sink (`unadopt`,
+  `s.cur` nil, its close outstanding); the recovery (`recoverReporter`) then found no current sink and
+  forwarded the reporter's fault with `releaseErr` nil, whether the writer had recorded the failed close
+  before the panic or recorded it only after the detach, and a Play answered that fault alone.
+- A selected open's rollback. Paused between transports, a Resume opened the successor itself and kept
+  it selected; beside an earlier fault, or where the release timer's stop panicked, `unpausedLocked`
+  stopped the arm (or attempted it) and selected the fault, `closeClaimed` closed the open, whose close
+  joined its failed cleanup, and the Resume answered the fault's words alone. With the close's note
+  panicking after the cleanup's publication, the panic escaped to `recoverCall`: the Play answered the
+  Resume's panic, the selected words lost, and `s.closing` stayed 1.
+
+The fix. `reportStep` registers, after `defer l.release()`, a defer that runs first on an unwind and,
+while the hold is taken, collects the cleanup (`currentCleanedLocked`) before the lock goes. `detach`
+keeps a native sink it takes from `s.cur` as `s.detached` while its close is outstanding and retires it
+once `closeOutput` has returned; `currentCleanedLocked` reads that sink's `CleanupResult` beside the
+current one's, so the recovery and a Resume collect it at their existing points, under the output's
+`cleaned` mark; no device call, no wait on `Done` under the lock, no scan of the outputs and no seam. In
+the selected branch `unpausedLocked` still decides; `closeSelected` closes the open with a recover of
+its own (logged, never reaching `recoverCall`), collects the native cleanup once, gives the claim back
+once and wakes the reporter; the Resume then answers `&causeError{err, cleanup}` where `releaseResult`
+holds a cleanup, the fault's words otherwise, and asks no fresh verdict, so a release taken during the
+close leaves the words. `causeError`'s comment names both uses.
+
+### Their rows
+
+- `panic_then_detach_before_recovery` (`cleanup_before_the_panic`, `cleanup_after_the_detach`): the rig
+  over native DSD64 with manual ticks, a `b1186Pos` wrapping the successor's sink at its open note
+  (panicking), `ParkNextEnding` armed before the successor opens, the producer held at `gAct`; the node's
+  close parked and failing, the successor deleted, the close's park, a Pause; at quiescence, under the
+  lock, the successor current, drained, unclosed and still claimed, `closing` 0, no fault or cleanup,
+  one live one-minute arm (PCM installed last). A new gate holds the manual tick's stop
+  (`gTickStop`, deferred where the reporter ends); one tick holds the reporter's sample at `gPos`. First
+  ordering: the close let go to the writer's end, the sink's `CleanupResult` the close's error, then the
+  sample panics. Second: the sample panics with the close still parked. Then, the reporter held at its
+  tick stop, `gAct` let go: at quiescence `s.cur` nil, the sink closed, `closing` 1 (in the second
+  ordering only then the close let go and the cleanup checked recorded, `Done` held open in both); the
+  tick stop let go, the fault held at forwarding, `releaseErr` read under the lock, a Play while
+  forwarding is held (`ReasonBackend`, both identities); the gates let go, the owner's one fault the
+  reporter's panic, the release with the close's error once.
+- `selected_open_rollback`: `play_after_stale_resume_close` made a closure (`stale`) whose variant 4 is
+  that row, the release's forwarding held too; variants 0 to 3 keep the Resume's open selected (no
+  Delete), the producer parked, the open's close failing: `an_earlier_fault` and
+  `an_earlier_fault_its_close_note_panicking` (the rig's `closePanics`) beside an earlier fault held at
+  forwarding, `a_timer_stop_panic` (the rig's timers counting stops, the next one panicking before it
+  marks its arm) with forwarding held, and `a_timer_stop_panic_the_release_during_the_close`, the
+  close parked, forwarding let through, the engine's release taken and its Release held before the close
+  is let go, the backend's own answer (`resumeErr`) read before the Release goes. The answer's words
+  (the backend's, under the engine's for a Play) the saved detail exactly, `engine.ErrReleaseUnconfirmed`
+  and the close's error matched apart, `closing` 0 at the answer; the pause, its sequence and its one
+  arm as they were, the arm stopped on the earlier fault's path and not on the panic's, one stop, the
+  stop forgotten; one opener call, no sink call, the open never handed, installed or written
+  (`Submitted` 0, no bytes for it); the owner's fault the original one, the release once.
+
+### Red first, these two
+
+Predicted in writing before the run, on 09a3e0b6's production code, Linux amd64, Go 1.27.3, the
+standing tags, through the regenerated overlay, `-race -v -count=1`, every B1186 row:
+
+- Both `panic_then_detach_before_recovery` cases: "reporter forwarded the panic fault after detach with
+  releaseErr <nil>; panic then detach: the Play answered player: play: backend_error: the backend could
+  not resume (player backend: the reporter panicked; the bridge's log has why) (reason
+  "backend_error"); want the backend's refusal with both errors", every premise holding.
+- `an_earlier_fault`: "selected open: Play returned earlier fault without cleanup (player: play:
+  backend_error: the backend could not resume (player backend: an earlier step panicked; the bridge's
+  log has why))".
+- `an_earlier_fault_its_close_note_panicking`: "selected open: Play lost the selected text (player:
+  play: backend_error: the backend could not resume (player backend: the backend's resume panicked; the
+  bridge's log has why)); selected open: s.closing 1 at the answer".
+- `a_timer_stop_panic`: "selected open: Play returned timer-stop fault without cleanup (player: play:
+  backend_error: the backend could not resume (player backend: the pause release timer's stop panicked;
+  the bridge's log has why))".
+- `a_timer_stop_panic_the_release_during_the_close`: "selected open: backend Resume returned
+  timer-stop fault without cleanup (player backend: the pause release timer's stop panicked; the
+  bridge's log has why)".
+- Passed: every earlier B1186 case, `play_after_stale_resume_close` among them.
+
+No skip, timeout, race report, panic or deadlock.
+
+### First green, these two
+
+With both fixes, the overlay regenerated: all 23 B1186 cases passed (`-race -v`). Before the commit,
+alsapcm's `TestPlaybackContinuesTeardownAfterATimerStopPanic/resume-reopened` `-race -count=20` (20
+PASS) and alsapcm's package (156.4 s), playback plain (9.6 s) and through the overlay (16.7 s),
+cmd/bridge's four guards and api's DSD census passed. Added over 09a3e0b6: production 61 (7 removed),
+`session.go` 46 (7), `reporter.go` 9 and `producer.go` 6; test 149 (14 removed) in
+`native_integration_test.go`. No file the qualification-version gate guards changed. Line 96 of
+`output.md` gains 515 bytes outside its two bold sentences, which are byte for byte 09a3e0b6's (98,347
+bytes); the long form's B1186 text is 3,230 bytes in place of 1,547.

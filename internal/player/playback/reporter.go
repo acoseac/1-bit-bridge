@@ -50,6 +50,15 @@ func (s *session) reportStep() bool {
 	var evs []func()
 	l := s.hold()
 	defer l.release()
+	// A panic while the lock is held (a sample of a sink's position among
+	// them) publishes the cleanup a native sink recorded before the release
+	// above lets the lock go: the recovery that follows may find that sink
+	// detached (B1186). Every return lets the lock go itself.
+	defer func() {
+		if l.held {
+			s.currentCleanedLocked()
+		}
+	}()
 	l.lock()
 	if (s.releasing && !s.finalReport) || len(s.chain) == 0 {
 		l.unlock()
