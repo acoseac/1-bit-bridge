@@ -392,3 +392,31 @@ bytes); the long form at the end of its paragraph, 1,547 bytes. Before the commi
 passed `-race -v` through the regenerated overlay, alsapcm's case `-race -count=20` and alsapcm's
 package (157.1 s), playback plain (9.6 s) and through the overlay (16.4 s), and cmd/bridge's four
 guards.
+
+### The controls and final checks
+
+On 4404674e each control laid a mutated copy of its file over the tree through a Go overlay beside the
+native-integration overlay, so no tracked file changed, and ran every B1186 row once under `-race -v`,
+predicted in writing first; the pristine overlay, regenerated, then ran all 15 cases green, and
+`git status` was empty after each.
+
+- The first fix undone (`currentCleanedLocked` passing over a claimed close again): both
+  `play_during_a_claimed_close` cases red with exactly the red-first messages, every other case green,
+  the cancellation cases and the accounting subtest among them. As predicted.
+- The second fix undone (the reporter's collection back before its sample, none in
+  `recoverReporter`): both `reporter_reads_cleanup_after_its_sample` cases red with exactly the
+  red-first messages, every other case green. As predicted.
+- Both undone (`session.go` and `reporter.go` as on 1bdcc69e under the committed tests): the four
+  red-first misses, every other case green. As predicted.
+
+On 4404674e, Linux amd64, Go 1.27.3, the standing tags, in one session: the pinned gofmt listed none of
+the three Go files; `make vet` passed for linux/arm and for linux/386; `make docs-check` passed;
+`scripts/qualification-version` against the merge base passed, no guarded file changed; every B1186 row
+`-race -v -count=100` through the overlay gave 100 PASS lines for each of its 15 cases, none failed or
+skipped (78.4 s); the playback package `-race -v -p 4 -count=3` through the overlay gave 1,872 PASS
+lines, none failed or skipped (46.8 s), the 15 cases passing three times; playback, engine and
+qualification under `-race` passed (10.0 s, 28.9 s, 3.8 s); the whole module under `-race` (`go test
+-race -p 4 -timeout 45m -count=1 ./...`, its TMPDIR on disk), 95 packages ok, none failed (2,178.5 s;
+alsapcm 165.0 s, cmd/bridge 2,109.9 s); `make fmt vet test build-all` passed, fmt changing nothing, vet
+clean, 95 packages ok (cmd/bridge 2,104.0 s), the build tags' check and all six targets built (2,172.9
+s); the tree clean after each. Native Windows and macOS runs are the PR's CI's.
