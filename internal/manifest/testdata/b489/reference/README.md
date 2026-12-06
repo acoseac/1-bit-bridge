@@ -5,7 +5,8 @@ and its other WavPack tests read headers built by hand from the format's definit
 These files are what the reference encoder writes from synthetic PCM, with what the
 reference decoder makes of them, so that the bridge's reading of a file is held to what
 decoding it establishes. `../../gen/wavpack_reference_fixtures.py` makes every file
-here. The tests read the committed files alone, with no decoder, no network and no skip
+here but this README. The tests read the committed files alone, with no decoder, no
+network and no skip
 (`wavpack_reference_test.go`, `extractors_wavpack_ape_test.go` and
 `scanner_wavpack_correction_test.go`); replaying a decode needs `wvunpack`.
 
@@ -112,10 +113,22 @@ wvunpack first-hybrid.wv -o first-hybrid.wav
 The extraction (`data_payload`) reads a restored WAV file's chunks, checks that its fmt
 chunk is 16-bit PCM, two channels, 48,000 Hz, and takes its data chunk's bytes as they
 stand. The comparison (`compare`) holds them against the source's PCM byte for byte and
-frame for frame, counting the frames and the samples that differ. A run writes nothing
+frame for frame, counting the frames and the samples that differ. Every restored WAV
+file here keeps the source's 44-byte header, so the same can be done by hand in a decode's
+directory of a run made with `--keep`, which keeps the temporary directory, the source's
+WAV file one level up:
+
+```text
+tail -c +45 first-lossless.wav > first.pcm
+cmp first-lossless.wav ../first.wav
+```
+
+The first gives each decode that succeeded its saved file (`first.pcm` here); the
+second is silent for each lossless decode, and for the `-i` one stops at the first byte
+that differs. A run writes nothing
 here unless every lossless decode is its source byte for byte and the `-i` decode
 succeeds with 6,000 frames and a sample at least that differs; a run that fails keeps
-its temporary directory and exits 1. Three runs gave these bytes, each the same.
+its temporary directory and exits 1. Four runs gave these bytes, each the same.
 
 ## What each decode gave
 

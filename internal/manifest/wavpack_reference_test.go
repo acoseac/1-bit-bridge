@@ -93,15 +93,15 @@ var referenceSHA256 = map[string]string{
 	"first-hybrid-lossy.pcm": "df40e68e1cd754b7ddb16535db555c724fce3456e01fd60688657662e72ca5c7",
 }
 
-// referenceDecode is one decode the README records: the reference decoder's
-// flags, the corpus files laid out for it in a folder of their own under the
-// names it was handed (a correction file under its .wv's stem), its exit
-// status and, where it succeeded, the corpus file holding the PCM it wrote,
-// the source that PCM is compared with, and whether it is that source's PCM
-// byte for byte (lossless) or differs from it in a sample at least.
+// referenceDecode is one decode the README records, run as its name says: the
+// corpus files laid out for the reference decoder in a folder of their own
+// under the names it was handed (a correction file under its .wv's stem), its
+// exit status and, where it succeeded, the corpus file holding the PCM it
+// wrote, the source that PCM is compared with, and whether it is that
+// source's PCM byte for byte (lossless) or differs from it in a sample at
+// least.
 type referenceDecode struct {
 	name     string
-	flags    []string
 	files    map[string]string // the name the decoder was handed: the corpus file
 	exit     int
 	output   string // "" for a decode that failed: nothing of it is saved
@@ -117,7 +117,7 @@ var referenceDecodes = []referenceDecode{
 		output: "first.pcm", source: referenceFirst, lossless: true},
 	{name: "the donor pair", files: map[string]string{"donor-hybrid.wv": "donor-hybrid.wv", "donor-hybrid.wvc": "donor-hybrid.wvc"},
 		output: "donor.pcm", source: referenceDonor, lossless: true},
-	{name: "the first hybrid file, its correction file ignored", flags: []string{"-i"},
+	{name: "the first hybrid file, its correction file ignored",
 		files:  map[string]string{"first-hybrid.wv": "first-hybrid.wv", "first-hybrid.wvc": "first-hybrid.wvc"},
 		output: "first-hybrid-lossy.pcm", source: referenceFirst},
 	{name: "the first hybrid file beside the donor correction file under its stem",
