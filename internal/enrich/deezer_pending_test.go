@@ -760,6 +760,7 @@ func TestPortraitOperatorRetry(t *testing.T) {
 				}
 				ended, images := len(r.searches()), r.images()
 				r.rescanner("S/1.flac", "sibling")()
+				r.rescanner("U/1.flac", "")()
 				r.track("S/2.flac", "sibling", "Album")
 				r.advance(7 * time.Hour)
 				r.turn()
