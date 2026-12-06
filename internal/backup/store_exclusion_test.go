@@ -15,6 +15,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -139,6 +141,92 @@ func restoreInAnotherProcess(t *testing.T, path string, env ...string) (stop fun
 		t.Fatal("the other process said nothing for 30 s")
 	}
 	return stop
+}
+
+// TestInheritedBackupStoreSelector (backlog B1185): an ordinary run of the
+// store exclusion's helper, given the selector and the modifier its parent
+// once set (their old spellings, literal), skips, holding and making nothing
+// in its decoy or its working directory; so does its clean twin.
+func TestInheritedBackupStoreSelector(t *testing.T) {
+	for _, c := range []struct{ name, key, db, mod string }{
+		{"exclusive", "BRIDGE_BACKUP_STORE_LOCK_HELPER", "bridge.db", ""},
+		{"open", "BRIDGE_BACKUP_STORE_LOCK_HELPER", "bridge.db", "BRIDGE_BACKUP_STORE_LOCK_OPEN=1"},
+		{"make", "BRIDGE_BACKUP_STORE_LOCK_HELPER", filepath.Join("missing", "bridge.db"), "BRIDGE_BACKUP_STORE_LOCK_MAKE=1"},
+		{"windows_mixed_case", "Bridge_Backup_Store_Lock_Helper", "bridge.db", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.key != strings.ToUpper(c.key) && runtime.GOOS != "windows" {
+				t.Skip("Windows alone compares environment names without regard to case")
+			}
+			root := selectorRoot(t)
+			env := []string{c.key + "=" + filepath.Join(root, "decoy", c.db)}
+			if c.mod != "" {
+				env = append(env, c.mod)
+			}
+			for _, e := range [][]string{env, nil} {
+				out, err := ordinaryRun(t, root, "TestBackupStoreLockHelperProcess", e)
+				requireNamed(t, out, err, "TestBackupStoreLockHelperProcess", "SKIP")
+			}
+		})
+	}
+}
+
+// selectorRoot is a fresh fixture for ordinaryRun: its decoy, and work, the
+// run's working directory, both empty.
+func selectorRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, d := range []string{"decoy", "work"} {
+		if err := os.Mkdir(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// ordinaryRun runs this test binary as an ordinary run of target alone
+// (-test.v, -test.count=1, args after the flags, stdin at EOF) in root's work,
+// within three minutes, its environment this process's with every BRIDGE_
+// name and B524_TEST_HOLD_SERVER_LOCK removed, as the host compares names,
+// then env. It names each entry the run made under root, requires the rest
+// unchanged, and answers what the run printed and how it ended.
+func ordinaryRun(t *testing.T, root, target string, env []string, args ...string) (string, error) {
+	t.Helper()
+	before := treeState(t, root)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^" + target + "$", "-test.v", "-test.count=1"}, args...)...)
+	cmd.Dir, cmd.Env = filepath.Join(root, "work"), []string{}
+	for _, kv := range os.Environ() {
+		n, _, _ := strings.Cut(kv, "=")
+		if runtime.GOOS == "windows" {
+			n = strings.ToUpper(n)
+		}
+		if !strings.HasPrefix(n, "BRIDGE_") && n != "B524_TEST_HOLD_SERVER_LOCK" {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Env = append(cmd.Env, env...)
+	out, err := cmd.CombinedOutput()
+	for _, name := range slices.Sorted(maps.Keys(treeState(t, root))) {
+		if _, ok := before[name]; !ok {
+			t.Errorf("%s created", name)
+		}
+	}
+	requireSameTree(t, root, before)
+	if ctx.Err() != nil {
+		t.Errorf("the run of %s did not end within its deadline", target)
+	}
+	return string(out), err
+}
+
+// requireNamed requires a run that exited 0 printing target's line of verdict
+// (SKIP or PASS), then the binary's final PASS.
+func requireNamed(t *testing.T, out string, err error, target, verdict string) {
+	t.Helper()
+	if err != nil || !strings.Contains(out, "\n--- "+verdict+": "+target+" (") || !strings.HasSuffix(strings.TrimSpace(out), "\nPASS") {
+		t.Errorf("the run of %s = %v, want exit 0, its named %s and the final PASS:\n%s", target, err, verdict, out)
+	}
 }
 
 // treeState is every entry under dir, recursively: its kind, and a regular

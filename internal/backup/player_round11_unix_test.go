@@ -178,6 +178,27 @@ func TestBusySealCompletionAcrossProcesses(t *testing.T) {
 	if m := markerAt(t, dir); !m.Sealed || !m.Minted {
 		t.Fatalf("the next lifecycle operation did not complete the seal: %+v", m)
 	}
+	t.Log(sealAdoptedMarker)
+}
+
+// sealAdoptedMarker is what TestBusySealCompletionAcrossProcesses says once
+// the next lifecycle operation has completed the seal it deferred.
+const sealAdoptedMarker = "adopted: the deferred seal is sealed and minted"
+
+// TestInheritedServerLockSelector: an ordinary run of the busy seal's test,
+// given the holder's old selector (literal), runs its body to the seal's
+// adoption, holding nothing in its decoy; so does its clean twin.
+func TestInheritedServerLockSelector(t *testing.T) {
+	t.Run("busy_seal", func(t *testing.T) {
+		root := selectorRoot(t)
+		for _, e := range [][]string{{"B524_TEST_HOLD_SERVER_LOCK=" + filepath.Join(root, "decoy")}, nil} {
+			out, err := ordinaryRun(t, root, "TestBusySealCompletionAcrossProcesses", e)
+			requireNamed(t, out, err, "TestBusySealCompletionAcrossProcesses", "PASS")
+			if !strings.Contains(out, sealAdoptedMarker) {
+				t.Errorf("the run never reached the seal's adoption (%q missing)", sealAdoptedMarker)
+			}
+		}
+	})
 }
 
 // holdServerLockUntilStdinCloses is the holder's side: it takes dir's

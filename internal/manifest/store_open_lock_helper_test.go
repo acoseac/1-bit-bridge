@@ -2,15 +2,19 @@ package manifest
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -114,6 +118,98 @@ func TestStoreLockHelperProcess(t *testing.T) {
 		fmt.Printf("unknown mode %q\n", mode)
 	}
 	os.Exit(0)
+}
+
+// TestInheritedManifestStoreSelector: an ordinary run of the store lock's
+// helper, given the mode and the path its parent once set (their old
+// spellings, literal), skips in every mode, holding and making nothing in its
+// decoy or its working directory; so does its clean twin.
+func TestInheritedManifestStoreSelector(t *testing.T) {
+	for _, mode := range []string{"open", "exclusive", "shared", "try-exclusive"} {
+		t.Run(mode, func(t *testing.T) {
+			root := selectorRoot(t)
+			env := []string{"BRIDGE_STORE_LOCK_HELPER=" + mode}
+			if mode != "exclusive" { // exclusive alone: the empty path's lock file, in the working directory
+				env = append(env, "BRIDGE_STORE_LOCK_PATH="+filepath.Join(root, "decoy", "bridge.db"))
+			}
+			for _, e := range [][]string{env, nil} {
+				out, err := ordinaryRun(t, root, "TestStoreLockHelperProcess", e)
+				requireNamed(t, out, err, "TestStoreLockHelperProcess", "SKIP")
+			}
+		})
+	}
+}
+
+// selectorRoot is a fresh fixture for ordinaryRun: its decoy, and work, the
+// run's working directory, both empty.
+func selectorRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, d := range []string{"decoy", "work"} {
+		if err := os.Mkdir(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// ordinaryRun runs this test binary as an ordinary run of target alone
+// (-test.v, -test.count=1, args after the flags, stdin at EOF) in root's work,
+// within three minutes, its environment this process's with every BRIDGE_
+// name and B524_TEST_HOLD_SERVER_LOCK removed, as the host compares names,
+// then env. It names each entry the run made in decoy or work, with what it
+// holds, requires the rest unchanged, and answers what the run printed and how
+// it ended.
+func ordinaryRun(t *testing.T, root, target string, env []string, args ...string) (string, error) {
+	t.Helper()
+	state := func() map[string]string {
+		m := map[string]string{}
+		for _, d := range []string{"decoy", "work"} {
+			for k, v := range dirState(t, filepath.Join(root, d)) {
+				m[filepath.Join(d, k)] = v
+			}
+		}
+		return m
+	}
+	before := state()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^" + target + "$", "-test.v", "-test.count=1"}, args...)...)
+	cmd.Dir, cmd.Env = filepath.Join(root, "work"), []string{}
+	for _, kv := range os.Environ() {
+		n, _, _ := strings.Cut(kv, "=")
+		if runtime.GOOS == "windows" {
+			n = strings.ToUpper(n)
+		}
+		if !strings.HasPrefix(n, "BRIDGE_") && n != "B524_TEST_HOLD_SERVER_LOCK" {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Env = append(cmd.Env, env...)
+	out, err := cmd.CombinedOutput()
+	after := state()
+	for _, name := range slices.Sorted(maps.Keys(after)) {
+		if _, ok := before[name]; !ok {
+			b, _ := os.ReadFile(filepath.Join(root, name))
+			t.Errorf("%s created %q", name, b[:min(len(b), 64)])
+		}
+	}
+	if !maps.Equal(before, after) {
+		t.Errorf("the fixture changed:\nbefore %v\nafter  %v", before, after)
+	}
+	if ctx.Err() != nil {
+		t.Errorf("the run of %s did not end within its deadline", target)
+	}
+	return string(out), err
+}
+
+// requireNamed requires a run that exited 0 printing target's line of verdict
+// (SKIP or PASS), then the binary's final PASS.
+func requireNamed(t *testing.T, out string, err error, target, verdict string) {
+	t.Helper()
+	if err != nil || !strings.Contains(out, "\n--- "+verdict+": "+target+" (") || !strings.HasSuffix(strings.TrimSpace(out), "\nPASS") {
+		t.Errorf("the run of %s = %v, want exit 0, its named %s and the final PASS:\n%s", target, err, verdict, out)
+	}
 }
 
 // lockHelper is a helper process a test started.

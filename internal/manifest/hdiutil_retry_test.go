@@ -384,6 +384,36 @@ func TestHdiutilHelperProcess(t *testing.T) {
 	os.Exit(2)
 }
 
+// TestInheritedHdiutilSelector: an ordinary run of the hdiutil retry's
+// helper, given the mode and the state folder its parent once set (their old
+// spellings, literal), with operands after its flags or none, skips at once in
+// every mode, writing nothing in its decoy; so does its clean twin.
+func TestInheritedHdiutilSelector(t *testing.T) {
+	for _, c := range []struct {
+		name, mode string
+		args       []string
+	}{{"ordinary", "script", nil}, {"script_write", "script", []string{"--", "info", "-plist"}},
+		{"exit16", "exit16", nil}, {"exit1", "exit1", nil}, {"exit2", "exit2", nil}, {"hang", "hang", nil}} {
+		t.Run(c.name, func(t *testing.T) {
+			root := selectorRoot(t)
+			decoy := filepath.Join(root, "decoy")
+			env := []string{"BRIDGE_HDIUTIL_HELPER=" + c.mode}
+			if c.mode == "script" {
+				env = append(env, "BRIDGE_HDIUTIL_STATE="+decoy)
+			}
+			if c.args != nil { // a plan for the subcommand its operands name
+				if err := os.WriteFile(filepath.Join(decoy, "info"), []byte("16"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, e := range [][]string{env, nil} {
+				out, err := ordinaryRun(t, root, "TestHdiutilHelperProcess", e, c.args...)
+				requireNamed(t, out, err, "TestHdiutilHelperProcess", "SKIP")
+			}
+		})
+	}
+}
+
 // scriptedHdiutil answers one call of the scripted hdiutil and returns its
 // exit status. It appends the call's arguments to the state folder's calls
 // file, answering each with its subcommand's next planned answer: a status, its exit status (an
