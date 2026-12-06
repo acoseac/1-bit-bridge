@@ -4,8 +4,10 @@ package manifest
 // (backlog B489): the four observations a row records (confirmed absence, a
 // matching file, one that does not match, an observation that did not
 // complete), the skip gate's question about a correction file that changed
-// beside an unchanged .wv, and the file on the wire. These tests count the
-// audio files each scan opened (artFixture), the measure of what it re-read.
+// beside an unchanged .wv, and the file on the wire; and the reference
+// encoder's own files (backlog B767, wavpack_reference_test.go's corpus).
+// These tests count the audio files each scan opened (artFixture), the
+// measure of what it re-read.
 
 import (
 	"bytes"
@@ -258,6 +260,70 @@ func TestAHybridWavPacksCorrectionFileDecidesItsCodec(t *testing.T) {
 				if got, _ := f.store.GetTrack(context.Background(), rel); got != nil {
 					t.Errorf("%s has a row: a correction file is never a track", rel)
 				}
+			}
+		})
+	}
+}
+
+// TestTheReferenceEncodesIndexAsTheirDecodesEstablish scans the reference
+// encoder's files (wavpack_reference_test.go's corpus), each case in a
+// library of its own. The lossless file and both pairs, which the reference
+// decoder decodes to their sources' PCM byte for byte, are WAVPACK rows,
+// 16-bit integer at their sources' rate, channels and length; each pair
+// carries its correction file on the wire, its key matched ('+'). The first
+// hybrid file beside the donor's correction file under its stem, a stream one
+// frame longer, whose decode the reference decoder ends with exit status 1,
+// is WAVPACK-LOSSY with no depth, sample kind or correction file, its key
+// rejected ('!'), and the scan says so once; beside none it is WAVPACK-LOSSY
+// too, its key absent ('-'). Each row settles: the scan after reads nothing
+// and says nothing more.
+func TestTheReferenceEncodesIndexAsTheirDecodesEstablish(t *testing.T) {
+	const folder = "Reference"
+	cases := []struct {
+		name string
+		// wv and wvc are corpus files: the .wv, and the correction file laid
+		// beside it under its stem, "" for none.
+		wv, wvc string
+		want    formatFacts
+		// carries says the row carries its own correction file on the wire.
+		carries bool
+		key     byte
+		warned  int
+	}{
+		{"the lossless file", "first-lossless.wv", "", referenceLossless(referenceFirst), false, 0, 0},
+		{"the first pair", "first-hybrid.wv", "first-hybrid.wvc", referenceLossless(referenceFirst), true, '+', 0},
+		{"the donor pair", "donor-hybrid.wv", "donor-hybrid.wvc", referenceLossless(referenceDonor), true, '+', 0},
+		{"the first hybrid file beside the donor correction file under its stem", "first-hybrid.wv", "donor-hybrid.wvc",
+			referenceLossy(referenceFirst), false, '!', 1},
+		{"the first hybrid file, its correction file missing", "first-hybrid.wv", "", referenceLossy(referenceFirst), false, '-', 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newArtFixture(t)
+			layOutReference(t, f.dir(t, folder), c.wv, c.wvc)
+			rel := folder + "/" + c.wv
+			wvc := folder + "/" + referenceCorrectionName(c.wv)
+			rec := loggingtest.Record(t)
+			if n := f.scan(t, "index"); n != 1 {
+				t.Fatalf("the index read %d audio files, want 1", n)
+			}
+			if got := factsOf(readTrack(t, f.store, rel)); got != c.want {
+				t.Errorf("row\n %+v\nwant\n %+v", got, c.want)
+			}
+			wire := ""
+			if c.carries {
+				wire = wvc
+			}
+			requireCorrection(t, f, rel, c.want.codec, c.want.bits, c.want.kind, wire)
+			if got := keyState(correctionKeyOf(t, f.store, rel)); got != c.key {
+				t.Errorf("correction_key state %q, want %q", got, c.key)
+			}
+			f.requireSettled(t, rel)
+			if lines := rec.Lines(msgCorrectionMismatch); len(lines) != c.warned {
+				t.Errorf("mismatch lines %q across the index and the scan after, want %d", lines, c.warned)
+			}
+			if got, _ := f.store.GetTrack(context.Background(), wvc); got != nil {
+				t.Errorf("%s has a row: a correction file is never a track", wvc)
 			}
 		})
 	}
