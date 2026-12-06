@@ -267,8 +267,11 @@ func TestBlankPortraitNameLeavesValidNameEligible(t *testing.T) {
 	r.track("B/2.flac", "valid name", "Album")
 	r.track("B/1.flac", "", "")
 	r.track("C/1.flac", "valid name", "Album")
+	// White space on the untagged track; on the tagged one an empty name,
+	// which the local-artist veto passes as it passes no name (white space
+	// beside the tag "valid name" is vetoed before any lookup).
 	r.acoustic["B/1.flac"] = AcousticMatch{ArtistMBID: rigArtist, ArtistName: " \t"}
-	r.acoustic["C/1.flac"] = AcousticMatch{ArtistMBID: rigArtist, ArtistName: "  "}
+	r.acoustic["C/1.flac"] = AcousticMatch{ArtistMBID: rigArtist, ArtistName: ""}
 	r.turn()
 	for _, p := range []string{"B/2.flac", "C/1.flac"} {
 		if _, names := r.claim(p); !slices.Equal(names, []string{"Valid Name"}) {
