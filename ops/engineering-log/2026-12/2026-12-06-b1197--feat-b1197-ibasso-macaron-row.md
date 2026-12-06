@@ -225,7 +225,30 @@ clean again (`cb90dd9a` later changed only the `ios` line's wording, which no co
 
 ### Runs
 
-The gate's results are added below once it has run on this record's commit.
+On `3466a15f`, this record's first commit, in one build-slot session, all on Linux amd64 as a
+non-root user:
+
+- `go test` of `./internal/player/dacprofile/`: 32 tests pass, `TestTheKernelSeedIsThePinnedTags`
+  skipping without its file; of `./scripts/dac-profiles/ios-export/`: 10 tests and their 10
+  subtests pass, the canonical form, the name keys' lint, the deterministic export, the
+  declaration's parity and both collision tests among them;
+- `bash scripts/dac-profiles/kernel-check.sh`: exit 0; `sound/usb/quirks.c` at v6.12 from GitHub's
+  raw host, git blob `c5fd1803…`, 2,373 lines, read outside the tree and deleted, and
+  `TestTheKernelSeedIsThePinnedTags` ran with it and passed (39 device-specific DSD facts, 19
+  vendor-wide rules); an earlier run that day met one 429, which curl's retry outlasted;
+- `go vet` of both packages, natively and with `GOOS=windows`: clean;
+- `make fmt vet test build-all`: exit 0 in 2,264 s, nothing rewritten (`git status` clean after
+  it); `make test` (`go test -p 4 -race -timeout 45m ./...`, nothing cached): 95 packages ok and
+  none failing, 16 with no test files, `cmd/bridge` 2,116.2 s, `internal/manifest` 1,651.8 s,
+  `internal/admin` 1,476.1 s, the catalog's package 2.4 s and the export's 27.1 s; `make
+  build-all`: the build-tag census OK, then the six targets built.
+
+Before the gate, on the same tree, `cmd/bridge`'s citation, docblock and blank-keeper guards
+passed with this entry staged, a ghost test name planted in the staged entry turned the citation
+guard red naming this file, the entry's bytes then put back, and `make docs-check` passed, its log
+checker counting 129 entries, one more than main's. This section's list and paragraph were added
+after the gate and are the only change since; the uncached citation guard and `make docs-check`
+run last, on the entry as it stands.
 
 ### The notes the iOS re-pin carries
 
