@@ -270,3 +270,100 @@ qualification under `-race` passed (10.1 s, 156.2 s, 29.4 s, 3.9 s); the whole m
 cmd/bridge 2,101.1 s); `make fmt vet test build-all` passed, fmt changing nothing, vet clean, 95
 packages ok (cmd/bridge 2,113.7 s), the build tags' check and all six targets built (2,168.2 s); the
 tree clean after each. Native Windows and macOS runs are the PR's CI's.
+
+### The three decision points left
+
+Over 1bdcc69e (2026-12-06): one commit holds the three fixes, the rows, the rule, its long form and
+this section through the first green; a records-only commit adds the per-fix controls and the final
+checks.
+
+What 1bdcc69e still did, at three points where a paused session's answer missed the cleanup:
+
+- A Play during a claimed close. The producer claims the revoked, unwritten native successor's close
+  (`closed`) and waits for its writer's `Done`; the writer, held at its end, has recorded its node's
+  failed close. `currentCleanedLocked` passed over a closed output, so neither the reporter nor a
+  Resume collected that cleanup: a Play with no fault standing answered nil and resumed, and behind an
+  earlier fault it answered that fault's words alone.
+- The reporter's sample. The reporter collected the cleanup before its stopped-sink check sampled the
+  sink's position, in the same hold of the session's lock: a writer that ended its failed close while
+  that sample was taken was forwarded as its end's fault with `releaseErr` nil, and a sample that
+  panicked as the reporter's fault (`recoverReporter`, which read no cleanup).
+- A Resume's own open left selected. Paused between transports, the Resume opened the successor
+  itself, its entry kept. With an earlier fault standing, `unpausedLocked` stopped the pause's arm and
+  answered the fault's words, and the open's close joined its failed cleanup only after that answer was
+  decided; a release timer whose stop panicked answered that fault's words the same way; a Stop that
+  took the release while the open closed was answered with the earlier error, not `errReleased`.
+
+The fix: `currentCleanedLocked` reads the current native sink whether or not its close is claimed,
+`cleanedLocked`'s mark still joining an output's cleanup once, and the stopped-sink check still samples
+no closed sink. The reporter collects right after that check's sample, in the same hold, before it
+forwards anything, and `recoverReporter` under the lock before it forwards its fault. The branch that
+keeps a Resume's open selected asks `resumeRefusedLocked` before `unpausedLocked`; where either
+refuses, it gives the claim back, closes the open (`closeClaimed`, the closing count and the reporter's
+wake), takes the lock again and answers what `resumeRefusedLocked` reads then (the release first, the
+cleanup, the fault), the error it had where nothing stands; a clean hand-off is as before.
+
+### Their rows
+
+The rows reuse the existing rows' helpers. `reported` is split where it stood: `revoked`, its schedule
+to the Delete's quiescence and the locked read of the revoked sink, with a `b1186Pos` wrapping that
+sink at its open note where one is given; and `reported`, the rest, which takes `claimed`. Its premise
+also requires, behind an earlier fault, `releaseErr` nil and the sink's own `CleanupResult` the close's
+error before the Play, and it reads the Play with `playMisses`: nil, or an answer without
+`engine.ErrReleaseUnconfirmed`, saved as a miss the row names; otherwise `refused`.
+
+- `play_during_a_claimed_close` (`no_standing_fault`, `an_earlier_fault`): `reported` with `claimed`,
+  the installation hold let go and the bubble quiescent, the sink read current, claimed closed and
+  nothing between, before the Pause.
+- `reporter_reads_cleanup_after_its_sample` (`close_fault`, `panic_fault`): `revoked` with the wrapper;
+  its gate (`gPos`) armed after the Delete's quiescence; one manual tick; the reporter's sample held at
+  the gate inside its step; the node's close let go to the writer's end; the sample read, or panicking;
+  the forwarded fault held and `releaseErr` read; the owner's fault the result's or the reporter's.
+- `play_after_stale_resume_close` is now a closure (`stale`) whose variant 3 is that row, the release's
+  forwarding held too; `resume_closes_its_open_after_a_fault` runs variants 0 to 2 with no Delete: an
+  earlier fault held at forwarding (0, 2) or the next stop of the release timer panicking (1, the rig's
+  timers counting stops); the open's close parked, failing and let go; for 2, a Stop between, its
+  release taken and its Release held. The Play by `playMisses` (0, 1); the backend's own Resume answer
+  (`resumeErr`) wrapping `errReleased` and the pause as it was (2); in each, one opener call, no sink
+  call, the open never handed, installed or written, the cleanup both errors, one stop for 1, and the
+  owner's fault the earlier one, the timer stop's, none for 2.
+- `cleanup_counts_each_output_once`: outputs A, B, then A again under the lock; each error once.
+- The cancellation row's earlier case holds the earlier fault at its forwarding, and requires
+  `releaseErr` to hold both errors at the cancellation's entry, before its Play. `downChecked` takes a
+  zero fault for no owner's fault (the Stop variant).
+
+### Red first, the three points
+
+Predicted in writing before each run, on 1bdcc69e's production code, Linux amd64, Go 1.27.3, the
+standing tags, through the regenerated overlay, `-race -v -count=1`. A first form, the rows apart from
+the helpers (196 lines), gave the misses below; folded into the helpers for the line budget and
+predicted again, the same:
+
+- `no_standing_fault`: "claimed close: Play returned nil; before the Play releaseErr <nil>".
+- `an_earlier_fault` (claimed): "claimed close: Play returned earlier fault without cleanup (player:
+  play: backend_error: the backend could not resume (player backend: an earlier step panicked; the
+  bridge's log has why))".
+- `close_fault`: "reporter forwarded the close fault with releaseErr <nil>"; `panic_fault`: "reporter
+  forwarded the panic fault with releaseErr <nil>".
+- `an_earlier_fault` (the Resume's open): "undropped open: Play returned earlier fault without cleanup
+  (... an earlier step panicked ...)"; `a_timer_stop_panic`: "undropped open: Play returned timer-stop
+  fault without cleanup (... the pause release timer's stop panicked ...)";
+  `a_stop_during_the_close`: "undropped open: backend Resume lost errReleased".
+- Passed: `play_after_stale_resume_close`, both `play_after_reported_native_close` cases,
+  `teardown_counts_a_reported_cleanup_once`, both cancellation cases and
+  `cleanup_counts_each_output_once`.
+
+No skip, timeout, race report, panic or deadlock.
+
+### First green, the three points
+
+With the three fixes, the overlay regenerated: every case above passed (`-race -v`), none skipped.
+Before the commit, playback's `-race` run plain (9.6 s) and through the overlay (16.6 s), cmd/bridge's
+citation, docblock, keeper and drain guards and api's DSD census passed.
+
+Added over 1bdcc69e by `git diff --numstat`: production 18 (7 removed): `session.go` 13 (4),
+`reporter.go` 5 (3), against a budget of 35; test 150 (23 removed) in `native_integration_test.go`,
+helpers included, against 150, two doc comments and one read through `releaseResult` changed after the
+red run. No file the qualification-version gate guards changed. The rule's
+clauses on line 96, 134 bytes (97,868 bytes); the long form after its `closeClaimed` sentence, 1,613
+bytes.

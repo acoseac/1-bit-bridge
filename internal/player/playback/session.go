@@ -939,10 +939,10 @@ func (s *session) cleanedLocked(out *output, err error) {
 }
 
 // currentCleanedLocked publishes the cleanup the current native sink has
-// recorded, its writer ended or not, never waiting for Done (B1186). s.mu is
-// held.
+// recorded, its writer ended or not, its close claimed or not, never waiting
+// for Done (B1186). s.mu is held.
 func (s *session) currentCleanedLocked() {
-	if c := s.cur; c != nil && !c.closed && c.native != nil {
+	if c := s.cur; c != nil && c.native != nil {
 		s.cleanedLocked(c, c.native.CleanupResult())
 	}
 }
@@ -1837,10 +1837,19 @@ empty:
 		wake(s.wakeP)
 		return engine.ResumeContinued, nil
 	}
-	if err := s.unpausedLocked(); err != nil {
+	// Refused before the pause moves; the open closed, refused for what that
+	// close left, its cleanup or a release taken meanwhile, first (B1186).
+	if err = s.resumeRefusedLocked(); err == nil {
+		err = s.unpausedLocked()
+	}
+	if err != nil {
 		between.claimed = false
 		l.unlock()
 		s.closeClaimed(next)
+		l.lock()
+		if fresh := s.resumeRefusedLocked(); fresh != nil {
+			err = fresh
+		}
 		return 0, err
 	}
 	// The claim stays with the sink handed to the producer, whose adoption and

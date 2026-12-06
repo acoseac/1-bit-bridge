@@ -160,9 +160,7 @@ func (s *session) reportStep() bool {
 			evs = append(evs, func() { s.ev.Position(id, pos) })
 		}
 	}
-	// A sink that stopped: an xrun, or an end that is not the release's. A
-	// native one's failed cleanup comes first, whatever stands (B1186).
-	s.currentCleanedLocked()
+	// A sink that stopped: an xrun, or an end that is not the release's.
 	if c := s.cur; s.fault == nil && c != nil && !c.closed {
 		p := posOf(c)
 		switch p.State {
@@ -174,6 +172,9 @@ func (s *session) reportStep() bool {
 			}
 		}
 	}
+	// A native sink's failed cleanup, whatever stands, read after that sample:
+	// a close that failed while it was taken goes with its fault (B1186).
+	s.currentCleanedLocked()
 	// streaming_observed (B728 B7; the design's sections 1.1 and 6.2): a
 	// native or DoP occurrence the effective policy admitted, heard, whose
 	// own content the kernel established played for streamingObserved, with
@@ -287,6 +288,7 @@ func (s *session) recoverReporter() {
 	s.b.logPanic(where, r)
 	s.faulted(where)
 	s.mu.Lock()
+	s.currentCleanedLocked() // a native sink's failed cleanup goes with it (B1186)
 	send := !s.faultSent && !s.releasing
 	var f engine.Fault
 	if send {
