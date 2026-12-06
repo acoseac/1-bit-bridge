@@ -160,6 +160,7 @@ type output struct {
 	submitted   int64 // content frames handed to the sink, less those a cut dropped
 	drained     bool  // a drain played everything submitted
 	closed      bool  // its Close was called
+	cleaned     bool  // its failed cleanup is in releaseErr (cleanedLocked)
 	containDrop bool  // a containment Drop is still inside the sink
 
 	umu  sync.Mutex
@@ -917,15 +918,33 @@ func (s *session) closeOutput(out *output) {
 		if res != nil && s.fault == nil {
 			s.fault = &engine.Fault{Reason: faultReason(res), Detail: res.Error()}
 		}
-		if err != nil {
-			s.releaseErr = errors.Join(s.releaseErr, engine.ErrReleaseUnconfirmed, err)
-		}
+		s.cleanedLocked(out, err)
 		s.mu.Unlock()
 	}
 	if out.nativeCancel != nil {
 		out.nativeCancel()
 	}
 	s.b.notify(Note{Session: s.id, Occurrence: out.occurrence, output: out, Kind: NoteClosed, Params: out.sink.Params(), Transport: out.transport, Unit: out.unitLabel()})
+}
+
+// cleanedLocked joins out's failed cleanup to releaseErr with
+// engine.ErrReleaseUnconfirmed, its first alone, whoever meets it first
+// (closeOutput, the teardown's recovery, the reporter, a Resume; B1186).
+// s.mu is held.
+func (s *session) cleanedLocked(out *output, err error) {
+	if err != nil && !out.cleaned {
+		out.cleaned = true
+		s.releaseErr = errors.Join(s.releaseErr, engine.ErrReleaseUnconfirmed, err)
+	}
+}
+
+// currentCleanedLocked publishes the cleanup the current native sink has
+// recorded, its writer ended or not, never waiting for Done (B1186). s.mu is
+// held.
+func (s *session) currentCleanedLocked() {
+	if c := s.cur; c != nil && !c.closed && c.native != nil {
+		s.cleanedLocked(c, c.native.CleanupResult())
+	}
 }
 
 // drainOutput has out play everything submitted. A paused sink holds what
@@ -1568,11 +1587,14 @@ func (e *causeError) Unwrap() []error { return []error{e.err, e.cause} }
 // cleanup never confirmed, which a live session answers before its fault,
 // as an error that wraps engine.ErrReleaseUnconfirmed, or a fault, which
 // must never release the sink's pause, even briefly: buffered frames may
-// play, and a draining sink can refuse re-pause. Nil otherwise.
+// play, and a draining sink can refuse re-pause. Nil otherwise. The current
+// native sink's cleanup is collected before the two are told apart (B1186).
 func (s *session) resumeRefusedLocked() error {
-	switch {
-	case s.releasedLocked():
+	if s.releasedLocked() {
 		return errReleased
+	}
+	s.currentCleanedLocked()
+	switch {
 	case s.releaseErr != nil:
 		return s.releaseErr
 	case s.fault != nil:
@@ -1804,6 +1826,10 @@ empty:
 		l.unlock()
 		s.closeClaimed(next)
 		l.lock()
+		// Its close failed: refused before the pause or its arm moves (B1186).
+		if err := s.resumeRefusedLocked(); err != nil {
+			return 0, err
+		}
 		if err := s.unpausedLocked(); err != nil {
 			return 0, err
 		}
@@ -1957,11 +1983,9 @@ func (s *session) closeAtTeardown(out *output) {
 		if out.native != nil {
 			out.native.BeginRelease(alsapcm.Immediate)
 			<-out.native.Done()
-			if err := out.native.CleanupResult(); err != nil {
-				s.mu.Lock()
-				s.releaseErr = errors.Join(s.releaseErr, engine.ErrReleaseUnconfirmed, err)
-				s.mu.Unlock()
-			}
+			s.mu.Lock()
+			s.cleanedLocked(out, out.native.CleanupResult())
+			s.mu.Unlock()
 			return
 		}
 		for {

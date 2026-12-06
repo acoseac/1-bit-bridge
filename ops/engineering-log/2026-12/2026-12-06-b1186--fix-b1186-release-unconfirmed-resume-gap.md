@@ -128,3 +128,111 @@ packages ok (cmd/bridge 2,111.5 s), the build tags' check and all six targets bu
 tree clean after each. Before the fix's commit, playback's `-race` run plain (9.6 s) and through the
 overlay (15.6 s), alsapcm's (156.2 s), and cmd/bridge's citation, docblock, keeper and drain guards with
 the record staged had passed. Native Windows and macOS runs are the PR's CI's.
+
+### The two Play paths left
+
+Over 0acee5c9 (2026-12-06): one commit holds the fix, the rows, the rule, its long form, the
+qualification version and this section through the first green; a records-only commit adds the
+per-path controls and the final checks. 0acee5c9 itself, the records commit above, also took out of
+this entry's opening line the parenthetical that named B1181 beside B782.
+
+What 0acee5c9 still did, two ways a live paused session answered a Play with its fault's words alone:
+
+- The reporter met the failed close first. A revoked, unwritten native successor's node close failing
+  while its sink was still current, drained and not claimed (the producer held at its installation):
+  the reporter recorded the ended sink's fault (`device_error`, the result's text) and nothing of the
+  cleanup, so `releaseErr` stayed nil until the teardown's `closeOutput`, and a Play answered the
+  fault's detail. Behind an earlier fault the reporter is busy forwarding that fault and reads nothing
+  more, and a Resume read only what was recorded.
+- A Resume closed its own stale open. Paused between transports, the Resume opened the successor
+  itself; the successor's entry was deleted as it opened; the Resume closed that open
+  (`closeClaimed`, whose `closeOutput` joined the cleanup with the fault), then `unpausedLocked`
+  stopped the pause's arm and answered the fault's words, `releaseErr` already holding both errors.
+
+The fix: an output's failed cleanup is joined to `releaseErr` once, by whoever meets it first
+(`cleanedLocked`, the output's `cleaned` mark), under the session's lock: `closeOutput` and the
+teardown's recovery after a close note that panicked, which joined it a second time before, as well as
+the reporter, which reads the current native sink's `CleanupResult` at every step, whatever fault
+stands and whatever the end's cause, ahead of the stopped-sink fault it records in the same hold, and
+`resumeRefusedLocked`, which collects it after the release and before it tells the cleanup from the
+fault (`currentCleanedLocked`); no one waits for the sink's `Done` under the lock. The Resume's stale
+open is refused by `resumeRefusedLocked` right after its close, before `unpausedLocked` stops the arm;
+with nothing refused it continues as before.
+
+### Their rows
+
+`newB782RigWith` with the manual tick, the `p, a, p` queue, native DSD64, each case's rig and cleanup
+inside a `testing/synctest` bubble; shared by both rows, `b782Rig.pauseAt` (the pause, its sequence
+and its release's arms at one interval), `refused` (a Play's answer once the bubble is quiescent:
+`ReasonBackend`, no sink call, the opener calls expected, then each `errors.Is` apart, a missing
+sentinel saved with the cause checked to be the stored fault's detail alone, the sentinel without the
+close's error failing at once, the pause and its arm compared whole) and `downChecked` (every hold let
+go, the owner's one fault with the original reason and detail, the session's `down`, its release
+holding both errors and the close error's words once, then the saved misses).
+
+- `play_after_reported_native_close`: the unwritten successor held at its installation, its writer's
+  end held by a new seam, `alsapcm.FakeKernel.ParkNextEnding` in `export_test.go` over the sink's
+  existing `ending` hook, before `Done` closes; forwarding held; the next close parked and failing with
+  a kept error; the middle entry deleted; the park and the replacement's Prepare; then one locked
+  observation, the bubble quiescent, of the sink current, drained and not claimed; a Pause and its one
+  live 30-second arm. `the_close_faults_first`: the close let go to the writer's end, the reporter's
+  fault held at forwarding, and the result's fault and both errors in `releaseErr` checked before the
+  Play, kept as a miss. `an_earlier_fault_stands`: an earlier fault (`s.faulted`) held at forwarding
+  while the close is parked, then the close let go to the writer's end. In both a fresh Play with
+  `Done` open and the gates held; the successor installed once, nothing submitted.
+- `play_after_stale_resume_close`: the PCM predecessor held drained, a Pause and its one live
+  one-minute arm; the producer parked once the successor is between transports; the Resume's open of
+  the successor held at its open note, the middle entry deleted, the replacement's Prepare returned and
+  the saved occurrence dropped under the lock; the next close parked and failing, the open let go, the
+  park and its release; the producer and forwarding held through the Play's answer: one opener call,
+  the Resume's, no sink call, no handover, no installation and no byte for that open.
+- `teardown_counts_a_reported_cleanup_once`, a subtest of its own: the reporter's first case with the
+  close note panicking at the teardown. It is apart from the rows because on 0acee5c9 the teardown's
+  recovery counts the close error a second time, which inside the row would make the row's red differ
+  from its prediction.
+- The cancellation row of this entry's first section now waits for the bubble's quiescence and makes
+  one locked assertion while the node's close is parked, in place of a polling wait.
+
+The seam is a test file in `internal/alsapcm`, a prefix the qualification gate guards whatever the
+file (`CheckVersion`, held to that by the gate's own tests), so `qualificationVersion` moves from 60
+to 61 and the runbook's five pins with it (`TestQualificationRunbookVersion`), with a paragraph
+saying what version 61 covers.
+
+### Red first, the two paths
+
+The test-only patch over 0acee5c9's production code, Linux amd64, Go 1.27.3, the standing tags,
+through the overlay, `-race -v -count=1`, predicted in writing before the run. A first attempt failed
+on a fault of the test's own (`downChecked` asked the backend for its session after the teardown,
+when it no longer knows it: a nil dereference), which established nothing; with the session taken
+before the holds go, the same command:
+
+- `the_close_faults_first` failed solely at its last assertion with "Play lost
+  engine.ErrReleaseUnconfirmed: player: play: backend_error: the backend could not resume (native
+  release unconfirmed / b1186: the reported node's close failed); before the Play releaseErr <nil>".
+- `an_earlier_fault_stands` failed solely there with "Play lost engine.ErrReleaseUnconfirmed: ...
+  (player backend: an earlier step panicked; the bridge's log has why)".
+- `play_after_stale_resume_close` failed solely there with "the pause {paused:true stopped:true
+  fired:false seq:1 arms:1 ...} after the Play, {paused:true stopped:false ...} before; Play lost
+  engine.ErrReleaseUnconfirmed: ... (native release unconfirmed / b1186: the stale successor's close
+  failed)", the arm the same one.
+- `teardown_counts_a_reported_cleanup_once`, by its own `-run`, failed at the release check: the
+  release held "native release unconfirmed / b1186: the reported node's close failed" twice.
+
+No skip, timeout, race report, panic or deadlock in any. The test patch was saved outside the
+worktree, the parent restored clean and the same patch applied again, bytes and diff identical.
+
+### First green, the two paths
+
+With the fix added, the overlay regenerated: both rows, the teardown subtest and the cancellation row
+passed (`-race -v`), none skipped. Before the commit, playback's `-race` run plain (9.6 s) and through
+the overlay (16.0 s), engine's (29.2 s), qualification's (3.7 s) and alsapcm's (155.6 s) passed, and
+the doc-split check proved the rules move: one block of 2,705 bytes, the runbook's five pins declared
+as edits, nothing lost.
+
+Added over 0acee5c9 by `git diff --numstat`: production 39 (13 removed): `session.go` 35 (11),
+`reporter.go` 3 (1), `version.go` 1 (1), against a budget of 50; test 199 (16 removed):
+`native_integration_test.go` 184 (13) and `export_test.go` 15 (3), helpers included, against 200.
+`output.md`'s line 42, the ALSA device string's entry, moved verbatim to its History (99,990 to
+97,407 bytes), then the two B1186 clauses on line 96 (97,734 bytes); the long form after its
+`closeOutput` sentence, 1,216 bytes; the runbook 15 lines (5 removed). Platforms: Linux amd64 here; the
+native Windows and macOS legs are the PR's CI's.

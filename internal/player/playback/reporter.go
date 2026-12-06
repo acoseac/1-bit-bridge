@@ -160,7 +160,9 @@ func (s *session) reportStep() bool {
 			evs = append(evs, func() { s.ev.Position(id, pos) })
 		}
 	}
-	// A sink that stopped: an xrun, or an end that is not the release's.
+	// A sink that stopped: an xrun, or an end that is not the release's. A
+	// native one's failed cleanup comes first, whatever stands (B1186).
+	s.currentCleanedLocked()
 	if c := s.cur; s.fault == nil && c != nil && !c.closed {
 		p := posOf(c)
 		switch p.State {
