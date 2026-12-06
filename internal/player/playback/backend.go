@@ -148,7 +148,8 @@ type Seams struct {
 	// the occurrence (B728 B11 round 2): a test holds it there while a
 	// refresh reconciles the occurrence. It may block.
 	Activation func(o engine.OccurrenceID)
-	// Unjudged runs before waiting for reconciliation, with the session lock released.
+	// Unjudged runs before waiting for reconciliation, or in a Pause for the
+	// decision on an adopted DSD sink (B1174), with the session lock released.
 	Unjudged func(o engine.OccurrenceID)
 	// Opened runs after content admission and before the opener takes the session lock.
 	Opened func(o engine.OccurrenceID, ref engine.Reference)

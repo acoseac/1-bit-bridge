@@ -607,7 +607,9 @@ func (s *session) transition(o *occ) bool {
 			l.unlock()
 			s.closeClaimed(out)
 			return true
-		case s.paused == sinkPaused:
+		case s.paused == sinkPaused || sinkPaused && out.native != nil:
+			// A DSD sink paused takes its first activation from the decision
+			// alone (activateOutput), never from this alignment (B1174).
 			if j, re := s.settleCheckedLocked(o, out); j.stale || j.revoke != "" {
 				// Kept by a judgment that saw no check, on another identity than
 				// its node's (B782): handed off again, never installed.
@@ -622,7 +624,10 @@ func (s *session) transition(o *occ) bool {
 				wake(s.wakeR)
 				return true
 			}
-			s.currentLocked(o, out, sinkPaused)
+			s.currentLocked(o, out, s.paused)
+			if out.native != nil {
+				out.decided = make(chan struct{})
+			}
 			l.unlock()
 			err := s.activateOutput(s.ctx, o, out)
 			l.lock()

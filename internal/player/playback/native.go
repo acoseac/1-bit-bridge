@@ -302,10 +302,10 @@ func (s *session) activateOutput(ctx context.Context, o *occ, out *output) error
 		s.installed(o, out, true)
 		return nil
 	}
+	defer s.decide(out)
 	s.mu.Lock()
 	fenced := s.releasing || s.nativeRevoked || o.dropped || s.cur != out
 	replanned := o.dropped && !o.leading && !s.releasing && !s.nativeRevoked
-	paused := s.paused
 	s.mu.Unlock()
 	if fenced {
 		out.native.Revoke()
@@ -328,15 +328,28 @@ func (s *session) activateOutput(ctx context.Context, o *occ, out *output) error
 			return err
 		}
 	}
-	if paused {
-		if err := out.native.Pause(ctx); err != nil {
-			return err
+	// The first activation is this decision's (B1174): a Pause meanwhile
+	// waits for it, a Resume plays the session on, and the pause, read again
+	// in each step, says whether a sink left paused (by its alignment, or the
+	// session's pause) is activated here.
+	var err error
+	for done := false; !done && err == nil; {
+		s.mu.Lock()
+		out.granted = true
+		paused := s.paused
+		s.mu.Unlock()
+		switch {
+		case paused:
+			err = out.native.Pause(ctx)
+		case out.native.Position().Paused:
+			err = out.adapter.resume(ctx)
+		default:
+			err = out.activate(ctx)
 		}
-		s.b.rememberEdge(out.transport, o.plan, o.permission)
-		s.installed(o, out, true)
-		return nil
+		s.mu.Lock()
+		done = paused == s.paused
+		s.mu.Unlock()
 	}
-	err := out.activate(ctx)
 	if err == nil {
 		s.b.rememberEdge(out.transport, o.plan, o.permission)
 		s.installed(o, out, true)

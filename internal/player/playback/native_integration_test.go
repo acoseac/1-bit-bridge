@@ -4454,15 +4454,18 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			}
 			if !align {
 				played = r.play()
-				r.await("the Play at the old output or its fence", func() bool { return r.has(fmt.Sprintf("unjudged:%d", old)) || r.given()[1] > 0 })
+				r.await("the Play's answer or the old open written", func() bool { return r.has("bresume:continued:<nil>") || r.given()[1] > 0 })
 			}
 		}
 		r.k.Await(t, "the old open's writer settled", func(v alsapcm.KernelView) bool { return v.Starved })
 		r.b.policyMu.Lock()
 		edge := r.b.lastEdge
 		r.b.policyMu.Unlock()
-		if g := r.given(); g[1] != 0 || out.native.Committed() || !strings.HasPrefix(edge, "pcm/") {
-			t.Fatalf("successor activated before policy decision: occurrence %d, transport %v %s, committed %v, bytes on that open %d, silence included, edge %s", old, out.transport.Kind, out.transport.Format, out.native.Committed(), g[1], edge)
+		s.mu.Lock()
+		reached := s.cur == out && !s.paused
+		s.mu.Unlock()
+		if g := r.given(); g[1] != 0 || out.native.Committed() || !strings.HasPrefix(edge, "pcm/") || !reached {
+			t.Fatalf("successor activated before policy decision: occurrence %d, transport %v %s, committed %v, bytes on that open %d, silence included, edge %s; the Play's resume at the current output %v", old, out.transport.Kind, out.transport.Format, out.native.Committed(), g[1], edge, reached)
 		}
 		r.gAct.Load().open()
 		if !keep {
@@ -4473,7 +4476,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		r.k.Free()
 		if played != nil {
 			if err := r.answer("the Play", played); err != nil {
-				t.Fatal(err)
+				t.Fatal(err, r.records(), r.given())
 			}
 		}
 		if !keep {

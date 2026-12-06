@@ -161,6 +161,10 @@ type output struct {
 	drained     bool  // a drain played everything submitted
 	closed      bool  // its Close was called
 	containDrop bool  // a containment Drop is still inside the sink
+	// decided is open from a DSD sink's adoption until the producer's
+	// decision on its first activation, which granted grants (B1174).
+	decided chan struct{}
+	granted bool
 
 	umu  sync.Mutex
 	unit Unit // where it is open: Locate moves it at a reopen
@@ -1368,6 +1372,13 @@ func (s *session) pause(ctx context.Context) (err error) {
 			l.unlock()
 			return err
 		}
+		if d := out.decided; d != nil {
+			l.unlock()
+			if err := s.awaitDecision(ctx, out.occurrence, d); err != nil {
+				return err
+			}
+			continue
+		}
 		l.unlock()
 		err := s.call(ctx, func() error { return out.pause(ctx) })
 		if err == nil {
@@ -1393,6 +1404,35 @@ func (s *session) pause(ctx context.Context) (err error) {
 		}
 		s.b.pauseRefused()
 		refused = out
+	}
+}
+
+// awaitDecision waits, unlocked, for the producer's decision on the first
+// activation of o's DSD sink, adopted and current (d, output.decided): a Pause
+// that finds it so pauses it only after (B1174). The call's context, the
+// session's end and the engine's taking its release end the wait.
+func (s *session) awaitDecision(ctx context.Context, o engine.OccurrenceID, d <-chan struct{}) error {
+	s.b.unjudged(o)
+	select {
+	case <-d:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.ctx.Done():
+		return errReleased
+	case <-s.released:
+		return errReleased
+	}
+}
+
+// decide ends the waits for out's decision (awaitDecision), the producer's
+// once its activation has granted or refused the sink's first activation.
+func (s *session) decide(out *output) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if out.decided != nil {
+		close(out.decided)
+		out.decided = nil
 	}
 }
 
@@ -1619,6 +1659,29 @@ sinks:
 				}
 				break
 			}
+		}
+		l.lock()
+		if out.decided != nil {
+			// Adopted and not yet decided (B1174): the session plays on, and
+			// the producer's decision activates the sink, never this Resume.
+			err := s.resumeRefusedLocked()
+			if err == nil {
+				err = s.unpausedLocked()
+			}
+			l.unlock()
+			if err != nil {
+				return 0, err
+			}
+			wake(s.wakeR)
+			return engine.ResumeContinued, nil
+		}
+		ungranted := out.native != nil && !out.granted
+		l.unlock()
+		if ungranted {
+			// Refused at its decision, or never put to one (its alignment
+			// failed): nothing of it is this Resume's to activate (B1174).
+			refused = out
+			continue
 		}
 		released := out.position().State == alsapcm.SinkReleased
 		err := s.call(ctx, func() error {
