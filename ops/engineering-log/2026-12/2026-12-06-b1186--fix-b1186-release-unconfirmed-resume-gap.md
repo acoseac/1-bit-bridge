@@ -520,3 +520,31 @@ cmd/bridge's four guards and api's DSD census passed. Added over 09a3e0b6: produ
 `native_integration_test.go`. No file the qualification-version gate guards changed. Line 96 of
 `output.md` gains 515 bytes outside its two bold sentences, which are byte for byte 09a3e0b6's (98,347
 bytes); the long form's B1186 text is 3,230 bytes in place of 1,547.
+
+### These two's controls and final checks
+
+On cfdb1ae8 each control laid mutated copies of its files over the tree through a Go overlay beside the
+native-integration overlay, so no tracked file changed, and ran every B1186 row once under `-race -v`,
+predicted in writing first; the pristine overlay, regenerated, then ran all 23 cases green, and `git
+status` was empty after each.
+
+- The reporter fix undone (no collection in `reportStep`'s unwind, no `detached` in `detach`,
+  `currentCleanedLocked` reading `s.cur` alone): both `panic_then_detach_before_recovery` cases red with
+  exactly the red-first misses, every other case green, `selected_open_rollback`, the cancellation cases
+  and the accounting subtest among them. As predicted.
+- The selected-open rollback fix undone (`closeClaimed` again, the fault's words alone): the four
+  `selected_open_rollback` cases red with exactly the red-first misses, every other case green,
+  `play_after_stale_resume_close` and both detach orderings among them. As predicted.
+
+On cfdb1ae8, Linux amd64, Go 1.27.3, the standing tags, in one session (333 s): the pinned gofmt listed
+none of the four Go files; `make vet` passed, and `go vet` of playback through the overlay;
+`make docs-check` passed; `scripts/qualification-version` passed against 68ad2ed5 and against 09a3e0b6,
+and `git diff 09a3e0b6 HEAD` of `internal/player/qualification/version.go` and
+`ops/b470-native-qualification.md` was empty (the version stays 61); `TestQualificationRunbookVersion`
+passed its five pins (header, current, schema, invalidation, rerun); every B1186 row `-race -v
+-count=100` through the overlay gave 100 PASS lines for each of its 23 cases, none failed or skipped
+(121.8 s); the playback package `-race -v -p 4 -count=3` through the overlay gave 1,896 PASS lines,
+none failed or skipped (48.0 s), the new cases passing three times; playback and alsapcm under `-race`
+passed (9.7 s, 156.3 s), and alsapcm's `TestPlaybackContinuesTeardownAfterATimerStopPanic/resume-reopened`
+`-race -count=20` gave 20 PASS lines; the tree clean after each. `make fmt vet test build-all` and the
+native Windows and macOS runs are not part of these checks.
