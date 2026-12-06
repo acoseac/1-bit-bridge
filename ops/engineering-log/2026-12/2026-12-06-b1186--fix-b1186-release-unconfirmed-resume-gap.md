@@ -236,3 +236,37 @@ Added over 0acee5c9 by `git diff --numstat`: production 39 (13 removed): `sessio
 97,407 bytes), then the two B1186 clauses on line 96 (97,734 bytes); the long form after its
 `closeOutput` sentence, 1,216 bytes; the runbook 15 lines (5 removed). Platforms: Linux amd64 here; the
 native Windows and macOS legs are the PR's CI's.
+
+### The two paths' controls and final checks
+
+Each control laid a mutated copy of dfa08d58's file over the tree through a Go overlay beside the
+native-integration overlay, so no tracked file changed, and ran the two rows, the teardown subtest and
+the cancellation row once under `-race -v`, predicted in writing first; the pristine overlay,
+regenerated, then ran them all green, and `git status` was empty after each.
+
+- Path 1 undone (the reporter's and `resumeRefusedLocked`'s `currentCleanedLocked` calls removed):
+  the reporter row's two cases red at their last assertion with exactly the parent's messages, the
+  teardown subtest red with its first case's two misses; the stale-Resume row and both cancellation
+  cases green. As predicted.
+- Path 2 undone (the refusal after `closeClaimed` removed): the stale-Resume row red at its last
+  assertion with exactly the parent's message, the arm the same one and stopped; every other case
+  green. As predicted.
+- The mark undone (`cleanedLocked` joining every non-nil cleanup): the reporter row's two cases and
+  the teardown subtest red at the release check, the stale-Resume row and the cancellation cases
+  green, as predicted; the release held the close error 3 times in the first case and 4 in the
+  subtest, against the 2 and 3 predicted (2 in the earlier-fault case, as predicted): the Play's
+  Resume collects it too, which the prediction left out.
+
+On dfa08d58, Linux amd64, Go 1.27.3, the standing tags, in one session: the pinned gofmt listed none of
+the five Go files; `make vet` passed for linux/arm and for linux/386; `make docs-check` passed;
+`scripts/qualification-version` against the merge base passed (60 to 61); the two rows, the subtest and
+the cancellation row `-race -v -count=100` through the overlay gave 100 PASS lines for each of their
+six cases, none failed or skipped (47.7 s); the playback package `-race -v -p 4 -count=3` through the
+overlay gave 1,851 PASS lines, none failed or skipped (46.0 s), both cancellation cases, the three
+refused-open Plays, the Stop row, both revoked-successor close rows, the new cases and
+`TestNativeIntegrationReleaseCleanup/close` passing three times; playback, alsapcm, engine and
+qualification under `-race` passed (10.1 s, 156.2 s, 29.4 s, 3.9 s); the whole module under `-race`
+(`go test -race -p 4 -timeout 45m -count=1 ./...`, its TMPDIR on disk), 95 packages ok (2,175.5 s;
+cmd/bridge 2,101.1 s); `make fmt vet test build-all` passed, fmt changing nothing, vet clean, 95
+packages ok (cmd/bridge 2,113.7 s), the build tags' check and all six targets built (2,168.2 s); the
+tree clean after each. Native Windows and macOS runs are the PR's CI's.
