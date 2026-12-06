@@ -6,10 +6,13 @@ files binary and its README LF, and the four tests over it, committed before any
 `e9324656`, this record, with the WavPack/APE line of `.claude/rules/scanner.md` and its long
 form in `ops/History-rules-scanner.md`, and the README's paragraph on the failed decode reworded
 to the block counts measured; `f04ba7e6`, from the self-review, the corpus test's unread `flags`
-field dropped and the README's extraction and comparison by hand; and the gate's results, added
-once they had run. No production file changes, and neither does `ExtractorVersion`: the bridge
-read every reference file as the hand-built fixtures had pinned. Every run here: Linux amd64 as
-a non-root user, Go 1.27.3, `-count=1`.
+field dropped and the README's extraction and comparison by hand; `f9eaf000`, the gate's
+results. Then the length-only swap, below: `f031fb88`, its pair, the generator's checks and
+pins, the README's tables and the tests, committed before its controls; the WavPack/APE line,
+its long form and this entry brought to it in one commit; and that gate's results, added once
+they had run. No production file changes, and neither does `ExtractorVersion`: the bridge read
+every reference file as the hand-built fixtures had pinned. Every run here: Linux amd64 as a
+non-root user, Go 1.27.3, `-count=1`.
 
 ### The encoder, the decoder and the sources
 
@@ -84,7 +87,113 @@ never committed, read both `.wvc` files through `readWavPackCorrection`: the fir
 matched; the donor's was refused with each of the three left as the only difference, and matched
 with none left. So what the corpus shows of correction files is these pairs alone: each genuine
 pair matches, and a correction file of the same stem from a stream of another length is
-rejected. It bears on no other mismatch and no stream whose header states no length.
+rejected. It bears on no other mismatch and no stream whose header states no length. Because
+the donor's opening block differs too, its swap is refused there whatever its length, and so
+showed nothing of the two length comparisons alone: the length-only swap, below, does.
+
+### The length-only swap
+
+The longer source is the first source's seeds at 6,001 frames, so its first 6,000 frames are
+the first source's (the generator requires it, and so does
+`TestTheLongerCorrectionFileDiffersFromTheFirstStreamInItsLengthAlone`, regenerating both), and
+one frame follows. It is encoded as the other hybrid pairs are, `wavpack -b2.25 -c longer.wav
+-o longer-hybrid.wv`: `longer-hybrid.wv` (4,318 bytes, `cf7314f3…`) and `longer-hybrid.wvc`
+(21,658 bytes, `07bbf78a…`), and its decode is `longer.pcm` (24,004 bytes, `9ef151dd…`). The
+donor stays as it was.
+
+Measured from the files' blocks, as the generator now checks at every run:
+
+| | `first-hybrid` | `longer-hybrid` |
+|---|---|---|
+| blocks in the `.wv` and in the `.wvc` | 9 and 9 | 9 and 9 |
+| the eight complete opening blocks, samples 0 to 3,000 | indexes 0, 387, 560, 663, 806, 1,118, 1,957 and 2,367; samples 387, 173, 103, 143, 312, 839, 410 and 634; flags `0x353c1e59` | the same block for block, `.wv` to `.wv` and `.wvc` to `.wvc`, with the header's audio CRC and the bitstream's payload bytes (240 and 1,346 in the opening blocks) |
+| the declared total, in every header | 6,000 | 6,001 |
+| the block checksum sub-block | | differs in every block |
+| the RIFF header in the `.wv`'s opening block | RIFF size 24,036, data size 24,000 | 24,040 and 24,004 |
+| the last block | index 3,001, 2,999 samples | index 3,001, 3,000 samples, its bitstream another |
+
+So for `first-hybrid.wv` beside `longer-hybrid.wvc` under its stem, what `correctionMatches`
+compares: the `.wvc`'s opening block holds a correction bitstream, a final block ends the file,
+and the opening block's index (0), samples (387) and flags are the stream's; its declared total
+is 6,001 against the stream's 6,000, which `correctionTotalAgrees` refuses, and its end is
+sample 6,001 against 6,000. Those two comparisons are the only ones it fails. A probe test added
+through `go test -overlay` alone read those values through the package's own readers before
+any test was written; `TestTheLongerCorrectionFileDiffersFromTheFirstStreamInItsLengthAlone`
+holds them now, with the donor's opening block's 252 samples and the first pair's own match. A
+common PCM prefix would not have shown this: the decision is the block structure's, and the
+encoder kept it the same up to the last block.
+
+The decodes, each in a directory of its own: `wvunpack longer-hybrid.wv -o longer-hybrid.wav`
+beside its own `.wvc`, exit 0, 6,001 frames, the longer source byte for byte, its restored WAV
+file the source's (`36a612eb…`); and `wvunpack first-hybrid.wv -o first-hybrid.wav` beside
+`longer-hybrid.wvc` under the name `first-hybrid.wvc`, exit 1, "missing data or crc errors
+detected in 1 block(s)!", nothing saved or compared. The bridge, unchanged, reads the longer
+pair as `WAVPACK`, 16-bit integer, 6,001 / 48,000 s, its correction file on the wire with its
+key `+`; and both swaps as `WAVPACK-LOSSY`, 48 kHz, two channels, 0.125 s, `IsDSD` present
+and false, with no depth, sample kind or correction file, the scanner's key `!` and one
+`msgCorrectionMismatch` across the index and the scan after for each: a mismatch it does not
+name the cause of, which the fixture and the control below establish.
+
+The generator now makes the pair, checks the blocks and the predicates above (a failure, and
+nothing written, if one does not hold), pins each swap's result (`PINNED_SWAPS`: exit 1 and
+its last line, so the donor's swap must exit exactly 1), and says, rather than raises, that it
+cannot run a tool. `--summary FILE` replaces FILE once the run has validated its fixtures,
+passing or failing, and the tool preflight and the setup exit before that, leaving FILE. With a
+report already at FILE: a stand-in `wvunpack` adding `-i` to every decode gave exit 1, five
+gathered failures (the three pairs' decodes and the two swaps' pins) in a report that replaced
+it, and nothing in `--out`; a stand-in answering version 5.8.0, and a tool path that does not
+exist, each gave exit 1 and left the report as it was. Two runs into fresh `--out` folders gave
+the same eleven files, the earlier eight byte for byte the committed ones, and a third, into the
+tree, changed none of the eight.
+
+The README's decodes table gives each decode's replay command, each file handed as "local
+name: corpus file SHA-256", the exit, the output saved with its SHA-256 or "none saved", and
+the frames; `TestTheWavPackReferenceCorpusIsTheBytesItsREADMERecords` reads the files table and
+the decodes table apart, row by row, and checks each against the record in its test.
+
+### The length-only swap's controls
+
+The predictions were written to a file before any control ran, by subtest and assertion. The
+controls ran from `f031fb88`, the overlays touching no tracked file and each README mutation
+put back from memory and checked against HEAD, and every outcome came as predicted. No
+production file differs from `f9eaf000`'s.
+
+1. An overlay of `wavpack.go` in which `correctionMatches`, for a stream that states its length
+   from its start (`statesItsLength`), asks no `correctionTotalAgrees` and answers the end
+   comparison true, every other opening-block check, `finalFound`, the path for a stream that
+   states no length and the scanner as they were. `go test -count=1 -v -overlay … -run
+   '^TestTheReferenceEncodes(Extract|Index)AsTheirDecodesEstablish$' ./internal/manifest`: two
+   subtests red, the length-only swap once in each table. The extractor's gave the facts
+   `{codec:WAVPACK rate:48000 bits:16 channels:2 dsd:false kind:integer duration:0.125}` where
+   `{codec:WAVPACK-LOSSY rate:48000 bits:0 channels:2 dsd:false kind: duration:0.125}` was
+   wanted, "bitsPerSample 16, want none: a lossy stream states no depth" and "correction
+   {Path:first-hybrid.wvc Size:21658 ModTime:2026-09-01 12:01:00 +0000 UTC}, want none". The
+   scanner's gave the row the same way, `codec "WAVPACK", want "WAVPACK-LOSSY"`, the depth,
+   `Reference/first-hybrid.wv: sample_format = "integer", want ""`, the correction file on the
+   wire, "correction_key state '+', want '!'" and "mismatch lines [] across the index and the
+   scan after, want 1". The other twelve subtests passed, the donor's swap in both tables among
+   them. Under the same overlay `TestAHybridWavPacksCorrectionFileDecidesItsCodec`'s case "its
+   own, its length stated in the .wvc alone" passed, and
+   `TestTheLongerCorrectionFileDiffersFromTheFirstStreamInItsLengthAlone` failed at its one
+   assertion, "longer-hybrid.wvc matches first-hybrid.wv: a stream of another length is taken".
+   With no overlay, the same selection, uncached: 16 passed.
+2. The totals' comparison bypassed alone, and then the end's alone: the same selection passed
+   whole each time, 16 each, so either comparison alone refuses the swap.
+3. The README, each mutation alone, then put back and the identical command run green (21
+   passed each), with `go test -count=1 -v -run
+   '^TestTheWavPackReferenceCorpusIsTheBytesItsREADMERecords$' ./internal/manifest`:
+   - the length-only swap's correction file handed under its own stem, `longer-hybrid.wvc`:
+     red in `decodes/the_first_hybrid_file_beside_the_longer_correction_file_under_its_stem`
+     alone, "handed map[first-hybrid.wv:first-hybrid.wv longer-hybrid.wvc:longer-hybrid.wvc],
+     want map[first-hybrid.wv:first-hybrid.wv first-hybrid.wvc:longer-hybrid.wvc]";
+   - exit 2 for 1 in that row: red in the same subtest alone, "exit 2, want 1";
+   - the files table's SHA-256 of `first-hybrid.wvc` ending `c1` for `c0`, the decodes table
+     untouched: red in `files/first-hybrid.wvc` alone, "the files table gives first-hybrid.wvc
+     the SHA-256 ["1995c125…c1"], want 1995c125…c0";
+   - `-i` taken out of the ignored-correction replay command: red in
+     `decodes/the_first_hybrid_file,_its_correction_file_ignored` alone, "replay command
+     ["wvunpack first-hybrid.wv -o first-hybrid.wav"], want "wvunpack -i first-hybrid.wv -o
+     first-hybrid.wav"".
 
 ### Measured bytes
 
@@ -104,6 +213,12 @@ The eight corpus files hold 148,856 bytes, the largest 24,622, under the 65,536 
 With the README and the four golden manifests (5,879 bytes), `internal/manifest/testdata/b489`
 holds 164,798 bytes by summed file length, of its 524,288. The generator, outside that folder, is
 13,662 bytes.
+
+The length-only pair added three files, 49,980 bytes: `longer-hybrid.wv` 4,318,
+`longer-hybrid.wvc` 21,658 and `longer.pcm` 24,004 (no swap decode succeeded, so no swap PCM
+was saved). The README grew to 14,729 bytes, so `testdata/b489` holds 219,444 bytes, 54,646
+more than the 164,798 before, of its 524,288; the largest file is still 24,622 bytes. The
+generator is 22,084 bytes.
 
 ### Red and green
 
