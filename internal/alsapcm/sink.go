@@ -417,6 +417,7 @@ var sinkOpNames = [...]string{"pause", "resume", "recover", "drain", "drop"}
 type sinkCmd struct {
 	op    sinkOp
 	ctx   context.Context // Drain's
+	left  []time.Duration // PauseFor's interval, none for ReleaseAfter
 	reply chan error
 }
 
@@ -712,6 +713,11 @@ func (s *Sink) stoppedError(op string) error {
 // After ReleaseAfter the sink releases the device and keeps the position.
 func (s *Sink) Pause() error { return s.command(opPause, nil) }
 
+// PauseFor is Pause whose release falls due left from now, at once where left
+// is not positive: what is left of a pause a sink is adopted into. A sink
+// paused already takes left as its due instant from now (B1174).
+func (s *Sink) PauseFor(left time.Duration) error { return s.command(opPause, nil, left) }
+
 // Resume plays on from where a pause stopped. A released sink opens the
 // device again (busy, gone and every other refusal come back typed, and
 // the sink stays released) and writes again first the frames the hardware
@@ -756,7 +762,7 @@ func (s *Sink) Close() error {
 // refuses outright is refused here: everything once the sink is done (a
 // Drop of it does nothing), a second Drain, and all but a Drop while the
 // kernel plays out the last buffer, whose wait a command would cut short.
-func (s *Sink) command(op sinkOp, ctx context.Context) error {
+func (s *Sink) command(op sinkOp, ctx context.Context, left ...time.Duration) error {
 	name := sinkOpNames[op]
 	s.mu.Lock()
 	switch {
@@ -780,7 +786,7 @@ func (s *Sink) command(op sinkOp, ctx context.Context) error {
 		s.mu.Unlock()
 		return &Error{Reason: ReasonBadState, Op: name, Endpoint: s.ep(), Detail: "the sink is draining already"}
 	}
-	c := &sinkCmd{op: op, ctx: ctx, reply: make(chan error, 1)}
+	c := &sinkCmd{op: op, ctx: ctx, left: left, reply: make(chan error, 1)}
 	s.cmds = append(s.cmds, c)
 	if s.wakeStop != nil {
 		s.wakeStop()

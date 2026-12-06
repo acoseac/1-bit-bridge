@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/alsapcm"
 	"github.com/acoseac/1-bit-bridge/internal/player/dsdconv"
@@ -584,7 +585,7 @@ func (s *session) transition(o *occ) bool {
 	// current, a pause or a resume meanwhile is one with no device, which the
 	// next turn follows.
 	l.lock()
-	sinkPaused := false
+	sinkPaused, seq := false, 0
 	for {
 		switch {
 		case s.ctx.Err() != nil:
@@ -607,7 +608,7 @@ func (s *session) transition(o *occ) bool {
 			l.unlock()
 			s.closeClaimed(out)
 			return true
-		case s.paused == sinkPaused || sinkPaused && out.native != nil:
+		case s.paused == sinkPaused && (!sinkPaused || seq == s.pauseSeq) || sinkPaused && out.native != nil:
 			// A DSD sink paused takes its first activation from the decision
 			// alone (activateOutput), never from this alignment (B1174).
 			if j, re := s.settleCheckedLocked(o, out); j.stale || j.revoke != "" {
@@ -650,10 +651,16 @@ func (s *session) transition(o *occ) bool {
 			}
 			return s.openFailed(o, err)
 		}
-		cmd := out.sink.Pause
-		if sinkPaused {
+		resume, cmd := sinkPaused && !s.paused, out.sink.Pause
+		if p, ok := out.sink.(interface{ PauseFor(time.Duration) error }); ok && !resume && !s.currentNative {
+			// PCM after PCM keeps the pause's own due instant, as the owner's
+			// deadline does, its Pause the one it was aligned for (B1174).
+			left := s.relDue.Sub(s.b.dsdNow())
+			cmd = func() error { return p.PauseFor(left) }
+		} else if resume {
 			cmd = out.sink.Resume
 		}
+		seq = s.pauseSeq
 		l.unlock()
 		err := s.call(s.ctx, cmd)
 		l.lock()
@@ -669,7 +676,7 @@ func (s *session) transition(o *occ) bool {
 			l.unlock()
 			return true
 		}
-		sinkPaused = !sinkPaused
+		sinkPaused = !resume
 	}
 }
 
