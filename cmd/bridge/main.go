@@ -3422,6 +3422,10 @@ type serveOpts struct {
 	// B617).
 	enricherPoll  time.Duration
 	enricherAsked func(on bool)
+	// enricherBoot is handed the enricher before it starts: nil in
+	// production; a boot test installs the enricher's own test seams there
+	// (backlog B761).
+	enricherBoot func(*enrich.Enricher)
 	// harvestHTTP is the client the Atlas harvest and the premium cover
 	// fetch it shares with the enricher make their requests through; nil
 	// (their own) in production. A boot test hands the client of a TLS
@@ -4522,6 +4526,9 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	enricher.WithEnabled(enricherOn).WithDeezerEnabled(deezerOn)
 	if opts.enricherPoll > 0 {
 		enricher.PollInterval = opts.enricherPoll
+	}
+	if opts.enricherBoot != nil {
+		opts.enricherBoot(enricher)
 	}
 	// Phase B: when the harvest credential store is available, fetch the
 	// cross-source premium canonical (Qobuz/Tidal) from Atlas ahead of CAA,

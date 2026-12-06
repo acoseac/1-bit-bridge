@@ -124,6 +124,7 @@ type Server struct {
 	artworkDirs            ArtworkDirProvider
 	mbidProbe              MBIDProbe
 	enrichmentEnabled      func() bool
+	deezerEnabled          func() bool
 	updater                UpdaterStatus
 	sessions               SessionTracker
 	pairing                *pairing.Store
@@ -595,6 +596,13 @@ func (s *Server) WithEnrichmentEnabled(f func() bool) *Server {
 // enrichmentOn is enrich.enabled as the predicate answers it now.
 func (s *Server) enrichmentOn() bool {
 	return s.enrichmentEnabled == nil || s.enrichmentEnabled()
+}
+
+// WithDeezerEnabled attaches the live predicate for enrich.deezerEnabled.
+// Nil (the default) is on.
+func (s *Server) WithDeezerEnabled(f func() bool) *Server {
+	s.deezerEnabled = f
+	return s
 }
 
 // WithUpdater attaches an UpdaterStatus so /v1/health can advertise

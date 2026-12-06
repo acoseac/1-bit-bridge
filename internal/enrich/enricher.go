@@ -164,6 +164,10 @@ type Enricher struct {
 	// per wakeup. Keeps the worker responsive to cancellation.
 	BatchLimit int
 
+	// PortraitPageLimit is how many rows' deferred portrait lookups a turn
+	// reads (backlog B761); zero is defaultPortraitPageLimit.
+	PortraitPageLimit int
+
 	// CoverSize is the pixel tier NEW cover fetches request from
 	// CAA/Atlas (250/500/1200 — CAA's native tiers). Zero falls back to
 	// DefaultCoverSize via coverSize(), so an Enricher constructed
@@ -217,6 +221,10 @@ type Enricher struct {
 	// onOutcome, nil in production, hears each track's outcome once its
 	// pass has made the outcome's writes (SetOnOutcomeForTest).
 	onOutcome func(path string, o Outcome)
+	// onIdle and onWake, nil in production, hear Run begin a wait between
+	// its turns and a wake notification end one (SetOnIdleForTest,
+	// SetOnWakeForTest). Set before Run starts.
+	onIdle, onWake func()
 
 	// skipReasons counts markSkipped calls per bounded reason key. The
 	// keys are the skipReason* constants ONLY — never a formatted error
@@ -346,7 +354,10 @@ func (e *Enricher) Run(ctx context.Context) {
 		report.note(on, e.deezerOn())
 		pause := e.PollInterval
 		if on {
-			pause = e.runBatch(ctx)
+			pause = e.turn(ctx)
+		}
+		if e.onIdle != nil {
+			e.onIdle()
 		}
 		if !sleepCtx(ctx, pause) {
 			return
@@ -1068,11 +1079,18 @@ var artistCaser = cases.Fold()
 // them in its library model via the same normalization rules, so the
 // UX is consistent end-to-end.
 func ArtistImagePathByName(cacheDir, artistName string) string {
-	folded := artistCaser.String(strings.TrimSpace(artistName))
-	folded = strings.ReplaceAll(folded, "\u0307", "")
-	normalized := norm.NFC.String(folded)
-	sum := sha256.Sum256([]byte(normalized))
+	sum := sha256.Sum256([]byte(artistNameKey(artistName)))
 	return filepath.Join(cacheDir, fmt.Sprintf("artist-name-%s.jpg", hex.EncodeToString(sum[:])))
+}
+
+// artistNameKey is the normalization ArtistImagePathByName hashes: the name
+// trimmed, case-folded, the fold's combining dot above dropped, NFC. A
+// deferred portrait lookup and its retry account are keyed by it beside the
+// artist's MBID (backlog B761), so two spellings that share a portrait file
+// share a lookup; "" is a blank name, which asks Deezer for nothing.
+func artistNameKey(name string) string {
+	folded := artistCaser.String(strings.TrimSpace(name))
+	return norm.NFC.String(strings.ReplaceAll(folded, "\u0307", ""))
 }
 
 // linkOrCopy creates a hardlink from src to dst; falls back to a file
