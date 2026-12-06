@@ -29,19 +29,19 @@ const (
 )
 
 type portraitRig struct {
-	t                 *testing.T
-	dbPath, art       string
-	store             *manifest.Store
-	e                 *Enricher
-	mb, deezer, away  *countingUpstream
-	now               atomic.Int64
-	deezerOn          atomic.Bool
-	acoustic          fixedAcoustic
-	mu                sync.Mutex
-	script            map[string][]string  // a name's answers, in turn; the last repeats
-	artists           map[string][2]string // a tag's artist: MBID and canonical name
-	hold              chan struct{}        // set, every search waits for it
-	pageLimit         int
+	t                *testing.T
+	dbPath, art      string
+	store            *manifest.Store
+	e                *Enricher
+	mb, deezer, away *countingUpstream
+	now              atomic.Int64
+	deezerOn         atomic.Bool
+	acoustic         fixedAcoustic
+	mu               sync.Mutex
+	script           map[string][]string  // a name's answers, in turn; the last repeats
+	artists          map[string][2]string // a tag's artist: MBID and canonical name
+	hold             chan struct{}        // set, every search waits for it
+	pageLimit        int
 }
 
 func newPortraitRig(t *testing.T) *portraitRig {

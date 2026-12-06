@@ -15,6 +15,7 @@ paths:
   - "internal/manifest/artwork_*.go"
   - "internal/manifest/booklets*.go"
   - "internal/manifest/library_meta*.go"
+  - "internal/manifest/deezer_pending*.go"
   - "cmd/bridge/enrichment*.go"
   - "cmd/bridge/fingerprint*.go"
   - "cmd/bridge/duplicates*.go"
@@ -61,7 +62,9 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   `IsTransient` decides the MusicBrainz search paths: a transient error is
   left unenriched for the next batch and is not negative-cached; a persistent
   error is stamped. Cover Art Archive, iTunes and Deezer artwork and portrait
-  paths stamp either way; they do not consult `IsTransient`.
+  paths stamp either way; their stamp does not consult `IsTransient` (the
+  Deezer portrait's retry account does, to back a transient failure off where
+  it ends a failure no wait changes: the B761 bullet below).
   `upstreamReports` is the one logger, one streak per upstream. A transient
   failure warns once when that streak starts, stays quiet while it continues,
   and the next answer from that upstream is one Info line (`upstream answered`,
@@ -578,6 +581,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   `TestTheManifestOmitsEnrichmentProgressWhileOff`,
   `TestServeWiresTheEnrichmentGate`, `TestRetryWhileOffResetsNothing` and
   `TestARewriteKeepsTheEnrichmentOptOuts` pin it.
+- **A portrait lookup the Deezer switch refused, its backoff held or that failed is kept on its row and made by a later turn, and one retry account per artist and name decides every caller's lookup** (2026-12-06, backlog B761; migration v63, `internal/manifest/deezer_pending.go`, `internal/enrich/portraits.go`). The stamp (`stampEnriched` and `markSkipped`, through the version-checked `MarkEnriched`) merges the pass's outcomes into `tracks.deezer_pending_query`, a JSON array of each distinct name and its key (`artistNameKey`, `ArtistImagePathByName`'s own normalization), bound to the artist MBID and to the size and mtime of the file the stamp read: a claim whose artist or file changed, under any binary's SQL, is read by no queue or probe, and every open drops it; a blank name is never kept or asked. `deezer_portrait_attempts` keeps per MBID and key the failures in a row, when the next lookup is due (a minute after the failure, doubling to six hours) and whether the name is done, shared by the text path, the fingerprint path and the deferred page and kept through restarts; `deezerNegCache` is keyed the same way. A lookup asks the MBID's file, then the nonblank name's, then the Deezer switch (off: kept, no attempt), then its account (done: settled; waiting: kept, nothing sent), then Deezer: a portrait cached or fetched settles every name of the artist and forgets its accounts; no match, a 404 or an empty picture ends that name alone; a refused host (`errRefusedHost`, at the picture or a redirect, through the client's wrapping), a body that is no image (`errNotAnImage`) or another failure no wait changes ends the name at the fifth in a row; a transient failure (`IsTransient`) or this host's cache (`errPortraitLocal`) counts and only backs off; a switch's refusal or a shutdown counts nothing. Each enabled turn (`turn`) runs an ordinary batch and then, both switches on, one page of claims (`DeferredPortraitPage`: enriched rows naming a lookup not waiting out its backoff, by artist then path), each artist and name asked once a page and each row settled at the version, artist and claim it was read at (`SettleDeferredPortrait`), moving neither `enriched_at` nor `indexed_at`. A console save ends the enricher's wait (`WithWake` over the live config's `Changed`, its turns begun once the holder has landed), so the last switch turned on makes the kept lookups at once. `/v1/artist-image` answers a known artist's miss `202 pending` for a kept lookup with fewer than five failures in a row while both switches are on (`Server.artistImagePending`, `ArtistMBIDPortraitDeferred`), and `no_image` with either off or past the fifth, a probe fault failing open. Rows enriched before v63 keep no claim: Retry missing is their way. **Don't keep a claim apart from its artist and its file, make a lookup its account holds back, count a refusal or a shutdown as an attempt, end a name for a transient failure or this host's cache, let one name's answer settle another's, settle a row past another writer's change, move `enriched_at` or `indexed_at` for a portrait alone, infer a claim for a row enriched before v63, or answer 202 for a lookup no turn will make.** `TestDeferredPortraitRunsWithoutManualRetry`, `TestDeferredPortraitSurvivesRestart`, `TestBlankPortraitNameLeavesValidNameEligible`, `TestPortraitRetryBudgetSurvivesSiblingRestart`, `TestDeferredPortraitOutcomes`, `TestArtistCacheHitUsesCanonicalNameForDeezer`, `TestAPortraitComesBackAfterDeezerOnAndRetryMissing`, `TestDeferredPortraitMigration`, `TestStalePortraitCompletionKeepsReplacement`, `TestArtistImageWhilePortraitDeferred` and `TestServeResumesDeferredPortraitOnSettingsSave` pin it.
 - **WavPack and Monkey's Audio rows are enriched and harvested like any
   other row** (2026-11-06, backlog B489): the client format gate holds them
   back at serving (`wire.md`), never at the enricher's work query or the

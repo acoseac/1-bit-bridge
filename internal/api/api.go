@@ -598,12 +598,17 @@ func (s *Server) enrichmentOn() bool {
 	return s.enrichmentEnabled == nil || s.enrichmentEnabled()
 }
 
-// WithDeezerEnabled attaches the live predicate for enrich.deezerEnabled.
-// Nil (the default) is on.
+// WithDeezerEnabled attaches the live predicate for enrich.deezerEnabled,
+// which /v1/artist-image reads per request: a portrait lookup the switch
+// refused is pending while it and enrich.enabled are on, and the terminal
+// no_image while either is off (backlog B761). Nil (the default) is on.
 func (s *Server) WithDeezerEnabled(f func() bool) *Server {
 	s.deezerEnabled = f
 	return s
 }
+
+// deezerOn is enrich.deezerEnabled as the predicate answers it now.
+func (s *Server) deezerOn() bool { return s.deezerEnabled == nil || s.deezerEnabled() }
 
 // WithUpdater attaches an UpdaterStatus so /v1/health can advertise
 // the latest available bridge release to iOS clients. Optional —
