@@ -3021,6 +3021,20 @@ function browseTrackRow(t) {
 }
 
 /**
+ * Now Playing, /now (CON025): player.css lays the bar's own nodes out as the
+ * page, keyed on this view's name. The view is the way back, one crumb to the
+ * player page the reader came from (an operator page is never one, so after a
+ * boost from it the crumb names Albums and Back returns there), and the words
+ * a hidden bar leaves, which player.css shows only while the body holds no bar.
+ */
+export function renderNow(view, ctx) {
+  ctx.setToolbar(null);
+  ctx.setCrumb(crumbs([ctx.trail?.at(-1) || CRUMB_ROOTS.albums]));
+  clear(view);
+  view.appendChild(emptyState(WORDS.nothing));
+}
+
+/**
  * A key-filtered track list.
  *
  * This exists because the Smart Mixes harmonic wheel deep-links to a

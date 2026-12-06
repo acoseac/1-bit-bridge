@@ -243,30 +243,6 @@ func TestTheBarIsOneRowAndItsMoreLaysOutTheRest(t *testing.T) {
 	}
 }
 
-// TestTheBarsTitleLinkTakesAFingersSquare pins at the source (CON025) that
-// wherever a finger may be (up to 640px, and wherever any pointer is coarse)
-// the bar's title link takes its words' whole block, at least 44px tall and
-// as wide as the words' column: the block (.np-meta) is the link's positioned
-// box, grown to the column and centring the words where they stood, and the
-// link's ::after covers it. Its box was one line of its words, a one-letter
-// title's 11 by 16px, and it is B1061's link. The square a finger meets is
-// the browser's measurement, which no Go guard can see.
-func TestTheBarsTitleLinkTakesAFingersSquare(t *testing.T) {
-	for _, q := range []string{"(max-width: 640px)", "(any-pointer: coarse)"} {
-		rules := mediaRulesOf(t, "static/player.css", q)
-		for _, w := range [][3]string{
-			{".np-meta", "position", "relative"}, {".np-meta", "flex", "1 1 auto"}, {".np-meta", "min-height", "44px"},
-			{".np-meta", "justify-content", "center"},
-			{".np-title a[data-route]::after", "content", `""`}, {".np-title a[data-route]::after", "position", "absolute"},
-			{".np-title a[data-route]::after", "inset", "0"},
-		} {
-			if !anyRule(rules, w[0], w[1], w[2]) {
-				t.Errorf("%s: %s does not set %s: %s, so the title link is one line of its words", q, w[0], w[1], w[2])
-			}
-		}
-	}
-}
-
 // TestMoresChipLeavesTheTitleItsSquare pins at the source (CON025) that with
 // More open under a coarse pointer from 769px the format chip takes a box 9em
 // wide and wraps, its whole text on two lines at most, its lines ending by

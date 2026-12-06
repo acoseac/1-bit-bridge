@@ -5,12 +5,14 @@
 // any check that failed, or on too few checks (a scenario that stopped
 // checking anything).
 //
-//   node bar_harness.mjs <player module directory URL> <scenario>
+//   node bar_harness.mjs <player module directory URL> <scenario> [app.js's controls]
 //
 // Every race is made by holding a request (hold), never by a timer: a held
-// request answers when the scenario lets it go.
+// request answers when the scenario lets it go. The script after the scenario,
+// where its Go test hands one over, is app.js's setDisabled and its
+// publication on window, cut from the shipped app.js (sharedControls).
 
-const [, , dirURL, scenarioName] = process.argv;
+const [, , dirURL, scenarioName, controlsScript] = process.argv;
 const R = { pass: [], fail: [], log: [] };
 const check = (name, cond, detail) => {
   if (cond) R.pass.push(name);
@@ -108,12 +110,14 @@ function response({ status = 200, body = null, headers = {} }, read = () => {}) 
   };
 }
 
-// pub is a publication's state, PlayerState's shape, with defaults.
+// pub is a publication's state, PlayerState's shape, with defaults: as the
+// publisher's commandsOf, a queue that holds no entry offers nothing that
+// starts a session (play, next, previous, index).
 function pub(o = {}) {
   return {
     epoch: E1, revision: 1, at: new Date(T0).toISOString(), running: true, why: "", offered: true, offeredWhy: "",
     transport: "stopped", starting: false, pending: "", hold: "none", release: { state: "confirmed" },
-    commands: ["stop", "pause", "repeat", "replace", "append", "delete", "play", "next", "previous", "index"],
+    commands: ["stop", "pause", "repeat", "replace", "append", "delete", ...((o.length ?? 0) > 0 ? ["play", "next", "previous", "index"] : [])],
     silent: true, tone: false, generation: "0123456789abcdef.1", token: 1, length: 0, queueRev: 1, selected: 0,
     repeat: false, track: null, anchor: null, signal: null, seek: false, lastStop: { reason: "", entry: 0 },
     lastAttempt: { seq: 0, failed: false, busy: false, denied: false }, operations: [], ...o,
@@ -905,24 +909,53 @@ class El {
   appendChild(c) { if (c.parentNode) c.parentNode.removeChild(c); this.children.push(c); c.parentNode = this; return c; }
   append(...cs) { for (const c of cs) this.appendChild(typeof c === "string" ? textNode(c) : c); }
   insertBefore(c, ref) { this.appendChild(c); return c; }
-  removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parentNode = null; return c; }
+  // A focused element taken out of the document leaves the focus on the
+  // body, as a browser's focus fixup does; the test browser tells it first, a
+  // focusout with no element after it, from the element still in place, the
+  // focus on the body already (measured in a browser: CON025).
+  removeChild(c) {
+    const d = globalThis.document;
+    const had = d && c.contains(d.activeElement) ? d.activeElement : null;
+    if (had) {
+      d.activeElement = d.body;
+      had.fire("focusout", { relatedTarget: null });
+    }
+    this.children = this.children.filter((x) => x !== c);
+    c.parentNode = null;
+    return c;
+  }
   remove() { if (this.parentNode) this.parentNode.removeChild(this); }
   get firstChild() { return this.children[0] || null; }
   addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); }
   removeEventListener(t, fn) { this.listeners[t] = (this.listeners[t] || []).filter((x) => x !== fn); }
-  // fire runs the element's listeners, and a click and a keydown bubble to
-  // the document's, as a browser's do; a pointerdown bubbles through the
-  // element's ancestors to the document.
+  // fire runs the element's listeners, and a click, a keydown and a focusin
+  // bubble to the document's, as a browser's do; a pointerdown, a keydown and
+  // a focusout bubble through the element's ancestors first (CON025: the queue
+  // panel hears the Escape of the entry that holds the focus). The document's
+  // capture listeners hear those four first, before the element's own.
   fire(t, e = {}) {
     const ev = { type: t, target: this, ...e };
+    const toDocument = t === "click" || t === "keydown" || t === "pointerdown" || t === "focusin";
+    if (toDocument) for (const fn of [...(globalThis.document?.capturing?.[t] || [])]) fn(ev);
     for (const fn of [...(this.listeners[t] || [])]) fn(ev);
-    if (t === "pointerdown") for (let n = this.parentNode; n; n = n.parentNode) for (const fn of [...(n.listeners?.[t] || [])]) fn(ev);
-    if (t === "click" || t === "keydown" || t === "pointerdown") for (const fn of [...(globalThis.document?.listeners?.[t] || [])]) fn(ev);
+    if (t === "pointerdown" || t === "keydown" || t === "focusout") for (let n = this.parentNode; n; n = n.parentNode) for (const fn of [...(n.listeners?.[t] || [])]) fn(ev);
+    if (toDocument) for (const fn of [...(globalThis.document?.listeners?.[t] || [])]) fn(ev);
   }
   click() { if (!this.disabled) this.fire("click"); }
-  // The focus as a browser keeps it: on one element, and moved to the body
-  // when the element that holds it is disabled (the focus fixup rule).
-  focus() { if (globalThis.document) globalThis.document.activeElement = this; }
+  // The focus as a browser keeps it: on one element, which takes it only where
+  // it is a control not disabled, a link or anything with a tabindex, and is
+  // laid out (CON025: a disabled Play, a plain div and a folded control take
+  // none, focus() doing nothing); moved to the body when the element that
+  // holds it is disabled (the focus fixup rule). A move to it is told, a
+  // focusin from it; a move to the body tells nothing, as a browser's.
+  focus() {
+    const takes = ["BUTTON", "INPUT", "SELECT", "TEXTAREA"].includes(this.tagName) ? !this.disabled
+      : this.tagName === "A" ? this.hasAttribute("href") : this.hasAttribute("tabindex");
+    const d = globalThis.document;
+    if (!d || !takes || this.getClientRects().length === 0 || d.activeElement === this) return;
+    d.activeElement = this;
+    this.fire("focusin");
+  }
   get disabled() { return !!this._disabled; }
   set disabled(v) {
     this._disabled = !!v;
@@ -935,6 +968,14 @@ class El {
   setPointerCapture(id) { (this.captures ||= []).push(id); }
   releasePointerCapture() {}
   getBoundingClientRect() { return this.rect || { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0 }; }
+  // The boxes a browser lays the element out in: none while it or an
+  // ancestor is hidden or out of the document, or while a case says the
+  // stylesheet gives it none (`folded`: player.css's display: none, which no
+  // script here computes); one otherwise.
+  getClientRects() {
+    for (let x = this; x; x = x.parentNode) if (x.hidden || x.folded) return [];
+    return this.isConnected ? [this.getBoundingClientRect()] : [];
+  }
   get isConnected() { let x = this; while (x.parentNode) x = x.parentNode; return x === globalThis.document?.body; }
   // A tag or a class (".track"), in document order, as far as the modules the
   // cases load ask.
@@ -1068,11 +1109,16 @@ function page() {
     createTextNode: textNode,
     // The first element under the body with that id, as a browser's.
     getElementById: (id) => findAll(body, (n) => n.getAttribute("id") === id)[0] || null,
-    querySelector: () => null,
-    querySelectorAll: () => [],
+    // setDisabled's claims, by their dataset, the one selector the modules and
+    // app.js ask of the document here (CON025).
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+    querySelectorAll: (sel) => (sel === "[data-refocus]" ? findAll(body, (n) => "refocus" in n.dataset) : []),
     // Nothing is under a point until a case lays its elements out (railModel).
     elementFromPoint: () => null,
-    addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); },
+    // A listener for the capture phase (true, or { capture: true }) is kept
+    // apart, for fire to run first.
+    capturing: {},
+    addEventListener(t, fn, o) { (this[o === true || o?.capture ? "capturing" : "listeners"][t] ||= []).push(fn); },
   };
   // navigator is a getter on node's global (as crypto is), so it is
   // replaced by defineProperty, never assigned.
@@ -1088,6 +1134,9 @@ function page() {
 // shipped audio.js's own exports.
 async function pageRig(o = {}) {
   const p = page();
+  // app.js's helper, its publication and its listener, once the document
+  // they register on exists, before any module (`controls`).
+  if (o.controls) p.wired = await sharedControls();
   if (o.saved) store.set("bridge-player-queue", JSON.stringify(o.saved));
   const audio = await import(new URL("audio.js", dirURL));
   audio.init();
@@ -5104,14 +5153,16 @@ async function coveredBar() {
   return r;
 }
 
-// coverOf is the bar's cover square: its image, the link around it, and
-// whether it draws the mark of an album with no cover.
+// coverOf is the bar's cover square: its image, any link inside it (none
+// since CON025's Now Playing, the opener over the square opening /now), the
+// title's album link, and whether it draws the mark of an album with no cover.
 const coverOf = (r) => {
   const art = r.byClass("np-art");
   const imgs = findAll(art, (n) => n.tagName === "IMG");
   const a = findAll(art, (n) => n.tagName === "A")[0] || null;
+  const t = findAll(r.byClass("np-title"), (n) => n.tagName === "A")[0] || null;
   return { img: imgs[0] || null, images: imgs.length, src: imgs[0]?.getAttribute("src") || null, href: a?.getAttribute("href") || null,
-    label: a?.getAttribute("aria-label") || null, linked: !!a && !!imgs[0] && a.contains(imgs[0]), mark: art.classList.contains("cover-empty") };
+    album: t?.getAttribute("href") || null, mark: art.classList.contains("cover-empty") };
 };
 
 S.TestTheBarShowsTheCoverOfTheEntryTheBridgePlays = async () => {
@@ -5120,7 +5171,7 @@ S.TestTheBarShowsTheCoverOfTheEntryTheBridgePlays = async () => {
   await settle();
   let c = coverOf(r);
   check("the entry heard: one image, its album's cover at the album page's URL", c.images === 1 && c.src === "/api/library/artwork/local-a1?size=500&v=v1", [c.images, c.src]);
-  check("linked to its album, named for it", c.linked && c.href === "/album/a1" && c.label === "Go to Album a1", [c.linked, c.href, c.label]);
+  check("the square holds no link, its title the link to its album", c.href === null && c.album === "/album/a1", [c.href, c.album]);
   const first = c.img;
   r.frame(heardAt(11, { revision: 5 }));
   await settle();
@@ -5128,13 +5179,13 @@ S.TestTheBarShowsTheCoverOfTheEntryTheBridgePlays = async () => {
   r.frame(heardAt(12, { revision: 6 }));
   await settle();
   c = coverOf(r);
-  check("the next entry heard shows its own cover, linked to its album", c.src === "/api/library/artwork/local-b2?size=500" && c.href === "/album/a2" && c.linked, [c.src, c.href]);
+  check("the next entry heard shows its own cover, its title linked to its album", c.src === "/api/library/artwork/local-b2?size=500" && c.href === null && c.album === "/album/a2", [c.src, c.href, c.album]);
   const shared = c.img;
   r.frame(heardAt(13, { revision: 7 }));
   await settle();
   c = coverOf(r);
-  check("another album with the same cover: the same image, the second album's link and name", c.img === shared && c.linked && c.href === "/album/a3" && c.label === "Go to Album a3",
-    [c.img === shared, c.href, c.label]);
+  check("another album with the same cover: the same image, its title the second album's link", c.img === shared && c.href === null && c.album === "/album/a3",
+    [c.img === shared, c.href, c.album]);
   r.frame(heardAt(14, { revision: 8 }));
   await settle();
   c = coverOf(r);
@@ -5154,7 +5205,7 @@ S.TestACoverThatFailsGivesWayToTheMarkAndOneLeftBehindChangesNothing = async () 
   await settle();
   old?.fire("error");
   let c = coverOf(r);
-  check("an error of the image the bar moved past leaves the current cover", !!old && c.src === "/api/library/artwork/local-b2?size=500" && c.linked && !c.mark, [!!old, c.src, c.mark]);
+  check("an error of the image the bar moved past leaves the current cover", !!old && c.src === "/api/library/artwork/local-b2?size=500" && c.href === null && !c.mark, [!!old, c.src, c.mark]);
   c.img?.fire("error");
   c = coverOf(r);
   check("the current image's error: the mark, with no image and no link", c.images === 0 && c.href === null && c.mark, [c.images, c.href, c.mark]);
@@ -5170,7 +5221,7 @@ S.TestThisBrowserShowsTheCoverOfTheTrackItTookFromTheBridge = async () => {
   r.el.metadata(200);
   await settle();
   let c = coverOf(r);
-  check("a queue this browser built: the queue's cover, linked to the track's album", c.src === "/cover/a" && c.href === "/album/q1" && c.linked, [c.src, c.href]);
+  check("a queue this browser built: the queue's cover, its title linked to the track's album", c.src === "/cover/a" && c.href === null && c.album === "/album/q1", [c.src, c.href, c.album]);
   // The bridge's queue taken, its rows each stating their album's cover.
   r.audio.take({ queue: [flac(3, { albumId: "b2", artworkMBID: "" })], index: 0, position: 0, playing: false }, false);
   await settle();
@@ -5179,7 +5230,7 @@ S.TestThisBrowserShowsTheCoverOfTheTrackItTookFromTheBridge = async () => {
   r.audio.take({ queue: [flac(2, { albumId: "b1", artworkMBID: "local-b1" })], index: 0, position: 0, playing: false }, false);
   await settle();
   c = coverOf(r);
-  check("a track handed over with a cover: its own over the queue's", c.src === "/api/library/artwork/local-b1?size=500" && c.href === "/album/b1" && !c.mark, [c.src, c.href]);
+  check("a track handed over with a cover: its own over the queue's, its title linked to its album", c.src === "/api/library/artwork/local-b1?size=500" && c.href === null && c.album === "/album/b1" && !c.mark, [c.src, c.href, c.album]);
 };
 
 // reloadedBar is reloaded's page with the shipped bar mounted over it, from
@@ -5233,7 +5284,7 @@ S.TestACoverThatFailedIsAskedForAgainOnceTheBarHasShownAnother = async () => {
   r.frame(heardAt(11, { revision: 8 }));
   await settle();
   c = coverOf(r);
-  check("A heard again after B: asked for afresh, linked, the mark gone", c.images === 1 && c.src === "/api/library/artwork/local-a1?size=500&v=v1" && c.linked && !c.mark,
+  check("A heard again after B: asked for afresh, the mark gone, the square holding no link", c.images === 1 && c.src === "/api/library/artwork/local-a1?size=500&v=v1" && c.href === null && !c.mark,
     [c.images, c.src, c.mark]);
 };
 
@@ -5270,8 +5321,8 @@ S.TestTheBridgesEntryTheCatalogNoLongerHoldsShowsTheMark = async () => {
   r.frame(heardAt(11, { revision: 4, length: 5 }));
   await settle();
   let c = coverOf(r);
-  check("first the covered entry: its image, linked to its album", c.images === 1 && c.src === "/api/library/artwork/local-a1?size=500&v=v1" && c.linked && c.href === "/album/a1",
-    [c.images, c.src, c.href]);
+  check("first the covered entry: its image, its title linked to its album", c.images === 1 && c.src === "/api/library/artwork/local-a1?size=500&v=v1" && c.href === null && c.album === "/album/a1",
+    [c.images, c.src, c.album]);
   const reads = r.s.gets(ROUTES.queue).length;
   r.frame(playing({ revision: 5, queueRev: 4, length: 5, selected: 15, track: { ...playing().track, entry: 15, path: "Gone/01 E.flac", title: "E", album: "Gone" },
     anchor: { ...playing().anchor, entry: 15 } }));
@@ -5304,12 +5355,875 @@ S.TestASwitchToThisBrowserShowsTheCoverOfTheTrackThatSurvives = async () => {
     return coverOf(r);
   };
   let c = await move({ tracks: [gone("x1"), { id: "x2", path: "Album/02.flac", track: flac(2, { albumId: "b1", artworkMBID: "local-b1" }) }], selected: 0, position: 30, playing: false });
-  check("the selected entry gone: the next survivor's own cover, linked to its album, never the queue's", c.src === "/api/library/artwork/local-b1?size=500" && c.href === "/album/b1" && !c.mark,
-    [c.src, c.href, c.mark]);
+  check("the selected entry gone: the next survivor's own cover, its title linked to its album, never the queue's", c.src === "/api/library/artwork/local-b1?size=500" && c.href === null && c.album === "/album/b1" && !c.mark,
+    [c.src, c.album, c.mark]);
   c = await move({ tracks: [gone("x3"), { id: "x4", path: "Album/04.flac", track: flac(4, { albumId: "b2", artworkMBID: "" }) }], selected: 0, position: 0, playing: false });
   check("a survivor whose album has no cover: the mark, never the queue's cover", c.images === 0 && c.mark, [c.images, c.src, c.mark]);
   c = await move({ tracks: [gone("x5"), gone("x6")], selected: 0, position: 0, playing: false });
   check("no entry survives: an empty strip, without the mark", c.images === 0 && !c.mark && r.audio.snapshot().track === null, [c.images, c.src, c.mark, r.audio.snapshot().track]);
+};
+
+// ---- CON025 PR 2: the bar's opener of Now Playing ----
+
+// media stands in for matchMedia: the window's width, whether any pointer is
+// coarse and whether the main one hovers, each set apart by the case (set); a
+// query, a list of conditions any of which matches, answers from them as it
+// is read, as a browser's does, and a change tells each list whose answer it
+// changed, and no other (CON025: a phone turned from 844px to 390px under a
+// finger still matches the one-row query, while 768px folds its Queue).
+function media(o = {}) {
+  const m = { width: 1440, coarse: false, hover: true, ...o };
+  const lists = [];
+  const holds = (c) => {
+    const w = /^\((max|min)-width: (\d+)px\)$/.exec(c);
+    if (w) return w[1] === "max" ? m.width <= Number(w[2]) : m.width >= Number(w[2]);
+    if (c === "(any-pointer: coarse)") return m.coarse;
+    if (c === "(hover: hover)") return m.hover;
+    throw new Error(`the media model answers no condition ${c}`);
+  };
+  const answer = (q) => q.split(",").some((c) => holds(c.trim()));
+  window.matchMedia = (q) => {
+    const l = { media: q, last: answer(q), listeners: [], get matches() { return answer(q); },
+      addEventListener(t, fn) { if (t === "change") l.listeners.push(fn); } };
+    lists.push(l);
+    return l;
+  };
+  m.set = (to) => {
+    Object.assign(m, to);
+    for (const l of lists) {
+      if (l.matches === l.last) continue;
+      l.last = l.matches;
+      for (const fn of l.listeners) fn({ matches: l.last, media: l.media });
+    }
+  };
+  return m;
+}
+
+S.TestTheBarsOpenerIsOneLinkToNow = async () => {
+  // A fine pointer from 769px first: the three zones, the opener over the cover alone.
+  const mq = media({ width: 1440 });
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  await settle();
+  const toNow = () => findAll(r.bar, (n) => n.tagName === "A" && n.getAttribute("href") === "/now");
+  const titleLinks = () => findAll(r.byClass("np-title"), (n) => n.tagName === "A");
+  const opener = toNow()[0] || null;
+  check("the bar holds one link to /now, a player link", toNow().length === 1 && opener.hasAttribute("data-route"), toNow().length);
+  check("not drawn on this browser's empty strip", opener?.hidden === true, opener?.hidden);
+  r.audio.playQueue([flac(1, { albumId: "q1" }), flac(2, { albumId: "q2" })], 0);
+  r.el.metadata(200);
+  await settle();
+  check("drawn with a track, named for it", opener?.hidden === false && opener?.getAttribute("aria-label") === "Now playing: «T1»", [opener?.hidden, opener?.getAttribute("aria-label")]);
+  check("the three zones: the title its album's link beside the opener, the cover holding none",
+    titleLinks().length === 1 && titleLinks()[0].getAttribute("href") === "/album/q1" && findAll(r.byClass("np-art"), (n) => n.tagName === "A").length === 0,
+    [titleLinks().map((a) => a.getAttribute("href")), findAll(r.byClass("np-art"), (n) => n.tagName === "A").length]);
+  mq.set({ width: 700 });
+  await settle();
+  const links = () => findAll(r.bar, (n) => n.tagName === "A");
+  check("one row: the opener the bar's one link, the title its words alone", links().length === 1 && links()[0] === opener && titleLinks().length === 0 &&
+    r.byClass("np-title").textContent === "T1", [links().map((a) => a.getAttribute("href")), r.byClass("np-title").textContent]);
+  r.audio.advance(1);
+  await settle();
+  check("the same element renamed with the track", toNow()[0] === opener && toNow().length === 1 && opener.getAttribute("aria-label") === "Now playing: «T2»",
+    opener?.getAttribute("aria-label"));
+  const asked = r.s.log.length;
+  const plays = r.el.plays.length;
+  const was = () => JSON.stringify([r.audio.snapshot().playing, r.audio.snapshot().index, r.el.paused, r.el.currentTime, r.out.view().output]);
+  const before = was();
+  opener?.fire("click");
+  await settle();
+  check("a press calls nothing of audio.js or output.js", r.s.log.length === asked && r.el.plays.length === plays && was() === before,
+    [r.s.log.slice(asked).map((e) => e.path), was(), before]);
+  // The bridge's player: the same opener, its entry's title the album's link.
+  r.audio.clearQueue();
+  await settle();
+  await r.out.pick("bridge");
+  r.s.on("GET", ROUTES.queue, async () => ({ body: { epoch: E1, readAt: 4, queueRev: 4, token: 2, selected: 11, entries: coveredQueue } }));
+  mq.set({ width: 1440 });
+  r.frame(heardAt(11, { revision: 4 }));
+  await settle();
+  check("the bridge's player: the same opener, named for its entry, the title its album's link, the cover holding none",
+    toNow()[0] === opener && toNow().length === 1 && opener.hidden === false && opener.getAttribute("aria-label") === "Now playing: «A»" &&
+    titleLinks()[0]?.getAttribute("href") === "/album/a1" && findAll(r.byClass("np-art"), (n) => n.tagName === "A").length === 0,
+    [opener?.hidden, opener?.getAttribute("aria-label"), titleLinks().map((a) => a.getAttribute("href"))]);
+  r.frame(pub({ revision: 5, queueRev: 4, length: 4, selected: 11 }));
+  await settle();
+  check("stopped with no entry heard: still drawn, named Now playing", opener?.hidden === false && opener?.getAttribute("aria-label") === "Now playing" &&
+    r.byClass("np-title").textContent === "Stopped", [opener?.hidden, opener?.getAttribute("aria-label"), r.byClass("np-title").textContent]);
+};
+
+// ---- CON025 PR 2: what a render keeps of the title, and where the focus goes ----
+
+// titleLink is the title's album link, where it is one.
+const titleLink = (r) => findAll(r.byClass("np-title"), (n) => n.tagName === "A")[0] || null;
+// shown is whether a browser lays the node out (the model's getClientRects).
+const shown = (n) => !!n && n.getClientRects().length > 0;
+// focusName says where the focus is, for a check's detail.
+const focusName = () => { const f = document.activeElement; return f === document.body ? "body" : [f?.tagName, f?.getAttribute?.("aria-label") || f?.getAttribute?.("href") || f?.textContent]; };
+// openerOf is the bar's link to /now.
+const openerOf = (r) => findAll(r.bar, (n) => n.tagName === "A" && n.getAttribute("href") === "/now")[0] || null;
+
+// nowRoutes is the page as a route or a swap of main leaves it for the bar: a
+// player view named for the route it renders, the bar told (syncNow) with the
+// focus where the case put it (route() moves it to its heading first, a swap
+// to its own), and what player.css draws on each page, which no script here
+// computes: on Now Playing every control and neither More nor the opener; on
+// another page the opener, and where the bar is one row (`row`) More, with
+// the row's folded controls behind it. The page's heading stands before the
+// view and outside it, taking the focus by its tabindex, as player.html draws
+// it.
+async function nowRoutes(r, { row, folds }) {
+  const np = await import(new URL("nowplaying.js", dirURL));
+  const heading = document.createElement("h1");
+  heading.setAttribute("id", "player-title");
+  heading.setAttribute("tabindex", "-1");
+  r.body.appendChild(heading);
+  const view = document.createElement("div");
+  view.setAttribute("id", "player-view");
+  r.body.appendChild(view);
+  return async (key) => {
+    const now = key === "now";
+    view.setAttribute("data-view", key);
+    for (const c of folds) c.folded = !now;
+    r.find("More controls").folded = now || !row;
+    openerOf(r).folded = now;
+    np.syncNow();
+    await settle();
+  };
+}
+
+S["TestTheAlbumLinkKeepsTheFocusAcrossPlaybackUpdates/ThisBrowser"] = async () => {
+  // The three zones a fine pointer keeps from 769px, the title its album's link.
+  media({ width: 1440 });
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  r.audio.playQueue([flac(1, { albumId: "q1" }), flac(2, { albumId: "q1" }), flac(3, { albumId: "q3" })], 0);
+  r.el.metadata(200);
+  await settle();
+  const a = titleLink(r);
+  a?.focus();
+  r.el.currentTime = 12;
+  r.el.fire("timeupdate");
+  await settle();
+  check("a timeupdate keeps the album's link and the focus on it", !!a && titleLink(r) === a && a.isConnected && document.activeElement === a,
+    [!!a, titleLink(r) === a, a?.isConnected, focusName()]);
+  r.audio.advance(1);
+  await settle();
+  check("the album's next track: the same link, its words the track's, the focus on it", titleLink(r) === a && a?.textContent === "T2" && document.activeElement === a,
+    [titleLink(r) === a, a?.textContent, focusName()]);
+  r.audio.advance(1);
+  await settle();
+  check("another album's track: the same link, moved to that album, the focus on it", titleLink(r) === a && a?.getAttribute("href") === "/album/q3" && document.activeElement === a,
+    [titleLink(r)?.getAttribute("href"), focusName()]);
+};
+
+S["TestTheAlbumLinkKeepsTheFocusAcrossPlaybackUpdates/TheBridgesPlayer"] = async () => {
+  media({ width: 1440 });
+  const r = await coveredBar();
+  r.frame(heardAt(11, { revision: 4 }));
+  await settle();
+  const a = titleLink(r);
+  a?.focus();
+  r.frame(heardAt(11, { revision: 5, anchor: { ...playing().anchor, entry: 11, seconds: 40 } }));
+  await settle();
+  check("a state that repaints the same album keeps its link and the focus on it", !!a && a.getAttribute("href") === "/album/a1" && titleLink(r) === a && a.isConnected && document.activeElement === a,
+    [a?.getAttribute("href"), titleLink(r) === a, a?.isConnected, focusName()]);
+  r.frame(heardAt(12, { revision: 6 }));
+  await settle();
+  check("the next entry, another album's: the same link, moved to it, the focus on it", titleLink(r) === a && a?.getAttribute("href") === "/album/a2" && a?.textContent === "B" && document.activeElement === a,
+    [titleLink(r)?.getAttribute("href"), a?.textContent, focusName()]);
+};
+
+S["TestTheFocusLeavesWhatTheBarFoldsOrHides/TheRowChanging"] = async () => {
+  // The three zones first: every control drawn, More not (player.css).
+  const mq = media({ width: 1440 });
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  r.audio.playQueue([flac(1, { albumId: "q1" })], 0);
+  r.el.metadata(200);
+  await settle();
+  const more = r.find("More controls");
+  const play = r.byClass("np-btn-play");
+  const folds = [r.find("Shuffle"), r.find("Previous"), r.find("Mute")];
+  // One row draws More and folds Shuffle, Previous and Mute behind it.
+  const row = async (one) => {
+    more.folded = !one;
+    for (const c of folds) c.folded = one;
+    mq.set({ width: one ? 700 : 1024 });
+    await settle();
+  };
+  await row(false);
+  titleLink(r)?.focus();
+  const linked = document.activeElement === titleLink(r) && !!titleLink(r);
+  await row(true);
+  check("one row: the focus on the album's link, now words under the opener, goes to the opener", linked && document.activeElement === openerOf(r) && shown(openerOf(r)),
+    [linked, focusName()]);
+  await row(false);
+  r.find("Shuffle").focus();
+  await row(true);
+  check("one row: the focus on Shuffle, which the row folds, goes to More", document.activeElement === more && shown(more), focusName());
+  await row(false);
+  check("the three zones: the focus on More, which they do not draw, goes to Play", document.activeElement === play && shown(play), focusName());
+};
+
+S["TestTheFocusLeavesWhatTheBarFoldsOrHides/LeavingNow"] = async () => {
+  // A phone, one row: the bridge's player playing, its queue read.
+  media({ width: 390, coarse: true, hover: false });
+  const r = await coveredBar();
+  r.frame(heardAt(11, { revision: 4 }));
+  await settle();
+  const more = r.find("More controls");
+  const queue = r.find("Queue");
+  const output = r.find("Output: the bridge's player");
+  const panel = findAll(r.body, (n) => n.attrs?.id === "np-queue")[0];
+  const menu = findAll(r.body, (n) => n.attrs?.id === "np-output-menu")[0];
+  const routeTo = await nowRoutes(r, { row: true, folds: [r.find("Shuffle"), r.find("Previous"), r.find("Stop"), queue, r.find("Mute")] });
+  await routeTo("now");
+  queue.click();
+  await settle();
+  const entry = findAll(panel, (n) => n.tagName === "BUTTON")[0] || null;
+  entry?.focus();
+  const inQueue = !!entry && !panel.hidden && document.activeElement === entry;
+  await routeTo("albums");
+  check("leaving Now Playing with the focus in its queue: the queue closed, the focus on More, which holds the folded Queue",
+    inQueue && panel.hidden && document.activeElement === more && shown(more), [inQueue, panel.hidden, focusName()]);
+  await routeTo("now");
+  const a = titleLink(r);
+  a?.focus();
+  await routeTo("albums");
+  check("leaving it with the focus on the album's link, words under the opener on the docked row: the focus on the opener",
+    !!a && document.activeElement === openerOf(r) && shown(openerOf(r)), [!!a, focusName()]);
+  output.click();
+  await settle();
+  const inMenu = !menu.hidden && menu.contains(document.activeElement);
+  await routeTo("now");
+  check("entering Now Playing with the focus in the output menu: the menu closed, the focus on Output", inMenu && menu.hidden && document.activeElement === output && shown(output),
+    [inMenu, menu.hidden, focusName()]);
+};
+
+S["TestTheFocusLeavesWhatTheBarFoldsOrHides/TheThreeZonesAndTheStripKeepTheirs"] = async () => {
+  // A fine pointer from 769px, this browser's empty strip on a box that offers its player.
+  media({ width: 1440 });
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  await settle();
+  const output = r.find("Output: this browser");
+  const menu = findAll(r.body, (n) => n.attrs?.id === "np-output-menu")[0];
+  const routeTo = await nowRoutes(r, { row: false, folds: [] });
+  output.focus();
+  await routeTo("now");
+  check("the strip: the focus on Output stays as Now Playing comes", document.activeElement === output, focusName());
+  output.click();
+  await settle();
+  const inMenu = !menu.hidden && menu.contains(document.activeElement);
+  await routeTo("albums");
+  check("the strip: the focus in the output menu, which closes, goes to Output", inMenu && menu.hidden && document.activeElement === output, [inMenu, menu.hidden, focusName()]);
+  r.audio.playQueue([flac(1, { albumId: "q1" })], 0);
+  r.el.metadata(200);
+  await settle();
+  r.find("Shuffle").focus();
+  await routeTo("now");
+  await routeTo("albums");
+  check("the three zones: the focus on Shuffle stays through Now Playing's entry and exit", document.activeElement === r.find("Shuffle"), focusName());
+  const a = titleLink(r);
+  a?.focus();
+  await routeTo("now");
+  await routeTo("albums");
+  check("the three zones: the album's link kept through both, the focus on it", !!a && titleLink(r) === a && document.activeElement === a, [!!a, titleLink(r) === a, focusName()]);
+};
+
+S["TestTheFocusLeavesWhatTheBarFoldsOrHides/ARotationUnderAFinger"] = async () => {
+  // A phone held sideways, 844px under a finger: the bar one row of its
+  // controls, the bridge's Queue in it; the bridge's player playing.
+  const mq = media({ width: 844, coarse: true, hover: false });
+  const r = await coveredBar();
+  r.frame(heardAt(11, { revision: 4 }));
+  await settle();
+  const more = r.find("More controls");
+  const queue = r.find("Queue");
+  const play = r.byClass("np-btn-play");
+  const seek = r.byClass("np-seek");
+  // What player.css draws as the phone turns, which no script here computes:
+  // up to 768px the row folds Queue behind More, and Now Playing draws no
+  // seek; from 769px the docked row folds the seek with the times.
+  const turn = async (width, onNow) => {
+    queue.folded = !onNow && width <= 768;
+    seek.folded = !onNow || width <= 768;
+    mq.set({ width });
+    await settle();
+  };
+  seek.folded = true;
+  queue.focus();
+  const onQueue = document.activeElement === queue;
+  await turn(390, false);
+  check("turned upright to 390px, the one-row query matching throughout: the focus on Queue, which the row folds, goes to More",
+    onQueue && document.activeElement === more && shown(more), [onQueue, focusName()]);
+  await turn(844, false);
+  const routeTo = await nowRoutes(r, { row: true, folds: [] });
+  seek.folded = false;
+  await routeTo("now");
+  seek.focus();
+  const onSeek = document.activeElement === seek;
+  await turn(390, true);
+  check("on Now Playing turned upright: the focus on the seek, which it no longer draws, goes to Play, shown and live",
+    onSeek && document.activeElement === play && shown(play) && !play.disabled, [onSeek, focusName(), play.disabled]);
+};
+
+S["TestTheFocusLeavesWhatTheBarFoldsOrHides/APlayItCannotTakeIsPassedOver"] = async () => {
+  // A narrow window under a mouse, the bar one row; the bridge's player chosen
+  // with its queue empty, so the engine offers no play.
+  const mq = media({ width: 700 });
+  store.set(OUTPUT_KEY, "bridge");
+  const r = await barPage({ latest: pub({ revision: 3 }) });
+  r.out.subscribe(() => {});
+  await settle();
+  const more = r.find("More controls");
+  const play = r.byClass("np-btn-play");
+  const output = r.find("Output: the bridge's player");
+  more.focus();
+  const onMore = document.activeElement === more;
+  play.focus();
+  check("the disabled Play takes no focus, as a browser's does not", play.disabled && document.activeElement === more, [play.disabled, focusName()]);
+  // Widened past 768px: the three zones, which draw no More.
+  more.folded = true;
+  mq.set({ width: 1024 });
+  await settle();
+  check("widened past 768px: the focus on More, which the three zones do not draw, passes the disabled Play for Output",
+    onMore && document.activeElement === output && shown(output) && !output.disabled, [onMore, focusName()]);
+};
+
+S["TestTheFocusLeavesWhatTheBarFoldsOrHides/TheBridgeStoppingTurnsTheAlbumsLinkToWords"] = async () => {
+  // Now Playing on a phone, the bridge's player playing an entry of its album.
+  media({ width: 390, coarse: true, hover: false });
+  const r = await coveredBar();
+  r.frame(heardAt(11, { revision: 4 }));
+  await settle();
+  const routeTo = await nowRoutes(r, { row: true, folds: [r.find("Shuffle"), r.find("Previous"), r.find("Stop"), r.find("Queue"), r.find("Mute")] });
+  await routeTo("now");
+  const a = titleLink(r);
+  a?.focus();
+  const linked = !!a && document.activeElement === a;
+  // Another controller stops it: no entry heard, four queued.
+  r.frame(pub({ revision: 5, queueRev: 4, length: 4, selected: 11 }));
+  await settle();
+  const play = r.byClass("np-btn-play");
+  check("the bridge stopped by another controller: its album's link, now the words Stopped, leaves the focus on Play, shown and live",
+    linked && !titleLink(r) && r.byClass("np-title").textContent === "Stopped" && document.activeElement === play && shown(play) && !play.disabled,
+    [linked, r.byClass("np-title").textContent, focusName(), play.disabled]);
+};
+
+S["TestTheFocusLeavesWhatTheBarFoldsOrHides/ATrackWithNoAlbumTurnsItsLinkToWords"] = async () => {
+  // The three zones a fine pointer keeps from 769px, the title its album's link.
+  media({ width: 1440 });
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  r.audio.playQueue([flac(1, { albumId: "q1" }), flac(2)], 0);
+  r.el.metadata(200);
+  await settle();
+  const a = titleLink(r);
+  a?.focus();
+  const linked = !!a && document.activeElement === a;
+  r.audio.advance(1);
+  await settle();
+  const opener = openerOf(r);
+  check("this browser's next track, a row with no album: its link, now its words, leaves the focus on the opener over the cover, shown",
+    linked && !titleLink(r) && r.byClass("np-title").textContent === "T2" && document.activeElement === opener && shown(opener),
+    [linked, r.byClass("np-title").textContent, focusName()]);
+};
+
+S["TestTheFocusLeavesWhatTheBarFoldsOrHides/AWidthBetweenTheBreakpoints"] = async () => {
+  // A finger's window 769px wide: the one row player.css gives a coarse
+  // pointer from 769px, More drawn; this browser playing.
+  const mq = media({ width: 769, coarse: true, hover: false });
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  r.audio.playQueue([flac(1, { albumId: "q1" })], 0);
+  r.el.metadata(200);
+  await settle();
+  const more = r.find("More controls");
+  const play = r.byClass("np-btn-play");
+  more.focus();
+  const onMore = document.activeElement === more;
+  // Zoomed to 768.5px: neither 768px's rules nor the coarse block from 769px
+  // hold, so More is not drawn, and only the 769px condition changes.
+  more.folded = true;
+  mq.set({ width: 768.5 });
+  await settle();
+  check("a finger's window zoomed from 769px to 768.5px, between the breakpoints: the focus on More, no longer drawn, goes to Play",
+    onMore && document.activeElement === play && shown(play), [onMore, focusName()]);
+};
+
+S["TestTheFocusLeavesWhatTheBarFoldsOrHides/AMainPointerThatNoLongerHovers"] = async () => {
+  // The three zones a mouse keeps from 769px, the volume drawn while the main
+  // pointer hovers; this browser playing.
+  const mq = media({ width: 1440 });
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  r.audio.playQueue([flac(1, { albumId: "q1" })], 0);
+  r.el.metadata(200);
+  await settle();
+  r.find("More controls").folded = true;
+  const vol = r.byClass("np-vol");
+  const play = r.byClass("np-btn-play");
+  vol.focus();
+  const onVolume = document.activeElement === vol;
+  // The main pointer no longer hovers, the width and the pointers as they
+  // were: `(hover: none)` hides the volume, and the hover alone changes.
+  vol.folded = true;
+  mq.set({ hover: false });
+  await settle();
+  check("the main pointer no longer hovering, no other condition changed: the focus on the volume, which hover: none hides, goes to Play",
+    onVolume && document.activeElement === play && shown(play), [onVolume, focusName()]);
+};
+
+// The open queue holds the focus (CON025): Queue puts it on the panel's first
+// live control, or on the panel itself (its tabindex) where none is; a
+// revision of the queue keeps it inside, on the panel itself where it takes
+// out the entry or disables the action that held it (never another entry's
+// control); Escape from what holds it closes the panel, the focus on Queue;
+// the focus leaving it closes it, as the output menu's does; and the two never
+// stand open together. Each step starts from the panels closed by a click
+// outside, so no check reads what an earlier one left.
+S.TestTheOpenQueueHoldsTheFocus = async () => {
+  // Now Playing on a 320px phone, the panel over its own Queue button: the
+  // bridge's player playing, its four entries read.
+  media({ width: 320, coarse: true, hover: false });
+  const r = await coveredBar();
+  r.frame(heardAt(11, { revision: 4 }));
+  await settle();
+  const queue = r.find("Queue");
+  const output = r.find("Output: the bridge's player");
+  const panel = findAll(r.body, (n) => n.attrs?.id === "np-queue")[0];
+  const menu = findAll(r.body, (n) => n.attrs?.id === "np-output-menu")[0];
+  const routeTo = await nowRoutes(r, { row: true, folds: [r.find("Shuffle"), r.find("Previous"), r.find("Stop"), queue, r.find("Mute")] });
+  await routeTo("now");
+  const buttons = () => findAll(panel, (n) => n.tagName === "BUTTON");
+  const firstLive = () => buttons().find((b) => !b.disabled) || null;
+  const inside = () => !panel.hidden && panel.contains(document.activeElement);
+  // Escape as a keyboard sends it: to the element that holds the focus,
+  // bubbling.
+  const escape = async () => { document.activeElement.fire("keydown", { key: "Escape" }); await settle(); };
+  // open closes what stands open (a click outside closes both panels), then
+  // presses Queue with the focus on it, as Enter does; it answers whether the
+  // panel opened.
+  const open = async () => {
+    r.body.fire("click");
+    queue.focus();
+    queue.click();
+    await settle();
+    return !panel.hidden;
+  };
+  let opened = await open();
+  const first = document.activeElement;
+  check("Queue opened: the focus on its first entry, inside the panel over the button", opened && first === firstLive() && first?.classList.contains("np-queue-title"),
+    [opened, focusName()]);
+  let was = inside();
+  await escape();
+  check("Escape from the entry that holds the focus closes the panel, the focus back on Queue", was && panel.hidden && document.activeElement === queue,
+    [was, panel.hidden, focusName()]);
+  opened = await open();
+  const held = document.activeElement;
+  was = inside();
+  // The entry holding the focus removed by the queue's next revision, which
+  // tells the panel as it leaves (the model's removeChild, as the test browser does):
+  // drawn first from the queue it had, its pick waiting, then without it.
+  r.s.on("GET", ROUTES.queue, async () => ({ body: { epoch: E1, readAt: 5, queueRev: 5, token: 3, selected: 12, entries: coveredQueue.slice(1) } }));
+  r.frame(heardAt(12, { revision: 5, queueRev: 5, length: 3 }));
+  await settle();
+  check("its focused entry removed by the queue's next revision: the panel open, the focus on the panel itself, never on another entry's control or the covered Queue",
+    was && !panel.hidden && !held.isConnected && buttons().length === 6 && document.activeElement === panel,
+    [was, panel.hidden, held.isConnected, buttons().length, focusName()]);
+  // A hold: the engine takes no action but Stop, so every entry's is
+  // disabled; from a live entry's control, which the focus is on again.
+  firstLive()?.focus();
+  was = inside() && document.activeElement !== panel;
+  r.frame(heardAt(12, { revision: 6, queueRev: 5, length: 3, hold: "check", commands: ["stop"] }));
+  await settle();
+  check("a revision that disables every action of its entries: the focus on the panel itself, which takes it by its tabindex",
+    was && !panel.hidden && buttons().length > 0 && buttons().every((b) => b.disabled) && document.activeElement === panel && panel.getAttribute("tabindex") === "-1",
+    [was, panel.hidden, buttons().map((b) => b.disabled), focusName(), panel.getAttribute("tabindex")]);
+  was = !panel.hidden && document.activeElement === panel;
+  await escape();
+  check("Escape from the panel itself closes it, the focus back on Queue", was && panel.hidden && document.activeElement === queue, [was, panel.hidden, focusName()]);
+  // The queue emptied: opened, it has nothing but the panel to hold the focus.
+  r.s.on("GET", ROUTES.queue, async () => ({ body: { epoch: E1, readAt: 7, queueRev: 7, token: 4, selected: 0, entries: [] } }));
+  r.frame(pub({ revision: 7, queueRev: 7, length: 0 }));
+  await settle();
+  opened = await open();
+  check("an empty queue opened: the focus on the panel itself", opened && buttons().length === 0 && document.activeElement === panel, [opened, buttons().length, focusName()]);
+  // Its entries back: the focus leaving the panel closes it.
+  r.s.on("GET", ROUTES.queue, async () => ({ body: { epoch: E1, readAt: 8, queueRev: 8, token: 5, selected: 11, entries: coveredQueue } }));
+  r.frame(heardAt(11, { revision: 8, queueRev: 8 }));
+  await settle();
+  opened = await open();
+  const [one, two] = buttons().filter((b) => b.classList.contains("np-queue-title"));
+  two?.focus();
+  panel.fire("focusout", { target: one, relatedTarget: two });
+  await settle();
+  check("the focus moving between its entries leaves it open", opened && !panel.hidden && document.activeElement === two, [opened, panel.hidden, focusName()]);
+  output.focus();
+  panel.fire("focusout", { target: two, relatedTarget: output });
+  await settle();
+  check("the focus leaving it (Tab past its last entry, Shift+Tab out) closes it, its aria-expanded false",
+    panel.hidden && queue.getAttribute("aria-expanded") === "false" && document.activeElement === output, [panel.hidden, queue.getAttribute("aria-expanded"), focusName()]);
+  opened = await open();
+  let prevented = false;
+  queue.fire("mousedown", { preventDefault() { prevented = true; } });
+  // A browser moves the focus to the button it presses, unless the press is
+  // prevented, and the panel hears it leave.
+  if (!prevented) {
+    const from = document.activeElement;
+    queue.focus();
+    panel.fire("focusout", { target: from, relatedTarget: queue });
+    await settle();
+  }
+  queue.click();
+  await settle();
+  check("a press of Queue while it is open closes it once, taking no focus on the way, the focus back on Queue",
+    opened && prevented && panel.hidden && document.activeElement === queue, [opened, prevented, panel.hidden, focusName()]);
+  opened = await open();
+  output.click();
+  await settle();
+  check("the output menu opened beside the open queue: the queue closed, its aria-expanded false",
+    opened && !menu.hidden && panel.hidden && queue.getAttribute("aria-expanded") === "false", [opened, menu.hidden, panel.hidden, queue.getAttribute("aria-expanded")]);
+  r.body.fire("click");
+  output.click();
+  await settle();
+  const menuOpen = !menu.hidden;
+  queue.click();
+  await settle();
+  check("the queue opened beside the open menu: the menu closed, its aria-expanded false, the focus in the queue",
+    menuOpen && !panel.hidden && menu.hidden && output.getAttribute("aria-expanded") === "false" && panel.contains(document.activeElement),
+    [menuOpen, panel.hidden, menu.hidden, output.getAttribute("aria-expanded"), focusName()]);
+};
+
+// A redraw of the open queue keeps the focus on the action of the entry that
+// held it, found by the entry's id, never by its row (CON025): another
+// controller appends an entry and removes the first while the queue is read
+// again, the read held, then answered with the entry a row up; Enter on what
+// holds the focus then removes that entry.
+S.TestTheOpenQueuesFocusStaysOnItsEntryAcrossARedraw = async () => {
+  media({ width: 320, coarse: true, hover: false });
+  const r = await coveredBar();
+  const [A, B, C, D] = coveredQueue;
+  r.s.on("GET", ROUTES.queue, async () => ({ body: { epoch: E1, readAt: 4, queueRev: 4, token: 2, selected: 12, entries: [A, B, C] } }));
+  r.frame(heardAt(12, { revision: 4, length: 3 }));
+  await settle();
+  const queue = r.find("Queue");
+  const panel = findAll(r.body, (n) => n.attrs?.id === "np-queue")[0];
+  const routeTo = await nowRoutes(r, { row: true, folds: [r.find("Shuffle"), r.find("Previous"), r.find("Stop"), queue, r.find("Mute")] });
+  await routeTo("now");
+  queue.focus();
+  queue.click();
+  await settle();
+  const removeOf = (t) => findAll(panel, (n) => n.tagName === "BUTTON" && n.getAttribute("aria-label") === `Remove ${t} from the bridge's queue`)[0] || null;
+  const picks = () => findAll(panel, (n) => n.tagName === "BUTTON" && n.classList.contains("np-queue-title"));
+  removeOf("C")?.focus();
+  const onC = !panel.hidden && !!removeOf("C") && document.activeElement === removeOf("C");
+  const g = gate();
+  r.s.on("GET", ROUTES.queue, async () => { await g.p; return { body: { epoch: E1, readAt: 6, queueRev: 6, token: 3, selected: 12, entries: [B, C, D] } }; });
+  r.frame(heardAt(12, { revision: 5, queueRev: 5, length: 4 }));
+  await settle();
+  check("another controller's append while the queue is read again: C's Remove, drawn again, keeps the focus, every entry's pick waiting",
+    onC && !panel.hidden && picks().length === 3 && picks().every((b) => b.disabled) && document.activeElement === removeOf("C"),
+    [onC, panel.hidden, picks().map((b) => b.disabled), focusName()]);
+  r.frame(heardAt(12, { revision: 6, queueRev: 6, length: 3 }));
+  await settle();
+  check("its removal of the first entry, the read still held: C's Remove keeps the focus", !panel.hidden && document.activeElement === removeOf("C"), focusName());
+  g.open();
+  await settle();
+  const rows = findAll(panel, (n) => n.tagName === "LI");
+  check("the read answered, the first entry gone and D after C: C's Remove, now the second row's, keeps the focus",
+    rows.length === 3 && !!rows[1] && rows[1].contains(document.activeElement) && document.activeElement === removeOf("C"), [rows.length, focusName()]);
+  r.s.on("POST", ROUTES.remove, async (e) => answer(recOf(e, { kind: "delete" }), heardAt(12, { revision: 7, queueRev: 7, length: 2 })));
+  document.activeElement.click();
+  await settle();
+  const removals = r.s.posts(ROUTES.remove).map((e) => e.body.entry);
+  check("Enter on it asks the bridge to remove C, by C's id", JSON.stringify(removals) === JSON.stringify([C.id]), [removals, r.s.posts().map((e) => e.path)]);
+};
+
+// sharedControls runs app.js's own setDisabled and its publication on window,
+// and the listener that ends its claims on the document, cut from the shipped
+// app.js by the case's test (the harness's last argument), so the bar's
+// controls disable and give the focus back as the console's do, never by
+// ui.js's plain assignment; it answers whether the helper was published.
+// pageRig runs it (`controls`) once the page's document exists.
+async function sharedControls() {
+  if (!controlsScript) return false;
+  const fs = await import("node:fs");
+  const vm = await import("node:vm");
+  vm.runInThisContext(fs.readFileSync(controlsScript, "utf8"), { filename: "app-controls.js" });
+  return typeof window.BridgeControls?.setDisabled === "function";
+}
+
+S["TestADisabledControlHandsItsFocusOn/APlayTheEngineNoLongerTakes"] = async () => {
+  // Now Playing on a phone: the bridge's player chosen and stopped, one entry
+  // queued, so the engine offers its play.
+  media({ width: 390, coarse: true, hover: false });
+  store.set(OUTPUT_KEY, "bridge");
+  const r = await barPage({ latest: pub({ revision: 3, queueRev: 3, length: 1 }), controls: true });
+  const wired = r.wired;
+  r.out.subscribe(() => {});
+  await settle();
+  const play = r.byClass("np-btn-play");
+  const output = r.find("Output: the bridge's player");
+  const routeTo = await nowRoutes(r, { row: true, folds: [r.find("Shuffle"), r.find("Previous"), r.find("Stop"), r.find("Queue"), r.find("Mute")] });
+  await routeTo("now");
+  const heading = document.getElementById("player-title");
+  play.focus();
+  const onPlay = wired && !play.disabled && document.activeElement === play;
+  // Another controller removes the entry: the engine offers no play.
+  r.frame(pub({ revision: 4, queueRev: 4, length: 0 }));
+  await settle();
+  check("another controller empties the queue: Play, disabled under the focus, hands it to Output, shown and live",
+    onPlay && play.disabled && document.activeElement === output && shown(output) && !output.disabled, [wired, onPlay, play.disabled, focusName()]);
+  // An entry back, then removed again, Output given no box: the heading.
+  r.frame(pub({ revision: 5, queueRev: 5, length: 1 }));
+  await settle();
+  check("an entry back: Play, live again, takes nothing, the focus staying on Output", !play.disabled && document.activeElement === output, focusName());
+  play.focus();
+  const again = !play.disabled && document.activeElement === play;
+  output.folded = true;
+  r.frame(pub({ revision: 6, queueRev: 6, length: 0 }));
+  await settle();
+  check("emptied again where Output has no box: Now Playing's heading takes the focus", again && play.disabled && document.activeElement === heading,
+    [again, play.disabled, focusName()]);
+  output.folded = false;
+};
+
+S["TestADisabledControlHandsItsFocusOn/ASwitchUnderWayLeavesItToSetDisabled"] = async () => {
+  // The three zones a fine pointer keeps from 769px, which draw no More; the
+  // bridge's player playing, its Play (named Pause) focused.
+  media({ width: 1440 });
+  store.set(OUTPUT_KEY, "bridge");
+  const r = await barPage({ latest: playing({ revision: 3 }), controls: true });
+  const wired = r.wired;
+  r.out.subscribe(() => {});
+  await settle();
+  r.find("More controls").folded = true;
+  const play = r.byClass("np-btn-play");
+  play.focus();
+  const onPlay = wired && !play.disabled && document.activeElement === play;
+  // A switch to this browser, its barrier held: the bridge's commands wait.
+  const g = gate();
+  const handover = { tracks: [{ id: "x1", path: "Album/01.flac", track: flac(1) }], selected: 0, position: 0, playing: false };
+  r.s.on("POST", ROUTES.switchOut, async (e) => { await g.p; return answer(recOf(e, { kind: "switch-out", silence: 5, handover }), pub({ revision: 5, silent: true })); });
+  const p = r.out.pick("browser");
+  await settle();
+  check("a switch under way disables Play, whose focus is left to setDisabled, not handed on",
+    onPlay && play.disabled && document.activeElement === document.body && play.dataset.refocus === "1", [wired, onPlay, play.disabled, focusName(), play.dataset.refocus]);
+  g.open();
+  await p;
+  await settle();
+  check("the switch done, this browser's track taken: Play live again, setDisabled gives it the focus back",
+    r.out.view().output === "browser" && !play.disabled && document.activeElement === play && shown(play), [r.out.view().output, play.disabled, focusName()]);
+};
+
+// ---- What becomes of a claim a switch leaves (CON025) ----
+//
+// setDisabled's claim on a control an output's switch disables stands until
+// the focus lands anywhere (app.js's endRefocusClaims, run on the page's
+// document) or the switch's phase ends: the bar then gives the focus to the
+// control where it is live again, else hands it on by its chain, clearing the
+// claim even where nothing takes it. Each case starts its switch by the
+// output's own pick (a start by program: the menu's pick leaves the focus on
+// Output, ThroughTheMenuNoneIsMade), the bar in the three zones.
+
+// claimedBySwitch opens the bar on the bridge's player in st, on `page` (a
+// player route, or none for an operator page), focuses `label`'s control, and
+// starts a switch to this browser that `answer` answers once land() lets it go.
+async function claimedBySwitch(st, label, answer, page = "now") {
+  media({ width: 1440 });
+  store.set(OUTPUT_KEY, "bridge");
+  const r = await barPage({ latest: st, controls: true });
+  r.out.subscribe(() => {});
+  await settle();
+  r.find("More controls").folded = true;
+  if (page) await (await nowRoutes(r, { row: false, folds: [] }))(page);
+  const c = label === "Play" ? r.byClass("np-btn-play") : r.find(label);
+  c?.focus();
+  const on = r.wired && !!c && document.activeElement === c;
+  const g = gate();
+  r.s.on("POST", ROUTES.switchOut, async (e) => { await g.p; return answer(e); });
+  void r.out.pick("browser");
+  await settle();
+  const claimed = on && c.disabled && document.activeElement === document.body && c.dataset.refocus === "1";
+  return { r, c, claimed, output: r.find("Output: the bridge's player"), land: async () => { g.open(); await settle(); } };
+}
+
+S["TestTheBarSettlesTheClaimASwitchLeaves/ARefusedSwitchLeavesPlayDisabled"] = async () => {
+  const { r, c: play, claimed, output, land } = await claimedBySwitch(playing({ revision: 3, length: 1 }), "Play", () => refusal("bad_json", null, 400, "a JSON body is required"));
+  // Another controller empties the bridge's queue while the switch runs.
+  r.frame(pub({ revision: 4, queueRev: 4, length: 0 }));
+  await settle();
+  await land();
+  check("the switch refused, back on the bridge with Play disabled: the bar hands Play's focus to Output",
+    claimed && r.out.view().output === "bridge" && play.disabled && document.activeElement === output, [claimed, r.out.view().output, play.disabled, focusName()]);
+  r.frame(pub({ revision: 5, queueRev: 5, length: 1 }));
+  await settle();
+  check("an entry queued again: Play, live again, takes nothing, the focus staying on Output", !play.disabled && document.activeElement === output, focusName());
+};
+
+S["TestTheBarSettlesTheClaimASwitchLeaves/ThroughTheMenuNoneIsMade"] = async () => {
+  media({ width: 1440 });
+  store.set(OUTPUT_KEY, "bridge");
+  const r = await barPage({ latest: playing({ revision: 3, length: 1 }), controls: true });
+  r.out.subscribe(() => {});
+  await settle();
+  await (await nowRoutes(r, { row: false, folds: [] }))("now");
+  const play = r.byClass("np-btn-play");
+  const output = r.find("Output: the bridge's player");
+  const g = gate();
+  r.s.on("POST", ROUTES.switchOut, async () => { await g.p; return refusal("bad_json", null, 400, "a JSON body is required"); });
+  output.focus();
+  output.click();
+  const pick = findAll(document.getElementById("np-output-menu"), (n) => n.tagName === "BUTTON" && n.textContent === "This browser")[0];
+  pick?.focus();
+  pick?.click();
+  await settle();
+  r.frame(pub({ revision: 4, queueRev: 4, length: 0 }));
+  await settle();
+  const running = r.s.posts(ROUTES.switchOut).length === 1 && document.activeElement === output;
+  g.open();
+  await settle();
+  check("This browser picked from the menu, the switch refused with Play disabled: Output keeps the focus and Play holds no claim",
+    running && r.wired && r.out.view().output === "bridge" && play.disabled && document.activeElement === output && !("refocus" in play.dataset),
+    [running, r.out.view().output, play.disabled, focusName(), play.dataset.refocus]);
+};
+
+S["TestTheBarSettlesTheClaimASwitchLeaves/APlayThatTakesItsBoxAsTheSwitchLands"] = async () => {
+  // The bridge stopped with two queued and none heard: the bar is empty, and
+  // once this browser is the output player.css hides its transport
+  // (.npbar-empty[data-output="browser"] .np-center), until the queue taken
+  // gives it a track.
+  const handover = { tracks: [{ id: "x1", path: "Album/01.flac", track: flac(1) }, { id: "x2", path: "Album/02.flac", track: flac(2) }], selected: 0, position: 0, playing: false };
+  const { r, c: play, claimed, land } = await claimedBySwitch(pub({ revision: 3, queueRev: 3, length: 2 }), "Play",
+    (e) => answer(recOf(e, { kind: "switch-out", silence: 5, handover }), pub({ revision: 5, silent: true })));
+  Object.defineProperty(r.byClass("np-center"), "folded", { get: () => r.bar.classList.contains("npbar-empty") && r.bar.dataset.output === "browser" });
+  const empty = r.bar.classList.contains("npbar-empty");
+  await land();
+  check("the empty bar's Play, given back while this browser's empty bar hides it and shown once the queue is taken: it has the focus",
+    claimed && empty && r.out.view().output === "browser" && !r.bar.classList.contains("npbar-empty") && !play.disabled && document.activeElement === play && shown(play),
+    [claimed, empty, r.out.view().output, r.bar.className, play.disabled, focusName()]);
+};
+
+S["TestTheBarSettlesTheClaimASwitchLeaves/AnAnswerLostLeavesPlayDisabled"] = async () => {
+  const handover = { tracks: [{ id: "x1", path: "Album/01.flac", track: flac(1) }], selected: 0, position: 0, playing: false };
+  const { r, c: play, claimed, output, land } = await claimedBySwitch(playing({ revision: 3, length: 1 }), "Play", () => "lost");
+  const held = gate();
+  r.s.on("GET", ROUTES.operation, async (e) => { await held.p; return readBackOf(e, { handover }); });
+  r.frame(pub({ revision: 4, queueRev: 4, length: 0 }));
+  await settle();
+  await land();
+  check("the switch's answer lost, its record read back and held, Play disabled: as the switch's phase ends the bar hands Play's focus to Output",
+    claimed && r.out.view().phase === PHASE.unconfirmed && play.disabled && document.activeElement === output, [claimed, r.out.view().phase, play.disabled, focusName()]);
+  held.open();
+  await settle();
+  check("the record read back done, this browser the output, Play live: the focus stays on Output",
+    r.out.view().output === "browser" && !play.disabled && document.activeElement === output, [r.out.view().output, play.disabled, focusName()]);
+};
+
+// aStopClaimAsThePlayerGoes: the bridge's Stop focused as a switch starts,
+// which is refused for no player offered, this browser's queue empty, so the
+// bar hides whole; then the player offered again by a newer revision's frame,
+// the bridge's player picked, its Stop live. It says the focus after each.
+async function aStopClaimAsThePlayerGoes(page) {
+  const { r, c: stop, claimed, land } = await claimedBySwitch(playing({ revision: 3 }), "Stop", () => refusal("player_not_offered", null, 409, "no player"), page);
+  await land();
+  const hid = { gone: claimed && r.bar.hidden === true && !("refocus" in stop.dataset), at: document.activeElement };
+  r.frame(playing({ revision: 6 }));
+  await settle();
+  await r.out.pick("bridge");
+  r.frame(playing({ revision: 7 }));
+  await settle();
+  return { hid, back: !r.bar.hidden && shown(stop) && !stop.disabled, at: document.activeElement, heading: document.getElementById("player-title") };
+}
+
+S["TestTheBarSettlesTheClaimASwitchLeaves/OnAnOperatorPage"] = async () => {
+  const { hid, back, at, heading } = await aStopClaimAsThePlayerGoes(null);
+  check("an operator page, which has no heading for it: the bar hidden whole, the claim cleared, the focus left on the body",
+    !heading && hid.gone && hid.at === document.body, [!!heading, hid.gone, hid.at === document.body]);
+  check("the player offered again, the bridge's Stop live again: it takes nothing, the focus staying on the body", back && at === document.body, [back, focusName()]);
+};
+
+S["TestTheBarSettlesTheClaimASwitchLeaves/OnAPlayerPageOffNow"] = async () => {
+  const { hid, back, at, heading } = await aStopClaimAsThePlayerGoes("albums");
+  check("the albums: the bar hidden whole, the claim cleared, the page's heading takes the focus",
+    !!heading && hid.gone && hid.at === heading, [!!heading, hid.gone, hid.at?.tagName]);
+  check("the player offered again, the bridge's Stop live again: it takes nothing, the focus staying on the heading", back && at === heading, [back, focusName()]);
+};
+
+// Where the whole bar hides on a player page, Now Playing or another, the
+// page's heading takes the focus (CON025): a box that offers no player, this
+// browser's track ended by the lock screen's Stop, which empties its queue (a
+// queue's own end pauses and keeps the track).
+S.TestNowPlayingsHeadingTakesTheFocusWhenTheBarHides = async () => {
+  media({ width: 390, coarse: true, hover: false });
+  const r = await barPage({ noFrame: true });
+  r.s.on("GET", ROUTES.now, async () => ({ status: 409, body: { error: "player_not_offered", message: "no player" } }));
+  await r.out.sampleNow();
+  await settle();
+  r.audio.playQueue([flac(1, { albumId: "q1" })], 0);
+  r.el.metadata(200);
+  await settle();
+  const routeTo = await nowRoutes(r, { row: true, folds: [r.find("Shuffle"), r.find("Previous"), r.find("Mute")] });
+  await routeTo("now");
+  const heading = document.getElementById("player-title");
+  const a = titleLink(r);
+  a?.focus();
+  const linked = r.out.view().notOffered && !!a && document.activeElement === a && typeof session.handlers.stop === "function";
+  session.handlers.stop();
+  await settle();
+  check("no player offered, Now Playing's album link focused: the lock screen's Stop hides the bar, the focus on the page's heading",
+    linked && r.bar.hidden === true && r.audio.snapshot().track === null && document.activeElement === heading,
+    [linked, r.bar.hidden, r.audio.snapshot().track, focusName()]);
+  r.audio.playQueue([flac(1, { albumId: "q1" })], 0);
+  r.el.metadata(200);
+  await settle();
+  await routeTo("albums");
+  const opener = openerOf(r);
+  opener?.focus();
+  const onOpener = !!opener && document.activeElement === opener;
+  session.handlers.stop();
+  await settle();
+  check("on the albums the bar hides with the focus on its opener: their heading takes it", onOpener && r.bar.hidden === true && document.activeElement === heading,
+    [onOpener, r.bar.hidden, focusName()]);
+};
+
+S.TestTheOneRowTitleIsLeftToTheOpenersName = async () => {
+  const mq = media({ width: 390, coarse: true, hover: false });
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  r.audio.playQueue([flac(1, { albumId: "q1" })], 0);
+  r.el.metadata(200);
+  await settle();
+  const title = r.byClass("np-title");
+  check("one row: the title, which the opener over it names, is out of the accessibility tree",
+    title.getAttribute("aria-hidden") === "true" && openerOf(r)?.getAttribute("aria-label") === "Now playing: «T1»", [title.getAttribute("aria-hidden"), openerOf(r)?.getAttribute("aria-label")]);
+  mq.set({ width: 1440, coarse: false, hover: true });
+  await settle();
+  check("the three zones: the title, its album's link, is read", title.getAttribute("aria-hidden") === null && !!titleLink(r), [title.getAttribute("aria-hidden"), !!titleLink(r)]);
+  mq.set({ width: 390, coarse: true, hover: false });
+  r.audio.clearQueue();
+  await settle();
+  await r.out.pick("bridge");
+  r.frame(pub({ revision: 5, queueRev: 4, length: 2, selected: 11 }));
+  await settle();
+  check("one row, the bridge stopped: its words, which the opener does not name, are read", title.textContent === "Stopped" && title.getAttribute("aria-hidden") === null &&
+    openerOf(r)?.getAttribute("aria-label") === "Now playing", [title.textContent, title.getAttribute("aria-hidden"), openerOf(r)?.getAttribute("aria-label")]);
+};
+
+S.TestABrowserRowsAlbumJoinsItsArtistUnderTheTitle = async () => {
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  // One row naming its album, as the bridge's rows do; the catalog's rows name none.
+  r.audio.playQueue([flac(1, { artist: "Ada Fields", album: "First Light" }), flac(2, { artist: "Ada Fields" })], 0);
+  r.el.metadata(200);
+  await settle();
+  check("a row that names its album: its artist and its album under the title", r.byClass("np-sub").textContent === "Ada Fields — First Light", r.byClass("np-sub").textContent);
+  r.audio.advance(1);
+  await settle();
+  check("a row that names none: its artist alone", r.byClass("np-sub").textContent === "Ada Fields", r.byClass("np-sub").textContent);
 };
 
 S.TestTheMenuSaysWhatTheBridgesPlayerDoesNotDoAndItsControlsNameIt = async () => {
