@@ -443,17 +443,21 @@ func TestTheJrMacaronsRefusalsAreClausesOfTheirOwn(t *testing.T) {
 		}
 		clauses[c.BitRates[0]] = c.clause
 	}
-	for rate, words := range map[int][]string{
-		11289600: {"refused DSD256: submission 2026-12-06 (", "705.6 kHz refused on all three attempts"},
-		22579200: {"refused DSD512: submission 2026-12-06 (", "no DSD512 attempt", "requested 1411.2 kHz", "negotiated 384 kHz"},
+	for _, want := range []struct {
+		rate  int
+		words []string
+	}{
+		{11289600, []string{"refused DSD256: submission 2026-12-06 (", "705.6 kHz refused on all three attempts"}},
+		{22579200, []string{"refused DSD512: submission 2026-12-06 (", "no DSD512 attempt", "requested 1411.2 kHz", "negotiated 384 kHz"}},
 	} {
-		c, ok := clauses[rate]
+		c, ok := clauses[want.rate]
 		if !ok {
-			t.Errorf("no clause of its own refuses %s", dsdName(rate))
+			t.Errorf("no clause of its own refuses %s", dsdName(want.rate))
+			continue
 		}
-		for _, w := range words {
-			if ok && !strings.Contains(c, w) {
-				t.Errorf("the clause refusing %s, %q, does not say %q", dsdName(rate), c, w)
+		for _, w := range want.words {
+			if !strings.Contains(c, w) {
+				t.Errorf("the clause refusing %s, %q, does not say %q", dsdName(want.rate), c, w)
 			}
 		}
 	}
