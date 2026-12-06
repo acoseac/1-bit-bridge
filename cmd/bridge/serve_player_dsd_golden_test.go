@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -159,7 +160,7 @@ func TestEachKindOfDACsWholeResponseIsItsGolden(t *testing.T) {
 				}
 			}
 			path := filepath.Join(dsdGoldenDir, c.name+".json")
-			if os.Getenv(writeDSDGoldens) != "" {
+			if optIn(writeDSDGoldens) != "" {
 				if err := os.WriteFile(path, body, 0o644); err != nil {
 					t.Fatal(err)
 				}
@@ -258,7 +259,7 @@ func TestEachChoiceAnswerShapeIsItsGolden(t *testing.T) {
 				}
 			}
 			path := filepath.Join(dsdGoldenDir, "choice_"+c.name+".json")
-			if os.Getenv(writeDSDGoldens) != "" {
+			if optIn(writeDSDGoldens) != "" {
 				if err := os.WriteFile(path, doc, 0o644); err != nil {
 					t.Fatal(err)
 				}
@@ -282,6 +283,12 @@ func TestEachChoiceAnswerShapeIsItsGolden(t *testing.T) {
 // BRIDGE_EXPORT_IOS_FIXTURES, after the manifest's and the API's exporters
 // (-p=1), whose fixtures-info.json it adds its records to.
 func TestExportIOSBridgeDSDFixtures(t *testing.T) {
+	exportIOSBridgeDSDFixtures(t, optIn("BRIDGE_EXPORT_IOS_FIXTURES"))
+}
+
+// exportIOSBridgeDSDFixtures builds the fixtures and their records, and
+// publishes them into dir unless dir is "".
+func exportIOSBridgeDSDFixtures(t *testing.T, dir string) {
 	document := api.OutputsResponse{Outputs: []api.OutputInfo{}}
 	records := []map[string]any{}
 	for i, c := range dsdGoldenCases(t) {
@@ -325,7 +332,7 @@ func TestExportIOSBridgeDSDFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := os.Getenv("BRIDGE_EXPORT_IOS_FIXTURES")
+	t.Logf("built %d DAC records and %d choice records", len(records), len(choiceRecords))
 	if dir == "" {
 		return
 	}
@@ -357,11 +364,39 @@ func TestExportIOSBridgeDSDFixtures(t *testing.T) {
 
 // TestIOSBridgeDSDFixturesWithoutProvenance: a source archive's run, with no
 // export directory, no Git and no HEAD, still builds every kind through the
-// real route.
+// real route, and writes nothing into the export directory the suite holds.
 func TestIOSBridgeDSDFixturesWithoutProvenance(t *testing.T) {
-	t.Setenv("BRIDGE_EXPORT_IOS_FIXTURES", "")
+	dir, saved := t.TempDir(), maps.Clone(bridgeOptIns)
+	if err := os.WriteFile(filepath.Join(dir, "fixtures-info.json"), []byte(`{"bridgeCommit": "b1181-seed"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { bridgeOptIns = saved })
+	bridgeOptIns["BRIDGE_EXPORT_IOS_FIXTURES"] = dir
 	t.Setenv("BRIDGE_FIXTURE_COMMIT", "")
 	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), "missing.git"))
 	t.Setenv("PATH", t.TempDir())
-	TestExportIOSBridgeDSDFixtures(t)
+	before := treeOf(t, dir)
+	exportIOSBridgeDSDFixtures(t, "")
+	if changed := changedPaths(before, treeOf(t, dir)); len(changed) > 0 {
+		t.Errorf("no-provenance export changed %q", changed)
+	}
+}
+
+// TestOptInPrecedence pins optIn's order: a value the test set, "" included,
+// before the one the suite holds.
+func TestOptInPrecedence(t *testing.T) {
+	const name = "BRIDGE_EXPORT_IOS_FIXTURES"
+	saved := maps.Clone(bridgeOptIns)
+	t.Cleanup(func() { bridgeOptIns = saved })
+	bridgeOptIns[name] = "held"
+	t.Setenv(name, "")
+	os.Unsetenv(name)
+	for i, c := range [][3]string{{"fallback", "", "held"}, {"empty local override", "", ""}, {"nonempty local override", "local", "local"}} {
+		if i > 0 {
+			t.Setenv(name, c[1])
+		}
+		if got := optIn(name); got != c[2] {
+			t.Errorf("%s: optIn answered %q, want %q", c[0], got, c[2])
+		}
+	}
 }

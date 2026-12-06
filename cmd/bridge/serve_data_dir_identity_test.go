@@ -865,7 +865,7 @@ func TestTheEndOfARefusalCallsBackOnlyTheDataDirHoldingItsIdentity(t *testing.T)
 // away, and the config names `bridge`: serve refuses it, and makes nothing.
 func TestServeRefusesTheDataDirInAnotherCaseOnACaseInsensitiveVolume(t *testing.T) {
 	const env = "BRIDGE_TEST_CASE_INSENSITIVE_DIR"
-	root := os.Getenv(env)
+	root := optIn(env)
 	if root == "" {
 		t.Skip("set " + env + " to a directory on a volume that folds case, whose own name the folder above it compares with case, to run this")
 	}
@@ -889,6 +889,9 @@ func TestServeRefusesTheDataDirInAnotherCaseOnACaseInsensitiveVolume(t *testing.
 	configured := filepath.Join(folder, "bridge")
 	writeIdentityConfig(t, cfg, lib, configured)
 	requireServeRefuses(t, cfg, folder, "the data directory "+configured+" held this bridge's database")
+	if _, err := os.Lstat(folder); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("serve made %s again: %v", folder, err)
+	}
 }
 
 // serveWithOpts runs serve with opts, as bootServe runs it from a command

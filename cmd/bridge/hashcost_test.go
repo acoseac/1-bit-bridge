@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -31,6 +33,13 @@ import (
 // The shipped cost is unchanged: adminauth.TestShippedHashCostIsUnchanged pins
 // it, and TestNoProductionCodeLowersTheHashCost sweeps every non-test file to
 // make sure nothing outside a suite calls this.
+//
+// Past those returns, before any fixture is made, it unsets every BRIDGE_
+// variable the process inherited (sweepBridgeEnv): a fixture's config takes
+// a shell's BRIDGE_DATA_DIR over its own dataDir, and a restore then writes
+// the database of the installation that names (backlog B1181). A dispatch
+// above keeps what its parent gave it, a test sets its own with t.Setenv, and
+// an opt-in a test reads is kept for it (optIn).
 //
 // No test here opens /dev/snd or reads the box's own /proc or /sys: the
 // pcm-test harness's tests drive a fake device, the output and DAC binding
@@ -74,6 +83,10 @@ func TestMain(m *testing.M) {
 	}
 	if os.Getenv(stuckCheckEnv) != "" {
 		os.Exit(runStuckCheck())
+	}
+	if err := sweepBridgeEnv(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 	adminauth.SetTestHashCost(bcrypt.MinCost)
 	trees, treesDir, err := emptyHostTrees()
@@ -124,6 +137,51 @@ func TestMain(m *testing.M) {
 		code = 1
 	}
 	os.Exit(code)
+}
+
+// bridgeOptIns holds, from the suite's start, the value of each BRIDGE_
+// variable a test of this package reads as its opt-in (the iOS fixtures'
+// export, the DSD goldens' rewrite, a volume that folds case), which
+// sweepBridgeEnv unsets with every other BRIDGE_ name.
+var bridgeOptIns = map[string]string{"BRIDGE_EXPORT_IOS_FIXTURES": "", writeDSDGoldens: "", "BRIDGE_TEST_CASE_INSENSITIVE_DIR": ""}
+
+// sweepBridgeEnv unsets each variable whose name starts with BRIDGE_ as this
+// host compares names (hostName), keeping an opt-in's value in bridgeOptIns;
+// its error names the variable it could not unset, never its value.
+func sweepBridgeEnv() error {
+	for _, kv := range os.Environ() {
+		name, value, _ := strings.Cut(kv, "=")
+		if !strings.HasPrefix(hostName(name), "BRIDGE_") {
+			continue
+		}
+		if _, ok := bridgeOptIns[hostName(name)]; ok {
+			bridgeOptIns[hostName(name)] = value
+		}
+		if err := os.Unsetenv(name); err != nil {
+			return fmt.Errorf("the suite could not unset %s, which it inherited: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// hostName is name as this host compares environment names: as it is, and
+// on Windows, which compares them without regard to case, upper-cased.
+func hostName(name string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToUpper(name)
+	}
+	return name
+}
+
+// optIn is the value of name, one of bridgeOptIns, for a test of this
+// package: what the test set itself, "" included, else what the suite
+// inherited. It asks name of the environment either way, once m.Run has
+// started, so the test cache keys a run on it.
+func optIn(name string) string {
+	if v, ok := os.LookupEnv(name); ok {
+		return v
+	}
+	return bridgeOptIns[name]
 }
 
 // emptyHostTrees makes the two empty directories the suite reads in place
