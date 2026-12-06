@@ -311,8 +311,8 @@ func TestDeezerOffAsksDeezerNothingAndStillFetchesCovers(t *testing.T) {
 	if fileExists(ArtistImagePath(artworkDir, switchArtistMBID)) {
 		t.Error("a portrait was cached with Deezer off")
 	}
-	if e.deezerNegCache.Len() != 0 {
-		t.Error("the artist was negative-cached although Deezer was never asked")
+	if refusedPortrait(e, switchArtistMBID, "Artist") {
+		t.Error("the lookup was recorded as an answer or a failure although Deezer was never asked")
 	}
 	if got := rec.Lines("artist image"); len(got) != 0 {
 		t.Errorf("a portrait Deezer was not asked for was logged:\n%s", strings.Join(got, "\n"))

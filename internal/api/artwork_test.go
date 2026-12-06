@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/auth"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/enrich"
+	"github.com/acoseac/1-bit-bridge/internal/enrichgate"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
 
@@ -97,20 +99,19 @@ func TestArtistImageWhilePortraitDeferred(t *testing.T) {
 	var enrichOn, deezerOn, fault atomic.Bool
 	enrichOn.Store(true)
 	deezerOn.Store(true)
-	var base string
+	var hs *httptest.Server
 	serve := func() {
 		provider := manifest.NewProvider(store, manifest.NewScanner([]string{lib}, store, artDir))
 		srv := New(&config.Config{LibraryRoots: []string{lib}, ListenAddress: ":7788", LibraryName: "T"}, tokens, provider, "fp").
 			WithArtworkDirs(fakeArtworkDirs{dir: artDir}).WithMBIDProbe(faultyDeferred{provider, &fault}).
 			WithEnrichmentEnabled(enrichOn.Load).WithDeezerEnabled(deezerOn.Load)
-		hs := httptest.NewServer(srv.Handler())
+		hs = httptest.NewServer(srv.Handler())
 		t.Cleanup(hs.Close)
-		base = hs.URL
 	}
 	serve()
 	ask := func(path string) (int, string, []byte) {
 		t.Helper()
-		resp := authedGET(t, base+path, token)
+		resp := authedGET(t, hs.URL+path, token)
 		defer resp.Body.Close()
 		body, _ := io.ReadAll(resp.Body)
 		var e ErrorResponse
@@ -142,7 +143,7 @@ func TestArtistImageWhilePortraitDeferred(t *testing.T) {
 	fault.Store(false)
 	want("an unknown artist", "/v1/artist-image/dddddddd-9999-4999-8999-999999999999", http.StatusNotFound, "not_found")
 	want("an album cover's miss", "/v1/artwork/"+cover, http.StatusNotFound, "no_image")
-	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	at := time.Now()
 	if err := store.RecordPortraitAnswer(ctx, answered, "a", false, at); err != nil {
 		t.Fatal(err)
 	}
@@ -153,6 +154,7 @@ func TestArtistImageWhilePortraitDeferred(t *testing.T) {
 			t.Fatal(err)
 		}
 		if failure == 3 {
+			hs.Close()
 			_ = store.Close()
 			if store, err = manifest.OpenStore(dbPath); err != nil {
 				t.Fatal(err)
@@ -173,6 +175,161 @@ func TestArtistImageWhilePortraitDeferred(t *testing.T) {
 	if status, _, body := ask(image); status != http.StatusOK || !bytes.Equal(body, jpeg) {
 		t.Errorf("the portrait once fetched: %d %q, want 200 and its bytes, whatever the switches", status, body)
 	}
+}
+
+// TestPortraitMixedFailures: one count of failures in a row for each artist
+// and name, whatever each failure is, through the enricher's lookups and the
+// route: four 503s then a body that is no image end the name at the fifth;
+// four such bodies then a 503 leave it five failures in and due later; five
+// 503s leave it so too, and its sixth lookup, after a restart, fetches the
+// portrait. An artist's miss is 202 pending with Retry-After while a name of
+// its has failed fewer than five times, and no_image with no Retry-After once
+// none has (backlog B761).
+func TestPortraitMixedFailures(t *testing.T) {
+	ctx := context.Background()
+	jpeg := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0xB7, 0x61}
+	const (
+		ended   = "dddddddd-6666-4666-8666-666666666666"
+		later   = "dddddddd-7777-4777-8777-777777777777"
+		fetched = "dddddddd-8888-4888-8888-888888888888"
+		paired  = "dddddddd-9999-4999-8999-999999999999"
+	)
+	var mu sync.Mutex
+	script := map[string][]string{"ended": {"busy", "busy", "busy", "busy", "html"}, "later": {"html", "html", "html", "html", "busy", "jpeg"},
+		"fetched": {"busy", "busy", "busy", "busy", "busy", "jpeg"}, "first": {"busy"}, "second": {"busy"}}
+	searches, images := map[string]int{}, map[string]int{}
+	dz := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		name := r.URL.Query().Get("q")
+		if r.URL.Path == "/pic" {
+			images[name]++
+			if r.URL.Query().Get("b") == "jpeg" {
+				_, _ = w.Write(jpeg)
+			} else {
+				_, _ = io.WriteString(w, "<html>no picture</html>")
+			}
+			return
+		}
+		searches[name]++
+		how := script[name][0]
+		if len(script[name]) > 1 {
+			script[name] = script[name][1:]
+		}
+		if how == "busy" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprintf(w, `{"data":[{"id":1,"name":%q,"picture_xl":"http://%s/pic?q=%s&b=%s"}]}`, name, r.Host, name, how)
+	}))
+	t.Cleanup(dz.Close)
+	dir := t.TempDir()
+	artDir, dbPath := filepath.Join(dir, "artwork"), filepath.Join(dir, "bridge.db")
+	if err := os.MkdirAll(artDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var now atomic.Int64
+	now.Store(time.Now().UnixNano())
+	clock := func() time.Time { return time.Unix(0, now.Load()) }
+	tokens, err := auth.OpenStore(filepath.Join(dir, "tokens.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := tokens.Mint("phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := func() bool { return true }
+	var store *manifest.Store
+	var e *enrich.Enricher
+	var hs *httptest.Server
+	open := func() {
+		s, err := manifest.OpenStoreWithClockForTest(dbPath, clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		dc := enrich.NewDeezerClient(dz.URL, "t", nil, enrichgate.Deezer(on, on))
+		dc.SetAllowedImageHostsForTest([]string{"127.0.0.1"})
+		e = enrich.NewEnricher(s, nil, nil, dc, artDir)
+		e.DeezerMinInterval = 0
+		e.SetClockForTest(clock)
+		provider := manifest.NewProvider(s, manifest.NewScanner([]string{dir}, s, artDir))
+		h := httptest.NewServer(New(&config.Config{LibraryRoots: []string{dir}, ListenAddress: ":7788", LibraryName: "T"}, tokens, provider, "fp").
+			WithArtworkDirs(fakeArtworkDirs{dir: artDir}).WithMBIDProbe(provider).WithEnrichmentEnabled(on).WithDeezerEnabled(on).Handler())
+		t.Cleanup(h.Close)
+		store, hs = s, h
+	}
+	open()
+	bind := func(path, mbid, name string) {
+		tr := manifest.Track{Path: path, Size: 1, ModTime: time.Unix(1_700_000_000, 0), Artist: "A", ArtistMBID: mbid}
+		if err := store.UpsertTrack(ctx, &tr); err != nil {
+			t.Fatal(err)
+		}
+		tr.DeferPortrait(mbid, manifest.PortraitName{Name: name, Key: name})
+		if err := store.MarkEnriched(ctx, &tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(what, mbid string, status int, code string) {
+		t.Helper()
+		resp := authedGET(t, hs.URL+"/v1/artist-image/"+mbid, token)
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		var er ErrorResponse
+		_ = json.Unmarshal(body, &er)
+		retry := map[bool]string{true: "30"}[status == http.StatusAccepted]
+		if resp.StatusCode != status || resp.Header.Get("Retry-After") != retry || (status == http.StatusOK) != bytes.Equal(body, jpeg) ||
+			status != http.StatusOK && er.Error != code {
+			t.Errorf("%s: GET %s = %d %q, Retry-After %q; want %d %s, Retry-After %q", what, mbid, resp.StatusCode, body,
+				resp.Header.Get("Retry-After"), status, code, retry)
+		}
+	}
+	turn := func() {
+		now.Add(int64(7 * time.Hour))
+		e.TurnForTest(ctx)
+	}
+	for _, b := range [][2]string{{ended, "ended"}, {later, "later"}, {fetched, "fetched"}, {paired, "first"}} {
+		bind(b[1]+"/1.flac", b[0], b[1])
+	}
+	for wait := 1; wait <= 4; wait++ {
+		turn()
+		for _, mbid := range []string{ended, later, fetched, paired} {
+			want(fmt.Sprintf("wait %d", wait), mbid, http.StatusAccepted, "pending")
+		}
+	}
+	turn()
+	want("four 503s then no image", ended, http.StatusNotFound, "no_image")
+	want("four bodies that are no image then a 503", later, http.StatusNotFound, "no_image")
+	want("five 503s alone", fetched, http.StatusNotFound, "no_image")
+	bind("second/1.flac", paired, "second")
+	want("five 503s on one name while the other has none", paired, http.StatusAccepted, "pending")
+	for _, c := range []struct {
+		mbid, key string
+		ends      bool
+	}{{ended, "ended", true}, {later, "later", false}, {fetched, "fetched", false}} {
+		if a, err := store.PortraitAttemptOf(ctx, c.mbid, c.key); err != nil || a.Failures != 5 || a.Terminal != c.ends || !c.ends && !a.NextAt.After(clock()) {
+			t.Errorf("%s at its fifth failure: %+v (err %v), want ended %v, else due later", c.key, a, err, c.ends)
+		}
+	}
+	hs.Close()
+	_ = store.Close()
+	open()
+	turn()
+	want("the sixth lookup of five 503s, after a restart", fetched, http.StatusOK, "")
+	want("the sixth lookup of a name due later", later, http.StatusOK, "")
+	want("an ended name", ended, http.StatusNotFound, "no_image")
+	want("one name at six, the other at one", paired, http.StatusAccepted, "pending")
+	mu.Lock()
+	counts := fmt.Sprint(searches["ended"], images["ended"], searches["later"], images["later"], searches["fetched"], images["fetched"])
+	mu.Unlock()
+	if counts != "5 1 6 5 6 1" {
+		t.Errorf("searches and pictures (ended, later, fetched): %s, want 5 1 6 5 6 1", counts)
+	}
+	for range 4 {
+		turn()
+	}
+	want("five 503s on both names", paired, http.StatusNotFound, "no_image")
 }
 
 // decodeErrorCode reads the stable machine-readable `error` field off a

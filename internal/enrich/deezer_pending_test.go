@@ -1,6 +1,7 @@
 package enrich
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
@@ -26,6 +27,7 @@ import (
 const (
 	rigArtist = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 	rigOther  = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+	rigThird  = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
 )
 
 type portraitRig struct {
@@ -76,7 +78,7 @@ func newPortraitRig(t *testing.T) *portraitRig {
 				select {
 				case <-hold:
 				case <-req.Context().Done():
-					return
+					panic(http.ErrAbortHandler)
 				}
 			}
 			how = r.next(req.URL.Query().Get("q"))
@@ -86,12 +88,28 @@ func newPortraitRig(t *testing.T) *portraitRig {
 			fmt.Fprint(w, `{"data":[]}`)
 		case "busy":
 			w.WriteHeader(http.StatusServiceUnavailable)
+		case "notfound":
+			w.WriteHeader(http.StatusNotFound)
 		case "searchaway", "imageaway/pic":
 			http.Redirect(w, req, awayURL, http.StatusFound)
 		case "jpeg/pic":
 			_, _ = w.Write(switchJPEG)
 		case "notimage/pic":
 			fmt.Fprint(w, "<html>no picture</html>")
+		case "emptyimage/pic":
+		case "envelope":
+			fmt.Fprintf(w, `{"error":{"type":"Exception","message":"Quota limit exceeded","code":4},"data":[{"id":1,"name":%q,"picture_xl":%q}]}`,
+				req.URL.Query().Get("q"), u.srv.URL+"/pic?b=jpeg/pic")
+		case "nodata":
+			fmt.Fprint(w, `{"total":0}`)
+		case "nulldata":
+			fmt.Fprint(w, `{"data":null}`)
+		case "shortsearch": // a body cut short of the length its header declares
+			w.Header().Set("Content-Length", "4096")
+			fmt.Fprint(w, `{"data":[]}`)
+		case "shortimage/pic":
+			w.Header().Set("Content-Length", "4096")
+			_, _ = w.Write(switchJPEG)
 		default:
 			fmt.Fprintf(w, `{"data":[{"id":1,"name":%q,"picture_xl":%q}]}`, req.URL.Query().Get("q"),
 				u.srv.URL+"/pic?b="+url.QueryEscape(how+"/pic"))
@@ -127,9 +145,10 @@ func (r *portraitRig) holding() chan struct{} {
 	return r.hold
 }
 
-// open opens the store and builds an enricher over it with empty caches.
+// open opens the store and builds an enricher over it with empty caches, the
+// two on the rig's clock.
 func (r *portraitRig) open() {
-	store, err := manifest.OpenStore(r.dbPath)
+	store, err := manifest.OpenStoreWithClockForTest(r.dbPath, r.clock)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -140,9 +159,18 @@ func (r *portraitRig) open() {
 		NewCoverArtClient(r.mb.srv.URL, "t", nil, onSwitches), deezer, r.art)
 	tuneForTest(e)
 	e.WithDeezerEnabled(r.deezerOn.Load).WithAcousticFallback(r.acoustic)
-	e.SetClockForTest(func() time.Time { return time.Unix(0, r.now.Load()) })
+	e.SetClockForTest(r.clock)
 	e.PortraitPageLimit = r.pageLimit
 	r.store, r.e = store, e
+}
+
+func (r *portraitRig) clock() time.Time { return time.Unix(0, r.now.Load()) }
+
+// holdSearches makes every Deezer search wait for hold, or nil for none.
+func (r *portraitRig) holdSearches(hold chan struct{}) {
+	r.mu.Lock()
+	r.hold = hold
+	r.mu.Unlock()
 }
 
 // reopen closes the store and opens it again under a new enricher: a restart.
@@ -192,6 +220,19 @@ func (r *portraitRig) searches() []string {
 }
 
 func (r *portraitRig) images() int { return r.deezer.count() - len(r.searches()) }
+
+// rescanner returns what a rescan does each time path's file changes: the
+// row stored again, unenriched, with its artist tag.
+func (r *portraitRig) rescanner(path, artist string) func() {
+	var gen int64
+	return func() {
+		gen++
+		tr := manifest.Track{Path: path, Size: 1 + gen, ModTime: time.Unix(1_700_000_000+gen, 0), Artist: artist, Album: "Album"}
+		if err := r.store.UpsertTrack(context.Background(), &tr); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+}
 
 func (r *portraitRig) portrait(mbid string) bool { return fileExists(ArtistImagePath(r.art, mbid)) }
 
@@ -293,8 +334,8 @@ func TestBlankPortraitNameLeavesValidNameEligible(t *testing.T) {
 // artist's portrait, one page a turn. Four lookups fail on a picture that is
 // no image and the fifth on a redirect the client refuses, each due when it
 // is asked; that stops the name for good, across a restart and whatever
-// asks: the ordinary pass of a requeued sibling and the deferred turn alike.
-// The refused host is never contacted.
+// automatic work asks: the ordinary pass of a sibling whose file changed and
+// the deferred turn alike. The refused host is never contacted.
 func TestPortraitRetryBudgetSurvivesSiblingRestart(t *testing.T) {
 	for _, leg := range []string{"search_redirect", "image_redirect"} {
 		t.Run(leg, func(t *testing.T) {
@@ -308,11 +349,7 @@ func TestPortraitRetryBudgetSurvivesSiblingRestart(t *testing.T) {
 			r.deezerOn.Store(true)
 			last := map[string]string{"search_redirect": "searchaway", "image_redirect": "imageaway"}[leg]
 			r.answer("Sibling", "notimage", "notimage", "notimage", "notimage", last, "busy")
-			requeue := func() {
-				if _, err := r.store.ResetEnrichedByArtistMBIDs(context.Background(), []string{rigArtist}); err != nil {
-					t.Fatal(err)
-				}
-			}
+			requeue := r.rescanner("S/1.flac", "sibling")
 			for attempt := 1; attempt <= 5; attempt++ {
 				r.advance(7 * time.Hour)
 				if attempt%2 == 1 {
@@ -354,6 +391,11 @@ func TestDeferredPortraitOutcomes(t *testing.T) {
 	}
 	t.Run("cached", func(t *testing.T) {
 		r := refused(t)
+		for _, p := range []string{"A/1.flac", "A/2.flac"} {
+			if mbid, names := r.claim(p); mbid != rigArtist || !slices.Equal(names, []string{"Name A"}) {
+				t.Fatalf("before the portrait is there, %s waits by %q for %q, want Name A for its artist", p, names, mbid)
+			}
+		}
 		if err := os.WriteFile(ArtistImagePath(r.art, rigArtist), switchJPEG, 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -382,19 +424,17 @@ func TestDeferredPortraitOutcomes(t *testing.T) {
 		r.track("A/3.flac", "name a", "Album")
 		r.turn()
 		r.reopen()
-		if _, err := r.store.ResetEnrichedByArtistMBIDs(context.Background(), []string{rigArtist}); err != nil {
-			t.Fatal(err)
-		}
+		r.rescanner("A/1.flac", "name a")()
 		r.advance(7 * time.Hour)
 		r.turn()
 		r.turn()
 		if got := r.searches(); len(got) != 1 {
 			t.Fatalf("terminal name searched again: %q", got)
 		}
-		for _, p := range []string{"A/1.flac", "A/2.flac", "A/3.flac"} {
-			if _, names := r.claim(p); names != nil {
-				t.Errorf("%s still waits by %q after Deezer had no portrait", p, names)
-			}
+		ctx := context.Background()
+		a, err := r.store.PortraitAttemptOf(ctx, rigArtist, artistNameKey("Name A"))
+		if deferred, derr := r.store.ArtistMBIDPortraitDeferred(ctx, rigArtist); err != nil || derr != nil || !a.Terminal || deferred {
+			t.Errorf("after Deezer had no portrait: account %+v (%v), deferred %v (%v); want the name ended", a, err, deferred, derr)
 		}
 	})
 	t.Run("transient", func(t *testing.T) {
@@ -427,29 +467,34 @@ func TestDeferredPortraitOutcomes(t *testing.T) {
 	t.Run("cancel", func(t *testing.T) {
 		// Retry missing hands the rows to the ordinary pass, whose lookup a
 		// shutdown cancels at Deezer: neither row is stamped, and each keeps
-		// its lookup with no attempt spent.
+		// its lookup with no attempt spent. What lets the turn go is in place
+		// before it starts, and each phase fails within a bound of its own.
 		r := refused(t)
 		r.answer("Name A", "jpeg")
 		if _, err := r.store.ResetEnrichedByArtistMBIDs(context.Background(), []string{rigArtist}); err != nil {
 			t.Fatal(err)
 		}
-		hold := make(chan struct{})
-		r.mu.Lock()
-		r.hold = hold
-		r.mu.Unlock()
+		hold, done := make(chan struct{}), make(chan struct{})
 		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan struct{})
+		release := sync.OnceFunc(func() { r.holdSearches(nil); close(hold) })
+		t.Cleanup(func() {
+			cancel()
+			release()
+			select {
+			case <-done:
+			case <-time.After(enricherWaitBound):
+				t.Error("cleanup: the turn did not end once cancelled and let go")
+			}
+		})
+		r.holdSearches(hold)
 		go func() {
 			defer close(done)
 			r.e.turn(ctx)
 		}()
-		waitFor(t, func() bool { return r.deezer.count() == 1 }, "the lookup to be held at Deezer")
+		waitFor(t, func() bool { return r.deezer.count() == 1 }, "the lookup to reach Deezer")
 		cancel()
-		<-done
-		r.mu.Lock()
-		r.hold = nil
-		r.mu.Unlock()
-		close(hold)
+		within(t, done, "the cancelled turn did not end while Deezer held its lookup")
+		release()
 		a, err := r.store.PortraitAttemptOf(context.Background(), rigArtist, artistNameKey("Name A"))
 		for _, p := range []string{"A/1.flac", "A/2.flac"} {
 			if _, names := r.claim(p); names == nil || err != nil || a.Failures != 0 {
@@ -471,7 +516,7 @@ func TestDeferredPortraitOutcomes(t *testing.T) {
 		r.answer("Name A", "none")
 		r.answer("Name A Duo", "busy")
 		r.turn()
-		if _, names := r.claim("A/1.flac"); !slices.Equal(names, []string{"Name A Duo"}) {
+		if _, names := r.claim("A/1.flac"); !slices.Contains(names, "Name A Duo") {
 			t.Fatalf("other name cleared pending query: %q", names)
 		}
 	})
@@ -535,4 +580,290 @@ func TestDeferredPortraitOutcomes(t *testing.T) {
 			}
 		}
 	})
+}
+
+// within waits for c to close, failing as what once enricherWaitBound passes.
+func within(t *testing.T, c <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-c:
+	case <-time.After(enricherWaitBound):
+		t.Fatal(what)
+	}
+}
+
+// TestPortraitIncompleteAnswer: a fifth failure in a row that is an answer
+// Deezer did not complete (an error envelope beside usable data, no data
+// array, a null one, a search or a picture cut short of its declared length)
+// only backs the name off: no picture is asked after a search that failed,
+// the claim stays, the count is five and the name not ended, nothing is
+// asked before its deadline or cached in part, and the sixth lookup fetches
+// the portrait. A complete answer still ends the name: no match, a 404 and
+// an empty picture at once, a body that is no image at the fifth (backlog
+// B761).
+func TestPortraitIncompleteAnswer(t *testing.T) {
+	for _, c := range []struct {
+		name, answer string
+		prior        int
+		ends         bool
+	}{
+		{"error", "envelope", 4, false}, {"missing", "nodata", 4, false}, {"null", "nulldata", 4, false},
+		{"short_search", "shortsearch", 4, false}, {"short_image", "shortimage", 4, false},
+		{"clean_miss", "none", 0, true}, {"not_found", "notfound", 0, true}, {"empty_image", "emptyimage", 0, true},
+		{"invalid_image", "notimage", 4, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newPortraitRig(t)
+			r.artists["name a"] = [2]string{rigArtist, "Name A"}
+			r.track("A/1.flac", "name a", "Album")
+			r.turn()
+			r.deezerOn.Store(true)
+			r.answer("Name A", append(slices.Repeat([]string{"busy"}, c.prior), c.answer, "jpeg")...)
+			for range c.prior + 1 {
+				r.advance(7 * time.Hour)
+				r.turn()
+			}
+			images := map[string]int{"shortimage": 1, "emptyimage": 1, "notimage": 1}[c.answer]
+			if got := r.images(); got != images {
+				t.Fatalf("%d picture request(s) after searching %q, want %d", got, r.searches(), images)
+			}
+			a, err := r.store.PortraitAttemptOf(context.Background(), rigArtist, artistNameKey("Name A"))
+			if err != nil || a.Terminal != c.ends {
+				t.Fatalf("the name ended %v at %d failure(s) (err %v), want %v", a.Terminal, a.Failures, err, c.ends)
+			}
+			if c.ends {
+				r.advance(7 * time.Hour)
+				if r.turn(); len(r.searches()) != c.prior+1 {
+					t.Errorf("an ended name was asked again: %q", r.searches())
+				}
+				return
+			}
+			_, names := r.claim("A/1.flac")
+			if due := r.clock().Add(16 * time.Minute); !slices.Equal(names, []string{"Name A"}) || a.Failures != 5 || !a.NextAt.Equal(due) {
+				t.Fatalf("waits by %q with %+v, want its claim, five failures and %v", names, a, due)
+			}
+			r.advance(16*time.Minute - time.Nanosecond)
+			r.turn()
+			if len(r.searches()) != 5 || r.portrait(rigArtist) || fileExists(ArtistImagePathByName(r.art, "Name A")) {
+				t.Fatalf("before its deadline: searched %q, portrait cached %v", r.searches(), r.portrait(rigArtist))
+			}
+			r.advance(time.Nanosecond)
+			r.turn()
+			if got, err := os.ReadFile(ArtistImagePath(r.art, rigArtist)); err != nil || !bytes.Equal(got, switchJPEG) || len(r.searches()) != 6 {
+				t.Errorf("at its deadline: searched %q, portrait %q (%v), want the sixth lookup's JPEG", r.searches(), got, err)
+			}
+		})
+	}
+}
+
+// TestPortraitRepairBudget: a directory where the canonical portrait or the
+// MBID's goes fails five siblings' lookups at one instant with no request:
+// this host's cache, charged once, and only while both switches are on and
+// the name is due, so none with Deezer off and one with it on, its deadline
+// the first failure's. Each row keeps its claim, and once the portrait is
+// there it is served at once, during the backoff and with Deezer off (backlog
+// B761).
+func TestPortraitRepairBudget(t *testing.T) {
+	for _, leg := range []string{"off", "on"} {
+		t.Run(leg, func(t *testing.T) {
+			for _, at := range []string{"canonical", "mbid"} {
+				t.Run(at, func(t *testing.T) {
+					r := newPortraitRig(t)
+					r.artists["name a"] = [2]string{rigArtist, "Name A"}
+					blocked := map[string]string{"canonical": ArtistImagePathByName(r.art, "Name A"), "mbid": ArtistImagePath(r.art, rigArtist)}[at]
+					if err := os.Mkdir(blocked, 0o755); err != nil {
+						t.Fatal(err)
+					}
+					r.deezerOn.Store(leg == "on")
+					for i := 1; i <= 5; i++ {
+						r.track(fmt.Sprintf("S/%d.flac", i), "name a", "Album")
+					}
+					r.turn()
+					for i := 1; i <= 5; i++ {
+						if _, names := r.claim(fmt.Sprintf("S/%d.flac", i)); !slices.Equal(names, []string{"Name A"}) {
+							t.Fatalf("S/%d.flac waits by %q, want Name A", i, names)
+						}
+					}
+					want := manifest.PortraitAttempt{}
+					if leg == "on" {
+						want = manifest.PortraitAttempt{Failures: 1, NextAt: r.clock().Add(time.Minute)}
+					}
+					a, err := r.store.PortraitAttemptOf(context.Background(), rigArtist, artistNameKey("Name A"))
+					if err != nil || a.Failures != want.Failures || !a.NextAt.Equal(want.NextAt) || a.Terminal || r.deezer.count() != 0 {
+						t.Fatalf("five siblings' lookups charged %+v (err %v) with %d request(s), want %+v and none", a, err, r.deezer.count(), want)
+					}
+					if err := os.Remove(blocked); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(blocked, switchJPEG, 0o644); err != nil {
+						t.Fatal(err)
+					}
+					r.track("S/6.flac", "name a", "Album")
+					r.turn()
+					if got, err := os.ReadFile(ArtistImagePath(r.art, rigArtist)); err != nil || !bytes.Equal(got, switchJPEG) || r.deezer.count() != 0 {
+						t.Errorf("the portrait once there: %q (%v), %d request(s); want its bytes at once and no request", got, err, r.deezer.count())
+					}
+				})
+			}
+		})
+	}
+}
+
+// heldLookup is a fingerprint source that holds the one consult a pass makes
+// once its portrait lookup has answered and before its stamp: read closes as
+// it is asked, and it answers no verdict once stamp closes.
+type heldLookup struct{ read, stamp chan struct{} }
+
+func (h heldLookup) LookupPath(string) (AcousticMatch, bool) {
+	close(h.read)
+	<-h.stamp
+	return AcousticMatch{}, false
+}
+
+// TestPortraitOperatorRetry: a name Deezer answered with no portrait, or that
+// failed five times in a way no wait changes, stays ended through a changed
+// file's rescan, a fresh sibling and a restart; Retry missing's artist-image
+// reset, warm and across a restart, reopens it: one search and one picture
+// across the artist's rows, and the name an untagged track's fingerprint
+// recovered, whose verdict the retry dropped, asked once through the claim
+// its row keeps. Another artist's ended name and a selected artist's live
+// backoff stay, and the reset counts the rows it queues. A stamp that read
+// the ended name before the reset keeps the lookup the reset reopened
+// (backlog B761).
+func TestPortraitOperatorRetry(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []string{"miss", "exhausted"} {
+		t.Run(kind, func(t *testing.T) {
+			ends := []string{"none"}
+			if kind == "exhausted" {
+				ends = slices.Repeat([]string{"notimage"}, 5)
+			}
+			for _, restart := range []bool{false, true} {
+				r := newPortraitRig(t)
+				r.artists["sibling"] = [2]string{rigArtist, "Sibling"}
+				r.acoustic["U/1.flac"] = AcousticMatch{ArtistMBID: rigThird, ArtistName: "Recovered"}
+				r.track("S/1.flac", "sibling", "Album")
+				r.track("U/1.flac", "", "")
+				r.deezerOn.Store(true)
+				for _, name := range []string{"Sibling", "Recovered"} {
+					r.answer(name, append(slices.Clone(ends), "jpeg")...)
+				}
+				for range ends {
+					r.advance(7 * time.Hour)
+					r.turn()
+				}
+				ended, images := len(r.searches()), r.images()
+				r.rescanner("S/1.flac", "sibling")()
+				r.track("S/2.flac", "sibling", "Album")
+				r.advance(7 * time.Hour)
+				r.turn()
+				if restart {
+					r.reopen()
+					r.turn()
+				}
+				if got := r.searches(); len(got) != ended || ended != 2*len(ends) {
+					t.Fatalf("restart %v: automatic work asked an ended name again: %q", restart, got)
+				}
+				at := r.clock()
+				if err := r.store.RecordPortraitAnswer(ctx, rigOther, "other", false, at); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.store.RecordPortraitFailure(ctx, rigArtist, "live", at, false); err != nil {
+					t.Fatal(err)
+				}
+				delete(r.acoustic, "U/1.flac") // the retry drops the fingerprint verdicts
+				if n, err := r.store.ResetEnrichedByArtistMBIDs(ctx, []string{rigArtist, rigThird}); err != nil || n != 3 {
+					t.Fatalf("the reset queued %d row(s) (err %v), want 3", n, err)
+				}
+				other, _ := r.store.PortraitAttemptOf(ctx, rigOther, "other")
+				live, _ := r.store.PortraitAttemptOf(ctx, rigArtist, "live")
+				if !other.Terminal || live.Failures != 1 || !live.NextAt.Equal(at.Add(time.Minute)) {
+					t.Fatalf("the reset took another artist's ended name %+v or a live backoff %+v", other, live)
+				}
+				r.turn()
+				got := r.searches()[ended:]
+				if len(got) == 0 {
+					t.Fatalf("restart %v: explicit retry made zero new searches", restart)
+				}
+				slices.Sort(got)
+				if !slices.Equal(got, []string{"Recovered", "Sibling"}) || r.images() != images+2 || !r.portrait(rigArtist) || !r.portrait(rigThird) {
+					t.Errorf("restart %v: the retry searched %q with %d picture(s); want each ended name once, its picture and both portraits",
+						restart, got, r.images()-images)
+				}
+			}
+		})
+	}
+	t.Run("barrier", func(t *testing.T) {
+		r := newPortraitRig(t)
+		r.artists["sibling"] = [2]string{rigArtist, "Sibling"}
+		r.track("S/1.flac", "sibling", "Album")
+		r.deezerOn.Store(true)
+		r.answer("Sibling", "none", "jpeg")
+		r.turn()
+		// Retry missing's first facet queues the row; its pass reads the ended
+		// name and waits before its stamp while the artist-image facet runs.
+		if n, err := r.store.ResetEnrichedMisses(ctx); err != nil || n != 1 {
+			t.Fatalf("the first facet queued %d row(s) (err %v), want 1", n, err)
+		}
+		read, stamp, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		r.e.WithAcousticFallback(heldLookup{read, stamp})
+		go func() {
+			defer close(done)
+			r.turn()
+		}()
+		release := sync.OnceFunc(func() { close(stamp) })
+		t.Cleanup(func() { release(); <-done })
+		within(t, read, "the pass never came past the ended name")
+		if n, err := r.store.ResetEnrichedByArtistMBIDs(ctx, []string{rigArtist}); err != nil || n != 0 {
+			t.Fatalf("the artist-image facet queued %d row(s) (err %v), want none: the first facet queued it", n, err)
+		}
+		release()
+		within(t, done, "the pass did not end once let go")
+		r.turn()
+		if got := r.searches(); len(got) != 2 || !r.portrait(rigArtist) {
+			t.Errorf("a stamp that read the ended name before the reset: searched %q, portrait %v; want one lookup more and its portrait",
+				got, r.portrait(rigArtist))
+		}
+	})
+}
+
+// refusedPortrait reports whether e kept a lookup of mbid's portrait by name
+// as an answer or a failure: the negative cache's entry for the artist and
+// the name's key, or any account of the pair in e's store, read on a context
+// of its own. A read that fails reports one, so the check never passes for
+// want of reading.
+func refusedPortrait(e *Enricher, mbid, name string) bool {
+	key := artistNameKey(name)
+	if e.deezerNegCache.Has(mbid + "\x00" + key) {
+		return true
+	}
+	if e.store == nil {
+		return false
+	}
+	a, err := e.store.PortraitAttemptOf(context.Background(), mbid, key)
+	return err != nil || a != manifest.PortraitAttempt{}
+}
+
+// TestPortraitRefusalEvidence: refusedPortrait finds each record a lookup can
+// leave, the negative cache's entry for the artist and name and the name's
+// account in the store, each alone, where a probe of the cache by the artist
+// alone finds neither (backlog B761).
+func TestPortraitRefusalEvidence(t *testing.T) {
+	for _, poison := range []string{"negative entry", "durable account"} {
+		t.Run(poison, func(t *testing.T) {
+			r := newPortraitRig(t)
+			key := artistNameKey("Name A")
+			if poison == "negative entry" {
+				r.e.deezerNegCache.Set(rigArtist+"\x00"+key, struct{}{})
+			} else if err := r.store.RecordPortraitAnswer(context.Background(), rigArtist, key, false, r.clock()); err != nil {
+				t.Fatal(err)
+			}
+			if r.e.deezerNegCache.Has(rigArtist) {
+				t.Fatalf("the probe by the artist alone found the %s", poison)
+			}
+			if !refusedPortrait(r.e, rigArtist, "Name A") {
+				t.Errorf("refusedPortrait missed the %s", poison)
+			}
+		})
+	}
 }

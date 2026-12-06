@@ -81,6 +81,9 @@ func (e *Enricher) SetOnIdleForTest(fn func()) { e.onIdle = fn }
 // SetOnWakeForTest: see SetOnIdleForTest.
 func (e *Enricher) SetOnWakeForTest(fn func()) { e.onWake = fn }
 
+// TurnForTest runs one of Run's turns on ctx. Production code never calls it.
+func (e *Enricher) TurnForTest(ctx context.Context) { e.turn(ctx) }
+
 // WithWake attaches the source of the channel whose close ends Run's wait
 // between turns: serve's is the live config's Changed, so a save that turns
 // a switch on starts a turn at once. Run takes the channel before it reads

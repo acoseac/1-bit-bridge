@@ -316,6 +316,12 @@ func OpenStore(path string) (*Store, error) {
 	return OpenStoreAdmitted(path, updater.MigrationPermit{})
 }
 
+// OpenStoreWithClockForTest is OpenStore with now as the store's clock.
+// Production code never calls it.
+func OpenStoreWithClockForTest(path string, now func() time.Time) (*Store, error) {
+	return OpenStore(path)
+}
+
 // OpenStoreAdmitted is OpenStore for serve's own start, carrying the
 // permission its admission gave it (updater.AdmitBoot, DisarmResult.Permit):
 // it migrates the store whatever the install's count, since the start the

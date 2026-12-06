@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -202,4 +203,74 @@ func TestStalePortraitCompletionKeepsReplacement(t *testing.T) {
 			t.Errorf("%d stale claim(s) kept past the reopen (err %v)", stale, err)
 		}
 	})
+}
+
+// TestPortraitRetentionOnOpen: an open drops an account no claim names once
+// its last outcome is more than thirty days behind the store's clock, the one
+// its writes are stamped by, keeps one a claim names whatever its age, and
+// stamps and queues no row (backlog B761).
+func TestPortraitRetentionOnOpen(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "bridge.db")
+	recorded := time.Now().Add(-31 * 24 * time.Hour)
+	var now atomic.Int64
+	open := func(at time.Time) *Store {
+		now.Store(at.UnixNano())
+		s, err := OpenStoreWithClockForTest(path, func() time.Time { return time.Unix(0, now.Load()) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	// kept reads which accounts the store holds, and the row's stamps.
+	kept := func(s *Store) (lone, peer bool, stamps [2]int64) {
+		for _, a := range []struct {
+			key string
+			to  *bool
+		}{{"lone", &lone}, {"peer", &peer}} {
+			got, err := s.PortraitAttemptOf(ctx, pendingArtist, a.key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			*a.to = got.Terminal
+		}
+		if err := s.db.QueryRow(`SELECT enriched_at, indexed_at FROM tracks WHERE path = 'A/1.flac'`).Scan(&stamps[0], &stamps[1]); err != nil {
+			t.Fatal(err)
+		}
+		return lone, peer, stamps
+	}
+	s := open(recorded)
+	if err := s.UpsertTrack(ctx, &Track{Path: "A/1.flac", Size: 1, ModTime: time.Unix(10, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	stampWithClaim(t, s, "A/1.flac", pendingArtist, "Peer")
+	for _, key := range []string{"lone", "peer"} {
+		if err := s.RecordPortraitAnswer(ctx, pendingArtist, key, false, recorded); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lone, peer, before := kept(s)
+	_ = s.Close()
+	if !lone || !peer || before[0] == 0 {
+		t.Fatalf("recorded: lone %v, peer %v, stamps %v", lone, peer, before)
+	}
+	for _, c := range []struct {
+		age  time.Duration
+		kept bool
+		says string
+	}{
+		{time.Minute, true, "recent terminal account pruned"},
+		{30 * 24 * time.Hour, true, "an account exactly thirty days old pruned"},
+		{30*24*time.Hour + time.Nanosecond, false, "an account past thirty days kept"},
+	} {
+		s := open(recorded.Add(c.age))
+		lone, peer, stamps := kept(s)
+		_ = s.Close()
+		if lone != c.kept {
+			t.Fatalf("reopened %v later: %s", c.age, c.says)
+		}
+		if !peer || stamps != before {
+			t.Errorf("reopened %v later: the account a claim names kept %v, the row's stamps %v, want kept and %v", c.age, peer, stamps, before)
+		}
+	}
 }
