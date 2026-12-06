@@ -295,13 +295,31 @@ with this entry staged, `cmd/bridge`'s four source guards (`TestNoDocblockNamesA
 (`TestRealTreeBuildSiteCensus`) passed; a ghost test name planted in the corpus README and in this
 entry turned the citation guard red naming both, a second `##` heading planted here turned the
 log checker red, and a `go build ./cmd/bridge` fence planted in the README turned the census red
-naming it, the bytes then put back. The citation guard and `make docs-check` run last, uncached,
-on this entry as it stands.
+naming it, the bytes then put back.
+
+On `e25d8d6a`, the length-only swap's head, in two build-slot sessions:
+
+- `go run cmd/gofmt -l`, Go 1.27.3's own, over the three changed Go files: none listed;
+- `make docs-check`: ok, the log checker counting 128 entries;
+- `go test -count=1 -timeout 45m ./internal/manifest`: ok, 194.8 s;
+- `go test -count=1 -race -timeout 45m ./internal/manifest`: ok, 1,528.2 s;
+- `GOOS=linux GOARCH=386 make vet`: clean; it builds the 386 test binaries and runs none;
+- `make fmt vet test build-all P=8 TEST_PKGS='-count=1 ./...'`: exit 0 in 2,145 s, `git status` clean after it; `make test` (`go test -p 8 -race -timeout
+  45m -count=1 ./...` with the release tags): 95 packages ok, none failing, 16 with no test
+  files, `cmd/bridge` 2,114.7 s, `internal/manifest` 1,667.8 s, `internal/admin` 1,517.3 s, `internal/backup`
+  765.9 s; `check-build-tags: OK`, then the six targets built;
+- `python3 scripts/rules-for.py --changed`: `.claude/rules/build-ci-tests.md` and
+  `.claude/rules/scanner.md` for the tests, the generator, the fixtures and the README, CLAUDE.md
+  alone for the rule, its long form and this entry.
+
+On `f031fb88`, and again with this entry staged, `cmd/bridge`'s four source guards and the
+build-site census passed. The commit after the gate changes this entry alone. The citation guard
+and `make docs-check` run last, uncached, on this entry as it stands.
 
 ### What stays open
 
 Monkey's Audio reference files stay open in B767 until a verified encoder source exists; the APE
 tests keep their hand-built headers. Outside this change: production analysis, playback, DSD,
 APEv1 tags, Monkey's Audio float, a leading ID3v2 tag, and correction files of a stream whose
-length is unknown. The branch is committed for the integration workflow, which pushes it and
-opens its PR.
+length is unknown. The branch is committed for the integration workflow, which pushes it to
+its PR.
