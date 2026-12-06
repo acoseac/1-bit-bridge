@@ -1661,9 +1661,10 @@ sinks:
 			}
 		}
 		l.lock()
-		if out.decided != nil {
-			// Adopted and not yet decided (B1174): the session plays on, and
-			// the producer's decision activates the sink, never this Resume.
+		if out.decided != nil || out.native != nil && !out.granted {
+			// Its first activation is the producer's decision's (B1174), to
+			// come or refused, or never asked (an alignment that failed): the
+			// session plays on, and this Resume calls no sink.
 			err := s.resumeRefusedLocked()
 			if err == nil {
 				err = s.unpausedLocked()
@@ -1672,17 +1673,11 @@ sinks:
 			if err != nil {
 				return 0, err
 			}
+			wake(s.wakeP)
 			wake(s.wakeR)
 			return engine.ResumeContinued, nil
 		}
-		ungranted := out.native != nil && !out.granted
 		l.unlock()
-		if ungranted {
-			// Refused at its decision, or never put to one (its alignment
-			// failed): nothing of it is this Resume's to activate (B1174).
-			refused = out
-			continue
-		}
 		released := out.position().State == alsapcm.SinkReleased
 		err := s.call(ctx, func() error {
 			// Asked here, where the command runs, which can be after a Stop
