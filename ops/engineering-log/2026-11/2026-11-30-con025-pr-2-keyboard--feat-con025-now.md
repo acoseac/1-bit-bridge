@@ -4,7 +4,7 @@
 showed it, and three smaller items. Each was shown red in a test first, its failures written down
 before the run, or refuted from the code; each fix has a negative control. The tests first in
 `89f24f91` (run against `51b7fc68`'s production files, which that commit leaves as they were), the
-fix in `df660cd1`, the harness's removal as Chromium tells it in `41fc951d`, then the rules and
+fix in `df660cd1`, the harness's removal as the test browser tells it in `41fc951d`, then the rules and
 this entry. Against `51b7fc68` the production files gain 62 lines and lose 23, in
 `nowplaying.js` and `boot.js` alone; no shell file, template, `app.js`, `audio.js` or
 `output.js` changes.
@@ -20,7 +20,7 @@ this entry. Against `51b7fc68` the production files gain 62 lines and lose 23, i
   change through `keepFocus`: the docked Queue's focus goes to More, the seek's to Play. In a
   browser, touch, turned from 844x390 to 390x844, only `(max-width: 768px)` and `(max-width: 640px)`
   told a change; the one-row query, `(any-pointer: coarse)` and `(hover: hover)` stayed silent.
-  At the base Chrome dropped the focus to the body (a focusout with no element after it, 1 to 2 ms
+  At the base the browser dropped the focus to the body (a focusout with no element after it, 1 to 2 ms
   after the queries' events), from the docked Queue and from Now Playing's seek; since, the focus
   is on More and on Play, each shown and live (below).
 - **A disabled Play took the focus's recovery.** A bridge whose queue is empty offers no play (the
@@ -153,4 +153,4 @@ three alike. `89f24f91` (the base's production files) and `df660cd1`:
 
 ### Not measured
 
-WebKit for any of this; a device; a screen reader on the open queue.
+A second engine for any of this; a device; a screen reader on the open queue.

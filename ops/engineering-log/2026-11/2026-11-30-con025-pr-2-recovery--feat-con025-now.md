@@ -95,5 +95,5 @@ admin package.
 
 ### Not measured
 
-These three in a browser: the bar harness's model alone shows them. WebKit for any of this; a
+These three in a browser: the bar harness's model alone shows them. A second engine for any of this; a
 device; a screen reader on the open queue or the heading.

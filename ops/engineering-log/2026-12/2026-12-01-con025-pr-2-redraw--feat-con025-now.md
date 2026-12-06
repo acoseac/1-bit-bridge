@@ -90,5 +90,5 @@ are gone; the procedure, the CI coverage and the results stand as they were.
 
 ### Not measured
 
-The redraw's focus in a browser: the list harness's model alone shows it. WebKit; a device; a
+The redraw's focus in a browser: the list harness's model alone shows it. A second engine; a device; a
 screen reader on the focus a switch leaves.

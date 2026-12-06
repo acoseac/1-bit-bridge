@@ -176,6 +176,6 @@ on the control that holds it, where no claim can stand.
 
 ### Not measured
 
-The claim's cases end to end in a browser: the harnesses' models alone show them. WebKit; a
+The claim's cases end to end in a browser: the harnesses' models alone show them. A second engine; a
 device; a screen reader on the focus a claim leaves. A redraw read as a navigation where the tab's
 storage refuses a write is the follow-up backlog B1087's.

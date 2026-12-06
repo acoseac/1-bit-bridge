@@ -910,7 +910,7 @@ class El {
   append(...cs) { for (const c of cs) this.appendChild(typeof c === "string" ? textNode(c) : c); }
   insertBefore(c, ref) { this.appendChild(c); return c; }
   // A focused element taken out of the document leaves the focus on the
-  // body, as a browser's focus fixup does; Chromium tells it first, a
+  // body, as a browser's focus fixup does; the test browser tells it first, a
   // focusout with no element after it, from the element still in place, the
   // focus on the body already (measured in a browser: CON025).
   removeChild(c) {
@@ -5825,7 +5825,7 @@ S.TestTheOpenQueueHoldsTheFocus = async () => {
   const held = document.activeElement;
   was = inside();
   // The entry holding the focus removed by the queue's next revision, which
-  // tells the panel as it leaves (the model's removeChild, as Chromium does):
+  // tells the panel as it leaves (the model's removeChild, as the test browser does):
   // drawn first from the queue it had, its pick waiting, then without it.
   r.s.on("GET", ROUTES.queue, async () => ({ body: { epoch: E1, readAt: 5, queueRev: 5, token: 3, selected: 12, entries: coveredQueue.slice(1) } }));
   r.frame(heardAt(12, { revision: 5, queueRev: 5, length: 3 }));

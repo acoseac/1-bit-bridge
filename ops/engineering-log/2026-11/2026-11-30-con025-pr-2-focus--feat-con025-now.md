@@ -22,18 +22,18 @@ entry. Against `26d676bd` the production files gain 102 lines and lose 29 (the f
   query's match (a window resized past 768px, a pointer added) made the title words under the
   opener, folded Shuffle, Previous, Stop, Queue and Mute behind More, or put More away in the
   three zones, and nothing moved the focus; `syncNow` closed the menu and the queue, both
-  `<body>`'s children, with the focus inside them. In Chromium, the album's link focused at
+  `<body>`'s children, with the focus inside them. In engine A, the album's link focused at
   1024px and the window narrowed to 700px: the focus on the body. `keepFocus` runs each such
   change (the row's match, `syncNow`, pagehide): a focus left on a node with no box after it
   (`getClientRects`) goes to the closed panel's own button, else the opener where the title was,
   else More, which holds what the row folds, else Play, else Output; a focus elsewhere, on a node
-  still shown, or taken by something else meanwhile stays. The same Chromium run since: the
+  still shown, or taken by something else meanwhile stays. The same engine A run since: the
   focus on the opener. The departures themselves did end on a heading (below), and route() now
   tells the bar only once its heading has the focus, so a route moves none into the bar.
 - **The hamburger left the queue over the drawer.** app.js's `initMobileNav` stops its toggle's
   click (app.js:7385) and the bar listened for the click outside its panels on the document in
   the bubble phase, so it never heard it; the panels stand at z-index 41, over the top bar's 30,
-  inside which the drawer's 50 counts. In Chromium at 320x568, the bridge's player with 34
+  inside which the drawer's 50 counts. In engine A at 320x568, the bridge's player with 34
   entries queued (the panel 284px tall, at its cap), the real toggle tapped: on Now Playing three
   of the seven links in the drawer's view hit the queue (Devices, Roots, Duplicates), on a docked
   bar five of six; since, the queue closes with its `aria-expanded` and every link in view hits
@@ -54,7 +54,7 @@ entry. Against `26d676bd` the production files gain 102 lines and lose 29 (the f
   and the code had not done; the bridge's words for no track (Stopped, Nothing playing), which the
   opener does not name, stay read. The title's three lines clip its link's focus ring, so the ring
   is drawn around the title's block (`:has(a:focus-visible)`). A window 500px tall or less
-  centred its rows whether they fit or not: at 844x340 and 667x320 in Chromium, touch, a title of
+  centred its rows whether they fit or not: at 844x340 and 667x320 in engine A, touch, a title of
   119 characters, the chip and a notice, the first row began 22.8 and 19.7px above the bar's top,
   out of the scroll's reach; `safe center` (after a plain `center` for a browser that reads no
   `safe`) puts it at 0 since. At 844x390 the rows fit with 2.2px to spare, so that window cannot
@@ -88,18 +88,18 @@ entry. Against `26d676bd` the production files gain 102 lines and lose 29 (the f
   route, a cold load's first among them; each harness case runs in a node process of its own, and
   `reload()` imports fresh copies.
 - **"320px leaves no slack."** `--shell-gutter` is 16px up to 520px (app.css:1141-1142), and the
-  first entry's Chromium runs found nothing past 320x568's width, every control in view.
+  first entry's engine A runs found nothing past 320x568's width, every control in view.
 - **"«» in the opener's name."** The first brief names it "Now playing: «title»", and the console
   quotes a title so elsewhere (`bridgeLine`'s "playing «title»").
 
 ### Not reproduced, fixed all the same
 
 **"A back/forward cache can show Now Playing again with its queue open."** A real cross-document
-round trip, `/stats` loaded, `/now` loaded, Queue opened, Back, Forward: Chromium and WebKit
+round trip, `/stats` loaded, `/now` loaded, Queue opened, Back, Forward: engine A and engine B
 loaded both returns afresh, every pageshow's `persisted` false, and
-Chromium said why, verbatim: `MainResourceHasCacheControlNoStore`,
+engine A said why, verbatim: `MainResourceHasCacheControlNoStore`,
 `JsNetworkRequestReceivedCacheControlNoStoreResource`, `BrowsingInstanceNotSwapped`,
-`BackForwardCacheDisabledForDelegate`; WebKit restored no console page with no interception at
+`BackForwardCacheDisabledForDelegate`; engine B restored no console page with no interception at
 all. A browser that does keep a no-store page would show it as it was left, so pagehide now docks
 the bar: a pagehide listener added after the page's own read the queue open at `26d676bd` and
 closed since, in both browsers.
@@ -157,6 +157,6 @@ and the short window's safe centring; and the tests that pin each.
 
 ### Not measured
 
-A browser that restores a console page from its back/forward cache; WebKit for the drawer, the
+A browser that restores a console page from its back/forward cache; engine B for the drawer, the
 cover's gap, the coverless square, the short window and the focus across a resize; a screen
 reader on the one-row bar.
