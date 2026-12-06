@@ -4146,6 +4146,112 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			}
 		})
 	})
+	// B1186: a revoked unwritten successor's failed close, a Pause while its
+	// node's close is parked, and a Play while the producer cancels the old
+	// sink's life: the Play answers the cleanup, the sentinel and the close's
+	// error, whichever fault stood first, and the pause keeps its arm.
+	t.Run("play_at_failed_native_close_cancel", func(t *testing.T) {
+		for _, earlier := range []bool{false, true} {
+			t.Run(map[bool]string{false: "the_close_faults_first", true: "an_earlier_fault_stands"}[earlier], func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					r := newB782RigWith(t, b782Opts{mode: dsdstate.ModeAuto, max: dsdstate.DSD64, alts: b782Alts(true, 44100, 88200, 176400), formats: []uint32{2, 32, 10, 52}, refs: []string{"p", "a", "p"}, manual: true})
+					r.start(native)
+					r.gInst.Load().arm()
+					r.k.Free()
+					r.await("the native successor installed, held before its first write", func() bool { return r.has("held:inst") })
+					s, entered, permit, cancel := r.session(), make(chan struct{}), make(chan struct{}), context.CancelFunc(nil)
+					let := sync.OnceFunc(func() { close(permit) })
+					t.Cleanup(let)
+					s.mu.Lock()
+					out := s.cur
+					if out != nil && uint64(out.occurrence) == r.old.Load() && out.native != nil && out.submitted == 0 && out.nativeCancel != nil {
+						cancel = out.nativeCancel
+						out.nativeCancel = func() { close(entered); <-permit; cancel() }
+					}
+					s.mu.Unlock()
+					if cancel == nil {
+						t.Fatalf("no unwritten native successor current at its installation: %v", r.records())
+					}
+					parked, unpark := r.k.ParkNextClose()
+					r.parked = append(r.parked, unpark)
+					failed := errors.New("b1186: the revoked node's close failed")
+					r.k.FailNextClose(failed)
+					r.gFault.Load().arm()
+					steps := r.count("step:transition:")
+					if err := r.eng.Delete(r.ctx, r.ids[1]); err != nil {
+						t.Fatal(err)
+					}
+					r.waitFor("the revoked node's close, parked", parked)
+					r.await("the replacement prepared", func() bool { return r.has(fmt.Sprintf("prepare:%d:", r.ids[2])) })
+					r.gInst.Load().open()
+					r.await("the producer's transition to the replacement", func() bool { return r.count("step:transition:") > steps })
+					r.awaitState("the old sink claimed closed, drained and current", func(s *session) bool { return s.cur == out && out.drained && out.closed })
+					if err := r.eng.Pause(r.ctx); err != nil {
+						t.Fatalf("a Pause beside the parked close: %v", err)
+					}
+					type pauseView struct {
+						paused, stopped, fired bool
+						seq, arms              int
+						arm                    *b782Arm
+					}
+					view := func() (v pauseView) {
+						s.mu.Lock()
+						defer s.mu.Unlock()
+						v.arms, v.arm, v.stopped, v.fired = r.timers.state(30 * time.Second)
+						v.paused, v.seq = s.paused, s.pauseSeq
+						return v
+					}
+					fault := func() *engine.Fault { s.mu.Lock(); defer s.mu.Unlock(); return s.fault }
+					held, want, f := view(), engine.Fault{}, fault()
+					if !held.paused || held.arms != 1 || held.stopped || held.fired || f != nil {
+						t.Fatalf("the Pause beside the parked close: %+v, fault %+v; want paused, one live native release arm, no fault", held, f)
+					}
+					if earlier {
+						s.faulted("an earlier step")
+						want = *fault()
+					}
+					unpark()
+					r.waitFor("the old sink's life's cancellation, held", entered)
+					res, f := out.native.Result(), fault()
+					if !earlier {
+						want = engine.Fault{Reason: faultReason(res), Detail: errorText(res)}
+					}
+					if res == nil || f == nil || f.Reason != want.Reason || f.Detail != want.Detail {
+						t.Fatalf("at the cancellation the fault %+v, the node's result %v; want %s: %s", f, res, want.Reason, want.Detail)
+					}
+					calls, opens := r.calls.Load(), r.count("opener:")
+					err := r.answer("the Play at the cancellation", r.play())
+					synctest.Wait()
+					if engine.ReasonOf(err) != engine.ReasonBackend || r.calls.Load() != calls || r.count("opener:") != opens || view() != held {
+						t.Fatalf("the Play at the cancellation: %v, %d sink and %d opener calls after %d and %d, the pause %+v after %+v; want the backend's refusal, no call, the pause and its arm as they were", err, r.calls.Load(), r.count("opener:"), calls, opens, view(), held)
+					}
+					var miss string
+					switch sentinel, cause := errors.Is(err, engine.ErrReleaseUnconfirmed), errors.Is(err, failed); {
+					case !sentinel:
+						miss = fmt.Sprintf("Play at nativeCancel lost engine.ErrReleaseUnconfirmed: %v", err)
+						if c := errors.Unwrap(err); c == nil || c.Error() != want.Detail || cause {
+							t.Fatalf("%s; its backend cause %v (the close's error in it %v), want the stored fault's detail alone", miss, c, cause)
+						}
+					case !cause:
+						t.Fatalf("the Play at the cancellation: %v wraps engine.ErrReleaseUnconfirmed without the close's error", err)
+					}
+					let()
+					r.gFault.Load().open()
+					r.await("the owner's fault", func() bool { sn := r.eng.Snapshot(); return sn.State() == engine.Stopped && len(sn.Faults()) > 0 })
+					if fs := r.eng.Snapshot().Faults(); len(fs) != 1 || fs[0].Reason != want.Reason || fs[0].Detail != want.Detail {
+						t.Fatalf("the owner's faults %+v; want one, %s: %s", fs, want.Reason, want.Detail)
+					}
+					r.waitFor("the session's end", s.down)
+					if rel := s.releaseResult(); !errors.Is(rel, engine.ErrReleaseUnconfirmed) || !errors.Is(rel, failed) {
+						t.Fatalf("the session's release %v; want the unconfirmed cleanup with the close's error", rel)
+					}
+					if miss != "" {
+						t.Fatal(miss)
+					}
+				})
+			})
+		}
+	})
 	// Stop's answer check takes a Resume's answer for the release only where
 	// it is the release: errReleased's words alone are not.
 	t.Run("stops_answer_check_tells_the_release_by_identity", func(t *testing.T) {
@@ -4439,26 +4545,28 @@ type b782Rig struct {
 	// early holds the old successor's activation and frees the DAC before
 	// Play: a native first occurrence activates only with the DAC running.
 	early  bool
+	manual bool // the reporter's tick is the test's sends alone (b782Opts)
 	parked []func()
 	mu     sync.Mutex
 	log    []string
 	tick   chan struct{}
 
 	// now is the backend's time past fixtureT0 (DSDPolicy.Now), which the test
-	// moves; marks counts the barriers' position markers.
-	now, marks atomic.Int64
+	// moves; marks counts the barriers' position markers, calls the SinkCalls.
+	now, marks, calls atomic.Int64
 }
 
 // b782Opts is a rig's DAC and queue: its choice, capped at max, the playback
 // altsets, the formats the node takes (the fake's own for none), the queue's
 // references ("p", 48 kHz PCM, and "a", the stereo DSD64 golden, for none;
-// "n" and "h" are the DSD64 and DSD128 goldens).
+// "n" and "h" are the DSD64 and DSD128 goldens); manual, a tick with no pump.
 type b782Opts struct {
 	mode    string
 	max     int
 	alts    []alsa.Altset
 	formats []uint32
 	refs    []string
+	manual  bool
 }
 
 // b782BCD is the firmware the fixture DAC reports once a case changes it.
@@ -4476,7 +4584,7 @@ func newB782Rig(t *testing.T, mode string, alts []alsa.Altset, formats ...uint32
 func newB782RigWith(t *testing.T, opts b782Opts) *b782Rig {
 	t.Helper()
 	nativeEngineStorage(t)
-	r := &b782Rig{t: t, k: alsapcm.NewFakeKernel(t), box: &b782Box{alts: opts.alts}, clock: &b782Clock{at: fixtureT0}, tick: make(chan struct{}), ticks: make(chan time.Time)}
+	r := &b782Rig{t: t, k: alsapcm.NewFakeKernel(t), box: &b782Box{alts: opts.alts}, clock: &b782Clock{at: fixtureT0}, tick: make(chan struct{}), ticks: make(chan time.Time), manual: opts.manual}
 	for _, g := range r.gates() {
 		g.Store(newB782Gate())
 	}
@@ -4605,8 +4713,11 @@ func (r *b782Rig) releaseReady(origin uint64) bool {
 }
 
 // tickSource is the reporter's tick: the test's sends on ticks, beside a
-// pump of the measuring interval that keeps positions moving.
+// pump of the measuring interval that keeps positions moving, unless manual.
 func (r *b782Rig) tickSource() (<-chan time.Time, func()) {
+	if r.manual {
+		return r.ticks, func() {}
+	}
 	t, quit := time.NewTicker(MeasureEvery), make(chan struct{})
 	go func() {
 		for {
@@ -4664,6 +4775,7 @@ func (r *b782Rig) seams() *Seams {
 			}
 		},
 		SinkCall: func(context.Context) func(error) {
+			r.calls.Add(1)
 			return func(err error) {
 				if err == nil {
 					r.hold(&r.gAnswer, "answer")

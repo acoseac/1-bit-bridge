@@ -909,20 +909,21 @@ func (s *session) closeOutput(out *output) {
 	out.closed = true
 	s.mu.Unlock()
 	err := out.sink.Close()
-	if out.native != nil && out.native.Result() != nil {
+	if out.native != nil {
+		// Its result and its cleanup's in one hold, before its life ends: a
+		// Resume between the two answered the fault without the cleanup (B1186).
+		res := out.native.Result()
 		s.mu.Lock()
-		if s.fault == nil {
-			s.fault = &engine.Fault{Reason: faultReason(out.native.Result()), Detail: out.native.Result().Error()}
+		if res != nil && s.fault == nil {
+			s.fault = &engine.Fault{Reason: faultReason(res), Detail: res.Error()}
+		}
+		if err != nil {
+			s.releaseErr = errors.Join(s.releaseErr, engine.ErrReleaseUnconfirmed, err)
 		}
 		s.mu.Unlock()
 	}
 	if out.nativeCancel != nil {
 		out.nativeCancel()
-	}
-	if out.native != nil && err != nil {
-		s.mu.Lock()
-		s.releaseErr = errors.Join(s.releaseErr, engine.ErrReleaseUnconfirmed, err)
-		s.mu.Unlock()
 	}
 	s.b.notify(Note{Session: s.id, Occurrence: out.occurrence, output: out, Kind: NoteClosed, Params: out.sink.Params(), Transport: out.transport, Unit: out.unitLabel()})
 }
