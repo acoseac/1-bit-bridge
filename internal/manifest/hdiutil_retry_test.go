@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"encoding/xml"
@@ -271,12 +272,14 @@ func listedAs(p string) string {
 	return filepath.Clean(p)
 }
 
-// The scripted hdiutil's environment: this test binary run again as a stand-in
-// for hdiutil, or for a process that exits as told (TestHdiutilHelperProcess).
-const (
-	hdiutilHelperModeEnv  = "BRIDGE_HDIUTIL_HELPER"
-	hdiutilHelperStateEnv = "BRIDGE_HDIUTIL_STATE"
-)
+// hdiutilRole, the first operand after the flags, makes this test binary run
+// again a stand-in for hdiutil, or for a process that exits as told
+// (TestHdiutilHelperProcess); its mode follows, then, for a script, the state
+// folder and hdiutil's own arguments. Nothing in the environment selects it.
+const hdiutilRole = "hdiutil-helper"
+
+// hdiutilHanging is what the helper in mode hang says before it waits.
+const hdiutilHanging = "hdiutil helper: hanging"
 
 // scriptedDevice is the whole disk the scripted hdiutil's attach names.
 const scriptedDevice = "/dev/disk9"
@@ -356,18 +359,23 @@ const scriptedInfoEntry = `
 		</dict>`
 
 // TestHdiutilHelperProcess is the helper the hdiutil retry's tests run as a
-// second process; it skips unless its environment names a mode:
+// second process; it skips without its role, and refuses operands it does not
+// take, saying so, with exit status 2. Its modes:
 //
-//   - exit16, exit1, exit2: exits with that status at once.
-//   - hang: waits a minute, for its parent to end it with a signal.
-//   - script: a scripted hdiutil over the state folder its environment names
-//     (scriptedHdiutil).
+//   - exit16, exit1, exit2: exits with that status at once, saying nothing.
+//   - hang: says hdiutilHanging, then waits a minute, for its parent to end it
+//     with a signal.
+//   - script: a scripted hdiutil over the state folder that follows, given the
+//     rest of its operands (scriptedHdiutil).
 func TestHdiutilHelperProcess(t *testing.T) {
-	mode := os.Getenv(hdiutilHelperModeEnv)
-	if mode == "" {
+	args := flag.Args()
+	if len(args) == 0 || args[0] != hdiutilRole {
 		t.Skip("the hdiutil retry's helper process: run by its tests alone")
 	}
-	switch mode {
+	if len(args) > 2 && args[1] == "script" {
+		os.Exit(scriptedHdiutil(args[2], args[3:]))
+	}
+	switch strings.Join(args[1:], " ") {
 	case "exit16":
 		os.Exit(hdiutilBusyStatus)
 	case "exit1":
@@ -375,12 +383,11 @@ func TestHdiutilHelperProcess(t *testing.T) {
 	case "exit2":
 		os.Exit(2)
 	case "hang":
+		fmt.Println(hdiutilHanging)
 		time.Sleep(time.Minute)
 		os.Exit(0)
-	case "script":
-		os.Exit(scriptedHdiutil(os.Getenv(hdiutilHelperStateEnv), flag.Args()))
 	}
-	fmt.Fprintf(os.Stderr, "unknown mode %q\n", mode)
+	fmt.Fprintf(os.Stderr, "unknown mode %q\n", args[1:])
 	os.Exit(2)
 }
 
@@ -420,8 +427,8 @@ func TestInheritedHdiutilSelector(t *testing.T) {
 // attach's 0 printing scriptedAttachPlist, slices with no whole disk; info a non-zero one alone),
 // or info's mine or other (b1046.dmg, other.dmg on scriptedDevice), elsewhere, gone, empty, bare or text.
 func scriptedHdiutil(state string, args []string) int {
-	if state == "" || len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "no state folder, or no subcommand")
+	if !filepath.IsAbs(state) || len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "no absolute state folder, or no subcommand")
 		return 2
 	}
 	calls, err := os.OpenFile(filepath.Join(state, "calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
@@ -485,12 +492,13 @@ func scriptedHdiutil(state string, args []string) int {
 }
 
 // helperExit runs this test binary as the helper in mode and returns the
-// error its run answered.
+// error its run answered, requiring the run silent, as a status child is.
 func helperExit(t *testing.T, mode string) error {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestHdiutilHelperProcess$", "-test.timeout=2m")
-	cmd.Env = append(os.Environ(), hdiutilHelperModeEnv+"="+mode)
-	_, err := cmd.CombinedOutput()
+	out, err := exec.Command(os.Args[0], "-test.run=^TestHdiutilHelperProcess$", "-test.timeout=2m", "--", hdiutilRole, mode).CombinedOutput()
+	if len(out) != 0 {
+		t.Fatalf("the helper in mode %s said %q (%v), want nothing", mode, out, err)
+	}
 	return err
 }
 
@@ -701,16 +709,41 @@ func TestHdiutilBusyIsExitStatus16Alone(t *testing.T) {
 	})
 }
 
-// killedHelper is the error of the helper's run a signal ended; Windows, which ends it with an exit status, skips.
+// killedHelper is the error of the helper's run a signal ended, once it said
+// it hangs (within 30 s); Windows, which ends it with an exit status, skips.
 func killedHelper(t *testing.T) error {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows ends a process with an exit status, not a signal")
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestHdiutilHelperProcess$", "-test.timeout=2m")
-	cmd.Env = append(os.Environ(), hdiutilHelperModeEnv+"=hang")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHdiutilHelperProcess$", "-test.timeout=2m", "--", hdiutilRole, "hang")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("the helper did not start: %v", err)
+	}
+	said := make(chan bool, 1)
+	go func() {
+		for sc := bufio.NewScanner(stdout); sc.Scan(); {
+			if sc.Text() == hdiutilHanging {
+				said <- true
+				return
+			}
+		}
+		said <- false
+	}()
+	select {
+	case ok := <-said:
+		if !ok {
+			_ = cmd.Wait()
+			t.Fatal("the helper ended before it said it hangs")
+		}
+	case <-time.After(30 * time.Second):
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatal("the helper did not say it hangs within 30 s")
 	}
 	if err := cmd.Process.Kill(); err != nil {
 		_ = cmd.Wait() // the helper's -test.timeout=2m bounds this wait
