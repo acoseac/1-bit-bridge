@@ -1,0 +1,159 @@
+## 2026-12-06 — B767: a WavPack reference corpus, the PCM its reference decodes make, and the bridge's reading of it
+
+Branch `test/b767-lossless-reference-samples`, from main `68ad2ed5` (#1632's merge). Commits:
+`c6892f2a`, the corpus, its README, its generator, the `.gitattributes` lines that keep its
+files binary and its README LF, and the four tests over it, committed before any control; this
+record's commit, with the WavPack/APE line of `.claude/rules/scanner.md` and its long form in
+`ops/History-rules-scanner.md`, and the README's paragraph on the failed decode reworded to the
+block counts measured; and the gate's results, added once they had run. No production file
+changes, and neither does `ExtractorVersion`: the bridge read every reference file as the
+hand-built fixtures had pinned. Every run here: Linux amd64 as a non-root user, Go 1.27.3,
+`-count=1`.
+
+### The encoder, the decoder and the sources
+
+`/usr/bin/wavpack` and `/usr/bin/wvunpack` of Ubuntu 26.04's package `wavpack 5.9.0-1` (amd64,
+beside `libwavpack1 5.9.0-1`), installed from the Ubuntu archive through apt's signed index:
+`apt-cache policy wavpack` gives 5.9.0-1 installed and the candidate, from `resolute/universe
+amd64`, and `dpkg --verify wavpack libwavpack1` reports no file changed. `wavpack --version`
+prints `wavpack 5.9.0` and `libwavpack 5.9.0`, `wvunpack --version` `wvunpack 5.9.0` and
+`libwavpack 5.9.0`, `dpkg-query -W wavpack` `wavpack 5.9.0-1` (a tab between the two). Nothing
+was downloaded, built or installed for this. No Monkey's Audio encoder from a verified source
+was at hand, so no APE reference file was made.
+
+The sources are synthetic: two channels of signed 16-bit little-endian PCM at 48,000 Hz, each
+channel an xorshift32 generator (`x ^= x << 13; x ^= x >> 17; x ^= x << 5`, on 32 bits) from a
+seed of its own, a channel's sample n the top 16 bits of the state after n + 1 steps, frame n
+the left sample then the right. The first source is 6,000 frames (0.125 s, 24,000 bytes), seeds
+`0x9E3779B9` and `0x7F4A7C15`; the donor 6,001 frames (24,004 bytes), seeds `0x85EBCA6B` and
+`0xC2B2AE35`. The generator (`internal/manifest/testdata/gen/wavpack_reference_fixtures.py`,
+standard library alone) writes each as a WAV file with the canonical 44-byte header in a
+temporary directory it removes (SHA-256 `c2b14608…` and `26c57c55…`), and refuses any
+`wavpack` or `wvunpack` but 5.9.0.
+
+The encodes, in that directory:
+
+- `wavpack first.wav -o first-lossless.wv`: 24,622 bytes, one block of 6,000 samples,
+  "lossless, -2.59%" (the noise does not compress);
+- `wavpack -b2.25 -c first.wav -o first-hybrid.wv`: 4,316 bytes and a `.wvc` of 21,656, nine
+  blocks of 387, 173, 103, 143, 312, 839, 410, 634 and 2,999 samples;
+- `wavpack -b2.25 -c donor.wav -o donor-hybrid.wv`: 4,508 bytes and a `.wvc` of 21,750, eleven
+  blocks, the first of 252 samples.
+
+Every block is both initial and final (one stereo stream), 16 bits stored, the rate's index 48
+kHz's; the hybrid blocks' flags are `0x353c1e59`, and each `.wvc` block's header is its `.wv`
+block's but for its size and CRC.
+
+### The PCM comparison
+
+Each decode ran in a directory of its own holding only its inputs, under the names it was handed.
+The extraction takes the restored WAV file's data chunk as it stands, once its fmt chunk reads
+16-bit PCM, two channels, 48,000 Hz; the comparison holds it against the source's PCM byte for
+byte and frame for frame.
+
+| Decode | Exit | What it gave |
+|---|---:|---|
+| `wvunpack first-lossless.wv` | 0 | 6,000 frames, the first source byte for byte, no frame or sample different; the restored WAV file is the source's (`c2b14608…`) |
+| `wvunpack first-hybrid.wv`, its `.wvc` beside it | 0 | the same, "lossless, -8.22%" |
+| `wvunpack donor-hybrid.wv`, its `.wvc` beside it | 0 | 6,001 frames, the donor source byte for byte; its WAV file the source's (`26c57c55…`) |
+| `wvunpack -i first-hybrid.wv`, its `.wvc` beside it | 0 | "lossy, 276 kbps": 6,000 frames, 11,999 of the 12,000 samples different, in all 6,000 frames |
+| `wvunpack first-hybrid.wv`, `donor-hybrid.wvc` beside it as `first-hybrid.wvc` | 1 | "missing data or crc errors detected in 9 block(s)!", and a 24,044-byte WAV file left behind, neither kept nor compared: only a decode that succeeded is compared |
+
+The saved decodes: `first.pcm` (`90789ec0…`, the lossless file's and the first pair's, one file
+for the two), `donor.pcm` (`73889d29…`) and `first-hybrid-lossy.pcm` (`df40e68e…`); the README
+maps each decode, by the SHA-256 of each input, to these. Apart from the generator's own
+extraction, `wvunpack -m -v` printed the unpacked MD5 `f6f15ac7…` for the lossless file and the
+first pair, `0aa4bab4…` for the donor pair and `671f3d8b…` for `-i`, each the MD5 of the `.pcm`
+saved for it, and `wvunpack --raw` wrote each saved `.pcm` byte for byte. Three runs of the
+generator, two into scratch folders and the third into the tree, gave the same eight files.
+
+### The correction swap
+
+The extractor and the scanner index the first hybrid file beside the donor's correction file
+under its stem as `WAVPACK-LOSSY` with no depth, sample kind or correction file; the scanner
+records the key `!`, says `msgCorrectionMismatch` once across the index and the scan after, and
+reads nothing at the scan after. The donor's `.wvc` differs from the first stream in three things
+`correctionMatches` asks: its first block's samples (252 against 387), its total (6,001 against
+6,000) and its end (6,001 against 6,000). A probe test added through `go test -overlay` alone,
+never committed, read both `.wvc` files through `readWavPackCorrection`: the first pair's own
+matched; the donor's was refused with each of the three left as the only difference, and matched
+with none left. So what the corpus shows of correction files is these pairs alone: each genuine
+pair matches, and a correction file of the same stem from a stream of another length is
+rejected. It bears on no other mismatch and no stream whose header states no length.
+
+### Measured bytes
+
+| File | Bytes |
+|---|---:|
+| `first-lossless.wv` | 24,622 |
+| `first-hybrid.wv` | 4,316 |
+| `first-hybrid.wvc` | 21,656 |
+| `donor-hybrid.wv` | 4,508 |
+| `donor-hybrid.wvc` | 21,750 |
+| `first.pcm` | 24,000 |
+| `donor.pcm` | 24,004 |
+| `first-hybrid-lossy.pcm` | 24,000 |
+| `README.md` | 9,549 |
+
+The eight corpus files hold 148,856 bytes, the largest 24,622, under the 65,536 a file may take.
+With the README and the four golden manifests (5,879 bytes), `internal/manifest/testdata/b489`
+holds 164,284 bytes by summed file length, of its 524,288. The generator, outside that folder, is
+13,662 bytes.
+
+### Red and green
+
+The predictions were written to a file before the first control ran, by subtest and assertion,
+and one of them corrected there before any run (C7's correction prints as a value, with no `&`).
+Each control ran from `c6892f2a` with `git status` clean: its mutation computed in memory and
+written, its subtest run uncached (`go test -count=1 -v -run …`), the committed bytes put back
+and checked against `git show HEAD:`, and the identical command run again, green each time. The
+tree was clean after all seven. Every outcome came as predicted; the diagnostics below omit Go's
+file and line prefixes.
+
+1. C1, the sidecar withheld from the corrected extractor setup (the first pair's case laid out
+   with no `.wvc`): `TestTheReferenceEncodesExtractAsTheirDecodesEstablish/the_first_pair` red,
+   "facts {codec:WAVPACK-LOSSY rate:48000 bits:0 channels:2 dsd:false kind: duration:0.125} want
+   {codec:WAVPACK rate:48000 bits:16 channels:2 dsd:false kind:integer duration:0.125}" and
+   "correction <nil>, want {Path:first-hybrid.wvc Size:21656 ModTime:2026-09-01 12:01:00 +0000
+   UTC}".
+2. C2, the genuine correction file substituted in the swapped scanner setup:
+   `TestTheReferenceEncodesIndexAsTheirDecodesEstablish/the_first_hybrid_file_beside_the_donor_correction_file_under_its_stem`
+   red with seven diagnostics: the row `WAVPACK`, 16 bits, `integer` where `WAVPACK-LOSSY` with
+   neither was wanted; `codec "WAVPACK", want "WAVPACK-LOSSY"`; "bitsPerSample 16, want none: a
+   lossy stream states no depth"; `Reference/first-hybrid.wv: sample_format = "integer", want ""`;
+   the correction file `Reference/first-hybrid.wvc` (21,656 bytes) on the wire where none was
+   wanted; "correction_key state '+', want '!'"; and "mismatch lines [] across the index and the
+   scan after, want 1".
+3. C3, byte 1000 of `first.pcm` flipped (sample 500, frame 250, the left channel):
+   `TestTheSavedWavPackDecodesAreTheirSourcesPCM` red in `the_lossless_file` and
+   `the_first_pair`, each "first.pcm differs from the first source in 1 of its 12000 samples, the
+   first at frame 250, channel 0: a lossless decode is its source", the donor pair and the `-i`
+   decode green. The test asks no hash, so its red is its own; run as well, the hash test was red
+   in its `first.pcm` subtest alone (SHA-256 `89344f41…`, want `90789ec0…`).
+4. C4, byte 5000 of `first-hybrid.wvc` flipped:
+   `TestTheWavPackReferenceCorpusIsTheBytesItsREADMERecords/first-hybrid.wvc` red, "SHA-256
+   26003aac…, want 1995c125…", the other seven files' subtests green.
+
+Three more, beyond the brief's four, each for an assertion those leave unexercised:
+
+5. C5, `first-hybrid-lossy.pcm` replaced by `first.pcm`'s bytes: the `-i` subtest of
+   `TestTheSavedWavPackDecodesAreTheirSourcesPCM` red, "first-hybrid-lossy.pcm is the first
+   source's PCM: the decode with the correction file ignored is lossy", the three lossless
+   subtests green.
+6. C6, the test's own xorshift32 changed (`x ^= x << 5` to `x ^= x << 6`): the three lossless
+   subtests red, `first.pcm` differing in 11,999 of 12,000 samples and `donor.pcm` in 12,002 of
+   12,002, each first at frame 0; the `-i` subtest green. The comparison regenerates its sources
+   rather than trusting a saved file.
+7. C7, the first hybrid file alone laid out with `first-hybrid.wvc` beside it:
+   `TestTheReferenceEncodesExtractAsTheirDecodesEstablish/the_first_hybrid_file_alone` red, the
+   facts `WAVPACK` 16-bit `integer` where `WAVPACK-LOSSY` was wanted, "bitsPerSample 16, want
+   none: a lossy stream states no depth", and "correction {Path:first-hybrid.wvc Size:21656
+   ModTime:2026-09-01 12:01:00 +0000 UTC}, want none".
+
+### What stays open
+
+Monkey's Audio reference files stay open in B767 until a verified encoder source exists; the APE
+tests keep their hand-built headers. Outside this change: production analysis, playback, DSD,
+APEv1 tags, Monkey's Audio float, a leading ID3v2 tag, and correction files of a stream whose
+length is unknown. The branch is committed for the integration workflow, which pushes it and
+opens its PR.

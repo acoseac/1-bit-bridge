@@ -127,9 +127,10 @@ its temporary directory and exits 1. Three runs gave these bytes, each the same.
 | `wvunpack -i`, the first pair, its correction file ignored | `first-hybrid.wv` `a56884e28fdc64f8e5e7865e0e0eeded3816d5ac54a69a7a18d9a27bd9a9b39b`, `first-hybrid.wvc` `1995c125c9fdd769533fb3bc12d8937db109d60a646c0c8ddef2718c98bf13c0` | 0 | `first-hybrid-lossy.pcm` `df40e68e1cd754b7ddb16535db555c724fce3456e01fd60688657662e72ca5c7` | 6,000 | lossy: 11,999 of the 12,000 samples differ, in all 6,000 frames |
 | `wvunpack`, the first hybrid file beside the donor's correction file under its stem | `first-hybrid.wv` `a56884e28fdc64f8e5e7865e0e0eeded3816d5ac54a69a7a18d9a27bd9a9b39b`, and `donor-hybrid.wvc` `82182a028a6c398d3913c916da474e830c2d36f4d0933fe120cc494635eb3b06` as `first-hybrid.wvc` | 1 | none saved | | not compared: the decode did not succeed |
 
-The last decode ends with `missing data or crc errors detected in 9 block(s)!`: each of
-the first hybrid file's nine blocks found no correction block of its own in the donor's
-file. It leaves a WAV file behind, which the run neither keeps nor compares.
+The last decode ends with `missing data or crc errors detected in 9 block(s)!`. The
+first hybrid file holds nine blocks, the first of 387 samples, and the donor's correction
+file eleven, the first of 252. The decode leaves a WAV file behind, which the run neither
+keeps nor compares.
 
 ## What the bridge is held to
 
