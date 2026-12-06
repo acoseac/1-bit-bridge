@@ -6,9 +6,9 @@ below was checked again from it). B1186's change (#1635) is not in it. Commits: 
 red at a67c1714; 2bb8c723 the first activation; d1e913d8 the adopted PCM sink's due instant; 939db542
 the installation's release; 6e2da6fc output dsd-test's release origin; 5a6cc8ab qualificationVersion 61;
 7fe1f0f9 the engine's source rows and one preamble for the new rows; 38279c9b a budget move in
-`output.md`; 5ad68995 the Resume's two guards made one; the records commit last. These are the deferred
-items of B782's round 3 (its entry, "Not done, and why"): C4, the first native activation's ownership,
-the reachable release before `installed`, and the harness's release origin.
+`output.md`; 5ad68995 the Resume's two guards made one; the records commit last. These are the items
+B782's entry left undone ("Not done, and why", over cb72587d): C4, the first native activation's
+ownership, the reachable release before `installed`, and the harness's release origin.
 
 ### What a67c1714 did
 
