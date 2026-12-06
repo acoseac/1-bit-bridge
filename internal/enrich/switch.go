@@ -100,7 +100,7 @@ const (
 	msgEnrichmentSwitchedOn  = "enrichment switched on (enrich.enabled): the tracks waiting for it are enriched"
 	msgDeezerOff             = "Deezer artist portraits are off (enrich.deezerEnabled): the portrait of an artist enriched meanwhile is fetched once it is on"
 	msgDeezerSwitchedOff     = "Deezer artist portraits switched off (enrich.deezerEnabled): the portrait of an artist enriched meanwhile is fetched once it is on"
-	msgDeezerSwitchedOn      = "Deezer artist portraits switched on (enrich.deezerEnabled): the portraits it held back are fetched; Retry missing fetches those of artists enriched by an older bridge"
+	msgDeezerSwitchedOn      = "Deezer artist portraits switched on (enrich.deezerEnabled): the portraits it held back are fetched; Retry missing asks Deezer again for the rest"
 )
 
 // switchReport keeps what Run last saw of the two switches, to log the lines

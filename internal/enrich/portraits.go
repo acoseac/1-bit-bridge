@@ -3,7 +3,6 @@ package enrich
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
@@ -31,7 +30,7 @@ const (
 	// portraitHeld: the artist's portrait is cached, fetched now or before.
 	portraitHeld
 	// portraitSettled: the name is done: Deezer answered no portrait, or its
-	// account ended it.
+	// account ended it. Its row keeps it for Retry missing to reopen.
 	portraitSettled
 	// portraitKept: the lookup waits, refused by the Deezer switch, held by
 	// its backoff, or failed.
@@ -49,7 +48,8 @@ var (
 	errPortraitWaiting = errors.New("artist image: the name waits out its backoff")
 	errPortraitDone    = errors.New("artist image: the name is done")
 	// errPortraitLocal marks a failure of this host's cache, never Deezer's
-	// answer: it is retried with the backoff and never ends a name.
+	// answer: charged once a name is due while both switches are on, it is
+	// retried with the backoff and never ends a name.
 	errPortraitLocal = errors.New("the local cache")
 	// errNotAnImage is writeArtworkAtomicStream's refusal of a body that is
 	// no recognised image: an upstream's answer, never this host's.
@@ -146,20 +146,28 @@ func (e *Enricher) portrait(ctx context.Context, mbid string, n manifest.Portrai
 	case ctx.Err() != nil:
 		return portraitStopped, ctx.Err()
 	case err == nil, errors.Is(err, errNotFound):
-		e.deezerNegCache.Set(mbid+"\x00"+n.Key, struct{}{})
+		// The answer ends the name: in its account, or, with no store, in
+		// the negative cache for the process's life.
+		if e.store == nil {
+			e.deezerNegCache.Set(mbid+"\x00"+n.Key, struct{}{})
+		}
 		e.recordAnswer(ctx, mbid, n.Key, false, at)
 		return portraitSettled, nil
 	}
 	e.logUpstream(upstreamDeezer, "artist image", err, "mbid", mbid)
-	if e.store == nil {
+	// This host's cache is charged once a nonblank name is due while both
+	// switches are on: a sibling at the same instant, or a lookup the
+	// switches would not send, spends no attempt.
+	local := errors.Is(err, errPortraitLocal)
+	if e.store == nil || local && (n.Key == "" || !e.on() || !e.deezerOn() || e.portraitDue(ctx, mbid, n.Name) != nil) {
 		return portraitKept, err
 	}
 	// A failure no wait changes counts toward ending the name; a transient
-	// one, or this host's cache, only backs it off.
-	eligible := !IsTransient(err) && !errors.Is(err, errPortraitLocal)
+	// one, an answer Deezer did not complete, or this host's cache, only
+	// backs it off.
+	eligible := !local && !IsTransient(err) && !errors.Is(err, errDeezerIncomplete)
 	a, rerr := e.store.RecordPortraitFailure(ctx, mbid, n.Key, at, eligible)
 	if e.recordPortrait(ctx, rerr); rerr == nil && a.Terminal {
-		e.deezerNegCache.Set(mbid+"\x00"+n.Key, struct{}{})
 		return portraitSettled, err
 	}
 	return portraitKept, err
@@ -181,13 +189,14 @@ func (e *Enricher) recordPortrait(ctx context.Context, err error) {
 }
 
 // portraitDue is the gate before a lookup's first request: the name done in
-// this process or in its account, or still waiting out its backoff.
+// its account, or still waiting out its backoff; with no store, done in this
+// process. A missing account is due.
 func (e *Enricher) portraitDue(ctx context.Context, mbid, name string) error {
 	key := artistNameKey(name)
-	if e.deezerNegCache.Has(mbid + "\x00" + key) {
-		return errPortraitDone
-	}
 	if e.store == nil {
+		if e.deezerNegCache.Has(mbid + "\x00" + key) {
+			return errPortraitDone
+		}
 		return nil
 	}
 	a, err := e.store.PortraitAttemptOf(ctx, mbid, key)
@@ -202,24 +211,25 @@ func (e *Enricher) portraitDue(ctx context.Context, mbid, name string) error {
 	return nil
 }
 
-// notePortrait tells t's stamp what its lookup of mbid by n came to.
+// notePortrait tells t's stamp what its lookup of mbid by n came to. A name
+// its account ended stays on the row, read by no turn or probe until Retry
+// missing reopens it.
 func notePortrait(t *manifest.Track, mbid string, n manifest.PortraitName, o portraitOutcome) {
 	switch o {
 	case portraitHeld:
 		t.HoldPortrait(mbid)
-	case portraitSettled:
-		t.SettlePortrait(mbid, n.Key)
-	case portraitKept:
+	case portraitSettled, portraitKept:
 		t.DeferPortrait(mbid, n)
 	}
 }
 
 // runPortraits takes one page of the rows that keep lookups and asks each of
-// their names that is due, each artist and name once a page, then leaves
-// each row with the names still waiting, at the version it was read at. It
-// moves neither enriched_at nor indexed_at, and reports whether it settled
-// anything. It runs on enrich.enabled's context, and Deezer's switch refuses
-// each request as an ordinary pass's.
+// their names that is due, each artist and name once a page, then leaves a
+// row whose artist's portrait is held with no claim, at the version it was
+// read at; a name that ends stays on its row, which no later page reads for
+// it. It moves neither enriched_at nor indexed_at, and reports whether it
+// settled a row. It runs on enrich.enabled's context, and Deezer's switch
+// refuses each request as an ordinary pass's.
 func (e *Enricher) runPortraits(ctx context.Context) (progressed bool) {
 	ctx, release := enrichgate.CancelWhenOff(ctx, e.on, e.switchEvery)
 	defer release()
@@ -233,7 +243,6 @@ func (e *Enricher) runPortraits(ctx context.Context) (progressed bool) {
 	}
 	seen := map[string]portraitOutcome{}
 	for _, d := range page {
-		var keep []manifest.PortraitName
 		held := seen[d.MBID] == portraitHeld
 		for _, n := range d.Names {
 			o, ok := seen[d.MBID+"\x00"+n.Key]
@@ -243,19 +252,13 @@ func (e *Enricher) runPortraits(ctx context.Context) (progressed bool) {
 				}
 				seen[d.MBID+"\x00"+n.Key] = o
 			}
-			switch {
-			case held || o == portraitHeld:
+			if o == portraitHeld {
 				held, seen[d.MBID] = true, portraitHeld
-			case o == portraitKept || o == portraitNone:
-				keep = append(keep, n)
 			}
 		}
 		if held {
-			keep = nil
-		}
-		if !slices.Equal(keep, d.Names) {
 			progressed = true
-			e.recordPortrait(ctx, e.store.SettleDeferredPortrait(ctx, d, keep))
+			e.recordPortrait(ctx, e.store.SettleDeferredPortrait(ctx, d, nil))
 		}
 	}
 	return progressed

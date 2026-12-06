@@ -91,3 +91,79 @@ Linux amd64, go1.27.3, the tags `ts_omit_webclient,ts_omit_debugeventbus`, TMPDI
 `TestAPIEnrichmentRetry`, `TestRetryWhileOffResetsNothing`, the four rollback checks of the
 ladder's last step) and `TestTheLadderSchemaIsTheLadders` ok. The race runs, the package gates and
 the Windows compile ran on this record's own commit; their results are in the PR.
+
+### Retries after a failed lookup
+
+e6e9af36 holds the tests beside two seams, red on 460665bf's behaviour: `OpenStoreWithClockForTest`,
+names-only there (the clock is ignored, so the open's cleanup still reads the wall clock), and
+`Enricher.TurnForTest`, one of Run's turns. The commit after it holds the fix and this section, the
+one after that the controls' results.
+
+What changed, and why:
+
+- An answer the Deezer client could not take whole is `errDeezerIncomplete`: a search or picture
+  body cut short of its declared length (read whole within its cap, the read's error kept), or a
+  search body that is no object holding a `data` array (absent or `null`), or one carrying an
+  `error` envelope beside data a picture could have been taken from. It backs the name off like a
+  transient failure and never ends it. `IsTransient` is unchanged, so MusicBrainz's and the covers'
+  classification is untouched, and the switch's check at the client's return stays where it was.
+  A complete answer still ends a name: no match, a 404 or an empty picture at once, a body that is
+  no image or a refused host at the fifth failure in a row.
+- A failure of this host's cache is charged only while the lookup's context is live, both switches
+  are on, the key is not blank and the pair's account is due, a missing account being due; five
+  siblings failing at one instant charged five failures, Deezer off or on. The MBID path counts as
+  a portrait only when it is a regular file: a directory there was taken for one and settled the
+  rows' claims.
+- An ended name stays in its row's claim (`DeferPortrait` for a settled outcome as for a kept one;
+  `SettlePortrait` and the claim's settled keys are gone), and `DeferredPortraitPage` leaves out a
+  name whose account has ended as it leaves out one waiting. The decision: a name's end is its
+  account's, never its claim's. It is what keeps an untagged track's query runnable once the retry
+  has dropped its fingerprint verdict (the retry's `Forget("")` drops matches as well as misses),
+  and what lets a stamp that read the ended name before the reset keep it: with the name dropped
+  from the claim, both lost the retry.
+- Retry missing's artist-image facet is the operator's override (the decision of 2026-12-06):
+  `ResetEnrichedByArtistMBIDs` deletes the selected artists' ended accounts and queues their rows
+  in one transaction, whatever `enriched_at` says (the first facet may have queued a row already),
+  counting the rows it queued as before and keeping a name's live backoff. The selection is the
+  existing one, the distinct artist MBIDs with no portrait cached, folder-scoped for the folder
+  retry, skipped with Deezer off. A changed file's rescan, a fresh sibling and a restart keep
+  reusing the verdict, and different names keep separate accounts.
+- A caller with a store reads and writes no negative cache, since the reset can undo the account
+  it would shadow; with none, the cache keeps the artist and the name's key.
+- The store's clock reaches the open's cleanup: `OpenStoreWithClockForTest` hands it to `openStore`,
+  `OpenStoreAdmitted`'s body, before the ladder runs, and production keeps `time.Now`. The
+  open-lock sweep's tables name `openStore` as the admission body. An account no claim names is
+  pruned at an open alone, past thirty days by that clock.
+- A page counts as progress only where an artist's portrait is held: an ended name no longer
+  changes its claim, so a page whose names all end leaves the next page to the poll's pause, which
+  keeps a store that cannot record an account from asking Deezer again at once.
+
+A switch turned on mid-turn can be said a turn late. Run notes the switches for its line
+(`switchReport.note`) at the start of each iteration, while `turn` asks Deezer's switch after its
+batch, so a switch turned on during the batch runs the kept lookups in that turn and its line comes
+at the next iteration, a poll later at most.
+
+#### Prerequisite reds
+
+Each leaf alone, `-count=1`, the tags, at e6e9af36, every prediction written before the run. These
+reds show that each test reaches the behaviour the fix changes, on the base's code; they are not
+evidence that a test catches the fix's removal, which the controls below are.
+
+| Leaf | First failure |
+|---|---|
+| `TestPortraitIncompleteAnswer/error` | 1 picture request(s) after searching ["Name A" ×5], want 0 |
+| `TestPortraitIncompleteAnswer/{missing,null,short_search}` | the name ended true at 4 failure(s) (err <nil>), want false |
+| `TestPortraitIncompleteAnswer/short_image` | the name ended true at 5 failure(s) (err <nil>), want false |
+| `TestPortraitRepairBudget/{off,on}/canonical` | five siblings' lookups charged {Failures:5 NextAt:00:16:00}, want none off and {Failures:1 NextAt:00:01:00} on |
+| `TestPortraitRepairBudget/{off,on}/mbid` | S/1.flac waits by [], want Name A |
+| `TestPortraitOperatorRetry/{miss,exhausted}` | restart false: explicit retry made zero new searches |
+| `TestPortraitOperatorRetry/barrier` | a stamp that read the ended name before the reset: searched ["Sibling"], portrait false |
+| `TestRetryMissingReopensAnEndedPortrait` | library-wide and scoped, Deezer on: the selected ended name {Terminal:true} |
+| `TestPortraitRetentionOnOpen` | reopened 1m0s later: recent terminal account pruned |
+
+Green there, as predicted: `TestPortraitMixedFailures` (one failure count is the base's own, which
+the test pins through the route), `TestPortraitRefusalEvidence` (a test of the check itself), the
+four complete answers that end a name (`clean_miss`, `not_found`, `empty_image`, `invalid_image`),
+and the adapted tests: the sibling-cap and miss cases on a changed file's rescan, the cancel case
+restructured, and the four probes that asked the negative cache by the artist alone, which could
+not be true once it was keyed by the artist and the name.

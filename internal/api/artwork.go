@@ -275,10 +275,9 @@ func (s *Server) artistImage(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
 }
 
-// deferredPortraits is the probe of the portrait lookups the Deezer switch
-// refused that a turn will still make (backlog B761), which
-// internal/manifest.Provider answers: a row's lookup not done for good, with
-// fewer than five failures in a row.
+// deferredPortraits is the probe of the portrait lookups a row keeps that a
+// turn will still make (backlog B761), which internal/manifest.Provider
+// answers: a name not ended, with fewer than five failures in a row.
 type deferredPortraits interface {
 	ArtistMBIDPortraitDeferred(ctx context.Context, mbid string) (bool, error)
 }

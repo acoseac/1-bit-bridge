@@ -15,8 +15,10 @@ import (
 // a claim whose artist is no longer the row's, or whose file changed, is read
 // by nothing, whichever binary wrote the row, and every open clears it. One
 // retry account per artist and name key, deezer_portrait_attempts, is shared
-// by every caller, every row and every restart. None of it is in tags_json
-// or on the wire.
+// by every caller, every row and every restart; a name its account ended
+// stays in the claim, read by no page or probe, until Retry missing's reset
+// deletes the account (ResetEnrichedByArtistMBIDs). None of it is in
+// tags_json or on the wire.
 
 // PortraitName is one name a portrait lookup searches Deezer by: the trimmed
 // spelling it searches, and its key, the normalization the enricher's
@@ -36,9 +38,9 @@ type DeferredPortrait struct {
 }
 
 // PortraitAttempt is an artist and name's retry account: the failed lookups
-// in a row, when the next one is due, and whether the name is done for good
-// (Deezer answered no portrait, or PortraitPendingAttempts lookups failed in
-// a way no wait changes).
+// in a row, when the next one is due, and whether the name is ended (Deezer
+// answered no portrait, or PortraitPendingAttempts lookups failed in a way
+// no wait changes), which only Retry missing's reset undoes.
 type PortraitAttempt struct {
 	Failures int
 	NextAt   time.Time
@@ -60,13 +62,12 @@ func portraitBackoff(n int) time.Duration {
 }
 
 // portraitClaim is what a pass learnt of its track's portrait lookups, which
-// MarkEnriched merges into the row's claim (Track.DeferPortrait, and the two
-// beside it).
+// MarkEnriched merges into the row's claim (Track.DeferPortrait, and
+// HoldPortrait beside it).
 type portraitClaim struct {
-	mbid    string
-	keep    []PortraitName
-	settled []string
-	held    bool
+	mbid string
+	keep []PortraitName
+	held bool
 }
 
 func (t *Track) portraitFor(mbid string) *portraitClaim {
@@ -77,20 +78,13 @@ func (t *Track) portraitFor(mbid string) *portraitClaim {
 }
 
 // DeferPortrait records that the lookup of mbid's portrait by n waits: the
-// Deezer switch refused it, its backoff holds it, or it failed. The stamp
-// keeps it on the row; a blank name is never kept.
+// Deezer switch refused it, its backoff holds it, it failed, or its account
+// ended it. The stamp keeps it on the row; a blank name is never kept.
 func (t *Track) DeferPortrait(mbid string, n PortraitName) {
 	if n.Key != "" {
 		c := t.portraitFor(mbid)
 		c.keep = append(c.keep, n)
 	}
-}
-
-// SettlePortrait records that the name key is done for mbid: the stamp drops
-// it from the row's claim and keeps the artist's other names.
-func (t *Track) SettlePortrait(mbid, key string) {
-	c := t.portraitFor(mbid)
-	c.settled = append(c.settled, key)
 }
 
 // HoldPortrait records that mbid's portrait is cached: the stamp drops every
@@ -105,7 +99,7 @@ func (c *portraitClaim) merged(prev []PortraitName, prevMBID string, bound bool)
 	}
 	var out []PortraitName
 	if bound && prevMBID == c.mbid {
-		out = slices.DeleteFunc(slices.Clone(prev), func(n PortraitName) bool { return slices.Contains(c.settled, n.Key) })
+		out = slices.Clone(prev)
 	}
 	for _, n := range c.keep {
 		if !slices.ContainsFunc(out, func(o PortraitName) bool { return o.Key == n.Key }) {
@@ -161,10 +155,10 @@ func (s *Store) DeferredPortraitOf(ctx context.Context, path string) (DeferredPo
 }
 
 // DeferredPortraitPage reads up to limit enriched rows whose bound claim
-// names a lookup due at now: one whose name has no account, is done for good
-// (its row is settled without a request), or whose wait has ended. Rows
-// whose every name waits out its backoff are left out, so they never hold a
-// page from the rows behind them. Ordered by artist, then path.
+// names a lookup due at now: one whose name has no account, or whose wait
+// has ended. Rows whose every name is ended or waits out its backoff are
+// left out, so they never hold a page from the rows behind them. Ordered by
+// artist, then path.
 func (s *Store) DeferredPortraitPage(ctx context.Context, now time.Time, limit int) ([]DeferredPortrait, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT path, indexed_at, deezer_pending_mbid, deezer_pending_query FROM tracks t
@@ -175,7 +169,7 @@ func (s *Store) DeferredPortraitPage(ctx context.Context, now time.Time, limit i
 		                WHERE NOT EXISTS (SELECT 1 FROM deezer_portrait_attempts a
 		                                   WHERE a.artist_mbid = t.deezer_pending_mbid
 		                                     AND a.name_key = json_extract(j.value, '$.key')
-		                                     AND a.terminal = 0 AND a.next_at > ?))
+		                                     AND (a.terminal != 0 OR a.next_at > ?)))
 		 ORDER BY deezer_pending_mbid, path LIMIT ?`, now.UnixNano(), limit)
 	if err != nil {
 		return nil, err
@@ -277,7 +271,7 @@ func (s *Store) writeAttempt(ctx context.Context, mbid, key string, a PortraitAt
 }
 
 // ArtistMBIDPortraitDeferred reports whether a row of mbid keeps a bound
-// lookup by a name not done for good that has failed fewer than
+// lookup by a name not ended that has failed fewer than
 // PortraitPendingAttempts times in a row: a portrait that may still land.
 // Whether the switches let it is the caller's.
 func (s *Store) ArtistMBIDPortraitDeferred(ctx context.Context, mbid string) (bool, error) {
@@ -305,7 +299,8 @@ const portraitAttemptsRetention = 30 * 24 * time.Hour
 // clearStalePortraitClaims drops, at every open, a claim no longer bound to
 // its row (an older binary's stamp gave the row another artist, or its upsert
 // another file) and the accounts no claim names that are past
-// portraitAttemptsRetention.
+// portraitAttemptsRetention by the store's clock, the one its writes are
+// stamped by.
 func (s *Store) clearStalePortraitClaims(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `
 		UPDATE tracks SET deezer_pending_query = NULL, deezer_pending_mbid = NULL,

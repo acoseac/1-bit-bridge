@@ -316,10 +316,11 @@ func OpenStore(path string) (*Store, error) {
 	return OpenStoreAdmitted(path, updater.MigrationPermit{})
 }
 
-// OpenStoreWithClockForTest is OpenStore with now as the store's clock.
-// Production code never calls it.
+// OpenStoreWithClockForTest is OpenStore with now as the store's clock from
+// before its ladder and its open-time cleanup run. Production code never
+// calls it.
 func OpenStoreWithClockForTest(path string, now func() time.Time) (*Store, error) {
-	return OpenStore(path)
+	return openStore(path, updater.MigrationPermit{}, now)
 }
 
 // OpenStoreAdmitted is OpenStore for serve's own start, carrying the
@@ -343,6 +344,10 @@ func OpenStoreWithClockForTest(path string, now func() time.Time) (*Store, error
 // Every error return lets the hold go, and Close lets it go once every
 // connection has closed.
 func OpenStoreAdmitted(path string, permit updater.MigrationPermit) (*Store, error) {
+	return openStore(path, permit, time.Now)
+}
+
+func openStore(path string, permit updater.MigrationPermit, now func() time.Time) (*Store, error) {
 	if err := fsutil.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("mkdir store dir: %w", err)
 	}
@@ -397,7 +402,7 @@ func OpenStoreAdmitted(path string, permit updater.MigrationPermit) (*Store, err
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, now: time.Now, path: path, migrationPermit: permit, releaseHold: release}
+	s := &Store{db: db, now: now, path: path, migrationPermit: permit, releaseHold: release}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, storeOpenErr(path, "", err)
@@ -3699,8 +3704,14 @@ func (s *Store) ResetEnrichedMisses(ctx context.Context) (int64, error) {
 // no-indexed_at-bump contract as ResetEnrichedMisses.
 //
 // The set is passed as ONE bound JSON-array parameter consumed via
-// json_each — a single static statement with no placeholder construction
-// (no S2077 surface) and no bind-variable-ceiling chunking. Holds s.mu.
+// json_each — static statements with no placeholder construction (no S2077
+// surface) and no bind-variable-ceiling chunking. Holds s.mu.
+//
+// In the same transaction it is Retry missing's override of the portrait
+// lookups these artists' answers or failures ended (backlog B761): their
+// accounts go, so each such name a row keeps is due again, whatever
+// enriched_at says (an earlier facet may have queued the row already); a
+// name's live backoff stays. The count is the rows it queued, as before.
 func (s *Store) ResetEnrichedByArtistMBIDs(ctx context.Context, mbids []string) (int64, error) {
 	if len(mbids) == 0 {
 		return 0, nil
@@ -3711,7 +3722,16 @@ func (s *Store) ResetEnrichedByArtistMBIDs(ctx context.Context, mbids []string) 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	res, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM deezer_portrait_attempts
+		 WHERE terminal != 0 AND artist_mbid IN (SELECT value FROM json_each(?))`, string(blob)); err != nil {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx, `
 		UPDATE tracks SET enriched_at = 0
 		 WHERE enriched_at > 0
 		   AND json_extract(tags_json, '$.artistMBID') IN (SELECT value FROM json_each(?))
@@ -3719,7 +3739,11 @@ func (s *Store) ResetEnrichedByArtistMBIDs(ctx context.Context, mbids []string) 
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
 }
 
 // ApplyAlbumArtistReconciliation rewrites tags_json for each supplied

@@ -903,8 +903,13 @@ func (e *Enricher) ensureArtistImageCached(ctx context.Context, mbid, artistName
 			return false, fmt.Errorf("artist image path %q is outside the cache directory (%w)", filepath.Base(p), errPortraitLocal)
 		}
 	}
-	if _, err := os.Stat(mbidPath); err == nil {
-		return true, nil
+	// A portrait the route can serve is a regular file; anything else there
+	// is this host's cache failing, before any request (backlog B761).
+	if fi, err := os.Stat(mbidPath); err == nil {
+		if fi.Mode().IsRegular() {
+			return true, nil
+		}
+		return false, fmt.Errorf("artist image %q is no regular file (%w)", filepath.Base(mbidPath), errPortraitLocal)
 	}
 	// A blank name has no canonical file and asks Deezer nothing (backlog
 	// B761): its lookup is no lookup, and no miss of the artist's.

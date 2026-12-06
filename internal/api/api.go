@@ -599,9 +599,12 @@ func (s *Server) enrichmentOn() bool {
 }
 
 // WithDeezerEnabled attaches the live predicate for enrich.deezerEnabled,
-// which /v1/artist-image reads per request: a portrait lookup the switch
-// refused is pending while it and enrich.enabled are on, and the terminal
-// no_image while either is off (backlog B761). Nil (the default) is on.
+// which /v1/artist-image reads per request (backlog B761): a known artist's
+// miss is pending for a lookup a row keeps only while this switch and
+// enrich.enabled are on and a name kept is neither ended nor five failures
+// in, and no_image otherwise; a row still waiting for the enricher is
+// pending while enrich.enabled is on, whatever this switch says. Nil (the
+// default) is on.
 func (s *Server) WithDeezerEnabled(f func() bool) *Server {
 	s.deezerEnabled = f
 	return s

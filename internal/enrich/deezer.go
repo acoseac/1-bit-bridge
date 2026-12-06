@@ -121,7 +121,8 @@ type DeezerArtist struct {
 }
 
 // SearchArtist queries Deezer for the best artist image URL. Returns
-// ("", nil) if no match, errNotFound if the API 404s.
+// ("", nil) if no match, errNotFound if the API 404s, and
+// errDeezerIncomplete for an answer it could not take whole.
 func (c *DeezerClient) SearchArtist(ctx context.Context, name string) (imageURL string, err error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -163,18 +164,21 @@ func (c *DeezerClient) SearchArtist(ctx context.Context, name string) (imageURL 
 		return "", carryTransientStatus(resp.StatusCode, fmt.Errorf("deezer: HTTP %d", resp.StatusCode))
 	}
 
+	// The answer is the body read whole within its cap, an object holding a
+	// data array and no error envelope, which Deezer sends with a 200
+	// (backlog B761): anything less is no answer, and no data in it is taken.
 	var body struct {
-		Data []DeezerArtist `json:"data"`
+		Data  *[]DeezerArtist `json:"data"`
+		Error any             `json:"error"`
 	}
-	err = json.NewDecoder(limitJSONBody(resp.Body)).Decode(&body)
-	// Drain any bytes past the decoded JSON document so the deferred Close
-	// returns the keep-alive connection to the idle pool — json.Decoder
-	// stops at the closing token, not EOF. Mirrors MusicBrainzClient.get.
-	drainBody(resp.Body)
+	raw, err := io.ReadAll(limitJSONBody(resp.Body))
+	if err == nil && (json.Unmarshal(raw, &body) != nil || body.Data == nil || body.Error != nil) {
+		err = errors.New("no search answer")
+	}
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("deezer: %w: %w", errDeezerIncomplete, err)
 	}
-	match := pickDeezerArtist(body.Data, name)
+	match := pickDeezerArtist(*body.Data, name)
 	if match == nil {
 		return "", nil
 	}
@@ -199,6 +203,12 @@ var deezerAllowedHosts = []string{".dzcdn.net", ".deezer.com"}
 // allowlist, which no request reaches: wrapped through the client's
 // url.Error, it is a failure no wait changes (backlog B761).
 var errRefusedHost = errors.New("host outside the allowlist")
+
+// errDeezerIncomplete is an answer this client could not take whole: a body
+// cut short, or a search's that is no answer (no data array, an error
+// envelope). A portrait lookup counts it as a failure a wait may change,
+// never one that ends a name (backlog B761); IsTransient does not know it.
+var errDeezerIncomplete = errors.New("incomplete answer")
 
 // FetchImage downloads the JPEG at url (which must be a Deezer-hosted
 // picture URL returned by SearchArtist). Cap at maxDeezerImageBytes.
@@ -244,7 +254,7 @@ func (c *DeezerClient) FetchImage(ctx context.Context, u string) (buf []byte, er
 	// explicit error rather than silently truncating mid-JPEG.
 	buf, err = io.ReadAll(io.LimitReader(resp.Body, maxDeezerImageBytes+1))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("deezer: %w: %w", errDeezerIncomplete, err)
 	}
 	if len(buf) > maxDeezerImageBytes {
 		return nil, fmt.Errorf("deezer: image exceeds %d-byte limit", maxDeezerImageBytes)
