@@ -2,13 +2,14 @@
 
 Branch `test/b767-lossless-reference-samples`, from main `68ad2ed5` (#1632's merge). Commits:
 `c6892f2a`, the corpus, its README, its generator, the `.gitattributes` lines that keep its
-files binary and its README LF, and the four tests over it, committed before any control; this
-record's commit, with the WavPack/APE line of `.claude/rules/scanner.md` and its long form in
-`ops/History-rules-scanner.md`, and the README's paragraph on the failed decode reworded to the
-block counts measured; and the gate's results, added once they had run. No production file
-changes, and neither does `ExtractorVersion`: the bridge read every reference file as the
-hand-built fixtures had pinned. Every run here: Linux amd64 as a non-root user, Go 1.27.3,
-`-count=1`.
+files binary and its README LF, and the four tests over it, committed before any control;
+`e9324656`, this record, with the WavPack/APE line of `.claude/rules/scanner.md` and its long
+form in `ops/History-rules-scanner.md`, and the README's paragraph on the failed decode reworded
+to the block counts measured; `f04ba7e6`, from the self-review, the corpus test's unread `flags`
+field dropped and the README's extraction and comparison by hand; and the gate's results, added
+once they had run. No production file changes, and neither does `ExtractorVersion`: the bridge
+read every reference file as the hand-built fixtures had pinned. Every run here: Linux amd64 as
+a non-root user, Go 1.27.3, `-count=1`.
 
 ### The encoder, the decoder and the sources
 
@@ -64,8 +65,12 @@ for the two), `donor.pcm` (`73889d29…`) and `first-hybrid-lossy.pcm` (`df40e68
 maps each decode, by the SHA-256 of each input, to these. Apart from the generator's own
 extraction, `wvunpack -m -v` printed the unpacked MD5 `f6f15ac7…` for the lossless file and the
 first pair, `0aa4bab4…` for the donor pair and `671f3d8b…` for `-i`, each the MD5 of the `.pcm`
-saved for it, and `wvunpack --raw` wrote each saved `.pcm` byte for byte. Three runs of the
-generator, two into scratch folders and the third into the tree, gave the same eight files.
+saved for it, and `wvunpack --raw` wrote each saved `.pcm` byte for byte. Four runs of the
+generator, the third into the tree and the others into scratch folders, gave the same eight
+files. On the fourth, made with `--keep`, the README's commands by hand gave each decode that
+succeeded its saved `.pcm` (`tail -c +45` of its restored WAV file, whose header is the source's
+44 bytes), and `cmp` against the source's WAV file was silent for the three lossless decodes and
+stopped at byte 45 for `-i`.
 
 ### The correction swap
 
@@ -93,11 +98,11 @@ rejected. It bears on no other mismatch and no stream whose header states no len
 | `first.pcm` | 24,000 |
 | `donor.pcm` | 24,004 |
 | `first-hybrid-lossy.pcm` | 24,000 |
-| `README.md` | 9,549 |
+| `README.md` | 10,063 |
 
 The eight corpus files hold 148,856 bytes, the largest 24,622, under the 65,536 a file may take.
 With the README and the four golden manifests (5,879 bytes), `internal/manifest/testdata/b489`
-holds 164,284 bytes by summed file length, of its 524,288. The generator, outside that folder, is
+holds 164,798 bytes by summed file length, of its 524,288. The generator, outside that folder, is
 13,662 bytes.
 
 ### Red and green
@@ -107,8 +112,9 @@ and one of them corrected there before any run (C7's correction prints as a valu
 Each control ran from `c6892f2a` with `git status` clean: its mutation computed in memory and
 written, its subtest run uncached (`go test -count=1 -v -run …`), the committed bytes put back
 and checked against `git show HEAD:`, and the identical command run again, green each time. The
-tree was clean after all seven. Every outcome came as predicted; the diagnostics below omit Go's
-file and line prefixes.
+tree was clean after all seven. All seven ran again from `f04ba7e6`, the self-review's commit,
+with the same outcomes and diagnostics. Every outcome came as predicted; the diagnostics below
+omit Go's file and line prefixes.
 
 1. C1, the sidecar withheld from the corrected extractor setup (the first pair's case laid out
    with no `.wvc`): `TestTheReferenceEncodesExtractAsTheirDecodesEstablish/the_first_pair` red,
@@ -149,6 +155,33 @@ Three more, beyond the brief's four, each for an assertion those leave unexercis
    facts `WAVPACK` 16-bit `integer` where `WAVPACK-LOSSY` was wanted, "bitsPerSample 16, want
    none: a lossy stream states no depth", and "correction {Path:first-hybrid.wvc Size:21656
    ModTime:2026-09-01 12:01:00 +0000 UTC}, want none".
+
+### Runs
+
+On `f04ba7e6`'s tree:
+
+- `go run cmd/gofmt -l`, Go 1.27.3's own, over the three changed Go files: none listed (a
+  misformatted probe file was listed);
+- `go vet ./internal/manifest/`, natively and for `GOOS=windows`, `GOOS=darwin` and
+  `GOARCH=386`: clean;
+- the four new tests, uncached: 4 tests and 21 subtests pass;
+- `go test -count=1 -race -timeout 45m ./internal/manifest`: ok, 1,525.3 s;
+- `make fmt vet test build-all P=8 TEST_PKGS='-count=1 ./...'`: exit 0 in 2,208 s, `git status`
+  clean after it, so `make fmt` rewrote nothing; `make test` (`go test -p 8 -race -timeout 45m
+  -count=1 ./...` with the release tags): 95 packages ok, none failing, 16 with no test files,
+  `cmd/bridge` 2,119.9 s, `internal/manifest` 1,667.1 s, `internal/admin` 1,518.6 s,
+  `internal/backup` 766.0 s; `check-build-tags: OK`, then the six targets built.
+
+The gate ran on `f04ba7e6` in two build-slot sessions, `make` first and the package's race run
+after it; the commit after it changes this entry alone, bringing it up to `f04ba7e6`. On `e9324656`,
+with this entry staged, `cmd/bridge`'s four source guards (`TestNoDocblockNamesAnotherDeclaration`,
+`TestEveryCitedTestNameExists`, `TestNoBlankKeepers` and
+`TestEveryBackgroundGoroutineDrainsOnCleanup`) and the build-site census
+(`TestRealTreeBuildSiteCensus`) passed; a ghost test name planted in the corpus README and in this
+entry turned the citation guard red naming both, a second `##` heading planted here turned the
+log checker red, and a `go build ./cmd/bridge` fence planted in the README turned the census red
+naming it, the bytes then put back. The citation guard and `make docs-check` run last, uncached,
+on this entry as it stands.
 
 ### What stays open
 
