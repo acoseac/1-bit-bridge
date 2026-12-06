@@ -267,16 +267,18 @@ func TestAHybridWavPacksCorrectionFileDecidesItsCodec(t *testing.T) {
 
 // TestTheReferenceEncodesIndexAsTheirDecodesEstablish scans the reference
 // encoder's files (wavpack_reference_test.go's corpus), each case in a
-// library of its own. The lossless file and both pairs, which the reference
-// decoder decodes to their sources' PCM byte for byte, are WAVPACK rows,
-// 16-bit integer at their sources' rate, channels and length; each pair
-// carries its correction file on the wire, its key matched ('+'). The first
-// hybrid file beside the donor's correction file under its stem, a stream one
-// frame longer, whose decode the reference decoder ends with exit status 1,
-// is WAVPACK-LOSSY with no depth, sample kind or correction file, its key
-// rejected ('!'), and the scan says so once; beside none it is WAVPACK-LOSSY
-// too, its key absent ('-'). Each row settles: the scan after reads nothing
-// and says nothing more.
+// library of its own. The lossless file and the three pairs, which the
+// reference decoder decodes to their sources' PCM byte for byte, are WAVPACK
+// rows, 16-bit integer at their sources' rate, channels and length, not DSD;
+// each pair carries its correction file on the wire, its key matched ('+').
+// The first hybrid file beside another stream's correction file under its
+// stem, the donor's or the longer source's (one frame longer each, the longer
+// source's differing from the first stream in its length alone), whose
+// decodes the reference decoder ends with exit status 1, is WAVPACK-LOSSY with
+// no depth, sample kind or correction file, its key rejected ('!'), and the
+// scan says so once, a mismatch it does not tell the cause of; beside none it
+// is WAVPACK-LOSSY too, its key absent ('-'). No correction file has a row.
+// Each row settles: the scan after reads nothing and says nothing more.
 func TestTheReferenceEncodesIndexAsTheirDecodesEstablish(t *testing.T) {
 	const folder = "Reference"
 	cases := []struct {
@@ -293,7 +295,10 @@ func TestTheReferenceEncodesIndexAsTheirDecodesEstablish(t *testing.T) {
 		{"the lossless file", "first-lossless.wv", "", referenceLossless(referenceFirst), false, 0, 0},
 		{"the first pair", "first-hybrid.wv", "first-hybrid.wvc", referenceLossless(referenceFirst), true, '+', 0},
 		{"the donor pair", "donor-hybrid.wv", "donor-hybrid.wvc", referenceLossless(referenceDonor), true, '+', 0},
+		{"the longer pair", "longer-hybrid.wv", "longer-hybrid.wvc", referenceLossless(referenceLonger), true, '+', 0},
 		{"the first hybrid file beside the donor correction file under its stem", "first-hybrid.wv", "donor-hybrid.wvc",
+			referenceLossy(referenceFirst), false, '!', 1},
+		{"the first hybrid file beside the longer correction file under its stem", "first-hybrid.wv", "longer-hybrid.wvc",
 			referenceLossy(referenceFirst), false, '!', 1},
 		{"the first hybrid file, its correction file missing", "first-hybrid.wv", "", referenceLossy(referenceFirst), false, '-', 0},
 	}
@@ -307,8 +312,12 @@ func TestTheReferenceEncodesIndexAsTheirDecodesEstablish(t *testing.T) {
 			if n := f.scan(t, "index"); n != 1 {
 				t.Fatalf("the index read %d audio files, want 1", n)
 			}
-			if got := factsOf(readTrack(t, f.store, rel)); got != c.want {
+			tr := readTrack(t, f.store, rel)
+			if got := factsOf(tr); got != c.want {
 				t.Errorf("row\n %+v\nwant\n %+v", got, c.want)
+			}
+			if tr.IsDSD == nil || *tr.IsDSD {
+				t.Errorf("isDSD %v on the row, want it present and false", tr.IsDSD)
 			}
 			wire := ""
 			if c.carries {
@@ -322,8 +331,8 @@ func TestTheReferenceEncodesIndexAsTheirDecodesEstablish(t *testing.T) {
 			if lines := rec.Lines(msgCorrectionMismatch); len(lines) != c.warned {
 				t.Errorf("mismatch lines %q across the index and the scan after, want %d", lines, c.warned)
 			}
-			if got, _ := f.store.GetTrack(context.Background(), wvc); got != nil {
-				t.Errorf("%s has a row: a correction file is never a track", wvc)
+			if got, err := f.store.GetTrack(context.Background(), wvc); got != nil || err != nil {
+				t.Errorf("GetTrack(%s) = %v, %v; want nil, nil: a correction file is never a track", wvc, got, err)
 			}
 		})
 	}

@@ -379,10 +379,13 @@ func TestABlockOfManyTinySubBlocksIsReadInAFewReads(t *testing.T) {
 // laid out with what lies beside it. The lossless file and each hybrid file
 // beside its own correction file, which the reference decoder decodes to
 // their sources' PCM byte for byte, are WAVPACK, 16-bit integer at their
-// sources' rate, channels and length, not DSD, and the two pairs alone carry
+// sources' rate, channels and length, not DSD, and the pairs alone carry
 // their correction file. The first hybrid file alone, which it decodes lossy,
-// is WAVPACK-LOSSY at the same rate, channels and length, with no depth and
-// no sample kind.
+// and beside another stream's correction file under its stem, the donor's or
+// the longer source's, whose decodes it ends with exit status 1, is
+// WAVPACK-LOSSY at the same rate, channels and length, with no depth, no
+// sample kind and no correction file. The longer source's swap differs from
+// the first stream in its length alone.
 func TestTheReferenceEncodesExtractAsTheirDecodesEstablish(t *testing.T) {
 	cases := []struct {
 		name string
@@ -397,7 +400,12 @@ func TestTheReferenceEncodesExtractAsTheirDecodesEstablish(t *testing.T) {
 		{"the lossless file", "first-lossless.wv", "", referenceLossless(referenceFirst), false},
 		{"the first pair", "first-hybrid.wv", "first-hybrid.wvc", referenceLossless(referenceFirst), true},
 		{"the donor pair", "donor-hybrid.wv", "donor-hybrid.wvc", referenceLossless(referenceDonor), true},
+		{"the longer pair", "longer-hybrid.wv", "longer-hybrid.wvc", referenceLossless(referenceLonger), true},
 		{"the first hybrid file alone", "first-hybrid.wv", "", referenceLossy(referenceFirst), false},
+		{"the first hybrid file beside the donor correction file under its stem", "first-hybrid.wv", "donor-hybrid.wvc",
+			referenceLossy(referenceFirst), false},
+		{"the first hybrid file beside the longer correction file under its stem", "first-hybrid.wv", "longer-hybrid.wvc",
+			referenceLossy(referenceFirst), false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -409,8 +417,8 @@ func TestTheReferenceEncodesExtractAsTheirDecodesEstablish(t *testing.T) {
 			if got := factsOf(tr); got != c.want {
 				t.Errorf("facts\n %+v\nwant\n %+v", got, c.want)
 			}
-			if tr.IsDSD == nil {
-				t.Error("isDSD absent, want it present and false")
+			if tr.IsDSD == nil || *tr.IsDSD {
+				t.Errorf("isDSD %v, want it present and false", tr.IsDSD)
 			}
 			if c.want.bits == 0 && tr.BitsPerSample != nil {
 				t.Errorf("bitsPerSample %d, want none: a lossy stream states no depth", *tr.BitsPerSample)

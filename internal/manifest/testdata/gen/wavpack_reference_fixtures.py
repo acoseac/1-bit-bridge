@@ -9,37 +9,63 @@ files reconstruct the known PCM they were made from:
   first-lossless.wv          the first source, encoded lossless (plain wavpack)
   first-hybrid.wv/.wvc       the first source, encoded hybrid with its
                              correction file (wavpack -b2.25 -c)
-  donor-hybrid.wv/.wvc       the donor source, one frame longer, encoded the
-                             same way
+  donor-hybrid.wv/.wvc       the donor source, seeds of its own and one frame
+                             longer, encoded the same way
+  longer-hybrid.wv/.wvc      the longer source, the first source's seeds and
+                             one frame longer, encoded the same way
   first.pcm                  the decode of first-lossless.wv, and of the pair
                              first-hybrid.wv + first-hybrid.wvc (one file: the
                              two decodes are byte for byte the same)
   donor.pcm                  the decode of the pair donor-hybrid.wv +
                              donor-hybrid.wvc
+  longer.pcm                 the decode of the pair longer-hybrid.wv +
+                             longer-hybrid.wvc
   first-hybrid-lossy.pcm     the decode of first-hybrid.wv with its correction
                              file ignored (wvunpack -i)
 
 A decode's .pcm is the data chunk of the WAV file wvunpack restores, as it
 stands: signed 16-bit little-endian, two channels interleaved, 48,000 Hz, no
-header. The fifth decode, first-hybrid.wv beside donor-hybrid.wvc under the
-name first-hybrid.wvc, in a directory of its own, is recorded (its exit
-status, and only where it succeeds its PCM); nothing of it is saved unless it
-succeeds.
+header. Two decodes lay another stream's correction file beside
+first-hybrid.wv under the name first-hybrid.wvc, each in a directory of its
+own: the donor's, and the longer source's. Each one's result is pinned
+(PINNED_SWAPS: its exit status and its last line), so a regeneration that
+does not reproduce it fails, and nothing of either is saved.
+
+THE LENGTH-ONLY SWAP. The longer source is the first source and one frame
+more, so the longer pair's correction file differs from the first pair's in
+its length alone. The run requires it, from the files' own blocks: every
+block before each stream's last (its complete opening blocks) holds the same
+index, sample count, flags and bitstream payload, .wv to .wv and .wvc to
+.wvc; and of what the bridge's correctionMatches compares, first-hybrid.wv
+and longer-hybrid.wvc differ in their declared totals and their ends alone
+(their opening blocks' index, samples and flags equal, the .wvc's opening
+block a correction bitstream, its last block final). It records what else
+differs: the declared total in every header, the RIFF header's sizes, the
+block checksums, the last blocks.
 
 THE SOURCES. Two channels of xorshift32 (x ^= x << 13; x ^= x >> 17;
 x ^= x << 5, on 32 bits), one generator a channel, each started at its seed;
 a channel's sample n is the top 16 bits of its generator's state after n + 1
 steps, read as a signed 16-bit two's complement value; frame n is the left
 sample then the right, each little-endian. The first source is 6,000 frames
-(0.125 s at 48 kHz, 24,000 bytes), the donor 6,001. Each is written as a
-44-byte canonical WAV (RIFF, WAVE, a 16-byte PCM fmt chunk, data) in a
-temporary directory, which the run removes.
+(0.125 s at 48 kHz, 24,000 bytes), the donor and the longer source 6,001.
+Each is written as a 44-byte canonical WAV (RIFF, WAVE, a 16-byte PCM fmt
+chunk, data) in a temporary directory, which the run removes.
 
 Every expected value is checked before anything is written: a lossless
 decode must be the source's PCM byte for byte and frame for frame, the -i
 decode must succeed with exactly the first source's frames and at least one
-sample that differs. A check that fails writes nothing, keeps the temporary
-directory, and exits 1.
+sample that differs, the longer source's first 6,000 frames must be the
+first source's, each swap must give its pinned result (the donor's, exit 1),
+and the length-only swap must hold as above. Failures are gathered; a run
+with any writes nothing to --out, keeps the temporary directory, and exits 1.
+
+THE SUMMARY. The run prints a JSON report of every command, its exit status
+and the SHA-256 of every input and output. --summary FILE writes that report
+to FILE, replacing what FILE held, once the run has validated its fixtures:
+when they passed, and when validation failed (the report then names each
+failure). The tool preflight (a missing tool, or a version but 5.9.0) and
+the setup run before that and exit at once, leaving FILE as it was.
 
 Requires wavpack and wvunpack 5.9.0 (libwavpack 5.9.0): another version may
 write other bytes, so the run refuses it. Made with Ubuntu 26.04's
@@ -48,8 +74,6 @@ wavpack 5.9.0-1 (/usr/bin/wavpack, /usr/bin/wvunpack).
 Usage (from this directory):
     python3 wavpack_reference_fixtures.py [--out DIR] [--summary FILE]
         [--wavpack PATH] [--wvunpack PATH] [--keep]
-It prints a JSON summary of every command, its exit status and the SHA-256
-of every input and output; --summary writes it to FILE too.
 """
 import argparse
 import hashlib
@@ -69,9 +93,25 @@ BYTES_PER_FRAME = 4
 SOURCES = {
     "first": (6000, 0x9E3779B9, 0x7F4A7C15),
     "donor": (6001, 0x85EBCA6B, 0xC2B2AE35),
+    "longer": (6001, 0x9E3779B9, 0x7F4A7C15),
 }
 
 VERSION = "5.9.0"
+
+# The result each swap gave when measured, which a regeneration must give
+# again: the exit status and the last line the decoder wrote.
+PINNED_SWAPS = {
+    "donor": {"exit": 1, "last": "missing data or crc errors detected in 9 block(s)!"},
+    "longer": {"exit": 1, "last": "missing data or crc errors detected in 1 block(s)!"},
+}
+
+# WavPack's block header flag and metadata ids the length-only check reads
+# (wavpack.h).
+FINAL_BLOCK = 0x1000
+ID_WV_BITSTREAM = 0xA
+ID_WVC_BITSTREAM = 0xB
+ID_RIFF_HEADER = 0x21
+ID_BLOCK_CHECKSUM = 0x2F
 
 
 def xorshift32(x):
@@ -148,6 +188,86 @@ def compare(got, want):
             "same": got == want}
 
 
+def blocks(data):
+    """The WavPack blocks of a file: each header's fields and its metadata
+    sub-blocks by function id, in order. A file that is not a run of whole
+    blocks is a ValueError."""
+    out, pos = [], 0
+    while pos < len(data):
+        if data[pos:pos + 4] != b"wvpk" or pos + 32 > len(data):
+            raise ValueError("no block header at byte %d" % pos)
+        size = struct.unpack("<I", data[pos + 4:pos + 8])[0] + 8
+        total_low, index_low, samples, flags, crc = struct.unpack("<IIIII", data[pos + 12:pos + 32])
+        total = None if total_low == 0xFFFFFFFF else total_low + (data[pos + 11] << 32) - data[pos + 11]
+        subs, p, end = [], pos + 32, pos + size
+        while p < end:
+            ident, words, head = data[p], data[p + 1], 2
+            if ident & 0x80:
+                words, head = data[p + 1] | data[p + 2] << 8 | data[p + 3] << 16, 4
+            length = words * 2 - (1 if ident & 0x40 else 0)
+            subs.append((ident & 0x3F, data[p + head:p + head + length]))
+            p += head + words * 2
+        if p != end or end > len(data):
+            raise ValueError("a block at byte %d runs past its end" % pos)
+        out.append({"index": index_low | data[pos + 10] << 32, "samples": samples, "flags": flags,
+                    "crc": crc, "total": total, "size": size, "subs": subs})
+        pos = end
+    return out
+
+
+def sub(block, ident):
+    return next((d for i, d in block["subs"] if i == ident), None)
+
+
+def length_only(first_wv, first_wvc, longer_wv, longer_wvc, failures):
+    """Checks that longer-hybrid.wvc differs from first-hybrid.wv in its
+    length alone, and records what else differs between the two pairs."""
+    report = {}
+    for ext, a_bytes, b_bytes, bitstream in (("wv", first_wv, longer_wv, ID_WV_BITSTREAM),
+                                             ("wvc", first_wvc, longer_wvc, ID_WVC_BITSTREAM)):
+        a, b = blocks(a_bytes), blocks(b_bytes)
+        rows = []
+        if len(a) != len(b):
+            failures.append("first-hybrid.%s holds %d blocks, longer-hybrid.%s %d" % (ext, len(a), ext, len(b)))
+        for i in range(min(len(a), len(b)) - 1):
+            x, y = a[i], b[i]
+            same = {k: x[k] == y[k] for k in ("index", "samples", "flags")}
+            same["bitstream"] = sub(x, bitstream) is not None and sub(x, bitstream) == sub(y, bitstream)
+            if not all(same.values()):
+                failures.append("opening block %d of the two .%s files differs: %r" % (i, ext, same))
+            rows.append({"block": i, "index": x["index"], "samples": x["samples"], "flags": "%#x" % x["flags"],
+                         "bitstreamBytes": len(sub(x, bitstream) or b""),
+                         "totals": [x["total"], y["total"]], "crcEqual": x["crc"] == y["crc"],
+                         "checksumsDiffer": sub(x, ID_BLOCK_CHECKSUM) != sub(y, ID_BLOCK_CHECKSUM),
+                         "otherSubBlocksDiffering": sorted("%#x" % k for k, _ in x["subs"]
+                                                           if k not in (ID_BLOCK_CHECKSUM,) and sub(x, k) != sub(y, k))})
+        report[ext] = {"openingBlocks": rows,
+                       "lastBlocks": [{"index": z[-1]["index"], "samples": z[-1]["samples"]} for z in (a, b)]}
+    riff = {}
+    for name, data in (("first", first_wv), ("longer", longer_wv)):
+        h = sub(blocks(data)[0], ID_RIFF_HEADER)
+        riff[name] = {"riffSize": struct.unpack("<I", h[4:8])[0], "dataSize": struct.unpack("<I", h[40:44])[0]}
+    report["riffHeaders"] = riff
+    # What correctionMatches compares, for first-hybrid.wv beside longer-hybrid.wvc.
+    wv = blocks(first_wv)[0]
+    wvc = blocks(longer_wvc)
+    o, last = wvc[0], wvc[-1]
+    checks = {
+        "opening index equal": o["index"] == wv["index"],
+        "opening samples equal": o["samples"] == wv["samples"],
+        "opening flags equal": o["flags"] == wv["flags"],
+        "opening block a correction bitstream": sub(o, ID_WVC_BITSTREAM) is not None,
+        "last block final": bool(last["flags"] & FINAL_BLOCK),
+        "declared totals differ": o["total"] != wv["total"],
+        "ends differ": last["index"] + last["samples"] != wv["total"],
+    }
+    report["correctionMatches"] = {"checks": checks, "wvTotal": wv["total"], "wvcTotal": o["total"],
+                                   "wvcEnd": last["index"] + last["samples"]}
+    if not all(checks.values()):
+        failures.append("the longer .wvc does not differ from first-hybrid.wv in its length alone: %r" % checks)
+    return report
+
+
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -166,7 +286,10 @@ def run(argv, cwd):
 
 
 def require_version(tool, name):
-    p = subprocess.run([tool, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        p = subprocess.run([tool, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except OSError as err:
+        sys.exit("cannot run %s: %s" % (tool, err))
     got = p.stdout.decode("utf-8", "replace").split()
     want = [name, VERSION, "libwavpack", VERSION]
     if p.returncode != 0 or got != want:
@@ -199,6 +322,8 @@ def main():
         summary["sources"][name] = {"frames": frames, "leftSeed": "0x%08X" % left,
                                     "rightSeed": "0x%08X" % right, "pcmSHA256": sha256(pcm[name]),
                                     "wavSHA256": file_sha256(os.path.join(tmp, name + ".wav"))}
+    if pcm["longer"][:len(pcm["first"])] != pcm["first"]:
+        summary["failures"].append("the longer source's first 6,000 frames are not the first source's")
 
     enc = os.path.join(tmp, "encode")
     os.mkdir(enc)
@@ -206,24 +331,34 @@ def main():
         shutil.copyfile(os.path.join(tmp, name + ".wav"), os.path.join(enc, name + ".wav"))
     for argv in ([args.wavpack, "first.wav", "-o", "first-lossless.wv"],
                  [args.wavpack, "-b2.25", "-c", "first.wav", "-o", "first-hybrid.wv"],
-                 [args.wavpack, "-b2.25", "-c", "donor.wav", "-o", "donor-hybrid.wv"]):
+                 [args.wavpack, "-b2.25", "-c", "donor.wav", "-o", "donor-hybrid.wv"],
+                 [args.wavpack, "-b2.25", "-c", "longer.wav", "-o", "longer-hybrid.wv"]):
         r = run(argv, enc)
         summary["encodes"].append(r)
         if r["exit"] != 0:
             summary["failures"].append("encode %s exited %d" % (" ".join(r["argv"]), r["exit"]))
-    encoded = ["first-lossless.wv", "first-hybrid.wv", "first-hybrid.wvc", "donor-hybrid.wv", "donor-hybrid.wvc"]
-    sums = {}
+    encoded = ["first-lossless.wv", "first-hybrid.wv", "first-hybrid.wvc", "donor-hybrid.wv", "donor-hybrid.wvc",
+               "longer-hybrid.wv", "longer-hybrid.wvc"]
+    sums, data = {}, {}
     for n in encoded:
         p = os.path.join(enc, n)
         if os.path.exists(p):
-            sums[n] = file_sha256(p)
+            with open(p, "rb") as f:
+                data[n] = f.read()
+            sums[n] = sha256(data[n])
         else:
             summary["failures"].append("the encode wrote no %s" % n)
-    summary["encoded"] = {n: {"sha256": sums.get(n), "bytes": os.path.getsize(os.path.join(enc, n))
-                              if n in sums else None} for n in encoded}
+    summary["encoded"] = {n: {"sha256": sums.get(n), "bytes": len(data[n]) if n in data else None} for n in encoded}
+    if all(n in data for n in ("first-hybrid.wv", "first-hybrid.wvc", "longer-hybrid.wv", "longer-hybrid.wvc")):
+        try:
+            summary["lengthOnly"] = length_only(data["first-hybrid.wv"], data["first-hybrid.wvc"],
+                                                data["longer-hybrid.wv"], data["longer-hybrid.wvc"],
+                                                summary["failures"])
+        except ValueError as err:
+            summary["failures"].append("the length-only check could not read a block: %s" % err)
 
     # Each decode in a directory of its own, holding its inputs alone, under
-    # the names the decoder is handed.
+    # the names it is handed.
     decodes = [
         # label, flags, {name in the directory: corpus file}, the .wv, source, expectation
         ("lossless", [], {"first-lossless.wv": "first-lossless.wv"}, "first-lossless.wv", "first", "same"),
@@ -236,15 +371,21 @@ def main():
          "first-hybrid.wv", "first", "lossy"),
         ("first hybrid, the donor's correction under its stem", [],
          {"first-hybrid.wv": "first-hybrid.wv", "first-hybrid.wvc": "donor-hybrid.wvc"},
-         "first-hybrid.wv", "first", "record"),
+         "first-hybrid.wv", "first", "swap:donor"),
+        ("longer pair", [], {"longer-hybrid.wv": "longer-hybrid.wv", "longer-hybrid.wvc": "longer-hybrid.wvc"},
+         "longer-hybrid.wv", "longer", "same"),
+        ("first hybrid, the longer source's correction under its stem", [],
+         {"first-hybrid.wv": "first-hybrid.wv", "first-hybrid.wvc": "longer-hybrid.wvc"},
+         "first-hybrid.wv", "first", "swap:longer"),
     ]
     payloads = {}
     for i, (label, flags, files, wv, src, expect) in enumerate(decodes):
         d = os.path.join(tmp, "decode-%d" % (i + 1))
         os.mkdir(d)
         for local, corpus in files.items():
-            if corpus in sums:
-                shutil.copyfile(os.path.join(enc, corpus), os.path.join(d, local))
+            if corpus in data:
+                with open(os.path.join(d, local), "wb") as f:
+                    f.write(data[corpus])
         out = wv[:-len(".wv")] + ".wav"
         r = run([args.wvunpack] + flags + [wv, "-o", out], d)
         r.update({"label": label, "inputs": {local: {"file": corpus, "sha256": sums.get(corpus)}
@@ -267,6 +408,12 @@ def main():
         if expect == "lossy" and not (r["exit"] == 0 and c and c["frames"] == SOURCES[src][0] and c["differingSamples"] > 0):
             summary["failures"].append("%s: want exit 0, %d frames and a sample that differs, got exit %d, %r" % (
                 label, SOURCES[src][0], r["exit"], c))
+        if expect.startswith("swap:"):
+            pin = PINNED_SWAPS[expect[len("swap:"):]]
+            last = r["output"][-1] if r["output"] else ""
+            if r["exit"] != pin["exit"] or last != pin["last"]:
+                summary["failures"].append("%s: want exit %d and %r, got exit %d and %r" % (
+                    label, pin["exit"], pin["last"], r["exit"], last))
 
     if not summary["failures"] and payloads["lossless"] != payloads["first pair"]:
         summary["failures"].append("the lossless decode and the first pair's are not the same bytes")
@@ -274,10 +421,8 @@ def main():
     saved = {}
     if not summary["failures"]:
         saved = {"first.pcm": payloads["lossless"], "donor.pcm": payloads["donor pair"],
+                 "longer.pcm": payloads["longer pair"],
                  "first-hybrid-lossy.pcm": payloads["first hybrid, correction ignored"]}
-        swap = payloads.get("first hybrid, the donor's correction under its stem")
-        if swap is not None and swap not in saved.values():
-            saved["first-hybrid-swapped.pcm"] = swap
     summary["saved"] = {n: {"sha256": sha256(b), "bytes": len(b)} for n, b in saved.items()}
 
     if summary["failures"]:
@@ -290,7 +435,8 @@ def main():
 
     os.makedirs(args.out, exist_ok=True)
     for n in encoded:
-        shutil.copyfile(os.path.join(enc, n), os.path.join(args.out, n))
+        with open(os.path.join(args.out, n), "wb") as f:
+            f.write(data[n])
     for n, b in saved.items():
         with open(os.path.join(args.out, n), "wb") as f:
             f.write(b)
