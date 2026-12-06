@@ -187,11 +187,7 @@ func TestLifecycleEdgesUseInstalledOccurrence(t *testing.T) {
 	}
 }
 
-type lifecycleRelease struct {
-	s      engine.SessionID
-	origin uint64
-	source engine.OccurrenceID
-}
+type lifecycleRelease struct{ s, origin, source uint64 }
 
 // lifecycleReleases records each release it is handed, the session's alone;
 // lifecycleOriginReleases takes the Pause's origin too.
@@ -201,13 +197,13 @@ type lifecycleReleases struct {
 }
 
 func (v lifecycleReleases) DeviceReleased(s engine.SessionID) {
-	*v.got = append(*v.got, lifecycleRelease{s: s})
+	*v.got = append(*v.got, lifecycleRelease{s: uint64(s)})
 }
 
 type lifecycleOriginReleases struct{ lifecycleReleases }
 
 func (v lifecycleOriginReleases) DeviceReleasedFrom(s engine.SessionID, origin uint64, source engine.OccurrenceID) {
-	*v.got = append(*v.got, lifecycleRelease{s, origin, source})
+	*v.got = append(*v.got, lifecycleRelease{uint64(s), origin, uint64(source)})
 }
 
 // TestLifecycleEventsReleaseOrigin (B1174): output dsd-test's events decorator
@@ -226,9 +222,9 @@ func TestLifecycleEventsReleaseOrigin(t *testing.T) {
 		var ev engine.Events = lifecycleEvents{Events: to}
 		for _, r := range sent {
 			if re, ok := ev.(engine.ReleaseOriginEvents); ok {
-				re.DeviceReleasedFrom(r.s, r.origin, r.source)
+				re.DeviceReleasedFrom(engine.SessionID(r.s), r.origin, engine.OccurrenceID(r.source))
 			} else {
-				ev.DeviceReleased(r.s)
+				ev.DeviceReleased(engine.SessionID(r.s))
 			}
 			if !takes {
 				r = lifecycleRelease{s: r.s}

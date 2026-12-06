@@ -221,6 +221,50 @@ func TestDeviceReleasedBeforePauseReply(t *testing.T) {
 			}
 		})
 	}
+	// B1174: a release confirmed before the installation of the occurrence
+	// whose sink it names stands through it, its source carried through its
+	// Pause's pending answer; one of no sink, or of another, does not.
+	for _, c := range []struct {
+		name          string
+		pending, kept bool
+	}{{"its sink's", false, true}, {"its sink's, during the reply", true, true}, {"no sink's", false, false}, {"another sink's", false, false}} {
+		t.Run("a release of "+c.name+" before its installation", func(t *testing.T) {
+			h := startHarness(t)
+			_, s := h.playing(0, "a")
+			h.waitApplied("handled call prepare", 0)
+			src, held := map[string]OccurrenceID{"another sink's": s.first.ID + 1}[c.name], newGate()
+			if c.kept {
+				src = s.first.ID
+			}
+			h.be.script(func() {
+				h.be.onPause = func(ctx context.Context, _ *fakeSession) error { return held.wait(ctx, h.be, false) }
+			})
+			pause := async(func() error { return h.eng.Pause(bg) })
+			if !c.pending {
+				held.open()
+				h.must("pause", h.result("pause", pause))
+			}
+			h.be.waitFor("the pause", func() bool { return h.be.countLocked("pause") == 1 })
+			m := h.appliedMark()
+			s.ev.(ReleaseOriginEvents).DeviceReleasedFrom(s.id, 0, src)
+			h.waitApplied("handled device released", m)
+			if c.pending {
+				held.open()
+				h.must("pause", h.result("pause", pause))
+			}
+			m = h.appliedMark()
+			s.ev.(CurrentOccurrenceEvents).CurrentOccurrence(s.id, s.first.ID, &NativePlan{})
+			h.waitApplied("handled current occurrence", m)
+			h.clk.Advance(DefaultPauseRelease + ReleaseTimeout)
+			m = h.appliedMark()
+			s.ev.Position(s.id, Position{})
+			h.waitApplied("handled position", m)
+			sn := h.snap()
+			if _, overdue := sn.ReleaseUnconfirmed(); sn.State() != Paused || sn.DeviceReleased() != c.kept || overdue == c.kept {
+				t.Fatalf("installed after the release, past its deadline: %s, device released %v, unconfirmed %v; want paused, released %v", sn.State(), sn.DeviceReleased(), overdue, c.kept)
+			}
+		})
+	}
 	t.Run("a failed resume keeps its pause's origin", func(t *testing.T) {
 		h := startHarness(t)
 		_, s := h.playing(0, "a")
