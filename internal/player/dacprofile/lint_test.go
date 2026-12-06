@@ -948,9 +948,11 @@ func TestTheIOSNameKeysLint(t *testing.T) {
 // Ears' name given it as a token, which two Kiwi Ears siblings' names hold,
 // for the FiiO BTR17, and the FiiO BTR15 beside it (B1143), a BTR sibling's
 // name as its port name and its token widened to FIIO BTR, which every BTR
-// sibling's name holds, and for the Fosi Audio MD3 (B1179) the ZH3's two, a
+// sibling's name holds, for the Fosi Audio MD3 (B1179) the ZH3's two, a
 // Fosi sibling's name as its port name and its token widened to its maker's
-// name, are each refused.
+// name, and for the iBasso Jr. Macaron (B1197) the Jr. Macchiato's name as
+// its port name and Macc, which that name holds, as a second token, are each
+// refused.
 func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 	for _, tc := range []struct {
 		name, id, sibling string
@@ -999,6 +1001,12 @@ func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 		{"the MD3's token widened to its maker's name", "fosiaudio.md3", "Fosi Audio DS3",
 			func(x *IOS) { x.NameTokens = []string{"Fosi Audio"} },
 			`"Fosi Audio DS3" reaches this model row through the strict matcher, by its token`},
+		{"the Jr. Macchiato's name as the Macaron's port name", "ibasso.jrmacaron", "Macchiato",
+			func(x *IOS) { x.PortNames = append(x.PortNames, "Macchiato") },
+			`"Macchiato" reaches this model row through the strict matcher, by its port name`},
+		{"Macc as a second token of the Macaron's", "ibasso.jrmacaron", "Macchiato",
+			func(x *IOS) { x.NameTokens = append(x.NameTokens, "Macc") },
+			`"Macchiato" reaches this model row through the strict matcher, by its token`},
 	} {
 		db := mustDefault(t)
 		i := slices.IndexFunc(db.Profiles, func(p Profile) bool { return p.ID == tc.id })
