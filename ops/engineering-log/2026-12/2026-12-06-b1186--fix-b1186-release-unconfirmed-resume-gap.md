@@ -273,9 +273,10 @@ tree clean after each. Native Windows and macOS runs are the PR's CI's.
 
 ### The three decision points left
 
-Over 1bdcc69e (2026-12-06): one commit holds the three fixes, the rows, the rule, its long form and
-this section through the first green; a records-only commit adds the per-fix controls and the final
-checks.
+Over 1bdcc69e (2026-12-06): c031bb0a holds three fixes, their rows, the rule, its long form and the
+first form of this section; the commit after it takes the third fix and its row back out (below),
+correcting the rule, the long form and this section; a records-only commit adds the controls and the
+final checks.
 
 What 1bdcc69e still did, at three points where a paused session's answer missed the cleanup:
 
@@ -294,14 +295,14 @@ What 1bdcc69e still did, at three points where a paused session's answer missed 
   decided; a release timer whose stop panicked answered that fault's words the same way; a Stop that
   took the release while the open closed was answered with the earlier error, not `errReleased`.
 
-The fix: `currentCleanedLocked` reads the current native sink whether or not its close is claimed,
-`cleanedLocked`'s mark still joining an output's cleanup once, and the stopped-sink check still samples
-no closed sink. The reporter collects right after that check's sample, in the same hold, before it
-forwards anything, and `recoverReporter` under the lock before it forwards its fault. The branch that
-keeps a Resume's open selected asks `resumeRefusedLocked` before `unpausedLocked`; where either
-refuses, it gives the claim back, closes the open (`closeClaimed`, the closing count and the reporter's
-wake), takes the lock again and answers what `resumeRefusedLocked` reads then (the release first, the
-cleanup, the fault), the error it had where nothing stands; a clean hand-off is as before.
+The fix, for the first two: `currentCleanedLocked` reads the current native sink whether or not its
+close is claimed, `cleanedLocked`'s mark still joining an output's cleanup once, and the stopped-sink
+check still samples no closed sink. The reporter collects right after that check's sample, in the same
+hold, before it forwards anything, and `recoverReporter` under the lock before it forwards its fault.
+c031bb0a also had the branch that keeps a Resume's open selected ask `resumeRefusedLocked` before
+`unpausedLocked` and, where either refused, give the claim back, close the open, take the lock again and
+answer what `resumeRefusedLocked` read then (the release first, the cleanup, the fault), else the error
+it had; that third fix is left out ("The third fix, left out", below).
 
 ### Their rows
 
@@ -319,18 +320,14 @@ error before the Play, and it reads the Play with `playMisses`: nil, or an answe
   its gate (`gPos`) armed after the Delete's quiescence; one manual tick; the reporter's sample held at
   the gate inside its step; the node's close let go to the writer's end; the sample read, or panicking;
   the forwarded fault held and `releaseErr` read; the owner's fault the result's or the reporter's.
-- `play_after_stale_resume_close` is now a closure (`stale`) whose variant 3 is that row, the release's
-  forwarding held too; `resume_closes_its_open_after_a_fault` runs variants 0 to 2 with no Delete: an
-  earlier fault held at forwarding (0, 2) or the next stop of the release timer panicking (1, the rig's
-  timers counting stops); the open's close parked, failing and let go; for 2, a Stop between, its
-  release taken and its Release held. The Play by `playMisses` (0, 1); the backend's own Resume answer
-  (`resumeErr`) wrapping `errReleased` and the pause as it was (2); in each, one opener call, no sink
-  call, the open never handed, installed or written, the cleanup both errors, one stop for 1, and the
-  owner's fault the earlier one, the timer stop's, none for 2.
 - `cleanup_counts_each_output_once`: outputs A, B, then A again under the lock; each error once.
 - The cancellation row's earlier case holds the earlier fault at its forwarding, and requires
-  `releaseErr` to hold both errors at the cancellation's entry, before its Play. `downChecked` takes a
-  zero fault for no owner's fault (the Stop variant).
+  `releaseErr` to hold both errors at the cancellation's entry, before its Play.
+- c031bb0a also had `resume_closes_its_open_after_a_fault`, the stale row made a closure (`stale`)
+  whose variants 0 to 2 kept the open selected, with no Delete: an earlier fault held at forwarding (0,
+  2) or the release timer's next stop panicking (1, the rig's timers counting stops), the open's close
+  parked, failing and let go, and for 2 a Stop between, its release taken and its Release held; and
+  `downChecked` took a zero fault for no owner's fault. They left with the third fix.
 
 ### Red first, the three points
 
@@ -358,12 +355,40 @@ No skip, timeout, race report, panic or deadlock.
 ### First green, the three points
 
 With the three fixes, the overlay regenerated: every case above passed (`-race -v`), none skipped.
-Before the commit, playback's `-race` run plain (9.6 s) and through the overlay (16.6 s), cmd/bridge's
-citation, docblock, keeper and drain guards and api's DSD census passed.
+Before c031bb0a, playback's `-race` run plain (9.6 s) and through the overlay (16.6 s), cmd/bridge's
+citation, docblock, keeper and drain guards and api's DSD census passed; alsapcm's was not run there.
+c031bb0a added over 1bdcc69e production 18 (7 removed) and test 150 (23 removed), against budgets of 35
+and 150. Its controls, each fix undone alone through an overlay, reddened only that fix's row with the
+red-first messages, and the three undone gave the seven misses.
 
-Added over 1bdcc69e by `git diff --numstat`: production 18 (7 removed): `session.go` 13 (4),
-`reporter.go` 5 (3), against a budget of 35; test 150 (23 removed) in `native_integration_test.go`,
-helpers included, against 150, two doc comments and one read through `releaseResult` changed after the
-red run. No file the qualification-version gate guards changed. The rule's
-clauses on line 96, 134 bytes (97,868 bytes); the long form after its `closeClaimed` sentence, 1,613
-bytes.
+### The third fix, left out
+
+The final checks on c031bb0a: every B1186 row `-race -count=100`, playback `-race -count=3` through the
+overlay and playback, engine and qualification under `-race` passed; the whole module under `-race`
+passed 94 packages and failed `internal/alsapcm` (163.7 s, 2,182.7 s in all) at
+`TestPlaybackContinuesTeardownAfterATimerStopPanic/resume-reopened`, `playback_round2_test.go:223`:
+"resume-reopened answer player backend: the session's release came first: nothing was opened, fault
+{Reason:backend_failed Detail:player backend: the pause release timer's stop panicked; the bridge's log
+has why ...}; want the same backend failure". The checks stopped there, before `make fmt vet test
+build-all`. By its own `-run`, `-race -count=20`: 18 of 20 failed with that message alone, every other
+check of the case passing; with the third fix undone through an overlay, 0 of 20.
+
+The interleaving: the case pauses between transports, lets the pause's release fire and calls the
+backend's Resume itself; the Resume opens the successor, which stays selected; `unpausedLocked` stops
+the release timer, whose stop panics; `stopReleaseLocked`'s recovery records the fault and wakes the
+reporter, which forwards it; the engine stops the session on it and takes the release while the
+Resume, unlocked, runs `closeClaimed(next)`; the fresh `resumeRefusedLocked` then reads
+`releasedLocked()` first and answers `errReleased`, where the case's check on line 222
+(`answer.Error() != f.Detail`) wants the timer-stop fault's detail. That precedence is what the fix's
+own Stop variant asked for, so the case and the fix cannot both hold, and making them would change that
+case, in a directory the qualification-version gate guards, which this change did not set out to do.
+The third fix, its row, the stale row's closure and the rig's stop counter left; the branch is as on
+1bdcc69e, a residual the long form states.
+
+Added over 1bdcc69e after that: production 8 (6 removed), `session.go` 3 (3) and `reporter.go` 5 (3),
+against 35; test 105 (11 removed) in `native_integration_test.go`, helpers included, against 150. No
+file the qualification-version gate guards changed. The rule's clauses on line 96, 98 bytes (97,832
+bytes); the long form at the end of its paragraph, 1,547 bytes. Before the commit, the remaining rows
+passed `-race -v` through the regenerated overlay, alsapcm's case `-race -count=20` and alsapcm's
+package (157.1 s), playback plain (9.6 s) and through the overlay (16.4 s), and cmd/bridge's four
+guards.

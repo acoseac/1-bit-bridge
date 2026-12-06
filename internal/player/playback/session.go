@@ -1837,19 +1837,10 @@ empty:
 		wake(s.wakeP)
 		return engine.ResumeContinued, nil
 	}
-	// Refused before the pause moves; the open closed, refused for what that
-	// close left, its cleanup or a release taken meanwhile, first (B1186).
-	if err = s.resumeRefusedLocked(); err == nil {
-		err = s.unpausedLocked()
-	}
-	if err != nil {
+	if err := s.unpausedLocked(); err != nil {
 		between.claimed = false
 		l.unlock()
 		s.closeClaimed(next)
-		l.lock()
-		if fresh := s.resumeRefusedLocked(); fresh != nil {
-			err = fresh
-		}
 		return 0, err
 	}
 	// The claim stays with the sink handed to the producer, whose adoption and
