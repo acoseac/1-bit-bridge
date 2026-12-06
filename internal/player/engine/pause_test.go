@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // TestResumeContinuesOrReopens pins what the engine records of a resume:
@@ -157,12 +158,15 @@ func TestDeviceReleasedBeforePauseReply(t *testing.T) {
 			h.waitApplied("handled call prepare", 0)
 			var origins [2]atomic.Uint64
 			var pauses atomic.Int32
-			held := newGate()
+			held, stored := newGate(), make(chan struct{})
 			h.be.script(func() {
 				h.be.onPause = func(ctx context.Context, _ *fakeSession) error {
 					n := pauses.Add(1)
 					if n <= 2 {
 						origins[n-1].Store(PauseOrigin(ctx))
+					}
+					if n == 2 {
+						close(stored)
 					}
 					if n == 2 && pending {
 						return held.wait(ctx, h.be, false)
@@ -175,11 +179,20 @@ func TestDeviceReleasedBeforePauseReply(t *testing.T) {
 			var second <-chan error
 			if pending {
 				second = async(func() error { return h.eng.Pause(bg) })
-				h.be.waitFor("the second pause", func() bool { return h.be.countLocked("pause") == 2 })
 			} else {
 				h.must("the second pause", h.eng.Pause(bg))
 			}
+			// The second Pause's origin is read once its hook has stored it,
+			// and both are owed before any release is delivered (B1174).
+			select {
+			case <-stored:
+			case <-time.After(*watchdog):
+				t.Fatal("the second pause's hook stored no origin")
+			}
 			first, next := origins[0].Load(), origins[1].Load()
+			if first == 0 || next == 0 || first == next {
+				t.Fatalf("pause origins %d then %d; want two, distinct and nonzero, before any release", first, next)
+			}
 			m := h.appliedMark()
 			s.ev.(ReleaseOriginEvents).DeviceReleasedFrom(s.id, first, s.first.ID)
 			h.waitApplied("handled device released", m)

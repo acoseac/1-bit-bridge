@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/alsa"
+	"github.com/acoseac/1-bit-bridge/internal/alsactl"
 	"github.com/acoseac/1-bit-bridge/internal/alsapcm"
 	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
 	"github.com/acoseac/1-bit-bridge/internal/player/dacprofile"
@@ -4388,6 +4390,238 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		}
 		r.gPub.Load().open()
 	})
+	// B1174: the native or DoP successor's open held while a Pause holding no
+	// device comes, then adopted paused, its activation check held, a Play
+	// meeting it at once (or, align, a Play with the slot empty while the
+	// alignment's Pause answer is held); a publication that keeps its plan or
+	// re-plans it (the DAC's choice alone changed) held short of its
+	// reconciliation. Nothing reaches its open, silence included, before the
+	// decision: kept, one activation plays it; re-planned, its node closes
+	// unwritten and the fresh occurrence plays.
+	beforePolicy := func(t *testing.T, mode string, align, keep bool) {
+		alts := b782Alts(true, 44100, 88200, 176400, 352800)
+		alts[0].Formats = append(alts[0].Formats, "S32_LE")
+		r, dop := newB782RigWith(t, b782Opts{mode: mode, alts: alts, formats: []uint32{2, 32, 10, 52}}), mode == dsdstate.ModeDoP
+		r.start(func(p PlayerPolicy) bool {
+			return slices.ContainsFunc(p.Tuples, func(n engine.NativePlan) bool {
+				return n.Tuple.BitRate == dsdstate.DSD64 && (n.Tuple.Transport == "dop") == dop && n.Prefill > 0
+			})
+		})
+		r.gOpened.Load().arm()
+		r.k.Free()
+		r.await("the old open, held before its adoption", func() bool { return r.has("held:opened") })
+		r.k.Hold()
+		if err := r.eng.Pause(r.ctx); err != nil {
+			t.Fatal(err)
+		}
+		r.gAct.Load().arm()
+		if align {
+			r.gAnswer.Load().arm()
+			r.gOpened.Load().open()
+			r.await("the alignment's Pause answered, held", func() bool { return r.has("held:answer") })
+			if err := r.answer("the Play with the slot empty", r.play()); err != nil || !r.has("bresume:continued:<nil>") {
+				t.Fatalf("the Play with the alignment's answer held: %v, %v", err, r.records())
+			}
+			r.gAnswer.Load().open()
+		} else {
+			r.gOpened.Load().open()
+		}
+		r.await("the old activation's check, held, or its open written", func() bool { return r.has("held:activating") || r.given()[1] > 0 })
+		s, old := r.session(), r.old.Load()
+		s.mu.Lock()
+		out := s.outs[len(s.outs)-1]
+		current := s.cur == out && uint64(out.occurrence) == old && s.paused != align
+		s.mu.Unlock()
+		var played <-chan error
+		if r.has("held:activating") {
+			if !current {
+				t.Fatalf("at the activation's check: the old successor's output not current (align %v): %v", align, r.records())
+			}
+			_ = r.b.cfg.DSD.Store.Update(func(st *dsdstate.State) error {
+				if keep {
+					st.DACs[0].Choice.MaxBitRate = dsdstate.DSD64
+				} else {
+					st.DACs[0].Choice.Mode = dsdstate.ModeConvert
+				}
+				return nil
+			})
+			r.gPub.Load().arm()
+			r.bg.Add(1)
+			go func() { defer r.bg.Done(); r.b.RefreshDSD(true); r.add("refreshed") }()
+			r.await("the publication, its reconciliation held", func() bool { return r.has("held:published") })
+			if id := out.openedIdentity(); id == nil || !id.Same(r.b.dsd.Load().set.Identity()) {
+				t.Fatal("the old node no longer passes as the published set's DAC")
+			}
+			if !align {
+				played = r.play()
+				r.await("the Play at the old output or its fence", func() bool { return r.has(fmt.Sprintf("unjudged:%d", old)) || r.given()[1] > 0 })
+			}
+		}
+		r.k.Await(t, "the old open's writer settled", func(v alsapcm.KernelView) bool { return v.Starved })
+		r.b.policyMu.Lock()
+		edge := r.b.lastEdge
+		r.b.policyMu.Unlock()
+		if g := r.given(); g[1] != 0 || out.native.Committed() || !strings.HasPrefix(edge, "pcm/") {
+			t.Fatalf("successor activated before policy decision: occurrence %d, transport %v %s, committed %v, bytes on that open %d, silence included, edge %s", old, out.transport.Kind, out.transport.Format, out.native.Committed(), g[1], edge)
+		}
+		r.gAct.Load().open()
+		if !keep {
+			r.await("the old node closed", func() bool { return r.has(fmt.Sprintf("closed:%d", old)) })
+			r.closedUnwritten("re-planned at its decision")
+		}
+		r.gPub.Load().open()
+		r.k.Free()
+		if played != nil {
+			if err := r.answer("the Play", played); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !keep {
+			r.playsFresh(176400)
+			return
+		}
+		r.await("the queue's end", func() bool { s := r.eng.Snapshot(); return s.State() == engine.Stopped && s.LastStop().Reason != "" })
+		if sn, g := r.eng.Snapshot(), r.given(); sn.LastStop().Reason != engine.ReasonEndOfQueue || len(sn.Faults()) != 0 || len(g) != 2 || g[1] == 0 ||
+			r.count(fmt.Sprintf("installed:%d", old)) != 1 || r.count(fmt.Sprintf("audible:%d", old)) != 1 {
+			t.Fatalf("kept: stop %+v, faults %+v, bytes by open %v, records %v; want the old successor activated once, installed and heard once", sn.LastStop(), sn.Faults(), g, r.records())
+		}
+	}
+	t.Run("successor_resume_before_policy", func(t *testing.T) {
+		for _, c := range []struct {
+			name        string
+			mode        string
+			align, keep bool
+		}{
+			{"native", dsdstate.ModeNative, false, false}, {"dop", dsdstate.ModeDoP, false, false},
+			{"native_kept", dsdstate.ModeNative, false, true}, {"dop_kept", dsdstate.ModeDoP, false, true},
+			{"native_aligned", dsdstate.ModeNative, true, false}, {"native_aligned_kept", dsdstate.ModeNative, true, true},
+			{"dop_aligned_kept", dsdstate.ModeDoP, true, true},
+		} {
+			t.Run(c.name, func(t *testing.T) { beforePolicy(t, c.mode, c.align, c.keep) })
+		}
+	})
+	// B1174: a Pause at 0 holding no device, the successor's open held, and the
+	// device's, the backend's and the owner's clocks moved together; the sink is
+	// aligned 5 s in. An adopted PCM sink after PCM keeps the pause's due
+	// instant (60 s), or, where a Play and a later Pause at 10 s came while its
+	// alignment's answer was held, that pause's own (70 s); one of another class
+	// than the transport installed last has its own interval from its alignment,
+	// as the owner's deadline does from its installation: native after PCM 30 s
+	// (35 s, the owner 37 s), PCM after native the minute (65 s, the owner 67 s).
+	// Its one release names the Pause and is confirmed through the owner's
+	// deadline, and a Play then plays.
+	releaseDue := func(t *testing.T, r *b782Rig, gate *atomic.Pointer[b782Gate], later bool, due, owner time.Duration) {
+		heard := r.session().chain[0].id
+		gate.Load().arm()
+		r.k.Free()
+		r.await("the successor's open, held", func() bool { return r.has("held:opened") || r.has("held:sinkret") })
+		r.k.Hold()
+		if err := r.eng.Pause(r.ctx); err != nil {
+			t.Fatal(err)
+		}
+		origin, at := r.pauseOrigin(), 5*time.Second
+		r.now.Store(int64(at))
+		r.k.AdvanceUnwatched(at)
+		r.gAnswer.Load().armed.Store(later)
+		gate.Load().open()
+		if later {
+			r.await("the alignment's answer, held", func() bool { return r.has("held:answer") })
+			r.resume()
+			r.now.Store(int64(2 * at))
+			r.k.AdvanceUnwatched(at)
+			if err := r.eng.Pause(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+			origin, at = r.pauseOrigin(), 2*at
+			r.gAnswer.Load().open()
+		}
+		r.await("the successor's installation forwarded", func() bool { return r.has(fmt.Sprintf("current:%d:", r.old.Load())) })
+		r.barrier(heard)
+		overdue := r.clock.live(owner)
+		r.k.Grant(due - at - 100*time.Millisecond)
+		r.k.Await(t, "the node short of its due instant", func(v alsapcm.KernelView) bool { return !v.Open || v.Starved })
+		if !r.k.View().Open || len(overdue) != 1 {
+			t.Fatalf("adopted node open %v short of its pause's due instant %v, %d owner deadlines at %v: %v", r.k.View().Open, due, len(overdue), owner, r.records())
+		}
+		r.k.Grant(101 * time.Millisecond)
+		r.k.Await(t, "the node at its due instant", func(v alsapcm.KernelView) bool { return !v.Open || v.Starved })
+		if r.k.View().Open {
+			t.Fatalf("adopted node still open at original pause deadline %v: %v", due, r.records())
+		}
+		r.step()
+		r.await("the release confirmed", func() bool { return r.releaseReady(origin) })
+		overdue[0].f()
+		r.barrier(heard)
+		if sn := r.eng.Snapshot(); !sn.DeviceReleased() || r.count(fmt.Sprintf("devreleased:%d:", r.sess.Load())) != 1 {
+			t.Fatalf("past the owner's deadline: device released %v, records %v; want the one release, confirmed", sn.DeviceReleased(), r.records())
+		} else if _, unconfirmed := sn.ReleaseUnconfirmed(); unconfirmed {
+			t.Fatal("the release is unconfirmed past the owner's deadline")
+		}
+		r.k.Free()
+		r.resume()
+		r.await("the queue's end", func() bool {
+			s := r.eng.Snapshot()
+			return s.State() == engine.Stopped && s.LastStop().Reason == engine.ReasonEndOfQueue
+		})
+	}
+	for _, later := range []bool{false, true} {
+		t.Run(map[bool]string{false: "adoption_keeps_release_due", true: "adoption_keeps_a_later_pauses_due"}[later], func(t *testing.T) {
+			r := newB782Rig(t, dsdstate.ModeConvert, full)
+			r.start(converted(176400))
+			releaseDue(t, r, &r.gSinkRet, later, time.Minute+map[bool]time.Duration{true: 10 * time.Second}[later], time.Minute+engine.ReleaseTimeout)
+		})
+	}
+	t.Run("adoption_across_a_transport_change/pcm_to_native", func(t *testing.T) {
+		r := newB782Rig(t, dsdstate.ModeNative, b782Alts(true, 44100, 88200, 176400), 2, 32, 10, 52)
+		r.start(native)
+		releaseDue(t, r, &r.gOpened, false, 35*time.Second, 30*time.Second+engine.ReleaseTimeout)
+	})
+	t.Run("adoption_across_a_transport_change/native_to_pcm", func(t *testing.T) {
+		r := newB782RigWith(t, b782Opts{mode: dsdstate.ModeNative, alts: b782Alts(true, 44100, 88200, 176400), formats: []uint32{2, 32, 10, 52}, refs: []string{"n", "p"}})
+		r.early = true
+		r.start(native)
+		r.gAct.Load().open()
+		releaseDue(t, r, &r.gSinkRet, false, 65*time.Second, time.Minute+engine.ReleaseTimeout)
+	})
+	// B1174: an adopted native sink's own release reported and confirmed with
+	// its installation held before its current occurrence reaches the owner:
+	// the installation keeps the release, which stays confirmed past the
+	// deadline, no second one forwarded.
+	t.Run("release_before_current_occurrence", func(t *testing.T) {
+		r := newB782Rig(t, dsdstate.ModeNative, b782Alts(true, 44100, 88200, 176400), 2, 32, 10, 52)
+		r.start(native)
+		heard := r.session().chain[0].id
+		r.gOpened.Load().arm()
+		r.k.Free()
+		r.await("the old open, held", func() bool { return r.has("held:opened") })
+		r.k.Hold()
+		if err := r.eng.Pause(r.ctx); err != nil {
+			t.Fatal(err)
+		}
+		origin := r.pauseOrigin()
+		r.gInst.Load().arm()
+		r.gOpened.Load().open()
+		r.await("the installation, held before its current occurrence", func() bool { return r.has("held:inst") })
+		r.k.Grant(31 * time.Second)
+		r.k.Await(t, "the adopted node's own release", func(v alsapcm.KernelView) bool { return !v.Open })
+		r.step()
+		r.await("the owner's acceptance", func() bool { return r.releaseReady(origin) })
+		r.gInst.Load().open()
+		r.await("the current occurrence forwarded", func() bool { return r.has(fmt.Sprintf("current:%d:true", r.old.Load())) })
+		r.barrier(heard)
+		if sn := r.eng.Snapshot(); !sn.DeviceReleased() {
+			t.Fatalf("installation lost the adopted sink's confirmed release: %v, %d owner deadlines at 32 s: %v", sn.State(), len(r.clock.live(30*time.Second+engine.ReleaseTimeout)), r.records())
+		}
+		for _, a := range r.clock.live(30*time.Second + engine.ReleaseTimeout) {
+			a.f()
+		}
+		r.step()
+		r.barrier(heard)
+		sn := r.eng.Snapshot()
+		if _, unconfirmed := sn.ReleaseUnconfirmed(); unconfirmed || !sn.DeviceReleased() || r.count(fmt.Sprintf("devreleased:%d:", r.sess.Load())) != 1 {
+			t.Fatalf("past the deadline: unconfirmed %v, released %v, records %v; want the one release, confirmed", unconfirmed, sn.DeviceReleased(), r.records())
+		}
+	})
 }
 
 // b782Rig is the rig of TestNativeIntegrationPreparedDSDActivationAcrossPublication:
@@ -4498,6 +4732,7 @@ func newB782RigWith(t *testing.T, opts b782Opts) *b782Rig {
 	}
 	st := nativeFixture(t)
 	st.DACs[0].Choice = &dsdstate.Choice{Mode: opts.mode, MaxBitRate: opts.max, Revision: 1, SetAt: fixtureT0, SetBy: dsdstate.ByApp}
+	st.DACs[0].DoPConfirmed = &dsdstate.DoPConfirmation{BCDDevice: fixtureBCD, ConfirmedAt: fixtureT0, SetBy: dsdstate.ByApp}
 	pol := &DSDPolicy{Store: &fixtureStore{st: st}, Kernel: fixtureKernel, Box: r.box, Probes: alsapcm.NewProbeCache(), Profiles: db,
 		Bound: func() (BoundDAC, bool) { return BoundDAC{Card: 5, Identity: fixtureUSB(), Enumeration: "test/2"}, true },
 		Now:   func() time.Time { return fixtureT0.Add(time.Duration(r.now.Load())) }, Tick: func() (<-chan time.Time, func()) { return nil, func() {} }}
@@ -5223,8 +5458,8 @@ func (w b782Backend) Release(ctx context.Context, s engine.SessionID) error {
 
 // b782Events are a session's events as the engine takes them, each optional
 // one passed on (Replan, Details, NativePlan, CurrentOccurrence and the
-// retiring tail's), those the rig reads recorded first, and the fault held
-// at its gate before the engine hears it.
+// retiring tail's), those the rig reads recorded first (a current occurrence
+// once passed on), and the fault held at its gate before the engine hears it.
 type b782Events struct {
 	engine.Events
 	r *b782Rig
@@ -5265,8 +5500,8 @@ func (v b782Events) NativePlan(s engine.SessionID, o engine.OccurrenceID, p engi
 }
 
 func (v b782Events) CurrentOccurrence(s engine.SessionID, o engine.OccurrenceID, p *engine.NativePlan) {
-	v.r.add(fmt.Sprintf("current:%d:%t", o, p != nil))
 	v.Events.(engine.CurrentOccurrenceEvents).CurrentOccurrence(s, o, p)
+	v.r.add(fmt.Sprintf("current:%d:%t", o, p != nil))
 }
 
 // DeviceReleased is held at its gate for a release no sink made, then
@@ -5318,6 +5553,22 @@ func (x *b782Box) set(a []alsa.Altset) {
 	defer x.mu.Unlock()
 	x.alts = a
 }
+
+// UnitModel, USBMixer and ReadControls give the DoP gain check what it reads:
+// a playback path with no stage, input terminal 2 straight to a speaker
+// (playbacktest.CleanDescriptors' bytes), its table and controls read, none of
+// them a level, so a DoP carrier listed reads unity (B1174).
+func (x *b782Box) UnitModel(card int) (alsa.UnitModel, error) {
+	m, err := x.firmwareBox.UnitModel(card)
+	m.Descriptors, _ = hex.DecodeString("12010002ef020140341278560001010203010902c6000201008032080b00020100200009040000000101200009240100020840000008240a290307000011240202010100290203000000000000000c2403140103000229000000090401000001022000090401010201022000102401020001010000000203000000000705010500040107058111040004090401020201022000102401020001010000000203000000000705010500040107058111040004090401030201022000102401020001010000000203000000000705010500040107058111040004")
+	return m, err
+}
+
+func (x *b782Box) USBMixer(int) ([]byte, error) {
+	return []byte("USB Mixer: usb_id=0x12345678, ctrlif=0, ctlerr=0\nCard: Test DAC\n"), nil
+}
+
+func (x *b782Box) ReadControls(int) (alsactl.Snapshot, error) { return alsactl.Snapshot{}, nil }
 
 // b782Alts are the fixture DAC's altsets: stereo S24_3LE of 24 significant
 // bits at rates and, with native, its DSD_U32_BE offer, each made anew.
