@@ -4146,6 +4146,409 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			}
 		})
 	})
+	// B1186: a revoked unwritten successor's failed close, a Pause while its
+	// node's close is parked, and a Play while the producer cancels the old
+	// sink's life: the Play answers the cleanup, the sentinel and the close's
+	// error, whichever fault stood first, and the pause keeps its arm.
+	t.Run("play_at_failed_native_close_cancel", func(t *testing.T) {
+		for _, earlier := range []bool{false, true} {
+			t.Run(map[bool]string{false: "the_close_faults_first", true: "an_earlier_fault_stands"}[earlier], func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					r := newB782RigWith(t, b782Opts{mode: dsdstate.ModeAuto, max: dsdstate.DSD64, alts: b782Alts(true, 44100, 88200, 176400), formats: []uint32{2, 32, 10, 52}, refs: []string{"p", "a", "p"}, manual: true})
+					r.start(native)
+					r.gInst.Load().arm()
+					r.k.Free()
+					r.await("the native successor installed, held before its first write", func() bool { return r.has("held:inst") })
+					s, entered, permit, cancel := r.session(), make(chan struct{}), make(chan struct{}), context.CancelFunc(nil)
+					let := sync.OnceFunc(func() { close(permit) })
+					t.Cleanup(let)
+					s.mu.Lock()
+					out := s.cur
+					if out != nil && uint64(out.occurrence) == r.old.Load() && out.native != nil && out.submitted == 0 && out.nativeCancel != nil {
+						cancel = out.nativeCancel
+						out.nativeCancel = func() { close(entered); <-permit; cancel() }
+					}
+					s.mu.Unlock()
+					if cancel == nil {
+						t.Fatalf("no unwritten native successor current at its installation: %v", r.records())
+					}
+					parked, unpark := r.k.ParkNextClose()
+					r.parked = append(r.parked, unpark)
+					failed := errors.New("b1186: the revoked node's close failed")
+					r.k.FailNextClose(failed)
+					r.gFault.Load().arm()
+					steps := r.count("step:transition:")
+					if err := r.eng.Delete(r.ctx, r.ids[1]); err != nil {
+						t.Fatal(err)
+					}
+					r.waitFor("the revoked node's close, parked", parked)
+					r.await("the replacement prepared", func() bool { return r.has(fmt.Sprintf("prepare:%d:", r.ids[2])) })
+					r.gInst.Load().open()
+					r.await("the producer's transition to the replacement", func() bool { return r.count("step:transition:") > steps })
+					synctest.Wait()
+					if claimed := func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.cur == out && out.drained && out.closed }(); !claimed {
+						t.Fatalf("the old sink not claimed closed, drained and current, its node's close parked: %v", r.records())
+					}
+					if err := r.eng.Pause(r.ctx); err != nil {
+						t.Fatalf("a Pause beside the parked close: %v", err)
+					}
+					view := func() b782Pause { return r.pauseAt(30 * time.Second) }
+					fault := func() *engine.Fault { s.mu.Lock(); defer s.mu.Unlock(); return s.fault }
+					held, want, f := view(), engine.Fault{}, fault()
+					if !held.paused || held.arms != 1 || held.stopped || held.fired || f != nil {
+						t.Fatalf("the Pause beside the parked close: %+v, fault %+v; want paused, one live native release arm, no fault", held, f)
+					}
+					if earlier {
+						s.faulted("an earlier step")
+						want = *fault()
+						r.await("the earlier fault held at its forwarding", func() bool { return r.has("held:fault") })
+					}
+					unpark()
+					r.waitFor("the old sink's life's cancellation, held", entered)
+					res, f := out.native.Result(), fault()
+					if rel := s.releaseResult(); earlier && (!errors.Is(rel, engine.ErrReleaseUnconfirmed) || !errors.Is(rel, failed)) {
+						t.Fatalf("at the cancellation, an earlier fault held, releaseErr %v; want both errors", rel)
+					}
+					if !earlier {
+						want = engine.Fault{Reason: faultReason(res), Detail: errorText(res)}
+					}
+					if res == nil || f == nil || f.Reason != want.Reason || f.Detail != want.Detail {
+						t.Fatalf("at the cancellation the fault %+v, the node's result %v; want %s: %s", f, res, want.Reason, want.Detail)
+					}
+					calls, opens := r.calls.Load(), r.count("opener:")
+					err := r.answer("the Play at the cancellation", r.play())
+					synctest.Wait()
+					if engine.ReasonOf(err) != engine.ReasonBackend || r.calls.Load() != calls || r.count("opener:") != opens || view() != held {
+						t.Fatalf("the Play at the cancellation: %v, %d sink and %d opener calls after %d and %d, the pause %+v after %+v; want the backend's refusal, no call, the pause and its arm as they were", err, r.calls.Load(), r.count("opener:"), calls, opens, view(), held)
+					}
+					var miss string
+					switch sentinel, cause := errors.Is(err, engine.ErrReleaseUnconfirmed), errors.Is(err, failed); {
+					case !sentinel:
+						miss = fmt.Sprintf("Play at nativeCancel lost engine.ErrReleaseUnconfirmed: %v", err)
+						if c := errors.Unwrap(err); c == nil || c.Error() != want.Detail || cause {
+							t.Fatalf("%s; its backend cause %v (the close's error in it %v), want the stored fault's detail alone", miss, c, cause)
+						}
+					case !cause:
+						t.Fatalf("the Play at the cancellation: %v wraps engine.ErrReleaseUnconfirmed without the close's error", err)
+					}
+					let()
+					r.gFault.Load().open()
+					r.await("the owner's fault", func() bool { sn := r.eng.Snapshot(); return sn.State() == engine.Stopped && len(sn.Faults()) > 0 })
+					if fs := r.eng.Snapshot().Faults(); len(fs) != 1 || fs[0].Reason != want.Reason || fs[0].Detail != want.Detail {
+						t.Fatalf("the owner's faults %+v; want one, %s: %s", fs, want.Reason, want.Detail)
+					}
+					r.waitFor("the session's end", s.down)
+					if rel := s.releaseResult(); !errors.Is(rel, engine.ErrReleaseUnconfirmed) || !errors.Is(rel, failed) {
+						t.Fatalf("the session's release %v; want the unconfirmed cleanup with the close's error", rel)
+					}
+					if miss != "" {
+						t.Fatal(miss)
+					}
+				})
+			})
+		}
+	})
+	// B1186: a failed native close the reporter meets first, or ending behind an earlier fault, its
+	// writer held before Done: a Play answers the cleanup, the pause and its arm kept. notePanics has
+	// the teardown's close note panic, the cleanup counted once all the same.
+	nat := b782Opts{mode: dsdstate.ModeAuto, max: dsdstate.DSD64, alts: b782Alts(true, 44100, 88200, 176400), formats: []uint32{2, 32, 10, 52}, refs: []string{"p", "a", "p"}, manual: true}
+	// revoked is that schedule to the Delete's quiescence, the revoked sink read; pos wraps its sink.
+	revoked := func(t *testing.T, pos *b1186Pos) (*b782Rig, *session, uint64, *output, bool, error, error, func(), <-chan struct{}) {
+		r := newB782RigWith(t, nat)
+		r.pos = pos
+		r.start(native)
+		ended, end := r.k.ParkNextEnding()
+		r.parked = append(r.parked, end)
+		r.gInst.Load().arm()
+		r.k.Free()
+		r.await("the native successor installed, held before its first write", func() bool { return r.has("held:inst") })
+		s, old := r.session(), r.old.Load()
+		parked, unpark := r.k.ParkNextClose()
+		r.parked = append(r.parked, unpark)
+		failed := errors.New("b1186: the reported node's close failed")
+		r.k.FailNextClose(failed)
+		r.gFault.Load().arm()
+		deleted := r.eng.Delete(r.ctx, r.ids[1])
+		r.waitFor("the revoked node's close, parked", parked)
+		r.await("the replacement prepared", func() bool { return r.has(fmt.Sprintf("prepare:%d:", r.ids[2])) })
+		synctest.Wait()
+		s.mu.Lock()
+		out := s.cur
+		ok := out != nil && uint64(out.occurrence) == old && out.native != nil && out.drained && !out.closed
+		s.mu.Unlock()
+		return r, s, old, out, ok, deleted, failed, unpark, ended
+	}
+	// claimed has the producer claim the revoked sink's close, its writer's end parked, before the Pause.
+	reported := func(t *testing.T, earlier, notePanics, claimed bool) {
+		r, s, old, out, ok, deleted, failed, unpark, ended := revoked(t, nil)
+		if claimed {
+			r.gInst.Load().open()
+			synctest.Wait()
+			ok = ok && func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.cur == out && out.closed && s.between == nil }()
+		}
+		if err := r.eng.Pause(r.ctx); deleted != nil || !ok || err != nil {
+			t.Fatalf("a Delete %v, a Pause %v, the revoked successor current, drained and unclaimed, then claimed if asked, %v: %v", deleted, err, ok, r.records())
+		}
+		held, fault := r.pauseAt(30*time.Second), func() *engine.Fault { s.mu.Lock(); defer s.mu.Unlock(); return s.fault }
+		var want engine.Fault
+		if earlier {
+			s.faulted("an earlier step")
+			want = *fault()
+			r.await("the earlier fault held at its forwarding", func() bool { return r.has("held:fault") })
+		}
+		unpark()
+		r.waitFor("the writer at its end, Done open", ended)
+		r.await("a fault held at its forwarding", func() bool { return claimed || r.has("held:fault") })
+		synctest.Wait()
+		res := out.native.Result()
+		if !earlier {
+			want = engine.Fault{Reason: faultReason(res), Detail: errorText(res)}
+		}
+		s.mu.Lock()
+		f, cleanup, n := s.fault, s.releaseErr, out.submitted
+		s.mu.Unlock()
+		if !held.paused || held.arms != 1 || held.stopped || held.fired || res == nil || (f == nil) != (claimed && !earlier) || f != nil && *f != want || earlier && (cleanup != nil || !errors.Is(out.native.CleanupResult(), failed)) || n != 0 || r.count(fmt.Sprintf("installed:%d", old)) != 1 {
+			t.Fatalf("before the Play: the pause %+v, the fault %+v, the result %v, the cleanup %v (the sink's %v), %d frames submitted, %d installations; want one live 30 s arm, %+v (none for a claimed close alone), the sink's alone behind an earlier fault, none and one", held, f, res, cleanup, out.native.CleanupResult(), n, r.count(fmt.Sprintf("installed:%d", old)), want)
+		}
+		calls, before := r.calls.Load(), r.count("opener:")
+		misses := r.playMisses(map[bool]string{false: "reported close", true: "claimed close"}[claimed], "earlier fault", r.answer("the Play", r.play()), failed, calls, before, 0, 30*time.Second, held)
+		if !earlier && (!errors.Is(cleanup, engine.ErrReleaseUnconfirmed) || !errors.Is(cleanup, failed)) {
+			misses = append(misses, fmt.Sprintf("before the Play releaseErr %v", cleanup))
+		}
+		r.closePanics.Store(notePanics)
+		r.downChecked(want, failed, misses)
+	}
+	t.Run("play_after_reported_native_close", func(t *testing.T) {
+		for _, earlier := range []bool{false, true} {
+			t.Run(map[bool]string{false: "the_close_faults_first", true: "an_earlier_fault_stands"}[earlier], func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) { reported(t, earlier, false, false) })
+			})
+		}
+	})
+	t.Run("teardown_counts_a_reported_cleanup_once", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) { reported(t, false, true, false) })
+	})
+	// B1186: the Resume's own open of the successor between transports, dropped while it opened, its
+	// close failing: the Play answers that cleanup before it touches the pause, whose arm stays (v 4).
+	// Left selected, the open is refused at unpausedLocked beside an earlier fault (v 0; 1 with its
+	// close's note panicking) or a release timer whose stop panics (2; 3 with the engine taking the
+	// release during the open's close), then closed: the answer keeps that fault's words, the close's
+	// cleanup in its chain.
+	stale := func(t *testing.T, v int) {
+		synctest.Test(t, func(t *testing.T) {
+			r := newB782RigWith(t, nat)
+			r.start(native)
+			r.gDrained.Load().arm()
+			r.k.Free()
+			r.await("the predecessor drained, held", func() bool { return r.has("held:drained") })
+			err := r.eng.Pause(r.ctx)
+			held := r.pauseAt(time.Minute)
+			r.gWaiting.Load().arm()
+			r.gDrained.Load().open()
+			r.await("the producer parked, the successor between", func() bool { return r.has("held:waiting") })
+			synctest.Wait()
+			s, old := r.session(), r.old.Load()
+			between := func() *occ { s.mu.Lock(); defer s.mu.Unlock(); return s.between }()
+			if err != nil || !held.paused || held.arms != 1 || held.stopped || held.fired || between == nil || uint64(between.id) != old {
+				t.Fatalf("the Pause %v, %+v, the successor between %v: %v; want paused, one live release arm, the old successor", err, held, between != nil, r.records())
+			}
+			r.gOpened.Load().arm()
+			r.gFault.Load().arm()
+			r.gRel.Load().arm()
+			calls, before := r.calls.Load(), r.count("opener:")
+			played := r.play()
+			r.await("the Resume's open of the successor, held at its note", func() bool { return r.has("held:opened") })
+			pos := len(r.records())
+			var deleted error
+			if v == 4 {
+				deleted = r.eng.Delete(r.ctx, r.ids[1])
+				r.since(pos, "returned:", "")
+			}
+			dropped := func() bool { s.mu.Lock(); defer s.mu.Unlock(); return between.dropped }()
+			parked, unpark := r.k.ParkNextClose()
+			r.parked = append(r.parked, unpark)
+			failed := errors.New("b1186: the stale successor's close failed")
+			r.k.FailNextClose(failed)
+			want := engine.Fault{Reason: ReasonFailed, Detail: "player backend: the pause release timer's stop panicked; the bridge's log has why"}
+			if r.timers.panicS.Store(v == 2 || v == 3); v < 2 {
+				want.Detail = s.faulted("an earlier step").Error()
+				r.await("the earlier fault held at its forwarding", func() bool { return r.has("held:fault") })
+			}
+			if r.closePanics.Store(v == 1); v == 3 {
+				r.gFault.Load().open()
+			}
+			r.gOpened.Load().open()
+			r.waitFor("the stale successor's close, parked", parked)
+			if v == 3 {
+				r.await("the release taken, its Release held", func() bool { return s.releaseTaken() && r.has("held:release") })
+			}
+			unpark()
+			var answer error
+			if v != 3 {
+				answer = r.answer("the Play", played)
+			}
+			r.await("the backend Resume's answer", func() bool { return r.resumeErr.Load() != nil })
+			synctest.Wait()
+			s.mu.Lock()
+			outs, handed, cleanup, closing, relStop := slices.Clone(s.outs), s.handed, s.releaseErr, s.closing, s.relStop
+			s.mu.Unlock()
+			var misses []string
+			if v == 4 {
+				misses = r.refused(answer, failed, calls, before, 1, time.Minute, held)
+			} else {
+				// The selected open's answer: the Play's, the backend's beneath the engine's words, or,
+				// where the engine took the release first, the backend's own as it answered.
+				got, words, prefix := answer, errors.Unwrap(answer), "selected open: Play"
+				if v == 3 {
+					got, prefix = *r.resumeErr.Load(), "selected open: backend Resume"
+					words = got
+				}
+				what := []string{"earlier fault", "earlier fault", "timer-stop fault", "timer-stop fault"}[v]
+				switch {
+				case got == nil:
+					misses = append(misses, prefix+" returned nil")
+				case v != 3 && engine.ReasonOf(got) != engine.ReasonBackend:
+					misses = append(misses, fmt.Sprintf("%s answered reason %q (%v)", prefix, engine.ReasonOf(got), got))
+				case words == nil || words.Error() != want.Detail:
+					misses = append(misses, prefix+" lost the selected text ("+got.Error()+")")
+				case !errors.Is(got, engine.ErrReleaseUnconfirmed) || !errors.Is(got, failed):
+					misses = append(misses, prefix+" returned "+what+" without cleanup ("+got.Error()+")")
+				}
+				if closing != 0 {
+					misses = append(misses, fmt.Sprintf("selected open: s.closing %d at the answer", closing))
+				}
+			}
+			// The pause stays as it was for the stale open; a selected one stops its arm on the earlier
+			// fault's path and, on the panic's, forgets a stop attempted once before it marked the arm.
+			p := r.pauseAt(time.Minute)
+			kept := v == 4 && p == held || v < 4 && p.paused && p.seq == held.seq && p.arms == 1 && p.arm == held.arm && !p.fired && p.stopped == (v < 2) && relStop == nil
+			i := slices.IndexFunc(outs, func(o *output) bool { return uint64(o.occurrence) == old && o.native != nil })
+			if g := r.given(); deleted != nil || dropped != (v == 4) || i < 0 || outs[i].native.Position().Submitted != 0 || handed != nil || r.has(fmt.Sprintf("installed:%d", old)) || len(g) != 2 || g[1] != 0 || !errors.Is(cleanup, engine.ErrReleaseUnconfirmed) || !errors.Is(cleanup, failed) || r.calls.Load() != calls || r.count("opener:")-before != 1 || r.timers.stops.Load() != []int64{1, 1, 1, 1, 0}[v] || !kept {
+				t.Fatalf("the Resume's open: deleted %v, dropped %v, opened %v, handed %v, bytes by open %v, cleanup %v, %d sink and %d opener calls, %d stops, the pause %+v after %+v (its stop forgotten %v): %v; want it dropped at v 4 alone, opened once, never handed, installed or written, the cleanup both errors", deleted, dropped, i >= 0, handed != nil, g, cleanup, r.calls.Load()-calls, r.count("opener:")-before, r.timers.stops.Load(), p, held, relStop == nil, r.records())
+			}
+			if v == 4 {
+				res := outs[i].native.Result()
+				want = engine.Fault{Reason: faultReason(res), Detail: errorText(res)}
+			}
+			r.downChecked(want, failed, misses)
+		})
+	}
+	t.Run("play_after_stale_resume_close", func(t *testing.T) { stale(t, 4) })
+	// B1186: stale's variants that keep the Resume's open selected.
+	t.Run("selected_open_rollback", func(t *testing.T) {
+		for v, c := range []string{"an_earlier_fault", "an_earlier_fault_its_close_note_panicking", "a_timer_stop_panic", "a_timer_stop_panic_the_release_during_the_close"} {
+			t.Run(c, func(t *testing.T) { stale(t, v) })
+		}
+	})
+	// bubbles runs f as each case of the row name, by its index, each in a synctest bubble (B1186).
+	bubbles := func(name string, f func(t *testing.T, i int), cases ...string) {
+		t.Run(name, func(t *testing.T) {
+			for i, c := range cases {
+				t.Run(c, func(t *testing.T) { synctest.Test(t, func(t *testing.T) { f(t, i) }) })
+			}
+		})
+	}
+	// B1186: a Play while the producer's claimed close waits for its writer's end, Done open, with no
+	// fault standing or an earlier one held at its forwarding.
+	bubbles("play_during_a_claimed_close", func(t *testing.T, i int) { reported(t, i == 1, false, true) }, "no_standing_fault", "an_earlier_fault")
+	// B1186: the reporter's first sample of the revoked successor's position, held in its step until
+	// the writer has ended its failed close, then read or panicking: its fault forwarded with the cleanup.
+	bubbles("reporter_reads_cleanup_after_its_sample", func(t *testing.T, panics int) {
+		r, s, _, out, ok, deleted, failed, unpark, ended := revoked(t, &b1186Pos{panics: panics == 1})
+		if deleted != nil || !ok {
+			t.Fatalf("a Delete %v, the revoked successor current, drained and unclaimed %v: %v", deleted, ok, r.records())
+		}
+		r.gPos.Load().arm()
+		r.ticks <- time.Time{}
+		r.await("the reporter's first sample, held", func() bool { return r.has("held:position") })
+		unpark()
+		r.waitFor("the writer at its end", ended)
+		r.gPos.Load().open()
+		r.await("the fault held at its forwarding", func() bool { return r.has("held:fault") })
+		rel, res := s.releaseResult(), out.native.Result()
+		var misses []string
+		if !errors.Is(rel, engine.ErrReleaseUnconfirmed) || !errors.Is(rel, failed) {
+			misses = append(misses, fmt.Sprintf("reporter forwarded the %s fault with releaseErr %v", []string{"close", "panic"}[panics], rel))
+		}
+		r.downChecked([]engine.Fault{{Reason: faultReason(res), Detail: errorText(res)}, {Reason: ReasonFailed, Detail: "player backend: the reporter panicked; the bridge's log has why"}}[panics], failed, misses)
+	}, "close_fault", "panic_fault")
+	// B1186: the reporter's sample of the unwritten native successor, its producer held at the
+	// activation check, panics with the node's failed close recorded before it or only once the
+	// producer has detached that sink: the reporter's recovery forwards its fault with that cleanup.
+	bubbles("panic_then_detach_before_recovery", func(t *testing.T, late int) {
+		r := newB782RigWith(t, nat)
+		r.pos = &b1186Pos{panics: true}
+		r.start(native)
+		ended, end := r.k.ParkNextEnding()
+		r.parked = append(r.parked, end)
+		r.gAct.Load().arm()
+		r.k.Free()
+		r.await("the native successor's activation check, held", func() bool { return r.has("held:activating") })
+		s, old := r.session(), r.old.Load()
+		parked, unpark := r.k.ParkNextClose()
+		r.parked = append(r.parked, unpark)
+		failed := errors.New("b1186: the detached node's close failed")
+		r.k.FailNextClose(failed)
+		r.gFault.Load().arm()
+		deleted := r.eng.Delete(r.ctx, r.ids[1])
+		r.waitFor("the deleted successor's node close, parked", parked)
+		err := r.eng.Pause(r.ctx)
+		synctest.Wait()
+		held := r.pauseAt(time.Minute)
+		s.mu.Lock()
+		o, out, closing, f, rel := s.find(engine.OccurrenceID(old)), s.cur, s.closing, s.fault, s.releaseErr
+		ok := o != nil && o.claimed && out != nil && uint64(out.occurrence) == old && out.native != nil && out.drained && !out.closed
+		s.mu.Unlock()
+		if deleted != nil || err != nil || !ok || closing != 0 || f != nil || rel != nil || !held.paused || held.arms != 1 || held.stopped || held.fired {
+			t.Fatalf("a Delete %v, a Pause %v: the successor claimed, current, drained and unclosed %v, closing %d, the fault %+v, releaseErr %v, the pause %+v: %v; want one live one-minute arm and nothing standing", deleted, err, ok, closing, f, rel, held, r.records())
+		}
+		recorded := func(when string) {
+			unpark()
+			r.waitFor("the writer at its end, Done open", ended)
+			if c := out.native.CleanupResult(); !errors.Is(c, failed) {
+				t.Fatalf("%s, the sink's cleanup %v; want the close's error", when, c)
+			}
+		}
+		r.gTickStop.Load().arm()
+		r.gPos.Load().arm()
+		r.ticks <- time.Time{}
+		r.await("the reporter's sample of the successor, held", func() bool { return r.has("held:position") })
+		if late == 0 {
+			recorded("before the panic")
+		}
+		r.gPos.Load().open()
+		r.await("the reporter's tick stop, held as its panic unwinds", func() bool { return r.has("held:tickstop") })
+		r.gAct.Load().open()
+		synctest.Wait()
+		if detached := func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.cur == nil && out.closed && s.closing == 1 }(); !detached {
+			t.Fatalf("the successor not detached with its close outstanding: %v", r.records())
+		}
+		if late == 1 {
+			recorded("after the detach")
+		}
+		r.gTickStop.Load().open()
+		r.await("the reporter's fault held at its forwarding", func() bool { return r.has("held:fault") })
+		var misses []string
+		if rel := s.releaseResult(); !errors.Is(rel, engine.ErrReleaseUnconfirmed) || !errors.Is(rel, failed) {
+			misses = append(misses, fmt.Sprintf("reporter forwarded the panic fault after detach with releaseErr %v", rel))
+		}
+		if answer := r.answer("the Play", r.play()); engine.ReasonOf(answer) != engine.ReasonBackend || !errors.Is(answer, engine.ErrReleaseUnconfirmed) || !errors.Is(answer, failed) {
+			misses = append(misses, fmt.Sprintf("panic then detach: the Play answered %v (reason %q); want the backend's refusal with both errors", answer, engine.ReasonOf(answer)))
+		}
+		r.downChecked(engine.Fault{Reason: ReasonFailed, Detail: "player backend: the reporter panicked; the bridge's log has why"}, failed, misses)
+	}, "cleanup_before_the_panic", "cleanup_after_the_detach")
+	// B1186: two outputs' cleanups, A's, B's and A's again, each joined once under the session's lock.
+	t.Run("cleanup_counts_each_output_once", func(t *testing.T) {
+		s, a, b, ea, eb := &session{}, &output{}, &output{}, errors.New("b1186: A's close failed"), errors.New("b1186: B's close failed")
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.cleanedLocked(a, ea)
+		s.cleanedLocked(b, eb)
+		s.cleanedLocked(a, ea)
+		if rel := s.releaseErr; !errors.Is(rel, engine.ErrReleaseUnconfirmed) || !errors.Is(rel, ea) || !errors.Is(rel, eb) || strings.Count(rel.Error(), ea.Error()) != 1 || strings.Count(rel.Error(), eb.Error()) != 1 {
+			t.Fatalf("the release after A, B and A again: %v; want both, each once", rel)
+		}
+	})
 	// Stop's answer check takes a Resume's answer for the release only where
 	// it is the release: errReleased's words alone are not.
 	t.Run("stops_answer_check_tells_the_release_by_identity", func(t *testing.T) {
@@ -4424,8 +4827,9 @@ type b782Rig struct {
 	// the one it waits to open; gInst the old successor's installation; gCheck
 	// a native node's check after open (checkHold); gClassify the
 	// classification of a native opener's error (b782ParkErr); gRelAppend a
-	// forwarded release before its record.
-	gWaiting, gInst, gCheck, gClassify, gRelAppend atomic.Pointer[b782Gate]
+	// forwarded release before its record; gPos a b1186Pos's next Position;
+	// gTickStop the reporter's manual tick's stop, deferred as it ends.
+	gWaiting, gInst, gCheck, gClassify, gRelAppend, gPos, gTickStop atomic.Pointer[b782Gate]
 	// checkHold makes the next native open's check wait at gCheck, then answer
 	// by checkVerdict ("refuse", "panic", or the real check); openErr is the
 	// last native opener's error, resumeErr the last backend Resume's, as the
@@ -4434,31 +4838,35 @@ type b782Rig struct {
 	checkVerdict atomic.Pointer[string]
 	openErr      atomic.Pointer[error]
 	resumeErr    atomic.Pointer[error]
+	closePanics  atomic.Bool // the old successor's next close note panics
+	pos          *b1186Pos   // wraps the old successor's sink at its open note
 	// ticks is the reporter's tick, which the test sends on as a timer does.
 	ticks chan time.Time
 	// early holds the old successor's activation and frees the DAC before
 	// Play: a native first occurrence activates only with the DAC running.
 	early  bool
+	manual bool // the reporter's tick is the test's sends alone (b782Opts)
 	parked []func()
 	mu     sync.Mutex
 	log    []string
 	tick   chan struct{}
 
 	// now is the backend's time past fixtureT0 (DSDPolicy.Now), which the test
-	// moves; marks counts the barriers' position markers.
-	now, marks atomic.Int64
+	// moves; marks counts the barriers' position markers, calls the SinkCalls.
+	now, marks, calls atomic.Int64
 }
 
 // b782Opts is a rig's DAC and queue: its choice, capped at max, the playback
 // altsets, the formats the node takes (the fake's own for none), the queue's
 // references ("p", 48 kHz PCM, and "a", the stereo DSD64 golden, for none;
-// "n" and "h" are the DSD64 and DSD128 goldens).
+// "n" and "h" are the DSD64 and DSD128 goldens); manual, a tick with no pump.
 type b782Opts struct {
 	mode    string
 	max     int
 	alts    []alsa.Altset
 	formats []uint32
 	refs    []string
+	manual  bool
 }
 
 // b782BCD is the firmware the fixture DAC reports once a case changes it.
@@ -4476,7 +4884,7 @@ func newB782Rig(t *testing.T, mode string, alts []alsa.Altset, formats ...uint32
 func newB782RigWith(t *testing.T, opts b782Opts) *b782Rig {
 	t.Helper()
 	nativeEngineStorage(t)
-	r := &b782Rig{t: t, k: alsapcm.NewFakeKernel(t), box: &b782Box{alts: opts.alts}, clock: &b782Clock{at: fixtureT0}, tick: make(chan struct{}), ticks: make(chan time.Time)}
+	r := &b782Rig{t: t, k: alsapcm.NewFakeKernel(t), box: &b782Box{alts: opts.alts}, clock: &b782Clock{at: fixtureT0}, tick: make(chan struct{}), ticks: make(chan time.Time), manual: opts.manual}
 	for _, g := range r.gates() {
 		g.Store(newB782Gate())
 	}
@@ -4605,8 +5013,11 @@ func (r *b782Rig) releaseReady(origin uint64) bool {
 }
 
 // tickSource is the reporter's tick: the test's sends on ticks, beside a
-// pump of the measuring interval that keeps positions moving.
+// pump of the measuring interval that keeps positions moving, unless manual.
 func (r *b782Rig) tickSource() (<-chan time.Time, func()) {
+	if r.manual {
+		return r.ticks, func() { r.hold(&r.gTickStop, "tickstop") }
+	}
 	t, quit := time.NewTicker(MeasureEvery), make(chan struct{})
 	go func() {
 		for {
@@ -4664,6 +5075,7 @@ func (r *b782Rig) seams() *Seams {
 			}
 		},
 		SinkCall: func(context.Context) func(error) {
+			r.calls.Add(1)
 			return func(err error) {
 				if err == nil {
 					r.hold(&r.gAnswer, "answer")
@@ -4691,6 +5103,9 @@ func (r *b782Rig) note(n Note) {
 	old := n.Occurrence != 0 && uint64(n.Occurrence) == r.old.Load()
 	switch n.Kind {
 	case NoteOpened:
+		if old && r.pos != nil && r.pos.streamSink == nil {
+			r.pos.r, r.pos.streamSink, n.output.sink = r, n.output.sink, r.pos
+		}
 		r.add(fmt.Sprintf("opened:%d:%d:%s:%d", n.Occurrence, n.Params.RateHz, n.Params.Format, n.Transport.ValidBits))
 		if id := n.output.openedIdentity(); id != nil {
 			r.add(fmt.Sprintf("checked:%d:%s", n.Occurrence, id.BCDDevice))
@@ -4702,6 +5117,9 @@ func (r *b782Rig) note(n Note) {
 		r.add(fmt.Sprintf("closed:%d", n.Occurrence))
 		if old {
 			r.hold(&r.gClosed, "closed")
+		}
+		if old && r.closePanics.CompareAndSwap(true, false) {
+			panic("b1186: the close's note panics")
 		}
 	case NoteReleased:
 		r.hold(&r.gRelEv, "relev")
@@ -4919,6 +5337,95 @@ func (r *b782Rig) since(pos int, want, bad string) {
 // or a wrap of it, never another error with its words.
 func b782Released(err error) bool { return errors.Is(err, errReleased) }
 
+// b782Pause is a session's pause, its sequence, and its release's arms at one interval.
+type b782Pause struct {
+	paused, stopped, fired bool
+	seq, arms              int
+	arm                    *b782Arm
+}
+
+// pauseAt reads, under the session's lock, its pause and the arms at d.
+func (r *b782Rig) pauseAt(d time.Duration) (v b782Pause) {
+	s := r.session()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v.arms, v.arm, v.stopped, v.fired = r.timers.state(d)
+	v.paused, v.seq = s.paused, s.pauseSeq
+	return v
+}
+
+// refused checks a Play's answer err, the bubble quiescent, after a native close failed with
+// failed (B1186): the backend's refusal, no sink call, opens opener calls, the stored fault's
+// detail alone where the sentinel is missing; it answers the pause moved or the sentinel lost.
+func (r *b782Rig) refused(err, failed error, calls int64, before, opens int, d time.Duration, held b782Pause) (misses []string) {
+	r.t.Helper()
+	synctest.Wait()
+	if engine.ReasonOf(err) != engine.ReasonBackend || r.calls.Load() != calls || r.count("opener:")-before != opens {
+		r.t.Fatalf("the Play: %v (reason %q), %d sink and %d opener calls; want the backend's refusal, none and %d", err, engine.ReasonOf(err), r.calls.Load()-calls, r.count("opener:")-before, opens)
+	}
+	if v := r.pauseAt(d); v != held {
+		misses = append(misses, fmt.Sprintf("the pause %+v after the Play, %+v before", v, held))
+	}
+	f := func() *engine.Fault { s := r.session(); s.mu.Lock(); defer s.mu.Unlock(); return s.fault }()
+	switch sentinel, cause := errors.Is(err, engine.ErrReleaseUnconfirmed), errors.Is(err, failed); {
+	case !sentinel:
+		misses = append(misses, "Play lost engine.ErrReleaseUnconfirmed: "+err.Error())
+		if c := errors.Unwrap(err); f == nil || c == nil || c.Error() != f.Detail || cause {
+			r.t.Fatalf("the Play's backend cause %v (the close's error in it %v); want the stored fault's detail alone, %+v", c, cause, f)
+		}
+	case !cause:
+		r.t.Fatalf("the Play: %v wraps engine.ErrReleaseUnconfirmed without the close's error", err)
+	}
+	return misses
+}
+
+// downChecked lets every hold go, requires the owner's one fault, want, the session's end and
+// its release wrapping both errors, failed's words once, and only then fails on misses.
+func (r *b782Rig) downChecked(want engine.Fault, failed error, misses []string) {
+	r.t.Helper()
+	s := r.session()
+	r.openAll()
+	r.await("the owner's fault", func() bool { sn := r.eng.Snapshot(); return sn.State() == engine.Stopped && len(sn.Faults()) > 0 })
+	r.waitFor("the session's end", s.down)
+	fs, rel := r.eng.Snapshot().Faults(), s.releaseResult()
+	if len(fs) != 1 || fs[0].Reason != want.Reason || fs[0].Detail != want.Detail || !errors.Is(rel, engine.ErrReleaseUnconfirmed) || !errors.Is(rel, failed) || strings.Count(rel.Error(), failed.Error()) != 1 {
+		r.t.Fatalf("the owner's faults %+v, the session's release %v; want one, %s: %s, and engine.ErrReleaseUnconfirmed with the close's error once", fs, rel, want.Reason, want.Detail)
+	}
+	if len(misses) > 0 {
+		r.t.Fatal(strings.Join(misses, "; "))
+	}
+}
+
+// playMisses is a Play's answer's misses after a native close failed with failed (B1186): a nil
+// answer, or one without engine.ErrReleaseUnconfirmed (what names it), saved under prefix; else refused's.
+func (r *b782Rig) playMisses(prefix, what string, err, failed error, calls int64, before, opens int, d time.Duration, held b782Pause) []string {
+	switch {
+	case err == nil:
+		return []string{prefix + ": Play returned nil"}
+	case !errors.Is(err, engine.ErrReleaseUnconfirmed):
+		return []string{prefix + ": Play returned " + what + " without cleanup (" + err.Error() + ")"}
+	}
+	return r.refused(err, failed, calls, before, opens, d, held)
+}
+
+// b1186Pos is the old successor's sink whose next Position, once gPos is armed, holds at that
+// gate inside the reporter's step, its locks held, then reads, or panics (B1186).
+type b1186Pos struct {
+	streamSink
+	r      *b782Rig
+	panics bool
+}
+
+func (p *b1186Pos) Position() alsapcm.Position {
+	if g := p.r.gPos.Load(); g.armed.CompareAndSwap(true, false) {
+		p.r.add("held:position")
+		if <-g.gate; p.panics {
+			panic("b1186: the successor's position panics")
+		}
+	}
+	return p.streamSink.Position()
+}
+
 // contestedStopped requires the wait's one arm, at engine.CallTimeout,
 // stopped once the producer has left it by exit.
 func (r *b782Rig) contestedStopped(exit string) {
@@ -5129,7 +5636,7 @@ func (r *b782Rig) await(what string, cond func() bool) {
 func (r *b782Rig) gates() []*atomic.Pointer[b782Gate] {
 	return []*atomic.Pointer[b782Gate]{&r.gAct, &r.gPub, &r.gUnj, &r.gStep, &r.gPrep, &r.gRel, &r.gFault,
 		&r.gOpened, &r.gClosed, &r.gSinkRet, &r.gAnswer, &r.gPauseRet, &r.gDrained, &r.gRelEv, &r.gRelNo, &r.gLook,
-		&r.gWaiting, &r.gInst, &r.gCheck, &r.gClassify, &r.gRelAppend}
+		&r.gWaiting, &r.gInst, &r.gCheck, &r.gClassify, &r.gRelAppend, &r.gPos, &r.gTickStop}
 }
 
 // hold holds the goroutine that reaches slot's gate while it is armed, once,
@@ -5340,6 +5847,8 @@ type b782Timers struct {
 	onArm  func(time.Duration)
 	panicD atomic.Int64
 	now    func() time.Duration
+	stops  atomic.Int64 // the stops called
+	panicS atomic.Bool  // the next stop panics, before it marks its arm
 }
 
 // fireDue fires, in the order they fall due, the arms neither stopped nor
@@ -5383,6 +5892,9 @@ func (x *b782Timers) afterFunc(d time.Duration, f func()) func() bool {
 		panic(b782ArmPanic)
 	}
 	return func() bool {
+		if x.stops.Add(1); x.panicS.CompareAndSwap(true, false) {
+			panic("b1186: the release timer's stop panics")
+		}
 		x.mu.Lock()
 		defer x.mu.Unlock()
 		live := !a.stopped && !a.fired

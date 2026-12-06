@@ -28,6 +28,7 @@ type FakeKernel struct {
 	mu        sync.Mutex
 	commanded func(SinkConfig, string) // OnCommand's
 	lifeEnded func()                   // ParkNextLifeEnd's, for the next OpenNativeSink
+	ending    func()                   // ParkNextEnding's, for the next OpenNativeSink
 }
 
 // NewFakeKernel is a fake node with the playback model on and the kernel's
@@ -401,10 +402,21 @@ func (tk *FakeKernel) HardwareFormats(codes ...uint32) {
 // OpenNativeSink is the real native sink over the same simulated kernel.
 func (tk *FakeKernel) OpenNativeSink(ctx context.Context, c DSDConfig) (*DSDSink, error) {
 	tk.mu.Lock()
-	lifeEnded := tk.lifeEnded
-	tk.lifeEnded = nil
+	lifeEnded, ending := tk.lifeEnded, tk.ending
+	tk.lifeEnded, tk.ending = nil, nil
 	tk.mu.Unlock()
-	return openNativeBounded(ctx, c, nativeSeams{open: func(ep Endpoint, c Config) (*Device, error) { return openNative(tk.k, tk.k.now, ep, c) }, now: tk.k.now, at: tk.k.nativeAt, lifeEnded: lifeEnded})
+	return openNativeBounded(ctx, c, nativeSeams{open: func(ep Endpoint, c Config) (*Device, error) { return openNative(tk.k, tk.k.now, ep, c) }, now: tk.k.now, at: tk.k.nativeAt, lifeEnded: lifeEnded, ending: ending})
+}
+
+// ParkNextEnding parks the next native sink's writer at its end, its node closed and its
+// results recorded, before Done closes, until release (B1186).
+func (tk *FakeKernel) ParkNextEnding() (parked <-chan struct{}, release func()) {
+	entered, gate := make(chan struct{}), make(chan struct{})
+	tk.mu.Lock()
+	tk.ending = func() { close(entered); <-gate }
+	tk.mu.Unlock()
+	var once sync.Once
+	return entered, func() { once.Do(func() { close(gate) }) }
 }
 
 // ParkNextLifeEnd parks the goroutine that revokes the next native sink
