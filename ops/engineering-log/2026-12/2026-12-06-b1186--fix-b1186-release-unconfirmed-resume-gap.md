@@ -1,6 +1,6 @@
 ## 2026-12-06 — B1186: a Play at a failed native close's cancellation answers its cleanup
 
-Branch `fix/b1186-release-unconfirmed-resume-gap`, from main 68ad2ed5 (B782 and B1181 merged). One
+Branch `fix/b1186-release-unconfirmed-resume-gap`, from main 68ad2ed5, where B782 is merged. One
 commit holds the fix in `session.closeOutput`, the regression row, the rule and its long form and this
 record; a records-only commit after it adds the inverse control's and the final checks' results.
 
@@ -93,3 +93,38 @@ rows, the failed close's wait in its bubble and `TestNativeIntegrationReleaseCle
 Added over 68ad2ed5 by `git diff --numstat`: production 9 (8 removed), `session.go` alone, against a
 budget of 20; test 117 (5 removed), helpers included, against 120; the rule's line 96 bytes, the file
 at 99,990 of its 100,000; its long form one sentence replaced, 416 bytes.
+
+### The inverse control
+
+On 6ac30265 the production diff from 68ad2ed5 is `session.go` alone, one hunk in `closeOutput` (three
+at no context, each in it). The parent's `session.go` was written over the working tree's copy alone,
+the index untouched; its `closeOutput` holds the split exactly once, in order: the fault's publication,
+the unlock, the cancellation, a second lock, the cleanup's join. With the overlay regenerated, the
+identical command failed both cases again at the same assertion (overlay line 4248, source line 4249)
+with the same two messages, as predicted in writing. `session.go` was restored from 6ac30265 in a
+`finally`, `git diff` and `git status` empty, the overlay regenerated, and the row passed again, both
+cases.
+
+### Other cleanup writers
+
+No twin: the other writers of `releaseErr` (a native open that panicked with its close unconfirmed, a
+refused native open whose close failed, the teardown's recovered close) each publish one result in one
+hold, before any fault their caller records, so a Resume that reads the cleanup before the fault never
+meets a fault without it; the DSD check publishes its end and its cleanup's verdict in one step under
+the backend's lock.
+
+### Final checks
+
+On 6ac30265, Linux amd64, Go 1.27.3, tags `ts_omit_webclient,ts_omit_debugeventbus`, in one session:
+the pinned gofmt listed neither Go file; `make vet` passed for linux/arm and for linux/386; `make
+docs-check` passed; the row `-race -v -count=100` through the overlay gave 100 PASS lines for each
+case, none failed or skipped (17.2 s); the package `-race -v -p 4 -count=3` through the overlay gave
+1,836 PASS lines, none failed or skipped (44.8 s), each of the three refused-open Plays, the Stop row,
+both revoked-successor close rows, the failed close's wait in its bubble, both new cases and
+`TestNativeIntegrationReleaseCleanup/close` passing three times; the whole module under `-race`
+(`go test -race -p 4 -timeout 45m -count=1 ./...`, its TMPDIR on disk), 95 packages ok (2,190 s;
+cmd/bridge 2,105.5 s); `make fmt vet test build-all` passed, fmt changing nothing, vet clean, 95
+packages ok (cmd/bridge 2,111.5 s), the build tags' check and all six targets built (2,221.6 s); the
+tree clean after each. Before the fix's commit, playback's `-race` run plain (9.6 s) and through the
+overlay (15.6 s), alsapcm's (156.2 s), and cmd/bridge's citation, docblock, keeper and drain guards with
+the record staged had passed. Native Windows and macOS runs are the PR's CI's.
