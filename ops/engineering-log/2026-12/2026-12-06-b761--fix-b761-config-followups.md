@@ -96,8 +96,9 @@ the Windows compile ran on this record's own commit; their results are in the PR
 
 e6e9af36 holds the tests beside two seams, red on 460665bf's behaviour: `OpenStoreWithClockForTest`,
 names-only there (the clock is ignored, so the open's cleanup still reads the wall clock), and
-`Enricher.TurnForTest`, one of Run's turns. The commit after it holds the fix and this section, the
-one after that the controls' results.
+`Enricher.TurnForTest`, one of Run's turns. 63194fc6 holds the fix and this section; 7ea547e6 and
+e0bedc03 strengthen two tests where a control showed a gap (below); the commit after them records
+the controls.
 
 What changed, and why:
 
@@ -167,3 +168,58 @@ four complete answers that end a name (`clean_miss`, `not_found`, `empty_image`,
 and the adapted tests: the sibling-cap and miss cases on a changed file's rescan, the cancel case
 restructured, and the four probes that asked the negative cache by the artist alone, which could
 not be true once it was keyed by the artist and the name.
+
+#### Mutation evidence
+
+From committed green (R1 to R9 at 7ea547e6, R7 again and R10 on at e0bedc03), each an exact-once
+edit restored from memory, each target run alone with `-count=1` under a 90 s timeout,
+`git status` clean after each, every prediction written before its run. Each went red as
+predicted, R7 after the repeat below.
+
+| Control | Red |
+|---|---|
+| R1 an incomplete answer counted toward the end | `TestPortraitIncompleteAnswer/{error,missing,null,short_search,short_image}`: ended at 5 |
+| R2a the error envelope taken | `/error` alone: 1 picture request |
+| R2b a cut search body taken | `/short_search` alone: ended at 4 |
+| R2c an absent or null data array taken | `/missing`, `/null`: ended at 4 |
+| R3 a cut picture counted toward the end | `/short_image` alone: ended at 5 |
+| R4 any entry at the MBID path held | `TestPortraitRepairBudget/{off,on}/mbid`: S/1.flac waits by [] |
+| R5 the local charge ungated | all four leaves: charged 5 |
+| R5a, R5b the due check, the Deezer check, alone | the `on` leaves (5), the `off` leaves (1), each pair alone |
+| R6 the reset deletes nothing | `TestPortraitOperatorRetry/{miss,exhausted}`: explicit retry made zero new searches; `/barrier`; `TestRetryMissingReopensAnEndedPortrait`, both scopes |
+| R6b the reset takes live backoffs | `miss`, `exhausted` and the admin test: the live backoff gone |
+| R6c the reset reaches every artist | `miss`, `exhausted` and the admin test: another artist's ended name gone |
+| R7 an ended name dropped from its claim | `miss`, `exhausted`, `barrier`: the retry searched ["Sibling"] |
+| R8 the page reads ended names | `TestDeferredPortraitOutcomes/fairness`: later artist starved |
+| R9 a store-backed caller keeps the negative cache | `miss`, `exhausted` (warm): explicit retry made zero new searches; `barrier` |
+| R10 the open's cleanup on the wall clock | `TestPortraitRetentionOnOpen`: recent terminal account pruned |
+| R10b the boundary inclusive | an account exactly thirty days old pruned |
+| R11 the sixth attempt suppressed | `TestPortraitMixedFailures`: the sixth lookup of five 503s, after a restart, 404; the incomplete leaves at their sixth |
+| R12 one name's count read for the artist | the two-name artist 404 while its other name has none |
+| R12b five failures still pending | five 503s alone answered 202 with Retry-After |
+| R13 a refusal recorded in the account | the four replaced probes and `TestDeezerOffAsksDeezerNothingAndStillFetchesCovers` |
+| R14, R15 one arm of `refusedPortrait` each | `TestPortraitRefusalEvidence/negative_entry`, `/durable_account`, each alone |
+| R16 the text path records nothing | `TestDeferredPortraitOutcomes/cached`: before the portrait is there, A/1.flac waits by [] |
+| R17, R17b the facet ungated, each scope | the admin test's Deezer-off leg of that scope |
+| R18, R19 the canonical link after the switch, after the backoff | `/off/canonical`, `/on/canonical`: the portrait once there |
+
+R7 was predicted red in all three leaves and left `exhausted` green on its first run: there the
+untagged row's name ends during a page turn, and no stamp of that row followed, so nothing wrote
+its claim again. e0bedc03 changes that row's file after its name ends, as a rescan may, and R7
+then failed all three.
+
+R8 had no test before 7ea547e6: an ended name settles from its account with no request, so a page
+that read it every turn asked Deezer nothing more and only held its page; the fairness case now
+puts an ended artist between a waiting one and the later one.
+
+#### The cancel case's test controls
+
+Each under a 90 s outer timeout, `-count=1`. On the case as restructured: a forced exit before the
+request (T1) failed in 1.3 s, one once the lookup is held at Deezer (T1b) in 1.2 s, each naming
+itself, its cleanup having cancelled, let go and joined the turn; a turn that does not end once
+cancelled (T2, the goroutine held after it) failed in 31.2 s, "the cancelled turn did not end while
+Deezer held its lookup", and its cleanup then let go and joined it. On the case as it was (an
+archive of 460665bf, the same edits): T1 failed in 2.9 s with the turn never joined, left running
+over a store its cleanup closed; T1b's cleanup waited 11.1 s on the fake Deezer's close, until the
+client's own 10 s timeout let the held request go, the turn again left running; T2 stalled at its
+`<-done` until the 90 s timeout's panic.
