@@ -103,7 +103,7 @@ func (c *DeezerClient) installRedirectGuard() {
 		}
 		host := req.URL.Hostname()
 		if !hostAllowed(host, c.allowedImageHosts) {
-			return fmt.Errorf("deezer: refusing redirect to non-allowlisted host %q", host)
+			return fmt.Errorf("deezer: refusing redirect to non-allowlisted host %q: %w", host, errRefusedHost)
 		}
 		if prev != nil {
 			return prev(req, via)
@@ -195,6 +195,11 @@ const maxDeezerImageBytes = 20 * 1024 * 1024
 // a crafted response pointing at cloud-metadata (169.254.169.254) or RFC1918.
 var deezerAllowedHosts = []string{".dzcdn.net", ".deezer.com"}
 
+// errRefusedHost is a picture's host, or a redirect's, outside the
+// allowlist, which no request reaches: wrapped through the client's
+// url.Error, it is a failure no wait changes (backlog B761).
+var errRefusedHost = errors.New("host outside the allowlist")
+
 // FetchImage downloads the JPEG at url (which must be a Deezer-hosted
 // picture URL returned by SearchArtist). Cap at maxDeezerImageBytes.
 func (c *DeezerClient) FetchImage(ctx context.Context, u string) (buf []byte, err error) {
@@ -206,7 +211,7 @@ func (c *DeezerClient) FetchImage(ctx context.Context, u string) (buf []byte, er
 		return nil, fmt.Errorf("deezer: parse image URL: %w", err)
 	}
 	if !hostAllowed(parsed.Hostname(), c.allowedImageHosts) {
-		return nil, fmt.Errorf("deezer: refusing non-Deezer image host %q", parsed.Hostname())
+		return nil, fmt.Errorf("deezer: refusing non-Deezer image host %q: %w", parsed.Hostname(), errRefusedHost)
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
 	if err != nil {
