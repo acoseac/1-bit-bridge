@@ -521,15 +521,20 @@ func TestDeferredPortraitOutcomes(t *testing.T) {
 		}
 	})
 	t.Run("fairness", func(t *testing.T) {
+		// One row a page: a name waiting out its backoff and a name Deezer
+		// ended each leave the page to the rows behind them.
 		r := newPortraitRig(t)
 		r.e.PortraitPageLimit = 1
 		r.artists["first"] = [2]string{rigArtist, "First"}
+		r.artists["middle"] = [2]string{rigThird, "Middle"}
 		r.artists["later"] = [2]string{rigOther, "Later"}
 		r.track("A/1.flac", "first", "Album")
+		r.track("M/1.flac", "middle", "Album")
 		r.track("Z/1.flac", "later", "Album")
 		r.turn()
 		r.deezerOn.Store(true)
 		r.answer("First", "busy")
+		r.answer("Middle", "none")
 		r.answer("Later", "jpeg")
 		// Sustained ordinary work: a backlog the ordinary batch takes one row
 		// of a turn.
@@ -539,11 +544,12 @@ func TestDeferredPortraitOutcomes(t *testing.T) {
 		}
 		r.turn()
 		r.turn()
+		r.turn()
 		if !r.portrait(rigOther) {
-			t.Fatalf("later artist starved: searched %q in two turns", r.searches())
+			t.Fatalf("later artist starved: searched %q in three turns", r.searches())
 		}
 		if got := len(unenrichedPaths(t, r.store)); got > 4 {
-			t.Errorf("%d ordinary rows still wait after two turns, want the backlog to move", got)
+			t.Errorf("%d ordinary rows still wait after three turns, want the backlog to move", got)
 		}
 	})
 	t.Run("restamp", func(t *testing.T) {
