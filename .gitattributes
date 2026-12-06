@@ -8,6 +8,13 @@ internal/manifest/testdata/album-one-year-cases.json text eol=lf
 # serves, and the iOS mirror copies them; a CRLF checkout would change every
 # line.
 internal/manifest/testdata/b489/*.json text eol=lf
+# The B767 WavPack reference corpus is held to the SHA-256 of its bytes, which
+# its README records: keep git from ever treating an encoded file or a saved
+# decode as text, and the README's lines LF.
+internal/manifest/testdata/b489/reference/*.wv binary
+internal/manifest/testdata/b489/reference/*.wvc binary
+internal/manifest/testdata/b489/reference/*.pcm binary
+internal/manifest/testdata/b489/reference/README.md text eol=lf
 # The ALSA fixtures are /proc files as a box wrote them, kept LF on every
 # checkout so a raw dump of one is the capture's bytes.
 internal/alsa/testdata/** text eol=lf
