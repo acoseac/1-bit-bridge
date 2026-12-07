@@ -405,3 +405,65 @@ func TestDeviceReleasedBeforePauseReply(t *testing.T) {
 		}
 	})
 }
+
+// TestFinishedWithSuccessorCall pins a session finishing with a successor's Prepare or Cut under way, or one refused (B1174):
+// its pause, answered or under way, leaves the next entry paused until a Play starts it once; a Resume or no pause plays it.
+func TestFinishedWithSuccessorCall(t *testing.T) {
+	for _, c := range []struct{ name, call, pause string }{{"prepare", "prepare", "paused"}, {"cut", "cut", "paused"},
+		{"pause_pending", "prepare", "pending"}, {"refused_first", "refused", "paused"}, {"resume_pending", "prepare", "resume"},
+		{"play_during_release", "cut", "play"}, {"playing/prepare", "prepare", ""}, {"playing/cut", "cut", ""}} {
+		t.Run(c.name, func(t *testing.T) {
+			h, reply, held, ack := startHarness(t), newGate(), newGate(), newGate()
+			w := func(x context.Context, g gate) error { return g.wait(x, h.be, false) }
+			h.be.script(func() {
+				h.be.onPrepare = func(x context.Context, s *fakeSession, _ OccurrenceID, next *Occurrence) error {
+					if s.id != 1 || next == nil || c.call == "cut" {
+						return nil
+					}
+					return errors.Join(w(x, reply), ErrSessionEnding)
+				}
+				h.be.onCut = func(x context.Context, _ *fakeSession, _ OccurrenceID) (bool, error) { return true, w(x, reply) }
+				h.be.onResume = func(x context.Context, _ *fakeSession) (ResumeResult, error) { return ResumeContinued, w(x, held) }
+				h.be.onRelease = func(x context.Context, s *fakeSession) error { _ = w(x, ack); return s.release(x) }
+				if c.pause == "pending" {
+					h.be.onPause = func(x context.Context, _ *fakeSession) error { return w(x, held) }
+				}
+			})
+			ids, s := h.playing(0, "a", "b", "c")
+			send, b := func(op string, f func()) { m := h.appliedMark(); f(); h.waitApplied(op, m) }, s.prepared(s.first.ID, 1)
+			if c.call == "cut" {
+				send("handled submitted", func() { s.submitted(b.ID) })
+				s.ev.(ReplanEvents).Replan(s.id, b.ID, "taken back")
+				h.be.waitFor("the cut", func() bool { return h.be.countLocked("cut") == 1 })
+			} else if c.call == "refused" {
+				send("handled call prepare", reply.open)
+			}
+			pause, play := async(func() error { return nil }), async(func() error { return nil })
+			if c.pause != "" {
+				send(map[bool]string{false: "handled call pause", true: "pause"}[c.pause == "pending"], func() { pause = async(func() error { return h.eng.Pause(bg) }) })
+			}
+			if c.pause == "resume" {
+				send("play", func() { play = async(func() error { return h.eng.Play(bg) }) })
+			}
+			send("handled finished", s.finished)
+			want := map[bool]Intent{false: IntentPlay, true: IntentPause}[c.pause != "" && c.pause != "resume"]
+			if sn := h.snap(); sn.State() != Releasing || sn.Pending() != want || sn.Selected() != ids[1] {
+				t.Fatalf("Finished requested %s while %q: %s, selected %d; want %s at entry %d", sn.Pending(), c.pause, sn.State(), sn.Selected(), want, ids[1])
+			}
+			if c.pause == "play" {
+				play = async(func() error { return h.eng.Play(bg) })
+				h.waitSnap("the play during the release", func(sn *Snapshot) bool { return sn.Pending() == IntentPlay })
+			}
+			if ack.open(); c.call != "refused" {
+				send("handled call "+c.call, reply.open)
+			}
+			if held.open(); want == IntentPause && c.pause != "play" {
+				h.waitSnap("paused on the next entry", func(sn *Snapshot) bool { return sn.State() == Paused && sn.Selected() == ids[1] && h.be.starts() == 1 })
+				h.must("play", h.eng.Play(bg))
+			}
+			if s2 := h.be.nth(2); s2.first.Entry != ids[1] || s2.successor(s2.first.ID).Entry != ids[2] || h.be.starts() != 2 || h.result("the Pause", pause) != nil || h.result("the Play", play) != nil {
+				t.Fatalf("the next session starts entry %d of %v, %d sessions; want b once, then c, every command answered nil", s2.first.Entry, ids, h.be.starts())
+			}
+		})
+	}
+}

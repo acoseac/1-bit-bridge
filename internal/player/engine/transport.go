@@ -1563,7 +1563,8 @@ func (e *Engine) onDetails(id SessionID, oid OccurrenceID, d Details) {
 
 // onFinished is everything handed off played out: playback stops on the
 // last entry, or, when the backend took no successor the queue now has,
-// that successor plays in a session of its own.
+// that successor plays in a session of its own, or waits for a Play paused
+// there where the session's pause, answered or under way, stands (B1174).
 func (e *Engine) onFinished(id SessionID) {
 	s := e.current(id)
 	if s == nil {
@@ -1571,7 +1572,11 @@ func (e *Engine) onFinished(id SessionID) {
 	}
 	if next := e.following(e.o.selected); (s.noMore || s.succCall != nil) && next != 0 { // a Prepare or Cut under way took none (B1174)
 		e.selectEntry(next)
-		e.releaseSession(s, IntentPlay, StopInfo{})
+		then, tc := IntentPlay, s.transportCall
+		if tc != nil && tc.kind == callPause || s.paused && tc == nil {
+			then = IntentPause
+		}
+		e.releaseSession(s, then, StopInfo{})
 		return
 	}
 	e.releaseSession(s, IntentStop, StopInfo{Reason: ReasonEndOfQueue, Detail: "the last entry played out"})
