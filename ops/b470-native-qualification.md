@@ -1125,19 +1125,27 @@ PR 4a's alike. Older harness evidence is invalid all the same, as at every
 bump. The harness admits version 60 records alone; legacy migration accepts
 versions 35 through 60 (`LegacyVersion` remains 35). No hardware check was run.
 
-Version 61 covers B1174 (2026-12-06). A native or DoP successor's first
-activation is its activation's decision alone (`internal/player/playback`'s
-`native.go`: a Resume while the decision is pending plays the session on and
-touches no sink, a Pause waits for it, and the decision activates a sink left
-paused, by its alignment or the session's pause); a PCM sink adopted into a
-pause takes what is left of that pause's interval (`internal/alsapcm`'s
-`Sink.PauseFor`); and output dsd-test's events decorator passes a pause's
+Version 61 covers B1174 (2026-12-06 and 2026-12-07). A native or DoP
+successor's first activation is its activation's decision alone
+(`internal/player/playback`'s `native.go`: a Resume while the decision is
+pending plays the session on and touches no sink, unless the sink's pause
+release has begun, when it waits for the decision and reopens the sink itself;
+a Pause waits for it; the decision activates a sink left paused, by its
+alignment or the session's pause, and hands it over in the step of its last
+check); a PCM sink adopted into a pause takes that pause's due instant, fixed
+in its own clock as the command is sent (`internal/alsapcm`'s `Sink.PauseFor`),
+and a sink aligned again for a later pause that pause's instant with its own
+class's interval, a paused DSD sink re-anchored (`DSDSink.PauseFor`, its writer
+letting go of a release it decided on the instant before); `DSDSink.Finish`
+interrupts an idle wait alone, and `DSDPosition.Releasing` says a paused sink's
+release has begun; and output dsd-test's events decorator passes a pause's
 release on with the Pause it answers (`cmd/bridge/output_dsdtest_backend.go`),
 its `released` action still `NoteReleased`'s. No byte a DAC is given once a
 sink activates changes: the DSD payloads, DoP's marker phase, the packing, the
 prefill and tail lengths, the retained bits and the position accounting are as
 they were; what changes is when a successor's first prefill is written (after
-its decision, never before) and when a paused PCM sink lets its node go. Older
-harness evidence is invalid all the same, as at every bump. The harness admits
-version 61 records alone; legacy migration accepts versions 35 through 61
-(`LegacyVersion` remains 35). No hardware check was run.
+its decision, never before, and never cut short by the producer's `Finish`) and
+when a paused sink lets its node go. Older harness evidence is invalid all the
+same, as at every bump. The harness admits version 61 records alone; legacy
+migration accepts versions 35 through 61 (`LegacyVersion` remains 35). No
+hardware check was run.
