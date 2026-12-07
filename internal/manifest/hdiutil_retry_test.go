@@ -425,11 +425,13 @@ func TestInheritedHdiutilSelector(t *testing.T) {
 // subcommand it does not answer, or operands outside that subcommand's form,
 // exits 2 saying so before it records a call or reads a plan.
 func TestScriptedHdiutilRefusesMalformedCommands(t *testing.T) {
-	a := []string{"attach", "-plist", "-nobrowse", "-noautoopen", "-noverify", "-mountpoint", "/m", "/i"}
+	a := []string{"attach", "-plist", "-nobrowse", "-noautoopen", "-noverify", "-mountpoint", filepath.Join(t.TempDir(), "m"), filepath.Join(t.TempDir(), "i")}
 	with := func(i int, v string) []string { return slices.Replace(slices.Clone(a), i, i+1, v) }
 	for name, args := range map[string][]string{"unknown_subcommand": {"bogus"}, "info_extra_operand": {"info", "-plist", "extra"},
 		"attach_wrong_flag": with(4, "-verify"), "attach_empty_mountpoint": with(6, ""), "attach_missing_image": a[:7],
-		"attach_empty_image": with(7, ""), "detach_empty_target": {"detach", "-force", ""}, "detach_extra_operand": {"detach", "-force", "/m", "extra"}} {
+		"attach_empty_image": with(7, ""), "detach_empty_target": {"detach", "-force", ""}, "detach_extra_operand": {"detach", "-force", a[6], "extra"},
+		"attach_relative_mountpoint": with(6, "m"), "attach_flag_mountpoint": with(6, "-quiet"), "attach_relative_image": with(7, "i"),
+		"attach_flag_image": with(7, "-quiet"), "detach_relative_target": {"detach", "-force", "m"}, "detach_flag_target": {"detach", "-force", "-quiet"}} {
 		t.Run(name, func(t *testing.T) {
 			root := selectorRoot(t)
 			decoy := filepath.Join(root, "decoy")
