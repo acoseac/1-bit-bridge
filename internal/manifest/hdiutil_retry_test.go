@@ -421,6 +421,30 @@ func TestInheritedHdiutilSelector(t *testing.T) {
 	}
 }
 
+// TestScriptedHdiutilRefusesMalformedCommands: the scripted hdiutil given a
+// subcommand it does not answer, or operands outside that subcommand's form,
+// exits 2 saying so before it records a call or reads a plan.
+func TestScriptedHdiutilRefusesMalformedCommands(t *testing.T) {
+	a := []string{"attach", "-plist", "-nobrowse", "-noautoopen", "-noverify", "-mountpoint", "/m", "/i"}
+	with := func(i int, v string) []string { return slices.Replace(slices.Clone(a), i, i+1, v) }
+	for name, args := range map[string][]string{"unknown_subcommand": {"bogus"}, "info_extra_operand": {"info", "-plist", "extra"},
+		"attach_wrong_flag": with(4, "-verify"), "attach_empty_mountpoint": with(6, ""), "attach_missing_image": a[:7],
+		"attach_empty_image": with(7, ""), "detach_empty_target": {"detach", "-force", ""}, "detach_extra_operand": {"detach", "-force", "/m", "extra"}} {
+		t.Run(name, func(t *testing.T) {
+			root := selectorRoot(t)
+			decoy := filepath.Join(root, "decoy")
+			if name == "info_extra_operand" && os.WriteFile(filepath.Join(decoy, "info"), []byte("mine"), 0o644) != nil {
+				t.Fatal("the info plan was not written")
+			}
+			says := cmp.Or(map[string]string{"bogus": `unknown scripted subcommand "bogus"`}[args[0]], "invalid scripted "+args[0]+" operands")
+			out, err := ordinaryRun(t, root, "TestHdiutilHelperProcess", nil, append([]string{"--", hdiutilRole, "script", decoy}, args...)...)
+			if exit := (*exec.ExitError)(nil); !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(out, says) {
+				t.Errorf("%q = %v, want exit status 2 saying %q:\n%s", args, err, says, out)
+			}
+		})
+	}
+}
+
 // scriptedHdiutil answers one call of the scripted hdiutil and returns its
 // exit status. It appends the call's arguments to the state folder's calls
 // file, answering each with its subcommand's next planned answer: a status, its exit status (an
