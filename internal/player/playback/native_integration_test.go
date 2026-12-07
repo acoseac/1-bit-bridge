@@ -4819,6 +4819,9 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		r.async("pause", func() error { return r.eng.Pause(r.ctx) })
 		r.await("the Pause, waiting for the decision", func() bool { return r.has(fmt.Sprintf("unjudged:%d", r.old.Load())) })
 		r.gAct.Load().open()
+		r.k.Await(t, "the decision's prefill, waiting on the DAC", func(v alsapcm.KernelView) bool {
+			return v.Starved && len(v.OpenAt) == 2 && v.GivenBytes > v.OpenAt[1]
+		})
 		r.k.Grant(250 * time.Millisecond)
 		r.await("the Pause's answer", func() bool { return r.has("pause:<nil>") })
 		if p, g := out.native.Position(), r.given(); !p.Paused || int64(g[1]) < 8*frames(out, out.plan.Prefill) || r.eng.Snapshot().State() != engine.Paused {
@@ -5617,9 +5620,10 @@ func (r *b782Rig) hold(slot *atomic.Pointer[b782Gate], name string) {
 	}
 }
 
-// openAll opens every gate and lets go of the kernel's parks, then joins
-// the rig's goroutines: the engine's cleanup runs it before it cancels, joins
-// Run and waits for the backend.
+// openAll opens every gate, lets go of the kernel's parks and frees the DAC
+// (a Play of the rig's may wait on it), then joins the rig's goroutines: the
+// engine's cleanup runs it before it cancels, joins Run and waits for the
+// backend.
 func (r *b782Rig) openAll() {
 	for _, g := range r.gates() {
 		g.Load().armed.Store(false)
@@ -5628,6 +5632,7 @@ func (r *b782Rig) openAll() {
 	for _, release := range r.parked {
 		release()
 	}
+	r.k.Free()
 	r.bg.Wait()
 }
 
