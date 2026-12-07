@@ -267,16 +267,14 @@ func TestARepeatedSeekMovesItsTarget(t *testing.T) {
 // the first seek's note and the second seek's admission when held is set.
 func repeatedSeek(t *testing.T, held bool) {
 	h := checkHarness(t, nil)
+	// One mark of the owner's notes before any step, both seeks' notes counted from it: the owner publishes
+	// a step's snapshot before it notes the step, so a mark taken after a snapshot (the setup's 5 s
+	// position, the release) could come before that step's note (B1209, LOWS27; B709, B834).
+	applied := h.appliedMark()
 	_, s := h.heardAt(0, pcmMinute, 5*44100, "a")
 	x := s.first.ID
 	g := holdReleases(h)
-	// One mark before the first seek, both seeks' notes counted from it: the
-	// owner publishes a step's snapshot before it notes the step, so a mark
-	// taken at the release's snapshot could come before the first seek's
-	// note, and a wait for one note from it take that note for the second's,
-	// reading the position and letting the release go before the second seek
-	// ran (B1209; B709, B834).
-	mark, applied := h.be.mark(), h.appliedMark()
+	mark := h.be.mark()
 	var hold *noteHold
 	if held {
 		hold = h.holdNote("seek absolute")
