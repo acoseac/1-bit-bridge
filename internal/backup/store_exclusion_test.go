@@ -27,6 +27,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/dsn"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
+	"github.com/acoseac/1-bit-bridge/internal/testverdict"
 	"github.com/acoseac/1-bit-bridge/internal/updater"
 	"github.com/acoseac/1-bit-bridge/internal/version"
 )
@@ -168,7 +169,7 @@ func TestInheritedBackupStoreSelector(t *testing.T) {
 			}
 			for _, e := range [][]string{env, nil} {
 				out, err := ordinaryRun(t, root, "TestBackupStoreLockHelperProcess", e)
-				requireNamed(t, out, err, "TestBackupStoreLockHelperProcess", "SKIP")
+				testverdict.RequireNamed(t, out, err, "TestBackupStoreLockHelperProcess", "SKIP")
 			}
 		})
 	}
@@ -265,37 +266,6 @@ func ordinaryRun(t *testing.T, root, target string, env []string, args ...string
 		t.Errorf("the run of %s did not end within its deadline", target)
 	}
 	return string(out), err
-}
-
-// requireNamed requires a run that exited 0 printing target's line of verdict
-// (SKIP or PASS), then the binary's final PASS (namedVerdict).
-func requireNamed(t *testing.T, out string, err error, target, verdict string) {
-	t.Helper()
-	if !namedVerdict(out, err, target, verdict) {
-		t.Errorf("the run of %s = %v, want exit 0, its named %s and the final PASS:\n%s", target, err, verdict, out)
-	}
-}
-
-// namedVerdict holds where a run exited 0 and its output, CRLF read as LF, ends
-// with target's verdict line, then PASS alone or PASS and one coverage line.
-func namedVerdict(out string, err error, target, verdict string) bool {
-	_, rest, found := strings.Cut("\n"+strings.TrimSuffix(strings.ReplaceAll(out, "\r\n", "\n"), "\n"), "\n--- "+verdict+": "+target+" (")
-	_, rest, _ = strings.Cut(rest, "\n")
-	cov, covered := strings.CutPrefix(rest, "PASS\ncoverage: ")
-	return err == nil && found && (rest == "PASS" || covered && !strings.Contains(cov, "\n"))
-}
-
-// TestNamedVerdictReadsTheEndOfARun: namedVerdict over a helper's captured
-// output, plain and covered, and the endings it refuses.
-func TestNamedVerdictReadsTheEndOfARun(t *testing.T) {
-	n, run := "TestBackupStoreLockHelperProcess", "=== RUN   TestBackupStoreLockHelperProcess\n    store_exclusion_test.go:50: the store exclusion's helper process: run by its tests alone\n--- SKIP: TestBackupStoreLockHelperProcess (0.00s)\n"
-	for out, want := range map[string]bool{run + "PASS\n": true, run + "PASS\ncoverage: 0.1% of statements\n": true, strings.ReplaceAll(run+"PASS\n", "\n", "\r\n"): true,
-		strings.Replace(run, "SKIP: Test", "SKIP: TestThe", 1) + "PASS\n": false, "=== RUN   " + n + "\nready\n": false, "PASS\n" + run: false,
-		run + "ready\nPASS\n": false, run + "PASSED\n": false, run + "PASS\ncoverage: 0.1% of statements\nok\n": false} {
-		if namedVerdict(out, nil, n, "SKIP") != want || namedVerdict(out, errors.New("exit status 1"), n, "SKIP") {
-			t.Errorf("namedVerdict(%q) is not %v, or holds with a nonzero exit", out, want)
-		}
-	}
 }
 
 // treeState is every entry under dir, recursively: its kind, and a regular

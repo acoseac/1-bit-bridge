@@ -20,6 +20,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/testverdict"
 )
 
 // The macOS mount cases (nested_roots_mount_test.go, watcher_mount_test.go)
@@ -415,7 +417,7 @@ func TestInheritedHdiutilSelector(t *testing.T) {
 			}
 			for _, e := range [][]string{env, nil} {
 				out, err := ordinaryRun(t, root, "TestHdiutilHelperProcess", e, c.args...)
-				requireNamed(t, out, err, "TestHdiutilHelperProcess", "SKIP")
+				testverdict.RequireNamed(t, out, err, "TestHdiutilHelperProcess", "SKIP")
 			}
 		})
 	}
