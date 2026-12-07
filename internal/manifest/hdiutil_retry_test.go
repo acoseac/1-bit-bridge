@@ -770,13 +770,16 @@ func TestHdiutilBusyIsExitStatus16Alone(t *testing.T) {
 }
 
 // killedHelper is the error of the helper's run a signal ended, once it said
-// it hangs (within 30 s); Windows, which ends it with an exit status, skips.
+// it hangs (within 30 s, however early its stdout ends); Windows, which ends it
+// with an exit status, skips. A failure says its stderr, read once Wait returned.
 func killedHelper(t *testing.T) error {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows ends a process with an exit status, not a signal")
 	}
+	var stderr bytes.Buffer
 	cmd := exec.Command(os.Args[0], "-test.run=^TestHdiutilHelperProcess$", "-test.timeout=2m", "--", hdiutilRole, "hang")
+	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -784,34 +787,32 @@ func killedHelper(t *testing.T) error {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("the helper did not start: %v", err)
 	}
-	said := make(chan bool, 1)
+	said, waited := make(chan bool, 1), make(chan error, 1)
 	go func() {
 		for sc := bufio.NewScanner(stdout); sc.Scan(); {
 			if sc.Text() == hdiutilHanging {
 				said <- true
-				return
+				break
 			}
 		}
-		said <- false
+		waited <- cmd.Wait() // past stdout's end too, so the deadline below bounds a helper alive after it
 	}()
 	select {
-	case ok := <-said:
-		if !ok {
-			_ = cmd.Wait()
-			t.Fatal("the helper ended before it said it hangs")
-		}
+	case <-said:
+	case err := <-waited:
+		t.Fatalf("the helper ended before it said it hangs (%v); its stderr:\n%s", err, stderr.Bytes())
 	case <-time.After(30 * time.Second):
 		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		t.Fatal("the helper did not say it hangs within 30 s")
+		err := <-waited
+		t.Fatalf("the helper did not say it hangs within 30 s (killed: %v); its stderr:\n%s", err, stderr.Bytes())
 	}
 	if err := cmd.Process.Kill(); err != nil {
-		_ = cmd.Wait() // the helper's -test.timeout=2m bounds this wait
-		t.Fatalf("the helper would not end: %v", err)
+		waitErr := <-waited // the helper's -test.timeout=2m bounds this wait
+		t.Fatalf("the helper would not end: %v (%v); its stderr:\n%s", err, waitErr, stderr.Bytes())
 	}
-	err, exit := cmd.Wait(), (*exec.ExitError)(nil)
+	err, exit := <-waited, (*exec.ExitError)(nil)
 	if !errors.As(err, &exit) || exit.ExitCode() != -1 {
-		t.Fatalf("premise: the killed helper answered %v, want an *exec.ExitError a signal ended (exit code -1)", err)
+		t.Fatalf("premise: the killed helper answered %v, want an *exec.ExitError a signal ended (exit code -1); its stderr:\n%s", err, stderr.Bytes())
 	}
 	return err
 }
