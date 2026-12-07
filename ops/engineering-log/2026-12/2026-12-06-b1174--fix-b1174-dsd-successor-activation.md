@@ -441,6 +441,26 @@ reopened, three opens, or the typed busy refusal, paused, then reopened; with th
 waiting for the Resume's wait. A Stop while the Play waits there: the Play superseded, the backend's
 Resume "the session's release came first: nothing was opened", the engine stopped, nothing reopened.
 
+### 2026-12-07: gate on bc5570b8
+
+On bc5570b8, the code and records as they stand and the tree clean, Linux amd64, Go 1.27.3, tags
+`ts_omit_webclient,ts_omit_debugeventbus`, through the shared build lock. Three runs of
+`go test -race -count=1 -p 4 -timeout 45m` over playback, alsapcm, engine, cmd/bridge and qualification:
+cmd/bridge 1988.4 s, 1985.7 s and 1987.1 s, alsapcm about 159 s, engine about 30 s, playback and
+qualification under 11 s, all ok; after each, the native-integration tests of playback and cmd/bridge
+(`-v -race`, the overlay): 267 PASS lines, none failed or skipped, `TestNativeIntegrationDoPBackendLifecycle`
+and the other DoP rows among them. `go test -count=1 -p 4 -timeout 45m ./...`: 95 ok, none failed
+(cmd/bridge 828.8 s). `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet` of the five packages: clean.
+`make fmt vet test build-all`: fmt rewrote nothing, vet clean, test 95 ok and none failed under `-race`
+(cmd/bridge 2108.8 s), the six targets built; `make docs-check` ok; the tree clean after.
+`qualification-version -base a67c1714 -head HEAD`: OK. `git diff --check 9a43f6b5...HEAD`: clean. The
+byte goldens run verbose at bc5570b8 (`TestPCMTracePins`, `TestDoPPhase`, `TestDoPBitTransparent` and the
+rest of alsapcm's DoP tests): 73 PASS lines, none failed or skipped.
+
+The diff read whole against 9a43f6b5 leaves one order: a Play that comes before the aligning DSD sink's own
+Pause has run holds nothing (`PauseFor` moves a paused sink's instant alone), so that sink's release runs
+from its Pause, 30 s, which only a decision held that long after the adoption reaches.
+
 ### 2026-12-07: qualification, records and budgets over 9a43f6b5
 
 `qualificationVersion` stays 61, this PR's (`qualification-version -base a67c1714 -head HEAD`: OK), and
