@@ -182,6 +182,10 @@ func (s *DSDSink) loopNative() {
 		}
 	}
 }
+
+// isWithheld reads Withhold's mark under the sink's lock (B1174).
+func (s *DSDSink) isWithheld() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.withheld }
+
 func (s *DSDSink) setNativeError(e error) {
 	s.mu.Lock()
 	s.err = errors.Join(s.err, e)
@@ -198,6 +202,9 @@ func (s *DSDSink) activateNative(r *nativeRequest) error {
 	ctx := r.ctx
 	reopened := false
 	if s.dev == nil {
+		if s.isWithheld() {
+			return ErrActivationFenced // withheld before its reopen: nothing is located or opened (B1174)
+		}
 		// Only a reopen needs the combined lifetime while locating. Initial
 		// activation's caller already owns the cancellation fence.
 		var cancel context.CancelFunc
@@ -221,6 +228,8 @@ func (s *DSDSink) activateNative(r *nativeRequest) error {
 				s.mu.Lock()
 				s.cleanupErr = errors.Join(s.cleanupErr, e)
 				s.mu.Unlock()
+			} else if s.isWithheld() {
+				return ErrActivationFenced // withheld while it opened: its refusal, busy or not, is no longer asked (B1174)
 			}
 			return e
 		}

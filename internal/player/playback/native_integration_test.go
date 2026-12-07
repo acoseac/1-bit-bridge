@@ -4891,12 +4891,14 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			t.Fatalf("the Pause after the decision: sink paused %v, bytes by open %v, %v: %v", p.Paused, g, r.eng.Snapshot().State(), r.records())
 		}
 	})
-	// B1174: an installed, granted successor made stale before any byte, its take-back held: a Play activates nothing of it.
+	// B1174: an installed, granted successor made stale before any byte, its take-back held: a Play activates nothing of it,
+	// nor, asked as its pause's release closes its node or reopening it (withheld_*), locates or opens one, busy or not.
 	for _, c := range []struct {
-		mode      string
-		submitted bool
-	}{{dsdstate.ModeNative, false}, {dsdstate.ModeDoP, false}, {dsdstate.ModeNative, true}, {dsdstate.ModeDoP, true}} {
-		t.Run("replan_after_paused_grant/"+c.mode+map[bool]string{true: "_submitted"}[c.submitted], func(t *testing.T) {
+		mode, reopen string
+		submitted    bool
+	}{{dsdstate.ModeNative, "", false}, {dsdstate.ModeDoP, "", false}, {dsdstate.ModeNative, "", true}, {dsdstate.ModeDoP, "", true},
+		{dsdstate.ModeNative, "withheld_queued_reopen/free", false}, {dsdstate.ModeNative, "withheld_queued_reopen/busy", false}, {dsdstate.ModeNative, "withheld_during_open/busy", false}} {
+		t.Run(cmp.Or(c.reopen, "replan_after_paused_grant/"+c.mode+map[bool]string{true: "_submitted"}[c.submitted]), func(t *testing.T) {
 			r, _ := adoptPaused(t, c.mode, false)
 			held(r)
 			gate, at := map[bool]*atomic.Pointer[b782Gate]{false: &r.gWrite, true: &r.gEntry}[c.submitted], map[bool]string{false: "held:write", true: "held:entry"}[c.submitted]
@@ -4904,18 +4906,44 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			r.gAct.Load().open()
 			r.await("the producer past the hand-off", func() bool { return r.has(at) && (!c.submitted || r.has(fmt.Sprintf("submitted:%d", r.old.Load()))) })
 			r.barrier(r.first)
+			queued, out, played, entered, unpark := strings.Contains(c.reopen, "queued"), r.succOut(), (<-chan error)(nil), (<-chan struct{})(nil), func() {}
+			if c.reopen != "" {
+				entered, unpark = map[bool]func() (<-chan struct{}, func()){false: r.k.ParkNextOpen, true: r.k.ParkNextClose}[queued]()
+				r.parked = append(r.parked, unpark)
+				r.now.Store(int64(30 * time.Second))
+				r.k.Grant(30 * time.Second)
+				r.waitFor("the release's close", map[bool]<-chan struct{}{true: entered, false: r.k.When(func(v alsapcm.KernelView) bool { return !v.Open })}[queued])
+				played = r.play()
+				for ch := out.native.Changed(); !out.native.AskedForTest(1); ch = out.native.Changed() {
+					r.waitFor("the Play's activation asked", ch)
+				}
+				r.waitFor("the close or the reopen, parked", entered)
+			}
+			attempts := len(r.k.View().Opened)
 			_ = r.b.cfg.DSD.Store.Update(func(st *dsdstate.State) error { st.DACs[0].Choice.Mode = dsdstate.ModeConvert; return nil })
 			r.gPrep.Load().arm()
 			r.b.RefreshDSD(true)
 			r.await("the take-back, held", func() bool { return r.has("held:prepare") || r.has("held:cut") })
-			if answered, _ := r.playOrBytes(r.play()); !answered {
+			if c.reopen != "" {
+				r.awaitState("the withdrawal", func(*session) bool { return !out.granted })
+				r.k.Busy(strings.HasSuffix(c.reopen, "busy"))
+				unpark()
+				if err := r.answer("the Play", played); err != nil {
+					t.Fatalf("withheld Play returned device busy %v: %v: %v", errors.Is(err, engine.ErrDeviceBusy), err, r.records())
+				}
+				how, _ := r.eng.Snapshot().LastResume()
+				if v := r.k.View(); how != engine.ResumeContinued || len(v.Opened) != attempts+map[bool]int{false: 1}[queued] || v.Opens != 2 {
+					t.Fatalf("withheld activation attempted reopen: answered %v, %d attempts after %d, %d opens: %v", how, len(v.Opened), attempts, v.Opens, r.records())
+				}
+				r.k.Busy(false)
+			} else if answered, _ := r.playOrBytes(r.play()); !answered {
 				t.Fatalf("stale installed occurrence wrote prefill: bytes by open %v: %v", r.given(), r.records())
 			}
 			r.gPrep.Load().open()
 			gate.Load().open()
 			r.k.Free()
 			r.await("the queue's end", func() bool { s := r.eng.Snapshot(); return s.State() == engine.Stopped && s.LastStop().Reason != "" })
-			if old, sn, g := r.old.Load(), r.eng.Snapshot(), r.given(); sn.LastStop().Reason != engine.ReasonEndOfQueue || len(sn.Faults()) != 0 || g[1] != 0 || r.count(fmt.Sprintf("closed:%d", old)) != 1 || r.has(fmt.Sprintf("audible:%d", old)) || r.has(fmt.Sprintf("cut:%d:false", old)) || c.submitted && !r.has(fmt.Sprintf("cut:%d:true", old)) || r.count("audible:") != 2 {
+			if old, sn, g := r.old.Load(), r.eng.Snapshot(), r.given(); sn.LastStop().Reason != engine.ReasonEndOfQueue || len(sn.Faults()) != 0 || g[1] != 0 || r.count(fmt.Sprintf("closed:%d", old)) != 1 || r.has(fmt.Sprintf("audible:%d", old)) || r.has(fmt.Sprintf("cut:%d:false", old)) || c.submitted && !r.has(fmt.Sprintf("cut:%d:true", old)) || r.count("audible:") != 2 || r.has(fmt.Sprintf("reopened:%d", old)) {
 				t.Fatalf("the stale successor taken back: stop %+v, faults %+v, bytes by open %v: %v", sn.LastStop(), sn.Faults(), g, r.records())
 			}
 		})

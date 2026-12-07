@@ -325,6 +325,13 @@ func (tk *FakeKernel) FailStatusAt(frames uint64) {
 // FinishingForTest says whether a Finish has established that the sink finishes.
 func (s *DSDSink) FinishingForTest() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.finishing }
 
+// AskedForTest says whether an activation of generation gen is asked and not yet answered, read under the sink's lock.
+func (s *DSDSink) AskedForTest(gen uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.activation != nil && s.activation.gen == gen
+}
+
 // HoldProducerForTest holds the producer side Finish, WriteDSD and Cut take, until release.
 func (s *DSDSink) HoldProducerForTest() (release func()) {
 	s.producer.Lock()
