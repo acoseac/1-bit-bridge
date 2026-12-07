@@ -280,3 +280,32 @@ MBID entry true, {Failures:0 …} (<nil>), 0 request(s)": the claim settled, the
 account forgotten; `TestArtistImageWhilePortraitDeferred`, "failure 1, a directory at the
 portrait's path (<nil>, stat <nil>): 500 internal; want … 202 pending as for none", the same for
 the socket, and at five "… 404 no_image as for none"; the link to itself green there, as predicted.
+
+### The cancel case's client timeout
+
+The cancel case held its search at the fake Deezer under the client's own 10 s timeout, inside a
+30 s bound, so a cancel that never reached the search still ended the turn, through the timeout,
+and the case passed. 158c82ae sets the case's client timeout to zero before the turn starts; the
+rest of the case is as it was. Its control below shows the difference.
+
+#### Controls
+
+From committed green (c4d3d8d7), each an exact-once edit restored from memory, each target run
+alone with `-count=1` under a 90 s timeout, `git status` clean after each, every prediction written
+before its run. Each went red as predicted.
+
+| Control | Red |
+|---|---|
+| C1a the cap's equality refused (`>=`) | `TestPortraitIncompleteAnswer/exact_cap` alone: the name ended false at 1 failure(s) |
+| C1b a body past the cap taken | `/over_cap` alone: the name ended true at 4 failure(s) |
+| C1c the short read's error dropped | `/short_at_cap` and `/short_search`: the name ended true at 4 failure(s) |
+| C1d the read unbounded (the overflow check kept) | `/over_cap` alone: a body was read past 8388609 bytes |
+| C2a the canonical refusal not this host's cache | `TestPortraitCanonicalFIFO`: {Failures:5 … Terminal:true}, the claim kept, nothing linked |
+| C2b every error taken for a miss | `TestArtistImageWhilePortraitDeferred`: a link to itself, ELOOP, 202 pending at each state |
+| C2c no check before the open | the same test: a socket at each state 500 internal; the directory green (its typed refusal) |
+| C5 the search's request without the caller's cancel (`context.WithoutCancel`) | on 64852264's case: passed in 10.12 s, through the client's timeout; on the case as corrected: failed in 30.12 s, "the cancelled turn did not end while Deezer held its lookup", its cleanup then let go and joined the turn (the run 31.2 s, no timeout panic) |
+
+Restored, each leaf alone: the cap rows, the pipe, the route and the cancel case green, the cancel
+case in 0.6 s. No test on this host reaches two of the route's branches: an open its kind refused
+after a stat that found a regular file (the entry changed between the two), and an opened file that
+is not regular (a Windows reparse point that names nothing).
