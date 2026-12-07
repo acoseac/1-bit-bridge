@@ -32,9 +32,7 @@ func scriptedImage(t *testing.T, plans map[string]string) (*diskImage, string) {
 		scripted: true,
 		path:     filepath.Join(state, "b1046.dmg"),
 		command: func(ctx context.Context, args ...string) *exec.Cmd {
-			cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestHdiutilHelperProcess$", "-test.timeout=2m", "--"}, args...)...)
-			cmd.Env = append(os.Environ(), hdiutilHelperModeEnv+"=script", hdiutilHelperStateEnv+"="+state)
-			return cmd
+			return exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestHdiutilHelperProcess$", "-test.timeout=2m", "--", hdiutilRole, "script", state}, args...)...)
 		},
 		sleep: func(time.Duration) {},
 		probe: mountedAt,

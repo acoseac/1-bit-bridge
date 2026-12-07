@@ -3,7 +3,9 @@ package manifest
 // The extraction of WavPack and Monkey's Audio files (backlog B489): what each
 // header states, what each reader refuses, and the APEv2 tag's fields. The
 // files are wavpack_ape_fixtures_test.go's, built from the formats'
-// definitions: no reference encoder runs where this suite runs.
+// definitions, and, for WavPack, B767's reference corpus
+// (wavpack_reference_test.go), files the reference encoder wrote, committed:
+// no encoder runs where this suite runs.
 
 import (
 	"bytes"
@@ -15,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // extractWVAPE writes data as name in a folder of its own and extracts it with
@@ -369,6 +372,70 @@ func TestABlockOfManyTinySubBlocksIsReadInAFewReads(t *testing.T) {
 		t.Errorf("%d reads of a %d-byte file, want a few windows' worth", r.reads, len(data))
 	}
 	t.Logf("%d reads of a %d-byte file", r.reads, len(data))
+}
+
+// TestTheReferenceEncodesExtractAsTheirDecodesEstablish extracts the
+// reference encoder's files (wavpack_reference_test.go's corpus), each .wv
+// laid out with what lies beside it. The lossless file and each hybrid file
+// beside its own correction file, which the reference decoder decodes to
+// their sources' PCM byte for byte, are WAVPACK, 16-bit integer at their
+// sources' rate, channels and length, not DSD, and the pairs alone carry
+// their correction file. The first hybrid file alone, which it decodes lossy,
+// and beside another stream's correction file under its stem, the donor's or
+// the longer source's, whose decodes it ends with exit status 1, is
+// WAVPACK-LOSSY at the same rate, channels and length, with no depth, no
+// sample kind and no correction file. The longer source's swap differs from
+// the first stream in its length alone.
+func TestTheReferenceEncodesExtractAsTheirDecodesEstablish(t *testing.T) {
+	cases := []struct {
+		name string
+		// wv and wvc are corpus files: the .wv, and the correction file laid
+		// beside it under its stem, "" for none.
+		wv, wvc string
+		want    formatFacts
+		// carries says the track carries its own correction file: the
+		// corpus's beside its .wv, at the mtime it was laid out with.
+		carries bool
+	}{
+		{"the lossless file", "first-lossless.wv", "", referenceLossless(referenceFirst), false},
+		{"the first pair", "first-hybrid.wv", "first-hybrid.wvc", referenceLossless(referenceFirst), true},
+		{"the donor pair", "donor-hybrid.wv", "donor-hybrid.wvc", referenceLossless(referenceDonor), true},
+		{"the longer pair", "longer-hybrid.wv", "longer-hybrid.wvc", referenceLossless(referenceLonger), true},
+		{"the first hybrid file alone", "first-hybrid.wv", "", referenceLossy(referenceFirst), false},
+		{"the first hybrid file beside the donor correction file under its stem", "first-hybrid.wv", "donor-hybrid.wvc",
+			referenceLossy(referenceFirst), false},
+		{"the first hybrid file beside the longer correction file under its stem", "first-hybrid.wv", "longer-hybrid.wvc",
+			referenceLossy(referenceFirst), false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := layOutReference(t, t.TempDir(), c.wv, c.wvc)
+			tr := &Track{Path: c.wv, Title: "Path Title"}
+			if err := ExtractWithContext(p, tr, nil); err != nil {
+				t.Fatalf("extract: %v", err)
+			}
+			if got := factsOf(tr); got != c.want {
+				t.Errorf("facts\n %+v\nwant\n %+v", got, c.want)
+			}
+			if tr.IsDSD == nil || *tr.IsDSD {
+				t.Errorf("isDSD %v, want it present and false", tr.IsDSD)
+			}
+			if c.want.bits == 0 && tr.BitsPerSample != nil {
+				t.Errorf("bitsPerSample %d, want none: a lossy stream states no depth", *tr.BitsPerSample)
+			}
+			if !c.carries {
+				if tr.Correction != nil {
+					t.Errorf("correction %+v, want none", *tr.Correction)
+				}
+				return
+			}
+			name := referenceCorrectionName(c.wv)
+			want := CorrectionFile{Path: name, Size: int64(len(referenceFile(t, name))), ModTime: t0.Add(time.Minute)}
+			if got := tr.Correction; got == nil || got.Path != want.Path || got.Size != want.Size || !got.ModTime.Equal(want.ModTime) {
+				t.Errorf("correction %+v, want %+v", got, want)
+			}
+		})
+	}
 }
 
 // TestTheAPEHeaderStatesItsFormat reads each layout Monkey's Audio has
