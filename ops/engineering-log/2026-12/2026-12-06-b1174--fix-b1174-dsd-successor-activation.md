@@ -175,7 +175,7 @@ the prefill waits, and the rig's cleanup frees the DAC; 45ca4bc9 a release of an
 confirms nothing; 036b3ac3 an adopted PCM sink's due instant in its own clock; 48e66100 a sink aligned for
 a later pause takes that pause's interval; 1d3e7a4b the decision's hand-off in its last check and a
 Resume's reopen; d6576140 a Stop while a Resume waits; 5b54da9e the crossing rows' order; the records
-commit last.
+commit last, and the gate's record after it.
 
 Each first red was predicted in writing before it ran (Linux amd64, Go 1.27.3, the overlay regenerated,
 `-v -race -count=1`, the rows of ab9a26be over 9296b469's production files):
@@ -286,6 +286,24 @@ place no Play answer comes before the Stop. Finish interrupting whatever the wri
 `installed_paused_short_track_prefill/{native,dop}` red ("write: cancelled"), the `_finish_first`
 orders green. The answer read from `Released` alone: `close_crosses_play/available` red alone ("answered
 continued").
+
+### 2026-12-07: gate
+
+On 14633874, the code as it stands and the tree clean, Linux amd64, Go 1.27.3, tags
+`ts_omit_webclient,ts_omit_debugeventbus`, through the shared build lock. Three runs of
+`go test -race -count=1 -p 4 -timeout 45m` over playback, alsapcm, engine, cmd/bridge and qualification:
+cmd/bridge 1993.7 s, 1987.7 s and 1988.4 s, alsapcm about 159 s, engine 29 to 31 s, playback and
+qualification under 11 s, all ok; after each, the native-integration tests of playback and cmd/bridge
+(`-v -race`, the overlay): 256 PASS lines, none failed or skipped. `go test -count=1 -p 4 -timeout 45m
+./...`: 95 ok, none failed (cmd/bridge 828.5 s). `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet` of the
+five packages: clean. `make fmt vet test build-all`: fmt rewrote nothing, vet clean, test 95 ok and none
+failed under `-race` (cmd/bridge 2109.8 s), the six targets built; `make docs-check` ok; the tree clean
+after. `qualification-version -base a67c1714 -head HEAD`: OK. `git diff --check 9296b469...HEAD`: clean.
+
+The final rows over 9296b469's production files, in an archive copy of 14633874: the same subtests red as
+before them, but the opener rows, which pass (the rig's fix); the crossing rows red at the watchdog, the
+Resume answering with no sink call, and the Stop row red ("opens 3"); the `_finish_first` orders and
+`pause_during_decision` green; the engine's four rows red.
 
 ### 2026-12-07: qualification, records and budgets
 
