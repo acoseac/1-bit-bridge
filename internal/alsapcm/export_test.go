@@ -322,6 +322,16 @@ func (tk *FakeKernel) FailStatusAt(frames uint64) {
 	})
 }
 
+// FinishingForTest says whether a Finish has established that the sink finishes.
+func (s *DSDSink) FinishingForTest() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.finishing }
+
+// HoldProducerForTest holds the producer side Finish, WriteDSD and Cut take, until release.
+func (s *DSDSink) HoldProducerForTest() (release func()) {
+	s.producer.Lock()
+	var once sync.Once
+	return func() { once.Do(s.producer.Unlock) }
+}
+
 // ParkNextWrite parks the next WRITEI_FRAMES inside the kernel call until
 // release: never released, a kernel call that does not return.
 func (tk *FakeKernel) ParkNextWrite() (parked <-chan struct{}, release func()) {
