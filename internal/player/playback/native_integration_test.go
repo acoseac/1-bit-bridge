@@ -4577,6 +4577,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			}
 			if delay == "rearm" {
 				r.await("the later pause's arm, held at its entry", func() bool { return r.has("held:entry") })
+				r.now.Store(int64(due - 5*time.Second))
 				r.k.Grant(due - 5*time.Second - at)
 				r.k.Await(t, "the node at the first pause's due", func(v alsapcm.KernelView) bool { return !v.Open || v.Starved })
 				if at = due - 5*time.Second; !r.k.View().Open {

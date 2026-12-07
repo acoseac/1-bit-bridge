@@ -411,9 +411,10 @@ const (
 	opRecover
 	opDrain
 	opDrop
+	opPauseAt
 )
 
-var sinkOpNames = [...]string{"pause", "resume", "recover", "drain", "drop"}
+var sinkOpNames = [...]string{"pause", "resume", "recover", "drain", "drop", "pause at"}
 
 // sinkCmd is one command and where its answer goes.
 type sinkCmd struct {
@@ -721,6 +722,10 @@ func (s *Sink) Pause() error { return s.command(opPause, nil) }
 // sink paused already takes it as its due instant (B1174).
 func (s *Sink) PauseFor(left time.Duration) error { return s.command(opPause, nil, left) }
 
+// PauseAt is PauseFor answered as it is sent, its due instant fixed there and taken before the writer decides its
+// release again: a sink being aligned takes a later pause's due as that pause is accepted (B1174).
+func (s *Sink) PauseAt(left time.Duration) { _ = s.command(opPauseAt, nil, left) }
+
 // Resume plays on from where a pause stopped. A released sink opens the
 // device again (busy, gone and every other refusal come back typed, and
 // the sink stays released) and writes again first the frames the hardware
@@ -801,6 +806,9 @@ func (s *Sink) command(op sinkOp, ctx context.Context, left ...time.Duration) er
 	poke(s.kick)
 	if s.commanded != nil {
 		s.commanded(name)
+	}
+	if op == opPauseAt {
+		return nil
 	}
 	return <-c.reply
 }

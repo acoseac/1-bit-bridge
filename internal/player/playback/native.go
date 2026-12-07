@@ -675,6 +675,15 @@ func (o *output) hold() bool {
 	o.native.PauseFor(24 * time.Hour)
 	return !o.native.Position().Releasing
 }
+
+// pauseFor aligns o again for a pause made at at, due at o's class's interval (30 s for DSD, pcm for PCM), waiting for no writer (B1174).
+func (o *output) pauseFor(at time.Time, pcm time.Duration) {
+	if o.native != nil {
+		o.native.PauseFor(at.Add(30 * time.Second).Sub(o.s.b.dsdNow()))
+	} else if p, ok := o.sink.(interface{ PauseAt(time.Duration) }); ok {
+		p.PauseAt(at.Add(pcm).Sub(o.s.b.dsdNow()))
+	}
+}
 func (o *output) pause(ctx context.Context) error {
 	if o.native != nil {
 		return o.native.Pause(ctx)

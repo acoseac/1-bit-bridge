@@ -145,7 +145,7 @@ func (s *Sink) next() (*sinkCmd, bool) {
 // Drain is answered when the drain ends.
 func (s *Sink) do(c *sinkCmd) (bool, error) {
 	switch c.op {
-	case opPause:
+	case opPause, opPauseAt:
 		return true, s.pause(c.due)
 	case opResume:
 		return true, s.resume()

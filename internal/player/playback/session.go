@@ -1372,6 +1372,9 @@ func (s *session) pause(ctx context.Context) (err error) {
 			err := s.pausedLocked(true)
 			if err == nil {
 				s.pauseOrigin = origin
+				if a := s.aligning; a != nil { // the sink the producer aligns takes this pause's due in this step (B1174)
+					a.pauseFor(s.pausedAt, s.opts.PauseRelease)
+				}
 			}
 			l.unlock()
 			return err
