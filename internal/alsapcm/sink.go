@@ -268,6 +268,8 @@ type Position struct {
 	// Gaps counts the xruns: each is a gap in the sound, reported, never
 	// hidden.
 	Gaps int
+	// Reopens counts the device opened again after a release: a Resume that moves it reopened (B1174).
+	Reopens int
 	// Measured is when Played was established, on the sink's clock.
 	Measured time.Time
 	// Err is why the sink stopped, for SinkXrun and SinkEnded.
@@ -811,7 +813,7 @@ func (s *Sink) Position() Position {
 	p.State, p.Err = s.state, s.err
 	p.Written, p.Submitted = s.ring.wr, s.ring.sub
 	p.RateHz = s.cfg.Transport.RateHz
-	p.Gaps = s.ngaps
+	p.Gaps, p.Reopens = s.ngaps, s.reopens
 	return p
 }
 

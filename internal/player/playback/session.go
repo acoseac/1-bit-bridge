@@ -1689,7 +1689,7 @@ sinks:
 			return engine.ResumeContinued, nil
 		}
 		l.unlock()
-		released := out.position().State == alsapcm.SinkReleased || out.native != nil && out.native.Position().Releasing
+		reopens := out.position().Reopens // this call's own reopen moves it, its sink's release before it does not (B1174)
 		err := s.call(ctx, func() error {
 			// Asked here, where the command runs, which can be after a Stop
 			// the engine took once this Resume was called: a session released
@@ -1740,7 +1740,7 @@ sinks:
 			}
 			l.unlock()
 			wake(s.wakeR)
-			if released {
+			if out.position().Reopens != reopens {
 				s.b.notify(Note{Session: s.id, Occurrence: out.occurrence, output: out, Kind: NoteReopened, Params: out.sink.Params(), Transport: out.transport, Unit: out.unitLabel()})
 				return engine.ResumeReopened, nil
 			}

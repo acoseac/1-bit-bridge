@@ -239,6 +239,7 @@ func (s *DSDSink) activateNative(r *nativeRequest) error {
 		}
 		s.mu.Lock()
 		s.params = p
+		s.reopens++
 		s.mu.Unlock()
 	}
 	if e := admit(s.cfg.Check, s.dev, s.dev.Params().Endpoint, r.op); e != nil {

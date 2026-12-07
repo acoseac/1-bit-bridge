@@ -203,7 +203,7 @@ func (n *nativeStream) Position() alsapcm.Position {
 		}
 	default:
 	}
-	return alsapcm.Position{Submitted: p.Submitted, Written: p.Written, Played: p.Played, State: state, Err: n.Result(), Measured: time.Now()}
+	return alsapcm.Position{Submitted: p.Submitted, Written: p.Written, Played: p.Played, State: state, Err: n.Result(), Measured: time.Now(), Reopens: p.Reopens}
 }
 
 func (s *session) openNativeOutput(ctx context.Context, o *occ) (*output, error) {

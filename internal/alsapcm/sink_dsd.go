@@ -75,6 +75,7 @@ type DSDPosition struct {
 	// Releasing is a paused sink's release begun, its node closing or closed,
 	// until a reopen (B1174).
 	Releasing bool
+	Reopens   int // nodes opened again after a release (B1174)
 }
 type nativeOccurrence struct {
 	id  uint64
@@ -126,6 +127,7 @@ type DSDSink struct {
 	finishing         bool
 	releasing         bool
 	generation        uint64
+	reopens           int
 	pauseAt           time.Time
 	mode              ReleaseMode
 	releaseCtx        context.Context
@@ -1209,7 +1211,7 @@ func (s *DSDSink) Committed() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.
 func (s *DSDSink) Position() DSDPosition {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return DSDPosition{Submitted: s.submitted, Written: min(s.ring.wr*int64(s.word), s.submitted), Played: s.played, Paused: s.paused, Released: s.released, Releasing: s.expiring}
+	return DSDPosition{Submitted: s.submitted, Written: min(s.ring.wr*int64(s.word), s.submitted), Played: s.played, Paused: s.paused, Released: s.released, Releasing: s.expiring, Reopens: s.reopens}
 }
 
 // Params returns the exact committed transport geometry.
