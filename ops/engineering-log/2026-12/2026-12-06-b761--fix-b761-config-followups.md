@@ -223,3 +223,28 @@ archive of 460665bf, the same edits): T1 failed in 2.9 s with the turn never joi
 over a store its cleanup closed; T1b's cleanup waited 11.1 s on the fake Deezer's close, until the
 client's own 10 s timeout let the held request go, the turn again left running; T2 stalled at its
 `<-done` until the 90 s timeout's panic.
+
+### Search answers at the cap
+
+158c82ae holds the regressions of this section and the two after it, over 64852264's code; the
+commit after it holds this fix.
+
+`SearchArtist` read its body through `limitJSONBody`, which stops at the 8 MiB cap without saying
+whether the body went on. A search body of `{"data":[]}` and spaces one byte past the cap, or one
+whose header declared a byte more than the cap it delivered, parsed as a complete no-match and
+ended the name at once. The read now goes to the cap and a byte (`io.LimitReader` at
+`maxJSONResponseBytes + 1`, the constant `transport.go` already holds): a body past the cap is
+refused before it is parsed, and with a read error it is `errDeezerIncomplete`'s return, so it
+backs the name off and never ends it. A body that fills the cap exactly is still an answer. The
+switch's check at the return, MusicBrainz's and iTunes' decoders and the drains are unchanged.
+
+`TestPortraitIncompleteAnswer` gained three bodies: `exact_cap` (8 MiB declared and sent: one
+search, no picture, the name ended at once), `over_cap` (a byte more sent with no length declared,
+chunked) and `short_at_cap` (a byte more declared, the cap delivered, the connection closed); and
+every row's Deezer bodies record a read asked of them once they have given the cap and a byte
+(a `LimitedReader` whose end hands on to a reader that marks the read, so a last read that
+carries its EOF beside its data is not taken for one past it).
+
+Reds at 158c82ae, each leaf alone, `-count=1`, predicted before the run: `over_cap` and
+`short_at_cap`, "the name ended true at 4 failure(s) (err <nil>), want false"; `exact_cap` green,
+as predicted, and so were the nine rows before them.

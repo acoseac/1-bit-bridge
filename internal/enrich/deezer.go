@@ -167,12 +167,14 @@ func (c *DeezerClient) SearchArtist(ctx context.Context, name string) (imageURL 
 	// The answer is the body read whole within its cap, an object holding a
 	// data array and no error envelope, which Deezer sends with a 200
 	// (backlog B761): anything less is no answer, and no data in it is taken.
+	// The read goes a byte past the cap and no further, so a body longer than
+	// the cap is told from one that fills it, and refused before it is parsed.
 	var body struct {
 		Data  *[]DeezerArtist `json:"data"`
 		Error any             `json:"error"`
 	}
-	raw, err := io.ReadAll(limitJSONBody(resp.Body))
-	if err == nil && (json.Unmarshal(raw, &body) != nil || body.Data == nil || body.Error != nil) {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONResponseBytes+1))
+	if err == nil && (len(raw) > maxJSONResponseBytes || json.Unmarshal(raw, &body) != nil || body.Data == nil || body.Error != nil) {
 		err = errors.New("no search answer")
 	}
 	if err != nil {
