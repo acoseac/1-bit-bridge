@@ -253,20 +253,43 @@ func TestAPausedSeekStaysPausedAtItsTarget(t *testing.T) {
 // TestARepeatedSeekMovesItsTarget pins seeks one after another: a seek while
 // the release the last made is under way moves the target with no release of
 // its own, and both answer once the session at the last target starts; a
-// seek while that session starts releases it and starts one at its own.
+// seek while that session starts releases it and starts one at its own. The
+// case runs as the scheduler leaves the owner, and held (B1209): the owner
+// waits at the first seek's note until the test has taken its mark, and at the
+// second seek's admission until the test waits for a note (holdNote), the
+// latest a scheduler could leave either.
 func TestARepeatedSeekMovesItsTarget(t *testing.T) {
+	t.Run("ordinary", func(t *testing.T) { repeatedSeek(t, false) })
+	t.Run("held", func(t *testing.T) { repeatedSeek(t, true) })
+}
+
+// repeatedSeek is TestARepeatedSeekMovesItsTarget's case, the owner held at
+// the first seek's note and the second seek's admission when held is set.
+func repeatedSeek(t *testing.T, held bool) {
 	h := startHarness(t)
 	_, s := h.heardAt(0, pcmMinute, 5*44100, "a")
 	x := s.first.ID
 	g := holdReleases(h)
-	mark := h.be.mark()
+	mark, proof := h.be.mark(), h.appliedMark()
+	var hold *noteHold
+	if held {
+		hold = h.holdNote("seek absolute")
+	}
 	first := async(func() error { return h.eng.SeekAbsolute(bg, 30) })
 	h.waitSnap("the seek's release", func(sn *Snapshot) bool { return sn.State() == Releasing })
 	applied := h.appliedMark()
+	if held {
+		h.letGo(hold)
+		h.waitApplied("seek absolute", proof)
+		hold = h.holdNote("admitted seek absolute")
+	}
 	second := async(func() error { return h.eng.SeekAbsolute(bg, 40) })
 	h.waitApplied("seek absolute", applied)
 	if p := h.snap().Position(); p.Frames != 40*44100 {
 		t.Errorf("the position during the release, after the second seek: %+v, want 40 s", p)
+	}
+	if held {
+		h.letGo(hold)
 	}
 	g.open()
 	h.must("the first seek", h.result("the first seek", first))
