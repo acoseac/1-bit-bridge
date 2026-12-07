@@ -72,6 +72,9 @@ type DSDConfig struct {
 type DSDPosition struct {
 	Submitted, Written, Played int64
 	Paused, Released           bool
+	// Releasing is a paused sink's release begun, its node closing or closed,
+	// until a reopen (B1174).
+	Releasing bool
 }
 type nativeOccurrence struct {
 	id  uint64
@@ -116,6 +119,7 @@ type DSDSink struct {
 	paused            bool
 	pauseApplied      bool
 	released          bool
+	expiring          bool // Releasing
 	revoked           bool
 	committed         bool
 	finishing         bool
@@ -971,7 +975,12 @@ func (s *DSDSink) Finish(ctx context.Context) error {
 		s.flushCarry()
 	}
 	s.finishing = true
-	s.interrupt()
+	if s.waitIdle && s.waitCancel != nil {
+		// An idle wait alone (B1174): a write under way, an activation's
+		// prefill among them, runs on, and the writer sees finishing after it.
+		s.waitCancel()
+	}
+	s.notify()
 	s.mu.Unlock()
 	s.producer.Unlock()
 	for {
@@ -1199,7 +1208,7 @@ func (s *DSDSink) Committed() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.
 func (s *DSDSink) Position() DSDPosition {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return DSDPosition{Submitted: s.submitted, Written: min(s.ring.wr*int64(s.word), s.submitted), Played: s.played, Paused: s.paused, Released: s.released}
+	return DSDPosition{Submitted: s.submitted, Written: min(s.ring.wr*int64(s.word), s.submitted), Played: s.played, Paused: s.paused, Released: s.released, Releasing: s.expiring}
 }
 
 // Params returns the exact committed transport geometry.

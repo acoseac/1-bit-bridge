@@ -346,8 +346,13 @@ func (s *session) activateOutput(ctx context.Context, o *occ, out *output) error
 		default:
 			err = out.activate(ctx)
 		}
+		// The last check and the hand-off are one step (B1174): a Resume after
+		// it calls the sink as the decision left it.
 		s.mu.Lock()
-		done = paused == s.paused
+		if done = paused == s.paused; done && out.decided != nil {
+			close(out.decided)
+			out.decided = nil
+		}
 		s.mu.Unlock()
 	}
 	if err == nil {

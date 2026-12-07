@@ -1662,6 +1662,16 @@ sinks:
 			}
 		}
 		l.lock()
+		if d := out.decided; d != nil && out.native.Position().Releasing {
+			// Its pause's release begun while the decision was to come: the
+			// reopen is the decision's to admit, then this Resume's, which
+			// answers with what it did (B1174).
+			l.unlock()
+			if err := s.awaitDecision(ctx, out.occurrence, d); err != nil {
+				return 0, err
+			}
+			continue
+		}
 		if out.decided != nil || out.native != nil && !out.granted {
 			// Its first activation is the producer's decision's (B1174), to
 			// come or refused, or never asked (an alignment that failed): the
@@ -1679,7 +1689,7 @@ sinks:
 			return engine.ResumeContinued, nil
 		}
 		l.unlock()
-		released := out.position().State == alsapcm.SinkReleased
+		released := out.position().State == alsapcm.SinkReleased || out.native != nil && out.native.Position().Releasing
 		err := s.call(ctx, func() error {
 			// Asked here, where the command runs, which can be after a Stop
 			// the engine took once this Resume was called: a session released

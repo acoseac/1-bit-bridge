@@ -264,7 +264,7 @@ func (s *DSDSink) activateNative(r *nativeRequest) error {
 	s.paused = false
 	s.pauseApplied = false
 	s.generation = r.gen
-	s.released = false
+	s.released, s.expiring = false, false
 	s.mu.Unlock()
 	if wasActive && !reopened && s.cfg.Pause == PauseKernel {
 		st, e := s.dev.status()
@@ -473,6 +473,7 @@ func (s *DSDSink) pauseNative() error {
 			s.mu.Unlock()
 			return nil
 		}
+		s.expiring = true
 		playedFrames := s.played / int64(s.word)
 		if playedFrames < s.ring.base {
 			s.mu.Unlock()
