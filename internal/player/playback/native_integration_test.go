@@ -4718,12 +4718,12 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 	// its source; or that close is held and a Play comes before it ends. The
 	// Play's answer is the reopen's: reopened, its note sent, or, the device
 	// busy since the close, the busy refusal, the engine paused, and a Play
-	// then reopens.
+	// then reopens; a Stop meanwhile answers it, nothing reopened.
 	for _, c := range []struct {
-		name        string
-		cross, busy bool
-	}{{"play_after_pending_release/available", false, false}, {"play_after_pending_release/busy", false, true},
-		{"close_crosses_play/available", true, false}, {"close_crosses_play/busy", true, true}} {
+		name              string
+		cross, busy, stop bool
+	}{{"play_after_pending_release/available", false, false, false}, {"play_after_pending_release/busy", false, true, false},
+		{"close_crosses_play/available", true, false, false}, {"close_crosses_play/busy", true, true, false}, {"close_crosses_play/stop", true, false, true}} {
 		t.Run(c.name, func(t *testing.T) {
 			r, origin := adoptPaused(t, dsdstate.ModeNative, false)
 			held(r)
@@ -4748,6 +4748,15 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 				r.await("the release, its source the successor", func() bool { return r.has(fmt.Sprintf("relsource:%d", r.old.Load())) && r.releaseReady(origin) })
 				played = r.play()
 				r.await("the Play's Resume", func() bool { return r.has("bresume:enter") })
+			}
+			if c.stop {
+				r.async("stop", func() error { return r.eng.Stop(r.ctx) })
+				err := r.answer("the Play behind the Stop", played)
+				r.gAct.Load().open()
+				if r.await("the Stop's answer", func() bool { return r.has("stop:<nil>") }); r.eng.Snapshot().State() != engine.Stopped || r.k.View().Opens != 2 || r.has("bresume:reopened:<nil>") {
+					t.Fatalf("a Stop while the Resume waited: the Play %v, %v, opens %d: %v", err, r.eng.Snapshot().State(), r.k.View().Opens, r.records())
+				}
+				return
 			}
 			r.k.Busy(c.busy)
 			r.gAct.Load().open()
