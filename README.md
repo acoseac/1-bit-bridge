@@ -128,7 +128,9 @@ The settings in `bridge.yaml` that name paths:
 - `upscale.variantsDir` and `upscale.tempDir`
 - `directMedia.libraryRoot`, `directMedia.stateDir`, `directMedia.metricsSocket` and `directMedia.signerSocket`, which a hosted bridge is given through their `BRIDGE_DIRECT_MEDIA_*` variables and never in the file
 
-A relative one resolves against the folder that holds `bridge.yaml`. A `BRIDGE_*` environment variable wins over the setting it names (`BRIDGE_DATA_DIR` over `dataDir`, `BRIDGE_LIBRARY_ROOTS` over `libraryRoots`), and a relative value it gives resolves beside `bridge.yaml` as well.
+A relative one resolves against the folder that holds `bridge.yaml`. A `BRIDGE_*` environment variable wins over the setting it names (`BRIDGE_DATA_DIR` over `dataDir`, `BRIDGE_LIBRARY_ROOTS` over `libraryRoots`), and a relative value it gives resolves beside `bridge.yaml` as well. The TLS pair is the exception: a custom `tlsCertPath` and `tlsKeyPath` are set together in `bridge.yaml`, `BRIDGE_TLS_CERT_PATH` and `BRIDGE_TLS_KEY_PATH` are ignored, and with neither key the pair is `server.crt` and `server.key` in the data directory in effect, which `BRIDGE_DATA_DIR` moves.
+
+If either of those two variables chose the pair your bridge serves now, write both paths into `bridge.yaml` before you upgrade: one path alone fails validation, and with neither, `bridge serve --validate-config` can pass while `bridge serve` loads or mints another pair. Before the restart, check that `bridge cert info --config <your bridge.yaml>`, run with neither variable set, prints the fingerprint your devices pinned, and take a fresh snapshot once the paths are in the file. After restoring an older snapshot, make sure its `bridge.yaml` names the pair it restored before you start `bridge serve`.
 
 ## Updates
 

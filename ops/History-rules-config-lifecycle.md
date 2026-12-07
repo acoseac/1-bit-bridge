@@ -4597,6 +4597,17 @@ covered by the marker's lock. Backlog B894 and B898's F1 are one hazard under
 two ids. B898's other follow-ups stay as they were. The record is
 `ops/engineering-log/2026-11/2026-11-19-b894--fix-b894-rollback-lock-bound.md`.
 
+## Env overrides derived from the Config struct, and the TLS pair no variable sets (backlog B1183, 2026-12-07)
+
+- **Env overrides are DERIVED from the Config struct.** Only `libraryRoots` uses
+  the OS path separator; everything else is comma-separated, because
+  `customEndpoints` holds URLs and splitting `https://host:7788` on `:` yields
+  three fragments that then vanish in validation. Two legacy enrich base-URL
+  names are kept as aliases — losing them sends an Atlas-configured bridge back
+  to public MusicBrainz at the self-hosted pace.
+
+Since backlog B1183, `envBindings` binds no path `envExemptPaths` names: one map membership check on the whole dotted path before a binding is emitted, whatever the reason's text, so the loader, the console save's lookup and `EnvOverrideDocs` all leave `BRIDGE_TLS_CERT_PATH` and `BRIDGE_TLS_KEY_PATH` out. Until then the map held those two paths and only the completeness test read it, skipping them: the walk derived both variables, the loader set a nonempty one over the file's value, path resolution resolved whichever won and serve loaded that pair, so a process given another valid pair presented a certificate no paired device pinned, the configured files intact, and one variable beside the other key in the file completed a pair validation now refuses as split. The exemption is kept, not dropped: `bridge init` keeps the pair the config names (cli-serve.md, the rewrite bullet), the unit templates and the installer select that config and set no such variable, and neither the operator docs nor the record promised either override. A custom pair can lie outside the data dir; with neither key the pair is `server.crt` and `server.key` in the data dir in effect (`resolveCertPaths`), which `BRIDGE_DATA_DIR` still moves. `TestEveryConfigLeafIsEnvSettable` fails an exempt path that is bound, where it had only skipped one, and `TestEnvOverrideDocsCoversEverything` reads its rows by variable name, its count comparing two products of one walk; `TestLoadKeepsConfiguredTLSPaths` (both variables beside `BRIDGE_ADMIN_ADDRESS`, the witness that overrides still apply, and each split pair) and cmd/bridge's `TestTLSPathsUseEffectiveDataDir` pin the behaviour. Record: `ops/engineering-log/2026-12/2026-12-07-b1183--fix-b1183-tls-path-env-exemption.md`.
+
 ## Config, settings and process lifecycle
 
 - **An install of a target already staged on disk is REFUSED, and the refusal

@@ -345,6 +345,18 @@ check's are the exception: they read as their YAML keys do, and a value they
 cannot read turns them off, since an opt-out misread as on would send what
 you asked it to stop.
 
+`BRIDGE_TLS_CERT_PATH` and `BRIDGE_TLS_KEY_PATH` are ignored: the TLS pair is
+the one the mounted `bridge.yaml` names, `tlsCertPath` and `tlsKeyPath` set
+together, or with neither key `server.crt` and `server.key` in the data
+directory, which `BRIDGE_DATA_DIR` moves. If either variable chose the pair the
+container serves now, write both paths into the mounted `bridge.yaml` before
+you upgrade: one path alone fails validation, and with neither,
+`bridge serve --validate-config` can pass while serve loads or mints another
+pair. Before you recreate the container, check that `bridge cert info`, run
+with both variables empty, prints the fingerprint your devices pinned, and take
+a fresh snapshot once the paths are in the file; after restoring an older one,
+make sure its `bridge.yaml` names the pair it restored before serve starts.
+
 Beyond the config-mapping vars above, the container also honours a few
 non-config env vars: **`TS_AUTHKEY`** (Tailscale `tsnet` headless auth — see
 [Tailscale (tsnet)](#tailscale-tsnet)), **`TZ`** (local timezone for the
