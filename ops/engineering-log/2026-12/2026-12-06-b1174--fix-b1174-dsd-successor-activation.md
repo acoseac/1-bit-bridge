@@ -323,3 +323,141 @@ Nothing of the findings this change reproduced. A Pause's wait for a pending dec
 (`pause_during_decision`), and `Finish` no longer cuts a prefill short. Left as follow-ups: the
 `Unjudged` seam marks three waits (the producer's for a judgment, a Pause's and a Resume's for a
 decision); the History wording of the clocks; and the first change's tests, 347 lines against 320.
+
+### 2026-12-07: what 9a43f6b5 did
+
+From 9a43f6b5 (main still a67c1714 beneath it). Commits: 93fd10e2 the rows alone, red at 9a43f6b5;
+12467ff5 the forced orders witnessed by what each leaf waits on; 07d846f7 a stale successor's inert sink
+withheld from every activation, and the engine's session that finished with a Prepare or Cut under way;
+d0282bf5 a Resume answering the reopen its own call made; 7d3f50ae a Play the session plays on with holding
+the paused DSD node; 29edb5dd a later pause giving the sink the producer aligns its due as it is accepted;
+the records commit, and the gate's record after it.
+
+Each first red was predicted in writing before it ran (Linux amd64, Go 1.27.3, the overlay regenerated at
+each edit, `-v -race -count=1`, the rows of 93fd10e2 over 9a43f6b5's production files):
+
+- `replan_after_paused_grant/{native,dop}` (a successor installed paused, granted, handed over and its
+  claim clear, the producer held before its first write; its DAC's choice changed to convert, the
+  replacement's Prepare held; a Play) and `/{native,dop}_submitted` (the producer held at Finish's entry
+  once the owner took Submitted, the engine's Cut held): "stale installed occurrence wrote prefill: bytes
+  by open [14400 35280]" (DoP [14400 70560]).
+- `resume_before_expiry/decision_held` (the adopted native sink's decision held, a Play at 29.9 s, new
+  opens busy, 200 ms more) and `/empty_slot` (the alignment's answer held instead): "continued Play lost
+  its held DAC at the old deadline", the node closed at 30 s.
+- `resume_before_expiry/after_handoff/{native,pcm}` (the Play's Resume held at its sink call once it had
+  read the installed paused sink, the sink's own release crossed at 30 s and 1 min, the close witnessed,
+  the call let go): "writer reopened; Play reported continued: <nil>, note false, opens 3";
+  `/native_busy` passed (the typed busy refusal, paused, then the reopen).
+- `later_pause_before_rearm/{pcm_to_native,native_to_pcm}` (Pause A at 0, the alignment at 5 s its answer
+  held, a Play, Pause B at 10 s, the alignment's next command held at its entry, the DAC run through A's
+  due): "device closed on A after B was accepted: closed by 35s, B's due 40s" (1m5s and 1m10s).
+- `play_at_paused_install/{native,dop}` (the first prefill write parked until the waiter took
+  `bresume:enter` and read no byte, then let go alone): "kernel prefill reached; waiter still needs a rig
+  or engine wake: bytes by open [14400 141120]" (DoP [14400 282240]), the Play outstanding and neither the
+  rig's tick nor the engine's change closed.
+- `installed_paused_short_track_prefill/{native,dop}` (Finish held past its entry by the sink's producer
+  lock, `HoldProducerForTest`): "DAC freed before Finish established finishing". The `_finish_first`
+  orders passed with the new byte comparison: the successor's open against an independent packing of the
+  prefill, the pattern's 106304 bits a channel and the tail, DoP's phase included.
+- `close_crosses_play/stop` (the backend's Resume held once entered): "Stop issued before Resume entered
+  the decision wait".
+
+Fifteen subtests red, 84 passed, no data race. One order was not forced:
+`class_change_later_pause/native_expiry_in_progress` with the realignment before the native writer reads
+the first pause's instant. That writer, inert, makes no kernel call and reads no seam between the first
+pause's kick and that read, so nothing in the rig can hold it there; the case stays the guard it was.
+
+### 2026-12-07: the fixes over 9a43f6b5
+
+The orders (12467ff5): the short-track rows let Finish go and wait for the sink to say it finishes before
+the DAC is freed; the Play row takes the kernel's `When` (content on the successor's open) or the Play's
+own answer, whichever comes first and once (`playOrBytes`); the Stop row lets the backend's Resume reach
+the decision wait and requires the Play superseded and the backend's Resume released before the decision
+goes.
+
+The stale grant (07d846f7): a reconciliation that hands off again an installed DSD successor whose own
+sink was never activated, its claim clear, withholds that sink (`DSDSink.Withhold`: under the sink's lock,
+where the writer decides an activation, `ActivatePaused` refused at its entry and at the writer's fence, one
+asked and not yet begun included) and clears its grant. A Resume then plays the session on and calls no
+sink; one whose activation was withheld as it went reads the session again and answers continued. The
+buffered frames stay for the engine's cut, which answers true and closes the sink unwritten, or its
+replacement. Found when the whole test ran: the cut's revocation lets the producer's Finish return at
+once, and `dop_submitted` once ended the queue at the first entry, the backend's `Finished` taken before
+the replacement's Prepare refusal (`ErrSessionEnding`), so the replacement was never heard. The engine
+takes a session that finished with a Prepare or Cut under way as one that took no successor and plays what
+follows in a session of its own (`onFinished`).
+
+The reopen (d0282bf5): each sink counts its reopens after a release (`Position.Reopens`, the PCM sink's
+existing count; `DSDPosition.Reopens`, the native writer's, counted as it takes the reopened node), and
+the Resume compares the count across its own call, where it read the release before the call.
+
+The held node (7d3f50ae): a Play answered continued while the current DSD sink's decision is to come, or
+while the producer still aligns a sink (`aligning`, set as the alignment's command is sent, cleared with
+`alignDone` closed as it answers), first holds that paused node, inert, until the decision (`output.hold`:
+`PauseFor` a day ahead under the sink's lock, false once `Releasing`). Where that release has begun the
+close won: the Resume waits for the alignment's answer and the decision and reopens the node itself,
+answering the reopen or the typed busy refusal with the session paused. The rows' witness of the close no
+longer reads the sink's pause, which a held node keeps: it waits for the node closed or the writer waiting
+again past the old deadline and requires the node open.
+
+The later pause (29edb5dd): a Pause accepted with no device while the producer aligns a sink gives that
+sink the pause's own due, its instant and that sink's class's interval (`output.pauseFor`), in the step
+that accepts it: a DSD sink's `PauseFor` under its lock, and the PCM sink's new `PauseAt`, `PauseFor`'s
+command queued with its due fixed as it is sent and answered without waiting for the writer, which takes
+queued commands before it decides a paused release. A first version sent `PauseFor` through `call` and
+waited for the writer: `pcm_alignment_delayed_in_writer/rearm`, whose writer's poll is parked across the
+Pause, hung to the 500 s timeout. The later-pause rows advance the policy clock with the DAC's before the
+alignment's held command goes, which they did not.
+
+### 2026-12-07: rows and controls over 29edb5dd
+
+All 99 subtests pass, none raced; the four stale-grant rows twenty runs each under `-race`. Ten controls,
+each predicted in writing before it ran, in a fresh `git archive` of 29edb5dd under the scratch space, one
+inverse each, the overlay regenerated in the copy, `-race -v` over the whole test, then the copy restored
+and green (99 subtests).
+
+The orders as they were (12467ff5's five hunks reverse-applied): `play_at_paused_install/{native,dop}`
+("kernel prefill reached"), `installed_paused_short_track_prefill/{native,dop}` ("DAC freed before Finish
+established finishing") and `close_crosses_play/stop` ("Stop issued before Resume entered the decision
+wait") red, nothing else. The withhold removed: the four `replan_after_paused_grant` rows red ("stale
+installed occurrence wrote prefill"), nothing else. The Resume's second read on a withheld activation
+removed: green, no committed row forces it. The engine back to `noMore` alone, `-count=20` over the two
+`_submitted` rows: 9 of 40 red (6 DoP, 3 native, "stop {Reason:end_of_queue ... Entry:4097}"), 0 of 40
+restored. The release read before the call: `after_handoff/{native,pcm}` red ("Play reported continued"),
+`native_busy` green. The decided sink not held: `decision_held` red alone; the aligning sink not held:
+`empty_slot` red alone, `later_pause_before_rearm/pcm_to_native` green (the Pause's due covers it). The
+Pause's due not given: `later_pause_before_rearm/native_to_pcm` red alone ("closed by 1m5s, B's due
+1m10s"), `pcm_to_native` green (the Play's hold keeps the node past A and the alignment's own command
+sends B's due). Both: `empty_slot` and both `later_pause_before_rearm` rows red, `pcm_to_native` "closed
+by 35s, B's due 40s". The adoption's clear of a fired arm with no device removed: green, as predicted: the
+row that fires that arm reports the adopted sink's own release either way.
+
+Three rows run in a scratch copy alone, never committed, for what no committed row forces. A Play's sink
+call held at its entry once it has read the grant, the judgment made, the call let go: the Play answers
+continued, no byte on the successor's open; with the second read removed it answers "device_error ...
+native activation fenced". The empty slot whose aligning node its own release let go before the Play, the
+reopen free and then busy: the Play waits for the alignment's answer and the decision and answers
+reopened, three opens, or the typed busy refusal, paused, then reopened; with that wait removed both fail
+waiting for the Resume's wait. A Stop while the Play waits there: the Play superseded, the backend's
+Resume "the session's release came first: nothing was opened", the engine stopped, nothing reopened.
+
+### 2026-12-07: qualification, records and budgets over 9a43f6b5
+
+`qualificationVersion` stays 61, this PR's (`qualification-version -base a67c1714 -head HEAD`: OK), and
+`LegacyVersion` 35; the runbook's paragraph on 61 says what it now covers. No byte a DAC is given once a
+sink activates changes: a withheld sink never activates, and the held node, the reopen's count and the
+Pause's due move no payload, phase, packing, prefill, tail, retained bit or position. `output.md`'s B782
+bullet, its Don't sentence and its long form say the withheld grant, the reopen, the held node, the later
+pause's due and the engine's finished session. Added Go lines by `git diff --numstat 9a43f6b5...HEAD`:
+production 78 of 80, tests 199 of 200.
+
+### 2026-12-07: what stays open over 9a43f6b5
+
+Of the findings reproduced over 9a43f6b5, nothing. No committed row forces a Resume in flight across the
+judgment, the empty slot's close won before the Play, a Stop across that wait, or the adoption's clear of
+a fired arm with no device: the test budget left one line, and the scratch rows above stand in for the
+first three. The earlier order of `native_expiry_in_progress` stays unforced. Left as follow-ups: a
+published `DeviceReleased` that went stale; a release naming no source taken where one naming a source is
+not; the headings and counts of the 9296b469 record (d6576140 added the Stop row; leaves, parents and the
+SHAs tested apart); the History's wording of the clocks; the `Unjudged` seam the three waits share; and
+the first change's tests, 347 lines against 320.

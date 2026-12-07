@@ -1140,7 +1140,13 @@ letting go of a release it decided on the instant before); `DSDSink.Finish`
 interrupts an idle wait alone, and `DSDPosition.Releasing` says a paused sink's
 release has begun; and output dsd-test's events decorator passes a pause's
 release on with the Pause it answers (`cmd/bridge/output_dsdtest_backend.go`),
-its `released` action still `NoteReleased`'s. No byte a DAC is given once a
+its `released` action still `NoteReleased`'s. Since 9a43f6b5 it also covers a
+stale successor's sink never activated, withheld from every activation
+(`DSDSink.Withhold`), each sink's count of its reopens after a release
+(`Position.Reopens`, `DSDPosition.Reopens`), a paused DSD node a Play plays on
+with held until its decision (`DSDSink.PauseFor`), and a later pause's due
+given to a sink being aligned as that pause is accepted (`Sink.PauseAt`,
+queued and answered as it is sent). No byte a DAC is given once a
 sink activates changes: the DSD payloads, DoP's marker phase, the packing, the
 prefill and tail lengths, the retained bits and the position accounting are as
 they were; what changes is when a successor's first prefill is written (after
