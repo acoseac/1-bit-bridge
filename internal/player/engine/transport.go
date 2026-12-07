@@ -106,8 +106,9 @@ type session struct {
 	releaseCall               *call
 	releaseTimer              timer
 	// relSource is the occurrence whose sink the confirmed release names, 0
-	// for none (B1174).
-	relSource OccurrenceID
+	// for none; holder the occurrence CurrentOccurrence named last, whose
+	// sink's release an earlier occurrence's never stands for (B1174).
+	relSource, holder OccurrenceID
 	// released is the session's StartRequest.Released, closed in the step
 	// that releases the session (releaseSession) and then nil.
 	released chan struct{}
@@ -1675,6 +1676,11 @@ func (e *Engine) onReplan(id SessionID, oid OccurrenceID, why string) {
 func (e *Engine) onDeviceReleased(id SessionID, origin uint64, source OccurrenceID) {
 	o := &e.o
 	s := e.current(id)
+	if s != nil && source != 0 && s.hasCurrent && source < s.holder {
+		// The sink of an occurrence installed before the one installed last
+		// (IDs grow in play order) holds the device no more (B1174).
+		return
+	}
 	if s != nil && !s.paused && s.phase == sessLive && s.transportCall != nil && s.transportCall.kind == callPause &&
 		(origin == 0 || s.transportCall.id == origin) {
 		s.transportCall.released, s.transportCall.relSource = true, source

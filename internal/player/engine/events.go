@@ -130,10 +130,14 @@ func (e *Engine) handle(m any) {
 		what = "current occurrence"
 		if s := e.current(m.s); s != nil && s.index(m.o) >= 0 {
 			nativeTransition := s.native() || m.p != nil
-			s.hasCurrent = true
-			s.currentNative = m.p != nil
+			s.hasCurrent, s.currentNative, s.holder = true, m.p != nil, m.o
 			// The installed sink's own release, confirmed before its
-			// installation reached the owner, stands (B1174).
+			// installation reached the owner, stands, and so does one a
+			// pending Pause carries; another sink's, or none's, does not
+			// (B1174).
+			if c := s.transportCall; nativeTransition && c != nil && c.kind == callPause && c.relSource != m.o {
+				c.released = false
+			}
 			if s.paused && nativeTransition && !(s.devReleased && s.relSource == m.o) {
 				s.devReleased = false
 				e.armPauseDeadline(s)
