@@ -1146,8 +1146,10 @@ stale successor's sink never activated, withheld from every activation
 (`Position.Reopens`, `DSDPosition.Reopens`), a paused DSD node a Play plays on
 with held until its decision (`DSDSink.PauseFor`), and a later pause's due
 given to a sink being aligned as that pause is accepted (`Sink.PauseAt`,
-queued and answered as it is sent). No byte a DAC is given once a
-sink activates changes: the DSD payloads, DoP's marker phase, the packing, the
+queued and answered as it is sent). Since 898c460c a withheld sink's reopen
+is fenced before it locates or opens the node, and a refused open of a sink
+withheld while it opened answers that fence (`internal/alsapcm`'s native
+writer). No byte a DAC is given once a sink activates changes: the DSD payloads, DoP's marker phase, the packing, the
 prefill and tail lengths, the retained bits and the position accounting are as
 they were; what changes is when a successor's first prefill is written (after
 its decision, never before, and never cut short by the producer's `Finish`) and

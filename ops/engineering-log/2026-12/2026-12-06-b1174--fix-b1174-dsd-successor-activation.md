@@ -481,3 +481,103 @@ published `DeviceReleased` that went stale; a release naming no source taken whe
 not; the headings and counts of the 9296b469 record (d6576140 added the Stop row; leaves, parents and the
 SHAs tested apart); the History's wording of the clocks; the `Unjudged` seam the three waits share; and
 the first change's tests, 347 lines against 320.
+
+### 2026-12-07: what ec32dcb9 did
+
+From ec32dcb9 (main e3281a2e, one commit past a67c1714 that touches no player file). Commits: c4ab845e a
+session that finishes with a successor's call under way keeps its pause; 898c460c a withheld successor's
+reopen locates and opens nothing; the records commit, and the gate's record after it.
+
+Each first red was predicted before it ran (Linux amd64, Go 1.27.3, the native-integration overlay
+regenerated at each edit, `-v -race -count=1`, the new rows over ec32dcb9's production files):
+
+- `TestFinishedWithSuccessorCall/{prepare,cut}` (the engine's fake: a heard and selected, b and c queued, a
+  Pause answered; b's Prepare held, or the Cut of b held once its Submitted was taken and its take-back
+  asked; then `Finished`, the release's acknowledgement held): "Finished requested play while "paused":
+  releasing, selected 4098; want pause at entry 4098"; let go, the acknowledgement started b, the public
+  Pause having answered nil. `pause_pending` (the Pause's backend answer outstanding) and `refused_first`
+  (b's Prepare refused first, so no successor taken) red the same way, and `play_during_release` at the
+  same check, paused before its Play. `resume_pending` (a Resume outstanding: the Play answers nil and b
+  starts once) and `playing/{prepare,cut}` green.
+- `TestNativeIntegrationPreparedDSDActivationAcrossPublication/withheld_queued_reopen/free` (a granted
+  native successor installed paused, its producer held at its first write, its claim clear; its pause's
+  release closing the node, held in the close; a Play's first activation asked in the sink, read under
+  the sink's lock; then the DAC's choice changed to convert, the replacement's Prepare held): "withheld
+  activation attempted reopen: 3 attempts after 2, 3 opens" (the writer located and opened the node, the
+  fence after open closed it, the Play continued); `/busy` (every open busy): "withheld Play returned
+  device busy true"; `withheld_during_open/busy` (the reopen held in the open, then withheld, then busy):
+  the same.
+- Three orders of a native successor aligned into a Pause that held no device at 0, its open held there:
+  the first alignment Pause held at its entry, a Play with the slot empty, the Pause run, the decision
+  held past its due; A's answer held, a Play, a Pause at 10 s, that pause's rearm held at its entry, a
+  Play, the rearm run, the decision held past its due; and that rearm held while a Play and a Pause at
+  15 s came, run last with its answer held and the DAC run between the two dues. The node closed at 30 s,
+  at 40 s (the rearm's due) with the Play answered continued, and at 40 s, short of the later Pause's 45 s.
+
+Eleven red, three green, no race. Every order was forced; none went unreproduced.
+
+On e3281a2e the same public actions: the engine's rows released to stop at a, the queue ended, with a
+successor's call under way, and with b's Prepare refused first requested play while paused, as at
+ec32dcb9. The two Play orders, replayed on main's rig with a scratch gate before its alignment's state
+check: the Play continued, then main's own Resume command activated the inert sink before any decision,
+141,120 bytes on its open with the DAC held and the activation check not reached; let play, the node
+closed within 500 ms. Main captures no rearm for a later pause.
+
+### 2026-12-07: the fixes over ec32dcb9
+
+The pause a finished session keeps (c4ab845e). `onFinished` releases a session that finished with a
+successor's Prepare or Cut under way, or after the backend refused it, to pause (`IntentPause`) where a
+Pause answered, or one under way, stands: the next entry selected and paused until a Play starts it; a
+Resume under way, or a session that plays, plays it on as 07d846f7 made it.
+
+The withheld reopen (898c460c). The native writer fences a withheld sink's reopen before `Locate` and the
+open (`ErrActivationFenced`), and a refused open of a sink withheld while it opened answers the same
+fence, a cleanup's failure (`ErrReleaseUnconfirmed`) still first; the Resume's second read (07d846f7)
+plays the session on. `AskedForTest` reads under the sink's lock whether an activation of a generation is
+asked and not yet answered.
+
+Not committed: the three alignment orders. A change in which the producer's native alignment command
+reads, as it runs and under the session's lock, the action accepted last (a Play's hold of the node, or
+the due of a Pause accepted since its dispatch, a first pause with none keeping its own instant as a
+change of class keeps its own interval) passed all 106 subtests of the activation test in a scratch
+tree, the three orders included. Its rows need about 57 test lines with every requirement (a kept set
+published with its reconciliation held, competing opens busy, the original open's exact bytes, the later
+Pause's one close at its due and one release naming it and the successor), and 46 of the budget's 150
+were left. They wait for the next change; so does B1229's set, whose scratch rows over 29edb5dd above
+stand as its witnesses, not rerun here.
+
+### 2026-12-07: rows, controls and timings over ec32dcb9
+
+All eight engine rows pass, twenty runs under `-race`; the engine package under `-race` 30.2 s. The three
+withheld rows and the four stale-grant rows pass, twenty runs each under `-race`: the Play answers
+continued, no open is attempted after the withdrawal (the in-flight one alone), no byte reaches the old
+open, silence included, no `NoteReopened`, the take-back succeeds and the replacement is heard; alsapcm
+under `-race` 156.6 s.
+
+Five controls, each predicted in writing, in a fresh `git archive` of its fix's commit with one inverse,
+the overlay regenerated in the copy, then restored and green under the identical command. The pause's
+intent inverted (c4ab845e): `prepare`, `cut`, `pause_pending`, `refused_first` and
+`play_during_release` red ("Finished requested play while ..."), the three play-on rows green. The
+condition back to `noMore` alone: every row with a call under way red, the playing rows among them
+("Finished requested stop ..."), `refused_first` green. The fence before `Locate` removed (898c460c): both
+queued rows red ("withheld activation attempted reopen", 3 attempts after 2, the busy one with 2 opens),
+`withheld_during_open/busy` green; the recheck on a refused open removed: `withheld_during_open/busy` red
+("withheld Play returned device busy"), the queued rows green; both removed: all three red. The four
+stale-grant rows green throughout.
+
+Two orders outside this change, witnessed in scratch trees at e3281a2e and at 898c460c, both clocks moved
+together (B1227 and B1228): on both trees the PCM successor's node closed when its paused writer, let go
+at 60 s after an empty command read, released on its first due, with no reopen; and the native
+successor's node stayed open at 39.9 s and 40 s and closed at 45 s, opened twice, no byte before a
+decision. The change is no worse than main on either.
+
+The kernel-wake repair of the stalled-prefill row (`playOrBytes`: the kernel's `When` or the Play's answer,
+whichever comes first, taken once) is 12467ff5's.
+
+### 2026-12-07: records and budgets over ec32dcb9
+
+`output.md`'s B782 bullet and its Don't sentence say the finished session's pause and the withheld
+reopen, the History long form a paragraph of its own; the runbook's paragraph on 61 says the withheld
+reopen. `qualificationVersion` stays 61 and `LegacyVersion` 35: the guarded native writer changed, and
+no byte a DAC is given once a sink activates changes. Added Go lines by `git diff --numstat
+ec32dcb9...HEAD`: production 16 of 50, tests 104 of 150.
