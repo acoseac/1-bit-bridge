@@ -146,7 +146,7 @@ func (s *Sink) next() (*sinkCmd, bool) {
 func (s *Sink) do(c *sinkCmd) (bool, error) {
 	switch c.op {
 	case opPause:
-		return true, s.pause(c.left)
+		return true, s.pause(c.due)
 	case opResume:
 		return true, s.resume()
 	case opRecover:
@@ -458,15 +458,11 @@ func (s *Sink) badState(op string) error {
 // what is queued. A pause by zeros needs two free segments in the run's
 // record, its silence and the content after it. A drain under way waits
 // for the resume.
-func (s *Sink) pause(left []time.Duration) error {
-	after := s.cfg.ReleaseAfter
-	if len(left) > 0 {
-		after = left[0]
-	}
+func (s *Sink) pause(due time.Time) error {
 	switch s.state {
 	case SinkPaused:
-		if len(left) > 0 {
-			s.deadline = s.now().Add(after)
+		if !due.IsZero() {
+			s.deadline = due
 		}
 		return nil
 	case SinkReleased:
@@ -506,7 +502,9 @@ func (s *Sink) pause(left []time.Duration) error {
 			Detail: "too many pauses by zeros within one hardware buffer: pause again once it has played"}
 	}
 	s.unexplained = 0
-	s.deadline = s.now().Add(after)
+	if s.deadline = due; due.IsZero() {
+		s.deadline = s.now().Add(s.cfg.ReleaseAfter)
+	}
 	s.lockW()
 	s.pausedBy = by
 	s.pauses++

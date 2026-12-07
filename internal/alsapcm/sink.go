@@ -417,7 +417,7 @@ var sinkOpNames = [...]string{"pause", "resume", "recover", "drain", "drop"}
 type sinkCmd struct {
 	op    sinkOp
 	ctx   context.Context // Drain's
-	left  []time.Duration // PauseFor's interval, none for ReleaseAfter
+	due   time.Time       // PauseFor's release on the sink's clock, zero for ReleaseAfter
 	reply chan error
 }
 
@@ -713,9 +713,10 @@ func (s *Sink) stoppedError(op string) error {
 // After ReleaseAfter the sink releases the device and keeps the position.
 func (s *Sink) Pause() error { return s.command(opPause, nil) }
 
-// PauseFor is Pause whose release falls due left from now, at once where left
-// is not positive: what is left of a pause a sink is adopted into. A sink
-// paused already takes left as its due instant from now (B1174).
+// PauseFor is Pause whose release falls due left from when it is sent, an
+// instant of the sink's clock however late the writer takes it, and at once
+// where that has passed: what is left of a pause a sink is adopted into. A
+// sink paused already takes it as its due instant (B1174).
 func (s *Sink) PauseFor(left time.Duration) error { return s.command(opPause, nil, left) }
 
 // Resume plays on from where a pause stopped. A released sink opens the
@@ -786,7 +787,10 @@ func (s *Sink) command(op sinkOp, ctx context.Context, left ...time.Duration) er
 		s.mu.Unlock()
 		return &Error{Reason: ReasonBadState, Op: name, Endpoint: s.ep(), Detail: "the sink is draining already"}
 	}
-	c := &sinkCmd{op: op, ctx: ctx, left: left, reply: make(chan error, 1)}
+	c := &sinkCmd{op: op, ctx: ctx, reply: make(chan error, 1)}
+	if len(left) > 0 {
+		c.due = s.now().Add(left[0])
+	}
 	s.cmds = append(s.cmds, c)
 	if s.wakeStop != nil {
 		s.wakeStop()

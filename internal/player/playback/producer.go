@@ -654,9 +654,10 @@ func (s *session) transition(o *occ) bool {
 		resume, cmd := sinkPaused && !s.paused, out.sink.Pause
 		if p, ok := out.sink.(interface{ PauseFor(time.Duration) error }); ok && !resume && !s.currentNative {
 			// PCM after PCM keeps the pause's own due instant, as the owner's
-			// deadline does, its Pause the one it was aligned for (B1174).
-			left := s.relDue.Sub(s.b.dsdNow())
-			cmd = func() error { return p.PauseFor(left) }
+			// deadline does, its Pause the one it was aligned for, what is
+			// left of it read as the command is sent (B1174).
+			due := s.relDue
+			cmd = func() error { return p.PauseFor(due.Sub(s.b.dsdNow())) }
 		} else if resume {
 			cmd = out.sink.Resume
 		}
