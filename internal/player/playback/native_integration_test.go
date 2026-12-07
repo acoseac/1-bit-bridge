@@ -4390,11 +4390,17 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		}
 		r.gPub.Load().open()
 	})
-	// pausedAtOpen holds the successor's open at gate, the DAC then held, and
-	// pauses, answering the occurrence heard and the Pause's origin (B1174).
+	// pausedAtOpen holds the successor's open at gate, armed (armed:open)
+	// before any successor's opener, the DAC then held, and pauses, answering
+	// the occurrence heard and the Pause's origin (B1174).
 	pausedAtOpen := func(r *b782Rig, gate *atomic.Pointer[b782Gate]) (engine.OccurrenceID, uint64) {
-		heard := r.session().chain[0].id
 		gate.Load().arm()
+		r.add("armed:open")
+		rec := r.records()
+		if openers := slices.DeleteFunc(slices.Clone(rec[:slices.Index(rec, "armed:open")]), func(x string) bool { return !strings.HasPrefix(x, "opener:") }); len(openers) > 1 {
+			r.t.Fatalf("%s successor reached opener before gate was armed: %v", strings.ToUpper(strings.TrimPrefix(openers[1], "opener:")), rec)
+		}
+		heard := r.session().chain[0].id
 		r.k.Free()
 		r.await("the successor's open, held", func() bool { return r.has("held:opened") || r.has("held:sinkret") })
 		r.k.Hold()
@@ -4402,6 +4408,26 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			r.t.Fatal(err)
 		}
 		return heard, r.pauseOrigin()
+	}
+	// adoptPaused starts a rig of mode whose DSD64 successor, of a positive
+	// prefill, has its open held while a Pause holding no device comes, then
+	// lets the open go, its activation check (gAct) and, with align, its
+	// alignment's Pause answer (gAnswer) armed; it answers the rig and the
+	// Pause's origin (B1174).
+	adoptPaused := func(t *testing.T, mode string, align bool) (*b782Rig, uint64) {
+		alts := b782Alts(true, 44100, 88200, 176400, 352800)
+		alts[0].Formats = append(alts[0].Formats, "S32_LE")
+		r, dop := newB782RigWith(t, b782Opts{mode: mode, alts: alts, formats: []uint32{2, 32, 10, 52}}), mode == dsdstate.ModeDoP
+		r.start(func(p PlayerPolicy) bool {
+			return slices.ContainsFunc(p.Tuples, func(n engine.NativePlan) bool {
+				return n.Tuple.BitRate == dsdstate.DSD64 && (n.Tuple.Transport == "dop") == dop && n.Prefill > 0
+			})
+		})
+		_, origin := pausedAtOpen(r, &r.gOpened)
+		r.gAct.Load().arm()
+		r.gAnswer.Load().armed.Store(align)
+		r.gOpened.Load().open()
+		return r, origin
 	}
 	// B1174: the native or DoP successor's open held while a Pause holding no
 	// device comes, then adopted paused, its activation check held, a Play
@@ -4412,18 +4438,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 	// decision: kept, one activation plays it; re-planned, its node closes
 	// unwritten and the fresh occurrence plays.
 	beforePolicy := func(t *testing.T, mode string, align, keep bool) {
-		alts := b782Alts(true, 44100, 88200, 176400, 352800)
-		alts[0].Formats = append(alts[0].Formats, "S32_LE")
-		r, dop := newB782RigWith(t, b782Opts{mode: mode, alts: alts, formats: []uint32{2, 32, 10, 52}}), mode == dsdstate.ModeDoP
-		r.start(func(p PlayerPolicy) bool {
-			return slices.ContainsFunc(p.Tuples, func(n engine.NativePlan) bool {
-				return n.Tuple.BitRate == dsdstate.DSD64 && (n.Tuple.Transport == "dop") == dop && n.Prefill > 0
-			})
-		})
-		pausedAtOpen(r, &r.gOpened)
-		r.gAct.Load().arm()
-		r.gAnswer.Load().armed.Store(align)
-		r.gOpened.Load().open()
+		r, _ := adoptPaused(t, mode, align)
 		if align {
 			r.await("the alignment's Pause answered, held", func() bool { return r.has("held:answer") })
 			if err := r.answer("the Play with the slot empty", r.play()); err != nil || !r.has("bresume:continued:<nil>") {
@@ -4485,11 +4500,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			r.playsFresh(176400)
 			return
 		}
-		r.await("the queue's end", func() bool { s := r.eng.Snapshot(); return s.State() == engine.Stopped && s.LastStop().Reason != "" })
-		if sn, g := r.eng.Snapshot(), r.given(); sn.LastStop().Reason != engine.ReasonEndOfQueue || len(sn.Faults()) != 0 || len(g) != 2 || g[1] == 0 ||
-			r.count(fmt.Sprintf("installed:%d", old)) != 1 || r.count(fmt.Sprintf("audible:%d", old)) != 1 {
-			t.Fatalf("kept: stop %+v, faults %+v, bytes by open %v, records %v; want the old successor activated once, installed and heard once", sn.LastStop(), sn.Faults(), g, r.records())
-		}
+		r.keptEnd(2)
 	}
 	t.Run("successor_resume_before_policy", func(t *testing.T) {
 		for _, c := range []struct {
@@ -4511,39 +4522,80 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 	// alignment's answer was held, that pause's own (70 s); one of another class
 	// than the transport installed last has its own interval from its alignment,
 	// as the owner's deadline does from its installation: native after PCM 30 s
-	// (35 s, the owner 37 s), PCM after native the minute (65 s, the owner 67 s).
-	// Its one release names the Pause and is confirmed through the owner's
-	// deadline, and a Play then plays.
-	releaseDue := func(t *testing.T, r *b782Rig, gate *atomic.Pointer[b782Gate], later bool, due, owner time.Duration) {
+	// (35 s, the owner 37 s), PCM after native the minute (65 s, the owner 67 s),
+	// and from a later pause's own instant (40 s, 70 s). delay holds the
+	// alignment's arm 3 s, both clocks moved: at the writer's STATUS before it
+	// takes it (measure), at the paused writer's poll the later pause's arm
+	// queues behind (queue), or at the sink call's entry (entry); expiry parks
+	// a native writer once it has read its first pause's instant, until the
+	// later pause's alignment is in and that instant's due has passed. Its one
+	// release names the Pause and is confirmed through the owner's deadline,
+	// and a Play then plays.
+	releaseDue := func(t *testing.T, r *b782Rig, gate *atomic.Pointer[b782Gate], later bool, due, owner time.Duration, delay string) {
 		heard, origin := pausedAtOpen(r, gate)
-		at := 5 * time.Second
-		r.now.Store(int64(at))
-		r.k.AdvanceUnwatched(at)
+		var at time.Duration
+		advance := func(d time.Duration) { at += d; r.now.Store(int64(at)); r.k.AdvanceUnwatched(d) }
+		advance(5 * time.Second)
+		if delay == "measure" || delay == "queue" {
+			r.k.Await(t, "the successor's writer waiting", func(v alsapcm.KernelView) bool { return v.Starved })
+		}
+		var parked <-chan struct{}
+		unpark := func() {}
+		switch delay {
+		case "measure", "expiry":
+			parked, unpark = r.k.ParkNextStatus()
+		case "queue":
+			parked, unpark = r.k.ParkNextPoll()
+		case "entry":
+			r.gEntry.Load().arm()
+		}
+		r.parked = append(r.parked, unpark)
+		late := func(what string) { r.waitFor(what, parked); advance(3 * time.Second); unpark() }
 		r.gAnswer.Load().armed.Store(later)
 		gate.Load().open()
+		if delay == "measure" {
+			late("the writer's STATUS before the alignment's arm, parked")
+		} else if delay == "entry" {
+			r.await("the alignment's sink call, held at its entry", func() bool { return r.has("held:entry") })
+			advance(3 * time.Second)
+			r.gEntry.Load().open()
+		}
 		if later {
 			r.await("the alignment's answer, held", func() bool { return r.has("held:answer") })
 			r.resume()
-			r.now.Store(int64(2 * at))
-			r.k.AdvanceUnwatched(at)
+			advance(5 * time.Second)
 			if err := r.eng.Pause(r.ctx); err != nil {
 				t.Fatal(err)
 			}
-			origin, at = r.pauseOrigin(), 2*at
+			origin = r.pauseOrigin()
 			r.gAnswer.Load().open()
+			if delay == "queue" {
+				r.await("the later pause's arm, queued", func() bool { return r.count("cmd:176400:pause") == 2 })
+				late("the paused writer's poll, parked")
+			}
 		}
 		r.await("the successor's installation forwarded", func() bool { return r.has(fmt.Sprintf("current:%d:", r.old.Load())) })
+		if delay == "expiry" {
+			r.waitFor("the native writer, its first pause's instant read, parked", parked)
+			advance(35500*time.Millisecond - at)
+			unpark()
+		}
 		r.barrier(heard)
 		overdue := r.clock.live(owner)
-		r.k.Grant(due - at - 100*time.Millisecond)
-		r.k.Await(t, "the node short of its due instant", func(v alsapcm.KernelView) bool { return !v.Open || v.Starved })
-		if !r.k.View().Open || len(overdue) != 1 {
-			t.Fatalf("adopted node open %v short of its pause's due instant %v, %d owner deadlines at %v: %v", r.k.View().Open, due, len(overdue), owner, r.records())
+		// walk grants the DAC time up to to, in steps of 500 ms while the node is open.
+		walk := func(to time.Duration) {
+			for ; at < to && r.k.View().Open; r.k.Await(t, "the node at its step", func(v alsapcm.KernelView) bool { return !v.Open || v.Starved }) {
+				d := min(500*time.Millisecond, to-at)
+				at += d
+				r.k.Grant(d)
+			}
 		}
-		r.k.Grant(101 * time.Millisecond)
-		r.k.Await(t, "the node at its due instant", func(v alsapcm.KernelView) bool { return !v.Open || v.Starved })
-		if r.k.View().Open {
-			t.Fatalf("adopted node still open at original pause deadline %v: %v", due, r.records())
+		if walk(due - 100*time.Millisecond); !r.k.View().Open || len(overdue) != 1 {
+			t.Fatalf("successor released on the cancelled pause: closed by %v, its pause's due %v; %d owner deadlines at %v: %v", at, due, len(overdue), owner, r.records())
+		}
+		if walk(due); r.k.View().Open {
+			walk(due + 10*time.Second)
+			t.Fatalf("queued PCM alignment extended the pause deadline: open at %v, closed by %v: %v", due, at, r.records())
 		}
 		r.step()
 		r.await("the release confirmed", func() bool { return r.releaseReady(origin) })
@@ -4561,25 +4613,48 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			return s.State() == engine.Stopped && s.LastStop().Reason == engine.ReasonEndOfQueue
 		})
 	}
-	for _, later := range []bool{false, true} {
-		t.Run(map[bool]string{false: "adoption_keeps_release_due", true: "adoption_keeps_a_later_pauses_due"}[later], func(t *testing.T) {
+	for _, c := range []struct {
+		name, delay string
+		later       bool
+	}{{"adoption_keeps_release_due", "", false}, {"adoption_keeps_a_later_pauses_due", "", true}, {"pcm_alignment_delayed_in_writer/first_arm", "measure", false},
+		{"pcm_alignment_delayed_in_writer/rearm", "queue", true}, {"pcm_alignment_delayed_in_writer/before_dispatch", "entry", false}} {
+		t.Run(c.name, func(t *testing.T) {
 			r := newB782Rig(t, dsdstate.ModeConvert, full)
 			r.start(converted(176400))
-			releaseDue(t, r, &r.gSinkRet, later, time.Minute+map[bool]time.Duration{true: 10 * time.Second}[later], time.Minute+engine.ReleaseTimeout)
+			releaseDue(t, r, &r.gSinkRet, c.later, time.Minute+map[bool]time.Duration{true: 10 * time.Second}[c.later], time.Minute+engine.ReleaseTimeout, c.delay)
 		})
 	}
-	t.Run("adoption_across_a_transport_change/pcm_to_native", func(t *testing.T) {
-		r := newB782Rig(t, dsdstate.ModeNative, b782Alts(true, 44100, 88200, 176400), 2, 32, 10, 52)
-		r.start(native)
-		releaseDue(t, r, &r.gOpened, false, 35*time.Second, 30*time.Second+engine.ReleaseTimeout)
-	})
-	t.Run("adoption_across_a_transport_change/native_to_pcm", func(t *testing.T) {
-		r := newB782RigWith(t, b782Opts{mode: dsdstate.ModeNative, alts: b782Alts(true, 44100, 88200, 176400), formats: []uint32{2, 32, 10, 52}, refs: []string{"n", "p"}})
-		r.early = true
-		r.start(native)
-		r.gAct.Load().open()
-		releaseDue(t, r, &r.gSinkRet, false, 65*time.Second, time.Minute+engine.ReleaseTimeout)
-	})
+	// native_to_pcm_opener_order lets the PCM successor reach its opener before
+	// the case looks: its open is held all the same (B1174).
+	for _, c := range []struct {
+		name, delay  string
+		toPCM, later bool
+		due          time.Duration
+	}{
+		{"adoption_across_a_transport_change/pcm_to_native", "", false, false, 35 * time.Second},
+		{"class_change_later_pause/pcm_to_native", "", false, true, 40 * time.Second},
+		{"class_change_later_pause/native_expiry_in_progress", "expiry", false, true, 40 * time.Second},
+		{"adoption_across_a_transport_change/native_to_pcm", "", true, false, 65 * time.Second},
+		{"native_to_pcm_opener_order", "order", true, false, 65 * time.Second},
+		{"class_change_later_pause/native_to_pcm", "", true, true, 70 * time.Second},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if !c.toPCM {
+				r := newB782Rig(t, dsdstate.ModeNative, b782Alts(true, 44100, 88200, 176400), 2, 32, 10, 52)
+				r.start(native)
+				releaseDue(t, r, &r.gOpened, c.later, c.due, 30*time.Second+engine.ReleaseTimeout, c.delay)
+				return
+			}
+			r := newB782RigWith(t, b782Opts{mode: dsdstate.ModeNative, alts: b782Alts(true, 44100, 88200, 176400), formats: []uint32{2, 32, 10, 52}, refs: []string{"n", "p"}})
+			r.early = true
+			r.start(native)
+			r.gAct.Load().open()
+			if c.delay == "order" {
+				r.await("the PCM successor's opener", func() bool { return r.has("opener:pcm") })
+			}
+			releaseDue(t, r, &r.gSinkRet, c.later, c.due, time.Minute+engine.ReleaseTimeout, "")
+		})
+	}
 	// B1174: an adopted native sink's own release reported and confirmed with
 	// its installation held before its current occurrence reaches the owner:
 	// the installation keeps the release, which stays confirmed past the
@@ -4605,6 +4680,147 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		r.barrier(heard)
 		if _, unconfirmed := r.eng.Snapshot().ReleaseUnconfirmed(); unconfirmed || r.count(fmt.Sprintf("devreleased:%d:", r.sess.Load())) != 1 {
 			t.Fatalf("past the deadline: unconfirmed %v, records %v; want the one release, confirmed", unconfirmed, r.records())
+		}
+	})
+	held := func(r *b782Rig) { r.await("the decision, held", func() bool { return r.has("held:activating") }) }
+	// frames is the frames of out's node d of silence takes, rounded up as its sink rounds them.
+	frames := func(out *output, d time.Duration) int64 {
+		rate := int64(out.native.Params().RateHz)
+		return (rate*int64(d) + int64(time.Second) - 1) / int64(time.Second)
+	}
+	// B1174: the decision (adoptPaused) made with the session paused, its
+	// installation held after its last check (gInst); a Play then activates
+	// the successor: one activation, its content heard, the queue's end.
+	for _, mode := range []string{dsdstate.ModeNative, dsdstate.ModeDoP} {
+		t.Run("play_at_paused_install/"+mode, func(t *testing.T) {
+			r, _ := adoptPaused(t, mode, false)
+			r.gInst.Load().arm()
+			held(r)
+			r.gAct.Load().open()
+			r.await("the installation, held after the decision's last check", func() bool { return r.has("held:inst") })
+			played, out := r.play(), r.succOut()
+			r.await("the Resume's answer or the successor's prefill", func() bool { return r.has("bresume:continued:<nil>") || r.given()[1] > 0 })
+			if paused, _ := r.pauseState(); r.given()[1] == 0 {
+				t.Fatalf("Play succeeded with the installed successor still paused: continued %v, session paused %v, sink paused %v, committed %v, bytes on that open 0: %v", r.has("bresume:continued:<nil>"), paused, out.native.Position().Paused, out.native.Committed(), r.records())
+			}
+			r.k.Free()
+			if err := r.answer("the Play", played); err != nil {
+				t.Fatal(err)
+			}
+			r.gInst.Load().open()
+			r.keptEnd(2)
+		})
+	}
+	// B1174: the successor's sink, paused by its alignment, lets its node go
+	// at its own 30 s while its decision is held, the release reported with
+	// its source; or that close is held and a Play comes before it ends. The
+	// Play's answer is the reopen's: reopened, its note sent, or, the device
+	// busy since the close, the busy refusal, the engine paused, and a Play
+	// then reopens.
+	for _, c := range []struct {
+		name        string
+		cross, busy bool
+	}{{"play_after_pending_release/available", false, false}, {"play_after_pending_release/busy", false, true},
+		{"close_crosses_play/available", true, false}, {"close_crosses_play/busy", true, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			r, origin := adoptPaused(t, dsdstate.ModeNative, false)
+			held(r)
+			var entered <-chan struct{}
+			var played <-chan error
+			unpark := func() {}
+			if c.cross {
+				entered, unpark = r.k.ParkNextClose()
+				r.parked = append(r.parked, unpark)
+			}
+			r.now.Store(int64(30 * time.Second))
+			r.k.Grant(30 * time.Second)
+			if c.cross {
+				r.waitFor("the pause's release, its close parked", entered)
+				played = r.play()
+				r.await("the Play's Resume", func() bool { return r.has("bresume:enter") })
+				unpark()
+			}
+			r.k.Await(t, "the successor's node let go", func(v alsapcm.KernelView) bool { return !v.Open })
+			if !c.cross {
+				r.step()
+				r.await("the release, its source the successor", func() bool { return r.has(fmt.Sprintf("relsource:%d", r.old.Load())) && r.releaseReady(origin) })
+				played = r.play()
+				r.await("the Play's Resume", func() bool { return r.has("bresume:enter") })
+			}
+			r.k.Busy(c.busy)
+			r.gAct.Load().open()
+			r.k.Free()
+			err := r.answer("the Play", played)
+			if sn := r.eng.Snapshot(); c.busy {
+				if !errors.Is(err, engine.ErrDeviceBusy) || sn.State() != engine.Paused {
+					t.Fatalf("busy reopen answered Play successfully: %v, %v: %v", err, sn.State(), r.records())
+				}
+				r.k.Busy(false)
+				err = r.answer("the Play once the device is free", r.play())
+			}
+			if how, _ := r.eng.Snapshot().LastResume(); err != nil || how != engine.ResumeReopened || !r.has(fmt.Sprintf("reopened:%d", r.old.Load())) {
+				t.Fatalf("released successor answered %v: %v: %v", how, err, r.records())
+			}
+			r.keptEnd(3)
+		})
+	}
+	// B1174: the short successor installed paused, its content in its ring,
+	// the producer's Finish held at its entry until a Play's activation writes
+	// its prefill, longer than the hardware buffer, and waits on the DAC; or
+	// Finish first, waiting paused, then the Play. Either way one whole
+	// prefill, the content and the tail reach its node, and the queue ends.
+	for _, c := range []struct {
+		mode  string
+		first bool
+	}{{dsdstate.ModeNative, false}, {dsdstate.ModeDoP, false}, {dsdstate.ModeNative, true}, {dsdstate.ModeDoP, true}} {
+		t.Run("installed_paused_short_track_prefill/"+c.mode+map[bool]string{true: "_finish_first"}[c.first], func(t *testing.T) {
+			r, _ := adoptPaused(t, c.mode, false)
+			held(r)
+			out := r.succOut()
+			r.gEntry.Load().arm()
+			r.gAct.Load().open()
+			r.await("the producer's Finish, held at its entry", func() bool { return r.has("held:entry") })
+			if c.first {
+				parked, unpark := r.k.ParkNextPoll()
+				r.parked = append(r.parked, unpark)
+				r.gEntry.Load().open()
+				r.waitFor("the paused writer's wait after Finish's interrupt", parked)
+				unpark()
+			}
+			played := r.play()
+			r.k.Await(t, "the Play's prefill, waiting on the DAC", func(v alsapcm.KernelView) bool {
+				return v.Starved && len(v.OpenAt) == 2 && v.GivenBytes > v.OpenAt[1]
+			})
+			r.gEntry.Load().open()
+			r.k.Free()
+			err := r.answer("the Play", played)
+			if err == nil {
+				r.await("the queue's end", func() bool { s := r.eng.Snapshot(); return s.State() == engine.Stopped && s.LastStop().Reason != "" })
+			}
+			word := int64(out.plan.Tuple.BitRate) / int64(out.native.Params().RateHz)
+			sn, g, want := r.eng.Snapshot(), r.given(), 8*(frames(out, out.plan.Prefill)+(out.native.Position().Submitted+word-1)/word+frames(out, out.plan.Tail))
+			if err != nil || sn.LastStop().Reason != engine.ReasonEndOfQueue || len(sn.Faults()) != 0 || len(g) != 2 || int64(g[1]) != want {
+				t.Fatalf("short-track Finish interrupted first prefill: the Play %v, stop %+v, faults %+v, bytes by open %v, %d wanted on the successor's: %v", err, sn.LastStop(), sn.Faults(), g, want, r.records())
+			}
+		})
+	}
+	// B1174: a Play while the decision is held answers; a Pause then waits for
+	// the decision (awaitDecision), which activates the successor and writes
+	// its whole prefill, and pauses the sink once it is made.
+	t.Run("pause_during_decision", func(t *testing.T) {
+		r, _ := adoptPaused(t, dsdstate.ModeNative, false)
+		held(r)
+		if err := r.answer("the Play with the decision held", r.play()); err != nil || !r.has("bresume:continued:<nil>") {
+			t.Fatalf("the Play with the decision held: %v: %v", err, r.records())
+		}
+		out := r.succOut()
+		r.async("pause", func() error { return r.eng.Pause(r.ctx) })
+		r.await("the Pause, waiting for the decision", func() bool { return r.has(fmt.Sprintf("unjudged:%d", r.old.Load())) })
+		r.gAct.Load().open()
+		r.k.Grant(250 * time.Millisecond)
+		r.await("the Pause's answer", func() bool { return r.has("pause:<nil>") })
+		if p, g := out.native.Position(), r.given(); !p.Paused || int64(g[1]) < 8*frames(out, out.plan.Prefill) || r.eng.Snapshot().State() != engine.Paused {
+			t.Fatalf("the Pause after the decision: sink paused %v, bytes by open %v, %v: %v", p.Paused, g, r.eng.Snapshot().State(), r.records())
 		}
 	})
 }
@@ -4645,6 +4861,8 @@ type b782Rig struct {
 	// classification of a native opener's error (b782ParkErr); gRelAppend a
 	// forwarded release before its record.
 	gWaiting, gInst, gCheck, gClassify, gRelAppend atomic.Pointer[b782Gate]
+	// gEntry holds a sink call at its entry (Seams.SinkCall), before it runs.
+	gEntry atomic.Pointer[b782Gate]
 	// checkHold makes the next native open's check wait at gCheck, then answer
 	// by checkVerdict ("refuse", "panic", or the real check); openErr is the
 	// last native opener's error, resumeErr the last backend Resume's, as the
@@ -4884,6 +5102,7 @@ func (r *b782Rig) seams() *Seams {
 			}
 		},
 		SinkCall: func(context.Context) func(error) {
+			r.hold(&r.gEntry, "entry")
 			return func(err error) {
 				if err == nil {
 					r.hold(&r.gAnswer, "answer")
@@ -4925,6 +5144,8 @@ func (r *b782Rig) note(n Note) {
 		}
 	case NoteReleased:
 		r.hold(&r.gRelEv, "relev")
+	case NoteReopened:
+		r.add(fmt.Sprintf("reopened:%d", n.Occurrence))
 	}
 }
 
@@ -5261,6 +5482,27 @@ func (r *b782Rig) playsFresh(hz int) {
 	}
 }
 
+// keptEnd waits for the queue's end and requires it natural and free of
+// faults, the old successor installed and heard once, the node opened opens
+// times and given content on its last open.
+func (r *b782Rig) keptEnd(opens int) {
+	r.t.Helper()
+	old := r.old.Load()
+	r.await("the queue's end", func() bool { s := r.eng.Snapshot(); return s.State() == engine.Stopped && s.LastStop().Reason != "" })
+	if sn, g := r.eng.Snapshot(), r.given(); sn.LastStop().Reason != engine.ReasonEndOfQueue || len(sn.Faults()) != 0 || len(g) != opens || g[opens-1] == 0 ||
+		r.count(fmt.Sprintf("installed:%d", old)) != 1 || r.count(fmt.Sprintf("audible:%d", old)) != 1 {
+		r.t.Fatalf("kept: stop %+v, faults %+v, bytes by open %v, records %v; want the old successor activated once, installed and heard once", sn.LastStop(), sn.Faults(), g, r.records())
+	}
+}
+
+// succOut is the output the session opened last, the old successor's.
+func (r *b782Rig) succOut() *output {
+	s := r.session()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.outs[len(s.outs)-1]
+}
+
 // fresh is the DSD entry's occurrence the engine prepared after the old
 // one, 0 before it did.
 func (r *b782Rig) fresh() uint64 {
@@ -5349,7 +5591,7 @@ func (r *b782Rig) await(what string, cond func() bool) {
 func (r *b782Rig) gates() []*atomic.Pointer[b782Gate] {
 	return []*atomic.Pointer[b782Gate]{&r.gAct, &r.gPub, &r.gUnj, &r.gStep, &r.gPrep, &r.gRel, &r.gFault,
 		&r.gOpened, &r.gClosed, &r.gSinkRet, &r.gAnswer, &r.gPauseRet, &r.gDrained, &r.gRelEv, &r.gRelNo, &r.gLook,
-		&r.gWaiting, &r.gInst, &r.gCheck, &r.gClassify, &r.gRelAppend}
+		&r.gWaiting, &r.gInst, &r.gCheck, &r.gClassify, &r.gRelAppend, &r.gEntry}
 }
 
 // hold holds the goroutine that reaches slot's gate while it is armed, once,
@@ -5511,6 +5753,7 @@ func (v b782Events) DeviceReleasedFrom(s engine.SessionID, origin uint64, source
 		v.Events.DeviceReleased(s)
 	}
 	v.r.hold(&v.r.gRelAppend, "relappend")
+	v.r.add(fmt.Sprintf("relsource:%d", source))
 	v.r.add(fmt.Sprintf("devreleased:%d:%d", s, origin))
 }
 

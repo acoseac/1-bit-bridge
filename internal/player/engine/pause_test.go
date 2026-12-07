@@ -265,6 +265,73 @@ func TestDeviceReleasedBeforePauseReply(t *testing.T) {
 			}
 		})
 	}
+	// B1174: a native successor b installed while a Pause's answer is pending
+	// holds the device: a release of a's sink or of none, reported before b's
+	// installation or after it, during the answer or once paused, confirms
+	// nothing of b's; b's own release before its installation stands.
+	for _, c := range []struct {
+		name          string
+		src           int // the release's source: 0 none, 1 a, 2 b
+		late, pending bool
+	}{{"install_during_pause_reply/other_source", 1, false, true}, {"install_during_pause_reply/zero_source", 0, false, true},
+		{"install_during_pause_reply/own_source", 2, false, true}, {"late_A/pending", 1, true, true}, {"late_A/paused", 1, true, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			h := startHarness(t)
+			_, s := h.playing(0, "a", "b")
+			b := s.prepared(s.first.ID, 1).ID
+			h.waitApplied("handled call prepare", 0)
+			var origin atomic.Uint64
+			held, stored := newGate(), make(chan struct{})
+			h.be.script(func() {
+				h.be.onPause = func(ctx context.Context, _ *fakeSession) error {
+					origin.Store(PauseOrigin(ctx))
+					close(stored)
+					return held.wait(ctx, h.be, false)
+				}
+			})
+			send := func(op string, f func()) { m := h.appliedMark(); f(); h.waitApplied(op, m) }
+			install := func(o OccurrenceID, p *NativePlan) func() {
+				return func() {
+					send("handled current occurrence", func() { s.ev.(CurrentOccurrenceEvents).CurrentOccurrence(s.id, o, p) })
+				}
+			}
+			release := func() {
+				send("handled device released", func() {
+					s.ev.(ReleaseOriginEvents).DeviceReleasedFrom(s.id, origin.Load(), []OccurrenceID{0, s.first.ID, b}[c.src])
+				})
+			}
+			install(s.first.ID, nil)()
+			pause := async(func() error { return h.eng.Pause(bg) })
+			select {
+			case <-stored:
+			case <-time.After(*watchdog):
+				t.Fatal("the pause's hook stored no origin")
+			}
+			first, second := release, install(b, &NativePlan{})
+			if c.late {
+				first, second = second, first
+			}
+			if first(); c.pending {
+				second()
+			}
+			held.open()
+			h.must("pause", h.result("pause", pause))
+			if !c.pending {
+				second()
+			}
+			h.clk.Advance(30*time.Second + ReleaseTimeout)
+			send("handled position", func() { s.ev.Position(s.id, Position{}) })
+			sn, kept, red := h.snap(), c.src == 2, "Pause reply credited an earlier release to the installed sink"
+			if kept {
+				red = "installation lost its own sink's early release"
+			} else if c.late {
+				red = "late A release confirmed B"
+			}
+			if _, overdue := sn.ReleaseUnconfirmed(); origin.Load() == 0 || sn.State() != Paused || sn.DeviceReleased() != kept || overdue == kept {
+				t.Fatalf("%s: origin %d, %s, released %v, unconfirmed %v past 32 s; want paused, released %v", red, origin.Load(), sn.State(), sn.DeviceReleased(), overdue, kept)
+			}
+		})
+	}
 	t.Run("a failed resume keeps its pause's origin", func(t *testing.T) {
 		h := startHarness(t)
 		_, s := h.playing(0, "a")
