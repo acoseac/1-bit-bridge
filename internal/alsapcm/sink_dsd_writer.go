@@ -250,7 +250,7 @@ func (s *DSDSink) activateNative(r *nativeRequest) error {
 		return e
 	}
 	s.mu.Lock()
-	if ctx.Err() != nil || s.life.Err() != nil || s.revoked || s.releasing || (s.paused && (!r.resume || r.pauseEpoch != s.pauseEpoch)) {
+	if ctx.Err() != nil || s.life.Err() != nil || s.revoked || s.withheld || s.releasing || (s.paused && (!r.resume || r.pauseEpoch != s.pauseEpoch)) {
 		s.mu.Unlock()
 		if reopened {
 			if ce := s.closeNative(); ce != nil {

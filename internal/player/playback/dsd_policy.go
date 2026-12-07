@@ -969,6 +969,10 @@ func (s *session) judgeDSDStep(next *dsdSet) (revoke []string, replan []*occ, re
 		}
 		if j.stale {
 			o.stale = true
+			// Its own sink inert, granted with its claim clear: no Resume activates it, in flight or after (B1174).
+			if out := o.out; !o.claimed && out != nil && out.native != nil && out.occurrence == o.id && out.native.Withhold() {
+				out.granted = false
+			}
 		}
 		if activating(o, j) && o.out.native != nil {
 			o.out.native.Revoke()

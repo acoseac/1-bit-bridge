@@ -121,6 +121,7 @@ type DSDSink struct {
 	released          bool
 	expiring          bool // Releasing
 	revoked           bool
+	withheld          bool // Withhold
 	committed         bool
 	finishing         bool
 	releasing         bool
@@ -1285,7 +1286,7 @@ func (s *DSDSink) ActivatePaused(ctx context.Context) error {
 		s.mu.Unlock()
 		return s.Resume(ctx)
 	}
-	if !s.paused || s.releasing || s.revoked || s.err != nil || s.activation != nil {
+	if !s.paused || s.releasing || s.revoked || s.withheld || s.err != nil || s.activation != nil {
 		e := s.fenced("native activation", ErrActivationFenced)
 		s.mu.Unlock()
 		return s.settled(refusedAnswer("native activation", e))
@@ -1295,6 +1296,15 @@ func (s *DSDSink) ActivatePaused(ctx context.Context) error {
 	s.interrupt()
 	s.mu.Unlock()
 	return s.await(ctx, r)
+}
+
+// Withhold refuses, from now on, every activation of a sink never activated, one asked and not yet begun
+// included, keeping its frames for a cut, and answers whether it was never activated (B1174).
+func (s *DSDSink) Withhold() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.withheld = s.generation == 0
+	return s.withheld
 }
 
 // CleanupResult reports only failures to relinquish the device. Done must close

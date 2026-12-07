@@ -1704,6 +1704,11 @@ sinks:
 		if errors.Is(err, errReleased) {
 			return 0, errReleased
 		}
+		if l.lock(); errors.Is(err, alsapcm.ErrActivationFenced) && !out.granted {
+			l.unlock()
+			continue // withheld as it went (judgeDSDStep): the next turn plays the session on
+		}
+		l.unlock()
 		if err == nil {
 			l.lock()
 			if s.ctx.Err() != nil || s.releasedLocked() {

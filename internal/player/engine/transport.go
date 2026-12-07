@@ -1569,7 +1569,7 @@ func (e *Engine) onFinished(id SessionID) {
 	if s == nil {
 		return
 	}
-	if next := e.following(e.o.selected); s.noMore && next != 0 {
+	if next := e.following(e.o.selected); (s.noMore || s.succCall != nil) && next != 0 { // a Prepare or Cut under way took none (B1174)
 		e.selectEntry(next)
 		e.releaseSession(s, IntentPlay, StopInfo{})
 		return
