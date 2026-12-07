@@ -445,7 +445,34 @@ func TestScriptedHdiutilRefusesMalformedCommands(t *testing.T) {
 	}
 }
 
-// scriptedHdiutil answers one call of the scripted hdiutil and returns its
+// TestTheScriptedHdiutilAnswersItsThreeForms: attach, info, then detach by the
+// mount path, the paths holding spaces: each exits 0, the attach's plist names
+// its mount point, each counter moves once and calls records them in order.
+func TestTheScriptedHdiutilAnswersItsThreeForms(t *testing.T) {
+	state := t.TempDir()
+	mount, calls := filepath.Join(state, "mount point"), ""
+	for _, args := range [][]string{{"attach", "-plist", "-nobrowse", "-noautoopen", "-noverify", "-mountpoint", mount, filepath.Join(state, "disk image.dmg")},
+		{"info", "-plist"}, {"detach", "-force", mount}} {
+		if err := os.WriteFile(filepath.Join(state, args[0]), []byte(cmp.Or(map[string]string{"info": "mine"}[args[0]], "0")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command(os.Args[0], append([]string{"-test.run=^TestHdiutilHelperProcess$", "--", hdiutilRole, "script", state}, args...)...).Output()
+		count, _ := os.ReadFile(filepath.Join(state, args[0]+".count"))
+		if calls += strings.Join(args, " ") + "\n"; err != nil || string(count) != "1" || args[0] == "attach" && !strings.Contains(string(out), "<string>"+html.EscapeString(mount)+"</string>") {
+			t.Errorf("%s = %v, its counter %q:\n%s", args[0], err, count, out)
+		}
+	}
+	if got, _ := os.ReadFile(filepath.Join(state, "calls")); string(got) != calls {
+		t.Errorf("the calls %q, want %q", got, calls)
+	}
+}
+
+// scriptedForms is each call the scripted hdiutil answers, as the helpers make
+// it (nested_roots_mount_test.go), "" standing for a path: any but an empty one.
+var scriptedForms = map[string][]string{"info": {"info", "-plist"}, "detach": {"detach", "-force", ""},
+	"attach": {"attach", "-plist", "-nobrowse", "-noautoopen", "-noverify", "-mountpoint", "", ""}}
+
+// scriptedHdiutil answers one call of the scripted hdiutil, refusing one outside scriptedForms before any write, and returns its
 // exit status. It appends the call's arguments to the state folder's calls
 // file, answering each with its subcommand's next planned answer: a status, its exit status (an
 // attach's 0 printing scriptedAttachPlist, slices with no whole disk; info a non-zero one alone),
@@ -453,6 +480,13 @@ func TestScriptedHdiutilRefusesMalformedCommands(t *testing.T) {
 func scriptedHdiutil(state string, args []string) int {
 	if !filepath.IsAbs(state) || len(args) == 0 {
 		fmt.Fprintln(os.Stderr, "no absolute state folder, or no subcommand")
+		return 2
+	}
+	if form, ok := scriptedForms[args[0]]; !ok {
+		fmt.Fprintf(os.Stderr, "unknown scripted subcommand %q\n", args[0])
+		return 2
+	} else if !slices.EqualFunc(args, form, func(a, f string) bool { return a != "" && (a == f || f == "") }) {
+		fmt.Fprintf(os.Stderr, "invalid scripted %s operands %q\n", args[0], args[1:])
 		return 2
 	}
 	calls, err := os.OpenFile(filepath.Join(state, "calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
@@ -469,7 +503,7 @@ func scriptedHdiutil(state string, args []string) int {
 	sub := args[0]
 	plan, err := os.ReadFile(filepath.Join(state, sub))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintf(os.Stderr, "no plan for scripted %s: %v\n", sub, err)
 		return 2
 	}
 	counter := filepath.Join(state, sub+".count")
