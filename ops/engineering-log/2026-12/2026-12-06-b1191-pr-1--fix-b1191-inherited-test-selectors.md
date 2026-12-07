@@ -37,3 +37,31 @@ marker), each package's probe pointed at a target no test has (the named result)
 empty path taken (`.-open.lock` in the working directory).
 
 Native here: Linux amd64. The Darwin scripted-image owner and the Windows leaf compile here; they run on CI.
+
+### Round 2
+
+Two defects, each reproduced on Linux amd64 with Go 1.27.3 before its fix. Under `-cover` a helper child prints its
+named verdict and `PASS`, then `coverage: …`, and `requireNamed` wanted `PASS` last: at caaeefe1 both `exclusive`
+probes passed plain under `-race` and failed under `-race -cover` at `requireNamed`, each child exiting 0 with its
+fixture intact (`coverage: 0.1% of statements` in internal/backup, `0.0%` in internal/manifest). And the scripted
+hdiutil recorded a call before asking whether the image helpers make it: on e37454e1, which adds
+`TestScriptedHdiutilRefusesMalformedCommands`, all eight rows (`bogus`; `info -plist extra`; attach with `-verify`, an
+empty mount point, no image or an empty image; `detach -force` with an empty target or an extra operand) failed first
+at `decoy/calls`, holding the row's argv. Seven children exited 2 on the missing plan; `info -plist extra` moved
+`info.count` to 1 and exited 0 with a plist.
+
+`namedVerdict` (c1afa7a8) requires exit 0 and, with CRLF read as LF, the target's verdict line followed by `PASS`
+alone or by `PASS` and one coverage line; a table in each package holds it to a helper's captured output, plain and
+covered, and to the endings it refuses. `scriptedForms` (a6da3cbb) is the three calls `nested_roots_mount_test.go`
+makes, matched by arity and literal flags, any nonempty path, before `calls` is opened: `unknown scripted
+subcommand` or `invalid scripted <subcommand> operands`, exit 2, and a missing plan names its subcommand.
+`TestTheScriptedHdiutilAnswersItsThreeForms` runs attach, info and detach by the mount path, the paths holding spaces.
+On a6da3cbb every leaf passes, and both `exclusive` probes and `busy_seal` pass under `-race -cover` too.
+
+Controls, each in a fresh `git archive` export of a6da3cbb, predicted first, all as predicted: the old `PASS` suffix
+check in one package's `requireNamed` turned that package's `exclusive` probe red under `-race -cover`, the child's
+named SKIP and coverage line in the failure, and left the other package's green; the form check removed turned
+`unknown_subcommand` and `info_extra_operand` red first at `decoy/calls`; attach's check bypassed alone turned its
+four rows red and detach's its two, each first at `decoy/calls`, the children exiting 2 on the missing plan. The
+unmodified export passed every one of those runs. The Darwin scripted-image tests and the Windows leaves compile here
+(`go vet` for darwin/arm64 and windows/amd64) and run on CI.
