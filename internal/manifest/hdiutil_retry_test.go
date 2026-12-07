@@ -470,7 +470,7 @@ func TestTheScriptedHdiutilAnswersItsThreeForms(t *testing.T) {
 }
 
 // scriptedForms is each call the scripted hdiutil answers, as the helpers make
-// it (nested_roots_mount_test.go), "" standing for a path: any but an empty one.
+// it (nested_roots_mount_test.go), "" standing for a path: an absolute one.
 var scriptedForms = map[string][]string{"info": {"info", "-plist"}, "detach": {"detach", "-force", ""},
 	"attach": {"attach", "-plist", "-nobrowse", "-noautoopen", "-noverify", "-mountpoint", "", ""}}
 
@@ -487,7 +487,7 @@ func scriptedHdiutil(state string, args []string) int {
 	if form, ok := scriptedForms[args[0]]; !ok {
 		fmt.Fprintf(os.Stderr, "unknown scripted subcommand %q\n", args[0])
 		return 2
-	} else if !slices.EqualFunc(args, form, func(a, f string) bool { return a != "" && (a == f || f == "") }) {
+	} else if !slices.EqualFunc(args, form, func(a, f string) bool { return f == "" && filepath.IsAbs(a) || f != "" && a == f }) {
 		fmt.Fprintf(os.Stderr, "invalid scripted %s operands %q\n", args[0], args[1:])
 		return 2
 	}
