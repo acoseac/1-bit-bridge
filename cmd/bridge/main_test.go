@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -319,6 +320,93 @@ func TestTLSPathsUseEffectiveDataDir(t *testing.T) {
 	}
 	if cert, key := resolveCertPaths(cfg); cert != filepath.Join(data, "server.crt") || key != filepath.Join(data, "server.key") {
 		t.Errorf("serve's pair is %s and %s, want server.crt and server.key in %s", cert, key, data)
+	}
+}
+
+// TestServeTLSPathEnvironment: serve and its settings check refuse a nonempty
+// BRIDGE_TLS_CERT_PATH or BRIDGE_TLS_KEY_PATH that resolves, as Load resolves
+// the file's paths and with no link followed, to another path than the pair
+// serve would use, the cert's first, before anything is written; one naming
+// that pair, an empty one and none pass (backlog B1183's round 2). A value's
+// $dir is the config file's directory, $data the data dir in effect.
+func TestServeTLSPathEnvironment(t *testing.T) {
+	const pair = "tlsCertPath: pair/configured.crt\ntlsKeyPath: pair/configured.key\n"
+	type env = map[string]string
+	rows := []struct {
+		name, yaml      string
+		dataEnv, linked bool
+		env             env
+		refused         string // the variable the refusal names, or "" where both pass
+	}{
+		{"both_decoys", "", true, false, env{"BRIDGE_TLS_CERT_PATH": "$dir/decoy.crt", "BRIDGE_TLS_KEY_PATH": "$dir/decoy.key"}, "BRIDGE_TLS_CERT_PATH"},
+		{"cert_only", "", false, false, env{"BRIDGE_TLS_CERT_PATH": "$dir/decoy.crt"}, "BRIDGE_TLS_CERT_PATH"},
+		{"key_only", "", false, false, env{"BRIDGE_TLS_CERT_PATH": "", "BRIDGE_TLS_KEY_PATH": "$dir/decoy.key"}, "BRIDGE_TLS_KEY_PATH"},
+		{"whitespace_decoy", "", false, false, env{"BRIDGE_TLS_CERT_PATH": " "}, "BRIDGE_TLS_CERT_PATH"},
+		{"yaml_pair_key_differs", pair, false, false, env{"BRIDGE_TLS_CERT_PATH": "$dir/pair/configured.crt", "BRIDGE_TLS_KEY_PATH": "$dir/pair/decoy.key"}, "BRIDGE_TLS_KEY_PATH"},
+		{"both_match_yaml", pair, false, false, env{"BRIDGE_TLS_CERT_PATH": "$dir/pair/configured.crt", "BRIDGE_TLS_KEY_PATH": "pair/configured.key"}, ""},
+		{"cert_matches_alone", pair, false, false, env{"BRIDGE_TLS_CERT_PATH": "$dir/pair/configured.crt"}, ""},
+		{"key_matches_alone", pair, false, false, env{"BRIDGE_TLS_KEY_PATH": "$dir/pair/configured.key"}, ""},
+		{"empty_names", "", false, false, env{"BRIDGE_TLS_CERT_PATH": "", "BRIDGE_TLS_KEY_PATH": ""}, ""},
+		{"both_match_defaults", "", true, false, env{"BRIDGE_TLS_CERT_PATH": "$data/server.crt", "BRIDGE_TLS_KEY_PATH": "$data/server.key"}, ""},
+		{"linked_relative", pair, false, true, env{"BRIDGE_TLS_CERT_PATH": "./pair/../pair/configured.crt"}, ""},
+		{"linked_absolute_counterpart", pair, false, true, env{"BRIDGE_TLS_CERT_PATH": "$dir/pair/configured.crt"}, "BRIDGE_TLS_CERT_PATH"},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, data := checkedSettings(t, tc.yaml)
+			dir := filepath.Dir(cfg)
+			if tc.dataEnv {
+				data = filepath.Join(dir, "effective")
+				t.Setenv("BRIDGE_DATA_DIR", data)
+			}
+			if tc.linked {
+				// The config's name through a link to its directory: Load
+				// resolves the pair beside the name, never where the link leads.
+				if runtime.GOOS == "windows" {
+					t.Skip("the linked-config fixture is Unix's")
+				}
+				link := filepath.Join(t.TempDir(), "linked")
+				if err := os.Symlink(dir, link); err != nil {
+					t.Fatal(err)
+				}
+				cfg = filepath.Join(link, "bridge.yaml")
+			}
+			for name, v := range tc.env {
+				t.Setenv(name, os.Expand(v, func(k string) string { return env{"dir": dir, "data": data}[k] }))
+			}
+			before := readFileBytes(t, cfg)
+			code, stdout, stderr := runSettingsCheck(cfg)
+			if tc.refused == "" {
+				if code != 0 || stderr != "" {
+					t.Errorf("check = %d, stderr %q; want 0 and no refusal", code, stderr)
+				}
+				requireCheckWroteNothing(t, cfg, before, data)
+				return
+			}
+			reason := tc.refused + " differs from the TLS path serve would use. Set tlsCertPath and tlsKeyPath together in bridge.yaml and remove the conflicting variable."
+			if code != 78 || stdout != "" || stderr != "config refused: "+reason+"\n" {
+				t.Errorf("check = %d, stdout %q, stderr %q; want 78 and the one refusal %q", code, stdout, stderr, reason)
+			}
+			requireCheckWroteNothing(t, cfg, before, data)
+			var out, errs bytes.Buffer
+			if code := runServe(t.Context(), serveOpts{configPath: cfg, rootsCheck: rootsTripwire(t)}, &out, &errs); code != 2 {
+				t.Errorf("serve = %d, want 2; stderr=%s", code, errs.String())
+			}
+			if line, _, _ := strings.Cut(errs.String(), "\n"); line != "config: "+reason {
+				t.Errorf("serve's first line %q, want %q", line, "config: "+reason)
+			}
+			requireCheckWroteNothing(t, cfg, before, data)
+		})
+	}
+}
+
+// rootsTripwire stands in for serve's check of its library roots, the step
+// right after its refusals from the config alone: a serve that reaches it went
+// past them, and the test ends there.
+func rootsTripwire(t *testing.T) func(*config.Config) []*config.LibraryRootError {
+	return func(*config.Config) []*config.LibraryRootError {
+		t.Fatal("serve went past its refusals from the config alone to its roots check")
+		return nil
 	}
 }
 
