@@ -328,8 +328,7 @@ func (s *DSDSink) FinishingForTest() bool { s.mu.Lock(); defer s.mu.Unlock(); re
 // HoldProducerForTest holds the producer side Finish, WriteDSD and Cut take, until release.
 func (s *DSDSink) HoldProducerForTest() (release func()) {
 	s.producer.Lock()
-	var once sync.Once
-	return func() { once.Do(s.producer.Unlock) }
+	return sync.OnceFunc(s.producer.Unlock)
 }
 
 // ParkNextWrite parks the next WRITEI_FRAMES inside the kernel call until

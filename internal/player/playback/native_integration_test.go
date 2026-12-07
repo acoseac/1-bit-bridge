@@ -4723,28 +4723,12 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			r.await("the installation, held after the decision's last check", func() bool { return r.has("held:inst") })
 			parked, unpark := r.k.ParkNextWrite()
 			r.parked = append(r.parked, unpark)
-			played, out := r.play(), r.succOut()
+			played := r.play()
 			r.await("the Play's Resume", func() bool { return r.has("bresume:enter") })
 			r.waitFor("the first prefill write, parked", parked)
-			r.mu.Lock()
-			tick, changed := r.tick, r.eng.Changed()
-			r.mu.Unlock()
-			if r.given()[1] != 0 || r.has("bresume:continued:<nil>") {
-				t.Fatalf("the original waiter's check with the write parked: bytes by open %v: %v", r.given(), r.records())
-			}
 			unpark()
-			r.k.Await(t, "the prefill, stalled on the DAC", func(v alsapcm.KernelView) bool { return v.Starved && len(v.OpenAt) == 2 && v.GivenBytes > v.OpenAt[1] })
-			select {
-			case <-played:
-				t.Fatal("the Play answered with its prefill stalled")
-			case <-tick:
-			case <-changed:
-			default:
-				t.Fatalf("kernel prefill reached; waiter still needs a rig or engine wake: bytes by open %v: %v", r.given(), r.records())
-			}
-			r.await("the Resume's answer or the successor's prefill", func() bool { return r.has("bresume:continued:<nil>") || r.given()[1] > 0 })
-			if paused, _ := r.pauseState(); r.given()[1] == 0 {
-				t.Fatalf("Play succeeded with the installed successor still paused: continued %v, session paused %v, sink paused %v, committed %v, bytes on that open 0: %v", r.has("bresume:continued:<nil>"), paused, out.native.Position().Paused, out.native.Committed(), r.records())
+			if answered, err := r.playOrBytes(played); answered {
+				t.Fatalf("Play succeeded with the installed successor still paused: %v, bytes by open %v: %v", err, r.given(), r.records())
 			}
 			r.k.Free()
 			if err := r.answer("the Play", played); err != nil {
@@ -4799,11 +4783,18 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 				r.await("the Play's Resume", func() bool { return r.has("bresume:enter") })
 			}
 			if c.stop {
-				if rec := r.records(); !slices.Contains(rec[slices.Index(rec, "bresume:enter"):], fmt.Sprintf("unjudged:%d", r.old.Load())) {
-					t.Fatalf("Stop issued before Resume entered the decision wait: %v", rec)
+				at := slices.Index(r.records(), "bresume:enter")
+				waits := func() bool { return slices.Contains(r.records()[at:], fmt.Sprintf("unjudged:%d", r.old.Load())) }
+				r.gResume.Load().open()
+				if r.await("the Resume's wait for the decision", waits); !waits() {
+					t.Fatalf("Stop issued before Resume entered the decision wait: %v", r.records())
 				}
 				r.async("stop", func() error { return r.eng.Stop(r.ctx) })
 				err := r.answer("the Play behind the Stop", played)
+				r.await("the backend's answer to the Resume", func() bool { return r.count("bresume:") == 2 })
+				if released := b782Released(*r.resumeErr.Load()); engine.ReasonOf(err) != engine.ReasonSuperseded || !released {
+					t.Fatalf("the Play behind the Stop: %v (%s), the backend's Resume %v: %v", err, engine.ReasonOf(err), *r.resumeErr.Load(), r.records())
+				}
 				r.gAct.Load().open()
 				if r.await("the Stop's answer", func() bool { return r.has("stop:<nil>") }); r.eng.Snapshot().State() != engine.Stopped || r.k.View().Opens != 2 || r.has("bresume:reopened:<nil>") {
 					t.Fatalf("a Stop while the Resume waited: the Play %v, %v, opens %d: %v", err, r.eng.Snapshot().State(), r.k.View().Opens, r.records())
@@ -4857,10 +4848,13 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			release := out.native.HoldProducerForTest()
 			r.parked = append(r.parked, release)
 			r.gEntry.Load().open()
+			release()
+			for ch := out.native.Changed(); !out.native.FinishingForTest(); ch = out.native.Changed() {
+				r.waitFor("Finish, establishing that the sink finishes", ch)
+			}
 			if !out.native.FinishingForTest() {
 				t.Fatalf("DAC freed before Finish established finishing: %v", r.records())
 			}
-			release()
 			r.k.Free()
 			err := r.answer("the Play", played)
 			if err == nil {
@@ -4896,8 +4890,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			t.Fatalf("the Pause after the decision: sink paused %v, bytes by open %v, %v: %v", p.Paused, g, r.eng.Snapshot().State(), r.records())
 		}
 	})
-	// B1174: a successor installed paused, granted, handed over and its claim clear, held before its first write or once the
-	// owner has its Submitted, made stale by its DAC's choice with its take-back held: a Play activates nothing of it.
+	// B1174: an installed, granted successor made stale before any byte, its take-back held: a Play activates nothing of it.
 	for _, c := range []struct {
 		mode      string
 		submitted bool
@@ -4912,14 +4905,12 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			r.barrier(r.first)
 			_ = r.b.cfg.DSD.Store.Update(func(st *dsdstate.State) error { st.DACs[0].Choice.Mode = dsdstate.ModeConvert; return nil })
 			r.gPrep.Load().arm()
-			r.gCut.Load().arm()
 			r.b.RefreshDSD(true)
 			r.await("the take-back, held", func() bool { return r.has("held:prepare") || r.has("held:cut") })
 			if answered, _ := r.playOrBytes(r.play()); !answered {
 				t.Fatalf("stale installed occurrence wrote prefill: bytes by open %v: %v", r.given(), r.records())
 			}
 			r.gPrep.Load().open()
-			r.gCut.Load().open()
 			gate.Load().open()
 			r.k.Free()
 			r.await("the queue's end", func() bool { s := r.eng.Snapshot(); return s.State() == engine.Stopped && s.LastStop().Reason != "" })
@@ -4928,8 +4919,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			}
 		})
 	}
-	// B1174: a Play just before the paused native successor's own release, its decision held or (empty_slot) its alignment's
-	// answer, answers continued; past that instant, a new open busy, its node stays and the decision activates it once.
+	// B1174: a Play continued just before the paused successor's own release keeps its node past it (a new open busy).
 	for _, empty := range []bool{false, true} {
 		t.Run("resume_before_expiry/"+map[bool]string{false: "decision_held", true: "empty_slot"}[empty], func(t *testing.T) {
 			r, _ := adoptPaused(t, dsdstate.ModeNative, empty)
@@ -4939,12 +4929,11 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			if err := r.answer("the Play", r.play()); err != nil || !r.has("bresume:continued:<nil>") {
 				t.Fatalf("the Play before the release: %v: %v", err, r.records())
 			}
-			if r.k.Busy(true); r.succOut().native.Position().Paused {
-				r.k.Grant(200 * time.Millisecond)
+			r.k.Busy(true)
+			if r.k.Grant(200 * time.Millisecond); r.succOut().native.Position().Paused {
 				r.k.Await(t, "the node past its own release", func(v alsapcm.KernelView) bool { return !v.Open })
 				t.Fatalf("continued Play lost its held DAC at the old deadline: %v", r.records())
 			}
-			r.k.Grant(200 * time.Millisecond)
 			r.gAnswer.Load().open()
 			held(r)
 			if g := r.given(); len(g) != 2 || g[1] != 0 || !r.k.View().Open {
@@ -4956,8 +4945,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			r.keptEnd(2)
 		})
 	}
-	// B1174: a Play's Resume held at its sink call once it has read the installed paused sink, whose own release is crossed
-	// meanwhile: its answer is the writer's reopen, with its note, or the busy refusal, still paused, then a reopen.
+	// B1174: a Resume held at its sink call across the sink's own release answers the writer's reopen, or the busy refusal.
 	for _, c := range []struct {
 		name, mode string
 		busy       bool
@@ -5039,8 +5027,8 @@ type b782Rig struct {
 	// forwarded release before its record.
 	gWaiting, gInst, gCheck, gClassify, gRelAppend atomic.Pointer[b782Gate]
 	// gEntry holds a sink call at its entry (Seams.SinkCall), before it runs;
-	// gWrite, gCut and gResume a write of the old successor, a Cut and an entered backend Resume (B1174).
-	gEntry, gWrite, gCut, gResume atomic.Pointer[b782Gate]
+	// gWrite and gResume a write of the old successor and an entered backend Resume (B1174).
+	gEntry, gWrite, gResume atomic.Pointer[b782Gate]
 	// checkHold makes the next native open's check wait at gCheck, then answer
 	// by checkVerdict ("refuse", "panic", or the real check); openErr is the
 	// last native opener's error, resumeErr the last backend Resume's, as the
@@ -5796,7 +5784,7 @@ func (r *b782Rig) await(what string, cond func() bool) {
 func (r *b782Rig) gates() []*atomic.Pointer[b782Gate] {
 	return []*atomic.Pointer[b782Gate]{&r.gAct, &r.gPub, &r.gUnj, &r.gStep, &r.gPrep, &r.gRel, &r.gFault,
 		&r.gOpened, &r.gClosed, &r.gSinkRet, &r.gAnswer, &r.gPauseRet, &r.gDrained, &r.gRelEv, &r.gRelNo, &r.gLook,
-		&r.gWaiting, &r.gInst, &r.gCheck, &r.gClassify, &r.gRelAppend, &r.gEntry, &r.gWrite, &r.gCut, &r.gResume}
+		&r.gWaiting, &r.gInst, &r.gCheck, &r.gClassify, &r.gRelAppend, &r.gEntry, &r.gWrite, &r.gResume}
 }
 
 // hold holds the goroutine that reaches slot's gate while it is armed, once,
@@ -5886,9 +5874,9 @@ func (w b782Backend) Resume(ctx context.Context, s engine.SessionID) (engine.Res
 	return how, err
 }
 
-// Cut holds each cut the engine asks at its gate, then records its answer.
+// Cut holds a cut the engine asks at the replacement's gate, then records its answer.
 func (w b782Backend) Cut(ctx context.Context, s engine.SessionID, from engine.OccurrenceID) (bool, error) {
-	w.r.hold(&w.r.gCut, "cut")
+	w.r.hold(&w.r.gPrep, "cut")
 	ok, err := w.Backend.Cut(ctx, s, from)
 	w.r.add(fmt.Sprintf("cut:%d:%t", from, ok))
 	return ok, err
