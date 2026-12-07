@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -15,6 +16,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,28 +31,29 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/version"
 )
 
-// backupLockHelperEnv names the database whose lifetime lock the helper
-// process holds exclusively, as a restore in another process would;
-// backupLockHelperOpenEnv makes it open the store instead, as a command that
-// has the database open does; and backupLockHelperMakeEnv makes it, holding
-// the lock, make the database's directory and the database in it first, as a
-// restore into a data dir not there yet does.
-const (
-	backupLockHelperEnv     = "BRIDGE_BACKUP_STORE_LOCK_HELPER"
-	backupLockHelperOpenEnv = "BRIDGE_BACKUP_STORE_LOCK_OPEN"
-	backupLockHelperMakeEnv = "BRIDGE_BACKUP_STORE_LOCK_MAKE"
-)
+// backupLockRole, the first operand after the flags, makes
+// TestBackupStoreLockHelperProcess the helper; its mode and the database's
+// absolute path follow. Mode exclusive holds the database's lifetime lock
+// exclusively, as a restore in another process would; open opens the store,
+// as a command that has the database open does; make, holding the lock, makes
+// the database's directory and the database in it first, as a restore into a
+// data dir not there yet does. Nothing in the environment selects it (B1185).
+const backupLockRole = "backup-store-lock-helper"
 
 // TestBackupStoreLockHelperProcess is the second process the store
-// exclusion's tests hold the lock in; it skips unless its environment names
-// a database. It says "ready" once it holds the lock, and lets go when its
-// stdin ends.
+// exclusion's tests hold the lock in; it skips without its role, and refuses
+// operands it does not take before it touches anything. It says "ready" once
+// it holds the lock, and lets go when its stdin ends.
 func TestBackupStoreLockHelperProcess(t *testing.T) {
-	path := os.Getenv(backupLockHelperEnv)
-	if path == "" {
+	args := flag.Args()
+	if len(args) == 0 || args[0] != backupLockRole {
 		t.Skip("the store exclusion's helper process: run by its tests alone")
 	}
-	if os.Getenv(backupLockHelperOpenEnv) != "" {
+	if len(args) != 3 || !slices.Contains([]string{"exclusive", "open", "make"}, args[1]) || !filepath.IsAbs(args[2]) {
+		t.Fatalf("the helper takes a mode (exclusive, open or make) and a database's absolute path, not %q", args[1:])
+	}
+	path := args[2]
+	if args[1] == "open" {
 		s, err := manifest.OpenStore(path)
 		if err != nil {
 			fmt.Printf("refused %v\n", err)
@@ -60,7 +64,7 @@ func TestBackupStoreLockHelperProcess(t *testing.T) {
 		_ = s.Close()
 		os.Exit(0)
 	}
-	making := os.Getenv(backupLockHelperMakeEnv) != ""
+	making := args[1] == "make"
 	if making {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			fmt.Printf("refused %v\n", err)
@@ -91,13 +95,14 @@ func TestBackupStoreLockHelperProcess(t *testing.T) {
 	os.Exit(0)
 }
 
-// restoreInAnotherProcess holds the lifetime lock of the database at path
-// exclusively in another process, as a restore does, until the test ends or
-// the returned stop is called; env's NAME=VALUE pairs are the helper's too.
-func restoreInAnotherProcess(t *testing.T, path string, env ...string) (stop func()) {
+// restoreInAnotherProcess holds the lifetime lock of the database at path in
+// another process until the test ends or the returned stop is called: as mode
+// says (open, make), or exclusively, as a restore does, where it names none.
+// The helper inherits this process's environment and takes nothing from it.
+func restoreInAnotherProcess(t *testing.T, path string, mode ...string) (stop func()) {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestBackupStoreLockHelperProcess$", "-test.timeout=2m")
-	cmd.Env = append(append(os.Environ(), backupLockHelperEnv+"="+path), env...)
+	mode = append(mode, "exclusive")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestBackupStoreLockHelperProcess$", "-test.timeout=2m", "--", backupLockRole, mode[0], path)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -139,6 +144,158 @@ func restoreInAnotherProcess(t *testing.T, path string, env ...string) (stop fun
 		t.Fatal("the other process said nothing for 30 s")
 	}
 	return stop
+}
+
+// TestInheritedBackupStoreSelector (backlog B1185): an ordinary run of the
+// store exclusion's helper, given the selector and the modifier its parent
+// once set (their old spellings, literal), skips, holding and making nothing
+// in its decoy or its working directory; so does its clean twin.
+func TestInheritedBackupStoreSelector(t *testing.T) {
+	for _, c := range []struct{ name, key, db, mod string }{
+		{"exclusive", "BRIDGE_BACKUP_STORE_LOCK_HELPER", "bridge.db", ""},
+		{"open", "BRIDGE_BACKUP_STORE_LOCK_HELPER", "bridge.db", "BRIDGE_BACKUP_STORE_LOCK_OPEN=1"},
+		{"make", "BRIDGE_BACKUP_STORE_LOCK_HELPER", filepath.Join("missing", "bridge.db"), "BRIDGE_BACKUP_STORE_LOCK_MAKE=1"},
+		{"windows_mixed_case", "Bridge_Backup_Store_Lock_Helper", "bridge.db", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.key != strings.ToUpper(c.key) && runtime.GOOS != "windows" {
+				t.Skip("Windows alone compares environment names without regard to case")
+			}
+			root := selectorRoot(t)
+			env := []string{c.key + "=" + filepath.Join(root, "decoy", c.db)}
+			if c.mod != "" {
+				env = append(env, c.mod)
+			}
+			for _, e := range [][]string{env, nil} {
+				out, err := ordinaryRun(t, root, "TestBackupStoreLockHelperProcess", e)
+				requireNamed(t, out, err, "TestBackupStoreLockHelperProcess", "SKIP")
+			}
+		})
+	}
+}
+
+// TestTheBackupStoreHelpersDefaultTakesNoInheritedModifier: the helper held
+// exclusively, by default, with a modifier its parent once set inherited
+// through restoreInAnotherProcess (old spellings, literal): OPEN set, it still
+// keeps an opener out; MAKE set over no database, it still makes none.
+func TestTheBackupStoreHelpersDefaultTakesNoInheritedModifier(t *testing.T) {
+	t.Run("open", func(t *testing.T) {
+		t.Setenv("BRIDGE_BACKUP_STORE_LOCK_OPEN", "1")
+		db := filepath.Join(t.TempDir(), backup.ManifestDBFileName)
+		liveStore(t, db)
+		restoreInAnotherProcess(t, db)
+		if _, err := manifest.PendingMigrations(db); !errors.Is(err, manifest.ErrStoreRestoring) {
+			t.Errorf("an opener beside the helper's default, OPEN inherited = %v, want ErrStoreRestoring", err)
+		}
+	})
+	t.Run("make", func(t *testing.T) {
+		t.Setenv("BRIDGE_BACKUP_STORE_LOCK_MAKE", "1")
+		db := filepath.Join(t.TempDir(), backup.ManifestDBFileName)
+		restoreInAnotherProcess(t, db)
+		if _, err := os.Lstat(db); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the helper's default, MAKE inherited, made the database (%v)", err)
+		}
+	})
+}
+
+// TestTheBackupStoreHelperRefusesOperandsItDoesNotTake: given its role and no
+// mode, a mode it does not know or a relative path, the helper fails saying
+// what it takes, holding and making nothing.
+func TestTheBackupStoreHelperRefusesOperandsItDoesNotTake(t *testing.T) {
+	root := selectorRoot(t)
+	db := filepath.Join(root, "decoy", "bridge.db")
+	for _, args := range [][]string{{"--", backupLockRole}, {"--", backupLockRole, "shared", db}, {"--", backupLockRole, "exclusive", "bridge.db"}} {
+		out, err := ordinaryRun(t, root, "TestBackupStoreLockHelperProcess", nil, args...)
+		requireRefused(t, out, err, "the helper takes a mode")
+	}
+}
+
+// requireRefused requires a run that exited nonzero saying diagnostic.
+func requireRefused(t *testing.T, out string, err error, diagnostic string) {
+	t.Helper()
+	if err == nil || !strings.Contains(out, diagnostic) {
+		t.Errorf("the run = %v, want a nonzero exit saying %q:\n%s", err, diagnostic, out)
+	}
+}
+
+// selectorRoot is a fresh fixture for ordinaryRun: its decoy, and work, the
+// run's working directory, both empty.
+func selectorRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, d := range []string{"decoy", "work"} {
+		if err := os.Mkdir(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// ordinaryRun runs this test binary as an ordinary run of target alone
+// (-test.v, -test.count=1, args after the flags, stdin at EOF) in root's work,
+// within three minutes, its environment this process's with every BRIDGE_
+// name and B524_TEST_HOLD_SERVER_LOCK removed, as the host compares names,
+// then env. It names each entry the run made under root, requires the rest
+// unchanged, and answers what the run printed and how it ended.
+func ordinaryRun(t *testing.T, root, target string, env []string, args ...string) (string, error) {
+	t.Helper()
+	before := treeState(t, root)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^" + target + "$", "-test.v", "-test.count=1"}, args...)...)
+	cmd.Dir, cmd.Env = filepath.Join(root, "work"), []string{}
+	for _, kv := range os.Environ() {
+		n, _, _ := strings.Cut(kv, "=")
+		if runtime.GOOS == "windows" {
+			n = strings.ToUpper(n)
+		}
+		if !strings.HasPrefix(n, "BRIDGE_") && n != "B524_TEST_HOLD_SERVER_LOCK" {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Env = append(cmd.Env, env...)
+	out, err := cmd.CombinedOutput()
+	for _, name := range slices.Sorted(maps.Keys(treeState(t, root))) {
+		if _, ok := before[name]; !ok {
+			t.Errorf("%s created", name)
+		}
+	}
+	requireSameTree(t, root, before)
+	if ctx.Err() != nil {
+		t.Errorf("the run of %s did not end within its deadline", target)
+	}
+	return string(out), err
+}
+
+// requireNamed requires a run that exited 0 printing target's line of verdict
+// (SKIP or PASS), then the binary's final PASS (namedVerdict).
+func requireNamed(t *testing.T, out string, err error, target, verdict string) {
+	t.Helper()
+	if !namedVerdict(out, err, target, verdict) {
+		t.Errorf("the run of %s = %v, want exit 0, its named %s and the final PASS:\n%s", target, err, verdict, out)
+	}
+}
+
+// namedVerdict holds where a run exited 0 and its output, CRLF read as LF, ends
+// with target's verdict line, then PASS alone or PASS and one coverage line.
+func namedVerdict(out string, err error, target, verdict string) bool {
+	_, rest, found := strings.Cut("\n"+strings.TrimSuffix(strings.ReplaceAll(out, "\r\n", "\n"), "\n"), "\n--- "+verdict+": "+target+" (")
+	_, rest, _ = strings.Cut(rest, "\n")
+	cov, covered := strings.CutPrefix(rest, "PASS\ncoverage: ")
+	return err == nil && found && (rest == "PASS" || covered && !strings.Contains(cov, "\n"))
+}
+
+// TestNamedVerdictReadsTheEndOfARun: namedVerdict over a helper's captured
+// output, plain and covered, and the endings it refuses.
+func TestNamedVerdictReadsTheEndOfARun(t *testing.T) {
+	n, run := "TestBackupStoreLockHelperProcess", "=== RUN   TestBackupStoreLockHelperProcess\n    store_exclusion_test.go:50: the store exclusion's helper process: run by its tests alone\n--- SKIP: TestBackupStoreLockHelperProcess (0.00s)\n"
+	for out, want := range map[string]bool{run + "PASS\n": true, run + "PASS\ncoverage: 0.1% of statements\n": true, strings.ReplaceAll(run+"PASS\n", "\n", "\r\n"): true,
+		strings.Replace(run, "SKIP: Test", "SKIP: TestThe", 1) + "PASS\n": false, "=== RUN   " + n + "\nready\n": false, "PASS\n" + run: false,
+		run + "ready\nPASS\n": false, run + "PASSED\n": false, run + "PASS\ncoverage: 0.1% of statements\nok\n": false} {
+		if namedVerdict(out, nil, n, "SKIP") != want || namedVerdict(out, errors.New("exit status 1"), n, "SKIP") {
+			t.Errorf("namedVerdict(%q) is not %v, or holds with a nonzero exit", out, want)
+		}
+	}
 }
 
 // treeState is every entry under dir, recursively: its kind, and a regular
@@ -310,9 +467,14 @@ func TestEveryRestoreTakesTheStoresLockItself(t *testing.T) {
 	dst := t.TempDir()
 	live := filepath.Join(dst, backup.ManifestDBFileName)
 	liveStore(t, live)
-	restoreInAnotherProcess(t, live, backupLockHelperOpenEnv+"=1")
+	restoreInAnotherProcess(t, live, "open")
+	release, err := manifest.HoldLiveStore(live) // shared beside the helper's open, as no exclusive hold would let it be
+	if err != nil {
+		t.Fatalf("a shared hold beside the other process's open store = %v, want it taken", err)
+	}
+	release()
 	before := treeState(t, dst)
-	err := backup.RestoreWithOptions(snap, backup.Targets{ManifestDB: live, TokensJSON: filepath.Join(dst, "tokens.json")}, backup.RestoreOptions{})
+	err = backup.RestoreWithOptions(snap, backup.Targets{ManifestDB: live, TokensJSON: filepath.Join(dst, "tokens.json")}, backup.RestoreOptions{})
 	if !errors.Is(err, manifest.ErrStoreHeld) || !strings.Contains(err.Error(), "nothing was restored") {
 		t.Fatalf("a restore beside a store another process has open = %v, want ErrStoreHeld, nothing restored", err)
 	}
