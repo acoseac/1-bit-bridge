@@ -117,11 +117,12 @@ type session struct {
 	relSent  bool
 	between  *occ    // the producer waits, paused, to open a sink for it
 	handed   *output // the sink a Resume opened for it
-	// relDue is when the pause's release falls due (pausedLocked), on the
-	// policy's clock (dsdNow); pauseOrigin is the engine's Pause it answers
-	// (engine.PauseOrigin), which its release names (B782).
-	relDue      time.Time
-	pauseOrigin uint64
+	// relDue is when the pause's release falls due and pausedAt when it
+	// paused (pausedLocked), on the policy's clock (dsdNow); pauseOrigin is
+	// the engine's Pause it answers (engine.PauseOrigin), which its release
+	// names (B782).
+	relDue, pausedAt time.Time
+	pauseOrigin      uint64
 
 	firstIn   chan struct{} // closed once the first frames are in the sink, or the producer gave up
 	firstSent bool
@@ -1453,7 +1454,7 @@ func (s *session) pausedLocked(noDevice bool) error {
 		delay = 30 * time.Second
 	}
 	now := s.b.dsdNow()
-	s.relDue = now.Add(delay)
+	s.relDue, s.pausedAt = now.Add(delay), now
 	if noDevice {
 		s.armReleaseLocked(now)
 	}

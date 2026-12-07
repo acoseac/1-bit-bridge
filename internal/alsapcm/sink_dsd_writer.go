@@ -468,6 +468,11 @@ func (s *DSDSink) pauseNative() error {
 			return e
 		}
 		s.mu.Lock()
+		if !s.pauseAt.Equal(at) {
+			// Moved since it was read (PauseFor, B1174): not due.
+			s.mu.Unlock()
+			return nil
+		}
 		playedFrames := s.played / int64(s.word)
 		if playedFrames < s.ring.base {
 			s.mu.Unlock()

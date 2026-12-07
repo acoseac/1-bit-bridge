@@ -608,7 +608,7 @@ func (s *session) transition(o *occ) bool {
 			l.unlock()
 			s.closeClaimed(out)
 			return true
-		case s.paused == sinkPaused && (!sinkPaused || seq == s.pauseSeq) || sinkPaused && out.native != nil:
+		case s.paused == sinkPaused && (!sinkPaused || seq == s.pauseSeq) || sinkPaused && out.native != nil && !s.paused:
 			// A DSD sink paused takes its first activation from the decision
 			// alone (activateOutput), never from this alignment (B1174).
 			if j, re := s.settleCheckedLocked(o, out); j.stale || j.revoke != "" {
@@ -651,15 +651,20 @@ func (s *session) transition(o *occ) bool {
 			}
 			return s.openFailed(o, err)
 		}
-		resume, cmd := sinkPaused && !s.paused, out.sink.Pause
-		if p, ok := out.sink.(interface{ PauseFor(time.Duration) error }); ok && !resume && !s.currentNative {
-			// PCM after PCM keeps the pause's own due instant, as the owner's
-			// deadline does, its Pause the one it was aligned for, what is
-			// left of it read as the command is sent (B1174).
-			due := s.relDue
-			cmd = func() error { return p.PauseFor(due.Sub(s.b.dsdNow())) }
-		} else if resume {
+		// PCM after PCM keeps the pause's due instant, as the owner's deadline
+		// does, and a sink aligned again for a later pause takes that pause's
+		// instant and its own class's interval, a paused DSD sink resumed by
+		// nothing; what is left is read as the command is sent (B1174).
+		resume, cmd, due := sinkPaused && !s.paused, out.sink.Pause, s.pausedAt.Add(s.opts.PauseRelease)
+		p, ok := out.sink.(interface{ PauseFor(time.Duration) error })
+		switch {
+		case resume:
 			cmd = out.sink.Resume
+		case sinkPaused && out.native != nil:
+			due = s.pausedAt.Add(30 * time.Second)
+			cmd = func() error { out.native.PauseFor(due.Sub(s.b.dsdNow())); return nil }
+		case ok && (sinkPaused || !s.currentNative):
+			cmd = func() error { return p.PauseFor(due.Sub(s.b.dsdNow())) }
 		}
 		seq = s.pauseSeq
 		l.unlock()

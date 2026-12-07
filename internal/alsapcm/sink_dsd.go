@@ -1161,6 +1161,18 @@ func (s *DSDSink) pauseSettled(ctx context.Context, a nativeAnswer) error {
 	return e
 }
 
+// PauseFor moves a paused sink's release to left from now, its pause's
+// instant 30 s before that: a sink aligned again for a later pause (B1174).
+// It resumes nothing, writes nothing and moves no generation, and the writer
+// lets go of a release it decided on the instant before (pauseNative).
+func (s *DSDSink) PauseFor(left time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.paused {
+		s.pauseAt = s.seams.now().Add(left - 30*time.Second)
+	}
+}
+
 // Resume revalidates a released endpoint before resuming retained content.
 func (s *DSDSink) Resume(ctx context.Context) error {
 	s.mu.Lock()
