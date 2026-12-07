@@ -117,6 +117,9 @@ type session struct {
 	relSent  bool
 	between  *occ    // the producer waits, paused, to open a sink for it
 	handed   *output // the sink a Resume opened for it
+	// The sink the producer's alignment sends a command, not yet adopted, and closed under mu as it answers (B1174).
+	aligning  *output
+	alignDone chan struct{}
 	// relDue is when the pause's release falls due and pausedAt when it
 	// paused (pausedLocked), on the policy's clock (dsdNow); pauseOrigin is
 	// the engine's Pause it answers (engine.PauseOrigin), which its release
@@ -1662,8 +1665,8 @@ sinks:
 			}
 		}
 		l.lock()
-		if d := out.decided; d != nil && out.native.Position().Releasing {
-			// Its pause's release begun while the decision was to come: the
+		if d := out.decided; d != nil && !out.hold() {
+			// Its pause's release begun while the decision was to come (or held for it): the
 			// reopen is the decision's to admit, then this Resume's, which
 			// answers with what it did (B1174).
 			l.unlock()
@@ -1761,6 +1764,15 @@ sinks:
 empty:
 	between := s.between
 	if between == nil {
+		if a := s.aligning; a != nil && a.native != nil && !a.hold() {
+			// Its release begun: this Resume waits for its adoption, then its decision, and reopens it (B1174).
+			done := s.alignDone
+			l.unlock()
+			if err := s.awaitDecision(ctx, a.occurrence, done); err != nil {
+				return 0, err
+			}
+			goto sinks
+		}
 		if err := s.unpausedLocked(); err != nil {
 			return 0, err
 		}

@@ -666,10 +666,12 @@ func (s *session) transition(o *occ) bool {
 		case ok && (sinkPaused || !s.currentNative):
 			cmd = func() error { return p.PauseFor(due.Sub(s.b.dsdNow())) }
 		}
-		seq = s.pauseSeq
+		seq, s.aligning, s.alignDone = s.pauseSeq, out, make(chan struct{})
 		l.unlock()
 		err := s.call(s.ctx, cmd)
 		l.lock()
+		s.aligning = nil
+		close(s.alignDone)
 		switch {
 		case s.ctx.Err() != nil:
 			l.unlock()

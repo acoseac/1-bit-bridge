@@ -668,6 +668,13 @@ func (s *session) finalFault(ev engine.Events) {
 func (o *output) activate(ctx context.Context) error {
 	return o.adapter.activate(ctx)
 }
+
+// hold keeps a paused DSD node, inert, past its pause's release until its decision, and answers false once
+// that release has begun (B1174): a Play the session plays on with keeps the node it was paused on.
+func (o *output) hold() bool {
+	o.native.PauseFor(24 * time.Hour)
+	return !o.native.Position().Releasing
+}
 func (o *output) pause(ctx context.Context) error {
 	if o.native != nil {
 		return o.native.Pause(ctx)

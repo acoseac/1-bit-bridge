@@ -4930,8 +4930,8 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 				t.Fatalf("the Play before the release: %v: %v", err, r.records())
 			}
 			r.k.Busy(true)
-			if r.k.Grant(200 * time.Millisecond); r.succOut().native.Position().Paused {
-				r.k.Await(t, "the node past its own release", func(v alsapcm.KernelView) bool { return !v.Open })
+			r.k.Grant(200 * time.Millisecond)
+			if r.k.Await(t, "the node past its old deadline", func(v alsapcm.KernelView) bool { return !v.Open || v.Starved }); !r.k.View().Open {
 				t.Fatalf("continued Play lost its held DAC at the old deadline: %v", r.records())
 			}
 			r.gAnswer.Load().open()
