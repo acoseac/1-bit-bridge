@@ -581,3 +581,18 @@ reopen, the History long form a paragraph of its own; the runbook's paragraph on
 reopen. `qualificationVersion` stays 61 and `LegacyVersion` 35: the guarded native writer changed, and
 no byte a DAC is given once a sink activates changes. Added Go lines by `git diff --numstat
 ec32dcb9...HEAD`: production 16 of 50, tests 104 of 150.
+
+### 2026-12-07: gate on f263b8e4
+
+On f263b8e4, the code and records as they stand and the tree clean, Linux amd64, Go 1.27.3, tags
+`ts_omit_webclient,ts_omit_debugeventbus`, through the shared build lock. Three runs of
+`go test -race -count=1 -p 4 -timeout 45m` over engine, playback and alsapcm: engine 29.3 s, 29.2 s and
+30.0 s, playback about 10.3 s, alsapcm 156.8 s, 156.0 s and 156.0 s, all ok; after each, the
+native-integration tests of playback and cmd/bridge (`-v -race`, the overlay, cmd/bridge under
+`-watchdog 10s`): 270 PASS lines (186 and 84), none failed or skipped, the ten DoP tests the gate names
+among them. `go test -count=1 -p 4 -timeout 45m ./...`: 95 ok, none failed (cmd/bridge 828.4 s).
+`GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet` of the three packages: clean. `make fmt vet test
+build-all`: fmt rewrote nothing, vet clean, test 95 ok and none failed under `-race` (cmd/bridge
+2104.2 s), the six targets built; `make docs-check` ok; the tree clean after. `qualification-version
+-base a67c1714 -head HEAD`, a67c1714 the merge base with e3281a2e: OK. `git diff --check
+ec32dcb9...HEAD`: clean. `TestARepeatedSeekMovesItsTarget` passed in every engine run.
