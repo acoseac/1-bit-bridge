@@ -4541,8 +4541,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		if delay == "measure" || delay == "queue" {
 			r.k.Await(t, "the successor's writer waiting", func(v alsapcm.KernelView) bool { return v.Starved })
 		}
-		var parked <-chan struct{}
-		unpark := func() {}
+		parked, unpark := (<-chan struct{})(nil), func() {}
 		switch delay {
 		case "measure", "expiry":
 			parked, unpark = r.k.ParkNextStatus()
@@ -4718,7 +4717,9 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 	// its source; or that close is held and a Play comes before it ends. The
 	// Play's answer is the reopen's: reopened, its note sent, or, the device
 	// busy since the close, the busy refusal, the engine paused, and a Play
-	// then reopens; a Stop meanwhile answers it, nothing reopened.
+	// then reopens; across the close, the decision is made and the Resume
+	// reaches its sink call before the close ends, or a Stop answers it,
+	// nothing reopened.
 	for _, c := range []struct {
 		name              string
 		cross, busy, stop bool
@@ -4727,9 +4728,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			r, origin := adoptPaused(t, dsdstate.ModeNative, false)
 			held(r)
-			var entered <-chan struct{}
-			var played <-chan error
-			unpark := func() {}
+			entered, unpark, played := (<-chan struct{})(nil), func() {}, (<-chan error)(nil)
 			if c.cross {
 				entered, unpark = r.k.ParkNextClose()
 				r.parked = append(r.parked, unpark)
@@ -4740,6 +4739,13 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 				r.waitFor("the pause's release, its close parked", entered)
 				played = r.play()
 				r.await("the Play's Resume", func() bool { return r.has("bresume:enter") })
+				if !c.stop {
+					r.k.Busy(c.busy)
+					r.gInst.Load().arm()
+					r.gEntry.Load().arm()
+					r.gAct.Load().open()
+					r.await("the Resume's sink call, held at its entry", func() bool { return r.has("held:entry") })
+				}
 				unpark()
 			}
 			r.k.Await(t, "the successor's node let go", func(v alsapcm.KernelView) bool { return !v.Open })
@@ -4760,6 +4766,8 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			}
 			r.k.Busy(c.busy)
 			r.gAct.Load().open()
+			r.gEntry.Load().open()
+			r.gInst.Load().open()
 			r.k.Free()
 			err := r.answer("the Play", played)
 			if sn := r.eng.Snapshot(); c.busy {
@@ -4799,9 +4807,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 				unpark()
 			}
 			played := r.play()
-			r.k.Await(t, "the Play's prefill, waiting on the DAC", func(v alsapcm.KernelView) bool {
-				return v.Starved && len(v.OpenAt) == 2 && v.GivenBytes > v.OpenAt[1]
-			})
+			r.k.Await(t, "the Play's prefill, waiting on the DAC", func(v alsapcm.KernelView) bool { return v.Starved && len(v.OpenAt) == 2 && v.GivenBytes > v.OpenAt[1] })
 			r.gEntry.Load().open()
 			r.k.Free()
 			err := r.answer("the Play", played)
@@ -4828,9 +4834,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		r.async("pause", func() error { return r.eng.Pause(r.ctx) })
 		r.await("the Pause, waiting for the decision", func() bool { return r.has(fmt.Sprintf("unjudged:%d", r.old.Load())) })
 		r.gAct.Load().open()
-		r.k.Await(t, "the decision's prefill, waiting on the DAC", func(v alsapcm.KernelView) bool {
-			return v.Starved && len(v.OpenAt) == 2 && v.GivenBytes > v.OpenAt[1]
-		})
+		r.k.Await(t, "the decision's prefill, waiting on the DAC", func(v alsapcm.KernelView) bool { return v.Starved && len(v.OpenAt) == 2 && v.GivenBytes > v.OpenAt[1] })
 		r.k.Grant(250 * time.Millisecond)
 		r.await("the Pause's answer", func() bool { return r.has("pause:<nil>") })
 		if p, g := out.native.Position(), r.given(); !p.Paused || int64(g[1]) < 8*frames(out, out.plan.Prefill) || r.eng.Snapshot().State() != engine.Paused {
