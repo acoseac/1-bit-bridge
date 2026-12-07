@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -39,6 +40,10 @@ func (f faultyDeferred) ArtistMBIDPortraitDeferred(ctx context.Context, mbid str
 	return f.Provider.ArtistMBIDPortraitDeferred(ctx, mbid)
 }
 
+// portraitEntries put at a portrait's path an entry that is no regular file, saying whether the
+// route answers it as a fault, not as the miss no file is; a Unix host adds its own (files_not_a_file_test.go).
+var portraitEntries = map[string]func(t *testing.T, path string) (fault bool, err error){"a directory": func(_ *testing.T, p string) (bool, error) { return false, os.Mkdir(p, 0o700) }}
+
 // TestArtistImageWhilePortraitDeferred: a completed artist one of whose rows
 // keeps the portrait lookup the Deezer switch refused is 202 pending, with
 // Retry-After 30, while both switches are on and its name has failed fewer
@@ -47,7 +52,7 @@ func (f faultyDeferred) ArtistMBIDPortraitDeferred(ctx context.Context, mbid str
 // off; the portrait once written is the JPEG. A name Deezer answered with no
 // match is no_image; an unknown artist not_found; a row still waiting for the
 // enricher pending with Deezer off; a probe that faults pending; an album
-// cover's miss as before (backlog B761).
+// cover's miss as before; at the portrait's path, an entry that is no regular file as none, a link to itself 500 (backlog B761).
 func TestArtistImageWhilePortraitDeferred(t *testing.T) {
 	ctx := context.Background()
 	const (
@@ -148,6 +153,7 @@ func TestArtistImageWhilePortraitDeferred(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("a clean miss", "/v1/artist-image/"+answered, http.StatusNotFound, "no_image")
+	portrait := enrich.ArtistImagePath(artDir, deferred)
 	for failure := 1; failure <= 5; failure++ {
 		at = at.Add(7 * time.Hour)
 		if _, err := store.RecordPortraitFailure(ctx, deferred, "a", at, false); err != nil {
@@ -163,6 +169,16 @@ func TestArtistImageWhilePortraitDeferred(t *testing.T) {
 		}
 		if failure < 5 {
 			want(fmt.Sprintf("wait %d", failure), image, http.StatusAccepted, "pending")
+		}
+		for entry, plant := range portraitEntries { // a fault, and only a fault, stats as ELOOP
+			fault, err := plant(t, portrait)
+			_, serr := os.Stat(portrait)
+			s, c, _ := ask(image)
+			err = errors.Join(err, os.Remove(portrait))
+			if s0, c0, _ := ask(image); err != nil || fault != errors.Is(serr, syscall.ELOOP) ||
+				fault != (s == http.StatusInternalServerError && c == "internal") || !fault && (s != s0 || c != c0) {
+				t.Errorf("failure %d, %s at the portrait's path (%v, stat %v): %d %s; want 500 internal for a fault (%v), else %d %s as for none", failure, entry, err, serr, s, c, fault, s0, c0)
+			}
 		}
 	}
 	want("the fifth failure", image, http.StatusNotFound, "no_image")

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -110,6 +111,9 @@ func newPortraitRig(t *testing.T) *portraitRig {
 		case "shortimage/pic":
 			w.Header().Set("Content-Length", "4096")
 			_, _ = w.Write(switchJPEG)
+		case "exactcap", "overcap", "shortcap": // {"data":[]} and spaces: the cap, declared; a byte more, no length (nil suppresses it); the cap, a byte more declared
+			w.Header()["Content-Length"] = map[string][]string{"exactcap": {fmt.Sprint(maxJSONResponseBytes)}, "shortcap": {fmt.Sprint(maxJSONResponseBytes + 1)}}[how]
+			fmt.Fprint(w, `{"data":[]}`+strings.Repeat(" ", maxJSONResponseBytes-len(`{"data":[]}`)+map[string]int{"overcap": 1}[how]))
 		default:
 			fmt.Fprintf(w, `{"data":[{"id":1,"name":%q,"picture_xl":%q}]}`, req.URL.Query().Get("q"),
 				u.srv.URL+"/pic?b="+url.QueryEscape(how+"/pic"))
@@ -474,6 +478,7 @@ func TestDeferredPortraitOutcomes(t *testing.T) {
 		if _, err := r.store.ResetEnrichedByArtistMBIDs(context.Background(), []string{rigArtist}); err != nil {
 			t.Fatal(err)
 		}
+		r.e.deezer.http.Timeout = 0 // no client timeout: the caller's cancel alone can end the held search
 		hold, done := make(chan struct{}), make(chan struct{})
 		ctx, cancel := context.WithCancel(context.Background())
 		release := sync.OnceFunc(func() { r.holdSearches(nil); close(hold) })
@@ -606,7 +611,7 @@ func within(t *testing.T, c <-chan struct{}, what string) {
 // asked before its deadline or cached in part, and the sixth lookup fetches
 // the portrait. A complete answer still ends the name: no match, a 404 and
 // an empty picture at once, a body that is no image at the fifth (backlog
-// B761).
+// B761). A search body past its cap is incomplete, one that fills it is an answer, and none is read past its cap and a byte.
 func TestPortraitIncompleteAnswer(t *testing.T) {
 	for _, c := range []struct {
 		name, answer string
@@ -615,11 +620,23 @@ func TestPortraitIncompleteAnswer(t *testing.T) {
 	}{
 		{"error", "envelope", 4, false}, {"missing", "nodata", 4, false}, {"null", "nulldata", 4, false},
 		{"short_search", "shortsearch", 4, false}, {"short_image", "shortimage", 4, false},
+		{"exact_cap", "exactcap", 0, true}, {"over_cap", "overcap", 4, false}, {"short_at_cap", "shortcap", 4, false},
 		{"clean_miss", "none", 0, true}, {"not_found", "notfound", 0, true}, {"empty_image", "emptyimage", 0, true},
 		{"invalid_image", "notimage", 4, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newPortraitRig(t)
+			past, base := new(atomic.Bool), r.e.deezer.http.Transport // set by a read asked of a body once it gave cap + 1 bytes
+			r.e.deezer.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				resp, err := base.RoundTrip(req)
+				if lr := (&io.LimitedReader{N: maxJSONResponseBytes + 1}); err == nil {
+					lr.R, resp.Body = resp.Body, struct {
+						io.Reader
+						io.Closer
+					}{io.MultiReader(lr, &eofHook{resp.Body, func() { past.CompareAndSwap(false, lr.N == 0) }}), resp.Body}
+				}
+				return resp, err
+			})
 			r.artists["name a"] = [2]string{rigArtist, "Name A"}
 			r.track("A/1.flac", "name a", "Album")
 			r.turn()
@@ -628,6 +645,9 @@ func TestPortraitIncompleteAnswer(t *testing.T) {
 			for range c.prior + 1 {
 				r.advance(7 * time.Hour)
 				r.turn()
+			}
+			if past.Load() {
+				t.Fatalf("a body was read past %d bytes", maxJSONResponseBytes+1)
 			}
 			images := map[string]int{"shortimage": 1, "emptyimage": 1, "notimage": 1}[c.answer]
 			if got := r.images(); got != images {

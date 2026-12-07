@@ -15,6 +15,12 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/fsutil/fsutiltest"
 )
 
+// A Unix host's entries at a portrait's path (portraitEntries): a socket, and a link to itself, a fault.
+func init() {
+	portraitEntries["a socket"] = func(t *testing.T, p string) (bool, error) { fsutiltest.BindSocket(t, p); return false, nil }
+	portraitEntries["a link to itself"] = func(_ *testing.T, p string) (bool, error) { return true, os.Symlink(p, p) }
+}
+
 // countingSessions is a SessionTracker that counts the byte-route requests
 // begun and the ones still in flight, which is the count the updater reads
 // before it swaps the binary.
