@@ -916,10 +916,17 @@ func (e *Enricher) ensureArtistImageCached(ctx context.Context, mbid, artistName
 	if strings.TrimSpace(artistName) == "" {
 		return false, errPortraitBlank
 	}
-	if _, err := os.Stat(namePath); err == nil {
+	if fi, err := os.Stat(namePath); err == nil {
 		// Canonical already exists from a prior MBID for the same
 		// artist name (or a prior session). Link and return without a
-		// Deezer fetch.
+		// Deezer fetch, once it is a regular file, as the MBID path's is.
+		if !fi.Mode().IsRegular() {
+			err := fmt.Errorf("canonical artist image %q is no regular file (%w)", filepath.Base(namePath), errPortraitLocal)
+			if kind := fsutil.NotAFile(fi.Mode()); kind != "" {
+				err = fmt.Errorf("%w: %w", err, &fsutil.NotAFileError{Kind: kind})
+			}
+			return false, err
+		}
 		if err := linkOrCopy(namePath, mbidPath); err != nil {
 			return false, fmt.Errorf("link canonical %q → mbid %q: %w: %w", namePath, mbidPath, errPortraitLocal, err)
 		}

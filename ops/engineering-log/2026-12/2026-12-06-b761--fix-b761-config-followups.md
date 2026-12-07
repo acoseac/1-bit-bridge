@@ -248,3 +248,35 @@ carries its EOF beside its data is not taken for one past it).
 Reds at 158c82ae, each leaf alone, `-count=1`, predicted before the run: `over_cap` and
 `short_at_cap`, "the name ended true at 4 failure(s) (err <nil>), want false"; `exact_cap` green,
 as predicted, and so were the nine rows before them.
+
+### A portrait that is no regular file
+
+The commit after the cap's holds this fix. The enricher held its MBID path to a regular file
+already, but linked the canonical file whatever it was: a named pipe at the canonical path, which
+the filesystem hard-links as it would a file, became the MBID path's entry and settled the row's
+claim. The canonical file is now held to a regular file before `linkOrCopy` too (whose copy, where a
+link is refused, would read the pipe and wait for a writer), refused as this host's cache
+(`errPortraitLocal`), wrapping `fsutil.NotAFileError` with the kind `fsutil.NotAFile` names.
+
+`/v1/artist-image` answered a directory or a socket at the portrait's path `500 internal`:
+`fsutil.OpenAsFile` refuses a directory with a typed error the route did not read, and a socket
+fails its open untyped (ENXIO on Linux). The route now serves a regular file alone, checked before
+the open and on the opened file (a Windows reparse point that names nothing opens as a file there),
+closing a handle it refuses; an entry of another kind, or an open its kind refused
+(`fsutil.NotAFileKind`), goes through the miss classifier as an absent file does. Any other fault
+stays `500 internal`: a link to itself (ELOOP) is the test's guard against a classifier that takes
+every error for a miss. The rule is the portrait route's alone; the other byte routes keep their
+refusals.
+
+`TestPortraitCanonicalFIFO` (Unix) binds a row while Deezer is off, plants the pipe, checks that
+this filesystem hard-links it, seeds four failures with the name due and turns once with both
+switches on, bounded by `fsutiltest.AwaitPastFIFOs`. `TestArtistImageWhilePortraitDeferred` puts
+each entry at the portrait's path at each of the five account states and compares its answer with
+no file's: a directory everywhere, a socket and a link to itself on a Unix host
+(`files_not_a_file_test.go`), the link's stat required to be ELOOP and its answer `500 internal`.
+
+Reds at 158c82ae, predicted before the run: `TestPortraitCanonicalFIFO`, "waits by [] for "",
+MBID entry true, {Failures:0 …} (<nil>), 0 request(s)": the claim settled, the pipe linked, the
+account forgotten; `TestArtistImageWhilePortraitDeferred`, "failure 1, a directory at the
+portrait's path (<nil>, stat <nil>): 500 internal; want … 202 pending as for none", the same for
+the socket, and at five "… 404 no_image as for none"; the link to itself green there, as predicted.

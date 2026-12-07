@@ -242,9 +242,19 @@ func (s *Server) artistImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := enrich.ArtistImagePath(s.artworkDirs.ArtworkCacheDir(), mbid)
-	f, info, err := fsutil.OpenAsFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
+	// A portrait is a regular file (backlog B761): an entry of another kind,
+	// seen before the open (a socket fails one untyped) or on the opened file
+	// (a Windows reparse point that names nothing opens), or an open its kind
+	// refused, is the miss an absent file is.
+	var f *os.File
+	info, err := os.Stat(path)
+	if err == nil && info.Mode().IsRegular() {
+		if f, info, err = fsutil.OpenAsFile(path); err == nil && !info.Mode().IsRegular() {
+			_ = f.Close()
+		}
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		if err == nil || os.IsNotExist(err) || fsutil.NotAFileKind(err) != "" {
 			// Three-way miss split (see MBIDProbe): 202 only while
 			// enrichment is genuinely pending — the cold-cache first
 			// scan where the portrait may land any moment. Once every
