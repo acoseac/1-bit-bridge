@@ -345,17 +345,48 @@ check's are the exception: they read as their YAML keys do, and a value they
 cannot read turns them off, since an opt-out misread as on would send what
 you asked it to stop.
 
-`BRIDGE_TLS_CERT_PATH` and `BRIDGE_TLS_KEY_PATH` are ignored: the TLS pair is
-the one the mounted `bridge.yaml` names, `tlsCertPath` and `tlsKeyPath` set
-together, or with neither key `server.crt` and `server.key` in the data
-directory, which `BRIDGE_DATA_DIR` moves. If either variable chose the pair the
-container serves now, write both paths into the mounted `bridge.yaml` before
-you upgrade: one path alone fails validation, and with neither,
-`bridge serve --validate-config` can pass while serve loads or mints another
-pair. Before you recreate the container, check that `bridge cert info`, run
-with both variables empty, prints the fingerprint your devices pinned, and take
-a fresh snapshot once the paths are in the file; after restoring an older one,
-make sure its `bridge.yaml` names the pair it restored before serve starts.
+`BRIDGE_TLS_CERT_PATH` and `BRIDGE_TLS_KEY_PATH` choose nothing: the TLS pair
+is the one the mounted `bridge.yaml` names, `tlsCertPath` and `tlsKeyPath` set
+together (one alone fails validation), or with neither key `server.crt` and
+`server.key` in the data directory in effect, which `BRIDGE_DATA_DIR` moves. A
+variable that is set and not empty must name that same path, a relative value
+resolving beside `bridge.yaml` and the two compared as written, or the bridge
+refuses to start and `bridge serve --validate-config` refuses the settings
+(exit 78), naming the variable. One that names it may stay.
+
+If either variable chose the pair the container serves now, write both paths
+into the mounted `bridge.yaml` before you upgrade, or the new image refuses to
+start rather than serve another pair:
+
+1. Before you edit it, record the fingerprint of the pair on disk with the
+   container's own environment:
+   `docker exec <container> bridge cert info --config /data/bridge.yaml`. A
+   fingerprint a device pinned is a check of it only where that device
+   connects through an endpoint that serves this pair.
+2. Write both paths, `tlsCertPath` and `tlsKeyPath`, into the mounted
+   `bridge.yaml`.
+3. Check the pair the file names with both variables emptied, as the image's
+   `bridge` user, which reads the key:
+   `docker exec -e BRIDGE_TLS_CERT_PATH= -e BRIDGE_TLS_KEY_PATH= <container> bridge cert info --config /data/bridge.yaml`
+   must print the fingerprint you recorded, and on 0.2.1 and later images
+   `docker exec -e BRIDGE_TLS_CERT_PATH= -e BRIDGE_TLS_KEY_PATH= <container> bridge doctor --config /data/bridge.yaml`
+   must say on its `tls-cert` line that the pair is `present`, with no
+   `[FAIL]` (the line is ok for a pair that is absent too). A 0.2.0 image's
+   `tls-cert` looks only for the data directory's `server.crt` and
+   `server.key`: copy the two files out with `docker cp` and check them
+   read-only, where `openssl x509 -in <cert> -noout -pubkey` and
+   `openssl pkey -in <key> -pubout` must print the same public key. Don't run
+   a newer image's full `bridge doctor` against the live `/data` before you
+   have a fresh snapshot: it opens, and may migrate, the library's database.
+4. Check the new image with the container's environment and mounts before you
+   recreate the container: with the compose file naming the new image,
+   `docker compose run --rm <service> serve --validate-config --config /data/bridge.yaml`
+   (or `docker run --rm` with the same `-e` flags and `/data` volume) exits 0
+   for settings it takes, and 78 with a `config refused:` line naming a TLS
+   variable that still names another path.
+5. Take a fresh snapshot once the paths are in the file; after restoring an
+   older one, make sure its `bridge.yaml` names the pair it restored before
+   serve starts.
 
 Beyond the config-mapping vars above, the container also honours a few
 non-config env vars: **`TS_AUTHKEY`** (Tailscale `tsnet` headless auth — see

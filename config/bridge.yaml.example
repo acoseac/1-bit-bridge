@@ -28,7 +28,7 @@ listenAddress: ":7788"
 dataDir: "./data"
 
 # A custom pair is set here, both paths together: no environment variable
-# sets either, so serve presents the certificate your devices pinned.
+# sets either.
 # tlsCertPath: "./data/server.crt"
 # tlsKeyPath:  "./data/server.key"
 
