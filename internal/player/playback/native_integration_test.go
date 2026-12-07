@@ -4394,13 +4394,15 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 	// before any successor's opener, the DAC then held, and pauses, answering
 	// the occurrence heard and the Pause's origin (B1174).
 	pausedAtOpen := func(r *b782Rig, gate *atomic.Pointer[b782Gate]) (engine.OccurrenceID, uint64) {
-		gate.Load().arm()
-		r.add("armed:open")
+		if !r.has("armed:open") {
+			gate.Load().arm()
+			r.add("armed:open")
+		}
 		rec := r.records()
 		if openers := slices.DeleteFunc(slices.Clone(rec[:slices.Index(rec, "armed:open")]), func(x string) bool { return !strings.HasPrefix(x, "opener:") }); len(openers) > 1 {
 			r.t.Fatalf("%s successor reached opener before gate was armed: %v", strings.ToUpper(strings.TrimPrefix(openers[1], "opener:")), rec)
 		}
-		heard := r.session().chain[0].id
+		heard := r.first
 		r.k.Free()
 		r.await("the successor's open, held", func() bool { return r.has("held:opened") || r.has("held:sinkret") })
 		r.k.Hold()
@@ -4646,7 +4648,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 				return
 			}
 			r := newB782RigWith(t, b782Opts{mode: dsdstate.ModeNative, alts: b782Alts(true, 44100, 88200, 176400), formats: []uint32{2, 32, 10, 52}, refs: []string{"n", "p"}})
-			r.early = true
+			r.early, r.atOpen = true, &r.gSinkRet
 			r.start(native)
 			r.gAct.Load().open()
 			if c.delay == "order" {
@@ -4874,8 +4876,12 @@ type b782Rig struct {
 	// ticks is the reporter's tick, which the test sends on as a timer does.
 	ticks chan time.Time
 	// early holds the old successor's activation and frees the DAC before
-	// Play: a native first occurrence activates only with the DAC running.
+	// Play: a native first occurrence activates only with the DAC running;
+	// atOpen, the gate a successor's open is held at, is armed before that.
+	// first is the session's first occurrence, read as Play returns.
 	early  bool
+	atOpen *atomic.Pointer[b782Gate]
+	first  engine.OccurrenceID
 	parked []func()
 	mu     sync.Mutex
 	log    []string
@@ -5166,11 +5172,19 @@ func (r *b782Rig) start(was func(PlayerPolicy) bool) PlayerPolicy {
 	r.t.Helper()
 	if r.early {
 		r.gAct.Load().arm()
+		if r.atOpen != nil {
+			r.atOpen.Load().arm()
+			r.add("armed:open")
+		}
 		r.k.Free()
 	}
 	if err := r.eng.Play(r.ctx); err != nil {
 		r.t.Fatal(err)
 	}
+	s := r.session()
+	s.mu.Lock()
+	r.first = s.chain[0].id
+	s.mu.Unlock()
 	r.await("the DSD successor prepared", func() bool { o := r.old.Load(); return o != 0 && r.has(fmt.Sprintf("prepared:%d", o)) })
 	p := r.b.Policy()
 	if !was(p) || !r.early && r.k.View().Opens != 1 {
