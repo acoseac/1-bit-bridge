@@ -2,6 +2,7 @@ package admin
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -160,8 +161,8 @@ func TestNowIsKeyedOnTheViewsName(t *testing.T) {
 
 // TestNowLaysTheBarOutInTheContentWell pins at the source (CON025) where the
 // bar stands on /now: fixed in the content well under the shell's top bar
-// (z-index 30), so the drawer opens over it, from the window's left edge below
-// 1024px and the sidebar's from 1024px; main's bottom inset and the menu's and
+// (z-index 30), so the drawer opens over it, at the sidebar's edge or, where
+// the shell drops it, the window's; main's bottom inset and the menu's and
 // the queue's offset replaced by plain values of /now's own, no rule of /now
 // reading the bar's height (--np-bar-h, --player-bottom-inset), which the bar
 // itself sets; More and the opener not drawn there, nor the seek up to 768px;
@@ -202,7 +203,7 @@ func TestNowLaysTheBarOutInTheContentWell(t *testing.T) {
 			}
 		}
 	}
-	for p, want := range map[string]string{"--player-bottom-inset ": "", "--np-panel-bottom ": "", "--npbar-left ": "0px", "--npbar-left (min-width: 1024px)": "var(--sidebar-w)"} {
+	for p, want := range map[string]string{"--player-bottom-inset ": "", "--np-panel-bottom ": "", "--npbar-left ": "0px", "--npbar-left not all and (max-width: 1023px)": "var(--sidebar-w)"} {
 		if got, ok := insets[p]; !ok || (want != "" && got != want) {
 			t.Errorf("/now does not set %s to %q (it sets %q)", strings.TrimSpace(p), want, got)
 		}
@@ -235,11 +236,44 @@ func TestNowLaysTheBarOutInTheContentWell(t *testing.T) {
 	}
 }
 
+// TestWhatStandsBesideTheSidebarFlipsWithTheShell (CON025): the four rules of
+// player.css reading var(--sidebar-w), which stand the bar and the band beside
+// the shell's sidebar, hold under the complement of app.css's one query that
+// drops it, (max-width: 1023px): under (min-width: 1024px) a window zoomed to
+// 1023.5px matched neither, and the bar stood under the sidebar still drawn.
+func TestWhatStandsBesideTheSidebarFlipsWithTheShell(t *testing.T) {
+	const shell, beside = "(max-width: 1023px)", "not all and (max-width: 1023px)"
+	heads := 0
+	for _, m := range regexp.MustCompile(`@media([^{]*)\{`).FindAllStringSubmatch(cssCommentRe.ReplaceAllString(readFile(t, "static/app.css"), ""), -1) {
+		if q := strings.TrimSpace(m[1]); strings.Contains(q, "1023px") || strings.Contains(q, "1024px") {
+			heads++
+			if q != shell {
+				t.Errorf("app.css has the @media head %q beside %q: what stands beside the sidebar cannot follow both", q, shell)
+			}
+		}
+	}
+	if heads == 0 {
+		t.Fatalf("app.css has no @media head naming 1023px or 1024px: the shell's breakpoint has moved")
+	}
+	var readers []string
+	for _, r := range stylesheetRules(t, "static/player.css") {
+		if strings.Contains(r.decl, "var(--sidebar-w)") {
+			readers = append(readers, r.sel+" in "+r.query)
+			if r.query != beside {
+				t.Errorf("%q reads var(--sidebar-w) under %q, not %q: between the two it stands under the sidebar", r.sel, r.query, beside)
+			}
+		}
+	}
+	if len(readers) != 4 {
+		t.Errorf("player.css has %d rules reading var(--sidebar-w), not four: %q", len(readers), readers)
+	}
+}
+
 // TestTheBarsOpenerTakesAFingersSquare replaces the docked bar's title link
 // square (CON025): the opener, a player link to /now, is positioned in the
 // words' block (.np-now) over the cover alone, 48px, where a fine pointer
 // keeps the three zones, and over the cover and the words wherever the bar is
-// one row (up to 768px, and wherever any pointer is coarse), the words' block
+// one row (up to 768px, and a finger's from 769px), the words' block
 // a finger's 44px tall and grown to its column; on /now, where the opener is
 // not drawn, the title is the album's link and its block takes the square.
 func TestTheBarsOpenerTakesAFingersSquare(t *testing.T) {
@@ -260,7 +294,7 @@ func TestTheBarsOpenerTakesAFingersSquare(t *testing.T) {
 			t.Errorf("%s does not set %s: %s, so the opener is not over the cover alone in the three zones", w[0], w[1], w[2])
 		}
 	}
-	if !anyRule(mediaRulesOf(t, "static/player.css", "(max-width: 768px), (any-pointer: coarse)"), ".np-open", "inset", "0") {
+	if !anyRule(mediaRulesOf(t, "static/player.css", "(max-width: 768px), (any-pointer: coarse) and (min-width: 769px)"), ".np-open", "inset", "0") {
 		t.Error("where the bar is one row the opener does not cover the cover and the words (inset: 0)")
 	}
 	for _, q := range []string{"(max-width: 640px)", "(any-pointer: coarse)"} {
@@ -278,6 +312,50 @@ func TestTheBarsOpenerTakesAFingersSquare(t *testing.T) {
 	} {
 		if !top(w[0], w[1], w[2]) {
 			t.Errorf("%s does not set %s: %s, so the title's album link on /now is one line of its words", w[0], w[1], w[2])
+		}
+	}
+}
+
+// TestTheOpenerCoversTheWordsWhereTheBarIsOneRow (CON025): the opener covers
+// the words (inset: 0) under the query nowplaying.js's row reads (refs.row):
+// the bar's two one-row layouts, up to 768px and a finger's from 769px, each
+// heading an @media block, so a finger's 768.5px window, which neither holds,
+// keeps the three zones, where (any-pointer: coarse) gives the title's album
+// link a finger's square (the words' block positioned, the link's ::after over
+// it). Until then both read (any-pointer: coarse), which held there.
+func TestTheOpenerCoversTheWordsWhereTheBarIsOneRow(t *testing.T) {
+	rules := stylesheetRules(t, "static/player.css")
+	query, heads := "", map[string]bool{}
+	var coarse []touchRule
+	for _, r := range rules {
+		heads[r.query] = true
+		if r.selects(".np-open") && r.declares("inset", "0") {
+			query = r.query
+		}
+		if r.query == "(any-pointer: coarse)" {
+			coarse = append(coarse, r.touchRule)
+		}
+	}
+	row := regexp.MustCompile(`refs\.row = [^;]*matchMedia\("([^"]*)"\)`).FindStringSubmatch(stripJSComments(readFile(t, "static/player/nowplaying.js")))
+	if row == nil || row[1] != query {
+		t.Fatalf("player.css's opener covers the words under %q, and nowplaying.js's row reads %q", query, row)
+	}
+	want := []string{"(max-width: 768px)", "(any-pointer: coarse) and (min-width: 769px)"}
+	parts := strings.Split(query, ",")
+	if len(parts) != len(want) {
+		t.Errorf("the opener's query %q has %d parts, not the two layouts in which the bar is one row %q", query, len(parts), want)
+	}
+	for i, p := range parts {
+		if p = strings.TrimSpace(p); i >= len(want) || p != want[i] {
+			t.Errorf("the opener's query has the part %q where the bar is one row only under %q", p, want)
+		} else if !heads[p] {
+			t.Errorf("the opener's part %q heads no @media block of player.css: no layout of one row holds there", p)
+		}
+	}
+	for _, w := range [][3]string{{".np-meta", "position", "relative"}, {".np-title a::after", "content", `""`},
+		{".np-title a::after", "position", "absolute"}, {".np-title a::after", "inset", "0"}} {
+		if !anyRule(coarse, w[0], w[1], w[2]) {
+			t.Errorf("(any-pointer: coarse): %s does not set %s: %s, so the title's album link in the three zones is no finger's square", w[0], w[1], w[2])
 		}
 	}
 }
@@ -308,6 +386,34 @@ func TestNowsCoverStandsApartFromTheWordsInLandscape(t *testing.T) {
 	if width != "auto" {
 		t.Errorf("in %s /now's cover keeps the width %q beside its margin of %s: a box its column's width, with a margin past it, reaches the words (width: auto is the column less the margin)",
 			landscape, width, margin)
+	}
+}
+
+// TestAShortLandscapeWindowTakesTheShortLayoutWhole (CON025): a window 500px
+// tall or less and wider than tall from 769px matches both of /now's blocks,
+// and the short one wins whole by order alone: each property a landscape rule
+// declares, a later rule of exactly (max-height: 500px) declares on its selector.
+func TestAShortLandscapeWindowTakesTheShortLayoutWhole(t *testing.T) {
+	const landscape, short = "(min-width: 769px) and (orientation: landscape)", "(max-height: 500px)"
+	rules := stylesheetRules(t, "static/player.css")
+	seen := 0
+	for i, r := range rules {
+		if r.query != landscape {
+			continue
+		}
+		for _, d := range strings.Split(r.decl, ";") {
+			prop, _, ok := strings.Cut(d, ":")
+			if prop = strings.TrimSpace(prop); !ok || prop == "" {
+				continue
+			}
+			seen++
+			if !slices.ContainsFunc(rules[i+1:], func(s queriedRule) bool { return s.query == short && s.selects(r.sel) && s.declValue(prop) != "" }) {
+				t.Errorf("%s's %s under %s: no later rule under %s declares it, so a short landscape window keeps it", r.sel, prop, landscape, short)
+			}
+		}
+	}
+	if seen == 0 {
+		t.Fatalf("no rule of player.css under %s declares anything: the reader or the block has moved", landscape)
 	}
 }
 

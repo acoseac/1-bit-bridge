@@ -74,7 +74,7 @@ Two install paths on Windows:
 - **Startup-folder launcher (default)** — `bridge init`. Per-user, runs at logon, stops on logout. No admin required. Launcher lives at `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\com.acoseac.1-bit-bridge.cmd`; config under `%LOCALAPPDATA%\1-bit-bridge\`.
 - **Windows Service (survives logout)** — `bridge init --service`, run from an **elevated PowerShell**. Installs an SCM service that starts at boot, runs as LocalSystem, logs to `%PROGRAMDATA%\1-bit-bridge\bridge.log`. Because the service runs as LocalSystem, point `--library` at a machine-wide path (e.g. `C:\Music`) rather than `%USERPROFILE%\Music`.
 
-Uninstall: run `bridge init` again and answer "no" to overwrite (Startup launcher), or `sc.exe delete 1-bit-bridge` from an admin shell (Windows Service).
+Uninstall: delete `com.acoseac.1-bit-bridge.cmd` from the Startup folder above (Startup launcher), or, from an admin shell, `sc.exe stop com.acoseac.1-bit-bridge` and then `sc.exe delete com.acoseac.1-bit-bridge` (Windows Service: `sc.exe` takes the service's name; Services lists it as `1-bit-bridge`).
 
 ### Preflight: `bridge doctor`
 

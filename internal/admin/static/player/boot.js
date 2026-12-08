@@ -703,7 +703,6 @@ function route() {
   // cannot narrow, which changes the strip's scroll geometry — measuring
   // first would scroll to where the active entry used to be.
   applySectionScope();
-  revealActiveSection();
   updateSidebarNav(section);
 
   const setToolbar = (node) => {
@@ -789,6 +788,10 @@ function route() {
   // the focus is on the heading (below), so the bar moves no focus of its own
   // as it docks.
   view.setAttribute("data-view", key);
+  // Revealed once the view is named, on the strip shown: Now Playing's view
+  // hides it (player.css), so measured before this, leaving /now after a
+  // reload left a late section off a phone's strip (CON025).
+  revealActiveSection();
 
   titleEl.textContent = title;
   document.title = `${title} — ${seed.libraryName || "Library"}`;
