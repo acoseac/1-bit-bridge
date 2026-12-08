@@ -432,6 +432,165 @@ func TestPlaybackPausesANewTransportsSinkOutsideTheSessionsLock(t *testing.T) {
 	d.k.CheckClosedEach(t)
 }
 
+// TestPlaybackHoldsAnAligningSinkForALaterPause pins a pause the session
+// takes with no device while the producer aligns the next transport's sink
+// with the session's pause (B1227). The producer's Pause for A, the pause b's
+// sink opened into, stamps its release at A's due (T+R, T the fake clock at
+// the stamp); a Play and a pause B meanwhile find no device, and no command
+// of B's reaches the sink, which let its device go at A's due. It holds the
+// device until the due of the last pause the session took (the fake clock
+// then, plus R) wherever that pause meets the writer: between A's stamp and
+// the sink's pause (as A pauses), at hold's first clock read after an empty
+// next() (after next()), in hold's wait (while waiting), or after hold took
+// B and before its re-read, a later C given there (after the take). The
+// producer's call is held in b's pause (OnCommand) until a row lets it go.
+func TestPlaybackHoldsAnAligningSinkForALaterPause(t *testing.T) {
+	const R = time.Second // d.start's pause release
+	for _, row := range []string{"as A pauses", "after next()", "while waiting", "after the take"} {
+		t.Run(row, func(t *testing.T) {
+			tm := &timers{}
+			opening, opened, installed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			pauseSent, sendGo := make(chan struct{}), make(chan struct{})
+			var openOnce, openGo, sentOnce, goOnce, installOnce sync.Once
+			var b *alsapcm.Sink
+			d := newDirectWith(t, func(open func(context.Context, alsapcm.SinkConfig) (*alsapcm.Sink, error)) func(context.Context, alsapcm.SinkConfig) (*alsapcm.Sink, error) {
+				return func(ctx context.Context, cfg alsapcm.SinkConfig) (*alsapcm.Sink, error) {
+					s, err := open(ctx, cfg)
+					if err == nil && cfg.Transport.RateHz == 48000 {
+						openOnce.Do(func() { b = s; close(opening); <-opened })
+					}
+					return s, err
+				}
+			}, func(cfg *playback.Config) {
+				cfg.AfterFunc = tm.afterFunc
+				cfg.Installed = func(n playback.Note) {
+					if n.Occurrence == 102 {
+						installOnce.Do(func() { close(installed) })
+					}
+				}
+			})
+			letOpen := func() { openGo.Do(func() { close(opened) }) }
+			letGo := func() { goOnce.Do(func() { close(sendGo) }) }
+			var unparks []func()
+			park := func(after time.Duration) <-chan struct{} {
+				parked, release := d.k.ParkClockReadAfter(after)
+				unparks = append(unparks, release)
+				return parked
+			}
+			t.Cleanup(func() {
+				for _, u := range unparks {
+					u()
+				}
+				letOpen()
+				letGo()
+				_ = d.be.Release(bg, 1)
+			})
+			d.k.OnCommand(func(cfg alsapcm.SinkConfig, op string) {
+				if cfg.Transport.RateHz == 48000 && op == "pause" {
+					sentOnce.Do(func() { close(pauseSent); <-sendGo })
+				}
+			})
+			d.files.add("a", wav(44100, 16, pattern(1, 1000, 16)))
+			d.files.add("b", wav(48000, 24, pattern(2, 480000, 24)))
+			if err := d.start(1, "a"); err != nil {
+				t.Fatal(err)
+			}
+			next := occurrence(102, 2, "b")
+			if err := d.be.Prepare(bg, 1, 101, &next); err != nil {
+				t.Fatal(err)
+			}
+			d.k.Free()
+			receiveIn(t, opening, "b's sink to open, a's drained and closed")
+			if err := d.be.Pause(bg, 1); err != nil {
+				t.Fatalf("pause A, while b's sink opens: %v", err)
+			}
+			starved := func(v alsapcm.KernelView) bool { return v.Starved }
+			paused := func() bool { return b.Position().State == alsapcm.SinkPaused }
+			d.k.Hold()
+			d.k.Await(t, "b's writer watching, nothing written", starved)
+			if row == "as A pauses" {
+				parked := park(0)
+				letOpen()
+				receiveIn(t, parked, "b's writer at its pause's measure")
+				d.k.AdvanceUnwatched(R / 2)
+				parked = park(0)
+				unparks[0]()
+				receiveIn(t, parked, "b's writer at A's stamp")
+				d.k.AdvanceUnwatched(R / 2) // B at T+R/2: due T+3R/2
+			} else {
+				letOpen()
+				waitOn(t, "b's sink to take A", b.Changed, paused)
+				d.k.Await(t, "b's writer holding A", starved)
+				if row == "while waiting" {
+					d.k.Grant(R / 2) // B at T+R/2: due T+3R/2
+					d.k.Await(t, "b's writer half way to A's due", starved)
+				} else {
+					parked := park(R)
+					d.k.Grant(R) // B at T+R: due T+2R
+					receiveIn(t, parked, "b's writer at hold's first clock read, at A's due")
+				}
+			}
+			receiveIn(t, pauseSent, "b's sink handed A, its sender held")
+			playThenPause := func(which string) {
+				if how, err := d.be.Resume(bg, 1); err != nil || how != engine.ResumeContinued {
+					t.Fatalf("Play before %s: %v, %v; want continued", which, how, err)
+				}
+				if err := d.be.Pause(bg, 1); err != nil {
+					t.Fatalf("pause %s: %v", which, err)
+				}
+			}
+			playThenPause("B")
+			switch row {
+			case "as A pauses":
+				unparks[1]()
+				waitOn(t, "b's sink to take A", b.Changed, paused)
+			case "after next()":
+				unparks[0]()
+			case "while waiting":
+				letGo()
+				receiveIn(t, installed, "b's sink installed in the session's pause")
+			case "after the take":
+				parked := park(0)
+				unparks[0]()
+				receiveIn(t, parked, "b's writer at its next clock read (on main, its release's measure)")
+				d.k.AdvanceUnwatched(R / 2)
+				playThenPause("C") // at T+3R/2: due T+5R/2
+				unparks[1]()
+			}
+			for i, grant := range []time.Duration{0, R - time.Millisecond, time.Millisecond} {
+				if grant > 0 {
+					d.k.Grant(grant)
+				}
+				d.k.Await(t, "b's writer holding its pause, or b's node closed", func(v alsapcm.KernelView) bool { return !v.Open || v.Starved })
+				switch v := d.k.View(); {
+				case i < 2 && !v.Open:
+					t.Fatalf("check %d: b's node was closed (%d closes) before the due of the last pause the session took", i+1, v.Closes)
+				case i == 2 && v.Open:
+					t.Fatal("check 3: b's node held past its due")
+				case i < 2 && row == "while waiting" && count(d.rec.events(), "device released", 0) != 0:
+					t.Fatalf("check %d: a release was reported while b's sink held the device", i+1)
+				}
+			}
+			waitOn(t, "b's sink to leave its pause", b.Changed, func() bool { return !paused() })
+			if st := b.Position().State; st != alsapcm.SinkReleased {
+				t.Fatalf("b's sink is %v once its pause is due, want released", st)
+			}
+			if row == "while waiting" {
+				waitOn(t, "the session to report b's release", d.rec.ch, func() bool { return count(d.rec.events(), "device released", 0) > 0 })
+				if n := count(d.rec.events(), "device released", 0); n != 1 {
+					t.Errorf("DeviceReleased %d times, want once", n)
+				}
+			}
+			if v := d.k.View(); v.Opens != 2 || v.Closes != 2 {
+				t.Fatalf("%d opens and %d closes, want a's and b's, each closed once", v.Opens, v.Closes)
+			}
+			letGo()
+			d.release(1)
+			d.k.CheckClosedEach(t)
+		})
+	}
+}
+
 // TestPlaybackReleaseWaitsForAResumesOpenBetweenTransports pins the release
 // of a session whose resume is opening the next transport's sink: paused
 // between two transports, the device let go, the resume opens b's sink
