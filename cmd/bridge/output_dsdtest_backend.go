@@ -474,6 +474,17 @@ func (v lifecycleEvents) NativePlan(s engine.SessionID, o engine.OccurrenceID, p
 func (v lifecycleEvents) CurrentOccurrence(s engine.SessionID, o engine.OccurrenceID, p *engine.NativePlan) {
 	v.Events.(engine.CurrentOccurrenceEvents).CurrentOccurrence(s, o, p)
 }
+
+// DeviceReleasedFrom passes a pause's release on with the Pause it answers and
+// its source (engine.ReleaseOriginEvents), as the session's release alone to
+// events that take no origin (B1174).
+func (v lifecycleEvents) DeviceReleasedFrom(s engine.SessionID, origin uint64, source engine.OccurrenceID) {
+	if re, ok := v.Events.(engine.ReleaseOriginEvents); ok {
+		re.DeviceReleasedFrom(s, origin, source)
+		return
+	}
+	v.Events.DeviceReleased(s)
+}
 func (v lifecycleEvents) Retiring(t engine.ReleaseToken, n engine.NativeEvent) {
 	if n.Kind == "position" {
 		v.evidence.position(n.Position)
