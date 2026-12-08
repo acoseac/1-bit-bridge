@@ -411,15 +411,21 @@ func ddAsk(t *testing.T, i *ddInstall, at func()) (int, string, string) {
 	return code, stdout.String(), stderr.String()
 }
 
-// ddAnswer writes answer for a restore that asks, then waits for its code until expired fires.
+// ddAnswer writes answer for a restore that asks, then waits for its code until expired fires;
+// the write runs beside the wait, and either end closes w and joins it, an unread answer an error.
 func ddAnswer(w *io.PipeWriter, answer string, done <-chan int, expired <-chan time.Time) (int, error) {
-	if _, err := io.WriteString(w, answer); err != nil {
-		return 0, err
-	}
+	wrote := make(chan error, 1)
+	go func() { _, err := io.WriteString(w, answer); wrote <- err }()
 	select {
 	case code := <-done:
+		_ = w.CloseWithError(errors.New("the restore returned"))
+		if err := <-wrote; err != nil {
+			return code, fmt.Errorf("the restore returned %d without reading its answer: %w", code, err)
+		}
 		return code, nil
 	case <-expired:
+		_ = w.CloseWithError(errors.New("the restore's wait ended"))
+		<-wrote
 		return 0, errors.New("the restore did not answer before its wait ended")
 	}
 }
