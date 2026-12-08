@@ -277,3 +277,57 @@ func TestTheRestoresObservationsKeepTheirCause(t *testing.T) {
 		t.Errorf("a path moved since its sample answered %v", err)
 	}
 }
+
+// TestARestoreProbeLeftBehindEndsOnTheHookItBeganWith (B1167): a probe its
+// caller stopped, still parked once its hook is taken down and another
+// stored, ends on the hook it began with, never on the later one, whose join
+// its end would satisfy.
+func TestARestoreProbeLeftBehindEndsOnTheHookItBeganWith(t *testing.T) {
+	entered, release, endedA, endedB := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var in, letGo, outA, outB sync.Once
+	free := func() { letGo.Do(func() { close(release) }) }
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	rrHook(t, func(_, at string) error {
+		if at == "begin" {
+			in.Do(func() { close(entered) })
+			cancel()
+			<-release
+		} else if at == "end" {
+			outA.Do(func() { close(endedA) })
+		}
+		return nil
+	})
+	t.Cleanup(func() {
+		free()
+		select {
+		case <-endedA:
+		case <-endedB:
+		case <-time.After(30 * time.Second):
+			t.Errorf("the probe left behind did not end within 30 s of its release")
+		}
+	})
+	if _, err := probeDataDir(ctx, probeBeforeLock, "d1", func() (os.FileInfo, error) { return nil, nil }); err == nil || !strings.Contains(err.Error(), "stopped before it answered") {
+		t.Fatalf("the probe its hook stopped answered %v, want stopped before it answered", err)
+	}
+	select {
+	case <-entered:
+	default:
+		t.Fatal("the probe answered its stop before its worker began")
+	}
+	restoreProbeHook.Store(nil)
+	rrHook(t, func(_, at string) error {
+		if at == "end" {
+			outB.Do(func() { close(endedB) })
+		}
+		return nil
+	})
+	free()
+	select {
+	case <-endedA:
+	case <-endedB:
+		t.Errorf("a probe left behind ran its end on the hook stored after it")
+	case <-time.After(30 * time.Second):
+		t.Fatal("the probe left behind did not end within 30 s of its release")
+	}
+}
