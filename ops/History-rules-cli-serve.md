@@ -1,6 +1,6 @@
 # Long form of `.claude/rules/cli-serve.md`
 
-> Moved verbatim from `.claude/rules/cli-serve.md` on 2026-10-18 so it stops loading with every matching file. **These entries are still binding.** The rules file keeps each one as a single line (its bold title plus its own "Don't…" sentences, ending `→ History-rules-cli-serve.md`); this file keeps the reasoning, measurements, rejected alternatives and the full don't-undo list. Change an entry here and its line in the rules file in the same commit. Each `##` below names the rules-file section the entries came from; entries inside a section keep their original order.
+> Moved verbatim from `.claude/rules/cli-serve.md` on 2026-10-18 so it stops loading with every matching file. **These entries are still binding.** The rules file keeps each one as a single line (its bold title plus its own "Don't…" sentences, ending `→ History-rules-cli-serve.md`); this file keeps the reasoning, measurements, rejected alternatives and the full don't-undo list. Change an entry here and its line in the rules file in the same commit. Since 2026-12-08 (B1251) the lines of sixteen backup and restore entries are in `.claude/rules/backup.md`, split from `cli-serve.md` for its budget (the backup and restore entries that also bind other commands keep their lines in `cli-serve.md`), and their long forms stay here: change such an entry here and its line where it is. Each `##` below names the rules-file section the entries came from; entries inside a section keep their original order.
 
 ## The CLI and the serve wiring (`cmd/bridge`)
 
@@ -4481,6 +4481,9 @@ B749 part 3 and its rounds 2 to 5.
 player's files in a snapshot, and the doctor's backup lines are
 `internal/doctor`'s, which loads this file too. The console's half is
 `admin-console.md`'s B653 bullet, and the generated schema `scanner.md`'s.
+Since 2026-12-08 (B1251) this entry's line and B745's are in `backup.md`,
+split from `cli-serve.md` for its budget, which loads with the same backup
+code and with both doctors' wiring of the backup lines.
 
 *What main did.* A snapshot's manifest named its files and said nothing of
 their bytes, and nothing read a snapshot back, so a copy damaged on its way
