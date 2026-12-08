@@ -380,6 +380,23 @@ func (tk *FakeKernel) PanicAtNextClockRead(v any) {
 	tk.k.atNow(func() bool { return true }, func() { panic(v) })
 }
 
+// ParkClockReadAfter parks the first read of the fake's clock at or past d
+// from the clock now until release, the read answering the clock as it was
+// read: the sink's writer, the clock's one reader, held at that read with no
+// sleep. A second may be armed while one holds the writer (B1227).
+func (tk *FakeKernel) ParkClockReadAfter(d time.Duration) (parked <-chan struct{}, release func()) {
+	var at time.Time
+	tk.k.inspect(func(k *fakeKernel) { at = k.clock.Add(d) })
+	arrived, gate := make(chan struct{}), make(chan struct{})
+	ready := func() (ok bool) {
+		tk.k.inspect(func(k *fakeKernel) { ok = !k.clock.Before(at) })
+		return ok
+	}
+	tk.k.atNow(ready, func() { close(arrived); <-gate })
+	var once sync.Once
+	return arrived, func() { once.Do(func() { close(gate) }) }
+}
+
 // CheckClosedEach fails the test unless every open of the node was closed
 // once and nothing reached it while closed.
 func (tk *FakeKernel) CheckClosedEach(t *testing.T) { tk.k.checkClosedEach(t) }
