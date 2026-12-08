@@ -390,16 +390,19 @@ func ddRefused(t *testing.T, code int, out, errOut, want string, phrases ...stri
 }
 
 // ddAsk runs bridge restore over i without --yes, runs at once it asks for
-// confirmation, then answers yes, its answer and code within 30 s.
+// confirmation, then answers yes, its answer and code within 30 s; its
+// cleanup stops the restore and joins it.
 func ddAsk(t *testing.T, i *ddInstall, at func()) (int, string, string) {
 	t.Helper()
 	pr, pw := io.Pipe()
-	t.Cleanup(func() { _ = pw.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
 	var stdout, stderr safeBuffer
-	done := make(chan int, 1)
+	done, finished := make(chan int, 1), make(chan struct{})
 	go func() {
-		done <- restoreCmd(context.Background(), []string{"--config", i.cfg, i.snap}, pr, &stdout, &stderr)
+		defer close(finished)
+		done <- restoreCmd(ctx, []string{"--config", i.cfg, i.snap}, pr, &stdout, &stderr)
 	}()
+	drainLoopOnCleanup(t, func() { cancel(); _ = pw.Close() }, finished, "the restore ddAsk asked")
 	waitForRestorePrompt(t, &stderr, done)
 	at()
 	timer := time.NewTimer(30 * time.Second)
