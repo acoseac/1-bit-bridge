@@ -379,11 +379,12 @@ start rather than serve another pair:
    `openssl pkey -in <key> -pubout` must print the same public key. On every
    image, also read the key as the container's user (`docker exec`'s
    default), since the bridge must and a `docker cp` copy is read by the
-   daemon: `docker exec <container> cat "<key>" > /dev/null`, `<key>` the
+   daemon: `docker exec <container> dd "if=<key>" of=/dev/null`, `<key>` the
    key's full path inside the container (a relative `tlsKeyPath` resolves
-   beside `/data/bridge.yaml`), must exit 0. Don't run a newer image's full
-   `bridge doctor` against the live `/data` before you have a fresh snapshot:
-   it opens, and may migrate, the library's database.
+   beside `/data/bridge.yaml`), must exit 0. The container discards the bytes
+   itself, so no shell on the host handles the key. Don't run a newer image's
+   full `bridge doctor` against the live `/data` before you have a fresh
+   snapshot: it opens, and may migrate, the library's database.
 4. Check the new image with the container's environment and mounts before you
    recreate the container: with the compose file naming the new image,
    `docker compose run --rm <service> serve --validate-config --config /data/bridge.yaml`
