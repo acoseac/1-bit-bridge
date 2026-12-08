@@ -312,8 +312,7 @@ func TestASecondStatThatMovedIsRecordedAndClassifiedAgain(t *testing.T) {
 	fx, fake := signerFixture(t)
 	size, _ := fx.bigStat()
 	path := filepath.Join(fx.r2, filepath.FromSlash(dmBigRel))
-	grown := size + 7
-	for _, c := range []struct {
+	for i, c := range []struct {
 		name   string
 		answer directmediatest.Answer
 		move   func()
@@ -337,12 +336,15 @@ func TestASecondStatThatMovedIsRecordedAndClassifiedAgain(t *testing.T) {
 			_ = os.RemoveAll(path)
 			writeGoldenFile(t, path, goldenBytes(dmBigSize, 5))
 			fake.Program(c.answer)
+			// Each case moves the file to a size of its own, so a fact one
+			// records is never one an earlier case recorded.
+			grown := int(size) + 7 + i
 			fx.srv.afterResolve = func() {
 				if c.move != nil {
 					c.move()
 					return
 				}
-				writeGoldenFile(t, path, goldenBytes(int(grown), 5))
+				writeGoldenFile(t, path, goldenBytes(grown, 5))
 			}
 			t.Cleanup(func() { fx.srv.afterResolve = nil })
 			before := fx.learned.Publications()
@@ -352,12 +354,11 @@ func TestASecondStatThatMovedIsRecordedAndClassifiedAgain(t *testing.T) {
 			} else {
 				wantRouteError(t, resp, body, c.status, c.code)
 			}
-			fi, err := os.Stat(path)
-			moved := c.status == http.StatusOK
-			if err == nil && moved && !fx.learned.PublicationPending(dmBigRel, fi.Size(), fi.ModTime().UnixNano()) {
-				t.Error("the moved stat was not recorded")
+			recorded := fx.learned.PublicationPending(dmBigRel, int64(grown), goldenModTime.UnixNano())
+			if moved := c.status == http.StatusOK; moved != recorded {
+				t.Errorf("the moved stat recorded %v, want %v", recorded, moved)
 			}
-			if !moved && fx.learned.Publications() != before {
+			if c.status != http.StatusOK && fx.learned.Publications() != before {
 				t.Errorf("recorded %d facts", fx.learned.Publications()-before)
 			}
 		})
