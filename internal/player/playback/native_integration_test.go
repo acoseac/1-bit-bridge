@@ -4537,6 +4537,44 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		}
 		r.downChecked(engine.Fault{Reason: ReasonFailed, Detail: "player backend: the reporter panicked; the bridge's log has why"}, failed, misses)
 	}, "cleanup_before_the_panic", "cleanup_after_the_detach")
+	// B1186 beside B1228: pause B, while the call aligning the old successor's native sink with pause A
+	// waits at its answer, moves the sink's due to B's; its close failing there, once installed, a Play answers.
+	bubbles("close_failed_at_a_later_pauses_due", func(t *testing.T, _ int) {
+		r, starved := newB782RigWith(t, nat), func(v alsapcm.KernelView) bool { return v.Starved }
+		r.start(native)
+		r.gOpened.Load().arm()
+		r.k.Free()
+		r.await("the old successor's open, held at its note", func() bool { return r.has("held:opened") })
+		errA := r.eng.Pause(r.ctx)
+		r.k.Hold()
+		r.gAnswer.Load().arm()
+		r.gOpened.Load().open()
+		r.await("the call aligning the sink with A, held at its answer", func() bool { return r.has("held:answer") })
+		r.k.Await(t, "the sink's writer holding A", starved)
+		r.k.AdvanceUnwatched(10 * time.Second)
+		r.resume()
+		errB, failed := r.eng.Pause(r.ctx), errors.New("b1186: the node's close at B's due failed")
+		r.k.FailNextClose(failed)
+		r.gFault.Load().arm()
+		r.gAnswer.Load().open()
+		r.await("the old successor installed in B", func() bool { return r.has(fmt.Sprintf("installed:%d", r.old.Load())) })
+		r.k.Grant(25 * time.Second)
+		r.k.Await(t, "the sink's writer holding B past A's due", starved)
+		kv := r.k.View()
+		r.k.Grant(5 * time.Second)
+		r.k.Await(t, "the node's close at B's due", func(v alsapcm.KernelView) bool { return !v.Open })
+		if errA != nil || errB != nil || !kv.Open || kv.Closes != 1 {
+			t.Fatalf("pauses A %v and B %v; past A's due the node open %v after %d closes; want it open, the predecessor's closed alone", errA, errB, kv.Open, kv.Closes)
+		}
+		if synctest.Wait(); !r.has("held:fault") {
+			r.ticks <- time.Time{}
+		}
+		r.await("the sink's fault held at its forwarding", func() bool { return r.has("held:fault") })
+		s, calls, before, held := r.session(), r.calls.Load(), r.count("opener:"), r.pauseAt(time.Minute)
+		misses := r.refused(r.answer("the Play", r.play()), failed, calls, before, 0, time.Minute, held)
+		res := func() error { s.mu.Lock(); defer s.mu.Unlock(); return s.cur.native.Result() }()
+		r.downChecked(engine.Fault{Reason: faultReason(res), Detail: errorText(res)}, failed, misses)
+	}, "after_As_stamp")
 	// B1186: two outputs' cleanups, A's, B's and A's again, each joined once under the session's lock.
 	t.Run("cleanup_counts_each_output_once", func(t *testing.T) {
 		s, a, b, ea, eb := &session{}, &output{}, &output{}, errors.New("b1186: A's close failed"), errors.New("b1186: B's close failed")
