@@ -1176,9 +1176,12 @@ before that instant, so a hand-over made before the read is honoured. Its tests
 run through the real native and DoP sinks over the fake kernel in the guarded
 `internal/alsapcm` (`playback_dsd_pause_test.go`, `sink_dsd_hold_test.go`). No
 content or packing byte a DAC is given changes: a paused native or DoP sink the
-producer aligned with a Pause holds its device until 30 s after the last pause
-the session took, where it let it go 30 s after its own Pause ran, and under
-`PauseZeros` the held device is fed silence that much longer. PCM is unchanged.
+producer aligned (with a Pause, or with a Resume before `ActivatePaused`
+registers) holds its device until 30 s after the last pause the session took,
+where it let it go 30 s after its own Pause ran: sooner when that last pause
+came before the Pause's instant, later when it came after. Under `PauseZeros` a
+running stream is fed silence until the device is let go; an inert sink is fed
+none. PCM is unchanged.
 Older harness evidence is invalid all the same, as at every bump. The harness
 admits version 64 records alone; legacy migration accepts versions 35 through 64
 (`LegacyVersion` remains 35). No hardware check was run.
