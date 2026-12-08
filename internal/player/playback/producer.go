@@ -713,12 +713,18 @@ func (s *session) detach(o *occ, out *output) {
 	o.checked = out.openedIdentity()
 	o.out, o.claimed = nil, false
 	s.closing++
+	if out.native != nil {
+		s.detached = out // its cleanup still collected (currentCleanedLocked, B1186)
+	}
 	if s.paused && !s.relSent && s.relStop == nil {
 		s.armReleaseLocked(s.b.dsdNow())
 	}
 	l.unlock()
 	s.closeOutput(out)
 	l.lock()
+	if s.detached == out {
+		s.detached = nil
+	}
 	s.closing--
 	l.unlock()
 	wake(s.wakeR)
