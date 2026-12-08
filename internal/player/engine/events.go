@@ -26,9 +26,11 @@ func (v *events) Finished(s SessionID)                  { v.e.post(evFinished{s:
 func (v *events) DeviceReleased(s SessionID)            { v.e.post(evDeviceReleased{s: s}) }
 
 // DeviceReleasedFrom takes a pause's release of the device with the Pause it
-// answers (ReleaseOriginEvents); the owner matches it by origin alone.
-func (v *events) DeviceReleasedFrom(s SessionID, origin uint64, _ OccurrenceID) {
-	v.e.post(evDeviceReleased{s: s, origin: origin})
+// answers (ReleaseOriginEvents); the owner matches it by origin, takes none
+// from an occurrence installed before the one installed last, and keeps its
+// source for that occurrence's installation (B1234).
+func (v *events) DeviceReleasedFrom(s SessionID, origin uint64, source OccurrenceID) {
+	v.e.post(evDeviceReleased{s: s, origin: origin, source: source})
 }
 
 // Details takes what the backend reports of an occurrence's content
@@ -89,7 +91,8 @@ type (
 	evFinished       struct{ s SessionID }
 	evDeviceReleased struct {
 		s      SessionID
-		origin uint64 // the Pause it answers, 0 for a release that names none
+		origin uint64       // the Pause it answers, 0 for a release that names none
+		source OccurrenceID // the occurrence whose sink released, 0 for none
 	}
 	evReleased struct {
 		s  SessionID
@@ -128,10 +131,17 @@ func (e *Engine) handle(m any) {
 		what = "current occurrence"
 		if s := e.current(m.s); s != nil && s.index(m.o) >= 0 {
 			nativeTransition := s.native() || m.p != nil
-			s.hasCurrent = true
-			s.currentNative = m.p != nil
-			if s.paused && nativeTransition {
+			s.hasCurrent, s.currentNative, s.holder = true, m.p != nil, m.o
+			// The installed sink's own release, confirmed before its
+			// installation reached the owner, stands, and so does one a
+			// pending Pause carries; another sink's, or none's, does not
+			// (B1234).
+			if c := s.transportCall; nativeTransition && c != nil && c.kind == callPause && c.relSource != m.o {
+				c.released = false
+			}
+			if s.paused && nativeTransition && !(s.devReleased && s.relSource == m.o) {
 				s.devReleased = false
+				e.touched()
 				e.armPauseDeadline(s)
 			}
 			if m.p != nil {
@@ -197,7 +207,7 @@ func (e *Engine) handle(m any) {
 		e.onFinished(m.s)
 	case evDeviceReleased:
 		what = "device released"
-		e.onDeviceReleased(m.s, m.origin)
+		e.onDeviceReleased(m.s, m.origin, m.source)
 	case evReleased:
 		what = "released"
 		if s := o.sessions[m.s]; s != nil {

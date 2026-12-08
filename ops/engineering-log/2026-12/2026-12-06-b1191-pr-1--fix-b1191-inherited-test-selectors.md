@@ -36,7 +36,8 @@ marker), each package's probe pointed at a target no test has (the named result)
 `READONLY` and `RECORD` taken again (each polluted default), a malformed invocation that skips (both packages), and an
 empty path taken (`.-open.lock` in the working directory).
 
-Native here: Linux amd64. The Darwin scripted-image owner and the Windows leaf compile here; they run on CI.
+Native here: Linux amd64. The Darwin scripted-image owner and the Windows leaf are type-checked here by `go vet`, not
+compiled or run; they run on CI.
 
 ### Round 2
 
@@ -56,12 +57,23 @@ covered, and to the endings it refuses. `scriptedForms` (a6da3cbb) is the three 
 makes, matched by arity and literal flags, any nonempty path, before `calls` is opened: `unknown scripted
 subcommand` or `invalid scripted <subcommand> operands`, exit 2, and a missing plan names its subcommand.
 `TestTheScriptedHdiutilAnswersItsThreeForms` runs attach, info and detach by the mount path, the paths holding spaces.
-On a6da3cbb every leaf passes, and both `exclusive` probes and `busy_seal` pass under `-race -cover` too.
+On a6da3cbb, the focused form fix, every applicable Linux leaf passes.
 
 Controls, each in a fresh `git archive` export of a6da3cbb, predicted first, all as predicted: the old `PASS` suffix
 check in one package's `requireNamed` turned that package's `exclusive` probe red under `-race -cover`, the child's
-named SKIP and coverage line in the failure, and left the other package's green; the form check removed turned
-`unknown_subcommand` and `info_extra_operand` red first at `decoy/calls`; attach's check bypassed alone turned its
-four rows red and detach's its two, each first at `decoy/calls`, the children exiting 2 on the missing plan. The
-unmodified export passed every one of those runs. The Darwin scripted-image tests and the Windows leaves compile here
-(`go vet` for darwin/arm64 and windows/amd64) and run on CI.
+named SKIP and coverage line in the failure, and left the other package's green; the form check removed turned the
+two leaves that run named, `unknown_subcommand` and `info_extra_operand`, red first at `decoy/calls`; attach's check
+bypassed alone turned its four rows red and detach's its two, each first at `decoy/calls`, the children exiting 2 on
+the missing plan. The unmodified export passed every one of those runs. Those are the controls' selections, not the
+eight reds above, which are e37454e1's, before any form check. The original transcripts are not available, so the
+other six leaves' outcomes under the whole-form bypass are not on record here; LOWS27 replayed that bypass over all
+eight, and [its entry](2026-12-07-lows27--fix-lows27-test-lows.md) gives the SHA, the edit, the selector and each outcome.
+
+The gates ran on 423b9cc5 (Linux amd64, Go 1.27.3, `TAGS=ts_omit_webclient,ts_omit_debugeventbus`):
+`go test -tags "$TAGS" -race -count=3 -timeout 150m ./internal/backup ./internal/manifest` passed, in 2,111 s and
+4,738 s respectively; `go test -tags "$TAGS" -count=1 -timeout 45m ./...`, `make docs-check`, and `go clean -testcache`
+followed by `make fmt vet test build-all` passed, and both `exclusive` probes and `busy_seal` passed under `-race
+-cover`. With `CGO_ENABLED=0`, `go vet -tags "$TAGS" ./internal/backup ./internal/manifest` type-checked darwin/arm64
+and windows/amd64. Natively, run 47743873948, attempt 1, jobs `test (macos-latest)` and `test (windows-latest)` each
+logged `ok` for both packages in a nonverbose suite ([native job records](https://github.com/acoseac/1-bit-bridge/actions/runs/47743873948/attempts/1));
+the mixed-case backup selector's leaf skips outside Windows, so of those runs only the Windows job's `ok` covers it.

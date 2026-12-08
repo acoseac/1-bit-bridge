@@ -649,9 +649,11 @@ func (s *session) transition(o *occ) bool {
 		if sinkPaused {
 			cmd = out.sink.Resume
 		}
+		s.aligning = out.sink
 		l.unlock()
 		err := s.call(s.ctx, cmd)
 		l.lock()
+		s.aligning = nil
 		switch {
 		case s.ctx.Err() != nil:
 			l.unlock()

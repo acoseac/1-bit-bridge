@@ -341,13 +341,14 @@ func TestASwitchToThisBrowserShowsTheCoverOfTheTrackThatSurvives(t *testing.T) {
 
 // TestTheBarsOpenerIsOneLinkToNow (CON025): the bar's opener is one player
 // link to /now, the same element across renders and both outputs, renamed
-// with the track, not drawn on this browser's empty strip and drawn with the
-// bridge's player chosen, an entry heard or none; the cover holds no link; in
-// the three zones a fine pointer keeps from 769px the title is its album's
+// with the track, not drawn on this browser's empty strip, named Now playing
+// there, and drawn with the bridge's player chosen, an entry heard or none;
+// the cover holds no link; in the three zones a fine pointer keeps from 769px,
+// and a finger's window at 768.5px, the title is its album's
 // link beside the opener, and where the bar is one row (matchMedia's answer)
 // its words alone, the opener the bar's one link; and a press asks nothing of
 // audio.js or output.js.
-func TestTheBarsOpenerIsOneLinkToNow(t *testing.T) { barScenario(t, 9) }
+func TestTheBarsOpenerIsOneLinkToNow(t *testing.T) { barScenario(t, 11) }
 
 // TestTheAlbumLinkKeepsTheFocusAcrossPlaybackUpdates (CON025): the title's
 // album link, focused, is the same element through what playback repaints:
@@ -407,7 +408,7 @@ func TestTheFocusLeavesWhatTheBarFoldsOrHides(t *testing.T) {
 // panel with the focus on Queue; the focus leaving the panel closes it, a
 // press of Queue while it is open closes it once, taking no focus first, and
 // the queue and the output menu never stand open together.
-func TestTheOpenQueueHoldsTheFocus(t *testing.T) { barScenario(t, 11) }
+func TestTheOpenQueueHoldsTheFocus(t *testing.T) { barScenario(t, 12) }
 
 // TestTheOpenQueuesFocusStaysOnItsEntryAcrossARedraw (CON025): a redraw of the
 // open queue keeps the focus on the action of the entry that held it, found by

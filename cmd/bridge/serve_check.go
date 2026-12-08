@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	bridgefs "github.com/acoseac/1-bit-bridge/internal/fs"
@@ -23,17 +25,27 @@ type serveRefusal struct {
 // serveConfigRefusal is every refusal serve makes from its config alone, past
 // Load's own (the decode, the defaults, the environment, the paths,
 // Normalize and Validate), and before it writes anything: two library roots
-// sharing a folder name. runServe asks it right after the load, where the
-// early rollback can still put the previous binary back, and the settings
-// check (`bridge serve --validate-config`) asks the same, so a candidate's
-// check refuses what its serve would. nil when serve takes the config.
+// sharing a folder name, and a TLS path variable naming another path than
+// serve's pair. runServe asks it right after the load, where the early
+// rollback can still put the previous binary back, and the settings check
+// (`bridge serve --validate-config`) asks the same, so a candidate's check
+// refuses what its serve would. path is the name the config was loaded from
+// (loadServeConfigFile's). nil when serve takes the config.
 //
 // It also asks the Tailscale mode, a second line: Validate refuses a mode it
 // does not know at load already (Gemini on PR #249), so this check refuses
 // nothing today. It is serve's own check of the mode, which ran after the
 // stores had opened until backlog B613 moved it here, before the data dir's
 // lock; nothing between here and there depends on the mode.
-func serveConfigRefusal(cfg *config.Config) *serveRefusal {
+//
+// No variable sets the TLS pair (config's envExemptPaths); before backlog
+// B1183 BRIDGE_TLS_CERT_PATH and BRIDGE_TLS_KEY_PATH did, and a pair one of
+// them chose would now give way, unsaid, to the data dir's or a new one. So
+// one set and not empty must name serve's path (resolveCertPaths), resolved
+// as Load resolves the file's (config.ResolvePath, against the directory of
+// path made absolute and cleaned) and compared exactly, the cert's first:
+// nothing is trimmed, opened or followed.
+func serveConfigRefusal(cfg *config.Config, path string) *serveRefusal {
 	if err := bridgefs.ValidateRoots(cfg.LibraryRoots); err != nil {
 		// The refusal names the roots, which serve prints for the
 		// operator; the reason does not.
@@ -42,6 +54,16 @@ func serveConfigRefusal(cfg *config.Config) *serveRefusal {
 	}
 	if _, err := cfg.Tailscale.EffectiveMode(); err != nil {
 		return &serveRefusal{printed: "config: " + err.Error(), reason: err.Error()}
+	}
+	// path is absolute here, so Abs only cleans it; were it to fail, a
+	// relative value would resolve against "." and be refused.
+	abs, _ := filepath.Abs(path)
+	cert, key := resolveCertPaths(cfg)
+	for _, v := range []struct{ name, want string }{{"BRIDGE_TLS_CERT_PATH", cert}, {"BRIDGE_TLS_KEY_PATH", key}} {
+		if got, ok := os.LookupEnv(v.name); ok && got != "" && config.ResolvePath(filepath.Dir(abs), got) != v.want {
+			reason := v.name + " differs from the TLS path serve would use. Set tlsCertPath and tlsKeyPath together in bridge.yaml and remove the conflicting variable."
+			return &serveRefusal{printed: "config: " + reason, reason: reason}
+		}
 	}
 	return nil
 }
@@ -73,7 +95,7 @@ func checkServeConfig(explicit, addrOverride string, stdout, stderr io.Writer) i
 		fmt.Fprintf(stderr, "config check: %v\n", errConfigNotFound(explicit))
 		return updater.ConfigCheckFailedExit
 	}
-	cfg, _, _, _, err := loadServeConfigFile(resolved)
+	cfg, path, _, _, err := loadServeConfigFile(resolved)
 	if err != nil {
 		var refused *config.RefusedError
 		if !errors.As(err, &refused) {
@@ -82,7 +104,7 @@ func checkServeConfig(explicit, addrOverride string, stdout, stderr io.Writer) i
 		}
 		return refuseConfig(stderr, refused.Reasons()...)
 	}
-	if refusal := serveConfigRefusal(cfg); refusal != nil {
+	if refusal := serveConfigRefusal(cfg, path); refusal != nil {
 		return refuseConfig(stderr, refusal.reason)
 	}
 	if addrOverride != "" {

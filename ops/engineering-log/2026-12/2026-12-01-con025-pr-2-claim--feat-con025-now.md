@@ -176,6 +176,9 @@ on the control that holds it, where no claim can stand.
 
 ### Not measured
 
-The claim's cases end to end in a browser: the harnesses' models alone show them. A second engine; a
-device; a screen reader on the focus a claim leaves. A redraw read as a navigation where the tab's
-storage refuses a write is the follow-up backlog B1087's.
+In this round the claim's cases were measured in the harnesses' models alone, not end to end in a
+browser: not in any engine, nor on a device, nor with a screen reader on the focus a claim leaves.
+The facts under "Measured in a browser" were measured in one engine, not in a second. Some of these
+cases were replayed later in one browser
+(`ops/engineering-log/2026-12/2026-12-04-con025-pr-2-merge--feat-con025-now.md:21`). A redraw read
+as a navigation where the tab's storage refuses a write is the follow-up backlog B1087's.

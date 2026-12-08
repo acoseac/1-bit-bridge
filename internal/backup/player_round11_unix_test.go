@@ -18,6 +18,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
+	"github.com/acoseac/1-bit-bridge/internal/testverdict"
 )
 
 // neitherAbsentNorPresent is an Lstat error that says neither that the
@@ -198,7 +199,7 @@ func TestInheritedServerLockSelector(t *testing.T) {
 			root := selectorRoot(t)
 			for _, e := range [][]string{{"B524_TEST_HOLD_SERVER_LOCK=" + filepath.Join(root, "decoy")}, nil} {
 				out, err := ordinaryRun(t, root, c.target, e)
-				requireNamed(t, out, err, c.target, c.verdict)
+				testverdict.RequireNamed(t, out, err, c.target, c.verdict)
 				if c.verdict == "PASS" && !strings.Contains(out, sealAdoptedMarker) {
 					t.Errorf("the run never reached the seal's adoption (%q missing)", sealAdoptedMarker)
 				}

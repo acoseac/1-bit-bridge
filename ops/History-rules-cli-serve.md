@@ -1,6 +1,6 @@
 # Long form of `.claude/rules/cli-serve.md`
 
-> Moved verbatim from `.claude/rules/cli-serve.md` on 2026-10-18 so it stops loading with every matching file. **These entries are still binding.** The rules file keeps each one as a single line (its bold title plus its own "Don't…" sentences, ending `→ History-rules-cli-serve.md`); this file keeps the reasoning, measurements, rejected alternatives and the full don't-undo list. Change an entry here and its line in the rules file in the same commit. Each `##` below names the rules-file section the entries came from; entries inside a section keep their original order.
+> Moved verbatim from `.claude/rules/cli-serve.md` on 2026-10-18 so it stops loading with every matching file. **These entries are still binding.** The rules file keeps each one as a single line (its bold title plus its own "Don't…" sentences, ending `→ History-rules-cli-serve.md`); this file keeps the reasoning, measurements, rejected alternatives and the full don't-undo list. Change an entry here and its line in the rules file in the same commit. Since 2026-12-08 (B1251) the lines of sixteen backup and restore entries are in `.claude/rules/backup.md`, split from `cli-serve.md` for its budget (the backup and restore entries that also bind other commands keep their lines in `cli-serve.md`), and their long forms stay here: change such an entry here and its line where it is. Each `##` below names the rules-file section the entries came from; entries inside a section keep their original order.
 
 ## The CLI and the serve wiring (`cmd/bridge`)
 
@@ -2323,6 +2323,8 @@ mentions across the four `ops/audit-*.md` files.
 
 - **Every way out of serve retires the console's home-network socket first, and its first attempt waits for the mDNS responder's start** (2026-11-23, backlog B989's second round): runServe opens the plan before the console's goroutine (`admin.Server.PrepareConsoleLAN`) and makes its first attempt once the responder's start has answered (`BeginConsoleLAN`, the banner's line after it), so the first reading holds the `.local` name exactly while the responder runs; a loopback bind that fails, a handed console listener serve refuses and the loopback socket's failure retire it through `AbortConsoleLAN`, and the shutdown through ServeListener's stop, each within the console's one window, which joins every retirement under way, a failure's included. **Don't return from a way out of serve with the socket open, make the first attempt before the responder's start has answered, or let the stop finish while a retirement is under way.** `TestALoopbackBindThatFailsRetiresTheLANSocket`, `TestAHandedConsoleListenerThatIsRefusedRetiresTheLANSocket`, `TestAShutdownJoinsAFailuresRetirementUnderWay` and `TestTheConsolesFirstReadingFollowsTheResponderStart` pin it; the record is `ops/engineering-log/2026-11/2026-11-22-b989--feat-b989-lan-console.md`, its round 2.
 
+- **`bridge backup` prunes by the config's retention (`cfg.Backup.EffectiveKeep()`: -1 off, 0 or none 7, `BRIDGE_BACKUP_KEEP` over the file), as serve's ticker and the console do, unless `--keep` is given, told by `fs.Visit`, never by its value (0 or less off); that one value is the prune's and its report's** (2026-11-26, backlog B1035). **Don't give the flag a default that stands in for the config's, decide by its value, or report a retention the prune did not apply.** `TestBridgeBackupPrunesByTheConfigsRetention` and `TestBridgeBackupsKeepOverridesTheConfig` pin it.
+
 ## Scanner, deletion passes, and manifest writes
 
 - **Shutdown joins every background writer**, and the wait must be written
@@ -2730,6 +2732,65 @@ Windows-runner check, distinct from portable race-test results.
   such a serve hands its change to the console, and is refused the same
   way; a CLI writer that takes its own turn is not.
 
+  **A restore refuses a snapshot config that selects another data dir**
+  (2026-12-05, backlog B1167). Bridge restore locked the data dir its config
+  selects and installed the snapshot's bridge.yaml whatever dir that file
+  selects, so the next start opened, or made, a library there while the
+  restored one stayed in the locked dir, and a link to the data dir
+  repointed at the prompt took the restore's writes to another dir. The
+  data dir's identity is sampled through a handle before its lock and asked
+  again after the confirmation (below), and a path that no longer leads
+  there then refuses before `RestoreWithOptions` makes anything through it.
+  Between the two looks, before the prompt, two locks are taken through the
+  path, each where it then leads: main's pathname lock makes `server.lock`
+  (0600) there if it is not there and locks it, reading `server.pid` there
+  when another process holds it, and the first store hold then makes and
+  locks `bridge.db-open.lock` (0644) the same way. A path moved after the
+  sample is refused at the second look with both locks taken in the other
+  directory if it moved before the first, the store's alone if between the
+  two, and neither if after both (at the prompt, say); one moved back before
+  the second look passes it, each lock taken where the path led then, both
+  in the other directory if it led there for both. One root kept on the data
+  dir through completion would close these windows; that is backlog B1178's.
+  As its last read, on a worker bounded by its context and its wait, the
+  restore looks up the dir the snapshot's bytes select at the live config's
+  name in its environment (`config.DataDirIn`, Load's own quiet default and
+  override routines), and decides after the config's and the snapshot's
+  last checks, before the install marker's record (`lookUpDataDir`): the
+  locked dir however spelled (dots, a link, a case alias) restores; another
+  dir, or none, refuses with both absolute paths, printed from the error's
+  fields (`DataDirMismatchError`), never the restore's respelled words; a
+  config that does not say, a moved path, a comparison that cannot be made
+  and a lookup past its bound each refuse in words of their own. Restore and
+  the next start agree only for one config name and one BRIDGE_DATA_DIR: run
+  restore with the value the service starts with, or none where it has
+  none, and keep it for that start (`restoreEnvHelp`).
+  `TestRestoreEffectiveDataDir` pins it.
+
+  **B1167: two bounded observations beside main's lock** (2026-12-05).
+  A root kept open on the data dir, with the lock taken in it (9610ea62),
+  was withdrawn: `internal/fsutil` and the lock are main's again. Restore
+  runs main's record check and preparation, samples the data dir's
+  identity through a handle on a bounded worker (`probeDataDir`,
+  `probeBeforeLock`), then takes main's pathname lock (`lockServeDataDir`:
+  `fsutil.OpenLockFile`, the try, the contention refusal with the pid
+  `recordedServePID` reads, the unlock before the close), with main's
+  fallback refusal and both admin probes. The first store hold and the
+  journal check precede the prompt, which shows the spelling. After the
+  confirmation and the second admin probe another worker asks whether
+  that spelling still leads to the sample (`stillAt`, `probeAsked`) before
+  `RestoreWithOptions`, whose admission takes the second store hold; the
+  captured config's lookup and decision stay as above. A worker hands back
+  an identity or an error, closes its handle, holds nothing of the restore
+  and makes nothing; its caller waits within the context and its phase's
+  own wait (`probeWaits`, 10 s), asks the context as it receives the answer
+  and refuses with the phase and the cause, a failed read told from a
+  move; the read can outlive the wait. The lock is the path's, not the
+  sample's: what the path's operations do between and after the two
+  observations, the lock and main's synchronous pid read among them, is
+  backlog B1178's. The restart agrees only under the same config name,
+  directory mapping and `BRIDGE_DATA_DIR`.
+
   **Don't take the data dir's lock while holding bridge.yaml's, take
   bridge.yaml's across init's prompts or a restore's prompt, decide a
   library change on the read before the turn, restore into targets worked
@@ -2738,7 +2799,8 @@ Windows-runner check, distinct from portable race-test results.
   that a queue went that the restore kept, clean a config's name in an
   entry, resolve serve's config file anywhere but at its boot read, boot a
   holder on a file its boot read was not of, retry a writer on the file a
-  moved name opens, or write a restored bridge.yaml past its turn.**
+  moved name opens, write a restored bridge.yaml past its turn, or one that
+  selects another data dir (B1167).**
 
 ## Player floor and reset (B524 round 5, 2026-10-24)
 
@@ -4479,6 +4541,9 @@ B749 part 3 and its rounds 2 to 5.
 player's files in a snapshot, and the doctor's backup lines are
 `internal/doctor`'s, which loads this file too. The console's half is
 `admin-console.md`'s B653 bullet, and the generated schema `scanner.md`'s.
+Since 2026-12-08 (B1251) this entry's line and B745's are in `backup.md`,
+split from `cli-serve.md` for its budget, which loads with the same backup
+code and with both doctors' wiring of the backup lines.
 
 *What main did.* A snapshot's manifest named its files and said nothing of
 their bytes, and nothing read a snapshot back, so a copy damaged on its way

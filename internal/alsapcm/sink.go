@@ -385,6 +385,7 @@ type Sink struct {
 	gaps     [maxGaps]Gap
 	ngaps    int
 	cmds     []*sinkCmd
+	held     bool // HoldAgain since the writer last took one (B1227)
 	wake     context.Context
 	wakeStop context.CancelFunc
 	watching bool // the writer waits on the stream with nothing to write: frames submitted cancel its wait
@@ -717,6 +718,18 @@ func (s *Sink) Pause() error { return s.command(opPause, nil) }
 // the sink stays released) and writes again first the frames the hardware
 // had not played.
 func (s *Sink) Resume() error { return s.command(opResume, nil) }
+
+// HoldAgain has the writer restart the pause's ReleaseAfter from its next
+// clock reading, waking it; kept whatever the state until the writer's next
+// hold of a pause takes it; a release already decided stands (B1227).
+func (s *Sink) HoldAgain() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.held = true
+	if s.wakeStop != nil {
+		s.wakeStop()
+	}
+}
 
 // Recover prepares a stream an xrun stopped and goes on from the next
 // content frame. The gap stays counted in Position.Gaps and recorded in

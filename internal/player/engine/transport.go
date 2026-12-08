@@ -105,6 +105,10 @@ type session struct {
 	retiring                  *retiringLedger
 	releaseCall               *call
 	releaseTimer              timer
+	// relSource is the occurrence whose sink the confirmed release names, 0
+	// for none; holder the occurrence CurrentOccurrence named last, whose
+	// sink's release an earlier occurrence's never stands for (B1234).
+	relSource, holder OccurrenceID
 	// released is the session's StartRequest.Released, closed in the step
 	// that releases the session (releaseSession) and then nil.
 	released chan struct{}
@@ -1090,8 +1094,10 @@ type call struct {
 	// expiry reaches the owner first.
 	deadline time.Time
 	// released is a Pause's session's release of the device reported before
-	// the Pause answered (B782), committed with its successful answer alone.
-	released bool
+	// the Pause answered (B782), committed with its successful answer alone,
+	// relSource beside it (B1234).
+	released  bool
+	relSource OccurrenceID
 	// after and next are a Prepare's; from a Cut's.
 	after, next, from *occ
 }
@@ -1382,7 +1388,7 @@ func (e *Engine) pauseDone(c *call, r callResult) {
 	e.visible()
 	if c.released {
 		// Its release came before its answer (B782): confirmed, no deadline.
-		s.devReleased = true
+		s.devReleased, s.relSource = true, c.relSource
 		s.stopPause()
 	} else {
 		e.armPauseDeadline(s)
@@ -1667,18 +1673,23 @@ func (e *Engine) onReplan(id SessionID, oid OccurrenceID, why string) {
 // (origin, ReleaseOriginEvents) is that Pause's alone: the one under way, or
 // the one whose answer paused the session; one that names none, a legacy
 // peer's, the session's.
-func (e *Engine) onDeviceReleased(id SessionID, origin uint64) {
+func (e *Engine) onDeviceReleased(id SessionID, origin uint64, source OccurrenceID) {
 	o := &e.o
 	s := e.current(id)
+	if s != nil && source != 0 && s.hasCurrent && source < s.holder {
+		// The sink of an occurrence installed before the one installed last
+		// (IDs grow in play order) holds the device no more (B1234).
+		return
+	}
 	if s != nil && !s.paused && s.phase == sessLive && s.transportCall != nil && s.transportCall.kind == callPause &&
 		(origin == 0 || s.transportCall.id == origin) {
-		s.transportCall.released = true
+		s.transportCall.released, s.transportCall.relSource = true, source
 		return
 	}
 	if s == nil || !s.paused || origin != 0 && s.pausedBy != origin {
 		return
 	}
-	s.devReleased = true
+	s.devReleased, s.relSource = true, source
 	s.stopPause()
 	if u := o.unconfirmed; u != nil && u.Session == s.id && u.Paused {
 		o.unconfirmed = nil

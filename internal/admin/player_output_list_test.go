@@ -215,6 +215,13 @@ func TestEnteringAPageFromAListFilterFocusesItsHeading(t *testing.T) {
 // it took the key on Now Playing and focused the field it does not draw.
 func TestTheSearchShortcutFocusesOnlyAFieldThePageDraws(t *testing.T) { listScenario(t, 2) }
 
+// TestLeavingNowAfterAReloadRevealsTheActiveSection (CON025): Now Playing
+// loaded afresh, then Back to the genres on a phone's strip of the sections:
+// route() reveals the active section once the view is named, so Genres scrolls
+// into the strip. Until then it measured the strip player.css hides on Now
+// Playing, and a late section stayed off a phone's strip.
+func TestLeavingNowAfterAReloadRevealsTheActiveSection(t *testing.T) { listScenario(t, 3) }
+
 // TestAnOutputSwitchKeepsTheFocusWhereItIs (CON025): a switch of the output
 // that lands redraws the page in place (wireOutput's onOutput, the shipped
 // listener), and a focus its rendering leaves stays: Output's, This browser
