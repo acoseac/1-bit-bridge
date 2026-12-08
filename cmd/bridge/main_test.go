@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -327,8 +328,9 @@ func TestTLSPathsUseEffectiveDataDir(t *testing.T) {
 // BRIDGE_TLS_CERT_PATH or BRIDGE_TLS_KEY_PATH that resolves, as Load resolves
 // the file's paths and with no link followed, to another path than the pair
 // serve would use, the cert's first, before anything is written; one naming
-// that pair, an empty one and none pass (backlog B1183's round 2). A value's
-// $dir is the config file's directory, $data the data dir in effect.
+// that pair, an empty one and none pass the check, and serve takes each such
+// row on to its roots check with no refusal (backlog B1183's round 2). A
+// value's $dir is the config file's directory, $data the data dir in effect.
 func TestServeTLSPathEnvironment(t *testing.T) {
 	const pair = "tlsCertPath: pair/configured.crt\ntlsKeyPath: pair/configured.key\n"
 	type env = map[string]string
@@ -348,6 +350,7 @@ func TestServeTLSPathEnvironment(t *testing.T) {
 		{"key_matches_alone", pair, false, false, env{"BRIDGE_TLS_KEY_PATH": "$dir/pair/configured.key"}, ""},
 		{"empty_names", "", false, false, env{"BRIDGE_TLS_CERT_PATH": "", "BRIDGE_TLS_KEY_PATH": ""}, ""},
 		{"both_match_defaults", "", true, false, env{"BRIDGE_TLS_CERT_PATH": "$data/server.crt", "BRIDGE_TLS_KEY_PATH": "$data/server.key"}, ""},
+		{"unclean_absolute", pair, false, false, env{"BRIDGE_TLS_CERT_PATH": "$dir//pair/./configured.crt", "BRIDGE_TLS_KEY_PATH": "$dir/pair/../pair/configured.key"}, ""},
 		{"linked_relative", pair, false, true, env{"BRIDGE_TLS_CERT_PATH": "./pair/../pair/configured.crt"}, ""},
 		{"linked_absolute_counterpart", pair, false, true, env{"BRIDGE_TLS_CERT_PATH": "$dir/pair/configured.crt"}, "BRIDGE_TLS_CERT_PATH"},
 	}
@@ -375,12 +378,33 @@ func TestServeTLSPathEnvironment(t *testing.T) {
 				t.Setenv(name, os.Expand(v, func(k string) string { return env{"dir": dir, "data": data}[k] }))
 			}
 			before := readFileBytes(t, cfg)
+			// No command makes the directory the custom pair names beside the
+			// config, which every row starts without: nothing here mints a pair.
+			pairAbsent := func(after string) {
+				t.Helper()
+				if _, err := os.Lstat(filepath.Join(dir, "pair")); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("after %s, the pair's directory beside the config is there (lstat %v)", after, err)
+				}
+			}
 			code, stdout, stderr := runSettingsCheck(cfg)
 			if tc.refused == "" {
 				if code != 0 || stderr != "" {
 					t.Errorf("check = %d, stderr %q; want 0 and no refusal", code, stderr)
 				}
 				requireCheckWroteNothing(t, cfg, before, data)
+				pairAbsent("the check")
+				reached := false
+				roots := func(*config.Config) []*config.LibraryRootError {
+					reached = true
+					return []*config.LibraryRootError{{Path: "roots", Err: errors.New("stopped at the roots check")}}
+				}
+				var out, errs bytes.Buffer
+				code = runServe(t.Context(), serveOpts{configPath: cfg, rootsCheck: roots}, &out, &errs)
+				if code != 2 || !reached || strings.Contains(errs.String(), "differs from the TLS path") {
+					t.Errorf("serve = %d, roots check reached %t, stderr %q; want 2 at the roots check and no refusal", code, reached, errs.String())
+				}
+				requireCheckWroteNothing(t, cfg, before, data)
+				pairAbsent("serve")
 				return
 			}
 			reason := tc.refused + " differs from the TLS path serve would use. Set tlsCertPath and tlsKeyPath together in bridge.yaml and remove the conflicting variable."
@@ -388,6 +412,7 @@ func TestServeTLSPathEnvironment(t *testing.T) {
 				t.Errorf("check = %d, stdout %q, stderr %q; want 78 and the one refusal %q", code, stdout, stderr, reason)
 			}
 			requireCheckWroteNothing(t, cfg, before, data)
+			pairAbsent("the check")
 			var out, errs bytes.Buffer
 			if code := runServe(t.Context(), serveOpts{configPath: cfg, rootsCheck: rootsTripwire(t)}, &out, &errs); code != 2 {
 				t.Errorf("serve = %d, want 2; stderr=%s", code, errs.String())
@@ -396,6 +421,7 @@ func TestServeTLSPathEnvironment(t *testing.T) {
 				t.Errorf("serve's first line %q, want %q", line, "config: "+reason)
 			}
 			requireCheckWroteNothing(t, cfg, before, data)
+			pairAbsent("serve")
 		})
 	}
 }

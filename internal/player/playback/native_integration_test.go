@@ -4388,6 +4388,45 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		}
 		r.gPub.Load().open()
 	})
+	// B1234: an adopted native sink's own release reported and confirmed with
+	// its installation held before its current occurrence reaches the owner:
+	// the installation keeps the release, which stays confirmed past the
+	// deadline, no second one forwarded.
+	t.Run("release_before_current_occurrence", func(t *testing.T) {
+		r := newB782Rig(t, dsdstate.ModeNative, b782Alts(true, 44100, 88200, 176400), 2, 32, 10, 52)
+		r.start(native)
+		heard := r.session().chain[0].id
+		r.gOpened.Load().arm()
+		r.k.Free()
+		r.await("the old open, held", func() bool { return r.has("held:opened") })
+		r.k.Hold()
+		if err := r.eng.Pause(r.ctx); err != nil {
+			t.Fatal(err)
+		}
+		origin := r.pauseOrigin()
+		r.gInst.Load().arm()
+		r.gOpened.Load().open()
+		r.await("the installation, held before its current occurrence", func() bool { return r.has("held:inst") })
+		r.k.Grant(31 * time.Second)
+		r.k.Await(t, "the adopted node's own release", func(v alsapcm.KernelView) bool { return !v.Open })
+		r.step()
+		r.await("the owner's acceptance", func() bool { return r.releaseReady(origin) })
+		r.gInst.Load().open()
+		r.await("the current occurrence forwarded", func() bool { return r.has(fmt.Sprintf("current:%d:true", r.old.Load())) })
+		r.barrier(heard)
+		if sn := r.eng.Snapshot(); !sn.DeviceReleased() {
+			t.Fatalf("installation lost the adopted sink's confirmed release: %v, %d owner deadlines at 32 s: %v", sn.State(), len(r.clock.live(30*time.Second+engine.ReleaseTimeout)), r.records())
+		}
+		for _, a := range r.clock.live(30*time.Second + engine.ReleaseTimeout) {
+			a.f()
+		}
+		r.step()
+		r.barrier(heard)
+		sn := r.eng.Snapshot()
+		if _, unconfirmed := sn.ReleaseUnconfirmed(); unconfirmed || !sn.DeviceReleased() || r.count(fmt.Sprintf("devreleased:%d:", r.sess.Load())) != 1 {
+			t.Fatalf("past the deadline: unconfirmed %v, released %v, records %v; want the one release, confirmed", unconfirmed, sn.DeviceReleased(), r.records())
+		}
+	})
 }
 
 // b782Rig is the rig of TestNativeIntegrationPreparedDSDActivationAcrossPublication:
@@ -5223,8 +5262,8 @@ func (w b782Backend) Release(ctx context.Context, s engine.SessionID) error {
 
 // b782Events are a session's events as the engine takes them, each optional
 // one passed on (Replan, Details, NativePlan, CurrentOccurrence and the
-// retiring tail's), those the rig reads recorded first, and the fault held
-// at its gate before the engine hears it.
+// retiring tail's), those the rig reads recorded first (a current occurrence
+// once passed on), and the fault held at its gate before the engine hears it.
 type b782Events struct {
 	engine.Events
 	r *b782Rig
@@ -5265,8 +5304,8 @@ func (v b782Events) NativePlan(s engine.SessionID, o engine.OccurrenceID, p engi
 }
 
 func (v b782Events) CurrentOccurrence(s engine.SessionID, o engine.OccurrenceID, p *engine.NativePlan) {
-	v.r.add(fmt.Sprintf("current:%d:%t", o, p != nil))
 	v.Events.(engine.CurrentOccurrenceEvents).CurrentOccurrence(s, o, p)
+	v.r.add(fmt.Sprintf("current:%d:%t", o, p != nil))
 }
 
 // DeviceReleased is held at its gate for a release no sink made, then
