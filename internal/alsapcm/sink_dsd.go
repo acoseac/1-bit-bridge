@@ -1161,6 +1161,23 @@ func (s *DSDSink) pauseSettled(ctx context.Context, a nativeAnswer) error {
 	return e
 }
 
+// HoldAgain gives a pause the session took with no device while the
+// producer aligns this sink (a Pause, or a Resume before its activation
+// registers) its 30 s from now, on the sink's clock (B1228): a paused or inert sink takes now as its pause's instant,
+// its writer woken; one that plays, is being activated, releasing or
+// released is left as it is. It waits for no writer. A Resume alignment's
+// activation ends the pause (B1233): it clears paused, so the stamp is not
+// read again until the next Pause or HoldAgain writes a new one.
+func (s *DSDSink) HoldAgain() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.releasing || s.released || s.activation != nil || (s.active && !s.paused) {
+		return
+	}
+	s.pauseAt, s.paused = s.seams.now(), true
+	s.interrupt()
+}
+
 // Resume revalidates a released endpoint before resuming retained content.
 func (s *DSDSink) Resume(ctx context.Context) error {
 	s.mu.Lock()
