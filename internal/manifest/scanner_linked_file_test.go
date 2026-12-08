@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/version"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -367,13 +368,14 @@ func TestNoteUnreadableDescribesAnyErrorWithoutPanicking(t *testing.T) {
 		{"no error at all", nil, "<nil>"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if runtime.GOOS == "windows" && tc.name == "a nil *PathError" {
-				// This row takes a real nil-pointer fault and recovers it.
-				// On Windows a recovered hardware fault can write below a
-				// goroutine's stack on AMX hosts until Go carries CL 828724
-				// (golang/go#81238; the backport, golang/go#82978, is for
-				// Go 1.27.6). Remove the skip when go.mod reaches that
-				// release.
+			if runtime.GOOS == "windows" && tc.name == "a nil *PathError" &&
+				version.Compare(runtime.Version(), "go1.27.6") < 0 {
+				// This row takes a real nil-pointer fault, which fmt recovers
+				// (it prints "<nil>"). On Windows a recovered hardware fault
+				// can write below a goroutine's stack on AMX hosts until Go
+				// carries CL 828724 (golang/go#81238; the backport,
+				// golang/go#82978, is for Go 1.27.6). The skip lifts itself
+				// from Go 1.27.6; remove it when go.mod reaches that release.
 				t.Skip("a recovered nil-pointer fault can corrupt a goroutine's stack on Windows AMX hosts before Go 1.27.6 (golang/go#81238; backlog B1182)")
 			}
 			var w walkTallies
