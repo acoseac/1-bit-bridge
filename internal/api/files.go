@@ -505,8 +505,8 @@ func writeVariantRefusal(w http.ResponseWriter, r *http.Request, why variantRefu
 
 // serveVariant resolves (clientPath, variantID) → on-disk sidecar
 // path and streams the bytes via http.ServeContent. The
-// freshness check happens here (not in the variant store) so the
-// canonical `os.FileInfo` from the resolver is the source of
+// freshness check happens in freshVariant (not in the variant store) so
+// the canonical `os.FileInfo` from the resolver is the source of
 // truth — no duplicate path resolution, no string-concatenation
 // stat. The sidecar lives under the bridge's own data dir (not
 // user-controlled).
