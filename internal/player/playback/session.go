@@ -1420,6 +1420,8 @@ func (s *session) pausedLocked(noDevice bool) error {
 		s.armReleaseLocked(now)
 		if pcm, ok := s.aligning.(*alsapcm.Sink); ok {
 			pcm.HoldAgain() // no command of this pause reaches it (B1227)
+		} else if n, ok := s.aligning.(*nativeStream); ok {
+			n.HoldAgain() // its pause's instant is this one, on its clock (B1228)
 		}
 	}
 	return nil
