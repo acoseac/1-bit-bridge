@@ -307,13 +307,13 @@ func TestOneProcessHoldsTheStoreOnce(t *testing.T) {
 		if err := first.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if got := otherProcessTries(t, path, lockHelperRecordLocksEnv+"=1"); !strings.HasPrefix(got, "refused") {
+		if got := otherProcessTries(t, path, "record"); !strings.HasPrefix(got, "refused") {
 			t.Fatalf("another process's exclusive try with the second store still open = %q, want refused", got)
 		}
 		if err := second.Close(); err != nil {
 			t.Fatal(err)
 		}
-		waitForOtherProcessToHold(t, path, lockHelperRecordLocksEnv+"=1")
+		waitForOtherProcessToHold(t, path, "record")
 	})
 
 	t.Run("a shared acquire under this process's exclusive hold counts on it", func(t *testing.T) {
@@ -502,7 +502,7 @@ func TestNoLockFailureAdmitsAnOpenerBesideARestore(t *testing.T) {
 func TestALockFileThisUserMayOnlyReadStillHoldsTheStore(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bridge.db")
 	openAndClose(t, path) // the lock file is there, as the service made it
-	h := startLockHelper(t, "shared", path, lockHelperReadOnlyEnv+"=1")
+	h := startLockHelper(t, "shared", path, "readonly")
 	h.expect("opened for reading")
 	h.expect("ready")
 	if _, err := HoldStoreExclusive(path); !errors.Is(err, ErrStoreHeld) {
@@ -514,6 +514,33 @@ func TestALockFileThisUserMayOnlyReadStillHoldsTheStore(t *testing.T) {
 		t.Fatalf("a restore once the reader ended = %v", err)
 	}
 	hold.Release()
+}
+
+// TestTheStoreLockHelperTakesNoInheritedModifier: the helper's exclusive hold
+// with a modifier its parent once set inherited through startLockHelper (old
+// spellings, literal): READONLY set, it still opens its lock file for writing
+// and holds the store; RECORD set, its lock is still the flock this process's
+// exclusive try meets, which tells it from a record lock where the two are
+// apart, as on Linux.
+func TestTheStoreLockHelperTakesNoInheritedModifier(t *testing.T) {
+	for _, key := range []string{"BRIDGE_STORE_LOCK_READONLY", "BRIDGE_STORE_LOCK_RECORD"} {
+		t.Run(key, func(t *testing.T) {
+			if key == "BRIDGE_STORE_LOCK_RECORD" && runtime.GOOS != "linux" {
+				t.Skip("an exclusive flock try tells a flock from a record lock only where the two are apart, as on Linux")
+			}
+			t.Setenv(key, "1")
+			path := filepath.Join(t.TempDir(), "bridge.db")
+			openAndClose(t, path)
+			h := startLockHelper(t, "exclusive", path)
+			h.expect("ready")
+			hold, err := HoldStoreExclusive(path)
+			hold.Release()
+			if !errors.Is(err, ErrStoreHeld) {
+				t.Errorf("this process's exclusive try beside the helper, %s inherited = %v, want ErrStoreHeld", key, err)
+			}
+			h.stop()
+		})
+	}
 }
 
 // TestAClosedStoreHoldsItsLockUntilItsLastTransactionEnds (PR 2a's brief

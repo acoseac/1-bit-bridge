@@ -178,6 +178,9 @@ func TestServeRollsBackAnInstallWhoseVersionRefusesItsSettings(t *testing.T) {
 		// lay changes the install before serve boots, for the cases that
 		// find the data dir another way.
 		lay func(t *testing.T, r *refusedInstall)
+		// reason, where set, is the refusal's whole reason: serve's first line
+		// says it, and the hold records it after the rollback's own words.
+		reason string
 	}{
 		{name: "a leading zero", extra: "scanIntervalSec: 010\n", says: []string{"line 7:", "leading zero"}},
 		{name: "a fraction", extra: "scanIntervalSec: 21600.5\n", says: []string{"line 7:", "!!float"}},
@@ -221,6 +224,13 @@ func TestServeRollsBackAnInstallWhoseVersionRefusesItsSettings(t *testing.T) {
 				r.writeSettings(t, "dataDir: data\n", "scanIntervalSec: 010\n")
 				r.cfg = filepath.Join(link, "bridge.yaml")
 			}},
+		// Refused past the load, by serveConfigRefusal: a TLS variable naming
+		// another path than the pair serve would use (backlog B1183's round 2).
+		{name: "a TLS variable naming another pair",
+			reason: "BRIDGE_TLS_CERT_PATH differs from the TLS path serve would use. Set tlsCertPath and tlsKeyPath together in bridge.yaml and remove the conflicting variable.",
+			lay: func(t *testing.T, r *refusedInstall) {
+				t.Setenv("BRIDGE_TLS_CERT_PATH", filepath.Join(r.dir, "decoy.crt"))
+			}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -229,7 +239,7 @@ func TestServeRollsBackAnInstallWhoseVersionRefusesItsSettings(t *testing.T) {
 				tc.lay(t, r)
 			}
 			settings := watch(t, r.cfg)
-			code, stderr := r.serve(t, serveOpts{configPath: r.cfg})
+			code, stderr := r.serve(t, serveOpts{configPath: r.cfg, rootsCheck: rootsTripwire(t)})
 			if code != supervision.RestartExitCode {
 				t.Fatalf("serve = %d, want %d, the code every service manager starts the restored binary on; stderr=%s",
 					code, supervision.RestartExitCode, stderr)
@@ -261,6 +271,15 @@ func TestServeRollsBackAnInstallWhoseVersionRefusesItsSettings(t *testing.T) {
 			for _, s := range tc.says {
 				if !strings.Contains(st.RejectedReason, s) {
 					t.Errorf("RejectedReason = %q, want it to say %q", st.RejectedReason, s)
+				}
+			}
+			if tc.reason != "" {
+				if line, _, _ := strings.Cut(stderr, "\n"); line != "config: "+tc.reason {
+					t.Errorf("serve's first line %q, want %q", line, "config: "+tc.reason)
+				}
+				if want := version.ServerVersion + " refused this bridge's settings at its first start and was rolled back to " +
+					previousVersion + ": " + tc.reason; st.RejectedReason != want {
+					t.Errorf("RejectedReason = %q, want %q", st.RejectedReason, want)
 				}
 			}
 			settings.requireUnchanged(t)

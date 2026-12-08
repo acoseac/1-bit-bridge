@@ -2,39 +2,39 @@ package manifest
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
+	"github.com/acoseac/1-bit-bridge/internal/testverdict"
 )
 
 // The store's lifetime lock is the kernel's, so its tests hold it in a second
 // process: this test binary run again as a helper (TestStoreLockHelperProcess),
-// told what to do by its environment, saying what it did on its stdout, one
-// line at a time, and waiting on its stdin until its parent closes it.
-const (
-	lockHelperModeEnv = "BRIDGE_STORE_LOCK_HELPER"
-	lockHelperPathEnv = "BRIDGE_STORE_LOCK_PATH"
-	// lockHelperReadOnlyEnv makes the helper's open of the lock file for
-	// writing answer EACCES (a user who may read it alone).
-	lockHelperReadOnlyEnv = "BRIDGE_STORE_LOCK_READONLY"
-	// lockHelperRecordLocksEnv makes the helper's tries POSIX record locks,
-	// as a Linux NFS mount carries flock out (recordLockSeams).
-	lockHelperRecordLocksEnv = "BRIDGE_STORE_LOCK_RECORD"
-)
+// told what to do by its operands, lockHelperRole first, then its mode, the
+// database's absolute path and its options, saying what it did on its stdout,
+// one line at a time, and waiting on its stdin until its parent closes it.
+// Nothing in the environment selects or changes it (B1191).
+const lockHelperRole = "store-lock-helper"
 
 // TestStoreLockHelperProcess is the helper the lock's tests run as a second
-// process; it skips unless its environment names a mode:
+// process; it skips without its role, and refuses operands it does not take,
+// an empty path included, before it touches anything. Its modes:
 //
 //   - open: a real OpenStore; "ready"; then a "close" line closes it
 //     ("closed"), and its stdin's end ends it.
@@ -44,17 +44,25 @@ const (
 //     "refused <err>"; held until its stdin ends.
 //   - try-exclusive: HoldStoreExclusive once, "held" or "refused <err>",
 //     let go at once.
+//
+// Its options: readonly makes its open of the lock file for writing answer
+// EACCES (a user who may read it alone); record makes its tries POSIX record
+// locks, as a Linux NFS mount carries flock out (recordLockSeams).
 func TestStoreLockHelperProcess(t *testing.T) {
-	mode := os.Getenv(lockHelperModeEnv)
-	if mode == "" {
+	args := flag.Args()
+	if len(args) == 0 || args[0] != lockHelperRole {
 		t.Skip("the store lock's helper process: run by its tests alone")
 	}
-	path := os.Getenv(lockHelperPathEnv)
-	if os.Getenv(lockHelperRecordLocksEnv) != "" {
+	if len(args) < 3 || !slices.Contains([]string{"open", "exclusive", "shared", "try-exclusive"}, args[1]) || !filepath.IsAbs(args[2]) ||
+		slices.ContainsFunc(args[3:], func(o string) bool { return o != "readonly" && o != "record" }) {
+		t.Fatalf("the helper takes a mode (open, exclusive, shared or try-exclusive), a database's absolute path and the options readonly and record, not %q", args[1:])
+	}
+	mode, path := args[1], args[2]
+	if slices.Contains(args[3:], "record") {
 		restore := useRecordLocks()
 		defer restore()
 	}
-	if os.Getenv(lockHelperReadOnlyEnv) != "" {
+	if slices.Contains(args[3:], "readonly") {
 		restore := SetStoreLockOpenForTest(func(real func(dir, name, like string, write bool) (*os.File, error), dir, name, like string, write bool) (*os.File, error) {
 			if write {
 				return nil, &os.PathError{Op: "open", Path: filepath.Join(dir, name), Err: fs.ErrPermission}
@@ -110,10 +118,115 @@ func TestStoreLockHelperProcess(t *testing.T) {
 		}
 		fmt.Println("held")
 		h.Release()
-	default:
-		fmt.Printf("unknown mode %q\n", mode)
 	}
 	os.Exit(0)
+}
+
+// TestInheritedManifestStoreSelector: an ordinary run of the store lock's
+// helper, given the mode and the path its parent once set (their old
+// spellings, literal), skips in every mode, holding and making nothing in its
+// decoy or its working directory; so does its clean twin.
+func TestInheritedManifestStoreSelector(t *testing.T) {
+	for _, mode := range []string{"open", "exclusive", "shared", "try-exclusive"} {
+		t.Run(mode, func(t *testing.T) {
+			root := selectorRoot(t)
+			env := []string{"BRIDGE_STORE_LOCK_HELPER=" + mode}
+			if mode != "exclusive" { // exclusive alone: the empty path's lock file, in the working directory
+				env = append(env, "BRIDGE_STORE_LOCK_PATH="+filepath.Join(root, "decoy", "bridge.db"))
+			}
+			for _, e := range [][]string{env, nil} {
+				out, err := ordinaryRun(t, root, "TestStoreLockHelperProcess", e)
+				testverdict.RequireNamed(t, out, err, "TestStoreLockHelperProcess", "SKIP")
+			}
+		})
+	}
+}
+
+// TestAHelperGivenItsRoleRefusesOperandsItDoesNotTake: the store lock's helper
+// and the hdiutil retry's, given their role and operands they do not take
+// (exclusive with its path explicitly empty among them), fail saying what
+// they take, making nothing in the decoy or the working directory.
+func TestAHelperGivenItsRoleRefusesOperandsItDoesNotTake(t *testing.T) {
+	root := selectorRoot(t)
+	db := filepath.Join(root, "decoy", "bridge.db")
+	for _, c := range []struct {
+		target, says string
+		args         []string
+	}{
+		{"TestStoreLockHelperProcess", "the helper takes a mode", []string{lockHelperRole, "exclusive", ""}},
+		{"TestStoreLockHelperProcess", "the helper takes a mode", []string{lockHelperRole, "unlock", db}},
+		{"TestStoreLockHelperProcess", "the helper takes a mode", []string{lockHelperRole, "shared", db, "flock"}},
+		{"TestHdiutilHelperProcess", "unknown mode", []string{hdiutilRole}},
+		{"TestHdiutilHelperProcess", "no absolute state folder", []string{hdiutilRole, "script", "decoy", "info"}},
+	} {
+		out, err := ordinaryRun(t, root, c.target, nil, append([]string{"--"}, c.args...)...)
+		if err == nil || !strings.Contains(out, c.says) {
+			t.Errorf("%q = %v, want a nonzero exit saying %q:\n%s", c.args, err, c.says, out)
+		}
+	}
+}
+
+// selectorRoot is a fresh fixture for ordinaryRun: its decoy, and work, the
+// run's working directory, both empty.
+func selectorRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, d := range []string{"decoy", "work"} {
+		if err := os.Mkdir(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// ordinaryRun runs this test binary as an ordinary run of target alone
+// (-test.v, -test.count=1, args after the flags, stdin at EOF) in root's work,
+// within three minutes, its environment this process's with every BRIDGE_
+// name and B524_TEST_HOLD_SERVER_LOCK removed, as the host compares names,
+// then env. It names each entry the run made in decoy or work, with what it
+// holds, requires the rest unchanged, and answers what the run printed and how
+// it ended.
+func ordinaryRun(t *testing.T, root, target string, env []string, args ...string) (string, error) {
+	t.Helper()
+	state := func() map[string]string {
+		m := map[string]string{}
+		for _, d := range []string{"decoy", "work"} {
+			for k, v := range dirState(t, filepath.Join(root, d)) {
+				m[filepath.Join(d, k)] = v
+			}
+		}
+		return m
+	}
+	before := state()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^" + target + "$", "-test.v", "-test.count=1"}, args...)...)
+	cmd.Dir, cmd.Env = filepath.Join(root, "work"), []string{}
+	for _, kv := range os.Environ() {
+		n, _, _ := strings.Cut(kv, "=")
+		if runtime.GOOS == "windows" {
+			n = strings.ToUpper(n)
+		}
+		if !strings.HasPrefix(n, "BRIDGE_") && n != "B524_TEST_HOLD_SERVER_LOCK" {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Env = append(cmd.Env, env...)
+	out, err := cmd.CombinedOutput()
+	after := state()
+	for _, name := range slices.Sorted(maps.Keys(after)) {
+		if _, ok := before[name]; !ok {
+			b, _ := os.ReadFile(filepath.Join(root, name))
+			t.Errorf("%s created %q", name, b[:min(len(b), 64)])
+		}
+	}
+	if !maps.Equal(before, after) {
+		t.Errorf("the fixture changed:\nbefore %v\nafter  %v", before, after)
+	}
+	if ctx.Err() != nil {
+		t.Errorf("the run of %s did not end within its deadline", target)
+	}
+	return string(out), err
 }
 
 // lockHelper is a helper process a test started.
@@ -126,12 +239,11 @@ type lockHelper struct {
 }
 
 // startLockHelper starts the helper in mode over the database at path, with
-// env's NAME=VALUE pairs set too, and kills it at the test's end.
-func startLockHelper(t *testing.T, mode, path string, env ...string) *lockHelper {
+// opts (readonly, record), and kills it at the test's end. The helper
+// inherits this process's environment and takes nothing from it.
+func startLockHelper(t *testing.T, mode, path string, opts ...string) *lockHelper {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestStoreLockHelperProcess$", "-test.timeout=2m")
-	cmd.Env = append(os.Environ(), lockHelperModeEnv+"="+mode, lockHelperPathEnv+"="+path)
-	cmd.Env = append(cmd.Env, env...)
+	cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestStoreLockHelperProcess$", "-test.timeout=2m", "--", lockHelperRole, mode, path}, opts...)...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -223,10 +335,11 @@ func (h *lockHelper) kill() {
 }
 
 // otherProcessTries asks a helper process to take the store's lock at path
-// exclusively, once, and answers what it said: "held", or "refused …".
-func otherProcessTries(t *testing.T, path string, env ...string) string {
+// exclusively, once, with opts, and answers what it said: "held", or
+// "refused …".
+func otherProcessTries(t *testing.T, path string, opts ...string) string {
 	t.Helper()
-	h := startLockHelper(t, "try-exclusive", path, env...)
+	h := startLockHelper(t, "try-exclusive", path, opts...)
 	got := h.next()
 	h.stop()
 	return got
@@ -234,11 +347,11 @@ func otherProcessTries(t *testing.T, path string, env ...string) string {
 
 // waitForOtherProcessToHold asks again until another process takes the lock
 // at path exclusively, within 10 s.
-func waitForOtherProcessToHold(t *testing.T, path string, env ...string) {
+func waitForOtherProcessToHold(t *testing.T, path string, opts ...string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		got := otherProcessTries(t, path, env...)
+		got := otherProcessTries(t, path, opts...)
 		if got == "held" {
 			return
 		}

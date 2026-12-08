@@ -67,7 +67,7 @@ func TestShippedEnvVarNamesStillWork(t *testing.T) {
 // which is precisely the step that does not scale.
 //
 // An exemption is a decision written down (envExemptPaths carries the
-// reason), never an omission.
+// reason), never an omission, and binds no variable.
 func TestEveryConfigLeafIsEnvSettable(t *testing.T) {
 	bound := map[string]bool{}
 	for _, b := range envBindings() {
@@ -121,6 +121,9 @@ func TestEveryConfigLeafIsEnvSettable(t *testing.T) {
 				continue
 			}
 			if _, exempt := envExemptPaths[path]; exempt {
+				if bound[path] {
+					t.Errorf("%s is exempt (envExemptPaths) and bound: a variable sets it", path)
+				}
 				continue
 			}
 			if !bound[path] {
@@ -233,10 +236,22 @@ func TestEnvOverrideDocsCoversEverything(t *testing.T) {
 			"must be generated from the table the loader uses",
 			len(docs), len(envBindings())+len(legacyEnvAliases))
 	}
+	rows := map[string]string{}
 	for _, d := range docs {
 		if !strings.HasPrefix(d, envPrefix) {
 			t.Errorf("doc line %q does not start with %s", d, envPrefix)
 		}
+		name, path, _ := strings.Cut(d, "\t")
+		rows[name] = path
+	}
+	// The count compares two products of one walk; the rows by name do not.
+	for _, name := range []string{"BRIDGE_TLS_CERT_PATH", "BRIDGE_TLS_KEY_PATH"} {
+		if path, ok := rows[name]; ok {
+			t.Errorf("the docs list %s for %s, which no load reads (backlog B1183)", name, path)
+		}
+	}
+	if path := rows["BRIDGE_ADMIN_ADDRESS"]; path != "adminAddress" {
+		t.Errorf("the docs list BRIDGE_ADMIN_ADDRESS for %q, want adminAddress", path)
 	}
 	_ = fmt.Sprint(docs)
 }

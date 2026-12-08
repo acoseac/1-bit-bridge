@@ -438,7 +438,7 @@ func (s *DSDSink) watchNative(d time.Duration) error {
 }
 func (s *DSDSink) pauseNative() error {
 	s.mu.Lock()
-	applied, at, released := s.pauseApplied, s.pauseAt, s.released
+	applied, released := s.pauseApplied, s.released
 	s.mu.Unlock()
 	if released {
 		<-s.kick
@@ -462,7 +462,11 @@ func (s *DSDSink) pauseNative() error {
 		s.notify()
 		s.mu.Unlock()
 	}
-	left := 30*time.Second - s.seams.now().Sub(at)
+	now := s.seams.now() // first: a HoldAgain before the read below is never missed (B1228)
+	s.mu.Lock()
+	at := s.pauseAt
+	s.mu.Unlock()
+	left := 30*time.Second - now.Sub(at)
 	if left <= 0 {
 		if e := s.measureNative(); e != nil {
 			return e

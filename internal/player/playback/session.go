@@ -86,6 +86,8 @@ type session struct {
 	currentNative bool
 	cur           *output   // the sink that plays now, nil between two transports
 	outs          []*output // every sink the session opened
+	// aligning is the sink the producer's call aligns, not yet current (B1227).
+	aligning streamSink
 	// closing counts the sinks that hold or may hold the device and are not
 	// current: opening, handed over, aligned, detached or settled and not yet
 	// closed (B782). A pause holding no device reports its release only once
@@ -1416,6 +1418,11 @@ func (s *session) pausedLocked(noDevice bool) error {
 	s.relDue = now.Add(delay)
 	if noDevice {
 		s.armReleaseLocked(now)
+		if pcm, ok := s.aligning.(*alsapcm.Sink); ok {
+			pcm.HoldAgain() // no command of this pause reaches it (B1227)
+		} else if n, ok := s.aligning.(*nativeStream); ok {
+			n.HoldAgain() // its pause's instant is this one, on its clock (B1228)
+		}
 	}
 	return nil
 }

@@ -5,6 +5,7 @@ package backup_test
 import (
 	"bufio"
 	"bytes"
+	"flag"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
+	"github.com/acoseac/1-bit-bridge/internal/testverdict"
 )
 
 // neitherAbsentNorPresent is an Lstat error that says neither that the
@@ -119,20 +121,19 @@ func TestSealCompletionAdviceNamesTheReadItLacked(t *testing.T) {
 	}
 }
 
-const serverLockHolderEnv = "B524_TEST_HOLD_SERVER_LOCK"
+// serverLockRole, the first operand after the flags, makes
+// TestServerLockHolderProcess the holder of server.lock in the absolute
+// directory that follows; nothing in the environment selects it.
+const serverLockRole = "server-lock-holder"
 
 // TestBusySealCompletionAcrossProcesses: serve holds server.lock in another
-// process, as it does in production. The backup's completion is busy, logged
-// as deferred, and the next lifecycle operation completes it.
+// process (TestServerLockHolderProcess), as it does in production. The
+// backup's completion is busy, logged as deferred, and the next lifecycle
+// operation completes it.
 func TestBusySealCompletionAcrossProcesses(t *testing.T) {
-	if dir := os.Getenv(serverLockHolderEnv); dir != "" {
-		holdServerLockUntilStdinCloses(t, dir)
-		return
-	}
 	reservationStorage(t)
 	dir := loneSealBox(t)
-	cmd := exec.Command(os.Args[0], "-test.run=^TestBusySealCompletionAcrossProcesses$")
-	cmd.Env = append(os.Environ(), serverLockHolderEnv+"="+dir)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestServerLockHolderProcess$", "--", serverLockRole, dir)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if _, err := cmd.StdinPipe(); err != nil {
@@ -178,12 +179,59 @@ func TestBusySealCompletionAcrossProcesses(t *testing.T) {
 	if m := markerAt(t, dir); !m.Sealed || !m.Minted {
 		t.Fatalf("the next lifecycle operation did not complete the seal: %+v", m)
 	}
+	t.Log(sealAdoptedMarker)
 }
 
-// holdServerLockUntilStdinCloses is the holder's side: it takes dir's
-// server.lock as serve does, says so, and holds it until its stdin closes.
-func holdServerLockUntilStdinCloses(t *testing.T, dir string) {
-	f, err := fsutil.OpenLockFile(dir, "server.lock")
+// sealAdoptedMarker is what TestBusySealCompletionAcrossProcesses says once
+// the next lifecycle operation has completed the seal it deferred.
+const sealAdoptedMarker = "adopted: the deferred seal is sealed and minted"
+
+// TestInheritedServerLockSelector: given the holder's old selector (literal),
+// an ordinary run of the busy seal's test runs its body to the seal's
+// adoption and one of the holder skips, each holding nothing in its decoy; so
+// does each clean twin.
+func TestInheritedServerLockSelector(t *testing.T) {
+	for _, c := range []struct{ name, target, verdict string }{
+		{"busy_seal", "TestBusySealCompletionAcrossProcesses", "PASS"},
+		{"holder", "TestServerLockHolderProcess", "SKIP"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := selectorRoot(t)
+			for _, e := range [][]string{{"B524_TEST_HOLD_SERVER_LOCK=" + filepath.Join(root, "decoy")}, nil} {
+				out, err := ordinaryRun(t, root, c.target, e)
+				testverdict.RequireNamed(t, out, err, c.target, c.verdict)
+				if c.verdict == "PASS" && !strings.Contains(out, sealAdoptedMarker) {
+					t.Errorf("the run never reached the seal's adoption (%q missing)", sealAdoptedMarker)
+				}
+			}
+		})
+	}
+}
+
+// TestTheServerLockHolderRefusesOperandsItDoesNotTake: given its role and no
+// directory, or a relative one, the holder fails saying what it takes,
+// holding and making nothing.
+func TestTheServerLockHolderRefusesOperandsItDoesNotTake(t *testing.T) {
+	root := selectorRoot(t)
+	for _, args := range [][]string{{"--", serverLockRole}, {"--", serverLockRole, "decoy"}} {
+		out, err := ordinaryRun(t, root, "TestServerLockHolderProcess", nil, args...)
+		requireRefused(t, out, err, "the holder takes one absolute directory")
+	}
+}
+
+// TestServerLockHolderProcess is the busy seal's holder: it skips without its
+// role and refuses anything but one absolute directory after it; it takes
+// that directory's server.lock as serve does, says so, and holds it until its
+// stdin closes.
+func TestServerLockHolderProcess(t *testing.T) {
+	args := flag.Args()
+	if len(args) == 0 || args[0] != serverLockRole {
+		t.Skip("the busy seal's server.lock holder: run by its test alone")
+	}
+	if len(args) != 2 || !filepath.IsAbs(args[1]) {
+		t.Fatalf("the holder takes one absolute directory, not %q", args[1:])
+	}
+	f, err := fsutil.OpenLockFile(args[1], "server.lock")
 	if err != nil {
 		t.Fatal(err)
 	}

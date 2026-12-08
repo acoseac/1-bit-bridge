@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -48,10 +47,6 @@ func (e *RefusedError) Reasons() []string {
 	return out
 }
 
-// dataDirEnv is the environment variable that overrides dataDir, as
-// applyEnvOverrides derives it from the field.
-var dataDirEnv = envName("dataDir")
-
 // DataDirOf is the data directory Load would give the config at path, read
 // from the file's dataDir key alone, for a caller that must find the data
 // directory of a config Load refuses: serve's early rollback of an install
@@ -74,22 +69,27 @@ func DataDirOf(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return DataDirIn(data, path)
+}
+
+// DataDirIn is DataDirOf of data, a config's bytes read as the file at path
+// would be: bridge restore asks it of a snapshot's bridge.yaml before that
+// file is installed at the live config's name (backup.RestoreWithOptions,
+// backlog B1167). The default and BRIDGE_DATA_DIR are Load's own routines,
+// quiet; an empty or comment-only document is io.EOF, as Load reads it.
+func DataDirIn(data []byte, path string) (string, error) {
 	var doc struct {
 		DataDir string `yaml:"dataDir"`
 	}
 	if err := yaml.NewDecoder(bytes.NewReader(data)).Decode(&doc); err != nil {
 		return "", fmt.Errorf("read dataDir from config %q: %w", path, ValueFreeYAMLError(err))
 	}
-	dir := doc.DataDir
-	if dir == "" {
-		dir = DefaultDataDir
-	}
-	if v, ok := os.LookupEnv(dataDirEnv); ok && v != "" {
-		dir = v
-	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", fmt.Errorf("abs config path %q: %w", path, err)
 	}
-	return ResolvePath(filepath.Dir(abs), dir), nil
+	c := Config{DataDir: doc.DataDir}
+	c.applyDefaultsAs(false)
+	c.applyEnvOverridesAs(false)
+	return ResolvePath(filepath.Dir(abs), c.DataDir), nil
 }

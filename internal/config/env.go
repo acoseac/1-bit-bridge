@@ -20,9 +20,9 @@ import (
 // silently absent, and nothing said so.
 //
 // Deriving the table from the struct makes coverage total by
-// construction and keeps it total: a new field is env-settable the day
-// it is added, and TestEveryConfigLeafIsEnvSettable fails if it somehow
-// is not.
+// construction, but for the paths envExemptPaths names, which no variable
+// sets, and keeps it total: a new field is env-settable the day it is
+// added, and TestEveryConfigLeafIsEnvSettable fails if it somehow is not.
 //
 // Naming: the yaml path, upper-snaked, with a BRIDGE_ prefix.
 // `upscale.enabled` → BRIDGE_UPSCALE_ENABLED. Two pre-existing names do
@@ -54,11 +54,10 @@ var legacyEnvAliases = map[string]string{
 // the reason. The completeness test consults this map, so an exemption
 // is a decision someone wrote down rather than an omission.
 var envExemptPaths = map[string]string{
-	// Set by `bridge init` and resolved relative to the config file.
-	// An env override here would move the config out from under the
-	// process that just read it.
-	"tlsCertPath": "derived from dataDir at init; moving it at runtime orphans the cert",
-	"tlsKeyPath":  "derived from dataDir at init; moving it at runtime orphans the key",
+	// A variable naming another valid pair would have serve present a
+	// certificate no paired device pinned (backlog B1183).
+	"tlsCertPath": "the certificate of the pair bridge.yaml names, which init keeps and paired devices pin",
+	"tlsKeyPath":  "the key of the pair bridge.yaml names, whose certificate paired devices pin",
 }
 
 // envName derives the variable name for a yaml path.
@@ -179,6 +178,9 @@ func envBindings() []envBinding {
 			path := key
 			if prefix != "" {
 				path = prefix + "." + key
+			}
+			if _, exempt := envExemptPaths[path]; exempt {
+				continue
 			}
 			here := append(append([]int{}, idx...), i)
 

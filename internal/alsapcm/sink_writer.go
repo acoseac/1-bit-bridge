@@ -167,7 +167,7 @@ func (s *Sink) do(c *sinkCmd) (bool, error) {
 func (s *Sink) waitContext() context.Context {
 	s.lockW()
 	defer s.unlockW()
-	if len(s.cmds) > 0 || (s.drainCmd != nil && s.drainCmd.ctx.Err() != nil) {
+	if len(s.cmds) > 0 || (s.held && s.state == SinkPaused) || (s.drainCmd != nil && s.drainCmd.ctx.Err() != nil) {
 		return doneCtx
 	}
 	if s.wake == nil || s.wake.Err() != nil {
@@ -511,7 +511,18 @@ func (s *Sink) pause() error {
 // that had not started, waits for an error condition on the stream (a
 // suspend, a device gone) until the release is due.
 func (s *Sink) hold() {
-	left := s.deadline.Sub(s.now())
+	now := s.now() // first: a hold given before the take below is never missed (B1227)
+	s.lockW()
+	held := s.held
+	s.held = false
+	s.unlockW()
+	if held {
+		now = s.now() // the interval runs from a reading after the hold was given
+		if until := now.Add(s.cfg.ReleaseAfter); until.After(s.deadline) {
+			s.deadline = until
+		}
+	}
+	left := s.deadline.Sub(now)
 	if left <= 0 {
 		s.release()
 		return

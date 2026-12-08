@@ -514,14 +514,18 @@ func TestRestoreFixtureEnvironment(t *testing.T) {
 				t.Fatalf("the fixture's config: %v", err)
 			}
 			fmt.Println(fixtureEnvMarker, role)
+			// The admin address is the witness of precedence: a leaked variable
+			// takes effect there. No variable sets a TLS path (backlog B1183), so
+			// the configured pair holds with the sweep or without it, and only the
+			// raw lookups below show a leaked TLS name.
+			if cfg.AdminAddress != admin {
+				t.Errorf("effective admin address differs from fixture: %s, want %s", cfg.AdminAddress, admin)
+			}
 			if want := filepath.Join(filepath.Dir(path), "fixture.crt"); cfg.TLSCertPath != want {
 				t.Errorf("effective TLS cert path differs from fixture: %s, want %s", cfg.TLSCertPath, want)
 			}
 			if want := filepath.Join(filepath.Dir(path), "fixture.key"); cfg.TLSKeyPath != want {
 				t.Errorf("effective TLS key path differs from fixture: %s, want %s", cfg.TLSKeyPath, want)
-			}
-			if cfg.AdminAddress != admin {
-				t.Errorf("effective admin address differs from fixture: %s, want %s", cfg.AdminAddress, admin)
 			}
 			for _, name := range names {
 				if _, ok := os.LookupEnv(name); ok {
