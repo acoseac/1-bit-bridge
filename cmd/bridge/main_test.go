@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -327,8 +328,9 @@ func TestTLSPathsUseEffectiveDataDir(t *testing.T) {
 // BRIDGE_TLS_CERT_PATH or BRIDGE_TLS_KEY_PATH that resolves, as Load resolves
 // the file's paths and with no link followed, to another path than the pair
 // serve would use, the cert's first, before anything is written; one naming
-// that pair, an empty one and none pass (backlog B1183's round 2). A value's
-// $dir is the config file's directory, $data the data dir in effect.
+// that pair, an empty one and none pass the check, and serve takes each such
+// row on to its roots check with no refusal (backlog B1183's round 2). A
+// value's $dir is the config file's directory, $data the data dir in effect.
 func TestServeTLSPathEnvironment(t *testing.T) {
 	const pair = "tlsCertPath: pair/configured.crt\ntlsKeyPath: pair/configured.key\n"
 	type env = map[string]string
@@ -348,6 +350,7 @@ func TestServeTLSPathEnvironment(t *testing.T) {
 		{"key_matches_alone", pair, false, false, env{"BRIDGE_TLS_KEY_PATH": "$dir/pair/configured.key"}, ""},
 		{"empty_names", "", false, false, env{"BRIDGE_TLS_CERT_PATH": "", "BRIDGE_TLS_KEY_PATH": ""}, ""},
 		{"both_match_defaults", "", true, false, env{"BRIDGE_TLS_CERT_PATH": "$data/server.crt", "BRIDGE_TLS_KEY_PATH": "$data/server.key"}, ""},
+		{"unclean_absolute", pair, false, false, env{"BRIDGE_TLS_CERT_PATH": "$dir//pair/./configured.crt", "BRIDGE_TLS_KEY_PATH": "$dir/pair/../pair/configured.key"}, ""},
 		{"linked_relative", pair, false, true, env{"BRIDGE_TLS_CERT_PATH": "./pair/../pair/configured.crt"}, ""},
 		{"linked_absolute_counterpart", pair, false, true, env{"BRIDGE_TLS_CERT_PATH": "$dir/pair/configured.crt"}, "BRIDGE_TLS_CERT_PATH"},
 	}
@@ -379,6 +382,17 @@ func TestServeTLSPathEnvironment(t *testing.T) {
 			if tc.refused == "" {
 				if code != 0 || stderr != "" {
 					t.Errorf("check = %d, stderr %q; want 0 and no refusal", code, stderr)
+				}
+				requireCheckWroteNothing(t, cfg, before, data)
+				reached := false
+				roots := func(*config.Config) []*config.LibraryRootError {
+					reached = true
+					return []*config.LibraryRootError{{Path: "roots", Err: errors.New("stopped at the roots check")}}
+				}
+				var out, errs bytes.Buffer
+				code = runServe(t.Context(), serveOpts{configPath: cfg, rootsCheck: roots}, &out, &errs)
+				if code != 2 || !reached || strings.Contains(errs.String(), "differs from the TLS path") {
+					t.Errorf("serve = %d, roots check reached %t, stderr %q; want 2 at the roots check and no refusal", code, reached, errs.String())
 				}
 				requireCheckWroteNothing(t, cfg, before, data)
 				return
