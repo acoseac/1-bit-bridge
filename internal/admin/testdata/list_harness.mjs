@@ -2590,6 +2590,39 @@ S.TestTheSearchShortcutFocusesOnlyAFieldThePageDraws = async () => {
     [location.pathname, onAlbums.defaultPrevented, doc.activeElement?.attrs?.id]);
 };
 
+// Back from Now Playing after a reload reveals the active section on a phone's
+// strip (CON025): route() measures the strip once the view is named, never the
+// strip player.css hides on Now Playing. The reloaded strip is 390px wide, each
+// section it shows 100px in order less its scroll, the whole their sum, and
+// every box of it zero while player.css hides it.
+S.TestLeavingNowAfterAReloadRevealsTheActiveSection = async () => {
+  await bridgePlaying("/genres");
+  await navigate(opener());
+  await reload();
+  const nav = doc.getElementById("player-sections");
+  const hid = () => styleHides(nav.parentNode);
+  const shown = () => nav.querySelectorAll("a").filter((a) => !a.hidden);
+  let left = 0;
+  Object.defineProperties(nav, {
+    clientWidth: { get: () => (hid() ? 0 : 390) },
+    scrollWidth: { get: () => (hid() ? 0 : shown().length * 100) },
+    scrollLeft: { get: () => (hid() ? 0 : left), set: (v) => { if (!hid()) left = v; } },
+  });
+  for (const a of nav.querySelectorAll("a")) {
+    a.box = () => {
+      const i = hid() ? -1 : shown().indexOf(a);
+      const x = i < 0 ? 0 : i * 100 - left;
+      return { ...zero, left: x, x, right: i < 0 ? 0 : x + 100, width: i < 0 ? 0 : 100 };
+    };
+  }
+  await back();
+  check("Back from Now Playing after a reload: the genres' view", location.pathname === "/genres" && title() === "Genres" &&
+    doc.getElementById("player-view").getAttribute("data-view") === "genres", [location.pathname, title()]);
+  check("the strip scrolled to the active section", nav.scrollLeft > 0, nav.scrollLeft);
+  const b = shown().find((a) => a.dataset.section === "genres")?.getBoundingClientRect();
+  check("Genres' box inside the strip", !!b && b.width > 0 && b.left >= 0 && b.right <= nav.clientWidth, [b?.left, b?.right, nav.clientWidth]);
+};
+
 // ---- An output's switch and the focus (CON025) ----
 //
 // A switch of the output that lands redraws the page in place (wireOutput's
