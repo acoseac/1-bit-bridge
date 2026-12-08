@@ -2738,9 +2738,20 @@ Windows-runner check, distinct from portable race-test results.
   selects, so the next start opened, or made, a library there while the
   restored one stayed in the locked dir, and a link to the data dir
   repointed at the prompt took the restore's writes to another dir. The
-  data dir's identity is sampled through a handle before its lock and
-  asked again after the confirmation (below), and a path that no longer
-  leads there then refuses before anything is made through it.
+  data dir's identity is sampled through a handle before its lock and asked
+  again after the confirmation (below), and a path that no longer leads
+  there then refuses before `RestoreWithOptions` makes anything through it.
+  Between the two looks, before the prompt, two locks are taken through the
+  path, each where it then leads: main's pathname lock makes `server.lock`
+  (0600) there if it is not there and locks it, reading `server.pid` there
+  when another process holds it, and the first store hold then makes and
+  locks `bridge.db-open.lock` (0644) the same way. A path moved after the
+  sample is refused at the second look with both locks taken in the other
+  directory if it moved before the first, the store's alone if between the
+  two, and neither if after both (at the prompt, say); one moved back before
+  the second look passes it, each lock taken where the path led then, both
+  in the other directory if it led there for both. One root kept on the data
+  dir through completion would close these windows; that is backlog B1178's.
   As its last read, on a worker bounded by its context and its wait, the
   restore looks up the dir the snapshot's bytes select at the live config's
   name in its environment (`config.DataDirIn`, Load's own quiet default and

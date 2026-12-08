@@ -3,7 +3,10 @@
 Branch `fix/b1167-restore-data-dir-refusal`, from main 4f4e32cc: the test first (b0be718f, tightened
 in 8e03c5f7 with the same rows), the fix in 6a185bdf, the test's drain in ec911c05; the second
 round's tests and pass-through hooks in 3ea6e33e, its fix in 9610ea62; then the fixtures' isolation
-in f3de7d52, main's lock in d1ec5f77, the stop asked at each answer in fa10469e, a seal in fb1ee669, words in ee2ca561.
+in f3de7d52, main's lock in d1ec5f77, the stop asked at each answer in fa10469e, a seal in fb1ee669,
+and in ee2ca561 the probe's wait read once, where used (`probeWait` inlined), beside shorter comments;
+then main's merge b37a38d5, B506's line 406f817f, ddAsk's answer 08994026, c0d0107b and 47525075, its
+join 2e5ae0da, the probe's hook 15ef8db3 and ab586a5b, and these records.
 
 ### What was wrong
 
@@ -76,14 +79,25 @@ needs the same config name, directory mapping and `BRIDGE_DATA_DIR`.
 C1 again at 88e5f933 on the original 18 rows, the final selector error dropped: 6 pass (the five
 acceptances, the prompt retarget), 12 fail, 0 skip, as predicted; the config-only row wrote the
 config alone, every database-bearing row the database, its sidecars and the marker. At 3ea6e33e
-(88e5f933's restore with pass-through hooks) every new row failed as predicted, by assertion: D2's
-lock held through the D1-D2-D1 name; pids 222 and 333 read, the path checked after a lock not taken;
-a named pipe waited on 10 s; each parked probe not answered within 5 s; no root opened; causes and
-phases dropped; the owner looked up by path; a published lock file unlinked; and the backup's
-locked spelling said a read error as a move. The repaired rows passed there: the stale-marker row
-with `BRIDGE_DATA_DIR` set to B (A's snapshot then selects B), the config-name link required, the
-undefined alias `*b1167-sentinel-c0ffee` (its raw decoder error quotes the sentinel, stderr does not),
-the stalled rows selecting D1 with one late nil answer observed.
+(88e5f933's restore with pass-through hooks), each test run alone, no `BRIDGE_` variable set, 23 of 24
+new leaves failed by assertion, none skipped or hung: `…HoldsTheLockOfTheDirectoryItsRootHolds` (D2's
+lock held); `…RefusesADataDirThatMovedOnceItsLockWasTaken` (no move said);
+`…ReadsTheHoldersPIDInTheDirectoryItsRootHolds`' two (222 or 333 said, the path asked past a lock not
+taken); `…AnswersWithinItsBoundWhileAProbeOfItsDataDirIsParked`' six (no answer within 5 s);
+`…ClosesEveryRootItOpensOnItsDataDir`' three ("the first probe never opened a root": no `opened` event);
+`…SaysWhichProbeOfItsDataDirFailedAndWhy`' four (phase or cause unsaid, a read error said as a move, the
+lock file opened past a failed probe, the path asked past a failed lock); `…ReadsNoPIDFromANamedPipe`
+(its own 10 s bound, not hung);
+`…MakesItsLockFileInItsRootWithTheOwnerItsRootGives` (no `server.lock` in D1);
+`…LeavesEveryLockFileItCouldNotGiveAway`' two (no chown refusal said, the published file unlinked);
+`…SaysItCannotOpenADataDirItMayNotRead` (no permission error said); and
+`TestTheLockedSpellingsCheckSaysAReadErrorApartFromAMove`'s `a read error` (said as a move), its `another
+directory` passing (3ea6e33e's `restore_data_dir.go:90-91` already said a move). The create-race retry
+(`…OpenLockFileInAsksAgainWhenItsCreateLosesTheRace`) came in 9610ea62. The five changed leaves passed:
+`TestBridgeRestoreAsksTheMarkerAgainstTheLockBeforeItsPrompt`'s `a marker beside a lock nobody holds`
+(`BRIDGE_DATA_DIR` set to B: A's snapshot then selects B) and `TestRestoreEffectiveDataDir`'s `a relative
+D2 from the live config's name` (the name's link required), `a dataDir that does not decode` (its raw
+decoder error quotes the sentinel, stderr does not) and the two stalled rows (D1 selected, one late nil).
 
 Controls at 9610ea62 through `go test -overlay` (the tree never edited), 25, each red as predicted:
 the lock opened by the path (D2's held, D1's free); the post-lock move ignored (D2's store lock made);
@@ -173,3 +187,35 @@ Runs at fb1ee669 on archive copies, the selectors scrubbed: `-race -count=3 -v` 
 cmd/bridge's 51 leaves, internal/backup's 8,303 restore leaves and internal/config's 48, each passed
 three times, none skipped; `go vet ./...` clean for the four targets; the four touched packages' tests
 compiled for Windows (compile-only); the pinned gofmt clean.
+
+### Round 4
+
+Main at 7aca84ab (#1648, B1251) merged as b37a38d5, `cli-serve.md` alone conflicting (main's file plus
+this branch's pointer); `git diff 850ddfec b37a38d5` is empty over the restore files and this entry. On
+B1251's room 406f817f gives B506's line, 74, its long form's B1167 clause and withdraws the pointer, which
+had no Don't sentence: 65,798 bytes, `make docs-check` clean. Its "across a prompt" (the long form:
+"across init's prompts or a restore's prompt") is main's, pre-existing. ddAsk wrote its answer into an
+`io.Pipe` before its wait began, only its cleanup closing the pipe; 08994026 moves write and wait into
+`ddAnswer`, the 30 s armed at the call. c0d0107b's `TestDDAskBoundsItsAnswerByItsWait`, nobody reading,
+failed both leaves at their 5 s watchdog (10.2 s, no `-timeout`): an unread write holds its caller past
+any wait. The restore reads right after its prompt (`backup.go:568-570`), so only a return between the
+two hangs. 47525075 writes beside the wait, closing the pipe and joining the write at the code or the
+wait's end; 2e5ae0da runs ddAsk's restore under its own context, drained on cleanup. The probe's worker
+read the package-level hook as it ran: 15ef8db3's `TestARestoreProbeLeftBehindEndsOnTheHookItBeganWith`
+failed by "a probe left behind ran its end on the hook stored after it", the four probe tests' 11 leaves
+passing; ab586a5b loads it once, before the worker. No part stopped. Each control, committed on a branch
+of its own, went as written beforehand: the writer's `go` dropped failed both new leaves at 5 s, ddAsk's
+rows passing; an empty read and `return 1` at the prompt failed exactly ddAsk's three of 23 leaves,
+"returned 1 without reading its answer"; a plain cleanup in ddAsk had the drain census report it alone;
+the end's hook loaded late failed the new probe test alone.
+
+Under `-race`, at 406f817f the four probe tests, `TestRestoreEffectiveDataDir` and
+`TestARestoreFixtureIgnoresInheritedSelectors` gave 35 leaves, each passing three times; at ab586a5b,
+with the two new tests, 38 leaves, each passing three times; cmd/bridge, internal/backup and
+internal/config once, 27,025 leaves, 27,012 passed and 13 skipped by their own conditions (root, a
+volume that folds case, sox, Windows, CI, helper processes, this host's port order), none failed; `go
+test ./...` 96 packages ok; `go vet ./...` clean for four targets; cmd/bridge's tests built for Windows;
+the records commit, Markdown alone, passed `make docs-check` and the guards. The History's "before
+anything is made through it" was untrue: between the looks main's lock and the first store hold make and
+lock their files through the path; it now says where each lands, and that one root kept through
+completion, B1178's, would close these windows.
