@@ -2732,6 +2732,65 @@ Windows-runner check, distinct from portable race-test results.
   such a serve hands its change to the console, and is refused the same
   way; a CLI writer that takes its own turn is not.
 
+  **A restore refuses a snapshot config that selects another data dir**
+  (2026-12-05, backlog B1167). Bridge restore locked the data dir its config
+  selects and installed the snapshot's bridge.yaml whatever dir that file
+  selects, so the next start opened, or made, a library there while the
+  restored one stayed in the locked dir, and a link to the data dir
+  repointed at the prompt took the restore's writes to another dir. The
+  data dir's identity is sampled through a handle before its lock and asked
+  again after the confirmation (below), and a path that no longer leads
+  there then refuses before `RestoreWithOptions` makes anything through it.
+  Between the two looks, before the prompt, two locks are taken through the
+  path, each where it then leads: main's pathname lock makes `server.lock`
+  (0600) there if it is not there and locks it, reading `server.pid` there
+  when another process holds it, and the first store hold then makes and
+  locks `bridge.db-open.lock` (0644) the same way. A path moved after the
+  sample is refused at the second look with both locks taken in the other
+  directory if it moved before the first, the store's alone if between the
+  two, and neither if after both (at the prompt, say); one moved back before
+  the second look passes it, each lock taken where the path led then, both
+  in the other directory if it led there for both. One root kept on the data
+  dir through completion would close these windows; that is backlog B1178's.
+  As its last read, on a worker bounded by its context and its wait, the
+  restore looks up the dir the snapshot's bytes select at the live config's
+  name in its environment (`config.DataDirIn`, Load's own quiet default and
+  override routines), and decides after the config's and the snapshot's
+  last checks, before the install marker's record (`lookUpDataDir`): the
+  locked dir however spelled (dots, a link, a case alias) restores; another
+  dir, or none, refuses with both absolute paths, printed from the error's
+  fields (`DataDirMismatchError`), never the restore's respelled words; a
+  config that does not say, a moved path, a comparison that cannot be made
+  and a lookup past its bound each refuse in words of their own. Restore and
+  the next start agree only for one config name and one BRIDGE_DATA_DIR: run
+  restore with the value the service starts with, or none where it has
+  none, and keep it for that start (`restoreEnvHelp`).
+  `TestRestoreEffectiveDataDir` pins it.
+
+  **B1167: two bounded observations beside main's lock** (2026-12-05).
+  A root kept open on the data dir, with the lock taken in it (9610ea62),
+  was withdrawn: `internal/fsutil` and the lock are main's again. Restore
+  runs main's record check and preparation, samples the data dir's
+  identity through a handle on a bounded worker (`probeDataDir`,
+  `probeBeforeLock`), then takes main's pathname lock (`lockServeDataDir`:
+  `fsutil.OpenLockFile`, the try, the contention refusal with the pid
+  `recordedServePID` reads, the unlock before the close), with main's
+  fallback refusal and both admin probes. The first store hold and the
+  journal check precede the prompt, which shows the spelling. After the
+  confirmation and the second admin probe another worker asks whether
+  that spelling still leads to the sample (`stillAt`, `probeAsked`) before
+  `RestoreWithOptions`, whose admission takes the second store hold; the
+  captured config's lookup and decision stay as above. A worker hands back
+  an identity or an error, closes its handle, holds nothing of the restore
+  and makes nothing; its caller waits within the context and its phase's
+  own wait (`probeWaits`, 10 s), asks the context as it receives the answer
+  and refuses with the phase and the cause, a failed read told from a
+  move; the read can outlive the wait. The lock is the path's, not the
+  sample's: what the path's operations do between and after the two
+  observations, the lock and main's synchronous pid read among them, is
+  backlog B1178's. The restart agrees only under the same config name,
+  directory mapping and `BRIDGE_DATA_DIR`.
+
   **Don't take the data dir's lock while holding bridge.yaml's, take
   bridge.yaml's across init's prompts or a restore's prompt, decide a
   library change on the read before the turn, restore into targets worked
@@ -2740,7 +2799,8 @@ Windows-runner check, distinct from portable race-test results.
   that a queue went that the restore kept, clean a config's name in an
   entry, resolve serve's config file anywhere but at its boot read, boot a
   holder on a file its boot read was not of, retry a writer on the file a
-  moved name opens, or write a restored bridge.yaml past its turn.**
+  moved name opens, write a restored bridge.yaml past its turn, or one that
+  selects another data dir (B1167).**
 
 ## Player floor and reset (B524 round 5, 2026-10-24)
 
