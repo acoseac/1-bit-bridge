@@ -1162,8 +1162,8 @@ func (s *DSDSink) pauseSettled(ctx context.Context, a nativeAnswer) error {
 }
 
 // HoldAgain gives a pause the session took with no device while the
-// producer aligns this sink with a Pause its 30 s from now, on the sink's
-// clock (B1228): a paused or inert sink takes now as its pause's instant,
+// producer aligns this sink (a Pause, or a Resume before its activation
+// registers) its 30 s from now, on the sink's clock (B1228): a paused or inert sink takes now as its pause's instant,
 // its writer woken; one that plays, is being activated, releasing or
 // released is left as it is. It waits for no writer. A Resume alignment's
 // activation ends the pause (B1233): it clears paused, so the stamp is not

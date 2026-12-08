@@ -1175,13 +1175,18 @@ takes the pause's instant on its own clock, and the writer reads its clock
 before that instant, so a hand-over made before the read is honoured. Its tests
 run through the real native and DoP sinks over the fake kernel in the guarded
 `internal/alsapcm` (`playback_dsd_pause_test.go`, `sink_dsd_hold_test.go`). No
-content or packing byte a DAC is given changes: a paused native or DoP sink the
-producer aligned (with a Pause, or with a Resume before `ActivatePaused`
-registers) holds its device until 30 s after the last pause the session took,
-where it let it go 30 s after its own Pause ran: sooner when that last pause
-came before the Pause's instant, later when it came after. Under `PauseZeros` a
-running stream is fed silence until the device is let go; an inert sink is fed
-none. PCM is unchanged.
+content or packing byte a DAC is given changes; only when the device is let go
+moves. A native or DoP sink the producer aligns with a Pause, paused or not yet
+started, holds its device until 30 s after the last pause the session took,
+where it let it go 30 s after its own Pause ran: sooner when that pause came
+before a not-yet-started sink's Pause ran, later when it came after the
+instant the sink was paused at. A sink still playing when the pause comes
+keeps its own Pause's instant, as on main. A sink the producer aligns with a
+Resume is still resumed, and its release counts from the next Pause, as on
+main; only when the earlier pause's 30 s fall due before `ActivatePaused`
+registers does it keep the device open through the activation, where it was
+closed and reopened. Under `PauseZeros` a running stream is fed silence until
+the device is let go; an inert sink is fed none. PCM is unchanged.
 Older harness evidence is invalid all the same, as at every bump. The harness
 admits version 64 records alone; legacy migration accepts versions 35 through 64
 (`LegacyVersion` remains 35). No hardware check was run.
