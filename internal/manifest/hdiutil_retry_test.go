@@ -20,6 +20,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/testverdict"
 )
 
 // The macOS mount cases (nested_roots_mount_test.go, watcher_mount_test.go)
@@ -415,7 +417,7 @@ func TestInheritedHdiutilSelector(t *testing.T) {
 			}
 			for _, e := range [][]string{env, nil} {
 				out, err := ordinaryRun(t, root, "TestHdiutilHelperProcess", e, c.args...)
-				requireNamed(t, out, err, "TestHdiutilHelperProcess", "SKIP")
+				testverdict.RequireNamed(t, out, err, "TestHdiutilHelperProcess", "SKIP")
 			}
 		})
 	}
@@ -425,11 +427,13 @@ func TestInheritedHdiutilSelector(t *testing.T) {
 // subcommand it does not answer, or operands outside that subcommand's form,
 // exits 2 saying so before it records a call or reads a plan.
 func TestScriptedHdiutilRefusesMalformedCommands(t *testing.T) {
-	a := []string{"attach", "-plist", "-nobrowse", "-noautoopen", "-noverify", "-mountpoint", "/m", "/i"}
+	a := []string{"attach", "-plist", "-nobrowse", "-noautoopen", "-noverify", "-mountpoint", filepath.Join(t.TempDir(), "m"), filepath.Join(t.TempDir(), "i")}
 	with := func(i int, v string) []string { return slices.Replace(slices.Clone(a), i, i+1, v) }
 	for name, args := range map[string][]string{"unknown_subcommand": {"bogus"}, "info_extra_operand": {"info", "-plist", "extra"},
 		"attach_wrong_flag": with(4, "-verify"), "attach_empty_mountpoint": with(6, ""), "attach_missing_image": a[:7],
-		"attach_empty_image": with(7, ""), "detach_empty_target": {"detach", "-force", ""}, "detach_extra_operand": {"detach", "-force", "/m", "extra"}} {
+		"attach_empty_image": with(7, ""), "detach_empty_target": {"detach", "-force", ""}, "detach_extra_operand": {"detach", "-force", a[6], "extra"},
+		"attach_relative_mountpoint": with(6, "m"), "attach_flag_mountpoint": with(6, "-quiet"), "attach_relative_image": with(7, "i"),
+		"attach_flag_image": with(7, "-quiet"), "detach_relative_target": {"detach", "-force", "m"}, "detach_flag_target": {"detach", "-force", "-quiet"}} {
 		t.Run(name, func(t *testing.T) {
 			root := selectorRoot(t)
 			decoy := filepath.Join(root, "decoy")
@@ -468,7 +472,7 @@ func TestTheScriptedHdiutilAnswersItsThreeForms(t *testing.T) {
 }
 
 // scriptedForms is each call the scripted hdiutil answers, as the helpers make
-// it (nested_roots_mount_test.go), "" standing for a path: any but an empty one.
+// it (nested_roots_mount_test.go), "" standing for a path: an absolute one.
 var scriptedForms = map[string][]string{"info": {"info", "-plist"}, "detach": {"detach", "-force", ""},
 	"attach": {"attach", "-plist", "-nobrowse", "-noautoopen", "-noverify", "-mountpoint", "", ""}}
 
@@ -485,7 +489,7 @@ func scriptedHdiutil(state string, args []string) int {
 	if form, ok := scriptedForms[args[0]]; !ok {
 		fmt.Fprintf(os.Stderr, "unknown scripted subcommand %q\n", args[0])
 		return 2
-	} else if !slices.EqualFunc(args, form, func(a, f string) bool { return a != "" && (a == f || f == "") }) {
+	} else if !slices.EqualFunc(args, form, func(a, f string) bool { return f == "" && filepath.IsAbs(a) || f != "" && a == f }) {
 		fmt.Fprintf(os.Stderr, "invalid scripted %s operands %q\n", args[0], args[1:])
 		return 2
 	}
@@ -768,13 +772,16 @@ func TestHdiutilBusyIsExitStatus16Alone(t *testing.T) {
 }
 
 // killedHelper is the error of the helper's run a signal ended, once it said
-// it hangs (within 30 s); Windows, which ends it with an exit status, skips.
+// it hangs (within 30 s, however early its stdout ends); Windows, which ends it
+// with an exit status, skips. A failure says its stderr, read once Wait returned.
 func killedHelper(t *testing.T) error {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows ends a process with an exit status, not a signal")
 	}
+	var stderr bytes.Buffer
 	cmd := exec.Command(os.Args[0], "-test.run=^TestHdiutilHelperProcess$", "-test.timeout=2m", "--", hdiutilRole, "hang")
+	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -782,34 +789,32 @@ func killedHelper(t *testing.T) error {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("the helper did not start: %v", err)
 	}
-	said := make(chan bool, 1)
+	said, waited := make(chan bool, 1), make(chan error, 1)
 	go func() {
 		for sc := bufio.NewScanner(stdout); sc.Scan(); {
 			if sc.Text() == hdiutilHanging {
 				said <- true
-				return
+				break
 			}
 		}
-		said <- false
+		waited <- cmd.Wait() // past stdout's end too, so the deadline below bounds a helper alive after it
 	}()
 	select {
-	case ok := <-said:
-		if !ok {
-			_ = cmd.Wait()
-			t.Fatal("the helper ended before it said it hangs")
-		}
+	case <-said:
+	case err := <-waited:
+		t.Fatalf("the helper ended before it said it hangs (%v); its stderr:\n%s", err, stderr.Bytes())
 	case <-time.After(30 * time.Second):
 		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		t.Fatal("the helper did not say it hangs within 30 s")
+		err := <-waited
+		t.Fatalf("the helper did not say it hangs within 30 s (killed: %v); its stderr:\n%s", err, stderr.Bytes())
 	}
 	if err := cmd.Process.Kill(); err != nil {
-		_ = cmd.Wait() // the helper's -test.timeout=2m bounds this wait
-		t.Fatalf("the helper would not end: %v", err)
+		waitErr := <-waited // the helper's -test.timeout=2m bounds this wait
+		t.Fatalf("the helper would not end: %v (%v); its stderr:\n%s", err, waitErr, stderr.Bytes())
 	}
-	err, exit := cmd.Wait(), (*exec.ExitError)(nil)
+	err, exit := <-waited, (*exec.ExitError)(nil)
 	if !errors.As(err, &exit) || exit.ExitCode() != -1 {
-		t.Fatalf("premise: the killed helper answered %v, want an *exec.ExitError a signal ended (exit code -1)", err)
+		t.Fatalf("premise: the killed helper answered %v, want an *exec.ExitError a signal ended (exit code -1); its stderr:\n%s", err, stderr.Bytes())
 	}
 	return err
 }

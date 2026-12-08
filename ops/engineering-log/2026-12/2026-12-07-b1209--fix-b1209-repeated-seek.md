@@ -4,23 +4,24 @@ Branch `fix/b1209-repeated-seek`, from main `e3281a2e825c870791062388bf03f42e8b9
 no remote: local `main`, at that commit, stood for main, and the branch was made on it with a clean
 status. Commits: `eec44028`, the reproduction; `04ab68ac`, the fix; and this record's. Both changes are
 to `internal/player/engine/seek_test.go` alone: no production line, sleep, hook or timeout changes, and
-no rule. The case now follows the player's test-ordering rule as it stands. Every run: Linux amd64,
+no rule. The fix made the wait count both seeks' notes; its mark still followed the setup, which LOWS27
+moves ahead of it ([its entry](2026-12-07-lows27--fix-lows27-test-lows.md)). Every run: Linux amd64,
 Go 1.27.3, the tags `ts_omit_webclient,ts_omit_debugeventbus`, `-race`, `-timeout 45m`, TMPDIR on disk.
 
 ### The hazard
 
-Linux run 47743873948, attempt 1, job `test -race (rest)`, failed both of
-`TestARepeatedSeekMovesItsTarget`'s assertions, as reported for this item: the position during the
-release, after the second seek, read 1,323,000 frames (30 s) where 40 s was wanted, and the seeks started
-from 1,323,000, "want … from the last target, 1764000". The case held the first seek's release, waited
+Two Linux `test -race (rest)` jobs failed `TestARepeatedSeekMovesItsTarget`; both attempt-1 logs were read. On
+2026-11-26 run 45907910756 reported the position during the release, after the second seek, at 1,323,000 frames
+(30 s) where 40 s was wanted, then the package's failure; on 2026-12-07 run 47743873948 reported that position and
+the stale session start, the seeks started from 1,323,000, "want … from the last target, 1764000" ([November
+attempt](https://github.com/acoseac/1-bit-bridge/actions/runs/45907910756/attempts/1) · [December attempt](https://github.com/acoseac/1-bit-bridge/actions/runs/47743873948/attempts/1)). The case held the first seek's release, waited
 for its snapshot (`Releasing`), took its mark (`appliedMark`), launched the 40-second seek, and waited for
-one "seek absolute" note from the mark before it read the position and let the release go. The owner
-publishes a step's snapshot before it notes the step (`sendReplies`: the replies, then the notes), so the
+one "seek absolute" note from the mark before it read the position and let the release go. Inferred, as neither
+log carries a scheduler trace: the owner publishes a step's snapshot before it notes the step (`sendReplies`: the replies, then the notes), so the
 mark could come before the first seek's note, and the wait then took that note for the second seek's.
 Read that early, the position was the first seek's target. If the release's answer then reached the owner
 before the second seek's command, session 2 started at those same frames, and the case's later wait for
-both answers could not change that. The order is inferred: the log, as reported, carries no scheduler
-trace, so it was read from the code and reproduced here.
+both answers could not change that. That order was read from the code and reproduced here.
 
 ### Red first
 
@@ -57,10 +58,11 @@ its two-note wait lets the admission hold go: a wait missing a note lets go ever
 reached, and none holds while it waits. Both schedules keep the two command results, the occurrence, the
 one release and the one start at 1,764,000 frames, and the seek to 50 s.
 
-That is `.claude/rules/player.md`'s "Player test ordering (B526)" bullet, its B709 and B834 sentences: a
-mark is taken only once the owner has noted the step the test last acted on, never at that step's
-snapshot, and what a step published is read behind the owner's note of it, counted from one mark taken
-before the first of a run of like steps.
+That is `.claude/rules/player.md`'s "Player test ordering (B526)" bullet, its B834 sentence: what a step
+published is read behind the owner's note of it, counted from one mark taken before the first of a run of
+like steps. Its B709 sentence, a mark taken only once the owner has noted the step the test last acted on,
+never at that step's snapshot, the fix did not meet: the mark followed the setup, whose last step the case
+knew by the 5 s position's snapshot. LOWS27 moves the mark ahead of the setup.
 
 ### The control
 
