@@ -1183,9 +1183,15 @@ before a not-yet-started sink's Pause ran, later when it came after the
 instant the sink was paused at. A sink still playing when the pause comes
 keeps its own Pause's instant, as on main. A sink the producer aligns with a
 Resume is still resumed, and its release counts from the next Pause, as on
-main; only when the earlier pause's 30 s fall due after this pause and before
-`ActivatePaused` registers does it keep the device open through the
-activation, where it was closed and reopened. Under `PauseZeros` a running stream is fed silence until
+main; only when a pause taken before `ActivatePaused` registers is followed by a
+pause pass of the writer that reads the clock at or past the earlier pause's
+30 s before the writer takes the activation up, and by none that reads it 30 s
+or more after that pause before then, does it keep the device open through the
+activation, where that pass closed it and the activation reopened it; the first
+pass to read the clock 30 s or more after that pause before the writer takes the
+activation up, an activation registered during it included, lets the device go,
+where the first at or past the earlier pause's due did, and the activation
+reopens it. Under `PauseZeros` a running stream is fed silence until
 the device is let go; an inert sink is fed none. PCM is unchanged.
 Older harness evidence is invalid all the same, as at every bump. The harness
 admits version 64 records alone; legacy migration accepts versions 35 through 64
@@ -1202,3 +1208,18 @@ legacy migration accepts versions 35 through 65 (`LegacyVersion` remains 35).
 No hardware check was run. Its branch wrote 61, which main skips; main took
 62 to 64, for B1174's F7, B1227 and B1228, so the merge with main makes it
 65.
+
+Version 66 covers B1255 (2026-12-08): tests alone in the guarded
+`internal/alsapcm`: `TestPlaybackHoldsAnAligningNativeSinkForALaterPause`'s
+fourth row, a pause taken once the producer's Resume of the next sink is held
+before its command, its activation 25 s and 35 s after that pause
+(`playback_dsd_pause_test.go`), and `TestNativeHoldAgainUnderPauseZeros`'s last
+window, split a period before the due, the sink's release and a Resume after it
+(`sink_dsd_hold_test.go`). No guarded production file but this constant changes,
+and no byte a DAC is given changes. Version 64's bound on the Resume window,
+above, is corrected. The engine's change (a Pause's no-sink release after a
+Resume's installation dropped, a pause's fence ended with its pause, a paused
+installation publishing only a release it clears) is outside the guard and moves
+no audio. Older harness evidence is invalid all the same, as at every bump. The
+harness admits version 66 records alone; legacy migration accepts versions 35
+through 66 (`LegacyVersion` remains 35). No hardware check was run.
