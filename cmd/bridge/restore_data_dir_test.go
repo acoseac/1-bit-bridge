@@ -390,7 +390,7 @@ func ddRefused(t *testing.T, code int, out, errOut, want string, phrases ...stri
 }
 
 // ddAsk runs bridge restore over i without --yes, runs at once it asks for
-// confirmation, then answers yes.
+// confirmation, then answers yes, its answer and code within 30 s.
 func ddAsk(t *testing.T, i *ddInstall, at func()) (int, string, string) {
 	t.Helper()
 	pr, pw := io.Pipe()
@@ -402,15 +402,25 @@ func ddAsk(t *testing.T, i *ddInstall, at func()) (int, string, string) {
 	}()
 	waitForRestorePrompt(t, &stderr, done)
 	at()
-	if _, err := pw.Write([]byte("yes\n")); err != nil {
-		t.Fatal(err)
+	timer := time.NewTimer(30 * time.Second)
+	defer timer.Stop()
+	code, err := ddAnswer(pw, "yes\n", done, timer.C)
+	if err != nil {
+		t.Fatalf("ddAsk, within 30 s: %v\nstderr:\n%s", err, stderr.String())
+	}
+	return code, stdout.String(), stderr.String()
+}
+
+// ddAnswer writes answer for a restore that asks, then waits for its code until expired fires.
+func ddAnswer(w *io.PipeWriter, answer string, done <-chan int, expired <-chan time.Time) (int, error) {
+	if _, err := io.WriteString(w, answer); err != nil {
+		return 0, err
 	}
 	select {
 	case code := <-done:
-		return code, stdout.String(), stderr.String()
-	case <-time.After(30 * time.Second):
-		t.Fatal("the restore never answered")
-		return 0, "", ""
+		return code, nil
+	case <-expired:
+		return 0, errors.New("the restore did not answer before its wait ended")
 	}
 }
 
