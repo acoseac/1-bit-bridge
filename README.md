@@ -185,7 +185,7 @@ behaviour is in [`PROTOCOL.md`](PROTOCOL.md#updates).
 
 ## Build from source
 
-Requires Go 1.27.3+.
+Requires Go 1.27.5+.
 
 ```sh
 make build          # builds ./bin/bridge for the host OS
