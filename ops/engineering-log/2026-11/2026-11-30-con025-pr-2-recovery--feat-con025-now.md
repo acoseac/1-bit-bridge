@@ -95,5 +95,7 @@ admin package.
 
 ### Not measured
 
-These three in a browser: the bar harness's model alone shows them. A second engine for any of this; a
-device; a screen reader on the open queue or the heading.
+In this round these three were measured in the bar harness's model alone, not in a browser: not in
+any engine, nor on a device, nor with a screen reader on the open queue or the heading. Some of
+these cases were replayed later in one browser
+(`ops/engineering-log/2026-12/2026-12-04-con025-pr-2-merge--feat-con025-now.md:21`).

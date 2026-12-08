@@ -5367,10 +5367,11 @@ S.TestASwitchToThisBrowserShowsTheCoverOfTheTrackThatSurvives = async () => {
 
 // media stands in for matchMedia: the window's width, whether any pointer is
 // coarse and whether the main one hovers, each set apart by the case (set); a
-// query, a list of conditions any of which matches, answers from them as it
-// is read, as a browser's does, and a change tells each list whose answer it
-// changed, and no other (CON025: a phone turned from 844px to 390px under a
-// finger still matches the one-row query, while 768px folds its Queue).
+// query, a list of parts any of which matches, each its conditions joined by
+// "and", all of which hold, answers from them as it is read, as a browser's
+// does, and a change tells each list whose answer it changed, and no other
+// (CON025: a phone turned from 844px to 390px under a finger still matches the
+// one-row query, while 768px folds its Queue).
 function media(o = {}) {
   const m = { width: 1440, coarse: false, hover: true, ...o };
   const lists = [];
@@ -5381,7 +5382,7 @@ function media(o = {}) {
     if (c === "(hover: hover)") return m.hover;
     throw new Error(`the media model answers no condition ${c}`);
   };
-  const answer = (q) => q.split(",").some((c) => holds(c.trim()));
+  const answer = (q) => q.split(",").some((c) => c.split(" and ").every((x) => holds(x.trim())));
   window.matchMedia = (q) => {
     const l = { media: q, last: answer(q), listeners: [], get matches() { return answer(q); },
       addEventListener(t, fn) { if (t === "change") l.listeners.push(fn); } };
@@ -5426,6 +5427,14 @@ S.TestTheBarsOpenerIsOneLinkToNow = async () => {
   await settle();
   check("the same element renamed with the track", toNow()[0] === opener && toNow().length === 1 && opener.getAttribute("aria-label") === "Now playing: «T2»",
     opener?.getAttribute("aria-label"));
+  // A finger's window zoomed to 768.5px, between the breakpoints, where no
+  // one-row layout holds (player.css): the three zones.
+  mq.set({ width: 768.5, coarse: true });
+  await settle();
+  check("768.5px under a finger, three zones: the title its album's link", titleLinks().length === 1 && titleLinks()[0].getAttribute("href") === "/album/q2" &&
+    !r.byClass("np-title").hasAttribute("aria-hidden"), [titleLinks().map((a) => a.getAttribute("href")), r.byClass("np-title").getAttribute("aria-hidden")]);
+  mq.set({ width: 700, coarse: false });
+  await settle();
   const asked = r.s.log.length;
   const plays = r.el.plays.length;
   const was = () => JSON.stringify([r.audio.snapshot().playing, r.audio.snapshot().index, r.el.paused, r.el.currentTime, r.out.view().output]);
@@ -5437,6 +5446,8 @@ S.TestTheBarsOpenerIsOneLinkToNow = async () => {
   // The bridge's player: the same opener, its entry's title the album's link.
   r.audio.clearQueue();
   await settle();
+  check("queue cleared, player offered: the opener hidden, named Now playing", r.out.view()?.offered === true && opener?.hidden === true &&
+    opener?.getAttribute("aria-label") === "Now playing", [r.out.view()?.offered, opener?.hidden, opener?.getAttribute("aria-label")]);
   await r.out.pick("bridge");
   r.s.on("GET", ROUTES.queue, async () => ({ body: { epoch: E1, readAt: 4, queueRev: 4, token: 2, selected: 11, entries: coveredQueue } }));
   mq.set({ width: 1440 });
@@ -5822,13 +5833,22 @@ S.TestTheOpenQueueHoldsTheFocus = async () => {
   check("Escape from the entry that holds the focus closes the panel, the focus back on Queue", was && panel.hidden && document.activeElement === queue,
     [was, panel.hidden, focusName()]);
   opened = await open();
-  const held = document.activeElement;
-  was = inside();
-  // The entry holding the focus removed by the queue's next revision, which
-  // tells the panel as it leaves (the model's removeChild, as the test browser does):
-  // drawn first from the queue it had, its pick waiting, then without it.
-  r.s.on("GET", ROUTES.queue, async () => ({ body: { epoch: E1, readAt: 5, queueRev: 5, token: 3, selected: 12, entries: coveredQueue.slice(1) } }));
+  // The entry holding the focus, by its Remove, which stays live while every
+  // pick waits, removed by the queue's next revision, which tells the panel as
+  // it leaves (the model's removeChild, as the test browser does): drawn first
+  // from the queue it had while the read is held, then without it.
+  const removeOf = (t) => findAll(panel, (n) => n.tagName === "BUTTON" && n.getAttribute("aria-label") === `Remove ${t} from the bridge's queue`)[0] || null;
+  const ofA = removeOf("A");
+  ofA?.focus();
+  was = inside() && document.activeElement === ofA;
+  const g = gate();
+  r.s.on("GET", ROUTES.queue, async () => { await g.p; return { body: { epoch: E1, readAt: 5, queueRev: 5, token: 3, selected: 12, entries: coveredQueue.slice(1) } }; });
   r.frame(heardAt(12, { revision: 5, queueRev: 5, length: 3 }));
+  await settle();
+  check("read held: A's Remove, redrawn, keeps the focus", was && !panel.hidden && !!removeOf("A") && removeOf("A") !== ofA && document.activeElement === removeOf("A"),
+    [was, panel.hidden, removeOf("A") === ofA, focusName()]);
+  const held = document.activeElement;
+  g.open();
   await settle();
   check("its focused entry removed by the queue's next revision: the panel open, the focus on the panel itself, never on another entry's control or the covered Queue",
     was && !panel.hidden && !held.isConnected && buttons().length === 6 && document.activeElement === panel,
