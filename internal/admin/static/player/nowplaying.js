@@ -83,7 +83,8 @@ export function mount() {
   // Where the opener covers the words the title is its words alone, never a
   // second link under it nor read twice; elsewhere, and on /now, its album's
   // (paintTitle).
-  refs.row = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 768px), (any-pointer: coarse)") : null;
+  // player.css's opener query: the bar's two one-row layouts, never a finger's 768.5px window.
+  refs.row = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 768px), (any-pointer: coarse) and (min-width: 769px)") : null;
   // Each condition player.css hides a control of the bar's or Now Playing's
   // by: a change of any keeps the focus on what the bar shows. The row's own
   // query cannot stand for them: a phone turned from 844px to 390px under a
@@ -948,6 +949,7 @@ function paintArt(cover) {
 
 function paintEmpty() {
   paintArt(null);
+  nameOpener("");
   paintTitle(WORDS.nothing, null, false);
   refs.sub.textContent = "";
   refs.chip.textContent = "";
