@@ -43,9 +43,13 @@ A release no sink held sends no note, so only that control shows the forwarder c
 ### The version
 
 The harness is guarded: on 089e0975 the version gate answered "guarded code changed without qualificationVersion
-increase (60 -> 60)"; on 922c3ec9 it and `TestQualificationRunbookVersion`'s five pins passed. 5a6cc8ab's version 61
-never merged, and the harness's reader never compares a report's `BuildSHA` with its build: the parked branch's
-runbook (4c6d1fea) says its Version 61 ran no hardware check, so no version-61 record names evidence.
+increase (60 -> 60)". 922c3ec9 sets 61, and ee31c918 sets 62, skipping 61: the parked B1174 build (4c6d1fea) also
+wrote 61, for other harness behaviour, and the harness's readers check a report's `BuildSHA` for its form alone, so
+a report of that build would read as this one's; whether anyone ran its harness cannot be known.
+`TestTheHarnessReadersRefuseVersion61` (5661fb2b) asks each reader in a subtest of its own: at 61 its nine refusal
+rows failed with a nil error and `legacy_accepts_61` passed; at 62 all passed. On ee31c918, 62 set back to 61 failed
+those nine rows and `TestQualificationRunbookVersion`'s five pins; restored by checkout, both passed. The gate
+passed at 62 (60 -> 62); `LegacyVersion` stays 35, so the migration takes 35 through 62, 61 included.
 
 ### What stays open
 
@@ -58,3 +62,10 @@ deadline after a newer one). F4, the engine's release-source tracking, is B1234.
 Linux amd64, Go 1.27.3, the standing tags: the pinned gofmt listed none of the four Go files; with the records
 staged, `make docs-check` and cmd/bridge's citation and docblock guards passed. This record's own commit's gate is
 with its PR.
+
+### Round 2
+
+Over 37554c7c, main still 824d8c69: 5661fb2b adds `TestTheHarnessReadersRefuseVersion61` alone, red there; ee31c918
+sets the version to 62 with the runbook's five pins and its version paragraph; this records commit, the round's
+last, carries this entry's version section and History's two paragraphs. Each run was predicted in writing first.
+The gate on this head is reported with its PR.
