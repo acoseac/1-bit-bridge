@@ -282,6 +282,7 @@ func TestRestoreRefusesAnUnlistedFloorEntryWithoutFollowingIt(t *testing.T) {
 // one this bridge wrote, which carries the record, was stripped and is
 // refused.
 func TestAnUnlistedFloorTheSnapshotDoesNotHoldIsStillAbsent(t *testing.T) {
+	ddScrub(t)
 	needsDirectorySync(t)
 	fastPlayerStorage(t)
 	for _, writer := range []string{"older_writer", "this_bridge"} {
@@ -298,6 +299,8 @@ func TestAnUnlistedFloorTheSnapshotDoesNotHoldIsStillAbsent(t *testing.T) {
 			dstCfg, dstDir, _ := seedRestorableInstall(t, closedAdminAddr(t))
 			dbBefore := readFileT(t, filepath.Join(dstDir, "bridge.db"))
 			setRestoreRandom(t, bytes.NewReader(make([]byte, 6)))
+			// The snapshot's config selects srcDir: the override selects dstDir for both (B1167).
+			t.Setenv("BRIDGE_DATA_DIR", dstDir)
 			code, out, stderr := runRestoreYes(t, dstCfg, snap)
 			if writer == "this_bridge" {
 				if code == 0 || !strings.Contains(stderr, "lists beside every player UUID") || !strings.Contains(stderr, "nothing was restored") {
@@ -429,6 +432,7 @@ func TestARefusedDamagedManifestOnlyCompletesTheLocalSeal(t *testing.T) {
 // It succeeds, and the box keeps its own identity and floor byte for byte, so
 // nothing the snapshot's identity handed out can come back.
 func TestRestoreKeepsTheBoxIdentityWhenItsUUIDEntryIsDamaged(t *testing.T) {
+	ddScrub(t)
 	needsDirectorySync(t)
 	fastPlayerStorage(t)
 	srcCfg, srcDir, _ := seedRestorableInstall(t, closedAdminAddr(t))
@@ -443,6 +447,8 @@ func TestRestoreKeepsTheBoxIdentityWhenItsUUIDEntryIsDamaged(t *testing.T) {
 	}
 	floorBefore := readFileT(t, filepath.Join(dstDir, playerReservationFile))
 	idBefore := readFileT(t, filepath.Join(dstDir, config.PlayerUUIDFile))
+	// The snapshot's config selects srcDir: the override selects dstDir for both (B1167).
+	t.Setenv("BRIDGE_DATA_DIR", dstDir)
 	code, out, stderr := runRestoreYes(t, dstCfg, snap)
 	if code != 0 || !strings.Contains(out, "Restore complete") {
 		t.Fatalf("the identity-free restore did not complete: %d %s %s", code, out, stderr)
