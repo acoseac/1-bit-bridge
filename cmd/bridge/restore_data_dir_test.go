@@ -424,6 +424,50 @@ func ddAnswer(w *io.PipeWriter, answer string, done <-chan int, expired <-chan t
 	}
 }
 
+// TestDDAskBoundsItsAnswerByItsWait (B1167): ddAnswer returns within its
+// wait, the pipe unread, whether the restore returned without reading its
+// answer or neither reads nor returns, its wait's end a signal the case sends.
+func TestDDAskBoundsItsAnswerByItsWait(t *testing.T) {
+	for _, c := range []struct {
+		name, want string
+		returned   bool
+	}{
+		{"a restore that returned without reading it", "returned 1 without reading its answer", true},
+		{"a restore that neither reads nor returns", "did not answer before its wait ended", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			pr, pw := io.Pipe()
+			done, expired := make(chan int, 1), make(chan time.Time, 1)
+			if c.returned {
+				done <- 1
+			}
+			got, exited := make(chan error, 1), make(chan struct{})
+			go func() {
+				defer close(exited)
+				_, err := ddAnswer(pw, "yes\n", done, expired)
+				got <- err
+			}()
+			drainLoopOnCleanup(t, func() { _ = pr.CloseWithError(errors.New("the case ended")) }, exited, "ddAnswer")
+			if !c.returned {
+				select {
+				case err := <-got:
+					t.Fatalf("ddAnswer answered before its wait ended, the restore neither reading nor returning: %v", err)
+				case <-time.After(200 * time.Millisecond):
+				}
+				expired <- time.Now()
+			}
+			select {
+			case err := <-got:
+				if err == nil || !strings.Contains(err.Error(), c.want) {
+					t.Errorf("ddAnswer answered %v, want an error saying %q", err, c.want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("ddAnswer did not return within 5 s: its write of the answer held it past its wait")
+			}
+		})
+	}
+}
+
 // ddStalled runs bridge restore --yes over b's install with its lookup of the
 // data dir parked as its worker begins, stops it where stop, and requires its
 // refusal, saying want, while the lookup is still parked; the cleanup lets the
