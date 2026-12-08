@@ -4,14 +4,19 @@ paths:
   - "cmd/bridge/backup*.go"
   - "cmd/bridge/restore*.go"
   - "cmd/bridge/doctor_backups*.go"
+  - "cmd/bridge/doctor.go"
   - "cmd/bridge/main.go"
+  - "cmd/bridge/serve_backup*.go"
+  - "cmd/bridge/snapshot_hold*.go"
+  - "cmd/bridge/store_exclusion_test.go"
   - "cmd/bridge/job_writers_owner_test.go"
   - "internal/doctor/backups*.go"
-  - "internal/ctxerr/ctxerr.go"
+  - "internal/doctor/doctor.go"
+  - "internal/ctxerr/**"
 ---
 # Backups and restore (`internal/backup`, `bridge backup`, `bridge restore`)
 
-> **Split from `cli-serve.md` on 2026-12-08 (B1251)**, which had reached its 100,000-byte budget: these entries moved verbatim, in order, under the section titles they had there, and each line's long form stays in `ops/History-rules-cli-serve.md`, **still binding** (edit the line and its long form in one commit). `cli-serve.md` still loads with all of this code, and keeps the backup and restore entries that also bind other commands. The single-file globs are files these entries name that loaded them there: serve's `main.go`, the job writers' owner sweep and `ctxerr`.
+> **Split from `cli-serve.md` on 2026-12-08 (B1251)**, which had reached its 100,000-byte budget: these entries moved verbatim, in order, under the section titles they had there, and each line's long form stays in `ops/History-rules-cli-serve.md`, **still binding** (edit the line and its long form in one commit). `cli-serve.md` still loads with all of this code, and keeps the backup and restore entries that also bind other commands. Beside `internal/backup` and the backup, restore and doctor-backups files, the globs take every other file that loaded these entries there and that they bind or that pins them: serve's `main.go` and its backup-ticker tests (`serve_backup*`), both doctors' wiring of the backup lines (`cmd/bridge/doctor.go`, `internal/doctor/doctor.go`), restore's lock-order pins (`store_exclusion_test.go`), the snapshot-hold helpers, the job writers' owner sweep and `ctxerr` with its tests.
 
 ## The CLI and the serve wiring (`cmd/bridge`)
 
