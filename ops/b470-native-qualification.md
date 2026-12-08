@@ -1,6 +1,6 @@
 # B470 native qualification — owner approval and provisional evidence
 
-QualificationVersion is **62**. All older evidence must be rerun for the harness, native included. The
+QualificationVersion is **63**. All older evidence must be rerun for the harness, native included. The
 harness never creates approval. Since B728 no production path reads an approval record or a candidate:
 the player plays DSD by its effective policy (`ops/plan-b728-dsd-capability-design.md`). This runbook
 is the engineering harness's. Its evidence binds `qualificationVersion`, whose guard covers the DSD byte
@@ -249,7 +249,7 @@ GOTOOLCHAIN=go1.27.3 go test -race -tags ts_omit_webclient,ts_omit_debugeventbus
 
 ## Round 3 evidence rules
 
-These rules were first written at qualificationVersion 4; current version is **62**. A native contact's
+These rules were first written at qualificationVersion 4; current version is **63**. A native contact's
 Contact.SchemaVersion remains **2**; a DoP contact's is **3**. All older
 contacts are invalid; repeat contact on this build. Required Device and Subdevice
 fields bind the configured PCM endpoint, including a nonzero subdevice, before
@@ -338,7 +338,7 @@ still resolve inside it). `dsdMode: native` or `auto` enables only approved nati
 
 The Go contracts are `qualification.Approval`, `ApprovalBody`, `ApprovedPolicy`, `Edge`
 and `Evidence` in `internal/player/qualification/approval.go`. JSON uses those exact
-exported field names. SchemaVersion=1, or 2 with Transitions and QualifiedOn (2d.2, below); QualificationVersion=62; Revision is the owner's
+exported field names. SchemaVersion=1, or 2 with Transitions and QualifiedOn (2d.2, below); QualificationVersion=63; Revision is the owner's
 revision; Identity is the observed VID/ProductID/manufacturer/product/bcdDevice,
 anchored controller/port, interface, device and subdevice. No serial or card number is
 persistent identity. Unchanged descriptors may retain approval after replug/restart;
@@ -386,7 +386,7 @@ At least one native fixture must finish with measured playback of that tuple.
 NativeTuple and NativeCompleted record that execution; PCM-only lists or completion
 cannot qualify it. LifecycleActions count observed native outcomes: pause/resume,
 release/reopen, navigation between native occurrences, Stop, and natural completion.
-An admitted command alone is insufficient. Version 62 invalidates older evidence.
+An admitted command alone is insufficient. Version 63 invalidates older evidence.
 List all candidate directional edges explicitly. No command generates that record.
 
 ```sh
@@ -425,7 +425,7 @@ or evidence names resolving to the state directory itself before any ancestor
 walk. Native monitoring remains fail-closed without a grace period. The overlay
 generator requires both integration suites before publishing its overlay.
 Guarded API, config, extractor, output-play and approval paths changed; rerun
-qualification with version 62. ExtractorVersion 30 retains the first parsed DFF
+qualification with version 63. ExtractorVersion 30 retains the first parsed DFF
 PROP's known format facts when a later PROP makes compression unsupported.
 
 Version 13 also covers the deterministic PCM trace capture test. It changes no
@@ -1148,3 +1148,20 @@ C4 are backlog B1233, where three pause-alignment orders stay open (V-3's two,
 a Play before the first alignment Pause and a Play before a captured rearm
 runs, and V-4's forced order, a stale Pause restoring an older deadline after
 a newer one), and F4, the engine's release-source tracking, is B1234.
+
+Version 63 covers B1227 (2026-12-08): the PCM sink's `HoldAgain`
+(`internal/alsapcm/sink.go`), which the player's backend calls with a pause the
+session takes with no device while the producer aligns the next transport's PCM
+sink with the session's pause, and the writer's `hold` and `waitContext`
+(`sink_writer.go`): the writer reads its clock before it takes the hold, restarts
+the pause's `ReleaseAfter` from a reading after the hold was given, and ends a
+paused wait for a hold not yet taken. Its tests run through the real PCM sink
+over the fake kernel in the guarded `internal/alsapcm` (`playback_pause_test.go`,
+and `export_test.go`'s `ParkClockReadAfter`). No byte a DAC is given changes: a
+paused PCM sink holds its device until the due of the last pause the session
+took, where it let it go at the due of the pause its own Pause stamped. Native
+DSD and DoP are unchanged. Older harness evidence is invalid all the same, as at
+every bump. The harness admits version 63 records alone; legacy migration
+accepts versions 35 through 63 (`LegacyVersion` remains 35). No hardware check
+was run. Its branch wrote 61; main took 62 first, for B1174's F7, which skipped
+61, so the merge with main makes it 63.
