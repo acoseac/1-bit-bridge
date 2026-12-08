@@ -50,6 +50,15 @@ func (s *session) reportStep() bool {
 	var evs []func()
 	l := s.hold()
 	defer l.release()
+	// A panic while the lock is held (a sample of a sink's position among
+	// them) publishes the cleanup a native sink recorded before the release
+	// above lets the lock go: the recovery that follows may find that sink
+	// detached (B1186). Every return lets the lock go itself.
+	defer func() {
+		if l.held {
+			s.currentCleanedLocked()
+		}
+	}()
 	l.lock()
 	if (s.releasing && !s.finalReport) || len(s.chain) == 0 {
 		l.unlock()
@@ -172,6 +181,9 @@ func (s *session) reportStep() bool {
 			}
 		}
 	}
+	// A native sink's failed cleanup, whatever stands, read after that sample:
+	// a close that failed while it was taken goes with its fault (B1186).
+	s.currentCleanedLocked()
 	// streaming_observed (B728 B7; the design's sections 1.1 and 6.2): a
 	// native or DoP occurrence the effective policy admitted, heard, whose
 	// own content the kernel established played for streamingObserved, with
@@ -285,6 +297,7 @@ func (s *session) recoverReporter() {
 	s.b.logPanic(where, r)
 	s.faulted(where)
 	s.mu.Lock()
+	s.currentCleanedLocked() // a native sink's failed cleanup goes with it (B1186)
 	send := !s.faultSent && !s.releasing
 	var f engine.Fault
 	if send {
