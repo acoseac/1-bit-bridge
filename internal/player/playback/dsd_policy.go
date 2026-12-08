@@ -349,6 +349,49 @@ func (d *dsdSet) selectFor(f format.NativeDSD) (engine.NativePlan, policy.Plan, 
 	return engine.NativePlan{}, p, &engine.Unplayable{Reason: p.Reason, Detail: p.Detail}
 }
 
+// publishedRung is pp, a native or DoP plan of cur's, with the rung and date
+// that pub, the pair published, holds for its tuple, where pub is cur's own
+// pair (backlog B778): a refresh that moves only evidence keeps cur's pointer
+// and publishes the new rung in the pair's view alone (publishLocked), so the
+// plan cur holds can carry the rung from before it. The tuple's place is its
+// rate's among cur's native and DoP plans, the order tuples and viewOf list
+// them in. A converted or refused plan, a set not computed and another set's
+// pair leave pp as it is.
+//
+// A publication stores its set and then its pair, holding b.dsdMu and b.mu,
+// and an admission loads the two without b.mu. readmitDSDLocked holds s.mu
+// alone, so both stores can fall between its two loads: it loads the pair
+// first, which is then never newer than the set it loads after. Where the two
+// differ, the set is the newer one, and its plan keeps its own rung, which is
+// its first pair's, since one reading makes both. Loaded the other way round,
+// an older set could meet a newer set's pair at an open's end, the occurrence
+// keeping the rung from before the step with nothing to admit it again.
+// admitDSD loads its set first and the pair at this call, after passing
+// through b.dsdMu (dsdStale, or its refresh), which a publication holds over
+// both stores: its pair is never older than its set, and where the pair is
+// newer the plan keeps its set's own rung, and the open's end admits the
+// occurrence again under the set published then.
+func publishedRung(pub *dsdPublished, cur *dsdSet, pp policy.Plan) policy.Plan {
+	if pub == nil || pub.set != cur || !cur.computed || pp.Outcome != policy.OutcomeNative && pp.Outcome != policy.OutcomeDoP {
+		return pp
+	}
+	i := 0
+	for _, r := range cur.set.All() {
+		if r.Plan.Outcome != policy.OutcomeNative && r.Plan.Outcome != policy.OutcomeDoP {
+			continue
+		}
+		if r.Plan.BitRate == pp.BitRate {
+			if i < len(pub.view.Evidence) {
+				e := pub.view.Evidence[i]
+				pp.Evidence, pp.EvidenceOn = policy.Rung(e.Rung), e.On
+			}
+			return pp
+		}
+		i++
+	}
+	return pp
+}
+
 // dsdLog is where the policy says what it does.
 func (b *Backend) dsdLog() interface {
 	Info(msg string, args ...any)
@@ -623,6 +666,8 @@ func (b *Backend) logDSDSet(d *dsdSet) {
 // policy answers: a refresh whose reconciliation stopped the session while
 // the admission read the set refuses it for that, never for what the set it
 // published says of the rate (round 2).
+// The plan it keeps carries the rung published beside that set as it is
+// admitted (publishedRung, backlog B778), the pair loaded after the set.
 func (b *Backend) admitDSD(o *occ, f format.NativeDSD) (engine.NativePlan, error) {
 	// Mark before a refresh: refreshDSD contains failures while holding
 	// dsdMu, so it must never wait for this admission to finish.
@@ -666,6 +711,7 @@ func (b *Backend) admitDSD(o *occ, f format.NativeDSD) (engine.NativePlan, error
 	if err != nil {
 		return engine.NativePlan{}, err
 	}
+	pp = publishedRung(b.dsdPub.Load(), cur, pp)
 	o.admitted, o.policyPlan = cur, pp
 	return plan, nil
 }
@@ -688,6 +734,7 @@ func (b *Backend) dsdStale() bool {
 // (makeConverterLocked), whose refusals are a policy's, so a set a refresh
 // published while the open ran never refuses in the cause's place, and asks
 // it whatever the set, the set unchanged included, where the readmission
+// takes the rung published beside that set alone (publishedRung) and
 // returns at once (round 2: a session's first occurrence was not asked, and a
 // successor was asked after its readmission). A refusal the open made, the
 // content's or the admission's own, stands. s.mu is held.
@@ -708,10 +755,18 @@ func (s *session) refuseRevokedLocked(o *occ) {
 // the first DSD chunk and kept its source, whatever it was admitted as, so
 // it is admitted again as native, DoP or converted alike: a converted one's
 // converter is made after this, in the same step (makeConverterLocked), for
-// the plan it is admitted under now (B728 B11). s.mu is held.
+// the plan it is admitted under now (B728 B11). One still under the set
+// published keeps its plan, which takes the rung published beside that set
+// now (publishedRung, backlog B778), the pair loaded before the set. s.mu is
+// held.
 func (s *session) readmitDSDLocked(o *occ) {
+	pub := s.b.dsdPub.Load()
 	cur := s.b.dsd.Load()
-	if o.admitted == nil || o.admitted == cur || o.refused != nil {
+	if o.admitted == nil || o.refused != nil {
+		return
+	}
+	if o.admitted == cur {
+		o.policyPlan = publishedRung(pub, cur, o.policyPlan)
 		return
 	}
 	plan, pp, err := cur.selectFor(o.nativeFormat)
@@ -724,6 +779,7 @@ func (s *session) readmitDSDLocked(o *occ) {
 		}
 		return
 	}
+	pp = publishedRung(pub, cur, pp)
 	o.admitted, o.policyPlan = cur, pp
 	if pp.Outcome == policy.OutcomeConverted {
 		o.plan = nil
