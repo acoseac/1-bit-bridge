@@ -23,24 +23,41 @@ const (
 // each original, rendition and routed track is classified, counted and, for
 // the eligible class (under the hosted switch every class but a routed
 // track's), held to the library hold; every error /v1/read and /v1/download
-// write carries X-Onebit-Error-Code. Nil leaves them as they were.
+// write carries X-Onebit-Error-Code. Nil leaves them as they were. Where the
+// config the server was built with, serve's boot snapshot, has the resolver
+// on (B1004 PR 3c), it also makes POST /v1/media-url's resolver over the same
+// guard and facts, and the signer's client, once, only where every
+// direct-media setting can run: signerUID is then set and valid.
 func (s *Server) WithDirectMedia(g *directmedia.Guard) *Server {
-	s.directMedia = g
+	s.directMedia, s.mediaResolver = g, nil
+	cfg := s.cfgHolder.Load()
+	if !g.DirectMedia() || cfg.DirectMediaResolver() != "on" {
+		return s
+	}
+	var signer *directmedia.Signer
+	if len(cfg.DirectMediaCannotRun()) == 0 {
+		signer = &directmedia.Signer{Socket: cfg.DirectMedia.SignerSocket, UID: *cfg.DirectMedia.SignerUID}
+	}
+	s.mediaResolver = directmedia.NewResolver(g, signer, cfg.DirectMedia.CapabilityHost)
 	return s
 }
 
-// errorCodes marks the writer of every /v1/read and /v1/download request
-// while a guard is wired, so writeError sets X-Onebit-Error-Code on each
-// of its errors, authed's 401 and the recoverer's 500 included (the plan's
+// MediaResolver is POST /v1/media-url's resolver, nil while the resolver was
+// off at serve's start: serve's console doctor asks the signer's health
+// through it.
+func (s *Server) MediaResolver() *directmedia.Resolver { return s.mediaResolver }
+
+// errorCodes marks the writer of every /v1/media-url request in every
+// setting, and of every /v1/read and /v1/download request while a guard is
+// wired, so writeError sets X-Onebit-Error-Code on each of their errors,
+// authed's 401, the twin's 405 and the recoverer's 500 included (the plan's
 // §3.3). It sits outside the request log and forwards the request it was
-// handed, so the log's ordering invariant holds; with direct media off it
-// is the handler it wraps.
+// handed, so the log's ordering invariant holds; every other request is
+// served the writer it came with.
 func (s *Server) errorCodes(next http.Handler) http.Handler {
-	if s.directMedia == nil {
-		return next
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/read" || r.URL.Path == "/v1/download" {
+		byteRoute := r.URL.Path == "/v1/read" || r.URL.Path == "/v1/download"
+		if r.URL.Path == "/v1/media-url" || (byteRoute && s.directMedia != nil) {
 			w = &errorCodeMark{ResponseWriter: w}
 		}
 		next.ServeHTTP(w, r)

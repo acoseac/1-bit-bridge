@@ -515,7 +515,9 @@ design's `403` `fair_use_refused`, and the draft gives it no meaning beyond the 
 surfaces it, as it surfaces `invalid_token`. `directMediaV1` advertises this route and no more; it
 proves no client understands a refusal yet to be designed, and the hold item requires its own proof
 (§9.1). A policy member the bridge does not know is ignored, and a policy of another schema is not
-taken (§4.3), so the hold item can add its members to the policy at a new schema.
+taken (§4.3), so the hold item can add its members to the policy at a new schema. A member that
+makes a bridge refuse more is written only under a new `schema`: under one a bridge takes, a
+member it does not know is ignored, and a refusal it carried would fail open.
 
 ### 3.2 The validation it reuses, and how today's results map (D2, Y4, Y5)
 

@@ -205,6 +205,14 @@ func (s *Server) routeRegistry() []route {
 		{pattern: "GET /v1/stat", kind: boundedRoute, rateClass: rateNone, handler: s.authed(s.stat)},
 		{pattern: "GET /v1/read", kind: streamingRoute, rateClass: rateNone, handler: s.authed(s.read)},
 		{pattern: "GET /v1/download", kind: streamingRoute, rateClass: rateNone, handler: s.authed(s.download)},
+		// Direct media's resolver (B1004 PR 3c): where a client fetches a
+		// track, a read that draws from no bucket of the bridge's (the
+		// signer's own mint limit answers its 429), 404
+		// direct_media_not_supported until the resolver is on; its twin
+		// answers every other method 405. 10 s ctx-timeout: the signer's whole
+		// exchange is bounded at 5 s within it.
+		{pattern: "POST /v1/media-url", kind: boundedRoute, rateClass: rateNone, handler: withCtxTimeout(10*time.Second, s.authed(s.mediaURL))},
+		{pattern: "/v1/media-url", kind: boundedRoute, rateClass: rateNone, handler: s.mediaURLMethod},
 
 		// Library search. rateWrite is wrong (it reads) and rateNone is
 		// wrong too: this is the one route a client calls PER KEYSTROKE,

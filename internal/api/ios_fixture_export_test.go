@@ -4,15 +4,20 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/config"
+	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 )
 
 // TestExportIOSOutputFixtures collects independently simulated players into one
@@ -238,4 +243,96 @@ func TestIOSOutputFixturesWithoutProvenance(t *testing.T) {
 	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), "missing.git"))
 	t.Setenv("PATH", t.TempDir())
 	TestExportIOSOutputFixtures(t)
+}
+
+// renderSignerAnswers is the answers of POST /v1/media-url that only the
+// signer gives, each a case name and the route's response: set by the Linux
+// tests (media_url_linux_test.go), where the signer's transport runs, and
+// nil elsewhere.
+var renderSignerAnswers func(t *testing.T) map[string]*httptest.ResponseRecorder
+
+// TestExportIOSMediaURLFixtures renders POST /v1/media-url's answers (backlog
+// B1004 PR 3c) through Server.Handler(), the shapes the app decodes: each
+// bridge reason, every error the route writes with its headers, and, on
+// Linux, the direct answer and the signer's refusals; each is checked here
+// whether or not it is exported, and BRIDGE_EXPORT_IOS_FIXTURES writes them
+// as media_url_answers.json. The export runs on Linux alone.
+func TestExportIOSMediaURLFixtures(t *testing.T) {
+	cases := map[string]*httptest.ResponseRecorder{}
+	fx := newResolverFixture(t)
+	do := func(name, method, body string, set func(*directmedia.Snapshot)) {
+		fx.set(set)
+		req := httptest.NewRequest(method, "/v1/media-url", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+fx.token)
+		rr := httptest.NewRecorder()
+		fx.srv.Handler().ServeHTTP(rr, req)
+		cases[name] = rr
+	}
+	marker := func(s *directmedia.Snapshot) { s.Marker = directmedia.MarkerReading{State: directmedia.MigrationLocal} }
+	original := `{"path":"` + dmBig + `"}`
+	do("bridge not_migrated", http.MethodPost, original, marker)
+	do("bridge publication_pending", http.MethodPost, original, func(s *directmedia.Snapshot) {
+		s.Policy.Taken.PublicationPending = []directmedia.Representation{{Path: "Artist/Album/01.flac"}}
+	})
+	do("bridge local_variant", http.MethodPost, `{"path":"`+dmSmall+`","variant":"`+dmVariant+`"}`, nil)
+	do("bridge non_r2_source", http.MethodPost, `{"path":"Upstream/ok.flac"}`, nil)
+	do("bridge operator_rollback", http.MethodPost, original, func(s *directmedia.Snapshot) { s.Policy.Taken.DeliveryMode = directmedia.DeliveryBridge })
+	do("400 bad_request", http.MethodPost, `{"path":"R2/x.flac","tenant":"t"}`, nil)
+	do("400 invalid_path", http.MethodPost, `{"path":"Nowhere/x.flac"}`, nil)
+	do("400 invalid_variant", http.MethodPost, `{"path":"`+dmBig+`","variant":7}`, nil)
+	do("404 not_found", http.MethodPost, `{"path":"R2/Artist/Album/02.flac"}`, nil)
+	do("404 variant_not_found", http.MethodPost, `{"path":"`+dmSmall+`","variant":"optimized-v9-1-1"}`, nil)
+	do("403 library_held", http.MethodPost, original, heldBy("fair_use"))
+	do("503 policy_unavailable", http.MethodPost, original, func(s *directmedia.Snapshot) {
+		s.Hold = directmedia.Hold{State: directmedia.HoldUnknown, Reason: directmedia.ReasonMissing}
+	})
+	do("405 method_not_allowed", http.MethodGet, "", nil)
+	if renderSignerAnswers != nil {
+		for name, rr := range renderSignerAnswers(t) {
+			cases[name] = rr
+		}
+	}
+	fx.srv.WithDirectMedia(nil)
+	do("404 direct_media_not_supported", http.MethodPost, original, nil)
+	var records []map[string]any
+	for _, name := range slices.Sorted(maps.Keys(cases)) {
+		rr := cases[name]
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		want := []string{"delivery", "reason"}
+		switch {
+		case rr.Code >= 400:
+			want = []string{"error", "message"}
+			if code := rr.Header().Get(directmedia.HeaderErrorCode); string(body["error"]) != strconv.Quote(code) {
+				t.Errorf("%s: the body's error %s, the header %q", name, body["error"], code)
+			}
+		case strings.Contains(name, "direct"):
+			want = []string{"delivery", "url", "expiresAt", "size", "objectVersion", "etag"}
+		}
+		if len(body) != len(want) {
+			t.Errorf("%s: members %v, want %v", name, slices.Sorted(maps.Keys(body)), want)
+		}
+		for _, k := range want {
+			if body[k] == nil {
+				t.Errorf("%s: no %s in %s", name, k, rr.Body.Bytes())
+			}
+		}
+		records = append(records, map[string]any{"case": name, "status": rr.Code, "errorCode": rr.Header().Get(directmedia.HeaderErrorCode),
+			"errorScope": rr.Header().Get(directmedia.HeaderErrorScope), "retryAfter": rr.Header().Get("Retry-After"),
+			"allow": rr.Header().Get("Allow"), "body": json.RawMessage(rr.Body.Bytes())})
+	}
+	if dir := os.Getenv("BRIDGE_EXPORT_IOS_FIXTURES"); dir != "" {
+		if renderSignerAnswers == nil {
+			t.Fatal("export the media-url answers on Linux, where the signer's transport runs")
+		}
+		b, err := json.MarshalIndent(map[string]any{"answers": records}, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "media_url_answers.json"), append(b, '\n'), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
