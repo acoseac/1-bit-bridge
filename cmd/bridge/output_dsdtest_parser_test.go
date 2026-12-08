@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -183,6 +184,60 @@ func TestLifecycleEdgesUseInstalledOccurrence(t *testing.T) {
 	events.CurrentOccurrence(1, 4, nil)
 	if len(v.edges) != 1 || v.edges[0].To != v.edges[0].From {
 		t.Fatal("gapless PCM edge missing", v.edges)
+	}
+}
+
+type lifecycleRelease struct {
+	s      engine.SessionID
+	origin uint64
+	source engine.OccurrenceID
+}
+
+// lifecycleReleases records each release it is handed, the session's alone;
+// lifecycleOriginReleases takes the Pause's origin too.
+type lifecycleReleases struct {
+	engine.Events
+	got *[]lifecycleRelease
+}
+
+func (v lifecycleReleases) DeviceReleased(s engine.SessionID) {
+	*v.got = append(*v.got, lifecycleRelease{s: s})
+}
+
+type lifecycleOriginReleases struct{ lifecycleReleases }
+
+func (v lifecycleOriginReleases) DeviceReleasedFrom(s engine.SessionID, origin uint64, source engine.OccurrenceID) {
+	*v.got = append(*v.got, lifecycleRelease{s, origin, source})
+}
+
+// TestLifecycleEventsReleaseOrigin (B1174): output dsd-test's events decorator
+// takes a pause's release as the reporter dispatches it, naming its Pause
+// (engine.ReleaseOriginEvents), and passes it on: to events that take the
+// origin each triple once and unchanged, a source of zero included; to events
+// that take none, the session's release once.
+func TestLifecycleEventsReleaseOrigin(t *testing.T) {
+	sent := []lifecycleRelease{{7, 3, 11}, {7, 5, 0}}
+	for _, takes := range []bool{true, false} {
+		var got, want []lifecycleRelease
+		var to engine.Events = lifecycleReleases{got: &got}
+		if takes {
+			to = lifecycleOriginReleases{lifecycleReleases{got: &got}}
+		}
+		var ev engine.Events = lifecycleEvents{Events: to}
+		for _, r := range sent {
+			if re, ok := ev.(engine.ReleaseOriginEvents); ok {
+				re.DeviceReleasedFrom(r.s, r.origin, r.source)
+			} else {
+				ev.DeviceReleased(r.s)
+			}
+			if !takes {
+				r = lifecycleRelease{s: r.s}
+			}
+			want = append(want, r)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("lifecycle release lost its Pause origin: events taking it %v, delivered %+v; want %+v", takes, got, want)
+		}
 	}
 }
 

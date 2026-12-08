@@ -49,6 +49,9 @@ At `0aa472ef` the version check said "guarded code changed without qualification
 `6be9df5e` sets 61, moves the runbook's five pins and says what version 61 covers; the check then passed, and so did
 `TestQualificationRunbookVersion`.
 
+The merge with main (2026-12-08): main had taken 62 for B1174's F7, skipping 61, so the merge sets 63, moves the
+runbook's five pins to 63 and renumbers this change's paragraph there; nothing else in the version's files changes.
+
 ### Still open
 
 B1228, B1233 and B1229.
