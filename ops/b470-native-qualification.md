@@ -1183,9 +1183,9 @@ before a not-yet-started sink's Pause ran, later when it came after the
 instant the sink was paused at. A sink still playing when the pause comes
 keeps its own Pause's instant, as on main. A sink the producer aligns with a
 Resume is still resumed, and its release counts from the next Pause, as on
-main; only when the earlier pause's 30 s fall due before `ActivatePaused`
-registers does it keep the device open through the activation, where it was
-closed and reopened. Under `PauseZeros` a running stream is fed silence until
+main; only when the earlier pause's 30 s fall due after this pause and before
+`ActivatePaused` registers does it keep the device open through the
+activation, where it was closed and reopened. Under `PauseZeros` a running stream is fed silence until
 the device is let go; an inert sink is fed none. PCM is unchanged.
 Older harness evidence is invalid all the same, as at every bump. The harness
 admits version 64 records alone; legacy migration accepts versions 35 through 64
