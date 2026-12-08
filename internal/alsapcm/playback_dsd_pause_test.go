@@ -25,7 +25,12 @@ import (
 // ran), after it (main: 30 s after A), or with b's writer at its clock read
 // at A's due (main: at A's due). The producer's call is held (SinkCall)
 // before its command or at its answer until B is taken; the pause release
-// is 30 s on both sides of the session, and its timer never fires.
+// is 30 s on both sides of the session, and its timer never fires. In the
+// Resume window (B1255), B comes once the producer's Resume of b for the
+// Play is held before its command: an activation 25 s after B finds b's node
+// open (main closed it at A's due and the activation reopened it), and one
+// 35 s after B reopens it, closed at B's due; the producer's Pause after the
+// activation and a later pause C each hold it 30 s.
 func TestPlaybackHoldsAnAligningNativeSinkForALaterPause(t *testing.T) {
 	const (
 		before = iota + 1 // the call held before its command runs
@@ -33,14 +38,21 @@ func TestPlaybackHoldsAnAligningNativeSinkForALaterPause(t *testing.T) {
 	)
 	for _, tr := range []struct{ name, mode string }{{"native", dsdstate.ModeNative}, {"dop", dsdstate.ModeDoP}} {
 		t.Run(tr.name, func(t *testing.T) {
-			for _, row := range []string{"before A's stamp", "after A's stamp", "at A's due reading"} {
-				t.Run(row, func(t *testing.T) {
+			for _, row := range []string{"before A's stamp", "after A's stamp", "at A's due reading", "in the Resume window"} {
+				run := func(t *testing.T, name string, after time.Duration) {
 					tm := &timers{}
 					var armed atomic.Int32
 					opening, opened, installed := make(chan struct{}), make(chan struct{}), make(chan struct{})
-					callHeld, callGo := make(chan struct{}), make(chan struct{})
+					callHeld, callGo := make(chan func(), 3), make(chan struct{}) // each held call's own gate; callGo every one's
 					var openOnce, openGo, goOnce, installOnce sync.Once
-					hold := func() { close(callHeld); <-callGo }
+					hold := func() {
+						g := make(chan struct{})
+						callHeld <- func() { close(g) }
+						select {
+						case <-g:
+						case <-callGo:
+						}
+					}
 					d := newDSDRig(t, playbacktest.ChoiceState(tr.mode), func(o *rigOptions) {
 						o.pauseRelease, o.afterFunc = 30*time.Second, tm.afterFunc
 						o.seams = &playback.Seams{SinkCall: func(context.Context) func(error) {
@@ -100,11 +112,13 @@ func TestPlaybackHoldsAnAligningNativeSinkForALaterPause(t *testing.T) {
 					}
 					armed.Store(mode)
 					letOpen()
-					receiveIn(t, callHeld, "the producer's call aligning b's sink with A, held")
+					let := receiveIn(t, callHeld, "the producer's call aligning b's sink with A, held")
 					if got := b.Position().Paused; got != (mode == answer) {
 						t.Fatalf("b's sink paused %v at the held call; want the call's command run %v", got, mode == answer)
 					}
 					starved := func(v alsapcm.KernelView) bool { return v.Starved }
+					closedOrStarved := func(v alsapcm.KernelView) bool { return !v.Open || v.Starved }
+					reopens := map[bool]int{true: 1}[after > 30*time.Second] // B's due before the activation
 					playThenPauseB := func() {
 						t.Helper()
 						if err := d.eng.Play(bg); err != nil {
@@ -130,6 +144,48 @@ func TestPlaybackHoldsAnAligningNativeSinkForALaterPause(t *testing.T) {
 						receiveIn(t, parked, "b's writer at its first clock read at A's due")
 						playThenPauseB() // at T+30: due T+60
 						release()
+					case "in the Resume window": // T: A's stamp, b's Pause run
+						d.k.Await(t, "b's writer holding A", starved)
+						d.k.AdvanceUnwatched(5 * time.Second)
+						if err := d.eng.Play(bg); err != nil {
+							t.Fatalf("%s: the Play: %v", name, err)
+						}
+						d.waitSnap("playing", func(s *engine.Snapshot) bool { return s.State() == engine.Playing })
+						armed.Store(before)
+						let()
+						resume := receiveIn(t, callHeld, "the producer's Resume aligning b with the Play, held before its command")
+						if !b.Position().Paused {
+							t.Fatalf("%s: b's sink not paused at the held Resume", name)
+						}
+						d.k.AdvanceUnwatched(5 * time.Second)
+						pause("B") // at T+10, no device: due T+40
+						d.k.Await(t, "b's writer holding B", starved)
+						view := func(at string, open bool, closes int) {
+							t.Helper()
+							d.k.Await(t, "b's writer holding B, or b's node closed", closedOrStarved)
+							if v := d.k.View(); v.Open != open || v.Closes != closes {
+								t.Fatalf("%s, %s: node open %v, %d opens and %d closes; want open %v, %d closes", name, at, v.Open, v.Opens, v.Closes, open, closes)
+							}
+						}
+						if reopens == 0 {
+							d.k.Grant(after)
+							view("at T+35, past A's due", true, 1)
+							d.k.Revoke()
+						} else {
+							d.k.Grant(30*time.Second - time.Millisecond)
+							view("at T+40 less 1 ms", true, 1)
+							d.k.Grant(time.Millisecond)
+							view("at T+40, B's due", false, 2)
+							waitOn(t, "b's sink to let its device go at B's due", b.Changed, func() bool { return b.Position().Released })
+							d.k.Revoke()
+							d.k.AdvanceUnwatched(5 * time.Second) // to T+45
+						}
+						armed.Store(before)
+						resume()
+						receiveIn(t, callHeld, "the producer's Pause after the activation, held before its command")
+						if p, v := b.Position(), d.k.View(); p.Paused || p.Released || !v.Open || v.Opens != 2+reopens {
+							t.Fatalf("%s, at the Pause after the activation: b paused %v, released %v, node open %v, %d opens and %d closes; want it open, %d opens", name, p.Paused, p.Released, v.Open, v.Opens, v.Closes, 2+reopens)
+						}
 					}
 					letCall()
 					receiveIn(t, installed, "b's sink installed in the session's pause")
@@ -140,11 +196,11 @@ func TestPlaybackHoldsAnAligningNativeSinkForALaterPause(t *testing.T) {
 						d.k.Await(t, "b's writer holding its pause, or b's node closed", func(v alsapcm.KernelView) bool { return !v.Open || v.Starved })
 						switch v := d.k.View(); {
 						case i < 2 && !v.Open:
-							t.Fatalf("check %d: b's node was closed (%d closes) before the due of the last pause the session took", i+1, v.Closes)
+							t.Fatalf("%s, check %d: b's node was closed (%d opens, %d closes) before the due of the last pause the session took", name, i+1, v.Opens, v.Closes)
 						case i == 2 && v.Open:
-							t.Fatal("check 3: b's node held past its due")
+							t.Fatalf("%s, check 3: b's node held past its due (%d opens, %d closes)", name, v.Opens, v.Closes)
 						case i < 2 && count(d.rec.events(), "device released", 0) != 0:
-							t.Fatalf("check %d: a release was reported while b's sink held the device", i+1)
+							t.Fatalf("%s, check %d: a release was reported while b's sink held the device (%d opens, %d closes)", name, i+1, v.Opens, v.Closes)
 						}
 					}
 					waitOn(t, "b's sink to let its device go", b.Changed, func() bool { return b.Position().Released })
@@ -153,8 +209,44 @@ func TestPlaybackHoldsAnAligningNativeSinkForALaterPause(t *testing.T) {
 					if n := count(d.rec.events(), "device released", 0); n != 1 {
 						t.Errorf("DeviceReleased %d times, want once", n)
 					}
+					if after > 0 { // a later Play and pause C, with b current
+						if err := d.eng.Play(bg); err != nil {
+							t.Fatalf("%s: the later Play: %v", name, err)
+						}
+						d.waitSnap("playing", func(s *engine.Snapshot) bool { return s.State() == engine.Playing })
+						d.files.fed(t, "b")
+						d.k.Play(t, 50*time.Millisecond)
+						pause("C")
+						d.k.Await(t, "b's writer holding C", starved)
+						for i, grant := range []time.Duration{30*time.Second - time.Millisecond, time.Millisecond} {
+							d.k.Grant(grant)
+							d.k.Await(t, "b's writer holding C, or b's node closed", closedOrStarved)
+							if v := d.k.View(); v.Open != (i == 0) {
+								t.Fatalf("%s, C check %d: node open %v, %d opens and %d closes; want open %v", name, i+1, v.Open, v.Opens, v.Closes, i == 0)
+							}
+						}
+						waitOn(t, "b's sink to let its device go after C", b.Changed, func() bool { return b.Position().Released })
+						d.tick()
+						waitOn(t, "the session to report the release after C", d.rec.ch, func() bool { return count(d.rec.events(), "device released", 0) > 1 })
+						if v, n := d.k.View(), count(d.rec.events(), "device released", 0); v.Opens != 3+reopens || v.Closes != 3+reopens || n != 2 {
+							t.Fatalf("%s, in all: %d opens and %d closes, %d releases reported; want %d of each, two releases", name, v.Opens, v.Closes, n, 3+reopens)
+						}
+						return
+					}
 					if v := d.k.View(); v.Opens != 2 || v.Closes != 2 {
 						t.Fatalf("%d opens and %d closes, want a's and b's, each closed once", v.Opens, v.Closes)
+					}
+				}
+				if row != "in the Resume window" {
+					t.Run(row, func(t *testing.T) { run(t, row, 0) })
+					continue
+				}
+				t.Run(row, func(t *testing.T) {
+					for _, c := range []struct {
+						name  string
+						after time.Duration
+					}{{"the activation 25 s after B", 25 * time.Second}, {"the activation 35 s after B", 35 * time.Second}} {
+						t.Run(c.name, func(t *testing.T) { run(t, row+", "+c.name, c.after) })
 					}
 				})
 			}
