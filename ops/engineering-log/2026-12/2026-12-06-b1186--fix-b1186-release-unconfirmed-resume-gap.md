@@ -548,3 +548,33 @@ none failed or skipped (48.0 s), the new cases passing three times; playback and
 passed (9.7 s, 156.3 s), and alsapcm's `TestPlaybackContinuesTeardownAfterATimerStopPanic/resume-reopened`
 `-race -count=20` gave 20 PASS lines; the tree clean after each. `make fmt vet test build-all` and the
 native Windows and macOS runs are not part of these checks.
+
+### Round 5 (merge)
+
+bbf09700 merges main at d5356d22, B1228's 62b334c4 included: `qualificationVersion` 65 in main's
+`version.go` (main skips the branch's 61, took 62 to 64); the runbook's five pins at 65, B1186's
+paragraph after main's; line 96 of `output.md` the branch's with main's three replacements (3,139 bytes;
+the file 98,409). G, R0 and each fix undone matched on abc7568a and the merge, G passing main's rows
+too. Against the earlier records, on both the split `closeOutput` fails `/an_earlier_fault_stands`
+alone; removing both collections, or undoing the sample's order, spares the panicking sample case, the
+latter also failing `cleanup_after_the_detach`; removing the stale refusal fails at its row's arm check.
+
+Each B1186 Pause finds the producer out of its alignment call (`producer.go:652-656`): in
+`closeOutput(old)` (`:487`), at `transportDrained` or `waiting` (`:485`, `:517`), or past
+`currentLocked` (`:625-627`). No B1186 writer of `s.fault` or `s.releaseErr` runs in it: `s.cur`,
+`s.detached`, `s.between` are nil (`:493-495`, `:717-727`, `:547`), the teardown after the producer
+(`session.go:1983`). A sink failing its close inside the call is neither, so a Play gets no cleanup
+(`session.go:1609-1621`, `:1752-1759`): after A's Pause (`sink_dsd_writer.go:465-484`) on both parents,
+before it, B's `HoldAgain` stamping the sink (`sink_dsd.go:1171-1178`) on main and the merge alone:
+carried, not fixed. Installed, its close at B's due (past A's) goes with the reporter's fault
+(`reporter.go:186`) and a Resume's refusal (`session.go:1613`): 15d7577b pins it,
+`close_failed_at_a_later_pauses_due` (38 lines), with both collections gone red at the Play's error
+chain alone. Locks: session, then sink, whose callbacks (`sink_dsd_writer.go:211`, `:244`) hold neither.
+
+On 15d7577b, Linux amd64, Go 1.27.3: the test `-count=20`, its 82 subtests 20 PASS each (B1186's 18
+cases, 7 parents); B1228's three by name at 1 and 20; resume-reopened 20 PASS; the version check (64 to
+65); the qualification tests (five pins); CI's two overlay suites with their named tests; the player
+packages, alsapcm `-race -count=3`, playback through the overlay (1,905 PASS, no fail or skip);
+docs-check; `make fmt vet test build-all` (fmt changed nothing, 96 packages ok, six targets); vet for
+linux/arm, linux/386, windows/amd64, darwin/arm64; gofmt and `git diff --check` clean. Windows and macOS
+are CI's.
