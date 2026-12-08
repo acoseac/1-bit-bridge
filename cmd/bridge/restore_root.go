@@ -21,13 +21,14 @@ const (
 // probeWaits bounds each phase's probe beside its context, 10 s where unset.
 var probeWaits = map[string]*atomic.Int64{probeBeforeLock: new(atomic.Int64), probeAsked: new(atomic.Int64)}
 
-// restoreProbeHook, nil in production, runs on a probe's worker at "begin"
-// (its error the read's) and "end", and on its caller at "receipt".
+// restoreProbeHook, nil in production, is loaded once as a probe begins, and
+// the hook stored then runs on its worker at "begin" (its error the read's)
+// and "end", and on its caller at "receipt".
 var restoreProbeHook atomic.Pointer[func(phase, at string) error]
 
-// probeStep runs restoreProbeHook's hook, if any.
-func probeStep(phase, at string) error {
-	if hook := restoreProbeHook.Load(); hook != nil && *hook != nil {
+// probeStep runs hook, the one stored as its probe began, if any.
+func probeStep(hook *func(phase, at string) error, phase, at string) error {
+	if hook != nil && *hook != nil {
 		return (*hook)(phase, at)
 	}
 	return nil
@@ -61,10 +62,11 @@ func probeDataDir(ctx context.Context, phase, path string, read func() (os.FileI
 		err error
 	}
 	out := make(chan answer, 1)
+	hook := restoreProbeHook.Load()
 	go func() {
-		defer func() { _ = probeStep(phase, "end") }()
+		defer func() { _ = probeStep(hook, phase, "end") }()
 		var a answer
-		if a.err = probeStep(phase, "begin"); a.err == nil {
+		if a.err = probeStep(hook, phase, "begin"); a.err == nil {
 			a.id, a.err = read()
 		}
 		out <- a
@@ -78,7 +80,7 @@ func probeDataDir(ctx context.Context, phase, path string, read func() (os.FileI
 	var a answer
 	select {
 	case a = <-out:
-		_ = probeStep(phase, "receipt")
+		_ = probeStep(hook, phase, "receipt")
 		if ctx.Err() != nil {
 			a.err = fmt.Errorf("stopped as it answered: %w", context.Cause(ctx))
 		}
