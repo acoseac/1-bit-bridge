@@ -41,9 +41,10 @@ type PlaybackFacts struct {
 	// sections 4.8 and 7.1), nil for every other: Format, RateHz and
 	// ValidBits above are its PCM, LogicalRate 0.
 	Converted *ConvertedPlayback
-	// Evidence is a native or DoP occurrence's tuple's rung and date as the
-	// set it was admitted under computed them (B728 B8), the zero value for
-	// PCM and a converted occurrence.
+	// Evidence is a native or DoP occurrence's tuple's rung and date as they
+	// were published beside the set it was admitted under when its admission
+	// settled (B728 B8, backlog B778), the zero value for PCM and a converted
+	// occurrence.
 	Evidence DSDEvidence
 }
 
@@ -123,9 +124,9 @@ func (s *session) observeOccurrence(o *occ, out *output) {
 	var converted *ConvertedPlayback
 	var evidence DSDEvidence
 	if admitted != nil && !converts && (pp.Outcome == policy.OutcomeNative || pp.Outcome == policy.OutcomeDoP) {
-		// The rung the set it was admitted under computed for its tuple (B728
-		// B8); a converted occurrence plays no native or DoP path, and carries
-		// none.
+		// The rung published beside the set it was admitted under for its tuple
+		// when its admission settled (B728 B8, backlog B778); a converted
+		// occurrence plays no native or DoP path, and carries none.
 		evidence = DSDEvidence{Rung: string(pp.Evidence), On: pp.EvidenceOn}
 	}
 	b.liveClipped = nil
