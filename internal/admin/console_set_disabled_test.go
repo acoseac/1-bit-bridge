@@ -25,7 +25,11 @@ import (
 // setDisabledHarness models the focus fixup rule in a small DOM (a focused
 // control that becomes disabled loses focus to the body, and enabling it
 // again gives none back), runs the SHIPPED setDisabled from app.js over a
-// script of steps per case, and prints where focus is after each one.
+// script of steps per case, and prints where focus is after each one. The
+// listener that ends its claims (claimListener) is registered once the
+// document exists, as app.js registers it: a focus() that moves the focus
+// tells the document's capture listeners (focusin), a move to the body tells
+// nothing, as a browser's.
 //
 // A control is "connected" until a step replaces it, as a redraw does.
 const setDisabledHarness = `
@@ -36,11 +40,20 @@ class El {
     this.isDisabled = Boolean(v);
     if (this.isDisabled && document.activeElement === this) document.activeElement = document.body;
   }
-  focus() { if (!this.isDisabled && this.isConnected) document.activeElement = this; }
+  focus() {
+    if (this.isDisabled || !this.isConnected || document.activeElement === this) return;
+    document.activeElement = this;
+    for (const fn of document.capturing) fn({ type: "focusin", target: this });
+  }
 }
-globalThis.document = {};
+globalThis.document = {
+  capturing: [], els: [],
+  addEventListener(t, fn, capture) { if (t === "focusin" && capture === true) this.capturing.push(fn); },
+  querySelectorAll(sel) { return sel === "[data-refocus]" ? this.els.filter((e) => e.isConnected && "refocus" in e.dataset) : []; },
+};
 document.body = new El("body");
 document.activeElement = document.body;
+/*claim listener*/
 const cases = JSON.parse(await (await import("node:fs/promises")).readFile(process.argv[2], "utf8"));
 const where = (btn, other) => {
   const at = document.activeElement;
@@ -49,6 +62,7 @@ const where = (btn, other) => {
 const out = [];
 for (const c of cases) {
   const btn = new El("btn"), other = new El("other");
+  document.els = [btn, other];
   document.activeElement = document.body;
   const seen = [];
   for (const step of c.steps) {
@@ -75,7 +89,10 @@ console.log(JSON.stringify(out));
 // It gives focus back to a control that had it, so a request does not cost a
 // keyboard user their place; it takes none the control did not have (Safari
 // does not focus a button on a click), none from what the reader moved to
-// while the request was out, and none for a control a redraw replaced.
+// while the request was out, none once the focus has landed anywhere since,
+// even where it went nowhere after (app.js's endRefocusClaims ends the claim at
+// the landing, CON025), and none for a control a redraw replaced. It fails,
+// once every case has run, where app.js registers no such listener.
 func TestSetDisabledGivesFocusBackToAControlThatHadIt(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -113,11 +130,18 @@ func TestSetDisabledGivesFocusBackToAControlThatHadIt(t *testing.T) {
 		// disabled, since it holds focus again.
 		{Name: "owed again", Steps: []string{"focus", "disable", "enable", "disable", "enable"},
 			want: []string{"control", "body", "control", "body", "control"}},
+		// The reader moved while the request was out, and the focus then went
+		// nowhere (a blur, or what held it taken out): the landing ended the
+		// claim, so the enable takes nothing back.
+		{Name: "moved, then nowhere", Steps: []string{"focus", "disable", "focus-other", "blur", "enable"},
+			want: []string{"control", "body", "other", "body", "body"}},
 	}
 	dir := t.TempDir()
 	script := filepath.Join(dir, "set_disabled.mjs")
 	src := readFile(t, "static/app.js")
-	if err := os.WriteFile(script, []byte(extractJSFunction(t, src, "setDisabled")+"\n"+setDisabledHarness), 0o600); err != nil {
+	listener := claimListener(src)
+	harness := strings.Replace(setDisabledHarness, "/*claim listener*/\n", listener, 1)
+	if err := os.WriteFile(script, []byte(extractJSFunction(t, src, "setDisabled")+"\n"+harness), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	blob, err := json.Marshal(cases)
@@ -152,6 +176,25 @@ func TestSetDisabledGivesFocusBackToAControlThatHadIt(t *testing.T) {
 			t.Errorf("%s: the control is still disabled after the last enable", c.Name)
 		}
 	}
+	if listener == "" {
+		t.Error("app.js registers no endRefocusClaims on the document's focusin: a claim outlives the focus landing elsewhere")
+	}
+}
+
+// claimRegistration is app.js's registration of the listener that ends
+// setDisabled's claims, a capture listener on the document.
+var claimRegistration = regexp.MustCompile(`document\.addEventListener\("focusin", endRefocusClaims, true\);`)
+
+// claimListener cuts app.js's endRefocusClaims and its registration, or
+// answers nothing where app.js has either missing, so a case that runs the
+// helper reaches its own checks before a missing listener is reported.
+func claimListener(src string) string {
+	fn, ok := extractJSFunctionIfPresent(src, "endRefocusClaims")
+	registration := claimRegistration.FindString(src)
+	if !ok || registration == "" {
+		return ""
+	}
+	return fn + "\n" + registration + "\n"
 }
 
 // jobButtonHarness runs the SHIPPED wireJobButton (and setDisabled) under

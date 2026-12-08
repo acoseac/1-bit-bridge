@@ -2480,8 +2480,16 @@
 - **WavPack (`.wv`) and Monkey's Audio (`.ape`) are indexed from their own
   headers and their APEv2 tag, decoding nothing, and a length a file holds is
   checked against the file and a cap of its own before anything is read or
-  allocated on its account** (ExtractorVersion 32, 2026-11-06, backlog B489,
-  and its rounds 2 and 5).
+  allocated on its account; WavPack's reading is held to files the reference
+  encoder wrote, whose reference decodes establish what each holds
+  (`testdata/b489/reference`, WavPack 5.9.0): a lossless file and the genuine
+  hybrid pairs index as `WAVPACK`, and a hybrid file alone, or beside the
+  same-stem `.wvc` of a stream of another length, as `WAVPACK-LOSSY`, one such
+  `.wvc` differing from its stream in its declared total and its end alone,
+  which the two length comparisons of `correctionMatches` refuse**
+  (ExtractorVersion 32, 2026-11-06, backlog B489, and its rounds 2 and 5; the
+  corpus 2026-12-06, backlog B767, whose Monkey's Audio files stay open until
+  a verified encoder source exists).
   The bridge serves both formats as they are and decodes neither, so the
   extractors read what the files state and no more. **WavPack**
   (`wavpack.go`, after WavPack5FileFormat.pdf and wavpack.h): the first block
@@ -2529,7 +2537,9 @@
   (`wvStream.needsExtended`): `ID_WVX_BITSTREAM`, or its optional form
   (0x2c, `ID_OPTIONAL_DATA` with `ID_WVX_BITSTREAM`'s function), which a
   decoder that does not know it passes over, so it counts and refuses
-  nothing (not seen in a reference file here: no encoder runs on this host);
+  nothing (not seen in a reference file: no encoder ran on the host B489 was
+  written on, and B767's corpus, below, is 16-bit integer, which needs no
+  extended bitstream);
   an `ID_INT32_INFO` or `ID_FLOAT_INFO` of any length but 4 is refused, as
   `read_int32_info` and `read_float_info` refuse it.
   **Monkey's Audio** (`ape.go`): "MAC " at the start or after an ID3v2 tag's
@@ -2584,7 +2594,69 @@
   PCM: WavPack's float flag, else integer; Monkey's Audio below 32 bits
   integer, and none at 32, whose float flag (version 10's) is not read. Every
   read goes through `openAudioFile`, so a read that did not complete is the
-  scanner's unread file (B134) and never a row. **Don't read a header past
+  scanner's unread file (B134) and never a row. **The reference corpus**
+  (2026-12-06, backlog B767): files the reference encoder wrote, `wavpack`
+  5.9.0 of Ubuntu 26.04's package `wavpack 5.9.0-1`, from synthetic PCM (two
+  channels of xorshift32 noise, signed 16-bit at 48 kHz: a first source of
+  6,000 frames, a donor of 6,001 with seeds of its own, and a longer source,
+  the first source's seeds at 6,001 frames, its first 6,000 the first
+  source's), in `internal/manifest/testdata/b489/reference`, made by
+  `internal/manifest/testdata/gen/wavpack_reference_fixtures.py`, which
+  refuses any other version: the first source encoded lossless (plain
+  `wavpack`), each source a hybrid pair (`wavpack -b2.25 -c`), and the PCM
+  `wvunpack` 5.9.0 made of them. Its README maps each decode, by the SHA-256
+  of each file it was handed under its local name, to its replay command, its
+  exit status and its output: the lossless file and the three genuine pairs
+  decode to their sources byte for byte, frame for frame (the WAV file each
+  restores is its source's); the first hybrid file with its correction file
+  ignored (`-i`) to 6,000 frames, 11,999 of whose 12,000 samples differ; and
+  the first hybrid file beside another stream's correction file under its stem
+  ends with exit status 1, nothing of it saved: "missing data or crc errors
+  detected in 9 block(s)!" beside the donor's, "in 1 block(s)!" beside the
+  longer source's. **The length-only swap**: the donor's `.wvc` differs from
+  the first stream in its opening block's samples (252 against 387) as well as
+  in its total and its end, so its swap is refused there whatever the length.
+  The longer source's pair matches the first pair in all eight complete
+  opening blocks, `.wv` to `.wv` and `.wvc` to `.wvc` (index, samples, flags,
+  audio CRC and bitstream payload; only the declared totals, the block
+  checksums and the RIFF header's sizes, 24,036 and 24,000 against 24,040 and
+  24,004, differ there), and its last block starts at sample 3,001 with 3,000
+  samples against 2,999. So its `.wvc` beside `first-hybrid.wv` passes every
+  predicate of `correctionMatches` but the declared total and the end, 6,001
+  against 6,000 each, and either of the two alone refuses it. A control that
+  bypassed both for a stream stating its length from its start (an overlay of
+  `wavpack.go`, never committed) turned exactly that swap red in the
+  extractor's and the scanner's tables (`WAVPACK`, 16-bit integer, the key
+  `+`, no mismatch line) and nothing else: the donor's swap stayed green in
+  both, and so did `TestAHybridWavPacksCorrectionFileDecidesItsCodec`'s case
+  of a total the `.wvc` alone states; bypassing either comparison alone left
+  every case green. The tests read the committed files alone, with no
+  decoder: `TestTheWavPackReferenceCorpusIsTheBytesItsREADMERecords` holds
+  each file to its SHA-256 and length on its row of the README's files table,
+  and each decode's row of its decodes table to the decode recorded (the
+  replay command and its flags, the files handed and their SHA-256, the exit,
+  the output, the frames); `TestTheSavedWavPackDecodesAreTheirSourcesPCM`
+  holds each saved decode to its source regenerated from the formula and asks
+  no hash, so a hash cannot mask it;
+  `TestTheLongerCorrectionFileDiffersFromTheFirstStreamInItsLengthAlone` reads
+  what `correctionMatches` compares for each correction file beside the first
+  stream; and `TestTheReferenceEncodesExtractAsTheirDecodesEstablish` and
+  `TestTheReferenceEncodesIndexAsTheirDecodesEstablish` read the encoded files
+  as a library's: the lossless file and the three pairs are `WAVPACK`, 16-bit
+  integer, 48 kHz, two channels, their sources' length, the pairs alone
+  carrying their correction file; the first hybrid file alone, and beside the
+  donor's or the longer source's `.wvc`, is `WAVPACK-LOSSY` with no depth,
+  sample kind or correction file; the scanner's keys are `+` for a pair, `!`
+  for each swap, said once, and `-` for none, each row settled. What it shows
+  of correction files is these pairs alone: each genuine pair matches, and a
+  same-stem `.wvc` from a stream of another length is rejected, the longer
+  source's showing that its length alone refuses it. It bears on no other
+  mismatch, no stream whose header states no length, no DSD, float or 32-bit
+  stream, no APEv1 tag or leading ID3v2 tag, and no Monkey's Audio file: those
+  reference files stay open in B767 until a verified encoder source exists.
+  Its record is
+  `ops/engineering-log/2026-12/2026-12-06-b767--test-b767-lossless-reference-samples.md`.
+  **Don't read a header past
   what the reference decoders take, take a first block or an APE header the
   file does not hold, a bitstream the reference decoder refuses or a seek
   table that names fewer entries than frames, call a stream lossless without
@@ -2593,7 +2665,10 @@
   values, walk a block's sub-blocks a read each, hand dhowden more than the
   last 128 bytes, take a read that ends short of the stat's size for a file
   cut as it was written, give a lossy hybrid or a DSD stream a sample kind, or
-  a lossy hybrid a bit depth.**
+  a lossy hybrid a bit depth.** **Don't change the corpus but through its
+  generator, with the wavpack it names, loosen an expectation its decodes set
+  to pass a change, or let the length-only swap differ from its stream in more
+  than its declared total and its end.**
   `TestTheScanIndexesAWavPackAndAnAPEFile` (red first on main),
   `TestScanner_AFileThatShrinksWhileItIsReadKeepsItsRow` (round 5),
   `TestTheWavPackHeaderStatesItsFormat`, `TestTheAPEHeaderStatesItsFormat`
@@ -2610,8 +2685,13 @@
   `TestTheFallbackIsTheID3v1TagAlone`,
   `TestAFewKilobytesClaimingFourGibibytesAllocateUnderAMebibyte` (a few
   kilobytes whose every length claims 0xFFFFFFFF allocate under a mebibyte, in
-  bytes) and the three fuzz targets, `FuzzExtractWavPack`, `FuzzExtractAPE` and
-  `FuzzAPEv2` (History-Build.md's census), pin it.
+  bytes), the three fuzz targets, `FuzzExtractWavPack`, `FuzzExtractAPE` and
+  `FuzzAPEv2` (History-Build.md's census), and B767's five over the reference
+  corpus, `TestTheWavPackReferenceCorpusIsTheBytesItsREADMERecords`,
+  `TestTheSavedWavPackDecodesAreTheirSourcesPCM`,
+  `TestTheLongerCorrectionFileDiffersFromTheFirstStreamInItsLengthAlone`,
+  `TestTheReferenceEncodesExtractAsTheirDecodesEstablish` and
+  `TestTheReferenceEncodesIndexAsTheirDecodesEstablish`, pin it.
 
 - **A `.wvc` is never a track; a hybrid `.wv`'s row depends on it in five
   states kept apart, recorded in `tracks.correction_key` (v61), and the skip

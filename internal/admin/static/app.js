@@ -91,6 +91,14 @@ function setDisabled(control, disabled) {
 
 window.BridgeControls = { setDisabled };
 
+// endRefocusClaims ends every claim setDisabled noted (data-refocus) at the
+// first landing anywhere since, the reader's or a script's: a claim stands
+// only while the focus has gone nowhere since its control lost it (CON025).
+function endRefocusClaims(e) {
+  if (e.target !== document.body) for (const c of document.querySelectorAll("[data-refocus]")) delete c.dataset.refocus;
+}
+document.addEventListener("focusin", endRefocusClaims, true);
+
 // Returns true when the update payload's `lastCheck` field reflects
 // a Go `time.Time{}` zero value rather than a real timestamp. The
 // server marshals zero time as the literal RFC-3339 `0001-01-01T00:00:00Z`

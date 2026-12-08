@@ -533,6 +533,70 @@ var additions = declared{
 			},
 			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd256"), Source: &source{Kind: "maker", Date: ptr("2026-12-04")}},
 		},
+	}, {
+		// The Fosi Audio MD3 (B1179), from its wizard submission of 2026-12-05
+		// (app 2.3 (18), iOS 27.2.1, its port USBAudio, not classed as
+		// Headphones) by the iOS procedure's rules, and Fosi Audio's MD3
+		// product page read that day: DSD64 and DSD128 heard, a click then the
+		// tone, each carrier negotiated exactly and at the lock proxy on 3 of 3
+		// attempts at iOS volume 1.0; DSD256 refused on every attempt, its
+		// 705.6 kHz carrier not negotiated; DSD512, never attempted, its
+		// 1411.2 kHz carrier asked in the PCM sweep and 384 kHz negotiated,
+		// refused, a failure from the submission held apart from the maker's
+		// statement; so DSD128 its legacy ceiling; every PCM rate from 44.1 to
+		// 384 kHz negotiated exactly, so 384 kHz, the submitter's 32 bits the
+		// maker's UAC 2.0 figure too (UAC 2.0: PCM 32bit/384kHz); a volume
+		// control of its own that the iOS slider does not move, and no DSD
+		// attempt below iOS maximum, so the DAC owns its gain; every time null,
+		// no hidden mode; and the maker's DSD256 (Native), a figure that names
+		// no DoP, dated the day it was read.
+		ID: "fosiaudio.md3", Name: "Fosi Audio MD3", Maker: "Fosi Audio", LegacyPatterns: []string{"Fosi Audio MD3"},
+		LegacyCeiling: "dsd128", PCM: dacprofile.IOSPCM{MaxRateHz: 384000, BitDepth: 32}, VolumeTopology: "dacOwnsGain",
+		NameKeys: nameKeys{PortNames: []string{"Fosi Audio MD3"}, Tokens: []string{"Fosi Audio MD3"}, ExcludedTokens: []string{}, Scope: "model"},
+		Evidence: evidence{
+			Heard: []heard{
+				{Rate: "dsd64", Source: source{Kind: "submission", Date: ptr("2026-12-05")}},
+				{Rate: "dsd128", Source: source{Kind: "submission", Date: ptr("2026-12-05")}},
+			},
+			Failed: []failed{
+				{Rate: "dsd256", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-05")}},
+				{Rate: "dsd512", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-05")}},
+			},
+			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd256"), Source: &source{Kind: "maker", Date: ptr("2026-12-05")}},
+		},
+	}, {
+		// The iBasso Jr. Macaron (B1197), from its wizard submission of
+		// 2026-12-06 (app 2.3 (18), iOS 27.2.1, its port USBAudio, not classed
+		// as Headphones) by the iOS procedure's rules, and Headphone Zone's
+		// page for it read that day, iBasso's own page not read: DSD64 and
+		// DSD128 heard, a click then the tone, each carrier negotiated exactly
+		// and at the lock proxy on 3 of 3 attempts at iOS volume 0.3; DSD256
+		// refused on every attempt, its 705.6 kHz carrier not negotiated;
+		// DSD512, never attempted, its 1411.2 kHz carrier asked in the PCM
+		// sweep and 384 kHz negotiated, refused, a failure from the submission
+		// held apart from the retailer's statement; so DSD128 its legacy
+		// ceiling; every PCM rate from 44.1 to 384 kHz negotiated exactly, so
+		// 384 kHz, the submitter's 32 bits the retailer's figure too (PCM
+		// 32bit/384kHz); a volume control of its own that the iOS slider does
+		// not move, and DoP held below iOS maximum with the tone heard, so the
+		// volume unknown; PCM after DoP not sure at 150 ms and clean at 250 ms,
+		// so 250 ms, every other time null; no hidden mode; and the retailer's
+		// native DSD256, a figure that names no DoP, dated the day it was read.
+		ID: "ibasso.jrmacaron", Name: "iBasso Jr. Macaron", Maker: "iBasso", LegacyPatterns: []string{"Macaron"},
+		LegacyCeiling: "dsd128", PCM: dacprofile.IOSPCM{MaxRateHz: 384000, BitDepth: 32}, VolumeTopology: "unknown",
+		Timing:   dacprofile.IOSTiming{PCMEntryResyncMs: ptr(250)},
+		NameKeys: nameKeys{PortNames: []string{"Macaron"}, Tokens: []string{"Macaron"}, ExcludedTokens: []string{}, Scope: "model"},
+		Evidence: evidence{
+			Heard: []heard{
+				{Rate: "dsd64", Source: source{Kind: "submission", Date: ptr("2026-12-06")}},
+				{Rate: "dsd128", Source: source{Kind: "submission", Date: ptr("2026-12-06")}},
+			},
+			Failed: []failed{
+				{Rate: "dsd256", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-06")}},
+				{Rate: "dsd512", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-06")}},
+			},
+			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd256"), Source: &source{Kind: "retailer", Date: ptr("2026-12-06")}},
+		},
 	}},
 	// The name iOS reported for each added row's port, verbatim, with a
 	// trailing space and in two other cases: the ZH3's, and the Magic-ARC's;
@@ -543,7 +607,10 @@ var additions = declared{
 	// and its siblings' names, which neither matcher answers with a row; then
 	// the BTR17's, verbatim with its one trailing space and trimmed, each its
 	// row's exact match, and in two other cases, each its row's by the token;
-	// and the BTR15's the same way.
+	// the BTR15's the same way; the MD3's as the ZH3's are, verbatim, its one
+	// name observed, and with a trailing space, each its row's exact match,
+	// and in two other cases, each its row's by the token; and the Macaron's
+	// as the MD3's are, then its row's name, which holds its token.
 	names: slices.Concat([]corpusName{
 		{Name: "Fosi Audio ZH3", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
 		{Name: "Fosi Audio ZH3 ", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
@@ -564,21 +631,35 @@ var additions = declared{
 		{Name: "FIIO BTR15", Live: ptr("fiio.btr15"), Strict: known("fiio.btr15", "exact")},
 		{Name: "fiio btr15", Live: ptr("fiio.btr15"), Strict: known("fiio.btr15", "token")},
 		{Name: "FiiO BTR15", Live: ptr("fiio.btr15"), Strict: known("fiio.btr15", "token")},
+		{Name: "Fosi Audio MD3", Live: ptr("fosiaudio.md3"), Strict: known("fosiaudio.md3", "exact")},
+		{Name: "Fosi Audio MD3 ", Live: ptr("fosiaudio.md3"), Strict: known("fosiaudio.md3", "exact")},
+		{Name: "fosi audio md3", Live: ptr("fosiaudio.md3"), Strict: known("fosiaudio.md3", "token")},
+		{Name: "FOSI AUDIO MD3", Live: ptr("fosiaudio.md3"), Strict: known("fosiaudio.md3", "token")},
+		{Name: "Macaron", Live: ptr("ibasso.jrmacaron"), Strict: known("ibasso.jrmacaron", "exact")},
+		{Name: "Macaron ", Live: ptr("ibasso.jrmacaron"), Strict: known("ibasso.jrmacaron", "exact")},
+		{Name: "macaron", Live: ptr("ibasso.jrmacaron"), Strict: known("ibasso.jrmacaron", "token")},
+		{Name: "MACARON", Live: ptr("ibasso.jrmacaron"), Strict: known("ibasso.jrmacaron", "token")},
+		{Name: "iBasso Jr. Macaron", Live: ptr("ibasso.jrmacaron"), Strict: known("ibasso.jrmacaron", "token")},
 	}),
 	// Fosi Audio's products that take USB audio from a host, as its store
-	// listed them on 2026-11-19, each named as the ZH3 names itself; then
-	// iKKO's, as its store listed them on 2026-11-20 and, for the ITM line's
-	// earlier two, as it listed them before, each named as the Magic-ARC names
-	// itself; then Kiwi Ears' (kiwiEarsSiblings); then FiiO's
-	// (fiioBTRSiblings): no row may reach one, by either matcher.
+	// listed them on 2026-11-19, each named as the ZH3 names itself, but the
+	// MD3, which left them when its row came (B1179); then iKKO's, as its
+	// store listed them on 2026-11-20 and, for the ITM line's earlier two, as
+	// it listed them before, each named as the Magic-ARC names itself; then
+	// Kiwi Ears' (kiwiEarsSiblings); then FiiO's (fiioBTRSiblings); then the
+	// iBasso Jr. Macchiato's (B1197), inferred and unobserved: the product
+	// string its firmware carries beside iBasso, as the Macaron's port
+	// reported its own, no unit of it seen. No row may reach one, by either
+	// matcher.
 	siblings: slices.Concat(
 		noMatch("Fosi Audio ZD3", "Fosi Audio K7", "Fosi Audio DS1", "Fosi Audio DS2", "Fosi Audio SK02",
-			"Fosi Audio GR40", "Fosi Audio ZH1", "Fosi Audio Q6", "Fosi Audio DS3", "Fosi Audio MD3", "Fosi Audio K5 Pro",
+			"Fosi Audio GR40", "Fosi Audio ZH1", "Fosi Audio Q6", "Fosi Audio DS3", "Fosi Audio K5 Pro",
 			"Fosi Audio Q4", "Fosi Audio C1", "Fosi Audio C3", "Fosi Audio MC331", "Fosi Audio MC351"),
 		noMatch("Ikko Zerda ITM01", "Ikko Zerda ITM02", "Ikko Milestone ITM07", "Ikko Heimdallr ITB03", "Ikko ITX05",
 			"Ikko Zerda ITM03", "Ikko Music Patch ITM05"),
 		kiwiEarsSiblings,
 		fiioBTRSiblings,
+		noMatch("Macchiato"),
 	),
 	strictOnly: []strictOnly{{"kiwiears.ad1", "a port name too short for a legacy pattern that leaves its sibling out"}},
 }

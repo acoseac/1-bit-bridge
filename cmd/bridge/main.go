@@ -3752,7 +3752,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// the file whose contents `cfg` came from, and the file the admin
 	// console must write back to.
 	*configPath = cfgFile
-	if refusal := serveConfigRefusal(cfg); refusal != nil {
+	if refusal := serveConfigRefusal(cfg, cfgFile); refusal != nil {
 		fmt.Fprintln(stderr, refusal.printed)
 		if code, acted := recoverRefusedInstall(ctx, *configPath, []string{refusal.reason}, opts, stderr); acted {
 			return code

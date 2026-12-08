@@ -3068,6 +3068,18 @@ func readConfigFile(path string) ([]byte, error) {
 	return data, nil
 }
 
+// ReadConfigBytes is Load's read of the config file at path alone
+// (readConfigFile): a failure names path and keeps its cause, and a name that
+// is a symbolic link to no file says so, and what to do. bridge doctor reads
+// its config through it once and loads those bytes (LoadBytes) as the work it
+// keys by them (backlog B1172).
+func ReadConfigBytes(path string) ([]byte, error) { return readConfigFile(path) }
+
+// LoadBytes is Load over data, the bytes read from path: it reads no file, and
+// resolves the config's relative paths against the directory of path, as Load
+// does.
+func LoadBytes(path string, data []byte) (*Config, error) { return loadData(path, data) }
+
 // readConfigTarget is the boot read of the config named path through target,
 // the file its name was resolved to just before: a failure is said as
 // LoadFile says it, of the name as given, never of the file it resolved to.

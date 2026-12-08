@@ -153,14 +153,15 @@ var writeFlags = map[string]bool{"O_WRONLY": true, "O_RDWR": true, "O_CREATE": t
 // configReadCalls are the calls that read the config file whatever they are
 // handed, as the sweep renders them; os.ReadFile, os.Open, os.Stat, os.Lstat
 // and fsutil.ReadAsFile are reads of it when they name its path, and inside
-// internal/config the package's own reads (Load, LoadFile, loadData) and any
-// os.ReadFile or fsutil.ReadAsFile are. None of them is a turn's own read
+// internal/config the package's own reads (Load, LoadFile, ReadConfigBytes,
+// loadData) and any os.ReadFile or fsutil.ReadAsFile are. None of them is a turn's own read
 // (turnReadCall): a writer that saves itself reads the config in its turn
 // through the turn alone, so a Stat, a Load or any read its saved copy does
 // not come from is reported there.
 var configReadCalls = map[string]bool{
 	"config.Load": true, "config.LoadFile": true, "config.LoadFileAt": true, "config.ReadFile": true,
 	"loadCLIConfig": true, "loadCLIConfigFile": true, "loadServeConfigFile": true, "readConfigAsIs": true,
+	"config.ReadConfigBytes": true,
 }
 
 // pathReadCalls are the reads that are a read of the config when they name
@@ -1135,16 +1136,16 @@ func opensForWriting(flag ast.Expr) bool {
 
 // configReadCall reports whether call, rendered as chain, reads the config
 // file: a read that reads it whatever it is handed (configReadCalls; inside
-// internal/config also Load, LoadFile, loadData, and any os.ReadFile or
-// fsutil.ReadAsFile), or a read of a path (pathReadCalls) that names the
-// config's.
+// internal/config also Load, LoadFile, ReadConfigBytes, loadData, and any
+// os.ReadFile or fsutil.ReadAsFile), or a read of a path (pathReadCalls) that
+// names the config's.
 func configReadCall(call *ast.CallExpr, chain string, inConfig bool) bool {
 	if configReadCalls[chain] {
 		return true
 	}
 	if inConfig {
 		switch chain {
-		case "Load", "LoadFile", "loadData", "os.ReadFile", "fsutil.ReadAsFile":
+		case "Load", "LoadFile", "ReadConfigBytes", "loadData", "os.ReadFile", "fsutil.ReadAsFile":
 			return true
 		}
 	}
@@ -1319,6 +1320,14 @@ func statsInItsTurn(cfgPath string) {
 	l, _ := config.LockFile(cfgPath)
 	defer l.Unlock()
 	_, _ = os.Stat(cfgPath)
+	_ = cfg.Save(l)
+}
+
+func readsItsBytesInItsTurn(cfgPath string) {
+	l, _ := config.LockFile(cfgPath)
+	defer l.Unlock()
+	cfg, _ := l.LoadFound()
+	_, _ = config.ReadConfigBytes(cfgPath)
 	_ = cfg.Save(l)
 }
 
@@ -1770,6 +1779,7 @@ func reassignsItsNilCheckedTurnInAClosure(cfgPath string, cfg *config.Config, as
 		"x/x.go:readsBeforeItsLock":             "config.LockFile",
 		"x/x.go:readsAgainInItsTurn":            "config.LockFile",
 		"x/x.go:statsInItsTurn":                 "config.LockFile",
+		"x/x.go:readsItsBytesInItsTurn":         "config.LockFile",
 		"x/x.go:decidesOnWhatItsTurnFound":      "config.LockFile",
 		"x/x.go:savesOnlyWhereItsTurnFoundNone": "config.LockFile",
 
@@ -1871,6 +1881,7 @@ func reassignsItsNilCheckedTurnInAClosure(cfgPath string, cfg *config.Config, as
 		"x/x.go:readsBeforeItsLock saves the config without deciding on what its turn of config.LockFile found",
 		"x/x.go:readsAgainInItsTurn reads the config in its turn of config.LockFile through something other than the turn",
 		"x/x.go:statsInItsTurn reads the config in its turn of config.LockFile through something other than the turn",
+		"x/x.go:readsItsBytesInItsTurn reads the config in its turn of config.LockFile through something other than the turn",
 		"x/x.go:discardsWhatItsTurnFound saves a config not derived from what its turn of config.LockFile found",
 		"x/x.go:keepsWhatItsTurnFoundAside saves a config not derived from what its turn of config.LockFile found",
 		"x/x.go:checksWhatItsTurnFoundAndSavesItsOwn saves a config not derived from what its turn of config.LockFile found",

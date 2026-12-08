@@ -103,10 +103,11 @@ Results, each as written beforehand:
 Every stored pick, one only a narrower view's build holds among them, enters the one shared
 seven-day served history, so a narrow view's pick can keep a track from a wider view the next day
 though the wider view was never sent it (two_days is that case); one relaxing view marks the family
-relaxed, logs the slug and can stamp its picks again each day. The mood pools share one 50,000-row
-SQL ceiling. `energy` and `modalRateHz` describe the union. The deep-cut query runs four times a
+relaxed, logs the slug and can stamp its picks again each day. Each mood band's query, read only
+with analysis on, orders by path and binds its own LIMIT of 50,000 rows before the four views'
+filters. `energy` and `modalRateHz` describe the union. The deep-cut query runs four times a
 build. The console keeps the stored positions, which a save reassigns, and counts and lists the
-all-formats selection, while the per-family regenerate's reply counts the stored union: a pick only
+all-formats selection of these three families, while the per-family regenerate's reply counts the stored union: a pick only
 a narrower view holds makes the two differ. The families fed by plays or hearts (Heavy Rotation,
 Daily Mix's familiar slice, Forgotten, Recently Played, Drive Mix, On Repeat, Time of Day, Finish
 Line, Favorites) still cut before the gate: they hold a gated path only once a client that plays

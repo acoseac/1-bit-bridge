@@ -37,7 +37,10 @@ func TestACaptureNeverOpensADatabaseItDoesNotHold(t *testing.T) {
 			return
 		}
 		restoring = true
-		restoreInAnotherProcess(t, db, backupLockHelperMakeEnv+"=1")
+		restoreInAnotherProcess(t, db, "make")
+		if _, err := os.Lstat(db); err != nil {
+			t.Errorf("the other process said it was ready before it made the database: %v", err)
+		}
 	}))
 	c, err := backup.CaptureSnapshot(t.Context(), backup.Sources{DataDir: dir, ManifestDB: db})
 	if c != nil {

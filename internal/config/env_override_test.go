@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -170,5 +172,49 @@ func TestEnvOverridesAbsent(t *testing.T) {
 	}
 	if cfg.LibraryRoots[0] != libDir {
 		t.Errorf("LibraryRoots[0] = %q, want %q (yaml)", cfg.LibraryRoots[0], libDir)
+	}
+}
+
+// TestLoadKeepsConfiguredTLSPaths: the TLS pair is the one bridge.yaml names,
+// whatever BRIDGE_TLS_CERT_PATH and BRIDGE_TLS_KEY_PATH say, since paired
+// devices pin its certificate (backlog B1183); BRIDGE_ADMIN_ADDRESS is the
+// witness that the overrides still apply. Neither variable completes a pair
+// the file names half of.
+func TestLoadKeepsConfiguredTLSPaths(t *testing.T) {
+	t.Run("both_variables_set", func(t *testing.T) {
+		path := envSaveConfig(t, "tlsCertPath: configured.crt\ntlsKeyPath: configured.key\nadminAddress: 127.0.0.1:7789\n")
+		dir := filepath.Dir(path)
+		t.Setenv("BRIDGE_TLS_CERT_PATH", filepath.Join(dir, "decoy.crt"))
+		t.Setenv("BRIDGE_TLS_KEY_PATH", filepath.Join(dir, "decoy.key"))
+		t.Setenv("BRIDGE_ADMIN_ADDRESS", "127.0.0.1:17789")
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.AdminAddress != "127.0.0.1:17789" {
+			t.Errorf("adminAddress %s: BRIDGE_ADMIN_ADDRESS took no effect", cfg.AdminAddress)
+		}
+		if want := filepath.Join(dir, "configured.crt"); cfg.TLSCertPath != want {
+			t.Errorf("tlsCertPath %s, want the configured %s", cfg.TLSCertPath, want)
+		}
+		if want := filepath.Join(dir, "configured.key"); cfg.TLSKeyPath != want {
+			t.Errorf("tlsKeyPath %s, want the configured %s", cfg.TLSKeyPath, want)
+		}
+		if slices.Contains(cfg.envSet, "tlsCertPath") || slices.Contains(cfg.envSet, "tlsKeyPath") || !slices.Contains(cfg.envSet, "adminAddress") {
+			t.Errorf("envSet %q, want adminAddress and neither TLS path", cfg.envSet)
+		}
+	})
+	for _, tc := range []struct{ name, yaml, variable, decoy string }{
+		{"yaml_cert_only", "tlsCertPath: configured.crt\n", "BRIDGE_TLS_KEY_PATH", "decoy.key"},
+		{"yaml_key_only", "tlsKeyPath: configured.key\n", "BRIDGE_TLS_CERT_PATH", "decoy.crt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := envSaveConfig(t, tc.yaml)
+			t.Setenv(tc.variable, filepath.Join(filepath.Dir(path), tc.decoy))
+			const want = "tlsCertPath and tlsKeyPath: must be set together, or both empty"
+			if _, err := Load(path); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("Load: %v, want the refusal %q: %s completed the pair", err, want, tc.variable)
+			}
+		})
 	}
 }

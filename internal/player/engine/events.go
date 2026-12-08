@@ -25,6 +25,12 @@ func (v *events) Fault(s SessionID, f Fault)            { v.e.post(evFault{s: s,
 func (v *events) Finished(s SessionID)                  { v.e.post(evFinished{s: s}) }
 func (v *events) DeviceReleased(s SessionID)            { v.e.post(evDeviceReleased{s: s}) }
 
+// DeviceReleasedFrom takes a pause's release of the device with the Pause it
+// answers (ReleaseOriginEvents); the owner matches it by origin alone.
+func (v *events) DeviceReleasedFrom(s SessionID, origin uint64, _ OccurrenceID) {
+	v.e.post(evDeviceReleased{s: s, origin: origin})
+}
+
 // Details takes what the backend reports of an occurrence's content
 // (DetailsEvents).
 func (v *events) Details(s SessionID, o OccurrenceID, d Details) {
@@ -81,8 +87,11 @@ type (
 		why string
 	}
 	evFinished       struct{ s SessionID }
-	evDeviceReleased struct{ s SessionID }
-	evReleased       struct {
+	evDeviceReleased struct {
+		s      SessionID
+		origin uint64 // the Pause it answers, 0 for a release that names none
+	}
+	evReleased struct {
 		s  SessionID
 		at time.Time
 	}
@@ -188,7 +197,7 @@ func (e *Engine) handle(m any) {
 		e.onFinished(m.s)
 	case evDeviceReleased:
 		what = "device released"
-		e.onDeviceReleased(m.s)
+		e.onDeviceReleased(m.s, m.origin)
 	case evReleased:
 		what = "released"
 		if s := o.sessions[m.s]; s != nil {

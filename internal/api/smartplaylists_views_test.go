@@ -19,7 +19,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -44,9 +43,16 @@ var viewsBuiltAt = time.Date(2026, 10, 14, 12, 0, 0, 0, time.UTC)
 
 // feedOf serves mstore's cached feed through the real router at the instant
 // at. get answers the family of kind a view is sent: its paths in order, and
-// whether it was sent at all. It fails the test on any item of the response
-// that carries a views key: an item's views stay in the cache.
+// whether it was sent at all. Each response is held to wireItemsOf's checks,
+// an empty feed among the answers it takes.
 func feedOf(t *testing.T, mstore *manifest.Store, kind string, at time.Time) func(t *testing.T, v xmasView) ([]string, bool) {
+	t.Helper()
+	return feedOfAtLeast(t, mstore, kind, at, 0)
+}
+
+// feedOfAtLeast is feedOf with each response's playlists holding at least
+// least items in all, as raw JSON reads them, whichever families are sent.
+func feedOfAtLeast(t *testing.T, mstore *manifest.Store, kind string, at time.Time, least int) func(t *testing.T, v xmasView) ([]string, bool) {
 	t.Helper()
 	dir := t.TempDir()
 	cfg := &config.Config{LibraryRoots: []string{dir}, DataDir: dir, ListenAddress: ":7788", LibraryName: "T"}
@@ -80,24 +86,11 @@ func feedOf(t *testing.T, mstore *manifest.Store, kind string, at time.Time) fun
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("GET /v1/smart-playlists answered %d", resp.StatusCode)
 		}
-		raw, err := io.ReadAll(resp.Body)
+		body, err := io.ReadAll(resp.Body)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var sp smartPlaylistsResponse
-		var wire struct {
-			Playlists []struct{ Items []map[string]any }
-		}
-		if err := errors.Join(json.Unmarshal(raw, &sp), json.Unmarshal(raw, &wire)); err != nil {
-			t.Fatal(err)
-		}
-		for _, p := range wire.Playlists {
-			for _, it := range p.Items {
-				if _, ok := it["views"]; ok {
-					t.Errorf("view %s: item %v carries views on the wire", v.name, it["path"])
-				}
-			}
-		}
+		sp := wireItemsOf(t, v, body, least)
 		for _, p := range sp.Playlists {
 			if p.Kind != kind {
 				continue
@@ -113,6 +106,49 @@ func feedOf(t *testing.T, mstore *manifest.Store, kind string, at time.Time) fun
 		}
 		return nil, false
 	}
+}
+
+// wireItemsOf is body, a response read in view v, decoded as the handler's
+// typed response. It decodes body as raw JSON too, stops the test where the
+// two hold different numbers of playlists, and fails it where a playlist
+// holds different numbers of items, where an item carries a views key in any letter case (an
+// item's views stay in the cache) or where the playlists hold fewer than
+// least items in all.
+func wireItemsOf(t *testing.T, v xmasView, body []byte, least int) smartPlaylistsResponse {
+	t.Helper()
+	var sp smartPlaylistsResponse
+	var wire struct {
+		Playlists []struct {
+			Items []map[string]any `json:"items"`
+		} `json:"playlists"`
+	}
+	if err := json.Unmarshal(body, &sp); err != nil {
+		t.Fatalf("view %s: typed response unmarshal: %v", v.name, err)
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		t.Fatalf("view %s: raw JSON unmarshal: %v", v.name, err)
+	}
+	if len(wire.Playlists) != len(sp.Playlists) {
+		t.Fatalf("view %s: %d playlists read as raw JSON, %d typed", v.name, len(wire.Playlists), len(sp.Playlists))
+	}
+	n := 0
+	for i, p := range wire.Playlists {
+		if typed := sp.Playlists[i]; len(p.Items) != len(typed.Items) {
+			t.Errorf("view %s: playlist %s holds %d items read as raw JSON, %d typed", v.name, typed.Kind, len(p.Items), len(typed.Items))
+		}
+		n += len(p.Items)
+		for _, it := range p.Items {
+			for k := range it {
+				if strings.EqualFold(k, "views") {
+					t.Errorf("view %s: item %v carries %s on the wire", v.name, it["path"], k)
+				}
+			}
+		}
+	}
+	if n < least {
+		t.Errorf("view %s: the playlists hold %d items read as raw JSON, want at least %d", v.name, n, least)
+	}
+	return sp
 }
 
 // viewsTrack is a track at p by artist, titled by its path.
@@ -430,13 +466,13 @@ func TestLiftOffIsBuiltForEachViewFromTheTracksItTakes(t *testing.T) {
 			if _, ok := servedBefore(t, mstore)[ape]; !ok {
 				t.Errorf("%s is not among the paths served before day two, read before any request", ape)
 			}
-			day1 := feedOf(t, mstore, kind, viewsBuiltAt)
+			day1 := feedOfAtLeast(t, mstore, kind, viewsBuiltAt, 1)
 			sendsBoth(t, day1, "day one", false)
 			if got, sent := day1(t, xmasViews[2]); !sent || !slices.Contains(got, ape) {
 				t.Errorf("day one: the APE view is sent %v without %s; want it sent", sent, ape)
 			}
-			// feedOf found no views key on the APE view's items; ape's cached
-			// item names one.
+			// day1 read items in each view and found no views key on them;
+			// ape's cached item names one.
 			var views any
 			for _, it := range cachedItems(t, mstore, kind) {
 				if it["path"] == ape {

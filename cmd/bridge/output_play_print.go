@@ -177,6 +177,18 @@ func (v *playEvents) DeviceReleased(s engine.SessionID) {
 	v.next.DeviceReleased(s)
 }
 
+// DeviceReleasedFrom prints a pause's release of the device as DeviceReleased
+// does, and passes it on with the Pause it answers to an engine that takes it
+// (engine.ReleaseOriginEvents, B782), as DeviceReleased to one that does not.
+func (v *playEvents) DeviceReleasedFrom(s engine.SessionID, origin uint64, source engine.OccurrenceID) {
+	v.r.out.line("session %d: the pause let the device go", s)
+	if re, ok := v.next.(engine.ReleaseOriginEvents); ok {
+		re.DeviceReleasedFrom(s, origin, source)
+		return
+	}
+	v.next.DeviceReleased(s)
+}
+
 func (v *playEvents) Released(s engine.SessionID) {
 	v.r.out.line("session %d: released, late: the device and the decoders are closed now", s)
 	v.next.Released(s)

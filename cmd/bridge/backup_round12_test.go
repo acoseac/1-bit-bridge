@@ -50,7 +50,7 @@ func TestBackupReportersSayWhenVerificationDidNotStart(t *testing.T) {
 }
 
 func TestADisprovedNoBarrierRecordCannotAnchorAFreshProcessPrune(t *testing.T) {
-	const childRoot = "BRIDGE_ROUND12_PRUNE_ROOT"
+	const childRoot = "CMDBRIDGE_TEST_ROUND12_PRUNE_ROOT"
 	if root := os.Getenv(childRoot); root != "" {
 		pruned, err := backup.Prune(root, 1)
 		awaitHoldsLetGo(t, root)

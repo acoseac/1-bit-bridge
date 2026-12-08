@@ -737,7 +737,7 @@ var playerRoutes = []string{
 	"/albums", "/artists", "/favorites", "/playlists", "/mixes",
 	"/composers", "/genres", "/folders", "/search", "/tracks",
 	"/album/{id}", "/artist/{id}", "/genre/{id}", "/composer/{id}",
-	"/playlist/{id}", "/mix/{slug}",
+	"/playlist/{id}", "/mix/{slug}", "/now",
 }
 
 // playerPageData is the seed the shell hydrates from, so the first view

@@ -505,7 +505,7 @@ func (s *session) transition(o *occ) bool {
 			l.unlock()
 			wake(s.wakeR)
 			if stale != nil {
-				s.closeOutput(stale)
+				s.closeClaimed(stale)
 			}
 			return true
 		case s.handed != nil:
@@ -514,6 +514,7 @@ func (s *session) transition(o *occ) bool {
 		case s.paused:
 			s.between = o
 			l.unlock()
+			s.b.waiting(o.id)
 			wake(s.wakeR)
 			if !s.waitWake(nil) {
 				return false
@@ -530,14 +531,44 @@ func (s *session) transition(o *occ) bool {
 			if !s.waitWake(judged) {
 				return false
 			}
+		case s.releaseErr != nil || s.fault != nil:
+			// A cleanup never confirmed, or a fault, ends the session before
+			// anything more is claimed or opened (B782): its first fault, else
+			// the cleanup's.
+			if s.fault == nil {
+				s.fault = &engine.Fault{Reason: faultReason(s.releaseErr), Detail: s.releaseErr.Error()}
+			}
+			l.unlock()
+			wake(s.wakeR)
+			return false
 		default:
+			// The open claims the device from here: a pause holding no device
+			// reports its release only once the claim is current or closed (B782).
 			s.between, o.claimed = nil, true
+			s.closing++
 			l.unlock()
 			var err error
 			if out, err = s.openOutput(s.ctx, o); err != nil {
+				if errors.Is(err, alsapcm.ErrPanicked) && !errors.Is(err, alsapcm.ErrReleaseUnconfirmed) {
+					// A clean opener panic is the session's fault, recorded
+					// before the open's claim goes, so no release is certified
+					// between them (B782).
+					released := s.ctx.Err() != nil || errors.Is(err, errReleased)
+					l.lock()
+					if !released && s.fault == nil {
+						s.fault = &engine.Fault{Reason: faultReason(err), Detail: "the device could not be opened for the next transport: " + err.Error()}
+					}
+					o.claimed = false
+					s.closing--
+					l.unlock()
+					wake(s.wakeR)
+					return false
+				}
 				l.lock()
 				o.claimed = false
+				s.closing--
 				l.unlock()
+				wake(s.wakeR)
 				return s.openFailed(o, err)
 			}
 		}
@@ -561,22 +592,36 @@ func (s *session) transition(o *occ) bool {
 			return false
 		case o.dropped:
 			l.unlock()
-			s.closeOutput(out)
+			s.closeClaimed(out)
 			return true
 		case s.releasedLocked():
 			// Released since the sink opened, by the producer or by a Resume
 			// (handed): it is closed at once, never written to, and is never
 			// the current one (B674 round 3).
 			l.unlock()
-			s.closeOutput(out)
+			s.closeClaimed(out)
 			s.b.fenced("adopt")
 			return false
 		case o.stale:
 			o.claimed = false
 			l.unlock()
-			s.closeOutput(out)
+			s.closeClaimed(out)
 			return true
 		case s.paused == sinkPaused:
+			if j, re := s.settleCheckedLocked(o, out); j.stale || j.revoke != "" {
+				// Kept by a judgment that saw no check, on another identity than
+				// its node's (B782): handed off again, never installed.
+				o.claimed = false
+				l.unlock()
+				s.closeClaimed(out)
+				if j.revoke != "" {
+					s.b.Revoke(engine.RevokeInput{Session: s.id, Reason: j.revoke})
+				} else {
+					re.Replan(s.id, o.id, "its DSD plan left the effective set")
+				}
+				wake(s.wakeR)
+				return true
+			}
 			s.currentLocked(o, out, sinkPaused)
 			l.unlock()
 			err := s.activateOutput(s.ctx, o, out)
@@ -593,6 +638,8 @@ func (s *session) transition(o *occ) bool {
 				return false
 			case revoked:
 				return s.openFailed(o, err)
+			case errors.Is(err, errUnjudged):
+				return s.awaitReplan(o, out, err)
 			case taken:
 				return s.unadopt(o, out)
 			}
@@ -602,9 +649,11 @@ func (s *session) transition(o *occ) bool {
 		if sinkPaused {
 			cmd = out.sink.Resume
 		}
+		s.aligning = out.sink
 		l.unlock()
 		err := s.call(s.ctx, cmd)
 		l.lock()
+		s.aligning = nil
 		switch {
 		case s.ctx.Err() != nil:
 			l.unlock()
@@ -624,9 +673,36 @@ func (s *session) transition(o *occ) bool {
 // unadopt closes an output fenced before content reached it and resumes
 // the queue. Its close still determines whether the device was released.
 func (s *session) unadopt(o *occ, out *output) bool {
+	s.detach(o, out)
+	wake(s.wakeP)
+	wake(s.wakeR)
+	return true
+}
+
+// closeClaimed closes out, a sink opened for an occurrence and never made
+// current, and lets the claim its open took go once that close has returned
+// (B782).
+func (s *session) closeClaimed(out *output) {
+	s.closeOutput(out)
 	s.mu.Lock()
+	s.closing--
+	s.mu.Unlock()
+	wake(s.wakeR)
+}
+
+// detach takes out, adopted for o and fenced before content reached it, back
+// from the session under its lock (no current output, no occurrence written,
+// the identity its node passed kept for o, its close outstanding) and closes
+// it outside the lock (B782). A pause stays the pause it was: a release sent
+// stays sent, a release armed stays armed, and one the sink held is armed to
+// be reported once no device is held. The lock is held through a lockHold, so
+// an arm that panics lets it go.
+func (s *session) detach(o *occ, out *output) {
+	l := s.hold()
+	defer l.release()
+	l.lock()
 	if s.cur == out {
-		s.cur, s.currentNative = nil, false
+		s.cur = nil
 	}
 	if s.writing == o {
 		s.writing = nil
@@ -634,15 +710,72 @@ func (s *session) unadopt(o *occ, out *output) bool {
 			s.closeOcc(o)
 		}
 	}
+	o.checked = out.openedIdentity()
 	o.out, o.claimed = nil, false
-	if s.paused {
-		_ = s.pausedLocked(true)
+	s.closing++
+	if s.paused && !s.relSent && s.relStop == nil {
+		s.armReleaseLocked(s.b.dsdNow())
 	}
-	s.mu.Unlock()
+	l.unlock()
 	s.closeOutput(out)
-	wake(s.wakeP)
+	l.lock()
+	s.closing--
+	l.unlock()
 	wake(s.wakeR)
-	return true
+}
+
+// awaitReplan is an activation refused errUnjudged (B782): a set published
+// since its read of the policy plays o's rate under another plan and has not
+// judged o yet. The output is detached and closed, nothing written to it,
+// before anything waits, so no Pause, Resume or write finds it; then the
+// producer waits on its own goroutine for the reconciliation, which marks o
+// stale and hands it off again, and for the replacement or an edit that drops
+// it, then goes on to what follows. One bound, armed once here, covers both
+// waits. A release ends the wait at the activation's fence, a fault or a drop
+// goes on to the producer's next step, and the session's DSD stopped, the
+// bound's end or a judgment that hands nothing off answer the activation's
+// refusal (openFailed): the old plan is never opened again. A stale o stays
+// held back whatever a later judgment keeps.
+func (s *session) awaitReplan(o *occ, out *output, err error) bool {
+	expired := make(chan struct{})
+	defer s.b.cfg.AfterFunc(engine.CallTimeout, func() { close(expired) })()
+	s.detach(o, out)
+	wake(s.wakeR)
+	l := s.hold()
+	defer l.release()
+	for {
+		l.lock()
+		s.serveLocked()
+		switch {
+		case s.ctx.Err() != nil:
+			l.unlock()
+			return false
+		case s.releasedLocked():
+			l.unlock()
+			s.b.fenced("activate")
+			return false
+		case o.dropped || s.fault != nil:
+			l.unlock()
+			return true
+		case s.nativeRevoked || signalled(expired) || !o.stale && !s.unjudgedLocked(o):
+			l.unlock()
+			return s.openFailed(o, err)
+		}
+		judged, stale := s.judged, o.stale
+		l.unlock()
+		if stale {
+			s.b.producerStep(s.id, step{kind: stepWait, o: o})
+		} else {
+			s.b.unjudged(o.id)
+		}
+		select {
+		case <-judged:
+		case <-s.wakeP:
+		case <-s.released:
+		case <-s.ctx.Done():
+		case <-expired:
+		}
+	}
 }
 
 // currentLocked makes out, the sink just opened for o, the current one,
@@ -650,11 +783,15 @@ func (s *session) unadopt(o *occ, out *output) bool {
 // session's pause. s.mu is held.
 func (s *session) currentLocked(o *occ, out *output, paused bool) {
 	s.cur = out
-	s.currentNative = out.native != nil
+	s.closing-- // the claim its open took is the current sink's now (B782)
 	o.out, o.start, o.transport = out, 0, out.transport
 	s.writing = o
 	if paused {
-		s.pausedLocked(false)
+		// The sink takes the pause it is adopted into, the same pause: its
+		// sequence, due instant and release sent stand, and the sink reports
+		// its own release from now on, no arm of no device beside it (B782).
+		_ = s.stopReleaseLocked()
+		s.relFired = false
 	}
 }
 

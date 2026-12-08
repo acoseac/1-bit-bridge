@@ -375,9 +375,10 @@ func TestNoTwoProfilesMatchOneIdentity(t *testing.T) {
 // built from any other profile's alternative, and not a unit whose product
 // string is one of the row's port names or tokens, under the placeholder
 // vendor or a captured unit's IDs. The rows are chosen by their empty match,
-// so the FiiO BTR17's (B1116) and the FiiO BTR15's (B1143) are also held by
-// their IDs: no match alternative, native claim or timing, which a match given
-// one would allow while taking it out of the rows tried.
+// so the FiiO BTR17's (B1116), the FiiO BTR15's (B1143), the Fosi Audio
+// MD3's (B1179) and the iBasso Jr. Macaron's (B1197) are also held by their
+// IDs: no match alternative, native claim or timing, which a match given one
+// would allow while taking it out of the rows tried.
 func TestAnIOSOnlyRowMatchesNoUnit(t *testing.T) {
 	db := mustDefault(t)
 	iosOnly := map[string]bool{}
@@ -403,7 +404,7 @@ func TestAnIOSOnlyRowMatchesNoUnit(t *testing.T) {
 	if len(iosOnly) == 0 {
 		t.Fatal("the embedded database holds no iOS-only row, so nothing was checked")
 	}
-	for _, id := range []string{"fiio.btr17", "fiio.btr15"} {
+	for _, id := range []string{"fiio.btr17", "fiio.btr15", "fosiaudio.md3", "ibasso.jrmacaron"} {
 		if i := slices.IndexFunc(db.Profiles, func(p Profile) bool { return p.ID == id }); i < 0 {
 			t.Errorf("the embedded database holds no %s row", id)
 		} else if p := db.Profiles[i]; p.Match == nil || len(p.Match) != 0 || p.Native != nil || p.Timing != nil {
@@ -415,6 +416,53 @@ func TestAnIOSOnlyRowMatchesNoUnit(t *testing.T) {
 		if p, ok := db.Match(u); ok && iosOnly[p.ID] {
 			t.Errorf("the unit %q is known as the iOS-only row %s", u.Key.Canonical(), p.ID)
 		}
+	}
+}
+
+// TestTheJrMacaronsRefusalsAreClausesOfTheirOwn: the iBasso Jr. Macaron's
+// dop line (B1197) credits each of its two refusals by a clause of its own,
+// saying what refused it: DSD256's 705.6 kHz carrier refused on all three
+// attempts, and DSD512, never attempted, by the PCM sweep's 1411.2 kHz
+// request, which 384 kHz answered. One clause crediting both rates exports
+// the same failed entries, so neither the lint nor the export's golden tells
+// the two apart; this does.
+func TestTheJrMacaronsRefusalsAreClausesOfTheirOwn(t *testing.T) {
+	db := mustDefault(t)
+	i := slices.IndexFunc(db.Profiles, func(p Profile) bool { return p.ID == "ibasso.jrmacaron" })
+	if i < 0 {
+		t.Fatal("the embedded database holds no ibasso.jrmacaron row")
+	}
+	clauses := map[int]string{}
+	for _, c := range db.Profiles[i].Credits() {
+		if c.Marker != "refused" {
+			continue
+		}
+		if len(c.BitRates) != 1 {
+			t.Errorf("the clause %q refuses %d rates, not one", c.clause, len(c.BitRates))
+			continue
+		}
+		clauses[c.BitRates[0]] = c.clause
+	}
+	for _, want := range []struct {
+		rate  int
+		words []string
+	}{
+		{11289600, []string{"refused DSD256: submission 2026-12-06 (", "705.6 kHz refused on all three attempts"}},
+		{22579200, []string{"refused DSD512: submission 2026-12-06 (", "no DSD512 attempt", "requested 1411.2 kHz", "negotiated 384 kHz"}},
+	} {
+		c, ok := clauses[want.rate]
+		if !ok {
+			t.Errorf("no clause of its own refuses %s", dsdName(want.rate))
+			continue
+		}
+		for _, w := range want.words {
+			if !strings.Contains(c, w) {
+				t.Errorf("the clause refusing %s, %q, does not say %q", dsdName(want.rate), c, w)
+			}
+		}
+	}
+	if len(clauses) != 2 {
+		t.Errorf("the refusals are %d clauses of one rate each, want DSD256's and DSD512's: %v", len(clauses), clauses)
 	}
 }
 

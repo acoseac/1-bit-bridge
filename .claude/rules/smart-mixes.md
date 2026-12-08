@@ -223,10 +223,13 @@ The record behind each rule is in `ops/engineering-log.md` (backlog B451, 2026-1
   `TestTheConsoleShowsTheChristmasFamilyAsServedToEveryFormat`.
 - **From Artists You Love, Lift Off and Wind Down are built once for each
   of the four views a client can declare, from the tracks that view
-  takes, and stored as one list whose items name the views they are sent
-  to** (2026-12-05, backlog B764). **Apart from the mood bands' SQL
-  safety limit, don't cut these families' pools, caps or floors over
-  tracks a view does not take; don't read a stored item of theirs by its
-  path alone; don't merge through `buildInEachView` a family whose builds
-  do not already follow its family-seeded weekly order; and don't put
-  `views` on the wire.** → History-rules-smart-mixes.md
+  takes, and stored as one list whose items name the views whose build
+  holds them only where the build of a view that takes the item's path
+  missed it** (2026-12-05, backlog B764). **Apart from each mood band's
+  own SQL safety limit, 50,000 rows by path before the views' filters,
+  don't cut these families' pools, caps or floors over tracks a view does
+  not take; don't decide what a view is sent, what the console lists or
+  counts, or what a saved playlist holds from a stored item of theirs but
+  through `SmartPlaylistItem.ServedTo`; don't merge through `buildInEachView` a
+  family whose builds do not already follow its family-seeded weekly
+  order; and don't put `views` on the wire.** → History-rules-smart-mixes.md
