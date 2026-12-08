@@ -1,6 +1,6 @@
 # B470 native qualification — owner approval and provisional evidence
 
-QualificationVersion is **61**. All older evidence must be rerun for the harness, native included. The
+QualificationVersion is **62**. All older evidence must be rerun for the harness, native included. The
 harness never creates approval. Since B728 no production path reads an approval record or a candidate:
 the player plays DSD by its effective policy (`ops/plan-b728-dsd-capability-design.md`). This runbook
 is the engineering harness's. Its evidence binds `qualificationVersion`, whose guard covers the DSD byte
@@ -249,7 +249,7 @@ GOTOOLCHAIN=go1.27.3 go test -race -tags ts_omit_webclient,ts_omit_debugeventbus
 
 ## Round 3 evidence rules
 
-These rules were first written at qualificationVersion 4; current version is **61**. A native contact's
+These rules were first written at qualificationVersion 4; current version is **62**. A native contact's
 Contact.SchemaVersion remains **2**; a DoP contact's is **3**. All older
 contacts are invalid; repeat contact on this build. Required Device and Subdevice
 fields bind the configured PCM endpoint, including a nonzero subdevice, before
@@ -338,7 +338,7 @@ still resolve inside it). `dsdMode: native` or `auto` enables only approved nati
 
 The Go contracts are `qualification.Approval`, `ApprovalBody`, `ApprovedPolicy`, `Edge`
 and `Evidence` in `internal/player/qualification/approval.go`. JSON uses those exact
-exported field names. SchemaVersion=1, or 2 with Transitions and QualifiedOn (2d.2, below); QualificationVersion=61; Revision is the owner's
+exported field names. SchemaVersion=1, or 2 with Transitions and QualifiedOn (2d.2, below); QualificationVersion=62; Revision is the owner's
 revision; Identity is the observed VID/ProductID/manufacturer/product/bcdDevice,
 anchored controller/port, interface, device and subdevice. No serial or card number is
 persistent identity. Unchanged descriptors may retain approval after replug/restart;
@@ -386,7 +386,7 @@ At least one native fixture must finish with measured playback of that tuple.
 NativeTuple and NativeCompleted record that execution; PCM-only lists or completion
 cannot qualify it. LifecycleActions count observed native outcomes: pause/resume,
 release/reopen, navigation between native occurrences, Stop, and natural completion.
-An admitted command alone is insufficient. Version 61 invalidates older evidence.
+An admitted command alone is insufficient. Version 62 invalidates older evidence.
 List all candidate directional edges explicitly. No command generates that record.
 
 ```sh
@@ -425,7 +425,7 @@ or evidence names resolving to the state directory itself before any ancestor
 walk. Native monitoring remains fail-closed without a grace period. The overlay
 generator requires both integration suites before publishing its overlay.
 Guarded API, config, extractor, output-play and approval paths changed; rerun
-qualification with version 61. ExtractorVersion 30 retains the first parsed DFF
+qualification with version 62. ExtractorVersion 30 retains the first parsed DFF
 PROP's known format facts when a later PROP makes compression unsupported.
 
 Version 13 also covers the deterministic PCM trace capture test. It changes no
@@ -1125,21 +1125,26 @@ PR 4a's alike. Older harness evidence is invalid all the same, as at every
 bump. The harness admits version 60 records alone; legacy migration accepts
 versions 35 through 60 (`LegacyVersion` remains 35). No hardware check was run.
 
-Version 61 covers B1174's F7 (2026-12-08): output dsd-test's events decorator
+Version 62 covers B1174's F7 (2026-12-08): output dsd-test's events decorator
 (`lifecycleEvents`, `cmd/bridge/output_dsdtest_backend.go`) passes a pause's
 release on with the Pause it answers (`DeviceReleasedFrom`,
 `engine.ReleaseOriginEvents`), where it took no origin and the reporter sent
 each such release as the session's alone: events that take the origin get the
 session, the origin and the source unchanged and once, a source of zero
 included; events that take none get one `DeviceReleased`. It credits no
-action: its `released` action is still `NoteReleased`'s. Beside this version's
-own line, only the harness's file and its test (`output_dsdtest_parser_test.go`)
-change among the guarded files; no production file of the player or its sinks
-changes, nor any byte a DAC is given. Older harness evidence is invalid all the
-same, as at every bump. The harness admits version 61 records alone; legacy
-migration accepts versions 35 through 61 (`LegacyVersion` remains 35). No
-hardware check was run. The rest of B1174 is not in it: E and C4 are backlog
-B1233, where three pause-alignment orders stay open (V-3's two, a Play before
-the first alignment Pause and a Play before a captured rearm runs, and V-4's
-forced order, a stale Pause restoring an older deadline after a newer one),
-and F4, the engine's release-source tracking, is B1234.
+action: its `released` action is still `NoteReleased`'s. Version 61 is
+skipped: the parked #1639 build also wrote 61, for other harness behaviour,
+and the readers check a report's `BuildSHA` for its form alone, so no harness
+reader takes a report stating 61 (`TestTheHarnessReadersRefuseVersion61`).
+Beside this version's own line, the guarded files that change are the
+harness's file, its test (`output_dsdtest_parser_test.go`) and the readers'
+test of the skipped version (`internal/player/qualification/version61_test.go`);
+no production file of the player or its sinks changes, nor any byte a DAC is
+given. Older harness evidence is invalid all the same, as at every bump. The
+harness admits version 62 records alone; legacy migration accepts versions 35
+through 62, 61 included, as it accepts every older version (`LegacyVersion`
+remains 35). No hardware check was run. The rest of B1174 is not in it: E and
+C4 are backlog B1233, where three pause-alignment orders stay open (V-3's two,
+a Play before the first alignment Pause and a Play before a captured rearm
+runs, and V-4's forced order, a stale Pause restoring an older deadline after
+a newer one), and F4, the engine's release-source tracking, is B1234.
