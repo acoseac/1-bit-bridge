@@ -597,6 +597,30 @@ var additions = declared{
 			},
 			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd256"), Source: &source{Kind: "retailer", Date: ptr("2026-12-06")}},
 		},
+	}, {
+		// The Questyle M12i (B1301), from its wizard submission of 2026-12-08
+		// (app 2.3 (18), iOS 27.2.1, its port classed as Headphones) by the
+		// iOS procedure's rules, and Questyle's M12i product page read
+		// 2026-12-09: DSD64, DSD128 and DSD256 heard, the lock proxy on 3 of 3
+		// attempts at each at iOS volume 0.55, so DSD256 its legacy ceiling;
+		// DSD512, never attempted, its carrier refused in the PCM sweep, 768 kHz
+		// negotiated; 768 kHz at 32 bits, the maker's figures too; no volume
+		// control of its own, the iOS slider changing its level, so host-synced;
+		// every time null; and the maker's DSD512, which names no transport.
+		ID: "questyle.m12i", Name: "Questyle M12i", Maker: "Questyle", LegacyPatterns: []string{"M12i"},
+		LegacyCeiling: "dsd256", PCM: dacprofile.IOSPCM{MaxRateHz: 768000, BitDepth: 32}, VolumeTopology: "hostSyncedDACGain",
+		NameKeys: nameKeys{PortNames: []string{"M12i Mobile Headphone Amplifier"}, Tokens: []string{"M12i"}, ExcludedTokens: []string{}, Scope: "model"},
+		Evidence: evidence{
+			Heard: []heard{
+				{Rate: "dsd64", Source: source{Kind: "submission", Date: ptr("2026-12-08")}},
+				{Rate: "dsd128", Source: source{Kind: "submission", Date: ptr("2026-12-08")}},
+				{Rate: "dsd256", Source: source{Kind: "submission", Date: ptr("2026-12-08")}},
+			},
+			Failed: []failed{
+				{Rate: "dsd512", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-08")}},
+			},
+			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd512"), Source: &source{Kind: "maker", Date: ptr("2026-12-09")}},
+		},
 	}},
 	// The name iOS reported for each added row's port, verbatim, with a
 	// trailing space and in two other cases: the ZH3's, and the Magic-ARC's;
@@ -610,7 +634,8 @@ var additions = declared{
 	// the BTR15's the same way; the MD3's as the ZH3's are, verbatim, its one
 	// name observed, and with a trailing space, each its row's exact match,
 	// and in two other cases, each its row's by the token; and the Macaron's
-	// as the MD3's are, then its row's name, which holds its token.
+	// as the MD3's are, then its row's name, which holds its token, and the
+	// M12i's as the Macaron's are.
 	names: slices.Concat([]corpusName{
 		{Name: "Fosi Audio ZH3", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
 		{Name: "Fosi Audio ZH3 ", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
@@ -640,6 +665,11 @@ var additions = declared{
 		{Name: "macaron", Live: ptr("ibasso.jrmacaron"), Strict: known("ibasso.jrmacaron", "token")},
 		{Name: "MACARON", Live: ptr("ibasso.jrmacaron"), Strict: known("ibasso.jrmacaron", "token")},
 		{Name: "iBasso Jr. Macaron", Live: ptr("ibasso.jrmacaron"), Strict: known("ibasso.jrmacaron", "token")},
+		{Name: "M12i Mobile Headphone Amplifier", Live: ptr("questyle.m12i"), Strict: known("questyle.m12i", "exact")},
+		{Name: "M12i Mobile Headphone Amplifier ", Live: ptr("questyle.m12i"), Strict: known("questyle.m12i", "exact")},
+		{Name: "m12i mobile headphone amplifier", Live: ptr("questyle.m12i"), Strict: known("questyle.m12i", "token")},
+		{Name: "M12I MOBILE HEADPHONE AMPLIFIER", Live: ptr("questyle.m12i"), Strict: known("questyle.m12i", "token")},
+		{Name: "Questyle M12i", Live: ptr("questyle.m12i"), Strict: known("questyle.m12i", "token")},
 	}),
 	// Fosi Audio's products that take USB audio from a host, as its store
 	// listed them on 2026-11-19, each named as the ZH3 names itself, but the
@@ -649,8 +679,10 @@ var additions = declared{
 	// Kiwi Ears' (kiwiEarsSiblings); then FiiO's (fiioBTRSiblings); then the
 	// iBasso Jr. Macchiato's (B1197), inferred and unobserved: the product
 	// string its firmware carries beside iBasso, as the Macaron's port
-	// reported its own, no unit of it seen. No row may reach one, by either
-	// matcher.
+	// reported its own, no unit of it seen; then Chord's and Mytek's earlier
+	// models (chordEarlierSiblings, mytekEarlierSiblings, B1272); then
+	// Questyle's M12, the model the M12i followed (B1301). No row may reach
+	// one, by either matcher.
 	siblings: slices.Concat(
 		noMatch("Fosi Audio ZD3", "Fosi Audio K7", "Fosi Audio DS1", "Fosi Audio DS2", "Fosi Audio SK02",
 			"Fosi Audio GR40", "Fosi Audio ZH1", "Fosi Audio Q6", "Fosi Audio DS3", "Fosi Audio K5 Pro",
@@ -660,6 +692,9 @@ var additions = declared{
 		kiwiEarsSiblings,
 		fiioBTRSiblings,
 		noMatch("Macchiato"),
+		chordEarlierSiblings,
+		mytekEarlierSiblings,
+		noMatch("M12"),
 	),
 	strictOnly: []strictOnly{{"kiwiears.ad1", "a port name too short for a legacy pattern that leaves its sibling out"}},
 }
@@ -682,6 +717,24 @@ var kiwiEarsSiblings = noMatch("AD1 Pro", "Allegro", "Allegro Mini", "Allegro Na
 // the one whose name a public Linux hardware probe had shown, left them when
 // its row came (B1143). No row may reach one, by either matcher.
 var fiioBTRSiblings = noMatch("FIIO BTR25", "FIIO BTR13", "FIIO BTR7", "FIIO BTR5", "FIIO BTR3K")
+
+// chordEarlierSiblings are Chord's earlier models that take USB audio from a
+// host and have no row of their own (B1272): the Hugo, Hugo TT, Mojo, 2Qute,
+// QuteEX and QuteHD, as chordelectronics.co.uk listed its Legacy range on
+// 2026-12-09, and the DAVE, which it still lists, each named in the shape of
+// the baseline's Mytek siblings, the maker's name and the model's. None of
+// these names has been seen reported: each spelling is inferred from that
+// naming. No row may reach one, by either matcher.
+var chordEarlierSiblings = noMatch("Chord Hugo", "Chord Hugo TT", "Chord Mojo", "Chord 2Qute", "Chord QuteEX", "Chord QuteHD", "Chord DAVE")
+
+// mytekEarlierSiblings are Mytek's earlier DACs that take USB audio from a
+// host and have no row of their own (B1272): the Liberty DAC, the Manhattan
+// DAC and the Stereo192-DSD DAC, as archived pages of mytekdigital.com named
+// them, read on 2026-12-09, each named in the shape of the baseline's four
+// Mytek siblings, Mytek's name and the model's. None of these names has been
+// seen reported: each spelling is inferred from that naming. No row may reach
+// one, by either matcher.
+var mytekEarlierSiblings = noMatch("Mytek Liberty DAC", "Mytek Manhattan DAC", "Mytek Stereo192-DSD DAC")
 
 // ptr is a pointer to v.
 func ptr[T any](v T) *T { return &v }

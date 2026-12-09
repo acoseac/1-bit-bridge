@@ -75,6 +75,9 @@ func updateCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if refuseStrayArgument(fs, "update", stderr) {
+		return 2
+	}
 
 	cfg, cfgPath, raw, err := loadCLIConfigFile(*configPath)
 	if err != nil {

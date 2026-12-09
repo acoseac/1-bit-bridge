@@ -3496,6 +3496,13 @@ func serveCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	// A stray argument is named on stderr either way. --validate-config is a
+	// verification and refuses it as the other four do; plain serve starts as
+	// before, since a running service must not be stopped by a stray word in a
+	// launcher nobody here can see, and its journal or log keeps the two lines.
+	if refuseStrayArgument(fs, "serve", stderr) && *validateConfig {
+		return 2
+	}
 	if *validateConfig {
 		if *initIfMissing {
 			fmt.Fprintf(stderr, "serve: --%s writes nothing, so it takes no --init-if-missing\n", updater.ConfigCheckFlag)

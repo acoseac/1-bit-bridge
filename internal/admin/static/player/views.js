@@ -234,7 +234,7 @@ async function sourceRootedCrumbs(trail, structural) {
 
 export async function renderAlbums(view, ctx) {
   const { params, setToolbar, scopeLabel } = ctx;
-  const sort = params.get("sort") || "recent";
+  const sort = params.get("sort") || keptAlbumSort() || "recent";
   const quality = params.get("quality") || "all";
   const needs = params.get("needs") || "all";
   // artist / genre / composer narrow the grid. filterAlbums has always
@@ -270,6 +270,9 @@ export async function renderAlbums(view, ctx) {
     emptyDetail: emptyGridDetail({ needs, quality, scoped: Object.keys(scope).length > 0 }),
     emptyAction: emptyGridAction({ needs, quality, scoped: Object.keys(scope).length > 0 }),
     filter: true,
+    // The kept sort a place must have been measured under: none where the URL
+    // names the sort, or under Recently Added.
+    variant: params.get("sort") || sort === "recent" ? "" : sort,
   });
 }
 
@@ -354,15 +357,35 @@ function variantBadge(cov) {
   return wrap.childElementCount ? wrap : null;
 }
 
+// The album sorts, in the select's order: its options and the one check of a
+// kept sort. The last sort chosen is kept per browser (B1276) and is the
+// default wherever the URL names none, never written into a URL that named
+// none, so a crumb back to a bare /albums still finds its entry. A choice this
+// document could not store wins over storage while the document lasts.
+const ALBUM_SORTS = [["recent", "Recently Added"], ["artist", "Artist"], ["title", "Title"], ["year", "Year"]];
+const ALBUM_SORT_KEY = "bridge-player-album-sort";
+let unstoredAlbumSort = "";
+
+function keepAlbumSort(v) {
+  try { localStorage.setItem(ALBUM_SORT_KEY, v); } catch { unstoredAlbumSort = v; return; }
+  unstoredAlbumSort = "";
+}
+
+function keptAlbumSort() {
+  if (unstoredAlbumSort) return unstoredAlbumSort;
+  try {
+    const v = localStorage.getItem(ALBUM_SORT_KEY);
+    return ALBUM_SORTS.some(([k]) => k === v) ? v : "";
+  } catch { return ""; }
+}
+
 function albumToolbar(sort, quality, needs) {
   const bar = el("div", { class: "toolbar" });
-  bar.appendChild(select("sort", sort, [
-    ["recent", "Recently Added"], ["artist", "Artist"], ["title", "Title"], ["year", "Year"],
-  ]));
+  bar.appendChild(select("sort", sort, ALBUM_SORTS));
   bar.appendChild(select("quality", quality, [
     ["all", "All Qualities"], ["dsd", "Any DSD"], ["dsd64", "DSD64"], ["dsd128", "DSD128"],
-    ["dsd256Plus", "DSD256+"], ["hiresPCM", "Hi-Res PCM"], ["cdQuality", "CD Quality"],
-    ["lossy", "Lossy"],
+    ["dsd256Plus", "DSD256+"], ["anyPCM", "Any PCM"], ["hiresPCM", "Hi-Res PCM"],
+    ["cdQuality", "CD Quality"], ["lossy", "Lossy"],
   ]));
   // "Needs" is the question the Inspector's folder tree existed to
   // answer, asked of the library instead of a directory.
@@ -383,6 +406,8 @@ function select(name, value, options) {
     s.appendChild(o);
   }
   s.addEventListener("change", () => {
+    // A sort chosen is kept per browser too (B1276).
+    if (name === "sort") keepAlbumSort(s.value);
     // Mutating the CURRENT url preserves any axis filter already on it,
     // so changing sort inside a genre does not silently widen the view
     // back to the whole library.
@@ -1575,12 +1600,14 @@ function setAxisTitle(label) {
  * below it are drawn again. `whole` is a list its endpoint answers at once
  * from its first row, whatever the offset asked (Playlists, Smart Mixes):
  * its window always starts there, and its place's row is found by its id.
+ * `variant` is what the list is drawn under that its URL does not say (the
+ * albums' kept sort, B1276): its place restores only under the same.
  */
 async function renderPagedList(view, ctx, opts) {
   const { gen } = ctx;
   const { fetchPage, pick, make, containerClass = "rows",
     emptyTitle, emptyDetail, emptyAction = null,
-    countNoun = "", label = "", banner = null, filter = false, whole = false } = opts;
+    countNoun = "", label = "", banner = null, filter = false, whole = false, variant = "" } = opts;
   const at = gen();
   const key = history.state?.key;
   let href = location.pathname + location.search;
@@ -1687,7 +1714,7 @@ async function renderPagedList(view, ctx, opts) {
       else lo = m + 1;
     }
     return { href, start, anchor: start + lo, anchorId: ids[lo] ?? null,
-      delta: rows[lo] ? rows[lo].getBoundingClientRect().top - edge : 0, snapshotAt };
+      delta: rows[lo] ? rows[lo].getBoundingClientRect().top - edge : 0, snapshotAt, variant };
   };
 
   // A fresh window's count line, rail and rows, below the head. The banner
@@ -1870,7 +1897,8 @@ async function renderPagedList(view, ctx, opts) {
 
   ctx.listing?.(measure);
   const saved = history.state?.place;
-  const place = saved?.href === href && [saved.start, saved.anchor, saved.delta].every(Number.isFinite) ? saved : null;
+  const place = saved?.href === href && (saved.variant || "") === variant &&
+    [saved.start, saved.anchor, saved.delta].every(Number.isFinite) ? saved : null;
   // Up to 1,000 rows of a window are restored; past them it starts again at
   // the page that holds the place's row. A whole list starts at its first
   // row, whatever start its place names.

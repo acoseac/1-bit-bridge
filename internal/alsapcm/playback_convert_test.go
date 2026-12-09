@@ -917,58 +917,326 @@ func TestDeletingOrReplacingAPreparedConvertedSuccessor(t *testing.T) {
 	}
 }
 
-// TestADeletionAtAJoinBehindAHangingReadStopsAtTheEnginesDeadline (B728 B11
-// round 2; backlog B768, named and not built): a, then b, which
-// dsdconv.Continuous joins to a, b's first bits in a's join window. Past the
-// window the producer converts b and is held in a read of b's content that
-// does not return (a file on a mount that hangs, which no context ends; a
-// cut's wcancel ends a Write alone), none of b's frames returned yet.
-// Deleting b asks the backend to take b back through the window (the
-// engine's Prepare, which replaces a successor with nothing submitted, here;
-// its Cut once a frame is), which the producer alone does, between two of its
-// steps, so the call waits on the read: it ends at its deadline and the
-// engine releases the session, so playback stops (backend_timeout) where the
-// deletion would have skipped b. Nothing waits past the engine's deadlines:
-// Delete answers, the release is unconfirmed past its own while the producer
-// is in the read, the release closing nothing under it, and once the read
-// returns the producer leaves and the release is acknowledged, late, every
-// content closed.
-func TestADeletionAtAJoinBehindAHangingReadStopsAtTheEnginesDeadline(t *testing.T) {
-	d := newConvRig(t)
-	a, b := track(playbacktest.DSD64, 0.25, noise(1)), track(playbacktest.DSD64, 3, noise(2))
-	d.files.add("a", a)
-	d.files.add("b", b)
-	// b's open reads its first block group, the 8192 bytes after the DSF's
-	// 92-byte header; the producer's next read of b hangs.
-	parked, unpark := d.files.stall("b", 92+2*4096)
+// stalledAtJoin queues a (0.25 s), b (3 s) and c (0.25 s) on d, DSD64, which
+// dsdconv.Continuous joins, b's reads past byte at held inside their ReadAt as
+// a file's on a mount that hangs are (files.stall), and plays. Once the
+// producer's read of b parks, past a's join window, which b's first bits went
+// into (and, for a cut, once the engine has b's Submitted, which it shows by
+// preparing what follows b: the rig notes Submitted before the engine has
+// it), it deletes b and requires the engine's call that took b back to be of
+// kind and to have taken it: one that could not fails the test with the
+// engine's stop, which can come after the rig notes the call (backlog B768).
+// It returns the queue's IDs and what lets the held read return.
+func stalledAtJoin(t *testing.T, d *dsdRig, at int64, kind string) ([]uint32, func()) {
+	t.Helper()
+	d.files.add("a", track(playbacktest.DSD64, 0.25, noise(1)))
+	d.files.add("b", track(playbacktest.DSD64, 3, noise(2)))
+	d.files.add("c", track(playbacktest.DSD64, 0.25, noise(3)))
+	parked, unpark := d.files.stall("b", at)
 	t.Cleanup(unpark)
-	ids := d.insert("a", "b")
+	ids := d.insert("a", "b", "c")
 	d.play()
-	// b opened: the read that hangs is the producer's, converting b past
-	// a's window, with none of b's own frames returned yet.
-	d.preparedOcc(ids[1])
-	receiveIn(t, parked, "the producer's read of b past its first block group to hang")
+	ob := d.occurrenceOf(ids[1])
+	if kind == "cut" {
+		d.waitCall("the engine's Prepare after b", func(c call) bool { return c.kind == "prepare" && c.after == ob })
+	}
+	receiveIn(t, parked, "the producer's read of b to park")
 	if err := d.eng.Delete(bg, ids[1]); err != nil {
-		t.Fatalf("delete: %v", err)
+		t.Fatalf("delete b: %v", err)
 	}
-	s := d.waitSnap("the session released past the cut's deadline, its release unconfirmed", func(s *engine.Snapshot) bool {
-		_, unconfirmed := s.ReleaseUnconfirmed()
-		return s.State() == engine.Stopped && s.LastStop().Reason != "" && unconfirmed
+	oa := d.firstOcc()
+	c := d.waitCall("the engine's call that took b back", func(c call) bool {
+		return (c.kind == "cut" && c.from == ob) || (c.kind == "prepare" && c.after == oa && (c.next == nil || c.next.ID != ob))
 	})
-	if got := s.LastStop(); got.Reason != engine.ReasonTimeout {
-		t.Errorf("playback stopped for %s (%s), want %s", got.Reason, got.Detail, engine.ReasonTimeout)
+	if c.kind != kind {
+		t.Fatalf("the engine took b back with a %s, want a %s", c.kind, kind)
 	}
-	if d.files.closedUnderARead("b") {
-		t.Fatal("the release closed b's content while the producer was in a read of it")
+	if c.err != nil || (kind == "cut" && !c.ok) {
+		s := d.waitEnded()
+		t.Fatalf("the engine's %s could not take b back (ok %v, %v): playback stopped for %s (%s)", c.kind, c.ok, c.err, s.LastStop().Reason, s.LastStop().Detail)
+	}
+	return ids, unpark
+}
+
+// waitClosed waits for a content of ref to be closed.
+func (f *files) waitClosed(t *testing.T, ref string) {
+	t.Helper()
+	waitOn(t, ref+"'s content to be closed", func() <-chan struct{} {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.changed
+	}, func() bool { return f.isClosed(ref) })
+}
+
+// TestADeletionAtAJoinPastAStalledReadSkipsTheEntry (backlog B768): b, its
+// first bits in a's join window, is deleted while the producer's read of it is
+// held (stalledAtJoin): with none of its frames submitted, by the engine's
+// Prepare; with its first chunk in the sink, by its Cut. The cut's request ends
+// the converter's read and leaves the source's read in flight, so the call takes
+// b back in time and playback goes on: the DAC is given a, its window computed
+// again for c, then c, in one open; b's content is closed once its read has
+// returned, never under it.
+func TestADeletionAtAJoinPastAStalledReadSkipsTheEntry(t *testing.T) {
+	for _, k := range []struct {
+		name string
+		at   int64
+		kind string
+	}{
+		// b's open reads its first block group, the 8192 bytes after the DSF's
+		// 92-byte header; the producer's next read of b, its first ReadFrames',
+		// is held.
+		{"none of b's frames submitted", 92 + 2*4096, "prepare"},
+		// b's first ReadFrames, 4096 frames, takes 8192 bytes a channel and the
+		// filter's reach past them: held three block groups in, its frames are in
+		// the sink first; held at 92+4*4096 they would not be.
+		{"b's own frames in the sink", 92 + 6*4096, "cut"},
+	} {
+		t.Run(k.name, func(t *testing.T) {
+			d := newConvRig(t)
+			_, unpark := stalledAtJoin(t, d, k.at, k.kind)
+			if s := d.eng.Snapshot(); s.State() == engine.Stopped {
+				t.Fatalf("playback stopped for %s (%s) once b was taken back", s.LastStop().Reason, s.LastStop().Detail)
+			}
+			if d.files.isClosed("b") || d.files.closedUnderARead("b") {
+				t.Fatalf("b's content was closed (under its read: %v) while the read was held", d.files.closedUnderARead("b"))
+			}
+			d.k.Free()
+			d.waitStopped(engine.ReasonEndOfQueue)
+			a, c := track(playbacktest.DSD64, 0.25, noise(1)), track(playbacktest.DSD64, 0.25, noise(3))
+			same(t, "the DAC was given", unpack(t, d.k.Heard(), format.S243LE, 24), chained(t, convPlan, a, c))
+			if v := d.k.View(); v.Opens != 1 {
+				t.Errorf("%d opens: a cut in time needs no reopen", v.Opens)
+			}
+			unpark()
+			d.files.waitClosed(t, "b")
+			if d.files.closedUnderARead("b") {
+				t.Error("b's content was closed under its read")
+			}
+		})
+	}
+}
+
+// TestAStopAfterACutPastAStalledReadWaitsForThatRead (backlog B768): b taken
+// back past its held read as TestADeletionAtAJoinPastAStalledReadSkipsTheEntry's
+// first case takes it, then a Stop with the read still held: the release joins
+// the goroutine the read runs on, so it is unconfirmed past its deadline and
+// closes nothing under the read; once the read returns, b's source is closed and
+// the release acknowledged, late, every content closed.
+func TestAStopAfterACutPastAStalledReadWaitsForThatRead(t *testing.T) {
+	d := newConvRig(t)
+	ids, unpark := stalledAtJoin(t, d, 92+2*4096, "prepare")
+	d.preparedOcc(ids[2])
+	if err := d.eng.Stop(bg); err != nil {
+		t.Fatal(err)
+	}
+	s := d.waitSnap("the release past its deadline, or a's content closed", func(s *engine.Snapshot) bool {
+		_, unconfirmed := s.ReleaseUnconfirmed()
+		return unconfirmed || d.files.isClosed("a")
+	})
+	if _, unconfirmed := s.ReleaseUnconfirmed(); !unconfirmed || d.files.isClosed("b") {
+		t.Fatalf("with b's read held: the release unconfirmed %v, b's content closed %v; want the release waiting for the read", unconfirmed, d.files.isClosed("b"))
 	}
 	unpark()
 	d.waitSnap("the late acknowledgement", func(s *engine.Snapshot) bool {
 		_, unconfirmed := s.ReleaseUnconfirmed()
 		return !unconfirmed
 	})
-	if !d.files.isClosed("a") || !d.files.isClosed("b") || d.files.closedUnderARead("b") {
-		t.Errorf("a's content closed %v, b's %v (under a read %v): want both closed once the producer left its read",
-			d.files.isClosed("a"), d.files.isClosed("b"), d.files.closedUnderARead("b"))
+	for _, ref := range []string{"a", "b", "c"} {
+		if !d.files.isClosed(ref) {
+			t.Errorf("%s's content was not closed once the read returned", ref)
+		}
+	}
+	if d.files.closedUnderARead("b") {
+		t.Error("b's content was closed under its read")
+	}
+}
+
+// TestALateCutPastAStalledReadPlaysTheReadWhole (backlog B768): a, then b (1 s),
+// joined, b's first chunk in the sink and the producer's next read of b held,
+// the kernel holding a's end, its window and b's start: the deletion's Cut is
+// late and answers false, nothing dropped. Its request ended the converter's
+// read, the source's read left in flight, whose bits are the next ones the
+// converter takes, whole: the DAC is given a and b as one chain through b's
+// first 0.25 s, from its 12,288th byte a channel too. The engine stops once b
+// is heard (removed_entry_audible), its release held short of the backend while
+// the DAC plays on. The engine's taking of that release fences the producer's
+// writes (engine.StartRequest.Released), so b is all in the sink, its content
+// closed at its end, before the DAC plays past a.
+func TestALateCutPastAStalledReadPlaysTheReadWhole(t *testing.T) {
+	d := newConvRig(t)
+	a, b := track(playbacktest.DSD64, 0.25, noise(1)), track(playbacktest.DSD64, 1, noise(2))
+	d.files.add("a", a)
+	d.files.add("b", b)
+	parked, unpark := d.files.stall("b", 92+6*4096)
+	t.Cleanup(unpark)
+	ids := d.insert("a", "b")
+	d.play()
+	ob := d.occurrenceOf(ids[1])
+	d.waitEvents("b's first frames in the sink", func(evs []event) bool { return count(evs, "submitted", ob) > 0 })
+	d.k.Await(t, "the writer to fill the hardware buffer and wait on the DAC", runningAndWaiting)
+	// 60 ms played of a's 250: the kernel's buffer, 200 ms, holds a's end, its
+	// window's frames and b's start.
+	d.k.Play(t, 60*time.Millisecond)
+	receiveIn(t, parked, "the producer's read of b to park")
+	held, letGo := d.rec.holdNextRelease()
+	t.Cleanup(letGo)
+	if err := d.eng.Delete(bg, ids[1]); err != nil {
+		t.Fatalf("delete b: %v", err)
+	}
+	c := d.waitCall("b's cut", func(c call) bool { return c.kind == "cut" && c.from == ob })
+	if c.err != nil {
+		s := d.waitEnded()
+		t.Fatalf("b's cut: %v; playback stopped for %s (%s)", c.err, s.LastStop().Reason, s.LastStop().Detail)
+	}
+	if c.ok || d.files.isClosed("b") {
+		t.Fatalf("b's cut answered %v, b's content closed %v, once the kernel had a's window: want it refused, nothing dropped", c.ok, d.files.isClosed("b"))
+	}
+	unpark()
+	d.files.waitClosed(t, "b")
+	d.k.Free()
+	receiveIn(t, held, "the engine's release once b was heard")
+	// 2*fa samples are a's frames and b's first 44,100, fa frames.
+	fa := 2 * int(0.25*float64(playbacktest.DSD64)) / 16
+	d.k.Await(t, "the DAC given a and b's first 0.25 s", func(v alsapcm.KernelView) bool { return v.Consumed >= uint64(fa) })
+	got := unpack(t, d.k.Heard(), format.S243LE, 24)
+	if len(got) < 2*fa {
+		t.Fatalf("the DAC was given %d samples, want at least a's and b's first 0.25 s, %d", len(got), 2*fa)
+	}
+	same(t, "the DAC was given", got[:2*fa], chained(t, convPlan, a, b)[:2*fa])
+	letGo()
+	d.tickUntilStopped(engine.ReasonRemovedAudible)
+}
+
+// cancellingSource is a DSD source that answers context.Canceled, its context
+// live, at every read past after bytes a channel: a source's own error, never a
+// cut's. The first two such reads close first and second.
+type cancellingSource struct {
+	decode.DSDDecoder
+	after, read   int64
+	reads         atomic.Int32
+	first, second chan struct{}
+}
+
+func (c *cancellingSource) ReadDSD(ctx context.Context, dst [][]byte) (int, error) {
+	if c.read < c.after {
+		n, err := c.DSDDecoder.ReadDSD(ctx, dst)
+		c.read += int64(n)
+		return n, err
+	}
+	switch c.reads.Add(1) {
+	case 1:
+		close(c.first)
+	case 2:
+		close(c.second)
+	}
+	return 0, context.Canceled
+}
+
+// TestAConvertedSourceAnsweringCancelledWithNoCutFailsItsDecode (backlog
+// B768): a converted occurrence's source that answers context.Canceled with its
+// context live, nothing cut, fails the decode as a source's error does: the
+// producer plays out what was decoded, then the session faults decode_failed.
+// The producer takes a read up again only when the context it handed the
+// converter has ended, a cut's, which a source's own context.Canceled is not:
+// the source is read past it no more.
+func TestAConvertedSourceAnsweringCancelledWithNoCutFailsItsDecode(t *testing.T) {
+	src := &cancellingSource{after: 64 << 10, first: make(chan struct{}), second: make(chan struct{})}
+	d := newConvRig(t, func(o *rigOptions) {
+		if o.seams == nil {
+			o.seams = &playback.Seams{}
+		}
+		o.seams.DSDSource = func(_ engine.Reference, s decode.DSDDecoder) decode.DSDDecoder {
+			src.DSDDecoder = s
+			return src
+		}
+	})
+	d.files.add("a", track(playbacktest.DSD64, 2, noise(1)))
+	ids := d.insert("a")
+	d.play()
+	receiveIn(t, src.first, "the source's first read past its count")
+	d.k.Free()
+	timer := time.NewTimer(alsapcm.Watchdog())
+	defer timer.Stop()
+	for {
+		changed := d.eng.Changed()
+		if s := d.eng.Snapshot(); s.State() == engine.Stopped && s.LastStop().Reason != "" {
+			break
+		}
+		select {
+		case <-changed:
+		case <-src.second:
+			t.Fatal("the source was read again past its own context.Canceled, taken for a cut's")
+		case <-timer.C:
+			alsapcm.LogGoroutines(t)
+			t.Fatalf("waited %v for playback to stop", alsapcm.Watchdog())
+		}
+	}
+	s := d.waitStopped(engine.ReasonFault)
+	if fs := s.Faults(); len(fs) != 1 || fs[0].Reason != engine.ReasonDecodeFailed || fs[0].Entry != ids[0] {
+		t.Fatalf("faults %+v; want one decode failure of entry %d", fs, ids[0])
+	}
+}
+
+// TestACutWhoseReadIsParkedKeepsItsSlotUntilItCloses (backlog B768): a session
+// whose engine allows three outstanding occurrences (OccurrenceLimit), where a
+// DSD open charges a slot (native.go's PromoteNative) and a slot goes once the
+// engine and the backend have both let go of it. b is taken back past its held
+// read as in TestADeletionAtAJoinPastAStalledReadSkipsTheEntry's first case, and
+// c's open takes the third slot, a holding its own and b's held read b's. Once c
+// is heard a and b retire: a's slot goes, b's stays while its source's close
+// waits for the read. So d, added after c, takes the third, and e, which the
+// engine names once d's first frames are in the sink, is refused for the budget,
+// b's content still open; once the read returns, b's content is closed.
+func TestACutWhoseReadIsParkedKeepsItsSlotUntilItCloses(t *testing.T) {
+	// The producer is held at c's window point, the second one a converted
+	// occurrence of the session reaches (a's is the first), until e is added: d
+	// is prepared before c's window could end with nothing after it, which would
+	// play the session out. The DAC is stepped, never free: c stays the one heard.
+	var holds atomic.Int32
+	cHeld, cGo := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	letC := func() { once.Do(func() { close(cGo) }) }
+	d := newConvRig(t, func(o *rigOptions) {
+		o.occurrenceLimit = 3
+		if o.seams == nil {
+			o.seams = &playback.Seams{}
+		}
+		o.seams.Converting = func(step string, _ engine.OccurrenceID) {
+			if step == "holding" && holds.Add(1) == 2 {
+				close(cHeld)
+				<-cGo
+			}
+		}
+	})
+	t.Cleanup(letC)
+	ids, unpark := stalledAtJoin(t, d, 92+2*4096, "prepare")
+	oc := d.preparedOcc(ids[2])
+	receiveIn(t, cHeld, "the producer at c's window point")
+	d.k.Await(t, "the writer to fill the hardware buffer and wait on the DAC", runningAndWaiting)
+	// 300 ms played: a's 250 and c's first 50, short of c's window, which waits.
+	d.k.Play(t, 300*time.Millisecond)
+	d.tick()
+	heard := func(s *engine.Snapshot) bool { h, ok := s.Audible(); return ok && h.Occurrence == oc }
+	d.waitSnap("c heard, a let go of", heard)
+	d.files.add("d", track(playbacktest.DSD64, 3, noise(4)))
+	d.files.add("e", track(playbacktest.DSD64, 0.25, noise(5)))
+	d.preparedOcc(d.insert("d")[0])
+	ie := d.insert("e")[0]
+	letC()
+	oe := d.occurrenceOf(ie)
+	// The backend refuses e at its open, before any of it plays, so the engine
+	// skips it, the session going on.
+	evs := d.waitEvents("e prepared or refused", func(evs []event) bool { return count(evs, "prepared", oe)+count(evs, "refused", oe) > 0 })
+	if i := slices.IndexFunc(evs, func(e event) bool { return e.kind == "refused" && e.o == oe }); i < 0 || evs[i].why.Reason != "occurrence_budget_exceeded" {
+		t.Fatalf("e: %s; want it refused for the budget while b's read holds its slot", kinds(evs))
+	}
+	if s := d.eng.Snapshot(); !heard(s) || d.files.isClosed("b") {
+		t.Fatalf("c heard %v, b's content closed %v: want c the one heard and b open while its read is held", heard(s), d.files.isClosed("b"))
+	}
+	unpark()
+	d.files.waitClosed(t, "b")
+	if d.files.closedUnderARead("b") {
+		t.Error("b's content was closed under its read")
 	}
 }
 
