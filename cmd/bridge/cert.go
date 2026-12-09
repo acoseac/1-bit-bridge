@@ -60,6 +60,9 @@ func certInfoCmd(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if refuseStrayArgument(fs, "cert info", stderr) {
+		return 2
+	}
 	cfg, _, err := loadCLIConfig(*configPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "config load failed: %v\n", err)
@@ -155,6 +158,9 @@ func certRotateCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 	autoYes := fs.Bool("yes", false, "skip the interactive confirmation prompt")
 	fs.BoolVar(autoYes, "y", *autoYes, "alias for --yes")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if refuseStrayArgument(fs, "cert rotate", stderr) {
 		return 2
 	}
 	cfg, cfgPath, err := loadCLIConfig(*configPath)
