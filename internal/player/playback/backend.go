@@ -130,7 +130,7 @@ type Seams struct {
 	// in place of the DSD source its open made (B728 B11): a test's wrapper
 	// of src, for ref's content. It runs under the session's lock, in the
 	// step that ends the open, and must return at once; the source it
-	// returns is read on the producer's goroutine, with the session's life.
+	// returns is read on a goroutine the session joins, with its life (B768).
 	DSDSource func(ref engine.Reference, src decode.DSDDecoder) decode.DSDDecoder
 	// Converting runs with no lock held at four steps of a converted
 	// occurrence's join (B728 B11). On the producer's goroutine, where it may
