@@ -679,6 +679,9 @@ func parseVariantFilter(v string) (func(albumCoverage) bool, error) {
 // parseQualityFilter maps the query token to a predicate. "" and "all"
 // mean no filter. "dsd" is the bridge-only any-DSD value that makes the
 // rate-less DSD rows selectable; the seven others mirror iOS exactly.
+// "anyPCM", the app's raw value, is an album with a track of known PCM
+// (Album.AnyPCM): it overlaps "dsd" on a mixed album and is not its
+// complement, since an album whose tracks name no codec is under neither.
 func parseQualityFilter(v string) (func(librarycat.Album) bool, error) {
 	switch v {
 	case "", "all":
@@ -692,6 +695,8 @@ func parseQualityFilter(v string) (func(librarycat.Album) bool, error) {
 			}
 			return false
 		}, nil
+	case "anyPCM":
+		return func(a librarycat.Album) bool { return a.AnyPCM }, nil
 	}
 	for b := librarycat.QualityUnknown; b <= librarycat.QualityDSDUnknownRate; b++ {
 		if b.String() == v {
