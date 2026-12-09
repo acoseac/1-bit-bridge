@@ -353,12 +353,25 @@ func TestANativeStartReportsItsDetailsBeforeItAnswers(t *testing.T) {
 // fail the Start with an error that is no refusal, so the engine skips no
 // entry: nothing opens the device, no converter is made, and the content is
 // closed. A start of converted DSD at 0 with no mark still plays, and so does
-// PCM at 0 under its own mark.
+// PCM at 0 under its own mark. Under a seek's mark, whatever else refuses
+// the content fails the Start the same way, its reason and detail in the
+// error (B1275 round 4): a decoder's refusal, no bytes, at 0 a header with
+// no frames or without the one frame it declares, DSD the policy does not
+// play, the file gone, and a transport the DAC does not take, whose offered
+// opens are each closed unwritten.
 func TestANativeFromTheContentCannotTakeFailsTheStart(t *testing.T) {
 	const rate = playbacktest.DSD64
 	native, convert := playbacktest.ChoiceState(dsdstate.ModeNative), playbacktest.ChoiceState(dsdstate.ModeConvert)
 	a, n := dsd(rate, 0.5), int64(rate/2)
 	pcm := wav(44100, 16, pattern(1, 44100, 16))
+	// The reason and detail each new row's error keeps (B1275 round 4).
+	words := map[string]string{
+		"a continuation the decoder refuses":                         "unsupported_layout: sample rate 1411200 Hz is not supported",
+		"a continuation of no bytes":                                 "no_audio_frames: the content is 0 bytes",
+		"a continuation with no frames, at 0":                        "no_audio_frames: the decoder found no audio frames",
+		"a continuation without the frame its header declares, at 0": "truncated_or_corrupt: WAVE data ends before declared frame count",
+		"a continuation the policy does not play":                    "dsd_off_by_choice: DSD is off by the DAC's choice or the bridge's default",
+	}
 	for _, c := range []struct {
 		name string
 		st   dsdstate.State
@@ -379,6 +392,11 @@ func TestANativeFromTheContentCannotTakeFailsTheStart(t *testing.T) {
 		{"a PCM mark of another rate", native, pcm, 800, engine.SeekMark{Kind: engine.KindPCM, RateHz: 48000}, false},
 		{"a PCM mark of another rate, at 0", native, pcm, 0, engine.SeekMark{Kind: engine.KindPCM, RateHz: 48000}, false},
 		{"PCM replaced by PCM at a rate the backend does not open", native, wav(4000, 16, pattern(1, 4000, 16)), 800, engine.SeekMark{Kind: engine.KindPCM, RateHz: 44100}, false},
+		{"a continuation the decoder refuses", native, wav(1411200, 16, pattern(1, 1000, 16)), 800, engine.SeekMark{Kind: engine.KindPCM, RateHz: 44100}, false},
+		{"a continuation of no bytes", native, nil, 800, engine.SeekMark{Kind: engine.KindPCM, RateHz: 44100}, false},
+		{"a continuation with no frames, at 0", native, wav(44100, 16, nil), 0, engine.SeekMark{Kind: engine.KindPCM, RateHz: 44100}, false},
+		{"a continuation without the frame its header declares, at 0", native, wavFormat(1, 44100, 16, 1, nil), 0, engine.SeekMark{Kind: engine.KindPCM, RateHz: 44100}, false},
+		{"a continuation the policy does not play", playbacktest.ChoiceState(dsdstate.ModeOff), a, 800, dsdMark(rate), false},
 		{"an unmarked From the set converts", convert, a, 800, engine.SeekMark{}, false},
 		{"a continuation the set converts at the open", convert, a, 800, dsdMark(rate), false},
 		{"a continuation the set converts at the open, at 0", convert, a, 0, dsdMark(rate), false},
@@ -417,6 +435,10 @@ func TestANativeFromTheContentCannotTakeFailsTheStart(t *testing.T) {
 			if err == nil || errors.As(err, &u) {
 				t.Fatalf("a start from %d under %+v: %v, want a failure that is no refusal", c.from, c.mark, err)
 			}
+			t.Logf("a start from %d under %+v: %v", c.from, c.mark, err)
+			if w := words[c.name]; w != "" && !bytes.Contains([]byte(err.Error()), []byte(w)) {
+				t.Errorf("a start from %d under %+v: %v, want its words %q", c.from, c.mark, err, w)
+			}
 			if v := d.k.View(); v.Opens != 0 {
 				t.Errorf("the start opened the device %d times", v.Opens)
 			}
@@ -426,6 +448,54 @@ func TestANativeFromTheContentCannotTakeFailsTheStart(t *testing.T) {
 			d.files.allClosed(t)
 		})
 	}
+	t.Run("a continuation whose file is gone", func(t *testing.T) {
+		d := newDSDDirect(t, native, nil)
+		d.files.fail["x"] = errors.New("the file is gone")
+		err := d.startAt("x", 800, dsdMark(rate))
+		d.release(1)
+		var u *engine.Unplayable
+		if err == nil || errors.As(err, &u) {
+			t.Fatalf("a start from 800 under %+v with its file gone: %v, want a failure that is no refusal", dsdMark(rate), err)
+		}
+		t.Logf("a start from 800 with its file gone: %v", err)
+		if w := "missing_file: the file is gone"; !bytes.Contains([]byte(err.Error()), []byte(w)) {
+			t.Errorf("a start from 800 with its file gone: %v, want its words %q", err, w)
+		}
+		if v := d.k.View(); v.Opens != 0 {
+			t.Errorf("the start opened the device %d times", v.Opens)
+		}
+		d.files.allClosed(t)
+	})
+	t.Run("a continuation the DAC takes in no packing", func(t *testing.T) {
+		n := 0
+		for _, c := range refusals(t) {
+			if c.want != playback.ReasonTransport {
+				continue
+			}
+			n++
+			d := newDSDDirect(t, native, nil)
+			d.k.Formats(c.formats...)
+			d.files.add("x", c.data)
+			err := d.startAt("x", 800, engine.SeekMark{Kind: engine.KindPCM, RateHz: 48000})
+			d.release(1)
+			var u *engine.Unplayable
+			if err == nil || errors.As(err, &u) {
+				t.Fatalf("%s, from 800 under a mark of PCM at 48000 Hz: %v, want a failure that is no refusal", c.name, err)
+			}
+			t.Logf("%s, from 800 under a mark of PCM at 48000 Hz: %v", c.name, err)
+			if w := "transport_not_supported: the DAC takes 24-bit PCM at 48000 Hz in none of "; !bytes.Contains([]byte(err.Error()), []byte(w)) {
+				t.Errorf("%s: %v, want its words %q", c.name, err, w)
+			}
+			if v := d.k.View(); v.Writes != 0 || v.GivenBytes != 0 {
+				t.Errorf("%s: %d writes, %d bytes given; want nothing written", c.name, v.Writes, v.GivenBytes)
+			}
+			d.files.allClosed(t)
+			d.k.CheckClosedEach(t)
+		}
+		if n != 1 {
+			t.Fatalf("refusals holds %d transports the DAC does not take, want 1", n)
+		}
+	})
 	t.Run("an ordinary converted start at 0", func(t *testing.T) {
 		var converters atomic.Int32
 		d := newDSDDirect(t, convert, &playback.Seams{DSDSource: func(_ engine.Reference, src decode.DSDDecoder) decode.DSDDecoder {
