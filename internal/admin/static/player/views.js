@@ -359,9 +359,9 @@ function variantBadge(cov) {
 
 // The album sorts, in the select's order: its options and the one check of a
 // kept sort. The last sort chosen is kept per browser (B1276) and is the
-// default wherever the URL names none; it is never written into a URL, so a
-// crumb back to a bare /albums still finds its entry. A choice this document
-// could not store is newer than whatever storage holds, and wins while it lives.
+// default wherever the URL names none, never written into a URL that named
+// none, so a crumb back to a bare /albums still finds its entry. A choice this
+// document could not store wins over storage while the document lasts.
 const ALBUM_SORTS = [["recent", "Recently Added"], ["artist", "Artist"], ["title", "Title"], ["year", "Year"]];
 const ALBUM_SORT_KEY = "bridge-player-album-sort";
 let unstoredAlbumSort = "";

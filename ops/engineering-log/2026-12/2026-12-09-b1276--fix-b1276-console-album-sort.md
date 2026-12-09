@@ -34,9 +34,9 @@ where the list it left was a bare entry.
   entry, and Back: the href matched, and the place's offset would have been restored into a list in another order. A
   place an older build saved names none and restores only under Recently Added, where every bare `/albums` was
   drawn. Every other list's place is as it was.
-- A choice storage refused (a private window, storage switched off) is kept for the document's life, and is newer
-  than whatever storage still holds: with the write refused and reads working, the stale stored value does not come
-  back.
+- A choice storage refused (site data blocked, or a browser whose private mode refuses storage) is kept for the
+  document's life, and is newer than whatever storage still holds: with the write refused and reads working, the
+  stale stored value does not come back.
 - The quality and "needs" selects reset the same way (their default is the URL's alone); they are left as they are.
 
 ### The page model
