@@ -292,22 +292,23 @@ restore that did not end. Once restore has begun to write, it runs to its
 end.
 
 Of the snapshot's files, a restore replaces each one its manifest lists, and
-no other: `bridge.db`; `tokens.json`, `adminauth.json` and
-`atlas-harvest.json` in the data directory; `bridge.yaml`, over the
+no other: `bridge.db`; `tokens.json`, `adminauth.json`, `atlas-harvest.json`
+and `player-dsd.json` in the data directory; `bridge.yaml`, over the
 configuration file `bridge restore` read as it started; the TLS pair, at the
 paths that file names, or as `server.crt` and `server.key` in the data
-directory where it names none, whatever the snapshot's `bridge.yaml` names;
+directory where it names none;
 and the player's identity and floor (below). The console account is written
 signed out, ending every console session, and `player-dsd.json` without what
-the snapshot's box observed (as it is, where it does not decode). A file the
-snapshot does not hold leaves its target as it is. Restore also writes or
-removes files no snapshot holds: the install marker (next);
+the snapshot's box observed (as the snapshot holds it, where it does not
+decode). A file the snapshot does not hold leaves its target as it is, but
+for the floor (below). Restore also writes or removes files no snapshot
+holds, among them: the install marker (next);
 `player-initialized`, beside a restored floor and to complete a discard seal
 the box left incomplete, whether or not the snapshot holds an identity; and
 `player-queue.json`, removed for a restored identity not the box's (below).
 
-Restore makes its checks before it writes anything: a refusal there restored
-nothing. Its writes come in this order: where it replaces `bridge.db`, the
+Restore makes most checks before it writes anything: a refusal there restored
+nothing. Its writes include, in this order: where it replaces `bridge.db`, the
 install marker, which records the restore while an update is on probation
 and this version is not the one it replaced (above), or is removed where it
 cannot be read; the player's seal, floor, queue and identity, and
@@ -322,14 +323,13 @@ restored before them, and when to run the same restore again.
 
 At `bridge.db`, the snapshot's database is already staged whole beside it.
 Restore removes `bridge.db-wal` and `bridge.db-shm`, then moves the staged
-database into place. If a removal fails, restore stops there, and
-`bridge.db-wal` may already be gone. If the move fails, the old `bridge.db`,
-where there was one, stays without those two files, and the changes the
-bridge had not yet folded into it are lost.
+database into place. If a removal or the move fails, restore stops there:
+`bridge.db-wal` may already be gone, and with it the changes the bridge had
+not yet folded into the old `bridge.db`, which stays where there was one.
 
 Restore keeps no copy of a file it replaces or removes. Where the old state
-matters, copy it first, with the bridge stopped and every command that opens
-the database ended (above), so nothing writes the files meanwhile:
+matters, copy it first, with the bridge stopped and no `bridge` command
+running, so nothing writes the files meanwhile:
 `bridge.db` with any `bridge.db-wal`, `bridge.db-shm` and
 `bridge.db-journal` beside it, as one set; and the other files above
 wherever they are kept, `bridge.yaml` included, with `player-uuid`,
@@ -345,7 +345,7 @@ file, and the install marker and the player's files as
 `.update-state-*.json`, `.player-uuid-*`, `.player-ids-*.tmp`,
 `.player-marker-*.tmp` and `.player-dsd-*.tmp` files in the data directory.
 A killed restore can leave these, and a stopped one can return while a read
-of the snapshot still writes a stage, which its error names. Remove such a
+of the snapshot still writes a stage, which its error may name. Remove such a
 file only once the `bridge restore` that made it has ended, with the bridge
 stopped and no `bridge` command running, and only in the folders restore
 stages in: taking and checking a snapshot stage `.bridge-bak-*` files inside
