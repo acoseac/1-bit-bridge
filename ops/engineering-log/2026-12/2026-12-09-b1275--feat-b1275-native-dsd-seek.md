@@ -61,9 +61,9 @@ run:
   44,100), which only the change sets. Its PCM-heard row failed `seek_unsupported` (the session's transport
   read for the occurrence's), and its converted row passed. `TestConvertedDSDRefusesASeekAndChangesNothing`
   failed on its plan-without-Details rows alone (`seek_unsupported` where `seek_unavailable` is wanted).
-  `TestANativeSeeksUnconfirmedReleaseSaysSo`'s three Next rows passed and its three seek rows failed.
+  `TestANativeSeeksUnconfirmedReleaseSaysSo`'s three Next rows passed and its three seek rows failed: the deadline's at its wait for the release (seek_native_test.go:532), which no release reached, the other two on their answer.
 - The backend's: `TestNativePlaybackStartsAtItsFromBitExactly` failed on its eleven golden rows (a start
-  from byte 1 refused), `TestANativeStartReportsItsDetailsBeforeItAnswers` on its three,
+  from byte 1 refused, from byte 99 on the 797-bit golden's two: under 4,096 bytes the test tries bytes 0 and n − 1), `TestANativeStartReportsItsDetailsBeforeItAnswers` on its three,
   `TestANativeFromTheContentCannotTakeFailsTheStart` on the three rows that played at the base (DSD
   replaced by PCM, and a continuation the set converts at 0, at the open and at its readmission), and
   `TestNativePlaybackSeeksThroughTheEngine` on its nine seek rows, its two Next rows passing.
@@ -86,7 +86,7 @@ counted to be one, the named test run, the file restored from HEAD and the statu
 1. `acked` un-hears again (`true ||`): `TestANativeSeekPlaysTheTrackHeardFromItsTarget` red on its native
    and DoP rows, the track no longer heard at the acknowledgement and counted twice at the target.
 2. `retireEvent` takes positions again: `TestARetiringSessionsReportsAreNotTheSeeksTrack` red before the
-   acknowledgement, a retiring position above the target (127,008,000 over 28,224,000) taken.
+   acknowledgement, the position sent before the cutoff (45 s, 127,008,000 over 28,224,000, read at seek_native_test.go:273) taken; the retiring position after the cutoff (41 s) lies outside the cutoff's bound with the change or without it.
 3. `open` skips the demuxer's `Seek`: `TestNativePlaybackStartsAtItsFromBitExactly` red on all eleven
    golden rows, on their bytes.
 4. `decodedBits` left at 0: the same test red on the 797-bit golden's two rows alone, its last byte's
