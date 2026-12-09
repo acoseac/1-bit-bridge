@@ -34,8 +34,8 @@ under `docs/` names the app's full sync, so the docs say "a full library sync".
 
 ### Gates and scope
 
-This PR changes the docs only. `make docs-check` and cmd/bridge's citation guard pass with
-this entry staged; the PR body gives each round's runs.
+This PR changes the docs only. Rounds 1 and 2 ran `make docs-check` and cmd/bridge's citation guard
+with this entry staged, later rounds `make docs-check` (Python only); the PR body gives the runs.
 
 ### Round 2
 
@@ -45,14 +45,14 @@ Six statements in `docs/backup.md` narrowed to what the code at 6f8cf4b2 backs (
 `TestRestoreAdoptionDrawThenFailureKeepsTheAdoptedFloor`),
 the floor (`player_reservation.go:159-167`, `:233-236`), `player-dsd.json` (`backup.go:726`,
 `internal/player/dsdstate/restore.go:36-40`), when to copy (`cmd/bridge/main.go:7610-7615`,
-`cmd/bridge/admin.go:99-132`), a failed removal or move (`backup.go:958-966`), a stopped
+`cmd/bridge/admin.go:99-132`), a failure in the database step (`backup.go`), a stopped
 read's stage (`restore_source.go:377-386`). This round changes the docs only.
 
-### Rounds 3 to 5
+### Rounds 3 to 6
 
 Round 3's commit sits on 4eb6efde, round 2's head, and each later round's on the one before. The paragraph on the
-database step now says what the step replaces, and on a failure gives only the effect and what to do: keep the bridge
-stopped, fix the cause, then run the same restore again (the counters' paragraph covers a refusal for counter room),
-or put back exactly the `bridge.db` set copied first. Round 2 also dropped a clause from the TLS sentence and narrowed
-two passages of this entry. On round 5's tree, on macOS, `make docs-check` (Python only) and
-`git diff --check 4eb6efde` passed. No Go file changed.
+database step now says only that the step replaces the database with the snapshot's, and on a failure gives the
+effect and what to do: keep the bridge stopped, fix the cause and run the same restore again (the counters' paragraph
+covers a refusal for counter room). Round 6 also reworded one item of the Round 2 section. Round 2 dropped a clause
+from the TLS sentence and narrowed two passages of this entry. On round 6's tree, on macOS, `make docs-check` (Python
+only) and `git diff --check 4eb6efde` passed. No Go file changed.
