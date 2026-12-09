@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/doctor"
 	servertls "github.com/acoseac/1-bit-bridge/internal/tls"
+	"github.com/acoseac/1-bit-bridge/internal/updater"
 )
 
 // strayFixture is a case's directory D (backlog B1282): D/O, a config that loads
@@ -168,30 +170,56 @@ func TestTheFiveCommandsRefuseAStrayArgument(t *testing.T) {
 
 // TestTheFiveCommandsTakeAPathWithASpaceAsOneArgument is the guard beside it:
 // handed the intended config's path as one argument, the five read that config
-// (exiting with code, where it is not "any") and refuse nothing, pair B as it
-// was, and cert info with nothing after its flags runs as before.
+// (exiting with one of code's) and refuse nothing, pair B as it was, and cert
+// info with nothing after its flags runs as before. Each row tells B from A, at
+// <head>: cert info and cert rotate by B's fingerprint, doctor by its config-file
+// and data-dir lines, update by the path its refusal names, and serve
+// --validate-config by taking B where A, made to refuse first, is refused.
 func TestTheFiveCommandsTakeAPathWithASpaceAsOneArgument(t *testing.T) {
 	for _, c := range []struct{ name, cmd, words, says, saysNot, code string }{
 		{"cert info", "cert info", "--config|<intended>", "<fpB>", "<fpA>", "0"},
-		{"cert rotate", "cert rotate", "--config|<intended>", "", "", "1"},
-		{"doctor", "doctor", "--config|<intended>", "", "", "any"},
+		{"cert rotate", "cert rotate", "--config|<intended>", "Current fingerprint: <fpB>\n|\nAborted.\n", "<fpA>", "1"},
+		{"doctor", "doctor", "--config|<intended>", "", "", "0|1"},
 		{"serve --validate-config", "serve", "--validate-config|--config|<intended>", "", "", "0"},
 		{"update", "update", "--config|<intended>|--check", "update checks are off (update.checkEnabled is false in <intended>)", "", "1"},
 		{"cert info, nothing after its flags", "cert info", "--config|<head>|--json", "", "", "0"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newStrayFixture(t)
+			if c.cmd == "serve" {
+				head, refusal := f.r.Replace("<head>"), updater.ConfigRefusedPrefix+"line 6: that key is not a field of type config.Config"
+				a, err := os.ReadFile(head)
+				if err == nil {
+					err = os.WriteFile(head, append(a, "notASetting: 1\n"...), 0o600)
+				}
+				var aOut, aErr bytes.Buffer
+				if code := strayCall(t, c.cmd, []string{"--validate-config", "--config", head}, &aOut, &aErr); err != nil ||
+					code != updater.ConfigCheckRefusedExit || !strings.Contains(aErr.String(), refusal) {
+					t.Fatalf("serve --validate-config --config %s exited %d (%v), want %d saying %q:\n%s", head, code, err,
+						updater.ConfigCheckRefusedExit, refusal, aErr.String())
+				}
+			}
 			var stdout, stderr bytes.Buffer
 			code := strayCall(t, c.cmd, f.argv(c.words), &stdout, &stderr)
-			out, says, not := stdout.String()+stderr.String(), f.r.Replace(c.says), f.r.Replace(c.saysNot)
-			if (c.code != "any" && fmt.Sprint(code) != c.code) || !strings.Contains(out, says) || (not != "" && strings.Contains(out, not)) ||
-				strings.Contains(stderr.String(), "unexpected argument") || strayFingerprint(t, f.certB) != f.fpB {
-				t.Errorf("%s %q exited %d (want %s), saying %q and not %q nor an unexpected argument, pair B as it was:\n%s",
-					c.cmd, c.words, code, c.code, says, not, out)
+			out := stdout.String() + stderr.String()
+			if !strings.Contains("|"+c.code+"|", "|"+fmt.Sprint(code)+"|") {
+				t.Errorf("%s %q exited %d, want %s:\n%s", c.cmd, c.words, code, c.code, out)
 			}
-			lines := strings.Split(out, "\n")
-			if i := reportRow(lines, "config-file"); c.cmd == "doctor" && (i < 0 || !strings.Contains(lines[i], f.intended)) {
-				t.Errorf("doctor's config-file line does not name %s:\n%s", f.intended, out)
+			for _, says := range strings.Split(f.r.Replace(c.says), "|") {
+				if not := f.r.Replace(c.saysNot); !strings.Contains(out, says) || (not != "" && strings.Contains(out, not)) {
+					t.Errorf("%s %q does not say %q, or says %q:\n%s", c.cmd, c.words, says, not, out)
+				}
+			}
+			if strings.Contains(stderr.String(), "unexpected argument") || strayFingerprint(t, f.certB) != f.fpB {
+				t.Errorf("%s %q refused an argument it was not handed, or replaced pair B:\n%s", c.cmd, c.words, out)
+			}
+			lines, ok, intended := strings.Split(out, "\n"), "  "+badgeForStatus(doctor.OK)+" ", f.r.Replace("<intended>")
+			if i := reportRow(lines, "config-file"); c.cmd == "doctor" && (i < 0 || !strings.HasPrefix(lines[i], ok) || !strings.Contains(lines[i], intended)) {
+				t.Fatalf("doctor's config-file line is not %q naming %s:\n%s", ok, intended, out)
+			}
+			dataB := filepath.Join(f.dir, "dataB") + " is a directory"
+			if i := reportRow(lines, "data-dir"); c.cmd == "doctor" && (i < 0 || !strings.HasPrefix(lines[i], ok) || !strings.Contains(lines[i], dataB)) {
+				t.Fatalf("doctor's data-dir line is not %q saying %s:\n%s", ok, dataB, out)
 			}
 		})
 	}
