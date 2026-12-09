@@ -416,9 +416,11 @@ type call struct {
 	ok    bool
 	err   error
 	// first and at are a start's first occurrence and the content frame it
-	// starts at (engine.StartRequest.From).
+	// starts at (engine.StartRequest.From), and seek what that frame counts
+	// (engine.StartRequest.Seek, B1275).
 	first engine.OccurrenceID
 	at    int64
+	seek  engine.SeekMark
 	// how is a resume's answer.
 	how engine.ResumeResult
 }
@@ -783,7 +785,7 @@ func (b tee) Start(ctx context.Context, req engine.StartRequest) error {
 	}
 	err := b.Backend.Start(ctx, req)
 	b.r.note(func() {
-		b.r.calls = append(b.r.calls, call{kind: "start", s: req.Session, err: err, first: req.First.ID, at: req.From})
+		b.r.calls = append(b.r.calls, call{kind: "start", s: req.Session, err: err, first: req.First.ID, at: req.From, seek: req.Seek})
 	})
 	return err
 }

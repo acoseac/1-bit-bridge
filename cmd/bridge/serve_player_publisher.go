@@ -557,7 +557,7 @@ func seekableTrack(t engine.Track) bool {
 	}
 	d := t.Details
 	dsd := d.Codec == "DSD" || d.Bits == 1
-	return engine.TimeSeek(dsd) && d.Frames > 0 && d.RateHz > 0
+	return !dsd && engine.TimeSeek(engine.KindPCM) && d.Frames > 0 && d.RateHz > 0
 }
 
 // The words of the commands the state offers.

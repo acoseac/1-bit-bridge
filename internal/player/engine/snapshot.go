@@ -99,11 +99,17 @@ func ParseGeneration(s string) (Generation, error) {
 }
 
 // Cond is a condition a mutating command carries.
-type Cond struct{ gen Generation }
+type Cond struct {
+	gen  Generation
+	kind ContentKind
+}
 
 // IfGeneration runs a command only at generation g: at any other the
 // command is refused with ReasonConflict and changes nothing.
 func IfGeneration(g Generation) Cond { return Cond{gen: g} }
+
+// IfKind is a seek's kind condition (B1275 shim).
+func IfKind(k ContentKind) Cond { return Cond{kind: k} }
 
 // Lease is what EnterMaintenance and EnterCheck hand their caller, and only
 // their caller: no snapshot holds it, so no reader can exit or renew a hold.

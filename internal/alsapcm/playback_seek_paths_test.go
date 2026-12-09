@@ -252,9 +252,10 @@ func TestPlaybackStopsDuringASeeksReopen(t *testing.T) {
 }
 
 // TestPlaybackRefusesAFromItCannotTakeAsAFailure pins a start the content
-// cannot take at its From: DSD (its demuxer's byte position is no time
-// seek), a frame past a PCM track's end, and its exact end (nothing follows
-// it) each fail the Start with an error, never an *engine.Unplayable, so the
+// cannot take at its From: DSD with no seek's mark (positioned only for a
+// seek of DSD at its rate, B1275: TestANativeFromTheContentCannotTakeFailsTheStart),
+// a frame past a PCM track's end, and its exact end (nothing follows it)
+// each fail the Start with an error, never an *engine.Unplayable, so the
 // engine never skips the entry for it, and nothing opens the device.
 func TestPlaybackRefusesAFromItCannotTakeAsAFailure(t *testing.T) {
 	dsd, err := os.ReadFile(filepath.Join("..", "player", "decode", "testdata", "dsd-goldens", "lsb_dsd64_whole_blocks.dsf"))

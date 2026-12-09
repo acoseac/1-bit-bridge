@@ -66,6 +66,8 @@ type StartRequest struct {
 	// error, never as Unplayable, and so is a From the content does not reach.
 	From    int64
 	Options SessionOptions
+	// Seek marks a seek's continuation (B1275 shim).
+	Seek SeekMark
 	// Events is where the session's events go.
 	Events Events
 	// Released is closed by the engine in the step that releases the session
@@ -87,7 +89,34 @@ type StartRequest struct {
 // words, whatever its carrier, and a converted occurrence's Details say codec
 // DSD). A seek in DSD is refused with ReasonSeekUnsupported before anything
 // changes, and GET /v1/outputs states the same (bridge.timeSeek).
-func TimeSeek(dsd bool) bool { return !dsd }
+func TimeSeek(k ContentKind) bool { return k == KindPCM }
+
+// ContentKind is the kind of content a seek within a track takes (B1275 shim).
+type ContentKind int
+
+// The kinds of content (KindOf).
+const (
+	KindPCM ContentKind = iota + 1
+	KindDSD
+	KindConvertedDSD
+)
+
+// KindOf is the kind of the content d describes.
+func KindOf(d Details) ContentKind {
+	switch {
+	case d.Codec == "DSD" && d.Bits == 1:
+		return KindDSD
+	case d.Codec == "DSD":
+		return KindConvertedDSD
+	}
+	return KindPCM
+}
+
+// SeekMark is the kind and rate a seek was computed for (B1275 shim).
+type SeekMark struct {
+	Kind   ContentKind
+	RateHz int
+}
 
 // Join is how a successor follows the content before it.
 type Join struct {

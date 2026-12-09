@@ -566,19 +566,26 @@ func TestASeekWaitsItsTurn(t *testing.T) {
 	})
 }
 
-// TestDSDRefusesASeekAndChangesNothing pins DSD's refusal: native DSD known
-// by its Details, and DoP known by its native plan alone (DoP is DSD carried
-// in PCM words), playing or paused, refuse a seek with seek_unsupported,
-// making no call and changing nothing: not the transport, the track, its
-// position or the session.
-func TestDSDRefusesASeekAndChangesNothing(t *testing.T) {
-	native := Details{Frames: 60 * 2822400, RateHz: 2822400, Bits: 1, Channels: 2, Codec: "DSD", Lossless: true}
+// TestConvertedDSDRefusesASeekAndChangesNothing pins the seek's refusals in
+// DSD (B674, B1275): DSD the player converts to PCM (its Details' codec DSD
+// at 24 bits), and DoP's plan beside Details shaped as PCM, playing or
+// paused, refuse a seek with seek_unsupported, and a plan the backend
+// reported no Details beside with seek_unavailable, each making no call and
+// changing nothing: not the transport, the track, its position or the
+// session.
+func TestConvertedDSDRefusesASeekAndChangesNothing(t *testing.T) {
+	converted := Details{Frames: 60 * 176400, RateHz: 176400, Bits: 24, Channels: 2, Codec: "DSD"}
 	dop := NativePlan{Tuple: NativeTuple{Transport: "dop", Format: "S32_LE", BitRate: 2822400}, PolicyID: "dop-64"}
 	for _, c := range []struct {
 		name string
 		d    *Details
 		plan *NativePlan
-	}{{"native DSD by its details", &native, nil}, {"DoP by its plan", nil, &dop}, {"DoP by its plan beside PCM-shaped details", &pcmMinute, &dop}} {
+		want Reason
+	}{
+		{"DSD converted to PCM", &converted, nil, ReasonSeekUnsupported},
+		{"DoP by its plan beside PCM-shaped details", &pcmMinute, &dop, ReasonSeekUnsupported},
+		{"a plan without details", nil, &dop, ReasonSeekUnavailable},
+	} {
 		for _, paused := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, paused %v", c.name, paused), func(t *testing.T) {
 				h := startHarness(t)
@@ -599,8 +606,8 @@ func TestDSDRefusesASeekAndChangesNothing(t *testing.T) {
 					h.must("pause", h.eng.Pause(bg))
 				}
 				before, mark := h.snap(), h.be.mark()
-				h.refused("an absolute seek in DSD", h.eng.SeekAbsolute(bg, 10), ReasonSeekUnsupported)
-				h.refused("a relative seek in DSD", h.eng.SeekRelative(bg, -1), ReasonSeekUnsupported)
+				h.refused("an absolute seek in DSD", h.eng.SeekAbsolute(bg, 10), c.want)
+				h.refused("a relative seek in DSD", h.eng.SeekRelative(bg, -1), c.want)
 				unchanged(t, "a seek in DSD", before, h.snap())
 				if calls := h.be.callsSince(mark); len(calls) != 0 {
 					t.Errorf("a seek in DSD made the calls %v", calls)

@@ -517,6 +517,19 @@ func TestTheMenuSaysWhatTheBridgesPlayerDoesNotDoAndItsControlsNameIt(t *testing
 	barScenario(t, 4)
 }
 
+// TestTheConsoleSaysTheBridgeSeeksAllButConvertedDSD pins the console's
+// words for the seek within DSD (B1275): the bridge's player does not seek
+// within DSD it converts to PCM, the scrubber names that only on a DSD track
+// the state does not seek, live on one it seeks, and a move to the bridge's
+// player keeps no position within DSD, as its record says. The handlers'
+// sentence for seek_unsupported is the same.
+func TestTheConsoleSaysTheBridgeSeeksAllButConvertedDSD(t *testing.T) {
+	if got := controlMessages["seek_unsupported"]; got != "The bridge's player does not seek within DSD it converts to PCM." {
+		t.Errorf("seek_unsupported reads %q", got)
+	}
+	barScenario(t, 4)
+}
+
 // TestTheQueuePanelSaysWhyItsEntriesWaitWhileItsQueueIsReadAgain pins the
 // queue panel's line: while its queue is read again a line at its top says so
 // in WORDS' words and every entry it disables names it, and once the queue is

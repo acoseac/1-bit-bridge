@@ -126,7 +126,7 @@ func (e *Engine) seekPoint(c *command) (seekTarget, error) {
 		at, pos = *o.seek, o.seek.frame
 	case s != nil && len(s.chain) > 0:
 		oc := s.chain[0]
-		if dsd := oc.plan != nil || s.native() || (oc.details != nil && isDSD(*oc.details)); !TimeSeek(dsd) {
+		if dsd := oc.plan != nil || s.native() || (oc.details != nil && isDSD(*oc.details)); dsd && !TimeSeek(KindDSD) {
 			return at, refuse(name, ReasonSeekUnsupported, "the track is DSD, which the player does not position in time")
 		}
 		if oc.details == nil {
