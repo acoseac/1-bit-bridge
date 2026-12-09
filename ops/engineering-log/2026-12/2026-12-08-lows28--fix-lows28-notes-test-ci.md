@@ -23,15 +23,17 @@ both test compiles, the YAML and `git diff --check` passed; `make fmt vet test b
 ### Round 4
 
 On 4c407971, round 3's head: 808d8ca8 (README, `docs/docker.md`), then this section. The README and `docs/docker.md`
-changes of rounds 2 and 3 left this PR by 808d8ca8: both files are as on main, so this PR no longer changes either.
+changes left this PR by 808d8ca8: both files are as on main, so this PR no longer changes either.
 What stays: the TLS path test's directory check and the B1251 intros.
 
 On 808d8ca8, before this section, on Go 1.27.5, `make docs-check`, the cited-name guard (`-count=1`), the census tests
-(`-count=1`) and `git diff --check` passed. No Go file changed. Main 2e5d321d was then merged in as d270c8fb.
+(`-count=1`) and `git diff --check` passed. No Go file changed. After this section's commit, e571c368, main
+2e5d321d was merged in as d270c8fb.
 
-### Rounds 5 to 8
+### Rounds 5 to 9
 
-On d270c8fb: the Round 2 and Round 3 sections and a paragraph of round 1 left this entry with the change they
-described, and the B1182 sentence says where its step reached main; rounds 6 to 8 corrected the intro, Round 4's
-wording and this section's account of its checks. On round 8's tree, on macOS, `make docs-check` (Python only) and
-`git diff --check d270c8fb` passed. No Go file changed.
+On d270c8fb: the Round 2 and Round 3 sections and a paragraph of round 1 were removed from this entry, as the change
+they described had left the PR by 808d8ca8, and the B1182 sentence says where its step reached main; rounds 6 to 9
+corrected the intro, Round 4's wording and this section's wording and checks. On round 9's tree, on macOS,
+`make docs-check` (Python only) and `git diff --check 2e5d321d` (the PR's whole diff against main) passed. No Go file
+changed.
