@@ -649,8 +649,9 @@ var additions = declared{
 	// Kiwi Ears' (kiwiEarsSiblings); then FiiO's (fiioBTRSiblings); then the
 	// iBasso Jr. Macchiato's (B1197), inferred and unobserved: the product
 	// string its firmware carries beside iBasso, as the Macaron's port
-	// reported its own, no unit of it seen. No row may reach one, by either
-	// matcher.
+	// reported its own, no unit of it seen; then Chord's and Mytek's earlier
+	// models (chordEarlierSiblings, mytekEarlierSiblings, B1272). No row may
+	// reach one, by either matcher.
 	siblings: slices.Concat(
 		noMatch("Fosi Audio ZD3", "Fosi Audio K7", "Fosi Audio DS1", "Fosi Audio DS2", "Fosi Audio SK02",
 			"Fosi Audio GR40", "Fosi Audio ZH1", "Fosi Audio Q6", "Fosi Audio DS3", "Fosi Audio K5 Pro",
@@ -660,6 +661,8 @@ var additions = declared{
 		kiwiEarsSiblings,
 		fiioBTRSiblings,
 		noMatch("Macchiato"),
+		chordEarlierSiblings,
+		mytekEarlierSiblings,
 	),
 	strictOnly: []strictOnly{{"kiwiears.ad1", "a port name too short for a legacy pattern that leaves its sibling out"}},
 }
@@ -682,6 +685,24 @@ var kiwiEarsSiblings = noMatch("AD1 Pro", "Allegro", "Allegro Mini", "Allegro Na
 // the one whose name a public Linux hardware probe had shown, left them when
 // its row came (B1143). No row may reach one, by either matcher.
 var fiioBTRSiblings = noMatch("FIIO BTR25", "FIIO BTR13", "FIIO BTR7", "FIIO BTR5", "FIIO BTR3K")
+
+// chordEarlierSiblings are Chord's earlier models that take USB audio from a
+// host and have no row of their own (B1272): the Hugo, Hugo TT, Mojo, 2Qute,
+// QuteEX and QuteHD, as chordelectronics.co.uk listed its Legacy range on
+// 2026-12-09, and the DAVE, which it still lists, each named in the shape of
+// the baseline's Mytek siblings, the maker's name and the model's. None of
+// these names has been seen reported: each spelling is inferred from that
+// naming. No row may reach one, by either matcher.
+var chordEarlierSiblings = noMatch("Chord Hugo", "Chord Hugo TT", "Chord Mojo", "Chord 2Qute", "Chord QuteEX", "Chord QuteHD", "Chord DAVE")
+
+// mytekEarlierSiblings are Mytek's earlier DACs that take USB audio from a
+// host and have no row of their own (B1272): the Liberty DAC, the Manhattan
+// DAC and the Stereo192-DSD DAC, as archived pages of mytekdigital.com named
+// them, read on 2026-12-09, each named in the shape of the baseline's four
+// Mytek siblings, Mytek's name and the model's. None of these names has been
+// seen reported: each spelling is inferred from that naming. No row may reach
+// one, by either matcher.
+var mytekEarlierSiblings = noMatch("Mytek Liberty DAC", "Mytek Manhattan DAC", "Mytek Stereo192-DSD DAC")
 
 // ptr is a pointer to v.
 func ptr[T any](v T) *T { return &v }

@@ -53,7 +53,9 @@ func TestNativeHoldAgain(t *testing.T) {
 // the DAC canonical silence, DoP's markers continuing, and holds its device
 // until 30 s after HoldAgain, where it let it go 30 s after its own Pause
 // (B1228). Its writer waits for room in the silence's write, which HoldAgain
-// ends, and reads its clock at each period of silence, 10 ms here.
+// ends, and reads its clock at each period of silence, 10 ms here. Still open
+// a period before that due, it lets its device go at the due, marking its
+// release while paused, and a Resume opens the node again (B1255).
 func TestNativeHoldAgainUnderPauseZeros(t *testing.T) {
 	for _, transport := range []string{"native", "dop"} {
 		t.Run(transport, func(t *testing.T) {
@@ -97,8 +99,17 @@ func TestNativeHoldAgainUnderPauseZeros(t *testing.T) {
 			if !held(20*time.Second + p.PeriodTime()) {
 				t.Fatal("the node closed by t0+30 s and a period: the due of the sink's own Pause, not of HoldAgain")
 			}
-			if held(10*time.Second - p.PeriodTime()) {
+			if !held(10*time.Second - 2*p.PeriodTime()) {
+				t.Fatal("the node closed a period before t1+30 s")
+			}
+			if held(p.PeriodTime()) {
 				t.Fatal("the node held past t1+30 s")
+			}
+			for ch := s.Changed(); !s.Position().Released; ch = s.Changed() {
+				receive(t, ch, "the sink's release after the node closed")
+			}
+			if pos, err := s.Position(), s.result(); !pos.Paused || !pos.Released || err != nil || isClosed(s.Done()) {
+				t.Fatalf("the node closed without a release: %+v, result %v", pos, err)
 			}
 			after := given(k)[paused:]
 			if len(after) == 0 {
@@ -114,6 +125,16 @@ func TestNativeHoldAgainUnderPauseZeros(t *testing.T) {
 				sameDoP(t, "the bytes given after the pause", after, want.silence(len(after)/8).out)
 			}
 			k.checkClosedEach(t)
+			var before, opens int
+			var open bool
+			k.inspect(func(k *fakeKernel) { before = k.opens })
+			resumed := make(chan error, 1)
+			go func() { resumed <- s.Resume(ctx) }()
+			err := receive(t, resumed, "the released sink's resume")
+			k.inspect(func(k *fakeKernel) { open, opens = k.isOpen, k.opens })
+			if err != nil || !open || opens != before+1 {
+				t.Fatalf("the released sink did not resume: %v, the node open %v, %d opens", err, open, opens)
+			}
 		})
 	}
 }
