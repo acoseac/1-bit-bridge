@@ -440,22 +440,23 @@ func wholeByteSeek(t *testing.T, held bool) {
 	second := async(func() error { return h.eng.SeekRelative(bg, 7) })
 	h.waitAppliedTimes("seek relative", applied, 2)
 	at("a retarget during the release, +7", 16)
-	var early int
+	// One mark before the refused seek, both absolute seeks' notes counted
+	// from it: the refused seek's note follows its reply, so a mark taken
+	// after the reply could come before that note (B709, B834).
+	early := h.appliedMark()
 	var hd *noteHold
 	if held {
-		early = h.appliedMark()
 		h.holdNote("seek absolute")
 	}
 	before := h.snap()
 	h.refused("a seek to the exact end", h.eng.SeekAbsolute(bg, 797), ReasonSeekOutOfRange)
 	unchanged(t, "a seek to the exact end", before, h.snap())
-	retarget := h.appliedMark()
 	if held {
 		h.waitAppliedTimes("seek absolute", early, 1)
 		hd = h.holdNote("admitted seek absolute")
 	}
 	third := async(func() error { return h.eng.SeekAbsolute(bg, 796) })
-	h.waitAppliedTimes("seek absolute", retarget, 1)
+	h.waitAppliedTimes("seek absolute", early, 2)
 	at("796, a whole byte down", 792)
 	if held {
 		h.letGo(hd)
