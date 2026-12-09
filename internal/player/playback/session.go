@@ -100,7 +100,7 @@ type session struct {
 	detached *output
 
 	inWrite bool               // the producer is in a sink's Write, or about to be
-	wctx    context.Context    // that Write's context
+	wctx    context.Context    // that Write's, or a converter's read's (B768)
 	wcancel context.CancelFunc // which a cut that needs the producer ends
 	reqs    []*cutRequest
 
@@ -1177,7 +1177,7 @@ func (s *session) cut(ctx context.Context, from engine.OccurrenceID) (ok bool, e
 // of o has been or will be played. Frames in the sink are cut at o's first
 // frame (alsapcm.Sink.Cut), which only the producer side may do: here when
 // the producer is not in a Write, and otherwise by the producer, whose Write
-// the request ends, at once. An o whose first bits went into its
+// or converter's read (B768) the request ends at once. An o whose first bits went into its
 // predecessor's join window (B728 B11) is cut by the producer alone, through
 // that window (windowCutLocked), whether or not any frame of its own is in a
 // sink: the engine replaces such a successor through Prepare while it has
@@ -1294,7 +1294,8 @@ func (s *session) dropLocked(o *occ) {
 // refusal among them, are written outside the session's lock, and what it
 // opened is the opener's to close. Retirement passes over it, reading none
 // of them, and retires the others, so it holds back nothing else; it
-// leaves the chain with its opener (openSuccessor). s.mu is held.
+// leaves the chain with its opener (openSuccessor). A retired occurrence's
+// budget slot goes once its source is closed too (releaseBackend). s.mu is held.
 func (s *session) retireLocked(heard *occ) {
 	if heard == nil || heard.pos == 0 {
 		return
@@ -1323,7 +1324,7 @@ func (s *session) retireLocked(heard *occ) {
 			if c := o.cont; c != nil {
 				c.contPred, o.cont = nil, nil
 			}
-			o.reservation.ReleaseBackend()
+			releaseBackend(o)
 			continue
 		}
 		o.pos = kept
@@ -1348,7 +1349,7 @@ func (s *session) removeLocked(o *occ) {
 	if o.pos >= len(s.chain) || s.chain[o.pos] != o {
 		return
 	}
-	o.reservation.ReleaseBackend()
+	releaseBackend(o)
 	s.chain = slices.Delete(s.chain, o.pos, o.pos+1)
 	for i := o.pos; i < len(s.chain); i++ {
 		s.chain[i].pos = i
