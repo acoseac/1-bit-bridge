@@ -410,8 +410,18 @@ func TestASeekBetweenASuccessorsTransportAndItsAudible(t *testing.T) {
 // relative seek from a measured position that is no multiple of 8, a
 // retarget during its release and one while paused at the target each round
 // down; a target of 797, the exact end, is refused before any rounding, and
-// 796 lands on 792.
+// 796 lands on 792. The case runs as the scheduler leaves the owner, and held
+// (holdNote, as B1209's): the owner waits at the refused seek's note, which
+// follows its reply, and at the 796 seek's admission, the latest a scheduler
+// could leave either.
 func TestARelativeNativeSeekLandsOnAWholeByte(t *testing.T) {
+	t.Run("ordinary", func(t *testing.T) { wholeByteSeek(t, false) })
+	t.Run("held", func(t *testing.T) { wholeByteSeek(t, true) })
+}
+
+// wholeByteSeek is TestARelativeNativeSeekLandsOnAWholeByte's case, the owner
+// held at the refused seek's note and the 796 seek's admission when held is set.
+func wholeByteSeek(t *testing.T, held bool) {
 	d797 := Details{Frames: 797, RateHz: 1, Bits: 1, Channels: 2, Codec: "DSD", Lossless: true}
 	h, _ := nativeHarness(t)
 	_, s := h.nativeHeardAt(0, d797, nil, 13, "a")
@@ -430,13 +440,27 @@ func TestARelativeNativeSeekLandsOnAWholeByte(t *testing.T) {
 	second := async(func() error { return h.eng.SeekRelative(bg, 7) })
 	h.waitAppliedTimes("seek relative", applied, 2)
 	at("a retarget during the release, +7", 16)
+	var early int
+	var hd *noteHold
+	if held {
+		early = h.appliedMark()
+		h.holdNote("seek absolute")
+	}
 	before := h.snap()
 	h.refused("a seek to the exact end", h.eng.SeekAbsolute(bg, 797), ReasonSeekOutOfRange)
 	unchanged(t, "a seek to the exact end", before, h.snap())
 	retarget := h.appliedMark()
+	if held {
+		h.waitAppliedTimes("seek absolute", early, 1)
+		hd = h.holdNote("admitted seek absolute")
+	}
 	third := async(func() error { return h.eng.SeekAbsolute(bg, 796) })
 	h.waitAppliedTimes("seek absolute", retarget, 1)
 	at("796, a whole byte down", 792)
+	if held {
+		h.letGo(hd)
+		h.waitAppliedTimes("seek absolute", early, 2)
+	}
 	g.open()
 	for _, ch := range []<-chan error{first, second, third} {
 		h.must("a seek", h.result("a seek", ch))
