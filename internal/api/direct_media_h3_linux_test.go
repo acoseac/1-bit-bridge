@@ -29,7 +29,7 @@ import (
 )
 
 // What an HTTP/3 transport keeps of a response once its flush has answered
-// (quic-go v0.65.0, send_stream.go): a stream's write returns once what
+// (quic-go v0.66.0, send_stream.go): a stream's write returns once what
 // remains to be sent past the credit its peer granted fits the stream's
 // pending frame (canBufferStreamFrame, at most protocol.MaxPacketBufferSize,
 // 1,452 bytes), and that frame leaves when credit comes, no deadline on it.
