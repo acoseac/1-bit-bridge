@@ -956,7 +956,8 @@ func TestTheIOSNameKeysLint(t *testing.T) {
 // Qutest's tokens widened to Mojo, Hugo TT and Qute, which earlier models'
 // names hold, the DAVE's name as the Hugo 2's port name, the Brooklyn DAC+'s
 // token widened to its maker's name and a Mytek sibling's name as its port
-// name, are each refused.
+// name, and for the Questyle M12i (B1301) the M12's name as its port name and
+// its token cut to M12, are each refused.
 func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 	for _, tc := range []struct {
 		name, id, sibling string
@@ -1029,6 +1030,12 @@ func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 		{"a Mytek sibling's name as the Brooklyn DAC+'s port name", "mytek.brooklyn.dac.plus", "Mytek Stereo192-DSD DAC",
 			func(x *IOS) { x.PortNames = append(x.PortNames, "Mytek Stereo192-DSD DAC") },
 			`"Mytek Stereo192-DSD DAC" reaches this model row through the strict matcher, by its port name`},
+		{"the M12's name as the M12i's port name", "questyle.m12i", "M12",
+			func(x *IOS) { x.PortNames = append(x.PortNames, "M12") },
+			`"M12" reaches this model row through the strict matcher, by its port name`},
+		{"the M12i's token cut to M12", "questyle.m12i", "M12",
+			func(x *IOS) { x.NameTokens = []string{"M12"} },
+			`"M12" reaches this model row through the strict matcher, by its token`},
 	} {
 		db := mustDefault(t)
 		i := slices.IndexFunc(db.Profiles, func(p Profile) bool { return p.ID == tc.id })
