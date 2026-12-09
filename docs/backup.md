@@ -321,12 +321,14 @@ as they were. That step may itself have landed, as an error at
 at `bridge.yaml`'s own write (the file changed meanwhile) name what was
 restored before them, and when to run the same restore again.
 
-At `bridge.db`, the snapshot's database is already staged whole beside it.
-Restore removes `bridge.db-wal` and `bridge.db-shm`, then moves the staged
-database into place. If a removal or the move fails, restore stops there, and
-recent changes to an existing `bridge.db` may be lost. Before you start the
-bridge, run the same restore again once the error's cause is fixed, or put
-back, as one set, the `bridge.db` files you copied first (below).
+At `bridge.db`, the snapshot's database is already staged whole beside it, and
+restore puts it in place of `bridge.db`, `bridge.db-wal` and `bridge.db-shm`.
+If that step fails, restore stops there, and recent changes to an existing
+`bridge.db` may be lost. Keep the bridge stopped and fix the error's cause.
+Then run the same restore again; where it refuses for counter room, see the
+counters below. Or put back exactly the `bridge.db` set you copied first
+(below), with no other `bridge.db-` file beside it: the files restore wrote
+before this step stay as it wrote them.
 
 Restore keeps no copy of a file it replaces or removes. Where the old state
 matters, copy it first, with the bridge stopped and no `bridge` command
