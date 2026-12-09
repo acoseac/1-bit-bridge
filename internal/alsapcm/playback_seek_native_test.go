@@ -632,13 +632,19 @@ func (r *seekRig) fenced(what string, ch <-chan error) {
 }
 
 // during calls f, a command that releases the session playing, on a
-// goroutine of its own, lets the DAC play freely once that release has
-// fenced its output, and returns f's answer.
+// goroutine of its own, and holds that release past its fence (r.gate)
+// until fenced has taken it, so f's answer, which waits for the release,
+// follows it unless the engine's release deadline answers first. It then
+// lets the release go on and the DAC play freely, and returns f's answer.
 func (r *seekRig) during(what string, f func() error) error {
 	r.t.Helper()
+	r.gate = make(chan struct{}) // the release held past its fence until fenced returns
+	let := sync.OnceFunc(func() { close(r.gate) })
+	r.t.Cleanup(let)
 	ch := make(chan error, 1)
 	go func() { ch <- f() }()
 	r.fenced(what, ch)
+	let()
 	r.k.Free()
 	return receiveIn(r.t, ch, what)
 }
