@@ -113,7 +113,16 @@ On the change: the alsapcm, playback and engine packages whole passed; the four 
 `-race -count=3` (12 of 12), the reworked whole-byte test at `-race -count=20`; cmd/bridge's four source
 guards, the console's JS-call guard and words, the API's protocol tests and `make docs-check` passed.
 Production lines changed against the base: 256 (177 added, 79 removed), the qualification version's
-included. The gate's results, on the records commit, are the PR's.
+included.
+
+The gate on the records commit `c3005b43` (fmt, vet and its windows, darwin, linux/386 and linux/arm
+legs, docs-check, the qualification-version check, the engine's and the backend's seek tests at
+`-race -count=5`, `make test`, `make build-all`) passed but for one package of `make test`:
+`internal/player/qualification`'s `TestQualificationRunbookVersion`, whose five current-version
+references in `ops/b470-native-qualification.md` still read 66. The next commit moves them to 67 with
+the runbook's "Version 67 covers B1275" paragraph; that package, `scripts/third-party-licenses`, cmd/bridge's
+citation and runbook-invocation tests and `make docs-check` then passed, and the gate ran again on the
+head; its results are the PR's.
 
 ### Limits
 
