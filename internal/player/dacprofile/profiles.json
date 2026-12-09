@@ -117,7 +117,8 @@
     "Chord DAVE",
     "Mytek Liberty DAC",
     "Mytek Manhattan DAC",
-    "Mytek Stereo192-DSD DAC"
+    "Mytek Stereo192-DSD DAC",
+    "M12"
   ],
   "profiles": [
     {
@@ -2895,6 +2896,68 @@
       "provenance": [
         "dop: heard DSD64, DSD128: submission 2026-12-06 (click then tone at each rate, exact carrier and lock proxy on all three attempts at each, iOS volume 0.3); refused DSD256: submission 2026-12-06 (705.6 kHz refused on all three attempts, no lock or listening answer); refused DSD512: submission 2026-12-06 (no DSD512 attempt: the PCM sweep requested 1411.2 kHz and negotiated 384 kHz); stated DSD to DSD256: retailer 2026-12-06 (Headphone Zone's iBasso Jr. Macaron page, read that day: PCM 32bit/384kHz and native DSD256, native DSD, which names no DoP, DoP at DSD256 needing a 705.6 kHz carrier, above the page's own PCM figure, iBasso's own page for the model not read that day, its site refusing the connection and its international site holding no such page)",
         "ios: wizard submission 2026-12-06 (app 2.3 (18), iOS 27.2.1): the name iOS reported for its port, Macaron, seven bytes with no space (USBAudio, not as headphones, direct USB-C and bus-powered, the UID's manufacturer field iBasso and its product field Macaron), verbatim as its port name, legacy pattern and token, as the Fosi Audio MD3's are its own, so an ordinary model row: iBasso's name for the model, which neither the catalog, its export nor the registry's baseline held, and no board's or chip's string (its two CS43131 DAC chips and the USB-DAC driver iBasso offers for it, Savitech's, whose INF names no model, say nothing of the model), the public Linux hardware probes, read 2026-12-06, showing one device reporting Macaron, iBasso its manufacturer, and none reporting Macchiato; its sibling the Jr. Macchiato, whose name Macchiato is inferred and unobserved, the product string iBasso's Jr. Macchiato firmware V1.5.8 and V0.65 carry beside iBasso, read 2026-12-06, no unit of it seen, a known sibling no row reaches; Macaron names no maker, so another unit reporting it, or a longer name holding it, would take this row; DSD128, the highest rate heard in testing on iOS, as its legacy ceiling; PCM negotiated exactly at 44.1, 48, 88.2, 96, 176.4, 192, 352.8 and 384 kHz, and 705.6, 768 and 1411.2 kHz each renegotiated to 384 kHz, so 384 kHz as measured, at 32 bits, the submitter's figure and the retailer's (Headphone Zone's page, read 2026-12-06: PCM 32bit/384kHz), iBasso's own figure not read; the volume unknown, the iOS procedure's split: the answers give it a volume control of its own that the iOS slider does not move, which reads as dacOwnsGain, while DoP held at DSD64 and DSD128 with the tone heard at iOS volume 0.3, below maximum, which suggests iOS left the samples alone there, where dacOwnsGain says it scales them, though that is not settled, and the slider does not move the level, which hostSyncedDACGain needs; and the times: the IO buffer null, a 40 ms request given 40 ms at 44.1 kHz and 2.667 ms at 384 kHz, not granted at every rate probed; the DSD settle null, DSD128 negotiated at 352.8 kHz and at the lock proxy at iOS volume 0.3 at 150, 250, 400, 700 and 1000 ms, a click heard at every rung; PCM after DoP 250 ms, DSD64 to PCM 44.1 kHz not sure at 150 ms and a clean tone at 250 ms, PCM 44.1 to 96 kHz clean at 150 ms, every leg before them negotiated and at its target at iOS volume 0.3, the lower edge uncertain; the cold start null, undetermined: four cold DSD64 activations 1.01 to 1.05 s after a replug, the UID unchanged, 176.4 kHz exactly and the lock proxy reached, clicks at +0, +300 and +600 ms and not sure at +1000 ms, the run not ended early; and the transition cushion unset, as on every row but the Chord ones, whose 30 ms the draft suggested with no tuning measured on this DAC: soft clicks heard across PCM 44.1 kHz, DSD64, PCM 96 kHz and DSD64, every step negotiated and no leg named"
+      ]
+    },
+    {
+      "id": "questyle.m12i",
+      "name": "Questyle M12i",
+      "match": [],
+      "native": null,
+      "dop": {
+        "heardBitRates": [
+          2822400,
+          5644800,
+          11289600
+        ],
+        "statedMaxBitRate": 0,
+        "statedWithoutDoP": {
+          "kind": "dsd",
+          "maxBitRate": 22579200
+        },
+        "refusedBitRates": [
+          22579200
+        ],
+        "analogVolumeControls": [],
+        "unityAtRawMax": [],
+        "source": {
+          "kind": "listening",
+          "ref": "wizard submission 2026-12-08 (app 2.3 (18), iOS 27.2.1)"
+        }
+      },
+      "timing": null,
+      "caveats": [],
+      "ios": {
+        "order": 29,
+        "maker": "Questyle",
+        "legacyPatterns": [
+          "M12i"
+        ],
+        "legacyCeilingBitRate": 11289600,
+        "portNames": [
+          "M12i Mobile Headphone Amplifier"
+        ],
+        "nameTokens": [
+          "M12i"
+        ],
+        "excludedTokens": [],
+        "nameScope": "model",
+        "siblingNote": null,
+        "pcm": {
+          "maxRateHz": 768000,
+          "bitDepth": 32
+        },
+        "volumeTopology": "hostSyncedDACGain",
+        "timing": {
+          "ioBufferMs": null,
+          "dsdResyncMs": null,
+          "pcmEntryResyncMs": null,
+          "coldStartExtraMs": null,
+          "transitionCushionMs": null
+        }
+      },
+      "provenance": [
+        "dop: heard DSD64, DSD128, DSD256: submission 2026-12-08 (the tone at each rate, the lock proxy on all three attempts at each, iOS volume 0.55); refused DSD512: submission 2026-12-08 (no DSD512 attempt: the PCM sweep requested 1411.2 kHz and negotiated 768 kHz); stated DSD to DSD512: maker 2026-12-09 (Questyle's M12i product page, read that day: \"PCM: 44.1kHz - 768kHz (16/24/32Bit) DSD: DSD64(1Bit 2.8MHz) , DSD128(1Bit 5.6MHz), DSD256(1Bit 11.2MHz) DSD512(1Bit 22.4MHz)\", a figure that names no transport)",
+        "ios: wizard submission 2026-12-08 (app 2.3 (18), iOS 27.2.1): the name iOS reported for its port, M12i Mobile Headphone Amplifier, 31 bytes with no trailing space (Headphones, the UID's manufacturer field Questyle), verbatim as its port name, and M12i, the model's name, which that name opens with, as its legacy pattern and token, so an ordinary model row: Questyle's name for the model, which neither the catalog, its export nor the registry's baseline held; its predecessor the M12, a known sibling no row reaches; Questyle's M15, M15i, M15C and M18i unverified, no unit of them seen; M12i names no maker, so another unit reporting a name that holds it would take this row; DSD256, the highest rate heard in testing on iOS, as its legacy ceiling; 768 kHz as measured, 1411.2 kHz renegotiated to it, at 32 bits, the submitter's figure and the maker's (M12i product page, read 2026-12-09); hostSyncedDACGain, measured: no volume control of its own, the iOS slider changing its level, and DoP held at DSD64, DSD128 and DSD256 with the tone heard at iOS volume 0.55, below maximum; and every time null, every timing rung clean"
       ]
     }
   ]
