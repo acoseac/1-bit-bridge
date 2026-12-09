@@ -33,5 +33,5 @@ On 808d8ca8, this entry's parent, on Go 1.27.5, `make docs-check`, the cited-nam
 
 On d270c8fb: the Round 2 and Round 3 sections and round 1's paragraph on upgrade step 3 left this entry with the change
 they described, and the B1182 sentence says where its step reached main; rounds 6 and 7 corrected the intro, Round 4's
-wording and this section's account of its checks. On each round's own tree, on macOS, `make docs-check` (its Python
-checks) and `git diff --check` passed. No Go file changed.
+wording and this section's account of its checks. On round 7's tree, on macOS, `make docs-check` (its Python checks)
+and `git diff --check d270c8fb` (every line rounds 5 to 7 changed) passed. No Go file changed.
