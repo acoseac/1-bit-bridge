@@ -270,8 +270,8 @@ var reasonFaults = map[engine.Reason]faultReply{
 	engine.ReasonMetadataTooLarge: {code: errStringTooLong},
 	engine.ReasonNotInRelease:     faultShuffle,
 	// A seek within a track the engine refuses (B674): no track to seek in,
-	// a target outside the content, or DSD, which it does not position in
-	// time; as ohPipeline answers a seek it cannot make.
+	// a target outside the content, or DSD it converts to PCM, which it does
+	// not position in time (B1275); as ohPipeline answers a seek it cannot make.
 	engine.ReasonSeekUnavailable: faultSeekFailed,
 	engine.ReasonSeekOutOfRange:  faultSeekFailed,
 	engine.ReasonSeekUnsupported: faultSeekFailed,

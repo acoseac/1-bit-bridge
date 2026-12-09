@@ -928,7 +928,7 @@ var controlMessages = map[string]string{
 	"entry_not_found":     "The queue no longer holds that entry.",
 	"seek_unavailable":    "There is no track to seek in.",
 	"seek_out_of_range":   "That position is past the track's end, or the track's length is not known.",
-	"seek_unsupported":    "The bridge's player does not seek within DSD.",
+	"seek_unsupported":    "The bridge's player does not seek within DSD it converts to PCM.",
 	"queue_full":          "The queue has no room for these tracks.",
 	"edits_refused":       "The player takes no edits now: its IDs could not be reserved durably.",
 	"overtaken":           "A stop ran before the command, so it did not run.",

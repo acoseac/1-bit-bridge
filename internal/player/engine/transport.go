@@ -616,10 +616,12 @@ func (e *Engine) startSession(target uint32) {
 		}
 	}
 	var first *occ
+	var mark SeekMark
 	if sk != nil {
 		if first = e.handOff(target, sk.occ); first != nil {
 			d := sk.details
 			first.from, first.rate, first.details = sk.frame, d.RateHz, &d
+			mark = SeekMark{Kind: KindOf(d), RateHz: d.RateHz}
 		}
 	} else {
 		first = e.newOcc(target)
@@ -647,6 +649,7 @@ func (e *Engine) startSession(target uint32) {
 		Session:  s.id,
 		First:    first.public(),
 		From:     first.from,
+		Seek:     mark,
 		Options:  SessionOptions{PauseRelease: e.cfg.PauseRelease, DSD: e.cfg.DSD},
 		Events:   e.evts,
 		Released: s.released,
@@ -672,7 +675,7 @@ func (e *Engine) releaseSession(s *session, then Intent, why StopInfo) {
 	}
 	native := s.native()
 	if native {
-		s.retiring = &retiringLedger{token: ReleaseToken{Session: s.id, Generation: 1}, chain: make([]*occ, len(s.chain))}
+		s.retiring = &retiringLedger{token: ReleaseToken{Session: s.id, Generation: 1}, chain: make([]*occ, len(s.chain)), seek: o.seek != nil}
 		for i, o := range s.chain {
 			cp := *o
 			s.retiring.chain[i] = &cp
@@ -757,7 +760,11 @@ func (e *Engine) releaseDeadline(s *session) {
 		s.releaseTimer.Stop()
 		s.releaseTimer = nil
 	}
+	unconfirmed := refuse("play", ReasonReleaseUnconfirmed, fmt.Sprintf("session %d's release is not confirmed", s.id))
 	if s.retiring != nil {
+		if o.seek != nil && o.then == IntentPlay {
+			e.playFailed(unconfirmed) // a seek's play answers as a PCM seek's (B1275)
+		}
 		e.recordRetiringFault(s, Fault{Reason: ReasonReleaseUnconfirmed, Detail: ErrReleaseUnconfirmed.Error()})
 	}
 	if rc := s.releaseCall; rc != nil {
@@ -769,7 +776,7 @@ func (e *Engine) releaseDeadline(s *session) {
 	o.unconfirmed = &ReleaseInfo{Session: s.id, Since: e.clk.Now()}
 	e.log.Warn("player: a session's release was not confirmed by its deadline; nothing opens the device until it is", "session", uint64(s.id), "deadline", ReleaseTimeout)
 	if o.then == IntentPlay {
-		e.playFailed(refuse("play", ReasonReleaseUnconfirmed, fmt.Sprintf("session %d's release is not confirmed", s.id)))
+		e.playFailed(unconfirmed)
 	}
 	o.then = IntentStop
 	if o.maint == nil {
@@ -801,7 +808,10 @@ func (e *Engine) ackAt(s *session, at time.Time) {
 func (e *Engine) acked(s *session) {
 	o := &e.o
 	if s.retiring != nil {
-		e.hear(nil)
+		// A seek's release keeps the track it continues heard (B1275).
+		if sk := o.seek; sk == nil || o.track != nil && o.track.Occurrence != sk.occ {
+			e.hear(nil)
+		}
 		s.retiring = nil
 		e.touched()
 	}

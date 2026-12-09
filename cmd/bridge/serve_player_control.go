@@ -1697,7 +1697,11 @@ func (c *consoleControl) seekTo(o *operation, eng *engine.Engine, id uint32, see
 			return true
 		}
 		g := s.Generation()
-		err := o.step("seek", func(ctx context.Context) error { return eng.SeekAbsolute(ctx, seconds, engine.IfGeneration(g)) })
+		// PCM's alone: a row that says PCM over content that plays as DSD
+		// starts from 0 (seek_unsupported), as before B1275.
+		err := o.step("seek", func(ctx context.Context) error {
+			return eng.SeekAbsolute(ctx, seconds, engine.IfGeneration(g), engine.IfKind(engine.KindPCM))
+		})
 		switch {
 		case err == nil:
 			return true
@@ -1986,7 +1990,8 @@ func handoverOf(s *engine.Snapshot, playing bool) *admin.PlayerHandover {
 			h.Selected = i
 		}
 	}
-	if t, ok := s.Track(); ok && t.Entry == sel && sel != 0 && seekableTrack(t) {
+	// No position for DSD, native or DoP too: the browser plays none of it.
+	if t, ok := s.Track(); ok && t.Entry == sel && sel != 0 && seekableTrack(t) && engine.KindOf(t.Details) == engine.KindPCM {
 		if pos := s.Position(); pos.Occurrence == t.Occurrence {
 			h.Position = float64(int64(pos.Seconds()))
 		}

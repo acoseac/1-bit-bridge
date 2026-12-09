@@ -467,7 +467,9 @@ func timeSeekWord(supported bool) string {
 	return api.TimeSeekUnsupported
 }
 
-// dsdTimeSeekWord is bridge.timeSeek's dsd (B1275 shim).
+// dsdTimeSeekWord is bridge.timeSeek's dsd: supported only where the engine
+// seeks every DSD the player plays, native, DoP and converted to PCM alike,
+// since a client cannot tell them apart (B1275).
 func dsdTimeSeekWord() string {
 	return timeSeekWord(engine.TimeSeek(engine.KindDSD) && engine.TimeSeek(engine.KindConvertedDSD))
 }

@@ -248,8 +248,8 @@
 // sink; the samples after it are the decoder's as at any start, bit for bit.
 // The reporter counts the occurrence's position from From (From plus what its
 // sink has played of it), and a decode failure's frames the same. A From
-// that DSD content would need (any but 0: a demuxer's byte position is no
-// time seek), a frame the decoder does not reach, or one with nothing after
+// of DSD that is no whole byte for a seek of DSD at its rate (B1275), of PCM under
+// a DSD mark, a continuation the set converts, a frame the decoder does not reach, or one with nothing after
 // it fails the Start with an error, never a refusal, so the entry is not
 // skipped, before the unit is located or the device opened.
 //

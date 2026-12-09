@@ -803,7 +803,7 @@ function renderBridge(o) {
 
   const dsd = t ? (t.codec === "DSD" || t.bits === 1) : false;
   setDisabled(refs.seek, !(st?.seek && can("seek")));
-  refs.seek.title = dsd ? WORDS.noSeekDSD : "";
+  refs.seek.title = dsd && !st?.seek ? WORDS.noSeekDSD : "";
 
   paintPanel(o);
   paintOutputButton(o);

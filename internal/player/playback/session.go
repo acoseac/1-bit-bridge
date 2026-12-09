@@ -583,7 +583,7 @@ func (s *session) start(ctx context.Context, req engine.StartRequest) (err error
 		return errReleased
 	}
 	first := s.newOccLocked(req.First)
-	first.from = req.From
+	first.from, first.seek = req.From, req.Seek
 	first.leading = true
 	s.mu.Unlock()
 	defer close(s.startDone)
@@ -630,9 +630,16 @@ func (s *session) start(ctx context.Context, req engine.StartRequest) (err error
 	s.mu.Lock()
 	s.refuseRevokedLocked(first)
 	s.readmitDSDLocked(first)
-	s.makeConverterLocked(first)
+	if first.seek.Kind != 0 && first.converts() {
+		// A seek's continuation the set now converts: the player positions
+		// converted DSD at no frame, its own start included (B1275).
+		first.fromErr = errors.New("a seek's continuation would be DSD converted to PCM, which the player does not position in time")
+	}
+	if first.fromErr == nil {
+		s.makeConverterLocked(first)
+	}
 	close(first.done)
-	monitor, refused := first.admitted != nil && first.refused == nil, first.refused
+	monitor, refused := first.admitted != nil && first.refused == nil && first.fromErr == nil, first.refused
 	if refused != nil {
 		first.dropped = true
 	}
@@ -669,6 +676,14 @@ func (s *session) start(ctx context.Context, req engine.StartRequest) (err error
 	}
 	if ev, ok := s.ev.(engine.NativePlanEvents); ok && first.plan != nil {
 		ev.NativePlan(s.id, first.id, *first.plan)
+	}
+	if de, ok := s.ev.(engine.DetailsEvents); ok && first.plan != nil {
+		// A native or DoP one's Details after its plan, as PCM's (B1275).
+		s.mu.Lock()
+		first.repDetails = true
+		d := first.details()
+		s.mu.Unlock()
+		de.Details(s.id, first.id, d)
 	}
 	out, err := s.openOutput(cctx, first)
 	if err != nil {

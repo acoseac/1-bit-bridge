@@ -332,7 +332,8 @@ func TestANativeStartReportsItsDetailsBeforeItAnswers(t *testing.T) {
 				t.Fatalf("the start: %v", err)
 			}
 			if got := d.rec.detailsList(); len(got) != 1 || got[0].o != 101 || got[0].d != want || got[0].at != 0 {
-				t.Fatalf("as its Start answered, the occurrence's Details reported %+v; want %+v, once, before any event", got, want)
+				// Not fatal: the session plays out and is released all the same.
+				t.Errorf("as its Start answered, the occurrence's Details reported %+v; want %+v, once, before any event", got, want)
 			}
 			d.k.Free()
 			d.playOut()

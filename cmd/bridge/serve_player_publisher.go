@@ -549,15 +549,12 @@ func silentOf(cap *capture) bool {
 	return true
 }
 
-// seekableTrack reports whether the engine seeks within t: PCM of known
-// length and rate (engine.TimeSeek).
+// seekableTrack reports whether the engine seeks within t: content of known
+// length and rate of a kind it seeks in, PCM or DSD played native or as DoP
+// (engine.TimeSeek of engine.KindOf, B1275).
 func seekableTrack(t engine.Track) bool {
-	if !t.HasDetails {
-		return false
-	}
 	d := t.Details
-	dsd := d.Codec == "DSD" || d.Bits == 1
-	return !dsd && engine.TimeSeek(engine.KindPCM) && d.Frames > 0 && d.RateHz > 0
+	return t.HasDetails && engine.TimeSeek(engine.KindOf(d)) && d.Frames > 0 && d.RateHz > 0
 }
 
 // The words of the commands the state offers.
