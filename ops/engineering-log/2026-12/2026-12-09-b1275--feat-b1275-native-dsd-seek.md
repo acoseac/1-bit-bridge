@@ -2,7 +2,8 @@
 
 Branch `feat/b1275-native-dsd-seek`, from main `a03c6a40f631cd97dd9e1ff448d33721fcf7d36d`. Commits:
 `d15e7f20`, the room in `.claude/rules/player.md`; `b1b392a4`, the tests, red over the unchanged code
-behind a names-only shim; the change; and this record's. Every run: Linux amd64, Go 1.27.5 (go.mod's),
+behind a names-only shim; `4dd35d44`, the change; `af84fd9d`, a test's wait made its seek's own note (the
+fifth control below); and this record's. Every run: Linux amd64, Go 1.27.5 (go.mod's),
 the tags `ts_omit_webclient,ts_omit_debugeventbus`, TMPDIR on disk.
 
 ### The room
@@ -72,9 +73,47 @@ run:
   failed on native and DoP; `TestThePlayersElementSaysWhatASeekTakes` failed too, predicted green, its
   first check now pinning `TimeSeek` per kind; the handover's two tests and `TestAHandoverSeeksPCMAndNotDSD`
   passed, as predicted; `TestEveryCitedTestNameExists` failed on the two renamed tests the rules cite
-  (`TestNativeSecondsSeek803`, predicted, and `TestDSDRefusesASeekAndChangesNothing`, not).
+  (B674's `…NativeSecondsSeek803`, predicted, and `…DSDRefusesASeekAndChangesNothing`, not, now
+  `TestConvertedSecondsSeek803` and `TestConvertedDSDRefusesASeekAndChangesNothing`).
 - `TestTimeSeekIsInTheProtocol` failed on the paragraph as it was, and the console's
   `TestTheConsoleSaysTheBridgeSeeksAllButConvertedDSD` on its four checks.
+
+### The controls
+
+Each alone on the committed tree, predicted in writing first: one exact-string mutation, its anchor
+counted to be one, the named test run, the file restored from HEAD and the status checked clean.
+
+1. `acked` un-hears again (`true ||`): `TestANativeSeekPlaysTheTrackHeardFromItsTarget` red on its native
+   and DoP rows, the track no longer heard at the acknowledgement and counted twice at the target.
+2. `retireEvent` takes positions again: `TestARetiringSessionsReportsAreNotTheSeeksTrack` red before the
+   acknowledgement, a retiring position above the target (127,008,000 over 28,224,000) taken.
+3. `open` skips the demuxer's `Seek`: `TestNativePlaybackStartsAtItsFromBitExactly` red on all eleven
+   golden rows, on their bytes.
+4. `decodedBits` left at 0: the same test red on the 797-bit golden's two rows alone, its last byte's
+   three padding bits played as content and its last position 800.
+5. No byte rounding: `TestARelativeNativeSeekLandsOnAWholeByte` red, first on its positions and then a
+   wait for a target the mutation never reaches, which ran out its 20 s watchdog before the Start's
+   From was read. `af84fd9d` makes that wait the third seek's own note and reads the position after it;
+   run again, red in 0.05 s, ending "the seeks started 1 from 796, want 1 from 792".
+6. The converted refusal removed: `TestConvertedDSDRefusesASeekAndChangesNothing` red on its converted
+   rows alone, on the seek's answer (nil for `seek_unsupported`): its refusal check is fatal, so the
+   no-call check after it was not reached. The plan rows stayed green.
+7. The ledger's fence narrowed to the session's first occurrence: the retiring-reports test red, the
+   buffered successor's audible taken for the track (track 2, two tracks counted).
+8. `seekPoint` reads `session.native()` again: `TestASeekBetweenASuccessorsTransportAndItsAudible` red on
+   its PCM-heard row alone (`seek_unsupported`).
+9. The fence read from `o.seek` in place of the ledger's mark: the retiring-reports test red on its
+   after-deadline and after-Stop rows alone, the rows before the acknowledgement green.
+10. `seekTo` without `IfKind(KindPCM)`: `TestAPCMRowOverNativeDetailsStartsFromItsStart` red on its
+    record (no `seek_unsupported`) and on the start (from 84,672,000 bits, not 0).
+
+### Runs
+
+On the change: the alsapcm, playback and engine packages whole passed; the four backend tests passed at
+`-race -count=3` (12 of 12), the reworked whole-byte test at `-race -count=20`; cmd/bridge's four source
+guards, the console's JS-call guard and words, the API's protocol tests and `make docs-check` passed.
+Production lines changed against the base: 256 (177 added, 79 removed), the qualification version's
+included. The gate's results, on the records commit, are the PR's.
 
 ### Limits
 
