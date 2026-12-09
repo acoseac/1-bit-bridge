@@ -3,6 +3,8 @@
 Branch `fix/lows28-notes-test-ci` from main e6f56961 (local `main`: no remote here); no production line changed. Every
 run: Linux amd64, Go 1.27.3, the release tags, TMPDIR on disk, no `BRIDGE_` or `CMDBRIDGE_TEST_` variable inherited.
 
+*Withdrawn in round 4, below: the README and `docs/docker.md` text this paragraph describes is no longer in this PR.*
+
 Upgrade step 3 (README, `docs/docker.md`): the key checks named their paths bare (`-in <cert>`, `-in <key>`), in double
 quotes (`dd "if=<key>"`), which the host's shell expands, or in single quotes with no rule for a `'` in the path
 (`cat '<key>'`); each path is single-quoted now, each `'` in it written `'\''`. In `sh`, `cat` and `dd` of a scratch
@@ -32,6 +34,8 @@ both test compiles, the YAML and `git diff --check` passed; `make fmt vet test b
 
 ### Round 2
 
+*Withdrawn in round 4, below: the README and `docs/docker.md` text this section describes is no longer in this PR.*
+
 On 837a8ccb: b35ea51c (README, `docs/docker.md`), then this section and the corrections above. Steps 1, 3 and 4 wrote
 `--config <your bridge.yaml>` bare, which splits at a space such as macOS's `Application Support`: each command then
 takes the path's first word as its config and drops the rest, failing where that word names no file and going on with a
@@ -50,6 +54,8 @@ written as the rule says; written bare on a spaced path, it exited 1 where the f
 wrong file, where it names another config. No Go file changed.
 
 ### Round 3
+
+*Withdrawn in round 4, below: the README and `docs/docker.md` text this section describes is no longer in this PR.*
 
 On cfb3e094, round 2's head with main merged into it, B1282 among what main brought: 34af1050 (README,
 `docs/docker.md`), then this section. Step 4 left the new release's check to an installed 0.2.3 or later's own
@@ -73,3 +79,14 @@ no longer says the steps fail closed through an older updater.
 
 On 34af1050, this entry's parent, on Go 1.27.5, `make docs-check`, the census test (`-count=1`) and `git diff --check`
 passed. Nothing ran the steps, PowerShell or an older updater here. No Go file changed.
+
+### Round 4
+
+On 4c407971, round 3's head: 808d8ca8 (README, `docs/docker.md`), then this section. The upgrade-section change left
+this PR by 808d8ca8 and is an item of its own: README's upgrade intro and steps 1, 3 and 4, and `docs/docker.md`'s step
+3, are back as they stand at e4a14da3, so this PR no longer changes either file, and the paragraph on upgrade step 3 and
+the Round 2 and Round 3 sections above describe text no longer in it. What stays: the TLS path test's rows and the B1251
+intros.
+
+On 808d8ca8, this entry's parent, on Go 1.27.5, `make docs-check`, the cited-name guard (`-count=1`), the census tests
+(`-count=1`) and `git diff --check` passed. No Go file changed.
