@@ -19,7 +19,9 @@ and the token is the app's raw value.
   `COALESCE(json_extract(t.tags_json, '$.codec'), '')` and an absent `isDSD` as 0, and the UPnP ingest stores a routed
   row with an empty codec whenever its extension is `m4a`, `mp4` or one its table does not hold. Nothing in such a row
   says PCM, and its DSD flag is only unset: not classified as DSD is not known to be PCM. Such an album stays under All
-  Qualities alone, as an empty codec always has.
+  Qualities alone, as an empty codec always has. (The walk takes a routed path's extension from the item's URL first,
+  and the ingest reads the flag from its protocolInfo too, so a URL ending otherwise under a DSD protocolInfo gives an
+  empty codec with the flag set: a DSD row, under Any DSD.)
 - So the mask could not carry the rule: `QualityUnknown` holds the codec-less row beside lossless 48/16 and an
   unrecognised name, which are in. The test is per track, on the codec and the flag, where the catalog folds the row,
   and the album keeps one in-memory verdict. `albumDTO`, the album's `quality` and its JSON are unchanged.
@@ -28,7 +30,7 @@ and the token is the app's raw value.
   but the DSF and DFF extractors stamp the name before they read the file, so a row whose read failed may carry the
   name alone (not traced).
 - A mixed album is under Any PCM and under Any DSD, as it is under each tier its tracks reach: the two overlap, and
-  an album whose tracks name no codec is under neither, so they are not complements.
+  an album whose tracks name no codec and carry no DSD flag is under neither, so they are not complements.
 - The app's third form, the label `ISO`, reaches no console row, since no producer stamps that codec: a scanned `.iso`
   becomes virtual `DFF` rows with the flag set or no row, and a routed `.iso` has the empty codec above. Nothing is
   written for it.

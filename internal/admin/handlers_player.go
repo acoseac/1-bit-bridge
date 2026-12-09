@@ -681,7 +681,8 @@ func parseVariantFilter(v string) (func(albumCoverage) bool, error) {
 // rate-less DSD rows selectable; the seven others mirror iOS exactly.
 // "anyPCM", the app's raw value, is an album with a track of known PCM
 // (Album.AnyPCM): it overlaps "dsd" on a mixed album and is not its
-// complement, since an album whose tracks name no codec is under neither.
+// complement, since an album whose tracks name no codec and carry no DSD
+// flag is under neither.
 func parseQualityFilter(v string) (func(librarycat.Album) bool, error) {
 	switch v {
 	case "", "all":

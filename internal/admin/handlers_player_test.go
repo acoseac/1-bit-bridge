@@ -114,8 +114,8 @@ func TestPlayerAlbumsSortsAndFilters(t *testing.T) {
 // TestPlayerAlbumsAnyPCMIsEveryAlbumWithATrackOfKnownPCM: quality=anyPCM, the
 // app's raw value, lists every album holding a track that names a codec and
 // is not DSD, lossless 48/16 and lossy among them, and a mixed album as
-// quality=dsd does; an album whose track names no codec is under neither, so
-// the two filters are not complements (backlog B1277).
+// quality=dsd does; an album whose one track names no codec and carries no DSD
+// flag is under neither, so the two filters are not complements (backlog B1277).
 func TestPlayerAlbumsAnyPCMIsEveryAlbumWithATrackOfKnownPCM(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 	st := srv.deps.Manifest
