@@ -728,8 +728,13 @@ func (e *Engine) releaseSession(s *session, then Intent, why StopInfo) {
 			req.Cause = ReleaseFault
 		}
 		if then == IntentPlay {
-			req.Mode = ReleaseTrackChange
+			// A seek's release drops what the kernel holds, as a Stop's does: a
+			// track change would play it out, the head of a successor already
+			// in the kernel included, before the target (B1275 round 4).
 			req.Cause = ReleaseNavigation
+			if !s.retiring.seek {
+				req.Mode = ReleaseTrackChange
+			}
 		}
 	}
 	rc := e.call(callRelease, s, ReleaseTimeout, func(ctx context.Context) callResult {
