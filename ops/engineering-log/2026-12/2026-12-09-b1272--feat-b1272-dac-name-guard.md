@@ -1,8 +1,8 @@
 ## 2026-12-09 — B1272: Chord's and Mytek's earlier models are known siblings of the DAC catalog
 
 Branch `feat/b1272-dac-name-guard`, from main `bc7d4d391555d83a90ed05c8fbe392ddfa300d1c` (#1653's
-merge). Three commits: `40175898`, the tests, red first; `83e1e664`, the ten names in
-`profiles.json`; and this record. Test and data only: no row, key, evidence or schema field
+merge). Commits: `40175898`, the tests, red first; `83e1e664`, the ten names in
+`profiles.json`; and this record's. Test and data only: no row, key, evidence or schema field
 changes, nor the matchers, the lint's rules, the export or its golden, the baseline and its
 SHA-256, or `PROTOCOL.md`. Every run: Go 1.27.3.
 
@@ -46,15 +46,15 @@ its maker's own site, read on 2026-12-09:
     captured 2015-02-24: "Mytek Stereo192-DSD DAC" four times verbatim, the site's menu naming it
     "Stereo 192 DSD DAC FW/USB".
 
-  The maker's live legacy page lists the Liberty DAC and the Stereo192 DSD DAC, and not the first
-  Manhattan DAC, which only the archived pages name.
+  The maker's live legacy page lists the Liberty DAC and the Stereo192-DSD DAC (there "STEREO192
+  DSD DAC"), and not the first Manhattan DAC, which only the archived pages name.
 
 ### What it does not assert
 
 What a unit of any of the ten reports to a USB host. None has been seen reported, and a maker's page
 shows the product's name, nothing about the product string its unit sends: each name is inferred
-from the maker's naming, as the FiiO BTR siblings and the Jr. Macchiato were, and the test comments
-say so. A unit that reports another string is not covered by its name here.
+from the maker's naming, as the FiiO BTR siblings' were, and the test comments say so. A unit that
+reports another string is not covered by its name here.
 
 ### What each name now catches
 
@@ -156,4 +156,4 @@ entry's line holds as it stands: no known sibling reaches a model row.
 
 ### Runs
 
-The gate's runs on this record's commit are in the PR body.
+The gate's runs on the branch's head are in the PR body.
