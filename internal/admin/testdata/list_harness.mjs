@@ -31,7 +31,7 @@
 // else none), an artist's, a playlist's, a smart mix's, a key's tracks (none)
 // and a search's albums. A case can load an operator page in place of a
 // player page (rig's `operator`). A reload keeps the
-// tab's history and its session storage and makes everything else anew, the
+// tab's history and its session and local storage and makes everything else anew, the
 // modules from a copy of their directory, since node evaluates a module once
 // per URL.
 // The focus as a browser keeps it: a focused element taken out of the document,
@@ -417,6 +417,17 @@ globalThis.sessionStorage = {
   setItem: (k, v) => { store.set(k, String(v)); },
   removeItem: (k) => { store.delete(k); },
 };
+// Local storage (B1276): a Map of its own, kept across a reload as the session
+// store is; localRefuses.get or .set makes getItem or setItem throw, as a
+// browser that keeps nothing for the page can.
+const localStore = new Map();
+const localRefuses = { get: false, set: false };
+const refusal = (call) => Object.assign(new Error(`${call} refused`), { name: "SecurityError" });
+globalThis.localStorage = {
+  getItem: (k) => { if (localRefuses.get) throw refusal("getItem"); return localStore.has(k) ? localStore.get(k) : null; },
+  setItem: (k, v) => { if (localRefuses.set) throw refusal("setItem"); localStore.set(k, String(v)); },
+  removeItem: (k) => { localStore.delete(k); },
+};
 const session = { handlers: {}, metadata: undefined, playbackState: "", setActionHandler(a, fn) { this.handlers[a] = fn; }, setPositionState() {} };
 Object.defineProperty(globalThis, "navigator", { value: { mediaSession: session }, configurable: true, writable: true });
 globalThis.MediaMetadata = class { constructor(m) { Object.assign(this, m); } };
@@ -706,8 +717,8 @@ async function rig(path = "/albums", o = {}) {
 }
 
 // reload loads the page again where it stands, as a browser's reload does:
-// the tab's history (its entries and their states) and its session storage
-// stay; the document, the window's listeners, the timers, the frames, the
+// the tab's history (its entries and their states) and its session and local
+// storage stay; the document, the window's listeners, the timers, the frames, the
 // observers and every module are made anew, the modules from a copy of their
 // directory; with `holdNow`, the new page's GET now is held as rig's is.
 const copies = [];
@@ -1029,6 +1040,182 @@ S.TestTheQualitySelectOffersAnyPCM = async () => {
   check("an albums request after the change carries quality=anyPCM", gets.some((e) => e.query.get("quality") === "anyPCM"),
     gets.map((e) => e.query.toString()));
   check("the list's entry holds quality=anyPCM", new URL(here().url, "http://x/").searchParams.get("quality") === "anyPCM", here().url);
+};
+
+// ---- The kept album sort (backlog B1276) ----
+
+const SORT_KEY = "bridge-player-album-sort";
+const sortSelect = () => doc.getElementById("player-toolbar").querySelectorAll("select").find((s) => s.attrs["aria-label"] === "sort");
+// What the select shows: the option marked selected, in the toolbar drawn last.
+const sortShown = () => sortSelect()?.querySelectorAll("option").find((o) => o.selected)?.getAttribute("value");
+// The reader's choice: the select's value, then its change.
+async function chooseSort(v) {
+  const s = sortSelect();
+  s.value = v;
+  s.fire("change");
+  await settle();
+}
+const albumsSection = () => doc.getElementById("player-sections").querySelectorAll("a").find((a) => a.dataset.section === "albums");
+// The sorts the albums were asked with since the log's nth entry; asksOnly:
+// at least one, and every one of them sort.
+const sortsSince = (n) => listGets("/api/player/albums").filter((e) => log.indexOf(e) >= n).map((e) => e.query.get("sort"));
+const asksOnly = (n, sort) => sortsSince(n).length > 0 && sortsSince(n).every((s) => s === sort);
+// A kept sort: chosen through the select on /albums, then the Albums section
+// link's bare /albums, which the case goes on with.
+async function keptSort(sort) {
+  await rig("/albums");
+  await chooseSort(sort);
+  await navigate(albumsSection());
+}
+
+S.TestTheAlbumSortIsKeptWhenTheReaderReturns = async () => {
+  await rig("/albums");
+  check("the albums' first request asks sort=recent, the select showing recent",
+    listGets("/api/player/albums")[0]?.query.get("sort") === "recent" && sortShown() === "recent", [sortsSince(0), sortShown()]);
+  let asked = log.length;
+  await chooseSort("artist");
+  check("choosing Artist asks sort=artist and writes it into the entry's URL", here().url === "/albums?sort=artist" && asksOnly(asked, "artist"),
+    [here().url, sortsSince(asked)]);
+  await navigate(tile(3));
+  const toList = crumb("Albums");
+  check("the album's Albums crumb names the sorted entry", toList?.getAttribute("href") === "/albums?sort=artist", toList?.getAttribute("href"));
+  let pushes = H.pushes;
+  asked = log.length;
+  await navigate(toList);
+  check("it goes Back to that entry, which asks sort=artist",
+    H.pushes === pushes && same(H.gos.slice(-1), [-1]) && here().url === "/albums?sort=artist" && asksOnly(asked, "artist"),
+    [H.pushes - pushes, H.gos, here().url, sortsSince(asked)]);
+  await navigate(tile(3));
+  pushes = H.pushes;
+  asked = log.length;
+  await navigate(albumsSection());
+  check("the Albums section link pushes a bare /albums", H.pushes === pushes + 1 && here().url === "/albums", [H.pushes - pushes, here().url]);
+  check("which asks the kept sort, artist", here().url === "/albums" && asksOnly(asked, "artist"), sortsSince(asked));
+  check("and its select shows artist", sortShown() === "artist", sortShown());
+  const genre = lib.genres[3].id;
+  history.pushState({ scrollY: 0 }, "", `/genre/${genre}`);
+  asked = log.length;
+  win.dispatchEvent({ type: "popstate" });
+  await settle();
+  const gets = listGets("/api/player/albums").filter((e) => log.indexOf(e) >= asked);
+  check("a genre's albums, pushed with no sort, ask sort=artist",
+    gets.length > 0 && gets.every((e) => e.query.get("genre") === genre && e.query.get("sort") === "artist"), gets.map((e) => e.query.toString()));
+};
+
+S.TestTheAlbumSortIsKeptAcrossAReload = async () => {
+  await rig("/albums");
+  let asked = log.length;
+  await chooseSort("year");
+  check("choosing Year asks sort=year", here().url === "/albums?sort=year" && asksOnly(asked, "year"), [here().url, sortsSince(asked)]);
+  check("local storage holds year under the kept sort's key", localStore.get(SORT_KEY) === "year", [...localStore]);
+  history.pushState({ scrollY: 0 }, "", "/albums");
+  asked = log.length;
+  await reload();
+  check("a bare /albums loaded again asks sort=year", here().url === "/albums" && asksOnly(asked, "year"), [here().url, sortsSince(asked)]);
+};
+
+S.TestASortInTheURLWinsOverTheKeptOne = async () => {
+  await keptSort("artist");
+  history.pushState({ scrollY: 0 }, "", "/albums?sort=title");
+  let asked = log.length;
+  win.dispatchEvent({ type: "popstate" });
+  await settle();
+  check("/albums?sort=title asks sort=title", here().url === "/albums?sort=title" && asksOnly(asked, "title"), [here().url, sortsSince(asked)]);
+  check("and its select shows title", sortShown() === "title", sortShown());
+  asked = log.length;
+  await navigate(albumsSection());
+  check("a bare /albums after it still asks the kept artist: reading a URL stores nothing", here().url === "/albums" && asksOnly(asked, "artist"),
+    [here().url, sortsSince(asked)]);
+};
+
+S.TestAKeptSortThatIsNoSortIsIgnored = async () => {
+  localStore.set(SORT_KEY, "nonsense");
+  await rig("/albums");
+  check("with nonsense under the key, /albums asks sort=recent", localStore.get(SORT_KEY) === "nonsense" && asksOnly(0, "recent"), sortsSince(0));
+  check("and its select shows recent", sortShown() === "recent", sortShown());
+};
+
+S.TestTheAlbumSortWhereStorageRefuses = async () => {
+  localRefuses.get = localRefuses.set = true;
+  await rig("/albums");
+  check("with storage refusing both calls, /albums draws and asks sort=recent", rows().length > 0 && asksOnly(0, "recent"), [rows().length, sortsSince(0)]);
+  let asked = log.length;
+  let threw = null;
+  try { await chooseSort("artist"); } catch (e) { threw = String(e); }
+  check("choosing Artist throws nothing, and its entry asks sort=artist", threw === null && here().url === "/albums?sort=artist" && asksOnly(asked, "artist"),
+    [threw, here().url, sortsSince(asked)]);
+  asked = log.length;
+  await navigate(albumsSection());
+  check("(a) the section link's bare /albums asks the choice storage refused, artist", here().url === "/albums" && asksOnly(asked, "artist"),
+    [here().url, sortsSince(asked)]);
+  localRefuses.get = false;
+  localStore.set(SORT_KEY, "artist");
+  asked = log.length;
+  await chooseSort("year");
+  check("(b) Year chosen with the write refused and reads working: storage still holds artist",
+    localStore.get(SORT_KEY) === "artist" && here().url === "/albums?sort=year" && asksOnly(asked, "year"), [[...localStore], here().url, sortsSince(asked)]);
+  asked = log.length;
+  await navigate(albumsSection());
+  check("(b) the section link's bare /albums asks year, never the stale artist", here().url === "/albums" && asksOnly(asked, "year"),
+    [here().url, sortsSince(asked)]);
+};
+
+S.TestAPlaceMeasuredUnderOneKeptSortIsNotRestoredUnderAnother = async () => {
+  await keptSort("artist");
+  await readerAt(150, -37);
+  await navigate(tile(150));
+  await navigate(albumsSection());
+  await chooseSort("title");
+  await back();
+  const asked = log.length;
+  await back();
+  check("Back twice reaches the first bare /albums, its entry holding the place at row 150", here().url === "/albums" && here().state?.place?.anchor === 150,
+    [here().url, here().state?.place]);
+  check("which asks the sort kept now, title", asksOnly(asked, "title"), sortsSince(asked));
+  check("and starts at its top: the place measured under artist is not restored under title",
+    rows().length > 0 && win.scrollY === 0 && topRow()?.title === titleOf(rows()[0]), [win.scrollY, topRow(), titleOf(rows()[0])]);
+};
+
+S.TestTheCrumbStillReturnsToAListDrawnUnderAKeptSort = async () => {
+  await keptSort("artist");
+  await readerAt(150, -37);
+  const before = topRow();
+  await navigate(tile(150));
+  const pushes = H.pushes;
+  const gos = H.gos.length;
+  const asked = log.length;
+  await navigate(crumb("Albums"));
+  check("the album's Albums crumb goes Back to the bare /albums, pushing nothing", H.pushes === pushes && same(H.gos.slice(gos), [-1]) && here().url === "/albums",
+    [H.pushes - pushes, H.gos.slice(gos), here().url]);
+  check("row 150 is the top row again", before?.title === "U Album 0150" && same(topRow(), before), [topRow(), before]);
+  check("and the list asked the kept sort, artist", asksOnly(asked, "artist"), sortsSince(asked));
+};
+
+// The bare /albums is the tab's first entry throughout; its place is made the
+// one an older build saved, with no variant, before each return to it.
+S.TestAPlaceSavedWithNoVariantIsRestoredOnlyUnderRecentlyAdded = async () => {
+  await rig("/albums");
+  await readerAt(150, -37);
+  const before = topRow();
+  await navigate(tile(150));
+  delete H.entries[0].state.place?.variant;
+  const old = H.entries[0].state.place;
+  check("the bare /albums's entry holds a place at row 150 with no variant", H.entries[0].url === "/albums" && old?.anchor === 150 && !("variant" in old), old);
+  await back();
+  check("(a) under Recently Added it is restored: row 150 is the top row again", before?.title === "U Album 0150" && same(topRow(), before), [topRow(), before]);
+  await readerAt(150, -37);
+  await navigate(tile(150));
+  await navigate(albumsSection());
+  await chooseSort("artist");
+  delete H.entries[0].state.place?.variant;
+  await back();
+  const asked = log.length;
+  await back();
+  const place = here().state?.place;
+  check("(b) Back twice to it, its place again with no variant, asks the kept sort, artist",
+    here().url === "/albums" && place?.anchor === 150 && !("variant" in place) && asksOnly(asked, "artist"), [here().url, place, sortsSince(asked)]);
+  check("(b) and it starts at its top: that place is not restored under artist",
+    rows().length > 0 && win.scrollY === 0 && topRow()?.title === titleOf(rows()[0]), [win.scrollY, topRow(), titleOf(rows()[0])]);
 };
 
 S.TestAPlaceIsWrittenOnlyIntoItsOwnEntry = async () => {

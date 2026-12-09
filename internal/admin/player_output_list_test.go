@@ -63,6 +63,55 @@ func TestAPlaceIsRestoredOnlyOnTheURLItWasMeasuredOn(t *testing.T) { listScenari
 // it into the list's own entry.
 func TestTheQualitySelectOffersAnyPCM(t *testing.T) { listScenario(t, 4) }
 
+// TestTheAlbumSortIsKeptWhenTheReaderReturns (backlog B1276): Artist chosen
+// through the select and a tile opened, the album's Albums crumb names the
+// sorted entry and goes Back to it, as it did; a tile again and the Albums
+// section link, its bare /albums asks sort=artist and its select shows Artist,
+// and a genre's albums ask sort=artist too. Until then both asked Recently
+// Added.
+func TestTheAlbumSortIsKeptWhenTheReaderReturns(t *testing.T) { listScenario(t, 8) }
+
+// TestTheAlbumSortIsKeptAcrossAReload (backlog B1276): Year chosen is kept in
+// local storage under bridge-player-album-sort, and a bare /albums loaded
+// again in the tab asks sort=year.
+func TestTheAlbumSortIsKeptAcrossAReload(t *testing.T) { listScenario(t, 3) }
+
+// TestASortInTheURLWinsOverTheKeptOne (backlog B1276): with Artist kept,
+// /albums?sort=title asks Title and its select shows it, and a bare /albums
+// after it still asks Artist: reading a URL stores nothing.
+func TestASortInTheURLWinsOverTheKeptOne(t *testing.T) { listScenario(t, 3) }
+
+// TestAKeptSortThatIsNoSortIsIgnored (backlog B1276): a stored value that is
+// none of the four sorts leaves /albums on Recently Added, its select too.
+func TestAKeptSortThatIsNoSortIsIgnored(t *testing.T) { listScenario(t, 2) }
+
+// TestTheAlbumSortWhereStorageRefuses (backlog B1276): with local storage
+// refusing both calls the albums draw and a choice asks its sort as before,
+// and the section link's bare /albums asks the choice storage refused; with
+// the write alone refused, a newer choice wins over the stale value storage
+// still holds.
+func TestTheAlbumSortWhereStorageRefuses(t *testing.T) { listScenario(t, 5) }
+
+// TestAPlaceMeasuredUnderOneKeptSortIsNotRestoredUnderAnother (backlog B1276):
+// a bare /albums drawn under a kept Artist and scrolled to row 150, then Title
+// chosen on a later bare /albums: Back to the first asks Title and starts at
+// its top, the place measured under Artist not restored.
+func TestAPlaceMeasuredUnderOneKeptSortIsNotRestoredUnderAnother(t *testing.T) {
+	listScenario(t, 3)
+}
+
+// TestTheCrumbStillReturnsToAListDrawnUnderAKeptSort (backlog B1276): a bare
+// /albums drawn under a kept Artist and scrolled to row 150, a tile, the
+// Albums crumb: Back with no push, row 150 the top row again, Artist asked.
+func TestTheCrumbStillReturnsToAListDrawnUnderAKeptSort(t *testing.T) { listScenario(t, 3) }
+
+// TestAPlaceSavedWithNoVariantIsRestoredOnlyUnderRecentlyAdded (backlog
+// B1276): a place an older build saved on a bare /albums, which names no kept
+// sort, comes back under Recently Added and not once Artist is kept.
+func TestAPlaceSavedWithNoVariantIsRestoredOnlyUnderRecentlyAdded(t *testing.T) {
+	listScenario(t, 4)
+}
+
 // TestAPlaceIsWrittenOnlyIntoItsOwnEntry: a write pending as Back comes lands
 // nowhere (the entry Back reaches keeps its own place), and nothing is
 // written into an entry while its list is still rendering.
