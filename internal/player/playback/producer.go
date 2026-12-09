@@ -242,7 +242,7 @@ func (s *session) toWriteLocked() *occ {
 // no converter's read: a cut through a converted occurrence's join window
 // (windowCutLocked) is made here alone, the producer's goroutine being the
 // one that calls a converter, unless the producer is done, when the window
-// can be submitted no more.
+// can be submitted no more; a cut's request ends a converter's read too (B768).
 func (s *session) serveLocked() {
 	for len(s.reqs) > 0 {
 		r := s.reqs[0]
@@ -353,9 +353,17 @@ func (s *session) writeConvertedChunk(o *occ, samples []int32, packed []byte) bo
 	l := s.hold()
 	defer l.release()
 	l.lock()
-	epoch := o.epoch
+	s.serveLocked()
+	if o.dropped || s.writing != o || o.holding {
+		l.unlock()
+		return true
+	}
+	if s.wctx == nil || s.wctx.Err() != nil {
+		s.wctx, s.wcancel = context.WithCancel(s.ctx)
+	}
+	epoch, rctx := o.epoch, s.wctx
 	l.unlock()
-	n, err := o.conv.ReadFrames(s.ctx, samples)
+	n, err := o.conv.ReadFrames(rctx, samples)
 	o.clipped.Store(o.conv.Clipped())
 	if n > 0 {
 		m, perr := format.Pack(packed, samples[:n], o.pcm.ValidBits, o.out.transport.Format)
@@ -391,6 +399,10 @@ func (s *session) writeConvertedChunk(o *occ, samples []int32, packed []byte) bo
 		s.saidClipping(o)
 		wake(s.wakeR)
 		s.b.converting("ended", o.id)
+		return true
+	case errors.Is(err, context.Canceled) && rctx.Err() != nil && s.ctx.Err() == nil:
+		// A cut ended the read: the producer's next step serves it.
+		l.unlock()
 		return true
 	case s.ctx.Err() != nil:
 		l.unlock()
