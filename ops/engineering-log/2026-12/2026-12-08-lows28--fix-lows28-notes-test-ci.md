@@ -48,3 +48,28 @@ On b35ea51c, this entry's parent, `make docs-check`, the census test (`-count=1`
 `sh`, `serve --validate-config` exited 0 on a scratch config whose path holds a space, a `'` and a `$`, `--config`
 written as the rule says; written bare on a spaced path, it exited 1 where the first word names no file and 0, on the
 wrong file, where it names another config. No Go file changed.
+
+### Round 3
+
+On cfb3e094, round 2's head with main merged into it, B1282 among what main brought: 34af1050 (README,
+`docs/docker.md`), then this section. Step 4 left the new release's check to an installed 0.2.3 or later's own
+`bridge update`. The `update` of 0.2.3 and 0.2.4 predates B1282: it reads a path the shell split at its shortened form
+and hands the candidate that path (`<candidate> serve --validate-config --config <bridge.yaml>`,
+`ops/deployment-runbook.md` 743-746), and the candidate, seeing no stray argument, checks that file, so the check can
+pass on another config. Step 4 now has the operator run the check with the new release's binary at its absolute path,
+since a bare `bridge` can run the installed release, and require exit 0 and the new version on its `config ok:` line
+(`cmd/bridge/serve_check.go` 115), before an installed 0.2.0 to 0.2.4 runs
+`bridge update --config '<your bridge.yaml>'`, whose `--config` stays because an updater without one takes a
+`bridge.yaml` in its working directory first (`cmd/bridge/configpath.go` 47-52); from 0.2.5 on, `bridge update` makes
+the check and refuses a stray argument. Step 5's snapshot came after that update before this round, as on main; step 4
+now has it taken first, since the update's restart prompt defaults to yes (`cmd/bridge/update.go` 239-243) and the new
+release may then migrate the library's database. The rule above the steps and its two copies in `docs/docker.md` add
+that PowerShell reads `‘`, `’`, `‚` and `‛` as it reads `'`, each then written twice: two of them side by side read as
+one, so the path arrives as one argument naming another file. Steps 1 and 3 still hand the path to the installed
+release, which before B1282 reads a split path at its shortened form; written by the rule, the path stays whole, and
+step 4's new binary refuses a split one. The pre-B1282 behaviour is B1282's record
+(`ops/engineering-log/2026-12/2026-12-09-b1282--fix-b1282-stray-arguments.md` 5-15) and the updater's argv. The PR body
+no longer says the steps fail closed through an older updater.
+
+On 34af1050, this entry's parent, on Go 1.27.5, `make docs-check`, the census test (`-count=1`) and `git diff --check`
+passed. Nothing ran the steps, PowerShell or an older updater here. No Go file changed.
