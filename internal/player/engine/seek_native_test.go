@@ -11,9 +11,10 @@ import (
 
 // The seek within DSD played native or as DoP (B1275): a session of its own
 // that continues the occurrence heard, as a PCM seek's (B674), released as a
-// Next releases a native session when it plays and as a Stop when it is
-// paused, its target a whole byte; what the released session still reports
-// is none of the track's.
+// Stop releases a native session, playing or paused (a track change would play
+// what the kernel holds, a successor's head included, before the target), its
+// target a whole byte; what the released session still reports is none of the
+// track's.
 
 // dsd64Minute is a minute of DSD64 played native or as DoP, as the backend
 // reports it: its frames are bits, at the one-bit rate.
@@ -150,7 +151,7 @@ func heldRelease(h *harness) gate {
 
 // TestANativeSeekPlaysTheTrackHeardFromItsTarget pins a seek in native DSD
 // (its Details) and in DoP (its plan beside one-bit Details) while it plays:
-// released as a Next releases it (ReleaseTrackChange), then a session started
+// released as a Stop releases it (ReleaseImmediate), then a session started
 // from the target, a bit of the one-bit rate, with the mark of what From
 // counts, the track, its count and its details kept across the release's
 // acknowledgement and the new session's Audible. A seek before the first
@@ -172,8 +173,8 @@ func TestANativeSeekPlaysTheTrackHeardFromItsTarget(t *testing.T) {
 			h.seekUnderWay(seek)
 			target := Position{Occurrence: x, Frames: 30 * rate, RateHz: rate}
 			keeps(t, "during the seek's release", h.snap(), before, x, target)
-			if m := rel.modesAfter(h, 1); !slices.Equal(m, []ReleaseMode{ReleaseTrackChange}) {
-				t.Errorf("the seek's release asked %v, want a track change's", m)
+			if m := rel.modesAfter(h, 1); !slices.Equal(m, []ReleaseMode{ReleaseImmediate}) {
+				t.Errorf("the seek's release asked %v, want a stop's (ReleaseImmediate)", m)
 			}
 			g.open()
 			h.must("seek", h.result("the seek", seek))
@@ -356,7 +357,7 @@ func TestARetiringSessionsReportsAreNotTheSeeksTrack(t *testing.T) {
 // as the occurrence's own, never the session's transport: once a native
 // successor's transport is installed (CurrentOccurrence) and before it is
 // heard, a seek in a converted track heard is seek_unsupported, making no
-// call, and one in a PCM track heard seeks, released as a native session is,
+// call, and one in a PCM track heard seeks, released at once (ReleaseImmediate),
 // the PCM continued from the target; and a PCM track whose own transport was
 // installed seeks too.
 func TestASeekBetweenASuccessorsTransportAndItsAudible(t *testing.T) {
@@ -395,7 +396,7 @@ func TestASeekBetweenASuccessorsTransportAndItsAudible(t *testing.T) {
 			}
 			want := []ReleaseMode(nil)
 			if c.successor {
-				want = []ReleaseMode{ReleaseTrackChange}
+				want = []ReleaseMode{ReleaseImmediate}
 			}
 			if m := rel.modes(); !slices.Equal(m, want) {
 				t.Errorf("the seek's release asked %v, want %v", m, want)
@@ -495,8 +496,8 @@ func TestASoughtNativeSessionsRetiringPositionCountsFromItsTarget(t *testing.T) 
 	g := heldRelease(h)
 	next := async(func() error { return h.eng.Next(bg) })
 	h.waitSnap("the next's release", func(sn *Snapshot) bool { return sn.State() == Releasing })
-	if m := rel.modesAfter(h, 2); len(m) != 2 || m[1] != ReleaseTrackChange {
-		t.Fatalf("the releases asked %v, want the seek's and the next's track changes", m)
+	if m := rel.modesAfter(h, 2); !slices.Equal(m, []ReleaseMode{ReleaseImmediate, ReleaseTrackChange}) {
+		t.Fatalf("the releases asked %v, want the seek's immediate release, then the next's track change", m)
 	}
 	from := int64(30 * rate)
 	token := ReleaseToken{Session: s2.id, Generation: 1, Cutoff: 1000}

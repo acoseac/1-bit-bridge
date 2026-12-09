@@ -28,8 +28,9 @@ import (
 // through the engine: a session started at a whole byte under a seek's mark
 // (engine.StartRequest.Seek) gives the DAC the plan's prefill of 0x69, the
 // content from that byte, bit for bit, and the plan's tail, and counts its
-// position from there; the run a seek releases ends as a Next's does, or as a
-// Stop's while paused.
+// position from there; the run a seek releases ends as a Stop's does, playing
+// or paused: dropped with no tail, the DAC having played of it only what it
+// had played when the release began (B1275 round 4).
 
 // dsdGolden is a DSD golden that plays: its file's bytes, its one-bit rate,
 // its bits a channel and its canonical content, pattern.bin's first bytes of
@@ -548,20 +549,23 @@ func dsdCanon(rate int, seconds float64, f func(ch, i int) byte) [2][]byte {
 // run playing takes no more content, so a test lets the DAC play from there.
 type seekRig struct {
 	*dsdRig
-	rel chan engine.SessionID
-	dop bool
-	w   int
-	cut int // the bytes the kernel was given of the run playing, as markCut took them
+	rel    chan engine.SessionID
+	gate   chan struct{}
+	dop    bool
+	w      int
+	cut    int // the bytes the kernel was given of the run playing, as markCut took them
+	played int // the bytes the DAC had played of the run playing, as markCut took them
 }
 
 func newSeekRig(t *testing.T, mode string) *seekRig {
 	t.Helper()
-	r := &seekRig{rel: make(chan engine.SessionID, 8), dop: mode == dsdstate.ModeDoP, w: 4}
+	r := &seekRig{rel: make(chan engine.SessionID, 8), gate: make(chan struct{}), dop: mode == dsdstate.ModeDoP, w: 4}
+	close(r.gate) // a release goes on past its fence unless a row sets a gate of its own
 	if r.dop {
 		r.w = 2
 	}
 	r.dsdRig = newDSDRig(t, playbacktest.ChoiceState(mode), func(o *rigOptions) {
-		o.seams = &playback.Seams{Releasing: func(s engine.SessionID) { r.rel <- s }}
+		o.seams = &playback.Seams{Releasing: func(s engine.SessionID) { r.rel <- s; <-r.gate }}
 	})
 	return r
 }
@@ -588,13 +592,14 @@ func (r *seekRig) heard(d time.Duration) (engine.Track, int64) {
 }
 
 // markCut takes the run playing's cut: the bytes the kernel was given of it,
-// eight a stereo frame, while its writer waits on the DAC with no time
-// granted, so nothing more is given before during frees the DAC past the
-// release's fence.
+// eight a stereo frame, and the bytes the DAC has played of it (played),
+// while its writer waits on the DAC with no time granted, so nothing more
+// is given or played before during frees the DAC past the release's fence.
 func (r *seekRig) markCut() {
 	r.t.Helper()
 	r.k.Await(r.t, "the writer waiting on the DAC with its hardware buffer full", runningAndWaiting)
-	r.cut = r.k.View().GivenBytes
+	v := r.k.View()
+	r.cut, r.played = v.GivenBytes, 8*int(v.Consumed)
 	pre, _ := dsdFrames(playbacktest.DSD64, r.w)
 	if r.cut%8 != 0 {
 		r.t.Fatalf("the cut, %d bytes given, is no whole number of 8-byte frames", r.cut)
@@ -609,6 +614,11 @@ func (r *seekRig) markCut() {
 // refused before any release.
 func (r *seekRig) fenced(what string, ch <-chan error) {
 	r.t.Helper()
+	select {
+	case <-r.rel: // a release already fenced is taken before an answer ready beside it
+		return
+	default:
+	}
 	timer := time.NewTimer(alsapcm.Watchdog())
 	defer timer.Stop()
 	select {
@@ -648,16 +658,19 @@ func (r *seekRig) starts() []call {
 // DoP through the engine's Run, the backend and the real native sinks over
 // the fake kernel (B1275), each row by the bytes each open of the DAC was
 // given, read back as each channel's canonical bytes: the session playing is
-// released as a Next's is, its run the prefill, then the content the kernel
-// held when the release began (markCut's cut), then the plan's tail of 0x69,
-// nothing of the content after it and every byte played, or as a Stop's
-// while paused, with no tail; the session at the target, the track's
+// released as a Stop's is, playing or paused (B1275 round 4): its run the
+// prefill, then the content the kernel was given when the release began
+// (markCut's cut), with no tail and nothing of the content after it, the DAC
+// having played of it only what it had played then (markCut's played); the
+// session at the target, the track's
 // own occurrence marked DSD at its rate, is given the plan's prefill, the
 // track from the target's byte to its end and the tail, its position counted
 // to the track's length and the track counted once. No device is given a
 // byte past its release. Forward, back and relative; native and DoP; two
 // seeks in a row, the second retargeting the first during its release; a
 // successor buffered behind the track, dropped and played after the target;
+// the next track's head in the kernel as the seek comes, dropped, never heard
+// before the target; a Next, still a track change that plays every byte;
 // while paused; a Stop while the session at the target opens; and a release
 // whose cleanup fails, which a Next answers as the seek does.
 func TestNativePlaybackSeeksThroughTheEngine(t *testing.T) {
@@ -683,10 +696,14 @@ func TestNativePlaybackSeeksThroughTheEngine(t *testing.T) {
 		}},
 		{"twice in a row", dsdstate.ModeNative, 100 * time.Millisecond, func(r *seekRig, _ int64) (int64, error) {
 			first, second := make(chan error, 1), make(chan error, 1)
+			r.gate = make(chan struct{}) // the first seek's release held past its fence
+			let := sync.OnceFunc(func() { close(r.gate) })
+			r.t.Cleanup(let)
 			go func() { first <- r.eng.SeekAbsolute(bg, 1) }()
 			r.fenced("the seek to 1 s", first)
 			go func() { second <- r.eng.SeekAbsolute(bg, 2) }()
-			r.waitSnap("the seek to 2 s retargeting the first during its release", func(s *engine.Snapshot) bool { return s.Position().Frames == 2*rate })
+			r.waitSnap("the seek to 2 s retargeting the first during its release", func(s *engine.Snapshot) bool { return s.State() == engine.Releasing && s.Position().Frames == 2*rate })
+			let()
 			r.k.Free()
 			return 2 * rate, errors.Join(receiveIn(r.t, first, "the seek to 1 s"), receiveIn(r.t, second, "the seek to 2 s"))
 		}},
@@ -709,17 +726,18 @@ func TestNativePlaybackSeeksThroughTheEngine(t *testing.T) {
 			if len(runs) != 2 {
 				t.Fatalf("%d opens; want the first session's and the target's", len(runs))
 			}
-			sameRun(t, "the run the seek released", runs[0], cutFrom(ca, 0, r.cut, rate, r.w, true))
+			sameRun(t, "the run the seek released, with no tail", runs[0], cutFrom(ca, 0, r.cut, rate, r.w, false))
 			sameRun(t, "the run at the target", runs[1], playedFrom(ca, n, target, rate, r.w))
-			if !bytes.Equal(r.k.Heard(), r.k.Given()) {
-				t.Errorf("the DAC played %d of the %d bytes it was given", len(r.k.Heard()), len(r.k.Given()))
+			v, given := r.k.View(), r.k.Given()
+			if want := slices.Concat(given[:r.played], given[v.OpenAt[1]:]); !bytes.Equal(r.k.Heard(), want) {
+				t.Errorf("the DAC heard %d bytes; want the %d of the first run it had played when the seek came, then all %d of the target's", len(r.k.Heard()), r.played, len(given)-v.OpenAt[1])
 			}
 			if p := lastPosition(r.rec.events(), tr.Occurrence); p.Frames != n || s.TrackCount() != 1 {
 				t.Errorf("the last position %d bits and %d tracks counted; want the track's length, %d, and the one track", p.Frames, s.TrackCount(), n)
 			}
 		})
 	}
-	t.Run("a Next, as the run a seek releases ends", func(t *testing.T) {
+	t.Run("a Next, released as a track change", func(t *testing.T) {
 		r := newSeekRig(t, dsdstate.ModeNative)
 		fb := func(ch, i int) byte { return byte(i*11 + ch*37 + 5) }
 		r.files.add("a", a)
@@ -736,6 +754,9 @@ func TestNativePlaybackSeeksThroughTheEngine(t *testing.T) {
 		}
 		sameRun(t, "the run a Next released", runs[0], cutFrom(ca, 0, r.cut, rate, 4, true))
 		sameRun(t, "b's run", runs[1], playedFrom(dsdCanon(rate, 0.5, fb), rate/2, 0, rate, 4))
+		if !bytes.Equal(r.k.Heard(), r.k.Given()) {
+			t.Errorf("the DAC played %d of the %d bytes it was given; a track change plays every one", len(r.k.Heard()), len(r.k.Given()))
+		}
 	})
 	t.Run("with a successor buffered behind the track", func(t *testing.T) {
 		r := newSeekRig(t, dsdstate.ModeNative)
@@ -763,7 +784,57 @@ func TestNativePlaybackSeeksThroughTheEngine(t *testing.T) {
 		if len(runs) != 2 {
 			t.Fatalf("%d opens; want the first session's and the target's", len(runs))
 		}
-		sameRun(t, "the run the seek released, a's alone", runs[0], cutFrom(ca, 0, r.cut, rate, 4, true))
+		sameRun(t, "the run the seek released, a's alone, with no tail", runs[0], cutFrom(ca, 0, r.cut, rate, 4, false))
+		body := [2][]byte{slices.Concat(ca[0][rate/8:], cb[0]), slices.Concat(ca[1][rate/8:], cb[1])}
+		sameRun(t, "the run at the target, a from 1 s then b", runs[1], playedFrom(body, int64(8*len(body[0])), 0, rate, 4))
+		if k := count(r.rec.events(), "audible", named.next.ID); k != 1 {
+			t.Errorf("b was heard %d times in the session at the target, want once", k)
+		}
+	})
+	t.Run("with the next track's head in the kernel", func(t *testing.T) {
+		// Round 3's limit F: a seek while the kernel holds the next track's
+		// head. a (1.5 s) and b (1 s) are in the sink whole before the DAC
+		// plays 1.4 s of a, so the hardware buffer (200 ms) then holds a's
+		// last 100 ms or so and b's first.
+		r := newSeekRig(t, dsdstate.ModeNative)
+		fb := func(ch, i int) byte { return byte(i*11 + ch*37 + 5) }
+		r.files.add("a", dsd(rate, 1.5))
+		r.files.add("b", playbacktest.DSF(rate, 1, fb))
+		ids := r.insert("a", "b")
+		r.play()
+		ob := r.submittedOcc(ids[1])
+		r.files.fed(t, "a")
+		r.files.fed(t, "b")
+		r.heardFor(1400 * time.Millisecond)
+		r.waitSnap("a heard", func(s *engine.Snapshot) bool { _, ok := s.Track(); return ok })
+		r.markCut()
+		pre, _ := dsdFrames(rate, 4)
+		bAt := 8 * (pre + 3*rate/64) // b's first byte in the run: the prefill, then a's 132,300 frames
+		t.Logf("given %d bytes, played %d, b from byte %d", r.cut, r.played, bAt)
+		if r.cut <= bAt || r.played >= bAt {
+			t.Fatalf("given %d bytes and played %d, b from byte %d: want b's head given and none of it played as the seek comes", r.cut, r.played, bAt)
+		}
+		if err := r.during("a seek to 1 s", func() error { return r.eng.SeekAbsolute(bg, 1) }); err != nil {
+			t.Fatalf("a seek to 1 s: %v", err)
+		}
+		named := r.waitCall("b named after a again", func(c call) bool {
+			return c.kind == "prepare" && c.s == 2 && c.next != nil && c.next.Entry == ids[1]
+		})
+		if named.next.ID == ob {
+			t.Errorf("the session at the target named b as the occurrence the released one held")
+		}
+		r.waitStopped(engine.ReasonEndOfQueue)
+		ca, cb := dsdCanon(rate, 1.5, fill), dsdCanon(rate, 1, fb)
+		runs := runsOf(t, r.k, false)
+		if len(runs) != 2 {
+			t.Fatalf("%d opens; want the first session's and the target's", len(runs))
+		}
+		ab := [2][]byte{slices.Concat(ca[0], cb[0]), slices.Concat(ca[1], cb[1])}
+		sameRun(t, "the run the seek released, a's end and b's head as the kernel was given them, with no tail", runs[0], cutFrom(ab, 0, r.cut, rate, 4, false))
+		v, given := r.k.View(), r.k.Given()
+		if want := slices.Concat(given[:r.played], given[v.OpenAt[1]:]); !bytes.Equal(r.k.Heard(), want) {
+			t.Errorf("the DAC heard %d bytes; want the %d of the first run it had played when the seek came, nothing from b's head at byte %d, then all %d of the target's", len(r.k.Heard()), r.played, bAt, len(given)-v.OpenAt[1])
+		}
 		body := [2][]byte{slices.Concat(ca[0][rate/8:], cb[0]), slices.Concat(ca[1][rate/8:], cb[1])}
 		sameRun(t, "the run at the target, a from 1 s then b", runs[1], playedFrom(body, int64(8*len(body[0])), 0, rate, 4))
 		if k := count(r.rec.events(), "audible", named.next.ID); k != 1 {
@@ -837,14 +908,15 @@ func TestNativePlaybackSeeksThroughTheEngine(t *testing.T) {
 			t.Errorf("the open at the target: open %v after %d opens and %d closes, given %d bytes from %v; want closed unwritten", v.Open, v.Opens, v.Closes, v.GivenBytes, v.OpenAt)
 		}
 		runs := runsOf(t, r.k, false)
-		sameRun(t, "the run the seek released", runs[0], cutFrom(ca, 0, r.cut, rate, 4, true))
+		sameRun(t, "the run the seek released, with no tail", runs[0], cutFrom(ca, 0, r.cut, rate, 4, false))
 	})
 	for _, c := range []struct {
 		name string
 		cmd  func(r *seekRig) error
+		tail bool // the release's run ends with the plan's tail: a Next's, never a seek's
 	}{
-		{"a seek whose release's cleanup fails", func(r *seekRig) error { return r.eng.SeekAbsolute(bg, 2) }},
-		{"a Next whose release's cleanup fails", func(r *seekRig) error { return r.eng.Next(bg) }},
+		{"a seek whose release's cleanup fails", func(r *seekRig) error { return r.eng.SeekAbsolute(bg, 2) }, false},
+		{"a Next whose release's cleanup fails", func(r *seekRig) error { return r.eng.Next(bg) }, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newSeekRig(t, dsdstate.ModeNative)
@@ -863,7 +935,7 @@ func TestNativePlaybackSeeksThroughTheEngine(t *testing.T) {
 				t.Errorf("%d opens and %d starts; want the first alone", v.Opens, len(r.starts()))
 			}
 			runs := runsOf(t, r.k, false)
-			sameRun(t, "the run released", runs[0], cutFrom(ca, 0, r.cut, rate, 4, true))
+			sameRun(t, "the run released", runs[0], cutFrom(ca, 0, r.cut, rate, 4, c.tail))
 		})
 	}
 }
