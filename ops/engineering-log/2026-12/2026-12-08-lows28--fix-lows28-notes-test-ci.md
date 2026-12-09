@@ -1,8 +1,7 @@
 ## 2026-12-08 — LOWS28: B1240's and B1251's Lows, and the Windows runner's CPU
 
 Branch `fix/lows28-notes-test-ci` from main e6f56961 (local `main`: no remote here); no production line changed. Round 1
-ran on Linux amd64, Go 1.27.3, the release tags, TMPDIR on disk, no `BRIDGE_` or `CMDBRIDGE_TEST_` variable inherited;
-each later round names its Go.
+ran on Linux amd64, Go 1.27.3, the release tags, TMPDIR on disk, no `BRIDGE_` or `CMDBRIDGE_TEST_` variable inherited.
 
 `TestServeTLSPathEnvironment` asked only that no `pair/` stood beside the config, while its decoy rows name
 `$dir/decoy.crt` and `$dir/decoy.key`: each row now requires the config's directory to list `Music` and `bridge.yaml`
@@ -30,8 +29,9 @@ longer changes either file. What stays: the TLS path test's directory check and 
 On 808d8ca8, this entry's parent, on Go 1.27.5, `make docs-check`, the cited-name guard (`-count=1`), the census tests
 (`-count=1`) and `git diff --check` passed. No Go file changed. Main 2e5d321d was then merged in as d270c8fb.
 
-### Round 5
+### Rounds 5 and 6
 
 On d270c8fb: the Round 2 and Round 3 sections and round 1's paragraph on upgrade step 3 left this entry with the change
-they described, and the B1182 sentence says where its step reached main. On d270c8fb, this entry's parent, on macOS,
-`make docs-check` (Python only) and `git diff --check` passed. No Go file changed.
+they described, and the B1182 sentence says where its step reached main; round 6 corrected the intro and this
+section's account of its checks. On this entry's own tree, on macOS, `make docs-check` (its Python checks) and
+`git diff --check` passed. No Go file changed.
