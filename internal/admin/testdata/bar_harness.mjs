@@ -6269,7 +6269,7 @@ S.TestTheMenuSaysWhatTheBridgesPlayerDoesNotDoAndItsControlsNameIt = async () =>
 
 // B1275: the bridge's player seeks DSD it plays native or as DoP and not DSD
 // it converts to PCM, so the words say that alone, the scrubber names it
-// only on a DSD track the state does not seek, and a move to the bridge's
+// only on converted DSD the state does not seek, and a move to the bridge's
 // player still keeps no position within DSD, in its record's words.
 S.TestTheConsoleSaysTheBridgeSeeksAllButConvertedDSD = async () => {
   const conv = "The bridge's player does not seek within DSD it converts to PCM";
@@ -6285,6 +6285,9 @@ S.TestTheConsoleSaysTheBridgeSeeksAllButConvertedDSD = async () => {
   r.frame(playing({ revision: 4, track: { ...native, bits: 24, rateHz: 176400 }, seek: false }));
   await settle();
   check("DSD it converts: the scrubber disabled, its title the reason", seek.disabled && seek.title === WORDS.noSeekDSD, [seek.disabled, seek.title]);
+  r.frame(playing({ revision: 5, track: native, seek: false }));
+  await settle();
+  check("DSD it plays natively, the state not seeking: no reason named", seek.disabled && seek.title === "", [seek.disabled, seek.title]);
   const s = await started({ browser: { position: 42, pcm: false, index: 0, playing: true } });
   s.s.on("POST", ROUTES.replace, async () => answer(rec(s, { kind: "replace", status: "done", seek: "dsd_or_unknown_length" }), playing({ revision: 4 })));
   await s.out.pick("bridge");
