@@ -377,15 +377,17 @@ start rather than serve another pair:
    `docker cp` and check them read-only, where
    `openssl x509 -in '<cert>' -noout -pubkey` and
    `openssl pkey -in '<key>' -pubout`, each `'` in a path written `'\''` in sh
-   or `''` in PowerShell, must print the same public key. On every image, also
-   read the key as the container's user (`docker exec`'s default), since the
-   bridge must and a `docker cp` copy is read by the daemon:
-   `docker exec <container> dd 'if=<key>' of=/dev/null`, `<key>` the key's full
-   path inside the container (a relative `tlsKeyPath` resolves beside
-   `/data/bridge.yaml`) with each `'` in it written `'\''` in sh or `''` in
-   PowerShell, must exit 0. The single quotes keep the host's shell from
-   expanding anything in the path, and the container discards the bytes itself,
-   so no shell on the host handles the key. Don't run a newer image's full
+   or `''` in PowerShell (each `‘`, `’`, `‚` and `‛` also written twice there,
+   since PowerShell reads all four as single quotes), must print the same
+   public key. On every image, also read the key as the container's user
+   (`docker exec`'s default), since the bridge must and a `docker cp` copy is
+   read by the daemon: `docker exec <container> dd 'if=<key>' of=/dev/null`,
+   `<key>` the key's full path inside the container (a relative `tlsKeyPath`
+   resolves beside `/data/bridge.yaml`) with each `'` in it written `'\''` in
+   sh or `''` in PowerShell (each `‘`, `’`, `‚` and `‛` also written twice
+   there), must exit 0. The single quotes keep the host's shell from expanding
+   anything in the path, and the container discards the bytes itself, so no
+   shell on the host handles the key. Don't run a newer image's full
    `bridge doctor` against the live `/data` before you have a fresh snapshot:
    it opens, and may migrate, the library's database.
 4. Check the new image with the container's environment and mounts before you
