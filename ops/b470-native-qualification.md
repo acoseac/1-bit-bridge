@@ -71,7 +71,7 @@ and the compiler.
 python3 scripts/qualification/listening-assets/generate.py --self-test
 G=$(mktemp -d) && cp scripts/qualification/listening-assets/sdm.c scripts/qualification/listening-assets/generate.py "$G"
 python3 "$G/generate.py"
-GOTOOLCHAIN=go1.27.3 go test -tags ts_omit_webclient,ts_omit_debugeventbus ./scripts/qualification/listening-verify -count=1 -v -args -listening-assets="$G/out"
+GOTOOLCHAIN=go1.27.5 go test -tags ts_omit_webclient,ts_omit_debugeventbus ./scripts/qualification/listening-verify -count=1 -v -args -listening-assets="$G/out"
 ```
 
 `generate.py` never writes inside a Git checkout: the assets are some 550 MB and never committed.
@@ -205,11 +205,11 @@ sysfs, never entered manually. Descriptor-invisible firmware changes remain a re
 
 ## Reviewer gates, then owner handoff
 
-On each Linux amd64 and arm64 host, with Go 1.27.3 and a writable GOCACHE:
+On each Linux amd64 and arm64 host, with Go 1.27.5 and a writable GOCACHE:
 ```sh
-GOTOOLCHAIN=go1.27.3 scripts/alsa-abi/check.sh
-GOTOOLCHAIN=go1.27.3 go test -race -tags=ts_omit_webclient,ts_omit_debugeventbus -timeout 30m ./internal/alsapcm ./internal/alsactl ./internal/alsa ./internal/player/format ./internal/player/qualification ./cmd/bridge
-GOTOOLCHAIN=go1.27.3 go test -tags=ts_omit_webclient,ts_omit_debugeventbus ./internal/player/qualification -run '^TestQualificationVersionGate$' -count=1
+GOTOOLCHAIN=go1.27.5 scripts/alsa-abi/check.sh
+GOTOOLCHAIN=go1.27.5 go test -race -tags=ts_omit_webclient,ts_omit_debugeventbus -timeout 30m ./internal/alsapcm ./internal/alsactl ./internal/alsa ./internal/player/format ./internal/player/qualification ./cmd/bridge
+GOTOOLCHAIN=go1.27.5 go test -tags=ts_omit_webclient,ts_omit_debugeventbus ./internal/player/qualification -run '^TestQualificationVersionGate$' -count=1
 ```
 The ABI script now compares the control UAPI too. These Linux execution gates are pending on Darwin.
 Keep the report set, omitted tuple names and reasons. 2c.2 must rerun integrated engine/backend
@@ -242,9 +242,9 @@ The injected PCM opener is below descriptor verification and binding admission; 
 hardware guards remain intact. After committing this change, rerun the real-ref checker:
 ```sh
 BASE=$(git merge-base origin/main HEAD) && test -n "$BASE"
-GOTOOLCHAIN=go1.27.3 go run -tags ts_omit_webclient,ts_omit_debugeventbus ./scripts/qualification-version -base "$BASE" -head HEAD
+GOTOOLCHAIN=go1.27.5 go run -tags ts_omit_webclient,ts_omit_debugeventbus ./scripts/qualification-version -base "$BASE" -head HEAD
 python3 scripts/native-integration-overlay.py /tmp/native-overlay.json
-GOTOOLCHAIN=go1.27.3 go test -race -tags ts_omit_webclient,ts_omit_debugeventbus -overlay /tmp/native-overlay.json ./cmd/bridge -run '^TestNativeIntegration' -timeout 5m -watchdog 10s
+GOTOOLCHAIN=go1.27.5 go test -race -tags ts_omit_webclient,ts_omit_debugeventbus -overlay /tmp/native-overlay.json ./cmd/bridge -run '^TestNativeIntegration' -timeout 5m -watchdog 10s
 ```
 
 ## Round 3 evidence rules
