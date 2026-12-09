@@ -22,9 +22,14 @@ No test caught it: the successor row ("with a successor buffered behind the trac
 a 1.5 s track, so the kernel held a's content alone and b's head was still in the sink's ring, which every
 release drops. The new row, "with the next track's head in the kernel", plays 1.4 s of a with a and b whole in
 the sink, and logs the window: `given 1128960 bytes, played 987840, b from byte 1059112`, so 69,848 bytes of b
-(8,731 frames, about 99 ms) were in the kernel and none played. The fake kernel's waiting poll returns its
-context's error before it plays (fake_test.go:487-491), so what the DAC heard of the released run is what it
-had played when the release began.
+(8,731 frames, about 99 ms) were in the kernel and none played. What the DAC heard of the released run is what it
+had played when the release began, by production's order and the fake's (lines at `3021919f`): `session.release`
+calls each native output's `BeginRelease` under the session's lock (session.go:1918-1931) before the Releasing
+seam the test waits on (:1943-1946), and an immediate release cancels the writer's wait there (sink_dsd.go:1038-1046;
+`interrupt`, :358-361, cancels the context the writer's wait takes, and a write begun after it starts cancelled,
+sink_dsd_writer.go:320-325), so the cancel comes before the test lets the DAC play; and the fake kernel's waiting
+poll returns its context's error before it plays, a grant arriving with it (fake_test.go:487-491), `free` moving no
+clock (:656-662).
 
 ### Red first
 
@@ -65,7 +70,7 @@ Alternatives, each with its cost (named B to E after the fix chosen):
 - DROP cannot recall what snd-usb-audio has already queued (about 20 ms, `output.md`'s verdict bullet), so a seek within that distance of a track's end can still let that much of the next track's head play.
 - A bare stop: a seek asks for no tail of its own, so a DAC that clicks or rings at a bare stop (PROTOCOL.md's `dsdSilence` section names one) does so at a seek too. No hardware check was run.
 - A tail the sink had already begun at a track's natural end is cut where the release finds it, as a Stop's is; a test row for that window is follow-up B1308.
-- A Next made while the kernel holds the next track's head plays that head, then the tail, then the next track from its start, as it has since native playback began; it is a follow-up (its backlog id the orchestrator's).
+- A Next made while the kernel holds the next track's head plays that head, then the tail, then the next track from its start, as it has since native playback began; it is follow-up B1317.
 
 The guarded test file (internal/alsapcm/playback_seek_native_test.go) stays covered by qualification version 67,
 and no guarded production file changed (transport.go is no guarded path).
