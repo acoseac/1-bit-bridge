@@ -382,7 +382,9 @@ var ErrDeviceDenied = errors.New("player: this process may not open the device")
 // crossed within one position measurement each get their Audible, in
 // order. An occurrence refused before any of its content played is
 // reported Refused and never submitted; a first occurrence so refused makes
-// Start return an *Unplayable. Prepare returns ErrSessionEnding once the
+// Start return an *Unplayable, unless it continues a seek under
+// StartRequest.Seek, where Start returns an error that wraps none (B1275).
+// Prepare returns ErrSessionEnding once the
 // session is playing out its last content, and then the engine names no
 // further successor in the session. Any other error from a Prepare whose
 // successor the backend has already reported Audible is stale: what was
@@ -432,7 +434,8 @@ var ErrDeviceDenied = errors.New("player: this process may not open the device")
 // occurrence's Position from From; and its successors are named again by
 // Prepare as at any start. A From the content does not reach, and any From
 // of another kind or rate (StartRequest.Seek), or a continuation the player
-// would convert (B1275), make Start return an error, never an *Unplayable, so the entry is
+// would convert (B1275), or anything else that refuses the continuation,
+// make Start return an error, never an *Unplayable, so the entry is
 // never skipped for it. Every event names its session, and a seek's is a new
 // one, so nothing the released session still reports is taken for the track.
 //
