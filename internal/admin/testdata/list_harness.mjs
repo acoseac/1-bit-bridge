@@ -1007,6 +1007,30 @@ S.TestAPlaceIsRestoredOnlyOnTheURLItWasMeasuredOn = async () => {
   check("a filter change starts the list at its top", topRow()?.title === titleOf(rows()[0]) && titleOf(rows()[0]).includes("Album 1"), [topRow(), titleOf(rows()[0])]);
 };
 
+// The albums' quality select offers Any PCM (backlog B1277), its value the
+// app's raw value, between DSD256+ and Hi-Res PCM; choosing it asks the albums
+// with quality=anyPCM and writes it into the list's own entry. The harness
+// answers that request itself, so this says nothing of the handler.
+S.TestTheQualitySelectOffersAnyPCM = async () => {
+  await rig("/albums");
+  const quality = doc.getElementById("player-toolbar").querySelectorAll("select").find((s) => s.attrs["aria-label"] === "quality");
+  const options = quality?.querySelectorAll("option") || [];
+  const values = options.map((o) => o.getAttribute("value"));
+  check("the quality select's values, in order, put anyPCM between dsd256Plus and hiresPCM",
+    same(values, ["all", "dsd", "dsd64", "dsd128", "dsd256Plus", "anyPCM", "hiresPCM", "cdQuality", "lossy"]), values);
+  const anyPCM = options.find((o) => o.getAttribute("value") === "anyPCM");
+  if (!anyPCM) return;
+  check("its option says Any PCM", anyPCM.textContent === "Any PCM", anyPCM.textContent);
+  const asked = log.length;
+  quality.value = anyPCM.getAttribute("value");
+  quality.fire("change");
+  await settle();
+  const gets = listGets("/api/player/albums").filter((e) => log.indexOf(e) >= asked);
+  check("an albums request after the change carries quality=anyPCM", gets.some((e) => e.query.get("quality") === "anyPCM"),
+    gets.map((e) => e.query.toString()));
+  check("the list's entry holds quality=anyPCM", new URL(here().url, "http://x/").searchParams.get("quality") === "anyPCM", here().url);
+};
+
 S.TestAPlaceIsWrittenOnlyIntoItsOwnEntry = async () => {
   await rig("/artists");
   await readerAt(150, -20);

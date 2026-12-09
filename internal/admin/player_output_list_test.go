@@ -57,6 +57,12 @@ func TestARailJumpIsTheWindowBackRestores(t *testing.T) { listScenario(t, 6) }
 // its top.
 func TestAPlaceIsRestoredOnlyOnTheURLItWasMeasuredOn(t *testing.T) { listScenario(t, 3) }
 
+// TestTheQualitySelectOffersAnyPCM (backlog B1277): the albums' quality select
+// offers Any PCM, its value anyPCM, the app's raw value, between DSD256+ and
+// Hi-Res PCM, and choosing it asks the albums with quality=anyPCM and writes
+// it into the list's own entry.
+func TestTheQualitySelectOffersAnyPCM(t *testing.T) { listScenario(t, 4) }
+
 // TestAPlaceIsWrittenOnlyIntoItsOwnEntry: a write pending as Back comes lands
 // nowhere (the entry Back reaches keeps its own place), and nothing is
 // written into an entry while its list is still rendering.
