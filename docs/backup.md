@@ -323,9 +323,9 @@ restored before them, and when to run the same restore again.
 
 At `bridge.db`, the snapshot's database is already staged whole beside it.
 Restore removes `bridge.db-wal` and `bridge.db-shm`, then moves the staged
-database into place. If a removal or the move fails, restore stops there:
-`bridge.db-wal` may already be gone, and with it the changes the bridge had
-not yet folded into the old `bridge.db`, which stays where there was one.
+database into place. If a removal or the move fails, restore stops there, and
+recent changes to the old `bridge.db` may be lost: before you start the bridge
+on it, put back the copy below.
 
 Restore keeps no copy of a file it replaces or removes. Where the old state
 matters, copy it first, with the bridge stopped and no `bridge` command

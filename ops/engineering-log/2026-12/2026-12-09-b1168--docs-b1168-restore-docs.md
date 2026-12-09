@@ -47,3 +47,10 @@ the floor (`player_reservation.go:159-167`, `:233-236`), `player-dsd.json` (`bac
 `internal/player/dsdstate/restore.go:36-40`), when to copy (`cmd/bridge/main.go:7610-7615`,
 `cmd/bridge/admin.go:99-132`), a failed removal or move (`backup.go:958-966`), a stopped
 read's stage (`restore_source.go:377-386`). This round changes the docs only.
+
+### Round 3
+
+On 4eb6efde: the sentence on a failed removal or move now says what to do before the bridge starts.
+Round 2 also dropped a clause from the TLS sentence and narrowed two lines of this entry. On this
+entry's own tree, on macOS, `make docs-check` (its Python checks) and `git diff --check` passed. No
+Go file changed.
