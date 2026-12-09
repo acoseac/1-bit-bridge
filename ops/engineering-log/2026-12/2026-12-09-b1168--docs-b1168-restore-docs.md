@@ -15,7 +15,7 @@ Seven paragraphs after the one on stopping a restore, each checked against the c
   `restore_store.go:123-133`, `internal/updater/disarm.go:449-460`), the player's steps
   (`backup.go:842-881`), the manifest's order (`:882-984`; the database first, `:338-366`),
   the two refusals that name what was restored (`:1122-1130`, `:1187-1206`).
-- The database step (`backup.go:955-967`); no copy kept anywhere in `:588-986`; the stages
+- The database step (`backup.go`); no copy kept anywhere in `:588-986`; the stages
   (`:772-777`, `:1866-1867`, `:1938-1941`, `internal/config/lock.go:546`, the player's and
   the install marker's writers, `restore_source.go:363-383`) and the prefix's other users
   (`backup.go:2026`, `verify_record.go:541`); the side-file warning (`backup.go:995-1001`).
@@ -48,11 +48,12 @@ the floor (`player_reservation.go:159-167`, `:233-236`), `player-dsd.json` (`bac
 `cmd/bridge/admin.go:99-132`), a failure in the database step (`backup.go`), a stopped
 read's stage (`restore_source.go:377-386`). This round changes the docs only.
 
-### Rounds 3 to 6
+### Rounds 3 to 7
 
 Round 3's commit sits on 4eb6efde, round 2's head, and each later round's on the one before. The paragraph on the
 database step now says only that the step replaces the database with the snapshot's, and on a failure gives the
 effect and what to do: keep the bridge stopped, fix the cause and run the same restore again (the counters' paragraph
-covers a refusal for counter room). Round 6 also reworded one item of the Round 2 section. Round 2 dropped a clause
-from the TLS sentence and narrowed two passages of this entry. On round 6's tree, on macOS, `make docs-check` (Python
-only) and `git diff --check 4eb6efde` passed. No Go file changed.
+covers a refusal for counter room). Round 6 also reworded one item of the Round 2 section and the gate line under
+Gates and scope, and round 7 dropped the database step's line range from the Round 1 section. Round 2 dropped a
+clause from the TLS sentence and narrowed two passages of this entry. On round 7's tree, on macOS, `make docs-check`
+(Python only) and `git diff --check 4eb6efde` passed. No Go file changed.
