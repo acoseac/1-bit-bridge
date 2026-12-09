@@ -107,7 +107,17 @@
     "FIIO BTR7",
     "FIIO BTR5",
     "FIIO BTR3K",
-    "Macchiato"
+    "Macchiato",
+    "Chord Hugo",
+    "Chord Hugo TT",
+    "Chord Mojo",
+    "Chord 2Qute",
+    "Chord QuteEX",
+    "Chord QuteHD",
+    "Chord DAVE",
+    "Mytek Liberty DAC",
+    "Mytek Manhattan DAC",
+    "Mytek Stereo192-DSD DAC"
   ],
   "profiles": [
     {
