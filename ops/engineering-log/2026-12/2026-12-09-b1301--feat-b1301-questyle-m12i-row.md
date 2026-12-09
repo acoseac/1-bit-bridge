@@ -183,6 +183,31 @@ C. `main_test.go`, the declaration's `VolumeTopology` from `hostSyncedDACGain` t
        main_test.go:935: row 29 (questyle.m12i), volumeTopology: the export's hostSyncedDACGain, the declaration's unknown
    ```
 
+### Runs
+
+On `d19f35f1`, this record's first commit, in one build-slot session (13:57 to 14:35 UTC), on Linux
+amd64 as a non-root user, Go 1.27.5 as above:
+
+```text
+go env GOROOT                                       -> the go1.27.5 toolchain's root
+<that root>/bin/gofmt -l <the three changed Go files> -> nothing listed
+make fmt vet test build-all                         -> exit 0 in 2,290 s; go fmt rewrote nothing, git status clean after
+  make test: go test -p 4 -race -timeout 45m ./...  -> 96 packages ok, none failing, 16 with no test files;
+                                                       cmd/bridge 2,193.6 s, internal/admin 1,683.1 s,
+                                                       internal/manifest 1,531.0 s, the catalog's package 2.9 s,
+                                                       the export's 30.7 s
+  make build-all                                    -> check-build-tags: OK, then the six targets built
+make docs-check                                     -> ok, the log checker counting 156 entries
+go run ./scripts/dac-profiles/ios-export -check     -> sha256 5c580086…, the same as a fresh export of the catalog
+GOOS=windows go vet of the two packages             -> clean
+```
+
+Before the gate, on the same tree, cmd/bridge's citation, docblock and blank-keeper guards passed with
+this entry staged; a ghost test name planted in the staged entry turned the citation guard red naming
+this file, and the entry's bytes were then put back. This section was added after the gate and is the
+only change since; the uncached citation guard and `make docs-check` ran again on the entry as it
+stands.
+
 ### Residual risk
 
 `M12i` names no maker. The row's volume mode, `hostSyncedDACGain`, suppresses the app's bit-exactness
