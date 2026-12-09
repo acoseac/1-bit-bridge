@@ -361,8 +361,8 @@ function albumToolbar(sort, quality, needs) {
   ]));
   bar.appendChild(select("quality", quality, [
     ["all", "All Qualities"], ["dsd", "Any DSD"], ["dsd64", "DSD64"], ["dsd128", "DSD128"],
-    ["dsd256Plus", "DSD256+"], ["hiresPCM", "Hi-Res PCM"], ["cdQuality", "CD Quality"],
-    ["lossy", "Lossy"],
+    ["dsd256Plus", "DSD256+"], ["anyPCM", "Any PCM"], ["hiresPCM", "Hi-Res PCM"],
+    ["cdQuality", "CD Quality"], ["lossy", "Lossy"],
   ]));
   // "Needs" is the question the Inspector's folder tree existed to
   // answer, asked of the library instead of a directory.

@@ -1098,6 +1098,9 @@ type call struct {
 	// relSource beside it (B1234).
 	released  bool
 	relSource OccurrenceID
+	// installed says an occurrence was installed while this call was
+	// pending (B1255).
+	installed bool
 	// after and next are a Prepare's; from a Cut's.
 	after, next, from *occ
 }
@@ -1425,6 +1428,10 @@ func (e *Engine) resumeDone(c *call, r callResult) {
 	s.paused, s.devReleased, s.pausedBy = false, false, 0
 	s.stopPause()
 	o.state, o.resumed, o.resumeErr = Playing, r.resume, ""
+	// A pause's fence ends with its pause (B1255).
+	if u := o.unconfirmed; u != nil && u.Session == s.id && u.Paused {
+		o.unconfirmed = nil
+	}
 	e.visible()
 	if w != nil {
 		e.answer(w, reply{})
@@ -1687,6 +1694,13 @@ func (e *Engine) onDeviceReleased(id SessionID, origin uint64, source Occurrence
 		return
 	}
 	if s == nil || !s.paused || origin != 0 && s.pausedBy != origin {
+		return
+	}
+	if source == 0 && origin != 0 && s.transportCall != nil && s.transportCall.installed {
+		// Paused, the pending call is a Resume, and a release no sink made,
+		// which names its Pause, was decided before the sink installed while
+		// that Resume was unanswered (the Resume's own, or the producer's once
+		// the Resume unpaused the session): it confirms nothing (B1255).
 		return
 	}
 	s.devReleased, s.relSource = true, source

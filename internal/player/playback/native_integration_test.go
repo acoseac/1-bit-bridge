@@ -3872,6 +3872,50 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			}
 		})
 	}
+	// B1255: a release no sink made, decided before the Resume's hand-over and
+	// reaching the engine once the handed sink is installed, the Resume's answer
+	// held, confirms nothing of that sink, which holds the device.
+	t.Run("a_no_device_release_after_the_resumes_hand_over", func(t *testing.T) {
+		r := newB782Rig(t, dsdstate.ModeConvert, full)
+		r.start(converted(176400))
+		r.gDrained.Load().arm()
+		r.k.Free()
+		r.await("the predecessor drained", func() bool { return r.has("held:drained") })
+		if err := r.eng.Pause(r.ctx); err != nil {
+			t.Fatal(err)
+		}
+		r.gDrained.Load().open()
+		r.awaitState("the old successor waiting, paused, between transports", func(s *session) bool {
+			return s.cur == nil && s.paused && s.between != nil && uint64(s.between.id) == r.old.Load()
+		})
+		r.k.Hold()
+		arms := r.timers.at(time.Minute)
+		if len(arms) != 1 {
+			t.Fatalf("%d releases armed at the minute", len(arms))
+		}
+		r.gRelNo.Load().arm()
+		r.timers.fire(arms[0])
+		r.await("the pause's release, held as it reaches the engine's events", func() bool { return r.has("held:relno") })
+		r.gResumeRet.Load().arm()
+		played := r.play()
+		r.await("the Resume's answer, held short of the engine", func() bool { return r.has("held:resumeret") })
+		r.await("the handed sink installed", func() bool { return r.has(fmt.Sprintf("current:%d:false", r.old.Load())) })
+		heard, sid := r.session().chain[0].id, r.sess.Load()
+		r.barrier(heard)
+		r.gRelNo.Load().open()
+		r.await("the pause's release forwarded", func() bool { return r.count(fmt.Sprintf("devreleased:%d:", sid)) == 1 })
+		r.barrier(heard)
+		if sn := r.eng.Snapshot(); sn.State() != engine.Paused || sn.DeviceReleased() {
+			t.Fatalf("a no-device release decided before the Resume's hand-over confirmed the installed sink: %v, device released %v", sn.State(), sn.DeviceReleased())
+		}
+		r.gResumeRet.Load().open()
+		if err := r.answer("the Play", played); err != nil {
+			t.Fatal(err)
+		}
+		if sn := r.eng.Snapshot(); sn.State() != engine.Playing || !r.k.View().Open {
+			t.Fatalf("the Resume answered: %v, node open %v; want playing, the node open", sn.State(), r.k.View().Open)
+		}
+	})
 	t.Run("resume_after_an_adoption_into_its_pause", func(t *testing.T) {
 		r := newB782Rig(t, dsdstate.ModeConvert, full)
 		r.start(converted(176400))
@@ -4896,6 +4940,8 @@ type b782Rig struct {
 	// return, the next successful sink call's answer, a Pause's return to the
 	// engine and the predecessor drained for a change of transport.
 	gOpened, gClosed, gSinkRet, gAnswer, gPauseRet, gDrained atomic.Pointer[b782Gate]
+	// gResumeRet holds a Resume's successful answer before the engine hears it.
+	gResumeRet atomic.Pointer[b782Gate]
 	// gRelEv holds a sink's release the reporter selected, at its note, before
 	// anything of it is forwarded; gRelNo a release no sink made, as it reaches
 	// the engine's events; gLook a Resume once it has found no sink to resume.
@@ -5713,6 +5759,7 @@ func (r *b782Rig) await(what string, cond func() bool) {
 func (r *b782Rig) gates() []*atomic.Pointer[b782Gate] {
 	return []*atomic.Pointer[b782Gate]{&r.gAct, &r.gPub, &r.gUnj, &r.gStep, &r.gPrep, &r.gRel, &r.gFault,
 		&r.gOpened, &r.gClosed, &r.gSinkRet, &r.gAnswer, &r.gPauseRet, &r.gDrained, &r.gRelEv, &r.gRelNo, &r.gLook,
+		&r.gResumeRet,
 		&r.gWaiting, &r.gInst, &r.gCheck, &r.gClassify, &r.gRelAppend, &r.gPos, &r.gTickStop}
 }
 
@@ -5791,12 +5838,16 @@ func (w b782Backend) Pause(ctx context.Context, s engine.SessionID) error {
 }
 
 // Resume records each entry and answer, the answer's error published first
-// as the backend answered it (resumeErr).
+// as the backend answered it (resumeErr), and holds a successful answer at its
+// gate before the engine hears it.
 func (w b782Backend) Resume(ctx context.Context, s engine.SessionID) (engine.ResumeResult, error) {
 	w.r.add("bresume:enter")
 	how, err := w.Backend.Resume(ctx, s)
 	w.r.resumeErr.Store(&err)
 	w.r.add(fmt.Sprintf("bresume:%v:%v", how, err))
+	if err == nil {
+		w.r.hold(&w.r.gResumeRet, "resumeret")
+	}
 	return how, err
 }
 
