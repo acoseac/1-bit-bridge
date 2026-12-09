@@ -951,8 +951,12 @@ func TestTheIOSNameKeysLint(t *testing.T) {
 // sibling's name holds, for the Fosi Audio MD3 (B1179) the ZH3's two, a
 // Fosi sibling's name as its port name and its token widened to its maker's
 // name, and for the iBasso Jr. Macaron (B1197) the Jr. Macchiato's name as
-// its port name and Macc, which that name holds, as a second token, are each
-// refused.
+// its port name and Macc, which that name holds, as a second token, and for
+// Chord's and Mytek's rows (B1272) the Mojo 2's, the Hugo TT 2's and the
+// Qutest's tokens widened to Mojo, Hugo TT and Qute, which earlier models'
+// names hold, the DAVE's name as the Hugo 2's port name, the Brooklyn DAC+'s
+// token widened to its maker's name and a Mytek sibling's name as its port
+// name, are each refused.
 func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 	for _, tc := range []struct {
 		name, id, sibling string
@@ -1007,6 +1011,24 @@ func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 		{"Macc as a second token of the Macaron's", "ibasso.jrmacaron", "Macchiato",
 			func(x *IOS) { x.NameTokens = append(x.NameTokens, "Macc") },
 			`"Macchiato" reaches this model row through the strict matcher, by its token`},
+		{"the Mojo 2's token widened to Mojo", "chord.mojo2", "Chord Mojo",
+			func(x *IOS) { x.NameTokens = []string{"Mojo"} },
+			`"Chord Mojo" reaches this model row through the strict matcher, by its token`},
+		{"the Hugo TT 2's token widened to Hugo TT", "chord.hugott2", "Chord Hugo TT",
+			func(x *IOS) { x.NameTokens = []string{"Hugo TT"} },
+			`"Chord Hugo TT" reaches this model row through the strict matcher, by its token`},
+		{"the Qutest's token widened to Qute", "chord.qutest", "Chord 2Qute",
+			func(x *IOS) { x.NameTokens = []string{"Qute"} },
+			`"Chord 2Qute" reaches this model row through the strict matcher, by its token`},
+		{"the DAVE's name as the Hugo 2's port name", "chord.hugo2", "Chord DAVE",
+			func(x *IOS) { x.PortNames = append(x.PortNames, "Chord DAVE") },
+			`"Chord DAVE" reaches this model row through the strict matcher, by its port name`},
+		{"the Brooklyn DAC+'s token widened to its maker's name", "mytek.brooklyn.dac.plus", "Mytek Liberty DAC",
+			func(x *IOS) { x.NameTokens = []string{"Mytek"} },
+			`"Mytek Liberty DAC" reaches this model row through the strict matcher, by its token`},
+		{"a Mytek sibling's name as the Brooklyn DAC+'s port name", "mytek.brooklyn.dac.plus", "Mytek Stereo192-DSD DAC",
+			func(x *IOS) { x.PortNames = append(x.PortNames, "Mytek Stereo192-DSD DAC") },
+			`"Mytek Stereo192-DSD DAC" reaches this model row through the strict matcher, by its port name`},
 	} {
 		db := mustDefault(t)
 		i := slices.IndexFunc(db.Profiles, func(p Profile) bool { return p.ID == tc.id })
