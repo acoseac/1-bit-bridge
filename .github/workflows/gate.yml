@@ -658,6 +658,13 @@ jobs:
         # across all three shells.
         shell: bash
     steps:
+      # golang/go#81238, which bites Xeons with AMX, is the likely cause of two
+      # runtime crashes on this leg (backlog B1182): log which CPU runs it,
+      # first, so that no step that runs Go can end the job before it.
+      - name: The runner's CPU
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: pwsh -NoProfile -Command '(Get-CimInstance Win32_Processor).Name'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
