@@ -349,11 +349,13 @@ func TestANativeStartReportsItsDetailsBeforeItAnswers(t *testing.T) {
 // DSD at its own rate, at a whole byte before its end; a seek's continuation
 // the set converts, at the open or at its readmission, at 0 too, an unmarked
 // From in DSD the set converts, and content that is not what the mark counts
-// (a path whose PCM was replaced by DSD, or its DSD by PCM, between the
-// engine's mark and the Start, at a whole byte the other kind takes) each
+// at any From, 0 included, in kind or in rate (a path whose PCM was replaced
+// by DSD, its DSD by PCM, or either by its kind at another rate, between the
+// engine's mark and the Start, PCM's mark judged before its rate is) each
 // fail the Start with an error that is no refusal, so the engine skips no
 // entry: nothing opens the device, no converter is made, and the content is
-// closed. A start of converted DSD at 0 with no mark still plays.
+// closed. A start of converted DSD at 0 with no mark still plays, and so does
+// PCM at 0 under its own mark.
 func TestANativeFromTheContentCannotTakeFailsTheStart(t *testing.T) {
 	const rate = playbacktest.DSD64
 	native, convert := playbacktest.ChoiceState(dsdstate.ModeNative), playbacktest.ChoiceState(dsdstate.ModeConvert)
@@ -371,8 +373,14 @@ func TestANativeFromTheContentCannotTakeFailsTheStart(t *testing.T) {
 		{"a negative bit", native, a, -8, dsdMark(rate), false},
 		{"the content's length", native, a, n, dsdMark(rate), false},
 		{"a mark of another rate", native, a, 800, dsdMark(playbacktest.DSD128), false},
+		{"a mark of another rate, at 0", native, a, 0, dsdMark(playbacktest.DSD128), false},
 		{"PCM replaced by DSD", native, a, 800, engine.SeekMark{Kind: engine.KindPCM, RateHz: 44100}, false},
+		{"PCM replaced by DSD, at 0", native, a, 0, engine.SeekMark{Kind: engine.KindPCM, RateHz: 44100}, false},
 		{"DSD replaced by PCM", native, pcm, 800, dsdMark(rate), false},
+		{"DSD replaced by PCM, at 0", native, pcm, 0, dsdMark(rate), false},
+		{"a PCM mark of another rate", native, pcm, 800, engine.SeekMark{Kind: engine.KindPCM, RateHz: 48000}, false},
+		{"a PCM mark of another rate, at 0", native, pcm, 0, engine.SeekMark{Kind: engine.KindPCM, RateHz: 48000}, false},
+		{"PCM replaced by PCM at a rate the backend does not open", native, wav(4000, 16, pattern(1, 4000, 16)), 800, engine.SeekMark{Kind: engine.KindPCM, RateHz: 44100}, false},
 		{"an unmarked From the set converts", convert, a, 800, engine.SeekMark{}, false},
 		{"a continuation the set converts at the open", convert, a, 800, dsdMark(rate), false},
 		{"a continuation the set converts at the open, at 0", convert, a, 0, dsdMark(rate), false},
@@ -434,6 +442,19 @@ func TestANativeFromTheContentCannotTakeFailsTheStart(t *testing.T) {
 		d.playOut()
 		if v := d.k.View(); v.Opens != 1 || v.GivenBytes == 0 || converters.Load() != 1 {
 			t.Errorf("a converted start at 0 opened the device %d times, gave it %d bytes, made %d converters; want one of each, played", v.Opens, v.GivenBytes, converters.Load())
+		}
+		d.files.allClosed(t)
+	})
+	t.Run("PCM at 0 under its own mark", func(t *testing.T) {
+		d := newDSDDirect(t, native, nil)
+		d.k.Free()
+		d.files.add("x", pcm)
+		if err := d.startAt("x", 0, engine.SeekMark{Kind: engine.KindPCM, RateHz: 44100}); err != nil {
+			t.Fatalf("PCM at 0 under its own mark: %v", err)
+		}
+		d.playOut()
+		if v := d.k.View(); v.Opens != 1 || v.GivenBytes == 0 {
+			t.Errorf("PCM at 0 under its own mark opened the device %d times and gave it %d bytes; want one open, played", v.Opens, v.GivenBytes)
 		}
 		d.files.allClosed(t)
 	})
