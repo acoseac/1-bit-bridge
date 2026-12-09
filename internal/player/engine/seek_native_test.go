@@ -433,8 +433,10 @@ func TestARelativeNativeSeekLandsOnAWholeByte(t *testing.T) {
 	before := h.snap()
 	h.refused("a seek to the exact end", h.eng.SeekAbsolute(bg, 797), ReasonSeekOutOfRange)
 	unchanged(t, "a seek to the exact end", before, h.snap())
+	retarget := h.appliedMark()
 	third := async(func() error { return h.eng.SeekAbsolute(bg, 796) })
-	h.waitSnap("the target at 792", func(sn *Snapshot) bool { return sn.Position().Frames == 792 })
+	h.waitAppliedTimes("seek absolute", retarget, 1)
+	at("796, a whole byte down", 792)
 	g.open()
 	for _, ch := range []<-chan error{first, second, third} {
 		h.must("a seek", h.result("a seek", ch))
