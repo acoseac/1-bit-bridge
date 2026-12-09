@@ -25,7 +25,7 @@ require (
 	golang.org/x/time v0.16.0
 	gonum.org/v1/gonum v0.17.0
 	gopkg.in/yaml.v3 v3.0.1
-	modernc.org/libc v1.80.1
+	modernc.org/libc v1.83.0
 	modernc.org/sqlite v1.63.0
 	tailscale.com v1.106.0
 )
@@ -82,7 +82,7 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 	gvisor.dev/gvisor v0.0.0-20261117040555-0303b2605d5e // indirect
 	modernc.org/mathutil v1.7.1 // indirect
-	modernc.org/memory v1.12.1 // indirect
+	modernc.org/memory v1.13.1 // indirect
 )
 
 // Patched kqueue remove/Close order for fsnotify/fsnotify#795 (backlog B401).
