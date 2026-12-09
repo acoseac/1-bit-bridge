@@ -48,9 +48,10 @@ the floor (`player_reservation.go:159-167`, `:233-236`), `player-dsd.json` (`bac
 `cmd/bridge/admin.go:99-132`), a failed removal or move (`backup.go:958-966`), a stopped
 read's stage (`restore_source.go:377-386`). This round changes the docs only.
 
-### Round 3
+### Rounds 3 and 4
 
-On 4eb6efde: the sentence on a failed removal or move now says what to do before the bridge starts.
-Round 2 also dropped a clause from the TLS sentence and narrowed two lines of this entry. On this
-entry's own tree, on macOS, `make docs-check` (its Python checks) and `git diff --check` passed. No
-Go file changed.
+Round 3's commit sits on 4eb6efde, round 2's head, and round 4's on round 3's. The sentence on a failed removal or
+move now gives only the effect and what to do before the bridge starts: run the same restore again once the error's
+cause is fixed, or put back, as one set, the `bridge.db` files copied first. Round 2 also dropped a clause from the
+TLS sentence and narrowed two passages of this entry. On round 4's tree, on macOS, `make docs-check` (Python only)
+and `git diff --check 4eb6efde` (every line rounds 3 and 4 changed) passed. No Go file changed.
