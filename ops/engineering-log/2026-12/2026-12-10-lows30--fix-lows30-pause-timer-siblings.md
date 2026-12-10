@@ -62,8 +62,9 @@ as the Hugo 2's port name. The export is unchanged (`6fa60c6a...`); both package
 
 ### Red first
 
-- Commit 1 changes no production line: its red is its controls. Predicted "every row passes in both
-  subtests" (`-race -count=3`): 45 PASS lines. Met; the runbook's pins pass at 69.
+- Commit 1 changes no playback code (its one production line is the qualification version,
+  `internal/player/qualification/version.go:4`): its red is its controls. Predicted "every row passes in
+  both subtests" (`-race -count=3`): 45 PASS lines. Met; the runbook's pins pass at 69.
 - Commit 2, tests first. Predicted: the catalog passes; `TestTheExportMatchesTheIOSBaseline` fails with
   one problem, 77 names against 80; `TestAnAddedRowAndEveryOtherRowKeepTheirOwnNames` with three errors,
   one per name; `TestAnAdditionIsHeldToItsDeclaration` and
@@ -82,11 +83,32 @@ Each on the commit it follows, predicted in writing first, restored by `git chec
 - For each of those, "the other rows pass": met, 10 PASS lines, that row failing in native and dop.
 - K5, the three names given as port names to `chord.qutest` (two) and `mytek.brooklyn.dac.plus`: "every
   test loading the catalog through `Default` fails on one error naming the three, each by its port name;
-  the rest pass". Met: 13 and 9 failed on those three alone; 19 and 1 passed.
+  `TestTheKernelSeedIsThePinnedTags` skips before its load (no `-kernel-quirks` file,
+  `internal/player/dacprofile/kernel_test.go:489`); the rest pass". Met: dacprofile 13 failures, 19
+  passes and 1 skip; ios-export 9 failures and 1 pass; each failure on those three problems alone.
 - K6, `lint.go:857`'s key list `[]string{"token"}`: "`TestNoKnownSiblingReachesAModelRow` 12 errors, one
   per port-name case; `TestARowWithNoPatternOrTokenIsMatchedByItsExactPortNameAlone` fails;
   `TestTheIOSNameKeysLint` passes, no fixture sibling being a port name; the export passes". Met: 12
   errors, each "the lint says []"; `AD1` and `AD1 ` found no row; 10 PASS.
+
+### Round 2
+
+- The finding: `arms` kept the arms of exactly 30 s alone and compared their stops, so a release arm
+  of another length, or an arm of another length from any site, went unseen. The filter stood because
+  the recorder hears every `Config.AfterFunc` arm, not the release alone; but the overlay above, which
+  logged every call site in every row, saw no arm in this row but the 30 s release arms, so the check
+  now compares every arm the session made with them (`slices.Equal(rel.snapshot(), want)`), and the
+  two doc comments say so. Test only: no production line changes.
+- K8, after `reporter.go:239`, `s.relDue = s.relDue.Add(-time.Second)` and
+  `s.armReleaseLocked(s.b.dsdNow())` (with the `time` import it needs): a live 29 s arm. At
+  `91727945`, predicted "both leaves pass" (the hole): met, 15 PASS. On the fix, predicted "fails at
+  (v), the 29 s arm listed": met, `[{Duration:30s Stops:1} {Duration:30s Stops:1} {Duration:29s
+  Stops:0}]`.
+- On the fix, each predicted and met: K1 at (iv), K2 at (ii), K4 at (iii), K7 at (v), and K3 at (i) as
+  one 31 s arm where a 30 s arm is expected; that row failing in native and dop alone, 10 PASS each,
+  restored by `git checkout -- internal/player/playback/`. K5 and K6 were not run again.
+- Repeats on the fix: `-count=50`, 750 PASS lines, each "before A's stamp" leaf 50 of 50; and
+  `-race -count=50`, 750. The fix stayed staged, uncommitted, through the controls.
 
 ### Still open
 

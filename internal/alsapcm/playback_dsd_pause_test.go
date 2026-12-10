@@ -27,9 +27,10 @@ import (
 // at A's due (main: at A's due). The producer's call is held (SinkCall)
 // before its command or at its answer until B is taken; the pause release
 // is 30 s on both sides of the session, and its timer never fires: before
-// A's stamp the session's 30 s arms of it are checked (B1262), one armed at
-// A and stopped by the Play, one armed at B and stopped as b is installed
-// into B's pause, and no third once b's release is reported. In the
+// A's stamp every arm the session makes through Config.AfterFunc is checked
+// (B1262), each a 30 s release arm: one armed at A and stopped by the Play,
+// one armed at B and stopped as b is installed into B's pause, and no other
+// once b's release is reported. In the
 // Resume window (B1255), B comes once the producer's Resume of b for the
 // Play is held before its command: an activation 25 s after B finds b's node
 // open (main closed it at A's due and the activation reopened it), and one
@@ -101,25 +102,22 @@ func TestPlaybackHoldsAnAligningNativeSinkForALaterPause(t *testing.T) {
 						}
 						d.waitSnap("paused", func(s *engine.Snapshot) bool { return s.State() == engine.Paused })
 					}
-					// arms checks the session's 30 s arms of its pause release so
-					// far, in the row before A's stamp alone (B1262): in order, the
-					// times each one's stop was called, 0 for a live arm. It reads
-					// one snapshot right after the event that orders it, never
-					// waiting.
+					// arms checks, in the row before A's stamp alone (B1262), every
+					// arm the session has made through Config.AfterFunc so far: each
+					// must be a 30 s release arm, in order, its stop called the times
+					// stops gives (0 for a live arm). It reads one snapshot right after
+					// the event that orders it, never waiting.
 					arms := func(check string, stops ...int) {
 						t.Helper()
 						if row != "before A's stamp" {
 							return
 						}
-						all := rel.snapshot()
-						var got []int
-						for _, a := range all {
-							if a.Duration == 30*time.Second {
-								got = append(got, a.Stops)
-							}
+						want := make([]releaseArm, len(stops))
+						for i, n := range stops {
+							want[i] = releaseArm{Duration: 30 * time.Second, Stops: n}
 						}
-						if !slices.Equal(got, stops) {
-							t.Fatalf("%s, check %s: the 30 s arms of the session's pause release were stopped %v times, want %v; every arm: %+v", name, check, got, stops, all)
+						if all := rel.snapshot(); !slices.Equal(all, want) {
+							t.Fatalf("%s, check %s: the session's arms through Config.AfterFunc are %+v, want %+v", name, check, all, want)
 						}
 					}
 					d.files.add("a", wav(44100, 16, pattern(1, 1000, 16)))
