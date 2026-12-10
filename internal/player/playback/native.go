@@ -146,6 +146,7 @@ type nativeStream struct {
 	activationMu sync.Mutex
 	activated    bool
 	life         context.Context
+	step         func(string) // the NativeActivate seam's, for its occurrence
 }
 
 func (n *nativeStream) activate(ctx context.Context) error {
@@ -157,6 +158,7 @@ func (n *nativeStream) activate(ctx context.Context) error {
 	if n.DSDSink.Position().Paused {
 		return nil
 	}
+	n.step("activate")
 	err := n.DSDSink.Activate(ctx, 1)
 	if err == nil {
 		n.activated = true
@@ -166,6 +168,7 @@ func (n *nativeStream) activate(ctx context.Context) error {
 func (n *nativeStream) resume(ctx context.Context) error {
 	n.activationMu.Lock()
 	defer n.activationMu.Unlock()
+	n.step("resume")
 	err := n.DSDSink.ActivatePaused(ctx)
 	if err == nil {
 		n.activated = true
@@ -263,7 +266,7 @@ func (s *session) openNativeOutput(ctx context.Context, o *occ) (*output, error)
 		s.b.noteDriverAccepted(admitted, policyPlan)
 	}
 	out.native = sink
-	out.adapter = &nativeStream{DSDSink: sink, life: s.ctx}
+	out.adapter = &nativeStream{DSDSink: sink, life: s.ctx, step: func(st string) { s.b.nativeActivate(o.id, st) }}
 	out.sink = out.adapter
 	s.mu.Lock()
 	s.outs = append(s.outs, out)
@@ -328,6 +331,7 @@ func (s *session) activateOutput(ctx context.Context, o *occ, out *output) error
 			return err
 		}
 	}
+	s.b.nativeActivate(o.id, "deciding")
 	if paused {
 		if err := out.native.Pause(ctx); err != nil {
 			return err
@@ -337,6 +341,7 @@ func (s *session) activateOutput(ctx context.Context, o *occ, out *output) error
 		return nil
 	}
 	err := out.activate(ctx)
+	s.b.nativeActivate(o.id, "answered")
 	if err == nil {
 		s.b.rememberEdge(out.transport, o.plan, o.permission)
 		s.installed(o, out, true)
