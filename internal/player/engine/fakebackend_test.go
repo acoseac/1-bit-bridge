@@ -73,8 +73,10 @@ type fakeSession struct {
 	id    SessionID
 	first Occurrence
 	// from is the content frame its Start asked the first occurrence to
-	// start at (StartRequest.From).
+	// start at (StartRequest.From), and seek what From counts in
+	// (StartRequest.Seek, B1275).
 	from int64
+	seek SeekMark
 	opts SessionOptions
 	ev   Events
 	// released is its Start's StartRequest.Released, which the engine closes
@@ -222,7 +224,7 @@ func (b *fakeBackend) Start(ctx context.Context, req StartRequest) error {
 	if s.started {
 		b.violations = append(b.violations, fmt.Sprintf("session %d started twice", s.id))
 	}
-	s.started, s.first, s.from, s.opts, s.ev, s.released = true, req.First, req.From, req.Options, req.Events, req.Released
+	s.started, s.first, s.from, s.seek, s.opts, s.ev, s.released = true, req.First, req.From, req.Seek, req.Options, req.Events, req.Released
 	b.order = append(b.order, s)
 	b.record(fakeCall{kind: "start", session: s.id, entry: req.First.Entry, occ: req.First.ID})
 	hook, details := b.onStart, b.startDetails

@@ -156,7 +156,9 @@ func TestThePlayerPageOffersTheRestartAsSettingsDoes(t *testing.T) {
 // player's panels): no hint that DSD comes later, since the player plays it by
 // its effective policy (B728), and the help panel's sentence that the policy
 // can refuse it as well as play it natively, send it as DoP or convert it to
-// PCM; its transports panel there, no control for DSD and no command to copy,
+// PCM, and its words that the bar seeks within DSD the player plays natively
+// or as DoP and not within DSD it converts (B1275); its transports panel
+// there, no control for DSD and no command to copy,
 // and its script posts nothing but the switch, the OpenHome switch (B612), the
 // DAC and the test tone (B601), whose request writes nothing and which no
 // second route stops.
@@ -175,8 +177,13 @@ func TestThePlayerPageOffersNoDSDControl(t *testing.T) {
 		t.Fatal("the page serves no help panel for playing from the console")
 	}
 	const dsd = "DSD plays on the bridge's player alone: under its effective DSD policy, the player can play the original DSD natively, send it as DoP, convert it to PCM, or refuse it."
-	if !strings.Contains(strings.Join(strings.Fields(htmlText(help)), " "), dsd) {
+	text := strings.Join(strings.Fields(htmlText(help)), " ")
+	if !strings.Contains(text, dsd) {
 		t.Errorf("the help panel does not say %q", dsd)
+	}
+	const seeks = "seeks within PCM and within DSD the player plays natively or as DoP (not within DSD it converts to PCM)"
+	if said := regexp.MustCompile(`[^.]*seeks within[^.]*\.`).FindString(text); !strings.Contains(said, seeks) || strings.Contains(text, "(not within DSD)") {
+		t.Errorf("the help panel says %q; want the bar to say it %s", strings.TrimSpace(said), seeks)
 	}
 	for _, gone := range []string{"comes in a later version", `id="player-output-dsd-later"`} {
 		if strings.Contains(page, gone) {

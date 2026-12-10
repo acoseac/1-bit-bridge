@@ -1394,11 +1394,11 @@ func TestTheClaimsAreThePlans(t *testing.T) {
 }
 
 // TestASeekInAConvertedTrackIsUnsupported (B728 B11; the design's section
-// 4.7): seeking within converted DSD stays unsupported, as within native DSD
-// and DoP. The engine knows the track for DSD by its Details' codec, which a
-// converted occurrence's are, and refuses an absolute and a relative seek
-// with seek_unsupported, changing nothing: the track plays on in its one
-// sink and the DAC is given every converted frame once.
+// 4.7): seeking within converted DSD stays unsupported, where native DSD and
+// DoP are sought since B1275. The engine knows the track for converted DSD by
+// its Details (codec DSD, more than one bit), and refuses an absolute and a
+// relative seek with seek_unsupported, changing nothing: the track plays on
+// in its one sink and the DAC is given every converted frame once.
 func TestASeekInAConvertedTrackIsUnsupported(t *testing.T) {
 	d := newConvRig(t)
 	a := track(playbacktest.DSD64, 0.5, noise(1))

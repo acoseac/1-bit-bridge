@@ -688,10 +688,11 @@ func (e *Engine) generation() Generation {
 	return Generation{run: e.run, n: n}
 }
 
-// condsHold reports whether every condition holds now.
+// condsHold reports whether every generation a condition carries is the
+// one now; a kind's is the seek's (seekPoint).
 func (e *Engine) condsHold(conds []Cond) bool {
 	for _, c := range conds {
-		if c.gen != e.generation() {
+		if c.kind == 0 && c.gen != e.generation() {
 			return false
 		}
 	}

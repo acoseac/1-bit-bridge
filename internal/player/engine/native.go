@@ -115,6 +115,9 @@ type retiringLedger struct {
 	chain    []*occ
 	prefixes map[OccurrenceID]NativePrefix
 	faulted  bool
+	// seek is a release a seek began: its reports, but a fault, are none of
+	// the track's, which the session at the target continues (B1275).
+	seek bool
 }
 type evNativePlan struct {
 	s SessionID
@@ -178,7 +181,7 @@ func (e *Engine) onRetiring(t ReleaseToken, n NativeEvent) {
 }
 func (e *Engine) retireEvent(s *session, n NativeEvent) {
 	r := s.retiring
-	if r == nil {
+	if r == nil || r.seek && n.Kind != "fault" {
 		return
 	}
 	var oc *occ
@@ -210,11 +213,12 @@ func (e *Engine) retireEvent(s *session, n NativeEvent) {
 	case "audible":
 		if oc != nil {
 			e.hear(oc)
-			e.o.pos = Position{Occurrence: oc.id}
+			e.o.pos = Position{Occurrence: oc.id, Frames: oc.from, RateHz: oc.rate}
 			e.touched()
 		}
 	case "position":
-		if oc != nil && e.o.audible.Occurrence == oid && n.Position.Frames >= e.o.pos.Frames && (!r.cutoff || n.Position.Frames <= bound) {
+		// A position counts from where the occurrence started, its prefix from it.
+		if oc != nil && e.o.audible.Occurrence == oid && n.Position.Frames >= e.o.pos.Frames && (!r.cutoff || n.Position.Frames <= oc.from+bound) {
 			e.o.pos = n.Position
 			e.touched()
 		}

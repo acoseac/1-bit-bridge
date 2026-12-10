@@ -167,7 +167,7 @@ func (b *bridgeOutput) facts(ctx context.Context) (api.BridgeOutputFacts, engine
 	facts := api.BridgeOutputFacts{Listed: true, UUID: id, State: state, Reason: reason, LastError: playerLastError(attempt),
 		DAC:      b.dac(ctx, state),
 		OpenHome: b.openHome(id), Codecs: playedCodecs(), FixedVolume: b.fixedVolume, DSDMode: dsdstate.ModeOff,
-		TimeSeekPCM: timeSeekWord(engine.TimeSeek(false)), TimeSeekDSD: timeSeekWord(engine.TimeSeek(true))}
+		TimeSeekPCM: timeSeekWord(engine.TimeSeek(engine.KindPCM)), TimeSeekDSD: dsdTimeSeekWord()}
 	if ready {
 		if be, ok := b.p.be.(*playback.Backend); ok {
 			policy, live := be.Facts()
@@ -465,6 +465,13 @@ func timeSeekWord(supported bool) string {
 		return api.TimeSeekSupported
 	}
 	return api.TimeSeekUnsupported
+}
+
+// dsdTimeSeekWord is bridge.timeSeek's dsd: supported only where the engine
+// seeks every DSD the player plays, native, DoP and converted to PCM alike,
+// since a client cannot tell them apart (B1275).
+func dsdTimeSeekWord() string {
+	return timeSeekWord(engine.TimeSeek(engine.KindDSD) && engine.TimeSeek(engine.KindConvertedDSD))
 }
 
 // playedCodecs is the containers the player plays in this release

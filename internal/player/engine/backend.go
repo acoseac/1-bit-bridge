@@ -61,11 +61,14 @@ type StartRequest struct {
 	// target (B674), where the session started for a seek continues the
 	// occurrence heard, under its ID. The backend positions the content there
 	// before it decodes a frame, so nothing before From reaches the sink, and
-	// counts First's Position from it (Position.Frames). Only PCM is started
-	// past 0: content that is not (DSD, native or DoP) is refused with an
-	// error, never as Unplayable, and so is a From the content does not reach.
+	// counts First's Position from it (Position.Frames). PCM is started at a frame
+	// and DSD played native or as DoP at a whole byte (B1275): a From the content
+	// does not take is refused with an error, never as Unplayable.
 	From    int64
 	Options SessionOptions
+	// Seek marks a seek's continuation (B1275): the kind and rate of the content
+	// the seek was computed for, what From counts in; zero for any other start.
+	Seek SeekMark
 	// Events is where the session's events go.
 	Events Events
 	// Released is closed by the engine in the step that releases the session
@@ -81,13 +84,41 @@ type StartRequest struct {
 	Released <-chan struct{}
 }
 
-// TimeSeek reports whether a seek within a track takes content of a kind
-// (B674): PCM is positioned at any frame before its end, and DSD, native,
-// DoP or converted to PCM (B728 B11), at none (DoP is DSD carried in PCM
-// words, whatever its carrier, and a converted occurrence's Details say codec
-// DSD). A seek in DSD is refused with ReasonSeekUnsupported before anything
-// changes, and GET /v1/outputs states the same (bridge.timeSeek).
-func TimeSeek(dsd bool) bool { return !dsd }
+// ContentKind is the kind of content a seek within a track takes (TimeSeek).
+type ContentKind int
+
+// The kinds of content (KindOf).
+const (
+	KindPCM          ContentKind = iota + 1 // FLAC, WAV, AIFF or ALAC
+	KindDSD                                 // DSD played native or as DoP: a frame is a bit
+	KindConvertedDSD                        // DSD the player converts to PCM (B728 B11)
+)
+
+// KindOf is the kind of the content d describes: DSD of one bit plays
+// native or as DoP, DSD of more is converted to PCM, and the rest is PCM.
+func KindOf(d Details) ContentKind {
+	switch {
+	case d.Codec == "DSD" && d.Bits == 1:
+		return KindDSD
+	case d.Codec == "DSD":
+		return KindConvertedDSD
+	}
+	return KindPCM
+}
+
+// TimeSeek reports whether a seek within a track takes content of kind k
+// (B674, B1275): PCM is positioned at any frame before its end, DSD played
+// native or as DoP at any whole byte, and DSD converted to PCM at none, a
+// seek in it refused with ReasonSeekUnsupported before anything changes.
+// GET /v1/outputs states it (bridge.timeSeek).
+func TimeSeek(k ContentKind) bool { return k == KindPCM || k == KindDSD }
+
+// SeekMark is the kind and rate of the content a seek was computed for
+// (StartRequest.Seek).
+type SeekMark struct {
+	Kind   ContentKind
+	RateHz int
+}
 
 // Join is how a successor follows the content before it.
 type Join struct {
@@ -147,7 +178,7 @@ type Details struct {
 // PR 5a3): an addition, which Events' other implementers need not make. A
 // backend whose session's Events implements it reports an occurrence's
 // Details once, before it reports the occurrence Audible: a session's first
-// occurrence's, when it is PCM, before Start returns, so a seek that comes
+// occurrence's, of any kind since B1275, before Start returns, so a seek that comes
 // while the session starts knows the content's rate and length (B674); every
 // other's from the goroutine that reports Audible. Either way the engine
 // holds them as the occurrence is heard. The engine's own Events implements
@@ -351,7 +382,9 @@ var ErrDeviceDenied = errors.New("player: this process may not open the device")
 // crossed within one position measurement each get their Audible, in
 // order. An occurrence refused before any of its content played is
 // reported Refused and never submitted; a first occurrence so refused makes
-// Start return an *Unplayable. Prepare returns ErrSessionEnding once the
+// Start return an *Unplayable, unless it continues a seek under
+// StartRequest.Seek, where Start returns an error that wraps none (B1275).
+// Prepare returns ErrSessionEnding once the
 // session is playing out its last content, and then the engine names no
 // further successor in the session. Any other error from a Prepare whose
 // successor the backend has already reported Audible is stale: what was
@@ -400,8 +433,9 @@ var ErrDeviceDenied = errors.New("player: this process may not open the device")
 // races a read and nothing before From reaches the sink; it counts the
 // occurrence's Position from From; and its successors are named again by
 // Prepare as at any start. A From the content does not reach, and any From
-// past 0 for DSD (native or DoP: its demuxer's byte position is no time
-// seek), make Start return an error, never an *Unplayable, so the entry is
+// of another kind or rate (StartRequest.Seek), or a continuation the player
+// would convert (B1275), or anything else that refuses the continuation,
+// make Start return an error, never an *Unplayable, so the entry is
 // never skipped for it. Every event names its session, and a seek's is a new
 // one, so nothing the released session still reports is taken for the track.
 //

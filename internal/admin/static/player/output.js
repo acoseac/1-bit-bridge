@@ -132,7 +132,7 @@ export const WORDS = {
   gone: "The bridge no longer keeps this command's record: it keeps the last command of the 64 tabs that sent one most recently, and each tab's count for the 4,096 most recent",
   conflict: "Another tab sent a command under this tab's identity: this tab takes an identity of its own, so press again",
   positionStayed: "The position stayed in the browser: the bridge's player starts the track from its start",
-  noSeekDSD: "The bridge's player does not seek within DSD",
+  noSeekDSD: "The bridge's player does not seek within DSD it converts to PCM",
   noShuffle: "The bridge's player plays the queue in order",
   noRepeatOne: "The bridge's player repeats the whole queue or nothing",
   fixedLevel: "Fixed level: set it on the DAC or the amplifier",
@@ -183,7 +183,7 @@ const REFUSED = {
   queue_full: "The queue has no room for these tracks",
   empty_queue: "The queue is empty",
   entry_not_found: "The queue no longer holds that entry",
-  seek_unsupported: "The bridge's player does not seek within DSD",
+  seek_unsupported: "The bridge's player does not seek within DSD it converts to PCM",
   seek_unavailable: "There is no track to seek in",
   seek_out_of_range: "That position is past the track's end",
   player_not_running: "The bridge's player does not run",
@@ -1279,7 +1279,7 @@ export function createOutput(env) {
 
   function seekWord(seek) {
     return {
-      dsd_or_unknown_length: "The track plays from its start: the bridge's player does not seek within DSD, or the track's length is not known",
+      dsd_or_unknown_length: "The track plays from its start: a move to the bridge's player keeps no position within DSD, or the track's length is not known",
       another_entry_plays: "The track plays from its start: another entry played before the seek",
       the_state_kept_changing: "The track plays from its start: the player kept changing",
     }[seek] || `The track plays from its start (${seek})`;

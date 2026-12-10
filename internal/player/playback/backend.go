@@ -1080,13 +1080,22 @@ func (b *Backend) letGo(s *session, started bool) {
 // play), the bound unit located and its device opened, checked and given the
 // first frames. It answers once those frames are in the sink. A choice's
 // write that holds the configuration lease is waited for first (admitStart);
-// a Start that gives that wait up acquires nothing (session.abandon).
+// a Start that gives that wait up acquires nothing (session.abandon). Under a
+// seek's mark (engine.StartRequest.Seek), what refuses the occurrence it
+// continues is no refusal: Start answers its reason and detail in a plain
+// error that wraps no *engine.Unplayable, so the engine stops on the entry
+// and skips none (B1275).
 func (b *Backend) Start(ctx context.Context, req engine.StartRequest) error {
 	s, err := b.admitStart(ctx, req)
 	if err != nil {
 		return b.session(req.Session).abandon(req, err)
 	}
-	return s.start(ctx, req)
+	err = s.start(ctx, req)
+	var u *engine.Unplayable
+	if req.Seek.Kind != 0 && errors.As(err, &u) {
+		return fmt.Errorf("player backend: the session could not continue its occurrence from frame %d: %s: %s", req.From, u.Reason, u.Detail)
+	}
+	return err
 }
 
 // Prepare names what follows after: next's content opened and its join

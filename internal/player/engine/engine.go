@@ -499,7 +499,7 @@ func (e *Engine) PlayIndex(ctx context.Context, index int, conds ...Cond) error 
 // paused as the transport was (the package documentation's Seek row and
 // "Seeks"). A target before the start, at or past the end of the content, or
 // in content of no known length is refused with ReasonSeekOutOfRange, DSD
-// with ReasonSeekUnsupported, and a seek with no track to seek in with
+// converted to PCM with ReasonSeekUnsupported, and a seek with no track to seek in with
 // ReasonSeekUnavailable, each changing nothing.
 func (e *Engine) SeekAbsolute(ctx context.Context, seconds int64, conds ...Cond) error {
 	return e.do(&command{op: opSeekAbsolute, ctx: ctx, conds: conds, seconds: seconds}).err

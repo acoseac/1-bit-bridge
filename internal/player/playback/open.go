@@ -114,6 +114,7 @@ type occ struct {
 	// and fromErr why the open could not position the content there, which
 	// fails the Start without refusing the occurrence.
 	from    int64
+	seek    engine.SeekMark // what from counts in (StartRequest.Seek, B1275)
 	fromErr error
 
 	// Under the session's lock from here.
@@ -147,15 +148,20 @@ func (o *occ) opened() bool {
 	}
 }
 
+// markWords is a seek mark's kind in a fromErr's words.
+var markWords = map[engine.ContentKind]string{engine.KindPCM: "PCM", engine.KindDSD: "DSD", engine.KindConvertedDSD: "DSD converted to PCM"}
+
 // open opens o's content and its decoder and decodes its first chunk, or
 // refuses it: everything that is not stereo integer PCM at a rate the ALSA
 // backend opens, with its kind's reason, before any of it plays. A first
 // occurrence a session starts at a frame (o.from, a seek's target) has its
 // decoder positioned there before that chunk, with the decoder's exact Seek,
 // on the goroutine that opens it: no producer reads it yet. Content that
-// cannot be positioned there (DSD, whose demuxer's byte position is no time
-// seek; a frame its decoder does not reach, or reaches with nothing after
-// it) is fromErr, not a refusal. It owns what it opens until it returns, and
+// cannot be positioned there (DSD but at a whole byte, From/8; a frame its
+// decoder does not reach, or reaches with nothing after it), and content
+// whose kind or rate differs from its seek's mark (o.seek, B1275) at any
+// From, 0 included, PCM's mark checked before its rate, is fromErr, not a
+// refusal. It owns what it opens until it returns, and
 // leaves it on o.
 func (b *Backend) open(ctx context.Context, o *occ) {
 	refuse := func(reason engine.Reason, detail string) {
@@ -182,10 +188,16 @@ func (b *Backend) open(ctx context.Context, o *occ) {
 		return
 	}
 	if d, ok := src.(decode.DSDDecoder); ok {
-		if o.from != 0 {
-			o.dsd = d
-			o.fromErr = fmt.Errorf("DSD is not positioned in time: frame %d asked", o.from)
-			return
+		o.dsd = d
+		if f := d.Format(); o.seek.Kind != 0 || o.from != 0 {
+			if o.seek != (engine.SeekMark{Kind: engine.KindDSD, RateHz: f.BitRateHz}) || o.from < 0 || o.from%8 != 0 || o.from >= f.Frames {
+				o.fromErr = fmt.Errorf("DSD at %d Hz starts at a whole byte before its end, for a seek of it alone: bit %d asked", f.BitRateHz, o.from)
+			} else if o.from != 0 {
+				o.fromErr, o.decodedBits = d.Seek(ctx, o.from/8), o.from
+			}
+			if o.fromErr != nil {
+				return
+			}
 		}
 		b.openNativeContent(ctx, o, d)
 		return
@@ -200,6 +212,10 @@ func (b *Backend) open(ctx context.Context, o *occ) {
 	}
 	o.dec = d
 	pcm := d.Format()
+	if o.seek.Kind != 0 && o.seek != (engine.SeekMark{Kind: engine.KindPCM, RateHz: pcm.RateHz}) {
+		o.fromErr = fmt.Errorf("the content is PCM at %d Hz, and the seek counted %s at %d Hz: frame %d asked", pcm.RateHz, markWords[o.seek.Kind], o.seek.RateHz, o.from)
+		return
+	}
 	o.pcm = pcm
 	switch {
 	case pcm.Validate() != nil:
