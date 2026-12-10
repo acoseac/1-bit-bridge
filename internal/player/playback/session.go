@@ -956,12 +956,21 @@ func (s *session) closeOutput(out *output) {
 
 // cleanedLocked joins out's failed cleanup to releaseErr with
 // engine.ErrReleaseUnconfirmed, its first alone, whoever meets it first
-// (closeOutput, the teardown's recovery, the reporter, a Resume; B1186).
+// (closeOutput, the teardown's recovery, the reporter, a Resume; B1186). A
+// native output whose writer's result is a panic puts that panic, the
+// *alsapcm.Error ReasonOf reads there, once ahead of its cleanup, unless the
+// cleanup holds that same value (a close that panicked): compared by identity,
+// e a pointer and *alsapcm.Error without an Is method, never by ErrPanicked;
+// never the whole result, which holds the close the cleanup holds (B1233).
 // s.mu is held.
 func (s *session) cleanedLocked(out *output, err error) {
 	if err != nil && !out.cleaned {
 		out.cleaned = true
-		s.releaseErr = errors.Join(s.releaseErr, engine.ErrReleaseUnconfirmed, err)
+		var panicked error
+		if e := (*alsapcm.Error)(nil); out.native != nil && errors.As(out.native.Result(), &e) && e.Reason == alsapcm.ReasonPanicked && !errors.Is(err, e) {
+			panicked = e
+		}
+		s.releaseErr = errors.Join(s.releaseErr, panicked, engine.ErrReleaseUnconfirmed, err)
 	}
 }
 
