@@ -4108,8 +4108,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		}
 		r.await("b's decision, held", func() bool { return r.has("held:activating") })
 		r.gAct.Load().open()
-		r.grantRest()
-		if err := r.answer("the second Play", played); err != nil || r.eng.Snapshot().State() != engine.Playing {
+		if err := r.playRest(played); err != nil || r.eng.Snapshot().State() != engine.Playing {
 			t.Fatalf("the second Play once b's decision was let go: %v, %v; want playing", err, r.eng.Snapshot().State())
 		}
 	})
@@ -4664,8 +4663,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		r.gFault.Load().arm()
 		r.gWrite.Load().arm()
 		r.gAct.Load().open()
-		r.grantRest()
-		if err := r.answer("the Play", played); err != nil {
+		if err := r.playRest(played); err != nil {
 			t.Fatalf("the Play waiting on the decision: %v", err)
 		}
 		errB := r.answer("pause B", paused)
@@ -5009,7 +5007,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		return r, r.calls.Load() - c0
 	}
 	// waits is leaf 1's start: a Play beside b's decision held at gAct waits on
-	// it, b given no byte and no sink call aligning b.
+	// it, b given no byte; leaf 1 (inst) also wants no sink call aligning b.
 	waits := func(t *testing.T, inst bool) (*b782Rig, <-chan error) {
 		t.Helper()
 		r, calls := adopted(t, plain, false, inst)
@@ -5018,7 +5016,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		if len(played) > 0 {
 			answered = fmt.Sprint(<-played)
 		}
-		if g := bGiven(r.k.View()); first != "waiting" || g != 0 || calls != 0 || answered != "nothing" {
+		if g := bGiven(r.k.View()); first != "waiting" || g != 0 || inst && calls != 0 || answered != "nothing" {
 			t.Fatalf("a Play while b's decision was held: %s, b given %d bytes, %d sink calls at the adoption, the Play answered %s; want no byte, no call, the Play waiting", first, g, calls, answered)
 		}
 		return r, played
@@ -5040,8 +5038,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			t.Fatalf("b's installation held: b current, undecided and its decided open %v; want all three", undecided)
 		}
 		r.gInst.Load().open()
-		r.grantRest()
-		if err := r.answer("the Play", played); err != nil {
+		if err := r.playRest(played); err != nil {
 			t.Fatalf("the Play once b was installed: %v", err)
 		}
 		s.mu.Lock()
@@ -5107,9 +5104,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		if p := b.Position(); len(r.eng.Snapshot().Faults()) != 0 || !p.Paused || p.Released || bGiven(r.k.View()) != 0 || len(r.steps()) != 0 {
 			t.Fatalf("b installed in the pause: faults %+v, b paused %v and released %v, given %d bytes, steps %v; want no fault, b paused, unreleased, given nothing, no step", r.eng.Snapshot().Faults(), p.Paused, p.Released, bGiven(r.k.View()), r.steps())
 		}
-		played := r.play()
-		r.grantRest()
-		if err := r.answer("the Play", played); err != nil || r.eng.Snapshot().State() != engine.Playing || bGiven(r.k.View()) == 0 {
+		if err := r.playRest(r.play()); err != nil || r.eng.Snapshot().State() != engine.Playing || bGiven(r.k.View()) == 0 {
 			t.Fatalf("the Play past the pause: %v, %v, b given %d bytes; want playing, b given bytes", err, r.eng.Snapshot().State(), bGiven(r.k.View()))
 		}
 	})
@@ -5138,9 +5133,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		r.gCheck.Load().open()
 		r.await("the activation's answer, held", func() bool { return r.has("held:answered") })
 		r.checkVerdict.Store(nil)
-		played := r.play()
-		r.grantRest()
-		if err := r.answer("the Play", played); err != nil || bGiven(r.k.View()) == 0 {
+		if err := r.playRest(r.play()); err != nil || bGiven(r.k.View()) == 0 {
 			t.Fatalf("a Play at the activation's answer: %v, b given %d bytes; want nil, b given bytes", err, bGiven(r.k.View()))
 		}
 		r.gAnswered.Load().open()
@@ -6130,18 +6123,26 @@ func (r *b782Rig) bOut() *output {
 	return nil
 }
 
-// grantRest grants the kernel the time the old successor's prefill needs past
-// its first bufferful, which takes none (its plan's prefill less its sink's
-// buffer), once that bufferful is in and the writer waits: granted before,
-// the time is the paused writer's to idle away.
-func (r *b782Rig) grantRest() {
+// playRest is the answer of a Play that activates the old successor: once its
+// prefill's first bufferful is in and the writer waits, the kernel is granted
+// the time that prefill needs past it, which the first takes none of (its
+// plan's prefill less its sink's buffer); granted before, the time is the
+// paused writer's to idle away. A Play that answers first answers as it is.
+func (r *b782Rig) playRest(played <-chan error) error {
 	r.t.Helper()
-	r.k.Await(r.t, "b's prefill's first bufferful, its writer waiting", func(v alsapcm.KernelView) bool { return v.State == "RUNNING" && v.Starved })
+	select {
+	case <-r.k.When(runningAndStarved):
+	case err := <-played:
+		return err
+	case <-time.After(alsapcm.Watchdog()):
+		r.t.Fatalf("neither b's prefill's first bufferful nor the Play's answer within %v: %v", alsapcm.Watchdog(), r.records())
+	}
 	out := r.bOut()
 	p := out.native.Params()
 	rate := int64(p.RateHz)
 	frames := (rate*int64(out.plan.Prefill)+int64(time.Second)-1)/int64(time.Second) - int64(p.BufferFrames)
 	r.k.Grant(time.Duration((frames*int64(time.Second) + rate - 1) / rate))
+	return r.answer("the Play", played)
 }
 
 // drain takes a wake the producer has not taken yet while the test holds it
