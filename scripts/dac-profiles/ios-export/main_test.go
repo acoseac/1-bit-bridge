@@ -482,14 +482,23 @@ var additions = declared{
 		// rate from 44.1 to 768 kHz negotiated exactly, so 768 kHz, the
 		// submitter's 32 bits FiiO's USB figure too (PCM: Up to 768kHz/32bit);
 		// a volume control of its own that the iOS slider does not move, and
-		// no DSD attempt below iOS maximum, so the DAC owns its gain; every time
-		// null: the IO buffer not granted at 768 kHz, the settle, the PCM entry
-		// and the cold start each clean within its iOS default, and the
-		// transition cushion unset, its soft clicks on a DAC that is no Chord's;
-		// and FiiO's statement of DoP to DSD256 (DSD: Up to DSD512 (Native),
-		// DOP256), dated the day it was read.
+		// no DSD attempt below iOS maximum to show whether iOS scales the
+		// samples; every time null: the IO buffer not granted at 768 kHz, the
+		// settle, the PCM entry and the cold start each clean within its iOS
+		// default, and the transition cushion unset, its soft clicks on a DAC
+		// that is no Chord's; and FiiO's statement of DoP to DSD256 (DSD: Up to
+		// DSD512 (Native), DOP256), dated the day it was read. A second
+		// submission (B1316), of 2026-12-09 (app 2.3 (18), iOS 27.2.1, the same
+		// 11-byte port name on a port classed as Headphones), gave the same
+		// volume answers, and DSD64, DSD128 and DSD256 each reached the lock
+		// proxy on 3 of 3 attempts at iOS volume 0.5, below maximum, with a
+		// clean tone heard: so iOS did not scale the samples there, which
+		// dacOwnsGain says it does, while the slider does not move the level,
+		// which hostSyncedDACGain needs, and the volume is unknown. It showed no
+		// other value wrong: no DSD512 attempt, PCM to 768 kHz, the IO buffer,
+		// the settle and the PCM entry, no clicks, its cold start untested.
 		ID: "fiio.btr17", Name: "FiiO BTR17", Maker: "FiiO", LegacyPatterns: []string{"FIIO BTR17"},
-		LegacyCeiling: "dsd256", PCM: dacprofile.IOSPCM{MaxRateHz: 768000, BitDepth: 32}, VolumeTopology: "dacOwnsGain",
+		LegacyCeiling: "dsd256", PCM: dacprofile.IOSPCM{MaxRateHz: 768000, BitDepth: 32}, VolumeTopology: "unknown",
 		NameKeys: nameKeys{PortNames: []string{"FIIO BTR17 "}, Tokens: []string{"FIIO BTR17"}, ExcludedTokens: []string{}, Scope: "model"},
 		Evidence: evidence{
 			Heard: []heard{

@@ -1408,7 +1408,7 @@
         "maxRateHz": 768000,
         "bitDepth": 32
       },
-      "volumeTopology": "dacOwnsGain",
+      "volumeTopology": "unknown",
       "timing": {
         "ioBufferMs": null,
         "dsdResyncMs": null,
