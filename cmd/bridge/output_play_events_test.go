@@ -200,6 +200,9 @@ func (r *interfaceResolver) ref(path string, f *ast.File, e ast.Expr) (string, s
 // of the type an alias or a definition names followed wherever they are
 // declared, a parenthesized type or an instantiation read as the type it
 // names (typeBase), and why they could not all be read ("" when they could).
+// An embedded ~T term, union or type literal other than an interface makes it
+// a constraint, and a reason met through an instantiation names it
+// (instantiation).
 func (r *interfaceResolver) methods(path, name string, seen map[string]bool) ([]string, int, string) {
 	if path == "" {
 		switch name {
@@ -237,7 +240,7 @@ func (r *interfaceResolver) methods(path, name string, seen map[string]bool) ([]
 				continue
 			}
 			switch e := typeBase(m.Type).(type) {
-			case *ast.UnaryExpr, *ast.BinaryExpr:
+			case *ast.UnaryExpr, *ast.BinaryExpr, *ast.StarExpr, *ast.ArrayType, *ast.MapType, *ast.ChanType, *ast.StructType, *ast.FuncType:
 				kind = aConstraint
 				continue
 			default:
@@ -254,7 +257,7 @@ func (r *interfaceResolver) methods(path, name string, seen map[string]bool) ([]
 				}
 				ms = append(ms, sub...)
 				if unread == "" {
-					unread = subUnread
+					unread = instantiation(key+" embeds", m.Type, subUnread)
 				}
 			}
 		}
@@ -264,9 +267,24 @@ func (r *interfaceResolver) methods(path, name string, seen map[string]bool) ([]
 		if !ok {
 			return nil, anInterface, fmt.Sprintf("%s names %s", key, types.ExprString(d.spec.Type))
 		}
-		return r.methods(tPath, tName, seen)
+		ms, kind, unread := r.methods(tPath, tName, seen)
+		return ms, kind, instantiation(key+" names", d.spec.Type, unread)
 	}
 	return nil, notInterface, ""
+}
+
+// instantiation is why, the reason the type an instantiation names could not
+// be read, after what (a declaration's key and the word that joins it) and e
+// as written, when e, its parentheses taken off, is an instantiation; why
+// alone otherwise, or when why is "".
+func instantiation(what string, e ast.Expr, why string) string {
+	switch ast.Unparen(e).(type) {
+	case *ast.IndexExpr, *ast.IndexListExpr:
+		if why != "" {
+			return fmt.Sprintf("%s %s: %s", what, types.ExprString(e), why)
+		}
+	}
+	return why
 }
 
 // parseGoDir parses dir's non-test Go files, each chosen by its name before
@@ -309,6 +327,25 @@ func receiverName(e ast.Expr) string {
 	}
 	return ""
 }
+
+// What the census does not read, as LOWS31's probes showed it ("silent": it
+// stays green while a capability goes unforwarded or an assertion unread):
+// - methods matched by name alone, under an instantiation too: an alias of
+//   G[string], G[T any] interface{ Released(T) }, is a capability whose
+//   runtime case is missing (loud, falsely);
+// - a method promoted onto *events (silent) or onto playEvents (loud,
+//   falsely), and one whose receiver is parenthesized (receiverName), alike;
+// - a generic interface, uninstantiated or under a generic alias, read by its
+//   methods' names (loud, falsely); type Id[T any] = T does not compile;
+// - a dot-imported interface, and one declared in a cgo file of an imported
+//   package, which load leaves out (GoFiles), unread (loud); the engine's own
+//   files, cgo or not, are parseGoDir's;
+// - build-constrained files read together, a later file's declaration of a
+//   name standing (silent);
+// - an assertion parenthesized, composite, through an alias type or a generic
+//   helper: readEngineAssertions reads a direct selector alone (silent);
+// - playTee taking no engine.NativeLifecycle: no backend interface is read
+//   (silent).
 
 // readEngineEventsCensus is the census of the engine package in dir: its
 // files read as parseGoDir reads them, a package they import as go/build
@@ -767,6 +804,56 @@ func TestOutputPlaysEventWrapperForwardsEveryEngineCapability(t *testing.T) {
 			t.Errorf("DeviceReleasedFrom reached a bare engine.Events as %q, want DeviceReleased once", got)
 		}
 	})
+}
+
+// TestTheCensusResolverReadsEachShapeAndNamesWhatItCannot pins what
+// interfaceResolver.methods answers for each shape typeBase and the embed
+// switch take, each row's declarations a probe package of its own, kept by add
+// and never loaded: a parenthesized type and an instantiation of one argument
+// or two read as the type they name, embedded or declared; an embedded type
+// term makes a constraint, as a ~T term or a union does; an embedded interface
+// literal stays unread; and a reason met through an instantiation names the
+// outer declaration and the instantiation as written before the reason whole.
+func TestTheCensusResolverReadsEachShapeAndNamesWhatItCannot(t *testing.T) {
+	const readable = "type G[T any] interface{ M() }\n"
+	const unreadable = "type G[T any] interface{ interface{ M() } }\n"
+	const inner = "probe.G embeds interface{M()}"
+	for _, c := range []struct {
+		name, src, decl string
+		ms              []string
+		kind            int
+		unread          string
+	}{
+		{"a parenthesized interface", "type P (interface{ M() })", "P", []string{"M"}, anInterface, ""},
+		{"an alias of a one-argument instantiation", readable + "type A = G[int]", "A", []string{"M"}, anInterface, ""},
+		{"an alias of a two-argument instantiation", "type G2[T, U any] interface{ M() }\ntype A = G2[int, string]", "A", []string{"M"}, anInterface, ""},
+		{"an embedded instantiation", readable + "type E interface{ G[int] }", "E", []string{"M"}, anInterface, ""},
+		{"an embedded instantiated constraint", "type C[T any] interface{ ~int | ~string }\ntype E interface{ C[int] }", "E", nil, aConstraint, ""},
+		{"a pointer term", "type X interface{ *int }", "X", nil, aConstraint, ""},
+		{"a slice term", "type X interface{ []byte }", "X", nil, aConstraint, ""},
+		{"a map term", "type X interface{ map[string]int }", "X", nil, aConstraint, ""},
+		{"a channel term", "type X interface{ chan int }", "X", nil, aConstraint, ""},
+		{"a struct term", "type X interface{ struct{} }", "X", nil, aConstraint, ""},
+		{"a function term", "type X interface{ func() }", "X", nil, aConstraint, ""},
+		{"an embedded interface literal", unreadable, "G", nil, anInterface, inner},
+		{"an alias of an unreadable instantiation", unreadable + "type A = G[int]", "A", nil, anInterface, "probe.A names G[int]: " + inner},
+		{"an embedded unreadable instantiation", unreadable + "type E interface{ G[int] }", "E", nil, anInterface, "probe.E embeds G[int]: " + inner},
+		{"a parenthesized alias of an unreadable instantiation", unreadable + "type A = (G[int])", "A", nil, anInterface, "probe.A names (G[int]): " + inner},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fset := token.NewFileSet()
+			f, err := parser.ParseFile(fset, "probe.go", "package probe\n"+c.src+"\n", parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := newInterfaceResolver(fset, ".")
+			r.add("probe", "probe", []*ast.File{f})
+			ms, kind, unread := r.methods("probe", c.decl, map[string]bool{})
+			if !slices.Equal(ms, c.ms) || kind != c.kind || unread != c.unread {
+				t.Errorf("%s reads as %q, kind %d, unread %q; want %q, kind %d, unread %q", c.decl, ms, kind, unread, c.ms, c.kind, c.unread)
+			}
+		})
+	}
 }
 
 // TestOutputPlayPrintsARetiringReportAsItsOrdinaryEvents pins what bridge
