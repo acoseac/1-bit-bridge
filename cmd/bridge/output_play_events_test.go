@@ -5,8 +5,10 @@ import (
 	"context"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -46,14 +48,207 @@ var playEventsExempt = map[string]string{}
 
 // engineEventsCensus is what the engine package's non-test files declare that
 // the wrapper is held to: each interface by name with its methods, an
-// interface of the package's own that one embeds expanded and a type alias
-// taken as the interface it names; the interfaces whose methods it cannot all
-// read (one embedding another package's type, or a type set); and the methods
-// the engine's own Events, *events, declares.
+// interface one embeds expanded and a type alias, or a type defined over an
+// interface, taken as the interface it names, in the engine or in a package it
+// imports (interfaceResolver); why an interface's methods could not all be
+// read; and the methods the engine's own Events, *events, declares. A
+// constraint, an interface holding a type set, is none: nothing implements or
+// asserts one.
 type engineEventsCensus struct {
 	ifaces map[string][]string
-	unread map[string]bool
+	unread map[string]string
 	events map[string]bool
+}
+
+// The kinds of type the census tells apart.
+const (
+	notInterface = iota
+	anInterface
+	aConstraint
+)
+
+// typeDecl is a type a package declares at its top level, and the file that
+// declares it, whose imports its names are resolved by.
+type typeDecl struct {
+	spec *ast.TypeSpec
+	file *ast.File
+}
+
+// interfaceResolver reads interfaces across packages for the census: the
+// engine's own from its files, and each package one of them names, found by
+// go/build from the engine's directory and parsed once, by its import path.
+type interfaceResolver struct {
+	fset  *token.FileSet
+	dir   string
+	decls map[string]map[string]typeDecl
+	names map[string]string
+	errs  map[string]error
+}
+
+func newInterfaceResolver(fset *token.FileSet, dir string) *interfaceResolver {
+	return &interfaceResolver{fset: fset, dir: dir, decls: map[string]map[string]typeDecl{}, names: map[string]string{}, errs: map[string]error{}}
+}
+
+// add keeps files as the package at path, named name.
+func (r *interfaceResolver) add(path, name string, files []*ast.File) {
+	d := map[string]typeDecl{}
+	for _, f := range files {
+		for _, gd := range f.Decls {
+			if gd, ok := gd.(*ast.GenDecl); ok && gd.Tok == token.TYPE {
+				for _, sp := range gd.Specs {
+					ts := sp.(*ast.TypeSpec)
+					d[ts.Name.Name] = typeDecl{spec: ts, file: f}
+				}
+			}
+		}
+	}
+	r.decls[path], r.names[path] = d, name
+}
+
+// load reads the package at path, once: the files go/build selects for this
+// platform, each read with its CRLF made LF.
+func (r *interfaceResolver) load(path string) error {
+	if _, ok := r.decls[path]; ok {
+		return nil
+	}
+	if err, ok := r.errs[path]; ok {
+		return err
+	}
+	p, err := build.Default.Import(path, r.dir, 0)
+	var files []*ast.File
+	for _, name := range p.GoFiles {
+		if err != nil {
+			break
+		}
+		var raw []byte
+		if raw, err = os.ReadFile(filepath.Join(p.Dir, name)); err == nil {
+			var f *ast.File
+			if f, err = parser.ParseFile(r.fset, filepath.Join(p.Dir, name), strings.ReplaceAll(string(raw), "\r\n", "\n"), parser.SkipObjectResolution); err == nil {
+				files = append(files, f)
+			}
+		}
+	}
+	if err != nil {
+		r.errs[path] = err
+		return err
+	}
+	r.add(path, p.Name, files)
+	return nil
+}
+
+// ref is the type e names in f, a file of the package at path: that type's
+// package's import path ("" for a predeclared name) and its name; false for
+// an expression that names no type by name (a pointer, an instantiation), a
+// name neither the package nor the universe declares (a type parameter, a dot
+// import) or a package f does not import.
+func (r *interfaceResolver) ref(path string, f *ast.File, e ast.Expr) (string, string, bool) {
+	switch e := e.(type) {
+	case *ast.Ident:
+		if _, ok := r.decls[path][e.Name]; ok {
+			return path, e.Name, true
+		}
+		if types.Universe.Lookup(e.Name) != nil {
+			return "", e.Name, true
+		}
+	case *ast.SelectorExpr:
+		x, ok := e.X.(*ast.Ident)
+		if !ok {
+			return "", "", false
+		}
+		// An import's local name is its own, or else its package's name, read
+		// first where the path's last element is that name.
+		for _, last := range []bool{true, false} {
+			for _, imp := range f.Imports {
+				p, _ := strconv.Unquote(imp.Path.Value)
+				if imp.Name != nil {
+					if last && imp.Name.Name == x.Name {
+						return p, e.Sel.Name, true
+					}
+					continue
+				}
+				if (p[strings.LastIndex(p, "/")+1:] == x.Name) != last {
+					continue
+				}
+				if r.load(p) == nil && r.names[p] == x.Name {
+					return p, e.Sel.Name, true
+				}
+			}
+		}
+	}
+	return "", "", false
+}
+
+// methods answers the type the package at path ("" for a predeclared type)
+// declares as name: its kind, its methods, those of an interface it embeds and
+// of the type an alias or a definition names followed wherever they are
+// declared, and why they could not all be read ("" when they could).
+func (r *interfaceResolver) methods(path, name string, seen map[string]bool) ([]string, int, string) {
+	if path == "" {
+		switch name {
+		case "error":
+			return []string{"Error"}, anInterface, ""
+		case "any":
+			return nil, anInterface, ""
+		case "comparable":
+			return nil, aConstraint, ""
+		}
+		return nil, notInterface, ""
+	}
+	key := path + "." + name
+	if seen[key] {
+		return nil, anInterface, key + " names itself"
+	}
+	seen[key] = true
+	defer delete(seen, key)
+	if err := r.load(path); err != nil {
+		return nil, anInterface, fmt.Sprintf("%s does not load: %v", path, err)
+	}
+	d, ok := r.decls[path][name]
+	if !ok {
+		return nil, anInterface, fmt.Sprintf("%s declares no %s", path, name)
+	}
+	switch ty := d.spec.Type.(type) {
+	case *ast.InterfaceType:
+		var ms []string
+		kind, unread := anInterface, ""
+		for _, m := range ty.Methods.List {
+			if len(m.Names) > 0 {
+				for _, n := range m.Names {
+					ms = append(ms, n.Name)
+				}
+				continue
+			}
+			switch e := m.Type.(type) {
+			case *ast.UnaryExpr, *ast.BinaryExpr:
+				kind = aConstraint
+				continue
+			default:
+				ePath, eName, ok := r.ref(path, d.file, e)
+				if !ok {
+					if unread == "" {
+						unread = fmt.Sprintf("%s embeds %s", key, types.ExprString(e))
+					}
+					continue
+				}
+				sub, subKind, subUnread := r.methods(ePath, eName, seen)
+				if subKind != anInterface {
+					kind = aConstraint
+				}
+				ms = append(ms, sub...)
+				if unread == "" {
+					unread = subUnread
+				}
+			}
+		}
+		return ms, kind, unread
+	case *ast.Ident, *ast.SelectorExpr:
+		tPath, tName, ok := r.ref(path, d.file, ty)
+		if !ok {
+			return nil, anInterface, fmt.Sprintf("%s names %s", key, types.ExprString(ty))
+		}
+		return r.methods(tPath, tName, seen)
+	}
+	return nil, notInterface, ""
 }
 
 // parseGoDir parses dir's non-test Go files, each chosen by its name before
@@ -97,83 +292,36 @@ func receiverName(e ast.Expr) string {
 	return ""
 }
 
-// readEngineEventsCensus is the census of the engine package in dir.
+// readEngineEventsCensus is the census of the engine package in dir: its
+// files read as parseGoDir reads them, a package they import as go/build
+// finds it from dir.
 func readEngineEventsCensus(t *testing.T, fset *token.FileSet, dir string) engineEventsCensus {
 	t.Helper()
-	c := engineEventsCensus{ifaces: map[string][]string{}, unread: map[string]bool{}, events: map[string]bool{}}
-	embeds, aliases := map[string][]string{}, map[string]string{}
-	for _, f := range parseGoDir(t, fset, dir) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := parseGoDir(t, fset, dir)
+	r := newInterfaceResolver(fset, abs)
+	r.add(enginePackagePath, "engine", files)
+	c := engineEventsCensus{ifaces: map[string][]string{}, unread: map[string]string{}, events: map[string]bool{}}
+	for _, f := range files {
 		for _, d := range f.Decls {
-			switch d := d.(type) {
-			case *ast.FuncDecl:
-				if d.Recv != nil && len(d.Recv.List) == 1 && receiverName(d.Recv.List[0].Type) == "events" {
-					c.events[d.Name.Name] = true
-				}
-			case *ast.GenDecl:
-				if d.Tok != token.TYPE {
-					continue
-				}
-				for _, sp := range d.Specs {
-					ts := sp.(*ast.TypeSpec)
-					switch ty := ts.Type.(type) {
-					case *ast.InterfaceType:
-						var methods []string
-						for _, m := range ty.Methods.List {
-							if len(m.Names) > 0 {
-								for _, n := range m.Names {
-									methods = append(methods, n.Name)
-								}
-							} else if id, ok := m.Type.(*ast.Ident); ok {
-								embeds[ts.Name.Name] = append(embeds[ts.Name.Name], id.Name)
-							} else {
-								c.unread[ts.Name.Name] = true
-							}
-						}
-						c.ifaces[ts.Name.Name] = methods
-					case *ast.Ident:
-						if ts.Assign.IsValid() {
-							aliases[ts.Name.Name] = ty.Name
-						}
-					}
-				}
+			if d, ok := d.(*ast.FuncDecl); ok && d.Recv != nil && len(d.Recv.List) == 1 && receiverName(d.Recv.List[0].Type) == "events" {
+				c.events[d.Name.Name] = true
 			}
 		}
 	}
-	// An embedded name of the package's own adds that interface's methods; one
-	// that names no interface here (a type set's term) leaves the interface
-	// unread.
-	expanded := map[string][]string{}
-	var expand func(name string, seen map[string]bool) ([]string, bool)
-	expand = func(name string, seen map[string]bool) ([]string, bool) {
-		ms, ok := c.ifaces[name]
-		if !ok || seen[name] {
-			return nil, false
+	for name := range r.decls[enginePackagePath] {
+		ms, kind, unread := r.methods(enginePackagePath, name, map[string]bool{})
+		if kind != anInterface {
+			continue
 		}
-		seen[name] = true
-		out, read := slices.Clone(ms), !c.unread[name]
-		for _, e := range embeds[name] {
-			sub, ok := expand(e, seen)
-			read = read && ok
-			out = append(out, sub...)
-		}
-		return out, read
-	}
-	for name := range c.ifaces {
-		ms, read := expand(name, map[string]bool{})
-		expanded[name] = ms
-		if !read {
-			c.unread[name] = true
+		c.ifaces[name] = ms
+		if unread != "" {
+			c.unread[name] = unread
 		}
 	}
-	for alias, target := range aliases {
-		if ms, ok := expanded[target]; ok {
-			expanded[alias] = ms
-			if c.unread[target] {
-				c.unread[alias] = true
-			}
-		}
-	}
-	c.ifaces = expanded
 	if len(c.events) == 0 {
 		t.Fatalf("%s declares no method on *events: the census would pass vacuously", dir)
 	}
@@ -197,7 +345,7 @@ func (c engineEventsCensus) takenByEvents(name string) bool {
 func (c engineEventsCensus) capabilities() map[string][]string {
 	caps := map[string][]string{}
 	for name, ms := range c.ifaces {
-		if name != "Events" && !c.unread[name] && c.takenByEvents(name) {
+		if name != "Events" && c.unread[name] == "" && c.takenByEvents(name) {
 			caps[name] = ms
 		}
 	}
@@ -507,9 +655,12 @@ var playEventsCases = []struct {
 // output play's event wrapper to the capabilities of the engine's Events,
 // read from the engine's source (B1245). Its source half takes them to be
 // every interface the engine declares, Events aside, whose every method the
-// engine's own Events (*events) declares; requires every assertion on one of
-// the engine's types in playback's non-test files to name one of them or an
-// interface *events does not take; and requires the wrapper to declare each
+// engine's own Events (*events) declares, an interface it embeds, an alias and
+// a definition followed into the package that declares them, the engine or one
+// it imports, and fails on an interface it cannot read whole; requires every
+// assertion on one of the engine's types in playback's non-test files to name
+// one of them or an interface, read whole, *events does not take; and requires
+// the wrapper to declare each
 // one's methods (output_play_print.go, read with go/ast) or to exempt it with
 // a reason (playEventsExempt), an exemption of no capability failing. Its
 // runtime half makes each capability's calls through the wrapper: to a
@@ -524,10 +675,8 @@ func TestOutputPlaysEventWrapperForwardsEveryEngineCapability(t *testing.T) {
 		if len(caps) == 0 {
 			t.Fatal("the census found no capability of the engine's Events: it would pass vacuously")
 		}
-		for name, unread := range census.unread {
-			if unread && name != "Events" && census.takenByEvents(name) {
-				t.Errorf("engine.%s embeds what this census cannot read, and *events takes the rest: judge it by hand", name)
-			}
+		for name, why := range census.unread {
+			t.Errorf("engine.%s cannot be read whole (%s): judge by hand whether it is a capability of the engine's Events", name, why)
 		}
 		assertions := readEngineAssertions(t, fset, filepath.Join("..", "..", "internal", "player", "playback"))
 		onCaps := 0
@@ -537,7 +686,7 @@ func TestOutputPlaysEventWrapperForwardsEveryEngineCapability(t *testing.T) {
 			switch {
 			case isCap:
 				onCaps++
-			case isIface && !census.takenByEvents(a.name):
+			case isIface && census.unread[a.name] == "" && !census.takenByEvents(a.name):
 			default:
 				t.Errorf("%s asserts engine.%s, which is neither a capability of the engine's Events this census found nor an interface *events does not take", a.at, a.name)
 			}
@@ -713,8 +862,56 @@ func TestOutputPlayForwardsTheInstallationToItsEngine(t *testing.T) {
 	default:
 		t.Fatal("the backend never started")
 	}
-	if want := "installed: its PCM sink holds the DAC"; !strings.Contains(stdout.String(), want) {
-		t.Errorf("the run printed no %q:\n%s", want, stdout)
+	if want := "installed: its PCM sink"; !strings.Contains(stdout.String(), want) || strings.Contains(stdout.String(), "holds the DAC") {
+		t.Errorf("the run printed no %q, or said a sink holds the DAC:\n%s", want, stdout)
+	}
+}
+
+// TestOutputPlaysInstallationLineSaysOnlyWhatWasInstalled pins the line the
+// wrapper prints for an installation (CurrentOccurrence): the session, the
+// occurrence and its sink's class, PCM, native DSD or DoP, and nothing of the
+// DAC. Playback can report a paused sink's own release before that sink's
+// installation, which the engine keeps (B1234; playback's
+// release_before_current_occurrence case holds the installation until the node
+// has closed on that release), so the case sends a pause's release naming the
+// occurrence, then its installation, for each class.
+func TestOutputPlaysInstallationLineSaysOnlyWhatWasInstalled(t *testing.T) {
+	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	dop := engine.NativePlan{Tuple: engine.NativeTuple{Transport: playback.TransportDoP, Format: "S32_LE", BitRate: 2822400}, PolicyID: "dop/S32_LE/2822400"}
+	for _, c := range []struct {
+		name string
+		plan *engine.NativePlan
+		sink string
+	}{{"pcm", nil, "PCM"}, {"native_dsd", &capPlan, "native DSD"}, {"dop", &dop, "DoP"}} {
+		t.Run(c.name, func(t *testing.T) {
+			var b bytes.Buffer
+			r := &playRun{out: &playOut{w: &b, now: func() time.Time { return at }}, files: []string{"/music/b.dsf"},
+				occs: map[engine.OccurrenceID]occName{capOcc: {entry: 2, ref: fileRef(0)}}}
+			rec := capRecorder{&bareRecorder{}}
+			pe := &playEvents{next: rec, r: r}
+			pe.DeviceReleasedFrom(capSession, 7, capOcc)
+			ce, ok := any(pe).(engine.CurrentOccurrenceEvents)
+			if !ok {
+				t.Fatal("playEvents takes no engine.CurrentOccurrenceEvents")
+			}
+			ce.CurrentOccurrence(capSession, capOcc, c.plan)
+			var installed []string
+			for _, l := range strings.Split(strings.TrimRight(b.String(), "\n"), "\n") {
+				if strings.Contains(l, " installed") {
+					installed = append(installed, l)
+				}
+			}
+			want := fmt.Sprintf("12:00:00.000 session %d: occurrence %d (entry 2, b.dsf) installed: its %s sink", capSession, capOcc, c.sink)
+			if len(installed) != 1 || installed[0] != want {
+				t.Errorf("the installation printed %q, want the one line %q", installed, want)
+			}
+			if strings.Contains(b.String(), "holds the DAC") {
+				t.Errorf("after a release its sink made, the installation claims the sink holds the DAC:\n%s", &b)
+			}
+			if got, want := rec.took(), []string{recordedCall("DeviceReleasedFrom", capSession, uint64(7), capOcc), recordedCall("CurrentOccurrence", capSession, capOcc, c.plan)}; !slices.Equal(got, want) {
+				t.Errorf("the engine got %q, want %q", got, want)
+			}
+		})
 	}
 }
 
@@ -934,12 +1131,18 @@ func waitTeeSnap(t *testing.T, eng *engine.Engine, what string, ok func(*engine.
 // TestANoSinkReleaseAfterAResumesInstallation through bridge output play's tee
 // (B1245): a's PCM sink installed and heard, b handed off, the session paused
 // and a Resume of that pause held; b's installation, native or PCM, reported
-// through the wrapper, then a release no sink made naming the Pause. The
-// harness's engine drops it, so the paused snapshot, read before the Resume
-// answers, says the device is held, and the run prints no line that the pause
-// released it; a plain DeviceReleased after the same installation is taken.
-// The snapshot is read behind a's position, reported after both, so the
-// engine has applied both. The Resume then plays on.
+// through the wrapper, then a release no sink made naming the Pause. It pins
+// the engine's state: read behind a's position, reported after both, and
+// before the Resume answers, the snapshot is paused with the device held, so a
+// diff of it, made here while Play waits on a goroutine of its own, prints no
+// "engine: paused, the device released"; a plain DeviceReleased after the same
+// installation is taken. The Resume then plays on. Of the two lines, "session
+// N: the pause let the device go" is the wrapper's, printed before it passes
+// any release on, one the engine then drops included, and "engine: paused,
+// the device released" a diff's of a snapshot alone. --keys shows the first
+// here and never the second: its loop reads keys and prints snapshots on one
+// goroutine, which a space key's Play holds until the Resume answers, and a
+// Resume that succeeds clears the release before it answers.
 func TestOutputPlayDropsANoSinkReleaseAfterAResumesInstallation(t *testing.T) {
 	native := &engine.NativePlan{Tuple: engine.NativeTuple{Format: "DSD_U32_BE", BitRate: 2822400}, PolicyID: "native/DSD_U32_BE/2822400", Pause: "kernel"}
 	for _, c := range []struct {

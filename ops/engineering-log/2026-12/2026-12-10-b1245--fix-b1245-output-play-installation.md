@@ -28,16 +28,17 @@ itself (`serve_player.go:566`, `transport.go:654`), and is unchanged.
 
 `playEvents` gains three methods, each passing its event on to an engine that takes it, as `Details` does:
 
-- `CurrentOccurrence` prints one line, `session N: <occurrence> installed: its <native DSD|DoP|PCM> sink holds the
-  DAC`, the class from the plan it carries (DoP by `playback.TransportDoP`). DSD the player converts has no plan
-  (`dsd_policy.go:784-785`) and prints PCM, which its sink is.
+- `CurrentOccurrence` prints one line, `session N: <occurrence> installed: its <native DSD|DoP|PCM> sink`, the class
+  from the plan it carries (DoP by `playback.TransportDoP`), and nothing of the DAC: playback can report a paused
+  sink's own release before that sink's installation, which the engine keeps, so the release lines say whether the
+  device is held. DSD the player converts has no plan (`dsd_policy.go:784-785`) and prints PCM, which its sink is.
 - `NativePlan` prints nothing: the occurrence's Details, printed already, say it is DSD.
 - `Retiring` prints each kind of the final report through the helpers the ordinary events now print with
   (`sayDetails`, `sayAudible`, `sayPosition` with Position's one line a second, `sayFault`), and nothing for the
   cutoff. To an `Events` that takes no `Retiring` it passes on the ordinary events, as the backend sends them to one
   (`finalNativeReport`), the way `DeviceReleasedFrom` falls back to `DeviceReleased`.
 
-None is left out: `playEventsExempt` is empty. Production: one file, 92 lines added and 6 removed.
+None is left out: `playEventsExempt` is empty. Production: one file, 94 lines added and 6 removed.
 
 **`NativePlan`, forwarded.** The engine reads an occurrence's plan in `onNativePlan` (the first one stands), in
 `native()` and `effectivePauseRelease` before a session's first installation (after it both read the installation), in
@@ -68,10 +69,12 @@ so no line goes (`TestOutputPlayPrintsARetiringReportAsItsOrdinaryEvents`).
 
 ### What the tool's user sees
 
-(a) to (d) through the tee, as the tool's own lines (its `diff` after each step), on an engine clock the trace moves: a
-scratch trace run through a build overlay with this wrapper and with BASE's, never part of the tree, its stand-in
-backend sending the orders the B1234 and B1255 records show the player's backend sends. `:176`, `:184`, `:249` and
-`:257` are `cmd/bridge/output_play_print.go` at BASE; the times are the trace's clock. All five are confirmed.
+(a) to (d) are a trace through the tee, sampled after each step with the tool's own `diff`, on an engine clock the
+trace moves: a scratch trace run through a build overlay with this wrapper and with BASE's, never part of the tree, its
+stand-in backend sending the orders the B1234 and B1255 records show the player's backend sends. The live loop diffs the
+latest snapshot each time one is published (`output_play.go:632-645`), so it can miss a transition between two of these
+lines: a release cleared and taken again before it reads prints no second `:257`. `:176`, `:184`, `:249` and `:257`
+are `cmd/bridge/output_play_print.go` at BASE; the times are the trace's clock. All five are confirmed.
 
 - (a) Confirmed (`events.go:146-152`). Paused, a's PCM sink's release taken and `:257` printed; b's native sink
   installed, which cleared it (`DeviceReleased` false); b's own release taken and `:257` printed again. At BASE `:257`
@@ -95,12 +98,18 @@ backend sending the orders the B1234 and B1255 records show the player's backend
   a's DSD Details) a ledger, the track held, and at the deadline `engine: fault recorded: release_unconfirmed in entry
   0, 0 frames in: player: native release unconfirmed` before `:249`. In the other direction, a's PCM sink heard and
   b's native sink installed, that fault line prints now and did not at BASE.
-- (e) Confirmed by `TestOutputPlayDropsANoSinkReleaseAfterAResumesInstallation`, after
+- (e) Confirmed in the engine's state, by `TestOutputPlayDropsANoSinkReleaseAfterAResumesInstallation`, after
   `TestANoSinkReleaseAfterAResumesInstallation`: a's PCM sink installed and heard, b handed off, paused, a Resume of
   that pause held; b's installation through the wrapper, a native and a PCM row, then a no-sink release naming the
-  Pause, read behind a's position reported after both: paused, `DeviceReleased` false and no `:257` before the Resume
-  answers, then playing. A plain `DeviceReleased` after the same installation is taken. At `bdd69fce` the native and PCM
-  rows read the release taken and `:257` printed.
+  Pause, read behind a's position reported after both and before the Resume answers: paused, `DeviceReleased` false,
+  and a `diff` the case makes itself, while Play waits on a goroutine of its own, prints no `:257`; then playing. A
+  plain `DeviceReleased` after the same installation is taken. At `bdd69fce` the native and PCM rows read the release
+  taken and that `diff` printed `:257`. Of the two lines, `:184` (`session N: the pause let the device go`) is the
+  wrapper's, printed before it passes any release on, one the engine then drops included, and `:257` (`engine: paused,
+  the device released`) a `diff`'s of a snapshot alone. In this window `--keys` prints `:184` and never `:257`, at BASE
+  as now: its loop reads keys and prints snapshots on one goroutine (`output_play.go:632-650`), which a space key's
+  `eng.Play` holds until the Resume answers (`:695`), and a Resume that succeeds clears the release before it answers
+  (`transport.go:1443`). So the case pins the engine's state, which no line of `--keys` shows here.
 
 The help of `--pause-release` (`output_play.go:152`) says a pause holds the DAC that many seconds, which playback
 already did not do at BASE for native DSD and DoP, held 30 s (`session.go:1458-1459`): pre-existing, left alone here.
@@ -179,3 +188,108 @@ follow-up for the backlog.
 Linux amd64, Go 1.27.5, tags `ts_omit_webclient,ts_omit_debugeventbus`, TMPDIR on disk. At `717f1990`: the five new
 tests and every `TestOutputPlay*` beside cmd/bridge's four source guards; the five with three neighbours under
 `-race`, `-count=20`; the controls; the traces. The gate's results, on this record's commit, are the PR's.
+
+### Round 2
+
+On `0ef2b737`, one commit, three corrections.
+
+**The installation line.** It said the installed sink "holds the DAC", which the callback does not establish: playback can
+report a paused sink's own release before that sink's installation (`release_before_current_occurrence`,
+`native_integration_test.go:4880-4913`: the installation held until the adopted node has closed on its own release and
+the owner has taken it), and the engine keeps that release (`events.go:146`). The line and its method's comment now say
+the session, the occurrence and the sink installed, native DSD, DoP or PCM; the release lines say whether the device is
+held. `TestOutputPlaysInstallationLineSaysOnlyWhatWasInstalled` sends a pause's release naming occurrence 9, then 9's
+installation, for a nil, a native DSD and a DoP plan, and wants one installation line naming the session, the
+occurrence and the sink, and no `holds the DAC`. Red in its own run before the change:
+
+```text
+$ go test -tags ts_omit_webclient,ts_omit_debugeventbus -count=1 -v -run ^TestOutputPlaysInstallationLineSaysOnlyWhatWasInstalled$ ./cmd/bridge/
+=== RUN   TestOutputPlaysInstallationLineSaysOnlyWhatWasInstalled
+=== RUN   TestOutputPlaysInstallationLineSaysOnlyWhatWasInstalled/pcm
+    output_play_events_test.go:757: the installation printed ["12:00:00.000 session 4: occurrence 9 (entry 2, b.dsf) installed: its PCM sink holds the DAC"], want the one line "12:00:00.000 session 4: occurrence 9 (entry 2, b.dsf) installed: its PCM sink"
+    output_play_events_test.go:760: after a release its sink made, the installation claims the sink holds the DAC:
+        12:00:00.000 session 4: the pause let the device go
+        12:00:00.000 session 4: occurrence 9 (entry 2, b.dsf) installed: its PCM sink holds the DAC
+=== RUN   TestOutputPlaysInstallationLineSaysOnlyWhatWasInstalled/native_dsd
+    output_play_events_test.go:757: the installation printed ["12:00:00.000 session 4: occurrence 9 (entry 2, b.dsf) installed: its native DSD sink holds the DAC"], want the one line "12:00:00.000 session 4: occurrence 9 (entry 2, b.dsf) installed: its native DSD sink"
+    output_play_events_test.go:760: after a release its sink made, the installation claims the sink holds the DAC:
+        12:00:00.000 session 4: the pause let the device go
+        12:00:00.000 session 4: occurrence 9 (entry 2, b.dsf) installed: its native DSD sink holds the DAC
+=== RUN   TestOutputPlaysInstallationLineSaysOnlyWhatWasInstalled/dop
+    output_play_events_test.go:757: the installation printed ["12:00:00.000 session 4: occurrence 9 (entry 2, b.dsf) installed: its DoP sink holds the DAC"], want the one line "12:00:00.000 session 4: occurrence 9 (entry 2, b.dsf) installed: its DoP sink"
+    output_play_events_test.go:760: after a release its sink made, the installation claims the sink holds the DAC:
+        12:00:00.000 session 4: the pause let the device go
+        12:00:00.000 session 4: occurrence 9 (entry 2, b.dsf) installed: its DoP sink holds the DAC
+--- FAIL: TestOutputPlaysInstallationLineSaysOnlyWhatWasInstalled (0.00s)
+    --- FAIL: TestOutputPlaysInstallationLineSaysOnlyWhatWasInstalled/pcm (0.00s)
+    --- FAIL: TestOutputPlaysInstallationLineSaysOnlyWhatWasInstalled/native_dsd (0.00s)
+    --- FAIL: TestOutputPlaysInstallationLineSaysOnlyWhatWasInstalled/dop (0.00s)
+FAIL
+FAIL	github.com/acoseac/1-bit-bridge/cmd/bridge	0.011s
+FAIL
+exit=1 elapsed=9.9s
+```
+
+Green after it, beside `TestOutputPlayForwardsTheInstallationToItsEngine`, which now wants `installed: its PCM sink` and
+no `holds the DAC`.
+
+**The held Resume.** The (e) bullet above and the case's comment now say which line is the wrapper's and which a
+`diff`'s, that the case pins the engine's state, and that `--keys` shows only the wrapper's line in that window; (a) to
+(d) are labelled a trace sampled after each step.
+
+**The census.** It read an embed only by a name of the engine's own (an `*ast.Ident`), so an interface embedding an
+imported one read with no methods, `takenByEvents` was false, and an assertion of it in playback passed as one of an
+interface `*events` does not implement; an alias to an imported interface was not read at all. `interfaceResolver` now
+follows an embed, an alias and a type defined over another into the package that declares them, the engine or one it
+imports, found by `go/build` from the engine's directory and parsed with `go/parser`, CRLF made LF. A type-set term makes
+a constraint, which is no capability. What it cannot resolve leaves the interface unread, which fails the source half
+with its reason, and an assertion of an unread interface no longer passes as one `*events` does not implement. The
+control, one probe that compiles in both trees: in `internal/player/engine`,
+`type ProbeStringer interface{ fmt.Stringer }`, a temporary `func (v *events) String() string` and
+`var _ ProbeStringer = (*events)(nil)`; in `internal/player/playback`, an assertion of `engine.ProbeStringer`. At
+`0ef2b737`, in a detached checkout:
+
+```text
+$ go test -tags ts_omit_webclient,ts_omit_debugeventbus -count=1 -v -run ^TestOutputPlaysEventWrapperForwardsEveryEngineCapability$ ./cmd/bridge/
+=== RUN   TestOutputPlaysEventWrapperForwardsEveryEngineCapability
+=== RUN   TestOutputPlaysEventWrapperForwardsEveryEngineCapability/source
+=== RUN   TestOutputPlaysEventWrapperForwardsEveryEngineCapability/runtime
+--- PASS: TestOutputPlaysEventWrapperForwardsEveryEngineCapability (0.01s)
+    --- PASS: TestOutputPlaysEventWrapperForwardsEveryEngineCapability/source (0.01s)
+    --- PASS: TestOutputPlaysEventWrapperForwardsEveryEngineCapability/runtime (0.00s)
+PASS
+ok  	github.com/acoseac/1-bit-bridge/cmd/bridge	0.025s
+exit=0
+```
+
+With this commit's census:
+
+```text
+$ go test -tags ts_omit_webclient,ts_omit_debugeventbus -count=1 -v -run ^TestOutputPlaysEventWrapperForwardsEveryEngineCapability$ ./cmd/bridge/
+=== RUN   TestOutputPlaysEventWrapperForwardsEveryEngineCapability
+=== RUN   TestOutputPlaysEventWrapperForwardsEveryEngineCapability/source
+    output_play_events_test.go:702: playEvents neither forwards engine.ProbeStringer (String) nor exempts it: the backend asserts it on the wrapper, so bridge output play's engine never hears it
+    output_play_events_test.go:702: the runtime half has no case for engine.ProbeStringer
+=== RUN   TestOutputPlaysEventWrapperForwardsEveryEngineCapability/runtime
+--- FAIL: TestOutputPlaysEventWrapperForwardsEveryEngineCapability (0.03s)
+    --- FAIL: TestOutputPlaysEventWrapperForwardsEveryEngineCapability/source (0.03s)
+    --- PASS: TestOutputPlaysEventWrapperForwardsEveryEngineCapability/runtime (0.00s)
+FAIL
+FAIL	github.com/acoseac/1-bit-bridge/cmd/bridge	0.039s
+FAIL
+exit=1
+```
+
+The probe removed, both halves passed, and the status held only this commit's files. Three more probes, predicted and
+observed, failed the source half alone, each naming its interface: an alias `= fmt.Stringer` and a type defined as
+`fmt.Stringer`, each with the temporary `String` and neither asserted in playback, and an interface embedding an
+instantiation, `probeGeneric[int]`, which the census cannot read whole.
+
+The gate reruns K1 from this commit, its mutation `playEvents.CurrentOccurrence` deleted with the `playback` import
+only it uses (deleted alone it does not build): both census halves are to fail.
+
+Left to one follow-up: the census's other blind spots, build-constrained files read together, a parenthesized or
+composite assertion and methods matched by name alone, and `playTee` taking no `engine.NativeLifecycle`.
+
+Runs as above: the new case red, then green beside every `TestOutputPlay*` and cmd/bridge's four source guards; the
+probes. The gate's results, on this commit, are the PR's.

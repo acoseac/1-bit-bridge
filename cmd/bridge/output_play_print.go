@@ -215,12 +215,14 @@ func (v *playEvents) Released(s engine.SessionID) {
 	v.next.Released(s)
 }
 
-// CurrentOccurrence prints the installation of an occurrence's sink, which
-// holds the DAC from then on, native DSD, DoP or PCM (DSD converted to PCM
-// included), and passes it on to an engine that takes it
-// (engine.CurrentOccurrenceEvents, B1245): the engine's pause deadline, its
-// release ledger and the pause releases it takes follow the sink installed
-// last (B782, B1234, B1255), as in serve.
+// CurrentOccurrence prints the installation of an occurrence's sink, native
+// DSD, DoP or PCM (DSD converted to PCM included), and passes it on to an
+// engine that takes it (engine.CurrentOccurrenceEvents, B1245): the engine's
+// pause deadline, its release ledger and the pause releases it takes follow
+// the sink installed last (B782, B1234, B1255), as in serve. The line says
+// nothing of the DAC: playback can report a paused sink's own release before
+// that sink's installation, and the engine keeps it, so the release lines say
+// whether the device is held.
 func (v *playEvents) CurrentOccurrence(s engine.SessionID, o engine.OccurrenceID, p *engine.NativePlan) {
 	sink := "PCM"
 	switch {
@@ -229,7 +231,7 @@ func (v *playEvents) CurrentOccurrence(s engine.SessionID, o engine.OccurrenceID
 	case p != nil:
 		sink = "native DSD"
 	}
-	v.r.out.line("session %d: %s installed: its %s sink holds the DAC", s, v.r.name(o), sink)
+	v.r.out.line("session %d: %s installed: its %s sink", s, v.r.name(o), sink)
 	if ce, ok := v.next.(engine.CurrentOccurrenceEvents); ok {
 		ce.CurrentOccurrence(s, o, p)
 	}
