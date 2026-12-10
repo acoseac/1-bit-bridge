@@ -5367,6 +5367,60 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		}
 		decidedFirst(t, r)
 	})
+	// panicked is C's and C2's start: b adopted into the pause, its decision held
+	// at gDeciding, its writer starved, the fault's forwarding held.
+	panicked := func(t *testing.T) (*b782Rig, error) {
+		t.Helper()
+		r, _ := adopted(t, nat, true, false)
+		r.gFault.Load().arm()
+		r.k.Await(t, "b's writer starved in its pause", func(v alsapcm.KernelView) bool { return v.Starved })
+		return r, errors.New("b1233: b's node's close failed")
+	}
+	t.Run("a_writer_panic_and_a_failed_close_before_the_decision", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r, failed := panicked(t)
+			r.k.FailNextClose(&alsapcm.Error{Reason: alsapcm.ReasonDisconnected, Op: "close", Err: failed})
+			r.k.PanicAtNextClockRead("b1233: b's paused writer panics")
+			r.k.Grant(time.Second)
+			b := r.bOut().native
+			r.waitFor("b's writer's end", b.Done())
+			if !errors.Is(b.Result(), alsapcm.ErrPanicked) || !errors.Is(b.CleanupResult(), failed) {
+				t.Fatalf("b's writer: result %v, cleanup %v; want its panic, the close's error", b.Result(), b.CleanupResult())
+			}
+			var answer error
+			ended(t, r, func(err error) bool {
+				answer = err
+				return errors.Is(err, alsapcm.ErrPanicked) && errors.Is(err, engine.ErrReleaseUnconfirmed) && errors.Is(err, failed) && strings.Count(err.Error(), failed.Error()) == 1
+			})
+			if reason := alsapcm.ReasonOf(answer); reason != alsapcm.ReasonPanicked {
+				t.Fatalf("the Play's answer's reason %q; want %q, the panic's ahead of the typed close's: %v", reason, alsapcm.ReasonPanicked, answer)
+			}
+			f := r.eng.Snapshot().Faults()[0]
+			t.Logf("the fault: %s: %s", f.Reason, f.Detail)
+			if f.Reason != ReasonFailed || strings.Count(f.Detail, failed.Error()) != 1 {
+				t.Fatalf("the fault %+v; want %s, the close's error once", f, ReasonFailed)
+			}
+		})
+	})
+	// C2: the close alone panics, at the pause's due; the Play's answer holds
+	// that panic once.
+	t.Run("a_close_only_panic_at_the_decision", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r, _ := panicked(t)
+			r.k.PanicAtNextClose("b1233: b's node's close panics")
+			r.k.Grant(31 * time.Second)
+			r.k.Await(t, "b's node closed at its pause's due", func(v alsapcm.KernelView) bool { return !v.Open })
+			b := r.bOut().native
+			r.waitFor("b's writer's end", b.Done())
+			if !errors.Is(b.CleanupResult(), alsapcm.ErrPanicked) {
+				t.Fatalf("b's cleanup %v; want the close's panic", b.CleanupResult())
+			}
+			const closed = "the native sink's close panicked"
+			ended(t, r, func(err error) bool {
+				return errors.Is(err, alsapcm.ErrPanicked) && errors.Is(err, engine.ErrReleaseUnconfirmed) && strings.Count(err.Error(), closed) == 1
+			})
+		})
+	})
 }
 
 // b782Rig is the rig of TestNativeIntegrationPreparedDSDActivationAcrossPublication:
