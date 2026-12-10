@@ -136,9 +136,26 @@ func (r *interfaceResolver) load(path string) error {
 	return nil
 }
 
+// typeBase is e with its parentheses and its type arguments taken off: the
+// type a parenthesized type names, or an instantiation instantiates.
+func typeBase(e ast.Expr) ast.Expr {
+	for {
+		switch x := e.(type) {
+		case *ast.ParenExpr:
+			e = x.X
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.IndexListExpr:
+			e = x.X
+		default:
+			return e
+		}
+	}
+}
+
 // ref is the type e names in f, a file of the package at path: that type's
 // package's import path ("" for a predeclared name) and its name; false for
-// an expression that names no type by name (a pointer, an instantiation), a
+// an expression that names no type by name (a pointer, a function type), a
 // name neither the package nor the universe declares (a type parameter, a dot
 // import) or a package f does not import.
 func (r *interfaceResolver) ref(path string, f *ast.File, e ast.Expr) (string, string, bool) {
@@ -181,7 +198,8 @@ func (r *interfaceResolver) ref(path string, f *ast.File, e ast.Expr) (string, s
 // methods answers the type the package at path ("" for a predeclared type)
 // declares as name: its kind, its methods, those of an interface it embeds and
 // of the type an alias or a definition names followed wherever they are
-// declared, and why they could not all be read ("" when they could).
+// declared, a parenthesized type or an instantiation read as the type it
+// names (typeBase), and why they could not all be read ("" when they could).
 func (r *interfaceResolver) methods(path, name string, seen map[string]bool) ([]string, int, string) {
 	if path == "" {
 		switch name {
@@ -207,7 +225,7 @@ func (r *interfaceResolver) methods(path, name string, seen map[string]bool) ([]
 	if !ok {
 		return nil, anInterface, fmt.Sprintf("%s declares no %s", path, name)
 	}
-	switch ty := d.spec.Type.(type) {
+	switch ty := typeBase(d.spec.Type).(type) {
 	case *ast.InterfaceType:
 		var ms []string
 		kind, unread := anInterface, ""
@@ -218,7 +236,7 @@ func (r *interfaceResolver) methods(path, name string, seen map[string]bool) ([]
 				}
 				continue
 			}
-			switch e := m.Type.(type) {
+			switch e := typeBase(m.Type).(type) {
 			case *ast.UnaryExpr, *ast.BinaryExpr:
 				kind = aConstraint
 				continue
@@ -226,7 +244,7 @@ func (r *interfaceResolver) methods(path, name string, seen map[string]bool) ([]
 				ePath, eName, ok := r.ref(path, d.file, e)
 				if !ok {
 					if unread == "" {
-						unread = fmt.Sprintf("%s embeds %s", key, types.ExprString(e))
+						unread = fmt.Sprintf("%s embeds %s", key, types.ExprString(m.Type))
 					}
 					continue
 				}
@@ -244,7 +262,7 @@ func (r *interfaceResolver) methods(path, name string, seen map[string]bool) ([]
 	case *ast.Ident, *ast.SelectorExpr:
 		tPath, tName, ok := r.ref(path, d.file, ty)
 		if !ok {
-			return nil, anInterface, fmt.Sprintf("%s names %s", key, types.ExprString(ty))
+			return nil, anInterface, fmt.Sprintf("%s names %s", key, types.ExprString(d.spec.Type))
 		}
 		return r.methods(tPath, tName, seen)
 	}

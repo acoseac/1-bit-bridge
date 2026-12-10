@@ -243,7 +243,8 @@ interface `*events` does not implement; an alias to an imported interface was no
 follows an embed, an alias and a type defined over another into the package that declares them, the engine or one it
 imports, found by `go/build` from the engine's directory and parsed with `go/parser`, CRLF made LF. A type-set term makes
 a constraint, which is no capability. What it cannot resolve leaves the interface unread, which fails the source half
-with its reason, and an assertion of an unread interface no longer passes as one `*events` does not implement. The
+with its reason, and an assertion of an unread interface no longer passes as one `*events` does not implement. It
+catches the shapes its probes prove and no others (the scope, under the next heading). The
 control, one probe that compiles in both trees: in `internal/player/engine`,
 `type ProbeStringer interface{ fmt.Stringer }`, a temporary `func (v *events) String() string` and
 `var _ ProbeStringer = (*events)(nil)`; in `internal/player/playback`, an assertion of `engine.ProbeStringer`. At
@@ -283,13 +284,44 @@ exit=1
 The probe removed, both halves passed, and the status held only this commit's files. Three more probes, predicted and
 observed, failed the source half alone, each naming its interface: an alias `= fmt.Stringer` and a type defined as
 `fmt.Stringer`, each with the temporary `String` and neither asserted in playback, and an interface embedding an
-instantiation, `probeGeneric[int]`, which the census cannot read whole.
+instantiation, `probeGeneric[int]`, which the census could not read whole then; it now reads it as `probeGeneric`,
+whose `Get` `*events` does not declare, and passes it (under the next heading).
 
 The gate reruns K1 from this commit, its mutation `playEvents.CurrentOccurrence` deleted with the `playback` import
 only it uses (deleted alone it does not build): both census halves are to fail.
 
-Left to one follow-up: the census's other blind spots, build-constrained files read together, a parenthesized or
-composite assertion and methods matched by name alone, and `playTee` taking no `engine.NativeLifecycle`.
+Left to one follow-up: the shapes the census does not cover (examples under the next heading) and `playTee` taking no
+`engine.NativeLifecycle`.
 
 Runs as above: the new case red, then green beside every `TestOutputPlay*` and cmd/bridge's four source guards; the
 probes. The gate's results, on this commit, are the PR's.
+
+### Round 3
+
+"B1245: the census reads parenthesized types and instantiations", on `96a726a9`; the test file alone changes.
+
+`typeBase` takes a type's parentheses and type arguments off, where the resolver reads a declared type and an embedded
+term. A parenthesized type is the type it wraps. An instantiation, of one argument or more, takes its base's kind: a
+base interface it reads gives its methods, with no reason; a base it cannot read leaves the interface unread, naming
+the instantiation; a base that is no interface is none when declared, and a type term, so a constraint, when embedded;
+a base constraint is a constraint. A union or a `~` term stays a constraint. The brief's `interface{ (~int | ~int64) }`
+is no Go (go/parser: "expected type, found '~'"), so its control parenthesizes the terms: `~(int) | ~(int64)`.
+
+Verdicts, at `96a726a9` then with this commit's census (generic `G1`, `G2`, `Box`, `C` in a temporary package):
+- (a) `ProbeParen = (fmt.Stringer)`: passes, dropped; then fails, a capability playback does not take.
+- (b) `ProbeG1Alias = b1245probe.G1[int]`: passes, dropped; then fails likewise.
+- (c) `ProbeG2Defined b1245probe.G2[int, string]`: passes, dropped; then fails likewise.
+- (d) `ProbeEmbedsNamed interface{ ProbeG1Alias; ProbeOwn() }`: passes, dropped; then fails likewise, both methods named.
+- `ProbeUnion` and `ProbeParenUnion`: no line at either; read `aConstraint`, no reason.
+- `ProbeCount (int)` and `ProbeBoxAlias = b1245probe.Box[int]`: no line at either; read `notInterface`, no reason.
+- `ProbeCAlias = b1245probe.C[int]`: no line at either; read `aConstraint`, no reason.
+- (f) `ProbeInline interface{ b1245probe.G1[int] }`, alone: fails unread ("embeds b1245probe.G1[int]"); then fails as
+  a capability.
+- `ProbeParenTerm interface{ (int) }`, an extra, alone: fails unread, a constraint misread; then passes, a constraint.
+- The earlier probes again: `ProbeStringer`, the alias and the definition still fail; `probeGeneric[int]` now passes.
+
+Scope: the census catches the shapes this part and the census paragraph above name, which these probes prove, and no
+others. Shapes it does not cover include, as examples and not a full list: a constraint's other terms, uninstantiated
+generic declarations, files with cgo, matching methods by name, build-constrained files read together, parenthesized
+or composite assertions, promoted methods, dot-imports, and assertions through an alias or a helper. They are the
+follow-up item's.
