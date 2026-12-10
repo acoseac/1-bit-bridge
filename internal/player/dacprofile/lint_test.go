@@ -959,7 +959,8 @@ func TestTheIOSNameKeysLint(t *testing.T) {
 // token widened to its maker's name and a Mytek sibling's name as its port
 // name, and for the Questyle M12i (B1301) the M12's name as its port name and
 // its token cut to M12, and the Hugo's name as the Hugo 2's port name
-// (B1293), are each refused.
+// (B1293), and for the HiBy FC4 (B1321) the FC1's name as its port name and
+// its token widened to HiBy FC, which that name holds, are each refused.
 func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 	for _, tc := range []struct {
 		name, id, sibling string
@@ -1041,6 +1042,12 @@ func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 		{"the Hugo's name as the Hugo 2's port name", "chord.hugo2", "Chord Hugo",
 			func(x *IOS) { x.PortNames = append(x.PortNames, "Chord Hugo") },
 			`"Chord Hugo" reaches this model row through the strict matcher, by its port name`},
+		{"the FC1's name as the FC4's port name", "hiby.fc4", "HiBy FC1",
+			func(x *IOS) { x.PortNames = append(x.PortNames, "HiBy FC1") },
+			`"HiBy FC1" reaches this model row through the strict matcher, by its port name`},
+		{"the FC4's token widened to HiBy FC", "hiby.fc4", "HiBy FC1",
+			func(x *IOS) { x.NameTokens = []string{"HiBy FC"} },
+			`"HiBy FC1" reaches this model row through the strict matcher, by its token`},
 	} {
 		db := mustDefault(t)
 		i := slices.IndexFunc(db.Profiles, func(p Profile) bool { return p.ID == tc.id })
