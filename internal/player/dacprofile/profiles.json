@@ -115,10 +115,14 @@
     "Chord QuteEX",
     "Chord QuteHD",
     "Chord DAVE",
+    "Chord Qute EX",
+    "Chord Qute HD",
     "Mytek Liberty DAC",
     "Mytek Manhattan DAC",
     "Mytek Stereo192-DSD DAC",
-    "M12"
+    "Mytek STEREO192 DSD DAC",
+    "M12",
+    "HiBy FC1"
   ],
   "profiles": [
     {
@@ -2958,6 +2962,66 @@
       "provenance": [
         "dop: heard DSD64, DSD128, DSD256: submission 2026-12-08 (the tone at each rate, the lock proxy on all three attempts at each, iOS volume 0.55); refused DSD512: submission 2026-12-08 (no DSD512 attempt: the PCM sweep requested 1411.2 kHz and negotiated 768 kHz); stated DSD to DSD512: maker 2026-12-09 (Questyle's M12i product page, read that day: \"PCM: 44.1kHz - 768kHz (16/24/32Bit) DSD: DSD64(1Bit 2.8MHz) , DSD128(1Bit 5.6MHz), DSD256(1Bit 11.2MHz) DSD512(1Bit 22.4MHz)\", a figure that names no transport)",
         "ios: wizard submission 2026-12-08 (app 2.3 (18), iOS 27.2.1): the name iOS reported for its port, M12i Mobile Headphone Amplifier, 31 bytes with no trailing space (Headphones, the UID's manufacturer field Questyle), verbatim as its port name, and M12i, the model's name, which that name opens with, as its legacy pattern and token, so an ordinary model row: Questyle's name for the model, which neither the catalog, its export nor the registry's baseline held; its predecessor the M12, a known sibling no row reaches; Questyle's M15, M15i, M15C and M18i unverified, no unit of them seen; M12i names no maker, so another unit reporting a name that holds it would take this row; DSD256, the highest rate heard in testing on iOS, as its legacy ceiling; 768 kHz as measured, 1411.2 kHz renegotiated to it, at 32 bits, the submitter's figure and the maker's (M12i product page, read 2026-12-09); hostSyncedDACGain, measured: no volume control of its own, the iOS slider changing its level, and DoP held at DSD64, DSD128 and DSD256 with the tone heard at iOS volume 0.55, below maximum; and every time null, every timing rung clean"
+      ]
+    },
+    {
+      "id": "hiby.fc4",
+      "name": "HiBy FC4",
+      "match": [],
+      "native": null,
+      "dop": {
+        "heardBitRates": [
+          11289600
+        ],
+        "statedMaxBitRate": 0,
+        "statedWithoutDoP": {
+          "kind": "dsd",
+          "maxBitRate": 11289600
+        },
+        "refusedBitRates": [
+          22579200
+        ],
+        "analogVolumeControls": [],
+        "unityAtRawMax": [],
+        "source": {
+          "kind": "listening",
+          "ref": "wizard submission 2026-12-09 (app 2.3 (18), iPadOS 27.2.1)"
+        }
+      },
+      "timing": null,
+      "caveats": [],
+      "ios": {
+        "order": 30,
+        "maker": "HiBy",
+        "legacyPatterns": [
+          "HiBy FC4"
+        ],
+        "legacyCeilingBitRate": 11289600,
+        "portNames": [
+          "HiBy FC4"
+        ],
+        "nameTokens": [
+          "HiBy FC4"
+        ],
+        "excludedTokens": [],
+        "nameScope": "model",
+        "siblingNote": null,
+        "pcm": {
+          "maxRateHz": 768000,
+          "bitDepth": 32
+        },
+        "volumeTopology": "unknown",
+        "timing": {
+          "ioBufferMs": null,
+          "dsdResyncMs": null,
+          "pcmEntryResyncMs": 400,
+          "coldStartExtraMs": 300,
+          "transitionCushionMs": null
+        }
+      },
+      "provenance": [
+        "dop: heard DSD256: submission 2026-12-09 (the tone, the lock proxy on all three attempts, iOS volume 0.5); DSD64 and DSD128 held the lock proxy on all three attempts each at iOS volume 0.5, the listening not sure: submission 2026-12-09, neither heard nor failed; refused DSD512: submission 2026-12-09 (no DSD512 attempt: the PCM sweep requested 1411.2 kHz and negotiated 768 kHz); stated DSD to DSD256: maker 2026-12-10 (HiBy's FC4 specifications page, read that day: \"PCM up to 768kHz/32bit, up to DSD256 native\", which names no DoP)",
+        "ios: wizard submission 2026-12-09 (app 2.3 (18), iPadOS 27.2.1): the name iOS reported for its port, HiBy FC4, eight bytes, no trailing space (Headphones, the UID's manufacturer field HiBy, its product field HiBy FC4), verbatim as port name, legacy pattern and token, an ordinary model row: HiBy's name for the model, holding its maker's name, no board's or chip's string, held by no row of the catalog, its export or the registry's baseline; HiBy's FC4 with Display, sharing the model number, and its FC3, FC5 and FC6 unverified, no unit or name of them seen, its FC1 unverified on iOS, a public Linux hardware listing read 2026-12-10 naming USB 32bb:0004 HiBy FC1, its USB descriptors and iOS port unread, a known sibling no row reaches, a unit reporting a name that holds HiBy FC4 taking this row; DSD256, the one rate heard in testing on iOS, as legacy ceiling; 768 kHz as measured, 1411.2 kHz renegotiated to it, at 32 bits, the submitter's figure and the maker's (its FC4 specifications page, read 2026-12-10); the volume unknown: a control of its own, and no answer on whether the iOS slider moves its level; PCM entry 400 ms, PCM 44.1 to 96 kHz not sure at 150 and 250 ms and clean at 400 ms, PCM after DoP not run; cold start 300 ms, silence at +0 and clean at +300 ms, one cold try each; every other time null: the IO buffer not granted at 768 kHz (1.333 ms), the DSD settle clean at 250 ms, within its default, the transition not run"
       ]
     }
   ]
