@@ -5279,8 +5279,8 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			t.Fatalf("faults %+v; want one", f)
 		}
 	})
-	// Round 2 (B1233): a drop or a re-plan of b while a Play waits on its
-	// decision. bState is b as the session's lock holds it.
+	// B1233: a drop or a re-plan of b while a Play waits on its decision.
+	// bState is b as the session's lock holds it.
 	type bSt struct{ current, drained, dropped, stale, undecided, decided bool }
 	bState := func(r *b782Rig) (st bSt) {
 		s, old := r.session(), r.old.Load()
