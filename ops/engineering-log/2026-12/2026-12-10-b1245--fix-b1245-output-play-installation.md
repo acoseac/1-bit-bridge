@@ -19,8 +19,10 @@ The player's backend asserts each optional capability of the engine's `Events` o
 `DetailsEvents`, `ReplanEvents` and `ReleaseOriginEvents`. The installation (`CurrentOccurrenceEvents`, asserted at
 `live.go:178`), the native plan (`NativePlanEvents`, `session.go:677` and `reporter.go:91`) and a native release's final
 report (`NativeReleaseEvents`, `native.go:612`) never reached the harness's engine. Hearing no installation, that engine
-never set `hasCurrent`, `currentNative` or `holder` (`events.go:134`): none of B782's, B1234's or B1255's checks applied
-there, and its pause deadline and its release ledger followed what the chain's head reported (the fallbacks of
+never set `hasCurrent`, `currentNative` or `holder` (`events.go:134`): B782's check of a release's Pause applied there, the wrapper
+passing on the Pause a release answers and the engine refusing one that names another Pause (`transport.go:1711`), but none of the
+checks that need the holder or the installation, B1234's and B1255's (`transport.go:1701`, `:1714`; `events.go:143-152`), did, and its
+pause deadline and its release ledger followed what the chain's head reported (the fallbacks of
 `native()` and `effectivePauseRelease`) rather than the sink installed last. Serve's backend reports to its engine
 itself (`serve_player.go:566`, `transport.go:654`), and is unchanged.
 
@@ -62,9 +64,10 @@ that order, and the engine's state serve's.
 `Events` that takes it, its cutoff first (`finalNativeReport`; `retiringEvents`, `native.go:547-564`). In the tool the
 release is the plain `Release`, `playTee` taking no `NativeLifecycle`, so the backend makes its own token, generation 1
 and Immediate (`session.go:1925-1926`), and the engine's ledger token is generation 1 too (`transport.go:678`):
-`onRetiring` takes the cutoff, then holds each event of the report to the prefix the cutoff accepted, as serve's engine
-does. Not forwarded, the report reached the tool's engine as ordinary events, which crossed into a ledger with no
-cutoff unbounded (`ordinaryRetiring`). Each kind prints what its ordinary event prints and the cutoff prints nothing,
+`onRetiring` takes the cutoff, then holds each details, audible and position event of the report to the prefix the cutoff accepted, as
+serve's engine does, and records a fault whether or not its occurrence is in that prefix (`native.go:225-226`). Not forwarded, the
+report reached the tool's engine as ordinary events, whose details, audible and position crossed into a ledger with no cutoff unbounded
+(`ordinaryRetiring`); its fault is recorded either way. Each kind prints what its ordinary event prints and the cutoff prints nothing,
 so no line goes (`TestOutputPlayPrintsARetiringReportAsItsOrdinaryEvents`).
 
 ### What the tool's user sees
@@ -302,8 +305,10 @@ probes. The gate's results, on this commit, are the PR's.
 
 `typeBase` takes a type's parentheses and type arguments off, where the resolver reads a declared type and an embedded
 term. A parenthesized type is the type it wraps. An instantiation, of one argument or more, takes its base's kind: a
-base interface it reads gives its methods, with no reason; a base it cannot read leaves the interface unread, naming
-the instantiation; a base that is no interface is none when declared, and a type term, so a constraint, when embedded;
+base interface it reads gives its methods, with no reason; a base it cannot read leaves the interface unread, its reason naming the
+instantiation only where `ref` could not resolve the base; where it did, the reason met inside that base stood alone, until LOWS31
+(`instantiation`, `dd9a26bf`) named the instantiation there too; a base that is no interface is none when declared, and a type term, so
+a constraint, when embedded;
 a base constraint is a constraint. A union or a `~` term stays a constraint. The brief's `interface{ (~int | ~int64) }`
 is no Go (go/parser: "expected type, found '~'"), so its control parenthesizes the terms: `~(int) | ~(int64)`.
 
