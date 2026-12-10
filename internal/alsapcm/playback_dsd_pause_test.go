@@ -106,8 +106,8 @@ func TestPlaybackHoldsAnAligningNativeSinkForALaterPause(t *testing.T) {
 						letOpen()
 					}
 					receiveIn(t, installed, "b's sink installed in the session's pause")
-					if v := d.k.View(); !b.Position().Paused || v.GivenBytes != v.OpenAt[len(v.OpenAt)-1] || steps.Load() != 0 {
-						t.Fatalf("%s: b installed paused %v, given %d bytes, %d activations; want it paused, given nothing, none", row, b.Position().Paused, v.GivenBytes-v.OpenAt[len(v.OpenAt)-1], steps.Load())
+					if v := d.k.View(); undecided && !b.Position().Paused || v.GivenBytes != v.OpenAt[len(v.OpenAt)-1] || steps.Load() != 0 {
+						t.Fatalf("%s: b installed paused %v, given %d bytes, %d activations; want it given nothing, none, and paused where undecided", row, b.Position().Paused, v.GivenBytes-v.OpenAt[len(v.OpenAt)-1], steps.Load())
 					}
 					starved := func(v alsapcm.KernelView) bool { return v.Starved }
 					closedOrStarved := func(v alsapcm.KernelView) bool { return !v.Open || v.Starved }

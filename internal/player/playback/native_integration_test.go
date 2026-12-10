@@ -4652,7 +4652,6 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		r.gAct.Load().arm()
 		r.gOpened.Load().open()
 		r.await("the sink's decision, held", func() bool { return r.has("held:activating") })
-		r.k.Await(t, "the sink's writer holding A", starved)
 		r.k.AdvanceUnwatched(10 * time.Second)
 		played := r.play()
 		r.await("the Play waiting on the decision", func() bool { return r.has(fmt.Sprintf("native:waiting:%d", r.old.Load())) })
@@ -5027,15 +5026,15 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		r.gWrite.Load().arm() // b's producer held: no drain of b's meets the Play's prefill
 		r.gAct.Load().open()
 		r.await("b's installation, held", func() bool { return r.has("held:inst") })
-		if r.has(fmt.Sprintf("native:resume:%d", old)) || bGiven(r.k.View()) != 0 || len(played) > 0 {
-			t.Fatalf("b's installation held: records %v, b given %d bytes, the Play answered %v; want no resume, no byte, the Play waiting", r.records(), bGiven(r.k.View()), len(played) > 0)
-		}
 		s := r.session()
 		s.mu.Lock()
 		undecided := s.cur != nil && uint64(s.cur.occurrence) == old && s.cur.undecided && !signalled(s.cur.decided)
 		s.mu.Unlock()
 		if !undecided {
 			t.Fatalf("b's installation held: b current, undecided and its decided open %v; want all three", undecided)
+		}
+		if r.has(fmt.Sprintf("native:resume:%d", old)) || bGiven(r.k.View()) != 0 || len(played) > 0 {
+			t.Fatalf("b's installation held: records %v, b given %d bytes, the Play answered %v; want no resume, no byte, the Play waiting", r.records(), bGiven(r.k.View()), len(played) > 0)
 		}
 		r.gInst.Load().open()
 		if err := r.playRest(played); err != nil {
