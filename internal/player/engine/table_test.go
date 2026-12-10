@@ -106,6 +106,7 @@ var tableCommands = []struct {
 	{"next", func(h *harness, ids []uint32) error { return h.eng.Next(bg) }},
 	{"previous", func(h *harness, ids []uint32) error { return h.eng.Previous(bg) }},
 	{"play id c", func(h *harness, ids []uint32) error { return h.eng.PlayID(bg, ids[2]) }},
+	{"play id c at 30 s", func(h *harness, ids []uint32) error { _, err := h.eng.PlayIDAt(bg, ids[2], 30); return err }},
 	{"play index 0", func(h *harness, ids []uint32) error { return h.eng.PlayIndex(bg, 0) }},
 	{"seek 30 s", func(h *harness, ids []uint32) error { return h.eng.SeekAbsolute(bg, 30) }},
 }
@@ -113,7 +114,7 @@ var tableCommands = []struct {
 // tableOps names each row's command as the owner does.
 var tableOps = map[string]string{
 	"play": "play", "pause": "pause", "stop": "stop", "next": "next", "previous": "previous",
-	"play id c": "play id", "play index 0": "play index", "seek 30 s": "seek absolute",
+	"play id c": "play id", "play id c at 30 s": "play id", "play index 0": "play index", "seek 30 s": "seek absolute",
 }
 
 // tableDetails is what the table's backend reports of every entry's content
@@ -204,7 +205,8 @@ func TestTheStateCommandTable(t *testing.T) {
 	for _, st := range tableStates {
 		for _, cmd := range tableCommands {
 			t.Run(st.name+"/"+cmd.name, func(t *testing.T) {
-				cell, ok := tableCells[st.name][cmd.name]
+				// A play at a position (B1009) is PlayID's rule: its cells are PlayID's.
+				cell, ok := tableCells[st.name][strings.TrimSuffix(cmd.name, " at 30 s")]
 				if !ok {
 					t.Fatalf("the table has no cell for %s in %s", cmd.name, st.name)
 				}

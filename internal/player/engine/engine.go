@@ -488,6 +488,11 @@ func (e *Engine) PlayID(ctx context.Context, id uint32, conds ...Cond) error {
 	return e.do(&command{op: opPlayID, ctx: ctx, conds: conds, id: id}).err
 }
 
+// PlayIDAt plays entry id at a position (B1009): names alone, PlayID's rule.
+func (e *Engine) PlayIDAt(ctx context.Context, id uint32, seconds int64, conds ...Cond) (Reason, error) {
+	return ReasonSeekUnavailable, e.PlayID(ctx, id, conds...)
+}
+
 // PlayIndex plays the entry at index, looked up by the owner as it plays
 // it (5a's SeekIndex).
 func (e *Engine) PlayIndex(ctx context.Context, index int, conds ...Cond) error {

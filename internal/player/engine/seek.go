@@ -188,6 +188,10 @@ func seekFrame(relative bool, seconds, pos int64, rate int) (int64, bool) {
 	return max(pos+d, 0), true
 }
 
+// StartFrame is a play's position as a frame (B1009): names alone, before its
+// arithmetic.
+func StartFrame(seconds int64, d Details) (int64, Reason) { return 0, ReasonSeekUnavailable }
+
 // seekPending reports whether a seek's target is still to be played by a
 // session to come: the release the seek made is under way, to play or pause
 // at it, or the transport is paused at it with no session; and its entry is
