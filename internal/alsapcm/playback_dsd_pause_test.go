@@ -2,6 +2,7 @@ package alsapcm_test
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -25,7 +26,11 @@ import (
 // ran), after it (main: 30 s after A), or with b's writer at its clock read
 // at A's due (main: at A's due). The producer's call is held (SinkCall)
 // before its command or at its answer until B is taken; the pause release
-// is 30 s on both sides of the session, and its timer never fires. In the
+// is 30 s on both sides of the session, and its timer never fires: before
+// A's stamp every arm the session makes through Config.AfterFunc is checked
+// (B1262), each a 30 s release arm: one armed at A and stopped by the Play,
+// one armed at B and stopped as b is installed into B's pause, and no other
+// once b's release is reported. In the
 // Resume window (B1255), B comes once the producer's Resume of b for the
 // Play is held before its command: an activation 25 s after B finds b's node
 // open (main closed it at A's due and the activation reopened it), and one
@@ -40,7 +45,7 @@ func TestPlaybackHoldsAnAligningNativeSinkForALaterPause(t *testing.T) {
 		t.Run(tr.name, func(t *testing.T) {
 			for _, row := range []string{"before A's stamp", "after A's stamp", "at A's due reading", "in the Resume window"} {
 				run := func(t *testing.T, name string, after time.Duration) {
-					tm := &timers{}
+					rel := &releaseArms{}
 					var armed atomic.Int32
 					opening, opened, installed := make(chan struct{}), make(chan struct{}), make(chan struct{})
 					callHeld, callGo := make(chan func(), 3), make(chan struct{}) // each held call's own gate; callGo every one's
@@ -54,7 +59,7 @@ func TestPlaybackHoldsAnAligningNativeSinkForALaterPause(t *testing.T) {
 						}
 					}
 					d := newDSDRig(t, playbacktest.ChoiceState(tr.mode), func(o *rigOptions) {
-						o.pauseRelease, o.afterFunc = 30*time.Second, tm.afterFunc
+						o.pauseRelease, o.afterFunc = 30*time.Second, rel.afterFunc
 						o.seams = &playback.Seams{SinkCall: func(context.Context) func(error) {
 							switch armed.Swap(0) {
 							case before:
@@ -97,6 +102,24 @@ func TestPlaybackHoldsAnAligningNativeSinkForALaterPause(t *testing.T) {
 						}
 						d.waitSnap("paused", func(s *engine.Snapshot) bool { return s.State() == engine.Paused })
 					}
+					// arms checks, in the row before A's stamp alone (B1262), every
+					// arm the session has made through Config.AfterFunc so far: each
+					// must be a 30 s release arm, in order, its stop called the times
+					// stops gives (0 for a live arm). It reads one snapshot right after
+					// the event that orders it, never waiting.
+					arms := func(check string, stops ...int) {
+						t.Helper()
+						if row != "before A's stamp" {
+							return
+						}
+						want := make([]releaseArm, len(stops))
+						for i, n := range stops {
+							want[i] = releaseArm{Duration: 30 * time.Second, Stops: n}
+						}
+						if all := rel.snapshot(); !slices.Equal(all, want) {
+							t.Fatalf("%s, check %s: the session's arms through Config.AfterFunc are %+v, want %+v", name, check, all, want)
+						}
+					}
 					d.files.add("a", wav(44100, 16, pattern(1, 1000, 16)))
 					d.files.add("b", dsd(playbacktest.DSD64, 0.5))
 					d.insert("a", "b")
@@ -105,6 +128,7 @@ func TestPlaybackHoldsAnAligningNativeSinkForALaterPause(t *testing.T) {
 					d.k.Free()
 					receiveIn(t, opening, "b's sink to open, a's drained and closed")
 					pause("A") // b's open under way: no device
+					arms("(i), at A", 0)
 					d.k.Hold()
 					mode, due := int32(answer), 30*time.Second
 					if row == "before A's stamp" {
@@ -130,7 +154,13 @@ func TestPlaybackHoldsAnAligningNativeSinkForALaterPause(t *testing.T) {
 					switch row {
 					case "before A's stamp":
 						d.k.AdvanceUnwatched(10 * time.Second)
-						playThenPauseB() // at T+10: due T+40
+						if err := d.eng.Play(bg); err != nil {
+							t.Fatalf("Play before B: %v", err)
+						}
+						d.waitSnap("playing", func(s *engine.Snapshot) bool { return s.State() == engine.Playing })
+						arms("(ii), at the Play", 1)
+						pause("B") // at T+10: due T+40
+						arms("(iii), at B", 1, 0)
 						d.k.AdvanceUnwatched(5 * time.Second)
 					case "after A's stamp":
 						d.k.Await(t, "b's writer holding A", starved)
@@ -189,6 +219,7 @@ func TestPlaybackHoldsAnAligningNativeSinkForALaterPause(t *testing.T) {
 					}
 					letCall()
 					receiveIn(t, installed, "b's sink installed in the session's pause")
+					arms("(iv), at b's install", 1, 1)
 					for i, grant := range []time.Duration{0, due - time.Millisecond, time.Millisecond} {
 						if grant > 0 {
 							d.k.Grant(grant)
@@ -209,6 +240,7 @@ func TestPlaybackHoldsAnAligningNativeSinkForALaterPause(t *testing.T) {
 					if n := count(d.rec.events(), "device released", 0); n != 1 {
 						t.Errorf("DeviceReleased %d times, want once", n)
 					}
+					arms("(v), at b's release", 1, 1)
 					if after > 0 { // a later Play and pause C, with b current
 						if err := d.eng.Play(bg); err != nil {
 							t.Fatalf("%s: the later Play: %v", name, err)
@@ -252,4 +284,39 @@ func TestPlaybackHoldsAnAligningNativeSinkForALaterPause(t *testing.T) {
 			}
 		})
 	}
+}
+
+// releaseArms is the Config.AfterFunc of
+// TestPlaybackHoldsAnAligningNativeSinkForALaterPause, the session's pause
+// release timer (B1262): it keeps each arm's duration and the calls of its
+// stop, under its lock, and never fires one.
+type releaseArms struct {
+	mu   sync.Mutex
+	arms []releaseArm
+}
+
+// releaseArm is one arm: its duration and the times its stop was called.
+type releaseArm struct {
+	Duration time.Duration
+	Stops    int
+}
+
+func (r *releaseArms) afterFunc(d time.Duration, _ func()) func() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	i := len(r.arms)
+	r.arms = append(r.arms, releaseArm{Duration: d})
+	return func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.arms[i].Stops++
+		return true
+	}
+}
+
+// snapshot is every arm so far, read in one hold of the lock.
+func (r *releaseArms) snapshot() []releaseArm {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.arms)
 }

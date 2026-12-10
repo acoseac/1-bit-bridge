@@ -934,7 +934,8 @@ func TestTheIOSNameKeysLint(t *testing.T) {
 }
 
 // TestNoKnownSiblingReachesAModelRow: no known sibling (iosKnownSiblings,
-// iOS PR 1's list and those a row added past the baseline brings) reaches a
+// iOS PR 1's list, then those declared past it, the siblings an added row
+// brings, B944, and the siblings of the baseline's own rows, B1272) reaches a
 // model row through the strict matcher, by either of its keys, so a catalog
 // edit that lets one in fails at the lint, before any export or baseline: the
 // E30 II Lite's name given to the E30 II as a port name, which the matcher
@@ -957,7 +958,8 @@ func TestTheIOSNameKeysLint(t *testing.T) {
 // names hold, the DAVE's name as the Hugo 2's port name, the Brooklyn DAC+'s
 // token widened to its maker's name and a Mytek sibling's name as its port
 // name, and for the Questyle M12i (B1301) the M12's name as its port name and
-// its token cut to M12, are each refused.
+// its token cut to M12, and the Hugo's name as the Hugo 2's port name
+// (B1293), are each refused.
 func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 	for _, tc := range []struct {
 		name, id, sibling string
@@ -1036,6 +1038,9 @@ func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 		{"the M12i's token cut to M12", "questyle.m12i", "M12",
 			func(x *IOS) { x.NameTokens = []string{"M12"} },
 			`"M12" reaches this model row through the strict matcher, by its token`},
+		{"the Hugo's name as the Hugo 2's port name", "chord.hugo2", "Chord Hugo",
+			func(x *IOS) { x.PortNames = append(x.PortNames, "Chord Hugo") },
+			`"Chord Hugo" reaches this model row through the strict matcher, by its port name`},
 	} {
 		db := mustDefault(t)
 		i := slices.IndexFunc(db.Profiles, func(p Profile) bool { return p.ID == tc.id })
