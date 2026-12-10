@@ -1,0 +1,181 @@
+## 2026-12-10 — B1245: output play forwards the installation to its engine
+
+Branch `fix/b1245-output-play-installation`, BASE `3551e207` (main after #1664). Commits: `bdd69fce`, the tests;
+`717f1990`, the fix; this record's, with the History sentence.
+
+### Start checks
+
+`git status --porcelain` printed nothing. `git merge-base --is-ancestor 3551e207 HEAD` exited 0, on main and on the
+branch, which stood at main's tip: `git rev-parse main` and `git rev-parse HEAD` both printed
+`3551e207c9d2d88e155d1a795cd47199f32461f8`, which is BASE. `go.mod` names `go 1.27.5`. `GOTOOLCHAIN=go1.27.5 go version`
+failed offline ("verifying module: checksum database disabled by GOSUMDB=off"); that toolchain from the module cache,
+first on `PATH` with `GOTOOLCHAIN=local`, printed `go version go1.27.5 linux/amd64`, and every run below used it.
+
+### The defect
+
+The player's backend asserts each optional capability of the engine's `Events` on the events a session is handed
+(`internal/player/playback`). In `bridge output play` those are the harness's wrapper, `playEvents`, which
+`playTee.Start` puts over the engine's own (`cmd/bridge/output_play_print.go`), and it took three of the six:
+`DetailsEvents`, `ReplanEvents` and `ReleaseOriginEvents`. The installation (`CurrentOccurrenceEvents`, asserted at
+`live.go:178`), the native plan (`NativePlanEvents`, `session.go:677` and `reporter.go:91`) and a native release's final
+report (`NativeReleaseEvents`, `native.go:612`) never reached the harness's engine. Hearing no installation, that engine
+never set `hasCurrent`, `currentNative` or `holder` (`events.go:134`): none of B782's, B1234's or B1255's checks applied
+there, and its pause deadline and its release ledger followed what the chain's head reported (the fallbacks of
+`native()` and `effectivePauseRelease`) rather than the sink installed last. Serve's backend reports to its engine
+itself (`serve_player.go:566`, `transport.go:654`), and is unchanged.
+
+### The fix
+
+`playEvents` gains three methods, each passing its event on to an engine that takes it, as `Details` does:
+
+- `CurrentOccurrence` prints one line, `session N: <occurrence> installed: its <native DSD|DoP|PCM> sink holds the
+  DAC`, the class from the plan it carries (DoP by `playback.TransportDoP`). DSD the player converts has no plan
+  (`dsd_policy.go:784-785`) and prints PCM, which its sink is.
+- `NativePlan` prints nothing: the occurrence's Details, printed already, say it is DSD.
+- `Retiring` prints each kind of the final report through the helpers the ordinary events now print with
+  (`sayDetails`, `sayAudible`, `sayPosition` with Position's one line a second, `sayFault`), and nothing for the
+  cutoff. To an `Events` that takes no `Retiring` it passes on the ordinary events, as the backend sends them to one
+  (`finalNativeReport`), the way `DeviceReleasedFrom` falls back to `DeviceReleased`.
+
+None is left out: `playEventsExempt` is empty. Production: one file, 92 lines added and 6 removed.
+
+**`NativePlan`, forwarded.** The engine reads an occurrence's plan in `onNativePlan` (the first one stands), in
+`native()` and `effectivePauseRelease` before a session's first installation (after it both read the installation), in
+`seekPoint` (`seek.go:137`; the harness has no seek key), and copies it into a release ledger, where nothing reads it.
+Forwarded, the harness's engine holds what serve's holds. The case the brief names, a two-entry queue whose first Start
+reports its plan and then fails before any installation, the native open refusing the transport, is
+`TestOutputPlayFaultsANativeStartThatFailsAsServeDoes` (after `TestNativeStartFailureDoesNotSkip`), decided by
+`native()` in `startDone` (`transport.go:1349-1356`):
+
+| the Start reports | serve's engine | the tool's, forwarded | the tool's, not forwarded |
+|---|---|---|---|
+| its plan alone | the backend's fault in the first entry, no skip, one start | the same | the first entry skipped (`transport_not_supported`), the second started: two starts, no fault |
+| its plan, then its Details, the backend's order since B1275 (`session.go:677-687`) | the same | the same | the same as serve's |
+
+The last column is the red run at `bdd69fce` and control K2. With its Details the tool's engine faults without the
+plan: the wrapper forwarded Details already, and `native()` falls back to the first occurrence's 1-bit DSD Details. So
+B1275 had left this case as serve's for the player's own backend; forwarding the plan makes the outcome independent of
+that order, and the engine's state serve's.
+
+**`Retiring`, forwarded, every line kept.** The backend sends a native release's final report through `Retiring` to an
+`Events` that takes it, its cutoff first (`finalNativeReport`; `retiringEvents`, `native.go:547-564`). In the tool the
+release is the plain `Release`, `playTee` taking no `NativeLifecycle`, so the backend makes its own token, generation 1
+and Immediate (`session.go:1925-1926`), and the engine's ledger token is generation 1 too (`transport.go:678`):
+`onRetiring` takes the cutoff, then holds each event of the report to the prefix the cutoff accepted, as serve's engine
+does. Not forwarded, the report reached the tool's engine as ordinary events, which crossed into a ledger with no
+cutoff unbounded (`ordinaryRetiring`). Each kind prints what its ordinary event prints and the cutoff prints nothing,
+so no line goes (`TestOutputPlayPrintsARetiringReportAsItsOrdinaryEvents`).
+
+### What the tool's user sees
+
+(a) to (d) through the tee, as the tool's own lines (its `diff` after each step), on an engine clock the trace moves: a
+scratch trace run through a build overlay with this wrapper and with BASE's, never part of the tree, its stand-in
+backend sending the orders the B1234 and B1255 records show the player's backend sends. `:176`, `:184`, `:249` and
+`:257` are `cmd/bridge/output_play_print.go` at BASE; the times are the trace's clock. All five are confirmed.
+
+- (a) Confirmed (`events.go:146-152`). Paused, a's PCM sink's release taken and `:257` printed; b's native sink
+  installed, which cleared it (`DeviceReleased` false); b's own release taken and `:257` printed again. At BASE `:257`
+  printed once, b's installation lost and its release changing nothing. The deadline: paused at 0 s on a's PCM sink, a
+  timer of 3 s (`--pause-release` 1 s, and 2 s); b's native sink installed at 1 s re-armed it for 32 s, so `:249`
+  printed at 12:00:33.000. At BASE it printed at 12:00:03.000.
+- (b) Confirmed. b's native sink installed while playing, a pause, then a release from a's sink, installed before b's
+  (`transport.go:1701`): `:184` printed and no engine line after it, `DeviceReleased` false. At BASE `:184` then
+  `:257`. With the Pause held, a's sink's release taken by it, b's native installation (`events.go:143-145`), then the
+  Pause's answer: `:184`, paused, and no `:257`. At BASE `:257` with the answer.
+- (c) Confirmed. a's PCM sink heard and b's native sink installed, b not yet heard, then a pause: a timer of 32 s,
+  nothing at 3 s, and `:257` at 30 s, once b's sink let the DAC go, as playback's own hold does
+  (`session.go:1457-1460`). At BASE the engine's deadline followed a's PCM Details, 3 s: `:249` at 12:00:03.000, then
+  at 30 s `the unconfirmed release was acknowledged` and `:257`. Playback's hold is unchanged: it follows its own
+  `currentNative`, set at each installation whatever the events take (`live.go:160-167`). Converted DSD agrees: its plan
+  is nil (`dsd_policy.go:784-785`) and its sink the PCM one (`out.native` is set by the native open alone,
+  `native.go:265`), so the engine's class (`m.p != nil`, `events.go:134`) and playback's (`out.native != nil`,
+  `live.go:165`) are both PCM.
+- (d) Confirmed (`transport.go:676-683`). a's native sink heard and b's PCM sink installed, b not yet heard, then Stop
+  with the release held past its 2 s: no ledger, the track let go at the Stop, and no fault. At BASE (`native()` from
+  a's DSD Details) a ledger, the track held, and at the deadline `engine: fault recorded: release_unconfirmed in entry
+  0, 0 frames in: player: native release unconfirmed` before `:249`. In the other direction, a's PCM sink heard and
+  b's native sink installed, that fault line prints now and did not at BASE.
+- (e) Confirmed by `TestOutputPlayDropsANoSinkReleaseAfterAResumesInstallation`, after
+  `TestANoSinkReleaseAfterAResumesInstallation`: a's PCM sink installed and heard, b handed off, paused, a Resume of
+  that pause held; b's installation through the wrapper, a native and a PCM row, then a no-sink release naming the
+  Pause, read behind a's position reported after both: paused, `DeviceReleased` false and no `:257` before the Resume
+  answers, then playing. A plain `DeviceReleased` after the same installation is taken. At `bdd69fce` the native and PCM
+  rows read the release taken and `:257` printed.
+
+The help of `--pause-release` (`output_play.go:152`) says a pause holds the DAC that many seconds, which playback
+already did not do at BASE for native DSD and DoP, held 30 s (`session.go:1458-1459`): pre-existing, left alone here.
+Nothing here contradicts the tool's help (`output_play.go:93-136`), the nine `TestOutputPlay*` tests of
+`output_play_test.go`, `TestOutputPlayForwardsReservations` or `TestPCMTracePins`.
+
+### Red first
+
+`bdd69fce`, the tests on BASE's wrapper, predicted in writing and observed:
+
+```text
+=== RUN   TestOutputPlaysEventWrapperForwardsEveryEngineCapability
+=== RUN   TestOutputPlaysEventWrapperForwardsEveryEngineCapability/source
+    output_play_events_test.go:553: playEvents neither forwards engine.CurrentOccurrenceEvents (CurrentOccurrence) nor exempts it: the backend asserts it on the wrapper, so bridge output play's engine never hears it
+    output_play_events_test.go:553: playEvents neither forwards engine.NativePlanEvents (NativePlan) nor exempts it: the backend asserts it on the wrapper, so bridge output play's engine never hears it
+    output_play_events_test.go:553: playEvents neither forwards engine.NativeReleaseEvents (Retiring) nor exempts it: the backend asserts it on the wrapper, so bridge output play's engine never hears it
+=== RUN   TestOutputPlaysEventWrapperForwardsEveryEngineCapability/runtime
+    output_play_events_test.go:573: playEvents takes no engine.NativePlanEvents: what the backend reports through it never reaches bridge output play's engine
+    output_play_events_test.go:573: playEvents takes no engine.CurrentOccurrenceEvents: what the backend reports through it never reaches bridge output play's engine
+    output_play_events_test.go:573: playEvents takes no engine.NativeReleaseEvents: what the backend reports through it never reaches bridge output play's engine
+--- FAIL: TestOutputPlaysEventWrapperForwardsEveryEngineCapability (0.01s)
+    --- FAIL: TestOutputPlaysEventWrapperForwardsEveryEngineCapability/source (0.01s)
+    --- FAIL: TestOutputPlaysEventWrapperForwardsEveryEngineCapability/runtime (0.00s)
+FAIL
+FAIL	github.com/acoseac/1-bit-bridge/cmd/bridge	0.025s
+FAIL
+```
+
+There too `TestOutputPlayPrintsARetiringReportAsItsOrdinaryEvents` failed (no `NativeReleaseEvents`),
+`TestOutputPlayForwardsTheInstallationToItsEngine` failed (the wrapper took no `CurrentOccurrenceEvents` and printed no
+installation), `TestOutputPlayDropsANoSinkReleaseAfterAResumesInstallation` failed in its three rows (native and PCM:
+the release taken and `:257` printed; the plain release: the missing capability alone), and
+`TestOutputPlayFaultsANativeStartThatFailsAsServeDoes` failed in the tool's plan-alone row, its other three passing. At
+`717f1990` all passed, beside cmd/bridge's four source guards (`TestNoDocblockNamesAnotherDeclaration`,
+`TestEveryCitedTestNameExists`, `TestNoBlankKeepers`, `TestEveryBackgroundGoroutineDrainsOnCleanup`) and every
+`TestOutputPlay*`; under `-race`, twenty runs each passed.
+
+### Controls
+
+From `717f1990`, each predicted in writing, applied exactly once, the five new tests run, the file put back by
+`git checkout --` (a probe file removed), the five green again and `git status --porcelain` empty after each:
+
+- K1, `CurrentOccurrence` deleted. Deleted alone it does not build (`go vet` through an overlay: the `playback` import
+  "imported and not used"), so the control took that import with it. Both census halves failed, as did the wiring
+  test and the three (e) rows; the rest passed.
+- K2, `NativePlan` deleted: both halves, and the tool's plan-alone row of the start test.
+- K3, `Retiring` deleted: both halves, and the print test.
+- K4, `CurrentOccurrence` printing and forwarding nothing: the runtime half, and the native and PCM (e) rows.
+- K5, `Retiring` forwarding and printing nothing: the print test alone, for each of its four kinds.
+- K6, `Retiring`'s fallback removed: the runtime half alone (the bare `Events` got no Audible, Position or Fault).
+- K7, `Retiring` passing the report on twice: the runtime half alone.
+- K8, an exemption of an interface the engine does not have: the source half alone.
+- K9, an exemption of `CurrentOccurrenceEvents`: both halves.
+- K10, a probe file giving the engine a seventh capability: the source half alone, naming it and its missing runtime
+  case.
+- K11, a probe file in playback asserting `engine.Events`: the source half alone.
+- K12, a probe file in playback asserting `engine.NativeLifecycle`, which `*events` does not take: everything passed.
+
+### Version
+
+None. `git diff --name-only --no-renames 3551e207 HEAD` lists `cmd/bridge/output_play_events_test.go`,
+`cmd/bridge/output_play_print.go`, `ops/History-rules-player.md` and this record, none of them a path
+`version_gate.go`'s `GuardedPaths` or `guardedPrefixes` names; `qualificationVersion` stays 68.
+
+### Still open
+
+`playTee` embeds `playBackend`, which takes no `engine.NativeLifecycle`, so in the tool `e.be.(NativeLifecycle)` is
+false (`transport.go:741`, `native.go:263`): a native release goes through the plain `Release`, the backend making its
+own token (generation 1, Immediate, `session.go:1925-1926`). A navigation's release there plays no TrackChange (the
+accepted prefix and its tail), `escalateRetiring` escalates nothing, and a release the engine takes for native while
+the backend holds no native sink gets no cutoff, so its report crosses the ledger unbounded. Out of scope here, and a
+follow-up for the backlog.
+
+### Runs
+
+Linux amd64, Go 1.27.5, tags `ts_omit_webclient,ts_omit_debugeventbus`, TMPDIR on disk. At `717f1990`: the five new
+tests and every `TestOutputPlay*` beside cmd/bridge's four source guards; the five with three neighbours under
+`-race`, `-count=20`; the controls; the traces. The gate's results, on this record's commit, are the PR's.
