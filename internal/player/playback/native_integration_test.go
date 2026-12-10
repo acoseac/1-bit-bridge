@@ -4094,6 +4094,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		played := r.play()
 		r.await("the second Play's Resume waiting for the judgment", func() bool { return r.count(fmt.Sprintf("unjudged:%d", old)) > unjudged })
 		r.gAct.Load().arm()
+		r.gWrite.Load().arm()
 		r.gWaiting.Load().open()
 		r.awaitState("the handed sink adopted into the pause", func(s *session) bool { return s.cur == handed && handed.position().State == alsapcm.SinkPaused })
 		r.gPub.Load().open()
@@ -5011,6 +5012,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 	t.Run("a_play_while_the_decision_is_held", func(t *testing.T) {
 		r, played := waits(t, true)
 		old := r.old.Load()
+		r.gWrite.Load().arm() // b's producer held: no drain of b's meets the Play's prefill
 		r.gAct.Load().open()
 		r.await("b's installation, held", func() bool { return r.has("held:inst") })
 		if r.has(fmt.Sprintf("native:resume:%d", old)) || bGiven(r.k.View()) != 0 || len(played) > 0 {
@@ -5079,6 +5081,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.await("paused", func() bool { return r.eng.Snapshot().State() == engine.Paused })
+		r.gWrite.Load().arm()
 		r.gAct.Load().open()
 		r.await("b installed", func() bool { return r.has(fmt.Sprintf("installed:%d", r.old.Load())) })
 		if p := b.Position(); len(r.eng.Snapshot().Faults()) != 0 || !p.Paused || p.Released || bGiven(r.k.View()) != 0 || len(r.steps()) != 0 {
@@ -5289,10 +5292,10 @@ type b782Rig struct {
 	// gTickStop the reporter's manual tick's stop, deferred as it ends.
 	gWaiting, gInst, gCheck, gClassify, gRelAppend, gPos, gTickStop atomic.Pointer[b782Gate]
 	// gAnswered and gDeciding hold the old successor's activation at its steps
-	// answered and deciding (B1233); actPanics makes the Activating hook panic
-	// once its hold is let go, once.
-	gAnswered, gDeciding atomic.Pointer[b782Gate]
-	actPanics            atomic.Bool
+	// answered and deciding, gWrite its producer at its first write (B1233);
+	// actPanics makes the Activating hook panic once its hold is let go, once.
+	gAnswered, gDeciding, gWrite atomic.Pointer[b782Gate]
+	actPanics                    atomic.Bool
 	// checkHold makes the next native open's check wait at gCheck, then answer
 	// by checkVerdict ("refuse", "panic", or the real check); openErr is the
 	// last native opener's error, resumeErr the last backend Resume's, as the
@@ -5563,6 +5566,8 @@ func (r *b782Rig) seams() *Seams {
 			case step == "wait" && o != 0 && uint64(o) == r.old.Load():
 				r.add(fmt.Sprintf("step:wait:%d", o))
 				r.hold(&r.gStep, "step")
+			case step == "write" && o != 0 && uint64(o) == r.old.Load():
+				r.hold(&r.gWrite, "write")
 			}
 		},
 	}
@@ -6178,7 +6183,7 @@ func (r *b782Rig) await(what string, cond func() bool) {
 func (r *b782Rig) gates() []*atomic.Pointer[b782Gate] {
 	return []*atomic.Pointer[b782Gate]{&r.gAct, &r.gPub, &r.gUnj, &r.gStep, &r.gPrep, &r.gRel, &r.gFault,
 		&r.gOpened, &r.gClosed, &r.gSinkRet, &r.gAnswer, &r.gPauseRet, &r.gDrained, &r.gRelEv, &r.gRelNo, &r.gLook,
-		&r.gResumeRet, &r.gAnswered, &r.gDeciding,
+		&r.gResumeRet, &r.gAnswered, &r.gDeciding, &r.gWrite,
 		&r.gWaiting, &r.gInst, &r.gCheck, &r.gClassify, &r.gRelAppend, &r.gPos, &r.gTickStop}
 }
 
