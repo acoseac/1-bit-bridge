@@ -332,7 +332,8 @@ func readBaseline(t *testing.T) baseline {
 
 // declared is what the catalog holds past the baseline (B944): its rows in
 // the export's own shape, in order after the baseline's; the names their
-// units reported; the known siblings they bring, after the baseline's, each
+// units reported; the known siblings after the baseline's, those an added
+// row brings (B944) and those of the baseline's own rows (B1272), each
 // name with the answers both matchers must give it; and the rows among them
 // that match by their exact port name alone (B976).
 type declared struct {
@@ -731,19 +732,23 @@ var fiioBTRSiblings = noMatch("FIIO BTR25", "FIIO BTR13", "FIIO BTR7", "FIIO BTR
 // host and have no row of their own (B1272): the Hugo, Hugo TT, Mojo, 2Qute,
 // QuteEX and QuteHD, as chordelectronics.co.uk listed its Legacy range on
 // 2026-12-09, and the DAVE, which it still lists, each named in the shape of
-// the baseline's Mytek siblings, the maker's name and the model's. None of
-// these names has been seen reported: each spelling is inferred from that
-// naming. No row may reach one, by either matcher.
-var chordEarlierSiblings = noMatch("Chord Hugo", "Chord Hugo TT", "Chord Mojo", "Chord 2Qute", "Chord QuteEX", "Chord QuteHD", "Chord DAVE")
+// the baseline's Mytek siblings, the maker's name and the model's. The QuteEX
+// and the QuteHD are named again as their pages' titles spell them, Chord
+// Qute EX and Chord Qute HD (B1293: B1272's reading of 2026-12-09, its record).
+// None of these names has been seen reported: each spelling is inferred from
+// that naming. No row may reach one, by either matcher.
+var chordEarlierSiblings = noMatch("Chord Hugo", "Chord Hugo TT", "Chord Mojo", "Chord 2Qute", "Chord QuteEX", "Chord QuteHD", "Chord DAVE", "Chord Qute EX", "Chord Qute HD")
 
 // mytekEarlierSiblings are Mytek's earlier DACs that take USB audio from a
 // host and have no row of their own (B1272): the Liberty DAC, the Manhattan
 // DAC and the Stereo192-DSD DAC, as archived pages of mytekdigital.com named
 // them, read on 2026-12-09, each named in the shape of the baseline's four
-// Mytek siblings, Mytek's name and the model's. None of these names has been
-// seen reported: each spelling is inferred from that naming. No row may reach
-// one, by either matcher.
-var mytekEarlierSiblings = noMatch("Mytek Liberty DAC", "Mytek Manhattan DAC", "Mytek Stereo192-DSD DAC")
+// Mytek siblings, Mytek's name and the model's. The Stereo192-DSD DAC is named
+// again as the maker's live legacy page writes it, Mytek STEREO192 DSD DAC
+// (B1293: B1272's reading of 2026-12-09, its record). None of these names has
+// been seen reported: each spelling is inferred from that naming. No row may
+// reach one, by either matcher.
+var mytekEarlierSiblings = noMatch("Mytek Liberty DAC", "Mytek Manhattan DAC", "Mytek Stereo192-DSD DAC", "Mytek STEREO192 DSD DAC")
 
 // ptr is a pointer to v.
 func ptr[T any](v T) *T { return &v }
