@@ -1029,6 +1029,7 @@ func (s *session) judgeDSDStep(next *dsdSet) (revoke []string, replan []*occ, re
 		if activating(o, j) && o.out.native != nil {
 			o.out.native.Revoke()
 			o.out.drained = true
+			s.endUndecidedLocked(o.out) // a Play waiting on its decision goes on (B1233)
 		}
 		if j.stale && j.revoke == "" {
 			replan = append(replan, o)

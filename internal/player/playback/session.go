@@ -1297,6 +1297,7 @@ func (s *session) dropLocked(o *occ) {
 		if x.out != nil && x.out.native != nil && x.start == 0 && x.out.submitted == 0 {
 			x.out.native.Revoke()
 			x.out.drained = true
+			s.endUndecidedLocked(x.out) // a Play waiting on its decision goes on (B1233)
 		}
 		if x.cancel != nil {
 			x.cancel()
