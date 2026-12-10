@@ -1,6 +1,6 @@
 # B470 native qualification — owner approval and provisional evidence
 
-QualificationVersion is **69**. All older evidence must be rerun for the harness, native included. The
+QualificationVersion is **70**. All older evidence must be rerun for the harness, native included. The
 harness never creates approval. Since B728 no production path reads an approval record or a candidate:
 the player plays DSD by its effective policy (`ops/plan-b728-dsd-capability-design.md`). This runbook
 is the engineering harness's. Its evidence binds `qualificationVersion`, whose guard covers the DSD byte
@@ -249,7 +249,7 @@ GOTOOLCHAIN=go1.27.5 go test -race -tags ts_omit_webclient,ts_omit_debugeventbus
 
 ## Round 3 evidence rules
 
-These rules were first written at qualificationVersion 4; current version is **69**. A native contact's
+These rules were first written at qualificationVersion 4; current version is **70**. A native contact's
 Contact.SchemaVersion remains **2**; a DoP contact's is **3**. All older
 contacts are invalid; repeat contact on this build. Required Device and Subdevice
 fields bind the configured PCM endpoint, including a nonzero subdevice, before
@@ -338,7 +338,7 @@ still resolve inside it). `dsdMode: native` or `auto` enables only approved nati
 
 The Go contracts are `qualification.Approval`, `ApprovalBody`, `ApprovedPolicy`, `Edge`
 and `Evidence` in `internal/player/qualification/approval.go`. JSON uses those exact
-exported field names. SchemaVersion=1, or 2 with Transitions and QualifiedOn (2d.2, below); QualificationVersion=69; Revision is the owner's
+exported field names. SchemaVersion=1, or 2 with Transitions and QualifiedOn (2d.2, below); QualificationVersion=70; Revision is the owner's
 revision; Identity is the observed VID/ProductID/manufacturer/product/bcdDevice,
 anchored controller/port, interface, device and subdevice. No serial or card number is
 persistent identity. Unchanged descriptors may retain approval after replug/restart;
@@ -386,7 +386,7 @@ At least one native fixture must finish with measured playback of that tuple.
 NativeTuple and NativeCompleted record that execution; PCM-only lists or completion
 cannot qualify it. LifecycleActions count observed native outcomes: pause/resume,
 release/reopen, navigation between native occurrences, Stop, and natural completion.
-An admitted command alone is insufficient. Version 69 invalidates older evidence.
+An admitted command alone is insufficient. Version 70 invalidates older evidence.
 List all candidate directional edges explicitly. No command generates that record.
 
 ```sh
@@ -425,7 +425,7 @@ or evidence names resolving to the state directory itself before any ancestor
 walk. Native monitoring remains fail-closed without a grace period. The overlay
 generator requires both integration suites before publishing its overlay.
 Guarded API, config, extractor, output-play and approval paths changed; rerun
-qualification with version 69. ExtractorVersion 30 retains the first parsed DFF
+qualification with version 70. ExtractorVersion 30 retains the first parsed DFF
 PROP's known format facts when a later PROP makes compression unsupported.
 
 Version 13 also covers the deterministic PCM trace capture test. It changes no
@@ -1268,3 +1268,18 @@ production file but this constant changes, and no byte a DAC is given changes.
 Older harness evidence is invalid all the same, as at every bump. The harness
 admits version 69 records alone; legacy migration accepts versions 35
 through 69 (`LegacyVersion` remains 35). No hardware check was run.
+
+Version 70 covers B1009 (2026-12-10): tests alone in the guarded
+`internal/alsapcm` (`playback_start_at_test.go`): a play at a position
+through the engine, the player's backend and the sink, PCM at 2 s of a
+4 s track opened once and given the track from frame 88,200 alone
+(`TestPlaybackStartsAtItsPositionInOneOpen`), and a position the content
+does not take, PCM at its exact end and past it played whole from frame 0
+and native DSD given its run from its first byte
+(`TestPlaybackStartsAPositionItCannotTakeFromItsStart`). No guarded
+production file but this constant changes, and no byte a DAC is given at a
+start with no position changes; the player's backend, outside the guard,
+positions PCM where the engine decides (`open.go`, `session.go`). Older
+harness evidence is invalid all the same, as at every bump. The harness
+admits version 70 records alone; legacy migration accepts versions 35
+through 70 (`LegacyVersion` remains 35). No hardware check was run.

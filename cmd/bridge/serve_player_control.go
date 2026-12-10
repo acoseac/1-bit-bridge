@@ -55,7 +55,7 @@ import (
 // for the publication of a record it found final (the publisher makes it in
 // the step that set the record final), the barrier's bound, the margin a
 // replace without play waits for a release past the engine's own deadline,
-// the seek's tries, and the window's reach before the start track.
+// and the window's reach before the start track.
 const (
 	controlRecordTabs  = 64
 	controlMarkTabs    = 4096
@@ -63,7 +63,6 @@ const (
 	controlPublishWait = time.Second
 	controlBarrier     = 10 * time.Second
 	controlReleaseGap  = 500 * time.Millisecond
-	controlSeekTries   = 3
 	controlBarrierTry  = 3
 	controlWindowAhead = 100
 	controlStopBound   = 2 * time.Second
@@ -1648,19 +1647,32 @@ func (c *consoleControl) runReplace(o *operation, eng *engine.Engine, r admin.Pl
 		return
 	}
 	// 3. PlayID once the queue is the console's alone, which the check after
-	// the last insert showed.
-	if err := o.step("play_id", func(ctx context.Context) error { return eng.PlayID(ctx, ids[k]) }); err != nil {
+	// the last insert showed: at the position where the engine positions the
+	// track (PCM of known length), one session started there (B1009).
+	var why engine.Reason
+	if err := o.step("play_id", func(ctx context.Context) (err error) {
+		if r.Position <= 0 || !entries[k].seekOK {
+			return eng.PlayID(ctx, ids[k])
+		}
+		why, err = eng.PlayIDAt(ctx, ids[k], int64(r.Position))
+		return err
+	}); err != nil {
 		if engine.ReasonOf(err) == engine.ReasonReleaseUnconfirmed {
 			o.set(func(rec *admin.PlayerRecord) { rec.Release = releaseUnconfirmed })
 		}
 		o.finishErr(err)
 		return
 	}
-	// 4. The seek, the one step under a bounded retry, under the generation of
-	// a snapshot that shows the start entry selected and playing.
-	if r.Position > 0 && !c.seekTo(o, eng, ids[k], entries[k].seekOK, int64(r.Position)) {
-		o.finishAs(admin.PlayerOpCancelled, "")
-		return
+	// The record says why the track plays from its start, where it does.
+	seek := string(why)
+	switch s := eng.Snapshot(); {
+	case r.Position > 0 && !entries[k].seekOK:
+		seek = "dsd_or_unknown_length"
+	case why == engine.ReasonSeekUnavailable && (s.Selected() != ids[k] || s.State() != engine.Playing):
+		seek = "another_entry_plays"
+	}
+	if seek != "" {
+		o.set(func(rec *admin.PlayerRecord) { rec.Seek = seek })
 	}
 	o.finish(func(cap *capture) (string, string) {
 		s := cap.snap
@@ -1678,44 +1690,6 @@ func (c *consoleControl) runReplace(o *operation, eng *engine.Engine, r admin.Pl
 // DeleteAll releases.
 func holdsSession(st engine.State) bool {
 	return st == engine.Playing || st == engine.Paused || st == engine.Releasing
-}
-
-// seekTo seeks the start entry to seconds under the generation of a snapshot
-// that shows it selected and playing, retrying a conflict while one still
-// shows it so, at most controlSeekTries; otherwise the track plays from its
-// start, and the record says why. It reports false where o's unsent steps
-// were ended before the seek was sent.
-func (c *consoleControl) seekTo(o *operation, eng *engine.Engine, id uint32, seekOK bool, seconds int64) bool {
-	if !seekOK {
-		o.set(func(rec *admin.PlayerRecord) { rec.Seek = "dsd_or_unknown_length" })
-		return true
-	}
-	for try := 0; try < controlSeekTries; try++ {
-		s := eng.Snapshot()
-		if s.Selected() != id || s.State() != engine.Playing {
-			o.set(func(rec *admin.PlayerRecord) { rec.Seek = "another_entry_plays" })
-			return true
-		}
-		g := s.Generation()
-		// PCM's alone: a row that says PCM over content that plays as DSD
-		// starts from 0 (seek_unsupported), as before B1275.
-		err := o.step("seek", func(ctx context.Context) error {
-			return eng.SeekAbsolute(ctx, seconds, engine.IfGeneration(g), engine.IfKind(engine.KindPCM))
-		})
-		switch {
-		case err == nil:
-			return true
-		case errors.Is(err, errStepEnded):
-			return false
-		case engine.ReasonOf(err) == engine.ReasonConflict:
-			continue
-		default:
-			o.set(func(rec *admin.PlayerRecord) { rec.Seek = lastWord(err) })
-			return true
-		}
-	}
-	o.set(func(rec *admin.PlayerRecord) { rec.Seek = "the_state_kept_changing" })
-	return true
 }
 
 // awaitRelease is a replace without play's end (§2.4, step 5): a release

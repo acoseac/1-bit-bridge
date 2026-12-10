@@ -116,6 +116,8 @@ type occ struct {
 	from    int64
 	seek    engine.SeekMark // what from counts in (StartRequest.Seek, B1275)
 	fromErr error
+	// fromSeconds is a play's position (StartRequest.FromSeconds, B1009).
+	fromSeconds int64
 
 	// Under the session's lock from here.
 	transport alsapcm.Transport // what it plays as
@@ -161,8 +163,9 @@ var markWords = map[engine.ContentKind]string{engine.KindPCM: "PCM", engine.Kind
 // decoder does not reach, or reaches with nothing after it), and content
 // whose kind or rate differs from its seek's mark (o.seek, B1275) at any
 // From, 0 included, PCM's mark checked before its rate, is fromErr, not a
-// refusal. It owns what it opens until it returns, and
-// leaves it on o.
+// refusal. A play at a position (o.fromSeconds, B1009) positions PCM so, at
+// engine.StartFrame of its Details, and starts anything else from its start.
+// It owns what it opens until it returns, and leaves it on o.
 func (b *Backend) open(ctx context.Context, o *occ) {
 	refuse := func(reason engine.Reason, detail string) {
 		o.refused = &engine.Unplayable{Reason: reason, Detail: detail}
@@ -227,6 +230,13 @@ func (b *Backend) open(ctx context.Context, o *occ) {
 	case len(packings[pcm.ValidBits]) == 0:
 		refuse(engine.ReasonRefusedContent, fmt.Sprintf("%d valid bits has no packing", pcm.ValidBits))
 		return
+	}
+	if o.from == 0 && o.seek == (engine.SeekMark{}) && o.fromSeconds > 0 {
+		// A play at a position (B1009): the frame the engine decides on the
+		// Details reported of this content, or its start.
+		if frame, why := engine.StartFrame(o.fromSeconds, detailsOf(pcm)); why == "" {
+			o.from = frame
+		}
 	}
 	if o.from != 0 {
 		if err := d.Seek(ctx, o.from); err != nil {

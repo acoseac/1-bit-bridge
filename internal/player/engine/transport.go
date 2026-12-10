@@ -112,6 +112,9 @@ type session struct {
 	// released is the session's StartRequest.Released, closed in the step
 	// that releases the session (releaseSession) and then nil.
 	released chan struct{}
+	// at is the play at a position the session started (B1009), until its
+	// first occurrence's Details decide it or its Start answers.
+	at *startAt
 }
 
 // index is where occurrence id is in the chain, or -1.
@@ -288,6 +291,10 @@ func (e *Engine) transport(c *command) {
 			e.answer(c, reply{err: refuse(name, ReasonIDNotFound, fmt.Sprintf("no entry %d", c.id))})
 			return
 		}
+		if c.seconds < 0 {
+			e.answer(c, reply{err: refuse(name, ReasonSeekOutOfRange, fmt.Sprintf("%d s is before the track's start", c.seconds))})
+			return
+		}
 		target = c.id
 	case opPlayIndex:
 		if c.index < 0 || c.index >= o.q.len() {
@@ -333,6 +340,14 @@ func (e *Engine) transport(c *command) {
 		// goes, and the play commands carried to it with it (B674).
 		e.replacedCarry(name)
 		e.dropSeek()
+	}
+	// A play's position goes as a seek's target does, and a play at a position
+	// sets its own, bound to its entry (B1009).
+	if c.op != opPlay && c.op != opPause && c.op != opStop {
+		o.at = nil
+	}
+	if c.op == opPlayID && c.seconds > 0 {
+		o.at = &startAt{entry: c.id, seconds: c.seconds}
 	}
 	moved := sel != o.selected
 	e.selectEntry(sel)
@@ -498,11 +513,11 @@ func (e *Engine) supersedeWaiters(by string, which func(w *waiter) bool) {
 // it first (replacedCarry), which the carried mark lets it tell. The other
 // release the engine makes to play on, onFinished's when s took no
 // successor, has no such command: it needs s live, and the settle answers
-// every waiter once s's Start has.
+// every waiter once s's Start has. A position s decided is s's (B1009).
 func (e *Engine) carry(s *session) {
 	for i := range e.o.waiters {
 		if w := &e.o.waiters[i]; w.play && !w.decided && w.sess == s.id {
-			w.sess, w.carried = 0, true
+			w.sess, w.carried, w.at, w.atSet = 0, true, "", false
 		}
 	}
 }
@@ -599,7 +614,8 @@ func (e *Engine) hear(oc *occ) {
 // yet (o.seek) is this session's to play: its first occurrence continues
 // the occurrence the seek took, under its ID, from the target's frame, with
 // what the backend reported of the content, and the track it kept stays the
-// one heard (B674).
+// one heard (B674). A play's position pending at target (o.at) goes with it as
+// FromSeconds, for its Details to decide (session.at); any other start drops it.
 func (e *Engine) startSession(target uint32) {
 	o := &e.o
 	sk := o.seek
@@ -608,6 +624,8 @@ func (e *Engine) startSession(target uint32) {
 		sk = nil
 	}
 	o.seek = nil
+	at := o.at
+	o.at = nil
 	o.nextSess++
 	s := &session{id: SessionID(o.nextSess), phase: sessStarting, released: make(chan struct{})}
 	for i := range o.waiters {
@@ -636,6 +654,9 @@ func (e *Engine) startSession(target uint32) {
 		return
 	}
 	s.chain = []*occ{first}
+	if at != nil && at.entry == target && sk == nil {
+		s.at = &startAt{entry: target, seconds: at.seconds, occ: first.id}
+	}
 	o.sess = s
 	o.sessions[s.id] = s
 	o.state, o.starting, o.then = Playing, true, IntentStop
@@ -653,6 +674,9 @@ func (e *Engine) startSession(target uint32) {
 		Options:  SessionOptions{PauseRelease: e.cfg.PauseRelease, DSD: e.cfg.DSD},
 		Events:   e.evts,
 		Released: s.released,
+	}
+	if s.at != nil {
+		req.FromSeconds = s.at.seconds
 	}
 	e.call(callStart, s, StartTimeout, func(ctx context.Context) callResult { return callResult{err: e.be.Start(ctx, req)} })
 }
@@ -1333,6 +1357,7 @@ func (e *Engine) startDone(s *session, r callResult) {
 	if s.phase != sessStarting || o.sess != s {
 		return
 	}
+	s.at = nil // undecided as its Start answers, a play's position never is (B1009)
 	e.attempted(r.err, false)
 	if r.err == nil {
 		s.phase = sessLive
@@ -1570,6 +1595,22 @@ func (e *Engine) onDetails(id SessionID, oid OccurrenceID, d Details) {
 		return
 	}
 	s.chain[i].details = &d
+	if at := s.at; at != nil && at.occ == oid {
+		// A play at a position is decided once, by the Details the session's
+		// Start reports before it answers, on which the backend positions the
+		// same content at the same frame (StartFrame, B1009); its reason goes
+		// to the plays this session answers for that asked for it.
+		s.at = nil
+		frame, why := StartFrame(at.seconds, d)
+		if why == "" {
+			s.chain[i].from, s.chain[i].rate = frame, d.RateHz
+		}
+		for j := range o.waiters {
+			if w := &o.waiters[j]; w.play && w.sess == s.id && w.c.op == opPlayID && w.c.id == at.entry && w.c.seconds == at.seconds {
+				w.at, w.atSet = why, true
+			}
+		}
+	}
 	if o.track == nil || o.track.Occurrence != oid {
 		return
 	}
