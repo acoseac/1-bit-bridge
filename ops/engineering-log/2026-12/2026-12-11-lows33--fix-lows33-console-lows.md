@@ -187,3 +187,82 @@ files. The gate on this record's commit is in the PR's body: no record holds its
 - A scrub that ends by its `pointercancel` or by the rail's lost capture sets no deadline (`ui.js:412` at `e07c410a`;
   `:429-433` now, a `pointerup` alone), so its owner's record keeps the rule it had: it stands through a keydown until
   the next pointerdown or a live entry's click, and swallows that click however late.
+
+### Round 2
+
+#### Premises, run V and the changes
+
+At `67484ad6`, paths under `internal/admin/`. P2-A: `held` (`static/player/views.js:1696`) meant both a finger on the
+rail and the place write held back. The callback set it to `!!scrub` (`:1760`), a key's click passing none
+(`static/player/ui.js:343`), and Back to the top to false (`views.js:1770`), so their jumps' `append` let the pin go
+under a finger still down (`:1710-1711`); the lift (`:1763-1765`), the commit (`:1910-1912`), the repaint (`:1758`) and
+the place write (`:1847`) shared it. P2-B: the pin was a `min-height` alone (`:1800`), as `listHeight` modelled it
+(`testdata/list_harness.mjs:328`; a window 320px tall, rows 200px, `:2025-2036`, `:315`; sixty albums, `:2063`). V,
+steps 1 to 7 after (d), alone under the JavaScript runtime over `67484ad6`'s `views.js`, predicted before it: (h) red
+`[87,"E Album 0004",48,0,"200px","",""]`, the list grown past its pin, `lower()` 0; (i) red `[[12,58],"Z"]`, the point
+clamped into the rail's last row, Z; (j) red `["","","","",87]`; (a) to (f) green. Met exactly, no throw: P2-B holds.
+
+`e2b732ef` is the fix, `98bd2539` words alone; lines at either. The finger's hold is its own flag, `holding`
+(`views.js:1701`), set where the rail calls with a scrub, before `load` pins (`:1770`), cleared only at the lift
+(`:1773`), the filter's commit (`:1922`) and a repaint (`:1768`); `append` tests it (`:1721`), the lift lets a landed
+pin go (`:1774`), and `held` keeps the place write alone (`:1770`, `:1780`, `:1858`). The pin (`:1708-1709`, a jump's at
+`:1811`) is a `min-height` with `align-content: start` and, while the hold stands, a `max-height` with `overflow: clip`
+(not `hidden`, which makes a scroll container): fixed both ways, all four let go together. `static/player.css:273-276`
+gives the grid no `align-content`, so its auto rows stretch to a taller `min-height`: checked from that rule and by (g);
+no browser was driven, and the harness's 200px rows cannot show the stretch. `listHeight` (`list_harness.mjs:328`) is
+the harness's model of the CSS: the rows capped by `max-height`, then raised to `min-height`, which wins.
+`TestAHeldFingerKeepsTheJumpsHeightUntilItsLift` goes from 6 checks to 12 (`list_harness.mjs:2061-2147`: (g) `:2092`,
+(h) to (l) `:2093-2122`), and the keyboard case of `TestAScrubWritesItsPlaceOnceAtItsLift` counts Z's write at its
+landing too (`:2202-2206`). `98bd2539` words the rules line (`.claude/rules/admin-console.md:668`, 14 bytes under its
+base), its long form (`ops/History-rules-admin-console.md:230`) and `views.js:1806-1810`, `:1919-1920` as the code is:
+the height kept until a jump's rows land and any scrub that jumped has lifted.
+
+A correction: round 1's A3 (`:89-94`, `:115-116` above) says `append` let the pin go only while no finger held the rail,
+and kept it until the lift while one did; at `67484ad6` a key's jump, a mouse's or Back to the top made meanwhile let it
+go (P2-A). Now `append` tests `holding`, and the pin stays fixed until the lift, the owner's restart aside; Back to the
+top, which "lets the hold go" in A4 (`:98`), ends only the place write's. Round 1's lines stay as written.
+
+#### The routes while a finger holds
+
+At `e2b732ef`; `ui.js` unchanged. A key's click and a mouse's call back with no scrub (`ui.js:335-343`), and Back to the
+top sets `held` alone (`views.js:1780`): `holding` stands, and their `append` keeps the pin fixed until the lift ((k),
+K15, K16; the others by the same code, unchecked). `page()`'s append (`:1869`) tests `holding` too, its rows clipped
+below the pin until the lift; not exercised, `PAGE` (60) taking the rest of the sixty albums. A cancel or a lost capture
+runs `finish` (`ui.js:434`), whose lift ends the hold, and the rail follows that pointer no more (`:420`). A move while
+not live (`ui.js:422-425`) leaves `holding` set, but `live` (`views.js:1771`) is false only after a commit, which
+cleared it (`:1922`), or once the route has moved on; a repaint clears it before its rail (`:1768`). `retire` at the
+commit (`:1921`) calls no lift; the commit clears both flags and lets a landed pin go (`:1922-1923`). The catch
+(`:1831-1833`) clears the body, the pinned element with it. A stale return (`:1819`, `:1822`, `:1831`) touches nothing:
+a newer jump pins the same element at its height (`:1811`), or a load of another mode drops it (`:1814`). The owner's
+restart (`ui.js:414`) is not closed: Left open.
+
+Check (f)'s stale return: a filter committed while a jump's rows are held keeps that pin (`views.js:1923`, `landed`
+false); its `load(0, null, "keep")` (`:1932`) nulls `container` (`:1814`), and the jump, aborted by that load's request
+or answered after, returns (`:1831`, `:1822`) without touching the old element. That load's repaint removes it
+(`clear(body)`, `:1757`), or its failure (`:1832`); no abort that would skip both reaches a current load (Left open).
+
+#### Red first, controls and runs
+
+R3, the test edits over `67484ad6`'s `views.js`, predicted before it: (g) red `["",""]`; (h) to (j) red, V's details;
+(k) red `[0,"Z Album 0025","",87]`; the seven other checks and the keyboard case (`atZ` 1, Z's place 1347) green; S 24
+passed, 1 failed. Met exactly; with the fix, S 25 of 25 and the scenario 12 of 12. Controls on `e2b732ef`, predicted
+first and run as round 1's, S's other 24 tests green under each, met all six: K15 (`append` tests `held`) and K16
+(`holding = !!scrub`), (k) alone, as in R3; K17 (no cap), (h) to (j), V's details; K18 (no `alignContent`), (g) alone;
+K19 (`held = !!scrub || holding`), the keyboard case alone, `[0,0,324]`; K20 (the lift lets the minimum alone go),
+P2-B's lift check (j) first, `["","200px","clip","start",87]`, then P2-A's (l), `["","3200px","clip","start",87]`. Runs
+as round 1's, each run of S naming its twenty-five, none skipped; before commit 1 the pinned gofmt, before `98bd2539` S
+again, before this record cmd/bridge's guards and `make docs-check`; the gate is in the PR's body.
+
+#### Left open
+
+- The owner's restart, its pointer down again with no end heard (`ui.js:414`): the old gesture's lift lets a landed pin
+  go before the new one's first jump pins, so the rail can move under the new contact; `ui.js` was outside this round.
+- `across` (`testdata/bar_harness.mjs:7647-7663`) returns only the fresh and final states, so (c1), (c4) and (c5)
+  (`:7668`, `:7675`, `:7677`) can pass with no request sent.
+- `rail.retire()` (`ui.js:439-445`) and the owner's pointer down again (`:413-418`) leave `pointerDown.until` at the
+  capture listener's Infinity (`:317-320`) when no pointerup follows.
+- `landed` after a failed jump: no abort reaches a load still current, so the early return at `views.js:1831` (`:1820`
+  at `67484ad6`) leaves no pin on a list still its route's. A request is aborted only by a newer one under its key
+  (`api.js:44-46`) or by `abortReads` (`:98-101`); only the list asks under its key while current (the axis page's name
+  lookup shares `axis`, `views.js:1559`, on another route); a newer load moves `renderGen` first (`:1799`), `page()`
+  asks nothing while one is out (`:1862`), and a route moves its generation first (`boot.js:665`, `:739`).
