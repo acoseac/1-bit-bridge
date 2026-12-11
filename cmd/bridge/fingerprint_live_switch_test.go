@@ -160,7 +160,8 @@ func installWarmFpcalcStandIn(t *testing.T) {
 // Otherwise it says, after the precheck's prefix, the elapsed time and the
 // bound, the first of these that holds: it did not start; its bound had
 // passed; it exited another code, or ended without one; it exited 0 without
-// the banner; or Run answered an error beside an exit 0 and the banner.
+// the banner, with Run's error where it answered one; or Run answered an
+// error beside an exit 0 and the banner.
 func fpcalcPrecheckVerdict(bound, elapsed time.Duration, started bool, ended, runErr error, exit int, out []byte) error {
 	head := fmt.Sprintf("fpcalc precheck: the stand-in's -version start [elapsed %s, bound %s]", warmDur(elapsed), warmDur(bound))
 	var outcome string
@@ -179,6 +180,9 @@ func fpcalcPrecheckVerdict(bound, elapsed time.Duration, started bool, ended, ru
 		outcome = fmt.Sprintf("it exited %d; Run answered %v", exit, runErr)
 	case !strings.Contains(string(out), "fpcalc version"):
 		outcome = "it exited 0 without the banner"
+		if runErr != nil {
+			outcome += fmt.Sprintf("; Run answered: %v", runErr)
+		}
 	case runErr != nil:
 		outcome = fmt.Sprintf("it exited 0 but Run answered: %v", runErr)
 	default:
