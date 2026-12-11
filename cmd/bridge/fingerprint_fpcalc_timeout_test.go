@@ -56,12 +56,22 @@ const (
 // 2; the other modes are the cases TestTheFpcalcWarmUpSaysWhatTookTheTime
 // tells apart.
 const (
-	fpcalcWarmAnswer    = "answer"
-	fpcalcWarmUnreached = "unreached" // holds before the dispatch
-	fpcalcWarmHeld      = "held"      // reaches the dispatch, then holds
-	fpcalcWarmExit1     = "exit-1"
-	fpcalcWarmExit0     = "exit-0"
-	fpcalcWarmUnmarked  = "unmarked" // exits 2 without the marker
+	fpcalcWarmAnswer      = "answer"
+	fpcalcWarmUnreached   = "unreached" // holds before the dispatch
+	fpcalcWarmHeld        = "held"      // reaches the dispatch, then holds
+	fpcalcWarmExit1       = "exit-1"
+	fpcalcWarmExit0       = "exit-0"
+	fpcalcWarmUnmarked    = "unmarked"     // exits 2 without the marker
+	fpcalcWarmMarkerFails = "marker-fails" // its marker's write fails
+)
+
+// fpcalcWarmAnswerCode is the stand-in's answer to the warm-up, the exit of
+// a path no other case of its answers; fpcalcWarmMarkerUnwritten is its
+// exit where it could not write the dispatch's marker, its own outcome in
+// the warm-up's report.
+const (
+	fpcalcWarmAnswerCode      = 2
+	fpcalcWarmMarkerUnwritten = 3
 )
 
 // fpcalcWarmCaseBroken is the stand-in's exit where a case's own fixture
@@ -286,25 +296,62 @@ func assertHungFpcalcOutcome(t *testing.T, rec *loggingtest.Recorder, s *fingerp
 	}
 }
 
+// warmReporter is what warmFpcalcStandIn reports through: the test, or a
+// recorder a case reads the report from.
+type warmReporter interface {
+	Helper()
+	Fatalf(format string, args ...any)
+	Logf(format string, args ...any)
+}
+
 // warmFpcalcStandIn starts the stand-in once and waits for it to exit, so a
 // copied executable's first-run scan is outside the per-file budget. The hang
-// case is the second start. Exit 2 is the stand-in's answer for a path that
-// is neither the hang file nor the next file.
-func warmFpcalcStandIn(t *testing.T, install time.Duration) {
+// case is the second start. Exit 2, its marker written, is the stand-in's
+// answer to the warm-up. It fails t with run's error, which says what the
+// start came to, and logs what a start that passed took (backlog B1049): `go
+// test -v` prints that line, and a run without -v, as windows-latest's is,
+// does not.
+func warmFpcalcStandIn(t warmReporter, install time.Duration) {
 	t.Helper()
 	w := fpcalcWarmUp{bound: fpcalcWarmBound, env: warmModeEnv(fpcalcWarmAnswer), install: install}
-	if _, err := w.run(context.Background()); err != nil {
-		t.Fatal(err)
+	report, err := w.run(context.Background())
+	if err != nil {
+		t.Fatalf("%v", err)
+	} else {
+		t.Logf("fpcalc stand-in warm-up %s: it answered %d with its marker", report, fpcalcWarmAnswerCode)
 	}
 }
 
 // fpcalcWarmBound is how long the warm-up's start of the stand-in may take,
-// to its exit.
-const fpcalcWarmBound = 20 * time.Second
+// to its exit: 90 s, 20 s until backlog B1049. windows-latest failed the
+// warm-up at 20 s twice (gate runs 46003278454 and 48635217315), the first 52 s
+// into its test. There the stand-in is a new copy of a 97 MiB test binary,
+// which Windows scans as it first starts, and exec cannot end a start before
+// CreateProcess returns. The bound waits on the operating system before the
+// per-file budget and the sweep's 15 s bound begin, and bounds nothing the
+// test asserts: a start that ends at it fails saying which side of its
+// dispatch it was on.
+const fpcalcWarmBound = 90 * time.Second
+
+// errWarmBoundPassed is the cause a warm-up's context ends with at its bound,
+// which a failure names.
+var errWarmBoundPassed = errors.New("its bound passed")
+
+// warmMarkerPresent, warmMarkerAbsent and warmMarkerNotChecked are the
+// dispatch's marker as run finds it once the stand-in has exited: there, not
+// there when checked, or a check that failed. Present shows that the
+// stand-in reached its dispatch, not when: a marker written after the
+// warm-up's context ended reads present too.
+const (
+	warmMarkerPresent    = "present"
+	warmMarkerAbsent     = "absent when checked"
+	warmMarkerNotChecked = "not checked"
+)
 
 // fpcalcWarmUp is one start of the stand-in as `fpcalc warm.flac`, the
 // warm-up's one invocation. Its caller gives the bound, the mode and the
-// install's time; the argument is always fpcalcWarmArg.
+// install's time; the argument is always fpcalcWarmArg, and run makes the
+// dispatch's marker a path of its own for each start.
 type fpcalcWarmUp struct {
 	// bound is how long the start may take, to the stand-in's exit.
 	bound time.Duration
@@ -321,23 +368,156 @@ func warmModeEnv(mode string) []string {
 	return []string{fpcalcStandInWarm + "=" + mode}
 }
 
-// run starts the stand-in once and waits for it to exit, under its bound and
-// parent. Its error, which its caller fails on, says what went wrong; its
-// report says what the start took.
+// run starts the stand-in once, under its bound and parent, and waits for it
+// to exit, timing the lookup and Start apart from Wait. It passes only on the
+// stand-in's answer, exit 2 with the dispatch's marker there. Otherwise its
+// error, which its caller fails on, says the first of these that holds:
+//
+//   - it did not start: no process, a context that ended before Start
+//     included;
+//   - its marker could not be checked;
+//   - the warm-up's context ended first: with the marker there, it reached
+//     its dispatch and was still running; without it, it had not reached
+//     its dispatch;
+//   - it could not write its marker;
+//   - it exited otherwise: 0, another code, or 2 without the marker.
+//
+// Each failure, and the report a pass answers, names the elapsed time with
+// its start and its wait, the bound, the marker and the install's time.
 func (w fpcalcWarmUp) run(parent context.Context) (report string, err error) {
-	ctx, cancel := context.WithTimeout(parent, w.bound)
+	ctx, cancel := context.WithTimeoutCause(parent, w.bound, errWarmBoundPassed)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "fpcalc", fpcalcWarmArg)
-	cmd.Env = append(os.Environ(), w.env...)
-	err = cmd.Run()
-	if ctx.Err() != nil {
-		return "", fmt.Errorf("fpcalc stand-in did not start: %v", err)
+	dir, err := os.MkdirTemp("", "fpcalc-warm-")
+	if err != nil {
+		report = w.report(0, 0, warmMarkerNotChecked)
+		return report, fmt.Errorf("fpcalc stand-in warm-up %s: its marker's directory could not be made: %v", report, err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	marker := filepath.Join(dir, "dispatched")
+	var stderr strings.Builder
+	began := time.Now()
+	cmd, startErr := w.start(ctx, marker, &stderr)
+	started := time.Now()
+	waited := started
+	var waitErr error
+	if startErr == nil {
+		waitErr = cmd.Wait()
+		waited = time.Now()
+	}
+	start := started.Sub(began)
+	state, statErr := warmMarkerState(marker)
+	report = w.report(start, waited.Sub(started), state)
+	answered := warmExitCode(waitErr) == fpcalcWarmAnswerCode
+	var outcome string
+	switch {
+	case startErr == nil && answered && state == warmMarkerPresent:
+		return report, nil
+	case cmd == nil || cmd.Process == nil:
+		outcome = "it did not start: " + startErr.Error()
+		if ctx.Err() != nil {
+			outcome += fmt.Sprintf(" (%v)", context.Cause(ctx))
+		}
+	case statErr != nil:
+		outcome = "its marker could not be checked: " + statErr.Error()
+	case ctx.Err() != nil:
+		dispatch := "it had not reached its dispatch"
+		if state == warmMarkerPresent {
+			dispatch = "it reached its dispatch and was still running"
+		}
+		outcome = fmt.Sprintf("%s when the warm-up stopped it (%v); Wait: %v", dispatch, context.Cause(ctx), waitErr)
+		if start >= w.bound {
+			outcome += "; its start alone outlasted the bound"
+		}
+	case warmExitCode(waitErr) == fpcalcWarmMarkerUnwritten:
+		outcome = "it could not write its marker"
+	default:
+		outcome = warmExited(waitErr)
+	}
+	if startErr == nil {
+		outcome += warmStderr(stderr.String())
+	}
+	return report, fmt.Errorf("fpcalc stand-in warm-up %s: %s", report, outcome)
+}
+
+// start looks the stand-in up on PATH, as the sweep's own lookup does, and
+// starts it as `fpcalc warm.flac`, with w's environment and the marker's path
+// in the command's own Env.
+func (w fpcalcWarmUp) start(ctx context.Context, marker string, stderr *strings.Builder) (*exec.Cmd, error) {
+	path, err := exec.LookPath("fpcalc")
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, path, fpcalcWarmArg)
+	cmd.Env = append(append(os.Environ(), w.env...), fpcalcStandInMarker+"="+marker)
+	cmd.Stderr = stderr
+	return cmd, cmd.Start()
+}
+
+// report is the warm-up's four fields: the elapsed time with its start and
+// its wait, the bound, the marker and the install's time.
+func (w fpcalcWarmUp) report(start, wait time.Duration, marker string) string {
+	return fmt.Sprintf("[elapsed %s (start %s, wait %s), bound %s, marker %s, install %s]",
+		warmDur(start+wait), warmDur(start), warmDur(wait), warmDur(w.bound), marker, warmDur(w.install))
+}
+
+// warmDur is a duration as a warm-up's report writes it, to the millisecond.
+func warmDur(d time.Duration) string {
+	return d.Round(time.Millisecond).String()
+}
+
+// warmMarkerState checks the dispatch's marker once the stand-in has exited.
+func warmMarkerState(marker string) (string, error) {
+	_, err := os.Stat(marker)
+	switch {
+	case err == nil:
+		return warmMarkerPresent, nil
+	case errors.Is(err, os.ErrNotExist):
+		return warmMarkerAbsent, nil
+	}
+	return warmMarkerNotChecked, err
+}
+
+// warmExitCode is the code the stand-in exited with: 0 where Wait answered
+// nil, and -1 where it answered no exit code (a signal, or Wait's own
+// failure).
+func warmExitCode(waitErr error) int {
+	if waitErr == nil {
+		return 0
 	}
 	var exitErr *exec.ExitError
-	if err != nil && !errors.As(err, &exitErr) {
-		return "", fmt.Errorf("fpcalc stand-in: %v", err)
+	if errors.As(waitErr, &exitErr) {
+		return exitErr.ExitCode()
 	}
-	return "", nil
+	return -1
+}
+
+// warmExited says how a stand-in that the warm-up did not stop ended, where
+// that was not the stand-in's answer.
+func warmExited(waitErr error) string {
+	switch code := warmExitCode(waitErr); {
+	case waitErr == nil:
+		return fmt.Sprintf("it exited 0, where the stand-in answers %d", fpcalcWarmAnswerCode)
+	case code < 0:
+		return "it ended without an exit code: " + waitErr.Error()
+	case code == fpcalcWarmAnswerCode:
+		return fmt.Sprintf("it exited %d without the marker", code)
+	default:
+		return fmt.Sprintf("it exited %d, where the stand-in answers %d", code, fpcalcWarmAnswerCode)
+	}
+}
+
+// warmStderr is what the stand-in printed on its stderr, for a failure's
+// words: its first 2 KiB, quoted, or nothing.
+func warmStderr(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	const most = 2048
+	if len(s) > most {
+		s = s[:most] + "…"
+	}
+	return fmt.Sprintf("; its stderr: %q", s)
 }
 
 // fpcalcWarmMode answers the warm-up's mode, and whether this start is the
@@ -352,13 +532,34 @@ func fpcalcWarmMode() (string, bool) {
 	return os.LookupEnv(fpcalcStandInWarm)
 }
 
-// runFpcalcWarmUp answers the warm-up by its mode: the stand-in's answer, a
-// hold, or another exit.
+// runFpcalcWarmUp answers the warm-up by its mode. It writes the dispatch's
+// marker first, where fpcalcStandInMarker names one, but in the two modes
+// that stand for a start that never reached its dispatch: a hold, and an exit
+// 2 that is not the stand-in's answer. A write that fails is an exit of its
+// own, fpcalcWarmMarkerUnwritten. Then it answers: exit 2, a hold, or another
+// exit.
 func runFpcalcWarmUp(mode string) int {
 	switch mode {
-	case fpcalcWarmAnswer, fpcalcWarmUnmarked:
-		return 2
-	case fpcalcWarmUnreached, fpcalcWarmHeld:
+	case fpcalcWarmUnreached:
+		return holdFpcalcWarmUp()
+	case fpcalcWarmUnmarked:
+		return fpcalcWarmAnswerCode
+	}
+	if marker := os.Getenv(fpcalcStandInMarker); marker != "" {
+		if mode == fpcalcWarmMarkerFails {
+			// Below the marker, as if it were a directory: a write that
+			// fails as a real one does.
+			marker = filepath.Join(marker, "dispatched")
+		}
+		if err := os.WriteFile(marker, []byte("dispatched"), 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, "fpcalc stand-in: the warm-up's marker:", err)
+			return fpcalcWarmMarkerUnwritten
+		}
+	}
+	switch mode {
+	case fpcalcWarmAnswer, fpcalcWarmMarkerFails:
+		return fpcalcWarmAnswerCode
+	case fpcalcWarmHeld:
 		return holdFpcalcWarmUp()
 	case fpcalcWarmExit1:
 		return 1
