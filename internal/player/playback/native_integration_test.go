@@ -5452,8 +5452,10 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		})
 	})
 	// B1332: a Play waits on b's decision, b's paused writer panics and its close
-	// stays parked; the fault is selected at the decision (openFailed) or, sent a
-	// tick first, by the reporter. The Play's answer is that fault's words with
+	// stays parked; the fault is selected at the decision (openFailed), the
+	// reporter held at the top of a step (gReport) from before the panic until
+	// the selector is read, or by the reporter, sent a tick unless a wake took it
+	// to the fault's hold first. The Play's answer is that fault's words with
 	// the panic's own error in its chain, never engine.ErrReleaseUnconfirmed.
 	for _, tick := range []bool{false, true} {
 		t.Run(map[bool]string{false: "a_parked_panics_identity_selected_at_the_decision", true: "a_parked_panics_identity_selected_by_the_reporter"}[tick], func(t *testing.T) {
@@ -5461,6 +5463,13 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 				r, _ := panicked(t)
 				s, played := r.session(), r.play()
 				r.await("the Play waiting on b's decision", func() bool { return r.has(fmt.Sprintf("native:waiting:%d", r.old.Load())) })
+				if !tick {
+					r.gReport.Load().arm()
+					if synctest.Wait(); !r.has("held:report") {
+						r.ticks <- time.Time{}
+					}
+					r.await("the reporter, held before the panic", func() bool { return r.has("held:report") })
+				}
 				parked, unpark := r.k.ParkNextClose()
 				r.parked = append(r.parked, unpark)
 				r.k.PanicAtNextClockRead("b1233: b's paused writer panics")
@@ -5471,7 +5480,9 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 					t.Fatalf("b's writer, its close parked: result %v, cleanup %v; want its panic, no cleanup yet", b.Result(), b.CleanupResult())
 				}
 				if tick {
-					r.ticks <- time.Time{}
+					if synctest.Wait(); !r.has("held:fault") {
+						r.ticks <- time.Time{}
+					}
 					r.await("the reporter's fault, held", func() bool { return r.has("held:fault") })
 				}
 				r.gDeciding.Load().open()
@@ -5485,6 +5496,7 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 				if f == nil || answered == nil || answered.Error() != f.Detail || tick == strings.HasPrefix(f.Detail, "the device could not be opened") {
 					t.Fatalf("the Play past b's decision: the fault %+v, the backend's Resume answered %v; want that fault's words, selected by the reporter %v", f, answered, tick)
 				}
+				r.gReport.Load().open()
 				if !errors.As(err, &got) || got != pe || errors.Is(err, engine.ErrReleaseUnconfirmed) || signalled(b.Done()) {
 					t.Fatalf("the Play, b's close parked: %v; want the panic's own error (%p, got %p), no engine.ErrReleaseUnconfirmed, b's close still parked", err, pe, got)
 				}
@@ -5535,7 +5547,9 @@ type b782Rig struct {
 	// gAnswered and gDeciding hold the old successor's activation at its steps
 	// answered and deciding, gWrite its producer at its first write (B1233);
 	// actPanics makes the Activating hook panic once its hold is let go, once.
+	// gReport holds the reporter at the top of a step, before it samples (B1332).
 	gAnswered, gDeciding, gWrite atomic.Pointer[b782Gate]
+	gReport                      atomic.Pointer[b782Gate]
 	actPanics                    atomic.Bool
 	// checkHold makes the next native open's check wait at gCheck, then answer
 	// by checkVerdict ("refuse", "panic", or the real check); openErr is the
@@ -5776,6 +5790,7 @@ func (r *b782Rig) seams() *Seams {
 			}
 		},
 		Published: func() { r.hold(&r.gPub, "published") },
+		Reporting: func(engine.SessionID) { r.hold(&r.gReport, "report") },
 		Unjudged: func(o engine.OccurrenceID) {
 			r.add(fmt.Sprintf("unjudged:%d", o))
 			if uint64(o) == r.old.Load() {
@@ -6432,7 +6447,7 @@ func (r *b782Rig) await(what string, cond func() bool) {
 func (r *b782Rig) gates() []*atomic.Pointer[b782Gate] {
 	return []*atomic.Pointer[b782Gate]{&r.gAct, &r.gPub, &r.gUnj, &r.gStep, &r.gPrep, &r.gRel, &r.gFault,
 		&r.gOpened, &r.gClosed, &r.gSinkRet, &r.gAnswer, &r.gPauseRet, &r.gDrained, &r.gRelEv, &r.gRelNo, &r.gLook,
-		&r.gResumeRet, &r.gAnswered, &r.gDeciding, &r.gWrite,
+		&r.gResumeRet, &r.gAnswered, &r.gDeciding, &r.gWrite, &r.gReport,
 		&r.gWaiting, &r.gInst, &r.gCheck, &r.gClassify, &r.gRelAppend, &r.gPos, &r.gTickStop}
 }
 

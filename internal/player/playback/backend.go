@@ -155,6 +155,10 @@ type Seams struct {
 	NativeActivate func(o engine.OccurrenceID, step string)
 	// Unjudged runs before waiting for reconciliation, with the session lock released.
 	Unjudged func(o engine.OccurrenceID)
+	// Reporting runs on session s's reporter at the top of each step, once the
+	// reporter has taken the sink's change channel and let the session's lock
+	// go, before the step samples anything (B1332). It may block.
+	Reporting func(s engine.SessionID)
 	// Opened runs after content admission and before the opener takes the session lock.
 	Opened func(o engine.OccurrenceID, ref engine.Reference)
 	// Admitting observes pending policy admission outside all locks; it may block.
@@ -326,6 +330,13 @@ func (b *Backend) containCalled() {
 func (b *Backend) unjudged(o engine.OccurrenceID) {
 	if sm := b.cfg.Seams; sm != nil && sm.Unjudged != nil {
 		sm.Unjudged(o)
+	}
+}
+
+// reporting is the Reporting seam.
+func (b *Backend) reporting(s engine.SessionID) {
+	if sm := b.cfg.Seams; sm != nil && sm.Reporting != nil {
+		sm.Reporting(s)
 	}
 }
 

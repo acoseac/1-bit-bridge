@@ -25,6 +25,7 @@ func (s *session) report() {
 			changed = s.cur.sink.Changed()
 		}
 		s.mu.Unlock()
+		s.b.reporting(s.id)
 		if s.reportStep() {
 			return
 		}
