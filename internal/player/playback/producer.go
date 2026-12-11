@@ -594,7 +594,9 @@ func (s *session) transition(o *occ) bool {
 	// under the session's lock: a sink whose writer the kernel holds answers
 	// no command, and a Release must not wait on it. Until the sink is
 	// current, a pause or a resume meanwhile is one with no device, which the
-	// next turn follows.
+	// next turn follows. A native sink takes no command: it is current at once,
+	// undecided until its decision ends (activateOutput), a pause it is adopted
+	// into or one taken meanwhile reaching it as HoldAgain (B1233).
 	l.lock()
 	sinkPaused := false
 	for {
@@ -619,7 +621,7 @@ func (s *session) transition(o *occ) bool {
 			l.unlock()
 			s.closeClaimed(out)
 			return true
-		case s.paused == sinkPaused:
+		case s.paused == sinkPaused || out.native != nil:
 			if j, re := s.settleCheckedLocked(o, out); j.stale || j.revoke != "" {
 				// Kept by a judgment that saw no check, on another identity than
 				// its node's (B782): handed off again, never installed.
@@ -634,7 +636,13 @@ func (s *session) transition(o *occ) bool {
 				wake(s.wakeR)
 				return true
 			}
-			s.currentLocked(o, out, sinkPaused)
+			if out.native != nil && s.paused {
+				out.native.HoldAgain() // the pause it is adopted into, with no command (B1233)
+			}
+			s.currentLocked(o, out, s.paused)
+			if out.native != nil {
+				out.undecided, out.decided = true, make(chan struct{})
+			}
 			l.unlock()
 			err := s.activateOutput(s.ctx, o, out)
 			l.lock()
@@ -642,20 +650,27 @@ func (s *session) transition(o *occ) bool {
 			released, revoked := s.releasedLocked(), s.nativeRevoked
 			taken := (o.dropped || o.stale) && !o.leading && (errors.Is(err, errReplanned) || errors.Is(err, alsapcm.ErrActivationFenced))
 			l.unlock()
-			switch {
-			case err == nil:
-				return true
-			case released:
-				s.b.fenced("activate")
-				return false
-			case revoked:
+			ok := func() bool {
+				switch {
+				case err == nil:
+					return true
+				case released:
+					s.b.fenced("activate")
+					return false
+				case revoked:
+					return s.openFailed(o, err)
+				case errors.Is(err, errUnjudged):
+					return s.awaitReplan(o, out, err)
+				case taken:
+					return s.unadopt(o, out)
+				}
 				return s.openFailed(o, err)
-			case errors.Is(err, errUnjudged):
-				return s.awaitReplan(o, out, err)
-			case taken:
-				return s.unadopt(o, out)
-			}
-			return s.openFailed(o, err)
+			}()
+			// Whatever the decision answered, its undecided state ends (B1233).
+			l.lock()
+			s.endUndecidedLocked(out)
+			l.unlock()
+			return ok
 		}
 		cmd := out.sink.Pause
 		if sinkPaused {
@@ -716,6 +731,7 @@ func (s *session) detach(o *occ, out *output) {
 	if s.cur == out {
 		s.cur = nil
 	}
+	s.endUndecidedLocked(out)
 	if s.writing == o {
 		s.writing = nil
 		if o.dropped {

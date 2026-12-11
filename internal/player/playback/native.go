@@ -146,6 +146,7 @@ type nativeStream struct {
 	activationMu sync.Mutex
 	activated    bool
 	life         context.Context
+	step         func(string) // the NativeActivate seam's, for its occurrence
 }
 
 func (n *nativeStream) activate(ctx context.Context) error {
@@ -157,6 +158,7 @@ func (n *nativeStream) activate(ctx context.Context) error {
 	if n.DSDSink.Position().Paused {
 		return nil
 	}
+	n.step("activate")
 	err := n.DSDSink.Activate(ctx, 1)
 	if err == nil {
 		n.activated = true
@@ -166,6 +168,7 @@ func (n *nativeStream) activate(ctx context.Context) error {
 func (n *nativeStream) resume(ctx context.Context) error {
 	n.activationMu.Lock()
 	defer n.activationMu.Unlock()
+	n.step("resume")
 	err := n.DSDSink.ActivatePaused(ctx)
 	if err == nil {
 		n.activated = true
@@ -263,7 +266,7 @@ func (s *session) openNativeOutput(ctx context.Context, o *occ) (*output, error)
 		s.b.noteDriverAccepted(admitted, policyPlan)
 	}
 	out.native = sink
-	out.adapter = &nativeStream{DSDSink: sink, life: s.ctx}
+	out.adapter = &nativeStream{DSDSink: sink, life: s.ctx, step: func(st string) { s.b.nativeActivate(o.id, st) }}
 	out.sink = out.adapter
 	s.mu.Lock()
 	s.outs = append(s.outs, out)
@@ -305,7 +308,6 @@ func (s *session) activateOutput(ctx context.Context, o *occ, out *output) error
 	s.mu.Lock()
 	fenced := s.releasing || s.nativeRevoked || o.dropped || s.cur != out
 	replanned := o.dropped && !o.leading && !s.releasing && !s.nativeRevoked
-	paused := s.paused
 	s.mu.Unlock()
 	if fenced {
 		out.native.Revoke()
@@ -328,7 +330,43 @@ func (s *session) activateOutput(ctx context.Context, o *occ, out *output) error
 			return err
 		}
 	}
-	if paused {
+	s.b.nativeActivate(o.id, "deciding")
+	// The decision (B1233), in one hold: b's ownership, the session's pause,
+	// whether b is undecided, and how its sink ended. Lost (released, its DSD
+	// revoked, dropped, re-planned, drained or no longer current), b is revoked
+	// with no sink call. Paused and undecided, b is installed with no sink call
+	// (it holds the pause through HoldAgain), its undecided state ended once
+	// that installation has returned, unless its cleanup or its writer failed,
+	// which is answered. Playing, the decision ends here and activates b first.
+	s.mu.Lock()
+	lost := s.releasedLocked() || s.nativeRevoked || o.dropped || o.stale || out.drained || s.cur != out
+	replanned = (o.dropped || o.stale) && !o.leading && !s.releasedLocked() && !s.nativeRevoked
+	paused, undecided := s.paused, out.undecided
+	s.currentCleanedLocked()
+	failed, ended := s.releaseErr, out.native.Result()
+	if !lost && !paused {
+		s.endUndecidedLocked(out)
+	}
+	s.mu.Unlock()
+	switch {
+	case lost:
+		out.native.Revoke()
+		if replanned {
+			return errReplanned
+		}
+		return errors.New("native activation fenced")
+	case paused && undecided && failed != nil:
+		return failed
+	case paused && undecided && ended != nil:
+		return ended
+	case paused && undecided:
+		s.b.rememberEdge(out.transport, o.plan, o.permission)
+		s.installed(o, out, true)
+		s.mu.Lock()
+		s.endUndecidedLocked(out)
+		s.mu.Unlock()
+		return nil
+	case paused:
 		if err := out.native.Pause(ctx); err != nil {
 			return err
 		}
@@ -337,6 +375,7 @@ func (s *session) activateOutput(ctx context.Context, o *occ, out *output) error
 		return nil
 	}
 	err := out.activate(ctx)
+	s.b.nativeActivate(o.id, "answered")
 	if err == nil {
 		s.b.rememberEdge(out.transport, o.plan, o.permission)
 		s.installed(o, out, true)

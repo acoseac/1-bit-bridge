@@ -169,6 +169,10 @@ type output struct {
 	closed      bool  // its Close was called
 	cleaned     bool  // its failed cleanup is in releaseErr (cleanedLocked)
 	containDrop bool  // a containment Drop is still inside the sink
+	// undecided is a native sink adopted, its decision not ended (B1233): a
+	// Play waits on decided, which endUndecidedLocked closes.
+	undecided bool
+	decided   chan struct{}
 
 	umu  sync.Mutex
 	unit Unit // where it is open: Locate moves it at a reopen
@@ -364,6 +368,7 @@ func (s *session) faulted(where string) error {
 	if s.fault == nil {
 		s.fault = &engine.Fault{Reason: ReasonFailed, Detail: err.Error()}
 	}
+	s.endUndecidedLocked(s.cur) // a Play waiting on a decision answers the fault (B1233)
 	s.mu.Unlock()
 	wake(s.wakeP)
 	wake(s.wakeR)
@@ -951,12 +956,21 @@ func (s *session) closeOutput(out *output) {
 
 // cleanedLocked joins out's failed cleanup to releaseErr with
 // engine.ErrReleaseUnconfirmed, its first alone, whoever meets it first
-// (closeOutput, the teardown's recovery, the reporter, a Resume; B1186).
+// (closeOutput, the teardown's recovery, the reporter, a Resume; B1186). A
+// native output whose writer's result is a panic puts that panic, the
+// *alsapcm.Error ReasonOf reads there, once ahead of its cleanup, unless the
+// cleanup holds that same value (a close that panicked): compared by identity,
+// e a pointer and *alsapcm.Error without an Is method, never by ErrPanicked;
+// never the whole result, which holds the close the cleanup holds (B1233).
 // s.mu is held.
 func (s *session) cleanedLocked(out *output, err error) {
 	if err != nil && !out.cleaned {
 		out.cleaned = true
-		s.releaseErr = errors.Join(s.releaseErr, engine.ErrReleaseUnconfirmed, err)
+		var panicked error
+		if e := (*alsapcm.Error)(nil); out.native != nil && errors.As(out.native.Result(), &e) && e.Reason == alsapcm.ReasonPanicked && !errors.Is(err, e) {
+			panicked = e
+		}
+		s.releaseErr = errors.Join(s.releaseErr, panicked, engine.ErrReleaseUnconfirmed, err)
 	}
 }
 
@@ -969,6 +983,16 @@ func (s *session) currentCleanedLocked() {
 		if c != nil && c.native != nil {
 			s.cleanedLocked(c, c.native.CleanupResult())
 		}
+	}
+}
+
+// endUndecidedLocked ends out's undecided state, once, a nil out or one not
+// undecided left as it is: a Play waiting on its decision goes on (B1233).
+// s.mu is held.
+func (s *session) endUndecidedLocked(out *output) {
+	if out != nil && out.undecided {
+		out.undecided = false
+		close(out.decided)
 	}
 }
 
@@ -1282,6 +1306,7 @@ func (s *session) dropLocked(o *occ) {
 		if x.out != nil && x.out.native != nil && x.start == 0 && x.out.submitted == 0 {
 			x.out.native.Revoke()
 			x.out.drained = true
+			s.endUndecidedLocked(x.out) // a Play waiting on its decision goes on (B1233)
 		}
 		if x.cancel != nil {
 			x.cancel()
@@ -1414,6 +1439,19 @@ func (s *session) pause(ctx context.Context) (err error) {
 			l.unlock()
 			return err
 		}
+		if out.undecided {
+			// Adopted, its decision not ended: no command reaches it, and it holds
+			// the pause through HoldAgain, under this lock (B1233).
+			err := ctx.Err()
+			if err == nil {
+				if err = s.pausedLocked(false); err == nil {
+					out.native.HoldAgain()
+					s.pauseOrigin = origin
+				}
+			}
+			l.unlock()
+			return err
+		}
 		l.unlock()
 		err := s.call(ctx, func() error { return out.pause(ctx) })
 		if err == nil {
@@ -1464,8 +1502,6 @@ func (s *session) pausedLocked(noDevice bool) error {
 		s.armReleaseLocked(now)
 		if pcm, ok := s.aligning.(*alsapcm.Sink); ok {
 			pcm.HoldAgain() // no command of this pause reaches it (B1227)
-		} else if n, ok := s.aligning.(*nativeStream); ok {
-			n.HoldAgain() // its pause's instant is this one, on its clock (B1228)
 		}
 	}
 	return nil
@@ -1699,6 +1735,33 @@ sinks:
 				break
 			}
 		}
+		l.lock()
+		if err := s.resumeRefusedLocked(); err != nil {
+			l.unlock()
+			return 0, err
+		}
+		if s.cur != out || out.drained || out.closed {
+			l.unlock()
+			continue
+		}
+		if out.undecided {
+			// Adopted, its decision not ended: the decision activates first, and
+			// the Resume waits for it, or for a release or its context (B1233).
+			decided := out.decided
+			l.unlock()
+			s.b.nativeActivate(out.occurrence, "waiting")
+			select {
+			case <-decided:
+				continue
+			case <-s.released:
+				return 0, errReleased
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			case <-s.ctx.Done():
+				return 0, errReleased
+			}
+		}
+		l.unlock()
 		released := out.position().State == alsapcm.SinkReleased
 		err := s.call(ctx, func() error {
 			// Asked here, where the command runs, which can be after a Stop
