@@ -148,6 +148,11 @@ type Seams struct {
 	// the occurrence (B728 B11 round 2): a test holds it there while a
 	// refresh reconciles the occurrence. It may block.
 	Activation func(o engine.OccurrenceID)
+	// NativeActivate observes occurrence o's native activation at step (B1233):
+	// "activate" and "resume" under its adapter's activationMu, just before the
+	// sink's Activate and ActivatePaused, where it must not block; "deciding",
+	// "answered" and "waiting" with no lock held, where it may.
+	NativeActivate func(o engine.OccurrenceID, step string)
 	// Unjudged runs before waiting for reconciliation, with the session lock released.
 	Unjudged func(o engine.OccurrenceID)
 	// Opened runs after content admission and before the opener takes the session lock.
@@ -356,6 +361,13 @@ func (b *Backend) probeDecided() {
 func (b *Backend) activation(o engine.OccurrenceID) {
 	if sm := b.cfg.Seams; sm != nil && sm.Activation != nil {
 		sm.Activation(o)
+	}
+}
+
+// nativeActivate is the NativeActivate seam.
+func (b *Backend) nativeActivate(o engine.OccurrenceID, step string) {
+	if sm := b.cfg.Seams; sm != nil && sm.NativeActivate != nil {
+		sm.NativeActivate(o, step)
 	}
 }
 
