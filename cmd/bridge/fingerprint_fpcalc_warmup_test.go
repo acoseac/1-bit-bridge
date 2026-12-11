@@ -101,13 +101,14 @@ func TestTheFpcalcWarmUpSaysWhatTookTheTime(t *testing.T) {
 		stopped    bool   // the warm-up's context ends before its start
 		says       string // what the failure says happened
 		marker     string // its marker field
+		rejects    string // what the failure must not say
 	}{
 		{name: "it reached its dispatch and held", mode: fpcalcWarmHeld, holds: true,
 			says: "its dispatch marker was present", marker: "present"},
 		{name: "it held before writing its marker", mode: fpcalcWarmUnreached, holds: true,
 			says: "its dispatch marker was absent when checked", marker: "absent when checked"},
 		{name: "it exited 1", mode: fpcalcWarmExit1, says: "exited 1", marker: "present"},
-		{name: "it exited 0", mode: fpcalcWarmExit0, says: "exited 0", marker: "present"},
+		{name: "it exited 0", mode: fpcalcWarmExit0, says: "exited 0", marker: "present", rejects: "Wait answered"},
 		{name: "it exited 2 without the marker", mode: fpcalcWarmUnmarked,
 			says: "exited 2 without the marker", marker: "absent when checked"},
 		{name: "it did not start", mode: fpcalcWarmAnswer, noPath: true,
@@ -140,6 +141,9 @@ func TestTheFpcalcWarmUpSaysWhatTookTheTime(t *testing.T) {
 				took = time.Since(began)
 			}
 			_, wait, _ := requireWarmFailure(t, err, took, w.bound, install, c.marker, c.says)
+			if c.rejects != "" {
+				rejectWarmClaims(t, err, c.rejects)
+			}
 			if c.holds && (!strings.Contains(err.Error(), errWarmCaseStopped.Error()) ||
 				!strings.Contains(err.Error(), "its kill request returned nil")) {
 				t.Errorf("the failure does not name its context's cause (%q) and its kill's nil: %v", errWarmCaseStopped, err)
@@ -186,16 +190,18 @@ func TestTheFpcalcWarmUpSaysWhatTookTheTime(t *testing.T) {
 		// exec answers this in place of an exit 0's nil only where its watcher
 		// runs Cancel between the child's exit and Wait collecting it, an order
 		// no seam outside os/exec can force, so the case gives the answer.
+		answer := fmt.Errorf("exec: canceling Cmd: %w", syscall.EINVAL)
 		w := fpcalcWarmUp{bound: warmCaseBound, env: warmModeEnv(fpcalcWarmExit0), install: install,
 			afterWait: func(_ *exec.Cmd, waitErr error) error {
 				if waitErr != nil {
 					t.Errorf("Wait answered %v for an exit 0", waitErr)
 				}
-				return fmt.Errorf("exec: canceling Cmd: %w", syscall.EINVAL)
+				return answer
 			}}
 		began := time.Now()
 		_, err := w.run(context.Background())
-		requireWarmFailure(t, err, time.Since(began), w.bound, install, warmMarkerPresent, "it exited 0, where the stand-in answers 2")
+		requireWarmFailure(t, err, time.Since(began), w.bound, install, warmMarkerPresent,
+			"it exited 0, where the stand-in answers 2; Wait answered: "+answer.Error())
 		rejectWarmClaims(t, err, "ended without an exit code")
 	})
 	t.Run("its marker check failed and the rest is said", func(t *testing.T) {
@@ -215,6 +221,16 @@ func TestTheFpcalcWarmUpSaysWhatTookTheTime(t *testing.T) {
 			"it exited 1, where the stand-in answers 2; its kill request found the process had already finished; "+
 				"its marker could not be checked: "+errCheck.Error()+", and its context had ended by the verdict ("+errWarmEndedAfterWait.Error()+")")
 		rejectWarmClaims(t, err, "absent when checked", "stopped", "still running")
+	})
+	t.Run("it exited 2 and its marker check failed", func(t *testing.T) {
+		errCheck := errors.New("the case's check of the marker failed")
+		w := fpcalcWarmUp{bound: warmCaseBound, env: warmModeEnv(fpcalcWarmAnswer), install: install,
+			statMarker: func(string) (os.FileInfo, error) { return nil, errCheck }}
+		began := time.Now()
+		_, err := w.run(context.Background())
+		requireWarmFailure(t, err, time.Since(began), w.bound, install, warmMarkerNotChecked,
+			"it exited 2; its marker could not be checked: "+errCheck.Error())
+		rejectWarmClaims(t, err, "with its marker", "without the marker", "absent when checked", "kill request", "context had ended")
 	})
 	t.Run("it answered 2 and its context ended before the verdict", func(t *testing.T) {
 		parent, stop := context.WithCancelCause(context.Background())
