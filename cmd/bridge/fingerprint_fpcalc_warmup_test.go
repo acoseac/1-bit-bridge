@@ -51,11 +51,16 @@ var warmReportRe = regexp.MustCompile(`(?s)^fpcalc stand-in warm-up \[elapsed (\
 // failure says what happened and names the elapsed time, its start and its
 // wait, the bound, whether the dispatch's marker was there and how long the
 // install took; the stand-in's answer passes, and the wrapper logs what a pass
-// took. One copy serves every case, and each case's bound is past a first
-// start, so none races one. A case that holds its stand-in ends the warm-up's
-// context itself, once the stand-in has said it holds, under a watchdog.
+// took. One copy serves every case, started once under a case's bound before
+// any of them, so no case, run alone or not, is its first start. A case that
+// holds its stand-in ends the warm-up's context itself, once the stand-in has
+// said it holds, under a watchdog.
 func TestTheFpcalcWarmUpSaysWhatTookTheTime(t *testing.T) {
 	install := installFpcalcStandIn(t, "", "")
+	setup := fpcalcWarmUp{bound: warmCaseBound, env: warmModeEnv(fpcalcWarmAnswer), install: install}
+	if _, err := setup.run(context.Background()); err != nil {
+		t.Fatalf("the stand-in's setup start: %v", err)
+	}
 	t.Run("the stand-in's answer passes", func(t *testing.T) {
 		w := fpcalcWarmUp{bound: fpcalcWarmBound, env: warmModeEnv(fpcalcWarmAnswer), install: install}
 		if _, err := w.run(context.Background()); err != nil {
@@ -109,7 +114,7 @@ func TestTheFpcalcWarmUpSaysWhatTookTheTime(t *testing.T) {
 		{name: "it could not write its marker", mode: fpcalcWarmMarkerFails,
 			says: "could not write its marker", marker: "absent when checked"},
 		{name: "its context ended before its start", mode: fpcalcWarmAnswer, stopped: true,
-			says: "did not start: context canceled", marker: "absent when checked"},
+			says: "did not start: context canceled (" + errWarmStoppedFirst.Error() + ")", marker: "absent when checked"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if c.noPath {

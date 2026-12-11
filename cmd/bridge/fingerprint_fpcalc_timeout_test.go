@@ -34,8 +34,9 @@ const (
 	fpcalcStandInHold = "FPCALC_STANDIN_HOLD"
 )
 
-// fpcalcWarmArg is the warm-up's one argument, a path no case of the
-// stand-in's answers but the warm-up's own.
+// fpcalcWarmArg is the warm-up's one argument. The stand-in's default case
+// answers 2 to it as to any path it does not know: the dispatch's marker is
+// what makes an exit 2 the warm-up's answer.
 const fpcalcWarmArg = "warm.flac"
 
 const (
@@ -66,10 +67,10 @@ const (
 	fpcalcWarmMarkerFails = "marker-fails" // its marker's write fails
 )
 
-// fpcalcWarmAnswerCode is the stand-in's answer to the warm-up, the exit of
-// a path no other case of its answers; fpcalcWarmMarkerUnwritten is its
-// exit where it could not write the dispatch's marker, its own outcome in
-// the warm-up's report.
+// fpcalcWarmAnswerCode is the stand-in's answer to the warm-up, an exit its
+// default case gives any path it does not know too, so the warm-up takes it
+// only with the dispatch's marker; fpcalcWarmMarkerUnwritten is its exit
+// where it could not write that marker, its own outcome in the report.
 const (
 	fpcalcWarmAnswerCode      = 2
 	fpcalcWarmMarkerUnwritten = 3
@@ -214,10 +215,10 @@ func TestAHungFpcalcDoesNotHoldTheSweep(t *testing.T) {
 	pidFile := filepath.Join(dir, "pid")
 	nextFile := filepath.Join(dir, "next-ran")
 	install := installFpcalcStandIn(t, pidFile, nextFile)
-	// The stand-in on Windows is a copy of this binary. Its first start can
-	// sit in CreateProcess while that new exe is scanned, longer than the
-	// budget below, so the hang case never reaches its pid write. This start
-	// pays that cost first.
+	// The stand-in on Windows is a copy of this binary. Its first start has
+	// been slow there (B349: the hang case once missed its pid write within
+	// the budget below), for a cause not established (fpcalcWarmBound), so
+	// this start pays for it first.
 	warmFpcalcStandIn(t, install)
 
 	const rel = "Album/hang.flac"
@@ -305,8 +306,8 @@ type warmReporter interface {
 	Logf(format string, args ...any)
 }
 
-// warmFpcalcStandIn starts the stand-in once and waits for it to exit, so a
-// copied executable's first-run scan is outside the per-file budget. The hang
+// warmFpcalcStandIn starts the stand-in once and waits for it to exit, so
+// whatever its first start costs is paid outside the per-file budget. The hang
 // case is the second start. Exit 2, its marker written, is the stand-in's
 // answer to the warm-up. It fails t with run's error, which says what the
 // start came to, and logs what a start that passed took (backlog B1049): `go
@@ -324,14 +325,13 @@ func warmFpcalcStandIn(t warmReporter, install time.Duration) {
 }
 
 // fpcalcWarmBound is how long the warm-up's start of the stand-in may take,
-// to its exit: 90 s, 20 s until backlog B1049. windows-latest failed the
-// warm-up at 20 s twice (gate runs 46003278454 and 48635217315), the first 52 s
-// into its test. There the stand-in is a new copy of a 97 MiB test binary,
-// which Windows scans as it first starts, and exec cannot end a start before
-// CreateProcess returns. The bound waits on the operating system before the
+// to its exit: 90 s, 20 s until backlog B1049. Two windows-latest warm-ups
+// ended with that 20 s passed (gate runs 46003278454 and 48635217315) while
+// the copy sat under paths the job's Defender exclusion list named, so what
+// held them is not established: 90 s is a margin over that deadline, not a
+// fix for a known cause. It waits on the operating system before the
 // per-file budget and the sweep's 15 s bound begin, and bounds nothing the
-// test asserts: a start that ends at it fails saying which side of its
-// dispatch it was on.
+// test asserts.
 const fpcalcWarmBound = 90 * time.Second
 
 // errWarmBoundPassed is the cause a warm-up's context ends with at its bound,
@@ -393,14 +393,15 @@ func warmModeEnv(mode string) []string {
 // answers, names the elapsed time with its start and its wait, the bound, the
 // marker and the install's time.
 func (w fpcalcWarmUp) run(parent context.Context) (report string, err error) {
-	ctx, cancel := context.WithTimeoutCause(parent, w.bound, errWarmBoundPassed)
-	defer cancel()
 	dir, err := os.MkdirTemp("", "fpcalc-warm-")
 	if err != nil {
 		report = w.report(0, 0, warmMarkerNotChecked)
 		return report, fmt.Errorf("fpcalc stand-in warm-up %s: its marker's directory could not be made: %v", report, err)
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
+	// The bound starts with the elapsed time, once the marker's directory is made.
+	ctx, cancel := context.WithTimeoutCause(parent, w.bound, errWarmBoundPassed)
+	defer cancel()
 	marker := filepath.Join(dir, "dispatched")
 	var stderr strings.Builder
 	var kill warmKill
