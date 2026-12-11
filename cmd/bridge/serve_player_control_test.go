@@ -1255,8 +1255,9 @@ func TestASwitchToTheBridgeAtAPositionOpensTheDACOnce(t *testing.T) {
 	}
 }
 
-// TestASwitchWhoseEntryIsRefusedAtItsStartSaysAnotherEntryPlays pins B1009's
-// answer of another entry's start: the start track refused at its Start (an
+// TestASwitchWhoseEntryIsRefusedAtItsStartSaysAnotherEntryPlays is a
+// preservation test of B1009's answer of another entry's start, which passes
+// before its round 2 as after it: the start track refused at its Start (an
 // *engine.Unplayable), the engine plays the next from its start, and the
 // switch is done, its record saying another_entry_plays.
 func TestASwitchWhoseEntryIsRefusedAtItsStartSaysAnotherEntryPlays(t *testing.T) {
@@ -1269,6 +1270,51 @@ func TestASwitchWhoseEntryIsRefusedAtItsStartSaysAnotherEntryPlays(t *testing.T)
 	}
 	if s := r.lastStart(); idOf(t, s.First.Ref.String()) != dlna.TrackID("", r.paths()[2]) || s.FromSeconds != 0 {
 		t.Errorf("the last Start was of %s at %d s; want the next track from its start", s.First.Ref, s.FromSeconds)
+	}
+}
+
+// TestTheSwitchsSeekIsDecidedByItsFinalCapture pins B1009's round 2: the
+// record's seek is decided by the capture that decides the switch's outcome,
+// so what another controller does once the play step has answered (the
+// beforeFinish seam) is what it reads: A out of range, then a Next to B,
+// which plays (B1: another_entry_plays, done); A's position undecided, the
+// stand-in reporting no Details before its Start answers, then A paused (B2:
+// seek_unavailable, changed); and, a preservation, no position, then a Next
+// (B3: none, done).
+func TestTheSwitchsSeekIsDecidedByItsFinalCapture(t *testing.T) {
+	next := func(e *engine.Engine) error { return e.Next(context.Background()) }
+	pause := func(e *engine.Engine) error { return e.Pause(context.Background()) }
+	for _, c := range []struct {
+		name     string
+		position int
+		details  bool
+		then     func(*engine.Engine) error
+		sel      int
+		state    engine.State
+		status   string
+		seek     string
+	}{
+		{"B1 out of range then another entry plays", 200, true, next, 1, engine.Playing, admin.PlayerOpDone, "another_entry_plays"},
+		{"B2 undecided then paused", 30, false, pause, 0, engine.Paused, admin.PlayerOpChanged, "seek_unavailable"},
+		{"B3 preservation no position then another entry plays", 0, true, next, 1, engine.Playing, admin.PlayerOpDone, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var r *ctlRig
+			r = newCtlRig(t, ctlOptions{seams: &controlSeams{beforeFinish: func(string) {
+				ids := r.eng.Snapshot().IDs()
+				err := c.then(r.eng)
+				if s := r.eng.Snapshot(); err != nil || s.Selected() != ids[c.sel] || s.State() != c.state {
+					t.Errorf("another controller's command answered %v, the engine %s on %d; want nil, %s on %d", err, s.State(), s.Selected(), c.state, ids[c.sel])
+				}
+			}}})
+			if !c.details {
+				r.standIn.details = nil
+			}
+			rec := wantRecord(t, c.name, r.replace(r.paths(), 0, c.position, true), c.status, "", "")
+			if rec.Seek != c.seek {
+				t.Errorf("seek %q, want %q", rec.Seek, c.seek)
+			}
+		})
 	}
 }
 

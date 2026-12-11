@@ -155,6 +155,9 @@ type controlSeams struct {
 	// awaitClosed runs on a switch-out's goroutine just before it waits for
 	// a closed engine's facts.
 	awaitClosed func()
+	// beforeFinish runs on a replace's goroutine once its play step has
+	// answered, before the capture that decides its outcome, with its kind.
+	beforeFinish func(kind string)
 	// Bounds in place of production's, where set.
 	handlerWait, barrier, releaseGap, publishWait time.Duration
 }
@@ -851,32 +854,33 @@ func statusOfErr(err error) string {
 // error its word, the record published under the next revision, which
 // answers.
 func (o *operation) finish(eval func(cap *capture) (status, word string)) {
-	o.settleOn(func(cap *capture) (bool, string, string) {
+	o.settleOn(func(cap *capture) (bool, string, string, string) {
 		status, word := eval(cap)
-		return true, status, word
+		return true, status, word, ""
 	})
 }
 
 // settleOn asks the publisher for a capture on which eval judges o's
-// outcome: final, o's record is set final within that capture and published
-// under the next revision, which answers o; not final (a barrier whose
+// outcome and a replace's seek (B1009): final, o's record is set final
+// within that capture, its seek with its status, and published under the
+// next revision, which answers o; not final (a barrier whose
 // answering capture found the bridge sounding again), the record stays
 // running and the capture is published all the same. A publisher that ended
 // before it published that capture (it stopped, or panicked between the
 // evaluation and the publication) is unavailable: o ends unknown, whatever
 // eval found, its silence and handover dropped, since no publication carries
 // them. It reports whether o ended.
-func (o *operation) settleOn(eval func(cap *capture) (final bool, status, word string)) bool {
+func (o *operation) settleOn(eval func(cap *capture) (final bool, status, word, seek string)) bool {
 	final := false
 	pub, published := o.c.pub.ask(context.Background(), askFinal, func(cap *capture) {
-		f, status, word := eval(cap)
+		f, status, word, seek := eval(cap)
 		if !f {
 			return
 		}
 		final = true
 		o.c.mu.Lock()
 		r := &o.r.rec
-		r.Status, r.Error = status, word
+		r.Status, r.Error, r.Seek = status, word, seek
 		r.Effect = o.effect()
 		o.r.final = true
 		o.c.mu.Unlock()
@@ -1663,26 +1667,28 @@ func (c *consoleControl) runReplace(o *operation, eng *engine.Engine, r admin.Pl
 		o.finishErr(err)
 		return
 	}
-	// The record says why the track plays from its start, where it does.
-	seek := string(why)
-	switch s := eng.Snapshot(); {
-	case r.Position > 0 && !entries[k].seekOK:
-		seek = "dsd_or_unknown_length"
-	case why == engine.ReasonSeekUnavailable && (s.Selected() != ids[k] || s.State() != engine.Playing):
-		seek = "another_entry_plays"
+	if s := c.seams; s != nil && s.beforeFinish != nil {
+		s.beforeFinish(opKindReplace)
 	}
-	if seek != "" {
-		o.set(func(rec *admin.PlayerRecord) { rec.Seek = seek })
-	}
-	o.finish(func(cap *capture) (string, string) {
-		s := cap.snap
+	// The record says why the track plays from its start, where it does,
+	// from the capture that decides the outcome (B1009).
+	o.settleOn(func(cap *capture) (bool, string, string, string) {
+		s, seek := cap.snap, string(why)
+		switch {
+		case r.Position <= 0:
+			seek = ""
+		case !entries[k].seekOK:
+			seek = "dsd_or_unknown_length"
+		case why != "" && s != nil && s.Selected() != ids[k] && slices.Contains(expect, s.Selected()) && s.State() == engine.Playing:
+			seek = "another_entry_plays"
+		}
 		if s == nil || !slices.Equal(s.IDs(), expect) {
-			return admin.PlayerOpChanged, ""
+			return true, admin.PlayerOpChanged, "", seek
 		}
 		if sel := s.Selected(); !slices.Contains(expect, sel) || s.State() != engine.Playing {
-			return admin.PlayerOpChanged, ""
+			return true, admin.PlayerOpChanged, "", seek
 		}
-		return admin.PlayerOpDone, ""
+		return true, admin.PlayerOpDone, "", seek
 	})
 }
 
@@ -1900,12 +1906,12 @@ func (c *consoleControl) runSwitchOut(o *operation, take bool) {
 			// own, never the one it observed (J1): a play another controller
 			// started in between makes this capture's not silent, and the
 			// barrier pauses again.
-			if o.settleOn(func(cap *capture) (bool, string, string) {
+			if o.settleOn(func(cap *capture) (bool, string, string, string) {
 				if !silentOf(cap) {
-					return false, "", ""
+					return false, "", "", ""
 				}
 				c.handOver(o, cap, take, playing)
-				return true, admin.PlayerOpDone, ""
+				return true, admin.PlayerOpDone, "", ""
 			}) {
 				return
 			}
