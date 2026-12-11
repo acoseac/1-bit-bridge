@@ -61,5 +61,16 @@ func TestNoPointerTakesAScrubFromItsOwner(t *testing.T) { barScenario(t, 5) }
 // tap's and jumps nothing, while one past the second or after a keydown
 // jumps; a tap on the short window's empty cell or on an empty letter jumps
 // nothing, nor does the click each is handed, and a key's click after them
-// jumps.
-func TestAScrubsLiftOwesItsClickASecondAtMost(t *testing.T) { barScenario(t, 5) }
+// jumps. A scrub no other pointer went down beside, its own record taking
+// its lift's deadline, owes its click that second and no more; a touch held
+// on an empty letter keeps its record through a keydown and a key's click,
+// and a second touch's takes no deadline from the owner's lift: the click
+// each is then handed jumps nothing.
+func TestAScrubsLiftOwesItsClickASecondAtMost(t *testing.T) { barScenario(t, 10) }
+
+// TestTheOwnersPointerDownAgainEndsItsScrubFirst: the scrub's owner down
+// again, its end never delivered, ends its scrub as a lift would before it
+// takes the entry: on an empty letter the callout hides and the lift is heard
+// once, A the only jump, and its lift then adds nothing; down on M, then on
+// Z, the lift is heard between their jumps.
+func TestTheOwnersPointerDownAgainEndsItsScrubFirst(t *testing.T) { barScenario(t, 3) }

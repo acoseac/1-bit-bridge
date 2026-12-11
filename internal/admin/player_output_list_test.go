@@ -566,12 +566,22 @@ func TestARapidScrubAppendsOnlyTheLastJumpsRows(t *testing.T) { listScenario(t, 
 // height is its own again.
 func TestAHeldFingerReadsTheRailWhereItsJumpFoundIt(t *testing.T) { listScenario(t, 3) }
 
+// TestAHeldFingerKeepsTheJumpsHeightUntilItsLift: over sixty albums, Z's two a
+// row shorter than the window, a finger down on Z keeps the jump's height once
+// its rows land, the rail where the jump found it, so a move where it went
+// down asks for nothing (not E); the lift lets the height go, and a lift before
+// a letter's rows land leaves it until they do; a filter's commit lets a
+// landed jump's height go at once, and keeps one whose rows are to come.
+func TestAHeldFingerKeepsTheJumpsHeightUntilItsLift(t *testing.T) { listScenario(t, 6) }
+
 // TestAScrubWritesItsPlaceOnceAtItsLift: a drag across every live letter,
 // each one's rows in before the next move, writes no place until its lift,
 // which writes Z's; a lift before Z's rows land writes nothing then and Z's
 // place once they do; a key's jump and a mouse's write theirs as their rows
-// land; and a lift once the list's route has moved on writes nothing.
-func TestAScrubWritesItsPlaceOnceAtItsLift(t *testing.T) { listScenario(t, 6) }
+// land, and so do a key's jump and Back to the top made while a finger holds
+// the rail, whose lift then writes nothing; and a lift once the list's route
+// has moved on writes nothing.
+func TestAScrubWritesItsPlaceOnceAtItsLift(t *testing.T) { listScenario(t, 8) }
 
 // TestAFrameQueuedBeforeABoostAppendsNothing: through app.js's own boost
 // router, a jump's frame holding the rest of its page and an operator page
@@ -596,8 +606,9 @@ func TestTheFavoritesFrameQueuedBeforeABoostAppendsNothing(t *testing.T) {
 }
 
 // TestTheOldRailTakesNoScrubWhileAFiltersRowsAreHeld: a finger on the rail
-// while a filter commits, its rows held: the finger's next move asks for
-// nothing and ends the callout, and a new finger on the old rail is not taken
-// (no request, no callout, no capture); the filtered list then stands under
-// a rail of its own.
-func TestTheOldRailTakesNoScrubWhileAFiltersRowsAreHeld(t *testing.T) { listScenario(t, 5) }
+// while a filter commits, its rows held: the commit ends the scrub at once,
+// the callout hidden and the finger's capture released, the finger's next
+// move asks for nothing, and a new finger on the old rail is not taken (no
+// request, no callout, no capture); the filtered list then stands under a
+// rail of its own.
+func TestTheOldRailTakesNoScrubWhileAFiltersRowsAreHeld(t *testing.T) { listScenario(t, 6) }
