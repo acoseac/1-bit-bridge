@@ -12,8 +12,8 @@ While an adopted native sink b's paused writer had panicked and its close was st
 
 ### C to F (B1333; 136e3ff6, green over the base's production code and at the fix, 20 of 20 under -race)
 - C: `a_writer_panic_and_a_close_panic_before_the_decision`. The writer and its close both panic, so both match `ErrPanicked`: the Play's answer must hold each one's own `*alsapcm.Error` (`errors.Is` with each pointer) and each operation's words once. C injected an ordinary close failure and C2 a close panic alone, so neither told `cleanedLocked`'s pointer from the sentinel.
-- D: `a_play_while_the_decision_is_held` wants an activation of b, and b's deciding step before the first. The delete and the re-plan keep `decidedFirst` as a check that a discarded b never activates.
-- E: `TestEveryNativeStreamLiteralSetsItsStep`, untagged, parses the package's non-test files and fails on a `nativeStream` literal that is empty, positional or keyed without `step`, since `activate` and `resume` call it unguarded, and on a package with none.
+- D: `a_play_while_the_decision_is_held` wants an activation of b, and b's deciding step before the first. The delete and the re-plan keep `decidedFirst`. `decidedFirst` does not stop a discarded b from stepping after its deciding step. Since round 2, `closedOnly` requires no step.
+- E: `TestEveryNativeStreamLiteralSetsItsStep`, untagged, parses the package's non-test files and fails on a `nativeStream` literal that is empty, positional or keyed without `step`, since `activate` and `resume` call it unguarded, and on a package with none. Until round 2 the guard missed elided element literals, `step: nil`, `new` and a bare `var`.
 - F: the release leaf and the judgment-wait leaf each read b's bytes once after the waiting record, which the Resume writes before its sink call, so with the Resume's wait removed that read raced the prefill. `a_release_while_a_play_waits_on_the_decision` now runs in a synctest bubble and, once the Play is seen waiting, wants b with no step and no byte while the bubble is quiescent. The judgment-wait leaf is unchanged.
 
 ### Controls (overlays of the committed files but K-E1's file; predicted in writing before the first run; the tree clean after each)
@@ -32,7 +32,7 @@ qualificationVersion 71: `sink_dsd_writer.go` and `sink_dsd_panic_test.go` are u
 The merge's record, `ops/engineering-log/2026-12/2026-12-10-b1233-pr1-round-4--fix-b1233-pr1-decision-before-play.md`, gives its gates as run on the merge commit ("On `a5b93309`, all pass", its line 18). `git show --stat 5642f0b0` shows the merged head adding that record alone, 18 lines, so its citation guard, `make docs-check` and `git diff --check` ran on a tree without it. This PR's runs of `TestEveryCitedTestNameExists`, `make docs-check` and `git diff --check` cover a tree that holds it.
 
 ### Left open
-- B's case cannot tell the panic published first, its cleanup after, from one hold: the log line comes before both either way. One hold is the fix by construction.
+- B's case reads both results at the held log line, so it fails only where one result is published before the log and the other after. Two holds on the same side of the log line pass, in either order, just as one hold does. One hold is correct by construction, not because this case proves it.
 - No test reaches `unpausedLocked`'s or `pausedLocked`'s answer with a recorded cause: they take the same `faultErrLocked`.
 - Faults whose words come from `releaseErr` (answered first), a revocation's reason, `faulted`, a decode failure or the converter's join window (`convert.go`) carry no typed cause.
 - B1233 PR 2's items stand as the player history lists them.
