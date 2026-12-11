@@ -325,7 +325,7 @@ let pendingScroll = false;
 const codeScrolls = [];
 const isList = (n) => n.isConnected && (n.classList.contains("grid") || n.classList.contains("rows")) && !!n.closest("#player-view");
 const listEl = () => doc?.getElementById("player-view")?.querySelectorAll(".grid, .rows").find(isList) || null;
-const listHeight = (c) => Math.max(Math.ceil(c.children.length / layout.cols) * layout.rowH, parseFloat(c.style.minHeight) || 0);
+const listHeight = (c) => Math.max(Math.min(Math.ceil(c.children.length / layout.cols) * layout.rowH, parseFloat(c.style.maxHeight) || Infinity), parseFloat(c.style.minHeight) || 0);
 const top = (c) => layout.listTop;
 const docHeight = () => { const c = listEl(); return c ? layout.listTop + listHeight(c) + layout.tail : layout.pageH; };
 const maxScroll = () => Math.max(0, docHeight() - layout.innerHeight);
@@ -2066,11 +2066,13 @@ S.TestAHeldFingerKeepsTheJumpsHeightUntilItsLift = async () => {
   const point = { clientX: Z.box().left + 10, clientY: Z.box().top + 9 };
   const touch = (n, type, id, o = {}) => n.fire(type, { pointerType: "touch", pointerId: id, isPrimary: true, ...o });
   const pin = () => listEl().style.minHeight;
+  const css = (k) => listEl().style[k] || "", PIN = ["minHeight", "maxHeight", "overflow", "alignContent"];
   const from = log.length;
   touch(Z, "pointerdown", 1, point);
   await settle();
   check("(a) a finger down on Z, its two rows in: the jump's height kept, the rail where the jump found it",
     titleOf(rows()[0]).startsWith("Z") && !!pin() && lower() === 0, [titleOf(rows()[0]), pin(), lower()]);
+  const aligned = css("alignContent");
   touch(rail, "pointermove", 1, point);
   await settle();
   check("(b) a move where the finger went down asks for no second offset, the callout still Z",
@@ -2087,6 +2089,37 @@ S.TestAHeldFingerKeepsTheJumpsHeightUntilItsLift = async () => {
   await settle();
   check("(d) a lift before M's rows land: the height kept until they land, then let go",
     !!atLift && titleOf(rows()[0]).startsWith("M") && !pin(), [atLift, titleOf(rows()[0]), pin()]);
+  check("(g) the pin aligns the list's rows to its start while it holds, and that goes with it", aligned === "start" && !css("alignContent"), [aligned, css("alignContent")]);
+  // A finger down on E while Z's one row stands, the rail 87px lower; E's rows are taller than the window.
+  touch(Z, "pointerdown", 5, point);
+  await settle();
+  touch(rail, "pointerup", 5, point);
+  const low = lower(), E = railEntry("E"), pE = { clientX: E.box().left + 10, clientY: E.box().top + 9 }, fromE = log.length;
+  const releaseE = hold("/api/player/albums", (q) => q.get("offset") === String(firstAt("E")));
+  touch(E, "pointerdown", 6, pE);
+  await settle();
+  releaseE();
+  await settle();
+  check("(h) E's rows in under that finger, taller than the window uncapped: the rail where the jump found it, the pin fixed, its overflow clipped",
+    low === 87 && titleOf(rows()[0]).startsWith("E") && Math.ceil(rows().length / layout.cols) * layout.rowH > layout.innerHeight
+      && lower() === 87 && !!pin() && css("overflow") === "clip", [low, titleOf(rows()[0]), rows().length, lower(), pin(), css("maxHeight"), css("overflow")]);
+  touch(rail, "pointermove", 6, pE);
+  await settle();
+  check("(i) a move where that finger went down asks for no second offset, the callout still E",
+    same(offsetsAsked(fromE), [firstAt("E")]) && callout.textContent === "E", [offsetsAsked(fromE), callout.textContent]);
+  touch(rail, "pointerup", 6, pE);
+  check("(j) its lift lets the whole pin go, the rail back up", !PIN.some(css) && lower() === 0, [...PIN.map(css), lower()]);
+  E.fire("click", { detail: 0 }); // E's rows again, by a key with no finger down: the list taller than the window
+  await settle();
+  const tall = lower();
+  touch(railEntry("M"), "pointerdown", 7);
+  await settle();
+  railEntry("Z").fire("click", { detail: 0 });
+  await settle();
+  check("(k) a key's jump to Z while a finger holds M, Z's rows in: the height kept, the rail where it stood",
+    tall === 0 && titleOf(rows()[0]).startsWith("Z") && !!pin() && lower() === 0, [tall, titleOf(rows()[0]), pin(), lower()]);
+  touch(rail, "pointerup", 7);
+  check("(l) M's lift lets the whole pin go", !PIN.some(css) && lower() === 87, [...PIN.map(css), lower()]);
   // A filter committed while a finger holds the rail, its rows held: the
   // list it replaces, and what is pinned on it at the commit.
   const commit = async (words) => {
@@ -2166,10 +2199,11 @@ S.TestAScrubWritesItsPlaceOnceAtItsLift = async () => {
   w = H.replaces;
   railEntry("Z").fire("click", { detail: 0 });
   await settle();
+  const atZ = H.replaces - w;
   finger("pointerup", "M", 7);
   await settle();
-  check("a key's jump to Z while a finger holds M: one write, Z's, the lift's none", H.replaces - w === 1 && placeStart() === firstAt("Z"),
-    [H.replaces - w, placeStart()]);
+  check("a key's jump to Z while a finger holds M: one write as its rows land, Z's, the lift's none", atZ === 1 && H.replaces - w === 1 && placeStart() === firstAt("Z"),
+    [atZ, H.replaces - w, placeStart()]);
   finger("pointerdown", "M", 8);
   await settle();
   w = H.replaces;

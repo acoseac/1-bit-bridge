@@ -1687,16 +1687,26 @@ async function renderPagedList(view, ctx, opts) {
     const drawn = commits;
     return (...a) => { if (drawn === commits) fn(...a); };
   };
-  // A finger holds the rail: its jumps write no place as they land, and keep
-  // the list's height once their rows are in (`landed`); its lift lets the
-  // height go and writes the place of the scrub's last jump while that jump's
-  // load is the latest (`heldGen`), once its rows stand (B1021), where a drag
-  // across the rail wrote one a letter, past WebKit's rate of history writes.
-  // A key's jump, a mouse's and Back to the top write theirs as they land.
+  // A finger holds the rail (`holding`, from its scrub's first jump to its
+  // lift, a filter's commit or a repaint): every jump meanwhile, a key's, a
+  // mouse's and Back to the top's too, fixes the list's height (`pin`) until
+  // that lift, once the last jump's rows are in (`landed`), so the rail stays
+  // where the jump found it whether the rows that land are shorter or taller.
+  // The scrub's own jumps (`held`) write no place as they land; its lift
+  // writes the place of its last jump while that jump's load is the latest
+  // (`heldGen`), once its rows stand (B1021), where a drag across the rail
+  // wrote one a letter, past WebKit's rate of history writes. A key's jump, a
+  // mouse's and Back to the top write theirs as they land.
   let held = false;
+  let holding = false;
   let heldGen = 0;
   let landed = true;
   let rail = null; // the rail paint drew, whose scrub a filter's commit ends
+  // A jump's hold on the list's height: a minimum, the rows aligned to its
+  // start (a grid stretches its rows to fill one), and while a finger holds,
+  // a maximum, the rows past it clipped; let go whole.
+  const pin = (h) => Object.assign(container.style, { minHeight: h, alignContent: "start", maxHeight: holding ? h : "", overflow: holding ? "clip" : "" });
+  const unpin = () => { if (container) Object.assign(container.style, { minHeight: "", maxHeight: "", overflow: "", alignContent: "" }); };
   const pinned = () => parseFloat(getComputedStyle(container).scrollMarginTop) || 0;
   const countText = () => (label ? `${plural(total, countNoun)} in ${label}` : plural(total, countNoun));
   const stopPaging = () => {
@@ -1708,7 +1718,7 @@ async function renderPagedList(view, ctx, opts) {
     if (atOnce) for (const i of items) container.appendChild(make(i));
     else chunkAppend(container, items, make, listGen);
     landed = true;
-    if (!held) container.style.minHeight = "";
+    if (!holding) unpin();
   };
   // A place's row: by its id where the window holds it and the catalog was
   // rebuilt since it was measured, or the list is whole (whose window an
@@ -1755,13 +1765,13 @@ async function renderPagedList(view, ctx, opts) {
     // The rail takes no scrub once a filter has committed (its rows still to
     // come), whose commit ends one at once, or once the route has moved on,
     // which ends one at its next move.
-    held = false;
+    held = holding = false;
     const drawn = commits;
-    rail = indexRail(r.buckets, whileDrawn((b, scrub) => { held = !!scrub; void load(b.offset, null, "jump"); if (scrub) heldGen = renderGen; }), r.rail, {
+    rail = indexRail(r.buckets, whileDrawn((b, scrub) => { held = !!scrub; if (scrub) holding = true; void load(b.offset, null, "jump"); if (scrub) heldGen = renderGen; }), r.rail, {
       live: () => drawn === commits && !gone(),
       lift: whileDrawn(() => {
-        held = false;
-        if (landed && container) container.style.minHeight = "";
+        held = holding = false;
+        if (landed) unpin();
         if (!gone() && heldGen === renderGen) ctx.savePlace?.();
       }),
     });
@@ -1794,10 +1804,11 @@ async function renderPagedList(view, ctx, opts) {
     ids = [];
     if (mode === "jump" && container) {
       // Its height kept until its rows land and, while a finger holds the
-      // rail, until its lift: emptied, the list shortened the page, and a
-      // short window's sticky rail stood 87px lower under a finger held on
-      // it, which then read the letter above.
-      container.style.minHeight = `${container.getBoundingClientRect().height}px`;
+      // rail, fixed until its lift: emptied, the list shortened the page, and
+      // a short window's sticky rail stood 87px lower under a finger held on
+      // it, which then read the letter above; rows taller than the window,
+      // landing under it, moved the rail back up as far.
+      pin(`${container.getBoundingClientRect().height}px`);
       landed = false;
       clear(container);
     } else container = null;
@@ -1908,8 +1919,8 @@ async function renderPagedList(view, ctx, opts) {
     // The old rail's scrub ends now, and a jump's height with it once its
     // rows are in; one whose rows are still to come keeps it.
     rail?.retire();
-    held = false;
-    if (landed && container) container.style.minHeight = "";
+    held = holding = false;
+    if (landed) unpin();
     const out = banner?.querySelector?.(".scope-clear");
     if (out) {
       const all = new URL(u);

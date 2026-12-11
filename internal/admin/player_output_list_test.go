@@ -562,17 +562,23 @@ func TestARapidScrubAppendsOnlyTheLastJumpsRows(t *testing.T) { listScenario(t, 
 // rail in seven columns that stand 87px lower while the list is shorter than
 // the window, a finger down on M and, M's rows held, moved where it went
 // down: the jump kept the list's height, so the move asks for nothing (not
-// F, above M), the callout still says M, and once M's rows land the list's
-// height is its own again.
+// F, above M), the callout still says M, and once M's rows land and the
+// finger lifts the list's height is its own again.
 func TestAHeldFingerReadsTheRailWhereItsJumpFoundIt(t *testing.T) { listScenario(t, 3) }
 
 // TestAHeldFingerKeepsTheJumpsHeightUntilItsLift: over sixty albums, Z's two a
 // row shorter than the window, a finger down on Z keeps the jump's height once
 // its rows land, the rail where the jump found it, so a move where it went
 // down asks for nothing (not E); the lift lets the height go, and a lift before
-// a letter's rows land leaves it until they do; a filter's commit lets a
-// landed jump's height go at once, and keeps one whose rows are to come.
-func TestAHeldFingerKeepsTheJumpsHeightUntilItsLift(t *testing.T) { listScenario(t, 6) }
+// a letter's rows land leaves it until they do; the pin aligns the rows to the
+// list's start, and that goes with it. With Z's one row standing, the rail
+// 87px lower, a finger down on E, whose rows are taller than the window, keeps
+// the list's height fixed as they land, its overflow clipped, so the rail
+// stays where the jump found it and a move where the finger went down asks for
+// nothing (not Z); a key's jump to Z while a finger holds M keeps the height
+// until that finger lifts; a filter's commit lets a landed jump's height go at
+// once, and keeps one whose rows are to come.
+func TestAHeldFingerKeepsTheJumpsHeightUntilItsLift(t *testing.T) { listScenario(t, 12) }
 
 // TestAScrubWritesItsPlaceOnceAtItsLift: a drag across every live letter,
 // each one's rows in before the next move, writes no place until its lift,
