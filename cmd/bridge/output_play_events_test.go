@@ -275,8 +275,8 @@ func (r *interfaceResolver) methods(path, name string, seen map[string]bool) ([]
 
 // instantiation is why, the reason the type an instantiation names could not
 // be read, after what (a declaration's key and the word that joins it) and e
-// as written, when e, its parentheses taken off, is an instantiation; why
-// alone otherwise, or when why is "".
+// as types.ExprString prints it, field tags dropped, when e, its parentheses
+// taken off, is an instantiation; why alone otherwise, or when why is "".
 func instantiation(what string, e ast.Expr, why string) string {
 	switch ast.Unparen(e).(type) {
 	case *ast.IndexExpr, *ast.IndexListExpr:
@@ -344,8 +344,8 @@ func receiverName(e ast.Expr) string {
 //   name standing (silent);
 // - an assertion parenthesized, composite, through an alias type or a generic
 //   helper: readEngineAssertions reads a direct selector alone (silent);
-// - playTee taking no engine.NativeLifecycle: no backend interface is read
-//   (silent).
+// - playTee taking no engine.NativeLifecycle: the census reads that
+//   interface, and nothing checks that playTee implements it (silent).
 
 // readEngineEventsCensus is the census of the engine package in dir: its
 // files read as parseGoDir reads them, a package they import as go/build
@@ -813,7 +813,8 @@ func TestOutputPlaysEventWrapperForwardsEveryEngineCapability(t *testing.T) {
 // or two read as the type they name, embedded or declared; an embedded type
 // term makes a constraint, as a ~T term or a union does; an embedded interface
 // literal stays unread; and a reason met through an instantiation names the
-// outer declaration and the instantiation as written before the reason whole.
+// outer declaration and the instantiation, as types.ExprString prints it,
+// field tags dropped, before the reason whole.
 func TestTheCensusResolverReadsEachShapeAndNamesWhatItCannot(t *testing.T) {
 	const readable = "type G[T any] interface{ M() }\n"
 	const unreadable = "type G[T any] interface{ interface{ M() } }\n"
