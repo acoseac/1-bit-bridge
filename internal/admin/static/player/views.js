@@ -441,7 +441,9 @@ function select(name, value, options) {
 // edition keeps its words, and says its SACD image's tracks are left alone as
 // it says its routed ones are. Its request is the album's (trashing), so a
 // pick, which only moves the button, and a redraw, which builds another, show
-// it alike: Deleting… while it is out, then its answer.
+// it alike: Deleting… while it is out, then its answer, where the Delete was
+// made for the files asked, in any order (madeFor, sameFiles); one made for
+// other files then reads Delete…, live.
 function deleteButton(id, tracks, label, editions, gen) {
   const all = (tracks || []).filter((t) => t?.path);
   const routed = all.filter((t) => t.routed).length;
@@ -457,7 +459,7 @@ function deleteButton(id, tracks, label, editions, gen) {
   const images = named.length ? 0 : all.filter((t) => imageOf(t.path)).length;
   const out = trashing.get(id);
   if (out?.said) trashing.delete(id);
-  const same = out && out.paths.length === paths.length && out.paths.every((p, i) => p === paths[i]);
+  const same = out && sameFiles(out.paths, paths);
   const words = !out ? "" : !out.said ? "Deleting…" : same ? out.said : "";
 
   const btn = el("button", {
@@ -486,6 +488,7 @@ function deleteButton(id, tracks, label, editions, gen) {
       },
     },
   });
+  madeFor.set(btn, paths);
   if (words) setDisabled(btn, true);
   return btn;
 }
@@ -493,14 +496,24 @@ function deleteButton(id, tracks, label, editions, gen) {
 // An album's Delete request (B1023), by album id: the paths it asked, the
 // render of its album shown now (at, which each render of the album takes at
 // its start), and once answered with that render's Delete not built yet, what
-// the answer said (said), for that Delete; a later render lets it go.
+// the answer said (said), for that Delete; a later render lets it go. Beside
+// it, the paths each Delete was made for, by its button (madeFor).
 const trashing = new Map();
+const madeFor = new WeakMap();
+
+// sameFiles: two path lists name the same files, in any order.
+function sameFiles(a, b) {
+  const s = new Set(a);
+  return s.size === new Set(b).size && b.every((p) => s.has(p));
+}
 
 /**
  * trashAlbum sends album id's Delete and takes its answer holding no node: the
  * answer goes on the album's Delete shown when it lands, else to the Delete
- * the album's render shown then builds, else nowhere; a refusal gives the
- * Delete shown back and is said wherever the reader is, as it always was.
+ * the album's render shown then builds, else nowhere, and only on a Delete
+ * made for the files asked, compared as a set: a Delete shown that was made
+ * for other files is given back. A refusal gives the Delete shown back and is
+ * said wherever the reader is, as it always was.
  */
 async function trashAlbum(id, paths, gen) {
   const out = { paths, at: gen() };
@@ -527,8 +540,11 @@ async function trashAlbum(id, paths, gen) {
       btn.textContent = "Delete…";
     }
     alert(err?.message ? err.message : String(err));
-  } else if (btn) {
+  } else if (btn && sameFiles(madeFor.get(btn), paths)) {
     btn.textContent = said;
+  } else if (btn) {
+    setDisabled(btn, false);
+    btn.textContent = "Delete…";
   }
 }
 

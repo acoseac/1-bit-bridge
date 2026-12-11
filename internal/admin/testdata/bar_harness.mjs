@@ -7641,6 +7641,40 @@ S.TestAnAlbumsDeleteKeepsItsRequestThroughARedraw = async () => {
   await settle();
   check("an answer kept for a redraw whose files are not the ones asked: the Delete it builds is a fresh one",
     JSON.stringify(deleteState(view)) === '["Delete…"]' && sent.length === 4, [deleteState(view), sent.length]);
+  // A fresh Delete over the three editions pressed, then a redraw over rows
+  // while its request is out, its settings held while the answer lands where
+  // waits says so: the fresh Delete, and the Delete shown once both are in.
+  const across = async (rows, waits) => {
+    albums.set("redraw", threeEditions(WAYS));
+    await rerender();
+    const fresh = JSON.stringify(deleteState(view));
+    held = gate();
+    deleteOf(view)?.click();
+    await settle();
+    if (waits) hold = gate();
+    albums.set("redraw", rows);
+    await rerender();
+    held.open();
+    await settle();
+    hold?.open();
+    hold = null;
+    await settle();
+    return [fresh, JSON.stringify(deleteState(view))];
+  };
+  const shows = (got, want) => got[0] === '["Delete…"]' && got[1] === want;
+  const reversed = threeEditions(WAYS).reverse();
+  const swapped = threeEditions(WAYS).map((t) => (t.path === edHi(13).path ? { ...t, path: "Lib/Hi/Album [24-192]/13 Last Train (2).flac" } : t));
+  let got = await across(threeEditions(WAYS).filter((t) => !t.path.startsWith("Lib/CD/")), false);
+  check("(c1) a redraw with other files while it is out: once the answer lands, its Delete reads Delete… and is live", shows(got, '["Delete…"]'), got);
+  got = await across(reversed, true);
+  check("(c2) the same files in reverse order, its settings held while the answer lands: the Delete it builds says the answer, disabled",
+    shows(got, '["30 moved to trash (disabled)"]'), got);
+  got = await across(reversed, false);
+  check("(c3) the same files in reverse order while it is out: the answer is said on its Delete, disabled", shows(got, '["30 moved to trash (disabled)"]'), got);
+  got = await across(swapped, false);
+  check("(c4) as many files, one local path replaced, while it is out: once the answer lands, its Delete reads Delete… and is live", shows(got, '["Delete…"]'), got);
+  got = await across(swapped, true);
+  check("(c5) the same, its settings held while the answer lands: the Delete it builds reads Delete… and is live", shows(got, '["Delete…"]'), got);
 };
 
 S.TestAnAlbumsDeleteAnswerIsSaidOnTheDeleteShown = async () => {
