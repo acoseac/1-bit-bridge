@@ -215,10 +215,10 @@ func TestAHungFpcalcDoesNotHoldTheSweep(t *testing.T) {
 	pidFile := filepath.Join(dir, "pid")
 	nextFile := filepath.Join(dir, "next-ran")
 	install := installFpcalcStandIn(t, pidFile, nextFile)
-	// The stand-in on Windows is a copy of this binary. Its first start has
-	// been slow there (B349: the hang case once missed its pid write within
-	// the budget below), for a cause not established (fpcalcWarmBound), so
-	// this start pays for it first.
+	// The stand-in on Windows is a copy of this binary, whose first start
+	// there, the hang case's before this warm-up, once wrote no pid within the
+	// budget below (backlog B349), for a cause not established
+	// (fpcalcWarmBound). This start comes first.
 	warmFpcalcStandIn(t, install)
 
 	const rel = "Album/hang.flac"
@@ -326,10 +326,10 @@ func warmFpcalcStandIn(t warmReporter, install time.Duration) {
 
 // fpcalcWarmBound is how long the warm-up's start of the stand-in may take,
 // to its exit: 90 s, 20 s until backlog B1049. Two windows-latest warm-ups
-// ended with that 20 s passed (gate runs 46003278454 and 48635217315) while
-// the copy sat under paths the job's Defender exclusion list named, so what
-// held them is not established: 90 s is a margin over that deadline, not a
-// fix for a known cause. It waits on the operating system before the
+// ended with that 20 s passed (gate runs 46003278454 and 48635217315), in the
+// later one with the copy under paths its job's Defender exclusion list named.
+// What held them is not established: 90 s is a margin over that deadline, not
+// a fix for a known cause. It waits on the operating system before the
 // per-file budget and the sweep's 15 s bound begin, and bounds nothing the
 // test asserts.
 const fpcalcWarmBound = 90 * time.Second
