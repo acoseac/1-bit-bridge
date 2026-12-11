@@ -226,7 +226,7 @@ func TestARevisionIsAssignedOnlyToTheCaptureItNames(t *testing.T) {
 // a switch-out's final record: the first publish once the newest operation's
 // record, a switch-out's, is final, the seam coming after the evaluation that
 // set it so. With panics it panics there instead, the publisher ending
-// between the evaluation and the publication.
+// between the evaluation and the publication. A replace's with a seek word is held so too (B1009).
 type finalHold struct {
 	c       atomic.Pointer[consoleControl]
 	armed   atomic.Bool
@@ -248,7 +248,7 @@ func (h *finalHold) seam() {
 	}
 	c.mu.Lock()
 	n := len(c.recent)
-	final := n > 0 && c.recent[n-1].final && c.recent[n-1].rec.Kind == opKindSwitchOut
+	final := n > 0 && c.recent[n-1].final && (c.recent[n-1].rec.Kind == opKindSwitchOut || c.recent[n-1].rec.Seek != "")
 	c.mu.Unlock()
 	if !final || !h.armed.CompareAndSwap(true, false) {
 		return
@@ -460,6 +460,34 @@ func TestASwitchOutThePublisherNeverPublishedIsUnknown(t *testing.T) {
 			t.Fatal("the publisher still runs: the panic did not end it")
 		}
 	})
+}
+
+// TestASwitchsSeekWordIsReadOnlyWithItsPublication pins B1009's seek word with its publication (J1):
+// a replace at 200 s of a 180 s track reads running with none past the read's wait, done with
+// seek_out_of_range once published, and unknown with none where the publisher ended before it.
+func TestASwitchsSeekWordIsReadOnlyWithItsPublication(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		panics, atWait bool
+		status, seek   string
+	}{
+		{"held past the read's wait", false, false, admin.PlayerOpRunning, ""},
+		{"made while the read waits", false, true, admin.PlayerOpDone, "seek_out_of_range"},
+		{"the publisher ended before it", true, false, admin.PlayerOpUnknown, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFinalHold(tc.panics)
+			r := h.rig(t, &controlSeams{handlerWait: 200 * time.Millisecond, publishWait: 300 * time.Millisecond})
+			if tc.atWait {
+				r.c.seams.awaitPublication = func(string) { h.letGo() }
+			}
+			a := r.replace(r.paths(), 0, 200, true)
+			h.wait(t)
+			if wantCarried(t, tc.name, a, tc.status); a.Record.Seek != tc.seek {
+				t.Errorf("seek %q, want %q", a.Record.Seek, tc.seek)
+			}
+		})
+	}
 }
 
 // TestTheAnchorKeepsItsIDAndTimeThroughChangesThatMoveNoPosition pins §4.4:

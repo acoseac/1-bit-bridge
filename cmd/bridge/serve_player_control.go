@@ -870,7 +870,7 @@ func (o *operation) finish(eval func(cap *capture) (status, word string)) {
 // running and the capture is published all the same. A publisher that ended
 // before it published that capture (it stopped, or panicked between the
 // evaluation and the publication) is unavailable: o ends unknown, whatever
-// eval found, its silence and handover dropped, since no publication carries
+// eval found, its silence, handover and seek dropped, since no publication carries
 // them. It reports whether o ended.
 func (o *operation) settleOn(eval func(cap *capture) (final bool, status, word, seek string)) bool {
 	final := false
@@ -891,7 +891,7 @@ func (o *operation) settleOn(eval func(cap *capture) (final bool, status, word, 
 		final = true
 		o.c.mu.Lock()
 		r := &o.r.rec
-		r.Status, r.Error, r.Silence, r.Handover = admin.PlayerOpUnknown, "", 0, nil
+		r.Status, r.Error, r.Silence, r.Handover, r.Seek = admin.PlayerOpUnknown, "", 0, nil, ""
 		r.Effect = o.effect()
 		o.r.final = true
 		o.c.mu.Unlock()
@@ -1020,7 +1020,7 @@ func (c *consoleControl) published(r *opRecord) (rec admin.PlayerRecord, settled
 		}
 		t.Stop()
 		if !signalled(o.done) {
-			rec.Status, rec.Error, rec.Silence, rec.Handover = admin.PlayerOpRunning, "", 0, nil
+			rec.Status, rec.Error, rec.Silence, rec.Handover, rec.Seek = admin.PlayerOpRunning, "", 0, nil, ""
 			return rec, false
 		}
 	}
