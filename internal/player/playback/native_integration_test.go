@@ -5497,6 +5497,8 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 					t.Fatalf("the Play past b's decision: the fault %+v, the backend's Resume answered %v; want that fault's words, selected by the reporter %v", f, answered, tick)
 				}
 				r.gReport.Load().open()
+				// Left open in ops/History-rules-player.md: a paused writer's failure whose close is in flight at
+				// the decision is answered without ErrReleaseUnconfirmed. That item's fix inverts this check on purpose.
 				if !errors.As(err, &got) || got != pe || errors.Is(err, engine.ErrReleaseUnconfirmed) || signalled(b.Done()) {
 					t.Fatalf("the Play, b's close parked: %v; want the panic's own error (%p, got %p), no engine.ErrReleaseUnconfirmed, b's close still parked", err, pe, got)
 				}
