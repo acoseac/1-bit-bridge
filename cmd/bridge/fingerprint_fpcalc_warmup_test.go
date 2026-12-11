@@ -1,0 +1,224 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/acoustid"
+)
+
+const (
+	// warmCaseBound is the bound a case gives its warm-up: past any first
+	// start of a fresh copy, so no case races one.
+	warmCaseBound = 3 * time.Minute
+	// warmCaseWatchdog is how long a holding case waits for its stand-in to
+	// hold, and then for its warm-up to return once the case stops it:
+	// below warmCaseBound, so the case, never the bound, ends a hold.
+	warmCaseWatchdog = 2 * time.Minute
+)
+
+// errWarmCaseStopped is the cause a holding case ends its warm-up's context
+// with, once its stand-in holds.
+var errWarmCaseStopped = errors.New("the case stopped it once it held")
+
+// warmReportRe reads a warm-up's report: the elapsed time with its start and
+// its wait, the bound, the marker and the install, then what happened.
+var warmReportRe = regexp.MustCompile(`(?s)^fpcalc stand-in warm-up \[elapsed (\S+) \(start (\S+), wait (\S+)\), ` +
+	`bound (\S+), marker (present|absent when checked|not checked), install (\S+)\]: (.*)$`)
+
+// TestTheFpcalcWarmUpSaysWhatTookTheTime starts the stand-in as
+// TestAHungFpcalcDoesNotHoldTheSweep's warm-up does, once for each way a
+// start can end (backlog B1049). windows-latest failed that warm-up twice as
+// "did not start: exit status 1": the warm-up read any expired context so, and
+// exit 1 is what TerminateProcess leaves, whatever held the start. Each
+// failure says what happened and names the elapsed time, its start and its
+// wait, the bound, whether the dispatch's marker was there and how long the
+// install took; the stand-in's answer passes. One copy serves every case, and
+// each case's bound is past a first start, so none races one. A case that
+// holds its stand-in ends the warm-up's context itself, once the stand-in has
+// said it holds, under a watchdog.
+func TestTheFpcalcWarmUpSaysWhatTookTheTime(t *testing.T) {
+	install := installFpcalcStandIn(t, "", "")
+	t.Run("the stand-in's answer passes", func(t *testing.T) {
+		w := fpcalcWarmUp{bound: fpcalcWarmBound, env: warmModeEnv(fpcalcWarmAnswer), install: install}
+		if _, err := w.run(context.Background()); err != nil {
+			t.Fatalf("the warm-up of the stand-in's answer failed: %v", err)
+		}
+	})
+	for _, c := range []struct {
+		name, mode string
+		holds      bool   // the stand-in holds until the case stops it
+		noPath     bool   // PATH names nothing, so the start fails
+		says       string // what the failure says happened
+		marker     string // its marker field
+	}{
+		{name: "it reached its dispatch and held", mode: fpcalcWarmHeld, holds: true,
+			says: "reached its dispatch and was still running", marker: "present"},
+		{name: "it held before its dispatch", mode: fpcalcWarmUnreached, holds: true,
+			says: "had not reached its dispatch", marker: "absent when checked"},
+		{name: "it exited 1", mode: fpcalcWarmExit1, says: "exited 1", marker: "present"},
+		{name: "it exited 0", mode: fpcalcWarmExit0, says: "exited 0", marker: "present"},
+		{name: "it exited 2 without the marker", mode: fpcalcWarmUnmarked,
+			says: "exited 2 without the marker", marker: "absent when checked"},
+		{name: "it did not start", mode: fpcalcWarmAnswer, noPath: true,
+			says: "did not start", marker: "absent when checked"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.noPath {
+				t.Setenv("PATH", "")
+			}
+			w := fpcalcWarmUp{bound: warmCaseBound, env: warmModeEnv(c.mode), install: install}
+			var took time.Duration
+			var err error
+			if c.holds {
+				ready := filepath.Join(t.TempDir(), "ready")
+				w.env = append(w.env, fpcalcStandInReady+"="+ready)
+				took, err = runHeldWarmUp(t, w, ready)
+			} else {
+				began := time.Now()
+				_, err = w.run(context.Background())
+				took = time.Since(began)
+			}
+			requireWarmFailure(t, err, took, w.bound, install, c.marker, c.says)
+			if c.holds && !strings.Contains(err.Error(), errWarmCaseStopped.Error()) {
+				t.Errorf("the failure does not name what stopped the warm-up (%q): %v", errWarmCaseStopped, err)
+			}
+		})
+	}
+	t.Run("Compute's runs never answer as the warm-up", func(t *testing.T) {
+		dir := t.TempDir()
+		marker, ready := filepath.Join(dir, "marker"), filepath.Join(dir, "ready")
+		// Inherited, as a sweep's child inherits this process's environment:
+		// the warm-up hands them to its own command alone, and a start that is
+		// not the warm-up's must take nothing from them. A run that took the
+		// mode would exit 0 with no output, which Compute reads as no JSON.
+		t.Setenv(fpcalcStandInWarm, fpcalcWarmExit0)
+		t.Setenv(fpcalcStandInMarker, marker)
+		t.Setenv(fpcalcStandInReady, ready)
+		for _, name := range []string{fpcalcWarmArg, "next.flac", "track.flac"} {
+			abs := filepath.Join(dir, name)
+			if err := os.WriteFile(abs, []byte(name), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), warmCaseBound)
+			fp, err := acoustid.Compute(ctx, abs, time.Second)
+			cancel()
+			switch {
+			case name == "next.flac":
+				if err != nil || fp.Value != "AAAA" {
+					t.Errorf("Compute of %s = %+v, %v; want the stand-in's next.flac fingerprint", name, fp, err)
+				}
+			case err == nil || !strings.Contains(err.Error(), "unexpected path"):
+				t.Errorf("Compute of %s: %v; want the stand-in's refusal of a path it does not know", name, err)
+			}
+		}
+		for _, f := range []string{marker, ready} {
+			if _, err := os.Stat(f); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a run that is not the warm-up's wrote %s: %v", filepath.Base(f), err)
+			}
+		}
+	})
+}
+
+// runHeldWarmUp runs w on a goroutine of its own, waits until its stand-in
+// holds (it writes ready) and then ends the warm-up's context with
+// errWarmCaseStopped: the case decides when the context ends, after the
+// stand-in's start, so no hold races a first start. It answers how long the
+// run took and its error.
+func runHeldWarmUp(t *testing.T, w fpcalcWarmUp, ready string) (time.Duration, error) {
+	t.Helper()
+	parent, stop := context.WithCancelCause(context.Background())
+	exited := make(chan struct{})
+	var took time.Duration
+	var err error
+	began := time.Now()
+	go func() {
+		defer close(exited)
+		_, err = w.run(parent)
+		took = time.Since(began)
+	}()
+	drainLoopOnCleanup(t, func() { stop(errWarmCaseStopped) }, exited, "a held warm-up")
+	if !awaitWarmHold(t, ready, exited) {
+		t.Fatalf("the warm-up returned before its stand-in held: %v", err)
+	}
+	stop(errWarmCaseStopped)
+	select {
+	case <-exited:
+	case <-time.After(warmCaseWatchdog):
+		t.Fatalf("the warm-up did not return within %v of the case stopping it", warmCaseWatchdog)
+	}
+	return took, err
+}
+
+// awaitWarmHold waits until the stand-in a holding case runs has written
+// ready, and answers false at once where the warm-up returns first. It fails
+// the case at warmCaseWatchdog.
+func awaitWarmHold(t *testing.T, ready string, exited <-chan struct{}) bool {
+	t.Helper()
+	watchdog := time.NewTimer(warmCaseWatchdog)
+	defer watchdog.Stop()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			return true
+		}
+		select {
+		case <-exited:
+			return false
+		case <-watchdog.C:
+			t.Fatalf("the stand-in did not hold within %v", warmCaseWatchdog)
+		case <-tick.C:
+		}
+	}
+}
+
+// requireWarmFailure asserts that err is a warm-up's failure that says what
+// happened and carries the four fields: the elapsed time (its start and its
+// wait making it up, the whole within took, what the case measured around the
+// run), the bound, the marker and the install. Each is its own assertion.
+func requireWarmFailure(t *testing.T, err error, took, bound, install time.Duration, marker, says string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("the warm-up passed; want a failure saying %q", says)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, says) {
+		t.Errorf("the failure does not say %q: %s", says, msg)
+	}
+	m := warmReportRe.FindStringSubmatch(msg)
+	if m == nil {
+		t.Fatalf("the failure carries none of the warm-up's four fields (elapsed, bound, marker, install): %s", msg)
+	}
+	field := func(i int, name string) time.Duration {
+		d, perr := time.ParseDuration(m[i])
+		if perr != nil {
+			t.Fatalf("its %s %q is no duration: %s", name, m[i], msg)
+		}
+		return d
+	}
+	// The report rounds each duration to the millisecond.
+	const rounding = time.Millisecond
+	elapsed, start, wait := field(1, "elapsed time"), field(2, "start"), field(3, "wait")
+	if elapsed < 0 || elapsed > took+rounding {
+		t.Errorf("elapsed %v is not within the %v the case measured around the run: %s", elapsed, took, msg)
+	}
+	if gap := start + wait - elapsed; gap < -2*rounding || gap > 2*rounding {
+		t.Errorf("start %v and wait %v do not make up elapsed %v: %s", start, wait, elapsed, msg)
+	}
+	if got := field(4, "bound"); got != bound {
+		t.Errorf("bound %v, want the %v the case gave: %s", got, bound, msg)
+	}
+	if m[5] != marker {
+		t.Errorf("marker %q, want %q: %s", m[5], marker, msg)
+	}
+	if got := field(6, "install"); got < install-rounding || got > install+rounding {
+		t.Errorf("install %v, want the %v the install took: %s", got, install, msg)
+	}
+}

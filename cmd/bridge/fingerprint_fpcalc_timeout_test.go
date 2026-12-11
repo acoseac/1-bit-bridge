@@ -33,6 +33,47 @@ const (
 	fpcalcStandInHold = "FPCALC_STANDIN_HOLD"
 )
 
+// fpcalcWarmArg is the warm-up's one argument, a path no case of the
+// stand-in's answers but the warm-up's own.
+const fpcalcWarmArg = "warm.flac"
+
+const (
+	// fpcalcStandInWarm selects the stand-in's answer to the warm-up, one
+	// of the fpcalcWarm modes. The warm-up's command carries it in its own
+	// Env, never through t.Setenv, which would hand it to the sweep's
+	// hang.flac and next.flac children too, and the stand-in reads it only
+	// for the warm-up's exact invocation (fpcalcWarmMode).
+	fpcalcStandInWarm = "FPCALC_STANDIN_WARM"
+	// fpcalcStandInMarker names the file the stand-in writes once it
+	// reaches its dispatch for the warm-up, in the warm-up's Env alone.
+	fpcalcStandInMarker = "FPCALC_STANDIN_WARM_MARKER"
+	// fpcalcStandInReady names the file a holding mode writes once it
+	// holds: a case's signal that its stand-in is past its start.
+	fpcalcStandInReady = "FPCALC_STANDIN_WARM_READY"
+)
+
+// fpcalcWarmAnswer is the warm-up's own mode, the stand-in's answer, exit
+// 2; the other modes are the cases TestTheFpcalcWarmUpSaysWhatTookTheTime
+// tells apart.
+const (
+	fpcalcWarmAnswer    = "answer"
+	fpcalcWarmUnreached = "unreached" // holds before the dispatch
+	fpcalcWarmHeld      = "held"      // reaches the dispatch, then holds
+	fpcalcWarmExit1     = "exit-1"
+	fpcalcWarmExit0     = "exit-0"
+	fpcalcWarmUnmarked  = "unmarked" // exits 2 without the marker
+)
+
+// fpcalcWarmCaseBroken is the stand-in's exit where a case's own fixture
+// failed: a mode it does not know, a ready file it could not write, or a
+// hold nothing stopped.
+const fpcalcWarmCaseBroken = 4
+
+// fpcalcWarmHoldMax is how long a holding mode holds when nothing stops it:
+// past every bound a case gives its warm-up, so a case always stops it
+// first, and still an end of its own once its test binary is gone.
+const fpcalcWarmHoldMax = 10 * time.Minute
+
 const (
 	// fpcalcLookupSeconds is the length of the tracks `bridge fingerprint`'s
 	// runs fingerprint, and of what the stand-in decodes from them.
@@ -53,8 +94,12 @@ const (
 // B617): -version answers the probe, lookup-1.flac prints a fingerprint the
 // gate takes for a track of fpcalcLookupSeconds at once, and lookup-2.flac
 // prints the same after fpcalcStandInHold (lookupHold), unless the run
-// kills it first.
+// kills it first. The warm-up's own invocation, and it alone, is answered
+// by its mode first (runFpcalcWarmUp).
 func runFpcalcStandIn() int {
+	if mode, ok := fpcalcWarmMode(); ok {
+		return runFpcalcWarmUp(mode)
+	}
 	path := ""
 	if len(os.Args) > 0 {
 		path = os.Args[len(os.Args)-1]
@@ -106,15 +151,21 @@ func runFpcalcStandIn() int {
 // package's race binary took 1.036 s, and 0.033 s with the sleep off
 // (backlog B617, round 5). The stand-in runs with it off; a race report
 // still prints as the race is found.
-func installFpcalcStandIn(t *testing.T, pidFile, nextFile string) {
+//
+// It answers how long the install took, a copy of the whole binary on
+// Windows, which the warm-up's report names (backlog B1049).
+func installFpcalcStandIn(t *testing.T, pidFile, nextFile string) time.Duration {
 	t.Helper()
 	bin := t.TempDir()
+	began := time.Now()
 	standintest.Install(t, bin, "fpcalc")
+	install := time.Since(began)
 	t.Setenv("PATH", bin)
 	t.Setenv(fpcalcStandInEnv, "1")
 	t.Setenv(fpcalcStandInPID, pidFile)
 	t.Setenv(fpcalcStandInNext, nextFile)
 	t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
+	return install
 }
 
 // TestFpcalcBudgetDefaultsToTenMinutes pins the production bound. A test
@@ -151,12 +202,12 @@ func TestAHungFpcalcDoesNotHoldTheSweep(t *testing.T) {
 	}
 	pidFile := filepath.Join(dir, "pid")
 	nextFile := filepath.Join(dir, "next-ran")
-	installFpcalcStandIn(t, pidFile, nextFile)
+	install := installFpcalcStandIn(t, pidFile, nextFile)
 	// The stand-in on Windows is a copy of this binary. Its first start can
 	// sit in CreateProcess while that new exe is scanned, longer than the
 	// budget below, so the hang case never reaches its pid write. This start
 	// pays that cost first.
-	warmFpcalcStandIn(t)
+	warmFpcalcStandIn(t, install)
 
 	const rel = "Album/hang.flac"
 	hangKey := acoustid.Key{Path: rel, Size: 1, MTimeNS: 1}
@@ -239,19 +290,98 @@ func assertHungFpcalcOutcome(t *testing.T, rec *loggingtest.Recorder, s *fingerp
 // copied executable's first-run scan is outside the per-file budget. The hang
 // case is the second start. Exit 2 is the stand-in's answer for a path that
 // is neither the hang file nor the next file.
-func warmFpcalcStandIn(t *testing.T) {
+func warmFpcalcStandIn(t *testing.T, install time.Duration) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	w := fpcalcWarmUp{bound: fpcalcWarmBound, env: warmModeEnv(fpcalcWarmAnswer), install: install}
+	if _, err := w.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fpcalcWarmBound is how long the warm-up's start of the stand-in may take,
+// to its exit.
+const fpcalcWarmBound = 20 * time.Second
+
+// fpcalcWarmUp is one start of the stand-in as `fpcalc warm.flac`, the
+// warm-up's one invocation. Its caller gives the bound, the mode and the
+// install's time; the argument is always fpcalcWarmArg.
+type fpcalcWarmUp struct {
+	// bound is how long the start may take, to the stand-in's exit.
+	bound time.Duration
+	// env is added to the warm-up's command alone: fpcalcStandInWarm's
+	// mode (warmModeEnv), and fpcalcStandInReady's file where a case holds
+	// the stand-in.
+	env []string
+	// install is how long installFpcalcStandIn took.
+	install time.Duration
+}
+
+// warmModeEnv is the warm-up's environment entry for mode.
+func warmModeEnv(mode string) []string {
+	return []string{fpcalcStandInWarm + "=" + mode}
+}
+
+// run starts the stand-in once and waits for it to exit, under its bound and
+// parent. Its error, which its caller fails on, says what went wrong; its
+// report says what the start took.
+func (w fpcalcWarmUp) run(parent context.Context) (report string, err error) {
+	ctx, cancel := context.WithTimeout(parent, w.bound)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "fpcalc", "warm.flac")
-	err := cmd.Run()
+	cmd := exec.CommandContext(ctx, "fpcalc", fpcalcWarmArg)
+	cmd.Env = append(os.Environ(), w.env...)
+	err = cmd.Run()
 	if ctx.Err() != nil {
-		t.Fatalf("fpcalc stand-in did not start: %v", err)
+		return "", fmt.Errorf("fpcalc stand-in did not start: %v", err)
 	}
 	var exitErr *exec.ExitError
 	if err != nil && !errors.As(err, &exitErr) {
-		t.Fatalf("fpcalc stand-in: %v", err)
+		return "", fmt.Errorf("fpcalc stand-in: %v", err)
 	}
+	return "", nil
+}
+
+// fpcalcWarmMode answers the warm-up's mode, and whether this start is the
+// warm-up's: exactly one argument, fpcalcWarmArg, with fpcalcStandInWarm
+// set. acoustid.Compute passes `-json -length <n>` and the library path, and
+// its child inherits the environment, so no run of the sweep or of `bridge
+// fingerprint` is the warm-up's, whatever it inherits.
+func fpcalcWarmMode() (string, bool) {
+	if len(os.Args) != 2 || os.Args[1] != fpcalcWarmArg {
+		return "", false
+	}
+	return os.LookupEnv(fpcalcStandInWarm)
+}
+
+// runFpcalcWarmUp answers the warm-up by its mode: the stand-in's answer, a
+// hold, or another exit.
+func runFpcalcWarmUp(mode string) int {
+	switch mode {
+	case fpcalcWarmAnswer, fpcalcWarmUnmarked:
+		return 2
+	case fpcalcWarmUnreached, fpcalcWarmHeld:
+		return holdFpcalcWarmUp()
+	case fpcalcWarmExit1:
+		return 1
+	case fpcalcWarmExit0:
+		return 0
+	}
+	fmt.Fprintf(os.Stderr, "fpcalc stand-in: no warm-up mode %q\n", mode)
+	return fpcalcWarmCaseBroken
+}
+
+// holdFpcalcWarmUp holds the stand-in until the warm-up stops it, once it has
+// written fpcalcStandInReady's file. It sleeps, which arms a timer, as the
+// hang case does, and ends by itself after fpcalcWarmHoldMax.
+func holdFpcalcWarmUp() int {
+	if ready := os.Getenv(fpcalcStandInReady); ready != "" {
+		if err := os.WriteFile(ready, []byte("held"), 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, "fpcalc stand-in: the hold's ready file:", err)
+			return fpcalcWarmCaseBroken
+		}
+	}
+	time.Sleep(fpcalcWarmHoldMax)
+	fmt.Fprintln(os.Stderr, "fpcalc stand-in: nothing stopped the hold")
+	return fpcalcWarmCaseBroken
 }
 
 // hungSweepReturnedEarly reports a sweep that came back while the per-file
