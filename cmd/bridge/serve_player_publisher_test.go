@@ -463,8 +463,9 @@ func TestASwitchOutThePublisherNeverPublishedIsUnknown(t *testing.T) {
 }
 
 // TestASwitchsSeekWordIsReadOnlyWithItsPublication pins B1009's seek word with its publication (J1):
-// a replace at 200 s of a 180 s track reads running with none past the read's wait, done with
-// seek_out_of_range once published, and unknown with none where the publisher ended before it.
+// a replace at 200 s of a 180 s track, its handler's wait past the test's and its final publication
+// held, read by a retry of it: running with none past the retry's wait, done with seek_out_of_range
+// made while it waits; where the publisher ended before it, its own answer unknown with none.
 func TestASwitchsSeekWordIsReadOnlyWithItsPublication(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -477,15 +478,37 @@ func TestASwitchsSeekWordIsReadOnlyWithItsPublication(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newFinalHold(tc.panics)
-			r := h.rig(t, &controlSeams{handlerWait: 200 * time.Millisecond, publishWait: 300 * time.Millisecond})
+			wait := 300 * time.Millisecond
+			if tc.atWait {
+				wait = 20 * time.Second
+			}
+			r := h.rig(t, &controlSeams{handlerWait: 20 * time.Second, publishWait: wait})
 			if tc.atWait {
 				r.c.seams.awaitPublication = func(string) { h.letGo() }
 			}
-			a := r.replace(r.paths(), 0, 200, true)
+			rp := admin.PlayerReplace{Op: r.op(), Digest: r.digest(), At: r.gen(), Tracks: r.paths(), Position: 200, Play: true}
+			first := make(chan admin.PlayerAnswer, 1)
+			go func() { first <- r.c.Replace(context.Background(), rp) }()
 			h.wait(t)
+			var a admin.PlayerAnswer
+			if tc.panics {
+				a = <-first // given once its operation has ended
+			} else {
+				a = r.c.Replace(context.Background(), rp) // the retry, the publication still held
+			}
 			if wantCarried(t, tc.name, a, tc.status); a.Record.Seek != tc.seek {
 				t.Errorf("seek %q, want %q", a.Record.Seek, tc.seek)
 			}
+			if tc.panics {
+				select {
+				case <-r.c.pub.done:
+				default:
+					t.Fatal("the publisher still runs: the panic did not end it")
+				}
+				return
+			}
+			h.letGo()
+			wantCarried(t, "the replace", <-first, admin.PlayerOpDone)
 		})
 	}
 }
