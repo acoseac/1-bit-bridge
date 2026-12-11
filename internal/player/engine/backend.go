@@ -69,6 +69,11 @@ type StartRequest struct {
 	// Seek marks a seek's continuation (B1275): the kind and rate of the content
 	// the seek was computed for, what From counts in; zero for any other start.
 	Seek SeekMark
+	// FromSeconds is a play's position in whole seconds (PlayIDAt, B1009), set
+	// only with From 0 and a zero Seek: the backend positions PCM at the frame
+	// StartFrame gives on the Details it reports of First, and starts anything
+	// else from its start.
+	FromSeconds int64
 	// Events is where the session's events go.
 	Events Events
 	// Released is closed by the engine in the step that releases the session

@@ -1280,8 +1280,10 @@ export function createOutput(env) {
   function seekWord(seek) {
     return {
       dsd_or_unknown_length: "The track plays from its start: a move to the bridge's player keeps no position within DSD, or the track's length is not known",
-      another_entry_plays: "The track plays from its start: another entry played before the seek",
-      the_state_kept_changing: "The track plays from its start: the player kept changing",
+      another_entry_plays: "Another entry is playing: the track did not start at its position",
+      seek_unavailable: "The track plays from its start: the bridge's player could not take the position",
+      seek_out_of_range: "The track plays from its start: the position is at or past the track's end, or its length is not known",
+      seek_unsupported: "The track plays from its start: the bridge's player keeps no position within DSD",
     }[seek] || `The track plays from its start (${seek})`;
   }
 

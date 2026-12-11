@@ -33,6 +33,7 @@ type owner struct {
 	// the seek made, and while the transport is paused at it with no session
 	// (seek.go). The session started at the target takes it.
 	seek        *seekTarget
+	at          *startAt               // a play's position no session plays yet (PlayIDAt, seek.go)
 	sess        *session               // the session starting, live or releasing
 	sessions    map[SessionID]*session // every session whose release is not yet acknowledged
 	unconfirmed *ReleaseInfo
@@ -106,6 +107,8 @@ type waiter struct {
 	carried bool
 	decided bool
 	err     error
+	at      Reason // the reason its session decided a play at a position with (B1009)
+	atSet   bool   // whether its session decided it
 }
 
 // shutdownPhase is how far shutdown has got.
@@ -287,6 +290,7 @@ func (e *Engine) abandon() {
 func (e *Engine) advance() {
 	e.drainParked()
 	e.settleSeek()
+	e.settleAt()
 	e.settleWaiters()
 	e.publishIfDirty()
 	if e.o.closing {
@@ -701,7 +705,8 @@ func (e *Engine) condsHold(conds []Cond) bool {
 
 // settleWaiters answers the waiters once no start and no release is under
 // way. A play command with no outcome recorded answers nil only while the
-// session started for it plays.
+// session started for it plays; a play at a position that answers nil gives
+// the reason its session decided, or seek_unavailable where none did (B1009).
 func (e *Engine) settleWaiters() {
 	o := &e.o
 	if len(o.waiters) == 0 || e.busy() {
@@ -718,7 +723,11 @@ func (e *Engine) settleWaiters() {
 				err = refuse(w.c.op.String(), ReasonSuperseded, "playback did not begin")
 			}
 		}
-		e.answer(w.c, reply{err: waited(err)})
+		r := reply{err: waited(err), at: w.at}
+		if err == nil && w.c.op == opPlayID && w.c.seconds > 0 && !w.atSet {
+			r.at = ReasonSeekUnavailable
+		}
+		e.answer(w.c, r)
 	}
 	o.waiters = nil
 }

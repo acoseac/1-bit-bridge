@@ -488,6 +488,23 @@ func (e *Engine) PlayID(ctx context.Context, id uint32, conds ...Cond) error {
 	return e.do(&command{op: opPlayID, ctx: ctx, conds: conds, id: id}).err
 }
 
+// PlayIDAt plays entry id from seconds after its start (B1009): PlayID's rule,
+// with a position the session started at that entry takes, From 0 and no mark
+// (StartRequest.FromSeconds), so the device opens once, at it; 0 seconds is
+// PlayID. With a nil error the reason says where the session it answers for
+// started: "" at the position; or from the track's start, for StartFrame's
+// reason (seek_unsupported, seek_out_of_range) where the content does not take
+// the position, and for seek_unavailable where that session did not start
+// this entry at these seconds, or no Details came before its Start answered.
+// Negative seconds are refused with ReasonSeekOutOfRange, changing nothing.
+func (e *Engine) PlayIDAt(ctx context.Context, id uint32, seconds int64, conds ...Cond) (Reason, error) {
+	r := e.do(&command{op: opPlayID, ctx: ctx, conds: conds, id: id, seconds: seconds})
+	if r.err != nil {
+		return "", r.err
+	}
+	return r.at, nil
+}
+
 // PlayIndex plays the entry at index, looked up by the owner as it plays
 // it (5a's SeekIndex).
 func (e *Engine) PlayIndex(ctx context.Context, index int, conds ...Cond) error {
@@ -899,7 +916,7 @@ type command struct {
 	reason  string
 	want    Generation
 	// seconds is a seek's value: from the track's start, or signed, from its
-	// position.
+	// position; and a play's position, from the track's start (PlayIDAt).
 	seconds int64
 	// config is the lease a configuration reservation's release lets go.
 	config ConfigLease
@@ -931,6 +948,7 @@ type reply struct {
 	hold    Hold
 	expires time.Time
 	config  ConfigLease
+	at      Reason // a play at a position's reason (PlayIDAt)
 }
 
 // do hands c to the owner (send) and waits for its reply. A context that has

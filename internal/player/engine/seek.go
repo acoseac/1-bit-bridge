@@ -188,17 +188,50 @@ func seekFrame(relative bool, seconds, pos int64, rate int) (int64, bool) {
 	return max(pos+d, 0), true
 }
 
+// startAt is a play's position (PlayIDAt, B1009): its entry and seconds,
+// pending while no session plays it (owner.at), and then the record of the
+// session that took it, with that session's first occurrence (session.at).
+type startAt struct {
+	entry   uint32
+	seconds int64
+	occ     OccurrenceID
+}
+
+// StartFrame is the frame a play at a position starts content d at (B1009),
+// the engine's and the backend's one arithmetic, on the Details the backend
+// reports of it: seconds times the rate from the start (seekFrame), for PCM
+// of known length and rate, before its end; 0 seconds is any content's start.
+// Otherwise the content plays from its start, for the reason: DSD, native or
+// converted, ReasonSeekUnsupported; a length or a rate not known, a frame at
+// or past the end, or one the arithmetic cannot hold, ReasonSeekOutOfRange.
+func StartFrame(seconds int64, d Details) (int64, Reason) {
+	if seconds == 0 {
+		return 0, ""
+	}
+	if KindOf(d) != KindPCM {
+		return 0, ReasonSeekUnsupported
+	}
+	frame, ok := seekFrame(false, seconds, 0, d.RateHz)
+	if d.Frames <= 0 || d.RateHz <= 0 || !ok || frame >= d.Frames {
+		return 0, ReasonSeekOutOfRange
+	}
+	return frame, ""
+}
+
 // seekPending reports whether a seek's target is still to be played by a
-// session to come: the release the seek made is under way, to play or pause
-// at it, or the transport is paused at it with no session; and its entry is
-// still the queue's and selected, with no maintenance and no shutdown. Any
-// other step (a Stop, a stopping report of the output, a deletion of its
-// entry, a DeleteAll, a release past its deadline, maintenance, the shutdown)
-// leaves it with nothing to play.
-func (e *Engine) seekPending() bool {
+// session to come (pendingAt).
+func (e *Engine) seekPending() bool { return e.o.seek != nil && e.pendingAt(e.o.seek.entry) }
+
+// pendingAt reports whether a seek's target, or a play's position (B1009), at
+// entry is still to be played by a session to come: the release it waits for
+// is under way, to play or pause at it, or the transport is paused at it with
+// no session; and its entry is still the queue's and selected, with no
+// maintenance and no shutdown. Any other step (a Stop, a stopping report of
+// the output, a deletion of its entry, a DeleteAll, a release past its
+// deadline, maintenance, the shutdown) leaves it with nothing to play.
+func (e *Engine) pendingAt(entry uint32) bool {
 	o := &e.o
-	sk := o.seek
-	if sk == nil || o.maint != nil || o.closing || o.selected != sk.entry || !o.q.has(sk.entry) {
+	if o.maint != nil || o.closing || o.selected != entry || !o.q.has(entry) {
 		return false
 	}
 	switch o.state {
@@ -215,6 +248,14 @@ func (e *Engine) seekPending() bool {
 func (e *Engine) settleSeek() {
 	if e.o.seek != nil && !e.seekPending() {
 		e.dropSeek()
+	}
+}
+
+// settleAt drops, after every step, a play's position nothing is to play any
+// more: pendingAt, asked for its entry (B1009).
+func (e *Engine) settleAt() {
+	if at := e.o.at; at != nil && !e.pendingAt(at.entry) {
+		e.o.at = nil
 	}
 }
 

@@ -36,8 +36,10 @@ import (
 // engine's queue as every OpenHome controller does: a replace is a DeleteAll
 // and its inserts, the first step conditioned on the tab's generation and the
 // later ones not, the queue's IDs compared after each step, and the last
-// admitted command wins. It adds no engine command and keeps no queue of its
-// own: the engine stays the one owner of the queue and the state.
+// admitted command wins. It adds no engine command but PlayIDAt (B1009),
+// which a replace that plays sends for a position on an entry of PCM of known
+// length, plain PlayID otherwise, and keeps no queue of its own: the engine
+// stays the one owner of the queue and the state.
 //
 // Every command is an operation, named by its tab, its count in that tab and
 // the epoch it was sent in, run one at a time in the order of arrival: one
@@ -55,7 +57,7 @@ import (
 // for the publication of a record it found final (the publisher makes it in
 // the step that set the record final), the barrier's bound, the margin a
 // replace without play waits for a release past the engine's own deadline,
-// the seek's tries, and the window's reach before the start track.
+// and the window's reach before the start track.
 const (
 	controlRecordTabs  = 64
 	controlMarkTabs    = 4096
@@ -63,7 +65,6 @@ const (
 	controlPublishWait = time.Second
 	controlBarrier     = 10 * time.Second
 	controlReleaseGap  = 500 * time.Millisecond
-	controlSeekTries   = 3
 	controlBarrierTry  = 3
 	controlWindowAhead = 100
 	controlStopBound   = 2 * time.Second
@@ -156,6 +157,9 @@ type controlSeams struct {
 	// awaitClosed runs on a switch-out's goroutine just before it waits for
 	// a closed engine's facts.
 	awaitClosed func()
+	// beforeFinish runs on a replace's goroutine once its play step has
+	// answered, before the capture that decides its outcome, with its kind.
+	beforeFinish func(kind string)
 	// Bounds in place of production's, where set.
 	handlerWait, barrier, releaseGap, publishWait time.Duration
 }
@@ -852,32 +856,33 @@ func statusOfErr(err error) string {
 // error its word, the record published under the next revision, which
 // answers.
 func (o *operation) finish(eval func(cap *capture) (status, word string)) {
-	o.settleOn(func(cap *capture) (bool, string, string) {
+	o.settleOn(func(cap *capture) (bool, string, string, string) {
 		status, word := eval(cap)
-		return true, status, word
+		return true, status, word, ""
 	})
 }
 
 // settleOn asks the publisher for a capture on which eval judges o's
-// outcome: final, o's record is set final within that capture and published
-// under the next revision, which answers o; not final (a barrier whose
+// outcome and a replace's seek (B1009): final, o's record is set final
+// within that capture, its seek with its status, and published under the
+// next revision, which answers o; not final (a barrier whose
 // answering capture found the bridge sounding again), the record stays
 // running and the capture is published all the same. A publisher that ended
 // before it published that capture (it stopped, or panicked between the
 // evaluation and the publication) is unavailable: o ends unknown, whatever
-// eval found, its silence and handover dropped, since no publication carries
+// eval found, its silence, handover and seek dropped, since no publication carries
 // them. It reports whether o ended.
-func (o *operation) settleOn(eval func(cap *capture) (final bool, status, word string)) bool {
+func (o *operation) settleOn(eval func(cap *capture) (final bool, status, word, seek string)) bool {
 	final := false
 	pub, published := o.c.pub.ask(context.Background(), askFinal, func(cap *capture) {
-		f, status, word := eval(cap)
+		f, status, word, seek := eval(cap)
 		if !f {
 			return
 		}
 		final = true
 		o.c.mu.Lock()
 		r := &o.r.rec
-		r.Status, r.Error = status, word
+		r.Status, r.Error, r.Seek = status, word, seek
 		r.Effect = o.effect()
 		o.r.final = true
 		o.c.mu.Unlock()
@@ -886,7 +891,7 @@ func (o *operation) settleOn(eval func(cap *capture) (final bool, status, word s
 		final = true
 		o.c.mu.Lock()
 		r := &o.r.rec
-		r.Status, r.Error, r.Silence, r.Handover = admin.PlayerOpUnknown, "", 0, nil
+		r.Status, r.Error, r.Silence, r.Handover, r.Seek = admin.PlayerOpUnknown, "", 0, nil, ""
 		r.Effect = o.effect()
 		o.r.final = true
 		o.c.mu.Unlock()
@@ -1015,7 +1020,7 @@ func (c *consoleControl) published(r *opRecord) (rec admin.PlayerRecord, settled
 		}
 		t.Stop()
 		if !signalled(o.done) {
-			rec.Status, rec.Error, rec.Silence, rec.Handover = admin.PlayerOpRunning, "", 0, nil
+			rec.Status, rec.Error, rec.Silence, rec.Handover, rec.Seek = admin.PlayerOpRunning, "", 0, nil, ""
 			return rec, false
 		}
 	}
@@ -1122,8 +1127,9 @@ func cond(at string) (engine.Cond, bool) {
 // track and every limit before anything is changed, then DeleteAll under the
 // tab's generation, the start track into the emptied queue, the tracks
 // before it from the head, the tracks after it after it, the queue's IDs
-// compared after each step; with play, PlayID and the seek; without, the
-// release DeleteAll began or found waited for.
+// compared after each step; with play, PlayIDAt at the position where the
+// start track is PCM of known length (B1009), plain PlayID otherwise;
+// without, the release DeleteAll began or found waited for.
 func (c *consoleControl) Replace(ctx context.Context, r admin.PlayerReplace) admin.PlayerAnswer {
 	return c.begin(ctx, r.Op, r.Digest, opKindReplace, "", func(o *operation, eng *engine.Engine) {
 		c.runReplace(o, eng, r)
@@ -1648,29 +1654,44 @@ func (c *consoleControl) runReplace(o *operation, eng *engine.Engine, r admin.Pl
 		return
 	}
 	// 3. PlayID once the queue is the console's alone, which the check after
-	// the last insert showed.
-	if err := o.step("play_id", func(ctx context.Context) error { return eng.PlayID(ctx, ids[k]) }); err != nil {
+	// the last insert showed: at the position where the engine positions the
+	// track (PCM of known length), one session started there (B1009).
+	var why engine.Reason
+	if err := o.step("play_id", func(ctx context.Context) (err error) {
+		if r.Position <= 0 || !entries[k].seekOK {
+			return eng.PlayID(ctx, ids[k])
+		}
+		why, err = eng.PlayIDAt(ctx, ids[k], int64(r.Position))
+		return err
+	}); err != nil {
 		if engine.ReasonOf(err) == engine.ReasonReleaseUnconfirmed {
 			o.set(func(rec *admin.PlayerRecord) { rec.Release = releaseUnconfirmed })
 		}
 		o.finishErr(err)
 		return
 	}
-	// 4. The seek, the one step under a bounded retry, under the generation of
-	// a snapshot that shows the start entry selected and playing.
-	if r.Position > 0 && !c.seekTo(o, eng, ids[k], entries[k].seekOK, int64(r.Position)) {
-		o.finishAs(admin.PlayerOpCancelled, "")
-		return
+	if s := c.seams; s != nil && s.beforeFinish != nil {
+		s.beforeFinish(opKindReplace)
 	}
-	o.finish(func(cap *capture) (string, string) {
-		s := cap.snap
+	// The record says why the track plays from its start, where it does,
+	// from the capture that decides the outcome (B1009).
+	o.settleOn(func(cap *capture) (bool, string, string, string) {
+		s, seek := cap.snap, string(why)
+		switch {
+		case r.Position <= 0:
+			seek = ""
+		case !entries[k].seekOK:
+			seek = "dsd_or_unknown_length"
+		case why != "" && s != nil && s.Selected() != ids[k] && slices.Contains(expect, s.Selected()) && s.State() == engine.Playing:
+			seek = "another_entry_plays"
+		}
 		if s == nil || !slices.Equal(s.IDs(), expect) {
-			return admin.PlayerOpChanged, ""
+			return true, admin.PlayerOpChanged, "", seek
 		}
 		if sel := s.Selected(); !slices.Contains(expect, sel) || s.State() != engine.Playing {
-			return admin.PlayerOpChanged, ""
+			return true, admin.PlayerOpChanged, "", seek
 		}
-		return admin.PlayerOpDone, ""
+		return true, admin.PlayerOpDone, "", seek
 	})
 }
 
@@ -1678,44 +1699,6 @@ func (c *consoleControl) runReplace(o *operation, eng *engine.Engine, r admin.Pl
 // DeleteAll releases.
 func holdsSession(st engine.State) bool {
 	return st == engine.Playing || st == engine.Paused || st == engine.Releasing
-}
-
-// seekTo seeks the start entry to seconds under the generation of a snapshot
-// that shows it selected and playing, retrying a conflict while one still
-// shows it so, at most controlSeekTries; otherwise the track plays from its
-// start, and the record says why. It reports false where o's unsent steps
-// were ended before the seek was sent.
-func (c *consoleControl) seekTo(o *operation, eng *engine.Engine, id uint32, seekOK bool, seconds int64) bool {
-	if !seekOK {
-		o.set(func(rec *admin.PlayerRecord) { rec.Seek = "dsd_or_unknown_length" })
-		return true
-	}
-	for try := 0; try < controlSeekTries; try++ {
-		s := eng.Snapshot()
-		if s.Selected() != id || s.State() != engine.Playing {
-			o.set(func(rec *admin.PlayerRecord) { rec.Seek = "another_entry_plays" })
-			return true
-		}
-		g := s.Generation()
-		// PCM's alone: a row that says PCM over content that plays as DSD
-		// starts from 0 (seek_unsupported), as before B1275.
-		err := o.step("seek", func(ctx context.Context) error {
-			return eng.SeekAbsolute(ctx, seconds, engine.IfGeneration(g), engine.IfKind(engine.KindPCM))
-		})
-		switch {
-		case err == nil:
-			return true
-		case errors.Is(err, errStepEnded):
-			return false
-		case engine.ReasonOf(err) == engine.ReasonConflict:
-			continue
-		default:
-			o.set(func(rec *admin.PlayerRecord) { rec.Seek = lastWord(err) })
-			return true
-		}
-	}
-	o.set(func(rec *admin.PlayerRecord) { rec.Seek = "the_state_kept_changing" })
-	return true
 }
 
 // awaitRelease is a replace without play's end (§2.4, step 5): a release
@@ -1926,12 +1909,12 @@ func (c *consoleControl) runSwitchOut(o *operation, take bool) {
 			// own, never the one it observed (J1): a play another controller
 			// started in between makes this capture's not silent, and the
 			// barrier pauses again.
-			if o.settleOn(func(cap *capture) (bool, string, string) {
+			if o.settleOn(func(cap *capture) (bool, string, string, string) {
 				if !silentOf(cap) {
-					return false, "", ""
+					return false, "", "", ""
 				}
 				c.handOver(o, cap, take, playing)
-				return true, admin.PlayerOpDone, ""
+				return true, admin.PlayerOpDone, "", ""
 			}) {
 				return
 			}
