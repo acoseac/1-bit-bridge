@@ -36,8 +36,10 @@ import (
 // engine's queue as every OpenHome controller does: a replace is a DeleteAll
 // and its inserts, the first step conditioned on the tab's generation and the
 // later ones not, the queue's IDs compared after each step, and the last
-// admitted command wins. It adds no engine command and keeps no queue of its
-// own: the engine stays the one owner of the queue and the state.
+// admitted command wins. It adds no engine command but PlayIDAt (B1009),
+// which a replace that plays sends for a position on an entry of PCM of known
+// length, plain PlayID otherwise, and keeps no queue of its own: the engine
+// stays the one owner of the queue and the state.
 //
 // Every command is an operation, named by its tab, its count in that tab and
 // the epoch it was sent in, run one at a time in the order of arrival: one
@@ -1125,8 +1127,9 @@ func cond(at string) (engine.Cond, bool) {
 // track and every limit before anything is changed, then DeleteAll under the
 // tab's generation, the start track into the emptied queue, the tracks
 // before it from the head, the tracks after it after it, the queue's IDs
-// compared after each step; with play, PlayID and the seek; without, the
-// release DeleteAll began or found waited for.
+// compared after each step; with play, PlayIDAt at the position where the
+// start track is PCM of known length (B1009), plain PlayID otherwise;
+// without, the release DeleteAll began or found waited for.
 func (c *consoleControl) Replace(ctx context.Context, r admin.PlayerReplace) admin.PlayerAnswer {
 	return c.begin(ctx, r.Op, r.Digest, opKindReplace, "", func(o *operation, eng *engine.Engine) {
 		c.runReplace(o, eng, r)

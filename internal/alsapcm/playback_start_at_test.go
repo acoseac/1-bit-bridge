@@ -72,8 +72,8 @@ func TestPlaybackStartsAtItsPositionInOneOpen(t *testing.T) {
 // TestPlaybackStartsAPositionItCannotTakeFromItsStart pins a position the
 // content does not take: PCM of 4 s at 4 s, its exact end, and at 5 s,
 // answered seek_out_of_range, opened once and played whole from frame 0; and
-// native DSD, a Start built as a play at 2 s builds it, given its run from
-// its first byte, the DSD path reading no FromSeconds.
+// native DSD of 2 s, a Start built as a play at 1 s builds it, given its
+// whole run from its first byte, the DSD path reading no FromSeconds.
 func TestPlaybackStartsAPositionItCannotTakeFromItsStart(t *testing.T) {
 	const rate = 44100
 	for _, seconds := range []int64{4, 5} {
@@ -93,20 +93,20 @@ func TestPlaybackStartsAPositionItCannotTakeFromItsStart(t *testing.T) {
 		})
 	}
 	t.Run("native", func(t *testing.T) {
-		g := dsdGoldensThatPlay(t)[0]
+		const dsdRate = playbacktest.DSD64
 		d := newDSDDirect(t, playbacktest.ChoiceState(dsdstate.ModeNative), nil)
 		d.k.Free()
-		d.files.add("x", g.data)
-		if err := d.be.Start(bg, engine.StartRequest{Session: 1, First: occurrence(101, 1, "x"), FromSeconds: 2,
+		d.files.add("x", dsd(dsdRate, 2))
+		if err := d.be.Start(bg, engine.StartRequest{Session: 1, First: occurrence(101, 1, "x"), FromSeconds: 1,
 			Options: engine.SessionOptions{PauseRelease: time.Second}, Events: nativeRecEvents{&recEvents{r: d.rec, next: nopEvents{}}}}); err != nil {
-			t.Fatalf("a native start at 2 s: %v", err)
+			t.Fatalf("a native start at 1 s: %v", err)
 		}
 		d.playOut()
 		runs := runsOf(t, d.k, false)
 		if len(runs) != 1 {
 			t.Fatalf("the device was opened %d times, want once", len(runs))
 		}
-		sameRun(t, "a native start at 2 s", runs[0], playedFrom(g.canon, g.bits, 0, g.rate, 4))
+		sameRun(t, "a native start at 1 s", runs[0], playedFrom(dsdCanon(dsdRate, 2, fill), int64(2*dsdRate), 0, dsdRate, 4))
 		d.files.allClosed(t)
 	})
 }
