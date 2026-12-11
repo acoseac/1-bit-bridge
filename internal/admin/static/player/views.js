@@ -1803,11 +1803,11 @@ async function renderPagedList(view, ctx, opts) {
     start = offset = from;
     ids = [];
     if (mode === "jump" && container) {
-      // Its height kept until its rows land and, while a finger holds the
-      // rail, fixed until its lift: emptied, the list shortened the page, and
-      // a short window's sticky rail stood 87px lower under a finger held on
-      // it, which then read the letter above; rows taller than the window,
-      // landing under it, moved the rail back up as far.
+      // Its height kept until its rows land and any scrub that jumped has
+      // lifted, fixed while that scrub holds the rail: emptied, the list
+      // shortened the page, and a short window's sticky rail stood 87px lower
+      // under a finger held on it, which then read the letter above; rows
+      // taller than the window, landing under it, moved the rail back up as far.
       pin(`${container.getBoundingClientRect().height}px`);
       landed = false;
       clear(container);
@@ -1916,8 +1916,8 @@ async function renderPagedList(view, ctx, opts) {
     // banner's way out keeps the filter the URL now holds.
     ctx.moved?.();
     commits += 1;
-    // The old rail's scrub ends now, and a jump's height with it once its
-    // rows are in; one whose rows are still to come keeps it.
+    // The old rail's scrub ends now, and the finger's hold with it, and a
+    // jump's pin once its rows are in; one whose rows are to come keeps it.
     rail?.retire();
     held = holding = false;
     if (landed) unpin();
