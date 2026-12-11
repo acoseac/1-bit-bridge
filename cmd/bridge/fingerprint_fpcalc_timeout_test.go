@@ -7,9 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -363,8 +365,18 @@ type fpcalcWarmUp struct {
 	// install is how long installFpcalcStandIn took.
 	install time.Duration
 	// afterWait, nil in the warm-up's real use, runs once Wait has returned
-	// and before the verdict: a case's seam between the two.
-	afterWait func(*exec.Cmd)
+	// and before the verdict, a case's seam between the two: it is handed
+	// Wait's answer, and what it returns is the answer the verdict reads.
+	afterWait func(*exec.Cmd, error) error
+	// statMarker, nil in real use (os.Stat), checks the dispatch's marker: a
+	// case's seam for a check that fails.
+	statMarker func(string) (os.FileInfo, error)
+	// killProcess, nil in real use ((*os.Process).Kill), is the kill the
+	// command's Cancel requests: a case's seam for one that answers nil.
+	killProcess func(*os.Process) error
+	// onStarted, nil in real use, runs once the start is stamped: a case's
+	// seam for when the wait began.
+	onStarted func()
 }
 
 // warmModeEnv is the warm-up's environment entry for mode.
@@ -375,17 +387,18 @@ func warmModeEnv(mode string) []string {
 // run starts the stand-in once, under its bound and parent, and waits for it
 // to exit, timing the lookup and Start apart from Wait. Its command's Cancel
 // records the one kill request the warm-up makes (warmKill). It passes only
-// on the stand-in's answer, exit 2 with the dispatch's marker there, and no
-// kill that returned nil. Otherwise its error, which its caller fails on,
+// on the stand-in's answer, exit 2 as its state records it, with the
+// dispatch's marker there and a context not ended by the verdict, whatever a
+// kill request answered. Otherwise its error, which its caller fails on,
 // says the first of these that holds:
 //
 //   - it did not start: no process, a context that ended before Start
 //     included;
-//   - its marker could not be checked;
 //   - its kill request returned nil, or failed: that, Wait's answer and what
-//     the marker shows;
-//   - its own exit: it could not write its marker, or it exited 0, another
-//     code or 2 without the marker, and a kill request that found it finished.
+//     the marker shows, or that its check failed;
+//   - its own exit: it could not write its marker, it exited 0 or another
+//     code, or 2 with the marker, without it or unchecked, then a kill request
+//     that found it finished and a marker check that failed.
 //
 // Neither an ended context nor a kill request is read as proof that the
 // warm-up ended the stand-in; where the context had ended by the verdict, the
@@ -408,20 +421,27 @@ func (w fpcalcWarmUp) run(parent context.Context) (report string, err error) {
 	began := time.Now()
 	cmd, startErr := w.start(ctx, marker, &stderr, &kill)
 	started := time.Now()
+	if w.onStarted != nil {
+		w.onStarted()
+	}
 	waited := started
 	var waitErr error
 	if startErr == nil {
 		waitErr = cmd.Wait()
 		waited = time.Now()
 		if w.afterWait != nil {
-			w.afterWait(cmd)
+			waitErr = w.afterWait(cmd, waitErr)
 		}
 	}
 	start := started.Sub(began)
-	state, statErr := warmMarkerState(marker)
+	state, statErr := warmMarkerState(w.statMarker, marker)
 	report = w.report(start, waited.Sub(started), state)
 	requested, killErr := kill.result()
-	answered := warmExitCode(waitErr) == fpcalcWarmAnswerCode
+	var recorded *os.ProcessState
+	if cmd != nil {
+		recorded = cmd.ProcessState
+	}
+	code := warmExitCode(recorded, waitErr)
 	var ended string
 	if ctx.Err() != nil {
 		ended = ", and " + warmContextEnd(ctx)
@@ -429,25 +449,27 @@ func (w fpcalcWarmUp) run(parent context.Context) (report string, err error) {
 			ended += "; its start alone outlasted the bound"
 		}
 	}
+	var unchecked string
+	if statErr != nil {
+		unchecked = "; " + warmMarkerWords(state, statErr)
+	}
 	var outcome string
 	switch {
-	case startErr == nil && answered && state == warmMarkerPresent && !(requested && killErr == nil):
+	case startErr == nil && code == fpcalcWarmAnswerCode && state == warmMarkerPresent && ended == "":
 		return report, nil
 	case cmd == nil || cmd.Process == nil:
 		outcome = "it did not start: " + startErr.Error()
 		if ctx.Err() != nil {
 			outcome += fmt.Sprintf(" (%v)", context.Cause(ctx))
 		}
-	case statErr != nil:
-		outcome = "its marker could not be checked: " + statErr.Error()
 	case requested && killErr == nil:
-		outcome = fmt.Sprintf("its kill request returned nil; Wait: %v; %s%s", waitErr, warmMarkerWords(state), ended)
-	case requested && !errors.Is(killErr, os.ErrProcessDone):
-		outcome = fmt.Sprintf("the kill failed: %v; Wait: %v; %s%s", killErr, waitErr, warmMarkerWords(state), ended)
+		outcome = fmt.Sprintf("its kill request returned nil; Wait: %v; %s%s", waitErr, warmMarkerWords(state, statErr), ended)
+	case requested && !warmKillFoundItFinished(runtime.GOOS, killErr, cmd.ProcessState != nil):
+		outcome = fmt.Sprintf("the kill failed: %v; Wait: %v; %s%s", killErr, waitErr, warmMarkerWords(state, statErr), ended)
 	case requested:
-		outcome = warmExited(waitErr) + "; its kill request found the process had already finished" + ended
+		outcome = warmExited(code, waitErr, state) + "; its kill request found the process had already finished" + unchecked + ended
 	default:
-		outcome = warmExited(waitErr) + ended
+		outcome = warmExited(code, waitErr, state) + unchecked + ended
 	}
 	if startErr == nil {
 		outcome += warmStderr(stderr.String())
@@ -466,7 +488,7 @@ func (w fpcalcWarmUp) start(ctx context.Context, marker string, stderr *strings.
 	cmd := exec.CommandContext(ctx, path, fpcalcWarmArg)
 	cmd.Env = append(append(os.Environ(), w.env...), fpcalcStandInMarker+"="+marker)
 	cmd.Stderr = stderr
-	cmd.Cancel = func() error { return kill.cancel(cmd.Process) }
+	cmd.Cancel = func() error { return kill.cancel(cmd.Process, w.killProcess) }
 	return cmd, cmd.Start()
 }
 
@@ -479,13 +501,16 @@ type warmKill struct {
 	err       error
 }
 
-// cancel is the command's Cancel: Kill once, its answer kept and returned
-// unchanged.
-func (k *warmKill) cancel(p *os.Process) error {
+// cancel is the command's Cancel: one kill, by kill where a case gives one and
+// (*os.Process).Kill otherwise, its answer kept and returned unchanged.
+func (k *warmKill) cancel(p *os.Process, kill func(*os.Process) error) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if !k.requested {
-		k.requested, k.err = true, p.Kill()
+		if kill == nil {
+			kill = (*os.Process).Kill
+		}
+		k.requested, k.err = true, kill(p)
 	}
 	return k.err
 }
@@ -497,6 +522,18 @@ func (k *warmKill) result() (bool, error) {
 	return k.requested, k.err
 }
 
+// warmKillFoundItFinished answers whether a kill request's answer means the
+// process had finished: os.ErrProcessDone, or on Windows a bare EINVAL once
+// Wait has recorded the process's state, which Kill answers there for the
+// handle Wait released (os/exec_windows.go). A wrapped EINVAL is a
+// DuplicateHandle or TerminateProcess that failed, as any other answer is.
+func warmKillFoundItFinished(goos string, answer error, recorded bool) bool {
+	if errors.Is(answer, os.ErrProcessDone) {
+		return true
+	}
+	return goos == "windows" && answer == syscall.EINVAL && recorded
+}
+
 // warmContextEnd says how the warm-up's context had ended by the verdict: its
 // own bound, or the context it was given, named by that context's cause.
 func warmContextEnd(ctx context.Context) string {
@@ -506,12 +543,16 @@ func warmContextEnd(ctx context.Context) string {
 	return "the warm-up's bound had passed by the verdict"
 }
 
-// warmMarkerWords says only what the dispatch's marker shows.
-func warmMarkerWords(state string) string {
-	if state == warmMarkerPresent {
+// warmMarkerWords says only what the dispatch's marker shows, or, where its
+// check failed (statErr), that it could not be checked: never absent.
+func warmMarkerWords(state string, statErr error) string {
+	switch state {
+	case warmMarkerPresent:
 		return "its dispatch marker was present"
+	case warmMarkerAbsent:
+		return "its dispatch marker was absent when checked"
 	}
-	return "its dispatch marker was absent when checked"
+	return fmt.Sprintf("its marker could not be checked: %v", statErr)
 }
 
 // report is the warm-up's four fields: the elapsed time with its start and
@@ -526,9 +567,13 @@ func warmDur(d time.Duration) string {
 	return d.Round(time.Millisecond).String()
 }
 
-// warmMarkerState checks the dispatch's marker once the stand-in has exited.
-func warmMarkerState(marker string) (string, error) {
-	_, err := os.Stat(marker)
+// warmMarkerState checks the dispatch's marker once the stand-in has exited,
+// by stat where a case gives one and os.Stat otherwise.
+func warmMarkerState(stat func(string) (os.FileInfo, error), marker string) (string, error) {
+	if stat == nil {
+		stat = os.Stat
+	}
+	_, err := stat(marker)
 	switch {
 	case err == nil:
 		return warmMarkerPresent, nil
@@ -538,10 +583,13 @@ func warmMarkerState(marker string) (string, error) {
 	return warmMarkerNotChecked, err
 }
 
-// warmExitCode is the code the stand-in exited with: 0 where Wait answered
-// nil, and -1 where it answered no exit code (a signal, or Wait's own
-// failure).
-func warmExitCode(waitErr error) int {
+// warmExitCode is the code the stand-in exited with, as the command's state
+// records it (-1 for a signal), whatever Wait answered; with no state, 0 where
+// Wait answered nil and -1 where it answered no exit code (its own failure).
+func warmExitCode(state *os.ProcessState, waitErr error) int {
+	if state != nil {
+		return state.ExitCode()
+	}
 	if waitErr == nil {
 		return 0
 	}
@@ -552,21 +600,25 @@ func warmExitCode(waitErr error) int {
 	return -1
 }
 
-// warmExited says how a stand-in no kill of the warm-up's ended, where that
-// was not the stand-in's answer.
-func warmExited(waitErr error) string {
-	switch code := warmExitCode(waitErr); {
-	case waitErr == nil:
+// warmExited says how the stand-in exited, by the code its state records
+// (warmExitCode), where the warm-up did not pass: an exit 2 by what the marker
+// shows, its answer where the marker was present.
+func warmExited(code int, waitErr error, state string) string {
+	switch {
+	case code == 0:
 		return fmt.Sprintf("it exited 0, where the stand-in answers %d", fpcalcWarmAnswerCode)
 	case code < 0:
-		return "it ended without an exit code: " + waitErr.Error()
+		return fmt.Sprintf("it ended without an exit code: %v", waitErr)
 	case code == fpcalcWarmMarkerUnwritten:
 		return "it could not write its marker"
-	case code == fpcalcWarmAnswerCode:
-		return fmt.Sprintf("it exited %d without the marker", code)
-	default:
+	case code != fpcalcWarmAnswerCode:
 		return fmt.Sprintf("it exited %d, where the stand-in answers %d", code, fpcalcWarmAnswerCode)
+	case state == warmMarkerPresent:
+		return fmt.Sprintf("it answered %d with its marker", code)
+	case state == warmMarkerAbsent:
+		return fmt.Sprintf("it exited %d without the marker", code)
 	}
+	return fmt.Sprintf("it exited %d", code)
 }
 
 // warmStderr is what the stand-in printed on its stderr, for a failure's

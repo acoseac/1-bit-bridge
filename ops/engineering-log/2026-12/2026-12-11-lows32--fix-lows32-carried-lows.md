@@ -12,7 +12,8 @@ Each read at `795df416`; all five hold.
 1. The LOWS31 record (`2026-12-10-lows31--fix-lows31-census-shapes-and-records.md`) names "rows 1-4" at `:35` before the
    five shapes of test rows 1-5 (`cmd/bridge/output_play_events_test.go:827-831`), and again at `:174`, in its Red first
    section, inside the quoted R1 prediction, which is that prediction as written (it listed the same five shapes as "rows
-   1-4"); R1's tally (`:174-176`) says nothing of what it counts; `:196-197` gives `-count=1` to every run it lists, X1
+   1-4"); R1's tally (`:174-176`) names the resolver test's rows and both failing groups, its error "rows 1-4", which
+   covers only four of the five shape rows that passed; `:196-197` gives `-count=1` to every run it lists, X1
    among them, a `go run` of the export's `-check`, which takes none; `:74-75` says nothing holds the tee to a backend
    interface, where `cmd/bridge/output_play_reservations_test.go:57-60` type-asserts a legacy `playTee` to
    `engine.ReservationBackend` and fails if it opts in (`playTee` declares `OwnsOccurrenceReservations`,
@@ -73,7 +74,8 @@ reasons differ and that each shows its own tag: G, a resolved generic whose body
 
 Each in place, every original quoted as it read at `795df416`, line counts by `git diff --numstat`.
 
-**LOWS31** (`2026-12-10-lows31--fix-lows31-census-shapes-and-records.md`, 18 lines in, 10 out). `:35`, in:
+**LOWS31** (`2026-12-10-lows31--fix-lows31-census-shapes-and-records.md`, 18 lines in, 10 out in `b8c3b7b8`, the squash
+that brought these edits). `:35`, in:
 
 > probe package per row, and compares the methods, kind and reason `methods` answers over fifteen rows: rows 1-4 (a parenthesized
 
@@ -88,7 +90,10 @@ Now `:39-40` and `:43-45`, "as `types.ExprString` prints it, field tags dropped"
 > it reads as an interface `*events` does not take, and nothing holds the tee to a backend interface.
 
 Now `:77`, "and the census does not check whether the tee implements it": the census reads `engine.NativeLifecycle` (C9),
-and the reservations test above holds a legacy tee to `engine.ReservationBackend`. `:87-88`, in:
+and the reservations test above checks only that a legacy backend never opts in: its `legacy` subtest
+(`cmd/bridge/output_play_reservations_test.go:56-61` at `b8c3b7b8`) passes where the tee does not assert as
+`engine.ReservationBackend`, and fails only on one that does and opts in (`:58`); its `opt_in` case (`:31-55`, the check
+at `:48-49`) is the forwarding evidence. `:87-88`, in:
 
 > unretried, matches no row replayed with its original bound version after a success, while a call again with the updated `Track`
 > can write again.
