@@ -250,5 +250,3 @@ commit, and its results are in the PR's body.
 - `installWarmFpcalcStandIn` (`fingerprint_live_switch_test.go:127-133`) still folds an expired
   context, an exit and a missing banner into one message.
 - Its docblock (`:117-123`) gives the antivirus scan as the cause of a slow first start.
-- B617's stand-in bullet in `.claude/rules/build-ci-tests.md` and the B349 bullet in
-  `.claude/rules/enrichment.md` say the same of the copy's first start.

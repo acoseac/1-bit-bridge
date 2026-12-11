@@ -83,7 +83,7 @@ Each in place, every original quoted as it read at `bc1b7c27`, line counts by `g
 
 > An attempt that meets one has stepped nothing.
 
-Now `:323-327`: it holds for `stmt.exec`'s and `stmt.query`'s entry checks; `NextRow` and `ScanColumn` meet theirs after
+Now `:323-327` at `b181e329`: it holds for `stmt.exec`'s and `stmt.query`'s entry checks; `NextRow` and `ScanColumn` meet theirs after
 `stmt.query` has stepped, and nothing is repeated then, `database/sql` retrying the query or exec call's own error
 (`sql.go:1579-1589`; `:1676`, `:1746`, `:2653`, `:2797`), never a row error; and `MarkEnriched`'s one mutating statement,
 its one `QueryRowContext(...).Scan` (`store.go:3488`), is attempted up to three times while the query's entry answers
@@ -169,7 +169,7 @@ body's gate section shows.
 
 **B1321** (`2026-12-10-b1321--feat-b1321-hiby-fc4-row.md`, 1 line): `:132`'s `main_test.go:633-657` is now `main_test.go:634-659`.
 The catalog (`profiles.json:3024`, 1 line): "a unit reporting a name that holds HiBy FC4 taking this row" now ends "unless another
-row also matches it", the B1321 record's words (`:235`). The export test's two matchers, asked through a scratch test laid over
+row also matches it", the B1321 record's words (`:235` at `b181e329`). The export test's two matchers, asked through a scratch test laid over
 the package with `go test -overlay` before and after (M1, M2), answer alike: `HiBy FC4 JM98MAX 2` is the strict matcher's
 `hiby.fc4`, by its token, and the live matcher's `jcally.jm98max`; `HiBy FC4 QX13` the strict matcher's `ambiguous` and the live
 matcher's `fiio.qx13`. `-check` printed sha256 `5e6599de95fe2c77d701a3268d69825f06f1997a4c171a422866177098393c43` at `bc1b7c27`
