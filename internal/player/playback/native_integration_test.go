@@ -5421,6 +5421,46 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			})
 		})
 	})
+	// B1332: a Play waits on b's decision, b's paused writer panics and its close
+	// stays parked; the fault is selected at the decision (openFailed) or, sent a
+	// tick first, by the reporter. The Play's answer is that fault's words with
+	// the panic's own error in its chain, never engine.ErrReleaseUnconfirmed.
+	for _, tick := range []bool{false, true} {
+		t.Run(map[bool]string{false: "a_parked_panics_identity_selected_at_the_decision", true: "a_parked_panics_identity_selected_by_the_reporter"}[tick], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, _ := panicked(t)
+				s, played := r.session(), r.play()
+				r.await("the Play waiting on b's decision", func() bool { return r.has(fmt.Sprintf("native:waiting:%d", r.old.Load())) })
+				parked, unpark := r.k.ParkNextClose()
+				r.parked = append(r.parked, unpark)
+				r.k.PanicAtNextClockRead("b1233: b's paused writer panics")
+				r.k.Grant(time.Second)
+				r.waitFor("b's close, parked", parked)
+				b, pe := r.bOut().native, (*alsapcm.Error)(nil)
+				if !errors.As(b.Result(), &pe) || pe.Reason != alsapcm.ReasonPanicked || b.CleanupResult() != nil {
+					t.Fatalf("b's writer, its close parked: result %v, cleanup %v; want its panic, no cleanup yet", b.Result(), b.CleanupResult())
+				}
+				if tick {
+					r.ticks <- time.Time{}
+					r.await("the reporter's fault, held", func() bool { return r.has("held:fault") })
+				}
+				r.gDeciding.Load().open()
+				err, got, answered := r.answer("the Play", played), (*alsapcm.Error)(nil), error(nil)
+				if p := r.resumeErr.Load(); p != nil {
+					answered = *p
+				}
+				s.mu.Lock()
+				f := s.fault
+				s.mu.Unlock()
+				if f == nil || answered == nil || answered.Error() != f.Detail || tick == strings.HasPrefix(f.Detail, "the device could not be opened") {
+					t.Fatalf("the Play past b's decision: the fault %+v, the backend's Resume answered %v; want that fault's words, selected by the reporter %v", f, answered, tick)
+				}
+				if !errors.As(err, &got) || got != pe || errors.Is(err, engine.ErrReleaseUnconfirmed) || signalled(b.Done()) {
+					t.Fatalf("the Play, b's close parked: %v; want the panic's own error (%p, got %p), no engine.ErrReleaseUnconfirmed, b's close still parked", err, pe, got)
+				}
+			})
+		})
+	}
 }
 
 // b782Rig is the rig of TestNativeIntegrationPreparedDSDActivationAcrossPublication:
