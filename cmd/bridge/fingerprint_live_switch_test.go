@@ -160,7 +160,8 @@ func installWarmFpcalcStandIn(t *testing.T) {
 // Otherwise it says, after the precheck's prefix, the elapsed time and the
 // bound, the first of these that holds: it did not start; its bound had
 // passed; it exited another code, or ended without one; it exited 0 without
-// the banner; or Run answered an error beside an exit 0 and the banner.
+// the banner, with Run's error where it answered one; or Run answered an
+// error beside an exit 0 and the banner.
 func fpcalcPrecheckVerdict(bound, elapsed time.Duration, started bool, ended, runErr error, exit int, out []byte) error {
 	head := fmt.Sprintf("fpcalc precheck: the stand-in's -version start [elapsed %s, bound %s]", warmDur(elapsed), warmDur(bound))
 	var outcome string
@@ -179,6 +180,9 @@ func fpcalcPrecheckVerdict(bound, elapsed time.Duration, started bool, ended, ru
 		outcome = fmt.Sprintf("it exited %d; Run answered %v", exit, runErr)
 	case !strings.Contains(string(out), "fpcalc version"):
 		outcome = "it exited 0 without the banner"
+		if runErr != nil {
+			outcome += fmt.Sprintf("; Run answered: %v", runErr)
+		}
 	case runErr != nil:
 		outcome = fmt.Sprintf("it exited 0 but Run answered: %v", runErr)
 	default:
@@ -191,7 +195,8 @@ func fpcalcPrecheckVerdict(bound, elapsed time.Duration, started bool, ended, ru
 // installWarmFpcalcStandIn's verdict, one row for each way its start of the
 // stand-in as `fpcalc -version` can end: each failure names its outcome after
 // the precheck's prefix, the elapsed time and the bound, with Run's error and
-// the output where it has them, and none says the stand-in did not answer.
+// the output where it has them, and none says the stand-in did not answer or
+// what its row rejects.
 func TestTheStandInsVersionStartSaysWhichOutcome(t *testing.T) {
 	const bound, elapsed = 2 * time.Minute, 1234567 * time.Microsecond
 	banner := "fpcalc version 1.6.1 (stand-in)\n"
@@ -204,18 +209,24 @@ func TestTheStandInsVersionStartSaysWhichOutcome(t *testing.T) {
 		exit    int
 		out     string
 		says    string // its outcome's words; none where it passes
+		rejects string // words its failure must not hold
 	}{
 		{name: "it answered", started: true, out: banner},
 		{name: "it did not start", runErr: errors.New(`exec: "fpcalc": executable file not found`), exit: -1,
 			says: `it did not start: exec: "fpcalc": executable file not found`},
 		{name: "its bound passed after it was killed", started: true, ended: context.DeadlineExceeded,
-			runErr: errors.New("signal: killed"), exit: -1, says: "its bound had passed by the verdict"},
+			runErr: errors.New("signal: killed"), exit: -1,
+			says: "its bound had passed by the verdict (context deadline exceeded); Run answered signal: killed, no exit code"},
 		{name: "its bound passed after it answered", started: true, ended: context.DeadlineExceeded, out: banner,
-			says: "its bound had passed by the verdict"},
+			says: "its bound had passed by the verdict (context deadline exceeded); Run answered <nil>, exit 0"},
+		{name: "it ended without an exit code", started: true, runErr: errors.New("signal: killed"), exit: -1,
+			says: "it ended without an exit code: signal: killed"},
 		{name: "it exited 1", started: true, runErr: errors.New("exit status 1"), exit: 1,
 			out: "fpcalc: no such option\n", says: "it exited 1"},
 		{name: "it exited 0 without the banner", started: true, out: "an fpcalc of another kind\n",
-			says: "it exited 0 without the banner"},
+			says: "it exited 0 without the banner", rejects: "Run answered"},
+		{name: "it exited 0 with a copy error and no banner", started: true, runErr: errCopy, out: "",
+			says: "it exited 0 without the banner; Run answered: " + errCopy.Error()},
 		{name: "it exited 0 with the banner and a copy error", started: true, runErr: errCopy, out: banner,
 			says: "it exited 0 but Run answered: " + errCopy.Error()},
 	} {
@@ -245,6 +256,9 @@ func TestTheStandInsVersionStartSaysWhichOutcome(t *testing.T) {
 				if !strings.Contains(msg, w) {
 					t.Errorf("the failure does not say %q: %s", w, msg)
 				}
+			}
+			if c.rejects != "" && strings.Contains(msg, c.rejects) {
+				t.Errorf("the failure says %q: %s", c.rejects, msg)
 			}
 			if strings.Contains(msg, "did not answer") {
 				t.Errorf("the failure says the stand-in did not answer: %s", msg)

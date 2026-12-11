@@ -601,12 +601,17 @@ func warmExitCode(state *os.ProcessState, waitErr error) int {
 }
 
 // warmExited says how the stand-in exited, by the code its state records
-// (warmExitCode), where the warm-up did not pass: an exit 2 by what the marker
-// shows, its answer where the marker was present.
+// (warmExitCode), where the warm-up did not pass: an exit 0 with Wait's answer
+// where Wait returned an error, no exit code with Wait's answer, and an exit 2
+// by what the marker shows, its answer where the marker was present.
 func warmExited(code int, waitErr error, state string) string {
 	switch {
 	case code == 0:
-		return fmt.Sprintf("it exited 0, where the stand-in answers %d", fpcalcWarmAnswerCode)
+		said := fmt.Sprintf("it exited 0, where the stand-in answers %d", fpcalcWarmAnswerCode)
+		if waitErr != nil {
+			said += fmt.Sprintf("; Wait answered: %v", waitErr)
+		}
+		return said
 	case code < 0:
 		return fmt.Sprintf("it ended without an exit code: %v", waitErr)
 	case code == fpcalcWarmMarkerUnwritten:
