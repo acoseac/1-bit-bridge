@@ -1,11 +1,13 @@
 package alsapcm_test
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/player/dsdstate"
 	"github.com/acoseac/1-bit-bridge/internal/player/engine"
 	"github.com/acoseac/1-bit-bridge/internal/player/format"
+	"github.com/acoseac/1-bit-bridge/internal/player/playback"
 	"github.com/acoseac/1-bit-bridge/internal/player/playback/playbacktest"
 )
 
@@ -212,4 +215,58 @@ func TestASeeksContinuationKeepsItsTargetsFailure(t *testing.T) {
 		t.Errorf("the device was opened %d times", v.Opens)
 	}
 	d.files.allClosed(t)
+}
+
+// cancelAt ends the open's context at its read from byte at, then counts byte 0's reads: decoder opens.
+type cancelAt struct {
+	s      string
+	at     int64
+	cancel context.CancelFunc
+	ended  atomic.Bool
+	probes atomic.Int32
+}
+
+func (c *cancelAt) Open(context.Context, engine.Reference) (playback.Content, error) {
+	return playback.Content{Data: c, Size: int64(len(c.s))}, nil
+}
+
+func (c *cancelAt) ReadAt(p []byte, off int64) (int, error) {
+	if off == 0 && c.ended.Load() {
+		c.probes.Add(1)
+	}
+	if off >= c.at && c.ended.CompareAndSwap(false, true) {
+		c.cancel()
+	}
+	return strings.NewReader(c.s).ReadAt(p, off)
+}
+
+// TestACancelledPlayAtAPositionReopensNothing pins B1009's play at 2 s whose
+// context ends in its open's FLAC scan to the target or WAV read there: the
+// Start is refused for the cancellation, and no decoder opens again.
+func TestACancelledPlayAtAPositionReopensNothing(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		data func(t *testing.T) []byte
+		at   int64
+	}{
+		{"during the target seek", func(t *testing.T) []byte { return flacOf(t, 44100, 16, pattern(1, 4*44100, 16)) }, 64 << 10},
+		{"during the target read", func(*testing.T) []byte { return wav(44100, 16, pattern(1, 4*44100, 16)) }, 300 << 10},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(bg)
+			defer cancel()
+			res := &cancelAt{s: string(c.data(t)), at: c.at, cancel: cancel}
+			d := newDirectWith(t, nil, func(cfg *playback.Config) { cfg.Resolver = res })
+			err := d.be.Start(ctx, engine.StartRequest{Session: 1, First: occurrence(101, 1, "x"), FromSeconds: 2,
+				Options: engine.SessionOptions{PauseRelease: time.Second, DSD: "off"}, Events: &recEvents{r: d.rec, next: nopEvents{}}})
+			d.release(1)
+			if n := res.probes.Load(); n != 0 || !res.ended.Load() {
+				t.Errorf("the content's first byte was read %d times after the cancellation (cancelled %v); want none, cancelled", n, res.ended.Load())
+			}
+			var u *engine.Unplayable
+			if !errors.As(err, &u) || u.Reason != engine.ReasonMissing || !strings.HasPrefix(u.Detail, "the open was cancelled") {
+				t.Errorf("the Start: %v; want refused for the cancellation", err)
+			}
+		})
+	}
 }

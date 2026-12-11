@@ -168,7 +168,7 @@ var markWords = map[engine.ContentKind]string{engine.KindPCM: "PCM", engine.Kind
 // content that frame alone does not take is read at frame 0 (readAtZero), and
 // refused as a play from its start would refuse it where it gives nothing
 // there too, a fromErr where it does (B1009 round 2). It owns what it opens
-// until it returns, and leaves it on o.
+// until it returns, and leaves it on o; an ended context reads no frame 0 again.
 func (b *Backend) open(ctx context.Context, o *occ) {
 	refuse := func(reason engine.Reason, detail string) {
 		o.refused = &engine.Unplayable{Reason: reason, Detail: detail}
@@ -255,11 +255,16 @@ func (b *Backend) open(ctx context.Context, o *occ) {
 		if !positioned {
 			return
 		}
-		if n, err = readAtZero(ctx, o, buf); n > 0 {
-			return
+		if ctx.Err() == nil {
+			if n, err = readAtZero(ctx, o, buf); n > 0 {
+				return
+			}
 		}
 		if o.from, o.fromErr = 0, nil; o.refused != nil {
 			return
+		}
+		if ctx.Err() != nil && (err == nil || errors.Is(err, io.EOF)) {
+			err = ctx.Err() // the cancellation's refusal, below
 		}
 	}
 	switch {
@@ -317,9 +322,13 @@ func codecName(c format.Container) string {
 // readAtZero reads o's first chunk from frame 0 into buf: its decoder
 // positioned there by its Seek, or, where that fails, closed and the content
 // opened again as open opened it, o.dec the new decoder only once it opened;
-// a reopen that fails refuses o as its open would have.
+// a reopen that fails refuses o as its open would have. A Seek that fails on
+// an ended context is answered as it is, nothing closed or opened.
 func readAtZero(ctx context.Context, o *occ, buf []int32) (int, error) {
 	if err := o.dec.Seek(ctx, 0); err != nil {
+		if ctx.Err() != nil {
+			return 0, err
+		}
 		_ = o.dec.Close()
 		o.dec = nil
 		src, err := decode.Open(io.NewSectionReader(o.content.Data, 0, o.content.Size))
