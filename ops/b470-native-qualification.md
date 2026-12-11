@@ -1292,7 +1292,13 @@ and given the track from frame 88,200 alone
 (`TestPlaybackStartsAtItsPositionInOneOpen`), and a position the content
 does not take, PCM at its exact end and past it played whole from frame 0
 and native DSD given its run from its first byte
-(`TestPlaybackStartsAPositionItCannotTakeFromItsStart`). No guarded
+(`TestPlaybackStartsAPositionItCannotTakeFromItsStart`); a position whose
+frame fails its open, read again at frame 0 and skipped or failed by what
+frame 0 gives (`TestAPlayAtAPositionFrameZeroAlsoRefusesIsSkipped`,
+`TestAPlayAtAPositionWhoseFrameZeroReadsStillFailsItsStart`,
+`TestASeeksContinuationKeepsItsTargetsFailure`); and a cancelled one,
+refused with no decoder opened again
+(`TestACancelledPlayAtAPositionReopensNothing`). No guarded
 production file but this constant changes, and no byte a DAC is given at a
 start with no position changes; the player's backend, outside the guard,
 positions PCM where the engine decides (`open.go`, `session.go`). Older
