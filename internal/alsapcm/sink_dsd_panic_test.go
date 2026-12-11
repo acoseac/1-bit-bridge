@@ -472,6 +472,9 @@ func TestANativeSinksCleanupThatPanicsStaysInThePlayer(t *testing.T) {
 			k, l := nativeKernel(t), newNativeLog()
 			l.hold = make(chan struct{})
 			s := panicSink(t, k, nativeConfig(), l)
+			var let sync.Once
+			release := func() { let.Do(func() { close(l.hold) }) }
+			t.Cleanup(release)
 			pauseUntilReleased(t, k, s)
 			k.inspect(func(k *fakeKernel) {
 				k.commit = func(*hwParams) { panic(sinkPanicValue) }
@@ -485,7 +488,7 @@ func TestANativeSinksCleanupThatPanicsStaysInThePlayer(t *testing.T) {
 			if c, o := s.CleanupResult(), s.Result(); (c == nil) != (o == nil) {
 				t.Errorf("the writer held at its panic's line: the cleanup %v, the outcome %v; want both published or neither", c, o)
 			}
-			close(l.hold)
+			release()
 			e := receive(t, resumed, "the resume's answer")
 			if ReasonOf(e) != ReasonPanicked || !errors.Is(e, ErrReleaseUnconfirmed) || !errors.Is(e, errCloseFailed) || neverRan(e) {
 				t.Errorf("the resume answered %v; want its setup's panic beside its close's failure, unconfirmed", e)
