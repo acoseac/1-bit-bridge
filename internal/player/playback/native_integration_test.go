@@ -5314,15 +5314,15 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			t.Fatalf("the Play, b's decision held: %v, %v, faults %+v, b given %d bytes; want nil, playing, no fault, no byte", err, sn.State(), sn.Faults(), bGiven(r.k.View()))
 		}
 	}
-	// closedOnly lets b's decision go at gAct: b closed, never installed, no
-	// fault, no byte.
+	// closedOnly lets b's decision go at gAct: b closed, installed nowhere, no
+	// fault, no byte and no step.
 	closedOnly := func(t *testing.T, r *b782Rig) {
 		t.Helper()
 		r.gAct.Load().open()
 		closed, installed := fmt.Sprintf("closed:%d", r.old.Load()), fmt.Sprintf("installed:%d", r.old.Load())
 		r.await("b closed or installed", func() bool { return r.has(closed) || r.has(installed) })
-		if r.has(installed) || len(r.eng.Snapshot().Faults()) != 0 || bGiven(r.k.View()) != 0 {
-			t.Fatalf("b's decision let go: faults %+v, b given %d bytes, records %v; want b closed, installed nowhere, no fault, no byte", r.eng.Snapshot().Faults(), bGiven(r.k.View()), r.records())
+		if r.has(installed) || len(r.eng.Snapshot().Faults()) != 0 || bGiven(r.k.View()) != 0 || len(r.steps()) != 0 {
+			t.Fatalf("b's decision let go: faults %+v, b given %d bytes, b's steps %v, records %v; want b closed, installed nowhere, no fault, no byte, no step", r.eng.Snapshot().Faults(), bGiven(r.k.View()), r.steps(), r.records())
 		}
 	}
 	// decidedFirst: each native occurrence a transition adopted is decided
