@@ -5053,19 +5053,30 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		if r.count(fmt.Sprintf("installed:%d", old)) != 1 || sn.State() != engine.Playing || bGiven(r.k.View()) == 0 || !slices.Equal(r.steps(), []string{"resume"}) || !cur || i < 0 || j < i || len(sn.Faults()) != 0 {
 			t.Fatalf("the Play once b was installed: %v, b given %d bytes, b's steps %v, b current %v, faults %+v, records %v; want b installed once, playing, given bytes, one activation, the Play's, after its current occurrence, no fault", sn.State(), bGiven(r.k.View()), r.steps(), cur, sn.Faults(), rec)
 		}
+		// b's decision's step comes before its first activation, which comes (B1333).
+		act, res := fmt.Sprintf("native:activate:%d", old), fmt.Sprintf("native:resume:%d", old)
+		if d, a := slices.Index(rec, fmt.Sprintf("native:deciding:%d", old)), slices.IndexFunc(rec, func(x string) bool { return x == act || x == res }); d < 0 || a < d {
+			t.Fatalf("b's decision's step at %d, its first activation at %d: %v; want an activation, after the decision", d, a, rec)
+		}
 	})
 	t.Run("a_release_while_a_play_waits_on_the_decision", func(t *testing.T) {
-		r, _ := waits(t, false)
-		r.async("stop", func() error { return r.eng.Stop(r.ctx) })
-		r.await("the backend's Resume answered", func() bool { return r.resumeErr.Load() != nil })
-		if err := *r.resumeErr.Load(); !b782Released(err) || bGiven(r.k.View()) != 0 {
-			t.Fatalf("a Stop while a Play waits on b's decision: the backend's Resume answered %v, b given %d bytes; want its release, no byte", err, bGiven(r.k.View()))
-		}
-		r.gAct.Load().open()
-		r.await("the Stop's answer", func() bool { return r.has("stop:") })
-		if !r.has("stop:<nil>") || bGiven(r.k.View()) != 0 || r.has(fmt.Sprintf("installed:%d", r.old.Load())) {
-			t.Fatalf("the Stop past b's decision: b given %d bytes, records %v; want the Stop's nil, no byte, b installed nowhere", bGiven(r.k.View()), r.records())
-		}
+		synctest.Test(t, func(t *testing.T) {
+			r, _ := waits(t, false)
+			// The bubble quiescent, the Play's Resume waits: b has no step, no byte (B1333).
+			if synctest.Wait(); len(r.steps()) != 0 || bGiven(r.k.View()) != 0 {
+				t.Fatalf("a Play waiting on b's decision, the bubble quiescent: b's steps %v, b given %d bytes; want none", r.steps(), bGiven(r.k.View()))
+			}
+			r.async("stop", func() error { return r.eng.Stop(r.ctx) })
+			r.await("the backend's Resume answered", func() bool { return r.resumeErr.Load() != nil })
+			if err := *r.resumeErr.Load(); !b782Released(err) || bGiven(r.k.View()) != 0 {
+				t.Fatalf("a Stop while a Play waits on b's decision: the backend's Resume answered %v, b given %d bytes; want its release, no byte", err, bGiven(r.k.View()))
+			}
+			r.gAct.Load().open()
+			r.await("the Stop's answer", func() bool { return r.has("stop:") })
+			if !r.has("stop:<nil>") || bGiven(r.k.View()) != 0 || r.has(fmt.Sprintf("installed:%d", r.old.Load())) {
+				t.Fatalf("the Stop past b's decision: b given %d bytes, records %v; want the Stop's nil, no byte, b installed nowhere", bGiven(r.k.View()), r.records())
+			}
+		})
 	})
 	t.Run("a_panic_while_a_play_waits_on_the_decision", func(t *testing.T) {
 		r, _ := waits(t, false)
@@ -5418,6 +5429,25 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			const closed = "the native sink's close panicked"
 			ended(t, r, func(err error) bool {
 				return errors.Is(err, alsapcm.ErrPanicked) && errors.Is(err, engine.ErrReleaseUnconfirmed) && strings.Count(err.Error(), closed) == 1
+			})
+		})
+	})
+	// C3: the writer and its close both panic before the decision; both match
+	// ErrPanicked, so the Play's answer holds each panic's own *alsapcm.Error, by
+	// identity, and each operation's words once (B1333).
+	t.Run("a_writer_panic_and_a_close_panic_before_the_decision", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r, _ := panicked(t)
+			r.k.PanicAtNextClose("b1233: b's node's close panics")
+			r.k.PanicAtNextClockRead("b1233: b's paused writer panics")
+			r.k.Grant(time.Second)
+			b, wp, cp := r.bOut().native, (*alsapcm.Error)(nil), (*alsapcm.Error)(nil)
+			r.waitFor("b's writer's end", b.Done())
+			if !errors.As(b.Result(), &wp) || !errors.As(b.CleanupResult(), &cp) || wp == cp || wp.Reason != cp.Reason || cp.Reason != alsapcm.ReasonPanicked {
+				t.Fatalf("b's writer: result %v, cleanup %v; want its panic, the close's own", b.Result(), b.CleanupResult())
+			}
+			ended(t, r, func(err error) bool {
+				return errors.Is(err, wp) && errors.Is(err, cp) && strings.Count(err.Error(), "the native sink's writer panicked") == 1 && strings.Count(err.Error(), "the native sink's close panicked") == 1
 			})
 		})
 	})
