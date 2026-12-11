@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -27,7 +28,7 @@ const (
 
 // errWarmCaseStopped is the cause a holding case ends its warm-up's context
 // with, once its stand-in holds.
-var errWarmCaseStopped = errors.New("the case stopped it once it held")
+var errWarmCaseStopped = errors.New("the case ended its context once the stand-in held")
 
 // errWarmStoppedFirst is the cause a case ends its warm-up's context with
 // before the warm-up starts anything.
@@ -96,7 +97,7 @@ func TestTheFpcalcWarmUpSaysWhatTookTheTime(t *testing.T) {
 		marker     string // its marker field
 	}{
 		{name: "it reached its dispatch and held", mode: fpcalcWarmHeld, holds: true,
-			says: "reached its dispatch and was still running", marker: "present"},
+			says: "its dispatch marker was present", marker: "present"},
 		{name: "it held before its dispatch", mode: fpcalcWarmUnreached, holds: true,
 			says: "its dispatch marker was absent when checked", marker: "absent when checked"},
 		{name: "it exited 1", mode: fpcalcWarmExit1, says: "exited 1", marker: "present"},
@@ -133,8 +134,9 @@ func TestTheFpcalcWarmUpSaysWhatTookTheTime(t *testing.T) {
 				took = time.Since(began)
 			}
 			requireWarmFailure(t, err, took, w.bound, install, c.marker, c.says)
-			if c.holds && !strings.Contains(err.Error(), errWarmCaseStopped.Error()) {
-				t.Errorf("the failure does not name what stopped the warm-up (%q): %v", errWarmCaseStopped, err)
+			if c.holds && (!strings.Contains(err.Error(), errWarmCaseStopped.Error()) ||
+				!strings.Contains(err.Error(), "its kill request returned nil")) {
+				t.Errorf("the failure does not name its context's cause (%q) and its kill's nil: %v", errWarmCaseStopped, err)
 			}
 		})
 	}
@@ -150,6 +152,25 @@ func TestTheFpcalcWarmUpSaysWhatTookTheTime(t *testing.T) {
 			t.Errorf("the failure does not name its context's cause (%q): %v", errWarmEndedAfterWait, err)
 		}
 		rejectWarmClaims(t, err, "stopped it", "bound passed", "bound had passed")
+	})
+	t.Run("a kill request after it exited 1", func(t *testing.T) {
+		var got error
+		w := fpcalcWarmUp{bound: warmCaseBound, env: warmModeEnv(fpcalcWarmExit1), install: install,
+			afterWait: func(cmd *exec.Cmd) { got = cmd.Cancel() }}
+		began := time.Now()
+		_, err := w.run(context.Background())
+		took := time.Since(began)
+		// Off Windows a Kill once Wait has returned answers os.ErrProcessDone;
+		// Windows' Wait releases the handle, and its Kill answers EINVAL.
+		if got == nil || (runtime.GOOS != "windows" && !errors.Is(got, os.ErrProcessDone)) {
+			t.Fatalf("the kill request after Wait answered %v", got)
+		}
+		says := "it exited 1, where the stand-in answers 2; its kill request found the process had already finished"
+		if !errors.Is(got, os.ErrProcessDone) {
+			says = "the kill failed: " + got.Error() + "; Wait: exit status 1"
+		}
+		requireWarmFailure(t, err, took, w.bound, install, warmMarkerPresent, says)
+		rejectWarmClaims(t, err, "stopped", "still running", "bound passed", "bound had passed")
 	})
 	t.Run("Compute's runs never answer as the warm-up", func(t *testing.T) {
 		dir := t.TempDir()
