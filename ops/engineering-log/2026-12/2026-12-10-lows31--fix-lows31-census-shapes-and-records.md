@@ -32,15 +32,17 @@ GOSUMDB=off"), tags `ts_omit_webclient,ts_omit_debugeventbus`, TMPDIR the checko
 ### The census
 
 (a) `TestTheCensusResolverReadsEachShapeAndNamesWhatItCannot` builds an `interfaceResolver` through `add` from source strings, one
-probe package per row, and compares the methods, kind and reason `methods` answers over fifteen rows: rows 1-4 (a parenthesized
+probe package per row, and compares the methods, kind and reason `methods` answers over fifteen rows: rows 1-5 (a parenthesized
 interface, the aliases of a one- and a two-argument instantiation, an embedded instantiation and an embedded instantiated
 constraint), six type terms (`*int`, `[]byte`, `map[string]int`, `chan int`, `struct{}`, `func()`), an embedded interface literal
 (unread), and three reasons met through `G[int]`, `G[T any] interface{ interface{ M() } }`, each wanting the outer key, the
-instantiation as written and the inner reason whole, as `probe.A names (G[int]): probe.G embeds interface{M()}`. (b) The
+instantiation as `types.ExprString` prints it, field tags dropped, and the inner reason whole, as
+`probe.A names (G[int]): probe.G embeds interface{M()}`. (b) The
 constraint case (`:243`) takes `*ast.StarExpr`, `*ast.ArrayType`, `*ast.MapType`, `*ast.ChanType`, `*ast.StructType` and
 `*ast.FuncType` beside `~T` and unions. (c) `instantiation` (`:276-288`) puts the declaration's key, `embeds` or `names`, and the
-instantiation as written before a reason that is not empty, where the embed or the declared type, its parentheses taken off, is an
-instantiation; the embed (`:260`) and the alias or definition (`:270-271`) ask it. (d) The comment above `readEngineEventsCensus`
+instantiation as `types.ExprString` prints it, field tags dropped, before a reason that is not empty, where the embed or the
+declared type, its parentheses taken off, is an instantiation; the embed (`:260`) and the alias or definition (`:270-271`) ask
+it. (d) The comment above `readEngineEventsCensus`
 (`:331-348`, eighteen lines, no doc comment) states each limit with its probe's outcome.
 
 The probes ran one at a time on the unmutated tree, every byte restored and `git status --porcelain` empty after each. Silent is
@@ -72,7 +74,7 @@ green with a capability unforwarded or an assertion unread; loud is red.
   matches direct selectors only)": `x.((engine.Events))`, `x.(interface{ engine.Events })`, an alias's and a generic helper's, in
   playback. Predicted silent, met; the control, `x.(engine.Events)`, predicted loud, met, naming the probe file's line.
 - P9, "`playTee` taking no `engine.NativeLifecycle`": playback asserting `engine.NativeLifecycle` directly. Predicted silent, met:
-  it reads as an interface `*events` does not take, and nothing holds the tee to a backend interface.
+  it reads as an interface `*events` does not take, and the census does not check whether the tee implements it.
 
 ### Corrections
 
@@ -84,8 +86,12 @@ Each in place, every original quoted as it read at `bc1b7c27`, line counts by `g
 Now `:323-327`: it holds for `stmt.exec`'s and `stmt.query`'s entry checks; `NextRow` and `ScanColumn` meet theirs after
 `stmt.query` has stepped, and nothing is repeated then, `database/sql` retrying the query or exec call's own error
 (`sql.go:1579-1589`; `:1676`, `:1746`, `:2653`, `:2797`), never a row error; and `MarkEnriched`'s one mutating statement,
-unretried, matches no row replayed with its original bound version after a success, while a call again with the updated `Track`
-can write again. Evidence (v1.64.0, Go 1.27.5): `stmt.go:112-114` before `:158`, `:169` and `:311-313` before `:363`, `:369`;
+its one `QueryRowContext(...).Scan` (`store.go:3488`), is attempted up to three times while the query's entry answers
+`driver.ErrBadConn` (`QueryRowContext` through `QueryContext`'s `db.retry`: `sql.go:1846-1849`, `:1746-1749`), an ordinary
+query error or a `driver.ErrBadConn` past the last attempt reaching `Row.Scan` before any row exists (`:3536-3538`), and once
+`QueryContext` has returned `Rows` a row's error reruns nothing (`:3558-3567`); replayed with its original bound version, it
+matches no row after a success, while a call again with the updated `Track` can write again. Evidence (v1.64.0, Go 1.27.5):
+`stmt.go:112-114` before `:158`, `:169` and `:311-313` before `:363`, `:369`;
 `Row.Scan` returns a row error as it is (`sql.go:3558-3567`); `markEnrichedSQL` sets `indexed_at` past every row's
 (`store.go:3416`) under `WHERE path = ? AND indexed_at = ?` (`:3417`).
 
@@ -173,7 +179,9 @@ and after (X1).
 
 R1, the resolver test before (b) and (c), predicted "rows 1-4 pass ...; each of the six type-term rows fails on its unread reason
 ...; the embedded interface literal row passes ...; each of the three diagnostic rows fails, its reason the inner one alone ... so
-6 + 3 = 9 subtests FAIL and 6 PASS". Met. With (b), (c) and (d) all fifteen passed, beside every `TestOutputPlay*`, the census
+6 + 3 = 9 subtests FAIL and 6 PASS", the prediction as written, whose "rows 1-4" are rows 1-5, the five shapes it lists; its tally
+counts the resolver test's subtests, 6 PASS the five shape rows and the embedded interface literal, 9 FAIL the six type terms and
+the three diagnostic rows. Met. With (b), (c) and (d) all fifteen passed, beside every `TestOutputPlay*`, the census
 test and cmd/bridge's four source guards.
 
 ### Controls
@@ -194,5 +202,5 @@ On `dd9a26bf`, each predicted in writing first, the resolver and census tests ru
 ### Runs
 
 B0 (the census at `bc1b7c27`), T0, P1-P9, R1, the green run, K1-K7, M1, M2, X1 and gate.yml's `:589` catalog tests, each a focused
-`go test` or `go run` on this host as above, `-count=1`. The gate on this record's commit is in the PR's body: no record holds its
-own commit's runs.
+`go test` with `-count=1`, or for X1 a `go run` of the export's `-check`, which takes no `-count`, on this host as above. The gate
+on this record's commit is in the PR's body: no record holds its own commit's runs.
