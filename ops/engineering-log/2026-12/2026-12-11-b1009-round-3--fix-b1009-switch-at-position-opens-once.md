@@ -60,4 +60,15 @@ The Go lines added from `65203faa` are 149 of 150:
 | serve_player_control.go | 3 |
 | serve_player_publisher_test.go | 30 |
 
-The gates run on the head this record's commit makes; the PR body has their results.
+The gates ran on `14dd7bac`, the head this record's commit made, in one session from 08:49 to 09:35, and every step exited 0:
+- the pinned gofmt listed nothing;
+- `make fmt vet test build-all`: 96 packages `ok`, none `FAIL`, and `make fmt` changed nothing;
+- `make vet` for linux/386 and for linux/arm;
+- `make docs-check`;
+- `qualification-version -base 2edb6bb9 -head HEAD`: OK;
+- both native-integration overlay suites under `-race`: every PASS line CI requires present, no SKIP;
+- the touched tests of `internal/player/playback`, `internal/alsapcm` and `cmd/bridge` at `-count=20`, then at `-race -count=20`;
+- `TestEveryCitedTestNameExists`;
+- `git diff --check 2edb6bb9 HEAD`: empty.
+
+The PR body carried these results until round 4 rewrote it for its own head.

@@ -1,7 +1,8 @@
 # B470 native qualification — owner approval and provisional evidence
 
-QualificationVersion is **71**. All older evidence must be rerun for the harness, native included. The
-harness never creates approval. Since B728 no production path reads an approval record or a candidate:
+QualificationVersion is **71**. All older evidence must be rerun for the harness, native included: rerun
+qualification with version 71. The harness never creates approval. Since B728 no production path reads
+an approval record or a candidate:
 the player plays DSD by its effective policy (`ops/plan-b728-dsd-capability-design.md`). This runbook
 is the engineering harness's. Its evidence binds `qualificationVersion`, whose guard covers the DSD byte
 path and the harness alone. An owner's record is read by the migration of the legacy keys into the
@@ -420,13 +421,14 @@ has no `--transport` flag; dsd-test's defaults to native, and a DoP audition pas
 pre-DeleteAll/Insert eligibility) remain pending companion PRs; the bridge guarantees its
 own content/tuple/record gate before hardware writes.
 
-The PR #1356 review fixes the output-play reservation opt-in and rejects approval
+The PR #1356 review fixed the output-play reservation opt-in and rejected approval
 or evidence names resolving to the state directory itself before any ancestor
-walk. Native monitoring remains fail-closed without a grace period. The overlay
-generator requires both integration suites before publishing its overlay.
-Guarded API, config, extractor, output-play and approval paths changed; rerun
-qualification with version 71. ExtractorVersion 30 retains the first parsed DFF
-PROP's known format facts when a later PROP makes compression unsupported.
+walk. Native monitoring remained fail-closed without a grace period. The overlay
+generator required both integration suites before publishing its overlay.
+Guarded API, config, extractor, output-play and approval paths changed, so that
+PR asked for qualification to be rerun at its version, 13. ExtractorVersion 30
+retained the first parsed DFF PROP's known format facts when a later PROP made
+compression unsupported.
 
 Version 13 also covers the deterministic PCM trace capture test. It changes no
 playback behavior; test paths are included in the qualification version guard.
