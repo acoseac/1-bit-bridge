@@ -174,10 +174,10 @@ func (s *session) reportStep() bool {
 		p := posOf(c)
 		switch p.State {
 		case alsapcm.SinkXrun:
-			s.fault = &engine.Fault{Reason: engine.ReasonXrun, Detail: errorText(p.Err)}
+			s.causedLocked(&engine.Fault{Reason: engine.ReasonXrun, Detail: errorText(p.Err)}, p.Err)
 		case alsapcm.SinkEnded:
 			if alsapcm.ReasonOf(p.Err) != alsapcm.ReasonCancelled {
-				s.fault = &engine.Fault{Reason: faultReason(p.Err), Detail: errorText(p.Err)}
+				s.causedLocked(&engine.Fault{Reason: faultReason(p.Err), Detail: errorText(p.Err)}, p.Err)
 			}
 		}
 	}
