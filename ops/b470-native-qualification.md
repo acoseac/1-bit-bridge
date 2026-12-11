@@ -1269,6 +1269,21 @@ Older harness evidence is invalid all the same, as at every bump. The harness
 admits version 69 records alone; legacy migration accepts versions 35
 through 69 (`LegacyVersion` remains 35). No hardware check was run.
 
+Version 70 covers B1233 PR 1 (2026-12-10): no byte a DAC is given changes;
+what changes is only whether a prefill can precede a native or DoP
+successor's decision, and that a native sink takes no alignment command
+(adopted undecided, a pause reaching it as `HoldAgain`, a Play waiting for
+its decision: `native.go`). `TestPlaybackHoldsAnAligningNativeSinkForALaterPause`'s
+rows `before A's stamp`, `after A's stamp`, `at A's due reading` and `in the
+Resume window` were replaced by `B before b's adoption` and `B on b
+undecided` (`playback_dsd_pause_test.go`), and `HoldAgain`'s comment
+(`sink_dsd.go`). B1262's arm checks (version 69) now run in the row
+`B before b's adoption`: at A, at the Play, at B, at b's install and once
+b's release is reported. Older harness evidence is invalid all the same, as
+at every bump. The harness admits version 70 records alone; legacy migration
+accepts versions 35 through 70 (`LegacyVersion` remains 35). No hardware
+check was run.
+
 Version 70 covers B1009 (2026-12-10): tests alone in the guarded
 `internal/alsapcm` (`playback_start_at_test.go`): a play at a position
 through the engine, the player's backend and the sink, PCM at 2 s of a

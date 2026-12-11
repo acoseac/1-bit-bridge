@@ -81,10 +81,11 @@ Each on the commit it follows, predicted in writing first, restored by `git chec
 - K7, `s.armReleaseLocked(s.b.dsdNow())` after `reporter.go:239` (`reportStep` holds `s.mu` from `:62`
   to `:263`): "fails at (v), three arms, the third live". Met: `[1 1 0]`.
 - For each of those, "the other rows pass": met, 10 PASS lines, that row failing in native and dop.
-- K5, the three names given as port names to `chord.qutest` (two) and `mytek.brooklyn.dac.plus`: "every
-  test loading the catalog through `Default` fails on one error naming the three, each by its port name;
-  `TestTheKernelSeedIsThePinnedTags` skips before its load (no `-kernel-quirks` file,
-  `internal/player/dacprofile/kernel_test.go:489`); the rest pass". Met: dacprofile 13 failures, 19
+- K5, the three names given as port names to `chord.qutest` (two) and `mytek.brooklyn.dac.plus`: "Every
+  test that loads the catalog through `Default` fails, in both packages, on one error. That error names
+  the three names, each "by its port name", and no other problem. Tests that never load the catalog
+  pass." Met, with one exception: `TestTheKernelSeedIsThePinnedTags` skips before its load (no
+  `-kernel-quirks` file, `internal/player/dacprofile/kernel_test.go:489`). dacprofile 13 failures, 19
   passes and 1 skip; ios-export 9 failures and 1 pass; each failure on those three problems alone.
 - K6, `lint.go:857`'s key list `[]string{"token"}`: "`TestNoKnownSiblingReachesAModelRow` 12 errors, one
   per port-name case; `TestARowWithNoPatternOrTokenIsMatchedByItsExactPortNameAlone` fails;
@@ -117,5 +118,7 @@ nor the export. B1262's entry has no part (3).
 
 ### Runs
 
-The runs above, on `8850b520` and `764ec6c3`, with cmd/bridge's four source guards and docs-check before
-each commit. This commit's gate is in the PR's body: no record holds its own commit's runs.
+The red runs and the controls under Controls ran on `8850b520` and `764ec6c3`, with cmd/bridge's four
+source guards and docs-check before each commit. K8 first ran on `91727945`; the controls and repeats
+after it ran with the fix staged and uncommitted, and the clean gate on `d14c363b`. The gates are in the
+PR's body: no record holds its own commit's runs.

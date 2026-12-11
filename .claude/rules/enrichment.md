@@ -328,7 +328,8 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   process exit over the context error, so on Windows `TerminateProcess`
   comes back as `exit status 1` and does not wrap `context.DeadlineExceeded`.
   A start still inside `CreateProcess` when the deadline passes — the first
-  run of a copied `fpcalc.exe`, which Defender scans — can return that start
+  run of a copied `fpcalc.exe`, which can be slow on Windows for a reason
+  not yet established (B1049) — can return that start
   error, or `ErrUnreadable` when `Compute` wraps it while `ctx.Err()` is
   still nil. `noteDecodeErr` asks the file context (`fileBudgetExpired`):
   `Err` is `DeadlineExceeded`, or `Deadline()` is already in the past. The
