@@ -1067,7 +1067,11 @@ func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 // and the lint takes it; the strict matcher the lint holds the known
 // siblings to (strictHits) answers AD1, and AD1 with a trailing space, with
 // that row by its port name, the name trimmed and its case kept, and answers
-// ad1, Ad1, aD1 and AD1 Pro with no row.
+// ad1, Ad1, aD1 and AD1 Pro with no row. The FiiO Q1 Mark II's row (B1340),
+// whose port name, FiiO Q1 with one trailing space, gives no legacy pattern
+// or token that a longer name opening with FiiO Q1 would not hold, likewise:
+// FiiO Q1 with its trailing space and without it with that row, and fiio q1,
+// FIIO Q1, Fiio Q1 and FiiO Q1 Mark II with no row.
 func TestARowWithNoPatternOrTokenIsMatchedByItsExactPortNameAlone(t *testing.T) {
 	db := mustDefault(t)
 	var rows []*Profile
@@ -1076,21 +1080,30 @@ func TestARowWithNoPatternOrTokenIsMatchedByItsExactPortNameAlone(t *testing.T) 
 			rows = append(rows, &db.Profiles[i])
 		}
 	}
-	i := slices.IndexFunc(rows, func(p *Profile) bool { return p.ID == "kiwiears.ad1" })
-	if i < 0 {
-		t.Fatal("the embedded database holds no kiwiears.ad1 row")
-	}
-	if x := rows[i].IOS; len(x.LegacyPatterns) > 0 || len(x.NameTokens) > 0 || !slices.Equal(x.PortNames, []string{"AD1"}) {
-		t.Fatalf("the AD1's keys are the legacy patterns %q, the tokens %q and the port names %q, want AD1's port name alone", x.LegacyPatterns, x.NameTokens, x.PortNames)
-	}
-	for _, name := range []string{"AD1", "AD1 "} {
-		if hits, key := strictHits(name, db.IOSGenericNames, rows); len(hits) != 1 || hits[0].ID != "kiwiears.ad1" || key != "port name" {
-			t.Errorf("%q: the strict matcher finds %d rows by its %q, want the AD1's by its port name", name, len(hits), key)
+	for _, tc := range []struct {
+		id                         string
+		portNames, matched, others []string
+	}{
+		{"kiwiears.ad1", []string{"AD1"}, []string{"AD1", "AD1 "}, []string{"ad1", "Ad1", "aD1", "AD1 Pro"}},
+		{"fiio.q1markii", []string{"FiiO Q1 "}, []string{"FiiO Q1 ", "FiiO Q1"}, []string{"fiio q1", "FIIO Q1", "Fiio Q1", "FiiO Q1 Mark II"}},
+	} {
+		i := slices.IndexFunc(rows, func(p *Profile) bool { return p.ID == tc.id })
+		if i < 0 {
+			t.Errorf("the embedded database holds no %s row", tc.id)
+			continue
 		}
-	}
-	for _, name := range []string{"ad1", "Ad1", "aD1", "AD1 Pro"} {
-		if hits, key := strictHits(name, db.IOSGenericNames, rows); len(hits) > 0 {
-			t.Errorf("%q: the strict matcher finds %s by its %s, want no row", name, hits[0].ID, key)
+		if x := rows[i].IOS; len(x.LegacyPatterns) > 0 || len(x.NameTokens) > 0 || !slices.Equal(x.PortNames, tc.portNames) {
+			t.Fatalf("the %s row's keys are the legacy patterns %q, the tokens %q and the port names %q, want its port names %q alone", tc.id, x.LegacyPatterns, x.NameTokens, x.PortNames, tc.portNames)
+		}
+		for _, name := range tc.matched {
+			if hits, key := strictHits(name, db.IOSGenericNames, rows); len(hits) != 1 || hits[0].ID != tc.id || key != "port name" {
+				t.Errorf("%q: the strict matcher finds %d rows by its %q, want the %s row's by its port name", name, len(hits), key, tc.id)
+			}
+		}
+		for _, name := range tc.others {
+			if hits, key := strictHits(name, db.IOSGenericNames, rows); len(hits) > 0 {
+				t.Errorf("%q, a case of the %s row: the strict matcher finds %s by its %s, want no row", name, tc.id, hits[0].ID, key)
+			}
 		}
 	}
 }

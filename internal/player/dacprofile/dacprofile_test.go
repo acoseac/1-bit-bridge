@@ -377,9 +377,9 @@ func TestNoTwoProfilesMatchOneIdentity(t *testing.T) {
 // vendor or a captured unit's IDs. The rows are chosen by their empty match,
 // so the FiiO BTR17's (B1116), the FiiO BTR15's (B1143), the Fosi Audio
 // MD3's (B1179), the iBasso Jr. Macaron's (B1197), the Questyle M12i's
-// (B1301) and the HiBy FC4's (B1321) are also held by their IDs: no match
-// alternative, native claim or timing, which a match given one would allow
-// while taking it out of the rows tried.
+// (B1301), the HiBy FC4's (B1321) and the FiiO Q1 Mark II's (B1340) are also
+// held by their IDs: no match alternative, native claim or timing, which a
+// match given one would allow while taking it out of the rows tried.
 func TestAnIOSOnlyRowMatchesNoUnit(t *testing.T) {
 	db := mustDefault(t)
 	iosOnly := map[string]bool{}
@@ -405,7 +405,7 @@ func TestAnIOSOnlyRowMatchesNoUnit(t *testing.T) {
 	if len(iosOnly) == 0 {
 		t.Fatal("the embedded database holds no iOS-only row, so nothing was checked")
 	}
-	for _, id := range []string{"fiio.btr17", "fiio.btr15", "fosiaudio.md3", "ibasso.jrmacaron", "questyle.m12i", "hiby.fc4"} {
+	for _, id := range []string{"fiio.btr17", "fiio.btr15", "fosiaudio.md3", "ibasso.jrmacaron", "questyle.m12i", "hiby.fc4", "fiio.q1markii"} {
 		if i := slices.IndexFunc(db.Profiles, func(p Profile) bool { return p.ID == id }); i < 0 {
 			t.Errorf("the embedded database holds no %s row", id)
 		} else if p := db.Profiles[i]; p.Match == nil || len(p.Match) != 0 || p.Native != nil || p.Timing != nil {

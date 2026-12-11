@@ -656,6 +656,39 @@ var additions = declared{
 			Failed:    []failed{{Rate: "dsd512", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-09")}}},
 			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd256"), Source: &source{Kind: "maker", Date: ptr("2026-12-10")}},
 		},
+	}, {
+		// The FiiO Q1 Mark II (B1340), from its wizard submission of 2026-12-10
+		// (app 2.3 (18), iOS 27.2.1, its port classed as Headphones) by the iOS
+		// procedure's rules, and FiiO's Q1 Mark II page read 2026-12-11: DSD64
+		// and DSD128 heard, 3 of 3 attempts at each at the lock proxy at iOS
+		// volume 0.5, each carrier negotiated exactly; DSD256 refused on every
+		// attempt, its 705.6 kHz carrier not negotiated; DSD512, never attempted,
+		// its 1411.2 kHz carrier asked in the PCM sweep and 384 kHz negotiated,
+		// refused; so DSD128 its legacy ceiling; every PCM rate from 44.1 to
+		// 384 kHz negotiated exactly, so 384 kHz, at 32 bits, the submitter's
+		// figure and FiiO's for USB (its Q1 Mark II page, read 2026-12-11:
+		// decoding audio formats up to 384kHz/32 bit PCM); a volume control of
+		// its own that the iOS slider does not move, and DoP held below iOS
+		// maximum with the tone heard, so the volume unknown; every time null,
+		// each clean at or within its iOS default; FiiO's DSD256 (DSD Support:
+		// DSD64/128/256), a figure that names no transport; and its port name,
+		// FiiO Q1 with one trailing space, whose legacy pattern or token, each
+		// taken from it trimmed, a longer name opening with FiiO Q1 would hold,
+		// so neither: strict-only.
+		ID: "fiio.q1markii", Name: "FiiO Q1 Mark II", Maker: "FiiO", LegacyPatterns: []string{},
+		LegacyCeiling: "dsd128", PCM: dacprofile.IOSPCM{MaxRateHz: 384000, BitDepth: 32}, VolumeTopology: "unknown",
+		NameKeys: nameKeys{PortNames: []string{"FiiO Q1 "}, Tokens: []string{}, ExcludedTokens: []string{}, Scope: "model"},
+		Evidence: evidence{
+			Heard: []heard{
+				{Rate: "dsd64", Source: source{Kind: "submission", Date: ptr("2026-12-10")}},
+				{Rate: "dsd128", Source: source{Kind: "submission", Date: ptr("2026-12-10")}},
+			},
+			Failed: []failed{
+				{Rate: "dsd256", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-10")}},
+				{Rate: "dsd512", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-10")}},
+			},
+			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd256"), Source: &source{Kind: "maker", Date: ptr("2026-12-11")}},
+		},
 	}},
 	// The name iOS reported for each added row's port, verbatim, with a
 	// trailing space and in two other cases: the ZH3's, and the Magic-ARC's;
@@ -670,7 +703,13 @@ var additions = declared{
 	// name observed, and with a trailing space, each its row's exact match,
 	// and in two other cases, each its row's by the token; and the Macaron's
 	// as the MD3's are, then its row's name, which holds its token, the
-	// M12i's as the Macaron's are, and the FC4's as the MD3's are.
+	// M12i's as the Macaron's are, the FC4's as the MD3's are, and the Q1
+	// Mark II's as the AD1's are: verbatim, with its one trailing space, and
+	// trimmed, each its row's exact match to the strict matcher and no row's
+	// to the live matcher, which the row gives no pattern, the disagreement
+	// its strict-only declaration permits; then in three other cases and as
+	// its row's name, which holds it and goes on, each no row's to either
+	// matcher.
 	names: slices.Concat([]corpusName{
 		{Name: "Fosi Audio ZH3", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
 		{Name: "Fosi Audio ZH3 ", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
@@ -709,7 +748,9 @@ var additions = declared{
 		{Name: "HiBy FC4 ", Live: ptr("hiby.fc4"), Strict: known("hiby.fc4", "exact")},
 		{Name: "hiby fc4", Live: ptr("hiby.fc4"), Strict: known("hiby.fc4", "token")},
 		{Name: "HIBY FC4", Live: ptr("hiby.fc4"), Strict: known("hiby.fc4", "token")},
-	}),
+		{Name: "FiiO Q1 ", Strict: known("fiio.q1markii", "exact"), Exception: true},
+		{Name: "FiiO Q1", Strict: known("fiio.q1markii", "exact"), Exception: true},
+	}, noMatch("fiio q1", "FIIO Q1", "Fiio Q1", "FiiO Q1 Mark II")),
 	// Fosi Audio's products that take USB audio from a host, as its store
 	// listed them on 2026-11-19, each named as the ZH3 names itself, but the
 	// MD3, which left them when its row came (B1179); then iKKO's, as its
@@ -737,7 +778,10 @@ var additions = declared{
 		noMatch("M12"),
 		noMatch("HiBy FC1"),
 	),
-	strictOnly: []strictOnly{{"kiwiears.ad1", "a port name too short for a legacy pattern that leaves its sibling out"}},
+	strictOnly: []strictOnly{
+		{"kiwiears.ad1", "a port name too short for a legacy pattern that leaves its sibling out"},
+		{"fiio.q1markii", "a port name too short for a legacy pattern or a token that leaves out a longer name opening with it"},
+	},
 }
 
 // kiwiEarsSiblings are Kiwi Ears' other products that take USB audio from a
