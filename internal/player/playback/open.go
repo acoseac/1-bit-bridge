@@ -116,6 +116,8 @@ type occ struct {
 	from    int64
 	seek    engine.SeekMark // what from counts in (StartRequest.Seek, B1275)
 	fromErr error
+	// fromSeconds is a play's position (StartRequest.FromSeconds, B1009).
+	fromSeconds int64
 
 	// Under the session's lock from here.
 	transport alsapcm.Transport // what it plays as
@@ -161,8 +163,12 @@ var markWords = map[engine.ContentKind]string{engine.KindPCM: "PCM", engine.Kind
 // decoder does not reach, or reaches with nothing after it), and content
 // whose kind or rate differs from its seek's mark (o.seek, B1275) at any
 // From, 0 included, PCM's mark checked before its rate, is fromErr, not a
-// refusal. It owns what it opens until it returns, and
-// leaves it on o.
+// refusal. A play at a position (o.fromSeconds, B1009) positions PCM so, at
+// engine.StartFrame of its Details, and starts anything else from its start;
+// content that frame alone does not take is read at frame 0 (readAtZero), and
+// refused as a play from its start would refuse it where it gives nothing
+// there too, a fromErr where it does (B1009 round 2). It owns what it opens
+// until it returns, and leaves it on o; an ended context reads no frame 0 again.
 func (b *Backend) open(ctx context.Context, o *occ) {
 	refuse := func(reason engine.Reason, detail string) {
 		o.refused = &engine.Unplayable{Reason: reason, Detail: detail}
@@ -228,17 +234,38 @@ func (b *Backend) open(ctx context.Context, o *occ) {
 		refuse(engine.ReasonRefusedContent, fmt.Sprintf("%d valid bits has no packing", pcm.ValidBits))
 		return
 	}
-	if o.from != 0 {
-		if err := d.Seek(ctx, o.from); err != nil {
-			o.fromErr = fmt.Errorf("the decoder could not be positioned at frame %d: %w", o.from, err)
-			return
+	positioned := false
+	if o.from == 0 && o.seek == (engine.SeekMark{}) && o.fromSeconds > 0 {
+		// A play at a position (B1009): the frame the engine decides on the
+		// Details reported of this content, or its start.
+		if frame, why := engine.StartFrame(o.fromSeconds, detailsOf(pcm)); why == "" {
+			o.from, positioned = frame, true
 		}
 	}
 	buf := make([]int32, chunkFrames*pcm.Channels)
-	n, err := d.ReadFrames(ctx, buf)
-	if n == 0 && o.from != 0 {
+	n := 0
+	if o.from == 0 {
+		n, err = d.ReadFrames(ctx, buf)
+	} else if err = d.Seek(ctx, o.from); err != nil {
+		o.fromErr = fmt.Errorf("the decoder could not be positioned at frame %d: %w", o.from, err)
+	} else if n, err = d.ReadFrames(ctx, buf); n == 0 {
 		o.fromErr = fmt.Errorf("nothing of the content follows frame %d (%v)", o.from, err)
-		return
+	}
+	if o.fromErr != nil {
+		if !positioned {
+			return
+		}
+		if ctx.Err() == nil {
+			if n, err = readAtZero(ctx, o, buf); n > 0 {
+				return
+			}
+		}
+		if o.from, o.fromErr = 0, nil; o.refused != nil {
+			return
+		}
+		if ctx.Err() != nil && (err == nil || errors.Is(err, io.EOF)) {
+			err = ctx.Err() // the cancellation's refusal, below
+		}
 	}
 	switch {
 	case n > 0:
@@ -290,6 +317,34 @@ func codecName(c format.Container) string {
 		return "DSD"
 	}
 	return ""
+}
+
+// readAtZero reads o's first chunk from frame 0 into buf: its decoder
+// positioned there by its Seek, or, where that fails, closed and the content
+// opened again as open opened it, o.dec the new decoder only once it opened;
+// a reopen that fails refuses o as its open would have. A Seek that fails on
+// an ended context is answered as it is, nothing closed or opened.
+func readAtZero(ctx context.Context, o *occ, buf []int32) (int, error) {
+	if err := o.dec.Seek(ctx, 0); err != nil {
+		if ctx.Err() != nil {
+			return 0, err
+		}
+		_ = o.dec.Close()
+		o.dec = nil
+		src, err := decode.Open(io.NewSectionReader(o.content.Data, 0, o.content.Size))
+		if err != nil {
+			refuseDecode(o, err)
+			return 0, err
+		}
+		d, ok := src.(decode.Decoder)
+		if !ok {
+			_ = src.Close()
+			o.refused = &engine.Unplayable{Reason: ReasonDSD, Detail: "the player plays no content of this container"}
+			return 0, nil
+		}
+		o.dec = d
+	}
+	return o.dec.ReadFrames(ctx, buf)
 }
 
 // refuseDecode refuses o with a decoder's refusal, by its own reason, or an

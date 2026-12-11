@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -115,12 +117,14 @@ func newLookupRun(t *testing.T, answer func(n int64, w http.ResponseWriter, r *h
 // subtests, one copy of this test binary (installFpcalcStandIn), and starts it
 // once as the run's probe does (`fpcalc -version`), under a bound far past the
 // probe's own 2 s, failing unless it answers (backlog B617, round 5). On
-// Windows a copy is a new executable, whose first start the antivirus scan can
-// hold past the probe's bound: windows-latest failed three cases of
+// Windows a copy's first start can outlast the probe's 2 s, for a cause not
+// established (backlog B1049): windows-latest failed three cases of
 // TestBridgeFingerprintFollowsItsSwitchWhileItRuns at the run's real precheck
 // ("fpcalc -version timed out after 2s") while each case wrote a copy of its
 // own. That first start is paid here, once, so every run's real precheck,
-// which the cases keep, finds the stand-in warm.
+// which the cases keep, finds the stand-in warm. It starts the stand-in by
+// LookPath's answer, and its failure says which way the start ended
+// (fpcalcPrecheckVerdict).
 func installWarmFpcalcStandIn(t *testing.T) {
 	t.Helper()
 	installFpcalcStandIn(t, "", "")
@@ -128,11 +132,139 @@ func installWarmFpcalcStandIn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), bound)
 	defer cancel()
 	began := time.Now()
-	out, err := exec.CommandContext(ctx, "fpcalc", "-version").CombinedOutput()
-	if ctx.Err() != nil || err != nil || !strings.Contains(string(out), "fpcalc version") {
-		t.Fatalf("fpcalc precheck: the stand-in did not answer -version within %v (%v): %q", bound, err, out)
+	var out []byte
+	var started bool
+	var state *os.ProcessState
+	path, err := exec.LookPath("fpcalc")
+	if err == nil {
+		cmd := exec.CommandContext(ctx, path, "-version")
+		out, err = cmd.CombinedOutput()
+		started, state = cmd.Process != nil, cmd.ProcessState
 	}
-	t.Logf("the stand-in's first start answered -version in %v", time.Since(began).Round(time.Millisecond))
+	var ended error
+	if ctx.Err() != nil {
+		ended = context.Cause(ctx)
+	}
+	elapsed := time.Since(began)
+	if verdict := fpcalcPrecheckVerdict(bound, elapsed, started, ended, err, warmExitCode(state, err), out); verdict != nil {
+		t.Fatal(verdict)
+	}
+	t.Logf("the stand-in's first start answered -version in %v", warmDur(elapsed))
+}
+
+// fpcalcPrecheckVerdict is installWarmFpcalcStandIn's verdict on its start of
+// the stand-in as `fpcalc -version`, from what that start gave and nothing
+// else: nil only where a process started, its context had not ended by the
+// verdict (ended, its cause), Run answered nil and the exit, read from the
+// command's state (warmExitCode), was 0 with the banner in its output.
+// Otherwise it says, after the precheck's prefix, the elapsed time and the
+// bound, the first of these that holds: it did not start; its bound had
+// passed; it exited another code, or ended without one; it exited 0 without
+// the banner, with Run's error where it answered one; or Run answered an
+// error beside an exit 0 and the banner.
+func fpcalcPrecheckVerdict(bound, elapsed time.Duration, started bool, ended, runErr error, exit int, out []byte) error {
+	head := fmt.Sprintf("fpcalc precheck: the stand-in's -version start [elapsed %s, bound %s]", warmDur(elapsed), warmDur(bound))
+	var outcome string
+	switch {
+	case !started:
+		return fmt.Errorf("%s: it did not start: %v", head, runErr)
+	case ended != nil:
+		code := "no exit code"
+		if exit >= 0 {
+			code = fmt.Sprintf("exit %d", exit)
+		}
+		outcome = fmt.Sprintf("its bound had passed by the verdict (%v); Run answered %v, %s", ended, runErr, code)
+	case exit < 0:
+		outcome = fmt.Sprintf("it ended without an exit code: %v", runErr)
+	case exit != 0:
+		outcome = fmt.Sprintf("it exited %d; Run answered %v", exit, runErr)
+	case !strings.Contains(string(out), "fpcalc version"):
+		outcome = "it exited 0 without the banner"
+		if runErr != nil {
+			outcome += fmt.Sprintf("; Run answered: %v", runErr)
+		}
+	case runErr != nil:
+		outcome = fmt.Sprintf("it exited 0 but Run answered: %v", runErr)
+	default:
+		return nil
+	}
+	return fmt.Errorf("%s: %s; its output: %q", head, outcome, out)
+}
+
+// TestTheStandInsVersionStartSaysWhichOutcome pins fpcalcPrecheckVerdict,
+// installWarmFpcalcStandIn's verdict, one row for each way its start of the
+// stand-in as `fpcalc -version` can end: each failure names its outcome after
+// the precheck's prefix, the elapsed time and the bound, with Run's error and
+// the output where it has them, and none says the stand-in did not answer or
+// what its row rejects.
+func TestTheStandInsVersionStartSaysWhichOutcome(t *testing.T) {
+	const bound, elapsed = 2 * time.Minute, 1234567 * time.Microsecond
+	banner := "fpcalc version 1.6.1 (stand-in)\n"
+	errCopy := errors.New("the case's copy of the output failed")
+	for _, c := range []struct {
+		name    string
+		started bool
+		ended   error
+		runErr  error
+		exit    int
+		out     string
+		says    string // its outcome's words; none where it passes
+		rejects string // words its failure must not hold
+	}{
+		{name: "it answered", started: true, out: banner},
+		{name: "it did not start", runErr: errors.New(`exec: "fpcalc": executable file not found`), exit: -1,
+			says: `it did not start: exec: "fpcalc": executable file not found`},
+		{name: "its bound passed after it was killed", started: true, ended: context.DeadlineExceeded,
+			runErr: errors.New("signal: killed"), exit: -1,
+			says: "its bound had passed by the verdict (context deadline exceeded); Run answered signal: killed, no exit code"},
+		{name: "its bound passed after it answered", started: true, ended: context.DeadlineExceeded, out: banner,
+			says: "its bound had passed by the verdict (context deadline exceeded); Run answered <nil>, exit 0"},
+		{name: "it ended without an exit code", started: true, runErr: errors.New("signal: killed"), exit: -1,
+			says: "it ended without an exit code: signal: killed"},
+		{name: "it exited 1", started: true, runErr: errors.New("exit status 1"), exit: 1,
+			out: "fpcalc: no such option\n", says: "it exited 1"},
+		{name: "it exited 0 without the banner", started: true, out: "an fpcalc of another kind\n",
+			says: "it exited 0 without the banner", rejects: "Run answered"},
+		{name: "it exited 0 with a copy error and no banner", started: true, runErr: errCopy, out: "",
+			says: "it exited 0 without the banner; Run answered: " + errCopy.Error()},
+		{name: "it exited 0 with the banner and a copy error", started: true, runErr: errCopy, out: banner,
+			says: "it exited 0 but Run answered: " + errCopy.Error()},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := fpcalcPrecheckVerdict(bound, elapsed, c.started, c.ended, c.runErr, c.exit, []byte(c.out))
+			if c.says == "" {
+				if err != nil {
+					t.Fatalf("the start that answered failed: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("it passed; want a failure saying %q", c.says)
+			}
+			msg := err.Error()
+			if !strings.HasPrefix(msg, "fpcalc precheck:") {
+				t.Errorf("the failure does not begin with the precheck's prefix: %s", msg)
+			}
+			want := []string{c.says, "elapsed " + warmDur(elapsed), "bound " + warmDur(bound)}
+			if c.runErr != nil {
+				want = append(want, c.runErr.Error())
+			}
+			if out := strings.TrimSpace(c.out); out != "" {
+				want = append(want, out)
+			}
+			for _, w := range want {
+				if !strings.Contains(msg, w) {
+					t.Errorf("the failure does not say %q: %s", w, msg)
+				}
+			}
+			if c.rejects != "" && strings.Contains(msg, c.rejects) {
+				t.Errorf("the failure says %q: %s", c.rejects, msg)
+			}
+			if strings.Contains(msg, "did not answer") {
+				t.Errorf("the failure says the stand-in did not answer: %s", msg)
+			}
+		})
+	}
 }
 
 // requireTheProbePassed fails a run that stopped at its real probe of fpcalc,

@@ -1840,6 +1840,79 @@
         },
         "siblingNote": null
       }
+    },
+    {
+      "id": "fiio.q1markii",
+      "name": "FiiO Q1 Mark II",
+      "maker": "FiiO",
+      "legacyPatterns": [],
+      "legacyCeiling": "dsd128",
+      "pcm": {
+        "maxRateHz": 384000,
+        "bitDepth": 32
+      },
+      "volumeTopology": "unknown",
+      "timing": {
+        "ioBufferMs": null,
+        "dsdResyncMs": null,
+        "pcmEntryResyncMs": null,
+        "coldStartExtraMs": null,
+        "transitionCushionMs": null
+      },
+      "hiddenMode": false,
+      "nameKeys": {
+        "portNames": [
+          "FiiO Q1 "
+        ],
+        "tokens": [],
+        "excludedTokens": [],
+        "scope": "model"
+      },
+      "evidence": {
+        "heard": [
+          {
+            "rate": "dsd64",
+            "source": {
+              "kind": "submission",
+              "date": "2026-12-10"
+            }
+          },
+          {
+            "rate": "dsd128",
+            "source": {
+              "kind": "submission",
+              "date": "2026-12-10"
+            }
+          }
+        ],
+        "failed": [
+          {
+            "rate": "dsd256",
+            "failure": "carrierRefused",
+            "source": {
+              "kind": "submission",
+              "date": "2026-12-10"
+            }
+          },
+          {
+            "rate": "dsd512",
+            "failure": "carrierRefused",
+            "source": {
+              "kind": "submission",
+              "date": "2026-12-10"
+            }
+          }
+        ],
+        "statement": {
+          "case": "dsdWithoutDoPStatement",
+          "upTo": "dsd256",
+          "source": {
+            "kind": "maker",
+            "date": "2026-12-11"
+          }
+        },
+        "siblingNote": null
+      }
     }
   ]
 }

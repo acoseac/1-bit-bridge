@@ -1,7 +1,8 @@
 # B470 native qualification — owner approval and provisional evidence
 
-QualificationVersion is **71**. All older evidence must be rerun for the harness, native included. The
-harness never creates approval. Since B728 no production path reads an approval record or a candidate:
+QualificationVersion is **71**. All older evidence must be rerun for the harness, native included: rerun
+qualification with version 71. The harness never creates approval. Since B728 no production path reads
+an approval record or a candidate:
 the player plays DSD by its effective policy (`ops/plan-b728-dsd-capability-design.md`). This runbook
 is the engineering harness's. Its evidence binds `qualificationVersion`, whose guard covers the DSD byte
 path and the harness alone. An owner's record is read by the migration of the legacy keys into the
@@ -420,13 +421,14 @@ has no `--transport` flag; dsd-test's defaults to native, and a DoP audition pas
 pre-DeleteAll/Insert eligibility) remain pending companion PRs; the bridge guarantees its
 own content/tuple/record gate before hardware writes.
 
-The PR #1356 review fixes the output-play reservation opt-in and rejects approval
+The PR #1356 review fixed the output-play reservation opt-in and rejected approval
 or evidence names resolving to the state directory itself before any ancestor
-walk. Native monitoring remains fail-closed without a grace period. The overlay
-generator requires both integration suites before publishing its overlay.
-Guarded API, config, extractor, output-play and approval paths changed; rerun
-qualification with version 71. ExtractorVersion 30 retains the first parsed DFF
-PROP's known format facts when a later PROP makes compression unsupported.
+walk. Native monitoring remained fail-closed without a grace period. The overlay
+generator required both integration suites before publishing its overlay.
+Guarded API, config, extractor, output-play and approval paths changed, so that
+PR asked for qualification to be rerun at its version, 13. ExtractorVersion 30
+retained the first parsed DFF PROP's known format facts when a later PROP made
+compression unsupported.
 
 Version 13 also covers the deterministic PCM trace capture test. It changes no
 playback behavior; test paths are included in the qualification version guard.
@@ -1283,6 +1285,27 @@ b's release is reported. Older harness evidence is invalid all the same, as
 at every bump. The harness admits version 70 records alone; legacy migration
 accepts versions 35 through 70 (`LegacyVersion` remains 35). No hardware
 check was run.
+
+Version 71 covers B1009 (2026-12-10; numbered 70 until B1233 PR 1 merged
+with that number): tests alone in the guarded `internal/alsapcm`
+(`playback_start_at_test.go`): a play at a position through the engine,
+the player's backend and the sink, PCM at 2 s of a 4 s track opened once
+and given the track from frame 88,200 alone
+(`TestPlaybackStartsAtItsPositionInOneOpen`), and a position the content
+does not take, PCM at its exact end and past it played whole from frame 0
+and native DSD given its run from its first byte
+(`TestPlaybackStartsAPositionItCannotTakeFromItsStart`); a position whose
+frame fails its open, read again at frame 0 and skipped or failed by what
+frame 0 gives (`TestAPlayAtAPositionFrameZeroAlsoRefusesIsSkipped`,
+`TestAPlayAtAPositionWhoseFrameZeroReadsStillFailsItsStart`,
+`TestASeeksContinuationKeepsItsTargetsFailure`); and a cancelled one,
+refused with no decoder opened again
+(`TestACancelledPlayAtAPositionReopensNothing`). No guarded
+production file but this constant changes, and no byte a DAC is given at a
+start with no position changes; the player's backend, outside the guard,
+positions PCM where the engine decides (`open.go`, `session.go`). Older
+harness evidence was invalidated, as at every bump, and no hardware check
+was run.
 
 Version 71 covers B1233-FU (2026-12-11), B1332's second part and a test in the
 guarded `internal/alsapcm`: the native sink's writer, recovering a panic, logs

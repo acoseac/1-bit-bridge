@@ -593,7 +593,7 @@ func (s *session) start(ctx context.Context, req engine.StartRequest) (err error
 		return errReleased
 	}
 	first := s.newOccLocked(req.First)
-	first.from, first.seek = req.From, req.Seek
+	first.from, first.seek, first.fromSeconds = req.From, req.Seek, req.FromSeconds
 	first.leading = true
 	s.mu.Unlock()
 	defer close(s.startDone)

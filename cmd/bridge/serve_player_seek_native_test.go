@@ -125,9 +125,9 @@ func TestANativeTrackHeardHandsOverNoPosition(t *testing.T) {
 
 // TestAPCMRowOverNativeDetailsStartsFromItsStart pins the handover from the
 // browser as it was (B1275): a library row that says PCM, over content the
-// backend reports as native DSD, sent with a position, is not sought there
-// (the seek's IfKind of PCM): its record says seek_unsupported, and the
-// track plays from its start.
+// backend reports as native DSD, sent with a position, is not positioned there
+// (engine.StartFrame's kind check, PCM alone): its record says seek_unsupported,
+// and the track plays from its start.
 func TestAPCMRowOverNativeDetailsStartsFromItsStart(t *testing.T) {
 	r := newCtlRig(t, ctlOptions{details: &ctlNativeMinute})
 	rec := wantRecord(t, "a replace with a position", r.replace(r.paths(), 0, 30, true), admin.PlayerOpDone, "", "")

@@ -79,6 +79,8 @@ type fakeSession struct {
 	seek SeekMark
 	opts SessionOptions
 	ev   Events
+	// fromSeconds is a play's position its Start carried (StartRequest.FromSeconds, B1009).
+	fromSeconds int64
 	// released is its Start's StartRequest.Released, which the engine closes
 	// as it takes the session's release.
 	released <-chan struct{}
@@ -225,6 +227,7 @@ func (b *fakeBackend) Start(ctx context.Context, req StartRequest) error {
 		b.violations = append(b.violations, fmt.Sprintf("session %d started twice", s.id))
 	}
 	s.started, s.first, s.from, s.seek, s.opts, s.ev, s.released = true, req.First, req.From, req.Seek, req.Options, req.Events, req.Released
+	s.fromSeconds = req.FromSeconds
 	b.order = append(b.order, s)
 	b.record(fakeCall{kind: "start", session: s.id, entry: req.First.Entry, occ: req.First.ID})
 	hook, details := b.onStart, b.startDetails
