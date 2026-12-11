@@ -361,6 +361,9 @@ type fpcalcWarmUp struct {
 	env []string
 	// install is how long installFpcalcStandIn took.
 	install time.Duration
+	// afterWait, nil in the warm-up's real use, runs once Wait has returned
+	// and before the verdict: a case's seam between the two.
+	afterWait func(*exec.Cmd)
 }
 
 // warmModeEnv is the warm-up's environment entry for mode.
@@ -403,6 +406,9 @@ func (w fpcalcWarmUp) run(parent context.Context) (report string, err error) {
 	if startErr == nil {
 		waitErr = cmd.Wait()
 		waited = time.Now()
+		if w.afterWait != nil {
+			w.afterWait(cmd)
+		}
 	}
 	start := started.Sub(began)
 	state, statErr := warmMarkerState(marker)

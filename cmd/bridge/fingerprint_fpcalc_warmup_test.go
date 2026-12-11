@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -31,6 +32,10 @@ var errWarmCaseStopped = errors.New("the case stopped it once it held")
 // errWarmStoppedFirst is the cause a case ends its warm-up's context with
 // before the warm-up starts anything.
 var errWarmStoppedFirst = errors.New("the case ended it before its start")
+
+// errWarmEndedAfterWait is the cause a case ends its warm-up's context with
+// once Wait has returned and before the verdict.
+var errWarmEndedAfterWait = errors.New("the case ended its context once Wait had returned")
 
 // warmReportRe reads a warm-up's report: the elapsed time with its start and
 // its wait, the bound, the marker and the install, then what happened.
@@ -93,7 +98,7 @@ func TestTheFpcalcWarmUpSaysWhatTookTheTime(t *testing.T) {
 		{name: "it reached its dispatch and held", mode: fpcalcWarmHeld, holds: true,
 			says: "reached its dispatch and was still running", marker: "present"},
 		{name: "it held before its dispatch", mode: fpcalcWarmUnreached, holds: true,
-			says: "had not reached its dispatch", marker: "absent when checked"},
+			says: "its dispatch marker was absent when checked", marker: "absent when checked"},
 		{name: "it exited 1", mode: fpcalcWarmExit1, says: "exited 1", marker: "present"},
 		{name: "it exited 0", mode: fpcalcWarmExit0, says: "exited 0", marker: "present"},
 		{name: "it exited 2 without the marker", mode: fpcalcWarmUnmarked,
@@ -133,6 +138,19 @@ func TestTheFpcalcWarmUpSaysWhatTookTheTime(t *testing.T) {
 			}
 		})
 	}
+	t.Run("it exited 1 and its context ended before the verdict", func(t *testing.T) {
+		parent, stop := context.WithCancelCause(context.Background())
+		defer stop(nil)
+		w := fpcalcWarmUp{bound: warmCaseBound, env: warmModeEnv(fpcalcWarmExit1), install: install,
+			afterWait: func(*exec.Cmd) { stop(errWarmEndedAfterWait) }}
+		began := time.Now()
+		_, err := w.run(parent)
+		requireWarmFailure(t, err, time.Since(began), w.bound, install, warmMarkerPresent, "it exited 1")
+		if !strings.Contains(err.Error(), errWarmEndedAfterWait.Error()) {
+			t.Errorf("the failure does not name its context's cause (%q): %v", errWarmEndedAfterWait, err)
+		}
+		rejectWarmClaims(t, err, "stopped it", "bound passed", "bound had passed")
+	})
 	t.Run("Compute's runs never answer as the warm-up", func(t *testing.T) {
 		dir := t.TempDir()
 		marker, ready := filepath.Join(dir, "marker"), filepath.Join(dir, "ready")
@@ -233,6 +251,16 @@ func awaitWarmHold(t *testing.T, ready string, exited <-chan struct{}) bool {
 		case <-watchdog.C:
 			t.Fatalf("the stand-in did not hold within %v", warmCaseWatchdog)
 		case <-tick.C:
+		}
+	}
+}
+
+// rejectWarmClaims fails the case for each claim err's text makes.
+func rejectWarmClaims(t *testing.T, err error, claims ...string) {
+	t.Helper()
+	for _, claim := range claims {
+		if strings.Contains(err.Error(), claim) {
+			t.Errorf("the failure claims %q: %v", claim, err)
 		}
 	}
 }
