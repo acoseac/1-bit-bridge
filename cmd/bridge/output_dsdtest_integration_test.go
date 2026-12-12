@@ -1577,6 +1577,151 @@ func TestNativeIntegrationDoPBackendLifecycle(t *testing.T) {
 	s.k.CheckClosedEach(t)
 }
 
+// TestNativeIntegrationRefusedResumeSurvivesStop: a backend refusal the DoP
+// backend-lifecycle's loop returns survives a later s (B1352). The DoP
+// fixture's 300 ms prefill outlasts the 200 ms buffer, and the DAC gets no
+// time once its sink opens; with the reporter held, a Pause cuts the prefill,
+// which the producer selects as the open's fault while the engine shows the
+// pause and no fault; the Resume is refused with ReasonBackend, which the
+// loop returns; s comes while the teardown waits on the held reporter. The
+// run exits 1, its end "stopped", its stderr the refusal.
+func TestNativeIntegrationRefusedResumeSurvivesStop(t *testing.T) {
+	q := newQualifyBox(t)
+	tuple := q.dopTuple()
+	tuple.PrefillMS = 300
+	dop := qualification.ApprovedPolicy{ID: "dop64", Tuple: tuple, Channels: 2, Ordering: "msb", PauseReleaseSeconds: 30, Matrix: q.report("dop64-matrix.json", "matrix", tuple, nil)}
+	q.record("candidate.json", "CLI candidate; not approved", 1, []qualification.ApprovedPolicy{dop}, []qualification.Edge{{From: "pcm/S32_LE/176400/2/32/zero", To: qualification.NativeKey(dop)}}, nil)
+	q.write("contact.json", q.contact(tuple))
+	args := []string{"--transport=" + tuple.Transport, "--ack-dop-noise", "--format=" + tuple.Format, fmt.Sprintf("--bit-rate=%d", tuple.BitRate), "--pause-method=" + tuple.Pause,
+		fmt.Sprintf("--tail-ms=%d", tuple.TailMS), fmt.Sprintf("--prefill-ms=%d", tuple.PrefillMS), "--seconds=600", "--ack-level=contact-position",
+		"--manifest=" + filepath.Join(q.dir, "manifest.json"), "--fixtures=" + q.dir, "--contact-report=" + filepath.Join(q.dir, "contact.json"), "--mixer-snapshot=" + filepath.Join(q.dir, "mixer.txt"),
+		"--report=" + filepath.Join(q.dir, "report.json"), "--scenario=backend-lifecycle", "--provisional-record=" + filepath.Join(q.dir, "candidate.json"), "--config=fake", "pcm176", "dsda"}
+	// The reporter parks at its next step once armed, until letGo; Releasing,
+	// Faulted and the native activation's steps are recorded, and so is the
+	// first handled s the run is cancelled with.
+	var armed atomic.Bool
+	var parkOnce, letGoOnce, releasingOnce, faultedOnce sync.Once
+	parked, letGo, releasing, faulted := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	release := func() { letGoOnce.Do(func() { close(letGo) }) }
+	var stepsMu sync.Mutex
+	var steps []string
+	stops := make(chan *nativeStop, 1)
+	q.env.player.backend = &playback.Seams{
+		Reporting: func(engine.SessionID) {
+			if armed.Load() {
+				parkOnce.Do(func() { close(parked) })
+				<-letGo
+			}
+		},
+		Releasing: func(engine.SessionID) { releasingOnce.Do(func() { close(releasing) }) },
+		Faulted:   func(engine.SessionID, engine.OccurrenceID) { faultedOnce.Do(func() { close(faulted) }) },
+		NativeActivate: func(_ engine.OccurrenceID, step string) {
+			stepsMu.Lock()
+			defer stepsMu.Unlock()
+			steps = append(steps, step)
+		},
+	}
+	q.env.player.stopped = func(cause error) {
+		var stop *nativeStop
+		if errors.As(cause, &stop) {
+			select {
+			case stops <- stop:
+			default:
+			}
+		}
+	}
+	s := startBackendScenario(t, q, args)
+	t.Cleanup(release)
+	// Every wait is bounded, and lets the reporter go before it fails.
+	fail := func(format string, a ...any) {
+		t.Helper()
+		release()
+		t.Fatalf(format, a...)
+	}
+	within := func(what string, ch <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-ch:
+		case code := <-s.done:
+			s.done <- code
+			fail("the run ended (exit %d: %q) before %s", code, s.errout.String(), what)
+		case <-time.After(30 * time.Second):
+			fail("never saw %s; the DAC %+v", what, s.k.View())
+		}
+	}
+	viewed := func(what string, cond func(lifecycleView) bool) {
+		t.Helper()
+		timer := time.NewTimer(30 * time.Second)
+		defer timer.Stop()
+		for {
+			s.mu.Lock()
+			v, ch := s.view, s.changed
+			s.mu.Unlock()
+			if v.Snapshot != nil && cond(v) {
+				return
+			}
+			select {
+			case <-ch:
+			case code := <-s.done:
+				s.done <- code
+				fail("the run ended (exit %d: %q) before %s", code, s.errout.String(), what)
+			case <-timer.C:
+				fail("the scenario never reached %s; it last saw %v", what, v.Actions)
+			}
+		}
+	}
+	// The run plays at once (executeBackendLifecycle's Play before its loop).
+	// The PCM fixture plays out, 20 ms at a time once the DAC is grantable;
+	// from the DoP sink's open the DAC gets no more, so its prefill fills the
+	// buffer, starts the stream and waits for room, Activate unanswered.
+	for s.k.View().Opens < 2 {
+		within("the DoP sink's open or a grantable DAC", s.k.When(func(v alsapcm.KernelView) bool { return v.Opens >= 2 || grantable(v) }))
+		if v := s.k.View(); v.Opens < 2 && grantable(v) {
+			s.k.Grant(20 * time.Millisecond)
+		}
+	}
+	s.k.Revoke()
+	within("the DoP prefill running and starved", s.k.When(func(v alsapcm.KernelView) bool { return v.Opens == 2 && v.State == "RUNNING" && v.Starved }))
+	stepsMu.Lock()
+	seen := slices.Clone(steps)
+	stepsMu.Unlock()
+	if !slices.Contains(seen, "activate") || slices.Contains(seen, "answered") {
+		fail("the DoP activation's steps with its prefill starved: %v; want activate, unanswered", seen)
+	}
+	// With the reporter parked, the Pause cuts the prefill: the engine shows
+	// the pause and no fault, and the producer selects the open's fault.
+	armed.Store(true)
+	within("the reporter parked", parked)
+	s.key(' ')
+	viewed("the pause with no fault", func(v lifecycleView) bool {
+		return v.Snapshot.State() == engine.Paused && len(v.Snapshot.Faults()) == 0
+	})
+	within("the open's fault selected", faulted)
+	// The Resume is refused and the loop returns it: only the teardown's
+	// cancel releases the session, whose release waits on the reporter.
+	s.key(' ')
+	within("the session's release", releasing)
+	s.key('s')
+	select {
+	case <-stops:
+	case <-time.After(time.Second):
+		fail("the stopped hook heard no s within 1 s")
+	}
+	release()
+	code := s.result(t)
+	r, _ := readScenarioReport(t, q)
+	if code != 1 {
+		t.Errorf("the run exited %d over the refused resume, want 1; stderr %q", code, s.errout.String())
+	}
+	if r.End != "stopped" || r.Contact != nil {
+		t.Errorf("the report: End %q, contact %+v; want stopped and none", r.End, r.Contact)
+	}
+	if want := "player: play: backend_error: the backend could not resume (the device could not be opened for the next transport: "; !strings.Contains(s.errout.String(), want) {
+		t.Errorf("stderr %q does not carry the refusal %q", s.errout.String(), want)
+	}
+	s.k.CheckClosedEach(t)
+}
+
 // TestNativeIntegrationApprovedNativeDoPNative: dsd-test's
 // approved-native-dop-native plays the owner-approved native policy, then
 // the approved DoP policy, then the native one again, through the real
