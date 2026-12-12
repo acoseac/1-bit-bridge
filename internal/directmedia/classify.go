@@ -24,6 +24,11 @@ const (
 	// SurfaceConsole is /api/player/audio and /api/player/download, the
 	// bridge's own page, which the cutoff never refuses.
 	SurfaceConsole
+	// SurfaceResolver is POST /v1/media-url's resolver (B1004 PR 3c), which
+	// serves no byte: never cut off, the policy's currency not asked, and
+	// what direct delivery is for (no policy taken, the cutoff's step and
+	// the eligible class) is the signer's to answer (Decision.Sign).
+	SurfaceResolver
 )
 
 // String is the surface's name in a log line.
@@ -33,6 +38,8 @@ func (s Surface) String() string {
 		return "v1"
 	case SurfaceConsole:
 		return "console"
+	case SurfaceResolver:
+		return "resolver"
 	}
 	return "unknown"
 }
@@ -55,6 +62,11 @@ type Request struct {
 	// /api/player/download), never read from a header: the hosted switch
 	// admits one under a lapse alone (B1004 PR 3h).
 	Export bool
+	// SecondPass is the resolver's second pass, after the signer's bridge
+	// answer or a second stat that moved, on the stat its fact was recorded
+	// for: it reads the publication facts, which its first pass never does,
+	// and refuses where no policy is taken, as a byte route does.
+	SecondPass bool
 }
 
 // LearnedFacts is what the classifier reads of the facts the bridge learned
@@ -101,6 +113,10 @@ type Decision struct {
 	// hosted switch (B1004 PR 3h): each of its writes is checked by the
 	// export rule (Hold.ExportAdmitsAt) on that run alone.
 	Since uint64
+	// Sign is the resolver's alone: the signer answers this request (no
+	// policy taken on the first pass, the cutoff's step or the eligible
+	// class); on the second pass, the signer and the policy disagreeing.
+	Sign bool
 }
 
 // Refused reports whether d refuses the request.
@@ -130,6 +146,13 @@ const cannotRunLibraryRoot = "directMedia.libraryRoot"
 // client's version, and is lapsed_export where the policy decides nothing:
 // none taken, or one not current past the cutoff. Refusals come in the
 // plan's order: no policy, then the cutoff, then freshness, then the hold.
+// The resolver's surface (B1004 PR 3c, §5.2) decides every step before the
+// policy's as a byte route does, and then: no policy taken is the signer's
+// on its first pass and refused on its second; a pending publication is the
+// policy's list alone on its first pass, a fact too on its second; and past
+// a rollback and a pending publication, the signer's (Sign), its cutoff and
+// its currency never asked, but where the library hold refuses the eligible
+// class as it refuses a byte route's.
 func Classify(req Request, st State) Decision {
 	if req.Routed && !req.Rendition {
 		return Decision{Class: ClassNonR2Source}
@@ -157,10 +180,13 @@ func Classify(req Request, st State) Decision {
 	case !s.Marker.Migrated():
 		return held.as(ClassNotMigrated)
 	}
+	resolver := req.Surface == SurfaceResolver
 	p := s.Policy.Taken
 	switch {
 	case p == nil && lapsed:
 		return held.as(ClassLapsedExport)
+	case p == nil && resolver && !req.SecondPass:
+		return Decision{Sign: true}
 	case p == nil:
 		return Decision{Refusal: RefusalPolicyUnavailable}
 	}
@@ -171,8 +197,13 @@ func Classify(req Request, st State) Decision {
 		return held.as(ClassPublicationPending)
 	}
 	c := p.LegacyCutoff
-	if c == nil || st.Now.Before(c.Since) {
-		return held.as(ClassPreCutoff)
+	switch {
+	case c == nil || st.Now.Before(c.Since):
+		d := held.as(ClassPreCutoff)
+		d.Sign = resolver
+		return d
+	case resolver:
+		return resolverEligible(s, st)
 	}
 	if UnusableCutoff(p, st.Now) && !lapsed {
 		// A floor in force that does not parse makes the policy unusable:
@@ -201,6 +232,22 @@ func Classify(req Request, st State) Decision {
 		return Decision{Class: ClassEligible, Epoch: h.Epoch}
 	}
 	return Decision{Refusal: RefusalPolicyUnavailable}
+}
+
+// resolverEligible is the resolver's answer for the eligible class, the
+// cutoff in force: the signer's, its cutoff and its currency never asked,
+// but where the library hold refuses it, as it refuses a byte route's (under
+// the hosted switch hostedHold judged it already).
+func resolverEligible(s *Snapshot, st State) Decision {
+	if h := s.Hold; !st.Hosted {
+		switch {
+		case h.State == HoldHeld, h.State == HoldDeleting:
+			return Decision{Refusal: RefusalLibraryHeld}
+		case !h.AdmitsAt(h.Epoch, st.Now):
+			return Decision{Refusal: RefusalPolicyUnavailable}
+		}
+	}
+	return Decision{Class: ClassEligible, Sign: true}
 }
 
 // hostedHold is the hosted switch's step (B1004 PR 3h): the library hold
@@ -284,7 +331,8 @@ func rollbackAbove(l LearnedFacts, taken int64) bool {
 
 // pending reports whether the original at rel is pending publication: its
 // representation listed in the policy, byte for byte, or a publication fact
-// of its path at the opened stat.
+// of its path at the opened stat, which the resolver's first pass never reads
+// (§5.2: a fact never keeps it from asking the signer).
 func pending(p *Policy, l LearnedFacts, rel string, req Request) bool {
 	if rel == "" {
 		return false
@@ -294,7 +342,8 @@ func pending(p *Policy, l LearnedFacts, rel string, req Request) bool {
 			return true
 		}
 	}
-	return l != nil && l.PublicationPending(rel, req.Size, req.MTimeNs)
+	facts := req.Surface != SurfaceResolver || req.SecondPass
+	return facts && l != nil && l.PublicationPending(rel, req.Size, req.MTimeNs)
 }
 
 // versionOf is v as x/mod's semver reads it, a leading v added or made

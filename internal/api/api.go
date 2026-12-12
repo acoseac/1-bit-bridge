@@ -135,7 +135,8 @@ type Server struct {
 	syncEvents             bool                         // favorites.changed, playlists.changed and library.changed are published
 	variantStore           VariantStore                 // nil unless WithUpscale wired one; production wires it whatever the gate says
 	directMedia            *directmedia.Guard           // nil unless WithDirectMedia wired it: direct media on at serve's start
-	afterResolve           func()                       // a test's: run between serveFile's resolution and its open
+	mediaResolver          *directmedia.Resolver        // nil unless the resolver was on at serve's start: POST /v1/media-url, directMediaV1
+	afterResolve           func()                       // a test's: run between serveFile's and mediaURL's resolution and what follows it
 	upnpRouting            UPnPRoutingLookup            // nil unless WithUPnPRouting wired (UPnP upstream feature)
 	upnpHostResolver       UPnPServerHostResolver       // nil unless WithUPnPHostResolver wired (UPnP upstream feature)
 	upnpProxy              *upnpproxy.Proxy             // cached after both halves are wired; nil otherwise. See refreshUPnPProxy.
@@ -2047,9 +2048,9 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	//     upscale gate says.
 	//
 	// Alpha-sort stays correct by construction: each conditional
-	// appends in lex order. Capacity 41 covers the current maximum
+	// appends in lex order. Capacity 42 covers the current maximum
 	// (atlasEnrichment + booklets + bridgeDSDChoice + bridgeOutput + carPlayOptimize + deleteVariants +
-	// demoMode + diagnosticsSummary + dlnaArtwork + dlnaServer + dsdRender +
+	// demoMode + diagnosticsSummary + directMediaV1 + dlnaArtwork + dlnaServer + dsdRender +
 	// dsdSilence +
 	// favorites + favoritesRevisions + firstIndexedAt + keyTempo + localOutputs +
 	// loudness + lyrics +
@@ -2064,7 +2065,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	// count — until 2026-08-16; keep the list and the number in step when
 	// adding a flag, since the list is the only thing that makes the
 	// number checkable.
-	feats := make([]string, 0, 41)
+	feats := make([]string, 0, 42)
 	// `atlasEnrichment` advertises the rich-tier Atlas metadata surface
 	// (cfg.Atlas.Enabled): the bridge accepts POST /v1/atlas-ingest from the
 	// closed-source app and serves GET /v1/atlas-meta/{release,artist}/{mbid}.
@@ -2122,6 +2123,14 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	// the upscale gate above is split into two blocks instead of a
 	// single contiguous one.
 	feats = append(feats, "diagnosticsSummary")
+	// `directMediaV1` advertises POST /v1/media-url (B1004 PR 3c): exactly
+	// while the resolver was on at serve's start, whether or not its signer's
+	// settings can run (a resolve the signer would answer is then 503
+	// media_unavailable). Alpha-sorts between `diagnosticsSummary` and
+	// `dlnaArtwork` (dia < dir < dl).
+	if s.mediaResolver != nil {
+		feats = append(feats, "directMediaV1")
+	}
 	// `dlnaArtwork` advertises `/dlna/artwork/{key}` on the DLNA listener:
 	// the same bytes as `/v1/artwork/{key}`, unauthenticated on the LAN
 	// like `/dlna/file/`, so a renderer — which cannot send a bearer

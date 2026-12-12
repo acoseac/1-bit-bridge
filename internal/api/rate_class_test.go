@@ -41,6 +41,9 @@ func TestRouteRegistry_everyMutatingRouteIsRateWrite(t *testing.T) {
 		// of its own, so it too has no bearer to key a write bucket on, and
 		// it draws from the same per-IP pairing limiter.
 		"POST /v1/pairing/redeem": "unauthenticated; shares the per-IP pairing limiter",
+		// The resolver is a read (where a client fetches a track), and the
+		// signer's own per-library mint limit bounds it, answering its 429.
+		"POST /v1/media-url": "a read that resolves playback; the signer's mint limit bounds it",
 	}
 	s := newRouteRegistryTestServer(t)
 	for _, rt := range s.routeRegistry() {

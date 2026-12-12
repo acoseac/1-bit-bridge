@@ -11,6 +11,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -35,9 +37,11 @@ var directMediaDoctorTrust directmedia.Trust
 // process the doctor runs in sees it, which the line says it is. Where
 // direct media is on, the reading asks whether the bridge's own serve
 // answers on the metrics socket (metricsSocketFound), so the line never
-// shows healthy what the classifier refuses.
+// shows healthy what the classifier refuses. While the resolver is on, the
+// signer's line follows it (directMediaSignerCheck), asked only where this
+// process runs as the running bridge serve's user (signerNotAskedHere).
 func doctorDirectMedia(cfg *config.Config) func(context.Context) []doctor.Check {
-	return func(context.Context) []doctor.Check {
+	return func(ctx context.Context) []doctor.Check {
 		if !cfg.DirectMedia.Enabled && !cfg.Mirror.Enabled && !cfg.DirectMedia.HostedTenant {
 			return nil
 		}
@@ -65,7 +69,76 @@ func doctorDirectMedia(cfg *config.Config) func(context.Context) []doctor.Check 
 				c.Status, c.Hint = doctor.Warn, hint
 			}
 		}
-		return []doctor.Check{c}
+		signer := &directmedia.Signer{Socket: cfg.DirectMedia.SignerSocket}
+		if cfg.DirectMedia.SignerUID != nil {
+			signer.UID = *cfg.DirectMedia.SignerUID
+		}
+		return append([]doctor.Check{c}, directMediaSignerCheck(ctx, cfg, signerNotAskedHere(cfg), signer.Health)...)
+	}
+}
+
+// directMediaSignerCheckName is the doctors' line for the signer (backlog
+// B1004 PR 3c).
+const directMediaSignerCheckName = "direct-media-signer"
+
+// directMediaSignerCheck is the signer's line for cfg, nil unless the
+// resolver is on: while a direct-media setting cannot run, a fail naming
+// each by its path, the signer asked nothing; where notAsked says why this
+// process may not ask it, a warn saying so; else whether the signer's GET
+// /v1/health answers, asked through health, its failure named by its closed
+// outcome alone.
+func directMediaSignerCheck(ctx context.Context, cfg *config.Config, notAsked string, health func(context.Context) error) []doctor.Check {
+	if cfg.DirectMediaResolver() != "on" {
+		return nil
+	}
+	c := doctor.Check{Name: directMediaSignerCheckName, Status: doctor.Fail,
+		Hint: "the control plane runs the tenant's signer on directMedia.signerSocket as directMedia.signerUID: check that it runs, and both settings"}
+	var failed *directmedia.Error
+	if cannot := cfg.DirectMediaCannotRun(); len(cannot) > 0 {
+		c.Summary = "the signer is not asked while a setting cannot run: " + strings.Join(cannot, ", ")
+		c.Hint = "set each through its BRIDGE_ variable, as the control plane does"
+	} else if notAsked != "" {
+		c.Status, c.Summary, c.Hint = doctor.Warn, "the signer is not asked: "+notAsked, "run bridge doctor as the running bridge serve's own user"
+	} else if err := health(ctx); err == nil {
+		c.Status, c.Summary, c.Hint = doctor.OK, "the signer answers its health check", ""
+	} else if errors.As(err, &failed) {
+		c.Summary = "the signer does not answer its health check (" + string(failed.Failure) + ")"
+	} else {
+		c.Summary = "the signer's health check did not end before the doctor's run"
+	}
+	return []doctor.Check{c}
+}
+
+// signerNotAskedHere is why bridge doctor, as its process runs, may not ask
+// the signer's health, "" where it may: the signer takes the bridge's UID
+// alone and closes any other's connection unread, so a run as another user
+// than the running bridge serve's would report a healthy signer as down.
+// Off Linux the transport answers before it dials.
+func signerNotAskedHere(cfg *config.Config) string {
+	if runtime.GOOS != "linux" {
+		return ""
+	}
+	serving, ok := readServingBridge("/proc", filepath.Join(cfg.DataDir, serverPIDFileName))
+	switch {
+	case !ok:
+		return "no running bridge serve of this data dir shows whose user the signer takes"
+	case serving.euid != os.Geteuid():
+		return "this process runs as another user than the bridge serve, whose user alone the signer takes"
+	}
+	return ""
+}
+
+// servingDirectMediaChecks is the console doctor's direct-media lines: the
+// state's (servingDirectMediaCheck), and the signer's, asked through serve's
+// own resolver, as the serving process runs, by boot's settings; nil
+// resolver where serve made none.
+func servingDirectMediaChecks(boot *config.Config, snapshot func() *directmedia.Snapshot, now func() time.Time, resolver *directmedia.Resolver) servingDirectMedia {
+	state := servingDirectMediaCheck(boot, snapshot, now)
+	return func(current *config.Config) func(context.Context) []doctor.Check {
+		lines := state(current)
+		return func(ctx context.Context) []doctor.Check {
+			return append(lines(ctx), directMediaSignerCheck(ctx, boot, "", resolver.Health)...)
+		}
 	}
 }
 

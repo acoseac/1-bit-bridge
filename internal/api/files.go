@@ -407,43 +407,41 @@ func SetBeforeVariantReapForTest(fn func(VariantRecord)) {
 	beforeVariantReap = fn
 }
 
-// serveVariant resolves (clientPath, variantID) → on-disk sidecar
-// path and streams the bytes via http.ServeContent. The
-// freshness check happens here (not in the variant store) so the
-// canonical `os.FileInfo` from the resolver is the source of
-// truth — no duplicate path resolution, no string-concatenation
-// stat. The sidecar lives under the bridge's own data dir (not
-// user-controlled).
-//
-// `sourceInfo` MUST come from `s.resolver.ResolveChecked` upstream
-// in serveFile — that's how the path-traversal guard composes
-// with the variant lookup. Don't call this with a user-supplied
-// FileInfo from somewhere else.
-//
-// It reads the store and never the upscale gate: switching upscaling
-// off stops new renditions and withdraws none (WithUpscale, backlog
-// B108).
-func (s *Server) serveVariant(w http.ResponseWriter, r *http.Request, sourcePath string, sourceInfo os.FileInfo, variantID string, export bool) {
+// variantRefusal is why a rendition's lookup serves no rendition: each is
+// /v1/download's own answer, which POST /v1/media-url gives alike.
+type variantRefusal int
+
+const (
+	variantFresh        variantRefusal = iota // the row, fresh against its source
+	variantNotEnabled                         // 404 variant_not_found: no variant store
+	variantUnavailable                        // 410 variant_missing_on_disk: the store's sentinel, the row kept
+	variantLookupFailed                       // 500 internal
+	variantNotFound                           // 404 variant_not_found
+	variantStale                              // 410 variant_stale, the hook told first
+)
+
+// freshVariant is a rendition's lookup and its freshness against the
+// source's stat, sourceInfo, which MUST be the resolver's: the one function
+// serveVariant and POST /v1/media-url share (B1004 PR 3c), so the two cannot
+// drift. It answers the row, or why there is none to serve, with the
+// lookup's error for its 500; a stale rendition tells the hook first, as a
+// download always has. It writes nothing.
+func (s *Server) freshVariant(r *http.Request, sourcePath string, sourceInfo os.FileInfo, variantID string) (*VariantRecord, variantRefusal, error) {
 	if s.variantStore == nil {
-		writeError(w, http.StatusNotFound, "variant_not_found", errMsgUpscalingNotEnabled)
-		return
+		return nil, variantNotEnabled, nil
 	}
 	rec, err := s.variantStore.LookupVariant(r.Context(), sourcePath, variantID)
 	if errors.Is(err, ErrVariantSidecarUnavailable) {
 		// The row stays: the store has seen a file for it that is not
 		// yet the one the row describes. Same wire answer as a sidecar
 		// deleted under our feet, minus the reap — see the sentinel.
-		writeError(w, http.StatusGone, "variant_missing_on_disk", "sidecar file missing")
-		return
+		return nil, variantUnavailable, nil
 	}
 	if err != nil {
-		writeErrorLog(w, r, http.StatusInternalServerError, "internal",
-			"the bridge couldn't look up this variant", err)
-		return
+		return nil, variantLookupFailed, err
 	}
 	if rec == nil {
-		writeError(w, http.StatusNotFound, "variant_not_found", "no such variant")
-		return
+		return nil, variantNotFound, nil
 	}
 	// Freshness gate. Mtime + size deltas indicate the source
 	// has drifted since the sidecar was minted — operator's call
@@ -483,7 +481,48 @@ func (s *Server) serveVariant(w http.ResponseWriter, r *http.Request, sourcePath
 			}
 			s.staleRendition(r.Context(), sourcePath, staleID, sourceInfo)
 		}
+		return nil, variantStale, nil
+	}
+	return rec, variantFresh, nil
+}
+
+// writeVariantRefusal answers why, as /v1/download always has.
+func writeVariantRefusal(w http.ResponseWriter, r *http.Request, why variantRefusal, err error) {
+	switch why {
+	case variantNotEnabled:
+		writeError(w, http.StatusNotFound, "variant_not_found", errMsgUpscalingNotEnabled)
+	case variantUnavailable:
+		writeError(w, http.StatusGone, "variant_missing_on_disk", "sidecar file missing")
+	case variantLookupFailed:
+		writeErrorLog(w, r, http.StatusInternalServerError, "internal",
+			"the bridge couldn't look up this variant", err)
+	case variantNotFound:
+		writeError(w, http.StatusNotFound, "variant_not_found", "no such variant")
+	case variantStale:
 		writeError(w, http.StatusGone, "variant_stale", "variant is out of date relative to source; falling back to original is recommended")
+	}
+}
+
+// serveVariant resolves (clientPath, variantID) → on-disk sidecar
+// path and streams the bytes via http.ServeContent. The
+// freshness check happens in freshVariant (not in the variant store) so
+// the canonical `os.FileInfo` from the resolver is the source of
+// truth — no duplicate path resolution, no string-concatenation
+// stat. The sidecar lives under the bridge's own data dir (not
+// user-controlled).
+//
+// `sourceInfo` MUST come from `s.resolver.ResolveChecked` upstream
+// in serveFile — that's how the path-traversal guard composes
+// with the variant lookup. Don't call this with a user-supplied
+// FileInfo from somewhere else.
+//
+// It reads the store and never the upscale gate: switching upscaling
+// off stops new renditions and withdraws none (WithUpscale, backlog
+// B108).
+func (s *Server) serveVariant(w http.ResponseWriter, r *http.Request, sourcePath string, sourceInfo os.FileInfo, variantID string, export bool) {
+	rec, why, err := s.freshVariant(r, sourcePath, sourceInfo, variantID)
+	if why != variantFresh {
+		writeVariantRefusal(w, r, why, err)
 		return
 	}
 	f, info, err := fsutil.OpenAsFile(rec.SidecarPath)
