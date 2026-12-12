@@ -1093,7 +1093,8 @@ func TestARowWithNoPatternOrTokenIsMatchedByItsExactPortNameAlone(t *testing.T) 
 			continue
 		}
 		if x := rows[i].IOS; len(x.LegacyPatterns) > 0 || len(x.NameTokens) > 0 || !slices.Equal(x.PortNames, tc.portNames) {
-			t.Fatalf("the %s row's keys are the legacy patterns %q, the tokens %q and the port names %q, want its port names %q alone", tc.id, x.LegacyPatterns, x.NameTokens, x.PortNames, tc.portNames)
+			t.Errorf("the %s row's keys are the legacy patterns %q, the tokens %q and the port names %q, want its port names %q alone", tc.id, x.LegacyPatterns, x.NameTokens, x.PortNames, tc.portNames)
+			continue
 		}
 		for _, name := range tc.matched {
 			if hits, key := strictHits(name, db.IOSGenericNames, rows); len(hits) != 1 || hits[0].ID != tc.id || key != "port name" {
