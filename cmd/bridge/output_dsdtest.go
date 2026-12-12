@@ -93,6 +93,17 @@ type nativePlayerSeams struct {
 	stopped func(cause error)
 }
 
+// errNativeRunEnded marks an admission refused because the run had ended.
+var errNativeRunEnded = errors.New("the run has ended")
+
+// nativeRunEnded is nil while ctx runs, then errNativeRunEnded beside ctx's error.
+func nativeRunEnded(ctx context.Context) error {
+	if e := ctx.Err(); e != nil {
+		return fmt.Errorf("%w: %w", errNativeRunEnded, e)
+	}
+	return nil
+}
+
 // vcsBuild is the binary's VCS revision, "" when the build carries none,
 // and whether its tree was modified.
 func vcsBuild() (sha string, modified bool) {
@@ -578,7 +589,7 @@ func runOutputDSDTest(ctx context.Context, args []string, env outputDSDTestEnv, 
 	var observations []alsactl.Snapshot
 	// Capture the reference once, compare it before every activation/reopen.
 	admit := func(n alsapcm.NodeInfo) error {
-		if e := runCtx.Err(); e != nil {
+		if e := nativeRunEnded(runCtx); e != nil {
 			return e
 		}
 		if n.Card != ep.Card || n.Device != ep.Device || n.Subdevice != resolved.Subdevice {
@@ -589,14 +600,14 @@ func runOutputDSDTest(ctx context.Context, args []string, env outputDSDTestEnv, 
 				return e
 			}
 		}
-		if e := runCtx.Err(); e != nil {
+		if e := nativeRunEnded(runCtx); e != nil {
 			return e
 		}
 		aa, e := env.attachment(ep.Card)
 		if e != nil {
 			return e
 		}
-		if e := runCtx.Err(); e != nil {
+		if e := nativeRunEnded(runCtx); e != nil {
 			return e
 		}
 		cc, e := env.controls(ep.Card)

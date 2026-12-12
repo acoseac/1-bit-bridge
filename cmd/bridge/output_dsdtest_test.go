@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"github.com/acoseac/1-bit-bridge/internal/alsapcm"
+	"github.com/acoseac/1-bit-bridge/internal/player/engine"
 	"io"
 	"slices"
 	"strings"
@@ -110,5 +112,97 @@ func TestDoPOptions(t *testing.T) {
 				t.Fatalf("refusal %v, want one naming %s", e, tc.names)
 			}
 		})
+	}
+}
+
+// stopFilterParts is a []error wrapper that is not a join.
+type stopFilterParts struct{ errs []error }
+
+func (p *stopFilterParts) Error() string   { return "parts" }
+func (p *stopFilterParts) Unwrap() []error { return p.errs }
+
+// TestAStopKeepsABackendRefusal pins withoutNativeCancellation (B1352), row
+// by row: what a handled key's cancellation drops, and the release not
+// confirmed and the backend refusal it keeps, unless that refusal's admission
+// refused because the run had ended.
+func TestAStopKeepsABackendRefusal(t *testing.T) {
+	cancelled := &alsapcm.Error{Reason: alsapcm.ReasonCancelled, Err: context.Canceled}
+	held := errors.Join(alsapcm.ErrReleaseUnconfirmed, context.Canceled)
+	resumeRefusal := func(err error) *engine.Error {
+		return &engine.Error{Reason: engine.ReasonBackend, Op: "play", Detail: "the backend could not resume", Err: err}
+	}
+	refusal := resumeRefusal(errors.Join(errors.New("the device could not be opened for the next transport"), cancelled))
+	ended := resumeRefusal(&alsapcm.Error{Reason: alsapcm.ReasonWrongDevice, Err: fmt.Errorf("%w: %w", errNativeRunEnded, context.Canceled)})
+	for _, tc := range []struct {
+		name string
+		in   error
+		// want is "nil", "input" (the input itself) or "join" (a new join
+		// whose one child is child).
+		want  string
+		child error
+	}{
+		{"R1 nil", nil, "nil", nil},
+		{"R2 a cancellation", context.Canceled, "nil", nil},
+		{"R3 alsapcm's cancellation", cancelled, "nil", nil},
+		{"R4 a release not confirmed beside a cancellation", held, "join", alsapcm.ErrReleaseUnconfirmed},
+		{"R5 that join wrapped", fmt.Errorf("held: %w", held), "input", nil},
+		{"R6 a backend refusal", refusal, "input", nil},
+		{"R7 a backend refusal beside a cancellation", errors.Join(refusal, context.Canceled), "join", refusal},
+		{"R8 a refusal whose admission found the run ended", ended, "nil", nil},
+		{"R9 that refusal beside a cancellation", errors.Join(ended, context.Canceled), "nil", nil},
+		{"R10 its cause beside a release not confirmed", resumeRefusal(errors.Join(alsapcm.ErrReleaseUnconfirmed, ended.Err, errors.New("close"))), "input", nil},
+		{"R11 a backend refusal in a wrapper that is not a join", &stopFilterParts{[]error{refusal}}, "join", refusal},
+		{"R12 a plain error", errors.New("plain"), "input", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := withoutNativeCancellation(tc.in)
+			switch tc.want {
+			case "nil":
+				if got != nil {
+					t.Fatalf("kept %v, want it dropped", got)
+				}
+			case "input":
+				if got != tc.in {
+					t.Fatalf("got %v, want the input itself", got)
+				}
+			case "join":
+				parts, ok := got.(interface{ Unwrap() []error })
+				if got == tc.in || !ok || len(parts.Unwrap()) != 1 || parts.Unwrap()[0] != tc.child {
+					t.Fatalf("got %v, want a new join of %v alone", got, tc.child)
+				}
+				if errors.Is(got, context.Canceled) != errors.Is(tc.child, context.Canceled) {
+					t.Fatalf("got %v, which still matches the cancellation it dropped", got)
+				}
+			}
+		})
+	}
+}
+
+// TestAnAdmissionOnceTheRunEndedSaysSo pins nativeRunEnded (B1352): nil
+// while the run's context runs, and once it has ended errNativeRunEnded
+// beside the context's error, which the stop filter drops wrapped as the sink
+// and the engine wrap an admission's refusal; a live run's refusal, wrapped
+// the same way, is kept.
+func TestAnAdmissionOnceTheRunEndedSaysSo(t *testing.T) {
+	wrapped := func(err error) error {
+		return &engine.Error{Reason: engine.ReasonBackend, Op: "play", Detail: "the backend could not resume",
+			Err: &alsapcm.Error{Reason: alsapcm.ReasonWrongDevice, Op: "resume", Detail: "the check after open refused the node", Err: err}}
+	}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	if e := nativeRunEnded(ctx); e != nil {
+		t.Fatalf("an admission while the run runs: %v, want nil", e)
+	}
+	live := wrapped(errors.New("opened endpoint differs from contacted endpoint"))
+	if got := withoutNativeCancellation(live); got != live {
+		t.Fatalf("a live run's refusal: %v, want it kept", got)
+	}
+	cancel(&nativeStop{'s'})
+	e := nativeRunEnded(ctx)
+	if !errors.Is(e, errNativeRunEnded) || !errors.Is(e, context.Canceled) {
+		t.Fatalf("an admission once the run ended: %v, want errNativeRunEnded beside context.Canceled", e)
+	}
+	if got := withoutNativeCancellation(wrapped(e)); got != nil {
+		t.Fatalf("the refusal of an admission once the run ended: %v, want it dropped", got)
 	}
 }

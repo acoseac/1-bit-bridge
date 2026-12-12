@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/acoseac/1-bit-bridge/internal/alsapcm"
+	"github.com/acoseac/1-bit-bridge/internal/player/engine"
 	"io"
 	"os"
 	"strings"
@@ -202,20 +203,36 @@ func (c *nativeConsole) confirm(ctx context.Context, out io.Writer, prompt strin
 	}
 }
 
-// withoutNativeCancellation removes only cancellation caused by a handled key;
-// joined cleanup and device errors remain failures in the final report.
+// withoutNativeCancellation removes only cancellation caused by a handled key
+// (B1352). It splits a []error wrapper, unless it is an *engine.Error, whose
+// reason a split would lose, and joins what the parts keep, nil for none. Any
+// other error is kept or dropped whole, by the first of these it matches: a
+// release not confirmed (alsapcm.ErrReleaseUnconfirmed) is kept, ahead of the
+// sentinel, which a refused reopen whose close failed joins beside it and
+// Backend.Wait does not report; an admission refused because the run had ended
+// (errNativeRunEnded) is dropped; a backend refusal (engine.ReasonBackend) is
+// kept, even when a cancellation is its cause; context.Canceled is dropped; and
+// anything else is kept.
 func withoutNativeCancellation(e error) error {
 	if e == nil {
 		return nil
 	}
-	if joined, ok := e.(interface{ Unwrap() []error }); ok {
+	_, reasoned := e.(*engine.Error)
+	if joined, ok := e.(interface{ Unwrap() []error }); ok && !reasoned {
 		var kept []error
 		for _, v := range joined.Unwrap() {
 			kept = append(kept, withoutNativeCancellation(v))
 		}
 		return errors.Join(kept...)
 	}
-	if errors.Is(e, context.Canceled) && !errors.Is(e, alsapcm.ErrReleaseUnconfirmed) {
+	switch {
+	case errors.Is(e, alsapcm.ErrReleaseUnconfirmed):
+		return e
+	case errors.Is(e, errNativeRunEnded):
+		return nil
+	case engine.ReasonOf(e) == engine.ReasonBackend:
+		return e
+	case errors.Is(e, context.Canceled):
 		return nil
 	}
 	return e
