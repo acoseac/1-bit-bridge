@@ -441,7 +441,9 @@ function select(name, value, options) {
 // edition keeps its words, and says its SACD image's tracks are left alone as
 // it says its routed ones are. Its request is the album's (trashing), so a
 // pick, which only moves the button, and a redraw, which builds another, show
-// it alike: Deleting… while it is out, then its answer.
+// it alike: Deleting… while it is out, then its answer, where the Delete was
+// made for the files asked, in any order (madeFor, sameFiles); one made for
+// other files then reads Delete…, live.
 function deleteButton(id, tracks, label, editions, gen) {
   const all = (tracks || []).filter((t) => t?.path);
   const routed = all.filter((t) => t.routed).length;
@@ -457,7 +459,7 @@ function deleteButton(id, tracks, label, editions, gen) {
   const images = named.length ? 0 : all.filter((t) => imageOf(t.path)).length;
   const out = trashing.get(id);
   if (out?.said) trashing.delete(id);
-  const same = out && out.paths.length === paths.length && out.paths.every((p, i) => p === paths[i]);
+  const same = out && sameFiles(out.paths, paths);
   const words = !out ? "" : !out.said ? "Deleting…" : same ? out.said : "";
 
   const btn = el("button", {
@@ -486,6 +488,7 @@ function deleteButton(id, tracks, label, editions, gen) {
       },
     },
   });
+  madeFor.set(btn, paths);
   if (words) setDisabled(btn, true);
   return btn;
 }
@@ -493,14 +496,24 @@ function deleteButton(id, tracks, label, editions, gen) {
 // An album's Delete request (B1023), by album id: the paths it asked, the
 // render of its album shown now (at, which each render of the album takes at
 // its start), and once answered with that render's Delete not built yet, what
-// the answer said (said), for that Delete; a later render lets it go.
+// the answer said (said), for that Delete; a later render lets it go. Beside
+// it, the paths each Delete was made for, by its button (madeFor).
 const trashing = new Map();
+const madeFor = new WeakMap();
+
+// sameFiles: two path lists name the same files, in any order.
+function sameFiles(a, b) {
+  const s = new Set(a);
+  return s.size === new Set(b).size && b.every((p) => s.has(p));
+}
 
 /**
  * trashAlbum sends album id's Delete and takes its answer holding no node: the
  * answer goes on the album's Delete shown when it lands, else to the Delete
- * the album's render shown then builds, else nowhere; a refusal gives the
- * Delete shown back and is said wherever the reader is, as it always was.
+ * the album's render shown then builds, else nowhere, and only on a Delete
+ * made for the files asked, compared as a set: a Delete shown that was made
+ * for other files is given back. A refusal gives the Delete shown back and is
+ * said wherever the reader is, as it always was.
  */
 async function trashAlbum(id, paths, gen) {
   const out = { paths, at: gen() };
@@ -527,8 +540,11 @@ async function trashAlbum(id, paths, gen) {
       btn.textContent = "Delete…";
     }
     alert(err?.message ? err.message : String(err));
-  } else if (btn) {
+  } else if (btn && sameFiles(madeFor.get(btn), paths)) {
     btn.textContent = said;
+  } else if (btn) {
+    setDisabled(btn, false);
+    btn.textContent = "Delete…";
   }
 }
 
@@ -1671,10 +1687,30 @@ async function renderPagedList(view, ctx, opts) {
     const drawn = commits;
     return (...a) => { if (drawn === commits) fn(...a); };
   };
-  // A finger holds the rail: its jumps write no place as they land, and its
-  // lift writes the last one's, once its rows stand (B1021), where a drag
-  // across the rail wrote one a letter, past WebKit's rate of history writes.
+  // A finger holds the rail (`holding`, from its scrub's first jump to its
+  // lift, a filter's commit or a repaint): every jump meanwhile, a key's, a
+  // mouse's and Back to the top's too, fixes the list's height (`pin`) until
+  // that lift, once the last jump's rows are in (`landed`), so the rail stays
+  // where the jump found it whether the rows that land are shorter or taller.
+  // The scrub's own jumps (`held`) write no place as they land; its lift
+  // writes the place of its last jump while that jump's load is the latest
+  // (`heldGen`), once its rows stand (B1021), where a drag across the rail
+  // wrote one a letter, past WebKit's rate of history writes. A key's jump, a
+  // mouse's and Back to the top write theirs as they land. The lift also
+  // completes the scroll of the latest jump, whatever made it, that the held
+  // height stopped short of the pinned edge, while that jump's rows stand and
+  // the window is where it left it (`jumpY`), and writes the place it reaches.
   let held = false;
+  let holding = false;
+  let heldGen = 0;
+  let landed = true;
+  let jumpY = null; // the scroll the latest load left, while that load is a jump whose rows stand
+  let rail = null; // the rail paint drew, whose scrub a filter's commit ends
+  // A jump's hold on the list's height: a minimum, the rows aligned to its
+  // start (a grid stretches its rows to fill one), and while a finger holds,
+  // a maximum, the rows past it clipped; let go whole.
+  const pin = (h) => Object.assign(container.style, { minHeight: h, alignContent: "start", maxHeight: holding ? h : "", overflow: holding ? "clip" : "" });
+  const unpin = () => { if (container) Object.assign(container.style, { minHeight: "", maxHeight: "", overflow: "", alignContent: "" }); };
   const pinned = () => parseFloat(getComputedStyle(container).scrollMarginTop) || 0;
   const countText = () => (label ? `${plural(total, countNoun)} in ${label}` : plural(total, countNoun));
   const stopPaging = () => {
@@ -1685,7 +1721,8 @@ async function renderPagedList(view, ctx, opts) {
     ids.push(...items.map((i) => i.id));
     if (atOnce) for (const i of items) container.appendChild(make(i));
     else chunkAppend(container, items, make, listGen);
-    container.style.minHeight = "";
+    landed = true;
+    if (!holding) unpin();
   };
   // A place's row: by its id where the window holds it and the catalog was
   // rebuilt since it was measured, or the list is whole (whose window an
@@ -1729,17 +1766,25 @@ async function renderPagedList(view, ctx, opts) {
       return;
     }
     if (countNoun) body.appendChild(el("p", { class: "muted small", text: countText() }));
-    // The rail takes no scrub, and ends one at its next move, once a filter
-    // has committed (its rows still to come) or the route has moved on.
-    held = false;
+    // The rail takes no scrub once a filter has committed (its rows still to
+    // come), whose commit ends one at once, or once the route has moved on,
+    // which ends one at its next move.
+    held = holding = false;
     const drawn = commits;
-    const rail = indexRail(r.buckets, whileDrawn((b, scrub) => { held = !!scrub; void load(b.offset, null, "jump"); }), r.rail, {
+    rail = indexRail(r.buckets, whileDrawn((b, scrub) => { held = !!scrub; if (scrub) holding = true; void load(b.offset, null, "jump"); if (scrub) heldGen = renderGen; }), r.rail, {
       live: () => drawn === commits && !gone(),
-      lift: whileDrawn(() => { held = false; if (!gone()) ctx.savePlace?.(); }),
+      lift: whileDrawn(() => {
+        held = holding = false;
+        const own = jumpY !== null && window.scrollY === jumpY;
+        if (landed) unpin();
+        const done = own && !!container?.isConnected && !gone() && container.getBoundingClientRect().top - pinned() >= 1;
+        if (done) container.scrollIntoView({ block: "start", behavior: "auto" });
+        if (!gone() && (heldGen === renderGen || done)) ctx.savePlace?.();
+      }),
     });
     if (rail) body.appendChild(rail);
     top = el("button", { class: "btn btn-quiet", text: "Back to the top",
-      attrs: { type: "button", hidden: true }, on: { click: whileDrawn(() => void load(0, null, "jump")) } });
+      attrs: { type: "button", hidden: true }, on: { click: whileDrawn(() => { held = false; void load(0, null, "jump"); }) } });
     container = el("div", { class: containerClass });
     for (const n of [top, container, sentinel]) body.appendChild(n);
   }
@@ -1759,16 +1804,20 @@ async function renderPagedList(view, ctx, opts) {
   async function load(from, place, mode) {
     if (gone()) return;
     const mine = ++renderGen;
+    jumpY = null;
     stopPaging();
     ctx.listed?.(false);
     loading = true;
     start = offset = from;
     ids = [];
     if (mode === "jump" && container) {
-      // Its height kept until its rows land: emptied, the list shortened the
-      // page, and a short window's sticky rail stood 87px lower under a
-      // finger held on it, which then read the letter above.
-      container.style.minHeight = `${container.getBoundingClientRect().height}px`;
+      // Its height kept until its rows land and any scrub that jumped has
+      // lifted, fixed while that scrub holds the rail: emptied, the list
+      // shortened the page, and a short window's sticky rail stood 87px lower
+      // under a finger held on it, which then read the letter above; rows
+      // taller than the window, landing under it, moved the rail back up as far.
+      pin(`${container.getBoundingClientRect().height}px`);
+      landed = false;
       clear(container);
     } else container = null;
     try {
@@ -1806,6 +1855,7 @@ async function renderPagedList(view, ctx, opts) {
     else if (mode === "jump" || (mode === "keep" && container.getBoundingClientRect().top < pinned())) {
       container.scrollIntoView({ block: "start", behavior: "auto" });
     } else if (mode === "top") window.scrollTo({ top: 0 });
+    if (mode === "jump") jumpY = window.scrollY;
     // Armed once the rows stand, so its first answer pages on from them; put
     // back below them first, since a jump keeps its container and paints
     // nothing, and stopPaging took the sentinel out.
@@ -1875,6 +1925,11 @@ async function renderPagedList(view, ctx, opts) {
     // banner's way out keeps the filter the URL now holds.
     ctx.moved?.();
     commits += 1;
+    // The old rail's scrub ends now, and the finger's hold with it, and a
+    // jump's pin once its rows are in; one whose rows are to come keeps it.
+    rail?.retire();
+    held = holding = false;
+    if (landed) unpin();
     const out = banner?.querySelector?.(".scope-clear");
     if (out) {
       const all = new URL(u);

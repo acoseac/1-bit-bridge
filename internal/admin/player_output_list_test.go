@@ -562,16 +562,40 @@ func TestARapidScrubAppendsOnlyTheLastJumpsRows(t *testing.T) { listScenario(t, 
 // rail in seven columns that stand 87px lower while the list is shorter than
 // the window, a finger down on M and, M's rows held, moved where it went
 // down: the jump kept the list's height, so the move asks for nothing (not
-// F, above M), the callout still says M, and once M's rows land the list's
-// height is its own again.
+// F, above M), the callout still says M, and once M's rows land and the
+// finger lifts the list's height is its own again.
 func TestAHeldFingerReadsTheRailWhereItsJumpFoundIt(t *testing.T) { listScenario(t, 3) }
+
+// TestAHeldFingerKeepsTheJumpsHeightUntilItsLift: over sixty albums, Z's two a
+// row shorter than the window, a finger down on Z keeps the jump's height once
+// its rows land, the rail where the jump found it, so a move where it went
+// down asks for nothing (not E); the lift lets the height go, and a lift before
+// a letter's rows land leaves it until they do, when all of it goes, the rail
+// back up; the pin aligns the rows to the list's start, and that goes with it.
+// With Z's one row standing, the rail 87px lower, a finger down on E, whose
+// rows are taller than the window, keeps the height fixed as they land, its
+// overflow clipped, so the rail stays where the jump found it and a move where
+// the finger went down asks for nothing (not Z); a key's jump to Z while a
+// finger holds M keeps the height until that finger lifts; a filter's commit
+// lets all of a landed jump's pin go, and keeps one whose rows are to come.
+func TestAHeldFingerKeepsTheJumpsHeightUntilItsLift(t *testing.T) { listScenario(t, 12) }
 
 // TestAScrubWritesItsPlaceOnceAtItsLift: a drag across every live letter,
 // each one's rows in before the next move, writes no place until its lift,
 // which writes Z's; a lift before Z's rows land writes nothing then and Z's
 // place once they do; a key's jump and a mouse's write theirs as their rows
-// land; and a lift once the list's route has moved on writes nothing.
-func TestAScrubWritesItsPlaceOnceAtItsLift(t *testing.T) { listScenario(t, 6) }
+// land, and so do a key's jump and Back to the top made while a finger holds
+// the rail, whose lift then writes nothing; and a lift once the list's route
+// has moved on writes nothing.
+func TestAScrubWritesItsPlaceOnceAtItsLift(t *testing.T) { listScenario(t, 8) }
+
+// TestALiftCompletesTheJumpItsHoldCutShort: over a hundred albums in a window
+// 320px tall with nothing below the list, a jump whose scroll the held height
+// stopped short of the edge, a finger's or a key's while one holds, is
+// completed at the lift, which writes its place, as the scroll writer does
+// after it; a lift before the rows land, one after the reader has scrolled
+// since, and one past a jump that reached the edge scroll nothing.
+func TestALiftCompletesTheJumpItsHoldCutShort(t *testing.T) { listScenario(t, 6) }
 
 // TestAFrameQueuedBeforeABoostAppendsNothing: through app.js's own boost
 // router, a jump's frame holding the rest of its page and an operator page
@@ -596,8 +620,9 @@ func TestTheFavoritesFrameQueuedBeforeABoostAppendsNothing(t *testing.T) {
 }
 
 // TestTheOldRailTakesNoScrubWhileAFiltersRowsAreHeld: a finger on the rail
-// while a filter commits, its rows held: the finger's next move asks for
-// nothing and ends the callout, and a new finger on the old rail is not taken
-// (no request, no callout, no capture); the filtered list then stands under
-// a rail of its own.
-func TestTheOldRailTakesNoScrubWhileAFiltersRowsAreHeld(t *testing.T) { listScenario(t, 5) }
+// while a filter commits, its rows held: the commit ends the scrub at once,
+// the callout hidden and the finger's capture released, the finger's next
+// move asks for nothing, and a new finger on the old rail is not taken (no
+// request, no callout, no capture); the filtered list then stands under a
+// rail of its own.
+func TestTheOldRailTakesNoScrubWhileAFiltersRowsAreHeld(t *testing.T) { listScenario(t, 6) }

@@ -7641,6 +7641,40 @@ S.TestAnAlbumsDeleteKeepsItsRequestThroughARedraw = async () => {
   await settle();
   check("an answer kept for a redraw whose files are not the ones asked: the Delete it builds is a fresh one",
     JSON.stringify(deleteState(view)) === '["Delete…"]' && sent.length === 4, [deleteState(view), sent.length]);
+  // A fresh Delete over the three editions pressed, then a redraw over rows
+  // while its request is out, its settings held while the answer lands where
+  // waits says so: the fresh Delete, and the Delete shown once both are in.
+  const across = async (rows, waits) => {
+    albums.set("redraw", threeEditions(WAYS));
+    await rerender();
+    const fresh = JSON.stringify(deleteState(view));
+    held = gate();
+    deleteOf(view)?.click();
+    await settle();
+    if (waits) hold = gate();
+    albums.set("redraw", rows);
+    await rerender();
+    held.open();
+    await settle();
+    hold?.open();
+    hold = null;
+    await settle();
+    return [fresh, JSON.stringify(deleteState(view))];
+  };
+  const shows = (got, want) => got[0] === '["Delete…"]' && got[1] === want;
+  const reversed = threeEditions(WAYS).reverse();
+  const swapped = threeEditions(WAYS).map((t) => (t.path === edHi(13).path ? { ...t, path: "Lib/Hi/Album [24-192]/13 Last Train (2).flac" } : t));
+  let got = await across(threeEditions(WAYS).filter((t) => !t.path.startsWith("Lib/CD/")), false);
+  check("(c1) a redraw with other files while it is out: once the answer lands, its Delete reads Delete… and is live", shows(got, '["Delete…"]'), got);
+  got = await across(reversed, true);
+  check("(c2) the same files in reverse order, its settings held while the answer lands: the Delete it builds says the answer, disabled",
+    shows(got, '["30 moved to trash (disabled)"]'), got);
+  got = await across(reversed, false);
+  check("(c3) the same files in reverse order while it is out: the answer is said on its Delete, disabled", shows(got, '["30 moved to trash (disabled)"]'), got);
+  got = await across(swapped, false);
+  check("(c4) as many files, one local path replaced, while it is out: once the answer lands, its Delete reads Delete… and is live", shows(got, '["Delete…"]'), got);
+  got = await across(swapped, true);
+  check("(c5) the same, its settings held while the answer lands: the Delete it builds reads Delete… and is live", shows(got, '["Delete…"]'), got);
 };
 
 S.TestAnAlbumsDeleteAnswerIsSaidOnTheDeleteShown = async () => {
@@ -8162,11 +8196,12 @@ S.TestAScrubsLiftOwesItsClickASecondAtMost = async () => {
   performance.now = () => real() + skew;
   try {
     // A scrub a mouse went down beside, elsewhere, so the record of where a
-    // pointer went down is the mouse's, lifted where the browser makes no click.
-    const scrub = (id) => {
+    // pointer went down is the mouse's, lifted where the browser makes no click;
+    // or, `alone`, one no other pointer went down beside, the record its own.
+    const scrub = (id, alone = false) => {
       skew = 0;
       letter("A").fire("pointerdown", { pointerType: "touch", pointerId: id, isPrimary: true, ...m.at(letter("A")) });
-      outside.fire("pointerdown", { pointerType: "mouse", pointerId: 1, isPrimary: true });
+      if (!alone) outside.fire("pointerdown", { pointerType: "mouse", pointerId: 1, isPrimary: true });
       rail.fire("pointerup", { target: rail, pointerType: "touch", pointerId: id, isPrimary: true, ...m.at(letter("A")) });
     };
     scrub(2);
@@ -8192,9 +8227,70 @@ S.TestAScrubsLiftOwesItsClickASecondAtMost = async () => {
     check("a tap on the grid's empty cell or on an empty letter jumps nothing, nor does the click each is handed", jumps.length === 5, jumps);
     letter("M").fire("click", { detail: 0 });
     check("and a key's click after them jumps", sameJSON(jumps.slice(5), ["M"]), jumps.slice(5));
+    // A scrub alone: its own record owes the click its tap makes a second
+    // after the lift, and no more, nor past a keydown.
+    let n = jumps.length;
+    scrub(10, true);
+    skew = 900;
+    letter("Z").fire("click", { detail: 1 });
+    check("with no pointer down since the scrub, a click 900ms after its lift jumps nothing", sameJSON(jumps.slice(n), ["A"]), jumps.slice(n));
+    n = jumps.length;
+    scrub(11, true);
+    skew = 1001;
+    letter("Z").fire("click", { detail: 1 });
+    check("a click 1001ms after such a lift jumps", sameJSON(jumps.slice(n), ["A", "Z"]), jumps.slice(n));
+    n = jumps.length;
+    scrub(12, true);
+    outside.fire("keydown", { key: "Tab" });
+    letter("M").fire("click", { detail: 1 });
+    check("as does one after a keydown", sameJSON(jumps.slice(n), ["A", "M"]), jumps.slice(n));
+    // A touch held on an empty letter, no lift of its own: its record stands
+    // through a keydown and a key's click, and takes the click it is handed.
+    n = jumps.length;
+    letter("B").fire("pointerdown", { pointerType: "touch", pointerId: 13, isPrimary: true, ...m.at(letter("B")) });
+    outside.fire("keydown", { key: "Tab" });
+    letter("A").fire("click", { detail: 0 });
+    letter("M").fire("click", { detail: 1 });
+    check("a touch held on an empty letter keeps its record through a keydown and a key's click, which jumps: the click it is handed jumps nothing",
+      sameJSON(jumps.slice(n), ["A"]), jumps.slice(n));
+    rail.fire("pointercancel", { target: rail, pointerType: "touch", pointerId: 13, isPrimary: true });
+    // Two touches: the owner's lift gives the other's record no deadline.
+    n = jumps.length;
+    letter("M").fire("pointerdown", { pointerType: "touch", pointerId: 14, isPrimary: true, ...m.at(letter("M")) });
+    letter("C").fire("pointerdown", { pointerType: "touch", pointerId: 15, isPrimary: false, ...m.at(letter("C")) });
+    rail.fire("pointerup", { target: rail, pointerType: "touch", pointerId: 14, isPrimary: true, ...m.at(letter("M")) });
+    skew = 1001;
+    letter("Z").fire("click", { detail: 1 });
+    check("a second touch down on an empty letter takes no deadline from the owner's lift: past that second, the click it is handed jumps nothing",
+      sameJSON(jumps.slice(n), ["M"]), jumps.slice(n));
   } finally {
     delete performance.now;
   }
+};
+
+S.TestTheOwnersPointerDownAgainEndsItsScrubFirst = async () => {
+  const pg = page();
+  const ui = await import(new URL("ui.js", dirURL));
+  const calls = [];
+  let lifts = 0;
+  const rail = ui.indexRail([{ key: "A", offset: 1, count: 3 }, { key: "M", offset: 14, count: 2 }, { key: "Z", offset: 28, count: 1 }],
+    (b) => calls.push(b.key), "letters", { lift: () => { lifts += 1; calls.push("lift"); } });
+  pg.body.appendChild(rail);
+  const m = railModel(rail);
+  const letter = (k) => m.entries.find((n) => n.textContent === k);
+  const callout = rail.querySelector(".az-callout");
+  const down = (k) => letter(k).fire("pointerdown", { pointerType: "touch", pointerId: 3, isPrimary: true, ...m.at(letter(k)) });
+  // Down on A, its end never delivered, then down again on an empty letter.
+  down("A");
+  down("B");
+  check("the owner's pointer down again on an empty letter ends its scrub first: the callout hidden, the lift heard once, A the only jump",
+    callout.hidden && lifts === 1 && sameJSON(calls, ["A", "lift"]), [callout.hidden, callout.textContent, calls]);
+  rail.fire("pointerup", { target: rail, pointerType: "touch", pointerId: 3, isPrimary: true, ...m.at(letter("B")) });
+  check("that pointer's lift then: no second lift, no jump", lifts === 1 && sameJSON(calls, ["A", "lift"]), calls);
+  const n = calls.length;
+  down("M");
+  down("Z");
+  check("down on M, its end never delivered, then down on Z: the lift heard between M's jump and Z's", sameJSON(calls.slice(n), ["M", "lift", "Z"]), calls.slice(n));
 };
 
 const name = scenarioName;

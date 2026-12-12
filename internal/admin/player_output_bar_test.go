@@ -741,8 +741,11 @@ func TestAnAlbumsDeleteNamesEachEditionItMoves(t *testing.T) { barScenario(t, 10
 // is said by the Delete that redraw then builds, where its files are the ones
 // asked, and a fresh one is built where they are not; a redraw where deleting
 // is off, or with no file to move, offers none, and the redraw after that
-// builds a fresh one.
-func TestAnAlbumsDeleteKeepsItsRequestThroughARedraw(t *testing.T) { barScenario(t, 7) }
+// builds a fresh one. The answer goes only on a Delete made for the files
+// asked, compared as a set: the same files in another order take it, whether
+// that Delete was shown as it landed or built after; one made for other files,
+// even as many, reads Delete… and is live.
+func TestAnAlbumsDeleteKeepsItsRequestThroughARedraw(t *testing.T) { barScenario(t, 12) }
 
 // TestAnAlbumsDeleteAnswerIsSaidOnTheDeleteShown pins the answer's two
 // outcomes on the Delete a redraw built: a refusal gives it back and is said

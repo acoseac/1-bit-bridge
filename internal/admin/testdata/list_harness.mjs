@@ -10,7 +10,8 @@
 // window's scroll, clamped to the document's height, its scroll events
 // delivered as settle() runs; each list row's box from its index (a column
 // count and a row height the case sets, the list's top, less the scroll),
-// the list's height its rows' or its min-height, the greater, and an
+// the list's height its rows' capped by its max-height, then raised to its
+// min-height, and an
 // element's box where a case lays one out (its `box`); the pinned edge the
 // list's rows carry as their scroll-margin-top; a pointer's capture recorded
 // on the element that takes it (its `captures`); an
@@ -261,6 +262,7 @@ class El {
     return this.isConnected ? [rectOf(this)] : [];
   }
   setPointerCapture(id) { (this.captures ||= []).push(id); }
+  releasePointerCapture(id) { (this.releases ||= []).push(id); }
   scrollIntoView() { if (isList(this)) { codeScrolls.push(["intoView", top(this)]); scrollTo(top(this) - layout.pinned); } }
   set innerHTML(h) { for (const c of [...this.children]) this.removeChild(c); if (h === "SHELL") shell(this); else if (h) this.append(mk("h1", {}, "Stats")); }
   // The bar's rendered height, as player.css lays it out: none while hidden,
@@ -324,7 +326,7 @@ let pendingScroll = false;
 const codeScrolls = [];
 const isList = (n) => n.isConnected && (n.classList.contains("grid") || n.classList.contains("rows")) && !!n.closest("#player-view");
 const listEl = () => doc?.getElementById("player-view")?.querySelectorAll(".grid, .rows").find(isList) || null;
-const listHeight = (c) => Math.max(Math.ceil(c.children.length / layout.cols) * layout.rowH, parseFloat(c.style.minHeight) || 0);
+const listHeight = (c) => Math.max(Math.min(Math.ceil(c.children.length / layout.cols) * layout.rowH, parseFloat(c.style.maxHeight) || Infinity), parseFloat(c.style.minHeight) || 0);
 const top = (c) => layout.listTop;
 const docHeight = () => { const c = listEl(); return c ? layout.listTop + listHeight(c) + layout.tail : layout.pageH; };
 const maxScroll = () => Math.max(0, docHeight() - layout.innerHeight);
@@ -2017,11 +2019,12 @@ const titleOrder = () => [...lib.albums].sort((x, y) => fold(x.title).localeComp
 const firstAt = (k) => titleOrder().findIndex((a) => initial(a.title) === k);
 const offsetsAsked = (from) => listGets("/api/player/albums").filter((e) => log.indexOf(e) >= from).map((e) => Number(e.query.get("offset")));
 
-S.TestAHeldFingerReadsTheRailWhereItsJumpFoundIt = async () => {
-  // A window 320px tall and its rail in seven columns of four rows, which,
-  // while the list is shorter than the window, stands 87px lower: as WebKit
-  // measured it once a jump had emptied the list.
-  await rig("/albums?sort=title", { layout: { innerHeight: 320, cols: 3 } });
+// shortWindow draws Albums by title over the library o names in a window
+// 320px tall, its rail in seven columns of four rows, which, while the list is
+// shorter than the window, stands 87px lower: as WebKit measured it once a
+// jump had emptied the list. It answers the rail and how far lower it stands.
+async function shortWindow(o) {
+  await rig("/albums?sort=title", { library: o, layout: { innerHeight: 320, cols: 3 } });
   const rail = railNav();
   const cells = rail.children.filter((n) => n.classList.contains("az-letter"));
   const box = (x, y, w, h) => ({ left: x, right: x + w, top: y, bottom: y + h, width: w, height: h, x, y });
@@ -2030,6 +2033,11 @@ S.TestAHeldFingerReadsTheRailWhereItsJumpFoundIt = async () => {
   cells.forEach((n, i) => { n.box = () => box(400 + (i % 7) * 20, 60 + lower() + Math.floor(i / 7) * 18, 20, 18); });
   const inside = (r, x, y) => x >= r.left && x < r.right && y >= r.top && y < r.bottom;
   doc.elementFromPoint = (x, y) => cells.find((n) => inside(n.box(), x, y)) || (inside(rail.box(), x, y) ? rail : null);
+  return { rail, lower };
+}
+
+S.TestAHeldFingerReadsTheRailWhereItsJumpFoundIt = async () => {
+  const { rail, lower } = await shortWindow();
   const M = railEntry("M");
   const point = { clientX: M.box().left + 10, clientY: M.box().top + 9 };
   check("F, above M in the grid, and M are live", !railEntry("F").disabled && !M.disabled && firstAt("F") >= 0 && firstAt("M") >= 0);
@@ -2049,6 +2057,97 @@ S.TestAHeldFingerReadsTheRailWhereItsJumpFoundIt = async () => {
   rail.fire("pointerup", { target: rail, pointerType: "touch", pointerId: 1, isPrimary: true, ...point });
   check("M's rows land, the list's height its own again", titleOf(rows()[0]).startsWith("M") && !listEl().style.minHeight,
     [titleOf(rows()[0]), listEl().style.minHeight]);
+};
+
+S.TestAHeldFingerKeepsTheJumpsHeightUntilItsLift = async () => {
+  // Sixty albums: Z, the last live letter, holds two, one row shorter than the window.
+  const { rail, lower } = await shortWindow({ albums: 60 });
+  const callout = rail.querySelector(".az-callout");
+  const Z = railEntry("Z");
+  const point = { clientX: Z.box().left + 10, clientY: Z.box().top + 9 };
+  const touch = (n, type, id, o = {}) => n.fire(type, { pointerType: "touch", pointerId: id, isPrimary: true, ...o });
+  const pin = () => listEl().style.minHeight;
+  const css = (k) => listEl().style[k] || "", PIN = ["minHeight", "maxHeight", "overflow", "alignContent"];
+  const from = log.length;
+  touch(Z, "pointerdown", 1, point);
+  await settle();
+  check("(a) a finger down on Z, its two rows in: the jump's height kept, the rail where the jump found it",
+    titleOf(rows()[0]).startsWith("Z") && !!pin() && lower() === 0, [titleOf(rows()[0]), pin(), lower()]);
+  const aligned = css("alignContent");
+  touch(rail, "pointermove", 1, point);
+  await settle();
+  check("(b) a move where the finger went down asks for no second offset, the callout still Z",
+    same(offsetsAsked(from), [firstAt("Z")]) && callout.textContent === "Z", [offsetsAsked(from), callout.textContent]);
+  touch(rail, "pointerup", 1, point);
+  check("(c) the lift lets the height go", !pin(), pin());
+  // M's rows held past the finger's lift.
+  const releaseM = hold("/api/player/albums", (q) => q.get("offset") === String(firstAt("M")));
+  touch(railEntry("M"), "pointerdown", 2);
+  await settle();
+  touch(rail, "pointerup", 2);
+  const atLift = pin();
+  releaseM();
+  await settle();
+  check("(d) a lift before M's rows land: the height kept until they land, then the whole pin let go, the rail back up",
+    !!atLift && titleOf(rows()[0]).startsWith("M") && !PIN.some(css) && lower() === 0, [atLift, titleOf(rows()[0]), ...PIN.map(css), lower()]);
+  check("(g) the pin aligns the list's rows to its start while it holds, and that goes with it", aligned === "start" && !css("alignContent"), [aligned, css("alignContent")]);
+  // A finger down on E while Z's one row stands, the rail 87px lower; E's rows are taller than the window.
+  touch(Z, "pointerdown", 5, point);
+  await settle();
+  touch(rail, "pointerup", 5, point);
+  const low = lower(), E = railEntry("E"), pE = { clientX: E.box().left + 10, clientY: E.box().top + 9 }, fromE = log.length;
+  const releaseE = hold("/api/player/albums", (q) => q.get("offset") === String(firstAt("E")));
+  touch(E, "pointerdown", 6, pE);
+  await settle();
+  releaseE();
+  await settle();
+  check("(h) E's rows in under that finger, taller than the window uncapped: the rail where the jump found it, the pin fixed, its overflow clipped",
+    low === 87 && titleOf(rows()[0]).startsWith("E") && Math.ceil(rows().length / layout.cols) * layout.rowH > layout.innerHeight
+      && lower() === 87 && !!pin() && css("overflow") === "clip", [low, titleOf(rows()[0]), rows().length, lower(), pin(), css("maxHeight"), css("overflow")]);
+  touch(rail, "pointermove", 6, pE);
+  await settle();
+  check("(i) a move where that finger went down asks for no second offset, the callout still E",
+    same(offsetsAsked(fromE), [firstAt("E")]) && callout.textContent === "E", [offsetsAsked(fromE), callout.textContent]);
+  touch(rail, "pointerup", 6, pE);
+  check("(j) its lift lets the whole pin go, the rail back up", !PIN.some(css) && lower() === 0, [...PIN.map(css), lower()]);
+  E.fire("click", { detail: 0 }); // E's rows again, by a key with no finger down: the list taller than the window
+  await settle();
+  const tall = lower();
+  touch(railEntry("M"), "pointerdown", 7);
+  await settle();
+  railEntry("Z").fire("click", { detail: 0 });
+  await settle();
+  check("(k) a key's jump to Z while a finger holds M, Z's rows in: the height kept, the rail where it stood",
+    tall === 0 && titleOf(rows()[0]).startsWith("Z") && !!pin() && lower() === 0, [tall, titleOf(rows()[0]), pin(), lower()]);
+  touch(rail, "pointerup", 7);
+  check("(l) M's lift lets the whole pin go", !PIN.some(css) && lower() === 87, [...PIN.map(css), lower()]);
+  // A filter committed while a finger holds the rail, its rows held: the
+  // list it replaces, and what is pinned on it at the commit.
+  const commit = async (words) => {
+    const list = listEl();
+    const release = hold("/api/player/albums");
+    await type(field(), words);
+    await advance(400);
+    return { list, release, pinned: list.style.minHeight, styles: PIN.map((k) => list.style[k] || "") };
+  };
+  const fromZ = log.length;
+  touch(Z, "pointerdown", 3);
+  await settle();
+  const zAsked = offsetsAsked(fromZ).includes(firstAt("Z")), zPin = pin();
+  let c = await commit("Album");
+  check("(e) a filter committed once the finger's jump to Z is asked, pinned and its rows in, the finger still down: the old list's whole pin let go at the commit",
+    holds.size === 0 && titleOf(c.list.children[0]).startsWith("Z") && !c.pinned && zAsked && !!zPin && !c.styles.some(Boolean),
+    [holds.size, titleOf(c.list.children[0]), zAsked, zPin, ...c.styles]);
+  c.release();
+  await settle();
+  const releaseM2 = hold("/api/player/albums", (q) => q.get("offset") === String(firstAt("M")));
+  touch(railEntry("M"), "pointerdown", 4);
+  await settle();
+  c = await commit(" 0");
+  check("(f) a filter committed while the jump's rows are held: the height kept", holds.size === 0 && !!c.pinned, [holds.size, c.pinned]);
+  c.release();
+  releaseM2();
+  await settle();
 };
 
 S.TestAScrubWritesItsPlaceOnceAtItsLift = async () => {
@@ -2097,6 +2196,28 @@ S.TestAScrubWritesItsPlaceOnceAtItsLift = async () => {
   railEntry("G").fire("click", { detail: 1 });
   await settle();
   check("and so does a mouse's", H.replaces - w === 2 && placeStart() === firstAt("G"), [H.replaces - w, placeStart()]);
+  // A key's jump, and Back to the top, while a finger holds the rail: each
+  // writes its place as its rows land, and the finger's lift writes no other.
+  finger("pointerdown", "M", 7);
+  await settle();
+  w = H.replaces;
+  railEntry("Z").fire("click", { detail: 0 });
+  await settle();
+  const atZ = H.replaces - w;
+  finger("pointerup", "M", 7);
+  await settle();
+  check("a key's jump to Z while a finger holds M: one write as its rows land, Z's, the lift's none", atZ === 1 && H.replaces - w === 1 && placeStart() === firstAt("Z"),
+    [atZ, H.replaces - w, placeStart()]);
+  finger("pointerdown", "M", 8);
+  await settle();
+  w = H.replaces;
+  button("Back to the top").fire("click", { detail: 1 });
+  await settle();
+  const atLanding = H.replaces - w;
+  finger("pointerup", "M", 8);
+  await settle();
+  check("Back to the top while a finger holds M: one write as its rows land, from 0, the lift's none",
+    atLanding === 1 && H.replaces - w === 1 && placeStart() === 0, [atLanding, H.replaces - w, placeStart()]);
   // A scrub whose page its route left by its lift writes nothing there.
   finger("pointerdown", "K", 6);
   await settle();
@@ -2105,6 +2226,83 @@ S.TestAScrubWritesItsPlaceOnceAtItsLift = async () => {
   finger("pointerup", "K", 6);
   await settle();
   check("a lift after the list's route moved on writes nothing", H.replaces === w && location.pathname.startsWith("/album/"), [H.replaces - w, location.pathname]);
+};
+
+S.TestALiftCompletesTheJumpItsHoldCutShort = async () => {
+  const { rail } = await shortWindow({ albums: 100 });
+  layout.tail = 0; // no room below the list, so the held height can stop a jump's scroll short of the edge
+  const place = () => here().state.place, triple = () => [rectOf(rows()[0]).top, place().anchor, place().delta];
+  const at = (n) => ({ clientX: n.box().left + 10, clientY: n.box().top + 9 });
+  const touch = async (n, type, id, o) => { n.fire(type, { pointerType: "touch", pointerId: id, isPrimary: true, ...o }); await settle(); };
+  const down = (k, id) => touch(railEntry(k), "pointerdown", id, at(railEntry(k))), lift = (id) => touch(rail, "pointerup", id);
+  const key = async (k) => { railEntry(k).fire("click", { detail: 0 }); await settle(); };
+  const heldFor = (k) => hold("/api/player/albums", (q) => q.get("offset") === String(firstAt(k)));
+  const free = async (...releases) => { for (const r of releases) r(); await settle(); };
+  const toZ = async () => { await down("Z", 9); await lift(9); }; // Z's one row then stands, the window at 280, as far as it goes
+  await toZ();
+  const grew = [];
+  let n = codeScrolls.length, releaseM = heldFor("M");
+  await down("M", 1);
+  await lift(1);
+  grew.push(codeScrolls.length - n);
+  await free(releaseM);
+  grew.push(codeScrolls.length - n);
+  n = codeScrolls.length;
+  releaseM = heldFor("M");
+  await down("M", 2);
+  const releaseZ = heldFor("Z");
+  await touch(rail, "pointermove", 2, at(railEntry("Z")));
+  await lift(2);
+  grew.push(codeScrolls.length - n);
+  await free(releaseM, releaseZ);
+  grew.push(codeScrolls.length - n);
+  check("(m3) a lift before its jump's rows land scrolls nothing, and their landing scrolls once", same(grew, [0, 1, 0, 1]), grew);
+  await toZ();
+  const releaseE = heldFor("E");
+  await down("E", 3);
+  await free(releaseE);
+  await lift(3);
+  check("(m1) a finger's jump to E whose rows land under the held height, its scroll stopped 55px short: the lift completes it and writes that place",
+    same(triple(), [65, 16, 0]), triple());
+  await down("M", 4);
+  n = codeScrolls.length;
+  await lift(4);
+  check("(m2) then a finger's jump to M, whose rows are taller than the window and stand at the edge: its lift scrolls nothing",
+    titleOf(rows()[0]).startsWith("M") && Math.ceil(rows().length / layout.cols) * layout.rowH > layout.innerHeight && rectOf(rows()[0]).top === 65 && codeScrolls.length === n,
+    [titleOf(rows()[0]), rows().length, rectOf(rows()[0]).top, codeScrolls.length - n]);
+  await toZ();
+  await down("M", 5);
+  await key("E");
+  await lift(5);
+  check("(m5) a key's jump to E while a finger holds M, cut short as it lands: the finger's lift completes it and writes that place", same(triple(), [65, 16, 0]), triple());
+  await toZ();
+  await down("M", 6);
+  await key("E");
+  scrollTo(win.scrollY - 100); // the reader's own scroll up, which is no code scroll
+  await settle();
+  const y = win.scrollY;
+  n = codeScrolls.length;
+  await lift(6);
+  check("(m6) the same, the reader scrolling up after E's landing: the lift leaves the window where the reader put it",
+    win.scrollY === y && codeScrolls.length === n, [win.scrollY - y, codeScrolls.length - n]);
+  await toZ();
+  scrollTo(100);
+  await settle();
+  await advance(500); // the reader's own write
+  let w = H.replaces;
+  const releaseE2 = heldFor("E");
+  await down("E", 7);
+  await free(releaseE2); // E's landing moves the window from 100 to 280, under the held height
+  await advance(500);
+  const during = H.replaces - w, dDuring = place().delta;
+  w = H.replaces;
+  await lift(7);
+  const atLift = H.replaces - w;
+  w = H.replaces;
+  await advance(500);
+  const got = [during, dDuring, atLift, H.replaces - w, ...triple()];
+  check("(m7) the scroll writer writes E's cut-short landing while the finger holds; the lift completes the jump and writes it, and the writer then writes the completed place",
+    same(got, [1, 55, 1, 1, 65, 16, 0]), got);
 };
 
 S.TestAFrameQueuedBeforeABoostAppendsNothing = async () => {
@@ -2173,10 +2371,12 @@ S.TestTheOldRailTakesNoScrubWhileAFiltersRowsAreHeld = async () => {
   await advance(400);
   const from = log.length;
   check("the filter's rows are on their way", holds.size === 0 && listGets("/api/player/albums").length > 0, holds.size);
+  check("the commit ends the scrub at once: the callout hidden, the finger's capture released", callout.hidden && same(rail.releases || [], [1]),
+    [callout.hidden, callout.textContent, rail.releases]);
   under = railEntry("Z");
   finger("pointermove", 1);
   await settle();
-  check("the finger's move after the commit asks for nothing and ends the callout", offsetsAsked(from).length === 0 && callout.hidden,
+  check("the finger's move after the commit asks for nothing, the callout still hidden", offsetsAsked(from).length === 0 && callout.hidden,
     [offsetsAsked(from), callout.textContent, callout.hidden]);
   finger("pointerup", 1);
   under = railEntry("C");
