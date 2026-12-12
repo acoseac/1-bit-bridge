@@ -6754,8 +6754,9 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 			},
 			// The direct-media state serve's own reader publishes, beside the
 			// settings it started with, judged when the console asks
-			// (backlog B1004 PR 3a).
-			servingDirectMediaCheck(cfg, readerSnapshot(directMediaState), time.Now)),
+			// (backlog B1004 PR 3a), and the signer's health, asked through
+			// serve's own resolver (PR 3c).
+			servingDirectMediaChecks(cfg, readerSnapshot(directMediaState), time.Now, apiSrv.MediaResolver())),
 		OutputChecklist:       consoleOutputChecklist(checklistSrc),
 		PlayerOutput:          playerConsole,
 		PlayerControl:         playerControl,

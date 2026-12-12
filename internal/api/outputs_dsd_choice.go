@@ -294,7 +294,7 @@ func (s *Server) answerDSDChoice(w http.ResponseWriter, r *http.Request, status 
 		return
 	}
 	if res.Cause != nil {
-		logRequestFailed(r, status, code, res.Cause)
+		logRequestFailed(r, status, code, res.Cause.Error())
 	}
 	writeJSON(w, status, outputDSDChoiceError{Error: code, Message: msg, OutputDSDChoiceAnswer: m})
 }

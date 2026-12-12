@@ -186,7 +186,7 @@ A client that adds the upstream as its own source will then see the same albums 
 
 `endpoints` (additive since v1, optional, may be absent or empty) is the full list of URLs the server is currently reachable at — LAN IPv4/IPv6 (private addresses on a non-Tailscale interface; link-local is filtered because it's not reachable across devices), the `<hostname>.local` mDNS form, and, when Tailscale is up, the node's MagicDNS name and its tailnet IPs (CGNAT `100.64/10` for v4, `fd7a:115c:a1e0::/48` ULA for v6), then any operator `customEndpoints`. A public-mode bridge lists only its `customEndpoints` and its autocert domain. Clients use this to learn new alternates at heartbeat time so they can roam between LAN and Tailscale without re-pairing.
 
-`features` (additive, `omitempty`) is an array of stable, alpha-sorted string capability keys — never top-level boolean fields. Pre-feature bridges omit the array entirely (and any given key may be absent on bridges where its underlying wiring is off); clients treat an absent key as "feature absent". The full key set is documented per feature throughout this spec (`waveform`, `loudness`, `playlistBackup`, `smartPlaylists`, …); two generic ones belong here: `pushEventsSupported` and `pairingEventsSupported` (both additive since v1.3) advertise that this bridge implements the SSE streams documented at `/v1/events` (`upscale.*` + generic push events) and `/v1/pairing/{id}/events` (per-pairing-request push) respectively. iOS uses them to decide whether to subscribe via SSE or fall back to the polling endpoints — bridges that omit them are treated as "polling only". Splitting the two keys means a bridge can support generic push without pairing push (or vice versa) as separate rollout vectors. `syncEvents` (additive, `protocolVersion` stays `1`) sits between `spectrum` and `trackQuality` and advertises that this bridge publishes `favorites.changed`, `playlists.changed` and `library.changed` on `GET /v1/events`. It is present only where all three topics are published.
+`features` (additive, `omitempty`) is an array of stable, alpha-sorted string capability keys — never top-level boolean fields. Pre-feature bridges omit the array entirely (and any given key may be absent on bridges where its underlying wiring is off); clients treat an absent key as "feature absent". The full key set is documented per feature throughout this spec (`waveform`, `loudness`, `playlistBackup`, `smartPlaylists`, …); two generic ones belong here: `pushEventsSupported` and `pairingEventsSupported` (both additive since v1.3) advertise that this bridge implements the SSE streams documented at `/v1/events` (`upscale.*` + generic push events) and `/v1/pairing/{id}/events` (per-pairing-request push) respectively. iOS uses them to decide whether to subscribe via SSE or fall back to the polling endpoints — bridges that omit them are treated as "polling only". Splitting the two keys means a bridge can support generic push without pairing push (or vice versa) as separate rollout vectors. `syncEvents` (additive, `protocolVersion` stays `1`) sits between `spectrum` and `trackQuality` and advertises that this bridge publishes `favorites.changed`, `playlists.changed` and `library.changed` on `GET /v1/events`. It is present only where all three topics are published. `directMediaV1` (additive) advertises `POST /v1/media-url`. The two answers direct delivery adds to `/v1/read` and `/v1/download` come from a bridge whose operator turned direct delivery on, whether or not it advertises the key; a bridge with direct delivery off serves as it always has.
 
 `demoMode` (additive, v0.1.9) advertises the read-only public demo posture (`demo.enabled` in bridge.yaml — the `bridge.1-bit.app` fixture behind the iOS app's "Add demo bridge" action). On such a bridge the user-data stores are deliberately unwired, so `playlistBackup`, `playlistListRevision`, `playlistsCrossDevice`, `favorites`, `favoritesRevisions`, `playbackHistory` and `playbackHistoryRead` are honestly absent from this array and their mutation endpoints return the same typed `404`s a feature-off bridge returns. `firstIndexedAt` is a library fact, not one of those user-data stores: a demo bridge advertises it once every track row has a date. So is `playlistFiles`: a demo bridge serves the playlist files its library holds. Clients should treat `demoMode` as "label the source as a demo and hard-lock the sync toggles off" — presenting sync controls the server would refuse is the failure this flag exists to prevent. A demo bridge does not publish `favorites.changed`, `playlists.changed` or `library.changed`, and `syncEvents` is absent from `features`. `GET /v1/events` answers `404` `events_not_supported` on a demo bridge, the same polling fallback a bridge with no event broker uses, and the handler returns before it subscribes: the demo token is shared by every client and that route takes a slot in the broker `GET /v1/pairing/{id}/events` also uses. `pushEventsSupported` stays in `features` when the broker is running. `GET /v1/pairing/{id}/events` is unchanged. Everything read-side (manifest, streaming, artwork, waveforms, analysis scalars, smart playlists) behaves normally — including SERVING upscaled / CarPlay-optimized variants when the operator enabled upscaling. The four upscale MUTATION endpoints (`POST /v1/upscale`, `POST /v1/upscale/batch`, `DELETE /v1/upscale/batches/{id}`, `DELETE /v1/upscale/variants`) return `403` `demo_read_only` on a demo bridge regardless of bearer: its token is effectively public, so submitting server work must be impossible even though the feature flags advertise the (read-side) capability. `POST /v1/atlas-ingest` returns the same `403` `demo_read_only` there (v0.1.9): the ingest trusts the authenticated client's PAYLOAD, and a public bearer would let anyone poison the bios served to every demo user. `POST /v1/atlas-harvest/credential` and the `/v1/atlas-meta/*` reads stay open — a demo bridge gets its rich-tier metadata exclusively via its own harvest pull from Atlas (authentic, server-to-server), bootstrapped by an attested client handing it a capability token. `DELETE /v1/atlas-harvest/credential` returns `403 demo_read_only` there: that one credential is shared by every demo user, so one of them switching the harvest off must not stop it for all. `ProtocolVersion` stays `1` — the flag is additive and the absences are the existing feature-off shapes.
 
@@ -238,6 +238,8 @@ Ranged byte read. The request MUST carry a `Range: bytes=<start>-<end>` header. 
 
 Replaces `SMBConnectionPool.readRange`. Used for ID3v2 / Vorbis tag-header windows (typically 64–128 KB), though the iOS-side manifest fast path replaces most of these calls.
 
+`variant` (additive, optional) selects a rendition exactly as on `/v1/download`, with the same answers.
+
 On a bridge that serves a hosted library, a library held, for whatever reasons, or being deleted answers `403 library_held` with `X-Onebit-Error-Scope: library`, confirmed or not, and one whose hold the bridge cannot read, or reads active and has not confirmed, answers `503 policy_unavailable` (the error table); a read the hold stops admitting ends short of its length. A track routed from an upstream server is never held.
 
 ### `GET /v1/download?path=<rel>[&variant=<id>]`
@@ -256,6 +258,114 @@ On a bridge that serves a hosted library, while the library is held for a lapse 
 - `404 variant_not_found`: no row exists for that `(path, variant)` pair. iOS treats this as "fall back to the original on the next playback". Switching upscaling off does not produce it: a rendition whose row exists is served with the feature off too, with the same answers as with it on (see "Feature gate semantics" under "Upscaling (offline PCM variants)").
 - `410 Gone variant_stale`: a row exists but the source file's mtime/size has drifted since the sidecar was minted. iOS handles this the same way as a 404 (fall back to playing the original); the only difference is the error message surfaced in diagnostics ("variant expired" vs "variant not found"). The sidecar stays on disk; the operator's recovery is `bridge upscale --force <track>`.
 - `410 Gone variant_missing_on_disk`: the row points at a sidecar file that's been removed under the bridge's feet (manual cleanup). iOS falls back to the original; `bridge upscale --gc` reconciles.
+
+### `POST /v1/media-url` (additive; `directMediaV1`)
+
+Says where a client fetches one representation of a track: from the media host, through a capability URL of at most ten minutes (`direct`), or from this bridge (`bridge`). The `directMediaV1` key in `/v1/health.features` advertises it; a bridge without the key answers this route `404` `direct_media_not_supported`, and a client without it uses `/v1/read` and `/v1/download` as before. Bearer-authenticated like every file route. `ProtocolVersion` stays 1.
+
+**Request:**
+
+```http
+POST /v1/media-url
+Content-Type: application/json
+
+{"path":"Artist/Album/Track.flac","variant":null}
+```
+
+The body is one JSON object of at most 4 KiB with these members and no other:
+
+| Member | Type | Meaning |
+|---|---|---|
+| `path` | string, required | The track's path, as `/v1/download` takes it. For an SACD image's track, the image's own path: a virtual track path answers `404` `not_found`, as on `/v1/read` |
+| `variant` | string or null, optional | A rendition's id from the track's `variants` in `/v1/manifest`; absent or null for the original |
+
+A client never chooses a tenant, bucket, key or lifetime: a body with any other member is `400` `bad_request`.
+
+**Response** (`200 OK`, `Cache-Control: no-store`), one of two shapes:
+
+```json
+{
+  "delivery": "direct",
+  "url": "https://media.example/media?t=<opaque-capability>",
+  "expiresAt": "2026-11-24T12:10:00Z",
+  "size": 123456789,
+  "objectVersion": "<opaque-validator>",
+  "etag": "\"<opaque-validator>\""
+}
+```
+
+The client fetches `url` from a session of its own: no bearer token, cookie or client credential, ordinary certificate and host validation, redirects refused, the bridge's pinning untouched. The URL serves GET and HEAD and one range a request, as many ranges as the client needs, until `expiresAt`, at most ten minutes after the answer; a client asks again before new work near it. `size`, `objectVersion` and `etag` describe exactly the bytes the URL serves, and a resume sends `etag` as `If-Range`.
+
+```json
+{ "delivery": "bridge", "reason": "local_variant" }
+```
+
+| `reason` | When | The client fetches from this bridge |
+|---|---|---|
+| `not_migrated` | This library's music is not delivered directly yet | the original |
+| `publication_pending` | The file arrived or changed on this bridge, and its copy for direct delivery is not ready | the original |
+| `local_variant` | A rendition: renditions are this bridge's own files | the rendition, with `variant` |
+| `non_r2_source` | The track lives on an upstream UPnP server, or outside the library direct delivery covers | the track |
+| `operator_rollback` | The operator has paused direct delivery | the original |
+
+A client fetches from the bridge exactly as without `directMediaV1`, on the endpoint of its operation: a range window on `/v1/read`, a stream or a download on `/v1/download`, a rendition with `&variant=<id>` on either. A client takes a `reason` it does not know for a `bridge` answer. A `bridge` answer carries no lifetime: the bridge judges the fetch again from what it knows when the fetch comes, so a file replaced since is judged as the file it is now (the refusals under "Fetching from the bridge", below), and a client refused there asks this route again once and follows that answer, a second refusal stopping it.
+
+**Errors.** Each carries `X-Onebit-Error-Code` with its code, whether or not the bridge advertises `directMediaV1`, and the JSON body repeats it; a HEAD's error carries the header alone.
+
+| Status | `error` | When |
+|---|---|---|
+| 400 | `bad_request` | The body is not one JSON object of at most 4 KiB holding a string `path`, an optional `variant` and nothing else |
+| 400 | `invalid_path` | `path` is malformed, names no library root, or names a directory or something that is not a file, or the media signer does not take it as this library's music |
+| 400 | `invalid_variant` | `variant` is neither null nor a rendition id (1 to 128 bytes of `[a-z0-9-]`), a value of another type included |
+| 401 | `unauthorized` | Missing or invalid bearer token |
+| 403 | `fair_use_refused` | The media signer refuses this library's music |
+| 403 | `library_held` | This library is held or being deleted, the bridge's library hold or the media signer says so; carries `X-Onebit-Error-Scope: library`. The route resolves playback, so on a bridge that serves a hosted library a hold for a lapse alone (its reasons exactly `lapsed`) refuses it, where `/v1/download` may still serve an export |
+| 404 | `not_found` | Nothing at `path`, an SACD image's virtual track path included |
+| 404 | `variant_not_found` | The track has no rendition `variant` |
+| 404 | `direct_media_not_supported` | This bridge does not advertise `directMediaV1` |
+| 405 | `method_not_allowed` | Any method but POST; carries `Allow: POST` |
+| 410 | `variant_stale` | The rendition is older than its source |
+| 410 | `variant_missing_on_disk` | The rendition's file is gone |
+| 429 | `rate_limited` | Too many capability requests for this library; carries `Retry-After`, 1 to 3600 seconds |
+| 500 | `internal` | Server-side failure |
+| 503 | `media_unavailable` | Direct delivery cannot be resolved now; may carry `Retry-After`, 1 to 60 seconds |
+| 503 | `policy_unavailable` | The delivery policy that decides this track cannot be read now, the bridge's or the media signer's |
+
+A `503` never means "fetch from the bridge instead": a client fetches from the bridge only on a `bridge` answer. This route draws from no rate-limit bucket of the bridge's: it is a read, and the media signer's own limit answers its `429`. It never answers `forbidden`, which is the media host's word alone; a bridge's routes for a mirrored library, where it has them, are another surface with a contract of their own.
+
+#### Fetching from the bridge under direct delivery (additive; `directMediaV1`)
+
+Where the bridge's operator has turned direct delivery on, whether or not the bridge advertises `directMediaV1` (it advertises the key while it resolves), `/v1/read` and `/v1/download` add two answers, for a track's original alone, never for a rendition or a track proxied from an upstream server:
+
+| Status | `error` | When |
+|---|---|---|
+| 403 | `direct_media_required` | This library's music is delivered directly now, and this app predates direct delivery: update the app |
+| 503 | `policy_unavailable` | The bridge cannot read a current delivery policy; ask again later |
+
+There, every error `/v1/read` and `/v1/download` write carries `X-Onebit-Error-Code`, but for net/http's own answers to a path or method no route serves, `http.ServeContent`'s own `416` and `412`, and an upstream server's answer relayed (see Error responses). `/v1/read` takes `&variant=<id>` exactly as `/v1/download` does, with the same `404` and `410` answers.
+
+#### The media host's answers
+
+The media host, not the bridge, serves a capability URL. Its errors carry `X-Onebit-Error-Code` and a JSON body that repeats the code (a HEAD's error, the header alone); an edge block of the host's network may carry none, and never means the bridge will serve the bytes. Its codes: `400` `invalid_range`, `unsupported_range`; `401` `invalid_token`, `token_expired`, `unknown_key_id`; `403` `forbidden`, `fair_use_refused`, `direct_disabled`; `404` `not_found`; `405` `method_not_allowed` with `Allow`; `412` `object_changed`, `precondition_failed`; `416` `range_not_satisfiable` with `Content-Range: bytes */<size>`; `429` `rate_limited` with `Retry-After`; `503` `media_unavailable`, `policy_unavailable`.
+
+**What a client does on each refusal.** It fetches from the bridge only on an explicit `bridge` answer: a refusal, and a failure of authentication, TLS or transport, never sends it there by itself.
+
+| Code | From | The client |
+|---|---|---|
+| `token_expired`, `unknown_key_id` | the media host | asks `POST /v1/media-url` again once, for a fresh URL, and follows that answer; a second refusal stops it |
+| `direct_disabled`, `not_found` | the media host | asks `POST /v1/media-url` again once and follows that answer; a second refusal stops it |
+| `object_changed`, `precondition_failed` | the media host | asks `POST /v1/media-url` again once and starts the fetch over from that answer, never resuming bytes of the old one; a second refusal stops it |
+| `invalid_token`, `forbidden` | the media host | surfaces it, asking nothing more for it |
+| `fair_use_refused` | the media host or this route | surfaces it, asking nothing more for it |
+| `library_held` | this route | surfaces it for the whole library, not one track, asking nothing more for it |
+| `invalid_range`, `unsupported_range`, `range_not_satisfiable` | the media host | corrects its request: one range a request, within `size` |
+| `rate_limited` | the media host or this route | asks again once `Retry-After` has passed |
+| `media_unavailable`, `policy_unavailable` | the media host or this route | asks again later, after `Retry-After` where the answer carries one |
+| `variant_not_found`, `variant_stale`, `variant_missing_on_disk` | this route | asks again for the original, as `/v1/download` answers it |
+| `direct_media_not_supported` | this route | uses `/v1/read` and `/v1/download`, as without `directMediaV1` |
+| `not_found`, `invalid_path` | this route | surfaces it: nothing at that path is this library's music now |
+| `bad_request`, `invalid_variant`, `method_not_allowed` | this route | surfaces it: the request is the client's to correct |
+| `unauthorized`, `internal` | this route | as on every route |
 
 ### `GET /v1/manifest?since=<rfc3339-mtime>`
 
@@ -2489,21 +2599,24 @@ Errors are JSON, with the exceptions listed under the table:
 | Status | `error` code             | When                                              |
 |-------:|--------------------------|---------------------------------------------------|
 |    202 | `pending`                | Artwork / artist-image enrichment not yet cached, or a booklet the bridge knows but has not downloaded yet (`GET /v1/booklet/{mbid}`); carries `Retry-After` |
-|    400 | `bad_request`            | Malformed path, query parameter or request body, or a path that names no library root; `PUT /v1/outputs/{id}/dsd`: a body, or a mode, cap or DAC token, the route does not take |
+|    400 | `bad_request`            | Malformed path, query parameter or request body, or a path that names no library root; `PUT /v1/outputs/{id}/dsd`: a body, or a mode, cap or DAC token, the route does not take; `POST /v1/media-url`: a body that is not one JSON object of at most 4 KiB holding a string `path`, an optional `variant` and nothing else |
 |    400 | `range_required`         | `/v1/read` called without a `Range` header        |
 |    400 | `query_too_short`        | `GET /v1/search` with `q` shorter than 2 runes    |
 |    400 | `device_token_required`  | `/v1/playlists`, `/v1/favorites` or `POST /v1/history/batch` without a valid `X-Device-Token` (lowercase hex, at most 128 characters) |
 |    400 | `base_revision_required` | `PUT /v1/favorites` with a negative `baseRevision` |
 |    400 | `validate`               | `POST /v1/atlas-ingest` whose `release` or `artist` fails validation: an `mbid` that is not a UUID, or a field over its cap |
+|    400 | `invalid_path`           | `POST /v1/media-url`: `path` is malformed, names no library root, names a directory or something that is not a file, or the media signer does not take it as this library's music (`directMediaV1`); carries `X-Onebit-Error-Code` |
+|    400 | `invalid_variant`        | `POST /v1/media-url`: `variant` is neither null nor a rendition id (1 to 128 bytes of `[a-z0-9-]`), a value of another type included, or the media signer does not take it (`directMediaV1`); carries `X-Onebit-Error-Code` |
 |    401 | `unauthorized`           | Missing / invalid bearer token (or pollSecret)    |
 |    403 | `forbidden`              | Valid token, insufficient scope (reserved; no route sends it) |
 |    403 | `demo_read_only`         | Demo bridge: the four upscale mutations (`POST /v1/upscale`, `POST /v1/upscale/batch`, `DELETE /v1/upscale/batches/{id}`, `DELETE /v1/upscale/variants`), `POST /v1/atlas-ingest`, `DELETE /v1/atlas-harvest/credential`, and `POST /v1/atlas-harvest/credential` while `atlas.harvestBaseUrl` is unset |
 |    403 | `harvest_base_url_not_allowed` | `POST /v1/atlas-harvest/credential` whose `atlasBaseUrl` is not the configured `atlas.harvestBaseUrl`, in any mode |
-|    403 | `direct_media_required`  | `/v1/read` or `/v1/download` of a track's original on a bridge whose operator turned direct delivery on, after its library moved to it, from an app below the version the delivery policy names or naming none in `X-Client-Version`; never `/v1/download` while a bridge that serves a hosted library holds it for a lapse alone (its reasons exactly `lapsed`); carries `X-Onebit-Error-Code` |
-|    403 | `library_held`           | `/v1/read` or `/v1/download` of a track's original delivered directly, on a bridge whose operator turned direct delivery on, while its library is held or being deleted; on a bridge that serves a hosted library, either route for any track's bytes, a rendition's and a second root's file included (a track routed from an upstream server aside), while the library is held or being deleted, but `/v1/download` while it is held for a lapse alone (its reasons exactly `lapsed`), which is served; carries `X-Onebit-Error-Code` and `X-Onebit-Error-Scope: library`: the library's route is held, not one track |
-|    404 | `not_found`              | Path does not exist in any library root (`/v1/list`, `/v1/stat`, `/v1/read`, `/v1/download`, `/v1/waveform`, `/v1/spectrum`, `/v1/lyrics`, `POST /v1/upscale`); an artwork or artist-image key that no track references; no booklet, custom cover, cached Atlas metadata or playlist for the key; `/v1/booklet` or `/v1/renderers` with the feature off |
+|    403 | `fair_use_refused`       | `POST /v1/media-url`: the media signer refuses this library's music, which a client surfaces (`directMediaV1`); carries `X-Onebit-Error-Code` |
+|    403 | `direct_media_required`  | `/v1/read` or `/v1/download` of a track's original on a bridge whose operator turned direct delivery on, after its library moved to it, from an app below the version the delivery policy names or naming none in `X-Client-Version`; never `/v1/download` while a bridge that serves a hosted library holds it for a lapse alone (its reasons exactly `lapsed`), and never `POST /v1/media-url`, which applies no cutoff; carries `X-Onebit-Error-Code` |
+|    403 | `library_held`           | `/v1/read` or `/v1/download` of a track's original delivered directly, on a bridge whose operator turned direct delivery on, while its library is held or being deleted; on a bridge that serves a hosted library, either route for any track's bytes, a rendition's and a second root's file included (a track routed from an upstream server aside), while the library is held or being deleted, but `/v1/download` while it is held for a lapse alone (its reasons exactly `lapsed`), which is served; `POST /v1/media-url` of what either route would refuse so for playback, a lapse alone included, or where the media signer answers so with the library scope (`directMediaV1`); carries `X-Onebit-Error-Code` and `X-Onebit-Error-Scope: library`: the library's route is held, not one track |
+|    404 | `not_found`              | Path does not exist in any library root (`/v1/list`, `/v1/stat`, `/v1/read`, `/v1/download`, `POST /v1/media-url`, `/v1/waveform`, `/v1/spectrum`, `/v1/lyrics`, `POST /v1/upscale`); an artwork or artist-image key that no track references; no booklet, custom cover, cached Atlas metadata or playlist for the key; `/v1/booklet` or `/v1/renderers` with the feature off |
 |    404 | `no_image`               | Artwork / artist-image enrichment complete; no image exists upstream (terminal). Also while enrichment is switched off on the bridge (not terminal: `202` again once it is on; not cached for good) |
-|    404 | `variant_not_found`      | `/v1/download?variant=` (or `/v1/read`) names no rendition of the track, or `DELETE /v1/upscale/variants` while upscaling is not active |
+|    404 | `variant_not_found`      | `/v1/download?variant=` (or `/v1/read`, or `POST /v1/media-url`'s `variant`) names no rendition of the track, or `DELETE /v1/upscale/variants` while upscaling is not active |
 |    404 | `waveform_not_found`     | `GET /v1/waveform`: no waveform cached for the track yet |
 |    404 | `spectrum_not_found`     | `GET /v1/spectrum`: no spectrum for the track yet |
 |    404 | `lyrics_not_found`       | `GET /v1/lyrics`: no lyrics feature, or no lyrics for the track |
@@ -2519,6 +2632,8 @@ Errors are JSON, with the exceptions listed under the table:
 |    404 | `playlist_backup_not_supported` | No playlist store, as on a demo bridge (no `playlistBackup` flag) — no `/v1/playlists` route |
 |    404 | `playback_history_not_supported` | No history store, as on a demo bridge (no `playbackHistory` flag) — no `POST /v1/history/batch` or `GET /v1/history` |
 |    404 | `atlas_not_supported`    | `atlas.enabled` is off (no `atlasEnrichment` flag) — no `POST /v1/atlas-ingest` or `GET /v1/atlas-meta/*` |
+|    404 | `direct_media_not_supported` | `POST /v1/media-url` on a bridge that does not advertise `directMediaV1`; carries `X-Onebit-Error-Code` |
+|    405 | `method_not_allowed`     | `/v1/media-url` with any method but POST; carries `Allow: POST` and `X-Onebit-Error-Code` |
 |    404 | `harvest_not_supported`  | `POST /v1/atlas-harvest/credential` on a bridge that takes no harvest credential (harvest needs both `atlas.enabled` and `atlas.harvestEnabled`); the `DELETE` answers `204` there |
 |    409 | `stale`                  | PUT `/v1/playlists/{id}` (no `baseLastModifiedAt`) or a whole-document PUT `/v1/favorites` (a bridge without `favoritesRevisions`) carried a `lastModifiedAt` strictly older than the stored copy, or a revisioned PUT `/v1/favorites` carried a `baseRevision` that is not the stored revision with a different body; body includes the full server copy when the bridge can re-read it (a tombstoned playlist has none). A playlist client accepts this and does not replace the row. `PUT /v1/outputs/{id}/dsd`: `baseRevision` is not the revision of the DAC's choice now |
 |    409 | `base_mismatch`          | PUT `/v1/playlists/{id}` carried a `baseLastModifiedAt` that is not the stored stamp, and the body differs. An identical body is `200` and writes nothing. The bridge did not write. `server` is the stored playlist, possibly a tombstoned row; `server.deleted` is `true` then. Distinct from `stale` by the `error` string |
@@ -2530,15 +2645,15 @@ Errors are JSON, with the exceptions listed under the table:
 |    409 | `first_use_unacknowledged` | `PUT /v1/outputs/{id}/dsd`: an earlier bridge's refusal of an explicit `native` or `dop` choice without `firstUseAcknowledged` whose transport's first use was not acknowledged at every rate, or which a listener rejected, on the DAC's firmware; this bridge's write refuses none (step 16) |
 |    409 | `state_unreadable`       | `PUT /v1/outputs/{id}/dsd`: the player's DSD state did not open, or cannot be written |
 |    410 | `pairing_code_invalid`   | Pairing-link code unknown, already redeemed or expired, or its token revoked or expired since |
-|    410 | `variant_stale`          | `?variant=`: the source's mtime (beyond 2 s) or size changed since the rendition was made |
-|    410 | `variant_missing_on_disk` | `?variant=`: the rendition's row exists but its file is gone, is not a regular file, or is still arriving |
+|    410 | `variant_stale`          | `?variant=`, or `POST /v1/media-url`'s `variant`: the source's mtime (beyond 2 s) or size changed since the rendition was made |
+|    410 | `variant_missing_on_disk` | `?variant=`, or `POST /v1/media-url`'s `variant`: the rendition's row exists but its file is gone, is not a regular file, or is still arriving |
 |    410 | `waveform_stale`         | `GET /v1/waveform`: the source changed (mtime beyond 2 s, or size) since the waveform was computed |
 |    410 | `waveform_missing_on_disk` | `GET /v1/waveform`: the row exists but the sidecar file is gone |
 |    410 | `spectrum_stale`         | `GET /v1/spectrum`: the source changed since the spectrum was computed |
 |    410 | `playlist_files_stale`   | `GET /v1/playlist-files?after=`: the cursor's version is not the feed's (something a page could show changed since, or the request declares other formats in `X-Bridge-Formats`); start again from the first page |
 |    410 | `manifest_cursor_view`   | `GET /v1/manifest?cursor=`: the cursor was made for other formats than the request declares in `X-Bridge-Formats`; start again from the first page |
 |    410 | `lyrics_stale`           | `GET /v1/lyrics`: the lyrics source changed since extraction (a network-tier document never answers it) |
-|    429 | `rate_limited`           | Per-IP pairing rate-limit (a join request or a code redemption), or a per-token `/v1/manifest`, write or search rate-limit tripped |
+|    429 | `rate_limited`           | Per-IP pairing rate-limit (a join request or a code redemption), or a per-token `/v1/manifest`, write or search rate-limit tripped; `POST /v1/media-url`: the media signer's per-library limit, with `Retry-After` of 1 to 3600 seconds |
 |    500 | `internal`               | Server-side failure                               |
 |    500 | `persist_failed`         | The bridge could not write a harvest credential change (`POST /v1/atlas-harvest/credential` or `DELETE /v1/atlas-harvest/credential`), the token a pairing code redeems (`POST /v1/pairing/redeem`) or a DAC's DSD choice (`PUT /v1/outputs/{id}/dsd`: the bridge stopping, the route's time running out before the write, or a write that did not reach the state's file; nothing was written) |
 |    500 | `persist_uncertain`      | `PUT /v1/outputs/{id}/dsd`: the choice reached the bridge's file and is not known to be kept, or an earlier write of the player's DSD state did and the bridge's player has not restarted since |
@@ -2551,7 +2666,8 @@ Errors are JSON, with the exceptions listed under the table:
 |    503 | `upnp_server_offline`    | `/v1/read` / `/v1/download` of a UPnP-proxied track whose upstream server the bridge cannot currently reach |
 |    503 | `stats_unavailable`      | `GET /v1/upscale/stats` or `GET /v1/analysis/stats` could not read its counts (a database fault, or its 2 s bound) |
 |    503 | `unavailable`            | `GET /v1/events` or `GET /v1/pairing/{id}/events` at its subscriber cap; carries `Retry-After: 5` |
-|    503 | `policy_unavailable`     | `/v1/read` or `/v1/download` of a track's original on a bridge whose operator turned direct delivery on, while the bridge holds no current delivery policy that decides it, or no library hold it can read and has confirmed; on a bridge that serves a hosted library, either route for any track's bytes (a track routed from an upstream server aside) while its library hold cannot be read, or reads active and is not confirmed, and a `/v1/download` under a lapse alone whose hold is no longer confirmed; carries `X-Onebit-Error-Code`; ask again later |
+|    503 | `media_unavailable`      | `POST /v1/media-url`: direct delivery cannot be resolved now (the media signer cannot be reached, cannot decide, or gave an answer the bridge refuses, or the bridge's signer settings cannot run); may carry `Retry-After` of 1 to 60 seconds; carries `X-Onebit-Error-Code`; ask again later, and never fetch from the bridge for it |
+|    503 | `policy_unavailable`     | `/v1/read` or `/v1/download` of a track's original on a bridge whose operator turned direct delivery on, while the bridge holds no current delivery policy that decides it, or no library hold it can read and has confirmed; on a bridge that serves a hosted library, either route for any track's bytes (a track routed from an upstream server aside) while its library hold cannot be read, or reads active and is not confirmed, and a `/v1/download` under a lapse alone whose hold is no longer confirmed; `POST /v1/media-url` where the bridge or the media signer holds no current policy that decides the track, or where the library hold cannot be read or is unconfirmed (`directMediaV1`); carries `X-Onebit-Error-Code`; ask again later |
 |    507 | `insufficient_disk_space` | `POST /v1/upscale/batch` refused by its disk-space pre-flight; the body is `{error, projectedBytes, requiredBytes, availableBytes}`, with no `message` |
 
 Three kinds of answer carry no JSON body. A path or method no route serves gets net/http's plain-text `404` or `405`. A route that serves file bytes (`/v1/read`, `/v1/download`, the artwork, cover, booklet, waveform and spectrum routes) answers an unsatisfiable `Range` with `http.ServeContent`'s plain-text `416`. For a track the bridge proxies from an upstream UPnP server, `/v1/read` and `/v1/download` relay that server's own status and body once it has answered.
@@ -2576,7 +2692,7 @@ Every **mutating** `/v1` route draws from a second per-token bucket, sized via `
 
 `POST /v1/upscale` · `POST /v1/upscale/batch` · `DELETE /v1/upscale/batches/{id}` · `DELETE /v1/upscale/variants` · `PUT /v1/playlists/{id}` · `DELETE /v1/playlists/{id}` · `PUT /v1/favorites` · `POST /v1/history/batch` · `POST /v1/atlas-ingest` · `POST /v1/atlas-harvest/credential` · `DELETE /v1/atlas-harvest/credential` · `PUT /v1/outputs/{id}/dsd`
 
-Pairing routes are excluded: they are unauthenticated (no token to key a bucket on) and carry their own per-IP limiter. **Read routes are deliberately unlimited** — the artwork sweep legitimately issues hundreds of requests in a burst, and a bucket there would break it.
+Pairing routes are excluded: they are unauthenticated (no token to key a bucket on) and carry their own per-IP limiter. **Read routes are deliberately unlimited** — the artwork sweep legitimately issues hundreds of requests in a burst, and a bucket there would break it. `POST /v1/media-url` is a read, and draws from no bucket of the bridge's.
 
 The response shape is identical to the manifest limit — `429`, `Retry-After: <seconds>`, `{"error": "rate_limited", "message": "too many write requests; retry after the Retry-After window"}`.
 

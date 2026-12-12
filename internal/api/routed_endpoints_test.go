@@ -189,6 +189,7 @@ func TestEveryRoutedEndpointIsDocumented(t *testing.T) {
 		"GET /v1/smart-playlist-image/{}": "documented with its full contract (bearer-authed, " +
 			"image/jpeg, 404 when none) in the smart-playlists imageHash paragraph",
 		"GET /v1/playlist-image/{}": "documented alongside its smart-mix twin in the same paragraph",
+		"/v1/media-url":             "the 405 of POST /v1/media-url, a documented route, for every other method",
 	}
 
 	routes := newRouteRegistryTestServer(t).routeRegistry()

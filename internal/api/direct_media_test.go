@@ -73,6 +73,14 @@ func dmSnapshot(now time.Time) *directmedia.Snapshot {
 // for).
 func newDMFixture(t *testing.T, deadline func(http.ResponseWriter) directmedia.WriteDeadline) *dmFixture {
 	t.Helper()
+	return newDMFixtureWith(t, deadline, nil)
+}
+
+// newDMFixtureWith is newDMFixture whose server is built from a config set
+// changes, its library roots already in it (R2 first): serve's boot snapshot,
+// which the direct-media settings are read from.
+func newDMFixtureWith(t *testing.T, deadline func(http.ResponseWriter) directmedia.WriteDeadline, set func(cfg *config.Config)) *dmFixture {
+	t.Helper()
 	dir := t.TempDir()
 	r2, other := filepath.Join(dir, "R2"), filepath.Join(dir, "Other")
 	album := filepath.Join(r2, "Artist", "Album")
@@ -117,6 +125,9 @@ func newDMFixture(t *testing.T, deadline func(http.ResponseWriter) directmedia.W
 	fx.learned = directmedia.NewLearned(fx.facts.Now)
 	fx.counters = directmedia.NewCounters(fx.facts.Now())
 	cfg := &config.Config{LibraryRoots: []string{r2, other}, ListenAddress: ":7788", LibraryName: "DM"}
+	if set != nil {
+		set(cfg)
+	}
 	fx.srv = New(cfg, store, nil, "AB:CD").
 		WithUpscale(func() bool { return true }, variants).
 		WithUPnPRouting(routing).
@@ -162,6 +173,7 @@ type dmRequest struct {
 	header         map[string]string
 	noAuth         bool
 	version        *string
+	body           string
 }
 
 // do sends q and answers its response and body once its handler has ended
@@ -175,7 +187,11 @@ func (fx *dmFixture) do(q dmRequest) (*http.Response, []byte) {
 	if method == "" {
 		method = http.MethodGet
 	}
-	req, err := http.NewRequest(method, fx.hs.URL+q.target, nil)
+	var body io.Reader
+	if q.body != "" {
+		body = strings.NewReader(q.body)
+	}
+	req, err := http.NewRequest(method, fx.hs.URL+q.target, body)
 	if err != nil {
 		fx.t.Fatal(err)
 	}
@@ -201,7 +217,7 @@ func (fx *dmFixture) do(q dmRequest) (*http.Response, []byte) {
 	if err != nil {
 		fx.t.Fatalf("%s %s: %v", method, q.target, err)
 	}
-	body, err := io.ReadAll(resp.Body)
+	answer, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	if err != nil {
 		fx.t.Fatalf("%s %s: read the body: %v", method, q.target, err)
@@ -212,7 +228,7 @@ func (fx *dmFixture) do(q dmRequest) (*http.Response, []byte) {
 	case <-time.After(guardWait):
 		fx.t.Errorf("%s %s: the handler did not end within %s", method, q.target, guardWait)
 	}
-	return resp, body
+	return resp, answer
 }
 
 // countsFinal reports whether the fixture's counts are final: every request

@@ -105,11 +105,7 @@ func (g *Guard) Admit(w http.ResponseWriter, r *http.Request, req Request, onCut
 	s := g.cfg.Facts.Snapshot()
 	now := g.cfg.Now()
 	req.ClientVersion = r.Header.Get("X-Client-Version")
-	st := State{Snapshot: s, LibraryRoot: g.cfg.LibraryRoot, Now: now, Hosted: g.cfg.Hosted, DirectMedia: !g.cfg.HoldOnly}
-	if g.cfg.Learned != nil {
-		st.Learned = g.cfg.Learned
-	}
-	d = Classify(req, st)
+	d = Classify(req, g.state(s, now))
 	if d.Refused() {
 		g.cfg.Counters.refuse(d.Refusal)
 		return d, nil, func() {}
@@ -130,6 +126,16 @@ func (g *Guard) Admit(w http.ResponseWriter, r *http.Request, req Request, onCut
 	cw.hold = h
 	go h.renew(next)
 	return d, cw, h.end
+}
+
+// state is what the classifier decides from, the snapshot s at now, as the
+// guard's own requests and the resolver's alike are decided.
+func (g *Guard) state(s *Snapshot, now time.Time) State {
+	st := State{Snapshot: s, LibraryRoot: g.cfg.LibraryRoot, Now: now, Hosted: g.cfg.Hosted, DirectMedia: !g.cfg.HoldOnly}
+	if g.cfg.Learned != nil {
+		st.Learned = g.cfg.Learned
+	}
+	return st
 }
 
 // holdDeadline is when a write admitted on h's confirmation must have
