@@ -12,6 +12,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/alsapcm"
 	"github.com/acoseac/1-bit-bridge/internal/player/binding"
 	"github.com/acoseac/1-bit-bridge/internal/player/format"
+	"github.com/acoseac/1-bit-bridge/internal/player/playback"
 	"github.com/acoseac/1-bit-bridge/internal/player/qualification"
 	"golang.org/x/term"
 	"io"
@@ -86,6 +87,10 @@ type nativePlayerSeams struct {
 	// observe, when set, is told what each turn of the scenario's loop saw:
 	// a test waits on it for a state before it sends a key.
 	observe func(lifecycleView)
+	// backend, when set, is the backend's test seams; stopped, when set, is
+	// told each cause the run is cancelled with, once its cancel has returned.
+	backend *playback.Seams
+	stopped func(cause error)
 }
 
 // vcsBuild is the binary's VCS revision, "" when the build carries none,
@@ -563,6 +568,10 @@ func runOutputDSDTest(ctx context.Context, args []string, env outputDSDTestEnv, 
 	defer file.Close()
 	runCtx, cancelRun := context.WithCancelCause(ctx)
 	defer cancelRun(nil)
+	runCancel := cancelRun
+	if stopped := env.player.stopped; stopped != nil {
+		runCancel = func(c error) { cancelRun(c); stopped(c) }
+	}
 	// Capture every admission snapshot, including excluded values, without
 	// sharing the report with opening workers that may outlive a timed-out call.
 	var observationsMu sync.Mutex
@@ -614,7 +623,7 @@ func runOutputDSDTest(ctx context.Context, args []string, env outputDSDTestEnv, 
 			}
 			defer func() { runErr = errors.Join(runErr, restore()) }()
 		}
-		return executeNativeTest(runCtx, cancelRun, o, env, ep, admit, m, byID, approved, reader, out, &report)
+		return executeNativeTest(runCtx, runCancel, o, env, ep, admit, m, byID, approved, reader, out, &report)
 	}()
 	after := report.After
 	observationsMu.Lock()

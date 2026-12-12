@@ -190,7 +190,7 @@ func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSD
 	defer os.RemoveAll(state)
 	defer evidence.copy(report)
 	cfg := playback.Config{Installed: evidence.note, Notify: evidence.note, Resolver: lifecycleFiles{root: o.fixtures, fixtures: approvedFiles}, Locator: lifecycleLocator{env.resolve, o.config, check},
-		OpenSink: env.player.openSink, OpenNative: env.player.openNative, Authorization: authorization}
+		OpenSink: env.player.openSink, OpenNative: env.player.openNative, Authorization: authorization, Seams: env.player.backend}
 	var b *playback.Backend
 	if approved != nil {
 		b, err = playback.NewTransitionQualificationBackend(cfg, transitionPlans(approved))
