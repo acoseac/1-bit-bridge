@@ -9,7 +9,9 @@ by its toolchain's own `bin` first on the path, `GOTOOLCHAIN=local`, tags `ts_om
 ### Premises, at `12b5632f`
 
 B1340's squash changed none of the files read here, so each holds at `e07c410a` (#1675, B1335's) as well.
-1. Holds: the precheck's exit 0 without the banner dropped Run's error, and no row had a Run error and no banner.
+1. Holds: the precheck's exit 0 without the banner dropped Run's error, and no row had the shape that reaches that
+   branch with a Run error: a process that started, its bound not passed by the verdict, exit 0, a Run error, no banner;
+   the rows "it did not start", "its bound passed after it was killed" and "it exited 1" had a Run error and no banner.
 2. Holds, at `fingerprint_live_switch_test.go:176-177`: no row reached `case exit < 0`, and the two bound rows pinned
    neither "no exit code" nor "exit 0".
 3. Holds: no subtest reached `warmExited`'s fallback, an exit 2 whose marker was not checked.
