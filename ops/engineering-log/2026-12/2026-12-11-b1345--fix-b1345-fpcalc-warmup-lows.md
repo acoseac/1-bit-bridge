@@ -9,7 +9,9 @@ by its toolchain's own `bin` first on the path, `GOTOOLCHAIN=local`, tags `ts_om
 ### Premises, at `12b5632f`
 
 B1340's squash changed none of the files read here, so each holds at `e07c410a` (#1675, B1335's) as well.
-1. Holds: the precheck's exit 0 without the banner dropped Run's error, and no row had a Run error and no banner.
+1. Holds: the precheck's exit 0 without the banner dropped Run's error, and no row had the shape that reaches that
+   branch with a Run error: a process that started, its bound not passed by the verdict, exit 0, a Run error, no banner;
+   the rows "it did not start", "its bound passed after it was killed" and "it exited 1" had a Run error and no banner.
 2. Holds, at `fingerprint_live_switch_test.go:176-177`: no row reached `case exit < 0`, and the two bound rows pinned
    neither "no exit code" nor "exit 0".
 3. Holds: no subtest reached `warmExited`'s fallback, an exit 2 whose marker was not checked.
@@ -45,6 +47,8 @@ B1340's squash changed none of the files read here, so each holds at `e07c410a` 
   records, with Wait's answer beside no exit code or beside an exit 0 when Wait returned an error; what the marker
   shows; and the context's cause (892 bytes, now 1063). Each clause was read against `run` at `8841b34f`
   (`fingerprint_fpcalc_timeout_test.go:460-472`), `warmExited` and the report, which names the marker in every failure.
+  LOWS35's note: that reading of `run` and `warmExited` missed two answers, `warmExited`'s exit 3, said without its
+  code, and the exit read from Wait's answer where no state was recorded; the line names both since LOWS35 (its record).
 
 ### Red first (`b8603d08`)
 

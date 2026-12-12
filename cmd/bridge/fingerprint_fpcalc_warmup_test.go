@@ -354,7 +354,7 @@ func (l *warmLog) Logf(format string, args ...any) {
 
 // runHeldWarmUp runs w on a goroutine of its own, waits until its stand-in
 // holds (it writes ready) and run has stamped its start (onStarted), then 20
-// ms more by a timer, which orders nothing (the comment at it says what it is
+// ms more by a sleep, which orders nothing (the comment at it says what it is
 // for), and then ends the warm-up's context with errWarmCaseStopped: the case
 // decides when the context ends, after the stand-in's start, so no hold races
 // a first start. It answers how long the run took and its error.
@@ -382,14 +382,14 @@ func runHeldWarmUp(t *testing.T, w fpcalcWarmUp, ready string) (time.Duration, e
 		t.Fatalf("the warm-up did not stamp its start within %v of its stand-in holding", warmCaseWatchdog)
 	}
 	// The ready file and onStarted have put the stop after the stand-in's
-	// start already, so this timer orders nothing. It keeps the wait the held
+	// start already, so this sleep orders nothing. It keeps the wait the held
 	// cases require above zero: the report rounds that wait to the
 	// millisecond, and on Windows two readings of time.Now can be a whole step
 	// of its clock apart, about 15.6 ms, or the same reading (build-ci-tests.md,
 	// "Windows CI catches wall-clock assumptions"); one step and a margin keep
 	// the reported wait above zero there. A clock step is no event a case can
 	// wait for, so a fixed time is right here.
-	<-time.NewTimer(20 * time.Millisecond).C
+	time.Sleep(20 * time.Millisecond)
 	stop(errWarmCaseStopped)
 	select {
 	case <-exited:

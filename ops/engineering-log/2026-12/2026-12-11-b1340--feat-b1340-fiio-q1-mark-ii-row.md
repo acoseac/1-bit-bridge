@@ -290,11 +290,19 @@ iOS repository is not on this host.
 
 - `unknown` keeps Signal Path's low-volume warning on the matched Headphones route. The rate probes' volume
   guard applies on USB only (iOS `PlayerService.swift:39978-39985`).
-- Only `FiiO Q1`, trimmed with its case kept, reaches this row: a longer name cannot select `fiio.q1markii`
-  through its sole key. The spellings the corpus lists (`fiio q1`, `FIIO Q1`, `Fiio Q1`, `FiiO Q1 Mark II`)
-  reach no row: a miss, never another row's values. A longer name that holds another row's token or legacy
-  pattern reaches that row: `FiiO Q1 QX13` is `fiio.qx13` to both matchers, by its token to the strict matcher
-  and by its legacy pattern to the live matcher.
+- Only a name that trims to `FiiO Q1`, its case kept, selects `fiio.q1markii`. No name longer once trimmed
+  does. The spellings the corpus lists (`fiio q1`, `FIIO Q1`, `Fiio Q1`, `FiiO Q1 Mark II`) reach no row: a
+  miss, never another row's values. A longer name reaches another row only as that row's keys and each matcher
+  allow. To the strict matcher, a name equal to a generic name, both trimmed and case-folded, gets no row.
+  Next are the rows with a port name equal to the name, both trimmed, case kept. Next are the rows holding a
+  token the name holds, both case-folded, where the name holds none of that row's excluded tokens, both
+  case-folded. One row found at a tier is the answer. Two or more give no row (`ambiguous`). The live matcher
+  takes the first row, in the export's order, one of whose legacy patterns the name holds, both case-folded.
+  It reads no generic name and no excluded token. `FiiO Q1 QX13` is `fiio.qx13` to both matchers, by its token
+  to the strict matcher and by its legacy pattern to the live matcher. `FiiO Q1 JM98MAX 2` is no row to the
+  strict matcher, because `JM98MAX 2` is `jcally.jm98max`'s excluded token. To the live matcher it is
+  `jcally.jm98max`. `FiiO Q1 QX13 JM98MAX` is `ambiguous` to the strict matcher and `fiio.qx13` to the live
+  matcher.
 - A maker's name that several products report gets no model row under the iOS procedure (iOS
   `docs/DACProfilingWizard.md:678-690` at `bd6422de`). The sibling check read usb.ids, a public Linux hardware
   listing (its search pages, three device pages and two probes' descriptor logs), FiiO's pages for the Q1 Mark
@@ -308,7 +316,7 @@ iOS repository is not on this host.
 | Model | Its name and this row | The values that would be wrong if a unit of it took this row and differed |
 |---|---|---|
 | Q1, the original | Unverified. No source the sibling check read shows a unit of it reporting `FiiO Q1` exactly; FiiO's pages give it USB decoding up to 96 kHz/24 bit on a PCM5102 and say it works with an iPhone, and name no USB name of it. The Mark II's own product field is `FiiO Q1`, so the original is the likeliest to report `FiiO Q1 ` exactly and take this row; exact names cannot tell the two apart. As `FIIO Q1` it takes no row. | The PCM rate, 384 kHz, and the bit depth, 32; the DoP evidence: DSD64 and DSD128 heard and DSD256 and DSD512 refused, on the Mark II alone, with DSD128 as its legacy ceiling, and the maker's statement; the volume mode, unknown. |
-| Q11, Q15 | A public Linux hardware listing, read 2026-12-11, names them `Q11` (`2972:0060`) and `Q15` (`2972:0073`), names that do not hold `FiiO Q1`, so a unit reporting those takes no row by this one; their iOS names unverified. They take this row only by reporting `FiiO Q1` exactly; names that hold it and go on take none. | The same values. |
+| Q11, Q15 | A public Linux hardware listing, read 2026-12-11, names them `Q11` (`2972:0060`) and `Q15` (`2972:0073`), names that do not hold `FiiO Q1`, so a unit reporting those takes no row by this one; their iOS names unverified. They take this row only by reporting `FiiO Q1` exactly; a name longer once trimmed does not take this row (another row's keys may take it, as the residual risk says). | The same values. |
 | Q3, Q5s, Q7 and others | FiiO's USB DAC driver v4.47.0 (2018-08-03), read 2026-12-11, names `2972:0036` `FiiO Q3` and `2972:0031` `FiiO Q5`, names it gives those IDs and no unit was seen reporting; no name of the Q5s or the Q7 seen. They take this row only by reporting `FiiO Q1` exactly. | The same values. |
 
 ### The handoff for the iOS re-pin
