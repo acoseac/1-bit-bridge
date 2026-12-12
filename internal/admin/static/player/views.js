@@ -1696,11 +1696,15 @@ async function renderPagedList(view, ctx, opts) {
   // writes the place of its last jump while that jump's load is the latest
   // (`heldGen`), once its rows stand (B1021), where a drag across the rail
   // wrote one a letter, past WebKit's rate of history writes. A key's jump, a
-  // mouse's and Back to the top write theirs as they land.
+  // mouse's and Back to the top write theirs as they land. The lift also
+  // completes the scroll of the latest jump, whatever made it, that the held
+  // height stopped short of the pinned edge, while that jump's rows stand and
+  // the window is where it left it (`jumpY`), and writes the place it reaches.
   let held = false;
   let holding = false;
   let heldGen = 0;
   let landed = true;
+  let jumpY = null; // the scroll the latest load left, while that load is a jump whose rows stand
   let rail = null; // the rail paint drew, whose scrub a filter's commit ends
   // A jump's hold on the list's height: a minimum, the rows aligned to its
   // start (a grid stretches its rows to fill one), and while a finger holds,
@@ -1771,8 +1775,11 @@ async function renderPagedList(view, ctx, opts) {
       live: () => drawn === commits && !gone(),
       lift: whileDrawn(() => {
         held = holding = false;
+        const own = jumpY !== null && window.scrollY === jumpY;
         if (landed) unpin();
-        if (!gone() && heldGen === renderGen) ctx.savePlace?.();
+        const done = own && !!container?.isConnected && !gone() && container.getBoundingClientRect().top - pinned() >= 1;
+        if (done) container.scrollIntoView({ block: "start", behavior: "auto" });
+        if (!gone() && (heldGen === renderGen || done)) ctx.savePlace?.();
       }),
     });
     if (rail) body.appendChild(rail);
@@ -1797,6 +1804,7 @@ async function renderPagedList(view, ctx, opts) {
   async function load(from, place, mode) {
     if (gone()) return;
     const mine = ++renderGen;
+    jumpY = null;
     stopPaging();
     ctx.listed?.(false);
     loading = true;
@@ -1847,6 +1855,7 @@ async function renderPagedList(view, ctx, opts) {
     else if (mode === "jump" || (mode === "keep" && container.getBoundingClientRect().top < pinned())) {
       container.scrollIntoView({ block: "start", behavior: "auto" });
     } else if (mode === "top") window.scrollTo({ top: 0 });
+    if (mode === "jump") jumpY = window.scrollY;
     // Armed once the rows stand, so its first answer pages on from them; put
     // back below them first, since a jump keeps its container and paints
     // nothing, and stopPaging took the sentinel out.
