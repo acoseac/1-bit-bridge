@@ -45,6 +45,8 @@ B1340's squash changed none of the files read here, so each holds at `e07c410a` 
   records, with Wait's answer beside no exit code or beside an exit 0 when Wait returned an error; what the marker
   shows; and the context's cause (892 bytes, now 1063). Each clause was read against `run` at `8841b34f`
   (`fingerprint_fpcalc_timeout_test.go:460-472`), `warmExited` and the report, which names the marker in every failure.
+  LOWS35's note: that reading of `run` and `warmExited` missed two answers, `warmExited`'s exit 3, said without its
+  code, and the exit read from Wait's answer where no state was recorded; the line names both since LOWS35 (its record).
 
 ### Red first (`b8603d08`)
 
