@@ -266,3 +266,62 @@ again, before this record cmd/bridge's guards and `make docs-check`; the gate is
   (`api.js:44-46`) or by `abortReads` (`:98-101`); only the list asks under its key while current (the axis page's name
   lookup shares `axis`, `views.js:1559`, on another route); a newer load moves `renderGen` first (`:1799`), `page()`
   asks nothing while one is out (`:1862`), and a route moves its generation first (`boot.js:665`, `:739`).
+
+### Round 3
+
+#### Premises
+
+At `395dd67b`, paths under `internal/admin/`. P2-1: a jump's one scroll (`static/player/views.js:1847-1848`) runs as its
+rows land, under the hold's cap (`:1708`), and the lift (`:1772-1776`) unpinned a landed jump (`:1774`), wrote only
+after the scrub's own latest jump (`:1775`) and never scrolled, so a clamped scroll stayed short, and a key's, a mouse's
+or Back to the top's jump in the hold (`static/player/ui.js:335-343`, `views.js:1770`, `:1780`) kept the place its
+landing wrote (`:1858`). The decision's harness premise, no clamp on a written scroll, did not hold: the harness clamps
+on write (`testdata/list_harness.mjs:332-335`) and on read (`:403`), as its header says (`:10`). The tail hid P2-1: the
+target, 400 - 65 = 335 (`:265`, `:329`), is in reach under the fixed 300px tail (`:315`, `:330`), `maxScroll` 580 for a
+capped 200px list in the 320px window, and 55px out of reach at `layout.tail = 0` (one process a scenario, `:629`,
+`:703`), and (j) (`:2110-2111`) never asserts the scroll. The scroll writer (`static/player/boot.js:906-908`, `:520`)
+writes 500ms after a scroll once the list is ready, marked (`views.js:1857`) before the held check (`:1858`), so a
+finger held 500ms past a landing that moved the window writes there before the lift, as the long form records
+(`ops/History-rules-admin-console.md:230`); the Don't covers the direct writes and is not narrowed.
+
+#### S0, the changes and the controls
+
+S0, named because the record names round 2's set only as "the brief's twenty-five" (`:171`, `:253` above):
+`TestTheYearRailFollowsThePhonesBands`, `TestTheDateRailNamesItsPeriods`, `TestAFingerScrubsTheRail`,
+`TestAScrubIsItsOwnersAlone`, `TestAScrubCrossesTheShortWindowsGrid`, `TestNoPointerTakesAScrubFromItsOwner`,
+`TestAScrubsLiftOwesItsClickASecondAtMost`, `TestTheOwnersPointerDownAgainEndsItsScrubFirst`,
+`TestAnAlbumsDeleteKeepsItsRequestThroughARedraw`, `TestBackReturnsTheAlbumListToItsPlace`,
+`TestARailJumpIsTheWindowBackRestores`, `TestAPlaceIsWrittenOnlyIntoItsOwnEntry`, `TestTheFilterNarrowsTheListInPlace`,
+`TestAListWritesNoPlaceUntilALoadsRowsStand`, `TestAWholeCollectionRestoresFromItsFirstRowByItsRowsID`,
+`TestNoCallbackOfAListAFilterReplacedActs`, `TestARestoredListKeepsItsRailAndItsKind`,
+`TestARapidScrubAppendsOnlyTheLastJumpsRows`, `TestAHeldFingerReadsTheRailWhereItsJumpFoundIt`,
+`TestAHeldFingerKeepsTheJumpsHeightUntilItsLift`, `TestAScrubWritesItsPlaceOnceAtItsLift`,
+`TestAFrameQueuedBeforeABoostAppendsNothing`, `TestAnArtistsAlbumsFrameQueuedBeforeABoostAppendsNothing`,
+`TestTheFavoritesFrameQueuedBeforeABoostAppendsNothing` and `TestTheOldRailTakesNoScrubWhileAFiltersRowsAreHeld`; S is
+S0 and `TestALiftCompletesTheJumpItsHoldCutShort`. B0 (S0 at `395dd67b`): 25 of 25. `f5585d66` (DE;
+`testdata/list_harness.mjs:2091-2092`, `:2126-2140`, `:13-14`): (d) also wants the pin gone whole and the rail back up,
+(e) Z's jump asked, pinned and let go at the commit, and the header says what `listHeight` does; R1, predicted 25 green,
+met. `6ddb41ab` adds the test (`:2231-2306`, `player_output_list_test.go:592-598`); R2, predicted S0 green and (m1),
+(m5), (m7) alone red (`[120,16,55]`, `[120,16,55]`, `[1,55,1,0,120,16,55]`), met exactly; F, predicted 26 green, met.
+
+`20e531a9`, `views.js` alone, lines there: `jumpY` (`:1707`), cleared as each load begins (`:1807`), is set once a
+jump's rows stand and it scrolled (`:1858`); the lift (`:1776-1783`) reads `own`, the window still at `jumpY`, before
+the release (`:1778-1779`), scrolls the list to the edge if its top is 1px or more below it (`:1780-1781`) and writes
+where it scrolled or after the scrub's own latest jump (`:1782`), as the comment says (`:1699-1702`). That test is
+one-directional: a clamp only stops a scroll short, the top below the edge, and `unpin` (`:1713`) changes the height
+below that top, a shrink clamping `scrollY` on read (`list_harness.mjs:403`; a browser on layout), moving the rows down.
+
+Controls on `20e531a9`, predicted first and run as round 1's, S's other 25 green under each, met all six exactly: K21
+(no completing scroll), R2's three reds; K24 (the append clears only the minimum and the alignment), (d) alone, the cap
+and its clip left; K25 (no finger on Z), (e) alone, `zAsked` false; K28 (the commit clears only the minimum), (e) alone;
+K29 (`own` without the window), (m6) alone, `[155,1]`; K30 (the write without `done`), (m5) alone, `[65,16,55]`. (m4),
+K22, K23, K26 and K27 left with the cut. Runs as round 1's (`:167-176` above), `GOFLAGS` unset too, each run of S naming
+its 25 or 26, none skipped; before `f5585d66` and `6ddb41ab` the pinned gofmt and cmd/bridge's three guards, before
+`20e531a9` the admin package whole, before `98f0386b` the guards and `make docs-check`; the gate is in the PR's body.
+
+- Not this round: P2-2, Back to the top between the rail and the list (`views.js:1778-1782`), its `hidden` set at a
+  landing (`:1844`), so a jump across offset zero under a held finger can move the sticky rail under it.
+- Not this round: paging, the sentinel armed after a held landing (`:1853-1855`) inside the observer's margin under the
+  cap (`static/player/ui.js:227-233`), so a page due after the lift may not be asked (`list_harness.mjs:448-455`).
+- Left open, unchanged: the owner's restart (`ui.js:414`), whose old lift can now also complete its jump; `across`
+  (`testdata/bar_harness.mjs:7647-7663`); `pointerDown.until` (`ui.js:317-320`).
