@@ -3134,7 +3134,7 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 func writeErrorLog(w http.ResponseWriter, r *http.Request, status int, code, userMsg string, err error) {
 	if err != nil {
 		status = statusForRequestFailure(r, status, err)
-		logRequestFailed(r, status, code, err)
+		logRequestFailed(r, status, code, err.Error())
 	}
 	writeError(w, status, code, userMsg)
 }
@@ -3185,16 +3185,21 @@ func statusForRequestFailure(r *http.Request, status int, err error) int {
 	return status
 }
 
-// logRequestFailed writes the request-failed line. loggedErr is the
-// value under the err attribute: the original error, or the redacted
-// text writeFileErrorLog already computed. A client abort is Info, the
+// logRequestFailed writes the request-failed line. code, loggedErr (the
+// error's text, or the redacted text writeFileErrorLog computed) and each
+// element of extra are strings, each logged through oneLine, a raw CR or LF
+// written as its escape; status is an int. The request logger's attributes
+// (request_id, method and path, bound at middleware.go:225-229) are not
+// this function's and are unchanged. A client abort is Info, the
 // same level as a finished request, so it is visible at the default
 // log level and is not an alert.
-func logRequestFailed(r *http.Request, status int, code string, loggedErr any, extra ...any) {
+func logRequestFailed(r *http.Request, status int, code, loggedErr string, extra ...string) {
 	l := LoggerFromContext(r.Context())
 	args := make([]any, 0, 6+len(extra))
-	args = append(args, "code", code, "status", status, "err", loggedErr)
-	args = append(args, extra...)
+	args = append(args, "code", oneLine(code), "status", status, "err", oneLine(loggedErr))
+	for _, v := range extra {
+		args = append(args, oneLine(v))
+	}
 	switch {
 	case status == statusClientClosedRequest:
 		l.Info("request failed", args...)
@@ -3203,6 +3208,12 @@ func logRequestFailed(r *http.Request, status int, code string, loggedErr any, e
 	default:
 		l.Warn("request failed", args...)
 	}
+}
+
+// oneLine is s with each LF and CR written as its two-character escape, \n
+// and \r, by strings.ReplaceAll, a form the code scanner recognises.
+func oneLine(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\n", `\n`), "\r", `\r`)
 }
 
 // nilIfZeroTime is what makes `omitempty` mean what it says on a time field.

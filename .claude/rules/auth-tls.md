@@ -967,4 +967,13 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   flagged site passes a structured attribute, and `internal/` contains no
   `log.Printf` at all. Verify empirically in ten lines rather than from memory;
   dismiss on those grounds rather than re-deriving them. Read the dismiss
-  comment before re-opening any alert in this repo.
+  comment before re-opening any alert in this repo. The request-failed line is
+  the exception: since 2026-12-11, by the owner's decision on #1644, its
+  alerts are closed in code, never dismissed. `logRequestFailed` takes strings
+  alone and logs each attribute it supplies (`code`, `err` and each element of
+  `extra`) through `oneLine`, the `strings.ReplaceAll` of CR and LF that
+  `go/log-injection` models, a raw CR or LF written as its two-character
+  escape; `status` stays an int, and the request logger's bound `request_id`,
+  `method` and `path` are not its own. The older dismissals of other sites
+  stand. **Don't pass `logRequestFailed` a string attribute it does not log
+  through `oneLine`.**
