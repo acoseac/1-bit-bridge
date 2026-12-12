@@ -202,12 +202,24 @@ must not add a snapshot at every start. A bridge that keeps
 restarting before its check ends keeps one snapshot, not
 one per start, and the first start that lasts long enough verifies it.
 
-Retention is the configuration's `backup.keep`, or `BRIDGE_BACKUP_KEEP`
-where that variable is set, which overrides the file. The scheduled
+Retention is the configuration's `backup.keep`, which `BRIDGE_BACKUP_KEEP`
+overrides only where the variable's whole value is a whole number in
+decimal, optionally signed, within the signed 64-bit range, so `-1` and `+3`
+count. An empty value is skipped silently, and any other value (white space
+alone or around a number, a word, a number outside that range) is logged as
+a warning naming the variable and sets nothing. Either way, the retention is
+the file's `keep`. The scheduled
 snapshots, the console's and `bridge backup` all prune by it. A `keep` of
 `-1` (any negative value) turns retention off; `0`, or no `keep` at all, is
 the default, 7. `bridge backup --keep N` overrides both for that run, and
-there `0` or less turns retention off. Before 0.2.4, `bridge backup` without
+there `0` or less turns retention off. A console create request
+(`POST /api/backups`) whose JSON body gives `keep` as an integer within the
+signed 64-bit range replaces the configured retention for that snapshot, and
+there too `0` or less turns retention off. With no body, or a body that
+leaves `keep` out or gives it as `null`, the request prunes by the
+configured retention. Any other JSON value for `keep` (a fraction, an
+exponent form, an integer out of that range, a string) is refused with 400
+`bad-json`, and no snapshot is taken. Before 0.2.4, `bridge backup` without
 `--keep` kept 7 whatever the configuration said: before an upgrade, run the
 older version's `bridge backup` with `--keep 0`, which keeps every snapshot.
 
