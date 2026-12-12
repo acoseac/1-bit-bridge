@@ -568,7 +568,7 @@ func (s *session) transition(o *occ) bool {
 					released := s.ctx.Err() != nil || errors.Is(err, errReleased)
 					l.lock()
 					if !released && s.fault == nil {
-						s.fault = &engine.Fault{Reason: faultReason(err), Detail: "the device could not be opened for the next transport: " + err.Error()}
+						s.causedLocked(&engine.Fault{Reason: faultReason(err), Detail: "the device could not be opened for the next transport: " + err.Error()}, err)
 					}
 					o.claimed = false
 					s.closing--
@@ -849,7 +849,7 @@ func (s *session) openFailed(o *occ, err error) bool {
 			s.closeOcc(o)
 		}
 	} else if s.fault == nil {
-		s.fault = &engine.Fault{Reason: faultReason(err), Detail: "the device could not be opened for the next transport: " + err.Error()}
+		s.causedLocked(&engine.Fault{Reason: faultReason(err), Detail: "the device could not be opened for the next transport: " + err.Error()}, err)
 	}
 	s.mu.Unlock()
 	wake(s.wakeR)

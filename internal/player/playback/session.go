@@ -75,6 +75,11 @@ type session struct {
 	ending   bool // the producer plays out the last content: Prepare answers ErrSessionEnding
 	drained  bool // everything handed off has played out
 	fault    *engine.Fault
+	// faultErr is the typed error the site that selected faultFor, the fault
+	// then, built it from (causedLocked); a refusal of that fault carries it,
+	// never a later fault's (faultErrLocked, B1332).
+	faultErr error
+	faultFor *engine.Fault
 	// decodeErr is a decode that failed after content played: the producer
 	// plays out what was decoded before it, and the session faults.
 	decodeErr          *engine.Fault
@@ -943,7 +948,7 @@ func (s *session) closeOutput(out *output) {
 		res := out.native.Result()
 		s.mu.Lock()
 		if res != nil && s.fault == nil {
-			s.fault = &engine.Fault{Reason: faultReason(res), Detail: res.Error()}
+			s.causedLocked(&engine.Fault{Reason: faultReason(res), Detail: res.Error()}, res)
 		}
 		s.cleanedLocked(out, err)
 		s.mu.Unlock()
@@ -1486,7 +1491,7 @@ func (s *session) pause(ctx context.Context) (err error) {
 // then, as a sink's own would.
 func (s *session) pausedLocked(noDevice bool) error {
 	if s.stopReleaseLocked() {
-		return errors.New(s.fault.Detail)
+		return s.faultErrLocked()
 	}
 	s.paused = true
 	s.pausedFlag.Store(true)
@@ -1559,7 +1564,7 @@ func (s *session) stopReleaseLocked() (panicked bool) {
 func (s *session) unpausedLocked() error {
 	s.stopReleaseLocked()
 	if s.fault != nil {
-		return errors.New(s.fault.Detail)
+		return s.faultErrLocked()
 	}
 	s.paused = false
 	s.pausedFlag.Store(false)
@@ -1643,13 +1648,32 @@ func deviceCause(err error) error {
 
 // causeError is err with a cause of its own beside it in its chain, its words
 // err's alone: a refused open with the engine's sentinel for its cause
-// (deviceCause), or a Resume's selected refusal with the failed cleanup its
-// own open's close left (B1186).
+// (deviceCause), a Resume's selected refusal with the failed cleanup its own
+// open's close left (B1186), or a fault's words with the typed error its site
+// built the fault from (faultErrLocked, B1332).
 type causeError struct{ err, cause error }
 
 func (e *causeError) Error() string { return e.err.Error() }
 
 func (e *causeError) Unwrap() []error { return []error{e.err, e.cause} }
+
+// causedLocked selects f as the session's fault, built from err, the typed
+// error its site read (a sink's result, an open's refusal), recorded for f
+// alone (B1332). s.mu is held.
+func (s *session) causedLocked(f *engine.Fault, err error) {
+	s.fault, s.faultErr, s.faultFor = f, err, f
+}
+
+// faultErrLocked is the fault's words, with the typed error its site built it
+// from in their chain where that site recorded one for this fault: a command
+// the fault refuses keeps the panic's or the device's own error, and never a
+// later fault's (B1332). s.mu is held, and a fault is set.
+func (s *session) faultErrLocked() error {
+	if s.faultErr != nil && s.faultFor == s.fault {
+		return &causeError{err: errors.New(s.fault.Detail), cause: s.faultErr}
+	}
+	return errors.New(s.fault.Detail)
+}
 
 // resumeRefusedLocked is why a Resume can go no further, read under the
 // session's lock in the step that decides (B782): the session released, a
@@ -1658,6 +1682,7 @@ func (e *causeError) Unwrap() []error { return []error{e.err, e.cause} }
 // must never release the sink's pause, even briefly: buffered frames may
 // play, and a draining sink can refuse re-pause. Nil otherwise. The current
 // native sink's cleanup is collected before the two are told apart (B1186).
+// A fault answers its words with the typed error its site built it from.
 func (s *session) resumeRefusedLocked() error {
 	if s.releasedLocked() {
 		return errReleased
@@ -1667,7 +1692,7 @@ func (s *session) resumeRefusedLocked() error {
 	case s.releaseErr != nil:
 		return s.releaseErr
 	case s.fault != nil:
-		return errors.New(s.fault.Detail)
+		return s.faultErrLocked()
 	}
 	return nil
 }

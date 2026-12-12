@@ -5053,19 +5053,30 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		if r.count(fmt.Sprintf("installed:%d", old)) != 1 || sn.State() != engine.Playing || bGiven(r.k.View()) == 0 || !slices.Equal(r.steps(), []string{"resume"}) || !cur || i < 0 || j < i || len(sn.Faults()) != 0 {
 			t.Fatalf("the Play once b was installed: %v, b given %d bytes, b's steps %v, b current %v, faults %+v, records %v; want b installed once, playing, given bytes, one activation, the Play's, after its current occurrence, no fault", sn.State(), bGiven(r.k.View()), r.steps(), cur, sn.Faults(), rec)
 		}
+		// b's decision's step comes before its first activation, which comes (B1333).
+		act, res := fmt.Sprintf("native:activate:%d", old), fmt.Sprintf("native:resume:%d", old)
+		if d, a := slices.Index(rec, fmt.Sprintf("native:deciding:%d", old)), slices.IndexFunc(rec, func(x string) bool { return x == act || x == res }); d < 0 || a < d {
+			t.Fatalf("b's decision's step at %d, its first activation at %d: %v; want an activation, after the decision", d, a, rec)
+		}
 	})
 	t.Run("a_release_while_a_play_waits_on_the_decision", func(t *testing.T) {
-		r, _ := waits(t, false)
-		r.async("stop", func() error { return r.eng.Stop(r.ctx) })
-		r.await("the backend's Resume answered", func() bool { return r.resumeErr.Load() != nil })
-		if err := *r.resumeErr.Load(); !b782Released(err) || bGiven(r.k.View()) != 0 {
-			t.Fatalf("a Stop while a Play waits on b's decision: the backend's Resume answered %v, b given %d bytes; want its release, no byte", err, bGiven(r.k.View()))
-		}
-		r.gAct.Load().open()
-		r.await("the Stop's answer", func() bool { return r.has("stop:") })
-		if !r.has("stop:<nil>") || bGiven(r.k.View()) != 0 || r.has(fmt.Sprintf("installed:%d", r.old.Load())) {
-			t.Fatalf("the Stop past b's decision: b given %d bytes, records %v; want the Stop's nil, no byte, b installed nowhere", bGiven(r.k.View()), r.records())
-		}
+		synctest.Test(t, func(t *testing.T) {
+			r, _ := waits(t, false)
+			// The bubble quiescent, the Play's Resume waits: b has no step, no byte (B1333).
+			if synctest.Wait(); len(r.steps()) != 0 || bGiven(r.k.View()) != 0 {
+				t.Fatalf("a Play waiting on b's decision, the bubble quiescent: b's steps %v, b given %d bytes; want none", r.steps(), bGiven(r.k.View()))
+			}
+			r.async("stop", func() error { return r.eng.Stop(r.ctx) })
+			r.await("the backend's Resume answered", func() bool { return r.resumeErr.Load() != nil })
+			if err := *r.resumeErr.Load(); !b782Released(err) || bGiven(r.k.View()) != 0 {
+				t.Fatalf("a Stop while a Play waits on b's decision: the backend's Resume answered %v, b given %d bytes; want its release, no byte", err, bGiven(r.k.View()))
+			}
+			r.gAct.Load().open()
+			r.await("the Stop's answer", func() bool { return r.has("stop:") })
+			if !r.has("stop:<nil>") || bGiven(r.k.View()) != 0 || r.has(fmt.Sprintf("installed:%d", r.old.Load())) {
+				t.Fatalf("the Stop past b's decision: b given %d bytes, records %v; want the Stop's nil, no byte, b installed nowhere", bGiven(r.k.View()), r.records())
+			}
+		})
 	})
 	t.Run("a_panic_while_a_play_waits_on_the_decision", func(t *testing.T) {
 		r, _ := waits(t, false)
@@ -5303,15 +5314,15 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			t.Fatalf("the Play, b's decision held: %v, %v, faults %+v, b given %d bytes; want nil, playing, no fault, no byte", err, sn.State(), sn.Faults(), bGiven(r.k.View()))
 		}
 	}
-	// closedOnly lets b's decision go at gAct: b closed, never installed, no
-	// fault, no byte.
+	// closedOnly lets b's decision go at gAct: b closed, installed nowhere, no
+	// fault, no byte and no step.
 	closedOnly := func(t *testing.T, r *b782Rig) {
 		t.Helper()
 		r.gAct.Load().open()
 		closed, installed := fmt.Sprintf("closed:%d", r.old.Load()), fmt.Sprintf("installed:%d", r.old.Load())
 		r.await("b closed or installed", func() bool { return r.has(closed) || r.has(installed) })
-		if r.has(installed) || len(r.eng.Snapshot().Faults()) != 0 || bGiven(r.k.View()) != 0 {
-			t.Fatalf("b's decision let go: faults %+v, b given %d bytes, records %v; want b closed, installed nowhere, no fault, no byte", r.eng.Snapshot().Faults(), bGiven(r.k.View()), r.records())
+		if r.has(installed) || len(r.eng.Snapshot().Faults()) != 0 || bGiven(r.k.View()) != 0 || len(r.steps()) != 0 {
+			t.Fatalf("b's decision let go: faults %+v, b given %d bytes, b's steps %v, records %v; want b closed, installed nowhere, no fault, no byte, no step", r.eng.Snapshot().Faults(), bGiven(r.k.View()), r.steps(), r.records())
 		}
 	}
 	// decidedFirst: each native occurrence a transition adopted is decided
@@ -5421,6 +5432,79 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 			})
 		})
 	})
+	// C3: the writer and its close both panic before the decision; both match
+	// ErrPanicked, so the Play's answer holds each panic's own *alsapcm.Error, by
+	// identity, and each operation's words once (B1333).
+	t.Run("a_writer_panic_and_a_close_panic_before_the_decision", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r, _ := panicked(t)
+			r.k.PanicAtNextClose("b1233: b's node's close panics")
+			r.k.PanicAtNextClockRead("b1233: b's paused writer panics")
+			r.k.Grant(time.Second)
+			b, wp, cp := r.bOut().native, (*alsapcm.Error)(nil), (*alsapcm.Error)(nil)
+			r.waitFor("b's writer's end", b.Done())
+			if !errors.As(b.Result(), &wp) || !errors.As(b.CleanupResult(), &cp) || wp == cp || wp.Reason != cp.Reason || cp.Reason != alsapcm.ReasonPanicked {
+				t.Fatalf("b's writer: result %v, cleanup %v; want its panic, the close's own", b.Result(), b.CleanupResult())
+			}
+			ended(t, r, func(err error) bool {
+				return errors.Is(err, wp) && errors.Is(err, cp) && strings.Count(err.Error(), "the native sink's writer panicked") == 1 && strings.Count(err.Error(), "the native sink's close panicked") == 1
+			})
+		})
+	})
+	// B1332: a Play waits on b's decision, b's paused writer panics and its close
+	// stays parked; the fault is selected at the decision (openFailed), the
+	// reporter held at the top of a step (gReport) from before the panic until
+	// the selector is read, or by the reporter, sent a tick unless a wake took it
+	// to the fault's hold first. The Play's answer is that fault's words with
+	// the panic's own error in its chain, never engine.ErrReleaseUnconfirmed.
+	for _, tick := range []bool{false, true} {
+		t.Run(map[bool]string{false: "a_parked_panics_identity_selected_at_the_decision", true: "a_parked_panics_identity_selected_by_the_reporter"}[tick], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, _ := panicked(t)
+				s, played := r.session(), r.play()
+				r.await("the Play waiting on b's decision", func() bool { return r.has(fmt.Sprintf("native:waiting:%d", r.old.Load())) })
+				if !tick {
+					r.gReport.Load().arm()
+					if synctest.Wait(); !r.has("held:report") {
+						r.ticks <- time.Time{}
+					}
+					r.await("the reporter, held before the panic", func() bool { return r.has("held:report") })
+				}
+				parked, unpark := r.k.ParkNextClose()
+				r.parked = append(r.parked, unpark)
+				r.k.PanicAtNextClockRead("b1233: b's paused writer panics")
+				r.k.Grant(time.Second)
+				r.waitFor("b's close, parked", parked)
+				b, pe := r.bOut().native, (*alsapcm.Error)(nil)
+				if !errors.As(b.Result(), &pe) || pe.Reason != alsapcm.ReasonPanicked || b.CleanupResult() != nil {
+					t.Fatalf("b's writer, its close parked: result %v, cleanup %v; want its panic, no cleanup yet", b.Result(), b.CleanupResult())
+				}
+				if tick {
+					if synctest.Wait(); !r.has("held:fault") {
+						r.ticks <- time.Time{}
+					}
+					r.await("the reporter's fault, held", func() bool { return r.has("held:fault") })
+				}
+				r.gDeciding.Load().open()
+				err, got, answered := r.answer("the Play", played), (*alsapcm.Error)(nil), error(nil)
+				if p := r.resumeErr.Load(); p != nil {
+					answered = *p
+				}
+				s.mu.Lock()
+				f := s.fault
+				s.mu.Unlock()
+				if f == nil || answered == nil || answered.Error() != f.Detail || tick == strings.HasPrefix(f.Detail, "the device could not be opened") {
+					t.Fatalf("the Play past b's decision: the fault %+v, the backend's Resume answered %v; want that fault's words, selected by the reporter %v", f, answered, tick)
+				}
+				r.gReport.Load().open()
+				// Left open in ops/History-rules-player.md: a paused writer's failure whose close is in flight at
+				// the decision is answered without ErrReleaseUnconfirmed. That item's fix inverts this check on purpose.
+				if !errors.As(err, &got) || got != pe || errors.Is(err, engine.ErrReleaseUnconfirmed) || signalled(b.Done()) {
+					t.Fatalf("the Play, b's close parked: %v; want the panic's own error (%p, got %p), no engine.ErrReleaseUnconfirmed, b's close still parked", err, pe, got)
+				}
+			})
+		})
+	}
 }
 
 // b782Rig is the rig of TestNativeIntegrationPreparedDSDActivationAcrossPublication:
@@ -5465,7 +5549,9 @@ type b782Rig struct {
 	// gAnswered and gDeciding hold the old successor's activation at its steps
 	// answered and deciding, gWrite its producer at its first write (B1233);
 	// actPanics makes the Activating hook panic once its hold is let go, once.
+	// gReport holds the reporter at the top of a step, before it samples (B1332).
 	gAnswered, gDeciding, gWrite atomic.Pointer[b782Gate]
+	gReport                      atomic.Pointer[b782Gate]
 	actPanics                    atomic.Bool
 	// checkHold makes the next native open's check wait at gCheck, then answer
 	// by checkVerdict ("refuse", "panic", or the real check); openErr is the
@@ -5706,6 +5792,7 @@ func (r *b782Rig) seams() *Seams {
 			}
 		},
 		Published: func() { r.hold(&r.gPub, "published") },
+		Reporting: func(engine.SessionID) { r.hold(&r.gReport, "report") },
 		Unjudged: func(o engine.OccurrenceID) {
 			r.add(fmt.Sprintf("unjudged:%d", o))
 			if uint64(o) == r.old.Load() {
@@ -6362,7 +6449,7 @@ func (r *b782Rig) await(what string, cond func() bool) {
 func (r *b782Rig) gates() []*atomic.Pointer[b782Gate] {
 	return []*atomic.Pointer[b782Gate]{&r.gAct, &r.gPub, &r.gUnj, &r.gStep, &r.gPrep, &r.gRel, &r.gFault,
 		&r.gOpened, &r.gClosed, &r.gSinkRet, &r.gAnswer, &r.gPauseRet, &r.gDrained, &r.gRelEv, &r.gRelNo, &r.gLook,
-		&r.gResumeRet, &r.gAnswered, &r.gDeciding, &r.gWrite,
+		&r.gResumeRet, &r.gAnswered, &r.gDeciding, &r.gWrite, &r.gReport,
 		&r.gWaiting, &r.gInst, &r.gCheck, &r.gClassify, &r.gRelAppend, &r.gPos, &r.gTickStop}
 }
 
