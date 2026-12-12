@@ -1,7 +1,7 @@
-## 2026-12-11 — B1335 and B1336: one warm-up verdict on every platform, a precheck that says how it ended, three record corrections
+## 2026-12-11 — B1335 and B1336: one warm-up verdict on every platform, a precheck that says how it ended, corrections in three records
 
 Branch `fix/b1335-fpcalc-warmup-verdict`, from main `b8c3b7b8cb879f6a9fc7a0a5dd83da33b1446832` (#1673). Commits:
-`42c866f1`, B1335, the cases and the change; `342751b0`, B1336, three records corrected in place; this record's. Test files
+`42c866f1`, B1335, the cases and the change; `342751b0`, B1336, two records corrected in place, five corrections; this record's. Test files
 and records alone: no production line changes, and `internal/standintest`, the stand-in's modes and exits, and every bound
 and timing B1049 set are as they were. Runs: Linux x86_64 (Ubuntu 26.04), Go 1.27.5 by its toolchain's own `bin` first on
 the path with `GOTOOLCHAIN=local`, tags `ts_omit_webclient,ts_omit_debugeventbus`, TMPDIR on disk.
@@ -106,7 +106,7 @@ Every other leaf of the five tests passed in each.
 On `42c866f1`: the five tests, `-count=1 -v` (35 PASS lines); cmd/bridge's four source guards; vet of cmd/bridge for
 linux, windows and darwin. The gate on this record's commit is in the PR's body: no record holds its own commit's runs.
 
-### B1336, three records corrected in place (`342751b0`)
+### B1336, two records corrected in place, five corrections (`342751b0`)
 
 Each original as it read at `b8c3b7b8`, line counts by `git diff -w --numstat`.
 - LOWS31's record, 2 lines in, 2 out. `:86`, "Now `:323-327`: it holds for", and `:172`, "the B1321 record's words
