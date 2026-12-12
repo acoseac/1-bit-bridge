@@ -332,9 +332,10 @@ func TestARequestAfterTheFlipIsRefusedAtItsSend(t *testing.T) {
 // TestADeezerFlipCancelsDeezersRequestAndNotMusicBrainzs: on one batch's
 // context, a MusicBrainz search and a Deezer search are both held at their
 // fakes when Deezer alone is switched off. The Deezer search's own context
-// (deezerCall) cuts it off, as errDeezerOff, which is not cached as a miss,
-// and the image is never fetched; the MusicBrainz search runs on and answers
-// once released, since enrich.enabled is on (backlog B617).
+// (deezerCall) cuts it off, as errDeezerOff, which the lookup every caller
+// makes (portrait) keeps and records as neither an answer nor a failure, and
+// the image is never fetched; the MusicBrainz search runs on and answers once
+// released, since enrich.enabled is on (backlog B617, B761).
 func TestADeezerFlipCancelsDeezersRequestAndNotMusicBrainzs(t *testing.T) {
 	ups := newSwitchUpstreams(t)
 	e, _, artworkDir := switchEnricher(t, ups)
@@ -375,7 +376,10 @@ func TestADeezerFlipCancelsDeezersRequestAndNotMusicBrainzs(t *testing.T) {
 	}()
 	deezerAnswer := make(chan error, 1)
 	go func() {
-		_, err := e.ensureArtistImageCached(batch, switchArtistMBID, "Artist")
+		o, err := e.portrait(batch, switchArtistMBID, portraitName("Artist"))
+		if err == nil && o != portraitKept {
+			err = fmt.Errorf("the lookup came to %d, not kept", o)
+		}
 		deezerAnswer <- err
 	}()
 	for _, held := range []chan struct{}{mbHeld, deezerHeld} {
@@ -392,8 +396,8 @@ func TestADeezerFlipCancelsDeezersRequestAndNotMusicBrainzs(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the Deezer search held at the switch-off was not cut off")
 	}
-	if err := <-deezerAnswer; !errors.Is(err, errDeezerOff) {
-		t.Errorf("the Deezer fetch answered %v, want errDeezerOff", err)
+	if err := <-deezerAnswer; err != nil {
+		t.Errorf("the Deezer lookup answered %v, want the switch's refusal kept", err)
 	}
 	// The batch's switch has been asked meanwhile, once a millisecond, and
 	// the MusicBrainz search is still held: no Deezer flip reaches it.
@@ -414,8 +418,8 @@ func TestADeezerFlipCancelsDeezersRequestAndNotMusicBrainzs(t *testing.T) {
 	if reqs := ups.deezer.requests(); len(reqs) != 1 {
 		t.Errorf("Deezer was asked %v, want the held search alone", reqs)
 	}
-	if e.deezerNegCache.Has(switchArtistMBID) {
-		t.Error("the cut-off search was negative-cached")
+	if refusedPortrait(e, switchArtistMBID, "Artist") {
+		t.Error("the cut-off search was recorded as an answer or a failure")
 	}
 	if fileExists(ArtistImagePath(artworkDir, switchArtistMBID)) {
 		t.Error("a portrait was cached after Deezer was switched off")

@@ -6415,8 +6415,8 @@ function mountJobTrays() {
       {
         field: "enrichDeezerEnabled", type: "switch",
         label: "Artist photos from Deezer",
-        hint: "Off, an artist enriched meanwhile gets no photo until this is on " +
-          "again and Retry missing fetches it.",
+        hint: "Off, the photo of an artist enriched meanwhile is fetched once this " +
+          "is on again; Retry missing asks Deezer again for the rest.",
       },
       {
         field: "atlasEnabled", type: "switch", restart: true,

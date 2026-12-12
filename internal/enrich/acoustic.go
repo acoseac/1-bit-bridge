@@ -454,10 +454,11 @@ func (e *Enricher) applyAlbumHop(ctx context.Context, t *manifest.Track, m Acous
 // because on this path that tag is exactly the thing that could not be trusted
 // — for a junk-tagged file it is "An Unknown Artist" or a folder name.
 //
-// Tier-2 throughout: any failure is logged and absorbed, so a portrait miss
-// never blocks the already-resolved MBIDs from committing.
+// Tier-2 throughout: any failure is absorbed, so a portrait miss never
+// blocks the already-resolved MBIDs from committing; what the lookup came to
+// rides the stamp, as the text path's does (notePortrait, backlog B761).
 func (e *Enricher) fetchRecoveredArtistImage(ctx context.Context, t *manifest.Track, m AcousticMatch) {
-	if t.ArtistMBID == "" || e.deezer == nil || e.deezerNegCache.Has(t.ArtistMBID) {
+	if t.ArtistMBID == "" {
 		return
 	}
 	// The name and the MBID must describe the SAME entity — the portrait is
@@ -475,21 +476,9 @@ func (e *Enricher) fetchRecoveredArtistImage(ctx context.Context, t *manifest.Tr
 	if t.ArtistMBID != m.ArtistMBID {
 		return
 	}
-	found, err := e.ensureArtistImageCached(ctx, t.ArtistMBID, m.ArtistName)
-	if enrichgate.Refused(err) != nil {
-		// Deezer was not asked, or its answer was not taken (errDeezerOff,
-		// or enrich.enabled's refusal): no miss to cache, nothing to log.
-		return
-	}
-	if err != nil {
-		if ctx.Err() == nil {
-			e.logUpstream(upstreamDeezer, "artist image", err, "mbid", t.ArtistMBID)
-		}
-		return
-	}
-	if !found {
-		e.deezerNegCache.Set(t.ArtistMBID, struct{}{})
-	}
+	n := portraitName(m.ArtistName)
+	o, _ := e.portrait(ctx, t.ArtistMBID, n)
+	notePortrait(t, t.ArtistMBID, n, o)
 }
 
 // resolveAlbumFromAcoustic is the album hop: it turns a fingerprint-recovered

@@ -3422,6 +3422,10 @@ type serveOpts struct {
 	// B617).
 	enricherPoll  time.Duration
 	enricherAsked func(on bool)
+	// enricherBoot is handed the enricher before it starts: nil in
+	// production; a boot test installs the enricher's own test seams there
+	// (backlog B761).
+	enricherBoot func(*enrich.Enricher)
 	// harvestHTTP is the client the Atlas harvest and the premium cover
 	// fetch it shares with the enricher make their requests through; nil
 	// (their own) in production. A boot test hands the client of a TLS
@@ -4291,6 +4295,8 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// between, because config mutations only arrive via the admin server,
 	// which starts later still.
 	var lateCfgHolder atomic.Pointer[config.RuntimeConfig]
+	// cfgHolderLanded closes once lateCfgHolder holds the live holder.
+	cfgHolderLanded := make(chan struct{})
 	liveCfg := func() *config.Config {
 		if h := lateCfgHolder.Load(); h != nil {
 			if live := h.Load(); live != nil {
@@ -4527,8 +4533,21 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		}
 	}
 	enricher.WithEnabled(enricherOn).WithDeezerEnabled(deezerOn)
+	// A console save ends the enricher's wait (backlog B761): the turn it
+	// starts reads the switches again, so a switch turned on takes effect at
+	// once, its kept portrait lookups among it. Its turns begin once the
+	// holder has landed (its goroutine, below), so every wait hears saves.
+	enricher.WithWake(func() <-chan struct{} {
+		if h := lateCfgHolder.Load(); h != nil {
+			return h.Changed()
+		}
+		return nil
+	})
 	if opts.enricherPoll > 0 {
 		enricher.PollInterval = opts.enricherPoll
+	}
+	if opts.enricherBoot != nil {
+		opts.enricherBoot(enricher)
 	}
 	// Phase B: when the harvest credential store is available, fetch the
 	// cross-source premium canonical (Qobuz/Tidal) from Atlas ahead of CAA,
@@ -4572,6 +4591,11 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	bgWriters.Add(1)
 	go func() {
 		defer bgWriters.Done()
+		select {
+		case <-cfgHolderLanded:
+		case <-scanCtx.Done():
+			return
+		}
 		enricher.Run(scanCtx)
 	}()
 
@@ -4995,8 +5019,10 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		WithArtworkDirs(artworkDirBridge(artworkDir)).
 		WithMBIDProbe(provider).
 		// A miss that waits for the enricher is terminal while
-		// enrich.enabled is off: no 202 for a turn that is not coming.
+		// enrich.enabled is off: no 202 for a turn that is not coming; nor
+		// is a kept portrait lookup pending while Deezer is off (B761).
 		WithEnrichmentEnabled(enrichmentOn).
+		WithDeezerEnabled(deezerOn).
 		WithUpdater(updAdapter).
 		WithSessionTracker(sessions).
 		WithPairing(pairingStore).
@@ -5249,6 +5275,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// live holder (see SetDupePolicy above) so settings PATCHes reach
 	// the next stamping pass.
 	lateCfgHolder.Store(cfgHolder)
+	close(cfgHolderLanded)
 
 	// The bridge's own player (B470 PR 4b3), decided once, here, from the
 	// boot snapshot: it starts only when every gate holds

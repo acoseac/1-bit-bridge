@@ -124,6 +124,7 @@ type Server struct {
 	artworkDirs            ArtworkDirProvider
 	mbidProbe              MBIDProbe
 	enrichmentEnabled      func() bool
+	deezerEnabled          func() bool
 	updater                UpdaterStatus
 	sessions               SessionTracker
 	pairing                *pairing.Store
@@ -596,6 +597,21 @@ func (s *Server) WithEnrichmentEnabled(f func() bool) *Server {
 func (s *Server) enrichmentOn() bool {
 	return s.enrichmentEnabled == nil || s.enrichmentEnabled()
 }
+
+// WithDeezerEnabled attaches the live predicate for enrich.deezerEnabled,
+// which /v1/artist-image reads per request (backlog B761): a known artist's
+// miss is pending for a lookup a row keeps only while this switch and
+// enrich.enabled are on and a name kept is neither ended nor five failures
+// in, and no_image otherwise; a row still waiting for the enricher is
+// pending while enrich.enabled is on, whatever this switch says. Nil (the
+// default) is on.
+func (s *Server) WithDeezerEnabled(f func() bool) *Server {
+	s.deezerEnabled = f
+	return s
+}
+
+// deezerOn is enrich.deezerEnabled as the predicate answers it now.
+func (s *Server) deezerOn() bool { return s.deezerEnabled == nil || s.deezerEnabled() }
 
 // WithUpdater attaches an UpdaterStatus so /v1/health can advertise
 // the latest available bridge release to iOS clients. Optional —

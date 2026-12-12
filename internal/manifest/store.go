@@ -316,6 +316,13 @@ func OpenStore(path string) (*Store, error) {
 	return OpenStoreAdmitted(path, updater.MigrationPermit{})
 }
 
+// OpenStoreWithClockForTest is OpenStore with now as the store's clock from
+// before its ladder and its open-time cleanup run. Production code never
+// calls it.
+func OpenStoreWithClockForTest(path string, now func() time.Time) (*Store, error) {
+	return openStore(path, updater.MigrationPermit{}, now)
+}
+
 // OpenStoreAdmitted is OpenStore for serve's own start, carrying the
 // permission its admission gave it (updater.AdmitBoot, DisarmResult.Permit):
 // it migrates the store whatever the install's count, since the start the
@@ -337,6 +344,10 @@ func OpenStore(path string) (*Store, error) {
 // Every error return lets the hold go, and Close lets it go once every
 // connection has closed.
 func OpenStoreAdmitted(path string, permit updater.MigrationPermit) (*Store, error) {
+	return openStore(path, permit, time.Now)
+}
+
+func openStore(path string, permit updater.MigrationPermit, now func() time.Time) (*Store, error) {
 	if err := fsutil.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("mkdir store dir: %w", err)
 	}
@@ -391,7 +402,7 @@ func OpenStoreAdmitted(path string, permit updater.MigrationPermit) (*Store, err
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, now: time.Now, path: path, migrationPermit: permit, releaseHold: release}
+	s := &Store{db: db, now: now, path: path, migrationPermit: permit, releaseHold: release}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, storeOpenErr(path, "", err)
@@ -2772,6 +2783,47 @@ var migrations = []migration{
 		);
 		`,
 	},
+	{
+		// v63 keeps, per track, the Deezer portrait lookups a stamp could not
+		// make (backlog B761, deezer_pending.go): deezer_pending_query, a JSON
+		// array of the names searched by and their keys, bound to the artist
+		// it was taken for and to the size and mtime of the file the stamp
+		// read, so an older binary's stamp or upsert that changes either
+		// leaves a claim nothing reads, which every open drops; and
+		// deezer_portrait_attempts, one retry account per artist and name key
+		// that every caller and every restart shares. NULL is no claim, every
+		// existing row's: nothing is inferred for a row enriched before v63.
+		// Column-only: never in tags_json, never on the wire.
+		//
+		// Append-only / idempotent per the ladder contract: the columns ride
+		// post(), and the partial index that names them follows them there.
+		version: 63,
+		name:    "tracks.deezer_pending_* and deezer_portrait_attempts (portrait lookups the Deezer switch refused)",
+		sql: `
+		CREATE TABLE IF NOT EXISTS deezer_portrait_attempts (
+			artist_mbid TEXT    NOT NULL,
+			name_key    TEXT    NOT NULL,
+			failures    INTEGER NOT NULL DEFAULT 0,
+			next_at     INTEGER NOT NULL DEFAULT 0,
+			terminal    INTEGER NOT NULL DEFAULT 0,
+			updated_at  INTEGER NOT NULL,
+			PRIMARY KEY (artist_mbid, name_key)
+		) WITHOUT ROWID;
+		`,
+		post: func(db *sql.DB) error {
+			if err := addColumnsIfMissing(db, "tracks",
+				tableColumn{"deezer_pending_query", "ALTER TABLE tracks ADD COLUMN deezer_pending_query TEXT"},
+				tableColumn{"deezer_pending_mbid", "ALTER TABLE tracks ADD COLUMN deezer_pending_mbid TEXT"},
+				tableColumn{"deezer_pending_size", "ALTER TABLE tracks ADD COLUMN deezer_pending_size INTEGER"},
+				tableColumn{"deezer_pending_mtime_ns", "ALTER TABLE tracks ADD COLUMN deezer_pending_mtime_ns INTEGER"},
+			); err != nil {
+				return err
+			}
+			_, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_tracks_deezer_pending
+				ON tracks(deezer_pending_mbid, path) WHERE deezer_pending_query IS NOT NULL`)
+			return err
+		},
+	},
 }
 
 // healTransitionBandBandwidths is migration v34's post(): every wf7
@@ -3070,6 +3122,11 @@ func (s *Store) migrate() error {
 	}
 	if err := s.backfillSampleFormatByCodec(ctx); err != nil {
 		return fmt.Errorf("sample_format backfill: %w", err)
+	}
+	// And drops a portrait claim an older binary's write left unbound, and
+	// an old retry account no claim names (backlog B761).
+	if err := s.clearStalePortraitClaims(ctx); err != nil {
+		return fmt.Errorf("deezer portrait claims: %w", err)
 	}
 	return nil
 }
@@ -3404,16 +3461,24 @@ var ErrTrackChanged = errors.New("manifest: track changed since it was read")
 // could replace anything written since whatever the Track was built from.
 var errTrackNotRead = errors.New("manifest: track was not read from the store, so there is no version to check the write against")
 
-// markEnrichedSQL binds (tags_json, enriched_at, clock, path, version). The
-// indexed_at expression is indexedAtAdvanceSQL verbatim — see its docblock
-// for why it is not concatenated in. The version is the row's indexed_at
-// when the Track was read: a row another writer changed since has another,
-// and the statement then updates nothing and returns no row.
+// markEnrichedSQL binds (tags_json, enriched_at, clock, decided, claim,
+// claim's artist, stamp's artist, path, version). The indexed_at expression
+// is indexedAtAdvanceSQL verbatim — see its docblock for why it is not
+// concatenated in. The version is the row's indexed_at when the Track was
+// read: a row another writer changed since has another, and the statement
+// then updates nothing and returns no row. The portrait claim (backlog B761)
+// is the pass's where it decided one (?4), bound to the file as the row
+// holds it, and otherwise the row's own while the stamp keeps its artist,
+// none when the stamp gives the row another.
 const markEnrichedSQL = `
 		UPDATE tracks
 		   SET tags_json   = ?,
 		       enriched_at = ?,
-		       indexed_at  = MAX(?, COALESCE((SELECT MAX(indexed_at) FROM tracks), 0) + 1, COALESCE((SELECT MAX(deleted_at) FROM manifest_deletions), 0) + 1, COALESCE((SELECT CAST(v AS INTEGER) FROM scan_state WHERE k = 'deletion_journal_coverage_start_ns'), 0) + 1)
+		       indexed_at  = MAX(?, COALESCE((SELECT MAX(indexed_at) FROM tracks), 0) + 1, COALESCE((SELECT MAX(deleted_at) FROM manifest_deletions), 0) + 1, COALESCE((SELECT CAST(v AS INTEGER) FROM scan_state WHERE k = 'deletion_journal_coverage_start_ns'), 0) + 1),
+		       deezer_pending_query = CASE WHEN ?4 THEN ?5 WHEN deezer_pending_mbid IS ?7 THEN deezer_pending_query END,
+		       deezer_pending_mbid = CASE WHEN ?4 THEN ?6 WHEN deezer_pending_mbid IS ?7 THEN deezer_pending_mbid END,
+		       deezer_pending_size = CASE WHEN ?4 THEN CASE WHEN ?5 IS NOT NULL THEN size END WHEN deezer_pending_mbid IS ?7 THEN deezer_pending_size END,
+		       deezer_pending_mtime_ns = CASE WHEN ?4 THEN CASE WHEN ?5 IS NOT NULL THEN mtime_ns END WHEN deezer_pending_mbid IS ?7 THEN deezer_pending_mtime_ns END
 		 WHERE path = ? AND indexed_at = ?
 		RETURNING indexed_at`
 
@@ -3483,9 +3548,23 @@ func (s *Store) MarkEnriched(ctx context.Context, t *Track) error {
 	// enrichment only adds MBIDs / artwork refs to tags_json — it never
 	// changes sampleRate / bitsPerSample / isDSD / codec — and the tags_json
 	// it writes was read at the version it compares, beside those columns.
+	// The pass's portrait lookups merge into the row's claim as it stands at
+	// t's version, for the artist the stamp writes alone (backlog B761).
+	var decided bool
+	var claim, claimMBID any
+	if c := t.portrait; c != nil && c.mbid != "" && c.mbid == t.ArtistMBID {
+		prev, prevMBID, bound, err := s.storedClaimAt(ctx, t.Path, t.rowVersion)
+		if err != nil {
+			return err
+		}
+		decided, claim = true, claimBlob(c.merged(prev, prevMBID, bound))
+		if claim != nil {
+			claimMBID = c.mbid
+		}
+	}
 	now := s.now().UnixNano()
 	var wrote int64
-	err = s.db.QueryRowContext(ctx, markEnrichedSQL, raw, now, now, t.Path, t.rowVersion).Scan(&wrote)
+	err = s.db.QueryRowContext(ctx, markEnrichedSQL, raw, now, now, decided, claim, claimMBID, t.ArtistMBID, t.Path, t.rowVersion).Scan(&wrote)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrTrackChanged
 	}
@@ -3625,8 +3704,14 @@ func (s *Store) ResetEnrichedMisses(ctx context.Context) (int64, error) {
 // no-indexed_at-bump contract as ResetEnrichedMisses.
 //
 // The set is passed as ONE bound JSON-array parameter consumed via
-// json_each — a single static statement with no placeholder construction
-// (no S2077 surface) and no bind-variable-ceiling chunking. Holds s.mu.
+// json_each — static statements with no placeholder construction (no S2077
+// surface) and no bind-variable-ceiling chunking. Holds s.mu.
+//
+// In the same transaction it is Retry missing's override of the portrait
+// lookups these artists' answers or failures ended (backlog B761): their
+// accounts go, so each such name a row keeps is due again, whatever
+// enriched_at says (an earlier facet may have queued the row already); a
+// name's live backoff stays. The count is the rows it queued, as before.
 func (s *Store) ResetEnrichedByArtistMBIDs(ctx context.Context, mbids []string) (int64, error) {
 	if len(mbids) == 0 {
 		return 0, nil
@@ -3637,7 +3722,16 @@ func (s *Store) ResetEnrichedByArtistMBIDs(ctx context.Context, mbids []string) 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	res, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM deezer_portrait_attempts
+		 WHERE terminal != 0 AND artist_mbid IN (SELECT value FROM json_each(?))`, string(blob)); err != nil {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx, `
 		UPDATE tracks SET enriched_at = 0
 		 WHERE enriched_at > 0
 		   AND json_extract(tags_json, '$.artistMBID') IN (SELECT value FROM json_each(?))
@@ -3645,7 +3739,11 @@ func (s *Store) ResetEnrichedByArtistMBIDs(ctx context.Context, mbids []string) 
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
 }
 
 // ApplyAlbumArtistReconciliation rewrites tags_json for each supplied

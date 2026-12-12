@@ -95,8 +95,9 @@ func TestTheEnrichersSendsRunOnTheSwitchsContext(t *testing.T) {
 		}
 	}
 	want := map[string][]string{
-		"(*Enricher).runBatch":   {"enrichgate.CancelWhenOff(ctx, e.on, e.switchEvery)"},
-		"(*Enricher).deezerCall": {"enrichgate.CancelWhenDeezerOff(ctx, e.deezerOn, e.switchEvery)"},
+		"(*Enricher).runBatch":     {"enrichgate.CancelWhenOff(ctx, e.on, e.switchEvery)"},
+		"(*Enricher).runPortraits": {"enrichgate.CancelWhenOff(ctx, e.on, e.switchEvery)"},
+		"(*Enricher).deezerCall":   {"enrichgate.CancelWhenDeezerOff(ctx, e.deezerOn, e.switchEvery)"},
 	}
 	var keys []string
 	for k := range gates {

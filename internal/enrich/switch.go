@@ -31,11 +31,11 @@ import (
 // request and leaves the batch, and MusicBrainz on it, running.
 
 // errDeezerOff is a Deezer request enrich.deezerEnabled refused or cut off:
-// Deezer was not asked, or its answer was not taken. It is no miss, so
-// neither caller of ensureArtistImageCached puts it in deezerNegCache, which
-// would outlive the switch for the process's life, and neither logs it. The
-// track is stamped with no portrait, which "Retry missing" queues again once
-// Deezer is on.
+// Deezer was not asked, or its answer was not taken. It is no miss, so no
+// caller of ensureArtistImageCached puts it in deezerNegCache, which would
+// outlive the switch for the process's life, or logs it, or spends an
+// attempt of the name's account on it. The track is stamped keeping the
+// lookup, which a turn makes once Deezer is on (backlog B761).
 var errDeezerOff = enrichgate.ErrDeezerOff
 
 // WithEnabled attaches the live predicate for enrich.enabled. Nil (the
@@ -98,9 +98,9 @@ const (
 	msgEnrichmentOff         = "enrichment is off (enrich.enabled): nothing is sent to MusicBrainz, the Cover Art Archive or Deezer, and the tracks waiting for it wait"
 	msgEnrichmentSwitchedOff = "enrichment switched off (enrich.enabled): nothing is sent to MusicBrainz, the Cover Art Archive or Deezer until it is on"
 	msgEnrichmentSwitchedOn  = "enrichment switched on (enrich.enabled): the tracks waiting for it are enriched"
-	msgDeezerOff             = "Deezer artist portraits are off (enrich.deezerEnabled): an artist enriched meanwhile gets no portrait"
-	msgDeezerSwitchedOff     = "Deezer artist portraits switched off (enrich.deezerEnabled): an artist enriched meanwhile gets no portrait"
-	msgDeezerSwitchedOn      = "Deezer artist portraits switched on (enrich.deezerEnabled): Retry missing fetches the portraits the artists enriched meanwhile lack"
+	msgDeezerOff             = "Deezer artist portraits are off (enrich.deezerEnabled): the portrait of an artist enriched meanwhile is fetched once it is on"
+	msgDeezerSwitchedOff     = "Deezer artist portraits switched off (enrich.deezerEnabled): the portrait of an artist enriched meanwhile is fetched once it is on"
+	msgDeezerSwitchedOn      = "Deezer artist portraits switched on (enrich.deezerEnabled): the portraits it held back are fetched; Retry missing asks Deezer again for the rest"
 )
 
 // switchReport keeps what Run last saw of the two switches, to log the lines

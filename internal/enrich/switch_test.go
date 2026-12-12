@@ -311,8 +311,8 @@ func TestDeezerOffAsksDeezerNothingAndStillFetchesCovers(t *testing.T) {
 	if fileExists(ArtistImagePath(artworkDir, switchArtistMBID)) {
 		t.Error("a portrait was cached with Deezer off")
 	}
-	if e.deezerNegCache.Has(switchArtistMBID) {
-		t.Error("the artist was negative-cached although Deezer was never asked")
+	if refusedPortrait(e, switchArtistMBID, "Artist") {
+		t.Error("the lookup was recorded as an answer or a failure although Deezer was never asked")
 	}
 	if got := rec.Lines("artist image"); len(got) != 0 {
 		t.Errorf("a portrait Deezer was not asked for was logged:\n%s", strings.Join(got, "\n"))
@@ -332,30 +332,32 @@ func (f fixedAcoustic) LookupPath(p string) (AcousticMatch, bool) {
 }
 
 // TestAPortraitComesBackAfterDeezerOnAndRetryMissing: a track enriched while
-// Deezer was off has no portrait, and gets one once Deezer is on and "Retry
-// missing" queues it again (its artist-image facet,
-// ResetEnrichedByArtistMBIDs), on the same enricher: the off answer was not
-// negative-cached for the process's life. Both callers of the portrait fetch
-// are driven: the text path's (resolveArtist) and the fingerprint fallback's
+// Deezer was off before v63 kept no record of the lookup it could not make,
+// so an enabled turn asks Deezer nothing for it; once Deezer is on, "Retry
+// missing" queues its rows again (its artist-image facet,
+// ResetEnrichedByArtistMBIDs), and the next turn fetches both portraits on
+// the same enricher: the off answer was not negative-cached for the
+// process's life. Both callers of the portrait fetch are driven: the text
+// path's (resolveArtist) and the fingerprint fallback's
 // (fetchRecoveredArtistImage), whose untagged track takes its artist from
-// the verdict (backlog B617).
+// the verdict (backlog B617; the legacy rows, B761).
 func TestAPortraitComesBackAfterDeezerOnAndRetryMissing(t *testing.T) {
 	ups := newSwitchUpstreams(t)
 	e, store, artworkDir := switchEnricher(t, ups)
 	seedSwitchTracks(t, store)
+	ctx := context.Background()
 	const untagged = "Unknown/01.flac"
 	tr := manifest.Track{Path: untagged, Size: 1, ModTime: time.Now()}
-	if err := store.UpsertTrack(context.Background(), &tr); err != nil {
+	if err := store.UpsertTrack(ctx, &tr); err != nil {
 		t.Fatal(err)
 	}
 	e.WithAcousticFallback(fixedAcoustic{untagged: {ArtistMBID: recoveredArtistMBID, ArtistName: "Recovered"}})
 
 	var deezerOn atomic.Bool
 	e.WithDeezerEnabled(deezerOn.Load)
-	stop := runEnricher(t, e)
-	waitFor(t, func() bool { return len(unenrichedPaths(t, store)) == 0 }, "every track to be enriched with Deezer off")
-	if got := ups.deezer.count(); got != 0 {
-		t.Fatalf("Deezer switched off was asked %d time(s)", got)
+	e.turn(ctx)
+	if got := unenrichedPaths(t, store); len(got) != 0 || ups.deezer.count() != 0 {
+		t.Fatalf("%d row(s) wait and Deezer was asked %d time(s) with Deezer off", len(got), ups.deezer.count())
 	}
 	portraits := []string{ArtistImagePath(artworkDir, switchArtistMBID), ArtistImagePath(artworkDir, recoveredArtistMBID)}
 	for _, p := range portraits {
@@ -363,14 +365,91 @@ func TestAPortraitComesBackAfterDeezerOnAndRetryMissing(t *testing.T) {
 			t.Fatalf("%s was cached with Deezer off", filepath.Base(p))
 		}
 	}
+	// What an older binary left: completed rows that keep no lookup.
+	for _, p := range []string{switchTracks[0].Path, switchTracks[1].Path, untagged} {
+		if d, ok, err := store.DeferredPortraitOf(ctx, p); err != nil {
+			t.Fatal(err)
+		} else if ok {
+			if err := store.SettleDeferredPortrait(ctx, d, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 
 	deezerOn.Store(true)
-	if _, err := store.ResetEnrichedByArtistMBIDs(context.Background(), []string{switchArtistMBID, recoveredArtistMBID}); err != nil {
-		t.Fatal(err)
+	e.turn(ctx)
+	if got := ups.deezer.count(); got != 0 {
+		t.Fatalf("an enabled turn asked Deezer %d time(s) for legacy rows with no Retry missing", got)
 	}
-	waitFor(t, func() bool { return fileExists(portraits[0]) && fileExists(portraits[1]) },
-		"both portraits once Deezer is on and Retry missing queued their tracks")
-	stop()
+	n, err := store.ResetEnrichedByArtistMBIDs(ctx, []string{switchArtistMBID, recoveredArtistMBID})
+	if err != nil || n != 3 {
+		t.Fatalf("Retry missing re-queued %d row(s) (err %v), want 3", n, err)
+	}
+	if got := unenrichedPaths(t, store); len(got) != 3 {
+		t.Fatalf("%d row(s) wait after Retry missing, want both artists' 3", len(got))
+	}
+	e.turn(ctx)
+	for _, p := range portraits {
+		if !fileExists(p) {
+			t.Errorf("%s not restored once Deezer is on and Retry missing queued its tracks", filepath.Base(p))
+		}
+	}
+}
+
+// TestDeferredPortraitRunsWithoutManualRetry: a portrait the Deezer switch
+// refused is fetched by the first enabled turn with nothing in the ordinary
+// queue, with no Retry missing, no rescan and no other writer: by the name its
+// path asked by, one search and one picture, MusicBrainz and the covers asked
+// nothing more, and the row's stamps as they were. Each path that stamps is
+// driven: the text path's stamp, the skip after a release miss, and the
+// fingerprint path's (backlog B761).
+func TestDeferredPortraitRunsWithoutManualRetry(t *testing.T) {
+	for _, leg := range []struct{ name, path, artist, album, mbid, query string }{
+		{"text", switchTracks[0].Path, "Artist", "Album", switchArtistMBID, "Artist"},
+		{"skipped", "Artist/Nope/01.flac", "Artist", "Nope", switchArtistMBID, "Artist"},
+		{"acoustic", "Unknown/01.flac", "", "", recoveredArtistMBID, "Recovered"},
+	} {
+		t.Run(leg.name, func(t *testing.T) {
+			ctx := context.Background()
+			ups := newSwitchUpstreams(t)
+			e, store, artworkDir := switchEnricher(t, ups)
+			tr := manifest.Track{Path: leg.path, Size: 1, ModTime: time.Now(), Artist: leg.artist, Album: leg.album}
+			if leg.name == "text" {
+				tr.MusicBrainzAlbumID = switchReleaseMBID
+			}
+			if err := store.UpsertTrack(ctx, &tr); err != nil {
+				t.Fatal(err)
+			}
+			e.WithAcousticFallback(fixedAcoustic{"Unknown/01.flac": {ArtistMBID: recoveredArtistMBID, ArtistName: "Recovered"}})
+			var deezerOn atomic.Bool
+			e.WithDeezerEnabled(deezerOn.Load)
+			e.turn(ctx)
+			portrait := ArtistImagePath(artworkDir, leg.mbid)
+			got, err := store.GetTrack(ctx, leg.path)
+			if err != nil || len(unenrichedPaths(t, store)) != 0 || got.ArtistMBID != leg.mbid || fileExists(portrait) ||
+				ups.deezer.count() != 0 || (leg.name == "skipped") != (e.skipped.Load() == 1) {
+				t.Fatalf("with Deezer off: %+v (err %v), %d skipped, Deezer asked %d time(s); want the row completed, its artist, no portrait",
+					got, err, e.skipped.Load(), ups.deezer.count())
+			}
+			dbPath := filepath.Join(filepath.Dir(artworkDir), "bridge.db")
+			asked, before := ups.mb.count()+ups.caa.count()+ups.atlas.count(), stamps(t, dbPath, leg.path)
+			deezerOn.Store(true)
+			e.turn(ctx)
+			if !fileExists(portrait) {
+				t.Fatalf("deferred portrait missing after enabled turn: Deezer asked %q", ups.deezer.requests())
+			}
+			want := []string{"GET /search/artist?q=" + leg.query + "&limit=5", "GET /picture.jpg"}
+			if got := ups.deezer.requests(); !slices.Equal(got, want) {
+				t.Errorf("Deezer was asked %q, want %q", got, want)
+			}
+			if now := ups.mb.count() + ups.caa.count() + ups.atlas.count(); now != asked {
+				t.Errorf("MusicBrainz and the covers were asked %d more time(s)", now-asked)
+			}
+			if after := stamps(t, dbPath, leg.path); after != before {
+				t.Errorf("the row's enriched_at and indexed_at moved from %v to %v", before, after)
+			}
+		})
+	}
 }
 
 // TestDeezerOffAfterASearchSendsNoFetch: Deezer switched off while its
@@ -431,7 +510,7 @@ func TestDeezerOffAfterASearchSendsNoFetch(t *testing.T) {
 	if reqs := ups.deezer.requests(); len(reqs) != 1 || !strings.HasPrefix(reqs[0], "GET /search/artist") {
 		t.Errorf("Deezer was asked %v, want the search alone", reqs)
 	}
-	if e.deezerNegCache.Has(switchArtistMBID) {
+	if e.deezerNegCache.Len() != 0 {
 		t.Error("the cut-off search was negative-cached")
 	}
 	if fileExists(ArtistImagePath(artworkDir, switchArtistMBID)) {

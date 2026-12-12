@@ -23,7 +23,7 @@ type sqlOpenSite struct{ file, fn string }
 // here with its reason, and a site that opens the live database only behind
 // the lifetime lock's hold.
 var sqlOpenSites = map[sqlOpenSite]string{
-	{"internal/manifest/store_open_busy.go", "openStoreDB"}:              "the store's open, reached from OpenStoreAdmitted alone, after its hold",
+	{"internal/manifest/store_open_busy.go", "openStoreDB"}:              "the store's open, reached from openStore (OpenStoreAdmitted's body) alone, after its hold",
 	{"internal/manifest/migration_pending.go", "PendingMigrations"}:      "the live database's version, after the hold",
 	{"internal/backup/vacuum.go", "vacuumIntoWithHook"}:                  "a live snapshot's source, reached from captureInto alone, under its hold",
 	{"internal/backup/verify_db.go", "openSnapshotReader"}:               "a snapshot's database, read-only and immutable: a copy, never the live database",
@@ -37,7 +37,7 @@ var sqlOpenSites = map[sqlOpenSite]string{
 // the hold and the open are in different functions, so the order is checked
 // where the hold is taken, and the chain to the open apart).
 var admissionOrder = map[sqlOpenSite][]string{
-	{"internal/manifest/store.go", "OpenStoreAdmitted"}:             {"holdStoreShared", "CheckRestoreJournal", "symlinkAtStore", "Precreate", "lockLadder", "openStoreDB"},
+	{"internal/manifest/store.go", "openStore"}:                     {"holdStoreShared", "CheckRestoreJournal", "symlinkAtStore", "Precreate", "lockLadder", "openStoreDB"},
 	{"internal/manifest/migration_pending.go", "PendingMigrations"}: {"holdStoreShared", "CheckRestoreJournal", "Open"},
 	{"internal/backup/backup.go", "captureInto"}:                    {"holdLiveStore", "completeCapturedPlayerSeal", "MkdirAll", "createUniqueSnapshotDir", "vacuumInto"},
 	{"internal/backup/restore_store.go", "holdLiveStore"}:           {"HoldLiveStore", "CheckRestoreJournal"},
@@ -46,7 +46,8 @@ var admissionOrder = map[sqlOpenSite][]string{
 // The only production callers each opener of the live database may have:
 // the chain from the admission function to the sql.Open.
 var allowedCallers = map[string][]string{
-	"openStoreDB":        {"OpenStoreAdmitted"},
+	"openStoreDB":        {"openStore"},
+	"openStore":          {"OpenStoreAdmitted", "OpenStoreWithClockForTest"},
 	"vacuumIntoWithHook": {"vacuumInto"},
 	"vacuumInto":         {"captureInto"},
 }
