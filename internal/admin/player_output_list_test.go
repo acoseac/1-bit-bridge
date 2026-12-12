@@ -570,14 +570,14 @@ func TestAHeldFingerReadsTheRailWhereItsJumpFoundIt(t *testing.T) { listScenario
 // row shorter than the window, a finger down on Z keeps the jump's height once
 // its rows land, the rail where the jump found it, so a move where it went
 // down asks for nothing (not E); the lift lets the height go, and a lift before
-// a letter's rows land leaves it until they do; the pin aligns the rows to the
-// list's start, and that goes with it. With Z's one row standing, the rail
-// 87px lower, a finger down on E, whose rows are taller than the window, keeps
-// the list's height fixed as they land, its overflow clipped, so the rail
-// stays where the jump found it and a move where the finger went down asks for
-// nothing (not Z); a key's jump to Z while a finger holds M keeps the height
-// until that finger lifts; a filter's commit lets a landed jump's height go at
-// once, and keeps one whose rows are to come.
+// a letter's rows land leaves it until they do, when all of it goes, the rail
+// back up; the pin aligns the rows to the list's start, and that goes with it.
+// With Z's one row standing, the rail 87px lower, a finger down on E, whose
+// rows are taller than the window, keeps the height fixed as they land, its
+// overflow clipped, so the rail stays where the jump found it and a move where
+// the finger went down asks for nothing (not Z); a key's jump to Z while a
+// finger holds M keeps the height until that finger lifts; a filter's commit
+// lets all of a landed jump's pin go, and keeps one whose rows are to come.
 func TestAHeldFingerKeepsTheJumpsHeightUntilItsLift(t *testing.T) { listScenario(t, 12) }
 
 // TestAScrubWritesItsPlaceOnceAtItsLift: a drag across every live letter,

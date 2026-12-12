@@ -10,7 +10,8 @@
 // window's scroll, clamped to the document's height, its scroll events
 // delivered as settle() runs; each list row's box from its index (a column
 // count and a row height the case sets, the list's top, less the scroll),
-// the list's height its rows' or its min-height, the greater, and an
+// the list's height its rows' capped by its max-height, then raised to its
+// min-height, and an
 // element's box where a case lays one out (its `box`); the pinned edge the
 // list's rows carry as their scroll-margin-top; a pointer's capture recorded
 // on the element that takes it (its `captures`); an
@@ -2087,8 +2088,8 @@ S.TestAHeldFingerKeepsTheJumpsHeightUntilItsLift = async () => {
   const atLift = pin();
   releaseM();
   await settle();
-  check("(d) a lift before M's rows land: the height kept until they land, then let go",
-    !!atLift && titleOf(rows()[0]).startsWith("M") && !pin(), [atLift, titleOf(rows()[0]), pin()]);
+  check("(d) a lift before M's rows land: the height kept until they land, then the whole pin let go, the rail back up",
+    !!atLift && titleOf(rows()[0]).startsWith("M") && !PIN.some(css) && lower() === 0, [atLift, titleOf(rows()[0]), ...PIN.map(css), lower()]);
   check("(g) the pin aligns the list's rows to its start while it holds, and that goes with it", aligned === "start" && !css("alignContent"), [aligned, css("alignContent")]);
   // A finger down on E while Z's one row stands, the rail 87px lower; E's rows are taller than the window.
   touch(Z, "pointerdown", 5, point);
@@ -2127,13 +2128,16 @@ S.TestAHeldFingerKeepsTheJumpsHeightUntilItsLift = async () => {
     const release = hold("/api/player/albums");
     await type(field(), words);
     await advance(400);
-    return { list, release, pinned: list.style.minHeight };
+    return { list, release, pinned: list.style.minHeight, styles: PIN.map((k) => list.style[k] || "") };
   };
+  const fromZ = log.length;
   touch(Z, "pointerdown", 3);
   await settle();
+  const zAsked = offsetsAsked(fromZ).includes(firstAt("Z")), zPin = pin();
   let c = await commit("Album");
-  check("(e) a filter committed once Z's rows are in, the finger still down: the old list's height its own again at the commit",
-    holds.size === 0 && titleOf(c.list.children[0]).startsWith("Z") && !c.pinned, [holds.size, titleOf(c.list.children[0]), c.pinned]);
+  check("(e) a filter committed once the finger's jump to Z is asked, pinned and its rows in, the finger still down: the old list's whole pin let go at the commit",
+    holds.size === 0 && titleOf(c.list.children[0]).startsWith("Z") && !c.pinned && zAsked && !!zPin && !c.styles.some(Boolean),
+    [holds.size, titleOf(c.list.children[0]), zAsked, zPin, ...c.styles]);
   c.release();
   await settle();
   const releaseM2 = hold("/api/player/albums", (q) => q.get("offset") === String(firstAt("M")));
