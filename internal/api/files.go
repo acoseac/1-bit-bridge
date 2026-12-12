@@ -703,11 +703,11 @@ func (s *Server) serveVariant(w http.ResponseWriter, r *http.Request, sourcePath
 // components are safe, for different reasons: `dir` is the resolver's
 // own output — `Resolve` rejects NUL bytes, rejects any `..` on the RAW
 // segments BEFORE `path.Clean` canonicalizes, joins against the trusted
-// root, and prefix-checks the absolute result — a barrier CodeQL's taint
-// analysis cannot model; and `ri.Name()` is not client-supplied at all,
-// it is a bare basename from `os.File.Readdir` on that already-validated
-// directory. Don't contort this into a lexical re-check to appease the
-// scanner — the caller already `os.Open`s the same `dir`.
+// root, and prefix-checks the absolute result, returned from `resolveParts` on
+// that check's true branch, a guard the scanner models; and `ri.Name()` is not
+// client-supplied at all, it is a bare basename from `os.File.Readdir` on that
+// already-validated directory. Don't contort this into a lexical re-check to
+// appease the scanner — the caller already `os.Open`s the same `dir`.
 func listEntryInfo(dir string, ri os.FileInfo) os.FileInfo {
 	return resolveEntryInfo(ri, func() (os.FileInfo, error) {
 		return os.Stat(filepath.Join(dir, ri.Name()))

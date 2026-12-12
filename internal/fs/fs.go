@@ -323,11 +323,17 @@ func (r *Resolver) resolveParts(clientPath string) (root, suffix, abs string, er
 	if err != nil {
 		return "", "", "", err
 	}
+	// The root itself returns the configured root, ri.abs, and every other
+	// answer leaves on the prefix check's true branch, the form the code
+	// scanner recognises: don't fold the two back into one condition.
+	if absAbs == ri.abs {
+		return root, suffix, ri.abs, nil
+	}
 	// ri.prefix's TrimSuffix handles the filesystem-root case (rootAbs ==
 	// "/" on Unix or "C:\" on Windows): without it the prefix would be
 	// "//" / "C:\\" and never match, 400-ing every request against a
 	// root-mounted library (Docker mount directly to /).
-	if absAbs != ri.abs && !strings.HasPrefix(absAbs, ri.prefix) {
+	if !strings.HasPrefix(absAbs, ri.prefix) {
 		return "", "", "", ErrBadPath
 	}
 	return root, suffix, absAbs, nil

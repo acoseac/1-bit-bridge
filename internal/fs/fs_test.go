@@ -89,6 +89,50 @@ func TestResolveRejectsDotDot(t *testing.T) {
 	}
 }
 
+// TestResolveAdmitsANameThatBeginsWithTwoDots: a name that begins with or
+// holds two dots is a name, never a step up, so Resolve and ResolveChecked
+// admit it below a root, root / included, and the root itself resolves to
+// the root as the resolver holds it. resolveParts' containment check is two
+// statements, the root case first; this pins what they admit.
+func TestResolveAdmitsANameThatBeginsWithTwoDots(t *testing.T) {
+	root := t.TempDir()
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{"..foo/x.flac", "a/..b.flac", "x..y/z.flac"}
+	for _, p := range paths {
+		abs := filepath.Join(root, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(abs, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := New([]string{root})
+	for _, p := range paths {
+		want := filepath.Join(root, filepath.FromSlash(p))
+		if got, err := r.Resolve(p); got != want || err != nil {
+			t.Errorf("Resolve(%q) = %q, %v; want %q, nil", p, got, err, want)
+		}
+		got, info, err := r.ResolveChecked(p)
+		if got != want || err != nil || info == nil || !info.Mode().IsRegular() {
+			t.Errorf("ResolveChecked(%q) = %q, %v, %v; want %q, a regular file, nil", p, got, info, err, want)
+		}
+	}
+	for _, p := range []string{"", "/"} {
+		if got, err := r.Resolve(p); got != rootAbs || err != nil {
+			t.Errorf("Resolve(%q) = %q, %v; want the root %q, nil", p, got, err, rootAbs)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		if got, err := New([]string{"/"}).Resolve("..etc/x"); got != "/..etc/x" || err != nil {
+			t.Errorf(`Resolve("..etc/x") under root / = %q, %v; want "/..etc/x", nil`, got, err)
+		}
+	}
+}
+
 func TestResolveRejectsAbsolutePaths(t *testing.T) {
 	// "/etc/passwd" after cleaning + trimming leading "/" becomes
 	// "etc/passwd" which would resolve *inside* the root — an attacker
