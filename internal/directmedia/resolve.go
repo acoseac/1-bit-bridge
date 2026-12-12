@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -94,6 +95,13 @@ func (r *Resolver) Resolve(ctx context.Context, a Ask) Resolution {
 		// JSON would send another name (§2.4): the signer cannot take it.
 		return Resolution{Outcome: OutcomeInvalidPath}
 	}
+	// mountPath's prefix check, repeated on the value the stat below reads:
+	// an input check the code scanner recognises. Where rel is set it refuses
+	// nothing, a.Path being a clean absolute path.
+	path := a.Path
+	if !strings.HasPrefix(path, mountPrefix(st.LibraryRoot)) {
+		return Resolution{Outcome: OutcomeUnavailable}
+	}
 	body, _ := json.Marshal(mintRequest{Path: rel, Stat: mintStat{Size: a.Size, MTimeNs: a.MTimeNs}})
 	header := http.Header{}
 	if a.RequestID != "" {
@@ -115,7 +123,7 @@ func (r *Resolver) Resolve(ctx context.Context, a Ask) Resolution {
 		pkgLog.Log(ctx, level, "direct media: the signer refused a mint", "status", ans.Status, "code", knownCode(ans.Code))
 		return out
 	}
-	fi, serr := os.Stat(a.Path)
+	fi, serr := os.Stat(path)
 	m, check := decodeMint(ans.Body, a.Size, r.host, r.g.cfg.Now())
 	switch {
 	case check != "":

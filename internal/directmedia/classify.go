@@ -308,7 +308,7 @@ func mountPath(abs, libraryRoot string, cannotRun []string) (string, bool) {
 		return "", true
 	}
 	root := filepath.Clean(libraryRoot)
-	prefix := strings.TrimSuffix(root, string(filepath.Separator)) + string(filepath.Separator)
+	prefix := mountPrefix(libraryRoot)
 	p := filepath.Clean(abs)
 	if p == root {
 		return "", true
@@ -317,6 +317,12 @@ func mountPath(abs, libraryRoot string, cannotRun []string) (string, bool) {
 		return "", false
 	}
 	return filepath.ToSlash(p[len(prefix):]), true
+}
+
+// mountPrefix is what every path below the mount starts with: libraryRoot
+// cleaned, then one separator (the filesystem root's own kept single).
+func mountPrefix(libraryRoot string) string {
+	return strings.TrimSuffix(filepath.Clean(libraryRoot), string(filepath.Separator)) + string(filepath.Separator)
 }
 
 // rollbackAbove reports whether a rollback fact stands at a version above
