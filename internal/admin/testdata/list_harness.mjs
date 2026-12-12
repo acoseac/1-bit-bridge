@@ -2228,6 +2228,83 @@ S.TestAScrubWritesItsPlaceOnceAtItsLift = async () => {
   check("a lift after the list's route moved on writes nothing", H.replaces === w && location.pathname.startsWith("/album/"), [H.replaces - w, location.pathname]);
 };
 
+S.TestALiftCompletesTheJumpItsHoldCutShort = async () => {
+  const { rail } = await shortWindow({ albums: 100 });
+  layout.tail = 0; // no room below the list, so the held height can stop a jump's scroll short of the edge
+  const place = () => here().state.place, triple = () => [rectOf(rows()[0]).top, place().anchor, place().delta];
+  const at = (n) => ({ clientX: n.box().left + 10, clientY: n.box().top + 9 });
+  const touch = async (n, type, id, o) => { n.fire(type, { pointerType: "touch", pointerId: id, isPrimary: true, ...o }); await settle(); };
+  const down = (k, id) => touch(railEntry(k), "pointerdown", id, at(railEntry(k))), lift = (id) => touch(rail, "pointerup", id);
+  const key = async (k) => { railEntry(k).fire("click", { detail: 0 }); await settle(); };
+  const heldFor = (k) => hold("/api/player/albums", (q) => q.get("offset") === String(firstAt(k)));
+  const free = async (...releases) => { for (const r of releases) r(); await settle(); };
+  const toZ = async () => { await down("Z", 9); await lift(9); }; // Z's one row then stands, the window at 280, as far as it goes
+  await toZ();
+  const grew = [];
+  let n = codeScrolls.length, releaseM = heldFor("M");
+  await down("M", 1);
+  await lift(1);
+  grew.push(codeScrolls.length - n);
+  await free(releaseM);
+  grew.push(codeScrolls.length - n);
+  n = codeScrolls.length;
+  releaseM = heldFor("M");
+  await down("M", 2);
+  const releaseZ = heldFor("Z");
+  await touch(rail, "pointermove", 2, at(railEntry("Z")));
+  await lift(2);
+  grew.push(codeScrolls.length - n);
+  await free(releaseM, releaseZ);
+  grew.push(codeScrolls.length - n);
+  check("(m3) a lift before its jump's rows land scrolls nothing, and their landing scrolls once", same(grew, [0, 1, 0, 1]), grew);
+  await toZ();
+  const releaseE = heldFor("E");
+  await down("E", 3);
+  await free(releaseE);
+  await lift(3);
+  check("(m1) a finger's jump to E whose rows land under the held height, its scroll stopped 55px short: the lift completes it and writes that place",
+    same(triple(), [65, 16, 0]), triple());
+  await down("M", 4);
+  n = codeScrolls.length;
+  await lift(4);
+  check("(m2) then a finger's jump to M, whose rows are taller than the window and stand at the edge: its lift scrolls nothing",
+    titleOf(rows()[0]).startsWith("M") && Math.ceil(rows().length / layout.cols) * layout.rowH > layout.innerHeight && rectOf(rows()[0]).top === 65 && codeScrolls.length === n,
+    [titleOf(rows()[0]), rows().length, rectOf(rows()[0]).top, codeScrolls.length - n]);
+  await toZ();
+  await down("M", 5);
+  await key("E");
+  await lift(5);
+  check("(m5) a key's jump to E while a finger holds M, cut short as it lands: the finger's lift completes it and writes that place", same(triple(), [65, 16, 0]), triple());
+  await toZ();
+  await down("M", 6);
+  await key("E");
+  scrollTo(win.scrollY - 100); // the reader's own scroll up, which is no code scroll
+  await settle();
+  const y = win.scrollY;
+  n = codeScrolls.length;
+  await lift(6);
+  check("(m6) the same, the reader scrolling up after E's landing: the lift leaves the window where the reader put it",
+    win.scrollY === y && codeScrolls.length === n, [win.scrollY - y, codeScrolls.length - n]);
+  await toZ();
+  scrollTo(100);
+  await settle();
+  await advance(500); // the reader's own write
+  let w = H.replaces;
+  const releaseE2 = heldFor("E");
+  await down("E", 7);
+  await free(releaseE2); // E's landing moves the window from 100 to 280, under the held height
+  await advance(500);
+  const during = H.replaces - w, dDuring = place().delta;
+  w = H.replaces;
+  await lift(7);
+  const atLift = H.replaces - w;
+  w = H.replaces;
+  await advance(500);
+  const got = [during, dDuring, atLift, H.replaces - w, ...triple()];
+  check("(m7) the scroll writer writes E's cut-short landing while the finger holds; the lift completes the jump and writes it, and the writer then writes the completed place",
+    same(got, [1, 55, 1, 1, 65, 16, 0]), got);
+};
+
 S.TestAFrameQueuedBeforeABoostAppendsNothing = async () => {
   if (!boostScript) {
     check("app.js's boost router is given", false, "no boost script");

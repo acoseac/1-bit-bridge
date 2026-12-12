@@ -589,6 +589,14 @@ func TestAHeldFingerKeepsTheJumpsHeightUntilItsLift(t *testing.T) { listScenario
 // has moved on writes nothing.
 func TestAScrubWritesItsPlaceOnceAtItsLift(t *testing.T) { listScenario(t, 8) }
 
+// TestALiftCompletesTheJumpItsHoldCutShort: over a hundred albums in a window
+// 320px tall with nothing below the list, a jump whose scroll the held height
+// stopped short of the edge, a finger's or a key's while one holds, is
+// completed at the lift, which writes its place, as the scroll writer does
+// after it; a lift before the rows land, one after the reader has scrolled
+// since, and one past a jump that reached the edge scroll nothing.
+func TestALiftCompletesTheJumpItsHoldCutShort(t *testing.T) { listScenario(t, 6) }
+
 // TestAFrameQueuedBeforeABoostAppendsNothing: through app.js's own boost
 // router, a jump's frame holding the rest of its page and an operator page
 // replacing the list before it runs: let go after, the frame appends nothing
