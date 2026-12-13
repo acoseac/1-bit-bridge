@@ -1415,13 +1415,13 @@ func startBackendScenario(t *testing.T, q *qualifyBox, args []string, overrides 
 	return s
 }
 
-// TestABoundedDrainReportsAHeldRunAtItsBound pins drainLoopOnCleanupWithin,
-// which joins startBackendScenario's run (B1352 round 3): a run its cancel
-// does not end is reported once, through the reporter given, as the bound
-// passes, and the cleanup returns then; one its cancel ends is joined and not
-// reported. The held run's own watchdog lets it go 5 s on, so a drain that
-// waits past its bound fails the assertions below rather than hanging.
-func TestABoundedDrainReportsAHeldRunAtItsBound(t *testing.T) {
+// TestNativeIntegrationBoundedDrainReportsAHeldRunAtItsBound pins
+// drainLoopOnCleanupWithin, startBackendScenario's join (B1352 round 3): a run
+// its cancel does not end is reported once as the bound passes and the cleanup
+// returns then; one its cancel ends is joined, not reported. A watchdog frees
+// the held run 5 s on, so a drain past its bound fails, never hangs. In CI only
+// the integration step builds this file, and its -run is this name's prefix.
+func TestNativeIntegrationBoundedDrainReportsAHeldRunAtItsBound(t *testing.T) {
 	const bound, heldFor = 100 * time.Millisecond, 5 * time.Second
 	for _, held := range []bool{true, false} {
 		t.Run(map[bool]string{true: "held", false: "ended"}[held], func(t *testing.T) {
