@@ -79,9 +79,10 @@ func (c *cancelledAtTarget) ReadAt(p []byte, off int64) (int, error) {
 // TestACancelledPositionKeepsNoDecoder pins the decoder's lifetime in a play
 // at a position refused for its cancellation (B1342): a real open of a 4 s
 // WAV at 2 s, its context ended in the read of its target's frames, is
-// refused so, positions nothing, opens nothing again and has closed and let
-// go of its decoder as it returns; its content stays the teardown's, which
-// closes it once.
+// refused so, positions nothing, opens nothing again and holds no decoder as
+// it returns (that the refusal closes it, once, is
+// TestEachCancelledPositionsRefusalClosesItsDecoderOnce's count); its content
+// stays the teardown's, which closes it once.
 func TestACancelledPositionKeepsNoDecoder(t *testing.T) {
 	// 4 s of silent stereo 16-bit frames at 44.1 kHz: 705,600 bytes of data.
 	w := append([]byte("RIFF\x64\xc4\x0a\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x02\x00\x44\xac\x00\x00\x10\xb1\x02\x00\x04\x00\x10\x00data\x40\xc4\x0a\x00"), make([]byte, 4*44100*4)...)
@@ -104,7 +105,7 @@ func TestACancelledPositionKeepsNoDecoder(t *testing.T) {
 			c.ended.Load(), c.probes.Load(), o.from, o.fromErr, o.first != nil)
 	}
 	if o.dec != nil {
-		t.Error("the refused open still holds its decoder; want it closed and let go")
+		t.Error("the refused open still holds its decoder; want it let go")
 	}
 	if o.content.Closer != &c.closer || c.closer.n != 0 {
 		t.Errorf("its content held %v, closed %d times; want held for the teardown, unclosed", o.content.Closer == &c.closer, c.closer.n)
