@@ -124,6 +124,14 @@ type Seams struct {
 	// the OpenHome surface's Stop under the DSD check's hold, on a clock that
 	// does not move, which the check's exit alone answers).
 	Clock Clock
+	// BeforeReply sees each command's reply as the owner sends it, once the
+	// step that decided it has published its snapshot and before the reply
+	// reaches the command's caller: the command's operation and the reply's
+	// error, nil for a success. It runs on the owner's goroutine, so while it
+	// blocks the owner and every reply after it wait, and a test that holds it
+	// lets it go before the engine stops; it changes nothing of the reply
+	// (B1352: the native harness's tests hold a reply as a stop comes).
+	BeforeReply func(op string, err error)
 }
 
 // seams is what the tests replace on one engine: the clock, the file
@@ -151,6 +159,8 @@ type seams struct {
 	// newest revision it has seen.
 	replying    func(op string, r reply, s *Snapshot)
 	writerWaits func(seen uint64)
+	// beforeReply is Seams.BeforeReply, after replying.
+	beforeReply func(op string, err error)
 	// checkWaits sees EnterCheck's caller at each turn of its wait for the
 	// owner's answer (awaitGrant), on the caller's goroutine, before it
 	// selects, so a test can make two of the wait's arms ready together.
@@ -267,6 +277,9 @@ func New(cfg Config) (*Engine, error) {
 	sm := cfg.seams
 	if s := cfg.Seams; s != nil && s.Clock != nil {
 		sm.clock = s.Clock
+	}
+	if s := cfg.Seams; s != nil {
+		sm.beforeReply = s.BeforeReply
 	}
 	if sm.clock == nil {
 		sm.clock = realClock{}
@@ -1087,6 +1100,9 @@ func (e *Engine) sendReplies() {
 	for _, a := range e.o.outbox {
 		if e.sm.replying != nil {
 			e.sm.replying(a.c.op.String(), a.r, e.snap.Load())
+		}
+		if e.sm.beforeReply != nil {
+			e.sm.beforeReply(a.c.op.String(), a.r.err)
 		}
 		a.c.reply <- a.r
 	}

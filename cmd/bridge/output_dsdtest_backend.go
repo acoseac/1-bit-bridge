@@ -154,6 +154,10 @@ func transitionPlans(t *approvedTransition) playback.TransitionPlans {
 }
 
 func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSDTestEnv, ep alsapcm.Endpoint, check func(alsapcm.NodeInfo) error, fixtures map[string]qualification.Fixture, console *nativeConsole, out io.Writer, report *nativeReport, approved *approvedTransition) (result error) {
+	if returned := env.player.lifecycleReturned; returned != nil {
+		// Deferred first, so it runs last: once the engine's teardown has run.
+		defer func() { returned(result) }()
+	}
 	keys := console.keys
 	evidence := &lifecycleEvidence{tuple: report.Tuple, entries: map[engine.OccurrenceID]int{}, lengths: map[engine.OccurrenceID]int64{}, complete: make([]bool, len(o.list)), actions: map[string]bool{}}
 	// A DoP lifecycle's candidate plays under dsdMode dop, which plays DoP
@@ -200,7 +204,7 @@ func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSD
 	if err != nil {
 		return err
 	}
-	eng, err := engine.New(engine.Config{Backend: lifecycleBackend{b, evidence}, PlayerUUID: "0f8fad5b-d9cb-469f-a165-70867728950e", DataDir: state, QueuePath: filepath.Join(state, "queue.json"), DSD: authorization.Mode})
+	eng, err := engine.New(engine.Config{Backend: lifecycleBackend{b, evidence}, PlayerUUID: "0f8fad5b-d9cb-469f-a165-70867728950e", DataDir: state, QueuePath: filepath.Join(state, "queue.json"), DSD: authorization.Mode, Seams: env.player.engine})
 	if err != nil {
 		return err
 	}
@@ -218,18 +222,32 @@ func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSD
 		}
 		result = errors.Join(result, b.Wait(bound))
 	}()
+	// command runs one of the lifecycle's engine commands and tells the test
+	// its operation and raw result as its call returns (commandReturned).
+	command := func(op string, call func(context.Context, ...engine.Cond) error) error {
+		err := call(ctx)
+		if f := env.player.commandReturned; f != nil {
+			f(op, err)
+		}
+		return err
+	}
 	var after uint32
 	for i := range files {
 		ref, _ := engine.NewReference(fmt.Sprintf("file:%d", i+1))
-		after, err = eng.InsertAfter(ctx, after, ref, nil)
+		err = command("insert", func(c context.Context, _ ...engine.Cond) (e error) {
+			after, e = eng.InsertAfter(c, after, ref, nil)
+			return e
+		})
 		if err != nil {
 			return err
 		}
 	}
-	if err = eng.ReportOutput(ctx, engine.OutputReport{Generation: 1, Available: true}); err != nil {
+	if err = command("report output", func(c context.Context, _ ...engine.Cond) error {
+		return eng.ReportOutput(c, engine.OutputReport{Generation: 1, Available: true})
+	}); err != nil {
 		return err
 	}
-	if err = eng.Play(ctx); err != nil {
+	if err = command("play", eng.Play); err != nil {
 		return err
 	}
 	if approved != nil {
@@ -272,21 +290,21 @@ func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSD
 			running := snap.State() == engine.Playing || snap.State() == engine.Paused
 			switch key {
 			case 'x':
-				e = eng.Stop(ctx)
+				e = command("stop", eng.Stop)
 				action = "stop"
 			case ' ':
 				if snap.State() != engine.Playing {
-					e = eng.Play(ctx)
+					e = command("play", eng.Play)
 					action = "resume"
 				} else {
-					e = eng.Pause(ctx)
+					e = command("pause", eng.Pause)
 					action = "pause"
 				}
 			case 'n':
-				e = eng.Next(ctx)
+				e = command("next", eng.Next)
 				action = "next"
 			case 'p':
-				e = eng.Previous(ctx)
+				e = command("previous", eng.Previous)
 				action = "previous"
 			}
 			if e != nil {

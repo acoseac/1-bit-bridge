@@ -11,6 +11,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/alsactl"
 	"github.com/acoseac/1-bit-bridge/internal/alsapcm"
 	"github.com/acoseac/1-bit-bridge/internal/player/binding"
+	"github.com/acoseac/1-bit-bridge/internal/player/engine"
 	"github.com/acoseac/1-bit-bridge/internal/player/format"
 	"github.com/acoseac/1-bit-bridge/internal/player/playback"
 	"github.com/acoseac/1-bit-bridge/internal/player/qualification"
@@ -91,6 +92,13 @@ type nativePlayerSeams struct {
 	// told each cause the run is cancelled with, once its cancel has returned.
 	backend *playback.Seams
 	stopped func(cause error)
+	// engine, when set, is the lifecycle engine's test seams; commandReturned
+	// is told each lifecycle engine command's operation and raw result as its
+	// call returns; lifecycleReturned, the lifecycle's result once its
+	// teardown has run, before the run's own cleanup reads it.
+	engine            *engine.Seams
+	commandReturned   func(op string, err error)
+	lifecycleReturned func(error)
 }
 
 // errNativeRunEnded marks an admission refused because the run had ended.
