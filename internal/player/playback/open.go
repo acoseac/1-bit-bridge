@@ -290,11 +290,11 @@ func (b *Backend) open(ctx context.Context, o *occ) {
 }
 
 // refusePositioned refuses o, a play at a position that read nothing at its
-// frame or, its context live, at frame 0 (open), err the last read's, as a
-// play from its start is refused, but that a context ended by its first look
-// takes the place of a nil or EOF error. Refused for the cancellation, o's
-// decoder, the opener's alone (readAtZero's where it opened one), is closed
-// there and let go (B1342), its content left to the teardown.
+// frame or, its context live, at frame 0 (open), err the last seek's or
+// read's, as a play from its start is refused, but that a context ended by
+// its first look takes the place of a nil or EOF error. Refused for the
+// cancellation, o's decoder, the opener's alone (readAtZero's where it opened
+// one), is closed there and let go (B1342), its content left to the teardown.
 func refusePositioned(ctx context.Context, o *occ, err error) {
 	if ctx.Err() != nil && (err == nil || errors.Is(err, io.EOF)) {
 		err = ctx.Err() // the cancellation's refusal, below
