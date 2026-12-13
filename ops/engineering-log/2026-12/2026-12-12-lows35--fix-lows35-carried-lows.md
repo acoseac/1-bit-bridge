@@ -56,9 +56,10 @@ the exit read where no state was recorded, and B1347 item 4's carry miscounted, 
    code, and a case requires the literal `Wait: exit status 2` (`cmd/bridge/fingerprint_fpcalc_warmup_test.go:273-275`).
    The write's error reaches the failure from elsewhere: the stand-in prints it to its stderr before it returns 3
    (`fingerprint_fpcalc_timeout_test.go:673-675`), and on every failure of a started stand-in (`:474-476`) `run` appends
-   its stderr through `warmStderr`, its first 2 KiB, trimmed (`:629-641`). The B1345 record restates the clause without
-   either point (`ops/engineering-log/2026-12/2026-12-11-b1345--fix-b1345-fpcalc-warmup-lows.md:43-47`), recording what
-   its own commit wrote.
+   through `warmStderr` the stand-in's stderr when nonempty after trimming, taking at most the first 2 KiB of the
+   trimmed text and appending an ellipsis if truncated (`:629-641`). The B1345 record restates the clause without either
+   point (`ops/engineering-log/2026-12/2026-12-11-b1345--fix-b1345-fpcalc-warmup-lows.md:43-47`), recording what its own
+   commit wrote.
 2. Holds, and is wider than carried. The B1345 record says "no row had a Run error and no banner" (`:12`), beside its
    true clause that the precheck's exit 0 without the banner dropped Run's error. At `12b5632f` the precheck table had
    B1335's seven rows (the B1335 record, `:33`), three of them with a Run error and no banner (answer C below), now at
@@ -140,10 +141,12 @@ answer beside no exit code or beside an exit 0 when Wait returned an error" now 
 records, or, where no state was recorded, Wait's answer read as an exit (`warmExitCode`), with Wait's answer beside no
 exit code or beside an exit 0 when Wait returned an error, and the stand-in's own exit 3 said only as a marker it could
 not write, without its code, the write's error being in the stand-in's stderr, which the failure quotes, as every
-failure of a started stand-in quotes its stderr (its first 2 KiB, trimmed)". Both additions sit under "otherwise", the
-branches that say the exit through `warmExited`; the line claims nothing of Wait's answer and exit 3 in the kill
-branches, which print Wait's answer whatever the code. Every other byte is as it was, and the line still has no long
-form: 1395 bytes, where it was 1063; the B1345 record's "(892 bytes, now 1063)" is B1345's account of its own commit and
+failure of a started stand-in quotes its stderr (its first 2 KiB, trimmed)" (LOWS37 corrected that clause: the failure
+quotes stderr when nonempty after trimming, taking at most the first 2 KiB of the trimmed text and appending an ellipsis
+if truncated). Both additions sit under "otherwise", the branches that say the exit through `warmExited`; the line
+claims nothing of Wait's answer and exit 3 in the kill branches, which print Wait's answer whatever the code. Every
+other byte is as it was, and the line still has no long form: 1395 bytes, where it was 1063; the B1345 record's "(892
+bytes, now 1063)" is B1345's account of its own commit and
 stays. Before the commit each clause was checked again against `run` (`fingerprint_fpcalc_timeout_test.go:440-444`,
 `:456-477`, the kill branches included), `warmExitCode` (`:586-601`), `warmExited` (`:603-627`), `warmStderr`
 (`:629-641`), `runFpcalcWarmUp` (`:667-676`) and the kill-nil case's literal
