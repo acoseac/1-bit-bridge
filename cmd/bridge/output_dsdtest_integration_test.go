@@ -2697,3 +2697,136 @@ func TestNativeIntegrationRefusedEntryShutdownAnswerFirst(t *testing.T) {
 	w.requirePCMCleanup(t, s.k, 0, 0)
 	w.requireOutcome(t, s, q, code, stopOutcome{first: true, closed: shutdownAnswerWant})
 }
+
+// lifecycleFaultWords is what the lifecycle's loop returns once a snapshot it
+// reads holds a fault or a skip.
+const lifecycleFaultWords = "backend lifecycle fault or refusal"
+
+// heldPause is Cp's lifecycle played until file:1 is heard, a pause then held
+// before its handoff with the engine's done kept (BeforeHandoff), the pause's
+// replies and Pause sink calls counted, and the lifecycle engine kept (built)
+// for a bounded read (B1352 round 4).
+type heldPause struct {
+	q              *qualifyBox
+	w              *stopWitness
+	s              *backendScenario
+	handoff        *parkGate
+	done           <-chan struct{}
+	eng            *engine.Engine
+	replies, calls atomic.Int32
+}
+
+func startHeldPause(t *testing.T) *heldPause {
+	t.Helper()
+	h := &heldPause{q: newQualifyBox(t), w: newStopWitness(), handoff: newParkGate()}
+	args := dopLifecycle(h.q, h.q.dopTuple(), false, "pcm176", "pcm44", "dsda")
+	h.q.env.player.backend = &playback.Seams{SinkCall: func(ctx context.Context) func(error) {
+		if engine.PauseOrigin(ctx) != 0 {
+			h.calls.Add(1)
+		}
+		return nil
+	}}
+	built := make(chan *engine.Engine, 1)
+	h.s = startBackendScenario(t, h.q, args, h.w.install(t, h.q), func(*backendScenario) {
+		t.Cleanup(h.handoff.release)
+		sm := h.q.env.player.engine
+		before := sm.BeforeReply
+		sm.BeforeHandoff = func(op string, done <-chan struct{}) {
+			if op == "pause" {
+				h.handoff.pass(func() { h.done = done })
+			}
+		}
+		sm.BeforeReply = func(op string, err error) {
+			if op == "pause" {
+				h.replies.Add(1)
+			}
+			before(op, err)
+		}
+		h.q.env.player.built = func(e *engine.Engine) { built <- e }
+	})
+	select {
+	case h.eng = <-built:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the lifecycle engine was not built within 30 s: %q", h.s.errout.String())
+	}
+	h.s.playUntil(t, "the first fixture heard", heardAs("file:1", engine.Playing))
+	h.w.armCommand("pause")
+	h.handoff.armed.Store(true)
+	h.s.send(t, ' ')
+	h.s.within(t, "the pause held before its handoff", h.handoff.parked)
+	return h
+}
+
+// stop sends s, awaits the stopped hook's stop and the engine's end, lets the
+// held pause go and answers the run's exit code, requiring that the owner
+// never replied to the pause nor asked a sink to pause.
+func (h *heldPause) stop(t *testing.T) int {
+	t.Helper()
+	h.s.send(t, 's')
+	awaitStep(t, "the stopped hook's stop", h.w.stopped)
+	awaitStep(t, "the engine's end", h.done)
+	h.handoff.release()
+	code := h.s.result(t)
+	if r, c := h.replies.Load(), h.calls.Load(); r != 0 || c != 0 {
+		t.Errorf("the held pause had %d replies and %d Pause sink calls, want none", r, c)
+	}
+	return code
+}
+
+// TestNativeIntegrationCommandHeldPastTheShutdownIsNotAdmitted: a pause held
+// before its handoff while s ends its context and the engine (B1352 round 4)
+// never reached the owner, and the stop it returns past is clean.
+func TestNativeIntegrationCommandHeldPastTheShutdownIsNotAdmitted(t *testing.T) {
+	h := startHeldPause(t)
+	code := h.stop(t)
+	h.w.locked(func() {
+		var e *engine.Error
+		if !errors.As(h.w.cmdGot, &e) || e.Reason != engine.ReasonClosed || e.Op != "pause" || e.Detail != "the engine has shut down" || errors.Is(h.w.cmdGot, engine.ErrShutdownAnswer) {
+			t.Fatalf("the held pause returned %v; want pause %s, the engine has shut down, unmarked", h.w.cmdGot, engine.ReasonClosed)
+		}
+	})
+	h.w.requirePCMCleanup(t, h.s.k, 1, 1)
+	h.w.requireOutcome(t, h.s, h.q, code, stopOutcome{})
+}
+
+// TestNativeIntegrationFaultBesideAHeldCommandIsReported: Ch's held pause,
+// file:1's sink underrun meanwhile and the engine stopped on that fault
+// before s (B1352 round 4). The fault is the run's, beside the pause's raw
+// return: exit 1 with the loop's words alone.
+func TestNativeIntegrationFaultBesideAHeldCommandIsReported(t *testing.T) {
+	h := startHeldPause(t)
+	s, w := h.s, h.w
+	s.k.XrunAt(s.k.View().Total + 1)
+	deadline := time.NewTimer(30 * time.Second)
+	defer deadline.Stop()
+	for {
+		changed, sn := h.eng.Changed(), h.eng.Snapshot()
+		if len(sn.Faults()) == 1 && len(sn.Skips()) == 0 && sn.State() == engine.Stopped {
+			break
+		}
+		select {
+		case <-changed:
+		case <-s.k.When(grantable):
+			s.k.Grant(20 * time.Millisecond)
+		case <-deadline.C:
+			t.Fatalf("the engine never stopped on one fault: %d faults, %d skips, %s; the DAC %+v", len(sn.Faults()), len(sn.Skips()), sn.State(), s.k.View())
+		}
+	}
+	code := h.stop(t)
+	var results, got []error
+	var cmd error
+	w.locked(func() { results, cmd = slices.Clone(w.lifecycle), w.cmdGot })
+	if len(results) == 1 {
+		got = flattenJoined(results[0])
+	}
+	e, ok := cmd.(*engine.Error)
+	if len(got) != 2 || got[0] != cmd || got[1].Error() != lifecycleFaultWords || !ok || e.Reason != engine.ReasonCancelled || e.Op != "pause" || !errors.Is(cmd, engine.ErrNotAdmitted) || !errors.Is(cmd, context.Canceled) || errors.Is(results[0], alsapcm.ErrReleaseUnconfirmed) {
+		t.Fatalf("the lifecycle returned %v, the held pause %v; want that return, not admitted, and %q, no release unconfirmed", results, cmd, lifecycleFaultWords)
+	}
+	r, _ := readScenarioReport(t, h.q)
+	if code != 1 || r.Error != lifecycleFaultWords || s.errout.String() != lifecycleFaultWords+"\n" || r.End != "stopped" || r.Contact != nil {
+		t.Errorf("the run exited %d, its report's error %q, stderr %q, End %q, contact %+v; want 1, %q and a newline, stopped and none", code, r.Error, s.errout.String(), r.End, r.Contact, lifecycleFaultWords)
+	}
+	w.requirePCMCleanup(t, s.k, 1, 1)
+	s.k.CheckClosedEach(t)
+}

@@ -790,7 +790,7 @@ jobs:
           python3 scripts/native-integration-overlay.py "$RUNNER_TEMP/native-overlay.json"
           go test -v -race -tags ts_omit_webclient,ts_omit_debugeventbus -overlay "$RUNNER_TEMP/native-overlay.json" ./cmd/bridge -run '^TestNativeIntegration' -timeout 5m -watchdog 10s | tee "$RUNNER_TEMP/native-integration.log"
           grep -q '^--- PASS: TestNativeIntegration' "$RUNNER_TEMP/native-integration.log"
-          for name in DoPProbeRequiresAcknowledgement DoPProbeEvidence DoPProductionRefusals DoPEnvelope DoPBackendLifecycle ApprovedNativeDoPNative RefusedResumeSurvivesStop QueuedRefusalSurvivesStop StartRefusalSurvivesStop CancelledReopenCloseFailure BoundedDrainReportsAHeldRunAtItsBound StartRefusalSurvivesShutdownAnswerFirst CancelledReopenShutdownAnswerFirst NextStartRefusalShutdownAnswerFirst CleanPauseShutdownAnswerFirst CleanStopShutdownAnswerFirst StartTimeoutShutdownAnswerFirst RefusedEntryShutdownAnswerFirst; do
+          for name in DoPProbeRequiresAcknowledgement DoPProbeEvidence DoPProductionRefusals DoPEnvelope DoPBackendLifecycle ApprovedNativeDoPNative RefusedResumeSurvivesStop QueuedRefusalSurvivesStop StartRefusalSurvivesStop CancelledReopenCloseFailure BoundedDrainReportsAHeldRunAtItsBound StartRefusalSurvivesShutdownAnswerFirst CancelledReopenShutdownAnswerFirst NextStartRefusalShutdownAnswerFirst CleanPauseShutdownAnswerFirst CleanStopShutdownAnswerFirst StartTimeoutShutdownAnswerFirst RefusedEntryShutdownAnswerFirst CommandHeldPastTheShutdownIsNotAdmitted FaultBesideAHeldCommandIsReported; do
             grep -q "^--- PASS: TestNativeIntegration${name} (" "$RUNNER_TEMP/native-integration.log"
           done
       - name: Native backend integration
