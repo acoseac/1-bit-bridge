@@ -132,6 +132,21 @@ type Seams struct {
 	// lets it go before the engine stops; it changes nothing of the reply
 	// (B1352: the native harness's tests hold a reply as a stop comes).
 	BeforeReply func(op string, err error)
+	// CallerCancelled sees a command's caller once its context has ended while
+	// it waited for the owner's reply, before it looks for a reply already
+	// sent: the command's operation. It runs on the caller's goroutine, so
+	// while it blocks that caller waits; a test that holds it lets it go
+	// before the engine stops; it changes nothing of the answer (B1352 round
+	// 3: the native harness's tests order a shutdown's answer before the
+	// caller's look).
+	CallerCancelled func(op string)
+	// AfterReply sees each command's reply once the owner has sent it to the
+	// command's channel, after BeforeReply: the command's operation and the
+	// reply's error, nil for a success. It runs on the owner's goroutine, so
+	// while it blocks the owner and every reply after it wait, and a test that
+	// holds it lets it go before the engine stops; it changes nothing of the
+	// reply (B1352 round 3).
+	AfterReply func(op string, err error)
 }
 
 // seams is what the tests replace on one engine: the clock, the file
@@ -161,6 +176,10 @@ type seams struct {
 	writerWaits func(seen uint64)
 	// beforeReply is Seams.BeforeReply, after replying.
 	beforeReply func(op string, err error)
+	// afterReply and callerCancelled are Seams.AfterReply and
+	// Seams.CallerCancelled.
+	afterReply      func(op string, err error)
+	callerCancelled func(op string)
 	// deciding brackets each decision a WithCommandDecision record may take,
 	// before it (after false) and once it is made (after true), whether or not
 	// c carries a record and whatever decide does: a direct answer, err the
@@ -286,6 +305,7 @@ func New(cfg Config) (*Engine, error) {
 	}
 	if s := cfg.Seams; s != nil {
 		sm.beforeReply = s.BeforeReply
+		sm.afterReply, sm.callerCancelled = s.AfterReply, s.CallerCancelled
 	}
 	if sm.clock == nil {
 		sm.clock = realClock{}
@@ -986,6 +1006,9 @@ func (e *Engine) do(c *command) reply {
 	case r := <-c.reply:
 		return r
 	case <-c.ctx.Done():
+		if e.sm.callerCancelled != nil {
+			e.sm.callerCancelled(name)
+		}
 		select {
 		case r := <-c.reply:
 			return r
@@ -1193,6 +1216,9 @@ func (e *Engine) sendReplies() {
 			e.sm.beforeReply(a.c.op.String(), a.r.err)
 		}
 		a.c.reply <- a.r
+		if e.sm.afterReply != nil {
+			e.sm.afterReply(a.c.op.String(), a.r.err)
+		}
 	}
 	clear(e.o.outbox)
 	e.o.outbox = e.o.outbox[:0]
