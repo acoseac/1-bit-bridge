@@ -324,9 +324,11 @@ func TestOnlyTheShutdownsWaiterAnswersCarryItsMarker(t *testing.T) {
 		mark := h.appliedMark()
 		pause := async(func() error { return h.eng.Pause(bg) })
 		h.waitApplied("admitted pause", mark)
-		h.shutdown()
+		h.cancel()
+		h.waitSnap("the engine closing", func(sn *Snapshot) bool { return sn.Closed() })
 		closedAnswer(t, "the play waiting for its start", h.result("the play", play), "play", shuttingDown, true, true)
 		closedAnswer(t, "the pause parked behind the starting session", h.result("the pause", pause), "pause", shuttingDown, false, false)
+		h.shutdown()
 	})
 	t.Run("callWaiterAndClosingDispatch", func(t *testing.T) {
 		h := startHarness(t)
