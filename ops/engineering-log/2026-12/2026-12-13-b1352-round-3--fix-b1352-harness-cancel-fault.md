@@ -62,7 +62,7 @@ Each was predicted in writing before it ran, at 4d19b85e on a clean tree, ahead 
 | K-17 | the drop no longer asks for the decision | Ct exits 0, nothing said |
 | K-18a | `answeredByStop` takes every `ReasonClosed` | P3, P4 and P5 answer true (`output_dsdtest_test.go:254`) |
 | K-18b | the parked answer marked (`owner.go:322`) | the engine's parked Pause (`command_decision_test.go:329`); both G-1 commands green |
-| K-19 | the bounded drain unbounded | the held leaf at its expiry assertion (`:1460`): nothing reported after 5.00 s, before the watchdog |
+| K-19 | the bounded drain unbounded | the held leaf at its expiry assertion (`:1460`): the case's own 5 s watchdog freed the held run, the unbounded drain then returned and the assertion failed, nothing reported; the outer `-watchdog` never fired |
 | K-20 | the marker branch for op `play` alone | Cn, Cp and Cs; C4s, C3s, Ct and Ck green |
 | K-21 | the final state's condition dropped | Ck exits 0, nothing said |
 | K-U | the U waiver removed | C3s/failedClose keeps [closed release] |
