@@ -463,9 +463,10 @@ func TestASwitchOutThePublisherNeverPublishedIsUnknown(t *testing.T) {
 }
 
 // TestASwitchsSeekWordIsReadOnlyWithItsPublication pins B1009's seek word with its publication (J1):
-// a replace at 200 s of a 180 s track, its handler's wait past the test's and its final publication
-// held, read by a retry of it: running with none past the retry's wait, done with seek_out_of_range
-// made while it waits; where the publisher ended before it, its own answer unknown with none.
+// a replace at 200 s of a 180 s track, its handler's wait past the test's deadline (LOWS36) and its
+// final publication held, read by a retry of it: running with none past the retry's wait, done with
+// seek_out_of_range made while it waits; where the publisher ended before it, its own answer unknown
+// with none.
 func TestASwitchsSeekWordIsReadOnlyWithItsPublication(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -482,7 +483,7 @@ func TestASwitchsSeekWordIsReadOnlyWithItsPublication(t *testing.T) {
 			if tc.atWait {
 				wait = 20 * time.Second
 			}
-			r := h.rig(t, &controlSeams{handlerWait: 20 * time.Second, publishWait: wait})
+			r := h.rig(t, &controlSeams{handlerWait: time.Duration(1<<63 - 1), publishWait: wait})
 			if tc.atWait {
 				r.c.seams.awaitPublication = func(string) { h.letGo() }
 			}
@@ -492,7 +493,11 @@ func TestASwitchsSeekWordIsReadOnlyWithItsPublication(t *testing.T) {
 			h.wait(t)
 			var a admin.PlayerAnswer
 			if tc.panics {
-				a = <-first // given once its operation has ended
+				select { // given once its operation has ended
+				case a = <-first:
+				case <-serveGiveUp(t):
+					t.Fatal("the replace never answered once the publisher ended")
+				}
 			} else {
 				a = r.c.Replace(context.Background(), rp) // the retry, the publication still held
 			}
@@ -508,7 +513,12 @@ func TestASwitchsSeekWordIsReadOnlyWithItsPublication(t *testing.T) {
 				return
 			}
 			h.letGo()
-			wantCarried(t, "the replace", <-first, admin.PlayerOpDone)
+			select {
+			case a = <-first:
+				wantCarried(t, "the replace", a, admin.PlayerOpDone)
+			case <-serveGiveUp(t):
+				t.Fatal("the replace never answered once its publication was let go")
+			}
 		})
 	}
 }

@@ -7,7 +7,7 @@ The worktree has no remote, so main is the local `main`, `b8c3b7b8` (LOWS32), wh
 
 ### A: the seek word's test (`dd9083d2`)
 - **The defect, in the test.** `TestASwitchsSeekWordIsReadOnlyWithItsPublication` called the replace synchronously with a 200 ms handler wait, and waited for the held publication only after the answer. On a slow schedule the handler's timer fires before the replace's final evaluation, and `published` answers a record not yet final at once. So "held past the read's wait" could pass with the read's clearing removed, and "made while the read waits" could fail on correct code.
-- **The rewrite.** Each case starts the replace on a goroutine with a 20 s handler wait, so the handler's timer never fires inside the case, and waits for the held final publication first.
+- **The rewrite.** Each case starts the replace on a goroutine with a 20 s handler wait, a real timer a slow run could still let fire inside the case (LOWS36 put the wait past the test's deadline), and waits for the held final publication first.
   - A retry of the same replace then reads it (the same operation and digest, which the control answers through `retried`, `published`'s read). The control also offers an Operation read; the retry was taken, as `TestAFinalRecordIsReadOnlyWithItsPublication`'s retry cases read.
   - Held past the retry's 300 ms wait, the record reads `running` with no seek word.
   - With `awaitPublication` letting the publication go and a 20 s wait, it reads `done` with `seek_out_of_range`.
