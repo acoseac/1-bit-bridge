@@ -248,7 +248,7 @@ The gate on this record's commit is in the PR's body: no record holds its own co
 
 - `internal/player/dacprofile/profiles.json:3082`, `fiio.q1markii`'s `ios:` provenance, still says that a longer name
   holding another row's token reaches that row: "a longer name that holds another row's token to that row (the live
-  matcher likewise by that row's legacy pattern)". The binary embeds that file, and this round changes none: no test,
-  row or export changed, and no pin moved.
+  matcher likewise by that row's legacy pattern)". The binary embeds that file, and this round changes none of it: its
+  rows, the export and the pin stayed the same.
 - The iOS half (B1321IOS) takes its residual-risk text from the B1340 record's "Residual risk" section as C1 left it,
   cited by that heading at LOWS35's merge commit on main, never from the old sentence.
