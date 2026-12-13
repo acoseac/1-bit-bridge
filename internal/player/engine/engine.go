@@ -161,6 +161,12 @@ type seams struct {
 	writerWaits func(seen uint64)
 	// beforeReply is Seams.BeforeReply, after replying.
 	beforeReply func(op string, err error)
+	// deciding brackets each decision a WithCommandDecision record may take,
+	// before it (after false) and once it is made (after true), whether or not
+	// c carries a record and whatever decide does: a direct answer, err the
+	// reply's error, and a playback waiter's first outcome (playFailed), err
+	// the outcome and, after, the one assigned.
+	deciding func(c *command, err error, after bool)
 	// checkWaits sees EnterCheck's caller at each turn of its wait for the
 	// owner's answer (awaitGrant), on the caller's goroutine, before it
 	// selects, so a test can make two of the wait's arms ready together.
@@ -1063,6 +1069,84 @@ func noteAdmission(c *command) {
 	}
 }
 
+// WithCommandDecision returns a context derived from ctx and a reader of the
+// first decision the owner makes for the command that context is passed with
+// (B1352): its own answer (answer), or the outcome playFailed records for its
+// playback or its Resume. That first decision stands whatever follows it (a
+// supersession, the shutdown's answer, a later reply). The reader never waits
+// and hands it over once: an error decided while the command's context was
+// live, sampled at the decision, readable from the end of the step's publish,
+// before its replies; nil before that, for a success, for one decided once
+// the context had ended, and after its one read. The owner never waits for a
+// reader. A context so made is for one command; the native harness's
+// lifecycle alone passes one (cmd/bridge's executeBackendLifecycle).
+func WithCommandDecision(ctx context.Context) (context.Context, func() error) {
+	n := &decisionNote{ch: make(chan error, 1)}
+	return context.WithValue(ctx, decisionKey{}, n), func() error {
+		select {
+		case err := <-n.ch:
+			return err
+		default:
+			return nil
+		}
+	}
+}
+
+// decisionKey carries a decisionNote in a command's context.
+type decisionKey struct{}
+
+// decisionNote is WithCommandDecision's record: decided, the owner's alone,
+// once the command's first decision is made, and ch, where an error decided
+// while its context was live is handed over (flushDecisions).
+type decisionNote struct {
+	decided bool
+	ch      chan error
+}
+
+// decision is an error decided for a record, staged until its step has
+// published (flushDecisions).
+type decision struct {
+	n   *decisionNote
+	err error
+}
+
+// decide records err as c's first decision, if c's context carries a record
+// (WithCommandDecision) that holds none yet; its callers make it beside the
+// assignment or the commitment that is the decision, with nothing between.
+// The context is sampled here: an error decided while it was live is staged
+// for the reader, and one decided once it had ended never is, nor replaced.
+func (e *Engine) decide(c *command, err error) {
+	n, ok := c.ctx.Value(decisionKey{}).(*decisionNote)
+	if !ok || n.decided {
+		return
+	}
+	n.decided = true
+	if err != nil && c.ctx.Err() == nil {
+		e.o.decisions = append(e.o.decisions, decision{n: n, err: err})
+	}
+}
+
+// flushDecisions hands each staged decision to its reader, never waiting. It
+// runs right after each publishIfDirty of a step, whether or not that step
+// published, and before the step's replies (advance, finish).
+func (e *Engine) flushDecisions() {
+	for _, d := range e.o.decisions {
+		select {
+		case d.n.ch <- d.err:
+		default:
+		}
+	}
+	clear(e.o.decisions)
+	e.o.decisions = e.o.decisions[:0]
+}
+
+// bracket runs the tests' deciding seam, if one is set.
+func (e *Engine) bracket(c *command, err error, after bool) {
+	if f := e.sm.deciding; f != nil {
+		f(c, err, after)
+	}
+}
+
 // notAdmitted is a command whose context ended before the owner admitted
 // it: it wraps ErrNotAdmitted and the context's error.
 func notAdmitted(name string, err error) error {
@@ -1075,7 +1159,8 @@ func notAdmitted(name string, err error) error {
 // reads its own change as soon as its command returns; replies never block
 // the owner. A check's reply is given only by the compare-and-swap that finds
 // its caller still waiting (checkGrant): false, nobody answered, once that
-// caller has given up.
+// caller has given up. A reply given is c's decision, where WithCommandDecision
+// asks and none came first (decide).
 func (e *Engine) answer(c *command, r reply) bool {
 	if c.replied {
 		return false
@@ -1084,7 +1169,10 @@ func (e *Engine) answer(c *command, r reply) bool {
 	if g := c.grant; g != nil && !g.state.CompareAndSwap(grantWaiting, grantAnswered) {
 		return false
 	}
+	e.bracket(c, r.err, false)
+	e.decide(c, r.err)
 	e.o.outbox = append(e.o.outbox, answered{c: c, r: r})
+	e.bracket(c, r.err, true)
 	return true
 }
 

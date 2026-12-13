@@ -211,6 +211,9 @@ func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSD
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); _ = eng.Run(runCtx) }()
+	// decided reads the decision of the last command whose context ended
+	// once the engine had admitted it (command), for the teardown.
+	var decided func() error
 	defer func() {
 		cancel()
 		bound, stop := context.WithTimeout(context.Background(), engine.ReleaseTimeout+5*time.Second)
@@ -220,14 +223,31 @@ func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSD
 		case <-bound.Done():
 			result = errors.Join(result, bound.Err())
 		}
+		// A backend refusal the engine decided while that command's context
+		// was live, which a handled stop's cancellation won the wait for, is
+		// kept as it was decided, once (B1352).
+		var stopped *nativeStop
+		if decided != nil && errors.As(context.Cause(ctx), &stopped) {
+			if e, ok := decided().(*engine.Error); ok && e.Reason == engine.ReasonBackend {
+				result = errors.Join(result, e)
+			}
+		}
 		result = errors.Join(result, b.Wait(bound))
 	}()
-	// command runs one of the lifecycle's engine commands and tells the test
-	// its operation and raw result as its call returns (commandReturned).
+	// command runs one of the lifecycle's engine commands on a context of its
+	// own that asks for its decision (engine.WithCommandDecision), tells the
+	// test its operation and raw result as its call returns (commandReturned),
+	// and keeps the decision's reader only where that result is an admitted
+	// cancellation, dropping the one kept before.
 	command := func(op string, call func(context.Context, ...engine.Cond) error) error {
-		err := call(ctx)
+		cctx, read := engine.WithCommandDecision(ctx)
+		err := call(cctx)
 		if f := env.player.commandReturned; f != nil {
 			f(op, err)
+		}
+		decided = nil
+		if engine.ReasonOf(err) == engine.ReasonCancelled && errors.Is(err, context.Canceled) && !errors.Is(err, engine.ErrNotAdmitted) {
+			decided = read
 		}
 		return err
 	}
