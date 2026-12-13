@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"path/filepath"
@@ -94,13 +93,13 @@ func TestACountThatFailedBeforeItPublishedLeavesItsStartUncounted(t *testing.T) 
 	r.marker.DataDirOpenedBy, r.marker.FailedStarts = version.ServerVersion, 1
 	r.saveMarker(t, r.dataDir)
 	marker := watch(t, updater.StatePath(r.dataDir))
-	var errs bytes.Buffer
+	errs := &safeBuffer{}
 	panicked := false
 	func() {
 		defer func() { panicked = recover() != nil }()
 		runServe(t.Context(), serveOpts{configPath: r.cfg, binaryPath: r.bin, backupProbeTimeout: testBackupProbeTimeout,
 			saveUpdateState:      func(string, updater.State) error { return errors.New("the disk is full") },
-			playerStatePreflight: func(string, bool) error { panic("a crash of the start") }}, &bytes.Buffer{}, &errs)
+			playerStatePreflight: func(string, bool) error { panic("a crash of the start") }}, &safeBuffer{}, errs)
 	}()
 	if !panicked {
 		t.Fatal("serve returned where its player's preflight panics: the start was meant to crash there")

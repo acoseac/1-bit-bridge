@@ -168,9 +168,12 @@ var markWords = map[engine.ContentKind]string{engine.KindPCM: "PCM", engine.Kind
 // content that frame alone does not take is read at frame 0 (readAtZero), and
 // refused as a play from its start would refuse it where it gives nothing
 // there too, a fromErr where it does (B1009 round 2). It owns what it opens
-// until it returns, and leaves it on o, but for the decoder of a play at a
-// position refused for its cancellation, which refusePositioned closes; an
-// ended context reads no frame 0 again.
+// until it returns, and leaves it on o, but for the decoder (o.dec) of a
+// positioned play, PCM at the frame StartFrame gave, refused for its
+// cancellation, which refusePositioned closes. One not positioned, DSD
+// (native, DoP or converted: its decoder on o.dsd) or PCM StartFrame gave no
+// frame (o.dec), reads as a play from its start and keeps its decoder on o as
+// that play does. An ended context reads no frame 0 again.
 func (b *Backend) open(ctx context.Context, o *occ) {
 	refuse := func(reason engine.Reason, detail string) {
 		o.refused = &engine.Unplayable{Reason: reason, Detail: detail}
@@ -287,11 +290,11 @@ func (b *Backend) open(ctx context.Context, o *occ) {
 }
 
 // refusePositioned refuses o, a play at a position that read nothing at its
-// frame or, its context live, at frame 0 (open), err the last read's, as a
-// play from its start is refused, but that a context ended by its first look
-// takes the place of a nil or EOF error. Refused for the cancellation, o's
-// decoder, the opener's alone (readAtZero's where it opened one), is closed
-// there and let go (B1342), its content left to the teardown.
+// frame or, its context live, at frame 0 (open), err the last seek's or
+// read's, as a play from its start is refused, but that a context ended by
+// its first look takes the place of a nil or EOF error. Refused for the
+// cancellation, o's decoder, the opener's alone (readAtZero's where it opened
+// one), is closed there and let go (B1342), its content left to the teardown.
 func refusePositioned(ctx context.Context, o *occ, err error) {
 	if ctx.Err() != nil && (err == nil || errors.Is(err, io.EOF)) {
 		err = ctx.Err() // the cancellation's refusal, below

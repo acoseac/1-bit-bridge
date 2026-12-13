@@ -107,7 +107,8 @@ const testBackupProbeTimeout = 2 * time.Minute
 
 // serve boots the real serve on the install's settings and binary, giving
 // the backup testBackupProbeTimeout to say its version unless opts gives
-// another bound.
+// another bound. Its writers are safeBuffers: goroutines serve starts write
+// them beside it (backlog B847).
 func (r *refusedInstall) serve(t *testing.T, opts serveOpts) (code int, stderr string) {
 	t.Helper()
 	if opts.configPath == "" {
@@ -117,7 +118,7 @@ func (r *refusedInstall) serve(t *testing.T, opts serveOpts) (code int, stderr s
 	if opts.backupProbeTimeout == 0 {
 		opts.backupProbeTimeout = testBackupProbeTimeout
 	}
-	var out, errs bytes.Buffer
+	var out, errs safeBuffer
 	code = runServe(t.Context(), opts, &out, &errs)
 	return code, errs.String()
 }
