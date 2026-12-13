@@ -1811,8 +1811,8 @@ func (w *stopWitness) armCommand(op string) { w.locked(func() { w.cmdArmed, w.cm
 // the owner send the shutdown's answer and only then the caller look for it
 // (B1352 round 3). It requires the stopped hook's s and both holds within
 // 1 s of s, the send before the caller's return, and that return the reply
-// sent: the op's ReasonClosed with no answer, ErrAfterChange as given. It
-// answers when s was sent.
+// sent: the op's ReasonClosed with no answer, carrying ErrShutdownAnswer,
+// ErrAfterChange as given. It answers when s was sent.
 func (w *stopWitness) stopFirst(t *testing.T, s *backendScenario, afterChange bool) time.Time {
 	t.Helper()
 	f := w.first
@@ -1836,8 +1836,8 @@ func (w *stopWitness) stopFirst(t *testing.T, s *backendScenario, afterChange bo
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	var e *engine.Error
-	if w.stop.key != 's' || !errors.As(w.cmdGot, &e) || e.Reason != engine.ReasonClosed || e.Op != f.op || e.Err != nil || errors.Is(w.cmdGot, engine.ErrAfterChange) != afterChange || w.cmdGot != f.err {
-		t.Fatalf("the stop %v and the %s's return %v, the reply sent %v; want s and the reply sent, %s with no answer, ErrAfterChange %t", w.stop, f.op, w.cmdGot, f.err, engine.ReasonClosed, afterChange)
+	if w.stop.key != 's' || !errors.As(w.cmdGot, &e) || e.Reason != engine.ReasonClosed || e.Op != f.op || e.Err != nil || errors.Is(w.cmdGot, engine.ErrAfterChange) != afterChange || w.cmdGot != f.err || !errors.Is(w.cmdGot, engine.ErrShutdownAnswer) {
+		t.Fatalf("the stop %v and the %s's return %v, the reply sent %v; want s and the reply sent, %s with no answer, ErrShutdownAnswer, ErrAfterChange %t", w.stop, f.op, w.cmdGot, f.err, engine.ReasonClosed, afterChange)
 	}
 	return sent
 }

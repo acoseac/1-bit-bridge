@@ -216,6 +216,12 @@ func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSD
 	var decided func() error
 	defer func() {
 		cancel()
+		// A handled stop's shutdown answer is set aside here, and joined back
+		// below unless that stop proves clean (B1352 round 3).
+		var answer error
+		if answeredByStop(ctx, result) {
+			answer, result = result, nil
+		}
 		bound, stop := context.WithTimeout(context.Background(), engine.ReleaseTimeout+5*time.Second)
 		defer stop()
 		engineDone := false
@@ -225,16 +231,24 @@ func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSD
 		case <-bound.Done():
 			result = errors.Join(result, bound.Err())
 		}
+		doneFirst := engineDone
 		// A backend refusal the engine decided while that command's context
 		// was live, which a handled stop's cancellation won the wait for, is
 		// kept as it was decided, once (B1352).
+		// So is one the stop's shutdown answer won it for; the decision is
+		// read once, for the drop below too (round 3).
 		var stopped *nativeStop
+		var decision error
+		backend := false
 		if decided != nil && errors.As(context.Cause(ctx), &stopped) {
-			if e, ok := decided().(*engine.Error); ok && e.Reason == engine.ReasonBackend {
+			decision = decided()
+			if e, ok := decision.(*engine.Error); ok && e.Reason == engine.ReasonBackend {
 				result = errors.Join(result, e)
+				backend = true
 			}
 		}
-		result = errors.Join(result, b.Wait(bound))
+		waitErr := b.Wait(bound)
+		result = errors.Join(result, waitErr)
 		if !engineDone {
 			select {
 			case <-done:
@@ -244,17 +258,31 @@ func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSD
 		}
 		// The release the ended engine left unconfirmed, read from its final
 		// state alone, whatever else was joined (B1352).
+		clean := false
 		if engineDone {
-			if u, ok := eng.Snapshot().ReleaseUnconfirmed(); ok {
+			sn := eng.Snapshot()
+			u, unconfirmed := sn.ReleaseUnconfirmed()
+			if unconfirmed {
 				result = errors.Join(result, fmt.Errorf("%w: the release of session %d was never confirmed: the device may still be held", alsapcm.ErrReleaseUnconfirmed, u.Session))
 			}
+			// No skip, and no fault but beside that release, which is
+			// reported on its own (round 3).
+			clean = len(sn.Skips()) == 0 && (unconfirmed || len(sn.Faults()) == 0)
+		}
+		// The answer is dropped only where the stop proves clean: the reader
+		// kept, the engine done within the bound, the backend's Wait nil,
+		// the decision none or a backend refusal and the final state clean.
+		// Otherwise it is kept, first, as before (round 3).
+		if answer != nil && !(stopped != nil && doneFirst && waitErr == nil && (decision == nil || backend) && clean) {
+			result = errors.Join(answer, result)
 		}
 	}()
 	// command runs one of the lifecycle's engine commands on a context of its
 	// own that asks for its decision (engine.WithCommandDecision), tells the
 	// test its operation and raw result as its call returns (commandReturned),
 	// and keeps the decision's reader only where that result is an admitted
-	// cancellation, dropping the one kept before.
+	// cancellation or a handled stop's shutdown answer (answeredByStop), every
+	// lifecycle op alike, dropping the one kept before.
 	command := func(op string, call func(context.Context, ...engine.Cond) error) error {
 		cctx, read := engine.WithCommandDecision(ctx)
 		err := call(cctx)
@@ -262,7 +290,7 @@ func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSD
 			f(op, err)
 		}
 		decided = nil
-		if engine.ReasonOf(err) == engine.ReasonCancelled && errors.Is(err, context.Canceled) && !errors.Is(err, engine.ErrNotAdmitted) {
+		if engine.ReasonOf(err) == engine.ReasonCancelled && errors.Is(err, context.Canceled) && !errors.Is(err, engine.ErrNotAdmitted) || answeredByStop(ctx, err) {
 			decided = read
 		}
 		return err
@@ -351,6 +379,16 @@ func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSD
 			}
 		}
 	}
+}
+
+// answeredByStop reports whether err is the engine's shutdown answer to a
+// waiter (engine.ErrShutdownAnswer) once a handled stop (a *nativeStop cause)
+// has ended ctx (B1352 round 3). No other ReasonClosed carries the marker: a
+// parked command's, one dispatched as the engine closes, or do's once the
+// owner has gone; and a signal or the --seconds deadline is no handled stop.
+func answeredByStop(ctx context.Context, err error) bool {
+	var stopped *nativeStop
+	return errors.Is(err, engine.ErrShutdownAnswer) && errors.As(context.Cause(ctx), &stopped)
 }
 
 // lifecycleEvidence is what a backend scenario's report records, from the

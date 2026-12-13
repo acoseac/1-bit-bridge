@@ -288,3 +288,103 @@ func TestCommandDecisionStartWaiter(t *testing.T) {
 		})
 	}
 }
+
+// closedAnswer requires err to be op's ReasonClosed refusal with detail and
+// no backend answer, its text and reason the refusal's own, ErrAfterChange
+// and ErrShutdownAnswer as given.
+func closedAnswer(t *testing.T, what string, err error, op, detail string, after, marked bool) {
+	t.Helper()
+	var e *Error
+	want := "player: " + op + ": closed: " + detail
+	if !errors.As(err, &e) || e.Reason != ReasonClosed || e.Op != op || e.Detail != detail || e.Err != nil || ReasonOf(err) != ReasonClosed || err.Error() != want ||
+		errors.Is(err, ErrAfterChange) != after || errors.Is(err, ErrShutdownAnswer) != marked {
+		t.Errorf("%s answered %v; want %q, ErrAfterChange %t, ErrShutdownAnswer %t", what, err, want, after, marked)
+	}
+}
+
+// TestOnlyTheShutdownsWaiterAnswersCarryItsMarker pins ErrShutdownAnswer
+// (B1352 round 3): beginShutdown's answers to a playback waiter (a Play whose
+// Start the backend holds) and to a backend call's waiter (a Pause the
+// backend holds) carry it, their text and reason as before; a command parked
+// behind the starting session (a Pause), one the owner dispatches once it
+// closes (a Stop beside a held release) and one do answers once the owner
+// has gone (a Play the owner's panic abandoned) are ReasonClosed without it.
+func TestOnlyTheShutdownsWaiterAnswersCarryItsMarker(t *testing.T) {
+	const shuttingDown = "the engine is shutting down"
+	t.Run("playbackWaiterAndParked", func(t *testing.T) {
+		h := startHarness(t)
+		held := newGate()
+		h.be.script(func() {
+			h.be.onStart = func(ctx context.Context, _ *fakeSession) error { return held.wait(ctx, h.be, true) }
+		})
+		h.insert("a")
+		h.available()
+		play := async(func() error { return h.eng.Play(bg) })
+		h.be.nth(1)
+		mark := h.appliedMark()
+		pause := async(func() error { return h.eng.Pause(bg) })
+		h.waitApplied("admitted pause", mark)
+		h.shutdown()
+		closedAnswer(t, "the play waiting for its start", h.result("the play", play), "play", shuttingDown, true, true)
+		closedAnswer(t, "the pause parked behind the starting session", h.result("the pause", pause), "pause", shuttingDown, false, false)
+	})
+	t.Run("callWaiterAndClosingDispatch", func(t *testing.T) {
+		h := startHarness(t)
+		h.playing(0, "a")
+		g := holdReleases(h)
+		held := newGate()
+		h.be.script(func() {
+			h.be.onPause = func(ctx context.Context, _ *fakeSession) error { return held.wait(ctx, h.be, true) }
+		})
+		mark := h.appliedMark()
+		pause := async(func() error { return h.eng.Pause(bg) })
+		h.waitApplied("admitted pause", mark)
+		h.cancel()
+		h.waitSnap("the engine closing", func(sn *Snapshot) bool { return sn.Closed() })
+		closedAnswer(t, "the pause the backend holds", h.result("the pause", pause), "pause", shuttingDown, false, true)
+		closedAnswer(t, "a stop dispatched once the engine closes", h.eng.Stop(bg), "stop", shuttingDown, false, false)
+		held.open()
+		g.open()
+		h.shutdown()
+	})
+	t.Run("abandoned", func(t *testing.T) {
+		h := newHarness(t)
+		var armed atomic.Bool
+		h.tweak = func(cfg *Config) {
+			applied := cfg.seams.applied
+			cfg.seams.applied = func(op string) {
+				applied(op)
+				if op == "set repeat" && armed.Load() {
+					panic(panicValue)
+				}
+			}
+		}
+		h.build()
+		ctx, cancel := context.WithCancel(bg)
+		t.Cleanup(cancel)
+		ran := make(chan any, 1)
+		go func() {
+			defer func() { ran <- recover() }()
+			_ = h.eng.Run(ctx)
+		}()
+		held := newGate()
+		h.be.script(func() {
+			h.be.onStart = func(ctx context.Context, _ *fakeSession) error { return held.wait(ctx, h.be, true) }
+		})
+		h.insert("a")
+		h.available()
+		play := async(func() error { return h.eng.Play(bg) })
+		h.be.nth(1)
+		armed.Store(true)
+		h.must("repeat, whose step the owner panics after", h.eng.SetRepeat(bg, true))
+		select {
+		case r := <-ran:
+			if r != panicValue {
+				t.Fatalf("Run's caller recovered %v, want the owner's panic", r)
+			}
+		case <-time.After(*watchdog):
+			t.Fatalf("the owner's panic did not reach Run's caller within %v", *watchdog)
+		}
+		closedAnswer(t, "the play the owner abandoned", h.result("the play", play), "play", "the engine has shut down", false, false)
+	})
+}

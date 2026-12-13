@@ -206,3 +206,53 @@ func TestAnAdmissionOnceTheRunEndedSaysSo(t *testing.T) {
 		t.Fatalf("the refusal of an admission once the run ended: %v, want it dropped", got)
 	}
 }
+
+// stopAnswerLike carries engine.ErrShutdownAnswer around a refusal as the
+// engine's marker does: one Unwrap, and Is true for the sentinel alone.
+type stopAnswerLike struct{ error }
+
+func (s stopAnswerLike) Unwrap() error        { return s.error }
+func (s stopAnswerLike) Is(target error) bool { return target == engine.ErrShutdownAnswer }
+
+// TestOnlyAHandledStopsShutdownAnswerKeepsTheDecision pins answeredByStop
+// (B1352 round 3), on which a lifecycle command keeps its decision for the
+// teardown and the teardown sets the run's answer aside: an answer carrying
+// the engine's shutdown marker, a waiter's or a call's waiter's, once a
+// handled key has stopped the run, and no other. The ReasonClosed answers
+// that carry none are not taken: a parked command's and one dispatched as the
+// engine closes (closing's words), and do's once the owner has gone; nor is a
+// marked answer once a signal or the --seconds deadline ended the run, or
+// while it runs. The engine's own cases prove which answers carry the marker.
+func TestOnlyAHandledStopsShutdownAnswerKeepsTheDecision(t *testing.T) {
+	closing := func(op string) *engine.Error {
+		return &engine.Error{Reason: engine.ReasonClosed, Op: op, Detail: "the engine is shutting down"}
+	}
+	ended := func(cause error) context.Context {
+		ctx, cancel := context.WithCancelCause(context.Background())
+		cancel(cause)
+		return ctx
+	}
+	stopped, quit := ended(&nativeStop{'s'}), ended(&nativeStop{'q'})
+	waiter := errors.Join(stopAnswerLike{closing("next")}, engine.ErrAfterChange)
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want bool
+	}{
+		{"P1 a waiter's shutdown answer after s", stopped, waiter, true},
+		{"P2 a call's waiter's shutdown answer after q", quit, stopAnswerLike{closing("pause")}, true},
+		{"P3 a parked command's answer", stopped, closing("pause"), false},
+		{"P4 an answer dispatched as the engine closes", stopped, closing("stop"), false},
+		{"P5 do's answer once the owner has gone", stopped, &engine.Error{Reason: engine.ReasonClosed, Op: "play", Detail: "the engine has shut down"}, false},
+		{"P6 a waiter's shutdown answer after a signal", ended(context.Canceled), waiter, false},
+		{"P7 a waiter's shutdown answer at the seconds deadline", ended(context.DeadlineExceeded), waiter, false},
+		{"P8 a waiter's shutdown answer while the run runs", context.Background(), waiter, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := answeredByStop(tc.ctx, tc.err); got != tc.want {
+				t.Fatalf("answeredByStop(%v) = %t, want %t", tc.err, got, tc.want)
+			}
+		})
+	}
+}

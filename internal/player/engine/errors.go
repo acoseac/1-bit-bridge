@@ -201,6 +201,26 @@ func waited(err error) error {
 	return afterChange{err}
 }
 
+// ErrShutdownAnswer is what the shutdown's answer to a command waiting on its
+// rule's outcome carries (B1352 round 3): beginShutdown's answer to a playback
+// waiter (ReasonClosed, marked ErrAfterChange) and to a backend call's waiter,
+// a Pause's or a Resume's (ReasonClosed). No other answer carries it: not a
+// parked command's, one the owner dispatches once closing, or one do answers
+// once the owner has gone (Done, a panic included), each ReasonClosed too. It
+// changes neither an answer's text nor its reason. errors.Is finds it.
+var ErrShutdownAnswer = errors.New("answered by the engine's shutdown")
+
+// shutdownAnswer is a refusal carrying ErrShutdownAnswer: its text, its reason
+// and every other target errors.Is finds are the refusal's own.
+type shutdownAnswer struct{ err error }
+
+func (s shutdownAnswer) Error() string        { return s.err.Error() }
+func (s shutdownAnswer) Unwrap() error        { return s.err }
+func (s shutdownAnswer) Is(target error) bool { return target == ErrShutdownAnswer }
+
+// marked is a refusal, never nil, as beginShutdown answers a waiter with it.
+func marked(err error) error { return shutdownAnswer{err} }
+
 // Error is a refused command, or a failure the engine reports for one.
 type Error struct {
 	Reason Reason
