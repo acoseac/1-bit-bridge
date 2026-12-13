@@ -1,7 +1,7 @@
 # B470 native qualification — owner approval and provisional evidence
 
-QualificationVersion is **74**. All older evidence must be rerun for the harness, native included: rerun
-qualification with version 74. The harness never creates approval. Since B728 no production path reads
+QualificationVersion is **75**. All older evidence must be rerun for the harness, native included: rerun
+qualification with version 75. The harness never creates approval. Since B728 no production path reads
 an approval record or a candidate:
 the player plays DSD by its effective policy (`ops/plan-b728-dsd-capability-design.md`). This runbook
 is the engineering harness's. Its evidence binds `qualificationVersion`, whose guard covers the DSD byte
@@ -250,7 +250,7 @@ GOTOOLCHAIN=go1.27.5 go test -race -tags ts_omit_webclient,ts_omit_debugeventbus
 
 ## Round 3 evidence rules
 
-These rules were first written at qualificationVersion 4; current version is **74**. A native contact's
+These rules were first written at qualificationVersion 4; current version is **75**. A native contact's
 Contact.SchemaVersion remains **2**; a DoP contact's is **3**. All older
 contacts are invalid; repeat contact on this build. Required Device and Subdevice
 fields bind the configured PCM endpoint, including a nonzero subdevice, before
@@ -339,7 +339,7 @@ still resolve inside it). `dsdMode: native` or `auto` enables only approved nati
 
 The Go contracts are `qualification.Approval`, `ApprovalBody`, `ApprovedPolicy`, `Edge`
 and `Evidence` in `internal/player/qualification/approval.go`. JSON uses those exact
-exported field names. SchemaVersion=1, or 2 with Transitions and QualifiedOn (2d.2, below); QualificationVersion=74; Revision is the owner's
+exported field names. SchemaVersion=1, or 2 with Transitions and QualifiedOn (2d.2, below); QualificationVersion=75; Revision is the owner's
 revision; Identity is the observed VID/ProductID/manufacturer/product/bcdDevice,
 anchored controller/port, interface, device and subdevice. No serial or card number is
 persistent identity. Unchanged descriptors may retain approval after replug/restart;
@@ -387,7 +387,7 @@ At least one native fixture must finish with measured playback of that tuple.
 NativeTuple and NativeCompleted record that execution; PCM-only lists or completion
 cannot qualify it. LifecycleActions count observed native outcomes: pause/resume,
 release/reopen, navigation between native occurrences, Stop, and natural completion.
-An admitted command alone is insufficient. Version 74 invalidates older evidence.
+An admitted command alone is insufficient. Version 75 invalidates older evidence.
 List all candidate directional edges explicitly. No command generates that record.
 
 ```sh
@@ -1354,3 +1354,12 @@ and holds `TestNativeIntegrationRefusedResumeSurvivesStop` to its exact diagnost
 byte a DAC is given changes. Older harness evidence is invalid all the same, as at every
 bump. The harness admits version 74 records alone; legacy migration accepts versions 35
 through 74 (`LegacyVersion` remains 35). No hardware check was run.
+
+Version 75 covers B1352's third round (2026-12-13): where the engine's shutdown answered a command
+before its caller looked, a handled `s` or `q` kept such `ReasonClosed` answers over the engine's
+decisions. The engine marks them (`engine.ErrShutdownAnswer`, outside the guard), text and reason
+unchanged; the backend lifecycle (`output_dsdtest_backend.go`) keeps a marked answer's decision
+after a handled stop and drops the answer only where the stop proves clean. The guarded tests gain
+seven cases, ordered by two engine seams, and a bounded join. No byte a DAC is given changes. Older
+harness evidence is invalid. The harness admits version 75 records alone; legacy migration accepts
+versions 35 through 75 (`LegacyVersion` remains 35). No hardware check was run.
