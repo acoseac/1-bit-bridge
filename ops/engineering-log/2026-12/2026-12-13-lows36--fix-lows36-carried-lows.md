@@ -3,7 +3,8 @@
 Branch `fix/lows36-carried-lows`, from main `1ddbf1f0d89ecc07ab76372b6e2afe6dc121ef6f` (#1644), where every cite of the
 round was first read. Commits: `d0ba016d`, B1342: a play at a position refused for its cancellation closes its decoder,
 with the seek word test's handler wait, a negative-seconds row, the rules line and two record sentences; `95065106`,
-B1360: `fiio.q1markii`'s `ios:` line; this record's. One production function changes
+B1360: `fiio.q1markii`'s `ios:` line; `bf4377a9`, this record; and a last commit, which brings B1342's tests within the
+round's cap and this record up to date (its own heading under **Changes**). One production function changes
 (`internal/player/playback/open.go`), three test files, one rules line and its long form, two record sentences, and one
 catalog line the binary embeds, whose export is byte for byte as it was. Runs: Linux x86_64 (Ubuntu 26.04), Go 1.27.5 by
 its toolchain's own `bin` first on the path with `GOTOOLCHAIN=local`, tags `ts_omit_webclient,ts_omit_debugeventbus`,
@@ -122,7 +123,17 @@ Each read at `1ddbf1f0`, and every outcome below predicted in writing before the
   `bbd0caa375cd83906d55e79acd6084012f916f1fe42c51419b19bfc5fc1ab927`, to 108,053, SHA-256
   `1feb17622f8512480ad5a722c35c0cb66493ca6315eddbd5334986ffd98a558d`.
 
-**This record's commit** adds this entry's path to the records `ops/History-rules-player.md:169` names.
+**`bf4377a9`, this record**, adds this entry's path to the records `ops/History-rules-player.md:169` names.
+
+**The last commit, B1342's tests within the round's cap.** The round caps the tests at +150 net lines from `1ddbf1f0`
+(`git diff -w --numstat`, `'*_test.go'`). Measured only after `bf4377a9`, they came to +162, `open_internal_test.go`
++151 of them, against the +105 estimated for it; the lines cited above are `d0ba016d`'s. That file is now +136 and the
+tests +147, with no assertion, case or message changed, and the WAV and its target as they were: the content's closer
+is a `closeCount` field of `cancelledAtTarget` (`:53-77`) in place of a close counter and a `Close` of its own; the
+real open's occurrence takes no reference, which its resolver never reads; `closeCount`'s `Close` and
+`endsAtItsLook`'s `Is` are written on one line each; and the table declares its three strings on one line, each row's
+error last. `TestACancelledPositionKeepsNoDecoder` is now `:79-116` and
+`TestEachCancelledPositionsRefusalClosesItsDecoderOnce` `:133-184`. Production stays +26 of its +40.
 
 ### Red first
 
@@ -135,6 +146,10 @@ Each read at `1ddbf1f0`, and every outcome below predicted in writing before the
   at `:115`, and six times
   `open_internal_test.go:188: its decoder closed 0 times, still held true; want once, let go`.
 - With the disposal: both tests pass, beside `TestARewindUnderAnEndedContextReopensNothing`.
+- Both reds again on the last commit's file, each through an overlay, predicted in writing first. Base's `open.go` at
+  `1ddbf1f0` with the test file less the helper's test, `endsAtItsLook` and the two imports only they used: one line,
+  `open_internal_test.go:105: the refused open still holds its decoder; want it closed and let go`. The helper with no
+  disposal: the real open's line at `:107`, and six times `open_internal_test.go:173`, in the words above. Met.
 - The negative-seconds row passed on base's arithmetic, as predicted: a pin of what holds, not a fix.
 - The handler wait has no deterministic red: it removes a timing window, which the runs below exercise under the race
   detector, fifty times on every CPU and fifty on one.
@@ -164,6 +179,8 @@ predicted in writing before any of them ran, and judged by its diagnostic lines.
 - K6, one more than the round's list: the helper reads its context once, at its start, so its second look is the
   first's answer. Predicted and met: "a distinct error as the context ends" alone red, refused `unreadable` "the read
   failed" and on the disposal's line; the other five cases and the real open green. The second look is load-bearing.
+- K1, K2 and K6 again on the last commit's file, predicted in writing first. Met at its lines: K1 at `:107` alone;
+  K2's four cases at `:170`, the refusal, and `:173`, the disposal; K6's one case at `:170` and `:173`.
 
 ### Export comparison
 
@@ -209,10 +226,17 @@ Every Go command ran as the opening paragraph says.
   `TestTheExportMatchesTheIOSBaseline` among the passes; `TestTheKernelSeedIsThePinnedTags` skipped, as it does wherever
   no kernel quirks file is passed to it.
 - Before each commit: `python3 scripts/rules-for.py --changed`, and each rules file it names read.
-- This record, staged before its commit: `make docs-check`, and cmd/bridge's
+- This record, staged before each of its commits: `make docs-check`, and cmd/bridge's
   `TestEveryCitedTestNameExists` and `TestNoDocblockNamesAnotherDeclaration`.
+- The last commit's file, before it: the three playback tests above under `-race`, ok; the playback package with
+  `-v` again, ok, 497 `--- PASS` lines, no failure and no skip; the two reds and K1, K2 and K6 through
+  `go test -overlay <scratch>/d-<run>/overlay.json -tags ts_omit_webclient,ts_omit_debugeventbus ./internal/player/playback -run '<its tests>' -count=1 -v -timeout 20m`,
+  each exiting 1 on its predicted lines, the tree's state hashed before and after each and unchanged; the pinned
+  gofmt over the four Go files, nothing; and the caps, `git diff -w --numstat 1ddbf1f0` over the round's pathspecs:
+  the tests +147 (`serve_player_publisher_test.go` +10, `start_at_test.go` +1, `open_internal_test.go` +136), the
+  production +26 (`open.go` +26, `profiles.json` 0, the export absent).
 
-The gate on this record's commit is in the PR's body: no record holds its own commit's runs.
+The gate on the last commit is in the PR's body: no record holds its own commit's runs.
 
 ### Left open
 

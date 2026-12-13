@@ -52,17 +52,18 @@ func TestARewindUnderAnEndedContextReopensNothing(t *testing.T) {
 
 // cancelledAtTarget is content whose read holding byte target ends the open's
 // context, that read's bytes still returned, and whose reads of byte 0 after
-// it, decoder opens, are counted; it counts its closes.
+// it, decoder opens, are counted; its closer counts its closes.
 type cancelledAtTarget struct {
-	b              []byte
-	target         int64
-	cancel         context.CancelFunc
-	ended          atomic.Bool
-	probes, closes atomic.Int32
+	b      []byte
+	target int64
+	cancel context.CancelFunc
+	ended  atomic.Bool
+	probes atomic.Int32
+	closer closeCount
 }
 
 func (c *cancelledAtTarget) Open(context.Context, engine.Reference) (Content, error) {
-	return Content{Data: c, Size: int64(len(c.b)), Closer: c}, nil
+	return Content{Data: c, Size: int64(len(c.b)), Closer: &c.closer}, nil
 }
 
 func (c *cancelledAtTarget) ReadAt(p []byte, off int64) (int, error) {
@@ -73,11 +74,6 @@ func (c *cancelledAtTarget) ReadAt(p []byte, off int64) (int, error) {
 		c.cancel()
 	}
 	return bytes.NewReader(c.b).ReadAt(p, off)
-}
-
-func (c *cancelledAtTarget) Close() error {
-	c.closes.Add(1)
-	return nil
 }
 
 // TestACancelledPositionKeepsNoDecoder pins the decoder's lifetime in a play
@@ -96,11 +92,7 @@ func TestACancelledPositionKeepsNoDecoder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref, err := engine.NewReference("x")
-	if err != nil {
-		t.Fatal(err)
-	}
-	o := &occ{id: 1, entry: 1, ref: ref, done: make(chan struct{}), fromSeconds: 2}
+	o := &occ{id: 1, entry: 1, done: make(chan struct{}), fromSeconds: 2}
 	teardown := func() { (&session{b: b}).closeOcc(o) }
 	t.Cleanup(teardown)
 	b.open(ctx, o)
@@ -114,11 +106,11 @@ func TestACancelledPositionKeepsNoDecoder(t *testing.T) {
 	if o.dec != nil {
 		t.Error("the refused open still holds its decoder; want it closed and let go")
 	}
-	if o.content.Closer != c || c.closes.Load() != 0 {
-		t.Errorf("its content held %v, closed %d times; want held for the teardown, unclosed", o.content.Closer == c, c.closes.Load())
+	if o.content.Closer != &c.closer || c.closer.n != 0 {
+		t.Errorf("its content held %v, closed %d times; want held for the teardown, unclosed", o.content.Closer == &c.closer, c.closer.n)
 	}
 	teardown()
-	if n := c.closes.Load(); n != 1 {
+	if n := c.closer.n; n != 1 {
 		t.Errorf("the teardown closed the content %d times; want once", n)
 	}
 }
@@ -129,20 +121,14 @@ type closeCount struct {
 	n int
 }
 
-func (c *closeCount) Close() error {
-	c.n++
-	return nil
-}
+func (c *closeCount) Close() error { c.n++; return nil }
 
 // endsAtItsLook is a read's error whose first errors.Is ends its context.
 type endsAtItsLook struct{ cancel context.CancelFunc }
 
 func (e endsAtItsLook) Error() string { return "the read failed" }
 
-func (e endsAtItsLook) Is(error) bool {
-	e.cancel()
-	return false
-}
+func (e endsAtItsLook) Is(error) bool { e.cancel(); return false }
 
 // TestEachCancelledPositionsRefusalClosesItsDecoderOnce pins refusePositioned
 // (B1342): a context ended by its first look refuses a nil, EOF or wrapped
@@ -153,16 +139,15 @@ func (e endsAtItsLook) Is(error) bool {
 // decoder no second time.
 func TestEachCancelledPositionsRefusalClosesItsDecoderOnce(t *testing.T) {
 	for _, c := range []struct {
-		name, ends string
-		err        error
-		detail     string
+		name, ends, detail string
+		err                error
 	}{
-		{"nil", "cancel", nil, "context canceled"},
-		{"EOF", "cancel", io.EOF, "context canceled"},
-		{"wrapped EOF", "cancel", fmt.Errorf("the read: %w", io.EOF), "context canceled"},
-		{"a distinct error", "cancel", errors.New("the read failed"), "the read failed"},
-		{"nil past a deadline", "deadline", nil, "context deadline exceeded"},
-		{"a distinct error as the context ends", "look", nil, "the read failed"},
+		{"nil", "cancel", "context canceled", nil},
+		{"EOF", "cancel", "context canceled", io.EOF},
+		{"wrapped EOF", "cancel", "context canceled", fmt.Errorf("the read: %w", io.EOF)},
+		{"a distinct error", "cancel", "the read failed", errors.New("the read failed")},
+		{"nil past a deadline", "deadline", "context deadline exceeded", nil},
+		{"a distinct error as the context ends", "look", "the read failed", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
