@@ -1343,6 +1343,8 @@ type backendScenario struct {
 	changed chan struct{}
 	done    chan int
 	errout  *lockedBuffer
+	// finished closes once the run has returned and sent its code.
+	finished chan struct{}
 }
 
 // lockedBuffer is a buffer the run writes while the test reads it.
@@ -1375,13 +1377,16 @@ func (p scenarioPrompts) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-func startBackendScenario(t *testing.T, q *qualifyBox, args []string) *backendScenario {
+// startBackendScenario starts dsd-test with args on q, each override applied
+// after the fake openers, on a parent its cleanup cancels; a hold an override
+// registers a cleanup for is let go before that cleanup joins the run.
+func startBackendScenario(t *testing.T, q *qualifyBox, args []string, overrides ...func(*backendScenario)) *backendScenario {
 	t.Helper()
 	k := alsapcm.NewFakeKernel(t)
 	k.HardwareFormats(2, 10, 32, 49, 50, 52)
 	r, w := io.Pipe()
-	t.Cleanup(func() { r.Close(); w.Close() })
-	s := &backendScenario{k: k, keys: w, prompts: make(chan string, 4), changed: make(chan struct{}), done: make(chan int, 1), errout: &lockedBuffer{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &backendScenario{k: k, keys: w, prompts: make(chan string, 4), changed: make(chan struct{}), done: make(chan int, 1), errout: &lockedBuffer{}, finished: make(chan struct{})}
 	q.env.stdin = nativePipeInput{r}
 	q.env.player.openSink = k.OpenSink
 	q.env.player.openNative = k.OpenNativeSink
@@ -1392,9 +1397,24 @@ func startBackendScenario(t *testing.T, q *qualifyBox, args []string) *backendSc
 		close(s.changed)
 		s.changed = make(chan struct{})
 	}
+	drainLoopOnCleanup(t, cancel, s.finished, "the backend scenario's run")
+	t.Cleanup(func() {
+		cancel()
+		r.Close()
+		w.Close()
+		select {
+		case <-s.finished:
+		case <-time.After(10 * time.Second):
+			t.Errorf("the scenario's run did not end within 10 s of its cleanup")
+		}
+	})
+	for _, override := range overrides {
+		override(s)
+	}
 	env := q.env
 	go func() {
-		s.done <- runOutputDSDTest(context.Background(), args, env, scenarioPrompts(s.prompts), s.errout)
+		defer close(s.finished)
+		s.done <- runOutputDSDTest(ctx, args, env, scenarioPrompts(s.prompts), s.errout)
 	}()
 	return s
 }
@@ -1525,6 +1545,314 @@ func readScenarioReport(t *testing.T, q *qualifyBox) (nativeReport, qualificatio
 		t.Fatal(e)
 	}
 	return r, qualification.Evidence{Path: "report.json", SHA256: fmt.Sprintf("%x", sha256.Sum256(b))}
+}
+
+// send writes one key; past 10 s it closes the pipe, joins the write and fails.
+func (s *backendScenario) send(t *testing.T, b byte) {
+	t.Helper()
+	wrote := make(chan struct{})
+	go func() { nativeKey(s.keys, b); close(wrote) }()
+	select {
+	case <-wrote:
+		return
+	case <-time.After(10 * time.Second):
+		s.keys.Close()
+	}
+	select {
+	case <-wrote:
+	case <-time.After(10 * time.Second):
+	}
+	t.Fatalf("the run did not take the key %q within 10 s", b)
+}
+
+// within waits up to 30 s for ch, failing at once if the run ends first.
+func (s *backendScenario) within(t *testing.T, what string, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ch:
+	case code := <-s.done:
+		s.done <- code
+		t.Fatalf("the run ended (exit %d: %q) before %s", code, s.errout.String(), what)
+	case <-time.After(30 * time.Second):
+		t.Fatalf("never saw %s; the DAC %+v", what, s.k.View())
+	}
+}
+
+// parkGate holds, once armed, the first goroutine to pass it, until release.
+type parkGate struct {
+	armed        atomic.Bool
+	parked, free chan struct{}
+	once         sync.Once
+}
+
+func newParkGate() *parkGate {
+	return &parkGate{parked: make(chan struct{}), free: make(chan struct{})}
+}
+
+// pass runs note and holds its caller if it is the first since the arming.
+func (g *parkGate) pass(note func()) {
+	if g.armed.CompareAndSwap(true, false) {
+		note()
+		close(g.parked)
+		<-g.free
+	}
+}
+
+// release lets the held goroutine go; it is idempotent.
+func (g *parkGate) release() { g.once.Do(func() { close(g.free) }) }
+
+// dopLifecycle records q's DoP candidate for tuple (DoP to DoP too where self)
+// and contact, and is the backend-lifecycle's arguments for fixtures.
+func dopLifecycle(q *qualifyBox, tuple qualification.Tuple, self bool, fixtures ...string) []string {
+	dop := qualification.ApprovedPolicy{ID: "dop64", Tuple: tuple, Channels: 2, Ordering: "msb", PauseReleaseSeconds: 30, Matrix: q.report("dop64-matrix.json", "matrix", tuple, nil)}
+	edges := []qualification.Edge{{From: "pcm/S32_LE/176400/2/32/zero", To: qualification.NativeKey(dop)}}
+	if self {
+		edges = append(edges, qualification.Edge{From: qualification.NativeKey(dop), To: qualification.NativeKey(dop)})
+	}
+	q.record("candidate.json", "CLI candidate; not approved", 1, []qualification.ApprovedPolicy{dop}, edges, nil)
+	q.write("contact.json", q.contact(tuple))
+	return append([]string{"--transport=" + tuple.Transport, "--ack-dop-noise", "--format=" + tuple.Format, fmt.Sprintf("--bit-rate=%d", tuple.BitRate), "--pause-method=" + tuple.Pause,
+		fmt.Sprintf("--tail-ms=%d", tuple.TailMS), fmt.Sprintf("--prefill-ms=%d", tuple.PrefillMS), "--seconds=600", "--ack-level=contact-position",
+		"--manifest=" + filepath.Join(q.dir, "manifest.json"), "--fixtures=" + q.dir, "--contact-report=" + filepath.Join(q.dir, "contact.json"), "--mixer-snapshot=" + filepath.Join(q.dir, "mixer.txt"),
+		"--report=" + filepath.Join(q.dir, "report.json"), "--scenario=backend-lifecycle", "--provisional-record=" + filepath.Join(q.dir, "candidate.json"), "--config=fake"}, fixtures...)
+}
+
+// stopWitness hears a scenario's stop through the harness's seams (B1352);
+// its gates hold a play's reply and the first release.
+type stopWitness struct {
+	mu                          sync.Mutex
+	stop                        *nativeStop
+	starts                      []engine.SessionID
+	steps                       []string
+	released                    engine.SessionID
+	releasedAt                  time.Time
+	plays, lifecycle            []error
+	cmdArmed                    bool
+	cmdGot, replyErr            error
+	stopped, cmdDone, releasing chan struct{}
+	releaseOnce                 sync.Once
+	reply, release              *parkGate
+	sinks                       []*alsapcm.DSDSink
+}
+
+func newStopWitness() *stopWitness {
+	return &stopWitness{stopped: make(chan struct{}), cmdDone: make(chan struct{}), releasing: make(chan struct{}), reply: newParkGate(), release: newParkGate()}
+}
+
+// locked runs f under the witness's lock.
+func (w *stopWitness) locked(f func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	f()
+}
+
+// install is the override that wires the witness into q's seams, forwarding
+// the native opener unchanged, and lets its gates go at the test's end.
+func (w *stopWitness) install(t *testing.T, q *qualifyBox) func(*backendScenario) {
+	return func(*backendScenario) {
+		t.Cleanup(w.reply.release)
+		t.Cleanup(w.release.release)
+		if q.env.player.backend == nil {
+			q.env.player.backend = &playback.Seams{}
+		}
+		q.env.player.backend.Holding = func(id engine.SessionID) { w.locked(func() { w.starts = append(w.starts, id) }) }
+		q.env.player.backend.NativeActivate = func(_ engine.OccurrenceID, step string) { w.locked(func() { w.steps = append(w.steps, step) }) }
+		q.env.player.backend.Releasing = func(id engine.SessionID) {
+			w.releaseOnce.Do(func() { w.released, w.releasedAt = id, time.Now(); close(w.releasing) })
+			w.release.pass(func() {})
+		}
+		q.env.player.engine = &engine.Seams{BeforeReply: func(op string, err error) {
+			if op == "play" {
+				w.reply.pass(func() { w.replyErr = err })
+			}
+		}}
+		q.env.player.commandReturned = func(op string, err error) {
+			w.locked(func() {
+				if op == "play" {
+					w.plays = append(w.plays, err)
+					if w.cmdArmed {
+						w.cmdArmed, w.cmdGot = false, err
+						close(w.cmdDone)
+					}
+				}
+			})
+		}
+		q.env.player.lifecycleReturned = func(err error) { w.locked(func() { w.lifecycle = append(w.lifecycle, err) }) }
+		q.env.player.stopped = func(cause error) {
+			var stop *nativeStop
+			w.locked(func() {
+				if errors.As(cause, &stop) && w.stop == nil {
+					w.stop = stop
+					close(w.stopped)
+				}
+			})
+		}
+		open := q.env.player.openNative
+		q.env.player.openNative = func(ctx context.Context, c alsapcm.DSDConfig) (*alsapcm.DSDSink, error) {
+			sink, err := open(ctx, c)
+			if sink != nil {
+				w.locked(func() { w.sinks = append(w.sinks, sink) })
+			}
+			return sink, err
+		}
+	}
+}
+
+// armPlay arms the next play's return, a Resume's once the Play returned nil.
+func (w *stopWitness) armPlay(t *testing.T, resume bool) {
+	t.Helper()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if resume && (len(w.plays) != 1 || w.plays[0] != nil) {
+		t.Fatalf("the plays before the Resume returned %v, want the initial Play's nil alone", w.plays)
+	}
+	w.cmdArmed = true
+}
+
+// stopNow sends s, requires the stopped hook's s and the armed play's admitted
+// cancellation within 1 s of it, and answers when it was sent.
+func (w *stopWitness) stopNow(t *testing.T, s *backendScenario) time.Time {
+	t.Helper()
+	sent := time.Now()
+	s.send(t, 's')
+	timer := time.NewTimer(time.Until(sent.Add(time.Second)))
+	defer timer.Stop()
+	for _, ack := range []chan struct{}{w.stopped, w.cmdDone} {
+		select {
+		case <-ack:
+		case <-timer.C:
+			t.Fatal("the stopped hook's stop and the armed play's return did not both come within 1 s of s")
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	e, ok := w.cmdGot.(*engine.Error)
+	if w.stop.key != 's' || !ok || e.Reason != engine.ReasonCancelled || e.Op != "play" || !errors.Is(e, context.Canceled) || errors.Is(e, engine.ErrNotAdmitted) {
+		t.Fatalf("the stop %v and the armed play's return %v; want s and an admitted cancellation", w.stop, w.cmdGot)
+	}
+	return sent
+}
+
+// requireClosed requires the play reply the owner holds by 1 s after sent to
+// be the shutdown's: ReasonClosed, no backend answer, marked as given.
+func (w *stopWitness) requireClosed(t *testing.T, sent time.Time, marked bool) {
+	t.Helper()
+	select {
+	case <-w.reply.parked:
+	case <-time.After(time.Until(sent.Add(time.Second))):
+		t.Fatal("the owner held no play reply within 1 s of s")
+	}
+	var e *engine.Error
+	if !errors.As(w.replyErr, &e) || e.Reason != engine.ReasonClosed || e.Op != "play" || e.Err != nil || errors.Is(w.replyErr, engine.ErrAfterChange) != marked {
+		t.Fatalf("the held play reply %v; want play %s with no answer, ErrAfterChange %t", w.replyErr, engine.ReasonClosed, marked)
+	}
+}
+
+// requireSinkCleanup requires the one native sink done within 10 s, its cleanup
+// as injected says, and the DAC's opens and closes as counted, closed.
+func (w *stopWitness) requireSinkCleanup(t *testing.T, k *alsapcm.FakeKernel, injected error, opens, closes int) {
+	t.Helper()
+	var sinks []*alsapcm.DSDSink
+	w.locked(func() { sinks = slices.Clone(w.sinks) })
+	if len(sinks) != 1 {
+		t.Errorf("the run opened %d native sinks, want 1", len(sinks))
+		return
+	}
+	select {
+	case <-sinks[0].Done():
+	case <-time.After(10 * time.Second):
+		t.Errorf("the native sink was not done within 10 s")
+		return
+	}
+	got := sinks[0].CleanupResult()
+	if injected == nil && got != nil || injected != nil && (!errors.Is(got, injected) || !errors.Is(got, alsapcm.ErrReleaseUnconfirmed)) {
+		t.Errorf("the native sink's cleanup %v; want %v with ErrReleaseUnconfirmed, nil for none", got, injected)
+	}
+	if v := k.View(); v.Opens != opens || v.Closes != closes || v.Open {
+		t.Errorf("the DAC after the run: %d opens, %d closes, open %t; want %d, %d and closed", v.Opens, v.Closes, v.Open, opens, closes)
+	}
+}
+
+// stopOutcome is what a lifecycle keeps beside the play's cancellation: the
+// Resume's refusal, the Start's by its text and cause, the release's words.
+type stopOutcome struct {
+	resume         *engine.Error
+	start, release string
+	cause          error
+}
+
+// requireOutcome requires the one session started released, the lifecycle's
+// result the cancellation and want's errors alone, and the run to say them.
+func (w *stopWitness) requireOutcome(t *testing.T, s *backendScenario, q *qualifyBox, code int, want stopOutcome) {
+	t.Helper()
+	var results []error
+	var cancelled error
+	w.locked(func() {
+		results, cancelled = slices.Clone(w.lifecycle), w.cmdGot
+		if len(w.starts) != 1 || w.starts[0] != w.released {
+			t.Errorf("the sessions started %v, the release of %d; want one, the one released", w.starts, w.released)
+		}
+	})
+	if len(results) != 1 {
+		t.Errorf("the lifecycle returned %d times, want once", len(results))
+		results = append(results, nil)
+	}
+	var kept []string
+	for _, leaf := range flattenJoined(results[0]) {
+		e, _ := leaf.(*engine.Error)
+		var u *engine.Unplayable
+		switch {
+		case cancelled != nil && leaf == cancelled:
+			kept = append(kept, "cancellation")
+		case e != nil && e == want.resume:
+			kept = append(kept, "resume")
+		case e != nil && want.start != "" && e.Error() == want.start && errors.Is(e, want.cause) && !errors.Is(e, engine.ErrAfterChange) && !errors.Is(e, alsapcm.ErrReleaseUnconfirmed) && !errors.As(e, &u):
+			kept = append(kept, "start")
+		case e == nil && want.release != "" && leaf.Error() == want.release && errors.Is(leaf, alsapcm.ErrReleaseUnconfirmed):
+			kept = append(kept, "release")
+		default:
+			kept = append(kept, fmt.Sprintf("%q (%T)", leaf, leaf))
+		}
+	}
+	wantKept, texts := []string{"cancellation"}, []string(nil)
+	if want.resume != nil {
+		wantKept, texts = append(wantKept, "resume"), append(texts, want.resume.Error())
+	}
+	if want.start != "" {
+		wantKept, texts = append(wantKept, "start"), append(texts, want.start)
+	}
+	if want.release != "" {
+		wantKept, texts = append(wantKept, "release"), append(texts, want.release)
+	}
+	if !slices.Equal(kept, wantKept) {
+		t.Errorf("the lifecycle keeps %v, want %v", kept, wantKept)
+	}
+	text, wantCode, wantErrout := strings.Join(texts, "\n"), 0, ""
+	if text != "" {
+		wantCode, wantErrout = 1, text+"\n"
+	}
+	r, _ := readScenarioReport(t, q)
+	if code != wantCode || r.Error != text || s.errout.String() != wantErrout || r.End != "stopped" || r.Contact != nil {
+		t.Errorf("the run exited %d, its report's error %q, stderr %q, End %q, contact %+v; want %d, %q, %q, stopped and none", code, r.Error, s.errout.String(), r.End, r.Contact, wantCode, text, wantErrout)
+	}
+	s.k.CheckClosedEach(t)
+}
+
+// flattenJoined is err's leaves through every join, an *engine.Error a leaf.
+func flattenJoined(err error) (leaves []error) {
+	j, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return []error{err}
+	}
+	for _, e := range j.Unwrap() {
+		leaves = append(leaves, flattenJoined(e)...)
+	}
+	return leaves
+}
+
+// releaseDiagnostic is the diagnostic for session id's unconfirmed release.
+func releaseDiagnostic(id engine.SessionID) string {
+	return fmt.Sprintf("native release unconfirmed: the release of session %d was never confirmed: the device may still be held", uint64(id))
 }
 
 // TestNativeIntegrationDoPBackendLifecycle: dsd-test runs the DoP
@@ -1765,4 +2093,179 @@ func TestNativeIntegrationApprovedNativeDoPNative(t *testing.T) {
 		t.Fatalf("the record promoted with the transition report does not read: %v", e)
 	}
 	s.k.CheckClosedEach(t)
+}
+
+// refusedResumeWant is C1's refusal as its run printed it (B1352, frozen).
+const refusedResumeWant = "player: play: backend_error: the backend could not resume (the device could not be opened for the next transport: alsapcm: card 5 device 0: write: cancelled (context canceled))"
+
+// TestNativeIntegrationQueuedRefusalSurvivesStop: C1's refused Resume,
+// decided while the run is live, survives an s while the owner holds its
+// reply (B1352), the release diagnostic after it where the close fails.
+func TestNativeIntegrationQueuedRefusalSurvivesStop(t *testing.T) {
+	t.Run("successfulClose", func(t *testing.T) { queuedRefusalSurvivesStop(t, nil) })
+	t.Run("failedClose", func(t *testing.T) { queuedRefusalSurvivesStop(t, errors.New("b1352: the DoP node's close failed")) })
+}
+
+// queuedRefusalSurvivesStop is C2, the DoP node's close failing with closeErr.
+func queuedRefusalSurvivesStop(t *testing.T, closeErr error) {
+	q := newQualifyBox(t)
+	tuple := q.dopTuple()
+	tuple.PrefillMS = 300
+	args := dopLifecycle(q, tuple, false, "pcm176", "dsda")
+	// The reporter parks at its next step once armed.
+	rep, w, faulted := newParkGate(), newStopWitness(), make(chan struct{})
+	var once sync.Once
+	var faultedID engine.SessionID
+	q.env.player.backend = &playback.Seams{
+		Reporting: func(engine.SessionID) { rep.pass(func() {}) },
+		Faulted:   func(id engine.SessionID, _ engine.OccurrenceID) { once.Do(func() { faultedID = id; close(faulted) }) },
+	}
+	s := startBackendScenario(t, q, args, func(*backendScenario) { t.Cleanup(rep.release) }, w.install(t, q))
+	// 20 ms at a time once grantable, under one deadline, until the DoP open.
+	deadline := time.NewTimer(30 * time.Second)
+	defer deadline.Stop()
+	for s.k.View().Opens < 2 {
+		select {
+		case <-s.k.When(func(v alsapcm.KernelView) bool { return v.Opens >= 2 || grantable(v) }):
+		case code := <-s.done:
+			s.done <- code
+			t.Fatalf("the run ended (exit %d: %q) before the DoP sink's open", code, s.errout.String())
+		case <-deadline.C:
+			t.Fatalf("never saw the DoP sink's open; the DAC %+v", s.k.View())
+		}
+		if v := s.k.View(); v.Opens < 2 && grantable(v) {
+			s.k.Grant(20 * time.Millisecond)
+		}
+	}
+	s.k.Revoke()
+	s.within(t, "the DoP prefill running and starved", s.k.When(func(v alsapcm.KernelView) bool { return v.Opens == 2 && v.State == "RUNNING" && v.Starved }))
+	var seen []string
+	w.locked(func() { seen = slices.Clone(w.steps) })
+	if !slices.Contains(seen, "activate") || slices.Contains(seen, "answered") {
+		t.Fatalf("the DoP activation's steps with its prefill starved: %v; want activate, unanswered", seen)
+	}
+	rep.armed.Store(true)
+	s.within(t, "the reporter parked", rep.parked)
+	s.send(t, ' ')
+	s.await(t, "the pause with no fault", func(v lifecycleView) bool {
+		return v.Snapshot.State() == engine.Paused && len(v.Snapshot.Faults()) == 0
+	})
+	s.within(t, "the open's fault selected", faulted)
+	// The Resume is refused, its reply held before its delivery.
+	w.armPlay(t, true)
+	w.reply.armed.Store(true)
+	s.send(t, ' ')
+	s.within(t, "the Resume's reply held", w.reply.parked)
+	b, ok := w.replyErr.(*engine.Error)
+	if !ok || b.Op != "play" || b.Reason != engine.ReasonBackend || b.Detail != "the backend could not resume" || !errors.Is(b, context.Canceled) || errors.Is(b, errNativeRunEnded) || errors.Is(b, alsapcm.ErrReleaseUnconfirmed) || b.Error() != refusedResumeWant {
+		t.Fatalf("the held Resume reply %v; want its backend refusal %q", w.replyErr, refusedResumeWant)
+	}
+	if v := s.k.View(); !v.Open || v.Opens != 2 || v.Closes != 1 {
+		t.Fatalf("the DoP node with the Resume refused: %d opens, %d closes, open %t; want 2, 1 and open", v.Opens, v.Closes, v.Open)
+	}
+	if closeErr != nil {
+		s.k.FailNextClose(closeErr)
+	}
+	w.stopNow(t, s)
+	w.reply.release()
+	s.within(t, "the session's release", w.releasing)
+	rep.release()
+	code := s.result(t)
+	if w.released != faultedID {
+		t.Errorf("the release of session %d, want the faulted session %d", w.released, faultedID)
+	}
+	w.requireSinkCleanup(t, s.k, closeErr, 2, 2)
+	want := stopOutcome{resume: b}
+	if closeErr != nil {
+		want.release = releaseDiagnostic(w.released)
+	}
+	w.requireOutcome(t, s, q, code, want)
+}
+
+// TestNativeIntegrationStartRefusalSurvivesStop: a Start's backend refusal,
+// decided while the run is live, survives an s while its session's release
+// and the shutdown's marked answer to the Play are held (B1352).
+func TestNativeIntegrationStartRefusalSurvivesStop(t *testing.T) {
+	q := newQualifyBox(t)
+	args := dopLifecycle(q, q.dopTuple(), true, "pcm176", "dsda", "dsdb", "pcm44")
+	injected, w := errors.New("b1352: the PCM sink's open refused"), newStopWitness()
+	w.armPlay(t, false)
+	w.release.armed.Store(true)
+	var opens atomic.Int32
+	s := startBackendScenario(t, q, args, w.install(t, q), func(*backendScenario) {
+		q.env.player.openSink = func(context.Context, alsapcm.SinkConfig) (*alsapcm.Sink, error) {
+			opens.Add(1)
+			return nil, injected
+		}
+	})
+	s.within(t, "the failed Start's release held", w.release.parked)
+	w.reply.armed.Store(true)
+	w.requireClosed(t, w.stopNow(t, s), true)
+	w.reply.release()
+	if d := time.Since(w.releasedAt); d >= time.Second {
+		t.Fatalf("the release was held %v, past 1 s of its 2 s bound", d)
+	}
+	w.release.release()
+	code := s.result(t)
+	if v := s.k.View(); opens.Load() != 1 || v.Opens != 0 {
+		t.Errorf("the run asked for %d PCM sinks and opened %d nodes; want 1 and none", opens.Load(), v.Opens)
+	}
+	w.requireOutcome(t, s, q, code, stopOutcome{start: "player: start: backend_error: the backend could not start the session (player backend: the device could not be opened: " + injected.Error() + ")", cause: injected})
+}
+
+// TestNativeIntegrationCancelledReopenCloseFailure: a reopened DoP node whose
+// admission s ends and whose close then fails leaves an unconfirmed release
+// (B1352); the shutdown's unmarked answer to the Resume is held meanwhile.
+func TestNativeIntegrationCancelledReopenCloseFailure(t *testing.T) {
+	t.Run("failedClose", func(t *testing.T) { cancelledReopenCloseFailure(t, errors.New("b1352: the reopen's close failed")) })
+	t.Run("successfulClose", func(t *testing.T) { cancelledReopenCloseFailure(t, nil) })
+}
+
+// cancelledReopenCloseFailure is C3, the reopened node's close failing with
+// closeErr.
+func cancelledReopenCloseFailure(t *testing.T, closeErr error) {
+	q := newQualifyBox(t)
+	args := dopLifecycle(q, q.dopTuple(), true, "pcm176", "dsda", "dsdb", "pcm44")
+	attach, attachment, w := newParkGate(), q.env.attachment, newStopWitness()
+	q.env.attachment = func(card int) (qualification.Attachment, error) {
+		attach.pass(func() {})
+		return attachment(card)
+	}
+	s := startBackendScenario(t, q, args, func(*backendScenario) { t.Cleanup(attach.release) }, w.install(t, q))
+	s.playUntil(t, "the first DoP fixture heard after the same-carrier PCM edge", heardAs("file:2", engine.Playing))
+	s.send(t, ' ')
+	s.await(t, "the DoP pause", hasActions("pause"))
+	s.k.Grant(31 * time.Second)
+	s.await(t, "the DoP pause's release at 30 s", hasActions("released"))
+	s.k.Revoke()
+	before := s.k.View()
+	if before.Open {
+		t.Fatalf("the DoP node after its pause's release: %d opens, %d closes, open; want it closed", before.Opens, before.Closes)
+	}
+	w.armPlay(t, true)
+	attach.armed.Store(true)
+	s.send(t, ' ')
+	s.within(t, "the reopen's admission held at its attachment", attach.parked)
+	if v := s.k.View(); v.Opens != before.Opens+1 || !v.Open || v.Closes != before.Closes {
+		t.Fatalf("the DAC with the reopen's admission held: %d opens, %d closes, open %t; want %d, %d and open", v.Opens, v.Closes, v.Open, before.Opens+1, before.Closes)
+	}
+	w.reply.armed.Store(true)
+	sent := w.stopNow(t, s)
+	w.requireClosed(t, sent, false)
+	w.reply.release()
+	s.within(t, "the session's release with the admission held", w.releasing)
+	if closeErr != nil {
+		s.k.FailNextClose(closeErr)
+	}
+	if d := time.Since(sent); d >= time.Second {
+		t.Fatalf("the reopen's admission was still held %v after s, past 1 s", d)
+	}
+	attach.release()
+	code := s.result(t)
+	w.requireSinkCleanup(t, s.k, closeErr, before.Opens+1, before.Closes+1)
+	want := stopOutcome{}
+	if closeErr != nil {
+		want.release = releaseDiagnostic(w.released)
+	}
+	w.requireOutcome(t, s, q, code, want)
 }
