@@ -153,6 +153,10 @@ func transitionPlans(t *approvedTransition) playback.TransitionPlans {
 	}
 }
 
+// errLifecycleFault ends the lifecycle where a snapshot holds a fault or a
+// skip: its loop's, or the final one past a command not admitted (B1352).
+var errLifecycleFault = errors.New("backend lifecycle fault or refusal")
+
 func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSDTestEnv, ep alsapcm.Endpoint, check func(alsapcm.NodeInfo) error, fixtures map[string]qualification.Fixture, console *nativeConsole, out io.Writer, report *nativeReport, approved *approvedTransition) (result error) {
 	if returned := env.player.lifecycleReturned; returned != nil {
 		// Deferred first, so it runs last: once the engine's teardown has run.
@@ -264,6 +268,10 @@ func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSD
 		clean := false
 		if engineDone {
 			sn := eng.Snapshot()
+			// A command not admitted returned before the loop read this fault or skip.
+			if errors.Is(result, engine.ErrNotAdmitted) && (len(sn.Faults()) > 0 || len(sn.Skips()) > 0) {
+				result = errors.Join(result, errLifecycleFault)
+			}
 			u, unconfirmed := sn.ReleaseUnconfirmed()
 			if unconfirmed {
 				result = errors.Join(result, fmt.Errorf("%w: the release of session %d was never confirmed: the device may still be held", alsapcm.ErrReleaseUnconfirmed, u.Session))
@@ -329,7 +337,7 @@ func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSD
 		changed := eng.Changed()
 		snap := eng.Snapshot()
 		if len(snap.Faults()) > 0 || len(snap.Skips()) > 0 {
-			return errors.New("backend lifecycle fault or refusal")
+			return errLifecycleFault
 		}
 		if pending != nil && evidence.settleAction(pending, snap) {
 			pending = nil

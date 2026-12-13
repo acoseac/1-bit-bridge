@@ -1036,8 +1036,8 @@ type reply struct {
 // refusal wraps ErrNotAdmitted: before the owner takes it, and once taken
 // and not yet admitted, where do abandons it (command.admission), so the
 // owner refuses it in turn; one that ends after the owner admitted c means
-// c may run and its reply is dropped. After shutdown every command is
-// answered ReasonClosed at once.
+// c may run and its reply is dropped. The owner answers what it took before
+// Done closes, so do answers ReasonClosed only after an owner panic.
 func (e *Engine) do(c *command) reply {
 	if r, sent := e.send(c); !sent {
 		return r
@@ -1072,7 +1072,8 @@ func (e *Engine) do(c *command) reply {
 
 // send hands c to the owner, making its reply channel, and reports whether
 // it did: not, with c's answer, when c's context had ended, or the engine had
-// shut down, before the owner took it. c holds nothing of the caller's once it
+// shut down, before the owner took it, its context's end answering first
+// (notTaken), for EnterCheck too. c holds nothing of the caller's once it
 // is sent: send copies the conditions here, and InsertAfter the metadata, so
 // a caller that returns early may reuse its slices while the owner still runs
 // the command.
@@ -1087,7 +1088,7 @@ func (e *Engine) send(c *command) (reply, bool) {
 	}
 	select {
 	case <-e.done:
-		return reply{err: refuse(name, ReasonClosed, "the engine has shut down")}, false
+		return notTaken(c, name), false
 	default:
 	}
 	if f := e.sm.handoffWaits; f != nil {
@@ -1104,8 +1105,18 @@ func (e *Engine) send(c *command) (reply, bool) {
 	case <-w.cancelled:
 		return reply{err: notAdmitted(name, c.ctx.Err())}, false
 	case <-w.finished:
-		return reply{err: refuse(name, ReasonClosed, "the engine has shut down")}, false
+		return notTaken(c, name), false
 	}
+}
+
+// notTaken answers c, which the owner never took, once the engine has shut
+// down (B1352 round 4): not admitted where c's context ended, first, else
+// ReasonClosed, which ReserveConfiguration keeps: its context never ends.
+func notTaken(c *command, name string) reply {
+	if err := c.ctx.Err(); err != nil {
+		return reply{err: notAdmitted(name, err)}
+	}
+	return reply{err: refuse(name, ReasonClosed, "the engine has shut down")}
 }
 
 // WithAdmission returns a context derived from ctx and a channel the owner

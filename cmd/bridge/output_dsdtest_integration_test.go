@@ -2781,8 +2781,8 @@ func TestNativeIntegrationCommandHeldPastTheShutdownIsNotAdmitted(t *testing.T) 
 	code := h.stop(t)
 	h.w.locked(func() {
 		var e *engine.Error
-		if !errors.As(h.w.cmdGot, &e) || e.Reason != engine.ReasonClosed || e.Op != "pause" || e.Detail != "the engine has shut down" || errors.Is(h.w.cmdGot, engine.ErrShutdownAnswer) {
-			t.Fatalf("the held pause returned %v; want pause %s, the engine has shut down, unmarked", h.w.cmdGot, engine.ReasonClosed)
+		if !errors.As(h.w.cmdGot, &e) || e.Reason != engine.ReasonCancelled || e.Op != "pause" || !errors.Is(h.w.cmdGot, engine.ErrNotAdmitted) || !errors.Is(h.w.cmdGot, context.Canceled) || errors.Is(h.w.cmdGot, engine.ErrShutdownAnswer) {
+			t.Fatalf("the held pause returned %v; want pause %s, not admitted, context.Canceled, unmarked", h.w.cmdGot, engine.ReasonCancelled)
 		}
 	})
 	h.w.requirePCMCleanup(t, h.s.k, 1, 1)

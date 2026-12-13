@@ -11,8 +11,8 @@ type Reason string
 
 // The reasons a command is refused. A refused command changes nothing.
 const (
-	// ReasonClosed is a command after shutdown began: the engine takes no
-	// more changes, and after Run returns it answers every command so.
+	// ReasonClosed is a command after shutdown began: the engine takes no more
+	// changes, and after Run returns answers so each command whose context lives.
 	ReasonClosed Reason = "closed"
 	// ReasonCancelled is a command whose caller's context ended before the
 	// owner admitted it (it did not run, and the refusal wraps
