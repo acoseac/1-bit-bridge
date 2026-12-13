@@ -101,6 +101,9 @@ type nativePlayerSeams struct {
 	engine            *engine.Seams
 	commandReturned   func(op string, err error)
 	lifecycleReturned func(error)
+	// built, when set, is handed the lifecycle engine once made, before it
+	// runs: a test reads its Snapshot and Changed there, bounded (B1352).
+	built func(*engine.Engine)
 }
 
 // errNativeRunEnded marks an admission refused because the run had ended.

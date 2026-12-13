@@ -208,6 +208,9 @@ func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSD
 	if err != nil {
 		return err
 	}
+	if f := env.player.built; f != nil {
+		f(eng)
+	}
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); _ = eng.Run(runCtx) }()

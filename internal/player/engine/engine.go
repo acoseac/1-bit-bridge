@@ -147,6 +147,14 @@ type Seams struct {
 	// holds it lets it go before the engine stops; it changes nothing of the
 	// reply (B1352 round 3).
 	AfterReply func(op string, err error)
+	// BeforeHandoff sees a command's caller once it has found its context
+	// alive, before it looks for the engine's end and hands the command to
+	// the owner: the command's operation and the engine's done channel (Done).
+	// It runs on the caller's goroutine, so while it blocks that caller waits;
+	// a test that holds it lets it go before the test ends; it changes nothing
+	// of the answer (B1352 round 4: the native harness's tests hold a command
+	// there past a stop).
+	BeforeHandoff func(op string, done <-chan struct{})
 }
 
 // seams is what the tests replace on one engine: the clock, the file
@@ -194,6 +202,14 @@ type seams struct {
 	// one arm the turn's select can take (grantWait.only), so a test reaches
 	// each of the wait's arms whatever else is ready (B971).
 	checkArm func(c *command) grantArm
+	// beforeHandoff is Seams.BeforeHandoff. handoffWaits sees send's caller
+	// once it found the engine not ended, before it waits for the owner to
+	// take c, and handoffArm then fixes the one arm that wait can take
+	// (handoffWait.only), as checkWaits and checkArm do awaitGrant's (B1352
+	// round 4).
+	beforeHandoff func(op string, done <-chan struct{})
+	handoffWaits  func(c *command)
+	handoffArm    func(c *command) grantArm
 	// gaveBack sees the goroutine giveBack starts, when the owner's queue is
 	// full, at its end, once its post has returned and while it still counts
 	// (Engine.wg), so a test can hold it there.
@@ -306,6 +322,7 @@ func New(cfg Config) (*Engine, error) {
 	if s := cfg.Seams; s != nil {
 		sm.beforeReply = s.BeforeReply
 		sm.afterReply, sm.callerCancelled = s.AfterReply, s.CallerCancelled
+		sm.beforeHandoff = s.BeforeHandoff
 	}
 	if sm.clock == nil {
 		sm.clock = realClock{}
@@ -715,6 +732,30 @@ func (w grantWait) only(a grantArm) grantWait {
 	return fixed
 }
 
+// handoffWait is send's wait for the owner to take c: the channel each of its
+// arms uses, for a test that fixes the one it takes (seams.handoffArm), named
+// as grantArm names awaitGrant's, the owner's take being grantArmReply.
+type handoffWait struct {
+	cmds                chan<- *command
+	cancelled, finished <-chan struct{}
+}
+
+// only is w with every arm but a nil, so never ready, as grantWait.only.
+func (w handoffWait) only(a grantArm) handoffWait {
+	var fixed handoffWait
+	switch a {
+	case grantArmAny:
+		return w
+	case grantArmReply:
+		fixed.cmds = w.cmds
+	case grantArmContext:
+		fixed.cancelled = w.cancelled
+	case grantArmDone:
+		fixed.finished = w.finished
+	}
+	return fixed
+}
+
 // awaitGrant waits for the owner's answer to c, an EnterCheck sent to it.
 // Before the owner admits c its context's end abandons it, as do's does;
 // once admitted, the wait ends at the answer, at its context's end or at
@@ -1041,18 +1082,28 @@ func (e *Engine) send(c *command) (reply, bool) {
 	if err := c.ctx.Err(); err != nil {
 		return reply{err: notAdmitted(name, err)}, false
 	}
+	if f := e.sm.beforeHandoff; f != nil {
+		f(name, e.done)
+	}
 	select {
 	case <-e.done:
 		return reply{err: refuse(name, ReasonClosed, "the engine has shut down")}, false
 	default:
 	}
+	if f := e.sm.handoffWaits; f != nil {
+		f(c)
+	}
 	c.reply = make(chan reply, 1)
+	w := handoffWait{cmds: e.cmds, cancelled: c.ctx.Done(), finished: e.done}
+	if pick := e.sm.handoffArm; pick != nil {
+		w = w.only(pick(c))
+	}
 	select {
-	case e.cmds <- c:
+	case w.cmds <- c:
 		return reply{}, true
-	case <-c.ctx.Done():
+	case <-w.cancelled:
 		return reply{err: notAdmitted(name, c.ctx.Err())}, false
-	case <-e.done:
+	case <-w.finished:
 		return reply{err: refuse(name, ReasonClosed, "the engine has shut down")}, false
 	}
 }
