@@ -82,7 +82,8 @@ func (c *cancelledAtTarget) ReadAt(p []byte, off int64) (int, error) {
 // refused so, positions nothing, opens nothing again and holds no decoder as
 // it returns (that the refusal closes it, once, is
 // TestEachCancelledPositionsRefusalClosesItsDecoderOnce's count); its content
-// stays the teardown's, which closes it once.
+// stays the teardown's, which closes it once, though it runs again as the
+// test's cleanup.
 func TestACancelledPositionKeepsNoDecoder(t *testing.T) {
 	// 4 s of silent stereo 16-bit frames at 44.1 kHz: 705,600 bytes of data.
 	w := append([]byte("RIFF\x64\xc4\x0a\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x02\x00\x44\xac\x00\x00\x10\xb1\x02\x00\x04\x00\x10\x00data\x40\xc4\x0a\x00"), make([]byte, 4*44100*4)...)
@@ -95,6 +96,11 @@ func TestACancelledPositionKeepsNoDecoder(t *testing.T) {
 	}
 	o := &occ{id: 1, entry: 1, done: make(chan struct{}), fromSeconds: 2}
 	teardown := func() { (&session{b: b}).closeOcc(o) }
+	t.Cleanup(func() {
+		if n := c.closer.n; n != 1 {
+			t.Errorf("after the teardown ran again as a cleanup, the content was closed %d times; want once", n)
+		}
+	})
 	t.Cleanup(teardown)
 	b.open(ctx, o)
 	if u := o.refused; u == nil || u.Reason != engine.ReasonMissing || u.Detail != "the open was cancelled: context canceled" {
