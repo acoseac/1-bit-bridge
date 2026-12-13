@@ -11,9 +11,9 @@ Round 1 kept a backend refusal the lifecycle's loop returned. Two ways past it w
   - C4, `TestNativeIntegrationStartRefusalSurvivesStop` (`:2185-2214`): a PCM Start the backend refused (the sink's open refused), its session's release held (`playback.Seams.Releasing`) while `s` stops the run and the shutdown's marked `ReasonClosed` answer to the Play is held.
 - A release the engine left unconfirmed, which no diagnostic said. C3, `TestNativeIntegrationCancelledReopenCloseFailure` (`:2216-2271`): a pause past 30 s, then a Resume whose reopen's admission is held at its attachment while `s` stops the run; the shutdown answers the Resume `ReasonClosed`, unmarked, and clears its waiter; the admission then refuses, the run having ended, and in `failedClose` the reopened node's close fails. The sink's joined answer reaches no caller, and `Backend.Wait` answers nil beside the failed cleanup.
 
-Each case witnesses its order: the stop hook's `*nativeStop` for `s` and the armed Play's admitted cancellation within 1 s of `s` (`stopNow`), the held reply (`requireClosed`), the one session started and released, and the one native sink's `Done` and `CleanupResult` (nil, or the injected error and `alsapcm.ErrReleaseUnconfirmed`) with the DAC's opens and closes counted and its node closed (`requireSinkCleanup`). `requireOutcome` (`:1784-1839`) names each leaf of the lifecycle's result and requires the exit, the report's error and stderr byte for byte. `startBackendScenario` starts the run on a parent its cleanup cancels, lets go every hold an override registered, closes both pipe ends and joins the run within 10 s.
+Each case witnesses its order: the stop hook's `*nativeStop` for `s` and the armed Play's admitted cancellation within 1 s of `s` (`stopNow`), the held reply (`requireClosed`), the one session started and released, and the one native sink's `Done` and `CleanupResult` (nil, or the injected error and `alsapcm.ErrReleaseUnconfirmed`) with the DAC's opens and closes counted and its node closed (`requireSinkCleanup`). `requireOutcome` (`:1784-1839`) names each leaf of the lifecycle's result and requires the exit, the report's error and the bytes of the run's injected stderr writer byte for byte; the process's own stderr, where the engine logs, is not compared. `startBackendScenario` starts the run on a parent its cleanup cancels, lets go every hold an override registered, closes both pipe ends and joins the run within 10 s.
 
-Before C2 was written, C1 ran at b9935c81 on a logging copy of the test: exit 1, End `stopped`, no contact, its report's error and stderr one refusal, stderr with one newline more. That text is frozen as `refusedResumeWant` (`:2098-2099`).
+Before C2 was written, C1 ran at b9935c81 on a logging copy of the test: exit 1, End `stopped`, no contact, its report's error and its injected stderr writer's bytes one refusal, the writer's with one newline more. That text is frozen as `refusedResumeWant` (`:2098-2099`).
 
 ### P0
 
@@ -21,7 +21,7 @@ The predictions were written before any run, on 0b7942a1 (item 1a's observation 
 
 | Case | At P0 |
 |---|---|
-| C2/successfulClose | `:2182` keeps [cancellation], want [cancellation resume]; exit 0, error and stderr empty |
+| C2/successfulClose | `:2182` keeps [cancellation], want [cancellation resume]; exit 0, error and injected stderr writer empty |
 | C2/failedClose | `:2182` keeps [cancellation], want [cancellation resume release]; exit 0 |
 | C4 | `:2213` keeps [cancellation], want [cancellation start]; exit 0 |
 | C3/failedClose | `:2270` keeps [cancellation], want [cancellation release]; exit 0 |
@@ -72,7 +72,7 @@ Each was predicted in writing before it ran, at ead817b4 on a clean tree: one fi
 |---|---|---|
 | K-9 | the teardown's join of a recovered decision disabled | C2/successfulClose and C4 exit 0; C2/failedClose keeps the release alone, exit 1 |
 | K-10 | the final release's join disabled, both waits kept | C3/failedClose exits 0; C2/failedClose keeps the refusal alone, exit 1 |
-| K-12 | the release's `%w` made `%v` | both failedClose cases keep a `*errors.errorString` of the same text where the release was; exit, report and stderr unchanged |
+| K-12 | the release's `%w` made `%v` | both failedClose cases keep a `*errors.errorString` of the same text where the release was; exit, report and injected stderr writer unchanged |
 | K-11 | `playFailed`'s playback-waiter `decide` removed | E3 `cancelAfterDecision` and `cancelAfterPublication` read nothing (`command_decision_test.go:271`), the witness kept; C4 exits 0 |
 | K-13d | `answer` stages a decision whatever the context | E1 reads the refusal at the reply (`:187`) |
 | K-13w | the playback waiter's decision staged whatever the context | E3 `cancelBeforeDecision` reads the refusal (`:269`) |
@@ -82,7 +82,7 @@ Each was predicted in writing before it ran, at ead817b4 on a clean tree: one fi
 
 ### The version, the rule and the corrections
 
-Item 4 (a4758d5c): C1 requires its report's error to be the frozen refusal and stderr that refusal and one newline; the gate's real-sink step requires a PASS line for C1, C2, C4 and C3 beside its six earlier names; the stop hook's doc and round 1's account of it say what it hears; `player.md`'s ALAC edit-list title ends with its period.
+Item 4 (a4758d5c): C1 requires its report's error to be the frozen refusal and its injected stderr writer's bytes that refusal and one newline; the gate's real-sink step requires a PASS line for C1, C2, C4 and C3 beside its six earlier names; the stop hook's doc and round 1's account of it say what it hears; `player.md`'s ALAC edit-list title ends with its period.
 
 Item 5 (ead817b4): `qualificationVersion` 74, the runbook's five pins and a paragraph on what 74 covers; `LegacyVersion` stays 35.
 
