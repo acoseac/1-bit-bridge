@@ -218,8 +218,10 @@ func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSD
 		cancel()
 		bound, stop := context.WithTimeout(context.Background(), engine.ReleaseTimeout+5*time.Second)
 		defer stop()
+		engineDone := false
 		select {
 		case <-done:
+			engineDone = true
 		case <-bound.Done():
 			result = errors.Join(result, bound.Err())
 		}
@@ -233,6 +235,20 @@ func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSD
 			}
 		}
 		result = errors.Join(result, b.Wait(bound))
+		if !engineDone {
+			select {
+			case <-done:
+				engineDone = true
+			default:
+			}
+		}
+		// The release the ended engine left unconfirmed, read from its final
+		// state alone, whatever else was joined (B1352).
+		if engineDone {
+			if u, ok := eng.Snapshot().ReleaseUnconfirmed(); ok {
+				result = errors.Join(result, fmt.Errorf("%w: the release of session %d was never confirmed: the device may still be held", alsapcm.ErrReleaseUnconfirmed, u.Session))
+			}
+		}
 	}()
 	// command runs one of the lifecycle's engine commands on a context of its
 	// own that asks for its decision (engine.WithCommandDecision), tells the
