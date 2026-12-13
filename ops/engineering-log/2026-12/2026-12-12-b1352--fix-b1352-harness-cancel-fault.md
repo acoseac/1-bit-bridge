@@ -22,7 +22,7 @@ D-2. `withoutNativeCancellation` (`output_dsdtest_input.go:216-239`) splits a `[
 
 The guard on `*engine.Error` has no row and no control: that type unwraps singly (`internal/player/engine/errors.go:232`), so no value reaches the guard today. It keeps a later `[]error` unwrap on the type from stripping its reason.
 
-D-3. Step 1 stays ahead of step 2. On a refused reopen whose close failed, the DSD sink answers `errors.Join(ErrReleaseUnconfirmed, refusal, closeErr)` (`internal/alsapcm/sink_dsd_writer.go:249-252`), which carries the sentinel beside the release, and `Backend.Wait` never reports it, so the filter is the only place the harness sees it.
+D-3. Step 1 stays ahead of step 2. On a refused reopen whose close failed, the DSD sink answers `errors.Join(ErrReleaseUnconfirmed, refusal, closeErr)` (`internal/alsapcm/sink_dsd_writer.go:249-252`), which carries the sentinel beside the release, and `Backend.Wait` never reports it, so the filter is the only place the harness sees it where that answer reaches the run's error. Where the engine's shutdown had answered the Resume first, that answer reached no caller and nothing said the release until the lifecycle read its ended engine's final state (3f20689d; `ops/engineering-log/2026-12/2026-12-13-b1352-round-2--fix-b1352-harness-cancel-fault.md`).
 
 ### The seams
 
@@ -42,7 +42,7 @@ The steps:
 4. `s` comes then, and the stop hook must hear it within 1 s.
 5. With the reporter let go, the run must exit 1, its end `stopped` and no contact, its stderr carrying `player: play: backend_error: the backend could not resume (the device could not be opened for the next transport: `.
 
-Every wait is bounded and lets the reporter go before it fails.
+Every wait for an event is bounded, at 30 s or the stop hook's 1 s, and lets the reporter go before it fails; the grant loop as a whole has no deadline of its own, and the key writes no bound (backlog B1352-R2-A, a provisional id).
 
 At dfefcfe0, the test's commit before the fix, it failed in 0.27 s:
 
