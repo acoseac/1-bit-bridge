@@ -197,8 +197,8 @@ func TestAnErrorExitStaysCountedWhateverItsCallerDoesAfter(t *testing.T) {
 			t.Skipf("no symbolic link can be made here: %v", err)
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		var out, errs bytes.Buffer
-		if code := runServe(ctx, serveOpts{configPath: r.cfg, binaryPath: r.bin}, &out, &errs); code != 1 {
+		errs := &safeBuffer{}
+		if code := runServe(ctx, serveOpts{configPath: r.cfg, binaryPath: r.bin}, &safeBuffer{}, errs); code != 1 {
 			t.Fatalf("serve over a store that will not open = %d, want 1; stderr=%s", code, errs.String())
 		}
 		cancel()
@@ -212,9 +212,8 @@ func TestAnErrorExitStaysCountedWhateverItsCallerDoesAfter(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		func() {
 			defer func() { _ = recover() }()
-			var out, errs bytes.Buffer
 			runServe(ctx, serveOpts{configPath: r.cfg, binaryPath: r.bin,
-				playerStatePreflight: func(string, bool) error { panic("a crash of the start") }}, &out, &errs)
+				playerStatePreflight: func(string, bool) error { panic("a crash of the start") }}, &safeBuffer{}, &safeBuffer{})
 		}()
 		cancel()
 		time.Sleep(200 * time.Millisecond)

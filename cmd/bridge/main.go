@@ -3643,7 +3643,10 @@ func dsdRenderToolchainVerdict(ff transcode.FFmpegInfo) (ok bool, why string) {
 // listener, same SIGINT graceful-shutdown — just with the inputs
 // pre-parsed. Returns the exit code the CLI would:
 // supervision.RestartExitCode when a restart request stopped it
-// (serveRestart).
+// (serveRestart). stdout and stderr must be safe for concurrent use:
+// goroutines runServe starts write them while it does, the cli-mode Tailscale
+// auto-pilot's among them (backlog B847). The process's own *os.File streams
+// are.
 func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (code int) {
 	// The caller's context, which only a stop cancels (SIGINT, SIGTERM, the
 	// SCM's Stop, the launcher's or a test's), where serve's own, below, is
