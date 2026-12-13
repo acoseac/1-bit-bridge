@@ -28,7 +28,7 @@ D-3. Step 1 stays ahead of step 2. On a refused reopen whose close failed, the D
 
 Item 1b: `playback.Seams.Faulted` (`playback/backend.go:104-106`, called through `Backend.faulted`, `:476-481`). `openFailed` (`playback/producer.go:836-862`) tells it once it has selected the open's fault and let the session's lock go, before its wake (`:857-859`). It is nil in production: one nil check for each fault an open selects. `playback/backend.go` and `producer.go` are outside the qualification guard.
 
-Item 7: the harness's player seams (`nativePlayerSeams`, `output_dsdtest.go`) take the backend's test seams (`backend`, passed as `playback.Config.Seams`, `output_dsdtest_backend.go:193`) and a stop hook (`stopped`). The hook hears the cause of every cancellation of the run: `cancelRun`, wrapped as `runCancel`, is what `executeNativeTest` is handed. Both seams are nil in a run.
+Item 7: the harness's player seams (`nativePlayerSeams`, `output_dsdtest.go`) take the backend's test seams (`backend`, passed as `playback.Config.Seams`, `output_dsdtest_backend.go:193`) and a stop hook (`stopped`). The hook hears each cause `executeNativeTest` passes through `runCancel`, the `cancelRun` it is handed, once `cancelRun` has returned, repeated calls and nil included; it hears neither the parent's cancellation nor the outer deferred cancel. Both seams are nil in a run.
 
 ### C1
 

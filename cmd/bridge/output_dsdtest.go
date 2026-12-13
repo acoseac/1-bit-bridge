@@ -88,8 +88,10 @@ type nativePlayerSeams struct {
 	// observe, when set, is told what each turn of the scenario's loop saw:
 	// a test waits on it for a state before it sends a key.
 	observe func(lifecycleView)
-	// backend, when set, is the backend's test seams; stopped, when set, is
-	// told each cause the run is cancelled with, once its cancel has returned.
+	// backend, when set, is the backend's test seams; stopped, when set, hears
+	// each cause executeNativeTest passes through runCancel, once cancelRun has
+	// returned, repeated calls and nil included; it hears neither the parent's
+	// cancellation nor the outer deferred cancel.
 	backend *playback.Seams
 	stopped func(cause error)
 	// engine, when set, is the lifecycle engine's test seams; commandReturned

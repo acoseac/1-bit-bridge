@@ -2044,8 +2044,8 @@ func TestNativeIntegrationRefusedResumeSurvivesStop(t *testing.T) {
 	if r.End != "stopped" || r.Contact != nil {
 		t.Errorf("the report: End %q, contact %+v; want stopped and none", r.End, r.Contact)
 	}
-	if want := "player: play: backend_error: the backend could not resume (the device could not be opened for the next transport: "; !strings.Contains(s.errout.String(), want) {
-		t.Errorf("stderr %q does not carry the refusal %q", s.errout.String(), want)
+	if r.Error != refusedResumeWant || s.errout.String() != refusedResumeWant+"\n" {
+		t.Errorf("the report's error %q, stderr %q; want the refusal %q alone", r.Error, s.errout.String(), refusedResumeWant)
 	}
 	s.k.CheckClosedEach(t)
 }
