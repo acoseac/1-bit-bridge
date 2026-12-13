@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 )
 
 // drainServeOnCleanup registers the shutdown of a background `serve`
@@ -123,7 +124,29 @@ func drainLoopOnCleanup(t *testing.T, cancel context.CancelFunc, done <-chan str
 	})
 }
 
-// TestEveryBackgroundGoroutineDrainsOnCleanup is the sweep behind both
+// drainLoopOnCleanupWithin is drainLoopOnCleanup for a goroutine whose own
+// teardown is bounded, the native harness's run (B1352 round 3): it cancels,
+// waits for done at most bound, and past it says so through report (t.Errorf
+// but in the test that pins it) and returns, never waiting on the test's
+// deadline after that. Ordered as drainLoopOnCleanup is, for the same reasons.
+func drainLoopOnCleanupWithin(t *testing.T, cancel context.CancelFunc, done <-chan struct{}, what string, bound time.Duration, report func(format string, args ...any)) {
+	t.Helper()
+	if cancel == nil || done == nil || what == "" || bound <= 0 || report == nil {
+		t.Fatal("drainLoopOnCleanupWithin: cancel, a done channel, a description, a bound and a reporter are all required")
+	}
+	t.Cleanup(func() {
+		cancel()
+		timer := time.NewTimer(bound)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+			report("%s did not exit on ctx cancel within %v", what, bound)
+		}
+	})
+}
+
+// TestEveryBackgroundGoroutineDrainsOnCleanup is the sweep behind the
 // helpers: what needs pinning is the POPULATION, not the call sites.
 //
 // It was three sites when written (PR #944, the `serve` boot tests) and
@@ -229,7 +252,7 @@ func auditBackgroundLaunchesIn(t *testing.T, fset *token.FileSet, path string) i
 			continue
 		}
 		matched++
-		if !callsFunc(fn.Body, "drainServeOnCleanup") && !callsFunc(fn.Body, "drainLoopOnCleanup") {
+		if !callsFunc(fn.Body, "drainServeOnCleanup") && !callsFunc(fn.Body, "drainLoopOnCleanup") && !callsFunc(fn.Body, "drainLoopOnCleanupWithin") {
 			t.Errorf("%s: %s starts a background goroutine without draining it on cleanup. "+
 				"A t.Fatalf after the launch returns while that goroutine is still running, "+
 				"and the fixture's teardown — t.TempDir removal, store.Close, pool.Stop — then "+

@@ -1379,7 +1379,8 @@ func (p scenarioPrompts) Write(b []byte) (int, error) {
 
 // startBackendScenario starts dsd-test with args on q, each override applied
 // after the fake openers, on a parent its cleanup cancels; a hold an override
-// registers a cleanup for is let go before that cleanup joins the run.
+// registers a cleanup for is let go before that cleanup cancels the run and
+// closes both pipe ends, and the run is joined after them within 10 s.
 func startBackendScenario(t *testing.T, q *qualifyBox, args []string, overrides ...func(*backendScenario)) *backendScenario {
 	t.Helper()
 	k := alsapcm.NewFakeKernel(t)
@@ -1397,16 +1398,11 @@ func startBackendScenario(t *testing.T, q *qualifyBox, args []string, overrides 
 		close(s.changed)
 		s.changed = make(chan struct{})
 	}
-	drainLoopOnCleanup(t, cancel, s.finished, "the backend scenario's run")
+	drainLoopOnCleanupWithin(t, cancel, s.finished, "the backend scenario's run", 10*time.Second, t.Errorf)
 	t.Cleanup(func() {
 		cancel()
 		r.Close()
 		w.Close()
-		select {
-		case <-s.finished:
-		case <-time.After(10 * time.Second):
-			t.Errorf("the scenario's run did not end within 10 s of its cleanup")
-		}
 	})
 	for _, override := range overrides {
 		override(s)
@@ -1417,6 +1413,54 @@ func startBackendScenario(t *testing.T, q *qualifyBox, args []string, overrides 
 		s.done <- runOutputDSDTest(ctx, args, env, scenarioPrompts(s.prompts), s.errout)
 	}()
 	return s
+}
+
+// TestABoundedDrainReportsAHeldRunAtItsBound pins drainLoopOnCleanupWithin,
+// which joins startBackendScenario's run (B1352 round 3): a run its cancel
+// does not end is reported once, through the reporter given, as the bound
+// passes, and the cleanup returns then; one its cancel ends is joined and not
+// reported. The held run's own watchdog lets it go 5 s on, so a drain that
+// waits past its bound fails the assertions below rather than hanging.
+func TestABoundedDrainReportsAHeldRunAtItsBound(t *testing.T) {
+	const bound, heldFor = 100 * time.Millisecond, 5 * time.Second
+	for _, held := range []bool{true, false} {
+		t.Run(map[bool]string{true: "held", false: "ended"}[held], func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			release, done := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			let := func() { once.Do(func() { close(release) }) }
+			var mu sync.Mutex
+			var reports []string
+			start := time.Now()
+			dog := time.AfterFunc(heldFor, let)
+			defer dog.Stop()
+			t.Run("drain", func(t *testing.T) {
+				go func() {
+					defer close(done)
+					if held {
+						<-release
+					} else {
+						<-ctx.Done()
+					}
+				}()
+				drainLoopOnCleanupWithin(t, cancel, done, "the held run", bound, func(format string, args ...any) {
+					mu.Lock()
+					defer mu.Unlock()
+					reports = append(reports, fmt.Sprintf(format, args...))
+				})
+			})
+			took := time.Since(start)
+			let()
+			<-done
+			mu.Lock()
+			defer mu.Unlock()
+			want := map[bool][]string{true: {"the held run did not exit on ctx cancel within 100ms"}}[held]
+			if ctx.Err() == nil || !slices.Equal(reports, want) || took >= heldFor {
+				t.Fatalf("the drain cancelled %t, reported %q and returned after %v; want cancelled, %q, within %v", ctx.Err() != nil, reports, took, want, heldFor)
+			}
+		})
+	}
 }
 
 // await waits until the scenario's loop has seen cond hold, failing at once
