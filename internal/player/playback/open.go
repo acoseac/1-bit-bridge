@@ -168,9 +168,12 @@ var markWords = map[engine.ContentKind]string{engine.KindPCM: "PCM", engine.Kind
 // content that frame alone does not take is read at frame 0 (readAtZero), and
 // refused as a play from its start would refuse it where it gives nothing
 // there too, a fromErr where it does (B1009 round 2). It owns what it opens
-// until it returns, and leaves it on o, but for the decoder of a play at a
-// position refused for its cancellation, which refusePositioned closes; an
-// ended context reads no frame 0 again.
+// until it returns, and leaves it on o, but for the decoder (o.dec) of a
+// positioned play, PCM at the frame StartFrame gave, refused for its
+// cancellation, which refusePositioned closes. One not positioned, DSD
+// (native, DoP or converted: its decoder on o.dsd) or PCM StartFrame gave no
+// frame (o.dec), reads as a play from its start and keeps its decoder on o as
+// that play does. An ended context reads no frame 0 again.
 func (b *Backend) open(ctx context.Context, o *occ) {
 	refuse := func(reason engine.Reason, detail string) {
 		o.refused = &engine.Unplayable{Reason: reason, Detail: detail}
