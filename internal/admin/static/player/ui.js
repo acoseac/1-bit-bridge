@@ -273,7 +273,10 @@ const OWED_MS = 1000;
 // entry's own and leaves it. `owedUntil` is a scrub's click: its owner went up
 // on the rail, and the click that tap makes, whatever pointer went down since
 // elsewhere, is the scrub's, until the next pointerdown or keydown, or
-// OWED_MS after the lift.
+// OWED_MS after the lift. The owner's own record, by its id, takes that
+// deadline (`until`), past which, or past a keydown, it is no record; one
+// with none (a touch still down, a pointer the rail does not own) stands
+// until the next pointerdown or a live entry's click.
 let pointerDown = null;
 let owedUntil = 0;
 let listening = null;
@@ -311,8 +314,11 @@ export function indexRail(buckets, onJump, kind = "letters", { live = ALWAYS_LIV
   if (!Array.isArray(buckets) || buckets.length === 0) return null;
   if (listening !== document) {
     listening = document;
-    document.addEventListener("pointerdown", (e) => { pointerDown = { target: e.target, type: e.pointerType }; owedUntil = 0; }, true);
-    document.addEventListener("keydown", () => { owedUntil = 0; }, true);
+    document.addEventListener("pointerdown", (e) => {
+      pointerDown = { target: e.target, type: e.pointerType, id: e.pointerId, until: Infinity };
+      owedUntil = 0;
+    }, true);
+    document.addEventListener("keydown", () => { owedUntil = 0; if (pointerDown?.until < Infinity) pointerDown = null; }, true);
   }
   const rail = el("nav", { class: "az-rail", attrs: { "aria-label": RAIL_NAMES[kind] || RAIL_NAMES.letters } });
   const entries = new Map();
@@ -328,7 +334,7 @@ export function indexRail(buckets, onJump, kind = "letters", { live = ALWAYS_LIV
       entries.set(btn, entry);
       btn.addEventListener("click", (e) => {
         if (e.detail > 0) {
-          const from = pointerDown;
+          const from = performance.now() < pointerDown?.until ? pointerDown : null;
           const scrubbed = performance.now() < owedUntil;
           pointerDown = null;
           owedUntil = 0;
@@ -346,15 +352,17 @@ export function indexRail(buckets, onJump, kind = "letters", { live = ALWAYS_LIV
   // The scrub: the first touch's or pen's pointer to go down on the rail while
   // no scrub holds it, which the rail captures, owns it until its lift, its
   // cancel or the rail's lost capture; no other pointer, primary or not, starts
-  // or takes over a scrub meanwhile (its own going down again, its end never
-  // delivered, starts it anew). It takes the entry at the contact point
+  // or takes over a scrub meanwhile. It takes the entry at the contact point
   // (the event's target, which WebKit gives), then at each move the one under
   // the finger, the point held inside the rail; a decade's band gives the year
   // at the finger's height in it. The list jumps at each new live bucket, told
   // that a finger holds the rail, never from an empty letter, and hears `lift`
   // at the end of a scrub that jumped; the callout says where it is, beside
   // the rail at the finger's height. While `live` says no (a filter's answer is
-  // on its way), the rail takes no scrub, and ends one at its next move.
+  // on its way, or the route has moved on), the rail takes no scrub, and ends
+  // one at its next move; the list's own end of one, `retire` at a filter's
+  // commit, ends it at once, no `lift`. Its owner going down again, its end
+  // never delivered, ends it as a lift does, then starts anew.
   let owner = null;
   const entryOf = (n) => {
     for (; n && n !== rail; n = n.parentNode) if (n.parentNode === rail) return n;
@@ -393,8 +401,17 @@ export function indexRail(buckets, onJump, kind = "letters", { live = ALWAYS_LIV
       onJump(b, true);
     }
   };
+  // A gesture's end as its lift ends it: the callout hidden, `lift` heard where
+  // it jumped.
+  const finish = () => {
+    const jumped = !!owner.bucket;
+    owner = null;
+    callout.hidden = true;
+    if (jumped) lift?.();
+  };
   rail.addEventListener("pointerdown", (e) => {
     if (!SCRUBS.has(e.pointerType) || (owner && owner.id !== e.pointerId) || !live()) return;
+    if (owner) finish();
     owner = { id: e.pointerId, bucket: null };
     rail.setPointerCapture(e.pointerId);
     take(entryOf(e.target) || under(e.clientX, e.clientY), e.clientY);
@@ -409,13 +426,23 @@ export function indexRail(buckets, onJump, kind = "letters", { live = ALWAYS_LIV
   });
   const end = (e) => {
     if (owner?.id !== e.pointerId || (e.type === "lostpointercapture" && e.target !== rail)) return;
-    if (e.type === "pointerup") owedUntil = performance.now() + OWED_MS;
-    const jumped = !!owner.bucket;
-    owner = null;
-    callout.hidden = true;
-    if (jumped) lift?.();
+    if (e.type === "pointerup") {
+      owedUntil = performance.now() + OWED_MS;
+      const own = pointerDown?.id === e.pointerId && SCRUBS.has(pointerDown.type) && rail.contains(pointerDown.target);
+      if (own) pointerDown.until = owedUntil;
+    }
+    finish();
   };
   for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) rail.addEventListener(type, end);
+  // The list's own end of a scrub: the owner let go before its capture is
+  // released (a lost capture then ends nothing), the callout hidden, no `lift`.
+  rail.retire = () => {
+    if (!owner) return;
+    const { id } = owner;
+    owner = null;
+    callout.hidden = true;
+    try { rail.releasePointerCapture(id); } catch { /* NotFoundError: that pointer is no longer active */ }
+  };
   return rail;
 }
 

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -147,5 +148,43 @@ func TestAClientAbortDoesNotRewriteA4xx(t *testing.T) {
 	}
 	if !strings.Contains(logged, "level=WARN") || !strings.Contains(logged, "status=400") {
 		t.Fatalf("log:\n%s", logged)
+	}
+}
+
+// TestARequestFailedLineHoldsNoLineBreak: a CR or an LF in a value the
+// request-failed line logs is written as its two-character escape, so the
+// record stays one line and the value unquoted; a value with neither is
+// written as before. The request passes no middleware, so the only path
+// attribute is the library path writeFileErrorLog adds.
+func TestARequestFailedLineHoldsNoLineBreak(t *testing.T) {
+	buf := withTestSlog(t)
+	req := httptest.NewRequest(http.MethodGet, "/v1/download", nil)
+	holds := func(line, attr string) bool {
+		return strings.Contains(line, attr+" ") || strings.HasSuffix(line, attr+"\n")
+	}
+
+	buf.Reset()
+	writeFileErrorLog(httptest.NewRecorder(), req, http.StatusInternalServerError, "internal", "x",
+		"Artist/A\nB\r.flac", errors.New("read\r\nfailed"))
+	line := buf.String()
+	if strings.Count(line, "\n") != 1 || !strings.HasSuffix(line, "\n") || strings.Contains(line, "\r") {
+		t.Errorf("want one line and no other CR or LF, got %q", line)
+	}
+	for _, want := range []string{`path=Artist/A\nB\r.flac`, `err=read\r\nfailed`} {
+		if !holds(line, want) {
+			t.Errorf("want %s, unquoted, in %q", want, line)
+		}
+	}
+
+	buf.Reset()
+	writeErrorLog(httptest.NewRecorder(), req, http.StatusInternalServerError, "internal", "x", errors.New("a\nb"))
+	if line := buf.String(); !holds(line, `err=a\nb`) {
+		t.Errorf(`want err=a\nb, unquoted, in %q`, line)
+	}
+
+	buf.Reset()
+	writeErrorLog(httptest.NewRecorder(), req, http.StatusInternalServerError, "internal", "x", errors.New("plain"))
+	if line := buf.String(); !holds(line, "err=plain") {
+		t.Errorf("want err=plain as before, in %q", line)
 	}
 }

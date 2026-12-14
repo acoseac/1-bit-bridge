@@ -934,7 +934,8 @@ func TestTheIOSNameKeysLint(t *testing.T) {
 }
 
 // TestNoKnownSiblingReachesAModelRow: no known sibling (iosKnownSiblings,
-// iOS PR 1's list and those a row added past the baseline brings) reaches a
+// iOS PR 1's list, then those declared past it, the siblings an added row
+// brings, B944, and the siblings of the baseline's own rows, B1272) reaches a
 // model row through the strict matcher, by either of its keys, so a catalog
 // edit that lets one in fails at the lint, before any export or baseline: the
 // E30 II Lite's name given to the E30 II as a port name, which the matcher
@@ -951,8 +952,15 @@ func TestTheIOSNameKeysLint(t *testing.T) {
 // sibling's name holds, for the Fosi Audio MD3 (B1179) the ZH3's two, a
 // Fosi sibling's name as its port name and its token widened to its maker's
 // name, and for the iBasso Jr. Macaron (B1197) the Jr. Macchiato's name as
-// its port name and Macc, which that name holds, as a second token, are each
-// refused.
+// its port name and Macc, which that name holds, as a second token, and for
+// Chord's and Mytek's rows (B1272) the Mojo 2's, the Hugo TT 2's and the
+// Qutest's tokens widened to Mojo, Hugo TT and Qute, which earlier models'
+// names hold, the DAVE's name as the Hugo 2's port name, the Brooklyn DAC+'s
+// token widened to its maker's name and a Mytek sibling's name as its port
+// name, and for the Questyle M12i (B1301) the M12's name as its port name and
+// its token cut to M12, and the Hugo's name as the Hugo 2's port name
+// (B1293), and for the HiBy FC4 (B1321) the FC1's name as its port name and
+// its token widened to HiBy FC, which that name holds, are each refused.
 func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 	for _, tc := range []struct {
 		name, id, sibling string
@@ -1007,6 +1015,39 @@ func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 		{"Macc as a second token of the Macaron's", "ibasso.jrmacaron", "Macchiato",
 			func(x *IOS) { x.NameTokens = append(x.NameTokens, "Macc") },
 			`"Macchiato" reaches this model row through the strict matcher, by its token`},
+		{"the Mojo 2's token widened to Mojo", "chord.mojo2", "Chord Mojo",
+			func(x *IOS) { x.NameTokens = []string{"Mojo"} },
+			`"Chord Mojo" reaches this model row through the strict matcher, by its token`},
+		{"the Hugo TT 2's token widened to Hugo TT", "chord.hugott2", "Chord Hugo TT",
+			func(x *IOS) { x.NameTokens = []string{"Hugo TT"} },
+			`"Chord Hugo TT" reaches this model row through the strict matcher, by its token`},
+		{"the Qutest's token widened to Qute", "chord.qutest", "Chord 2Qute",
+			func(x *IOS) { x.NameTokens = []string{"Qute"} },
+			`"Chord 2Qute" reaches this model row through the strict matcher, by its token`},
+		{"the DAVE's name as the Hugo 2's port name", "chord.hugo2", "Chord DAVE",
+			func(x *IOS) { x.PortNames = append(x.PortNames, "Chord DAVE") },
+			`"Chord DAVE" reaches this model row through the strict matcher, by its port name`},
+		{"the Brooklyn DAC+'s token widened to its maker's name", "mytek.brooklyn.dac.plus", "Mytek Liberty DAC",
+			func(x *IOS) { x.NameTokens = []string{"Mytek"} },
+			`"Mytek Liberty DAC" reaches this model row through the strict matcher, by its token`},
+		{"a Mytek sibling's name as the Brooklyn DAC+'s port name", "mytek.brooklyn.dac.plus", "Mytek Stereo192-DSD DAC",
+			func(x *IOS) { x.PortNames = append(x.PortNames, "Mytek Stereo192-DSD DAC") },
+			`"Mytek Stereo192-DSD DAC" reaches this model row through the strict matcher, by its port name`},
+		{"the M12's name as the M12i's port name", "questyle.m12i", "M12",
+			func(x *IOS) { x.PortNames = append(x.PortNames, "M12") },
+			`"M12" reaches this model row through the strict matcher, by its port name`},
+		{"the M12i's token cut to M12", "questyle.m12i", "M12",
+			func(x *IOS) { x.NameTokens = []string{"M12"} },
+			`"M12" reaches this model row through the strict matcher, by its token`},
+		{"the Hugo's name as the Hugo 2's port name", "chord.hugo2", "Chord Hugo",
+			func(x *IOS) { x.PortNames = append(x.PortNames, "Chord Hugo") },
+			`"Chord Hugo" reaches this model row through the strict matcher, by its port name`},
+		{"the FC1's name as the FC4's port name", "hiby.fc4", "HiBy FC1",
+			func(x *IOS) { x.PortNames = append(x.PortNames, "HiBy FC1") },
+			`"HiBy FC1" reaches this model row through the strict matcher, by its port name`},
+		{"the FC4's token widened to HiBy FC", "hiby.fc4", "HiBy FC1",
+			func(x *IOS) { x.NameTokens = []string{"HiBy FC"} },
+			`"HiBy FC1" reaches this model row through the strict matcher, by its token`},
 	} {
 		db := mustDefault(t)
 		i := slices.IndexFunc(db.Profiles, func(p Profile) bool { return p.ID == tc.id })
@@ -1026,7 +1067,11 @@ func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 // and the lint takes it; the strict matcher the lint holds the known
 // siblings to (strictHits) answers AD1, and AD1 with a trailing space, with
 // that row by its port name, the name trimmed and its case kept, and answers
-// ad1, Ad1, aD1 and AD1 Pro with no row.
+// ad1, Ad1, aD1 and AD1 Pro with no row. The FiiO Q1 Mark II's row (B1340),
+// whose port name, FiiO Q1 with one trailing space, gives no legacy pattern
+// or token that a longer name opening with FiiO Q1 would not hold, likewise:
+// FiiO Q1 with its trailing space and without it with that row, and fiio q1,
+// FIIO Q1, Fiio Q1 and FiiO Q1 Mark II with no row.
 func TestARowWithNoPatternOrTokenIsMatchedByItsExactPortNameAlone(t *testing.T) {
 	db := mustDefault(t)
 	var rows []*Profile
@@ -1035,21 +1080,31 @@ func TestARowWithNoPatternOrTokenIsMatchedByItsExactPortNameAlone(t *testing.T) 
 			rows = append(rows, &db.Profiles[i])
 		}
 	}
-	i := slices.IndexFunc(rows, func(p *Profile) bool { return p.ID == "kiwiears.ad1" })
-	if i < 0 {
-		t.Fatal("the embedded database holds no kiwiears.ad1 row")
-	}
-	if x := rows[i].IOS; len(x.LegacyPatterns) > 0 || len(x.NameTokens) > 0 || !slices.Equal(x.PortNames, []string{"AD1"}) {
-		t.Fatalf("the AD1's keys are the legacy patterns %q, the tokens %q and the port names %q, want AD1's port name alone", x.LegacyPatterns, x.NameTokens, x.PortNames)
-	}
-	for _, name := range []string{"AD1", "AD1 "} {
-		if hits, key := strictHits(name, db.IOSGenericNames, rows); len(hits) != 1 || hits[0].ID != "kiwiears.ad1" || key != "port name" {
-			t.Errorf("%q: the strict matcher finds %d rows by its %q, want the AD1's by its port name", name, len(hits), key)
+	for _, tc := range []struct {
+		id                         string
+		portNames, matched, others []string
+	}{
+		{"kiwiears.ad1", []string{"AD1"}, []string{"AD1", "AD1 "}, []string{"ad1", "Ad1", "aD1", "AD1 Pro"}},
+		{"fiio.q1markii", []string{"FiiO Q1 "}, []string{"FiiO Q1 ", "FiiO Q1"}, []string{"fiio q1", "FIIO Q1", "Fiio Q1", "FiiO Q1 Mark II"}},
+	} {
+		i := slices.IndexFunc(rows, func(p *Profile) bool { return p.ID == tc.id })
+		if i < 0 {
+			t.Errorf("the embedded database holds no %s row", tc.id)
+			continue
 		}
-	}
-	for _, name := range []string{"ad1", "Ad1", "aD1", "AD1 Pro"} {
-		if hits, key := strictHits(name, db.IOSGenericNames, rows); len(hits) > 0 {
-			t.Errorf("%q: the strict matcher finds %s by its %s, want no row", name, hits[0].ID, key)
+		if x := rows[i].IOS; len(x.LegacyPatterns) > 0 || len(x.NameTokens) > 0 || !slices.Equal(x.PortNames, tc.portNames) {
+			t.Errorf("the %s row's keys are the legacy patterns %q, the tokens %q and the port names %q, want its port names %q alone", tc.id, x.LegacyPatterns, x.NameTokens, x.PortNames, tc.portNames)
+			continue
+		}
+		for _, name := range tc.matched {
+			if hits, key := strictHits(name, db.IOSGenericNames, rows); len(hits) != 1 || hits[0].ID != tc.id || key != "port name" {
+				t.Errorf("%q: the strict matcher finds %d rows by its %q, want the %s row's by its port name", name, len(hits), key, tc.id)
+			}
+		}
+		for _, name := range tc.others {
+			if hits, key := strictHits(name, db.IOSGenericNames, rows); len(hits) > 0 {
+				t.Errorf("%q, a case of the %s row: the strict matcher finds %s by its %s, want no row", name, tc.id, hits[0].ID, key)
+			}
 		}
 	}
 }

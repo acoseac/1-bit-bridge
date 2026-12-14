@@ -341,13 +341,14 @@ func TestASwitchToThisBrowserShowsTheCoverOfTheTrackThatSurvives(t *testing.T) {
 
 // TestTheBarsOpenerIsOneLinkToNow (CON025): the bar's opener is one player
 // link to /now, the same element across renders and both outputs, renamed
-// with the track, not drawn on this browser's empty strip and drawn with the
-// bridge's player chosen, an entry heard or none; the cover holds no link; in
-// the three zones a fine pointer keeps from 769px the title is its album's
+// with the track, not drawn on this browser's empty strip, named Now playing
+// there, and drawn with the bridge's player chosen, an entry heard or none;
+// the cover holds no link; in the three zones a fine pointer keeps from 769px,
+// and a finger's window at 768.5px, the title is its album's
 // link beside the opener, and where the bar is one row (matchMedia's answer)
 // its words alone, the opener the bar's one link; and a press asks nothing of
 // audio.js or output.js.
-func TestTheBarsOpenerIsOneLinkToNow(t *testing.T) { barScenario(t, 9) }
+func TestTheBarsOpenerIsOneLinkToNow(t *testing.T) { barScenario(t, 11) }
 
 // TestTheAlbumLinkKeepsTheFocusAcrossPlaybackUpdates (CON025): the title's
 // album link, focused, is the same element through what playback repaints:
@@ -407,7 +408,7 @@ func TestTheFocusLeavesWhatTheBarFoldsOrHides(t *testing.T) {
 // panel with the focus on Queue; the focus leaving the panel closes it, a
 // press of Queue while it is open closes it once, taking no focus first, and
 // the queue and the output menu never stand open together.
-func TestTheOpenQueueHoldsTheFocus(t *testing.T) { barScenario(t, 11) }
+func TestTheOpenQueueHoldsTheFocus(t *testing.T) { barScenario(t, 12) }
 
 // TestTheOpenQueuesFocusStaysOnItsEntryAcrossARedraw (CON025): a redraw of the
 // open queue keeps the focus on the action of the entry that held it, found by
@@ -513,6 +514,19 @@ func TestABrowserRowsAlbumJoinsItsArtistUnderTheTitle(t *testing.T) { barScenari
 // it is chosen, their titles and disabled kept, and none names once this
 // browser is the output.
 func TestTheMenuSaysWhatTheBridgesPlayerDoesNotDoAndItsControlsNameIt(t *testing.T) {
+	barScenario(t, 4)
+}
+
+// TestTheConsoleSaysTheBridgeSeeksAllButConvertedDSD pins the console's
+// words for the seek within DSD (B1275): the bridge's player does not seek
+// within DSD it converts to PCM, the scrubber names that only on a DSD track
+// the state does not seek, live on one it seeks, and a move to the bridge's
+// player keeps no position within DSD, as its record says. The handlers'
+// sentence for seek_unsupported is the same.
+func TestTheConsoleSaysTheBridgeSeeksAllButConvertedDSD(t *testing.T) {
+	if got := controlMessages["seek_unsupported"]; got != "The bridge's player does not seek within DSD it converts to PCM." {
+		t.Errorf("seek_unsupported reads %q", got)
+	}
 	barScenario(t, 4)
 }
 
@@ -727,8 +741,11 @@ func TestAnAlbumsDeleteNamesEachEditionItMoves(t *testing.T) { barScenario(t, 10
 // is said by the Delete that redraw then builds, where its files are the ones
 // asked, and a fresh one is built where they are not; a redraw where deleting
 // is off, or with no file to move, offers none, and the redraw after that
-// builds a fresh one.
-func TestAnAlbumsDeleteKeepsItsRequestThroughARedraw(t *testing.T) { barScenario(t, 7) }
+// builds a fresh one. The answer goes only on a Delete made for the files
+// asked, compared as a set: the same files in another order take it, whether
+// that Delete was shown as it landed or built after; one made for other files,
+// even as many, reads Delete… and is live.
+func TestAnAlbumsDeleteKeepsItsRequestThroughARedraw(t *testing.T) { barScenario(t, 12) }
 
 // TestAnAlbumsDeleteAnswerIsSaidOnTheDeleteShown pins the answer's two
 // outcomes on the Delete a redraw built: a refusal gives it back and is said

@@ -11,14 +11,17 @@ import (
 
 // TestThePlayersElementSaysWhatASeekTakes pins bridge.timeSeek's facts
 // (B674): pcm supported and dsd unsupported, read from the engine's TimeSeek,
-// which its seek's refusal reads too, in every state of the player, an
-// unavailable one included (what the player implements, never whether a seek
-// can be made now), and none while no element is listed.
+// which its seek's refusal reads too: the engine seeks DSD played native or as
+// DoP and not DSD it converts to PCM, and dsd says supported only where it
+// seeks both (B1275); in every state of the player, an unavailable one
+// included (what the player implements, never whether a seek can be made
+// now), and none while no element is listed.
 func TestThePlayersElementSaysWhatASeekTakes(t *testing.T) {
-	if !engine.TimeSeek(false) || engine.TimeSeek(true) {
-		t.Fatalf("the engine seeks in PCM %v and in DSD %v, want PCM alone", engine.TimeSeek(false), engine.TimeSeek(true))
+	if !engine.TimeSeek(engine.KindPCM) || !engine.TimeSeek(engine.KindDSD) || engine.TimeSeek(engine.KindConvertedDSD) {
+		t.Fatalf("the engine seeks in PCM %v, in native DSD %v and in converted DSD %v, want the first two", engine.TimeSeek(engine.KindPCM),
+			engine.TimeSeek(engine.KindDSD), engine.TimeSeek(engine.KindConvertedDSD))
 	}
-	if pcm, dsd := timeSeekWord(engine.TimeSeek(false)), timeSeekWord(engine.TimeSeek(true)); pcm != api.TimeSeekSupported || dsd != api.TimeSeekUnsupported {
+	if pcm, dsd := timeSeekWord(engine.TimeSeek(engine.KindPCM)), dsdTimeSeekWord(); pcm != api.TimeSeekSupported || dsd != api.TimeSeekUnsupported {
 		t.Fatalf("the words: pcm %q, dsd %q", pcm, dsd)
 	}
 	needsDirectorySync(t)

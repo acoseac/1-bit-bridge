@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -378,12 +379,23 @@ func TestServeTLSPathEnvironment(t *testing.T) {
 				t.Setenv(name, os.Expand(v, func(k string) string { return env{"dir": dir, "data": data}[k] }))
 			}
 			before := readFileBytes(t, cfg)
-			// No command makes the directory the custom pair names beside the
-			// config, which every row starts without: nothing here mints a pair.
-			pairAbsent := func(after string) {
+			// Neither command writes beside the config, a pair at a path the
+			// file or a variable names included: the config's directory lists
+			// what checkedSettings made there, Music and bridge.yaml, and
+			// nothing else, and a directory that cannot be listed fails the row.
+			nothingWrittenBesideTheConfig := func(after string) {
 				t.Helper()
-				if _, err := os.Lstat(filepath.Join(dir, "pair")); !errors.Is(err, os.ErrNotExist) {
-					t.Errorf("after %s, the pair's directory beside the config is there (lstat %v)", after, err)
+				entries, err := os.ReadDir(dir)
+				if err != nil {
+					t.Errorf("after %s, the config's directory cannot be listed: %v", after, err)
+					return
+				}
+				var names []string
+				for _, e := range entries {
+					names = append(names, e.Name())
+				}
+				if !slices.Equal(names, []string{"Music", "bridge.yaml"}) {
+					t.Errorf("after %s, the config's directory lists %q, want Music and bridge.yaml alone", after, names)
 				}
 			}
 			code, stdout, stderr := runSettingsCheck(cfg)
@@ -392,7 +404,7 @@ func TestServeTLSPathEnvironment(t *testing.T) {
 					t.Errorf("check = %d, stderr %q; want 0 and no refusal", code, stderr)
 				}
 				requireCheckWroteNothing(t, cfg, before, data)
-				pairAbsent("the check")
+				nothingWrittenBesideTheConfig("the check")
 				reached := false
 				roots := func(*config.Config) []*config.LibraryRootError {
 					reached = true
@@ -404,7 +416,7 @@ func TestServeTLSPathEnvironment(t *testing.T) {
 					t.Errorf("serve = %d, roots check reached %t, stderr %q; want 2 at the roots check and no refusal", code, reached, errs.String())
 				}
 				requireCheckWroteNothing(t, cfg, before, data)
-				pairAbsent("serve")
+				nothingWrittenBesideTheConfig("serve")
 				return
 			}
 			reason := tc.refused + " differs from the TLS path serve would use. Set tlsCertPath and tlsKeyPath together in bridge.yaml and remove the conflicting variable."
@@ -412,7 +424,7 @@ func TestServeTLSPathEnvironment(t *testing.T) {
 				t.Errorf("check = %d, stdout %q, stderr %q; want 78 and the one refusal %q", code, stdout, stderr, reason)
 			}
 			requireCheckWroteNothing(t, cfg, before, data)
-			pairAbsent("the check")
+			nothingWrittenBesideTheConfig("the check")
 			var out, errs bytes.Buffer
 			if code := runServe(t.Context(), serveOpts{configPath: cfg, rootsCheck: rootsTripwire(t)}, &out, &errs); code != 2 {
 				t.Errorf("serve = %d, want 2; stderr=%s", code, errs.String())
@@ -421,7 +433,7 @@ func TestServeTLSPathEnvironment(t *testing.T) {
 				t.Errorf("serve's first line %q, want %q", line, "config: "+reason)
 			}
 			requireCheckWroteNothing(t, cfg, before, data)
-			pairAbsent("serve")
+			nothingWrittenBesideTheConfig("serve")
 		})
 	}
 }

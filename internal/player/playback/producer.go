@@ -242,7 +242,7 @@ func (s *session) toWriteLocked() *occ {
 // no converter's read: a cut through a converted occurrence's join window
 // (windowCutLocked) is made here alone, the producer's goroutine being the
 // one that calls a converter, unless the producer is done, when the window
-// can be submitted no more.
+// can be submitted no more; a cut's request ends a converter's read too (B768).
 func (s *session) serveLocked() {
 	for len(s.reqs) > 0 {
 		r := s.reqs[0]
@@ -353,9 +353,17 @@ func (s *session) writeConvertedChunk(o *occ, samples []int32, packed []byte) bo
 	l := s.hold()
 	defer l.release()
 	l.lock()
-	epoch := o.epoch
+	s.serveLocked()
+	if o.dropped || s.writing != o || o.holding {
+		l.unlock()
+		return true
+	}
+	if s.wctx == nil || s.wctx.Err() != nil {
+		s.wctx, s.wcancel = context.WithCancel(s.ctx)
+	}
+	epoch, rctx := o.epoch, s.wctx
 	l.unlock()
-	n, err := o.conv.ReadFrames(s.ctx, samples)
+	n, err := o.conv.ReadFrames(rctx, samples)
 	o.clipped.Store(o.conv.Clipped())
 	if n > 0 {
 		m, perr := format.Pack(packed, samples[:n], o.pcm.ValidBits, o.out.transport.Format)
@@ -391,6 +399,10 @@ func (s *session) writeConvertedChunk(o *occ, samples []int32, packed []byte) bo
 		s.saidClipping(o)
 		wake(s.wakeR)
 		s.b.converting("ended", o.id)
+		return true
+	case errors.Is(err, context.Canceled) && rctx.Err() != nil && s.ctx.Err() == nil:
+		// A cut ended the read: the producer's next step serves it.
+		l.unlock()
 		return true
 	case s.ctx.Err() != nil:
 		l.unlock()
@@ -556,7 +568,7 @@ func (s *session) transition(o *occ) bool {
 					released := s.ctx.Err() != nil || errors.Is(err, errReleased)
 					l.lock()
 					if !released && s.fault == nil {
-						s.fault = &engine.Fault{Reason: faultReason(err), Detail: "the device could not be opened for the next transport: " + err.Error()}
+						s.causedLocked(&engine.Fault{Reason: faultReason(err), Detail: "the device could not be opened for the next transport: " + err.Error()}, err)
 					}
 					o.claimed = false
 					s.closing--
@@ -582,7 +594,9 @@ func (s *session) transition(o *occ) bool {
 	// under the session's lock: a sink whose writer the kernel holds answers
 	// no command, and a Release must not wait on it. Until the sink is
 	// current, a pause or a resume meanwhile is one with no device, which the
-	// next turn follows.
+	// next turn follows. A native sink takes no command: it is current at once,
+	// undecided until its decision ends (activateOutput), a pause it is adopted
+	// into or one taken meanwhile reaching it as HoldAgain (B1233).
 	l.lock()
 	sinkPaused := false
 	for {
@@ -607,7 +621,7 @@ func (s *session) transition(o *occ) bool {
 			l.unlock()
 			s.closeClaimed(out)
 			return true
-		case s.paused == sinkPaused:
+		case s.paused == sinkPaused || out.native != nil:
 			if j, re := s.settleCheckedLocked(o, out); j.stale || j.revoke != "" {
 				// Kept by a judgment that saw no check, on another identity than
 				// its node's (B782): handed off again, never installed.
@@ -622,7 +636,13 @@ func (s *session) transition(o *occ) bool {
 				wake(s.wakeR)
 				return true
 			}
-			s.currentLocked(o, out, sinkPaused)
+			if out.native != nil && s.paused {
+				out.native.HoldAgain() // the pause it is adopted into, with no command (B1233)
+			}
+			s.currentLocked(o, out, s.paused)
+			if out.native != nil {
+				out.undecided, out.decided = true, make(chan struct{})
+			}
 			l.unlock()
 			err := s.activateOutput(s.ctx, o, out)
 			l.lock()
@@ -630,20 +650,27 @@ func (s *session) transition(o *occ) bool {
 			released, revoked := s.releasedLocked(), s.nativeRevoked
 			taken := (o.dropped || o.stale) && !o.leading && (errors.Is(err, errReplanned) || errors.Is(err, alsapcm.ErrActivationFenced))
 			l.unlock()
-			switch {
-			case err == nil:
-				return true
-			case released:
-				s.b.fenced("activate")
-				return false
-			case revoked:
+			ok := func() bool {
+				switch {
+				case err == nil:
+					return true
+				case released:
+					s.b.fenced("activate")
+					return false
+				case revoked:
+					return s.openFailed(o, err)
+				case errors.Is(err, errUnjudged):
+					return s.awaitReplan(o, out, err)
+				case taken:
+					return s.unadopt(o, out)
+				}
 				return s.openFailed(o, err)
-			case errors.Is(err, errUnjudged):
-				return s.awaitReplan(o, out, err)
-			case taken:
-				return s.unadopt(o, out)
-			}
-			return s.openFailed(o, err)
+			}()
+			// Whatever the decision answered, its undecided state ends (B1233).
+			l.lock()
+			s.endUndecidedLocked(out)
+			l.unlock()
+			return ok
 		}
 		cmd := out.sink.Pause
 		if sinkPaused {
@@ -704,6 +731,7 @@ func (s *session) detach(o *occ, out *output) {
 	if s.cur == out {
 		s.cur = nil
 	}
+	s.endUndecidedLocked(out)
 	if s.writing == o {
 		s.writing = nil
 		if o.dropped {
@@ -713,12 +741,18 @@ func (s *session) detach(o *occ, out *output) {
 	o.checked = out.openedIdentity()
 	o.out, o.claimed = nil, false
 	s.closing++
+	if out.native != nil {
+		s.detached = out // its cleanup still collected (currentCleanedLocked, B1186)
+	}
 	if s.paused && !s.relSent && s.relStop == nil {
 		s.armReleaseLocked(s.b.dsdNow())
 	}
 	l.unlock()
 	s.closeOutput(out)
 	l.lock()
+	if s.detached == out {
+		s.detached = nil
+	}
 	s.closing--
 	l.unlock()
 	wake(s.wakeR)
@@ -815,7 +849,7 @@ func (s *session) openFailed(o *occ, err error) bool {
 			s.closeOcc(o)
 		}
 	} else if s.fault == nil {
-		s.fault = &engine.Fault{Reason: faultReason(err), Detail: "the device could not be opened for the next transport: " + err.Error()}
+		s.causedLocked(&engine.Fault{Reason: faultReason(err), Detail: "the device could not be opened for the next transport: " + err.Error()}, err)
 	}
 	s.mu.Unlock()
 	wake(s.wakeR)

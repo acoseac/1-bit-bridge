@@ -136,7 +136,8 @@ body.has-player-bar main { padding-bottom: var(--player-bottom-inset); }
    * the grey/white seam. Same token the bar already reads. */
   body:has(.player-nav) { --npbar-left: calc(var(--shell-gutter) + var(--nav-w) + 12px); }
 }
-@media (min-width: 1024px) {
+/* Beside the sidebar wherever app.css keeps it: its (max-width: 1023px)'s complement, a zoomed 1023.5px too. */
+@media not all and (max-width: 1023px) {
   .player-nav::before { left: var(--sidebar-w); }
   body:has(.player-nav) {
     --npbar-left: calc(var(--sidebar-w) + var(--shell-gutter) + var(--nav-w) + 12px);
@@ -797,7 +798,8 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
  * cover and the words wherever the bar is one row (below). */
 .np-open { position: absolute; left: 0; top: 50%; translate: 0 -50%; width: 48px; height: 48px; z-index: 1; border-radius: var(--cover-radius); }
 .np-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-@media (max-width: 768px), (any-pointer: coarse) { .np-open { inset: 0; width: auto; height: auto; translate: none; } }
+/* The bar's two one-row layouts, nowplaying.js's row too: a finger's 768.5px window holds neither (CON025). */
+@media (max-width: 768px), (any-pointer: coarse) and (min-width: 769px) { .np-open { inset: 0; width: auto; height: auto; translate: none; } }
 .np-meta { display: flex; flex-direction: column; min-width: 0; }
 .np-title { font-size: 0.9rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .np-title a { color: inherit; text-decoration: none; }
@@ -1381,7 +1383,7 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
    Defined as a token rather than duplicating the breakpoint's value: the
    bar's rule above binds to --npbar-left, and the two places that know the
    rail's width are this file's default and app.css's --sidebar-w. */
-@media (min-width: 1024px) {
+@media not all and (max-width: 1023px) {
   :root { --npbar-left: var(--sidebar-w); }
 }
 
@@ -1717,7 +1719,9 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
 @media (any-pointer: coarse) {
   .np-btn, .np-btn-sm { min-width: 44px; min-height: 44px; }
   /* The words' block a finger's square under the opener (CON025; up to 640px's note). */
-  .np-meta { flex: 1 1 auto; min-height: 44px; justify-content: center; }
+  .np-meta { flex: 1 1 auto; min-height: 44px; justify-content: center; position: relative; }
+  /* In the three zones (a finger's 768.5px window) the title's album link takes that square. */
+  .np-title a::after { content: ""; position: absolute; inset: 0; }
   .np-transport { gap: var(--space-2); }
   .np-pick { min-height: 44px; }
   /* 8px between entries: a mis-tap jumps the bridge's queue. */
@@ -1818,7 +1822,7 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
  * values here, never read from the bar's height, which the bar itself sets;
  * they are the docked ones again as soon as the key goes. */
 body:has(#player-view[data-view="now"]) { --now-top: calc(65px + 68px); --npbar-left: 0px; --player-bottom-inset: 0px; }
-@media (min-width: 1024px) { body:has(#player-view[data-view="now"]) { --now-top: 68px; --npbar-left: var(--sidebar-w); } }
+@media not all and (max-width: 1023px) { body:has(#player-view[data-view="now"]) { --now-top: 68px; --npbar-left: var(--sidebar-w); } }
 body:has(#player-view[data-view="now"]) main { padding-top: 12px; }
 body:has(#player-view[data-view="now"]) .player { display: block; }
 body:has(#player-view[data-view="now"]) :is(.player-nav, .player-search, .player-toolbar, .np-more, .np-open) { display: none; }
@@ -1903,7 +1907,8 @@ body:has(#player-view[data-view="now"]) .npbar-empty[data-output="browser"] :is(
  * chip, the times, then the transport over the extras, each centred, and the
  * rows centred where they fit, from the top where they do not, so the scroll
  * reaches them all; from 560px wide, which holds the bridge's six buttons and
- * three extras at a finger's floors (500px), one row of both. */
+ * three extras at a finger's floors (500px), one row of both. It must follow
+ * the landscape block: it sets again all that block sets, so it wins whole. */
 @media (max-height: 500px) {
   body:has(#player-view[data-view="now"]) .npbar {
     grid-template-columns: minmax(0, 1fr) repeat(5, auto) minmax(0, 1fr); grid-template-rows: repeat(5, auto);

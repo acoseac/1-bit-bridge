@@ -90,5 +90,7 @@ are gone; the procedure, the CI coverage and the results stand as they were.
 
 ### Not measured
 
-The redraw's focus in a browser: the list harness's model alone shows it. A second engine; a device; a
-screen reader on the focus a switch leaves.
+In this round the redraw's focus was measured in the list harness's model alone, not in a browser:
+not in any engine, nor on a device, nor with a screen reader on the focus a switch leaves. Some of
+these cases were replayed later in one browser
+(`ops/engineering-log/2026-12/2026-12-04-con025-pr-2-merge--feat-con025-now.md:21`).

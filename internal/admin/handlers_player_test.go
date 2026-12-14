@@ -2,10 +2,12 @@ package admin
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -106,6 +108,94 @@ func TestPlayerAlbumsSortsAndFilters(t *testing.T) {
 	w, _ = playerGet(t, srv, "/api/player/albums?quality=nonsense")
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("unknown quality: status %d, want 400", w.Code)
+	}
+}
+
+// TestPlayerAlbumsAnyPCMIsEveryAlbumWithATrackOfKnownPCM: quality=anyPCM, the
+// app's raw value, lists every album holding a track that names a codec and
+// is not DSD, lossless 48/16 and lossy among them, and a mixed album as
+// quality=dsd does; an album whose one track names no codec and carries no DSD
+// flag is under neither, so the two filters are not complements (backlog B1277).
+func TestPlayerAlbumsAnyPCMIsEveryAlbumWithATrackOfKnownPCM(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	st := srv.deps.Manifest
+	seedPlayerLibrary(t, st)
+	hz := func(v float64) *float64 { return &v }
+	bits := func(v int) *int { return &v }
+	dsd := true
+	// Zeta's track names no codec, as a routed m4a's row is stored.
+	for _, tr := range []*manifest.Track{
+		{Path: "PCM/Delta/01.flac", Title: "Five", Album: "Delta", Codec: "FLAC", SampleRate: hz(48000), BitsPerSample: bits(16)},
+		{Path: "PCM/Epsilon/01.mp3", Title: "Six", Album: "Epsilon", Codec: "MP3", SampleRate: hz(44100)},
+		{Path: "Upstream/Zeta/01.m4a", Title: "Seven", Album: "Zeta", SampleRate: hz(44100), BitsPerSample: bits(16)},
+		{Path: "Mixed/Eta/01.flac", Title: "Eight", Album: "Eta", Codec: "FLAC", SampleRate: hz(44100), BitsPerSample: bits(16)},
+		{Path: "Mixed/Eta/02.dsf", Title: "Nine", Album: "Eta", Codec: "DSF", IsDSD: &dsd},
+	} {
+		tr.AlbumArtist, tr.Artist, tr.Size, tr.ModTime = "Nu Quartet", "Nu Quartet", 1000, time.Unix(1, 0)
+		if err := st.UpsertTrack(t.Context(), tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// albums answers the albums a query lists, by title.
+	albums := func(query string) map[string]map[string]any {
+		t.Helper()
+		w, body := playerGet(t, srv, "/api/player/albums"+query)
+		if w.Code != http.StatusOK {
+			t.Fatalf("albums%s: status %d body %s", query, w.Code, w.Body.String())
+		}
+		byTitle := map[string]map[string]any{}
+		list, _ := body["albums"].([]any)
+		for _, a := range list {
+			m, _ := a.(map[string]any)
+			title, _ := m["title"].(string)
+			byTitle[title] = m
+		}
+		return byTitle
+	}
+	all := albums("")
+	if len(all) != 7 {
+		t.Fatalf("the library holds %v, want seven albums", slices.Sorted(maps.Keys(all)))
+	}
+	for _, p := range []struct{ title, quality string }{
+		{"Delta", "unknown"}, {"Epsilon", "lossy"}, {"Zeta", "unknown"}, {"Eta", "dsdUnknownRate"},
+	} {
+		if got := all[p.title]["quality"]; got != p.quality {
+			t.Fatalf("%s's quality is %v, want %s: the case would test another bucket", p.title, got, p.quality)
+		}
+	}
+	if got, _ := all["Eta"]["qualities"].([]any); !slices.Equal(got, []any{"cdQuality", "dsdUnknownRate"}) {
+		t.Fatalf("Eta's qualities are %v, want [cdQuality dsdUnknownRate]", got)
+	}
+
+	pcm := slices.Sorted(maps.Keys(albums("?quality=anyPCM")))
+	if want := []string{"Alpha", "Beta", "Delta", "Epsilon", "Eta"}; !slices.Equal(pcm, want) {
+		t.Errorf("quality=anyPCM lists %v, want %v", pcm, want)
+	}
+	anyDSD := slices.Sorted(maps.Keys(albums("?quality=dsd")))
+	if want := []string{"Eta", "Gamma"}; !slices.Equal(anyDSD, want) {
+		t.Errorf("quality=dsd lists %v, want %v", anyDSD, want)
+	}
+	var both []string
+	for _, title := range pcm {
+		if slices.Contains(anyDSD, title) {
+			both = append(both, title)
+		}
+	}
+	if !slices.Equal(both, []string{"Eta"}) || slices.Contains(pcm, "Zeta") || slices.Contains(anyDSD, "Zeta") {
+		t.Errorf("Any PCM %v and Any DSD %v share %v: want Eta alone shared and Zeta in neither", pcm, anyDSD, both)
+	}
+}
+
+// TestAnUnknownQualityIsStillRefused: a quality token is matched exactly, so a
+// near miss of anyPCM is refused as any token the filter does not know is
+// (backlog B1277).
+func TestAnUnknownQualityIsStillRefused(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	seedPlayerLibrary(t, srv.deps.Manifest)
+	for _, q := range []string{"pcm", "anypcm", "nonsense"} {
+		if w, _ := playerGet(t, srv, "/api/player/albums?quality="+q); w.Code != http.StatusBadRequest {
+			t.Errorf("quality=%s: status %d, want 400", q, w.Code)
+		}
 	}
 }
 

@@ -107,7 +107,22 @@
     "FIIO BTR7",
     "FIIO BTR5",
     "FIIO BTR3K",
-    "Macchiato"
+    "Macchiato",
+    "Chord Hugo",
+    "Chord Hugo TT",
+    "Chord Mojo",
+    "Chord 2Qute",
+    "Chord QuteEX",
+    "Chord QuteHD",
+    "Chord DAVE",
+    "Chord Qute EX",
+    "Chord Qute HD",
+    "Mytek Liberty DAC",
+    "Mytek Manhattan DAC",
+    "Mytek Stereo192-DSD DAC",
+    "Mytek STEREO192 DSD DAC",
+    "M12",
+    "HiBy FC1"
   ],
   "profiles": [
     {
@@ -2687,7 +2702,7 @@
           "maxRateHz": 768000,
           "bitDepth": 32
         },
-        "volumeTopology": "dacOwnsGain",
+        "volumeTopology": "unknown",
         "timing": {
           "ioBufferMs": null,
           "dsdResyncMs": null,
@@ -2698,7 +2713,7 @@
       },
       "provenance": [
         "dop: heard DSD64, DSD128, DSD256: submission 2026-12-03 (3 of 3 attempts at each at the lock proxy, at iOS volume 1.0, each carrier negotiated exactly and none refused, and a clean tone heard); refused DSD512: submission 2026-12-03 (no DSD512 attempt: the PCM sweep asked its 1411.2 kHz carrier and 768 kHz was negotiated); stated DoP to DSD256: maker 2026-12-03 (its BTR17 parameters page, read that day, DSD: Up to DSD512 (Native), DOP256, its DSD512 native USB DSD, which iOS cannot play)",
-        "ios: wizard submission 2026-12-03 (app 2.3 (18), iOS 27.2.1): the name iOS reported for its port, FIIO BTR17 with one trailing space (USBAudio, not as headphones), verbatim as its port name, and FIIO BTR17 as its legacy pattern and token, as the FiiO KA17's are its own: FiiO's own name and the model's, as FiiO names each model's port (FIIO KA11, FIIO KA17 and FIIO QX13 on iOS, FIIO BTR15 in a public Linux hardware probe database), and no board's or chip's string (the UID's manufacturer field FiiO's company, its USB chip an XMOS XU316, whose vendor the name does not carry), so an ordinary row; DSD256, the highest rate heard, as its legacy ceiling; PCM negotiated exactly at every rate from 44.1 to 768 kHz and 1411.2 kHz renegotiated to 768 kHz, so 768 kHz, at 32 bits, the submitter's figure and FiiO's for USB (its BTR17 parameters page, read 2026-12-03: PCM: Up to 768kHz/32bit); the DAC owning its gain: the answers give it a volume control of its own that the iOS slider does not move, and every DSD attempt ran at iOS volume 1.0, so no attempt below iOS maximum splits the answers, and whether iOS scales the samples below maximum on it is not measured; and every time null: the IO buffer on the iOS default, a 40 ms request granted at 44.1 kHz and 1.3 ms at 768 kHz; the DSD settle clean at every rung from 150 to 700 ms on DSD256, the shortest, 150 ms, within the 400 ms DSD default; PCM after DoP and a PCM rate change each clean at 150 ms, within the 150 ms PCM default; the cold start clean at +0 ms on one cold DSD64 try 1.07 s after a replug, which on battery reconnects the unit rather than power-cycling it; and the transition cushion unset, as on every row but the Chord ones, the soft clicks heard across PCM 44.1 kHz, DSD64, PCM 96 kHz and DSD64, every step negotiated"
+        "ios: wizard submission 2026-12-03 (app 2.3 (18), iOS 27.2.1): the name iOS reported for its port, FIIO BTR17 with one trailing space (USBAudio, not as headphones), verbatim as its port name, and FIIO BTR17 as its legacy pattern and token, as the FiiO KA17's are its own: FiiO's own name and the model's, as FiiO names each model's port (FIIO KA11, FIIO KA17 and FIIO QX13 on iOS, FIIO BTR15 in a public Linux hardware probe database), and no board's or chip's string (the UID's manufacturer field FiiO's company, its USB chip an XMOS XU316, whose vendor the name does not carry), so an ordinary row; DSD256, the highest rate heard, as its legacy ceiling; PCM negotiated exactly at every rate from 44.1 to 768 kHz and 1411.2 kHz renegotiated to 768 kHz, so 768 kHz, at 32 bits, the submitter's figure and FiiO's for USB (its BTR17 parameters page, read 2026-12-03: PCM: Up to 768kHz/32bit); the volume unknown since a second wizard submission, 2026-12-09 (app 2.3 (18), iOS 27.2.1), the iOS procedure's split as its draft wrote it: the answers give it a volume control of its own that the iOS slider does not move, which reads as dacOwnsGain, while that run held DoP at DSD64, DSD128 and DSD256, 3 of 3 attempts at each at the lock proxy at iOS volume 0.5, below maximum, with the tone heard, so iOS did not scale the samples there, which dacOwnsGain says it does, and the slider does not move the level, which hostSyncedDACGain needs; the first run's attempts were all at iOS volume 1.0; and every time null: the IO buffer on the iOS default, a 40 ms request granted at 44.1 kHz and 1.3 ms at 768 kHz; the DSD settle clean at every rung from 150 to 700 ms on DSD256, the shortest, 150 ms, within the 400 ms DSD default; PCM after DoP and a PCM rate change each clean at 150 ms, within the 150 ms PCM default; the cold start clean at +0 ms on one cold DSD64 try 1.07 s after a replug, which on battery reconnects the unit rather than power-cycling it; and the transition cushion unset, as on every row but the Chord ones, the soft clicks heard across PCM 44.1 kHz, DSD64, PCM 96 kHz and DSD64, every step negotiated; the run of 2026-12-09 reported the same 11 bytes on a port classed as Headphones, heard no clicks with every step negotiated, and agreed on the IO buffer, the settle and the PCM entry, its cold start untested"
       ]
     },
     {
@@ -2885,6 +2900,186 @@
       "provenance": [
         "dop: heard DSD64, DSD128: submission 2026-12-06 (click then tone at each rate, exact carrier and lock proxy on all three attempts at each, iOS volume 0.3); refused DSD256: submission 2026-12-06 (705.6 kHz refused on all three attempts, no lock or listening answer); refused DSD512: submission 2026-12-06 (no DSD512 attempt: the PCM sweep requested 1411.2 kHz and negotiated 384 kHz); stated DSD to DSD256: retailer 2026-12-06 (Headphone Zone's iBasso Jr. Macaron page, read that day: PCM 32bit/384kHz and native DSD256, native DSD, which names no DoP, DoP at DSD256 needing a 705.6 kHz carrier, above the page's own PCM figure, iBasso's own page for the model not read that day, its site refusing the connection and its international site holding no such page)",
         "ios: wizard submission 2026-12-06 (app 2.3 (18), iOS 27.2.1): the name iOS reported for its port, Macaron, seven bytes with no space (USBAudio, not as headphones, direct USB-C and bus-powered, the UID's manufacturer field iBasso and its product field Macaron), verbatim as its port name, legacy pattern and token, as the Fosi Audio MD3's are its own, so an ordinary model row: iBasso's name for the model, which neither the catalog, its export nor the registry's baseline held, and no board's or chip's string (its two CS43131 DAC chips and the USB-DAC driver iBasso offers for it, Savitech's, whose INF names no model, say nothing of the model), the public Linux hardware probes, read 2026-12-06, showing one device reporting Macaron, iBasso its manufacturer, and none reporting Macchiato; its sibling the Jr. Macchiato, whose name Macchiato is inferred and unobserved, the product string iBasso's Jr. Macchiato firmware V1.5.8 and V0.65 carry beside iBasso, read 2026-12-06, no unit of it seen, a known sibling no row reaches; Macaron names no maker, so another unit reporting it, or a longer name holding it, would take this row; DSD128, the highest rate heard in testing on iOS, as its legacy ceiling; PCM negotiated exactly at 44.1, 48, 88.2, 96, 176.4, 192, 352.8 and 384 kHz, and 705.6, 768 and 1411.2 kHz each renegotiated to 384 kHz, so 384 kHz as measured, at 32 bits, the submitter's figure and the retailer's (Headphone Zone's page, read 2026-12-06: PCM 32bit/384kHz), iBasso's own figure not read; the volume unknown, the iOS procedure's split: the answers give it a volume control of its own that the iOS slider does not move, which reads as dacOwnsGain, while DoP held at DSD64 and DSD128 with the tone heard at iOS volume 0.3, below maximum, which suggests iOS left the samples alone there, where dacOwnsGain says it scales them, though that is not settled, and the slider does not move the level, which hostSyncedDACGain needs; and the times: the IO buffer null, a 40 ms request given 40 ms at 44.1 kHz and 2.667 ms at 384 kHz, not granted at every rate probed; the DSD settle null, DSD128 negotiated at 352.8 kHz and at the lock proxy at iOS volume 0.3 at 150, 250, 400, 700 and 1000 ms, a click heard at every rung; PCM after DoP 250 ms, DSD64 to PCM 44.1 kHz not sure at 150 ms and a clean tone at 250 ms, PCM 44.1 to 96 kHz clean at 150 ms, every leg before them negotiated and at its target at iOS volume 0.3, the lower edge uncertain; the cold start null, undetermined: four cold DSD64 activations 1.01 to 1.05 s after a replug, the UID unchanged, 176.4 kHz exactly and the lock proxy reached, clicks at +0, +300 and +600 ms and not sure at +1000 ms, the run not ended early; and the transition cushion unset, as on every row but the Chord ones, whose 30 ms the draft suggested with no tuning measured on this DAC: soft clicks heard across PCM 44.1 kHz, DSD64, PCM 96 kHz and DSD64, every step negotiated and no leg named"
+      ]
+    },
+    {
+      "id": "questyle.m12i",
+      "name": "Questyle M12i",
+      "match": [],
+      "native": null,
+      "dop": {
+        "heardBitRates": [
+          2822400,
+          5644800,
+          11289600
+        ],
+        "statedMaxBitRate": 0,
+        "statedWithoutDoP": {
+          "kind": "dsd",
+          "maxBitRate": 22579200
+        },
+        "refusedBitRates": [
+          22579200
+        ],
+        "analogVolumeControls": [],
+        "unityAtRawMax": [],
+        "source": {
+          "kind": "listening",
+          "ref": "wizard submission 2026-12-08 (app 2.3 (18), iOS 27.2.1)"
+        }
+      },
+      "timing": null,
+      "caveats": [],
+      "ios": {
+        "order": 29,
+        "maker": "Questyle",
+        "legacyPatterns": [
+          "M12i"
+        ],
+        "legacyCeilingBitRate": 11289600,
+        "portNames": [
+          "M12i Mobile Headphone Amplifier"
+        ],
+        "nameTokens": [
+          "M12i"
+        ],
+        "excludedTokens": [],
+        "nameScope": "model",
+        "siblingNote": null,
+        "pcm": {
+          "maxRateHz": 768000,
+          "bitDepth": 32
+        },
+        "volumeTopology": "hostSyncedDACGain",
+        "timing": {
+          "ioBufferMs": null,
+          "dsdResyncMs": null,
+          "pcmEntryResyncMs": null,
+          "coldStartExtraMs": null,
+          "transitionCushionMs": null
+        }
+      },
+      "provenance": [
+        "dop: heard DSD64, DSD128, DSD256: submission 2026-12-08 (the tone at each rate, the lock proxy on all three attempts at each, iOS volume 0.55); refused DSD512: submission 2026-12-08 (no DSD512 attempt: the PCM sweep requested 1411.2 kHz and negotiated 768 kHz); stated DSD to DSD512: maker 2026-12-09 (Questyle's M12i product page, read that day: \"PCM: 44.1kHz - 768kHz (16/24/32Bit) DSD: DSD64(1Bit 2.8MHz) , DSD128(1Bit 5.6MHz), DSD256(1Bit 11.2MHz) DSD512(1Bit 22.4MHz)\", a figure that names no transport)",
+        "ios: wizard submission 2026-12-08 (app 2.3 (18), iOS 27.2.1): the name iOS reported for its port, M12i Mobile Headphone Amplifier, 31 bytes with no trailing space (Headphones, the UID's manufacturer field Questyle), verbatim as its port name, and M12i, the model's name, which that name opens with, as its legacy pattern and token, so an ordinary model row: Questyle's name for the model, which neither the catalog, its export nor the registry's baseline held; its predecessor the M12, a known sibling no row reaches; Questyle's M15, M15i, M15C and M18i unverified, no unit of them seen; M12i names no maker, so another unit reporting a name that holds it would take this row; DSD256, the highest rate heard in testing on iOS, as its legacy ceiling; 768 kHz as measured, 1411.2 kHz renegotiated to it, at 32 bits, the submitter's figure and the maker's (M12i product page, read 2026-12-09); hostSyncedDACGain, measured: no volume control of its own, the iOS slider changing its level, and DoP held at DSD64, DSD128 and DSD256 with the tone heard at iOS volume 0.55, below maximum; and every time null, every timing rung clean"
+      ]
+    },
+    {
+      "id": "hiby.fc4",
+      "name": "HiBy FC4",
+      "match": [],
+      "native": null,
+      "dop": {
+        "heardBitRates": [
+          11289600
+        ],
+        "statedMaxBitRate": 0,
+        "statedWithoutDoP": {
+          "kind": "dsd",
+          "maxBitRate": 11289600
+        },
+        "refusedBitRates": [
+          22579200
+        ],
+        "analogVolumeControls": [],
+        "unityAtRawMax": [],
+        "source": {
+          "kind": "listening",
+          "ref": "wizard submission 2026-12-09 (app 2.3 (18), iPadOS 27.2.1)"
+        }
+      },
+      "timing": null,
+      "caveats": [],
+      "ios": {
+        "order": 30,
+        "maker": "HiBy",
+        "legacyPatterns": [
+          "HiBy FC4"
+        ],
+        "legacyCeilingBitRate": 11289600,
+        "portNames": [
+          "HiBy FC4"
+        ],
+        "nameTokens": [
+          "HiBy FC4"
+        ],
+        "excludedTokens": [],
+        "nameScope": "model",
+        "siblingNote": null,
+        "pcm": {
+          "maxRateHz": 768000,
+          "bitDepth": 32
+        },
+        "volumeTopology": "unknown",
+        "timing": {
+          "ioBufferMs": null,
+          "dsdResyncMs": null,
+          "pcmEntryResyncMs": 400,
+          "coldStartExtraMs": 300,
+          "transitionCushionMs": null
+        }
+      },
+      "provenance": [
+        "dop: heard DSD256: submission 2026-12-09 (the tone, the lock proxy on all three attempts, iOS volume 0.5); DSD64 and DSD128 held the lock proxy on all three attempts each at iOS volume 0.5, the listening not sure: submission 2026-12-09, neither heard nor failed; refused DSD512: submission 2026-12-09 (no DSD512 attempt: the PCM sweep requested 1411.2 kHz and negotiated 768 kHz); stated DSD to DSD256: maker 2026-12-10 (HiBy's FC4 specifications page, read that day: \"PCM up to 768kHz/32bit, up to DSD256 native\", which names no DoP)",
+        "ios: wizard submission 2026-12-09 (app 2.3 (18), iPadOS 27.2.1): the name iOS reported for its port, HiBy FC4, eight bytes, no trailing space (Headphones, the UID's manufacturer field HiBy, its product field HiBy FC4), verbatim as port name, legacy pattern and token, an ordinary model row: HiBy's name for the model, holding its maker's name, no board's or chip's string, held by no row of the catalog, its export or the registry's baseline; HiBy's FC4 with Display, sharing the model number, and its FC3, FC5 and FC6 unverified, no unit or name of them seen, its FC1 unverified on iOS, a public Linux hardware listing read 2026-12-10 naming USB 32bb:0004 HiBy FC1, its USB descriptors and iOS port unread, a known sibling no row reaches, a unit reporting a name that holds HiBy FC4 taking this row unless another row also matches it; DSD256, the one rate heard in testing on iOS, as legacy ceiling; 768 kHz as measured, 1411.2 kHz renegotiated to it, at 32 bits, the submitter's figure and the maker's (its FC4 specifications page, read 2026-12-10); the volume unknown: a control of its own, and no answer on whether the iOS slider moves its level; PCM entry 400 ms, PCM 44.1 to 96 kHz not sure at 150 and 250 ms and clean at 400 ms, PCM after DoP not run; cold start 300 ms, silence at +0 and clean at +300 ms, one cold try each; every other time null: the IO buffer not granted at 768 kHz (1.333 ms), the DSD settle clean at 250 ms, within its default, the transition not run"
+      ]
+    },
+    {
+      "id": "fiio.q1markii",
+      "name": "FiiO Q1 Mark II",
+      "match": [],
+      "native": null,
+      "dop": {
+        "heardBitRates": [
+          2822400,
+          5644800
+        ],
+        "statedMaxBitRate": 0,
+        "statedWithoutDoP": {
+          "kind": "dsd",
+          "maxBitRate": 11289600
+        },
+        "refusedBitRates": [
+          11289600,
+          22579200
+        ],
+        "analogVolumeControls": [],
+        "unityAtRawMax": [],
+        "source": {
+          "kind": "listening",
+          "ref": "wizard submission 2026-12-10 (app 2.3 (18), iOS 27.2.1)"
+        }
+      },
+      "timing": null,
+      "caveats": [],
+      "ios": {
+        "order": 31,
+        "maker": "FiiO",
+        "legacyPatterns": [],
+        "legacyCeilingBitRate": 5644800,
+        "portNames": [
+          "FiiO Q1 "
+        ],
+        "nameTokens": [],
+        "excludedTokens": [],
+        "nameScope": "model",
+        "siblingNote": null,
+        "pcm": {
+          "maxRateHz": 384000,
+          "bitDepth": 32
+        },
+        "volumeTopology": "unknown",
+        "timing": {
+          "ioBufferMs": null,
+          "dsdResyncMs": null,
+          "pcmEntryResyncMs": null,
+          "coldStartExtraMs": null,
+          "transitionCushionMs": null
+        }
+      },
+      "provenance": [
+        "dop: heard DSD64, DSD128: submission 2026-12-10 (3 of 3 attempts at each at the lock proxy, each carrier negotiated exactly, at iOS volume 0.5, and a clean tone heard); refused DSD256: submission 2026-12-10 (its 705.6 kHz carrier not negotiated on any of 3 attempts, the lock proxy never reached, so nothing played and nothing was asked); refused DSD512: submission 2026-12-10 (no DSD512 attempt: the PCM sweep asked its 1411.2 kHz carrier and 384 kHz was negotiated); stated DSD to DSD256: maker 2026-12-11 (FiiO's Q1 Mark II page, read that day: \"DSD Support: DSD64/128/256\", a figure that names no transport, DoP at DSD256 needing a 705.6 kHz carrier, above the 384 kHz the submission measured)",
+        "ios: wizard submission 2026-12-10 (app 2.3 (18), iOS 27.2.1): the name iOS reported for its port, FiiO Q1 with one trailing space, eight bytes (Headphones, the UID's manufacturer field FiiO's company, its product field FiiO Q1), verbatim as its port name, its one key: FiiO's own name and the model's, held by no row of the catalog, its export or the registry's baseline, and no board's or chip's string; no legacy pattern and no token, since each is taken from the name trimmed and would lie inside every longer name that opens with FiiO Q1, as the names of FiiO's other Q models would if they report in that shape (the original Q1, unverified, no unit or name of it seen; the Q11 and the Q15, named Q11 and Q15 at USB 2972:0060 and 2972:0073 on a public Linux hardware listing read 2026-12-11, names that do not open with FiiO Q1, their iOS names unverified; and others unverified, FiiO's USB DAC driver read that day naming 2972:0036 FiiO Q3 and 2972:0031 FiiO Q5, no unit of them seen): the iOS builds that match by a legacy pattern alone know no row for it, as before, and iOS's strict matcher, which compares the exact name after trimming, its case kept, matches FiiO Q1 to this row, that name being its one key, and no other spelling to it, and no name longer after trimming selects this row: fiio q1, FIIO Q1, Fiio Q1 and FiiO Q1 Mark II to no row, and a longer name reaches another row only as that row's keys and each matcher allow, while a unit of another model reporting FiiO Q1 exactly would take this row; DSD128, the highest rate heard, as its legacy ceiling; PCM negotiated exactly at every rate from 44.1 to 384 kHz and 705.6, 768 and 1411.2 kHz renegotiated to 384 kHz, so 384 kHz as measured, at 32 bits, the submitter's figure and FiiO's for USB (its Q1 Mark II page, read 2026-12-11: decoding audio formats up to 384kHz/32 bit PCM); the volume unknown, the iOS procedure's split, as the draft wrote it: the answers give it a volume control of its own that the iOS slider does not move, which reads as dacOwnsGain, while DoP held at DSD64 and DSD128 with the tone heard at iOS volume 0.5, below maximum, so iOS did not scale the samples there, which dacOwnsGain says it does, and the slider does not move the level, which hostSyncedDACGain needs; and every time null: the IO buffer on the iOS default, 40 ms granted at 44.1 kHz and 2.67 ms at 384 kHz; the DSD settle clean at every rung from 150 to 700 ms on DSD128, the shortest, 150 ms, within the 400 ms DSD default; PCM after DoP and a PCM rate change each clean at 150 ms, within the 150 ms PCM default; the cold start clean at +0 ms on one cold DSD64 try 1.04 s after a replug, with no extra wait; and the transition cushion unset, as on every row but the Chord ones, no clicks heard across PCM 44.1 kHz, DSD64, PCM 96 kHz and DSD64, every step negotiated"
       ]
     }
   ]

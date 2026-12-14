@@ -87,11 +87,13 @@ func escapedFrom(trace string) string {
 }
 
 // nativeLog keeps every record a native sink logs (logLines) and closes
-// logged at the first line of a recovered panic.
+// logged at the first line of a recovered panic; hold, set before the sink
+// opens, holds the goroutine logging each such line until it is closed.
 type nativeLog struct {
 	logLines
 	once   sync.Once
 	logged chan struct{}
+	hold   chan struct{}
 }
 
 func newNativeLog() *nativeLog { return &nativeLog{logged: make(chan struct{})} }
@@ -100,6 +102,9 @@ func (l *nativeLog) Handle(ctx context.Context, r slog.Record) error {
 	err := l.logLines.Handle(ctx, r)
 	if r.Message == nativePanicMessage {
 		l.once.Do(func() { close(l.logged) })
+		if l.hold != nil {
+			<-l.hold
+		}
 	}
 	return err
 }
@@ -465,19 +470,35 @@ func TestANativeSinksCleanupThatPanicsStaysInThePlayer(t *testing.T) {
 		},
 		"a reopen's setup, its close failing": func(t *testing.T) {
 			k, l := nativeKernel(t), newNativeLog()
+			l.hold = make(chan struct{})
 			s := panicSink(t, k, nativeConfig(), l)
+			var let sync.Once
+			release := func() { let.Do(func() { close(l.hold) }) }
+			t.Cleanup(release)
 			pauseUntilReleased(t, k, s)
 			k.inspect(func(k *fakeKernel) {
 				k.commit = func(*hwParams) { panic(sinkPanicValue) }
 				k.closeErr = errCloseFailed
 			})
-			e := s.Resume(context.Background())
+			resumed := make(chan error, 1)
+			go func() { resumed <- s.Resume(context.Background()) }()
+			// The writer held at its panic's line: its failed close and its panic
+			// are published together, never the one without the other (B1332).
+			await(t, l.logged, "the writer's panic, logged")
+			if c, o := s.CleanupResult(), s.Result(); (c == nil) != (o == nil) {
+				t.Errorf("the writer held at its panic's line: the cleanup %v, the outcome %v; want both published or neither", c, o)
+			}
+			release()
+			e := receive(t, resumed, "the resume's answer")
 			if ReasonOf(e) != ReasonPanicked || !errors.Is(e, ErrReleaseUnconfirmed) || !errors.Is(e, errCloseFailed) || neverRan(e) {
 				t.Errorf("the resume answered %v; want its setup's panic beside its close's failure, unconfirmed", e)
 			}
 			noValue(t, e, "the resume")
 			if e := s.CleanupResult(); !errors.Is(e, ErrReleaseUnconfirmed) || !errors.Is(e, errCloseFailed) || errors.Is(e, ErrPanicked) {
 				t.Errorf("the cleanup is %v; want the reopened node's close's failure alone, unconfirmed", e)
+			}
+			if o := s.Result(); ReasonOf(o) != ReasonPanicked || !errors.Is(o, ErrReleaseUnconfirmed) || !errors.Is(o, errCloseFailed) {
+				t.Errorf("the outcome is %v; want the setup's panic beside its close's failure, unconfirmed", o)
 			}
 			endedTouchingNothing(t, k, s, true)
 			l.panicsLogged(t, "the native sink's writer")

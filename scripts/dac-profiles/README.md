@@ -88,7 +88,8 @@ siblings' results are its sibling note's alone), its PCM ceiling, its volume
 topology and its times in whole milliseconds; `iosGenericNames` are the names
 that name no model, and `iosKnownSiblings` iOS PR 1's known siblings, models
 with no row of their own, as the registry's baseline lists them, then those
-a row added past the baseline brings (B944): the lint
+declared past it: siblings an added row brings (B944), and siblings of the
+baseline's own rows (B1272): the lint
 refuses a catalog whose keys answer one of them with a model row through the
 strict matcher, by a port name, matched exactly before any token and never
 ruled out by an excluded token, or by a token none of the row's excluded

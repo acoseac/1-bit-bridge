@@ -3500,6 +3500,13 @@ func serveCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	// A stray argument is named on stderr either way. --validate-config is a
+	// verification and refuses it as the other four do; plain serve starts as
+	// before, since a running service must not be stopped by a stray word in a
+	// launcher nobody here can see, and its journal or log keeps the two lines.
+	if refuseStrayArgument(fs, "serve", stderr) && *validateConfig {
+		return 2
+	}
 	if *validateConfig {
 		if *initIfMissing {
 			fmt.Fprintf(stderr, "serve: --%s writes nothing, so it takes no --init-if-missing\n", updater.ConfigCheckFlag)
@@ -3640,7 +3647,10 @@ func dsdRenderToolchainVerdict(ff transcode.FFmpegInfo) (ok bool, why string) {
 // listener, same SIGINT graceful-shutdown — just with the inputs
 // pre-parsed. Returns the exit code the CLI would:
 // supervision.RestartExitCode when a restart request stopped it
-// (serveRestart).
+// (serveRestart). stdout and stderr must be safe for concurrent use:
+// goroutines runServe starts write them while it does, the cli-mode Tailscale
+// auto-pilot's among them (backlog B847). The process's own *os.File streams
+// are.
 func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (code int) {
 	// The caller's context, which only a stop cancels (SIGINT, SIGTERM, the
 	// SCM's Stop, the launcher's or a test's), where serve's own, below, is
@@ -6774,8 +6784,9 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 			},
 			// The direct-media state serve's own reader publishes, beside the
 			// settings it started with, judged when the console asks
-			// (backlog B1004 PR 3a).
-			servingDirectMediaCheck(cfg, readerSnapshot(directMediaState), time.Now)),
+			// (backlog B1004 PR 3a), and the signer's health, asked through
+			// serve's own resolver (PR 3c).
+			servingDirectMediaChecks(cfg, readerSnapshot(directMediaState), time.Now, apiSrv.MediaResolver())),
 		OutputChecklist:       consoleOutputChecklist(checklistSrc),
 		PlayerOutput:          playerConsole,
 		PlayerControl:         playerControl,

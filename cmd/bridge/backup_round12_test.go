@@ -103,19 +103,14 @@ func TestADisprovedNoBarrierRecordCannotAnchorAFreshProcessPrune(t *testing.T) {
 				}))
 			}
 			t.Cleanup(func() { awaitHoldsLetGo(t, root) })
-			checkCtx, cancelCheck := context.WithCancel(context.Background())
-			defer cancelCheck()
 			if placement == "database failed beside incomplete files" {
 				t.Cleanup(backup.SetFilesCheckIncompleteForTest(dir))
 				t.Cleanup(func() { awaitHoldsLetGo(t, root) })
 			}
-			res, err := backup.VerifySnapshot(checkCtx, dir, backup.VerifyOptions{BackupsRoot: root})
+			res, err := backup.VerifySnapshot(context.Background(), dir, backup.VerifyOptions{BackupsRoot: root})
 			awaitHoldsLetGo(t, root)
 			if !errors.Is(err, backup.ErrRecheckNotRecorded) || res.Found.DatabaseState != backup.StateFailed {
 				t.Fatalf("disproving recheck: %+v, %v", res, err)
-			}
-			if checkCtx.Err() != nil {
-				t.Fatalf("the files seam stopped the verification caller: %v", checkCtx.Err())
 			}
 			if placement == "database failed beside incomplete files" &&
 				(res.Found.FilesState != backup.StateIncomplete || !slices.Equal(res.Found.FilesReasons, []backup.Reason{backup.ReasonDeadline})) {

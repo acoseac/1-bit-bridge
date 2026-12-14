@@ -72,7 +72,8 @@ func snapshotNames(t *testing.T, root string) []string {
 // the file: retention off (-1) keeps all eight and still sweeps an aged crash
 // orphan; 3 keeps exactly the three newest, beside them the older failed
 // snapshot recovery keeps as evidence, and says it kept 3; an omitted keep
-// and 0 are the default, 7; and the variable's 2 over the file's 5 keeps two.
+// and 0 are the default, 7; the variable's 2 over the file's 5 keeps two;
+// and a variable that is no number, seven, leaves the file's 3.
 // Red at 0a8d39f3, whose command pruned by its flag's default of 7 and asked
 // the config for no retention (backlog B1035).
 func TestBridgeBackupPrunesByTheConfigsRetention(t *testing.T) {
@@ -89,6 +90,7 @@ func TestBridgeBackupPrunesByTheConfigsRetention(t *testing.T) {
 		{name: "omitted", kept: 7, says: "kept 7 most recent"},
 		{name: "zero", yaml: "backup:\n  keep: 0\n", kept: 7, says: "kept 7 most recent"},
 		{name: "the variable over the file", yaml: "backup:\n  keep: 5\n", env: "2", kept: 2, says: "kept 2 most recent"},
+		{name: "a variable that is no number leaves the file's", yaml: "backup:\n  keep: 3\n", env: "seven", kept: 3, says: "kept 3 most recent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfgPath, root := backupKeepInstall(t, tc.yaml, tc.env)

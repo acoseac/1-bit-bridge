@@ -21,6 +21,7 @@ paths:
   - "internal/api/pairing*.go"
   - "internal/api/middleware*.go"
   - "internal/api/ratelimit*.go"
+  - "internal/fs/fs.go"
   - "cmd/bridge/cert*.go"
   - "cmd/bridge/token*.go"
   - "internal/advertise/**"
@@ -865,7 +866,10 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
 - **`fs.Resolve`'s final containment check is the PRIMARY defense on Windows**,
   not belt-and-braces: both guards above it are slash-based, so a backslash
   traversal passes them untouched and only `filepath.Join` + the prefix check
-  catches it.
+  catches it. The check is written as two statements, the root case first, so
+  that every other answer is returned on `HasPrefix`'s true branch, the form
+  `go/path-injection` models. **Don't fold the root case and the prefix check
+  back into one condition.**
 - **HSTS is public-mode + TLS only** — pinning it for `localhost` poisons that
   hostname in the operator's browser for every other local service.
 - **A log line names a library file library-relative, and the privacy page
@@ -963,4 +967,13 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   flagged site passes a structured attribute, and `internal/` contains no
   `log.Printf` at all. Verify empirically in ten lines rather than from memory;
   dismiss on those grounds rather than re-deriving them. Read the dismiss
-  comment before re-opening any alert in this repo.
+  comment before re-opening any alert in this repo. The request-failed line is
+  the exception: since 2026-12-11, by the owner's decision on #1644, its
+  alerts are closed in code, never dismissed. `logRequestFailed` takes strings
+  alone and logs each attribute it supplies (`code`, `err` and each element of
+  `extra`) through `oneLine`, the `strings.ReplaceAll` of CR and LF that
+  `go/log-injection` models, a raw CR or LF written as its two-character
+  escape; `status` stays an int, and the request logger's bound `request_id`,
+  `method` and `path` are not its own. The older dismissals of other sites
+  stand. **Don't pass `logRequestFailed` a string attribute it does not log
+  through `oneLine`.**

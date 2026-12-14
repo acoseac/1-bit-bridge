@@ -195,12 +195,13 @@
 // at or past the end of the content, the decoder's length (Details.Frames),
 // so the exact end too, where nothing would be left to play, an absolute one
 // before the start, one the arithmetic cannot hold, and any in content of no
-// known length or rate are refused with ReasonSeekOutOfRange; DSD, native,
-// DoP or converted to PCM, known by the occurrence's native plan or Details
-// (a converted occurrence's codec is DSD) or the session's transport, never
-// by a PCM carrier, with ReasonSeekUnsupported (TimeSeek), before anything
-// else is asked; and a track the backend has reported nothing of with
-// ReasonSeekUnavailable. A refusal changes nothing.
+// known length or rate are refused with ReasonSeekOutOfRange; DSD the player
+// converts to PCM, and an occurrence whose own Details, native plan and
+// installed transport disagree on whether it plays as DSD, never the
+// session's transport, with ReasonSeekUnsupported (TimeSeek), before
+// anything else is asked; and a track the backend has reported nothing of
+// with ReasonSeekUnavailable. A refusal changes nothing. In DSD played native
+// or as DoP a target is a bit, rounded down to a whole byte (B1275).
 //
 // A seek keeps the transport as it was: playing (or starting), it releases
 // the session and, once the release is acknowledged, starts one at the
@@ -225,6 +226,23 @@
 // seek's fence: every event names its session, the engine takes only the
 // current one's, and the released session's position, boundary or end is
 // never the track's.
+//
+// A play at a position (B1009: PlayIDAt, the console's switch to the bridge
+// at the browser's position) is PlayID's rule with a position bound to its
+// entry: the session started at that entry, at once or once the release under
+// way is acknowledged, carries it as StartRequest.FromSeconds, From 0 and no
+// mark, so the device opens once. It starts a new occurrence, counted as a
+// track, never a continuation. PCM of known length is positioned, at the frame
+// StartFrame gives on the Details the backend reports before its Start
+// answers, the frame the backend positions the decoder at; anything else
+// starts from its start, the play answering its reason (StartFrame's, or
+// seek_unavailable where no Details came first). The answer is the session's
+// that started it, for its entry and seconds alone: one started for another
+// entry or other seconds, or past a refused start, answers seek_unavailable.
+// The position is dropped wherever a seek's target would be (pendingAt): a
+// Play or a Pause keeps it; Next, Previous, PlayID and PlayIndex replace it;
+// a Stop, its entry deleted, DeleteAll, the output going away, maintenance, a
+// release past its deadline and the shutdown drop it.
 //
 // # The queue
 //

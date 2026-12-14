@@ -1218,42 +1218,108 @@ func TestShuffleIsNoControlOp(t *testing.T) {
 	}
 }
 
-// TestTheSeeksRetryFollowsItsOwnEntryAlone pins the seek (§2.2): it follows
-// the console's PlayID under the generation of a snapshot that shows the
-// console's entry selected and playing, and a play of another entry before
-// it leaves the track playing from its start, the record saying why.
-func TestTheSeeksRetryFollowsItsOwnEntryAlone(t *testing.T) {
-	r := newCtlRig(t, ctlOptions{})
-	a := r.replace(r.paths(), 1, 30, true)
-	rec := wantRecord(t, "a replace with a position", a, admin.PlayerOpDone, "", "")
-	if rec.Seek != "" {
-		t.Fatalf("the seek was not made: %q", rec.Seek)
-	}
-	r.standIn.mu.Lock()
-	last := r.standIn.starts[len(r.standIn.starts)-1]
-	r.standIn.mu.Unlock()
-	if last.From != 30*44100 {
-		t.Fatalf("the last start was from frame %d, want %d", last.From, 30*44100)
-	}
-
-	r2 := newCtlRig(t, ctlOptions{seams: &controlSeams{}})
-	r2.c.seams.afterStep = func(kind, step string, err error) {
-		if step == "play_id" {
-			if err := r2.eng.Next(context.Background()); err != nil {
-				t.Errorf("another controller's next: %v", err)
+// TestASwitchToTheBridgeAtAPositionOpensTheDACOnce pins B1009: a switch to
+// the bridge at 30 s of PCM of known length, from stopped and with another
+// track playing, is one more Start, of the start track, From 0 with no mark
+// and FromSeconds 30, and one more open of the DAC; the position reads 30 s
+// and no seek step runs.
+func TestASwitchToTheBridgeAtAPositionOpensTheDACOnce(t *testing.T) {
+	for _, playing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("playing %v", playing), func(t *testing.T) {
+			var seeks atomic.Int32
+			r := newCtlRig(t, ctlOptions{seams: &controlSeams{afterStep: func(_, step string, _ error) {
+				if step == "seek" {
+					seeks.Add(1)
+				}
+			}}})
+			if playing {
+				wantRecord(t, "a track playing", r.replace(r.paths(), 0, 0, true), admin.PlayerOpDone, "", "")
 			}
-			r2.await("the next entry plays", func(s *engine.Snapshot) bool { return s.State() == engine.Playing && !s.Starting() })
-		}
-	}
-	a = r2.replace(r2.paths(), 0, 30, true)
-	rec = a.Record
-	if rec == nil || rec.Seek != "another_entry_plays" {
-		t.Fatalf("a seek after another controller's play: %+v, want it skipped, another entry playing", rec)
+			r.standIn.mu.Lock()
+			starts, opened := len(r.standIn.starts), r.standIn.opened
+			r.standIn.mu.Unlock()
+			rec := wantRecord(t, "a switch at 30 s", r.replace(r.paths(), 1, 30, true), admin.PlayerOpDone, "", "")
+			r.standIn.mu.Lock()
+			got, opens := slices.Clone(r.standIn.starts[starts:]), r.standIn.opened-opened
+			r.standIn.mu.Unlock()
+			if rec.Seek != "" || len(got) != 1 || opens != 1 {
+				t.Fatalf("seek %q, %d more Starts and %d more opens; want none, one and one", rec.Seek, len(got), opens)
+			}
+			if s := got[0]; idOf(t, s.First.Ref.String()) != dlna.TrackID("", r.paths()[1]) || s.From != 0 || s.Seek != (engine.SeekMark{}) || s.FromSeconds != 30 {
+				t.Fatalf("the Start was of %s from %d marked %+v at %d s; want the start track from 0, no mark, at 30 s", s.First.Ref, s.From, s.Seek, s.FromSeconds)
+			}
+			if p := r.eng.Snapshot().Position(); p.Frames != 30*44100 || seeks.Load() != 0 {
+				t.Errorf("the position %+v and %d seek steps; want 30 s and none", p, seeks.Load())
+			}
+		})
 	}
 }
 
-// TestAHandoverSeeksPCMAndNotDSD pins R5: a switch to the bridge seeks PCM of
-// known length to its position, and plays DSD from its start.
+// TestASwitchWhoseEntryIsRefusedAtItsStartSaysAnotherEntryPlays is a
+// preservation test of B1009's answer of another entry's start, which passes
+// before its round 2 as after it: the start track refused at its Start (an
+// *engine.Unplayable), the engine plays the next from its start, and the
+// switch is done, its record saying another_entry_plays.
+func TestASwitchWhoseEntryIsRefusedAtItsStartSaysAnotherEntryPlays(t *testing.T) {
+	r := newCtlRig(t, ctlOptions{})
+	id := dlna.TrackID("", r.paths()[1])
+	r.standIn.refuse = map[string]error{"http://192.168.1.20:7790/dlna/file/" + id: &engine.Unplayable{Reason: engine.ReasonMissing, Detail: "the stand-in refuses it"}}
+	rec := wantRecord(t, "a switch whose start track is refused", r.replace(r.paths(), 1, 30, true), admin.PlayerOpDone, "", "")
+	if rec.Seek != "another_entry_plays" {
+		t.Errorf("seek %q, want another_entry_plays", rec.Seek)
+	}
+	if s := r.lastStart(); idOf(t, s.First.Ref.String()) != dlna.TrackID("", r.paths()[2]) || s.FromSeconds != 0 {
+		t.Errorf("the last Start was of %s at %d s; want the next track from its start", s.First.Ref, s.FromSeconds)
+	}
+}
+
+// TestTheSwitchsSeekIsDecidedByItsFinalCapture pins B1009's round 2: the
+// record's seek is decided by the capture that decides the switch's outcome,
+// so what another controller does once the play step has answered (the
+// beforeFinish seam) is what it reads: A out of range, then a Next to B,
+// which plays (B1: another_entry_plays, done); A's position undecided, the
+// stand-in reporting no Details before its Start answers, then A paused (B2:
+// seek_unavailable, changed); and, a preservation, no position, then a Next
+// (B3: none, done).
+func TestTheSwitchsSeekIsDecidedByItsFinalCapture(t *testing.T) {
+	next := func(e *engine.Engine) error { return e.Next(context.Background()) }
+	pause := func(e *engine.Engine) error { return e.Pause(context.Background()) }
+	for _, c := range []struct {
+		name     string
+		position int
+		details  bool
+		then     func(*engine.Engine) error
+		sel      int
+		state    engine.State
+		status   string
+		seek     string
+	}{
+		{"B1 out of range then another entry plays", 200, true, next, 1, engine.Playing, admin.PlayerOpDone, "another_entry_plays"},
+		{"B2 undecided then paused", 30, false, pause, 0, engine.Paused, admin.PlayerOpChanged, "seek_unavailable"},
+		{"B3 preservation no position then another entry plays", 0, true, next, 1, engine.Playing, admin.PlayerOpDone, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var r *ctlRig
+			r = newCtlRig(t, ctlOptions{seams: &controlSeams{beforeFinish: func(string) {
+				ids := r.eng.Snapshot().IDs()
+				err := c.then(r.eng)
+				if s := r.eng.Snapshot(); err != nil || s.Selected() != ids[c.sel] || s.State() != c.state {
+					t.Errorf("another controller's command answered %v, the engine %s on %d; want nil, %s on %d", err, s.State(), s.Selected(), c.state, ids[c.sel])
+				}
+			}}})
+			if !c.details {
+				r.standIn.details = nil
+			}
+			rec := wantRecord(t, c.name, r.replace(r.paths(), 0, c.position, true), c.status, "", "")
+			if rec.Seek != c.seek {
+				t.Errorf("seek %q, want %q", rec.Seek, c.seek)
+			}
+		})
+	}
+}
+
+// TestAHandoverSeeksPCMAndNotDSD pins R5: a switch to the bridge starts PCM
+// of known length at its position, and plays DSD from its start.
 func TestAHandoverSeeksPCMAndNotDSD(t *testing.T) {
 	r := newCtlRig(t, ctlOptions{policy: playback.PlayerPolicy{Converted: []playback.ConvertedRate{{BitRate: 2822400}}},
 		tracks: append(slices.Clone(defaultCtlTracks), ctlTrack{path: "DSD/64.dsf", codec: "DSF", title: "64", dsd: true, rate: 2822400, seconds: 60})})

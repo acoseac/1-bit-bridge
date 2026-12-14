@@ -223,3 +223,34 @@ func TestClassifyTiersTheWavPackAndMonkeysAudioTokens(t *testing.T) {
 		}
 	}
 }
+
+// TestIsKnownPCM: a track is known PCM when it names a codec and is not DSD,
+// by its flag or by its name, lossy and untiered names included; an empty
+// codec is not (backlog B1277).
+func TestIsKnownPCM(t *testing.T) {
+	for _, tc := range []struct {
+		codec string
+		isDSD bool
+		want  bool
+	}{
+		{"FLAC", false, true},
+		{"  flac ", false, true},
+		{"MP3", false, true},
+		{"AIFC", false, true},
+		{"WAVPACK-LOSSY", false, true},
+		{"XYZ", false, true},
+		{"", false, false},
+		{"  ", false, false},
+		{"FLAC", true, false},
+		{"DSF", false, false},
+		{"DFF", false, false},
+		{"DST", false, false},
+		{"SACDISO", false, false},
+		{"WAVPACK-DSD", false, false},
+		{"DSD64", false, false},
+	} {
+		if got := IsKnownPCM(tc.codec, tc.isDSD); got != tc.want {
+			t.Errorf("IsKnownPCM(%q, %v) = %v, want %v", tc.codec, tc.isDSD, got, tc.want)
+		}
+	}
+}

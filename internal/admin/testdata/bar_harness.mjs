@@ -5367,10 +5367,11 @@ S.TestASwitchToThisBrowserShowsTheCoverOfTheTrackThatSurvives = async () => {
 
 // media stands in for matchMedia: the window's width, whether any pointer is
 // coarse and whether the main one hovers, each set apart by the case (set); a
-// query, a list of conditions any of which matches, answers from them as it
-// is read, as a browser's does, and a change tells each list whose answer it
-// changed, and no other (CON025: a phone turned from 844px to 390px under a
-// finger still matches the one-row query, while 768px folds its Queue).
+// query, a list of parts any of which matches, each its conditions joined by
+// "and", all of which hold, answers from them as it is read, as a browser's
+// does, and a change tells each list whose answer it changed, and no other
+// (CON025: a phone turned from 844px to 390px under a finger still matches the
+// one-row query, while 768px folds its Queue).
 function media(o = {}) {
   const m = { width: 1440, coarse: false, hover: true, ...o };
   const lists = [];
@@ -5381,7 +5382,7 @@ function media(o = {}) {
     if (c === "(hover: hover)") return m.hover;
     throw new Error(`the media model answers no condition ${c}`);
   };
-  const answer = (q) => q.split(",").some((c) => holds(c.trim()));
+  const answer = (q) => q.split(",").some((c) => c.split(" and ").every((x) => holds(x.trim())));
   window.matchMedia = (q) => {
     const l = { media: q, last: answer(q), listeners: [], get matches() { return answer(q); },
       addEventListener(t, fn) { if (t === "change") l.listeners.push(fn); } };
@@ -5426,6 +5427,14 @@ S.TestTheBarsOpenerIsOneLinkToNow = async () => {
   await settle();
   check("the same element renamed with the track", toNow()[0] === opener && toNow().length === 1 && opener.getAttribute("aria-label") === "Now playing: «T2»",
     opener?.getAttribute("aria-label"));
+  // A finger's window zoomed to 768.5px, between the breakpoints, where no
+  // one-row layout holds (player.css): the three zones.
+  mq.set({ width: 768.5, coarse: true });
+  await settle();
+  check("768.5px under a finger, three zones: the title its album's link", titleLinks().length === 1 && titleLinks()[0].getAttribute("href") === "/album/q2" &&
+    !r.byClass("np-title").hasAttribute("aria-hidden"), [titleLinks().map((a) => a.getAttribute("href")), r.byClass("np-title").getAttribute("aria-hidden")]);
+  mq.set({ width: 700, coarse: false });
+  await settle();
   const asked = r.s.log.length;
   const plays = r.el.plays.length;
   const was = () => JSON.stringify([r.audio.snapshot().playing, r.audio.snapshot().index, r.el.paused, r.el.currentTime, r.out.view().output]);
@@ -5437,6 +5446,8 @@ S.TestTheBarsOpenerIsOneLinkToNow = async () => {
   // The bridge's player: the same opener, its entry's title the album's link.
   r.audio.clearQueue();
   await settle();
+  check("queue cleared, player offered: the opener hidden, named Now playing", r.out.view()?.offered === true && opener?.hidden === true &&
+    opener?.getAttribute("aria-label") === "Now playing", [r.out.view()?.offered, opener?.hidden, opener?.getAttribute("aria-label")]);
   await r.out.pick("bridge");
   r.s.on("GET", ROUTES.queue, async () => ({ body: { epoch: E1, readAt: 4, queueRev: 4, token: 2, selected: 11, entries: coveredQueue } }));
   mq.set({ width: 1440 });
@@ -5822,13 +5833,22 @@ S.TestTheOpenQueueHoldsTheFocus = async () => {
   check("Escape from the entry that holds the focus closes the panel, the focus back on Queue", was && panel.hidden && document.activeElement === queue,
     [was, panel.hidden, focusName()]);
   opened = await open();
-  const held = document.activeElement;
-  was = inside();
-  // The entry holding the focus removed by the queue's next revision, which
-  // tells the panel as it leaves (the model's removeChild, as the test browser does):
-  // drawn first from the queue it had, its pick waiting, then without it.
-  r.s.on("GET", ROUTES.queue, async () => ({ body: { epoch: E1, readAt: 5, queueRev: 5, token: 3, selected: 12, entries: coveredQueue.slice(1) } }));
+  // The entry holding the focus, by its Remove, which stays live while every
+  // pick waits, removed by the queue's next revision, which tells the panel as
+  // it leaves (the model's removeChild, as the test browser does): drawn first
+  // from the queue it had while the read is held, then without it.
+  const removeOf = (t) => findAll(panel, (n) => n.tagName === "BUTTON" && n.getAttribute("aria-label") === `Remove ${t} from the bridge's queue`)[0] || null;
+  const ofA = removeOf("A");
+  ofA?.focus();
+  was = inside() && document.activeElement === ofA;
+  const g = gate();
+  r.s.on("GET", ROUTES.queue, async () => { await g.p; return { body: { epoch: E1, readAt: 5, queueRev: 5, token: 3, selected: 12, entries: coveredQueue.slice(1) } }; });
   r.frame(heardAt(12, { revision: 5, queueRev: 5, length: 3 }));
+  await settle();
+  check("read held: A's Remove, redrawn, keeps the focus", was && !panel.hidden && !!removeOf("A") && removeOf("A") !== ofA && document.activeElement === removeOf("A"),
+    [was, panel.hidden, removeOf("A") === ofA, focusName()]);
+  const held = document.activeElement;
+  g.open();
   await settle();
   check("its focused entry removed by the queue's next revision: the panel open, the focus on the panel itself, never on another entry's control or the covered Queue",
     was && !panel.hidden && !held.isConnected && buttons().length === 6 && document.activeElement === panel,
@@ -6245,6 +6265,35 @@ S.TestTheMenuSaysWhatTheBridgesPlayerDoesNotDoAndItsControlsNameIt = async () =>
   await settle();
   check("back on this browser no control names it", r.out.view().output === "browser" && named().every((c) => c && c.getAttribute("aria-describedby") === null),
     [r.out.view().output, named().map((c) => c?.getAttribute("aria-describedby"))]);
+};
+
+// B1275: the bridge's player seeks DSD it plays native or as DoP and not DSD
+// it converts to PCM, so the words say that alone, the scrubber names it
+// only on converted DSD the state does not seek, and a move to the bridge's
+// player still keeps no position within DSD, in its record's words.
+S.TestTheConsoleSaysTheBridgeSeeksAllButConvertedDSD = async () => {
+  const conv = "The bridge's player does not seek within DSD it converts to PCM";
+  const { refusedWord } = await import(new URL("output.js", dirURL));
+  check("the words name DSD the bridge's player converts", WORDS.noSeekDSD === conv && refusedWord("seek_unsupported") === conv, [WORDS.noSeekDSD, refusedWord("seek_unsupported")]);
+  store.set(OUTPUT_KEY, "bridge");
+  const native = { entry: 11, path: "DSD/01.dsf", named: true, title: "D1", codec: "DSD", bits: 1, rateHz: 2822400, channels: 2, duration: 200 };
+  const r = await barPage({ latest: playing({ revision: 3, track: native, seek: true }) });
+  r.out.subscribe(() => {});
+  await settle();
+  const seek = r.byClass("np-seek");
+  check("DSD the state seeks: the scrubber live, its title naming no reason", !seek.disabled && seek.title === "", [seek.disabled, seek.title]);
+  r.frame(playing({ revision: 4, track: { ...native, bits: 24, rateHz: 176400 }, seek: false }));
+  await settle();
+  check("DSD it converts: the scrubber disabled, its title the reason", seek.disabled && seek.title === WORDS.noSeekDSD, [seek.disabled, seek.title]);
+  r.frame(playing({ revision: 5, track: native, seek: false }));
+  await settle();
+  check("DSD it plays natively, the state not seeking: no reason named", seek.disabled && seek.title === "", [seek.disabled, seek.title]);
+  const s = await started({ browser: { position: 42, pcm: false, index: 0, playing: true } });
+  s.s.on("POST", ROUTES.replace, async () => answer(rec(s, { kind: "replace", status: "done", seek: "dsd_or_unknown_length" }), playing({ revision: 4 })));
+  await s.out.pick("bridge");
+  await settle();
+  check("a move to the bridge's player keeps no position within DSD, its record says",
+    s.v().line === "The track plays from its start: a move to the bridge's player keeps no position within DSD, or the track's length is not known", s.v().line);
 };
 
 S.TestTheQueuePanelSaysWhyItsEntriesWaitWhileItsQueueIsReadAgain = async () => {
@@ -7592,6 +7641,40 @@ S.TestAnAlbumsDeleteKeepsItsRequestThroughARedraw = async () => {
   await settle();
   check("an answer kept for a redraw whose files are not the ones asked: the Delete it builds is a fresh one",
     JSON.stringify(deleteState(view)) === '["Delete…"]' && sent.length === 4, [deleteState(view), sent.length]);
+  // A fresh Delete over the three editions pressed, then a redraw over rows
+  // while its request is out, its settings held while the answer lands where
+  // waits says so: the fresh Delete, and the Delete shown once both are in.
+  const across = async (rows, waits) => {
+    albums.set("redraw", threeEditions(WAYS));
+    await rerender();
+    const fresh = JSON.stringify(deleteState(view));
+    held = gate();
+    deleteOf(view)?.click();
+    await settle();
+    if (waits) hold = gate();
+    albums.set("redraw", rows);
+    await rerender();
+    held.open();
+    await settle();
+    hold?.open();
+    hold = null;
+    await settle();
+    return [fresh, JSON.stringify(deleteState(view))];
+  };
+  const shows = (got, want) => got[0] === '["Delete…"]' && got[1] === want;
+  const reversed = threeEditions(WAYS).reverse();
+  const swapped = threeEditions(WAYS).map((t) => (t.path === edHi(13).path ? { ...t, path: "Lib/Hi/Album [24-192]/13 Last Train (2).flac" } : t));
+  let got = await across(threeEditions(WAYS).filter((t) => !t.path.startsWith("Lib/CD/")), false);
+  check("(c1) a redraw with other files while it is out: once the answer lands, its Delete reads Delete… and is live", shows(got, '["Delete…"]'), got);
+  got = await across(reversed, true);
+  check("(c2) the same files in reverse order, its settings held while the answer lands: the Delete it builds says the answer, disabled",
+    shows(got, '["30 moved to trash (disabled)"]'), got);
+  got = await across(reversed, false);
+  check("(c3) the same files in reverse order while it is out: the answer is said on its Delete, disabled", shows(got, '["30 moved to trash (disabled)"]'), got);
+  got = await across(swapped, false);
+  check("(c4) as many files, one local path replaced, while it is out: once the answer lands, its Delete reads Delete… and is live", shows(got, '["Delete…"]'), got);
+  got = await across(swapped, true);
+  check("(c5) the same, its settings held while the answer lands: the Delete it builds reads Delete… and is live", shows(got, '["Delete…"]'), got);
 };
 
 S.TestAnAlbumsDeleteAnswerIsSaidOnTheDeleteShown = async () => {
@@ -8113,11 +8196,12 @@ S.TestAScrubsLiftOwesItsClickASecondAtMost = async () => {
   performance.now = () => real() + skew;
   try {
     // A scrub a mouse went down beside, elsewhere, so the record of where a
-    // pointer went down is the mouse's, lifted where the browser makes no click.
-    const scrub = (id) => {
+    // pointer went down is the mouse's, lifted where the browser makes no click;
+    // or, `alone`, one no other pointer went down beside, the record its own.
+    const scrub = (id, alone = false) => {
       skew = 0;
       letter("A").fire("pointerdown", { pointerType: "touch", pointerId: id, isPrimary: true, ...m.at(letter("A")) });
-      outside.fire("pointerdown", { pointerType: "mouse", pointerId: 1, isPrimary: true });
+      if (!alone) outside.fire("pointerdown", { pointerType: "mouse", pointerId: 1, isPrimary: true });
       rail.fire("pointerup", { target: rail, pointerType: "touch", pointerId: id, isPrimary: true, ...m.at(letter("A")) });
     };
     scrub(2);
@@ -8143,9 +8227,70 @@ S.TestAScrubsLiftOwesItsClickASecondAtMost = async () => {
     check("a tap on the grid's empty cell or on an empty letter jumps nothing, nor does the click each is handed", jumps.length === 5, jumps);
     letter("M").fire("click", { detail: 0 });
     check("and a key's click after them jumps", sameJSON(jumps.slice(5), ["M"]), jumps.slice(5));
+    // A scrub alone: its own record owes the click its tap makes a second
+    // after the lift, and no more, nor past a keydown.
+    let n = jumps.length;
+    scrub(10, true);
+    skew = 900;
+    letter("Z").fire("click", { detail: 1 });
+    check("with no pointer down since the scrub, a click 900ms after its lift jumps nothing", sameJSON(jumps.slice(n), ["A"]), jumps.slice(n));
+    n = jumps.length;
+    scrub(11, true);
+    skew = 1001;
+    letter("Z").fire("click", { detail: 1 });
+    check("a click 1001ms after such a lift jumps", sameJSON(jumps.slice(n), ["A", "Z"]), jumps.slice(n));
+    n = jumps.length;
+    scrub(12, true);
+    outside.fire("keydown", { key: "Tab" });
+    letter("M").fire("click", { detail: 1 });
+    check("as does one after a keydown", sameJSON(jumps.slice(n), ["A", "M"]), jumps.slice(n));
+    // A touch held on an empty letter, no lift of its own: its record stands
+    // through a keydown and a key's click, and takes the click it is handed.
+    n = jumps.length;
+    letter("B").fire("pointerdown", { pointerType: "touch", pointerId: 13, isPrimary: true, ...m.at(letter("B")) });
+    outside.fire("keydown", { key: "Tab" });
+    letter("A").fire("click", { detail: 0 });
+    letter("M").fire("click", { detail: 1 });
+    check("a touch held on an empty letter keeps its record through a keydown and a key's click, which jumps: the click it is handed jumps nothing",
+      sameJSON(jumps.slice(n), ["A"]), jumps.slice(n));
+    rail.fire("pointercancel", { target: rail, pointerType: "touch", pointerId: 13, isPrimary: true });
+    // Two touches: the owner's lift gives the other's record no deadline.
+    n = jumps.length;
+    letter("M").fire("pointerdown", { pointerType: "touch", pointerId: 14, isPrimary: true, ...m.at(letter("M")) });
+    letter("C").fire("pointerdown", { pointerType: "touch", pointerId: 15, isPrimary: false, ...m.at(letter("C")) });
+    rail.fire("pointerup", { target: rail, pointerType: "touch", pointerId: 14, isPrimary: true, ...m.at(letter("M")) });
+    skew = 1001;
+    letter("Z").fire("click", { detail: 1 });
+    check("a second touch down on an empty letter takes no deadline from the owner's lift: past that second, the click it is handed jumps nothing",
+      sameJSON(jumps.slice(n), ["M"]), jumps.slice(n));
   } finally {
     delete performance.now;
   }
+};
+
+S.TestTheOwnersPointerDownAgainEndsItsScrubFirst = async () => {
+  const pg = page();
+  const ui = await import(new URL("ui.js", dirURL));
+  const calls = [];
+  let lifts = 0;
+  const rail = ui.indexRail([{ key: "A", offset: 1, count: 3 }, { key: "M", offset: 14, count: 2 }, { key: "Z", offset: 28, count: 1 }],
+    (b) => calls.push(b.key), "letters", { lift: () => { lifts += 1; calls.push("lift"); } });
+  pg.body.appendChild(rail);
+  const m = railModel(rail);
+  const letter = (k) => m.entries.find((n) => n.textContent === k);
+  const callout = rail.querySelector(".az-callout");
+  const down = (k) => letter(k).fire("pointerdown", { pointerType: "touch", pointerId: 3, isPrimary: true, ...m.at(letter(k)) });
+  // Down on A, its end never delivered, then down again on an empty letter.
+  down("A");
+  down("B");
+  check("the owner's pointer down again on an empty letter ends its scrub first: the callout hidden, the lift heard once, A the only jump",
+    callout.hidden && lifts === 1 && sameJSON(calls, ["A", "lift"]), [callout.hidden, callout.textContent, calls]);
+  rail.fire("pointerup", { target: rail, pointerType: "touch", pointerId: 3, isPrimary: true, ...m.at(letter("B")) });
+  check("that pointer's lift then: no second lift, no jump", lifts === 1 && sameJSON(calls, ["A", "lift"]), calls);
+  const n = calls.length;
+  down("M");
+  down("Z");
+  check("down on M, its end never delivered, then down on Z: the lift heard between M's jump and Z's", sameJSON(calls.slice(n), ["M", "lift", "Z"]), calls.slice(n));
 };
 
 const name = scenarioName;

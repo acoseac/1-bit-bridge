@@ -31,6 +31,8 @@ func TestRouteRegistry_completeness(t *testing.T) {
 		"GET /v1/stat",
 		"GET /v1/read",
 		"GET /v1/download",
+		"POST /v1/media-url",
+		"/v1/media-url",
 		"GET /v1/manifest",
 		"GET /v1/search",
 		"GET /v1/artwork/{mbid}",

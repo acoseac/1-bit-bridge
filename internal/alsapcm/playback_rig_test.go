@@ -416,9 +416,11 @@ type call struct {
 	ok    bool
 	err   error
 	// first and at are a start's first occurrence and the content frame it
-	// starts at (engine.StartRequest.From).
+	// starts at (engine.StartRequest.From), and seek what that frame counts
+	// (engine.StartRequest.Seek, B1275).
 	first engine.OccurrenceID
 	at    int64
+	seek  engine.SeekMark
 	// how is a resume's answer.
 	how engine.ResumeResult
 }
@@ -783,7 +785,7 @@ func (b tee) Start(ctx context.Context, req engine.StartRequest) error {
 	}
 	err := b.Backend.Start(ctx, req)
 	b.r.note(func() {
-		b.r.calls = append(b.r.calls, call{kind: "start", s: req.Session, err: err, first: req.First.ID, at: req.From})
+		b.r.calls = append(b.r.calls, call{kind: "start", s: req.Session, err: err, first: req.First.ID, at: req.From, seek: req.Seek})
 	})
 	return err
 }
@@ -957,6 +959,9 @@ type rigOptions struct {
 	// (nativeRecEvents), as serve's engine takes them.
 	native   bool
 	noReplan bool
+	// occurrenceLimit, when set, is the engine's bound on outstanding
+	// occurrences (engine.Config.OccurrenceLimit), which a DSD open charges.
+	occurrenceLimit int
 }
 
 // newRig starts an engine with the backend over a fresh fake kernel, and
@@ -1029,7 +1034,8 @@ func newRig(t *testing.T, opts ...func(*rigOptions)) *rig {
 		t.Fatal(err)
 	}
 	eng, err := engine.New(engine.Config{Backend: tee{Backend: be, r: r.rec}, QueuePath: filepath.Join(data, "queue.json"),
-		PlayerUUID: "0f8fad5b-d9cb-469f-a165-70867728950e", DataDir: data, PauseRelease: o.pauseRelease, DSD: "off"})
+		PlayerUUID: "0f8fad5b-d9cb-469f-a165-70867728950e", DataDir: data, PauseRelease: o.pauseRelease, DSD: "off",
+		OccurrenceLimit: o.occurrenceLimit})
 	if err != nil {
 		t.Skipf("the engine does not start on this test's data directory: %v", err)
 	}

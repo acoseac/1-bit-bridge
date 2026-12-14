@@ -77,7 +77,8 @@ var lossyCodecs = map[string]struct{}{
 
 // losslessPCMCodecs is the allowlist for the CD / hi-res tiers. An
 // unknown codec deliberately reaches NEITHER — it lands in
-// QualityUnknown, matching iOS's rule that a nil/empty codec matches
+// QualityUnknown, and the Any PCM filter finds it (IsKnownPCM), while
+// iOS's rule stands that a nil/empty codec matches
 // only "All". "APE" and "WV" are iOS's own names; "WAVPACK" is the
 // bridge's for a lossless WavPack file (backlog B489), whose DSD form,
 // "WAVPACK-DSD", is a DSD row and tiered as one.
@@ -146,8 +147,9 @@ func Classify(codec string, rateHz, bits int, isDSD bool) QualityBucket {
 	if rateHz > 0 && abs(rateHz-44100) < 100 && (bits == 16 || bits == 0) {
 		return QualityCD
 	}
-	// Lossless 48/16 (DAT / broadcast rate) reaches no bucket but
-	// "All" — iOS's documented intentional gap, preserved deliberately.
+	// Lossless 48/16 (DAT / broadcast rate) reaches no tier, iOS's
+	// documented intentional gap, preserved deliberately; it is found
+	// under Any PCM (IsKnownPCM).
 	return QualityUnknown
 }
 
@@ -156,6 +158,24 @@ func abs(n int) int {
 		return -n
 	}
 	return n
+}
+
+// IsKnownPCM backs the Any PCM filter: the app's rule (anyPCM) on a track's
+// own fields. A track is known PCM when it names a codec and is not DSD, by
+// its flag or by its name; lossy and untiered content (lossless 48/16, AIFC, a
+// name on neither list) count. An empty codec does not: the catalog has only
+// not classified that row as DSD (an absent isDSD reads as unset), which is
+// not knowing it is PCM.
+func IsKnownPCM(codec string, isDSD bool) bool {
+	c := strings.ToUpper(strings.TrimSpace(codec))
+	if isDSD || c == "" {
+		return false
+	}
+	switch c {
+	case "DSF", "DFF", "DST", "SACDISO", "WAVPACK-DSD":
+		return false
+	}
+	return !strings.HasPrefix(c, "DSD")
 }
 
 // QualityMask is the set of buckets present in an album.

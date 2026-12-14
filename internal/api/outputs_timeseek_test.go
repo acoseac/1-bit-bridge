@@ -55,11 +55,32 @@ func TestTheBridgeElementSaysWhatASeekTakes(t *testing.T) {
 
 // TestTimeSeekIsInTheProtocol pins PROTOCOL.md's bridge.timeSeek: its word
 // table lists exactly the words the element sends or names (TimeSeekWords),
-// for both members, and the object this bridge sends is the one it shows.
+// for both members, and the object this bridge sends is the one it shows;
+// and its paragraph says what a seek in DSD meets since B1275: dsd says
+// supported only where every DSD the player plays is sought, the player
+// seeks DSD played native or as DoP and not DSD it converts, a seek sent
+// anyway is answered as the track's transport allows, and it reopens the
+// DAC.
 func TestTimeSeekIsInTheProtocol(t *testing.T) {
 	doc, err := os.ReadFile(filepath.Join("..", "..", "PROTOCOL.md"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	var para string
+	for line := range strings.SplitSeq(string(doc), "\n") {
+		if strings.HasPrefix(line, "**`timeSeek`**") {
+			para = line
+		}
+	}
+	for _, want := range []string{"`dsd` says `supported` only when the player seeks every DSD it plays",
+		"From 0.2.5 it seeks DSD it plays native or as DoP", "and not DSD it converts to PCM, so this bridge sends `unsupported`",
+		"one sent anyway is answered as the track's transport allows", "A seek in DSD reopens the DAC"} {
+		if !strings.Contains(para, want) {
+			t.Errorf("PROTOCOL.md's timeSeek paragraph does not say %q", want)
+		}
+	}
+	if strings.Contains(para, "an `unsupported` kind's always is") {
+		t.Error("PROTOCOL.md's timeSeek paragraph still says an unsupported kind's seek is always refused")
 	}
 	const row = "| `pcm`, `dsd` | "
 	rows := 0

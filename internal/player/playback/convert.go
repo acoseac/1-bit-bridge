@@ -79,6 +79,7 @@ type conversion struct {
 	// the producer last read it, and clipSaid that it was said.
 	clipped  atomic.Int64
 	clipSaid bool
+	reads    *dsdReads // the converter's source, the content's owner (B768)
 }
 
 // converts reports whether o was admitted to be converted to PCM.
@@ -147,13 +148,18 @@ func (s *session) makeConverterLocked(o *occ) {
 	if sm := s.b.cfg.Seams; sm != nil && sm.DSDSource != nil {
 		src = sm.DSDSource(o.ref, src)
 	}
-	conv, err := dsdconv.New(src, convPlanOf(t), dsdconv.Options{Hold: true, First: o.nativeFirst})
+	// Its reads run off the producer, each on a goroutine wg joins (B768): their
+	// one caller, the producer, is in wg, so no Add meets a Wait at zero.
+	reads := &dsdReads{DSDDecoder: src, closer: o.content.Closer, life: s.ctx,
+		report: func(where string, r any) error { s.b.logPanic(where, r); return s.faulted(where) },
+		spawn:  func(f func()) { s.wg.Add(1); s.b.spawn(func() { defer s.wg.Done(); f() }) }}
+	conv, err := dsdconv.New(reads, convPlanOf(t), dsdconv.Options{Hold: true, First: o.nativeFirst})
 	if err != nil {
 		o.refused = &engine.Unplayable{Reason: engine.ReasonRefusedContent, Detail: "the DSD cannot be converted: " + err.Error()}
 		return
 	}
 	// The converter owns the source now, and holds the first chunk's copy.
-	o.dsd, o.nativeFirst, o.firstErr = nil, nil, nil
+	o.dsd, o.nativeFirst, o.firstErr, o.content.Closer, o.reads = nil, nil, nil, nil, reads
 	o.conv, o.convPlan, o.dec, o.pcm = conv, conv.Plan(), conv, conv.Format()
 	o.window = -1
 	o.transport = convertedTransport(t)

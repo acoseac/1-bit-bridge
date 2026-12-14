@@ -130,7 +130,7 @@ type Seams struct {
 	// in place of the DSD source its open made (B728 B11): a test's wrapper
 	// of src, for ref's content. It runs under the session's lock, in the
 	// step that ends the open, and must return at once; the source it
-	// returns is read on the producer's goroutine, with the session's life.
+	// returns is read on a goroutine the session joins, with its life (B768).
 	DSDSource func(ref engine.Reference, src decode.DSDDecoder) decode.DSDDecoder
 	// Converting runs with no lock held at four steps of a converted
 	// occurrence's join (B728 B11). On the producer's goroutine, where it may
@@ -148,8 +148,17 @@ type Seams struct {
 	// the occurrence (B728 B11 round 2): a test holds it there while a
 	// refresh reconciles the occurrence. It may block.
 	Activation func(o engine.OccurrenceID)
+	// NativeActivate observes occurrence o's native activation at step (B1233):
+	// "activate" and "resume" under its adapter's activationMu, just before the
+	// sink's Activate and ActivatePaused, where it must not block; "deciding",
+	// "answered" and "waiting" with no lock held, where it may.
+	NativeActivate func(o engine.OccurrenceID, step string)
 	// Unjudged runs before waiting for reconciliation, with the session lock released.
 	Unjudged func(o engine.OccurrenceID)
+	// Reporting runs on session s's reporter at the top of each step, once the
+	// reporter has taken the sink's change channel and let the session's lock
+	// go, before the step samples anything (B1332). It may block.
+	Reporting func(s engine.SessionID)
 	// Opened runs after content admission and before the opener takes the session lock.
 	Opened func(o engine.OccurrenceID, ref engine.Reference)
 	// Admitting observes pending policy admission outside all locks; it may block.
@@ -324,6 +333,13 @@ func (b *Backend) unjudged(o engine.OccurrenceID) {
 	}
 }
 
+// reporting is the Reporting seam.
+func (b *Backend) reporting(s engine.SessionID) {
+	if sm := b.cfg.Seams; sm != nil && sm.Reporting != nil {
+		sm.Reporting(s)
+	}
+}
+
 // opened is the Opened seam.
 func (b *Backend) opened(o *occ) {
 	if sm := b.cfg.Seams; sm != nil && sm.Opened != nil {
@@ -356,6 +372,13 @@ func (b *Backend) probeDecided() {
 func (b *Backend) activation(o engine.OccurrenceID) {
 	if sm := b.cfg.Seams; sm != nil && sm.Activation != nil {
 		sm.Activation(o)
+	}
+}
+
+// nativeActivate is the NativeActivate seam.
+func (b *Backend) nativeActivate(o engine.OccurrenceID, step string) {
+	if sm := b.cfg.Seams; sm != nil && sm.NativeActivate != nil {
+		sm.NativeActivate(o, step)
 	}
 }
 
@@ -1080,13 +1103,22 @@ func (b *Backend) letGo(s *session, started bool) {
 // play), the bound unit located and its device opened, checked and given the
 // first frames. It answers once those frames are in the sink. A choice's
 // write that holds the configuration lease is waited for first (admitStart);
-// a Start that gives that wait up acquires nothing (session.abandon).
+// a Start that gives that wait up acquires nothing (session.abandon). Under a
+// seek's mark (engine.StartRequest.Seek), what refuses the occurrence it
+// continues is no refusal: Start answers its reason and detail in a plain
+// error that wraps no *engine.Unplayable, so the engine stops on the entry
+// and skips none (B1275).
 func (b *Backend) Start(ctx context.Context, req engine.StartRequest) error {
 	s, err := b.admitStart(ctx, req)
 	if err != nil {
 		return b.session(req.Session).abandon(req, err)
 	}
-	return s.start(ctx, req)
+	err = s.start(ctx, req)
+	var u *engine.Unplayable
+	if req.Seek.Kind != 0 && errors.As(err, &u) {
+		return fmt.Errorf("player backend: the session could not continue its occurrence from frame %d: %s: %s", req.From, u.Reason, u.Detail)
+	}
+	return err
 }
 
 // Prepare names what follows after: next's content opened and its join

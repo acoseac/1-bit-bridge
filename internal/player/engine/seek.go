@@ -107,15 +107,19 @@ func (e *Engine) waitCarried(c *command) {
 
 // seekPoint is where c, a seek, takes the track: the target of a seek no
 // session plays yet, or the session's first occurrence, the one heard or the
-// one starting. It is refused for DSD, native or DoP, by the occurrence's own
-// report (a native plan, or Details of DSD) or the session's transport, before
-// anything else is asked; for a track the backend has reported nothing of;
-// and for a target before the start (absolute), at or past the end of the
-// content, the exact end included, or beyond the arithmetic, and in content of
-// no known length or rate. A relative target counts from the occurrence's
-// measured position, or the target of a seek under way, or where the
-// occurrence's hand-off started while nothing of it is measured, and one
-// before the start is the start.
+// one starting. It is refused, before anything else is asked, for DSD the
+// player converts to PCM, and for an occurrence whose own evidence (Details,
+// a native plan, the transport installed for it, never the session's,
+// which a successor's installation moves before it is heard) disagrees on
+// whether it plays as DSD; for a track the backend has reported nothing of;
+// for content not of the kind a condition names (IfKind); and for a target
+// before the start (absolute), at or past the end of the content, the exact
+// end included, or beyond the arithmetic, and in content of no known length
+// or rate. A relative target counts from the occurrence's measured position,
+// or the target of a seek under way, or where the occurrence's hand-off
+// started while nothing of it is measured, and one before the start is the
+// start. A target in DSD played native or as DoP, a bit, is rounded down to
+// a whole byte, what its demuxer positions (B1275).
 func (e *Engine) seekPoint(c *command) (seekTarget, error) {
 	o := &e.o
 	name := c.op.String()
@@ -126,11 +130,12 @@ func (e *Engine) seekPoint(c *command) (seekTarget, error) {
 		at, pos = *o.seek, o.seek.frame
 	case s != nil && len(s.chain) > 0:
 		oc := s.chain[0]
-		if dsd := oc.plan != nil || s.native() || (oc.details != nil && isDSD(*oc.details)); !TimeSeek(dsd) {
-			return at, refuse(name, ReasonSeekUnsupported, "the track is DSD, which the player does not position in time")
-		}
 		if oc.details == nil {
 			return at, refuse(name, ReasonSeekUnavailable, "the backend has reported nothing of the track's content yet")
+		}
+		k, own := KindOf(*oc.details), s.hasCurrent && s.holder == oc.id
+		if native := oc.plan != nil || own && s.currentNative; !TimeSeek(k) || native && k != KindDSD || own && !s.currentNative && k == KindDSD {
+			return at, refuse(name, ReasonSeekUnsupported, "the track is DSD converted to PCM, or plays as other content than the backend reported")
 		}
 		at = seekTarget{entry: oc.entry, occ: oc.id, details: *oc.details}
 		pos = oc.from
@@ -140,6 +145,11 @@ func (e *Engine) seekPoint(c *command) (seekTarget, error) {
 	default:
 		return at, refuse(name, ReasonSeekUnavailable, "no track to seek in")
 	}
+	for _, cd := range c.conds {
+		if cd.kind != 0 && cd.kind != KindOf(at.details) {
+			return at, refuse(name, ReasonSeekUnsupported, "the track is not of the kind of content the seek takes")
+		}
+	}
 	length, rate := at.details.Frames, at.details.RateHz
 	if length <= 0 || rate <= 0 {
 		return at, refuse(name, ReasonSeekOutOfRange, "the track's length is not known")
@@ -148,13 +158,12 @@ func (e *Engine) seekPoint(c *command) (seekTarget, error) {
 	if !ok || frame >= length {
 		return at, refuse(name, ReasonSeekOutOfRange, fmt.Sprintf("%d s takes the track to no frame before the end of its %d frames", c.seconds, length))
 	}
+	if KindOf(at.details) == KindDSD {
+		frame &^= 7
+	}
 	at.frame = frame
 	return at, nil
 }
-
-// isDSD reports content a backend reported as DSD: its codec, or a sample of
-// one bit.
-func isDSD(d Details) bool { return d.Codec == "DSD" || d.Bits == 1 }
 
 // seekFrame is the frame seconds take the content to at rate, every product
 // and sum checked: from its start, absolute, or from pos, the position,
@@ -179,17 +188,50 @@ func seekFrame(relative bool, seconds, pos int64, rate int) (int64, bool) {
 	return max(pos+d, 0), true
 }
 
+// startAt is a play's position (PlayIDAt, B1009): its entry and seconds,
+// pending while no session plays it (owner.at), and then the record of the
+// session that took it, with that session's first occurrence (session.at).
+type startAt struct {
+	entry   uint32
+	seconds int64
+	occ     OccurrenceID
+}
+
+// StartFrame is the frame a play at a position starts content d at (B1009),
+// the engine's and the backend's one arithmetic, on the Details the backend
+// reports of it: seconds times the rate from the start (seekFrame), for PCM
+// of known length and rate, before its end; 0 seconds is any content's start.
+// Otherwise the content plays from its start, for the reason: DSD, native or
+// converted, ReasonSeekUnsupported; a length or a rate not known, a frame at
+// or past the end, or one the arithmetic cannot hold, ReasonSeekOutOfRange.
+func StartFrame(seconds int64, d Details) (int64, Reason) {
+	if seconds == 0 {
+		return 0, ""
+	}
+	if KindOf(d) != KindPCM {
+		return 0, ReasonSeekUnsupported
+	}
+	frame, ok := seekFrame(false, seconds, 0, d.RateHz)
+	if d.Frames <= 0 || d.RateHz <= 0 || !ok || frame >= d.Frames {
+		return 0, ReasonSeekOutOfRange
+	}
+	return frame, ""
+}
+
 // seekPending reports whether a seek's target is still to be played by a
-// session to come: the release the seek made is under way, to play or pause
-// at it, or the transport is paused at it with no session; and its entry is
-// still the queue's and selected, with no maintenance and no shutdown. Any
-// other step (a Stop, a stopping report of the output, a deletion of its
-// entry, a DeleteAll, a release past its deadline, maintenance, the shutdown)
-// leaves it with nothing to play.
-func (e *Engine) seekPending() bool {
+// session to come (pendingAt).
+func (e *Engine) seekPending() bool { return e.o.seek != nil && e.pendingAt(e.o.seek.entry) }
+
+// pendingAt reports whether a seek's target, or a play's position (B1009), at
+// entry is still to be played by a session to come: the release it waits for
+// is under way, to play or pause at it, or the transport is paused at it with
+// no session; and its entry is still the queue's and selected, with no
+// maintenance and no shutdown. Any other step (a Stop, a stopping report of
+// the output, a deletion of its entry, a DeleteAll, a release past its
+// deadline, maintenance, the shutdown) leaves it with nothing to play.
+func (e *Engine) pendingAt(entry uint32) bool {
 	o := &e.o
-	sk := o.seek
-	if sk == nil || o.maint != nil || o.closing || o.selected != sk.entry || !o.q.has(sk.entry) {
+	if o.maint != nil || o.closing || o.selected != entry || !o.q.has(entry) {
 		return false
 	}
 	switch o.state {
@@ -206,6 +248,14 @@ func (e *Engine) seekPending() bool {
 func (e *Engine) settleSeek() {
 	if e.o.seek != nil && !e.seekPending() {
 		e.dropSeek()
+	}
+}
+
+// settleAt drops, after every step, a play's position nothing is to play any
+// more: pendingAt, asked for its entry (B1009).
+func (e *Engine) settleAt() {
+	if at := e.o.at; at != nil && !e.pendingAt(at.entry) {
+		e.o.at = nil
 	}
 }
 

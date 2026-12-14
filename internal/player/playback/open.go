@@ -114,7 +114,10 @@ type occ struct {
 	// and fromErr why the open could not position the content there, which
 	// fails the Start without refusing the occurrence.
 	from    int64
+	seek    engine.SeekMark // what from counts in (StartRequest.Seek, B1275)
 	fromErr error
+	// fromSeconds is a play's position (StartRequest.FromSeconds, B1009).
+	fromSeconds int64
 
 	// Under the session's lock from here.
 	transport alsapcm.Transport // what it plays as
@@ -147,16 +150,30 @@ func (o *occ) opened() bool {
 	}
 }
 
+// markWords is a seek mark's kind in a fromErr's words.
+var markWords = map[engine.ContentKind]string{engine.KindPCM: "PCM", engine.KindDSD: "DSD", engine.KindConvertedDSD: "DSD converted to PCM"}
+
 // open opens o's content and its decoder and decodes its first chunk, or
 // refuses it: everything that is not stereo integer PCM at a rate the ALSA
 // backend opens, with its kind's reason, before any of it plays. A first
 // occurrence a session starts at a frame (o.from, a seek's target) has its
 // decoder positioned there before that chunk, with the decoder's exact Seek,
 // on the goroutine that opens it: no producer reads it yet. Content that
-// cannot be positioned there (DSD, whose demuxer's byte position is no time
-// seek; a frame its decoder does not reach, or reaches with nothing after
-// it) is fromErr, not a refusal. It owns what it opens until it returns, and
-// leaves it on o.
+// cannot be positioned there (DSD but at a whole byte, From/8; a frame its
+// decoder does not reach, or reaches with nothing after it), and content
+// whose kind or rate differs from its seek's mark (o.seek, B1275) at any
+// From, 0 included, PCM's mark checked before its rate, is fromErr, not a
+// refusal. A play at a position (o.fromSeconds, B1009) positions PCM so, at
+// engine.StartFrame of its Details, and starts anything else from its start;
+// content that frame alone does not take is read at frame 0 (readAtZero), and
+// refused as a play from its start would refuse it where it gives nothing
+// there too, a fromErr where it does (B1009 round 2). It owns what it opens
+// until it returns, and leaves it on o, but for the decoder (o.dec) of a
+// positioned play, PCM at the frame StartFrame gave, refused for its
+// cancellation, which refusePositioned closes. One not positioned, DSD
+// (native, DoP or converted: its decoder on o.dsd) or PCM StartFrame gave no
+// frame (o.dec), reads as a play from its start and keeps its decoder on o as
+// that play does. An ended context reads no frame 0 again.
 func (b *Backend) open(ctx context.Context, o *occ) {
 	refuse := func(reason engine.Reason, detail string) {
 		o.refused = &engine.Unplayable{Reason: reason, Detail: detail}
@@ -182,10 +199,16 @@ func (b *Backend) open(ctx context.Context, o *occ) {
 		return
 	}
 	if d, ok := src.(decode.DSDDecoder); ok {
-		if o.from != 0 {
-			o.dsd = d
-			o.fromErr = fmt.Errorf("DSD is not positioned in time: frame %d asked", o.from)
-			return
+		o.dsd = d
+		if f := d.Format(); o.seek.Kind != 0 || o.from != 0 {
+			if o.seek != (engine.SeekMark{Kind: engine.KindDSD, RateHz: f.BitRateHz}) || o.from < 0 || o.from%8 != 0 || o.from >= f.Frames {
+				o.fromErr = fmt.Errorf("DSD at %d Hz starts at a whole byte before its end, for a seek of it alone: bit %d asked", f.BitRateHz, o.from)
+			} else if o.from != 0 {
+				o.fromErr, o.decodedBits = d.Seek(ctx, o.from/8), o.from
+			}
+			if o.fromErr != nil {
+				return
+			}
 		}
 		b.openNativeContent(ctx, o, d)
 		return
@@ -200,6 +223,10 @@ func (b *Backend) open(ctx context.Context, o *occ) {
 	}
 	o.dec = d
 	pcm := d.Format()
+	if o.seek.Kind != 0 && o.seek != (engine.SeekMark{Kind: engine.KindPCM, RateHz: pcm.RateHz}) {
+		o.fromErr = fmt.Errorf("the content is PCM at %d Hz, and the seek counted %s at %d Hz: frame %d asked", pcm.RateHz, markWords[o.seek.Kind], o.seek.RateHz, o.from)
+		return
+	}
 	o.pcm = pcm
 	switch {
 	case pcm.Validate() != nil:
@@ -212,16 +239,35 @@ func (b *Backend) open(ctx context.Context, o *occ) {
 		refuse(engine.ReasonRefusedContent, fmt.Sprintf("%d valid bits has no packing", pcm.ValidBits))
 		return
 	}
-	if o.from != 0 {
-		if err := d.Seek(ctx, o.from); err != nil {
-			o.fromErr = fmt.Errorf("the decoder could not be positioned at frame %d: %w", o.from, err)
-			return
+	positioned := false
+	if o.from == 0 && o.seek == (engine.SeekMark{}) && o.fromSeconds > 0 {
+		// A play at a position (B1009): the frame the engine decides on the
+		// Details reported of this content, or its start.
+		if frame, why := engine.StartFrame(o.fromSeconds, detailsOf(pcm)); why == "" {
+			o.from, positioned = frame, true
 		}
 	}
 	buf := make([]int32, chunkFrames*pcm.Channels)
-	n, err := d.ReadFrames(ctx, buf)
-	if n == 0 && o.from != 0 {
+	n := 0
+	if o.from == 0 {
+		n, err = d.ReadFrames(ctx, buf)
+	} else if err = d.Seek(ctx, o.from); err != nil {
+		o.fromErr = fmt.Errorf("the decoder could not be positioned at frame %d: %w", o.from, err)
+	} else if n, err = d.ReadFrames(ctx, buf); n == 0 {
 		o.fromErr = fmt.Errorf("nothing of the content follows frame %d (%v)", o.from, err)
+	}
+	if o.fromErr != nil {
+		if !positioned {
+			return
+		}
+		if ctx.Err() == nil {
+			if n, err = readAtZero(ctx, o, buf); n > 0 {
+				return
+			}
+		}
+		if o.from, o.fromErr = 0, nil; o.refused == nil {
+			refusePositioned(ctx, o, err)
+		}
 		return
 	}
 	switch {
@@ -240,6 +286,32 @@ func (b *Backend) open(ctx context.Context, o *occ) {
 		refuseDecode(o, err)
 	default:
 		refuse(ReasonEmpty, "the decoder gave no frames and no error")
+	}
+}
+
+// refusePositioned refuses o, a play at a position that read nothing at its
+// frame or, its context live, at frame 0 (open), err the last seek's or
+// read's, as a play from its start is refused, but that a context ended by
+// its first look takes the place of a nil or EOF error. Refused for the
+// cancellation, o's decoder, the opener's alone (readAtZero's where it opened
+// one), is closed there and let go (B1342), its content left to the teardown.
+func refusePositioned(ctx context.Context, o *occ, err error) {
+	if ctx.Err() != nil && (err == nil || errors.Is(err, io.EOF)) {
+		err = ctx.Err() // the cancellation's refusal, below
+	}
+	switch {
+	case errors.Is(err, io.EOF):
+		o.refused = &engine.Unplayable{Reason: ReasonEmpty, Detail: "the decoder found no audio frames"}
+	case err != nil && ctx.Err() != nil:
+		o.refused = &engine.Unplayable{Reason: engine.ReasonMissing, Detail: "the open was cancelled: " + err.Error()}
+		if d := o.dec; d != nil {
+			o.dec = nil
+			_ = d.Close()
+		}
+	case err != nil:
+		refuseDecode(o, err)
+	default:
+		o.refused = &engine.Unplayable{Reason: ReasonEmpty, Detail: "the decoder gave no frames and no error"}
 	}
 }
 
@@ -274,6 +346,34 @@ func codecName(c format.Container) string {
 		return "DSD"
 	}
 	return ""
+}
+
+// readAtZero reads o's first chunk from frame 0 into buf: its decoder
+// positioned there by its Seek, or, where that fails, closed and the content
+// opened again as open opened it, o.dec the new decoder only once it opened;
+// a reopen that fails refuses o as its open would have. A Seek that fails on
+// an ended context is answered as it is, nothing closed or opened.
+func readAtZero(ctx context.Context, o *occ, buf []int32) (int, error) {
+	if err := o.dec.Seek(ctx, 0); err != nil {
+		if ctx.Err() != nil {
+			return 0, err
+		}
+		_ = o.dec.Close()
+		o.dec = nil
+		src, err := decode.Open(io.NewSectionReader(o.content.Data, 0, o.content.Size))
+		if err != nil {
+			refuseDecode(o, err)
+			return 0, err
+		}
+		d, ok := src.(decode.Decoder)
+		if !ok {
+			_ = src.Close()
+			o.refused = &engine.Unplayable{Reason: ReasonDSD, Detail: "the player plays no content of this container"}
+			return 0, nil
+		}
+		o.dec = d
+	}
+	return o.dec.ReadFrames(ctx, buf)
 }
 
 // refuseDecode refuses o with a decoder's refusal, by its own reason, or an

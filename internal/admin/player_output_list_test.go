@@ -57,6 +57,61 @@ func TestARailJumpIsTheWindowBackRestores(t *testing.T) { listScenario(t, 6) }
 // its top.
 func TestAPlaceIsRestoredOnlyOnTheURLItWasMeasuredOn(t *testing.T) { listScenario(t, 3) }
 
+// TestTheQualitySelectOffersAnyPCM (backlog B1277): the albums' quality select
+// offers Any PCM, its value anyPCM, the app's raw value, between DSD256+ and
+// Hi-Res PCM, and choosing it asks the albums with quality=anyPCM and writes
+// it into the list's own entry.
+func TestTheQualitySelectOffersAnyPCM(t *testing.T) { listScenario(t, 4) }
+
+// TestTheAlbumSortIsKeptWhenTheReaderReturns (backlog B1276): Artist chosen
+// through the select and a tile opened, the album's Albums crumb names the
+// sorted entry and goes Back to it, as it did; a tile again and the Albums
+// section link, its bare /albums asks sort=artist and its select shows Artist,
+// and a genre's albums ask sort=artist too. Until then both asked Recently
+// Added.
+func TestTheAlbumSortIsKeptWhenTheReaderReturns(t *testing.T) { listScenario(t, 8) }
+
+// TestTheAlbumSortIsKeptAcrossAReload (backlog B1276): Year chosen is kept in
+// local storage under bridge-player-album-sort, and a bare /albums loaded
+// again in the tab asks sort=year.
+func TestTheAlbumSortIsKeptAcrossAReload(t *testing.T) { listScenario(t, 3) }
+
+// TestASortInTheURLWinsOverTheKeptOne (backlog B1276): with Artist kept,
+// /albums?sort=title asks Title and its select shows it, and a bare /albums
+// after it still asks Artist: reading a URL stores nothing.
+func TestASortInTheURLWinsOverTheKeptOne(t *testing.T) { listScenario(t, 3) }
+
+// TestAKeptSortThatIsNoSortIsIgnored (backlog B1276): a stored value that is
+// none of the four sorts leaves /albums on Recently Added, its select too.
+func TestAKeptSortThatIsNoSortIsIgnored(t *testing.T) { listScenario(t, 2) }
+
+// TestTheAlbumSortWhereStorageRefuses (backlog B1276): with local storage
+// refusing both calls the albums draw and a choice asks its sort as before,
+// and the section link's bare /albums asks the choice storage refused; with
+// the write alone refused, a newer choice wins over the stale value storage
+// still holds.
+func TestTheAlbumSortWhereStorageRefuses(t *testing.T) { listScenario(t, 5) }
+
+// TestAPlaceMeasuredUnderOneKeptSortIsNotRestoredUnderAnother (backlog B1276):
+// a bare /albums drawn under a kept Artist and scrolled to row 150, then Title
+// chosen on a later bare /albums: Back to the first asks Title and starts at
+// its top, the place measured under Artist not restored.
+func TestAPlaceMeasuredUnderOneKeptSortIsNotRestoredUnderAnother(t *testing.T) {
+	listScenario(t, 3)
+}
+
+// TestTheCrumbStillReturnsToAListDrawnUnderAKeptSort (backlog B1276): a bare
+// /albums drawn under a kept Artist and scrolled to row 150, a tile, the
+// Albums crumb: Back with no push, row 150 the top row again, Artist asked.
+func TestTheCrumbStillReturnsToAListDrawnUnderAKeptSort(t *testing.T) { listScenario(t, 3) }
+
+// TestAPlaceSavedWithNoVariantIsRestoredOnlyUnderRecentlyAdded (backlog
+// B1276): a place an older build saved on a bare /albums, which names no kept
+// sort, comes back under Recently Added and not once Artist is kept.
+func TestAPlaceSavedWithNoVariantIsRestoredOnlyUnderRecentlyAdded(t *testing.T) {
+	listScenario(t, 4)
+}
+
 // TestAPlaceIsWrittenOnlyIntoItsOwnEntry: a write pending as Back comes lands
 // nowhere (the entry Back reaches keeps its own place), and nothing is
 // written into an entry while its list is still rendering.
@@ -214,6 +269,13 @@ func TestEnteringAPageFromAListFilterFocusesItsHeading(t *testing.T) {
 // where it is; on the albums it puts the focus in the search field. Until then
 // it took the key on Now Playing and focused the field it does not draw.
 func TestTheSearchShortcutFocusesOnlyAFieldThePageDraws(t *testing.T) { listScenario(t, 2) }
+
+// TestLeavingNowAfterAReloadRevealsTheActiveSection (CON025): Now Playing
+// loaded afresh, then Back to the genres on a phone's strip of the sections:
+// route() reveals the active section once the view is named, so Genres scrolls
+// into the strip. Until then it measured the strip player.css hides on Now
+// Playing, and a late section stayed off a phone's strip.
+func TestLeavingNowAfterAReloadRevealsTheActiveSection(t *testing.T) { listScenario(t, 3) }
 
 // TestAnOutputSwitchKeepsTheFocusWhereItIs (CON025): a switch of the output
 // that lands redraws the page in place (wireOutput's onOutput, the shipped
@@ -500,16 +562,40 @@ func TestARapidScrubAppendsOnlyTheLastJumpsRows(t *testing.T) { listScenario(t, 
 // rail in seven columns that stand 87px lower while the list is shorter than
 // the window, a finger down on M and, M's rows held, moved where it went
 // down: the jump kept the list's height, so the move asks for nothing (not
-// F, above M), the callout still says M, and once M's rows land the list's
-// height is its own again.
+// F, above M), the callout still says M, and once M's rows land and the
+// finger lifts the list's height is its own again.
 func TestAHeldFingerReadsTheRailWhereItsJumpFoundIt(t *testing.T) { listScenario(t, 3) }
+
+// TestAHeldFingerKeepsTheJumpsHeightUntilItsLift: over sixty albums, Z's two a
+// row shorter than the window, a finger down on Z keeps the jump's height once
+// its rows land, the rail where the jump found it, so a move where it went
+// down asks for nothing (not E); the lift lets the height go, and a lift before
+// a letter's rows land leaves it until they do, when all of it goes, the rail
+// back up; the pin aligns the rows to the list's start, and that goes with it.
+// With Z's one row standing, the rail 87px lower, a finger down on E, whose
+// rows are taller than the window, keeps the height fixed as they land, its
+// overflow clipped, so the rail stays where the jump found it and a move where
+// the finger went down asks for nothing (not Z); a key's jump to Z while a
+// finger holds M keeps the height until that finger lifts; a filter's commit
+// lets all of a landed jump's pin go, and keeps one whose rows are to come.
+func TestAHeldFingerKeepsTheJumpsHeightUntilItsLift(t *testing.T) { listScenario(t, 12) }
 
 // TestAScrubWritesItsPlaceOnceAtItsLift: a drag across every live letter,
 // each one's rows in before the next move, writes no place until its lift,
 // which writes Z's; a lift before Z's rows land writes nothing then and Z's
 // place once they do; a key's jump and a mouse's write theirs as their rows
-// land; and a lift once the list's route has moved on writes nothing.
-func TestAScrubWritesItsPlaceOnceAtItsLift(t *testing.T) { listScenario(t, 6) }
+// land, and so do a key's jump and Back to the top made while a finger holds
+// the rail, whose lift then writes nothing; and a lift once the list's route
+// has moved on writes nothing.
+func TestAScrubWritesItsPlaceOnceAtItsLift(t *testing.T) { listScenario(t, 8) }
+
+// TestALiftCompletesTheJumpItsHoldCutShort: over a hundred albums in a window
+// 320px tall with nothing below the list, a jump whose scroll the held height
+// stopped short of the edge, a finger's or a key's while one holds, is
+// completed at the lift, which writes its place, as the scroll writer does
+// after it; a lift before the rows land, one after the reader has scrolled
+// since, and one past a jump that reached the edge scroll nothing.
+func TestALiftCompletesTheJumpItsHoldCutShort(t *testing.T) { listScenario(t, 6) }
 
 // TestAFrameQueuedBeforeABoostAppendsNothing: through app.js's own boost
 // router, a jump's frame holding the rest of its page and an operator page
@@ -534,8 +620,9 @@ func TestTheFavoritesFrameQueuedBeforeABoostAppendsNothing(t *testing.T) {
 }
 
 // TestTheOldRailTakesNoScrubWhileAFiltersRowsAreHeld: a finger on the rail
-// while a filter commits, its rows held: the finger's next move asks for
-// nothing and ends the callout, and a new finger on the old rail is not taken
-// (no request, no callout, no capture); the filtered list then stands under
-// a rail of its own.
-func TestTheOldRailTakesNoScrubWhileAFiltersRowsAreHeld(t *testing.T) { listScenario(t, 5) }
+// while a filter commits, its rows held: the commit ends the scrub at once,
+// the callout hidden and the finger's capture released, the finger's next
+// move asks for nothing, and a new finger on the old rail is not taken (no
+// request, no callout, no capture); the filtered list then stands under a
+// rail of its own.
+func TestTheOldRailTakesNoScrubWhileAFiltersRowsAreHeld(t *testing.T) { listScenario(t, 6) }

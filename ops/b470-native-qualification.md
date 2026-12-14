@@ -1,7 +1,8 @@
 # B470 native qualification — owner approval and provisional evidence
 
-QualificationVersion is **64**. All older evidence must be rerun for the harness, native included. The
-harness never creates approval. Since B728 no production path reads an approval record or a candidate:
+QualificationVersion is **72**. All older evidence must be rerun for the harness, native included: rerun
+qualification with version 72. The harness never creates approval. Since B728 no production path reads
+an approval record or a candidate:
 the player plays DSD by its effective policy (`ops/plan-b728-dsd-capability-design.md`). This runbook
 is the engineering harness's. Its evidence binds `qualificationVersion`, whose guard covers the DSD byte
 path and the harness alone. An owner's record is read by the migration of the legacy keys into the
@@ -71,7 +72,7 @@ and the compiler.
 python3 scripts/qualification/listening-assets/generate.py --self-test
 G=$(mktemp -d) && cp scripts/qualification/listening-assets/sdm.c scripts/qualification/listening-assets/generate.py "$G"
 python3 "$G/generate.py"
-GOTOOLCHAIN=go1.27.3 go test -tags ts_omit_webclient,ts_omit_debugeventbus ./scripts/qualification/listening-verify -count=1 -v -args -listening-assets="$G/out"
+GOTOOLCHAIN=go1.27.5 go test -tags ts_omit_webclient,ts_omit_debugeventbus ./scripts/qualification/listening-verify -count=1 -v -args -listening-assets="$G/out"
 ```
 
 `generate.py` never writes inside a Git checkout: the assets are some 550 MB and never committed.
@@ -205,11 +206,11 @@ sysfs, never entered manually. Descriptor-invisible firmware changes remain a re
 
 ## Reviewer gates, then owner handoff
 
-On each Linux amd64 and arm64 host, with Go 1.27.3 and a writable GOCACHE:
+On each Linux amd64 and arm64 host, with Go 1.27.5 and a writable GOCACHE:
 ```sh
-GOTOOLCHAIN=go1.27.3 scripts/alsa-abi/check.sh
-GOTOOLCHAIN=go1.27.3 go test -race -tags=ts_omit_webclient,ts_omit_debugeventbus -timeout 30m ./internal/alsapcm ./internal/alsactl ./internal/alsa ./internal/player/format ./internal/player/qualification ./cmd/bridge
-GOTOOLCHAIN=go1.27.3 go test -tags=ts_omit_webclient,ts_omit_debugeventbus ./internal/player/qualification -run '^TestQualificationVersionGate$' -count=1
+GOTOOLCHAIN=go1.27.5 scripts/alsa-abi/check.sh
+GOTOOLCHAIN=go1.27.5 go test -race -tags=ts_omit_webclient,ts_omit_debugeventbus -timeout 30m ./internal/alsapcm ./internal/alsactl ./internal/alsa ./internal/player/format ./internal/player/qualification ./cmd/bridge
+GOTOOLCHAIN=go1.27.5 go test -tags=ts_omit_webclient,ts_omit_debugeventbus ./internal/player/qualification -run '^TestQualificationVersionGate$' -count=1
 ```
 The ABI script now compares the control UAPI too. These Linux execution gates are pending on Darwin.
 Keep the report set, omitted tuple names and reasons. 2c.2 must rerun integrated engine/backend
@@ -242,14 +243,14 @@ The injected PCM opener is below descriptor verification and binding admission; 
 hardware guards remain intact. After committing this change, rerun the real-ref checker:
 ```sh
 BASE=$(git merge-base origin/main HEAD) && test -n "$BASE"
-GOTOOLCHAIN=go1.27.3 go run -tags ts_omit_webclient,ts_omit_debugeventbus ./scripts/qualification-version -base "$BASE" -head HEAD
+GOTOOLCHAIN=go1.27.5 go run -tags ts_omit_webclient,ts_omit_debugeventbus ./scripts/qualification-version -base "$BASE" -head HEAD
 python3 scripts/native-integration-overlay.py /tmp/native-overlay.json
-GOTOOLCHAIN=go1.27.3 go test -race -tags ts_omit_webclient,ts_omit_debugeventbus -overlay /tmp/native-overlay.json ./cmd/bridge -run '^TestNativeIntegration' -timeout 5m -watchdog 10s
+GOTOOLCHAIN=go1.27.5 go test -race -tags ts_omit_webclient,ts_omit_debugeventbus -overlay /tmp/native-overlay.json ./cmd/bridge -run '^TestNativeIntegration' -timeout 5m -watchdog 10s
 ```
 
 ## Round 3 evidence rules
 
-These rules were first written at qualificationVersion 4; current version is **64**. A native contact's
+These rules were first written at qualificationVersion 4; current version is **72**. A native contact's
 Contact.SchemaVersion remains **2**; a DoP contact's is **3**. All older
 contacts are invalid; repeat contact on this build. Required Device and Subdevice
 fields bind the configured PCM endpoint, including a nonzero subdevice, before
@@ -338,7 +339,7 @@ still resolve inside it). `dsdMode: native` or `auto` enables only approved nati
 
 The Go contracts are `qualification.Approval`, `ApprovalBody`, `ApprovedPolicy`, `Edge`
 and `Evidence` in `internal/player/qualification/approval.go`. JSON uses those exact
-exported field names. SchemaVersion=1, or 2 with Transitions and QualifiedOn (2d.2, below); QualificationVersion=64; Revision is the owner's
+exported field names. SchemaVersion=1, or 2 with Transitions and QualifiedOn (2d.2, below); QualificationVersion=72; Revision is the owner's
 revision; Identity is the observed VID/ProductID/manufacturer/product/bcdDevice,
 anchored controller/port, interface, device and subdevice. No serial or card number is
 persistent identity. Unchanged descriptors may retain approval after replug/restart;
@@ -386,7 +387,7 @@ At least one native fixture must finish with measured playback of that tuple.
 NativeTuple and NativeCompleted record that execution; PCM-only lists or completion
 cannot qualify it. LifecycleActions count observed native outcomes: pause/resume,
 release/reopen, navigation between native occurrences, Stop, and natural completion.
-An admitted command alone is insufficient. Version 64 invalidates older evidence.
+An admitted command alone is insufficient. Version 72 invalidates older evidence.
 List all candidate directional edges explicitly. No command generates that record.
 
 ```sh
@@ -420,13 +421,14 @@ has no `--transport` flag; dsd-test's defaults to native, and a DoP audition pas
 pre-DeleteAll/Insert eligibility) remain pending companion PRs; the bridge guarantees its
 own content/tuple/record gate before hardware writes.
 
-The PR #1356 review fixes the output-play reservation opt-in and rejects approval
+The PR #1356 review fixed the output-play reservation opt-in and rejected approval
 or evidence names resolving to the state directory itself before any ancestor
-walk. Native monitoring remains fail-closed without a grace period. The overlay
-generator requires both integration suites before publishing its overlay.
-Guarded API, config, extractor, output-play and approval paths changed; rerun
-qualification with version 64. ExtractorVersion 30 retains the first parsed DFF
-PROP's known format facts when a later PROP makes compression unsupported.
+walk. Native monitoring remained fail-closed without a grace period. The overlay
+generator required both integration suites before publishing its overlay.
+Guarded API, config, extractor, output-play and approval paths changed, so that
+PR asked for qualification to be rerun at its version, 13. ExtractorVersion 30
+retained the first parsed DFF PROP's known format facts when a later PROP made
+compression unsupported.
 
 Version 13 also covers the deterministic PCM trace capture test. It changes no
 playback behavior; test paths are included in the qualification version guard.
@@ -1183,10 +1185,143 @@ before a not-yet-started sink's Pause ran, later when it came after the
 instant the sink was paused at. A sink still playing when the pause comes
 keeps its own Pause's instant, as on main. A sink the producer aligns with a
 Resume is still resumed, and its release counts from the next Pause, as on
-main; only when the earlier pause's 30 s fall due after this pause and before
-`ActivatePaused` registers does it keep the device open through the
-activation, where it was closed and reopened. Under `PauseZeros` a running stream is fed silence until
+main; only when a pause taken before `ActivatePaused` registers is followed by a
+pause pass of the writer that reads the clock at or past the earlier pause's
+30 s before the writer takes the activation up, and by none that reads it 30 s
+or more after that pause before then, does it keep the device open through the
+activation, where that pass closed it and the activation reopened it; the first
+pass to read the clock 30 s or more after that pause before the writer takes the
+activation up, an activation registered during it included, lets the device go,
+where the first at or past the earlier pause's due did, and the activation
+reopens it. Under `PauseZeros` a running stream is fed silence until
 the device is let go; an inert sink is fed none. PCM is unchanged.
 Older harness evidence is invalid all the same, as at every bump. The harness
 admits version 64 records alone; legacy migration accepts versions 35 through 64
 (`LegacyVersion` remains 35). No hardware check was run.
+
+Version 65 covers B1186's test seam (2026-12-06): a test seam alone in the
+guarded `internal/alsapcm`, `FakeKernel.ParkNextEnding` in `export_test.go`,
+which holds the next native sink's writer at its end, its node closed and its
+results recorded, before `Done` closes, through the sink's existing `ending`
+hook, for the playback backend's integration rows. No guarded production file
+changes, and no byte a DAC is given changes. Older harness evidence is invalid
+all the same, as at every bump. The harness admits version 65 records alone;
+legacy migration accepts versions 35 through 65 (`LegacyVersion` remains 35).
+No hardware check was run. Its branch wrote 61, which main skips; main took
+62 to 64, for B1174's F7, B1227 and B1228, so the merge with main makes it
+65.
+
+Version 66 covers B1255 (2026-12-08): tests alone in the guarded
+`internal/alsapcm`: `TestPlaybackHoldsAnAligningNativeSinkForALaterPause`'s
+fourth row, a pause taken once the producer's Resume of the next sink is held
+before its command, its activation 25 s and 35 s after that pause
+(`playback_dsd_pause_test.go`), and `TestNativeHoldAgainUnderPauseZeros`'s last
+window, split a period before the due, the sink's release and a Resume after it
+(`sink_dsd_hold_test.go`). No guarded production file but this constant changes,
+and no byte a DAC is given changes. Version 64's bound on the Resume window,
+above, is corrected. The engine's change (a Pause's no-sink release after a
+Resume's installation dropped, a pause's fence ended with its pause, a paused
+installation publishing only a release it clears) is outside the guard and moves
+no audio. Older harness evidence is invalid all the same, as at every bump. The
+harness admits version 66 records alone; legacy migration accepts versions 35
+through 66 (`LegacyVersion` remains 35). No hardware check was run.
+
+Version 67 covers B768 (2026-12-09): tests alone changed in the guarded
+`internal/alsapcm`: `playback_convert_test.go`'s cuts at a converted join past
+a read of b's content held in its ReadAt (`TestADeletionAtAJoinPastAStalledReadSkipsTheEntry`,
+`TestAStopAfterACutPastAStalledReadWaitsForThatRead`,
+`TestALateCutPastAStalledReadPlaysTheReadWhole`,
+`TestACutWhoseReadIsParkedKeepsItsSlotUntilItCloses`), in place of the pin of
+the stop at the engine's deadline, a source's own `context.Canceled`
+(`TestAConvertedSourceAnsweringCancelledWithNoCutFailsItsDecode`), and the
+rig's occurrence limit (`playback_rig_test.go`). No guarded production file
+but this constant changes. The player's backend, outside the guard, reads a
+converted occurrence's DSD source on a goroutine of its own, so a cut at a
+join ends the converter's read; no byte a DAC is given changes when nothing
+is cut during a stall. Older harness evidence is invalid all the same, as at
+every bump. The harness admits version 67 records alone; legacy migration
+accepts versions 35 through 67 (`LegacyVersion` remains 35). No hardware
+check was run.
+
+Version 68 covers B1275 (2026-12-09): tests alone in the guarded
+`internal/alsapcm`: the seek within native DSD and DoP through the player's
+backend and the real native sinks (`playback_seek_native_test.go`:
+`TestNativePlaybackStartsAtItsFromBitExactly`, `TestNativePlaybackSeeksThroughTheEngine`,
+`TestANativeFromTheContentCannotTakeFailsTheStart` and
+`TestANativeStartReportsItsDetailsBeforeItAnswers`), the rig's record of a
+start's seek mark (`playback_rig_test.go`), and two tests' comments
+(`playback_seek_paths_test.go`, `playback_convert_test.go`). No guarded
+production file but this constant changes, and no byte a DAC is given at a
+start from 0 changes; a session the engine starts at a seek's target in DSD
+is given the plan's prefill, the content from that whole byte and the plan's
+tail, by the player's backend outside the guard (`open.go`, `session.go`,
+`reporter.go`), its release modes, tail, prefill, DoP marker and silence
+byte unchanged. Older harness evidence is invalid all the same, as at every
+bump. The harness admits version 68 records alone; legacy migration accepts
+versions 35 through 68 (`LegacyVersion` remains 35). No hardware check was run.
+
+Version 69 covers B1262's part (2) (2026-12-10): a test alone in the guarded
+`internal/alsapcm`: `TestPlaybackHoldsAnAligningNativeSinkForALaterPause`'s
+row before A's stamp (`playback_dsd_pause_test.go`) records the session's
+pause release timer, which never fires, in place of the shared fake that kept
+no arm's duration or stop, and checks its 30 s arms and their stops at A, at
+the Play, at B, at b's install and once b's release is reported. No guarded
+production file but this constant changes, and no byte a DAC is given changes.
+Older harness evidence is invalid all the same, as at every bump. The harness
+admits version 69 records alone; legacy migration accepts versions 35
+through 69 (`LegacyVersion` remains 35). No hardware check was run.
+
+Version 70 covers B1233 PR 1 (2026-12-10): no byte a DAC is given changes;
+what changes is only whether a prefill can precede a native or DoP
+successor's decision, and that a native sink takes no alignment command
+(adopted undecided, a pause reaching it as `HoldAgain`, a Play waiting for
+its decision: `native.go`). `TestPlaybackHoldsAnAligningNativeSinkForALaterPause`'s
+rows `before A's stamp`, `after A's stamp`, `at A's due reading` and `in the
+Resume window` were replaced by `B before b's adoption` and `B on b
+undecided` (`playback_dsd_pause_test.go`), and `HoldAgain`'s comment
+(`sink_dsd.go`). B1262's arm checks (version 69) now run in the row
+`B before b's adoption`: at A, at the Play, at B, at b's install and once
+b's release is reported. Older harness evidence is invalid all the same, as
+at every bump. The harness admits version 70 records alone; legacy migration
+accepts versions 35 through 70 (`LegacyVersion` remains 35). No hardware
+check was run.
+
+Version 71 covers B1009 (2026-12-10; numbered 70 until B1233 PR 1 merged
+with that number): tests alone in the guarded `internal/alsapcm`
+(`playback_start_at_test.go`): a play at a position through the engine,
+the player's backend and the sink, PCM at 2 s of a 4 s track opened once
+and given the track from frame 88,200 alone
+(`TestPlaybackStartsAtItsPositionInOneOpen`), and a position the content
+does not take, PCM at its exact end and past it played whole from frame 0
+and native DSD given its run from its first byte
+(`TestPlaybackStartsAPositionItCannotTakeFromItsStart`); a position whose
+frame fails its open, read again at frame 0 and skipped or failed by what
+frame 0 gives (`TestAPlayAtAPositionFrameZeroAlsoRefusesIsSkipped`,
+`TestAPlayAtAPositionWhoseFrameZeroReadsStillFailsItsStart`,
+`TestASeeksContinuationKeepsItsTargetsFailure`); and a cancelled one,
+refused with no decoder opened again
+(`TestACancelledPlayAtAPositionReopensNothing`). No guarded
+production file but this constant changes, and no byte a DAC is given at a
+start with no position changes; the player's backend, outside the guard,
+positions PCM where the engine decides (`open.go`, `session.go`). Older
+harness evidence was invalidated, as at every bump, and no hardware check
+was run.
+
+Version 72 covers B1233-FU (2026-12-11; numbered 71 until B1009 merged with
+that number), B1332's second part and a test in the guarded `internal/alsapcm`:
+the native sink's writer, recovering a panic, logs it outside the sink's lock
+and then records a reopen's failed close and the panic in one hold, the
+release begun and its observers told in that hold, so no reader sees the one
+without the other (`sink_dsd_writer.go`); and
+`TestANativeSinksCleanupThatPanicsStaysInThePlayer` holds the writer at its
+panic's log line in its reopen-setup case whose close fails and reads both
+results there (`sink_dsd_panic_test.go`). Round 2 changed that file again: the
+case now lets the writer it holds go in a cleanup, whatever ends the case. No
+other guarded production file but this constant changes, and no byte a DAC is
+given changes: only when a failed close and its panic become visible moves.
+The player's backend, outside the guard, carries the typed error a fault was
+built from in the answer of a command that fault refuses (`session.go`,
+`producer.go`, `reporter.go`). Older harness evidence is invalid all the same,
+as at every bump. The harness admits version 72 records alone; legacy
+migration accepts versions 35 through 72 (`LegacyVersion` remains 35). No
+hardware check was run.

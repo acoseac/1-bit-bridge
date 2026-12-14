@@ -25,6 +25,7 @@ func (s *session) report() {
 			changed = s.cur.sink.Changed()
 		}
 		s.mu.Unlock()
+		s.b.reporting(s.id)
 		if s.reportStep() {
 			return
 		}
@@ -50,6 +51,15 @@ func (s *session) reportStep() bool {
 	var evs []func()
 	l := s.hold()
 	defer l.release()
+	// A panic while the lock is held (a sample of a sink's position among
+	// them) publishes the cleanup a native sink recorded before the release
+	// above lets the lock go: the recovery that follows may find that sink
+	// detached (B1186). Every return lets the lock go itself.
+	defer func() {
+		if l.held {
+			s.currentCleanedLocked()
+		}
+	}()
 	l.lock()
 	if (s.releasing && !s.finalReport) || len(s.chain) == 0 {
 		l.unlock()
@@ -128,7 +138,7 @@ func (s *session) reportStep() bool {
 		evs = append(evs, func() { s.ev.Audible(id, oid) })
 		if o.out.native != nil {
 			p := posOf(o.out)
-			frames := min(max(p.Played-o.start, 0), o.written)
+			frames := o.from + min(max(p.Played-o.start, 0), o.written)
 			s.posOcc, s.posFrames = oid, frames
 			pos := engine.Position{Occurrence: oid, Frames: frames, RateHz: o.out.logicalRate(), Measured: p.Measured}
 			evs = append(evs, func() { s.ev.Position(id, pos) })
@@ -165,13 +175,16 @@ func (s *session) reportStep() bool {
 		p := posOf(c)
 		switch p.State {
 		case alsapcm.SinkXrun:
-			s.fault = &engine.Fault{Reason: engine.ReasonXrun, Detail: errorText(p.Err)}
+			s.causedLocked(&engine.Fault{Reason: engine.ReasonXrun, Detail: errorText(p.Err)}, p.Err)
 		case alsapcm.SinkEnded:
 			if alsapcm.ReasonOf(p.Err) != alsapcm.ReasonCancelled {
-				s.fault = &engine.Fault{Reason: faultReason(p.Err), Detail: errorText(p.Err)}
+				s.causedLocked(&engine.Fault{Reason: faultReason(p.Err), Detail: errorText(p.Err)}, p.Err)
 			}
 		}
 	}
+	// A native sink's failed cleanup, whatever stands, read after that sample:
+	// a close that failed while it was taken goes with its fault (B1186).
+	s.currentCleanedLocked()
 	// streaming_observed (B728 B7; the design's sections 1.1 and 6.2): a
 	// native or DoP occurrence the effective policy admitted, heard, whose
 	// own content the kernel established played for streamingObserved, with
@@ -285,6 +298,7 @@ func (s *session) recoverReporter() {
 	s.b.logPanic(where, r)
 	s.faulted(where)
 	s.mu.Lock()
+	s.currentCleanedLocked() // a native sink's failed cleanup goes with it (B1186)
 	send := !s.faultSent && !s.releasing
 	var f engine.Fault
 	if send {

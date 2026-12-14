@@ -75,6 +75,11 @@ type session struct {
 	ending   bool // the producer plays out the last content: Prepare answers ErrSessionEnding
 	drained  bool // everything handed off has played out
 	fault    *engine.Fault
+	// faultErr is the typed error the site that selected faultFor, the fault
+	// then, built it from (causedLocked); a refusal of that fault carries it,
+	// never a later fault's (faultErrLocked, B1332).
+	faultErr error
+	faultFor *engine.Fault
 	// decodeErr is a decode that failed after content played: the producer
 	// plays out what was decoded before it, and the session faults.
 	decodeErr          *engine.Fault
@@ -93,9 +98,14 @@ type session struct {
 	// closed (B782). A pause holding no device reports its release only once
 	// none is outstanding.
 	closing int
+	// detached is the native sink detach took from cur while its close is
+	// outstanding: a recovery or a Resume collects the cleanup its writer
+	// records once cur has let it go, until detach retires it after
+	// closeOutput has accounted for that cleanup (B1186).
+	detached *output
 
 	inWrite bool               // the producer is in a sink's Write, or about to be
-	wctx    context.Context    // that Write's context
+	wctx    context.Context    // that Write's, or a converter's read's (B768)
 	wcancel context.CancelFunc // which a cut that needs the producer ends
 	reqs    []*cutRequest
 
@@ -162,7 +172,12 @@ type output struct {
 	submitted   int64 // content frames handed to the sink, less those a cut dropped
 	drained     bool  // a drain played everything submitted
 	closed      bool  // its Close was called
+	cleaned     bool  // its failed cleanup is in releaseErr (cleanedLocked)
 	containDrop bool  // a containment Drop is still inside the sink
+	// undecided is a native sink adopted, its decision not ended (B1233): a
+	// Play waits on decided, which endUndecidedLocked closes.
+	undecided bool
+	decided   chan struct{}
 
 	umu  sync.Mutex
 	unit Unit // where it is open: Locate moves it at a reopen
@@ -358,6 +373,7 @@ func (s *session) faulted(where string) error {
 	if s.fault == nil {
 		s.fault = &engine.Fault{Reason: ReasonFailed, Detail: err.Error()}
 	}
+	s.endUndecidedLocked(s.cur) // a Play waiting on a decision answers the fault (B1233)
 	s.mu.Unlock()
 	wake(s.wakeP)
 	wake(s.wakeR)
@@ -577,7 +593,7 @@ func (s *session) start(ctx context.Context, req engine.StartRequest) (err error
 		return errReleased
 	}
 	first := s.newOccLocked(req.First)
-	first.from = req.From
+	first.from, first.seek, first.fromSeconds = req.From, req.Seek, req.FromSeconds
 	first.leading = true
 	s.mu.Unlock()
 	defer close(s.startDone)
@@ -624,9 +640,16 @@ func (s *session) start(ctx context.Context, req engine.StartRequest) (err error
 	s.mu.Lock()
 	s.refuseRevokedLocked(first)
 	s.readmitDSDLocked(first)
-	s.makeConverterLocked(first)
+	if first.seek.Kind != 0 && first.converts() {
+		// A seek's continuation the set now converts: the player positions
+		// converted DSD at no frame, its own start included (B1275).
+		first.fromErr = errors.New("a seek's continuation would be DSD converted to PCM, which the player does not position in time")
+	}
+	if first.fromErr == nil {
+		s.makeConverterLocked(first)
+	}
 	close(first.done)
-	monitor, refused := first.admitted != nil && first.refused == nil, first.refused
+	monitor, refused := first.admitted != nil && first.refused == nil && first.fromErr == nil, first.refused
 	if refused != nil {
 		first.dropped = true
 	}
@@ -663,6 +686,14 @@ func (s *session) start(ctx context.Context, req engine.StartRequest) (err error
 	}
 	if ev, ok := s.ev.(engine.NativePlanEvents); ok && first.plan != nil {
 		ev.NativePlan(s.id, first.id, *first.plan)
+	}
+	if de, ok := s.ev.(engine.DetailsEvents); ok && first.plan != nil {
+		// A native or DoP one's Details after its plan, as PCM's (B1275).
+		s.mu.Lock()
+		first.repDetails = true
+		d := first.details()
+		s.mu.Unlock()
+		de.Details(s.id, first.id, d)
 	}
 	out, err := s.openOutput(cctx, first)
 	if err != nil {
@@ -911,22 +942,63 @@ func (s *session) closeOutput(out *output) {
 	out.closed = true
 	s.mu.Unlock()
 	err := out.sink.Close()
-	if out.native != nil && out.native.Result() != nil {
+	if out.native != nil {
+		// Its result and its cleanup's in one hold, before its life ends: a
+		// Resume between the two answered the fault without the cleanup (B1186).
+		res := out.native.Result()
 		s.mu.Lock()
-		if s.fault == nil {
-			s.fault = &engine.Fault{Reason: faultReason(out.native.Result()), Detail: out.native.Result().Error()}
+		if res != nil && s.fault == nil {
+			s.causedLocked(&engine.Fault{Reason: faultReason(res), Detail: res.Error()}, res)
 		}
+		s.cleanedLocked(out, err)
 		s.mu.Unlock()
 	}
 	if out.nativeCancel != nil {
 		out.nativeCancel()
 	}
-	if out.native != nil && err != nil {
-		s.mu.Lock()
-		s.releaseErr = errors.Join(s.releaseErr, engine.ErrReleaseUnconfirmed, err)
-		s.mu.Unlock()
-	}
 	s.b.notify(Note{Session: s.id, Occurrence: out.occurrence, output: out, Kind: NoteClosed, Params: out.sink.Params(), Transport: out.transport, Unit: out.unitLabel()})
+}
+
+// cleanedLocked joins out's failed cleanup to releaseErr with
+// engine.ErrReleaseUnconfirmed, its first alone, whoever meets it first
+// (closeOutput, the teardown's recovery, the reporter, a Resume; B1186). A
+// native output whose writer's result is a panic puts that panic, the
+// *alsapcm.Error ReasonOf reads there, once ahead of its cleanup, unless the
+// cleanup holds that same value (a close that panicked): compared by identity,
+// e a pointer and *alsapcm.Error without an Is method, never by ErrPanicked;
+// never the whole result, which holds the close the cleanup holds (B1233).
+// s.mu is held.
+func (s *session) cleanedLocked(out *output, err error) {
+	if err != nil && !out.cleaned {
+		out.cleaned = true
+		var panicked error
+		if e := (*alsapcm.Error)(nil); out.native != nil && errors.As(out.native.Result(), &e) && e.Reason == alsapcm.ReasonPanicked && !errors.Is(err, e) {
+			panicked = e
+		}
+		s.releaseErr = errors.Join(s.releaseErr, panicked, engine.ErrReleaseUnconfirmed, err)
+	}
+}
+
+// currentCleanedLocked publishes the cleanup the current native sink has
+// recorded, and the detached one's whose close is outstanding, its writer
+// ended or not, its close claimed or not, never waiting for Done (B1186).
+// s.mu is held.
+func (s *session) currentCleanedLocked() {
+	for _, c := range [...]*output{s.cur, s.detached} {
+		if c != nil && c.native != nil {
+			s.cleanedLocked(c, c.native.CleanupResult())
+		}
+	}
+}
+
+// endUndecidedLocked ends out's undecided state, once, a nil out or one not
+// undecided left as it is: a Play waiting on its decision goes on (B1233).
+// s.mu is held.
+func (s *session) endUndecidedLocked(out *output) {
+	if out != nil && out.undecided {
+		out.undecided = false
+		close(out.decided)
+	}
 }
 
 // drainOutput has out play everything submitted. A paused sink holds what
@@ -1149,7 +1221,7 @@ func (s *session) cut(ctx context.Context, from engine.OccurrenceID) (ok bool, e
 // of o has been or will be played. Frames in the sink are cut at o's first
 // frame (alsapcm.Sink.Cut), which only the producer side may do: here when
 // the producer is not in a Write, and otherwise by the producer, whose Write
-// the request ends, at once. An o whose first bits went into its
+// or converter's read (B768) the request ends at once. An o whose first bits went into its
 // predecessor's join window (B728 B11) is cut by the producer alone, through
 // that window (windowCutLocked), whether or not any frame of its own is in a
 // sink: the engine replaces such a successor through Prepare while it has
@@ -1239,6 +1311,7 @@ func (s *session) dropLocked(o *occ) {
 		if x.out != nil && x.out.native != nil && x.start == 0 && x.out.submitted == 0 {
 			x.out.native.Revoke()
 			x.out.drained = true
+			s.endUndecidedLocked(x.out) // a Play waiting on its decision goes on (B1233)
 		}
 		if x.cancel != nil {
 			x.cancel()
@@ -1266,7 +1339,8 @@ func (s *session) dropLocked(o *occ) {
 // refusal among them, are written outside the session's lock, and what it
 // opened is the opener's to close. Retirement passes over it, reading none
 // of them, and retires the others, so it holds back nothing else; it
-// leaves the chain with its opener (openSuccessor). s.mu is held.
+// leaves the chain with its opener (openSuccessor). A retired occurrence's
+// budget slot goes once its source is closed too (releaseBackend). s.mu is held.
 func (s *session) retireLocked(heard *occ) {
 	if heard == nil || heard.pos == 0 {
 		return
@@ -1295,7 +1369,7 @@ func (s *session) retireLocked(heard *occ) {
 			if c := o.cont; c != nil {
 				c.contPred, o.cont = nil, nil
 			}
-			o.reservation.ReleaseBackend()
+			releaseBackend(o)
 			continue
 		}
 		o.pos = kept
@@ -1320,7 +1394,7 @@ func (s *session) removeLocked(o *occ) {
 	if o.pos >= len(s.chain) || s.chain[o.pos] != o {
 		return
 	}
-	o.reservation.ReleaseBackend()
+	releaseBackend(o)
 	s.chain = slices.Delete(s.chain, o.pos, o.pos+1)
 	for i := o.pos; i < len(s.chain); i++ {
 		s.chain[i].pos = i
@@ -1370,6 +1444,19 @@ func (s *session) pause(ctx context.Context) (err error) {
 			l.unlock()
 			return err
 		}
+		if out.undecided {
+			// Adopted, its decision not ended: no command reaches it, and it holds
+			// the pause through HoldAgain, under this lock (B1233).
+			err := ctx.Err()
+			if err == nil {
+				if err = s.pausedLocked(false); err == nil {
+					out.native.HoldAgain()
+					s.pauseOrigin = origin
+				}
+			}
+			l.unlock()
+			return err
+		}
 		l.unlock()
 		err := s.call(ctx, func() error { return out.pause(ctx) })
 		if err == nil {
@@ -1404,7 +1491,7 @@ func (s *session) pause(ctx context.Context) (err error) {
 // then, as a sink's own would.
 func (s *session) pausedLocked(noDevice bool) error {
 	if s.stopReleaseLocked() {
-		return errors.New(s.fault.Detail)
+		return s.faultErrLocked()
 	}
 	s.paused = true
 	s.pausedFlag.Store(true)
@@ -1420,8 +1507,6 @@ func (s *session) pausedLocked(noDevice bool) error {
 		s.armReleaseLocked(now)
 		if pcm, ok := s.aligning.(*alsapcm.Sink); ok {
 			pcm.HoldAgain() // no command of this pause reaches it (B1227)
-		} else if n, ok := s.aligning.(*nativeStream); ok {
-			n.HoldAgain() // its pause's instant is this one, on its clock (B1228)
 		}
 	}
 	return nil
@@ -1479,7 +1564,7 @@ func (s *session) stopReleaseLocked() (panicked bool) {
 func (s *session) unpausedLocked() error {
 	s.stopReleaseLocked()
 	if s.fault != nil {
-		return errors.New(s.fault.Detail)
+		return s.faultErrLocked()
 	}
 	s.paused = false
 	s.pausedFlag.Store(false)
@@ -1561,30 +1646,78 @@ func deviceCause(err error) error {
 	return &causeError{err: err, cause: cause}
 }
 
-// causeError is a refused open with the engine's sentinel for its cause in
-// its chain.
+// causeError is err with a cause of its own beside it in its chain, its words
+// err's alone: a refused open with the engine's sentinel for its cause
+// (deviceCause), a Resume's selected refusal with the failed cleanup its own
+// open's close left (B1186), or a fault's words with the typed error its site
+// built the fault from (faultErrLocked, B1332).
 type causeError struct{ err, cause error }
 
 func (e *causeError) Error() string { return e.err.Error() }
 
 func (e *causeError) Unwrap() []error { return []error{e.err, e.cause} }
 
+// causedLocked selects f as the session's fault, built from err, the typed
+// error its site read (a sink's result, an open's refusal), recorded for f
+// alone (B1332). s.mu is held.
+func (s *session) causedLocked(f *engine.Fault, err error) {
+	s.fault, s.faultErr, s.faultFor = f, err, f
+}
+
+// faultErrLocked is the fault's words, with the typed error its site built it
+// from in their chain where that site recorded one for this fault: a command
+// the fault refuses keeps the panic's or the device's own error, and never a
+// later fault's (B1332). s.mu is held, and a fault is set.
+func (s *session) faultErrLocked() error {
+	if s.faultErr != nil && s.faultFor == s.fault {
+		return &causeError{err: errors.New(s.fault.Detail), cause: s.faultErr}
+	}
+	return errors.New(s.fault.Detail)
+}
+
 // resumeRefusedLocked is why a Resume can go no further, read under the
 // session's lock in the step that decides (B782): the session released, a
 // cleanup never confirmed, which a live session answers before its fault,
 // as an error that wraps engine.ErrReleaseUnconfirmed, or a fault, which
 // must never release the sink's pause, even briefly: buffered frames may
-// play, and a draining sink can refuse re-pause. Nil otherwise.
+// play, and a draining sink can refuse re-pause. Nil otherwise. The current
+// native sink's cleanup is collected before the two are told apart (B1186).
+// A fault answers its words with the typed error its site built it from.
 func (s *session) resumeRefusedLocked() error {
-	switch {
-	case s.releasedLocked():
+	if s.releasedLocked() {
 		return errReleased
+	}
+	s.currentCleanedLocked()
+	switch {
 	case s.releaseErr != nil:
 		return s.releaseErr
 	case s.fault != nil:
-		return errors.New(s.fault.Detail)
+		return s.faultErrLocked()
 	}
 	return nil
+}
+
+// closeSelected closes a Resume's own open of the successor between
+// transports, still selected, once unpausedLocked has refused the Resume
+// (B1186). Its accounting finishes even where the close's note panics after
+// the cleanup is published: the panic is contained and logged here, never
+// reaching recoverCall, which would replace the Resume's answer; the native
+// cleanup is collected once, the open's claim given back once and the
+// reporter woken.
+func (s *session) closeSelected(out *output) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.b.logPanic("the Resume's close of its own open", r)
+		}
+		s.mu.Lock()
+		if out.native != nil {
+			s.cleanedLocked(out, out.native.CleanupResult())
+		}
+		s.closing--
+		s.mu.Unlock()
+		wake(s.wakeR)
+	}()
+	s.closeOutput(out)
 }
 
 // resume is Resume.
@@ -1627,6 +1760,33 @@ sinks:
 				break
 			}
 		}
+		l.lock()
+		if err := s.resumeRefusedLocked(); err != nil {
+			l.unlock()
+			return 0, err
+		}
+		if s.cur != out || out.drained || out.closed {
+			l.unlock()
+			continue
+		}
+		if out.undecided {
+			// Adopted, its decision not ended: the decision activates first, and
+			// the Resume waits for it, or for a release or its context (B1233).
+			decided := out.decided
+			l.unlock()
+			s.b.nativeActivate(out.occurrence, "waiting")
+			select {
+			case <-decided:
+				continue
+			case <-s.released:
+				return 0, errReleased
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			case <-s.ctx.Done():
+				return 0, errReleased
+			}
+		}
+		l.unlock()
 		released := out.position().State == alsapcm.SinkReleased
 		err := s.call(ctx, func() error {
 			// Asked here, where the command runs, which can be after a Stop
@@ -1810,6 +1970,10 @@ empty:
 		l.unlock()
 		s.closeClaimed(next)
 		l.lock()
+		// Its close failed: refused before the pause or its arm moves (B1186).
+		if err := s.resumeRefusedLocked(); err != nil {
+			return 0, err
+		}
 		if err := s.unpausedLocked(); err != nil {
 			return 0, err
 		}
@@ -1818,9 +1982,15 @@ empty:
 		return engine.ResumeContinued, nil
 	}
 	if err := s.unpausedLocked(); err != nil {
+		// unpausedLocked stopped the arm and chose the fault; the open, still
+		// selected, is closed, and the answer keeps that fault's words with the
+		// failed cleanup the close left in its chain (B1186).
 		between.claimed = false
 		l.unlock()
-		s.closeClaimed(next)
+		s.closeSelected(next)
+		if cleanup := s.releaseResult(); cleanup != nil {
+			return 0, &causeError{err: err, cause: cleanup}
+		}
 		return 0, err
 	}
 	// The claim stays with the sink handed to the producer, whose adoption and
@@ -1963,11 +2133,9 @@ func (s *session) closeAtTeardown(out *output) {
 		if out.native != nil {
 			out.native.BeginRelease(alsapcm.Immediate)
 			<-out.native.Done()
-			if err := out.native.CleanupResult(); err != nil {
-				s.mu.Lock()
-				s.releaseErr = errors.Join(s.releaseErr, engine.ErrReleaseUnconfirmed, err)
-				s.mu.Unlock()
-			}
+			s.mu.Lock()
+			s.cleanedLocked(out, out.native.CleanupResult())
+			s.mu.Unlock()
 			return
 		}
 		for {

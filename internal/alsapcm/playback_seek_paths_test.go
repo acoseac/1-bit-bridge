@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +17,8 @@ import (
 
 // The seek's paths through the engine, the backend and the sink (B674): back
 // and relative, while paused, with a successor in the sink, one after
-// another, a Stop during the reopen, and a From the content cannot take.
+// another, a Stop during the reopen, a From the content cannot take, and a
+// continuation the backend refuses (B1275 round 4).
 
 // heardFor lets the DAC play d of what the session gave it, once the writer
 // has filled the hardware buffer of the open in use, and has the reporter
@@ -252,9 +254,10 @@ func TestPlaybackStopsDuringASeeksReopen(t *testing.T) {
 }
 
 // TestPlaybackRefusesAFromItCannotTakeAsAFailure pins a start the content
-// cannot take at its From: DSD (its demuxer's byte position is no time
-// seek), a frame past a PCM track's end, and its exact end (nothing follows
-// it) each fail the Start with an error, never an *engine.Unplayable, so the
+// cannot take at its From: DSD with no seek's mark (positioned only for a
+// seek of DSD at its rate, B1275: TestANativeFromTheContentCannotTakeFailsTheStart),
+// a frame past a PCM track's end, and its exact end (nothing follows it)
+// each fail the Start with an error, never an *engine.Unplayable, so the
 // engine never skips the entry for it, and nothing opens the device.
 func TestPlaybackRefusesAFromItCannotTakeAsAFailure(t *testing.T) {
 	dsd, err := os.ReadFile(filepath.Join("..", "player", "decode", "testdata", "dsd-goldens", "lsb_dsd64_whole_blocks.dsf"))
@@ -284,5 +287,48 @@ func TestPlaybackRefusesAFromItCannotTakeAsAFailure(t *testing.T) {
 			}
 			d.files.allClosed(t)
 		})
+	}
+}
+
+// TestASeeksContinuationWhoseFileIsGoneStopsOnItsEntry pins a seek whose
+// continuation the backend refuses, through the engine (B1275 round 4): a is
+// heard with b, playable, after it, and a's file is gone before the seek. The
+// seek answers the backend's failure, playback stops with it on a's entry,
+// nothing is skipped, and no session starts on b.
+func TestASeeksContinuationWhoseFileIsGoneStopsOnItsEntry(t *testing.T) {
+	const rate = 44100
+	r := newRig(t)
+	r.files.add("a", wav(rate, 16, pattern(1, 4*rate, 16)))
+	r.files.add("b", wav(rate, 16, pattern(2, rate, 16)))
+	ids := r.insert("a", "b")
+	r.play()
+	r.heardFor(100 * time.Millisecond)
+	r.waitSnap("a heard", func(s *engine.Snapshot) bool { _, ok := s.Track(); return ok })
+	r.files.mu.Lock()
+	r.files.fail["a"] = errors.New("the file is gone")
+	r.files.mu.Unlock()
+	err := r.eng.SeekAbsolute(bg, 3)
+	if engine.ReasonOf(err) != engine.ReasonBackend {
+		t.Fatalf("a seek whose continuation's file is gone: %v, want %s", err, engine.ReasonBackend)
+	}
+	t.Logf("a seek whose continuation's file is gone: %v", err)
+	if w := "missing_file: the file is gone"; !strings.Contains(err.Error(), w) {
+		t.Errorf("a seek whose continuation's file is gone: %v, want its words %q", err, w)
+	}
+	s := r.waitStopped(engine.ReasonBackend)
+	if s.Selected() != ids[0] || len(s.Skips()) != 0 {
+		t.Errorf("after the refused continuation: entry %d selected, skips %+v; want a's, %d, and none", s.Selected(), s.Skips(), ids[0])
+	}
+	var st []call
+	for _, c := range r.rec.callList() {
+		if c.kind == "start" {
+			st = append(st, c)
+		}
+	}
+	if len(st) != 2 || st[1].first != st[0].first || st[1].at != 3*rate || st[1].seek != (engine.SeekMark{Kind: engine.KindPCM, RateHz: rate}) || st[1].err == nil || errors.As(st[1].err, new(*engine.Unplayable)) {
+		t.Errorf("the starts %+v; want a's first and a's continuation from frame %d under PCM at %d Hz, failed with no refusal", st, 3*rate, rate)
+	}
+	if v := r.k.View(); v.Opens != 1 {
+		t.Errorf("the device was opened %d times, want once, by a's first session", v.Opens)
 	}
 }

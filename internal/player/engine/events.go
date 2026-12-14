@@ -132,6 +132,10 @@ func (e *Engine) handle(m any) {
 		if s := e.current(m.s); s != nil && s.index(m.o) >= 0 {
 			nativeTransition := s.native() || m.p != nil
 			s.hasCurrent, s.currentNative, s.holder = true, m.p != nil, m.o
+			// An installation while a call is pending marks it (B1255).
+			if c := s.transportCall; c != nil {
+				c.installed = true
+			}
 			// The installed sink's own release, confirmed before its
 			// installation reached the owner, stands, and so does one a
 			// pending Pause carries; another sink's, or none's, does not
@@ -140,8 +144,10 @@ func (e *Engine) handle(m any) {
 				c.released = false
 			}
 			if s.paused && nativeTransition && !(s.devReleased && s.relSource == m.o) {
-				s.devReleased = false
-				e.touched()
+				if s.devReleased { // a release cleared is published (B1255)
+					s.devReleased = false
+					e.touched()
+				}
 				e.armPauseDeadline(s)
 			}
 			if m.p != nil {

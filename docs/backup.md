@@ -202,12 +202,24 @@ must not add a snapshot at every start. A bridge that keeps
 restarting before its check ends keeps one snapshot, not
 one per start, and the first start that lasts long enough verifies it.
 
-Retention is the configuration's `backup.keep`, or `BRIDGE_BACKUP_KEEP`
-where that variable is set, which overrides the file. The scheduled
+Retention is the configuration's `backup.keep`, which `BRIDGE_BACKUP_KEEP`
+overrides only where the variable's whole value is a whole number in
+decimal, optionally signed, within the signed 64-bit range, so `-1` and `+3`
+count. An empty value is skipped silently, and any other value (white space
+alone or around a number, a word, a number outside that range) is logged as
+a warning naming the variable and sets nothing. Either way, the retention is
+the file's `keep`. The scheduled
 snapshots, the console's and `bridge backup` all prune by it. A `keep` of
 `-1` (any negative value) turns retention off; `0`, or no `keep` at all, is
 the default, 7. `bridge backup --keep N` overrides both for that run, and
-there `0` or less turns retention off. Before 0.2.4, `bridge backup` without
+there `0` or less turns retention off. A console create request
+(`POST /api/backups`) whose JSON body gives `keep` as an integer within the
+signed 64-bit range replaces the configured retention for that snapshot, and
+there too `0` or less turns retention off. With no body, or a body that
+leaves `keep` out or gives it as `null`, the request prunes by the
+configured retention. Any other JSON value for `keep` (a fraction, an
+exponent form, an integer out of that range, a string) is refused with 400
+`bad-json`, and no snapshot is taken. Before 0.2.4, `bridge backup` without
 `--keep` kept 7 whatever the configuration said: before an upgrade, run the
 older version's `bridge backup` with `--keep 0`, which keeps every snapshot.
 
@@ -290,6 +302,74 @@ folder's lock, the folder stays locked until that read answers or the
 `bridge restore` process ends, and meanwhile the snapshots read as held by a
 restore that did not end. Once restore has begun to write, it runs to its
 end.
+
+Of the snapshot's files, a restore replaces each one its manifest lists, and
+no other: `bridge.db`; `tokens.json`, `adminauth.json`, `atlas-harvest.json`
+and `player-dsd.json` in the data directory; `bridge.yaml`, over the
+configuration file `bridge restore` read as it started; the TLS pair, at the
+paths that file names, or as `server.crt` and `server.key` in the data
+directory where it names none;
+and the player's identity and floor (below). The console account is written
+signed out, ending every console session, and `player-dsd.json` without what
+the snapshot's box observed (as the snapshot holds it, where it does not
+decode). A file the snapshot does not hold leaves its target as it is, but
+for the floor (below). Restore also writes or removes files no snapshot
+holds, among them: the install marker (next);
+`player-initialized`, beside a restored floor and to complete a discard seal
+the box left incomplete, whether or not the snapshot holds an identity; and
+`player-queue.json`, removed for a restored identity not the box's (below).
+
+Restore makes most checks before it writes anything: a refusal there restored
+nothing. Its writes include, in this order: where it replaces `bridge.db`, the
+install marker, which records the restore while an update is on probation
+and this version is not the one it replaced (above), or is removed where it
+cannot be read; the player's seal, floor, queue and identity, and
+`player-dsd.json`; then the snapshot's other files in its manifest's order,
+which in a snapshot the bridge made puts `bridge.db` first. A restore that
+fails after its first write has changed the destination: its error names the
+step that failed, the steps before it have run, and the files after it are
+as they were. That step may itself have landed, as an error at
+`player-dsd.json` says where it did. The refusals at `player-dsd.json` and
+at `bridge.yaml`'s own write (the file changed meanwhile) name what was
+restored before them, and when to run the same restore again.
+
+At `bridge.db`, restore replaces the database with the snapshot's. If that
+step fails, restore stops there, and recent changes to an existing `bridge.db`
+may be lost. Keep the bridge stopped, fix the error's cause and run the same
+restore again; where it refuses for counter room, see the counters below.
+
+Restore keeps no copy of a file it replaces or removes. Where the old state
+matters, copy it first, with the bridge stopped and no `bridge` command
+running, so nothing writes the files meanwhile:
+`bridge.db` with any `bridge.db-wal`, `bridge.db-shm` and
+`bridge.db-journal` beside it, as one set; and the other files above
+wherever they are kept, `bridge.yaml` included, with `player-uuid`,
+`player-ids.json`, `player-queue.json` (no snapshot holds it) and
+`player-dsd.json`. A copy of the floor is a record only (see the warning
+below).
+
+Restore stages each copy and the console account as a `.bridge-bak-*` file
+in its target's folder, or, where that folder is not there yet, in the
+nearest folder above it that is, and removes its stages as it returns. It
+stages `bridge.yaml` as `.bridge-*.yaml` in the folder that holds the config
+file, and the install marker and the player's files as
+`.update-state-*.json`, `.player-uuid-*`, `.player-ids-*.tmp`,
+`.player-marker-*.tmp` and `.player-dsd-*.tmp` files in the data directory.
+A killed restore can leave these, and a stopped one can return while a read
+of the snapshot still writes a stage, which its error may name. Remove such a
+file only once the `bridge restore` that made it has ended, with the bridge
+stopped and no `bridge` command running, and only in the folders restore
+stages in: taking and checking a snapshot stage `.bridge-bak-*` files inside
+the backups folder, so never clear that folder by the prefix.
+
+If restore says the database's new backup epoch is still in its WAL, leave
+`bridge.db-wal` and `bridge.db-shm` beside `bridge.db`: the next open of the
+database reads them.
+
+A restore that replaced `bridge.db` leaves a library database as old as the
+snapshot. A phone's incremental sync asks only for what changed since its
+last sync, so it can miss what differs between the library it last saw and
+the restored one: run a full library sync in the app on each phone.
 
 The snapshot's player UUID makes the restored player the device controllers
 already know. Without a player UUID, restore leaves the destination's player

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,6 +63,24 @@ func resolveConfigPath(explicit string) (path string, ok bool) {
 		return platform, false
 	}
 	return defaultConfigPath, false
+}
+
+// refuseStrayArgument says whether fs left an argument unread, naming the first
+// in two lines on stderr. flag stops at the first argument that is not a flag and
+// leaves it and everything after it unread, so a config path a shell's quoting
+// split arrives as --config <the path's head> and a stray tail, and without this
+// the command reads the shortened path. Its caller returns 2 before it reads any
+// config, but serve without --validate-config, which goes on having said so. It
+// is for commands that take flags only: one with a positional of its own, or a
+// scope flag, has its own check (refusePositionalScope).
+func refuseStrayArgument(fs *flag.FlagSet, cmd string, stderr io.Writer) bool {
+	if fs.NArg() == 0 {
+		return false
+	}
+	fmt.Fprintf(stderr, "%s: unexpected argument %q\n", cmd, fs.Arg(0))
+	fmt.Fprintf(stderr, "%s takes flags only. If %q is part of a path, quote the whole path so it arrives as one argument; "+
+		"nothing after it was read.\n", cmd, fs.Arg(0))
+	return true
 }
 
 // configSearchPaths lists, in order, every location resolveConfigPath

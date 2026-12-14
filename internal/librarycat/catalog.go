@@ -74,6 +74,7 @@ type Album struct {
 
 	Quality     QualityBucket
 	QualityMask QualityMask
+	AnyPCM      bool // a track of known PCM (IsKnownPCM), which the mask cannot say
 	RateHz      int
 	Bits        int
 
@@ -289,6 +290,7 @@ type albumAcc struct {
 	rateVotes    map[int]int
 	bitsVotes    map[int]int
 	mask         QualityMask
+	anyPCM       bool
 	discs        map[int]struct{}
 	udns         map[string]struct{}
 	routedAll    bool
@@ -375,6 +377,9 @@ func (b *Builder) Add(r Row) {
 	q := Classify(r.Codec, r.SampleRate, r.BitsPerSample, r.IsDSD)
 	a.qualityVotes[q]++
 	a.mask.add(q)
+	if IsKnownPCM(r.Codec, r.IsDSD) {
+		a.anyPCM = true
+	}
 	if r.SampleRate > 0 {
 		a.rateVotes[r.SampleRate]++
 	}
@@ -581,6 +586,7 @@ func (a *albumAcc) finish(trackAlbum map[string]string) Album {
 
 		Quality:     pickQuality(a.qualityVotes),
 		QualityMask: a.mask,
+		AnyPCM:      a.anyPCM,
 		RateHz:      pickModalInt(a.rateVotes),
 		Bits:        pickModalInt(a.bitsVotes),
 

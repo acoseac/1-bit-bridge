@@ -994,7 +994,7 @@
         <label for="backupKeep">Snapshots to keep</label>
         <input type="number" id="backupKeep" name="backupKeep" min="1" max="365"
                value="{{.Data.BackupKeep}}">
-        <p class="hint">Older snapshots are pruned after each run, keeping beyond this count the newest whose database is verified and the newest that failed its check.</p>
+        <p class="hint">When retention is enabled, older snapshots are pruned after each run. Kept beyond this count: the newest whose database is verified (while none is, the newest snapshot taken before verification was introduced), the newest whose database verdict is FAILED or INCOMPLETE, and every snapshot whose check is still to come or under way.</p>
       </div>
 
       <h2 class="section-head">Data retention</h2>

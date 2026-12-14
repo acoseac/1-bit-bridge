@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/player/engine"
+	"github.com/acoseac/1-bit-bridge/internal/player/playback"
 )
 
 // playOut is the run's standard output: one line at a time, each stamped
@@ -116,8 +117,13 @@ func (v *playEvents) Submitted(s engine.SessionID, o engine.OccurrenceID) {
 }
 
 func (v *playEvents) Audible(s engine.SessionID, o engine.OccurrenceID) {
-	v.r.out.line("session %d: boundary: %s is audible", s, v.r.name(o))
+	v.sayAudible(s, o)
 	v.next.Audible(s, o)
+}
+
+// sayAudible prints an occurrence crossing into what the DAC plays.
+func (v *playEvents) sayAudible(s engine.SessionID, o engine.OccurrenceID) {
+	v.r.out.line("session %d: boundary: %s is audible", s, v.r.name(o))
 }
 
 // Details prints what the backend reported of an occurrence's content, its
@@ -125,6 +131,14 @@ func (v *playEvents) Audible(s engine.SessionID, o engine.OccurrenceID) {
 // (engine.DetailsEvents, B470 PR 5a3). DSD the player converts is said so,
 // its rate and bits the PCM's (B728 B11).
 func (v *playEvents) Details(s engine.SessionID, o engine.OccurrenceID, d engine.Details) {
+	v.sayDetails(s, o, d)
+	if de, ok := v.next.(engine.DetailsEvents); ok {
+		de.Details(s, o, d)
+	}
+}
+
+// sayDetails prints an occurrence's Details.
+func (v *playEvents) sayDetails(s engine.SessionID, o engine.OccurrenceID, d engine.Details) {
 	length := "no length declared"
 	if d.Frames > 0 && d.RateHz > 0 {
 		length = fmt.Sprintf("%.3f s (%d frames)", float64(d.Frames)/float64(d.RateHz), d.Frames)
@@ -134,9 +148,6 @@ func (v *playEvents) Details(s engine.SessionID, o engine.OccurrenceID, d engine
 		codec = "DSD converted to PCM"
 	}
 	v.r.out.line("session %d: %s is %s, %d Hz, %d bits, %d channels, %s", s, v.r.name(o), codec, d.RateHz, d.Bits, d.Channels, length)
-	if de, ok := v.next.(engine.DetailsEvents); ok {
-		de.Details(s, o, d)
-	}
 }
 
 // Replan prints the backend's request to hand an occurrence off again, its
@@ -150,6 +161,12 @@ func (v *playEvents) Replan(s engine.SessionID, o engine.OccurrenceID, why strin
 }
 
 func (v *playEvents) Position(s engine.SessionID, p engine.Position) {
+	v.sayPosition(s, p)
+	v.next.Position(s, p)
+}
+
+// sayPosition prints a position, one a second at most.
+func (v *playEvents) sayPosition(s engine.SessionID, p engine.Position) {
 	v.mu.Lock()
 	print := p.Measured.Sub(v.printed) >= time.Second || p.Measured.Before(v.printed)
 	if print {
@@ -159,12 +176,16 @@ func (v *playEvents) Position(s engine.SessionID, p engine.Position) {
 	if print {
 		v.r.out.line("session %d: %s at %.3f s (%d frames)", s, v.r.name(p.Occurrence), p.Seconds(), p.Frames)
 	}
-	v.next.Position(s, p)
 }
 
 func (v *playEvents) Fault(s engine.SessionID, f engine.Fault) {
-	v.r.out.line("session %d: fault: %s at %s, %d frames in: %s", s, f.Reason, v.r.name(f.Occurrence), f.Frames, f.Detail)
+	v.sayFault(s, f)
 	v.next.Fault(s, f)
+}
+
+// sayFault prints a fault.
+func (v *playEvents) sayFault(s engine.SessionID, f engine.Fault) {
+	v.r.out.line("session %d: fault: %s at %s, %d frames in: %s", s, f.Reason, v.r.name(f.Occurrence), f.Frames, f.Detail)
 }
 
 func (v *playEvents) Finished(s engine.SessionID) {
@@ -192,6 +213,73 @@ func (v *playEvents) DeviceReleasedFrom(s engine.SessionID, origin uint64, sourc
 func (v *playEvents) Released(s engine.SessionID) {
 	v.r.out.line("session %d: released, late: the device and the decoders are closed now", s)
 	v.next.Released(s)
+}
+
+// CurrentOccurrence prints the installation of an occurrence's sink, native
+// DSD, DoP or PCM (DSD converted to PCM included), and passes it on to an
+// engine that takes it (engine.CurrentOccurrenceEvents, B1245): the engine's
+// pause deadline, its release ledger and the pause releases it takes follow
+// the sink installed last (B782, B1234, B1255), as in serve. The line says
+// nothing of the DAC: playback can report a paused sink's own release before
+// that sink's installation, and the engine keeps it, so the release lines say
+// whether the device is held.
+func (v *playEvents) CurrentOccurrence(s engine.SessionID, o engine.OccurrenceID, p *engine.NativePlan) {
+	sink := "PCM"
+	switch {
+	case p != nil && p.Tuple.Transport == playback.TransportDoP:
+		sink = "DoP"
+	case p != nil:
+		sink = "native DSD"
+	}
+	v.r.out.line("session %d: %s installed: its %s sink", s, v.r.name(o), sink)
+	if ce, ok := v.next.(engine.CurrentOccurrenceEvents); ok {
+		ce.CurrentOccurrence(s, o, p)
+	}
+}
+
+// NativePlan passes the native or DoP plan an occurrence was admitted under
+// on to an engine that takes it (engine.NativePlanEvents, B1245), as serve's
+// engine takes it, and prints nothing: the occurrence's Details say it is DSD.
+func (v *playEvents) NativePlan(s engine.SessionID, o engine.OccurrenceID, p engine.NativePlan) {
+	if pe, ok := v.next.(engine.NativePlanEvents); ok {
+		pe.NativePlan(s, o, p)
+	}
+}
+
+// Retiring prints a native release's final report as the events it stands
+// for print (its Details, Audible, Position and Fault; its cutoff prints
+// nothing), and passes it on to an engine that takes it
+// (engine.NativeReleaseEvents, B1245), which holds the report to the prefixes
+// its cutoff accepted, as serve's engine does; to one that does not, it
+// passes on the events it stands for, as the backend sends them to such an
+// engine.
+func (v *playEvents) Retiring(t engine.ReleaseToken, n engine.NativeEvent) {
+	switch n.Kind {
+	case "details":
+		v.sayDetails(t.Session, n.Occurrence, n.Details)
+	case "audible":
+		v.sayAudible(t.Session, n.Occurrence)
+	case "position":
+		v.sayPosition(t.Session, n.Position)
+	case "fault":
+		v.sayFault(t.Session, n.Fault)
+	}
+	if re, ok := v.next.(engine.NativeReleaseEvents); ok {
+		re.Retiring(t, n)
+		return
+	}
+	switch n.Kind {
+	case "details":
+		if de, ok := v.next.(engine.DetailsEvents); ok {
+			de.Details(t.Session, n.Occurrence, n.Details)
+		}
+	case "audible":
+		v.next.Audible(t.Session, n.Occurrence)
+	case "position":
+		v.next.Position(t.Session, n.Position)
+	case "fault":
+		v.next.Fault(t.Session, n.Fault)
+	}
 }
 
 // playSeen is what the run has printed of the engine's snapshots.

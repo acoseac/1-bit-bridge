@@ -14,6 +14,7 @@ import (
 
 	"github.com/acoseac/1-bit-bridge/internal/auth"
 	"github.com/acoseac/1-bit-bridge/internal/config"
+	"github.com/acoseac/1-bit-bridge/internal/directmedia"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
 
@@ -37,6 +38,7 @@ var wantAllHealthFeatures = []string{
 	"deleteVariants",
 	"demoMode",
 	"diagnosticsSummary",
+	"directMediaV1",
 	"dlnaArtwork",
 	"dlnaServer",
 	"dsdRender",
@@ -86,6 +88,9 @@ func newAllFeaturesServer(t *testing.T) *Server {
 		LibraryRoots:  []string{t.TempDir()},
 		ListenAddress: ":7788",
 		LibraryName:   "T",
+		// The resolver on (directMediaV1), its signer's settings left unset:
+		// the key is advertised whether or not they can run.
+		DirectMedia: config.DirectMediaConfig{Enabled: true, ResolverEnabled: true},
 	}
 	authStore, err := auth.OpenStore(filepath.Join(dir, "tokens.json"))
 	if err != nil {
@@ -127,7 +132,8 @@ func newAllFeaturesServer(t *testing.T) *Server {
 			},
 		}).
 		WithBridgeOutput(&fakeBridgeOutput{enabled: true}).
-		WithBridgeDSDChoice(&fakeDSDChoice{})
+		WithBridgeDSDChoice(&fakeDSDChoice{}).
+		WithDirectMedia(directmedia.NewGuard(directmedia.GuardConfig{}))
 	srv.EnableSyncEvents()
 	t.Cleanup(srv.StartEventBroker())
 	return srv

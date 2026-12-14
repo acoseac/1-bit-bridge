@@ -14,13 +14,18 @@ func (s *DSDSink) loopNative() {
 	defer func() {
 		var fault error
 		if r := recover(); r != nil {
-			if p, ok := r.(*setupPanic); ok { // a reopen's setup panicked, its close failed
-				s.mu.Lock()
-				s.cleanupErr = errors.Join(s.cleanupErr, ErrReleaseUnconfirmed, p.cleanup)
-				s.mu.Unlock()
-			}
+			// Logged first, outside the lock; then a reopen's failed close and the
+			// panic in one hold, before any notification, so no reader sees the
+			// cleanup without the panic or the panic without the cleanup (B1332).
 			fault = nativePanicked(s.cfg.Log, "the native sink's writer", s.params.Endpoint, r)
-			s.setNativeError(fault)
+			s.mu.Lock()
+			if p, ok := r.(*setupPanic); ok { // a reopen's setup panicked, its close failed
+				s.cleanupErr = errors.Join(s.cleanupErr, ErrReleaseUnconfirmed, p.cleanup)
+			}
+			s.err = errors.Join(s.err, fault)
+			s.beginReleaseLocked(Immediate)
+			s.notify()
+			s.mu.Unlock()
 		}
 		if s.dev != nil {
 			if e := s.closeNative(); e != nil {

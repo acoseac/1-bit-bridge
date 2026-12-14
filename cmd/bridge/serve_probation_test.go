@@ -183,10 +183,9 @@ func (r *refusedInstall) startThatPanics(t *testing.T) {
 	panicked := false
 	func() {
 		defer func() { panicked = recover() != nil }()
-		var out, errs bytes.Buffer
 		runServe(t.Context(), serveOpts{configPath: r.cfg, binaryPath: r.bin,
 			backupProbeTimeout:   testBackupProbeTimeout,
-			playerStatePreflight: func(string, bool) error { panic("a crash of the start") }}, &out, &errs)
+			playerStatePreflight: func(string, bool) error { panic("a crash of the start") }}, &safeBuffer{}, &safeBuffer{})
 	}()
 	if !panicked {
 		t.Fatal("serve returned where its player's preflight panics: the start was meant to crash there")
