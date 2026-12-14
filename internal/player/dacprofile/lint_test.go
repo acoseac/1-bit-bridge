@@ -960,7 +960,9 @@ func TestTheIOSNameKeysLint(t *testing.T) {
 // name, and for the Questyle M12i (B1301) the M12's name as its port name and
 // its token cut to M12, and the Hugo's name as the Hugo 2's port name
 // (B1293), and for the HiBy FC4 (B1321) the FC1's name as its port name and
-// its token widened to HiBy FC, which that name holds, are each refused.
+// its token widened to HiBy FC, which that name holds, and for the Questyle
+// M15i (B1420) the M15's and the M15C's names each as its port name and its
+// token cut to M15, which both names hold, are each refused.
 func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 	for _, tc := range []struct {
 		name, id, sibling string
@@ -1048,6 +1050,18 @@ func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 		{"the FC4's token widened to HiBy FC", "hiby.fc4", "HiBy FC1",
 			func(x *IOS) { x.NameTokens = []string{"HiBy FC"} },
 			`"HiBy FC1" reaches this model row through the strict matcher, by its token`},
+		{"the M15's name as the M15i's port name", "questyle.m15i", "M15",
+			func(x *IOS) { x.PortNames = append(x.PortNames, "M15") },
+			`"M15" reaches this model row through the strict matcher, by its port name`},
+		{"the M15i's token cut to M15, which the M15's name holds", "questyle.m15i", "M15",
+			func(x *IOS) { x.NameTokens = []string{"M15"} },
+			`"M15" reaches this model row through the strict matcher, by its token`},
+		{"the M15C's name as the M15i's port name", "questyle.m15i", "Questyle M15C",
+			func(x *IOS) { x.PortNames = append(x.PortNames, "Questyle M15C") },
+			`"Questyle M15C" reaches this model row through the strict matcher, by its port name`},
+		{"the M15i's token cut to M15, which the M15C's name holds", "questyle.m15i", "Questyle M15C",
+			func(x *IOS) { x.NameTokens = []string{"M15"} },
+			`"Questyle M15C" reaches this model row through the strict matcher, by its token`},
 	} {
 		db := mustDefault(t)
 		i := slices.IndexFunc(db.Profiles, func(p Profile) bool { return p.ID == tc.id })

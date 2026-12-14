@@ -689,6 +689,30 @@ var additions = declared{
 			},
 			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd256"), Source: &source{Kind: "maker", Date: ptr("2026-12-11")}},
 		},
+	}, {
+		// The Questyle M15i (B1420), from its wizard submission of 2026-12-13
+		// (app 2.3 (18), iOS 27.2.1, its port classed as USBAudio) by the iOS
+		// procedure's rules, and Questyle's M15i product page read 2026-12-14:
+		// DSD64, DSD128 and DSD256 heard, the lock proxy on 3 of 3 attempts at
+		// each at iOS volume 0.55, so DSD256 its legacy ceiling; DSD512, never
+		// attempted, its carrier refused in the PCM sweep, 768 kHz negotiated;
+		// 768 kHz at 32 bits, the maker's figures too; no volume control of its
+		// own, the iOS slider changing its level, so host-synced; every time
+		// null; and the maker's DSD512, which names no transport.
+		ID: "questyle.m15i", Name: "Questyle M15i", Maker: "Questyle", LegacyPatterns: []string{"M15i"},
+		LegacyCeiling: "dsd256", PCM: dacprofile.IOSPCM{MaxRateHz: 768000, BitDepth: 32}, VolumeTopology: "hostSyncedDACGain",
+		NameKeys: nameKeys{PortNames: []string{"M15i Mobile Headphone Amplifier"}, Tokens: []string{"M15i"}, ExcludedTokens: []string{}, Scope: "model"},
+		Evidence: evidence{
+			Heard: []heard{
+				{Rate: "dsd64", Source: source{Kind: "submission", Date: ptr("2026-12-13")}},
+				{Rate: "dsd128", Source: source{Kind: "submission", Date: ptr("2026-12-13")}},
+				{Rate: "dsd256", Source: source{Kind: "submission", Date: ptr("2026-12-13")}},
+			},
+			Failed: []failed{
+				{Rate: "dsd512", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-13")}},
+			},
+			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd512"), Source: &source{Kind: "maker", Date: ptr("2026-12-14")}},
+		},
 	}},
 	// The name iOS reported for each added row's port, verbatim, with a
 	// trailing space and in two other cases: the ZH3's, and the Magic-ARC's;
@@ -709,7 +733,7 @@ var additions = declared{
 	// to the live matcher, which the row gives no pattern, the disagreement
 	// its strict-only declaration permits; then in three other cases and as
 	// its row's name, which holds it and goes on, each no row's to either
-	// matcher.
+	// matcher; and the M15i's as the M12i's are.
 	names: slices.Concat([]corpusName{
 		{Name: "Fosi Audio ZH3", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
 		{Name: "Fosi Audio ZH3 ", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
@@ -750,7 +774,13 @@ var additions = declared{
 		{Name: "HIBY FC4", Live: ptr("hiby.fc4"), Strict: known("hiby.fc4", "token")},
 		{Name: "FiiO Q1 ", Strict: known("fiio.q1markii", "exact"), Exception: true},
 		{Name: "FiiO Q1", Strict: known("fiio.q1markii", "exact"), Exception: true},
-	}, noMatch("fiio q1", "FIIO Q1", "Fiio Q1", "FiiO Q1 Mark II")),
+	}, noMatch("fiio q1", "FIIO Q1", "Fiio Q1", "FiiO Q1 Mark II"), []corpusName{
+		{Name: "M15i Mobile Headphone Amplifier", Live: ptr("questyle.m15i"), Strict: known("questyle.m15i", "exact")},
+		{Name: "M15i Mobile Headphone Amplifier ", Live: ptr("questyle.m15i"), Strict: known("questyle.m15i", "exact")},
+		{Name: "m15i mobile headphone amplifier", Live: ptr("questyle.m15i"), Strict: known("questyle.m15i", "token")},
+		{Name: "M15I MOBILE HEADPHONE AMPLIFIER", Live: ptr("questyle.m15i"), Strict: known("questyle.m15i", "token")},
+		{Name: "Questyle M15i", Live: ptr("questyle.m15i"), Strict: known("questyle.m15i", "token")},
+	}),
 	// Fosi Audio's products that take USB audio from a host, as its store
 	// listed them on 2026-11-19, each named as the ZH3 names itself, but the
 	// MD3, which left them when its row came (B1179); then iKKO's, as its
@@ -763,7 +793,10 @@ var additions = declared{
 	// models (chordEarlierSiblings, mytekEarlierSiblings, B1272); then
 	// Questyle's M12, the model the M12i followed (B1301); then HiBy's FC1,
 	// the FC4's earlier model, as a public Linux hardware listing named it,
-	// read on 2026-12-10 (B1321). No row may reach one, by either matcher.
+	// read on 2026-12-10 (B1321); then Questyle's M15 and M15C, as a published
+	// review and the M15C's manual name them for selecting each on a computer,
+	// neither name seen reported on iOS (B1420). No row may reach one, by
+	// either matcher.
 	siblings: slices.Concat(
 		noMatch("Fosi Audio ZD3", "Fosi Audio K7", "Fosi Audio DS1", "Fosi Audio DS2", "Fosi Audio SK02",
 			"Fosi Audio GR40", "Fosi Audio ZH1", "Fosi Audio Q6", "Fosi Audio DS3", "Fosi Audio K5 Pro",
@@ -777,6 +810,8 @@ var additions = declared{
 		mytekEarlierSiblings,
 		noMatch("M12"),
 		noMatch("HiBy FC1"),
+		noMatch("M15"),
+		noMatch("Questyle M15C"),
 	),
 	strictOnly: []strictOnly{
 		{"kiwiears.ad1", "a port name too short for a legacy pattern that leaves its sibling out"},
