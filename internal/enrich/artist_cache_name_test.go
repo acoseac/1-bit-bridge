@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -110,26 +111,32 @@ func TestArtistCacheHitUsesCanonicalNameForDeezer(t *testing.T) {
 		NewCoverArtClient(caaSrv.URL, "t", nil, onSwitches),
 		deezerClient,
 		filepath.Join(dir, "artwork"))
-	e.DeezerMinInterval = 0
-
-	run := startEnricherForTest(e)
-	defer run.join()
-	run.wait(t, OutcomeDone, 2, "the two tracks were not both enriched")
-
-	mu.Lock()
-	got := append([]string(nil), searchQueries...)
-	mu.Unlock()
-
-	if len(got) < 2 {
-		t.Fatalf("Deezer searched %d time(s), want >= 2 — the fixture's failing image "+
-			"fetch should leave the second track's lookup live (queries: %q)", len(got), got)
+	tuneForTest(e)
+	// The failed fetch holds the name back for a minute (backlog B761), on a
+	// clock the test moves: the sibling that hits the cache inside that minute
+	// asks nothing, and one that hits it once it is due asks by the canonical
+	// name.
+	var now atomic.Int64
+	now.Store(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC).UnixNano())
+	e.SetClockForTest(func() time.Time { return time.Unix(0, now.Load()) })
+	queries := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), searchQueries...)
 	}
-	for i, q := range got {
-		if q == taggedArtist {
-			t.Errorf("Deezer search #%d used the raw multi-credit tag %q; want the canonical %q "+
-				"— the artistCache hit path lost the canonical name",
-				i+1, taggedArtist, canonicalName)
-		}
+	ctx := context.Background()
+	e.turn(ctx)
+	if got := queries(); len(got) != 1 || got[0] != canonicalName {
+		t.Fatalf("Deezer searched %q before the failed fetch's backoff ended, want the canonical %q once", got, canonicalName)
+	}
+	now.Add(int64(2 * time.Minute))
+	if err := store.UpsertTrack(ctx, &manifest.Track{Path: "c.flac", Size: 1, ModTime: time.Now(), Artist: taggedArtist, Album: "Album"}); err != nil {
+		t.Fatal(err)
+	}
+	e.turn(ctx)
+	if got := queries(); len(got) != 2 || got[1] != canonicalName {
+		t.Errorf("Deezer searched %q; once due, the cache-hit sibling must ask by the canonical %q, not the tag %q",
+			got, canonicalName, taggedArtist)
 	}
 }
 

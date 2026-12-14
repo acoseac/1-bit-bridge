@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,12 +13,340 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/auth"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/enrich"
+	"github.com/acoseac/1-bit-bridge/internal/enrichgate"
+	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
+
+// faultyDeferred is the production provider whose deferred-portrait probe
+// fails while fail is set.
+type faultyDeferred struct {
+	*manifest.Provider
+	fail *atomic.Bool
+}
+
+func (f faultyDeferred) ArtistMBIDPortraitDeferred(ctx context.Context, mbid string) (bool, error) {
+	if f.fail.Load() {
+		return false, errors.New("database is locked")
+	}
+	return f.Provider.ArtistMBIDPortraitDeferred(ctx, mbid)
+}
+
+// portraitEntries put at a portrait's path an entry that is no regular file, saying whether the
+// route answers it as a fault, not as the miss no file is; a Unix host adds its own (files_not_a_file_test.go).
+var portraitEntries = map[string]func(t *testing.T, path string) (fault bool, err error){"a directory": func(_ *testing.T, p string) (bool, error) { return false, os.Mkdir(p, 0o700) }}
+
+// TestArtistImageWhilePortraitDeferred: a completed artist one of whose rows
+// keeps the portrait lookup the Deezer switch refused is 202 pending, with
+// Retry-After 30, while both switches are on and its name has failed fewer
+// than five times in a row, through four failed lookups and a reopen of the
+// store, and the 404 no_image with none at the fifth or with either switch
+// off; the portrait once written is the JPEG. A name Deezer answered with no
+// match is no_image; an unknown artist not_found; a row still waiting for the
+// enricher pending with Deezer off; a probe that faults pending; an album
+// cover's miss as before; at the portrait's path, an entry that is no regular file as none, a link to itself 500 (backlog B761).
+func TestArtistImageWhilePortraitDeferred(t *testing.T) {
+	ctx := context.Background()
+	const (
+		deferred = "dddddddd-1111-4111-8111-111111111111"
+		answered = "dddddddd-2222-4222-8222-222222222222"
+		waiting  = "dddddddd-3333-4333-8333-333333333333"
+		cover    = "dddddddd-4444-4444-8444-444444444444"
+	)
+	dir := t.TempDir()
+	lib, artDir, dbPath := filepath.Join(dir, "Music"), filepath.Join(dir, "artwork"), filepath.Join(dir, "bridge.db")
+	for _, d := range []string{lib, artDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := manifest.OpenStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	for _, row := range []struct {
+		path, artist, cover string
+		claim, stamp        bool
+	}{
+		{"A/1.flac", deferred, "", false, true}, {"A/2.flac", deferred, "", true, true},
+		{"B/1.flac", answered, "", true, true}, {"C/1.flac", waiting, "", false, false}, {"D/1.flac", "", cover, false, true},
+	} {
+		tr := manifest.Track{Path: row.path, Size: 1, ModTime: time.Now(), Artist: "A", Album: "Album", ArtistMBID: row.artist, ArtworkMBID: row.cover}
+		if err := store.UpsertTrack(ctx, &tr); err != nil {
+			t.Fatal(err)
+		}
+		if row.claim {
+			tr.DeferPortrait(row.artist, manifest.PortraitName{Name: "A", Key: "a"})
+		}
+		if row.stamp {
+			if err := store.MarkEnriched(ctx, &tr); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	tokens, err := auth.OpenStore(filepath.Join(dir, "tokens.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := tokens.Mint("phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var enrichOn, deezerOn, fault atomic.Bool
+	enrichOn.Store(true)
+	deezerOn.Store(true)
+	var hs *httptest.Server
+	serve := func() {
+		provider := manifest.NewProvider(store, manifest.NewScanner([]string{lib}, store, artDir))
+		srv := New(&config.Config{LibraryRoots: []string{lib}, ListenAddress: ":7788", LibraryName: "T"}, tokens, provider, "fp").
+			WithArtworkDirs(fakeArtworkDirs{dir: artDir}).WithMBIDProbe(faultyDeferred{provider, &fault}).
+			WithEnrichmentEnabled(enrichOn.Load).WithDeezerEnabled(deezerOn.Load)
+		hs = httptest.NewServer(srv.Handler())
+		t.Cleanup(hs.Close)
+	}
+	serve()
+	ask := func(path string) (int, string, []byte) {
+		t.Helper()
+		resp := authedGET(t, hs.URL+path, token)
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		var e ErrorResponse
+		_ = json.Unmarshal(body, &e)
+		if (resp.Header.Get("Retry-After") == "30") != (resp.StatusCode == http.StatusAccepted) {
+			t.Errorf("GET %s = %d with Retry-After %q", path, resp.StatusCode, resp.Header.Get("Retry-After"))
+		}
+		return resp.StatusCode, e.Error, body
+	}
+	image := "/v1/artist-image/" + deferred
+	if status, code, _ := ask(image); status != http.StatusAccepted {
+		t.Fatalf("artist-image returned %d %s, want 202 pending", status, code)
+	}
+	want := func(what, path string, status int, code string) {
+		t.Helper()
+		if s, c, _ := ask(path); s != status || c != code {
+			t.Errorf("%s: GET %s = %d %s, want %d %s", what, path, s, c, status, code)
+		}
+	}
+	enrichOn.Store(false)
+	want("enrichment off", image, http.StatusNotFound, "no_image")
+	enrichOn.Store(true)
+	deezerOn.Store(false)
+	want("Deezer off", image, http.StatusNotFound, "no_image")
+	want("ordinary pending with Deezer off", "/v1/artist-image/"+waiting, http.StatusAccepted, "pending")
+	deezerOn.Store(true)
+	fault.Store(true)
+	want("a probe fault", image, http.StatusAccepted, "pending")
+	fault.Store(false)
+	want("an unknown artist", "/v1/artist-image/dddddddd-9999-4999-8999-999999999999", http.StatusNotFound, "not_found")
+	want("an album cover's miss", "/v1/artwork/"+cover, http.StatusNotFound, "no_image")
+	at := time.Now()
+	if err := store.RecordPortraitAnswer(ctx, answered, "a", false, at); err != nil {
+		t.Fatal(err)
+	}
+	want("a clean miss", "/v1/artist-image/"+answered, http.StatusNotFound, "no_image")
+	portrait := enrich.ArtistImagePath(artDir, deferred)
+	for failure := 1; failure <= 5; failure++ {
+		at = at.Add(7 * time.Hour)
+		if _, err := store.RecordPortraitFailure(ctx, deferred, "a", at, false); err != nil {
+			t.Fatal(err)
+		}
+		if failure == 3 {
+			hs.Close()
+			_ = store.Close()
+			if store, err = manifest.OpenStore(dbPath); err != nil {
+				t.Fatal(err)
+			}
+			serve()
+		}
+		if failure < 5 {
+			want(fmt.Sprintf("wait %d", failure), image, http.StatusAccepted, "pending")
+		}
+		for entry, plant := range portraitEntries { // a fault, and only a fault, stats as ELOOP
+			fault, err := plant(t, portrait)
+			_, serr := os.Stat(portrait)
+			s, c, _ := ask(image)
+			err = errors.Join(err, os.Remove(portrait))
+			if s0, c0, _ := ask(image); err != nil || fault != errors.Is(serr, syscall.ELOOP) ||
+				fault != (s == http.StatusInternalServerError && c == "internal") || !fault && (s != s0 || c != c0) {
+				t.Errorf("failure %d, %s at the portrait's path (%v, stat %v): %d %s; want 500 internal for a fault (%v), else %d %s as for none", failure, entry, err, serr, s, c, fault, s0, c0)
+			}
+		}
+	}
+	want("the fifth failure", image, http.StatusNotFound, "no_image")
+	jpeg := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0xB7, 0x61}
+	if err := os.WriteFile(enrich.ArtistImagePath(artDir, deferred), jpeg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	enrichOn.Store(false)
+	deezerOn.Store(false)
+	if status, _, body := ask(image); status != http.StatusOK || !bytes.Equal(body, jpeg) {
+		t.Errorf("the portrait once fetched: %d %q, want 200 and its bytes, whatever the switches", status, body)
+	}
+}
+
+// TestPortraitMixedFailures: one count of failures in a row for each artist
+// and name, whatever each failure is, through the enricher's lookups and the
+// route: four 503s then a body that is no image end the name at the fifth;
+// four such bodies then a 503 leave it five failures in and due later; five
+// 503s leave it so too, and its sixth lookup, after a restart, fetches the
+// portrait. An artist's miss is 202 pending with Retry-After while a name of
+// its has failed fewer than five times, and no_image with no Retry-After once
+// none has (backlog B761).
+func TestPortraitMixedFailures(t *testing.T) {
+	ctx := context.Background()
+	jpeg := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0xB7, 0x61}
+	const (
+		ended   = "dddddddd-6666-4666-8666-666666666666"
+		later   = "dddddddd-7777-4777-8777-777777777777"
+		fetched = "dddddddd-8888-4888-8888-888888888888"
+		paired  = "dddddddd-9999-4999-8999-999999999999"
+	)
+	var mu sync.Mutex
+	script := map[string][]string{"ended": {"busy", "busy", "busy", "busy", "html"}, "later": {"html", "html", "html", "html", "busy", "jpeg"},
+		"fetched": {"busy", "busy", "busy", "busy", "busy", "jpeg"}, "first": {"busy"}, "second": {"busy"}}
+	searches, images := map[string]int{}, map[string]int{}
+	dz := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		name := r.URL.Query().Get("q")
+		if r.URL.Path == "/pic" {
+			images[name]++
+			if r.URL.Query().Get("b") == "jpeg" {
+				_, _ = w.Write(jpeg)
+			} else {
+				_, _ = io.WriteString(w, "<html>no picture</html>")
+			}
+			return
+		}
+		searches[name]++
+		how := script[name][0]
+		if len(script[name]) > 1 {
+			script[name] = script[name][1:]
+		}
+		if how == "busy" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprintf(w, `{"data":[{"id":1,"name":%q,"picture_xl":"http://%s/pic?q=%s&b=%s"}]}`, name, r.Host, name, how)
+	}))
+	t.Cleanup(dz.Close)
+	dir := t.TempDir()
+	artDir, dbPath := filepath.Join(dir, "artwork"), filepath.Join(dir, "bridge.db")
+	if err := os.MkdirAll(artDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var now atomic.Int64
+	now.Store(time.Now().UnixNano())
+	clock := func() time.Time { return time.Unix(0, now.Load()) }
+	tokens, err := auth.OpenStore(filepath.Join(dir, "tokens.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := tokens.Mint("phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := func() bool { return true }
+	var store *manifest.Store
+	var e *enrich.Enricher
+	var hs *httptest.Server
+	open := func() {
+		s, err := manifest.OpenStoreWithClockForTest(dbPath, clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		dc := enrich.NewDeezerClient(dz.URL, "t", nil, enrichgate.Deezer(on, on))
+		dc.SetAllowedImageHostsForTest([]string{"127.0.0.1"})
+		e = enrich.NewEnricher(s, nil, nil, dc, artDir)
+		e.DeezerMinInterval = 0
+		e.SetClockForTest(clock)
+		provider := manifest.NewProvider(s, manifest.NewScanner([]string{dir}, s, artDir))
+		h := httptest.NewServer(New(&config.Config{LibraryRoots: []string{dir}, ListenAddress: ":7788", LibraryName: "T"}, tokens, provider, "fp").
+			WithArtworkDirs(fakeArtworkDirs{dir: artDir}).WithMBIDProbe(provider).WithEnrichmentEnabled(on).WithDeezerEnabled(on).Handler())
+		t.Cleanup(h.Close)
+		store, hs = s, h
+	}
+	open()
+	bind := func(path, mbid, name string) {
+		tr := manifest.Track{Path: path, Size: 1, ModTime: time.Unix(1_700_000_000, 0), Artist: "A", ArtistMBID: mbid}
+		if err := store.UpsertTrack(ctx, &tr); err != nil {
+			t.Fatal(err)
+		}
+		tr.DeferPortrait(mbid, manifest.PortraitName{Name: name, Key: name})
+		if err := store.MarkEnriched(ctx, &tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(what, mbid string, status int, code string) {
+		t.Helper()
+		resp := authedGET(t, hs.URL+"/v1/artist-image/"+mbid, token)
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		var er ErrorResponse
+		_ = json.Unmarshal(body, &er)
+		retry := map[bool]string{true: "30"}[status == http.StatusAccepted]
+		if resp.StatusCode != status || resp.Header.Get("Retry-After") != retry || (status == http.StatusOK) != bytes.Equal(body, jpeg) ||
+			status != http.StatusOK && er.Error != code {
+			t.Errorf("%s: GET %s = %d %q, Retry-After %q; want %d %s, Retry-After %q", what, mbid, resp.StatusCode, body,
+				resp.Header.Get("Retry-After"), status, code, retry)
+		}
+	}
+	turn := func() {
+		now.Add(int64(7 * time.Hour))
+		e.TurnForTest(ctx)
+	}
+	for _, b := range [][2]string{{ended, "ended"}, {later, "later"}, {fetched, "fetched"}, {paired, "first"}} {
+		bind(b[1]+"/1.flac", b[0], b[1])
+	}
+	for wait := 1; wait <= 4; wait++ {
+		turn()
+		for _, mbid := range []string{ended, later, fetched, paired} {
+			want(fmt.Sprintf("wait %d", wait), mbid, http.StatusAccepted, "pending")
+		}
+	}
+	turn()
+	want("four 503s then no image", ended, http.StatusNotFound, "no_image")
+	want("four bodies that are no image then a 503", later, http.StatusNotFound, "no_image")
+	want("five 503s alone", fetched, http.StatusNotFound, "no_image")
+	bind("second/1.flac", paired, "second")
+	want("five 503s on one name while the other has none", paired, http.StatusAccepted, "pending")
+	for _, c := range []struct {
+		mbid, key string
+		ends      bool
+	}{{ended, "ended", true}, {later, "later", false}, {fetched, "fetched", false}} {
+		if a, err := store.PortraitAttemptOf(ctx, c.mbid, c.key); err != nil || a.Failures != 5 || a.Terminal != c.ends || !c.ends && !a.NextAt.After(clock()) {
+			t.Errorf("%s at its fifth failure: %+v (err %v), want ended %v, else due later", c.key, a, err, c.ends)
+		}
+	}
+	hs.Close()
+	_ = store.Close()
+	open()
+	turn()
+	want("the sixth lookup of five 503s, after a restart", fetched, http.StatusOK, "")
+	want("the sixth lookup of a name due later", later, http.StatusOK, "")
+	want("an ended name", ended, http.StatusNotFound, "no_image")
+	want("one name at six, the other at one", paired, http.StatusAccepted, "pending")
+	mu.Lock()
+	counts := fmt.Sprint(searches["ended"], images["ended"], searches["later"], images["later"], searches["fetched"], images["fetched"])
+	mu.Unlock()
+	if counts != "5 1 6 5 6 1" {
+		t.Errorf("searches and pictures (ended, later, fetched): %s, want 5 1 6 5 6 1", counts)
+	}
+	for range 4 {
+		turn()
+	}
+	want("five 503s on both names", paired, http.StatusNotFound, "no_image")
+}
 
 // decodeErrorCode reads the stable machine-readable `error` field off a
 // JSON error body. The status alone doesn't discriminate the two 404s

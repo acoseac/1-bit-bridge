@@ -164,6 +164,10 @@ type Enricher struct {
 	// per wakeup. Keeps the worker responsive to cancellation.
 	BatchLimit int
 
+	// PortraitPageLimit is how many rows' deferred portrait lookups a turn
+	// reads (backlog B761); zero is defaultPortraitPageLimit.
+	PortraitPageLimit int
+
 	// CoverSize is the pixel tier NEW cover fetches request from
 	// CAA/Atlas (250/500/1200 — CAA's native tiers). Zero falls back to
 	// DefaultCoverSize via coverSize(), so an Enricher constructed
@@ -202,10 +206,12 @@ type Enricher struct {
 	// artistCacheCap.
 	artistCache *lrucache.Cache[string, string]
 
-	// deezerNegCache remembers "Deezer had no portrait" per artist
-	// MBID so sibling tracks don't each re-query. Lookup is
-	// presence-only via `Has` (a sibling-track read doesn't promote
-	// the negative entry to MRU and outlive a positive Deezer
+	// deezerNegCache remembers a name done for good per artist MBID and
+	// name key (`<mbid>\x00<artistNameKey>`, backlog B761: a blank or
+	// other name of the artist is no miss of this one) so sibling tracks
+	// don't each re-query; the store's account keeps it across restarts.
+	// Lookup is presence-only via `Has` (a sibling-track read doesn't
+	// promote the negative entry to MRU and outlive a positive Deezer
 	// re-fetch). Bounded at deezerNegCacheCap — highest-fanout of
 	// the four because every artist Deezer doesn't have ends up here.
 	deezerNegCache *lrucache.Cache[string, struct{}]
@@ -217,6 +223,15 @@ type Enricher struct {
 	// onOutcome, nil in production, hears each track's outcome once its
 	// pass has made the outcome's writes (SetOnOutcomeForTest).
 	onOutcome func(path string, o Outcome)
+	// onIdle and onWake, nil in production, hear Run begin a wait between
+	// its turns and a wake notification end one (SetOnIdleForTest,
+	// SetOnWakeForTest). Set before Run starts.
+	onIdle, onWake func()
+	// now is the lookups' accounts' clock, nil for time.Now
+	// (SetClockForTest); wake is WithWake's source of the channel that ends
+	// Run's wait. Both set before Run starts (backlog B761).
+	now  func() time.Time
+	wake func() <-chan struct{}
 
 	// skipReasons counts markSkipped calls per bounded reason key. The
 	// keys are the skipReason* constants ONLY — never a formatted error
@@ -342,13 +357,20 @@ func (e *Enricher) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		var wake <-chan struct{}
+		if e.wake != nil {
+			wake = e.wake()
+		}
 		on := e.on()
 		report.note(on, e.deezerOn())
 		pause := e.PollInterval
 		if on {
-			pause = e.runBatch(ctx)
+			pause = e.turn(ctx)
 		}
-		if !sleepCtx(ctx, pause) {
+		if e.onIdle != nil {
+			e.onIdle()
+		}
+		if !e.idle(ctx, pause, wake) {
 			return
 		}
 	}
@@ -824,39 +846,20 @@ func (e *Enricher) resolveArtist(ctx context.Context, t *manifest.Track) error {
 	// implemented today — see /v1/artist-image for the MBID-only API.
 	//
 	// The portrait fetch is tier-2, like album artwork: any failure is
-	// logged + absorbed (return nil) so an image miss never blocks the
-	// already-resolved ArtistMBID from being committed via MarkEnriched.
-	// Only the tier-1 SearchArtist transient case above propagates.
-	if e.deezer == nil || artistMBID == "" {
+	// absorbed so an image miss never blocks the already-resolved ArtistMBID
+	// from being committed via MarkEnriched. What the lookup came to rides
+	// the stamp (notePortrait): a lookup the switch refused, its backoff
+	// held or that failed is kept on the row for a later turn (backlog
+	// B761). Only enrich.enabled's refusal returns, so no stamp is made.
+	if artistMBID == "" {
 		return nil
 	}
-	// Negative-cache Deezer misses so sibling tracks by the same artist
-	// don't each re-query Deezer for a portrait the API doesn't have.
-	if e.deezerNegCache.Has(artistMBID) {
-		return nil
-	}
-	found, err := e.ensureArtistImageCached(ctx, artistMBID, imageName)
-	if errors.Is(err, errDeezerOff) {
-		// Deezer was not asked: no miss to cache, nothing to log.
-		return nil
-	}
-	if r := enrichgate.Refused(err); r != nil {
-		// enrich.enabled's refusal: no miss to cache, nothing to log, and
-		// no stamp, as at the other requests.
+	n := portraitName(imageName)
+	o, err := e.portrait(ctx, artistMBID, n)
+	if r := enrichgate.Refused(err); o == portraitStopped && r != nil {
 		return r
 	}
-	if err != nil {
-		// Skip the Error log when the failure is just shutdown cancellation
-		// (ensureArtistImageCached returns ctx.Err() from its pacing
-		// sleepCtx). Mirrors the album/artist tier-1 ctx guard.
-		if ctx.Err() == nil {
-			e.logUpstream(upstreamDeezer, "artist image", err, "artist", t.Artist, "mbid", artistMBID)
-		}
-		return nil
-	}
-	if !found {
-		e.deezerNegCache.Set(artistMBID, struct{}{})
-	}
+	notePortrait(t, artistMBID, n, o)
 	return nil
 }
 
@@ -893,22 +896,39 @@ func (e *Enricher) ensureArtistImageCached(ctx context.Context, mbid, artistName
 	// both paths would be relative to the working directory, and the
 	// containment check would call them outside a cache that is not there.
 	if e.CacheDir == "" {
-		return false, errors.New("artist image: no artwork cache directory")
+		return false, fmt.Errorf("artist image: no artwork cache directory (%w)", errPortraitLocal)
 	}
 	for _, p := range []string{mbidPath, namePath} {
 		if fsutil.IsUnderAny(p, []string{e.CacheDir}) == "" {
-			return false, fmt.Errorf("artist image path %q is outside the cache directory", filepath.Base(p))
+			return false, fmt.Errorf("artist image path %q is outside the cache directory (%w)", filepath.Base(p), errPortraitLocal)
 		}
 	}
-	if _, err := os.Stat(mbidPath); err == nil {
-		return true, nil
+	// A portrait the route can serve is a regular file; anything else there
+	// is this host's cache failing, before any request (backlog B761).
+	if fi, err := os.Stat(mbidPath); err == nil {
+		if fi.Mode().IsRegular() {
+			return true, nil
+		}
+		return false, fmt.Errorf("artist image %q is no regular file (%w)", filepath.Base(mbidPath), errPortraitLocal)
 	}
-	if _, err := os.Stat(namePath); err == nil {
+	// A blank name has no canonical file and asks Deezer nothing (backlog
+	// B761): its lookup is no lookup, and no miss of the artist's.
+	if strings.TrimSpace(artistName) == "" {
+		return false, errPortraitBlank
+	}
+	if fi, err := os.Stat(namePath); err == nil {
 		// Canonical already exists from a prior MBID for the same
 		// artist name (or a prior session). Link and return without a
-		// Deezer fetch.
+		// Deezer fetch, once it is a regular file, as the MBID path's is.
+		if !fi.Mode().IsRegular() {
+			err := fmt.Errorf("canonical artist image %q is no regular file (%w)", filepath.Base(namePath), errPortraitLocal)
+			if kind := fsutil.NotAFile(fi.Mode()); kind != "" {
+				err = fmt.Errorf("%w: %w", err, &fsutil.NotAFileError{Kind: kind})
+			}
+			return false, err
+		}
 		if err := linkOrCopy(namePath, mbidPath); err != nil {
-			return false, fmt.Errorf("link canonical %q → mbid %q: %w", namePath, mbidPath, err)
+			return false, fmt.Errorf("link canonical %q → mbid %q: %w: %w", namePath, mbidPath, errPortraitLocal, err)
 		}
 		return true, nil
 	}
@@ -920,6 +940,12 @@ func (e *Enricher) ensureArtistImageCached(ctx context.Context, mbid, artistName
 	// errDeezerOff, never as "Deezer has no portrait".
 	if !e.deezerOn() {
 		return false, errDeezerOff
+	}
+	// The name's account, shared by every caller and kept through restarts
+	// (backlog B761): one done for good, or waiting out its backoff, is not
+	// asked.
+	if err := e.portraitDue(ctx, mbid, artistName); err != nil {
+		return false, err
 	}
 	var imgURL string
 	if err := e.deezerCall(ctx, func(dctx context.Context) (err error) {
@@ -946,10 +972,13 @@ func (e *Enricher) ensureArtistImageCached(ctx context.Context, mbid, artistName
 	// host that answered with HTML had it stored as the canonical and
 	// linked to the MBID path `/v1/artist-image` serves as image/jpeg.
 	if err := writeArtworkAtomicStream(e.CacheDir, namePath, bytes.NewReader(data), maxDeezerImageBytes); err != nil {
+		if !errors.Is(err, errNotAnImage) {
+			err = fmt.Errorf("%w: %w", errPortraitLocal, err)
+		}
 		return false, err
 	}
 	if err := linkOrCopy(namePath, mbidPath); err != nil {
-		return false, fmt.Errorf("link mbid path %q → %q: %w", mbidPath, namePath, err)
+		return false, fmt.Errorf("link mbid path %q → %q: %w: %w", mbidPath, namePath, errPortraitLocal, err)
 	}
 	return true, nil
 }
@@ -1068,11 +1097,18 @@ var artistCaser = cases.Fold()
 // them in its library model via the same normalization rules, so the
 // UX is consistent end-to-end.
 func ArtistImagePathByName(cacheDir, artistName string) string {
-	folded := artistCaser.String(strings.TrimSpace(artistName))
-	folded = strings.ReplaceAll(folded, "\u0307", "")
-	normalized := norm.NFC.String(folded)
-	sum := sha256.Sum256([]byte(normalized))
+	sum := sha256.Sum256([]byte(artistNameKey(artistName)))
 	return filepath.Join(cacheDir, fmt.Sprintf("artist-name-%s.jpg", hex.EncodeToString(sum[:])))
+}
+
+// artistNameKey is the normalization ArtistImagePathByName hashes: the name
+// trimmed, case-folded, the fold's combining dot above dropped, NFC. A
+// deferred portrait lookup and its retry account are keyed by it beside the
+// artist's MBID (backlog B761), so two spellings that share a portrait file
+// share a lookup; "" is a blank name, which asks Deezer for nothing.
+func artistNameKey(name string) string {
+	folded := artistCaser.String(strings.TrimSpace(name))
+	return norm.NFC.String(strings.ReplaceAll(folded, "\u0307", ""))
 }
 
 // linkOrCopy creates a hardlink from src to dst; falls back to a file
@@ -1659,7 +1695,7 @@ func writeArtworkAtomicStream(root, path string, src io.Reader, maxBytes int64) 
 		logger.Warn("artwork upstream served PNG into a .jpg cache path; stored verbatim",
 			"path", filepath.Base(path))
 	default:
-		return fmt.Errorf("artwork body is not a recognised image")
+		return errNotAnImage
 	}
 	src = sniffed
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
