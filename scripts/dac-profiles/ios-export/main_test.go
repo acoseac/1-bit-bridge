@@ -697,10 +697,14 @@ var additions = declared{
 		// each at iOS volume 0.55, so DSD256 its legacy ceiling; DSD512, never
 		// attempted, its carrier refused in the PCM sweep, 768 kHz negotiated;
 		// 768 kHz at 32 bits, the maker's figures too; no volume control of its
-		// own, the iOS slider changing its level, so host-synced; every time
-		// null; and the maker's DSD512, which names no transport.
+		// own, the iOS slider changing its level; every time null; and the
+		// maker's DSD512, which names no transport. Its volume is unknown
+		// (B1420V): one unit's run cannot settle that iOS gain behaves the same
+		// on every unit and route, and the M15C, whose volume behaviour is
+		// unknown, may report its certification title, M15i Mobile Headphone
+		// Amplifier with DAC, which the token M15i reaches.
 		ID: "questyle.m15i", Name: "Questyle M15i", Maker: "Questyle", LegacyPatterns: []string{"M15i"},
-		LegacyCeiling: "dsd256", PCM: dacprofile.IOSPCM{MaxRateHz: 768000, BitDepth: 32}, VolumeTopology: "hostSyncedDACGain",
+		LegacyCeiling: "dsd256", PCM: dacprofile.IOSPCM{MaxRateHz: 768000, BitDepth: 32}, VolumeTopology: "unknown",
 		NameKeys: nameKeys{PortNames: []string{"M15i Mobile Headphone Amplifier"}, Tokens: []string{"M15i"}, ExcludedTokens: []string{}, Scope: "model"},
 		Evidence: evidence{
 			Heard: []heard{
