@@ -406,8 +406,8 @@ func jsonKeys(t reflect.Type, into map[string]bool) {
 
 // TestLinkedDataCarriesOnlyItsAllowlistedKeys: what crosses a link is the
 // allowlist's keys, recursively, and none names a path, a file, a
-// fingerprint or hash, hardware, a device or a credential (§8.1): a new
-// key is a change to this list, made where a review reads it.
+// fingerprint or hash, hardware, a device or a credential: a new key is a
+// change to this list, made where a review reads it.
 func TestLinkedDataCarriesOnlyItsAllowlistedKeys(t *testing.T) {
 	got := map[string]bool{}
 	for _, root := range linkedRoots {
