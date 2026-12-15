@@ -6,7 +6,7 @@
         "outputTarget": {"interfaceType": "USB-DAC", "deviceName": "Desk DAC", "outputRate": 176400, "isDoP": true}},
        {"path": "Artist/Album/02 Track.dsf", "startedAt": 1765432200000000001, "durationUsed": 0},
        {"path": "Artist/Album/03.flac", "startedAt": 0, "durationUsed": 1},
-       {"path": "   ", "startedAt": 5, "durationUsed": 1},
+       {"path": " \\ ", "startedAt": 5, "durationUsed": 1},
        {"path": "Artist/Album/04.flac", "startedAt": 7, "durationUsed": -0.5}]}},
     {"device": "feedface", "status": 202, "answer": {"accepted": 1, "dropped": 0},
      "body": {"events": [

@@ -14,7 +14,7 @@
        {"historyEventId": "8fd6e7f8-091a-42b3-aa4c-e6f708192a3b", "sourceIncarnation": "90e7f809-1a2b-43c4-bb5d-f708192a3b4c", "producerBinding": "a1f8091a-2b3c-44d5-8c6e-08192a3b4c5d",
         "path": "Artist/Album/05.flac", "startedAt": 1765800240000000001, "durationUsed": 1e-400},
        {"historyEventId": "c35b7d9f-1e2a-4b3c-8d4e-5f6a7b8c9d0e", "sourceIncarnation": "90e7f809-1a2b-43c4-bb5d-f708192a3b4c", "producerBinding": "a1f8091a-2b3c-44d5-8c6e-08192a3b4c5d",
-        "path": "   ", "startedAt": 1765800250000000001, "durationUsed": 2},
+        "path": " \\ ", "startedAt": 1765800250000000001, "durationUsed": 2},
        {"historyEventId": "d46c8e0a-2f3b-4c4d-9e5f-6a7b8c9d0e1f", "sourceIncarnation": "90e7f809-1a2b-43c4-bb5d-f708192a3b4c", "producerBinding": "a1f8091a-2b3c-44d5-8c6e-08192a3b4c5d",
         "path": "Artist/Album/06.flac", "startedAt": 0, "durationUsed": 2},
        {"historyEventId": "6db4c5d6-e7f8-4091-882a-c4d5e6f70819", "sourceIncarnation": "90e7f809-1a2b-43c4-bb5d-f708192a3b4c", "producerBinding": "a1f8091a-2b3c-44d5-8c6e-08192a3b4c5d",

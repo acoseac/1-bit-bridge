@@ -48,7 +48,7 @@ func TestTheIdentifiedHistoryGoldenIsItsTypes(t *testing.T) {
 			identified("4BF2A3B4-C5D6-4E7F-A608-A2B3C4D5E6F7", "Artist/Album/03.flac", t3, 1),
 			identified(evt4, "Artist/Album/04.flac", t4, 0),
 			identified(evt5, "Artist/Album/05.flac", t5, 0),
-			identified(evt6, "   ", 1765800250000000001, 2),
+			identified(evt6, " \\ ", 1765800250000000001, 2),
 			identified(evt7, "Artist/Album/06.flac", 0, 2),
 			last,
 		}},
