@@ -561,6 +561,75 @@ func TestTheSharedStateSectionStatesItsWordsAndLimits(t *testing.T) {
 	}
 }
 
+// TestTheSharedStateSectionStatesThePlaylistsETags: the section states the
+// ETag of a read of the playlists and of one playlist as two quoted
+// templates, each name in them the golden's categoryGeneration or a key of
+// the shape read, and every ETag playlists.json pins is the one template
+// its case fills, each number written as the golden's decimal.
+func TestTheSharedStateSectionStatesThePlaylistsETags(t *testing.T) {
+	_, lines := sharedStateSpec(t)
+	var templates []string
+	for _, m := range regexp.MustCompile("`(\"<[^`]*>\")`").FindAllStringSubmatch(strings.Join(lines, "\n"), -1) {
+		templates = append(templates, m[1])
+	}
+	if len(templates) != 2 {
+		t.Fatalf("the section states %d ETag templates, want the two reads': %q", len(templates), templates)
+	}
+	raw, err := os.ReadFile(filepath.Join("statewire", "testdata", "playlists.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var golden struct {
+		CategoryGeneration json.RawMessage `json:"categoryGeneration"`
+		Cases              []struct {
+			Name    string                     `json:"name"`
+			Headers map[string]string          `json:"headers"`
+			JSON    map[string]json.RawMessage `json:"json"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &golden); err != nil {
+		t.Fatal(err)
+	}
+	decimal, name := regexp.MustCompile(`^(0|[1-9][0-9]*)$`), regexp.MustCompile(`<([^<>]*)>`)
+	filled, checked := map[string]int{}, 0
+	for _, c := range golden.Cases {
+		etag, ok := c.Headers["ETag"]
+		if !ok {
+			continue
+		}
+		checked++
+		var got []string
+		for _, tpl := range templates {
+			value, whole := tpl, true
+			for _, m := range name.FindAllStringSubmatch(tpl, -1) {
+				v, ok := golden.CategoryGeneration, m[1] == "categoryGeneration"
+				if !ok {
+					v, ok = c.JSON[m[1]]
+				}
+				if !ok || !decimal.Match(v) {
+					whole = false
+					break
+				}
+				value = strings.Replace(value, m[0], string(v), 1)
+			}
+			if whole {
+				got, filled[tpl] = append(got, value), filled[tpl]+1
+			}
+		}
+		if len(got) != 1 || got[0] != etag {
+			t.Errorf("%s: the section's templates fill %q, the golden's ETag is %s", c.Name, got, etag)
+		}
+	}
+	if checked != 4 {
+		t.Errorf("playlists.json pins %d ETags, want 4", checked)
+	}
+	for _, tpl := range templates {
+		if filled[tpl] == 0 {
+			t.Errorf("the template %s fills no case of playlists.json", tpl)
+		}
+	}
+}
+
 // TestTheSharedStateErrorsAreReservedRows: each error pair the contract adds
 // is a row of PROTOCOL.md's error table marked reserved, since no route
 // sends it, each existing pair it refers to is a row, and the section names
