@@ -2589,6 +2589,163 @@ Server-side library search over the FTS5 index the bridge already maintains. A c
 
 **Feature flag:** `search` in `/v1/health.features`, gated on the same runtime probe as the endpoint, so a bridge that advertises it can serve it.
 
+### Shared listening state v1 (reserved, not served)
+
+Shared listening state v1 links a home bridge with a hosted one, so that an owner can share favorites, playlists and listening history between them, category by category, and makes every device that writes a bridge's ordinary backups qualify as a sender first. **Nothing in this section is served yet**: no route below is registered (a `/v1` route answers net/http's plain-text `404`, an `/api/linked/` route the console's catch-all `404`), `/v1/health` advertises none of its keys in either view, and no answer carries anything it adds. `ProtocolVersion` stays `1`. Its names and shapes are declared in `internal/api/statewire`, which only tests import, and its goldens are in `internal/api/statewire/testdata`.
+
+**Capability keys.** Three keys of `/v1/health.features`, each a gate of its own: none implies another, pairing grants no sharing, and every key health advertises today keeps its meaning.
+
+| Key | Advertised only while |
+|---|---|
+| `historyEventIds` | the bridge takes the identified history upload |
+| `rendererHistory` | the bridge's own player records what it plays as history; it says nothing of sharing |
+| `stateLinkV1` | a link is configured on this bridge and complete |
+
+**Authorities.** Each route is held to one authority:
+
+| Authority | Who holds it |
+|---|---|
+| `ordinary` | a paired bearer on a device its `X-Device-Token` attributes, as a device's backups are written today |
+| `state` | a link's home bridge, at the hosted bridge its tenant is assigned to, by a grant bound to the home bridge's key |
+| `linked` | a paired bearer on a device bound to it, on either bridge of a link, the device enrolled by the owner for the link and for each category it reads or writes |
+| `console` | the home bridge's console alone: a request on the socket positively marked as its loopback listener (a request that carries no mark reads as loopback today, which is no such mark), loopback mode at the bridge's start and now, a local peer, a loopback `Host`, the same origin, and the console's CSRF check at the request's entry and again at its commit; never the home-network socket, a proxy, public mode or a hosted bridge |
+
+An erasure of a link's state takes an authority of the owner's own, apart from these four. A link is made outside the bridge, on the owner's account, in two approvals of the owner's, its preview (`POST /v1/me/tenant/state-links/prepare`) and the link itself (`POST /v1/me/tenant/state-links`): this contract depends on both and defines neither. A link activates only once every writer of each category it enrolls is a qualified sender and the preview the owner approved still agrees with what the bridge counts (`Inventory`, at the same `linkGeneration`).
+
+**Routes.** Linked state has eight reads and one write, its operations, each under three prefixes with the same shapes: `/v1/state/` for the `state` authority, `/v1/linked/` for `linked` and `/api/linked/` for `console`.
+
+| Resource | `state` | `linked` | `console` | Body | Answers |
+|---|---|---|---|---|---|
+| Membership | `GET /v1/state/membership` | `GET /v1/linked/membership` | `GET /api/linked/membership` | none | `200` `Membership` |
+| Inventory | `GET /v1/state/inventory` | `GET /v1/linked/inventory` | `GET /api/linked/inventory` | none | `200` `Inventory` |
+| Changes | `GET /v1/state/changes?cursor=` | `GET /v1/linked/changes?cursor=` | `GET /api/linked/changes?cursor=` | none | `200` `ChangesPage`; `410` `state_reset` |
+| History | `GET /v1/state/history?cursor=` | `GET /v1/linked/history?cursor=` | `GET /api/linked/history?cursor=` | none | `200` `HistoryPage`; `410` `state_reset` |
+| Favorites | `GET /v1/state/favorites` | `GET /v1/linked/favorites` | `GET /api/linked/favorites` | none | `200` `Favorites` |
+| Playlists | `GET /v1/state/playlists` | `GET /v1/linked/playlists` | `GET /api/linked/playlists` | none | `200` `Playlists` |
+| A playlist | `GET /v1/state/playlists/{id}` | `GET /v1/linked/playlists/{id}` | `GET /api/linked/playlists/{id}` | none | `200` `Playlist` |
+| Mappings | `GET /v1/state/mappings` | `GET /v1/linked/mappings` | `GET /api/linked/mappings` | none | `200` `Mappings` |
+| Operations | `POST /v1/state/operations` | `POST /v1/linked/operations` | `POST /api/linked/operations` | `Operation` | `202` `Receipt` pending, `200` `Receipt` committed; `409` `stale` with `Stale`; `409` `operation_id_conflict`; `410` `state_reset`; `400` `bad_request` |
+
+| Route | Authority | Headers | Body | Answers |
+|---|---|---|---|---|
+| `POST /v1/state/history/batch` | `state` | none | `StateHistoryBatch` | `202` `BatchAnswer`; `410` `state_reset` |
+| `GET /v1/backup/sender` | `ordinary` | `X-Client-Version` | none | `200` `SenderStatus` |
+| `POST /v1/backup/sender` | `ordinary` | `X-Client-Version` | `SenderChoice` | `200` `SenderChoice`; `403` `backup_routing_stale`; `400` `bad_request` |
+| `POST /v1/history/identified-batch` | `ordinary` | `X-Backup-Routing-Generation` | `IdentifiedBatch` | `202` `BatchAnswer`; `413` `request_too_large`; `400` `bad_request`; `403` `backup_routing_stale` |
+
+Beside its own answers, each `/v1` route above refuses as `/v1` does today: `401` `unauthorized` without a valid bearer where its authority takes one, `403` `forbidden` where the caller does not hold the route's authority, `400` `device_token_required` where an `ordinary` route has no valid `X-Device-Token`, and `400` `bad_request` for a body or a query it does not take. A `cursor` is opaque: a client sends a page's `nextCursor` back as it came. A changes page lists entries in rising `sequence` up to a high-water published before the read and fixed for it (`highWater`), a reset alone on its page; a history page lists events by falling `sequence`, an event whose recording has no copy on this bridge included. A cursor is bound to the member, the scope, the generation, the high-water and the last sequence it read; every page is reauthorized, and `exhausted` says the read has reached its high-water. No read shows a change before the heads the two bridges hold durable agree on it. A cursor, a batch or an operation made at a generation the link no longer has is `410` `state_reset`: the client rereads the membership and starts over.
+
+**Sender qualification.** Once it ships, a bearer writes an ordinary backup only as a qualified sender. A bearer is `pending` from its pairing, a rotation or a replacement until the bridge accepts its first choices, and `qualified` after. A pending bearer may use `GET /v1/health` and the two sender routes alone: anything else it asks is `403` `sender_qualification_required`, refused before the route runs, the pairing routes, which take no bearer, aside. Both sender routes, served before, during and after a link, take a bearer, a device its `X-Device-Token` attributes and exactly one valid `X-Client-Version` at or above the bridge's floor, compared by its numeric components from the left; a version alone never qualifies a sender, and the floor is a value the bridge names, set once a release of the app that qualifies ships (none is set yet). The choices are `favorites` (the one favorites document, its tracks and its albums), `playlists` and `history` (both ordinary history uploads), apart from a link's categories (`scope`) though spelled alike. `GET /v1/backup/sender` answers the bearer's `status`, the ordinary backups this bridge supports (`supported`) and the `routingGeneration` a choice is made against. `POST /v1/backup/sender` sends that generation as read and an explicit `true` or `false` for every supported choice: one omitted, unknown or unsupported is `400` `bad_request`, and every choice `false` qualifies as any other does. The choices are bound to that bearer, its device and the generation. A change advances the generation; an identical resend at the current generation answers the choices accepted and the generation; a submission at any other generation, a delayed older one included, is `403` `backup_routing_stale` and changes nothing, so consent a later choice withdrew is never restored. A change of routing asks every writer to reconfirm its choices, expired and offline writers included. An operator's edit of a token's expiry that would give it back its access needs its current bearer qualified, and a token its expiry bars is revoked and paired anew (Operator: Token lifecycle, below).
+
+**Protected writes.** Once sender qualification ships, these ordinary writes need one `X-Backup-Routing-Generation` beside their own checks, the identified upload from its start:
+
+| Protected write | Authority | Headers |
+|---|---|---|
+| `PUT /v1/playlists/{id}` | `ordinary` | `X-Backup-Routing-Generation` |
+| `DELETE /v1/playlists/{id}` | `ordinary` | `X-Backup-Routing-Generation` |
+| `PUT /v1/favorites` | `ordinary` | `X-Backup-Routing-Generation` |
+| `POST /v1/history/batch` | `ordinary` | `X-Backup-Routing-Generation` |
+| `POST /v1/history/identified-batch` | `ordinary` | `X-Backup-Routing-Generation` |
+
+The header is sent once, its value the current routing generation in decimal, the same on every resend of the write. The bridge checks the generation, the bearer, its device and its choices at the write's admission and again at its commit: a header missing, malformed, repeated or not current is `403` `backup_routing_stale`, and the write has no effect. The client keeps what it meant to write, requalifies and resends it at the new generation. Once the bridge learns that a link was undone it moves the routing generation to a value it has never used, and the protection the link set stays. Each write keeps its own validators and answers, `DELETE /v1/playlists/{id}` its `404` `not_found`.
+
+**Identified history upload.** `POST /v1/history/identified-batch` takes the ordinary upload's events (`POST /v1/history/batch`, above), each with a `historyEventId`, a random lowercase UUID its app gives it once, the `sourceIncarnation` of the store that recorded it and the `producerBinding` that recorded it. A batch past 200 events or 4 MiB is `413` `request_too_large`, and a body that is not one JSON object of events `400` `bad_request`; neither writes anything. Otherwise each event has its own outcome, the first that applies, in `results`, indexed from zero in the batch's order and carrying the event's `historyEventId` but where that ID is what was refused:
+
+| Outcome | When |
+|---|---|
+| `invalid_id` | `historyEventId` is not a lowercase UUID |
+| `invalid_path` | `path` is empty once read as the ordinary upload reads one: trimmed, `\` read as `/`, a leading `/` dropped |
+| `invalid_start` | `startedAt` is not after the Unix epoch |
+| `invalid_duration` | `durationUsed` is not above zero as decoded: zero, or a positive value so small it decodes as zero; a positive fraction is kept |
+| `id_conflict` | its ID was sent before with an event that differs once its path is read so; an identical resend answers the outcome it had, which the bridge keeps |
+| `ordinary_only` | kept in the ordinary history alone, with its `reason`: `not_shared`, its category is not shared, or `sharing_generation_mismatch`, it was shared under a generation that is not the link's |
+| `queued` | queued for sharing |
+
+A client that has sent an event here never sends it through `POST /v1/history/batch` as well, whatever it was answered. Shared history holds one event for each link and `historyEventId`, past a receipt's 90 days too, and refuses one resent with other bytes. An ordinary event's device attribution stays on the bridge that recorded it. `GET /v1/history`'s events gain an optional `historyEventId`, present only on an event recorded with one, by the identified upload or by the bridge's own player; nothing stores one yet.
+
+**Dispositions.** What becomes of a `queued` event reaches the device that sent it as entries of kind `disposition` in `GET /v1/linked/changes?cursor=`, keyed by its `historyEventId` and ordered by when its disposition changed, so a later change to an old event comes after the cursor the device holds: `pending` until the hosted bridge has published it, then `published`, or `ordinary_only` with its `reason` once a sharing generation definitively does not match, at the source, at a refresh or at the authority, on the sending device's next authorized read, even once its delivery has cleared. The event kept in the ordinary history stays as it is whatever its disposition. An erasure of the link's state is one entry of kind `reset`, its `sequence` and kind alone, alone on its page. How long a disposition is kept, and how its entries page, are left to a later version of this contract.
+
+**Linked data.** A membership names the link, the member answering and its `role`, the caller's `authority`, the link's `epoch`, the tenant's incarnation and the link's generations: its own, its history's, its mappings' and its senders' routing, each moved by the bridge alone. Each category of a membership has a generation of its own, which moves when the owner activates, pauses or resumes it, and its `consentedAt` is stamped when it is first activated and never moves again; clearing the history moves the history generation. A recording is named by its `recordingKey`, never by a path, and maps to as many copies on this bridge as it has: `missing` for none, `confirmed` for one and `multiple` for more. A mapping carries its `version` and the list its `mappingGeneration`; the bridge keeps the keys and the evidence an operation's origin sent, an alias (`aliasOf`, another recording of the list), the owner's `override`, a slot whose recording has no copy, in its place, and the `metadata` the owner approved. No shape of linked state carries a path, a fingerprint, hardware, a device's identity, a credential or text derived from a path, not even hashed: a mapping's `metadata` is text a person reads.
+
+**Operations.** A write of linked state is an `Operation`: a random `operationId` its origin keeps durably, the `origin`, the `linkGeneration` and `epoch` it was made at, its `scope`, and its `intent`, the unpadded base64url of one `Intent` object (its action, the keys it acts on as its origin named them, and the evidence its origin observed), encoded once by the origin and sent as the same bytes on every resend; its `bases` and `candidates` stay outside it, so a resend can refresh them. Once the caller is authorized, the bridge checks the `operationId` within the link's generation before it resolves an alias or compares a revision: other intent bytes under an `operationId` already sent are `409` `operation_id_conflict`, even where they decode to an equivalent intent. A receipt is `pending`, or `committed` at a revision and a `sequence` of the changes feed; a resend answers the original receipt, and a receipt never goes back from `committed`. On `409` `stale` the client merges the document the answer carries and resends once, with its bases refreshed and the same `operationId` and intent bytes; stale again, it keeps the operation pending.
+
+**Limits.** What one request, page or document may hold, and how long a receipt is kept:
+
+| Limit | Value |
+|---|---|
+| Events in an identified batch | 200 |
+| Bytes of an identified batch | 4 MiB |
+| Events in a state history batch or page | 200 |
+| Entries in a changes page | 250 |
+| Bytes of a state history batch or page, or of a changes page | 512 KiB |
+| Bytes of a document | 16 MiB |
+| Days a committed receipt is answered again | 90 |
+
+**Shapes.** Each shape's keys, in the order the bridge writes them, with their types. A key always present is sent even when it is `0`, `false` or empty, a list as `[]`, never `null`; an optional key is absent when it has no value, never `null` or `""`, and an optional number or boolean that is present may be `0` or `false`, but in `OutputTarget`, whose members are the ordinary upload's, and `AlbumKey`'s `year`, where `0` is none. `integer` is a JSON integer of up to 64 bits, which a client, a browser included, reads as a 64-bit integer and never through a floating-point number: a generation, a revision or a sequence may pass 2^53. `number` is a JSON number, `uuid` a lowercase UUID of 36 characters, `epoch` 32 lowercase hexadecimal characters, `cursor` opaque, `base64url` unpadded base64url, `[T]` a list of `T`, and a capitalised type the shape of that name. Times are UnixNano integers.
+
+| Shape | Always present | Optional |
+|---|---|---|
+| `SenderStatus` | `status` string, `supported` [string], `routingGeneration` integer |  |
+| `SenderChoices` |  | `favorites` boolean, `playlists` boolean, `history` boolean |
+| `SenderChoice` | `routingGeneration` integer, `choices` SenderChoices |  |
+| `OutputTarget` |  | `interfaceType` string, `deviceName` string, `outputRate` integer, `isDoP` boolean |
+| `IdentifiedEvent` | `historyEventId` uuid, `sourceIncarnation` uuid, `producerBinding` uuid, `path` string, `startedAt` integer, `durationUsed` number | `codec` string, `variantId` string, `outputTarget` OutputTarget |
+| `IdentifiedBatch` | `events` [IdentifiedEvent] |  |
+| `EventResult` | `index` integer, `outcome` string | `historyEventId` uuid, `reason` string |
+| `BatchAnswer` | `accepted` integer, `dropped` integer, `results` [EventResult] |  |
+| `SharedEvent` | `historyEventId` uuid, `recordingKey` uuid, `startedAt` integer, `durationUsed` number | `sequence` integer |
+| `StateHistoryBatch` | `epoch` epoch, `linkGeneration` integer, `categoryGeneration` integer, `historyGeneration` integer, `events` [SharedEvent] |  |
+| `HistoryPage` | `events` [SharedEvent], `highWater` integer, `exhausted` boolean | `nextCursor` cursor |
+| `Generations` | `link` integer, `history` integer, `mapping` integer, `routing` integer |  |
+| `Enrollment` | `scope` string, `state` string, `generation` integer, `enrolled` boolean | `consentedAt` integer |
+| `Membership` | `linkId` uuid, `memberId` uuid, `role` string, `authority` string, `epoch` epoch, `tenantIncarnation` uuid, `generations` Generations, `categories` [Enrollment] |  |
+| `Range` | `from` integer, `to` integer |  |
+| `CategoryCount` | `scope` string, `count` integer, `bytes` integer, `conflicts` integer | `range` Range |
+| `Inventory` | `linkGeneration` integer, `categories` [CategoryCount] |  |
+| `Metadata` | `title` string, `artist` string | `album` string |
+| `Mapping` | `recordingKey` uuid, `version` integer, `state` string, `copies` integer, `override` boolean | `aliasOf` uuid, `metadata` Metadata |
+| `Mappings` | `mappingGeneration` integer, `mappings` [Mapping] |  |
+| `AlbumKey` | `album` string | `albumArtist` string, `year` integer |
+| `FavoriteTrack` | `recordingKey` uuid, `favoritedAt` integer |  |
+| `FavoriteAlbum` | `album` string, `favoritedAt` integer | `albumArtist` string, `year` integer |
+| `Removal` | `removedAt` integer, `operation` uuid | `removalRevision` integer |
+| `TrackRemoval` | `recordingKey` uuid, `removedAt` integer, `operation` uuid | `removalRevision` integer |
+| `AlbumRemoval` | `album` string, `removedAt` integer, `operation` uuid | `albumArtist` string, `year` integer, `removalRevision` integer |
+| `Favorites` | `revision` integer, `tracks` [FavoriteTrack], `albums` [FavoriteAlbum], `tombstones` [TrackRemoval], `albumTombstones` [AlbumRemoval] |  |
+| `PlaylistSummary` | `id` uuid, `name` string, `contentRevision` integer, `lifecycleRevision` integer |  |
+| `Slot` | `slotId` uuid, `recordingKey` uuid |  |
+| `Playlist` | `id` uuid, `name` string, `contentRevision` integer, `lifecycleRevision` integer, `slots` [Slot], `deleted` boolean | `conflictOf` uuid |
+| `Playlists` | `revision` integer, `playlists` [PlaylistSummary], `deletedIds` [uuid] |  |
+| `Bases` |  | `baseRevision` integer, `baseContentRevision` integer, `baseLifecycleRevision` integer |
+| `Candidates` | `slots` [Slot] |  |
+| `Operation` | `operationId` uuid, `origin` uuid, `linkGeneration` integer, `epoch` epoch, `scope` string, `intent` base64url, `bases` Bases | `candidates` Candidates |
+| `IntentKeys` |  | `recordingKey` uuid, `album` AlbumKey, `playlistId` uuid, `name` string, `slots` [Slot] |
+| `Evidence` | `revision` integer, `actedAt` integer | `dependsOn` [uuid] |
+| `Intent` | `action` string, `keys` IntentKeys, `evidence` Evidence |  |
+| `Receipt` | `operationId` uuid, `state` string | `revision` integer, `sequence` integer |
+| `Stale` | `error` string, `message` string, `server` Favorites or Playlist |  |
+| `Change` | `sequence` integer, `kind` string | `key` uuid, `operation` uuid, `origin` uuid, `revision` integer, `historyEventId` uuid, `disposition` string, `reason` string |
+| `ChangesPage` | `changes` [Change], `highWater` integer, `nextCursor` cursor, `exhausted` boolean |  |
+
+**Words.** Each string key below takes only these words:
+
+| Key | Words |
+|---|---|
+| `SenderStatus.status` | `pending`, `qualified` |
+| `SenderStatus.supported` and the keys of `SenderChoices` | `favorites`, `playlists`, `history` |
+| `scope` | `favorites`, `playlists`, `history` |
+| `Membership.role` | `home`, `hosted` |
+| `Membership.authority` | `state`, `linked`, `console` |
+| `Enrollment.state` | `pending`, `active`, `paused` |
+| `Mapping.state` | `missing`, `confirmed`, `multiple` |
+| `EventResult.reason` and `Change.reason` | `not_shared`, `sharing_generation_mismatch` |
+| `Intent.action` | `favorite`, `unfavorite`, `create_playlist`, `rename_playlist`, `edit_playlist`, `delete_playlist`, `restore_playlist` |
+| `Receipt.state` | `pending`, `committed` |
+| `Change.kind` | `favorites`, `playlist`, `mapping`, `disposition`, `reset` |
+| `Change.disposition` | `pending`, `published`, `ordinary_only` |
+
+The hosted bridge's confirmation that it has published a link's changes is internal, between the two bridges, with no route here: its contract is the types and goldens of `internal/api/statewire`.
+
 ## Error responses
 
 Errors are JSON, with the exceptions listed under the table:
@@ -2614,6 +2771,8 @@ Errors are JSON, with the exceptions listed under the table:
 |    403 | `fair_use_refused`       | `POST /v1/media-url`: the media signer refuses this library's music, which a client surfaces (`directMediaV1`); carries `X-Onebit-Error-Code` |
 |    403 | `direct_media_required`  | `/v1/read` or `/v1/download` of a track's original on a bridge whose operator turned direct delivery on, after its library moved to it, from an app below the version the delivery policy names or naming none in `X-Client-Version`; never `/v1/download` while a bridge that serves a hosted library holds it for a lapse alone (its reasons exactly `lapsed`), and never `POST /v1/media-url`, which applies no cutoff; carries `X-Onebit-Error-Code` |
 |    403 | `library_held`           | `/v1/read` or `/v1/download` of a track's original delivered directly, on a bridge whose operator turned direct delivery on, while its library is held or being deleted; on a bridge that serves a hosted library, either route for any track's bytes, a rendition's and a second root's file included (a track routed from an upstream server aside), while the library is held or being deleted, but `/v1/download` while it is held for a lapse alone (its reasons exactly `lapsed`), which is served; `POST /v1/media-url` of what either route would refuse so for playback, a lapse alone included, or where the media signer answers so with the library scope (`directMediaV1`); carries `X-Onebit-Error-Code` and `X-Onebit-Error-Scope: library`: the library's route is held, not one track |
+|    403 | `sender_qualification_required` | Shared listening state v1, once sender qualification ships: a bearer not yet qualified as a sender asks for anything but `GET /v1/health` and the sender's two routes, refused before the route runs (reserved; no route sends it) |
+|    403 | `backup_routing_stale`   | Shared listening state v1, once sender qualification ships: a protected write whose `X-Backup-Routing-Generation` is missing, malformed, repeated or not current, or a sender's choices made at a routing generation that is not current; nothing changes (reserved; no route sends it) |
 |    404 | `not_found`              | Path does not exist in any library root (`/v1/list`, `/v1/stat`, `/v1/read`, `/v1/download`, `POST /v1/media-url`, `/v1/waveform`, `/v1/spectrum`, `/v1/lyrics`, `POST /v1/upscale`); an artwork or artist-image key that no track references; no booklet, custom cover, cached Atlas metadata or playlist for the key; `/v1/booklet` or `/v1/renderers` with the feature off |
 |    404 | `no_image`               | Artwork / artist-image enrichment complete; no image exists upstream (terminal; **Retry missing** reopens an artist's ended portrait lookups). Also while enrichment is switched off on the bridge (not terminal: `202` again once it is on; not cached for good), and for an artist image while Deezer is switched off, or while every kept portrait lookup's name is ended or has failed five times in a row (not terminal either: the bridge retries a name a wait may change, at most six hours apart) |
 |    404 | `variant_not_found`      | `/v1/download?variant=` (or `/v1/read`, or `POST /v1/media-url`'s `variant`) names no rendition of the track, or `DELETE /v1/upscale/variants` while upscaling is not active |
@@ -2644,6 +2803,7 @@ Errors are JSON, with the exceptions listed under the table:
 |    409 | `dop_confirmation_required` | `PUT /v1/outputs/{id}/dsd`: a `dop` choice without `confirmDoP` where a rate DoP is offered at needs the user's confirmation |
 |    409 | `first_use_unacknowledged` | `PUT /v1/outputs/{id}/dsd`: an earlier bridge's refusal of an explicit `native` or `dop` choice without `firstUseAcknowledged` whose transport's first use was not acknowledged at every rate, or which a listener rejected, on the DAC's firmware; this bridge's write refuses none (step 16) |
 |    409 | `state_unreadable`       | `PUT /v1/outputs/{id}/dsd`: the player's DSD state did not open, or cannot be written |
+|    409 | `operation_id_conflict`  | Shared listening state v1: an `operationId` resent with other intent bytes; nothing changes (reserved; no route sends it) |
 |    410 | `pairing_code_invalid`   | Pairing-link code unknown, already redeemed or expired, or its token revoked or expired since |
 |    410 | `variant_stale`          | `?variant=`, or `POST /v1/media-url`'s `variant`: the source's mtime (beyond 2 s) or size changed since the rendition was made |
 |    410 | `variant_missing_on_disk` | `?variant=`, or `POST /v1/media-url`'s `variant`: the rendition's row exists but its file is gone, is not a regular file, or is still arriving |
@@ -2653,6 +2813,8 @@ Errors are JSON, with the exceptions listed under the table:
 |    410 | `playlist_files_stale`   | `GET /v1/playlist-files?after=`: the cursor's version is not the feed's (something a page could show changed since, or the request declares other formats in `X-Bridge-Formats`); start again from the first page |
 |    410 | `manifest_cursor_view`   | `GET /v1/manifest?cursor=`: the cursor was made for other formats than the request declares in `X-Bridge-Formats`; start again from the first page |
 |    410 | `lyrics_stale`           | `GET /v1/lyrics`: the lyrics source changed since extraction (a network-tier document never answers it) |
+|    410 | `state_reset`            | Shared listening state v1: a cursor, batch or operation made at a generation the link no longer has; reread the membership (reserved; no route sends it) |
+|    413 | `request_too_large`      | Shared listening state v1: an identified history batch past 200 events or 4 MiB; nothing is written (reserved; no route sends it) |
 |    429 | `rate_limited`           | Per-IP pairing rate-limit (a join request or a code redemption), or a per-token `/v1/manifest`, write or search rate-limit tripped; `POST /v1/media-url`: the media signer's per-library limit, with `Retry-After` of 1 to 3600 seconds |
 |    500 | `internal`               | Server-side failure                               |
 |    500 | `persist_failed`         | The bridge could not write a harvest credential change (`POST /v1/atlas-harvest/credential` or `DELETE /v1/atlas-harvest/credential`), the token a pairing code redeems (`POST /v1/pairing/redeem`) or a DAC's DSD choice (`PUT /v1/outputs/{id}/dsd`: the bridge stopping, the route's time running out before the write, or a write that did not reach the state's file; nothing was written) |
@@ -2735,7 +2897,7 @@ The pairing URL is **additive** — bridges that don't ship the admin console (p
 
 ## Golden fixtures
 
-The canonical manifest payloads used as decode-test goldens are on the iOS side (`com.acoseac.dsdplayer/Tests/com_acoseac_dsdplayerTests/Fixtures/Bridge/`). The bridge repo keeps no shared fixture directory: its tests pin each shape where they build it. A schema change updates the bridge's tests and the iOS fixtures in the same PR pair.
+The canonical manifest payloads used as decode-test goldens are on the iOS side (`com.acoseac.dsdplayer/Tests/com_acoseac_dsdplayerTests/Fixtures/Bridge/`). Shared listening state v1's goldens are on the bridge, in `internal/api/statewire/testdata`, for the app's fixtures to copy; the bridge's other tests pin each shape where they build it. A schema change updates the bridge's tests and the iOS fixtures in the same PR pair.
 
 ## Updates
 
@@ -2824,13 +2986,13 @@ The CLI also surfaces `GET /api/cert` to the admin console (subject, fingerprint
 
 - **List**: `bridge token list` — prints every paired token with ID, name, created/last-used timestamps, rotation marker, and expiry.
 - **Rotate**: `bridge token rotate <id>` — replaces the raw bytes; ID, name, and CreatedAt are preserved; the previous raw token stops validating immediately. The device must scan a fresh pair URL (or paste the new raw token) to reconnect. The admin console's "Rotate" button does the same and emits a QR + pair URL inline.
-- **Expire**: `bridge token expire <id> --in <duration>` (e.g. `24h`, `2160h` ≈ 90 days) sets a hard cutoff. `--clear` removes an existing expiry. The admin console's "Expiry…" button accepts the same shorthand. Validate rejects expired tokens; the iOS device gets a 401 and is expected to re-pair.
+- **Expire**: `bridge token expire <id> --in <duration>` (e.g. `24h`, `2160h` ≈ 90 days) sets a hard cutoff. `--clear` removes an existing expiry. The admin console's "Expiry…" button accepts the same shorthand. Validate rejects expired tokens; the iOS device gets a 401 and is expected to re-pair. An edit that would give a token back its access needs, once sender qualification ships, the token's current bearer qualified as a sender: refused, the command exits 1 with `expire: token <id>: current bearer requires sender qualification` and changes nothing, and a token its expiry bars is revoked and paired anew.
 - **Revoke**: `bridge token revoke <id>` (or admin "Revoke" button) permanently deletes the row. Re-paring needs a fresh `bridge pair`.
 
 The corresponding admin endpoints are:
 
 - `POST /api/tokens/{id}/rotate` — emits the same `pairResult` shape as `POST /api/tokens` (raw, ID, fingerprint, pair URL, QR data URL).
-- `PATCH /api/tokens/{id}` — body `{"expiresAt": "<RFC3339>"}` to set, `{"expiresAt": null}` to clear. Other fields ignored (reserved for future lifecycle work).
+- `PATCH /api/tokens/{id}` — body `{"expiresAt": "<RFC3339>"}` to set, `{"expiresAt": null}` to clear. Other fields ignored (reserved for future lifecycle work). An edit the CLI would refuse is answered `403` `sender_qualification_required`, changing nothing, once sender qualification ships: the `/v1` code as it is, the deliberate exception to the console's kebab-case codes (`unknown-token`, `set-expiry`).
 
 ProtocolVersion is unchanged for this surface — it's purely server-side + admin-UI work, no on-the-wire client contract to bump.
 

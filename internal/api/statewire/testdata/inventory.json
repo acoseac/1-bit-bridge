@@ -1,0 +1,10 @@
+{
+  "cases": [
+    {"name": "the preview of what the link holds", "type": "Inventory", "status": 200,
+     "json": {"linkGeneration": 7,
+              "categories": [
+                {"scope": "favorites", "count": 4, "bytes": 1840, "conflicts": 0, "range": {"from": 1765800000123456001, "to": 1765800060000000001}},
+                {"scope": "playlists", "count": 3, "bytes": 9216, "conflicts": 1, "range": {"from": 1765800060000000001, "to": 1765800300000000001}},
+                {"scope": "history", "count": 0, "bytes": 0, "conflicts": 0}]}}
+  ]
+}
