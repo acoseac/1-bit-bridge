@@ -103,7 +103,8 @@ is required to follow.
 All four mandatory single-line negative controls were run on committed code, confirmed to fail with their
 exact predicted diagnostics, reverted, and re-run green:
 
-1. Writer DSN `FULL` -> `NORMAL`: `TestHistoryWriterIsolation` failed with `durable history writer synchronous=1, want 2`.
+1. Writer DSN `FULL` -> `NORMAL`: `TestHistoryWriterIsolation` failed with
+   `durable history writer synchronous=1, want 2`.
 2. Digest equality -> `true`: `TestHistoryAtomicRetry` failed with `changed duration accepted`.
 3. Feed ID assignment -> `""`: `TestMixedHistoryFeed` failed with `identified row lost historyEventId`.
 4. Duration check `<= 0` -> `< 0`: `TestIdentifiedMixed` failed with `zero needs invalid_duration`.
