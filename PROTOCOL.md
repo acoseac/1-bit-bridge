@@ -2681,7 +2681,7 @@ A client that has sent an event here never sends it through `POST /v1/history/ba
 | Bytes of a document | 16 MiB |
 | Days a committed receipt is answered again | 90 |
 
-**Shapes.** Each shape's keys, in the order the bridge writes them, with their types. A key always present is sent even when it is `0`, `false` or empty, a list as `[]`, never `null`; an optional key is absent when it has no value, never `null` or `""`, and an optional number or boolean that is present may be `0` or `false`, but in `OutputTarget`, whose members are the ordinary upload's, and `AlbumKey`'s `year`, where `0` is none. `integer` is a JSON integer of up to 64 bits, which a client, a browser included, reads as a 64-bit integer and never through a floating-point number: a generation, a revision or a sequence may pass 2^53. `number` is a JSON number, `uuid` a lowercase UUID of 36 characters, `epoch` 32 lowercase hexadecimal characters, `cursor` opaque, `base64url` unpadded base64url, `[T]` a list of `T`, and a capitalised type the shape of that name. Times are UnixNano integers.
+**Shapes.** Each shape's keys with their types, in two columns by presence: the keys always present and the optional ones, each column in the order the bridge writes its keys. The table does not say how the two columns interleave: `EventResult` writes its optional `historyEventId` between `index` and `outcome`. A key always present is sent even when it is `0`, `false` or empty, a list as `[]`, never `null`; an optional key is absent when it has no value, never `null` or `""`, and an optional number or boolean that is present may be `0` or `false`, but in `OutputTarget`, whose members are the ordinary upload's, and `AlbumKey`'s `year`, where `0` is none. `integer` is a JSON integer of up to 64 bits, which a client, a browser included, reads as a 64-bit integer and never through a floating-point number: a generation, a revision or a sequence may pass 2^53. `number` is a JSON number, `uuid` a lowercase UUID of 36 characters, `epoch` 32 lowercase hexadecimal characters, `cursor` opaque, `base64url` unpadded base64url, `[T]` a list of `T`, and a capitalised type the shape of that name. Times are UnixNano integers.
 
 | Shape | Always present | Optional |
 |---|---|---|
@@ -2992,7 +2992,7 @@ The CLI also surfaces `GET /api/cert` to the admin console (subject, fingerprint
 The corresponding admin endpoints are:
 
 - `POST /api/tokens/{id}/rotate` — emits the same `pairResult` shape as `POST /api/tokens` (raw, ID, fingerprint, pair URL, QR data URL).
-- `PATCH /api/tokens/{id}` — body `{"expiresAt": "<RFC3339>"}` to set, `{"expiresAt": null}` to clear. Other fields ignored (reserved for future lifecycle work). An edit the CLI would refuse is answered `403` `sender_qualification_required`, changing nothing, once sender qualification ships: the `/v1` code as it is, the deliberate exception to the console's kebab-case codes (`unknown-token`, `set-expiry`).
+- `PATCH /api/tokens/{id}` — body `{"expiresAt": "<RFC3339>"}` to set, `{"expiresAt": null}` to clear. Other fields ignored (reserved for future lifecycle work). An edit the CLI would refuse is answered `403` `sender_qualification_required`, changing nothing, once sender qualification ships: the `/v1` code as it is, beside the kebab-case codes the route's handler answers otherwise (`unknown-token`, `set-expiry`).
 
 ProtocolVersion is unchanged for this surface — it's purely server-side + admin-UI work, no on-the-wire client contract to bump.
 

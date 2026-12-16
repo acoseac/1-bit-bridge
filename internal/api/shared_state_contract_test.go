@@ -459,6 +459,99 @@ func TestTheSharedStateSectionGivesEveryShapesKeys(t *testing.T) {
 	}
 }
 
+// presenceInOrder is the presence of t's keys in the order the encoder
+// writes them, an embedded struct's in its place: true for an optional key.
+func presenceInOrder(t reflect.Type) []bool {
+	var out []bool
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if f.Anonymous && f.Type.Kind() == reflect.Struct {
+			out = append(out, presenceInOrder(f.Type)...)
+			continue
+		}
+		_, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
+		out = append(out, opts == "omitempty")
+	}
+	return out
+}
+
+// TestTheShapesTablePromisesTheOrderWithinEachColumnAlone: the shapes table
+// puts a shape's keys in two columns by presence, so it cannot say how a
+// shape whose optional key the bridge writes between two keys always
+// present interleaves them: EventResult, whose answer in
+// history-identified.json writes historyEventId between index and outcome,
+// and every other such shape. The section promises the order within each
+// column alone, and says so.
+func TestTheShapesTablePromisesTheOrderWithinEachColumnAlone(t *testing.T) {
+	var golden struct {
+		Cases []struct {
+			Name string          `json:"name"`
+			JSON json.RawMessage `json:"json"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(readStatewireGolden(t, "history-identified.json"), &golden); err != nil {
+		t.Fatal(err)
+	}
+	var written []string
+	for _, c := range golden.Cases {
+		var answer struct {
+			Results []json.RawMessage `json:"results"`
+		}
+		if c.Name != "its results, indexed from zero" || json.Unmarshal(c.JSON, &answer) != nil || len(answer.Results) == 0 {
+			continue
+		}
+		dec := json.NewDecoder(strings.NewReader(string(answer.Results[0])))
+		if _, err := dec.Token(); err != nil {
+			t.Fatal(err)
+		}
+		for dec.More() {
+			key, err := dec.Token()
+			if err != nil {
+				t.Fatal(err)
+			}
+			written = append(written, fmt.Sprint(key))
+			var value json.RawMessage
+			if err := dec.Decode(&value); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if want := []string{"index", "historyEventId", "outcome"}; !slices.Equal(written, want) {
+		t.Errorf("the golden's first result writes %v, want %v: its optional key between two always present", written, want)
+	}
+	var interleaved []string
+	for _, typ := range sharedStateShapes {
+		optionalSeen := false
+		for _, optional := range presenceInOrder(typ) {
+			if !optional && optionalSeen {
+				interleaved = append(interleaved, shapeName(typ))
+				break
+			}
+			optionalSeen = optionalSeen || optional
+		}
+	}
+	if !slices.Contains(interleaved, "EventResult") {
+		t.Errorf("the shapes that write an optional key before one always present are %v, without EventResult", interleaved)
+	}
+
+	const lead = "**Shapes.** Each shape's keys with their types, in two columns by presence: the keys always present " +
+		"and the optional ones, each column in the order the bridge writes its keys. The table does not say how the " +
+		"two columns interleave: `EventResult` writes its optional `historyEventId` between `index` and `outcome`. "
+	_, lines := sharedStateSpec(t)
+	found := false
+	for _, l := range lines {
+		if strings.HasPrefix(l, "**Shapes.**") {
+			found = true
+			if !strings.HasPrefix(l, lead) {
+				t.Errorf("the shapes table's promise:\n got %.300q\nwant it to begin %q", l, lead)
+			}
+		}
+	}
+	if !found {
+		t.Error("the section has no line opening **Shapes.**")
+	}
+}
+
 // specSize writes n bytes as the limits table does.
 func specSize(n int) string {
 	switch {
@@ -743,12 +836,34 @@ func TestNoReservedRouteIsALiveContract(t *testing.T) {
 	}
 }
 
+// stringLiterals is every string literal of the Go file at path, unquoted,
+// read by its syntax, so a word its comments name is not counted.
+func stringLiterals(t *testing.T, path string) map[string]bool {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+			if s, err := strconv.Unquote(lit.Value); err == nil {
+				out[s] = true
+			}
+		}
+		return true
+	})
+	return out
+}
+
 // TestTheFixtureNoteAndTheTokenRowsNameTheContract: PROTOCOL.md's note on
 // golden fixtures names statewire's goldens, and the token lifecycle's
 // Expire and PATCH rows say what each answers once sender qualification
 // ships: the CLI's exit 1 and its words, and the console's 403
-// sender_qualification_required, the /v1 code as it is, the deliberate
-// exception to the console's kebab-case codes.
+// sender_qualification_required, the /v1 code as it is beside the
+// kebab-case codes that route's handler answers otherwise. The console
+// answers snake_case codes elsewhere (cross_origin), so the row speaks of
+// that route alone, never of the console's codes as a whole.
 func TestTheFixtureNoteAndTheTokenRowsNameTheContract(t *testing.T) {
 	spec := readProtocolSpec(t)
 	if note := strings.Join(specPart(t, spec, "## Golden fixtures"), "\n"); !strings.Contains(note, "`internal/api/statewire/testdata`") {
@@ -765,11 +880,26 @@ func TestTheFixtureNoteAndTheTokenRowsNameTheContract(t *testing.T) {
 	for lead, wants := range map[string][]string{
 		"- **Expire**": {"once sender qualification ships", "exits 1",
 			"`expire: token <id>: current bearer requires sender qualification`"},
-		"- `PATCH /api/tokens/{id}`": {"once sender qualification ships", "`403` `sender_qualification_required`", "kebab-case"},
+		"- `PATCH /api/tokens/{id}`": {"once sender qualification ships", "`403` `sender_qualification_required`",
+			"the `/v1` code as it is, beside the kebab-case codes the route's handler answers otherwise (`unknown-token`, `set-expiry`)"},
 	} {
 		for _, w := range wants {
 			if !strings.Contains(rows[lead], w) {
 				t.Errorf("the token lifecycle's %s row does not say %q: %q", lead, w, rows[lead])
+			}
+		}
+	}
+	if patch := rows["- `PATCH /api/tokens/{id}`"]; strings.Contains(patch, "the console's kebab-case codes") {
+		t.Errorf("the PATCH row speaks of the console's codes as a whole, which are not all kebab-case: %q", patch)
+	}
+	for file, codes := range map[string][]string{
+		"handlers_token_lifecycle.go": {"unknown-token", "set-expiry", "sender_qualification_required"},
+		"admin.go":                    {"cross_origin"},
+	} {
+		literals := stringLiterals(t, filepath.Join("..", "admin", file))
+		for _, code := range codes {
+			if !literals[code] {
+				t.Errorf("internal/admin/%s holds no literal %q", file, code)
 			}
 		}
 	}
