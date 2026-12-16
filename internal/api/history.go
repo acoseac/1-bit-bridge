@@ -223,6 +223,10 @@ type historyReadEventDTO struct {
 	OutputTarget *hardwareTargetDTO `json:"outputTarget,omitempty"`
 	DeviceID     string             `json:"deviceId,omitempty"`
 	DeviceName   string             `json:"deviceName,omitempty"`
+	// HistoryEventID is the ID of an event recorded with one, by the
+	// identified upload or by the bridge's own player, and absent on every
+	// other (B1041); nothing stores one yet.
+	HistoryEventID string `json:"historyEventId,omitempty"`
 }
 
 type historyListResponse struct {

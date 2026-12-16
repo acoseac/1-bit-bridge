@@ -1,0 +1,56 @@
+{
+  "cases": [
+    {"name": "a batch with every outcome", "type": "IdentifiedBatch", "decodeOnly": true, "invalidIds": ["4BF2A3B4-C5D6-4E7F-A608-A2B3C4D5E6F7"],
+     "json": {"events": [
+       {"historyEventId": "4bf2a3b4-c5d6-4e7f-a608-a2b3c4d5e6f7", "sourceIncarnation": "90e7f809-1a2b-43c4-bb5d-f708192a3b4c", "producerBinding": "a1f8091a-2b3c-44d5-8c6e-08192a3b4c5d",
+        "path": "  /Artist\\Album/01 Track.flac  ", "startedAt": 1765800000123456001, "durationUsed": 31.25, "codec": "FLAC", "variantId": "v24",
+        "outputTarget": {"interfaceType": "USB-DAC", "deviceName": "Desk DAC", "outputRate": 176400, "isDoP": true}},
+       {"historyEventId": "5ca3b4c5-d6e7-4f80-b719-b3c4d5e6f708", "sourceIncarnation": "90e7f809-1a2b-43c4-bb5d-f708192a3b4c", "producerBinding": "a1f8091a-2b3c-44d5-8c6e-08192a3b4c5d",
+        "path": "Artist/Album/02 Track.dsf", "startedAt": 1765800060000000001, "durationUsed": 0.5},
+       {"historyEventId": "4BF2A3B4-C5D6-4E7F-A608-A2B3C4D5E6F7", "sourceIncarnation": "90e7f809-1a2b-43c4-bb5d-f708192a3b4c", "producerBinding": "a1f8091a-2b3c-44d5-8c6e-08192a3b4c5d",
+        "path": "Artist/Album/03.flac", "startedAt": 1765800120000000001, "durationUsed": 1},
+       {"historyEventId": "7ec5d6e7-f809-41a2-993b-d5e6f708192a", "sourceIncarnation": "90e7f809-1a2b-43c4-bb5d-f708192a3b4c", "producerBinding": "a1f8091a-2b3c-44d5-8c6e-08192a3b4c5d",
+        "path": "Artist/Album/04.flac", "startedAt": 1765800180000000001, "durationUsed": 0},
+       {"historyEventId": "8fd6e7f8-091a-42b3-aa4c-e6f708192a3b", "sourceIncarnation": "90e7f809-1a2b-43c4-bb5d-f708192a3b4c", "producerBinding": "a1f8091a-2b3c-44d5-8c6e-08192a3b4c5d",
+        "path": "Artist/Album/05.flac", "startedAt": 1765800240000000001, "durationUsed": 1e-400},
+       {"historyEventId": "c35b7d9f-1e2a-4b3c-8d4e-5f6a7b8c9d0e", "sourceIncarnation": "90e7f809-1a2b-43c4-bb5d-f708192a3b4c", "producerBinding": "a1f8091a-2b3c-44d5-8c6e-08192a3b4c5d",
+        "path": " \\ ", "startedAt": 1765800250000000001, "durationUsed": 2},
+       {"historyEventId": "d46c8e0a-2f3b-4c4d-9e5f-6a7b8c9d0e1f", "sourceIncarnation": "90e7f809-1a2b-43c4-bb5d-f708192a3b4c", "producerBinding": "a1f8091a-2b3c-44d5-8c6e-08192a3b4c5d",
+        "path": "Artist/Album/06.flac", "startedAt": 0, "durationUsed": 2},
+       {"historyEventId": "6db4c5d6-e7f8-4091-882a-c4d5e6f70819", "sourceIncarnation": "90e7f809-1a2b-43c4-bb5d-f708192a3b4c", "producerBinding": "a1f8091a-2b3c-44d5-8c6e-08192a3b4c5d",
+        "path": "Other/05.flac", "startedAt": 1765800300000000001, "durationUsed": 12.5, "codec": "ALAC"}]}},
+    {"name": "its results, indexed from zero", "type": "BatchAnswer", "status": 202,
+     "json": {"accepted": 3, "dropped": 5, "results": [
+       {"index": 0, "historyEventId": "4bf2a3b4-c5d6-4e7f-a608-a2b3c4d5e6f7", "outcome": "queued"},
+       {"index": 1, "historyEventId": "5ca3b4c5-d6e7-4f80-b719-b3c4d5e6f708", "outcome": "ordinary_only", "reason": "not_shared"},
+       {"index": 2, "outcome": "invalid_id"},
+       {"index": 3, "historyEventId": "7ec5d6e7-f809-41a2-993b-d5e6f708192a", "outcome": "invalid_duration"},
+       {"index": 4, "historyEventId": "8fd6e7f8-091a-42b3-aa4c-e6f708192a3b", "outcome": "invalid_duration"},
+       {"index": 5, "historyEventId": "c35b7d9f-1e2a-4b3c-8d4e-5f6a7b8c9d0e", "outcome": "invalid_path"},
+       {"index": 6, "historyEventId": "d46c8e0a-2f3b-4c4d-9e5f-6a7b8c9d0e1f", "outcome": "invalid_start"},
+       {"index": 7, "historyEventId": "6db4c5d6-e7f8-4091-882a-c4d5e6f70819", "outcome": "queued"}]}},
+    {"name": "a resend, identical once normalised, and a changed one", "type": "IdentifiedBatch",
+     "json": {"events": [
+       {"historyEventId": "4bf2a3b4-c5d6-4e7f-a608-a2b3c4d5e6f7", "sourceIncarnation": "90e7f809-1a2b-43c4-bb5d-f708192a3b4c", "producerBinding": "a1f8091a-2b3c-44d5-8c6e-08192a3b4c5d",
+        "path": "Artist/Album/01 Track.flac", "startedAt": 1765800000123456001, "durationUsed": 31.25, "codec": "FLAC", "variantId": "v24",
+        "outputTarget": {"interfaceType": "USB-DAC", "deviceName": "Desk DAC", "outputRate": 176400, "isDoP": true}},
+       {"historyEventId": "5ca3b4c5-d6e7-4f80-b719-b3c4d5e6f708", "sourceIncarnation": "90e7f809-1a2b-43c4-bb5d-f708192a3b4c", "producerBinding": "a1f8091a-2b3c-44d5-8c6e-08192a3b4c5d",
+        "path": "Artist/Album/02 Track.dsf", "startedAt": 1765800060000000001, "durationUsed": 0.75}]}},
+    {"name": "the resend keeps its outcome and the change conflicts", "type": "BatchAnswer", "status": 202,
+     "json": {"accepted": 1, "dropped": 1, "results": [
+       {"index": 0, "historyEventId": "4bf2a3b4-c5d6-4e7f-a608-a2b3c4d5e6f7", "outcome": "queued"},
+       {"index": 1, "historyEventId": "5ca3b4c5-d6e7-4f80-b719-b3c4d5e6f708", "outcome": "id_conflict"}]}},
+    {"name": "a batch past its limits", "type": "envelope", "status": 413,
+     "json": {"error": "request_too_large", "message": "an identified batch holds at most 200 events and 4 MiB"}},
+    {"name": "a batch that is not one JSON object of events", "type": "envelope", "status": 400,
+     "json": {"error": "bad_request", "message": "request body must be {events:[...]}"}}
+  ],
+  "feed": {"events": [
+     {"path": "Other/05.flac", "startedAt": 1765800300000000001, "durationUsed": 12.5, "codec": "ALAC", "deviceId": "2baf1f40105d9501", "deviceName": "Desk Phone",
+      "historyEventId": "6db4c5d6-e7f8-4091-882a-c4d5e6f70819"},
+     {"path": "Artist/Album/02 Track.dsf", "startedAt": 1765432200000000001, "durationUsed": 0, "deviceId": "ffe1b1e1d2668c92"},
+     {"path": "Artist/Album/01 Track.flac", "startedAt": 1765800000123456001, "durationUsed": 31.25, "codec": "FLAC", "variantId": "v24",
+      "outputTarget": {"interfaceType": "USB-DAC", "deviceName": "Desk DAC", "outputRate": 176400, "isDoP": true}, "deviceId": "2baf1f40105d9501", "deviceName": "Desk Phone",
+      "historyEventId": "4bf2a3b4-c5d6-4e7f-a608-a2b3c4d5e6f7"}],
+    "nextCursor": 0}
+}

@@ -134,6 +134,14 @@ func (s *Server) apiTokensRotate(w http.ResponseWriter, r *http.Request) {
 // Mutations go through the admin Server's mutex so a concurrent
 // mint / revoke can't interleave a half-applied edit.
 func (s *Server) apiTokensSetLifecycle(w http.ResponseWriter, r *http.Request) {
+	s.setTokenLifecycle(w, r, s.deps.Auth.SetExpiry)
+}
+
+// setTokenLifecycle is apiTokensSetLifecycle over setExpiry, the token store's
+// SetExpiry in production, so a test can hand it an answer the store does not
+// give yet (B1041).
+func (s *Server) setTokenLifecycle(w http.ResponseWriter, r *http.Request,
+	setExpiry func(id string, exp *time.Time) (auth.Token, error)) {
 	id := r.PathValue("id")
 
 	// `*string` for expiresAt because the JSON null vs absent
@@ -161,10 +169,15 @@ func (s *Server) apiTokensSetLifecycle(w http.ResponseWriter, r *http.Request) {
 			}
 			exp = &t
 		}
-		tok, err := s.deps.Auth.SetExpiry(id, exp)
+		tok, err := setExpiry(id, exp)
 		if err != nil {
 			if errors.Is(err, auth.ErrNotFound) {
 				writeError(w, http.StatusNotFound, errCodeUnknownToken, id)
+				return
+			}
+			if errors.Is(err, auth.ErrSenderQualificationRequired) {
+				writeError(w, http.StatusForbidden, "sender_qualification_required",
+					"token "+id+": current bearer requires sender qualification")
 				return
 			}
 			writeTokenStoreFault(w, "set-expiry", "the token's expiry was not changed", err)

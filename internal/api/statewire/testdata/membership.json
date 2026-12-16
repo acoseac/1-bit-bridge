@@ -1,0 +1,20 @@
+{
+  "cases": [
+    {"name": "the home member answers a linked client", "type": "Membership", "status": 200,
+     "json": {"linkId": "3f2a6c1e-9b7d-4e58-a1c3-5d7e9f0b2c4a", "memberId": "6a8c0e2f-4b6d-48f1-93a5-c7e9f1b3d5a7", "role": "home", "authority": "linked",
+              "epoch": "5c0d8e2a91f34b6a8d7e0c1f2a3b4c5d", "tenantIncarnation": "c4e6a8b0-d2f4-4a6c-b8e0-f2a4c6e8a0b2",
+              "generations": {"link": 7, "history": 3, "mapping": 9, "routing": 9007199254740995},
+              "categories": [
+                {"scope": "favorites", "state": "active", "generation": 5, "consentedAt": 1765800000123456001, "enrolled": true},
+                {"scope": "playlists", "state": "active", "generation": 4, "consentedAt": 1765800060000000001, "enrolled": true},
+                {"scope": "history", "state": "paused", "generation": 6, "consentedAt": 1765800120000000001, "enrolled": false}]}},
+    {"name": "the hosted member answers its state authority", "type": "Membership", "status": 200,
+     "json": {"linkId": "3f2a6c1e-9b7d-4e58-a1c3-5d7e9f0b2c4a", "memberId": "9d1f3b5a-7c9e-4b2d-86f8-0a2c4e6a8b9d", "role": "hosted", "authority": "state",
+              "epoch": "5c0d8e2a91f34b6a8d7e0c1f2a3b4c5d", "tenantIncarnation": "c4e6a8b0-d2f4-4a6c-b8e0-f2a4c6e8a0b2",
+              "generations": {"link": 7, "history": 3, "mapping": 9, "routing": 9007199254740996},
+              "categories": [
+                {"scope": "favorites", "state": "active", "generation": 5, "consentedAt": 1765800000123456001, "enrolled": true},
+                {"scope": "playlists", "state": "pending", "generation": 1, "enrolled": false},
+                {"scope": "history", "state": "pending", "generation": 1, "enrolled": false}]}}
+  ]
+}

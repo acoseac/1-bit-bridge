@@ -1,0 +1,14 @@
+{
+  "cases": [
+    {"name": "missing, multiple, confirmed and aliased copies", "type": "Mappings", "status": 200,
+     "json": {"mappingGeneration": 9,
+              "mappings": [
+                {"recordingKey": "1b3d5f7a-9c1e-4a3b-8d5f-7a9c1e3b5d7f", "version": 3, "state": "confirmed", "copies": 1, "override": false,
+                 "metadata": {"title": "Says", "artist": "Nils Frahm", "album": "Spaces"}},
+                {"recordingKey": "2c4e6a8b-0d2f-4b4c-9e6a-8b0d2f4c6e8a", "version": 1, "state": "multiple", "copies": 2, "override": false,
+                 "metadata": {"title": "Glass", "artist": "Hania Rani"}},
+                {"recordingKey": "3d5f7b9c-1e3a-4c5d-af7b-9c1e3a5d7f9b", "version": 2, "state": "missing", "copies": 0, "override": false},
+                {"recordingKey": "5f7b9d1e-3a5c-4e7f-81d9-1e3a5c7f9b1d", "version": 1, "state": "confirmed", "copies": 1,
+                 "aliasOf": "1b3d5f7a-9c1e-4a3b-8d5f-7a9c1e3b5d7f", "override": true}]}}
+  ]
+}

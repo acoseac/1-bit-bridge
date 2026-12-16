@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -174,6 +175,14 @@ func tokenRotateCmd(args []string, stdout, stderr io.Writer) int {
 }
 
 func tokenExpireCmd(args []string, stdout, stderr io.Writer) int {
+	return tokenExpire(args, stdout, stderr, (*auth.Store).SetExpiry)
+}
+
+// tokenExpire is tokenExpireCmd over setExpiry, the token store's SetExpiry in
+// production, so a test can hand it an answer the store does not give yet
+// (B1041).
+func tokenExpire(args []string, stdout, stderr io.Writer,
+	setExpiry func(s *auth.Store, id string, exp *time.Time) (auth.Token, error)) int {
 	fs := flag.NewFlagSet("token expire", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	configPath := fs.String("config", "", configFlagUsage)
@@ -205,7 +214,11 @@ func tokenExpireCmd(args []string, stdout, stderr io.Writer) int {
 		t := time.Now().Add(*in).UTC()
 		exp = &t
 	}
-	tok, err := store.SetExpiry(id, exp)
+	tok, err := setExpiry(store, id, exp)
+	if errors.Is(err, auth.ErrSenderQualificationRequired) {
+		fmt.Fprintf(stderr, "expire: token %s: current bearer requires sender qualification\n", id)
+		return 1
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "expire: %v\n", err)
 		return 1
