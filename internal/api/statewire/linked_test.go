@@ -44,25 +44,36 @@ func TestTheMembershipGoldenIsItsTypes(t *testing.T) {
 	})
 }
 
-// TestEachCategoryIsEnrolledOnlyWhileActive: a membership lists each scope
-// once; a category's consent stamp is there once it was ever activated,
-// never while it is pending; and it is enrolled only while active.
+// TestEachCategoryIsEnrolledOnlyWhileActive: every membership of the
+// goldens lists each scope once; a category's consent stamp is there once it
+// was ever activated, never while it is pending; and it is enrolled only
+// while active.
 func TestEachCategoryIsEnrolledOnlyWhileActive(t *testing.T) {
-	for _, c := range loadCases(t, "membership.json") {
-		var m statewire.Membership
-		if err := json.Unmarshal(c.JSON, &m); err != nil {
-			t.Fatal(err)
-		}
-		var scopes []statewire.Scope
-		for _, e := range m.Categories {
-			scopes = append(scopes, e.Scope)
-			if (e.ConsentedAt == nil) != (e.State == statewire.EnrollmentPending) || (e.Enrolled && e.State != statewire.EnrollmentActive) {
-				t.Errorf("%s: %s is %+v", c.Name, e.Scope, e)
+	checked := 0
+	for _, file := range []string{"membership.json", "operations.json", "publication.json"} {
+		for _, c := range loadCases(t, file) {
+			if c.Type != "Membership" {
+				continue
 			}
+			var m statewire.Membership
+			if err := json.Unmarshal(c.JSON, &m); err != nil {
+				t.Fatal(err)
+			}
+			var scopes []statewire.Scope
+			for _, e := range m.Categories {
+				scopes = append(scopes, e.Scope)
+				if (e.ConsentedAt == nil) != (e.State == statewire.EnrollmentPending) || (e.Enrolled && e.State != statewire.EnrollmentActive) {
+					t.Errorf("%s: %s: %s is %+v", file, c.Name, e.Scope, e)
+				}
+			}
+			if !slices.Equal(scopes, []statewire.Scope{statewire.ScopeFavorites, statewire.ScopePlaylists, statewire.ScopeHistory}) {
+				t.Errorf("%s: %s: scopes %v", file, c.Name, scopes)
+			}
+			checked++
 		}
-		if !slices.Equal(scopes, []statewire.Scope{statewire.ScopeFavorites, statewire.ScopePlaylists, statewire.ScopeHistory}) {
-			t.Errorf("%s: scopes %v", c.Name, scopes)
-		}
+	}
+	if checked != 6 {
+		t.Fatalf("checked %d memberships, want the goldens' 6", checked)
 	}
 }
 
@@ -143,9 +154,9 @@ func TestTheFavoritesGoldenIsItsTypes(t *testing.T) {
 			Albums:          []statewire.FavoriteAlbum{{AlbumKey: spaces, FavoritedAt: t1}, {AlbumKey: field, FavoritedAt: t2}},
 			Tombstones:      before,
 			AlbumTombstones: []statewire.AlbumRemoval{esjaGone}},
-		"a track removed offline": op(op10, homeID, statewire.ScopeFavorites,
+		"a track removed offline": op(op10, homeID, statewire.ScopeFavorites, 5,
 			intentOf(t, trackIntent(statewire.ActionUnfavorite, keyA, evidence(101, t5))), baseRevision(101)),
-		"an album removed offline after it": op(op11, homeID, statewire.ScopeFavorites,
+		"an album removed offline after it": op(op11, homeID, statewire.ScopeFavorites, 5,
 			intentOf(t, albumIntent(statewire.ActionUnfavorite, spaces, evidence(101, t6))), baseRevision(101)),
 		"the track's removal is committed":                      committed(op10, 102, 70),
 		"the album's removal is committed in the same revision": committed(op11, 102, 71),
@@ -154,7 +165,7 @@ func TestTheFavoritesGoldenIsItsTypes(t *testing.T) {
 			Albums:          []statewire.FavoriteAlbum{{AlbumKey: field, FavoritedAt: t2}},
 			Tombstones:      append(slices.Clone(before), removal(keyA, t5, 102, op10)),
 			AlbumTombstones: []statewire.AlbumRemoval{esjaGone, albumRemoval(spaces, t6, 102, op11)}},
-		"a fresh reversal observing the combined revision": op(op12, hostedID, statewire.ScopeFavorites,
+		"a fresh reversal observing the combined revision": op(op12, hostedID, statewire.ScopeFavorites, 5,
 			intentOf(t, trackIntent(statewire.ActionFavorite, keyA, evidence(102, t7))), baseRevision(102)),
 		"the reversal is committed": committed(op12, 103, 72),
 		"the favorites after the reversal": statewire.Favorites{Revision: 103,
@@ -273,15 +284,15 @@ func TestThePlaylistsGoldenIsItsTypes(t *testing.T) {
 		"the summaries": statewire.Playlists{Revision: 27, Playlists: []statewire.PlaylistSummary{night, copyOf}, DeletedIDs: []string{plD}},
 		"a playlist with missing and repeated recordings": statewire.Playlist{PlaylistSummary: night,
 			Slots: []statewire.Slot{slot(s1, keyA), slot(s2, keyX), slot(s3, keyB), slot(s4, keyX)}},
-		"an edit made against both bases": op(op13, homeID, statewire.ScopePlaylists, intentOf(t, playlistIntent(statewire.ActionEditPlaylist,
+		"an edit made against both bases": op(op13, homeID, statewire.ScopePlaylists, 4, intentOf(t, playlistIntent(statewire.ActionEditPlaylist,
 			plP, "", evidence(15, t5), slot(s1, keyL), slot(s3, keyB))), playlistBases(15, 3), slot(s1, keyA), slot(s3, keyB)),
 		"the edit is committed": committed(op13, 16, 80),
-		"an edit that loses to it": op(op14, hostedID, statewire.ScopePlaylists, intentOf(t, playlistIntent(statewire.ActionEditPlaylist,
+		"an edit that loses to it": op(op14, hostedID, statewire.ScopePlaylists, 4, intentOf(t, playlistIntent(statewire.ActionEditPlaylist,
 			plP, "", evidence(14, t4), lost...)), playlistBases(14, 3), lost...),
 		"the losing edit's conflict copy": statewire.Playlist{PlaylistSummary: copyOf, Slots: lost, ConflictOf: plP},
 		"a deleted playlist keeps its slots": statewire.Playlist{PlaylistSummary: statewire.PlaylistSummary{ID: plD, Name: "Late",
 			ContentRevision: 4, LifecycleRevision: 2}, Slots: []statewire.Slot{slot(s5, keyB)}, Deleted: true},
-		"an explicit restore": op(op15, homeID, statewire.ScopePlaylists, intentOf(t, playlistIntent(statewire.ActionRestorePlaylist,
+		"an explicit restore": op(op15, homeID, statewire.ScopePlaylists, 4, intentOf(t, playlistIntent(statewire.ActionRestorePlaylist,
 			plD, "", evidence(27, t6))), statewire.Bases{BaseLifecycleRevision: i64(2)}),
 		"the restore is committed": committed(op15, 3, 81),
 	})

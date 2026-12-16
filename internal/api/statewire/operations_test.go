@@ -4,14 +4,19 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"reflect"
 	"testing"
 
 	"github.com/acoseac/1-bit-bridge/internal/api/statewire"
 )
 
-func op(id, origin string, scope statewire.Scope, intent string, bases statewire.Bases, candidates ...statewire.Slot) statewire.Operation {
-	o := statewire.Operation{OperationID: id, Origin: origin, LinkGeneration: 7, Epoch: epoch, Scope: scope, Intent: intent, Bases: bases}
+// op is an operation made at link generation 7 and, in its scope's
+// category, at generation category.
+func op(id, origin string, scope statewire.Scope, category int64, intent string, bases statewire.Bases,
+	candidates ...statewire.Slot) statewire.Operation {
+	o := statewire.Operation{OperationID: id, Origin: origin, LinkGeneration: 7, CategoryGeneration: category, Epoch: epoch,
+		Scope: scope, Intent: intent, Bases: bases}
 	if candidates != nil {
 		o.Candidates = &statewire.Candidates{Slots: candidates}
 	}
@@ -65,37 +70,74 @@ func intentOf(t *testing.T, in statewire.Intent) string {
 
 // TestTheOperationsGoldenIsItsTypes: operations.json's cases, both ways.
 func TestTheOperationsGoldenIsItsTypes(t *testing.T) {
+	fav := statewire.ScopeFavorites
 	i1 := intentOf(t, trackIntent(statewire.ActionFavorite, keyA, evidence(big1, t1)))
-	o1 := op(op1, hostedID, statewire.ScopeFavorites, i1, baseRevision(big1))
+	o1 := op(op1, hostedID, fav, big1, i1, baseRevision(big1))
 	i6 := intentOf(t, trackIntent(statewire.ActionFavorite, keyB, evidence(big1, t5)))
+	i18 := intentOf(t, trackIntent(statewire.ActionFavorite, keyM, evidence(big4, t6)))
+	o18 := op(op18, hostedID, fav, big1, i18, baseRevision(big4))
 	pending := statewire.Receipt{OperationID: op1, State: statewire.ReceiptPending}
+	pending18 := statewire.Receipt{OperationID: op18, State: statewire.ReceiptPending}
+	gone := []statewire.TrackRemoval{removal(keyA, t3, big3, op4)}
+	albumsGone := []statewire.AlbumRemoval{albumRemoval(spaces, t4, big3, op5)}
+	home := func(favorites statewire.Enrollment) statewire.Membership {
+		return statewire.Membership{LinkID: linkID, MemberID: homeID, Role: statewire.RoleHome, Authority: statewire.AuthorityLinked,
+			Epoch: epoch, TenantIncarnation: tenantID, Generations: generations, Categories: []statewire.Enrollment{favorites,
+				enrollment(statewire.ScopePlaylists, statewire.EnrollmentActive, 4, t2, true),
+				enrollment(statewire.ScopeHistory, statewire.EnrollmentPaused, 6, t3, false)}}
+	}
 	checkGolden(t, "operations.json", map[string]any{
-		"a favorite made against its base":                   o1,
-		"the favorite is pending":                            pending,
-		"a resend while pending":                             o1,
-		"the resend while pending is still pending":          pending,
-		"the favorite is committed":                          committed(op1, big2, 501),
-		"a resend after the answer was lost":                 o1,
-		"the lost answer's resend gets the original receipt": committed(op1, big2, 501),
-		"a playlist created": op(op2, hostedID, statewire.ScopePlaylists, intentOf(t, playlistIntent(statewire.ActionCreatePlaylist,
+		"the link's categories before the favorites are paused": home(enrollment(fav, statewire.EnrollmentActive, big1, t1, true)),
+		"a favorite made against its base":                      o1,
+		"the favorite is pending":                               pending,
+		"a resend while pending":                                o1,
+		"the resend while pending is still pending":             pending,
+		"the favorite is committed":                             committed(op1, big2, 501),
+		"a resend after the answer was lost":                    o1,
+		"the lost answer's resend gets the original receipt":    committed(op1, big2, 501),
+		"a playlist created": op(op2, hostedID, statewire.ScopePlaylists, 4, intentOf(t, playlistIntent(statewire.ActionCreatePlaylist,
 			plP, "Night drive", evidence(26, t2), slot(s1, keyA), slot(s2, keyX))), statewire.Bases{}),
-		"an edit that depends on the creation": op(op3, hostedID, statewire.ScopePlaylists, intentOf(t, playlistIntent(statewire.ActionEditPlaylist,
+		"an edit that depends on the creation": op(op3, hostedID, statewire.ScopePlaylists, 4, intentOf(t, playlistIntent(statewire.ActionEditPlaylist,
 			plP, "", evidence(26, t3, op2), slot(s1, keyA), slot(s2, keyX), slot(s3, keyB), slot(s4, keyX))),
 			playlistBases(1, 1), slot(s1, keyA), slot(s2, keyX), slot(s3, keyB), slot(s4, keyX)),
-		"a track removed": op(op4, hostedID, statewire.ScopeFavorites,
+		"a track removed": op(op4, hostedID, fav, big1,
 			intentOf(t, trackIntent(statewire.ActionUnfavorite, keyA, evidence(big2, t3))), baseRevision(big2)),
-		"an album removed": op(op5, hostedID, statewire.ScopeFavorites,
+		"an album removed": op(op5, hostedID, fav, big1,
 			intentOf(t, albumIntent(statewire.ActionUnfavorite, spaces, evidence(big2, t4))), baseRevision(big2)),
 		"the track's removal is committed":                      committed(op4, big3, 502),
 		"the album's removal is committed in the same revision": committed(op5, big3, 503),
-		"a favorite made against a base that moved":             op(op6, hostedID, statewire.ScopeFavorites, i6, baseRevision(big1)),
+		"a favorite made against a base that moved":             op(op6, hostedID, fav, big1, i6, baseRevision(big1)),
 		"the moved base is stale": statewire.Stale[statewire.Favorites]{Error: "stale",
 			Message: "baseRevision is not the favorites' current revision; merge server and resend",
 			Server: statewire.Favorites{Revision: big3, Tracks: []statewire.FavoriteTrack{}, Albums: []statewire.FavoriteAlbum{},
-				Tombstones:      []statewire.TrackRemoval{{RecordingKey: keyA, Removal: statewire.Removal{RemovedAt: t3, RemovalRevision: i64(big3), Operation: op4}}},
-				AlbumTombstones: []statewire.AlbumRemoval{{AlbumKey: spaces, Removal: statewire.Removal{RemovedAt: t4, RemovalRevision: i64(big3), Operation: op5}}}}},
-		"the resend after the merge": op(op6, hostedID, statewire.ScopeFavorites, i6, baseRevision(big3)),
-		"the resend is accepted":     committed(op6, big4, 504),
+				Tombstones: gone, AlbumTombstones: albumsGone}},
+		"the resend after the merge":       op(op6, hostedID, fav, big1, i6, baseRevision(big3)),
+		"the resend is accepted":           committed(op6, big4, 504),
+		"a favorite sent before the pause": o18,
+		"it is pending":                    pending18,
+		"the favorites are paused":         home(enrollment(fav, statewire.EnrollmentPaused, big2, t1, false)),
+		"the favorites are resumed":        home(enrollment(fav, statewire.EnrollmentActive, big3, t1, true)),
+		"a favorite made offline before the pause": op(op16, hostedID, fav, big1,
+			intentOf(t, trackIntent(statewire.ActionFavorite, keyX, evidence(big4, t7))), baseRevision(big4)),
+		"its category generation is gone": envelope{statewire.CodeStateReset, "the link's state was reset: read membership and start again"},
+		"the favorites are as the last commit left them": statewire.Favorites{Revision: big4,
+			Tracks: []statewire.FavoriteTrack{{RecordingKey: keyB, FavoritedAt: t5}}, Albums: []statewire.FavoriteAlbum{},
+			Tombstones: gone, AlbumTombstones: albumsGone},
+		"the pending favorite resent as it was":                                    o18,
+		"the resend answers its pending receipt":                                   pending18,
+		"the pending favorite resent with its category generation alone changed":   op(op18, hostedID, fav, big3, i18, baseRevision(big4)),
+		"the changed generation does not make it current":                          pending18,
+		"the committed favorite resent as it was":                                  o1,
+		"the resend answers its original receipt":                                  committed(op1, big2, 501),
+		"the committed favorite resent with its category generation alone changed": op(op1, hostedID, fav, big3, i1, baseRevision(big1)),
+		"the changed generation answers the original receipt":                      committed(op1, big2, 501),
+		"the committed favorite's ID with other intent bytes": op(op1, hostedID, fav, big1,
+			intentOf(t, trackIntent(statewire.ActionFavorite, keyB, evidence(big1, t1))), baseRevision(big1)),
+		"other intent bytes conflict before the category is compared": envelope{statewire.CodeOperationIDConflict,
+			"this operationId was sent before with other intent bytes"},
+		"a favorite made after the resume": op(op17, hostedID, fav, big3,
+			intentOf(t, trackIntent(statewire.ActionFavorite, keyX, evidence(big4, 1765800420000000001))), baseRevision(big4)),
+		"it is committed after the last commit": committed(op17, big5, 505),
 	})
 }
 
@@ -127,8 +169,8 @@ func operationCases(t *testing.T) map[string]statewire.Operation {
 func TestEveryIntentIsOneJSONObjectItsOriginEncoded(t *testing.T) {
 	const alt = "errors.json: its ID resent with equivalent but other intent bytes"
 	ops := operationCases(t)
-	if len(ops) != 17 {
-		t.Fatalf("%d operations, want the goldens' 17", len(ops))
+	if len(ops) != 25 {
+		t.Fatalf("%d operations, want the goldens' 25", len(ops))
 	}
 	decoded := map[string]statewire.Intent{}
 	for name, o := range ops {
@@ -174,18 +216,20 @@ func TestEveryIntentIsOneJSONObjectItsOriginEncoded(t *testing.T) {
 
 // TestAnOperationKeepsItsIntentBytesAndItsReceipt runs operations.json
 // through the rules PROTOCOL.md states: an operation ID names one intent,
-// byte for byte, on every resend; a resend after a stale answer carries
-// the returned document's revision as its base; an operation depends only
-// on operations sent before it; a receipt never goes back from committed
-// and, once committed, is the original on every resend; and the
-// committed sequences rise, two removals coalesced into one revision
+// byte for byte, on every resend, and other bytes under it are refused,
+// operation_id_conflict, changing nothing; a resend after a stale answer
+// carries the returned document's revision as its base; an operation
+// depends only on operations sent before it; a receipt never goes back
+// from committed and, once committed, is the original on every resend; and
+// the committed sequences rise, two removals coalesced into one revision
 // keeping a sequence each.
 func TestAnOperationKeepsItsIntentBytesAndItsReceipt(t *testing.T) {
 	intents := map[string]string{}
 	receipts := map[string]statewire.Receipt{}
 	var staleRevision *int64
 	var lastSequence int64
-	for _, c := range loadCases(t, "operations.json") {
+	cases := loadCases(t, "operations.json")
+	for i, c := range cases {
 		switch c.Type {
 		case "Operation":
 			var o statewire.Operation
@@ -193,7 +237,12 @@ func TestAnOperationKeepsItsIntentBytesAndItsReceipt(t *testing.T) {
 				t.Fatal(err)
 			}
 			if prior, ok := intents[o.OperationID]; ok && prior != o.Intent {
-				t.Errorf("%s: resent with other intent bytes", c.Name)
+				var env envelope
+				if i+1 == len(cases) || json.Unmarshal(cases[i+1].JSON, &env) != nil || cases[i+1].Status != 409 ||
+					env.Error != statewire.CodeOperationIDConflict {
+					t.Errorf("%s: resent with other intent bytes and not refused as a conflict", c.Name)
+				}
+				continue
 			}
 			raw, _ := base64.RawURLEncoding.DecodeString(o.Intent)
 			var in statewire.Intent
@@ -238,7 +287,149 @@ func TestAnOperationKeepsItsIntentBytesAndItsReceipt(t *testing.T) {
 			receipts[r.OperationID] = r
 		}
 	}
-	if len(intents) != 6 || lastSequence != 504 {
-		t.Errorf("%d operations and a last sequence of %d, want the golden's 6 and 504", len(intents), lastSequence)
+	if len(intents) != 9 || lastSequence != 505 {
+		t.Errorf("%d operations and a last sequence of %d, want the golden's 9 and 505", len(intents), lastSequence)
+	}
+}
+
+// TestAnOperationIsCheckedByItsIDBeforeItsCategory runs operations.json
+// through the order PROTOCOL.md states once the caller is authorized. The
+// operationId comes first, within the link's generation: other intent bytes
+// under an ID already sent are 409 operation_id_conflict, and the same
+// bytes under an ID whose receipt is kept answer that receipt alone,
+// pending or committed, whatever category generation the resend names,
+// which neither binds it again nor makes it current. Then an operation
+// whose category generation is not its scope's current one is 410
+// state_reset before anything changes: no receipt names it, the document
+// is as the last commit left it, and the next commit is the one after that
+// commit. Only then the ordinary rules. A membership read moves the scopes'
+// generations; and two operations that differ in their category generation
+// alone, their ID and intent aside, decode, as the declared type reads
+// them, to two values.
+func TestAnOperationIsCheckedByItsIDBeforeItsCategory(t *testing.T) {
+	cases := loadCases(t, "operations.json")
+	byName := map[string]statewire.Operation{}
+	for _, c := range cases {
+		if c.Type == "Operation" {
+			var o statewire.Operation
+			if err := json.Unmarshal(c.JSON, &o); err != nil {
+				t.Fatal(err)
+			}
+			byName[c.Name] = o
+		}
+	}
+	for _, pair := range [][2]string{
+		{"the pending favorite resent as it was", "the pending favorite resent with its category generation alone changed"},
+		{"a favorite made offline before the pause", "a favorite made after the resume"},
+	} {
+		a, b := byName[pair[0]], byName[pair[1]]
+		a.OperationID, a.Intent, b.OperationID, b.Intent = "", "", "", ""
+		if reflect.DeepEqual(a, b) {
+			t.Errorf("%q and %q decode alike but for their ID and intent: the declared operation cannot tell their category generations apart",
+				pair[0], pair[1])
+		}
+	}
+
+	scopes := map[statewire.Scope]int64{}
+	intents := map[string]string{}
+	ops := map[string]statewire.Operation{}
+	receipts := map[string]statewire.Receipt{}
+	var doc *statewire.Favorites
+	var lastSequence int64
+	afterReset := false
+	ruled := map[string]int{}
+	for i, c := range cases {
+		switch c.Type {
+		case "Membership":
+			var m statewire.Membership
+			if err := json.Unmarshal(c.JSON, &m); err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range m.Categories {
+				scopes[e.Scope] = e.Generation
+			}
+		case "Stale[Favorites]":
+			var s statewire.Stale[statewire.Favorites]
+			if err := json.Unmarshal(c.JSON, &s); err != nil {
+				t.Fatal(err)
+			}
+			doc = &s.Server
+		case "Favorites":
+			var got statewire.Favorites
+			if err := json.Unmarshal(c.JSON, &got); err != nil {
+				t.Fatal(err)
+			}
+			if doc == nil || !reflect.DeepEqual(sortedFavorites(got), sortedFavorites(*doc)) {
+				t.Errorf("%s: read %+v, the commits made %+v", c.Name, got, doc)
+			}
+		case "Receipt":
+			var r statewire.Receipt
+			if err := json.Unmarshal(c.JSON, &r); err != nil {
+				t.Fatal(err)
+			}
+			if prior, kept := receipts[r.OperationID]; r.State == statewire.ReceiptCommitted && (!kept || prior.State != r.State) {
+				if afterReset && doc != nil && (*r.Revision != doc.Revision+1 || *r.Sequence != lastSequence+1) {
+					t.Errorf("%s: the first commit after the reset is at %d, %d; the last commit left %d, %d",
+						c.Name, *r.Revision, *r.Sequence, doc.Revision, lastSequence)
+				}
+				if o := ops[r.OperationID]; doc != nil && o.Scope == statewire.ScopeFavorites {
+					next := applyFavorite(t, *doc, o, r)
+					doc = &next
+				}
+				lastSequence, afterReset = *r.Sequence, false
+			}
+			receipts[r.OperationID] = r
+		case "Operation":
+			var o statewire.Operation
+			if err := json.Unmarshal(c.JSON, &o); err != nil {
+				t.Fatal(err)
+			}
+			prior, sent := intents[o.OperationID]
+			receipt, kept := receipts[o.OperationID]
+			var next goldenCase
+			if i+1 < len(cases) {
+				next = cases[i+1]
+			}
+			var answer envelope
+			_ = json.Unmarshal(next.JSON, &answer)
+			var rule string
+			switch {
+			case sent && prior != o.Intent:
+				rule = "conflict"
+				if next.Status != 409 || answer.Error != statewire.CodeOperationIDConflict {
+					t.Errorf("%s: answered %d %s, the rule refuses it %s", c.Name, next.Status, next.JSON, statewire.CodeOperationIDConflict)
+				}
+			case sent && kept:
+				rule = "receipt"
+				var got statewire.Receipt
+				if json.Unmarshal(next.JSON, &got) != nil || next.Type != "Receipt" || !reflect.DeepEqual(got, receipt) {
+					t.Errorf("%s: answered %s %s, the rule answers its kept receipt %+v", c.Name, next.Type, next.JSON, receipt)
+				}
+			case o.CategoryGeneration != scopes[o.Scope]:
+				rule = "reset"
+				afterReset = true
+				if next.Status != 410 || answer.Error != statewire.CodeStateReset {
+					t.Errorf("%s: answered %d %s, the rule refuses it %s", c.Name, next.Status, next.JSON, statewire.CodeStateReset)
+				}
+			default:
+				rule = "ordinary"
+				if next.Type == "envelope" {
+					current := doc != nil && o.Bases.BaseRevision != nil && *o.Bases.BaseRevision == doc.Revision
+					t.Errorf("%s: the rule takes it by the ordinary rules (its base the document's revision: %v), the golden answers %d %s",
+						c.Name, current, next.Status, answer.Error)
+				}
+				intents[o.OperationID], ops[o.OperationID] = o.Intent, o
+			}
+			ruled[rule]++
+		}
+	}
+	for _, c := range cases {
+		var r statewire.Receipt
+		if c.Type == "Receipt" && json.Unmarshal(c.JSON, &r) == nil && r.OperationID == op16 {
+			t.Errorf("%s: a receipt names the operation the reset refused", c.Name)
+		}
+	}
+	if want := map[string]int{"conflict": 1, "receipt": 6, "reset": 1, "ordinary": 9}; !maps.Equal(ruled, want) {
+		t.Errorf("the rule decided %v, want operations.json's %v", ruled, want)
 	}
 }

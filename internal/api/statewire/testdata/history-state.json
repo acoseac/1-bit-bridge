@@ -21,29 +21,90 @@
      "json": {"events": [
        {"sequence": 17, "historyEventId": "c35b7d9f-1e2a-4b3c-8d4e-5f6a7b8c9d0e", "recordingKey": "3d5f7b9c-1e3a-4c5d-af7b-9c1e3a5d7f9b", "startedAt": 1765700000000000001, "durationUsed": 3.5}],
       "highWater": 9007199254740994, "exhausted": true}},
-    {"name": "a sender's upload is queued for sharing", "type": "BatchAnswer", "status": 202,
+    {"name": "a sender's upload is queued for sharing", "type": "BatchAnswer", "status": 202, "sender": "A",
      "json": {"accepted": 1, "dropped": 0, "results": [
        {"index": 0, "historyEventId": "e57d9f1b-3a4c-4d5e-af60-7b8c9d0e1f2a", "outcome": "queued"}]}},
-    {"name": "its next sync shows it pending", "type": "ChangesPage", "status": 200,
+    {"name": "the sender's first page shows it pending", "type": "SenderStatus", "status": 200, "sender": "A", "query": "cursor=",
+     "json": {"status": "qualified", "supported": ["favorites", "playlists", "history"], "routingGeneration": 9007199254740995,
+              "choices": {"favorites": false, "playlists": false, "history": true},
+              "dispositions": {"changes": [
+                {"sequence": 9007199254740993, "kind": "disposition", "historyEventId": "e57d9f1b-3a4c-4d5e-af60-7b8c9d0e1f2a", "disposition": "pending"}],
+               "highWater": 9007199254740993, "nextCursor": "pX0Jq3nV8sTz2LmWc4RkBg", "exhausted": true}}},
+    {"name": "its linked sync shows it pending while its device is enrolled", "type": "ChangesPage", "status": 200, "sender": "A",
      "json": {"changes": [
        {"sequence": 41, "kind": "disposition", "historyEventId": "e57d9f1b-3a4c-4d5e-af60-7b8c9d0e1f2a", "disposition": "pending"}],
       "highWater": 41, "nextCursor": "Yy00MQ", "exhausted": true}},
+    {"name": "a second sender's upload is queued for sharing", "type": "BatchAnswer", "status": 202, "sender": "B",
+     "json": {"accepted": 1, "dropped": 0, "results": [
+       {"index": 0, "historyEventId": "f68e0a2c-4b5d-4e6f-b071-8c9d0e1f2a3b", "outcome": "queued"}]}},
+    {"name": "the second sender's first page holds its own event alone", "type": "SenderStatus", "status": 200, "sender": "B", "query": "cursor=",
+     "json": {"status": "qualified", "supported": ["favorites", "playlists", "history"], "routingGeneration": 9007199254740995,
+              "choices": {"favorites": true, "playlists": false, "history": true},
+              "dispositions": {"changes": [
+                {"sequence": 1, "kind": "disposition", "historyEventId": "f68e0a2c-4b5d-4e6f-b071-8c9d0e1f2a3b", "disposition": "pending"}],
+               "highWater": 1, "nextCursor": "mF5gK9aU3iOz7WjDy1SbLq", "exhausted": true}}},
     {"name": "its delivery", "type": "StateHistoryBatch",
      "json": {"epoch": "5c0d8e2a91f34b6a8d7e0c1f2a3b4c5d", "linkGeneration": 7, "categoryGeneration": 6, "historyGeneration": 3, "events": [
        {"historyEventId": "e57d9f1b-3a4c-4d5e-af60-7b8c9d0e1f2a", "recordingKey": "2c4e6a8b-0d2f-4b4c-9e6a-8b0d2f4c6e8a", "startedAt": 1765800400000000001, "durationUsed": 42.5}]}},
     {"name": "the delivery is held, which clears it", "type": "BatchAnswer", "status": 202,
      "json": {"accepted": 1, "dropped": 0, "results": [
        {"index": 0, "historyEventId": "e57d9f1b-3a4c-4d5e-af60-7b8c9d0e1f2a", "outcome": "queued"}]}},
+    {"name": "a first page once the delivery cleared still shows it pending", "type": "SenderStatus", "status": 200, "sender": "A", "query": "cursor=",
+     "json": {"status": "qualified", "supported": ["favorites", "playlists", "history"], "routingGeneration": 9007199254740995,
+              "choices": {"favorites": false, "playlists": false, "history": true},
+              "dispositions": {"changes": [
+                {"sequence": 9007199254740993, "kind": "disposition", "historyEventId": "e57d9f1b-3a4c-4d5e-af60-7b8c9d0e1f2a", "disposition": "pending"}],
+               "highWater": 9007199254740993, "nextCursor": "pX0Jq3nV8sTz2LmWc4RkBg", "exhausted": true}}},
+    {"name": "a confirmation made under the favorites' old generation", "type": "PublicationRequest",
+     "json": {"tenantIncarnation": "c4e6a8b0-d2f4-4a6c-b8e0-f2a4c6e8a0b2", "grant": "e7a9c1e3-f5b7-4d9f-8a1c-3e5a7c9e1b3d",
+              "generations": {"link": 7, "history": 3, "mapping": 9, "routing": 9007199254740995},
+              "categoryGenerations": {"favorites": 9007199254740993, "playlists": 4, "history": 6},
+              "publishedHead": 40, "head": 41}},
     {"name": "its sharing is refused on a generation mismatch", "type": "PublicationRefusal", "answer": true,
      "json": {"error": "generation_changed", "publishedHead": 40}},
-    {"name": "the next authorized sync past the prior cursor", "type": "ChangesPage", "status": 200,
-     "json": {"changes": [
-       {"sequence": 55, "kind": "disposition", "historyEventId": "4bf2a3b4-c5d6-4e7f-a608-a2b3c4d5e6f7", "disposition": "published"},
-       {"sequence": 57, "kind": "disposition", "historyEventId": "e57d9f1b-3a4c-4d5e-af60-7b8c9d0e1f2a", "disposition": "ordinary_only", "reason": "sharing_generation_mismatch"}],
-      "highWater": 57, "nextCursor": "Yy01Nw", "exhausted": true}},
-    {"name": "an erasure is a reset entry alone", "type": "ChangesPage", "status": 200,
-     "json": {"changes": [
-       {"sequence": 58, "kind": "reset"}],
-      "highWater": 58, "nextCursor": "Yy01OA", "exhausted": true}}
+    {"name": "the refusal alone leaves the event pending", "type": "SenderStatus", "status": 200, "sender": "A", "query": "cursor=pX0Jq3nV8sTz2LmWc4RkBg",
+     "json": {"status": "qualified", "supported": ["favorites", "playlists", "history"], "routingGeneration": 9007199254740995,
+              "choices": {"favorites": false, "playlists": false, "history": true},
+              "dispositions": {"changes": [], "highWater": 9007199254740993, "nextCursor": "pX0Jq3nV8sTz2LmWc4RkBg", "exhausted": true}}},
+    {"name": "the next authorized sync past the prior cursor", "type": "SenderStatus", "status": 200, "sender": "A", "query": "cursor=pX0Jq3nV8sTz2LmWc4RkBg",
+     "json": {"status": "qualified", "supported": ["favorites", "playlists", "history"], "routingGeneration": 9007199254740995,
+              "choices": {"favorites": false, "playlists": false, "history": true},
+              "dispositions": {"changes": [
+                {"sequence": 9007199254740994, "kind": "disposition", "historyEventId": "e57d9f1b-3a4c-4d5e-af60-7b8c9d0e1f2a", "disposition": "ordinary_only", "reason": "sharing_generation_mismatch"}],
+               "highWater": 9007199254740994, "nextCursor": "hT7yQe1VbN5uKx9oZr3MfA", "exhausted": true}}},
+    {"name": "its cursor reads an empty sync", "type": "SenderStatus", "status": 200, "sender": "A", "query": "cursor=hT7yQe1VbN5uKx9oZr3MfA",
+     "json": {"status": "qualified", "supported": ["favorites", "playlists", "history"], "routingGeneration": 9007199254740995,
+              "choices": {"favorites": false, "playlists": false, "history": true},
+              "dispositions": {"changes": [], "highWater": 9007199254740994, "nextCursor": "hT7yQe1VbN5uKx9oZr3MfA", "exhausted": true}}},
+    {"name": "the second sender reads on to its event's publication", "type": "SenderStatus", "status": 200, "sender": "B", "query": "cursor=mF5gK9aU3iOz7WjDy1SbLq",
+     "json": {"status": "qualified", "supported": ["favorites", "playlists", "history"], "routingGeneration": 9007199254740995,
+              "choices": {"favorites": true, "playlists": false, "history": true},
+              "dispositions": {"changes": [
+                {"sequence": 2, "kind": "disposition", "historyEventId": "f68e0a2c-4b5d-4e6f-b071-8c9d0e1f2a3b", "disposition": "published"}],
+               "highWater": 2, "nextCursor": "qN8vE2xH6rCk0YtGp4JaWd", "exhausted": true}}},
+    {"name": "an erasure is a reset entry alone", "type": "SenderStatus", "status": 200, "sender": "A", "query": "cursor=hT7yQe1VbN5uKx9oZr3MfA",
+     "json": {"status": "qualified", "supported": ["favorites", "playlists", "history"], "routingGeneration": 9007199254740995,
+              "choices": {"favorites": false, "playlists": false, "history": true},
+              "dispositions": {"changes": [
+                {"sequence": 9007199254740995, "kind": "reset"}],
+               "highWater": 9007199254740995, "nextCursor": "wL2cR8dJ0tYs6PqXnE4vHk", "exhausted": true}}},
+    {"name": "a cursor past the reset reads no erased entry", "type": "SenderStatus", "status": 200, "sender": "A", "query": "cursor=wL2cR8dJ0tYs6PqXnE4vHk",
+     "json": {"status": "qualified", "supported": ["favorites", "playlists", "history"], "routingGeneration": 9007199254740995,
+              "choices": {"favorites": false, "playlists": false, "history": true},
+              "dispositions": {"changes": [], "highWater": 9007199254740995, "nextCursor": "wL2cR8dJ0tYs6PqXnE4vHk", "exhausted": true}}},
+    {"name": "a first page after the erasure holds the reset alone", "type": "SenderStatus", "status": 200, "sender": "A", "query": "cursor=",
+     "json": {"status": "qualified", "supported": ["favorites", "playlists", "history"], "routingGeneration": 9007199254740995,
+              "choices": {"favorites": false, "playlists": false, "history": true},
+              "dispositions": {"changes": [
+                {"sequence": 9007199254740995, "kind": "reset"}],
+               "highWater": 9007199254740995, "nextCursor": "wL2cR8dJ0tYs6PqXnE4vHk", "exhausted": true}}},
+    {"name": "a plain read carries no page", "type": "SenderStatus", "status": 200, "sender": "A",
+     "json": {"status": "qualified", "supported": ["favorites", "playlists", "history"], "routingGeneration": 9007199254740995,
+              "choices": {"favorites": false, "playlists": false, "history": true}}},
+    {"name": "a replacement bearer on the sender's device reads a page of its own", "type": "SenderStatus", "status": 200, "sender": "R", "query": "cursor=",
+     "json": {"status": "pending", "supported": ["favorites", "playlists", "history"], "routingGeneration": 9007199254740995,
+              "dispositions": {"changes": [], "highWater": 0, "nextCursor": "zD3sM7fB1uLq5XiAo9KcTe", "exhausted": true}}},
+    {"name": "another sender's cursor is refused", "type": "envelope", "status": 403, "sender": "B", "query": "cursor=pX0Jq3nV8sTz2LmWc4RkBg",
+     "json": {"error": "forbidden", "message": "this cursor was not issued to this sender"}}
   ]
 }

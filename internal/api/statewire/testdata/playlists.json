@@ -16,7 +16,7 @@
                 {"slotId": "d4e5f6a7-b8c9-4d0e-bf1a-3b4c5d6e7f80", "recordingKey": "3d5f7b9c-1e3a-4c5d-af7b-9c1e3a5d7f9b"}],
               "deleted": false}},
     {"name": "an edit made against both bases", "type": "Operation",
-     "json": {"operationId": "bd8e9fa0-c1d2-4e3f-9041-5263748596a7", "origin": "6a8c0e2f-4b6d-48f1-93a5-c7e9f1b3d5a7", "linkGeneration": 7, "epoch": "5c0d8e2a91f34b6a8d7e0c1f2a3b4c5d", "scope": "playlists",
+     "json": {"operationId": "bd8e9fa0-c1d2-4e3f-9041-5263748596a7", "origin": "6a8c0e2f-4b6d-48f1-93a5-c7e9f1b3d5a7", "linkGeneration": 7, "categoryGeneration": 4, "epoch": "5c0d8e2a91f34b6a8d7e0c1f2a3b4c5d", "scope": "playlists",
               "intent": "eyJhY3Rpb24iOiJlZGl0X3BsYXlsaXN0Iiwia2V5cyI6eyJwbGF5bGlzdElkIjoiMGY4ZmFkNWItZDljYi00NjlmLWExNjUtNzA4Njc3Mjg5NTBlIiwic2xvdHMiOlt7InNsb3RJZCI6ImExYjJjM2Q0LWU1ZjYtNGE3Yi04YzlkLTBlMWYyYTNiNGM1ZCIsInJlY29yZGluZ0tleSI6IjVmN2I5ZDFlLTNhNWMtNGU3Zi04MWQ5LTFlM2E1YzdmOWIxZCJ9LHsic2xvdElkIjoiYzNkNGU1ZjYtYTdiOC00YzlkLWFlMGYtMmEzYjRjNWQ2ZTdmIiwicmVjb3JkaW5nS2V5IjoiMmM0ZTZhOGItMGQyZi00YjRjLTllNmEtOGIwZDJmNGM2ZThhIn1dfSwiZXZpZGVuY2UiOnsicmV2aXNpb24iOjE1LCJhY3RlZEF0IjoxNzY1ODAwMjQwMDAwMDAwMDAxfX0",
               "bases": {"baseContentRevision": 15, "baseLifecycleRevision": 3},
               "candidates": {"slots": [
@@ -25,7 +25,7 @@
     {"name": "the edit is committed", "type": "Receipt", "status": 200,
      "json": {"operationId": "bd8e9fa0-c1d2-4e3f-9041-5263748596a7", "state": "committed", "revision": 16, "sequence": 80}},
     {"name": "an edit that loses to it", "type": "Operation",
-     "json": {"operationId": "ac7d8e9f-b0c1-4d2e-8f30-415263748596", "origin": "9d1f3b5a-7c9e-4b2d-86f8-0a2c4e6a8b9d", "linkGeneration": 7, "epoch": "5c0d8e2a91f34b6a8d7e0c1f2a3b4c5d", "scope": "playlists",
+     "json": {"operationId": "ac7d8e9f-b0c1-4d2e-8f30-415263748596", "origin": "9d1f3b5a-7c9e-4b2d-86f8-0a2c4e6a8b9d", "linkGeneration": 7, "categoryGeneration": 4, "epoch": "5c0d8e2a91f34b6a8d7e0c1f2a3b4c5d", "scope": "playlists",
               "intent": "eyJhY3Rpb24iOiJlZGl0X3BsYXlsaXN0Iiwia2V5cyI6eyJwbGF5bGlzdElkIjoiMGY4ZmFkNWItZDljYi00NjlmLWExNjUtNzA4Njc3Mjg5NTBlIiwic2xvdHMiOlt7InNsb3RJZCI6ImExYjJjM2Q0LWU1ZjYtNGE3Yi04YzlkLTBlMWYyYTNiNGM1ZCIsInJlY29yZGluZ0tleSI6IjFiM2Q1ZjdhLTljMWUtNGEzYi04ZDVmLTdhOWMxZTNiNWQ3ZiJ9LHsic2xvdElkIjoiYjJjM2Q0ZTUtZjZhNy00YjhjLTlkMGUtMWYyYTNiNGM1ZDZlIiwicmVjb3JkaW5nS2V5IjoiM2Q1ZjdiOWMtMWUzYS00YzVkLWFmN2ItOWMxZTNhNWQ3ZjliIn0seyJzbG90SWQiOiJjM2Q0ZTVmNi1hN2I4LTRjOWQtYWUwZi0yYTNiNGM1ZDZlN2YiLCJyZWNvcmRpbmdLZXkiOiIyYzRlNmE4Yi0wZDJmLTRiNGMtOWU2YS04YjBkMmY0YzZlOGEifV19LCJldmlkZW5jZSI6eyJyZXZpc2lvbiI6MTQsImFjdGVkQXQiOjE3NjU4MDAxODAwMDAwMDAwMDF9fQ",
               "bases": {"baseContentRevision": 14, "baseLifecycleRevision": 3},
               "candidates": {"slots": [
@@ -45,7 +45,7 @@
                 {"slotId": "5e6f7a8b-9c0d-4e1f-b2a3-c4d5e6f7a8b9", "recordingKey": "2c4e6a8b-0d2f-4b4c-9e6a-8b0d2f4c6e8a"}],
               "deleted": true}},
     {"name": "an explicit restore", "type": "Operation",
-     "json": {"operationId": "ce9fa0b1-d2e3-4f40-a152-63748596a7b8", "origin": "6a8c0e2f-4b6d-48f1-93a5-c7e9f1b3d5a7", "linkGeneration": 7, "epoch": "5c0d8e2a91f34b6a8d7e0c1f2a3b4c5d", "scope": "playlists",
+     "json": {"operationId": "ce9fa0b1-d2e3-4f40-a152-63748596a7b8", "origin": "6a8c0e2f-4b6d-48f1-93a5-c7e9f1b3d5a7", "linkGeneration": 7, "categoryGeneration": 4, "epoch": "5c0d8e2a91f34b6a8d7e0c1f2a3b4c5d", "scope": "playlists",
               "intent": "eyJhY3Rpb24iOiJyZXN0b3JlX3BsYXlsaXN0Iiwia2V5cyI6eyJwbGF5bGlzdElkIjoiYjIwOTFhMmItM2M0ZC00NWU2LTlkN2YtMTkyYTNiNGM1ZDZlIn0sImV2aWRlbmNlIjp7InJldmlzaW9uIjoyNywiYWN0ZWRBdCI6MTc2NTgwMDMwMDAwMDAwMDAwMX19",
               "bases": {"baseLifecycleRevision": 2}}},
     {"name": "the restore is committed", "type": "Receipt", "status": 200,

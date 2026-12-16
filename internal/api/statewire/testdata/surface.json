@@ -28,7 +28,7 @@
     {"method": "GET", "path": "/api/linked/mappings", "authority": "console"},
     {"method": "POST", "path": "/api/linked/operations", "authority": "console"},
     {"method": "POST", "path": "/v1/state/history/batch", "authority": "state"},
-    {"method": "GET", "path": "/v1/backup/sender", "authority": "ordinary", "headers": ["X-Client-Version"]},
+    {"method": "GET", "path": "/v1/backup/sender", "query": "cursor", "authority": "ordinary", "headers": ["X-Client-Version"]},
     {"method": "POST", "path": "/v1/backup/sender", "authority": "ordinary", "headers": ["X-Client-Version"]},
     {"method": "POST", "path": "/v1/history/identified-batch", "authority": "ordinary", "headers": ["X-Backup-Routing-Generation"]}
   ],

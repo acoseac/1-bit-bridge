@@ -2,14 +2,25 @@ package statewire
 
 // PublicationRequest is internal, the hosted bridge's confirmation that it
 // published a link's changes from PublishedHead to Head under its grant,
-// the tenant's incarnation and the generations it holds. No route carries
-// it: its contract is this type and its golden.
+// the tenant's incarnation, the generations it holds and each category's.
+// No route carries it: its contract is this type and its golden.
 type PublicationRequest struct {
-	TenantIncarnation string      `json:"tenantIncarnation"`
-	Grant             string      `json:"grant"`
-	Generations       Generations `json:"generations"`
-	PublishedHead     int64       `json:"publishedHead"`
-	Head              int64       `json:"head"`
+	TenantIncarnation   string              `json:"tenantIncarnation"`
+	Grant               string              `json:"grant"`
+	Generations         Generations         `json:"generations"`
+	CategoryGenerations CategoryGenerations `json:"categoryGenerations"`
+	PublishedHead       int64               `json:"publishedHead"`
+	Head                int64               `json:"head"`
+}
+
+// CategoryGenerations are internal: the generation each category of the
+// link had when a confirmation was made, a confirmation under one that is
+// no longer its category's refused generation_changed, its head unmoved.
+// Generations.History stays the history's clear generation.
+type CategoryGenerations struct {
+	Favorites int64 `json:"favorites"`
+	Playlists int64 `json:"playlists"`
+	History   int64 `json:"history"`
 }
 
 // PublicationResend is an identical resend of the last confirmation, which

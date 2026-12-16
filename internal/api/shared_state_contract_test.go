@@ -267,7 +267,8 @@ func TestTheSharedStateSectionListsTheReservedRoutes(t *testing.T) {
 // order: the generic stale answer once for each document it carries.
 var sharedStateShapes = []reflect.Type{
 	reflect.TypeFor[statewire.SenderStatus](), reflect.TypeFor[statewire.SenderChoices](),
-	reflect.TypeFor[statewire.SenderChoice](), reflect.TypeFor[statewire.OutputTarget](),
+	reflect.TypeFor[statewire.SenderChoice](), reflect.TypeFor[statewire.DispositionChange](),
+	reflect.TypeFor[statewire.DispositionPage](), reflect.TypeFor[statewire.OutputTarget](),
 	reflect.TypeFor[statewire.IdentifiedEvent](), reflect.TypeFor[statewire.IdentifiedBatch](),
 	reflect.TypeFor[statewire.EventResult](), reflect.TypeFor[statewire.BatchAnswer](),
 	reflect.TypeFor[statewire.SharedEvent](), reflect.TypeFor[statewire.StateHistoryBatch](),
@@ -291,7 +292,8 @@ var sharedStateShapes = []reflect.Type{
 
 // statewireInternal are the exported types of statewire that are no wire
 // shape of a route: the internal confirmation's, and Route itself.
-var statewireInternal = []string{"PublicationAck", "PublicationRefusal", "PublicationRequest", "PublicationResend", "Route"}
+var statewireInternal = []string{"CategoryGenerations", "PublicationAck", "PublicationRefusal", "PublicationRequest",
+	"PublicationResend", "Route"}
 
 // sharedStateIDKeys are the keys whose strings, or whose lists' strings,
 // are lowercase UUIDs, as the goldens hold them (statewire's checkRaw), the
@@ -567,8 +569,8 @@ func specSize(n int) string {
 // capability keys, authorities, outcomes, words and limits are statewire's
 // constants; it names every string constant of statewire in backticks, the
 // internal confirmation's refusals aside, which PROTOCOL.md never names, nor
-// the confirmation's types or its publishedHead; and one sentence of the
-// section says where the confirmation's contract is.
+// the confirmation's types, its publishedHead or its category generations;
+// and one sentence of the section says where the confirmation's contract is.
 func TestTheSharedStateSectionStatesItsWordsAndLimits(t *testing.T) {
 	surface := readStatewireSurface(t)
 	spec, lines := sharedStateSpec(t)
@@ -602,11 +604,12 @@ func TestTheSharedStateSectionStatesItsWordsAndLimits(t *testing.T) {
 		"`Membership.authority`": slices.DeleteFunc(surface.wordsOf("Authority"), func(w string) bool { return w == statewire.AuthorityOrdinary }),
 		"`Enrollment.state`":     surface.wordsOf("Enrollment"),
 		"`Mapping.state`":        surface.wordsOf("Mapping"),
-		"`EventResult.reason` and `Change.reason`": surface.wordsOf("Reason"),
-		"`Intent.action`":                          surface.wordsOf("Action"),
-		"`Receipt.state`":                          surface.wordsOf("Receipt"),
-		"`Change.kind`":                            surface.wordsOf("Kind"),
-		"`Change.disposition`":                     surface.wordsOf("Disposition"),
+		"`EventResult.reason`, `Change.reason` and `DispositionChange.reason`": surface.wordsOf("Reason"),
+		"`Intent.action`":          surface.wordsOf("Action"),
+		"`Receipt.state`":          surface.wordsOf("Receipt"),
+		"`Change.kind`":            surface.wordsOf("Kind"),
+		"`DispositionChange.kind`": {statewire.KindDisposition, statewire.KindReset},
+		"`Change.disposition` and `DispositionChange.disposition`": surface.wordsOf("Disposition"),
 	}
 	if !maps.EqualFunc(words, want, slices.Equal[[]string]) {
 		t.Errorf("the words table:\n got %q\nwant %q", words, want)
@@ -639,7 +642,7 @@ func TestTheSharedStateSectionStatesItsWordsAndLimits(t *testing.T) {
 		}
 	}
 	for _, w := range append(surface.wordsOf("Refusal"), "publishedHead", "PublicationRequest", "PublicationResend",
-		"PublicationAck", "PublicationRefusal") {
+		"PublicationAck", "PublicationRefusal", "categoryGenerations", "CategoryGenerations") {
 		if strings.Contains(spec, w) {
 			t.Errorf("PROTOCOL.md names %s, which is the internal confirmation's alone", w)
 		}
@@ -756,13 +759,16 @@ func TestTheSharedStateErrorsAreReservedRows(t *testing.T) {
 // level, and no bold lead-in's bold words, the forms the routed-endpoint
 // guards read as a live contract, name a route the contract reserves or a
 // tenant route it depends on; the literal routes the inactivity test drives
-// are the contract's /v1 routes; each protected write is registered exactly
-// where the contract does not reserve it; and neither view of /v1/health
-// advertises a key the contract reserves.
+// are the contract's /v1 routes, the sender's read, the one ordinary route
+// that takes a query, with it and without it, since its query is optional;
+// each protected write is registered exactly where the contract does not
+// reserve it; and neither view of /v1/health advertises a key the contract
+// reserves.
 func TestNoReservedRouteIsALiveContract(t *testing.T) {
 	reserved := []string{"`POST /v1/me/tenant/state-links"}
 	isReserved := map[string]bool{}
 	var contract []string
+	optional := 0
 	for _, r := range statewire.Routes() {
 		reserved = append(reserved, "`"+r.Method+" "+r.Path)
 		isReserved[r.Method+" "+r.Path] = true
@@ -772,6 +778,13 @@ func TestNoReservedRouteIsALiveContract(t *testing.T) {
 			}
 			contract = append(contract, r.Method+" "+p)
 		}
+		if r.Authority == statewire.AuthorityOrdinary && r.Query != "" {
+			contract = append(contract, r.Method+" "+r.Path)
+			optional++
+		}
+	}
+	if optional != 1 {
+		t.Errorf("%d ordinary routes take a query, want the sender's read alone", optional)
 	}
 	for i, line := range strings.Split(readProtocolSpec(t), "\n") {
 		lead := ""

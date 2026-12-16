@@ -105,8 +105,9 @@ type Route struct {
 
 // Routes are the reserved routes in PROTOCOL.md's order: the eight reads
 // and the operations write under each of /v1/state/, /v1/linked/ and
-// /api/linked/, the hosted state's history batch, the sender's two routes
-// and the identified history upload. Each call returns a list of its own.
+// /api/linked/, the hosted state's history batch, the sender's two routes,
+// its read taking an optional cursor for its page of dispositions, and the
+// identified history upload. Each call returns a list of its own.
 func Routes() []Route {
 	var out []Route
 	for _, p := range []struct{ prefix, authority string }{
@@ -123,7 +124,8 @@ func Routes() []Route {
 		out = append(out, Route{Method: "POST", Path: p.prefix + "operations", Authority: p.authority})
 	}
 	return append(out, Route{Method: "POST", Path: "/v1/state/history/batch", Authority: AuthorityState},
-		Route{Method: "GET", Path: "/v1/backup/sender", Authority: AuthorityOrdinary, Headers: []string{HeaderClientVersion}},
+		Route{Method: "GET", Path: "/v1/backup/sender", Query: "cursor", Authority: AuthorityOrdinary,
+			Headers: []string{HeaderClientVersion}},
 		Route{Method: "POST", Path: "/v1/backup/sender", Authority: AuthorityOrdinary, Headers: []string{HeaderClientVersion}},
 		Route{Method: "POST", Path: "/v1/history/identified-batch", Authority: AuthorityOrdinary,
 			Headers: []string{HeaderBackupRoutingGeneration}})
@@ -144,11 +146,17 @@ func ProtectedWrites() []Route {
 
 // SenderStatus answers GET /v1/backup/sender: the bearer's state as a
 // sender, the choices this bridge supports in Choice order, and the
-// routing generation a choice is made against.
+// routing generation a choice is made against. Choices, absent where there
+// are none, is the whole set accepted for this bearer on this device while
+// it is bound at that generation: never a set an earlier generation bound,
+// and none for a pending bearer. Dispositions is present only on a read
+// with the cursor query: the sender's page of dispositions.
 type SenderStatus struct {
-	Status            string   `json:"status"`
-	Supported         []Choice `json:"supported"`
-	RoutingGeneration int64    `json:"routingGeneration"`
+	Status            string           `json:"status"`
+	Supported         []Choice         `json:"supported"`
+	RoutingGeneration int64            `json:"routingGeneration"`
+	Choices           *SenderChoices   `json:"choices,omitempty"`
+	Dispositions      *DispositionPage `json:"dispositions,omitempty"`
 }
 
 // SenderChoices hold an explicit true or false for every choice the bridge
@@ -163,10 +171,40 @@ type SenderChoices struct {
 // SenderChoice is POST /v1/backup/sender's body, the routing generation
 // the sender read and its choices, and its answer, the generation they
 // stand at and the choices accepted, bound to the bearer and its device.
-// A change of choices advances the generation, the same choices at the
-// current one answer as they stand, and any other generation is 403
-// backup_routing_stale with no effect.
+// A first choice or a change of choices advances the generation; the same
+// choices at the current one, a reconfirmation or a resend, are bound there
+// and answer as they stand; any other generation is 403
+// backup_routing_stale with no effect. A client discards a submission
+// refused so, never sending it at another generation, and sends a change,
+// or reconfirms, only with the user's fresh consent.
 type SenderChoice struct {
 	RoutingGeneration int64         `json:"routingGeneration"`
 	Choices           SenderChoices `json:"choices"`
+}
+
+// DispositionChange is an entry of a sender's page of dispositions, of
+// kind KindDisposition or KindReset alone: a disposition names a history
+// event by its ID and what became of it, a reason beside ordinary_only
+// alone; a reset, an erasure, its sequence and kind alone, alone on its
+// page.
+type DispositionChange struct {
+	Sequence       int64  `json:"sequence"`
+	Kind           string `json:"kind"`
+	HistoryEventID string `json:"historyEventId,omitempty"`
+	Disposition    string `json:"disposition,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+}
+
+// DispositionPage is a sender's page of dispositions, which a status read
+// with the cursor query answers: an empty cursor reads the first page, a
+// page's NextCursor the page after it. It holds the dispositions of the
+// events this bearer sent from this device alone, in rising sequence of the
+// sender's own up to a HighWater fixed for the read, through a lost
+// enrollment; Exhausted says the read reached it, and NextCursor, always
+// given, reads on past it.
+type DispositionPage struct {
+	Changes    []DispositionChange `json:"changes"`
+	HighWater  int64               `json:"highWater"`
+	NextCursor string              `json:"nextCursor"`
+	Exhausted  bool                `json:"exhausted"`
 }

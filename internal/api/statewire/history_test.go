@@ -2,6 +2,9 @@ package statewire_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -82,6 +85,21 @@ func TestTheStateHistoryGoldenIsItsTypes(t *testing.T) {
 	disposition := func(sequence int64, id, disposition, reason string) statewire.Change {
 		return statewire.Change{Sequence: sequence, Kind: statewire.KindDisposition, HistoryEventID: id, Disposition: disposition, Reason: reason}
 	}
+	entry := func(sequence int64, id, disposition, reason string) statewire.DispositionChange {
+		return statewire.DispositionChange{Sequence: sequence, Kind: statewire.KindDisposition, HistoryEventID: id,
+			Disposition: disposition, Reason: reason}
+	}
+	page := func(highWater int64, cursor string, changes ...statewire.DispositionChange) *statewire.DispositionPage {
+		return &statewire.DispositionPage{Changes: append([]statewire.DispositionChange{}, changes...), HighWater: highWater,
+			NextCursor: cursor, Exhausted: true}
+	}
+	first, second := senderChoices(false, false, true), senderChoices(true, false, true)
+	status := func(choices *statewire.SenderChoices, p *statewire.DispositionPage) statewire.SenderStatus {
+		return statewire.SenderStatus{Status: statewire.SenderQualified, Supported: allChoices, RoutingGeneration: big3,
+			Choices: choices, Dispositions: p}
+	}
+	pendingA := status(&first, page(big1, curA1, entry(big1, evt8, statewire.DispositionPending, "")))
+	reset := statewire.DispositionChange{Sequence: big3, Kind: statewire.KindReset}
 	checkGolden(t, "history-state.json", map[string]any{
 		"a path-free state batch": stateBatch(shared(0, evt1, keyA, t1, 31.25), shared(0, evt3, keyB, t6, 12.5),
 			shared(0, evt2, keyX, t2, 0.75), shared(0, evt4, keyA, t4, 0)),
@@ -95,23 +113,35 @@ func TestTheStateHistoryGoldenIsItsTypes(t *testing.T) {
 		"the last page holds an unresolved recording": statewire.HistoryPage{
 			Events:    []statewire.SharedEvent{shared(17, evt6, keyX, 1765700000000000001, 3.5)},
 			HighWater: big2, Exhausted: true},
-		"a sender's upload is queued for sharing": queued(evt8),
-		"its next sync shows it pending": statewire.ChangesPage{
+		"a sender's upload is queued for sharing":  queued(evt8),
+		"the sender's first page shows it pending": pendingA,
+		"its linked sync shows it pending while its device is enrolled": statewire.ChangesPage{
 			Changes:   []statewire.Change{disposition(41, evt8, statewire.DispositionPending, "")},
 			HighWater: 41, NextCursor: "Yy00MQ", Exhausted: true},
+		"a second sender's upload is queued for sharing": queued(evt9),
+		"the second sender's first page holds its own event alone": status(&second,
+			page(1, curB1, entry(1, evt9, statewire.DispositionPending, ""))),
 		"its delivery":                          stateBatch(shared(0, evt8, keyB, 1765800400000000001, 42.5)),
 		"the delivery is held, which clears it": queued(evt8),
+		"a first page once the delivery cleared still shows it pending": pendingA,
+		"a confirmation made under the favorites' old generation": statewire.PublicationRequest{TenantIncarnation: tenantID,
+			Grant: grantID, Generations: generations, CategoryGenerations: statewire.CategoryGenerations{Favorites: big1, Playlists: 4,
+				History: 6}, PublishedHead: 40, Head: 41},
 		"its sharing is refused on a generation mismatch": statewire.PublicationRefusal{
 			Error: statewire.RefusalGenerationChanged, PublishedHead: 40},
-		"the next authorized sync past the prior cursor": statewire.ChangesPage{
-			Changes: []statewire.Change{
-				disposition(55, evt1, statewire.DispositionPublished, ""),
-				disposition(57, evt8, statewire.DispositionOrdinaryOnly, statewire.ReasonSharingGenerationMismatch),
-			},
-			HighWater: 57, NextCursor: "Yy01Nw", Exhausted: true},
-		"an erasure is a reset entry alone": statewire.ChangesPage{
-			Changes:   []statewire.Change{{Sequence: 58, Kind: statewire.KindReset}},
-			HighWater: 58, NextCursor: "Yy01OA", Exhausted: true},
+		"the refusal alone leaves the event pending": status(&first, page(big1, curA1)),
+		"the next authorized sync past the prior cursor": status(&first, page(big2, curA2,
+			entry(big2, evt8, statewire.DispositionOrdinaryOnly, statewire.ReasonSharingGenerationMismatch))),
+		"its cursor reads an empty sync": status(&first, page(big2, curA2)),
+		"the second sender reads on to its event's publication": status(&second,
+			page(2, curB2, entry(2, evt9, statewire.DispositionPublished, ""))),
+		"an erasure is a reset entry alone":                    status(&first, page(big3, curA3, reset)),
+		"a cursor past the reset reads no erased entry":        status(&first, page(big3, curA3)),
+		"a first page after the erasure holds the reset alone": status(&first, page(big3, curA3, reset)),
+		"a plain read carries no page":                         status(&first, nil),
+		"a replacement bearer on the sender's device reads a page of its own": statewire.SenderStatus{
+			Status: statewire.SenderPending, Supported: allChoices, RoutingGeneration: big3, Dispositions: page(0, curR1)},
+		"another sender's cursor is refused": envelope{"forbidden", "this cursor was not issued to this sender"},
 	})
 }
 
@@ -264,44 +294,298 @@ func TestAHistoryPageNamesItsNextCursorUntilItIsExhausted(t *testing.T) {
 	}
 }
 
-// TestALateDispositionComesPastThePriorCursor: the sender's event shows
-// pending on one sync, and once its sharing is refused, ordinary_only with
-// its reason on the next authorized sync, at a sequence past the first
-// page's high-water, so a client reading on from its cursor sees the
-// change to an old event; an erasure then answers its reset entry alone.
-func TestALateDispositionComesPastThePriorCursor(t *testing.T) {
-	pages := map[string]statewire.ChangesPage{}
-	for _, c := range loadCases(t, "history-state.json") {
-		if c.Type == "ChangesPage" {
-			var p statewire.ChangesPage
-			if err := json.Unmarshal(c.JSON, &p); err != nil {
+// The cursors history-state.json's sender pages hand out.
+const (
+	curA1 = "pX0Jq3nV8sTz2LmWc4RkBg"
+	curA2 = "hT7yQe1VbN5uKx9oZr3MfA"
+	curA3 = "wL2cR8dJ0tYs6PqXnE4vHk"
+	curB1 = "mF5gK9aU3iOz7WjDy1SbLq"
+	curB2 = "qN8vE2xH6rCk0YtGp4JaWd"
+	curR1 = "zD3sM7fB1uLq5XiAo9KcTe"
+)
+
+// TestASendersPageKeepsItsOrderAndItsEntriesTheirKind holds every status
+// read of the goldens to the rules of a sender's own page: a read with no
+// cursor query carries no page, and one with it carries one, its cursor
+// empty or not; the entries rise in sequence up to the page's high-water, a
+// reset entry alone on its page with nothing but its sequence and kind, a
+// disposition entry naming its event and its disposition, a reason exactly
+// where that is ordinary_only, and no entry of another kind; and the page
+// is exhausted once it reaches its high-water, an empty page included, and
+// names the cursor that reads on past it either way.
+func TestASendersPageKeepsItsOrderAndItsEntriesTheirKind(t *testing.T) {
+	pages := 0
+	for _, file := range []string{"sender.json", "history-state.json"} {
+		for _, c := range loadCases(t, file) {
+			if c.Type != "SenderStatus" {
+				continue
+			}
+			var s statewire.SenderStatus
+			if err := json.Unmarshal(c.JSON, &s); err != nil {
 				t.Fatal(err)
 			}
-			pages[c.Name] = p
-		}
-	}
-	first, next := pages["its next sync shows it pending"], pages["the next authorized sync past the prior cursor"]
-	late := statewire.Change{Kind: statewire.KindDisposition, HistoryEventID: evt8,
-		Disposition: statewire.DispositionOrdinaryOnly, Reason: statewire.ReasonSharingGenerationMismatch}
-	var pending, refused []int64
-	for _, e := range first.Changes {
-		if e.HistoryEventID == evt8 && e.Disposition == statewire.DispositionPending {
-			pending = append(pending, e.Sequence)
-		}
-	}
-	for _, e := range next.Changes {
-		if s := e.Sequence; e.HistoryEventID == evt8 {
-			e.Sequence = 0
-			if e == late && s > first.HighWater {
-				refused = append(refused, s)
+			p := s.Dispositions
+			_, cursor := strings.CutPrefix(c.Query, "cursor=")
+			if (c.Query != "" && !cursor) || (p != nil) != cursor {
+				t.Errorf("%s: %s: query %q beside page %+v", file, c.Name, c.Query, p)
+			}
+			if p == nil {
+				continue
+			}
+			pages++
+			reached := len(p.Changes) == 0 || p.Changes[len(p.Changes)-1].Sequence == p.HighWater
+			if p.NextCursor == "" || p.Exhausted != reached {
+				t.Errorf("%s: %s: cursor %q and exhausted %v, at its high-water %v", file, c.Name, p.NextCursor, p.Exhausted, reached)
+			}
+			for i, e := range p.Changes {
+				at := fmt.Sprintf("%s: %s: entry %d", file, c.Name, i)
+				event := e.HistoryEventID != "" || e.Disposition != "" || e.Reason != ""
+				switch {
+				case e.Sequence > p.HighWater || (i > 0 && e.Sequence <= p.Changes[i-1].Sequence):
+					t.Errorf("%s: sequence %d out of order or past %d", at, e.Sequence, p.HighWater)
+				case e.Kind == statewire.KindReset && (len(p.Changes) != 1 || event):
+					t.Errorf("%s: a reset entry not alone or not bare: %+v", at, e)
+				case e.Kind == statewire.KindDisposition && (e.HistoryEventID == "" || e.Disposition == "" ||
+					(e.Reason != "") != (e.Disposition == statewire.DispositionOrdinaryOnly)):
+					t.Errorf("%s: a disposition entry %+v", at, e)
+				case e.Kind != statewire.KindReset && e.Kind != statewire.KindDisposition:
+					t.Errorf("%s: a %s entry on a sender's page", at, e.Kind)
+				}
 			}
 		}
 	}
-	if len(pending) != 1 || len(refused) != 1 {
-		t.Errorf("pending at %v and ordinary_only past %d at %v", pending, first.HighWater, refused)
+	if pages != 11 {
+		t.Fatalf("checked %d pages, want history-state.json's 11", pages)
 	}
-	if reset := pages["an erasure is a reset entry alone"]; len(reset.Changes) != 1 || reset.Changes[0].Kind != statewire.KindReset ||
-		reset.Changes[0].Sequence <= next.HighWater {
-		t.Errorf("the erasure's page is %+v", reset)
+}
+
+// TestASendersLateOutcomeReachesItsOwnReadAlone runs history-state.json's
+// story through the rules PROTOCOL.md states for a sender's own page of
+// dispositions, in a test-local model of one bridge: two senders, each a
+// bearer on its device, and a bearer that replaced the first on its device.
+// A sender's identified upload queues an event, which its page shows
+// pending, and a second sender's events interleave on a page of its own.
+// The hosted bridge's refusal of a confirmation whose favorites' generation
+// moved, its history stamps those the event was captured at, changes
+// nothing of the event: the page after it holds nothing new. The first
+// sender's device then loses its enrollment, so no linked read is its
+// own; the history category is paused and resumed, and the next refresh,
+// comparing the event's capture with what the authority holds, finds the
+// mismatch definitive. The sender's next read, from the cursor it holds,
+// carries the event's late outcome at a sequence past that page's
+// high-water: on an ordinary route that takes a cursor, which a sender
+// holds whatever its enrollment, the one such route the contract reserves.
+// An empty read answers its high-water and the cursor it came with; an
+// erasure is one reset entry, the erased entries gone from every later
+// read; a read with no cursor carries no page; a replacement bearer on the
+// same device, pending, reads a page of its own and no other's; and a
+// cursor reads on only for the bearer and device it was issued to, another
+// sender's refused 403 forbidden.
+func TestASendersLateOutcomeReachesItsOwnReadAlone(t *testing.T) {
+	var reads []statewire.Route
+	for _, r := range statewire.Routes() {
+		if r.Authority == statewire.AuthorityOrdinary && r.Query == "cursor" {
+			reads = append(reads, r)
+		}
+	}
+	if len(reads) != 1 || reads[0].Method != "GET" || reads[0].Path != "/v1/backup/sender" {
+		t.Errorf("the ordinary routes that take a cursor are %+v: once its device's enrollment is lost, "+
+			"a sender has no read of its late outcome it is authorized for", reads)
+	}
+
+	type sender struct{ bearer, device string }
+	who := map[string]sender{"A": {"a", "d1"}, "B": {"b", "d2"}, "R": {"a2", "d1"}}
+	logs := map[sender][]statewire.DispositionChange{}
+	next := map[sender]int64{who["A"]: big1, who["B"]: 1, who["R"]: 1}
+	record := func(s sender, e statewire.DispositionChange) {
+		e.Sequence = next[s]
+		next[s]++
+		logs[s] = append(logs[s], e)
+	}
+	type position struct {
+		owner sender
+		after int64
+	}
+	issued := map[string]position{}
+	read := func(s sender, query string) (*statewire.DispositionPage, int) {
+		cursor, ok := strings.CutPrefix(query, "cursor=")
+		if !ok {
+			return nil, 200
+		}
+		var after int64
+		if cursor != "" {
+			p, ok := issued[cursor]
+			switch {
+			case !ok:
+				return nil, 400
+			case p.owner != s:
+				return nil, 403
+			}
+			after = p.after
+		}
+		page := &statewire.DispositionPage{Changes: []statewire.DispositionChange{}, HighWater: next[s] - 1, Exhausted: true}
+		for _, e := range logs[s] {
+			if e.Sequence > after && e.Sequence <= page.HighWater {
+				page.Changes = append(page.Changes, e)
+			}
+		}
+		return page, 200
+	}
+
+	// What the authority holds, test-local: the favorites were paused and
+	// resumed before the hosted bridge's confirmation, and the history
+	// category is paused and resumed before the next refresh.
+	type capture struct {
+		tenant                                string
+		link, historyCategory, historyCleared int64
+	}
+	authority, favorites := capture{tenantID, 7, 6, 3}, big3
+	type event struct {
+		owner sender
+		at    capture
+	}
+	owners, captured := map[string]sender{}, map[string]event{}
+	enrolled := map[sender]bool{who["A"]: true, who["B"]: true}
+	before := map[string]func(){
+		"the next authorized sync past the prior cursor": func() {
+			enrolled[who["A"]] = false
+			authority.historyCategory += 2
+			for _, id := range slices.Sorted(maps.Keys(captured)) {
+				if e := captured[id]; e.at != authority {
+					record(e.owner, statewire.DispositionChange{Kind: statewire.KindDisposition, HistoryEventID: id,
+						Disposition: statewire.DispositionOrdinaryOnly, Reason: statewire.ReasonSharingGenerationMismatch})
+				}
+			}
+		},
+		"the second sender reads on to its event's publication": func() {
+			record(who["B"], statewire.DispositionChange{Kind: statewire.KindDisposition, HistoryEventID: evt9,
+				Disposition: statewire.DispositionPublished})
+		},
+		"an erasure is a reset entry alone": func() {
+			for s := range logs {
+				logs[s] = nil
+				record(s, statewire.DispositionChange{Kind: statewire.KindReset})
+			}
+		},
+	}
+
+	checked := map[string]int{}
+	for _, c := range loadCases(t, "history-state.json") {
+		if f := before[c.Name]; f != nil {
+			f()
+		}
+		s, ok := who[c.Sender]
+		if c.Sender != "" && !ok {
+			t.Fatalf("%s: a sender the model does not know, %q", c.Name, c.Sender)
+		}
+		switch c.Type {
+		case "BatchAnswer":
+			if c.Sender == "" {
+				continue
+			}
+			var a statewire.BatchAnswer
+			if err := json.Unmarshal(c.JSON, &a); err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range a.Results {
+				if r.Outcome == statewire.OutcomeQueued {
+					owners[r.HistoryEventID] = s
+					record(s, statewire.DispositionChange{Kind: statewire.KindDisposition, HistoryEventID: r.HistoryEventID,
+						Disposition: statewire.DispositionPending})
+				}
+			}
+		case "StateHistoryBatch":
+			var b statewire.StateHistoryBatch
+			if err := json.Unmarshal(c.JSON, &b); err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range b.Events {
+				if owner, ok := owners[e.HistoryEventID]; ok {
+					captured[e.HistoryEventID] = event{owner, capture{tenantID, b.LinkGeneration, b.CategoryGeneration, b.HistoryGeneration}}
+				}
+			}
+		case "ChangesPage":
+			if c.Sender != "" && !enrolled[s] {
+				t.Errorf("%s: a linked read by a device that is not enrolled", c.Name)
+			}
+		case "PublicationRequest":
+			var r statewire.PublicationRequest
+			if err := json.Unmarshal(c.JSON, &r); err != nil {
+				t.Fatal(err)
+			}
+			categories := r.CategoryGenerations
+			for id, e := range captured {
+				if stamps := (capture{r.TenantIncarnation, r.Generations.Link, categories.History, r.Generations.History}); stamps != e.at {
+					t.Errorf("%s: it names %+v for history, and %s was captured at %+v", c.Name, stamps, id, e.at)
+				}
+			}
+			if categories.Favorites == favorites {
+				t.Errorf("%s: it names the favorites' current generation, so nothing there explains its refusal", c.Name)
+			}
+		case "PublicationRefusal":
+			var r statewire.PublicationRefusal
+			if err := json.Unmarshal(c.JSON, &r); err != nil || r.Error != statewire.RefusalGenerationChanged {
+				t.Errorf("%s: %s", c.Name, c.JSON)
+			}
+		case "SenderStatus":
+			var got statewire.SenderStatus
+			if err := json.Unmarshal(c.JSON, &got); err != nil {
+				t.Fatal(err)
+			}
+			page := got.Dispositions
+			want, status := read(s, c.Query)
+			switch {
+			case status != 200:
+				t.Errorf("%s: the model answers %d", c.Name, status)
+			case (want == nil) != (page == nil):
+				t.Errorf("%s: carries %+v, the model %+v", c.Name, page, want)
+			case want != nil:
+				w := *want
+				w.NextCursor = page.NextCursor
+				if !reflect.DeepEqual(*page, w) {
+					t.Errorf("%s:\n got %+v\nwant %+v", c.Name, *page, w)
+				}
+				at := position{s, page.HighWater}
+				if prior, ok := issued[page.NextCursor]; ok && prior != at {
+					t.Errorf("%s: the cursor %s, issued for %+v, now names %+v", c.Name, page.NextCursor, prior, at)
+				}
+				issued[page.NextCursor] = at
+				checked["page"]++
+			default:
+				checked["plain"]++
+			}
+			if (got.Status == statewire.SenderPending) != (c.Sender == "R") {
+				t.Errorf("%s: %s's status is %s", c.Name, c.Sender, got.Status)
+			}
+		case "envelope":
+			var env envelope
+			if err := json.Unmarshal(c.JSON, &env); err != nil {
+				t.Fatal(err)
+			}
+			if _, status := read(s, c.Query); status != c.Status || c.Status != 403 || env.Error != "forbidden" {
+				t.Errorf("%s: answered %d %s, the model %d", c.Name, c.Status, env.Error, status)
+			}
+			checked["refused"]++
+		}
+	}
+	if want := map[string]int{"page": 11, "plain": 1, "refused": 1}; !maps.Equal(checked, want) {
+		t.Errorf("checked %v, want history-state.json's %v", checked, want)
+	}
+
+	// Beyond the golden: a cursor reads on for the bearer and device it was
+	// issued to alone, a replacement bearer and the same bearer on another
+	// device included, and the first sender's bearer on another device reads
+	// a page of its own; and the first sender, no longer enrolled, has no
+	// linked read.
+	for _, s := range []sender{who["R"], {"a", "d2"}, who["B"]} {
+		if _, status := read(s, "cursor="+curA1); status != 403 {
+			t.Errorf("%+v reads on from the first sender's cursor: %d", s, status)
+		}
+	}
+	if page, _ := read(sender{"a", "d2"}, "cursor="); page == nil || len(page.Changes) != 0 {
+		t.Errorf("the first sender's bearer on another device reads %+v", page)
+	}
+	if enrolled[who["A"]] {
+		t.Error("the first sender is still enrolled, so nothing denies its linked read")
 	}
 }

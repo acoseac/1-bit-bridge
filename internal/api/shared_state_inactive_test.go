@@ -15,6 +15,8 @@ import (
 // is reserved, not served: each must miss the route registry and get the
 // mux's own 404, which no routed refusal sends. Literals, not the
 // contract's constants, so the check ran on the base before they existed.
+// The sender's read takes its cursor query or none, so it is here in both
+// forms.
 var sharedStateReservedRoutes = []struct{ method, path string }{
 	{http.MethodGet, "/v1/state/membership"},
 	{http.MethodGet, "/v1/state/inventory"},
@@ -36,6 +38,7 @@ var sharedStateReservedRoutes = []struct{ method, path string }{
 	{http.MethodGet, "/v1/linked/mappings"},
 	{http.MethodPost, "/v1/linked/operations"},
 	{http.MethodGet, "/v1/backup/sender"},
+	{http.MethodGet, "/v1/backup/sender?cursor="},
 	{http.MethodPost, "/v1/backup/sender"},
 	{http.MethodPost, "/v1/history/identified-batch"},
 	{http.MethodPost, "/v1/me/tenant/state-links/prepare"},

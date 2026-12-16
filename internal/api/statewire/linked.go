@@ -202,17 +202,23 @@ type Candidates struct {
 // Operation is POST operations' body. Intent is the unpadded base64url of
 // one Intent object, bytes its origin encoded once and every resend
 // repeats: other bytes under the same ID, equivalent or not, are 409
-// operation_id_conflict. On 409 stale the client merges the server's
-// document and resends once, with the bases refreshed and the same bytes.
+// operation_id_conflict, and the same bytes are answered from the receipt
+// kept. CategoryGeneration is the generation the category Scope names had
+// when the action was made, the same on every resend: under an ID not seen
+// before, one that is not the category's now is 410 state_reset, before an
+// alias is resolved or a revision compared, and writes nothing. On 409
+// stale the client merges the server's document and resends once, with
+// the bases refreshed and the same bytes and generations.
 type Operation struct {
-	OperationID    string      `json:"operationId"`
-	Origin         string      `json:"origin"`
-	LinkGeneration int64       `json:"linkGeneration"`
-	Epoch          string      `json:"epoch"`
-	Scope          Scope       `json:"scope"`
-	Intent         string      `json:"intent"`
-	Bases          Bases       `json:"bases"`
-	Candidates     *Candidates `json:"candidates,omitempty"`
+	OperationID        string      `json:"operationId"`
+	Origin             string      `json:"origin"`
+	LinkGeneration     int64       `json:"linkGeneration"`
+	CategoryGeneration int64       `json:"categoryGeneration"`
+	Epoch              string      `json:"epoch"`
+	Scope              Scope       `json:"scope"`
+	Intent             string      `json:"intent"`
+	Bases              Bases       `json:"bases"`
+	Candidates         *Candidates `json:"candidates,omitempty"`
 }
 
 // IntentKeys name what an intent acts on: a recording or an album, or a

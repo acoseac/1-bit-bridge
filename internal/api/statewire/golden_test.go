@@ -64,11 +64,18 @@ const (
 	op13 = "bd8e9fa0-c1d2-4e3f-9041-5263748596a7"
 	op14 = "ac7d8e9f-b0c1-4d2e-8f30-415263748596"
 	op15 = "ce9fa0b1-d2e3-4f40-a152-63748596a7b8"
+	op16 = "d0a1b2c3-e4f5-4a6b-9c7d-8e9fa0b1c2d3"
+	op17 = "e1b2c3d4-f5a6-4b7c-ad8e-9fa0b1c2d3e4"
+	op18 = "f2c3d4e5-a6b7-4c8d-be9f-a0b1c2d3e4f5"
+	evt9 = "f68e0a2c-4b5d-4e6f-b071-8c9d0e1f2a3b"
 
 	big1 int64 = 9007199254740993 // 2^53 + 1, which a float64 cannot hold
 	big2 int64 = 9007199254740994 // 2^53 + 2, its neighbour, which one can
 	big3 int64 = 9007199254740995
 	big4 int64 = 9007199254740996
+	big5 int64 = 9007199254740997
+	big6 int64 = 9007199254740998
+	big7 int64 = 9007199254740999
 
 	t1 int64 = 1765800000123456001
 	t2 int64 = 1765800060000000001
@@ -84,6 +91,8 @@ func yes(v bool) *bool   { return &v }
 
 // goldenCase is one message of a golden: a request (no status), an answer
 // to one (an HTTP status) or an answer of the internal contract (answer).
+// In a story of several devices, sender names the device a case is from or
+// to, and query is the query its request was sent with, where it had one.
 type goldenCase struct {
 	Name       string            `json:"name"`
 	Type       string            `json:"type"`
@@ -94,6 +103,8 @@ type goldenCase struct {
 	Refused    string            `json:"refused"`
 	Supported  []string          `json:"supported"`
 	InvalidIDs []string          `json:"invalidIds"`
+	Sender     string            `json:"sender"`
+	Query      string            `json:"query"`
 	JSON       json.RawMessage   `json:"json"`
 }
 
@@ -342,6 +353,63 @@ func TestTheGoldensHoldIntegersAFloatCannot(t *testing.T) {
 	for _, k := range []string{strconv.FormatInt(big1, 10), strconv.FormatInt(big2, 10), "001", "fraction"} {
 		if !found[k] {
 			t.Errorf("no golden carries %s", k)
+		}
+	}
+}
+
+// TestEachNewCounterCarriesAnIntegerAFloatCannot: each counter an
+// operation's category, a sender's page of dispositions and the internal
+// confirmation's category generations carry holds, in some golden, a value
+// past 2^53 that a float64 changes, so a decoder that reads any one of those
+// keys through a float64 fails that case's typed round trip, key by key.
+func TestEachNewCounterCarriesAnIntegerAFloatCannot(t *testing.T) {
+	entries, err := os.ReadDir("testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, e := range entries {
+		var f struct {
+			Cases []goldenCase `json:"cases"`
+		}
+		if err := json.Unmarshal(readGolden(t, e.Name()), &f); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range f.Cases {
+			typ := c.Type
+			if alias, ok := aliases[typ]; ok {
+				typ = alias
+			}
+			var walk func(path string, v any)
+			walk = func(path string, v any) {
+				switch x := v.(type) {
+				case map[string]any:
+					for k, e := range x {
+						walk(path+"."+k, e)
+					}
+				case []any:
+					for _, e := range x {
+						walk(path, e)
+					}
+				case json.Number:
+					if n, err := x.Int64(); err == nil && !survivesFloat(n) {
+						found[typ+path] = true
+					}
+				}
+			}
+			walk("", generic(t, c.JSON))
+		}
+	}
+	for _, k := range []string{
+		"Operation.categoryGeneration",
+		"PublicationRequest.categoryGenerations.favorites",
+		"PublicationRequest.categoryGenerations.playlists",
+		"PublicationRequest.categoryGenerations.history",
+		"SenderStatus.dispositions.changes.sequence",
+		"SenderStatus.dispositions.highWater",
+	} {
+		if !found[k] {
+			t.Errorf("no golden carries %s past what a float64 holds", k)
 		}
 	}
 }
