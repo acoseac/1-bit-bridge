@@ -1783,9 +1783,7 @@
       "id": "hiby.fc4",
       "name": "HiBy FC4",
       "maker": "HiBy",
-      "legacyPatterns": [
-        "HiBy FC4"
-      ],
+      "legacyPatterns": [],
       "legacyCeiling": "dsd256",
       "pcm": {
         "maxRateHz": 768000,
@@ -1804,9 +1802,7 @@
         "portNames": [
           "HiBy FC4"
         ],
-        "tokens": [
-          "HiBy FC4"
-        ],
+        "tokens": [],
         "excludedTokens": [],
         "scope": "model"
       },
