@@ -79,7 +79,7 @@ var ErrNotADirectory = errNotADirectory
 
 // CompletePlayerSeal is completePlayerSeal, driven directly where a backup's
 // lock open would fail first.
-func CompletePlayerSeal(dir string) error { return completePlayerSeal(dir) }
+func CompletePlayerSeal(dir string) error { _, err := completePlayerSeal(dir); return err }
 
 // EnsurePlayerMarker is ensurePlayerMarker, driven directly.
 func EnsurePlayerMarker(dir, name string) error { return ensurePlayerMarker(dir, name) }
@@ -182,6 +182,14 @@ func WithBeforeWritesForTest(opts RestoreOptions, fn func()) RestoreOptions {
 	return opts
 }
 
+// SetStatSnapshotFileForTest has a restore's stat of its snapshot's files ask
+// fn in place of os.Stat, and returns the restore. Process-global.
+func SetStatSnapshotFileForTest(fn func(path string) (os.FileInfo, error)) (restore func()) {
+	prev := statSnapshotFile
+	statSnapshotFile = fn
+	return func() { statSnapshotFile = prev }
+}
+
 // WithSourceHeldForTest returns opts with fn as what a restore runs once it
 // holds the lock of the folder that holds its snapshot and has read the
 // manifest there, before it touches the destination.
@@ -203,6 +211,14 @@ func WithBeforeDatabaseCopyForTest(opts RestoreOptions, fn func()) RestoreOption
 // go, before the epoch's open.
 func WithAfterDatabaseCopyForTest(opts RestoreOptions, fn func()) RestoreOptions {
 	opts.afterDatabaseCopy = fn
+	return opts
+}
+
+// WithRemoveSidecarForTest returns opts with fn as what stands in for
+// os.Remove at the promotion's removal of each sidecar of the database in
+// place; nil keeps os.Remove.
+func WithRemoveSidecarForTest(opts RestoreOptions, fn func(path string) error) RestoreOptions {
+	opts.removeSidecar = fn
 	return opts
 }
 

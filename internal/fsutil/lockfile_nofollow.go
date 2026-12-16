@@ -62,3 +62,19 @@ func OpenLockFileNoFollow(dir, name, like string, perm os.FileMode, write bool) 
 func OpenRefusedForWriting(err error) bool {
 	return err != nil && (errors.Is(err, fs.ErrPermission) || openRefusedForWriting(err))
 }
+
+// NotThere reports whether err says a name is not there: it matches
+// fs.ErrNotExist and is no error the platform also gives for a path it cannot
+// reach (unreachablePath: on Windows, ERROR_BAD_NETPATH).
+func NotThere(err error) bool { return errors.Is(err, fs.ErrNotExist) && !unreachable(err) }
+
+// unreachable is what NotThere asks: unreachablePath, but in a test.
+var unreachable = unreachablePath
+
+// SetUnreachableForTest has NotThere ask fn in place of unreachablePath, and
+// returns the restore; a test that uses it never calls t.Parallel().
+func SetUnreachableForTest(fn func(error) bool) (restore func()) {
+	prev := unreachable
+	unreachable = fn
+	return func() { unreachable = prev }
+}

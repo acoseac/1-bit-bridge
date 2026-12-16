@@ -24,3 +24,6 @@ func openLockFileNoFollow(path string, perm os.FileMode, write bool) (*os.File, 
 // openRefusedForWriting is OpenRefusedForWriting's platform half: nothing
 // more than fs.ErrPermission here.
 func openRefusedForWriting(error) bool { return false }
+
+// unreachablePath is NotThere's platform half: no error here.
+func unreachablePath(error) bool { return false }

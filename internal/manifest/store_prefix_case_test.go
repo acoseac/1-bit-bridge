@@ -10,7 +10,7 @@ import (
 // These tests pin the case-EXACTNESS of the prefix/subtree predicates.
 //
 // SQLite's default LIKE folds ASCII case (nothing sets
-// case_sensitive_like — see OpenStore's DSN), so every `path LIKE
+// case_sensitive_like — see the store's DSN, storeURI), so every `path LIKE
 // 'prefix/%'` silently covered case-twin sibling directories. PR #532
 // converted the rollup/count helpers to a byte range for PERFORMANCE and
 // recorded the assumption it relied on — "numerically identical … for

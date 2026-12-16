@@ -5,10 +5,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -336,12 +339,11 @@ func TestRestoreMintsANewBackupEpoch(t *testing.T) {
 	}
 }
 
-// A non-ErrNotExist stat error on a snapshot source file (permission
-// flap, symlink loop, transient I/O) MUST abort Restore BEFORE it
-// removes the live -wal/-shm sidecars — otherwise it deletes the WAL
-// for a source it never actually reads, then fails at the database's
-// stage, leaving the live DB inconsistent. Mirrors Snapshot's
-// non-ErrNotExist stat handling.
+// A stat error other than not-exist on a snapshot source file (a link loop
+// here, a permission flap or a transient I/O error alike) refuses the restore
+// before its first write, so the live -wal and -shm stay. Mirrors Snapshot's
+// handling of the same errors. The loop is made once the version's read has
+// read the database, so the stat is what meets it.
 func TestRestoreNonNotExistStatErrorPreservesLiveWAL(t *testing.T) {
 	tmp := t.TempDir()
 	snapDir := filepath.Join(tmp, "snap")
@@ -351,14 +353,22 @@ func TestRestoreNonNotExistStatErrorPreservesLiveWAL(t *testing.T) {
 	// Manifest lists bridge.db so Restore reaches the per-file loop.
 	writeSnapshotManifest(t, snapDir, backup.ManifestDBFileName)
 
-	// Make the snapshot's bridge.db a self-referential symlink → os.Stat
-	// (which follows) returns ELOOP: a non-ErrNotExist error, deterministic
-	// and cheap. Skip where symlinks aren't available (e.g. unprivileged
-	// Windows) rather than fail.
-	srcDB := filepath.Join(snapDir, backup.ManifestDBFileName)
-	if err := os.Symlink(srcDB, srcDB); err != nil {
+	// Make the snapshot's bridge.db a link to a database, which the version's
+	// read follows, and once that read has answered a self-referential
+	// symlink → os.Stat (which follows) returns ELOOP: a non-ErrNotExist
+	// error, deterministic and cheap. Skip where symlinks aren't available
+	// (e.g. unprivileged Windows) rather than fail.
+	srcDB, realDB := filepath.Join(snapDir, backup.ManifestDBFileName), filepath.Join(tmp, "real.db")
+	settleStore(t, realDB, "snap")
+	if err := os.Symlink(realDB, srcDB); err != nil {
 		t.Skipf("symlinks unavailable on this host: %v", err)
 	}
+	var looped atomic.Value
+	t.Cleanup(backup.SetRestoreReadHookForTest(func(step, at string) {
+		if step == "version "+backup.ManifestDBFileName && at == "answered" {
+			looped.Store(fmt.Sprint(os.Remove(srcDB), os.Symlink(srcDB, srcDB)))
+		}
+	}))
 
 	// Live DB + its WAL/SHM sidecars that MUST survive an aborted restore.
 	target := filepath.Join(tmp, "live", "bridge.db")
@@ -374,8 +384,11 @@ func TestRestoreNonNotExistStatErrorPreservesLiveWAL(t *testing.T) {
 	}
 
 	err := backup.Restore(snapDir, backup.Targets{ManifestDB: target})
-	if err == nil {
-		t.Fatal("Restore should have failed on the non-ErrNotExist stat error")
+	if got, ran := looped.Load().(string); !ran || got != "<nil> <nil>" {
+		t.Errorf("the snapshot's bridge.db was made a link to itself after its version's read: %v, answering %q; want it made, answering <nil> <nil>", ran, got)
+	}
+	if err == nil || !strings.Contains(err.Error(), "stat snapshot file "+backup.ManifestDBFileName) || !strings.Contains(err.Error(), "nothing was restored") {
+		t.Errorf("Restore = %v; want it refused at its stat of the snapshot's bridge.db, saying nothing was restored", err)
 	}
 	// The load-bearing assertion: the live WAL/SHM were NOT deleted by
 	// the aborted restore.

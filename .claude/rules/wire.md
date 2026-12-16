@@ -233,9 +233,14 @@ Audited PR-by-PR; verified clean at the time of this section's introduction. Re-
   legacy merge that would pass 50,000 tracks or 10,000 albums stays `200`
   and keeps existing keys first, leaving room for the tombstones already
   stored so a revisioned echo of live rows plus those tombstones still
-  fits. `bridge restore` replaces `backup_epoch` after the database
-  copy, and the pre-copy WAL removal is what keeps a
-  same-lineage WAL from replaying onto the restored file. Playlist
+  fits. `bridge restore` replaces `backup_epoch` after the database copy, and
+  before renaming it over the live database prepares that database so what it
+  committed stays recoverable if the rename fails, leaves nothing stale beside
+  the restored file, and syncs the directory where the platform has a
+  barrier; wherever it cannot prepare the database safely it refuses before
+  the rename with the cause, and a database SQLite calls damaged is replaced
+  with a warning (the snapshot's own database is taken or refused before the
+  first write, as `backup.md` says). Playlist
   `baseLastModifiedAt` is a different code, `base_mismatch`, and only
   when the base is not the stored stamp and the body differs; an identical
   body is decided first when a base is present or the row is deleted, so

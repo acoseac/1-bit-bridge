@@ -268,6 +268,22 @@ func callOpenStoreBeforeSQLite(path string) {
 	}
 }
 
+// storeURI is the store's DSN, which OpenStore and a full restore's settle
+// (settleConnection) open the database with, query before its pragmas.
+//
+// synchronous(NORMAL) is SQLite's documented pairing for WAL: commits
+// stop fsyncing the WAL (only checkpoints sync), and corruption stays
+// impossible — an app crash loses nothing, an OS crash / power cut can
+// only roll back the most recent commits. Every table here self-heals
+// from that (rescan, re-enrich, LWW playlist re-sync, variant GC), and
+// tokens/pairings don't live in SQLite at all. The default (FULL)
+// fsyncs EVERY commit, which on Windows means ~30 single-row writes/s
+// (FlushFileBuffers) — a 29x test-suite penalty and a real tax on the
+// per-track write paths (MarkEnriched, touchDevice) on Windows hosts.
+func storeURI(path, query, vfsQuery string) string {
+	return dsn.File(path, query+"_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"+vfsQuery)
+}
+
 func storeOpenPaths(path string) []string {
 	return []string{path, path + "-wal", path + "-shm", path + "-journal", path + ladderLockSuffix, path + storeOpenLockSuffix}
 }
@@ -386,16 +402,7 @@ func openStore(path string, permit updater.MigrationPermit, now func() time.Time
 	if err != nil {
 		return nil, fmt.Errorf("register store vfs: %w", err)
 	}
-	// synchronous(NORMAL) is SQLite's documented pairing for WAL: commits
-	// stop fsyncing the WAL (only checkpoints sync), and corruption stays
-	// impossible — an app crash loses nothing, an OS crash / power cut can
-	// only roll back the most recent commits. Every table here self-heals
-	// from that (rescan, re-enrich, LWW playlist re-sync, variant GC), and
-	// tokens/pairings don't live in SQLite at all. The default (FULL)
-	// fsyncs EVERY commit, which on Windows means ~30 single-row writes/s
-	// (FlushFileBuffers) — a 29x test-suite penalty and a real tax on the
-	// per-track write paths (MarkEnriched, touchDevice) on Windows hosts.
-	uri := dsn.File(path, "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"+vfsQuery)
+	uri := storeURI(path, "", vfsQuery)
 	// SQLITE_BUSY at the open and ping is tried again for a few seconds;
 	// any other error fails here (openStoreDB).
 	db, err := openStoreDB(path, uri)
@@ -6207,8 +6214,8 @@ func (s *Store) DeleteTracksByPrefix(ctx context.Context, prefix string) (int64,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Byte-range, NOT `LIKE prefix||'%'`. SQLite's default LIKE folds
-	// ASCII case (nothing sets case_sensitive_like — see OpenStore's
-	// DSN), and this prefix is a library-root BASENAME, not the
+	// ASCII case (nothing sets case_sensitive_like — see the store's
+	// DSN, storeURI), and this prefix is a library-root BASENAME, not the
 	// folder-derived prefix the PR #532 conversion could assume never
 	// differs only by case: ValidateRoots compares basenames
 	// case-sensitively, so /srv/Music and /srv/music are both accepted
@@ -6647,7 +6654,7 @@ func likeEscape(s string) string {
 //
 // **This replaced a LIKE-pattern builder, and that is the point.**
 // SQLite's default LIKE folds ASCII case (nothing sets
-// case_sensitive_like — see OpenStore's DSN), so every one of these
+// case_sensitive_like — see the store's DSN, storeURI), so every one of these
 // helpers silently covered case-twin sibling directories. On the write
 // in this family — ResetEnrichedMissesUnderPrefix, one of the few
 // sanctioned `enriched_at` writers — that meant re-queueing tracks in a
