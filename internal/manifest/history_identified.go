@@ -171,14 +171,19 @@ func (s *Store) checkoutDurableConn(ctx context.Context) (*sql.Conn, error) {
 	return conn, nil
 }
 
-func (s *Store) ensureDurableParentSynced() error {
+func (s *Store) ensureDurableParentSynced(requireWAL bool) error {
 	dbInfo, err := os.Lstat(s.path)
 	if err != nil {
 		return errors.New("durable history database stat failed")
 	}
 	walInfo, walErr := os.Lstat(s.path + "-wal")
-	if walErr != nil && !os.IsNotExist(walErr) {
-		return errors.New("durable history recovery file stat failed")
+	if walErr != nil {
+		if !os.IsNotExist(walErr) {
+			return errors.New("durable history recovery file stat failed")
+		}
+		if requireWAL {
+			return errors.New("durable history recovery file missing")
+		}
 	}
 	if s.durable.dbStat != nil && os.SameFile(s.durable.dbStat, dbInfo) &&
 		(walErr != nil || (s.durable.walStat != nil && os.SameFile(s.durable.walStat, walInfo))) {
@@ -294,7 +299,7 @@ func (s *Store) InsertIdentifiedHistoryBatch(ctx context.Context, events []Ident
 		if err := tx.Commit(); err != nil {
 			return nil, sanitizeDurableErr("durable history commit failed", err)
 		}
-		if err := s.ensureDurableParentSynced(); err != nil {
+		if err := s.ensureDurableParentSynced(true); err != nil {
 			return nil, err
 		}
 		if h.afterCommit != nil {
@@ -326,7 +331,7 @@ func (s *Store) CheckpointDurableHistory(ctx context.Context) error {
 	if busy != 0 || logFrames < 0 || checkpointed != logFrames {
 		return errors.New("durable history checkpoint incomplete")
 	}
-	return s.ensureDurableParentSynced()
+	return s.ensureDurableParentSynced(false)
 }
 
 func sanitizeDurableErr(class string, err error) error {

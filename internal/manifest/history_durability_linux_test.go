@@ -443,6 +443,144 @@ func TestHistoryCommitBarrier(t *testing.T) {
 	}
 }
 
+// TestHistoryMissingRecoveryFileRefused pins that post-commit durability checks
+// refuse a missing database recovery file (-wal) on both cached and uncached
+// paths without syncing, caching, or acknowledging, and stay fail-closed on resend.
+func TestHistoryMissingRecoveryFileRefused(t *testing.T) {
+	const wantErr = "durable history recovery file missing"
+	ctx := context.Background()
+
+	t.Run("cached", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "bridge.db")
+		s, err := OpenStore(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+
+		var parentSyncs, afterCommits int
+		s.durable.hooks = &durableHistoryHooks{
+			syncParentDir: func(string) error { parentSyncs++; return nil },
+			afterCommit:   func() { afterCommits++ },
+		}
+
+		r1 := sampleIdentifiedRow("8fd6e7f8-091a-42b3-aa4c-e6f708192a3b", "Missing/01.flac", 1765800000000000011, 12)
+		if res, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r1}); err != nil || len(res) != 1 {
+			t.Fatalf("first write = %+v, %v; want 1 result, nil", res, err)
+		}
+		if parentSyncs != 1 || afterCommits != 1 {
+			t.Fatalf("after first write: parentSyncs=%d afterCommits=%d, want 1/1", parentSyncs, afterCommits)
+		}
+		if s.durable.dbStat == nil || s.durable.walStat == nil {
+			t.Fatalf("expected cached stat identities after first write: dbStat=%v walStat=%v", s.durable.dbStat, s.durable.walStat)
+		}
+		dbSnap, walSnap := s.durable.dbStat, s.durable.walStat
+
+		var removed bool
+		var removeErr error
+		s.durable.hooks.afterBegin = func() error {
+			if removed {
+				return nil
+			}
+			removed = true
+			removeErr = os.Remove(dbPath + "-wal")
+			return removeErr
+		}
+
+		r2 := sampleIdentifiedRow("9ae7f809-1a2b-43c4-bb5d-f708192a3b4c", "Missing/02.flac", 1765800000000000012, 13)
+		res2, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r2})
+		if !removed || removeErr != nil {
+			t.Fatalf("afterBegin remove -wal: removed=%v err=%v", removed, removeErr)
+		}
+		if err == nil || err.Error() != wantErr || len(res2) != 0 {
+			t.Fatalf("second write with unlinked recovery file = %+v, %v; want empty, %q", res2, err, wantErr)
+		}
+		if s.durable.dbStat != dbSnap || !os.SameFile(s.durable.dbStat, dbSnap) {
+			t.Fatalf("dbStat changed after missing recovery file failure: got %v, want %v", s.durable.dbStat, dbSnap)
+		}
+		if s.durable.walStat != walSnap || !os.SameFile(s.durable.walStat, walSnap) {
+			t.Fatalf("walStat changed after missing recovery file failure: got %v, want %v", s.durable.walStat, walSnap)
+		}
+		if parentSyncs != 1 || afterCommits != 1 {
+			t.Fatalf("after failed second write: parentSyncs=%d afterCommits=%d, want 1/1", parentSyncs, afterCommits)
+		}
+
+		res3, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r2})
+		if err == nil || err.Error() != wantErr || len(res3) != 0 {
+			t.Fatalf("resend of second write with unlinked recovery file = %+v, %v; want empty, %q", res3, err, wantErr)
+		}
+		if parentSyncs != 1 || afterCommits != 1 {
+			t.Fatalf("after failed resend: parentSyncs=%d afterCommits=%d, want 1/1", parentSyncs, afterCommits)
+		}
+	})
+
+	t.Run("uncached", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "bridge.db")
+		s, err := OpenStore(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+
+		var parentSyncs, afterCommits int
+		var removed bool
+		var removeErr error
+		s.durable.hooks = &durableHistoryHooks{
+			syncParentDir: func(string) error { parentSyncs++; return nil },
+			afterCommit:   func() { afterCommits++ },
+			afterBegin: func() error {
+				if removed {
+					return nil
+				}
+				removed = true
+				removeErr = os.Remove(dbPath + "-wal")
+				return removeErr
+			},
+		}
+
+		r1 := sampleIdentifiedRow("ab08091a-2b3c-44d5-8c6e-08192a3b4c5d", "Missing/03.flac", 1765800000000000013, 14)
+		res, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r1})
+		if !removed || removeErr != nil {
+			t.Fatalf("afterBegin remove -wal: removed=%v err=%v", removed, removeErr)
+		}
+		if err == nil || err.Error() != wantErr || len(res) != 0 {
+			t.Fatalf("first write with unlinked recovery file = %+v, %v; want empty, %q", res, err, wantErr)
+		}
+		if parentSyncs != 0 {
+			t.Fatalf("parentSyncs = %d, want 0", parentSyncs)
+		}
+		if s.durable.dbStat != nil || s.durable.walStat != nil {
+			t.Fatalf("cache populated after missing recovery file: dbStat=%v walStat=%v", s.durable.dbStat, s.durable.walStat)
+		}
+		if afterCommits != 0 {
+			t.Fatalf("afterCommits = %d, want 0", afterCommits)
+		}
+	})
+}
+
+// TestHistoryCheckpointAllowsMissingRecoveryFile pins that CheckpointDurableHistory
+// keeps accepting a missing recovery file after a checked TRUNCATE checkpoint.
+func TestHistoryCheckpointAllowsMissingRecoveryFile(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "bridge.db")
+	s, err := OpenStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	r1 := sampleIdentifiedRow("bc191a2b-3c4d-45e6-9d7f-192a3b4c5d6e", "Missing/04.flac", 1765800000000000014, 15)
+	if res, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r1}); err != nil || len(res) != 1 {
+		t.Fatalf("first write = %+v, %v; want 1 result, nil", res, err)
+	}
+	if err := os.Remove(dbPath + "-wal"); err != nil {
+		t.Fatalf("remove -wal: %v", err)
+	}
+	if err := s.CheckpointDurableHistory(ctx); err != nil {
+		t.Fatalf("CheckpointDurableHistory with missing recovery file: %v", err)
+	}
+}
+
 const historyCrashHelperRole = "history-crash-helper"
 
 func TestHistoryCrashHelperProcess(t *testing.T) {
