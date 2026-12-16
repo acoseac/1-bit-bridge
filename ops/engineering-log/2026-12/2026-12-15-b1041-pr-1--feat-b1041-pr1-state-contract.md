@@ -61,12 +61,12 @@ as it is and wrapped (`TestATokenExpiryRefusedForSenderQualificationIsItsOwn403`
 ### Negative controls
 
 Forty-four controls, each a mutation of one tag, value, key, route row, golden or guard, run with the exact set of top
-level tests predicted to fail and the words predicted in each failure, a command that names its tests required to show
-each of them run, and each mutation undone and the tree checked clean after it. Every control's failing tests were
-exactly the set predicted, an empty set for the one predicted green. Five failure messages were mispredicted, each in
-its words alone: one control served the membership route with the token list's handler, whose array the test failed to
-decode before it reached the status the prediction named, and four predictions left out the quotes the test writes
-with `%q`.
+level tests predicted to fail, nineteen of them with the words predicted in each failure too, a command that names its
+tests required to show each of them run, and each mutation undone and the tree checked clean after it. Every control's
+failing tests were exactly the set predicted, an empty set for the one predicted green. In five of the nineteen a
+predicted message was missed, each in its words alone: one control served the membership route with the token list's
+handler, whose array the test failed to decode before it reached the status the prediction named, and four predictions
+left out the quotes the test writes with `%q`.
 
 Two controls found what the guards did not see. A reserved route set inside a bold lead-in, but not at its start,
 passed every guard that existed and failed `TestNoReservedRouteIsALiveContract` alone. A struct statewire declares
@@ -200,13 +200,13 @@ rules, eleven of them carrying a page; `TestNoReservedRouteIsALiveContract` requ
 ordinary route that takes a query, and `TestNoSharedStateRouteIsRegisteredOrServed` drives its query form too, still
 net/http's plain `404`.
 
-**What holds it.** Each new test and golden was run before any declaration or sentence moved, and each test failed for
-what it pins: the goldens' new keys unknown to the types, the models' rules unmet (the refusals' former instructions
-sending a withdrawn upload and a withdrawn choice again, no reserved route of the ordinary authority taking a query),
-and the section's rows and sentences absent; `f50fa7bc`'s test and the PATCH row's check failed against the section and
-the row as they were. One new test passed there, as it must: `TestEachNewCounterCarriesAnIntegerAFloatCannot` reads the
-goldens' raw values, which held their counters from the start, and four of the controls show it fails where a counter is
-one a float64 keeps. Twenty-nine negative controls ran against `262474d6`, each a mutation of one golden value, row,
+**What holds it.** Each new test and golden was run before the declarations and sentences it pins moved, and each test
+failed for what it pins: the goldens' new keys unknown to the types, the models' rules unmet (the refusals' former
+instructions sending a withdrawn upload and a withdrawn choice again, no reserved route of the ordinary authority taking
+a query), and the section's rows and sentences absent; `f50fa7bc`'s test and the PATCH row's check failed against the
+section and the row as they were. One new test passed there, as it must: `TestEachNewCounterCarriesAnIntegerAFloatCannot`
+reads the goldens' raw values, which held their counters from the start, and four of the controls show it fails where a
+counter is one a float64 keeps. Twenty-nine negative controls ran against `262474d6`, each a mutation of one golden value, row,
 sentence, struct tag, route or model rule, with the exact set of top level tests predicted to fail and the words
 predicted in their failures (in twenty-nine of the thirty commands), a command that names its tests required to show
 each of them run, and each mutation undone and the tree checked clean and green after it. Every control failed exactly
@@ -364,7 +364,11 @@ head, a sender's pending disposition may come before linked publication, and the
 with no cursor alphabet defined. Each refusal message says what its instruction now is.
 
 **What holds it.** Every new test and the section's sentence checks were written first and run at `003dd3a9`, compiling
-there, before any contract line, comment, golden value or model rule moved.
+there, with the contract lines, comments and goldens as they stood, the sentence checks before anything else moved.
+The models' new rules were written with their tests, so `003dd3a9`'s own operations and history tests were also run
+there over copies of `operations.json` carrying the new answers and of `history-state.json` with one query in another
+form. `TestPendingWorkWhoseGenerationIsGoneIsReconciledBeforeItIsReset`, its stories built in Go apart from the golden,
+passed there, and the controls below hold its rules.
 `TestAWriterUnsureWhichChoicesWereAcceptedSendsNothingWithoutFreshConsent` failed with the writer sending, unasked, the
 set it was last answered, which enabled history again, and then the withdrawn upload;
 `TestARefusedWithdrawalHoldsEverySubmissionAndUploadUntilFreshConsent` failed with one submission and two writes, the
@@ -424,3 +428,86 @@ files; the goldens 49 over four files. Against the base: non-test Go 770 lines o
 120: 52 by `b276d97b`, 55 more by `003dd3a9` and 13 since, whose 41 lines replace comments this PR added; PROTOCOL.md
 171, unchanged since `003dd3a9` as its four lines changed replace lines this PR added; tests 6,179 lines over eighteen
 files; the thirteen goldens 880. No field was dropped, no guard weakened and no required doc cut to fit.
+
+### Round 4
+
+Commits: `270008b0`, an event published only under an acknowledged publication, the sender's query form, a bound ID's
+conflict row and the expire example's order; and this record's, which adds this section, corrects claims above to what
+their saved runs show, and states the sender's query and the conflict in `wire.md`'s rule as PROTOCOL.md now does.
+Nothing is served yet: no production Go file moved since `9bc550f9`, and `ProtocolVersion` stays 1. Every run as above.
+
+**What it supersedes.** The sections above stand as the record up to `9bc550f9`, the open item on the
+`operation_id_conflict` row settled below. Three of their claims about their runs were corrected in place to what the
+saved runs show, and one fact added: nineteen of the first forty-four controls predicted their words, not each of them;
+the second set of new tests ran before the declarations and sentences each pins moved, after `f50fa7bc` had moved two
+others; the third set ran with the contract lines, comments and goldens as at `003dd3a9`, the models' new rules written
+with the tests; and `TestPendingWorkWhoseGenerationIsGoneIsReconciledBeforeItIsReset` passed at `003dd3a9`.
+
+**The second sender's event stays pending.** At `9bc550f9`, `history-state.json`'s last read of the second sender
+showed its event published, at a high-water of 2, which nothing in the story allows: that event is never delivered and
+no publication is acknowledged, the agreed head staying 40. A step before that read recorded it published whatever had
+happened. The step is gone, and the read moved to directly after "the refusal alone leaves the event pending", before
+the first sender's device loses its enrollment and the history category is paused and resumed, as "the second sender's
+next read holds nothing new, its event still pending": `changes` `[]`, `exhausted` `true`, its high-water 1 and the
+cursor it read with, the dropped read's cursor gone with it. The story's model
+(`TestASendersLateOutcomeReachesItsOwnReadAlone`) now fails a disposition recorded `published` unless an acknowledged
+publication covers it, the head a confirmation proposed for its event at or under the agreed one, and fails a step
+named for a case the golden does not hold. No delivery or acknowledgement was added to make `published` true.
+
+**The sender's query form.** The dispositions paragraph now says that the query's form is checked before any cursor is
+looked up: a query that is not absent, `cursor=` with no value or `cursor=` with one value and no `&` is `400`
+`bad_request`, refused before a cursor issued to another sender could be `403` `forbidden`. That is the test-local rule
+the fixture check and the model's read share (`senderQuery`), and the read refuses the form before it looks a cursor up.
+Cursors stay opaque: no alphabet or encoding is named. `TestTheSectionStatesASendersOwnDispositionRead` pins the
+sentence.
+
+**A bound ID's conflict.** The error table's `409` `operation_id_conflict` row now says "other intent bytes under an
+`operationId` the bridge has bound", as the operations paragraph does, still marked `(reserved; no route sends it)` and
+in its place. `TestTheSectionStatesAnOperationsCategoryGenerationAndItsReset` pins the row, and the error-table guards
+stay green.
+
+**The expire example.** The token lifecycle bullet gave `bridge token expire <id> --in <duration>`, and Go's flag
+parsing stops at the first argument that is not a flag, so in that order `--in` is never read. A binary built at
+`9bc550f9` ran both orders against a temporary config, with an ID no token has and no token minted:
+`bridge token expire --config <config> <id> --in 24h` exited 2 with
+`expire: must specify either --in <duration> or --clear`, and `bridge token expire --config <config> --in 24h <id>`
+exited 1 with `expire: token not found`. The bullet now gives `bridge token expire --in <duration> <id>`. README.md,
+`docs/` and `ops/`, this log aside, give no token ID ahead of `--in`, `--clear` or `--config`.
+
+**What holds it.** Each new check ran first at `9bc550f9`, with the test files changed and PROTOCOL.md and the golden
+as they were there. `go test ./internal/api/statewire/ -run
+'^(TestASendersLateOutcomeReachesItsOwnReadAlone|TestTheStateHistoryGoldenIsItsTypes|TestASendersPageKeepsItsOrderAndItsEntriesTheirKind)$' -count=1 -v`
+failed `TestASendersLateOutcomeReachesItsOwnReadAlone` alone, with `f68e0a2c-4b5d-4e6f-b071-8c9d0e1f2a3b is recorded
+published for {bearer:b device:d2}, and no acknowledged publication covers it`. `go test ./internal/api/ -run
+'^(TestTheSectionStatesASendersOwnDispositionRead|TestTheSectionStatesAnOperationsCategoryGenerationAndItsReset)$'
+-count=1 -v` failed both: the first with `the dispositions paragraph does not say "The query's form is checked before
+any cursor is looked up: …"`, the second with `0 lines are the row "|    409 | …the bridge has bound; nothing changes
+(reserved; no route sends it) |", want one`. The check that every step runs could not fail at `9bc550f9`, where each
+step's name was a case's; there, with the case renamed in the golden and the old step kept, the first command failed
+`TestASendersLateOutcomeReachesItsOwnReadAlone` with `the step before "the second sender reads on to its event's
+publication" never ran: history-state.json has no case of that name`.
+
+Five negative controls ran against `270008b0`, one at a time, each with the exact set of top level tests predicted to
+fail and the words predicted, each mutation undone from memory and the tree checked clean and green after it, the first
+three over statewire's whole package and the last two over `internal/api`'s eleven section, contract and error-table
+tests. Each failed exactly as predicted:
+
+- the dropped step put back under the renamed case, the second sender's event recorded published:
+  `TestASendersLateOutcomeReachesItsOwnReadAlone` alone, with `f68e0a2c-4b5d-4e6f-b071-8c9d0e1f2a3b is recorded
+  published for {bearer:b device:d2}, and no acknowledged publication covers it`;
+- the same step recording the first sender's event, delivered and refused: that test alone, with
+  `e57d9f1b-3a4c-4d5e-af60-7b8c9d0e1f2a is recorded published for {bearer:a device:d1}, and no acknowledged publication
+  covers it`;
+- the dropped step under the old case's name: that test alone, with `the step before "the second sender reads on to its
+  event's publication" never ran: history-state.json has no case of that name`;
+- the dispositions paragraph without the new sentence: `TestTheSectionStatesASendersOwnDispositionRead` alone, with `the
+  dispositions paragraph does not say "The query's form is checked before any cursor is looked up: …"`;
+- the conflict row as at `9bc550f9`: `TestTheSectionStatesAnOperationsCategoryGenerationAndItsReset` alone, with `0
+  lines are the row "|    409 | …the bridge has bound; nothing changes (reserved; no route sends it) |", want one`, the
+  error-table guards green.
+
+**Budget.** Since `9bc550f9`, by additions and deletions, comments included: non-test Go none; PROTOCOL.md 6, three
+lines replaced (the dispositions paragraph, the conflict row and the expire example), inside its cap of 8; tests 52
+lines over two files, inside 120; the golden 10. Against the base: non-test Go 770 lines over nine files, as at
+`9bc550f9`; PROTOCOL.md 171, unchanged, its three lines replacing lines this PR had added or changed; tests 6,195 lines
+over eighteen files; the thirteen goldens 878.
