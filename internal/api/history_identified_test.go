@@ -299,6 +299,9 @@ func TestIdentifiedMixed(t *testing.T) {
 		if rr.Code != 202 || json.Unmarshal(rr.Body.Bytes(), &ans) != nil || json.Unmarshal(rr.Body.Bytes(), &rawAns) != nil {
 			t.Fatalf("golden batch 1 = %d %s", rr.Code, rr.Body.String())
 		}
+		if len(ans.Results) == 8 && ans.Results[3].Outcome != statewire.OutcomeInvalidDuration {
+			t.Fatalf("zero needs invalid_duration (got %+v)", ans.Results[3])
+		}
 		if ans.Accepted != 3 || ans.Dropped != 5 || len(ans.Results) != 8 {
 			t.Fatalf("counts = %+v", ans)
 		}
@@ -311,9 +314,6 @@ func TestIdentifiedMixed(t *testing.T) {
 		for i, w := range want {
 			r := ans.Results[i]
 			if r.Index != i || r.Outcome != w {
-				if i == 3 && r.Outcome != statewire.OutcomeInvalidDuration {
-					t.Fatalf("zero needs invalid_duration (got %+v)", r)
-				}
 				t.Errorf("result %d = %+v, want %s", i, r, w)
 			}
 			_, hasID := rawAns.Results[i]["historyEventId"]
