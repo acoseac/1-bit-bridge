@@ -1,0 +1,109 @@
+## 2026-12-16 — B1041 PR 2a: durable ordinary history writer, unserved upload handler, and contract pins
+
+### Scope and posture
+
+B1041 PR 2a builds the durable identified playback-history storage layer, the unserved identified-batch decoder
+and admission handler, the mixed `GET /v1/history` feed projection, and the protocol and model pins for resend
+scope and receipt expiry. No route is registered for `POST /v1/history/identified-batch`, no capability flag
+(`historyEventIds`, `rendererHistory`, `stateLinkV1`) is advertised, no local playback capture is enabled,
+`internal/player/` is untouched, `ProtocolVersion` remains `1`, and `internal/api/statewire` remains a leaf
+package imported only by tests.
+
+PR 1's engineering log record (`2026-12-15-b1041-pr-1--feat-b1041-pr1-state-contract.md`) was corrected in
+place first for its four inaccuracies and line-length wraps.
+
+### Schema v64 and ladder inventory
+
+Migration v64 (`migrateIdentifiedHistoryV64` in `internal/manifest/store.go`) runs inside a single
+`BEGIN IMMEDIATE` transaction that stamps `PRAGMA user_version = 64`:
+
+- `playback_history_identified (source_incarnation, history_event_id, history_id, payload_digest, outcome,
+  reason)` keyed by `(source_incarnation, history_event_id)` with `UNIQUE INDEX idx_history_identified_row`
+  on `history_id`. No foreign-key cascade, no payload copy, and no backfill of pre-upgrade rows.
+- `history_sync_state (id INTEGER PRIMARY KEY CHECK (id = 1), counter INTEGER NOT NULL DEFAULT 0)` seeded
+  with `(1, 0)` for retry-only FULL-sync commit barriers.
+
+`internal/manifest/ladder_schema_gen.go` was regenerated via `BRIDGE_UPDATE_LADDER_SCHEMA=1` and verified
+unset (`TestTheLadderSchemaIsTheLadders`, 293 columns at version 64). `internal/manifest/deezer_pending_test.go`
+keeps its `requireV63` assertions while expecting `LadderTop()` for current opens, and
+`cmd/bridge/serve_refused_install_r4_test.go` probes `playback_history_identified` for the latest schema.
+`TestHistoryV64` pins fresh, v63 upgrade, partial-table/partial-index resume, reopen, and v63 SQL forward
+compatibility.
+
+### Dedicated WAL+FULL writer and pinned-driver durability findings
+
+`internal/manifest/history_identified.go` isolates identified history writes onto a lazy, single-connection
+`*sql.DB` opened against the same `bridge.db` file under `Store.mu` via `CheckRestoreJournal` ->
+`symlinkAtStore` -> `openStoreDB` (pinned in `internal/manifest/store_open_lock_sweep_test.go`). The DSN
+sets `mode=rw`, `journal_mode(WAL)`, `busy_timeout(5000)`, `foreign_keys(1)`, `synchronous(FULL)`, and
+`wal_autocheckpoint(0)` on the store's private VFS.
+
+Four pinned-driver (`modernc.org/sqlite@v1.64.0`) behaviors shaped the design:
+
+1. **Landed-BEGIN cancellation (`stmt.go:111-145`, `conn.go:1177-1204`)**: `stmt.go` can return `ctx.Err()`
+   after SQLite started `BEGIN IMMEDIATE`, and `conn.IsValid()` ignores open-transaction state. `beginImmediateOn`
+   unwinds any failed `BEGIN IMMEDIATE` through `immediateTx.Rollback()` (rolling back on `context.Background()`
+   or discarding the connection with `driver.ErrBadConn`).
+2. **Unchecked auto-checkpoints (`lib/sqlite_g_000000000007fd6b.go:12197-12204`)**: `_sqlite3WalDefaultHook`
+   discards checkpoint errors. The dedicated writer disables automatic checkpoints (`wal_autocheckpoint(0)`),
+   re-verifies `journal_mode=wal`, `synchronous=2`, and `wal_autocheckpoint=0` on every checkout (discarding
+   mismatched connections via `driver.ErrBadConn`), and performs checkpoints only through explicit checked
+   `CheckpointDurableHistory` (`PRAGMA wal_checkpoint(TRUNCATE)` requiring zero error, `busy == 0`,
+   `log >= 0`, and `checkpointed == log`).
+3. **Ignored parent-directory fsync errors (`lib/sqlite_g_0000000000007d00.go:19631-51`)**: `unixSync` ignores
+   directory sync errors. After commit or checkpoint, `ensureDurableParentSynced` inspects `s.path` and the
+   database's recovery file (`-wal`) via `os.Lstat` and `os.SameFile` (opening no extra DB descriptors that
+   could drop POSIX `fcntl` locks) and runs checked `fsutil.SyncParentDir(s.path)` whenever either file is
+   created or replaced, caching stat identity only after sync succeeds.
+4. **Retry-only FULL barriers and platform scope**: an identical resend with zero new inserts increments
+   `history_sync_state.counter` inside the `BEGIN IMMEDIATE` transaction so SQLite syncs a fresh WAL commit
+   frame before acknowledging visible evidence. Because only Linux has a proven directory and file durability
+   barrier (Windows `fsutil.SyncParentDir` is a no-op and macOS is unproven here), non-Linux hosts return
+   `ErrDurableHistoryUnsupported` before opening the dedicated pool or writing anything, while legacy upload
+   and feed keep working.
+
+`Store.Close` fences lazy durable opens under `s.durable.mu` and closes both pools; `openConnections` counts
+`s.db`, `s.durable.db`, and pending lazy opens so `letGoOfTheHold` retains the cross-process lifetime lock
+until every durable transaction or lazy open drains (`TestHistoryWriterIsolation`, `TestHistoryWriterLifetime`).
+
+Atomic insertion shares `insertPlaybackHistorySQL` with `InsertHistoryBatch`, normalizes paths once via
+`NormalizeHistoryPath`, hashes all normalized fields (including `producerBinding`, `deviceToken`, exact
+`math.Float64bits(DurationUsed)`, and output target) into a `"v1:"` SHA-256 digest, keeps sources independent,
+logs conflicts by class only without payload values, and retains retry evidence across `ReapPlaybackHistory`
+(`TestHistoryAtomicRetry`, `TestHistoryEvidenceAfterPrune`).
+
+A test-only tracing VFS (`bridgenf_trace`, allocating wrapped `sqlite3_io_methods` in SQLite C memory via
+`Xsqlite3_malloc` for `-race`/`checkptr` cleanliness) pins WAL commit-frame sync, refusal of header-only or
+main-DB-only sync, >1,000-frame threshold commits with main-DB sync failures armed, explicit checkpoint
+ordering (DB write -> DB sync -> recovery-file truncate), four `SIGKILL` crash cuts, and synced-writes-only
+disk-image replay across commit and checkpoint cuts (`TestHistoryCommitBarrier`, `TestHistoryCrashCuts`).
+
+### Unserved upload handler, mixed feed, and protocol pins
+
+`internal/api/history_identified.go` implements unexported streaming decode, validation, and storage behind a
+narrow local `identifiedHistoryStore` interface returning typed replies with no HTTP error-writer calls,
+preserving `TestEveryProtocolErrorRowIsSent` (`413 request_too_large` stays reserved). Refusal precedence is
+4 MiB byte cap -> 200-item count on a syntactically valid `events` array (skipping excess tokens without
+struct allocation) -> request shape (including lowercase UUID checks on `sourceIncarnation` and
+`producerBinding`). `internal/api/history.go` projects `HistoryEventOut.HistoryEventID` into
+`historyReadEventDTO.HistoryEventID` (`omitempty`) while keeping `HistoryStore`, legacy `POST /v1/history/batch`,
+and ordinary exports/mixes unchanged (`TestIdentifiedPOST`, `TestIdentifiedBounds`, `TestIdentifiedMixed`,
+`TestLegacyOverflowAndErrors`, `TestMixedHistoryFeed`).
+
+`PROTOCOL.md` (lines 2652, 2660, 2664, 2670) pins identified upload admission/comparison/retention/platform
+refusal, explicit reservation wording replacing `"nothing stores one yet"`, `Operation` resend scope refusal
+(`400 bad_request` after conflict, bound scope for generation checks), and 90-day expiry ending receipt
+availability alone while keeping intent binding and commit evidence against reapplication (`TestHistoryAdmissionRules`,
+`TestTheSectionStatesAnOperationsCategoryGenerationAndItsReset`, `TestResendScope`,
+`TestAnExpiredReceiptIsNeverAReceiptlessResend`). A companion iOS mirror PR copying `PROTOCOL.md` verbatim
+is required to follow.
+
+### Verification and negative controls
+
+All four mandatory single-line negative controls were run on committed code, confirmed to fail with their
+exact predicted diagnostics, reverted, and re-run green:
+
+1. Writer DSN `FULL` -> `NORMAL`: `TestHistoryWriterIsolation` failed with `durable history writer synchronous=1, want 2`.
+2. Digest equality -> `true`: `TestHistoryAtomicRetry` failed with `changed duration accepted`.
+3. Feed ID assignment -> `""`: `TestMixedHistoryFeed` failed with `identified row lost historyEventId`.
+4. Duration check `<= 0` -> `< 0`: `TestIdentifiedMixed` failed with `zero needs invalid_duration`.

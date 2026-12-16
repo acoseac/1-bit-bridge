@@ -1,6 +1,8 @@
 ---
 paths:
   - "internal/manifest/store.go"
+  - "internal/manifest/history*.go"
+  - "internal/manifest/store_open_lock*.go"
   - "internal/manifest/compact*.go"
   - "internal/manifest/retention*.go"
   - "internal/manifest/sqlhelpers*.go"
@@ -190,3 +192,32 @@ what it claimed**, and none of it had a failing test.
   review proposed the pre-vacuum checkpoint alone, which would have shipped a
   button that reports success and reclaims nothing — so assert on the FILE
   shrinking, not on `freelist_count`, which reads 0 under the broken form.
+
+- **Durable identified history writes use their own single-connection
+  `WAL` + `synchronous(FULL)` + `wal_autocheckpoint(0)` pool, never the
+  ordinary `NORMAL` pool, and require Linux's checked parent-directory barrier**
+  (2026-12-16, backlog B1041 PR 2a). Migration v64 adds
+  `playback_history_identified` (keyed by `(source_incarnation, history_event_id)`
+  with a unique index on `history_id`, no FK cascade, no payload copy, no
+  backfill) and singleton `history_sync_state` in one `BEGIN IMMEDIATE` that
+  stamps `user_version = 64`; `ReapPlaybackHistory` deletes old ordinary rows
+  without removing retry evidence. `InsertIdentifiedHistoryBatch` and
+  `CheckpointDurableHistory` serialize under `Store.mu`, refuse non-Linux hosts
+  before touching SQLite with `ErrDurableHistoryUnsupported`, open the dedicated
+  pool lazily via `CheckRestoreJournal` -> `symlinkAtStore` -> `openStoreDB`
+  fenced against `Store.Close` (draining both pools and pending opens in
+  `openConnections` before releasing the lifetime hold), verify
+  `journal_mode=wal`, `synchronous=2` and `wal_autocheckpoint=0` on every
+  checkout (discarding mismatched connections via `driver.ErrBadConn`), clean
+  up landed-BEGIN cancellations in `beginImmediateOn` through
+  `immediateTx.Rollback`, bump `history_sync_state` on retry-only batches for a
+  fresh FULL sync, run checked `fsutil.SyncParentDir` on DB/WAL creation or
+  replacement using `os.Lstat` (no extra DB descriptors that drop POSIX locks),
+  and run explicit checked `wal_checkpoint(TRUNCATE)` because the pinned driver's
+  auto-checkpoint callback discards checkpoint errors. **Don't switch `Store.db`
+  to FULL, let unchecked auto-checkpoints count as durability, open extra DB
+  descriptors during parent sync, or drop retry evidence on history reap.**
+  `TestHistoryV64`, `TestHistoryWriterIsolation`, `TestHistoryWriterLifetime`,
+  `TestHistoryCommitBarrier`, `TestHistoryCrashCuts`, `TestHistoryAtomicRetry`,
+  `TestHistoryEvidenceAfterPrune` and
+  `TestEveryOpenerOfTheLiveDatabaseTakesTheStoreLock` pin it.
