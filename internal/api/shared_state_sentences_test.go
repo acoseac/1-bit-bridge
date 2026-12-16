@@ -206,6 +206,13 @@ func TestTheSectionStatesAnOperationsCategoryGenerationAndItsReset(t *testing.T)
 		{"an expired receipt", "An `operationId` whose committed receipt is past the days it is answered again is " +
 			"neither unseen nor bound by a `stale`, and a resend never applies it again: its origin adopts a fresh " +
 			"baseline and reconciles it by `operationId`, reviewing what is uncertain before it sends anything again."},
+		{"a changed scope after conflict", "After that conflict check, a resend whose `scope` differs from the bound " +
+			"scope is `400` `bad_request` with no effects, and every generation check uses the bound scope."},
+		{"expiry retaining binding and commit evidence", "Those 90 days end receipt availability alone (an authority still " +
+			"holding a complete receipt never discloses it after expiry): the bridge keeps the `operationId`, its intent " +
+			"binding and commit evidence against reapplication for the life of the link, subject to link-state erasure, " +
+			"so changed intent bytes still conflict first and an expired commitment stays distinct from an operation " +
+			"proven never committed."},
 	} {
 		requireSays(t, "the operations paragraph on "+step.what, operations, []string{step.says}, nil)
 	}
@@ -294,5 +301,32 @@ func TestTheSectionStatesASendersOwnDispositionRead(t *testing.T) {
 	}, []string{
 		"reaches the device that sent it as entries of kind `disposition` in",
 		"How long a disposition is kept, and how its entries page, are left to a later version of this contract.",
+	})
+}
+
+// TestHistoryAdmissionRules pins PROTOCOL.md's identified history source/ID,
+// exact comparison, evidence retention after pruning, refusal precedence,
+// unsupported-platform refusal, and explicit reservation wording.
+func TestHistoryAdmissionRules(t *testing.T) {
+	_, lines := sharedStateSpec(t)
+	upload := sectionLine(t, lines, "**Identified history upload.**")
+	requireSays(t, "the identified history upload paragraph", upload, []string{
+		"each a lowercase UUID",
+		"The 4 MiB byte cap takes priority, then the 200-event count on a syntactically valid `events` array, then request shape",
+		"malformed `sourceIncarnation` or `producerBinding`",
+		"neither writes anything",
+		"On a host without a proven durability barrier (only Linux is proven), the bridge refuses before writing anything with `500` `internal` and no acknowledgement, while `POST /v1/history/batch` and `GET /v1/history` keep working.",
+	}, nil)
+	conflict := sectionLine(t, lines, "| `id_conflict` |")
+	requireSays(t, "the id_conflict row", conflict, []string{
+		"keyed by `(sourceIncarnation, historyEventId)` with independent sources",
+		"all normalized fields including `producerBinding`, device attribution, path, `startedAt`, exact `durationUsed`, codec, variant and output target",
+		"ordinary history pruning keeps retry evidence so a pruned event's identical resend answers its original outcome without reinserting it and a changed resend still answers `id_conflict`",
+	}, nil)
+	tail := sectionLine(t, lines, "A client that has sent an event here")
+	requireSays(t, "the identified history retention and reservation paragraph", tail, []string{
+		"`GET /v1/history`'s events carry the optional `historyEventId` when one is recorded in the store, while `POST /v1/history/identified-batch` stays reserved (404) and local capture stays off.",
+	}, []string{
+		"nothing stores one yet",
 	})
 }

@@ -406,27 +406,28 @@ type opBinding struct {
 // not yet committed, the head the two bridges agree is published, and
 // whether the authority can be asked.
 type opBridge struct {
-	scopes    map[statewire.Scope]int64
-	seen      map[string]bool
-	bound     map[string]*opBinding
-	authority map[string]statewire.Receipt
-	doc       *statewire.Favorites
-	revision  int64
-	sequence  int64
-	feed      []string
-	outbox    []string
-	published int64
-	reachable bool
+	scopes           map[statewire.Scope]int64
+	seen             map[string]bool
+	bound            map[string]*opBinding
+	authority        map[string]statewire.Receipt
+	authorityExpired map[string]bool
+	doc              *statewire.Favorites
+	revision         int64
+	sequence         int64
+	feed             []string
+	outbox           []string
+	published        int64
+	reachable        bool
 }
 
 func newOpBridge() *opBridge {
 	return &opBridge{scopes: map[statewire.Scope]int64{}, seen: map[string]bool{}, bound: map[string]*opBinding{},
-		authority: map[string]statewire.Receipt{}, reachable: true}
+		authority: map[string]statewire.Receipt{}, authorityExpired: map[string]bool{}, reachable: true}
 }
 
 func (b *opBridge) clone() *opBridge {
 	c := *b
-	c.scopes, c.seen, c.authority = maps.Clone(b.scopes), maps.Clone(b.seen), maps.Clone(b.authority)
+	c.scopes, c.seen, c.authority, c.authorityExpired = maps.Clone(b.scopes), maps.Clone(b.seen), maps.Clone(b.authority), maps.Clone(b.authorityExpired)
 	c.bound = map[string]*opBinding{}
 	for id, bd := range b.bound {
 		copied := *bd
@@ -467,10 +468,17 @@ func pendingAnswer(rule, id string) opAnswer {
 // the ID first, then the generations, then the ordinary rules.
 func (b *opBridge) request(o statewire.Operation) opAnswer {
 	b.seen[o.OperationID] = true
-	bd, now := b.bound[o.OperationID], b.scopes[o.Scope]
+	bd := b.bound[o.OperationID]
+	scope := o.Scope
+	if bd != nil {
+		scope = bd.scope
+	}
+	now := b.scopes[scope]
 	switch {
 	case bd != nil && bd.intent != o.Intent:
 		return opAnswer{rule: "conflict", status: 409, code: statewire.CodeOperationIDConflict}
+	case bd != nil && bd.scope != o.Scope:
+		return opAnswer{rule: "scope-mismatch", status: 400, code: "bad_request"}
 	case bd != nil && bd.expired:
 		return opAnswer{rule: "expired"}
 	case bd != nil && bd.receipt != nil:
@@ -509,6 +517,11 @@ func (b *opBridge) reconcile(id string) opAnswer {
 		b.bound[id].ended = true
 		b.outbox = slices.DeleteFunc(b.outbox, func(x string) bool { return x == id })
 		return opAnswer{rule: "reconciled-reset", status: 410, code: statewire.CodeStateReset}
+	}
+	if b.authorityExpired[id] {
+		b.bound[id].receipt, b.bound[id].admitted, b.bound[id].expired = nil, 0, true
+		b.outbox = slices.DeleteFunc(b.outbox, func(x string) bool { return x == id })
+		return opAnswer{rule: "expired"}
 	}
 	if *r.Sequence > b.published {
 		return opAnswer{rule: "held"}
@@ -577,8 +590,10 @@ func (b *opBridge) commit(t *testing.T, r statewire.Receipt, ack bool) string {
 // bridge keeps neither the receipt nor the admission, and keeps that it
 // expired.
 func (b *opBridge) expire(id string) {
-	bd := b.bound[id]
-	bd.receipt, bd.admitted, bd.expired = nil, 0, true
+	b.authorityExpired[id] = true
+	if bd := b.bound[id]; bd != nil && bd.receipt != nil {
+		bd.receipt, bd.admitted, bd.expired = nil, 0, true
+	}
 }
 
 // runOperations runs operations.json through the model in order: each
@@ -992,6 +1007,155 @@ func TestAnExpiredReceiptIsNeverAReceiptlessResend(t *testing.T) {
 			b := end.clone()
 			if ans := b.request(o); ans.rule != "expired" || ans.status != 0 || !sameState(b, end) {
 				t.Errorf("answered %+v (%s)", ans, ans.rule)
+			}
+		})
+	}
+
+	// Changed intent bytes after expiry still conflict first (409 operation_id_conflict, no state change).
+	t.Run("changed_bytes_after_expiry_conflict_first", func(t *testing.T) {
+		b := end.clone()
+		changed := byName["a favorite made after the resume"]
+		changed.Intent = intentOf(t, trackIntent(statewire.ActionFavorite, keyX, evidence(big4, t6)))
+		if ans := b.request(changed); ans.status != 409 || ans.code != statewire.CodeOperationIDConflict || !sameState(b, end) {
+			t.Errorf("changed bytes after expiry = %+v, want 409 operation_id_conflict", ans)
+		}
+		changedScope := changed
+		changedScope.Scope = statewire.ScopePlaylists
+		if ans := b.request(changedScope); ans.status != 409 || ans.code != statewire.CodeOperationIDConflict || !sameState(b, end) {
+			t.Errorf("changed bytes + changed scope after expiry = %+v, want 409 conflict first", ans)
+		}
+	})
+
+	// Lost acknowledgement (commit(..., false)) across category movement and the 90-day boundary:
+	// authority still holds complete receipt, never discloses it after expiry, retained commit evidence
+	// prevents reset or reapplication, changed bytes conflict first, distinct from never-committed (410).
+	t.Run("lost_ack_across_category_movement_and_90d_expiry", func(t *testing.T) {
+		r18 := committed(op18, big5, 505)
+		op := byName["the pending favorite resent as it was"]
+		for _, expireFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("expireFirst=%v", expireFirst), func(t *testing.T) {
+				b := runUntil(t, "it is pending")
+				if why := b.commit(t, r18, false); why != "" {
+					t.Fatalf("commit(..., false) refused: %s", why)
+				}
+				b.published = 505
+				// Admitted sibling never committed on authority (to contrast with 410 state_reset).
+				uncommitted := op
+				uncommitted.OperationID = "aaaaaaaa-1111-4111-8111-111111111111"
+				uncommitted.Bases = baseRevision(b.revision)
+				if ans := b.request(uncommitted); ans.status != 202 {
+					t.Fatalf("admit uncommitted sibling = %+v", ans)
+				}
+				if expireFirst {
+					b.expire(op18)
+					b.scopes[statewire.ScopeFavorites] = big3
+				} else {
+					b.scopes[statewire.ScopeFavorites] = big3
+					b.expire(op18)
+				}
+				if _, ok := b.authority[op18]; !ok {
+					t.Fatal("authority lost committed receipt")
+				}
+				// Unreachable authority holds without guessing expired or reset.
+				bUnreach := b.clone()
+				bUnreach.reachable = false
+				if ans := bUnreach.request(op); ans.rule != "held" || ans.status != 0 {
+					t.Fatalf("unreachable lost-ack expired = %+v, want held", ans)
+				}
+				// Changed intent bytes still conflict first.
+				badBytes := op
+				badBytes.Intent = intentOf(t, trackIntent(statewire.ActionFavorite, keyX, evidence(big4, t6)))
+				before := b.clone()
+				if ans := b.request(badBytes); ans.status != 409 || ans.code != statewire.CodeOperationIDConflict || !sameState(b, before) {
+					t.Fatalf("changed bytes on lost-ack expired = %+v, want 409", ans)
+				}
+				// Reconcile never discloses receipt (status!=200, receipt==nil) and never resets (status!=410).
+				ans := b.request(op)
+				if ans.rule != "expired" || ans.status != 0 || ans.receipt != nil || b.bound[op18].ended {
+					t.Fatalf("lost-ack expired reconcile = %+v ended=%v, want expired without disclosure or reset", ans, b.bound[op18].ended)
+				}
+				// Refreshed resend at new generation cannot reapply or reset; re-commit refused.
+				reapply := op
+				reapply.CategoryGeneration = big3
+				reapply.Bases = baseRevision(b.revision)
+				afterExp := b.clone()
+				if ans2 := b.request(reapply); ans2.rule != "expired" || ans2.status != 0 || !sameState(b, afterExp) {
+					t.Fatalf("reapply after expired = %+v, want expired no-op", ans2)
+				}
+				if why := b.commit(t, r18, true); why == "" {
+					t.Fatal("re-commit after expired succeeded")
+				}
+				// Uncommitted sibling proven never committed answers 410 state_reset and ends.
+				if ansU := b.request(uncommitted); ansU.status != 410 || ansU.code != statewire.CodeStateReset || !b.bound[uncommitted.OperationID].ended {
+					t.Fatalf("uncommitted sibling = %+v ended=%v, want 410 state_reset", ansU, b.bound[uncommitted.OperationID].ended)
+				}
+			})
+		}
+	})
+}
+
+// TestResendScope pins resend scope handling after authorization: changed
+// intent bytes conflict first (409), then changed scope is rejected with 400
+// bad_request and zero effects for both equal and unequal category counters,
+// bound scope governs generation checks (neither resetting live work nor
+// bypassing reconciliation), and a correct-scope resend recovers and commits.
+func TestResendScope(t *testing.T) {
+	byName := operationsByName(t)
+	op := byName["the pending favorite resent as it was"]
+	r18 := committed(op18, big5, 505)
+
+	// 1. Live pending work: swap scope with equal and unequal counters; never resets live work; correct scope commits.
+	for _, equal := range []bool{true, false} {
+		t.Run(fmt.Sprintf("live_pending_equal=%v", equal), func(t *testing.T) {
+			b := runUntil(t, "it is pending")
+			if equal {
+				b.scopes[statewire.ScopePlaylists] = b.scopes[statewire.ScopeFavorites]
+			} else {
+				b.scopes[statewire.ScopePlaylists] = b.scopes[statewire.ScopeFavorites] + 5
+			}
+			before := b.clone()
+			badBoth := op
+			badBoth.Scope, badBoth.Intent = statewire.ScopePlaylists, intentOf(t, trackIntent(statewire.ActionFavorite, keyX, evidence(big4, t6)))
+			if ans := b.request(badBoth); ans.status != 409 || ans.code != statewire.CodeOperationIDConflict || !sameState(b, before) {
+				t.Fatalf("changed bytes+scope = %+v, want 409 conflict first", ans)
+			}
+			swapped := op
+			swapped.Scope = statewire.ScopePlaylists
+			if ans := b.request(swapped); ans.status != 400 || ans.code != "bad_request" || !sameState(b, before) {
+				t.Fatalf("changed scope on live work = %+v, want 400 bad_request with no effects", ans)
+			}
+			if ans := b.request(op); ans.status != 202 || ans.receipt == nil || ans.receipt.State != statewire.ReceiptPending {
+				t.Fatalf("correct-scope resend = %+v, want 202 pending", ans)
+			}
+			if why := b.commit(t, r18, true); why != "" {
+				t.Fatalf("commit after scope refusal failed: %s", why)
+			}
+		})
+	}
+
+	// 2. Old-generation pending work: swapping scope to one matching admitted must NOT bypass reconciliation.
+	for _, equal := range []bool{true, false} {
+		t.Run(fmt.Sprintf("reconcile_pending_equal=%v", equal), func(t *testing.T) {
+			b := runUntil(t, "it is pending")
+			admittedGen := b.scopes[statewire.ScopeFavorites]
+			if why := b.commit(t, r18, false); why != "" {
+				t.Fatalf("commit: %s", why)
+			}
+			b.scopes[statewire.ScopeFavorites] = big3
+			if equal {
+				b.scopes[statewire.ScopePlaylists] = admittedGen
+			} else {
+				b.scopes[statewire.ScopePlaylists] = big3 + 9
+			}
+			b.published = 505
+			before := b.clone()
+			swapped := op
+			swapped.Scope = statewire.ScopePlaylists
+			if ans := b.request(swapped); ans.status != 400 || ans.code != "bad_request" || !sameState(b, before) {
+				t.Fatalf("swapped scope on stale-gen pending = %+v, want 400 bad_request no-op", ans)
+			}
+			if ans := b.request(op); ans.status != 200 || ans.receipt == nil || *ans.receipt.Revision != *r18.Revision {
+				t.Fatalf("correct-scope reconcile = %+v, want 200 committed receipt", ans)
 			}
 		})
 	}
