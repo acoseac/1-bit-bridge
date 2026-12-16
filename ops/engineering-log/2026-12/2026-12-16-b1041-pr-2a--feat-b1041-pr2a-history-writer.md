@@ -108,3 +108,24 @@ exact predicted diagnostics, reverted, and re-run green:
 2. Digest equality -> `true`: `TestHistoryAtomicRetry` failed with `changed duration accepted`.
 3. Feed ID assignment -> `""`: `TestMixedHistoryFeed` failed with `identified row lost historyEventId`.
 4. Duration check `<= 0` -> `< 0`: `TestIdentifiedMixed` failed with `zero needs invalid_duration`.
+
+### Round 2 — post-commit recovery file check
+
+Review of `559e41ce` found that `ensureDurableParentSynced` accepted a missing database recovery file (`-wal`) on both
+cached and uncached paths after `tx.Commit()`. Because the durable writer keeps its `journal_mode=wal` connection open
+with `wal_autocheckpoint=0`, a missing recovery file after commit means the file was unlinked while the open descriptor
+kept writing to an unlinked inode, risking loss of acknowledged history before a checkpoint.
+
+`ensureDurableParentSynced(requireWAL bool)` now takes `true` after `InsertIdentifiedHistoryBatch` commits and `false`
+after checked `CheckpointDurableHistory` (`TRUNCATE`). With `requireWAL` true, `os.IsNotExist` on the single `-wal`
+`os.Lstat` immediately returns `"durable history recovery file missing"` before either success path runs — syncing
+nothing, leaving cached `dbStat`/`walStat` untouched, returning no results, and skipping `afterCommit`. The checkpoint
+path, the pre-checkout `-wal` reset, and the open connection are left unchanged: once its recovery file vanishes,
+later writes and resends on that connection keep failing closed with the same error until the store is reopened.
+
+- **Reds at `559e41ce`:** `TestHistoryMissingRecoveryFileRefused/cached` (`:496`) and `/uncached` (`:547`) succeeded
+  at `559e41ce` instead of returning `"durable history recovery file missing"`;
+  `TestHistoryCheckpointAllowsMissingRecoveryFile` stayed green.
+- **Negative controls & greens:** reverting the `ensureDurableParentSynced` change re-reddened `/cached` (`:496`) and
+  `/uncached` (`:547`); passing `requireWAL = true` on the checkpoint path reddened
+  `TestHistoryCheckpointAllowsMissingRecoveryFile` (`:580`). Both restored clean and passed under `-race`.

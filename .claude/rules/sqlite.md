@@ -213,11 +213,14 @@ what it claimed**, and none of it had a failing test.
   `immediateTx.Rollback`, bump `history_sync_state` on retry-only batches for a
   fresh FULL sync, run checked `fsutil.SyncParentDir` on DB/WAL creation or
   replacement using `os.Lstat` (no extra DB descriptors that drop POSIX locks),
-  and run explicit checked `wal_checkpoint(TRUNCATE)` because the pinned driver's
+  refuse post-commit writes without syncing, caching, or acknowledging when the
+  recovery file (`-wal`) is missing (the checkpoint path excepted), and run
+  explicit checked `wal_checkpoint(TRUNCATE)` because the pinned driver's
   auto-checkpoint callback discards checkpoint errors. **Don't switch `Store.db`
   to FULL, let unchecked auto-checkpoints count as durability, open extra DB
   descriptors during parent sync, or drop retry evidence on history reap.**
   `TestHistoryV64`, `TestHistoryWriterIsolation`, `TestHistoryWriterLifetime`,
   `TestHistoryCommitBarrier`, `TestHistoryCrashCuts`, `TestHistoryAtomicRetry`,
-  `TestHistoryEvidenceAfterPrune` and
+  `TestHistoryEvidenceAfterPrune`, `TestHistoryMissingRecoveryFileRefused`,
+  `TestHistoryCheckpointAllowsMissingRecoveryFile` and
   `TestEveryOpenerOfTheLiveDatabaseTakesTheStoreLock` pin it.
