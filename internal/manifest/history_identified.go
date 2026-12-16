@@ -19,8 +19,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
-// ErrDurableHistoryUnsupported is returned before writing anything when the
-// host platform lacks a proven durability barrier (only Linux is proven).
+// ErrDurableHistoryUnsupported reports a host without a proven durability barrier.
 var ErrDurableHistoryUnsupported = errors.New("durable history writer is unsupported on this platform")
 
 // Identified history admission outcomes and reasons (PROTOCOL.md, B1041).
@@ -30,15 +29,13 @@ const (
 	IdentifiedReasonNotShared     = "not_shared"
 )
 
-// IdentifiedHistoryRow is one validated, normalized identified playback event
-// handed to InsertIdentifiedHistoryBatch. No json tags (wire-type discipline).
+// IdentifiedHistoryRow is one validated, normalized identified event (no json tags).
 type IdentifiedHistoryRow struct {
 	SourceIncarnation, HistoryEventID, ProducerBinding string
 	PlaybackHistoryRow
 }
 
-// IdentifiedHistoryResult is the per-event admission verdict returned in
-// batch order by InsertIdentifiedHistoryBatch.
+// IdentifiedHistoryResult is one per-event admission verdict in batch order.
 type IdentifiedHistoryResult struct{ Outcome, Reason string }
 
 type durableHistoryState struct {
@@ -49,29 +46,36 @@ type durableHistoryState struct {
 	dbStat, walStat os.FileInfo
 	hooks           *durableHistoryHooks
 }
-
 type durableHistoryHooks struct {
-	platformSupported func() bool
-	vfsName           string
-	syncParentDir     func(path string) error
-	beforeOpen        func()
-	afterBegin        func() error
-	onEnd             func(stmt string) error
-	afterCommit       func()
-	onConn            func(conn *sql.Conn)
+	platformSupported       func() bool
+	vfsName                 string
+	syncParentDir, onEnd    func(string) error
+	beforeOpen, afterCommit func()
+	afterBegin              func() error
+	onConn                  func(*sql.Conn)
 }
 
-// NormalizeHistoryPath trims whitespace, converts backslashes to forward
-// slashes, strips one leading slash, and preserves case.
+// NormalizeHistoryPath trims, normalizes backslashes, strips one leading slash, preserving case.
 func NormalizeHistoryPath(raw string) string {
 	return strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/"), "/")
 }
 
-func (s *Store) durablePlatformSupported() bool {
-	if s.durable.hooks != nil && s.durable.hooks.platformSupported != nil {
-		return s.durable.hooks.platformSupported()
+func (s *Store) dHooks() durableHistoryHooks {
+	if s.durable.hooks != nil {
+		return *s.durable.hooks
 	}
-	return runtime.GOOS == "linux" && fsutil.SyncsParentDir
+	return durableHistoryHooks{}
+}
+
+func (s *Store) checkDurableReady(ctx context.Context) error {
+	supported := runtime.GOOS == "linux" && fsutil.SyncsParentDir
+	if fn := s.dHooks().platformSupported; fn != nil {
+		supported = fn()
+	}
+	if !supported {
+		return ErrDurableHistoryUnsupported
+	}
+	return ctx.Err()
 }
 
 func openDurableHistoryDB(path, vfsOverride string) (*sql.DB, error) {
@@ -81,12 +85,12 @@ func openDurableHistoryDB(path, vfsOverride string) (*sql.DB, error) {
 	if name, ok := symlinkAtStore(path); ok {
 		return nil, fmt.Errorf("%w at %s", errStoreSymlink, name)
 	}
-	vfsQuery := "&vfs=" + vfsOverride
-	if vfsOverride == "" {
-		var err error
-		if vfsQuery, err = storeVFSQuery(); err != nil {
-			return nil, err
-		}
+	vfsQuery, err := storeVFSQuery()
+	if vfsOverride != "" {
+		vfsQuery, err = "&vfs="+vfsOverride, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	uri := dsn.File(path, "mode=rw&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)&_pragma=wal_autocheckpoint(0)"+vfsQuery)
 	db, err := openStoreDB(path, uri)
@@ -101,51 +105,36 @@ func openDurableHistoryDB(path, vfsOverride string) (*sql.DB, error) {
 func (s *Store) ensureDurableDB() (*sql.DB, error) {
 	d := &s.durable
 	d.mu.Lock()
-	if d.closed {
+	if d.closed || d.db != nil {
+		db, closed := d.db, d.closed
 		d.mu.Unlock()
-		return nil, sql.ErrConnDone
-	}
-	if d.db != nil {
-		db := d.db
-		d.mu.Unlock()
+		if closed {
+			return nil, sql.ErrConnDone
+		}
 		return db, nil
 	}
 	d.pending++
 	d.mu.Unlock()
-	dropPending := func() { d.mu.Lock(); d.pending--; d.mu.Unlock() }
-
-	var vfsOverride string
-	if d.hooks != nil {
-		if d.hooks.beforeOpen != nil {
-			d.hooks.beforeOpen()
-		}
-		vfsOverride = d.hooks.vfsName
+	defer func() {
+		d.mu.Lock()
+		d.pending--
+		d.mu.Unlock()
+	}()
+	h := s.dHooks()
+	if h.beforeOpen != nil {
+		h.beforeOpen()
 	}
-	d.mu.Lock()
-	closed := d.closed
-	d.mu.Unlock()
-	if closed {
-		dropPending()
-		return nil, sql.ErrConnDone
-	}
-	db, err := openDurableHistoryDB(s.path, vfsOverride)
+	db, err := openDurableHistoryDB(s.path, h.vfsName)
 	if err != nil {
-		dropPending()
 		return nil, err
 	}
 	d.mu.Lock()
-	if d.closed || d.db != nil {
-		existing, wasClosed := d.db, d.closed
+	if d.closed {
 		d.mu.Unlock()
 		_ = db.Close()
-		dropPending()
-		if wasClosed {
-			return nil, sql.ErrConnDone
-		}
-		return existing, nil
+		return nil, sql.ErrConnDone
 	}
 	d.db = db
-	d.pending--
 	d.mu.Unlock()
 	return db, nil
 }
@@ -159,24 +148,19 @@ func (s *Store) checkoutDurableConn(ctx context.Context) (*sql.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	if s.durable.hooks != nil && s.durable.hooks.onConn != nil {
-		s.durable.hooks.onConn(conn)
+	if fn := s.dHooks().onConn; fn != nil {
+		fn(conn)
 	}
 	var mode string
 	var syncMode, autoCP int
 	var verr error
+	q := func(p string, dst any) error { return conn.QueryRowContext(ctx, p).Scan(dst) }
 	switch {
-	case conn.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode) != nil:
-		verr = errors.New("durable history journal_mode check failed")
-	case !strings.EqualFold(mode, "wal"):
+	case q(`PRAGMA journal_mode`, &mode) != nil || !strings.EqualFold(mode, "wal"):
 		verr = fmt.Errorf("durable history writer journal_mode=%q, want wal", mode)
-	case conn.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&syncMode) != nil:
-		verr = errors.New("durable history synchronous check failed")
-	case syncMode != 2:
+	case q(`PRAGMA synchronous`, &syncMode) != nil || syncMode != 2:
 		verr = fmt.Errorf("durable history writer synchronous=%d, want 2", syncMode)
-	case conn.QueryRowContext(ctx, `PRAGMA wal_autocheckpoint`).Scan(&autoCP) != nil:
-		verr = errors.New("durable history wal_autocheckpoint check failed")
-	case autoCP != 0:
+	case q(`PRAGMA wal_autocheckpoint`, &autoCP) != nil || autoCP != 0:
 		verr = fmt.Errorf("durable history writer wal_autocheckpoint=%d, want 0", autoCP)
 	}
 	if verr != nil {
@@ -185,19 +169,6 @@ func (s *Store) checkoutDurableConn(ctx context.Context) (*sql.Conn, error) {
 		return nil, verr
 	}
 	return conn, nil
-}
-
-func (s *Store) beginDurableImmediate(ctx context.Context) (*immediateTx, error) {
-	conn, err := s.checkoutDurableConn(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var onEnd func(string) error
-	var afterBegin func() error
-	if s.durable.hooks != nil {
-		onEnd, afterBegin = s.durable.hooks.onEnd, s.durable.hooks.afterBegin
-	}
-	return beginImmediateOn(ctx, conn, onEnd, afterBegin)
 }
 
 func (s *Store) ensureDurableParentSynced() error {
@@ -214,8 +185,8 @@ func (s *Store) ensureDurableParentSynced() error {
 		return nil
 	}
 	syncFn := fsutil.SyncParentDir
-	if s.durable.hooks != nil && s.durable.hooks.syncParentDir != nil {
-		syncFn = s.durable.hooks.syncParentDir
+	if fn := s.dHooks().syncParentDir; fn != nil {
+		syncFn = fn
 	}
 	if syncFn(s.path) != nil {
 		return errors.New("durable history parent directory sync failed")
@@ -231,36 +202,31 @@ func identifiedHistoryDigest(r IdentifiedHistoryRow) string {
 	h := sha256.New()
 	_, _ = h.Write([]byte("b1041-history-v1\x00"))
 	var b [8]byte
-	putU64 := func(v uint64) { binary.BigEndian.PutUint64(b[:], v); _, _ = h.Write(b[:]) }
+	put := func(v uint64) { binary.BigEndian.PutUint64(b[:], v); _, _ = h.Write(b[:]) }
 	for _, s := range []string{r.SourceIncarnation, r.HistoryEventID, r.ProducerBinding, r.DeviceToken, r.Path, r.Codec, r.VariantID, r.IfaceType, r.DeviceName} {
-		putU64(uint64(len(s)))
+		put(uint64(len(s)))
 		_, _ = h.Write([]byte(s))
 	}
-	putU64(uint64(r.StartedAt))
-	putU64(math.Float64bits(r.DurationUsed))
-	putU64(uint64(int64(r.OutputRate)))
-	var dop byte
+	put(uint64(r.StartedAt))
+	put(math.Float64bits(r.DurationUsed))
+	put(uint64(int64(r.OutputRate)))
 	if r.IsDoP {
-		dop = 1
+		put(1)
+	} else {
+		put(0)
 	}
-	_, _ = h.Write([]byte{dop})
 	return "v1:" + hex.EncodeToString(h.Sum(nil))
 }
 
-// InsertIdentifiedHistoryBatch atomically inserts new identified events and
-// their retry evidence on the dedicated WAL+FULL connection with unchecked
-// automatic checkpoints disabled and a checked parent-directory barrier.
+// InsertIdentifiedHistoryBatch atomically inserts identified events and retry
+// evidence on the dedicated WAL+FULL connection with checked parent persistence.
 func (s *Store) InsertIdentifiedHistoryBatch(ctx context.Context, events []IdentifiedHistoryRow) ([]IdentifiedHistoryResult, error) {
-	if !s.durablePlatformSupported() {
-		return nil, ErrDurableHistoryUnsupported
-	}
-	if err := ctx.Err(); err != nil {
+	if err := s.checkDurableReady(ctx); err != nil {
 		return nil, err
 	}
 	for _, e := range events {
-		if e.SourceIncarnation == "" || e.HistoryEventID == "" || e.ProducerBinding == "" ||
-			e.DeviceToken == "" || e.Path == "" || e.StartedAt <= 0 ||
-			math.IsNaN(e.DurationUsed) || math.IsInf(e.DurationUsed, 0) || e.DurationUsed <= 0 {
+		if e.SourceIncarnation == "" || e.HistoryEventID == "" || e.ProducerBinding == "" || e.DeviceToken == "" ||
+			e.Path == "" || e.StartedAt <= 0 || math.IsNaN(e.DurationUsed) || math.IsInf(e.DurationUsed, 0) || e.DurationUsed <= 0 {
 			return nil, errors.New("manifest: InsertIdentifiedHistoryBatch received an unvalidated event")
 		}
 	}
@@ -272,39 +238,35 @@ func (s *Store) InsertIdentifiedHistoryBatch(ctx context.Context, events []Ident
 	if _, err := os.Lstat(s.path + "-wal"); os.IsNotExist(err) {
 		s.durable.walStat = nil
 	}
-	tx, err := s.beginDurableImmediate(ctx)
+	conn, err := s.checkoutDurableConn(ctx)
+	if err != nil {
+		return nil, sanitizeDurableErr("durable history connect failed", err)
+	}
+	h := s.dHooks()
+	tx, err := beginImmediateOn(ctx, conn, h.onEnd, h.afterBegin)
 	if err != nil {
 		return nil, sanitizeDurableErr("durable history transaction start failed", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-
-	now := s.now().UnixNano()
-	results := make([]IdentifiedHistoryResult, len(events))
+	now, results := s.now().UnixNano(), make([]IdentifiedHistoryResult, len(events))
 	var inserted, retries, conflicts int
 	for i, e := range events {
 		digest := identifiedHistoryDigest(e)
-		var existingDigest, existingOutcome, existingReason string
-		err := tx.QueryRowContext(ctx,
-			`SELECT payload_digest, outcome, reason FROM playback_history_identified WHERE source_incarnation = ? AND history_event_id = ?`,
-			e.SourceIncarnation, e.HistoryEventID).Scan(&existingDigest, &existingOutcome, &existingReason)
+		var exDigest, exOutcome, exReason string
+		err := tx.QueryRowContext(ctx, `SELECT payload_digest, outcome, reason FROM playback_history_identified WHERE source_incarnation = ? AND history_event_id = ?`,
+			e.SourceIncarnation, e.HistoryEventID).Scan(&exDigest, &exOutcome, &exReason)
 		switch {
+		case err == nil && exDigest == digest:
+			results[i], retries = IdentifiedHistoryResult{Outcome: exOutcome, Reason: exReason}, retries+1
 		case err == nil:
-			if existingDigest == digest {
-				results[i] = IdentifiedHistoryResult{Outcome: existingOutcome, Reason: existingReason}
-				retries++
-			} else {
-				results[i] = IdentifiedHistoryResult{Outcome: IdentifiedOutcomeIDConflict}
-				conflicts++
-			}
+			results[i], conflicts = IdentifiedHistoryResult{Outcome: IdentifiedOutcomeIDConflict}, conflicts+1
 		case errors.Is(err, sql.ErrNoRows):
 			dop := 0
 			if e.IsDoP {
 				dop = 1
 			}
-			res, err := tx.ExecContext(ctx, insertPlaybackHistorySQL,
-				e.DeviceToken, e.Path, e.StartedAt, e.DurationUsed,
-				nullable(e.Codec), nullable(e.VariantID), nullable(e.IfaceType),
-				nullable(e.DeviceName), e.OutputRate, dop, now)
+			res, err := tx.ExecContext(ctx, insertPlaybackHistorySQL, e.DeviceToken, e.Path, e.StartedAt, e.DurationUsed,
+				nullable(e.Codec), nullable(e.VariantID), nullable(e.IfaceType), nullable(e.DeviceName), e.OutputRate, dop, now)
 			if err != nil {
 				return nil, sanitizeDurableErr("durable history insert failed", err)
 			}
@@ -312,24 +274,20 @@ func (s *Store) InsertIdentifiedHistoryBatch(ctx context.Context, events []Ident
 			if err != nil || histID <= 0 {
 				return nil, errors.New("durable history row id lookup failed")
 			}
-			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO playback_history_identified (source_incarnation, history_event_id, history_id, payload_digest, outcome, reason) VALUES (?, ?, ?, ?, ?, ?)`,
+			if _, err := tx.ExecContext(ctx, `INSERT INTO playback_history_identified (source_incarnation, history_event_id, history_id, payload_digest, outcome, reason) VALUES (?, ?, ?, ?, ?, ?)`,
 				e.SourceIncarnation, e.HistoryEventID, histID, digest, IdentifiedOutcomeOrdinaryOnly, IdentifiedReasonNotShared); err != nil {
 				return nil, sanitizeDurableErr("durable history evidence insert failed", err)
 			}
-			results[i] = IdentifiedHistoryResult{Outcome: IdentifiedOutcomeOrdinaryOnly, Reason: IdentifiedReasonNotShared}
-			inserted++
+			results[i], inserted = IdentifiedHistoryResult{Outcome: IdentifiedOutcomeOrdinaryOnly, Reason: IdentifiedReasonNotShared}, inserted+1
 		default:
 			return nil, sanitizeDurableErr("durable history lookup failed", err)
 		}
 	}
 	if inserted > 0 || retries > 0 {
 		if inserted == 0 {
-			res, err := tx.ExecContext(ctx, `UPDATE history_sync_state SET counter = counter + 1 WHERE id = 1`)
-			if err != nil {
+			if res, err := tx.ExecContext(ctx, `UPDATE history_sync_state SET counter = counter + 1 WHERE id = 1`); err != nil {
 				return nil, sanitizeDurableErr("durable history barrier update failed", err)
-			}
-			if n, err := res.RowsAffected(); err != nil || n != 1 {
+			} else if n, err := res.RowsAffected(); err != nil || n != 1 {
 				return nil, errors.New("durable history barrier row missing")
 			}
 		}
@@ -339,8 +297,8 @@ func (s *Store) InsertIdentifiedHistoryBatch(ctx context.Context, events []Ident
 		if err := s.ensureDurableParentSynced(); err != nil {
 			return nil, err
 		}
-		if s.durable.hooks != nil && s.durable.hooks.afterCommit != nil {
-			s.durable.hooks.afterCommit()
+		if h.afterCommit != nil {
+			h.afterCommit()
 		}
 	}
 	if conflicts > 0 {
@@ -349,13 +307,9 @@ func (s *Store) InsertIdentifiedHistoryBatch(ctx context.Context, events []Ident
 	return results, nil
 }
 
-// CheckpointDurableHistory runs an explicit checked TRUNCATE checkpoint on
-// the dedicated WAL+FULL writer connection.
+// CheckpointDurableHistory runs an explicit checked TRUNCATE checkpoint on the durable writer.
 func (s *Store) CheckpointDurableHistory(ctx context.Context) error {
-	if !s.durablePlatformSupported() {
-		return ErrDurableHistoryUnsupported
-	}
-	if err := ctx.Err(); err != nil {
+	if err := s.checkDurableReady(ctx); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -376,9 +330,8 @@ func (s *Store) CheckpointDurableHistory(ctx context.Context) error {
 }
 
 func sanitizeDurableErr(class string, err error) error {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, sql.ErrConnDone) || errors.Is(err, errStoreSymlink) ||
-		errors.Is(err, ErrRestoreIncomplete) || errors.Is(err, errRestoreJournalUnread) ||
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, sql.ErrConnDone) ||
+		errors.Is(err, errStoreSymlink) || errors.Is(err, ErrRestoreIncomplete) || errors.Is(err, errRestoreJournalUnread) ||
 		errors.Is(err, ErrDurableHistoryUnsupported) || strings.Contains(err.Error(), "durable history writer ") {
 		return err
 	}

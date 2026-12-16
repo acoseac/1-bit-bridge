@@ -49,17 +49,16 @@ var admissionOrder = map[sqlOpenSite][]string{
 // The only production callers each opener of the live database may have:
 // the chain from the admission function to the sql.Open.
 var allowedCallers = map[string][]string{
-	"openStoreDB":           {"openDurableHistoryDB", "openStore"},
-	"openDurableHistoryDB":  {"ensureDurableDB"},
-	"ensureDurableDB":       {"checkoutDurableConn"},
-	"checkoutDurableConn":   {"CheckpointDurableHistory", "beginDurableImmediate"},
-	"beginDurableImmediate": {"InsertIdentifiedHistoryBatch"},
-	"openStore":             {"OpenStoreAdmitted", "OpenStoreWithClockForTest"},
-	"vacuumIntoWithHook":    {"vacuumInto"},
-	"vacuumInto":            {"captureInto"},
-	"settleConnection":      {"SettleForPromotion"},
-	"SettleForPromotion":    {"promoteDatabase"},
-	"promoteDatabase":       {"RestoreWithOptions"},
+	"openStoreDB":          {"openDurableHistoryDB", "openStore"},
+	"openDurableHistoryDB": {"ensureDurableDB"},
+	"ensureDurableDB":      {"checkoutDurableConn"},
+	"checkoutDurableConn":  {"CheckpointDurableHistory", "InsertIdentifiedHistoryBatch"},
+	"openStore":            {"OpenStoreAdmitted", "OpenStoreWithClockForTest"},
+	"vacuumIntoWithHook":   {"vacuumInto"},
+	"vacuumInto":           {"captureInto"},
+	"settleConnection":     {"SettleForPromotion"},
+	"SettleForPromotion":   {"promoteDatabase"},
+	"promoteDatabase":      {"RestoreWithOptions"},
 }
 
 // TestEveryOpenerOfTheLiveDatabaseTakesTheStoreLock (T6): a sweep, by the

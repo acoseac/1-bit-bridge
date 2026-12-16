@@ -454,9 +454,7 @@ func (s *Store) Close() error {
 	s.durable.mu.Unlock()
 	err := s.db.Close()
 	if durable != nil {
-		if derr := durable.Close(); derr != nil && err == nil {
-			err = derr
-		}
+		err = errors.Join(err, durable.Close())
 	}
 	s.letGoOfTheHold()
 	return err
@@ -2862,19 +2860,13 @@ func migrateIdentifiedHistoryV64(db *sql.DB) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	var version int
-	if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version >= 64 {
-		if err != nil {
+	if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version < 64 {
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS playback_history_identified (source_incarnation TEXT NOT NULL, history_event_id TEXT NOT NULL, history_id INTEGER NOT NULL, payload_digest TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', PRIMARY KEY (source_incarnation, history_event_id)); CREATE UNIQUE INDEX IF NOT EXISTS idx_history_identified_row ON playback_history_identified(history_id); CREATE TABLE IF NOT EXISTS history_sync_state (id INTEGER PRIMARY KEY CHECK (id = 1), counter INTEGER NOT NULL DEFAULT 0); INSERT OR IGNORE INTO history_sync_state (id, counter) VALUES (1, 0); PRAGMA user_version = 64;`); err != nil {
 			return err
 		}
-		return tx.Commit()
-	}
-	const ddl = `CREATE TABLE IF NOT EXISTS playback_history_identified (source_incarnation TEXT NOT NULL, history_event_id TEXT NOT NULL, history_id INTEGER NOT NULL, payload_digest TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', PRIMARY KEY (source_incarnation, history_event_id));
-CREATE UNIQUE INDEX IF NOT EXISTS idx_history_identified_row ON playback_history_identified(history_id);
-CREATE TABLE IF NOT EXISTS history_sync_state (id INTEGER PRIMARY KEY CHECK (id = 1), counter INTEGER NOT NULL DEFAULT 0);
-INSERT OR IGNORE INTO history_sync_state (id, counter) VALUES (1, 0);
-PRAGMA user_version = 64;`
-	if _, err := tx.ExecContext(ctx, ddl); err != nil {
-		return err
 	}
 	return tx.Commit()
 }
@@ -4175,26 +4167,17 @@ func (s *Store) beginImmediate(ctx context.Context) (*immediateTx, error) {
 	return beginImmediateOn(ctx, conn, s.immediateOnEnd, nil)
 }
 
-func beginImmediateOn(ctx context.Context, conn *sql.Conn, onEnd func(stmt string) error, afterBegin func() error) (*immediateTx, error) {
+func beginImmediateOn(ctx context.Context, conn *sql.Conn, onEnd func(string) error, afterBegin func() error) (*immediateTx, error) {
+	tx := &immediateTx{ctx: ctx, conn: conn, onEnd: onEnd}
 	_, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE")
 	if err == nil && afterBegin != nil {
 		err = afterBegin()
 	}
 	if err != nil {
-		var rerr error
-		if onEnd != nil {
-			rerr = onEnd("ROLLBACK")
-		}
-		if rerr == nil {
-			_, rerr = conn.ExecContext(context.Background(), "ROLLBACK")
-		}
-		if rerr != nil {
-			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-		}
-		_ = conn.Close()
+		_ = tx.Rollback()
 		return nil, err
 	}
-	return &immediateTx{ctx: ctx, conn: conn, onEnd: onEnd}, nil
+	return tx, nil
 }
 
 func (t *immediateTx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
