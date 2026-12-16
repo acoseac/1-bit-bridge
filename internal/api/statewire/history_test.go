@@ -82,9 +82,6 @@ func TestTheStateHistoryGoldenIsItsTypes(t *testing.T) {
 	queued := func(id string) statewire.BatchAnswer {
 		return statewire.BatchAnswer{Accepted: 1, Results: []statewire.EventResult{outcome(0, id, statewire.OutcomeQueued)}}
 	}
-	disposition := func(sequence int64, id, disposition, reason string) statewire.Change {
-		return statewire.Change{Sequence: sequence, Kind: statewire.KindDisposition, HistoryEventID: id, Disposition: disposition, Reason: reason}
-	}
 	entry := func(sequence int64, id, disposition, reason string) statewire.DispositionChange {
 		return statewire.DispositionChange{Sequence: sequence, Kind: statewire.KindDisposition, HistoryEventID: id,
 			Disposition: disposition, Reason: reason}
@@ -115,9 +112,8 @@ func TestTheStateHistoryGoldenIsItsTypes(t *testing.T) {
 			HighWater: big2, Exhausted: true},
 		"a sender's upload is queued for sharing":  queued(evt8),
 		"the sender's first page shows it pending": pendingA,
-		"its linked sync shows it pending while its device is enrolled": statewire.ChangesPage{
-			Changes:   []statewire.Change{disposition(41, evt8, statewire.DispositionPending, "")},
-			HighWater: 41, NextCursor: "Yy00MQ", Exhausted: true},
+		"its enrolled linked sync shows nothing past the agreed head": statewire.ChangesPage{
+			Changes: []statewire.Change{}, HighWater: 40, NextCursor: "Yy00MA", Exhausted: true},
 		"a second sender's upload is queued for sharing": queued(evt9),
 		"the second sender's first page holds its own event alone": status(&second,
 			page(1, curB1, entry(1, evt9, statewire.DispositionPending, ""))),
@@ -304,10 +300,58 @@ const (
 	curR1 = "zD3sM7fB1uLq5XiAo9KcTe"
 )
 
+// senderQuery reads a sender's status read's query by the forms PROTOCOL.md
+// gives GET /v1/backup/sender: absent, which reads no page, or exactly one
+// cursor parameter, empty for a first page or one continuation, which reads
+// a page. Any other query is malformed, read neither as absent nor as a
+// page: a bare cursor, another key, the key twice, another parameter beside
+// it. A continuation stays opaque: whether it is one the bridge issued is
+// the read's to look up, once the query's form is known.
+func senderQuery(query string) (page bool, cursor string, ok bool) {
+	if query == "" {
+		return false, "", true
+	}
+	cursor, page = strings.CutPrefix(query, "cursor=")
+	if !page || strings.Contains(cursor, "&") {
+		return false, "", false
+	}
+	return true, cursor, true
+}
+
+// TestASendersQueryIsAbsentOrOneCursor holds senderQuery to those forms, a
+// malformed query never read as absent or as a page.
+func TestASendersQueryIsAbsentOrOneCursor(t *testing.T) {
+	for _, c := range []struct {
+		query      string
+		page       bool
+		cursor     string
+		wellFormed bool
+	}{
+		{"", false, "", true},
+		{"cursor=", true, "", true},
+		{"cursor=" + curA1, true, curA1, true},
+		{"cursor", false, "", false},
+		{"Cursor=", false, "", false},
+		{"cursors=", false, "", false},
+		{"after=" + curA1, false, "", false},
+		{"cursor=&cursor=", false, "", false},
+		{"cursor=" + curA1 + "&cursor=" + curA2, false, "", false},
+		{"extra=1&cursor=", false, "", false},
+		{"cursor=&extra=1", false, "", false},
+		{"cursor=" + curA1 + "&extra=1", false, "", false},
+	} {
+		if page, cursor, ok := senderQuery(c.query); page != c.page || cursor != c.cursor || ok != c.wellFormed {
+			t.Errorf("%q reads as page %v, cursor %q, well-formed %v; want %v, %q, %v",
+				c.query, page, cursor, ok, c.page, c.cursor, c.wellFormed)
+		}
+	}
+}
+
 // TestASendersPageKeepsItsOrderAndItsEntriesTheirKind holds every status
 // read of the goldens to the rules of a sender's own page: a read with no
-// cursor query carries no page, and one with it carries one, its cursor
-// empty or not; the entries rise in sequence up to the page's high-water, a
+// query carries no page, one with exactly one cursor parameter carries one,
+// its cursor empty or not, and no status answers a query of another form
+// (senderQuery); the entries rise in sequence up to the page's high-water, a
 // reset entry alone on its page with nothing but its sequence and kind, a
 // disposition entry naming its event and its disposition, a reason exactly
 // where that is ordinary_only, and no entry of another kind; and the page
@@ -325,8 +369,7 @@ func TestASendersPageKeepsItsOrderAndItsEntriesTheirKind(t *testing.T) {
 				t.Fatal(err)
 			}
 			p := s.Dispositions
-			_, cursor := strings.CutPrefix(c.Query, "cursor=")
-			if (c.Query != "" && !cursor) || (p != nil) != cursor {
+			if page, _, ok := senderQuery(c.Query); !ok || (p != nil) != page {
 				t.Errorf("%s: %s: query %q beside page %+v", file, c.Name, c.Query, p)
 			}
 			if p == nil {
@@ -364,9 +407,12 @@ func TestASendersPageKeepsItsOrderAndItsEntriesTheirKind(t *testing.T) {
 // dispositions, in a test-local model of one bridge: two senders, each a
 // bearer on its device, and a bearer that replaced the first on its device.
 // A sender's identified upload queues an event, which its page shows
-// pending, and a second sender's events interleave on a page of its own.
-// The hosted bridge's refusal of a confirmation whose favorites' generation
-// moved, its history stamps those the event was captured at, changes
+// pending before anything is published, and a second sender's events
+// interleave on a page of its own. The linked read of the first sender's
+// device, enrolled, shows nothing past the head the two bridges agree is
+// durable, 40. The hosted bridge's confirmation proposes 40 to 41, and its
+// refusal, the favorites' generation having moved while its history stamps
+// are those the event was captured at, leaves the head at 40 and changes
 // nothing of the event: the page after it holds nothing new. The first
 // sender's device then loses its enrollment, so no linked read is its
 // own; the history category is paused and resumed, and the next refresh,
@@ -377,8 +423,10 @@ func TestASendersPageKeepsItsOrderAndItsEntriesTheirKind(t *testing.T) {
 // holds whatever its enrollment, the one such route the contract reserves.
 // An empty read answers its high-water and the cursor it came with; an
 // erasure is one reset entry, the erased entries gone from every later
-// read; a read with no cursor carries no page; a replacement bearer on the
-// same device, pending, reads a page of its own and no other's; and a
+// read; a read with no query carries no page, and a query of any other form
+// than one cursor parameter is refused 400 before a cursor is looked up; a
+// replacement bearer on the same device, pending, reads a page of its own
+// and no other's; and a
 // cursor reads on only for the bearer and device it was issued to, another
 // sender's refused 403 forbidden.
 func TestASendersLateOutcomeReachesItsOwnReadAlone(t *testing.T) {
@@ -406,14 +454,18 @@ func TestASendersLateOutcomeReachesItsOwnReadAlone(t *testing.T) {
 		owner sender
 		after int64
 	}
-	issued := map[string]position{}
+	issued, lookups := map[string]position{}, 0
 	read := func(s sender, query string) (*statewire.DispositionPage, int) {
-		cursor, ok := strings.CutPrefix(query, "cursor=")
-		if !ok {
+		paged, cursor, ok := senderQuery(query)
+		switch {
+		case !ok:
+			return nil, 400
+		case !paged:
 			return nil, 200
 		}
 		var after int64
 		if cursor != "" {
+			lookups++
 			p, ok := issued[cursor]
 			switch {
 			case !ok:
@@ -469,6 +521,9 @@ func TestASendersLateOutcomeReachesItsOwnReadAlone(t *testing.T) {
 		},
 	}
 
+	// The head the two bridges agree is durable, test-local: no linked read
+	// shows a change past it, and only an acknowledgement moves it.
+	agreed := int64(40)
 	checked := map[string]int{}
 	for _, c := range loadCases(t, "history-state.json") {
 		if f := before[c.Name]; f != nil {
@@ -508,6 +563,19 @@ func TestASendersLateOutcomeReachesItsOwnReadAlone(t *testing.T) {
 			if c.Sender != "" && !enrolled[s] {
 				t.Errorf("%s: a linked read by a device that is not enrolled", c.Name)
 			}
+			var p statewire.ChangesPage
+			if err := json.Unmarshal(c.JSON, &p); err != nil {
+				t.Fatal(err)
+			}
+			if p.HighWater != agreed {
+				t.Errorf("%s: its high-water is %d, the head the two bridges agree on %d", c.Name, p.HighWater, agreed)
+			}
+			for i, e := range p.Changes {
+				if e.Sequence > agreed {
+					t.Errorf("%s: entry %d, at %d, is past the agreed head %d", c.Name, i, e.Sequence, agreed)
+				}
+			}
+			checked["linked"]++
 		case "PublicationRequest":
 			var r statewire.PublicationRequest
 			if err := json.Unmarshal(c.JSON, &r); err != nil {
@@ -522,11 +590,19 @@ func TestASendersLateOutcomeReachesItsOwnReadAlone(t *testing.T) {
 			if categories.Favorites == favorites {
 				t.Errorf("%s: it names the favorites' current generation, so nothing there explains its refusal", c.Name)
 			}
+			if r.PublishedHead != agreed || r.Head != agreed+1 {
+				t.Errorf("%s: it proposes %d to %d, the agreed head being %d", c.Name, r.PublishedHead, r.Head, agreed)
+			}
+			checked["proposal"]++
 		case "PublicationRefusal":
 			var r statewire.PublicationRefusal
 			if err := json.Unmarshal(c.JSON, &r); err != nil || r.Error != statewire.RefusalGenerationChanged {
 				t.Errorf("%s: %s", c.Name, c.JSON)
 			}
+			if r.PublishedHead != agreed {
+				t.Errorf("%s: it names the head %d, and a refusal leaves the agreed head at %d", c.Name, r.PublishedHead, agreed)
+			}
+			checked["head kept"]++
 		case "SenderStatus":
 			var got statewire.SenderStatus
 			if err := json.Unmarshal(c.JSON, &got); err != nil {
@@ -568,7 +644,8 @@ func TestASendersLateOutcomeReachesItsOwnReadAlone(t *testing.T) {
 			checked["refused"]++
 		}
 	}
-	if want := map[string]int{"page": 11, "plain": 1, "refused": 1}; !maps.Equal(checked, want) {
+	want := map[string]int{"page": 11, "plain": 1, "refused": 1, "linked": 1, "proposal": 1, "head kept": 1}
+	if !maps.Equal(checked, want) {
 		t.Errorf("checked %v, want history-state.json's %v", checked, want)
 	}
 
@@ -588,4 +665,22 @@ func TestASendersLateOutcomeReachesItsOwnReadAlone(t *testing.T) {
 	if enrolled[who["A"]] {
 		t.Error("the first sender is still enrolled, so nothing denies its linked read")
 	}
+
+	// A query of another form is refused 400 before any cursor is looked
+	// up, never read as absent, an issued continuation followed by another
+	// parameter included; that continuation alone reads on, looked up once.
+	t.Run("a malformed query is refused before its cursor is looked up", func(t *testing.T) {
+		for _, q := range []string{"cursor", "Cursor=", "after=" + curA3, "cursor=&cursor=",
+			"cursor=" + curA3 + "&cursor=" + curA3, "extra=1&cursor=", "cursor=&extra=1", "cursor=" + curA3 + "&extra=1"} {
+			before := lookups
+			if page, status := read(who["A"], q); page != nil || status != 400 || lookups != before {
+				t.Errorf("%q: answered %d with %+v after %d lookups, want 400 before any", q, status, page, lookups-before)
+			}
+		}
+		before := lookups
+		if page, status := read(who["A"], "cursor="+curA3); page == nil || status != 200 || lookups != before+1 {
+			t.Errorf("the issued continuation alone: answered %d with %+v after %d lookups, want a page after one",
+				status, page, lookups-before)
+		}
+	})
 }

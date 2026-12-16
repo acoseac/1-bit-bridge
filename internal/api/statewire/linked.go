@@ -201,12 +201,18 @@ type Candidates struct {
 
 // Operation is POST operations' body. Intent is the unpadded base64url of
 // one Intent object, bytes its origin encoded once and every resend
-// repeats: other bytes under the same ID, equivalent or not, are 409
-// operation_id_conflict, and the same bytes are answered from the receipt
-// kept. CategoryGeneration is the generation the category Scope names had
-// when the action was made, the same on every resend: under an ID not seen
-// before, one that is not the category's now is 410 state_reset, before an
-// alias is resolved or a revision compared, and writes nothing. On 409
+// repeats; CategoryGeneration is the generation the category Scope names
+// had when the action was made, the same on every resend. The ID is
+// checked first, in order: other bytes under a bound ID, equivalent or
+// not, are 409 operation_id_conflict; the same bytes get the committed
+// receipt kept, or 202 while pending at the category generation that
+// admitted them; work pending since one that is gone is reconciled with
+// the authority by its ID first, and is 410 state_reset only once shown
+// never committed. A 409 stale binds the ID to its bytes and generation
+// with no receipt; that ID, or one not seen before, is 410 state_reset
+// where the generation bound or carried is not the category's now, before
+// an alias is resolved or a revision compared, the binding unchanged and
+// nothing written. On 409
 // stale the client merges the server's document and resends once, with
 // the bases refreshed and the same bytes and generations.
 type Operation struct {
@@ -258,8 +264,9 @@ const (
 )
 
 // Receipt answers an operation: pending, its ID and state alone, or
-// committed at a revision and a sequence of the changes feed, the same
-// receipt on every resend while it is kept.
+// committed at a revision and a sequence of the changes feed, never going
+// back; a resend of its bytes gets a committed receipt kept once its
+// publication is verified, publication adding no state or field.
 type Receipt struct {
 	OperationID string `json:"operationId"`
 	State       string `json:"state"`

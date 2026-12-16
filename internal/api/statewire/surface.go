@@ -23,7 +23,8 @@ const (
 // sender's routes compare with ClientVersionFloor by numeric components,
 // left to right, which alone never qualifies a sender; and a protected
 // write's routing generation, one line in decimal, the same on every
-// resend.
+// resend; a write refused for it is never sent again with it replaced, and
+// its work is written anew only where the choices bound now enable it.
 const (
 	HeaderClientVersion           = "X-Client-Version"
 	HeaderBackupRoutingGeneration = "X-Backup-Routing-Generation"
@@ -150,7 +151,9 @@ func ProtectedWrites() []Route {
 // are none, is the whole set accepted for this bearer on this device while
 // it is bound at that generation: never a set an earlier generation bound,
 // and none for a pending bearer. Dispositions is present only on a read
-// with the cursor query: the sender's page of dispositions.
+// with the cursor query: the sender's page of dispositions. A qualified
+// status without Choices tells a writer neither the set last accepted for
+// it nor that it may write.
 type SenderStatus struct {
 	Status            string           `json:"status"`
 	Supported         []Choice         `json:"supported"`
@@ -172,11 +175,12 @@ type SenderChoices struct {
 // the sender read and its choices, and its answer, the generation they
 // stand at and the choices accepted, bound to the bearer and its device.
 // A first choice or a change of choices advances the generation; the same
-// choices at the current one, a reconfirmation or a resend, are bound there
+// choices at the current one, reconfirmed or resent, are bound there
 // and answer as they stand; any other generation is 403
 // backup_routing_stale with no effect. A client discards a submission
-// refused so, never sending it at another generation, and sends a change,
-// or reconfirms, only with the user's fresh consent.
+// refused so, never sending it at another generation, and changes or
+// reconfirms its choices only with the user's fresh consent, as it does
+// whenever it cannot know which set was accepted for it last.
 type SenderChoice struct {
 	RoutingGeneration int64         `json:"routingGeneration"`
 	Choices           SenderChoices `json:"choices"`

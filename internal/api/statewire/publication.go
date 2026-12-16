@@ -24,7 +24,9 @@ type CategoryGenerations struct {
 }
 
 // PublicationResend is an identical resend of the last confirmation, which
-// is acknowledged at the head it confirmed.
+// is acknowledged at the head it confirmed only while the incarnation, the
+// grant, the authority, the generations and each category's generation
+// still agree; otherwise it is refused, the published head unmoved.
 type PublicationResend = PublicationRequest
 
 // PublicationAck acknowledges a confirmation once the grant's published

@@ -21,7 +21,7 @@
     {"name": "a pending bearer asks for anything else", "type": "envelope", "status": 403,
      "json": {"error": "sender_qualification_required", "message": "this token must qualify as a sender first: read and answer /v1/backup/sender"}},
     {"name": "a protected write without the current routing generation", "type": "envelope", "status": 403,
-     "json": {"error": "backup_routing_stale", "message": "X-Backup-Routing-Generation is missing, malformed, repeated or not current; keep the work, rerun qualification at /v1/backup/sender and write it again only where its choice is still enabled"}},
+     "json": {"error": "backup_routing_stale", "message": "X-Backup-Routing-Generation is missing, malformed, repeated or not current; keep the work, rerun qualification at /v1/backup/sender and write it again only where its choice is still enabled; obtain the user's fresh consent before sending anything where acceptance is uncertain or a choice was refused"}},
     {"name": "a favorite against a stale base", "type": "Stale[Favorites]", "status": 409,
      "json": {"error": "stale", "message": "baseRevision is not the favorites' current revision; merge server and resend",
               "server": {"revision": 9007199254740994,

@@ -64,18 +64,27 @@ func requireRows(t *testing.T, lines []string, rows ...string) {
 // says that the status read carries the set of choices accepted for this
 // bearer on this device only while that set is bound at the current routing
 // generation, never an earlier one; that a first choice or a change advances
-// the generation while the same choices reconfirmed or resent do not; that
+// the generation while the same choices, reconfirmed or resent, do not; that
 // a writer whose choices are not bound there stays qualified, reads no choices
-// and has no protected write admitted; and the two recoveries: a stale
-// submission discarded, a change or a reconfirmation sent only with the user's
-// fresh consent, and a refused protected write never resent with its header
-// replaced but written anew only where its choice stands, its capture stamps
-// as they were.
+// and has no protected write admitted, and learns from that status neither
+// the set last accepted for it nor that it may write; that a stale
+// submission is discarded, its choices changed or reconfirmed only with the
+// user's fresh consent; and its two recoveries, each pinned on its own. A writer
+// that cannot know which set the bridge accepted last holds every automatic
+// write and submission until the user consents afresh, reconfirming without
+// asking only a set it knows was accepted, with no submission of its own
+// unanswered or refused since. A refused protected write is never resent
+// with its header replaced or its stamps changed, and is written anew only
+// where its choice stands; and a refused withdrawal holds every automatic
+// submission and upload until fresh consent, even where the writer knows
+// its set, that consent enabling only the withdrawn choice's work captured
+// after it.
 func TestTheSectionStatesASendersAcceptedChoicesAndItsRecovery(t *testing.T) {
 	_, lines := sharedStateSpec(t)
 	requireRows(t, lines, "| `SenderStatus` | `status` string, `supported` [string], `routingGeneration` integer | "+
 		"`choices` SenderChoices, `dispositions` DispositionPage |")
-	requireSays(t, "the sender qualification paragraph", sectionLine(t, lines, "**Sender qualification.**"), []string{
+	qualification := sectionLine(t, lines, "**Sender qualification.**")
+	requireSays(t, "the sender qualification paragraph", qualification, []string{
 		"`GET /v1/backup/sender` answers the bearer's `status`, the ordinary backups this bridge supports (`supported`), " +
 			"the `routingGeneration` a choice is made against and `choices`, the whole set the bridge accepted for this bearer " +
 			"on this device, only while that set is bound at that generation: `choices` is absent where none is, a pending " +
@@ -87,62 +96,123 @@ func TestTheSectionStatesASendersAcceptedChoicesAndItsRecovery(t *testing.T) {
 		"A change of routing asks every writer to reconfirm its choices, expired and offline writers included: until it " +
 			"sends them at the new generation, a writer stays `qualified`, its status carries no `choices`, and none of its " +
 			"protected writes is admitted, whatever its header.",
-		"A client whose submission is refused so discards it, never sending it again with another generation: it reads " +
-			"the status, and sends a change, or reconfirms its choices where it must, only with the user's fresh consent " +
-			"against the generation it read; neither that read nor a delayed answer is consent, so consent a later choice " +
-			"withdrew is never restored.",
+		"A status `qualified` without `choices` tells a writer neither the set last accepted for it nor that it may write.",
+		"A client whose submission is refused `403` `backup_routing_stale` discards it, never sending it again with another " +
+			"generation, and changes or reconfirms its choices only with the user's fresh consent against the generation it " +
+			"read; neither a read, a delayed answer, a choice the client remembers nor a generation it newly sees is consent, " +
+			"so a withdrawn choice is never restored by sending it at another generation.",
 	}, []string{
 		"A change advances the generation; an identical resend at the current generation answers the choices accepted and the generation;",
+		"and sends a change, or reconfirms its choices where it must, only with the user's fresh consent",
+		"neither that read nor a delayed answer is consent",
 	})
-	requireSays(t, "the protected writes' paragraph", sectionLine(t, lines, "The header is sent once,"), []string{
+	requireSays(t, "the recovery of a writer unsure which set was accepted", qualification, []string{
+		"A writer reconfirms its choices without asking the user only where it knows the set the bridge accepted for it " +
+			"last, with no later submission of its own unanswered or refused; one that cannot know which set the bridge " +
+			"accepted last keeps its work and its unresolved choice, suspends every automatic protected write and every " +
+			"automatic submission to change or reconfirm its choices, shows the user the destination, what it has already " +
+			"shared there and its choices, and submits a set only with the user's fresh explicit consent against the " +
+			"generation it read, recovering by the same rules if routing moves again.",
+	}, nil)
+	writes := sectionLine(t, lines, "The header is sent once,")
+	requireSays(t, "the protected writes' paragraph", writes, []string{
 		"the same on every resend of the write",
-		"The client never sends a write refused so again with its header replaced: it keeps the work it meant to write, " +
-			"reruns its qualification (it reads the status and, where its choices are not bound at the current generation, " +
-			"reconfirms the choices last accepted for it, unchanged, at the generation it read), and makes a new write of the " +
-			"work at the current generation only where its choice is still enabled and the work still eligible, its capture " +
-			"stamps as they were; work whose choice was withdrawn is never sent.",
+		"The client never sends a write refused so again with its header replaced or its capture stamps changed: it keeps " +
+			"the work it meant to write, reruns its qualification by the rules above, reconciles the work's eligibility and " +
+			"the user's consent, and makes a new write of the work at the current generation only where the choices bound " +
+			"there enable it and the work is still eligible.",
 		"Each write keeps its own validators and answers",
 	}, []string{
 		"requalifies and resends it at the new generation",
+		"reconfirms the choices last accepted for it, unchanged, at the generation it read",
 	})
+	requireSays(t, "the recovery of a refused withdrawal", writes, []string{
+		"A refused write gives no leave to settle an unanswered or refused submission of choices without the user, and a " +
+			"withdrawal that was refused holds every automatic submission and upload until the user consents afresh, even " +
+			"where the client knows the set the bridge accepted last; consent then given to the withdrawn choice enables " +
+			"only work of that choice captured after the consent, and work whose choice was withdrawn, or that is no longer " +
+			"eligible, is never sent.",
+	}, nil)
 }
 
 // TestTheSectionStatesAnOperationsCategoryGenerationAndItsReset: the section
 // gives an operation the generation of its category when its action was made,
-// fixed across every resend and never taken from anything later; it checks an
-// operation's ID before its category's generation, so a resend of an ID it
-// kept is answered from the receipt it kept alone, whatever generation it
-// carries; an ID not seen before at a category's generation that is gone is
-// 410 state_reset before anything is written; and the error table's row says
-// so beside the linked cursors it scopes.
+// fixed across every resend and never taken from anything later, and checks
+// an operation's ID before its category's generation, in an order each step
+// of which is pinned on its own: other bytes under a bound ID conflict; a
+// committed receipt kept is answered as it was once its commit's publication
+// is verified; pending work still at the generation that admitted it is
+// answered pending; pending work whose generation is gone is reconciled with
+// the authority by its ID first, held while anything is uncertain, and reset
+// only where it never committed; an ID a stale answer bound with no receipt is
+// reset where the generation bound or the one carried is not current, as an
+// unseen ID is where the one carried is not, its binding unchanged; and a
+// receipt past the days it is kept is neither. It requires the generations
+// from admission to commit, adds no receipt state for publication, keeps the
+// client's recovery from a reset and its one resend after a stale answer; and
+// the error table's row says each reset beside the linked cursors it scopes.
 func TestTheSectionStatesAnOperationsCategoryGenerationAndItsReset(t *testing.T) {
 	spec, lines := sharedStateSpec(t)
 	requireRows(t, lines, "| `Operation` | `operationId` uuid, `origin` uuid, `linkGeneration` integer, `categoryGeneration` integer, "+
 		"`epoch` epoch, `scope` string, `intent` base64url, `bases` Bases | `candidates` Candidates |")
-	requireSays(t, "the operations paragraph", sectionLine(t, lines, "**Operations.**"), []string{
+	operations := sectionLine(t, lines, "**Operations.**")
+	requireSays(t, "the operations paragraph", operations, []string{
 		"the `origin`, the `linkGeneration`, `categoryGeneration` and `epoch` it was made at,",
 		"`categoryGeneration` is the generation the category its `scope` names had when the action was made, fixed then " +
 			"and the same on every resend; it is never taken from a later membership, a revision, the link's generation or " +
 			"a refreshed base.",
 		"Once the caller is authorized, the bridge checks the `operationId` within the link's generation before it " +
-			"resolves an alias, compares a revision or compares a category's generation: other intent bytes under an " +
-			"`operationId` already sent are `409` `operation_id_conflict`, even where they decode to an equivalent intent, " +
-			"and the same intent bytes are answered from the receipt the bridge kept alone, `202` pending or the original " +
-			"`200` committed, whatever `categoryGeneration` they carry, which neither binds the `operationId` again nor " +
-			"makes pending work current.",
-		"An `operationId` not seen before whose `categoryGeneration` is not its category's generation now is `410` " +
-			"`state_reset`, before an alias is resolved or a revision compared, and writes nothing: no receipt, document, " +
-			"changes feed entry or outbox entry. The client then stops writing that category, rereads the membership and " +
-			"reconciles its pending work against a fresh baseline, never restamping an old action to make it current.",
+			"resolves an alias, compares a revision or compares a category's generation, in this order.",
 		"The bridge requires the caller's authorization and a matching link generation, `epoch`, `scope` and category " +
 			"generation from an operation's admission to its commit.",
-		"with its bases refreshed and the same `operationId`, `categoryGeneration` and intent bytes",
+		"A receipt is `pending`, or `committed` at a revision and a `sequence` of the changes feed, and never goes back " +
+			"from `committed`; publication decides only when a commit is disclosed, and adds no state or field to a receipt.",
+		"On `410` `state_reset` the client stops writing that category, rereads the membership, fetches a fresh baseline " +
+			"and reconciles its unfinished work by `operationId`, reviewing what is uncertain before it submits anything " +
+			"new and never restamping an old action.",
+		"with its bases refreshed and the same `operationId`, `categoryGeneration` and intent bytes; stale again, it " +
+			"keeps the operation pending.",
 	}, []string{
 		"with its bases refreshed and the same `operationId` and intent bytes",
+		"other intent bytes under an `operationId` already sent are",
+		"the same intent bytes are answered from the receipt the bridge kept alone, `202` pending or the original `200` committed",
+		"An `operationId` not seen before whose `categoryGeneration` is not its category's generation now is `410`",
+		"a resend answers the original receipt",
+		"reconciles its pending work against a fresh baseline, never restamping an old action to make it current",
 	})
+	for _, step := range []struct{ what, says string }{
+		{"a conflict under a bound ID", "Other intent bytes under an `operationId` the bridge has bound are `409` " +
+			"`operation_id_conflict` and change nothing, even where they decode to an equivalent intent."},
+		{"a committed receipt's answer", "The same intent bytes under one whose committed receipt the bridge keeps are " +
+			"answered with that original `200` receipt, its revision and `sequence` unchanged whatever `categoryGeneration` " +
+			"they carry, once the commit's publication is verified;"},
+		{"current pending work's answer", "under one still pending at the category generation that admitted it, `202` " +
+			"pending, neither applied nor bound again."},
+		{"reconciliation before a reset", "Work pending since a category generation that is gone is reconciled by its " +
+			"`operationId` with the authority first, whatever generation the resend carries: a commit stands and is " +
+			"answered as above, nothing is disclosed, reset or committed again while its outcome or its publication is " +
+			"uncertain, and only work shown never committed is `410` `state_reset`, which ends its pending path."},
+		{"a stale answer's binding", "A `409` `stale` binds the `operationId` to its intent bytes and its " +
+			"`categoryGeneration` without a receipt."},
+		{"the two generations a stale-bound ID is checked by", "A resend of those bytes where the generation bound or " +
+			"the one it carries is not its category's generation now, like an `operationId` not seen before whose " +
+			"`categoryGeneration` is not, is `410` `state_reset`, before an alias is resolved or a revision compared: " +
+			"the binding stays as it was, an unseen `operationId` stays unbound, and nothing is written, no receipt, " +
+			"document, changes feed entry or outbox entry; otherwise the ordinary alias, revision and operation rules " +
+			"decide it."},
+		{"a changed envelope", "A resend whose envelope differs, its `categoryGeneration` included, never binds the " +
+			"`operationId` again, makes pending work current or makes a stale action new."},
+		{"an expired receipt", "An `operationId` whose committed receipt is past the days it is answered again is " +
+			"neither unseen nor bound by a `stale`, and a resend never applies it again: its origin adopts a fresh " +
+			"baseline and reconciles it by `operationId`, reviewing what is uncertain before it sends anything again."},
+	} {
+		requireSays(t, "the operations paragraph on "+step.what, operations, []string{step.says}, nil)
+	}
 	requireRows(t, strings.Split(spec, "\n"), "|    410 | `state_reset`            | Shared listening state v1: a linked cursor, "+
-		"a batch or an operation made at a generation the link no longer has, or an operation not seen before made at a "+
-		"generation its category no longer has; reread the membership (reserved; no route sends it) |")
+		"a batch or an operation made at a generation the link no longer has; an operation not seen before, or bound by a "+
+		"`409` `stale` with no receipt, whose category's generation is no longer the one it was bound at or carries; or "+
+		"work pending since a category generation that is gone, once reconciling it by its `operationId` shows it never "+
+		"committed; reread the membership (reserved; no route sends it) |")
 }
 
 // TestTheSectionStatesASendersOwnDispositionRead: the sender's read is one

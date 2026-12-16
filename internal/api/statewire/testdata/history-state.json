@@ -30,10 +30,8 @@
               "dispositions": {"changes": [
                 {"sequence": 9007199254740993, "kind": "disposition", "historyEventId": "e57d9f1b-3a4c-4d5e-af60-7b8c9d0e1f2a", "disposition": "pending"}],
                "highWater": 9007199254740993, "nextCursor": "pX0Jq3nV8sTz2LmWc4RkBg", "exhausted": true}}},
-    {"name": "its linked sync shows it pending while its device is enrolled", "type": "ChangesPage", "status": 200, "sender": "A",
-     "json": {"changes": [
-       {"sequence": 41, "kind": "disposition", "historyEventId": "e57d9f1b-3a4c-4d5e-af60-7b8c9d0e1f2a", "disposition": "pending"}],
-      "highWater": 41, "nextCursor": "Yy00MQ", "exhausted": true}},
+    {"name": "its enrolled linked sync shows nothing past the agreed head", "type": "ChangesPage", "status": 200, "sender": "A",
+     "json": {"changes": [], "highWater": 40, "nextCursor": "Yy00MA", "exhausted": true}},
     {"name": "a second sender's upload is queued for sharing", "type": "BatchAnswer", "status": 202, "sender": "B",
      "json": {"accepted": 1, "dropped": 0, "results": [
        {"index": 0, "historyEventId": "f68e0a2c-4b5d-4e6f-b071-8c9d0e1f2a3b", "outcome": "queued"}]}},

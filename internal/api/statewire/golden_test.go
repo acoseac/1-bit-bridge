@@ -67,6 +67,7 @@ const (
 	op16 = "d0a1b2c3-e4f5-4a6b-9c7d-8e9fa0b1c2d3"
 	op17 = "e1b2c3d4-f5a6-4b7c-ad8e-9fa0b1c2d3e4"
 	op18 = "f2c3d4e5-a6b7-4c8d-be9f-a0b1c2d3e4f5"
+	op19 = "a3b4c5d6-e7f8-4a9b-8c0d-1e2f3a4b5c6d"
 	evt9 = "f68e0a2c-4b5d-4e6f-b071-8c9d0e1f2a3b"
 
 	big1 int64 = 9007199254740993 // 2^53 + 1, which a float64 cannot hold

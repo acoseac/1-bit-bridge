@@ -297,22 +297,42 @@ func TestEachSendersChoicesAreBoundAtTheGenerationTheyStandAt(t *testing.T) {
 	}
 }
 
-// The instruction a refused submission of choices carries, the one this
+// The instructions a refused submission of choices has carried, the two this
 // contract replaces and its correction: the first has a client read the
-// status and send the refused choices again, at the generation it read.
+// status and send the refused choices again, at the generation it read; the
+// second has it discard the submission and send a change only with the
+// user's fresh consent; the third has it discard the submission and change
+// or reconfirm its choices only with the user's fresh consent.
 const (
-	resendTheChoices  = "routingGeneration is not this bridge's current routing generation; read /v1/backup/sender and resend"
-	discardTheChoices = "routingGeneration is not this bridge's current routing generation; discard this submission, " +
+	resendTheChoices       = "routingGeneration is not this bridge's current routing generation; read /v1/backup/sender and resend"
+	sendAChangeWithConsent = "routingGeneration is not this bridge's current routing generation; discard this submission, " +
 		"read /v1/backup/sender and send a change only with the user's fresh consent"
+	discardTheChoices = "routingGeneration is not this bridge's current routing generation; discard this submission, " +
+		"read /v1/backup/sender and change or reconfirm choices only with the user's fresh consent"
 )
+
+// resendsTheChoices says whether a client that follows instruction, a
+// refused submission's, sends the refused choices again without the user's
+// fresh consent: the first instruction this contract replaces alone does.
+func resendsTheChoices(t *testing.T, instruction string) bool {
+	t.Helper()
+	switch instruction {
+	case resendTheChoices:
+		return true
+	case sendAChangeWithConsent, discardTheChoices:
+		return false
+	}
+	t.Fatalf("the refusal's instruction is none this contract states or replaces: %q", instruction)
+	return false
+}
 
 // TestARefusedChoiceIsNotSentAgainWithoutFreshConsent: a sender enables
 // history, a later choice disables it, and the earlier enable arrives late
 // and is refused; the status read after the refusal answers the choices the
 // bridge accepted last, history false at the disable's generation; and a
 // client that follows the refusal's instruction leaves history disabled.
-// The instruction this contract replaces does not: it has the client send
-// the refused choices again at the generation it read, which the bridge
+// The first instruction this contract replaces does not: it has the client
+// send the refused choices again at the generation it read, which the bridge
 // takes as a change. Correct recovery sends nothing until the user consents
 // afresh, and then the bridge accepts the same request bytes.
 func TestARefusedChoiceIsNotSentAgainWithoutFreshConsent(t *testing.T) {
@@ -369,15 +389,8 @@ func TestARefusedChoiceIsNotSentAgainWithoutFreshConsent(t *testing.T) {
 		t.Fatal(err)
 	}
 	follow := func(b *senderBridge, instruction string, consent bool) (posts [][]byte) {
-		switch instruction {
-		case resendTheChoices:
+		if resendsTheChoices(t, instruction) || consent {
 			posts = append(posts, replacement)
-		case discardTheChoices:
-			if consent {
-				posts = append(posts, replacement)
-			}
-		default:
-			t.Fatalf("the refusal's instruction is neither the one this contract replaces nor its correction: %q", instruction)
 		}
 		for _, p := range posts {
 			var req statewire.SenderChoice
