@@ -3132,7 +3132,7 @@
           "maxRateHz": 768000,
           "bitDepth": 32
         },
-        "volumeTopology": "hostSyncedDACGain",
+        "volumeTopology": "unknown",
         "timing": {
           "ioBufferMs": null,
           "dsdResyncMs": null,
@@ -3143,7 +3143,7 @@
       },
       "provenance": [
         "dop: heard DSD64, DSD128, DSD256: submission 2026-12-13 (the tone at each rate, the lock proxy on all three attempts at each, iOS volume 0.55); refused DSD512: submission 2026-12-13 (no DSD512 attempt: the PCM sweep requested 1411.2 kHz and negotiated 768 kHz); stated DSD to DSD512: maker 2026-12-14 (Questyle's M15i product page, read that day: \"PCM up to 768kHz/32Bit and DSD512\", a figure that names no transport)",
-        "ios: wizard submission 2026-12-13 (app 2.3 (18), iOS 27.2.1): the name iOS reported for its port, M15i Mobile Headphone Amplifier, 31 bytes with no trailing space (USB Audio, the UID's manufacturer field Questyle), verbatim as its port name, and M15i as its legacy pattern and token. The M12i reports a distinct name. M15 and Questyle M15C are guarded, their iOS names unverified. M15i names no maker, so a sibling reporting the same name could take this row. DSD256 was the highest rate heard, its legacy ceiling. PCM measured 768 kHz, 1411.2 kHz renegotiated to it, at 32 bits as stated in the run and on Questyle's M15i product page read 2026-12-14. Volume hostSyncedDACGain, measured, no volume control of its own, the slider changing its level and DoP heard clean at iOS volume 0.55. Every time null, clean starts and transitions, the 40 ms buffer request granted only at 44.1 kHz"
+        "ios: wizard submission 2026-12-13 (app 2.3 (18), iOS 27.2.1): the name iOS reported for its port, M15i Mobile Headphone Amplifier, 31 bytes with no trailing space (USB Audio, the UID's manufacturer field Questyle), verbatim as its port name, and M15i as its legacy pattern and token. The M12i reports a distinct name. M15 and Questyle M15C are guarded, their iOS names unverified. M15i names no maker, so a sibling reporting the same name could take this row. DSD256 was the highest rate heard, its legacy ceiling. PCM measured 768 kHz, 1411.2 kHz renegotiated to it, at 32 bits as stated in the run and on Questyle's M15i product page read 2026-12-14. Volume unknown: the submitted unit had no volume control of its own, its iOS slider changed its level and DoP was heard clean at iOS volume 0.55, but one unit cannot settle the gain behaviour and a sibling's certification title can match this row. Every time null, clean starts and transitions, the 40 ms buffer request granted only at 44.1 kHz"
       ]
     }
   ]
