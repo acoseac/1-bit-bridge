@@ -37,8 +37,8 @@ func requireV63(t *testing.T, db *sql.DB, stage string) {
 		t.Fatalf("after %s: deezer_portrait_attempts %q, idx_tracks_deezer_pending %q", stage, table, index)
 	}
 	var v int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil || v != 63 {
-		t.Fatalf("user_version %d after %s (err %v), want 63", v, stage, err)
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil || v != LadderTop() {
+		t.Fatalf("user_version %d after %s (err %v), want %d", v, stage, err, LadderTop())
 	}
 }
 

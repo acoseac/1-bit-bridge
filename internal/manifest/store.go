@@ -2831,6 +2831,58 @@ var migrations = []migration{
 			return err
 		},
 	},
+	{
+		// v64 adds identified playback-history evidence and the singleton
+		// sync counter for FULL-sync retry barriers (B1041 PR 2a). No cascade,
+		// payload copy, or backfill; runs in one BEGIN IMMEDIATE that stamps
+		// user_version so partial failures roll back atomically.
+		version: 64,
+		name:    "playback_history_identified and history_sync_state (durable identified history)",
+		sql:     `-- runs atomically in post()`,
+		post:    migrateIdentifiedHistoryV64,
+	},
+}
+
+func migrateIdentifiedHistoryV64(db *sql.DB) error {
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	tx, err := beginImmediateOn(ctx, conn, nil, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var version int
+	if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version >= 64 {
+		return tx.Commit()
+	}
+	const ddl = `
+		CREATE TABLE IF NOT EXISTS playback_history_identified (
+			source_incarnation TEXT    NOT NULL,
+			history_event_id   TEXT    NOT NULL,
+			history_id         INTEGER NOT NULL,
+			payload_digest     TEXT    NOT NULL,
+			outcome            TEXT    NOT NULL,
+			reason             TEXT    NOT NULL DEFAULT '',
+			PRIMARY KEY (source_incarnation, history_event_id)
+		);
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_history_identified_row
+			ON playback_history_identified(history_id);
+		CREATE TABLE IF NOT EXISTS history_sync_state (
+			id      INTEGER PRIMARY KEY CHECK (id = 1),
+			counter INTEGER NOT NULL DEFAULT 0
+		);
+		INSERT OR IGNORE INTO history_sync_state (id, counter) VALUES (1, 0);
+		PRAGMA user_version = 64;`
+	if _, err := tx.ExecContext(ctx, ddl); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // healTransitionBandBandwidths is migration v34's post(): every wf7
@@ -4126,11 +4178,29 @@ func (s *Store) beginImmediate(ctx context.Context) (*immediateTx, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+	return beginImmediateOn(ctx, conn, s.immediateOnEnd, nil)
+}
+
+func beginImmediateOn(ctx context.Context, conn *sql.Conn, onEnd func(stmt string) error, afterBegin func() error) (*immediateTx, error) {
+	_, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE")
+	if err == nil && afterBegin != nil {
+		err = afterBegin()
+	}
+	if err != nil {
+		var rerr error
+		if onEnd != nil {
+			rerr = onEnd("ROLLBACK")
+		}
+		if rerr == nil {
+			_, rerr = conn.ExecContext(context.Background(), "ROLLBACK")
+		}
+		if rerr != nil {
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
 		_ = conn.Close()
 		return nil, err
 	}
-	return &immediateTx{ctx: ctx, conn: conn, onEnd: s.immediateOnEnd}, nil
+	return &immediateTx{ctx: ctx, conn: conn, onEnd: onEnd}, nil
 }
 
 func (t *immediateTx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {

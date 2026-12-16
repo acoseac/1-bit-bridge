@@ -4,7 +4,7 @@ package manifest
 
 // ladderSchemaTop is the ladder's top when ladderColumns was written; the
 // test that writes it fails while it is not LadderTop().
-const ladderSchemaTop = 63
+const ladderSchemaTop = 64
 
 // ladderColumns is every column of every table the ladder makes, with the
 // first and last version that has it (ladderColumn).
@@ -90,6 +90,8 @@ var ladderColumns = []ladderColumn{
 	{"folders", "missing_count", 5, 0},
 	{"folders", "mtime_ns", 1, 0},
 	{"folders", "path", 1, 0},
+	{"history_sync_state", "counter", 64, 0},
+	{"history_sync_state", "id", 64, 0},
 	{"manifest_deletions", "deleted_at", 41, 0},
 	{"manifest_deletions", "path", 41, 0},
 	{"playback_history", "codec", 12, 0},
@@ -104,6 +106,12 @@ var ladderColumns = []ladderColumn{
 	{"playback_history", "received_at", 12, 0},
 	{"playback_history", "started_at", 12, 0},
 	{"playback_history", "variant_id", 12, 0},
+	{"playback_history_identified", "history_event_id", 64, 0},
+	{"playback_history_identified", "history_id", 64, 0},
+	{"playback_history_identified", "outcome", 64, 0},
+	{"playback_history_identified", "payload_digest", 64, 0},
+	{"playback_history_identified", "reason", 64, 0},
+	{"playback_history_identified", "source_incarnation", 64, 0},
 	{"playlist_covers", "ext", 19, 0},
 	{"playlist_covers", "image_hash", 19, 0},
 	{"playlist_covers", "key", 19, 0},
