@@ -254,29 +254,30 @@ Commits: `2a69bbcc`, consent where a writer cannot know the choices the bridge a
 withdrawal, a stale-bound ID's two generations, and work pending since a category generation that is gone reconciled
 before it is reset; `f8d4a747`, three rules of the operations model that no test held, pinned, and a refusal in the
 model's commit that no state reached, removed; and this record's, which rewrites `wire.md`'s rule and adds this section.
-Nothing is served yet: no route, handler, health key, admission check or stored value moved, the round's production
-edits are comments in `internal/api/statewire` alone, and `ProtocolVersion` stays 1. Every run as above.
+Nothing is served yet: no route, handler, health key, admission check or stored value moved, the production edits since
+`003dd3a9` are comments in `internal/api/statewire` alone, and `ProtocolVersion` stays 1. Every run as above.
 
-**What it supersedes.** Round 2's sections above stand as its record; where they and this section differ, this section
-holds.
+**What it supersedes.** The sections above stand as the record up to `003dd3a9`; where they and this section differ,
+this section holds.
 
-- "A sender's accepted choices" (lines 149-163) and round 2's decision that the protected write's recovery reconfirms
-  the choices last accepted for its writer, unchanged, with no fresh consent (lines 228-231). That decision held only
-  where the writer knows the set the bridge accepted last, and a writer whose withdrawal was accepted and whose answer
-  was lost does not: the set it was last answered enables what its user withdrew, and reconfirming it restores the
-  withdrawn choice and sends the withdrawn work. A writer now reconfirms unasked only where it knows the set accepted
-  last with no later submission of its own unanswered or refused, and a refused write's work is written anew only where
-  the choices bound now enable it and the work is still eligible. The three refusal messages that gave round 2's
-  instructions are replaced.
-- "Each operation's category generation" (lines 165-180) and round 2's decision that a resend whose answer was lost is
-  answered from its receipt across a pause and a resume (lines 224-226). The same intent bytes are no longer answered
-  from whatever receipt is kept: a committed receipt answers with its original `200` once its publication is verified,
-  whatever category generation the resend carries; `202` pending answers only while the generation that admitted the
-  work is current; and work pending since one that is gone is reconciled with the authority by its `operationId` before
-  anything is reset. `operations.json`'s pending favorite, shown never committed, is now `410` `state_reset` on both its
-  resends, where round 2 answered `202` pending. The reset no longer covers an unseen ID alone: an ID a `409` `stale`
-  bound without a receipt is reset where the generation it was bound at or the one it carries is not current, and the
-  error table's `state_reset` row names that case and the reconciled one beside the unseen ID.
+- "A sender's accepted choices" (lines 149-163) and the decision at `003dd3a9` that the protected write's recovery
+  reconfirms the choices last accepted for its writer, unchanged, with no fresh consent (lines 228-231). That decision
+  held only where the writer knows the set the bridge accepted last, and a writer whose withdrawal was accepted and
+  whose answer was lost does not: the set it was last answered enables what its user withdrew, and reconfirming it
+  restores the withdrawn choice and sends the withdrawn work. A writer now reconfirms unasked only where it knows the
+  set accepted last with no later submission of its own unanswered or refused, and a refused write's work is written
+  anew only where the choices bound now enable it and the work is still eligible. The three refusal messages that gave
+  `003dd3a9`'s instructions are replaced.
+- "Each operation's category generation" (lines 165-180) and the decision at `003dd3a9` that a resend whose answer was
+  lost is answered from its receipt across a pause and a resume (lines 224-226). The same intent bytes are no longer
+  answered from whatever receipt is kept: a committed receipt answers with its original `200` once its publication is
+  verified, whatever category generation the resend carries; `202` pending answers only while the generation that
+  admitted the work is current; and work pending since one that is gone is reconciled with the authority by its
+  `operationId` before anything is reset. `operations.json`'s pending favorite, shown never committed, is now `410`
+  `state_reset` on both its resends, which `003dd3a9` answered `202` pending. The reset no longer covers an unseen ID
+  alone: an ID a `409` `stale` bound without a receipt is reset where the generation it was bound at or the one it
+  carries is not current, and the error table's `state_reset` row names that case and the reconciled one beside the
+  unseen ID.
 - The open question of a refused submission of choices and a refused protected write at once (lines 237-239) is settled
   under Decisions below. The other two open items stand.
 
@@ -346,7 +347,7 @@ before a cursor is looked up, never read as absent. `TestASendersQueryIsAbsentOr
 incarnation, the grant, the authority, the generations and each category's generation still agree, and is otherwise
 refused with the published head unmoved.
 
-**Decisions.** The design leaves these recovery details open; this round takes these readings, each in the PR body's
+**Decisions.** The design leaves these recovery details open; this change takes these readings, each in the PR body's
 contract decisions table. A writer that cannot establish the set accepted for it last and reads no current `choices`
 holds every automatic submission and protected write until fresh explicit consent at the generation it read, however
 unchanged it believes its choices, while one that knows its set, with nothing of its own unanswered or refused since,
@@ -376,9 +377,9 @@ from the golden, the check failed both, answering from the kept receipt, and wit
 inserted at the pause, at the resume and after each resend, it took each commit as made and applied it, failing on the
 favorites the golden left as they were: nothing compared the admitting generation at commit.
 `TestASendersLateOutcomeReachesItsOwnReadAlone` found the enrolled read's high-water and entry at 41, past the agreed
-40; START's page check took `cursor=&extra=1` as a page and its read took a bare `cursor` as no query, each form refused
-by the other check, and `TestASendersQueryIsAbsentOrOneCursor`, over the query as START read it, took each malformed
-form as well formed; and `TestTheSectionStatesASendersAcceptedChoicesAndItsRecovery` and
+40; `003dd3a9`'s page check took `cursor=&extra=1` as a page and its read took a bare `cursor` as no query, each form
+refused by the other check, and `TestASendersQueryIsAbsentOrOneCursor`, over the query as `003dd3a9` read it, took each
+malformed form as well formed; and `TestTheSectionStatesASendersAcceptedChoicesAndItsRecovery` and
 `TestTheSectionStatesAnOperationsCategoryGenerationAndItsReset` found each new sentence and the reset row absent and
 eight superseded phrases present. Thirty-four negative controls ran against `f8d4a747`, each a mutation of one model
 rule, golden value or sentence, with the exact set of top level tests predicted to fail and the words predicted in their
@@ -401,25 +402,25 @@ golden's first sender reading another generation.
 
 **What this leaves open.**
 
-- **Which code answers a protected write from a writer whose choices are not bound** at the current generation, as round
-  2 left it.
+- **Which code answers a protected write from a writer whose choices are not bound** at the current generation, as
+  `003dd3a9` left it.
 - **What a resend is answered while its commit's outcome or publication is uncertain.** The section says nothing is
-  disclosed, reset or committed again; naming an answer would add a wire answer, which this round does not, so the model
-  holds the resend with no status.
+  disclosed, reset or committed again; naming an answer would add a wire answer, which this change does not, so the
+  model holds the resend with no status.
 - **What a resend under an expired committed receipt is answered.** The section says it is never applied again and its
   origin adopts a fresh baseline; no status is named.
 - **The order of a writer's work unrelated to a refused withdrawal**, which the reading leaves open.
 - **The error table's `operation_id_conflict` row** still says "an `operationId` resent with other intent bytes", where
-  the operations paragraph now says bound; this round changed the reset row alone.
-- **How long a disposition is kept and how many entries a sender's page holds**, as round 2 left it.
+  the operations paragraph now says bound; the reset row is the one error row this change rewrote.
+- **How long a disposition is kept and how many entries a sender's page holds**, as `003dd3a9` left it.
 
 **Budget.** Since `003dd3a9`, by additions and deletions, comments included: non-test Go 41 lines (27 added, 14
 deleted), comments alone in three files of `internal/api/statewire`: the sender's status, choice and protected-write
 comments 14 in `surface.go`, inside their 8 to 14; the operation's and receipt's 23 in `linked.go`, inside 16 to 24; and
-the publication resend's 4 in `publication.go`, inside 4 to 6. That is inside the round's cap of 50 and past its aim of
-35 by 6, for the consent and receipt rules documented beside their types. PROTOCOL.md 8, four lines replaced (the sender
-qualification, protected writes and operations paragraphs and the reset row), its aim; tests 1,585 lines over six files;
-the goldens 49 over four files. Against the base: non-test Go 770 lines over nine files, past its cap of 650 by 120: 52
-from round 1, 55 from round 2 and 13 from round 3, whose 41 lines replace comments this PR added; PROTOCOL.md 171,
-unchanged since round 3's four lines replace lines this PR added; tests 6,179 lines over eighteen files; the thirteen
-goldens 880. No field was dropped, no guard weakened and no required doc cut to fit.
+the publication resend's 4 in `publication.go`, inside 4 to 6. That is inside this change's cap of 50 and past its aim
+of 35 by 6, for the consent and receipt rules documented beside their types. PROTOCOL.md 8, four lines replaced (the
+sender qualification, protected writes and operations paragraphs and the reset row), its aim; tests 1,585 lines over six
+files; the goldens 49 over four files. Against the base: non-test Go 770 lines over nine files, past its cap of 650 by
+120: 52 by `b276d97b`, 55 more by `003dd3a9` and 13 since, whose 41 lines replace comments this PR added; PROTOCOL.md
+171, unchanged since `003dd3a9` as its four lines changed replace lines this PR added; tests 6,179 lines over eighteen
+files; the thirteen goldens 880. No field was dropped, no guard weakened and no required doc cut to fit.
