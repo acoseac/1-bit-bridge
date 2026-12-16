@@ -247,3 +247,179 @@ realignment of the three structs that gain a longer field name, 32 lines (`Opera
 goldens 317. Against the base: non-test Go 757 lines over nine files, past its cap of 650 by 107, 52 before `f50fa7bc`
 and 55 since, for the same reasons, no field dropped and no doc cut to fit; PROTOCOL.md 171; tests 5,158 lines over
 eighteen files; the thirteen goldens 853.
+
+### Round 3
+
+Commits: `2a69bbcc`, consent where a writer cannot know the choices the bridge accepted for it and after a refused
+withdrawal, a stale-bound ID's two generations, and work pending since a category generation that is gone reconciled
+before it is reset; `f8d4a747`, three rules of the operations model that no test held, pinned, and a refusal in the
+model's commit that no state reached, removed; and this record's, which rewrites `wire.md`'s rule and adds this section.
+Nothing is served yet: no route, handler, health key, admission check or stored value moved, the round's production
+edits are comments in `internal/api/statewire` alone, and `ProtocolVersion` stays 1. Every run as above.
+
+**What it supersedes.** Round 2's sections above stand as its record; where they and this section differ, this section
+holds.
+
+- "A sender's accepted choices" (lines 149-163) and round 2's decision that the protected write's recovery reconfirms
+  the choices last accepted for its writer, unchanged, with no fresh consent (lines 228-231). That decision held only
+  where the writer knows the set the bridge accepted last, and a writer whose withdrawal was accepted and whose answer
+  was lost does not: the set it was last answered enables what its user withdrew, and reconfirming it restores the
+  withdrawn choice and sends the withdrawn work. A writer now reconfirms unasked only where it knows the set accepted
+  last with no later submission of its own unanswered or refused, and a refused write's work is written anew only where
+  the choices bound now enable it and the work is still eligible. The three refusal messages that gave round 2's
+  instructions are replaced.
+- "Each operation's category generation" (lines 165-180) and round 2's decision that a resend whose answer was lost is
+  answered from its receipt across a pause and a resume (lines 224-226). The same intent bytes are no longer answered
+  from whatever receipt is kept: a committed receipt answers with its original `200` once its publication is verified,
+  whatever category generation the resend carries; `202` pending answers only while the generation that admitted the
+  work is current; and work pending since one that is gone is reconciled with the authority by its `operationId` before
+  anything is reset. `operations.json`'s pending favorite, shown never committed, is now `410` `state_reset` on both its
+  resends, where round 2 answered `202` pending. The reset no longer covers an unseen ID alone: an ID a `409` `stale`
+  bound without a receipt is reset where the generation it was bound at or the one it carries is not current, and the
+  error table's `state_reset` row names that case and the reconciled one beside the unseen ID.
+- The open question of a refused submission of choices and a refused protected write at once (lines 237-239) is settled
+  under Decisions below. The other two open items stand.
+
+**Consent.** The sender qualification paragraph now says that a status `qualified` without `choices` tells a writer
+neither the set last accepted for it nor that it may write, and that neither a read, a delayed answer, a choice the
+client remembers nor a generation it newly sees is consent. A writer reconfirms its choices without asking only where it
+knows the set accepted for it last, with no later submission of its own unanswered or refused; one that cannot know
+keeps its work and its unresolved choice, suspends every automatic protected write and submission, shows the user the
+destination, what it has shared there and its choices, and submits a set only with the user's fresh explicit consent
+against the generation it read, by the same rules if routing moves again. The protected writes' paragraph says a refused
+write gives no leave to settle an unanswered or refused submission without the user, and a refused withdrawal holds
+every automatic submission and upload until the user consents afresh, even where the writer knows the set accepted last;
+consent then given to the withdrawn choice enables only work captured after it, and withdrawn or ineligible work is
+never sent. The section speaks of choices with the verb alone, so `confirmation` occurs in it once, in the internal
+publication sentence. Both choice refusals in `sender.json` now end "change or reconfirm choices only with the user's
+fresh consent", and the protected write's refusal in `errors.json` adds "obtain the user's fresh consent before sending
+anything where acceptance is uncertain or a choice was refused".
+`TestAWriterUnsureWhichChoicesWereAcceptedSendsNothingWithoutFreshConsent` plays the first case, the bridge's acceptance
+modelled apart from what the writer heard: a writer enables history and captures an upload, its withdrawal is accepted
+and the answer lost, and another sender's first choices move routing; the upload is refused, the writer reads
+`qualified` without `choices`, and following the refusal it sends nothing, counted before any admission, the routing
+generation, both bindings and its kept work as they were, until its user's consent to the set without history binds that
+set at the generation read, the upload unsent. `TestARefusedWithdrawalHoldsEverySubmissionAndUploadUntilFreshConsent`
+plays the second: the withdrawal reaches the bridge after the other sender's choices and is refused, so the writer knows
+its set still enables history; it discards the refused submission, keeps the withdrawal and sends nothing until its user
+consents afresh to history, when its unchanged set is bound without advancing the generation and an event captured after
+the consent alone is sent. `TestARefusedProtectedWriteIsWrittenAgainOnlyWhereItsChoiceStands` keeps the cases where the
+writer knows its set, and the status the unsure writer reads is `sender.json`'s first sender's at the generation the
+second sender's first choices made.
+
+**Operations.** The operations paragraph states the order once the caller is authorized, the `operationId` first within
+the link's generation, before an alias is resolved, a revision compared or a category's generation compared: other bytes
+under a bound ID conflict; a committed receipt kept answers with its original `200`, revision and `sequence`, once its
+publication is verified; work pending at the generation that admitted it answers `202`; work pending since a generation
+that is gone is reconciled by its `operationId` with the authority first, a commit standing and answered as above,
+nothing disclosed, reset or committed again while its outcome or publication is uncertain, and only work shown never
+committed `410` `state_reset`, which ends its pending path; a `409` `stale` binds the ID to its bytes and its
+`categoryGeneration` with no receipt, and its resend, like an unseen ID, is `410` `state_reset` where a generation it is
+checked by is not current, the binding as it was and nothing written; and an ID whose committed receipt has expired is
+neither unseen nor bound, its origin adopting a fresh baseline and reconciling it by `operationId`. A receipt never goes
+back from `committed`, and publication adds no state or field to it. The `Operation` and `Receipt` comments in
+`linked.go` say the same. `operations.json` gains a favorite answered `409` `stale` before the pause; once the favorites
+are resumed, its resend with the base refreshed and the generation it carried, and the same with that generation alone
+changed to the resumed one, are each `410` `state_reset`, and other bytes under its ID conflict first.
+`TestAStaleBoundIDIsResetWhereEitherGenerationIsNotCurrent` runs each resend from the same state, its binding, the
+document, the changes feed and the outbox unchanged, and before the pause the resend reaches the ordinary rules while
+one carrying the resumed generation is reset. `TestPendingWorkWhoseGenerationIsGoneIsReconciledBeforeItIsReset`
+reconciles the pending favorite with an authority that never committed it (each resend `410`, the work's admission kept,
+its pending path ended and its outbox entry dropped, and `410` again from the same state even while the authority cannot
+be asked) and with one that committed it before the pause, the acknowledgement lost (both members answering the original
+`200` once publication is verified, the second's record then committed and its outbox entry dropped, and neither
+answering, resetting nor committing it while publication is unverified or the authority cannot be asked).
+`TestAnExpiredReceiptIsNeverAReceiptlessResend` holds expired receipts out of both receiptless paths.
+`TestAnOperationIsCheckedByItsIDBeforeItsCategory` runs the golden through the order and attempts a commit of the
+pending favorite at the pause, at the resume and after each resend, each refused with nothing changed, and at the
+generation that admitted it, where it commits; `TestAnOperationKeepsItsIntentBytesAndItsReceipt` keys a stale answer's
+revision by the ID that drew it and tells the IDs requests sent from the IDs bound.
+
+**The linked head, the sender's query and the publication resend.** `history-state.json`'s enrolled linked read, which
+showed the event at 41 though the confirmation from 40 to 41 is refused, is now an empty page at the agreed head of 40
+(`its enrolled linked sync shows nothing past the agreed head`), and `TestASendersLateOutcomeReachesItsOwnReadAlone`
+seeds that head before the story, checks the read against it, and checks that the confirmation proposes 40 to 41 and
+that its refusal leaves 40. One test-local rule, `senderQuery`, decides the sender's query for the page check and the
+model's read alike: absent reads no page; one `cursor`, empty or a continuation, reads one; anything else is refused
+before a cursor is looked up, never read as absent. `TestASendersQueryIsAbsentOrOneCursor` holds it to those forms.
+`PublicationResend`'s comment says an identical resend is acknowledged at the head it confirmed only while the
+incarnation, the grant, the authority, the generations and each category's generation still agree, and is otherwise
+refused with the published head unmoved.
+
+**Decisions.** The design leaves these recovery details open; this round takes these readings, each in the PR body's
+contract decisions table. A writer that cannot establish the set accepted for it last and reads no current `choices`
+holds every automatic submission and protected write until fresh explicit consent at the generation it read, however
+unchanged it believes its choices, while one that knows its set, with nothing of its own unanswered or refused since,
+still reconfirms it unasked without advancing the generation. A refused protected write gives no leave to settle a
+choice without the user, a refused withdrawal holds every automatic submission and upload until fresh consent, that
+consent enables only work captured after it, and the withdrawn work stays unsent; the order of unrelated work is left
+open. A `409` `stale` binds the ID to its bytes and its action's original `categoryGeneration` without a receipt, and
+both that generation and the incoming one must be current before the ordinary rules, either mismatch `410` `state_reset`
+with the binding unchanged. Work whose admitting generation is gone is reconciled by its durable ID first: a commit
+before the pause stands though its acknowledgement was lost, disclosure waits while publication is uncertain, an
+unresolved outcome never justifies a reset, and `410` `state_reset` is final for work shown never committed; no receipt
+state, field, retention period or error pair is added. The enrolled linked read stays bounded by the agreed durable
+head, a sender's pending disposition may come before linked publication, and the sender's query keeps its three forms
+with no cursor alphabet defined. Each refusal message says what its instruction now is.
+
+**What holds it.** Every new test and the section's sentence checks were written first and run at `003dd3a9`, compiling
+there, before any contract line, comment, golden value or model rule moved.
+`TestAWriterUnsureWhichChoicesWereAcceptedSendsNothingWithoutFreshConsent` failed with the writer sending, unasked, the
+set it was last answered, which enabled history again, and then the withdrawn upload;
+`TestARefusedWithdrawalHoldsEverySubmissionAndUploadUntilFreshConsent` failed with one submission and two writes, the
+withdrawn upload among them, where the event captured after the consent alone may go.
+`TestAnOperationIsCheckedByItsIDBeforeItsCategory` took the stale favorite resent with its generation alone changed by
+the ordinary rules, its base the document's revision, where the golden answers `410` `state_reset`: the check compared
+the generation the resend carried alone. `operations.json` answered both resends of the pending favorite after the
+resume `202` pending (its lines 111 and 117); with each answer replaced by the `410` `state_reset` envelope, built apart
+from the golden, the check failed both, answering from the kept receipt, and with a commit of the pending favorite
+inserted at the pause, at the resume and after each resend, it took each commit as made and applied it, failing on the
+favorites the golden left as they were: nothing compared the admitting generation at commit.
+`TestASendersLateOutcomeReachesItsOwnReadAlone` found the enrolled read's high-water and entry at 41, past the agreed
+40; START's page check took `cursor=&extra=1` as a page and its read took a bare `cursor` as no query, each form refused
+by the other check, and `TestASendersQueryIsAbsentOrOneCursor`, over the query as START read it, took each malformed
+form as well formed; and `TestTheSectionStatesASendersAcceptedChoicesAndItsRecovery` and
+`TestTheSectionStatesAnOperationsCategoryGenerationAndItsReset` found each new sentence and the reset row absent and
+eight superseded phrases present. Thirty-four negative controls ran against `f8d4a747`, each a mutation of one model
+rule, golden value or sentence, with the exact set of top level tests predicted to fail and the words predicted in their
+failures, each mutation undone from memory and the tree checked clean and green after it. Every control failed exactly
+the set predicted, with the words predicted. One prediction was corrected from the code before its run: the outbox a
+reconciled commit leaves, mutated to keep the favorite, also holds two playlist operations never committed. One control
+shows its rule twice: a stale-bound ID reset whatever its generations fails at the premise of the case that reaches the
+ordinary rules before that case's own assertion, and the golden's resend after the merge pins the same rule. Among the
+controls: the replaced instructions made to send nothing in either consent case, where each test requires them to fail
+as they did; the correction sending for a writer with a submission unanswered or refused, or reconfirming a changed set;
+the choice refusal read as leave to send the refused choices again; each half of the stale ID's two-generation check
+removed, the reset rebinding the ID, the check moved before the bytes, and a reset whatever the generations; the model's
+commit admitting a gone generation; reconciliation ignoring the authority's reachability or the commit's publication,
+and a kept committed receipt answered before its publication is verified; a reconciled commit leaving its record pending
+or its outbox entry; a reset leaving the pending path open or the outbox entry, and work already reset reconciled again;
+the expiry check removed; the stale answer's document and its order moved; the confirmation's heads moved, and the
+linked read's, the confirmation's and the refusal's checks each never run; the query rule refusing every continuation,
+and each check given a malformed form; the operations paragraph losing what a second stale answer leaves; and the sender
+golden's first sender reading another generation.
+
+**What this leaves open.**
+
+- **Which code answers a protected write from a writer whose choices are not bound** at the current generation, as round
+  2 left it.
+- **What a resend is answered while its commit's outcome or publication is uncertain.** The section says nothing is
+  disclosed, reset or committed again; naming an answer would add a wire answer, which this round does not, so the model
+  holds the resend with no status.
+- **What a resend under an expired committed receipt is answered.** The section says it is never applied again and its
+  origin adopts a fresh baseline; no status is named.
+- **The order of a writer's work unrelated to a refused withdrawal**, which the reading leaves open.
+- **The error table's `operation_id_conflict` row** still says "an `operationId` resent with other intent bytes", where
+  the operations paragraph now says bound; this round changed the reset row alone.
+- **How long a disposition is kept and how many entries a sender's page holds**, as round 2 left it.
+
+**Budget.** Since `003dd3a9`, by additions and deletions, comments included: non-test Go 41 lines (27 added, 14
+deleted), comments alone in three files of `internal/api/statewire`: the sender's status, choice and protected-write
+comments 14 in `surface.go`, inside their 8 to 14; the operation's and receipt's 23 in `linked.go`, inside 16 to 24; and
+the publication resend's 4 in `publication.go`, inside 4 to 6. That is inside the round's cap of 50 and past its aim of
+35 by 6, for the consent and receipt rules documented beside their types. PROTOCOL.md 8, four lines replaced (the sender
+qualification, protected writes and operations paragraphs and the reset row), its aim; tests 1,585 lines over six files;
+the goldens 49 over four files. Against the base: non-test Go 770 lines over nine files, past its cap of 650 by 120: 52
+from round 1, 55 from round 2 and 13 from round 3, whose 41 lines replace comments this PR added; PROTOCOL.md 171,
+unchanged since round 3's four lines replace lines this PR added; tests 6,179 lines over eighteen files; the thirteen
+goldens 880. No field was dropped, no guard weakened and no required doc cut to fit.
