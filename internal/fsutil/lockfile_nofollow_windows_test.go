@@ -5,10 +5,25 @@ package fsutil
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
+
+// TestAnUnreachableNetworkPathIsNotAMissingName: on Windows, the platform's
+// half of NotThere calls a path error around ERROR_BAD_NETPATH one for a path
+// it cannot reach, and one around ERROR_FILE_NOT_FOUND not.
+func TestAnUnreachableNetworkPathIsNotAMissingName(t *testing.T) {
+	for errno, want := range map[windows.Errno]bool{windows.ERROR_BAD_NETPATH: true, windows.ERROR_FILE_NOT_FOUND: false} {
+		err := &fs.PathError{Op: "open", Path: `\\host\share\bridge.db-journal`, Err: errno}
+		if got := unreachablePath(err); got != want {
+			t.Errorf("the platform calls %v unreachable: %t; want %t", err, got, want)
+		}
+	}
+}
 
 // TestALockFileThatIsADirectoryOrAJunctionIsNotAFile: on Windows a
 // directory, or a junction to one, at a lock file's name opens as itself and

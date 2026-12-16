@@ -29,6 +29,7 @@ var sqlOpenSites = map[sqlOpenSite]string{
 	{"internal/backup/verify_db.go", "openSnapshotReader"}:               "a snapshot's database, read-only and immutable: a copy, never the live database",
 	{"internal/manifest/test_seams.go", "WriteDatabaseAtVersionForTest"}: "test-only: a fixture's database",
 	{"internal/backup/backuptest/backuptest.go", "*"}:                    "test-only: a package tests alone import",
+	{"internal/manifest/settle.go", "settleConnection"}:                  "a restore's live database, settled before its promotion, under the restore's exclusive hold",
 }
 
 // The admission functions, each with the calls that must come in this order
@@ -41,6 +42,7 @@ var admissionOrder = map[sqlOpenSite][]string{
 	{"internal/manifest/migration_pending.go", "PendingMigrations"}: {"holdStoreShared", "CheckRestoreJournal", "Open"},
 	{"internal/backup/backup.go", "captureInto"}:                    {"holdLiveStore", "completeCapturedPlayerSeal", "MkdirAll", "createUniqueSnapshotDir", "vacuumInto"},
 	{"internal/backup/restore_store.go", "holdLiveStore"}:           {"HoldLiveStore", "CheckRestoreJournal"},
+	{"internal/backup/backup.go", "RestoreWithOptions"}:             {"holdRestoredStore", "promoteDatabase"},
 }
 
 // The only production callers each opener of the live database may have:
@@ -50,6 +52,9 @@ var allowedCallers = map[string][]string{
 	"openStore":          {"OpenStoreAdmitted", "OpenStoreWithClockForTest"},
 	"vacuumIntoWithHook": {"vacuumInto"},
 	"vacuumInto":         {"captureInto"},
+	"settleConnection":   {"SettleForPromotion"},
+	"SettleForPromotion": {"promoteDatabase"},
+	"promoteDatabase":    {"RestoreWithOptions"},
 }
 
 // TestEveryOpenerOfTheLiveDatabaseTakesTheStoreLock (T6): a sweep, by the

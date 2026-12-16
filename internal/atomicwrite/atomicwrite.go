@@ -920,6 +920,12 @@ func sameAndSynced(path string, data []byte) (bool, error) {
 	return true, nil
 }
 
+// SyncDirectory fsyncs dir through the strict writer's barrier (syncDirAt):
+// nil once the entries dir holds are durable, ErrNoDirectoryBarrier where the
+// platform has no barrier (Windows), and otherwise the open's error or the
+// fsync's, which matches ErrBarrierFailed.
+func SyncDirectory(dir string) error { return syncDirAt(dir) }
+
 // syncDirAt is the strict barrier on dir: it opens dir and fsyncs that
 // descriptor, which makes the entries dir holds durable. Only the fsync's
 // own failure is marked ErrBarrierFailed, and it is an *fs.PathError naming

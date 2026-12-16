@@ -133,17 +133,20 @@ func ResetBackupEpoch(dbPath string) (err error) {
 	if _, err = ReplaceBackupEpoch(context.Background(), s.db); err != nil {
 		return err
 	}
-	var busy, log, checkpointed int
-	if err = s.db.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &log, &checkpointed); err != nil {
-		return err
-	}
-	if answer != nil {
-		if busy, log, checkpointed, err = answer(); err != nil {
-			return err
-		}
-	}
-	if busy != 0 || log != checkpointed {
+	busy, log, checkpointed, complete, err := walCheckpoint(s.db, answer)
+	if err == nil && !complete {
 		return fmt.Errorf("%w (busy %d, %d frames in the WAL, %d checkpointed)", ErrEpochCheckpointBusy, busy, log, checkpointed)
 	}
-	return nil
+	return err
+}
+
+// walCheckpoint runs wal_checkpoint(TRUNCATE) on db and reads its row (or
+// answer's, where a test gives one): complete only when busy is 0 and every
+// frame in the WAL was checkpointed. ResetBackupEpoch and the restore's settle
+// (settleConnection) read it so.
+func walCheckpoint(db *sql.DB, answer func() (int, int, int, error)) (busy, log, checkpointed int, complete bool, err error) {
+	if err = db.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &log, &checkpointed); err == nil && answer != nil {
+		busy, log, checkpointed, err = answer()
+	}
+	return busy, log, checkpointed, err == nil && busy == 0 && log == checkpointed, err
 }

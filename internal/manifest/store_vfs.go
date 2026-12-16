@@ -36,7 +36,7 @@ var (
 	storeVFS     sqlite3.Tsqlite3_vfs
 )
 
-// storeVFSQuery is the DSN suffix OpenStore appends, or empty on Windows,
+// storeVFSQuery is the DSN suffix storeURI appends, or empty on Windows,
 // where this VFS is not installed.
 func storeVFSQuery() (string, error) {
 	if runtime.GOOS == "windows" {

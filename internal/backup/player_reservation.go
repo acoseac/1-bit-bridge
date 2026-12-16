@@ -56,6 +56,9 @@ type RestoreOptions struct {
 	// WithSourceHeldForTest, WithBeforeDatabaseCopyForTest,
 	// WithAfterDatabaseCopyForTest). Nil in production.
 	beforeWrites, beforeConfig, sourceHeld, beforeDatabaseCopy, afterDatabaseCopy func()
+	// removeSidecar, nil in production, stands in for os.Remove at the
+	// promotion's removal of each sidecar (WithRemoveSidecarForTest).
+	removeSidecar func(path string) error
 }
 
 // restoreMargin is the minimum jump and the amount of running room left

@@ -17,7 +17,8 @@ import (
 // would read as a lock file this user may not write rather than one that is
 // no file (B653 PR 2a's second round; the backup's VACUUM INTO opens took the
 // same pair in B653 PR 1's round 14). Then the handle's attributes are asked,
-// and a reparse point or a directory is refused, ErrLockFileNotAFile.
+// and a reparse point or a directory is refused, ErrLockFileNotAFile; a
+// failure to ask them is an *os.PathError whose Op is fstat, as on unix.
 // OPEN_ALWAYS for writing creates a regular file where nothing is there;
 // OPEN_EXISTING for reading never creates. Every sharing mode is granted, as
 // Go's own opens grant read and write: the lock, not the handle, is what
@@ -40,7 +41,7 @@ func openLockFileNoFollow(path string, _ os.FileMode, write bool) (*os.File, err
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
 		_ = windows.CloseHandle(h)
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+		return nil, &os.PathError{Op: "fstat", Path: path, Err: err}
 	}
 	if info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 {
 		_ = windows.CloseHandle(h)
@@ -55,3 +56,7 @@ func openLockFileNoFollow(path string, _ os.FileMode, write bool) (*os.File, err
 func openRefusedForWriting(err error) bool {
 	return errors.Is(err, windows.ERROR_WRITE_PROTECT)
 }
+
+// unreachablePath is NotThere's platform half: ERROR_BAD_NETPATH, which Windows
+// gives for a network path it cannot reach and which matches fs.ErrNotExist.
+func unreachablePath(err error) bool { return errors.Is(err, windows.ERROR_BAD_NETPATH) }

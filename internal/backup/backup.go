@@ -631,12 +631,17 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 	// so no install is armed between the admission, the record and the
 	// replacement (backlog B653 PR 2a's third round). Let go at the latest as
 	// the restore returns.
-	if err := restoreMigrationHeld(ctx, snap, dst.ManifestDB, m.Files); err != nil {
+	var seen bool
+	if err := restoreMigrationHeld(ctx, snap, dst.ManifestDB, m.Files, &seen); err != nil {
 		return err
 	}
 	replaces, err := restoreReplacesDatabase(ctx, snap, dst.ManifestDB, m.Files)
 	if err != nil {
 		return err
+	}
+	// The version's read and the stat agree, or the database changed between them.
+	if seen != replaces {
+		return fmt.Errorf("restore %s: the snapshot's database changed during the restore; nothing was restored", ManifestDBFileName)
 	}
 	var marker *updater.RestoreHold
 	if replaces {
@@ -645,6 +650,14 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 		}
 		defer marker.Release()
 	}
+	// A seal whose write landed and whose directory barrier then failed (sealNote,
+	// set below) is said beside the error of every return after it, the mint's too.
+	var sealNote *sealSyncFailed
+	defer func() {
+		if err != nil && sealNote != nil {
+			sealNote.err, err = err, sealNote
+		}
+	}()
 	// The restored database's backup epoch is minted on every return once the
 	// database is replaced (dbReplaced), after bridge.yaml's lock is let go
 	// (deferred before its unlock, it runs after it) and before the store's
@@ -791,7 +804,7 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 		default:
 			var tmp string
 			if tmp, err = readFirst(ctx, snap, "stage", name, func(created func(string)) (string, error) {
-				return stageCopy(ctx, srcPath, target, "stage "+name, 0o600, created)
+				return stageCopy(ctx, srcPath, target, "stage "+name, 0o600, created, func(n int64, sum string) error { return m.copyFault(name, n, sum) })
 			}, func(tmp string) { _ = os.Remove(tmp) }); err == nil {
 				staged[name] = tmp
 			}
@@ -827,8 +840,10 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 	// config and the snapshot has passed and before the restore's first write,
 	// wherever the restore replaces the database (backlog B653 PR 2a: a
 	// ladder-top snapshot records nothing at the epoch's open).
+	var recorded, sealed bool // what this restore wrote, for a refusal at the database's promotion to name
 	if marker != nil {
-		if err := recordRestoredStore(marker); err != nil {
+		var err error
+		if recorded, err = recordRestoredStore(marker); err != nil {
 			return err
 		}
 	}
@@ -841,7 +856,11 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 	// left it written).
 	var completionErr error
 	if dst.PlayerUUID != "" {
-		completionErr = completePlayerSeal(filepath.Dir(dst.PlayerUUID))
+		sealed, completionErr = completePlayerSeal(filepath.Dir(dst.PlayerUUID))
+	}
+	// The note above, where no identity is restored (one that is refuses at once).
+	if sealed && completionErr != nil && !playerUUIDRead {
+		sealNote = &sealSyncFailed{sync: completionErr}
 	}
 	// restored names what has been written, for a refusal at bridge.yaml's
 	// own write to say.
@@ -934,34 +953,30 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 			continue
 		}
 		if name == ManifestDBFileName {
-			// Drop the live pre-restore WAL/SHM BEFORE overwriting the
-			// main DB. Snapshot's VACUUM INTO produces a clean single-
-			// file bridge.db (no -wal in the bundle), so the only WAL on
-			// disk belongs to the DB we're about to replace — SQLite
-			// would otherwise replay those stale frames onto the restored
-			// (older, different) main file on next open and corrupt it.
-			// Order is load-bearing: the copy is an atomic temp+rename,
-			// so removing WAL/SHM first means a crash in the gap leaves
-			// the OLD db with no wal (clean, restore just didn't finish —
-			// re-runnable) rather than NEW db + OLD wal (corruption).
-			// They go once the snapshot's database is staged whole (B927):
-			// a read of it that fails leaves both as they were.
-			// Restore requires the bridge stopped (docblock), so there is
-			// no concurrent writer. A non-ErrNotExist failure (permission,
-			// path-is-a-dir) must ABORT — proceeding would leave the stale
-			// WAL in place while copyFile overwrites the DB, reproducing
-			// the exact corruption this block prevents (Gemini + CodeRabbit
-			// on PR #476).
+			// Once the snapshot's database is staged whole (B927: a read of it that
+			// fails leaves the database in place as it was), promoteDatabase settles a
+			// healthy database in place, an unfinished write in its -journal undone and
+			// what its -wal holds written into it, leaves one SQLite calls damaged
+			// unsettled, removes the -wal, -shm and -journal beside either, and syncs
+			// the directory where the platform can sync one; only then is the
+			// snapshot's renamed over it. A rename that fails leaves the settled
+			// database in place with what it committed, the damaged database
+			// unsettled with its sidecars removed, or, where there was none, no
+			// database, and the restore can run again; so does a crash after the
+			// removals and a directory sync that succeeded, before the rename. Where
+			// the platform syncs no directory (atomicwrite.ErrNoDirectoryBarrier),
+			// whether the removals outlast a crash before the rename is not
+			// established. A refusal there renames nothing, and names what this
+			// restore wrote before it. The restore holds the store's lifetime lock
+			// exclusively, so nothing else writes the database meanwhile.
 			if opts.beforeDatabaseCopy != nil {
 				opts.beforeDatabaseCopy()
 			}
-			for _, sidecar := range []string{target + "-wal", target + "-shm"} {
-				if err := os.Remove(sidecar); err != nil && !errors.Is(err, os.ErrNotExist) {
-					return fmt.Errorf("remove stale sidecar %s: %w", sidecar, err)
-				}
+			if err := promoteDatabase(staged[name], target, opts); err != nil {
+				return &promotionRefusal{restored: restored, unrestored: unrestoredFrom(m.Files[i:], mapping),
+					recorded: recorded, sealed: sealed, err: err}
 			}
-		}
-		if err := atomicwrite.RenameWithRetry(staged[name], target); err != nil {
+		} else if err := atomicwrite.RenameWithRetry(staged[name], target); err != nil {
 			return fmt.Errorf("restore %s: %w", name, err)
 		}
 		delete(staged, name)
@@ -1017,8 +1032,9 @@ func mintRestoredEpoch(target string, opts RestoreOptions) error {
 // store from behind the ladder's top, and while the install awaits its
 // confirmation after a start that did not end cleanly, that open refuses
 // (updater.MigrationHeld), which past the database's copy would leave the
-// restore half done. A snapshot whose store cannot be read is left to the
-// copy, as before. The snapshot's user_version is read through the snapshot
+// restore half done. It sets *seen once it reads a version: a database the
+// snapshot does not hold has none, and any other failure to read one refuses
+// the restore. The snapshot's user_version is read through the snapshot
 // reader (snapshotUserVersion), never manifest.PendingMigrations, the live
 // database's reader, whose hold of the store's lifetime lock would make its
 // lock file in the snapshot (backlog B653 PR 2a). The record every restore
@@ -1026,20 +1042,23 @@ func mintRestoredEpoch(target string, opts RestoreOptions) error {
 // same hold whatever the snapshot's version; this refusal's words name the
 // migration. Its read of the version is given up on a stop (readFirst,
 // backlog B927), a refusal, never read as no migration pending.
-func restoreMigrationHeld(ctx context.Context, snapshotDir, dbTarget string, files []string) error {
+func restoreMigrationHeld(ctx context.Context, snapshotDir, dbTarget string, files []string, seen *bool) error {
 	if dbTarget == "" || !slices.Contains(files, ManifestDBFileName) {
 		return nil
 	}
 	current, err := readFirst(ctx, snapshotDir, "version", ManifestDBFileName, func(func(string)) (*int, error) {
-		v, err := snapshotUserVersion(filepath.Join(snapshotDir, ManifestDBFileName))
-		if err != nil {
+		v, err := snapshotUserVersion(ctx, filepath.Join(snapshotDir, ManifestDBFileName))
+		if fsutil.NotThere(err) {
 			return nil, nil
+		} else if err != nil {
+			return nil, fmt.Errorf("read the version of the snapshot's %s: %w; nothing was restored", ManifestDBFileName, err)
 		}
 		return &v, nil
 	}, nil)
 	if err != nil || current == nil {
 		return err
 	}
+	*seen = true
 	pending := manifest.PendingFrom(*current)
 	if pending == 0 {
 		return nil
@@ -1920,7 +1939,8 @@ func stageHashed(dir, ref, commit string, r io.Reader, mode os.FileMode, beforeM
 // or, while that is not there, in its nearest ancestor that is (the same
 // filesystem), whose owner it takes, and read through an unpaced pacer
 // (dbFile): a stop ends it between two chunks, and one before it makes none.
-func stageCopy(ctx context.Context, srcPath, dstPath, step string, mode os.FileMode, created func(string)) (tmp string, err error) {
+// check judges the copy by its size and SHA-256; one it refuses is removed.
+func stageCopy(ctx context.Context, srcPath, dstPath, step string, mode os.FileMode, created func(string), check func(n int64, sum string) error) (tmp string, err error) {
 	defer func() {
 		if err != nil {
 			tmp, err = "", fmt.Errorf("restore %s: %w; nothing was restored", filepath.Base(srcPath), err)
@@ -1942,9 +1962,31 @@ func stageCopy(ctx context.Context, srcPath, dstPath, step string, mode os.FileM
 	if err = ctx.Err(); err != nil {
 		return "", err
 	}
-	_, _, err = stageHashed(dir, ref, "", &dbFile{f: in, p: &pacer{ctx: ctx}}, mode,
+	n, sum, err := stageHashed(dir, ref, "", &dbFile{f: in, p: &pacer{ctx: ctx}}, mode,
 		func(string) { readStep(step, "staged") }, func(name string) { tmp = name; created(name); readStep(step, "made") })
+	if err == nil {
+		if err = check(n, sum); err != nil {
+			_ = os.Remove(tmp)
+		}
+	}
 	return tmp, err
+}
+
+// copyFault is why a restore refuses its staged copy of the snapshot's file
+// name, n bytes whose SHA-256 is sum: for the database, no bytes, or another
+// size or SHA-256 than the baseline its manifest records, where it records one.
+func (m Manifest) copyFault(name string, n int64, sum string) error {
+	b, recorded := m.baseline(name)
+	switch {
+	case name != ManifestDBFileName:
+	case n == 0:
+		return errors.New("the snapshot's database holds no bytes")
+	case recorded && n != b.Size:
+		return fmt.Errorf("the snapshot's database holds %d bytes, not the %d its manifest records", n, b.Size)
+	case recorded && sum != b.SHA256:
+		return errors.New("the snapshot's database is not the one its manifest records: its SHA-256 differs")
+	}
+	return nil
 }
 
 // signedOutAdminAuth reads a snapshot's console account and returns it
