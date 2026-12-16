@@ -408,6 +408,17 @@ var (
 	storeHoldPollMax   = 100 * time.Millisecond
 )
 
+func (s *Store) openConnections() int {
+	n := s.db.Stats().OpenConnections
+	s.durable.mu.Lock()
+	durable, pending := s.durable.db, s.durable.pending
+	s.durable.mu.Unlock()
+	if durable != nil {
+		n += durable.Stats().OpenConnections
+	}
+	return n + pending
+}
+
 // letGoOfTheHold lets the store's lifetime hold go once every connection
 // SQLite holds for it has closed, after db.Close has returned: database/sql
 // closes the idle connections at its Close, and one a transaction, a Conn or
@@ -420,13 +431,13 @@ func (s *Store) letGoOfTheHold() {
 		return
 	}
 	s.holdOnce.Do(func() {
-		if s.db.Stats().OpenConnections == 0 {
+		if s.openConnections() == 0 {
 			s.releaseHold()
 			return
 		}
 		go func() {
 			pause := storeHoldPollStart
-			for s.db.Stats().OpenConnections > 0 {
+			for s.openConnections() > 0 {
 				time.Sleep(pause)
 				pause = min(2*pause, storeHoldPollMax)
 			}

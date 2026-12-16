@@ -145,6 +145,8 @@ type Store struct {
 	// transaction rolls back. Tests hold the re-queue there
 	// (SetResetEnrichedBeforeCommitForTest). Production leaves it nil.
 	resetEnrichedBeforeCommit func(context.Context) error
+
+	durable durableHistoryState
 }
 
 // indexedAtAdvanceSQL is the `SET indexed_at = …` expression EVERY
@@ -446,7 +448,16 @@ func (s *Store) probeFTSAvailable() error {
 // (letGoOfTheHold): a transaction under way at Close keeps a restore out
 // until it has ended.
 func (s *Store) Close() error {
+	s.durable.mu.Lock()
+	s.durable.closed = true
+	durable := s.durable.db
+	s.durable.mu.Unlock()
 	err := s.db.Close()
+	if durable != nil {
+		if derr := durable.Close(); derr != nil && err == nil {
+			err = derr
+		}
+	}
 	s.letGoOfTheHold()
 	return err
 }
@@ -2832,10 +2843,6 @@ var migrations = []migration{
 		},
 	},
 	{
-		// v64 adds identified playback-history evidence and the singleton
-		// sync counter for FULL-sync retry barriers (B1041 PR 2a). No cascade,
-		// payload copy, or backfill; runs in one BEGIN IMMEDIATE that stamps
-		// user_version so partial failures roll back atomically.
 		version: 64,
 		name:    "playback_history_identified and history_sync_state (durable identified history)",
 		sql:     `-- runs atomically in post()`,
@@ -2855,30 +2862,17 @@ func migrateIdentifiedHistoryV64(db *sql.DB) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	var version int
-	if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
-		return err
-	}
-	if version >= 64 {
+	if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version >= 64 {
+		if err != nil {
+			return err
+		}
 		return tx.Commit()
 	}
-	const ddl = `
-		CREATE TABLE IF NOT EXISTS playback_history_identified (
-			source_incarnation TEXT    NOT NULL,
-			history_event_id   TEXT    NOT NULL,
-			history_id         INTEGER NOT NULL,
-			payload_digest     TEXT    NOT NULL,
-			outcome            TEXT    NOT NULL,
-			reason             TEXT    NOT NULL DEFAULT '',
-			PRIMARY KEY (source_incarnation, history_event_id)
-		);
-		CREATE UNIQUE INDEX IF NOT EXISTS idx_history_identified_row
-			ON playback_history_identified(history_id);
-		CREATE TABLE IF NOT EXISTS history_sync_state (
-			id      INTEGER PRIMARY KEY CHECK (id = 1),
-			counter INTEGER NOT NULL DEFAULT 0
-		);
-		INSERT OR IGNORE INTO history_sync_state (id, counter) VALUES (1, 0);
-		PRAGMA user_version = 64;`
+	const ddl = `CREATE TABLE IF NOT EXISTS playback_history_identified (source_incarnation TEXT NOT NULL, history_event_id TEXT NOT NULL, history_id INTEGER NOT NULL, payload_digest TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', PRIMARY KEY (source_incarnation, history_event_id));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_history_identified_row ON playback_history_identified(history_id);
+CREATE TABLE IF NOT EXISTS history_sync_state (id INTEGER PRIMARY KEY CHECK (id = 1), counter INTEGER NOT NULL DEFAULT 0);
+INSERT OR IGNORE INTO history_sync_state (id, counter) VALUES (1, 0);
+PRAGMA user_version = 64;`
 	if _, err := tx.ExecContext(ctx, ddl); err != nil {
 		return err
 	}

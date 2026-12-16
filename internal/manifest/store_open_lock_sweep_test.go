@@ -38,23 +38,28 @@ var sqlOpenSites = map[sqlOpenSite]string{
 // the hold and the open are in different functions, so the order is checked
 // where the hold is taken, and the chain to the open apart).
 var admissionOrder = map[sqlOpenSite][]string{
-	{"internal/manifest/store.go", "openStore"}:                     {"holdStoreShared", "CheckRestoreJournal", "symlinkAtStore", "Precreate", "lockLadder", "openStoreDB"},
-	{"internal/manifest/migration_pending.go", "PendingMigrations"}: {"holdStoreShared", "CheckRestoreJournal", "Open"},
-	{"internal/backup/backup.go", "captureInto"}:                    {"holdLiveStore", "completeCapturedPlayerSeal", "MkdirAll", "createUniqueSnapshotDir", "vacuumInto"},
-	{"internal/backup/restore_store.go", "holdLiveStore"}:           {"HoldLiveStore", "CheckRestoreJournal"},
-	{"internal/backup/backup.go", "RestoreWithOptions"}:             {"holdRestoredStore", "promoteDatabase"},
+	{"internal/manifest/store.go", "openStore"}:                         {"holdStoreShared", "CheckRestoreJournal", "symlinkAtStore", "Precreate", "lockLadder", "openStoreDB"},
+	{"internal/manifest/history_identified.go", "openDurableHistoryDB"}: {"CheckRestoreJournal", "symlinkAtStore", "openStoreDB"},
+	{"internal/manifest/migration_pending.go", "PendingMigrations"}:     {"holdStoreShared", "CheckRestoreJournal", "Open"},
+	{"internal/backup/backup.go", "captureInto"}:                        {"holdLiveStore", "completeCapturedPlayerSeal", "MkdirAll", "createUniqueSnapshotDir", "vacuumInto"},
+	{"internal/backup/restore_store.go", "holdLiveStore"}:               {"HoldLiveStore", "CheckRestoreJournal"},
+	{"internal/backup/backup.go", "RestoreWithOptions"}:                 {"holdRestoredStore", "promoteDatabase"},
 }
 
 // The only production callers each opener of the live database may have:
 // the chain from the admission function to the sql.Open.
 var allowedCallers = map[string][]string{
-	"openStoreDB":        {"openStore"},
-	"openStore":          {"OpenStoreAdmitted", "OpenStoreWithClockForTest"},
-	"vacuumIntoWithHook": {"vacuumInto"},
-	"vacuumInto":         {"captureInto"},
-	"settleConnection":   {"SettleForPromotion"},
-	"SettleForPromotion": {"promoteDatabase"},
-	"promoteDatabase":    {"RestoreWithOptions"},
+	"openStoreDB":           {"openDurableHistoryDB", "openStore"},
+	"openDurableHistoryDB":  {"ensureDurableDB"},
+	"ensureDurableDB":       {"checkoutDurableConn"},
+	"checkoutDurableConn":   {"CheckpointDurableHistory", "beginDurableImmediate"},
+	"beginDurableImmediate": {"InsertIdentifiedHistoryBatch"},
+	"openStore":             {"OpenStoreAdmitted", "OpenStoreWithClockForTest"},
+	"vacuumIntoWithHook":    {"vacuumInto"},
+	"vacuumInto":            {"captureInto"},
+	"settleConnection":      {"SettleForPromotion"},
+	"SettleForPromotion":    {"promoteDatabase"},
+	"promoteDatabase":       {"RestoreWithOptions"},
 }
 
 // TestEveryOpenerOfTheLiveDatabaseTakesTheStoreLock (T6): a sweep, by the
