@@ -125,12 +125,11 @@ func TestTheStateHistoryGoldenIsItsTypes(t *testing.T) {
 				History: 6}, PublishedHead: 40, Head: 41},
 		"its sharing is refused on a generation mismatch": statewire.PublicationRefusal{
 			Error: statewire.RefusalGenerationChanged, PublishedHead: 40},
-		"the refusal alone leaves the event pending": status(&first, page(big1, curA1)),
+		"the refusal alone leaves the event pending":                               status(&first, page(big1, curA1)),
+		"the second sender's next read holds nothing new, its event still pending": status(&second, page(1, curB1)),
 		"the next authorized sync past the prior cursor": status(&first, page(big2, curA2,
 			entry(big2, evt8, statewire.DispositionOrdinaryOnly, statewire.ReasonSharingGenerationMismatch))),
-		"its cursor reads an empty sync": status(&first, page(big2, curA2)),
-		"the second sender reads on to its event's publication": status(&second,
-			page(2, curB2, entry(2, evt9, statewire.DispositionPublished, ""))),
+		"its cursor reads an empty sync":                       status(&first, page(big2, curA2)),
 		"an erasure is a reset entry alone":                    status(&first, page(big3, curA3, reset)),
 		"a cursor past the reset reads no erased entry":        status(&first, page(big3, curA3)),
 		"a first page after the erasure holds the reset alone": status(&first, page(big3, curA3, reset)),
@@ -296,7 +295,6 @@ const (
 	curA2 = "hT7yQe1VbN5uKx9oZr3MfA"
 	curA3 = "wL2cR8dJ0tYs6PqXnE4vHk"
 	curB1 = "mF5gK9aU3iOz7WjDy1SbLq"
-	curB2 = "qN8vE2xH6rCk0YtGp4JaWd"
 	curR1 = "zD3sM7fB1uLq5XiAo9KcTe"
 )
 
@@ -413,7 +411,10 @@ func TestASendersPageKeepsItsOrderAndItsEntriesTheirKind(t *testing.T) {
 // durable, 40. The hosted bridge's confirmation proposes 40 to 41, and its
 // refusal, the favorites' generation having moved while its history stamps
 // are those the event was captured at, leaves the head at 40 and changes
-// nothing of the event: the page after it holds nothing new. The first
+// nothing of the event: the page after it holds nothing new, nor does the
+// second sender's next read, its event never delivered. No event is
+// published: only an acknowledged publication covering it would publish it,
+// and none is acknowledged. The first
 // sender's device then loses its enrollment, so no linked read is its
 // own; the history category is paused and resumed, and the next refresh,
 // comparing the event's capture with what the authority holds, finds the
@@ -428,7 +429,8 @@ func TestASendersPageKeepsItsOrderAndItsEntriesTheirKind(t *testing.T) {
 // replacement bearer on the same device, pending, reads a page of its own
 // and no other's; and a
 // cursor reads on only for the bearer and device it was issued to, another
-// sender's refused 403 forbidden.
+// sender's refused 403 forbidden. A step the model takes before a case
+// names a case the golden holds, or the test fails.
 func TestASendersLateOutcomeReachesItsOwnReadAlone(t *testing.T) {
 	var reads []statewire.Route
 	for _, r := range statewire.Routes() {
@@ -445,7 +447,15 @@ func TestASendersLateOutcomeReachesItsOwnReadAlone(t *testing.T) {
 	who := map[string]sender{"A": {"a", "d1"}, "B": {"b", "d2"}, "R": {"a2", "d1"}}
 	logs := map[sender][]statewire.DispositionChange{}
 	next := map[sender]int64{who["A"]: big1, who["B"]: 1, who["R"]: 1}
+	// The head the two bridges agree is durable, test-local: no linked read
+	// shows a change past it, and only an acknowledgement moves it. An event is
+	// published only once an acknowledged publication covers it, the head a
+	// confirmation proposed for it at or under the agreed one.
+	agreed, proposed := int64(40), map[string]int64{}
 	record := func(s sender, e statewire.DispositionChange) {
+		if h, ok := proposed[e.HistoryEventID]; e.Disposition == statewire.DispositionPublished && (!ok || h > agreed) {
+			t.Errorf("%s is recorded published for %+v, and no acknowledged publication covers it", e.HistoryEventID, s)
+		}
 		e.Sequence = next[s]
 		next[s]++
 		logs[s] = append(logs[s], e)
@@ -509,10 +519,6 @@ func TestASendersLateOutcomeReachesItsOwnReadAlone(t *testing.T) {
 				}
 			}
 		},
-		"the second sender reads on to its event's publication": func() {
-			record(who["B"], statewire.DispositionChange{Kind: statewire.KindDisposition, HistoryEventID: evt9,
-				Disposition: statewire.DispositionPublished})
-		},
 		"an erasure is a reset entry alone": func() {
 			for s := range logs {
 				logs[s] = nil
@@ -521,13 +527,11 @@ func TestASendersLateOutcomeReachesItsOwnReadAlone(t *testing.T) {
 		},
 	}
 
-	// The head the two bridges agree is durable, test-local: no linked read
-	// shows a change past it, and only an acknowledgement moves it.
-	agreed := int64(40)
-	checked := map[string]int{}
+	checked, unrun := map[string]int{}, maps.Clone(before)
 	for _, c := range loadCases(t, "history-state.json") {
 		if f := before[c.Name]; f != nil {
 			f()
+			delete(unrun, c.Name)
 		}
 		s, ok := who[c.Sender]
 		if c.Sender != "" && !ok {
@@ -586,6 +590,7 @@ func TestASendersLateOutcomeReachesItsOwnReadAlone(t *testing.T) {
 				if stamps := (capture{r.TenantIncarnation, r.Generations.Link, categories.History, r.Generations.History}); stamps != e.at {
 					t.Errorf("%s: it names %+v for history, and %s was captured at %+v", c.Name, stamps, id, e.at)
 				}
+				proposed[id] = r.Head
 			}
 			if categories.Favorites == favorites {
 				t.Errorf("%s: it names the favorites' current generation, so nothing there explains its refusal", c.Name)
@@ -643,6 +648,9 @@ func TestASendersLateOutcomeReachesItsOwnReadAlone(t *testing.T) {
 			}
 			checked["refused"]++
 		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(unrun)) {
+		t.Errorf("the step before %q never ran: history-state.json has no case of that name", name)
 	}
 	want := map[string]int{"page": 11, "plain": 1, "refused": 1, "linked": 1, "proposal": 1, "head kept": 1}
 	if !maps.Equal(checked, want) {

@@ -150,7 +150,8 @@ func TestTheSectionStatesASendersAcceptedChoicesAndItsRecovery(t *testing.T) {
 // receipt past the days it is kept is neither. It requires the generations
 // from admission to commit, adds no receipt state for publication, keeps the
 // client's recovery from a reset and its one resend after a stale answer; and
-// the error table's row says each reset beside the linked cursors it scopes.
+// the error table's rows say each reset beside the linked cursors it scopes,
+// and a conflict under a bound ID alone.
 func TestTheSectionStatesAnOperationsCategoryGenerationAndItsReset(t *testing.T) {
 	spec, lines := sharedStateSpec(t)
 	requireRows(t, lines, "| `Operation` | `operationId` uuid, `origin` uuid, `linkGeneration` integer, `categoryGeneration` integer, "+
@@ -212,7 +213,9 @@ func TestTheSectionStatesAnOperationsCategoryGenerationAndItsReset(t *testing.T)
 		"a batch or an operation made at a generation the link no longer has; an operation not seen before, or bound by a "+
 		"`409` `stale` with no receipt, whose category's generation is no longer the one it was bound at or carries; or "+
 		"work pending since a category generation that is gone, once reconciling it by its `operationId` shows it never "+
-		"committed; reread the membership (reserved; no route sends it) |")
+		"committed; reread the membership (reserved; no route sends it) |",
+		"|    409 | `operation_id_conflict`  | Shared listening state v1: other intent bytes under an `operationId` the "+
+			"bridge has bound; nothing changes (reserved; no route sends it) |")
 }
 
 // TestTheSectionStatesASendersOwnDispositionRead: the sender's read is one
@@ -221,7 +224,8 @@ func TestTheSectionStatesAnOperationsCategoryGenerationAndItsReset(t *testing.T)
 // choice, their words the linked feed's where they agree and the entry's kind
 // disposition or reset alone; the linked feed's paging, high-water and reset
 // rules are scoped to linked state; and the dispositions paragraph states
-// the read with no query, with an empty cursor and with a page's cursor, the
+// the read with no query, with an empty cursor and with a page's cursor, any
+// other query refused by its form before a cursor is looked up, the
 // page's order and its empty answer, its reading on through a lost
 // enrollment, its binding to the bearer and device that sent the event, the
 // linked feed beside it, and an erasure's reset alone.
@@ -266,6 +270,10 @@ func TestTheSectionStatesASendersOwnDispositionRead(t *testing.T) {
 			"where the `cursor` query is optional: with no query `GET /v1/backup/sender` is the qualification read and " +
 			"carries no page; `?cursor=` with no value answers the sender's first page of dispositions (`dispositions`), " +
 			"and with a page's `nextCursor` as the value, the page after it, a convention of this read alone.",
+		"The query's form is checked before any cursor is looked up: a query that is not absent, `cursor=` with no " +
+			"value or `cursor=` with one value and no `&` (a bare `cursor` without `=`, another parameter or a second " +
+			"`cursor`, for instance) is `400` `bad_request`, refused before a cursor issued to another sender could be " +
+			"`403` `forbidden`.",
 		"A sender's page holds the dispositions of the events its bearer sent from its device, nothing of another " +
 			"sender's, each entry of kind `disposition` or `reset`, in rising `sequence` of the sender's own up to a " +
 			"`highWater` fixed for the read, through a loss of enrollment and a change of generation while its ordinary " +
