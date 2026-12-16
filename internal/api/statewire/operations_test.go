@@ -538,11 +538,12 @@ func (b *opBridge) ordinary(o statewire.Operation, bd *opBinding) opAnswer {
 
 // commit is the authority's commit of an admitted operation at receipt r,
 // which it refuses, answering why, where the operation was never admitted,
-// the category generation that admitted it is not its scope's now, its
-// pending path ended, it was committed before, or r is not the next revision
-// and sequence; ack says whether the member that admitted it hears of it,
-// its record then committed and its outbox entry gone, which a lost
-// acknowledgement leaves pending until reconciling it.
+// the category generation that admitted it is not its scope's now, it was
+// committed before, or r is not the next revision and sequence; ack says
+// whether the member that admitted it hears of it, its record then
+// committed and its outbox entry gone, which a lost acknowledgement leaves
+// pending until reconciling it. Work whose pending path a reset ended was
+// admitted at a generation that is gone, so the second refusal covers it.
 func (b *opBridge) commit(t *testing.T, r statewire.Receipt, ack bool) string {
 	t.Helper()
 	bd := b.bound[r.OperationID]
@@ -553,8 +554,6 @@ func (b *opBridge) commit(t *testing.T, r statewire.Receipt, ack bool) string {
 		return "it was never admitted"
 	case bd.admitted != b.scopes[bd.scope]:
 		return "the category generation that admitted it is gone"
-	case bd.ended:
-		return "its pending path ended"
 	case before || bd.receipt != nil:
 		return "it was committed before"
 	case r.State != statewire.ReceiptCommitted || !nextRevision || (b.sequence != 0 && *r.Sequence != b.sequence+1):
@@ -826,7 +825,9 @@ func TestAnOperationIsCheckedByItsIDBeforeItsCategory(t *testing.T) {
 // binding, the document, the changes feed and the outbox as they were;
 // other bytes under its ID conflict first; and at the generation it was
 // bound at, before the pause, the same resend reaches the ordinary rules
-// and is admitted.
+// and is admitted, while its resend carrying the resumed generation there,
+// the bound generation current and the carried one not, is 410
+// state_reset and changes nothing.
 func TestAStaleBoundIDIsResetWhereEitherGenerationIsNotCurrent(t *testing.T) {
 	byName := operationsByName(t)
 	resumed := runUntil(t, "the favorites are as the last commit left them")
@@ -859,6 +860,14 @@ func TestAStaleBoundIDIsResetWhereEitherGenerationIsNotCurrent(t *testing.T) {
 			t.Errorf("answered %+v (%s), its binding %+v", ans, ans.rule, b.bound[op19])
 		}
 	})
+	t.Run("at the generation it was bound at, a resend carrying another generation is reset", func(t *testing.T) {
+		b := runUntil(t, "its base is stale")
+		before := b.clone()
+		ans := b.request(byName["the stale favorite resent with its category generation alone changed"])
+		if ans.status != 410 || ans.code != statewire.CodeStateReset || ans.receipt != nil || !sameState(b, before) {
+			t.Errorf("answered %+v (%s); the model changed: %v", ans, ans.rule, !sameState(b, before))
+		}
+	})
 }
 
 // TestPendingWorkWhoseGenerationIsGoneIsReconciledBeforeItIsReset: work
@@ -867,13 +876,15 @@ func TestAStaleBoundIDIsResetWhereEitherGenerationIsNotCurrent(t *testing.T) {
 // committed it, its resend as it was and its resend with the resumed
 // generation are each 410 state_reset from the same state, no receipt, no
 // document, feed or binding change, its admission kept, its pending path
-// ended and its outbox entry dropped, and other bytes under its ID conflict
-// first. Where the authority committed it before the pause and the
-// acknowledgement was lost, the member that heard it and the one that did
-// not both answer the original 200 receipt once its publication is
-// verified, the second's record then committed, nothing applied twice;
-// while its publication is not verified, or the authority cannot be asked,
-// neither answers, resets nor commits it again.
+// ended and its outbox entry dropped, so a resend after it is 410 again,
+// from the same state, even while the authority cannot be asked; and other
+// bytes under its ID conflict first. Where the authority committed it before
+// the pause and the acknowledgement was lost, the member that heard it and
+// the one that did not both answer the original 200 receipt once its
+// publication is verified, the second's record then committed and its
+// outbox entry dropped, nothing applied twice; while its publication is not
+// verified, or the authority cannot be asked, neither answers, resets nor
+// commits it again.
 func TestPendingWorkWhoseGenerationIsGoneIsReconciledBeforeItIsReset(t *testing.T) {
 	byName := operationsByName(t)
 	resends := []string{"the pending favorite resent as it was", "the pending favorite resent with its category generation alone changed"}
@@ -888,6 +899,11 @@ func TestPendingWorkWhoseGenerationIsGoneIsReconciledBeforeItIsReset(t *testing.
 			if ans.status != 410 || ans.code != statewire.CodeStateReset || ans.receipt != nil || !sameState(b, want) ||
 				b.bound[op18].admitted != big1 {
 				t.Errorf("answered %+v (%s), its binding %+v", ans, ans.rule, b.bound[op18])
+			}
+			b.reachable = false
+			settled := b.clone()
+			if again := b.request(byName[name]); again.status != 410 || again.code != statewire.CodeStateReset || !sameState(b, settled) {
+				t.Errorf("answered again while the authority cannot be asked %+v (%s)", again, again.rule)
 			}
 		})
 	}
@@ -920,9 +936,9 @@ func TestPendingWorkWhoseGenerationIsGoneIsReconciledBeforeItIsReset(t *testing.
 				before := b.clone()
 				ans := b.request(byName[name])
 				if ans.status != 200 || ans.receipt == nil || !reflect.DeepEqual(*ans.receipt, r18) ||
-					!reflect.DeepEqual(b.bound[op18].receipt, &r18) || !reflect.DeepEqual(b.doc, before.doc) ||
+					!reflect.DeepEqual(b.bound[op18].receipt, &r18) || slices.Contains(b.outbox, op18) || !reflect.DeepEqual(b.doc, before.doc) ||
 					b.sequence != before.sequence || !slices.Equal(b.feed, before.feed) || !reflect.DeepEqual(b.authority, before.authority) {
-					t.Errorf("answered %+v (%s), its record %+v", ans, ans.rule, b.bound[op18])
+					t.Errorf("answered %+v (%s), its record %+v, the outbox %v", ans, ans.rule, b.bound[op18], b.outbox)
 				}
 				if again := b.request(byName[name]); again.rule != "receipt" || !reflect.DeepEqual(again.receipt, &r18) {
 					t.Errorf("answered again %+v (%s)", again, again.rule)
