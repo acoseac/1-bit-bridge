@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -215,6 +217,209 @@ func TestSweepLoopDormantClearsScheduledNext(t *testing.T) {
 		_, _, _, next, _ := status.snapshot()
 		return next.IsZero()
 	}, "the scheduled next run to be cleared")
+}
+
+// TestSweepLoopWithBootWakePreservesScheduledDeadline pins B1406 round 2
+// finding 2 under testing/synctest: a bootWake run keeps the armed timer and
+// published NextDueAt intact, fires an overdue tick right after release when
+// nothing supersedes it, and prioritizes cancellation, a disabled interval or
+// a pending rearm ahead of an overdue tick after the run returns.
+func TestSweepLoopWithBootWakePreservesScheduledDeadline(t *testing.T) {
+	const intervalD = time.Hour
+
+	type wakeHarness struct {
+		d          *atomic.Int64
+		rearm      chan struct{}
+		status     *sweepStatus[struct{}]
+		sweeps     *atomic.Int64
+		cancel     context.CancelFunc
+		done       chan struct{}
+		join       func()
+		releaseRun func()
+		nextDue0   time.Time
+	}
+
+	// startHeldPastDeadline launches runSweepLoopWith in a synctest bubble,
+	// wakes bootWake mid-interval, holds its run past the armed deadline, and
+	// verifies NextDueAt stayed unchanged while held.
+	startHeldPastDeadline := func(t *testing.T) *wakeHarness {
+		t.Helper()
+		var d, sweeps atomic.Int64
+		d.Store(int64(intervalD))
+		rearm := make(chan struct{}, 1)
+		status := &sweepStatus[struct{}]{}
+		wakeCh := make(chan struct{})
+		var wakeArmed atomic.Bool
+		wakeArmed.Store(true)
+		runEntered := make(chan struct{})
+		runRelease := make(chan struct{})
+		var relOnce, joinOnce sync.Once
+		releaseRun := func() { relOnce.Do(func() { close(runRelease) }) }
+
+		wake := &bootWake{
+			next: func() <-chan struct{} {
+				if wakeArmed.Load() {
+					return wakeCh
+				}
+				return nil
+			},
+			cancel: func() { wakeArmed.Store(false) },
+			run: func() {
+				wakeArmed.Store(false)
+				close(runEntered)
+				<-runRelease
+			},
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{}, 1)
+		join := func() {
+			joinOnce.Do(func() {
+				releaseRun()
+				cancel()
+				<-done
+			})
+		}
+		go func() {
+			defer func() { done <- struct{}{} }()
+			runSweepLoopWith(ctx, status, 0,
+				func() time.Duration { return time.Duration(d.Load()) },
+				nil, rearm, wake,
+				func(boot bool) {
+					if !boot {
+						sweeps.Add(1)
+					}
+				})
+		}()
+
+		synctest.Wait()
+		_, _, _, nextDue0, _ := status.snapshot()
+		if nextDue0.IsZero() {
+			join()
+			t.Fatal("initial NextDueAt is zero")
+		}
+
+		time.Sleep(intervalD / 2)
+		synctest.Wait()
+		if got := sweeps.Load(); got != 0 {
+			join()
+			t.Fatalf("sweeps before deadline = %d, want 0", got)
+		}
+
+		close(wakeCh)
+		synctest.Wait()
+		select {
+		case <-runEntered:
+		default:
+			join()
+			t.Fatal("bootWake.run did not enter after wakeCh closed")
+		}
+
+		// Hold bootWake.run past the armed deadline.
+		time.Sleep(intervalD/2 + time.Minute)
+		synctest.Wait()
+		_, _, _, nextWhileHeld, _ := status.snapshot()
+		if !nextWhileHeld.Equal(nextDue0) {
+			join()
+			t.Fatalf("NextDueAt changed while bootWake.run held: got %s, want %s",
+				nextWhileHeld.Format(time.RFC3339Nano), nextDue0.Format(time.RFC3339Nano))
+		}
+		if got := sweeps.Load(); got != 0 {
+			join()
+			t.Fatalf("sweeps while bootWake.run held = %d, want 0", got)
+		}
+
+		return &wakeHarness{
+			d:          &d,
+			rearm:      rearm,
+			status:     status,
+			sweeps:     &sweeps,
+			cancel:     cancel,
+			done:       done,
+			join:       join,
+			releaseRun: releaseRun,
+			nextDue0:   nextDue0,
+		}
+	}
+
+	t.Run("overdue_tick_fires_right_after_release", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := startHeldPastDeadline(t)
+			defer h.join()
+
+			h.releaseRun()
+			synctest.Wait()
+			if got := h.sweeps.Load(); got != 1 {
+				_, _, _, nextAfter, _ := h.status.snapshot()
+				t.Fatalf("sweeps right after releasing held bootWake past deadline = %d, want 1 (NextDueAt=%s, was %s)",
+					got, nextAfter.Format(time.RFC3339Nano), h.nextDue0.Format(time.RFC3339Nano))
+			}
+		})
+	})
+
+	t.Run("guard_disable_during_held_run", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := startHeldPastDeadline(t)
+			defer h.join()
+
+			h.d.Store(0)
+			select {
+			case h.rearm <- struct{}{}:
+			default:
+			}
+			h.releaseRun()
+			synctest.Wait()
+			if got := h.sweeps.Load(); got != 0 {
+				t.Fatalf("sweeps after disable during held bootWake = %d, want 0", got)
+			}
+			if _, _, _, nextAfter, _ := h.status.snapshot(); !nextAfter.IsZero() {
+				t.Fatalf("NextDueAt after disable during held bootWake = %s, want zero", nextAfter.Format(time.RFC3339Nano))
+			}
+		})
+	})
+
+	t.Run("guard_rearm_during_held_run", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := startHeldPastDeadline(t)
+			defer h.join()
+
+			const newInterval = 2 * time.Hour
+			h.d.Store(int64(newInterval))
+			select {
+			case h.rearm <- struct{}{}:
+			default:
+			}
+			atRelease := time.Now().UTC()
+			h.releaseRun()
+			synctest.Wait()
+			if got := h.sweeps.Load(); got != 0 {
+				t.Fatalf("sweeps after rearm during held bootWake = %d, want 0", got)
+			}
+			_, _, _, nextAfter, _ := h.status.snapshot()
+			wantNext := atRelease.Add(newInterval)
+			if !nextAfter.Equal(wantNext) {
+				t.Fatalf("NextDueAt after rearm during held bootWake = %s, want %s (full interval %s from %s)",
+					nextAfter.Format(time.RFC3339Nano), wantNext.Format(time.RFC3339Nano), newInterval, atRelease.Format(time.RFC3339Nano))
+			}
+		})
+	})
+
+	t.Run("guard_cancel_during_held_run", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := startHeldPastDeadline(t)
+			defer h.join()
+
+			h.cancel()
+			h.releaseRun()
+			synctest.Wait()
+			if len(h.done) != 1 {
+				t.Fatal("loop did not return after cancel during held bootWake")
+			}
+			if got := h.sweeps.Load(); got != 0 {
+				t.Fatalf("sweeps after cancel during held bootWake = %d, want 0", got)
+			}
+		})
+	})
 }
 
 // --- helpers ---

@@ -241,8 +241,8 @@ const (
 // marked until they have ended; a folder a hold given up still holds is
 // refused at once, asking no filesystem.
 func Claim(ctx context.Context, dir, backupsRoot string) (*Capture, error) {
-	if check, held := stuckBy(filepath.Dir(dir), backupsRoot); held {
-		return nil, stillRunning(check)
+	if m, held := stuckByMark(filepath.Dir(dir), backupsRoot); held {
+		return nil, stillRunningMark(m)
 	}
 	type answer struct {
 		c   *Capture
