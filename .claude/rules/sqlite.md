@@ -1,6 +1,8 @@
 ---
 paths:
   - "internal/manifest/store.go"
+  - "internal/manifest/history*.go"
+  - "internal/manifest/store_open_lock*.go"
   - "internal/manifest/compact*.go"
   - "internal/manifest/retention*.go"
   - "internal/manifest/sqlhelpers*.go"
@@ -190,3 +192,43 @@ what it claimed**, and none of it had a failing test.
   review proposed the pre-vacuum checkpoint alone, which would have shipped a
   button that reports success and reclaims nothing — so assert on the FILE
   shrinking, not on `freelist_count`, which reads 0 under the broken form.
+
+- **Identified history writes run on one pinned connection from `Store.db` with
+  per-call `synchronous=FULL` (+ darwin `fullfsync=ON`), checked `-wal` stat and
+  parent-directory sync, and verified restore-or-discard** (2026-12-16, backlog
+  B1041 PR 2a). Migration v64 adds `playback_history_identified` (keyed by
+  `(source_incarnation, history_event_id)` with unique non-partial
+  `idx_history_identified_row` on `history_id`, no FK cascade, no payload copy,
+  no backfill) and singleton `history_sync_state` (`id = 1`, `counter = 0`) in
+  one `BEGIN IMMEDIATE` stamping `user_version = 64`; `ReapPlaybackHistory`
+  deletes old ordinary rows without removing retry evidence. `storeURI` carries
+  `checkpoint_fullfsync(1)` so every pool connection's checkpoints sync fully on
+  darwin while ordinary writes stay at `synchronous(NORMAL)`; identified
+  evidence does not self-heal. `InsertIdentifiedHistoryBatch` refuses before
+  touching SQLite when `!fsutil.SyncsParentDir` (`ErrDurableHistoryUnsupported`)
+  or when `holdStoreShared` went on without kernel locks
+  (`ErrDurableHistoryNoLocks`, read under `storeLocks.Mutex` on both fresh-lock
+  and existing-entry arms, including hard-linked lock files). It serializes end
+  to end under `Store.identifiedMu`, checks out one `*sql.Conn` from `s.db`,
+  raises `synchronous=FULL` (and `fullfsync=ON` on darwin) with readbacks of
+  `journal_mode=wal`, `synchronous=2` (and `fullfsync=1`), and holds `Store.mu`
+  only across `BEGIN IMMEDIATE` through `COMMIT`/`ROLLBACK` via
+  `beginImmediatePinned` (`keepConn: true`, leaving `beginImmediateOn`
+  unchanged). Retry-only batches bump `history_sync_state` for a fresh FULL
+  commit. After `COMMIT` while still pinning `conn`, it checks `-wal` via
+  `os.Lstat` (regular file, opening no extra DB/WAL/SHM descriptors) and runs
+  checked `fsutil.SyncParentDir(s.path)` before reporting success. On every exit
+  after raising safety, it restores `synchronous=NORMAL` (and `fullfsync=OFF` on
+  darwin) under `context.WithoutCancel` with readbacks, discarding `conn` via
+  `driver.ErrBadConn` (and returning an error if restore fails after `COMMIT`)
+  so no pool connection stays at `FULL`. Both the writer and
+  `/v1/history/identified-batch` stay reserved (`404`) and unreachable from
+  production pending `B1457` (macOS remains unqualified). **Don't add a second
+  pool, switch `Store.db` to FULL, rely on SQLite's default auto-checkpoint hook
+  for durability, open extra descriptors on live DB/`-wal`/`-shm`, or drop retry
+  evidence on history reap.** `TestHistoryV64`, `TestStoreURICheckpointFullFSync`,
+  `TestHistoryWriterIsolation`, `TestHistoryWriterLifetime`,
+  `TestBeginImmediateFailureConnectionHandling`, `TestHistoryKillBoundaries`,
+  `TestHistoryFaults`, `TestHistoryAtomicRetry`, `TestHistoryEvidenceAfterPrune`,
+  `TestDurableHistoryWriterIsUnreachableInProduction`, and
+  `TestEveryOpenerOfTheLiveDatabaseTakesTheStoreLock` pin it.

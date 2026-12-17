@@ -296,3 +296,32 @@ func TestTheSectionStatesASendersOwnDispositionRead(t *testing.T) {
 		"How long a disposition is kept, and how its entries page, are left to a later version of this contract.",
 	})
 }
+
+// TestHistoryAdmissionRules pins PROTOCOL.md's identified history source/ID,
+// exact comparison, evidence retention after pruning, refusal precedence,
+// platform-neutral refusal and post-write resend rules, and explicit reservation.
+func TestHistoryAdmissionRules(t *testing.T) {
+	_, lines := sharedStateSpec(t)
+	upload := sectionLine(t, lines, "**Identified history upload.**")
+	requireSays(t, "the identified history upload paragraph", upload, []string{
+		"each a lowercase UUID",
+		"The 4 MiB byte cap takes priority, then the 200-event count on a syntactically valid `events` array, then request shape",
+		"malformed `sourceIncarnation` or `producerBinding`",
+		"neither writes anything",
+		"On a platform without a directory barrier or a store whose file system keeps no locks, the bridge refuses before writing anything with `500` `internal` and no acknowledgement, while `POST /v1/history/batch` and `GET /v1/history` keep working; any other `500` `internal` error after a write may still have stored the events, and an identical resend is safe and answers the stored outcome.",
+	}, []string{
+		"only Linux is proven",
+	})
+	conflict := sectionLine(t, lines, "| `id_conflict` |")
+	requireSays(t, "the id_conflict row", conflict, []string{
+		"keyed by `(sourceIncarnation, historyEventId)` with independent sources",
+		"all normalized fields including `producerBinding`, device attribution, path, `startedAt`, exact `durationUsed`, codec, variant and output target",
+		"ordinary history pruning keeps retry evidence so a pruned event's identical resend answers its original outcome without reinserting it and a changed resend still answers `id_conflict`",
+	}, nil)
+	tail := sectionLine(t, lines, "A client that has sent an event here")
+	requireSays(t, "the identified history retention and reservation paragraph", tail, []string{
+		"`GET /v1/history`'s events carry the optional `historyEventId` when one is recorded in the store, while `POST /v1/history/identified-batch` stays reserved (404) and local capture stays off.",
+	}, []string{
+		"nothing stores one yet",
+	})
+}

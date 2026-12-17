@@ -248,13 +248,13 @@ func sayNoStoreLock(name string, err error) {
 // which Linux also gives beside a holder (backlog B653 PR 2a, the design
 // review's finding on ENOLCK: an opener that went on there could stand
 // beside a restore). Nothing of the database is touched before it answers.
-func holdStoreShared(dbPath string) (release func(), err error) {
+func holdStoreShared(dbPath string) (release func(), noLock bool, err error) {
 	key := storeLockKey(dbPath)
 	storeLocks.Lock()
 	defer storeLocks.Unlock()
 	if k, e := storeLockEntryOf(key, dbPath); e != nil {
 		e.shared++
-		return storeLockRelease(k, false), nil
+		return storeLockRelease(k, false), e.f == nil, nil
 	}
 	dir, name := filepath.Dir(dbPath), filepath.Base(dbPath)+storeOpenLockSuffix
 	open, try, _ := storeLockSeams()
@@ -263,28 +263,29 @@ func holdStoreShared(dbPath string) (release func(), err error) {
 		f, err = open(dir, name, dbPath, false)
 	}
 	if err != nil {
-		return nil, storeLockOpenRefusal(dbPath, name, err)
+		return nil, false, storeLockOpenRefusal(dbPath, name, err)
 	}
 	fi, err := lockFileIdentity(f, name)
 	if err != nil {
 		_ = f.Close()
-		return nil, err
+		return nil, false, err
 	}
 	switch err := try(f, false); {
 	case err == nil:
 		storeLocks.byKey[key] = &storeLockEntry{f: f, fi: fi, shared: 1}
 	case errors.Is(err, fsutil.ErrLocked):
 		_ = f.Close()
-		return nil, &storeLockError{kind: ErrStoreRestoring, lock: name}
+		return nil, false, &storeLockError{kind: ErrStoreRestoring, lock: name}
 	case fsutil.DefinitelyKeepsNoLocks(err):
 		_ = f.Close()
 		sayNoStoreLock(name, err)
 		storeLocks.byKey[key] = &storeLockEntry{fi: fi, shared: 1}
+		return storeLockRelease(key, false), true, nil
 	default:
 		_ = f.Close()
-		return nil, &storeLockError{kind: ErrStoreLockUnavailable, lock: name, cause: err}
+		return nil, false, &storeLockError{kind: ErrStoreLockUnavailable, lock: name, cause: err}
 	}
-	return storeLockRelease(key, false), nil
+	return storeLockRelease(key, false), false, nil
 }
 
 // HoldLiveStore is holdStoreShared for the live snapshot's capture
@@ -292,7 +293,8 @@ func holdStoreShared(dbPath string) (release func(), err error) {
 // does, so it holds the lifetime lock shared from before it touches anything
 // until its source has closed. Serve's ticker counts on serve's own hold.
 func HoldLiveStore(dbPath string) (release func(), err error) {
-	return holdStoreShared(dbPath)
+	release, _, err = holdStoreShared(dbPath)
+	return release, err
 }
 
 // storeLockOpenRefusal is the refusal of a lock file that could not be

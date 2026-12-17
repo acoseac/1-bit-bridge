@@ -22,6 +22,8 @@ type PlaybackHistoryRow struct {
 	IsDoP        bool
 }
 
+const insertPlaybackHistorySQL = `INSERT INTO playback_history (device_token, path, started_at, duration_used, codec, variant_id, iface_type, device_name, output_rate, is_dop, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+
 // InsertHistoryBatch inserts a pre-validated slice of events in one
 // transaction. The handler is responsible for dropping malformed events
 // first (so one bad event never rolls back the rest of the device's
@@ -39,12 +41,7 @@ func (s *Store) InsertHistoryBatch(ctx context.Context, events []PlaybackHistory
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit; unwind guard otherwise
 
-	stmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO playback_history
-			(device_token, path, started_at, duration_used, codec, variant_id,
-			 iface_type, device_name, output_rate, is_dop, received_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`)
+	stmt, err := tx.PrepareContext(ctx, insertPlaybackHistorySQL)
 	if err != nil {
 		return err
 	}
@@ -92,6 +89,7 @@ type HistoryEventOut struct {
 	IsDoP             bool
 	SourceDeviceToken string
 	SourceDeviceName  string
+	HistoryEventID    string
 }
 
 // ListHistory returns events newest-started first, paged by an opaque
@@ -114,9 +112,11 @@ func (s *Store) ListHistory(ctx context.Context, deviceToken string, limit int, 
 		SELECT h.id, h.path, h.started_at, h.duration_used,
 		       COALESCE(h.codec,''), COALESCE(h.variant_id,''), COALESCE(h.iface_type,''),
 		       COALESCE(h.device_name,''), COALESCE(h.output_rate,0), h.is_dop,
-		       h.device_token, COALESCE(d.device_name,'')
+		       h.device_token, COALESCE(d.device_name,''),
+		       COALESCE(i.history_event_id,'')
 		  FROM playback_history h
 		  LEFT JOIN device_registrations d ON d.device_token = h.device_token
+		  LEFT JOIN playback_history_identified i ON i.history_id = h.id
 		 WHERE 1=1`
 	var args []any
 	if deviceToken != "" {
@@ -141,7 +141,7 @@ func (s *Store) ListHistory(ctx context.Context, deviceToken string, limit int, 
 		var dop int
 		if err := rows.Scan(&e.ID, &e.Path, &e.StartedAt, &e.DurationUsed,
 			&e.Codec, &e.VariantID, &e.IfaceType, &e.DeviceName, &e.OutputRate, &dop,
-			&e.SourceDeviceToken, &e.SourceDeviceName); err != nil {
+			&e.SourceDeviceToken, &e.SourceDeviceName, &e.HistoryEventID); err != nil {
 			return nil, err
 		}
 		e.IsDoP = dop != 0

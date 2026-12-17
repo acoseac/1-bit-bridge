@@ -225,7 +225,7 @@ type historyReadEventDTO struct {
 	DeviceName   string             `json:"deviceName,omitempty"`
 	// HistoryEventID is the ID of an event recorded with one, by the
 	// identified upload or by the bridge's own player, and absent on every
-	// other (B1041); nothing stores one yet.
+	// other (B1041); carried when recorded while upload stays 404 and capture off.
 	HistoryEventID string `json:"historyEventId,omitempty"`
 }
 
@@ -306,6 +306,7 @@ func (s *Server) historyList(w http.ResponseWriter, r *http.Request) {
 			DeviceID:     historyDeviceID(e.SourceDeviceToken),
 			DeviceName:   e.SourceDeviceName,
 		}
+		dto.HistoryEventID = e.HistoryEventID
 		if e.IfaceType != "" || e.DeviceName != "" || e.OutputRate != 0 || e.IsDoP {
 			dto.OutputTarget = &hardwareTargetDTO{
 				InterfaceType: e.IfaceType,

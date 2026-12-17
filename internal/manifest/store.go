@@ -145,6 +145,18 @@ type Store struct {
 	// transaction rolls back. Tests hold the re-queue there
 	// (SetResetEnrichedBeforeCommitForTest). Production leaves it nil.
 	resetEnrichedBeforeCommit func(context.Context) error
+
+	// holdNoLocks records that openStore's lifetime-lock hold went on without a
+	// kernel lock because the filesystem definitively answered it keeps none.
+	holdNoLocks bool
+
+	// identifiedMu serializes InsertIdentifiedHistoryBatch end to end on one
+	// pinned connection from s.db without holding s.mu across PRAGMAs or syncs.
+	identifiedMu sync.Mutex
+
+	// identifiedHooks holds test-only fault/boundary hooks for identified
+	// history writes. Production leaves it nil.
+	identifiedHooks *identifiedHistoryHooks
 }
 
 // indexedAtAdvanceSQL is the `SET indexed_at = …` expression EVERY
@@ -271,17 +283,17 @@ func callOpenStoreBeforeSQLite(path string) {
 // storeURI is the store's DSN, which OpenStore and a full restore's settle
 // (settleConnection) open the database with, query before its pragmas.
 //
-// synchronous(NORMAL) is SQLite's documented pairing for WAL: commits
-// stop fsyncing the WAL (only checkpoints sync), and corruption stays
-// impossible — an app crash loses nothing, an OS crash / power cut can
-// only roll back the most recent commits. Every table here self-heals
-// from that (rescan, re-enrich, LWW playlist re-sync, variant GC), and
-// tokens/pairings don't live in SQLite at all. The default (FULL)
-// fsyncs EVERY commit, which on Windows means ~30 single-row writes/s
-// (FlushFileBuffers) — a 29x test-suite penalty and a real tax on the
-// per-track write paths (MarkEnriched, touchDevice) on Windows hosts.
+// synchronous(NORMAL) pairs with WAL: ordinary commits skip WAL fsync (only
+// checkpoints sync), and most tables self-heal (rescan, re-enrich, LWW
+// playlist re-sync, variant GC); tokens/pairings live outside SQLite.
+// Identified history evidence (playback_history_identified) does not self-heal,
+// so its writer raises synchronous to FULL (plus fullfsync on darwin) on one
+// pinned connection and syncs the parent directory before answering;
+// checkpoint_fullfsync(1) ensures every pool connection's checkpoints sync
+// fully on darwin. Keeping NORMAL as default avoids paying FULL on ordinary
+// writes (on Windows, ~30 single-row writes/s under FlushFileBuffers).
 func storeURI(path, query, vfsQuery string) string {
-	return dsn.File(path, query+"_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"+vfsQuery)
+	return dsn.File(path, query+"_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=checkpoint_fullfsync(1)"+vfsQuery)
 }
 
 func storeOpenPaths(path string) []string {
@@ -367,7 +379,7 @@ func openStore(path string, permit updater.MigrationPermit, now func() time.Time
 	if err := fsutil.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("mkdir store dir: %w", err)
 	}
-	release, err := holdStoreShared(path)
+	release, noLock, err := holdStoreShared(path)
 	if err != nil {
 		return nil, err
 	}
@@ -409,7 +421,7 @@ func openStore(path string, permit updater.MigrationPermit, now func() time.Time
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, now: now, path: path, migrationPermit: permit, releaseHold: release}
+	s := &Store{db: db, now: now, path: path, migrationPermit: permit, releaseHold: release, holdNoLocks: noLock}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, storeOpenErr(path, "", err)
@@ -2831,6 +2843,35 @@ var migrations = []migration{
 			return err
 		},
 	},
+	{
+		version: 64,
+		name:    "playback_history_identified and history_sync_state (durable identified history)",
+		sql:     `-- runs atomically in post()`,
+		post:    migrateIdentifiedHistoryV64,
+	},
+}
+
+func migrateIdentifiedHistoryV64(db *sql.DB) error {
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	tx, err := beginImmediateOn(ctx, conn, nil, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var version int
+	if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version < 64 {
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS playback_history_identified (source_incarnation TEXT NOT NULL, history_event_id TEXT NOT NULL, history_id INTEGER NOT NULL, payload_digest TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', PRIMARY KEY (source_incarnation, history_event_id)); CREATE UNIQUE INDEX IF NOT EXISTS idx_history_identified_row ON playback_history_identified(history_id); CREATE TABLE IF NOT EXISTS history_sync_state (id INTEGER PRIMARY KEY CHECK (id = 1), counter INTEGER NOT NULL DEFAULT 0); INSERT OR IGNORE INTO history_sync_state (id, counter) VALUES (1, 0); PRAGMA user_version = 64;`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // healTransitionBandBandwidths is migration v34's post(): every wf7
@@ -4119,6 +4160,10 @@ type immediateTx struct {
 	// Dropping it sooner panics: sqlite3_finalize on a connection already
 	// closed.
 	discard bool
+	// keepConn keeps conn pinned on Rollback (unless discarded) so a caller
+	// managing session PRAGMAs can restore them before releasing conn.
+	keepConn  bool
+	discarded bool
 }
 
 func (s *Store) beginImmediate(ctx context.Context) (*immediateTx, error) {
@@ -4126,11 +4171,29 @@ func (s *Store) beginImmediate(ctx context.Context) (*immediateTx, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		_ = conn.Close()
-		return nil, err
+	return beginImmediateOn(ctx, conn, s.immediateOnEnd, nil)
+}
+
+func beginImmediateOn(ctx context.Context, conn *sql.Conn, onEnd func(string) error, afterBegin func() error) (*immediateTx, error) {
+	tx, _, err := beginImmediateWithOpts(ctx, conn, onEnd, afterBegin, false)
+	return tx, err
+}
+
+func beginImmediatePinned(ctx context.Context, conn *sql.Conn, onEnd func(string) error, afterBegin func() error) (*immediateTx, bool, error) {
+	return beginImmediateWithOpts(ctx, conn, onEnd, afterBegin, true)
+}
+
+func beginImmediateWithOpts(ctx context.Context, conn *sql.Conn, onEnd func(string) error, afterBegin func() error, keepConn bool) (*immediateTx, bool, error) {
+	tx := &immediateTx{ctx: ctx, conn: conn, onEnd: onEnd, keepConn: keepConn}
+	_, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE")
+	if err == nil && afterBegin != nil {
+		err = afterBegin()
 	}
-	return &immediateTx{ctx: ctx, conn: conn, onEnd: s.immediateOnEnd}, nil
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, tx.discarded, err
+	}
+	return tx, false, nil
 }
 
 func (t *immediateTx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
@@ -4188,6 +4251,10 @@ func (t *immediateTx) Rollback() error {
 		t.discardConn()
 		return nil
 	}
+	if t.keepConn {
+		t.conn = nil
+		return nil
+	}
 	cerr := t.conn.Close()
 	t.conn = nil
 	return cerr
@@ -4204,6 +4271,7 @@ func (t *immediateTx) discardConn() {
 	}
 	_ = t.conn.Raw(func(any) error { return driver.ErrBadConn })
 	t.conn = nil
+	t.discarded = true
 }
 
 // execEnd runs COMMIT or ROLLBACK. A test hook that returns an error

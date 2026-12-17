@@ -30,15 +30,15 @@ import (
 func requireTheLatestSchema(t *testing.T, dataDir string, present bool) {
 	t.Helper()
 	if got := latestSchemaPresent(t, dataDir); got != present {
-		t.Errorf("the store has v63's column: %v, want %v", got, present)
+		t.Errorf("the store has v64's table: %v, want %v", got, present)
 	}
 }
 
 // latestSchemaPresent reports whether the store in dataDir has what this
-// build's last migration adds (v63: the tracks.deezer_pending_query column,
-// backlog B761; v62's waveform_regen_failures table, backlog B652, until
-// then, and v61's tracks.correction_key, backlog B489, before it). A new
-// migration names its own here.
+// build's last migration adds (v64: playback_history_identified, backlog
+// B1041; v63's tracks.deezer_pending_query, backlog B761, until then, and
+// v62's waveform_regen_failures, backlog B652, before it). A new migration
+// names its own here.
 func latestSchemaPresent(t *testing.T, dataDir string) bool {
 	t.Helper()
 	raw, err := sql.Open("sqlite", dsn.File(manifest.DefaultDBPath(dataDir), "_pragma=busy_timeout(5000)"))
@@ -46,11 +46,11 @@ func latestSchemaPresent(t *testing.T, dataDir string) bool {
 		t.Fatal(err)
 	}
 	defer raw.Close()
-	var cols int
-	if err := raw.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('tracks') WHERE name = 'deezer_pending_query'`).Scan(&cols); err != nil {
+	var n int
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'playback_history_identified'`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	return cols == 1
+	return n == 1
 }
 
 // openStoreIn opens dataDir's store on a goroutine of the test's, as a
