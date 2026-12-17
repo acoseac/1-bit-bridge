@@ -231,6 +231,44 @@ func TestHistoryWriterLifetime(t *testing.T) {
 		}
 	})
 
+	t.Run("closed_store_replaced_database_returns_conn_done", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "bridge.db")
+		repPath := filepath.Join(dir, "replacement.db")
+		openAndClose(t, repPath)
+
+		s, err := OpenStore(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r1 := sampleIdentifiedRow("4bf2a3b4-c5d6-4e7f-a608-a2b3c4d5e6f8", "A/closed1.flac", 1765800000000000010, 5)
+		if res, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r1}); err != nil || len(res) != 1 {
+			t.Fatalf("seed write = %+v, %v", res, err)
+		}
+		if s.durable.dbStat == nil || s.durable.walStat == nil {
+			t.Fatalf("expected established identities before close: dbStat=%v walStat=%v", s.durable.dbStat, s.durable.walStat)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(repPath, dbPath); err != nil {
+			t.Fatal(err)
+		}
+		r2 := sampleIdentifiedRow("5ca3b4c5-d6e7-4f80-b719-b3c4d5e6f709", "A/closed2.flac", 1765800000000000011, 6)
+		if res, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r2}); !errors.Is(err, sql.ErrConnDone) || len(res) != 0 {
+			t.Fatalf("insert after close + replace = %+v, %v; want empty, sql.ErrConnDone", res, err)
+		}
+		if s.durable.latchedErr != nil {
+			t.Fatalf("closed store insert latched error: %v", s.durable.latchedErr)
+		}
+		if err := s.CheckpointDurableHistory(ctx); !errors.Is(err, sql.ErrConnDone) {
+			t.Fatalf("checkpoint after close + replace = %v; want sql.ErrConnDone", err)
+		}
+		if s.durable.latchedErr != nil {
+			t.Fatalf("closed store checkpoint latched error: %v", s.durable.latchedErr)
+		}
+	})
+
 	runParked := func(t *testing.T, wantErr bool, hook func(parked, release chan struct{}) *durableHistoryHooks) {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "bridge.db")

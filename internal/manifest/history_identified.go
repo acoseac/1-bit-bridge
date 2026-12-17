@@ -39,14 +39,14 @@ type IdentifiedHistoryRow struct {
 type IdentifiedHistoryResult struct{ Outcome, Reason string }
 
 type durableHistoryState struct {
-	mu              sync.Mutex
-	db              *sql.DB
-	pending         int
-	closed          bool
-	dbStat, walStat os.FileInfo
-	synced, walNew  bool
-	latchedErr      error
-	hooks           *durableHistoryHooks
+	mu                               sync.Mutex
+	db                               *sql.DB
+	pending                          int
+	closed                           bool
+	dbStat, walStat, provDB, provWAL os.FileInfo
+	synced, walNew, walAbsentSeen    bool
+	latchedErr                       error
+	hooks                            *durableHistoryHooks
 }
 type durableHistoryHooks struct {
 	platformSupported       func() bool
@@ -142,6 +142,36 @@ func (s *Store) ensureDurableDB() (*sql.DB, error) {
 }
 
 func (s *Store) checkoutDurableConn(ctx context.Context) (*sql.Conn, error) {
+	d := &s.durable
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return nil, sql.ErrConnDone
+	}
+	curPool := d.db
+	d.pending++
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		d.pending--
+		d.mu.Unlock()
+	}()
+	if d.latchedErr != nil {
+		return nil, d.latchedErr
+	}
+	latch := func(m string) error { d.latchedErr = errors.New(m); return d.latchedErr }
+	preDB, preDBErr := os.Lstat(s.path)
+	preWAL, preWALErr := os.Lstat(s.path + "-wal")
+	d.walAbsentSeen = d.walAbsentSeen || os.IsNotExist(preWALErr)
+	needNew := curPool == nil || curPool.Stats().OpenConnections == 0
+	switch {
+	case preDBErr != nil:
+		return nil, errors.New("durable history database stat failed")
+	case preWALErr != nil && !os.IsNotExist(preWALErr):
+		return nil, errors.New("durable history recovery file stat failed")
+	case d.dbStat != nil && !os.SameFile(d.dbStat, preDB):
+		return nil, latch("durable history database file replaced")
+	}
 	db, err := s.ensureDurableDB()
 	if err != nil {
 		return nil, err
@@ -149,6 +179,21 @@ func (s *Store) checkoutDurableConn(ctx context.Context) (*sql.Conn, error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return nil, err
+	}
+	postOpenWAL, _ := os.Lstat(s.path + "-wal")
+	expDB, expWAL := d.dbStat, d.provWAL
+	if expDB == nil {
+		expDB = d.provDB
+	}
+	if expDB == nil {
+		expDB = preDB
+	}
+	if needNew && preWAL != nil {
+		expWAL = preWAL
+	} else if needNew {
+		expWAL = postOpenWAL
+	} else if expWAL == nil {
+		expWAL = d.walStat
 	}
 	if fn := s.dHooks().onConn; fn != nil {
 		fn(conn)
@@ -170,13 +215,40 @@ func (s *Store) checkoutDurableConn(ctx context.Context) (*sql.Conn, error) {
 		if _, err := conn.ExecContext(ctx, `CREATE TEMP TABLE _bridge_durable_writer_conn (id INTEGER)`); err != nil {
 			verr = errors.New("durable history writer connection marker failed")
 		} else {
-			s.durable.walNew, s.durable.synced = true, false
+			d.synced = false
 		}
 	}
 	if verr != nil {
 		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		_ = conn.Close()
 		return nil, verr
+	}
+	curDB, curDBErr := os.Lstat(s.path)
+	curWAL, curWALErr := os.Lstat(s.path + "-wal")
+	d.walAbsentSeen = d.walAbsentSeen || os.IsNotExist(curWALErr)
+	switch {
+	case curDBErr != nil:
+		verr = errors.New("durable history database stat failed")
+	case curWALErr != nil && !os.IsNotExist(curWALErr):
+		verr = errors.New("durable history recovery file stat failed")
+	case expDB != nil && !os.SameFile(expDB, curDB):
+		verr = latch("durable history database file replaced")
+	case curWALErr == nil && expWAL != nil && !os.SameFile(expWAL, curWAL):
+		verr = latch("durable history recovery file replaced")
+	case curWALErr != nil && marked == 0:
+		verr = latch("durable history recovery file missing")
+	}
+	if verr != nil {
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		_ = conn.Close()
+		return nil, verr
+	}
+	d.provDB = expDB
+	if expWAL != nil {
+		d.provWAL = expWAL
+		if marked == 0 {
+			d.walNew = true
+		}
 	}
 	return conn, nil
 }
@@ -194,25 +266,30 @@ func (s *Store) ensureDurableParentSynced(requireWAL bool) error {
 		return errors.New("durable history recovery file stat failed")
 	}
 	latch := func(msg string) error { s.durable.latchedErr = errors.New(msg); return s.durable.latchedErr }
-	if s.durable.dbStat != nil && !os.SameFile(s.durable.dbStat, dbInfo) {
+	s.durable.walAbsentSeen = s.durable.walAbsentSeen || os.IsNotExist(walErr)
+	cmpDB, cmpWAL := s.durable.dbStat, s.durable.provWAL
+	if cmpDB == nil {
+		cmpDB = s.durable.provDB
+	}
+	if cmpWAL == nil {
+		cmpWAL = s.durable.walStat
+	}
+	if cmpDB != nil && !os.SameFile(cmpDB, dbInfo) {
 		return latch("durable history database file replaced")
 	}
-	if walErr == nil && !s.durable.walNew && s.durable.walStat != nil && !os.SameFile(s.durable.walStat, walInfo) {
+	if walErr == nil && cmpWAL != nil && !os.SameFile(cmpWAL, walInfo) {
 		return latch("durable history recovery file replaced")
 	}
 	if walErr != nil && requireWAL {
 		return latch("durable history recovery file missing")
 	}
-	if s.durable.walNew {
-		s.durable.walStat, s.durable.walNew = nil, false
-	}
 	if s.durable.dbStat == nil {
 		s.durable.dbStat, s.durable.synced = dbInfo, false
 	}
-	if walErr == nil && s.durable.walStat == nil {
-		s.durable.walStat, s.durable.synced = walInfo, false
+	if walErr == nil && (s.durable.walNew || s.durable.walStat == nil) {
+		s.durable.walStat, s.durable.walNew, s.durable.synced = walInfo, false, false
 	}
-	if s.durable.synced {
+	if s.durable.synced && !(walErr == nil && s.durable.walAbsentSeen) {
 		return nil
 	}
 	syncFn := fsutil.SyncParentDir
@@ -223,6 +300,7 @@ func (s *Store) ensureDurableParentSynced(requireWAL bool) error {
 		return errors.New("durable history parent directory sync failed")
 	}
 	s.durable.synced = true
+	s.durable.walAbsentSeen = s.durable.walAbsentSeen && walErr != nil
 	return nil
 }
 
@@ -363,7 +441,7 @@ func (s *Store) CheckpointDurableHistory(ctx context.Context) error {
 func sanitizeDurableErr(class string, err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, sql.ErrConnDone) ||
 		errors.Is(err, errStoreSymlink) || errors.Is(err, ErrRestoreIncomplete) || errors.Is(err, errRestoreJournalUnread) ||
-		errors.Is(err, ErrDurableHistoryUnsupported) || strings.Contains(err.Error(), "durable history writer ") {
+		errors.Is(err, ErrDurableHistoryUnsupported) || strings.HasPrefix(err.Error(), "durable history ") {
 		return err
 	}
 	return errors.New(class)
