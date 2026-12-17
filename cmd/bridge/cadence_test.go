@@ -234,6 +234,7 @@ func TestSweepLoopWithBootWakePreservesScheduledDeadline(t *testing.T) {
 		sweeps     *atomic.Int64
 		cancel     context.CancelFunc
 		done       chan struct{}
+		join       func()
 		releaseRun func()
 		nextDue0   time.Time
 	}
@@ -252,7 +253,7 @@ func TestSweepLoopWithBootWakePreservesScheduledDeadline(t *testing.T) {
 		wakeArmed.Store(true)
 		runEntered := make(chan struct{})
 		runRelease := make(chan struct{})
-		var relOnce sync.Once
+		var relOnce, joinOnce sync.Once
 		releaseRun := func() { relOnce.Do(func() { close(runRelease) }) }
 
 		wake := &bootWake{
@@ -272,6 +273,13 @@ func TestSweepLoopWithBootWakePreservesScheduledDeadline(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{}, 1)
+		join := func() {
+			joinOnce.Do(func() {
+				releaseRun()
+				cancel()
+				<-done
+			})
+		}
 		go func() {
 			defer func() { done <- struct{}{} }()
 			runSweepLoopWith(ctx, status, 0,
@@ -287,18 +295,14 @@ func TestSweepLoopWithBootWakePreservesScheduledDeadline(t *testing.T) {
 		synctest.Wait()
 		_, _, _, nextDue0, _ := status.snapshot()
 		if nextDue0.IsZero() {
-			releaseRun()
-			cancel()
-			<-done
+			join()
 			t.Fatal("initial NextDueAt is zero")
 		}
 
 		time.Sleep(intervalD / 2)
 		synctest.Wait()
 		if got := sweeps.Load(); got != 0 {
-			releaseRun()
-			cancel()
-			<-done
+			join()
 			t.Fatalf("sweeps before deadline = %d, want 0", got)
 		}
 
@@ -307,9 +311,7 @@ func TestSweepLoopWithBootWakePreservesScheduledDeadline(t *testing.T) {
 		select {
 		case <-runEntered:
 		default:
-			releaseRun()
-			cancel()
-			<-done
+			join()
 			t.Fatal("bootWake.run did not enter after wakeCh closed")
 		}
 
@@ -318,16 +320,12 @@ func TestSweepLoopWithBootWakePreservesScheduledDeadline(t *testing.T) {
 		synctest.Wait()
 		_, _, _, nextWhileHeld, _ := status.snapshot()
 		if !nextWhileHeld.Equal(nextDue0) {
-			releaseRun()
-			cancel()
-			<-done
+			join()
 			t.Fatalf("NextDueAt changed while bootWake.run held: got %s, want %s",
 				nextWhileHeld.Format(time.RFC3339Nano), nextDue0.Format(time.RFC3339Nano))
 		}
 		if got := sweeps.Load(); got != 0 {
-			releaseRun()
-			cancel()
-			<-done
+			join()
 			t.Fatalf("sweeps while bootWake.run held = %d, want 0", got)
 		}
 
@@ -338,6 +336,7 @@ func TestSweepLoopWithBootWakePreservesScheduledDeadline(t *testing.T) {
 			sweeps:     &sweeps,
 			cancel:     cancel,
 			done:       done,
+			join:       join,
 			releaseRun: releaseRun,
 			nextDue0:   nextDue0,
 		}
@@ -346,11 +345,7 @@ func TestSweepLoopWithBootWakePreservesScheduledDeadline(t *testing.T) {
 	t.Run("overdue_tick_fires_right_after_release", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			h := startHeldPastDeadline(t)
-			defer func() {
-				h.releaseRun()
-				h.cancel()
-				<-h.done
-			}()
+			defer h.join()
 
 			h.releaseRun()
 			synctest.Wait()
@@ -365,11 +360,7 @@ func TestSweepLoopWithBootWakePreservesScheduledDeadline(t *testing.T) {
 	t.Run("guard_disable_during_held_run", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			h := startHeldPastDeadline(t)
-			defer func() {
-				h.releaseRun()
-				h.cancel()
-				<-h.done
-			}()
+			defer h.join()
 
 			h.d.Store(0)
 			select {
@@ -390,11 +381,7 @@ func TestSweepLoopWithBootWakePreservesScheduledDeadline(t *testing.T) {
 	t.Run("guard_rearm_during_held_run", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			h := startHeldPastDeadline(t)
-			defer func() {
-				h.releaseRun()
-				h.cancel()
-				<-h.done
-			}()
+			defer h.join()
 
 			const newInterval = 2 * time.Hour
 			h.d.Store(int64(newInterval))
@@ -420,25 +407,17 @@ func TestSweepLoopWithBootWakePreservesScheduledDeadline(t *testing.T) {
 	t.Run("guard_cancel_during_held_run", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			h := startHeldPastDeadline(t)
-			defer func() {
-				h.releaseRun()
-				h.cancel()
-				<-h.done
-			}()
+			defer h.join()
 
 			h.cancel()
 			h.releaseRun()
 			synctest.Wait()
-			select {
-			case <-h.done:
-			default:
+			if len(h.done) != 1 {
 				t.Fatal("loop did not return after cancel during held bootWake")
 			}
 			if got := h.sweeps.Load(); got != 0 {
 				t.Fatalf("sweeps after cancel during held bootWake = %d, want 0", got)
 			}
-			// Re-push completion token so defer <-h.done does not block.
-			h.done <- struct{}{}
 		})
 	})
 }
