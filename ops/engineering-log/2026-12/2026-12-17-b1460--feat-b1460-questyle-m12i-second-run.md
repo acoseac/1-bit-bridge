@@ -11,7 +11,8 @@ commit: `d0f6119e64fedc86652f5fb417c2b89e337d3c01` (`d0f6119e`, changing only
 changes: lines 7 and 13 of `ops/History-rules-dac-catalog.md` bind `questyle.m12i`'s by-ID and sibling
 treatment, neither of which moves, and `TestAnIOSOnlyRowMatchesNoUnit` requires top-level `timing` to stay
 null, which is untouched. Every Go command ran on Go 1.27.5 (`go.mod`'s toolchain) on Linux x86_64 with
-`-tags ts_omit_webclient,ts_omit_debugeventbus` and `-count=1`.
+`-tags ts_omit_webclient,ts_omit_debugeventbus`; the focused test runs written with `…` below also passed
+`-count=1`, and the export check, static analysis and the full race target did not.
 
 ### The two submissions
 
@@ -328,7 +329,8 @@ The dated M12i sibling assessment in `internal/player/dacprofile/profiles.json:2
 - **A longer global wait yields to the row.** On iOS, the resolver takes a per-DAC override first, then the
   profile's value for the destination, then the global override, then defaults. Before the re-pin, an M12i
   listener with the global override at e.g. 700 ms gets 700 ms everywhere; after the re-pin, PCM entry gets
-  the row's 250 ms while DSD still gets 700 ms. A per-DAC override still wins both. This is the intended
+  the row's 250 ms while DSD still gets 700 ms. A per-DAC override is kept per direction
+  (`S/DACResyncOverrides.swift:3-28`): one set for a direction wins that direction only. This is the intended
   precedence order, not a defect.
 
 ### Handoff for the iOS re-pin
@@ -376,7 +378,8 @@ exported row count `32` (unchanged from `9fabc5f4`). Never hand-edit a frozen go
 for DoP → PCM and PCM rate changes (including conversion to PCM). `S/AudioPlayerEngine.swift:9006-9023`,
 `:9679-9712` resolves per-DAC override before profile value, then global override and defaults. Without
 overrides the M12i gets 250 ms per PCM settle and 400 ms per DSD settle; with a longer global override (e.g.
-700 ms) PCM entry gets 250 ms and DSD gets 700 ms; a per-DAC override wins both. Normal renegotiation has two
+700 ms) PCM entry gets 250 ms and DSD gets 700 ms; a per-DAC override wins only the direction it is set for
+(`S/DACResyncOverrides.swift:3-28` keeps one value per direction). Normal renegotiation has two
 settle windows (`S/AudioPlayerEngine.swift:8678-8686`, `:8720`, `:8892`).
 
 #### 5. Presentation
@@ -422,8 +425,8 @@ bytes (following iOS `dac-profile-adoption` SKILL and the B1316 re-pin precedent
 #### 9. Suites and gate on iOS
 
 Add an M12i resolver case beside `DACResyncSplitTests`: with no override, PCM entry is 250 ms and DSD 400 ms;
-with a longer global override (700 ms), PCM entry is 250 ms and DSD 700 ms; with a per-DAC override, that
-value wins both. Once `questyle.m12i` has its PCM value set, it leaves
+with a longer global override (700 ms), PCM entry is 250 ms and DSD 700 ms; a per-DAC override set for one
+direction wins that direction and leaves the other to the row or the global override. Once `questyle.m12i` has its PCM value set, it leaves
 `test_everyRowWithoutAPCMEntryValue_resolvesAsBeforeTheSplit`'s set (`T/DACResyncSplitTests.swift:76-85`);
 check the set stays non-empty. Run every `DACProfile*` and `DACCatalog*` suite, `DACResyncSplitTests`,
 `DoPRateCeilingTests`, `DSDPlaybackPlanTests`, `DoPEvidenceTests`, matcher, admission, all registry consumers
