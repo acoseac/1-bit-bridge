@@ -24,8 +24,8 @@
 // effect is decided, which can be after a backend call. The reply is sent
 // after the snapshot of the step that decided it, so a caller reads its own
 // change as soon as its command returns. A caller that has gone is not
-// waited for, and after shutdown every command answers ReasonClosed at
-// once. Slow work never runs on the owner: every backend call, reservation
+// waited for; after shutdown a command on a live context answers ReasonClosed
+// at once. Slow work never runs on the owner: every backend call, reservation
 // write and queue file write runs on a goroutine of its own.
 //
 // A panic on one of those goroutines is recovered there, logged once (where,

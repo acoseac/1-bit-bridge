@@ -101,6 +101,9 @@ type Seams struct {
 	TransportDrained func()
 	// ProducerStep observes the producer's next step with no session lock held.
 	ProducerStep func(s engine.SessionID, step string, o engine.OccurrenceID)
+	// Faulted observes a fault the producer selected at a transport's open,
+	// told with no session lock held; it does not block.
+	Faulted func(s engine.SessionID, o engine.OccurrenceID)
 	// Fenced runs where the backend finds the session released, by its
 	// Release or by the engine's taking it before that Release came
 	// (engine.StartRequest.Released), at a step that would acquire, open,
@@ -467,6 +470,13 @@ func (b *Backend) producerStep(id engine.SessionID, st step) {
 			o = st.o.id
 		}
 		sm.ProducerStep(id, st.kind.String(), o)
+	}
+}
+
+// faulted is the Faulted seam.
+func (b *Backend) faulted(id engine.SessionID, o engine.OccurrenceID) {
+	if sm := b.cfg.Seams; sm != nil && sm.Faulted != nil {
+		sm.Faulted(id, o)
 	}
 }
 

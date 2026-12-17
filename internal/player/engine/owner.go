@@ -61,6 +61,9 @@ type owner struct {
 	outbox  []answered
 	notes   []note
 	parked  []*command
+	// decisions are the step's decisions for WithCommandDecision's readers,
+	// handed over once it has published (flushDecisions).
+	decisions []decision
 	// drainAt is where drainParked took the command it runs from, so a
 	// command parked again keeps its place in its lane; -1 otherwise.
 	drainAt  int
@@ -293,6 +296,7 @@ func (e *Engine) advance() {
 	e.settleAt()
 	e.settleWaiters()
 	e.publishIfDirty()
+	e.flushDecisions()
 	if e.o.closing {
 		for {
 			phase := e.o.phase
@@ -302,6 +306,7 @@ func (e *Engine) advance() {
 			}
 		}
 		e.publishIfDirty()
+		e.flushDecisions()
 	}
 	e.sendReplies()
 }
@@ -317,13 +322,15 @@ func (e *Engine) beginShutdown() {
 		e.answer(c, reply{err: closing(c)})
 	}
 	o.parked = nil
+	// A waiter's answer and a backend call's waiter's carry ErrShutdownAnswer
+	// (marked), which a parked command's does not (B1352 round 3).
 	for _, w := range o.waiters {
-		e.answer(w.c, reply{err: waited(closing(w.c))})
+		e.answer(w.c, reply{err: waited(marked(closing(w.c)))})
 	}
 	o.waiters = nil
 	for _, c := range o.calls {
 		if c.waiter != nil {
-			e.answer(c.waiter, reply{err: closing(c.waiter)})
+			e.answer(c.waiter, reply{err: marked(closing(c.waiter))})
 			c.waiter = nil
 		}
 	}
@@ -399,6 +406,7 @@ func (e *Engine) finish() {
 	}
 	e.lifeCancel()
 	e.publishIfDirty()
+	e.flushDecisions()
 	e.sendReplies()
 	e.doneOnce.Do(func() { close(e.done) })
 }

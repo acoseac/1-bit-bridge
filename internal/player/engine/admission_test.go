@@ -320,3 +320,89 @@ func TestWithAdmissionClosesAsTheOwnerAdmits(t *testing.T) {
 		}
 	}
 }
+
+// TestACommandHeldBeforeItsHandoffPastTheShutdownDidNotRun pins send's two
+// returns at the engine's end (B1352 round 4) for a command the owner never
+// took (the admitted seam): one held at BeforeHandoff across the shutdown and
+// let go once done has closed (the first return), and one held after its look
+// at the engine's end while done closes, its wait then fixed to done's arm
+// (the second). At each, a command whose context ended first is answered as
+// one that did not run, ReasonCancelled wrapping ErrNotAdmitted and
+// context.Canceled, and one whose context is live ReasonClosed.
+func TestACommandHeldBeforeItsHandoffPastTheShutdownDidNotRun(t *testing.T) {
+	for _, leaf := range []struct {
+		name          string
+		second, ended bool
+	}{{"firstReturnEnded", false, true}, {"firstReturnLive", false, false}, {"secondReturnEnded", true, true}, {"secondReturnLive", true, false}} {
+		t.Run(leaf.name, func(t *testing.T) {
+			h := newHarness(t)
+			reached, release := make(chan (<-chan struct{}), 1), newGate()
+			hold := func(done <-chan struct{}) {
+				reached <- done
+				<-release
+			}
+			h.tweak = func(c *Config) {
+				if !leaf.second {
+					c.Seams = &Seams{BeforeHandoff: func(op string, done <-chan struct{}) {
+						if op == "set repeat" {
+							hold(done)
+						}
+					}}
+					return
+				}
+				c.seams.handoffWaits = func(cmd *command) {
+					if cmd.op == opSetRepeat {
+						hold(h.eng.Done())
+					}
+				}
+				c.seams.handoffArm = func(cmd *command) grantArm {
+					if cmd.op == opSetRepeat {
+						return grantArmDone
+					}
+					return grantArmAny
+				}
+			}
+			h.boot()
+			t.Cleanup(func() {
+				select {
+				case <-release:
+				default:
+					release.open()
+				}
+			})
+			ctx, cancel := context.WithCancel(bg)
+			defer cancel()
+			set := async(func() error { return h.eng.SetRepeat(ctx, true) })
+			var done <-chan struct{}
+			select {
+			case done = <-reached:
+			case <-time.After(*watchdog):
+				t.Fatalf("waited %v for the command at its seam", *watchdog)
+			}
+			if leaf.ended {
+				cancel()
+			}
+			h.shutdown()
+			select {
+			case <-done:
+			case <-time.After(*watchdog):
+				t.Fatalf("waited %v for the engine's done", *watchdog)
+			}
+			release.open()
+			err := h.result("the held command", set)
+			var e *Error
+			if !errors.As(err, &e) || e.Op != "set repeat" || errors.Is(err, ErrShutdownAnswer) ||
+				leaf.ended && (e.Reason != ReasonCancelled || !errors.Is(err, ErrNotAdmitted) || !errors.Is(err, context.Canceled)) ||
+				!leaf.ended && (e.Reason != ReasonClosed || err.Error() != "player: set repeat: closed: the engine has shut down" || errors.Is(err, ErrNotAdmitted)) {
+				t.Fatalf("the command held at the %s, its context ended %t: %v; want %s", leaf.name, leaf.ended, err,
+					map[bool]string{true: "ReasonCancelled wrapping ErrNotAdmitted and context.Canceled", false: "ReasonClosed, the engine has shut down"}[leaf.ended])
+			}
+			h.appliedMu.Lock()
+			took := slices.Contains(h.appliedOps, "admitted set repeat")
+			h.appliedMu.Unlock()
+			if took || h.snap().Repeat() {
+				t.Fatalf("the owner took the held command (%t), or it ran (repeat %t)", took, h.snap().Repeat())
+			}
+		})
+	}
+}
