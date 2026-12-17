@@ -87,3 +87,86 @@ no-locks and no-directory-barrier refusals (`TestHistoryFaults`), pool isolation
 production route registration, `internal/manifest` DB open-site parity, and zero production hook assignment
 (`TestDurableHistoryWriterIsUnreachableInProduction`, `TestEveryOpenerOfTheLiveDatabaseTakesTheStoreLock`,
 `TestAnIdentifiedHistoryUploadIsNotRouted`, `TestHealthAdvertisesNoSharedStateKeyInEitherView`).
+
+### Recorded verification and mutation controls
+
+Narrowing the writer onto one pinned ordinary-pool connection landed in four commits after `e1873337`: `dfee3325`
+(pinned writer, barrier, refusals, protocol update, and adapted tests), `688ccad8` (`SIGKILL` boundary, fault,
+and DSN tests), `765b2b0f` (rules and engineering log), and `72c1539c` (32-bit `int` overflow fix in
+`TestHistoryWriterIsolation` caught by `GOOS=linux GOARCH=386 make vet` at `765b2b0f`). No separate
+pre-implementation red-first run log was saved prior to `dfee3325`/`688ccad8`; verification of those commits rests
+on the committed tests, Linux syscall tracing, compatibility runs against `main`, and the ten logged production
+mutations plus six inactivity-sweep mutations executed against `765b2b0f`, each verified single-anchor and restored
+byte-for-byte to its pre-mutation SHA-256 with a green post-restore rerun:
+
+- **Production mutations against `765b2b0f`:**
+  1. Setting `PRAGMA synchronous = NORMAL` instead of `FULL` in `raiseIdentifiedSafety` failed
+     `TestHistoryAtomicRetry` (`durable history synchronous=1, want 2`).
+  2. Disabling the `syncMode != 2` readback check failed
+     `TestHistoryFaults/readback_mismatch_refuses_with_nothing_written/wrong_synchronous` (`returned nil`).
+  3. Disabling the `journal_mode` readback check failed
+     `TestHistoryFaults/readback_mismatch_refuses_with_nothing_written/wrong_journal_mode` (`returned nil`).
+  4. Disabling `syncFn(s.path)` in `InsertIdentifiedHistoryBatch` failed
+     `TestHistoryFaults/dir_sync_fails_then_resend_passes` (`dir sync failure returned nil`).
+  5. Disabling the `history_sync_state` increment on retry-only batches failed `TestHistoryAtomicRetry`
+     (`retry-only counter=0->0 rows=1`).
+  6. Disabling `if s.holdNoLocks` in `checkIdentifiedReady` failed all three subcases of
+     `TestHistoryFaults/no_locks_refusal` (`no-locks insert = <nil>, want ErrDurableHistoryNoLocks`).
+  7. Returning `noLock = false` on the existing-entry arm of `holdStoreShared` (`store_open_lock.go`) failed
+     `TestHistoryFaults/no_locks_refusal/second_concurrent_opener` and `/hard_link_under_HoldLiveStore`
+     (`store.holdNoLocks = false, want true`).
+  8. Skipping `PRAGMA synchronous = NORMAL` in `restoreIdentifiedSafety` failed `TestHistoryAtomicRetry`
+     (`durable history restore synchronous=2, want 1`).
+  9. Setting `keepConn = false` in `beginImmediatePinned` (`store.go`) failed all three subcases of
+     `TestHistoryFaults/one_conn_pool_cleanup` (`landed_begin_then_cancel` and `failed_row` read `synchronous=2`;
+     `conflicts_only` hit `sql: connection is already closed`).
+  10. Splitting the `playback_history_identified` insert into a second transaction failed
+      `TestHistoryAtomicRetry/trigger_abort_and_commit_rollback_failure` (`partial leak: rows=2 ev=1`).
+- **Inactivity-sweep mutations against `765b2b0f`:** adding a production direct call, function variable, or method
+  value referencing `InsertIdentifiedHistoryBatch` failed `TestDurableHistoryWriterIsUnreachableInProduction`
+  (`unexpected production reference to dormant history symbol`, total symbol count `28`, want `27`); adding
+  `sql.Open` or `openStoreDB` in `internal/manifest/history_identified.go` failed with `unexpected DB open call`;
+  assigning `identifiedHooks` in production failed with `production assigns identifiedHooks`.
+- **Linux syscall-trace fault injection at `765b2b0f`:** injecting single-call `EIO` on the `-wal` commit `fsync`
+  returned `durable history commit failed` with zero identified rows stored and a clean resend; injecting
+  single-call `EIO` on the parent-directory `fsync` returned `durable history parent directory sync failed` with
+  the commit standing and a resend that incremented `history_sync_state.counter` (`0 -> 1`) and answered
+  `ordinary_only`/`not_shared`.
+
+### Test hardening (`a7945ab9`, tests only)
+
+No production code changed after `72c1539c`. On Windows, `fsutil.SyncsParentDir` is `false` and admission checks
+the directory barrier before locks, so the shared `TestHistoryFaults/no_locks_refusal` assertion previously failed
+on native Windows by receiving `ErrDurableHistoryUnsupported` where `ErrDurableHistoryNoLocks` was expected.
+
+- **Simulated red-first before `a7945ab9`:** temporarily injecting `hasDirBarrier` returning `false` into
+  `TestHistoryFaults/no_locks_refusal` on Linux failed all three subcases (`first_opener`,
+  `second_concurrent_opener`, `hard_link_under_HoldLiveStore`) with
+  `no-locks insert = durable history writer is unsupported on this platform, want ErrDurableHistoryNoLocks` (exit
+  `1`). Native Windows execution itself runs in CI's `cross-platform` job rather than on Linux.
+- **Test fixes in `a7945ab9`:** `TestHistoryFaults/no_locks_refusal` now pins combined-condition precedence on
+  each lockless store (`hasDirBarrier` false expecting `ErrDurableHistoryUnsupported` and zero rows) before
+  injecting `hasDirBarrier` true for `ErrDurableHistoryNoLocks` on every platform, while keeping
+  `TestHistoryWriterIsolation`'s native unsupported-platform refusal check unchanged;
+  `restore_fails_discards_connection/darwin_fullfsync_readback_still_on` runs the real safety restore, counts the
+  `restoring=true` `fullfsync` readback (`1`), and asserts the exact error
+  `"durable history restore fullfsync=1, want 0"`; all safety-raise readback mismatch and restore-failure cases
+  pin physical connection discard through a checked single-slot temporary marker; and `requirePoolNormal`,
+  restore-failure replacement checks, and `one_conn_pool_cleanup` share `assertConnPoolPragmas` verifying
+  `synchronous=1`, `fullfsync=0`, and `checkpoint_fullfsync=1`.
+- **Negative controls against `a7945ab9`** (each single-anchor, restored byte-for-byte, post-restore green):
+  1. Swapping `!hasBarrier` and `s.holdNoLocks` in `checkIdentifiedReady` failed all three
+     `TestHistoryFaults/no_locks_refusal` subcases (`durable history writer refused: store filesystem keeps no
+     locks, want ErrDurableHistoryUnsupported`).
+  2. Disabling `if s.holdNoLocks` failed all three `TestHistoryFaults/no_locks_refusal` subcases
+     (`no-locks insert = <nil>, want ErrDurableHistoryNoLocks`).
+  3. Disabling the `fullfsync` restore readback block in `restoreIdentifiedSafety` failed
+     `darwin_fullfsync_readback_still_on` (`err = <nil>, want "durable history restore fullfsync=1, want 0"`).
+  4. Skipping `PRAGMA synchronous = NORMAL` in `restoreIdentifiedSafety` failed `darwin_fullfsync_readback_still_on`
+     (`err = durable history restore synchronous=2, want 1, want "durable history restore fullfsync=1, want 0"`).
+  5. Removing `discardConn()` on `raiseIdentifiedSafety` error failed all three
+     `TestHistoryFaults/readback_mismatch_refuses_with_nothing_written` subcases
+     (`readback mismatch replacement conn kept original physical connection in pool`).
+  6. Dropping `&_pragma=checkpoint_fullfsync(1)` from `storeURI` (`store.go`) failed
+     `simulated_darwin_fullfsync_roundtrip`, all three `restore_fails_discards_connection` subcases, and all three
+     `one_conn_pool_cleanup` subcases (`checkpoint_fullfsync=0 (err <nil>), want 1`).
