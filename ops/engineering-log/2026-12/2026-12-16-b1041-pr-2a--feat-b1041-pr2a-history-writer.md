@@ -129,3 +129,38 @@ later writes and resends on that connection keep failing closed with the same er
 - **Negative controls & greens:** reverting the `ensureDurableParentSynced` change re-reddened `/cached` (`:496`) and
   `/uncached` (`:547`); passing `requireWAL = true` on the checkpoint path reddened
   `TestHistoryCheckpointAllowsMissingRecoveryFile` (`:580`). Both restored clean and passed under `-race`.
+
+### Round 3 — replaced or recreated database and recovery files
+
+Review of `55df8c75` found that while post-commit checks refused a missing recovery file (`-wal`), a recovery or
+database file present with a changed identity still took the uncached path in `ensureDurableParentSynced`, synced the
+parent directory, cached the replacement's identity, and acknowledged the commit or checkpoint. On one writer
+connection, a replaced file, a file recreated after checkout (where pre-checkout `Lstat` cleared `walStat`) or after a
+missing-file checkpoint, or a write after a refusal/connection discard could all pass while SQLite kept writing to the
+unlinked inode.
+
+`checkoutDurableConn` now checks a connection-local SQLite TEMP table (`_bridge_durable_writer_conn` in
+`sqlite_temp_master`) after the pragma checks pass, discarding the connection with `"durable history writer connection
+marker failed"` on error. A new connection schedules a recovery-file identity reset and marks the parent unsynced while
+preserving the cached database-file identity for the `Store`'s life; the pre-checkout missing-file clearing was removed.
+`ensureDurableParentSynced` separates observed identities from parent-sync state: it checks any latched refusal first,
+keeps single `os.Lstat` calls, refuses changed database (`"durable history database file replaced"`) or recovery
+(`"durable history recovery file replaced"`) identities and post-commit missing recovery files (keeping `walStat` on
+missing-file checkpoints), latches those refusals on the store until reopen without syncing or mutating cached
+identities, records newly observed identities before syncing (retaining them if sync fails), and checks the latch right
+after taking `Store.mu` in `InsertIdentifiedHistoryBatch` and `CheckpointDurableHistory` (follow-up `B1457`).
+
+- **Reds at `55df8c75`:** ten of eleven cases in `TestHistoryFileIdentityRefused` and
+  `TestHistoryNewWriterConnectionResync` failed at their predicted assertions: `replaced` (`:694`),
+  `recreated_after_checkout` (`:734`), `recreated_after_checkpoint` (`:764`), `database_replaced` (`:792`),
+  `checkpoint_recovery_file_replaced` (`:808`), `checkpoint_database_replaced` (`:824`), `latched_after_refusal`
+  (`:856`), `new_connection_database_replaced` (`:924`), `first_sync_failed_then_replaced` (`:955`), and
+  `same_recovery_file` (`:987`); `recreated_recovery_file` passed at `55df8c75` by design.
+- **Negative controls & greens:** all seven mutations on committed `9e27a65e` failed on their exact predicted
+  assertions — (1) removing changed-identity refusals reddened `replaced`, `database_replaced`, and both checkpoint
+  cases (plus the other five refusal cases), (2) restoring pre-checkout clearing reddened `recreated_after_checkout`
+  (`:734`), (3) clearing `walStat` on missing-file checkpoints reddened `recreated_after_checkpoint` (`:756`, `:764`),
+  (4) disabling the new-connection rule reddened `same_recovery_file` (`:987`) and `recreated_recovery_file` (`:1013`),
+  (5) removing the latch reddened `latched_after_refusal` (`:872`), (6) clearing `dbStat` on a new connection reddened
+  `new_connection_database_replaced` (`:924`), and (7) caching only after sync reddened
+  `first_sync_failed_then_replaced` (`:955`). Each restored clean and passed focused `-race` reruns.

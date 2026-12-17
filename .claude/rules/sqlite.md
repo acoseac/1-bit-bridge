@@ -211,10 +211,16 @@ what it claimed**, and none of it had a failing test.
   checkout (discarding mismatched connections via `driver.ErrBadConn`), clean
   up landed-BEGIN cancellations in `beginImmediateOn` through
   `immediateTx.Rollback`, bump `history_sync_state` on retry-only batches for a
-  fresh FULL sync, run checked `fsutil.SyncParentDir` on DB/WAL creation or
-  replacement using `os.Lstat` (no extra DB descriptors that drop POSIX locks),
-  refuse post-commit writes without syncing, caching, or acknowledging when the
-  recovery file (`-wal`) is missing (the checkpoint path excepted), and run
+  fresh FULL sync, run checked `fsutil.SyncParentDir` using `os.Lstat` (no extra
+  DB descriptors that drop POSIX locks) with identity tracking separate from
+  sync state — refusing without syncing, updating cached identities, or
+  acknowledging when either the database file or recovery file (`-wal`) changes
+  identity or when the recovery file is missing post-commit (the checkpoint path
+  excepted, keeping the cached recovery-file identity), latching every such
+  refusal until the store is reopened, holding the database file's identity for
+  the `Store`'s life, and re-recording the recovery file's identity and
+  re-syncing the parent only on a new writer connection (tracked by a
+  connection-local TEMP table marker; follow-up `B1457`) — and run
   explicit checked `wal_checkpoint(TRUNCATE)` because the pinned driver's
   auto-checkpoint callback discards checkpoint errors. **Don't switch `Store.db`
   to FULL, let unchecked auto-checkpoints count as durability, open extra DB
@@ -222,5 +228,6 @@ what it claimed**, and none of it had a failing test.
   `TestHistoryV64`, `TestHistoryWriterIsolation`, `TestHistoryWriterLifetime`,
   `TestHistoryCommitBarrier`, `TestHistoryCrashCuts`, `TestHistoryAtomicRetry`,
   `TestHistoryEvidenceAfterPrune`, `TestHistoryMissingRecoveryFileRefused`,
-  `TestHistoryCheckpointAllowsMissingRecoveryFile` and
+  `TestHistoryCheckpointAllowsMissingRecoveryFile`,
+  `TestHistoryFileIdentityRefused`, `TestHistoryNewWriterConnectionResync` and
   `TestEveryOpenerOfTheLiveDatabaseTakesTheStoreLock` pin it.
