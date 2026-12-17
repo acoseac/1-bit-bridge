@@ -721,10 +721,11 @@ func runBackupTicker(ctx context.Context, src backup.Sources, keep func() int, i
 // runBackupTickerWithOrigin is runBackupTicker carrying completed earlier
 // launcher-menu serve origins (backlog B1406). When non-empty and the boot
 // pass encounters a standing local verification mark from one of those
-// origins (on Outcomes 1, 2 or 3, including an answered listing error), it
-// explains the wait once and schedules one cancellation- and disable-aware
-// boot reconsideration once the last local mark for backupsRoot drops,
-// without blocking scheduled passes, rearms or shutdown.
+// origins (on Outcomes 1, 2 or 3, including an answered listing error, looked
+// up by spelling key with no added folder resolution), it explains the wait
+// once and schedules one cancellation- and disable-aware boot reconsideration
+// once the last local mark under the matched mark's keys drops, keeping the
+// armed scheduled deadline intact without adding blocking reads beyond main's.
 func runBackupTickerWithOrigin(ctx context.Context, src backup.Sources, keep func() int, interval func() time.Duration, rearm <-chan struct{}, stdout, stderr io.Writer, status *sweepStatus[struct{}], priorOrigins map[uint64]bool) {
 	backupsRoot := filepath.Join(src.DataDir, backup.BackupsDirName)
 	var (

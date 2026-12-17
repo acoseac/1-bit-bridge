@@ -327,7 +327,7 @@ func runSweepLoop[T any](ctx context.Context, status *sweepStatus[T], settleDela
 
 // bootWake lets a sweeper defer a one-shot boot reconsideration without
 // blocking runSweepLoop's scheduled timer, cadence rearms, disable handling,
-// or shutdown.
+// or shutdown, and without restarting the scheduled wait already armed.
 type bootWake struct {
 	next   func() <-chan struct{}
 	cancel func()
@@ -335,7 +335,9 @@ type bootWake struct {
 }
 
 // runSweepLoopWith is runSweepLoop with an optional bootWake for one-shot
-// deferred boot reconsideration.
+// deferred boot reconsideration. A wake keeps the armed timer and published
+// NextDueAt across its run; after the run, shutdown, a disabled interval or a
+// pending rearm takes precedence over an overdue tick.
 func runSweepLoopWith[T any](ctx context.Context, status *sweepStatus[T], settleDelay time.Duration, interval func() time.Duration, nudge, rearm <-chan struct{}, wake *bootWake, sweep func(boot bool)) {
 	if wake != nil {
 		defer wake.cancel()
@@ -364,14 +366,10 @@ func runSweepLoopWith[T any](ctx context.Context, status *sweepStatus[T], settle
 		d := intervalOf(interval)
 		var tickC <-chan time.Time
 		var t *time.Timer
-		var wakeC <-chan struct{}
 		if d > 0 {
 			t = time.NewTimer(d)
 			tickC = t.C
 			status.scheduleNext(time.Now().Add(d))
-			if wake != nil {
-				wakeC = wake.next()
-			}
 		} else {
 			if wake != nil {
 				wake.cancel()
@@ -381,29 +379,57 @@ func runSweepLoopWith[T any](ctx context.Context, status *sweepStatus[T], settle
 			// disabled the cadence is a promise the loop will not keep.
 			status.scheduleNext(time.Time{})
 		}
-		select {
-		case <-ctx.Done():
-			stopTimer(t)
-			return
-		case <-tickC:
-			sweep(false)
-		case <-nudge:
-			stopTimer(t)
-			sweep(false)
-		case <-rearm:
-			// Cadence changed. Re-read it on the next iteration; do NOT
-			// sweep — a settings save is not a request to do the work.
-			stopTimer(t)
-		case <-wakeC:
-			stopTimer(t)
-			if ctx.Err() != nil {
+	wait:
+		for {
+			var wakeC <-chan struct{}
+			if d > 0 && wake != nil {
+				wakeC = wake.next()
+			}
+			select {
+			case <-ctx.Done():
+				stopTimer(t)
 				return
+			case <-tickC:
+				sweep(false)
+				break wait
+			case <-nudge:
+				stopTimer(t)
+				sweep(false)
+				break wait
+			case <-rearm:
+				// Cadence changed. Re-read it on the next iteration; do NOT
+				// sweep — a settings save is not a request to do the work.
+				stopTimer(t)
+				break wait
+			case <-wakeC:
+				if ctx.Err() != nil {
+					stopTimer(t)
+					return
+				}
+				if intervalOf(interval) <= 0 {
+					stopTimer(t)
+					wake.cancel()
+					status.scheduleNext(time.Time{})
+					break wait
+				}
+				wake.run()
+				if ctx.Err() != nil {
+					stopTimer(t)
+					return
+				}
+				if intervalOf(interval) <= 0 {
+					stopTimer(t)
+					wake.cancel()
+					status.scheduleNext(time.Time{})
+					break wait
+				}
+				select {
+				case <-rearm:
+					stopTimer(t)
+					break wait
+				default:
+				}
 			}
-			if intervalOf(interval) <= 0 {
-				wake.cancel()
-				continue
-			}
-			wake.run()
 		}
 	}
 }

@@ -1567,6 +1567,80 @@ func TestMenuRestartBackupScheduleAndRearmWhileParked(t *testing.T) {
 			t.Fatalf("checkCount = %d, want 1", got)
 		}
 	})
+
+	t.Run("reconsideration preserves armed scheduled deadline", func(t *testing.T) {
+		const (
+			origin    uint64 = 7105
+			intervalI        = 6 * time.Second
+		)
+		fx, snapDir, release, workerEnded, _ := startEarlierHold(t, origin)
+		src := backup.Sources{DataDir: fx.dataDir, ManifestDB: manifest.DefaultDBPath(fx.dataDir)}
+
+		stdout := newTimedLineBuffer()
+		stderr := newTimedLineBuffer()
+		status := &sweepStatus[struct{}]{}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		drainLoopOnCleanup(t, cancel, done, "finding 2 deadline ticker")
+		go func() {
+			defer close(done)
+			runBackupTickerWithOrigin(ctx, src, func() int { return 7 }, staticInterval(intervalI), nil, stdout, stderr, status, map[uint64]bool{origin: true})
+		}()
+
+		const wantWait = "backup (startup): waiting to reconsider the startup backup"
+		tWaitRaw, ok := stderr.waitLine(wantWait, time.Now().UTC().Add(15*time.Second))
+		if !ok {
+			t.Fatalf("timed out waiting for %q\nstdout:\n%s\nstderr:\n%s", wantWait, stdout.String(), stderr.String())
+		}
+		tWait := tWaitRaw.UTC().Round(0)
+		deadline := tWait.Add(2*intervalI + 5*time.Second)
+
+		if waitUntil := time.Until(tWaitRaw.Add(intervalI / 2)); waitUntil > 0 {
+			timer := time.NewTimer(waitUntil)
+			<-timer.C
+		}
+		release()
+		waitChan(t, workerEnded, "finding 2 earlier worker end", 15*time.Second)
+
+		wantStartupVerified := "backup (startup): verified " + snapDir
+		if _, ok := stdout.waitLine(wantStartupVerified, deadline); !ok {
+			t.Fatalf("timed out waiting before %s for %q\nstdout:\n%s\nstderr:\n%s",
+				deadline.Format(time.RFC3339Nano), wantStartupVerified, stdout.String(), stderr.String())
+		}
+		if _, ok := stdout.waitLine("backup (scheduled): wrote ", deadline); !ok {
+			t.Fatalf("timed out waiting before %s for scheduled capture\nstdout:\n%s\nstderr:\n%s",
+				deadline.Format(time.RFC3339Nano), stdout.String(), stderr.String())
+		}
+		_, lastStartRaw, _, _, _ := status.snapshot()
+		if lastStartRaw.IsZero() {
+			t.Fatal("scheduled pass lastStart is zero right after backup (scheduled): wrote")
+		}
+		lastStart := lastStartRaw.UTC().Round(0)
+		earliest := tWait.Add(intervalI)
+		latest := tWait.Add(5 * intervalI / 4)
+		if lastStart.Before(earliest) || !lastStart.Before(latest) {
+			t.Fatalf("scheduled lastStart=%s outside [tWait+I, tWait+5*I/4) = [%s, %s) (tWait=%s, delta=%s, I=%s)",
+				lastStart.Format(time.RFC3339Nano), earliest.Format(time.RFC3339Nano), latest.Format(time.RFC3339Nano),
+				tWait.Format(time.RFC3339Nano), lastStart.Sub(tWait), intervalI)
+		}
+
+		// Wait briefly for the scheduled snapshot's verification to finish so
+		// shutdown does not race an in-flight scheduled check.
+		if _, ok := stdout.waitLine("backup (scheduled): verified ", deadline); !ok {
+			t.Fatalf("timed out waiting before %s for scheduled verify\nstdout:\n%s\nstderr:\n%s",
+				deadline.Format(time.RFC3339Nano), stdout.String(), stderr.String())
+		}
+		cancel()
+		waitClosed(t, done, "finding 2 deadline ticker")
+		waitHoldsClear(t, fx.root, fx.baseHolds)
+
+		if got := len(snapshotDirs(t, fx.root)); got != 2 {
+			t.Fatalf("snapshot count = %d, want 2", got)
+		}
+		if strings.Contains(stdout.String(), "backup (startup): wrote") {
+			t.Fatalf("unexpected startup capture:\nstdout:\n%s", stdout.String())
+		}
+	})
 }
 
 // hookWriter forwards writes to dst and invokes onWrite on each write.
@@ -1581,6 +1655,78 @@ func (w *hookWriter) Write(p []byte) (int, error) {
 		w.onWrite(p)
 	}
 	return n, err
+}
+
+// timedLine records one written text line with its UTC arrival timestamp.
+type timedLine struct {
+	at   time.Time
+	text string
+}
+
+// timedLineBuffer is a concurrency-safe io.Writer recording each completed line
+// with its UTC timestamp and waking waiters on every write.
+type timedLineBuffer struct {
+	mu      sync.Mutex
+	buf     strings.Builder
+	partial string
+	lines   []timedLine
+	notify  chan struct{}
+}
+
+func newTimedLineBuffer() *timedLineBuffer {
+	return &timedLineBuffer{notify: make(chan struct{})}
+}
+
+func (b *timedLineBuffer) Write(p []byte) (int, error) {
+	now := time.Now().UTC()
+	b.mu.Lock()
+	b.buf.Write(p)
+	b.partial += string(p)
+	for {
+		i := strings.IndexByte(b.partial, '\n')
+		if i < 0 {
+			break
+		}
+		b.lines = append(b.lines, timedLine{at: now, text: b.partial[:i]})
+		b.partial = b.partial[i+1:]
+	}
+	close(b.notify)
+	b.notify = make(chan struct{})
+	b.mu.Unlock()
+	return len(p), nil
+}
+
+func (b *timedLineBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// waitLine waits until a recorded line contains substr or deadline passes,
+// returning that line's UTC timestamp and true when found.
+func (b *timedLineBuffer) waitLine(substr string, deadline time.Time) (time.Time, bool) {
+	for {
+		b.mu.Lock()
+		for _, ln := range b.lines {
+			if strings.Contains(ln.text, substr) {
+				b.mu.Unlock()
+				return ln.at, true
+			}
+		}
+		ch := b.notify
+		b.mu.Unlock()
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return time.Time{}, false
+		}
+		timer := time.NewTimer(rem)
+		select {
+		case <-ch:
+			timer.Stop()
+		case <-timer.C:
+			return time.Time{}, false
+		}
+	}
 }
 
 // rootLinkStall blocks backup.SetMetadataForTest link resolutions strictly on
