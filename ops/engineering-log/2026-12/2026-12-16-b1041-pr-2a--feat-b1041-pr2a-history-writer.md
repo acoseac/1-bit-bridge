@@ -164,3 +164,55 @@ after taking `Store.mu` in `InsertIdentifiedHistoryBatch` and `CheckpointDurable
   (5) removing the latch reddened `latched_after_refusal` (`:872`), (6) clearing `dbStat` on a new connection reddened
   `new_connection_database_replaced` (`:924`), and (7) caching only after sync reddened
   `first_sync_failed_then_replaced` (`:955`). Each restored clean and passed focused `-race` reruns.
+
+### Round 6 — checkout identity, directory barrier, inactivity sweep, and migration hardening
+
+Round 6 hardens the reserved durable writer's checkout and parent-directory barrier inside
+`internal/manifest/history_identified.go` (leaving `Store.db`, migration SQL, `PROTOCOL.md`, and other database
+openers unchanged; follow-up `B1457` remains open before any activation):
+
+- **Checkout close fence, pre-acquisition check, provisional identity binding, and pre-mutation check**:
+  `checkoutDurableConn` now checks `s.durable.closed` and registers `s.durable.pending` under `s.durable.mu` before
+  inspecting paths with `os.Lstat`, so a closed store returns `sql.ErrConnDone` without latching or inspecting a
+  replaced path (`TestHistoryWriterLifetime/closed_store_replaced_database_returns_conn_done`). Before calling
+  `ensureDurableDB` or `db.Conn`, it checks any latched refusal and established database-file identity (`d.dbStat`),
+  refusing a replaced database before opening the pool or acquiring a connection
+  (`TestHistoryPreAcquisitionDatabaseCheck`). Across first writes, recycled connections, and failed first
+  transactions, it binds provisional database and recovery-file (`-wal`) identities (`provDB`, `provWAL`) from
+  pre-open and post-open `os.Lstat` observations, verifies current file identities after the pragma and TEMP-table
+  marker checks and before returning the connection for any mutation (refusing and latching an unbound new connection
+  whose recovery file is absent), preserves comparison identity across conflict-only batches and missing-file
+  checkpoints, and preserves all `"durable history "` refusal messages through `sanitizeDurableErr`
+  (`TestHistoryCheckoutIdentityBinding`, `TestHistoryPreMutationCheckoutCheck`).
+- **Independent directory barrier after observed recovery-file absence**: `walAbsentSeen` records observed
+  recovery-file absence at pre-open checkout, post-marker checkout, and final post-commit/checkpoint inspection
+  independently of `synced`. When the recovery file is later present, `ensureDurableParentSynced` requires a fresh
+  checked `fsutil.SyncParentDir` even on the same writer connection and retains that obligation across failed sync
+  attempts until a sync succeeds with the recovery file present (`TestHistoryDirectoryBarrierAfterAbsence`).
+- **Production inactivity proof and closed-DB zero-write check**: `TestDurableHistoryWriterIsUnreachableInProduction`
+  walks every non-test `.go` file on disk (regardless of OS suffix or build tags), matching all watched identifiers
+  and selectors across every `FuncDecl` and `GenDecl` (including method values, method expressions, package-level
+  vars, and direct `Store.durable` accesses in `internal/manifest`). It proves `openDurableHistoryDB` ->
+  `ensureDurableDB` -> `checkoutDurableConn` -> `InsertIdentifiedHistoryBatch` / `CheckpointDurableHistory` and
+  `handleIdentifiedHistoryBatch` have zero production callers or registrations, direct `Store.durable` access outside
+  `history_identified.go` is confined to `Store.Close` (close fence) and `openConnections` (drain accounting), and
+  test-only support files carry no production reachability. `TestAnIdentifiedHistoryUploadIsNotRouted` and
+  `TestIdentifiedPOST` now compare `playback_history`, `playback_history_identified`, and `history_sync_state.counter`
+  before and after a valid authenticated POST on a closed database (no extra descriptor on a live store), keeping
+  status, route-registry, and row-count assertions independent.
+- **Migration and transaction cleanup coverage**: `TestHistoryV64` now verifies `playback_history_identified`'s exact
+  ordered primary key `(source_incarnation, history_event_id)` via `PRAGMA table_info`, `idx_history_identified_row`'s
+  uniqueness, non-partial flag, and exact `history_id` column via `PRAGMA index_list`/`PRAGMA index_info`, initial
+  singleton `(id = 1, counter = 0)`, explicit empty `HistoryEventID` across every legacy `ListHistory` leg, and the
+  `partial-sync-state` upgrade leg. `TestBeginImmediateFailureConnectionHandling` pins `beginImmediateOn` across
+  write-lock contention (shortened connection-local `busy_timeout`), pre-`BEGIN` cancellation (failed `ROLLBACK`
+  discarding the physical connection via `driver.ErrBadConn`), and landed-`BEGIN` cancellation (successful `ROLLBACK`
+  reusing the same physical connection), followed by exported `InsertHistoryBatch`.
+- **Negative controls & compatibility**: Every new checkout/barrier decision, the AST inactivity sweep (direct call
+  and non-call package-level `var` method expressions), live route registration, v64 schema SQL (non-unique index,
+  partial index, wrong index column, swapped PK, extended PK, non-zero initial counter, non-empty legacy
+  `HistoryEventID`), and failed-`BEGIN` cleanup restoration were count-asserted and verified red on disposable copies
+  of committed code, then restored byte-for-byte and re-run green under `-race`. Downgrade compatibility was also
+  measured directly against the base v63 binary and packages (live `OpenStore`, `scan`, `doctor`, `ListHistory`, and
+  `InsertHistoryBatch` preserve v64 schema and rows; the v63 snapshot verifier independently refuses v64 snapshots
+  with `schema-newer`).
