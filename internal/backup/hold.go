@@ -25,6 +25,7 @@ type hold struct {
 	stop   <-chan struct{}
 
 	mu        sync.Mutex
+	origin    uint64
 	spellings []string
 	key       string
 	root      string
@@ -110,7 +111,9 @@ var activeReleases atomic.Int64
 // yet (held).
 func newHold(ctx context.Context, snapshot string, spellings ...string) *hold {
 	activeHolds.Add(1)
-	h := &hold{snapshot: snapshot, at: stepLockWait, stop: ctx.Done()}
+	origin := holdOriginFrom(ctx)
+	addOriginHold(origin)
+	h := &hold{origin: origin, snapshot: snapshot, at: stepLockWait, stop: ctx.Done()}
 	h.ctx, h.cancel = context.WithCancel(ctx)
 	for _, s := range spellings {
 		if s != "" {
@@ -243,7 +246,7 @@ func (h *hold) giveUpAs(done <-chan struct{}, step string, byCaller bool) {
 		root = ""
 	}
 	h.mark = markStuckAfter(keys, root, StuckCheck{Snapshot: h.snapshot, Step: step, Since: time.Now().UTC(), Restore: h.restore},
-		h.clearing)
+		h.clearing, h.origin)
 }
 
 // abandon is the caller's give-up of a holder it stopped waiting for, at the
@@ -269,12 +272,20 @@ func (h *hold) gaveUp() bool {
 
 // marked is the hold's mark, if one was raised.
 func (h *hold) marked() (StuckCheck, bool) {
+	if m, ok := h.markedMark(); ok {
+		return m.check, true
+	}
+	return StuckCheck{}, false
+}
+
+// markedMark is the hold's standing mark, if one was raised.
+func (h *hold) markedMark() (*stuckMark, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.mark == nil {
-		return StuckCheck{}, false
+		return nil, false
 	}
-	return h.mark.check, true
+	return h.mark, true
 }
 
 // alsoLetGo adds end, what letting go of another of the holder's holds takes
@@ -395,8 +406,10 @@ func (h *hold) drop() {
 	}
 	h.ended = true
 	mark := h.mark
+	origin := h.origin
 	h.mu.Unlock()
 	mark.drop()
+	dropOriginHold(origin)
 	h.cancel()
 	activeHolds.Add(-1)
 }
