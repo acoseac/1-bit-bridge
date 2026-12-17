@@ -21,6 +21,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/auth"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/dsn"
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	_ "modernc.org/sqlite"
 )
@@ -192,7 +193,7 @@ func TestIdentifiedPOST(t *testing.T) {
 		requireErr(t, "dt "+badDT, doIdentifiedReq(t, h, ctx, token, badDT, strings.NewReader(validEv)), 400, "device_token_required", "")
 	}
 	requireErr(t, "nil store", doIdentifiedReq(t, identifiedTestHandler(srv, nil), ctx, token, dt, strings.NewReader(validEv)), 404, "playback_history_not_supported", "")
-	for _, stErr := range []error{errors.New("disk full"), manifest.ErrDurableHistoryUnsupported} {
+	for _, stErr := range []error{errors.New("disk full"), manifest.ErrDurableHistoryUnsupported, manifest.ErrDurableHistoryNoLocks} {
 		es := &fakeIdentifiedStore{err: stErr}
 		requireErr(t, stErr.Error(), doIdentifiedReq(t, identifiedTestHandler(srv, es), ctx, token, dt, strings.NewReader(validEv)), 500, "internal", "")
 		if len(es.seen) != 0 {
@@ -416,8 +417,8 @@ func TestIdentifiedMixed(t *testing.T) {
 		}
 	}
 	t.Run("portable_fake_store", func(t *testing.T) { run(t, false) })
-	if runtime.GOOS == "linux" {
-		t.Run("linux_real_store", func(t *testing.T) { run(t, true) })
+	if fsutil.SyncsParentDir {
+		t.Run("real_store", func(t *testing.T) { run(t, true) })
 	}
 }
 
@@ -498,7 +499,7 @@ func TestMixedHistoryFeed(t *testing.T) {
 		}
 	}
 	seedIdentified := func(id string, row manifest.PlaybackHistoryRow) {
-		if runtime.GOOS == "linux" {
+		if fsutil.SyncsParentDir {
 			if _, err := mstore.InsertIdentifiedHistoryBatch(ctx, []manifest.IdentifiedHistoryRow{{
 				SourceIncarnation: "90e7f809-1a2b-43c4-bb5d-f708192a3b4c", HistoryEventID: id, ProducerBinding: "a1f8091a-2b3c-44d5-8c6e-08192a3b4c5d", PlaybackHistoryRow: row,
 			}}); err != nil {

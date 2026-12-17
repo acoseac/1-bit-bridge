@@ -6,15 +6,14 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/dsn"
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
 func sampleIdentifiedRow(id, path string, startedAt int64, dur float64) IdentifiedHistoryRow {
@@ -31,25 +30,18 @@ func sampleIdentifiedRow(id, path string, startedAt int64, dur float64) Identifi
 	}
 }
 
-// TestHistoryWriterIsolation pins dedicated pool isolation, lazy open, URI
-// escaping, symlink refusal, per-connection WAL+FULL+autocheckpoint=0 checks,
-// connection replacement, s.mu serialization, concurrent NORMAL openers,
-// landed-BEGIN cancellation cleanup, and the unsupported-platform sentinel.
+// TestHistoryWriterIsolation pins ordinary-pool connection isolation after
+// identified writes, s.mu serialization scoped to BEGIN..COMMIT (not directory
+// sync), landed-BEGIN cancellation cleanup, and platform refusal.
 func TestHistoryWriterIsolation(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("unsupported_platform_refusal", func(t *testing.T) {
 		s := openTempStore(t)
-		s.durable.hooks = &durableHistoryHooks{platformSupported: func() bool { return false }}
+		s.identifiedHooks = &identifiedHistoryHooks{hasDirBarrier: func() bool { return false }}
 		row := sampleIdentifiedRow("4bf2a3b4-c5d6-4e7f-a608-a2b3c4d5e6f7", "A/1.flac", 1765800000000000001, 12.5)
 		if _, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{row}); !errors.Is(err, ErrDurableHistoryUnsupported) {
 			t.Fatalf("unsupported insert = %v, want ErrDurableHistoryUnsupported", err)
-		}
-		if err := s.CheckpointDurableHistory(ctx); !errors.Is(err, ErrDurableHistoryUnsupported) {
-			t.Fatalf("unsupported checkpoint = %v, want ErrDurableHistoryUnsupported", err)
-		}
-		if s.durable.db != nil {
-			t.Fatal("unsupported platform opened durableDB")
 		}
 		if n, err := s.HistoryEventCount(ctx); err != nil || n != 0 {
 			t.Fatalf("rows=%d (err %v), want 0", n, err)
@@ -62,87 +54,89 @@ func TestHistoryWriterIsolation(t *testing.T) {
 		}
 	})
 
-	if runtime.GOOS != "linux" {
-		t.Run("non_linux_native_refusal", func(t *testing.T) {
+	if !fsutil.SyncsParentDir {
+		t.Run("platform_without_dir_barrier_refuses", func(t *testing.T) {
 			s := openTempStore(t)
 			row := sampleIdentifiedRow("4bf2a3b4-c5d6-4e7f-a608-a2b3c4d5e6f7", "A/1.flac", 1765800000000000001, 12.5)
 			if _, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{row}); !errors.Is(err, ErrDurableHistoryUnsupported) {
-				t.Fatalf("native non-Linux = %v, want ErrDurableHistoryUnsupported", err)
+				t.Fatalf("native refusal = %v, want ErrDurableHistoryUnsupported", err)
 			}
 		})
-		t.Skip("durable-success isolation tests run on Linux only")
+		t.Skip("durable-success isolation tests require fsutil.SyncsParentDir")
 	}
 
-	t.Run("lazy_open_and_pragmas_and_isolation", func(t *testing.T) {
+	t.Run("pool_isolation_under_concurrent_ordinary_traffic", func(t *testing.T) {
 		dbPath := filepath.Join(t.TempDir(), "sub #1?%20dir", "bridge#1.db")
 		s, err := OpenStore(dbPath)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = s.Close() })
-		if s.durable.db != nil {
-			t.Fatal("OpenStore eagerly opened durableDB")
-		}
-		if err := s.InsertHistoryBatch(ctx, []PlaybackHistoryRow{{DeviceToken: "deadbeef", Path: "L/1.flac", StartedAt: 100, DurationUsed: 1}}); err != nil || s.durable.db != nil {
-			t.Fatalf("ordinary insert err=%v durableDB=%v", err, s.durable.db)
-		}
-		s2, err := OpenStore(dbPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = s2.Close() })
+		s.db.SetMaxOpenConns(4)
+		s.db.SetMaxIdleConns(4)
 
-		var writerSync, writerAutoCP, writerFK int
-		var writerMode, firstPtr, secondPtr string
-		s.durable.hooks = &durableHistoryHooks{onConn: func(c *sql.Conn) {
-			_ = c.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&writerMode)
-			_ = c.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&writerSync)
-			_ = c.QueryRowContext(ctx, `PRAGMA wal_autocheckpoint`).Scan(&writerAutoCP)
-			_ = c.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&writerFK)
-			_ = c.Raw(func(dc any) error { firstPtr = fmt.Sprintf("%p", dc); return nil })
-		}}
-		r1 := sampleIdentifiedRow("4bf2a3b4-c5d6-4e7f-a608-a2b3c4d5e6f7", "A/1.flac", 1765800000000000001, 31.25)
-		if res, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r1}); err != nil || len(res) != 1 || res[0].Outcome != IdentifiedOutcomeOrdinaryOnly {
-			t.Fatalf("InsertIdentifiedHistoryBatch = %+v, %v", res, err)
+		// Cycle the pool with concurrent ordinary reads/writes alongside identified batches.
+		var wg sync.WaitGroup
+		errCh := make(chan error, 8)
+		for g := range 4 {
+			wg.Add(1)
+			go func(worker int) {
+				defer wg.Done()
+				for i := range 20 {
+					if err := s.InsertHistoryBatch(ctx, []PlaybackHistoryRow{{
+						DeviceToken:  "deadbeef",
+						Path:         fmt.Sprintf("Ord/%d/%d.flac", worker, i),
+						StartedAt:    int64(1765800000000000000 + worker*100 + i),
+						DurationUsed: 10.0,
+					}}); err != nil {
+						errCh <- err
+						return
+					}
+					if _, err := s.ListHistory(ctx, "", 5, 0); err != nil {
+						errCh <- err
+						return
+					}
+				}
+			}(g)
 		}
-		if !strings.EqualFold(writerMode, "wal") || writerSync != 2 || writerAutoCP != 0 || writerFK != 1 || s.durable.db.Stats().MaxOpenConnections != 1 {
-			t.Fatalf("writer pragmas: mode=%q writer synchronous=%d autocheckpoint=%d fk=%d maxOpen=%d",
-				writerMode, writerSync, writerAutoCP, writerFK, s.durable.db.Stats().MaxOpenConnections)
-		}
-		for name, db := range map[string]*sql.DB{"ordinary": s.db, "second_opener": s2.db} {
-			var syncVal int
-			if err := db.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&syncVal); err != nil || syncVal != 1 {
-				t.Errorf("%s synchronous=%d (err %v), want NORMAL=1", name, syncVal, err)
+		for i := range 8 {
+			row := sampleIdentifiedRow(fmt.Sprintf("4bf2a3b4-c5d6-4e7f-a608-%012d", i+1), fmt.Sprintf("Id/%d.flac", i), int64(1765800000001000000+i), 25.5)
+			if res, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{row}); err != nil || len(res) != 1 || res[0].Outcome != IdentifiedOutcomeOrdinaryOnly {
+				t.Fatalf("identified batch %d = %+v, %v", i, res, err)
 			}
 		}
-
-		// Taint pinned conn to NORMAL -> refuse + discard; next call gets replaced conn at FULL=2.
-		conn, err := s.durable.db.Conn(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := conn.ExecContext(ctx, `PRAGMA synchronous = NORMAL`); err != nil {
-			t.Fatal(err)
-		}
-		_ = conn.Close()
-		r2 := sampleIdentifiedRow("5ca3b4c5-d6e7-4f80-b719-b3c4d5e6f708", "A/2.flac", 1765800000000000002, 10)
-		if _, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r2}); err == nil || !strings.Contains(err.Error(), "writer synchronous=1") {
-			t.Fatalf("tainted conn error = %v, want writer synchronous=1", err)
-		}
-		s.durable.hooks.onConn = func(c *sql.Conn) {
-			_ = c.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&writerSync)
-			_ = c.QueryRowContext(ctx, `PRAGMA wal_autocheckpoint`).Scan(&writerAutoCP)
-			_ = c.Raw(func(dc any) error { secondPtr = fmt.Sprintf("%p", dc); return nil })
-		}
-		if _, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r2}); err != nil || secondPtr == "" || secondPtr == firstPtr || writerSync != 2 || writerAutoCP != 0 {
-			t.Fatalf("post-replacement err=%v ptr=%q->%q sync=%d autocp=%d", err, firstPtr, secondPtr, writerSync, writerAutoCP)
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			t.Fatalf("concurrent ordinary work failed: %v", err)
 		}
 
-		// Dedicated writer serializes behind s.mu alongside ordinary writers.
+		// Hold every pool slot open at once and confirm every connection reads NORMAL=1 and checkpoint_fullfsync=1.
+		conns := make([]*sql.Conn, 4)
+		for i := range conns {
+			c, err := s.db.Conn(ctx)
+			if err != nil {
+				t.Fatalf("checkout slot %d: %v", i, err)
+			}
+			conns[i] = c
+			defer c.Close()
+			var syncVal, cpFF int
+			if err := c.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&syncVal); err != nil || syncVal != 1 {
+				t.Errorf("pool slot %d synchronous=%d (err %v), want NORMAL=1", i, syncVal, err)
+			}
+			if err := c.QueryRowContext(ctx, `PRAGMA checkpoint_fullfsync`).Scan(&cpFF); err != nil || cpFF != 1 {
+				t.Errorf("pool slot %d checkpoint_fullfsync=%d (err %v), want 1", i, cpFF, err)
+			}
+		}
+	})
+
+	t.Run("s_mu_held_for_tx_not_dir_sync", func(t *testing.T) {
+		s := openTempStore(t)
+		// Hold s.mu: identified write must wait before entering its transaction.
 		s.mu.Lock()
 		muDone := make(chan error, 1)
-		r3 := sampleIdentifiedRow("6db4c5d6-e7f8-4091-882a-c4d5e6f70819", "A/3.flac", 1765800000000000003, 12)
-		go func() { _, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r3}); muDone <- err }()
+		r1 := sampleIdentifiedRow("6db4c5d6-e7f8-4091-882a-c4d5e6f70819", "A/mu1.flac", 1765800000000000003, 12)
+		go func() { _, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r1}); muDone <- err }()
 		select {
 		case err := <-muDone:
 			s.mu.Unlock()
@@ -153,21 +147,37 @@ func TestHistoryWriterIsolation(t *testing.T) {
 		if err := <-muDone; err != nil {
 			t.Fatalf("InsertIdentifiedHistoryBatch after s.mu unlock: %v", err)
 		}
-	})
 
-	t.Run("symlink_refused_on_lazy_open", func(t *testing.T) {
-		dbPath := filepath.Join(t.TempDir(), "bridge.db")
-		s, err := OpenStore(dbPath)
-		if err != nil {
-			t.Fatal(err)
+		// Park inside directory sync: an ordinary writer must acquire s.mu and complete immediately.
+		inSync, releaseSync := make(chan struct{}), make(chan struct{})
+		s.identifiedHooks = &identifiedHistoryHooks{
+			syncParentDir: func(p string) error {
+				close(inSync)
+				<-releaseSync
+				return fsutil.SyncParentDir(p)
+			},
 		}
-		t.Cleanup(func() { _ = s.Close() })
-		if err := os.Symlink("bridge.db", dbPath+"-journal"); err != nil {
-			t.Fatal(err)
+		idDone := make(chan error, 1)
+		r2 := sampleIdentifiedRow("7ec5d6e7-f809-41a2-993b-d5e6f708192a", "A/mu2.flac", 1765800000000000004, 15)
+		go func() { _, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r2}); idDone <- err }()
+		<-inSync
+		ordDone := make(chan error, 1)
+		go func() {
+			ordDone <- s.InsertHistoryBatch(ctx, []PlaybackHistoryRow{{DeviceToken: "deadbeef", Path: "Ord/during_sync.flac", StartedAt: 100, DurationUsed: 1}})
+		}()
+		select {
+		case err := <-ordDone:
+			if err != nil {
+				close(releaseSync)
+				t.Fatalf("ordinary insert during dir sync failed: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			close(releaseSync)
+			t.Fatal("ordinary writer blocked on s.mu while identified writer was in directory sync")
 		}
-		row := sampleIdentifiedRow("4bf2a3b4-c5d6-4e7f-a608-a2b3c4d5e6f7", "A/1.flac", 1765800000000000001, 5)
-		if _, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{row}); !errors.Is(err, errStoreSymlink) {
-			t.Fatalf("symlink lazy open = %v, want errStoreSymlink", err)
+		close(releaseSync)
+		if err := <-idDone; err != nil {
+			t.Fatalf("identified writer after sync release: %v", err)
 		}
 	})
 
@@ -180,7 +190,14 @@ func TestHistoryWriterIsolation(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = s.Close() })
-				h := &durableHistoryHooks{afterBegin: func() error { return context.Canceled }}
+				h := &identifiedHistoryHooks{
+					onBoundary: func(name string) error {
+						if name == historyBoundaryAfterBegin {
+							return context.Canceled
+						}
+						return nil
+					},
+				}
 				if failRB {
 					h.onEnd = func(stmt string) error {
 						if stmt == "ROLLBACK" {
@@ -189,7 +206,7 @@ func TestHistoryWriterIsolation(t *testing.T) {
 						return nil
 					}
 				}
-				s.durable.hooks = h
+				s.identifiedHooks = h
 				row := sampleIdentifiedRow("4bf2a3b4-c5d6-4e7f-a608-a2b3c4d5e6f7", "A/1.flac", 1765800000000000001, 5)
 				if _, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{row}); !errors.Is(err, context.Canceled) {
 					t.Fatalf("after landed BEGIN cancel = %v, want context.Canceled", err)
@@ -202,74 +219,36 @@ func TestHistoryWriterIsolation(t *testing.T) {
 				if _, err := other.ExecContext(ctx, `UPDATE history_sync_state SET counter = counter + 1 WHERE id = 1`); err != nil {
 					t.Fatalf("other opener blocked after cancelled BEGIN: %v", err)
 				}
-				s.durable.hooks = nil
+				s.identifiedHooks = nil
 				if res, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{row}); err != nil || len(res) != 1 {
-					t.Fatalf("next dedicated tx after cancelled BEGIN = %+v, %v", res, err)
+					t.Fatalf("next write after cancelled BEGIN = %+v, %v", res, err)
 				}
 			})
 		}
 	})
 }
 
-// TestHistoryWriterLifetime pins lazy-open fencing against Close, draining of
-// both pools on success and error, and cross-process restore exclusion until
-// every dedicated connection closes.
+// TestHistoryWriterLifetime pins Close during and before identified writes:
+// no deadlock or leaked connection, lifetime lock held until the pinned
+// connection closes, and resend resolves an interrupted write cleanly.
 func TestHistoryWriterLifetime(t *testing.T) {
 	ctx := context.Background()
-	if runtime.GOOS != "linux" {
-		t.Skip("durable-success lifetime tests run on Linux only")
+	if !fsutil.SyncsParentDir {
+		t.Skip("durable-success lifetime tests require fsutil.SyncsParentDir")
 	}
 
-	t.Run("fence_lazy_open_after_close", func(t *testing.T) {
+	t.Run("after_close_returns_conn_done", func(t *testing.T) {
 		s := openTempStore(t)
 		if err := s.Close(); err != nil {
 			t.Fatal(err)
 		}
 		row := sampleIdentifiedRow("4bf2a3b4-c5d6-4e7f-a608-a2b3c4d5e6f7", "A/1.flac", 1765800000000000001, 5)
-		if _, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{row}); !errors.Is(err, sql.ErrConnDone) || s.durable.db != nil {
-			t.Fatalf("after Close: err=%v durableDB=%v", err, s.durable.db)
+		if _, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{row}); !errors.Is(err, sql.ErrConnDone) {
+			t.Fatalf("after Close: err=%v, want sql.ErrConnDone", err)
 		}
 	})
 
-	t.Run("closed_store_replaced_database_returns_conn_done", func(t *testing.T) {
-		dir := t.TempDir()
-		dbPath := filepath.Join(dir, "bridge.db")
-		repPath := filepath.Join(dir, "replacement.db")
-		openAndClose(t, repPath)
-
-		s, err := OpenStore(dbPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r1 := sampleIdentifiedRow("4bf2a3b4-c5d6-4e7f-a608-a2b3c4d5e6f8", "A/closed1.flac", 1765800000000000010, 5)
-		if res, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r1}); err != nil || len(res) != 1 {
-			t.Fatalf("seed write = %+v, %v", res, err)
-		}
-		if s.durable.dbStat == nil || s.durable.walStat == nil {
-			t.Fatalf("expected established identities before close: dbStat=%v walStat=%v", s.durable.dbStat, s.durable.walStat)
-		}
-		if err := s.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(repPath, dbPath); err != nil {
-			t.Fatal(err)
-		}
-		r2 := sampleIdentifiedRow("5ca3b4c5-d6e7-4f80-b719-b3c4d5e6f709", "A/closed2.flac", 1765800000000000011, 6)
-		if res, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r2}); !errors.Is(err, sql.ErrConnDone) || len(res) != 0 {
-			t.Fatalf("insert after close + replace = %+v, %v; want empty, sql.ErrConnDone", res, err)
-		}
-		if s.durable.latchedErr != nil {
-			t.Fatalf("closed store insert latched error: %v", s.durable.latchedErr)
-		}
-		if err := s.CheckpointDurableHistory(ctx); !errors.Is(err, sql.ErrConnDone) {
-			t.Fatalf("checkpoint after close + replace = %v; want sql.ErrConnDone", err)
-		}
-		if s.durable.latchedErr != nil {
-			t.Fatalf("closed store checkpoint latched error: %v", s.durable.latchedErr)
-		}
-	})
-
-	runParked := func(t *testing.T, wantErr bool, hook func(parked, release chan struct{}) *durableHistoryHooks) {
+	runParked := func(t *testing.T, wantErr bool, hook func(parked, release chan struct{}) *identifiedHistoryHooks) {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "bridge.db")
 		s, err := OpenStore(path)
@@ -280,14 +259,14 @@ func TestHistoryWriterLifetime(t *testing.T) {
 		var once sync.Once
 		unlock := func() { once.Do(func() { close(release) }) }
 		t.Cleanup(unlock)
-		s.durable.hooks = hook(parked, release)
+		s.identifiedHooks = hook(parked, release)
 		done := make(chan error, 1)
 		row := sampleIdentifiedRow("4bf2a3b4-c5d6-4e7f-a608-a2b3c4d5e6f7", "A/1.flac", 1765800000000000001, 5)
 		go func() { _, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{row}); done <- err }()
 		select {
 		case <-parked:
 		case <-time.After(10 * time.Second):
-			t.Fatal("durable call did not park")
+			t.Fatal("identified call did not park")
 		}
 		if err := s.Close(); err != nil {
 			t.Fatal(err)
@@ -304,18 +283,41 @@ func TestHistoryWriterLifetime(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("parked call never finished")
 		}
+		if st := s.db.Stats(); st.OpenConnections != 0 {
+			t.Fatalf("leaked connection after close: open=%d", st.OpenConnections)
+		}
 		waitForOtherProcessToHold(t, path)
+
+		// Reopen and verify an identical resend resolves cleanly to ordinary_only with 1 row.
+		s2, err := OpenStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s2.Close()
+		res, err := s2.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{row})
+		if err != nil || len(res) != 1 || res[0].Outcome != IdentifiedOutcomeOrdinaryOnly || res[0].Reason != IdentifiedReasonNotShared {
+			t.Fatalf("resend after close = %+v, %v", res, err)
+		}
+		if n, err := s2.HistoryEventCount(ctx); err != nil || n != 1 {
+			t.Fatalf("rows after resend = %d (err %v), want 1", n, err)
+		}
 	}
 
-	t.Run("park_lazy_open_across_close", func(t *testing.T) {
-		runParked(t, true, func(parked, release chan struct{}) *durableHistoryHooks {
-			return &durableHistoryHooks{beforeOpen: func() { close(parked); <-release }}
+	t.Run("park_after_pragma_across_close", func(t *testing.T) {
+		runParked(t, false, func(parked, release chan struct{}) *identifiedHistoryHooks {
+			return &identifiedHistoryHooks{onBoundary: func(name string) error {
+				if name == historyBoundaryAfterPragma {
+					close(parked)
+					<-release
+				}
+				return nil
+			}}
 		})
 	})
 	for _, failCommit := range []bool{false, true} {
 		t.Run(fmt.Sprintf("park_tx_across_close_fail=%v", failCommit), func(t *testing.T) {
-			runParked(t, failCommit, func(parked, release chan struct{}) *durableHistoryHooks {
-				return &durableHistoryHooks{onEnd: func(stmt string) error {
+			runParked(t, failCommit, func(parked, release chan struct{}) *identifiedHistoryHooks {
+				return &identifiedHistoryHooks{onEnd: func(stmt string) error {
 					if stmt == "COMMIT" {
 						close(parked)
 						<-release

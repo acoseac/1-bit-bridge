@@ -101,7 +101,7 @@ func TestStoreLockHelperProcess(t *testing.T) {
 		}
 		h.Release()
 	case "shared":
-		release, err := holdStoreShared(path)
+		release, _, err := holdStoreShared(path)
 		if err != nil {
 			fmt.Printf("refused %v\n", err)
 			os.Exit(0)

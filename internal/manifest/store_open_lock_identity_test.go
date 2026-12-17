@@ -25,7 +25,7 @@ func requireOneHoldAcrossSpellings(t *testing.T, first, second string) {
 			hold.Release()
 		}
 	}()
-	shared, err := holdStoreShared(second)
+	shared, _, err := holdStoreShared(second)
 	if err != nil {
 		t.Fatalf("an opener through another spelling of the lock file, under this process's exclusive hold = %v, want it counted on the hold", err)
 	}
@@ -74,7 +74,7 @@ func TestALockFileWhoseIdentityCannotBeReadHoldsNothing(t *testing.T) {
 		storeLockSeamMu.Unlock()
 	})
 	path := filepath.Join(t.TempDir(), "bridge.db")
-	if release, err := holdStoreShared(path); !errors.Is(err, ErrStoreLockUnavailable) {
+	if release, _, err := holdStoreShared(path); !errors.Is(err, ErrStoreLockUnavailable) {
 		if err == nil {
 			release()
 		}
@@ -158,7 +158,7 @@ func TestTwoSpellingsOfOneLockFileAreOneHold(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer hold.Release()
-		if release, err := holdStoreShared(second); err == nil {
+		if release, _, err := holdStoreShared(second); err == nil {
 			release()
 			t.Fatal("an opener whose lock file is a link to the held one was counted on the hold, want it refused as a link")
 		} else if !errors.Is(err, ErrStoreLockUnavailable) || !errors.Is(err, errStoreSymlink) {

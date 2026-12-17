@@ -31,7 +31,7 @@ func PendingMigrations(path string) (int, error) {
 		// No directory, no store and no restore under way: nothing to hold.
 		return len(migrations), nil
 	}
-	release, err := holdStoreShared(path)
+	release, _, err := holdStoreShared(path)
 	if err != nil {
 		return 0, err
 	}

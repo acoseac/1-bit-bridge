@@ -5,12 +5,12 @@ import (
 	"errors"
 	"math"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 )
 
@@ -20,13 +20,13 @@ import (
 // conflict warnings, trigger abort rollback, and COMMIT+ROLLBACK failure cleanup.
 func TestHistoryAtomicRetry(t *testing.T) {
 	ctx := context.Background()
-	if runtime.GOOS != "linux" {
+	if !fsutil.SyncsParentDir {
 		s := openTempStore(t)
 		row := sampleIdentifiedRow("4bf2a3b4-c5d6-4e7f-a608-a2b3c4d5e6f7", "A/1.flac", 1765800000000000001, 31.25)
 		if _, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{row}); !errors.Is(err, ErrDurableHistoryUnsupported) {
-			t.Fatalf("non-Linux = %v, want ErrDurableHistoryUnsupported", err)
+			t.Fatalf("no directory barrier = %v, want ErrDurableHistoryUnsupported", err)
 		}
-		t.Skip("durable-success identified retry tests run on Linux only")
+		t.Skip("durable-success identified retry tests require fsutil.SyncsParentDir")
 	}
 
 	s := openTempStore(t)
@@ -189,14 +189,14 @@ func TestHistoryAtomicRetry(t *testing.T) {
 		if n, _ := st.HistoryEventCount(ctx); n != 0 || evN != 0 {
 			t.Fatalf("partial leak: rows=%d ev=%d", n, evN)
 		}
-		st.durable.hooks = &durableHistoryHooks{onEnd: func(string) error { return errors.New("end failed") }}
+		st.identifiedHooks = &identifiedHistoryHooks{onEnd: func(string) error { return errors.New("end failed") }}
 		if _, err := st.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r1}); err == nil {
 			t.Fatal("forced COMMIT+ROLLBACK failure succeeded")
 		}
 		if n, _ := st.HistoryEventCount(ctx); n != 0 {
 			t.Fatalf("rows after failed commit = %d, want 0", n)
 		}
-		st.durable.hooks = nil
+		st.identifiedHooks = nil
 		if res, err := st.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r1}); err != nil || len(res) != 1 {
 			t.Fatalf("write after discarded conn = %+v, %v", res, err)
 		}
@@ -207,8 +207,8 @@ func TestHistoryAtomicRetry(t *testing.T) {
 // ordinary rows by started_at while keeping identified retry evidence.
 func TestHistoryEvidenceAfterPrune(t *testing.T) {
 	ctx := context.Background()
-	if runtime.GOOS != "linux" {
-		t.Skip("durable-success prune tests run on Linux only")
+	if !fsutil.SyncsParentDir {
+		t.Skip("durable-success prune tests require fsutil.SyncsParentDir")
 	}
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	s, err := OpenStoreWithClockForTest(filepath.Join(t.TempDir(), "bridge.db"), func() time.Time { return now })

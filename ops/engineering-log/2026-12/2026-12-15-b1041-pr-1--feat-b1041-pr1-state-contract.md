@@ -17,8 +17,7 @@ run: Go 1.27.5, go.mod's, its cached toolchain first on `PATH` with `GOTOOLCHAIN
 `TestNoSharedStateRouteIsRegisteredOrServed` (every reserved `/v1` route answers net/http's plain-text `404`),
 `TestTheConsoleRegistersNoLinkedRoute` (every `/api/linked/` route the console's catch-all `404`) and
 `TestTokenExpireExtendsClearsAndRefusesThroughTheRealStore` (`bridge token expire`'s extension, clear and unknown ID
-through the real store, its exits, stdout and stderr). All six passed with their functions unchanged; the list one reads
-gained the sender query form and its comment (`internal/api/shared_state_inactive_test.go`).
+through the real store, its exits, stdout and stderr). They pass unchanged at the head.
 
 ### The contract
 
@@ -70,9 +69,8 @@ handler, whose array the test failed to decode before it reached the status the 
 left out the quotes the test writes with `%q`.
 
 Two controls found what the guards did not see. A reserved route set inside a bold lead-in, but not at its start,
-passed `TestEveryDocumentedEndpointIsRouted` and failed `TestNoReservedRouteIsALiveContract`, the only two guards that
-command ran. A struct statewire declares with no row in the section's shapes failed only
-`TestTheSharedStateSectionGivesEveryShapesKeys`.
+passed every guard that existed and failed `TestNoReservedRouteIsALiveContract` alone. A struct statewire declares
+with no row in the section's shapes failed only `TestTheSharedStateSectionGivesEveryShapesKeys`.
 
 One control stayed green, as predicted, and that was a finding. The test's own copy of the upload's path rule, set
 back to a trim alone, passed: the identified golden's invalid path was spaces alone, which a trim refuses too, so no
@@ -206,19 +204,18 @@ net/http's plain `404`.
 failed for what it pins: the goldens' new keys unknown to the types, the models' rules unmet (the refusals' former
 instructions sending a withdrawn upload and a withdrawn choice again, no reserved route of the ordinary authority taking
 a query), and the section's rows and sentences absent; `f50fa7bc`'s test and the PATCH row's check failed against the
-section and the row as they were. One new test passed there, as it must:
-`TestEachNewCounterCarriesAnIntegerAFloatCannot` reads the goldens' raw values, which held their counters from the
-start, and four of the controls show it fails where a counter is one a float64 keeps. Twenty-nine negative controls ran
-against `262474d6`, each a mutation of one golden value, row, sentence, struct tag, route or model rule, with the exact
-set of top level tests predicted to fail and the words predicted in their failures (in twenty-nine of the thirty
-commands), a command that names its tests required to show each of them run, and each mutation undone and the tree
-checked clean and green after it. Every control failed exactly the set predicted, with the words predicted. Among them:
-each new counter moved to a value a float64 keeps; the operations model comparing no category generation, and answering
-a kept receipt only at the category's current generation; the confirmation model comparing the history category alone;
-the sender model showing choices bound at an earlier generation as current; the late outcome model binding a cursor to
-its device alone, which let the replacement bearer read on from the first sender's cursor; the sender's write route
-given the query; the sender's read registered with a live handler, its query form answered `200`; and each new field's
-tag set to `-`.
+section and the row as they were. One new test passed there, as it must: `TestEachNewCounterCarriesAnIntegerAFloatCannot`
+reads the goldens' raw values, which held their counters from the start, and four of the controls show it fails where a
+counter is one a float64 keeps. Twenty-nine negative controls ran against `262474d6`, each a mutation of one golden value, row,
+sentence, struct tag, route or model rule, with the exact set of top level tests predicted to fail and the words
+predicted in their failures (in twenty-nine of the thirty commands), a command that names its tests required to show
+each of them run, and each mutation undone and the tree checked clean and green after it. Every control failed exactly
+the set predicted, with the words predicted. Among them: each new counter moved to a value a float64 keeps; the
+operations model comparing no category generation, and answering a kept receipt only at the category's current
+generation; the confirmation model comparing the history category alone; the sender model showing choices bound at an
+earlier generation as current; the late outcome model binding a cursor to its device alone, which let the replacement
+bearer read on from the first sender's cursor; the sender's write route given the query; the sender's read registered
+with a live handler, its query form answered `200`; and each new field's tag set to `-`.
 
 **Decisions.** A sender's dispositions are read on the route it already holds, with no new route: its status read takes
 an optional `cursor` query whose empty value asks for the first page, a convention of that read alone, and with no query
@@ -320,12 +317,11 @@ nothing disclosed, reset or committed again while its outcome or publication is 
 committed `410` `state_reset`, which ends its pending path; a `409` `stale` binds the ID to its bytes and its
 `categoryGeneration` with no receipt, and its resend, like an unseen ID, is `410` `state_reset` where a generation it is
 checked by is not current, the binding as it was and nothing written; and an ID whose committed receipt has expired is
-neither unseen nor bound by a stale answer (expiry retains the intent binding, so different bytes conflict first), its
-origin adopting a fresh baseline and reconciling it by `operationId`. A receipt never goes back from `committed`, and
-publication adds no state or field to it. The `Operation` and `Receipt` comments in `linked.go` say the same.
-`operations.json` gains a favorite answered `409` `stale` before the pause; once the favorites are resumed, its resend
-with the base refreshed and the generation it carried, and the same with that generation alone changed to the resumed
-one, are each `410` `state_reset`, and other bytes under its ID conflict first.
+neither unseen nor bound, its origin adopting a fresh baseline and reconciling it by `operationId`. A receipt never goes
+back from `committed`, and publication adds no state or field to it. The `Operation` and `Receipt` comments in
+`linked.go` say the same. `operations.json` gains a favorite answered `409` `stale` before the pause; once the favorites
+are resumed, its resend with the base refreshed and the generation it carried, and the same with that generation alone
+changed to the resumed one, are each `410` `state_reset`, and other bytes under its ID conflict first.
 `TestAStaleBoundIDIsResetWhereEitherGenerationIsNotCurrent` runs each resend from the same state, its binding, the
 document, the changes feed and the outbox unchanged, and before the pause the resend reaches the ordinary rules while
 one carrying the resumed generation is reset. `TestPendingWorkWhoseGenerationIsGoneIsReconciledBeforeItIsReset`
@@ -480,15 +476,15 @@ exited 1 with `expire: token not found`. The bullet now gives `bridge token expi
 
 **What holds it.** Each new check ran first at `9bc550f9`, with the test files changed and PROTOCOL.md and the golden
 as they were there. `go test ./internal/api/statewire/ -run
-'^(TestASendersLateOutcomeReachesItsOwnReadAlone|TestTheStateHistoryGoldenIsItsTypes|TestASendersPageKeepsItsOrderAndItsEntriesTheirKind)$'
--count=1 -v` failed `TestASendersLateOutcomeReachesItsOwnReadAlone` alone, with `f68e0a2c-4b5d-4e6f-b071-8c9d0e1f2a3b is
-recorded published for {bearer:b device:d2}, and no acknowledged publication covers it`. `go test ./internal/api/ -run
+'^(TestASendersLateOutcomeReachesItsOwnReadAlone|TestTheStateHistoryGoldenIsItsTypes|TestASendersPageKeepsItsOrderAndItsEntriesTheirKind)$' -count=1 -v`
+failed `TestASendersLateOutcomeReachesItsOwnReadAlone` alone, with `f68e0a2c-4b5d-4e6f-b071-8c9d0e1f2a3b is recorded
+published for {bearer:b device:d2}, and no acknowledged publication covers it`. `go test ./internal/api/ -run
 '^(TestTheSectionStatesASendersOwnDispositionRead|TestTheSectionStatesAnOperationsCategoryGenerationAndItsReset)$'
 -count=1 -v` failed both: the first with `the dispositions paragraph does not say "The query's form is checked before
-any cursor is looked up: …"`, the second with `0 lines are the row "|    409 | …the bridge has bound; nothing
-changes (reserved; no route sends it) |", want one`. The check that every step runs could not fail at `9bc550f9`, where
-each step's name was a case's; there, with the case renamed in the golden and the old step kept, the first command
-failed `TestASendersLateOutcomeReachesItsOwnReadAlone` with `the step before "the second sender reads on to its event's
+any cursor is looked up: …"`, the second with `0 lines are the row "|    409 | …the bridge has bound; nothing changes
+(reserved; no route sends it) |", want one`. The check that every step runs could not fail at `9bc550f9`, where each
+step's name was a case's; there, with the case renamed in the golden and the old step kept, the first command failed
+`TestASendersLateOutcomeReachesItsOwnReadAlone` with `the step before "the second sender reads on to its event's
 publication" never ran: history-state.json has no case of that name`.
 
 Five negative controls ran against `270008b0`, one at a time, each with the exact set of top level tests predicted to
@@ -506,9 +502,9 @@ tests. Each failed exactly as predicted:
   event's publication" never ran: history-state.json has no case of that name`;
 - the dispositions paragraph without the new sentence: `TestTheSectionStatesASendersOwnDispositionRead` alone, with `the
   dispositions paragraph does not say "The query's form is checked before any cursor is looked up: …"`;
-- the conflict row as at `9bc550f9`: `TestTheSectionStatesAnOperationsCategoryGenerationAndItsReset` alone, with
-  `0 lines are the row "|    409 | …the bridge has bound; nothing changes (reserved; no route sends it) |", want one`,
-  the error-table guards green.
+- the conflict row as at `9bc550f9`: `TestTheSectionStatesAnOperationsCategoryGenerationAndItsReset` alone, with `0
+  lines are the row "|    409 | …the bridge has bound; nothing changes (reserved; no route sends it) |", want one`, the
+  error-table guards green.
 
 **Budget.** Since `9bc550f9`, by additions and deletions, comments included: non-test Go none; PROTOCOL.md 6, three
 lines replaced (the dispositions paragraph, the conflict row and the expire example), inside its cap of 8; tests 52
