@@ -113,17 +113,74 @@ func requireErr(t *testing.T, label string, rr *httptest.ResponseRecorder, wantS
 }
 
 func TestIdentifiedPOST(t *testing.T) {
-	token, dt, srv, mstore := newHistoryTestServer(t)
+	token, dt, srv, _ := newHistoryTestServer(t)
 	ctx := context.Background()
 	validEv := `{"events":[{"historyEventId":"4bf2a3b4-c5d6-4e7f-a608-a2b3c4d5e6f7","sourceIncarnation":"90e7f809-1a2b-43c4-bb5d-f708192a3b4c","producerBinding":"a1f8091a-2b3c-44d5-8c6e-08192a3b4c5d","path":"A/1.flac","startedAt":1765800000000000001,"durationUsed":12.5}]}`
 
-	// Live mux stays unregistered: full valid fixture returns 404 page not found, 0 rows.
-	resp := doReq(t, srv, http.MethodPost, "/v1/history/identified-batch", token, dt, validEv)
-	if body := readBodyString(t, resp); resp.StatusCode != http.StatusNotFound || body != "404 page not found\n" {
-		t.Fatalf("live mux = %d %q", resp.StatusCode, body)
+	// Live mux stays unregistered: full valid fixture on a known DB path gets
+	// plain 404, matches no registered route, and writes zero ordinary rows,
+	// zero identified evidence rows, and zero history_sync_state counter bump
+	// (verified after closing the Store so no extra descriptor touches a live DB).
+	liveDir := t.TempDir()
+	liveDB := filepath.Join(liveDir, "bridge.db")
+	liveCfg := &config.Config{LibraryRoots: []string{t.TempDir()}, ListenAddress: ":7788", LibraryName: "T"}
+	liveAuth, err := auth.OpenStore(filepath.Join(liveDir, "tokens.json"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if n, err := mstore.HistoryEventCount(ctx); err != nil || n != 0 {
-		t.Fatalf("live mux wrote %d rows (%v)", n, err)
+	liveTok, _, err := liveAuth.Mint("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedStore, err := manifest.OpenStore(liveDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := seedStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ordBefore, evBefore, cntBefore := readClosedHistoryStateCounts(t, liveDB)
+	if ordBefore != 0 || evBefore != 0 || cntBefore != 0 {
+		t.Fatalf("live mux initial closed-db state = (%d,%d,%d), want (0,0,0)", ordBefore, evBefore, cntBefore)
+	}
+	liveStore, err := manifest.OpenStore(liveDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveClosed := false
+	t.Cleanup(func() {
+		if !liveClosed {
+			_ = liveStore.Close()
+		}
+	})
+	liveSrv := New(liveCfg, liveAuth, nil, "fp").WithDeviceRegistrar(liveStore).WithHistoryStore(liveStore)
+	for _, rt := range liveSrv.routeRegistry() {
+		path := rt.pattern
+		if _, p, ok := strings.Cut(rt.pattern, " "); ok {
+			path = p
+		}
+		if path == "/v1/history/identified-batch" {
+			t.Errorf("live mux unexpectedly registered %q", rt.pattern)
+		}
+	}
+	resp := doReq(t, liveSrv, http.MethodPost, "/v1/history/identified-batch", liveTok, dt, validEv)
+	if body := readBodyString(t, resp); resp.StatusCode != http.StatusNotFound || body != muxNotFoundBody {
+		t.Errorf("live mux = %d %q, want 404 %q", resp.StatusCode, body, muxNotFoundBody)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "text/plain; charset=utf-8" {
+		t.Errorf("live mux Content-Type = %q, want text/plain; charset=utf-8", ct)
+	}
+	if n, err := liveStore.HistoryEventCount(ctx); err != nil || n != 0 {
+		t.Errorf("live mux wrote %d ordinary rows (%v)", n, err)
+	}
+	if err := liveStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+	liveClosed = true
+	ordAfter, evAfter, cntAfter := readClosedHistoryStateCounts(t, liveDB)
+	if ordAfter != ordBefore || evAfter != evBefore || cntAfter != cntBefore {
+		t.Errorf("live mux closed-db state changed: before=(%d,%d,%d) after=(%d,%d,%d)",
+			ordBefore, evBefore, cntBefore, ordAfter, evAfter, cntAfter)
 	}
 
 	fs := &fakeIdentifiedStore{}

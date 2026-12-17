@@ -2,11 +2,18 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/acoseac/1-bit-bridge/internal/auth"
+	"github.com/acoseac/1-bit-bridge/internal/config"
+	"github.com/acoseac/1-bit-bridge/internal/dsn"
+	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
 
 // sharedStateReservedRoutes lists, as literals, every route the shared
@@ -110,26 +117,100 @@ func TestTheLegacyHistoryUploadAndFeedKeepTheirBytes(t *testing.T) {
 	}
 }
 
+// readClosedHistoryStateCounts reads ordinary history rows, identified evidence
+// rows, and the singleton history_sync_state counter after the Store is closed,
+// avoiding any extra SQLite descriptor on a live database.
+func readClosedHistoryStateCounts(t *testing.T, dbPath string) (ordinaryRows, identifiedRows, syncCounter int64) {
+	t.Helper()
+	raw, err := sql.Open("sqlite", dsn.File(dbPath, "mode=ro&_pragma=busy_timeout(5000)"))
+	if err != nil {
+		t.Fatalf("open closed db %s: %v", dbPath, err)
+	}
+	defer raw.Close()
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM playback_history`).Scan(&ordinaryRows); err != nil {
+		t.Fatalf("count playback_history: %v", err)
+	}
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM playback_history_identified`).Scan(&identifiedRows); err != nil {
+		t.Fatalf("count playback_history_identified: %v", err)
+	}
+	if err := raw.QueryRow(`SELECT counter FROM history_sync_state WHERE id = 1`).Scan(&syncCounter); err != nil {
+		t.Fatalf("read history_sync_state.counter: %v", err)
+	}
+	return ordinaryRows, identifiedRows, syncCounter
+}
+
 // TestAnIdentifiedHistoryUploadIsNotRouted: the identified history upload
 // is reserved and not served, so an authenticated, device-attributed POST
-// of the identified shape gets the mux's own 404 and writes no row.
+// of a fully valid identified batch gets the mux's own 404, matches no
+// registered route, and leaves ordinary rows, identified evidence rows, and
+// history_sync_state.counter unchanged (verified on the closed database with
+// no extra descriptor on the live store).
 func TestAnIdentifiedHistoryUploadIsNotRouted(t *testing.T) {
-	token, dt, srv, store := newHistoryTestServer(t)
-	body := `{"events":[{"historyEventId":"0f8fad5b-d9cb-469f-a165-70867728950e","path":"A/1.flac","startedAt":1765432100123456001,"durationUsed":1.5}]}`
-	resp := doReq(t, srv, http.MethodPost, "/v1/history/identified-batch", token, dt, body)
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "bridge.db")
+	cfg := &config.Config{LibraryRoots: []string{t.TempDir()}, ListenAddress: ":7788", LibraryName: "T"}
+	authStore, err := auth.OpenStore(filepath.Join(dir, "tokens.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := authStore.Mint("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	initStore, err := manifest.OpenStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := initStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ordBefore, evBefore, cntBefore := readClosedHistoryStateCounts(t, dbPath)
+	if ordBefore != 0 || evBefore != 0 || cntBefore != 0 {
+		t.Fatalf("initial closed-db state = (ordinary=%d, evidence=%d, counter=%d), want (0, 0, 0)", ordBefore, evBefore, cntBefore)
+	}
+
+	store, err := manifest.OpenStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			_ = store.Close()
+		}
+	})
+	srv := New(cfg, authStore, nil, "fp").WithDeviceRegistrar(store).WithHistoryStore(store)
+	for _, rt := range srv.routeRegistry() {
+		path := rt.pattern
+		if _, p, ok := strings.Cut(rt.pattern, " "); ok {
+			path = p
+		}
+		if path == "/v1/history/identified-batch" {
+			t.Errorf("route %q is registered on the live server", rt.pattern)
+		}
+	}
+
+	body := `{"events":[{"historyEventId":"0f8fad5b-d9cb-469f-a165-70867728950e","sourceIncarnation":"90e7f809-1a2b-43c4-bb5d-f708192a3b4c","producerBinding":"a1f8091a-2b3c-44d5-8c6e-08192a3b4c5d","path":"A/1.flac","startedAt":1765432100123456001,"durationUsed":1.5}]}`
+	resp := doReq(t, srv, http.MethodPost, "/v1/history/identified-batch", token, "deadbeef", body)
 	got := readBodyString(t, resp)
 	if resp.StatusCode != http.StatusNotFound || got != muxNotFoundBody {
-		t.Fatalf("identified upload = %d %q, want the mux's 404 %q", resp.StatusCode, got, muxNotFoundBody)
+		t.Errorf("identified upload = %d %q, want the mux's 404 %q", resp.StatusCode, got, muxNotFoundBody)
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != "text/plain; charset=utf-8" {
 		t.Errorf("identified upload Content-Type = %q, want the mux's text/plain", ct)
 	}
-	n, err := store.HistoryEventCount(context.Background())
-	if err != nil {
+	if n, err := store.HistoryEventCount(context.Background()); err != nil || n != 0 {
+		t.Errorf("the unrouted identified upload left %d live history rows (err %v), want 0", n, err)
+	}
+	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if n != 0 {
-		t.Fatalf("the unrouted identified upload left %d history rows, want 0", n)
+	closed = true
+
+	ordAfter, evAfter, cntAfter := readClosedHistoryStateCounts(t, dbPath)
+	if ordAfter != ordBefore || evAfter != evBefore || cntAfter != cntBefore {
+		t.Errorf("closed-db state changed across unrouted POST: before=(%d,%d,%d) after=(%d,%d,%d)",
+			ordBefore, evBefore, cntBefore, ordAfter, evAfter, cntAfter)
 	}
 }
 
