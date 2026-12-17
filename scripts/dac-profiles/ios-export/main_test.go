@@ -616,9 +616,20 @@ var additions = declared{
 		// DSD512, never attempted, its carrier refused in the PCM sweep, 768 kHz
 		// negotiated; 768 kHz at 32 bits, the maker's figures too; no volume
 		// control of its own, the iOS slider changing its level, so host-synced;
-		// every time null; and the maker's DSD512, which names no transport.
+		// in that first run every time null; and the maker's DSD512, which
+		// names no transport. A second submission (B1460), of 2026-12-17 (app
+		// 2.3 (18), iOS 27.3, another unit, the same 31-byte port name on
+		// Headphones), heard DSD64, DSD128 and DSD256 again and made no DSD512
+		// attempt; it clicked entering PCM 44.1 kHz from DSD64 at 150 ms and
+		// was clean at 250 ms, and was clean from PCM 44.1 to 96 kHz at 150 ms:
+		// the two share one wait, so PCM entry takes the longer, 250 ms, above
+		// its 150 ms fallback. Its DSD settle was clean at 400 ms, its default,
+		// and clicked at 150, 250, 700 and 1000 ms, so it stays null. Its DSD
+		// attempts ran at iOS volume 0.95 and 0.90000004, none below 0.9, so
+		// its volume draft was unknown and the first run's host-synced stands.
 		ID: "questyle.m12i", Name: "Questyle M12i", Maker: "Questyle", LegacyPatterns: []string{"M12i"},
 		LegacyCeiling: "dsd256", PCM: dacprofile.IOSPCM{MaxRateHz: 768000, BitDepth: 32}, VolumeTopology: "hostSyncedDACGain",
+		Timing:   dacprofile.IOSTiming{PCMEntryResyncMs: ptr(250)},
 		NameKeys: nameKeys{PortNames: []string{"M12i Mobile Headphone Amplifier"}, Tokens: []string{"M12i"}, ExcludedTokens: []string{}, Scope: "model"},
 		Evidence: evidence{
 			Heard: []heard{

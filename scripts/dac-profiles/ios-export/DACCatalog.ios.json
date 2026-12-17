@@ -1719,7 +1719,7 @@
       "timing": {
         "ioBufferMs": null,
         "dsdResyncMs": null,
-        "pcmEntryResyncMs": null,
+        "pcmEntryResyncMs": 250,
         "coldStartExtraMs": null,
         "transitionCushionMs": null
       },
