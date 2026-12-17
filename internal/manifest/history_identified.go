@@ -44,6 +44,8 @@ type durableHistoryState struct {
 	pending         int
 	closed          bool
 	dbStat, walStat os.FileInfo
+	synced, walNew  bool
+	latchedErr      error
 	hooks           *durableHistoryHooks
 }
 type durableHistoryHooks struct {
@@ -152,7 +154,7 @@ func (s *Store) checkoutDurableConn(ctx context.Context) (*sql.Conn, error) {
 		fn(conn)
 	}
 	var mode string
-	var syncMode, autoCP int
+	var syncMode, autoCP, marked int
 	var verr error
 	q := func(p string, dst any) error { return conn.QueryRowContext(ctx, p).Scan(dst) }
 	switch {
@@ -162,6 +164,14 @@ func (s *Store) checkoutDurableConn(ctx context.Context) (*sql.Conn, error) {
 		verr = fmt.Errorf("durable history writer synchronous=%d, want 2", syncMode)
 	case q(`PRAGMA wal_autocheckpoint`, &autoCP) != nil || autoCP != 0:
 		verr = fmt.Errorf("durable history writer wal_autocheckpoint=%d, want 0", autoCP)
+	case q(`SELECT COUNT(*) FROM sqlite_temp_master WHERE type='table' AND name='_bridge_durable_writer_conn'`, &marked) != nil:
+		verr = errors.New("durable history writer connection marker failed")
+	case marked == 0:
+		if _, err := conn.ExecContext(ctx, `CREATE TEMP TABLE _bridge_durable_writer_conn (id INTEGER)`); err != nil {
+			verr = errors.New("durable history writer connection marker failed")
+		} else {
+			s.durable.walNew, s.durable.synced = true, false
+		}
 	}
 	if verr != nil {
 		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
@@ -172,21 +182,37 @@ func (s *Store) checkoutDurableConn(ctx context.Context) (*sql.Conn, error) {
 }
 
 func (s *Store) ensureDurableParentSynced(requireWAL bool) error {
+	if s.durable.latchedErr != nil {
+		return s.durable.latchedErr
+	}
 	dbInfo, err := os.Lstat(s.path)
 	if err != nil {
 		return errors.New("durable history database stat failed")
 	}
 	walInfo, walErr := os.Lstat(s.path + "-wal")
-	if walErr != nil {
-		if !os.IsNotExist(walErr) {
-			return errors.New("durable history recovery file stat failed")
-		}
-		if requireWAL {
-			return errors.New("durable history recovery file missing")
-		}
+	if walErr != nil && !os.IsNotExist(walErr) {
+		return errors.New("durable history recovery file stat failed")
 	}
-	if s.durable.dbStat != nil && os.SameFile(s.durable.dbStat, dbInfo) &&
-		(walErr != nil || (s.durable.walStat != nil && os.SameFile(s.durable.walStat, walInfo))) {
+	latch := func(msg string) error { s.durable.latchedErr = errors.New(msg); return s.durable.latchedErr }
+	if s.durable.dbStat != nil && !os.SameFile(s.durable.dbStat, dbInfo) {
+		return latch("durable history database file replaced")
+	}
+	if walErr == nil && !s.durable.walNew && s.durable.walStat != nil && !os.SameFile(s.durable.walStat, walInfo) {
+		return latch("durable history recovery file replaced")
+	}
+	if walErr != nil && requireWAL {
+		return latch("durable history recovery file missing")
+	}
+	if s.durable.walNew {
+		s.durable.walStat, s.durable.walNew = nil, false
+	}
+	if s.durable.dbStat == nil {
+		s.durable.dbStat, s.durable.synced = dbInfo, false
+	}
+	if walErr == nil && s.durable.walStat == nil {
+		s.durable.walStat, s.durable.synced = walInfo, false
+	}
+	if s.durable.synced {
 		return nil
 	}
 	syncFn := fsutil.SyncParentDir
@@ -196,10 +222,7 @@ func (s *Store) ensureDurableParentSynced(requireWAL bool) error {
 	if syncFn(s.path) != nil {
 		return errors.New("durable history parent directory sync failed")
 	}
-	s.durable.dbStat, s.durable.walStat = dbInfo, nil
-	if walErr == nil {
-		s.durable.walStat = walInfo
-	}
+	s.durable.synced = true
 	return nil
 }
 
@@ -240,8 +263,8 @@ func (s *Store) InsertIdentifiedHistoryBatch(ctx context.Context, events []Ident
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := os.Lstat(s.path + "-wal"); os.IsNotExist(err) {
-		s.durable.walStat = nil
+	if s.durable.latchedErr != nil {
+		return nil, s.durable.latchedErr
 	}
 	conn, err := s.checkoutDurableConn(ctx)
 	if err != nil {
@@ -319,6 +342,9 @@ func (s *Store) CheckpointDurableHistory(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.durable.latchedErr != nil {
+		return s.durable.latchedErr
+	}
 	conn, err := s.checkoutDurableConn(ctx)
 	if err != nil {
 		return sanitizeDurableErr("durable history checkpoint connect failed", err)

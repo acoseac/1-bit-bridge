@@ -298,7 +298,7 @@ func TestHistoryCommitBarrier(t *testing.T) {
 		},
 	}
 
-	// 1. Parent-dir barrier failure fails without payload leak or caching.
+	// 1. Parent-dir barrier failure fails without payload leak; identities are recorded but parent stays unsynced.
 	failParentSync = errors.New("dir sync EIO")
 	r1 := sampleIdentifiedRow("4bf2a3b4-c5d6-4e7f-a608-a2b3c4d5e6f7", "Barrier/01.flac", 1765800000000000001, 20.5)
 	if _, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r1}); err == nil {
@@ -579,6 +579,452 @@ func TestHistoryCheckpointAllowsMissingRecoveryFile(t *testing.T) {
 	if err := s.CheckpointDurableHistory(ctx); err != nil {
 		t.Fatalf("CheckpointDurableHistory with missing recovery file: %v", err)
 	}
+}
+
+func openDurableIdentityFixture(t *testing.T) (s *Store, dbPath string, parentSyncs, afterCommits *int) {
+	t.Helper()
+	dbPath = filepath.Join(t.TempDir(), "bridge.db")
+	var err error
+	s, err = OpenStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	var syncs, commits int
+	parentSyncs, afterCommits = &syncs, &commits
+	s.durable.hooks = &durableHistoryHooks{
+		syncParentDir: func(string) error { syncs++; return nil },
+		afterCommit:   func() { commits++ },
+	}
+	return s, dbPath, parentSyncs, afterCommits
+}
+
+func seedCachedDurableWrite(t *testing.T, s *Store, parentSyncs, afterCommits *int, id, path string, ts int64) (os.FileInfo, os.FileInfo) {
+	t.Helper()
+	row := sampleIdentifiedRow(id, path, ts, 12)
+	if res, err := s.InsertIdentifiedHistoryBatch(context.Background(), []IdentifiedHistoryRow{row}); err != nil || len(res) != 1 {
+		t.Fatalf("seed write = %+v, %v; want 1 result, nil", res, err)
+	}
+	if *parentSyncs != 1 || *afterCommits != 1 {
+		t.Fatalf("after seed write: parentSyncs=%d afterCommits=%d, want 1/1", *parentSyncs, *afterCommits)
+	}
+	if s.durable.dbStat == nil || s.durable.walStat == nil {
+		t.Fatalf("expected non-nil cached identities: dbStat=%v walStat=%v", s.durable.dbStat, s.durable.walStat)
+	}
+	return s.durable.dbStat, s.durable.walStat
+}
+
+func discardDurableConn(t *testing.T, s *Store) {
+	t.Helper()
+	conn, err := s.durable.db.Conn(context.Background())
+	if err != nil {
+		t.Fatalf("checkout conn to discard: %v", err)
+	}
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	_ = conn.Close()
+}
+
+func replaceFileBytes(dst string, data []byte) error {
+	tmp := dst + ".replacement"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
+
+func replaceFileWithCopy(dst string) error {
+	data, err := os.ReadFile(dst)
+	if err != nil {
+		return err
+	}
+	return replaceFileBytes(dst, data)
+}
+
+func createEmptyExclusive(path string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+func assertCachedStatsUnchanged(t *testing.T, label string, s *Store, dbSnap, walSnap os.FileInfo) {
+	t.Helper()
+	if s.durable.dbStat != dbSnap || !os.SameFile(s.durable.dbStat, dbSnap) {
+		t.Fatalf("%s: dbStat changed: got %v, want %v", label, s.durable.dbStat, dbSnap)
+	}
+	if s.durable.walStat != walSnap || !os.SameFile(s.durable.walStat, walSnap) {
+		t.Fatalf("%s: walStat changed: got %v, want %v", label, s.durable.walStat, walSnap)
+	}
+}
+
+// TestHistoryFileIdentityRefused pins that replaced or recreated recovery files
+// and replaced database files refuse durable writes and checkpoints without
+// syncing, updating cached identities, or acknowledging, and latch the refusal
+// across subsequent calls and writer-connection replacement until reopen.
+func TestHistoryFileIdentityRefused(t *testing.T) {
+	const (
+		wantWalReplaced = "durable history recovery file replaced"
+		wantDBReplaced  = "durable history database file replaced"
+		wantSyncFailed  = "durable history parent directory sync failed"
+	)
+	ctx := context.Background()
+
+	t.Run("replaced", func(t *testing.T) {
+		s, dbPath, parentSyncs, afterCommits := openDurableIdentityFixture(t)
+		dbSnap, walSnap := seedCachedDurableWrite(t, s, parentSyncs, afterCommits,
+			"c1010101-1111-4111-8111-000000000001", "Ident/a1.flac", 1765800000000000101)
+
+		var replaced bool
+		var repErr error
+		s.durable.hooks.afterBegin = func() error {
+			if replaced {
+				return nil
+			}
+			replaced = true
+			repErr = replaceFileBytes(dbPath+"-wal", []byte("replacement-wal"))
+			return repErr
+		}
+		r2 := sampleIdentifiedRow("c1010101-1111-4111-8111-000000000002", "Ident/a2.flac", 1765800000000000102, 13)
+		res2, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r2})
+		if !replaced || repErr != nil {
+			t.Fatalf("afterBegin replace -wal: replaced=%v err=%v", replaced, repErr)
+		}
+		if err == nil || err.Error() != wantWalReplaced || len(res2) != 0 {
+			t.Fatalf("write with replaced recovery file = %+v, %v; want empty, %q", res2, err, wantWalReplaced)
+		}
+		if *parentSyncs != 1 || *afterCommits != 1 {
+			t.Fatalf("after refused write: parentSyncs=%d afterCommits=%d, want 1/1", *parentSyncs, *afterCommits)
+		}
+		assertCachedStatsUnchanged(t, "replaced", s, dbSnap, walSnap)
+
+		res3, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r2})
+		if err == nil || err.Error() != wantWalReplaced || len(res3) != 0 {
+			t.Fatalf("resend after replaced recovery file = %+v, %v; want empty, %q", res3, err, wantWalReplaced)
+		}
+		if *parentSyncs != 1 || *afterCommits != 1 {
+			t.Fatalf("after refused resend: parentSyncs=%d afterCommits=%d, want 1/1", *parentSyncs, *afterCommits)
+		}
+		assertCachedStatsUnchanged(t, "replaced resend", s, dbSnap, walSnap)
+	})
+
+	t.Run("recreated_after_checkout", func(t *testing.T) {
+		s, dbPath, parentSyncs, afterCommits := openDurableIdentityFixture(t)
+		dbSnap, walSnap := seedCachedDurableWrite(t, s, parentSyncs, afterCommits,
+			"c1010101-1111-4111-8111-000000000011", "Ident/b1.flac", 1765800000000000111)
+		if err := os.Remove(dbPath + "-wal"); err != nil {
+			t.Fatalf("remove -wal: %v", err)
+		}
+		var created bool
+		var createErr error
+		s.durable.hooks.afterBegin = func() error {
+			if created {
+				return nil
+			}
+			created = true
+			createErr = createEmptyExclusive(dbPath + "-wal")
+			return createErr
+		}
+		r2 := sampleIdentifiedRow("c1010101-1111-4111-8111-000000000012", "Ident/b2.flac", 1765800000000000112, 13)
+		res2, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r2})
+		if !created || createErr != nil {
+			t.Fatalf("afterBegin create -wal: created=%v err=%v", created, createErr)
+		}
+		if err == nil || err.Error() != wantWalReplaced || len(res2) != 0 {
+			t.Fatalf("write with recovery file recreated after checkout = %+v, %v; want empty, %q", res2, err, wantWalReplaced)
+		}
+		if *parentSyncs != 1 || *afterCommits != 1 {
+			t.Fatalf("after refused write: parentSyncs=%d afterCommits=%d, want 1/1", *parentSyncs, *afterCommits)
+		}
+		assertCachedStatsUnchanged(t, "recreated_after_checkout", s, dbSnap, walSnap)
+	})
+
+	t.Run("recreated_after_checkpoint", func(t *testing.T) {
+		s, dbPath, parentSyncs, afterCommits := openDurableIdentityFixture(t)
+		dbSnap, walSnap := seedCachedDurableWrite(t, s, parentSyncs, afterCommits,
+			"c1010101-1111-4111-8111-000000000021", "Ident/c1.flac", 1765800000000000121)
+		if err := os.Remove(dbPath + "-wal"); err != nil {
+			t.Fatalf("remove -wal: %v", err)
+		}
+		if err := s.CheckpointDurableHistory(ctx); err != nil {
+			t.Fatalf("CheckpointDurableHistory with missing recovery file: %v", err)
+		}
+		if s.durable.dbStat != dbSnap || !os.SameFile(s.durable.dbStat, dbSnap) {
+			t.Errorf("after checkpoint: dbStat changed: got %v, want %v", s.durable.dbStat, dbSnap)
+		}
+		if s.durable.walStat != walSnap || !os.SameFile(s.durable.walStat, walSnap) {
+			t.Errorf("after checkpoint: walStat changed: got %v, want %v", s.durable.walStat, walSnap)
+		}
+		if err := createEmptyExclusive(dbPath + "-wal"); err != nil {
+			t.Fatalf("create empty -wal: %v", err)
+		}
+		r2 := sampleIdentifiedRow("c1010101-1111-4111-8111-000000000022", "Ident/c2.flac", 1765800000000000122, 13)
+		res2, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r2})
+		if err == nil || err.Error() != wantWalReplaced || len(res2) != 0 {
+			t.Fatalf("write with recovery file recreated after checkpoint = %+v, %v; want empty, %q", res2, err, wantWalReplaced)
+		}
+		if *parentSyncs != 1 || *afterCommits != 1 {
+			t.Fatalf("after refused write: parentSyncs=%d afterCommits=%d, want 1/1", *parentSyncs, *afterCommits)
+		}
+		assertCachedStatsUnchanged(t, "recreated_after_checkpoint", s, dbSnap, walSnap)
+	})
+
+	t.Run("database_replaced", func(t *testing.T) {
+		s, dbPath, parentSyncs, afterCommits := openDurableIdentityFixture(t)
+		dbSnap, walSnap := seedCachedDurableWrite(t, s, parentSyncs, afterCommits,
+			"c1010101-1111-4111-8111-000000000031", "Ident/d1.flac", 1765800000000000131)
+		var replaced bool
+		var repErr error
+		s.durable.hooks.afterBegin = func() error {
+			if replaced {
+				return nil
+			}
+			replaced = true
+			repErr = replaceFileWithCopy(dbPath)
+			return repErr
+		}
+		r2 := sampleIdentifiedRow("c1010101-1111-4111-8111-000000000032", "Ident/d2.flac", 1765800000000000132, 13)
+		res2, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r2})
+		if !replaced || repErr != nil {
+			t.Fatalf("afterBegin replace db: replaced=%v err=%v", replaced, repErr)
+		}
+		if err == nil || err.Error() != wantDBReplaced || len(res2) != 0 {
+			t.Fatalf("write with replaced database file = %+v, %v; want empty, %q", res2, err, wantDBReplaced)
+		}
+		if *parentSyncs != 1 || *afterCommits != 1 {
+			t.Fatalf("after refused write: parentSyncs=%d afterCommits=%d, want 1/1", *parentSyncs, *afterCommits)
+		}
+		assertCachedStatsUnchanged(t, "database_replaced", s, dbSnap, walSnap)
+	})
+
+	t.Run("checkpoint_recovery_file_replaced", func(t *testing.T) {
+		s, dbPath, parentSyncs, afterCommits := openDurableIdentityFixture(t)
+		dbSnap, walSnap := seedCachedDurableWrite(t, s, parentSyncs, afterCommits,
+			"c1010101-1111-4111-8111-000000000041", "Ident/e1.flac", 1765800000000000141)
+		if err := replaceFileBytes(dbPath+"-wal", []byte("replacement-wal")); err != nil {
+			t.Fatalf("replace -wal: %v", err)
+		}
+		if err := s.CheckpointDurableHistory(ctx); err == nil || err.Error() != wantWalReplaced {
+			t.Fatalf("checkpoint with replaced recovery file = %v; want %q", err, wantWalReplaced)
+		}
+		if *parentSyncs != 1 || *afterCommits != 1 {
+			t.Fatalf("after refused checkpoint: parentSyncs=%d afterCommits=%d, want 1/1", *parentSyncs, *afterCommits)
+		}
+		assertCachedStatsUnchanged(t, "checkpoint_recovery_file_replaced", s, dbSnap, walSnap)
+	})
+
+	t.Run("checkpoint_database_replaced", func(t *testing.T) {
+		s, dbPath, parentSyncs, afterCommits := openDurableIdentityFixture(t)
+		dbSnap, walSnap := seedCachedDurableWrite(t, s, parentSyncs, afterCommits,
+			"c1010101-1111-4111-8111-000000000051", "Ident/f1.flac", 1765800000000000151)
+		if err := replaceFileWithCopy(dbPath); err != nil {
+			t.Fatalf("replace db: %v", err)
+		}
+		if err := s.CheckpointDurableHistory(ctx); err == nil || err.Error() != wantDBReplaced {
+			t.Fatalf("checkpoint with replaced database file = %v; want %q", err, wantDBReplaced)
+		}
+		if *parentSyncs != 1 || *afterCommits != 1 {
+			t.Fatalf("after refused checkpoint: parentSyncs=%d afterCommits=%d, want 1/1", *parentSyncs, *afterCommits)
+		}
+		assertCachedStatsUnchanged(t, "checkpoint_database_replaced", s, dbSnap, walSnap)
+	})
+
+	t.Run("latched_after_refusal", func(t *testing.T) {
+		s, dbPath, parentSyncs, afterCommits := openDurableIdentityFixture(t)
+		r1ID := "c1010101-1111-4111-8111-000000000061"
+		dbSnap, walSnap := seedCachedDurableWrite(t, s, parentSyncs, afterCommits, r1ID, "Ident/g1.flac", 1765800000000000161)
+		origLink := dbPath + "-wal.orig"
+		if err := os.Link(dbPath+"-wal", origLink); err != nil {
+			t.Fatalf("hard link -wal: %v", err)
+		}
+		var replaced bool
+		var repErr error
+		s.durable.hooks.afterBegin = func() error {
+			if replaced {
+				return nil
+			}
+			replaced = true
+			repErr = replaceFileBytes(dbPath+"-wal", []byte("replacement-wal"))
+			return repErr
+		}
+		r2 := sampleIdentifiedRow("c1010101-1111-4111-8111-000000000062", "Ident/g2.flac", 1765800000000000162, 13)
+		res2, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r2})
+		if !replaced || repErr != nil {
+			t.Fatalf("afterBegin replace -wal: replaced=%v err=%v", replaced, repErr)
+		}
+		if err == nil || err.Error() != wantWalReplaced || len(res2) != 0 {
+			t.Fatalf("first replaced write = %+v, %v; want empty, %q", res2, err, wantWalReplaced)
+		}
+		if *parentSyncs != 1 || *afterCommits != 1 {
+			t.Fatalf("after first refusal: parentSyncs=%d afterCommits=%d, want 1/1", *parentSyncs, *afterCommits)
+		}
+		assertCachedStatsUnchanged(t, "latched first", s, dbSnap, walSnap)
+
+		if err := os.Rename(origLink, dbPath+"-wal"); err != nil {
+			t.Fatalf("restore original -wal link: %v", err)
+		}
+		if cur, err := os.Lstat(dbPath + "-wal"); err != nil || !os.SameFile(walSnap, cur) {
+			t.Fatalf("restored -wal mismatch: err=%v same=%v", err, err == nil && os.SameFile(walSnap, cur))
+		}
+		r3 := sampleIdentifiedRow("c1010101-1111-4111-8111-000000000063", "Ident/g3.flac", 1765800000000000163, 14)
+		res3, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r3})
+		if err == nil || err.Error() != wantWalReplaced || len(res3) != 0 {
+			t.Fatalf("write after restoring original recovery file = %+v, %v; want empty, %q", res3, err, wantWalReplaced)
+		}
+		if *parentSyncs != 1 || *afterCommits != 1 {
+			t.Fatalf("after latched write on restored file: parentSyncs=%d afterCommits=%d, want 1/1", *parentSyncs, *afterCommits)
+		}
+		assertCachedStatsUnchanged(t, "latched restored", s, dbSnap, walSnap)
+
+		discardDurableConn(t, s)
+		r4 := sampleIdentifiedRow("c1010101-1111-4111-8111-000000000064", "Ident/g4.flac", 1765800000000000164, 15)
+		res4, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r4})
+		if err == nil || err.Error() != wantWalReplaced || len(res4) != 0 {
+			t.Fatalf("write after writer connection discard = %+v, %v; want empty, %q", res4, err, wantWalReplaced)
+		}
+		if *parentSyncs != 1 || *afterCommits != 1 {
+			t.Fatalf("after latched write post-discard: parentSyncs=%d afterCommits=%d, want 1/1", *parentSyncs, *afterCommits)
+		}
+		assertCachedStatsUnchanged(t, "latched post-discard", s, dbSnap, walSnap)
+
+		if err := s.CheckpointDurableHistory(ctx); err == nil || err.Error() != wantWalReplaced {
+			t.Fatalf("checkpoint on latched store = %v; want %q", err, wantWalReplaced)
+		}
+		if *parentSyncs != 1 || *afterCommits != 1 {
+			t.Fatalf("after latched checkpoint: parentSyncs=%d afterCommits=%d, want 1/1", *parentSyncs, *afterCommits)
+		}
+		conflict := sampleIdentifiedRow(r1ID, "Ident/g1.flac", 1765800000000000161, 99)
+		if res5, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{conflict}); err == nil || err.Error() != wantWalReplaced || len(res5) != 0 {
+			t.Fatalf("conflict-only batch on latched store = %+v, %v; want empty, %q", res5, err, wantWalReplaced)
+		}
+		assertCachedStatsUnchanged(t, "latched final", s, dbSnap, walSnap)
+	})
+
+	t.Run("new_connection_database_replaced", func(t *testing.T) {
+		s, dbPath, parentSyncs, afterCommits := openDurableIdentityFixture(t)
+		dbSnap, walSnap := seedCachedDurableWrite(t, s, parentSyncs, afterCommits,
+			"c1010101-1111-4111-8111-000000000071", "Ident/j1.flac", 1765800000000000171)
+		discardDurableConn(t, s)
+		var replaced bool
+		var repErr error
+		s.durable.hooks.afterBegin = func() error {
+			if replaced {
+				return nil
+			}
+			replaced = true
+			repErr = replaceFileWithCopy(dbPath)
+			return repErr
+		}
+		r2 := sampleIdentifiedRow("c1010101-1111-4111-8111-000000000072", "Ident/j2.flac", 1765800000000000172, 13)
+		res2, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r2})
+		if !replaced || repErr != nil {
+			t.Fatalf("afterBegin replace db: replaced=%v err=%v", replaced, repErr)
+		}
+		if err == nil || err.Error() != wantDBReplaced || len(res2) != 0 {
+			t.Fatalf("new-conn write with replaced database file = %+v, %v; want empty, %q", res2, err, wantDBReplaced)
+		}
+		if *parentSyncs != 1 || *afterCommits != 1 {
+			t.Fatalf("after refused new-conn write: parentSyncs=%d afterCommits=%d, want 1/1", *parentSyncs, *afterCommits)
+		}
+		assertCachedStatsUnchanged(t, "new_connection_database_replaced", s, dbSnap, walSnap)
+	})
+
+	t.Run("first_sync_failed_then_replaced", func(t *testing.T) {
+		s, dbPath, parentSyncs, afterCommits := openDurableIdentityFixture(t)
+		failSync := errors.New("dir sync EIO")
+		s.durable.hooks.syncParentDir = func(string) error {
+			*parentSyncs++
+			return failSync
+		}
+		r1 := sampleIdentifiedRow("c1010101-1111-4111-8111-000000000081", "Ident/k1.flac", 1765800000000000181, 12)
+		res1, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r1})
+		if err == nil || err.Error() != wantSyncFailed || len(res1) != 0 {
+			t.Fatalf("first write with failed sync = %+v, %v; want empty, %q", res1, err, wantSyncFailed)
+		}
+		if *parentSyncs != 1 || *afterCommits != 0 {
+			t.Fatalf("after failed first write: parentSyncs=%d afterCommits=%d, want 1/0", *parentSyncs, *afterCommits)
+		}
+		dbSnap, walSnap := s.durable.dbStat, s.durable.walStat
+		if err := replaceFileBytes(dbPath+"-wal", []byte("replacement-wal")); err != nil {
+			t.Fatalf("replace -wal: %v", err)
+		}
+		failSync = nil
+		r2 := sampleIdentifiedRow("c1010101-1111-4111-8111-000000000082", "Ident/k2.flac", 1765800000000000182, 13)
+		res2, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r2})
+		if err == nil || err.Error() != wantWalReplaced || len(res2) != 0 {
+			t.Fatalf("second write after failed sync and replaced recovery file = %+v, %v; want empty, %q", res2, err, wantWalReplaced)
+		}
+		if dbSnap == nil || walSnap == nil {
+			t.Fatalf("expected identities recorded on failed first sync: dbSnap=%v walSnap=%v", dbSnap, walSnap)
+		}
+		if *parentSyncs != 1 || *afterCommits != 0 {
+			t.Fatalf("after refused second write: parentSyncs=%d afterCommits=%d, want 1/0", *parentSyncs, *afterCommits)
+		}
+		assertCachedStatsUnchanged(t, "first_sync_failed_then_replaced", s, dbSnap, walSnap)
+	})
+}
+
+// TestHistoryNewWriterConnectionResync pins that a new durable writer
+// connection re-syncs the parent directory and re-records the recovery file's
+// identity while retaining the database file's cached identity.
+func TestHistoryNewWriterConnectionResync(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("same_recovery_file", func(t *testing.T) {
+		s, dbPath, parentSyncs, afterCommits := openDurableIdentityFixture(t)
+		dbSnap, walSnap := seedCachedDurableWrite(t, s, parentSyncs, afterCommits,
+			"c1010101-1111-4111-8111-000000000091", "Ident/h1.flac", 1765800000000000191)
+		discardDurableConn(t, s)
+		curWal, err := os.Lstat(dbPath + "-wal")
+		if err != nil || !os.SameFile(walSnap, curWal) {
+			t.Fatalf("recovery file after discard: err=%v same=%v", err, err == nil && os.SameFile(walSnap, curWal))
+		}
+		r2 := sampleIdentifiedRow("c1010101-1111-4111-8111-000000000092", "Ident/h2.flac", 1765800000000000192, 13)
+		if res2, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r2}); err != nil || len(res2) != 1 {
+			t.Fatalf("write on new connection with same recovery file = %+v, %v; want 1 result, nil", res2, err)
+		}
+		if *parentSyncs != 2 || *afterCommits != 2 {
+			t.Fatalf("after new-connection write: parentSyncs=%d afterCommits=%d, want 2/2", *parentSyncs, *afterCommits)
+		}
+		if !os.SameFile(s.durable.dbStat, dbSnap) || !os.SameFile(s.durable.walStat, curWal) {
+			t.Fatalf("unexpected cached identities after new-connection write")
+		}
+	})
+
+	t.Run("recreated_recovery_file", func(t *testing.T) {
+		s, dbPath, parentSyncs, afterCommits := openDurableIdentityFixture(t)
+		dbSnap, walSnap := seedCachedDurableWrite(t, s, parentSyncs, afterCommits,
+			"c1010101-1111-4111-8111-0000000000a1", "Ident/i1.flac", 1765800000000000201)
+		if err := os.Link(dbPath+"-wal", dbPath+"-wal.keep"); err != nil {
+			t.Fatalf("hard link -wal: %v", err)
+		}
+		s.db.SetMaxIdleConns(0)
+		s.durable.db.SetMaxIdleConns(0)
+		s.db.SetMaxIdleConns(2)
+		s.durable.db.SetMaxIdleConns(1)
+		if cur, err := os.Lstat(dbPath + "-wal"); err == nil && os.SameFile(walSnap, cur) {
+			t.Fatalf("recovery file still same inode after draining idle conns (open: db=%d durable=%d)",
+				s.db.Stats().OpenConnections, s.durable.db.Stats().OpenConnections)
+		} else if err != nil && !os.IsNotExist(err) {
+			t.Fatalf("stat -wal after draining idle conns: %v", err)
+		}
+		r2 := sampleIdentifiedRow("c1010101-1111-4111-8111-0000000000a2", "Ident/i2.flac", 1765800000000000202, 13)
+		if res2, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{r2}); err != nil || len(res2) != 1 {
+			t.Fatalf("write on new connection with recreated recovery file = %+v, %v; want 1 result, nil", res2, err)
+		}
+		if *parentSyncs != 2 || *afterCommits != 2 {
+			t.Fatalf("after recreated-wal write: parentSyncs=%d afterCommits=%d, want 2/2", *parentSyncs, *afterCommits)
+		}
+		newWal, err := os.Lstat(dbPath + "-wal")
+		if err != nil || os.SameFile(walSnap, newWal) {
+			t.Fatalf("expected recreated -wal with new identity: err=%v sameOld=%v", err, err == nil && os.SameFile(walSnap, newWal))
+		}
+		if s.durable.walStat == nil || !os.SameFile(s.durable.walStat, newWal) || !os.SameFile(s.durable.dbStat, dbSnap) {
+			t.Fatalf("cached identities after recreated recovery file: dbSame=%v walSame=%v",
+				s.durable.dbStat != nil && os.SameFile(s.durable.dbStat, dbSnap),
+				s.durable.walStat != nil && os.SameFile(s.durable.walStat, newWal))
+		}
+	})
 }
 
 const historyCrashHelperRole = "history-crash-helper"
