@@ -193,65 +193,42 @@ what it claimed**, and none of it had a failing test.
   button that reports success and reclaims nothing — so assert on the FILE
   shrinking, not on `freelist_count`, which reads 0 under the broken form.
 
-- **Durable identified history writes use their own single-connection
-  `WAL` + `synchronous(FULL)` + `wal_autocheckpoint(0)` pool, never the
-  ordinary `NORMAL` pool, and require Linux's checked parent-directory barrier**
-  (2026-12-16, backlog B1041 PR 2a). Migration v64 adds
-  `playback_history_identified` (keyed by `(source_incarnation, history_event_id)`
-  with a unique non-partial index on `history_id`, no FK cascade, no payload
-  copy, no backfill) and singleton `history_sync_state` (initial `id = 1`,
-  `counter = 0`) in one `BEGIN IMMEDIATE` that stamps `user_version = 64`;
-  `ReapPlaybackHistory` deletes old ordinary rows without removing retry
-  evidence. `InsertIdentifiedHistoryBatch` and `CheckpointDurableHistory`
-  serialize under `Store.mu`, refuse non-Linux hosts before touching SQLite
-  with `ErrDurableHistoryUnsupported`, check any latched refusal immediately,
-  and acquire connections through `checkoutDurableConn` — which fences close
-  state and pending opens under `s.durable.mu` before inspecting paths with
-  `os.Lstat`, refuses an established database-file identity mismatch before
-  opening or acquiring the pool, lazily opens the dedicated pool via
-  `CheckRestoreJournal` -> `symlinkAtStore` -> `openStoreDB` (draining both
-  pools and pending opens in `openConnections` before releasing the lifetime
-  hold), verifies `journal_mode=wal`, `synchronous=2`, `wal_autocheckpoint=0`,
-  and the connection-local TEMP marker (`_bridge_durable_writer_conn` in
-  `sqlite_temp_master`) on every checkout (discarding mismatched connections
-  via `driver.ErrBadConn`), verifies current database and recovery-file (`-wal`)
-  identities against established, provisional, pre-open, and post-open
-  observations before returning a connection for mutation (refusing and
-  latching an unbound new connection whose recovery file is absent, and
-  retaining provisional identities across first writes and failed first
-  transactions). `beginImmediateOn` unwinds both failed `BEGIN IMMEDIATE`
-  (discarding the connection via `driver.ErrBadConn` when `ROLLBACK` fails
-  with no active transaction) and landed-`BEGIN` cancellations (rolling back
-  and reusing the connection). Retry-only batches bump `history_sync_state`
-  for a fresh FULL sync. `ensureDurableParentSynced` runs checked
-  `fsutil.SyncParentDir` using `os.Lstat` (no extra DB descriptors that drop
-  POSIX locks) with identity tracking separate from sync state — comparing
-  against established and provisional identities (preserving comparison
-  identity across conflict-only batches and missing-file checkpoints),
-  refusing without syncing, updating cached identities, or acknowledging when
-  either the database file or recovery file changes identity or when the
-  recovery file is missing post-commit (the checkpoint path excepted, keeping
-  cached comparison identity), latching every such refusal until reopen,
-  holding the database file's identity for the `Store`'s life, tracking
-  observed recovery-file absence independently (`walAbsentSeen`) so a
-  restored recovery file requires a fresh checked `fsutil.SyncParentDir`
-  even on the same connection and retains that obligation across failed sync
-  attempts until sync succeeds with the recovery file present, and
-  re-recording the recovery file's identity on a new writer connection
-  (follow-up `B1457`). Explicit checked `wal_checkpoint(TRUNCATE)` replaces
-  auto-checkpoints because the pinned driver's auto-checkpoint callback
-  discards checkpoint errors. Both the durable writer and the reserved
-  `/v1/history/identified-batch` handler remain unrouted and unreachable from
-  production paths. **Don't switch `Store.db` to FULL, let unchecked
-  auto-checkpoints count as durability, open extra DB descriptors during
-  parent sync, or drop retry evidence on history reap.** `TestHistoryV64`,
+- **Identified history writes run on one pinned connection from `Store.db` with
+  per-call `synchronous=FULL` (+ darwin `fullfsync=ON`), checked `-wal` stat and
+  parent-directory sync, and verified restore-or-discard** (2026-12-16, backlog
+  B1041 PR 2a). Migration v64 adds `playback_history_identified` (keyed by
+  `(source_incarnation, history_event_id)` with unique non-partial
+  `idx_history_identified_row` on `history_id`, no FK cascade, no payload copy,
+  no backfill) and singleton `history_sync_state` (`id = 1`, `counter = 0`) in
+  one `BEGIN IMMEDIATE` stamping `user_version = 64`; `ReapPlaybackHistory`
+  deletes old ordinary rows without removing retry evidence. `storeURI` carries
+  `checkpoint_fullfsync(1)` so every pool connection's checkpoints sync fully on
+  darwin while ordinary writes stay at `synchronous(NORMAL)`; identified
+  evidence does not self-heal. `InsertIdentifiedHistoryBatch` refuses before
+  touching SQLite when `!fsutil.SyncsParentDir` (`ErrDurableHistoryUnsupported`)
+  or when `holdStoreShared` went on without kernel locks
+  (`ErrDurableHistoryNoLocks`, read under `storeLocks.Mutex` on both fresh-lock
+  and existing-entry arms, including hard-linked lock files). It serializes end
+  to end under `Store.identifiedMu`, checks out one `*sql.Conn` from `s.db`,
+  raises `synchronous=FULL` (and `fullfsync=ON` on darwin) with readbacks of
+  `journal_mode=wal`, `synchronous=2` (and `fullfsync=1`), and holds `Store.mu`
+  only across `BEGIN IMMEDIATE` through `COMMIT`/`ROLLBACK` via
+  `beginImmediatePinned` (`keepConn: true`, leaving `beginImmediateOn`
+  unchanged). Retry-only batches bump `history_sync_state` for a fresh FULL
+  commit. After `COMMIT` while still pinning `conn`, it checks `-wal` via
+  `os.Lstat` (regular file, opening no extra DB/WAL/SHM descriptors) and runs
+  checked `fsutil.SyncParentDir(s.path)` before reporting success. On every exit
+  after raising safety, it restores `synchronous=NORMAL` (and `fullfsync=OFF` on
+  darwin) under `context.WithoutCancel` with readbacks, discarding `conn` via
+  `driver.ErrBadConn` (and returning an error if restore fails after `COMMIT`)
+  so no pool connection stays at `FULL`. Both the writer and
+  `/v1/history/identified-batch` stay reserved (`404`) and unreachable from
+  production pending `B1457` (macOS remains unqualified). **Don't add a second
+  pool, switch `Store.db` to FULL, rely on SQLite's default auto-checkpoint hook
+  for durability, open extra descriptors on live DB/`-wal`/`-shm`, or drop retry
+  evidence on history reap.** `TestHistoryV64`, `TestStoreURICheckpointFullFSync`,
   `TestHistoryWriterIsolation`, `TestHistoryWriterLifetime`,
-  `TestBeginImmediateFailureConnectionHandling`, `TestHistoryCommitBarrier`,
-  `TestHistoryCrashCuts`, `TestHistoryAtomicRetry`,
-  `TestHistoryEvidenceAfterPrune`, `TestHistoryMissingRecoveryFileRefused`,
-  `TestHistoryCheckpointAllowsMissingRecoveryFile`,
-  `TestHistoryFileIdentityRefused`, `TestHistoryNewWriterConnectionResync`,
-  `TestHistoryCheckoutIdentityBinding`, `TestHistoryDirectoryBarrierAfterAbsence`,
-  `TestHistoryPreAcquisitionDatabaseCheck`, `TestHistoryPreMutationCheckoutCheck`,
+  `TestBeginImmediateFailureConnectionHandling`, `TestHistoryKillBoundaries`,
+  `TestHistoryFaults`, `TestHistoryAtomicRetry`, `TestHistoryEvidenceAfterPrune`,
   `TestDurableHistoryWriterIsUnreachableInProduction`, and
   `TestEveryOpenerOfTheLiveDatabaseTakesTheStoreLock` pin it.
