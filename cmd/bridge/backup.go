@@ -15,6 +15,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/backup"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/ctxerr"
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/player/dsdstate"
 	servertls "github.com/acoseac/1-bit-bridge/internal/tls"
@@ -715,7 +716,39 @@ const startupBackupSkipThreshold = 24 * time.Hour
 // `rearm` wakes the wait so a changed cadence is re-read immediately
 // rather than after the old interval — up to a day, on the 24 h default.
 func runBackupTicker(ctx context.Context, src backup.Sources, keep func() int, interval func() time.Duration, rearm <-chan struct{}, stdout, stderr io.Writer, status *sweepStatus[struct{}]) {
+	runBackupTickerWithOrigin(ctx, src, keep, interval, rearm, stdout, stderr, status, nil)
+}
+
+// runBackupTickerWithOrigin is runBackupTicker carrying completed earlier
+// launcher-menu serve origins (backlog B1406). When non-empty and the boot
+// pass encounters a standing local verification mark from one of those
+// origins (on Outcomes 1, 2 or 3, including an answered listing error), it
+// explains the wait once and schedules one cancellation- and disable-aware
+// boot reconsideration once the last local mark for backupsRoot drops,
+// without blocking scheduled passes, rearms or shutdown.
+func runBackupTickerWithOrigin(ctx context.Context, src backup.Sources, keep func() int, interval func() time.Duration, rearm <-chan struct{}, stdout, stderr io.Writer, status *sweepStatus[struct{}], priorOrigins map[uint64]bool) {
 	backupsRoot := filepath.Join(src.DataDir, backup.BackupsDirName)
+	var (
+		pendingWakeCh     <-chan struct{}
+		pendingWakeCancel func()
+	)
+	clearPendingBoot := func() {
+		if pendingWakeCancel != nil {
+			pendingWakeCancel()
+			pendingWakeCancel = nil
+		}
+		pendingWakeCh = nil
+	}
+	deferBoot := func(hold backup.LocalHoldWait) {
+		step := ""
+		if hold.Check.Step != "" {
+			step = " in " + hold.Check.Step
+		}
+		fmt.Fprintf(stderr, "backup (startup): waiting to reconsider the startup backup until an earlier run's verification of %s (given up%s at %s) ends\n",
+			hold.Check.Snapshot, step, hold.Check.Since.Format(time.RFC3339))
+		clearPendingBoot()
+		pendingWakeCh, pendingWakeCancel = hold.Subscribe()
+	}
 	// report says what a pass's kept snapshot's verification and the prune
 	// after it did.
 	report := func(triggered string, res backup.Result) {
@@ -741,13 +774,21 @@ func runBackupTicker(ctx context.Context, src backup.Sources, keep func() int, i
 			fmt.Fprintf(stdout, "backup (%s): pruned %d older snapshot(s)\n", triggered, res.Prune.Deleted)
 		}
 	}
-	doSnapshot := func(triggered string) {
+	doSnapshotWith := func(triggered string, allowDefer bool) {
 		// Where no lock is granted on the backups folder nothing there is
 		// verified or pruned, so a capture each pass would grow it without
 		// end: while its newest snapshot still owes its check, no other is
 		// taken (backlog B653's second round), nor while a check that did not
 		// end holds the folder (its third round), and bridge doctor says why.
-		if why, held := captureHeldBack(ctx, backupsRoot); held {
+		var origins map[uint64]bool
+		if allowDefer {
+			origins = priorOrigins
+		}
+		if why, held, priorHold, isPrior := captureHeldBackWith(ctx, backupsRoot, origins); held {
+			if isPrior {
+				deferBoot(priorHold)
+				return
+			}
 			if why != "" {
 				fmt.Fprintf(stderr, "backup (%s): no snapshot taken: %s\n", triggered, why)
 			}
@@ -789,10 +830,16 @@ func runBackupTicker(ctx context.Context, src backup.Sources, keep func() int, i
 	// or found a FAILED component while its vetoed record could not be
 	// re-recorded on this platform. A leftover veto alone is no reason to
 	// capture again: failed veto removal would add a snapshot at every start.
-	verifyInPlace := func(name string) bool {
+	verifyInPlace := func(name string, allowDefer bool, resolvedRoot string) bool {
 		dir := filepath.Join(backupsRoot, name)
 		c, err := backup.Claim(ctx, dir, backupsRoot)
 		if err != nil {
+			if allowDefer {
+				if hold, ok := backup.VerificationHoldOfError(err, priorOrigins, backupsRoot, resolvedRoot); ok {
+					deferBoot(hold)
+					return false
+				}
+			}
 			if failure := ctxerr.WithoutCancellation(ctx, err); failure != nil {
 				fmt.Fprintf(stderr, "backup (startup): %s owes its check, which was not begun: %v\n", dir, failure)
 			}
@@ -810,6 +857,75 @@ func runBackupTicker(ctx context.Context, src backup.Sources, keep func() int, i
 				slices.Contains(res.Verify.Record.FilesReasons, backup.ReasonUnsynced)))
 	}
 
+	var runBootPass func(allowDefer bool)
+	runBootPass = func(allowDefer bool) {
+		type bootRead struct {
+			st           backup.Status
+			err          error
+			resolvedRoot string
+			preHold      backup.LocalHoldWait
+			hadPre       bool
+		}
+		read, answered := readBounded(ctx, func() bootRead {
+			var br bootRead
+			if allowDefer && len(priorOrigins) > 0 {
+				br.preHold, br.hadPre = backup.VerificationHoldOf(backupsRoot, "", priorOrigins)
+			}
+			br.st, br.err = backup.ReadStatus(ctx, backupsRoot)
+			if br.err == nil && allowDefer && len(priorOrigins) > 0 {
+				if rr, rerr := fsutil.ResolveLinks(backupsRoot); rerr == nil {
+					br.resolvedRoot = rr
+				}
+			}
+			return br
+		})
+		if !answered {
+			return
+		}
+		st, err := read.st, read.err
+		if err != nil {
+			fmt.Fprintf(stderr, "backup (startup): list existing snapshots: %v (writing anyway)\n", err)
+			doSnapshotWith("startup", allowDefer)
+			return
+		}
+		pass := decideStartupPass(st, time.Now().UTC(), startupBackupSkipThreshold)
+		switch pass.action {
+		case startupSkipVerified:
+			fmt.Fprintf(stdout, "backup (startup): recent verified snapshot at %s — skipping (threshold %s)\n",
+				pass.snapshot.CreatedAt.Format(time.RFC3339), startupBackupSkipThreshold)
+		case startupSkipOwned:
+			if allowDefer && len(priorOrigins) > 0 {
+				type holdRead struct {
+					hold backup.LocalHoldWait
+					ok   bool
+				}
+				hr, ok := readBounded(ctx, func() holdRead {
+					h, found := backup.VerificationHoldOf(backupsRoot, pass.snapshot.DirName, priorOrigins)
+					return holdRead{hold: h, ok: found}
+				})
+				if !ok {
+					return
+				}
+				if hr.ok {
+					deferBoot(hr.hold)
+					return
+				}
+				if read.hadPre && read.preHold.Check.Snapshot == pass.snapshot.DirName {
+					runBootPass(false)
+					return
+				}
+			}
+			fmt.Fprintf(stdout, "backup (startup): the newest snapshot, %s, has its check queued or under way — skipping\n",
+				pass.snapshot.DirName)
+		case startupVerifyInPlace:
+			if verifyInPlace(pass.snapshot.DirName, allowDefer, read.resolvedRoot) {
+				doSnapshotWith("startup", false)
+			}
+		default:
+			doSnapshotWith("startup", allowDefer)
+		}
+	}
+
 	// The startup snapshot and the scheduled ones differ, so the loop's
 	// single `sweep` closure takes the loop's word for which pass is the
 	// boot one. Never "the first call": with the cadence off at boot the
@@ -821,36 +937,21 @@ func runBackupTicker(ctx context.Context, src backup.Sources, keep func() int, i
 	// the user should see) and falls through to writing the snapshot anyway.
 	sweep := func(boot bool) {
 		if !boot {
-			doSnapshot("scheduled")
+			doSnapshotWith("scheduled", false)
 			return
 		}
-		read, answered := readBounded(ctx, func() statusRead {
-			st, err := backup.ReadStatus(ctx, backupsRoot)
-			return statusRead{st, err}
-		})
-		if !answered {
-			return
-		}
-		st, err := read.st, read.err
-		if err != nil {
-			fmt.Fprintf(stderr, "backup (startup): list existing snapshots: %v (writing anyway)\n", err)
-			doSnapshot("startup")
-			return
-		}
-		pass := decideStartupPass(st, time.Now().UTC(), startupBackupSkipThreshold)
-		switch pass.action {
-		case startupSkipVerified:
-			fmt.Fprintf(stdout, "backup (startup): recent verified snapshot at %s — skipping (threshold %s)\n",
-				pass.snapshot.CreatedAt.Format(time.RFC3339), startupBackupSkipThreshold)
-		case startupSkipOwned:
-			fmt.Fprintf(stdout, "backup (startup): the newest snapshot, %s, has its check queued or under way — skipping\n",
-				pass.snapshot.DirName)
-		case startupVerifyInPlace:
-			if verifyInPlace(pass.snapshot.DirName) {
-				doSnapshot("startup")
-			}
-		default:
-			doSnapshot("startup")
+		runBootPass(len(priorOrigins) > 0)
+	}
+
+	var wake *bootWake
+	if len(priorOrigins) > 0 {
+		wake = &bootWake{
+			next:   func() <-chan struct{} { return pendingWakeCh },
+			cancel: clearPendingBoot,
+			run: func() {
+				clearPendingBoot()
+				runBootPass(false)
+			},
 		}
 	}
 
@@ -865,7 +966,7 @@ func runBackupTicker(ctx context.Context, src backup.Sources, keep func() int, i
 	// change what an operator gets from a short-lived process. No nudge:
 	// there is no "back up now" button on this path (the CLI's `bridge
 	// backup` runs its own snapshot).
-	runSweepLoop(ctx, status, 0, interval, nil, rearm, sweep)
+	runSweepLoopWith(ctx, status, 0, interval, nil, rearm, wake, sweep)
 }
 
 // reportTickerVerdict says what the pass's kept snapshot's verification
@@ -1094,17 +1195,31 @@ func readBounded[T any](ctx context.Context, read func() T) (v T, answered bool)
 // newest snapshot still owes its check. Each read is bounded by the stop
 // (readBounded); one the stop came first to holds the pass back, why "".
 func captureHeldBack(ctx context.Context, backupsRoot string) (why string, held bool) {
+	why, held, _, _ = captureHeldBackWith(ctx, backupsRoot, nil)
+	return why, held
+}
+
+// captureHeldBackWith is captureHeldBack also identifying when a standing
+// local verification mark belongs to one of priorOrigins (backlog B1406).
+func captureHeldBackWith(ctx context.Context, backupsRoot string, priorOrigins map[uint64]bool) (why string, held bool, priorHold backup.LocalHoldWait, isPrior bool) {
 	type stuckRead struct {
-		check backup.StuckCheck
-		held  bool
+		check     backup.StuckCheck
+		held      bool
+		priorHold backup.LocalHoldWait
+		isPrior   bool
 	}
 	stuck, answered := readBounded(ctx, func() stuckRead {
+		if len(priorOrigins) > 0 {
+			if h, ok := backup.VerificationHoldOf(backupsRoot, "", priorOrigins); ok {
+				return stuckRead{check: h.Check, held: true, priorHold: h, isPrior: true}
+			}
+		}
 		c, held := backup.StuckCheckOf(backupsRoot)
-		return stuckRead{c, held}
+		return stuckRead{check: c, held: held}
 	})
 	switch {
 	case !answered:
-		return "", true
+		return "", true, backup.LocalHoldWait{}, false
 	case stuck.held:
 		what := "a check of " + stuck.check.Snapshot
 		switch {
@@ -1114,14 +1229,14 @@ func captureHeldBack(ctx context.Context, backupsRoot string) (why string, held 
 			what = "a prune of the snapshots"
 		}
 		return fmt.Sprintf("%s that did not end still holds the backups folder, so nothing there is verified or pruned; none is taken until it ends (bridge doctor's backup-check line)",
-			what), true
+			what), true, stuck.priorHold, stuck.isPrior
 	}
 	lockErr, answered := readBounded(ctx, func() error { return backup.ProbeBackupsLock(backupsRoot) })
 	switch {
 	case !answered:
-		return "", true
+		return "", true, backup.LocalHoldWait{}, false
 	case !errors.Is(lockErr, backup.ErrBackupsUnlocked):
-		return "", false
+		return "", false, backup.LocalHoldWait{}, false
 	}
 	read, answered := readBounded(ctx, func() statusRead {
 		st, err := backup.ReadStatus(ctx, backupsRoot)
@@ -1129,15 +1244,15 @@ func captureHeldBack(ctx context.Context, backupsRoot string) (why string, held 
 	})
 	switch {
 	case !answered:
-		return "", true
+		return "", true, backup.LocalHoldWait{}, false
 	case read.err != nil:
-		return "", false
+		return "", false, backup.LocalHoldWait{}, false
 	}
 	if newest, found := read.st.Newest(); found && owesCheck(newest) {
 		return fmt.Sprintf("no lock is granted on the backups folder, so its newest snapshot, %s, has not been verified and nothing there is pruned; none is taken until a lock is (bridge doctor's backup-lock line)",
-			newest.DirName), true
+			newest.DirName), true, backup.LocalHoldWait{}, false
 	}
-	return "", false
+	return "", false, backup.LocalHoldWait{}, false
 }
 
 // buildRestoreTargets is the inverse of buildBackupSources — points

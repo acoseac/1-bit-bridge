@@ -147,8 +147,8 @@ func lockBackupsWith(ctx context.Context, dir string, wait time.Duration, token 
 				return nil
 			default:
 			}
-			if check, held := stuckBy(dir); held {
-				return stillRunning(check)
+			if m, held := stuckByMark(dir); held {
+				return stillRunningMark(m)
 			}
 			sawWait()
 			ok, err := pause()
@@ -292,8 +292,8 @@ func takeSlot(ctx context.Context, h *hold) (func(), error) {
 	for {
 		notice := stuckNotice()
 		if holder := slotHolder.Load(); holder != nil {
-			if check, marked := holder.marked(); marked {
-				return nil, stillRunning(check)
+			if m, marked := holder.markedMark(); marked {
+				return nil, stillRunningMark(m)
 			}
 		}
 		// The wait's seam runs once the waiter holds the notice of the next

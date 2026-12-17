@@ -285,9 +285,9 @@ func verifyAndThen(ctx context.Context, dir string, o VerifyOptions, after func(
 		o.LockWait = AutoLockWait
 	}
 	parent := filepath.Dir(dir)
-	if check, held := stuckBy(parent, o.BackupsRoot); held {
+	if m, held := stuckByMark(parent, o.BackupsRoot); held {
 		letGoWithin(onEnd)
-		return res, stillRunning(check), false
+		return res, stillRunningMark(m), false
 	}
 	h := newHold(ctx, filepath.Base(spellingKey(dir)), parent, o.BackupsRoot)
 	releaseSlot := func() {}
@@ -697,7 +697,7 @@ func incompleteOf(ctx context.Context) Verification {
 func abandonPending(dir, backupsRoot string, ctx context.Context, onEnd func(), spellings ...string) VerifyResult {
 	out := make(chan VerifyResult, 1)
 	keys := append(append([]string(nil), spellings...), filepath.Dir(dir), backupsRoot)
-	h := newHold(context.Background(), filepath.Base(spellingKey(dir)), keys...)
+	h := newHold(WithHoldOrigin(context.Background(), holdOriginFrom(ctx)), filepath.Base(spellingKey(dir)), keys...)
 	h.alsoLetGo(onEnd)
 	go func() {
 		defer h.drop()

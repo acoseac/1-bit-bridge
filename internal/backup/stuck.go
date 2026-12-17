@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,7 +96,9 @@ func (c StuckCheck) What() string {
 // and a caller that advises its operator asks Check what ends it
 // (errors.As).
 type StillRunningError struct {
-	Check StuckCheck
+	Check  StuckCheck
+	origin uint64
+	keys   []string
 }
 
 func (e *StillRunningError) Error() string {
@@ -116,6 +119,13 @@ func stillRunning(check StuckCheck) error {
 	return &StillRunningError{Check: check}
 }
 
+// stillRunningMark is stillRunning carrying the local mark's origin and keys
+// so a launcher-menu restart can prove the refusal came from an earlier
+// invocation's verification even if that mark drops immediately afterward.
+func stillRunningMark(m *stuckMark) error {
+	return &StillRunningError{Check: m.check, origin: m.origin, keys: m.keys}
+}
+
 // HeldByRestore reports whether err is ErrCheckStillRunning for a restore's
 // hold given up (StillRunningError), whose end is the end of the bridge
 // restore command that runs it, never of a serving bridge.
@@ -129,6 +139,7 @@ func HeldByRestore(err error) bool {
 // under mu, so that no write lands once its holder has removed it.
 type stuckMark struct {
 	check   StuckCheck
+	origin  uint64
 	keys    []string
 	marker  string
 	ref     string
@@ -142,6 +153,31 @@ type stuckMark struct {
 	beforeCreate func()
 }
 
+type holdOriginKey struct{}
+
+// WithHoldOrigin tags ctx with a non-zero caller-chosen origin so holds
+// started on ctx (including abandonPending hand-offs) can be distinguished
+// from unrelated holds in the same process. A zero origin returns ctx as-is.
+func WithHoldOrigin(ctx context.Context, origin uint64) context.Context {
+	if origin == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, holdOriginKey{}, origin)
+}
+
+func holdOriginFrom(ctx context.Context) uint64 {
+	if ctx == nil {
+		return 0
+	}
+	origin, _ := ctx.Value(holdOriginKey{}).(uint64)
+	return origin
+}
+
+type dropWaiter struct {
+	keys []string
+	ch   chan struct{}
+}
+
 // stuck is this process's holds given up, by every key they stand under: the
 // folder's resolved key and the spellings it was reached by (spellingKey).
 // A key keeps every mark that stands under it, since two holds of one folder
@@ -149,9 +185,58 @@ type stuckMark struct {
 // the write of INCOMPLETE it starts, which holds the lock), and a mark's end
 // takes its own alone; the lock is never held across a filesystem's call.
 var (
-	stuckMu sync.Mutex
-	stuck   = map[string][]*stuckMark{}
+	stuckMu           sync.Mutex
+	stuck             = map[string][]*stuckMark{}
+	activeOriginHolds = map[uint64]int{}
+	dropWaiters       []*dropWaiter
+	closedDropCh      = func() chan struct{} {
+		ch := make(chan struct{})
+		close(ch)
+		return ch
+	}()
 )
+
+func addOriginHold(origin uint64) {
+	if origin == 0 {
+		return
+	}
+	stuckMu.Lock()
+	activeOriginHolds[origin]++
+	stuckMu.Unlock()
+}
+
+func dropOriginHold(origin uint64) {
+	if origin == 0 {
+		return
+	}
+	stuckMu.Lock()
+	if n := activeOriginHolds[origin] - 1; n <= 0 {
+		delete(activeOriginHolds, origin)
+	} else {
+		activeOriginHolds[origin] = n
+	}
+	stuckMu.Unlock()
+}
+
+// OriginHasActiveHold reports whether any hold created with origin has not
+// yet completed drop.
+func OriginHasActiveHold(origin uint64) bool {
+	if origin == 0 {
+		return false
+	}
+	stuckMu.Lock()
+	defer stuckMu.Unlock()
+	return activeOriginHolds[origin] > 0
+}
+
+func anyStuckLocked(keys []string) bool {
+	for _, k := range keys {
+		if len(stuck[k]) > 0 {
+			return true
+		}
+	}
+	return false
+}
 
 // stuckMarkerName is the marker a hold given up leaves in its backups folder
 // for another process to read.
@@ -178,7 +263,7 @@ func stuckNotice() <-chan struct{} {
 // of before it lets the lock go (removeMarker) and drops once every hold is
 // let go (drop).
 func markStuck(keys []string, root string, check StuckCheck) *stuckMark {
-	return markStuckAfter(keys, root, check, nil)
+	return markStuckAfter(keys, root, check, nil, 0)
 }
 
 // markStuckAfter is markStuck whose marker is written once after closes (nil:
@@ -186,8 +271,8 @@ func markStuck(keys []string, root string, check StuckCheck) *stuckMark {
 // way as the hold was given up (hold.clearStale), which would otherwise remove
 // this one. The mark itself stands at once, its marker's write waiting on its
 // own goroutine, so nothing that marks waits on the folder.
-func markStuckAfter(keys []string, root string, check StuckCheck, after <-chan struct{}) *stuckMark {
-	mark := &stuckMark{check: check, after: after}
+func markStuckAfter(keys []string, root string, check StuckCheck, after <-chan struct{}, origin uint64) *stuckMark {
+	mark := &stuckMark{check: check, origin: origin, after: after}
 	for _, k := range keys {
 		if !slices.Contains(mark.keys, k) {
 			mark.keys = append(mark.keys, k)
@@ -281,14 +366,29 @@ func (mark *stuckMark) drop() {
 			stuck[k] = marks
 		}
 	}
+	dropWaiters = slices.DeleteFunc(dropWaiters, func(w *dropWaiter) bool {
+		if anyStuckLocked(w.keys) {
+			return false
+		}
+		close(w.ch)
+		return true
+	})
+}
+
+// stuckAtMark is a mark that stands under key, if any.
+func stuckAtMark(key string) (*stuckMark, bool) {
+	stuckMu.Lock()
+	defer stuckMu.Unlock()
+	if marks := stuck[key]; len(marks) > 0 {
+		return marks[0], true
+	}
+	return nil, false
 }
 
 // stuckAt is a mark that stands under key, if any.
 func stuckAt(key string) (StuckCheck, bool) {
-	stuckMu.Lock()
-	defer stuckMu.Unlock()
-	if marks := stuck[key]; len(marks) > 0 {
-		return marks[0].check, true
+	if m, held := stuckAtMark(key); held {
+		return m.check, true
 	}
 	return StuckCheck{}, false
 }
@@ -315,18 +415,147 @@ func spellingKey(p string) string {
 	return filepath.Clean(p)
 }
 
-// stuckBy is the hold given up that holds the folder one of paths names, by
-// the spelling it is given in, asking no filesystem.
-func stuckBy(paths ...string) (StuckCheck, bool) {
+// stuckByMark is the standing local mark for the folder one of paths names,
+// by the spelling it is given in, asking no filesystem.
+func stuckByMark(paths ...string) (*stuckMark, bool) {
 	for _, p := range paths {
 		if p == "" {
 			continue
 		}
-		if check, held := stuckAt(spellingKey(p)); held {
-			return check, true
+		if m, held := stuckAtMark(spellingKey(p)); held {
+			return m, true
 		}
 	}
+	return nil, false
+}
+
+// stuckBy is the hold given up that holds the folder one of paths names, by
+// the spelling it is given in, asking no filesystem.
+func stuckBy(paths ...string) (StuckCheck, bool) {
+	if m, held := stuckByMark(paths...); held {
+		return m.check, true
+	}
 	return StuckCheck{}, false
+}
+
+// LocalHoldWait describes a matching local verification mark observed for a
+// backups folder and subscribes for the last local mark on that folder to
+// drop.
+type LocalHoldWait struct {
+	Check StuckCheck
+	keys  []string
+}
+
+// Subscribe returns a channel closed once no local mark stands under any key
+// of this hold's folder (already closed if none stands now), together with an
+// idempotent cancel function that unregisters the waiter.
+func (w LocalHoldWait) Subscribe() (<-chan struct{}, func()) {
+	if len(w.keys) == 0 {
+		return closedDropCh, func() {}
+	}
+	stuckMu.Lock()
+	if !anyStuckLocked(w.keys) {
+		stuckMu.Unlock()
+		return closedDropCh, func() {}
+	}
+	waiter := &dropWaiter{keys: slices.Clone(w.keys), ch: make(chan struct{})}
+	dropWaiters = append(dropWaiters, waiter)
+	stuckMu.Unlock()
+	return waiter.ch, func() {
+		stuckMu.Lock()
+		dropWaiters = slices.DeleteFunc(dropWaiters, func(x *dropWaiter) bool { return x == waiter })
+		stuckMu.Unlock()
+	}
+}
+
+func combineWatchKeys(extra []string, paths ...string) []string {
+	var keys []string
+	add := func(k string) {
+		if k != "" && !slices.Contains(keys, k) {
+			keys = append(keys, k)
+		}
+	}
+	for _, k := range extra {
+		add(k)
+	}
+	for _, p := range paths {
+		if p != "" {
+			add(spellingKey(p))
+		}
+	}
+	return keys
+}
+
+func isVerificationMark(m *stuckMark, snapshot string, origins map[uint64]bool) bool {
+	if m == nil || m.origin == 0 || !origins[m.origin] {
+		return false
+	}
+	if m.check.Restoring() || m.check.Pruning() {
+		return false
+	}
+	return snapshot == "" || m.check.Snapshot == snapshot
+}
+
+// VerificationHoldOfError reports whether err is ErrCheckStillRunning from a
+// local verification mark whose origin is in origins, returning a wait handle
+// covering that folder's keys even if the mark has already dropped.
+func VerificationHoldOfError(err error, origins map[uint64]bool, paths ...string) (LocalHoldWait, bool) {
+	if len(origins) == 0 {
+		return LocalHoldWait{}, false
+	}
+	var held *StillRunningError
+	if !errors.As(err, &held) || held.origin == 0 || !origins[held.origin] {
+		return LocalHoldWait{}, false
+	}
+	if held.Check.Restoring() || held.Check.Pruning() {
+		return LocalHoldWait{}, false
+	}
+	return LocalHoldWait{
+		Check: held.Check,
+		keys:  combineWatchKeys(held.keys, paths...),
+	}, true
+}
+
+// VerificationHoldHere looks for a standing local verification mark under
+// backupsRoot's spelling key (asking no filesystem) whose origin is in
+// origins and, if snapshot is non-empty, whose snapshot matches it.
+func VerificationHoldHere(backupsRoot, snapshot string, origins map[uint64]bool) (LocalHoldWait, bool) {
+	if len(origins) == 0 || backupsRoot == "" {
+		return LocalHoldWait{}, false
+	}
+	return verificationHoldAt([]string{spellingKey(backupsRoot)}, snapshot, origins)
+}
+
+// VerificationHoldOf is VerificationHoldHere, also checking the folder's
+// resolved key (ownerKey) when the spelling key holds no match.
+func VerificationHoldOf(backupsRoot, snapshot string, origins map[uint64]bool) (LocalHoldWait, bool) {
+	if len(origins) == 0 || backupsRoot == "" {
+		return LocalHoldWait{}, false
+	}
+	keys := []string{spellingKey(backupsRoot)}
+	if rk := ownerKey(backupsRoot); rk != "" && !slices.Contains(keys, rk) {
+		keys = append(keys, rk)
+	}
+	return verificationHoldAt(keys, snapshot, origins)
+}
+
+func verificationHoldAt(lookupKeys []string, snapshot string, origins map[uint64]bool) (LocalHoldWait, bool) {
+	stuckMu.Lock()
+	defer stuckMu.Unlock()
+	for _, k := range lookupKeys {
+		for _, m := range stuck[k] {
+			if isVerificationMark(m, snapshot, origins) {
+				var dedup []string
+				for _, wk := range append(slices.Clone(m.keys), lookupKeys...) {
+					if wk != "" && !slices.Contains(dedup, wk) {
+						dedup = append(dedup, wk)
+					}
+				}
+				return LocalHoldWait{Check: m.check, keys: dedup}, true
+			}
+		}
+	}
+	return LocalHoldWait{}, false
 }
 
 // stuckAnywhere is one of this process's holds given up, if any.

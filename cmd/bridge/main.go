@@ -47,6 +47,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/atlasharvest"
 	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
 	"github.com/acoseac/1-bit-bridge/internal/auth"
+	"github.com/acoseac/1-bit-bridge/internal/backup"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/ctxerr"
 	"github.com/acoseac/1-bit-bridge/internal/dlna"
@@ -3148,9 +3149,11 @@ First-time install:
 // invocations or the second call sees a canceled parent and shuts
 // down instantly (Go contexts can't be un-canceled).
 type serveOpts struct {
-	configPath    string
-	addrOverride  string
-	initIfMissing bool
+	configPath             string
+	addrOverride           string
+	initIfMissing          bool
+	menuBackupOrigin       uint64
+	priorMenuBackupOrigins map[uint64]bool
 	// afterConfigRead runs once serve has read its config, the read its
 	// live holder is told of (RecordFile), before anything else of the
 	// boot. Nil in production. A boot test repoints a link at the config's
@@ -4362,7 +4365,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// state but trips the contextcheck linter and means the
 	// background workers can't observe cancellation until serveCmd's
 	// shutdown path runs.
-	scanCtx, scanCancel := context.WithCancel(ctx)
+	scanCtx, scanCancel := context.WithCancel(backup.WithHoldOrigin(ctx, opts.menuBackupOrigin))
 	defer scanCancel()
 	scanRearm := make(chan struct{}, 1)
 	cadenceRearms = append(cadenceRearms, scanRearm)
@@ -4661,12 +4664,12 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	go func() {
 		defer bgWriters.Done()
 		defer close(backupDone)
-		runBackupTicker(scanCtx, backupSources,
+		runBackupTickerWithOrigin(scanCtx, backupSources,
 			func() int { return liveCfg().Backup.EffectiveKeep() },
 			liveInterval(func(c *config.Config) time.Duration {
 				return time.Duration(c.Backup.EffectiveIntervalHours()) * time.Hour
 			}),
-			backupRearm, stdout, stderr, backupRunState)
+			backupRearm, stdout, stderr, backupRunState, opts.priorMenuBackupOrigins)
 	}()
 	// Registered after the shared grace wait, so on the way out it runs
 	// before that wait, and it waits until the ticker's snapshot connection

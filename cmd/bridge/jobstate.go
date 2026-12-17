@@ -322,6 +322,24 @@ func autoOptimizeStateClosure(enabled, active func() bool, status *sweepStatus[a
 // skips when a recent one exists, and a flag of the ticker's own ("the
 // first call") took the first pass after a dormant boot for it.
 func runSweepLoop[T any](ctx context.Context, status *sweepStatus[T], settleDelay time.Duration, interval func() time.Duration, nudge, rearm <-chan struct{}, sweep func(boot bool)) {
+	runSweepLoopWith(ctx, status, settleDelay, interval, nudge, rearm, nil, sweep)
+}
+
+// bootWake lets a sweeper defer a one-shot boot reconsideration without
+// blocking runSweepLoop's scheduled timer, cadence rearms, disable handling,
+// or shutdown.
+type bootWake struct {
+	next   func() <-chan struct{}
+	cancel func()
+	run    func()
+}
+
+// runSweepLoopWith is runSweepLoop with an optional bootWake for one-shot
+// deferred boot reconsideration.
+func runSweepLoopWith[T any](ctx context.Context, status *sweepStatus[T], settleDelay time.Duration, interval func() time.Duration, nudge, rearm <-chan struct{}, wake *bootWake, sweep func(boot bool)) {
+	if wake != nil {
+		defer wake.cancel()
+	}
 	// time.NewTimer + defer Stop, NOT time.After: `time.After` keeps its
 	// timer alive until it fires even when ctx.Done() wins the select, and
 	// runServe is re-entered every time the launcher menu restarts the
@@ -346,11 +364,18 @@ func runSweepLoop[T any](ctx context.Context, status *sweepStatus[T], settleDela
 		d := intervalOf(interval)
 		var tickC <-chan time.Time
 		var t *time.Timer
+		var wakeC <-chan struct{}
 		if d > 0 {
 			t = time.NewTimer(d)
 			tickC = t.C
 			status.scheduleNext(time.Now().Add(d))
+			if wake != nil {
+				wakeC = wake.next()
+			}
 		} else {
+			if wake != nil {
+				wake.cancel()
+			}
 			// Dormant: no scheduled next. Clearing it matters — a stale
 			// "next run at 14:00" on the Jobs card after the operator
 			// disabled the cadence is a promise the loop will not keep.
@@ -369,6 +394,16 @@ func runSweepLoop[T any](ctx context.Context, status *sweepStatus[T], settleDela
 			// Cadence changed. Re-read it on the next iteration; do NOT
 			// sweep — a settings save is not a request to do the work.
 			stopTimer(t)
+		case <-wakeC:
+			stopTimer(t)
+			if ctx.Err() != nil {
+				return
+			}
+			if intervalOf(interval) <= 0 {
+				wake.cancel()
+				continue
+			}
+			wake.run()
 		}
 	}
 }

@@ -19,9 +19,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/backup"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/packaging"
 	"github.com/acoseac/1-bit-bridge/internal/version"
@@ -400,6 +402,47 @@ var runServeForMenu = runServe
 // consistent.
 const menuNoConfigHint = "  no bridge.yaml found — run Setup wizard first."
 
+// menuServeMu guards menuServeSeq and completedMenuServes, which track
+// completed launcher-menu serve invocations that still own an active backup
+// hold in this process (backlog B1406).
+var (
+	menuServeMu         sync.Mutex
+	menuServeSeq        uint64
+	completedMenuServes = map[uint64]struct{}{}
+)
+
+// beginMenuServe allocates a unique backup-hold origin for an actStartNow
+// invocation and snapshots completed earlier launcher serves that still have
+// an active backup hold in this process, pruning any whose holds have ended.
+func beginMenuServe() (origin uint64, prior map[uint64]bool) {
+	menuServeMu.Lock()
+	defer menuServeMu.Unlock()
+	menuServeSeq++
+	origin = menuServeSeq
+	for id := range completedMenuServes {
+		if backup.OriginHasActiveHold(id) {
+			if prior == nil {
+				prior = make(map[uint64]bool)
+			}
+			prior[id] = true
+		} else {
+			delete(completedMenuServes, id)
+		}
+	}
+	return origin, prior
+}
+
+// endMenuServe records origin as a completed launcher-menu serve if any
+// backup hold it started is still active when serve returns.
+func endMenuServe(origin uint64) {
+	if origin == 0 || !backup.OriginHasActiveHold(origin) {
+		return
+	}
+	menuServeMu.Lock()
+	completedMenuServes[origin] = struct{}{}
+	menuServeMu.Unlock()
+}
+
 // actStartNow drives a foreground serve session. CRITICAL: each
 // invocation gets its own signal.NotifyContext scope so a Ctrl+C
 // cancels just this serve, not the menu's outer ctx. A second
@@ -409,10 +452,16 @@ func actStartNow(_ context.Context, _ *bufio.Reader, stdout, stderr io.Writer, s
 		fmt.Fprintln(stderr, menuNoConfigHint)
 		return -1
 	}
+	origin, prior := beginMenuServe()
+	defer endMenuServe(origin)
 	serveCtx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	fmt.Fprint(stdout, paint(cBrightCyan, "\n  Starting the bridge — Ctrl+C to stop and return to the menu.\n\n"))
-	_ = runServeForMenu(serveCtx, serveOpts{configPath: s.cfgPath}, stdout, stderr)
+	_ = runServeForMenu(serveCtx, serveOpts{
+		configPath:             s.cfgPath,
+		menuBackupOrigin:       origin,
+		priorMenuBackupOrigins: prior,
+	}, stdout, stderr)
 	fmt.Fprint(stdout, paint(cDim, "\n  Bridge stopped. Returning to the menu.\n"))
 	return -1
 }

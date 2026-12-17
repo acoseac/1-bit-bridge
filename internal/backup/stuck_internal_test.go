@@ -1,6 +1,13 @@
 package backup
 
-import "testing"
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+)
 
 // TestTwoHoldsGivenUpUnderOneKeyEachStandsUntilItsOwnEnd: two holds given up
 // whose marks share a key, as a verification's worker (which holds this
@@ -33,4 +40,188 @@ func TestTwoHoldsGivenUpUnderOneKeyEachStandsUntilItsOwnEnd(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLocalHoldWaitTracksMultipleMarksSpellingsAndAlreadyDropped exercises the
+// B1406 local-mark release notification: release between observation and
+// subscription returns an already-closed channel, multiple marks under one
+// key or across spelling/resolved keys keep the waiter open until the last
+// drops, unrelated folder drops do not wake it, cancel unregisters cleanly,
+// and non-verification or non-matching origins are rejected.
+func TestLocalHoldWaitTracksMultipleMarksSpellingsAndAlreadyDropped(t *testing.T) {
+	root := t.TempDir()
+	other := t.TempDir()
+	key := spellingKey(root)
+	otherKey := spellingKey(other)
+	origins := map[uint64]bool{77: true}
+
+	t.Run("release between observation and subscription", func(t *testing.T) {
+		m := markStuckAfter([]string{key}, "", StuckCheck{Snapshot: "s1", Step: stepCheck, Since: time.Now().UTC()}, nil, 77)
+		wait, ok := VerificationHoldHere(root, "s1", origins)
+		if !ok {
+			m.drop()
+			t.Fatal("expected matching verification hold")
+		}
+		errRefusal := stillRunningMark(m)
+		waitFromErr, ok := VerificationHoldOfError(errRefusal, origins, root)
+		if !ok {
+			m.drop()
+			t.Fatal("expected VerificationHoldOfError match")
+		}
+		// Drop BEFORE subscribing: both handles must return an already-closed channel.
+		m.drop()
+		ch1, cancel1 := wait.Subscribe()
+		defer cancel1()
+		select {
+		case <-ch1:
+		default:
+			t.Fatal("Subscribe after drop did not return closed channel")
+		}
+		ch2, cancel2 := waitFromErr.Subscribe()
+		defer cancel2()
+		select {
+		case <-ch2:
+		default:
+			t.Fatal("VerificationHoldOfError Subscribe after drop did not return closed channel")
+		}
+	})
+
+	t.Run("multiple marks under one key and unrelated folder drop", func(t *testing.T) {
+		m1 := markStuckAfter([]string{key}, "", StuckCheck{Snapshot: "s1", Step: stepCheck, Since: time.Now().UTC()}, nil, 77)
+		m2 := markStuckAfter([]string{key}, "", StuckCheck{Snapshot: "s1", Step: stepIncomplete, Since: time.Now().UTC()}, nil, 77)
+		mOther := markStuckAfter([]string{otherKey}, "", StuckCheck{Snapshot: "s2", Step: stepCheck, Since: time.Now().UTC()}, nil, 77)
+		defer m1.drop()
+		defer m2.drop()
+		defer mOther.drop()
+
+		wait, ok := VerificationHoldHere(root, "s1", origins)
+		if !ok {
+			t.Fatal("expected match")
+		}
+		ch, cancel := wait.Subscribe()
+		defer cancel()
+
+		// Unrelated folder drop must not wake root's waiter.
+		mOther.drop()
+		select {
+		case <-ch:
+			t.Fatal("unrelated folder drop woke waiter")
+		default:
+		}
+		// Dropping only the first of two marks under key must keep waiter open.
+		m1.drop()
+		select {
+		case <-ch:
+			t.Fatal("dropping first of two marks woke waiter early")
+		default:
+		}
+		// Dropping the last mark closes ch immediately.
+		m2.drop()
+		select {
+		case <-ch:
+		default:
+			t.Fatal("dropping last mark did not close waiter")
+		}
+	})
+
+	t.Run("spelling key and resolved key share notification", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlink spelling check is Unix-only")
+		}
+		parent := t.TempDir()
+		realDir := filepath.Join(parent, "real")
+		if err := os.MkdirAll(realDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		linkDir := filepath.Join(parent, "link")
+		if err := os.Symlink(realDir, linkDir); err != nil {
+			t.Fatal(err)
+		}
+		realKey := ownerKey(realDir)
+		linkKey := spellingKey(linkDir)
+		// First mark stands only under the symlink spelling; second under the
+		// resolved path. VerificationHoldOf watches both.
+		mLink := markStuckAfter([]string{linkKey}, "", StuckCheck{Snapshot: "s1", Step: stepLockWait, Since: time.Now().UTC()}, nil, 77)
+		mReal := markStuckAfter([]string{realKey}, "", StuckCheck{Snapshot: "s1", Step: stepIncomplete, Since: time.Now().UTC()}, nil, 77)
+		defer mLink.drop()
+		defer mReal.drop()
+
+		wait, ok := VerificationHoldOf(linkDir, "s1", origins)
+		if !ok {
+			t.Fatal("expected VerificationHoldOf match through symlink spelling")
+		}
+		ch, cancel := wait.Subscribe()
+		defer cancel()
+
+		mLink.drop()
+		select {
+		case <-ch:
+			t.Fatal("waiter woke while resolved-key mark still stood")
+		default:
+		}
+		mReal.drop()
+		select {
+		case <-ch:
+		default:
+			t.Fatal("waiter did not close after both spelling and resolved marks dropped")
+		}
+	})
+
+	t.Run("cancel unregisters and filters reject non-matching marks", func(t *testing.T) {
+		mRestore := markStuckAfter([]string{key}, "", StuckCheck{Snapshot: "s1", Step: stepReadSnapshot, Since: time.Now().UTC(), Restore: true}, nil, 77)
+		mPrune := markStuckAfter([]string{key}, "", StuckCheck{Snapshot: "", Step: stepPruning, Since: time.Now().UTC()}, nil, 77)
+		mOtherOrigin := markStuckAfter([]string{key}, "", StuckCheck{Snapshot: "s1", Step: stepCheck, Since: time.Now().UTC()}, nil, 88)
+		mNoOrigin := markStuckAfter([]string{key}, "", StuckCheck{Snapshot: "s1", Step: stepCheck, Since: time.Now().UTC()}, nil, 0)
+		defer mRestore.drop()
+		defer mPrune.drop()
+		defer mOtherOrigin.drop()
+		defer mNoOrigin.drop()
+
+		if _, ok := VerificationHoldHere(root, "", origins); ok {
+			t.Fatal("VerificationHoldHere matched restore, prune, other origin or zero origin")
+		}
+		for _, m := range []*stuckMark{mRestore, mPrune, mOtherOrigin, mNoOrigin} {
+			if _, ok := VerificationHoldOfError(stillRunningMark(m), origins, root); ok {
+				t.Fatalf("VerificationHoldOfError matched disallowed mark %+v (origin=%d)", m.check, m.origin)
+			}
+		}
+
+		// Cancel unregisters a waiter cleanly.
+		mMatch := markStuckAfter([]string{key}, "", StuckCheck{Snapshot: "s1", Step: stepCheck, Since: time.Now().UTC()}, nil, 77)
+		wait, ok := VerificationHoldHere(root, "s1", origins)
+		if !ok {
+			mMatch.drop()
+			t.Fatal("expected match for verification mark with matching origin")
+		}
+		ch, cancel := wait.Subscribe()
+		cancel()
+		cancel() // idempotent
+		mMatch.drop()
+		mRestore.drop()
+		mPrune.drop()
+		mOtherOrigin.drop()
+		mNoOrigin.drop()
+		select {
+		case <-ch:
+			t.Fatal("cancelled waiter channel should not have been closed")
+		default:
+		}
+	})
+
+	t.Run("origin active hold tracks hold lifetime", func(t *testing.T) {
+		const orig uint64 = 9001
+		if OriginHasActiveHold(orig) {
+			t.Fatal("unexpected active hold before newHold")
+		}
+		ctx := WithHoldOrigin(context.Background(), orig)
+		h := newHold(ctx, "s1", root)
+		if !OriginHasActiveHold(orig) {
+			h.drop()
+			t.Fatal("expected OriginHasActiveHold true while hold active")
+		}
+		h.drop()
+		if OriginHasActiveHold(orig) {
+			t.Fatal("expected OriginHasActiveHold false after drop")
+		}
+	})
 }
