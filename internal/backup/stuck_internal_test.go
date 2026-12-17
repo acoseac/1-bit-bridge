@@ -124,7 +124,7 @@ func TestLocalHoldWaitTracksMultipleMarksSpellingsAndAlreadyDropped(t *testing.T
 		}
 	})
 
-	t.Run("spelling key and resolved key share notification", func(t *testing.T) {
+	t.Run("matched mark carrying spelling and resolved keys waits for resolved-only sibling mark", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("symlink spelling check is Unix-only")
 		}
@@ -139,31 +139,33 @@ func TestLocalHoldWaitTracksMultipleMarksSpellingsAndAlreadyDropped(t *testing.T
 		}
 		realKey := ownerKey(realDir)
 		linkKey := spellingKey(linkDir)
-		// First mark stands only under the symlink spelling; second under the
-		// resolved path. VerificationHoldOf watches both.
-		mLink := markStuckAfter([]string{linkKey}, "", StuckCheck{Snapshot: "s1", Step: stepLockWait, Since: time.Now().UTC()}, nil, 77)
-		mReal := markStuckAfter([]string{realKey}, "", StuckCheck{Snapshot: "s1", Step: stepIncomplete, Since: time.Now().UTC()}, nil, 77)
-		defer mLink.drop()
-		defer mReal.drop()
+		// First mark carries both the spelling and resolved keys, as a hold
+		// that took the lock does (hold.go); second mark stands only under
+		// the resolved key. VerificationHoldHere looks up by spelling alone
+		// without asking the filesystem and watches all keys of the matched mark.
+		mLocked := markStuckAfter([]string{linkKey, realKey}, "", StuckCheck{Snapshot: "s1", Step: stepCheck, Since: time.Now().UTC()}, nil, 77)
+		mRealOnly := markStuckAfter([]string{realKey}, "", StuckCheck{Snapshot: "s1", Step: stepIncomplete, Since: time.Now().UTC()}, nil, 77)
+		defer mLocked.drop()
+		defer mRealOnly.drop()
 
-		wait, ok := VerificationHoldOf(linkDir, "s1", origins)
+		wait, ok := VerificationHoldHere(linkDir, "s1", origins)
 		if !ok {
-			t.Fatal("expected VerificationHoldOf match through symlink spelling")
+			t.Fatal("expected VerificationHoldHere match through symlink spelling")
 		}
 		ch, cancel := wait.Subscribe()
 		defer cancel()
 
-		mLink.drop()
+		mLocked.drop()
 		select {
 		case <-ch:
 			t.Fatal("waiter woke while resolved-key mark still stood")
 		default:
 		}
-		mReal.drop()
+		mRealOnly.drop()
 		select {
 		case <-ch:
 		default:
-			t.Fatal("waiter did not close after both spelling and resolved marks dropped")
+			t.Fatal("waiter did not close after both marks dropped")
 		}
 	})
 

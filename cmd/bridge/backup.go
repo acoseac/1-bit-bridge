@@ -15,7 +15,6 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/backup"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/ctxerr"
-	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/player/dsdstate"
 	servertls "github.com/acoseac/1-bit-bridge/internal/tls"
@@ -830,12 +829,12 @@ func runBackupTickerWithOrigin(ctx context.Context, src backup.Sources, keep fun
 	// or found a FAILED component while its vetoed record could not be
 	// re-recorded on this platform. A leftover veto alone is no reason to
 	// capture again: failed veto removal would add a snapshot at every start.
-	verifyInPlace := func(name string, allowDefer bool, resolvedRoot string) bool {
+	verifyInPlace := func(name string, allowDefer bool) bool {
 		dir := filepath.Join(backupsRoot, name)
 		c, err := backup.Claim(ctx, dir, backupsRoot)
 		if err != nil {
 			if allowDefer {
-				if hold, ok := backup.VerificationHoldOfError(err, priorOrigins, backupsRoot, resolvedRoot); ok {
+				if hold, ok := backup.VerificationHoldOfError(err, priorOrigins, backupsRoot); ok {
 					deferBoot(hold)
 					return false
 				}
@@ -859,25 +858,16 @@ func runBackupTickerWithOrigin(ctx context.Context, src backup.Sources, keep fun
 
 	var runBootPass func(allowDefer bool)
 	runBootPass = func(allowDefer bool) {
-		type bootRead struct {
-			st           backup.Status
-			err          error
-			resolvedRoot string
-			preHold      backup.LocalHoldWait
-			hadPre       bool
+		var (
+			preHold backup.LocalHoldWait
+			hadPre  bool
+		)
+		if allowDefer && len(priorOrigins) > 0 {
+			preHold, hadPre = backup.VerificationHoldHere(backupsRoot, "", priorOrigins)
 		}
-		read, answered := readBounded(ctx, func() bootRead {
-			var br bootRead
-			if allowDefer && len(priorOrigins) > 0 {
-				br.preHold, br.hadPre = backup.VerificationHoldOf(backupsRoot, "", priorOrigins)
-			}
-			br.st, br.err = backup.ReadStatus(ctx, backupsRoot)
-			if br.err == nil && allowDefer && len(priorOrigins) > 0 {
-				if rr, rerr := fsutil.ResolveLinks(backupsRoot); rerr == nil {
-					br.resolvedRoot = rr
-				}
-			}
-			return br
+		read, answered := readBounded(ctx, func() statusRead {
+			st, err := backup.ReadStatus(ctx, backupsRoot)
+			return statusRead{st, err}
 		})
 		if !answered {
 			return
@@ -895,22 +885,11 @@ func runBackupTickerWithOrigin(ctx context.Context, src backup.Sources, keep fun
 				pass.snapshot.CreatedAt.Format(time.RFC3339), startupBackupSkipThreshold)
 		case startupSkipOwned:
 			if allowDefer && len(priorOrigins) > 0 {
-				type holdRead struct {
-					hold backup.LocalHoldWait
-					ok   bool
-				}
-				hr, ok := readBounded(ctx, func() holdRead {
-					h, found := backup.VerificationHoldOf(backupsRoot, pass.snapshot.DirName, priorOrigins)
-					return holdRead{hold: h, ok: found}
-				})
-				if !ok {
+				if hold, ok := backup.VerificationHoldHere(backupsRoot, pass.snapshot.DirName, priorOrigins); ok {
+					deferBoot(hold)
 					return
 				}
-				if hr.ok {
-					deferBoot(hr.hold)
-					return
-				}
-				if read.hadPre && read.preHold.Check.Snapshot == pass.snapshot.DirName {
+				if hadPre && preHold.Check.Snapshot == pass.snapshot.DirName {
 					runBootPass(false)
 					return
 				}
@@ -918,7 +897,7 @@ func runBackupTickerWithOrigin(ctx context.Context, src backup.Sources, keep fun
 			fmt.Fprintf(stdout, "backup (startup): the newest snapshot, %s, has its check queued or under way — skipping\n",
 				pass.snapshot.DirName)
 		case startupVerifyInPlace:
-			if verifyInPlace(pass.snapshot.DirName, allowDefer, read.resolvedRoot) {
+			if verifyInPlace(pass.snapshot.DirName, allowDefer) {
 				doSnapshotWith("startup", false)
 			}
 		default:
@@ -1200,20 +1179,20 @@ func captureHeldBack(ctx context.Context, backupsRoot string) (why string, held 
 }
 
 // captureHeldBackWith is captureHeldBack also identifying when a standing
-// local verification mark belongs to one of priorOrigins (backlog B1406).
+// local verification mark under backupsRoot's spelling key belongs to one of
+// priorOrigins, without asking the filesystem (backlog B1406).
 func captureHeldBackWith(ctx context.Context, backupsRoot string, priorOrigins map[uint64]bool) (why string, held bool, priorHold backup.LocalHoldWait, isPrior bool) {
+	if len(priorOrigins) > 0 {
+		if h, ok := backup.VerificationHoldHere(backupsRoot, "", priorOrigins); ok {
+			return fmt.Sprintf("a check of %s that did not end still holds the backups folder, so nothing there is verified or pruned; none is taken until it ends (bridge doctor's backup-check line)",
+				h.Check.Snapshot), true, h, true
+		}
+	}
 	type stuckRead struct {
-		check     backup.StuckCheck
-		held      bool
-		priorHold backup.LocalHoldWait
-		isPrior   bool
+		check backup.StuckCheck
+		held  bool
 	}
 	stuck, answered := readBounded(ctx, func() stuckRead {
-		if len(priorOrigins) > 0 {
-			if h, ok := backup.VerificationHoldOf(backupsRoot, "", priorOrigins); ok {
-				return stuckRead{check: h.Check, held: true, priorHold: h, isPrior: true}
-			}
-		}
 		c, held := backup.StuckCheckOf(backupsRoot)
 		return stuckRead{check: c, held: held}
 	})
@@ -1229,7 +1208,7 @@ func captureHeldBackWith(ctx context.Context, backupsRoot string, priorOrigins m
 			what = "a prune of the snapshots"
 		}
 		return fmt.Sprintf("%s that did not end still holds the backups folder, so nothing there is verified or pruned; none is taken until it ends (bridge doctor's backup-check line)",
-			what), true, stuck.priorHold, stuck.isPrior
+			what), true, backup.LocalHoldWait{}, false
 	}
 	lockErr, answered := readBounded(ctx, func() error { return backup.ProbeBackupsLock(backupsRoot) })
 	switch {

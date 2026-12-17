@@ -1037,6 +1037,77 @@ func TestMenuRestartBackupBootOutcomes(t *testing.T) {
 	})
 }
 
+// startEarlierHold captures one snapshot and parks its verification in its
+// check under priorOrigin, giving up cleanly with INCOMPLETE on disk while
+// leaving the mark standing until release is called.
+func startEarlierHold(t *testing.T, priorOrigin uint64) (fx *menuBackupFixture, snapDir string, release func(), workerEnded <-chan struct{}, checkCount *atomic.Int32) {
+	t.Helper()
+	fx = newMenuBackupFixture(t)
+	src := backup.Sources{DataDir: fx.dataDir, ManifestDB: manifest.DefaultDBPath(fx.dataDir)}
+	capSnap, err := backup.CaptureSnapshot(context.Background(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapDir, err = fsutil.ResolveLinks(capSnap.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapName := filepath.Base(snapDir)
+
+	gate := gateGivenUpSteps(t, fx.root, snapName)
+	checkEntered := make(chan struct{})
+	checkRelease := make(chan struct{})
+	var parkOnce, relOnce, abortOnce sync.Once
+	release = func() { relOnce.Do(func() { close(checkRelease) }) }
+	abort := func() {
+		abortOnce.Do(func() {
+			release()
+			gate.FireAll()
+		})
+	}
+	checkCount = &atomic.Int32{}
+	t.Cleanup(backup.SetOnCheckEntryForTest(func(d string) {
+		if filepath.Dir(d) != fx.root {
+			return
+		}
+		if checkCount.Add(1) == 1 {
+			parkOnce.Do(func() {
+				close(checkEntered)
+				<-checkRelease
+			})
+		}
+	}))
+	workerAnswered := make(chan struct{})
+	ended := make(chan struct{})
+	var ansOnce, endOnce sync.Once
+	t.Cleanup(backup.SetVerifyHandoffForTest(func(d string) {
+		if filepath.Dir(d) == fx.root && filepath.Base(d) == snapName {
+			ansOnce.Do(func() { close(workerAnswered) })
+		}
+	}, nil))
+	t.Cleanup(backup.SetOnVerifyEndForTest(func(d string) {
+		if filepath.Dir(d) == fx.root && filepath.Base(d) == snapName {
+			endOnce.Do(func() { close(ended) })
+		}
+	}))
+	fx.drainHolds(t)
+
+	vctx, vcancel := context.WithCancel(backup.WithHoldOrigin(context.Background(), priorOrigin))
+	vdone := make(chan struct{})
+	drainLoopOnCleanup(t, vcancel, vdone, "earlier hold verify")
+	t.Cleanup(abort)
+	go func() {
+		defer close(vdone)
+		_ = backup.FinishCapture(vctx, capSnap, func() int { return 7 }, backup.VerifyOptions{BackupsRoot: fx.root})
+	}()
+
+	waitChan(t, checkEntered, "earlier hold check entry", 15*time.Second)
+	vcancel()
+	waitChan(t, workerAnswered, "earlier hold worker answer", 15*time.Second)
+	waitChan(t, vdone, "earlier hold caller return", 15*time.Second)
+	return fx, snapDir, release, ended, checkCount
+}
+
 // TestMenuRestartBackupScheduleAndRearmWhileParked pins the runSweepLoopWith
 // scheduling and cadence guarantees while a deferred boot reconsideration is
 // parked behind an earlier launcher serve's verification hold:
@@ -1049,77 +1120,6 @@ func TestMenuRestartBackupBootOutcomes(t *testing.T) {
 //   - release racing a disable never runs renewed boot work;
 //   - ordinary no-hold menu restart verifies immediately without waiting.
 func TestMenuRestartBackupScheduleAndRearmWhileParked(t *testing.T) {
-	// startEarlierHold captures one snapshot and parks its verification in its
-	// check under priorOrigin, giving up cleanly with INCOMPLETE on disk while
-	// leaving the mark standing until release is called.
-	startEarlierHold := func(t *testing.T, priorOrigin uint64) (fx *menuBackupFixture, snapDir string, release func(), workerEnded <-chan struct{}, checkCount *atomic.Int32) {
-		t.Helper()
-		fx = newMenuBackupFixture(t)
-		src := backup.Sources{DataDir: fx.dataDir, ManifestDB: manifest.DefaultDBPath(fx.dataDir)}
-		capSnap, err := backup.CaptureSnapshot(context.Background(), src)
-		if err != nil {
-			t.Fatal(err)
-		}
-		snapDir, err = fsutil.ResolveLinks(capSnap.Dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		snapName := filepath.Base(snapDir)
-
-		gate := gateGivenUpSteps(t, fx.root, snapName)
-		checkEntered := make(chan struct{})
-		checkRelease := make(chan struct{})
-		var parkOnce, relOnce, abortOnce sync.Once
-		release = func() { relOnce.Do(func() { close(checkRelease) }) }
-		abort := func() {
-			abortOnce.Do(func() {
-				release()
-				gate.FireAll()
-			})
-		}
-		checkCount = &atomic.Int32{}
-		t.Cleanup(backup.SetOnCheckEntryForTest(func(d string) {
-			if filepath.Dir(d) != fx.root {
-				return
-			}
-			if checkCount.Add(1) == 1 {
-				parkOnce.Do(func() {
-					close(checkEntered)
-					<-checkRelease
-				})
-			}
-		}))
-		workerAnswered := make(chan struct{})
-		ended := make(chan struct{})
-		var ansOnce, endOnce sync.Once
-		t.Cleanup(backup.SetVerifyHandoffForTest(func(d string) {
-			if filepath.Dir(d) == fx.root && filepath.Base(d) == snapName {
-				ansOnce.Do(func() { close(workerAnswered) })
-			}
-		}, nil))
-		t.Cleanup(backup.SetOnVerifyEndForTest(func(d string) {
-			if filepath.Dir(d) == fx.root && filepath.Base(d) == snapName {
-				endOnce.Do(func() { close(ended) })
-			}
-		}))
-		fx.drainHolds(t)
-
-		vctx, vcancel := context.WithCancel(backup.WithHoldOrigin(context.Background(), priorOrigin))
-		vdone := make(chan struct{})
-		drainLoopOnCleanup(t, vcancel, vdone, "earlier hold verify")
-		t.Cleanup(abort)
-		go func() {
-			defer close(vdone)
-			_ = backup.FinishCapture(vctx, capSnap, func() int { return 7 }, backup.VerifyOptions{BackupsRoot: fx.root})
-		}()
-
-		waitChan(t, checkEntered, "earlier hold check entry", 15*time.Second)
-		vcancel()
-		waitChan(t, workerAnswered, "earlier hold worker answer", 15*time.Second)
-		waitChan(t, vdone, "earlier hold caller return", 15*time.Second)
-		return fx, snapDir, release, ended, checkCount
-	}
-
 	t.Run("scheduled tick fires while parked and recovery runs after release", func(t *testing.T) {
 		const origin uint64 = 7001
 		fx, snapDir, release, workerEnded, checkCount := startEarlierHold(t, origin)
@@ -1581,4 +1581,473 @@ func (w *hookWriter) Write(p []byte) (int, error) {
 		w.onWrite(p)
 	}
 	return n, err
+}
+
+// rootLinkStall blocks backup.SetMetadataForTest link resolutions strictly on
+// the exact cleaned root path, passing every other path through to
+// fsutil.ResolveLinks, tracking every stalled entry and its return, and
+// releasing idempotently so future calls pass straight through.
+type rootLinkStall struct {
+	target    string
+	releaseCh chan struct{}
+	restoreFn func()
+
+	mu       sync.Mutex
+	released bool
+	entries  int
+	inFlight int
+	returned int
+	idleCh   chan struct{}
+}
+
+func installRootLinkStall(root string) *rootLinkStall {
+	s := &rootLinkStall{
+		target:    filepath.Clean(root),
+		releaseCh: make(chan struct{}),
+	}
+	s.restoreFn = backup.SetMetadataForTest(func(p string) (string, error) {
+		if filepath.Clean(p) != s.target {
+			return fsutil.ResolveLinks(p)
+		}
+		s.mu.Lock()
+		if s.released {
+			s.mu.Unlock()
+			return fsutil.ResolveLinks(p)
+		}
+		s.entries++
+		s.inFlight++
+		s.mu.Unlock()
+
+		<-s.releaseCh
+		resolved, err := fsutil.ResolveLinks(p)
+
+		s.mu.Lock()
+		s.returned++
+		s.inFlight--
+		if s.inFlight == 0 && s.idleCh != nil {
+			close(s.idleCh)
+			s.idleCh = nil
+		}
+		s.mu.Unlock()
+		return resolved, err
+	}, nil)
+	return s
+}
+
+func (s *rootLinkStall) release() {
+	s.mu.Lock()
+	if !s.released {
+		s.released = true
+		close(s.releaseCh)
+	}
+	s.mu.Unlock()
+}
+
+func (s *rootLinkStall) entryCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.entries
+}
+
+func (s *rootLinkStall) waitAllReturned(bound time.Duration) bool {
+	s.mu.Lock()
+	if s.inFlight == 0 {
+		s.mu.Unlock()
+		return true
+	}
+	if s.idleCh == nil {
+		s.idleCh = make(chan struct{})
+	}
+	ch := s.idleCh
+	s.mu.Unlock()
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
+	select {
+	case <-ch:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+// registerPostJoinStallCleanup sequences post-join teardown after
+// drainLoopOnCleanup: verifies the caller joined (if done != nil), releases
+// and drains any earlier hold (worker end then hold drain), waits for every
+// recorded stall entry to return, and restores the metadata seam last — leaving
+// the released pass-through stall installed if any prior step failed.
+func registerPostJoinStallCleanup(t *testing.T, fx *menuBackupFixture, stall *rootLinkStall, donePtr *<-chan struct{}, releaseHold func(), workerEnded <-chan struct{}) {
+	t.Helper()
+	t.Cleanup(func() {
+		stall.release()
+		if donePtr != nil && *donePtr != nil {
+			select {
+			case <-*donePtr:
+			default:
+				t.Errorf("caller did not join before metadata seam restore; leaving released stall installed")
+				return
+			}
+		}
+		if releaseHold != nil {
+			releaseHold()
+		}
+		if workerEnded != nil {
+			timer := time.NewTimer(15 * time.Second)
+			select {
+			case <-workerEnded:
+				timer.Stop()
+			case <-timer.C:
+				t.Errorf("earlier verification worker did not end before metadata seam restore; leaving released stall installed")
+				return
+			}
+		}
+		if fx != nil {
+			deadline := time.Now().Add(30 * time.Second)
+			for {
+				_, held := backup.StuckCheckHere(fx.root)
+				if !held && backup.ActiveHoldsForTest() <= fx.baseHolds && backup.ActiveReleasesForTest() == 0 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Errorf("backup holds did not drain before metadata seam restore; leaving released stall installed")
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		if !stall.waitAllReturned(10 * time.Second) {
+			t.Errorf("stalled metadata calls did not all return before restore (entries=%d); leaving released stall installed", stall.entryCount())
+			return
+		}
+		stall.restoreFn()
+	})
+}
+
+// TestMenuRestartBackupBootDoesNotResolveBackupsRoot pins B1406 round 2
+// finding 1: neither the boot pass's hold lookups nor the capture guard's
+// prior-origin lookup resolve the backups folder, so a stalled link resolution
+// on backupsRoot does not stall sweep(true), suppress scheduled passes or
+// rearms, or block captureHeldBackWith behind an earlier launcher mark.
+func TestMenuRestartBackupBootDoesNotResolveBackupsRoot(t *testing.T) {
+	t.Run("case_a_prior_mark", func(t *testing.T) {
+		const origin uint64 = 7101
+		fx, snapDir, releaseHold, workerEnded, checkCount := startEarlierHold(t, origin)
+		snapName := filepath.Base(snapDir)
+		src := backup.Sources{DataDir: fx.dataDir, ManifestDB: manifest.DefaultDBPath(fx.dataDir)}
+
+		stall := installRootLinkStall(fx.root)
+		var doneCh <-chan struct{}
+		registerPostJoinStallCleanup(t, fx, stall, &doneCh, releaseHold, workerEnded)
+
+		st0 := readStatusNow(t, fx.root)
+		if len(st0.Snapshots) != 1 || st0.Snapshots[0].Verdict.DatabaseState != backup.StateIncomplete {
+			t.Fatalf("pre-ticker status = %+v, want 1 INCOMPLETE", st0.Snapshots)
+		}
+		if got := stall.entryCount(); got != 0 {
+			t.Fatalf("readStatusNow unexpectedly called root link stall %d time(s)", got)
+		}
+
+		var stdout, stderr safeBuffer
+		status := &sweepStatus[struct{}]{}
+		rearm := make(chan struct{})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		doneCh = done
+		drainLoopOnCleanup(t, cancel, done, "finding 1 case a ticker")
+		t.Cleanup(stall.release)
+		go func() {
+			defer close(done)
+			runBackupTickerWithOrigin(ctx, src, func() int { return 7 }, staticInterval(200*time.Millisecond), rearm, &stdout, &stderr, status, map[uint64]bool{origin: true})
+		}()
+
+		wantScheduled := "backup (scheduled): no snapshot taken: a check of " + snapName + " that did not end still holds the backups folder"
+		deadline := time.Now().Add(10 * time.Second)
+		for !strings.Contains(stderr.String(), wantScheduled) {
+			if time.Now().After(deadline) {
+				_, _, _, nextDue, _ := status.snapshot()
+				now := time.Now().UTC()
+				t.Fatalf("timed out waiting 10s for scheduled refusal (%q); stallEntries=%d nextDue=%s now=%s (nextDue-now=%s)\nstdout:\n%s\nstderr:\n%s",
+					wantScheduled, stall.entryCount(), nextDue.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), nextDue.Sub(now), stdout.String(), stderr.String())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		rearmTimer := time.NewTimer(5 * time.Second)
+		select {
+		case rearm <- struct{}{}:
+			rearmTimer.Stop()
+		case <-rearmTimer.C:
+			t.Fatalf("rearm was not received within 5s; stallEntries=%d", stall.entryCount())
+		}
+
+		wantWait := fmt.Sprintf("backup (startup): waiting to reconsider the startup backup until an earlier run's verification of %s (given up in its check at ", snapName)
+		if got := strings.Count(stderr.String(), wantWait); got != 1 {
+			t.Fatalf("startup wait line count = %d, want 1\nstderr:\n%s", got, stderr.String())
+		}
+		if got := len(snapshotDirs(t, fx.root)); got != 1 {
+			t.Fatalf("snapshot count = %d, want 1", got)
+		}
+		if got := checkCount.Load(); got != 1 {
+			t.Fatalf("checkCount = %d, want 1", got)
+		}
+		if strings.Contains(stdout.String(), "wrote ") {
+			t.Fatalf("unexpected wrote line:\nstdout:\n%s", stdout.String())
+		}
+		if got := stall.entryCount(); got != 0 {
+			t.Fatalf("root link stall called %d time(s), want 0", got)
+		}
+
+		cancel()
+		waitChan(t, done, "case a bounded shutdown", 2*backup.StopWriteBound)
+	})
+
+	t.Run("case_b_priors_without_mark", func(t *testing.T) {
+		const origin uint64 = 7102
+		fx := newMenuBackupFixture(t)
+		fx.drainHolds(t)
+		if planted := writeVerifiedSnapshotDir(t, fx.root, time.Now().UTC()); planted == "" {
+			t.Fatal("failed to plant verified snapshot")
+		}
+		src := backup.Sources{DataDir: fx.dataDir, ManifestDB: manifest.DefaultDBPath(fx.dataDir)}
+
+		stall := installRootLinkStall(fx.root)
+		var doneCh <-chan struct{}
+		registerPostJoinStallCleanup(t, fx, stall, &doneCh, nil, nil)
+
+		st0 := readStatusNow(t, fx.root)
+		if len(st0.Snapshots) != 1 || st0.Snapshots[0].Verdict.DatabaseState != backup.StateVerified {
+			t.Fatalf("pre-ticker status = %+v, want 1 VERIFIED", st0.Snapshots)
+		}
+		if got := stall.entryCount(); got != 0 {
+			t.Fatalf("readStatusNow unexpectedly called root link stall %d time(s)", got)
+		}
+
+		var stdout, stderr safeBuffer
+		status := &sweepStatus[struct{}]{}
+		rearm := make(chan struct{})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		doneCh = done
+		drainLoopOnCleanup(t, cancel, done, "finding 1 case b ticker")
+		t.Cleanup(stall.release)
+		go func() {
+			defer close(done)
+			runBackupTickerWithOrigin(ctx, src, func() int { return 7 }, staticInterval(time.Hour), rearm, &stdout, &stderr, status, map[uint64]bool{origin: true})
+		}()
+
+		const wantSkip = "backup (startup): recent verified snapshot at "
+		deadline := time.Now().Add(10 * time.Second)
+		for !strings.Contains(stdout.String(), wantSkip) {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting 10s for recent verified skip (%q); stallEntries=%d\nstdout:\n%s\nstderr:\n%s",
+					wantSkip, stall.entryCount(), stdout.String(), stderr.String())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		rearmTimer := time.NewTimer(5 * time.Second)
+		select {
+		case rearm <- struct{}{}:
+			rearmTimer.Stop()
+		case <-rearmTimer.C:
+			t.Fatalf("rearm was not received within 5s; stallEntries=%d", stall.entryCount())
+		}
+
+		if got := stall.entryCount(); got != 0 {
+			t.Fatalf("root link stall called %d time(s), want 0", got)
+		}
+
+		cancel()
+		waitChan(t, done, "case b bounded shutdown", 2*backup.StopWriteBound)
+	})
+
+	t.Run("case_c_capture_guard", func(t *testing.T) {
+		const origin uint64 = 7103
+		fx, snapDir, releaseHold, workerEnded, _ := startEarlierHold(t, origin)
+		snapName := filepath.Base(snapDir)
+
+		stall := installRootLinkStall(fx.root)
+		var doneCh <-chan struct{}
+		registerPostJoinStallCleanup(t, fx, stall, &doneCh, releaseHold, workerEnded)
+
+		_ = readStatusNow(t, fx.root)
+		if got := stall.entryCount(); got != 0 {
+			t.Fatalf("readStatusNow unexpectedly called root link stall %d time(s)", got)
+		}
+
+		type guardAns struct {
+			why       string
+			held      bool
+			priorHold backup.LocalHoldWait
+			isPrior   bool
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		doneCh = done
+		ansCh := make(chan guardAns, 1)
+		drainLoopOnCleanup(t, cancel, done, "finding 1 case c captureHeldBackWith")
+		t.Cleanup(stall.release)
+		go func() {
+			defer close(done)
+			why, held, ph, isPrior := captureHeldBackWith(ctx, fx.root, map[uint64]bool{origin: true})
+			ansCh <- guardAns{why: why, held: held, priorHold: ph, isPrior: isPrior}
+		}()
+
+		timer := time.NewTimer(5 * time.Second)
+		select {
+		case ans := <-ansCh:
+			timer.Stop()
+			waitChan(t, done, "case c call return", 5*time.Second)
+			if !ans.held || !ans.isPrior || ans.priorHold.Check.Snapshot != snapName || !strings.Contains(ans.why, snapName) {
+				t.Fatalf("captureHeldBackWith = (held=%v isPrior=%v snap=%q why=%q), want held=true isPrior=true snap=%q",
+					ans.held, ans.isPrior, ans.priorHold.Check.Snapshot, ans.why, snapName)
+			}
+			if got := stall.entryCount(); got != 0 {
+				t.Fatalf("root link stall called %d time(s), want 0", got)
+			}
+		case <-timer.C:
+			entries := stall.entryCount()
+			stall.release()
+			waitChan(t, done, "case c join after releasing stall", 5*time.Second)
+			t.Fatalf("captureHeldBackWith did not answer within 5s while root link stall was active (stallEntries=%d)", entries)
+		}
+	})
+
+	t.Run("case_d_owned_snapshot", func(t *testing.T) {
+		const origin uint64 = 7104
+		fx := newMenuBackupFixture(t)
+		src := backup.Sources{DataDir: fx.dataDir, ManifestDB: manifest.DefaultDBPath(fx.dataDir)}
+		capSnap, err := backup.CaptureSnapshot(context.Background(), src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapDir, err := fsutil.ResolveLinks(capSnap.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapName := filepath.Base(snapDir)
+
+		gate, restoreGate := backup.SetStepGateForTest(fx.root, snapName, stepOfReadRecord)
+		t.Cleanup(restoreGate)
+
+		readEntered := make(chan struct{})
+		readRelease := make(chan struct{})
+		var parkOnce, relOnce, abortOnce sync.Once
+		releaseRead := func() {
+			relOnce.Do(func() {
+				close(readRelease)
+			})
+		}
+		abortHold := func() {
+			abortOnce.Do(func() {
+				releaseRead()
+				gate.FireAll()
+			})
+		}
+		t.Cleanup(backup.SetOnManifestReadForTest(func(p string) {
+			if filepath.Dir(p) != snapDir {
+				return
+			}
+			parkOnce.Do(func() {
+				close(readEntered)
+				<-readRelease
+			})
+		}))
+		workerEnded := make(chan struct{})
+		var endOnce sync.Once
+		t.Cleanup(backup.SetOnVerifyEndForTest(func(d string) {
+			if filepath.Dir(d) == fx.root && filepath.Base(d) == snapName {
+				endOnce.Do(func() { close(workerEnded) })
+			}
+		}))
+		fx.drainHolds(t)
+
+		vctx, vcancel := context.WithCancel(backup.WithHoldOrigin(context.Background(), origin))
+		vdone := make(chan struct{})
+		drainLoopOnCleanup(t, vcancel, vdone, "finding 1 case d parked verify")
+		t.Cleanup(abortHold)
+		go func() {
+			defer close(vdone)
+			_ = backup.FinishCapture(vctx, capSnap, func() int { return 7 }, backup.VerifyOptions{BackupsRoot: fx.root})
+		}()
+
+		waitChan(t, readEntered, "case d manifest read entry", 15*time.Second)
+		waitChan(t, gate.Entered(stepOfReadRecord), "case d read-record gate entry", 15*time.Second)
+		vcancel()
+		gate.Fire(stepOfReadRecord)
+		waitChan(t, vdone, "case d verify caller return", 15*time.Second)
+
+		stPre := readStatusNow(t, fx.root)
+		if len(stPre.Snapshots) != 1 || stPre.Snapshots[0].Verdict.DatabaseState != backup.StatePending || !stPre.Snapshots[0].Owned {
+			t.Fatalf("case d pre-stall status = %+v, want 1 PENDING Owned=true", stPre.Snapshots)
+		}
+		if s, held := backup.StuckCheckHere(fx.root); !held || s.Snapshot != snapName || s.Step != stepOfReadRecord {
+			t.Fatalf("case d stuck = %+v held=%v, want snap=%s step=%q", s, held, snapName, stepOfReadRecord)
+		}
+
+		stall := installRootLinkStall(fx.root)
+		var doneCh <-chan struct{}
+		registerPostJoinStallCleanup(t, fx, stall, &doneCh, releaseRead, workerEnded)
+
+		// Confirm ReadStatus still answers with the stall active (probeOwner resolves
+		// only the PENDING snapshot subdirectory, never fx.root itself).
+		stCheck := readStatusNow(t, fx.root)
+		if len(stCheck.Snapshots) != 1 || !stCheck.Snapshots[0].Owned {
+			t.Fatalf("case d readStatusNow under stall = %+v, want 1 Owned=true", stCheck.Snapshots)
+		}
+		if got := stall.entryCount(); got != 0 {
+			t.Fatalf("readStatusNow unexpectedly called root link stall %d time(s)", got)
+		}
+
+		var stdout, stderr safeBuffer
+		status := &sweepStatus[struct{}]{}
+		rearm := make(chan struct{})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		doneCh = done
+		drainLoopOnCleanup(t, cancel, done, "finding 1 case d ticker")
+		t.Cleanup(stall.release)
+		go func() {
+			defer close(done)
+			runBackupTickerWithOrigin(ctx, src, func() int { return 7 }, staticInterval(200*time.Millisecond), rearm, &stdout, &stderr, status, map[uint64]bool{origin: true})
+		}()
+
+		wantWait := fmt.Sprintf("backup (startup): waiting to reconsider the startup backup until an earlier run's verification of %s (given up in %s at ", snapName, stepOfReadRecord)
+		deadline := time.Now().Add(10 * time.Second)
+		for !strings.Contains(stderr.String(), wantWait) {
+			if time.Now().After(deadline) {
+				_, _, _, nextDue, _ := status.snapshot()
+				now := time.Now().UTC()
+				t.Fatalf("timed out waiting 10s for startup wait line (%q); stallEntries=%d nextDue=%s now=%s (nextDue-now=%s)\nstdout:\n%s\nstderr:\n%s",
+					wantWait, stall.entryCount(), nextDue.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), nextDue.Sub(now), stdout.String(), stderr.String())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		wantScheduled := "backup (scheduled): no snapshot taken: a check of " + snapName + " that did not end still holds the backups folder"
+		deadline = time.Now().Add(10 * time.Second)
+		for !strings.Contains(stderr.String(), wantScheduled) {
+			if time.Now().After(deadline) {
+				_, _, _, nextDue, _ := status.snapshot()
+				now := time.Now().UTC()
+				t.Fatalf("timed out waiting 10s for scheduled refusal (%q); stallEntries=%d nextDue=%s now=%s (nextDue-now=%s)\nstdout:\n%s\nstderr:\n%s",
+					wantScheduled, stall.entryCount(), nextDue.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), nextDue.Sub(now), stdout.String(), stderr.String())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		rearmTimer := time.NewTimer(5 * time.Second)
+		select {
+		case rearm <- struct{}{}:
+			rearmTimer.Stop()
+		case <-rearmTimer.C:
+			t.Fatalf("rearm was not received within 5s; stallEntries=%d", stall.entryCount())
+		}
+
+		if got := stall.entryCount(); got != 0 {
+			t.Fatalf("root link stall called %d time(s), want 0", got)
+		}
+
+		cancel()
+		waitChan(t, done, "case d bounded shutdown", 2*backup.StopWriteBound)
+	})
 }

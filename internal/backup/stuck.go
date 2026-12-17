@@ -526,19 +526,6 @@ func VerificationHoldHere(backupsRoot, snapshot string, origins map[uint64]bool)
 	return verificationHoldAt([]string{spellingKey(backupsRoot)}, snapshot, origins)
 }
 
-// VerificationHoldOf is VerificationHoldHere, also checking the folder's
-// resolved key (ownerKey) when the spelling key holds no match.
-func VerificationHoldOf(backupsRoot, snapshot string, origins map[uint64]bool) (LocalHoldWait, bool) {
-	if len(origins) == 0 || backupsRoot == "" {
-		return LocalHoldWait{}, false
-	}
-	keys := []string{spellingKey(backupsRoot)}
-	if rk := ownerKey(backupsRoot); rk != "" && !slices.Contains(keys, rk) {
-		keys = append(keys, rk)
-	}
-	return verificationHoldAt(keys, snapshot, origins)
-}
-
 func verificationHoldAt(lookupKeys []string, snapshot string, origins map[uint64]bool) (LocalHoldWait, bool) {
 	stuckMu.Lock()
 	defer stuckMu.Unlock()
