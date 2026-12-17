@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -39,6 +40,55 @@ func TestStoreURICheckpointFullFSync(t *testing.T) {
 	}
 }
 
+func assertConnPoolPragmas(t *testing.T, ctx context.Context, c *sql.Conn, label string) {
+	t.Helper()
+	var syncMode, ff, cpFF int
+	if err := c.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&syncMode); err != nil || syncMode != 1 {
+		t.Errorf("%s synchronous=%d (err %v), want NORMAL=1", label, syncMode, err)
+	}
+	if err := c.QueryRowContext(ctx, `PRAGMA fullfsync`).Scan(&ff); err != nil || ff != 0 {
+		t.Errorf("%s fullfsync=%d (err %v), want 0", label, ff, err)
+	}
+	if err := c.QueryRowContext(ctx, `PRAGMA checkpoint_fullfsync`).Scan(&cpFF); err != nil || cpFF != 1 {
+		t.Errorf("%s checkpoint_fullfsync=%d (err %v), want 1", label, cpFF, err)
+	}
+}
+
+func markSinglePoolConn(t *testing.T, ctx context.Context, s *Store) {
+	t.Helper()
+	s.db.SetMaxOpenConns(1)
+	s.db.SetMaxIdleConns(1)
+	c, err := s.db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("checkout single conn to mark: %v", err)
+	}
+	defer c.Close()
+	if _, err := c.ExecContext(ctx, `CREATE TEMP TABLE _fault_conn_mark (id INTEGER)`); err != nil {
+		t.Fatalf("create conn marker: %v", err)
+	}
+	var n int
+	if err := c.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_temp_master WHERE type='table' AND name='_fault_conn_mark'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("verify conn marker = %d (err %v), want 1", n, err)
+	}
+}
+
+func requireMarkedConnDiscarded(t *testing.T, ctx context.Context, s *Store, label string) {
+	t.Helper()
+	c, err := s.db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("checkout replacement conn (%s): %v", label, err)
+	}
+	defer c.Close()
+	var marked int
+	if err := c.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_temp_master WHERE type='table' AND name='_fault_conn_mark'`).Scan(&marked); err != nil {
+		t.Fatalf("query conn marker (%s): %v", label, err)
+	}
+	if marked != 0 {
+		t.Errorf("%s kept original physical connection in pool", label)
+	}
+	assertConnPoolPragmas(t, ctx, c, label)
+}
+
 func requirePoolNormal(t *testing.T, s *Store, slots int) {
 	t.Helper()
 	ctx := context.Background()
@@ -54,13 +104,7 @@ func requirePoolNormal(t *testing.T, s *Store, slots int) {
 			t.Fatalf("checkout slot %d: %v", i, err)
 		}
 		conns = append(conns, c)
-		var syncMode, ff int
-		if err := c.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&syncMode); err != nil || syncMode != 1 {
-			t.Errorf("slot %d synchronous=%d (err %v), want NORMAL=1", i, syncMode, err)
-		}
-		if err := c.QueryRowContext(ctx, `PRAGMA fullfsync`).Scan(&ff); err != nil || ff != 0 {
-			t.Errorf("slot %d fullfsync=%d (err %v), want 0", i, ff, err)
-		}
+		assertConnPoolPragmas(t, ctx, c, fmt.Sprintf("slot %d", i))
 	}
 }
 
@@ -91,15 +135,30 @@ func TestHistoryFaults(t *testing.T) {
 		row := sampleIdentifiedRow("4bf2a3b4-c5d6-4e7f-a608-a2b3c4d5e602", "Fault/nolocks.flac", 1765800000000000002, 10)
 		assertNoLocksRefusal := func(t *testing.T, s *Store) {
 			t.Helper()
+			defer func() { s.identifiedHooks = nil }()
 			if !s.holdNoLocks {
 				t.Fatalf("store.holdNoLocks = false, want true")
 			}
+			// Combined-condition precedence: without a directory barrier on a lockless
+			// store, ErrDurableHistoryUnsupported precedes ErrDurableHistoryNoLocks.
+			s.identifiedHooks = &identifiedHistoryHooks{hasDirBarrier: func() bool { return false }}
+			if _, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{row}); !errors.Is(err, ErrDurableHistoryUnsupported) {
+				t.Fatalf("no-locks + no-barrier insert = %v, want ErrDurableHistoryUnsupported", err)
+			}
+			if n, err := s.HistoryEventCount(ctx); err != nil || n != 0 {
+				t.Fatalf("rows after combined refusal = %d (err %v), want 0", n, err)
+			}
+			// With a directory barrier present, the lockless store refuses with
+			// ErrDurableHistoryNoLocks on every platform (including Windows where
+			// fsutil.SyncsParentDir is false).
+			s.identifiedHooks = &identifiedHistoryHooks{hasDirBarrier: func() bool { return true }}
 			if _, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{row}); !errors.Is(err, ErrDurableHistoryNoLocks) {
 				t.Fatalf("no-locks insert = %v, want ErrDurableHistoryNoLocks", err)
 			}
 			if n, err := s.HistoryEventCount(ctx); err != nil || n != 0 {
 				t.Fatalf("rows after no-locks refusal = %d (err %v), want 0", n, err)
 			}
+			s.identifiedHooks = nil
 			if err := s.InsertHistoryBatch(ctx, []PlaybackHistoryRow{row.PlaybackHistoryRow}); err != nil {
 				t.Fatalf("ordinary insert on no-locks store failed: %v", err)
 			}
@@ -291,83 +350,94 @@ func TestHistoryFaults(t *testing.T) {
 
 	t.Run("restore_fails_discards_connection", func(t *testing.T) {
 		for _, tc := range []struct {
-			name string
-			hook *identifiedHistoryHooks
+			name    string
+			wantErr string
+			setup   func() (*identifiedHistoryHooks, func(*testing.T))
 		}{
-			{"exec_error", &identifiedHistoryHooks{
-				restoreSafety: func(context.Context, *sql.Conn, bool) error { return errors.New("restore pragma failed") },
-			}},
-			{"sync_readback_still_full", &identifiedHistoryHooks{
-				restoreSafety: func(context.Context, *sql.Conn, bool) error { return nil },
-				readSynchronous: func(ctx context.Context, conn *sql.Conn, restoring bool) (int, error) {
-					if restoring {
-						return 2, nil
-					}
-					var v int
-					return v, conn.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&v)
+			{
+				name:    "exec_error",
+				wantErr: "durable history restore failed",
+				setup: func() (*identifiedHistoryHooks, func(*testing.T)) {
+					return &identifiedHistoryHooks{
+						restoreSafety: func(context.Context, *sql.Conn, bool) error { return errors.New("restore pragma failed") },
+					}, nil
 				},
-			}},
-			{"darwin_fullfsync_readback_still_on", &identifiedHistoryHooks{
-				useFullFSync:  func() bool { return true },
-				restoreSafety: func(context.Context, *sql.Conn, bool) error { return nil },
-				readFullFSync: func(ctx context.Context, conn *sql.Conn, restoring bool) (int, error) {
-					if restoring {
-						return 1, nil
+			},
+			{
+				name:    "sync_readback_still_full",
+				wantErr: "durable history restore synchronous=2, want 1",
+				setup: func() (*identifiedHistoryHooks, func(*testing.T)) {
+					var restoreSyncReads int
+					return &identifiedHistoryHooks{
+						readSynchronous: func(ctx context.Context, conn *sql.Conn, restoring bool) (int, error) {
+							if restoring {
+								restoreSyncReads++
+								return 2, nil
+							}
+							var v int
+							return v, conn.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&v)
+						},
+					}, func(t *testing.T) {
+						t.Helper()
+						if restoreSyncReads != 1 {
+							t.Errorf("restoring synchronous readback calls = %d, want 1", restoreSyncReads)
+						}
 					}
-					var v int
-					return v, conn.QueryRowContext(ctx, `PRAGMA fullfsync`).Scan(&v)
 				},
-			}},
+			},
+			{
+				name:    "darwin_fullfsync_readback_still_on",
+				wantErr: "durable history restore fullfsync=1, want 0",
+				setup: func() (*identifiedHistoryHooks, func(*testing.T)) {
+					var restoreFFReads int
+					return &identifiedHistoryHooks{
+						useFullFSync: func() bool { return true },
+						readFullFSync: func(ctx context.Context, conn *sql.Conn, restoring bool) (int, error) {
+							if restoring {
+								restoreFFReads++
+								return 1, nil
+							}
+							var v int
+							return v, conn.QueryRowContext(ctx, `PRAGMA fullfsync`).Scan(&v)
+						},
+					}, func(t *testing.T) {
+						t.Helper()
+						if restoreFFReads != 1 {
+							t.Errorf("restoring fullfsync readback calls = %d, want 1", restoreFFReads)
+						}
+					}
+				},
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				s := openTempStore(t)
-				s.db.SetMaxOpenConns(1)
-				s.db.SetMaxIdleConns(1)
-
-				c, err := s.db.Conn(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := c.ExecContext(ctx, `CREATE TEMP TABLE _restore_fail_mark (id INTEGER)`); err != nil {
-					_ = c.Close()
-					t.Fatal(err)
-				}
-				_ = c.Close()
+				markSinglePoolConn(t, ctx, s)
 
 				row := sampleIdentifiedRow("4bf2a3b4-c5d6-4e7f-a608-a2b3c4d5e605", "Fault/restore.flac", 1765800000000000005, 18)
-				s.identifiedHooks = tc.hook
-				if _, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{row}); err == nil {
-					t.Fatalf("restore failure (%s) returned nil", tc.name)
-				}
+				hook, checkHook := tc.setup()
+				s.identifiedHooks = hook
+				_, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{row})
 				s.identifiedHooks = nil
+				if err == nil || err.Error() != tc.wantErr {
+					t.Fatalf("restore failure (%s) err = %v, want %q", tc.name, err, tc.wantErr)
+				}
+				if checkHook != nil {
+					checkHook(t)
+				}
 
-				// Connection must be discarded (marker gone) and replacement reads NORMAL=1, fullfsync=0.
-				c2, err := s.db.Conn(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var marked, syncMode, ff int
-				_ = c2.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_temp_master WHERE type='table' AND name='_restore_fail_mark'`).Scan(&marked)
-				_ = c2.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&syncMode)
-				_ = c2.QueryRowContext(ctx, `PRAGMA fullfsync`).Scan(&ff)
-				_ = c2.Close()
-				if marked != 0 {
-					t.Errorf("failed restore kept original physical connection in pool")
-				}
-				if syncMode != 1 || ff != 0 {
-					t.Errorf("replacement conn synchronous=%d fullfsync=%d, want 1/0", syncMode, ff)
-				}
+				// Connection must be discarded (marker gone) and replacement reads NORMAL=1, fullfsync=0, checkpoint_fullfsync=1.
+				requireMarkedConnDiscarded(t, ctx, s, "replacement conn")
 
 				// Rows stand and resend resolves cleanly.
-				if n, _ := s.HistoryEventCount(ctx); n != 1 {
-					t.Fatalf("rows after restore failure = %d, want 1", n)
+				if n, err := s.HistoryEventCount(ctx); err != nil || n != 1 {
+					t.Fatalf("rows after restore failure = %d (err %v), want 1", n, err)
 				}
 				res, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{row})
 				if err != nil || len(res) != 1 || res[0].Outcome != IdentifiedOutcomeOrdinaryOnly {
 					t.Fatalf("resend after restore failure = %+v, %v", res, err)
 				}
-				if n, _ := s.HistoryEventCount(ctx); n != 1 {
-					t.Fatalf("rows after resend = %d, want 1", n)
+				if n, err := s.HistoryEventCount(ctx); err != nil || n != 1 {
+					t.Fatalf("rows after resend = %d (err %v), want 1", n, err)
 				}
 			})
 		}
@@ -375,10 +445,11 @@ func TestHistoryFaults(t *testing.T) {
 
 	t.Run("readback_mismatch_refuses_with_nothing_written", func(t *testing.T) {
 		for _, tc := range []struct {
-			name string
-			hook *identifiedHistoryHooks
+			name    string
+			wantErr string
+			hook    *identifiedHistoryHooks
 		}{
-			{"wrong_synchronous", &identifiedHistoryHooks{
+			{"wrong_synchronous", "durable history synchronous=1, want 2", &identifiedHistoryHooks{
 				readSynchronous: func(ctx context.Context, conn *sql.Conn, restoring bool) (int, error) {
 					if !restoring {
 						return 1, nil
@@ -387,10 +458,10 @@ func TestHistoryFaults(t *testing.T) {
 					return v, conn.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&v)
 				},
 			}},
-			{"wrong_journal_mode", &identifiedHistoryHooks{
+			{"wrong_journal_mode", `durable history journal_mode="delete", want wal`, &identifiedHistoryHooks{
 				readJournalMode: func(context.Context, *sql.Conn) (string, error) { return "delete", nil },
 			}},
-			{"wrong_darwin_fullfsync", &identifiedHistoryHooks{
+			{"wrong_darwin_fullfsync", "durable history fullfsync=0, want 1", &identifiedHistoryHooks{
 				useFullFSync: func() bool { return true },
 				readFullFSync: func(ctx context.Context, conn *sql.Conn, restoring bool) (int, error) {
 					if !restoring {
@@ -403,14 +474,20 @@ func TestHistoryFaults(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				s := openTempStore(t)
+				markSinglePoolConn(t, ctx, s)
 				row := sampleIdentifiedRow("4bf2a3b4-c5d6-4e7f-a608-a2b3c4d5e606", "Fault/readback.flac", 1765800000000000006, 20)
 				s.identifiedHooks = tc.hook
-				if _, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{row}); err == nil {
+				_, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{row})
+				s.identifiedHooks = nil
+				if err == nil {
 					t.Fatalf("readback mismatch %s returned nil", tc.name)
 				}
-				s.identifiedHooks = nil
-				if n, _ := s.HistoryEventCount(ctx); n != 0 {
-					t.Fatalf("rows after readback mismatch = %d, want 0", n)
+				if err.Error() != tc.wantErr {
+					t.Fatalf("readback mismatch %s err = %q, want %q", tc.name, err.Error(), tc.wantErr)
+				}
+				requireMarkedConnDiscarded(t, ctx, s, "readback mismatch replacement conn")
+				if n, err := s.HistoryEventCount(ctx); err != nil || n != 0 {
+					t.Fatalf("rows after readback mismatch = %d (err %v), want 0", n, err)
 				}
 				requirePoolNormal(t, s, 1)
 				res, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{row})
@@ -507,17 +584,7 @@ func TestHistoryFaults(t *testing.T) {
 	t.Run("one_conn_pool_cleanup", func(t *testing.T) {
 		markSingleConn := func(t *testing.T, s *Store) {
 			t.Helper()
-			s.db.SetMaxOpenConns(1)
-			s.db.SetMaxIdleConns(1)
-			c, err := s.db.Conn(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := c.ExecContext(ctx, `CREATE TEMP TABLE _one_conn_mark (id INTEGER)`); err != nil {
-				_ = c.Close()
-				t.Fatal(err)
-			}
-			_ = c.Close()
+			markSinglePoolConn(t, ctx, s)
 		}
 		assertNormalOrGone := func(t *testing.T, s *Store) {
 			t.Helper()
@@ -526,13 +593,7 @@ func TestHistoryFaults(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer c.Close()
-			var syncMode, ff int
-			if err := c.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&syncMode); err != nil || syncMode != 1 {
-				t.Fatalf("one-conn pool synchronous=%d (err %v), want NORMAL=1", syncMode, err)
-			}
-			if err := c.QueryRowContext(ctx, `PRAGMA fullfsync`).Scan(&ff); err != nil || ff != 0 {
-				t.Fatalf("one-conn pool fullfsync=%d (err %v), want 0", ff, err)
-			}
+			assertConnPoolPragmas(t, ctx, c, "one-conn pool")
 		}
 
 		t.Run("landed_begin_then_cancel", func(t *testing.T) {
