@@ -86,7 +86,7 @@ func TestHistoryWriterIsolation(t *testing.T) {
 					if err := s.InsertHistoryBatch(ctx, []PlaybackHistoryRow{{
 						DeviceToken:  "deadbeef",
 						Path:         fmt.Sprintf("Ord/%d/%d.flac", worker, i),
-						StartedAt:    int64(1765800000000000000 + worker*100 + i),
+						StartedAt:    int64(1765800000000000000) + int64(worker*100+i),
 						DurationUsed: 10.0,
 					}}); err != nil {
 						errCh <- err
@@ -100,7 +100,7 @@ func TestHistoryWriterIsolation(t *testing.T) {
 			}(g)
 		}
 		for i := range 8 {
-			row := sampleIdentifiedRow(fmt.Sprintf("4bf2a3b4-c5d6-4e7f-a608-%012d", i+1), fmt.Sprintf("Id/%d.flac", i), int64(1765800000001000000+i), 25.5)
+			row := sampleIdentifiedRow(fmt.Sprintf("4bf2a3b4-c5d6-4e7f-a608-%012d", i+1), fmt.Sprintf("Id/%d.flac", i), int64(1765800000001000000)+int64(i), 25.5)
 			if res, err := s.InsertIdentifiedHistoryBatch(ctx, []IdentifiedHistoryRow{row}); err != nil || len(res) != 1 || res[0].Outcome != IdentifiedOutcomeOrdinaryOnly {
 				t.Fatalf("identified batch %d = %+v, %v", i, res, err)
 			}
