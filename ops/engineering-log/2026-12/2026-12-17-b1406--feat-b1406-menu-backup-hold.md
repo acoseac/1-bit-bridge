@@ -72,4 +72,3 @@ Round 2 started from `33b5357bf4eed5e01949fe4e97ada662f496c99b` on `feat/b1406-m
 - `make docs-check`: PASS (exit 0; `CLAUDE.md 96.8%`, `player.md 100.0%`, worst load `84.5%`).
 - Run 2 (`go test -count=1 -race -tags ts_omit_webclient,ts_omit_debugeventbus -timeout 45m ./...`): passed 96/97 tested packages (16 no-test packages; `cmd/bridge` `2136.344s`, `internal/backup` `848.453s`) and failed 1 identically (`internal/tsnet`: `TestTheLogsRequirementIsUpstreamsWords`, exit 1).
 - `main` detached-worktree comparison (`c6043b640bd5ee4c9bb80de6df0b2009c238e6d9`): `TestTheLogsRequirementIsUpstreamsWords` failed identically (`uploads_test.go:587: go list -m tailscale.com: exit status 1`, exit 1), confirming the sole failure is the known offline environment limit rather than a B1406 regression.
-
