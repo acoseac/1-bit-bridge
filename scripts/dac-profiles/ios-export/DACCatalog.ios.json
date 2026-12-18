@@ -1780,64 +1780,6 @@
       }
     },
     {
-      "id": "hiby.fc4",
-      "name": "HiBy FC4",
-      "maker": "HiBy",
-      "legacyPatterns": [],
-      "legacyCeiling": "dsd256",
-      "pcm": {
-        "maxRateHz": 768000,
-        "bitDepth": 32
-      },
-      "volumeTopology": "unknown",
-      "timing": {
-        "ioBufferMs": null,
-        "dsdResyncMs": null,
-        "pcmEntryResyncMs": 400,
-        "coldStartExtraMs": 300,
-        "transitionCushionMs": null
-      },
-      "hiddenMode": false,
-      "nameKeys": {
-        "portNames": [
-          "HiBy FC4"
-        ],
-        "tokens": [],
-        "excludedTokens": [],
-        "scope": "model"
-      },
-      "evidence": {
-        "heard": [
-          {
-            "rate": "dsd256",
-            "source": {
-              "kind": "submission",
-              "date": "2026-12-09"
-            }
-          }
-        ],
-        "failed": [
-          {
-            "rate": "dsd512",
-            "failure": "carrierRefused",
-            "source": {
-              "kind": "submission",
-              "date": "2026-12-09"
-            }
-          }
-        ],
-        "statement": {
-          "case": "dsdWithoutDoPStatement",
-          "upTo": "dsd256",
-          "source": {
-            "kind": "maker",
-            "date": "2026-12-10"
-          }
-        },
-        "siblingNote": null
-      }
-    },
-    {
       "id": "fiio.q1markii",
       "name": "FiiO Q1 Mark II",
       "maker": "FiiO",

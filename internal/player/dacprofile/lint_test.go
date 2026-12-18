@@ -959,12 +959,14 @@ func TestTheIOSNameKeysLint(t *testing.T) {
 // token widened to its maker's name and a Mytek sibling's name as its port
 // name, and for the Questyle M12i (B1301) the M12's name as its port name and
 // its token cut to M12, and the Hugo's name as the Hugo 2's port name
-// (B1293), and for the HiBy FC4 (B1321), which has no token since B1448, the
-// FC1's name as its port name and HiBy FC given it as a token, which that
-// name holds, and for the Questyle M15i (B1420) the M15's and the M15C's
-// names each as its port name and its token cut to M15, which both names
-// hold, and, last, the FC4 given back its old token, HiBy FC4, which the
-// name of HiBy's FC4 with Display holds (B1448), are each refused.
+// (B1293), and for the Questyle M15i (B1420) the M15's and the M15C's names
+// each as its port name and its token cut to M15, which both names hold, are
+// each refused. And a fixture row in the shape B1448 gave the HiBy FC4's row,
+// withheld since B1321SB (a port name long enough for a token, no legacy
+// pattern and no token, and a known sibling whose longer name opens with
+// that port name) lints clean, the strict matcher answering its port name
+// with it and the sibling's name with no row, and given its own port name as
+// a token is refused.
 func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 	for _, tc := range []struct {
 		name, id, sibling string
@@ -1046,12 +1048,6 @@ func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 		{"the Hugo's name as the Hugo 2's port name", "chord.hugo2", "Chord Hugo",
 			func(x *IOS) { x.PortNames = append(x.PortNames, "Chord Hugo") },
 			`"Chord Hugo" reaches this model row through the strict matcher, by its port name`},
-		{"the FC1's name as the FC4's port name", "hiby.fc4", "HiBy FC1",
-			func(x *IOS) { x.PortNames = append(x.PortNames, "HiBy FC1") },
-			`"HiBy FC1" reaches this model row through the strict matcher, by its port name`},
-		{"the FC4 given HiBy FC as a token, which the FC1's name holds", "hiby.fc4", "HiBy FC1",
-			func(x *IOS) { x.NameTokens = []string{"HiBy FC"} },
-			`"HiBy FC1" reaches this model row through the strict matcher, by its token`},
 		{"the M15's name as the M15i's port name", "questyle.m15i", "M15",
 			func(x *IOS) { x.PortNames = append(x.PortNames, "M15") },
 			`"M15" reaches this model row through the strict matcher, by its port name`},
@@ -1064,9 +1060,6 @@ func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 		{"the M15i's token cut to M15, which the M15C's name holds", "questyle.m15i", "Questyle M15C",
 			func(x *IOS) { x.NameTokens = []string{"M15"} },
 			`"Questyle M15C" reaches this model row through the strict matcher, by its token`},
-		{"the FC4 given back its old token, HiBy FC4, which the FC4 with Display's name holds", "hiby.fc4", "HiBy FC4 with Display",
-			func(x *IOS) { x.NameTokens = []string{"HiBy FC4"} },
-			`"HiBy FC4 with Display" reaches this model row through the strict matcher, by its token`},
 	} {
 		db := mustDefault(t)
 		i := slices.IndexFunc(db.Profiles, func(p Profile) bool { return p.ID == tc.id })
@@ -1078,6 +1071,31 @@ func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 			t.Errorf("%s: the lint says %v, want a problem saying %q", tc.name, problems, tc.words)
 		}
 	}
+
+	// The shape B1448 gave the HiBy FC4's row, which no catalog row has while
+	// that row is withheld (B1321SB), on a fixture row: a port name long
+	// enough for a token, no legacy pattern and no token, and a known sibling
+	// whose longer name opens with that port name.
+	const shape = "a row given its own port name as a token, which a longer sibling's name opening with it holds"
+	db := iosPair()
+	x := db.Profiles[0].IOS
+	x.LegacyPatterns, x.PortNames, x.NameTokens, x.ExcludedTokens = []string{}, []string{"FIXTURE Alpha"}, []string{}, []string{}
+	db.IOSKnownSiblings = []string{"FIXTURE Alpha with Display"}
+	if problems := db.Lint(); len(problems) > 0 {
+		t.Fatalf("%s: the row before it is given the token lints as %v", shape, problems)
+	}
+	rows := []*Profile{&db.Profiles[0], &db.Profiles[1]}
+	if hits, key := strictHits("FIXTURE Alpha", db.IOSGenericNames, rows); len(hits) != 1 || hits[0].ID != "fixture.alpha" || key != "port name" {
+		t.Errorf("%s: the strict matcher finds %d rows for the row's port name by its %q, want the fixture.alpha row's by its port name", shape, len(hits), key)
+	}
+	if hits, key := strictHits("FIXTURE Alpha with Display", db.IOSGenericNames, rows); len(hits) > 0 {
+		t.Errorf("%s: the strict matcher finds %s for the sibling's name by its %s before the row is given the token, want no row", shape, hits[0].ID, key)
+	}
+	x.NameTokens = []string{"FIXTURE Alpha"}
+	words := `"FIXTURE Alpha with Display" reaches this model row through the strict matcher, by its token`
+	if problems := db.Lint(); !lintSays(problems, "profile fixture.alpha", words) {
+		t.Errorf("%s: the lint says %v, want a problem saying %q", shape, problems, words)
+	}
 }
 
 // TestARowWithNoPatternOrTokenIsMatchedByItsExactPortNameAlone: the Kiwi
@@ -1087,15 +1105,12 @@ func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 // siblings to (strictHits) answers AD1, and AD1 with a trailing space, with
 // that row by its port name, the name trimmed and its case kept, and answers
 // ad1, Ad1, aD1 and AD1 Pro with no row. The FiiO Q1 Mark II's row (B1340),
-// whose port name, FiiO Q1 with one trailing space, gives no legacy pattern
-// or token that a longer name opening with FiiO Q1 would not hold, likewise:
-// FiiO Q1 with its trailing space and without it with that row, and fiio q1,
-// FIIO Q1, Fiio Q1 and FiiO Q1 Mark II with no row. The HiBy FC4's row
-// (B1448), whose port name, HiBy FC4, is long enough for a token but gives
-// no legacy pattern or token that a longer name opening with HiBy FC4, HiBy's
-// FC4 with Display's among them, would not hold, likewise: HiBy FC4, and
-// HiBy FC4 with a trailing space, with that row, and hiby fc4, HIBY FC4,
-// Hiby FC4 and HiBy FC4 with Display with no row.
+// whose port name, FiiO Q1 with one trailing space, is long enough for a
+// token but gives no legacy pattern or token that a longer name opening with
+// FiiO Q1 would not hold, likewise: FiiO Q1 with its trailing space and
+// without it with that row, and fiio q1, FIIO Q1, Fiio Q1 and FiiO Q1 Mark II
+// with no row. The HiBy FC4's row (B1448) had that shape too; it is withheld
+// since B1321SB.
 func TestARowWithNoPatternOrTokenIsMatchedByItsExactPortNameAlone(t *testing.T) {
 	db := mustDefault(t)
 	var rows []*Profile
@@ -1110,7 +1125,6 @@ func TestARowWithNoPatternOrTokenIsMatchedByItsExactPortNameAlone(t *testing.T) 
 	}{
 		{"kiwiears.ad1", []string{"AD1"}, []string{"AD1", "AD1 "}, []string{"ad1", "Ad1", "aD1", "AD1 Pro"}},
 		{"fiio.q1markii", []string{"FiiO Q1 "}, []string{"FiiO Q1 ", "FiiO Q1"}, []string{"fiio q1", "FIIO Q1", "Fiio Q1", "FiiO Q1 Mark II"}},
-		{"hiby.fc4", []string{"HiBy FC4"}, []string{"HiBy FC4", "HiBy FC4 "}, []string{"hiby fc4", "HIBY FC4", "Hiby FC4", "HiBy FC4 with Display"}},
 	} {
 		i := slices.IndexFunc(rows, func(p *Profile) bool { return p.ID == tc.id })
 		if i < 0 {
