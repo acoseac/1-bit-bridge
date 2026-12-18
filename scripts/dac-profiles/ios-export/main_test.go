@@ -643,36 +643,6 @@ var additions = declared{
 			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd512"), Source: &source{Kind: "maker", Date: ptr("2026-12-09")}},
 		},
 	}, {
-		// The HiBy FC4 (B1321), the original model with no screen, from its
-		// wizard submission of 2026-12-09 (app 2.3 (18), iPadOS 27.2.1, its
-		// port classed as Headphones) by the iOS procedure's rules, and HiBy's
-		// FC4 specifications page read 2026-12-10, two ES9219 and no display:
-		// DSD256 heard, the tone and the lock proxy on 3 of 3 attempts at iOS
-		// volume 0.5, so DSD256 its legacy ceiling; DSD64 and DSD128 at the
-		// lock proxy on 3 of 3 attempts each, the listening not sure, neither
-		// heard nor failed; DSD512, never attempted, its 1411.2 kHz carrier
-		// asked in the PCM sweep and 768 kHz negotiated, refused; every PCM
-		// rate from 44.1 to 768 kHz negotiated exactly, so 768 kHz at the
-		// submitter's 32 bits, the maker's figures too; a volume control of
-		// its own and no answer on whether the iOS slider moves its level, so
-		// the volume unknown; PCM entry clean at 400 ms and the cold start at
-		// 300 ms, every other time null; no hidden mode; the maker's native
-		// DSD256, a figure that names no DoP; and its port name, HiBy FC4,
-		// long enough for a token but unsafe as a substring: a legacy pattern
-		// or a token taken from it would lie inside every longer name that
-		// opens with HiBy FC4, HiBy's FC4 with Display among them, a separate
-		// product whose iOS name has not been seen, so neither: strict-only
-		// (B1448).
-		ID: "hiby.fc4", Name: "HiBy FC4", Maker: "HiBy", LegacyPatterns: []string{},
-		LegacyCeiling: "dsd256", PCM: dacprofile.IOSPCM{MaxRateHz: 768000, BitDepth: 32}, VolumeTopology: "unknown",
-		Timing:   dacprofile.IOSTiming{PCMEntryResyncMs: ptr(400), ColdStartExtraMs: ptr(300)},
-		NameKeys: nameKeys{PortNames: []string{"HiBy FC4"}, Tokens: []string{}, ExcludedTokens: []string{}, Scope: "model"},
-		Evidence: evidence{
-			Heard:     []heard{{Rate: "dsd256", Source: source{Kind: "submission", Date: ptr("2026-12-09")}}},
-			Failed:    []failed{{Rate: "dsd512", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-09")}}},
-			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd256"), Source: &source{Kind: "maker", Date: ptr("2026-12-10")}},
-		},
-	}, {
 		// The FiiO Q1 Mark II (B1340), from its wizard submission of 2026-12-10
 		// (app 2.3 (18), iOS 27.2.1, its port classed as Headphones) by the iOS
 		// procedure's rules, and FiiO's Q1 Mark II page read 2026-12-11: DSD64
@@ -747,17 +717,15 @@ var additions = declared{
 	// name observed, and with a trailing space, each its row's exact match,
 	// and in two other cases, each its row's by the token; and the Macaron's
 	// as the MD3's are, then its row's name, which holds its token, and the
-	// M12i's as the Macaron's are; then the FC4's as the AD1's are, verbatim
-	// and with a trailing space, each its row's exact match to the strict
-	// matcher and no row's to the live matcher, which the row gives no
-	// pattern, the disagreement its strict-only declaration permits, then in
-	// three other cases, each no row's to either matcher; and the Q1 Mark
-	// II's as the AD1's are too: verbatim, with its one trailing space, and
-	// trimmed, each its row's exact match to the strict matcher and no row's
-	// to the live matcher, the disagreement its strict-only declaration
-	// permits; then in three other cases and as its row's name, which holds
-	// it and goes on, each no row's to either matcher; and the M15i's as the
-	// M12i's are.
+	// M12i's as the Macaron's are; then the name the HiBy FC4's port reported,
+	// its row withheld until its iOS consent design lands (B1321SB), verbatim,
+	// with a trailing space and in three other cases, each no row's to either
+	// matcher, so neither gives that DAC another row; and the Q1 Mark II's as
+	// the AD1's are: verbatim, with its one trailing space, and trimmed, each
+	// its row's exact match to the strict matcher and no row's to the live
+	// matcher, the disagreement its strict-only declaration permits; then in
+	// three other cases and as its row's name, which holds it and goes on,
+	// each no row's to either matcher; and the M15i's as the M12i's are.
 	names: slices.Concat([]corpusName{
 		{Name: "Fosi Audio ZH3", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
 		{Name: "Fosi Audio ZH3 ", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
@@ -792,9 +760,7 @@ var additions = declared{
 		{Name: "m12i mobile headphone amplifier", Live: ptr("questyle.m12i"), Strict: known("questyle.m12i", "token")},
 		{Name: "M12I MOBILE HEADPHONE AMPLIFIER", Live: ptr("questyle.m12i"), Strict: known("questyle.m12i", "token")},
 		{Name: "Questyle M12i", Live: ptr("questyle.m12i"), Strict: known("questyle.m12i", "token")},
-		{Name: "HiBy FC4", Strict: known("hiby.fc4", "exact"), Exception: true},
-		{Name: "HiBy FC4 ", Strict: known("hiby.fc4", "exact"), Exception: true},
-	}, noMatch("hiby fc4", "HIBY FC4", "Hiby FC4"), []corpusName{
+	}, noMatch("HiBy FC4", "HiBy FC4 ", "hiby fc4", "HIBY FC4", "Hiby FC4"), []corpusName{
 		{Name: "FiiO Q1 ", Strict: known("fiio.q1markii", "exact"), Exception: true},
 		{Name: "FiiO Q1", Strict: known("fiio.q1markii", "exact"), Exception: true},
 	}, noMatch("fiio q1", "FIIO Q1", "Fiio Q1", "FiiO Q1 Mark II"), []corpusName{
@@ -818,9 +784,10 @@ var additions = declared{
 	// the FC4's earlier model, as a public Linux hardware listing named it,
 	// read on 2026-12-10 (B1321), and HiBy's FC4 with Display, a separate
 	// product, named as HiBy names the product, its iOS name not seen
-	// (B1448); then Questyle's M15 and M15C, as a published review and the
-	// M15C's manual name them for selecting each on a computer, neither name
-	// seen reported on iOS (B1420). No row may reach one, by either matcher.
+	// (B1448), both kept while the FC4's row is withheld (B1321SB); then
+	// Questyle's M15 and M15C, as a published review and the M15C's manual
+	// name them for selecting each on a computer, neither name seen reported
+	// on iOS (B1420). No row may reach one, by either matcher.
 	siblings: slices.Concat(
 		noMatch("Fosi Audio ZD3", "Fosi Audio K7", "Fosi Audio DS1", "Fosi Audio DS2", "Fosi Audio SK02",
 			"Fosi Audio GR40", "Fosi Audio ZH1", "Fosi Audio Q6", "Fosi Audio DS3", "Fosi Audio K5 Pro",
@@ -841,7 +808,6 @@ var additions = declared{
 	strictOnly: []strictOnly{
 		{"kiwiears.ad1", "a port name too short for a legacy pattern that leaves its sibling out"},
 		{"fiio.q1markii", "a port name too short for a legacy pattern or a token that leaves out a longer name opening with it"},
-		{"hiby.fc4", "a port name long enough for a token but unsafe as a substring: a longer name opening with it would hold a legacy pattern or a token taken from it"},
 	},
 }
 
