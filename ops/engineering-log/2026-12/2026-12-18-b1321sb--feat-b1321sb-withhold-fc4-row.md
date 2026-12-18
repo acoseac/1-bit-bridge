@@ -156,10 +156,73 @@ counting what their tests import, `cmd/bridge` among them, cannot be built here.
   `TestTheExportMatchesTheIOSBaseline`, `TestAnAddedRowAndEveryOtherRowKeepTheirOwnNames` and
   `TestEveryStrictOnlyDeclarationHoldsItsRow` among them.
 - `gofmt -l` of the three test files, 1.27.3's (the pinned 1.27.5 gofmt is not on this host), listed nothing.
-- `make docs-check`: ok, this entry among the 206 it read.
-- `go vet` and `go test -race` over the 73 packages that build here run on the commit that carries this record,
-  before its negative controls; both are in the section after this one.
+- `make docs-check`: ok. Before the first commit it read this entry, untracked then, beside the 206 entries it
+  counts, which are the tracked ones; since that commit it counts 207, this one among them.
+- `go vet` and `go test -race` over the 73 packages that build here ran on `3649bac0`, this branch's first commit,
+  before the negative controls; both are in the section after this one.
 - Not run here, for the four modules: `cmd/bridge`'s sweeps, the citation guard (`TestEveryCitedTestNameExists`)
   among them, whose test names this record, the History file and the three test files cite were checked by hand
   against the tree, each a `func` of a tracked test file; and `make test` and `make build-all`. CI's gate on the
   PR, on go.mod's toolchain, is the run of record for them.
+
+### On the commit: the suite and the negative controls
+
+On `3649bac0`, this branch's first commit, which holds every change of the branch outside this record (the commit
+after it changes nothing but this record), as under "Runs": Go 1.27.3 with the copied modfile, the release tags and
+the shared build slot.
+
+- `go vet` over the 73 packages that build here: exit 0, nothing reported.
+- `go test -race -count=1 -p 4 -timeout 45m` over the same 73, in three runs (the 13 under `internal/player/`; the
+  37 other packages under `internal/` from `a` to `o`; and the 23 left, the rest of `internal/` and `scripts/`): 72
+  packages passed. The 73rd, `scripts/third-party-licenses`, failed one test, `TestRealReleaseGraphEmbeds`, at
+  `review_test.go:191`: `release toolchain must be go1.27.5 from go.mod; running go1.27.3`. Its `generate` compares
+  the running toolchain with `go.mod`'s (`main.go:240-241`) before it lists any package of the release graph, so
+  the failure is this host's toolchain and read nothing of this change; CI runs the test on 1.27.5.
+
+Each control started from that commit with the tree clean, was put back with `git checkout HEAD --` on the files it
+changed, and `git status --porcelain` answered nothing after it. Each went red as follows; a line number is the
+commit's, but for a test file in the first control, which runs the base's.
+
+1. **The base's tests over this catalog.** The three test files as at `0ae2287a` (`git checkout 0ae2287a8 --`), the
+   catalog's package and the export's run whole. `TestAnIOSOnlyRowMatchesNoUnit` (`dacprofile_test.go:411`) and
+   `TestARowWithNoPatternOrTokenIsMatchedByItsExactPortNameAlone` (`lint_test.go:1117`): "the embedded database
+   holds no hiby.fc4 row"; `TestNoKnownSiblingReachesAModelRow` (`:1074`): the same, "or not "HiBy FC1" among the
+   known siblings"; `TestTheExportMatchesTheIOSBaseline` (`main_test.go:1085`): "the export has 31 rows, the
+   baseline 21 and the declarations 11"; `TestAnAdditionIsHeldToItsDeclaration` (`:1195`): its fixture row refused,
+   "the export has 32 rows, the baseline 21 and the declarations 12";
+   `TestAnAddedRowAndEveryOtherRowKeepTheirOwnNames` (`:1426`) and the three subtests of
+   `TestALegacyPatternSharedWithAnAddedRowIsACollision` (`:1486`): "hiby.fc4 is declared past the baseline and not
+   in the export"; `TestEveryStrictOnlyDeclarationHoldsItsRow` (`:1506`): "hiby.fc4 is declared strict-only and not
+   in the export"; and `TestAStrictOnlyRowIsExemptFromTheLiveMatcherAlone` (`:1568`), its fixture row given order
+   33, after the 32 rows the base's declarations count: "the iOS rows: 0 hold order 32, and the orders are 1 to 32,
+   each once". So the base's tests do not pass over the catalog without the row.
+2. **A row given the FC4's port name, for the strict matcher.** `questyle.m15i` given the port name `HiBy FC4`
+   beside its own, in `profiles.json` (`:3064`) and in its declaration (`main_test.go:694`), so that only the FC4's
+   names could object; `TestTheExportMatchesTheIOSBaseline`, at `main_test.go:1051`: for `HiBy FC4` and
+   `HiBy FC4 `, the strict matcher's answer `{"known":{"id":"questyle.m15i","scope":"model","tier":"exact"}}` where
+   the declaration's is `{"unknown":"noMatch"}`, and "the strict and live answers differ true, and its declaration
+   says they differ false"; and the names the two matchers answer apart, `hiby fc4` and `hiby fc4 ` beside the
+   eight permitted (the four corpus names, and the AD1's and the Q1 Mark II's exact port names).
+3. **A row given the FC4's port name, for the live matcher.** `questyle.m15i` given the legacy pattern `HiBy FC4`
+   beside its own, in `profiles.json` (`:3060`) and in its declaration (`main_test.go:692`); the same test, at
+   `:1051`: "the export's first hit is "questyle.m15i", its declared live answer """, for `HiBy FC4`, `HiBy FC4 `,
+   `hiby fc4`, `HIBY FC4`, `Hiby FC4` and the known sibling `HiBy FC4 with Display`.
+4. **The sibling check kept to port names.** `lint.go:838` given `&& key == "port name"`;
+   `TestNoKnownSiblingReachesAModelRow`, at `lint_test.go:1071`: each of its 15 token cases, "the AD1 given its
+   maker's name as a token" among them; and at `:1097` the fixture case, the lint saying `[]` where it wants
+   `"FIXTURE Alpha with Display" reaches this model row through the strict matcher, by its token`. Its 14
+   port-name cases passed.
+5. **The sibling check kept to tokens.** `lint.go:838` given `&& key == "token"`; the same test, at `:1071`: each of
+   its 14 port-name cases, "a Kiwi Ears sibling's name as the AD1's port name" among them. Its token cases and the
+   fixture case passed.
+6. **The exact port name folded.** `lint.go:860`'s comparison given A to Z folded
+   (`fold(strings.TrimSpace(n)) == fold(strings.TrimSpace(name))`);
+   `TestARowWithNoPatternOrTokenIsMatchedByItsExactPortNameAlone`, at `lint_test.go:1145`: `ad1`, `Ad1` and `aD1`
+   found the AD1's row, and `fiio q1`, `FIIO Q1` and `Fiio Q1` the Q1 Mark II's, each "by its port name", where it
+   wants no row.
+7. **The exact port name taken as a prefix.** `lint.go:860`'s comparison given
+   `strings.HasPrefix(strings.TrimSpace(name), strings.TrimSpace(n))`; `TestNoKnownSiblingReachesAModelRow` and
+   `TestARowWithNoPatternOrTokenIsMatchedByItsExactPortNameAlone`, at `lint_test.go:1064` and `:1115`: the embedded
+   catalog no longer parses, "profile kiwiears.ad1: the known sibling "AD1 Pro" reaches this model row through the
+   strict matcher, by its port name". So the catalog holds that rule by itself through its known sibling
+   `AD1 Pro`, without the FC4's `HiBy FC4 with Display`.
