@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -92,10 +93,10 @@ func TestAPausesReleaseThatNeverComesIsUnconfirmed(t *testing.T) {
 // neither, the next one owing its own; a failed Resume keeps the origin of
 // the pause it leaves in place; and a Pause call past its deadline releases
 // its session, whose late releases, named or not, move neither that
-// release's fence nor the session after it. A release confirmed before its
-// own sink's installation stands through it; another sink's or none's
-// confirms nothing of a native or class-changing sink installed, and an
-// earlier occurrence's nothing of any sink (B1234).
+// release's fence nor the session after it. An installation the owner takes,
+// of any class, keeps only its own sink's release confirmed before it;
+// another sink's or none's confirms nothing of it, and an earlier
+// occurrence's nothing of any sink (B1234, B1233).
 func TestDeviceReleasedBeforePauseReply(t *testing.T) {
 	for _, c := range []struct {
 		name               string
@@ -563,11 +564,15 @@ func TestANoSinkReleaseAfterAResumesInstallation(t *testing.T) {
 // that pause (B1255): the pause's deadline falling while the Resume is
 // unanswered sets the fence (pauseOverdue), and the Resume's success ends it
 // with the pause, whether the pause's release came after the deadline and
-// b's installation, the fence standing through both, came before it once b
-// was installed, or never came, so a Next after it is
-// admitted; a refused Resume leaves it, the pause's release still owed.
+// b's installation, the fence standing through both, came after it with no
+// installation, which clears the fence, or never came, so a Next after it is
+// admitted; b installed before the deadline cancels it, owing its own (63 s,
+// past the Resume's 33 s), and a release of no sink after that installation
+// confirms nothing, the session held and unfenced at 32 s; a refused Resume
+// leaves the fence, the pause's release still owed.
 func TestAResumeAcrossItsPausesDeadline(t *testing.T) {
-	for _, c := range []string{"the_deadline_then_the_release", "the_release_then_the_deadline", "the_deadline_and_no_release", "the_deadline_then_a_refusal"} {
+	for _, c := range []string{"the_deadline_then_the_release", "the_release_then_the_cancelled_deadline", "the_deadline_then_the_release_without_installation",
+		"the_deadline_and_no_release", "the_deadline_then_a_refusal"} {
 		t.Run(c, func(t *testing.T) {
 			h, s, b, origin := pausedBeforeB(t)
 			h.clk.Advance(DefaultPauseRelease + ReleaseTimeout - time.Second)
@@ -586,7 +591,7 @@ func TestAResumeAcrossItsPausesDeadline(t *testing.T) {
 				}
 			}
 			switch c {
-			case "the_deadline_then_the_release", "the_release_then_the_deadline":
+			case "the_deadline_then_the_release", "the_release_then_the_cancelled_deadline":
 				install := func() {
 					h.handled("handled current occurrence", func() { s.ev.(CurrentOccurrenceEvents).CurrentOccurrence(s.id, b, nil) })
 				}
@@ -605,6 +610,17 @@ func TestAResumeAcrossItsPausesDeadline(t *testing.T) {
 				release()
 				h.clk.Advance(time.Second)
 				h.handled("handled position", func() { s.ev.Position(s.id, Position{}) })
+				sn := h.snap()
+				if _, fenced := sn.ReleaseUnconfirmed(); sn.State() != Paused || sn.DeviceReleased() || fenced {
+					t.Fatalf("at 32s, b installed and a release of no sink after it: %s, released %v, unconfirmed %v; want paused, held, unfenced", sn.State(), sn.DeviceReleased(), fenced)
+				}
+			case "the_deadline_then_the_release_without_installation":
+				overdue()
+				release()
+				sn := h.snap()
+				if _, fenced := sn.ReleaseUnconfirmed(); sn.State() != Paused || !sn.DeviceReleased() || fenced {
+					t.Fatalf("a release of no sink after the deadline, nothing installed: %s, released %v, unconfirmed %v; want paused, released, the fence cleared", sn.State(), sn.DeviceReleased(), fenced)
+				}
 			default:
 				overdue()
 			}
@@ -663,23 +679,62 @@ func TestAPausedInstallationPublishesOnlyAReleaseItClears(t *testing.T) {
 // installed at 14 s, 76 s (order 14); b installed during a Resume held from
 // 61 s owes 123 s; and a pending Pause's release of a's sink is not credited to
 // b installed before its answer at 1 s, which owes 63 s (the engine alone).
+// b adopted at 5 s while an edit deletes its entry, its installation reaching
+// the owner after the Prepare that edit made, answered or not, owes 67 s too
+// (B1233): the owner takes an installation the chain no longer holds only of
+// an occurrence its session handed off, with no plan and newer than the
+// holder; any other leaves the holder, the deadline and a fence as they were.
 func TestPausedPCMInstallationDeadline(t *testing.T) {
 	for _, leaf := range []string{"adopted_play_at_62", "adopted_due_at_67", "held_play_at_72", "held_due_at_76",
-		"no_sink_before_install", "a_before_install", "b_before_install", "resume_install", "pending_pause_install"} {
+		"no_sink_before_install", "a_before_install", "b_before_install", "resume_install", "pending_pause_install",
+		"deleted_play_at_62", "deleted_release_at_65", "deleted_due_at_67", "deleted_answer_pending", "deleted_no_prepared",
+		"deleted_repeated_edits", "deleted_seek_gap", "deleted_unowned_install", "deleted_zero_install", "deleted_foreign_install",
+		"deleted_native_install", "deleted_duplicate_install", "deleted_older_install", "deleted_stale_origin",
+		"deleted_earlier_source", "deleted_after_the_fence", "deleted_pending_resume"} {
 		t.Run(leaf, func(t *testing.T) {
 			h := newHarness(t)
 			h.tweak = func(c *Config) { c.PauseRelease = time.Minute }
 			h.boot()
+			deleted, refs := strings.HasPrefix(leaf, "deleted_"), []string{"a", "b"}
+			if leaf == "deleted_repeated_edits" || leaf == "deleted_older_install" {
+				refs = append(refs, "c")
+			} else if leaf == "deleted_seek_gap" {
+				h.be.script(func() { h.be.startDetails = &pcmMinute })
+			}
 			t0, mark := h.clk.Now(), h.appliedMark()
-			_, s := h.playing(0, "a", "b")
+			ids, s := h.playing(0, refs...)
 			a, b := s.first.ID, s.prepared(s.first.ID, 1).ID
 			h.waitApplied("handled call prepare", mark)
+			// The seek gap: the session a seek starts continues a under its ID,
+			// and the b it hands off follows the earlier session's, oldB.
+			oldB := b
+			if leaf == "deleted_seek_gap" {
+				mark = h.appliedMark()
+				h.must("seek", h.eng.SeekAbsolute(bg, 30))
+				s = h.be.nth(2)
+				h.handled("handled audible", func() { s.audible(a) })
+				if b = s.prepared(a, 1).ID; s.first.ID != a || a >= oldB || oldB >= b {
+					t.Fatalf("the seek's session starts at %d and hands off %d after the earlier session's %d; want a, after it", s.first.ID, b, oldB)
+				}
+				h.waitApplied("handled call prepare", mark)
+			}
 			var origins [2]atomic.Uint64
 			var pauses atomic.Int32
-			answer, stored := newGate(), make(chan struct{}, 2)
+			answer, stored := newGate(), make(chan struct{}, len(origins))
+			t.Cleanup(func() {
+				if n := pauses.Load(); n > int32(len(origins)) {
+					t.Errorf("%d Pauses reached the backend; the leaf makes %d", n, len(origins))
+				}
+			})
 			h.be.script(func() {
 				h.be.onPause = func(ctx context.Context, _ *fakeSession) error {
-					origins[pauses.Add(1)-1].Store(PauseOrigin(ctx))
+					// A Pause past the leaf's is refused before anything is stored
+					// or sent, and the cleanup fails the leaf with its count.
+					n := pauses.Add(1)
+					if n > int32(len(origins)) {
+						return fmt.Errorf("pause %d reached the backend; the leaf makes %d", n, len(origins))
+					}
+					origins[n-1].Store(PauseOrigin(ctx))
 					stored <- struct{}{}
 					if leaf == "pending_pause_install" {
 						return answer.wait(ctx, h.be, false)
@@ -771,6 +826,65 @@ func TestPausedPCMInstallationDeadline(t *testing.T) {
 				t.Logf("b's install: published %v, released %v", published, after.DeviceReleased())
 				return published, after
 			}
+			// kept takes r, a report the owner refuses: the holder, its class, the
+			// pause's sequence and deadline, the release and any fence stay.
+			kept := func(what string, r func()) {
+				t.Helper()
+				sess, sn := h.eng.o.sessions[s.id], h.snap()
+				holder, seq, tm := sess.holder, sess.pauseSeq, sess.pauseTimer
+				f, fenced := sn.ReleaseUnconfirmed()
+				r()
+				h.clk.mu.Lock()
+				live := tm != nil && !tm.(*fakeTimer).done
+				h.clk.mu.Unlock()
+				if f2, fenced2 := h.snap().ReleaseUnconfirmed(); sess.holder != holder || sess.currentNative || sess.pauseSeq != seq ||
+					sess.pauseTimer != tm || !live || h.snap().DeviceReleased() != sn.DeviceReleased() || f2 != f || fenced2 != fenced {
+					t.Fatalf("%s changed the holder or deadline: holder %d then %d (native %v), sequence %d then %d, deadline live %v, released %v, unconfirmed %v; want each as it was",
+						what, holder, sess.holder, sess.currentNative, seq, sess.pauseSeq, live, h.snap().DeviceReleased(), fenced2)
+				}
+			}
+			// deletion deletes b's entry, b's installation withheld (and then c's,
+			// for repeated edits), each once the owner has handled the answer of
+			// the Prepare after a that names what follows a then; for
+			// answer_pending, the answer naming the end is held until b's
+			// installation is handled. a stays selected in the same session.
+			deletion := func() {
+				t.Helper()
+				starts, held := h.be.starts(), newGate()
+				if leaf == "deleted_answer_pending" {
+					h.be.script(func() {
+						h.be.onPrepare = func(ctx context.Context, _ *fakeSession, _ OccurrenceID, n *Occurrence) error {
+							if n == nil {
+								return held.wait(ctx, h.be, false)
+							}
+							return nil
+						}
+					})
+				}
+				dels := ids[1:2]
+				if leaf == "deleted_repeated_edits" {
+					dels = ids[1:]
+				}
+				for i, id := range dels {
+					n, m := len(s.preparesAfter(a)), h.appliedMark()
+					h.must("delete", h.eng.Delete(bg, id))
+					next := s.prepared(a, n+1)
+					if want := i+2 < len(ids); (next != nil) != want || want && next.Entry != ids[i+2] {
+						t.Fatalf("the Prepare after a once entry %d is deleted names %+v", id, next)
+					}
+					if leaf == "deleted_answer_pending" {
+						install(b)
+						held.open()
+					}
+					h.waitApplied("handled call prepare", m)
+				}
+				if sn, sess := h.snap(), h.eng.o.sessions[s.id]; sn.Selected() != ids[0] || sess.index(b) >= 0 || h.be.starts() != starts {
+					t.Fatalf("b deleted: selected %d, b at %d in the chain, %d sessions; want a, none, %d", sn.Selected(), sess.index(b), h.be.starts(), starts)
+				}
+			}
+			if deleted && leaf != "deleted_no_prepared" {
+				h.handled("handled prepared", func() { s.preparedEvent(b, Join{Differs: []string{"rate"}}) })
+			}
 			install(a)
 			var A uint64
 			if leaf == "pending_pause_install" {
@@ -801,7 +915,7 @@ func TestPausedPCMInstallationDeadline(t *testing.T) {
 				t.Fatal("A's hook stored origin 0")
 			}
 			switch leaf {
-			case "adopted_play_at_62", "adopted_due_at_67":
+			default: // the adopted leaves, and the deleted ones but the pending Resume's
 				at(5 * time.Second)
 				old := due(62 * time.Second)
 				if len(old) != 1 {
@@ -810,10 +924,84 @@ func TestPausedPCMInstallationDeadline(t *testing.T) {
 				h.clk.mu.Lock()
 				expiry := old[0].f
 				h.clk.mu.Unlock()
-				if published, sn := alone(); published || sn.State() != Paused || sn.DeviceReleased() {
+				if deleted {
+					deletion()
+					switch leaf {
+					case "deleted_after_the_fence":
+						at(62 * time.Second)
+						sess := h.eng.o.sessions[s.id]
+						fence, ok := h.snap().ReleaseUnconfirmed()
+						if !ok || !fence.Paused || fence.Session != s.id || sess.holder != a {
+							t.Fatalf("at 62s, b withheld: unconfirmed %+v (%v), holder %d; want the pause's fence, a's", fence, ok, sess.holder)
+						}
+						for i, step := range []func(){func() { install(b) }, func() { release(A, a) }} {
+							step()
+							if f, ok := h.snap().ReleaseUnconfirmed(); !sess.hasCurrent || sess.holder != b || sess.currentNative || h.snap().DeviceReleased() || !ok || f != fence {
+								t.Fatalf("%s past the fence: holder %d (current %v, native %v), released %v, unconfirmed %+v (%v); want b's, PCM, held, the fence %+v",
+									[]string{"b installed", "a's release"}[i], sess.holder, sess.hasCurrent, sess.currentNative, h.snap().DeviceReleased(), f, ok, fence)
+							}
+						}
+						release(A, b)
+						if sn, fenced := look("b's release past the fence"); !sn.DeviceReleased() || fenced || sess.pauseTimer != nil {
+							t.Fatalf("b's release past the fence: released %v, unconfirmed %v, a deadline armed %v; want released, the fence cleared, none armed", sn.DeviceReleased(), fenced, sess.pauseTimer != nil)
+						}
+						return
+					case "deleted_unowned_install", "deleted_zero_install", "deleted_foreign_install", "deleted_native_install":
+						r := map[string]struct {
+							what string
+							id   SessionID
+							o    OccurrenceID
+							p    *NativePlan
+						}{"deleted_unowned_install": {"unknown installation", s.id, b + 100, nil}, "deleted_zero_install": {"zero installation", s.id, 0, nil},
+							"deleted_foreign_install": {"another session's installation", s.id + 1, b, nil}, "deleted_native_install": {"a native plan's installation", s.id, b, &NativePlan{}}}[leaf]
+						kept(r.what, func() {
+							h.handled("handled current occurrence", func() { s.ev.(CurrentOccurrenceEvents).CurrentOccurrence(r.id, r.o, r.p) })
+						})
+						owes(62*time.Second, A)
+						return
+					case "deleted_older_install":
+						install(s.prepared(a, 2).ID)
+						kept("an older installation", func() { install(b) })
+						return
+					case "deleted_seek_gap":
+						kept("the earlier session's b", func() { install(oldB) })
+					}
+					if leaf != "deleted_answer_pending" {
+						install(b)
+					}
+					switch leaf {
+					case "deleted_duplicate_install":
+						kept("a duplicate installation", func() { install(b) })
+						return
+					case "deleted_stale_origin", "deleted_earlier_source":
+						what, origin, src := "a release under a stale origin", A+1, b
+						if leaf == "deleted_earlier_source" {
+							what, origin, src = "a's release after b's installation", A, a
+						}
+						kept(what, func() { release(origin, src) })
+						return
+					case "deleted_release_at_65":
+						at(62 * time.Second)
+						_, early := look("at 62s")
+						if early {
+							t.Errorf("at 62s before b's release, unconfirmed %v, want held until 65s", early)
+						}
+						at(65*time.Second - time.Millisecond)
+						if sn, fenced := look("at 64.999s"); fenced != early || sn.State() != Paused || sn.DeviceReleased() {
+							t.Fatalf("at 64.999s: %s, released %v, unconfirmed %v (at 62s %v); want paused, held, as at 62s", sn.State(), sn.DeviceReleased(), fenced, early)
+						}
+						at(65 * time.Second)
+						release(A, b)
+						at(68 * time.Second)
+						if sn, fenced := look("at 68s"); sn.State() != Paused || !sn.DeviceReleased() || fenced || h.eng.o.sessions[s.id].pauseTimer != nil {
+							t.Fatalf("at 68s, b's release reported at 65s: %s, released %v, unconfirmed %v, a deadline armed %v; want paused, released, neither", sn.State(), sn.DeviceReleased(), fenced, h.eng.o.sessions[s.id].pauseTimer != nil)
+						}
+						return
+					}
+				} else if published, sn := alone(); published || sn.State() != Paused || sn.DeviceReleased() {
 					t.Fatalf("b's install with no release before it: published %v, %s, released %v; want nothing published, paused, held", published, sn.State(), sn.DeviceReleased())
 				}
-				if leaf == "adopted_play_at_62" {
+				if leaf == "adopted_play_at_62" || leaf == "deleted_play_at_62" {
 					plays(62 * time.Second)
 					return
 				}
@@ -828,8 +1016,9 @@ func TestPausedPCMInstallationDeadline(t *testing.T) {
 				h.clk.mu.Lock()
 				stopped := old[0].done && !old[0].fired
 				h.clk.mu.Unlock()
-				if seq, next := h.eng.o.sessions[s.id].pauseSeq, due(67*time.Second); !stopped || seq <= seqA || len(next) != 1 {
-					t.Fatalf("after b's install: A's timer stopped %v, sequence %d then %d, %d timers due at 67s; want stopped, advanced, b's", stopped, seqA, seq, len(next))
+				if sess, next := h.eng.o.sessions[s.id], due(67*time.Second); !stopped || sess.pauseSeq <= seqA || len(next) != 1 || sess.holder != b || sess.currentNative {
+					t.Fatalf("after b's install: A's timer stopped %v, sequence %d then %d, %d timers due at 67s, holder %d (native %v); want stopped, advanced, b's, b, PCM",
+						stopped, seqA, sess.pauseSeq, len(next), sess.holder, sess.currentNative)
 				}
 				holds("at 62s")
 				owes(67*time.Second, A)
@@ -886,10 +1075,17 @@ func TestPausedPCMInstallationDeadline(t *testing.T) {
 					t.Fatalf("b's install cleared source %s's release unpublished", name)
 				}
 				owes(67*time.Second, A)
-			case "resume_install":
+			case "resume_install", "deleted_pending_resume":
+				if deleted {
+					at(5 * time.Second)
+					deletion()
+				}
 				at(61 * time.Second)
 				resume, play := heldResume(h, nil)
 				install(b)
+				if sess := h.eng.o.sessions[s.id]; sess.holder != b || sess.currentNative || sess.transportCall == nil || !sess.transportCall.installed {
+					t.Fatalf("b installed during the Resume: holder %d (native %v), the Resume marked installed %v; want b, PCM, marked", sess.holder, sess.currentNative, sess.transportCall != nil && sess.transportCall.installed)
+				}
 				release(A, 0)
 				at(62 * time.Second)
 				sn, fenced := look("at 62s during Resume")
