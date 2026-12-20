@@ -97,6 +97,11 @@ type Config struct {
 	// MaintenanceTTL is how long a maintenance hold lasts unrenewed; 0 is
 	// DefaultMaintenanceTTL, and it must be 1 s to 1 h.
 	MaintenanceTTL time.Duration
+	// History takes the local history's sealed plays (B1041); nil, which serve
+	// passes while the history's writer is withheld, captures nothing and
+	// starts no worker. HistorySource is each play's source.
+	History       HistorySink
+	HistorySource string
 	// Log is where the engine logs; nil is the "player" component.
 	Log *slog.Logger
 	// Seams are a test's holds on the engine from a package above it; nil in
@@ -167,6 +172,12 @@ type seams struct {
 	// message handed over and nothing of it counted any more, so a test can
 	// hold it there.
 	exiting func()
+	// historyCap bounds the history's plays (0: historyCap); historyDone sees
+	// each final the worker is done with; historyClock times its backoff and
+	// the drain's bound in place of clock, which a test's shutdown moves on.
+	historyCap   int
+	historyDone  func()
+	historyClock clock
 }
 
 // Engine owns the player's state: one goroutine, the owner, runs every
@@ -208,8 +219,9 @@ type Engine struct {
 	live      atomic.Int64
 	abandoned atomic.Int64
 
-	w *writer
-	o owner
+	w    *writer
+	o    owner
+	hist *history // the local history (B1041), nil without Config.History
 }
 
 // New builds an engine: it loads the queue file and the reservation file,
@@ -339,6 +351,7 @@ func New(cfg Config) (*Engine, error) {
 		e.occurrenceBudget = NewOccurrenceBudget(limit)
 	}
 	e.evts = &events{e: e}
+	e.hist = newHistory(cfg, sm.clock)
 	e.life, e.lifeCancel = context.WithCancel(context.Background())
 	for e.run == 0 {
 		var b [8]byte

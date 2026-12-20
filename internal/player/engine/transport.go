@@ -115,6 +115,8 @@ type session struct {
 	// at is the play at a position the session started (B1009), until its
 	// first occurrence's Details decide it or its Start answers.
 	at *startAt
+	// histClosed is its history closed (closeHistory, B1041).
+	histClosed bool
 }
 
 // index is where occurrence id is in the chain, or -1.
@@ -648,6 +650,7 @@ func (e *Engine) startSession(target uint32) {
 		e.playFailed(refuse("play", Reason("occurrence_budget_exceeded"), "outstanding occurrence bound"))
 		if sk != nil {
 			e.hear(nil)
+			e.hist.sealCarried(sk.occ)
 		}
 		o.state = Stopped
 		e.visible()
@@ -781,6 +784,7 @@ func (e *Engine) releaseDeadline(s *session) {
 	if s.phase != sessReleasing || o.sessions[s.id] != s {
 		return
 	}
+	e.closeHistory(s)
 	s.phase = sessUnconfirmed
 	if s.retiring != nil {
 		e.hear(nil)
@@ -846,6 +850,7 @@ func (e *Engine) acked(s *session) {
 	}
 	switch s.phase {
 	case sessReleasing:
+		e.closeHistory(s)
 		s.phase = sessAcked
 		releaseOccurrences(s.chain)
 		s.stopTimers()
@@ -1562,6 +1567,9 @@ func (e *Engine) onAudible(id SessionID, oid OccurrenceID) {
 	if !o.q.has(oc.entry) {
 		e.releaseSession(s, IntentStop, StopInfo{Reason: ReasonRemovedAudible, Detail: fmt.Sprintf("entry %d is not in the queue, and it became audible", oc.entry)})
 		return
+	}
+	for _, gone := range s.chain[:i] { // their plays end at the crossing (B1041)
+		e.hist.seal(gone.id)
 	}
 	releaseOccurrences(s.chain[:i])
 	s.chain = s.chain[i:]
