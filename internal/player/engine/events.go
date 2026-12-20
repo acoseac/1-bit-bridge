@@ -130,7 +130,6 @@ func (e *Engine) handle(m any) {
 	case evCurrentOccurrence:
 		what = "current occurrence"
 		if s := e.current(m.s); s != nil && s.index(m.o) >= 0 {
-			nativeTransition := s.native() || m.p != nil
 			s.hasCurrent, s.currentNative, s.holder = true, m.p != nil, m.o
 			// An installation while a call is pending marks it (B1255).
 			if c := s.transportCall; c != nil {
@@ -140,10 +139,10 @@ func (e *Engine) handle(m any) {
 			// installation reached the owner, stands, and so does one a
 			// pending Pause carries; another sink's, or none's, does not
 			// (B1234).
-			if c := s.transportCall; nativeTransition && c != nil && c.kind == callPause && c.relSource != m.o {
+			if c := s.transportCall; c != nil && c.kind == callPause && c.relSource != m.o {
 				c.released = false
 			}
-			if s.paused && nativeTransition && !(s.devReleased && s.relSource == m.o) {
+			if s.paused && !(s.devReleased && s.relSource == m.o) {
 				if s.devReleased { // a release cleared is published (B1255)
 					s.devReleased = false
 					e.touched()
