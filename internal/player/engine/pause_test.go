@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -561,8 +562,9 @@ func TestANoSinkReleaseAfterAResumesInstallation(t *testing.T) {
 // TestAResumeAcrossItsPausesDeadline pins a pause's fence across a Resume of
 // that pause (B1255): the pause's deadline falling while the Resume is
 // unanswered sets the fence (pauseOverdue), and the Resume's success ends it
-// with the pause, whether the pause's release came after the deadline, came
-// before it once b was installed, or never came, so a Next after it is
+// with the pause, whether the pause's release came after the deadline and
+// b's installation, the fence standing through both, came before it once b
+// was installed, or never came, so a Next after it is
 // admitted; a refused Resume leaves it, the pause's release still owed.
 func TestAResumeAcrossItsPausesDeadline(t *testing.T) {
 	for _, c := range []string{"the_deadline_then_the_release", "the_release_then_the_deadline", "the_deadline_and_no_release", "the_deadline_then_a_refusal"} {
@@ -585,12 +587,21 @@ func TestAResumeAcrossItsPausesDeadline(t *testing.T) {
 			}
 			switch c {
 			case "the_deadline_then_the_release", "the_release_then_the_deadline":
-				h.handled("handled current occurrence", func() { s.ev.(CurrentOccurrenceEvents).CurrentOccurrence(s.id, b, nil) })
+				install := func() {
+					h.handled("handled current occurrence", func() { s.ev.(CurrentOccurrenceEvents).CurrentOccurrence(s.id, b, nil) })
+				}
 				if c == "the_deadline_then_the_release" {
 					overdue()
-					release()
+					fence, _ := h.snap().ReleaseUnconfirmed()
+					for i, step := range []func(){install, release} {
+						step()
+						if f, ok := h.snap().ReleaseUnconfirmed(); !ok || f != fence || h.snap().DeviceReleased() {
+							t.Fatalf("%s after the deadline: unconfirmed %+v %v, device released %v; want the fence %+v standing, held", []string{"b's installation", "the release"}[i], f, ok, h.snap().DeviceReleased(), fence)
+						}
+					}
 					break
 				}
+				install()
 				release()
 				h.clk.Advance(time.Second)
 				h.handled("handled position", func() { s.ev.Position(s.id, Position{}) })
@@ -635,6 +646,265 @@ func TestAPausedInstallationPublishesOnlyAReleaseItClears(t *testing.T) {
 				t.Fatal("a paused installation with no release to clear published a snapshot")
 			} else if c == "anothers_cleared" && (!published || sn.DeviceReleased()) {
 				t.Fatalf("a paused installation that cleared a's release: published %v, device released %v; want published, released false", published, sn.DeviceReleased())
+			}
+		})
+	}
+}
+
+// TestPausedPCMInstallationDeadline pins the release a pause owes for a PCM
+// sink installed into it after a PCM sink (B1233 PR 2), as for a native or a
+// class-changing one: the installed sink's effective PauseRelease plus
+// ReleaseTimeout from when the owner takes the installation, the deadline
+// before it stopped and an expiry it already posted fenced by the sequence;
+// the installed sink's own release, confirmed before it, stands with no
+// deadline, and another sink's or none's is cleared in that step, which
+// publishes it. The pause release is a minute. A at 0 owes 62 s and b, adopted
+// into it at 5 s, 67 s (order 13); a Play and B at 10 s owe 72 s and b,
+// installed at 14 s, 76 s (order 14); b installed during a Resume held from
+// 61 s owes 123 s; and a pending Pause's release of a's sink is not credited to
+// b installed before its answer at 1 s, which owes 63 s (the engine alone).
+func TestPausedPCMInstallationDeadline(t *testing.T) {
+	for _, leaf := range []string{"adopted_play_at_62", "adopted_due_at_67", "held_play_at_72", "held_due_at_76",
+		"no_sink_before_install", "a_before_install", "b_before_install", "resume_install", "pending_pause_install"} {
+		t.Run(leaf, func(t *testing.T) {
+			h := newHarness(t)
+			h.tweak = func(c *Config) { c.PauseRelease = time.Minute }
+			h.boot()
+			t0, mark := h.clk.Now(), h.appliedMark()
+			_, s := h.playing(0, "a", "b")
+			a, b := s.first.ID, s.prepared(s.first.ID, 1).ID
+			h.waitApplied("handled call prepare", mark)
+			var origins [2]atomic.Uint64
+			var pauses atomic.Int32
+			answer, stored := newGate(), make(chan struct{}, 2)
+			h.be.script(func() {
+				h.be.onPause = func(ctx context.Context, _ *fakeSession) error {
+					origins[pauses.Add(1)-1].Store(PauseOrigin(ctx))
+					stored <- struct{}{}
+					if leaf == "pending_pause_install" {
+						return answer.wait(ctx, h.be, false)
+					}
+					return nil
+				}
+			})
+			// at moves the clock to t0+d, firing what falls due, and drains the
+			// owner of what that posted.
+			at := func(d time.Duration) {
+				h.clk.Advance(t0.Add(d).Sub(h.clk.Now()))
+				h.handled("handled position", func() { s.ev.Position(s.id, Position{}) })
+			}
+			install := func(o OccurrenceID) {
+				h.handled("handled current occurrence", func() { s.ev.(CurrentOccurrenceEvents).CurrentOccurrence(s.id, o, nil) })
+			}
+			release := func(origin uint64, src OccurrenceID) {
+				h.handled("handled device released", func() { s.ev.(ReleaseOriginEvents).DeviceReleasedFrom(s.id, origin, src) })
+			}
+			// due is the timers pending for t0+d, read under the clock's lock.
+			due := func(d time.Duration) (out []*fakeTimer) {
+				h.clk.mu.Lock()
+				defer h.clk.mu.Unlock()
+				for _, tm := range h.clk.timers {
+					if tm.at.Equal(t0.Add(d)) {
+						out = append(out, tm)
+					}
+				}
+				return out
+			}
+			look := func(when string) (*Snapshot, bool) {
+				sn := h.snap()
+				_, fenced := sn.ReleaseUnconfirmed()
+				t.Logf("%s: %s, released %v, unconfirmed %v", when, sn.State(), sn.DeviceReleased(), fenced)
+				return sn, fenced
+			}
+			holds := func(when string) {
+				t.Helper()
+				if sn, fenced := look(when); sn.State() != Paused || sn.DeviceReleased() || fenced {
+					t.Fatalf("%s: %s, released %v, unconfirmed %v; want paused, held, unfenced", when, sn.State(), sn.DeviceReleased(), fenced)
+				}
+			}
+			// owes holds the pause a millisecond before t0+d, finds this session's
+			// paused release overdue at d and a Play refused, and has the release
+			// of b's sink naming origin clear it.
+			owes := func(d time.Duration, origin uint64) {
+				t.Helper()
+				at(d - time.Millisecond)
+				holds(fmt.Sprintf("at %.3fs", (d - time.Millisecond).Seconds()))
+				at(d)
+				if info, ok := h.snap().ReleaseUnconfirmed(); !ok || !info.Paused || info.Session != s.id || !info.Since.Equal(t0.Add(d)) {
+					t.Fatalf("at %ds: unconfirmed %+v (%v); want session %d's paused release, since %ds", d/time.Second, info, ok, s.id, d/time.Second)
+				}
+				h.refused(fmt.Sprintf("Play at %ds", d/time.Second), h.eng.Play(bg), ReasonReleaseUnconfirmed)
+				release(origin, b)
+				if sn, fenced := look("b's release reported"); !sn.DeviceReleased() || fenced {
+					t.Fatalf("b's release reported: released %v, unconfirmed %v; want released, the fence cleared", sn.DeviceReleased(), fenced)
+				}
+			}
+			// plays takes the snapshot at t0+d and always plays.
+			plays := func(d time.Duration) {
+				t.Helper()
+				at(d)
+				sn, fenced := look(fmt.Sprintf("at %ds", d/time.Second))
+				err := h.eng.Play(bg)
+				t.Logf("Play at %ds: %v", d/time.Second, err)
+				if fenced || err != nil {
+					t.Fatalf("at %ds, unconfirmed %v, Play %s, want held and continued", d/time.Second, fenced, ReasonOf(err))
+				}
+				if how, _ := h.snap().LastResume(); sn.State() != Paused || sn.DeviceReleased() || how != ResumeContinued || h.snap().State() != Playing || h.be.starts() != 1 {
+					t.Fatalf("at %ds: %s, released %v, then %s into %s, %d sessions; want paused, held, continued, playing, one session", d/time.Second, sn.State(), sn.DeviceReleased(), how, h.snap().State(), h.be.starts())
+				}
+			}
+			// alone installs b between two looks at the engine's publications, the
+			// reservation written ahead at a's insert and the queue file's write
+			// settled and the owner drained first: whether b's step published,
+			// and its snapshot.
+			alone := func() (bool, *Snapshot) {
+				t.Helper()
+				h.waitApplied("handled reservation", 0)
+				sn := h.waitSnap("the queue file written", func(sn *Snapshot) bool { p := sn.Persist(); return p.Written == p.Revision || p.Err != "" })
+				if p := sn.Persist(); p.Err != "" {
+					t.Fatalf("the queue file's write failed: %s", p.Err)
+				}
+				h.handled("handled position", func() { s.ev.Position(s.id, Position{}) })
+				ch := h.eng.Changed()
+				install(b)
+				published, after := signalled(ch), h.snap()
+				t.Logf("b's install: published %v, released %v", published, after.DeviceReleased())
+				return published, after
+			}
+			install(a)
+			var A uint64
+			if leaf == "pending_pause_install" {
+				pause := async(func() error { return h.eng.Pause(bg) })
+				select {
+				case <-stored:
+				case <-time.After(*watchdog):
+					t.Fatal("A's hook stored no origin")
+				}
+				if A = origins[0].Load(); A == 0 {
+					t.Fatal("A's hook stored origin 0")
+				}
+				release(A, a)
+				install(b)
+				at(time.Second)
+				answer.open()
+				h.must("A's answer at 1s", h.result("pause A", pause))
+				if sn, _ := look("at A's answer"); sn.DeviceReleased() {
+					t.Fatalf("Pause reply credited a to b, released %v, want held", sn.DeviceReleased())
+				}
+				holds("at A's answer")
+				owes(63*time.Second, A)
+				return
+			}
+			h.must("pause A", h.eng.Pause(bg))
+			seqA := h.eng.o.sessions[s.id].pauseSeq
+			if A = origins[0].Load(); A == 0 {
+				t.Fatal("A's hook stored origin 0")
+			}
+			switch leaf {
+			case "adopted_play_at_62", "adopted_due_at_67":
+				at(5 * time.Second)
+				old := due(62 * time.Second)
+				if len(old) != 1 {
+					t.Fatalf("%d timers due at 62s before b's install; want A's deadline", len(old))
+				}
+				h.clk.mu.Lock()
+				expiry := old[0].f
+				h.clk.mu.Unlock()
+				if published, sn := alone(); published || sn.State() != Paused || sn.DeviceReleased() {
+					t.Fatalf("b's install with no release before it: published %v, %s, released %v; want nothing published, paused, held", published, sn.State(), sn.DeviceReleased())
+				}
+				if leaf == "adopted_play_at_62" {
+					plays(62 * time.Second)
+					return
+				}
+				// A's expiry, taken live before b's install, posts once at its due
+				// whether that install stopped its timer or not.
+				h.clk.Skip(57 * time.Second)
+				h.handled("handled pause overdue", expiry)
+				h.handled("handled position", func() { s.ev.Position(s.id, Position{}) })
+				if _, fenced := look("at 62s"); fenced {
+					t.Fatal("at 62s, release unconfirmed, want b due at 67s")
+				}
+				h.clk.mu.Lock()
+				stopped := old[0].done && !old[0].fired
+				h.clk.mu.Unlock()
+				if seq, next := h.eng.o.sessions[s.id].pauseSeq, due(67*time.Second); !stopped || seq <= seqA || len(next) != 1 {
+					t.Fatalf("after b's install: A's timer stopped %v, sequence %d then %d, %d timers due at 67s; want stopped, advanced, b's", stopped, seqA, seq, len(next))
+				}
+				holds("at 62s")
+				owes(67*time.Second, A)
+			case "held_play_at_72", "held_due_at_76":
+				at(10 * time.Second)
+				h.must("Play at 10s", h.eng.Play(bg))
+				h.must("pause B at 10s", h.eng.Pause(bg))
+				B := origins[1].Load()
+				if B == 0 || B == A {
+					t.Fatalf("pause origins %d then %d; want two, distinct and nonzero", A, B)
+				}
+				// The writer's second reading, at 13 s, puts the device's due at 73 s,
+				// before b's install or after it: the engine hears of neither.
+				at(14 * time.Second)
+				install(b)
+				at(62 * time.Second)
+				holds("at 62s")
+				if leaf == "held_play_at_72" {
+					plays(72 * time.Second)
+					return
+				}
+				at(72 * time.Second)
+				if _, fenced := look("at 72s"); fenced {
+					t.Fatal("at 72s, release unconfirmed, want b due at 76s")
+				}
+				holds("at 72s")
+				owes(76*time.Second, B)
+			case "no_sink_before_install", "a_before_install", "b_before_install":
+				src := map[string]OccurrenceID{"no_sink_before_install": 0, "a_before_install": a, "b_before_install": b}[leaf]
+				name := map[OccurrenceID]string{0: "0", a: "a", b: "b"}[src]
+				at(4 * time.Second)
+				release(A, src)
+				sess := h.eng.o.sessions[s.id]
+				seq, armed := sess.pauseSeq, sess.pauseTimer != nil
+				if sn, _ := look("source " + name + " at 4s"); !sn.DeviceReleased() || armed {
+					t.Fatalf("source %s at 4s: released %v, a deadline armed %v; want released, none armed", name, sn.DeviceReleased(), armed)
+				}
+				at(5 * time.Second)
+				published, sn := alone()
+				if src == b {
+					if published || !sn.DeviceReleased() || sess.pauseTimer != nil || sess.pauseSeq != seq {
+						t.Fatalf("source b at b's install: published %v, released %v, a deadline armed %v, sequence %d then %d; want b's release standing, nothing published or armed", published, sn.DeviceReleased(), sess.pauseTimer != nil, seq, sess.pauseSeq)
+					}
+					at(68 * time.Second)
+					if sn, fenced := look("at 68s"); !sn.DeviceReleased() || fenced {
+						t.Fatalf("source b past 67s: released %v, unconfirmed %v; want released, unfenced", sn.DeviceReleased(), fenced)
+					}
+					return
+				}
+				if sn.DeviceReleased() {
+					t.Fatalf("source %s survived b's install, want held", name)
+				}
+				if !published {
+					t.Fatalf("b's install cleared source %s's release unpublished", name)
+				}
+				owes(67*time.Second, A)
+			case "resume_install":
+				at(61 * time.Second)
+				resume, play := heldResume(h, nil)
+				install(b)
+				release(A, 0)
+				at(62 * time.Second)
+				sn, fenced := look("at 62s during Resume")
+				if fenced || len(due(123*time.Second)) != 1 {
+					t.Fatalf("at 62s during Resume, unconfirmed %v, want held until 123s", fenced)
+				}
+				if sn.State() != Paused || sn.DeviceReleased() {
+					t.Fatalf("at 62s during Resume: %s, released %v; want paused, held", sn.State(), sn.DeviceReleased())
+				}
+				resume.open()
+				h.must("Resume at 62s", h.result("Resume", play))
+				if sn, fenced := look("after Resume"); sn.State() != Playing || fenced {
+					t.Fatalf("after Resume: %s, unconfirmed %v; want playing, unfenced", sn.State(), fenced)
+				}
+				h.must("Next after Resume", h.eng.Next(bg))
 			}
 		})
 	}
