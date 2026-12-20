@@ -26,6 +26,8 @@ type Content struct {
 	// Closer releases Data once the occurrence is done with it, nil when
 	// nothing needs releasing.
 	Closer io.Closer
+	// Binding is the file opened, for the local history (B1041); zero for none.
+	Binding engine.Binding
 }
 
 // Resolver maps an engine.Reference to the content it names. The engine
