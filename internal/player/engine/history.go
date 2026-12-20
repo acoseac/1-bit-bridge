@@ -230,10 +230,9 @@ func (hs *history) sealCarried(occ OccurrenceID) {
 	}
 }
 
-// work is the history's worker (B1041): each final in turn, the same one again
-// after an error or a panic, past a jittered backoff doubling to a minute; a
-// refusal retires it and stops capture, and its context's end abandons the
-// rest. A final done gives its place back with a fresh ID; its end says counts.
+// work writes each final in turn (B1041), the same one again after an error or
+// a panic, past a jittered backoff doubling to a minute; a refusal retires it and
+// stops capture, its context's end abandons the rest; each done refills an ID.
 func (hs *history) work(e *Engine) {
 	defer close(hs.done)
 	var wrote, retried, refused, abandoned int
@@ -283,9 +282,8 @@ func (hs *history) write(e *Engine, p Play) (err error) {
 	return hs.sink.Write(hs.ctx, p)
 }
 
-// drainHistory seals what is left, closes admission and waits for the worker,
-// at most HistoryDrain on the history's clock; past that it ends the worker's
-// context and says so: a write that has not returned outlives Run.
+// drainHistory seals the rest, closes admission and waits HistoryDrain at most
+// for the worker, then ends its context and warns: a write under way outlives Run.
 func (e *Engine) drainHistory() {
 	hs := e.hist
 	if hs == nil || hs.closed {

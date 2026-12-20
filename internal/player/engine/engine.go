@@ -172,9 +172,8 @@ type seams struct {
 	// message handed over and nothing of it counted any more, so a test can
 	// hold it there.
 	exiting func()
-	// historyCap bounds the history's plays (0: historyCap); historyDone sees
-	// each final the worker is done with; historyClock times its backoff and
-	// the drain's bound in place of clock, which a test's shutdown moves on.
+	// historyCap bounds the plays (0: historyCap); historyDone sees each final
+	// done; historyClock times backoff and drain (a test's shutdown moves clock).
 	historyCap   int
 	historyDone  func()
 	historyClock clock

@@ -51,8 +51,14 @@ implementations of the sink and the engine's seams; none is production evidence 
   context and warns that what it had not written is abandoned, the worker's last line giving the counts; an owner
   panic closes admission and stops the worker.
   `TestHistoryOwnership` and `TestHistoryDrain` pin it.
-- `b52d45c1` moves one long form of `.claude/rules/player.md` to its History file to make room, and `f10e960c`
-  corrects two sentences of PR 1's entry.
+- `b52d45c1` moves one long form of `.claude/rules/player.md` to its History file to make room, `f10e960c`
+  corrects two sentences of PR 1's entry, and `908d764f` states the history in the rules and records it.
+- The last commit forwards the samples through `bridge output play`'s event wrapper (`playEvents.Heard`, printing
+  nothing), as `TestOutputPlaysEventWrapperForwardsEveryEngineCapability` requires of every capability of the
+  engine's Events, with that test's runtime case; the harness's files bind no library path, so its backend sends no
+  sample. It also corrects a comment and a case name that had a native occurrence's last sample go with a prefix
+  that is not built, and this entry's count of the red run, and condenses three comments of the engine's history
+  (its seams, `work` and `drainHistory`), changing no code.
 
 ### Choices the change made
 
@@ -70,14 +76,16 @@ implementations of the sink and the engine's seams; none is production evidence 
 
 ### Not built in this PR
 
-The native and DoP prefix at a native release, its cutoff token and the native Write panic's bound (and the
-qualification version's move that change would need); the ordered Start outcome and the first partial Write's
-case; a maintenance or check hold ending continuity at its grant; a faulted play's continuation on a plain Play;
-the remaining seek exits, a late Cut and a removal after Audible on the native path; the timing comparison with
-storage blocked; and serve's joinable history lifetime with the store's close after it. Pending the writer's
-clearance: the manifest's row constructor and its call to the writer, serve's caller, activation and checkpoint
-scheduling, the sweep's permitted sites, the production cases of the barrier, kill-boundary and serve tests, the
-control that changes the reserved attribution, activation wording, and production reds, greens, controls and gate.
+The native and DoP prefix at a native release, without which a native or DoP occurrence's history ends at the
+reporter's last sample, its cutoff token and the native Write panic's bound (and the qualification version's move
+that change would need); the ordered Start outcome and the first partial Write's case; a maintenance or check hold
+ending continuity at its grant; a faulted play's continuation on a plain Play; the remaining seek exits, a late Cut
+and a removal after Audible on the native path; the timing comparison with storage blocked; serve's joinable
+history lifetime with the store's close after it; the reserved attribution's spoof, display and export checks; and
+the test-only tracing and boundary fixtures for the crash evidence. Pending the writer's clearance: the manifest's
+row constructor and its call to the writer, serve's caller, activation and checkpoint scheduling, the sweep's
+permitted sites, the production cases of the barrier, kill-boundary and serve tests, the control that changes the
+reserved attribution, activation wording, and production reds, greens, controls and gate.
 
 ### Verification
 
@@ -85,17 +93,18 @@ Each test was written before its code and run `-count=1 -v` against compiling st
 `TestLocalHistoryOptIn` in every case but the unset one, the key not yet a player setting ("lost local history
 opt-in"; "want off, naming output.player.localHistory"); the two contract tests on each missing sentence and each
 replaced phrase still present; `TestHistoryOpen` ("lost open path: the open bound
-"", want the index's "Artist/Album/01 Mixed Case.flac""); `TestHistoryCrossings` in 9 of its 14 cases ("lost
-outgoing tail"), the five green ones asserting that nothing is sampled (a refused Start, no binding, a native
-occurrence's last left to its prefix, an observer that panics at the release, the history off);
-`TestHistoryOwnership` in 5 of its 6 cases ("one play became two", "seek merged replacement"), the green one
-asserting that nothing makes a play; and `TestHistoryDrain` in all 6 ("final missing at shutdown").
+"", want the index's "Artist/Album/01 Mixed Case.flac""); `TestHistoryCrossings` in 9 of the 13 cases it had
+then ("lost outgoing tail"), green in the other four (a refused Start, no binding, a native occurrence at its
+release, an observer that panics at the release), its fourteenth, the history off beside on, added after that run
+and never run red; `TestHistoryOwnership` in 5 of its 6 cases ("one play became two", "seek merged replacement"),
+the green one asserting that nothing makes a play; and `TestHistoryDrain` in all 6 ("final missing at shutdown").
 
 Three one-line controls on the committed heads, each predicted in writing first, restored with git and rerun green:
 
 1. At `238838a3`, `internal/player/playback/history.go`: `played = min(played, o.written)` made `played = played`
    failed 5 of `TestHistoryCrossings`' 14 cases ("predecessor exceeded accepted frames: occurrence 1 heard 1470000
-   frames of the 1452000 it gave its sink"; "the tail once: got [heard 1 2.05 …], want [heard 1 2 …]").
+   frames of the 1452000 it gave its sink"; "the tail once: got ["heard 1 2.05" "heard 2 0.05"], want ["heard 1 2"
+   "heard 2 0.05"]").
 2. At `b372e85d`, `onHeard`'s delta `smp.Frames - p.last` made `smp.Frames` failed the 4 cases predicted
    ("the play is {… Frames:529200 …}, want {… Frames:176400 …}"; "seek counted twice: the play heard 17.5 s, want
    13 s"; "seek merged replacement"; "the predecessor gained time after its successor's crossing: a heard 5 s and b
@@ -105,5 +114,7 @@ Three one-line controls on the committed heads, each predicted in writing first,
 
 Before the documents' commit, on Linux amd64 under Go 1.27.5: the engine package green under `-race` twice
 (about 33 s each), the two engine history tests under `-race -count=5`, and the library, playback, config, api and
-statewire packages green; `go vet` green for every package that imports the changed ones. The full gate ran on the
-committed head and is in the PR's description.
+statewire packages green; `go vet` green for every package that imports the changed ones. The gate's `make check`
+at `908d764f` then failed `TestOutputPlaysEventWrapperForwardsEveryEngineCapability`, whose source half found
+`playEvents` neither forwarding nor exempting `engine.HistoryEvents`; the last commit forwards it, and the full gate
+ran on that head and is in the PR's description.

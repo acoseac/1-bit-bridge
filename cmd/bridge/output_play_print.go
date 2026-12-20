@@ -246,6 +246,16 @@ func (v *playEvents) NativePlan(s engine.SessionID, o engine.OccurrenceID, p eng
 	}
 }
 
+// Heard passes a history sample on to an engine that takes it
+// (engine.HistoryEvents, B1041), and prints nothing: the position lines say
+// how far an occurrence has played. The harness's files bind no library path,
+// so the backend sends it none.
+func (v *playEvents) Heard(s engine.SessionID, h engine.Heard) {
+	if he, ok := v.next.(engine.HistoryEvents); ok {
+		he.Heard(s, h)
+	}
+}
+
 // Retiring prints a native release's final report as the events it stands
 // for print (its Details, Audible, Position and Fault; its cutoff prints
 // nothing), and passes it on to an engine that takes it

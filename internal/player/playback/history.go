@@ -33,8 +33,9 @@ func (s *session) heardLocked(evs []func(), o *occ, posOf func(*output) alsapcm.
 
 // finalHistory sends the last of each PCM or converted occurrence's history
 // (B1041) from one measurement of each sink after its cleanup, before the
-// release is acknowledged; a native or DoP occurrence's goes with its prefix.
-// A panic is the session's fault, and ends nothing else.
+// release is acknowledged; a native or DoP occurrence's ends at the reporter's
+// last sample: the prefix a native release would carry the rest in is not
+// built. A panic is the session's fault, and ends nothing else.
 func (s *session) finalHistory() {
 	defer func() {
 		if r := recover(); r != nil {

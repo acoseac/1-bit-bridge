@@ -289,7 +289,7 @@ func TestHistoryCrossings(t *testing.T) {
 		}
 	})
 
-	t.Run("a native occurrence's last goes with its prefix", func(t *testing.T) {
+	t.Run("a native occurrence's last is not sent at the release", func(t *testing.T) {
 		r := newHistRig(t)
 		out, c := r.sink(histHz)
 		o := r.occ(1, out, 0, histHz)
