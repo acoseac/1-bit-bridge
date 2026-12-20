@@ -130,6 +130,9 @@ type occ struct {
 	dropped   bool              // cut, replaced or refused: never to be written again
 	crossed   bool              // the played content has crossed its first frame
 	closed    bool              // its decoder and content are closed
+	// Its history's high-water on hwOut and the frames heard before (B1041).
+	hw, hwBase int64
+	hwOut      *output
 
 	// checked is the identity the node of an output detached from it last
 	// passed as (detach), a copy reconciliation reads while it has no output

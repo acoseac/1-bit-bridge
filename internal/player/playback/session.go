@@ -2099,6 +2099,7 @@ func (s *session) teardown() {
 		}
 		s.closeAtTeardown(out)
 	}
+	s.finalHistory()
 	s.finalNativeReport()
 	for _, o := range s.chain {
 		o.reservation.ReleaseBackend()
