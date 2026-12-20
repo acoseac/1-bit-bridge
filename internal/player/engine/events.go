@@ -129,7 +129,11 @@ func (e *Engine) handle(m any) {
 	switch m := m.(type) {
 	case evCurrentOccurrence:
 		what = "current occurrence"
-		if s := e.current(m.s); s != nil && s.index(m.o) >= 0 {
+		// An installation is taken of an occurrence the chain holds, or of
+		// one it no longer holds that this session handed off, with no plan,
+		// after its holder: b, adopted paused as an edit removed its entry,
+		// owes its own deadline (B1233).
+		if s := e.current(m.s); s != nil && (s.index(m.o) >= 0 || m.p == nil && s.base < m.o && uint64(m.o) <= o.nextOcc && m.o > s.holder) {
 			s.hasCurrent, s.currentNative, s.holder = true, m.p != nil, m.o
 			// An installation while a call is pending marks it (B1255).
 			if c := s.transportCall; c != nil {
@@ -138,7 +142,7 @@ func (e *Engine) handle(m any) {
 			// The installed sink's own release, confirmed before its
 			// installation reached the owner, stands, and so does one a
 			// pending Pause carries; another sink's, or none's, does not
-			// (B1234).
+			// (B1234, B1233).
 			if c := s.transportCall; c != nil && c.kind == callPause && c.relSource != m.o {
 				c.released = false
 			}
