@@ -17,7 +17,10 @@ run: Go 1.27.5, go.mod's, its cached toolchain first on `PATH` with `GOTOOLCHAIN
 `TestNoSharedStateRouteIsRegisteredOrServed` (every reserved `/v1` route answers net/http's plain-text `404`),
 `TestTheConsoleRegistersNoLinkedRoute` (every `/api/linked/` route the console's catch-all `404`) and
 `TestTokenExpireExtendsClearsAndRefusesThroughTheRealStore` (`bridge token expire`'s extension, clear and unknown ID
-through the real store, its exits, stdout and stderr). They pass unchanged at the head.
+through the real store, its exits, stdout and stderr). They pass at the head with the six functions unchanged; the
+literal list of reserved routes `TestNoSharedStateRouteIsRegisteredOrServed` drives (`sharedStateReservedRoutes`) gained
+the sender's read in its query form and a comment saying so. B1041 PR 2a later extended
+`TestAnIdentifiedHistoryUploadIsNotRouted`.
 
 ### The contract
 
@@ -68,9 +71,10 @@ predicted message was missed, each in its words alone: one control served the me
 handler, whose array the test failed to decode before it reached the status the prediction named, and four predictions
 left out the quotes the test writes with `%q`.
 
-Two controls found what the guards did not see. A reserved route set inside a bold lead-in, but not at its start,
-passed every guard that existed and failed `TestNoReservedRouteIsALiveContract` alone. A struct statewire declares
-with no row in the section's shapes failed only `TestTheSharedStateSectionGivesEveryShapesKeys`.
+Two controls found what the guards did not see. A reserved route set inside a bold lead-in, but not at its start, was
+run with two tests alone: the routed-endpoint guard `TestEveryDocumentedEndpointIsRouted` passed and
+`TestNoReservedRouteIsALiveContract` failed. A struct statewire declares with no row in the section's shapes failed only
+`TestTheSharedStateSectionGivesEveryShapesKeys`.
 
 One control stayed green, as predicted, and that was a finding. The test's own copy of the upload's path rule, set
 back to a trim alone, passed: the identified golden's invalid path was spaces alone, which a trim refuses too, so no
@@ -204,9 +208,10 @@ net/http's plain `404`.
 failed for what it pins: the goldens' new keys unknown to the types, the models' rules unmet (the refusals' former
 instructions sending a withdrawn upload and a withdrawn choice again, no reserved route of the ordinary authority taking
 a query), and the section's rows and sentences absent; `f50fa7bc`'s test and the PATCH row's check failed against the
-section and the row as they were. One new test passed there, as it must: `TestEachNewCounterCarriesAnIntegerAFloatCannot`
-reads the goldens' raw values, which held their counters from the start, and four of the controls show it fails where a
-counter is one a float64 keeps. Twenty-nine negative controls ran against `262474d6`, each a mutation of one golden value, row,
+section and the row as they were. One new test passed there, as it must:
+`TestEachNewCounterCarriesAnIntegerAFloatCannot` reads the goldens' raw values, which held their counters from the
+start, and four of the controls show it fails where a counter is one a float64 keeps. Twenty-nine negative controls ran
+against `262474d6`, each a mutation of one golden value, row,
 sentence, struct tag, route or model rule, with the exact set of top level tests predicted to fail and the words
 predicted in their failures (in twenty-nine of the thirty commands), a command that names its tests required to show
 each of them run, and each mutation undone and the tree checked clean and green after it. Every control failed exactly
@@ -476,9 +481,9 @@ exited 1 with `expire: token not found`. The bullet now gives `bridge token expi
 
 **What holds it.** Each new check ran first at `9bc550f9`, with the test files changed and PROTOCOL.md and the golden
 as they were there. `go test ./internal/api/statewire/ -run
-'^(TestASendersLateOutcomeReachesItsOwnReadAlone|TestTheStateHistoryGoldenIsItsTypes|TestASendersPageKeepsItsOrderAndItsEntriesTheirKind)$' -count=1 -v`
-failed `TestASendersLateOutcomeReachesItsOwnReadAlone` alone, with `f68e0a2c-4b5d-4e6f-b071-8c9d0e1f2a3b is recorded
-published for {bearer:b device:d2}, and no acknowledged publication covers it`. `go test ./internal/api/ -run
+'^(TestASendersLateOutcomeReachesItsOwnReadAlone|TestTheStateHistoryGoldenIsItsTypes|TestASendersPageKeepsItsOrderAndItsEntriesTheirKind)$'
+-count=1 -v` failed `TestASendersLateOutcomeReachesItsOwnReadAlone` alone, with `f68e0a2c-4b5d-4e6f-b071-8c9d0e1f2a3b is
+recorded published for {bearer:b device:d2}, and no acknowledged publication covers it`. `go test ./internal/api/ -run
 '^(TestTheSectionStatesASendersOwnDispositionRead|TestTheSectionStatesAnOperationsCategoryGenerationAndItsReset)$'
 -count=1 -v` failed both: the first with `the dispositions paragraph does not say "The query's form is checked before
 any cursor is looked up: …"`, the second with `0 lines are the row "|    409 | …the bridge has bound; nothing changes
