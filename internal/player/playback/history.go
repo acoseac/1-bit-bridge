@@ -9,10 +9,11 @@ import (
 // its own heard rose, measured through posOf only then: Played past its
 // start, never its from, at most what it gave the sink but while its Write is
 // under way, where Played alone bounds it (B903); a high-water from zero on
-// each sink it played in. s.mu is held.
+// each sink it played in. With the engine's history off (SessionOptions'
+// History) it measures and sends nothing. s.mu is held.
 func (s *session) heardLocked(evs []func(), o *occ, posOf func(*output) alsapcm.Position) []func() {
 	he, ok := s.ev.(engine.HistoryEvents)
-	if !ok || o.binding.Path == "" {
+	if !ok || !s.opts.History || o.binding.Path == "" {
 		return evs
 	}
 	p := posOf(o.out)

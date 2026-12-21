@@ -40,9 +40,12 @@ type Heard struct {
 }
 
 // HistoryEvents is an Events that takes history samples (B1041), an addition
-// as DetailsEvents is: an occurrence's in play order, after its Audible and
-// before the next's, the last before its session's fault, Finished or
-// release acknowledgement.
+// as DetailsEvents is: in play order, an occurrence's before the next one's
+// Audible and its session's release acknowledgement. Most follow their
+// occurrence's Audible, but a first Write the sink holds can give a positive
+// sample before it, and the release's teardown, one measurement of each sink
+// once the reporter has ended, can give an occurrence's first positive sample
+// with no Audible at all, and a sample after its session's fault.
 type HistoryEvents interface {
 	Heard(s SessionID, h Heard)
 }
@@ -267,7 +270,8 @@ func (hs *history) sealCarried(occ OccurrenceID) {
 
 // work writes each final in turn (B1041), the same one again after an error or
 // a panic, past a jittered backoff doubling to a minute; a refusal retires it and
-// stops capture, its context's end abandons the rest; each done refills an ID.
+// stops capture, its context's end abandons the rest; each done refills an ID,
+// but once that end has closed admission for good, when none is made.
 func (hs *history) work(e *Engine) {
 	defer close(hs.done)
 	var wrote, retried, refused, abandoned int
@@ -297,7 +301,9 @@ func (hs *history) work(e *Engine) {
 				t.Stop()
 			}
 		}
-		hs.ids <- uuid.NewString()
+		if hs.ctx.Err() == nil {
+			hs.ids <- uuid.NewString()
+		}
 		if e.sm.historyDone != nil {
 			e.sm.historyDone()
 		}

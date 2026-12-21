@@ -85,7 +85,9 @@ func histHarness(t *testing.T, k *playSink, capacity int, done func()) (*harness
 }
 
 // histFile writes the library's file rel under dir, a new file each time, and
-// returns its binding.
+// returns its binding, its identity read through an open handle as the
+// library's open reads it, never by path: on Windows a stat by path names the
+// file by that path alone, so it would compare as the file that replaced it.
 func histFile(t *testing.T, dir, rel, body string) Binding {
 	t.Helper()
 	p := filepath.Join(dir, filepath.FromSlash(rel))
@@ -98,7 +100,12 @@ func histFile(t *testing.T, dir, rel, body string) Binding {
 	if err := os.Rename(p+".new", p); err != nil {
 		t.Fatal(err)
 	}
-	fi, err := os.Stat(p)
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -491,6 +498,21 @@ func TestHistoryOrder(t *testing.T) {
 	})
 }
 
+// TestHistorySignal pins what tells the backend to sample (B1041): a session
+// is started with SessionOptions' History set while the engine has a
+// HistorySink, and unset otherwise.
+func TestHistorySignal(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		h := newHarness(t)
+		if on {
+			h.tweak = func(c *Config) { c.History = &playSink{} }
+		}
+		if _, s := h.boot().playing(0, "a"); s.opts.History != on {
+			t.Errorf("with a sink %v, the session's History is %v", on, s.opts.History)
+		}
+	}
+}
+
 // histWait waits until the history's worker has been done with n finals
 // since the count began, firing the history clock's timers (a retry's
 // backoff) while it waits.
@@ -662,7 +684,9 @@ func TestHistoryDrain(t *testing.T) {
 	t.Run("a write held past the drain is abandoned, and Run returns", func(t *testing.T) {
 		k := &playSink{hold: make(chan struct{}), entered: make(chan Play, 8)}
 		h, hc := histHarness(t, k, 0, nil)
-		t.Cleanup(func() { close(k.hold) })
+		var once sync.Once
+		release := func() { once.Do(func() { close(k.hold) }) }
+		t.Cleanup(release)
 		h.gapless(1, "a", "b")
 		entered(t, k)
 		stop := make(chan struct{})
@@ -682,8 +706,13 @@ func TestHistoryDrain(t *testing.T) {
 			}
 		}()
 		h.shutdown()
+		release()
+		h.joined(h.eng) // the held write has returned, and the worker has ended
 		if n := len(k.tries()); n != 1 {
 			t.Errorf("the worker made %d attempts with one held, want 1", n)
+		}
+		if n := len(h.eng.hist.ids); n != historyCap-2 {
+			t.Errorf("%d event IDs made ahead after both plays ended past the drain, want %d: none refilled", n, historyCap-2)
 		}
 		if n := h.logs.count("did not drain"); n != 1 {
 			t.Errorf("%d lines report the drain's timeout, want 1: %v", n, h.logs.all())

@@ -674,7 +674,7 @@ func (e *Engine) startSession(target uint32) {
 		First:    first.public(),
 		From:     first.from,
 		Seek:     mark,
-		Options:  SessionOptions{PauseRelease: e.cfg.PauseRelease, DSD: e.cfg.DSD},
+		Options:  SessionOptions{PauseRelease: e.cfg.PauseRelease, DSD: e.cfg.DSD, History: e.cfg.History != nil},
 		Events:   e.evts,
 		Released: s.released,
 	}

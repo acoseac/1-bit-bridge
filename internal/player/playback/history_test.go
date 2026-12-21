@@ -74,7 +74,7 @@ func newHistRig(t *testing.T) *histRig {
 	s := newSession(b, 1)
 	t.Cleanup(s.cancel)
 	ev := &histEvents{}
-	s.ev = ev
+	s.ev, s.opts.History = ev, true
 	return &histRig{t: t, s: s, ev: ev}
 }
 
@@ -313,23 +313,24 @@ func TestHistoryCrossings(t *testing.T) {
 		}
 	})
 
-	t.Run("off, it measures nothing more", func(t *testing.T) {
+	t.Run("off, it samples and measures nothing", func(t *testing.T) {
+		// The bindings are production's whichever way: only the engine's
+		// signal turns sampling off, from the first step through teardown.
 		for _, on := range []bool{false, true} {
 			r := newHistRig(t)
+			r.s.opts.History = on
 			out1, c1 := r.sink(histHz)
-			a := r.occ(1, out1, 0, histHz)
+			r.occ(1, out1, 0, histHz)
 			r.step(c1, histHz/2)
 			out2, c2 := r.sink(histHz)
-			b := r.occ(2, out2, 0, histHz)
-			if !on {
-				a.binding, b.binding = engine.Binding{}, engine.Binding{}
-			}
-			c1.pos.Played, c1.reads = histHz, 0
+			r.occ(2, out2, 0, histHz)
+			c1.pos.Played = histHz
 			r.step(c2, histHz/4)
 			r.s.releasing = true
 			r.teardown()
-			if want := map[bool]int{false: 0, true: 1}[on]; c1.reads != want {
-				t.Fatalf("history %v: the passed sink was measured %d times; want %d", on, c1.reads, want)
+			want := map[bool][3]int{false: {0, 1, 1}, true: {3, 2, 2}}[on]
+			if got := [3]int{len(r.ev.heard), c1.reads, c2.reads}; got != want {
+				t.Fatalf("history %v: %d samples, and the sinks measured %d and %d times; want %v", on, got[0], got[1], got[2], want)
 			}
 		}
 	})
