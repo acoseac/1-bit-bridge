@@ -95,6 +95,7 @@ type occ struct {
 	cancel context.CancelFunc
 	// Set by the open, read once done is closed.
 	content      Content
+	binding      engine.Binding // content's, kept past its close (B1041)
 	dec          decode.Decoder
 	dsd          decode.DSDDecoder
 	nativeFormat format.NativeDSD
@@ -129,6 +130,9 @@ type occ struct {
 	dropped   bool              // cut, replaced or refused: never to be written again
 	crossed   bool              // the played content has crossed its first frame
 	closed    bool              // its decoder and content are closed
+	// Its history's high-water on hwOut and the frames heard before (B1041).
+	hw, hwBase int64
+	hwOut      *output
 
 	// checked is the identity the node of an output detached from it last
 	// passed as (detach), a copy reconciliation reads while it has no output
@@ -188,7 +192,7 @@ func (b *Backend) open(ctx context.Context, o *occ) {
 		refuse(engine.ReasonMissing, err.Error())
 		return
 	}
-	o.content = c
+	o.content, o.binding = c, c.Binding
 	if c.Data == nil || c.Size <= 0 {
 		refuse(ReasonEmpty, fmt.Sprintf("the content is %d bytes", c.Size))
 		return

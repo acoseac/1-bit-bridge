@@ -178,6 +178,14 @@ libraryName: "My Music Library"
 #   player off at the start, with a logged reason, and the console saves
 #   none: its switch refuses the opt-in over one, and its settings save
 #   refuses an address on the port while the opt-in is on.
+#   localHistory: true asks the player to record what it plays as the
+#   bridge's own listening history (off by default; read when bridge serve
+#   starts). In this release it is inactive and cannot enable capture: the
+#   player records nothing, whatever it says. A play it records would be
+#   history like any device's upload: the console's history, exports,
+#   statistics and smart mixes read it, the authenticated GET /v1/history
+#   feed shows it with its event ID and the player's hashed display ID and
+#   no device name, and retention.playbackHistoryDays prunes it.
 #
 # init asks for none of this block, so `bridge init --force` (or a rewrite
 # answered yes at init's prompt) keeps it whole, and says which setting it
@@ -203,6 +211,7 @@ libraryName: "My Music Library"
 #   #   mixer: {type: none, control: null}
 #   #   openhome: false
 #   #   openhomePort: 7792
+#   #   localHistory: false
 
 # dlna: the bridge as a UPnP/DLNA MediaServer that renderers on the LAN
 #   (TVs, network players) find over SSDP and stream from, with no sign-in:

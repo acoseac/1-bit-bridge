@@ -251,6 +251,10 @@ func (e *Engine) loop(ctx context.Context) {
 		}
 	}()
 	e.spawn(e.w.run)
+	if hs := e.hist; hs != nil { // drainHistory waits for its done; wg alone counts it (giveBack)
+		e.wg.Add(1)
+		go func() { defer e.wg.Done(); hs.work(e) }()
+	}
 	stop := ctx.Done()
 	for !e.o.finished {
 		select {
@@ -281,6 +285,10 @@ func (e *Engine) loop(ctx context.Context) {
 func (e *Engine) abandon() {
 	e.lifeCancel()
 	e.w.stopWriting()
+	if hs := e.hist; hs != nil { // admission closed, the worker stopped (B1041)
+		hs.stop()
+		hs.cancel()
+	}
 	e.doneOnce.Do(func() { close(e.done) })
 }
 
@@ -393,6 +401,7 @@ func (e *Engine) finish() {
 	}
 	for _, s := range o.sessions {
 		s.stopTimers()
+		e.closeHistory(s)
 	}
 	if b := o.res.bound; b != nil {
 		b.Stop()
@@ -400,6 +409,7 @@ func (e *Engine) finish() {
 	e.lifeCancel()
 	e.publishIfDirty()
 	e.sendReplies()
+	e.drainHistory()
 	e.doneOnce.Do(func() { close(e.done) })
 }
 

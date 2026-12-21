@@ -42,8 +42,9 @@ const enginePackagePath = "github.com/acoseac/1-bit-bridge/internal/player/engin
 
 // playEventsExempt lists the capabilities of the engine's Events the wrapper
 // leaves out on purpose, each with its reason. None since B1245: the wrapper
-// takes all six, and an entry here is held to a capability the engine still
-// has and the wrapper does not implement.
+// takes all seven (B1041's HistoryEvents the seventh), and an entry here is
+// held to a capability the engine still has and the wrapper does not
+// implement.
 var playEventsExempt = map[string]string{}
 
 // engineEventsCensus is what the engine package's non-test files declare that
@@ -607,6 +608,7 @@ func (r capRecorder) CurrentOccurrence(s engine.SessionID, o engine.OccurrenceID
 func (r capRecorder) Retiring(t engine.ReleaseToken, n engine.NativeEvent) {
 	r.add("Retiring", t, n)
 }
+func (r capRecorder) Heard(s engine.SessionID, h engine.Heard) { r.add("Heard", s, h) }
 
 // The recorder takes each capability the runtime half has a case for.
 var (
@@ -616,16 +618,20 @@ var (
 	_ engine.NativePlanEvents        = capRecorder{}
 	_ engine.CurrentOccurrenceEvents = capRecorder{}
 	_ engine.NativeReleaseEvents     = capRecorder{}
+	_ engine.HistoryEvents           = capRecorder{}
 )
 
 // The arguments the runtime half's calls make: a session, an occurrence, its
-// details and native plan, and a native release's token and final report.
+// details and native plan, a native release's token and final report, and a
+// history sample.
 var (
 	capSession = engine.SessionID(4)
 	capOcc     = engine.OccurrenceID(9)
 	capDetails = engine.Details{Frames: 96000, RateHz: 48000, Bits: 24, Channels: 2, Codec: "FLAC", Lossless: true}
 	capPlan    = engine.NativePlan{Tuple: engine.NativeTuple{Format: "DSD_U32_BE", BitRate: 2822400}, PolicyID: "native/DSD_U32_BE/2822400", Pause: "kernel",
 		Tail: time.Second, Prefill: 2 * time.Second, Edges: []engine.TransitionEdge{{From: "pcm", To: "native"}}}
+	capHeard = engine.Heard{Occurrence: capOcc, Frames: 48000, RateHz: 48000, Measured: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC),
+		Binding: engine.Binding{Path: "Artist/Album/01 Track.flac"}}
 	capToken  = engine.ReleaseToken{Session: capSession, Generation: 1, Cutoff: 4096}
 	capReport = []engine.NativeEvent{
 		{Kind: "cutoff", Prefixes: []engine.NativePrefix{{Occurrence: capOcc, Start: 0, End: 4096}}},
@@ -704,6 +710,13 @@ var playEventsCases = []struct {
 		recordedCall("Position", capSession, capReport[3].Position),
 		recordedCall("Fault", capSession, capReport[4].Fault),
 	}},
+	{"HistoryEvents", func(pe any) bool {
+		v, ok := pe.(engine.HistoryEvents)
+		if ok {
+			v.Heard(capSession, capHeard)
+		}
+		return ok
+	}, []string{recordedCall("Heard", capSession, capHeard)}, nil},
 }
 
 // TestOutputPlaysEventWrapperForwardsEveryEngineCapability holds bridge

@@ -223,9 +223,9 @@ type historyReadEventDTO struct {
 	OutputTarget *hardwareTargetDTO `json:"outputTarget,omitempty"`
 	DeviceID     string             `json:"deviceId,omitempty"`
 	DeviceName   string             `json:"deviceName,omitempty"`
-	// HistoryEventID is the ID of an event recorded with one, by the
-	// identified upload or by the bridge's own player, and absent on every
-	// other (B1041); carried when recorded while upload stays 404 and capture off.
+	// HistoryEventID is the ID an event was recorded with, absent on a
+	// legacy row (B1041): the identified upload stays 404, and the player's
+	// local history, an opt-in, records nothing while it is inactive.
 	HistoryEventID string `json:"historyEventId,omitempty"`
 }
 

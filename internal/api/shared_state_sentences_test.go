@@ -78,7 +78,10 @@ func requireRows(t *testing.T, lines []string, rows ...string) {
 // where its choice stands; and a refused withdrawal holds every automatic
 // submission and upload until fresh consent, even where the writer knows
 // its set, that consent enabling only the withdrawn choice's work captured
-// after it.
+// after it. Before protection begins, every writer the bridge keeps a token
+// for, offline ones included, qualifies or is revoked with its removal
+// verified, keeping its ordinary service until then, and one its expiry
+// bars from qualifying is revoked and paired anew.
 func TestTheSectionStatesASendersAcceptedChoicesAndItsRecovery(t *testing.T) {
 	_, lines := sharedStateSpec(t)
 	requireRows(t, lines, "| `SenderStatus` | `status` string, `supported` [string], `routingGeneration` integer | "+
@@ -114,6 +117,15 @@ func TestTheSectionStatesASendersAcceptedChoicesAndItsRecovery(t *testing.T) {
 			"shared there and its choices, and submits a set only with the user's fresh explicit consent against the " +
 			"generation it read, recovering by the same rules if routing moves again.",
 	}, nil)
+	requireSays(t, "the writers' transition to protection", qualification, []string{
+		"Before protection begins (Protected writes, below), every writer the bridge keeps a token for, offline writers " +
+			"included, either qualifies or is revoked explicitly with its removal verified, keeping its ordinary service " +
+			"until that transition; a writer whose expiry bars it from qualifying is revoked and paired anew, since an " +
+			"operator's edit of a token's expiry that would give it back its access needs its current bearer qualified " +
+			"(Operator: Token lifecycle, below).",
+	}, []string{
+		"needs its current bearer qualified, and a token its expiry bars is revoked and paired anew",
+	})
 	writes := sectionLine(t, lines, "The header is sent once,")
 	requireSays(t, "the protected writes' paragraph", writes, []string{
 		"the same on every resend of the write",
@@ -299,9 +311,48 @@ func TestTheSectionStatesASendersOwnDispositionRead(t *testing.T) {
 
 // TestHistoryAdmissionRules pins PROTOCOL.md's identified history source/ID,
 // exact comparison, evidence retention after pruning, refusal precedence,
-// platform-neutral refusal and post-write resend rules, and explicit reservation.
+// platform-neutral refusal and post-write resend rules, and explicit
+// reservation; and, against the whole protocol, the ordinary feed's
+// attribution: an uploaded event's to the device that uploaded it, and an
+// event the player's local history records to a reserved attribution no
+// device token can take, that opt-in inactive in this release, an event's
+// ID optional and absent on a legacy row, and the section's own words on the
+// field and on the renderer's key.
 func TestHistoryAdmissionRules(t *testing.T) {
-	_, lines := sharedStateSpec(t)
+	spec, lines := sharedStateSpec(t)
+	all := strings.Split(spec, "\n")
+	requireSays(t, "the playback history paragraph", sectionLine(t, all, "Opt-in, owner-visible playback telemetry."), []string{
+		"Uploads require the `X-Device-Token` header; each event is attributed to the uploading device.",
+	}, nil)
+	const local = "bridge:engine"
+	if validDeviceToken(local) {
+		t.Errorf("%q is a valid device token, so an upload could take the player's attribution", local)
+	}
+	feed := sectionLine(t, all, "`deviceId` / `deviceName` attribute the event to the **playing device**")
+	requireSays(t, "the history feed's attribution paragraph", feed, []string{
+		"(`outputTarget.deviceName` remains the output hardware). For an uploaded event, that is the uploading device " +
+			"the attribution above names: `deviceId` is the first 16 lowercase-hex chars of `SHA-256(deviceToken)`",
+		"An event the bridge's own player records has no uploading device and is attributed to the player's reserved " +
+			"local attribution, `" + local + "`, which no device token can be and no device registers: its `deviceId` is `" +
+			historyDeviceID(local) + "`, the same hash of `" + local + "`, and its `deviceName` is empty.",
+		"The player records such events only where the operator opts in to its local history " +
+			"(`output.player.localHistory`, off by default), and records none in this release, where that opt-in is inactive.",
+		"`historyEventId` is optional: present where an event was recorded with one, and absent on a legacy row, " +
+			"recorded without one, as every event `POST /v1/history/batch` stores is.",
+		"returns its last event's id as `nextCursor`, never `0`, even when no event lies beyond it",
+		"`400 bad_request` on a non-positive `limit` or negative/non-integer `after`; " +
+			"`404 playback_history_not_supported` when the feature is off.",
+	}, []string{
+		"remains the output hardware). `deviceId` is the first 16",
+	})
+	requireSays(t, "the section's opening paragraph", sectionLine(t, lines, "Shared listening state v1 links"), []string{
+		"**Nothing in this section is served yet**",
+		"and no answer carries anything it adds. The optional `historyEventId` of `GET /v1/history`'s events is the " +
+			"ordinary feed's own field (Playback history, above), not a part of this contract served early.",
+	}, nil)
+	requireRows(t, lines, "| `rendererHistory` | the bridge's own player records what it plays as history; it says "+
+		"nothing of sharing, and, reserved with this section, it is not advertised for the player's local history "+
+		"(Playback history, above) |")
 	upload := sectionLine(t, lines, "**Identified history upload.**")
 	requireSays(t, "the identified history upload paragraph", upload, []string{
 		"each a lowercase UUID",
@@ -320,8 +371,12 @@ func TestHistoryAdmissionRules(t *testing.T) {
 	}, nil)
 	tail := sectionLine(t, lines, "A client that has sent an event here")
 	requireSays(t, "the identified history retention and reservation paragraph", tail, []string{
-		"`GET /v1/history`'s events carry the optional `historyEventId` when one is recorded in the store, while `POST /v1/history/identified-batch` stays reserved (404) and local capture stays off.",
+		"`GET /v1/history`'s events carry the optional `historyEventId` when one is recorded in the store, while " +
+			"`POST /v1/history/identified-batch` stays reserved (404) and the bridge's own player records an event only " +
+			"where the operator opts in to its local history (`output.player.localHistory`, off by default), an opt-in " +
+			"inactive in this release.",
 	}, []string{
 		"nothing stores one yet",
+		"local capture stays off",
 	})
 }

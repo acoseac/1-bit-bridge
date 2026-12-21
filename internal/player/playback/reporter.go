@@ -120,9 +120,11 @@ func (s *session) reportStep() bool {
 		}
 		if o.crossed {
 			heard = o
+			evs = s.heardLocked(evs, o, posOf)
 			continue
 		}
 		if o.written == 0 || posOf(o.out).Played <= o.start {
+			evs = s.heardLocked(evs, o, posOf) // its history before the gate (B1041)
 			break
 		}
 		o.crossed, heard = true, o
@@ -136,6 +138,7 @@ func (s *session) reportStep() bool {
 			evs = append(evs, func() { de.Details(id, oid, d) })
 		}
 		evs = append(evs, func() { s.ev.Audible(id, oid) })
+		evs = s.heardLocked(evs, o, posOf)
 		if o.out.native != nil {
 			p := posOf(o.out)
 			frames := o.from + min(max(p.Played-o.start, 0), o.written)

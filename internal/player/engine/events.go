@@ -39,9 +39,20 @@ func (v *events) Details(s SessionID, o OccurrenceID, d Details) {
 	v.e.post(evDetails{s: s, o: o, d: d})
 }
 
-// Released is stamped as the backend calls it, so an acknowledgement past
-// the release's deadline is late whichever reaches the owner first (ackAt).
-func (v *events) Released(s SessionID) { v.e.post(evReleased{s: s, at: v.e.clk.Now()}) }
+// Heard takes a history sample (HistoryEvents), received at its reading of the
+// clock its session's release deadline is on, made under the sender lock
+// (sendAt, onHeard): a callback that enters before the deadline can wait for
+// the lock until after it, and is then received after it.
+func (v *events) Heard(s SessionID, h Heard) {
+	v.e.sendAt(func(at time.Time) any { return evHeard{s: s, h: h, at: at} })
+}
+
+// Released is stamped at its reading under the sender lock (sendAt), so an
+// acknowledgement past the release's deadline is late whichever reaches the
+// owner first (ackAt), and behind a sample read before that deadline.
+func (v *events) Released(s SessionID) {
+	v.e.sendAt(func(at time.Time) any { return evReleased{s: s, at: at} })
+}
 
 // Replan takes a backend's request to hand an occurrence off again
 // (ReplanEvents).
@@ -82,6 +93,11 @@ type (
 		s SessionID
 		o OccurrenceID
 		d Details
+	}
+	evHeard struct {
+		s  SessionID
+		h  Heard
+		at time.Time
 	}
 	evReplan struct {
 		s   SessionID
@@ -197,6 +213,9 @@ func (e *Engine) handle(m any) {
 		if !e.ordinaryRetiring(m.s, NativeEvent{Kind: "details", Occurrence: m.o, Details: m.d}) {
 			e.onDetails(m.s, m.o, m.d)
 		}
+	case evHeard:
+		what = "heard"
+		e.onHeard(m.s, m.h, m.at)
 	case evPosition:
 		what = "position"
 		if e.ordinaryRetiring(m.s, NativeEvent{Kind: "position", Position: m.p}) {

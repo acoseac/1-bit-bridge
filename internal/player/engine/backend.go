@@ -51,6 +51,9 @@ type SessionOptions struct {
 	// and refuses it otherwise before any of it plays with the reason the
 	// policy names; ReasonDSDOff is no backend's here.
 	DSD string
+	// History is whether the engine takes history samples, its Config having
+	// a HistorySink (B1041): unset, the backend measures and sends none.
+	History bool
 }
 
 // StartRequest is what Start begins a session with.
