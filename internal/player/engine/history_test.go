@@ -351,7 +351,8 @@ func TestHistoryOwnership(t *testing.T) {
 // takes it, ahead of whatever closes the history on that deadline.
 func TestHistoryReleaseDeadline(t *testing.T) {
 	// stopping plays a, sampled for secs first where secs is positive, and
-	// asks a Stop whose release is held until the returned gate opens.
+	// asks a Stop whose release is held until the returned gate opens, once
+	// the owner has dispatched it, the release's deadline timers armed.
 	stopping := func(t *testing.T, secs float64) (*harness, *playSink, *fakeSession, Binding, gate, <-chan error) {
 		k := &playSink{}
 		h, _ := histHarness(t, k, 0, nil)
@@ -361,8 +362,10 @@ func TestHistoryReleaseDeadline(t *testing.T) {
 			h.sample(s, s.first.ID, secs, a)
 		}
 		g := holdReleases(h)
+		mark := h.appliedMark()
 		stop := async(func() error { return h.eng.Stop(bg) })
 		h.be.waitFor("the release", func() bool { return h.be.countLocked("release") == 1 })
+		h.waitApplied("stop", mark)
 		return h, k, s, a, g, stop
 	}
 	// stopped lets the release go and shuts the engine down, and requires the
