@@ -130,11 +130,14 @@ func (e *Engine) handle(m any) {
 	case evCurrentOccurrence:
 		what = "current occurrence"
 		// An installation is taken of an occurrence the chain holds, or of
-		// one it no longer holds that this session handed off, with no plan,
-		// after its holder: b, adopted paused as an edit removed its entry,
-		// owes its own deadline (B1233).
-		if s := e.current(m.s); s != nil && (s.index(m.o) >= 0 || m.p == nil && s.base < m.o && uint64(m.o) <= o.nextOcc && m.o > s.holder) {
-			s.hasCurrent, s.currentNative, s.holder = true, m.p != nil, m.o
+		// one it no longer holds that this session handed off after its
+		// holder, with no plan or during the session's pending Resume: b,
+		// adopted paused as an edit removed its entry, owes its own deadline,
+		// and a native b's marks that Resume for the release alone, with no
+		// entry or plan back and the session's class kept, so a PCM a's
+		// budget, retirement and release call stay as they were (B1233).
+		if s := e.current(m.s); s != nil && (s.index(m.o) >= 0 || (m.p == nil || s.transportCall != nil && s.transportCall.kind == callResume) && s.base < m.o && uint64(m.o) <= o.nextOcc && m.o > s.holder) {
+			s.hasCurrent, s.currentNative, s.holder = true, m.p != nil && (s.index(m.o) >= 0 || s.native()), m.o
 			// An installation while a call is pending marks it (B1255).
 			if c := s.transportCall; c != nil {
 				c.installed = true
