@@ -227,7 +227,7 @@ as it was, and no served byte or `ProtocolVersion` changes.
 - `867078cd`: the three refusal cases of `TestHistoryReleaseDeadline` pass the deadline only once it is armed.
   `stopping` waited only for the backend to see the release, which `spawn` starts before the owner arms the
   history's deadline timer. The case's `Skip` could then run first, and the timer, armed at a time already due,
-  fired at once and closed the history before the sample came, so the cases could pass without the cutoff. The
+  would fire at once and close the history before the sample came, so the cases could pass without the cutoff. The
   helper now also waits for the owner's note of the Stop, which the owner records in the dispatch step after
   `releaseSession` armed both timers (the call's context's and the history's deadline); a Stop is never parked.
   `TestHistoryOrder`'s wait for a seek's release has the same gap, but nothing moves the clock inside it, so it is
@@ -245,11 +245,11 @@ returned. The same wait reaches either outcome, and no sleep, poll or timeout de
 requires that a competitor which returned had its message handled, then lets the sample go, waits for the
 competitor's message to be handled and for the competitor to return, and requires the play to have heard 3 s.
 
-Red first at `8770e69b`, `-race -count=20 -v`: the three new cases failed in every run ("the plays heard [1] s,
-want [3] s"), the four cases before them green; all seven green in 20 of 20 at `b12bb202`. The fixture's baseline
-at `8770e69b`, with `onHeard`'s refusal removed and its session lookup kept: the three refusal cases failed in 20
-of 20 ("the plays heard [3] s, want [] s", then "[3] s, want [1] s" twice), so the window was real in the code but
-not reached in those runs.
+Red first at `8770e69b` under `-race`: run alone 20 times, the three new cases failed in every run ("the plays
+heard [1] s, want [3] s"), and in one run of the whole test the four cases before them passed; all seven passed in
+20 of 20 at `b12bb202` and at `867078cd`. The fixture's baseline at `8770e69b`, with `onHeard`'s refusal removed and
+its session lookup kept: the three refusal cases failed in 20 of 20 ("the plays heard [3] s, want [] s", then
+"[3] s, want [1] s" twice), so the window was real in the code but not reached in those runs.
 
 Controls on `867078cd`, each predicted in writing first, run `-race -count=20 -v` on `TestHistoryReleaseDeadline`
 and restored with git. Each failed exactly what was predicted, in every run, and nothing else:
