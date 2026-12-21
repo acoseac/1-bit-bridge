@@ -173,10 +173,14 @@ func (e *Engine) onHeard(id SessionID, smp Heard) {
 }
 
 // histEligible reports whether s may count occurrence oid's first evidence
-// (B1041): a hand-off it holds, of an entry the queue holds, with no edit or
-// replan against it or what it crossed, as onAudible asks of a crossing.
+// (B1041): one whose crossing s accepted, whatever edits followed, or a
+// hand-off it holds, of an entry the queue holds, with no edit or replan
+// against it or what it crossed, as onAudible asks of a crossing.
 func (e *Engine) histEligible(s *session, oid OccurrenceID) bool {
 	i := s.index(oid)
+	if i >= 0 && s.chain[i].stage == stageAudible {
+		return true
+	}
 	if i < 0 || !e.o.q.has(s.chain[i].entry) {
 		return false
 	}

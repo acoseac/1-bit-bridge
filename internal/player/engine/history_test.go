@@ -141,8 +141,9 @@ func onePlay(t *testing.T, k *playSink, what string) Play {
 // segment adds what rose since its last sample, a stale session's sample
 // nothing, and a seek whose session bound another file seals the play and
 // starts another; nothing heard, no binding, an occurrence no session holds
-// or one an edit removed make none, and a successor's crossing seals the
-// play before it.
+// or one an edit removed before its session accepted its crossing make none,
+// while one whose crossing it accepted keeps its play past a Delete, and a
+// successor's crossing seals the play before it.
 func TestHistoryOwnership(t *testing.T) {
 	t.Run("one play across samples, a pause, its release and the resume", func(t *testing.T) {
 		k := &playSink{}
@@ -250,14 +251,59 @@ func TestHistoryOwnership(t *testing.T) {
 		h.sample(s, x, 0, a)
 		h.sample(s, x, 1, Binding{File: a.File})
 		b := s.successor(x)
+		g := holdReleases(h)
 		h.must("delete b", h.eng.Delete(bg, ids[1]))
 		h.sample(s, b.ID, 1, bf)
 		h.sample(s, x+100, 1, a)
+		g.open()
 		h.must("stop", h.eng.Stop(bg))
 		h.sample(s, x, 3, a)
 		h.shutdown()
 		if ps := k.plays(); len(ps) != 0 {
 			t.Errorf("nothing heard, no binding, a removed successor, an unknown occurrence and a late sample made plays: %+v", ps)
+		}
+	})
+	t.Run("an Audible its session accepted keeps its play past a Delete", func(t *testing.T) {
+		k := &playSink{}
+		h, _ := histHarness(t, k, 0, nil)
+		a := histFile(t, t.TempDir(), "Album/a.flac", "a")
+		ids, s := h.playing(0, "a")
+		g := holdReleases(h)
+		h.must("delete a", h.eng.Delete(bg, ids[0]))
+		h.sample(s, s.first.ID, 1, a)
+		g.open()
+		h.shutdown()
+		if ps := k.plays(); len(ps) != 1 || secsOf(ps[0]) != 1 {
+			t.Fatalf("a Delete after the Audible lost its play: the sink has %+v, want one play of 1 s", ps)
+		}
+	})
+	t.Run("a successor deleted too late to cut, its Audible refused, makes no play", func(t *testing.T) {
+		k := &playSink{}
+		h, _ := histHarness(t, k, 0, nil)
+		bf := histFile(t, t.TempDir(), "Album/b.flac", "b")
+		ids, s := h.playing(0, "a", "b", "c")
+		h.be.script(func() {
+			h.be.onCut = func(context.Context, *fakeSession, OccurrenceID) (bool, error) { return false, nil }
+		})
+		b := s.successor(s.first.ID)
+		mark := h.appliedMark()
+		s.submitted(b.ID)
+		h.waitApplied("handled submitted", mark)
+		g := holdReleases(h)
+		mark = h.appliedMark()
+		h.must("delete b", h.eng.Delete(bg, ids[1]))
+		h.waitApplied("handled call cut", mark)
+		mark = h.appliedMark()
+		s.audible(b.ID)
+		h.waitApplied("handled audible", mark)
+		if sn := h.snap(); sn.LastStop().Reason != ReasonRemovedAudible {
+			t.Fatalf("the engine took b's Audible: last stop %+v, want %s", sn.LastStop(), ReasonRemovedAudible)
+		}
+		h.sample(s, b.ID, 1, bf)
+		g.open()
+		h.shutdown()
+		if ps := k.plays(); len(ps) != 0 {
+			t.Errorf("a successor whose Audible the engine refused made plays: %+v", ps)
 		}
 	})
 	t.Run("a successor's crossing seals the play before it", func(t *testing.T) {
