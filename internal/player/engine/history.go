@@ -79,14 +79,18 @@ const (
 	historyBackoff = 100 * time.Millisecond
 )
 
-// history is the engine's local history (B1041): plays and closed are the
-// owner's, the sink the worker's; ids, made ahead, and finals pass between.
+// history is the engine's local history (B1041): plays, held, waits and closed
+// are the owner's, the sink the worker's; ids, made ahead, and finals pass
+// between. held is the sealed plays, in order, that wait for the open play
+// waits, which a seek carried, to seal first.
 type history struct {
 	sink    HistorySink
 	clk     clock
 	ids     chan string
 	finals  chan Play
 	plays   map[OccurrenceID]*play
+	held    []Play
+	waits   OccurrenceID
 	closed  bool
 	stopped atomic.Bool  // a refusal stopped capture
 	refused atomic.Int64 // plays not captured
@@ -219,16 +223,37 @@ func (e *Engine) closeHistory(s *session) {
 	}
 }
 
-// seal ends occ's play (B1041): a positive one goes to the worker once, its
-// place keeping room for it; a refused one writes nothing.
+// seal ends occ's play (B1041), the one operation every path that ends a play
+// takes: a positive one goes to the worker once, its place keeping room for
+// it, in order, so one sealed while an earlier play a seek carries is open is
+// held, with those sealed after it, until that play seals, and then follows
+// it; a refused one writes nothing.
 func (hs *history) seal(occ OccurrenceID) {
 	if hs == nil || hs.plays[occ] == nil {
 		return
 	}
 	p := hs.plays[occ]
 	delete(hs.plays, occ)
-	if !p.none && !hs.closed {
-		hs.finals <- p.Play
+	switch {
+	case p.none:
+	case occ == hs.waits:
+		hs.held = append([]Play{p.Play}, hs.held...)
+	default:
+		hs.held = append(hs.held, p.Play)
+	}
+	if occ == hs.waits || hs.waits == 0 {
+		hs.waits = 0
+		for o, c := range hs.plays {
+			if c.seg == 0 && o < occ && o > hs.waits && len(hs.held) > 0 {
+				hs.waits = o
+			}
+		}
+	}
+	if hs.waits == 0 && !hs.closed {
+		for _, h := range hs.held {
+			hs.finals <- h
+		}
+		hs.held = nil
 	}
 }
 

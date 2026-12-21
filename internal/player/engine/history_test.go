@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -399,6 +400,94 @@ func TestHistoryReleaseDeadline(t *testing.T) {
 		h.clk.Skip(time.Second)
 		h.waitApplied("handled heard", mark)
 		stopped(t, h, k, g, stop, "a sample received before the deadline and taken after it", 3)
+	})
+}
+
+// TestHistoryOrder pins the order the sink receives plays in (B1041): a play
+// sealed while an earlier play a seek carries is open is held behind it,
+// within the plays' bound, and follows it to the worker as it seals, by
+// whichever path: its session's release, heard again or not, a binding that
+// differs, a successor's crossing or the seek dropped.
+func TestHistoryOrder(t *testing.T) {
+	type rig struct {
+		h    *harness
+		k    *playSink
+		hc   *fakeClock
+		done chan struct{}
+		dir  string
+		a    Binding
+		x    OccurrenceID // a's occurrence, the seek's target
+	}
+	// seeking plays a then b with room for capacity plays, a heard 10 s, and
+	// seeks in a, paused or playing, the release held until b is first
+	// measured, 0.5 s, at its teardown; it returns once the seek answers.
+	seeking := func(t *testing.T, capacity int, paused bool) rig {
+		done := make(chan struct{}, 8)
+		r := rig{k: &playSink{}, done: done, dir: t.TempDir()}
+		r.h, r.hc = histHarness(t, r.k, capacity, func() { done <- struct{}{} })
+		h := r.h
+		r.a = histFile(t, r.dir, "Album/a.flac", "a")
+		_, s1 := h.heardAt(0, pcmMinute, 0, "a", "b")
+		r.x = s1.first.ID
+		h.sample(s1, r.x, 10, r.a)
+		b := s1.successor(r.x)
+		if paused {
+			h.must("pause", h.eng.Pause(bg))
+		}
+		g := holdReleases(h)
+		seek := async(func() error { return h.eng.SeekAbsolute(bg, 30) })
+		h.be.waitFor("the seek's release", func() bool { return h.be.countLocked("release") == 1 })
+		h.sample(s1, b.ID, 0.5, histFile(t, r.dir, "Album/b.flac", "b"))
+		g.open()
+		h.must("seek", h.result("seek", seek))
+		return r
+	}
+	// wrote waits until the worker is done with n more plays, then requires
+	// the sink to have received want, each play's path and time, in order.
+	wrote := func(t *testing.T, r rig, n int, what string, want ...string) {
+		t.Helper()
+		r.h.histWait(r.hc, r.done, n)
+		var got []string
+		for _, p := range r.k.plays() {
+			got = append(got, fmt.Sprintf("%s %gs", p.Binding.Path, secsOf(p)))
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s: the sink received %v, want %v", what, got, want)
+		}
+	}
+	for _, again := range []float64{2, 0} {
+		t.Run(fmt.Sprintf("its session's release, a heard %g s more", again), func(t *testing.T) {
+			r := seeking(t, 2, false)
+			if s2 := r.h.be.nth(2); again > 0 {
+				r.h.sample(s2, r.x, again, r.a)
+			}
+			r.h.must("stop", r.h.eng.Stop(bg))
+			r.h.shutdown()
+			wrote(t, r, 2, "b first measured at the teardown of a's seek", fmt.Sprintf("Album/a.flac %gs", 10+again), "Album/b.flac 0.5s")
+		})
+	}
+	t.Run("a binding that differs", func(t *testing.T) {
+		r := seeking(t, 3, false) // a and b hold two places as the replacement's play opens
+		r.h.sample(r.h.be.nth(2), r.x, 1, histFile(t, r.dir, "Album/a.flac", "a, replaced"))
+		wrote(t, r, 2, "a sealed as its replacement was heard", "Album/a.flac 10s", "Album/b.flac 0.5s")
+		r.h.must("stop", r.h.eng.Stop(bg))
+		r.h.shutdown()
+		wrote(t, r, 1, "the replacement's own play after", "Album/a.flac 10s", "Album/b.flac 0.5s", "Album/a.flac 1s")
+	})
+	t.Run("a successor's crossing", func(t *testing.T) {
+		r := seeking(t, 2, false)
+		s2 := r.h.be.nth(2)
+		mark := r.h.appliedMark()
+		s2.audible(r.x)
+		r.h.waitApplied("handled audible", mark)
+		r.h.sample(s2, r.x, 2, r.a)
+		r.h.cross(s2, r.x)
+		wrote(t, r, 2, "a sealed at its successor's crossing", "Album/a.flac 12s", "Album/b.flac 0.5s")
+	})
+	t.Run("the seek dropped", func(t *testing.T) {
+		r := seeking(t, 2, true)
+		r.h.must("stop", r.h.eng.Stop(bg))
+		wrote(t, r, 2, "a sealed as the stop dropped its seek", "Album/a.flac 10s", "Album/b.flac 0.5s")
 	})
 }
 
