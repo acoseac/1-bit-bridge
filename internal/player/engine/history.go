@@ -270,8 +270,8 @@ func (hs *history) sealCarried(occ OccurrenceID) {
 
 // work writes each final in turn (B1041), the same one again after an error or
 // a panic, past a jittered backoff doubling to a minute; a refusal retires it and
-// stops capture, its context's end abandons the rest; each done refills an ID,
-// but once that end has closed admission for good, when none is made.
+// stops capture, its context's end abandons the rest; each done refills an ID
+// until that end, which comes only once admission has closed for good.
 func (hs *history) work(e *Engine) {
 	defer close(hs.done)
 	var wrote, retried, refused, abandoned int
