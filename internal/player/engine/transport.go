@@ -109,6 +109,10 @@ type session struct {
 	// for none; holder the occurrence CurrentOccurrence named last, whose
 	// sink's release an earlier occurrence's never stands for (B1234).
 	relSource, holder OccurrenceID
+	// base is the count of occurrences handed off as the session started:
+	// while it is current, each after base, up to the count now, is one it
+	// handed off (B1233).
+	base OccurrenceID
 	// released is the session's StartRequest.Released, closed in the step
 	// that releases the session (releaseSession) and then nil.
 	released chan struct{}
@@ -629,7 +633,7 @@ func (e *Engine) startSession(target uint32) {
 	at := o.at
 	o.at = nil
 	o.nextSess++
-	s := &session{id: SessionID(o.nextSess), phase: sessStarting, released: make(chan struct{})}
+	s := &session{id: SessionID(o.nextSess), phase: sessStarting, released: make(chan struct{}), base: OccurrenceID(o.nextOcc)}
 	for i := range o.waiters {
 		if w := &o.waiters[i]; w.play && w.sess == 0 {
 			w.sess, w.carried = s.id, false
