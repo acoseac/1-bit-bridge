@@ -134,6 +134,12 @@ type session struct {
 	// (engine.PauseOrigin), which its release names (B782).
 	relDue      time.Time
 	pauseOrigin uint64
+	// relRevoked is the current native sink a deletion revoked unwritten
+	// (dropLocked) while the pause's release was unsent, relSeq and relOrigin
+	// that pause: the release it holds is the pause's own (B1233).
+	relRevoked *output
+	relSeq     int
+	relOrigin  uint64
 
 	firstIn   chan struct{} // closed once the first frames are in the sink, or the producer gave up
 	firstSent bool
@@ -1312,6 +1318,9 @@ func (s *session) dropLocked(o *occ) {
 			x.out.native.Revoke()
 			x.out.drained = true
 			s.endUndecidedLocked(x.out) // a Play waiting on its decision goes on (B1233)
+			if x.out == s.cur && s.paused && !s.relSent {
+				s.relRevoked, s.relSeq, s.relOrigin = x.out, s.pauseSeq, s.pauseOrigin
+			}
 		}
 		if x.cancel != nil {
 			x.cancel()
@@ -1496,7 +1505,7 @@ func (s *session) pausedLocked(noDevice bool) error {
 	s.paused = true
 	s.pausedFlag.Store(true)
 	s.pauseSeq++
-	s.relSent, s.relFired = false, false
+	s.relSent, s.relFired, s.relRevoked = false, false, nil
 	delay := s.opts.PauseRelease
 	if s.currentNative {
 		delay = 30 * time.Second
@@ -1568,7 +1577,7 @@ func (s *session) unpausedLocked() error {
 	}
 	s.paused = false
 	s.pausedFlag.Store(false)
-	s.relSent, s.relFired, s.pauseOrigin = false, false, 0
+	s.relSent, s.relFired, s.pauseOrigin, s.relRevoked = false, false, 0, nil
 	return nil
 }
 
@@ -2006,7 +2015,7 @@ empty:
 func (s *session) release(ctx context.Context) error {
 	s.mu.Lock()
 	first := !s.releasing
-	s.releasing = true
+	s.releasing, s.relRevoked = true, nil
 	if first {
 		for _, o := range s.outs {
 			if o.native != nil {

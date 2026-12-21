@@ -5507,6 +5507,314 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 	}
 }
 
+// TestNativeIntegrationPausedRevoked: a pause taken while a's native successor
+// b opens adopts b, a Play's Resume waiting at its look with no sink to resume;
+// a Delete of b's entry before b submitted anything revokes b's sink and drains
+// it while it is current. Once the producer has let b go and b's cleanup ended
+// clean, the pause's release is b's own, reported once, naming the Pause and b,
+// so a Resume refused busy leaves the device released and b's deadline fences
+// nothing; a failed cleanup reports none, a newer holder's deadline outlives
+// it, a sink not revoked reports its own as before, and a deletion before b's
+// decision keeps the detach's timed release (B1233).
+func TestNativeIntegrationPausedRevoked(t *testing.T) {
+	native := func(p PlayerPolicy) bool {
+		return slices.ContainsFunc(p.Tuples, func(n engine.NativePlan) bool {
+			return n.Tuple.BitRate == dsdstate.DSD64 && n.Tuple.Transport == "" && n.Tuple.Format == string(format.DSDU32BE) && n.Prefill > 0
+		})
+	}
+	nat := b782Opts{mode: dsdstate.ModeAuto, max: dsdstate.DSD64, alts: b782Alts(true, 44100, 88200, 176400), formats: []uint32{2, 32, 10, 52}, refs: []string{"p", "a", "p"}, manual: true}
+	// paused is a case's start: a heard, the Pause taken with no device held
+	// while b's open is held at its note, the kernel held, and with resume a
+	// Play whose Resume waits at its look.
+	type paused struct {
+		r        *b782Rig
+		s        *session
+		sid      engine.SessionID
+		b, heard engine.OccurrenceID
+		origin   uint64
+		played   <-chan error
+	}
+	pause := func(t *testing.T, resume bool) paused {
+		t.Helper()
+		r := newB782RigWith(t, nat)
+		t.Cleanup(r.k.Free)
+		r.start(native)
+		x := paused{r: r, s: r.session(), sid: engine.SessionID(r.sess.Load()), b: engine.OccurrenceID(r.old.Load())}
+		x.s.mu.Lock()
+		x.heard = x.s.chain[0].id
+		x.s.mu.Unlock()
+		r.gOpened.Load().arm()
+		r.k.Free()
+		r.await("b's open, held at its note", func() bool { return r.has("held:opened") })
+		if err := r.eng.Pause(r.ctx); err != nil {
+			t.Fatal(err)
+		}
+		r.k.Hold()
+		x.origin = r.pauseOrigin()
+		if resume {
+			r.gLook.Load().arm()
+			x.played = r.play()
+			r.await("the Resume, held at its look", func() bool { return r.has("held:looked") })
+		}
+		return x
+	}
+	// install lets b's open go: b adopted into the pause, decided and installed,
+	// its producer held at its first write, the engine past its installation,
+	// whose one deadline it answers.
+	install := func(t *testing.T, x paused) *b782EngineArm {
+		t.Helper()
+		r := x.r
+		r.gWrite.Load().arm()
+		r.gOpened.Load().open()
+		r.await("b's producer, held at its first write", func() bool { return r.has("held:write") })
+		r.await("b's installation forwarded", func() bool { return r.has(fmt.Sprintf("current:%d:true", x.b)) })
+		x.s.mu.Lock()
+		cur, held, relSent, closing := x.s.cur, x.s.paused, x.s.relSent, x.s.closing
+		ok := cur != nil && cur.occurrence == x.b && cur.native != nil && !cur.drained && !cur.undecided
+		x.s.mu.Unlock()
+		if !ok || !held || relSent || closing != 0 {
+			t.Fatalf("b adopted: b current, native and decided %v, paused %v, release sent %v, %d claims; want b, paused, none sent, none: %v", ok, held, relSent, closing, r.records())
+		}
+		r.step()
+		r.barrier(x.heard)
+		arms := r.clock.live(30*time.Second + engine.ReleaseTimeout)
+		if len(arms) != 1 {
+			t.Fatalf("b installed: %d live deadlines at 30 s and the release's budget; want b's own", len(arms))
+		}
+		return arms[0]
+	}
+	// revoke deletes b's entry: the engine's Prepare after a names c, the third
+	// entry, and the backend drops b unwritten, its sink revoked and drained
+	// while current. It answers c and b's output.
+	revoke := func(t *testing.T, x paused) (engine.OccurrenceID, *output) {
+		t.Helper()
+		r, pos := x.r, len(x.r.records())
+		if err := r.eng.Delete(r.ctx, r.ids[1]); err != nil {
+			t.Fatal(err)
+		}
+		var c engine.OccurrenceID
+		r.await("c's Prepare answered", func() bool {
+			for _, rec := range r.records()[pos:] {
+				var entry uint32
+				var id uint64
+				if n, _ := fmt.Sscanf(rec, "prepare:%d:%d", &entry, &id); n == 2 && entry == r.ids[2] {
+					c = engine.OccurrenceID(id)
+				}
+			}
+			return c != 0 && r.has(fmt.Sprintf("returned:%d:<nil>", c))
+		})
+		x.s.mu.Lock()
+		o, out := x.s.find(x.b), (*output)(nil)
+		ok := o != nil && o.dropped && o.written == 0 && o.out != nil && o.out.drained && o.out.submitted == 0 && x.s.cur == o.out
+		if o != nil {
+			out = o.out
+		}
+		x.s.mu.Unlock()
+		if !ok {
+			t.Fatalf("b's entry deleted: b dropped, unwritten, its sink drained, given nothing and current %v; want all: %v", ok, r.records())
+		}
+		return c, out
+	}
+	// between waits for quiescence and requires the producer past b: b's sink
+	// closed, none current, c between transports, nothing claimed.
+	between := func(t *testing.T, x paused, c engine.OccurrenceID, bout *output) {
+		t.Helper()
+		synctest.Wait()
+		x.s.mu.Lock()
+		cur, bt, closing, closed := x.s.cur, x.s.between, x.s.closing, bout.closed
+		x.s.mu.Unlock()
+		if cur != nil || bt == nil || bt.id != c || closing != 0 || !closed {
+			t.Fatalf("past b: a sink current %v, c between %v, %d claims, b's sink closed %v; want none, c, none, closed: %v", cur != nil, bt != nil && bt.id == c, closing, closed, x.r.records())
+		}
+	}
+	// refusedBusy lets the Resume go on with the device busy: its open of c is
+	// refused, the Play answers engine.ErrDeviceBusy and the engine stays
+	// paused; then the bubble is quiescent.
+	refusedBusy := func(t *testing.T, x paused) {
+		t.Helper()
+		x.r.k.Busy(true)
+		x.r.gLook.Load().open()
+		err := x.r.answer("the Play", x.played)
+		if st := x.r.eng.Snapshot().State(); !errors.Is(err, engine.ErrDeviceBusy) || st != engine.Paused {
+			t.Fatalf("the Resume, the device busy: %v, %v; want engine.ErrDeviceBusy, %v", err, st, engine.Paused)
+		}
+		synctest.Wait()
+	}
+	// one is whether r's releases are want alone.
+	one := func(r *b782Rig, want b782Release) bool {
+		got := r.releases()
+		return len(got) == 1 && got[0] == want
+	}
+	// b's cleanup ended clean and the producer let b go: the release is b's,
+	// so b's deadline fences nothing once the Resume is refused busy.
+	t.Run("revoked_release_reported", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			x := pause(t, true)
+			r := x.r
+			arm := install(t, x)
+			c, bout := revoke(t, x)
+			r.gWrite.Load().open()
+			between(t, x, c, bout)
+			refusedBusy(t, x)
+			if want := (b782Release{s: x.sid, origin: x.origin, source: x.b}); !one(r, want) {
+				t.Errorf("b revoked, the Resume refused busy: releases %+v; want %+v alone", r.releases(), want)
+			}
+			arm.f()
+			r.barrier(x.heard)
+			r.k.Busy(false)
+			if err := r.answer("the Play", r.play()); err != nil {
+				t.Errorf("a Play past b's deadline: %v (%q); want it admitted", err, engine.ReasonOf(err))
+			}
+		})
+	})
+	// Not while b's close is parked, nor at its close note with b current:
+	// once, after the cleanup.
+	t.Run("release_after_cleanup", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			x := pause(t, true)
+			r := x.r
+			install(t, x)
+			parked, unpark := r.k.ParkNextClose()
+			r.parked = append(r.parked, unpark)
+			c, bout := revoke(t, x)
+			r.waitFor("b's node's close, parked", parked)
+			r.gClosed.Load().arm()
+			r.gWrite.Load().open()
+			look := func() (*output, bool) { x.s.mu.Lock(); defer x.s.mu.Unlock(); return x.s.cur, bout.closed }
+			if synctest.Wait(); func() bool { cur, closed := look(); return cur != bout || !closed }() {
+				t.Fatalf("b's close parked: b's sink current and closing; want both: %v", r.records())
+			}
+			r.step()
+			whileParked := len(r.releases())
+			unpark()
+			r.await("b's close note, held", func() bool { return r.has("held:closed") })
+			if cur, _ := look(); cur != bout {
+				t.Fatalf("at b's close note: b's sink no longer current; want it current: %v", r.records())
+			}
+			r.step()
+			atNote := len(r.releases())
+			r.gClosed.Load().open()
+			between(t, x, c, bout)
+			refusedBusy(t, x)
+			if whileParked != 0 {
+				t.Errorf("b's close parked: %d releases; want none", whileParked)
+			}
+			if atNote != 0 {
+				t.Errorf("at b's close note, b current: %d releases; want none", atNote)
+			}
+			if want := (b782Release{s: x.sid, origin: x.origin, source: x.b}); !one(r, want) {
+				t.Errorf("past b's cleanup: releases %+v; want %+v alone", r.releases(), want)
+			}
+		})
+	})
+	// b's close fails: the cleanup is unconfirmed, a fault, and no release is
+	// reported for b, the reporter held from before the Delete to its end.
+	t.Run("failed_cleanup_unreported", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			x := pause(t, true)
+			r := x.r
+			install(t, x)
+			r.gReport.Load().arm()
+			if synctest.Wait(); !r.has("held:report") {
+				r.ticks <- time.Time{}
+			}
+			r.await("the reporter, held before its step", func() bool { return r.has("held:report") })
+			failed := errors.New("b1233: the revoked node's close failed")
+			r.k.FailNextClose(failed)
+			c, bout := revoke(t, x)
+			r.gWrite.Load().open()
+			synctest.Wait()
+			x.s.mu.Lock()
+			cur, bt, closed, fault, cleanup := x.s.cur, x.s.between, bout.closed, x.s.fault, x.s.releaseErr
+			x.s.mu.Unlock()
+			if cur != nil || bt == nil || bt.id != c || !closed || fault == nil || !errors.Is(cleanup, engine.ErrReleaseUnconfirmed) || !errors.Is(cleanup, failed) {
+				t.Fatalf("past b's failed close: a sink current %v, c between %v, b's sink closed %v, the fault %+v, the cleanup %v; want none, c, closed, a fault, the close's error unconfirmed: %v", cur != nil, bt != nil && bt.id == c, closed, fault, cleanup, r.records())
+			}
+			r.gTickStop.Load().arm()
+			r.gReport.Load().open()
+			r.await("the reporter's end", func() bool { return r.has("held:tickstop") })
+			if rels := r.releases(); len(rels) != 0 {
+				t.Errorf("b's cleanup failed: releases %+v; want none", rels)
+			}
+		})
+	})
+	// b's release, held before the engine hears it, arrives once c is
+	// installed by a Resume whose answer is held: c's deadline stands.
+	t.Run("newer_holder_kept", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			x := pause(t, true)
+			r := x.r
+			install(t, x)
+			c, bout := revoke(t, x)
+			r.gRelSrc.Load().arm()
+			r.gWrite.Load().open()
+			between(t, x, c, bout)
+			if !r.has("held:relsrc") {
+				t.Fatalf("past b, c between: no release naming b held before the engine (releases %+v): %v", r.releases(), r.records())
+			}
+			r.gResumeRet.Load().arm()
+			r.gLook.Load().open()
+			r.await("the Resume's answer, held", func() bool { return r.has("held:resumeret") })
+			r.await("c's installation forwarded", func() bool { return r.has(fmt.Sprintf("current:%d:false", c)) })
+			r.barrier(x.heard)
+			arms := r.clock.live(time.Minute + engine.ReleaseTimeout)
+			if len(arms) != 1 {
+				t.Fatalf("c installed: %d live deadlines at a minute and the release's budget; want c's own", len(arms))
+			}
+			r.gRelSrc.Load().open()
+			r.await("b's release handed on", func() bool { return len(r.releases()) > 0 })
+			r.barrier(x.heard)
+			sn, live := r.eng.Snapshot(), r.clock.live(time.Minute+engine.ReleaseTimeout)
+			if len(live) != 1 || live[0] != arms[0] || sn.State() != engine.Paused || sn.DeviceReleased() {
+				t.Errorf("b's release past c's installation: %d live deadlines (c's %v), %v, released %v; want c's alone, %v, not released", len(live), len(live) == 1 && live[0] == arms[0], sn.State(), sn.DeviceReleased(), engine.Paused)
+			}
+			if want := (b782Release{s: x.sid, origin: x.origin, source: x.b}); !one(r, want) {
+				t.Errorf("past c's installation: releases %+v; want %+v alone", r.releases(), want)
+			}
+		})
+	})
+	// A paused current sink not revoked releases at its pause's due, reported
+	// once by the sink's own case.
+	t.Run("not_revoked_unchanged", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			x := pause(t, false)
+			r := x.r
+			install(t, x)
+			r.k.Grant(31 * time.Second)
+			r.k.Await(t, "b's node released at its pause's due", func(v alsapcm.KernelView) bool { return !v.Open })
+			r.step()
+			r.step()
+			if want := (b782Release{s: x.sid, origin: x.origin, source: x.b}); !one(r, want) {
+				t.Errorf("b's own release: releases %+v; want %+v alone", r.releases(), want)
+			}
+		})
+	})
+	// Deleted before its decision, b is detached: the detach's timed release,
+	// naming no sink, is the one reported.
+	t.Run("undecided_deletion_unchanged", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			x := pause(t, false)
+			r := x.r
+			r.gDeciding.Load().arm()
+			r.gOpened.Load().open()
+			r.await("b's decision, held", func() bool { return r.has("held:deciding") })
+			c, bout := revoke(t, x)
+			r.gDeciding.Load().open()
+			between(t, x, c, bout)
+			arms := r.timers.at(time.Minute)
+			if len(arms) != 2 || !r.timers.stopped(arms[0]) || r.timers.stopped(arms[1]) {
+				t.Fatalf("b detached: %d pause release arms of a minute; want the Pause's, stopped at the adoption, and the detach's, live: %v", len(arms), r.records())
+			}
+			r.timers.fire(arms[1])
+			synctest.Wait()
+			r.step()
+			if want := (b782Release{s: x.sid, origin: x.origin}); !one(r, want) {
+				t.Errorf("b detached, its release due: releases %+v; want %+v alone", r.releases(), want)
+			}
+		})
+	})
+}
+
 // b782Rig is the rig of TestNativeIntegrationPreparedDSDActivationAcrossPublication:
 // every observation recorded by name in order, and a gate at each step the
 // test holds, armed by the test and held once: the old successor's activation
@@ -5537,8 +5845,9 @@ type b782Rig struct {
 	gResumeRet atomic.Pointer[b782Gate]
 	// gRelEv holds a sink's release the reporter selected, at its note, before
 	// anything of it is forwarded; gRelNo a release no sink made, as it reaches
-	// the engine's events; gLook a Resume once it has found no sink to resume.
-	gRelEv, gRelNo, gLook atomic.Pointer[b782Gate]
+	// the engine's events, and gRelSrc one that names the occurrence whose sink
+	// released (B1233); gLook a Resume once it has found no sink to resume.
+	gRelEv, gRelNo, gRelSrc, gLook atomic.Pointer[b782Gate]
 	// gWaiting holds the producer once it has published the old successor as
 	// the one it waits to open; gInst the old successor's installation; gCheck
 	// a native node's check after open (checkHold); gClassify the
@@ -5573,6 +5882,9 @@ type b782Rig struct {
 	mu     sync.Mutex
 	log    []string
 	tick   chan struct{}
+	// rels is each release of the device the engine's events were handed, kept
+	// apart from log, which the cases compare (B1233).
+	rels []b782Release
 
 	// now is the backend's time past fixtureT0 (DSDPolicy.Now), which the test
 	// moves; marks counts the barriers' position markers, calls the SinkCalls.
@@ -6411,6 +6723,32 @@ func (r *b782Rig) records() []string {
 	return slices.Clone(r.log)
 }
 
+// b782Release is a release of the device the engine's events were handed:
+// its session, the Pause it names and the occurrence whose sink released (0
+// for none), or, legacy, a DeviceReleased, which names neither (B1233).
+type b782Release struct {
+	s      engine.SessionID
+	origin uint64
+	source engine.OccurrenceID
+	legacy bool
+}
+
+// rel records x among the releases, apart from the log, and wakes the awaits.
+func (r *b782Rig) rel(x b782Release) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.rels = append(r.rels, x)
+	close(r.tick)
+	r.tick = make(chan struct{})
+}
+
+// releases is the releases recorded, in order.
+func (r *b782Rig) releases() []b782Release {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.rels)
+}
+
 // count is how many records are s, or begin with s where it ends in ':'.
 func (r *b782Rig) count(s string) (n int) {
 	for _, x := range r.records() {
@@ -6448,7 +6786,7 @@ func (r *b782Rig) await(what string, cond func() bool) {
 
 func (r *b782Rig) gates() []*atomic.Pointer[b782Gate] {
 	return []*atomic.Pointer[b782Gate]{&r.gAct, &r.gPub, &r.gUnj, &r.gStep, &r.gPrep, &r.gRel, &r.gFault,
-		&r.gOpened, &r.gClosed, &r.gSinkRet, &r.gAnswer, &r.gPauseRet, &r.gDrained, &r.gRelEv, &r.gRelNo, &r.gLook,
+		&r.gOpened, &r.gClosed, &r.gSinkRet, &r.gAnswer, &r.gPauseRet, &r.gDrained, &r.gRelEv, &r.gRelNo, &r.gRelSrc, &r.gLook,
 		&r.gResumeRet, &r.gAnswered, &r.gDeciding, &r.gWrite, &r.gReport,
 		&r.gWaiting, &r.gInst, &r.gCheck, &r.gClassify, &r.gRelAppend, &r.gPos, &r.gTickStop}
 }
@@ -6595,18 +6933,24 @@ func (v b782Events) CurrentOccurrence(s engine.SessionID, o engine.OccurrenceID,
 }
 
 // DeviceReleased is held at its gate for a release no sink made, then
-// recorded, naming no Pause, once the engine has been handed it.
+// recorded, naming no Pause, once the engine has been handed it, as a legacy
+// release among the rig's releases too (B1233).
 func (v b782Events) DeviceReleased(s engine.SessionID) {
 	v.r.hold(&v.r.gRelNo, "relno")
 	v.Events.DeviceReleased(s)
+	v.r.rel(b782Release{s: s, legacy: true})
 	v.r.add(fmt.Sprintf("devreleased:%d:0", s))
 }
 
 // DeviceReleasedFrom is DeviceReleased naming the Pause it releases, passed
-// on where the engine takes it and as DeviceReleased where it does not.
+// on where the engine takes it and as DeviceReleased where it does not, held
+// at gRelNo or, naming a source, at gRelSrc, and recorded whole among the
+// rig's releases once handed on (B1233).
 func (v b782Events) DeviceReleasedFrom(s engine.SessionID, origin uint64, source engine.OccurrenceID) {
 	if source == 0 {
 		v.r.hold(&v.r.gRelNo, "relno")
+	} else {
+		v.r.hold(&v.r.gRelSrc, "relsrc")
 	}
 	if re, ok := v.Events.(interface {
 		DeviceReleasedFrom(engine.SessionID, uint64, engine.OccurrenceID)
@@ -6615,6 +6959,7 @@ func (v b782Events) DeviceReleasedFrom(s engine.SessionID, origin uint64, source
 	} else {
 		v.Events.DeviceReleased(s)
 	}
+	v.r.rel(b782Release{s: s, origin: origin, source: source})
 	v.r.hold(&v.r.gRelAppend, "relappend")
 	v.r.add(fmt.Sprintf("devreleased:%d:%d", s, origin))
 }
