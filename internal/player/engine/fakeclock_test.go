@@ -15,6 +15,8 @@ type fakeClock struct {
 	seq    int
 	timers []*fakeTimer
 	armed  chan struct{}
+	// caught, when set, is handed the next reading of Now, once (catchNow).
+	caught func(time.Time)
 }
 
 // fakeTimer is one AfterFunc on a fakeClock.
@@ -34,8 +36,22 @@ func newFakeClock() *fakeClock {
 
 func (c *fakeClock) Now() time.Time {
 	c.mu.Lock()
+	now, caught := c.now, c.caught
+	c.caught = nil
+	c.mu.Unlock()
+	if caught != nil {
+		caught(now)
+	}
+	return now
+}
+
+// catchNow hands f the next reading of Now, taken and consumed under c.mu, on
+// the reader's goroutine once c.mu is let go, so f may hold its reader there
+// while Advance goes on.
+func (c *fakeClock) catchNow(f func(time.Time)) {
+	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.now
+	c.caught = f
 }
 
 func (c *fakeClock) AfterFunc(d time.Duration, f func()) timer {

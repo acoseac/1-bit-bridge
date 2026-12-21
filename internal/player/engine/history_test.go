@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -343,11 +344,11 @@ func TestHistoryOwnership(t *testing.T) {
 	})
 }
 
-// TestHistoryReleaseDeadline pins when a sample is taken (B1041): as the
-// backend's callback enters the engine, on the clock the release's deadline
-// is on, so a sample received at or after its session's release deadline
-// opens and extends no play, and one received before it counts however late
-// the owner takes it.
+// TestHistoryReleaseDeadline pins when a sample is taken (B1041): at its
+// reading of the clock the release's deadline is on, under the sender lock,
+// so a sample received at or after its session's release deadline opens and
+// extends no play, and one received before it counts however late the owner
+// takes it, ahead of whatever closes the history on that deadline.
 func TestHistoryReleaseDeadline(t *testing.T) {
 	// stopping plays a, sampled for secs first where secs is positive, and
 	// asks a Stop whose release is held until the returned gate opens.
@@ -408,6 +409,70 @@ func TestHistoryReleaseDeadline(t *testing.T) {
 		h.waitApplied("handled heard", mark)
 		stopped(t, h, k, g, stop, "a sample received before the deadline and taken after it", 3)
 	})
+	// A sample read before the deadline, its send held right after the reading
+	// (catchNow, armed once every other goroutine of the bubble is blocked, so
+	// the reading it catches is the sample's), keeps what closes the history on
+	// the deadline behind it: once every other goroutine is blocked again, that
+	// message has been handled, or its sender waits for the sender lock.
+	for _, c := range []struct {
+		name, note  string
+		unconfirmed bool // its Release answers ErrReleaseUnconfirmed as its context ends
+		compete     func(h *harness, s *fakeSession)
+	}{
+		{"the deadline's timer", "handled release deadline", false, func(h *harness, _ *fakeSession) { h.clk.Advance(ReleaseTimeout) }},
+		{"a Release unconfirmed at its context's end", "handled call release", true, func(h *harness, _ *fakeSession) { h.clk.Advance(ReleaseTimeout) }},
+		{"a late Events.Released", "handled released", false, func(h *harness, s *fakeSession) {
+			h.clk.Skip(ReleaseTimeout) // the deadline's timer is late
+			s.ev.Released(s.id)
+		}},
+	} {
+		t.Run("read before the deadline and held, it counts ahead of "+c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				k := &playSink{}
+				h, _ := histHarness(t, k, 0, nil)
+				a := histFile(t, t.TempDir(), "Album/a.flac", "a")
+				_, s := h.playing(0, "a")
+				h.sample(s, s.first.ID, 1, a)
+				g := holdReleases(h)
+				if c.unconfirmed {
+					h.be.script(func() {
+						h.be.onRelease = func(ctx context.Context, _ *fakeSession) error {
+							<-ctx.Done()
+							return errors.Join(ErrReleaseUnconfirmed, ctx.Err())
+						}
+					})
+				}
+				mark := h.appliedMark()
+				stop := async(func() error { return h.eng.Stop(bg) })
+				h.waitApplied("stop", mark) // the release asked, both its timers armed
+				synctest.Wait()
+				caught, resume := make(chan struct{}), newGate()
+				letGoAtEnd(t, resume)
+				h.clk.catchNow(func(time.Time) { close(caught); <-resume })
+				go s.ev.(HistoryEvents).Heard(s.id, Heard{Occurrence: s.first.ID, Frames: 3 * 44100, RateHz: 44100,
+					Measured: histT0.Add(3 * time.Second), Binding: a})
+				<-caught
+				mark = h.appliedMark()
+				competed := make(chan struct{})
+				go func() { defer close(competed); c.compete(h, s) }()
+				synctest.Wait()
+				h.appliedMu.Lock()
+				handled := slices.Contains(h.appliedOps[mark:], c.note)
+				h.appliedMu.Unlock()
+				select {
+				case <-competed:
+					if !handled {
+						t.Fatalf("%s returned with its message neither handled nor waiting", c.name)
+					}
+				default: // its sender waits for the sender lock
+				}
+				resume.open()
+				h.waitApplied(c.note, mark)
+				waitClosed(t, c.name+" to return", competed)
+				stopped(t, h, k, g, stop, "a sample read before the deadline and held behind "+c.name, 3)
+			})
+		})
+	}
 }
 
 // TestHistoryOrder pins the order the sink receives plays in (B1041): a play

@@ -127,9 +127,11 @@ func newHistory(cfg Config, clk clock) *history {
 	return hs
 }
 
-// onHeard takes a history sample (B1041), received at at. One received at or
-// past its session's release deadline is refused before anything else; the
-// owner may take one received before it later, and it counts. A play's own
+// onHeard takes a history sample (B1041), received at at, its reading of the
+// clock under the sender lock (Heard). One received at or past its session's
+// release deadline is refused before anything else; what closes a history on
+// that deadline is sent under the same lock, so the owner takes one received
+// before it first, however late, and it counts. A play's own
 // session alone adds to it, what its samples rose by, and another session's
 // sample nothing, but the first of the session a seek's target starts: it
 // continues the play on the same file at the same rate, or seals it and is

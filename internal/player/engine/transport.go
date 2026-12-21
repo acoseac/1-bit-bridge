@@ -771,7 +771,9 @@ func (e *Engine) releaseSession(s *session, then Intent, why StopInfo) {
 		return callResult{err: e.be.Release(ctx, s.id)}
 	})
 	s.releaseCall = rc
-	s.releaseTimer = e.clk.At(rc.deadline, func() { e.post(msgReleaseDeadline{s: s}) })
+	s.releaseTimer = e.clk.At(rc.deadline, func() {
+		e.sendAt(func(time.Time) any { return msgReleaseDeadline{s: s} })
+	})
 }
 
 // releaseDeadline is s's release past ReleaseTimeout: unconfirmed, the
@@ -1236,8 +1238,11 @@ func (e *Engine) call(kind callKind, s *session, timeout time.Duration, fn func(
 	o.calls[c.id] = c
 	e.spawn(func() any {
 		r := e.callBackend(kind, ctx, fn)
-		r.at = e.clk.Now()
-		return msgCallDone{c: c, r: r}
+		done := func(at time.Time) any { r.at = at; return msgCallDone{c: c, r: r} }
+		if kind == callRelease { // its answer can close the history on the deadline
+			return stamped(done)
+		}
+		return done(e.clk.Now())
 	})
 	return c
 }

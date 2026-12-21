@@ -196,6 +196,9 @@ type Engine struct {
 	cmds chan *command
 	msgs chan any
 	done chan struct{}
+	// sends is the sender lock (sendAt): a channel of one, not a mutex, so a
+	// sender waiting for it is blocked as testing/synctest counts it.
+	sends chan struct{}
 	// doneOnce closes done: once Run's shutdown ends, or as the owner leaves
 	// by a panic (abandon).
 	doneOnce sync.Once
@@ -340,6 +343,7 @@ func New(cfg Config) (*Engine, error) {
 		cmds:    make(chan *command),
 		msgs:    make(chan any, 256),
 		done:    make(chan struct{}),
+		sends:   make(chan struct{}, 1),
 		changed: make(chan struct{}),
 	}
 	if b, ok := cfg.Backend.(ReservationBackend); ok && b.OwnsOccurrenceReservations() {
@@ -1129,6 +1133,22 @@ func (e *Engine) post(m any) {
 	}
 }
 
+// sendAt posts what m makes of a clock reading, the reading and the post both
+// under the sender lock, which a history sample (Heard) takes and so does each
+// sender of a message that can close a session's history on its release
+// deadline: the deadline's timer, the Release's answer (stamped) and
+// Events.Released. A sample read before the deadline is then ahead of what the
+// deadline posts, and one that takes the lock after it reads the deadline or
+// later. The owner never takes it, and post's wait ends with Run.
+func (e *Engine) sendAt(m func(at time.Time) any) {
+	e.sends <- struct{}{}
+	defer func() { <-e.sends }()
+	e.post(m(e.clk.Now()))
+}
+
+// stamped is a goroutine's last message that spawn sends at its reading.
+type stamped func(at time.Time) any
+
 // panicMessage is the line a panic the engine recovers is logged with.
 const panicMessage = "player: a panic was recovered in the engine; what panicked fails as it would on an error"
 
@@ -1153,7 +1173,8 @@ func (e *Engine) logPanic(where string, r any) {
 // goroutine counted until it returned, after its message, was still counted
 // when Run returned (B526). Each f recovers its own work's panic as that
 // work's failure: a backend call's (callBackend), a reservation write's
-// (reserve), the queue file writer's (writer.run, writer.attempt).
+// (reserve), the queue file writer's (writer.run, writer.attempt). A stamped
+// last message is sent at its reading (sendAt).
 func (e *Engine) spawn(f func() any) {
 	e.wg.Add(1)
 	e.live.Add(1)
@@ -1161,7 +1182,11 @@ func (e *Engine) spawn(f func() any) {
 		defer e.wg.Done()
 		last := f()
 		e.live.Add(-1)
-		e.post(last)
+		if m, ok := last.(stamped); ok {
+			e.sendAt(m)
+		} else {
+			e.post(last)
+		}
 		if e.sm.exiting != nil {
 			e.sm.exiting()
 		}
