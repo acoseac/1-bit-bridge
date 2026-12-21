@@ -120,19 +120,25 @@ func newHistory(cfg Config, clk clock) *history {
 	return hs
 }
 
-// onHeard takes a history sample (B1041). A play's own session alone adds to
-// it, what its samples rose by, and another session's sample nothing, but the
-// first of the session a seek's target starts: it continues the play on the
-// same file at the same rate, or seals it and is taken for a new one. A new
-// play needs positive frames on a trusted path of an occurrence its session,
-// unclosed, may count (histEligible), and a place, taken with its ID: with
-// none, or capture stopped, it is refused and admits nothing later.
-func (e *Engine) onHeard(id SessionID, smp Heard) {
+// onHeard takes a history sample (B1041), received at at. One received at or
+// past its session's release deadline is refused before anything else; the
+// owner may take one received before it later, and it counts. A play's own
+// session alone adds to it, what its samples rose by, and another session's
+// sample nothing, but the first of the session a seek's target starts: it
+// continues the play on the same file at the same rate, or seals it and is
+// taken for a new one. A new play needs positive frames on a trusted path of
+// an occurrence its session, unclosed, may count (histEligible), and a place,
+// taken with its ID: with none, or capture stopped, it is refused and admits
+// nothing later.
+func (e *Engine) onHeard(id SessionID, smp Heard, at time.Time) {
 	hs := e.hist
 	if hs == nil {
 		return
 	}
 	s := e.o.sessions[id]
+	if s != nil && s.releaseCall != nil && !at.Before(s.releaseCall.deadline) {
+		return
+	}
 	p := hs.plays[smp.Occurrence]
 	if p != nil && p.seg != id {
 		if p.seg != 0 || s == nil || s.histClosed {

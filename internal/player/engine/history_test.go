@@ -335,6 +335,73 @@ func TestHistoryOwnership(t *testing.T) {
 	})
 }
 
+// TestHistoryReleaseDeadline pins when a sample is taken (B1041): as the
+// backend's callback enters the engine, on the clock the release's deadline
+// is on, so a sample received at or after its session's release deadline
+// opens and extends no play, and one received before it counts however late
+// the owner takes it.
+func TestHistoryReleaseDeadline(t *testing.T) {
+	// stopping plays a, sampled for secs first where secs is positive, and
+	// asks a Stop whose release is held until the returned gate opens.
+	stopping := func(t *testing.T, secs float64) (*harness, *playSink, *fakeSession, Binding, gate, <-chan error) {
+		k := &playSink{}
+		h, _ := histHarness(t, k, 0, nil)
+		a := histFile(t, t.TempDir(), "Album/a.flac", "a")
+		_, s := h.playing(0, "a")
+		if secs > 0 {
+			h.sample(s, s.first.ID, secs, a)
+		}
+		g := holdReleases(h)
+		stop := async(func() error { return h.eng.Stop(bg) })
+		h.be.waitFor("the release", func() bool { return h.be.countLocked("release") == 1 })
+		return h, k, s, a, g, stop
+	}
+	// stopped lets the release go and shuts the engine down, and requires the
+	// plays written to have heard want seconds each, in order.
+	stopped := func(t *testing.T, h *harness, k *playSink, g gate, stop <-chan error, what string, want ...float64) {
+		t.Helper()
+		g.open()
+		_ = h.result("stop", stop)
+		h.shutdown()
+		var got []float64
+		for _, p := range k.plays() {
+			got = append(got, secsOf(p))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: the plays heard %v s, want %v s", what, got, want)
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		before float64       // what a sample counted before the release
+		skip   time.Duration // from the release to the sample's receipt
+		want   []float64
+	}{
+		{"after the deadline, it opens no play", 0, ReleaseTimeout + time.Second, nil},
+		{"after the deadline, it extends no play", 1, ReleaseTimeout + time.Second, []float64{1}},
+		{"at the deadline, it extends no play", 1, ReleaseTimeout, []float64{1}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, k, s, a, g, stop := stopping(t, c.before)
+			h.clk.Skip(c.skip)
+			h.sample(s, s.first.ID, 3, a)
+			stopped(t, h, k, g, stop, "a sample received at or after the release's deadline", c.want...)
+		})
+	}
+	t.Run("received before the deadline and taken after it, it counts", func(t *testing.T) {
+		h, k, s, a, g, stop := stopping(t, 1)
+		h.holdNote("handled position")
+		s.position(s.first.ID, 0) // the owner is held at its note, before the sample
+		h.clk.Skip(ReleaseTimeout - time.Millisecond)
+		mark := h.appliedMark()
+		s.ev.(HistoryEvents).Heard(s.id, Heard{Occurrence: s.first.ID, Frames: 3 * 44100, RateHz: 44100,
+			Measured: histT0.Add(3 * time.Second), Binding: a})
+		h.clk.Skip(time.Second)
+		h.waitApplied("handled heard", mark)
+		stopped(t, h, k, g, stop, "a sample received before the deadline and taken after it", 3)
+	})
+}
+
 // histWait waits until the history's worker has been done with n finals
 // since the count began, firing the history clock's timers (a retry's
 // backoff) while it waits.

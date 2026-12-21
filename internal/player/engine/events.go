@@ -39,8 +39,9 @@ func (v *events) Details(s SessionID, o OccurrenceID, d Details) {
 	v.e.post(evDetails{s: s, o: o, d: d})
 }
 
-// Heard takes a history sample (HistoryEvents).
-func (v *events) Heard(s SessionID, h Heard) { v.e.post(evHeard{s: s, h: h}) }
+// Heard takes a history sample (HistoryEvents), stamped as the backend calls
+// it on the clock its session's release deadline is on (onHeard).
+func (v *events) Heard(s SessionID, h Heard) { v.e.post(evHeard{s: s, h: h, at: v.e.clk.Now()}) }
 
 // Released is stamped as the backend calls it, so an acknowledgement past
 // the release's deadline is late whichever reaches the owner first (ackAt).
@@ -87,8 +88,9 @@ type (
 		d Details
 	}
 	evHeard struct {
-		s SessionID
-		h Heard
+		s  SessionID
+		h  Heard
+		at time.Time
 	}
 	evReplan struct {
 		s   SessionID
@@ -200,7 +202,7 @@ func (e *Engine) handle(m any) {
 		}
 	case evHeard:
 		what = "heard"
-		e.onHeard(m.s, m.h)
+		e.onHeard(m.s, m.h, m.at)
 	case evPosition:
 		what = "position"
 		if e.ordinaryRetiring(m.s, NativeEvent{Kind: "position", Position: m.p}) {
