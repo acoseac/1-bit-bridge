@@ -272,6 +272,8 @@ func TestPausedNativeInstallationDeleted(t *testing.T) {
 					if f, _ := h.snap().ReleaseUnconfirmed(); f != fence || h.snap().Generation() != gen {
 						t.Fatalf("a's stopped expiry behind b's fence: unconfirmed %+v, generation %v then %v; want %+v, as it was", f, gen, h.snap().Generation(), fence)
 					}
+					// The playback stack now sends this release for b's revoked sink
+					// once its teardown ends clean (TestNativeIntegrationPausedRevoked).
 					release(b)
 					if sn, f := look("b's release past its deadline"); !sn.DeviceReleased() || f != (ReleaseInfo{}) {
 						t.Fatalf("b's release past its deadline: released %v, unconfirmed %+v; want released, unfenced", sn.DeviceReleased(), f)
