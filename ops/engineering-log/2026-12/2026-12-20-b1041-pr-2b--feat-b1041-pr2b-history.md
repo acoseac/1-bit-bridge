@@ -8,10 +8,13 @@ binding a library open hands the player, the backend's samples of what each occu
 engine's plays, sealed once and written in order by one worker to a sink the engine is given. Production capture
 stays inactive, an explicit `true` included: nothing reads the opt-in, and serve gives its engine no history sink
 (`engine.Config.History` is nil), so no play is opened and no worker starts. The writer stays reserved pending
-B1457: no production file references `InsertIdentifiedHistoryBatch`, and its inactivity sweep
-(`TestDurableHistoryWriterIsUnreachableInProduction`) is unchanged. The schema stays v64, `ProtocolVersion` stays
-`1`, no capability key is advertised and no route is registered. Every behaviour below is shown through test
-implementations of the sink and the engine's seams; none is production evidence of capture.
+B1457: outside `internal/manifest`, `InsertIdentifiedHistoryBatch` has one production call, at
+`internal/api/history_identified.go` line 227, through the `identifiedHistoryStore` interface inside the
+unexported `handleIdentifiedHistoryBatch`, which no production code calls, no route serves and capture never
+reaches; that chain is the one its inactivity sweep (`TestDurableHistoryWriterIsUnreachableInProduction`)
+permits, and the sweep is unchanged. The schema stays v64, `ProtocolVersion` stays `1`, no capability key is
+advertised and no route is registered. Every behaviour below is shown through test implementations of the sink and
+the engine's seams; none is production evidence of capture.
 
 ### What each commit does
 
@@ -36,9 +39,11 @@ implementations of the sink and the engine's seams; none is production evidence 
   `Played` past the occurrence's start, capped at what it gave the sink but while its Write is under way, where
   `Played` alone bounds it (the fault rule of B903). The reporter takes them in the walk that reports the
   boundaries, from the step's one measurement of each sink, copies them and sends them after the unlock in play
-  order: an occurrence's last before its successor's Audible, the fault, Finished and the release's
-  acknowledgement. The teardown sends each PCM or converted occurrence's last from one measurement of each sink
-  after its cleanup. `TestHistoryCrossings` pins it.
+  order, an occurrence's before its successor's Audible and the release's acknowledgement. The teardown sends each
+  PCM or converted occurrence's last from one measurement of each sink after its cleanup, once the reporter has
+  ended, so it can be an occurrence's first positive sample, with no Audible, and come after its session's fault;
+  and a first Write the sink holds can give a positive sample before its occurrence's Audible.
+  `TestHistoryCrossings` pins it.
 - `b372e85d`, the plays: a play opens at an occurrence's first positive sample on a bound path, from a session not
   closed that may count it (`histEligible`, the crossing's checks), and takes one of 64 places, each an event ID made
   ahead of time. A play's own session alone adds to it, by what its samples rose. A seek carries it: the
@@ -118,3 +123,81 @@ statewire packages green; `go vet` green for every package that imports the chan
 at `908d764f` then failed `TestOutputPlaysEventWrapperForwardsEveryEngineCapability`, whose source half found
 `playEvents` neither forwarding nor exempting `engine.HistoryEvents`; the last commit forwards it, and the full gate
 ran on that head and is in the PR's description.
+
+### Round 2
+
+Three fixes to the history's order on its dormant path, and seven smaller corrections. Capture stays inactive:
+nothing reads the opt-in, serve gives its engine no sink, `InsertIdentifiedHistoryBatch`'s reservation is as it
+was, and no served byte or `ProtocolVersion` changes.
+
+- `c6c1fabb`: an occurrence whose crossing its session accepted keeps its play past a Delete. The backend sends an
+  Audible and its occurrence's first sample as two callbacks, and a Delete the owner admitted between them made
+  `histEligible` refuse the play of an occurrence its own session had heard, so the choice above, that an entry
+  removed after it was heard keeps its play, held only for a play already open. `histEligible` now takes an
+  occurrence at `stageAudible` in that session, whatever edits followed, and nothing else: a successor deleted too
+  late to cut, its Audible refused (`ReasonRemovedAudible`), still makes no play. Both deletion cases of
+  `TestHistoryOwnership` hold the release's acknowledgement (`holdReleases`) through the sample, so the session is
+  still there to count it.
+- `786233c1`: a sample received at or past its session's release deadline is refused. The deadline only posts a
+  message, so until the owner took it a late sample still opened and extended plays. `events.Heard` stamps each
+  sample on the clock the deadline is on as the backend's callback enters the engine, and `onHeard` refuses one
+  stamped at or past the deadline before it touches a play, the carried play's continuation included. The owner's
+  time is not the test: a sample received before the deadline that waits in the mailbox past it still counts.
+  `TestHistoryReleaseDeadline` pins both halves, the second by holding the owner at its note with the sample
+  queued behind it.
+- `61f883ae`: a play sealed while an earlier play a seek carries is open is held, with those sealed after it,
+  until that play seals, and then follows it to the worker. At a seek's teardown the target's play stays open for
+  the session that starts at the target, while a successor first measured at that teardown was sealed and queued
+  at once, so the sink received it before the play heard before it. `seal`, the one operation every path that ends
+  a play takes, now orders them, whichever path seals the carried play: its session's release, heard again or not,
+  a binding that differs, a successor's crossing, or the seek dropped. A held play keeps the place it took at its
+  first evidence, so the bound does not grow, and a play opened with every place taken is refused for good, as
+  before. `TestHistoryOrder` pins each path with two places; the binding that differs has three, since a and b
+  still hold two as the replacement's play opens, which two places would refuse or admit by whether the worker had
+  refilled an ID yet.
+- `93f790a5`: the backend samples only while the engine keeps a history. `heardLocked` measured each sink before it
+  asked whether anything takes the sample; each session now starts with `SessionOptions.History` set while the
+  engine's `Config` has a sink, and with it unset the backend neither measures nor calls back, from the first step
+  through the release's teardown (`TestHistorySignal`; and `TestHistoryCrossings`' case with the history off, which
+  now keeps the bindings production keeps, turns sampling off by the signal alone and counts, both ways, the
+  samples and each sink's measurements: 0, 1 and 1 off, 3, 2 and 2 on). `HistoryEvents`' doc now says what the
+  backend sends, as the samples' bullet above does. The worker makes no event ID once the drain's end has closed
+  admission; the abandonment case joins the held write and the worker before it counts the attempts and the IDs
+  left (62 of 64: neither ended play refilled one); and the replaced-file fixture reads a file's identity through
+  an open handle, as the library's open does, never by its path, which on Windows names whatever file stands at
+  that path when it is compared.
+- `f3b54bc8` corrects the worker's comment, which read as if its context's end closed admission: the drain and an
+  owner panic both close admission first, and the worker refills an ID until its context ends.
+- `b4f6cef5` moves the ALAC edit list's long form from `.claude/rules/player.md` to its History file, its line
+  keeping its title and its Don't sentence: the file had 67 bytes of its budget left, and the local history's line
+  grows by 51. `verify_moves.py` against the commit before it passes, the one block moved.
+- The documents' commit corrects two sentences of this entry, on the samples' order and on what calls
+  `InsertIdentifiedHistoryBatch`, and states these rules: the line in `.claude/rules/player.md` adds a sample
+  received at or past its release deadline to what is not counted, and its long form the rest.
+
+The first three fixes' tests ran red first, `-count=1 -v`, on the head before each fix: `TestHistoryOwnership`
+in its new Delete case alone ("a Delete after the Audible lost its play: the sink has [], want one play of 1 s"),
+the too-late successor green; `TestHistoryReleaseDeadline` in its three cases received at or past the deadline
+("the plays heard [3] s, want [] s", then "[3] s, want [1] s" twice), the case received before it green; and
+`TestHistoryOrder` in all five ("the sink received [Album/b.flac 0.5s Album/a.flac 12s], want [Album/a.flac 12s
+Album/b.flac 0.5s]"). The fourth commit's tests were written with its code, and controls 5 to 7 show them red.
+
+Seven controls on `93f790a5`, each a single change predicted in writing first, run with the history tests of its
+package under `-race`, restored with git and run again green; each failed exactly the case predicted and nothing
+else among them:
+
+1. `histEligible` without the accepted crossing's exception: the Delete case ("a Delete after the Audible lost its
+   play").
+2. `onHeard` without the deadline's refusal: the three cases at or past the deadline, the one before it green.
+3. `seal` holding nothing (its search for a play to wait for made `false && …`): all five `TestHistoryOrder`
+   cases, the sink receiving b before a.
+4. The deadline judged at the owner's time, `e.clk.Now()` in place of the receipt's stamp: only the case received
+   before the deadline and taken after it ("the plays heard [1] s, want [3] s").
+5. `heardLocked` without `SessionOptions.History`'s check: only the off case ("history false: 3 samples, and the
+   sinks measured 2 and 2 times; want [0 1 1]").
+6. The Start without `History`: only `TestHistorySignal` ("with a sink true, the session's History is false").
+7. The worker making an ID after its context ended: only the abandonment case ("64 event IDs made ahead after both
+   plays ended past the drain, want 62").
+
+Before the documents' commit the history tests of both packages ran green under `-race`; the gate on the head that
+carries this section is in the PR's description.
