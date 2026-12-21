@@ -201,3 +201,66 @@ else among them:
 
 Before the documents' commit the history tests of both packages ran green under `-race`; the gate on the head that
 carries this section is in the PR's description.
+
+### Round 3
+
+Two fixes, to when a history sample is received and to the fixture of the deadline's refusal cases. Capture stays
+inactive: nothing reads the opt-in, serve gives its engine no sink, `InsertIdentifiedHistoryBatch`'s reservation is
+as it was, and no served byte or `ProtocolVersion` changes.
+
+- `b12bb202`: a sample read before its release deadline counts ahead of whatever closes the history on that
+  deadline. `786233c1` stamped a sample as the backend's callback entered the engine and posted it in a second
+  step, so a sample read before the deadline could reach the owner behind the deadline's timer, a Release
+  unconfirmed at its context's end or a late `Events.Released`. Each of those closes the history (`releaseDeadline`,
+  directly or through `ackAt`), and the sample then found its play sealed and counted nothing. A sample is now
+  received at its reading of the clock, made under an engine-wide sender lock that `Heard` holds from that reading
+  through its post, and each sender of a message that can close a history at or past its deadline holds the same
+  lock across its reading and its post: the deadline's timer, the Release call's answer and `Events.Released`. A
+  callback that enters `Heard` before the deadline can wait for the lock until after it, and is then received after
+  it and refused. `Heard`'s, `onHeard`'s and the test's docs say so. The lock is a channel of one rather than a
+  mutex, so a sender waiting for it is durably blocked as `testing/synctest` counts it. It covers a reading and a
+  post alone, the owner never takes it, and `post` still ends its wait when Run ends. Among the calls only a
+  Release's answer takes it, since no other call's answer closes a history: `spawn` sends that answer at its
+  reading (`stamped`) once the goroutine no longer counts, as B526 requires of every last message.
+  `closeHistory`'s other callers need no lock: `acked`, an acknowledgement before the deadline, comes through the
+  Release's answer or `Events.Released`, both under it already, and `finish` is the shutdown's end, on the owner.
+- `867078cd`: the three refusal cases of `TestHistoryReleaseDeadline` pass the deadline only once it is armed.
+  `stopping` waited only for the backend to see the release, which `spawn` starts before the owner arms the
+  history's deadline timer. The case's `Skip` could then run first, and the timer, armed at a time already due,
+  fired at once and closed the history before the sample came, so the cases could pass without the cutoff. The
+  helper now also waits for the owner's note of the Stop, which the owner records in the dispatch step after
+  `releaseSession` armed both timers (the call's context's and the history's deadline); a Stop is never parked.
+  `TestHistoryOrder`'s wait for a seek's release has the same gap, but nothing moves the clock inside it, so it is
+  unchanged.
+
+The receipt's three new cases in `TestHistoryReleaseDeadline`, one per sender, each run in a `testing/synctest`
+bubble. After the Stop's note and `synctest.Wait`, a one-shot hook in the fake clock (`catchNow`), taken and
+consumed under the clock's mutex and run once that mutex is let go, holds `Heard` right after its reading: the only
+reader of that clock left running. The competitor then runs on a goroutine of its own (the deadline's timer
+through `Advance`, a Release answering `ErrReleaseUnconfirmed` as its context ends, or a late `Events.Released`
+after `Skip`), and a second `synctest.Wait` returns once every other goroutine of the bubble is durably blocked.
+Without the lock nothing blocks the competitor's post, so by then the owner has handled it and the competitor has
+returned. With the lock, the competitor waits on the lock's channel, its message unhandled and its goroutine not
+returned. The same wait reaches either outcome, and no sleep, poll or timeout decides between them. The case
+requires that a competitor which returned had its message handled, then lets the sample go, waits for the
+competitor's message to be handled and for the competitor to return, and requires the play to have heard 3 s.
+
+Red first at `8770e69b`, `-race -count=20 -v`: the three new cases failed in every run ("the plays heard [1] s,
+want [3] s"), the four cases before them green; all seven green in 20 of 20 at `b12bb202`. The fixture's baseline
+at `8770e69b`, with `onHeard`'s refusal removed and its session lookup kept: the three refusal cases failed in 20
+of 20 ("the plays heard [3] s, want [] s", then "[3] s, want [1] s" twice), so the window was real in the code but
+not reached in those runs.
+
+Controls on `867078cd`, each predicted in writing first, run `-race -count=20 -v` on `TestHistoryReleaseDeadline`
+and restored with git. Each failed exactly what was predicted, in every run, and nothing else:
+
+1. No sender lock (`sendAt` reading and posting without it): the three new cases ("[1] s, want [3] s").
+2. The lock in `Heard` and the deadline's timer alone, with the Release's answer and `Events.Released` reading and
+   posting without it: the Release's case and `Events.Released`'s, the timer's green. With only the Release's
+   answer outside the lock, the Release's case alone failed; with only `Events.Released` outside it, its case
+   alone.
+3. `onHeard` without the deadline's refusal: the three refusal cases ("[3] s, want [] s", then "[3] s, want [1] s"
+   twice), the four others green.
+
+The two commits add 53 lines of production Go and remove 14, and add 91 lines of tests and remove 7. The gate on
+the head that carries this section is in the PR's description.
