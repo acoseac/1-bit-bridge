@@ -31,6 +31,11 @@ var ErrReleaseUnconfirmed = errors.New("native release unconfirmed")
 // ErrActivationFenced identifies an activation stopped by the sink's own fence.
 var ErrActivationFenced = errors.New("native activation fenced")
 
+// ErrPrefillPaused identifies a first activation whose prefill a Pause cut: the
+// same run stands paused, the rest of its prefill owed, unless a release has
+// begun since, which the caller must rule out before it keeps the sink (B1265).
+var ErrPrefillPaused = errors.New("native prefill paused")
+
 // ErrPanicked is in every error a panic the native sink recovered answers.
 var ErrPanicked = errors.New("a panic was recovered")
 
@@ -135,6 +140,7 @@ type DSDSink struct {
 	scratch           []byte
 	dopScratch        []byte
 	dopPhase          byte
+	prefill           int // writer-owned: the run's prefill frames the kernel has yet to take (B1265)
 }
 type nativeSeams struct {
 	open func(Endpoint, Config) (*Device, error)
@@ -365,6 +371,7 @@ func (s *DSDSink) interrupt() {
 // Activate rechecks admission before the first write, including silence. gen
 // must increase for a new activation after pause/release; a revoked sink cannot
 // be reactivated. A pause racing the admission check wins before the first write.
+// One that cuts the prefill past it keeps the run: ErrPrefillPaused (B1265).
 func (s *DSDSink) Activate(ctx context.Context, gen uint64) error {
 	if e := ctx.Err(); e != nil {
 		return s.abandoned("native activation", e, nil, s.revokeFound())

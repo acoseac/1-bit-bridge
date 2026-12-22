@@ -12,6 +12,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/player/decode"
 	"github.com/acoseac/1-bit-bridge/internal/player/engine"
 	"github.com/acoseac/1-bit-bridge/internal/player/format"
+	"github.com/acoseac/1-bit-bridge/internal/player/policy"
 )
 
 // noNativeAdmission refuses before locating or opening hardware: the
@@ -160,7 +161,7 @@ func (n *nativeStream) activate(ctx context.Context) error {
 	}
 	n.step("activate")
 	err := n.DSDSink.Activate(ctx, 1)
-	if err == nil {
+	if err == nil || errors.Is(err, alsapcm.ErrPrefillPaused) {
 		n.activated = true
 	}
 	return err
@@ -376,11 +377,51 @@ func (s *session) activateOutput(ctx context.Context, o *occ, out *output) error
 	}
 	err := out.activate(ctx)
 	s.b.nativeActivate(o.id, "answered")
+	if errors.Is(err, alsapcm.ErrPrefillPaused) {
+		if err = s.keepCutPrefill(o, out); err != nil {
+			out.native.Revoke()
+		}
+	}
 	if err == nil {
 		s.b.rememberEdge(out.transport, o.plan, o.permission)
 		s.installed(o, out, true)
 	}
 	return err
+}
+
+// keepCutPrefill decides, once the answer is read, a first activation whose
+// prefill a Pause cut (B1265): nil installs out, held by that pause or resumed
+// past it by a Play since, whatever the session's own pause says yet. One hold
+// reads what the answer can have outlived: o's ownership, the session's release
+// and its DSD's revocation, a failed cleanup or a fault, the sink's end, and the
+// set published now, by checkDSDActivation's rule without its reading of the
+// box, which a stream already resumed would wait out.
+func (s *session) keepCutPrefill(o *occ, out *output) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	refused, cur := s.resumeRefusedLocked(), s.b.dsd.Load()
+	gone, live := o.dropped || o.stale, !s.releasedLocked() && !s.nativeRevoked
+	switch p := out.position(); {
+	case gone && live && !o.leading:
+		return errReplanned
+	case gone || !live || out.drained || out.closed || s.cur != out || p.State == alsapcm.SinkStopped:
+		return errors.New("native activation fenced")
+	case refused != nil:
+		return refused
+	case p.State == alsapcm.SinkEnded:
+		return p.Err
+	case out.dsdAdmitted() == nil || o.admitted == cur:
+		return nil
+	}
+	v := policy.Reconcile(cur.set, s.occurrenceFactsLocked(o))
+	switch {
+	case v.Action == policy.Keep:
+		o.admitted = cur
+		return nil
+	case s.awaitsReplanLocked(o, cur, v):
+		return errUnjudged
+	}
+	return errors.New("the effective DSD set no longer plays this occurrence's plan")
 }
 func (s *session) writeNativeChunk(o *occ) bool {
 	planes, err := o.nativeFirst, o.firstErr

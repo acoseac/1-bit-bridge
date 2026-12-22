@@ -132,8 +132,8 @@ func (r *cutRig) cut(t *testing.T) {
 		t.Fatalf("the Pause: %v", e)
 	}
 	if r.entered = nil; r.resumes == 0 {
-		if e := receive(t, r.answer, "the first activation's answer"); ReasonOf(e) != ReasonCancelled || errors.Is(e, ErrActivationFenced) {
-			t.Fatalf("the activation a Pause cut answered %v; want its write's cancellation, unfenced", e)
+		if e := receive(t, r.answer, "the first activation's answer"); !errors.Is(e, ErrPrefillPaused) || !errors.Is(e, context.Canceled) || ReasonOf(e) != ReasonCancelled || errors.Is(e, ErrActivationFenced) {
+			t.Fatalf("the activation a Pause cut answered %v; want ErrPrefillPaused over its write's cancellation, unfenced", e)
 		}
 	}
 	nativeWait(t, r.DSDSink, "the pause applied", func() bool { return r.pauseApplied })
@@ -170,12 +170,8 @@ func (r *cutRig) resume(t *testing.T, registered func()) (answer <-chan error, w
 func (r *cutRig) finish(t *testing.T, resumed <-chan error, silence int, before ...[]byte) {
 	t.Helper()
 	r.k.free()
-	e := receive(t, resumed, "the Resume's answer")
-	r.mu.Lock()
-	gen, paused := r.generation, r.paused
-	r.mu.Unlock()
-	if e != nil || gen != 1+r.resumes || paused {
-		t.Fatalf("the Resume answered %v: generation %d, paused %v; want nil, %d, playing", e, gen, paused, 1+r.resumes)
+	if e := receive(t, resumed, "the Resume's answer"); e != nil || r.generation != 1+r.resumes || r.paused {
+		t.Fatalf("the Resume answered %v: generation %d, paused %v; want nil, %d, playing", e, r.generation, r.paused, 1+r.resumes)
 	}
 	if e := r.Finish(context.Background()); e != nil {
 		t.Fatalf("the Finish: %v", e)
@@ -291,6 +287,9 @@ func TestAPausedFirstPrefillIsReleasedWithItsBalance(t *testing.T) {
 			}
 			r.k.grant(time.Millisecond)
 			nativeWait(t, r.DSDSink, "the release at 30 s", func() bool { return r.released })
+			if r.prefill != 0 {
+				t.Fatalf("the node released with %d frames of its prefill still owed", r.prefill)
+			}
 			resumed, _ := r.resume(t, nil)
 			r.finish(t, resumed, r.whole, r.run(3, false))
 		})
@@ -299,8 +298,8 @@ func TestAPausedFirstPrefillIsReleasedWithItsBalance(t *testing.T) {
 				r := newCutRig(t, dop, time.Millisecond, 3, PauseKernel)
 				r.cut(t)
 				r.k.free()
-				if e := r.Release(context.Background(), mode); e != nil {
-					t.Fatalf("the release: %v", e)
+				if e := r.Release(context.Background(), mode); e != nil || r.prefill != 0 {
+					t.Fatalf("the release: %v, %d frames of the prefill still owed", e, r.prefill)
 				}
 				sameDoP(t, "the released node's bytes", given(r.k), r.run(3, false))
 				r.k.checkClosedEach(t)
@@ -328,11 +327,8 @@ func TestATrackChangeDuringALongPrefillsRest(t *testing.T) {
 		go func() { released <- r.Release(context.Background(), Immediate) }()
 		nativeWait(t, r.DSDSink, "the escalation", func() bool { return r.mode == Immediate })
 		r.k.advanceNow(2*time.Second - time.Nanosecond)
-		r.mu.Lock()
-		deadline := r.releaseDeadline
-		r.mu.Unlock()
-		if w := r.Position().Written; w != 0 || held%2 != 1 || !deadline.Equal(cutoff.Add(2*time.Second)) || len(released) != 0 {
-			t.Fatalf("a track change %d frames into the prefill: %d bits of content written, its deadline %v past the cutoff, %d answers before it; want an odd prefix, 0, 2 s, 0", held, w, deadline.Sub(cutoff), len(released))
+		if w := r.Position().Written; w != 0 || held%2 != 1 || r.prefill != r.whole-held || !r.releaseDeadline.Equal(cutoff.Add(2*time.Second)) || len(released) != 0 {
+			t.Fatalf("a track change %d frames into a prefill of %d: %d still owed, %d bits of content written, its deadline %v past the cutoff, %d answers before it; want an odd prefix, the rest owed, 0, 2 s, 0", held, r.whole, r.prefill, w, r.releaseDeadline.Sub(cutoff), len(released))
 		}
 		r.k.advanceNow(time.Nanosecond)
 		for range 2 {
@@ -349,6 +345,18 @@ func TestATrackChangeDuringALongPrefillsRest(t *testing.T) {
 	})
 }
 
+func TestAnXrunInTheRestOfAPrefillEndsItsSink(t *testing.T) {
+	r := newCutRig(t, false, 200*time.Millisecond, fullBuffer, PauseKernel)
+	r.cut(t)
+	r.resume(t, nil)
+	before := uint64(r.frames())
+	r.plays(t, fakeWrite{take: 3}, fakeWrite{err: errnoEPIPE})
+	await(t, r.k.when(func(k *fakeKernel) bool { return k.closes > 0 || k.total > before && starved(k) }), "the node's close, or its writer's next wait")
+	if e := r.Result(); ReasonOf(e) != ReasonXrun {
+		t.Fatalf("past an xrun in the rest of its prefill, the sink's result is %v; want that xrun", e)
+	}
+}
+
 func TestWhatElseEndsAFirstPrefillIsNoPausesCut(t *testing.T) {
 	pause := func(t *testing.T, r *cutRig) {
 		go func() { _ = r.Pause(context.Background()) }()
@@ -363,6 +371,7 @@ func TestWhatElseEndsAFirstPrefillIsNoPausesCut(t *testing.T) {
 	}{
 		{"revoked", func(t *testing.T, r *cutRig) { pause(t, r); r.Revoke() }, ErrActivationFenced, ReasonCancelled, false},
 		{"its_life_ended", func(t *testing.T, r *cutRig) { pause(t, r); r.end() }, context.Canceled, ReasonCancelled, false},
+		{"a_track_change_alone", func(_ *testing.T, r *cutRig) { r.BeginRelease(TrackChange) }, context.Canceled, ReasonCancelled, false},
 		{"an_xrun_beside_the_pause", func(t *testing.T, r *cutRig) {
 			pause(t, r)
 			r.k.inspect(func(k *fakeKernel) { k.writes, k.state = nil, stateXrun })
@@ -384,11 +393,8 @@ func TestWhatElseEndsAFirstPrefillIsNoPausesCut(t *testing.T) {
 			if !tc.held {
 				await(t, r.Done(), "the sink's end")
 			}
-			r.mu.Lock()
-			active := r.active
-			r.mu.Unlock()
-			if !errors.Is(e, tc.want) || ReasonOf(e) != tc.why || active || r.frames() > 3 || r.Position().Written != 0 {
-				t.Fatalf("the activation answered %v, the run kept %v, %d frames given; want what ended it, no run kept, the prefix alone", e, active, r.frames())
+			if !errors.Is(e, tc.want) || ReasonOf(e) != tc.why || errors.Is(e, ErrPrefillPaused) || r.active || r.frames() > 3 || r.Position().Written != 0 {
+				t.Fatalf("the activation answered %v, the run kept %v, %d frames given; want what ended it, no Pause's cut, no run kept, the prefix alone", e, r.active, r.frames())
 			}
 		})
 	}
