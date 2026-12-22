@@ -2102,18 +2102,56 @@ func TestNativeIntegrationDoPBackendLifecycle(t *testing.T) {
 	s.k.CheckClosedEach(t)
 }
 
+// errActivationCheck is what refuseActivation's check answers, a cancellation.
+var errActivationCheck = fmt.Errorf("b1352: the activation's check after open was cut short: %w", context.Canceled)
+
+// refuseActivation is the override that holds a DoP sink's second check after
+// open, its activation's, at gate before a frame is given; let go, that check
+// asks the run's own and, where it passes, answers errActivationCheck (B1352
+// round 5). It wraps the opener it finds, and lets gate go at the test's end.
+func refuseActivation(t *testing.T, q *qualifyBox, gate *parkGate) func(*backendScenario) {
+	return func(*backendScenario) {
+		t.Cleanup(gate.release)
+		gate.armed.Store(true)
+		open := q.env.player.openNative
+		q.env.player.openNative = func(ctx context.Context, c alsapcm.DSDConfig) (*alsapcm.DSDSink, error) {
+			check, opened := c.Check, false
+			c.Check = func(n alsapcm.NodeInfo) error {
+				activation := opened
+				opened = true
+				if activation {
+					gate.pass(func() {})
+				}
+				if err := check(n); err != nil || !activation {
+					return err
+				}
+				return errActivationCheck
+			}
+			return open(ctx, c)
+		}
+	}
+}
+
+// requireHeldActivation requires, with refuseActivation's check held, the DoP
+// node open, prepared and given nothing, and its activation unanswered.
+func requireHeldActivation(t *testing.T, k *alsapcm.FakeKernel, steps []string) {
+	t.Helper()
+	if v := k.View(); !v.Open || v.Opens != 2 || v.Closes != 1 || v.State != "PREPARED" || v.GivenBytes != v.OpenAt[1] || !slices.Contains(steps, "activate") || slices.Contains(steps, "answered") {
+		t.Fatalf("the DoP activation held at its check: steps %v, the DAC %+v; want activate, unanswered, the node open, prepared and given nothing", steps, v)
+	}
+}
+
 // TestNativeIntegrationRefusedResumeSurvivesStop: a backend refusal the DoP
-// backend-lifecycle's loop returns survives a later s (B1352). The DoP
-// fixture's 300 ms prefill outlasts the 200 ms buffer, and the DAC gets no
-// time once its sink opens; with the reporter held, a Pause cuts the prefill,
-// which the producer selects as the open's fault while the engine shows the
-// pause and no fault; the Resume is refused with ReasonBackend, which the
-// loop returns; s comes while the teardown waits on the held reporter. The
-// run exits 1, its end "stopped", its stderr the refusal.
+// backend-lifecycle's loop returns survives a later s (B1352). The DoP sink's
+// activation is held at its check after open; with the reporter held too, the
+// engine shows a Pause and no fault. Let go, the check answers a cancellation,
+// which the producer selects as the open's fault; the Resume is refused with
+// ReasonBackend, which the loop returns; s comes while the teardown waits on
+// the held reporter. The run exits 1, its end "stopped", its stderr the
+// refusal.
 func TestNativeIntegrationRefusedResumeSurvivesStop(t *testing.T) {
 	q := newQualifyBox(t)
 	tuple := q.dopTuple()
-	tuple.PrefillMS = 300
 	dop := qualification.ApprovedPolicy{ID: "dop64", Tuple: tuple, Channels: 2, Ordering: "msb", PauseReleaseSeconds: 30, Matrix: q.report("dop64-matrix.json", "matrix", tuple, nil)}
 	q.record("candidate.json", "CLI candidate; not approved", 1, []qualification.ApprovedPolicy{dop}, []qualification.Edge{{From: "pcm/S32_LE/176400/2/32/zero", To: qualification.NativeKey(dop)}}, nil)
 	q.write("contact.json", q.contact(tuple))
@@ -2155,7 +2193,8 @@ func TestNativeIntegrationRefusedResumeSurvivesStop(t *testing.T) {
 			}
 		}
 	}
-	s := startBackendScenario(t, q, args)
+	check := newParkGate()
+	s := startBackendScenario(t, q, args, refuseActivation(t, q, check))
 	t.Cleanup(release)
 	// Every wait is bounded, and lets the reporter go before it fails.
 	fail := func(format string, a ...any) {
@@ -2196,31 +2235,28 @@ func TestNativeIntegrationRefusedResumeSurvivesStop(t *testing.T) {
 		}
 	}
 	// The run plays at once (executeBackendLifecycle's Play before its loop).
-	// The PCM fixture plays out, 20 ms at a time once the DAC is grantable;
-	// from the DoP sink's open the DAC gets no more, so its prefill fills the
-	// buffer, starts the stream and waits for room, Activate unanswered.
+	// The PCM fixture plays out, 20 ms at a time once the DAC is grantable,
+	// until the DoP sink opens, whose activation then holds at its check.
 	for s.k.View().Opens < 2 {
 		within("the DoP sink's open or a grantable DAC", s.k.When(func(v alsapcm.KernelView) bool { return v.Opens >= 2 || grantable(v) }))
 		if v := s.k.View(); v.Opens < 2 && grantable(v) {
 			s.k.Grant(20 * time.Millisecond)
 		}
 	}
-	s.k.Revoke()
-	within("the DoP prefill running and starved", s.k.When(func(v alsapcm.KernelView) bool { return v.Opens == 2 && v.State == "RUNNING" && v.Starved }))
+	within("the DoP activation held at its check", check.parked)
 	stepsMu.Lock()
 	seen := slices.Clone(steps)
 	stepsMu.Unlock()
-	if !slices.Contains(seen, "activate") || slices.Contains(seen, "answered") {
-		fail("the DoP activation's steps with its prefill starved: %v; want activate, unanswered", seen)
-	}
-	// With the reporter parked, the Pause cuts the prefill: the engine shows
-	// the pause and no fault, and the producer selects the open's fault.
+	requireHeldActivation(t, s.k, seen)
+	// With the reporter parked, the engine shows the pause and no fault; the
+	// check let go, the producer selects its refusal as the open's fault.
 	armed.Store(true)
 	within("the reporter parked", parked)
 	s.key(' ')
 	viewed("the pause with no fault", func(v lifecycleView) bool {
 		return v.Snapshot.State() == engine.Paused && len(v.Snapshot.Faults()) == 0
 	})
+	check.release()
 	within("the open's fault selected", faulted)
 	// The Resume is refused and the loop returns it: only the teardown's
 	// cancel releases the session, whose release waits on the reporter.
@@ -2292,8 +2328,9 @@ func TestNativeIntegrationApprovedNativeDoPNative(t *testing.T) {
 	s.k.CheckClosedEach(t)
 }
 
-// refusedResumeWant is C1's refusal as its run printed it (B1352, frozen).
-const refusedResumeWant = "player: play: backend_error: the backend could not resume (the device could not be opened for the next transport: alsapcm: card 5 device 0: write: cancelled (context canceled))"
+// refusedResumeWant is C1's refusal as its run printed it (B1352, frozen in
+// round 5).
+const refusedResumeWant = "player: play: backend_error: the backend could not resume (the device could not be opened for the next transport: alsapcm: card 5 device 0: native activation: wrong_device: the check after open refused the node (b1352: the activation's check after open was cut short: context canceled))"
 
 // TestNativeIntegrationQueuedRefusalSurvivesStop: C1's refused Resume,
 // decided while the run is live, survives an s while the owner holds its
@@ -2306,18 +2343,16 @@ func TestNativeIntegrationQueuedRefusalSurvivesStop(t *testing.T) {
 // queuedRefusalSurvivesStop is C2, the DoP node's close failing with closeErr.
 func queuedRefusalSurvivesStop(t *testing.T, closeErr error) {
 	q := newQualifyBox(t)
-	tuple := q.dopTuple()
-	tuple.PrefillMS = 300
-	args := dopLifecycle(q, tuple, false, "pcm176", "dsda")
+	args := dopLifecycle(q, q.dopTuple(), false, "pcm176", "dsda")
 	// The reporter parks at its next step once armed.
-	rep, w, faulted := newParkGate(), newStopWitness(), make(chan struct{})
+	rep, check, w, faulted := newParkGate(), newParkGate(), newStopWitness(), make(chan struct{})
 	var once sync.Once
 	var faultedID engine.SessionID
 	q.env.player.backend = &playback.Seams{
 		Reporting: func(engine.SessionID) { rep.pass(func() {}) },
 		Faulted:   func(id engine.SessionID, _ engine.OccurrenceID) { once.Do(func() { faultedID = id; close(faulted) }) },
 	}
-	s := startBackendScenario(t, q, args, func(*backendScenario) { t.Cleanup(rep.release) }, w.install(t, q))
+	s := startBackendScenario(t, q, args, func(*backendScenario) { t.Cleanup(rep.release) }, refuseActivation(t, q, check), w.install(t, q))
 	// 20 ms at a time once grantable, under one deadline, until the DoP open.
 	deadline := time.NewTimer(30 * time.Second)
 	defer deadline.Stop()
@@ -2334,19 +2369,17 @@ func queuedRefusalSurvivesStop(t *testing.T, closeErr error) {
 			s.k.Grant(20 * time.Millisecond)
 		}
 	}
-	s.k.Revoke()
-	s.within(t, "the DoP prefill running and starved", s.k.When(func(v alsapcm.KernelView) bool { return v.Opens == 2 && v.State == "RUNNING" && v.Starved }))
+	s.within(t, "the DoP activation held at its check", check.parked)
 	var seen []string
 	w.locked(func() { seen = slices.Clone(w.steps) })
-	if !slices.Contains(seen, "activate") || slices.Contains(seen, "answered") {
-		t.Fatalf("the DoP activation's steps with its prefill starved: %v; want activate, unanswered", seen)
-	}
+	requireHeldActivation(t, s.k, seen)
 	rep.armed.Store(true)
 	s.within(t, "the reporter parked", rep.parked)
 	s.send(t, ' ')
 	s.await(t, "the pause with no fault", func(v lifecycleView) bool {
 		return v.Snapshot.State() == engine.Paused && len(v.Snapshot.Faults()) == 0
 	})
+	check.release()
 	s.within(t, "the open's fault selected", faulted)
 	// The Resume is refused, its reply held before its delivery.
 	w.armPlay(t, true)

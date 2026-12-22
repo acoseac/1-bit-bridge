@@ -1351,7 +1351,8 @@ backend refusal and drops the other cancellations, in that order, never splittin
 hook, nil in a run (`output_dsdtest*.go`), and the backend, outside the guard, tells
 a `Faulted` seam the fault it selects at an open.
 `TestNativeIntegrationRefusedResumeSurvivesStop` holds it on the real engine and
-backend. No byte a DAC is given changes. Older harness evidence is invalid all the
+backend, its refusal since B1265 from a cancelled check after open, not a Pause's cut.
+No byte a DAC is given changes. Older harness evidence is invalid all the
 same, as at every bump. The harness admits version 74 records alone; legacy migration
 accepts versions 35 through 74 (`LegacyVersion` remains 35). No hardware check was run.
 
