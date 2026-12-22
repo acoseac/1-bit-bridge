@@ -312,8 +312,15 @@ func artworkKeysInUse(ctx context.Context, store *manifest.Store) (artworkKeys [
 // bytes and evicted them, oldest first. The cache directory itself is
 // never passed over, whatever its name. lost+found keeps its own rule
 // (artworkUnlistedDir).
+//
+// Every dot-named directory is passed over, those a library walk enters
+// included ("...And Justice for All", ".38 Special": fsutil.HiddenDir). A
+// rendition's folder mirrors its album's name, so the sidecar walks have to
+// enter one; no folder here mirrors an album, so one of such a name is not the
+// cache's, and these walks delete.
 func artworkWalkSkips(walkRoot, path string, d os.DirEntry) bool {
-	return d.IsDir() && path != walkRoot && integrity.SkipsDerivedTreeDir(d.Name())
+	return d.IsDir() && path != walkRoot &&
+		(strings.HasPrefix(d.Name(), ".") || integrity.SkipsDerivedTreeDir(d.Name()))
 }
 
 // artworkUnlistedDir reports whether a walk error is a directory inside the

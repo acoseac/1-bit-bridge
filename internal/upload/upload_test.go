@@ -59,8 +59,8 @@ func writeAll(t *testing.T, m *Manager, sid, fid string, data []byte, chunk int)
 // ---------------------------------------------------------------------------
 
 // TestStagingDirIsInvisibleToScanner is the load-bearing property behind
-// staging inside the root: the scanner's ShouldSkipDir returns SkipDir for any
-// "."-prefixed directory BEFORE it upserts a folder row, so nothing under
+// staging inside the root: the scanner skips a directory of that name
+// (ShouldSkipDir) BEFORE it upserts a folder row, so nothing under
 // staging is ever walked. That is what makes commit a same-filesystem rename
 // rather than a cross-device copy.
 //

@@ -202,7 +202,7 @@ type SidecarInventoryOptions struct {
 // spellings are in it).
 //
 // Below the root, every directory a library walk skips is passed over
-// (SkipsDerivedTreeDir: a dot-directory, a NAS recycle bin or snapshot,
+// (SkipsDerivedTreeDir: .Trashes, a NAS recycle bin or snapshot,
 // Synology's @eaDir, Windows' recycle bin and System Volume Information),
 // the rule every sidecar walk in this tree follows: with a variants
 // directory on its own volume or share, `.Trashes/<uid>/`, `#recycle/` and
@@ -453,14 +453,16 @@ func classifyWalkEntry(mode fs.FileMode, stat func() (fs.FileInfo, error)) walkE
 // SkipsDerivedTreeDir reports whether a walk of a tree the bridge derives
 // from the library passes over a directory of this name below its root,
 // without listing it: every directory a library walk skips
-// (manifest.ShouldSkipDir, the scanner's own rule: a dot-directory, a NAS
+// (manifest.ShouldSkipDir, the scanner's own rule: .Trashes, a NAS
 // recycle bin or snapshot, Synology's @eaDir, Windows' recycle bin and
 // System Volume Information), except lost+found. TakeSidecarInventory and
 // scanForRenditions ask it, so the forward sweeps and the probe behind the
 // mount-loss and relocation guards cannot disagree about what the tree
 // holds; so do the artwork cache's three walks in cmd/bridge (`artwork
 // --gc`, its empty-store guard and the size cap, backlog B260), whose cache
-// sits in the same places (a NAS share's root, a volume of its own).
+// sits in the same places (a NAS share's root, a volume of its own), and
+// which pass over every other dot-named directory besides
+// (artworkWalkSkips).
 //
 // They pruned dot-directories alone until 2026-10-02 (backlog B207). A
 // variants directory on a NAS share holds the share's recycle bin and
@@ -481,11 +483,15 @@ func classifyWalkEntry(mode fs.FileMode, stat func() (fs.FileInfo, error)) walkE
 // row names one. The exception is the tree's first level in multi-root
 // mode, a library root's BASENAME, which the scanner walks whatever its
 // name: a root named like one of these directories has its renditions
-// passed over, as the dot rule has always passed over a dot-named root's.
+// passed over, as those of a root named `.music` always were.
 // Such a root would be a library AT a recycle bin, a snapshot listing or
 // NAS metadata, and is left to that residual rather than handed to the
 // walks as a set of names to spare, which a probe without the catalog
 // could not read the same way.
+//
+// That mirroring is why the rule has to stay the scanner's: the renditions
+// of an album in "...And Justice for All", which the scanner walks, are in a
+// folder of that name here (backlog B1369).
 //
 // lost+found keeps the rule these walks already had for it
 // (IsFilesystemLostFound): the filesystem's own at the top of the walk

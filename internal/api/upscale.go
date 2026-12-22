@@ -363,7 +363,7 @@ func (s *Server) upscaleRequest(w http.ResponseWriter, r *http.Request) {
 			if d.IsDir() {
 				// Walk past what the scanner never indexes
 				// (manifest.ShouldSkipDir: a recycle bin, a NAS
-				// snapshot, a Synology @eaDir, a dot-directory):
+				// snapshot, a Synology @eaDir, a .Trashes):
 				// nothing there is a track, and a snapshot directory
 				// can hold the library many times over, each copy a
 				// candidate the enqueuer then turns away. The folder

@@ -71,7 +71,7 @@ type renditionScan struct {
 	// rendition: a file the family names (a rendition looksLikeVariantSidecar
 	// names, or a curve), a regular file, or for a family that counts links
 	// (the variants') a link resolving to one, outside a directory
-	// SkipsDerivedTreeDir names (a dot-directory, a NAS recycle bin or
+	// SkipsDerivedTreeDir names (.Trashes, a NAS recycle bin or
 	// snapshot, and the rest).
 	rendition bool
 	// dirLink: for a family that counts links, a link to a directory (a

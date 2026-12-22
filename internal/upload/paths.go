@@ -6,8 +6,8 @@
 // more than the rest:
 //
 //   - Staging happens INSIDE the target root, under a dot-directory the
-//     scanner skips (manifest.ShouldSkipDir returns true for any "."-prefixed
-//     name and the walker returns SkipDir before it upserts a folder row). That
+//     scanner skips (manifest.ShouldSkipDir returns true for StagingDirName
+//     and the walker returns SkipDir before it upserts a folder row). That
 //     makes commit a same-filesystem rename. The obvious alternative — staging
 //     under the data dir — is a cross-device copy wherever the library is a
 //     separate mount, which is the norm (the reference deployment has its data
@@ -190,9 +190,10 @@ func validateSegment(seg string) error {
 	if len(seg) > maxSegmentBytes {
 		return fmt.Errorf("%w: segment longer than %d bytes", ErrInvalidPath, maxSegmentBytes)
 	}
-	// A leading dot would land the file inside a directory the scanner
-	// skips — which is how the staging and trash directories hide — so a
-	// client must not be able to write there.
+	// A leading dot is how the staging and trash directories hide from the
+	// scanner, so a client must not be able to write there. Every dot-named
+	// segment is refused, an album's folder the scanner does walk
+	// ("...And Justice for All": fsutil.HiddenDir) included.
 	if strings.HasPrefix(seg, ".") {
 		return fmt.Errorf("%w: segment starts with a dot", ErrInvalidPath)
 	}
