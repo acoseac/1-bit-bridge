@@ -370,8 +370,11 @@ var ErrDeviceDenied = errors.New("player: this process may not open the device")
 // refused with ReasonReleaseUnconfirmed, and maintenance is entered
 // unconfirmed. The late acknowledgement clears it, and runs nothing the
 // deadline dropped: an acknowledgement at or past the deadline is late
-// whichever reaches the engine first, it or the deadline, and the engine
-// stamps Events.Released as the backend calls it. Every session ends with
+// whichever reaches the engine first, it or the deadline. The engine stamps
+// Events.Released as it sends that message, not as the backend calls it, and
+// a history sample still being sent (HistoryEvents) keeps it waiting: a
+// backend that wants its acknowledgement in time makes sure no sample of its
+// own is still being sent by then. Every session ends with
 // a Release the engine asks for and its acknowledgement: after Stop, after
 // Finished, after a fault, after a failed or refused Start.
 //

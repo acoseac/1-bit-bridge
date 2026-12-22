@@ -26,6 +26,9 @@ func TestLocalHistoryOptIn(t *testing.T) {
 		{"explicit true", "    localHistory: true\n", true, "localHistory: true"},
 		{"explicit false", "    localHistory: false\n", false, ""},
 		{"true beside the OpenHome opt-in", "    openhome: true\n    localHistory: true\n", true, "localHistory: true"},
+		{"explicit True", "    localHistory: True\n", true, "localHistory: true"},
+		{"null", "    localHistory: null\n", false, ""},
+		{"an alias to true", "    openhome: &on true\n    localHistory: *on\n", true, "localHistory: true"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := writePlayerConfig(t, "  player:\n    enabled: true\n"+tc.block)
@@ -109,6 +112,26 @@ func TestLocalHistoryOptIn(t *testing.T) {
 			}
 			if strings.Contains(why.Error(), pastedWord) || strings.Contains(why.Error(), "maybe") {
 				t.Errorf("the reason quotes the value: %v", why)
+			}
+		})
+	}
+
+	// Only a plain true or false answers (B1553), none of the other words a
+	// neighbour reads as a bool, quoted or not. The reason is compared whole: a
+	// search for y finds the setting's own name.
+	const refusal = "output.player.localHistory (line 10): must be true or false"
+	for _, value := range []string{"yes", "on", "y", "no", "off", "n", `"true"`, `"yes"`, "1", "!!bool yes"} {
+		t.Run("not true or false: "+value, func(t *testing.T) {
+			cfg, err := Load(writePlayerConfig(t, "  player:\n    enabled: true\n    localHistory: "+value+"\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := cfg.Output.Player
+			if why := p.Unread(); why == nil || why.Error() != refusal || p.LocalHistory {
+				t.Errorf("the block reads with localHistory %v (unread %v), want it unread: %s", p.LocalHistory, why, refusal)
+			}
+			if on, why := cfg.PlayerEnabled("linux"); on || why == nil || why.Error() != refusal {
+				t.Errorf("PlayerEnabled = %v, %v; want off: %s", on, why, refusal)
 			}
 		})
 	}

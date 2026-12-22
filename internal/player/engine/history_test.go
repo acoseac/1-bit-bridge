@@ -125,6 +125,7 @@ func (h *harness) sample(s *fakeSession, o OccurrenceID, secs float64, b Binding
 	mark := h.appliedMark()
 	d := time.Duration(secs * float64(time.Second))
 	he.Heard(s.id, Heard{Occurrence: o, Frames: int64(secs * 44100), RateHz: 44100, Measured: histT0.Add(d), Binding: b})
+	h.waitApplied("handled heard", mark) // an earlier position's note may still be due
 	s.position(o, 0)
 	h.waitApplied("handled position", mark)
 }
@@ -482,7 +483,9 @@ func TestHistoryReleaseDeadline(t *testing.T) {
 // sealed while an earlier play a seek carries is open is held behind it,
 // within the plays' bound, and follows it to the worker as it seals, by
 // whichever path: its session's release, heard again or not, a binding that
-// differs, a successor's crossing or the seek dropped.
+// differs, a successor's crossing, the seek dropped or the shutdown, however
+// long a pause and its resume put that off. A play capture refused writes
+// nothing, so nothing waits for it (B1553).
 func TestHistoryOrder(t *testing.T) {
 	type rig struct {
 		h    *harness
@@ -495,23 +498,34 @@ func TestHistoryOrder(t *testing.T) {
 	}
 	// seeking plays a then b with room for capacity plays, a heard 10 s, and
 	// seeks in a, paused or playing, the release held until b is first
-	// measured, 0.5 s, at its teardown; it returns once the seek answers.
+	// measured, 0.5 s, at its teardown; it returns once the seek answers. With
+	// room for one, an earlier play, z, holds that place in the sink until a
+	// has been heard, so capture refuses a's and has the place for b's.
 	seeking := func(t *testing.T, capacity int, paused bool) rig {
 		done := make(chan struct{}, 8)
 		r := rig{k: &playSink{}, done: done, dir: t.TempDir()}
 		r.h, r.hc = histHarness(t, r.k, capacity, func() { done <- struct{}{} })
-		h := r.h
+		h, free := r.h, func() {}
+		if capacity == 1 {
+			full := newGate()
+			letGoAtEnd(t, full)
+			r.k.hold, r.k.honour, r.k.entered = full, true, make(chan Play, 8)
+			h.gapless(1, "z")
+			entered(t, r.k)
+			free = func() { full.open(); h.histWait(r.hc, done, 1) }
+		}
 		r.a = histFile(t, r.dir, "Album/a.flac", "a")
 		_, s1 := h.heardAt(0, pcmMinute, 0, "a", "b")
 		r.x = s1.first.ID
 		h.sample(s1, r.x, 10, r.a)
+		free()
 		b := s1.successor(r.x)
 		if paused {
 			h.must("pause", h.eng.Pause(bg))
 		}
-		g := holdReleases(h)
+		g, n := holdReleases(h), h.be.count("release")
 		seek := async(func() error { return h.eng.SeekAbsolute(bg, 30) })
-		h.be.waitFor("the seek's release", func() bool { return h.be.countLocked("release") == 1 })
+		h.be.waitFor("the seek's release", func() bool { return h.be.countLocked("release") == n+1 })
 		h.sample(s1, b.ID, 0.5, histFile(t, r.dir, "Album/b.flac", "b"))
 		g.open()
 		h.must("seek", h.result("seek", seek))
@@ -563,6 +577,49 @@ func TestHistoryOrder(t *testing.T) {
 		r := seeking(t, 2, true)
 		r.h.must("stop", r.h.eng.Stop(bg))
 		wrote(t, r, 2, "a sealed as the stop dropped its seek", "Album/a.flac 10s", "Album/b.flac 0.5s")
+	})
+	// waits requires, once every other goroutine of the bubble is blocked, that
+	// the sink has seen no attempt: b, sealed, waits for a's play.
+	waits := func(t *testing.T, r rig, when string) {
+		t.Helper()
+		synctest.Wait()
+		if tries := r.k.tries(); len(tries) != 0 {
+			t.Fatalf("%s: the sink has seen %+v, want no attempt while b waits for a", when, tries)
+		}
+	}
+	for _, c := range []struct {
+		name, a string // a's play as it is written
+		end     func(t *testing.T, r rig)
+	}{
+		{"the shutdown", "Album/a.flac 10s", func(*testing.T, rig) {}},
+		{"a resume and the end of a's play", "Album/a.flac 12s", func(t *testing.T, r rig) {
+			r.h.must("resume", r.h.eng.Play(bg))
+			r.h.sample(r.h.be.nth(2), r.x, 2, r.a)
+			waits(t, r, "a's play resumed")
+			r.h.must("stop", r.h.eng.Stop(bg))
+		}},
+	} {
+		t.Run("a pause after the seek, then "+c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := seeking(t, 2, true)
+				waits(t, r, "paused after the seek")
+				c.end(t, r)
+				r.h.shutdown()
+				wrote(t, r, 2, "a's play carried through a pause to "+c.name, c.a, "Album/b.flac 0.5s")
+			})
+		})
+	}
+	t.Run("a refused play, for which nothing waits", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := seeking(t, 1, true)
+			synctest.Wait()
+			if n, at := r.h.eng.hist.refused.Load(), r.h.snap().State(); n != 1 || at != Paused {
+				t.Fatalf("%d plays refused and the engine %s; want a's alone refused and the seek paused", n, at)
+			}
+			wrote(t, r, 0, "b sealed while the paused seek carries a's refused play", "Album/z.flac 1s", "Album/b.flac 0.5s")
+			r.h.shutdown()
+			wrote(t, r, 0, "a's refused play sealed at the shutdown", "Album/z.flac 1s", "Album/b.flac 0.5s")
+		})
 	})
 }
 
