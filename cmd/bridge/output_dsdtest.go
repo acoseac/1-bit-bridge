@@ -11,7 +11,9 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/alsactl"
 	"github.com/acoseac/1-bit-bridge/internal/alsapcm"
 	"github.com/acoseac/1-bit-bridge/internal/player/binding"
+	"github.com/acoseac/1-bit-bridge/internal/player/engine"
 	"github.com/acoseac/1-bit-bridge/internal/player/format"
+	"github.com/acoseac/1-bit-bridge/internal/player/playback"
 	"github.com/acoseac/1-bit-bridge/internal/player/qualification"
 	"golang.org/x/term"
 	"io"
@@ -86,6 +88,33 @@ type nativePlayerSeams struct {
 	// observe, when set, is told what each turn of the scenario's loop saw:
 	// a test waits on it for a state before it sends a key.
 	observe func(lifecycleView)
+	// backend, when set, is the backend's test seams; stopped, when set, hears
+	// each cause executeNativeTest passes through runCancel, once cancelRun has
+	// returned, repeated calls and nil included; it hears neither the parent's
+	// cancellation nor the outer deferred cancel.
+	backend *playback.Seams
+	stopped func(cause error)
+	// engine, when set, is the lifecycle engine's test seams; commandReturned
+	// is told each lifecycle engine command's operation and raw result as its
+	// call returns; lifecycleReturned, the lifecycle's result once its
+	// teardown has run, before the run's own cleanup reads it.
+	engine            *engine.Seams
+	commandReturned   func(op string, err error)
+	lifecycleReturned func(error)
+	// built, when set, is handed the lifecycle engine once made, before it
+	// runs: a test reads its Snapshot and Changed there, bounded (B1352).
+	built func(*engine.Engine)
+}
+
+// errNativeRunEnded marks an admission refused because the run had ended.
+var errNativeRunEnded = errors.New("the run has ended")
+
+// nativeRunEnded is nil while ctx runs, then errNativeRunEnded beside ctx's error.
+func nativeRunEnded(ctx context.Context) error {
+	if e := ctx.Err(); e != nil {
+		return fmt.Errorf("%w: %w", errNativeRunEnded, e)
+	}
+	return nil
 }
 
 // vcsBuild is the binary's VCS revision, "" when the build carries none,
@@ -563,13 +592,17 @@ func runOutputDSDTest(ctx context.Context, args []string, env outputDSDTestEnv, 
 	defer file.Close()
 	runCtx, cancelRun := context.WithCancelCause(ctx)
 	defer cancelRun(nil)
+	runCancel := cancelRun
+	if stopped := env.player.stopped; stopped != nil {
+		runCancel = func(c error) { cancelRun(c); stopped(c) }
+	}
 	// Capture every admission snapshot, including excluded values, without
 	// sharing the report with opening workers that may outlive a timed-out call.
 	var observationsMu sync.Mutex
 	var observations []alsactl.Snapshot
 	// Capture the reference once, compare it before every activation/reopen.
 	admit := func(n alsapcm.NodeInfo) error {
-		if e := runCtx.Err(); e != nil {
+		if e := nativeRunEnded(runCtx); e != nil {
 			return e
 		}
 		if n.Card != ep.Card || n.Device != ep.Device || n.Subdevice != resolved.Subdevice {
@@ -580,14 +613,14 @@ func runOutputDSDTest(ctx context.Context, args []string, env outputDSDTestEnv, 
 				return e
 			}
 		}
-		if e := runCtx.Err(); e != nil {
+		if e := nativeRunEnded(runCtx); e != nil {
 			return e
 		}
 		aa, e := env.attachment(ep.Card)
 		if e != nil {
 			return e
 		}
-		if e := runCtx.Err(); e != nil {
+		if e := nativeRunEnded(runCtx); e != nil {
 			return e
 		}
 		cc, e := env.controls(ep.Card)
@@ -614,7 +647,7 @@ func runOutputDSDTest(ctx context.Context, args []string, env outputDSDTestEnv, 
 			}
 			defer func() { runErr = errors.Join(runErr, restore()) }()
 		}
-		return executeNativeTest(runCtx, cancelRun, o, env, ep, admit, m, byID, approved, reader, out, &report)
+		return executeNativeTest(runCtx, runCancel, o, env, ep, admit, m, byID, approved, reader, out, &report)
 	}()
 	after := report.After
 	observationsMu.Lock()

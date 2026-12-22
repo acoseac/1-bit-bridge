@@ -129,6 +129,37 @@ type Seams struct {
 	// the OpenHome surface's Stop under the DSD check's hold, on a clock that
 	// does not move, which the check's exit alone answers).
 	Clock Clock
+	// BeforeReply sees each command's reply as the owner sends it, once the
+	// step that decided it has published its snapshot and before the reply
+	// reaches the command's caller: the command's operation and the reply's
+	// error, nil for a success. It runs on the owner's goroutine, so while it
+	// blocks the owner and every reply after it wait, and a test that holds it
+	// lets it go before the engine stops; it changes nothing of the reply
+	// (B1352: the native harness's tests hold a reply as a stop comes).
+	BeforeReply func(op string, err error)
+	// CallerCancelled sees a command's caller once its context has ended while
+	// it waited for the owner's reply, before it looks for a reply already
+	// sent: the command's operation. It runs on the caller's goroutine, so
+	// while it blocks that caller waits; a test that holds it lets it go
+	// before the engine stops; it changes nothing of the answer (B1352 round
+	// 3: the native harness's tests order a shutdown's answer before the
+	// caller's look).
+	CallerCancelled func(op string)
+	// AfterReply sees each command's reply once the owner has sent it to the
+	// command's channel, after BeforeReply: the command's operation and the
+	// reply's error, nil for a success. It runs on the owner's goroutine, so
+	// while it blocks the owner and every reply after it wait, and a test that
+	// holds it lets it go before the engine stops; it changes nothing of the
+	// reply (B1352 round 3).
+	AfterReply func(op string, err error)
+	// BeforeHandoff sees a command's caller once it has found its context
+	// alive, before it looks for the engine's end and hands the command to
+	// the owner: the command's operation and the engine's done channel (Done).
+	// It runs on the caller's goroutine, so while it blocks that caller waits;
+	// a test that holds it lets it go before the test ends; it changes nothing
+	// of the answer (B1352 round 4: the native harness's tests hold a command
+	// there past a stop).
+	BeforeHandoff func(op string, done <-chan struct{})
 }
 
 // seams is what the tests replace on one engine: the clock, the file
@@ -156,6 +187,18 @@ type seams struct {
 	// newest revision it has seen.
 	replying    func(op string, r reply, s *Snapshot)
 	writerWaits func(seen uint64)
+	// beforeReply is Seams.BeforeReply, after replying.
+	beforeReply func(op string, err error)
+	// afterReply and callerCancelled are Seams.AfterReply and
+	// Seams.CallerCancelled.
+	afterReply      func(op string, err error)
+	callerCancelled func(op string)
+	// deciding brackets each decision a WithCommandDecision record may take,
+	// before it (after false) and once it is made (after true), whether or not
+	// c carries a record and whatever decide does: a direct answer, err the
+	// reply's error, and a playback waiter's first outcome (playFailed), err
+	// the outcome and, after, the one assigned.
+	deciding func(c *command, err error, after bool)
 	// checkWaits sees EnterCheck's caller at each turn of its wait for the
 	// owner's answer (awaitGrant), on the caller's goroutine, before it
 	// selects, so a test can make two of the wait's arms ready together.
@@ -164,6 +207,14 @@ type seams struct {
 	// one arm the turn's select can take (grantWait.only), so a test reaches
 	// each of the wait's arms whatever else is ready (B971).
 	checkArm func(c *command) grantArm
+	// beforeHandoff is Seams.BeforeHandoff. handoffWaits sees send's caller
+	// once it found the engine not ended, before it waits for the owner to
+	// take c, and handoffArm then fixes the one arm that wait can take
+	// (handoffWait.only), as checkWaits and checkArm do awaitGrant's (B1352
+	// round 4).
+	beforeHandoff func(op string, done <-chan struct{})
+	handoffWaits  func(c *command)
+	handoffArm    func(c *command) grantArm
 	// gaveBack sees the goroutine giveBack starts, when the owner's queue is
 	// full, at its end, once its post has returned and while it still counts
 	// (Engine.wg), so a test can hold it there.
@@ -281,6 +332,11 @@ func New(cfg Config) (*Engine, error) {
 	sm := cfg.seams
 	if s := cfg.Seams; s != nil && s.Clock != nil {
 		sm.clock = s.Clock
+	}
+	if s := cfg.Seams; s != nil {
+		sm.beforeReply = s.BeforeReply
+		sm.afterReply, sm.callerCancelled = s.AfterReply, s.CallerCancelled
+		sm.beforeHandoff = s.BeforeHandoff
 	}
 	if sm.clock == nil {
 		sm.clock = realClock{}
@@ -692,6 +748,30 @@ func (w grantWait) only(a grantArm) grantWait {
 	return fixed
 }
 
+// handoffWait is send's wait for the owner to take c: the channel each of its
+// arms uses, for a test that fixes the one it takes (seams.handoffArm), named
+// as grantArm names awaitGrant's, the owner's take being grantArmReply.
+type handoffWait struct {
+	cmds                chan<- *command
+	cancelled, finished <-chan struct{}
+}
+
+// only is w with every arm but a nil, so never ready, as grantWait.only.
+func (w handoffWait) only(a grantArm) handoffWait {
+	var fixed handoffWait
+	switch a {
+	case grantArmAny:
+		return w
+	case grantArmReply:
+		fixed.cmds = w.cmds
+	case grantArmContext:
+		fixed.cancelled = w.cancelled
+	case grantArmDone:
+		fixed.finished = w.finished
+	}
+	return fixed
+}
+
 // awaitGrant waits for the owner's answer to c, an EnterCheck sent to it.
 // Before the owner admits c its context's end abandons it, as do's does;
 // once admitted, the wait ends at the answer, at its context's end or at
@@ -972,8 +1052,9 @@ type reply struct {
 // refusal wraps ErrNotAdmitted: before the owner takes it, and once taken
 // and not yet admitted, where do abandons it (command.admission), so the
 // owner refuses it in turn; one that ends after the owner admitted c means
-// c may run and its reply is dropped. After shutdown every command is
-// answered ReasonClosed at once.
+// c may run and its reply is dropped. The owner answers what it took before
+// Done closes, a command it reaches while closing with ReasonClosed too, so
+// do's own ReasonClosed (Done closed, no reply waiting) needs an owner panic.
 func (e *Engine) do(c *command) reply {
 	if r, sent := e.send(c); !sent {
 		return r
@@ -983,6 +1064,9 @@ func (e *Engine) do(c *command) reply {
 	case r := <-c.reply:
 		return r
 	case <-c.ctx.Done():
+		if e.sm.callerCancelled != nil {
+			e.sm.callerCancelled(name)
+		}
 		select {
 		case r := <-c.reply:
 			return r
@@ -1005,7 +1089,8 @@ func (e *Engine) do(c *command) reply {
 
 // send hands c to the owner, making its reply channel, and reports whether
 // it did: not, with c's answer, when c's context had ended, or the engine had
-// shut down, before the owner took it. c holds nothing of the caller's once it
+// shut down, before the owner took it, its context's end answering first
+// (notTaken), for EnterCheck too. c holds nothing of the caller's once it
 // is sent: send copies the conditions here, and InsertAfter the metadata, so
 // a caller that returns early may reuse its slices while the owner still runs
 // the command.
@@ -1015,20 +1100,40 @@ func (e *Engine) send(c *command) (reply, bool) {
 	if err := c.ctx.Err(); err != nil {
 		return reply{err: notAdmitted(name, err)}, false
 	}
+	if f := e.sm.beforeHandoff; f != nil {
+		f(name, e.done)
+	}
 	select {
 	case <-e.done:
-		return reply{err: refuse(name, ReasonClosed, "the engine has shut down")}, false
+		return notTaken(c, name), false
 	default:
 	}
-	c.reply = make(chan reply, 1)
-	select {
-	case e.cmds <- c:
-		return reply{}, true
-	case <-c.ctx.Done():
-		return reply{err: notAdmitted(name, c.ctx.Err())}, false
-	case <-e.done:
-		return reply{err: refuse(name, ReasonClosed, "the engine has shut down")}, false
+	if f := e.sm.handoffWaits; f != nil {
+		f(c)
 	}
+	c.reply = make(chan reply, 1)
+	w := handoffWait{cmds: e.cmds, cancelled: c.ctx.Done(), finished: e.done}
+	if pick := e.sm.handoffArm; pick != nil {
+		w = w.only(pick(c))
+	}
+	select {
+	case w.cmds <- c:
+		return reply{}, true
+	case <-w.cancelled:
+		return reply{err: notAdmitted(name, c.ctx.Err())}, false
+	case <-w.finished:
+		return notTaken(c, name), false
+	}
+}
+
+// notTaken answers c, which the owner never took, once the engine has shut
+// down (B1352 round 4): not admitted where c's context ended, first, else
+// ReasonClosed, which ReserveConfiguration keeps: its context never ends.
+func notTaken(c *command, name string) reply {
+	if err := c.ctx.Err(); err != nil {
+		return reply{err: notAdmitted(name, err)}
+	}
+	return reply{err: refuse(name, ReasonClosed, "the engine has shut down")}
 }
 
 // WithAdmission returns a context derived from ctx and a channel the owner
@@ -1066,6 +1171,84 @@ func noteAdmission(c *command) {
 	}
 }
 
+// WithCommandDecision returns a context derived from ctx and a reader of the
+// first decision the owner makes for the command that context is passed with
+// (B1352): its own answer (answer), or the outcome playFailed records for its
+// playback or its Resume. That first decision stands whatever follows it (a
+// supersession, the shutdown's answer, a later reply). The reader never waits
+// and hands it over once: an error decided while the command's context was
+// live, sampled at the decision, readable from the end of the step's publish,
+// before its replies; nil before that, for a success, for one decided once
+// the context had ended, and after its one read. The owner never waits for a
+// reader. A context so made is for one command; the native harness's
+// lifecycle alone passes one (cmd/bridge's executeBackendLifecycle).
+func WithCommandDecision(ctx context.Context) (context.Context, func() error) {
+	n := &decisionNote{ch: make(chan error, 1)}
+	return context.WithValue(ctx, decisionKey{}, n), func() error {
+		select {
+		case err := <-n.ch:
+			return err
+		default:
+			return nil
+		}
+	}
+}
+
+// decisionKey carries a decisionNote in a command's context.
+type decisionKey struct{}
+
+// decisionNote is WithCommandDecision's record: decided, the owner's alone,
+// once the command's first decision is made, and ch, where an error decided
+// while its context was live is handed over (flushDecisions).
+type decisionNote struct {
+	decided bool
+	ch      chan error
+}
+
+// decision is an error decided for a record, staged until its step has
+// published (flushDecisions).
+type decision struct {
+	n   *decisionNote
+	err error
+}
+
+// decide records err as c's first decision, if c's context carries a record
+// (WithCommandDecision) that holds none yet; its callers make it beside the
+// assignment or the commitment that is the decision, with nothing between.
+// The context is sampled here: an error decided while it was live is staged
+// for the reader, and one decided once it had ended never is, nor replaced.
+func (e *Engine) decide(c *command, err error) {
+	n, ok := c.ctx.Value(decisionKey{}).(*decisionNote)
+	if !ok || n.decided {
+		return
+	}
+	n.decided = true
+	if err != nil && c.ctx.Err() == nil {
+		e.o.decisions = append(e.o.decisions, decision{n: n, err: err})
+	}
+}
+
+// flushDecisions hands each staged decision to its reader, never waiting. It
+// runs right after each publishIfDirty of a step, whether or not that step
+// published, and before the step's replies (advance, finish).
+func (e *Engine) flushDecisions() {
+	for _, d := range e.o.decisions {
+		select {
+		case d.n.ch <- d.err:
+		default:
+		}
+	}
+	clear(e.o.decisions)
+	e.o.decisions = e.o.decisions[:0]
+}
+
+// bracket runs the tests' deciding seam, if one is set.
+func (e *Engine) bracket(c *command, err error, after bool) {
+	if f := e.sm.deciding; f != nil {
+		f(c, err, after)
+	}
+}
+
 // notAdmitted is a command whose context ended before the owner admitted
 // it: it wraps ErrNotAdmitted and the context's error.
 func notAdmitted(name string, err error) error {
@@ -1078,7 +1261,8 @@ func notAdmitted(name string, err error) error {
 // reads its own change as soon as its command returns; replies never block
 // the owner. A check's reply is given only by the compare-and-swap that finds
 // its caller still waiting (checkGrant): false, nobody answered, once that
-// caller has given up.
+// caller has given up. A reply given is c's decision, where WithCommandDecision
+// asks and none came first (decide).
 func (e *Engine) answer(c *command, r reply) bool {
 	if c.replied {
 		return false
@@ -1087,7 +1271,10 @@ func (e *Engine) answer(c *command, r reply) bool {
 	if g := c.grant; g != nil && !g.state.CompareAndSwap(grantWaiting, grantAnswered) {
 		return false
 	}
+	e.bracket(c, r.err, false)
+	e.decide(c, r.err)
 	e.o.outbox = append(e.o.outbox, answered{c: c, r: r})
+	e.bracket(c, r.err, true)
 	return true
 }
 
@@ -1104,7 +1291,13 @@ func (e *Engine) sendReplies() {
 		if e.sm.replying != nil {
 			e.sm.replying(a.c.op.String(), a.r, e.snap.Load())
 		}
+		if e.sm.beforeReply != nil {
+			e.sm.beforeReply(a.c.op.String(), a.r.err)
+		}
 		a.c.reply <- a.r
+		if e.sm.afterReply != nil {
+			e.sm.afterReply(a.c.op.String(), a.r.err)
+		}
 	}
 	clear(e.o.outbox)
 	e.o.outbox = e.o.outbox[:0]

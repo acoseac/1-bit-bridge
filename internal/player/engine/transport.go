@@ -446,17 +446,22 @@ func (e *Engine) setIntent(then Intent, by string) {
 // The first outcome a command gets is its answer, whatever later commands
 // do: a later Play that plays never answers for an earlier one whose
 // playback was replaced or refused, and nothing that stops a playback after
-// it began is the answer of the command that asked for it.
+// it began is the answer of the command that asked for it. Each outcome it
+// records is its command's decision, where WithCommandDecision asks (decide).
 func (e *Engine) playFailed(err error) {
 	o := &e.o
 	for i := range o.waiters {
 		if w := &o.waiters[i]; w.play && !w.decided {
+			e.bracket(w.c, err, false)
 			w.decided, w.err = true, err
+			e.decide(w.c, err)
+			e.bracket(w.c, w.err, true)
 		}
 	}
 	if s := o.sess; s != nil {
 		if tc := s.transportCall; tc != nil && tc.kind == callResume && tc.waiter != nil && tc.waitErr == nil {
 			tc.waitErr = err
+			e.decide(tc.waiter, err)
 		}
 	}
 }

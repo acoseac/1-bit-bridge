@@ -153,7 +153,15 @@ func transitionPlans(t *approvedTransition) playback.TransitionPlans {
 	}
 }
 
+// errLifecycleFault ends the lifecycle where a snapshot holds a fault or a
+// skip: its loop's, or the final one past a command not admitted (B1352).
+var errLifecycleFault = errors.New("backend lifecycle fault or refusal")
+
 func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSDTestEnv, ep alsapcm.Endpoint, check func(alsapcm.NodeInfo) error, fixtures map[string]qualification.Fixture, console *nativeConsole, out io.Writer, report *nativeReport, approved *approvedTransition) (result error) {
+	if returned := env.player.lifecycleReturned; returned != nil {
+		// Deferred first, so it runs last: once the engine's teardown has run.
+		defer func() { returned(result) }()
+	}
 	keys := console.keys
 	evidence := &lifecycleEvidence{tuple: report.Tuple, entries: map[engine.OccurrenceID]int{}, lengths: map[engine.OccurrenceID]int64{}, complete: make([]bool, len(o.list)), actions: map[string]bool{}}
 	// A DoP lifecycle's candidate plays under dsdMode dop, which plays DoP
@@ -190,7 +198,7 @@ func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSD
 	defer os.RemoveAll(state)
 	defer evidence.copy(report)
 	cfg := playback.Config{Installed: evidence.note, Notify: evidence.note, Resolver: lifecycleFiles{root: o.fixtures, fixtures: approvedFiles}, Locator: lifecycleLocator{env.resolve, o.config, check},
-		OpenSink: env.player.openSink, OpenNative: env.player.openNative, Authorization: authorization}
+		OpenSink: env.player.openSink, OpenNative: env.player.openNative, Authorization: authorization, Seams: env.player.backend}
 	var b *playback.Backend
 	if approved != nil {
 		b, err = playback.NewTransitionQualificationBackend(cfg, transitionPlans(approved))
@@ -200,36 +208,121 @@ func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSD
 	if err != nil {
 		return err
 	}
-	eng, err := engine.New(engine.Config{Backend: lifecycleBackend{b, evidence}, PlayerUUID: "0f8fad5b-d9cb-469f-a165-70867728950e", DataDir: state, QueuePath: filepath.Join(state, "queue.json"), DSD: authorization.Mode})
+	eng, err := engine.New(engine.Config{Backend: lifecycleBackend{b, evidence}, PlayerUUID: "0f8fad5b-d9cb-469f-a165-70867728950e", DataDir: state, QueuePath: filepath.Join(state, "queue.json"), DSD: authorization.Mode, Seams: env.player.engine})
 	if err != nil {
 		return err
+	}
+	if f := env.player.built; f != nil {
+		f(eng)
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); _ = eng.Run(runCtx) }()
+	// decided reads the decision of the last command whose context ended
+	// once the engine had admitted it (command), for the teardown.
+	var decided func() error
 	defer func() {
 		cancel()
+		// A handled stop's shutdown answer is set aside here, and joined back
+		// below unless that stop proves clean (B1352 round 3).
+		var answer error
+		if answeredByStop(ctx, result) {
+			answer, result = result, nil
+		}
 		bound, stop := context.WithTimeout(context.Background(), engine.ReleaseTimeout+5*time.Second)
 		defer stop()
+		engineDone := false
 		select {
 		case <-done:
+			engineDone = true
 		case <-bound.Done():
 			result = errors.Join(result, bound.Err())
 		}
-		result = errors.Join(result, b.Wait(bound))
+		doneFirst := engineDone
+		// A backend refusal the engine decided while that command's context
+		// was live, which a handled stop's cancellation won the wait for, is
+		// kept as it was decided, once (B1352).
+		// So is one the stop's shutdown answer won it for; the decision is
+		// read once, for the drop below too (round 3).
+		var stopped *nativeStop
+		var decision error
+		backend := false
+		if decided != nil && errors.As(context.Cause(ctx), &stopped) {
+			decision = decided()
+			if e, ok := decision.(*engine.Error); ok && e.Reason == engine.ReasonBackend {
+				result = errors.Join(result, e)
+				backend = true
+			}
+		}
+		waitErr := b.Wait(bound)
+		result = errors.Join(result, waitErr)
+		if !engineDone {
+			select {
+			case <-done:
+				engineDone = true
+			default:
+			}
+		}
+		// The release the ended engine left unconfirmed, read from its final
+		// state alone, whatever else was joined (B1352).
+		clean := false
+		if engineDone {
+			sn := eng.Snapshot()
+			// A command not admitted returned before the loop read this fault or skip.
+			if errors.Is(result, engine.ErrNotAdmitted) && (len(sn.Faults()) > 0 || len(sn.Skips()) > 0) {
+				result = errors.Join(result, errLifecycleFault)
+			}
+			u, unconfirmed := sn.ReleaseUnconfirmed()
+			if unconfirmed {
+				result = errors.Join(result, fmt.Errorf("%w: the release of session %d was never confirmed: the device may still be held", alsapcm.ErrReleaseUnconfirmed, u.Session))
+			}
+			// No skip, and no fault but beside that release, which is
+			// reported on its own (round 3).
+			clean = len(sn.Skips()) == 0 && (unconfirmed || len(sn.Faults()) == 0)
+		}
+		// The answer is dropped only where the stop proves clean: the reader
+		// kept, the engine done within the bound, the backend's Wait nil,
+		// the decision none or a backend refusal and the final state clean.
+		// Otherwise it is kept, first, as before (round 3).
+		if answer != nil && !(stopped != nil && doneFirst && waitErr == nil && (decision == nil || backend) && clean) {
+			result = errors.Join(answer, result)
+		}
 	}()
+	// command runs one of the lifecycle's engine commands on a context of its
+	// own that asks for its decision (engine.WithCommandDecision), tells the
+	// test its operation and raw result as its call returns (commandReturned),
+	// and keeps the decision's reader only where that result is an admitted
+	// cancellation or a handled stop's shutdown answer (answeredByStop), every
+	// lifecycle op alike, dropping the one kept before.
+	command := func(op string, call func(context.Context, ...engine.Cond) error) error {
+		cctx, read := engine.WithCommandDecision(ctx)
+		err := call(cctx)
+		if f := env.player.commandReturned; f != nil {
+			f(op, err)
+		}
+		decided = nil
+		if engine.ReasonOf(err) == engine.ReasonCancelled && errors.Is(err, context.Canceled) && !errors.Is(err, engine.ErrNotAdmitted) || answeredByStop(ctx, err) {
+			decided = read
+		}
+		return err
+	}
 	var after uint32
 	for i := range files {
 		ref, _ := engine.NewReference(fmt.Sprintf("file:%d", i+1))
-		after, err = eng.InsertAfter(ctx, after, ref, nil)
+		err = command("insert", func(c context.Context, _ ...engine.Cond) (e error) {
+			after, e = eng.InsertAfter(c, after, ref, nil)
+			return e
+		})
 		if err != nil {
 			return err
 		}
 	}
-	if err = eng.ReportOutput(ctx, engine.OutputReport{Generation: 1, Available: true}); err != nil {
+	if err = command("report output", func(c context.Context, _ ...engine.Cond) error {
+		return eng.ReportOutput(c, engine.OutputReport{Generation: 1, Available: true})
+	}); err != nil {
 		return err
 	}
-	if err = eng.Play(ctx); err != nil {
+	if err = command("play", eng.Play); err != nil {
 		return err
 	}
 	if approved != nil {
@@ -244,7 +337,7 @@ func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSD
 		changed := eng.Changed()
 		snap := eng.Snapshot()
 		if len(snap.Faults()) > 0 || len(snap.Skips()) > 0 {
-			return errors.New("backend lifecycle fault or refusal")
+			return errLifecycleFault
 		}
 		if pending != nil && evidence.settleAction(pending, snap) {
 			pending = nil
@@ -272,21 +365,21 @@ func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSD
 			running := snap.State() == engine.Playing || snap.State() == engine.Paused
 			switch key {
 			case 'x':
-				e = eng.Stop(ctx)
+				e = command("stop", eng.Stop)
 				action = "stop"
 			case ' ':
 				if snap.State() != engine.Playing {
-					e = eng.Play(ctx)
+					e = command("play", eng.Play)
 					action = "resume"
 				} else {
-					e = eng.Pause(ctx)
+					e = command("pause", eng.Pause)
 					action = "pause"
 				}
 			case 'n':
-				e = eng.Next(ctx)
+				e = command("next", eng.Next)
 				action = "next"
 			case 'p':
-				e = eng.Previous(ctx)
+				e = command("previous", eng.Previous)
 				action = "previous"
 			}
 			if e != nil {
@@ -297,6 +390,16 @@ func executeBackendLifecycle(ctx context.Context, o nativeOptions, env outputDSD
 			}
 		}
 	}
+}
+
+// answeredByStop reports whether err is the engine's shutdown answer to a
+// waiter (engine.ErrShutdownAnswer) once a handled stop (a *nativeStop cause)
+// has ended ctx (B1352 round 3). No other ReasonClosed carries the marker: a
+// parked command's, one dispatched as the engine closes, or do's once the
+// owner has gone; and a signal or the --seconds deadline is no handled stop.
+func answeredByStop(ctx context.Context, err error) bool {
+	var stopped *nativeStop
+	return errors.Is(err, engine.ErrShutdownAnswer) && errors.As(context.Cause(ctx), &stopped)
 }
 
 // lifecycleEvidence is what a backend scenario's report records, from the

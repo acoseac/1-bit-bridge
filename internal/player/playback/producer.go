@@ -843,6 +843,7 @@ func (s *session) openFailed(o *occ, err error) bool {
 		return false
 	}
 	var te *transportError
+	var selected bool
 	s.mu.Lock()
 	ok := errors.As(err, &te)
 	if ok {
@@ -853,8 +854,12 @@ func (s *session) openFailed(o *occ, err error) bool {
 		}
 	} else if s.fault == nil {
 		s.causedLocked(&engine.Fault{Reason: faultReason(err), Detail: "the device could not be opened for the next transport: " + err.Error()}, err)
+		selected = true
 	}
 	s.mu.Unlock()
+	if selected {
+		s.b.faulted(s.id, o.id)
+	}
 	wake(s.wakeR)
 	return ok
 }
