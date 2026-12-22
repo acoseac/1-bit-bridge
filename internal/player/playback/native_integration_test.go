@@ -5169,6 +5169,81 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 	}
 	t.Run("a_play_after_a_refused_activation_check_is_unchanged", func(t *testing.T) { refusedActivation(t, "refuse", "b782: the node's check refused it") })
 	t.Run("a_play_before_a_fenced_answer_is_read_is_unchanged", func(t *testing.T) { refusedActivation(t, "", "native activation fenced") })
+	// B1265: a Pause cuts b's first prefill at its node's full buffer, the
+	// activation's answer held; and the record of b's installation.
+	cutAtAnswer := func(t *testing.T, prefill time.Duration) (r *b782Rig, installed string) {
+		t.Helper()
+		r = newB782RigWith(t, plain)
+		t.Cleanup(r.k.Free)
+		r.prefill = prefill
+		r.start(native)
+		r.gOpened.Load().arm()
+		r.gAnswered.Load().arm()
+		r.k.Free()
+		r.await("b's open, held at its note", func() bool { return r.has("held:opened") })
+		r.k.Hold()
+		r.gOpened.Load().open()
+		r.k.Await(t, "b's first prefill waiting for room", func(v alsapcm.KernelView) bool { return v.Opens == 2 && runningAndStarved(v) })
+		if err := r.eng.Pause(r.ctx); err != nil {
+			t.Fatal(err)
+		}
+		r.await("the cut activation's answer, held", func() bool { return r.has("held:answered") })
+		return r, fmt.Sprintf("installed:%d", r.old.Load())
+	}
+	t.Run("a_play_with_a_long_prefill_unpaid", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r, installed := cutAtAnswer(t, alsapcm.MaxDSDPrefill)
+			r.gAnswered.Load().open()
+			r.await("b installed, or a fault", func() bool { return r.has(installed) || len(r.eng.Snapshot().Faults()) > 0 })
+			if f := r.eng.Snapshot().Faults(); len(f) != 0 {
+				t.Fatalf("b's cut activation, answered: installed %v, faults %+v; want b installed, no fault", r.has(installed), f)
+			}
+			played := r.play()
+			if synctest.Wait(); len(played) == 0 { // it waits on a DAC that plays nothing: its call's deadline passes
+				for _, a := range r.clock.live(engine.CallTimeout) {
+					a.f()
+				}
+			}
+			const second, whole = 88200, 5 * 88200 // b's frames
+			err, sn, given := r.answer("the Play", played), r.eng.Snapshot(), bGiven(r.k.View())/8
+			if err != nil || sn.State() != engine.Playing || len(sn.Faults()) != 0 || whole-given <= 2*second {
+				t.Fatalf("a Play with %d of the prefill's %d frames given, the DAC playing nothing: %v, %v, faults %+v; want nil, playing, over 2 s of it unpaid", given, whole, err, sn.State(), sn.Faults())
+			}
+			r.k.Free()
+			r.await("the queue played out", func() bool { return r.eng.Snapshot().State() == engine.Stopped })
+			left, right := dsdPattern(t)
+			got, want := r.k.Given()[r.k.View().OpenAt[1]:], append(bytes.Repeat([]byte{0x69}, 8*whole), nativeWords(left, right, 106304, second/10)...)
+			if f := r.eng.Snapshot().Faults(); !bytes.Equal(got, want) || r.count(installed) != 1 || len(f) != 0 {
+				t.Fatalf("b's run: %d bytes, installed %d times, faults %+v; want its whole prefill, its bits and its tail, %d bytes, once, no fault", len(got), r.count(installed), f, len(want))
+			}
+		})
+	})
+	t.Run("a_delete_at_a_cut_prefills_answer", func(t *testing.T) {
+		r, installed := cutAtAnswer(t, 0)
+		r.async("delete", func() error { return r.eng.Delete(r.ctx, r.ids[1]) })
+		r.k.Await(t, "b's node closed by its drop", func(v alsapcm.KernelView) bool { return !v.Open })
+		r.gAnswered.Load().open()
+		r.await("b closed or installed", func() bool { return r.has(fmt.Sprintf("closed:%d", r.old.Load())) || r.has(installed) })
+		if f := r.eng.Snapshot().Faults(); r.has(installed) || len(f) != 0 {
+			t.Fatalf("b dropped at its cut activation's answer: faults %+v, records %v; want it closed, installed nowhere, no fault", f, r.records())
+		}
+	})
+	t.Run("a_set_published_at_a_cut_prefills_answer", func(t *testing.T) {
+		r, installed := cutAtAnswer(t, 0)
+		r.gPub.Load().arm()
+		r.box.set(b782Alts(false, 44100, 88200))
+		r.async("refreshed", func() error { r.b.RefreshDSD(true); return nil })
+		r.await("the set published, its judgement held", func() bool { return r.has("held:published") })
+		r.gAnswered.Load().open()
+		r.await("b's wait for its judgement, its installation or a fault", func() bool {
+			return r.has(fmt.Sprintf("unjudged:%d", r.old.Load())) || r.has(installed) || len(r.eng.Snapshot().Faults()) > 0
+		})
+		if f := r.eng.Snapshot().Faults(); r.has(installed) || len(f) != 0 {
+			t.Fatalf("a set published at b's cut activation's answer: installed %v, faults %+v; want b waiting for its judgement, installed nowhere, no fault", r.has(installed), f)
+		}
+		r.gPub.Load().open()
+		r.await("b handed off again", func() bool { return r.has(fmt.Sprintf("replan:%d", r.old.Load())) })
+	})
 	t.Run("a_replan_between_the_checks_and_the_decision", func(t *testing.T) {
 		r, _ := adopted(t, plain, true, false)
 		r.gPrep.Load().arm()
@@ -5889,6 +5964,8 @@ type b782Rig struct {
 	// now is the backend's time past fixtureT0 (DSDPolicy.Now), which the test
 	// moves; marks counts the barriers' position markers, calls the SinkCalls.
 	now, marks, calls atomic.Int64
+	// prefill is what native sinks prefill, their plan's own for 0 (B1265).
+	prefill time.Duration
 }
 
 // b782Opts is a rig's DAC and queue: its choice, capped at max, the playback
@@ -5989,6 +6066,9 @@ func (r *b782Rig) openSink(ctx context.Context, c alsapcm.SinkConfig) (*alsapcm.
 // entry.
 func (r *b782Rig) openNative(ctx context.Context, c alsapcm.DSDConfig) (*alsapcm.DSDSink, error) {
 	r.add("opener:native")
+	if r.prefill > 0 {
+		c.Prefill = r.prefill
+	}
 	if r.checkHold.CompareAndSwap(true, false) {
 		check := c.Check
 		c.Check = func(n alsapcm.NodeInfo) error {
