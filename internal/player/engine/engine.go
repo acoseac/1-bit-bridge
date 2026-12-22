@@ -1053,7 +1053,8 @@ type reply struct {
 // and not yet admitted, where do abandons it (command.admission), so the
 // owner refuses it in turn; one that ends after the owner admitted c means
 // c may run and its reply is dropped. The owner answers what it took before
-// Done closes, so do answers ReasonClosed only after an owner panic.
+// Done closes, a command it reaches while closing with ReasonClosed too, so
+// do's own ReasonClosed (Done closed, no reply waiting) needs an owner panic.
 func (e *Engine) do(c *command) reply {
 	if r, sent := e.send(c); !sent {
 		return r
