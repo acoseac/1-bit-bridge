@@ -10,11 +10,9 @@ import (
 	"time"
 )
 
-// Where a cutRig's first prefill waits, beside a count of frames taken first.
-const (
-	fullBuffer = -1 // for room in the full buffer of a running stream
-	heldWrite  = -2 // inside its first WRITEI, which then takes 3 frames
-)
+// Where a cutRig's first prefill waits, beside a count of frames taken first: for
+// room in a running stream's full buffer, or inside a first WRITEI that takes 3.
+const fullBuffer, heldWrite = -1, -2
 
 // cutRig is a sink of either transport with 128 bits a channel queued, whose
 // first activation, on a goroutine of its own, waits in its prefill (B1265).
@@ -71,9 +69,8 @@ func EachTransport(t *testing.T, f func(t *testing.T, dop bool)) {
 	t.Run("dop", func(t *testing.T) { f(t, true) })
 }
 
-// run is what one hardware run must give the kernel: silence frames of 0x69,
-// then, with music, the bits queued and the tail, by dopStream or in
-// DSD_U32_BE's own layout.
+// run is what one hardware run must give the kernel: silence frames of 0x69, then,
+// with music, the bits queued and the tail, by dopStream or as DSD_U32_BE has them.
 func (r *cutRig) run(silence int, music bool) []byte {
 	b, d := bytes.Repeat([]byte{0x69}, silence*8), newDoPStream().silence(silence)
 	if music {
@@ -142,9 +139,8 @@ func (r *cutRig) cut(t *testing.T) {
 	}
 }
 
-// resume asks for a Resume, runs registered once it stands, and says, once
-// the writer next waits on the DAC, whether the Resume is still unanswered:
-// its interrupt ended every wait before it.
+// resume asks for a Resume, runs registered once it stands, and says whether it is
+// unanswered at the writer's next wait on the DAC, its interrupt having ended the last.
 func (r *cutRig) resume(t *testing.T, registered func()) (answer <-chan error, waits bool) {
 	t.Helper()
 	ch, gen := make(chan error, 1), 1+r.resumes
@@ -164,9 +160,8 @@ func (r *cutRig) resume(t *testing.T, registered func()) (answer <-chan error, w
 	return ch, r.activation != nil
 }
 
-// finish lets the DAC play, wants the Resume answered, ends the stream, and
-// compares every byte given: the runs before, then one of silence frames and
-// the music.
+// finish lets the DAC play, wants the Resume answered, ends the stream, and compares
+// every byte given: the runs before, then one of silence frames and the music.
 func (r *cutRig) finish(t *testing.T, resumed <-chan error, silence int, before ...[]byte) {
 	t.Helper()
 	r.k.free()
@@ -250,9 +245,8 @@ func TestPauseSilencePaysNoPrefill(t *testing.T) {
 	})
 }
 
-// The paused writer is held at its look at the stream, past its decision to
-// write a period of silence and before that write's wait can be cancelled,
-// while a Resume registers and its interrupt finds no wait.
+// The paused writer is held past its decision to write silence and before that write's
+// wait can be cancelled, while a Resume registers and its interrupt finds no wait.
 func TestAResumeAheadOfThePauseSilencesWaitIsAnswered(t *testing.T) {
 	EachTransport(t, func(t *testing.T, dop bool) {
 		r := newCutRig(t, dop, 200*time.Millisecond, fullBuffer, PauseZeros)
@@ -278,21 +272,33 @@ func TestAResumeAheadOfThePauseSilencesWaitIsAnswered(t *testing.T) {
 
 func TestAPausedFirstPrefillIsReleasedWithItsBalance(t *testing.T) {
 	EachTransport(t, func(t *testing.T, dop bool) {
-		t.Run("expiry", func(t *testing.T) {
-			r := newCutRig(t, dop, time.Millisecond, 3, PauseKernel)
-			r.cut(t)
-			r.k.play(t, 30*time.Second-time.Millisecond)
-			if p := r.Position(); !p.Paused || p.Released || r.k.callsOf(ioctlDrop) != 0 {
-				t.Fatalf("a millisecond before 30 s: %+v; want the sink held", p)
-			}
-			r.k.grant(time.Millisecond)
-			nativeWait(t, r.DSDSink, "the release at 30 s", func() bool { return r.released })
-			if r.prefill != 0 {
-				t.Fatalf("the node released with %d frames of its prefill still owed", r.prefill)
-			}
-			resumed, _ := r.resume(t, nil)
-			r.finish(t, resumed, r.whole, r.run(3, false))
-		})
+		for name, cut := range map[string]int{"expiry": 0, "a_cut_reopen": 5} {
+			t.Run(name, func(t *testing.T) {
+				r := newCutRig(t, dop, time.Millisecond, 3, PauseKernel)
+				r.cut(t)
+				r.k.play(t, 30*time.Second-time.Millisecond)
+				if p := r.Position(); !p.Paused || p.Released || r.k.callsOf(ioctlDrop) != 0 {
+					t.Fatalf("a millisecond before 30 s: %+v; want the sink held", p)
+				}
+				r.k.grant(time.Millisecond)
+				nativeWait(t, r.DSDSink, "the release at 30 s", func() bool { return r.released })
+				if r.prefill != 0 {
+					t.Fatalf("the node released with %d frames of its prefill still owed", r.prefill)
+				}
+				fresh := r.whole
+				if cut > 0 { // a Resume's own prefill, cut in its turn, is not taken up again
+					fresh = cut
+					r.script(cut)
+					reopened, _ := r.resume(t, nil)
+					r.cut(t)
+					if e := receive(t, reopened, "the reopened Resume's answer"); ReasonOf(e) != ReasonCancelled || errors.Is(e, ErrPrefillPaused) {
+						t.Fatalf("the reopened Resume a Pause cut answered %v; want its write's cancellation, no first prefill's cut", e)
+					}
+				}
+				resumed, _ := r.resume(t, nil)
+				r.finish(t, resumed, fresh, r.run(3, false))
+			})
+		}
 		for name, mode := range map[string]ReleaseMode{"track_change": TrackChange, "immediate": Immediate} {
 			t.Run("paused_"+name, func(t *testing.T) {
 				r := newCutRig(t, dop, time.Millisecond, 3, PauseKernel)

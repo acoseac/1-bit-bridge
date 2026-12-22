@@ -16,9 +16,8 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/player/playback/playbacktest"
 )
 
-// cutPrefill is prefillOn's rig for a Pause during b's first prefill (B1265):
-// b is DSD128, native or DoP, its prefill a second, five of its node's
-// buffers, paused by the kernel's PAUSE or by silence.
+// cutPrefill is prefillOn's rig for a Pause during b's first prefill (B1265): b is DSD128,
+// native or DoP, its prefill a second, five of its buffers, paused by PAUSE or by silence.
 type cutPrefill struct {
 	*dsdRig
 	dop       bool
@@ -57,17 +56,13 @@ func newCutPrefill(t *testing.T, dop, kernel bool, refs ...string) *cutPrefill {
 // holdAt holds the next step of that name, the activation's or the producer's.
 func (p *cutPrefill) holdAt(step string) *gate {
 	g := newGate(p.t)
-	p.w.mu.Lock()
-	defer p.w.mu.Unlock()
-	p.holds[step] = g
+	p.w.note(func() { p.holds[step] = g })
 	return g
 }
 
 func (p *cutPrefill) pass(step string) {
-	p.w.mu.Lock()
-	g := p.holds[step]
-	delete(p.holds, step)
-	p.w.mu.Unlock()
+	var g *gate
+	p.w.note(func() { g = p.holds[step]; delete(p.holds, step) })
 	if g != nil {
 		g.pass()
 	}
