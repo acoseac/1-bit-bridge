@@ -18,8 +18,12 @@ import (
 // first. The sidecar walks have passed over the same names since B207.
 
 // skippedCacheDirs are directories a library walk skips, one of each kind:
-// a NAS recycle bin and snapshot, Synology's metadata, and a dot-directory.
-var skippedCacheDirs = []string{"#recycle", "#snapshot", "@eaDir", ".Trashes"}
+// a NAS recycle bin and snapshot, Synology's metadata, and a dot-directory;
+// and two it enters, though their names start with a dot, because albums are
+// named so (fsutil.HiddenDir, backlog B1369). The cache keeps its covers at
+// its top and in thumbs/ alone, so no folder of it mirrors an album, and these
+// walks delete: they pass over every dot-named one.
+var skippedCacheDirs = []string{"#recycle", "#snapshot", "@eaDir", ".Trashes", "...Album", ".38 Special"}
 
 // TestArtworkGCPassesOverTheDirectoriesALibraryWalkSkips — an orphan cover
 // at the top of the cache goes; the same name inside each skipped directory

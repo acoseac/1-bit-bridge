@@ -156,6 +156,112 @@ func TestListExcludesDotFiles(t *testing.T) {
 	}
 }
 
+// writeListed writes a small file at rel, its folders made, under root.
+func writeListed(t *testing.T, root, rel, body string) {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// listEntries returns what /v1/list answers for a library path.
+func listEntries(t *testing.T, hs *httptest.Server, tok, path string) []Entry {
+	t.Helper()
+	resp := authGet(t, hs, "/v1/list?path="+url.PathEscape(path), tok)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/list for %q: status %d", path, resp.StatusCode)
+	}
+	var entries []Entry
+	if err := json.NewDecoder(resp.Body).Decode(&entries); err != nil {
+		t.Fatal(err)
+	}
+	return entries
+}
+
+// requireRootLists asserts the names /v1/list answers for the library root, in
+// its order, a folder's followed by a slash.
+func requireRootLists(t *testing.T, hs *httptest.Server, tok string, want ...string) {
+	t.Helper()
+	var got []string
+	for _, e := range listEntries(t, hs, tok, "") {
+		name := e.Name
+		if e.IsDir {
+			name += "/"
+		}
+		got = append(got, name)
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("the root lists\n\t%s\nwant\n\t%s", strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
+	}
+}
+
+// TestListShowsAnAlbumFolderWhoseNameStartsWithDots: the two shapes of album
+// name the scanner indexes (fsutil.HiddenDir) are listed as the folders they
+// are, so the listing and the manifest show the same albums. Nothing else
+// dot-named is: no file, whatever follows its dot, since the shapes are a
+// folder's alone, and no other folder, the bridge's own trash among them.
+func TestListShowsAnAlbumFolderWhoseNameStartsWithDots(t *testing.T) {
+	hs, tok, root := fileFixture(t)
+	for _, rel := range []string{
+		"...And Justice for All/01 Blackened.flac",
+		".38 Special/01.flac",
+		".Trashes/x.flac",
+		".bridge-trash/1/A/x.flac",
+		"..data/y.flac",
+		"._01 Blackened.flac",
+		".38 Special.flac",
+		"...x.flac",
+	} {
+		writeListed(t, root, rel, "x")
+	}
+
+	requireRootLists(t, hs, tok, "...And Justice for All/", ".38 Special/", "Artist/")
+}
+
+// TestAnAlbumFolderWhoseNameStartsWithDotsIsServedInside: the listing inside
+// such a folder, /v1/stat and a ranged read agree about its track. None of
+// the three looks at a leading dot in the path it is given, before the folder
+// was shown or after.
+func TestAnAlbumFolderWhoseNameStartsWithDotsIsServedInside(t *testing.T) {
+	const album = "Metallica/...And Justice for All"
+	const track, body = album + "/01 Blackened.flac", "0123456789"
+	hs, tok, root := fileFixture(t)
+	writeListed(t, root, track, body)
+
+	entries := listEntries(t, hs, tok, album)
+	if len(entries) != 1 {
+		t.Fatalf("the album folder lists %+v, want its one track", entries)
+	}
+	if e := entries[0]; e.Path != track || e.IsDir || e.Size != int64(len(body)) {
+		t.Errorf("the album folder lists %+v, want the track %q, a file of %d bytes", e, track, len(body))
+	}
+
+	resp := authGet(t, hs, "/v1/stat?path="+url.PathEscape(track), tok)
+	defer resp.Body.Close()
+	var st StatResponse
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		t.Fatalf("GET /v1/stat: status %d: %v", resp.StatusCode, err)
+	}
+	if st.IsDir || st.Size != entries[0].Size || !st.ModTime.Equal(entries[0].ModTime) {
+		t.Errorf("/v1/stat says %+v, the listing %+v", st, entries[0])
+	}
+
+	read := authGetRange(t, hs, "/v1/read?path="+url.PathEscape(track), tok, "bytes=2-5")
+	defer read.Body.Close()
+	got, err := io.ReadAll(read.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.StatusCode != http.StatusPartialContent || string(got) != body[2:6] {
+		t.Errorf("a ranged read answered %d %q, want 206 %q", read.StatusCode, got, body[2:6])
+	}
+}
+
 func TestListFileReturns400(t *testing.T) {
 	hs, tok, _ := fileFixture(t)
 	resp := authGet(t, hs, "/v1/list?path=Artist/Album/01%20Track.flac", tok)

@@ -351,6 +351,51 @@ func TestWatcherIgnoresDotfiles(t *testing.T) {
 	}
 }
 
+// TestWatcherWatchesAnAlbumFolderWhoseNameStartsWithDots: an album folder
+// made while the bridge runs is watched, though its name starts with dots
+// (fsutil.HiddenDir), so a track that arrives in it later is indexed.
+//
+// The creation also schedules a scan of the folder's parent, and that scan
+// alone would index a file dropped at once. So the file waits for that scan to
+// have finished and for the folder's own watch. The watch is asked for by
+// name: a rule of the watcher's own that skipped the folder fails here,
+// whatever the scanner's says.
+func TestWatcherWatchesAnAlbumFolderWhoseNameStartsWithDots(t *testing.T) {
+	const album = "...And Justice for All"
+	libDir, store, w := newWatcherFixture(t, "Music", 50*time.Millisecond)
+	scanned := make(chan struct{}, 1)
+	w.afterDispatchHookForTests = func() {
+		select {
+		case scanned <- struct{}{}:
+		default:
+		}
+	}
+	startWatcher(t, w)
+
+	if err := os.Mkdir(filepath.Join(libDir, album), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-scanned:
+	case <-watchGiveUp(t, watchWaitReserve):
+		t.Fatal("the album folder's creation caused no scan")
+	}
+	watchWaitUntil(t, func() bool { return watched(w, album) }, func() string {
+		if kqueueBackend {
+			return "" // its watch waits for a flush, which can come after the scan
+		}
+		return "its creation's scan has finished, and here its watch is added before that scan is asked for"
+	}, "the new album folder is not watched")
+
+	if err := os.WriteFile(filepath.Join(libDir, album, "01.flac"), []byte("not a real flac"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	watchWaitUntil(t, func() bool {
+		st, err := store.GetTrackStat(context.Background(), album+"/01.flac")
+		return err == nil && st != nil
+	}, nil, "a track dropped into the album folder was never indexed")
+}
+
 // TestIsWatchLimitError pins the substring matcher against the
 // canonical fsnotify WATCH-budget messages. fd-exhaustion ("too many
 // open files") is deliberately NOT a watch-limit error — it routes to

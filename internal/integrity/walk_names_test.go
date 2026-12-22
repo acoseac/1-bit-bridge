@@ -147,6 +147,63 @@ func TestTheRenditionProbeCountsNoRenditionInADirectoryALibraryWalkSkips(t *test
 	}
 }
 
+// TestSidecarWalksEnterADotNamedAlbumsFolder — a rendition's folder mirrors its
+// album's, so the walks enter the two shapes of dot-named folder the scanner
+// indexes (fsutil.HiddenDir, backlog B1369): a live rendition under "...And
+// Justice for All" is known, a stale one is an orphan a sweep can reclaim, and
+// the mount-loss probe sees that the tree holds renditions. Every other
+// dot-named directory is passed over as before, at the top and further down:
+// a scratch folder, an artwork cache kept inside the tree, and a volume's
+// trash, whose files an operator put there to get back.
+func TestSidecarWalksEnterADotNamedAlbumsFolder(t *testing.T) {
+	entered := []string{"...And Justice for All", ".38 Special"}
+	passedOver := []string{".scratch", ".artwork", ".Trashes"}
+
+	root := t.TempDir()
+	var live, stale []string
+	for _, name := range entered {
+		live = append(live, seedTree(t, root, "Metallica/"+name+"/"+renditionName)...)
+		stale = append(stale, seedTree(t, root,
+			"Metallica/"+name+"/02.flac.upscaled-v2-176400-24.flac",
+			name+"/"+renditionName,
+		)...)
+	}
+	for _, name := range passedOver {
+		seedTree(t, root, name+"/"+renditionName, "Metallica/"+name+"/"+renditionName)
+	}
+
+	inv, err := TakeSidecarInventory(context.Background(), root, knownOf(live...), SidecarInventoryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inv.Files != len(live)+len(stale) || inv.Known != len(live) || inv.Orphans != len(stale) {
+		t.Errorf("files=%d known=%d orphans=%d, want %d, %d and %d: what the albums' folders hold, nothing of the others",
+			inv.Files, inv.Known, inv.Orphans, len(live)+len(stale), len(live), len(stale))
+	}
+	got := append([]string(nil), inv.OrphanPaths...)
+	sort.Strings(got)
+	sort.Strings(stale)
+	if strings.Join(got, "\n") != strings.Join(stale, "\n") {
+		t.Errorf("orphan paths:\n%s\nwant the albums' stale renditions:\n%s",
+			strings.Join(got, "\n"), strings.Join(stale, "\n"))
+	}
+
+	holds := func(name string, want bool) {
+		t.Helper()
+		dir := t.TempDir()
+		seedTree(t, dir, name+"/"+renditionName)
+		if got, err := TreeHoldsVariantSidecars(dir); got != want || err != nil {
+			t.Errorf("a tree whose one rendition is in %s: TreeHoldsVariantSidecars = %v, %v; want %v, nil", name, got, err, want)
+		}
+	}
+	for _, name := range entered {
+		holds(name, true)
+	}
+	for _, name := range passedOver {
+		holds(name, false)
+	}
+}
+
 // TestOrphanSidecarSweeperLeavesARecycleBinAndASnapshotAlone — the
 // background sweep over a NAS share. With a visible snapshot holding a copy
 // of the tree, every tick refused as a lost index ("the catalog is far
