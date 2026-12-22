@@ -85,7 +85,10 @@ const (
 // history is the engine's local history (B1041): plays, held, waits and closed
 // are the owner's, the sink the worker's; ids, made ahead, and finals pass
 // between. held is the sealed plays, in order, that wait for the open play
-// waits, which a seek carried, to seal first.
+// waits, which a seek carried, to seal first, however long that takes: a
+// pause, then the rest of that play, unless a dropped seek, the release, a
+// stop or the shutdown seals it sooner. That keeps the order, and the held
+// plays are lost if the process dies first.
 type history struct {
 	sink    HistorySink
 	clk     clock
@@ -232,7 +235,7 @@ func (e *Engine) closeHistory(s *session) {
 // takes: a positive one goes to the worker once, its place keeping room for
 // it, in order, so one sealed while an earlier play a seek carries is open is
 // held, with those sealed after it, until that play seals, and then follows
-// it; a refused one writes nothing.
+// it; a refused one writes nothing, so nothing waits for it.
 func (hs *history) seal(occ OccurrenceID) {
 	if hs == nil || hs.plays[occ] == nil {
 		return
@@ -249,7 +252,7 @@ func (hs *history) seal(occ OccurrenceID) {
 	if occ == hs.waits || hs.waits == 0 {
 		hs.waits = 0
 		for o, c := range hs.plays {
-			if c.seg == 0 && o < occ && o > hs.waits && len(hs.held) > 0 {
+			if c.seg == 0 && !c.none && o < occ && o > hs.waits && len(hs.held) > 0 {
 				hs.waits = o
 			}
 		}

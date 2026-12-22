@@ -392,7 +392,8 @@ func (p PlayerConfig) MarshalYAML() (any, error) {
 // UnmarshalYAML reads the block, and never fails the load: a block that does
 // not read is kept as written (keepable), with the reason (Problem), and the
 // player is off. yaml.v3 decodes each value, so a bool or an integer reads
-// as it does everywhere else in the config, and the reason is this
+// as it does everywhere else in the config, but for localHistory, an opt-in
+// that takes true or false only (B1553), and the reason is this
 // package's own, naming the field and its line and quoting no value: a
 // serial in the wrong place must not reach a log.
 func (p *PlayerConfig) UnmarshalYAML(n *yaml.Node) error {
@@ -1054,7 +1055,10 @@ func (r *playerReader) player(n *yaml.Node) PlayerConfig {
 		case "openhomePort":
 			p.OpenHomePort = r.optionalWhole(v, at+".openhomePort")
 		case "localHistory":
-			r.boolean(v, at+".localHistory", &p.LocalHistory)
+			// Not boolean, which also takes yaml.v3's other words for a bool.
+			if vv := deref(v); vv.Kind != yaml.ScalarNode || (vv.ShortTag() != "!!bool" && !isNull(vv)) || vv.Decode(&p.LocalHistory) != nil {
+				r.fail(vv, at+".localHistory", "must be true or false")
+			}
 		default:
 			return false
 		}
