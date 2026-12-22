@@ -129,8 +129,8 @@ func (s *DSDSink) loopNative() {
 				if !terminal && !held && !caused && (end != nil || !s.releasing) {
 					s.err = errors.Join(s.err, e)
 				}
-				if held && !r.resume {
-					s.active = false
+				if held && !r.resume && !errors.Is(e, ErrPrefillPaused) {
+					s.active = false // a run a Pause cut in its first prefill goes on (B1265)
 				}
 				if caused && !terminal {
 					e = s.lifeCancelled(r.op, end)
@@ -158,6 +158,16 @@ func (s *DSDSink) loopNative() {
 			select {
 			case <-s.kick:
 			case <-s.done:
+				return
+			}
+			continue
+		}
+		if s.prefill > 0 {
+			// The run a Pause cut, resumed: the rest of its prefill goes before
+			// any content and any end, a period at a time, what an interruption
+			// leaves of one still owed (B1265).
+			if e := s.payPrefill(s.params.PeriodFrames); e != nil && ReasonOf(e) != ReasonCancelled {
+				s.setNativeError(e)
 				return
 			}
 			continue
@@ -292,13 +302,31 @@ func (s *DSDSink) activateNative(r *nativeRequest) error {
 		// A new hardware run: its DoP markers start at 05, before its prefill,
 		// and the retained canonical content is packed from there.
 		s.dopPhase = 0x05
-		e := s.nativeSilence(nativeFrames(s.params.RateHz, s.cfg.Prefill), false, false)
+		s.prefill = nativeFrames(s.params.RateHz, s.cfg.Prefill)
+		e := s.payPrefill(s.prefill)
 		if e != nil && s.expectedReleaseCancellation(e) {
 			return fmt.Errorf("%w: the prefill was cut short: %w", ErrActivationFenced, e)
 		}
-		return e
+		if r.resume {
+			s.prefill = 0 // a Resume's own prefill is not taken up again once cut
+			return e
+		}
+		return s.prefillCut(r.op, e)
 	}
 	return nil
+}
+
+// prefillCut types e, what ended the first activation's prefill, as a Pause's
+// cut where one made it (B1265). Only a Pause, a Finish, a release and the end
+// of the life cancel that write: a Finish is marked, no Pause registers past a
+// release, and the life's end answers for itself in loopNative.
+func (s *DSDSink) prefillCut(op string, e error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ReasonOf(e) != ReasonCancelled || !s.paused || s.finishing {
+		return e
+	}
+	return &Error{Reason: ReasonCancelled, Op: op, Endpoint: s.params.Endpoint, Detail: "a pause cut the prefill", Err: fmt.Errorf("%w: %w", ErrPrefillPaused, e)}
 }
 
 // nativeContext installs cancellation under the same lock as the command's
@@ -311,6 +339,8 @@ func (s *DSDSink) activateNative(r *nativeRequest) error {
 // the life decides both: a second could see an end the first did not, and
 // cancel the write with the release still TrackChange (round 2). A tail
 // write's context descends from releaseCtx, which the life does not end.
+// Pause silence on a run that owes prefill yields to a Resume registered before
+// this point, whose interrupt found no wait to end (B1265).
 func (s *DSDSink) nativeContext(tail, allowPaused bool) (context.Context, context.CancelFunc) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -325,7 +355,7 @@ func (s *DSDSink) nativeContext(tail, allowPaused bool) (context.Context, contex
 	ctx, cancel := context.WithCancel(parent)
 	s.waitIdle = false
 	s.waitCancel = cancel
-	if ended || (s.releasing && (!tail || s.mode == Immediate)) || s.revoked || (s.paused && !allowPaused) {
+	if ended || (s.releasing && (!tail || s.mode == Immediate)) || s.revoked || (s.paused && !allowPaused) || (allowPaused && s.prefill > 0 && s.activation != nil) {
 		cancel()
 	}
 	return ctx, cancel
@@ -384,6 +414,16 @@ func (s *DSDSink) nativeSilence(frames int, tail, allowPaused bool) error {
 		frames -= n
 	}
 	return nil
+}
+
+// payPrefill writes at most frames of the prefill the run owes, and takes off it
+// what the kernel took, an errored write's prefix included. Pause silence and
+// the tail go past it, and pay nothing (B1265).
+func (s *DSDSink) payPrefill(frames int) error {
+	before := s.run.written
+	e := s.nativeSilence(min(frames, s.prefill), false, false)
+	s.prefill -= int(s.run.written - before)
+	return e
 }
 func (s *DSDSink) measureNative() error {
 	st, e := s.dev.status()
@@ -520,7 +560,7 @@ func (s *DSDSink) closeNative() error {
 	if d == nil {
 		return nil
 	}
-	s.dev = nil
+	s.dev, s.prefill = nil, 0 // the run ends with its node, and what it owes with it
 	err := releaseRecovered(d, s.cfg.Log, "the native sink's close")
 	if err != nil {
 		s.mu.Lock()

@@ -131,10 +131,16 @@ func prefillRig(t *testing.T, w *lifecycleSeams, park bool) (*dsdRig, []uint32, 
 	d := newDSDRigWith(t, initialPolicy(dsdstate.ModeNative), func(p *playback.DSDPolicy) {
 		p.Profiles = playbacktest.KnownProfiles(&dacprofile.Timing{DSDPrefillMs: 1000})
 	}, func(o *rigOptions) { o.seams = w.seams(nil) })
+	ids, ob, letWrite := prefillOn(t, d, w, park, "a", "b", "c")
+	return d, ids, ob, letWrite
+}
+
+func prefillOn(t *testing.T, d *dsdRig, w *lifecycleSeams, park bool, refs ...string) ([]uint32, engine.OccurrenceID, func()) {
+	t.Helper()
 	d.files.add("a", wav(44100, 16, pattern(1, 4410, 16)))
 	d.files.add("b", dsd(playbacktest.DSD128, 0.25))
 	d.files.add("c", dsd(playbacktest.DSD64, 0.25))
-	ids := d.insert("a", "b", "c")
+	ids := d.insert(refs...)
 	d.play()
 	ob := d.occurrenceOf(ids[1])
 	act := w.holdActivation(t, ob)
@@ -144,13 +150,13 @@ func prefillRig(t *testing.T, w *lifecycleSeams, park bool) (*dsdRig, []uint32, 
 	if !park {
 		act.letGo()
 		d.k.Await(t, "b's prefill filling its node's buffer, the writer waiting on the DAC", func(v alsapcm.KernelView) bool { return v.Opens == 2 && runningAndWaiting(v) })
-		return d, ids, ob, func() {}
+		return ids, ob, func() {}
 	}
 	parked, letWrite := d.k.ParkNextWrite()
 	t.Cleanup(letWrite)
 	act.letGo()
 	awaitHeld(t, "the first write of b's prefill, held inside the kernel", parked)
-	return d, ids, ob, letWrite
+	return ids, ob, letWrite
 }
 
 func silence(b []byte) bool { return len(b) > 0 && bytes.Equal(b, bytes.Repeat([]byte{0x69}, len(b))) }

@@ -3,6 +3,7 @@ package playback
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -269,6 +270,49 @@ func TestAnActivationWhoseFirstReadPanicsIsRefused(t *testing.T) {
 		t.Fatalf("activation answered %v; want unread policy", err)
 	}
 	checkContained(t, s)
+}
+
+// A first activation whose prefill a Pause cut installs its sink on what stands
+// as its answer is read (B1265): here what has come since, each alone.
+func TestACutPrefillsAnswerIsRecheckedBeforeItInstalls(t *testing.T) {
+	row := func(name string, want error, since func(*session, *occ, *output)) {
+		t.Run(name, func(t *testing.T) {
+			b, _ := fixtureSessionBackend(t)
+			s, o, cur := newSession(b, 1), openedOcc(b, 2), b.dsd.Load()
+			defer s.cancel()
+			out := &output{s: s, occurrence: 2, admitted: cur, positionFailed: true, lastPosition: alsapcm.Position{State: alsapcm.SinkPaused}}
+			out.setOpenedIdentity(cur.set.Identity())
+			s.ev, s.cur, o.out, o.claimed = &replans{}, out, out, true
+			since(s, o, out)
+			if err := s.keepCutPrefill(o, out); fmt.Sprint(err) != fmt.Sprint(want) || errors.Is(err, errUnjudged) != errors.Is(want, errUnjudged) || errors.Is(err, errReplanned) != errors.Is(want, errReplanned) || err == nil && out.admitted != nil && o.admitted != b.dsd.Load() {
+				t.Fatalf("the answer is %v, the occurrence under the set published %v; want %v, and one kept under that set", err, o.admitted == b.dsd.Load(), want)
+			}
+		})
+	}
+	fenced, gone := errors.New("native activation fenced"), errors.New("the node is gone")
+	state := func(st alsapcm.SinkState) func(*session, *occ, *output) {
+		return func(_ *session, _ *occ, out *output) { out.lastPosition = alsapcm.Position{State: st, Err: gone} }
+	}
+	publish := func(s *session, set dsdSet) { s.b.dsd.Store(&set) }
+	row("a Play", nil, state(alsapcm.SinkPlaying))
+	row("the pause's release", nil, state(alsapcm.SinkReleased))
+	row("a set with its plan", nil, func(s *session, _ *occ, _ *output) { publish(s, *s.b.dsd.Load()) })
+	row("a set the harness's approval ignores", nil, func(s *session, _ *occ, out *output) { out.admitted = nil; publish(s, dsdSet{}) })
+	row("a set with another plan", errUnjudged, func(s *session, o *occ, _ *output) { o.policyPlan.Tuple.Pause = "another"; publish(s, *s.b.dsd.Load()) })
+	row("a set that plays no DSD", errors.New(errUnjudged.Error()), func(s *session, _ *occ, _ *output) { publish(s, dsdSet{}) })
+	row("its re-plan", errReplanned, func(_ *session, o *occ, _ *output) { o.stale = true })
+	row("its deletion", errReplanned, func(_ *session, o *occ, _ *output) { o.dropped = true })
+	row("its deletion and the session's release", fenced, func(s *session, o *occ, _ *output) { o.dropped, s.releasing = true, true })
+	row("a leading occurrence's re-plan", fenced, func(_ *session, o *occ, _ *output) { o.stale, o.leading = true, true })
+	row("the session's release", fenced, func(s *session, _ *occ, _ *output) { s.releasing = true })
+	row("its DSD's revocation", fenced, func(s *session, _ *occ, _ *output) { s.nativeRevoked = true })
+	row("another current sink", fenced, func(s *session, _ *occ, _ *output) { s.cur = nil })
+	row("its sink's drain", fenced, func(_ *session, _ *occ, out *output) { out.drained = true })
+	row("its sink's close", fenced, func(_ *session, _ *occ, out *output) { out.closed = true })
+	row("its sink's end", fenced, state(alsapcm.SinkStopped))
+	row("its sink's failure", gone, state(alsapcm.SinkEnded))
+	row("a failed cleanup", gone, func(s *session, _ *occ, _ *output) { s.releaseErr = gone })
+	row("a fault", gone, func(s *session, _ *occ, _ *output) { s.fault = &engine.Fault{Detail: gone.Error()} })
 }
 
 func TestTheMonitorTakesItsNextTickAfterAPanic(t *testing.T) {
