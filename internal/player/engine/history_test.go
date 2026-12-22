@@ -125,6 +125,7 @@ func (h *harness) sample(s *fakeSession, o OccurrenceID, secs float64, b Binding
 	mark := h.appliedMark()
 	d := time.Duration(secs * float64(time.Second))
 	he.Heard(s.id, Heard{Occurrence: o, Frames: int64(secs * 44100), RateHz: 44100, Measured: histT0.Add(d), Binding: b})
+	h.waitApplied("handled heard", mark) // an earlier position's note may still be due
 	s.position(o, 0)
 	h.waitApplied("handled position", mark)
 }
