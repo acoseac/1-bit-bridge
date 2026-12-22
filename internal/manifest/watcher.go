@@ -295,7 +295,8 @@ func (wt *Watcher) Run(ctx context.Context) error {
 	}()
 	defer wt.w.Close()
 
-	roots := wt.holdAbsentRoots(ctx, wt.scanner.Roots())
+	roots := wt.holdAbsentRoots(ctx, slices.DeleteFunc(wt.scanner.Roots(),
+		func(r string) bool { return wt.scanner.dataDir.Names(r, r) })) // nothing to watch there
 	ids := wt.rootIdentities(roots)
 	fails, on := wt.watchRoots(roots)
 	if !on {
@@ -689,7 +690,7 @@ func (wt *Watcher) addTree(root string, isConfiguredRoot bool) error {
 	pass := wt.heldBelow(root)
 	var base string
 	limitHit := false
-	rootWatch, err := walkWatchTree(wt.walkRootOf(root, isConfiguredRoot), isConfiguredRoot, func(path string, _ fs.DirEntry, watch bool) error {
+	rootWatch, err := walkWatchTree(wt.walkRootOf(root, isConfiguredRoot), isConfiguredRoot, wt.scanner.dataDir, func(path string, _ fs.DirEntry, watch bool) error {
 		if !watch {
 			return nil
 		}
@@ -797,7 +798,7 @@ func (wt *Watcher) noteAlias(root, rootWatch string) {
 // walkWatchTree walks the tree the watcher watches from root and hands visit
 // every path it reaches: watch is true for a directory the watcher asks
 // fsnotify to watch, and false for everything else the walk reaches in such a
-// directory (a file, a link, a folder ShouldSkipDir names, which it does not
+// directory (a file, a link, a ShouldSkipDir or dataDir folder, which it does not
 // enter). It is the one walk: addTree, the kqueue budget's plan
 // (planWatches) and CountWatchSet (bridge doctor's pre-flight) all go through
 // it, so what the watcher watches and what it counts cannot disagree. visit
@@ -848,7 +849,7 @@ func (wt *Watcher) noteAlias(root, rootWatch string) {
 // path, which ReadDirectoryChangesW follows. Only a configured root is
 // followed: a directory that appears at runtime is walked as the scanner
 // walks it, and the scanner walks no link below a root.
-func walkWatchTree(root string, isConfiguredRoot bool, visit func(path string, d fs.DirEntry, watch bool) error) (string, error) {
+func walkWatchTree(root string, isConfiguredRoot bool, dataDir fsutil.DataDir, visit func(path string, d fs.DirEntry, watch bool) error) (string, error) {
 	walkFrom, rootWatch, err := watchWalkStart(root, isConfiguredRoot)
 	if err != nil {
 		// The root cannot be seen through: the caller logs it as a
@@ -884,7 +885,9 @@ func walkWatchTree(root string, isConfiguredRoot bool, visit func(path string, d
 		// walkFrom (never root: a linked root's walkFrom carries the
 		// separator WalkableRoot appended). A runtime-discovered
 		// directory gets no exemption — see the docblock.
-		if (!isConfiguredRoot || path != walkFrom) && ShouldSkipDir(d.Name()) {
+		// dataDir is asked by root's own name: a linked root is walked elsewhere.
+		if (!isConfiguredRoot || path != walkFrom) && ShouldSkipDir(d.Name()) ||
+			dataDir.Names(root, filepath.Join(root, strings.TrimPrefix(path, walkFrom))) {
 			// Not entered, but fsnotify's kqueue backend opens it as an
 			// entry of the folder that holds it.
 			if err := visit(path, d, false); err != nil {

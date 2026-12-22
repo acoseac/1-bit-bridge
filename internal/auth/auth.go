@@ -1003,6 +1003,13 @@ func (s *Store) SetExpiry(id string, expiresAt *time.Time) (Token, error) {
 // given ID is unknown.
 var ErrNotFound = errors.New("token not found")
 
+// ErrSenderQualificationRequired is reserved for SetExpiry to refuse a token
+// whose current bearer must first qualify as a sender (B1041). Nothing returns
+// it yet: the console's token PATCH answers it 403
+// sender_qualification_required and `bridge token expire` names the token,
+// so only a test makes either answer it.
+var ErrSenderQualificationRequired = errors.New("sender qualification required")
+
 // ErrTokenChanged is returned by RotateIfHash when the token no longer
 // carries the hash its caller judged it by: it was rotated since.
 var ErrTokenChanged = errors.New("token changed since it was judged")

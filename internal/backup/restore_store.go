@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sync/atomic"
 
+	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/logging"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
@@ -22,9 +23,11 @@ import (
 // one-file VFS, mode=ro&immutable=1: checkSQLite's), so nothing is made in
 // the snapshot: manifest.PendingMigrations is the live database's reader, and
 // its hold of the store's lifetime lock would make bridge.db-open.lock there
-// (backlog B653 PR 2a; design-r2 §6.4).
-func snapshotUserVersion(path string) (int, error) {
-	f, err := os.Open(path)
+// (backlog B653 PR 2a; design-r2 §6.4). Its open is asked again while Windows
+// refuses it for a moment, as a stage's is (atomicwrite.ReadWithRetryCtx).
+func snapshotUserVersion(ctx context.Context, path string) (int, error) {
+	var f *os.File
+	err := atomicwrite.ReadWithRetryCtx(ctx, func() (err error) { f, err = os.Open(path); return err })
 	if err != nil {
 		return 0, err
 	}
@@ -59,19 +62,23 @@ func restoreReplacesDatabase(ctx context.Context, snapshotDir, dbTarget string, 
 		return false, nil
 	}
 	err := statFirst(ctx, snapshotDir, ManifestDBFileName)
-	if errors.Is(err, fs.ErrNotExist) {
+	if fsutil.NotThere(err) {
 		return false, nil
 	}
 	return err == nil, err
 }
 
+// statSnapshotFile is statFirst's stat: os.Stat, but in a test.
+var statSnapshotFile = os.Stat
+
 // statFirst is a restore's stat of the snapshot's file name before its first
 // write, on readFirst's worker: nil, a not-exist error, or the refusal (a
-// permission flap, transient I/O, a link loop), nothing written.
+// permission flap, transient I/O, a link loop, and for the database a path
+// the platform cannot reach: fsutil.NotThere), nothing written.
 func statFirst(ctx context.Context, snap, name string) error {
 	_, err := readFirst(ctx, snap, "stat", name, func(func(string)) (struct{}, error) {
-		_, err := os.Stat(filepath.Join(snap, name))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		_, err := statSnapshotFile(filepath.Join(snap, name))
+		if err != nil && (!errors.Is(err, fs.ErrNotExist) || name == ManifestDBFileName && !fsutil.NotThere(err)) {
 			err = fmt.Errorf("stat snapshot file %s: %w; nothing was restored", name, err)
 		}
 		return struct{}{}, err
@@ -119,17 +126,18 @@ func holdRestoreMarker(dbTarget string) (*updater.RestoreHold, error) {
 // (ErrMigrationHeld), and where this version is the one the armed install
 // replaces (ErrRestoreByPreviousVersion: a migration of its own needs no
 // record, a restore of a newer store would have none). A marker it could not
-// read is removed and said, as the store's own open says it.
-func recordRestoredStore(h *updater.RestoreHold) error {
+// read is removed and said, as the store's own open says it. It answers
+// whether it wrote the record (DisarmResult.StoreRecorded).
+func recordRestoredStore(h *updater.RestoreHold) (bool, error) {
 	res, err := h.Record()
 	if err != nil {
-		return fmt.Errorf("record in the install marker that the restore replaces the library database: %w; nothing was restored", err)
+		return false, fmt.Errorf("record in the install marker that the restore replaces the library database: %w; nothing was restored", err)
 	}
 	if res.Unreadable != nil {
 		logging.Component("backup").Warn("removed an install marker that could not be read before restoring the store",
 			"err", fsutil.ErrorWithoutPath(res.Unreadable))
 	}
-	return nil
+	return res.StoreRecorded, nil
 }
 
 // SetOnSourceWorkerEndForTest installs the hook a restore's source worker

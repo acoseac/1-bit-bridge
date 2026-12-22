@@ -271,5 +271,6 @@ func (e *Engine) dropSeek() {
 	if o.track != nil && o.track.Occurrence == sk.occ {
 		e.hear(nil)
 	}
+	e.hist.sealCarried(sk.occ)
 	e.touched()
 }

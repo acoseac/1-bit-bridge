@@ -81,7 +81,7 @@ func analyzeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		})
 	}
 
-	resolver := bridgefs.New(cfg.LibraryRoots)
+	resolver := bridgefs.New(cfg.LibraryRoots).WithDataDir(fsutil.DataDir{Dir: cfg.DataDir})
 	workerCount := *workers
 	if workerCount <= 0 {
 		workerCount = cfg.Analysis.EffectiveWorkers()

@@ -71,4 +71,4 @@ The gates ran on `14dd7bac`, the head this record's commit made, in one session 
 - `TestEveryCitedTestNameExists`;
 - `git diff --check 2edb6bb9 HEAD`: empty.
 
-The PR body carried these results until round 4 rewrote it for its own head.
+Round 4 added these gate results to this record.

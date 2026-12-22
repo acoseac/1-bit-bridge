@@ -223,6 +223,10 @@ type historyReadEventDTO struct {
 	OutputTarget *hardwareTargetDTO `json:"outputTarget,omitempty"`
 	DeviceID     string             `json:"deviceId,omitempty"`
 	DeviceName   string             `json:"deviceName,omitempty"`
+	// HistoryEventID is the ID an event was recorded with, absent on a
+	// legacy row (B1041): the identified upload stays 404, and the player's
+	// local history, an opt-in, records nothing while it is inactive.
+	HistoryEventID string `json:"historyEventId,omitempty"`
 }
 
 type historyListResponse struct {
@@ -302,6 +306,7 @@ func (s *Server) historyList(w http.ResponseWriter, r *http.Request) {
 			DeviceID:     historyDeviceID(e.SourceDeviceToken),
 			DeviceName:   e.SourceDeviceName,
 		}
+		dto.HistoryEventID = e.HistoryEventID
 		if e.IfaceType != "" || e.DeviceName != "" || e.OutputRate != 0 || e.IsDoP {
 			dto.OutputTarget = &hardwareTargetDTO{
 				InterfaceType: e.IfaceType,

@@ -145,6 +145,18 @@ type Store struct {
 	// transaction rolls back. Tests hold the re-queue there
 	// (SetResetEnrichedBeforeCommitForTest). Production leaves it nil.
 	resetEnrichedBeforeCommit func(context.Context) error
+
+	// holdNoLocks records that openStore's lifetime-lock hold went on without a
+	// kernel lock because the filesystem definitively answered it keeps none.
+	holdNoLocks bool
+
+	// identifiedMu serializes InsertIdentifiedHistoryBatch end to end on one
+	// pinned connection from s.db without holding s.mu across PRAGMAs or syncs.
+	identifiedMu sync.Mutex
+
+	// identifiedHooks holds test-only fault/boundary hooks for identified
+	// history writes. Production leaves it nil.
+	identifiedHooks *identifiedHistoryHooks
 }
 
 // indexedAtAdvanceSQL is the `SET indexed_at = …` expression EVERY
@@ -268,6 +280,22 @@ func callOpenStoreBeforeSQLite(path string) {
 	}
 }
 
+// storeURI is the store's DSN, which OpenStore and a full restore's settle
+// (settleConnection) open the database with, query before its pragmas.
+//
+// synchronous(NORMAL) pairs with WAL: ordinary commits skip WAL fsync (only
+// checkpoints sync), and most tables self-heal (rescan, re-enrich, LWW
+// playlist re-sync, variant GC); tokens/pairings live outside SQLite.
+// Identified history evidence (playback_history_identified) does not self-heal,
+// so its writer raises synchronous to FULL (plus fullfsync on darwin) on one
+// pinned connection and syncs the parent directory before answering;
+// checkpoint_fullfsync(1) ensures every pool connection's checkpoints sync
+// fully on darwin. Keeping NORMAL as default avoids paying FULL on ordinary
+// writes (on Windows, ~30 single-row writes/s under FlushFileBuffers).
+func storeURI(path, query, vfsQuery string) string {
+	return dsn.File(path, query+"_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=checkpoint_fullfsync(1)"+vfsQuery)
+}
+
 func storeOpenPaths(path string) []string {
 	return []string{path, path + "-wal", path + "-shm", path + "-journal", path + ladderLockSuffix, path + storeOpenLockSuffix}
 }
@@ -316,6 +344,13 @@ func OpenStore(path string) (*Store, error) {
 	return OpenStoreAdmitted(path, updater.MigrationPermit{})
 }
 
+// OpenStoreWithClockForTest is OpenStore with now as the store's clock from
+// before its ladder and its open-time cleanup run. Production code never
+// calls it.
+func OpenStoreWithClockForTest(path string, now func() time.Time) (*Store, error) {
+	return openStore(path, updater.MigrationPermit{}, now)
+}
+
 // OpenStoreAdmitted is OpenStore for serve's own start, carrying the
 // permission its admission gave it (updater.AdmitBoot, DisarmResult.Permit):
 // it migrates the store whatever the install's count, since the start the
@@ -337,10 +372,14 @@ func OpenStore(path string) (*Store, error) {
 // Every error return lets the hold go, and Close lets it go once every
 // connection has closed.
 func OpenStoreAdmitted(path string, permit updater.MigrationPermit) (*Store, error) {
+	return openStore(path, permit, time.Now)
+}
+
+func openStore(path string, permit updater.MigrationPermit, now func() time.Time) (*Store, error) {
 	if err := fsutil.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("mkdir store dir: %w", err)
 	}
-	release, err := holdStoreShared(path)
+	release, noLock, err := holdStoreShared(path)
 	if err != nil {
 		return nil, err
 	}
@@ -375,23 +414,14 @@ func OpenStoreAdmitted(path string, permit updater.MigrationPermit) (*Store, err
 	if err != nil {
 		return nil, fmt.Errorf("register store vfs: %w", err)
 	}
-	// synchronous(NORMAL) is SQLite's documented pairing for WAL: commits
-	// stop fsyncing the WAL (only checkpoints sync), and corruption stays
-	// impossible — an app crash loses nothing, an OS crash / power cut can
-	// only roll back the most recent commits. Every table here self-heals
-	// from that (rescan, re-enrich, LWW playlist re-sync, variant GC), and
-	// tokens/pairings don't live in SQLite at all. The default (FULL)
-	// fsyncs EVERY commit, which on Windows means ~30 single-row writes/s
-	// (FlushFileBuffers) — a 29x test-suite penalty and a real tax on the
-	// per-track write paths (MarkEnriched, touchDevice) on Windows hosts.
-	uri := dsn.File(path, "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"+vfsQuery)
+	uri := storeURI(path, "", vfsQuery)
 	// SQLITE_BUSY at the open and ping is tried again for a few seconds;
 	// any other error fails here (openStoreDB).
 	db, err := openStoreDB(path, uri)
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, now: time.Now, path: path, migrationPermit: permit, releaseHold: release}
+	s := &Store{db: db, now: now, path: path, migrationPermit: permit, releaseHold: release, holdNoLocks: noLock}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, storeOpenErr(path, "", err)
@@ -2772,6 +2802,76 @@ var migrations = []migration{
 		);
 		`,
 	},
+	{
+		// v63 keeps, per track, the Deezer portrait lookups a stamp could not
+		// make (backlog B761, deezer_pending.go): deezer_pending_query, a JSON
+		// array of the names searched by and their keys, bound to the artist
+		// it was taken for and to the size and mtime of the file the stamp
+		// read, so an older binary's stamp or upsert that changes either
+		// leaves a claim nothing reads, which every open drops; and
+		// deezer_portrait_attempts, one retry account per artist and name key
+		// that every caller and every restart shares. NULL is no claim, every
+		// existing row's: nothing is inferred for a row enriched before v63.
+		// Column-only: never in tags_json, never on the wire.
+		//
+		// Append-only / idempotent per the ladder contract: the columns ride
+		// post(), and the partial index that names them follows them there.
+		version: 63,
+		name:    "tracks.deezer_pending_* and deezer_portrait_attempts (portrait lookups the Deezer switch refused)",
+		sql: `
+		CREATE TABLE IF NOT EXISTS deezer_portrait_attempts (
+			artist_mbid TEXT    NOT NULL,
+			name_key    TEXT    NOT NULL,
+			failures    INTEGER NOT NULL DEFAULT 0,
+			next_at     INTEGER NOT NULL DEFAULT 0,
+			terminal    INTEGER NOT NULL DEFAULT 0,
+			updated_at  INTEGER NOT NULL,
+			PRIMARY KEY (artist_mbid, name_key)
+		) WITHOUT ROWID;
+		`,
+		post: func(db *sql.DB) error {
+			if err := addColumnsIfMissing(db, "tracks",
+				tableColumn{"deezer_pending_query", "ALTER TABLE tracks ADD COLUMN deezer_pending_query TEXT"},
+				tableColumn{"deezer_pending_mbid", "ALTER TABLE tracks ADD COLUMN deezer_pending_mbid TEXT"},
+				tableColumn{"deezer_pending_size", "ALTER TABLE tracks ADD COLUMN deezer_pending_size INTEGER"},
+				tableColumn{"deezer_pending_mtime_ns", "ALTER TABLE tracks ADD COLUMN deezer_pending_mtime_ns INTEGER"},
+			); err != nil {
+				return err
+			}
+			_, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_tracks_deezer_pending
+				ON tracks(deezer_pending_mbid, path) WHERE deezer_pending_query IS NOT NULL`)
+			return err
+		},
+	},
+	{
+		version: 64,
+		name:    "playback_history_identified and history_sync_state (durable identified history)",
+		sql:     `-- runs atomically in post()`,
+		post:    migrateIdentifiedHistoryV64,
+	},
+}
+
+func migrateIdentifiedHistoryV64(db *sql.DB) error {
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	tx, err := beginImmediateOn(ctx, conn, nil, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var version int
+	if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version < 64 {
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS playback_history_identified (source_incarnation TEXT NOT NULL, history_event_id TEXT NOT NULL, history_id INTEGER NOT NULL, payload_digest TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', PRIMARY KEY (source_incarnation, history_event_id)); CREATE UNIQUE INDEX IF NOT EXISTS idx_history_identified_row ON playback_history_identified(history_id); CREATE TABLE IF NOT EXISTS history_sync_state (id INTEGER PRIMARY KEY CHECK (id = 1), counter INTEGER NOT NULL DEFAULT 0); INSERT OR IGNORE INTO history_sync_state (id, counter) VALUES (1, 0); PRAGMA user_version = 64;`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // healTransitionBandBandwidths is migration v34's post(): every wf7
@@ -3070,6 +3170,11 @@ func (s *Store) migrate() error {
 	}
 	if err := s.backfillSampleFormatByCodec(ctx); err != nil {
 		return fmt.Errorf("sample_format backfill: %w", err)
+	}
+	// And drops a portrait claim an older binary's write left unbound, and
+	// an old retry account no claim names (backlog B761).
+	if err := s.clearStalePortraitClaims(ctx); err != nil {
+		return fmt.Errorf("deezer portrait claims: %w", err)
 	}
 	return nil
 }
@@ -3404,16 +3509,24 @@ var ErrTrackChanged = errors.New("manifest: track changed since it was read")
 // could replace anything written since whatever the Track was built from.
 var errTrackNotRead = errors.New("manifest: track was not read from the store, so there is no version to check the write against")
 
-// markEnrichedSQL binds (tags_json, enriched_at, clock, path, version). The
-// indexed_at expression is indexedAtAdvanceSQL verbatim — see its docblock
-// for why it is not concatenated in. The version is the row's indexed_at
-// when the Track was read: a row another writer changed since has another,
-// and the statement then updates nothing and returns no row.
+// markEnrichedSQL binds (tags_json, enriched_at, clock, decided, claim,
+// claim's artist, stamp's artist, path, version). The indexed_at expression
+// is indexedAtAdvanceSQL verbatim — see its docblock for why it is not
+// concatenated in. The version is the row's indexed_at when the Track was
+// read: a row another writer changed since has another, and the statement
+// then updates nothing and returns no row. The portrait claim (backlog B761)
+// is the pass's where it decided one (?4), bound to the file as the row
+// holds it, and otherwise the row's own while the stamp keeps its artist,
+// none when the stamp gives the row another.
 const markEnrichedSQL = `
 		UPDATE tracks
 		   SET tags_json   = ?,
 		       enriched_at = ?,
-		       indexed_at  = MAX(?, COALESCE((SELECT MAX(indexed_at) FROM tracks), 0) + 1, COALESCE((SELECT MAX(deleted_at) FROM manifest_deletions), 0) + 1, COALESCE((SELECT CAST(v AS INTEGER) FROM scan_state WHERE k = 'deletion_journal_coverage_start_ns'), 0) + 1)
+		       indexed_at  = MAX(?, COALESCE((SELECT MAX(indexed_at) FROM tracks), 0) + 1, COALESCE((SELECT MAX(deleted_at) FROM manifest_deletions), 0) + 1, COALESCE((SELECT CAST(v AS INTEGER) FROM scan_state WHERE k = 'deletion_journal_coverage_start_ns'), 0) + 1),
+		       deezer_pending_query = CASE WHEN ?4 THEN ?5 WHEN deezer_pending_mbid IS ?7 THEN deezer_pending_query END,
+		       deezer_pending_mbid = CASE WHEN ?4 THEN ?6 WHEN deezer_pending_mbid IS ?7 THEN deezer_pending_mbid END,
+		       deezer_pending_size = CASE WHEN ?4 THEN CASE WHEN ?5 IS NOT NULL THEN size END WHEN deezer_pending_mbid IS ?7 THEN deezer_pending_size END,
+		       deezer_pending_mtime_ns = CASE WHEN ?4 THEN CASE WHEN ?5 IS NOT NULL THEN mtime_ns END WHEN deezer_pending_mbid IS ?7 THEN deezer_pending_mtime_ns END
 		 WHERE path = ? AND indexed_at = ?
 		RETURNING indexed_at`
 
@@ -3483,9 +3596,23 @@ func (s *Store) MarkEnriched(ctx context.Context, t *Track) error {
 	// enrichment only adds MBIDs / artwork refs to tags_json — it never
 	// changes sampleRate / bitsPerSample / isDSD / codec — and the tags_json
 	// it writes was read at the version it compares, beside those columns.
+	// The pass's portrait lookups merge into the row's claim as it stands at
+	// t's version, for the artist the stamp writes alone (backlog B761).
+	var decided bool
+	var claim, claimMBID any
+	if c := t.portrait; c != nil && c.mbid != "" && c.mbid == t.ArtistMBID {
+		prev, prevMBID, bound, err := s.storedClaimAt(ctx, t.Path, t.rowVersion)
+		if err != nil {
+			return err
+		}
+		decided, claim = true, claimBlob(c.merged(prev, prevMBID, bound))
+		if claim != nil {
+			claimMBID = c.mbid
+		}
+	}
 	now := s.now().UnixNano()
 	var wrote int64
-	err = s.db.QueryRowContext(ctx, markEnrichedSQL, raw, now, now, t.Path, t.rowVersion).Scan(&wrote)
+	err = s.db.QueryRowContext(ctx, markEnrichedSQL, raw, now, now, decided, claim, claimMBID, t.ArtistMBID, t.Path, t.rowVersion).Scan(&wrote)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrTrackChanged
 	}
@@ -3625,8 +3752,14 @@ func (s *Store) ResetEnrichedMisses(ctx context.Context) (int64, error) {
 // no-indexed_at-bump contract as ResetEnrichedMisses.
 //
 // The set is passed as ONE bound JSON-array parameter consumed via
-// json_each — a single static statement with no placeholder construction
-// (no S2077 surface) and no bind-variable-ceiling chunking. Holds s.mu.
+// json_each — static statements with no placeholder construction (no S2077
+// surface) and no bind-variable-ceiling chunking. Holds s.mu.
+//
+// In the same transaction it is Retry missing's override of the portrait
+// lookups these artists' answers or failures ended (backlog B761): their
+// accounts go, so each such name a row keeps is due again, whatever
+// enriched_at says (an earlier facet may have queued the row already); a
+// name's live backoff stays. The count is the rows it queued, as before.
 func (s *Store) ResetEnrichedByArtistMBIDs(ctx context.Context, mbids []string) (int64, error) {
 	if len(mbids) == 0 {
 		return 0, nil
@@ -3637,7 +3770,16 @@ func (s *Store) ResetEnrichedByArtistMBIDs(ctx context.Context, mbids []string) 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	res, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM deezer_portrait_attempts
+		 WHERE terminal != 0 AND artist_mbid IN (SELECT value FROM json_each(?))`, string(blob)); err != nil {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx, `
 		UPDATE tracks SET enriched_at = 0
 		 WHERE enriched_at > 0
 		   AND json_extract(tags_json, '$.artistMBID') IN (SELECT value FROM json_each(?))
@@ -3645,7 +3787,11 @@ func (s *Store) ResetEnrichedByArtistMBIDs(ctx context.Context, mbids []string) 
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
 }
 
 // ApplyAlbumArtistReconciliation rewrites tags_json for each supplied
@@ -4014,6 +4160,10 @@ type immediateTx struct {
 	// Dropping it sooner panics: sqlite3_finalize on a connection already
 	// closed.
 	discard bool
+	// keepConn keeps conn pinned on Rollback (unless discarded) so a caller
+	// managing session PRAGMAs can restore them before releasing conn.
+	keepConn  bool
+	discarded bool
 }
 
 func (s *Store) beginImmediate(ctx context.Context) (*immediateTx, error) {
@@ -4021,11 +4171,29 @@ func (s *Store) beginImmediate(ctx context.Context) (*immediateTx, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		_ = conn.Close()
-		return nil, err
+	return beginImmediateOn(ctx, conn, s.immediateOnEnd, nil)
+}
+
+func beginImmediateOn(ctx context.Context, conn *sql.Conn, onEnd func(string) error, afterBegin func() error) (*immediateTx, error) {
+	tx, _, err := beginImmediateWithOpts(ctx, conn, onEnd, afterBegin, false)
+	return tx, err
+}
+
+func beginImmediatePinned(ctx context.Context, conn *sql.Conn, onEnd func(string) error, afterBegin func() error) (*immediateTx, bool, error) {
+	return beginImmediateWithOpts(ctx, conn, onEnd, afterBegin, true)
+}
+
+func beginImmediateWithOpts(ctx context.Context, conn *sql.Conn, onEnd func(string) error, afterBegin func() error, keepConn bool) (*immediateTx, bool, error) {
+	tx := &immediateTx{ctx: ctx, conn: conn, onEnd: onEnd, keepConn: keepConn}
+	_, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE")
+	if err == nil && afterBegin != nil {
+		err = afterBegin()
 	}
-	return &immediateTx{ctx: ctx, conn: conn, onEnd: s.immediateOnEnd}, nil
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, tx.discarded, err
+	}
+	return tx, false, nil
 }
 
 func (t *immediateTx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
@@ -4083,6 +4251,10 @@ func (t *immediateTx) Rollback() error {
 		t.discardConn()
 		return nil
 	}
+	if t.keepConn {
+		t.conn = nil
+		return nil
+	}
 	cerr := t.conn.Close()
 	t.conn = nil
 	return cerr
@@ -4099,6 +4271,7 @@ func (t *immediateTx) discardConn() {
 	}
 	_ = t.conn.Raw(func(any) error { return driver.ErrBadConn })
 	t.conn = nil
+	t.discarded = true
 }
 
 // execEnd runs COMMIT or ROLLBACK. A test hook that returns an error
@@ -6109,8 +6282,8 @@ func (s *Store) DeleteTracksByPrefix(ctx context.Context, prefix string) (int64,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Byte-range, NOT `LIKE prefix||'%'`. SQLite's default LIKE folds
-	// ASCII case (nothing sets case_sensitive_like — see OpenStore's
-	// DSN), and this prefix is a library-root BASENAME, not the
+	// ASCII case (nothing sets case_sensitive_like — see the store's
+	// DSN, storeURI), and this prefix is a library-root BASENAME, not the
 	// folder-derived prefix the PR #532 conversion could assume never
 	// differs only by case: ValidateRoots compares basenames
 	// case-sensitively, so /srv/Music and /srv/music are both accepted
@@ -6549,7 +6722,7 @@ func likeEscape(s string) string {
 //
 // **This replaced a LIKE-pattern builder, and that is the point.**
 // SQLite's default LIKE folds ASCII case (nothing sets
-// case_sensitive_like — see OpenStore's DSN), so every one of these
+// case_sensitive_like — see the store's DSN, storeURI), so every one of these
 // helpers silently covered case-twin sibling directories. On the write
 // in this family — ResetEnrichedMissesUnderPrefix, one of the few
 // sanctioned `enriched_at` writers — that meant re-queueing tracks in a
@@ -11034,6 +11207,15 @@ func writeLyricsRowTx(ctx context.Context, tx dbTx, t *Track, now int64) (bool, 
 		// Nothing client-visible changed, so indexed_at is untouched — the
 		// row is byte-identical to what every paired device already holds.
 		return false, nil
+	}
+	// Nor is a row from a file beside the track, where the folder was not
+	// listed whole: the file may still be there. Its time moves back by a
+	// nanosecond, so the next whole listing sends a scan back to a track that
+	// was read meanwhile: sidecarLyricsDrifted compares the time exactly, and
+	// GET /v1/lyrics, which allows two seconds, still serves the document.
+	if t.folderNotListed && strings.HasPrefix(oldSource, "sidecar") {
+		_, err := tx.ExecContext(ctx, `UPDATE track_lyrics SET source_mtime_ns = source_mtime_ns - 1 WHERE source_path = ?`, t.Path)
+		return false, err
 	}
 	// The bump goes through the SHARED statement, never a hand-rolled CASE:
 	// this writer's ONLY job is the bump, which is exactly what

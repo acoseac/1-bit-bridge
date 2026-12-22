@@ -109,12 +109,18 @@ type session struct {
 	// for none; holder the occurrence CurrentOccurrence named last, whose
 	// sink's release an earlier occurrence's never stands for (B1234).
 	relSource, holder OccurrenceID
+	// base is the count of occurrences handed off as the session started:
+	// while it is current, each after base, up to the count now, is one it
+	// handed off (B1233).
+	base OccurrenceID
 	// released is the session's StartRequest.Released, closed in the step
 	// that releases the session (releaseSession) and then nil.
 	released chan struct{}
 	// at is the play at a position the session started (B1009), until its
 	// first occurrence's Details decide it or its Start answers.
 	at *startAt
+	// histClosed is its history closed (closeHistory, B1041).
+	histClosed bool
 }
 
 // index is where occurrence id is in the chain, or -1.
@@ -632,7 +638,7 @@ func (e *Engine) startSession(target uint32) {
 	at := o.at
 	o.at = nil
 	o.nextSess++
-	s := &session{id: SessionID(o.nextSess), phase: sessStarting, released: make(chan struct{})}
+	s := &session{id: SessionID(o.nextSess), phase: sessStarting, released: make(chan struct{}), base: OccurrenceID(o.nextOcc)}
 	for i := range o.waiters {
 		if w := &o.waiters[i]; w.play && w.sess == 0 {
 			w.sess, w.carried = s.id, false
@@ -653,6 +659,7 @@ func (e *Engine) startSession(target uint32) {
 		e.playFailed(refuse("play", Reason("occurrence_budget_exceeded"), "outstanding occurrence bound"))
 		if sk != nil {
 			e.hear(nil)
+			e.hist.sealCarried(sk.occ)
 		}
 		o.state = Stopped
 		e.visible()
@@ -676,7 +683,7 @@ func (e *Engine) startSession(target uint32) {
 		First:    first.public(),
 		From:     first.from,
 		Seek:     mark,
-		Options:  SessionOptions{PauseRelease: e.cfg.PauseRelease, DSD: e.cfg.DSD},
+		Options:  SessionOptions{PauseRelease: e.cfg.PauseRelease, DSD: e.cfg.DSD, History: e.cfg.History != nil},
 		Events:   e.evts,
 		Released: s.released,
 	}
@@ -773,7 +780,9 @@ func (e *Engine) releaseSession(s *session, then Intent, why StopInfo) {
 		return callResult{err: e.be.Release(ctx, s.id)}
 	})
 	s.releaseCall = rc
-	s.releaseTimer = e.clk.At(rc.deadline, func() { e.post(msgReleaseDeadline{s: s}) })
+	s.releaseTimer = e.clk.At(rc.deadline, func() {
+		e.sendAt(func(time.Time) any { return msgReleaseDeadline{s: s} })
+	})
 }
 
 // releaseDeadline is s's release past ReleaseTimeout: unconfirmed, the
@@ -786,6 +795,7 @@ func (e *Engine) releaseDeadline(s *session) {
 	if s.phase != sessReleasing || o.sessions[s.id] != s {
 		return
 	}
+	e.closeHistory(s)
 	s.phase = sessUnconfirmed
 	if s.retiring != nil {
 		e.hear(nil)
@@ -851,6 +861,7 @@ func (e *Engine) acked(s *session) {
 	}
 	switch s.phase {
 	case sessReleasing:
+		e.closeHistory(s)
 		s.phase = sessAcked
 		releaseOccurrences(s.chain)
 		s.stopTimers()
@@ -1236,8 +1247,11 @@ func (e *Engine) call(kind callKind, s *session, timeout time.Duration, fn func(
 	o.calls[c.id] = c
 	e.spawn(func() any {
 		r := e.callBackend(kind, ctx, fn)
-		r.at = e.clk.Now()
-		return msgCallDone{c: c, r: r}
+		done := func(at time.Time) any { r.at = at; return msgCallDone{c: c, r: r} }
+		if kind == callRelease { // its answer can close the history on the deadline
+			return stamped(done)
+		}
+		return done(e.clk.Now())
 	})
 	return c
 }
@@ -1567,6 +1581,9 @@ func (e *Engine) onAudible(id SessionID, oid OccurrenceID) {
 	if !o.q.has(oc.entry) {
 		e.releaseSession(s, IntentStop, StopInfo{Reason: ReasonRemovedAudible, Detail: fmt.Sprintf("entry %d is not in the queue, and it became audible", oc.entry)})
 		return
+	}
+	for _, gone := range s.chain[:i] { // their plays end at the crossing (B1041)
+		e.hist.seal(gone.id)
 	}
 	releaseOccurrences(s.chain[:i])
 	s.chain = s.chain[i:]

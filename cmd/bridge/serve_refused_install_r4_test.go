@@ -30,14 +30,14 @@ import (
 func requireTheLatestSchema(t *testing.T, dataDir string, present bool) {
 	t.Helper()
 	if got := latestSchemaPresent(t, dataDir); got != present {
-		t.Errorf("the store has v62's table: %v, want %v", got, present)
+		t.Errorf("the store has v64's table: %v, want %v", got, present)
 	}
 }
 
 // latestSchemaPresent reports whether the store in dataDir has what this
-// build's last migration adds (v62: the waveform_regen_failures table,
-// backlog B652; v61's tracks.correction_key, backlog B489, until then, and
-// v60's sample-kind stat columns and index before it). A new migration
+// build's last migration adds (v64: playback_history_identified, backlog
+// B1041; v63's tracks.deezer_pending_query, backlog B761, until then, and
+// v62's waveform_regen_failures, backlog B652, before it). A new migration
 // names its own here.
 func latestSchemaPresent(t *testing.T, dataDir string) bool {
 	t.Helper()
@@ -46,11 +46,11 @@ func latestSchemaPresent(t *testing.T, dataDir string) bool {
 		t.Fatal(err)
 	}
 	defer raw.Close()
-	var tables int
-	if err := raw.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'waveform_regen_failures'`).Scan(&tables); err != nil {
+	var n int
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'playback_history_identified'`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	return tables == 1
+	return n == 1
 }
 
 // openStoreIn opens dataDir's store on a goroutine of the test's, as a

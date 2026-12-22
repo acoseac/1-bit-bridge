@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/upload"
 )
@@ -178,6 +179,8 @@ func writeUploadError(w http.ResponseWriter, err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, fsutil.ErrInDataDir):
+		writeError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, upload.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "no such upload session")
 	case errors.Is(err, upload.ErrTooLarge):

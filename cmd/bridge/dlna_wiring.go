@@ -686,6 +686,9 @@ func (a *manifestLibraryAdapter) GetTrackInfo(trackID string) (dlna.TrackInfo, b
 	return ti, ok
 }
 
+// CheckDataDir is the resolver's.
+func (a *manifestLibraryAdapter) CheckDataDir(p string) error { return a.resolver.CheckDataDir(p) }
+
 // refreshIfStale rebuilds the cache when the TTL has expired.
 func (a *manifestLibraryAdapter) refreshIfStale() {
 	a.mu.Lock()

@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"reflect"
@@ -463,6 +464,51 @@ func TestRetryWithDeezerOffSkipsTheArtistImageFacet(t *testing.T) {
 				t.Errorf("markers %v: with Deezer off the fingerprint clear still runs", rows.NoMatch)
 			}
 		})
+	}
+}
+
+// TestRetryMissingReopensAnEndedPortrait: both retries' artist-image facet
+// reopens the portrait lookups Deezer's answer or their failures ended for
+// the artists it selects, keeps a selected artist's live backoff and another
+// artist's ended name, and counts the rows it queues as before; with Deezer
+// off the facet is skipped and reopens nothing (backlog B761).
+func TestRetryMissingReopensAnEndedPortrait(t *testing.T) {
+	const other = "22222222-2222-4222-8222-222222222222"
+	for _, r := range retryRoutes {
+		for _, deezer := range []bool{true, false} {
+			conf := deezerOff
+			if deezer {
+				conf = func(*config.Config) {}
+			}
+			f := newRetrySwitchFixture(t, conf)
+			st, ctx, at := f.srv.deps.Manifest, context.Background(), time.Now()
+			for _, mbid := range []string{retryArtistMBID, other} {
+				if err := st.RecordPortraitAnswer(ctx, mbid, "ended", false, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := st.RecordPortraitFailure(ctx, retryArtistMBID, "live", at, false); err != nil {
+				t.Fatal(err)
+			}
+			wantTracks, wantImages := int64(1), int64(0)
+			if deezer && r.body == nil {
+				wantTracks = 2
+			} else if deezer {
+				wantImages = 1
+			}
+			code, got := f.retry(t, r.path, r.body)
+			if code != 200 || got.ResetTracks != wantTracks || got.ArtistImageResets != wantImages {
+				t.Errorf("%s, Deezer on %v: status %d, resetTracks %d, artistImageResets %d; want 200, %d, %d",
+					r.name, deezer, code, got.ResetTracks, got.ArtistImageResets, wantTracks, wantImages)
+			}
+			ended, err1 := st.PortraitAttemptOf(ctx, retryArtistMBID, "ended")
+			kept, err2 := st.PortraitAttemptOf(ctx, other, "ended")
+			live, err3 := st.PortraitAttemptOf(ctx, retryArtistMBID, "live")
+			if err := errors.Join(err1, err2, err3); err != nil || ended.Terminal == deezer || !kept.Terminal || live.Failures != 1 || live.Terminal {
+				t.Errorf("%s, Deezer on %v: the selected ended name %+v, another artist's %+v, the live backoff %+v (err %v)",
+					r.name, deezer, ended, kept, live, err)
+			}
+		}
 	}
 }
 

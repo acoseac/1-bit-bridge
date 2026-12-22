@@ -175,6 +175,7 @@ type Store interface {
 type Paths interface {
 	Resolve(storedPath string) (string, error)
 	Roots() []string
+	CheckDataDir(path string) error
 }
 
 // Config is what New builds a resolver from.
@@ -463,7 +464,8 @@ func (r *Resolver) Open(ctx context.Context, ref engine.Reference) (c playback.C
 	if perr != nil {
 		return playback.Content{}, refuse(ReasonNotIndexed, "the reference is not one of the library's: a track id, or the canonical URI of a bridge track's /dlna/file/ route")
 	}
-	abs, err := r.check(ctx, id)
+	var stored string
+	abs, err := r.check(ctx, id, &stored)
 	if errors.Is(err, ErrCancelled) {
 		return playback.Content{}, refuse(engine.ReasonMissing, "the open was cancelled")
 	}
@@ -475,7 +477,11 @@ func (r *Resolver) Open(ctx context.Context, ref engine.Reference) (c playback.C
 		return playback.Content{}, err
 	}
 	fc := content{f: f}
-	return playback.Content{Data: fc, Size: info.Size(), Closer: fc}, nil
+	c = playback.Content{Data: fc, Size: info.Size(), Closer: fc}
+	if stored != "" && manifest.NormalizeHistoryPath(stored) == stored {
+		c.Binding = engine.Binding{Path: stored, File: info} // the history's own form (B1041)
+	}
+	return c, nil
 }
 
 // Member reports whether id, a track id (trackref.IsID), names a track the
@@ -497,7 +503,7 @@ func (r *Resolver) Member(ctx context.Context, id string) (err error) {
 	if !trackref.IsID(id) {
 		return refuse(ReasonNotIndexed, "a track's id is 16 lower-case hexadecimal digits")
 	}
-	_, err = r.check(ctx, id)
+	_, err = r.check(ctx, id, new(string))
 	return err
 }
 
@@ -530,12 +536,14 @@ func (r *Resolver) StoredPath(ctx context.Context, ref engine.Reference) (path s
 // the one path the index holds for it whose row is there (pathsOf), a row of
 // the bridge's own, not an SACD image's virtual track, not a WavPack or
 // Monkey's Audio file (ReasonGatedFormat), in a library root configured now.
-// It answers the path resolved onto that root, or why not.
-func (r *Resolver) check(ctx context.Context, id string) (string, error) {
+// It sets *stored to the path the index stores and answers that path resolved
+// onto the root, or why not.
+func (r *Resolver) check(ctx context.Context, id string, stored *string) (string, error) {
 	path, err := r.pathsOf(ctx, id)
 	if err != nil {
 		return "", err
 	}
+	*stored = path
 	rt, err := r.cfg.Store.GetUPnPRouting(ctx, path)
 	switch {
 	case err != nil:
@@ -594,9 +602,13 @@ func (e *fileError) Unwrap() error { return e.err }
 // links resolved inside a root configured now before the open, opened as a
 // file and never waited on, resolved again after the open and still inside,
 // and the file that opened the one that root reaches.
+// What is in the bridge's own data directory is outside.
 func (r *Resolver) openInside(abs string) (*os.File, fs.FileInfo, error) {
 	roots := r.cfg.Paths.Roots()
 	resolved, err := fsutil.ResolveLinks(abs)
+	if err == nil {
+		err = r.cfg.Paths.CheckDataDir(resolved)
+	}
 	if err != nil {
 		return nil, nil, openRefusal(err)
 	}
@@ -612,7 +624,7 @@ func (r *Resolver) openInside(abs string) (*os.File, fs.FileInfo, error) {
 	}
 	again, err := fsutil.ResolveLinks(abs)
 	root := ""
-	if err == nil {
+	if err == nil && r.cfg.Paths.CheckDataDir(again) == nil {
 		root = fsutil.IsUnderAny(again, roots)
 	}
 	if root == "" || !dlna.SameFileInRoot(info, root, again) {
@@ -629,6 +641,8 @@ func openRefusal(err error) *engine.Unplayable {
 		return refuse(ReasonNotAFile, "a "+kind+" is at the track's path, not a file")
 	}
 	switch {
+	case errors.Is(err, fsutil.ErrInDataDir):
+		return refuse(ReasonOutsideLibrary, err.Error())
 	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
 		return refuse(engine.ReasonMissing, "the file is not there")
 	case errors.Is(err, fs.ErrPermission):

@@ -47,6 +47,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/atlasharvest"
 	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
 	"github.com/acoseac/1-bit-bridge/internal/auth"
+	"github.com/acoseac/1-bit-bridge/internal/backup"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/ctxerr"
 	"github.com/acoseac/1-bit-bridge/internal/dlna"
@@ -3148,9 +3149,11 @@ First-time install:
 // invocations or the second call sees a canceled parent and shuts
 // down instantly (Go contexts can't be un-canceled).
 type serveOpts struct {
-	configPath    string
-	addrOverride  string
-	initIfMissing bool
+	configPath             string
+	addrOverride           string
+	initIfMissing          bool
+	menuBackupOrigin       uint64
+	priorMenuBackupOrigins map[uint64]bool
 	// afterConfigRead runs once serve has read its config, the read its
 	// live holder is told of (RecordFile), before anything else of the
 	// boot. Nil in production. A boot test repoints a link at the config's
@@ -3422,6 +3425,10 @@ type serveOpts struct {
 	// B617).
 	enricherPoll  time.Duration
 	enricherAsked func(on bool)
+	// enricherBoot is handed the enricher before it starts: nil in
+	// production; a boot test installs the enricher's own test seams there
+	// (backlog B761).
+	enricherBoot func(*enrich.Enricher)
 	// harvestHTTP is the client the Atlas harvest and the premium cover
 	// fetch it shares with the enricher make their requests through; nil
 	// (their own) in production. A boot test hands the client of a TLS
@@ -3643,7 +3650,10 @@ func dsdRenderToolchainVerdict(ff transcode.FFmpegInfo) (ok bool, why string) {
 // listener, same SIGINT graceful-shutdown — just with the inputs
 // pre-parsed. Returns the exit code the CLI would:
 // supervision.RestartExitCode when a restart request stopped it
-// (serveRestart).
+// (serveRestart). stdout and stderr must be safe for concurrent use:
+// goroutines runServe starts write them while it does, the cli-mode Tailscale
+// auto-pilot's among them (backlog B847). The process's own *os.File streams
+// are.
 func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (code int) {
 	// The caller's context, which only a stop cancels (SIGINT, SIGTERM, the
 	// SCM's Stop, the launcher's or a test's), where serve's own, below, is
@@ -4197,6 +4207,11 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		return 1
 	}
 	defer manifestStore.Close()
+	dataDir, err := fsutil.IdentifyDataDir(cfg.DataDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "the data directory (dataDir) could not be identified: %s\n", fsutil.ErrorWithoutPath(err))
+		return 1
+	}
 	if opts.upscaleTargetBeforeCommit != nil {
 		manifestStore.SetUpscaleTargetBeforeCommitForTest(opts.upscaleTargetBeforeCommit)
 	}
@@ -4270,6 +4285,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// /v1/artwork mbid regex.
 	artworkDir := filepath.Join(cfg.DataDir, "artwork")
 	scanner := manifest.NewScanner(cfg.LibraryRoots, manifestStore, artworkDir)
+	scanner.SetDataDir(dataDir)
 	// missing_count grace period — defaults applied in config.applyDefaults
 	// so operators who never touch the `scanner:` YAML block still get the
 	// standard 3-scan threshold.
@@ -4291,6 +4307,8 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// between, because config mutations only arrive via the admin server,
 	// which starts later still.
 	var lateCfgHolder atomic.Pointer[config.RuntimeConfig]
+	// cfgHolderLanded closes once lateCfgHolder holds the live holder.
+	cfgHolderLanded := make(chan struct{})
 	liveCfg := func() *config.Config {
 		if h := lateCfgHolder.Load(); h != nil {
 			if live := h.Load(); live != nil {
@@ -4353,7 +4371,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// state but trips the contextcheck linter and means the
 	// background workers can't observe cancellation until serveCmd's
 	// shutdown path runs.
-	scanCtx, scanCancel := context.WithCancel(ctx)
+	scanCtx, scanCancel := context.WithCancel(backup.WithHoldOrigin(ctx, opts.menuBackupOrigin))
 	defer scanCancel()
 	scanRearm := make(chan struct{}, 1)
 	cadenceRearms = append(cadenceRearms, scanRearm)
@@ -4527,8 +4545,21 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		}
 	}
 	enricher.WithEnabled(enricherOn).WithDeezerEnabled(deezerOn)
+	// A console save ends the enricher's wait (backlog B761): the turn it
+	// starts reads the switches again, so a switch turned on takes effect at
+	// once, its kept portrait lookups among it. Its turns begin once the
+	// holder has landed (its goroutine, below), so every wait hears saves.
+	enricher.WithWake(func() <-chan struct{} {
+		if h := lateCfgHolder.Load(); h != nil {
+			return h.Changed()
+		}
+		return nil
+	})
 	if opts.enricherPoll > 0 {
 		enricher.PollInterval = opts.enricherPoll
+	}
+	if opts.enricherBoot != nil {
+		opts.enricherBoot(enricher)
 	}
 	// Phase B: when the harvest credential store is available, fetch the
 	// cross-source premium canonical (Qobuz/Tidal) from Atlas ahead of CAA,
@@ -4572,6 +4603,11 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	bgWriters.Add(1)
 	go func() {
 		defer bgWriters.Done()
+		select {
+		case <-cfgHolderLanded:
+		case <-scanCtx.Done():
+			return
+		}
 		enricher.Run(scanCtx)
 	}()
 
@@ -4634,12 +4670,12 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	go func() {
 		defer bgWriters.Done()
 		defer close(backupDone)
-		runBackupTicker(scanCtx, backupSources,
+		runBackupTickerWithOrigin(scanCtx, backupSources,
 			func() int { return liveCfg().Backup.EffectiveKeep() },
 			liveInterval(func(c *config.Config) time.Duration {
 				return time.Duration(c.Backup.EffectiveIntervalHours()) * time.Hour
 			}),
-			backupRearm, stdout, stderr, backupRunState)
+			backupRearm, stdout, stderr, backupRunState, opts.priorMenuBackupOrigins)
 	}()
 	// Registered after the shared grace wait, so on the way out it runs
 	// before that wait, and it waits until the ticker's snapshot connection
@@ -4995,8 +5031,10 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		WithArtworkDirs(artworkDirBridge(artworkDir)).
 		WithMBIDProbe(provider).
 		// A miss that waits for the enricher is terminal while
-		// enrich.enabled is off: no 202 for a turn that is not coming.
+		// enrich.enabled is off: no 202 for a turn that is not coming; nor
+		// is a kept portrait lookup pending while Deezer is off (B761).
 		WithEnrichmentEnabled(enrichmentOn).
+		WithDeezerEnabled(deezerOn).
 		WithUpdater(updAdapter).
 		WithSessionTracker(sessions).
 		WithPairing(pairingStore).
@@ -5025,6 +5063,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		WithPlaylistCoverStore(manifestStore).
 		WithDirectMedia(directMediaGuard).
 		WithDemoMode(cfg.Demo.Enabled)
+	apiSrv.Resolver().WithDataDir(dataDir)
 	// The live holder is told the bytes its snapshot was read from, and the
 	// file the config's name opened for that read, resolved at the read and
 	// not here, before anything can save through it: a console save then
@@ -5249,6 +5288,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// live holder (see SetDupePolicy above) so settings PATCHes reach
 	// the next stamping pass.
 	lateCfgHolder.Store(cfgHolder)
+	close(cfgHolderLanded)
 
 	// The bridge's own player (B470 PR 4b3), decided once, here, from the
 	// boot snapshot: it starts only when every gate holds
@@ -6630,6 +6670,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		// had no production caller at all: the option was passed only by two
 		// tests, which is why they were green.
 		upload.WithReclaimable(trashMgr.Reclaimable),
+		upload.WithDataDir(dataDir),
 		upload.WithRootGuard(writeGuard))
 	// A restore and a commit of one path share the commit's destination lock.
 	// Trash is built first (the 507 needs it), so the bind is applied after
@@ -7653,12 +7694,18 @@ func scanCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer store.Close()
+	dataDir, err := fsutil.IdentifyDataDir(cfg.DataDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "scan: the data directory (dataDir) could not be identified: %s\n", fsutil.ErrorWithoutPath(err))
+		return 1
+	}
 	// Same artwork-cache directory the long-running serve mode uses.
 	// Standalone `bridge scan` runs a one-shot full pass and exits;
 	// without this, scanner-side local-artwork extraction would be a
 	// no-op for the CLI scan path.
 	artworkDir := filepath.Join(cfg.DataDir, "artwork")
 	scanner := manifest.NewScanner(cfg.LibraryRoots, store, artworkDir)
+	scanner.SetDataDir(dataDir)
 	// Same missing_count grace period `bridge serve` wires. Without
 	// this the CLI scan falls back to effectiveDeleteThreshold's
 	// unwired default of 1 — immediate delete — so a single flaky

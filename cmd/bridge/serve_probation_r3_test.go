@@ -114,10 +114,10 @@ func TestAStopBeforeAnErrorIsAStop(t *testing.T) {
 		defer cancel()
 		// The stop's notice to the take-back, held until serve has returned.
 		arrive := newOnceCloser()
-		var out, errs bytes.Buffer
+		errs := &safeBuffer{}
 		code := runServe(ctx, serveOpts{configPath: r.cfg, binaryPath: r.bin,
 			playerStatePreflight: func(string, bool) error { cancel(); return nil },
-			stopArriving:         func() { <-arrive.ch }}, &out, &errs)
+			stopArriving:         func() { <-arrive.ch }}, &safeBuffer{}, errs)
 		arrive.close()
 		if code != 1 || !strings.Contains(errs.String(), "TLS material") {
 			t.Fatalf("serve stopped as it started, then failing at its TLS material = %d, want 1 there; stderr=%s", code, errs.String())

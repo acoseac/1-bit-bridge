@@ -138,6 +138,7 @@ type Manager struct {
 	// any lies under a library root that reads as a volume not mounted
 	// (WithRootGuard); nil asks nothing.
 	rootGuard func(paths []string) error
+	dataDir   fsutil.DataDir // the bridge's own (WithDataDir)
 
 	now func() time.Time
 }
@@ -174,6 +175,9 @@ func WithReclaimable(fn func(root string) int64) Option {
 func WithRootGuard(fn func(paths []string) error) Option {
 	return func(m *Manager) { m.rootGuard = fn }
 }
+
+// WithDataDir names the bridge's own data directory, which no upload writes into.
+func WithDataDir(d fsutil.DataDir) Option { return func(m *Manager) { m.dataDir = d } }
 
 // NewManager builds a Manager over the given live-root accessor.
 func NewManager(cfg Config, roots func() []string, opts ...Option) *Manager {
@@ -370,7 +374,11 @@ func (m *Manager) Create(decls []FileDecl, opts CreateOptions) (*Session, error)
 	// (backlog B776). Each declared destination's root is asked too, a root
 	// nested in this one among them, so a refusal costs nothing here rather
 	// than the whole transfer at the commit.
-	if err := m.guard(m.createTargets(root, doc)); err != nil {
+	targets := m.createTargets(root, doc)
+	if err := m.guard(targets); err != nil {
+		return nil, err
+	}
+	if err := m.refuseDataDir(root, targets...); err != nil {
 		return nil, err
 	}
 	if err := m.checkSpace(root, total); err != nil {
@@ -477,6 +485,27 @@ func (m *Manager) guard(paths []string) error {
 		return nil
 	}
 	return m.rootGuard(paths)
+}
+
+// refuseDataDir is fsutil.ErrInDataDir where one of targets, in root, lies in the
+// data directory by name, or by where the nearest folder that is there leads.
+func (m *Manager) refuseDataDir(root string, targets ...string) error {
+	// Above a root inside it by name, not made yet, nothing is asked.
+	asked := map[string]bool{filepath.Dir(root): m.dataDir.Names("", root)}
+	for _, p := range targets {
+		if m.dataDir.Names(root, p) {
+			return fsutil.ErrInDataDir
+		}
+		for dir := filepath.Dir(p); !asked[dir]; dir = filepath.Dir(dir) {
+			asked[dir] = true
+			if err := m.dataDir.Check(dir, m.roots()); err == nil {
+				break
+			} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // createTargets is what a session's create would write: its staging, and
@@ -786,7 +815,11 @@ func (m *Manager) Commit(sid string) (*CommitResult, error) {
 	// destination, a root nested in the session's included: the session
 	// stays as it is, and its commit once the volume is back lands every file
 	// (backlog B776).
-	if err := m.guard(m.commitTargets(doc)); err != nil {
+	targets := m.commitTargets(doc)
+	if err := m.guard(targets); err != nil {
+		return nil, err
+	}
+	if err := m.refuseDataDir(doc.Root, targets...); err != nil {
 		return nil, err
 	}
 	res := &CommitResult{Root: doc.Root}
@@ -848,8 +881,12 @@ func (m *Manager) commitOne(doc sessionDoc, sid string, fd fileDoc) (CommitOutco
 		return out, ""
 	}
 	dest := filepath.Join(doc.Root, filepath.FromSlash(clean))
-	if err := AssertRootContains(doc.Root, dest); err != nil {
-		out.Status, out.Reason = "failed", err.Error()
+	err = AssertRootContains(doc.Root, dest)
+	if err == nil {
+		err = m.refuseDataDir(doc.Root, dest)
+	}
+	if err != nil {
+		out.Status, out.Reason = "failed", fsutil.ErrorWithoutPath(err)
 		return out, ""
 	}
 	// The collision check and the rename must be atomic AGAINST OTHER

@@ -50,3 +50,6 @@ func openLockFileNoFollow(path string, perm os.FileMode, write bool) (*os.File, 
 func openRefusedForWriting(err error) bool {
 	return errors.Is(err, unix.EROFS)
 }
+
+// unreachablePath is NotThere's platform half: no error here.
+func unreachablePath(error) bool { return false }

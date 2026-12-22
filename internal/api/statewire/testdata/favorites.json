@@ -1,0 +1,61 @@
+{
+  "cases": [
+    {"name": "the favorites", "type": "Favorites", "status": 200,
+     "json": {"revision": 101,
+              "tracks": [
+                {"recordingKey": "1b3d5f7a-9c1e-4a3b-8d5f-7a9c1e3b5d7f", "favoritedAt": 1765800000123456001},
+                {"recordingKey": "2c4e6a8b-0d2f-4b4c-9e6a-8b0d2f4c6e8a", "favoritedAt": 1765800060000000001}],
+              "albums": [
+                {"albumArtist": "Nils Frahm", "album": "Spaces", "year": 2013, "favoritedAt": 1765800000123456001},
+                {"album": "Field Recordings", "favoritedAt": 1765800060000000001}],
+              "tombstones": [
+                {"recordingKey": "3d5f7b9c-1e3a-4c5d-af7b-9c1e3a5d7f9b", "removedAt": 1765800120000000001, "removalRevision": 101, "operation": "7f4a5b6c-8d9e-4fa0-b12c-3d4e5f607182"},
+                {"recordingKey": "4e6a8c0d-2f4b-4d6e-b08c-0d2f4b6e8a0c", "removedAt": 1765800180000000001, "operation": "8a5b6c7d-9eaf-40b1-823d-4e5f60718293"}],
+              "albumTombstones": [
+                {"albumArtist": "Hania Rani", "album": "Esja", "year": 2019, "removedAt": 1765800120000000001, "removalRevision": 100, "operation": "9b6c7d8e-afb0-41c2-934e-5f60718293a4"}]}},
+    {"name": "a track removed offline", "type": "Operation",
+     "json": {"operationId": "4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f", "origin": "6a8c0e2f-4b6d-48f1-93a5-c7e9f1b3d5a7", "linkGeneration": 7, "categoryGeneration": 5, "epoch": "5c0d8e2a91f34b6a8d7e0c1f2a3b4c5d", "scope": "favorites",
+              "intent": "eyJhY3Rpb24iOiJ1bmZhdm9yaXRlIiwia2V5cyI6eyJyZWNvcmRpbmdLZXkiOiIxYjNkNWY3YS05YzFlLTRhM2ItOGQ1Zi03YTljMWUzYjVkN2YifSwiZXZpZGVuY2UiOnsicmV2aXNpb24iOjEwMSwiYWN0ZWRBdCI6MTc2NTgwMDI0MDAwMDAwMDAwMX19",
+              "bases": {"baseRevision": 101}}},
+    {"name": "an album removed offline after it", "type": "Operation",
+     "json": {"operationId": "5d2e3f4a-6b7c-4d8e-9f0a-1b2c3d4e5f60", "origin": "6a8c0e2f-4b6d-48f1-93a5-c7e9f1b3d5a7", "linkGeneration": 7, "categoryGeneration": 5, "epoch": "5c0d8e2a91f34b6a8d7e0c1f2a3b4c5d", "scope": "favorites",
+              "intent": "eyJhY3Rpb24iOiJ1bmZhdm9yaXRlIiwia2V5cyI6eyJhbGJ1bSI6eyJhbGJ1bUFydGlzdCI6Ik5pbHMgRnJhaG0iLCJhbGJ1bSI6IlNwYWNlcyIsInllYXIiOjIwMTN9fSwiZXZpZGVuY2UiOnsicmV2aXNpb24iOjEwMSwiYWN0ZWRBdCI6MTc2NTgwMDMwMDAwMDAwMDAwMX19",
+              "bases": {"baseRevision": 101}}},
+    {"name": "the track's removal is committed", "type": "Receipt", "status": 200,
+     "json": {"operationId": "4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f", "state": "committed", "revision": 102, "sequence": 70}},
+    {"name": "the album's removal is committed in the same revision", "type": "Receipt", "status": 200,
+     "json": {"operationId": "5d2e3f4a-6b7c-4d8e-9f0a-1b2c3d4e5f60", "state": "committed", "revision": 102, "sequence": 71}},
+    {"name": "the favorites after both removals", "type": "Favorites", "status": 200,
+     "json": {"revision": 102,
+              "tracks": [
+                {"recordingKey": "2c4e6a8b-0d2f-4b4c-9e6a-8b0d2f4c6e8a", "favoritedAt": 1765800060000000001}],
+              "albums": [
+                {"album": "Field Recordings", "favoritedAt": 1765800060000000001}],
+              "tombstones": [
+                {"recordingKey": "3d5f7b9c-1e3a-4c5d-af7b-9c1e3a5d7f9b", "removedAt": 1765800120000000001, "removalRevision": 101, "operation": "7f4a5b6c-8d9e-4fa0-b12c-3d4e5f607182"},
+                {"recordingKey": "4e6a8c0d-2f4b-4d6e-b08c-0d2f4b6e8a0c", "removedAt": 1765800180000000001, "operation": "8a5b6c7d-9eaf-40b1-823d-4e5f60718293"},
+                {"recordingKey": "1b3d5f7a-9c1e-4a3b-8d5f-7a9c1e3b5d7f", "removedAt": 1765800240000000001, "removalRevision": 102, "operation": "4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f"}],
+              "albumTombstones": [
+                {"albumArtist": "Hania Rani", "album": "Esja", "year": 2019, "removedAt": 1765800120000000001, "removalRevision": 100, "operation": "9b6c7d8e-afb0-41c2-934e-5f60718293a4"},
+                {"albumArtist": "Nils Frahm", "album": "Spaces", "year": 2013, "removedAt": 1765800300000000001, "removalRevision": 102, "operation": "5d2e3f4a-6b7c-4d8e-9f0a-1b2c3d4e5f60"}]}},
+    {"name": "a fresh reversal observing the combined revision", "type": "Operation",
+     "json": {"operationId": "6e3f4a5b-7c8d-4e9f-a01b-2c3d4e5f6071", "origin": "9d1f3b5a-7c9e-4b2d-86f8-0a2c4e6a8b9d", "linkGeneration": 7, "categoryGeneration": 5, "epoch": "5c0d8e2a91f34b6a8d7e0c1f2a3b4c5d", "scope": "favorites",
+              "intent": "eyJhY3Rpb24iOiJmYXZvcml0ZSIsImtleXMiOnsicmVjb3JkaW5nS2V5IjoiMWIzZDVmN2EtOWMxZS00YTNiLThkNWYtN2E5YzFlM2I1ZDdmIn0sImV2aWRlbmNlIjp7InJldmlzaW9uIjoxMDIsImFjdGVkQXQiOjE3NjU4MDAzNjAwMDAwMDAwMDF9fQ",
+              "bases": {"baseRevision": 102}}},
+    {"name": "the reversal is committed", "type": "Receipt", "status": 200,
+     "json": {"operationId": "6e3f4a5b-7c8d-4e9f-a01b-2c3d4e5f6071", "state": "committed", "revision": 103, "sequence": 72}},
+    {"name": "the favorites after the reversal", "type": "Favorites", "status": 200,
+     "json": {"revision": 103,
+              "tracks": [
+                {"recordingKey": "1b3d5f7a-9c1e-4a3b-8d5f-7a9c1e3b5d7f", "favoritedAt": 1765800360000000001},
+                {"recordingKey": "2c4e6a8b-0d2f-4b4c-9e6a-8b0d2f4c6e8a", "favoritedAt": 1765800060000000001}],
+              "albums": [
+                {"album": "Field Recordings", "favoritedAt": 1765800060000000001}],
+              "tombstones": [
+                {"recordingKey": "3d5f7b9c-1e3a-4c5d-af7b-9c1e3a5d7f9b", "removedAt": 1765800120000000001, "removalRevision": 101, "operation": "7f4a5b6c-8d9e-4fa0-b12c-3d4e5f607182"},
+                {"recordingKey": "4e6a8c0d-2f4b-4d6e-b08c-0d2f4b6e8a0c", "removedAt": 1765800180000000001, "operation": "8a5b6c7d-9eaf-40b1-823d-4e5f60718293"}],
+              "albumTombstones": [
+                {"albumArtist": "Hania Rani", "album": "Esja", "year": 2019, "removedAt": 1765800120000000001, "removalRevision": 100, "operation": "9b6c7d8e-afb0-41c2-934e-5f60718293a4"},
+                {"albumArtist": "Nils Frahm", "album": "Spaces", "year": 2013, "removedAt": 1765800300000000001, "removalRevision": 102, "operation": "5d2e3f4a-6b7c-4d8e-9f0a-1b2c3d4e5f60"}]}}
+  ]
+}

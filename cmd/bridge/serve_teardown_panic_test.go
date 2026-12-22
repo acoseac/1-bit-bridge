@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"io"
 	"strings"
@@ -91,12 +90,11 @@ func TestAPanicAfterAStopBeforeServesStopBranchStaysCounted(t *testing.T) {
 	var p any
 	func() {
 		defer func() { p = recover() }()
-		var out, errs bytes.Buffer
 		runServe(ctx, serveOpts{configPath: r.cfg, binaryPath: r.bin, backupProbeTimeout: testBackupProbeTimeout,
 			playerStatePreflight: func(string, bool) error {
 				cancel()
 				panic(startPanic)
-			}}, &out, &errs)
+			}}, &safeBuffer{}, &safeBuffer{})
 	}()
 	if p != startPanic {
 		t.Fatalf("serve ended in %v, want %q raised again as it was", p, startPanic)

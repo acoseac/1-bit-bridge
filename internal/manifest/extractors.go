@@ -156,6 +156,7 @@ type ExtractContext struct {
 	// worker copies it from Scanner.openCorrection, a TEST seam; nil in
 	// production.
 	openCorrection func(abs string) (extractSource, error)
+	checkDataDir   func(abs string) error // fsutil.DataDir's Check, or nil (fill)
 
 	// reads records the reads of the audio file that did not complete. Set
 	// by ExtractWithContext, on its own copy of the context, for one call.

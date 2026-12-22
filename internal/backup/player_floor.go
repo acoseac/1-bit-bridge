@@ -374,40 +374,43 @@ func discardSealFailed(name string, err error) error {
 }
 
 // completePlayerSeal closes an interrupted or older discard's second record.
+// It says whether it wrote it: written once that write has landed, its answer
+// nil or atomicwrite.ErrLanded.
 // The caller holds server.lock. Recheck the first record's durability before
 // adding independent evidence; never turn a consumed exemption back on.
-func completePlayerSeal(dir string) error {
+func completePlayerSeal(dir string) (written bool, err error) {
 	sealed, err := readPlayerMarker(dir, playerFloorDiscarded)
 	if err != nil {
-		return err
+		return false, err
 	}
 	present, valid, m, err := playerMarkerState(dir, playerInitialized)
 	if err != nil || !sealed && !m.Sealed {
-		return err
+		return false, err
 	}
 	if valid && m.Sealed && m.Minted {
-		return nil
+		return false, nil
 	}
 	if sealed {
 		if err := ensurePlayerMarker(dir, playerFloorDiscarded); err != nil {
-			return err
+			return false, err
 		}
 	}
 	// A damaged second record still counts as present. Keep it for the
 	// floor-loss checks; a matching readable floor still permits start.
 	if present && !valid {
-		return nil
+		return false, nil
 	}
 	evidence, err := playerAllocationEvidence(dir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if m.Sealed && !evidence {
-		return nil
+		return false, nil
 	}
 	m.Minted = m.Minted || evidence
 	m.Version, m.Sealed = 1, true
-	return writePlayerMarker(dir, m)
+	err = writePlayerMarker(dir, m)
+	return err == nil || errors.Is(err, atomicwrite.ErrLanded), err
 }
 
 // playerAllocationEvidence spends a sealed marker's one-shot exemption even
@@ -456,7 +459,7 @@ func AdoptPlayerState(dir string) error { return adoptPlayerState(dir, rand.Read
 // from random: restore's own source (RestoreOptions.Random), so a restore
 // onto a UUID-only box reads it twice, the adoption's draw first.
 func adoptPlayerState(dir string, random io.Reader) error {
-	if err := completePlayerSeal(dir); err != nil {
+	if _, err := completePlayerSeal(dir); err != nil {
 		return err
 	}
 	adopt, err := unstartedPlayer(dir)
@@ -524,7 +527,7 @@ func completeCapturedPlayerSeal(dir string) error {
 		return sealCompletionFailed(lockFileFailure(dir, err))
 	}
 	defer fsutil.Unlock(f)
-	if err := completePlayerSeal(dir); err != nil {
+	if _, err := completePlayerSeal(dir); err != nil {
 		return sealCompletionFailed(err)
 	}
 	return nil
@@ -777,7 +780,7 @@ func EnsurePlayerUUID(dir string) (string, bool, error) { return ensurePlayerUUI
 
 // ensurePlayerUUID is EnsurePlayerUUID whose adoption draws from random.
 func ensurePlayerUUID(dir string, random io.Reader) (string, bool, error) {
-	if err := completePlayerSeal(dir); err != nil {
+	if _, err := completePlayerSeal(dir); err != nil {
 		return "", false, err
 	}
 	if _, err := checkPlayerStart(dir); err != nil {
@@ -846,7 +849,7 @@ func resetPlayer(dir string, discard bool, after func(string) error) (bool, erro
 	}
 	var floorPresent bool
 	if !discard {
-		if err := completePlayerSeal(dir); err != nil {
+		if _, err := completePlayerSeal(dir); err != nil {
 			if errors.Is(err, os.ErrPermission) {
 				return false, fmt.Errorf("%w; restore read access to player state; or run bridge reset-player --discard-floor", err)
 			}

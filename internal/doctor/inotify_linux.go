@@ -135,7 +135,7 @@ func readInotifyLimit() (int, error) {
 // countDirs walks every configured root and counts directories,
 // skipping what manifest.ShouldSkipDir names, the one rule the watcher
 // and the scanner skip by, so the count matches what the watcher will
-// actually register. Per-subdir errors are non-fatal (a permission flap
+// register, a data directory apart. Per-subdir errors are non-fatal (a permission flap
 // shouldn't kill the check), but a root-level failure (the root
 // itself can't be opened) propagates so the doctor check warns
 // rather than reporting a false OK with zero count (CodeRabbit

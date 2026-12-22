@@ -242,9 +242,19 @@ func (s *Server) artistImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := enrich.ArtistImagePath(s.artworkDirs.ArtworkCacheDir(), mbid)
-	f, info, err := fsutil.OpenAsFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
+	// A portrait is a regular file (backlog B761): an entry of another kind,
+	// seen before the open (a socket fails one untyped) or on the opened file
+	// (a Windows reparse point that names nothing opens), or an open its kind
+	// refused, is the miss an absent file is.
+	var f *os.File
+	info, err := os.Stat(path)
+	if err == nil && info.Mode().IsRegular() {
+		if f, info, err = fsutil.OpenAsFile(path); err == nil && !info.Mode().IsRegular() {
+			_ = f.Close()
+		}
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		if err == nil || os.IsNotExist(err) || fsutil.NotAFileKind(err) != "" {
 			// Three-way miss split (see MBIDProbe): 202 only while
 			// enrichment is genuinely pending — the cold-cache first
 			// scan where the portrait may land any moment. Once every
@@ -257,7 +267,7 @@ func (s *Server) artistImage(w http.ResponseWriter, r *http.Request) {
 			var hasTrack, pending mbidPredicate
 			if s.mbidProbe != nil {
 				hasTrack = s.mbidProbe.HasTrackWithArtistMBID
-				pending = s.mbidProbe.ArtistMBIDEnrichmentPending
+				pending = s.artistImagePending
 			}
 			writeArtworkMiss(w,
 				classifyArtworkMiss(r.Context(), mbid, hasTrack, pending, s.enrichmentOn()),
@@ -273,6 +283,28 @@ func (s *Server) artistImage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=86400")
 	w.Header().Set("ETag", artworkETag(info))
 	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
+}
+
+// deferredPortraits is the probe of the portrait lookups a row keeps that a
+// turn will still make (backlog B761), which internal/manifest.Provider
+// answers: a name not ended, with fewer than five failures in a row.
+type deferredPortraits interface {
+	ArtistMBIDPortraitDeferred(ctx context.Context, mbid string) (bool, error)
+}
+
+// artistImagePending is /v1/artist-image's pending probe: a row of the
+// artist still waiting for the enricher, as ever, or, while both
+// enrich.enabled and enrich.deezerEnabled are on, a portrait lookup kept for
+// a later turn. A fault of either is the caller's to fail open on.
+func (s *Server) artistImagePending(ctx context.Context, mbid string) (bool, error) {
+	pending, err := s.mbidProbe.ArtistMBIDEnrichmentPending(ctx, mbid)
+	if err != nil || pending {
+		return pending, err
+	}
+	if d, ok := s.mbidProbe.(deferredPortraits); ok && s.enrichmentOn() && s.deezerOn() {
+		return d.ArtistMBIDPortraitDeferred(ctx, mbid)
+	}
+	return false, nil
 }
 
 // artworkETag derives a strong validator from the served file's

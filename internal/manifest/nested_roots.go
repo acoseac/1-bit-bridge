@@ -143,7 +143,7 @@ func (c *caseLook) mayBeOneName(parent, x string) bool {
 	if _, err := c.s.lstat(filepath.Join(parent, x)); err == nil {
 		return false
 	}
-	return !holdsSpellingOrContent(parent, x)
+	return !holdsSpellingOrContent(parent, x, c.s.dataDir)
 }
 
 // listedName is name as the folder dir lists it, for the path a walk reaches
@@ -175,7 +175,7 @@ func (c *caseLook) listedName(dir, name string) string {
 // holdsSpellingOrContent reports whether the folder dir holds a spelling of x
 // in another case, or library content (isLibraryEntry), reading its listing
 // rootLookBatch entries at a time; false where it cannot be read.
-func holdsSpellingOrContent(dir, x string) bool {
+func holdsSpellingOrContent(dir, x string, dataDir fsutil.DataDir) bool {
 	f, err := fsutil.OpenDir(dir)
 	if err != nil {
 		return false
@@ -188,7 +188,7 @@ func holdsSpellingOrContent(dir, x string) bool {
 				return true
 			}
 		}
-		if holdsLibraryContent(dir, entries) {
+		if holdsLibraryContent(dir, entries, dataDir) {
 			return true
 		}
 		if err != nil {

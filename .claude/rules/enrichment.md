@@ -15,6 +15,7 @@ paths:
   - "internal/manifest/artwork_*.go"
   - "internal/manifest/booklets*.go"
   - "internal/manifest/library_meta*.go"
+  - "internal/manifest/deezer_pending*.go"
   - "cmd/bridge/enrichment*.go"
   - "cmd/bridge/fingerprint*.go"
   - "cmd/bridge/duplicates*.go"
@@ -61,7 +62,9 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   `IsTransient` decides the MusicBrainz search paths: a transient error is
   left unenriched for the next batch and is not negative-cached; a persistent
   error is stamped. Cover Art Archive, iTunes and Deezer artwork and portrait
-  paths stamp either way; they do not consult `IsTransient`.
+  paths stamp either way; their stamp does not consult `IsTransient` (the
+  Deezer portrait's retry account does, to back a transient failure off where
+  it ends a failure no wait changes: the B761 bullet below).
   `upstreamReports` is the one logger, one streak per upstream. A transient
   failure warns once when that streak starts, stays quiet while it continues,
   and the next answer from that upstream is one Info line (`upstream answered`,
@@ -579,6 +582,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   `TestTheManifestOmitsEnrichmentProgressWhileOff`,
   `TestServeWiresTheEnrichmentGate`, `TestRetryWhileOffResetsNothing` and
   `TestARewriteKeepsTheEnrichmentOptOuts` pin it.
+- **A portrait lookup stays on its row, one retry account per artist and name deciding it** (2026-12-06, backlog B761) **Don't keep a claim apart from its artist and file, make a lookup its account holds back, count a refusal or a shutdown, take a search body past its cap or read one further than a byte past it, end a name for a transient, incomplete or local failure, hold, link or serve a portrait that is no regular file or answer one as a fault, charge the local cache but once when due, settle a row past another writer, move `enriched_at` or `indexed_at` for a portrait, read a negative cache beside a store, reopen an ended name but by Retry missing, or answer 202 for a lookup no turn will make.** → History-rules-enrichment.md
 - **WavPack and Monkey's Audio rows are enriched and harvested like any
   other row** (2026-11-06, backlog B489): the client format gate holds them
   back at serving (`wire.md`), never at the enricher's work query or the

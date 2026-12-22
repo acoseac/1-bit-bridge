@@ -153,6 +153,12 @@ type PlayerConfig struct {
 	// on, a port another listener of serve binds turns the player off
 	// (PlayerEnabled).
 	OpenHomePort *int `yaml:"openhomePort,omitempty"`
+	// LocalHistory asks for the player's local history (B1041 PR 2b): what
+	// it plays recorded as the bridge's own listening history. Off by
+	// default, read at boot, and inactive while its production
+	// prerequisite is outstanding: nothing reads it, so true enables no
+	// capture.
+	LocalHistory bool `yaml:"localHistory,omitempty"`
 
 	// written is the block as the file holds it (keepable), kept only when
 	// it did not read (unread says why): Save writes it back as it was, so
@@ -349,7 +355,8 @@ func (p PlayerConfig) EffectiveMixer() string {
 // yaml.v3's omitempty asks.
 func (p PlayerConfig) IsZero() bool {
 	return p.written == nil && !p.Enabled && p.Room == "" && p.PauseReleaseSeconds == nil && p.Device.empty() &&
-		p.DSDMode == "" && p.DSDQualification == "" && p.AllowDoP == nil && p.Mixer == PlayerMixer{} && !p.OpenHome && p.OpenHomePort == nil
+		p.DSDMode == "" && p.DSDQualification == "" && p.AllowDoP == nil && p.Mixer == PlayerMixer{} && !p.OpenHome && p.OpenHomePort == nil &&
+		!p.LocalHistory
 }
 
 // clone is a copy that shares no pointer with p but the never-changed
@@ -824,7 +831,7 @@ type playerSection struct {
 
 // The keys each section takes.
 var (
-	playerKeys = []string{"enabled", "room", "pauseReleaseSeconds", "device", "dsdMode", "dsdQualification", "allowDoP", "mixer", "openhome", "openhomePort"}
+	playerKeys = []string{"enabled", "room", "pauseReleaseSeconds", "device", "dsdMode", "dsdQualification", "allowDoP", "mixer", "openhome", "openhomePort", "localHistory"}
 	deviceKeys = []string{"transport", "binding", "vendorId", "productId", "serial", "port", "pcmDevice", "subdevice"}
 	mixerKeys  = []string{"type", "control"}
 )
@@ -1046,6 +1053,8 @@ func (r *playerReader) player(n *yaml.Node) PlayerConfig {
 			r.boolean(v, at+".openhome", &p.OpenHome)
 		case "openhomePort":
 			p.OpenHomePort = r.optionalWhole(v, at+".openhomePort")
+		case "localHistory":
+			r.boolean(v, at+".localHistory", &p.LocalHistory)
 		default:
 			return false
 		}

@@ -39,9 +39,20 @@ func (v *events) Details(s SessionID, o OccurrenceID, d Details) {
 	v.e.post(evDetails{s: s, o: o, d: d})
 }
 
-// Released is stamped as the backend calls it, so an acknowledgement past
-// the release's deadline is late whichever reaches the owner first (ackAt).
-func (v *events) Released(s SessionID) { v.e.post(evReleased{s: s, at: v.e.clk.Now()}) }
+// Heard takes a history sample (HistoryEvents), received at its reading of the
+// clock its session's release deadline is on, made under the sender lock
+// (sendAt, onHeard): a callback that enters before the deadline can wait for
+// the lock until after it, and is then received after it.
+func (v *events) Heard(s SessionID, h Heard) {
+	v.e.sendAt(func(at time.Time) any { return evHeard{s: s, h: h, at: at} })
+}
+
+// Released is stamped at its reading under the sender lock (sendAt), so an
+// acknowledgement past the release's deadline is late whichever reaches the
+// owner first (ackAt), and behind a sample read before that deadline.
+func (v *events) Released(s SessionID) {
+	v.e.sendAt(func(at time.Time) any { return evReleased{s: s, at: at} })
+}
 
 // Replan takes a backend's request to hand an occurrence off again
 // (ReplanEvents).
@@ -82,6 +93,11 @@ type (
 		s SessionID
 		o OccurrenceID
 		d Details
+	}
+	evHeard struct {
+		s  SessionID
+		h  Heard
+		at time.Time
 	}
 	evReplan struct {
 		s   SessionID
@@ -129,9 +145,15 @@ func (e *Engine) handle(m any) {
 	switch m := m.(type) {
 	case evCurrentOccurrence:
 		what = "current occurrence"
-		if s := e.current(m.s); s != nil && s.index(m.o) >= 0 {
-			nativeTransition := s.native() || m.p != nil
-			s.hasCurrent, s.currentNative, s.holder = true, m.p != nil, m.o
+		// An installation is taken of an occurrence the chain holds, or of
+		// one it no longer holds that this session handed off after its
+		// holder, with no plan or during the session's pending Resume: b,
+		// adopted paused as an edit removed its entry, owes its own deadline,
+		// and a native b's marks that Resume for the release alone, with no
+		// entry or plan back and the session's class kept, so a PCM a's
+		// budget, retirement and release call stay as they were (B1233).
+		if s := e.current(m.s); s != nil && (s.index(m.o) >= 0 || (m.p == nil || s.transportCall != nil && s.transportCall.kind == callResume) && s.base < m.o && uint64(m.o) <= o.nextOcc && m.o > s.holder) {
+			s.hasCurrent, s.currentNative, s.holder = true, m.p != nil && (s.index(m.o) >= 0 || s.native()), m.o
 			// An installation while a call is pending marks it (B1255).
 			if c := s.transportCall; c != nil {
 				c.installed = true
@@ -139,11 +161,11 @@ func (e *Engine) handle(m any) {
 			// The installed sink's own release, confirmed before its
 			// installation reached the owner, stands, and so does one a
 			// pending Pause carries; another sink's, or none's, does not
-			// (B1234).
-			if c := s.transportCall; nativeTransition && c != nil && c.kind == callPause && c.relSource != m.o {
+			// (B1234, B1233).
+			if c := s.transportCall; c != nil && c.kind == callPause && c.relSource != m.o {
 				c.released = false
 			}
-			if s.paused && nativeTransition && !(s.devReleased && s.relSource == m.o) {
+			if s.paused && !(s.devReleased && s.relSource == m.o) {
 				if s.devReleased { // a release cleared is published (B1255)
 					s.devReleased = false
 					e.touched()
@@ -191,6 +213,9 @@ func (e *Engine) handle(m any) {
 		if !e.ordinaryRetiring(m.s, NativeEvent{Kind: "details", Occurrence: m.o, Details: m.d}) {
 			e.onDetails(m.s, m.o, m.d)
 		}
+	case evHeard:
+		what = "heard"
+		e.onHeard(m.s, m.h, m.at)
 	case evPosition:
 		what = "position"
 		if e.ordinaryRetiring(m.s, NativeEvent{Kind: "position", Position: m.p}) {

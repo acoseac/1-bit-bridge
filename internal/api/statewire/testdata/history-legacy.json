@@ -1,0 +1,44 @@
+{
+  "uploads": [
+    {"device": "deadbeef", "status": 202, "answer": {"accepted": 2, "dropped": 3},
+     "body": {"events": [
+       {"path": "  /Artist\\Album/01 Track.flac  ", "startedAt": 1765432100123456001, "durationUsed": 31.25, "codec": "FLAC", "variantId": "v24",
+        "outputTarget": {"interfaceType": "USB-DAC", "deviceName": "Desk DAC", "outputRate": 176400, "isDoP": true}},
+       {"path": "Artist/Album/02 Track.dsf", "startedAt": 1765432200000000001, "durationUsed": 0},
+       {"path": "Artist/Album/03.flac", "startedAt": 0, "durationUsed": 1},
+       {"path": " \\ ", "startedAt": 5, "durationUsed": 1},
+       {"path": "Artist/Album/04.flac", "startedAt": 7, "durationUsed": -0.5}]}},
+    {"device": "feedface", "status": 202, "answer": {"accepted": 1, "dropped": 0},
+     "body": {"events": [
+       {"path": "Other/05.flac", "startedAt": 1765432300000000002, "durationUsed": 12.5, "codec": "ALAC"}]}}
+  ],
+  "deviceNames": [{"device": "deadbeef", "tokenId": "tok-1", "name": "Desk Phone"}],
+  "reads": [
+    {"query": "", "status": 200,
+     "body": {"events": [
+       {"path": "Other/05.flac", "startedAt": 1765432300000000002, "durationUsed": 12.5, "codec": "ALAC", "deviceId": "ffe1b1e1d2668c92"},
+       {"path": "Artist/Album/02 Track.dsf", "startedAt": 1765432200000000001, "durationUsed": 0, "deviceId": "2baf1f40105d9501", "deviceName": "Desk Phone"},
+       {"path": "Artist/Album/01 Track.flac", "startedAt": 1765432100123456001, "durationUsed": 31.25, "codec": "FLAC", "variantId": "v24",
+        "outputTarget": {"interfaceType": "USB-DAC", "deviceName": "Desk DAC", "outputRate": 176400, "isDoP": true}, "deviceId": "2baf1f40105d9501", "deviceName": "Desk Phone"}],
+      "nextCursor": 0}},
+    {"query": "?limit=2", "status": 200,
+     "body": {"events": [
+       {"path": "Other/05.flac", "startedAt": 1765432300000000002, "durationUsed": 12.5, "codec": "ALAC", "deviceId": "ffe1b1e1d2668c92"},
+       {"path": "Artist/Album/02 Track.dsf", "startedAt": 1765432200000000001, "durationUsed": 0, "deviceId": "2baf1f40105d9501", "deviceName": "Desk Phone"}],
+      "nextCursor": 2}},
+    {"query": "?limit=2&after=2", "status": 200,
+     "body": {"events": [
+       {"path": "Artist/Album/01 Track.flac", "startedAt": 1765432100123456001, "durationUsed": 31.25, "codec": "FLAC", "variantId": "v24",
+        "outputTarget": {"interfaceType": "USB-DAC", "deviceName": "Desk DAC", "outputRate": 176400, "isDoP": true}, "deviceId": "2baf1f40105d9501", "deviceName": "Desk Phone"}],
+      "nextCursor": 0}},
+    {"query": "?after=0&limit=3", "status": 200,
+     "body": {"events": [
+       {"path": "Other/05.flac", "startedAt": 1765432300000000002, "durationUsed": 12.5, "codec": "ALAC", "deviceId": "ffe1b1e1d2668c92"},
+       {"path": "Artist/Album/02 Track.dsf", "startedAt": 1765432200000000001, "durationUsed": 0, "deviceId": "2baf1f40105d9501", "deviceName": "Desk Phone"},
+       {"path": "Artist/Album/01 Track.flac", "startedAt": 1765432100123456001, "durationUsed": 31.25, "codec": "FLAC", "variantId": "v24",
+        "outputTarget": {"interfaceType": "USB-DAC", "deviceName": "Desk DAC", "outputRate": 176400, "isDoP": true}, "deviceId": "2baf1f40105d9501", "deviceName": "Desk Phone"}],
+      "nextCursor": 1}},
+    {"query": "?limit=3&after=1", "status": 200,
+     "body": {"events": [], "nextCursor": 0}}
+  ]
+}

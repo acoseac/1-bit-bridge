@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/fsnotify/fsnotify"
 )
 
@@ -155,11 +156,11 @@ func (c WatchSetCount) OpenFiles() int { return c.Folders + c.Entries }
 // (walkWatchTree), so the two cannot disagree: bridge doctor's pre-flight,
 // and Run's own decision whether the library fits its budget. It stops once
 // the count reaches stopAt (when stopAt > 0), and answers a root it cannot
-// walk with its error.
-func CountWatchSet(roots []string, stopAt int) (WatchSetCount, error) {
+// walk with its error. The pre-flight gives no dataDir, so it counts that too.
+func CountWatchSet(roots []string, dataDir fsutil.DataDir, stopAt int) (WatchSetCount, error) {
 	var c WatchSetCount
 	for _, root := range roots {
-		_, err := walkWatchTree(root, true, func(_ string, d fs.DirEntry, watch bool) error {
+		_, err := walkWatchTree(root, true, dataDir, func(_ string, d fs.DirEntry, watch bool) error {
 			if !kqueueHoldsEntry(d.Type()) {
 				return nil
 			}
@@ -414,7 +415,7 @@ func (wt *Watcher) watchRootsWithinBudget(roots []string) (fails map[string]bool
 	}
 	var total WatchSetCount
 	for _, root := range roots {
-		c, err := CountWatchSet([]string{root}, 0)
+		c, err := CountWatchSet([]string{root}, wt.scanner.dataDir, 0)
 		if err != nil {
 			continue
 		}
@@ -497,7 +498,7 @@ func (wt *Watcher) planWatches(root string, isConfiguredRoot bool) (plan []plann
 	pass := wt.heldBelow(root)
 	var base string
 	room, need := f.budget-f.n, 0
-	rootWatch, err = walkWatchTree(wt.walkRootOf(root, isConfiguredRoot), isConfiguredRoot, func(path string, d fs.DirEntry, watch bool) error {
+	rootWatch, err = walkWatchTree(wt.walkRootOf(root, isConfiguredRoot), isConfiguredRoot, wt.scanner.dataDir, func(path string, d fs.DirEntry, watch bool) error {
 		if !kqueueHoldsEntry(d.Type()) {
 			return nil
 		}

@@ -744,6 +744,9 @@ func (s *session) detach(o *occ, out *output) {
 	if out.native != nil {
 		s.detached = out // its cleanup still collected (currentCleanedLocked, B1186)
 	}
+	if s.relRevoked == out {
+		s.relRevoked = nil // the pause's release is armed below (B1233)
+	}
 	if s.paused && !s.relSent && s.relStop == nil {
 		s.armReleaseLocked(s.b.dsdNow())
 	}

@@ -472,6 +472,9 @@ type Track struct {
 	lyricsCandidates []lyrics.Candidate
 	// lyricsSidecar remembers the sidecar's stat for the staleness columns.
 	lyricsSidecar *sidecarStat
+	// folderNotListed: the file's folder was not listed whole (dirListingFor),
+	// so stored lyrics from a file beside it stay (writeLyricsRowTx).
+	folderNotListed bool
 
 	// localArt is what the local-artwork pipeline (extractLocalArtwork)
 	// concluded for this extraction: whether an ArtworkMBID it left empty
@@ -538,6 +541,10 @@ type Track struct {
 	// Unexported, never marshaled (the versionStampOnly shape).
 	rowVersion    int64
 	hasRowVersion bool
+	// portrait is what the enricher's pass learnt of the row's Deezer
+	// portrait lookups, which MarkEnriched merges into its claim (backlog
+	// B761, DeferPortrait). Unexported, never marshaled.
+	portrait *portraitClaim
 	// carryFirstIndexedNS is the first-indexed instant an INSERT should
 	// record, in Unix nanoseconds. Zero means the insert uses the store
 	// clock. An update ignores it. Never marshaled.

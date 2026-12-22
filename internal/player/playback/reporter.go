@@ -120,9 +120,11 @@ func (s *session) reportStep() bool {
 		}
 		if o.crossed {
 			heard = o
+			evs = s.heardLocked(evs, o, posOf)
 			continue
 		}
 		if o.written == 0 || posOf(o.out).Played <= o.start {
+			evs = s.heardLocked(evs, o, posOf) // its history before the gate (B1041)
 			break
 		}
 		o.crossed, heard = true, o
@@ -136,6 +138,7 @@ func (s *session) reportStep() bool {
 			evs = append(evs, func() { de.Details(id, oid, d) })
 		}
 		evs = append(evs, func() { s.ev.Audible(id, oid) })
+		evs = s.heardLocked(evs, o, posOf)
 		if o.out.native != nil {
 			p := posOf(o.out)
 			frames := o.from + min(max(p.Played-o.start, 0), o.written)
@@ -232,7 +235,12 @@ func (s *session) reportStep() bool {
 	// out its last frames and is still current is the producer's, on its way
 	// to the next transport (transition) and yet to record the occurrence it
 	// opens a sink for, so a resume told of the release then would find none
-	// to open; at the end of the session one is followed by Finished.
+	// to open; at the end of the session one is followed by Finished. A sink
+	// a deletion revoked holds its pause's release while that pause stands,
+	// its release unsent, with no fault and no failed cleanup (B1233).
+	if s.relRevoked != nil && (s.relSent || s.relSeq != s.pauseSeq || s.fault != nil || s.releaseErr != nil) {
+		s.relRevoked = nil
+	}
 	if s.paused && !s.relSent && s.fault == nil && s.releaseErr == nil {
 		c := s.cur
 		switch {
@@ -244,6 +252,16 @@ func (s *session) reportStep() bool {
 				s.b.notify(n)
 				s.releasedFrom(id, origin, n.Occurrence)
 			})
+		case s.relRevoked != nil:
+			// Its own, ahead of the no-device one, once the producer has let it
+			// go and its cleanup ended clean, no open or close claimed, and an
+			// occurrence waits between transports for a Resume to open.
+			if r, w := s.relRevoked, s.between; c == nil && s.closing == 0 && w != nil && !w.dropped && !w.stale && !s.releasedLocked() &&
+				r.closed && signalled(r.native.Done()) && r.native.Result() == nil && r.native.CleanupResult() == nil {
+				s.relSent, s.relRevoked = true, nil
+				origin, source := s.relOrigin, r.occurrence
+				evs = append(evs, func() { s.releasedFrom(id, origin, source) })
+			}
 		case s.relFired && c == nil && s.closing == 0:
 			// No sink detached is still closing (B782): a nil current sink
 			// or a close begun certifies no release.

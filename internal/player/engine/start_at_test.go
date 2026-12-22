@@ -35,9 +35,9 @@ func (h *harness) startsAfter(n int, ids []uint32) [][2]int64 {
 
 // TestStartFrameIsTheSeeksArithmetic pins StartFrame, the one arithmetic of a
 // play at a position: seconds times the rate on PCM of known length, before
-// its end; 0 seconds is any content's start; the exact end, past it, a length
-// or rate not known and a product the arithmetic cannot hold are
-// seek_out_of_range, and DSD, native or converted, seek_unsupported.
+// its end; 0 seconds is any content's start; negative seconds, the exact end,
+// past it, a length or rate not known and a product the arithmetic cannot
+// hold are seek_out_of_range, and DSD, native or converted, seek_unsupported.
 func TestStartFrameIsTheSeeksArithmetic(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -48,6 +48,7 @@ func TestStartFrameIsTheSeeksArithmetic(t *testing.T) {
 	}{
 		{"30 s of a minute", 30, pcmMinute, 30 * 44100, ""},
 		{"0 s of PCM", 0, pcmMinute, 0, ""},
+		{"negative seconds", -1, pcmMinute, 0, ReasonSeekOutOfRange},
 		{"0 s of DSD", 0, dsd64Minute, 0, ""},
 		{"the exact end", 60, pcmMinute, 0, ReasonSeekOutOfRange},
 		{"past the end", 61, pcmMinute, 0, ReasonSeekOutOfRange},

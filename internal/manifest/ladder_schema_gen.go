@@ -4,7 +4,7 @@ package manifest
 
 // ladderSchemaTop is the ladder's top when ladderColumns was written; the
 // test that writes it fails while it is not LadderTop().
-const ladderSchemaTop = 62
+const ladderSchemaTop = 64
 
 // ladderColumns is every column of every table the ladder makes, with the
 // first and last version that has it (ladderColumn).
@@ -35,6 +35,12 @@ var ladderColumns = []ladderColumn{
 	{"booklets", "etag", 24, 0},
 	{"booklets", "fetched_at", 24, 0},
 	{"booklets", "release_mbid", 24, 0},
+	{"deezer_portrait_attempts", "artist_mbid", 63, 0},
+	{"deezer_portrait_attempts", "failures", 63, 0},
+	{"deezer_portrait_attempts", "name_key", 63, 0},
+	{"deezer_portrait_attempts", "next_at", 63, 0},
+	{"deezer_portrait_attempts", "terminal", 63, 0},
+	{"deezer_portrait_attempts", "updated_at", 63, 0},
 	{"device_registrations", "device_name", 10, 0},
 	{"device_registrations", "device_token", 10, 0},
 	{"device_registrations", "first_seen_at", 10, 0},
@@ -84,6 +90,8 @@ var ladderColumns = []ladderColumn{
 	{"folders", "missing_count", 5, 0},
 	{"folders", "mtime_ns", 1, 0},
 	{"folders", "path", 1, 0},
+	{"history_sync_state", "counter", 64, 0},
+	{"history_sync_state", "id", 64, 0},
 	{"manifest_deletions", "deleted_at", 41, 0},
 	{"manifest_deletions", "path", 41, 0},
 	{"playback_history", "codec", 12, 0},
@@ -98,6 +106,12 @@ var ladderColumns = []ladderColumn{
 	{"playback_history", "received_at", 12, 0},
 	{"playback_history", "started_at", 12, 0},
 	{"playback_history", "variant_id", 12, 0},
+	{"playback_history_identified", "history_event_id", 64, 0},
+	{"playback_history_identified", "history_id", 64, 0},
+	{"playback_history_identified", "outcome", 64, 0},
+	{"playback_history_identified", "payload_digest", 64, 0},
+	{"playback_history_identified", "reason", 64, 0},
+	{"playback_history_identified", "source_incarnation", 64, 0},
 	{"playlist_covers", "ext", 19, 0},
 	{"playlist_covers", "image_hash", 19, 0},
 	{"playlist_covers", "key", 19, 0},
@@ -213,6 +227,10 @@ var ladderColumns = []ladderColumn{
 	{"tracks", "codec", 25, 0},
 	{"tracks", "compression", 43, 0},
 	{"tracks", "correction_key", 61, 0},
+	{"tracks", "deezer_pending_mbid", 63, 0},
+	{"tracks", "deezer_pending_mtime_ns", 63, 0},
+	{"tracks", "deezer_pending_query", 63, 0},
+	{"tracks", "deezer_pending_size", 63, 0},
 	{"tracks", "dupe_group_id", 31, 0},
 	{"tracks", "dupe_suppressed", 31, 0},
 	{"tracks", "dupe_tier", 31, 0},

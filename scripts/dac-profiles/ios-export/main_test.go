@@ -616,9 +616,20 @@ var additions = declared{
 		// DSD512, never attempted, its carrier refused in the PCM sweep, 768 kHz
 		// negotiated; 768 kHz at 32 bits, the maker's figures too; no volume
 		// control of its own, the iOS slider changing its level, so host-synced;
-		// every time null; and the maker's DSD512, which names no transport.
+		// in that first run every time null; and the maker's DSD512, which
+		// names no transport. A second submission (B1460), of 2026-12-17 (app
+		// 2.3 (18), iOS 27.3, another unit, the same 31-byte port name on
+		// Headphones), heard DSD64, DSD128 and DSD256 again and made no DSD512
+		// attempt; it clicked entering PCM 44.1 kHz from DSD64 at 150 ms and
+		// was clean at 250 ms, and was clean from PCM 44.1 to 96 kHz at 150 ms:
+		// the two share one wait, so PCM entry takes the longer, 250 ms, above
+		// its 150 ms fallback. Its DSD settle was clean at 400 ms, its default,
+		// and clicked at 150, 250, 700 and 1000 ms, so it stays null. Its DSD
+		// attempts ran at iOS volume 0.95 and 0.90000004, none below 0.9, so
+		// its volume draft was unknown and the first run's host-synced stands.
 		ID: "questyle.m12i", Name: "Questyle M12i", Maker: "Questyle", LegacyPatterns: []string{"M12i"},
 		LegacyCeiling: "dsd256", PCM: dacprofile.IOSPCM{MaxRateHz: 768000, BitDepth: 32}, VolumeTopology: "hostSyncedDACGain",
+		Timing:   dacprofile.IOSTiming{PCMEntryResyncMs: ptr(250)},
 		NameKeys: nameKeys{PortNames: []string{"M12i Mobile Headphone Amplifier"}, Tokens: []string{"M12i"}, ExcludedTokens: []string{}, Scope: "model"},
 		Evidence: evidence{
 			Heard: []heard{
@@ -630,31 +641,6 @@ var additions = declared{
 				{Rate: "dsd512", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-08")}},
 			},
 			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd512"), Source: &source{Kind: "maker", Date: ptr("2026-12-09")}},
-		},
-	}, {
-		// The HiBy FC4 (B1321), the original model with no screen, from its
-		// wizard submission of 2026-12-09 (app 2.3 (18), iPadOS 27.2.1, its
-		// port classed as Headphones) by the iOS procedure's rules, and HiBy's
-		// FC4 specifications page read 2026-12-10, two ES9219 and no display:
-		// DSD256 heard, the tone and the lock proxy on 3 of 3 attempts at iOS
-		// volume 0.5, so DSD256 its legacy ceiling; DSD64 and DSD128 at the
-		// lock proxy on 3 of 3 attempts each, the listening not sure, neither
-		// heard nor failed; DSD512, never attempted, its 1411.2 kHz carrier
-		// asked in the PCM sweep and 768 kHz negotiated, refused; every PCM
-		// rate from 44.1 to 768 kHz negotiated exactly, so 768 kHz at the
-		// submitter's 32 bits, the maker's figures too; a volume control of
-		// its own and no answer on whether the iOS slider moves its level, so
-		// the volume unknown; PCM entry clean at 400 ms and the cold start at
-		// 300 ms, every other time null; no hidden mode; and the maker's
-		// native DSD256, a figure that names no DoP.
-		ID: "hiby.fc4", Name: "HiBy FC4", Maker: "HiBy", LegacyPatterns: []string{"HiBy FC4"},
-		LegacyCeiling: "dsd256", PCM: dacprofile.IOSPCM{MaxRateHz: 768000, BitDepth: 32}, VolumeTopology: "unknown",
-		Timing:   dacprofile.IOSTiming{PCMEntryResyncMs: ptr(400), ColdStartExtraMs: ptr(300)},
-		NameKeys: nameKeys{PortNames: []string{"HiBy FC4"}, Tokens: []string{"HiBy FC4"}, ExcludedTokens: []string{}, Scope: "model"},
-		Evidence: evidence{
-			Heard:     []heard{{Rate: "dsd256", Source: source{Kind: "submission", Date: ptr("2026-12-09")}}},
-			Failed:    []failed{{Rate: "dsd512", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-09")}}},
-			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd256"), Source: &source{Kind: "maker", Date: ptr("2026-12-10")}},
 		},
 	}, {
 		// The FiiO Q1 Mark II (B1340), from its wizard submission of 2026-12-10
@@ -689,6 +675,34 @@ var additions = declared{
 			},
 			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd256"), Source: &source{Kind: "maker", Date: ptr("2026-12-11")}},
 		},
+	}, {
+		// The Questyle M15i (B1420), from its wizard submission of 2026-12-13
+		// (app 2.3 (18), iOS 27.2.1, its port classed as USBAudio) by the iOS
+		// procedure's rules, and Questyle's M15i product page read 2026-12-14:
+		// DSD64, DSD128 and DSD256 heard, the lock proxy on 3 of 3 attempts at
+		// each at iOS volume 0.55, so DSD256 its legacy ceiling; DSD512, never
+		// attempted, its carrier refused in the PCM sweep, 768 kHz negotiated;
+		// 768 kHz at 32 bits, the maker's figures too; no volume control of its
+		// own, the iOS slider changing its level; every time null; and the
+		// maker's DSD512, which names no transport. Its volume is unknown
+		// (B1420V): one unit's run cannot settle that iOS gain behaves the same
+		// on every unit and route, and the M15C, whose volume behaviour is
+		// unknown, may report its certification title, M15i Mobile Headphone
+		// Amplifier with DAC, which the token M15i reaches.
+		ID: "questyle.m15i", Name: "Questyle M15i", Maker: "Questyle", LegacyPatterns: []string{"M15i"},
+		LegacyCeiling: "dsd256", PCM: dacprofile.IOSPCM{MaxRateHz: 768000, BitDepth: 32}, VolumeTopology: "unknown",
+		NameKeys: nameKeys{PortNames: []string{"M15i Mobile Headphone Amplifier"}, Tokens: []string{"M15i"}, ExcludedTokens: []string{}, Scope: "model"},
+		Evidence: evidence{
+			Heard: []heard{
+				{Rate: "dsd64", Source: source{Kind: "submission", Date: ptr("2026-12-13")}},
+				{Rate: "dsd128", Source: source{Kind: "submission", Date: ptr("2026-12-13")}},
+				{Rate: "dsd256", Source: source{Kind: "submission", Date: ptr("2026-12-13")}},
+			},
+			Failed: []failed{
+				{Rate: "dsd512", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-13")}},
+			},
+			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd512"), Source: &source{Kind: "maker", Date: ptr("2026-12-14")}},
+		},
 	}},
 	// The name iOS reported for each added row's port, verbatim, with a
 	// trailing space and in two other cases: the ZH3's, and the Magic-ARC's;
@@ -702,14 +716,16 @@ var additions = declared{
 	// the BTR15's the same way; the MD3's as the ZH3's are, verbatim, its one
 	// name observed, and with a trailing space, each its row's exact match,
 	// and in two other cases, each its row's by the token; and the Macaron's
-	// as the MD3's are, then its row's name, which holds its token, the
-	// M12i's as the Macaron's are, the FC4's as the MD3's are, and the Q1
-	// Mark II's as the AD1's are: verbatim, with its one trailing space, and
-	// trimmed, each its row's exact match to the strict matcher and no row's
-	// to the live matcher, which the row gives no pattern, the disagreement
-	// its strict-only declaration permits; then in three other cases and as
-	// its row's name, which holds it and goes on, each no row's to either
-	// matcher.
+	// as the MD3's are, then its row's name, which holds its token, and the
+	// M12i's as the Macaron's are; then the name the HiBy FC4's port reported,
+	// its row withheld until its iOS consent design lands (B1321SB), verbatim,
+	// with a trailing space and in three other cases, each no row's to either
+	// matcher, so neither gives that DAC another row; and the Q1 Mark II's as
+	// the AD1's are: verbatim, with its one trailing space, and trimmed, each
+	// its row's exact match to the strict matcher and no row's to the live
+	// matcher, the disagreement its strict-only declaration permits; then in
+	// three other cases and as its row's name, which holds it and goes on,
+	// each no row's to either matcher; and the M15i's as the M12i's are.
 	names: slices.Concat([]corpusName{
 		{Name: "Fosi Audio ZH3", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
 		{Name: "Fosi Audio ZH3 ", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
@@ -744,13 +760,16 @@ var additions = declared{
 		{Name: "m12i mobile headphone amplifier", Live: ptr("questyle.m12i"), Strict: known("questyle.m12i", "token")},
 		{Name: "M12I MOBILE HEADPHONE AMPLIFIER", Live: ptr("questyle.m12i"), Strict: known("questyle.m12i", "token")},
 		{Name: "Questyle M12i", Live: ptr("questyle.m12i"), Strict: known("questyle.m12i", "token")},
-		{Name: "HiBy FC4", Live: ptr("hiby.fc4"), Strict: known("hiby.fc4", "exact")},
-		{Name: "HiBy FC4 ", Live: ptr("hiby.fc4"), Strict: known("hiby.fc4", "exact")},
-		{Name: "hiby fc4", Live: ptr("hiby.fc4"), Strict: known("hiby.fc4", "token")},
-		{Name: "HIBY FC4", Live: ptr("hiby.fc4"), Strict: known("hiby.fc4", "token")},
+	}, noMatch("HiBy FC4", "HiBy FC4 ", "hiby fc4", "HIBY FC4", "Hiby FC4"), []corpusName{
 		{Name: "FiiO Q1 ", Strict: known("fiio.q1markii", "exact"), Exception: true},
 		{Name: "FiiO Q1", Strict: known("fiio.q1markii", "exact"), Exception: true},
-	}, noMatch("fiio q1", "FIIO Q1", "Fiio Q1", "FiiO Q1 Mark II")),
+	}, noMatch("fiio q1", "FIIO Q1", "Fiio Q1", "FiiO Q1 Mark II"), []corpusName{
+		{Name: "M15i Mobile Headphone Amplifier", Live: ptr("questyle.m15i"), Strict: known("questyle.m15i", "exact")},
+		{Name: "M15i Mobile Headphone Amplifier ", Live: ptr("questyle.m15i"), Strict: known("questyle.m15i", "exact")},
+		{Name: "m15i mobile headphone amplifier", Live: ptr("questyle.m15i"), Strict: known("questyle.m15i", "token")},
+		{Name: "M15I MOBILE HEADPHONE AMPLIFIER", Live: ptr("questyle.m15i"), Strict: known("questyle.m15i", "token")},
+		{Name: "Questyle M15i", Live: ptr("questyle.m15i"), Strict: known("questyle.m15i", "token")},
+	}),
 	// Fosi Audio's products that take USB audio from a host, as its store
 	// listed them on 2026-11-19, each named as the ZH3 names itself, but the
 	// MD3, which left them when its row came (B1179); then iKKO's, as its
@@ -763,7 +782,12 @@ var additions = declared{
 	// models (chordEarlierSiblings, mytekEarlierSiblings, B1272); then
 	// Questyle's M12, the model the M12i followed (B1301); then HiBy's FC1,
 	// the FC4's earlier model, as a public Linux hardware listing named it,
-	// read on 2026-12-10 (B1321). No row may reach one, by either matcher.
+	// read on 2026-12-10 (B1321), and HiBy's FC4 with Display, a separate
+	// product, named as HiBy names the product, its iOS name not seen
+	// (B1448), both kept while the FC4's row is withheld (B1321SB); then
+	// Questyle's M15 and M15C, as a published review and the M15C's manual
+	// name them for selecting each on a computer, neither name seen reported
+	// on iOS (B1420). No row may reach one, by either matcher.
 	siblings: slices.Concat(
 		noMatch("Fosi Audio ZD3", "Fosi Audio K7", "Fosi Audio DS1", "Fosi Audio DS2", "Fosi Audio SK02",
 			"Fosi Audio GR40", "Fosi Audio ZH1", "Fosi Audio Q6", "Fosi Audio DS3", "Fosi Audio K5 Pro",
@@ -777,6 +801,9 @@ var additions = declared{
 		mytekEarlierSiblings,
 		noMatch("M12"),
 		noMatch("HiBy FC1"),
+		noMatch("HiBy FC4 with Display"),
+		noMatch("M15"),
+		noMatch("Questyle M15C"),
 	),
 	strictOnly: []strictOnly{
 		{"kiwiears.ad1", "a port name too short for a legacy pattern that leaves its sibling out"},
