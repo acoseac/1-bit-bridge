@@ -748,6 +748,24 @@
   `TestUpscaleFolderRequestWalksADotNamedRoot`). So do the sidecar walks
   of the variants and waveform trees, all but lost+found, since 2026-10-02
   (the B207 bullet under **Job pools**).
+  **A dot still hides a folder, but for two shapes of name, an album's or
+  an artist's: three or more dots and then something else, or one dot and
+  then an ASCII digit (`fsutil.HiddenDir`)** (2026-12-22, backlog B1369).
+  Every dot-named folder below a root was passed over from the first
+  scanner on, so the tracks in `...And Justice for All` or `.38 Special`
+  were missing from the manifest with nothing said. The dot stays the rule
+  for every other name, and no list of names replaces it, because what
+  systems, NAS firmware and sync tools call their own folders has no end:
+  `.Trashes`, `.recycle`, `.dropbox.cache`, the `..data` a Kubernetes
+  volume links through. So a folder such as `.moneen.` is still missed, and
+  has to be renamed. A dot-named FILE is never indexed, whatever follows
+  the dot. To the guard, a folder let through is content as any other is.
+  `/v1/list` and the trash ask the same predicate of a folder; the artwork
+  cache's walks pass over every dot-named one (the B260 bullet under **Job
+  pools**). **Don't widen the two shapes, replace the dot with a list of
+  names, or ask `HiddenDir` of a file.**
+  `TestHiddenDirLetsTwoShapesOfAlbumNameThrough`,
+  `TestScanner_AnAlbumFolderWhoseNameStartsWithDotsIsIndexed`,
   `TestScanner_AnEmptiedRootHoldingOnlyNoiseSparesItsRows`,
   `TestScanner_ASubtreeScanBelowARootHoldingOnlyNoiseIsRefused`,
   `TestScanner_OSAndNASDetritusIsNotLibraryContent`.

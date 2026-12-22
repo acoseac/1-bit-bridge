@@ -1392,7 +1392,7 @@
   catalog. **The cost, accepted**: in multi-root mode the tree's
   first level is a library root's BASENAME, which the scanner walks
   whatever its name, so a root named like one of these directories has its
-  renditions passed over, as a dot-named root's always were (a library AT a
+  renditions passed over, as a root named `.music` always had (a library AT a
   recycle bin or snapshot listing; a set of names to spare would need the
   catalog, which the probe does not have). Gate on `d.IsDir()`: `SkipDir`
   returned for a FILE skips the rest of its parent directory and ends the
@@ -1405,18 +1405,24 @@
   `TestEveryGCSweepPassesOverADirectoryALibraryWalkSkips`,
   `TestDoctorVariantsIndexPassesOverASnapshot`).
 
-- **The artwork cache's three walks pass over the same directories**
+- **The artwork cache's three walks pass over the same directories, and
+  over every other dot-named one, those a library walk enters included: no
+  folder in this cache mirrors an album's, and these walks delete files**
   (2026-10-14, backlog B260): `artwork --gc`, its empty-store guard
   (`artworkCacheHasOrphans`) and the serve size cap (`sweepArtworkCache`)
-  ask `artworkWalkSkips`, which is `SkipsDerivedTreeDir` for a directory
-  below the walk root. They pruned nothing by name until then: on a cache
+  ask `artworkWalkSkips`: below the walk root, a directory's leading dot or
+  `SkipsDerivedTreeDir`. They pruned nothing by name until then: on a cache
   kept at a NAS share's root, the GC removed whatever the share's
   `#recycle` or `#snapshot` held that was named like an orphan, the guard
   refused an empty store over a recycle bin's covers, and the cap counted
   their bytes and evicted them, oldest first (measured on main, every
   shape). Nothing of the bridge's own is passed over: it writes covers at
   the top of the cache and in `thumbs/` alone, and its temp files are
-  dot-named FILES. **The cache directory itself is walked whatever its
+  dot-named FILES. The leading dot is asked for by itself since 2026-12-22
+  (backlog B1369), when a library walk began to enter two shapes of
+  dot-named folder (`...And Justice for All`, `.38 Special`): the sidecar
+  walks follow it, since a rendition's folder mirrors its album's, and a
+  cover's does not. **The cache directory itself is walked whatever its
   name** (a cache named `.artwork`), and lost+found keeps
   `artworkUnlistedDir`'s rule
   (`TestArtworkGCPassesOverTheDirectoriesALibraryWalkSkips`,
