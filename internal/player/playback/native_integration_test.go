@@ -5227,6 +5227,32 @@ func TestNativeIntegrationPreparedDSDActivationAcrossPublication(t *testing.T) {
 		if f := r.eng.Snapshot().Faults(); r.has(installed) || len(f) != 0 {
 			t.Fatalf("b dropped at its cut activation's answer: faults %+v, records %v; want it closed, installed nowhere, no fault", f, r.records())
 		}
+		r.await("the delete's answer", func() bool { return r.has("delete:<nil>") })
+		// Nothing is left to play: the pause ends as a stop.
+		r.await("the queue stopped", func() bool { return r.eng.Snapshot().State() == engine.Stopped })
+	})
+	t.Run("a_track_change_at_a_cut_prefills_answer", func(t *testing.T) {
+		r, installed := cutAtAnswer(t, 0)
+		if err := r.answer("the Play", r.play()); err != nil {
+			t.Fatalf("a Play at the cut activation's answer: %v; want nil", err)
+		}
+		before := r.k.View().Drains
+		// The rig's backend passes the engine's own releases on as immediate ones.
+		change := engine.ReleaseRequest{Token: engine.ReleaseToken{Session: engine.SessionID(r.sess.Load()), Generation: 1}, Mode: engine.ReleaseTrackChange}
+		s := r.session()
+		r.async("changed", func() error { return r.b.ReleaseNative(r.ctx, change) })
+		select {
+		case <-s.ctx.Done(): // the release has begun on every sink
+		case <-time.After(alsapcm.Watchdog()):
+			t.Fatalf("the track change's release did not begin: %v", r.records())
+		}
+		r.gAnswered.Load().open()
+		r.await("the refused answer", func() bool { return r.has("fenced:activate") })
+		r.k.Free()
+		r.await("b closed", func() bool { return r.has(fmt.Sprintf("closed:%d", r.old.Load())) })
+		if f := r.eng.Snapshot().Faults(); r.k.View().Drains != before+1 || r.has(installed) || len(f) != 0 {
+			t.Fatalf("a track change at b's cut activation's answer: %d drains since, installed %v, faults %+v; want its tail drained once, installed nowhere, no fault", r.k.View().Drains-before, r.has(installed), f)
+		}
 	})
 	t.Run("a_set_published_at_a_cut_prefills_answer", func(t *testing.T) {
 		r, installed := cutAtAnswer(t, 0)

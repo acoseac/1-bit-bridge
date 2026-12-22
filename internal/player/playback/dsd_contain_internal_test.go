@@ -284,7 +284,7 @@ func TestACutPrefillsAnswerIsRecheckedBeforeItInstalls(t *testing.T) {
 			out.setOpenedIdentity(cur.set.Identity())
 			s.ev, s.cur, o.out, o.claimed = &replans{}, out, out, true
 			since(s, o, out)
-			if err := s.keepCutPrefill(o, out); fmt.Sprint(err) != fmt.Sprint(want) || errors.Is(err, errUnjudged) != errors.Is(want, errUnjudged) || err == nil && out.admitted != nil && o.admitted != b.dsd.Load() {
+			if err := s.keepCutPrefill(o, out); fmt.Sprint(err) != fmt.Sprint(want) || errors.Is(err, errUnjudged) != errors.Is(want, errUnjudged) || errors.Is(err, errReplanned) != errors.Is(want, errReplanned) || err == nil && out.admitted != nil && o.admitted != b.dsd.Load() {
 				t.Fatalf("the answer is %v, the occurrence under the set published %v; want %v, and one kept under that set", err, o.admitted == b.dsd.Load(), want)
 			}
 		})

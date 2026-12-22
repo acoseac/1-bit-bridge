@@ -378,7 +378,9 @@ func (s *session) activateOutput(ctx context.Context, o *occ, out *output) error
 	err := out.activate(ctx)
 	s.b.nativeActivate(o.id, "answered")
 	if errors.Is(err, alsapcm.ErrPrefillPaused) {
-		if err = s.keepCutPrefill(o, out); err != nil {
+		// A session already released ends its sinks by its own release's mode: a
+		// Revoke here would turn a track change's tail and drain into a drop.
+		if err = s.keepCutPrefill(o, out); err != nil && !s.isReleased() {
 			out.native.Revoke()
 		}
 	}
