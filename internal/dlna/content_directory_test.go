@@ -303,7 +303,8 @@ func (g *genTestLib) GetTrackInfo(string) (TrackInfo, bool) {
 func (g *genTestLib) SearchTrackInfos(_ context.Context, q string) []TrackInfo {
 	return filterTrackInfosBySubstring(g.tracks, q)
 }
-func (g *genTestLib) Generation() uint64 { return g.gen.Load() }
+func (g *genTestLib) Generation() uint64        { return g.gen.Load() }
+func (g *genTestLib) CheckDataDir(string) error { return nil }
 
 // Test_folderIndexCache_ConcurrentGetRaceFree hammers get() from many
 // goroutines while another bumps the generation. Run under -race, it
@@ -504,7 +505,8 @@ func (c *countingLib) GetTrackInfo(id string) (TrackInfo, bool) {
 	}
 	return TrackInfo{}, false
 }
-func (c *countingLib) Generation() uint64 { return 0 }
+func (c *countingLib) Generation() uint64        { return 0 }
+func (c *countingLib) CheckDataDir(string) error { return nil }
 
 // Test_CDS_BrowseMetadata_AllTracks_UsesScalarTrackCount pins F2: the
 // All Tracks BrowseMetadata ChildCount MUST be read via the scalar

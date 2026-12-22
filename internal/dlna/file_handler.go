@@ -85,7 +85,7 @@ func FileHandler(lib LibrarySource, routing upnpproxy.RoutingLookup, proxy *upnp
 			return
 		}
 
-		serveFromFilesystem(w, r, info, trackID, locate)
+		serveFromFilesystem(w, r, lib, info, trackID, locate)
 	}
 }
 
@@ -187,13 +187,14 @@ func tryServeViaUPnPProxy(
 // SonarCloud's S3776 threshold (PR #356). Behavior unchanged — every
 // branch lifted verbatim from the inline shape, just behind a
 // function boundary.
-func serveFromFilesystem(w http.ResponseWriter, r *http.Request, info TrackInfo, trackID string, locate VariantLocator) {
+func serveFromFilesystem(w http.ResponseWriter, r *http.Request, lib TrackLookup, info TrackInfo, trackID string, locate VariantLocator) {
 	// Resolve which file to serve: the source, or an offline variant
 	// addressed via the trailing `/variant-{id}{ext}` path segment.
 	servePath, ext, isVariant, known := resolveServeTarget(info, r.URL.Path)
-	if !known {
+	if !known || !isVariant && lib.CheckDataDir(servePath) != nil {
 		// A variant segment was present but the ID isn't one this
 		// track carries — to the renderer this is "no such object".
+		// So is a source, but no rendition, in the bridge's own data directory.
 		http.NotFound(w, r)
 		return
 	}

@@ -5551,7 +5551,7 @@ The record is in `ops/engineering-log.md`, 2026-11-12, B826.
 
 ## B884 — the bridge's own files inside a library root (2026-11-13)
 
-- **bridge init, bridge doctor and serve warn, and never refuse, where the config file or the data directory lies inside a library root or is one, from one check that touches nothing (`config.LayoutOf`), and say the layout's fact and then its hazard, and nothing else** (2026-11-13, backlog B884; round 4, 2026-11-17). **Don't let the check stat, resolve or open anything or call what may, compare by a string prefix, refuse a layout, give a healthy layout a doctor line, let init say it twice, say on any surface what to do about a layout, or name a path in serve's line or log it after the roots' check (`serveOpts.rootsCheck`); and don't move `upscale.variantsDir`'s or `upscale.tempDir`'s refusal onto it: they resolve links on purpose.** → History-rules-cli-serve.md
+- **bridge init, bridge doctor and serve warn, and never refuse, where the config file or the data directory lies inside a library root or is one, from one check that touches nothing (`config.LayoutOf`), and say the layout's fact (a data directory that is the root it names adding that this root serves nothing: the bridge's own data directory is never served as library content, B1464) and then its hazard, and nothing else** (2026-11-13, backlog B884; round 4, 2026-11-17; B1464, 2026-12-22). **Don't let the check stat, resolve or open anything or call what may, compare by a string prefix, refuse a layout, give a healthy layout a doctor line, let init say it twice, say on any surface what to do about a layout, or name a path in serve's line or log it after the roots' check (`serveOpts.rootsCheck`); and don't move `upscale.variantsDir`'s or `upscale.tempDir`'s refusal onto it: they resolve links on purpose.** → History-rules-cli-serve.md
 
 *The hazard.* A library root is often a network or removable mount, and while
 one stops answering, a stat of anything under it waits in the kernel for as
@@ -5654,7 +5654,8 @@ directory's preparation, though not before every touch of a root: Load has
 validated a non-empty `upscale.variantsDir` or `upscale.tempDir` through
 `fsutil.IsUnderAny`, which resolves the roots, before it (round 3). A root
 added while serve runs is the doctor's to say. No surface refuses: an
-install keeps working whatever its layout.
+install keeps working whatever its layout, but for a library root that is
+the data directory, which serves nothing (B1464, at the end of this entry).
 
 *What it leaves.* `upscale.variantsDir` and `upscale.tempDir` keep their
 refusals through `fsutil.IsUnderAny`, and should not follow: a refusal there
@@ -5767,6 +5768,26 @@ renamed in round 4); in internal/doctor,
 `TestEverySurfaceSaysALayoutsFactAndHazardAlone`. The record is in
 `ops/engineering-log.md`, 2026-11-13, B884 step 1 and its rounds 2 and 3,
 and 2026-11-17, its round 4.
+
+*A data directory that is a root serves nothing* (2026-12-22, backlog B1464).
+The bridge's own data directory is never served as library content
+(`auth-tls.md`'s B1464 bullet), so a library root that is the data directory
+serves nothing, and the layout's fact says so where it names that root: where
+the data directory is the first root that holds it (`dataIs`),
+`InstallLayout.Summary` adds ", and this root serves nothing" to the fact, by
+path and by setting alike, so bridge init, both doctors and serve's journal
+say it, the hazard after it as before. It is a fact and says nothing of what
+to do (`TestNoSurfaceSaysWhatToDo` holds). The check stays lexical and names
+the first root that holds the data directory, so a later root that is the data
+directory, behind a first root that holds it, is not named, though it serves
+nothing either. README.md's note on the bridge's files inside a library root
+says the same. `TestTheLayoutsWordsNameWhatLiesInsideWhichRoot`,
+`TestBothDoctorsWarnOfTheBridgesFilesInsideALibraryRoot`,
+`TestBridgeInitWarnsOnceOfTheLayoutItWritesOrKeeps`,
+`TestServeSaysEachLayoutAtItsStart`,
+`TestTheConsolesDoctorSaysTheLayoutOfARootAddedWhileServeRuns` and
+`TestEverySurfaceSaysALayoutsFactAndHazardAlone` pin the words. The record is
+`ops/engineering-log/2026-12/2026-12-22-b1464--fix-b1464-datadir-not-served.md`.
 **A busy manifest before the prompt** (2026-11-15, backlog B898 PR 2). The look
 before the prompt read `manifest.json` once (`readManifest`, a raw
 `os.ReadFile`), and on Windows a verification renaming that snapshot's

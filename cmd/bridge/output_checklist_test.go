@@ -581,6 +581,7 @@ func TestProbeLoopbackRouteKnowsItsOwnRoute(t *testing.T) {
 type emptyTrackLookup struct{}
 
 func (emptyTrackLookup) GetTrackInfo(string) (dlna.TrackInfo, bool) { return dlna.TrackInfo{}, false }
+func (emptyTrackLookup) CheckDataDir(string) error                  { return nil }
 
 // startProbedRoute starts a loopback route on a port the kernel picks,
 // serving or not as on says, and stops it when the test ends.

@@ -161,6 +161,24 @@ func TestLyricsStaleWhenTheSourceDrifted(t *testing.T) {
 	if resp := lyricsGet(t, hsOK, tokOK, relOK, nil); resp.StatusCode != 200 {
 		t.Fatalf("matching sidecar → 200, got %d", resp.StatusCode)
 	}
+	// A scan that could not list the folder moves the stored time back by a
+	// nanosecond, so that a later scan reads the track again. The document is
+	// the one the sidecar holds, and it is served.
+	hsMoved, tokMoved, relMoved := lyricsFixture(t, true, func(r *LyricsRecord, srcAbs string) {
+		side := filepath.Join(filepath.Dir(srcAbs), "01.lrc")
+		if err := os.WriteFile(side, []byte("[00:01.000]Hello"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(side)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Source, r.SidecarName = "sidecar-lrc", "01.lrc"
+		r.SourceMTimeNS, r.SourceSize = info.ModTime().UnixNano()-1, info.Size()
+	})
+	if resp := lyricsGet(t, hsMoved, tokMoved, relMoved, nil); resp.StatusCode != 200 {
+		t.Fatalf("a time one nanosecond behind the sidecar's → 200, got %d", resp.StatusCode)
+	}
 	hsGone, tokGone, relGone := lyricsFixture(t, true, func(r *LyricsRecord, _ string) {
 		r.Source, r.SidecarName = "sidecar-lrc", "missing.lrc"
 	})

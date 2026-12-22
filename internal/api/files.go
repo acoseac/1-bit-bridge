@@ -71,6 +71,9 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		entries := make([]Entry, 0, len(roots))
 		for _, root := range roots {
 			base := filepath.Base(root)
+			if _, err := s.resolver.Resolve(base); errors.Is(err, bridgefs.ErrNotFound) {
+				continue // the bridge's own data directory
+			}
 			status := s.reachability.probe(r.Context(), root)
 			if !status.Reachable {
 				// An unreachable root stays visible as a directory entry
@@ -137,6 +140,9 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		if len(ri.Name()) > 0 && ri.Name()[0] == '.' {
 			continue
 		}
+		if _, err := s.resolver.Resolve(childPath(clientPath, ri.Name())); errors.Is(err, bridgefs.ErrNotFound) {
+			continue // the bridge's own data directory
+		}
 		// Readdir yields Lstat-shaped info, so a linked album directory
 		// would report IsDir:false + the link's own byte length here
 		// while /v1/stat (which goes through the resolver's os.Stat)
@@ -183,7 +189,8 @@ func (s *Server) openListDir(abs string) (*os.File, error) {
 // trust the field without a parallel /v1/list call.
 func (s *Server) stat(w http.ResponseWriter, r *http.Request) {
 	clientPath := safeQuery(r).Get("path")
-	if absRoot := s.matchesRoot(clientPath); absRoot != "" {
+	_, err := s.resolver.Resolve(clientPath)
+	if absRoot := s.matchesRoot(clientPath); absRoot != "" && !errors.Is(err, bridgefs.ErrNotFound) {
 		status := s.reachability.probe(r.Context(), absRoot)
 		if !status.Reachable {
 			reachable := false

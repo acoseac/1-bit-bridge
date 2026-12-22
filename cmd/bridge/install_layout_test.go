@@ -104,7 +104,7 @@ func TestBothDoctorsWarnOfTheBridgesFilesInsideALibraryRoot(t *testing.T) {
 		{"the data directory that is a root", func(base string) (string, string, []string, string) {
 			other, lib := filepath.Join(base, "Other"), filepath.Join(base, "Music")
 			return filepath.Join(base, "bridge.yaml"), lib, []string{other, lib},
-				"the data directory " + lib + " is library root " + lib + " (libraryRoots[1])"
+				"the data directory " + lib + " is library root " + lib + " (libraryRoots[1]), and this root serves nothing"
 		}},
 		{"the config file inside a root", func(base string) (string, string, []string, string) {
 			lib, cfg, data := filepath.Join(base, "Music"), filepath.Join(base, "Music", "conf", "bridge.yaml"), filepath.Join(base, "data")
@@ -307,7 +307,7 @@ func TestBridgeInitWarnsOnceOfTheLayoutItWritesOrKeeps(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("init exited %d:\n%s\n%s", code, stdout, stderr)
 		}
-		requireOneLayoutWarning(t, stdout, stderr, "the data directory "+lib+" is library root "+lib+" (libraryRoots[0])")
+		requireOneLayoutWarning(t, stdout, stderr, "the data directory "+lib+" is library root "+lib+" (libraryRoots[0]), and this root serves nothing")
 	})
 	t.Run("a first install whose config folder is the library's own folder", func(t *testing.T) {
 		lib := filepath.Join(t.TempDir(), "Music")
@@ -512,7 +512,7 @@ func TestServeSaysEachLayoutAtItsStart(t *testing.T) {
 	}{
 		{"the data directory that is a root", func(base string) (string, string, []string) {
 			return filepath.Join(base, "bridge.yaml"), filepath.Join(base, "Music"), []string{filepath.Join(base, "Other"), filepath.Join(base, "Music")}
-		}, journalLayoutLine("the data directory (dataDir) is library root libraryRoots[1]")},
+		}, journalLayoutLine("the data directory (dataDir) is library root libraryRoots[1], and this root serves nothing")},
 		{"the config file inside a root", func(base string) (string, string, []string) {
 			return filepath.Join(base, "Music", "conf", "bridge.yaml"), filepath.Join(base, "data"), []string{filepath.Join(base, "Music")}
 		}, journalLayoutLine("the config file is inside library root libraryRoots[0]")},
@@ -601,7 +601,7 @@ func TestTheConsolesDoctorSaysTheLayoutOfARootAddedWhileServeRuns(t *testing.T) 
 		t.Fatalf("POST /api/roots answered %d: %s", resp.StatusCode, raw)
 	}
 	c, ok := consoleDoctor(t, b)[installLayoutCheckName]
-	want := "the data directory " + b.dataDir + " is library root " + b.dataDir + " (libraryRoots[1])"
+	want := "the data directory " + b.dataDir + " is library root " + b.dataDir + " (libraryRoots[1]), and this root serves nothing"
 	if !ok || c.Status != doctor.Warn || c.Summary != want || c.Hint != layoutRiskWords {
 		t.Errorf("the console's doctor says %+v (there: %v) after the root was added, want a warn %q with the hint %q", c, ok, want, layoutRiskWords)
 	}
@@ -771,8 +771,8 @@ func TestEverySurfaceSaysALayoutsFactAndHazardAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 			return layoutSaid{cfg: filepath.Join(c, "bridge.yaml"), data: lib, roots: []string{lib}, initArgs: []string{"--dir", c, "--library", lib},
-				cli:     "the data directory " + lib + " is library root " + lib + " (libraryRoots[0])",
-				journal: "the data directory (dataDir) is library root libraryRoots[0]"}
+				cli:     "the data directory " + lib + " is library root " + lib + " (libraryRoots[0]), and this root serves nothing",
+				journal: "the data directory (dataDir) is library root libraryRoots[0], and this root serves nothing"}
 		}},
 		{"a data directory that holds the root, the config apart", func(t *testing.T, base string) layoutSaid {
 			srv := filepath.Join(base, "srv")
@@ -791,8 +791,8 @@ func TestEverySurfaceSaysALayoutsFactAndHazardAlone(t *testing.T) {
 			cfg := filepath.Join(d, "bridge.yaml")
 			return layoutSaid{cfg: cfg, data: d, roots: []string{d},
 				cli: "the config file " + cfg + " is inside library root " + d + " (libraryRoots[0]), and the data directory " + d +
-					" is library root " + d + " (libraryRoots[0])",
-				journal: "the config file is inside library root libraryRoots[0], and the data directory (dataDir) is library root libraryRoots[0]"}
+					" is library root " + d + " (libraryRoots[0]), and this root serves nothing",
+				journal: "the config file is inside library root libraryRoots[0], and the data directory (dataDir) is library root libraryRoots[0], and this root serves nothing"}
 		}},
 		{"a root that names the config file itself", func(t *testing.T, base string) layoutSaid {
 			cfg := filepath.Join(base, "cfg", "bridge.yaml")

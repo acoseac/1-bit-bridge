@@ -41,6 +41,30 @@ no failing test — which is the shape to expect in this area.
   oversized, legacy-encoded or TAGLESS `.lrc` resolves to something that loses.
   `sidecarLyricsFile` answers WHICH file; `readSidecarCandidate` answers WHAT
   IT IS WORTH — both shared, neither duplicated.
+- **A folder not listed whole says nothing about a stored sidecar row**
+  (2026-12-22, backlog B1464). A companion link whose lookup fails
+  (`scanner.md`'s B1464 bullet), or a listing that fails, leaves
+  `sidecarListing.listed` false, and a name missing from such a listing is no
+  evidence that the file is gone. So `sidecarLyricsDrifted` answers no for a
+  stored source that is a sidecar, and the extraction marks the track
+  (`Track.folderNotListed`), for which `writeLyricsRowTx` leaves such a row as
+  it is but for `source_mtime_ns`, moved back by one nanosecond, whichever of
+  its three callers writes the track and whatever the track brings: it used to delete the row, or to replace it by a lower-ranked `.txt`
+  or embedded document. The two go together: an answer of yes beside the kept
+  row would re-read the audio file on every scan and change nothing. The next
+  scan that lists the folder whole compares the stored name, size and time
+  again, exactly, and the nanosecond sends it back to a track the writer took
+  meanwhile, while `GET /v1/lyrics`, which allows two seconds, serves the
+  document as before (a 0 there answered 410 `lyrics_stale` until that scan): that
+  write recorded the audio file as read, so its own lyrics, where they outrank
+  an unchanged `.txt`, would otherwise never be asked for. A track with no stored sidecar
+  row is written as ever, and a changed file its extractor refuses is not
+  marked (the extraction stops before its lyrics), so its row goes as it does
+  with a whole listing. **Don't take a name missing from a listing for a file
+  that is gone without asking `listed`.**
+  `TestAFailedLookupLeavesTheStoredLyrics`,
+  `TestAnAudioFileReadWhileALookupFailsIsAskedAboutOnceMore` and
+  `TestEveryTrackWriterKeepsTheLyricsOfAFolderNotListed` pin it.
 - **`Pick`'s comparator is a strict TOTAL order.** Candidates arrive partly from
   `range m.Raw()`, a Go map, so any pair the comparator leaves equal flips the
   winner between scans → `lyricsTag` re-keys → `indexed_at` bumps → the track

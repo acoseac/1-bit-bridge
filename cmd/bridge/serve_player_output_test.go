@@ -298,6 +298,7 @@ func (emptyLibrary) GetUPnPRouting(context.Context, string) (*manifest.UPnPRouti
 }
 func (emptyLibrary) Resolve(string) (string, error) { return "", fs.ErrNotExist }
 func (emptyLibrary) Roots() []string                { return nil }
+func (emptyLibrary) CheckDataDir(string) error      { return nil }
 
 // startPlayerDirect starts serve's player as runServe does, on plan over a
 // stand-in backend, with a hotplug feed that publishes nothing (the output

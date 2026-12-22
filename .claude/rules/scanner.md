@@ -2,6 +2,7 @@
 paths:
   - "internal/manifest/scanner*.go"
   - "internal/manifest/extract*.go"
+  - "internal/manifest/lyrics_extract.go"
   - "internal/manifest/wavpack*.go"
   - "internal/manifest/ape*.go"
   - "internal/manifest/correction*.go"
@@ -161,6 +162,7 @@ lost my library."
   the part before it a supported audio ext). Don't loosen to a substring — it
   false-positives on a real `Song.optimized-Mix.flac`; don't skip a whole
   `variants/` directory by name.
+- **The scan takes nothing of the bridge's own data directory for library content, and asks for it by name alone (`fsutil.DataDir.Names`, given by `Scanner.SetDataDir`): both walks pass it over and do not count it as content seen, so a root that holds nothing else reads as one that holds no library content (`listingContent`, the clean-empty guard, the owning-root audit, the watcher's look); a subtree scan of a folder in it returns at once and judges no row; the watcher and its budget count leave it out (`walkWatchTree`, `CountWatchSet`), and `Run` hands on no root that is it; a row an earlier scan took from there goes by the ordinary missing count at a scan that starts above it. One lookup asks the disk, by identity: a lyrics, cover or correction file that is itself a link (`fill`) is left out where it leads into the data directory, and where the lookup fails its folder reads as not listed whole, which takes no lyrics, cover or correction file from a row (`lyrics.md`'s B1464 bullet for the lyrics)** (2026-12-22, backlog B1464; `auth-tls.md`'s B1464 bullet). **Don't ask the disk about the data directory in a walk, a guard or the watcher, count the skipped folder as content, judge rows from a subtree scan of it, or build a Scanner in production without it.** → History-rules-scanner.md
 - **`fillFromPath` is multiRoot-aware** — with a root-basename prefix the
   album/artist heuristics must strip `parts[0]` first, or an untagged file under
   a root named like an artist inherits the root basename as its Artist.

@@ -1,8 +1,10 @@
 package manifest
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf16"
@@ -68,12 +70,14 @@ type sidecarListing struct {
 // that could not be read lists nothing, and says so (listed false).
 func loadDirListing(dir string) *sidecarListing {
 	l := &sidecarListing{}
-	l.fill(dir)
+	l.fill(dir, nil)
 	return l
 }
 
-// fill reads dir into l (loadDirListing).
-func (l *sidecarListing) fill(dir string) {
+// fill reads dir into l (loadDirListing). A companion file that is a link into
+// the bridge's own data directory is left out. So is one checkDataDir cannot
+// follow, and dir then reads as not listed, so a later scan looks again.
+func (l *sidecarListing) fill(dir string, checkDataDir func(string) error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
@@ -85,7 +89,15 @@ func (l *sidecarListing) fill(dir string) {
 			continue
 		}
 		name := e.Name()
-		switch strings.ToLower(filepath.Ext(name)) {
+		ext := strings.ToLower(filepath.Ext(name))
+		if e.Type()&os.ModeSymlink != 0 && checkDataDir != nil &&
+			(slices.Contains(sidecarLyricsExts, ext) || ext == correctionExt || isFolderArtCandidate(name)) {
+			if err := checkDataDir(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				l.listed = l.listed && errors.Is(err, fsutil.ErrInDataDir)
+				continue
+			}
+		}
+		switch ext {
 		case ".lrc", ".ttml", ".txt":
 			l.names[strings.ToLower(name)] = name
 		case correctionExt:
@@ -111,7 +123,7 @@ func dirListingFor(ec *ExtractContext, dir string) *sidecarListing {
 		pI, _ = ec.SidecarIndex.LoadOrStore(dir, &sidecarListing{})
 	}
 	p := pI.(*sidecarListing)
-	p.once.Do(func() { p.fill(dir) })
+	p.once.Do(func() { p.fill(dir, ec.checkDataDir) })
 	return p
 }
 
@@ -156,6 +168,9 @@ func sidecarLyricsDrifted(absPath string, st *TrackStat, ec *ExtractContext) boo
 	name, abs, ok := sidecarLyricsFile(absPath, ec)
 	stored := lyrics.Source(st.LyricsSource)
 	storedIsSidecar := strings.HasPrefix(st.LyricsSource, "sidecar")
+	if storedIsSidecar && !dirListingFor(ec, filepath.Dir(absPath)).listed {
+		return false // not listed whole, the folder says nothing of it: a later scan asks again
+	}
 	if !ok {
 		return storedIsSidecar
 	}
@@ -220,6 +235,7 @@ func decodeSidecarText(raw []byte) (string, bool) {
 // applySidecarLyrics reads THE sidecar beside absPath (bounded) into a
 // candidate and remembers its stat for the row's provenance columns.
 func applySidecarLyrics(absPath string, t *Track, ec *ExtractContext) {
+	t.folderNotListed = !dirListingFor(ec, filepath.Dir(absPath)).listed
 	name, abs, ok := sidecarLyricsFile(absPath, ec)
 	if !ok {
 		return

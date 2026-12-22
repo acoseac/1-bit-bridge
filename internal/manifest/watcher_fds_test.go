@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
 // TestTheWatchBudgetIsHalfTheProcessLimitAndAQuarterOfTheSystems pins the
@@ -153,7 +155,7 @@ func TestCountWatchSetCountsWhatTheWatcherHolds(t *testing.T) {
 
 	// The root, Artist and Album are listed; 01, 02, cover.jpg, .DS_Store,
 	// .Trashes and @eaDir are entries; nothing below .Trashes or @eaDir is.
-	got, err := CountWatchSet([]string{root}, 0)
+	got, err := CountWatchSet([]string{root}, fsutil.DataDir{}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +163,7 @@ func TestCountWatchSetCountsWhatTheWatcherHolds(t *testing.T) {
 		t.Errorf("CountWatchSet = %+v, want 3 folders, 6 entries, complete", got)
 	}
 
-	got, err = CountWatchSet([]string{root}, 4)
+	got, err = CountWatchSet([]string{root}, fsutil.DataDir{}, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +171,7 @@ func TestCountWatchSetCountsWhatTheWatcherHolds(t *testing.T) {
 		t.Errorf("CountWatchSet stopping at 4 = %+v, want 4 open files, partial", got)
 	}
 
-	if _, err := CountWatchSet([]string{filepath.Join(root, "missing")}, 0); err == nil {
+	if _, err := CountWatchSet([]string{filepath.Join(root, "missing")}, fsutil.DataDir{}, 0); err == nil {
 		t.Error("CountWatchSet of a root that is not there answered no error")
 	}
 }

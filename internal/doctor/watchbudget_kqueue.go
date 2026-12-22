@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
 
@@ -25,7 +26,7 @@ var watchFileLimits = manifest.WatchFileLimits
 // manifest.WatchFDLimits.Budget), and stops, releasing every watch, when the
 // library grows past it. The count and the budget are the watcher's own
 // (manifest.CountWatchSet), so this pre-flight and the watcher cannot
-// disagree about the library. The limit is this process's, which bridge
+// disagree but on a data directory in a root. The limit is this process's, which bridge
 // serve shares unless its launchd job or its shell sets another.
 //
 // Skipped silently when the watcher is disabled or no root is configured
@@ -110,7 +111,7 @@ func beginWatchCounts(d Deps) {
 // root, manifest.CountWatchSet over it alone: a work of the runner's
 // RootProbes.
 func countRootWatches(root string, stopAt int) (watchCount, error) {
-	c, err := manifest.CountWatchSet([]string{root}, stopAt)
+	c, err := manifest.CountWatchSet([]string{root}, fsutil.DataDir{}, stopAt)
 	return watchCount{folders: c.Folders, entries: c.Entries}, err
 }
 

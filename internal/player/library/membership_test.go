@@ -311,6 +311,7 @@ type fakePaths struct{}
 
 func (fakePaths) Resolve(p string) (string, error) { return filepath.Join("/music", p), nil }
 func (fakePaths) Roots() []string                  { return []string{"/music"} }
+func (fakePaths) CheckDataDir(string) error        { return nil }
 
 // TestTheIndexCostsTheLibraryOnceAndASeekAfter pins the membership check's
 // cost over a large synthetic library (25,000 tracks): New reads nothing; the

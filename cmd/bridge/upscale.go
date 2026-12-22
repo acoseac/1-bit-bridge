@@ -211,7 +211,7 @@ func bootstrapTranscodeCmd(ctx context.Context, stderr io.Writer, cmd, configPat
 		// `--gc` walker shares this outputDir too, so cleanup stays
 		// consistent with where conversions actually land.
 		outputDir: cfg.Upscale.EffectiveVariantsDir(cfg.DataDir),
-		resolver:  bridgefs.New(cfg.LibraryRoots),
+		resolver:  bridgefs.New(cfg.LibraryRoots).WithDataDir(fsutil.DataDir{Dir: cfg.DataDir}),
 		tempDir:   cfg.Upscale.TempDir,
 	}, 0
 }
