@@ -4207,6 +4207,11 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		return 1
 	}
 	defer manifestStore.Close()
+	dataDir, err := fsutil.IdentifyDataDir(cfg.DataDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "the data directory (dataDir) could not be identified: %s\n", fsutil.ErrorWithoutPath(err))
+		return 1
+	}
 	if opts.upscaleTargetBeforeCommit != nil {
 		manifestStore.SetUpscaleTargetBeforeCommitForTest(opts.upscaleTargetBeforeCommit)
 	}
@@ -4280,6 +4285,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// /v1/artwork mbid regex.
 	artworkDir := filepath.Join(cfg.DataDir, "artwork")
 	scanner := manifest.NewScanner(cfg.LibraryRoots, manifestStore, artworkDir)
+	scanner.SetDataDir(dataDir)
 	// missing_count grace period — defaults applied in config.applyDefaults
 	// so operators who never touch the `scanner:` YAML block still get the
 	// standard 3-scan threshold.
@@ -5057,6 +5063,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		WithPlaylistCoverStore(manifestStore).
 		WithDirectMedia(directMediaGuard).
 		WithDemoMode(cfg.Demo.Enabled)
+	apiSrv.Resolver().WithDataDir(dataDir)
 	// The live holder is told the bytes its snapshot was read from, and the
 	// file the config's name opened for that read, resolved at the read and
 	// not here, before anything can save through it: a console save then
@@ -6663,6 +6670,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		// had no production caller at all: the option was passed only by two
 		// tests, which is why they were green.
 		upload.WithReclaimable(trashMgr.Reclaimable),
+		upload.WithDataDir(dataDir),
 		upload.WithRootGuard(writeGuard))
 	// A restore and a commit of one path share the commit's destination lock.
 	// Trash is built first (the 507 needs it), so the bind is applied after
@@ -7686,12 +7694,18 @@ func scanCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer store.Close()
+	dataDir, err := fsutil.IdentifyDataDir(cfg.DataDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "scan: the data directory (dataDir) could not be identified: %s\n", fsutil.ErrorWithoutPath(err))
+		return 1
+	}
 	// Same artwork-cache directory the long-running serve mode uses.
 	// Standalone `bridge scan` runs a one-shot full pass and exits;
 	// without this, scanner-side local-artwork extraction would be a
 	// no-op for the CLI scan path.
 	artworkDir := filepath.Join(cfg.DataDir, "artwork")
 	scanner := manifest.NewScanner(cfg.LibraryRoots, store, artworkDir)
+	scanner.SetDataDir(dataDir)
 	// Same missing_count grace period `bridge serve` wires. Without
 	// this the CLI scan falls back to effectiveDeleteThreshold's
 	// unwired default of 1 — immediate delete — so a single flaky

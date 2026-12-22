@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
 // TestScannerSparesRowsUnderUnreachableRoot pins FUSE drop mode (a):
@@ -327,11 +329,12 @@ func TestAuditOwningRootOnSubtreeMissReturnTypes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	var none fsutil.DataDir // no data directory in these roots
 
 	// (a) Root missing → error.
 	t.Run("missing root", func(t *testing.T) {
 		root := filepath.Join(t.TempDir(), "does-not-exist")
-		if err := auditOwningRootOnSubtreeMiss(context.Background(), s, root, false); err == nil {
+		if err := auditOwningRootOnSubtreeMiss(context.Background(), s, none, root, false); err == nil {
 			t.Error("expected error for missing root, got nil")
 		}
 	})
@@ -342,7 +345,7 @@ func TestAuditOwningRootOnSubtreeMissReturnTypes(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, "other.flac"), []byte("y"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := auditOwningRootOnSubtreeMiss(context.Background(), s, root, false); err != nil {
+		if err := auditOwningRootOnSubtreeMiss(context.Background(), s, none, root, false); err != nil {
 			t.Errorf("non-empty root should pass audit, got %v", err)
 		}
 	})
@@ -357,7 +360,7 @@ func TestAuditOwningRootOnSubtreeMissReturnTypes(t *testing.T) {
 		// os.ReadDir, so the audit returns nil via the
 		// "has entries" branch even before checking the sentinel.
 		// Both outcomes are correct (pass-through).
-		if err := auditOwningRootOnSubtreeMiss(context.Background(), s, root, false); err != nil {
+		if err := auditOwningRootOnSubtreeMiss(context.Background(), s, none, root, false); err != nil {
 			t.Errorf("sentinel-bearing root should pass audit, got %v", err)
 		}
 	})
@@ -365,7 +368,7 @@ func TestAuditOwningRootOnSubtreeMissReturnTypes(t *testing.T) {
 	// (d) Empty root, no sentinel, DB empty → nil (fresh install).
 	t.Run("empty root no history", func(t *testing.T) {
 		root := t.TempDir()
-		if err := auditOwningRootOnSubtreeMiss(context.Background(), s, root, false); err != nil {
+		if err := auditOwningRootOnSubtreeMiss(context.Background(), s, none, root, false); err != nil {
 			t.Errorf("empty root with no DB history should pass audit, got %v", err)
 		}
 	})

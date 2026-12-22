@@ -4,6 +4,7 @@
 // planted inside a root is trusted content and IS served (see
 // TestResolveStillStopsSymlinkEscape) — the guarantee is that a client
 // path can never escape a root without the server's help.
+// The bridge's own data directory is never served, by any path (WithDataDir).
 //
 // Wire convention (see PROTOCOL.md): client paths are always forward-slash
 // separated regardless of the server OS. The resolver maps to the native
@@ -22,6 +23,7 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 )
@@ -67,6 +69,8 @@ type Resolver struct {
 	// place) atomically with roots/basenameIndex, so a single Resolve
 	// snapshot stays consistent. Read-only after publish.
 	info map[string]rootInfo
+
+	dataDir fsutil.DataDir // the bridge's own (WithDataDir)
 }
 
 // New returns a Resolver for the given library roots. The roots must be
@@ -79,6 +83,12 @@ func New(roots []string) *Resolver {
 	r.setRootsLocked(roots)
 	return r
 }
+
+// WithDataDir keeps the bridge's own data directory out of r, before r is shared.
+func (r *Resolver) WithDataDir(d fsutil.DataDir) *Resolver { r.dataDir = d; return r }
+
+// CheckDataDir is the data directory's Check of abs, a path about to be read.
+func (r *Resolver) CheckDataDir(abs string) error { return r.dataDir.Check(abs, r.Roots()) }
 
 // SetRoots atomically replaces the Resolver's root list. In-flight Resolve
 // calls complete against their original snapshot; calls that start after
@@ -323,6 +333,9 @@ func (r *Resolver) resolveParts(clientPath string) (root, suffix, abs string, er
 	if err != nil {
 		return "", "", "", err
 	}
+	if r.dataDir.Names(ri.abs, absAbs) {
+		return "", "", "", ErrNotFound
+	}
 	// The root itself returns the configured root, ri.abs, and every other
 	// answer leaves on the prefix check's true branch, the form the code
 	// scanner recognises: don't fold the two back into one condition.
@@ -375,6 +388,7 @@ func (r *Resolver) SplitRoot(clientPath string) (root, suffix string, err error)
 
 // ResolveChecked is Resolve plus an os.Stat; it returns ErrNotFound if the
 // path does not exist. Convenient for handlers that need both.
+// A path that leads into the data directory is not found too (CheckDataDir).
 //
 // A stat that fails with ENOTDIR is not found too (backlog B414): a directory
 // on the way to the path, or to a link's target, is not a directory, so
@@ -406,7 +420,10 @@ func (r *Resolver) ResolveChecked(clientPath string) (string, os.FileInfo, error
 		return "", nil, err
 	}
 	info, err := os.Stat(abs)
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+	if err == nil {
+		err = r.CheckDataDir(abs)
+	}
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, fsutil.ErrInDataDir) {
 		return "", nil, ErrNotFound
 	}
 	if isInvalidName(err) {

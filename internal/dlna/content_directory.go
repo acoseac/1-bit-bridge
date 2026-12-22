@@ -73,7 +73,7 @@ type LibrarySource interface {
 	// GetTrackInfo returns the track with the given TrackID, or
 	// (zero-value, false) if not found. Used by the file handler to
 	// resolve `/dlna/file/{trackID}` URLs back to absolute paths.
-	GetTrackInfo(trackID string) (TrackInfo, bool)
+	TrackLookup // and CheckDataDir, for that handler too
 
 	// Generation returns a value that CHANGES whenever the track list
 	// might have changed (e.g. a manifest rescan replaced the cache).
@@ -1402,6 +1402,8 @@ func (s *StaticLibrary) GetTrackInfo(trackID string) (TrackInfo, bool) {
 	}
 	return TrackInfo{}, false
 }
+
+func (s *StaticLibrary) CheckDataDir(string) error { return nil } // it knows no data directory
 
 // staticServerURL is a default `serverURLFunc` for tests / spike use.
 // Production code passes a closure that reads `"http://" + r.Host`.

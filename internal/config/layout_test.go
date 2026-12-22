@@ -350,8 +350,10 @@ func TestALayoutJoinedOnlyThroughALinkIsMissed(t *testing.T) {
 // Each file is named with the first root, in libraryRoots order, that holds
 // it: "is inside" it, or "is" it where it is that root itself, which Load
 // takes for the config file too (Validate leaves a root's being a directory
-// to CheckLibraryRootsAccessible, which serve runs after its line); and the
-// two share one clause only where one root holds both inside it.
+// to CheckLibraryRootsAccessible, which serve runs after its line); the two
+// share one clause only where one root holds both inside it; and a data
+// directory that is the root it is named with adds that this root serves
+// nothing (backlog B1464).
 var layoutWordCases = []struct {
 	name             string
 	cfg, data        string
@@ -365,8 +367,8 @@ var layoutWordCases = []struct {
 	},
 	{
 		name: "the data directory that is a root", cfg: "/etc/b/bridge.yaml", data: "/m", roots: []string{"/m"},
-		summary: "the data directory /m is library root /m (libraryRoots[0])",
-		byNames: "the data directory (dataDir) is library root libraryRoots[0]",
+		summary: "the data directory /m is library root /m (libraryRoots[0]), and this root serves nothing",
+		byNames: "the data directory (dataDir) is library root libraryRoots[0], and this root serves nothing",
 	},
 	{
 		name: "the data directory inside a first root and a later root itself", cfg: "/etc/b/bridge.yaml", data: "/m/d", roots: []string{"/m", "/m/d"},
@@ -375,8 +377,8 @@ var layoutWordCases = []struct {
 	},
 	{
 		name: "the data directory a first root itself and inside a later one", cfg: "/etc/b/bridge.yaml", data: "/m/d", roots: []string{"/m/d", "/m"},
-		summary: "the data directory /m/d is library root /m/d (libraryRoots[0])",
-		byNames: "the data directory (dataDir) is library root libraryRoots[0]",
+		summary: "the data directory /m/d is library root /m/d (libraryRoots[0]), and this root serves nothing",
+		byNames: "the data directory (dataDir) is library root libraryRoots[0], and this root serves nothing",
 	},
 	{
 		name: "the config file inside a root", cfg: "/m/conf/bridge.yaml", data: "/var/lib/b", roots: []string{"/x", "/m"},
@@ -400,13 +402,13 @@ var layoutWordCases = []struct {
 	},
 	{
 		name: "the config file inside one root and the data directory another", cfg: "/m/conf/bridge.yaml", data: "/d", roots: []string{"/m", "/d"},
-		summary: "the config file /m/conf/bridge.yaml is inside library root /m (libraryRoots[0]), and the data directory /d is library root /d (libraryRoots[1])",
-		byNames: "the config file is inside library root libraryRoots[0], and the data directory (dataDir) is library root libraryRoots[1]",
+		summary: "the config file /m/conf/bridge.yaml is inside library root /m (libraryRoots[0]), and the data directory /d is library root /d (libraryRoots[1]), and this root serves nothing",
+		byNames: "the config file is inside library root libraryRoots[0], and the data directory (dataDir) is library root libraryRoots[1], and this root serves nothing",
 	},
 	{
 		name: "the config file inside the root the data directory is", cfg: "/m/bridge.yaml", data: "/m", roots: []string{"/m"},
-		summary: "the config file /m/bridge.yaml is inside library root /m (libraryRoots[0]), and the data directory /m is library root /m (libraryRoots[0])",
-		byNames: "the config file is inside library root libraryRoots[0], and the data directory (dataDir) is library root libraryRoots[0]",
+		summary: "the config file /m/bridge.yaml is inside library root /m (libraryRoots[0]), and the data directory /m is library root /m (libraryRoots[0]), and this root serves nothing",
+		byNames: "the config file is inside library root libraryRoots[0], and the data directory (dataDir) is library root libraryRoots[0], and this root serves nothing",
 	},
 	{
 		name: "the config file a root and the data directory inside another", cfg: "/m/bridge.yaml", data: "/d/data", roots: []string{"/m/bridge.yaml", "/d"},

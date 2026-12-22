@@ -111,6 +111,8 @@ type Scanner struct {
 	// writes to, so scanner-side files are served transparently.
 	artDir string
 
+	dataDir fsutil.DataDir // the bridge's own (SetDataDir)
+
 	// folderArt single-flights `cover.jpg` / `folder.jpg` lookups on a
 	// per-directory basis: the first worker to touch a given directory
 	// installs a `*folderArtPromise`, runs the read + hash + atomic
@@ -454,6 +456,9 @@ func NewScanner(roots []string, store *Store, artworkCacheDir string) *Scanner {
 	}
 	return s
 }
+
+// SetDataDir keeps the bridge's own data directory out of the scan and the watch.
+func (s *Scanner) SetDataDir(d fsutil.DataDir) { s.dataDir = d }
 
 // SetRoots atomically replaces the scanner's library roots. A scan that
 // has already read the roots keeps that snapshot. Callers that change the
@@ -1468,7 +1473,7 @@ func (s *Scanner) lookAtRoot(ctx context.Context, root string) rootLook {
 	if err != nil {
 		return rootLook{absent: true, reason: rootAbsentUnreachable, err: err}
 	}
-	holds, dirLinks, err := dirHoldsLibraryContent(walkFrom)
+	holds, dirLinks, err := dirHoldsLibraryContent(walkFrom, s.dataDir)
 	if err != nil {
 		return rootLook{absent: true, reason: rootAbsentUnreadable, err: err}
 	}
@@ -1487,7 +1492,7 @@ const rootLookBatch = 64
 // time and stopping at the first batch that holds some, and how many links to
 // directories the entries it read before that content hold: every one in the
 // listing, when it holds no content.
-func dirHoldsLibraryContent(dir string) (holds bool, dirLinks int, err error) {
+func dirHoldsLibraryContent(dir string, dataDir fsutil.DataDir) (holds bool, dirLinks int, err error) {
 	f, err := fsutil.OpenDir(dir)
 	if err != nil {
 		return false, 0, err
@@ -1495,7 +1500,7 @@ func dirHoldsLibraryContent(dir string) (holds bool, dirLinks int, err error) {
 	defer f.Close()
 	for {
 		entries, err := f.ReadDir(rootLookBatch)
-		holds, links := listingContent(dir, entries)
+		holds, links := listingContent(dir, entries, dataDir)
 		dirLinks += links
 		if holds {
 			return true, dirLinks, nil
@@ -1683,6 +1688,7 @@ func (s *Scanner) runScanWorker(ctx context.Context, paths <-chan pathInfo, writ
 		openAudio:       s.openAudio,
 		readArt:         s.readArt,
 		openCorrection:  s.openCorrection,
+		checkDataDir:    func(p string) error { return s.dataDir.Check(p, s.Roots()) },
 	}
 	for pi := range paths {
 		if ctx.Err() != nil {
@@ -2962,6 +2968,10 @@ func (s *Scanner) ScanSubtree(ctx context.Context, dir string) (int, error) {
 	// case, established, and the two spellings, where both are there, are one
 	// folder, so this never sends the scan into another root's folder.
 	absDir = filepath.Join(owningRoot, tail)
+	// Only a scan that starts above the data directory retires the rows in it.
+	if s.dataDir.Names(owningRoot, absDir) {
+		return 0, nil
+	}
 
 	// A subtree scan OF the root walks the root as Scan does: through it,
 	// when the root is a link to a directory (fsutil.WalkableRoot, the
@@ -3127,7 +3137,7 @@ func (s *Scanner) ScanSubtree(ctx context.Context, dir string) (int, error) {
 					errorSubtrees[relPath(owningRoot, abs, multiRoot)] = struct{}{}
 					return filepath.SkipDir
 				}
-				if !isLibraryEntry(abs, d.Name(), true) {
+				if !isLibraryEntry(abs, d.Name(), true) || s.dataDir.Names(owningRoot, abs) {
 					return filepath.SkipDir
 				}
 				observed++
@@ -3451,7 +3461,7 @@ func (s *Scanner) auditSubtreeMiss(ctx context.Context, abs, owningRoot string, 
 	// promises: "subtree removed" is an Info line in normal operation (the
 	// watcher, an upload, a delete).
 	rel := relPath(owningRoot, abs, multiRoot)
-	if auditErr := auditOwningRootOnSubtreeMiss(ctx, s.store, owningRoot, multiRoot); auditErr != nil {
+	if auditErr := auditOwningRootOnSubtreeMiss(ctx, s.store, s.dataDir, owningRoot, multiRoot); auditErr != nil {
 		// Returned either way, so the walk aborts. An audit the shutdown
 		// stopped is not reported.
 		if failure := ctxerr.WithoutCancellation(ctx, auditErr); failure != nil {
@@ -3543,6 +3553,9 @@ func (s *Scanner) walkRoot(ctx context.Context, root string, pass nestedPass, mu
 			return ctx.Err()
 		}
 		if d.IsDir() {
+			if s.dataDir.Names(root, abs) { // a root that is it included
+				return filepath.SkipDir
+			}
 			// Check skip *before* upserting — otherwise .Trash,
 			// .Spotlight-V100, $RECYCLE.BIN, etc. land in the folders
 			// table and the iOS client sees them in the manifest.
@@ -3752,7 +3765,7 @@ func hasAllowEmptySentinel(root string) bool {
 //
 // The three cases of a root holding no content are the reading the scan's
 // guard and the watcher's look share (lookAtContentlessRoot, B742).
-func auditOwningRootOnSubtreeMiss(ctx context.Context, store *Store, owningRoot string, multiRoot bool) error {
+func auditOwningRootOnSubtreeMiss(ctx context.Context, store *Store, dataDir fsutil.DataDir, owningRoot string, multiRoot bool) error {
 	if _, err := os.Stat(owningRoot); err != nil {
 		return fmt.Errorf("audit owning root: stat: %w", err)
 	}
@@ -3760,7 +3773,7 @@ func auditOwningRootOnSubtreeMiss(ctx context.Context, store *Store, owningRoot 
 	if err != nil {
 		return fmt.Errorf("audit owning root: read dir: %w", err)
 	}
-	if holdsLibraryContent(owningRoot, entries) || hasAllowEmptySentinel(owningRoot) {
+	if holdsLibraryContent(owningRoot, entries, dataDir) || hasAllowEmptySentinel(owningRoot) {
 		return nil
 	}
 	links := dirLinksIn(owningRoot, entries, multiRoot)
@@ -4103,16 +4116,16 @@ func isLibraryEntry(abs, name string, isDir bool) bool {
 
 // holdsLibraryContent reports whether a directory's listing holds an entry
 // isLibraryEntry takes as library content, never counting a link to a
-// directory (dirLinkEntry), as the walks do not.
-func holdsLibraryContent(dir string, entries []fs.DirEntry) bool {
-	holds, _ := listingContent(dir, entries)
+// directory (dirLinkEntry) or the data directory, as the walks do not.
+func holdsLibraryContent(dir string, entries []fs.DirEntry, dataDir fsutil.DataDir) bool {
+	holds, _ := listingContent(dir, entries, dataDir)
 	return holds
 }
 
 // listingContent is holdsLibraryContent's answer, and how many links to
 // directories (dirLinkEntry) the entries before the first that is content
 // hold: every one in the listing, when none is content.
-func listingContent(dir string, entries []fs.DirEntry) (holds bool, dirLinks int) {
+func listingContent(dir string, entries []fs.DirEntry, dataDir fsutil.DataDir) (holds bool, dirLinks int) {
 	for _, e := range entries {
 		abs := filepath.Join(dir, e.Name())
 		through := throughStat{abs: abs}
@@ -4120,7 +4133,7 @@ func listingContent(dir string, entries []fs.DirEntry) (holds bool, dirLinks int
 			dirLinks++
 			continue
 		}
-		if isLibraryEntry(abs, e.Name(), e.IsDir()) {
+		if isLibraryEntry(abs, e.Name(), e.IsDir()) && !dataDir.Names(dir, abs) {
 			return true, dirLinks
 		}
 	}

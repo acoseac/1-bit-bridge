@@ -42,6 +42,7 @@ import (
 // The DLNA listener's LibrarySource is one.
 type TrackLookup interface {
 	GetTrackInfo(trackID string) (TrackInfo, bool)
+	CheckDataDir(path string) error // fsutil.DataDir's Check
 }
 
 // LoopbackFileHandler serves GET and HEAD of FilePathPrefix + trackID to a
@@ -60,6 +61,7 @@ type TrackLookup interface {
 //	404 not_found           no index row with that id, a path that is not
 //	                        exactly the file route and one id, a rendition,
 //	                        a routed track, or a file that is gone
+//	                        or in the bridge's own data directory
 //	404 not_a_file          the path is a directory, a pipe, a device
 //	403 outside_library     the file, its links resolved, is not inside a
 //	                        configured library root
@@ -171,6 +173,10 @@ func (h *loopbackHandler) serveTrack(w http.ResponseWriter, r *http.Request, tra
 		refuseOutside(w)
 		return
 	}
+	if err := h.lib.CheckDataDir(resolved); err != nil {
+		refuseOpen(w, err)
+		return
+	}
 	runHook(h.beforeOpen)
 	// Opened the way every route that serves a file opens it: what is not
 	// a file is refused, and a named pipe without waiting for a writer.
@@ -195,6 +201,10 @@ func (h *loopbackHandler) serveTrack(w http.ResponseWriter, r *http.Request, tra
 	root := fsutil.IsUnderAny(again, roots)
 	if root == "" {
 		refuseOutside(w)
+		return
+	}
+	if err := h.lib.CheckDataDir(again); err != nil {
+		refuseOpen(w, err)
 		return
 	}
 	runHook(h.beforeConfirm)
@@ -320,7 +330,7 @@ func refuseOpen(w http.ResponseWriter, err error) {
 	case fsutil.NotAFileKind(err) != "":
 		refuseLoopback(w, http.StatusNotFound, "not_a_file",
 			"the track's path is a "+fsutil.NotAFileKind(err)+", not a file")
-	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
+	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, fsutil.ErrInDataDir):
 		refuseNoTrack(w)
 	default:
 		refuseLoopback(w, http.StatusInternalServerError, "internal", "the bridge couldn't open this file")

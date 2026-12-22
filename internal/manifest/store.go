@@ -11208,6 +11208,15 @@ func writeLyricsRowTx(ctx context.Context, tx dbTx, t *Track, now int64) (bool, 
 		// row is byte-identical to what every paired device already holds.
 		return false, nil
 	}
+	// Nor is a row from a file beside the track, where the folder was not
+	// listed whole: the file may still be there. Its time moves back by a
+	// nanosecond, so the next whole listing sends a scan back to a track that
+	// was read meanwhile: sidecarLyricsDrifted compares the time exactly, and
+	// GET /v1/lyrics, which allows two seconds, still serves the document.
+	if t.folderNotListed && strings.HasPrefix(oldSource, "sidecar") {
+		_, err := tx.ExecContext(ctx, `UPDATE track_lyrics SET source_mtime_ns = source_mtime_ns - 1 WHERE source_path = ?`, t.Path)
+		return false, err
+	}
 	// The bump goes through the SHARED statement, never a hand-rolled CASE:
 	// this writer's ONLY job is the bump, which is exactly what
 	// bumpIndexedAtByPathSQL is for. The older

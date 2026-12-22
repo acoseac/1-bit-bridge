@@ -4155,3 +4155,67 @@
   (add it by its path inside the outer root) and the outer root beside an inner
   root configured through a link (edit that root in place first). The doctor's
   check and its two audiences are cli-serve.md's B650 bullet.
+
+## B1464 — the scan takes nothing of the bridge's own data directory (2026-12-22)
+
+- **The scan takes nothing of the bridge's own data directory for library content, and asks for it by name alone (`fsutil.DataDir.Names`, given by `Scanner.SetDataDir`): both walks pass it over and do not count it as content seen, so a root that holds nothing else reads as one that holds no library content (`listingContent`, the clean-empty guard, the owning-root audit, the watcher's look); a subtree scan of a folder in it returns at once and judges no row; the watcher and its budget count leave it out (`walkWatchTree`, `CountWatchSet`), and `Run` hands on no root that is it; a row an earlier scan took from there goes by the ordinary missing count at a scan that starts above it. One lookup asks the disk, by identity: a lyrics, cover or correction file that is itself a link (`fill`) is left out where it leads into the data directory, and where the lookup fails its folder reads as not listed whole, which takes no lyrics, cover or correction file from a row (`lyrics.md`'s B1464 bullet for the lyrics)** (2026-12-22, backlog B1464; `auth-tls.md`'s B1464 bullet). **Don't ask the disk about the data directory in a walk, a guard or the watcher, count the skipped folder as content, judge rows from a subtree scan of it, or build a Scanner in production without it.** → History-rules-scanner.md
+
+*The walks.* The full scan's walk (`walkRoot`) and a subtree scan's ask
+`Names` of each folder they reach, with the root they walk, before anything is
+counted or written, so the data directory is neither entered nor recorded as a
+folder, and is no content seen: a root emptied of all but the data directory is
+spared by the clean-empty guard as an emptied mount point is. A root that is
+the data directory is walked for nothing, and a root strictly inside it is
+walked as any root is. The listing the library-content predicate reads
+(`listingContent`, `holdsLibraryContent`, `dirHoldsLibraryContent`, which the
+clean-empty guard, the owning-root audit, the nested-root check and the
+watcher's look share) takes the same answer.
+
+*By name only.* Where the library is configured through one spelling and the
+data directory through another, the scan indexes what it finds there, as it
+always did, and `ResolveChecked` refuses to serve it (`auth-tls.md`'s B1464
+bullet). So a walk asks the disk nothing more than it did, and a data
+directory on a mount that stops answering holds no scan.
+
+*Rows from before.* A row an earlier scan took from the data directory is
+missing from the next full scan and goes by the ordinary missing count, at the
+threshold; in a root that holds nothing else the guard keeps it. `ScanSubtree`
+of a folder in the data directory returns before it reads or counts a row, so
+only a scan that starts above it retires its rows. There is no migration.
+
+*The watcher.* `walkWatchTree`, the one walk of the watch, passes the data
+directory over as it passes a folder `ShouldSkipDir` names, asking by the
+configured root's own name where a linked root is walked elsewhere, so the
+watch, its plan and `Run`'s count against the budget agree. A root that is the
+data directory is taken out before the roots are watched, so nothing says it
+failed. `bridge doctor`'s own counts give no data directory and include it.
+
+*Companion files.* A track's lyrics file, its folder's cover and a hybrid
+WavPack stream's correction file are found in its folder's listing. An entry
+there that is itself a link, which the listing says without a look, is asked
+about by identity (`ExtractContext.checkDataDir`, the scan worker's alone): one
+that leads into the data directory is left out, since lyrics are stored and
+shown as text. One that leads nowhere is what it always was. Any other failed
+lookup leaves the entry out and the folder reading as not listed whole, so no
+row loses its lyrics, its cover or its correction file for it, and a later scan
+looks again. `folderArtDrifted` and `correctionDrifted` answered so already;
+the lyrics row takes the check's answer and the writers' rule (`lyrics.md`'s
+B1464 bullet). Until the lookup answers, or the link is gone, an edit to one of
+that folder's companion files is not read for a row that took one.
+`ExtractorVersion` is not bumped: the companion checks of an unchanged track
+read the same listing, so an affected row is read again by itself.
+
+`TestTheScanIndexesNothingOfTheDataDirectoryInARoot`,
+`TestASubtreeScanIndexesNothingOfTheDataDirectory`,
+`TestTheDataDirectoryIsNoContent`,
+`TestTheGuardSparesARootThatHoldsOnlyTheDataDirectory`,
+`TestTheScanServesARootInsideTheDataDirectory`,
+`TestTheScanIndexesNothingOfARootThatIsTheDataDirectory`,
+`TestATrackTakesNoCompanionFileFromTheDataDirectory`,
+`TestAFailedLookupLeavesTheStoredLyrics` and, on macOS,
+`TestTheWatcherWatchesNothingInTheDataDirectoryInARoot`,
+`TestTheWatcherWatchesNothingInTheDataDirectoryInALinkedRoot`,
+`TestTheWatcherLeavesOutARootThatIsTheDataDirectory` and
+`TestTheWatchBudgetLeavesTheDataDirectoryOut` pin it, with cmd/bridge's
+`TestResolveAndScanAskTheDiskNothingMore` for what a scan asks the disk. The
+record is `ops/engineering-log/2026-12/2026-12-22-b1464--fix-b1464-datadir-not-served.md`.

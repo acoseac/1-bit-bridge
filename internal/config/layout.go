@@ -96,18 +96,19 @@ func (l InstallLayout) Inside() bool { return l.configIn >= 0 || l.dataIn >= 0 }
 // beside its place in libraryRoots: the CLI's own output, where B505's rule
 // takes a path the operator configured. Without it they are named by their
 // settings alone, as every other line about the config in the journal names
-// them.
+// them. Of a root that is the data directory it adds that it serves nothing.
 func (l InstallLayout) Summary(byPath bool) string {
+	nothing := map[bool]string{true: ", and this root serves nothing"}[l.dataIs]
 	switch {
 	case l.configIn >= 0 && l.dataIn == l.configIn && !l.configIs && !l.dataIs:
 		return l.configNamed(byPath) + " and " + l.dataNamed(byPath) + " are inside " + l.rootNamed(l.configIn, byPath)
 	case l.configIn >= 0 && l.dataIn >= 0:
 		return l.configNamed(byPath) + relation(l.configIs, false) + l.rootNamed(l.configIn, byPath) +
-			", and " + l.dataNamed(byPath) + relation(l.dataIs, true) + l.rootNamed(l.dataIn, byPath)
+			", and " + l.dataNamed(byPath) + relation(l.dataIs, true) + l.rootNamed(l.dataIn, byPath) + nothing
 	case l.configIn >= 0:
 		return l.configNamed(byPath) + relation(l.configIs, false) + l.rootNamed(l.configIn, byPath)
 	case l.dataIn >= 0:
-		return l.dataNamed(byPath) + relation(l.dataIs, false) + l.rootNamed(l.dataIn, byPath)
+		return l.dataNamed(byPath) + relation(l.dataIs, false) + l.rootNamed(l.dataIn, byPath) + nothing
 	}
 	return ""
 }

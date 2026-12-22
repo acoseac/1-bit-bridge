@@ -28,6 +28,8 @@ func (l loopbackLib) GetTrackInfo(id string) (TrackInfo, bool) {
 	return ti, ok
 }
 
+func (loopbackLib) CheckDataDir(string) error { return nil }
+
 // loopbackFixture is one library root with a track inside it, a directory
 // beside the root holding a file the route must never serve, and the
 // handler under test.

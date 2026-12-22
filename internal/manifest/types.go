@@ -472,6 +472,9 @@ type Track struct {
 	lyricsCandidates []lyrics.Candidate
 	// lyricsSidecar remembers the sidecar's stat for the staleness columns.
 	lyricsSidecar *sidecarStat
+	// folderNotListed: the file's folder was not listed whole (dirListingFor),
+	// so stored lyrics from a file beside it stay (writeLyricsRowTx).
+	folderNotListed bool
 
 	// localArt is what the local-artwork pipeline (extractLocalArtwork)
 	// concluded for this extraction: whether an ArtworkMBID it left empty

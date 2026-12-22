@@ -175,6 +175,7 @@ type Store interface {
 type Paths interface {
 	Resolve(storedPath string) (string, error)
 	Roots() []string
+	CheckDataDir(path string) error
 }
 
 // Config is what New builds a resolver from.
@@ -601,9 +602,13 @@ func (e *fileError) Unwrap() error { return e.err }
 // links resolved inside a root configured now before the open, opened as a
 // file and never waited on, resolved again after the open and still inside,
 // and the file that opened the one that root reaches.
+// What is in the bridge's own data directory is outside.
 func (r *Resolver) openInside(abs string) (*os.File, fs.FileInfo, error) {
 	roots := r.cfg.Paths.Roots()
 	resolved, err := fsutil.ResolveLinks(abs)
+	if err == nil {
+		err = r.cfg.Paths.CheckDataDir(resolved)
+	}
 	if err != nil {
 		return nil, nil, openRefusal(err)
 	}
@@ -619,7 +624,7 @@ func (r *Resolver) openInside(abs string) (*os.File, fs.FileInfo, error) {
 	}
 	again, err := fsutil.ResolveLinks(abs)
 	root := ""
-	if err == nil {
+	if err == nil && r.cfg.Paths.CheckDataDir(again) == nil {
 		root = fsutil.IsUnderAny(again, roots)
 	}
 	if root == "" || !dlna.SameFileInRoot(info, root, again) {
@@ -636,6 +641,8 @@ func openRefusal(err error) *engine.Unplayable {
 		return refuse(ReasonNotAFile, "a "+kind+" is at the track's path, not a file")
 	}
 	switch {
+	case errors.Is(err, fsutil.ErrInDataDir):
+		return refuse(ReasonOutsideLibrary, err.Error())
 	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
 		return refuse(engine.ReasonMissing, "the file is not there")
 	case errors.Is(err, fs.ErrPermission):

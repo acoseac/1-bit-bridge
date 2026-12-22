@@ -111,6 +111,8 @@ func (t oneTrack) GetTrackInfo(id string) (dlna.TrackInfo, bool) {
 	return dlna.TrackInfo(t), id == t.TrackID
 }
 
+func (oneTrack) CheckDataDir(string) error { return nil }
+
 // TestTheLoopbackRouteAsksTheGateWithoutDialling: the loopback route asks
 // on every request whether output.mpd resolves on, and gets the gate's
 // answer as it stands: off refuses at once, on serves, and auto follows

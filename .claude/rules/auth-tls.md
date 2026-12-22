@@ -22,6 +22,12 @@ paths:
   - "internal/api/middleware*.go"
   - "internal/api/ratelimit*.go"
   - "internal/fs/fs.go"
+  - "internal/fsutil/datadir*.go"
+  - "internal/dlna/loopback.go"
+  - "internal/dlna/file_handler.go"
+  - "internal/upload/upload.go"
+  - "internal/api/files.go"
+  - "internal/player/library/library.go"
   - "cmd/bridge/cert*.go"
   - "cmd/bridge/token*.go"
   - "internal/advertise/**"
@@ -870,6 +876,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   that every other answer is returned on `HasPrefix`'s true branch, the form
   `go/path-injection` models. **Don't fold the root case and the prefix check
   back into one condition.**
+- **The bridge's own data directory is never served as library content, by two checks of one type, `fsutil.DataDir`. `Names` compares spellings, case folded on Windows, and on macOS unless the folder that holds the data directory tells it apart (read once, with the identity), and never asks the disk: everything that names library content asks it (the Resolver's `Resolve`, `SplitRoot` and `ResolveChecked`, the listings, the scan's walks and the watcher (`scanner.md`'s B1464 bullet), an upload's destinations). `Check` compares the identity of each folder (`os.SameFile`) from where a path resolves up to the data directory or to a root, and is asked only where a file is about to be read or written: `ResolveChecked` after its stat, the loopback track route and the player's open (each before the open and after it), the DLNA file route for a source, an upload's create, commit and each rename (each once the check asked first has passed), and a companion file that is a link. Serve and `bridge scan` take the identity once, right after the store is open, and do not start without it. A path in it answers as a missing one (404 `not_found`; the player's `outside_library`), a lookup that fails keeps its own error (the player's second look answers it as `outside_library` and the DLNA file route as a 404, neither serving the file), a root strictly inside it is served by its own name alone, and a root that is it serves nothing, which the layout's warning says (`cli-serve.md`'s B884 bullet)** (2026-12-22, backlog B1464). **Don't ask the disk from `Names` or from what only names a path, ask `Check` anywhere but where a file is about to be read or written, answer a failed lookup as inside or as outside, build a Resolver, a Scanner or an upload Manager in production without the data directory, or check a rendition the bridge opens by the path it stored (`serveVariant`, the DLNA file handler).** → History-rules-auth-tls.md
 - **HSTS is public-mode + TLS only** — pinning it for `localhost` poisons that
   hostname in the operator's browser for every other local service.
 - **A log line names a library file library-relative, and the privacy page
