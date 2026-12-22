@@ -133,7 +133,7 @@ func (r *cutRig) cut(t *testing.T) {
 			t.Fatalf("the activation a Pause cut answered %v; want ErrPrefillPaused over its write's cancellation, unfenced", e)
 		}
 	}
-	nativeWait(t, r.DSDSink, "the pause applied", func() bool { return r.pauseApplied })
+	nativeWait(t, r.DSDSink, "the pause applied, or the sink's end", func() bool { return r.pauseApplied || r.released })
 	if p := r.Position(); !p.Paused || p.Released || p.Written != 0 || r.Result() != nil || isClosed(r.Done()) {
 		t.Fatalf("a prefill a Pause cut: %+v, result %v; want the sink held, no content written, no failure", p, r.Result())
 	}
