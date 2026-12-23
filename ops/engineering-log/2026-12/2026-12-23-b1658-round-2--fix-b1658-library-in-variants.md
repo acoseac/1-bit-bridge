@@ -8,7 +8,7 @@ residuals are in `ops/History-rules-jobs.md`.
   bridge stopped in its walk, given a library folder inside the variants directory by a new
   `bridge.yaml` renamed into place, and let go on, unlinked an aged original in that folder and
   exited 0, in `bridge upscale`, `optimize` and `render` alike. It refuses now, exits 1 and names the
-  folder, and does the same where the new file is no YAML.
+  folder; where the new file is no YAML it refuses as well, and says that it cannot read it.
 - **One folder spelled twice compared as two.** No filesystem here takes two spellings for one
   folder, so `TestOverlapTakesOneFolderInTwoSpellingsForOne` gives the comparison a stat that does;
   where the disk itself does, as on macOS, it asks `Overlap` as well.

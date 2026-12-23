@@ -1441,7 +1441,7 @@ func gcRefuseLibraryOverlapNow(stderr io.Writer, opts gcOptions, trees ...string
 	}
 	now, err := opts.libraryNow()
 	if err != nil {
-		fmt.Fprintf(stderr, "GC: refusing to run — the settings could not be read again (%v), so a library folder added since the start would go unseen. No rendition file was unlinked and no row was removed.\n", err)
+		fmt.Fprintf(stderr, "GC: refusing to run — cannot read the settings again (%v), so a library folder added since the start would go unseen. No rendition file was unlinked and no row was removed.\n", err)
 		return true
 	}
 	return gcRefuseLibraryOverlap(stderr, now, trees...)

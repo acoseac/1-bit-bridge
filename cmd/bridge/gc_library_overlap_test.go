@@ -138,7 +138,7 @@ func TestAGCReadsTheSettingsAgainBeforeItUnlinks(t *testing.T) {
 			}
 			why, change := "library root "+strconv.Quote(library), func() error { return setRoots(elsewhere, library) }
 			if tc.damage != nil {
-				why, change = "the settings could not be read again", func() error { return tc.damage(cfgPath) }
+				why, change = "cannot read the settings again", func() error { return tc.damage(cfgPath) }
 			}
 			gcBeforeForwardSweep = func() {
 				if err := change(); err != nil {

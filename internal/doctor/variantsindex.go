@@ -18,8 +18,8 @@ const checkNameVariantsIndex = "variants-index"
 // whether it applies: one on a mount that does not answer would hold the
 // doctor.
 const gcRefusesOverLibrary = "Whatever its flags, `bridge upscale --gc` refuses while a library folder lies inside the variants " +
-	"directory or around it, because files there may be original recordings, not renditions; a library folder " +
-	"around the bridge's whole data directory is no obstacle."
+	"directory or around it, because files there may be original recordings, not renditions; where the variants " +
+	"directory is in the bridge's data directory, a library folder around both is no obstacle."
 
 // VariantsIndex is what Deps.VariantsIndex answers: the two counts that
 // must agree — how many rows `track_variants` holds, and how many sidecar
