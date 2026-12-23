@@ -2119,18 +2119,42 @@
   and a default one that is a link into a root. An original there has no row,
   so the background sweep unlinked it, and `--gc` did where its name has a
   rendition's shape. `LibraryLayout.Overlap` compares each root with the tree,
-  links resolved on both sides. A path that does not resolve refuses, unless
-  it is absent: nobody can say where it lies. One layout is no overlap: the
-  tree in a data directory that lies in the root, which the scan passes over.
-  A root inside the data directory is served, and has no exception. Both
-  sweeps ask before they list or remove anything, `--gc` before its scratch
-  purge too, and again right before their unlinks, since the settings or a
-  link can change during a long walk; the second question is asked of
-  `SidecarInventory.WalkedRoot` too, where the unlinks go. The background
-  sweep ends a streak of refusals only past it, or with no row and nothing to
-  unlink. **Residuals**: the whole tree is refused, renditions included; a
-  bind mount is not seen; a change made while a chunk is unlinked counts from
-  the next tick. The variant watcher removes rows, never files, and does not
+  links resolved on both sides, and where the text of the two joins nothing it
+  compares identities (`liesIn`: `os.SameFile`, up the parents of each side),
+  since a disk can take two spellings of a name for one folder, an accent
+  composed and decomposed on macOS. A path that does not resolve refuses,
+  unless it is absent: nobody can say where it lies. One layout is no overlap:
+  the tree in a data directory that lies in the root, which the scan passes
+  over. The exception goes by text alone, for the scan passes over a data
+  directory by its name and indexes one it reaches through another spelling
+  (`fsutil.DataDir.Names`): an identity only ever refuses. A root inside the
+  data directory is served, and has no exception. Both sweeps ask before they
+  list or remove anything, `--gc` before its scratch purge too, and again
+  right before their unlinks, since the settings or a link can change during a
+  long walk. The second question is asked of `SidecarInventory.WalkedRoot`
+  too, where the unlinks go, and of the settings as they are by then. The
+  background sweep's are live. `--gc` reads its file again, by the path its
+  first reading resolved, and asks over both readings, so a folder either one
+  names refuses, and so does a file that cannot be read again
+  (`gcRefuseLibraryOverlapNow`); the directory it cleans stays the one it
+  started with. The background sweep ends a streak of refusals only past the
+  second question, or with no row and nothing to unlink. The doctor's
+  variants-index hints that recommend `--gc` say, once each and in a fixed
+  sentence (`gcRefusesOverLibrary`), that it refuses over a library folder: a
+  look at one could hold the doctor on a mount that does not answer.
+  **Residuals**: the whole tree is refused, renditions included. A bind mount
+  of a folder below the other one is not seen, as no folder above it is that
+  one. A root that is a link is excepted by where it leads, though the scan
+  indexes the data directory below it. A change made while a chunk is unlinked
+  counts from the next tick, and one after `--gc`'s second question from its
+  next run. `--gc` does not see a running service whose settings differ from
+  its own (another configuration file, or `BRIDGE_LIBRARY_ROOTS` in one of the
+  two). A library mount that never answers holds either sweep at its question,
+  and nothing is deleted meanwhile. A folder inside the tree that is swapped
+  for a link into the library during the walk is not seen, and the unlinks go
+  by path (`reclaimOrphan`), so a file of the same name behind the link could
+  go; that is older than this rule, and closing it means unlinking through an
+  opened root. The variant watcher removes rows, never files, and does not
   ask.
 
 - **…and a CLI forward sweep removes a file only once it is older than

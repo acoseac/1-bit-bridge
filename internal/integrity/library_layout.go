@@ -31,7 +31,8 @@ type LibraryLayout struct {
 // variants directory or for a root that itself lies in the data directory.
 // It goes by the paths' text and never by identity: the scan passes over a
 // data directory by its name, and indexes one it reaches through another
-// spelling (fsutil.DataDir.Names).
+// spelling (fsutil.DataDir.Names). It indexes the one below a root that is a
+// link too, and that root is excepted all the same, its link resolved first.
 //
 // Links are resolved on both sides, and a path that is not there is compared
 // through its nearest parent that is (fsutil.IsUnderAny). Where the text
