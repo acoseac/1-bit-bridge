@@ -28,7 +28,8 @@ var rootSteps = []string{"writes", "copy", "open", "look", "sync", "copied", "ep
 // caller that names the data directory, D1, by path and by the identity it
 // sampled there. Where a case needs another directory, D2, path is a link to
 // D1 that lead repoints, and d2Was is D2's files as they were. at is what a
-// case does at a step, and ran each step as it came.
+// case does at a step, or as the restore warns ("warn", which is no step), and
+// ran each step as it came.
 type rootRestore struct {
 	*settleFix
 	path, d2 string
@@ -109,7 +110,11 @@ func (r *rootRestore) run(t *testing.T, byPath bool) (warns []string, err error)
 		},
 	}))
 	t.Cleanup(manifest.SetBeforeEpochMintForTest(func(string) { step("epoch") }))
-	opts := backup.RestoreOptions{Warn: func(s string) { warns = append(warns, s) }}
+	opts := backup.RestoreOptions{Warn: func(s string) {
+		if warns = append(warns, s); r.at["warn"] != nil {
+			r.at["warn"]()
+		}
+	}}
 	opts = backup.WithBeforeWritesForTest(opts, func() { step("writes") })
 	opts = backup.WithBeforeDatabaseCopyForTest(opts, func() {
 		t.Cleanup(atomicwrite.SetSyncDirForTest(func(dir string) error {
@@ -240,6 +245,36 @@ func TestARestoreGivenItsDirectoryEndsAsOneByPath(t *testing.T) {
 				t.Errorf("by path:\n%s\ngiven its directory:\n%s\nwant both complete, and the same", ends[0], ends[1])
 			}
 		})
+	}
+}
+
+// TestAFileUnderTheStagedCopysNameOutlivesThePromotion: the staged copy's name
+// is the promotion's only until the copy is renamed in. A file made under it
+// after that, here as the promotion warns of the damaged database it replaced,
+// its last step, is there once the restore has ended, as it was made.
+func TestAFileUnderTheStagedCopysNameOutlivesThePromotion(t *testing.T) {
+	r := newRootRestore(t, damagedSchema, nil)
+	staged := ""
+	r.at["copy"] = func() {
+		if copies := stagingFiles(t, r.dir); len(copies) == 1 {
+			staged = copies[0]
+		}
+	}
+	r.at["warn"] = func() {
+		f, err := os.OpenFile(staged, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // which finds the copy gone
+		if err == nil {
+			_, err = f.WriteString("another's")
+			err = errors.Join(err, f.Close())
+		}
+		if err != nil {
+			t.Errorf("a file under the staged copy's name %q: %v", staged, err)
+		}
+	}
+	if warns, err := r.run(t, false); err != nil || len(warns) != 1 {
+		t.Fatalf("the restore = %v, warnings %q; want it complete, the damage said", err, warns)
+	}
+	if got, err := os.ReadFile(staged); string(got) != "another's" {
+		t.Errorf("the file made under the staged copy's name holds %q (%v); want it there as it was made", got, err)
 	}
 }
 
