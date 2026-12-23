@@ -41,6 +41,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -78,7 +79,8 @@ type transcodeBootstrapResult struct {
 	tempDir string
 	// library is where the library lies, which `--gc` asks before it
 	// removes anything, and libraryNow where the settings, read again, say it
-	// lies by then, which it asks right before its first unlink.
+	// lies by then, which it asks right before its first unlink. Both are
+	// libraryLayoutIn's.
 	library    integrity.LibraryLayout
 	libraryNow func() (integrity.LibraryLayout, error)
 }
@@ -88,11 +90,27 @@ func libraryLayoutOf(cfg *config.Config) integrity.LibraryLayout {
 	return integrity.LibraryLayout{Roots: cfg.LibraryRoots, DataDir: cfg.DataDir}
 }
 
-// libraryLayoutIn is where cfg, loaded from the settings file at path, which
-// held raw, says the library lies. The roots that file names itself are not in
-// the answer yet.
-func libraryLayoutIn(cfg *config.Config, _ string, _ []byte) (integrity.LibraryLayout, error) {
-	return libraryLayoutOf(cfg), nil
+// libraryLayoutIn is libraryLayoutOf for what loadCLIConfigFile answers: cfg,
+// loaded from the settings file at path, which held raw, or the err it met.
+// Beside the roots in effect it holds the ones that file names itself, each
+// made absolute as the loader makes it. BRIDGE_LIBRARY_ROOTS replaces the
+// file's list each time the settings load, and a folder the running console
+// adds is served at once and written into the file: with the variable set, the
+// file alone names it.
+func libraryLayoutIn(cfg *config.Config, path string, raw []byte, err error) (integrity.LibraryLayout, error) {
+	if err != nil {
+		return integrity.LibraryLayout{}, err
+	}
+	layout, file := libraryLayoutOf(cfg), config.Config{}
+	if err := config.DecodeFile(raw, &file); err != nil && !errors.Is(err, io.EOF) { // io.EOF: an empty file
+		return integrity.LibraryLayout{}, config.ValueFreeYAMLError(err)
+	}
+	abs, err := filepath.Abs(path)
+	for i, root := range file.LibraryRoots {
+		file.LibraryRoots[i] = config.ResolvePath(filepath.Dir(abs), root)
+	}
+	layout.Roots = append(file.LibraryRoots, layout.Roots...)
+	return layout, err
 }
 
 // parseTranscodeArgs parses a transcode-family command's flags and applies the
@@ -164,11 +182,12 @@ func refusePositionalScope(fs *flag.FlagSet, cmd, scopeFlag string, stderr io.Wr
 // the DB and the filesystem, no sox required. cmd names the command in a
 // refusal of its data dir (refuseDataDirAway).
 func bootstrapTranscodeCmd(ctx context.Context, stderr io.Writer, cmd, configPath, qualityFlag string, gcMode bool) (*transcodeBootstrapResult, int) {
-	// loadCLIConfig, not config.Load — see openTokenStoreFromCfg for the
+	// loadCLIConfigFile, not config.Load — see openTokenStoreFromCfg for the
 	// same fix. This tail is shared by `bridge upscale` and
 	// `bridge optimize`, so both were unusable without an explicit
 	// --config.
-	cfg, cfgPath, err := loadCLIConfig(configPath)
+	cfg, cfgPath, raw, err := loadCLIConfigFile(configPath)
+	library, err := libraryLayoutIn(cfg, cfgPath, raw, err)
 	if err != nil {
 		fmt.Fprintf(stderr, "config load: %v\n", err)
 		return nil, 2
@@ -230,13 +249,9 @@ func bootstrapTranscodeCmd(ctx context.Context, stderr io.Writer, cmd, configPat
 		outputDir: cfg.Upscale.EffectiveVariantsDir(cfg.DataDir),
 		resolver:  bridgefs.New(cfg.LibraryRoots).WithDataDir(fsutil.DataDir{Dir: cfg.DataDir}),
 		tempDir:   cfg.Upscale.TempDir,
-		library:   libraryLayoutOf(cfg),
+		library:   library,
 		libraryNow: func() (integrity.LibraryLayout, error) {
-			now, _, err := loadCLIConfig(cfgPath)
-			if err != nil {
-				return integrity.LibraryLayout{}, err
-			}
-			return libraryLayoutOf(now), nil
+			return libraryLayoutIn(loadCLIConfigFile(cfgPath))
 		},
 	}, 0
 }

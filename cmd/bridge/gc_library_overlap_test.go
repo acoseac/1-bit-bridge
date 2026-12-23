@@ -196,7 +196,7 @@ func TestTheLibraryLayoutHoldsTheRootsTheFileNames(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &config.Config{LibraryRoots: tc.effect, DataDir: filepath.Join(base, "data")}
-			got, err := libraryLayoutIn(cfg, filepath.Join("conf", "bridge.yaml"), []byte(tc.file))
+			got, err := libraryLayoutIn(cfg, filepath.Join("conf", "bridge.yaml"), []byte(tc.file), nil)
 			if (err != nil) != (tc.want == nil) {
 				t.Fatalf("the answer is %+v, %v; want an error: %v", got, err, tc.want == nil)
 			}
