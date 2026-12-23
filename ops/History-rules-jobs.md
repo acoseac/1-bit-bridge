@@ -2162,7 +2162,8 @@
   and is refused on a Linux disk that folds case, where the scan does not. A
   data directory that is not there keeps its configured name, since it holds
   nothing to unlink; one in a folder that does not let its names be listed is
-  a refusal of its own. The scan itself still indexes such a folder, and
+  a refusal of its own, and so is one whose name went missing during the look
+  and that is there when asked again. The scan itself still indexes such a folder, and
   nothing in it is served (`fsutil.DataDir.Check`): the remedy is the
   spelling in the settings.
 
@@ -2263,9 +2264,11 @@
 
   **Residuals**: the whole tree is refused, renditions included. A bind mount
   of a folder below the other one is not seen, as no folder above it is that
-  one. On a Linux disk that folds case, a data directory configured in
-  another case than its folder's own name keeps the exception, though the
-  scan compares names exactly there and indexes it. A change made while a
+  one. On a Linux disk that tells case apart, a link that spells the data
+  directory's name in capitals makes the disk look like one that folds case
+  (`fsutil.IsUnderAny`), and a variants directory linked to a folder whose
+  name differs from the data directory's in case alone then counts as lying
+  in it. A change made while a
   chunk is unlinked counts from the next tick, and one after `--gc`'s second
   question from its next run. `--gc` does not see a running service that
   loads another configuration file, or whose environment names folders its

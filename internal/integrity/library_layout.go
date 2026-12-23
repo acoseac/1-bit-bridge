@@ -61,9 +61,11 @@ func (l LibraryLayout) overlap(trees []string, stat func(string) (fs.FileInfo, e
 					return fmt.Sprintf("cannot tell whether library root %q and the variants directory overlap, because %q does not resolve (%v): make it reachable, or take it out of the settings", root, p, err)
 				}
 			}
-			excepted, err := false, error(nil)
+			excepted, err, advice := false, error(nil), "make it reachable, or take it out of the settings"
 			if in(tree, l.DataDir) && in(l.DataDir, root) {
-				excepted, err = l.scanPassesOver(root)
+				if excepted, err = l.scanPassesOver(root, stat); err != nil {
+					advice = "let the bridge list every folder from that library root down to the data directory"
+				}
 			}
 			overlaps := in(root, tree) || !excepted && in(tree, root)
 			for _, way := range [][2]string{{root, tree}, {tree, root}} {
@@ -72,7 +74,7 @@ func (l LibraryLayout) overlap(trees []string, stat func(string) (fs.FileInfo, e
 				}
 			}
 			if err != nil {
-				return fmt.Sprintf("cannot tell whether library root %q and the variants directory overlap, because %v: make it reachable, or take it out of the settings", root, err)
+				return fmt.Sprintf("cannot tell whether library root %q and the variants directory overlap, because %v: %s", root, err, advice)
 			}
 			if overlaps {
 				return fmt.Sprintf("library root %q and the variants directory overlap: move that library folder out of the variants directory, or choose another variants directory (upscale.variantsDir)", root)
@@ -90,7 +92,8 @@ func (l LibraryLayout) overlap(trees []string, stat func(string) (fs.FileInfo, e
 // the disk lists it (fsutil.Speller), joined to the root as configured. A
 // folder that is not there keeps its configured spelling, since it holds
 // nothing to index or to unlink. One the disk does not list for any other
-// reason has no answer: err names it and says why.
+// reason, or one that is there when asked again (a folder above it went
+// missing for a moment), has no answer: err names it and says why.
 //
 // Links alone would except five layouts that this refuses:
 //   - the root is a link, and the data directory is named by where it leads;
@@ -105,7 +108,7 @@ func (l LibraryLayout) overlap(trees []string, stat func(string) (fs.FileInfo, e
 // The scan indexes the data directory in each of them, but in the last one on
 // macOS: it folds case there and passes over that folder, so that refusal is
 // more than it takes.
-func (l LibraryLayout) scanPassesOver(root string) (bool, error) {
+func (l LibraryLayout) scanPassesOver(root string, stat func(string) (fs.FileInfo, error)) (bool, error) {
 	resolved := fsutil.EvalSymlinksOrClean(root)
 	rel, err := filepath.Rel(resolved, fsutil.EvalSymlinksOrClean(l.DataDir))
 	if err != nil || !filepath.IsLocal(rel) {
@@ -113,7 +116,7 @@ func (l LibraryLayout) scanPassesOver(root string) (bool, error) {
 	}
 	if listed, err := fsutil.NewSpeller(resolved).Spell(filepath.ToSlash(rel)); err == nil {
 		rel = filepath.FromSlash(listed)
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	} else if _, gone := stat(l.DataDir); !errors.Is(err, fs.ErrNotExist) || !errors.Is(gone, fs.ErrNotExist) {
 		return false, fmt.Errorf("the name the disk lists %q by cannot be read (%w)", l.DataDir, err)
 	}
 	dataDir, _ := fsutil.IdentifyDataDir(l.DataDir) // it has its name whether or not it is there

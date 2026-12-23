@@ -17,7 +17,9 @@ part. A disk that takes the two spellings for two folders skips it, a Linux one 
 the macOS machine of CI.
 
 Negative controls, each alone: the name as the settings spell it (the three layouts fail); a name that
-cannot be listed read as the configured one (the case of the folder that refuses to list its names fails).
+cannot be listed read as the configured one (the case of the folder that refuses to list its names fails);
+a name that went missing believed without asking for the folder again (the case of the folder that is back
+fails).
 
 Part 3 of B1669 stays open: a folder taken out of the settings file by hand while the bridge still serves
 it.
