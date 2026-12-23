@@ -77,7 +77,9 @@ predicted for it and no other:
 - the sweep drops the error, or refuses for the file as `libraryRoot`;
 - the card's words for the file taken out.
 
-Twelve more on the finished change, one at a time, each failing the cases predicted for it:
+The cases were rewritten after that, so all but the last of these were run again on the finished change,
+each failing the cases predicted for it there. Eleven more on the finished change, one at a time, each
+failing the cases predicted for it:
 
 - the settings in effect are taken before the read (the added folder is missing from the answer, and the
   sweep takes the three files again), between the read and the resolution of the name (the rows that put
@@ -88,7 +90,7 @@ Twelve more on the finished change, one at a time, each failing the cases predic
 - the file's folders are left out beside a name that opens another file or none (the four rows of such a
   name, and the serve case whose first file alone names the folder, which ends as `settingsFile`);
 - a boot that resolved no file says nothing of the file it reads; a file that does not decode is to be made
-  readable; the file that the name opens by then is read;
+  readable;
 - serve hands over the settings as loaded before the question (the case that reads the wiring, alone);
 - the latch moves a streak's start at a second refusal of its kind, or keeps it at one of the other kind.
   The latter failed two older cases of a streak's start besides the ones predicted.
