@@ -938,7 +938,7 @@ func SyncDirectory(dir string) error { return syncDirAt(dir) }
 
 // SyncRoot is SyncDirectory through r: it fsyncs the directory r opened,
 // whatever its path leads to now, with SyncDirectory's answers, which name the
-// directory as r was opened.
+// directory as r was opened, cleaned (fsutil.OpenRoot opens dir/.).
 func SyncRoot(r *os.Root) error { return syncRoot(r, syncDir) }
 
 // CommitInRoot is commitDirEntry through r, for a rename RenameInRootCtx has
@@ -962,11 +962,11 @@ func syncRoot(r *os.Root, barrier func(d *os.File) error) error {
 	}
 	d, err := r.Open(".")
 	if err != nil {
-		return &fs.PathError{Op: "open", Path: r.Name(), Err: errors.Unwrap(err)}
+		return &fs.PathError{Op: "open", Path: filepath.Clean(r.Name()), Err: errors.Unwrap(err)}
 	}
 	defer func() { _ = d.Close() }()
 	if err := barrier(d); err != nil {
-		return &barrierError{err: &fs.PathError{Op: "sync", Path: r.Name(), Err: cmp.Or(errors.Unwrap(err), err)}}
+		return &barrierError{err: &fs.PathError{Op: "sync", Path: filepath.Clean(r.Name()), Err: cmp.Or(errors.Unwrap(err), err)}}
 	}
 	return nil
 }

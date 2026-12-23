@@ -29,3 +29,6 @@ func openDir(name string) (*os.File, error) {
 	}
 	return f, nil
 }
+
+// OpenRoot is os.OpenRoot, whose open waits for no named pipe here (openDir).
+func OpenRoot(dir string) (*os.Root, error) { return os.OpenRoot(dir) }

@@ -34,30 +34,30 @@ import (
 // settle through it, so that a path that leads elsewhere meanwhile takes no step
 // to another directory (backlog B1178). The settle goes by path, as SQLite opens
 // a database. The path is compared with the held directory right after the hook,
-// right after the settle and right before the rename, and one that leads to
-// another refuses (fsutil.ErrDirReplaced). It may also have led elsewhere only
-// while the settle ran, so a settle that answered nil is no evidence for the
-// held directory's files: they are asked themselves (manifest.SettledIn) before
-// any is removed. The staged copy is the promotion's then: it leaves staged,
-// whose copies the restore removes by path, and every return before the rename
-// removes it through the held directory. Where that directory cannot be opened,
-// or is another one, nothing is removed, and the error names the copy. Without
-// the identity every step goes by path.
+// after the settle and before the rename, and one that leads to another refuses
+// (fsutil.ErrDirReplaced). It may also have led elsewhere only while the settle
+// ran, so a settle that answered nil is no evidence for the held directory's
+// files: they are asked themselves (manifest.SettledIn) before any is removed.
+// The staged copy leaves staged, whose copies the restore removes by path: until
+// it is renamed in, every return removes it through the held directory. Where
+// that directory cannot be opened, or is another one, nothing is removed, and the
+// error names the copy. Without the identity every step goes by path.
 func promoteDatabase(staged map[string]string, target string, dst Targets, opts RestoreOptions) (err error) {
 	tmp, dir := staged[ManifestDBFileName], filepath.Dir(target)
 	lstat, remove, syncDir, rename := os.Lstat, os.Remove, atomicwrite.SyncDirectory, atomicwrite.RenameWithRetry
 	still := func() error { return nil }
 	var root *os.Root // the held data directory, nil where every step goes by path
-	if dst.DataDir != "" && dst.DataDirID != nil && dir == filepath.Clean(dst.DataDir) {
+	if dst.DataDir != "" && dst.DataDirID != nil && directlyIn(target, dst.DataDir) {
 		delete(staged, ManifestDBFileName)
-		if root, err = os.OpenRoot(dir); err == nil {
+		if root, err = fsutil.OpenRoot(dir); err == nil {
 			defer func() { _ = root.Close() }()
 			err = heldIs(root, dst.DataDirID)
 		}
 		if err != nil {
 			return &promotionStep{dataDirMoved(err), fmt.Errorf("%w; the staged copy of the snapshot's database, %s, stays where it was made", err, filepath.Base(tmp))}
 		}
-		defer func() { _ = root.Remove(filepath.Base(tmp)) }() // not there once it is renamed in
+		discard := func() { _ = root.Remove(filepath.Base(tmp)) }
+		defer func() { discard() }()
 		// Asked again where Windows refuses it for a moment: a look through a
 		// root opens the file there, which os.Lstat does not.
 		lstat = func(path string) (fi os.FileInfo, err error) {
@@ -70,6 +70,7 @@ func promoteDatabase(staged map[string]string, target string, dst Targets, opts 
 			if err := atomicwrite.RenameInRootCtx(context.Background(), root, filepath.Base(from), filepath.Base(to)); err != nil {
 				return &os.LinkError{Op: "rename", Old: from, New: to, Err: errors.Unwrap(err)}
 			}
+			discard = func() {} // what has the staged copy's name from here on is another's
 			atomicwrite.CommitInRoot(root, filepath.Base(to))
 			return nil
 		}
@@ -137,6 +138,12 @@ func promoteDatabase(staged map[string]string, target string, dst Targets, opts 
 	return nil
 }
 
+// directlyIn reports whether target lies directly in dataDir, by filepath.Dir on
+// both sides: it ends a share's root (\\host\share) in a separator, Clean in none.
+func directlyIn(target, dataDir string) bool {
+	return filepath.Dir(target) == filepath.Dir(filepath.Join(dataDir, filepath.Base(target)))
+}
+
 // heldIs answers nil where root holds the directory id is of, and
 // fsutil.ErrDirReplaced where it holds another. It asks the root itself, by a
 // handle opened through it: the path root was opened by may lead elsewhere
@@ -148,7 +155,7 @@ func heldIs(root *os.Root, id os.FileInfo) error {
 	}
 	defer func() { _ = d.Close() }()
 	if held, err := d.Stat(); err != nil || !os.SameFile(held, id) {
-		return cmp.Or(err, fsutil.ErrDirReplaced)
+		return cmp.Or(asByPath("stat", strings.TrimSuffix(d.Name(), "/."), err), fsutil.ErrDirReplaced) // fsutil.OpenRoot's /.
 	}
 	return nil
 }

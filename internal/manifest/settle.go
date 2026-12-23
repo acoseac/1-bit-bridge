@@ -175,17 +175,21 @@ func settledSidecars(path string, h SettleHooks) error {
 	return nil
 }
 
-// SettledIn asks settledSidecars' questions of the directory r holds, through r
-// and with no test's hooks: the -journal of the database named db there is not
-// there, or a regular file journalVerdict passes, and its -wal is not there or
-// is empty; the refusals are the same (ErrUnfinishedWrite, ErrWALNotEmpty). Each
-// name is looked at before anything opens it, and one that is no regular file
-// refuses (fsutil.ErrLockFileNotAFile), since an open through a root follows a
-// link that stays inside it; a -journal gone between its look and its open
-// refuses too. A restore asks it once a settle has answered nil: the settle goes
-// by path, which may have led to another directory while it ran, so its answer
-// is no evidence for the directory the restore holds (backlog B1178).
-func SettledIn(r *os.Root, db string) error {
+// SettledIn asks settledSidecars' questions of the directory r holds, through r:
+// the -journal of the database named db there is not there, or a regular file
+// journalVerdict passes, and its -wal is not there or is empty; the refusals are
+// the same (ErrUnfinishedWrite, ErrWALNotEmpty). Each name is looked at first,
+// and one that is no regular file refuses (fsutil.ErrLockFileNotAFile). The
+// -journal's open waits on no named pipe (fsutil.OpenAsFileIn) but follows a link
+// that stays inside r, so a file opened that is not the one looked at refuses, and
+// so does a name where one more look does not find that file itself; what changes
+// after that look is not seen. A -journal gone before its open refuses too. A
+// restore asks this once a settle has answered nil: the settle goes by path, which
+// may have led to another directory while it ran (backlog B1178).
+func SettledIn(r *os.Root, db string) error { return settledIn(r, db, nil) }
+
+// settledIn is SettledIn; a test has opening run just before the -journal's open.
+func settledIn(r *os.Root, db string, opening func()) error {
 	for _, name := range []string{db + "-journal", db + "-wal"} {
 		switch fi, err := r.Lstat(name); {
 		case fsutil.NotThere(err):
@@ -196,11 +200,23 @@ func SettledIn(r *os.Root, db string) error {
 		case name == db+"-wal" && fi.Size() > 0:
 			return fmt.Errorf("%s %w (%d bytes)", name, ErrWALNotEmpty, fi.Size())
 		case name == db+"-journal":
+			if opening != nil {
+				opening()
+			}
 			b := make([]byte, 1)
-			f, openErr := r.Open(name)
+			f, opened, openErr := fsutil.OpenAsFileIn(r, name)
 			if openErr == nil {
+				defer f.Close()
+				switch now, err := r.Lstat(name); {
+				case !os.SameFile(fi, opened), err == nil && (!now.Mode().IsRegular() || !os.SameFile(now, opened)):
+					return fmt.Errorf("%s changed while it was checked after the settle", name)
+				case err != nil:
+					return fmt.Errorf("look at %s after the settle: %w", name, err)
+				}
 				_, err = io.ReadFull(f, b)
-				f.Close()
+				if pe := (*fs.PathError)(nil); errors.As(err, &pe) {
+					pe.Path = filepath.Clean(pe.Path) // fsutil.OpenRoot names its root dir/.
+				}
 			}
 			if err := journalVerdict(name, openErr, err, b[0]); err != nil {
 				return err

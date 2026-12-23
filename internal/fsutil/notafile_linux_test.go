@@ -3,6 +3,7 @@
 package fsutil_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,24 +12,21 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
+	"github.com/acoseac/1-bit-bridge/internal/fsutil/fsutiltest"
 )
 
 // leaseHeld is how long the test's lease outlives OpenAsFile's first open.
 const leaseHeld = 300 * time.Millisecond
 
-// TestOpenAsFileWaitsOutALeaseBreakAsAPlainOpenDoes: while another open
-// holds a write lease on a file (Samba's kernel oplocks take one, an NFS
-// server's delegation another), a nonblocking open of it fails with
-// EWOULDBLOCK, where a plain open waits for the lease to be broken. OpenAsFile
-// answers that failure with the plain open, so a file under a lease is
-// served after the break, as it always was, and not refused with a 500.
+// writeLease writes a file at p, takes a write lease on it and returns what
+// lets the lease go.
 //
 // The lease is this process's own: a lease is held by an open file, and an
 // open from the same process breaks it like any other. Taking one needs the
 // file to be the caller's and leases enabled (fs.leases-enable); a host that
 // refuses skips.
-func TestOpenAsFileWaitsOutALeaseBreakAsAPlainOpenDoes(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "01 Track.flac")
+func writeLease(t *testing.T, p string) (release func() error) {
+	t.Helper()
 	if err := os.WriteFile(p, []byte("fLaC"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +34,7 @@ func TestOpenAsFileWaitsOutALeaseBreakAsAPlainOpenDoes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer holder.Close()
+	t.Cleanup(func() { _ = holder.Close() })
 	rc, err := holder.SyscallConn()
 	if err != nil {
 		t.Fatal(err)
@@ -50,6 +48,18 @@ func TestOpenAsFileWaitsOutALeaseBreakAsAPlainOpenDoes(t *testing.T) {
 	if err := setLease(unix.F_WRLCK); err != nil {
 		t.Skipf("this host refuses a write lease here: %v", err)
 	}
+	return func() error { return setLease(unix.F_UNLCK) }
+}
+
+// TestOpenAsFileWaitsOutALeaseBreakAsAPlainOpenDoes: while another open
+// holds a write lease on a file (Samba's kernel oplocks take one, an NFS
+// server's delegation another), a nonblocking open of it fails with
+// EWOULDBLOCK, where a plain open waits for the lease to be broken. OpenAsFile
+// answers that failure with the plain open, so a file under a lease is
+// served after the break, as it always was, and not refused with a 500.
+func TestOpenAsFileWaitsOutALeaseBreakAsAPlainOpenDoes(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "01 Track.flac")
+	letGo := writeLease(t, p)
 	type release struct {
 		at  time.Time
 		err error
@@ -59,7 +69,7 @@ func TestOpenAsFileWaitsOutALeaseBreakAsAPlainOpenDoes(t *testing.T) {
 		time.Sleep(leaseHeld)
 		// Releasing the lease completes the break the open started.
 		at := time.Now()
-		released <- release{at, setLease(unix.F_UNLCK)}
+		released <- release{at, letGo()}
 	}()
 
 	f, _, err := fsutil.OpenAsFile(p)
@@ -76,5 +86,27 @@ func TestOpenAsFileWaitsOutALeaseBreakAsAPlainOpenDoes(t *testing.T) {
 	_ = f.Close()
 	if opened.Before(rel.at) {
 		t.Errorf("opened %v before the lease was released; want it to wait for the break", rel.at.Sub(opened))
+	}
+}
+
+// TestOpenAsFileInRefusesAFileUnderALease: opened through a root, a file under
+// a lease is refused with the nonblocking open's EWOULDBLOCK. The plain open
+// that waits the lease out, which gets the file here once the lease is let go,
+// would wait for a writer where a named pipe has the name by then.
+func TestOpenAsFileInRefusesAFileUnderALease(t *testing.T) {
+	dir := t.TempDir()
+	letGo := writeLease(t, filepath.Join(dir, "01 Track.flac"))
+	root, err := fsutil.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	defer time.AfterFunc(fsutiltest.ServeBound, func() { _ = letGo() }).Stop()
+	f, _, err := fsutil.OpenAsFileIn(root, "01 Track.flac")
+	if f != nil {
+		_ = f.Close()
+	}
+	if !errors.Is(err, unix.EWOULDBLOCK) {
+		t.Errorf("OpenAsFileIn under a lease = %v; want its EWOULDBLOCK, with no wait", err)
 	}
 }

@@ -2,6 +2,7 @@ package fsutil
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"io/fs"
 	"os"
@@ -134,6 +135,27 @@ func OpenAsFile(name string) (*os.File, fs.FileInfo, error) {
 			_ = f.Close()
 			return nil, nil, &fs.PathError{Op: "open", Path: name, Err: err}
 		}
+	}
+	return f, info, nil
+}
+
+// OpenAsFileIn is OpenAsFile through r, but refuses what is no regular file with
+// ErrLockFileNotAFile, and refuses a file under another process's lease too: the
+// plain open openNoWait makes then would wait on a named pipe put there by then.
+func OpenAsFileIn(r *os.Root, name string) (*os.File, fs.FileInfo, error) {
+	f, err := r.OpenFile(name, os.O_RDONLY|noWait, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = ErrLockFileNotAFile
+	} else if err == nil {
+		err = setBlocking(f)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, &fs.PathError{Op: "openat", Path: name, Err: cmp.Or(errors.Unwrap(err), err)}
 	}
 	return f, info, nil
 }

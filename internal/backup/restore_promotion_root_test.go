@@ -293,6 +293,7 @@ func TestAHeldDirectorysSidecarsAreAskedThemselves(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = root.Close() })
 		switch name := "db" + tc.name; {
 		case tc.holds != "no file":
 			err = root.WriteFile(name, []byte(tc.holds), 0o600)
@@ -307,6 +308,5 @@ func TestAHeldDirectorysSidecarsAreAskedThemselves(t *testing.T) {
 		if err := manifest.SettledIn(root, "db"); !errors.Is(err, tc.want) {
 			t.Errorf("beside a %s holding %q SettledIn = %v; want %v", tc.name, tc.holds, err, tc.want)
 		}
-		root.Close()
 	}
 }

@@ -549,10 +549,10 @@ func Restore(snapshotDir string, dst Targets) error {
 // bridge.yaml's lock go, under the store's hold, on every return after the
 // copy, a late refusal's included (its fourth round: mintRestoredEpoch, its
 // error joined to the restore's). Where its caller gives the data directory's
-// identity too (Targets.DataDirID), the database is replaced, and the files
-// beside it removed, only in the directory the restore was started on
-// (promoteDatabase), and the epoch is written only while the path still leads
-// there (backlog B1178). It completes a player seal the destination
+// identity too (Targets.DataDirID), the epoch is written only while the path
+// still leads to the directory the restore was started on, and a database
+// directly in that directory is replaced, and the files beside it removed, only
+// there (promoteDatabase; backlog B1178). It completes a player seal the destination
 // left incomplete only once every refusal before its first write has passed,
 // the config's checks and the marker's record included, wherever it has a
 // player target. Where its caller names the data directory it locked
@@ -976,8 +976,8 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 			// established. A refusal there renames nothing, and names what this
 			// restore wrote before it. The restore holds the store's lifetime lock
 			// exclusively, so nothing else writes the database meanwhile. Given the
-			// data directory's identity, the promotion takes its copy out of staged
-			// and works in that directory, held open (backlog B1178).
+			// identity of a data directory it is directly in, the promotion takes its
+			// copy out of staged and works in that directory, held open (B1178).
 			if err := promoteDatabase(staged, target, dst, opts); err != nil {
 				return &promotionRefusal{restored: restored, unrestored: unrestoredFrom(m.Files[i:], mapping),
 					recorded: recorded, sealed: sealed, err: err}

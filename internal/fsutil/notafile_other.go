@@ -4,6 +4,8 @@ package fsutil
 
 import "os"
 
+const noWait = 0 // openNoWait says why
+
 // openNoWait is os.Open on a system with no O_NONBLOCK to ask for. On
 // Windows, the one such system the bridge ships for, opening a named pipe
 // does not wait for its server (CreateFile fails with ERROR_PIPE_BUSY
@@ -14,6 +16,5 @@ func openNoWait(name string) (*os.File, bool, error) {
 	return f, false, err
 }
 
-// setBlocking is never called here, since openNoWait leaves nothing to
-// clear; it exists for OpenAsFile to compile.
+// setBlocking has nothing to clear here: no open leaves a file nonblocking.
 func setBlocking(*os.File) error { return nil }
