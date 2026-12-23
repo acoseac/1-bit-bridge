@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 )
 
@@ -83,7 +84,9 @@ func (o *overlapSweep) requireSwept(t *testing.T) {
 // TestNoOrphanSweepRunsWhileALibraryRootAndTheVariantsDirectoryOverlap — an
 // original in the variants directory has no row, so the sweep read it as an
 // orphan and unlinked it. Paths are below the case's folder; the data
-// directory is "data" but where the case names another.
+// directory is "data" but where the case names another. One in a root is no
+// overlap where the scan passes over it, which it does by its name alone: a
+// link that gives the folder another name there has its files indexed.
 func TestNoOrphanSweepRunsWhileALibraryRootAndTheVariantsDirectoryOverlap(t *testing.T) {
 	const in = "transcoded/Music"
 	for _, tc := range []struct {
@@ -102,8 +105,17 @@ func TestNoOrphanSweepRunsWhileALibraryRootAndTheVariantsDirectoryOverlap(t *tes
 			root: "data/Music", link: "data/transcoded", target: "data/Music/made"},
 		{name: "a default folder that links out of a data directory in a root", dir: "Music/bridge/transcoded", library: "Music/made/Album",
 			root: "Music", data: "Music/bridge", link: "Music/bridge/transcoded", target: "Music/made"},
+		{name: "a data directory in a root that is a link", dir: "Music/bridge/transcoded", library: "Music/bridge/transcoded/Album",
+			root: "alias", data: "Music/bridge", link: "alias", target: "Music"},
+		{name: "a data directory in a root, named through a link", dir: "alias/bridge/transcoded", library: "Music/bridge/transcoded/Album",
+			root: "Music", data: "alias/bridge", link: "alias", target: "Music"},
+		{name: "a data directory that links to another folder of its root", dir: "Music/bridge/transcoded", library: "Music/Archive/transcoded/Album",
+			root: "Music", data: "Music/bridge", link: "Music/bridge", target: "Music/Archive"},
+		{name: "a data directory that is a link onto itself", dir: "transcoded", library: "Music", root: "Music", data: "loop", link: "loop"},
 		{name: "a sibling whose name starts with its name", dir: "transcoded", library: "transcoded-music", root: "transcoded-music", sweeps: true},
 		{name: "a data directory in a root", dir: "Music/bridge/transcoded", library: "Music", root: "Music", data: "Music/bridge", sweeps: true},
+		{name: "a data directory in a root, both named through the link", dir: "alias/bridge/transcoded", library: "Music",
+			root: "alias", data: "alias/bridge", link: "alias", target: "Music", sweeps: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := t.TempDir()
@@ -128,8 +140,11 @@ func TestNoOrphanSweepRunsWhileALibraryRootAndTheVariantsDirectoryOverlap(t *tes
 				return
 			}
 			o.requireRefusal(t)
-			requireLinesSay(t, rec.Failures(), 1, "the refusal", "WARN orphan sidecar sweep: refusing to unlink",
-				"library root "+strconv.Quote(at(tc.root)), "nothing was unlinked")
+			why := "library root " + strconv.Quote(at(tc.root))
+			if tc.link != "" && tc.target == "" {
+				why += " and the variants directory overlap, because " + strconv.Quote(at(tc.link)) + " does not resolve"
+			}
+			requireLinesSay(t, rec.Failures(), 1, "the refusal", "WARN orphan sidecar sweep: refusing to unlink", why, "nothing was unlinked")
 			requireLinesSay(t, rec.Lines(msgOrphanTickComplete), 1, "the tick's summary", " refused=true", " unlinked=0")
 		})
 	}
@@ -152,6 +167,10 @@ func TestOverlapTakesOneFolderInTwoSpellingsForOne(t *testing.T) {
 		{name: "a root at the tree", root: a, tree: b},
 		{name: "two folders of one parent", root: a + "/Music", tree: b + "/transcoded", apart: true},
 		{name: "a root that holds the data directory by its other spelling", root: b, tree: a + "/bridge/transcoded", data: a + "/bridge"},
+		// No identity joins two folders that are not there, and none needs to:
+		// a tree that is missing holds nothing a sweep could unlink, and `--gc`
+		// refuses it while a row exists (VariantsDirSweepBlock).
+		{name: "a root in the tree, neither of the two there", root: "gone/" + b + "/Music", tree: "gone/" + a, apart: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := t.TempDir()
@@ -170,6 +189,45 @@ func TestOverlapTakesOneFolderInTwoSpellingsForOne(t *testing.T) {
 			check("overlap", l.overlap([]string{at(tc.tree)}, stat))
 			if _, err := os.Stat(at(b)); err == nil {
 				check("Overlap, on a disk that takes both", l.Overlap(at(tc.tree)))
+			}
+		})
+	}
+}
+
+// TestOverlapCannotTellByAnIdentityItCannotRead — a folder that cannot be
+// looked at may be the other one, and so may one whose identity is not the
+// same as itself, which is how Windows answers for one it cannot read once it
+// is compared. Where the tree is the folder, the root is not there: the search
+// for the root above the tree has nothing to look for then, and cannot answer
+// in the place of the one under test.
+func TestOverlapCannotTellByAnIdentityItCannotRead(t *testing.T) {
+	denied := func(fs.FileInfo) (fs.FileInfo, error) { return nil, fs.ErrPermission }
+	unlikeItself := func(info fs.FileInfo) (fs.FileInfo, error) { return struct{ fs.FileInfo }{info}, nil }
+	for _, tc := range []struct {
+		name, root, unread string // below the case's folder; the tree is "transcoded"
+		answer             func(fs.FileInfo) (fs.FileInfo, error)
+	}{
+		{"the tree is denied", "gone", "transcoded", denied},
+		{"a folder above the root is denied", "shelf/Music", "shelf", denied},
+		{"the tree is unlike itself", "gone", "transcoded", unlikeItself},
+		{"a folder above the root is unlike itself", "shelf/Music", "shelf", unlikeItself},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := fsutil.EvalSymlinksOrClean(t.TempDir()) // the search goes up a resolved path
+			tree := mkdirAllUnder(t, base, "transcoded")
+			mkdirAllUnder(t, base, "shelf/Music")
+			root, unread := filepath.Join(base, filepath.FromSlash(tc.root)), filepath.Join(base, tc.unread)
+			stat := func(p string) (fs.FileInfo, error) {
+				info, err := os.Stat(p)
+				if p == unread && err == nil {
+					return tc.answer(info)
+				}
+				return info, err
+			}
+			got := LibraryLayout{Roots: []string{root}, DataDir: filepath.Join(base, "data")}.overlap([]string{tree}, stat)
+			want := "cannot tell whether library root " + strconv.Quote(root) + " and the variants directory overlap, because " + strconv.Quote(unread)
+			if !strings.Contains(got, want) {
+				t.Errorf("overlap says %q, want %q", got, want)
 			}
 		})
 	}

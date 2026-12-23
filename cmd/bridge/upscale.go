@@ -88,6 +88,13 @@ func libraryLayoutOf(cfg *config.Config) integrity.LibraryLayout {
 	return integrity.LibraryLayout{Roots: cfg.LibraryRoots, DataDir: cfg.DataDir}
 }
 
+// libraryLayoutIn is where cfg, loaded from the settings file at path, which
+// held raw, says the library lies. The roots that file names itself are not in
+// the answer yet.
+func libraryLayoutIn(cfg *config.Config, _ string, _ []byte) (integrity.LibraryLayout, error) {
+	return libraryLayoutOf(cfg), nil
+}
+
 // parseTranscodeArgs parses a transcode-family command's flags and applies the
 // positional guard, returning false when the caller should exit 2.
 //

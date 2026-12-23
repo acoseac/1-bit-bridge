@@ -31,6 +31,21 @@ func TestEveryOrphanRefusalKindIsWorded(t *testing.T) {
 	requireEveryRefusalKindIsWorded(t, "describeOrphanGCRefusal", 4, integrity.OrphanRefusalKinds())
 }
 
+// TestTheLibraryRefusalIsWordedForAFolderThatCannotBeReached — the sweep gives
+// one kind for a library folder that overlaps the variants directory and for a
+// folder that does not resolve (integrity.LibraryLayout.Overlap), so the words
+// of that kind say what to do about the second one too.
+func TestTheLibraryRefusalIsWordedForAFolderThatCannotBeReached(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; this test executes the shipped console source")
+	}
+	line := describeRefusals(t, node, "describeOrphanGCRefusal", []string{string(integrity.OrphanRefusalLibraryRoot)})[0]
+	if want := "make it reachable, or take it out of the settings"; !strings.Contains(line, want) {
+		t.Errorf("the Jobs card says %q, without %q", line, want)
+	}
+}
+
 // TestEveryVariantRefusalKindIsWorded is the same for the variant integrity
 // watcher's line (describeVariantIntegrityRefusal, backlog B131): the
 // relocation and the variants directory that reads as unmounted.

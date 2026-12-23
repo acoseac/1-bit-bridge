@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/integrity"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/transcode"
@@ -59,17 +60,21 @@ func requireGCRefused(t *testing.T, code int, stderr, dir string, before map[str
 // TestNoGCRunsWhileALibraryRootIsInTheVariantsDirectory — an original there
 // has no row and may be named as a rendition is, and each of the three
 // commands removed it. A refused run removes nothing at all: not the orphan,
-// the row of a rendition that is missing, or an old render scratch.
+// the row of a rendition that is missing, or an old render scratch. A root the
+// settings file names counts where BRIDGE_LIBRARY_ROOTS replaces the file's
+// list in the command too: a service can serve that folder already.
 func TestNoGCRunsWhileALibraryRootIsInTheVariantsDirectory(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		run   func(context.Context, []string, io.Writer, io.Writer) int
-		flags []string
+		name     string
+		run      func(context.Context, []string, io.Writer, io.Writer) int
+		flags    []string
+		variable bool // BRIDGE_LIBRARY_ROOTS is set, to another folder
 	}{
-		{"upscale", upscaleCmd, nil},
-		{"optimize", optimizeCmd, nil},
-		{"render", renderCmd, nil},
-		{"upscale with every override", upscaleCmd, []string{"--allow-empty", "--allow-mass-delete", "--allow-mass-orphans", "--allow-partial-walk"}},
+		{name: "upscale", run: upscaleCmd},
+		{name: "optimize", run: optimizeCmd},
+		{name: "render", run: renderCmd},
+		{name: "upscale with every override", run: upscaleCmd, flags: []string{"--allow-empty", "--allow-mass-delete", "--allow-mass-orphans", "--allow-partial-walk"}},
+		{name: "upscale with the root in the file alone", run: upscaleCmd, variable: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base, dataDir := t.TempDir(), t.TempDir()
@@ -87,6 +92,9 @@ func TestNoGCRunsWhileALibraryRootIsInTheVariantsDirectory(t *testing.T) {
 			if err := store.Close(); err != nil {
 				t.Fatal(err)
 			}
+			if tc.variable {
+				t.Setenv("BRIDGE_LIBRARY_ROOTS", filepath.Join(base, "Library"))
+			}
 			before := filesBelow(t, base)
 
 			var stdout, stderr bytes.Buffer
@@ -100,19 +108,22 @@ func TestNoGCRunsWhileALibraryRootIsInTheVariantsDirectory(t *testing.T) {
 // TestAGCReadsTheSettingsAgainBeforeItUnlinks — the running console can add a
 // library folder while the walk goes on, and the settings the command read at
 // its start do not name it. Settings that do not read by the second question
-// may name one too.
+// may name one too. With BRIDGE_LIBRARY_ROOTS set, the added folder is in the
+// file and never in the roots the command loads.
 func TestAGCReadsTheSettingsAgainBeforeItUnlinks(t *testing.T) {
 	noYAML := func(path string) error { return os.WriteFile(path, []byte("libraryRoots: [\n"), 0o600) }
 	for _, tc := range []struct {
-		name   string
-		run    func(context.Context, []string, io.Writer, io.Writer) int
-		damage func(path string) error // done to the settings in place of the added folder
+		name     string
+		run      func(context.Context, []string, io.Writer, io.Writer) int
+		damage   func(path string) error // done to the settings in place of the added folder
+		variable bool                    // BRIDGE_LIBRARY_ROOTS names the folder the settings start with
 	}{
-		{"upscale", upscaleCmd, nil},
-		{"optimize", optimizeCmd, nil},
-		{"render", renderCmd, nil},
-		{"upscale over settings that are no YAML", upscaleCmd, noYAML},
-		{"upscale over settings that are gone", upscaleCmd, os.Remove},
+		{name: "upscale", run: upscaleCmd},
+		{name: "optimize", run: optimizeCmd},
+		{name: "render", run: renderCmd},
+		{name: "upscale over settings that are no YAML", run: upscaleCmd, damage: noYAML},
+		{name: "upscale over settings that are gone", run: upscaleCmd, damage: os.Remove},
+		{name: "upscale with the roots in the environment", run: upscaleCmd, variable: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gcClearDirHooks(t)
@@ -129,6 +140,9 @@ func TestAGCReadsTheSettingsAgainBeforeItUnlinks(t *testing.T) {
 			library, elsewhere := plantLibraryInVariants(t, variants), filepath.Join(base, "Library")
 			if err := setRoots(elsewhere); err != nil {
 				t.Fatal(err)
+			}
+			if tc.variable {
+				t.Setenv("BRIDGE_LIBRARY_ROOTS", elsewhere)
 			}
 			store := openGCStore(t, manifest.DefaultDBPath(dataDir))
 			gcSeedVariant(t, store, variants, "Artist/Present/01.flac", true)
@@ -151,6 +165,49 @@ func TestAGCReadsTheSettingsAgainBeforeItUnlinks(t *testing.T) {
 			code := tc.run(context.Background(), []string{"--config", cfgPath, "--gc"}, &stdout, &stderr)
 			requireGCRefused(t, code, stderr.String(), variants, before, why, "No rendition file was unlinked")
 			gcRequireKept(t, openGCStore(t, manifest.DefaultDBPath(dataDir)), 2, stderr.String())
+		})
+	}
+}
+
+// TestTheLibraryLayoutHoldsTheRootsTheFileNames — both of `--gc`'s readings
+// hold the roots in effect and the ones the settings file names itself, which
+// BRIDGE_LIBRARY_ROOTS keeps out of the loaded settings: each made absolute as
+// the loader makes it, from the file's folder, however the file is named.
+func TestTheLibraryLayoutHoldsTheRootsTheFileNames(t *testing.T) {
+	folder, err := filepath.Abs("conf") // nothing is read from it
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	music, more := filepath.Join(base, "Music"), filepath.Join(base, "More")
+	naming := func(root string) string { return fmt.Sprintf("libraryRoots:\n    - %q\n", root) }
+	for _, tc := range []struct {
+		name   string
+		effect []string // the roots in effect
+		file   string   // the settings file's text
+		want   []string // roots the answer must hold; nil where it must be an error
+	}{
+		{"the roots in effect, the file naming another", []string{music}, naming(more), []string{music}},
+		{"the file's own", nil, naming(more), []string{more}},
+		{"both", []string{music}, naming(more), []string{music, more}},
+		{"a root relative to the file's folder", nil, naming("Music"), []string{filepath.Join(folder, "Music")}},
+		{"an empty file", []string{music}, "", []string{music}},
+		{"a file that does not decode", []string{music}, "libraryRoots: [\n", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{LibraryRoots: tc.effect, DataDir: filepath.Join(base, "data")}
+			got, err := libraryLayoutIn(cfg, filepath.Join("conf", "bridge.yaml"), []byte(tc.file))
+			if (err != nil) != (tc.want == nil) {
+				t.Fatalf("the answer is %+v, %v; want an error: %v", got, err, tc.want == nil)
+			}
+			if err == nil && got.DataDir != cfg.DataDir {
+				t.Errorf("the data directory is %q, want %q", got.DataDir, cfg.DataDir)
+			}
+			for _, root := range tc.want {
+				if !slices.Contains(got.Roots, root) {
+					t.Errorf("the roots are %q, and %q is not in them", got.Roots, root)
+				}
+			}
 		})
 	}
 }
