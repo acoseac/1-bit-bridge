@@ -254,6 +254,9 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   is what Windows strips, and a leading space inside a segment is kept),
   and trash must still be able to name it. (`TestAPaddedPathDoesNotTrashTheUnpaddedFile`,
   `TestALeadingSlashThenASpaceIsRefused`, `TestValidateRelPath`.)
+  `planScanDirs` trims nothing either: a folder may end in a no-break
+  space, and trimmed it can be its neighbour's name (B1651,
+  `TestAnUploadsScanReadsItsOwnFolderNotItsNeighbourWithoutTheSpace`).
 - **A destination that cannot be stated is not "nothing there"**
   (2026-10-09, backlog B179). `commitOne` (when not overwriting) and
   `Restore` proceed only on `fs.ErrNotExist`. Any other stat error fails

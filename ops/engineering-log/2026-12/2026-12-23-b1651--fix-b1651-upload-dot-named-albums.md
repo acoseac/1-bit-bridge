@@ -20,12 +20,18 @@ scan. So such an album could be indexed, played and trashed, and not uploaded.
 - `ValidateRelPath`'s docblock counted two calls. There are three: the create, the commit's root guard
   (`commitTargets`) and each file just before its rename (`commitOne`).
 - Still refused, since a scan still passes over it: an artist's folder like `.hack`.
+- The scan after an upload trimmed the folder's name first (`planScanDirs`). With `.38 Special` beside a
+  folder of that name that ends in a no-break space, an upload into the second scanned the first, and
+  the new track waited for the next full scan. An older fault, for any folder name; the planner now
+  keeps the name as it is.
 
 Red on 7c50fd5e, which this builds on, as predicted: `TestValidateRelPath` for the six accepted paths,
 and for the reason of `.5.` and `...Album `; `TestIsUnderStaging`;
 `TestAnUploadWritesNothingIntoADataDirectoryNamedLikeAnAlbum`, refused there for its dot;
 `TestAnUploadIntoAlbumFoldersWhoseNamesStartWithDotsIsIndexedAndRestored`; and
-`TestASessionTakesAlbumFoldersWhoseNamesStartWithDotsAndNoDotNamedFile` beside the albums. Green before
+`TestASessionTakesAlbumFoldersWhoseNamesStartWithDotsAndNoDotNamedFile` beside the albums. Red on the
+branch before the planner's change: `TestAnUploadsScanReadsItsOwnFolderNotItsNeighbourWithoutTheSpace`,
+which scanned the neighbour and indexed its file instead of the uploaded one. Green before
 and after: every other refused name, each now with its exact words; `FuzzValidateRelPath` over its
 seeds; `TestCommitRevalidatesPathsFromDisk`; and a session of one dot-named file alone.
 
