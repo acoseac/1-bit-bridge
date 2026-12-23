@@ -76,6 +76,9 @@ type transcodeBootstrapResult struct {
 	// tempDir is `upscale.tempDir` — where DSD-render scratch lives, and
 	// therefore what `--gc` purges stale scratch from.
 	tempDir string
+	// library is where the library lies, which `--gc` asks before it
+	// removes anything.
+	library integrity.LibraryLayout
 }
 
 // parseTranscodeArgs parses a transcode-family command's flags and applies the
@@ -213,6 +216,7 @@ func bootstrapTranscodeCmd(ctx context.Context, stderr io.Writer, cmd, configPat
 		outputDir: cfg.Upscale.EffectiveVariantsDir(cfg.DataDir),
 		resolver:  bridgefs.New(cfg.LibraryRoots).WithDataDir(fsutil.DataDir{Dir: cfg.DataDir}),
 		tempDir:   cfg.Upscale.TempDir,
+		library:   integrity.LibraryLayout{Roots: cfg.LibraryRoots, DataDir: cfg.DataDir},
 	}, 0
 }
 
@@ -227,7 +231,7 @@ func upscaleCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	filter := fs.String("filter", "", "case-sensitive substring filter on track path (empty = all)")
 	dryRun := fs.Bool("dry-run", false, "list candidates without converting")
 	force := fs.Bool("force", false, "re-convert even if a fresh sidecar already exists")
-	gc := fs.Bool("gc", false, "remove orphan rendition files (either layout, no DB row) and leave every other file, AND remove orphan DB rows (rows with no on-disk sidecar); skips conversion")
+	gc := fs.Bool("gc", false, "remove orphan rendition files (either layout, no DB row) and leave every other file, AND remove orphan DB rows (rows with no on-disk sidecar); skips conversion. Refuses, whatever the other flags, while a library folder and the variants directory overlap.")
 	allowEmpty := fs.Bool("allow-empty", false, "with --gc: proceed even when no variant row references any sidecar (the library really was emptied); refused by default, because an empty catalog makes every rendition on disk look like an orphan")
 	allowMassDelete := fs.Bool("allow-mass-delete", false, gcAllowMassDeleteUsage)
 	allowMassOrphans := fs.Bool("allow-mass-orphans", false, "with --gc: unlink sidecar files no row references even when there are more of them than the catalog has rows in total (the files really are junk); refused by default, because that shape is a catalog that lost its index, and an unlinked rendition cannot be re-derived from disk")
@@ -253,6 +257,7 @@ func upscaleCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 			allowMassOrphans: *allowMassOrphans,
 			allowPartialWalk: *allowPartialWalk,
 			maxDeletePercent: r.cfg.VariantSweepMaxDeletePercent(),
+			library:          r.library,
 		})
 	}
 	return runUpscaleBatch(ctx, stdout, stderr, r.store, r.cfg, r.resolver, runUpscaleParams{
@@ -1393,6 +1398,20 @@ func gcRefuseUnavailableVariantsDir(stderr io.Writer, outputDir string, rowCount
 	return 1
 }
 
+// gcRefuseLibraryOverlap reports whether a run must stop because a library
+// root and one of trees overlap, and prints why
+// (integrity.LibraryLayout.Overlap). An original recording in the variants
+// directory has no row, and one whose name has a rendition's shape was
+// unlinked as an orphan (backlog B1658). No flag waives it: nothing the sweep
+// reads tells such a file from an orphan.
+func gcRefuseLibraryOverlap(stderr io.Writer, library integrity.LibraryLayout, trees ...string) bool {
+	reason := library.Overlap(trees...)
+	if reason != "" {
+		fmt.Fprintf(stderr, "GC: refusing to run — %s. Nothing was unlinked and no row was removed.\n", reason)
+	}
+	return reason != ""
+}
+
 // gcRowVerdicts is one classification pass over every track_variants
 // row against the variants directory — integrity.LocateSidecar's verdict
 // per row, bucketed. Read-only: it stats, it never writes.
@@ -1711,7 +1730,8 @@ type gcOptions struct {
 	// read: an operator who raised it to allow a big row reap is saying
 	// something about mass deletion, not about one direction of it.
 	maxDeletePercent int
-	// library is where the library lies. Nothing reads it yet.
+	// library is where the library lies (gcRefuseLibraryOverlap); no
+	// override goes past it.
 	library integrity.LibraryLayout
 }
 
@@ -1743,8 +1763,16 @@ type gcOptions struct {
 // integrity.OrphanGracePeriod before the run started (sampled before the
 // listing), and the reverse sweep deletes a row only while it is still the
 // row the listing returned.
+//
+// It removes nothing while a library root and the variants directory overlap
+// (gcRefuseLibraryOverlap): asked first, before the scratch purge, and again
+// right before the first unlink, of the tree the walk visited too, because a
+// link can lead elsewhere by then.
 func runGC(ctx context.Context, stdout, stderr io.Writer, store gcVariantStore, outputDir, tempDir string, opts gcOptions) int {
-	// DSD-render scratch first: the crash-orphan case the render's
+	if gcRefuseLibraryOverlap(stderr, opts.library, outputDir) {
+		return 1
+	}
+	// Then the DSD-render scratch: the crash-orphan case the render's
 	// deferred remove cannot cover. Independent of the sidecar sweeps and
 	// bounded to the bridge-owned subdirectory, so it runs whatever they
 	// go on to report.
@@ -1843,6 +1871,9 @@ func runGC(ctx context.Context, stdout, stderr io.Writer, store gcVariantStore, 
 	}
 	if changed := integrity.VariantsDirChanged(outputDir, startDir); changed != "" {
 		fmt.Fprintf(stderr, "GC forward sweep: %s\n", gcUnlinkRefusal(changed, outputDir, false))
+		return 1
+	}
+	if gcRefuseLibraryOverlap(stderr, opts.library, outputDir, inv.WalkedRoot) {
 		return 1
 	}
 	_, _, failed, exitCode, renditionsUnlinked := runGCForwardSweep(ctx, stdout, stderr, inv, start, outputDir, startDir)

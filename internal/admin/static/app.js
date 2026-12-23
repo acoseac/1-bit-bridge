@@ -7054,6 +7054,9 @@ function describeOrphanGCRefusal(kind) {
         "of them would read as an orphan, and nothing is unlinked. The catalog is empty for a while after the " +
         "database is reset or the library folders change; if it stays empty, check that the bridge is using " +
         "the database you meant.";
+    case "libraryRoot":
+      return "A library folder and the variants directory overlap, or the bridge cannot tell, so a recording of yours " +
+        "could read as an orphan: nothing is unlinked until you move that folder out or choose another variants directory.";
     default:
       return `Nothing is unlinked (${kind}).`;
   }

@@ -24,10 +24,11 @@ import (
 // proves app.js READS orphanSidecarGCRefusal, and a kind added to the Go
 // side without words would still be read, then shown as its key.
 func TestEveryOrphanRefusalKindIsWorded(t *testing.T) {
-	// Three kinds: the lost index, the partial walk and the empty catalog
-	// (2026-09-28). integrity's TestEveryOrphanRefusalKindIsListed holds
-	// the list to every kind the sweep declares.
-	requireEveryRefusalKindIsWorded(t, "describeOrphanGCRefusal", 3, integrity.OrphanRefusalKinds())
+	// Four kinds: the lost index, the partial walk, the empty catalog and
+	// the library folder (backlog B1658). integrity's
+	// TestEveryOrphanRefusalKindIsListed holds the list to every kind the
+	// sweep declares.
+	requireEveryRefusalKindIsWorded(t, "describeOrphanGCRefusal", 4, integrity.OrphanRefusalKinds())
 }
 
 // TestEveryVariantRefusalKindIsWorded is the same for the variant integrity
