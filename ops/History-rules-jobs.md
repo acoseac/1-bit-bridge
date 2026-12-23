@@ -2153,9 +2153,10 @@
   scratch purge too, and again right before their unlinks, since the settings
   or a link can change during a long walk. The second question is asked of
   `SidecarInventory.WalkedRoot` too, where the unlinks go, and of the
-  settings as they are by then. The background sweep's are live. `--gc` reads
-  its file again, by the path its first reading resolved, and asks over both
-  readings, so a folder either one names refuses, and so does a file that
+  settings as they are by then. The background sweep's are the live ones and
+  the file as it reads at each question (the B1669 paragraph below). `--gc`
+  reads its file again, by the path its first reading resolved, and asks over
+  both readings, so a folder either one names refuses, and so does a file that
   cannot be read again (`gcRefuseLibraryOverlapNow`); the directory it cleans
   stays the one it started with. Each reading holds the roots in effect and
   the ones the file names itself (`libraryLayoutIn`): `BRIDGE_LIBRARY_ROOTS`
@@ -2168,28 +2169,43 @@
   (`gcRefusesOverLibrary`), that it refuses over a library folder: a look at
   one could hold the doctor on a mount that does not answer.
 
+  **The background sweep asks over the folders the file names itself too**
+  (2026-12-23, backlog B1669). It asked over the roots in effect alone, so
+  with `BRIDGE_LIBRARY_ROOTS` set a folder the console had added was one of
+  them until the next start and not after it, and the sweep took the
+  originals in that folder for orphans, where `--gc` refused. Serve hands it
+  `libraryLayoutIn` of the live settings and of the file's bytes, read by the
+  config's name at each of a tick's questions and never kept
+  (`SetLibraryLayout`). They are decoded, not loaded or validated: the file's
+  own list of folders is all that is asked for, and a file the next start
+  would refuse for another setting names them all the same. While the file
+  does not read or decode, or is empty or holds comments alone, a folder that
+  only it names would go unseen, so the tick refuses, under the overlap's
+  kind and with the file as its reason, which quotes no value of it
+  (`config.ValueFreeYAMLError`), and the first tick that can read it again
+  goes on as before. The latch goes by the kind, so where the file, mended,
+  shows a folder in the way, the log names that folder at the next daily
+  repeat. A serve whose settings name resolved to no file at its start has no
+  case of its own: it read its settings by that name, and the sweep reads
+  them by it again.
+
   **Residuals**: the whole tree is refused, renditions included. A bind mount
   of a folder below the other one is not seen, as no folder above it is that
   one. On a Linux disk that folds case, a data directory configured in
   another case than its folder's own name keeps the exception, though the
   scan compares names exactly there and indexes it. A change made while a
   chunk is unlinked counts from the next tick, and one after `--gc`'s second
-  question from its next run. The background sweep asks over the roots in
-  effect: with `BRIDGE_LIBRARY_ROOTS` set, a folder the console adds is one
-  of them until the next start and not after it, since the variable replaces
-  the list again. The bridge does not serve that folder then, and the sweep
-  takes the `.flac` files in it for orphans, where `--gc` still refuses.
-  `--gc` does not see a running service that loads another configuration
-  file, or whose environment names folders its own does not. The doctor's
-  sentence calls a library folder around both directories no obstacle, which
-  is not so where the exception does not apply. A library mount that never
-  answers holds either sweep at its question, and nothing is deleted
-  meanwhile. A folder inside the tree that is swapped for a link into the
-  library during the walk is not seen, and the unlinks go by path
-  (`reclaimOrphan`), so a file of the same name behind the link could go;
-  that is older than this rule, and closing it means unlinking through an
-  opened root. The variant watcher removes rows, never files, and does not
-  ask.
+  question from its next run. `--gc` does not see a running service that
+  loads another configuration file, or whose environment names folders its
+  own does not. The doctor's sentence calls a library folder around both
+  directories no obstacle, which is not so where the exception does not
+  apply. A library mount or a settings file that never answers holds either
+  sweep at its question, and nothing is deleted meanwhile. A folder inside
+  the tree that is swapped for a link into the library during the walk is not
+  seen, and the unlinks go by path (`reclaimOrphan`), so a file of the same
+  name behind the link could go; that is older than this rule, and closing it
+  means unlinking through an opened root. The variant watcher removes rows,
+  never files, and does not ask.
 
 - **…and a CLI forward sweep removes a file only once it is older than
   the grace, asked again just before its unlink: `--gc` is safe beside a
