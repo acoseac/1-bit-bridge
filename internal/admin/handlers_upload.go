@@ -27,7 +27,8 @@ import (
 // the paths live in the session manifest, which sidesteps the "+ decodes to a
 // space" class outright (url.Values form-decoding, the documented /v1
 // variant-delete trap) and means a hostile relative path cannot create anything
-// anywhere until commit, where it is validated exactly once.
+// anywhere until commit, which validates it again (it is first checked when the
+// session is created).
 
 // --- wire DTOs -------------------------------------------------------------
 

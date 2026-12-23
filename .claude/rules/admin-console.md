@@ -179,36 +179,13 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   before the walker upserts anything, which is what makes commit and delete
   same-filesystem renames. Staging under `dataDir` is a cross-device copy
   wherever the library is a separate mount — the normal case.
+- **An upload may name a dot-named folder where a scan walks it ("...And Justice for All", ".38 Special") and no other: each folder of its path is asked `fsutil.HiddenDir`, and the file its leading dot alone, since a scan takes no dot-named file** (2026-12-23, backlog B1651) **Don't take a segment's role from anything but its place in the path, ask `HiddenDir` of the file, or ask `ValidateRelPath` or `IsUnderStaging` about a folder's path alone.** → History-rules-admin-console.md
 - **The durable upload offset is the meta record, never the staged file's
   size**; ordering is bytes → fsync → offset → fsync, and every open truncates
   back to the recorded offset. Locks are refcounted per `(session, file)`; a
   session-wide lock passes every locking test while quietly serialising a folder
   upload.
-- **An upload session is aged from its last accepted chunk** (2026-10-09,
-  backlog B213). `fileState.UpdatedAt` is stamped on the `.meta` the chunk
-  already rewrites; the manifest stays immutable. The idle window is
-  `SessionTTL` (default 24h). An absolute cap of seven days, or the
-  configured TTL when that is longer, still sweeps a session that keeps
-  receiving bytes: uncommitted staged bytes do not outlive the library trash
-  window, and a longer idle window the operator set is honoured. A meta
-  written before the field existed falls back to that meta file's mtime, then
-  to `CreatedAt`. An orphan whose manifest does not parse stays on the
-  directory mtime. Trash stays on the stamp directory name. The recorded
-  field outranks a touched or back-dated meta mtime, and an idempotent
-  resend of a finished file does not move the activity. An empty write to
-  a file that is still short does not refresh it either: `io.Copy` of an
-  empty reader returns 0 and no error, and that chunk leaves `.meta`
-  alone after the digest check and the sync. A zero-length file's first
-  empty chunk records the empty digest, which is what completes it.
-  (`TestSweepKeepsASessionThatKeepsReceivingChunks`,
-  `TestSweepRemovesASessionIdlePastTheTTL`,
-  `TestSweepRemovesASessionPastTheAgeCapWhileItIsStillActive`,
-  `TestSweepCapFollowsALongerIdleTTL`,
-  `TestSweepReadsMetaMtimeWhenNoActivityWasRecorded`,
-  `TestSweepTrustsRecordedActivityOverTheMetaMtime`,
-  `TestSweepDoesNotRefreshActivityOnAnIdempotentResend`,
-  `TestSweepRemovesASessionThatReceivedOnlyEmptyChunks`,
-  `TestAZeroLengthFileCompletesOnItsFirstEmptyChunk`.)
+- **An upload session is aged from its last accepted chunk** (2026-10-09, backlog B213); an absolute cap of seven days, or the configured TTL when that is longer, still sweeps it, and an empty write to a file that is still short does not refresh it. → History-rules-admin-console.md
 - **A resumed upload matches a version of the file** (2026-10-09, backlog
   B176). The console matched a stopped session to a new pick by path and
   size, and sent no whole-file digest, so the check in `WriteChunk`

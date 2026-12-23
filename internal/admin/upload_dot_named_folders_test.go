@@ -109,7 +109,7 @@ func TestAnUploadIntoAlbumFoldersWhoseNamesStartWithDotsIsIndexedAndRestored(t *
 // it was sent, and reports the one file whose own name starts with a dot. That
 // file alone leaves nothing to upload, and no session is made.
 func TestASessionTakesAlbumFoldersWhoseNamesStartWithDotsAndNoDotNamedFile(t *testing.T) {
-	const dotNamedFile, reason = "Artist/Album/._01.flac", "segment starts with a dot"
+	const dotNamedFile, reason = "Artist/Album/.38.flac", "segment starts with a dot"
 
 	t.Run("beside the albums", func(t *testing.T) {
 		srv, _ := newSpellingServer(t)
