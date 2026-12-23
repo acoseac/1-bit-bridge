@@ -47,6 +47,12 @@ import (
 // operator's data, and including it in the ratio would let a crashed run
 // trip the guard on the next one.
 type SidecarInventory struct {
+	// WalkedRoot is the directory the walk visited, the root resolved, which
+	// every walked path below lies under; empty where there was nothing to
+	// walk. A sweep asks where the library lies of this directory too before
+	// it unlinks (LibraryLayout.Overlap), since the configured path can lead
+	// elsewhere by then.
+	WalkedRoot string
 	// Files is every candidate the walk classified — the ones Consider
 	// accepted. Scratch files are NOT among them.
 	Files int
@@ -266,6 +272,7 @@ func TakeSidecarInventory(ctx context.Context, root string, known map[string]str
 		}
 		return SidecarInventory{}, fmt.Errorf("integrity: resolve sidecar directory %q: %w", root, resolveErr)
 	}
+	inv.WalkedRoot = walkRoot
 	// Paths are REPORTED under the configured root, not the resolved one.
 	// KnownSidecarSet keys on the recorded sidecar_path and on
 	// CanonicalSidecarPath(variantsDir, …) — both in the configured

@@ -85,6 +85,41 @@ func TestVariantsIndexSaysWhenTheSweepWouldRefuse(t *testing.T) {
 	}
 }
 
+// TestAHintThatRecommendsGCSaysWhenItRefusesOverALibraryFolder — the files it
+// recommends the command over may be original recordings. A hint that sends
+// nobody to `--gc` says nothing of it.
+func TestAHintThatRecommendsGCSaysWhenItRefusesOverALibraryFolder(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		idx  VariantsIndex
+		err  error
+		want int
+	}{
+		{name: "an empty tree", idx: VariantsIndex{Rows: 4096}, want: 1},
+		{name: "a lost index", want: 1,
+			idx: VariantsIndex{Rows: 200, Files: 10248, Known: 200, Orphans: 10048, WouldRefuseGC: true, OrphansExceedRows: true}},
+		{name: "a lost index in part of a large tree", want: 1,
+			idx: VariantsIndex{Rows: 200, Files: 20000, Known: 200, Orphans: 19800, Truncated: true, OrphansExceedRows: true}},
+		{name: "orphans beside a directory not listed", want: 1,
+			idx: VariantsIndex{Rows: 900, Files: 1000, Known: 900, Orphans: 100, Unreadable: 1, UnlistedDirs: 1, GCRefusesPartialWalk: true}},
+		{name: "a few orphans", idx: VariantsIndex{Rows: 900, Files: 1000, Known: 900, Orphans: 100}, want: 1},
+		{name: "a directory not listed", idx: VariantsIndex{Rows: 5, Files: 5, Known: 5, Unreadable: 1, UnlistedDirs: 1, GCRefusesPartialWalk: true}},
+		{name: "a link not resolved", idx: VariantsIndex{Rows: 5, Files: 5, Known: 5, Unreadable: 1}},
+		{name: "a failed probe", err: errors.New("permission denied")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := variantsIndexCheck(t, Deps{VariantsIndex: func(context.Context) (VariantsIndex, error) { return tc.idx, tc.err }})
+			said, _, _ := strings.Cut(c.Hint, gcRefusesOverLibrary)
+			if got := strings.Count(c.Hint, gcRefusesOverLibrary); c.Status != Warn || got != tc.want {
+				t.Errorf("status %v, and the hint says it %d time(s), want a warn and %d: %q", c.Status, got, tc.want, c.Hint)
+			}
+			if tc.want == 1 && !strings.Contains(said, "`bridge upscale --gc") {
+				t.Errorf("the hint names the command only after it says when it refuses: %q", c.Hint)
+			}
+		})
+	}
+}
+
 // TestVariantsIndexScopesATruncatedWalk — a report built from part of a
 // tree must say so. An all-clear that silently covered 20,000 of 200,000
 // files is the confident-wrong-answer shape.
