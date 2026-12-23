@@ -4,8 +4,6 @@ package fsutil
 
 import "os"
 
-const noWait = 0 // openNoWait says why
-
 // openNoWait is os.Open on a system with no O_NONBLOCK to ask for. On
 // Windows, the one such system the bridge ships for, opening a named pipe
 // does not wait for its server (CreateFile fails with ERROR_PIPE_BUSY

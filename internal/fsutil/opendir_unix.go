@@ -7,6 +7,9 @@ import (
 	"syscall"
 )
 
+// noWait is what openNoWait adds to an open by path, for OpenAsFileIn's.
+const noWait = syscall.O_NONBLOCK | syscall.O_NOCTTY
+
 // openDir opens name with O_DIRECTORY, which the kernel checks before it
 // opens anything: what is not a directory is refused with ENOTDIR, a named
 // pipe included, without waiting for a writer.

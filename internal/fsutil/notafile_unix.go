@@ -8,8 +8,6 @@ import (
 	"syscall"
 )
 
-const noWait = syscall.O_NONBLOCK | syscall.O_NOCTTY // openNoWait says why
-
 // openNoWait opens name read-only without waiting, and reports whether the
 // file it returns is left nonblocking.
 //
@@ -28,7 +26,7 @@ const noWait = syscall.O_NONBLOCK | syscall.O_NOCTTY // openNoWait says why
 // answers EWOULDBLOCK, so the fallback is not a way back to the wait this
 // function exists to avoid.
 func openNoWait(name string) (*os.File, bool, error) {
-	f, err := os.OpenFile(name, os.O_RDONLY|noWait, 0)
+	f, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
 	if err == nil {
 		return f, true, nil
 	}
