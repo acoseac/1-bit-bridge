@@ -30,8 +30,8 @@ type LibraryLayout struct {
 // directory in it, where the scan of that root passes over the data directory
 // (backlog B1464, scanPassesOver). That holds for a root around the data
 // directory alone, never for a root in the variants directory or for a root
-// that itself lies in the data directory. It goes by the paths' text and
-// never by identity, as the scan does.
+// that itself lies in the data directory. It goes by the name the disk lists
+// that folder by, as the scan does.
 //
 // Links are resolved on both sides, and a path that is not there is compared
 // through its nearest parent that is (fsutil.IsUnderAny). Where the text
@@ -61,8 +61,11 @@ func (l LibraryLayout) overlap(trees []string, stat func(string) (fs.FileInfo, e
 					return fmt.Sprintf("cannot tell whether library root %q and the variants directory overlap, because %q does not resolve (%v): make it reachable, or take it out of the settings", root, p, err)
 				}
 			}
-			excepted := in(tree, l.DataDir) && in(l.DataDir, root) && l.scanPassesOver(root)
-			overlaps, err := in(root, tree) || !excepted && in(tree, root), error(nil)
+			excepted, err := false, error(nil)
+			if in(tree, l.DataDir) && in(l.DataDir, root) {
+				excepted, err = l.scanPassesOver(root)
+			}
+			overlaps := in(root, tree) || !excepted && in(tree, root)
 			for _, way := range [][2]string{{root, tree}, {tree, root}} {
 				if !overlaps && !excepted && err == nil {
 					overlaps, err = liesIn(way[0], way[1], stat)
@@ -83,28 +86,38 @@ func (l LibraryLayout) overlap(trees []string, stat func(string) (fs.FileInfo, e
 // data directory really is. The scan knows that folder by its configured name
 // alone (fsutil.DataDir.Names), and its walk spells the root as configured and
 // follows no link below it. So this asks for the folder by the name the walk
-// meets it by: its path below the root, both resolved, joined to the root as
-// configured.
+// meets it by: its path below the root, both resolved, each part spelled as
+// the disk lists it (fsutil.Speller), joined to the root as configured. A
+// folder that is not there keeps its configured spelling, since it holds
+// nothing to index or to unlink. One the disk does not list for any other
+// reason has no answer: err names it and says why.
 //
-// Links alone would except four layouts that this refuses:
+// Links alone would except five layouts that this refuses:
 //   - the root is a link, and the data directory is named by where it leads;
 //   - the data directory is named through a link, and the root is not;
 //   - the data directory is itself a link to another folder of the root;
+//   - the disk lists a part of its path in another spelling that the scan does
+//     not read as the same one: an accent composed in one and decomposed in the
+//     other on macOS (backlog B1669), another case on a Linux disk that folds it;
 //   - the data directory's path spells the root's own part in another case, on
 //     macOS and Linux (Windows compares both without regard to case).
 //
 // The scan indexes the data directory in each of them, but in the last one on
 // macOS: it folds case there and passes over that folder, so that refusal is
 // more than it takes.
-//
-// One difference goes unseen, on a Linux disk that folds case: a data
-// directory configured in another case than its folder's own name. The scan
-// compares names exactly there and indexes that folder, and this still says
-// that it is passed over.
-func (l LibraryLayout) scanPassesOver(root string) bool {
-	rel, err := filepath.Rel(fsutil.EvalSymlinksOrClean(root), fsutil.EvalSymlinksOrClean(l.DataDir))
+func (l LibraryLayout) scanPassesOver(root string) (bool, error) {
+	resolved := fsutil.EvalSymlinksOrClean(root)
+	rel, err := filepath.Rel(resolved, fsutil.EvalSymlinksOrClean(l.DataDir))
+	if err != nil || !filepath.IsLocal(rel) {
+		return false, nil
+	}
+	if listed, err := fsutil.NewSpeller(resolved).Spell(filepath.ToSlash(rel)); err == nil {
+		rel = filepath.FromSlash(listed)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return false, fmt.Errorf("the name the disk lists %q by cannot be read (%w)", l.DataDir, err)
+	}
 	dataDir, _ := fsutil.IdentifyDataDir(l.DataDir) // it has its name whether or not it is there
-	return err == nil && filepath.IsLocal(rel) && dataDir.Names(root, filepath.Join(root, rel))
+	return dataDir.Names(root, filepath.Join(root, rel)), nil
 }
 
 // liesIn reports whether p, its links resolved, or a folder above it up to its

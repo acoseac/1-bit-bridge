@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -231,6 +232,28 @@ func TestADataDirectoryInARootIsPassedOverOnlyByItsSpellingOnDisk(t *testing.T) 
 				t.Errorf("Overlap says %q; the scan indexes that folder: %v", got, tc.overlaps)
 			}
 		})
+	}
+}
+
+// TestOverlapCannotTellWhatADirectoryItCannotListCallsTheDataDirectory — a
+// folder can let a known name through and refuse to list its names. Which
+// name a scan would meet the data directory by has no answer then.
+func TestOverlapCannotTellWhatADirectoryItCannotListCallsTheDataDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("no folder here refuses to list its names")
+	}
+	root := filepath.Join(t.TempDir(), "Music")
+	tree := mkdirAllUnder(t, root, "shelf/bridge/transcoded")
+	shelf := filepath.Join(root, "shelf")
+	if err := os.Chmod(shelf, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(shelf, 0o700) })
+	data := filepath.Dir(tree)
+	got := LibraryLayout{Roots: []string{root}, DataDir: data}.Overlap(tree)
+	want := "cannot tell whether library root " + strconv.Quote(root) + " and the variants directory overlap, because the name the disk lists " + strconv.Quote(data) + " by cannot be read"
+	if !strings.Contains(got, want) {
+		t.Errorf("Overlap says %q, want %q", got, want)
 	}
 }
 
