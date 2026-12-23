@@ -104,6 +104,33 @@ func TestAnUploadIntoAlbumFoldersWhoseNamesStartWithDotsIsIndexedAndRestored(t *
 	wantSentBytes("after the restore", justice)
 }
 
+// TestAnUploadsScanReadsItsOwnFolderNotItsNeighbourWithoutTheSpace: two folders
+// whose names differ only by a no-break space at the end. The scan after an
+// upload into the one with the space reads that folder, and leaves the other,
+// which holds a file no scan has seen, alone.
+func TestAnUploadsScanReadsItsOwnFolderNotItsNeighbourWithoutTheSpace(t *testing.T) {
+	const (
+		neighbour = ".38 Special"
+		folder    = ".38 Special\u00a0"
+		uploaded  = folder + "/01.flac"
+	)
+	srv, root := newServerKeepingItsDataDir(t)
+	if err := os.Mkdir(filepath.Join(root, neighbour), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, neighbour, "02.flac"), []byte("Caught Up in You"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	commit := uploadAll(t, srv, map[string][]byte{uploaded: []byte("Hold On Loosely")})
+
+	dirs, _ := commit["scanDirs"].([]any)
+	if want := []any{folder}; !slices.Equal(dirs, want) || commit["fullScan"] != false {
+		t.Errorf("the commit scans %+q, full scan %v; want its own folder alone, %+q", dirs, commit["fullScan"], want)
+	}
+	wantRows(t, srv, "after the upload's own scan", uploaded)
+}
+
 // TestASessionTakesAlbumFoldersWhoseNamesStartWithDotsAndNoDotNamedFile: the
 // session a folder drop creates keeps every file in such a folder, its path as
 // it was sent, and reports the one file whose own name starts with a dot. That
