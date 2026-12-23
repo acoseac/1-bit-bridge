@@ -17,16 +17,24 @@ func TestNativeWriterFaultTerminal(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer func() { close(a.release); <-s.Done() }()
+	wrote := make(chan struct{})
+	defer func() { close(a.release); <-s.Done(); <-wrote }()
 	if e = s.Activate(context.Background(), 1); e != nil {
+		close(wrote)
 		t.Fatal(e)
 	}
 	a.armed.Store(true)
 	k.inspect(func(k *fakeKernel) { k.writes = []fakeWrite{{err: errnoEPIPE}} })
-	_, _ = s.WriteDSD(context.Background(), 1, []byte{1, 2, 3, 4}, []byte{1, 2, 3, 4}, 0, 32)
+	// Off this goroutine: where the writer reaches the fault before the write
+	// answers, the write waits for the release's budget, which only this
+	// goroutine's advance of the fake clock ends.
+	go func() {
+		defer close(wrote)
+		_, _ = s.WriteDSD(context.Background(), 1, []byte{1, 2, 3, 4}, []byte{1, 2, 3, 4}, 0, 32)
+	}()
+	await(t, a.parked, "fault cleanup")
 	answer := make(chan error, 1)
 	go func() { answer <- s.Finish(context.Background()) }()
-	await(t, a.parked, "fault cleanup")
 	k.advanceNow(2 * time.Second)
 	s.mu.Lock()
 	terminal := s.releasing && s.revoked && s.mode == Immediate && !s.releaseDeadline.IsZero()
