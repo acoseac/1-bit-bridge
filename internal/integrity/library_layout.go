@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
@@ -34,6 +35,11 @@ type LibraryLayout struct {
 // tell where that folder is, so it does not delete. A folder joined to
 // another by a bind mount resolves to itself, and is not seen.
 func (l LibraryLayout) Overlap(trees ...string) (reason string) {
+	return l.overlap(trees, os.Stat)
+}
+
+// overlap is Overlap with a stat of the caller's own, which nothing asks yet.
+func (l LibraryLayout) overlap(trees []string, _ func(string) (fs.FileInfo, error)) (reason string) {
 	in := func(p, dir string) bool { return fsutil.IsUnderAny(p, []string{dir}) != "" }
 	for _, root := range l.Roots {
 		for _, tree := range trees {

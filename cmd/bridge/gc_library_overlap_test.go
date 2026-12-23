@@ -35,12 +35,18 @@ func plantLibraryInVariants(t *testing.T, variants string) (library string) {
 	return library
 }
 
-// requireGCRefusedForLibrary fails the test unless a run answered exit code 1
-// and named library on stderr, and dir holds the files it held before, with
-// their bytes.
+// requireGCRefusedForLibrary is requireGCRefused for a run that named library.
 func requireGCRefusedForLibrary(t *testing.T, code int, stderr, library, dir string, before map[string]string) {
 	t.Helper()
-	for _, want := range []string{"GC: refusing to run — ", "library root " + strconv.Quote(library), "no row was removed"} {
+	requireGCRefused(t, code, stderr, dir, before, "library root "+strconv.Quote(library))
+}
+
+// requireGCRefused fails the test unless a run answered exit code 1 and said
+// each of why on stderr, and dir holds the files it held before, with their
+// bytes.
+func requireGCRefused(t *testing.T, code int, stderr, dir string, before map[string]string, why ...string) {
+	t.Helper()
+	for _, want := range append(why, "GC: refusing to run — ", "no row was removed") {
 		if code != 1 || !strings.Contains(stderr, want) {
 			t.Errorf("exit %d, want 1 and %q on stderr:\n%s", code, want, stderr)
 		}
@@ -91,13 +97,72 @@ func TestNoGCRunsWhileALibraryRootIsInTheVariantsDirectory(t *testing.T) {
 	}
 }
 
+// TestAGCReadsTheSettingsAgainBeforeItUnlinks — the running console can add a
+// library folder while the walk goes on, and the settings the command read at
+// its start do not name it. Settings that do not read by the second question
+// may name one too.
+func TestAGCReadsTheSettingsAgainBeforeItUnlinks(t *testing.T) {
+	noYAML := func(path string) error { return os.WriteFile(path, []byte("libraryRoots: [\n"), 0o600) }
+	for _, tc := range []struct {
+		name   string
+		run    func(context.Context, []string, io.Writer, io.Writer) int
+		damage func(path string) error // done to the settings in place of the added folder
+	}{
+		{"upscale", upscaleCmd, nil},
+		{"optimize", optimizeCmd, nil},
+		{"render", renderCmd, nil},
+		{"upscale over settings that are no YAML", upscaleCmd, noYAML},
+		{"upscale over settings that are gone", upscaleCmd, os.Remove},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gcClearDirHooks(t)
+			base, dataDir := t.TempDir(), t.TempDir()
+			variants, cfgPath := filepath.Join(base, "transcoded"), filepath.Join(base, "bridge.yaml")
+			setRoots := func(roots ...string) error {
+				body := fmt.Sprintf("dataDir: %q\nupscale:\n    enabled: true\n    variantsDir: %q\n    tempDir: %q\nlibraryRoots:\n",
+					dataDir, variants, filepath.Join(base, "tmp"))
+				for _, root := range roots {
+					body += fmt.Sprintf("    - %q\n", root)
+				}
+				return os.WriteFile(cfgPath, []byte(body), 0o600)
+			}
+			library, elsewhere := plantLibraryInVariants(t, variants), filepath.Join(base, "Library")
+			if err := setRoots(elsewhere); err != nil {
+				t.Fatal(err)
+			}
+			store := openGCStore(t, manifest.DefaultDBPath(dataDir))
+			gcSeedVariant(t, store, variants, "Artist/Present/01.flac", true)
+			gcSeedVariant(t, store, variants, "Artist/Missing/01.flac", false)
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			why, change := "library root "+strconv.Quote(library), func() error { return setRoots(elsewhere, library) }
+			if tc.damage != nil {
+				why, change = "the settings could not be read again", func() error { return tc.damage(cfgPath) }
+			}
+			gcBeforeForwardSweep = func() {
+				if err := change(); err != nil {
+					t.Error(err)
+				}
+			}
+			before := filesBelow(t, variants)
+
+			var stdout, stderr bytes.Buffer
+			code := tc.run(context.Background(), []string{"--config", cfgPath, "--gc"}, &stdout, &stderr)
+			requireGCRefused(t, code, stderr.String(), variants, before, why, "No rendition file was unlinked")
+			gcRequireKept(t, openGCStore(t, manifest.DefaultDBPath(dataDir)), 2, stderr.String())
+		})
+	}
+}
+
 // TestAGCAsksTheLateOverlapQuestionOfTheTreeItWalked — the unlinks go to the
 // tree the walk visited, so a root in that tree refuses them wherever the
 // variants link leads by then. The link leads to "b" as the run starts and
 // takes its directory's identity, to "a", which holds the library, for the
 // walk alone, and to "b" again before that identity is asked: led from "a" to
 // "b" there and nowhere else, the changed identity would refuse the run
-// first.
+// first. Read again, the settings name no library folder any more, and the
+// one they named at the start refuses the run still.
 func TestAGCAsksTheLateOverlapQuestionOfTheTreeItWalked(t *testing.T) {
 	gcClearDirHooks(t)
 	base := t.TempDir()
@@ -123,7 +188,8 @@ func TestAGCAsksTheLateOverlapQuestionOfTheTreeItWalked(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := runGC(context.Background(), &stdout, &stderr, store, link, t.TempDir(), gcOptions{maxDeletePercent: 20,
-		library: integrity.LibraryLayout{Roots: []string{library}, DataDir: t.TempDir()}})
+		library:    integrity.LibraryLayout{Roots: []string{library}, DataDir: t.TempDir()},
+		libraryNow: func() (integrity.LibraryLayout, error) { return integrity.LibraryLayout{}, nil }})
 	requireGCRefusedForLibrary(t, code, stderr.String(), library, base, before)
 	gcRequireKept(t, store, 1, stderr.String())
 }

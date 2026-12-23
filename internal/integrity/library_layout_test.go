@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -99,6 +100,8 @@ func TestNoOrphanSweepRunsWhileALibraryRootAndTheVariantsDirectoryOverlap(t *tes
 			link: "data/transcoded", target: "Music/made"},
 		{name: "a default folder that links into a root in the data directory", dir: "data/transcoded", library: "data/Music/made/Album",
 			root: "data/Music", link: "data/transcoded", target: "data/Music/made"},
+		{name: "a default folder that links out of a data directory in a root", dir: "Music/bridge/transcoded", library: "Music/made/Album",
+			root: "Music", data: "Music/bridge", link: "Music/bridge/transcoded", target: "Music/made"},
 		{name: "a sibling whose name starts with its name", dir: "transcoded", library: "transcoded-music", root: "transcoded-music", sweeps: true},
 		{name: "a data directory in a root", dir: "Music/bridge/transcoded", library: "Music", root: "Music", data: "Music/bridge", sweeps: true},
 	} {
@@ -128,6 +131,46 @@ func TestNoOrphanSweepRunsWhileALibraryRootAndTheVariantsDirectoryOverlap(t *tes
 			requireLinesSay(t, rec.Failures(), 1, "the refusal", "WARN orphan sidecar sweep: refusing to unlink",
 				"library root "+strconv.Quote(at(tc.root)), "nothing was unlinked")
 			requireLinesSay(t, rec.Lines(msgOrphanTickComplete), 1, "the tick's summary", " refused=true", " unlinked=0")
+		})
+	}
+}
+
+// TestOverlapTakesOneFolderInTwoSpellingsForOne — a disk can take two
+// spellings of a name for one folder (macOS: an accent composed and
+// decomposed), and no text comparison joins them. The case's stat stands in
+// for such a disk; where this one is, Overlap itself is asked as well.
+func TestOverlapTakesOneFolderInTwoSpellingsForOne(t *testing.T) {
+	const a, b = "Caf\u00e9", "Cafe\u0301"
+	stat := func(p string) (fs.FileInfo, error) { return os.Stat(strings.ReplaceAll(p, b, a)) }
+	for _, tc := range []struct {
+		name, root, tree, data string // below the case's folder; the data directory "data" where none is named
+		apart                  bool
+	}{
+		{name: "a root in the tree", root: b + "/Music", tree: a},
+		{name: "a root in the tree that is not there", root: b + "/gone/Music", tree: a},
+		{name: "the tree in a root", root: a, tree: b + "/transcoded"},
+		{name: "a root at the tree", root: a, tree: b},
+		{name: "two folders of one parent", root: a + "/Music", tree: b + "/transcoded", apart: true},
+		{name: "a root that holds the data directory by its other spelling", root: b, tree: a + "/bridge/transcoded", data: a + "/bridge"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			at := func(rel string) string { return filepath.Join(base, filepath.FromSlash(rel)) }
+			for _, rel := range []string{"Music", "transcoded", "bridge/transcoded"} {
+				mkdirAllUnder(t, base, a+"/"+rel)
+			}
+			l := LibraryLayout{Roots: []string{at(tc.root)}, DataDir: at(cmp.Or(tc.data, "data"))}
+			check := func(form, got string) {
+				t.Helper()
+				want := "library root " + strconv.Quote(at(tc.root)) + " and the variants directory overlap"
+				if tc.apart && got != "" || !tc.apart && !strings.Contains(got, want) {
+					t.Errorf("%s says %q; two folders apart: %v", form, got, tc.apart)
+				}
+			}
+			check("overlap", l.overlap([]string{at(tc.tree)}, stat))
+			if _, err := os.Stat(at(b)); err == nil {
+				check("Overlap, on a disk that takes both", l.Overlap(at(tc.tree)))
+			}
 		})
 	}
 }

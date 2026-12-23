@@ -1733,6 +1733,9 @@ type gcOptions struct {
 	// library is where the library lies (gcRefuseLibraryOverlap); no
 	// override goes past it.
 	library integrity.LibraryLayout
+	// libraryNow is where the settings say it lies by now; nothing asks it
+	// yet.
+	libraryNow func() (integrity.LibraryLayout, error)
 }
 
 // runGC performs symmetric garbage collection on the variant store:

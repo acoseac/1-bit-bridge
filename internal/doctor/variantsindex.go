@@ -11,6 +11,12 @@ import (
 
 const checkNameVariantsIndex = "variants-index"
 
+// gcRefusesOverLibrary is for every hint below that recommends `bridge
+// upscale --gc`; none says it yet.
+const gcRefusesOverLibrary = "Whatever its flags, `bridge upscale --gc` refuses while a library folder lies inside the variants " +
+	"directory or around it, because files there may be original recordings, not renditions; a library folder " +
+	"around the bridge's whole data directory is no obstacle."
+
 // VariantsIndex is what Deps.VariantsIndex answers: the two counts that
 // must agree — how many rows `track_variants` holds, and how many sidecar
 // files sit under the directory this bridge serves them from — plus which
