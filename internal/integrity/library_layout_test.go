@@ -196,6 +196,44 @@ func TestOverlapTakesOneFolderInTwoSpellingsForOne(t *testing.T) {
 	}
 }
 
+// TestADataDirectoryInARootIsPassedOverOnlyByItsSpellingOnDisk — the scan
+// meets the data directory by the name the disk lists, and passes over it by
+// its configured one. Where a disk opens both spellings of a name (macOS: an
+// accent composed and decomposed), the two can differ: the scan then indexes
+// that folder, and an original in the variants directory there is no orphan.
+// A spelling that differs in case alone is the scan's to fold, and it does.
+func TestADataDirectoryInARootIsPassedOverOnlyByItsSpellingOnDisk(t *testing.T) {
+	const composed, decomposed = "Caf\u00e9", "Cafe\u0301"
+	for _, tc := range []struct {
+		name, onDisk, data string // both below the root
+		overlaps           bool
+	}{
+		{name: "a folder above it, decomposed on disk", onDisk: decomposed + "/bridge", data: composed + "/bridge", overlaps: true},
+		{name: "a folder above it, composed on disk", onDisk: composed + "/bridge", data: decomposed + "/bridge", overlaps: true},
+		{name: "its own name", onDisk: decomposed, data: composed, overlaps: true},
+		{name: "decomposed in both", onDisk: decomposed + "/bridge", data: decomposed + "/bridge"},
+		{name: "another case", onDisk: "Bridge", data: "bridge"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "Music")
+			mkdirAllUnder(t, root, tc.onDisk+"/transcoded")
+			data := filepath.Join(root, filepath.FromSlash(tc.data))
+			if _, err := os.Stat(data); err != nil {
+				t.Skipf("this disk takes the two spellings for two folders: %v", err)
+			}
+			dataDir, _ := fsutil.IdentifyDataDir(data)
+			if passed := dataDir.Names(root, filepath.Join(root, filepath.FromSlash(tc.onDisk))); passed == tc.overlaps {
+				t.Fatalf("the scan passes over that folder: %v; the case is about the other answer", passed)
+			}
+			got := LibraryLayout{Roots: []string{root}, DataDir: data}.Overlap(filepath.Join(data, "transcoded"))
+			want := "library root " + strconv.Quote(root) + " and the variants directory overlap"
+			if tc.overlaps != strings.Contains(got, want) || !tc.overlaps && got != "" {
+				t.Errorf("Overlap says %q; the scan indexes that folder: %v", got, tc.overlaps)
+			}
+		})
+	}
+}
+
 // TestOverlapCannotTellByAnIdentityItCannotRead — a folder that cannot be
 // looked at may be the other one, and so may one whose identity is not the
 // same as itself, which is how Windows answers for one it cannot read once it
