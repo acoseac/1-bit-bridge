@@ -27,10 +27,11 @@ import (
 
 // plantLibraryInVariants writes, all past the grace, one orphan with a
 // rendition's name into variants, and into the library folder it returns, in
-// variants too, two originals, the second named as a rendition is.
+// variants too, two originals, the second named as a rendition is. No other
+// root of these cases has the folder's name: a bridge takes no two of one name.
 func plantLibraryInVariants(t *testing.T, variants string) (library string) {
 	t.Helper()
-	library = filepath.Join(variants, "Music")
+	library = filepath.Join(variants, "Recordings")
 	writeAgedFile(t, transcode.VariantSidecarPath(variants, "Artist/Gone/01.flac", gcIdentityVariant), time.Hour)
 	writeAgedFile(t, filepath.Join(library, "01.flac"), time.Hour)
 	writeAgedFile(t, filepath.Join(library, "02.flac.optimized-v2-44100-16.flac"), time.Hour)
