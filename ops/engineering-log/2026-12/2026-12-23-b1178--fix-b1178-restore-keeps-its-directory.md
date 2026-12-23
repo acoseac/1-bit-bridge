@@ -60,6 +60,10 @@ directories can be red on Windows alone, as said below.
   be read. Each names it as if `dir` itself had been opened.
 - **A `-journal` under another process's lease refuses the restore.** `fsutil.OpenAsFile` opens such a file
   a second time, plainly, and that open would wait on a named pipe put there in between.
+- **`fsutil.OpenAsFileIn` stands in `rooted.go`, not beside `OpenAsFile`.** The DSD qualification harness
+  opens its evidence with `OpenAsFile`, so a change to `notafile.go` or `notafile_unix.go` asks for a new
+  `qualificationVersion`, and all evidence taken before a new one is stale. The harness does not call the
+  new open: both files stay as they were, and its two flags stand beside `OpenRoot`.
 - **The database's directory and the data directory are compared by `filepath.Dir` on both sides.** A
   share's root, `\\host\share`, which only Windows has, ends in a separator there and not in
   `filepath.Clean`'s answer, so a comparison with that one sends the whole promotion by path. The table of
@@ -115,8 +119,8 @@ changes; every other one is one change:
 
 On go1.27.5, linux/amd64, as an ordinary user: `gofmt -l internal cmd` lists nothing; `go vet ./...` with
 the release tags is clean, and so is the vet of the four packages below for Windows, macOS and 32-bit
-Linux (386 and arm); `make build-all` builds every platform, and `make docs-check` passes. Under `-race`,
-every listed test once, in shards:
+Linux (386 and arm); `make build-all` builds every platform; `make docs-check` passes, and so does
+`scripts/qualification-version`, the version unchanged. Under `-race`, every listed test once, in shards:
 
 | Package | Tests | Subtests |
 |---|---|---|
