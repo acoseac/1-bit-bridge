@@ -5,12 +5,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 	"github.com/acoseac/1-bit-bridge/internal/transcode"
 )
 
@@ -92,12 +97,71 @@ func TestServeReportsTheVariantWatcherRefusalOnTheJobsCard(t *testing.T) {
 	}
 }
 
+// TestServesOrphanSweepCountsAFolderOnlyTheSettingsFileNames — a folder added
+// in the console is served at once and written into the settings file, whose
+// list BRIDGE_LIBRARY_ROOTS replaces at the next start: from then on the file
+// alone names it, and the sweep of a variants directory around it took the
+// originals in it for orphans (backlog B1669).
+func TestServesOrphanSweepCountsAFolderOnlyTheSettingsFileNames(t *testing.T) {
+	library, refusal := sweepOverAFolderInTheFileAlone(t)
+	if want := "library root " + strconv.Quote(library); !strings.Contains(refusal, want) {
+		t.Errorf("the sweep warns %q, without %q", refusal, want)
+	}
+}
+
+// sweepOverAFolderInTheFileAlone boots serve with the orphan sweep on and
+// BRIDGE_LIBRARY_ROOTS naming Music, over a settings file that names Music and
+// a folder in the variants directory, two originals in it, each of changes made
+// before the launch. It requires the boot tick to refuse for the library and to
+// leave every file as it was, and returns the folder and the sweep's warning.
+func sweepOverAFolderInTheFileAlone(t *testing.T, changes ...func(*refusalBoot)) (library, refusal string) {
+	t.Helper()
+	rec := loggingtest.Record(t)
+	var before map[string]string
+	variantsDir := requireServeReportsARefusal(t, "orphanSidecarSweepIntervalSec: 3600",
+		func(dataDir, variantsDir string) {
+			seedVariantCatalog(t, dataDir, variantsDir, 2, 40)
+			library = plantLibraryInVariants(t, variantsDir)
+			before = filesBelow(t, variantsDir)
+		},
+		"orphanSidecarGC", "orphanSidecarGCRefusal", "libraryRoot",
+		append([]func(*refusalBoot){func(b *refusalBoot) {
+			t.Setenv("BRIDGE_LIBRARY_ROOTS", b.fileRoots[0])
+			b.fileRoots = append(b.fileRoots, library)
+		}}, changes...)...)
+
+	// The warning follows the kind the Jobs card shows, so it is waited for.
+	for giveUp := serveGiveUpTime(t); refusal == ""; time.Sleep(10 * time.Millisecond) {
+		for _, line := range rec.Failures() {
+			if strings.Contains(line, "orphan sidecar sweep: refusing to unlink") {
+				refusal = line
+			}
+		}
+		if refusal == "" && !giveUp.IsZero() && time.Now().After(giveUp) {
+			t.Fatalf("the sweep refuses and logged no warning; serve's warnings:\n%s", strings.Join(rec.Failures(), "\n"))
+		}
+	}
+	if after := filesBelow(t, variantsDir); !maps.Equal(after, before) {
+		t.Errorf("a refusing sweep left %q, want %q with their bytes", slices.Sorted(maps.Keys(after)), slices.Sorted(maps.Keys(before)))
+	}
+	return library, refusal
+}
+
+// refusalBoot is the serve requireServeReportsARefusal is about to launch, for
+// a case to change: the library roots its settings file names, which are Music
+// alone to begin with, and serve's options.
+type refusalBoot struct {
+	fileRoots []string
+	opts      serveOpts
+}
+
 // requireServeReportsARefusal boots serve over the catalog seed makes, with
-// the integrity setting integrityYAML, and requires /api/jobs to carry the
-// refusal kind want under kindKey, beside runningKey true, with a start. It
-// returns the variants directory.
+// the integrity setting integrityYAML and each of changes made, in their order,
+// once the catalog is there, and requires /api/jobs to carry the refusal kind
+// want under kindKey, beside runningKey true, with a start. It returns the
+// variants directory.
 func requireServeReportsARefusal(t *testing.T, integrityYAML string, seed func(dataDir, variantsDir string),
-	runningKey, kindKey, want string) string {
+	runningKey, kindKey, want string, changes ...func(*refusalBoot)) string {
 	t.Helper()
 	dir := t.TempDir()
 	lib := filepath.Join(dir, "Music")
@@ -109,17 +173,21 @@ func requireServeReportsARefusal(t *testing.T, integrityYAML string, seed func(d
 
 	admin := holdLoopback(t)
 	cfgPath := filepath.Join(dir, "bridge.yaml")
+	boot := refusalBoot{fileRoots: []string{lib}, opts: serveOpts{
+		configPath: cfgPath, addrOverride: "127.0.0.1:0", adminListener: admin.ln,
+	}}
+	for _, change := range changes {
+		change(&boot)
+	}
 	body := fmt.Sprintf("libraryRoots:\n  - %s\ndataDir: %s\nadminAddress: %s\n"+
 		"upscale:\n    variantsDir: %s\nintegrity:\n    %s\n",
-		lib, dataDir, admin.addr, variantsDir, integrityYAML)
+		strings.Join(boot.fileRoots, "\n  - "), dataDir, admin.addr, variantsDir, integrityYAML)
 	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	served := launchServe(t, func(ctx context.Context, stdout, stderr io.Writer) int {
-		return runServe(ctx, serveOpts{
-			configPath: cfgPath, addrOverride: "127.0.0.1:0", adminListener: admin.ln,
-		}, stdout, stderr)
+		return runServe(ctx, boot.opts, stdout, stderr)
 	})
 	adminAddr := admin.addr
 	waitForAdminReady(t, adminAddr, served.done, served.stderr)
