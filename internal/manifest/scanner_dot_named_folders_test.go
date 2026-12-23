@@ -6,8 +6,8 @@ package manifest
 // The walk skips every dot-named directory: what operating systems, NAS
 // firmware, sync tools and the bridge itself keep in a library has no end of
 // names, and the dot is what they share. So an album such as "...And Justice
-// for All" or an artist such as ".38 Special" was never indexed, with nothing
-// said. fsutil.HiddenDir lets those two shapes of name through and no other;
+// for All" or an artist such as ".38 Special" was passed over, with nothing
+// said, unless a rescan was aimed at the folder itself. fsutil.HiddenDir lets those two shapes of name through and no other;
 // the tests here drive them through a scan, a subtree scan and a link.
 
 import (

@@ -4067,10 +4067,10 @@ func (s *Scanner) routedPathSet(ctx context.Context) map[string]struct{} {
 // content by the clean-empty guard (isLibraryEntry). Every directory its
 // leading dot hides (fsutil.HiddenDir: .Trashes, .Spotlight-V100, .fseventsd,
 // a Samba .recycle, a ZFS .zfs, the bridge's own upload staging and trash, but
-// neither "...And Justice for All" nor ".38 Special", which no scan indexed
-// until 2026-12-22, backlog B1369), and the directories an operating
-// system or NAS firmware puts in a volume or share: Windows' recycle bin
-// (`$RECYCLE.BIN`, `$Recycle.Bin` on a system drive) and System Volume
+// neither "...And Justice for All" nor ".38 Special", which a walk passed
+// over below its start until 2026-12-22, backlog B1369), and the directories
+// an operating system or NAS firmware puts in a volume or share: Windows'
+// recycle bin (`$RECYCLE.BIN`, `$Recycle.Bin` on a system drive) and System Volume
 // Information, ext4's lost+found, Synology's @eaDir (thumbnails and metadata
 // beside every media folder, holding one directory per file, named like the
 // file), #recycle and #snapshot, QNAP's @Recycle and @Recently-Snapshot, and

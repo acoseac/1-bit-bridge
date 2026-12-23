@@ -751,9 +751,10 @@
   **A dot still hides a folder, but for two shapes of name, an album's or
   an artist's: three or more dots and then something else, or one dot and
   then an ASCII digit (`fsutil.HiddenDir`)** (2026-12-22, backlog B1369).
-  Every dot-named folder below a root was passed over from the first
-  scanner on, so the tracks in `...And Justice for All` or `.38 Special`
-  were missing from the manifest with nothing said. The dot stays the rule
+  A walk passed over every dot-named folder it met below its start from
+  the first scanner on, so the tracks in `...And Justice for All` or
+  `.38 Special` were missing from the manifest with nothing said, unless a
+  rescan was aimed at the folder itself. The dot stays the rule
   for every other name, and no list of names replaces it, because what
   systems, NAS firmware and sync tools call their own folders has no end:
   `.Trashes`, `.recycle`, `.dropbox.cache`, the `..data` a Kubernetes

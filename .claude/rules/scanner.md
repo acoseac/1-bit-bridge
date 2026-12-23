@@ -40,6 +40,7 @@ paths:
   - "internal/manifest/store.go"
   - "internal/manifest/testdata/**"
   - "internal/fsutil/walkroot*.go"
+  - "internal/fsutil/hiddendir*.go"
   - "internal/fsutil/notafile*.go"
   - "internal/fsutil/resolve*.go"
   - "internal/fsutil/opendir*.go"

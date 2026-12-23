@@ -1,7 +1,8 @@
 ## 2026-12-22 — B1369: album folders whose names start with dots are indexed, listed and trashed
 
-Every folder below a root whose name starts with a dot was passed over, from the first scanner on. So
-the tracks in `...And Justice for All` or `.38 Special` were in no manifest, with nothing said;
+A walk passed over every folder below its start whose name starts with a dot, from the first scanner
+on. So the tracks in `...And Justice for All` or `.38 Special` were in no manifest, with nothing said,
+unless a rescan was aimed at the folder itself;
 `/v1/list` left the folder out, and the trash refused its paths. `fsutil.HiddenDir` now lets two shapes
 of folder name through: three or more dots and then something else, and one dot and then an ASCII
 digit. Rejected: a list of known names in place of the dot, since what systems, NAS firmware and sync
