@@ -2113,6 +2113,26 @@
   refused by the API's spending cap; the rule is the narrow one, decided
   here.
 
+- **…and no clean-up of the renditions runs while a library root and the
+  variants directory overlap** (2026-12-23, backlog B1658). The config
+  refuses a variants directory set inside a root; it accepts the reverse,
+  and a default one that is a link into a root. An original there has no row,
+  so the background sweep unlinked it, and `--gc` did where its name has a
+  rendition's shape. `LibraryLayout.Overlap` compares each root with the tree,
+  links resolved on both sides. A path that does not resolve refuses, unless
+  it is absent: nobody can say where it lies. One layout is no overlap: the
+  tree in a data directory that lies in the root, which the scan passes over.
+  A root inside the data directory is served, and has no exception. Both
+  sweeps ask before they list or remove anything, `--gc` before its scratch
+  purge too, and again right before their unlinks, since the settings or a
+  link can change during a long walk; the second question is asked of
+  `SidecarInventory.WalkedRoot` too, where the unlinks go. The background
+  sweep ends a streak of refusals only past it, or with no row and nothing to
+  unlink. **Residuals**: the whole tree is refused, renditions included; a
+  bind mount is not seen; a change made while a chunk is unlinked counts from
+  the next tick. The variant watcher removes rows, never files, and does not
+  ask.
+
 - **…and a CLI forward sweep removes a file only once it is older than
   the grace, asked again just before its unlink: `--gc` is safe beside a
   running bridge** (2026-10-02, backlog B205). `upscale --gc` (optimize,
