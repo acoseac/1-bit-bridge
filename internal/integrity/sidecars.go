@@ -183,7 +183,9 @@ const orphanRefusalExamples = 3
 // this sweep weighs every `.flac`, so it unlinked originals wherever the
 // checks above let them by: fewer than ten, or no more than the catalog has
 // rows. A tick asks where the library lies (LibraryLayout.Overlap) before it
-// lists the catalog, and again right before its unlinks.
+// lists the catalog, and again right before its unlinks. A settings file that
+// cannot be read then is refused alike: it can name a root nothing else does
+// (SetLibraryLayout, backlog B1669).
 //
 // **No override.** A background sweeper has nobody in the loop to express
 // intent — the reason `--allow-empty`, `--allow-mass-orphans` and
@@ -193,10 +195,11 @@ const orphanRefusalExamples = 3
 // an identical line every tick makes every other line unfindable), one
 // Info line when a tick proceeds again, and a "refusing" badge on the Jobs
 // card for as long as the streak lasts. `bridge upscale --gc` with those
-// flags is the way past it, but for the overlap, which it refuses too. The
-// threshold is `cfg.Integrity.VariantSweepMaxDeletePercent`, the reverse
-// sweep's knob with the same meaning at this end (100 disables both guards,
-// and the partial-walk refusal with them).
+// flags is the way past it, but for the overlap and settings that cannot be
+// read, which it refuses too. The threshold is
+// `cfg.Integrity.VariantSweepMaxDeletePercent`, the reverse sweep's knob
+// with the same meaning at this end (100 disables both guards, and the
+// partial-walk refusal with them).
 //
 // **What the refusal does NOT cover.** MassOrphanRefusal refuses only when
 // its floor of ten, `orphans > rows` AND the ratio all hold, so a stranded
@@ -233,8 +236,8 @@ type OrphanSidecarSweeper struct {
 	// (cfg.Integrity.VariantSweepMaxDeletePercent); see MassOrphanRefusal.
 	maxOrphanPercent int
 	// libraryLayout answers where the library lies, live, as outputDir
-	// answers for the tree; see SetLibraryLayout.
-	libraryLayout func() LibraryLayout
+	// answers for the tree, or why that cannot be told; see SetLibraryLayout.
+	libraryLayout func() (LibraryLayout, error)
 
 	// latch is the refusal's log latch (refusalLatch, shared with
 	// VariantWatcher), the only state that crosses ticks. Its kind is the
@@ -359,7 +362,7 @@ func NewOrphanSidecarSweeper(lister SidecarLister, outputDir func() string, inte
 		outputDir:        outputDir,
 		interval:         interval,
 		maxOrphanPercent: maxOrphanPercent,
-		libraryLayout:    func() LibraryLayout { return LibraryLayout{} },
+		libraryLayout:    func() (LibraryLayout, error) { return LibraryLayout{}, nil },
 	}
 }
 
@@ -371,11 +374,15 @@ func (s *OrphanSidecarSweeper) SetOnTickComplete(fn func(unlinked int)) {
 }
 
 // SetLibraryLayout gives the sweep where the library lies, which decides
-// whether a tick may run at all (refusesForLibrary). fn is asked up to twice a
-// tick and its answer never kept, like outputDir's: the roots are a hot
-// setting. Call it before Start. A sweep given none has an empty layout, which
-// overlaps nothing.
-func (s *OrphanSidecarSweeper) SetLibraryLayout(fn func() LibraryLayout) {
+// whether a tick may run at all (refusesForLibrary). fn answers every library
+// root there is to protect, the ones in effect and the ones the settings file
+// names itself, or an error where that file cannot be read, over which the tick
+// refuses: a root only the file names would go unseen (backlog B1669). It is
+// asked up to twice a tick and its answer never kept, like outputDir's: the
+// roots are a hot setting, and the file can change under a running bridge. Call
+// it before Start. A sweep given none has an empty layout, which overlaps
+// nothing.
+func (s *OrphanSidecarSweeper) SetLibraryLayout(fn func() (LibraryLayout, error)) {
 	s.libraryLayout = fn
 }
 
@@ -466,8 +473,10 @@ func (s *OrphanSidecarSweeper) run(ctx context.Context, done chan struct{}) {
 //
 //  1. Resolve the tree and refuse an empty answer, before anything could
 //     resolve "" to the working directory. Then refuse a tree that a library
-//     root overlaps (refusesForLibrary), before the listing and the walk,
-//     which can take minutes where that question takes a few lookups a root.
+//     root overlaps, or whose library roots cannot be told
+//     (refusesForLibrary), before the listing and the walk, which can take
+//     minutes where that question takes one read of the settings file and a
+//     few lookups a root.
 //  2. List the catalog (AllVariants) BEFORE the walk — snapshot-then-walk,
 //     see the type's docblock.
 //  3. Take the whole tree's inventory, with no MaxEntries: a sweep that
@@ -836,10 +845,16 @@ type orphanTally struct {
 }
 
 // refusesForLibrary reports whether the tick t describes must stop because a
-// library root and one of trees overlap (LibraryLayout.Overlap), and says it
-// as every refusal is said: through the latch, and on t's summary line.
+// library root and one of trees overlap (LibraryLayout.Overlap), or because the
+// settings file, which can name a root nothing else does, cannot be read
+// (SetLibraryLayout). It says either as every refusal is said: through the
+// latch, and on t's summary line.
 func (s *OrphanSidecarSweeper) refusesForLibrary(tickStart time.Time, t orphanTick, trees ...string) bool {
-	reason := s.libraryLayout().Overlap(trees...)
+	layout, err := s.libraryLayout()
+	reason := layout.Overlap(trees...)
+	if err != nil {
+		reason = fmt.Sprintf("the settings file could not be read (%v), so a library folder that only it names would go unseen: make it readable", err)
+	}
 	if reason == "" {
 		return false
 	}
@@ -934,7 +949,8 @@ const (
 	OrphanRefusalEmptyCatalog OrphanRefusalKind = "emptyCatalog"
 	// OrphanRefusalLibraryRoot: a library root and the variants directory
 	// overlap, or the bridge cannot tell whether they do, so an original
-	// recording could read as an orphan (LibraryLayout.Overlap).
+	// recording could read as an orphan (LibraryLayout.Overlap, or a settings
+	// file that cannot be read: refusesForLibrary).
 	OrphanRefusalLibraryRoot OrphanRefusalKind = "libraryRoot"
 )
 
@@ -1020,7 +1036,8 @@ const orphanEmptyCatalogHint = "nothing was unlinked. With no row naming a sidec
 
 // orphanLibraryRootHint is the advice of a refusal for a library root that
 // overlaps the variants directory, beside the reason's own, which names the
-// root and says what to move or set.
+// root and says what to move or set, or says to make the settings file
+// readable.
 const orphanLibraryRootHint = "nothing was unlinked. A recording that lies in both has no variant row and would read as an orphan. " +
 	"This sweep has no override; it logs this when it starts refusing and once a day while it keeps refusing."
 
@@ -1044,9 +1061,9 @@ type orphanTick struct {
 	walked bool
 	inv    SidecarInventory
 	// refused is true when the tick unlinked nothing on purpose: a library
-	// root overlaps the tree, the catalog named no sidecar, the mass-orphan
-	// check refused, the walk could not read part of the tree, or the
-	// inventory's lists did not pair up.
+	// root overlaps the tree or the settings file could not be read, the
+	// catalog named no sidecar, the mass-orphan check refused, the walk could
+	// not read part of the tree, or the inventory's lists did not pair up.
 	refused bool
 	tally   orphanTally
 	// cutShort is true when a stop or a failure ended the walk or the

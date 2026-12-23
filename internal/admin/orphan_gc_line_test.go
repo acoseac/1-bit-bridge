@@ -36,12 +36,27 @@ func TestEveryOrphanRefusalKindIsWorded(t *testing.T) {
 // folder that does not resolve (integrity.LibraryLayout.Overlap), so the words
 // of that kind say what to do about the second one too.
 func TestTheLibraryRefusalIsWordedForAFolderThatCannotBeReached(t *testing.T) {
+	requireLibraryRefusalSays(t, "make it reachable, or take it out of the settings")
+}
+
+// TestTheLibraryRefusalIsWordedForASettingsFileThatCannotBeRead — the sweep
+// gives the same kind while the settings file cannot be read, since that file
+// can name a library folder nothing else does (backlog B1669), and no advice
+// about a folder repairs it.
+func TestTheLibraryRefusalIsWordedForASettingsFileThatCannotBeRead(t *testing.T) {
+	requireLibraryRefusalSays(t, "the settings file, too, has to be readable")
+}
+
+// requireLibraryRefusalSays runs the shipped words of the library kind under
+// node and fails the test unless want is in them.
+func requireLibraryRefusalSays(t *testing.T, want string) {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node not installed; this test executes the shipped console source")
 	}
 	line := describeRefusals(t, node, "describeOrphanGCRefusal", []string{string(integrity.OrphanRefusalLibraryRoot)})[0]
-	if want := "make it reachable, or take it out of the settings"; !strings.Contains(line, want) {
+	if !strings.Contains(line, want) {
 		t.Errorf("the Jobs card says %q, without %q", line, want)
 	}
 }

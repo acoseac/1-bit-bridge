@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -12,9 +13,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 	"github.com/acoseac/1-bit-bridge/internal/transcode"
 )
@@ -106,6 +109,46 @@ func TestServesOrphanSweepCountsAFolderOnlyTheSettingsFileNames(t *testing.T) {
 	library, refusal := sweepOverAFolderInTheFileAlone(t)
 	if want := "library root " + strconv.Quote(library); !strings.Contains(refusal, want) {
 		t.Errorf("the sweep warns %q, without %q", refusal, want)
+	}
+}
+
+// TestServesOrphanSweepCountsThatFolderWhereItsBootResolvedNoFile — a serve
+// that could resolve its settings' name to a file at none of its boot reads
+// read them by that name, so the file it opens can name a folder too, and the
+// sweep reads it by name as well.
+func TestServesOrphanSweepCountsThatFolderWhereItsBootResolvedNoFile(t *testing.T) {
+	var asked atomic.Bool
+	t.Cleanup(config.SetBootResolveForTest(func(string) (string, error) {
+		asked.Store(true)
+		return "", errors.New("the config's name cannot be resolved (for the test)")
+	})) // put back once serve has ended: its launch is after this
+	library, refusal := sweepOverAFolderInTheFileAlone(t)
+	if !asked.Load() {
+		t.Error("serve resolved its settings' name some other way, so this shows nothing")
+	}
+	if want := "library root " + strconv.Quote(library); !strings.Contains(refusal, want) {
+		t.Errorf("the sweep warns %q, without %q", refusal, want)
+	}
+}
+
+// TestServesOrphanSweepRefusesOverSettingsThatDoNotDecode — a settings file
+// left unfinished or emptied while serve runs names no folder any more, and the
+// folder that it alone named is not in the settings serve holds either. The
+// sweep refuses, and says that the file is why.
+func TestServesOrphanSweepRefusesOverSettingsThatDoNotDecode(t *testing.T) {
+	for name, text := range map[string]string{"no YAML": "libraryRoots: [\n", "an empty file": ""} {
+		t.Run(name, func(t *testing.T) {
+			_, refusal := sweepOverAFolderInTheFileAlone(t, func(b *refusalBoot) {
+				b.opts.afterConfigRead = func() {
+					if err := os.WriteFile(b.opts.configPath, []byte(text), 0o600); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+			if want := "the settings file could not be read"; !strings.Contains(refusal, want) {
+				t.Errorf("the sweep warns %q, without %q", refusal, want)
+			}
+		})
 	}
 }
 

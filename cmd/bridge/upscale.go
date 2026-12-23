@@ -90,19 +90,25 @@ func libraryLayoutOf(cfg *config.Config) integrity.LibraryLayout {
 	return integrity.LibraryLayout{Roots: cfg.LibraryRoots, DataDir: cfg.DataDir}
 }
 
-// libraryLayoutIn is libraryLayoutOf for what loadCLIConfigFile answers: cfg,
-// loaded from the settings file at path, which held raw, or the err it met.
-// Beside the roots in effect it holds the ones that file names itself, each
-// made absolute as the loader makes it. BRIDGE_LIBRARY_ROOTS replaces the
-// file's list each time the settings load, and a folder the running console
-// adds is served at once and written into the file: with the variable set, the
-// file alone names it.
+// libraryLayoutIn is libraryLayoutOf with, beside the roots cfg has in effect,
+// the ones the settings file at path names itself, each made absolute as the
+// loader makes it. BRIDGE_LIBRARY_ROOTS replaces the file's list each time the
+// settings load, and a folder the running console adds is served at once and
+// written into the file: with the variable set, the file alone names it.
+//
+// raw is what that file held and err what reading it met. The commands pass
+// what loadCLIConfigFile answers, cfg loaded from raw. Serve's orphan sweep
+// passes its live settings and the file as it is by then, which nothing has
+// loaded: only its list of folders is asked for, so it is decoded and not
+// validated. An empty file, or one of comments alone, is an error, as it is to
+// the loader, which stops a command before it comes here; for the sweep it
+// would hide every root that only the file named (backlog B1669).
 func libraryLayoutIn(cfg *config.Config, path string, raw []byte, err error) (integrity.LibraryLayout, error) {
 	if err != nil {
 		return integrity.LibraryLayout{}, err
 	}
 	layout, file := libraryLayoutOf(cfg), config.Config{}
-	if err := config.DecodeFile(raw, &file); err != nil && !errors.Is(err, io.EOF) { // io.EOF: an empty file
+	if err := config.DecodeFile(raw, &file); err != nil {
 		return integrity.LibraryLayout{}, config.ValueFreeYAMLError(err)
 	}
 	abs, err := filepath.Abs(path)

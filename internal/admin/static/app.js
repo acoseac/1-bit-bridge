@@ -7057,7 +7057,8 @@ function describeOrphanGCRefusal(kind) {
     case "libraryRoot":
       return "A library folder and the variants directory overlap, or the bridge cannot tell, so a recording of yours " +
         "could read as an orphan: nothing is unlinked until you move that folder out or choose another variants directory. " +
-        "If a folder cannot be reached, make it reachable, or take it out of the settings.";
+        "If a folder cannot be reached, make it reachable, or take it out of the settings; " +
+        "the settings file, too, has to be readable.";
     default:
       return `Nothing is unlinked (${kind}).`;
   }

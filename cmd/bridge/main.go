@@ -6193,8 +6193,11 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		// --allow-partial-walk — then unlinks a chunk of orphans, trying
 		// past any it cannot remove. Like `--gc`, it never runs while a
 		// library root and the variants directory overlap
-		// (integrity.LibraryLayout, given live below: the roots are a hot
-		// setting). Its refusal reaches the Jobs card
+		// (integrity.LibraryLayout, made anew below at each question: the
+		// roots in effect, a hot setting, and the ones the settings file
+		// names itself, since BRIDGE_LIBRARY_ROOTS hides a folder the
+		// console added there from the next start on), nor while that file
+		// cannot be read. Its refusal reaches the Jobs card
 		// through orphanSweepStatus. Opt-in via `cfg.Integrity.OrphanSidecarSweepIntervalSec`;
 		// default zero (disabled), skipped silently when ≤ 0. The rules
 		// are in CLAUDE.md under "Job pools" (the forward sweep's
@@ -6212,9 +6215,9 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 				gcInterval,
 				cfg.VariantSweepMaxDeletePercent(),
 			)
-			orphanSweeper.SetLibraryLayout(func() integrity.LibraryLayout {
-				live := liveCfg()
-				return integrity.LibraryLayout{Roots: live.LibraryRoots, DataDir: live.DataDir}
+			orphanSweeper.SetLibraryLayout(func() (integrity.LibraryLayout, error) {
+				raw, err := config.ReadConfigBytes(*configPath)
+				return libraryLayoutIn(liveCfg(), *configPath, raw, err)
 			})
 			stopOrphanSweeper := orphanSweeper.Start(scanCtx)
 			defer stopOrphanSweeper()

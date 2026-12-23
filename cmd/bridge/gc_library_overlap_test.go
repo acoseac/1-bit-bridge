@@ -3,12 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"go/types"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -169,10 +170,13 @@ func TestAGCReadsTheSettingsAgainBeforeItUnlinks(t *testing.T) {
 	}
 }
 
-// TestTheLibraryLayoutHoldsTheRootsTheFileNames — both of `--gc`'s readings
-// hold the roots in effect and the ones the settings file names itself, which
-// BRIDGE_LIBRARY_ROOTS keeps out of the loaded settings: each made absolute as
-// the loader makes it, from the file's folder, however the file is named.
+// TestTheLibraryLayoutHoldsTheRootsTheFileNames — each of `--gc`'s and the
+// background sweep's readings holds the roots in effect and the ones the
+// settings file names itself, which BRIDGE_LIBRARY_ROOTS keeps out of the
+// loaded settings: each made absolute as the loader makes it, from the file's
+// folder, however the file is named. A file the loader refuses for a setting's
+// value names its roots all the same. One that did not read, does not decode or
+// holds nothing is an error, which quotes no value of it.
 func TestTheLibraryLayoutHoldsTheRootsTheFileNames(t *testing.T) {
 	folder, err := filepath.Abs("conf") // nothing is read from it
 	if err != nil {
@@ -181,24 +185,42 @@ func TestTheLibraryLayoutHoldsTheRootsTheFileNames(t *testing.T) {
 	base := t.TempDir()
 	music, more := filepath.Join(base, "Music"), filepath.Join(base, "More")
 	naming := func(root string) string { return fmt.Sprintf("libraryRoots:\n    - %q\n", root) }
+
+	const secret = "made-up-secret"
+	invalid := naming(more) + "integrity:\n    variantSweepMaxDeletePercent: 500\n"
+	if _, err := config.LoadBytes(filepath.Join(base, "bridge.yaml"), []byte(invalid)); err == nil {
+		t.Fatalf("the loader takes %q, so its row shows nothing", invalid)
+	}
+	quoted := "tailscale:\n    authKey: *" + secret + "\n" // unquoted, a leading * names an anchor
+	if err := config.DecodeFile([]byte(quoted), &config.Config{}); err == nil || !strings.Contains(err.Error(), secret) {
+		t.Fatalf("the decoder says %v and quotes no value of %q, so its row shows nothing", err, quoted)
+	}
 	for _, tc := range []struct {
 		name   string
 		effect []string // the roots in effect
 		file   string   // the settings file's text
+		read   error    // what reading it met
 		want   []string // roots the answer must hold; nil where it must be an error
 	}{
-		{"the roots in effect, the file naming another", []string{music}, naming(more), []string{music}},
-		{"the file's own", nil, naming(more), []string{more}},
-		{"both", []string{music}, naming(more), []string{music, more}},
-		{"a root relative to the file's folder", nil, naming("Music"), []string{filepath.Join(folder, "Music")}},
-		{"an empty file", []string{music}, "", []string{music}},
-		{"a file that does not decode", []string{music}, "libraryRoots: [\n", nil},
+		{"the roots in effect, the file naming another", []string{music}, naming(more), nil, []string{music}},
+		{"the file's own", nil, naming(more), nil, []string{more}},
+		{"both", []string{music}, naming(more), nil, []string{music, more}},
+		{"a root relative to the file's folder", nil, naming("Music"), nil, []string{filepath.Join(folder, "Music")}},
+		{"a file the loader refuses for a value", []string{music}, invalid, nil, []string{music, more}},
+		{"an empty file", []string{music}, "", nil, nil},
+		{"a file of comments alone", []string{music}, "# libraryRoots:\n#     - /Music\n", nil, nil},
+		{"a file that does not decode", []string{music}, "libraryRoots: [\n", nil, nil},
+		{"a file that does not decode at a secret", []string{music}, quoted, nil, nil},
+		{"a file that did not read", []string{music}, naming(more), fs.ErrPermission, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &config.Config{LibraryRoots: tc.effect, DataDir: filepath.Join(base, "data")}
-			got, err := libraryLayoutIn(cfg, filepath.Join("conf", "bridge.yaml"), []byte(tc.file), nil)
-			if (err != nil) != (tc.want == nil) {
-				t.Fatalf("the answer is %+v, %v; want an error: %v", got, err, tc.want == nil)
+			got, err := libraryLayoutIn(cfg, filepath.Join("conf", "bridge.yaml"), []byte(tc.file), tc.read)
+			if (err != nil) != (tc.want == nil) || !errors.Is(err, tc.read) && tc.read != nil {
+				t.Fatalf("the answer is %+v, %v; want an error: %v (%v)", got, err, tc.want == nil, tc.read)
+			}
+			if err != nil && strings.Contains(err.Error(), secret) {
+				t.Errorf("the error quotes the file's value: %v", err)
 			}
 			if err == nil && got.DataDir != cfg.DataDir {
 				t.Errorf("the data directory is %q, want %q", got.DataDir, cfg.DataDir)
@@ -252,10 +274,14 @@ func TestAGCAsksTheLateOverlapQuestionOfTheTreeItWalked(t *testing.T) {
 }
 
 // TestServesOrphanSweepIsGivenTheLibraryLayout reads main.go: runServe gives
-// the orphan sweep it starts the live config's roots and data directory,
-// before the start. A sweep with no layout asks nothing and refuses nothing.
+// the orphan sweep it starts, before the start, a layout made anew at each
+// question, of the live config and of the settings file as it reads by then,
+// the error of that read included. A sweep with no layout asks nothing and
+// refuses nothing, and one of the live config alone misses a folder that only
+// the file names (backlog B1669).
 func TestServesOrphanSweepIsGivenTheLibraryLayout(t *testing.T) {
-	f, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "main.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,8 +289,8 @@ func TestServesOrphanSweepIsGivenTheLibraryLayout(t *testing.T) {
 	if serve == nil {
 		t.Fatal("main.go has no runServe")
 	}
-	var calls []string // the sweep's methods, in the order runServe calls them
-	layout := map[string]string{}
+	var calls []string  // the sweep's methods, in the order runServe calls them
+	var layout []string // the statements of the function given for the layout
 	ast.Inspect(serve.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
@@ -272,22 +298,23 @@ func TestServesOrphanSweepIsGivenTheLibraryLayout(t *testing.T) {
 		}
 		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && isIdent(sel.X, "orphanSweeper") {
 			calls = append(calls, sel.Sel.Name)
-			ast.Inspect(call, func(n ast.Node) bool {
-				switch x := n.(type) {
-				case *ast.AssignStmt:
-					layout[types.ExprString(x.Lhs[0])] = types.ExprString(x.Rhs[0])
-				case *ast.KeyValueExpr:
-					layout[types.ExprString(x.Key)] = types.ExprString(x.Value)
+			for _, arg := range call.Args {
+				if fn, ok := arg.(*ast.FuncLit); ok {
+					for _, stmt := range fn.Body.List {
+						layout = append(layout, sourceOf(t, fset, stmt))
+					}
 				}
-				return true
-			})
+			}
 		}
 		return true
 	})
 	if want := []string{"SetLibraryLayout", "Start"}; !slices.Equal(calls, want) {
 		t.Errorf("runServe calls %v on its orphan sweep, want %v", calls, want)
 	}
-	if want := map[string]string{"live": "liveCfg()", "Roots": "live.LibraryRoots", "DataDir": "live.DataDir"}; !maps.Equal(layout, want) {
-		t.Errorf("the layout it gives is made of %v, want %v", layout, want)
+	if want := []string{
+		"raw, err := config.ReadConfigBytes(*configPath)",
+		"return libraryLayoutIn(liveCfg(), *configPath, raw, err)",
+	}; !slices.Equal(layout, want) {
+		t.Errorf("the layout it gives is made by %q, want %q", layout, want)
 	}
 }
