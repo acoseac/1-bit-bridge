@@ -40,7 +40,9 @@ func planScanDirs(dirs []string, cap int) (scan []string, fullScan bool) {
 	}
 	seen := make(map[string]struct{}, len(dirs))
 	for _, d := range dirs {
-		d = strings.TrimPrefix(path.Clean(strings.TrimSpace(d)), "/")
+		// The name as the disk has it, never trimmed: a folder may end in a
+		// no-break space, and without it the name can be its neighbour's.
+		d = strings.TrimPrefix(path.Clean(d), "/")
 		if d == "" || d == "." {
 			// A file committed at the root level: its subtree IS the root,
 			// so there is nothing to narrow.

@@ -392,3 +392,63 @@
 - **…and so does every other console error body that carried a filesystem error: what failed and what to do, in words that name no path, with the error logged whole at Error** (2026-10-31, B604's second round: a review of the integrated branch, and a sweep of the console's 500s beside its findings). `GET` and `POST /api/backups` (`backupsListRefusal`, `snapshotRefusal`: a permission; a file held busy past the read's retries, asked first, since on Windows its last error is an access denial; a stop; or the log, which keeps a player-identity refusal's advice), `GET /api/cert` (the 404 keeps `bridge cert rotate` and the pairing warning without the path; the 500 is a permission or the log), `POST` and `DELETE /api/roots` (`rootStatRefusal`: no folder there, a permission on the way to it, or the stat's own answer through `fsutil.ErrorWithoutPath`; a file; a relative path the working directory cannot resolve; the two basename refusals name the folders by their names, which the app keys tracks by), the four token writes (`writeTokenStoreFault`: what did not happen, a token not revoked or rotated still working, then a permission or the log) and the compaction's 500. Every one wrote the error's text or the path, and a relative root named the bridge's working directory. A path the console shows in a SUCCESS body stays (the roots); the backups' bodies have named none since B653 (the next bullet), whose create logs the prune's warning (`TestPruneWarningTextSurfacesBothErrors` pins its text). Status and error codes are unchanged. **Don't write a filesystem error's text, or a path a request carried or resolved, into a console error body; add a class with its remedy.** `TestABackupThatFailsAnswersWithoutAPath`, `TestTheCertificateTileAnswersWithoutAPath`, `TestARootTheConsoleRefusesIsRefusedInWords`, `TestATokenWriteThatFailsAnswersWithoutAPath`, `TestACompactionThatFailsAnswersWithoutAPath` and `TestTheConsoleSaysWhatFailedByItsClass` pin it.
 
 - **The Player page's three writes hold the console's lock (`Server.mu`) from their read of the player configuration (`before`) to their answer, and it is not redundant with the holder's** (B601 round 3; a review on #1371 read it as redundant; the OpenHome switch since B612). Each write compares `before` with the clone its `CfgHolder.UpdateChecked` changes (`playerInterruption`: `Withholds(before, next)`) and with its answer's `after` (`writePlayerChange`), and the holder's lock begins only at the update. The three writes are the only writers of `output.player` in the process and each takes it (`lockPlayerWrite`), so `before` is the player configuration the update changes; writers that take no console lock (the variants folder's, the UPnP servers') may still change other fields before the clone. Without it, a DAC choice saved between another write's Load and its clone lifts a withholding `before` still shows, and the play that starts on it is stopped unasked and answered as not interrupted. The OpenHome switch compares nothing for an interruption, and takes the lock for its unchanged answer, which reads `before`: without the lock, a value another write saves beside it can be answered unchanged with nothing saved. **Don't take the lock out of any of the three, or load `before` or the answer's `after` outside it.** `TestTheOpenHomeSwitchWaitsItsTurnBehindAnotherPlayerWrite` holds a DAC choice or the player switch inside its turn and requires the OpenHome switch to wait for the console's lock before it reads `before` (red at once with its lock taken out); `TestAWriteBehindADACChoiceAsksBeforeStoppingThePlayItLetStart` parks a choice of the boot DAC inside its turn and lets it go only once the second write (the switch turning the player off, or a third DAC) waits for the console's lock (`testPlayerWriteWaits`, a per-Server hook told when a write finds the lock held, a wait no fake can see) or, with a lock taken out, has read `before`; each lock taken out alone turns it red.
+
+- **An upload session is aged from its last accepted chunk** (2026-10-09,
+  backlog B213). `fileState.UpdatedAt` is stamped on the `.meta` the chunk
+  already rewrites; the manifest stays immutable. The idle window is
+  `SessionTTL` (default 24h). An absolute cap of seven days, or the
+  configured TTL when that is longer, still sweeps a session that keeps
+  receiving bytes: uncommitted staged bytes do not outlive the library trash
+  window, and a longer idle window the operator set is honoured. A meta
+  written before the field existed falls back to that meta file's mtime, then
+  to `CreatedAt`. An orphan whose manifest does not parse stays on the
+  directory mtime. Trash stays on the stamp directory name. The recorded
+  field outranks a touched or back-dated meta mtime, and an idempotent
+  resend of a finished file does not move the activity. An empty write to
+  a file that is still short does not refresh it either: `io.Copy` of an
+  empty reader returns 0 and no error, and that chunk leaves `.meta`
+  alone after the digest check and the sync. A zero-length file's first
+  empty chunk records the empty digest, which is what completes it.
+  (`TestSweepKeepsASessionThatKeepsReceivingChunks`,
+  `TestSweepRemovesASessionIdlePastTheTTL`,
+  `TestSweepRemovesASessionPastTheAgeCapWhileItIsStillActive`,
+  `TestSweepCapFollowsALongerIdleTTL`,
+  `TestSweepReadsMetaMtimeWhenNoActivityWasRecorded`,
+  `TestSweepTrustsRecordedActivityOverTheMetaMtime`,
+  `TestSweepDoesNotRefreshActivityOnAnIdempotentResend`,
+  `TestSweepRemovesASessionThatReceivedOnlyEmptyChunks`,
+  `TestAZeroLengthFileCompletesOnItsFirstEmptyChunk`.)
+
+- **An upload may name a dot-named folder where a scan walks it ("...And
+  Justice for All", ".38 Special") and no other: each folder of its path is
+  asked `fsutil.HiddenDir`, and the file its leading dot alone, since a scan
+  takes no dot-named file** (2026-12-23, backlog B1651). `validateSegment`
+  (`internal/upload/paths.go`) refused a leading dot on every segment, since a
+  leading dot is how staging and trash hide from a scan. Since B1369 a scan
+  walks two shapes of dot-named folder (three or more dots and then something
+  else; one dot and then an ASCII digit), so such an album was indexed, played
+  and trashed, and could not be uploaded. `ValidateRelPath` now gives each
+  segment its role from its place in the path alone: every segment but the
+  last is a folder. An extension says nothing (".38.flac" can be a folder),
+  and what is on disk, or what an earlier request declared, can change before
+  the commit asks again. A folder is asked the scan's own predicate, so the
+  two cannot drift apart: `.bridge-upload` and `.bridge-trash` in any letter
+  case, `.hidden`, `..data` and dots alone are refused as before, in the same
+  words. The file is asked for its leading dot alone, as the trash asks it
+  (`hiddenTrashPath`): one uploaded as ".38.flac" would lie in the library and
+  never be a track, and "._01.flac" is no audio. The other checks and their
+  order are unchanged, so the folders ".5." and "...Album " are refused by the
+  trailing rule. The commit asks twice more, `commitTargets` before the root
+  guard and `commitOne` before each rename, and `commitOne`'s answer alone
+  stops a stored path changed on disk to `.bridge-trash/…`. `IsUnderStaging`,
+  which the fuzz target asks and no production code does, judges a path the
+  same way. A data directory named like an album ("...state") passes by its
+  name and is refused for what it is (`fsutil.ErrInDataDir`). Still hidden
+  from a scan, and so still refused: an artist's folder like ".hack".
+  **Don't take a segment's role from anything but its place in the path, ask
+  `HiddenDir` of the file, or ask `ValidateRelPath` or `IsUnderStaging` about
+  a folder's path alone.** (`TestValidateRelPath`, `TestIsUnderStaging`,
+  `FuzzValidateRelPath`, `TestCommitRevalidatesPathsFromDisk`,
+  `TestAnUploadWritesNothingIntoADataDirectoryNamedLikeAnAlbum`,
+  `TestAnUploadIntoAlbumFoldersWhoseNamesStartWithDotsIsIndexedAndRestored`,
+  `TestASessionTakesAlbumFoldersWhoseNamesStartWithDotsAndNoDotNamedFile`.)

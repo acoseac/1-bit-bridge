@@ -605,32 +605,48 @@ func TestCommitSkipsCollisionsUnlessOverwriteRequested(t *testing.T) {
 // and commit, so it is not trusted to still say what it said. A tampered entry
 // must be refused at commit, not acted on.
 func TestCommitRevalidatesPathsFromDisk(t *testing.T) {
-	m, root := newTestManager(t)
-	body := []byte("x")
-	s := mustCreate(t, m, []FileDecl{{Path: "ok.flac", Size: 1}}, CreateOptions{})
-	writeAll(t, m, s.ID, s.Files[0].ID, body, 1)
+	for _, tc := range []struct {
+		name, stored string
+		reason       string
+		// made is the first entry a commit of the stored path would make,
+		// relative to the library root.
+		made string
+	}{
+		{"a path out of the library", "../escaped.flac", `invalid path: ".." segment`, "../escaped.flac"},
+		{"a folder the scanner skips", ".bridge-trash/1/x.flac", "invalid path: segment starts with a dot", ".bridge-trash"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, root := newTestManager(t)
+			body := []byte("x")
+			s := mustCreate(t, m, []FileDecl{{Path: "ok.flac", Size: 1}}, CreateOptions{})
+			writeAll(t, m, s.ID, s.Files[0].ID, body, 1)
 
-	// Tamper: rewrite the manifest with a traversal path.
-	mp := m.manifestPath(root, s.ID)
-	var doc sessionDoc
-	if err := readJSONFile(mp, &doc); err != nil {
-		t.Fatal(err)
-	}
-	doc.Files[0].RelPath = "../escaped.flac"
-	b, _ := json.Marshal(doc)
-	if err := os.WriteFile(mp, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
+			// Tamper: rewrite the manifest with the stored path.
+			mp := m.manifestPath(root, s.ID)
+			var doc sessionDoc
+			if err := readJSONFile(mp, &doc); err != nil {
+				t.Fatal(err)
+			}
+			doc.Files[0].RelPath = tc.stored
+			b, _ := json.Marshal(doc)
+			if err := os.WriteFile(mp, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
 
-	res, err := m.Commit(s.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Failed != 1 || res.Committed != 0 {
-		t.Fatalf("a tampered path was not refused: %+v", res)
-	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(root), "escaped.flac")); err == nil {
-		t.Fatal("a file was written OUTSIDE the library root")
+			res, err := m.Commit(s.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(tc.made))); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the commit wrote %s: %v", tc.made, err)
+			}
+			if res.Failed != 1 || res.Committed != 0 {
+				t.Fatalf("a tampered path was not refused: %+v", res)
+			}
+			if got := res.Outcomes[0].Reason; got != tc.reason {
+				t.Errorf("the file's own reason is %q, want %q", got, tc.reason)
+			}
+		})
 	}
 }
 

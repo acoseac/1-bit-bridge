@@ -2,6 +2,7 @@ package upload
 
 import (
 	"path"
+	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -45,10 +46,19 @@ func FuzzValidateRelPath(f *testing.F) {
 		strings.Repeat("a/", 200) + "x.flac",
 		"a.exe", "a.sh", "a", "a.",
 		"\xff\xfe.flac",
+		// Files whose names start with a dot, refused whatever follows it.
+		".38.flac", "a/.38.flac", "...x.flac", "a/...x.flac", "a/._01.flac",
 	}
-	for _, s := range seeds {
+	// And the dot-named folders an upload may go into.
+	for _, s := range append(seeds, inDotNamedFolders...) {
 		f.Add(s)
 	}
+
+	// The two shapes of dot-named folder that are an album's or an artist's,
+	// written out here rather than asked of fsutil.HiddenDir, which is what
+	// ValidateRelPath asks: three or more dots and then something else, or one
+	// dot and then an ASCII digit.
+	albumFolder := regexp.MustCompile(`^(\.{3,}[^.]|\.[0-9])`)
 
 	f.Fuzz(func(t *testing.T, rel string) {
 		got, err := ValidateRelPath(rel)
@@ -89,20 +99,28 @@ func FuzzValidateRelPath(f *testing.F) {
 				rel, got, path.Clean(got))
 		}
 
-		// THE containment property: no segment may traverse upward, and
-		// none may be a dot-directory (which is how staging and trash
-		// hide from the scanner — a client that could write there would
-		// be writing into the bridge's own working state).
-		for _, seg := range strings.Split(got, "/") {
+		// THE containment property: no segment may traverse upward, no
+		// folder may be one the scanner skips for its leading dot (which is
+		// how staging and trash hide from it — a client that could write
+		// there would be writing into the bridge's own working state), and
+		// the file's own name may not start with a dot at all.
+		segs := strings.Split(got, "/")
+		for _, seg := range segs {
 			if seg == "" {
 				t.Fatalf("accepted %q -> %q with an empty segment", rel, got)
 			}
 			if seg == "." || seg == ".." {
 				t.Fatalf("accepted %q -> %q with a %q segment", rel, got, seg)
 			}
-			if strings.HasPrefix(seg, ".") {
-				t.Fatalf("accepted %q -> %q with a dot-prefixed segment %q", rel, got, seg)
+		}
+		folders, file := segs[:len(segs)-1], segs[len(segs)-1]
+		for _, folder := range folders {
+			if strings.HasPrefix(folder, ".") && !albumFolder.MatchString(folder) {
+				t.Fatalf("accepted %q -> %q with a dot-named folder %q that is no album's", rel, got, folder)
 			}
+		}
+		if strings.HasPrefix(file, ".") {
+			t.Fatalf("accepted %q -> %q with a file whose name starts with a dot, %q", rel, got, file)
 		}
 
 		// The belt-and-braces staging check must agree: nothing accepted

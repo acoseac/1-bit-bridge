@@ -761,7 +761,8 @@
   volume links through. So a folder such as `.moneen.` is still missed, and
   has to be renamed. A dot-named FILE is never indexed, whatever follows
   the dot. To the guard, a folder let through is content as any other is.
-  `/v1/list` and the trash ask the same predicate of a folder; the artwork
+  `/v1/list`, the trash and an upload (B1651) ask the same predicate of a
+  folder; the artwork
   cache's walks pass over every dot-named one (the B260 bullet under **Job
   pools**). **Don't widen the two shapes, replace the dot with a list of
   names, or ask `HiddenDir` of a file.**
