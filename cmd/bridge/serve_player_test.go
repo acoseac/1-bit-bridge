@@ -400,9 +400,11 @@ func persistentMedium(t *testing.T) {
 // bootPlayerServe boots serve on a config whose output block is the case's
 // player block, standing in for Linux unless the case names another host,
 // with the watcher reading the GO bar's box and hearing no kernel, and
-// returns once serve listens, its player decided.
+// returns once serve listens, its player decided. Like resetInstall it first
+// waits for an earlier test's backup work, which refuses this serve's backups.
 func bootPlayerServe(t *testing.T, c playerServeCase) *playerServe {
 	t.Helper()
+	awaitNoHolds(t, "an earlier test's backup work still held the process")
 	root := t.TempDir()
 	music, dataDir := filepath.Join(root, "Music"), filepath.Join(root, "data")
 	for _, d := range []string{music, dataDir} {
