@@ -6196,8 +6196,10 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		// (integrity.LibraryLayout, made anew below at each question: the
 		// roots in effect, a hot setting, and the ones the settings file
 		// names itself, since BRIDGE_LIBRARY_ROOTS hides a folder the
-		// console added there from the next start on), nor while that file
-		// cannot be read. Its refusal reaches the Jobs card
+		// console added there from the next start on), nor while it cannot
+		// tell the file's: that file does not read, its name opens another
+		// one by then, or the boot could not say which one it read
+		// (sweepLibraryLayout). Its refusal reaches the Jobs card
 		// through orphanSweepStatus. Opt-in via `cfg.Integrity.OrphanSidecarSweepIntervalSec`;
 		// default zero (disabled), skipped silently when ≤ 0. The rules
 		// are in CLAUDE.md under "Job pools" (the forward sweep's
@@ -6216,8 +6218,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 				cfg.VariantSweepMaxDeletePercent(),
 			)
 			orphanSweeper.SetLibraryLayout(func() (integrity.LibraryLayout, error) {
-				raw, err := config.ReadConfigBytes(*configPath)
-				return libraryLayoutIn(liveCfg(), *configPath, raw, err)
+				return sweepLibraryLayout(liveCfg(), *configPath, cfgBootFile, config.ReadConfigBytes)
 			})
 			stopOrphanSweeper := orphanSweeper.Start(scanCtx)
 			defer stopOrphanSweeper()

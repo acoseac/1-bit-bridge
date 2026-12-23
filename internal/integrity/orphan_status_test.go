@@ -133,7 +133,7 @@ func TestOrphanSidecarSweeperStatusIsReadableBesideTheRunningLoop(t *testing.T) 
 // reads the package's source for every constant of type OrphanRefusalKind
 // and requires the list to hold exactly those.
 func TestEveryOrphanRefusalKindIsListed(t *testing.T) {
-	requireEveryKindIsListed(t, "OrphanRefusalKind", "OrphanRefusalKinds", 4, OrphanRefusalKinds())
+	requireEveryKindIsListed(t, "OrphanRefusalKind", "OrphanRefusalKinds", 5, OrphanRefusalKinds())
 }
 
 // requireEveryKindIsListed requires listed, what the function named

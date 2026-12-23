@@ -235,6 +235,100 @@ func TestTheLibraryLayoutHoldsTheRootsTheFileNames(t *testing.T) {
 	}
 }
 
+// TestTheSweepsLayoutIsOfTheFileTheBridgeStartedWith — serve was given a link,
+// and each row changes what the link opens, or the file itself, before the
+// background sweep's question or while it reads (backlog B1669). It reads the
+// file of the boot, never what the name opens by then, but where the boot could
+// tell of no file. A save that put a new file in that one's place is read as
+// such, and a relative folder is in the link's directory, where the loader has
+// it. Wherever the folders the settings name cannot be told, the error says what
+// to do, which is no bare restart, and the folders in effect come with it.
+func TestTheSweepsLayoutIsOfTheFileTheBridgeStartedWith(t *testing.T) {
+	const (
+		repointed = "now opens another file than the one this bridge started with"
+		unread    = "the settings file could not be read ("
+		before    = "names every folder that holds recordings of yours before you restart the bridge"
+	)
+	type files struct{ link, first, second string }
+	leadTo := func(f files, target string) error { return errors.Join(os.Remove(f.link), os.Symlink(target, f.link)) }
+	repoint := func(f files) error { return leadTo(f, f.second) }
+	for _, tc := range []struct {
+		name             string
+		earlier, reading func(files) error // done before the question, and once the file has been read
+		noFile           bool              // the boot resolved the name to no file
+		folder           string            // the settings file's, in the answer
+		says             []string          // the error's words; none where it answers without one
+	}{
+		{name: "the link as it was", folder: "Recordings"},
+		{name: "a save in the file's place", earlier: func(f files) error { return os.Rename(f.second, f.first) }, folder: "Elsewhere"},
+		{name: "the name repointed", earlier: repoint, says: []string{repointed, before}},
+		{name: "the name repointed during the read", reading: repoint, says: []string{repointed, before}},
+		{name: "the name gone", earlier: func(f files) error { return os.Remove(f.link) }, says: []string{repointed + ", or none", before}},
+		{name: "a link that leads nowhere", earlier: func(f files) error { return leadTo(f, f.second+".gone") },
+			says: []string{"no longer leads to the file this bridge started with (", before}},
+		{name: "the file gone", earlier: func(f files) error { return os.Remove(f.first) }, says: []string{unread, "make it readable"}},
+		{name: "a file that does not decode", earlier: func(f files) error { return os.WriteFile(f.first, []byte("libraryRoots: [\n"), 0o600) },
+			says: []string{unread, "make it readable"}},
+		{name: "a boot that resolved no file", noFile: true, folder: "Recordings", says: []string{"could not tell which file the settings name", before}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			links, kept := filepath.Join(base, "links"), filepath.Join(base, "files")
+			f := files{filepath.Join(links, "settings.yaml"), filepath.Join(kept, "bridge.yaml"), filepath.Join(kept, "second.yaml")}
+			if err := errors.Join(os.Mkdir(links, 0o755), os.Mkdir(kept, 0o755),
+				os.WriteFile(f.first, []byte("libraryRoots: [Recordings]\n"), 0o600),
+				os.WriteFile(f.second, []byte("libraryRoots: [Elsewhere]\n"), 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			symlinkOrSkip(t, f.first, f.link)
+			_, _, boot, err := config.LoadFileAt(f.link)
+			started, known := boot.File()
+			if err != nil || !known || started == f.link {
+				t.Fatalf("the boot read %q (known: %v), %v; want the file behind the link", started, known, err)
+			}
+			if tc.noFile {
+				boot, started = config.BootFile{}, f.link
+			}
+			do := func(change func(files) error) {
+				if change != nil {
+					if err := change(f); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+
+			do(tc.earlier)
+			var asked []string
+			live := &config.Config{LibraryRoots: []string{filepath.Join(base, "Music")}, DataDir: filepath.Join(base, "data")}
+			got, err := sweepLibraryLayout(live, f.link, boot, func(path string) ([]byte, error) {
+				asked = append(asked, path)
+				raw, err := config.ReadConfigBytes(path)
+				do(tc.reading)
+				return raw, err
+			})
+
+			if !slices.Equal(asked, []string{started}) {
+				t.Errorf("it read %q, want %q alone", asked, started)
+			}
+			want := live.LibraryRoots
+			if tc.folder != "" {
+				want = append([]string{filepath.Join(links, tc.folder)}, want...)
+			}
+			if !slices.Equal(got.Roots, want) || got.DataDir != live.DataDir {
+				t.Errorf("the answer is %+v, want the roots %q and the data directory %q", got, want, live.DataDir)
+			}
+			if (err == nil) != (tc.says == nil) {
+				t.Fatalf("the error is %v, want one that says %q", err, tc.says)
+			}
+			for _, words := range tc.says {
+				if !strings.Contains(err.Error(), words) {
+					t.Errorf("the error is %q, without %q", err, words)
+				}
+			}
+		})
+	}
+}
+
 // TestAGCAsksTheLateOverlapQuestionOfTheTreeItWalked — the unlinks go to the
 // tree the walk visited, so a root in that tree refuses them wherever the
 // variants link leads by then. The link leads to "b" as the run starts and
@@ -276,10 +370,10 @@ func TestAGCAsksTheLateOverlapQuestionOfTheTreeItWalked(t *testing.T) {
 
 // TestServesOrphanSweepIsGivenTheLibraryLayout reads main.go: runServe gives
 // the orphan sweep it starts, before the start, a layout made anew at each
-// question, of the live config and of the settings file as it reads by then,
-// the error of that read included. A sweep with no layout asks nothing and
-// refuses nothing, and one of the live config alone misses a folder that only
-// the file names (backlog B1669).
+// question, of the live config and of the file its boot read was of as that
+// file reads by then (sweepLibraryLayout), the error beside it included. A
+// sweep with no layout asks nothing and refuses nothing, and one of the live
+// config alone misses a folder that only the file names (backlog B1669).
 func TestServesOrphanSweepIsGivenTheLibraryLayout(t *testing.T) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "main.go", nil, 0)
@@ -313,8 +407,7 @@ func TestServesOrphanSweepIsGivenTheLibraryLayout(t *testing.T) {
 		t.Errorf("runServe calls %v on its orphan sweep, want %v", calls, want)
 	}
 	if want := []string{
-		"raw, err := config.ReadConfigBytes(*configPath)",
-		"return libraryLayoutIn(liveCfg(), *configPath, raw, err)",
+		"return sweepLibraryLayout(liveCfg(), *configPath, cfgBootFile, config.ReadConfigBytes)",
 	}; !slices.Equal(layout, want) {
 		t.Errorf("the layout it gives is made by %q, want %q", layout, want)
 	}

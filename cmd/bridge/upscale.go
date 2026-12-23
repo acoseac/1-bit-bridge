@@ -97,12 +97,12 @@ func libraryLayoutOf(cfg *config.Config) integrity.LibraryLayout {
 // written into the file: with the variable set, the file alone names it.
 //
 // raw is what that file held and err what reading it met. The commands pass
-// what loadCLIConfigFile answers, cfg loaded from raw. Serve's orphan sweep
-// passes its live settings and the file as it is by then, which nothing has
-// loaded: only its list of folders is asked for, so it is decoded and not
-// validated. An empty file, or one of comments alone, is an error, as it is to
-// the loader, which stops a command before it comes here; for the sweep it
-// would hide every root that only the file named (backlog B1669).
+// what loadCLIConfigFile answers, cfg loaded from raw, or nil beside an error.
+// sweepLibraryLayout passes a file that nothing has loaded: only its list of
+// folders is asked for, so it is decoded and not validated. An empty file, or
+// one of comments alone, is an error, as it is to the loader, which stops a
+// command before it comes here; for the sweep it would hide every root that
+// only the file named (backlog B1669).
 func libraryLayoutIn(cfg *config.Config, path string, raw []byte, err error) (integrity.LibraryLayout, error) {
 	if err != nil {
 		return integrity.LibraryLayout{}, err
@@ -117,6 +117,47 @@ func libraryLayoutIn(cfg *config.Config, path string, raw []byte, err error) (in
 	}
 	layout.Roots = append(file.LibraryRoots, layout.Roots...)
 	return layout, err
+}
+
+// sweepLibraryLayout is libraryLayoutIn for serve's orphan sweep, made anew at
+// each of its questions: cfg is the live settings, name the settings' name as
+// serve was given it, boot the file its boot read was of, and read what reads a
+// file (config.ReadConfigBytes).
+//
+// It reads the boot's file, not the one name opens by now, which may leave out
+// a folder of the running library, and resolves name after that read, so that
+// one look also finds a link repointed during it. Every error says what to do,
+// which is never a restart alone: the next bridge knows nothing of a folder
+// that the new file leaves out. It comes with the folders in effect, whose
+// overlap is then named whatever the file is. A boot that could not resolve
+// name cannot say which file it read, and the console refuses every save then
+// (config.BootUnresolvedError): the file name opens is read for the overlap it
+// may show, and the answer is an error beside its folders too.
+func sweepLibraryLayout(cfg *config.Config, name string, boot config.BootFile, read func(string) ([]byte, error)) (integrity.LibraryLayout, error) {
+	file, known := boot.File()
+	if !known {
+		file = name
+	}
+	raw, err := read(file)
+	now, nameErr := config.ResolveFile(name)
+	layout, err := libraryLayoutIn(cfg, name, raw, err)
+	const before = "names every folder that holds recordings of yours before you restart the bridge"
+	switch {
+	case known && nameErr == nil && now != file:
+		err = fmt.Errorf("the settings name %q now opens another file than the one this bridge started with, or none: "+
+			"point it back, or make sure the new file %s", name, before)
+	case err != nil:
+		err = fmt.Errorf("the settings file could not be read (%w): make it readable", err)
+	case known && nameErr != nil:
+		err = fmt.Errorf("the settings name %q no longer leads to the file this bridge started with (%w): "+
+			"point it back, or make sure the new file %s", name, nameErr, before)
+	case !known:
+		return layout, fmt.Errorf("this bridge could not tell which file the settings name %q opened when it started: "+
+			"make sure the file it opens now %s", name, before)
+	default:
+		return layout, nil
+	}
+	return libraryLayoutOf(cfg), err
 }
 
 // parseTranscodeArgs parses a transcode-family command's flags and applies the

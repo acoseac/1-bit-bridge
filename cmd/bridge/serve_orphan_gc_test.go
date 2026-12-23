@@ -131,22 +131,42 @@ func TestServesOrphanSweepCountsThatFolderWhereItsBootResolvedNoFile(t *testing.
 	}
 }
 
+// TestServesOrphanSweepRefusesWhereItsBootResolvedNoFile — that serve cannot
+// tell whether its settings' name still opens the file it started with, so its
+// sweep refuses where the file shows no overlap too: here it does not name the
+// folder in the variants directory, and nothing but the refusal keeps what lies
+// there.
+func TestServesOrphanSweepRefusesWhereItsBootResolvedNoFile(t *testing.T) {
+	t.Cleanup(config.SetBootResolveForTest(func(string) (string, error) {
+		return "", errors.New("the config's name cannot be resolved (for the test)")
+	})) // put back once serve has ended: its launch is after this
+	_, refusal := sweepOverAFolderInTheFileAlone(t, "settingsFile", func(b *refusalBoot) { b.fileRoots = b.fileRoots[:1] })
+	for _, want := range []string{"this bridge could not tell which file the settings name",
+		"names every folder that holds recordings of yours before you restart the bridge"} {
+		if !strings.Contains(refusal, want) {
+			t.Errorf("the sweep warns %q, without %q", refusal, want)
+		}
+	}
+}
+
 // TestServesOrphanSweepRefusesOverSettingsThatDoNotDecode — a settings file
 // left unfinished or emptied while serve runs names no folder any more, and the
 // folder that it alone named is not in the settings serve holds either. The
-// sweep refuses, and says that the file is why.
+// sweep refuses, and says that the file is why and what to do about it.
 func TestServesOrphanSweepRefusesOverSettingsThatDoNotDecode(t *testing.T) {
 	for name, text := range map[string]string{"no YAML": "libraryRoots: [\n", "an empty file": ""} {
 		t.Run(name, func(t *testing.T) {
-			_, refusal := sweepOverAFolderInTheFileAlone(t, "libraryRoot", func(b *refusalBoot) {
+			_, refusal := sweepOverAFolderInTheFileAlone(t, "settingsFile", func(b *refusalBoot) {
 				b.opts.afterConfigRead = func() {
 					if err := os.WriteFile(b.opts.configPath, []byte(text), 0o600); err != nil {
 						t.Error(err)
 					}
 				}
 			})
-			if want := "the settings file could not be read"; !strings.Contains(refusal, want) {
-				t.Errorf("the sweep warns %q, without %q", refusal, want)
+			for _, want := range []string{"the settings file could not be read (", "): make it readable"} { // the reason's, not the message's
+				if !strings.Contains(refusal, want) {
+					t.Errorf("the sweep warns %q, without %q", refusal, want)
+				}
 			}
 		})
 	}
