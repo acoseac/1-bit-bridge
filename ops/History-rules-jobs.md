@@ -2175,11 +2175,23 @@
   with `BRIDGE_LIBRARY_ROOTS` set a folder the console had added was one of
   them until the next start and not after it, and the sweep took the
   originals in that folder for orphans, where `--gc` refused. Serve hands it
-  `libraryLayoutIn` of the live settings and of the file's bytes, read at
-  each of a tick's questions and never kept (`SetLibraryLayout`,
-  `sweepLibraryLayout`). They are decoded, not loaded or validated: the
-  file's own list of folders is all that is asked for, and a file the next
-  start would refuse for another setting names them all the same.
+  the folders of the file's bytes (`libraryLayoutIn`) and the ones in
+  effect, both taken at each of a tick's questions and never kept
+  (`SetLibraryLayout`, `sweepLibraryLayout`). The bytes are decoded, not
+  loaded or validated: the file's own list of folders is all that is asked
+  for, and a file the next start would refuse for another setting names them
+  all the same.
+
+  The settings in effect are the last thing a question looks at, and it
+  looks once: after the file is read, its name resolved and its bytes
+  decoded. The console writes a folder it adds into the file, publishes the
+  settings after that (`UpdateChecked`) and then serves the folder. While
+  the settings were taken before the read, a folder added once the bytes had
+  been taken was in neither list, and the sweep, which asks right before its
+  unlinks, took the originals in it. Taken last, they hold every folder
+  published by then. What no order of the looks closes: an addition
+  published after that one, while the overlap is asked and the chunk's files
+  are unlinked, is not seen by that chunk, as it always was.
 
   The file it reads is the one the boot read was of (`config.BootFile`),
   never the one the settings' name opens by then. The name can be a link, and
@@ -2192,29 +2204,41 @@
   the boot's own bytes are not kept for good instead: the Jobs card advises
   taking a folder out of the settings, and that has to work.
 
+  A file that is gone once its bytes were read does not show in its name,
+  which still resolves to its place, as the name of a file yet to be made
+  has to (`fsutil.ResolveParent`). So what the name leads to is looked at
+  after the read too, and the tick refuses unless a file is there. A
+  directory in its place is none. `fsutil.NotAFile` tells, and not whether
+  the file is a regular one, since on Windows a file that OneDrive keeps on
+  demand is not.
+
   A tick refuses wherever the bridge cannot tell which folders the file
   names: while the file does not read or decode, or is empty or holds
-  comments alone; while the name opens another file, or leads to none; and
-  where the boot could resolve the name to no file at all, since nothing then
-  says which file the settings came from (the console refuses every save in
-  that state, `config.BootUnresolvedError`). Such a bridge still reads the
-  file by its name, for an overlap that it may show. **The cost: on a host
-  whose settings' name never resolves, this opt-in sweep does not run.** The
-  reason says what to do, and that is never a restart alone. After one the
-  new file is the boot's, a folder it leaves out is no library folder any
-  more, and the first tick would take the originals in it. So the advice is
-  to point the name back, or to make sure, before a restart, that the new
-  file names every folder that holds recordings. The reason quotes no value
-  of the file (`config.ValueFreeYAMLError`), and the first tick that can tell
-  the folders again goes on as before.
+  comments alone; once it is gone; while the name opens another file, or
+  leads to none; and where the boot could resolve the name to no file at
+  all, since nothing then says which file the settings came from (the
+  console refuses every save in that state, `config.BootUnresolvedError`).
+  Such a bridge still reads the file by its name, for an overlap that it may
+  show, and says too when that file does not read or decode. **The cost: on
+  a host whose settings' name never resolves, this opt-in sweep does not
+  run.** The reason says what to do: make the file readable, mend what it
+  holds, or put it back. It is never a restart alone. After one the new file
+  is the boot's, a folder it leaves out is no library folder any more, and
+  the first tick would take the originals in it. So the advice for a name
+  that opens another file is to point it back, or to make sure, before a
+  restart, that the new file names every folder that holds recordings. The
+  reason quotes no value of the file (`config.ValueFreeYAMLError`), and the
+  first tick that can tell the folders again goes on as before.
 
-  The folders in effect come with every such answer, so an overlap of theirs
-  is named even while the file does not read: the kind is `libraryRoot` then,
-  and the file a clause after the reason. Where the file is the only reason
-  the kind is `settingsFile`, because it is another thing to mend, and
-  because the latch goes by the kind: a tick that refuses for the other one
-  is said at once, not at the next daily repeat.
+  The folders that can be told come with every such answer: the ones in
+  effect, and the file's wherever its bytes decode. So an overlap with one
+  of them is named whatever else is wrong: the kind is `libraryRoot` then,
+  and what is wrong with the file a clause after the reason. Where the file
+  is the only reason the kind is `settingsFile`, because it is another thing
+  to mend, and because the latch goes by the kind: a tick that refuses for
+  the other one is said at once, not at the next daily repeat.
   `TestTheSweepsLayoutIsOfTheFileTheBridgeStartedWith` (each answer),
+  `TestTheSweepKeepsAFolderAddedWhileItAsksAgain` (through a tick),
   `TestServesOrphanSweepRefusesOnceItsSettingsNameOpensAnotherFile` and
   `TestServesOrphanSweepRefusesWhereItsBootResolvedNoFile` (through serve),
   and integrity's `TestAnOverlapIsNamedWhileTheSettingsFileCannotBeRead` and
