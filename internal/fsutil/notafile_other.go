@@ -14,6 +14,5 @@ func openNoWait(name string) (*os.File, bool, error) {
 	return f, false, err
 }
 
-// setBlocking is never called here, since openNoWait leaves nothing to
-// clear; it exists for OpenAsFile to compile.
+// setBlocking has nothing to clear here: no open leaves a file nonblocking.
 func setBlocking(*os.File) error { return nil }

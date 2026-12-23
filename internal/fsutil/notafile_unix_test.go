@@ -65,33 +65,47 @@ func TestOpenAsFileRefusesWhatIsNotAFileWithoutWaiting(t *testing.T) {
 
 // TestOpenAsFileLeavesTheFileItOpensBlocking: the O_NONBLOCK that lets a
 // named pipe's open return is cleared once the file is known to be one, so
-// its reads are a plain open's. A FUSE daemon is handed the file's flags
+// its reads are a plain open's, opened by path or through a root
+// (OpenAsFileIn). A FUSE daemon is handed the file's flags
 // with every read, and one that honours the flag can answer EAGAIN where a
 // plain open's read would have waited for the data.
 func TestOpenAsFileLeavesTheFileItOpensBlocking(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "01 Track.flac")
+	dir := t.TempDir()
+	p := filepath.Join(dir, "01 Track.flac")
 	if err := os.WriteFile(p, []byte("fLaC"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	f, _, err := fsutil.OpenAsFile(p)
+	root, err := fsutil.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	rc, err := f.SyscallConn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var flags int
-	var flagsErr error
-	if err := rc.Control(func(fd uintptr) { flags, flagsErr = unix.FcntlInt(fd, unix.F_GETFL, 0) }); err != nil {
-		t.Fatal(err)
-	}
-	if flagsErr != nil {
-		t.Fatal(flagsErr)
-	}
-	if flags&unix.O_NONBLOCK != 0 {
-		t.Errorf("the opened file is still O_NONBLOCK (flags %#x)", flags)
+	defer root.Close()
+	for how, open := range map[string]func() (*os.File, os.FileInfo, error){
+		"by path":        func() (*os.File, os.FileInfo, error) { return fsutil.OpenAsFile(p) },
+		"through a root": func() (*os.File, os.FileInfo, error) { return fsutil.OpenAsFileIn(root, filepath.Base(p)) },
+	} {
+		t.Run(how, func(t *testing.T) {
+			f, _, err := open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			rc, err := f.SyscallConn()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var flags int
+			var flagsErr error
+			if err := rc.Control(func(fd uintptr) { flags, flagsErr = unix.FcntlInt(fd, unix.F_GETFL, 0) }); err != nil {
+				t.Fatal(err)
+			}
+			if flagsErr != nil {
+				t.Fatal(flagsErr)
+			}
+			if flags&unix.O_NONBLOCK != 0 {
+				t.Errorf("the opened file is still O_NONBLOCK (flags %#x)", flags)
+			}
+		})
 	}
 }
 

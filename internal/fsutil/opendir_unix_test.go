@@ -4,6 +4,7 @@ package fsutil_test
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -47,4 +48,41 @@ func TestOpenDirRefusesWhatIsNotADirectoryWithoutWaiting(t *testing.T) {
 		t.Fatalf("OpenDir(a link to a directory): %v", err)
 	}
 	_ = f.Close()
+}
+
+// TestOpenRootRefusesWhatIsNotADirectoryWithoutWaiting: OpenRoot refuses the same
+// kinds with ENOTDIR at once, where os.OpenRoot waits for the pipe's writer, in an
+// error that names the path as it was given; a link to a directory opens; and an
+// empty name, whose /. is the filesystem's root, is refused as os.OpenRoot does.
+func TestOpenRootRefusesWhatIsNotADirectoryWithoutWaiting(t *testing.T) {
+	dir, linked := t.TempDir(), filepath.Join(t.TempDir(), "Linked Album")
+	if err := os.Symlink(dir, linked); err != nil {
+		t.Fatal(err)
+	}
+	kinds, pipe := fsutiltest.PlantNotAFiles(t, dir)
+	for name, kind := range kinds {
+		t.Run(name, func(t *testing.T) {
+			var (
+				r   *os.Root
+				err error
+			)
+			p := filepath.Join(dir, name)
+			within(t, "OpenRoot("+name+")", func() { r, err = fsutil.OpenRoot(p) }, pipe)
+			if r != nil {
+				_ = r.Close()
+				t.Fatalf("opened a %s as a directory", kind)
+			}
+			if want := (&fs.PathError{Op: "open", Path: p, Err: syscall.ENOTDIR}).Error(); !errors.Is(err, syscall.ENOTDIR) || err.Error() != want {
+				t.Errorf("refused with %v, want %s", err, want)
+			}
+		})
+	}
+	r, err := fsutil.OpenRoot(linked)
+	if err != nil {
+		t.Fatalf("OpenRoot(a link to a directory): %v", err)
+	}
+	_ = r.Close()
+	if r, err := fsutil.OpenRoot(""); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("OpenRoot of an empty name = %v, %v; want it refused as not there", r, err)
+	}
 }

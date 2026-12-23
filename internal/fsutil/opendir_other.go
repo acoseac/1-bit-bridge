@@ -8,6 +8,8 @@ import (
 	"syscall"
 )
 
+const noWait = 0 // for OpenAsFileIn: no open here waits for a named pipe (openDir)
+
 // openDir is os.Open on a system with no O_DIRECTORY to ask for, followed by
 // the refusal the flag would have made: a file that is not a directory is
 // closed and answered with ENOTDIR. On Windows, the one such system the
@@ -29,3 +31,6 @@ func openDir(name string) (*os.File, error) {
 	}
 	return f, nil
 }
+
+// OpenRoot is os.OpenRoot, whose open waits for no named pipe here (openDir).
+func OpenRoot(dir string) (*os.Root, error) { return os.OpenRoot(dir) }
