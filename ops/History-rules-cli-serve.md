@@ -6826,10 +6826,10 @@ is that of its name joined to `DataDir` (`directlyIn`): a share's root,
 `\\host\share`, gets a separator at its end from `filepath.Dir` and none from
 `filepath.Clean`. `fsutil.OpenRoot` opens the directory, on unix as `dir/.`, so
 that what is no directory is refused before it is opened; `os.OpenRoot` waits on
-a named pipe for ever, the restore's locks held. No message shows the `/.`. On
-Windows Go opens the root with no delete sharing, so the system refuses to
-rename or remove that directory while the restore holds it; a link or a
-junction that leads to it can still be repointed.
+a named pipe for ever, the restore's locks held. Messages name the directory as
+if `dir` itself were opened. On Windows Go opens the root with no delete
+sharing, so the system refuses to rename or remove that directory while the
+restore holds it; a link or a junction that leads to it can still be repointed.
 
 *What goes through it.* The look at the staged copy, which must be there as a
 regular file; the first look at the database, so a symbolic link at its name

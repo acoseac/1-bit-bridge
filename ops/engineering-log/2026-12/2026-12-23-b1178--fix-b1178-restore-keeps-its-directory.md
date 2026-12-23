@@ -55,9 +55,9 @@ directories can be red on Windows alone, as said below.
 - **A damaged database in place is still replaced**, whatever its `-wal` holds: one usually lies beside
   it, and a refusal there would leave a database no restore can replace.
 - **The directory is opened as `dir/.` on unix**, which the kernel refuses with ENOTDIR before it opens
-  what is no directory. Five messages would have shown that name: the refused open's, the sync's two, that
-  of the opened directory's own stat, and that of a `-journal` whose first byte cannot be read. Each names
-  the directory without the `/.`.
+  what is no directory. Five messages take their name for the directory from that open: the refused open's,
+  the sync's two, that of the opened directory's own stat, and that of a `-journal` whose first byte cannot
+  be read. Each names it as if `dir` itself had been opened.
 - **A `-journal` under another process's lease refuses the restore.** `fsutil.OpenAsFile` opens such a file
   a second time, plainly, and that open would wait on a named pipe put there in between.
 - **The database's directory and the data directory are compared by `filepath.Dir` on both sides.** A
