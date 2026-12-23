@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
@@ -28,18 +29,24 @@ type LibraryLayout struct {
 // passes over (backlog B1464), with the variants directory in it. That holds
 // for a root around the data directory alone, never for a root in the
 // variants directory or for a root that itself lies in the data directory.
+// It goes by the paths' text and never by identity: the scan passes over a
+// data directory by its name, and indexes one it reaches through another
+// spelling (fsutil.DataDir.Names).
 //
 // Links are resolved on both sides, and a path that is not there is compared
-// through its nearest parent that is (fsutil.IsUnderAny). A path that does
-// not resolve for any other reason is a reason of its own: the bridge cannot
-// tell where that folder is, so it does not delete. A folder joined to
-// another by a bind mount resolves to itself, and is not seen.
+// through its nearest parent that is (fsutil.IsUnderAny). Where the text
+// joins nothing, the folders' identities can (liesIn): a disk may take two
+// spellings of a name for one folder. A path that does not resolve for any
+// other reason than being absent is a reason of its own: the bridge cannot
+// tell where that folder is, so it does not delete. A bind mount of a folder
+// below the other one is not seen, since no folder above it is that one.
 func (l LibraryLayout) Overlap(trees ...string) (reason string) {
 	return l.overlap(trees, os.Stat)
 }
 
-// overlap is Overlap with a stat of the caller's own, which nothing asks yet.
-func (l LibraryLayout) overlap(trees []string, _ func(string) (fs.FileInfo, error)) (reason string) {
+// overlap is Overlap reading each identity through stat, os.Stat but in a test
+// that gives a folder a second spelling no filesystem it makes gives.
+func (l LibraryLayout) overlap(trees []string, stat func(string) (fs.FileInfo, error)) (reason string) {
 	in := func(p, dir string) bool { return fsutil.IsUnderAny(p, []string{dir}) != "" }
 	for _, root := range l.Roots {
 		for _, tree := range trees {
@@ -51,10 +58,30 @@ func (l LibraryLayout) overlap(trees []string, _ func(string) (fs.FileInfo, erro
 					return fmt.Sprintf("cannot tell whether library root %q and the variants directory overlap, because %q does not resolve (%v): make it reachable, or take it out of the settings", root, p, err)
 				}
 			}
-			if in(root, tree) || in(tree, root) && !(in(tree, l.DataDir) && in(l.DataDir, root)) {
+			excepted := in(tree, l.DataDir) && in(l.DataDir, root)
+			if in(root, tree) || !excepted && (in(tree, root) || liesIn(root, tree, stat) || liesIn(tree, root, stat)) {
 				return fmt.Sprintf("library root %q and the variants directory overlap: move that library folder out of the variants directory, or choose another variants directory (upscale.variantsDir)", root)
 			}
 		}
 	}
 	return ""
+}
+
+// liesIn reports whether p, its links resolved, or a folder above it up to its
+// volume's root is the folder dir by identity (os.SameFile), however the two
+// are spelled. A folder that is not there has no identity and is passed over,
+// and so is one stat cannot look at.
+func liesIn(p, dir string, stat func(string) (fs.FileInfo, error)) bool {
+	want, err := stat(dir)
+	if err != nil {
+		return false
+	}
+	for p = fsutil.EvalSymlinksOrClean(p); ; p = filepath.Dir(p) {
+		if info, err := stat(p); err == nil && os.SameFile(info, want) {
+			return true
+		}
+		if p == filepath.Dir(p) {
+			return false
+		}
+	}
 }

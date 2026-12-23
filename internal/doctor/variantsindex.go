@@ -11,8 +11,12 @@ import (
 
 const checkNameVariantsIndex = "variants-index"
 
-// gcRefusesOverLibrary is for every hint below that recommends `bridge
-// upscale --gc`; none says it yet.
+// gcRefusesOverLibrary goes, once, into every hint below that recommends
+// `bridge upscale --gc`: the orphans it is recommended over may be the
+// listener's own recordings (integrity.LibraryLayout.Overlap, backlog B1658).
+// It is a fixed sentence, and this check looks at no library folder to tell
+// whether it applies: one on a mount that does not answer would hold the
+// doctor.
 const gcRefusesOverLibrary = "Whatever its flags, `bridge upscale --gc` refuses while a library folder lies inside the variants " +
 	"directory or around it, because files there may be original recordings, not renditions; a library folder " +
 	"around the bridge's whole data directory is no obstacle."
@@ -164,7 +168,8 @@ func checkVariantsIndex(ctx context.Context, d Deps) Check {
 			"A variants volume that is unmounted looks exactly like this, and the integrity sweep and `bridge upscale --gc` "+
 				"both refuse to reap rows while the directory is missing or holds no rendition, so nothing is being deleted. "+
 				"If the volume should be mounted, mount it. If the renditions really are gone, "+
-				"`bridge upscale --gc --allow-mass-delete` clears the rows, and the job pool re-renders from source.")
+				"`bridge upscale --gc --allow-mass-delete` clears the rows, and the job pool re-renders from source. "+
+				gcRefusesOverLibrary)
 	}
 	if idx.Orphans == 0 {
 		// A clean result over a walk that saw part of the tree may not be
@@ -241,7 +246,7 @@ func checkVariantsIndex(ctx context.Context, d Deps) Check {
 			"which a running bridge may still be writing and a later run reclaims. ",
 			int(integrity.OrphanGracePeriod/time.Minute))
 	}
-	hint.WriteString("Unreferenced so far: ")
+	hint.WriteString(gcRefusesOverLibrary + " Unreferenced so far: ")
 	hint.WriteString(strings.Join(idx.OrphanSample, ", "))
 	if idx.Orphans > len(idx.OrphanSample) {
 		fmt.Fprintf(&hint, " (+%d more)", idx.Orphans-len(idx.OrphanSample))

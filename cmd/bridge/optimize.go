@@ -78,6 +78,7 @@ func optimizeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) i
 			allowPartialWalk: *allowPartialWalk,
 			maxDeletePercent: r.cfg.VariantSweepMaxDeletePercent(),
 			library:          r.library,
+			libraryNow:       r.libraryNow,
 		})
 	}
 

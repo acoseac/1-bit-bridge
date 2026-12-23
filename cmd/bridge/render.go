@@ -96,6 +96,7 @@ func renderCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int
 			allowPartialWalk: *allowPartialWalk,
 			maxDeletePercent: r.cfg.VariantSweepMaxDeletePercent(),
 			library:          r.library,
+			libraryNow:       r.libraryNow,
 		})
 	}
 	// Then the toolchain. Refusing HERE — before the library walk — is

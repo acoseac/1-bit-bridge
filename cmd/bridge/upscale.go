@@ -77,8 +77,15 @@ type transcodeBootstrapResult struct {
 	// therefore what `--gc` purges stale scratch from.
 	tempDir string
 	// library is where the library lies, which `--gc` asks before it
-	// removes anything.
-	library integrity.LibraryLayout
+	// removes anything, and libraryNow where the settings, read again, say it
+	// lies by then, which it asks right before its first unlink.
+	library    integrity.LibraryLayout
+	libraryNow func() (integrity.LibraryLayout, error)
+}
+
+// libraryLayoutOf is where cfg says the library lies.
+func libraryLayoutOf(cfg *config.Config) integrity.LibraryLayout {
+	return integrity.LibraryLayout{Roots: cfg.LibraryRoots, DataDir: cfg.DataDir}
 }
 
 // parseTranscodeArgs parses a transcode-family command's flags and applies the
@@ -216,7 +223,14 @@ func bootstrapTranscodeCmd(ctx context.Context, stderr io.Writer, cmd, configPat
 		outputDir: cfg.Upscale.EffectiveVariantsDir(cfg.DataDir),
 		resolver:  bridgefs.New(cfg.LibraryRoots).WithDataDir(fsutil.DataDir{Dir: cfg.DataDir}),
 		tempDir:   cfg.Upscale.TempDir,
-		library:   integrity.LibraryLayout{Roots: cfg.LibraryRoots, DataDir: cfg.DataDir},
+		library:   libraryLayoutOf(cfg),
+		libraryNow: func() (integrity.LibraryLayout, error) {
+			now, _, err := loadCLIConfig(cfgPath)
+			if err != nil {
+				return integrity.LibraryLayout{}, err
+			}
+			return libraryLayoutOf(now), nil
+		},
 	}, 0
 }
 
@@ -258,6 +272,7 @@ func upscaleCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 			allowPartialWalk: *allowPartialWalk,
 			maxDeletePercent: r.cfg.VariantSweepMaxDeletePercent(),
 			library:          r.library,
+			libraryNow:       r.libraryNow,
 		})
 	}
 	return runUpscaleBatch(ctx, stdout, stderr, r.store, r.cfg, r.resolver, runUpscaleParams{
@@ -1407,9 +1422,29 @@ func gcRefuseUnavailableVariantsDir(stderr io.Writer, outputDir string, rowCount
 func gcRefuseLibraryOverlap(stderr io.Writer, library integrity.LibraryLayout, trees ...string) bool {
 	reason := library.Overlap(trees...)
 	if reason != "" {
-		fmt.Fprintf(stderr, "GC: refusing to run — %s. Nothing was unlinked and no row was removed.\n", reason)
+		fmt.Fprintf(stderr, "GC: refusing to run — %s. No rendition file was unlinked and no row was removed.\n", reason)
 	}
 	return reason != ""
+}
+
+// gcRefuseLibraryOverlapNow is the question right before the first unlink, over
+// two layouts: the settings read as the command started, and the settings read
+// again, which name a library folder a running bridge's console added while the
+// walk went on. Settings that cannot be read again may name one too, so they
+// refuse as well.
+func gcRefuseLibraryOverlapNow(stderr io.Writer, opts gcOptions, trees ...string) bool {
+	if gcRefuseLibraryOverlap(stderr, opts.library, trees...) {
+		return true
+	}
+	if opts.libraryNow == nil {
+		return false
+	}
+	now, err := opts.libraryNow()
+	if err != nil {
+		fmt.Fprintf(stderr, "GC: refusing to run — the settings could not be read again (%v), so a library folder added since the start would go unseen. No rendition file was unlinked and no row was removed.\n", err)
+		return true
+	}
+	return gcRefuseLibraryOverlap(stderr, now, trees...)
 }
 
 // gcRowVerdicts is one classification pass over every track_variants
@@ -1730,11 +1765,11 @@ type gcOptions struct {
 	// read: an operator who raised it to allow a big row reap is saying
 	// something about mass deletion, not about one direction of it.
 	maxDeletePercent int
-	// library is where the library lies (gcRefuseLibraryOverlap); no
-	// override goes past it.
-	library integrity.LibraryLayout
-	// libraryNow is where the settings say it lies by now; nothing asks it
-	// yet.
+	// library is where the library lies by the settings read as the command
+	// started (gcRefuseLibraryOverlap), and libraryNow reads them again for
+	// the second question (gcRefuseLibraryOverlapNow). No override goes past
+	// either. The commands set both; nil, libraryNow adds nothing to library.
+	library    integrity.LibraryLayout
 	libraryNow func() (integrity.LibraryLayout, error)
 }
 
@@ -1767,10 +1802,11 @@ type gcOptions struct {
 // listing), and the reverse sweep deletes a row only while it is still the
 // row the listing returned.
 //
-// It removes nothing while a library root and the variants directory overlap
-// (gcRefuseLibraryOverlap): asked first, before the scratch purge, and again
-// right before the first unlink, of the tree the walk visited too, because a
-// link can lead elsewhere by then.
+// It removes no rendition and no row while a library root and the variants
+// directory overlap (gcRefuseLibraryOverlap): asked first, before the scratch
+// purge, and again right before the first unlink (gcRefuseLibraryOverlapNow),
+// of the tree the walk visited too, because a link can lead elsewhere by then,
+// and of the settings read again, because a running bridge can change them.
 func runGC(ctx context.Context, stdout, stderr io.Writer, store gcVariantStore, outputDir, tempDir string, opts gcOptions) int {
 	if gcRefuseLibraryOverlap(stderr, opts.library, outputDir) {
 		return 1
@@ -1876,7 +1912,7 @@ func runGC(ctx context.Context, stdout, stderr io.Writer, store gcVariantStore, 
 		fmt.Fprintf(stderr, "GC forward sweep: %s\n", gcUnlinkRefusal(changed, outputDir, false))
 		return 1
 	}
-	if gcRefuseLibraryOverlap(stderr, opts.library, outputDir, inv.WalkedRoot) {
+	if gcRefuseLibraryOverlapNow(stderr, opts, outputDir, inv.WalkedRoot) {
 		return 1
 	}
 	_, _, failed, exitCode, renditionsUnlinked := runGCForwardSweep(ctx, stdout, stderr, inv, start, outputDir, startDir)
