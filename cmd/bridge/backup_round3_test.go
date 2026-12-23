@@ -253,6 +253,9 @@ func holdUnlockOf(t *testing.T, root string) *unlockHold {
 func awaitNoHolds(t *testing.T, what string) {
 	t.Helper()
 	busy := func() bool { return backup.ActiveHoldsForTest() != 0 || backup.ActiveReleasesForTest() != 0 }
+	if busy() {
+		onHoldsAwaited()
+	}
 	for deadline := time.Now().Add(holdDrainBound); busy(); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			endTheRun(t, fmt.Sprintf("%s: %d holds and %d refused verifications' let-goes still running %v on",
@@ -260,6 +263,11 @@ func awaitNoHolds(t *testing.T, what string) {
 		}
 	}
 }
+
+// onHoldsAwaited runs once in an awaitNoHolds that found something to wait
+// for, on the test's own goroutine: a test's way to let its holder go only
+// once the wait has seen it.
+var onHoldsAwaited = func() {}
 
 // holdDrainBound is how long awaitNoHolds and awaitAsks wait before they end
 // the run: 30 s, and less in a case process whose run is to end there.

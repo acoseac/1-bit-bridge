@@ -32,9 +32,11 @@ import (
 const b261HolderEnv = "CMDBRIDGE_TEST_B261_HOLD_DATA_DIR"
 
 // seedRestorableInstall writes a one-track install and a snapshot of it.
-// adminAddr is the address the write gate probes.
+// adminAddr is the address the write gate probes. Like resetInstall it first
+// waits for an earlier test's backup work, which refuses this install's.
 func seedRestorableInstall(t *testing.T, adminAddr string) (cfgPath, dataDir, snap string) {
 	t.Helper()
+	awaitNoHolds(t, "an earlier test's backup work still held the process")
 	dir := t.TempDir()
 	lib := filepath.Join(dir, "Music")
 	if err := os.MkdirAll(lib, 0o755); err != nil {

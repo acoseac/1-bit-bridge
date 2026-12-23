@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/backup"
 	"github.com/acoseac/1-bit-bridge/internal/config"
@@ -30,12 +29,15 @@ func upgradeInstall(t *testing.T) (string, string) {
 // made meanwhile has a backup refused for it (backlog B1355), so resetInstall
 // answers once it is gone.
 func TestThePlayerFixtureWaitsForAnEarlierTestsCheck(t *testing.T) {
+	awaitNoHolds(t, "an earlier test's backup work still held the process")
 	_, dataDir, root := backupInstall(t)
 	letGo := checkGivenUpIn(t, nil, dataDir, root)
 	if backup.ActiveHoldsForTest() == 0 {
 		t.Fatal("the earlier check holds nothing, so there is nothing to wait for")
 	}
-	time.AfterFunc(200*time.Millisecond, letGo)
+	prev := onHoldsAwaited
+	t.Cleanup(func() { onHoldsAwaited = prev })
+	onHoldsAwaited = letGo
 	upgradeInstall(t)
 	if n := backup.ActiveHoldsForTest(); n != 0 {
 		t.Errorf("the install was answered with %d holds of an earlier check still held", n)

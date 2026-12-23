@@ -10,13 +10,14 @@ its check a second or so before: an earlier test's serve had stopped while its b
 checked. Serve does not wait for such a check (`StopWriteBound`), and the check keeps this process's one
 verification slot until its thread ends. On a loaded runner that is after the test it belongs to.
 
-- `resetInstall`, which every install of the player tests comes from, now waits for that work first, with
-  the wait the backup tests already use (`awaitNoHolds`). It waits before it sets the `atomicwrite`
+- The three fixtures that make an install whose backups must succeed, `resetInstall` (the one both failing
+  tests use), `bootPlayerServe` and `seedRestorableInstall`, now wait for that work first, with the wait
+  the backup tests already use (`awaitNoHolds`). `resetInstall` waits before it sets the `atomicwrite`
   seams, which that work may still read.
 - The wait is bounded at 30 s. Past it the run ends and prints every goroutine, where before two tests
   failed: a check that never ends then says where it stands.
-- Nothing in the bridge changed. Whether a real backup right after a serve that stopped should be refused
-  is backlog B1406.
+- Nothing in the bridge changed: a `bridge backup` right after a serve that stopped is still refused while
+  that serve's check runs, on purpose (`.claude/rules/backup.md`).
 
 Red before the wait, on 53202e63 with the test alone:
 `TestThePlayerFixtureWaitsForAnEarlierTestsCheck`, "answered with 1 holds of an earlier check still held".
