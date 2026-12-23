@@ -40,7 +40,7 @@ func optimizeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	filter := fs.String("filter", "", "case-sensitive substring filter on track path (empty = all)")
 	dryRun := fs.Bool("dry-run", false, "list candidates without converting")
 	force := fs.Bool("force", false, "re-convert even if a fresh sidecar already exists")
-	gc := fs.Bool("gc", false, "remove orphan rendition files (either layout, no DB row) and leave every other file, AND remove orphan DB rows (rows with no on-disk sidecar); skips conversion. Shares the upscale GC path — preserves BOTH optimized-* and upscaled-* sidecars.")
+	gc := fs.Bool("gc", false, "remove orphan rendition files (either layout, no DB row) and leave every other file, AND remove orphan DB rows (rows with no on-disk sidecar); skips conversion. Shares the upscale GC path — preserves BOTH optimized-* and upscaled-* sidecars. Refuses, whatever the other flags, while a library folder and the variants directory overlap.")
 	allowEmpty := fs.Bool("allow-empty", false, "with --gc: proceed even when no variant row references any sidecar (the library really was emptied); refused by default, because an empty catalog makes every rendition on disk look like an orphan")
 	allowMassDelete := fs.Bool("allow-mass-delete", false, gcAllowMassDeleteUsage)
 	allowMassOrphans := fs.Bool("allow-mass-orphans", false, "with --gc: unlink sidecar files no row references even when there are more of them than the catalog has rows in total (the files really are junk); refused by default, because that shape is a catalog that lost its index, and an unlinked rendition cannot be re-derived from disk")
@@ -77,6 +77,8 @@ func optimizeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) i
 			allowMassOrphans: *allowMassOrphans,
 			allowPartialWalk: *allowPartialWalk,
 			maxDeletePercent: r.cfg.VariantSweepMaxDeletePercent(),
+			library:          r.library,
+			libraryNow:       r.libraryNow,
 		})
 	}
 

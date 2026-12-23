@@ -24,10 +24,26 @@ import (
 // proves app.js READS orphanSidecarGCRefusal, and a kind added to the Go
 // side without words would still be read, then shown as its key.
 func TestEveryOrphanRefusalKindIsWorded(t *testing.T) {
-	// Three kinds: the lost index, the partial walk and the empty catalog
-	// (2026-09-28). integrity's TestEveryOrphanRefusalKindIsListed holds
-	// the list to every kind the sweep declares.
-	requireEveryRefusalKindIsWorded(t, "describeOrphanGCRefusal", 3, integrity.OrphanRefusalKinds())
+	// Four kinds: the lost index, the partial walk, the empty catalog and
+	// the library folder (backlog B1658). integrity's
+	// TestEveryOrphanRefusalKindIsListed holds the list to every kind the
+	// sweep declares.
+	requireEveryRefusalKindIsWorded(t, "describeOrphanGCRefusal", 4, integrity.OrphanRefusalKinds())
+}
+
+// TestTheLibraryRefusalIsWordedForAFolderThatCannotBeReached — the sweep gives
+// one kind for a library folder that overlaps the variants directory and for a
+// folder that does not resolve (integrity.LibraryLayout.Overlap), so the words
+// of that kind say what to do about the second one too.
+func TestTheLibraryRefusalIsWordedForAFolderThatCannotBeReached(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; this test executes the shipped console source")
+	}
+	line := describeRefusals(t, node, "describeOrphanGCRefusal", []string{string(integrity.OrphanRefusalLibraryRoot)})[0]
+	if want := "make it reachable, or take it out of the settings"; !strings.Contains(line, want) {
+		t.Errorf("the Jobs card says %q, without %q", line, want)
+	}
 }
 
 // TestEveryVariantRefusalKindIsWorded is the same for the variant integrity

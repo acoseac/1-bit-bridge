@@ -6191,7 +6191,10 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		// part of the tree (integrity.PartialWalkRefusal) — with no
 		// override, where `--gc` has --allow-mass-orphans and
 		// --allow-partial-walk — then unlinks a chunk of orphans, trying
-		// past any it cannot remove. Its refusal reaches the Jobs card
+		// past any it cannot remove. Like `--gc`, it never runs while a
+		// library root and the variants directory overlap
+		// (integrity.LibraryLayout, given live below: the roots are a hot
+		// setting). Its refusal reaches the Jobs card
 		// through orphanSweepStatus. Opt-in via `cfg.Integrity.OrphanSidecarSweepIntervalSec`;
 		// default zero (disabled), skipped silently when ≤ 0. The rules
 		// are in CLAUDE.md under "Job pools" (the forward sweep's
@@ -6209,6 +6212,10 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 				gcInterval,
 				cfg.VariantSweepMaxDeletePercent(),
 			)
+			orphanSweeper.SetLibraryLayout(func() integrity.LibraryLayout {
+				live := liveCfg()
+				return integrity.LibraryLayout{Roots: live.LibraryRoots, DataDir: live.DataDir}
+			})
 			stopOrphanSweeper := orphanSweeper.Start(scanCtx)
 			defer stopOrphanSweeper()
 			orphanSweepStatus = orphanSweeper.Status

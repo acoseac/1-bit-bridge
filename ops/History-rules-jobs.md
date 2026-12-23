@@ -2119,6 +2119,78 @@
   refused by the API's spending cap; the rule is the narrow one, decided
   here.
 
+- **…and no clean-up of the renditions runs while a library root and the
+  variants directory overlap** (2026-12-23, backlog B1658). The config
+  refuses a variants directory set inside a root; it accepts the reverse, and
+  a default one that is a link into a root. An original there has no row, so
+  the background sweep unlinked it, and `--gc` did where its name has a
+  rendition's shape. `LibraryLayout.Overlap` compares each root with the
+  tree, links resolved on both sides, and where the text of the two joins
+  nothing it compares identities (`liesIn`: `os.SameFile`, up the parents of
+  each side), since a disk can take two spellings of a name for one folder,
+  an accent composed and decomposed on macOS. Where it cannot tell, it
+  refuses: over a root, a tree or a data directory that does not resolve, and
+  over a folder whose identity cannot be read, which is an error or, on
+  Windows, an identity that is not the same as itself. Absence is neither:
+  such a path is compared through its nearest parent that is there.
+
+  One layout is no overlap: the tree in a data directory that lies in the
+  root, where the scan of that root passes over the data directory. The scan
+  goes by that directory's configured name alone, below the root as it is
+  configured (`fsutil.DataDir.Names`), and follows no link below the root. So
+  the exception asks for the folder the data directory really is, by the name
+  the walk meets it by (`scanPassesOver`: its path below the root, both
+  resolved, joined to the root as configured), and never by identity. The
+  scan indexes what is there, and the exception does not apply, where the
+  root is a link and the data directory is named by where it leads, where the
+  data directory is named through a link and the root is not, and where the
+  data directory is a link to another folder of the root. Nor does it where
+  the data directory's path spells the root's own part in another case on
+  macOS or Linux, which on macOS is more than it takes. A root inside the
+  data directory is served, and has no exception.
+
+  Both sweeps ask before they list or remove anything, `--gc` before its
+  scratch purge too, and again right before their unlinks, since the settings
+  or a link can change during a long walk. The second question is asked of
+  `SidecarInventory.WalkedRoot` too, where the unlinks go, and of the
+  settings as they are by then. The background sweep's are live. `--gc` reads
+  its file again, by the path its first reading resolved, and asks over both
+  readings, so a folder either one names refuses, and so does a file that
+  cannot be read again (`gcRefuseLibraryOverlapNow`); the directory it cleans
+  stays the one it started with. Each reading holds the roots in effect and
+  the ones the file names itself (`libraryLayoutIn`): `BRIDGE_LIBRARY_ROOTS`
+  replaces the file's list each time the settings load, while a folder the
+  running console adds is served at once and written into the file, so with
+  the variable set `--gc` took an original in that folder for an orphan. The
+  background sweep ends a streak of refusals only past the second question,
+  or with no row and nothing to unlink. The doctor's variants-index hints
+  that recommend `--gc` say, once each and in a fixed sentence
+  (`gcRefusesOverLibrary`), that it refuses over a library folder: a look at
+  one could hold the doctor on a mount that does not answer.
+
+  **Residuals**: the whole tree is refused, renditions included. A bind mount
+  of a folder below the other one is not seen, as no folder above it is that
+  one. On a Linux disk that folds case, a data directory configured in
+  another case than its folder's own name keeps the exception, though the
+  scan compares names exactly there and indexes it. A change made while a
+  chunk is unlinked counts from the next tick, and one after `--gc`'s second
+  question from its next run. The background sweep asks over the roots in
+  effect: with `BRIDGE_LIBRARY_ROOTS` set, a folder the console adds is one
+  of them until the next start and not after it, since the variable replaces
+  the list again. The bridge does not serve that folder then, and the sweep
+  takes the `.flac` files in it for orphans, where `--gc` still refuses.
+  `--gc` does not see a running service that loads another configuration
+  file, or whose environment names folders its own does not. The doctor's
+  sentence calls a library folder around both directories no obstacle, which
+  is not so where the exception does not apply. A library mount that never
+  answers holds either sweep at its question, and nothing is deleted
+  meanwhile. A folder inside the tree that is swapped for a link into the
+  library during the walk is not seen, and the unlinks go by path
+  (`reclaimOrphan`), so a file of the same name behind the link could go;
+  that is older than this rule, and closing it means unlinking through an
+  opened root. The variant watcher removes rows, never files, and does not
+  ask.
+
 - **…and a CLI forward sweep removes a file only once it is older than
   the grace, asked again just before its unlink: `--gc` is safe beside a
   running bridge** (2026-10-02, backlog B205). `upscale --gc` (optimize,

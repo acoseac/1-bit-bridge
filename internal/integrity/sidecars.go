@@ -112,10 +112,10 @@ const gcRetainedPerUnlink = 4
 //
 // Measured against the instant the sweep STARTED, not against the moment
 // of the unlink: the walk between them makes every file look older, and
-// the earlier instant is the conservative one. The background sweep takes
-// its tick's start, after its catalog listing and before its walk; the CLI
-// sweeps take theirs before their listing, since what comes between the
-// listing and the unlinks there (the row classification, the walk, the
+// the earlier instant is the conservative one. Every forward sweep takes it
+// before its catalog listing (the background one since backlog B1658, whose
+// refusal comes before the listing and needs its time), since what comes
+// between the listing and the unlinks (the row classification, the walk, the
 // refusals' checks) can take minutes on a large tree over a network mount,
 // and a file whose row committed just after the listing must still read as
 // recent at the end of it.
@@ -178,6 +178,13 @@ const orphanRefusalExamples = 3
 // that does is the refusal's latch, which Status reports to the console's
 // Jobs card.
 //
+// **Never while the library and the variants directory overlap** (backlog
+// B1658). An original recording in the variants directory has no row, and
+// this sweep weighs every `.flac`, so it unlinked originals wherever the
+// checks above let them by: fewer than ten, or no more than the catalog has
+// rows. A tick asks where the library lies (LibraryLayout.Overlap) before it
+// lists the catalog, and again right before its unlinks.
+//
 // **No override.** A background sweeper has nobody in the loop to express
 // intent — the reason `--allow-empty`, `--allow-mass-orphans` and
 // `--allow-partial-walk` exist on the CLI and not here — so a refused tick
@@ -186,10 +193,10 @@ const orphanRefusalExamples = 3
 // an identical line every tick makes every other line unfindable), one
 // Info line when a tick proceeds again, and a "refusing" badge on the Jobs
 // card for as long as the streak lasts. `bridge upscale --gc` with those
-// flags is the way past it. The threshold is
-// `cfg.Integrity.VariantSweepMaxDeletePercent`, the reverse sweep's knob
-// with the same meaning at this end (100 disables both guards, and the
-// partial-walk refusal with them).
+// flags is the way past it, but for the overlap, which it refuses too. The
+// threshold is `cfg.Integrity.VariantSweepMaxDeletePercent`, the reverse
+// sweep's knob with the same meaning at this end (100 disables both guards,
+// and the partial-walk refusal with them).
 //
 // **What the refusal does NOT cover.** MassOrphanRefusal refuses only when
 // its floor of ten, `orphans > rows` AND the ratio all hold, so a stranded
@@ -225,6 +232,9 @@ type OrphanSidecarSweeper struct {
 	// maxOrphanPercent is the mass-orphan refusal's threshold
 	// (cfg.Integrity.VariantSweepMaxDeletePercent); see MassOrphanRefusal.
 	maxOrphanPercent int
+	// libraryLayout answers where the library lies, live, as outputDir
+	// answers for the tree; see SetLibraryLayout.
+	libraryLayout func() LibraryLayout
 
 	// latch is the refusal's log latch (refusalLatch, shared with
 	// VariantWatcher), the only state that crosses ticks. Its kind is the
@@ -349,6 +359,7 @@ func NewOrphanSidecarSweeper(lister SidecarLister, outputDir func() string, inte
 		outputDir:        outputDir,
 		interval:         interval,
 		maxOrphanPercent: maxOrphanPercent,
+		libraryLayout:    func() LibraryLayout { return LibraryLayout{} },
 	}
 }
 
@@ -357,6 +368,15 @@ func NewOrphanSidecarSweeper(lister SidecarLister, outputDir func() string, inte
 // linker drops the call when unused.
 func (s *OrphanSidecarSweeper) SetOnTickComplete(fn func(unlinked int)) {
 	s.onTickComplete = fn
+}
+
+// SetLibraryLayout gives the sweep where the library lies, which decides
+// whether a tick may run at all (refusesForLibrary). fn is asked up to twice a
+// tick and its answer never kept, like outputDir's: the roots are a hot
+// setting. Call it before Start. A sweep given none has an empty layout, which
+// overlaps nothing.
+func (s *OrphanSidecarSweeper) SetLibraryLayout(fn func() LibraryLayout) {
+	s.libraryLayout = fn
 }
 
 // Start spins up the long-lived sweep goroutine and returns a
@@ -445,7 +465,9 @@ func (s *OrphanSidecarSweeper) run(ctx context.Context, done chan struct{}) {
 // counts 0). In order:
 //
 //  1. Resolve the tree and refuse an empty answer, before anything could
-//     resolve "" to the working directory.
+//     resolve "" to the working directory. Then refuse a tree that a library
+//     root overlaps (refusesForLibrary), before the listing and the walk,
+//     which can take minutes where that question takes a few lookups a root.
 //  2. List the catalog (AllVariants) BEFORE the walk — snapshot-then-walk,
 //     see the type's docblock.
 //  3. Take the whole tree's inventory, with no MaxEntries: a sweep that
@@ -461,15 +483,16 @@ func (s *OrphanSidecarSweeper) run(ctx context.Context, done chan struct{}) {
 //     counts describe part of the tree, which is the reason step 3 takes
 //     no MaxEntries.
 //  5. With an empty known set that passed, there is nothing to unlink:
-//     return. Otherwise unlink at most the chunk's worth of the retained
+//     return. Otherwise ask about the library again, of the tree the walk
+//     visited too, and unlink at most the chunk's worth of the retained
 //     orphans, trying them in walk order past any that fail, each
 //     re-checked first, from an inventory whose listed and walked paths
 //     pair up (reclaimOrphans).
 //
-// Every tick that reaches the walk logs one summary line (orphanTick.log),
-// but for one whose empty catalog meets a tree with nothing to remove,
-// which is quiet as it always was; a refused one logs its refusal through
-// the latch (noteRefusal).
+// Every tick that reaches the walk, and one refused in step 1 for the
+// library, logs one summary line (orphanTick.log), but for one whose empty
+// catalog meets a tree with nothing to remove, which is quiet as it always
+// was; a refused one logs its refusal through the latch (noteRefusal).
 func (s *OrphanSidecarSweeper) tick(ctx context.Context) int {
 	root := ""
 	if s.outputDir != nil {
@@ -479,6 +502,12 @@ func (s *OrphanSidecarSweeper) tick(ctx context.Context) int {
 		// Nothing resolved: refuse, before anything could resolve "" to
 		// "." (the working directory; WalkDir("") itself only errors).
 		logger.Warn("orphan sidecar sweep: refusing — no variants directory resolved")
+		return 0
+	}
+	// Taken before the first question, so that no refusal is dated from a
+	// zero time.
+	tickStart := time.Now()
+	if s.refusesForLibrary(tickStart, orphanTick{root: root}, root) {
 		return 0
 	}
 	rows, err := s.lister.AllVariants(ctx)
@@ -507,7 +536,6 @@ func (s *OrphanSidecarSweeper) tick(ctx context.Context) int {
 	// sweep builds its set the same way.
 	known := KnownSidecarSet(root, rows)
 
-	tickStart := time.Now()
 	chunk := s.effectiveChunkSize()
 	inv, err := TakeSidecarInventory(ctx, root, known, SidecarInventoryOptions{
 		Consider:       shouldConsiderSidecarFile,
@@ -588,18 +616,28 @@ func (s *OrphanSidecarSweeper) tick(ctx context.Context) int {
 		orphanTick{root: root, walked: true, inv: inv, refused: true}.log()
 		return 0
 	}
-	s.noteProceeding(root, inv, len(rows))
 	if len(known) == 0 {
 		// An empty catalog over a tree with nothing this sweep would remove
 		// is a bridge that has never rendered anything, or whose renditions
 		// are all gone: nothing to protect and nothing to do, so no summary
-		// line, as it always was.
+		// line, as it always was. A streak of refusals ends here all the same.
+		s.noteProceeding(root, inv, len(rows))
 		return 0
 	}
 
 	if s.beforeUnlinksForTest != nil {
 		s.beforeUnlinksForTest()
 	}
+	// Asked again, because the settings or a link can change during a long
+	// walk, and of the tree the walk visited too: the unlinks go there
+	// (OrphanWalkedPaths), wherever the configured path leads by now. Only a
+	// tick past this has proceeded, so a refusal here goes on with the streak
+	// before it. A change made while the unlinks below run, one chunk of
+	// files, is met by the next tick.
+	if s.refusesForLibrary(tickStart, orphanTick{root: root, walked: true, inv: inv}, root, inv.WalkedRoot) {
+		return 0
+	}
+	s.noteProceeding(root, inv, len(rows))
 	tally, stopErr := s.reclaimOrphans(ctx, inv, chunk, tickStart)
 	t := orphanTick{root: root, walked: true, inv: inv, tally: tally}
 	switch {
@@ -797,6 +835,20 @@ type orphanTally struct {
 	unlinked, gone, inGrace, notAFile, failed int
 }
 
+// refusesForLibrary reports whether the tick t describes must stop because a
+// library root and one of trees overlap (LibraryLayout.Overlap), and says it
+// as every refusal is said: through the latch, and on t's summary line.
+func (s *OrphanSidecarSweeper) refusesForLibrary(tickStart time.Time, t orphanTick, trees ...string) bool {
+	reason := s.libraryLayout().Overlap(trees...)
+	if reason == "" {
+		return false
+	}
+	s.noteRefusal(tickStart, t.root, orphanRefusal{OrphanRefusalLibraryRoot, msgOrphanLibraryRoot, reason, orphanLibraryRootHint}, nil)
+	t.refused = true
+	t.log()
+	return true
+}
+
 // noteRefusal logs a refused tick through the latch (refusalLatch): one
 // WARN when a streak of refused ticks starts, then at most one per
 // sweepRefusalRepeat while it lasts, measured between tick starts.
@@ -880,13 +932,17 @@ const (
 	// variants directory holds sidecar files, so every one of them would
 	// read as an orphan (emptyCatalogRefusal).
 	OrphanRefusalEmptyCatalog OrphanRefusalKind = "emptyCatalog"
+	// OrphanRefusalLibraryRoot: a library root and the variants directory
+	// overlap, or the bridge cannot tell whether they do, so an original
+	// recording could read as an orphan (LibraryLayout.Overlap).
+	OrphanRefusalLibraryRoot OrphanRefusalKind = "libraryRoot"
 )
 
 // OrphanRefusalKinds is every kind a refusing streak can be, for a caller
 // that has to word each one (the console's Jobs card) and a test that
 // holds it to that.
 func OrphanRefusalKinds() []OrphanRefusalKind {
-	return []OrphanRefusalKind{OrphanRefusalMassOrphans, OrphanRefusalPartialWalk, OrphanRefusalEmptyCatalog}
+	return []OrphanRefusalKind{OrphanRefusalMassOrphans, OrphanRefusalPartialWalk, OrphanRefusalEmptyCatalog, OrphanRefusalLibraryRoot}
 }
 
 // OrphanSweepStatus is what the background orphan sweep's refusal latch
@@ -962,12 +1018,19 @@ const orphanEmptyCatalogHint = "nothing was unlinked. With no row naming a sidec
 	"meant. Only if the files really are junk: `bridge upscale --gc --allow-empty --allow-mass-orphans`. This " +
 	"sweep has no override; it logs this when it starts refusing and once a day while it keeps refusing."
 
+// orphanLibraryRootHint is the advice of a refusal for a library root that
+// overlaps the variants directory, beside the reason's own, which names the
+// root and says what to move or set.
+const orphanLibraryRootHint = "nothing was unlinked. A recording that lies in both has no variant row and would read as an orphan. " +
+	"This sweep has no override; it logs this when it starts refusing and once a day while it keeps refusing."
+
 // The orphan sweep's refusal lines: the latched WARN of each kind, and the
 // Info line a tick logs when it proceeds after a streak of refusals.
 const (
 	msgOrphanRefusal       = "orphan sidecar sweep: refusing to unlink — the catalog is far smaller than the tree it describes"
 	msgOrphanPartialWalk   = "orphan sidecar sweep: refusing to unlink — the walk could not read part of the variants directory"
 	msgOrphanEmptyCatalog  = "orphan sidecar sweep: refusing to unlink — no variant row references any sidecar, but the variants directory holds sidecar files"
+	msgOrphanLibraryRoot   = "orphan sidecar sweep: refusing to unlink — a library root and the variants directory overlap, or the bridge cannot tell"
 	msgOrphanRefusalLifted = "orphan sidecar sweep: no longer refusing — this tick read the whole tree and its counts pass the mass-orphan check"
 )
 
@@ -980,10 +1043,10 @@ type orphanTick struct {
 	// tree.
 	walked bool
 	inv    SidecarInventory
-	// refused is true when the tick unlinked nothing on purpose: the
-	// catalog named no sidecar, the mass-orphan check refused, the walk
-	// could not read part of the tree, or the inventory's lists did not
-	// pair up.
+	// refused is true when the tick unlinked nothing on purpose: a library
+	// root overlaps the tree, the catalog named no sidecar, the mass-orphan
+	// check refused, the walk could not read part of the tree, or the
+	// inventory's lists did not pair up.
 	refused bool
 	tally   orphanTally
 	// cutShort is true when a stop or a failure ended the walk or the
@@ -1014,6 +1077,8 @@ func (t orphanTick) log() {
 			slog.Int("unreadable", t.inv.Unreadable),
 			slog.Bool("refused", t.refused),
 		)
+	} else if t.refused { // before its walk, for the library
+		attrs = append(attrs, slog.Bool("refused", true))
 	}
 	attrs = append(attrs,
 		slog.Int("unlinked", t.tally.unlinked),
@@ -1027,9 +1092,9 @@ func (t orphanTick) log() {
 	logger.LogAttrs(context.Background(), slog.LevelInfo, msg, attrs...)
 }
 
-// The orphan sweep's summary line, one per tick that reached the walk:
-// complete when its walk and its unlinks finished, cut short when a
-// shutdown or a failure ended one of them first.
+// The orphan sweep's summary line, one per tick that reached the walk or
+// refused before it: complete when its walk and its unlinks finished, or it
+// refused, cut short when a shutdown or a failure ended one of them first.
 const (
 	msgOrphanTickComplete = "orphan sidecar sweep: tick complete"
 	msgOrphanTickCutShort = "orphan sidecar sweep: tick cut short"
