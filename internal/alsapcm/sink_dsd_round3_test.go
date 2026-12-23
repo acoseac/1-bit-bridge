@@ -17,22 +17,35 @@ func TestNativeWriterFaultTerminal(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer func() { close(a.release); <-s.Done() }()
+	wrote := make(chan struct{})
+	// Revoke, so the writer ends where the fault never came.
+	defer func() { s.Revoke(); close(a.release); <-s.Done(); <-wrote }()
 	if e = s.Activate(context.Background(), 1); e != nil {
+		close(wrote)
 		t.Fatal(e)
 	}
 	a.armed.Store(true)
 	k.inspect(func(k *fakeKernel) { k.writes = []fakeWrite{{err: errnoEPIPE}} })
-	_, _ = s.WriteDSD(context.Background(), 1, []byte{1, 2, 3, 4}, []byte{1, 2, 3, 4}, 0, 32)
+	// Off this goroutine: where the writer reaches the fault before the write
+	// answers, the write waits for the release's budget, which only this
+	// goroutine's advance of the fake clock ends.
+	go func() {
+		defer close(wrote)
+		_, _ = s.WriteDSD(context.Background(), 1, []byte{1, 2, 3, 4}, []byte{1, 2, 3, 4}, 0, 32)
+	}()
+	await(t, a.parked, "fault cleanup")
 	answer := make(chan error, 1)
 	go func() { answer <- s.Finish(context.Background()) }()
-	await(t, a.parked, "fault cleanup")
 	k.advanceNow(2 * time.Second)
 	s.mu.Lock()
 	terminal := s.releasing && s.revoked && s.mode == Immediate && !s.releaseDeadline.IsZero()
+	fault := s.err
 	s.mu.Unlock()
 	if !terminal {
 		t.Error("writer fault entered cleanup without terminal release fence")
+	}
+	if !errors.Is(fault, errnoEPIPE) {
+		t.Error("the recorded fault is not the injected one", fault)
 	}
 	select {
 	case e = <-answer:
@@ -40,7 +53,7 @@ func TestNativeWriterFaultTerminal(t *testing.T) {
 			t.Error(e)
 		}
 	case <-time.After(2500 * time.Millisecond):
-		t.Error("Finish ignored fault cleanup deadline")
+		t.Fatal("Finish ignored fault cleanup deadline")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
