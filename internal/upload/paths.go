@@ -112,12 +112,15 @@ func AcceptedExt(name string) (accepted, isAudio bool) {
 }
 
 // ValidateRelPath checks a client-declared, forward-slash relative path and
-// returns its cleaned form.
+// returns its cleaned form. The path is a FILE's: its last segment is judged as
+// the file and every one before it as a folder, so a folder's path alone is not
+// a question it answers.
 //
-// It is called TWICE: once at session create so a rejection costs nothing, and
-// again at commit against the resolved root. The second call is the one that
-// matters — a session manifest is on disk between them and must not be trusted
-// to still say what it said.
+// It is called three times: at session create, so a rejection costs nothing,
+// and twice at commit, for the destinations the root guard is asked about
+// (commitTargets) and for each file just before it is moved into place
+// (commitOne). The last is the one that matters — a session manifest has been
+// on disk since the create and must not be trusted to still say what it said.
 func ValidateRelPath(rel string) (string, error) {
 	if rel == "" {
 		return "", fmt.Errorf("%w: empty", ErrInvalidPath)
@@ -160,8 +163,11 @@ func ValidateRelPath(rel string) (string, error) {
 	if len(segs) > maxDepth {
 		return "", fmt.Errorf("%w: deeper than %d segments", ErrInvalidPath, maxDepth)
 	}
-	for _, seg := range segs {
-		if err := validateSegment(seg); err != nil {
+	for i, seg := range segs {
+		// A segment's role comes from its place in the path alone, never from
+		// an extension or from what is on disk.
+		isDir := i < len(segs)-1
+		if err := validateSegment(seg, isDir); err != nil {
 			return "", err
 		}
 	}
@@ -180,7 +186,9 @@ func ValidateRelPath(rel string) (string, error) {
 	return cleaned, nil
 }
 
-func validateSegment(seg string) error {
+// validateSegment checks one segment of a declared path: a folder's name, or,
+// where isDir is false, the file's own.
+func validateSegment(seg string, isDir bool) error {
 	switch seg {
 	case "":
 		return fmt.Errorf("%w: empty path segment", ErrInvalidPath)
@@ -191,10 +199,12 @@ func validateSegment(seg string) error {
 		return fmt.Errorf("%w: segment longer than %d bytes", ErrInvalidPath, maxSegmentBytes)
 	}
 	// A leading dot is how the staging and trash directories hide from the
-	// scanner, so a client must not be able to write there. Every dot-named
-	// segment is refused, an album's folder the scanner does walk
-	// ("...And Justice for All": fsutil.HiddenDir) included.
-	if strings.HasPrefix(seg, ".") {
+	// scanner, so a client must not be able to write into a folder the scanner
+	// skips for it. A folder is judged by the scanner's own rule, which walks
+	// an album's or an artist's ("...And Justice for All", ".38 Special":
+	// fsutil.HiddenDir). The file is judged by its leading dot alone: whatever
+	// follows the dot, it is never library content (macOS's "._01.flac").
+	if isDir && fsutil.HiddenDir(seg) || !isDir && strings.HasPrefix(seg, ".") {
 		return fmt.Errorf("%w: segment starts with a dot", ErrInvalidPath)
 	}
 	for _, r := range seg {
@@ -224,30 +234,35 @@ func validateSegment(seg string) error {
 	return nil
 }
 
-// IsUnderStaging reports whether a library-relative path lies inside a staging
-// or trash directory — i.e. whether any segment is dot-prefixed.
+// IsUnderStaging reports whether a slash-separated FILE path below a library
+// root lies inside a staging or trash directory, or is hidden from the library
+// by any other leading dot: that of a folder the scanner skips for it
+// (fsutil.HiddenDir, so not "...And Justice for All"), or the file's own. The
+// last segment is judged as a file, as the trash judges its paths
+// (hiddenTrashPath), so a bare folder path is not a question it answers.
 //
 // **It has no production caller.** The docblock here used to call it "the
 // belt-and-braces check for paths that arrive from somewhere other than a
 // client declaration", which read as a live guard and was not one: what
 // actually keeps staging and trash out of the library is ValidateRelPath
-// refusing to produce a dot segment in the first place, and the scanner's own
-// dot-directory skip.
+// refusing a path into a folder the scanner skips in the first place, and the
+// scanner's own dot-directory skip.
 //
 // Kept rather than deleted because it is a pure predicate with unit tests,
 // and FuzzValidateRelPath runs it on every path ValidateRelPath accepts, which
 // must come back false: fuzz coverage of the client-supplied upload paths, an
-// untrusted-input surface, and dropping it to remove six lines is the wrong
+// untrusted-input surface, and dropping it to remove a few lines is the wrong
 // trade. It is the right function to reach for if a path ever does arrive from
 // somewhere that has not been through ValidateRelPath — what it must not do is
 // imply that one already does.
 func IsUnderStaging(rel string) bool {
-	for _, seg := range strings.Split(rel, "/") {
-		if strings.HasPrefix(seg, ".") {
+	dirs, file := path.Split(rel)
+	for _, dir := range strings.Split(dirs, "/") {
+		if fsutil.HiddenDir(dir) {
 			return true
 		}
 	}
-	return false
+	return strings.HasPrefix(file, ".")
 }
 
 // AssertRootContains is the final containment check, run at commit against the
