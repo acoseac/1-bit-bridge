@@ -21,7 +21,10 @@ import (
 // serve identifies the data directory once and gives it to the Resolver
 // api.New builds, which every reader of serve's shares, to its Scanner and to
 // its upload Manager, and bridge scan to its own Scanner; the commands that
-// only read the index name it. A new one joins the list with its own call.
+// only read the index name it. The sweeps' question whether the library and
+// the variants directory overlap reads no library, and identifies the data
+// directory to ask it what the scan passes over. A new one joins the list with
+// its own call.
 func TestEveryProductionReaderOfALibraryIsGivenTheDataDirectory(t *testing.T) {
 	builds := map[string]string{
 		"New":        "github.com/acoseac/1-bit-bridge/internal/fs",
@@ -65,6 +68,7 @@ func TestEveryProductionReaderOfALibraryIsGivenTheDataDirectory(t *testing.T) {
 		"cmd/bridge/upscale.go: bridgefs.New",
 		"cmd/bridge/upscale.go: bridgefs.New(cfg.LibraryRoots).WithDataDir(fsutil.DataDir{Dir: cfg.DataDir})",
 		"internal/api/api.go: bridgefs.New",
+		"internal/integrity/library_layout.go: fsutil.IdentifyDataDir(l.DataDir)",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the production readers of a library and the data directory each is given are\n\t%s\nwant\n\t%s",

@@ -26,7 +26,7 @@ type RefusalStatus[K comparable] struct {
 
 // refusalLatch is the log latch of a background sweep that refuses to
 // delete: the one state that crosses its ticks. Both sweeps in this
-// package keep one, OrphanSidecarSweeper for its three kinds of refusal
+// package keep one, OrphanSidecarSweeper for its four kinds of refusal
 // and VariantWatcher for its two (a relocation, and a variants directory
 // that reads as unmounted), so they cannot disagree about when a refusal
 // is logged, or about when the Jobs card hears of it.
