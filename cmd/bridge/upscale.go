@@ -147,7 +147,7 @@ func sweepLibraryLayout(cfg *config.Config, name string, boot config.BootFile, r
 		err = fmt.Errorf("the settings name %q now opens another file than the one this bridge started with, or none: "+
 			"point it back, or make sure the new file %s", name, before)
 	case err != nil:
-		err = fmt.Errorf("the settings file could not be read (%w): make it readable", err)
+		err = fmt.Errorf("the settings file cannot be read (%w): make it readable", err)
 	case known && nameErr != nil:
 		err = fmt.Errorf("the settings name %q no longer leads to the file this bridge started with (%w): "+
 			"point it back, or make sure the new file %s", name, nameErr, before)

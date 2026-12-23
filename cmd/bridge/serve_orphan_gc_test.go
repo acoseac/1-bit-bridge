@@ -163,7 +163,7 @@ func TestServesOrphanSweepRefusesOverSettingsThatDoNotDecode(t *testing.T) {
 					}
 				}
 			})
-			for _, want := range []string{"the settings file could not be read (", "): make it readable"} { // the reason's, not the message's
+			for _, want := range []string{"the settings file cannot be read (", "): make it readable"} { // the reason's, not the message's
 				if !strings.Contains(refusal, want) {
 					t.Errorf("the sweep warns %q, without %q", refusal, want)
 				}

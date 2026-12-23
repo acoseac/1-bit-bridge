@@ -246,7 +246,7 @@ func TestTheLibraryLayoutHoldsTheRootsTheFileNames(t *testing.T) {
 func TestTheSweepsLayoutIsOfTheFileTheBridgeStartedWith(t *testing.T) {
 	const (
 		repointed = "now opens another file than the one this bridge started with"
-		unread    = "the settings file could not be read ("
+		unread    = "the settings file cannot be read ("
 		before    = "names every folder that holds recordings of yours before you restart the bridge"
 	)
 	type files struct{ link, first, second string }
