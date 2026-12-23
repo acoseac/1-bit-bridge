@@ -98,11 +98,11 @@ func libraryLayoutOf(cfg *config.Config) integrity.LibraryLayout {
 //
 // raw is what that file held and err what reading it met. The commands pass
 // what loadCLIConfigFile answers, cfg loaded from raw, or nil beside an error.
-// sweepLibraryLayout passes a file that nothing has loaded: only its list of
-// folders is asked for, so it is decoded and not validated. An empty file, or
-// one of comments alone, is an error, as it is to the loader, which stops a
-// command before it comes here; for the sweep it would hide every root that
-// only the file named (backlog B1669).
+// sweepLibraryLayout passes what its file holds by then, which nothing has
+// loaded: only the list of folders is asked for, so it is decoded and not
+// validated. An empty file, or one of comments alone, is an error, as it is to
+// the loader, which stops a command before it comes here; for the sweep it
+// would hide every root that only the file named (backlog B1669).
 func libraryLayoutIn(cfg *config.Config, path string, raw []byte, err error) (integrity.LibraryLayout, error) {
 	if err != nil {
 		return integrity.LibraryLayout{}, err
@@ -125,7 +125,7 @@ func libraryLayoutIn(cfg *config.Config, path string, raw []byte, err error) (in
 // file (config.ReadConfigBytes).
 //
 // It reads the boot's file, not the one name opens by now, which may leave out
-// a folder of the running library, and resolves name after that read, so that
+// a folder that the boot's alone names, and resolves name after that read, so
 // one look also finds a link repointed during it. Every error says what to do,
 // which is never a restart alone: the next bridge knows nothing of a folder
 // that the new file leaves out. It comes with the folders in effect, whose

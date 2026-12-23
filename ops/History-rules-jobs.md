@@ -2154,11 +2154,12 @@
   or a link can change during a long walk. The second question is asked of
   `SidecarInventory.WalkedRoot` too, where the unlinks go, and of the
   settings as they are by then. The background sweep's are the live ones and
-  the file as it reads at each question (the B1669 paragraph below). `--gc`
-  reads its file again, by the path its first reading resolved, and asks over
-  both readings, so a folder either one names refuses, and so does a file that
-  cannot be read again (`gcRefuseLibraryOverlapNow`); the directory it cleans
-  stays the one it started with. Each reading holds the roots in effect and
+  what the file its bridge started with holds at each question (the B1669
+  paragraphs below). `--gc` reads its file again, by the path its first
+  reading resolved, and asks over both readings, so a folder either one names
+  refuses, and so does a file that cannot be read again
+  (`gcRefuseLibraryOverlapNow`); the directory it cleans stays the one it
+  started with. Each reading holds the roots in effect and
   the ones the file names itself (`libraryLayoutIn`): `BRIDGE_LIBRARY_ROOTS`
   replaces the file's list each time the settings load, while a folder the
   running console adds is served at once and written into the file, so with
@@ -2174,20 +2175,50 @@
   with `BRIDGE_LIBRARY_ROOTS` set a folder the console had added was one of
   them until the next start and not after it, and the sweep took the
   originals in that folder for orphans, where `--gc` refused. Serve hands it
-  `libraryLayoutIn` of the live settings and of the file's bytes, read by the
-  config's name at each of a tick's questions and never kept
-  (`SetLibraryLayout`). They are decoded, not loaded or validated: the file's
-  own list of folders is all that is asked for, and a file the next start
-  would refuse for another setting names them all the same. While the file
-  does not read or decode, or is empty or holds comments alone, a folder that
-  only it names would go unseen, so the tick refuses, under the overlap's
-  kind and with the file as its reason, which quotes no value of it
-  (`config.ValueFreeYAMLError`), and the first tick that can read it again
-  goes on as before. The latch goes by the kind, so where the file, mended,
-  shows a folder in the way, the log names that folder at the next daily
-  repeat. A serve whose settings name resolved to no file at its start has no
-  case of its own: it read its settings by that name, and the sweep reads
-  them by it again.
+  `libraryLayoutIn` of the live settings and of the file's bytes, read at
+  each of a tick's questions and never kept (`SetLibraryLayout`,
+  `sweepLibraryLayout`). They are decoded, not loaded or validated: the
+  file's own list of folders is all that is asked for, and a file the next
+  start would refuse for another setting names them all the same.
+
+  The file it reads is the one the boot read was of (`config.BootFile`),
+  never the one the settings' name opens by then. The name can be a link, and
+  one pointed at another file while the bridge runs would hide a folder that
+  only the first file names. The name is asked too, since the first file
+  alone would not show a folder that only the new one names, and it is
+  resolved after the read, not before it, so that one look also finds a link
+  pointed elsewhere during the read. Where it opens another file, or none,
+  the tick refuses, as a console save does (`compareTurn`). The folders of
+  the boot's own bytes are not kept for good instead: the Jobs card advises
+  taking a folder out of the settings, and that has to work.
+
+  A tick refuses wherever the bridge cannot tell which folders the file
+  names: while the file does not read or decode, or is empty or holds
+  comments alone; while the name opens another file, or leads to none; and
+  where the boot could resolve the name to no file at all, since nothing then
+  says which file the settings came from (the console refuses every save in
+  that state, `config.BootUnresolvedError`). Such a bridge still reads the
+  file by its name, for an overlap that it may show. **The cost: on a host
+  whose settings' name never resolves, this opt-in sweep does not run.** The
+  reason says what to do, and that is never a restart alone. After one the
+  new file is the boot's, a folder it leaves out is no library folder any
+  more, and the first tick would take the originals in it. So the advice is
+  to point the name back, or to make sure, before a restart, that the new
+  file names every folder that holds recordings. The reason quotes no value
+  of the file (`config.ValueFreeYAMLError`), and the first tick that can tell
+  the folders again goes on as before.
+
+  The folders in effect come with every such answer, so an overlap of theirs
+  is named even while the file does not read: the kind is `libraryRoot` then,
+  and the file a clause after the reason. Where the file is the only reason
+  the kind is `settingsFile`, because it is another thing to mend, and
+  because the latch goes by the kind: a tick that refuses for the other one
+  is said at once, not at the next daily repeat.
+  `TestTheSweepsLayoutIsOfTheFileTheBridgeStartedWith` (each answer),
+  `TestServesOrphanSweepRefusesOnceItsSettingsNameOpensAnotherFile` and
+  `TestServesOrphanSweepRefusesWhereItsBootResolvedNoFile` (through serve),
+  and integrity's `TestAnOverlapIsNamedWhileTheSettingsFileCannotBeRead` and
+  `TestARefusalOfTheOtherKindIsSaidAtOnce` pin it.
 
   **Residuals**: the whole tree is refused, renditions included. A bind mount
   of a folder below the other one is not seen, as no folder above it is that
@@ -2286,7 +2317,8 @@
   not that it is WORDED; `TestServeReportsTheOrphanSweepRefusalOnTheJobsCard`
   boots serve and is the only test that sees the wiring line (a new kind
   also joins `OrphanRefusalKinds`: the `/api/jobs` guard bullet under
-  **Admin console**). **The empty catalog is the third kind**
+  **Admin console**; `libraryRoot` and `settingsFile` did on 2026-12-23, the
+  overlap bullet above). **The empty catalog is the third kind**
   (`emptyCatalog`, 2026-09-28): it WARNed on every tick outside the latch
   (five lines in eight seconds at a 2 s interval, on a real serve) while
   the chip said "on". It is decided from the tick's inventory, ahead of
