@@ -6791,11 +6791,15 @@ The record is in
 
 ## B1178 — a restore replaces the database only in the directory it was started on (2026-12-23)
 
-- **…and a restore given its data directory's identity (`Targets.DataDir` and `DataDirID`, which bridge restore gives) replaces the database through the directory it was started on, opened as an `os.Root` and checked by a handle of its own before the promotion's first step, whatever the path leads to by then; the settle alone goes by path, as SQLite opens a database, so its answer is no evidence for the held directory's `-journal` and `-wal`** (2026-12-23, backlog B1178). **Don't go back to a removal or a rename by path there, take a settle by path for evidence of another directory's files, remove the staged copy by path once the promotion has it, or write the epoch with no comparison before it.**
+- **…and a restore given its data directory's identity (`Targets.DataDir` and `DataDirID`, which bridge restore gives), its database directly in that directory, replaces it through the directory it was started on, opened as an `os.Root` and checked by a handle of its own before the promotion's first step, whatever the path leads to by then; the settle alone goes by path, as SQLite opens a database, so its answer is no evidence for the held directory's `-journal` and `-wal`** (2026-12-23, backlog B1178). **Don't go back to a removal or a rename by path there, take a settle by path for evidence of another directory's files, remove the staged copy by path once the promotion has it, or write the epoch with no comparison before it.**
   `TestEachStepOfARestoreGivenItsDirectoryRunsOnce`,
   `TestARestoreKeepsToTheDirectoryItWasStartedOn`,
-  `TestARestoreGivenItsDirectoryEndsAsOneByPath` and
-  `TestAHeldDirectorysSidecarsAreAskedThemselves` pin it.
+  `TestARestoreGivenItsDirectoryEndsAsOneByPath`,
+  `TestAHeldDirectorysSidecarsAreAskedThemselves`,
+  `TestADatabaseIsDirectlyInItsDataDirectoryHoweverItIsSpelled`,
+  `TestAPromotionWaitsOnNoNamedPipeInItsDirectorysPlace`,
+  `TestAJournalSwappedAfterItsLookIsRefused` and
+  `TestAFileUnderTheStagedCopysNameOutlivesThePromotion` pin it.
 
 *What was true.* `bridge restore` samples its data directory's identity
 through a handle before its lock and asks the path again after the prompt
@@ -6817,9 +6821,15 @@ through the root with the identity (`heldIs`), as the waveform-only repair
 does (B652). The path is not asked there: it may lead back by then. An open
 root keeps its directory, so no other can take that identity while it is
 open, and each later comparison asks the path against `DataDirID`
-(`fsutil.DirStillIs`). On Windows Go opens the root with no delete sharing,
-so the system refuses to rename or remove that directory while the restore
-holds it; a link or a junction that leads to it can still be repointed.
+(`fsutil.DirStillIs`). Directly in it means that the database's `filepath.Dir`
+is that of its name joined to `DataDir` (`directlyIn`): a share's root,
+`\\host\share`, gets a separator at its end from `filepath.Dir` and none from
+`filepath.Clean`. `fsutil.OpenRoot` opens the directory, on unix as `dir/.`, so
+that what is no directory is refused before it is opened; `os.OpenRoot` waits on
+a named pipe for ever, the restore's locks held. No message shows the `/.`. On
+Windows Go opens the root with no delete sharing, so the system refuses to
+rename or remove that directory while the restore holds it; a link or a
+junction that leads to it can still be repointed.
 
 *What goes through it.* The look at the staged copy, which must be there as a
 regular file; the first look at the database, so a symbolic link at its name
@@ -6841,14 +6851,22 @@ answered nil is followed by its own questions asked of the held directory
 (`manifest.SettledIn`): the `-journal` not there, or a regular file
 `journalVerdict` passes, and the `-wal` not there or empty. Each name is
 looked at before it is opened, since an open through a root follows a link
-that stays inside it. A database SQLite calls damaged keeps its branch once
-the path has been compared: the warning, the three removals and the
-replacement. A refusal over what its `-wal` holds would leave a damaged
-database that no restore can replace, since one usually lies beside it.
+that stays inside it. The `-journal`'s open never waits on a named pipe put
+there by then (`fsutil.OpenAsFileIn`). It refuses where the name is gone, and
+where another process has a lease on the file: `OpenAsFile`'s second open of
+such a file could wait. What it opened must be a regular file and the one looked
+at, and the name, looked at once more, must still be that file and no link to
+it; what changes after that last look is not seen. A database SQLite calls
+damaged keeps its branch once the path has been compared: the warning, the
+three removals and the replacement. A refusal over what its `-wal` holds would
+leave a damaged database that no restore can replace, since one usually lies
+beside it. A name with no database, or with what is no regular file, has no
+settle and none of these questions.
 
 *The staged copy.* It leaves the restore's `staged` map, whose copies the
 restore's defer removes by path, before the directory is opened, and every
-return from its check to the rename removes it through the root. Where the
+return from its check to the rename removes it through the root. Once the
+rename has landed, what has that name is another's and stays. Where the
 directory cannot be opened, or is another one, nothing is removed, by path or
 otherwise: the copy stays where it was made and the refusal names it.
 
@@ -6867,7 +6885,8 @@ epoch's opens and its two removals, once the path has been compared; the
 staging of the copies and every other file a restore writes, bridge.yaml
 among them; and the two locks taken through the path (*A restore refuses a
 snapshot config that selects another data dir*, above). A caller that gives
-no identity, or whose database is not directly in the directory it names,
-keeps the path form on every step.
+no identity keeps the path form on every step; one whose database is not
+directly in the directory it names keeps it for the whole promotion, and has
+the path compared before the epoch alone.
 The record is in
 `ops/engineering-log/2026-12/2026-12-23-b1178--fix-b1178-restore-keeps-its-directory.md`.
