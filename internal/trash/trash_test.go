@@ -450,15 +450,17 @@ func TestSweepLeavesUnrecognisedDirectoriesAlone(t *testing.T) {
 func TestSplitIDRejectsMalformedInput(t *testing.T) {
 	for _, bad := range []string{
 		"", "nostamp", "abc/A/x.flac", "-1/A/x.flac", "123", "123/../x.flac",
-		"123/.hidden/x.flac", "123/",
+		"123/.hidden/x.flac", "123/", "123/A/.38 Special.flac", "123/A/.../x.flac",
 	} {
 		if _, _, err := splitID(bad); err == nil {
 			t.Errorf("splitID(%q) was accepted", bad)
 		}
 	}
-	stamp, rel, err := splitID("1700000000000000000/Artist/Album/01.flac")
-	if err != nil || stamp != "1700000000000000000" || rel != "Artist/Album/01.flac" {
-		t.Errorf("well-formed id: stamp=%q rel=%q err=%v", stamp, rel, err)
+	for _, want := range []string{"Artist/Album/01.flac", dotNamedTrack} {
+		stamp, rel, err := splitID("1700000000000000000/" + want)
+		if err != nil || stamp != "1700000000000000000" || rel != want {
+			t.Errorf("well-formed id of %q: stamp=%q rel=%q err=%v", want, stamp, rel, err)
+		}
 	}
 }
 
@@ -526,13 +528,14 @@ func TestRestoreAndPurgeRefuseIDsThatLeaveTheTrash(t *testing.T) {
 	}
 }
 
-// TestTrashedFileIsNotVisibleToAScanWalk — the dot-directory is what keeps
-// trashed content out of the manifest. Asserted here on the NAME rule the
-// scanner applies (ShouldSkipDir returns true for any "."-prefixed name), so a
-// rename of DirName that dropped the dot fails loudly.
+// TestTrashedFileIsNotVisibleToAScanWalk — the trash directory's name is what
+// keeps trashed content out of the manifest. Asserted here on the NAME rule the
+// scanner applies to a directory (ShouldSkipDir asks fsutil.HiddenDir), so a
+// rename of DirName that the scanner would walk fails loudly. A leading dot
+// alone no longer hides a directory: an album's name can start with one.
 func TestTrashedFileIsNotVisibleToAScanWalk(t *testing.T) {
-	if !strings.HasPrefix(DirName, ".") {
-		t.Fatalf("DirName = %q — without a leading dot the scanner walks the trash "+
+	if !fsutil.HiddenDir(DirName) {
+		t.Fatalf("DirName = %q — the scanner walks a directory of that name "+
 			"and re-indexes every deleted file", DirName)
 	}
 }

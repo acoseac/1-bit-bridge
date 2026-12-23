@@ -40,6 +40,7 @@ paths:
   - "internal/manifest/store.go"
   - "internal/manifest/testdata/**"
   - "internal/fsutil/walkroot*.go"
+  - "internal/fsutil/hiddendir*.go"
   - "internal/fsutil/notafile*.go"
   - "internal/fsutil/resolve*.go"
   - "internal/fsutil/opendir*.go"
@@ -91,7 +92,7 @@ lost my library."
 - **…and a link chain whose trailing-slash Lstat disagrees with Stat is still walked, under the configured spelling** (2026-10-12, backlog B257) → History-rules-scanner.md
 - **The walk of the string `WalkableRoot` returns is `WalkConfigured`** (2026-10-13, backlog B358) → History-rules-scanner.md
 - **A subtree scan OF the root runs the clean-empty guard Scan runs, and a line about a linked root names what it links to** (2026-09-28) → History-rules-scanner.md
-- **…and the guard counts only LIBRARY CONTENT, by the walk's own rule** (2026-09-28, CodeRabbit on #1076) → History-rules-scanner.md
+- **…and the guard counts only LIBRARY CONTENT, by the walk's own rule** (2026-09-28, #1076) **A dot still hides a folder, but for two shapes of name, an album's or an artist's: three or more dots and then something else, or one dot and then an ASCII digit (`fsutil.HiddenDir`)** (2026-12-22, backlog B1369) **Don't widen the two shapes, replace the dot with a list of names, or ask `HiddenDir` of a file.** → History-rules-scanner.md
 - **…and the rows it counts are the ROOT'S OWN: never a UPnP-routed row** (2026-09-29, backlog B51) → History-rules-scanner.md
 - **A link to a directory BELOW a root is still not followed, and the scanner SAYS so** (2026-09-29, backlog B74) **Never the `ModeSymlink` bit** → History-rules-scanner.md
 - **…and the watcher's look reads a root holding only links to directories as the scan's guard does, through the one reading they and the owning-root audit share (`lookAtContentlessRoot`)** (2026-11-07, backlog B742) **Don't classify a root holding no content anywhere but `lookAtContentlessRoot`, or clear `absent` for the links case: the parent scans read it.** → History-rules-scanner.md

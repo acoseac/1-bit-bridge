@@ -94,6 +94,31 @@ func TestListFollowsSymlinksMatchingStat(t *testing.T) {
 	}
 }
 
+// TestListShowsALinkToAnAlbumFolderWhoseNameStartsWithDots: a link is judged
+// by what it leads to, as every other row of the listing is, so a linked
+// folder with one of the two shapes of album name (fsutil.HiddenDir) is
+// listed as the folder it is. Only a folder is: a link to a file under such a
+// name, and one that leads nowhere, stay out like any dot-named file, and a
+// link under another dot name stays out whatever it leads to.
+func TestListShowsALinkToAnAlbumFolderWhoseNameStartsWithDots(t *testing.T) {
+	hs, tok, root := fileFixture(t)
+	album := filepath.Join(root, "Artist", "Album")
+	for name, target := range map[string]string{
+		".38 Special":              album,
+		"...And Justice for All":   album,
+		".38 Single.flac":          filepath.Join(root, "Artist", "Single.flac"),
+		".5 The Gray Chapter":      filepath.Join(root, "nothing here"),
+		".Trashes":                 album,
+		"...And Dead Justice.flac": filepath.Join(root, "nothing here"),
+	} {
+		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+			t.Skipf("symlink unsupported here: %v", err)
+		}
+	}
+
+	requireRootLists(t, hs, tok, "...And Justice for All/", ".38 Special/", "Artist/")
+}
+
 // A dangling symlink must still APPEAR in the listing — falling back to
 // the Readdir info on a stat failure is what keeps a broken link (or a
 // target on a mount that just went away) visible instead of silently

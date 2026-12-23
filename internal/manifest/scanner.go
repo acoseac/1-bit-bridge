@@ -4064,11 +4064,13 @@ func (s *Scanner) routedPathSet(ctx context.Context) map[string]struct{} {
 // ShouldSkipDir reports whether a walk of a library root leaves out a
 // directory of this name: never descended, never a folder row, never
 // watched, never counted by the doctor's inotify budget, and never taken as
-// content by the clean-empty guard (isLibraryEntry). Every dot-directory
-// (.Trashes, .Spotlight-V100, .fseventsd, a Samba .recycle, a ZFS .zfs, the
-// bridge's own upload staging and trash), and the directories an operating
-// system or NAS firmware puts in a volume or share: Windows' recycle bin
-// (`$RECYCLE.BIN`, `$Recycle.Bin` on a system drive) and System Volume
+// content by the clean-empty guard (isLibraryEntry). Every directory its
+// leading dot hides (fsutil.HiddenDir: .Trashes, .Spotlight-V100, .fseventsd,
+// a Samba .recycle, a ZFS .zfs, the bridge's own upload staging and trash, but
+// neither "...And Justice for All" nor ".38 Special", which a walk passed
+// over below its start until 2026-12-22, backlog B1369), and the directories
+// an operating system or NAS firmware puts in a volume or share: Windows'
+// recycle bin (`$RECYCLE.BIN`, `$Recycle.Bin` on a system drive) and System Volume
 // Information, ext4's lost+found, Synology's @eaDir (thumbnails and metadata
 // beside every media folder, holding one directory per file, named like the
 // file), #recycle and #snapshot, QNAP's @Recycle and @Recently-Snapshot, and
@@ -4089,7 +4091,7 @@ func ShouldSkipDir(name string) bool {
 		"~snapshot":
 		return true
 	}
-	return strings.HasPrefix(name, ".")
+	return fsutil.HiddenDir(name)
 }
 
 // isLibraryEntry reports whether a walk of a library root takes an entry as
@@ -4354,7 +4356,7 @@ func (t *throughStat) stat() (fs.FileInfo, error) {
 // without ModeDir: WalkDir descends none of them, and the scanner follows no
 // link to a directory below a library root (loops, #1070), so nothing under
 // one is indexed and a row under one is not seen by any walk. A name the walk
-// would skip as a directory (ShouldSkipDir: a dot-name, a recycle bin) is not
+// would skip as a directory (ShouldSkipDir: .Trashes, a recycle bin) is not
 // one: nothing could be indexed under it if it were a directory, so it is
 // nothing to report. A link whose target cannot be stat'ed is not one either:
 // what it names is not known, as for walkedFileTargetUnreadable.

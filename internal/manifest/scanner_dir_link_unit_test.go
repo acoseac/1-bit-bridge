@@ -35,6 +35,7 @@ func TestDirLinkEntryTellsALinkToADirectoryByTheStatThroughIt(t *testing.T) {
 		{"a regular file", 0, "01.flac", dir, nil, false, 0},
 		{"a directory", fs.ModeDir, "Album", dir, nil, false, 0},
 		{"a dot-named link to a directory", fs.ModeSymlink, ".snapshots", dir, nil, false, 0},
+		{"a link named like an album whose name starts with a dot", fs.ModeSymlink, ".38 Special", dir, nil, true, 1},
 		{"a link named like a recycle bin", fs.ModeIrregular, "$RECYCLE.BIN", dir, nil, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

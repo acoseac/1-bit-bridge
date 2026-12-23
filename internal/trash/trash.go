@@ -7,8 +7,8 @@
 //   - It is a same-filesystem rename, so it is instant even when the library
 //     is a network mount.
 //   - The dot-directory is invisible to the scanner (ShouldSkipDir returns
-//     SkipDir for any "."-prefixed name), so trashed content leaves the
-//     manifest and never comes back on the next walk.
+//     true for DirName), so trashed content leaves the manifest and never
+//     comes back on the next walk.
 //   - It is recoverable for a TTL window.
 //
 // THE BRIDGE HAS NEVER REMOVED A FILE FROM A LIBRARY ROOT. Every os.Remove in
@@ -247,9 +247,10 @@ func (m *Manager) trashRoot(root string) string { return filepath.Join(root, Dir
 
 // validRel checks a library-relative path in the DELETE direction.
 //
-// Dot segments are refused, so the staging and trash directories can never
-// themselves be targets — a delete of the trash via the delete endpoint would
-// be a loop, and a delete of staging would race a live upload.
+// A path with a segment its leading dot hides is refused (hiddenTrashPath), so
+// the staging and trash directories can never themselves be targets — a delete
+// of the trash via the delete endpoint would be a loop, and a delete of
+// staging would race a live upload.
 func validRel(rel string) (string, error) {
 	// A padded path is a different name. Trimming it addressed the unpadded
 	// file, which on a volume that folds spaces is a different folder's
@@ -273,9 +274,9 @@ func validRel(rel string) (string, error) {
 		if seg == "" || seg == "." || seg == ".." {
 			return "", fmt.Errorf("%w: %q segment", ErrInvalidPath, seg)
 		}
-		if strings.HasPrefix(seg, ".") {
-			return "", fmt.Errorf("%w: dot-prefixed segment", ErrInvalidPath)
-		}
+	}
+	if hiddenTrashPath(rel) {
+		return "", fmt.Errorf("%w: dot-prefixed segment", ErrInvalidPath)
 	}
 	if c := path.Clean(rel); c != rel {
 		return "", fmt.Errorf("%w: not in clean form", ErrInvalidPath)

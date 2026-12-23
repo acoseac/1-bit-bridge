@@ -135,9 +135,10 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 
 	entries := make([]Entry, 0, len(raw))
 	for _, ri := range raw {
-		// Skip hidden files — macOS/Windows both drop noise into every
-		// directory, none of it is music.
-		if len(ri.Name()) > 0 && ri.Name()[0] == '.' {
+		// What its leading dot hides goes by its name, before any stat:
+		// macOS, NAS firmware and the bridge itself drop such entries into
+		// a library, and none of it is music.
+		if fsutil.HiddenDir(ri.Name()) {
 			continue
 		}
 		if _, err := s.resolver.Resolve(childPath(clientPath, ri.Name())); errors.Is(err, bridgefs.ErrNotFound) {
@@ -149,6 +150,13 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		// calls the same path a directory. Resolve it so one listing
 		// can't disagree with the endpoints that act on its rows.
 		fi := listEntryInfo(abs, ri)
+		// A dot-named entry still here is an album's folder, "...And Justice
+		// for All" or ".38 Special", or a link to one: judged by what it
+		// resolved to, since any other dot-named entry (a file, a link that
+		// leads nowhere) stays hidden, whatever follows its dot.
+		if strings.HasPrefix(ri.Name(), ".") && !fi.IsDir() {
+			continue
+		}
 		entries = append(entries, Entry{
 			Name:    ri.Name(),
 			Path:    childPath(clientPath, ri.Name()),

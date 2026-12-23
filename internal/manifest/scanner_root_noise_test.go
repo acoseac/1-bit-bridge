@@ -42,6 +42,13 @@ var rootNoise = []struct {
 	{"@eaDir", func(t *testing.T, dir string) {
 		writeNoiseFile(t, filepath.Join(dir, "@eaDir", "01.flac", "SYNOINDEX_MEDIA_INFO"))
 	}},
+	// macOS's trash, and the folder a Kubernetes volume keeps its files in:
+	// dot-named directories the walk still skips, beside the two shapes of
+	// album name it takes (fsutil.HiddenDir). An audio file in each.
+	{".Trashes and ..data", func(t *testing.T, dir string) {
+		writeNoiseFile(t, filepath.Join(dir, ".Trashes", "x.flac"))
+		writeNoiseFile(t, filepath.Join(dir, "..data", "y.flac"))
+	}},
 }
 
 // writeNoiseFile writes a small file at p, making its directories.
@@ -101,10 +108,12 @@ var guardCases = []struct {
 
 // TestScanner_AnEmptiedRootHoldingOnlyNoiseSparesItsRows: an emptied mount
 // point holding only a .DS_Store, or only a Synology @eaDir, is empty to the
-// guard. Counting every entry, the guard read each as a root with content,
-// logged nothing, and the third scan reaped every row under it (measured, in
-// every case here). The sentinel still decides, and is now the only thing
-// that does: with it placed beside the noise, the rows go.
+// guard, and so is one holding only dot-named directories the walk skips.
+// Counting every entry, the guard read each as a root with content, logged
+// nothing, and the third scan reaped every row under it (measured, for the
+// .DS_Store and the @eaDir, in every case here). The sentinel still decides,
+// and is now the only thing that does: with it placed beside the noise, the
+// rows go.
 func TestScanner_AnEmptiedRootHoldingOnlyNoiseSparesItsRows(t *testing.T) {
 	for _, noise := range rootNoise {
 		for _, c := range guardCases {
@@ -235,6 +244,7 @@ func requireOnlyTheLibraryIndexed(t *testing.T, store *Store) {
 func TestShouldSkipDirNamesExactlyTheDetritus(t *testing.T) {
 	for _, name := range []string{
 		".Trashes", ".Spotlight-V100", ".fseventsd", ".recycle", ".zfs", ".snapshot",
+		"...", "..data", ".moneen.",
 		"$RECYCLE.BIN", "$Recycle.Bin", "System Volume Information", "lost+found",
 		"@eaDir", "#recycle", "#snapshot", "@Recycle", "@Recently-Snapshot", "~snapshot",
 	} {
@@ -245,6 +255,7 @@ func TestShouldSkipDirNamesExactlyTheDetritus(t *testing.T) {
 	for _, name := range []string{
 		"Lost+Found", "Lost & Found", "Recycler", "Recycled", "Snapshot", "Snapshots",
 		"recycle", "eaDir", "#1 Record", "@Home", "~Blue", "Artist", "CD1",
+		"...And Justice for All", "....Baby", ".38 Special", ".5 The Gray Chapter",
 	} {
 		if ShouldSkipDir(name) {
 			t.Errorf("ShouldSkipDir(%q) = true, want false: a folder of that name is library content", name)

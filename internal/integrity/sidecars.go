@@ -208,9 +208,10 @@ const orphanRefusalExamples = 3
 // the root is resolved before the walk and paths are reported under the
 // configured one (#959) — so a SYMLINKED variants directory is walked
 // now, where this sweep's own WalkDir used to Lstat the link, see one
-// non-directory entry and sweep nothing; dot-directories are pruned at
-// the walk; a link to a directory or a Windows junction is never a
-// candidate ("not a REGULAR file", #969); and a walk error fails closed.
+// non-directory entry and sweep nothing; the directories a library walk
+// skips are pruned at the walk; a link to a directory or a Windows
+// junction is never a candidate ("not a REGULAR file", #969); and a walk
+// error fails closed.
 // One difference is deliberate: this sweep considers `.flac` files only
 // (shouldConsiderSidecarFile) where the variants sweeps pass
 // ConsiderVariantSidecar and weigh renditions only, so each ratio is

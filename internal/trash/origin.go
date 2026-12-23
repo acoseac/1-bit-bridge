@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
 	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
 // originRecord is the library root a trashed file came from, and the path
@@ -44,13 +46,25 @@ func sidecarUnder(trashDir, audio string) (string, error) {
 	return filepath.Join(trashDir, rel), nil
 }
 
+// hiddenTrashPath reports whether a file's slash-separated path, below a
+// library root or below a stamp of the trash, has a segment its leading dot
+// hides. It is the one dot rule of what may be trashed, listed, swept and
+// restored (validRel, List, Sweep, checkOriginRecord).
+//
+// A folder is judged as the library's own walks judge it (fsutil.HiddenDir),
+// so a track in "...And Justice for All" can be deleted and put back. The last
+// segment is always a file, and any leading dot hides one: the root record
+// beside a trashed "01.flac" is ".01.flac.bridge-root", one dot and a digit,
+// which judged as a folder would be listed as an entry and counted by the
+// sweep.
 func hiddenTrashPath(rel string) bool {
-	for _, seg := range strings.Split(rel, "/") {
-		if strings.HasPrefix(seg, ".") {
+	dirs, file := path.Split(rel)
+	for _, seg := range strings.Split(dirs, "/") {
+		if fsutil.HiddenDir(seg) {
 			return true
 		}
 	}
-	return false
+	return strings.HasPrefix(file, ".")
 }
 
 func writeOriginRecord(trashDir, audio, root, rel string) error {
@@ -94,9 +108,12 @@ func checkOriginRecord(rec originRecord) error {
 		return errors.New("trash: root record")
 	}
 	for _, seg := range strings.Split(rec.Rel, "/") {
-		if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, ".") {
+		if seg == "" || seg == "." || seg == ".." {
 			return errors.New("trash: root record")
 		}
+	}
+	if hiddenTrashPath(rec.Rel) {
+		return errors.New("trash: root record")
 	}
 	return nil
 }
