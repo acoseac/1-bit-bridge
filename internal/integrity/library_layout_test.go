@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
@@ -25,6 +26,7 @@ type overlapSweep struct {
 	*OrphanSidecarSweeper
 	catalog *switchableLister
 	layout  LibraryLayout // the sweep's answer, read anew at each question
+	unread  error         // the error it comes with, read anew too
 	kept    []string      // the rendition, then the two originals
 	orphan  string
 }
@@ -46,7 +48,7 @@ func newOverlapSweep(t *testing.T, dir, library string, roots ...string) *overla
 	}
 	o.OrphanSidecarSweeper = NewOrphanSidecarSweeper(o.catalog, staticDir(dir), time.Hour, sweepPercent)
 	o.gracePeriodForTest = time.Nanosecond
-	o.SetLibraryLayout(func() LibraryLayout { return o.layout })
+	o.SetLibraryLayout(func() (LibraryLayout, error) { return o.layout, o.unread })
 	return o
 }
 
@@ -62,12 +64,12 @@ func requireKept(t *testing.T, paths ...string) {
 }
 
 // requireRefusal fails the test unless every file is there and the sweep
-// refuses for the overlap.
-func (o *overlapSweep) requireRefusal(t *testing.T) {
+// refuses as kind.
+func (o *overlapSweep) requireRefusal(t *testing.T, kind OrphanRefusalKind) {
 	t.Helper()
 	requireKept(t, append(o.kept, o.orphan)...)
-	if got := o.Status(); got.Refusing != OrphanRefusalLibraryRoot || got.Since.IsZero() {
-		t.Errorf("the status is %+v, want refusing %q since the tick", got, OrphanRefusalLibraryRoot)
+	if got := o.Status(); got.Refusing != kind || got.Since.IsZero() {
+		t.Errorf("the status is %+v, want refusing %q since the tick", got, kind)
 	}
 }
 
@@ -139,7 +141,7 @@ func TestNoOrphanSweepRunsWhileALibraryRootAndTheVariantsDirectoryOverlap(t *tes
 				o.requireSwept(t)
 				return
 			}
-			o.requireRefusal(t)
+			o.requireRefusal(t, OrphanRefusalLibraryRoot)
 			why := "library root " + strconv.Quote(at(tc.root))
 			if tc.link != "" && tc.target == "" {
 				why += " and the variants directory overlap, because " + strconv.Quote(at(tc.link)) + " does not resolve"
@@ -244,11 +246,11 @@ func TestALateOverlapRefusalKeepsItsStreak(t *testing.T) {
 	rec := loggingtest.Record(t)
 
 	o.tick(context.Background())
-	o.requireRefusal(t)
+	o.requireRefusal(t, OrphanRefusalLibraryRoot)
 	first := o.Status()
 	o.layout.Roots = nil
 	o.tick(context.Background())
-	o.requireRefusal(t)
+	o.requireRefusal(t, OrphanRefusalLibraryRoot)
 
 	if got := o.Status(); got != first {
 		t.Errorf("the second tick's status is %+v, want the first's, %+v", got, first)
@@ -256,6 +258,115 @@ func TestALateOverlapRefusalKeepsItsStreak(t *testing.T) {
 	requireLinesSay(t, rec.Failures(), 1, "one refusal line for both ticks", "WARN orphan sidecar sweep: refusing to unlink")
 	requireLinesSay(t, rec.Lines(msgOrphanRefusalLifted), 0, "no line that the streak ended")
 	requireLinesSay(t, rec.Lines(msgOrphanTickComplete), 2, "a summary for each tick", " refused=true")
+}
+
+// TestNoOrphanSweepUnlinksWhileTheSettingsFileCannotBeRead — a library folder
+// that only the settings file names goes unseen while that file cannot be read
+// (backlog B1669), so the sweep refuses, as a kind of its own and in the words
+// of the error it is given: at its first question, before it lists the catalog,
+// and at the one before its unlinks, where the refusal goes on with the streak.
+// The layout that comes with the error overlaps nothing, so it is the error
+// that refuses. The first tick the file can be read in sweeps as before.
+func TestNoOrphanSweepUnlinksWhileTheSettingsFileCannotBeRead(t *testing.T) {
+	base, unread := t.TempDir(), errors.New("a made-up cause")
+	o := newOverlapSweep(t, filepath.Join(base, "transcoded"), filepath.Join(base, "Music"))
+	rec := loggingtest.Record(t)
+
+	o.unread, o.lister = unread, unaskedLister{t}
+	o.tick(context.Background())
+	o.requireRefusal(t, OrphanRefusalSettingsFile)
+	first := o.Status()
+	requireLinesSay(t, rec.Failures(), 1, "the refusal", "WARN orphan sidecar sweep: refusing to unlink", "the settings file could not be read",
+		"a library folder that only it names could go unseen", "a made-up cause", "nothing was unlinked")
+
+	o.unread, o.lister = nil, o.catalog
+	o.beforeUnlinksForTest = func() { o.unread = unread }
+	o.tick(context.Background())
+	o.requireRefusal(t, OrphanRefusalSettingsFile)
+	if got := o.Status(); got != first {
+		t.Errorf("the second tick's status is %+v, want the first's, %+v", got, first)
+	}
+	requireLinesSay(t, rec.Failures(), 1, "one refusal line for both ticks")
+	requireLinesSay(t, rec.Lines(msgOrphanRefusalLifted), 0, "no line that the streak ended")
+	requireLinesSay(t, rec.Lines(msgOrphanTickComplete), 2, "a summary for each tick", " refused=true", " unlinked=0")
+
+	o.unread, o.beforeUnlinksForTest = nil, nil
+	o.tick(context.Background())
+	o.requireSwept(t)
+	requireLinesSay(t, rec.Lines(msgOrphanRefusalLifted), 1, "the streak's end", " ended=settingsFile")
+}
+
+// TestAnOverlapIsNamedWhileTheSettingsFileCannotBeRead — where both refuse, the
+// folder is the kind and the reason, and the file a clause after it: whoever
+// mends the file alone would leave the recordings where the sweep looks. The
+// file mended and the folder no longer there, the streak ends.
+func TestAnOverlapIsNamedWhileTheSettingsFileCannotBeRead(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "transcoded")
+	inside := filepath.Join(dir, "Music")
+	o := newOverlapSweep(t, dir, filepath.Join(base, "Music"), inside)
+	o.unread = errors.New("the settings file could not be read (a made-up cause)")
+	rec := loggingtest.Record(t)
+
+	o.tick(context.Background())
+	o.requireRefusal(t, OrphanRefusalLibraryRoot)
+	requireLinesSay(t, rec.Failures(), 1, "the refusal", "WARN orphan sidecar sweep: refusing to unlink", "library root "+strconv.Quote(inside),
+		"; and the settings file could not be read (a made-up cause)", "nothing was unlinked")
+
+	o.layout.Roots, o.unread = nil, nil
+	o.tick(context.Background())
+	o.requireSwept(t)
+	requireLinesSay(t, rec.Lines(msgOrphanRefusalLifted), 1, "the streak's end", " ended=libraryRoot")
+}
+
+// TestARefusalOfTheOtherKindIsSaidAtOnce — a settings file that cannot be read
+// and a folder to move are different work, so a sweep that goes from one to the
+// other, either way, says so in its next tick and not a day later, and its
+// status is the new streak's, which starts at that tick. The second tick of a
+// kind, an hour after the first, keeps the first one's start and says nothing
+// more.
+func TestARefusalOfTheOtherKindIsSaidAtOnce(t *testing.T) {
+	for _, order := range [][]OrphanRefusalKind{
+		{OrphanRefusalSettingsFile, OrphanRefusalLibraryRoot},
+		{OrphanRefusalLibraryRoot, OrphanRefusalSettingsFile},
+	} {
+		t.Run(string(order[0])+" first", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { // its clock moves in the case's sleeps alone
+				base := t.TempDir()
+				dir := filepath.Join(base, "transcoded")
+				inside := filepath.Join(dir, "Music")
+				o := newOverlapSweep(t, dir, filepath.Join(base, "Music"))
+				reasons := map[OrphanRefusalKind]string{
+					OrphanRefusalSettingsFile: "a made-up cause",
+					OrphanRefusalLibraryRoot:  "library root " + strconv.Quote(inside),
+				}
+				rec := loggingtest.Record(t)
+
+				said := 0
+				for _, kind := range order {
+					o.layout.Roots, o.unread = nil, nil
+					if kind == OrphanRefusalLibraryRoot {
+						o.layout.Roots = []string{inside}
+					} else {
+						o.unread = errors.New(reasons[kind])
+					}
+					start := time.Now()
+					for range 2 {
+						o.tick(context.Background())
+						o.requireRefusal(t, kind)
+						if since := o.Status().Since; !since.Equal(start) {
+							t.Errorf("it refuses as %q since %v, want since the first such tick, %v", kind, since, start)
+						}
+						time.Sleep(time.Hour)
+					}
+					warned := rec.Failures()
+					requireLinesSay(t, warned[said:], 1, "the refusal as "+string(kind), "WARN orphan sidecar sweep: refusing to unlink", reasons[kind])
+					said = len(warned)
+				}
+				requireLinesSay(t, rec.Lines(msgOrphanRefusalLifted), 0, "no line that the refusals ended")
+			})
+		})
+	}
 }
 
 // TestAnOverlapRefusalEndsOnceTheFoldersAreApart — moving the library folder
@@ -278,7 +389,7 @@ func TestAnOverlapRefusalEndsOnceTheFoldersAreApart(t *testing.T) {
 			rec := loggingtest.Record(t)
 
 			o.tick(context.Background())
-			o.requireRefusal(t)
+			o.requireRefusal(t, OrphanRefusalLibraryRoot)
 			if err := os.Rename(library, moved); err != nil {
 				t.Fatal(err)
 			}
@@ -314,7 +425,7 @@ func TestTheLateOverlapQuestionIsAskedOfTheTreeTheSweepWalked(t *testing.T) {
 	}
 
 	o.tick(context.Background())
-	o.requireRefusal(t)
+	o.requireRefusal(t, OrphanRefusalLibraryRoot)
 }
 
 // unaskedLister fails its test when the sweep lists the catalog.

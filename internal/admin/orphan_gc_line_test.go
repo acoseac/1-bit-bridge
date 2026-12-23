@@ -24,11 +24,11 @@ import (
 // proves app.js READS orphanSidecarGCRefusal, and a kind added to the Go
 // side without words would still be read, then shown as its key.
 func TestEveryOrphanRefusalKindIsWorded(t *testing.T) {
-	// Four kinds: the lost index, the partial walk, the empty catalog and
-	// the library folder (backlog B1658). integrity's
-	// TestEveryOrphanRefusalKindIsListed holds the list to every kind the
-	// sweep declares.
-	requireEveryRefusalKindIsWorded(t, "describeOrphanGCRefusal", 4, integrity.OrphanRefusalKinds())
+	// Five kinds: the lost index, the partial walk, the empty catalog, the
+	// library folder (backlog B1658) and the settings file (backlog B1669).
+	// integrity's TestEveryOrphanRefusalKindIsListed holds the list to every
+	// kind the sweep declares.
+	requireEveryRefusalKindIsWorded(t, "describeOrphanGCRefusal", 5, integrity.OrphanRefusalKinds())
 }
 
 // TestTheLibraryRefusalIsWordedForAFolderThatCannotBeReached — the sweep gives
@@ -36,13 +36,36 @@ func TestEveryOrphanRefusalKindIsWorded(t *testing.T) {
 // folder that does not resolve (integrity.LibraryLayout.Overlap), so the words
 // of that kind say what to do about the second one too.
 func TestTheLibraryRefusalIsWordedForAFolderThatCannotBeReached(t *testing.T) {
+	requireOrphanRefusalSays(t, integrity.OrphanRefusalLibraryRoot, "make it reachable, or take it out of the settings")
+}
+
+// TestTheSettingsFileRefusalIsWordedForEachOfItsCauses — the sweep gives one
+// kind where it cannot tell which library folders the settings file names
+// (backlog B1669): the file does not read, its name opens another one by now,
+// or the start could not tell which one it read. The words say each, and what
+// to do about it, which is no bare restart: the next bridge knows nothing of a
+// folder that the file it opens leaves out.
+func TestTheSettingsFileRefusalIsWordedForEachOfItsCauses(t *testing.T) {
+	requireOrphanRefusalSays(t, integrity.OrphanRefusalSettingsFile,
+		"the file could not be read", "Make the file readable",
+		"now opens another file than the one this bridge started with", "point them back",
+		"could not tell at its start which file it opened",
+		"names every folder that holds recordings of yours before you restart the bridge")
+}
+
+// requireOrphanRefusalSays runs the shipped words of the orphan sweep's kind
+// under node and fails the test for each of wants that is not in them.
+func requireOrphanRefusalSays(t *testing.T, kind integrity.OrphanRefusalKind, wants ...string) {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node not installed; this test executes the shipped console source")
 	}
-	line := describeRefusals(t, node, "describeOrphanGCRefusal", []string{string(integrity.OrphanRefusalLibraryRoot)})[0]
-	if want := "make it reachable, or take it out of the settings"; !strings.Contains(line, want) {
-		t.Errorf("the Jobs card says %q, without %q", line, want)
+	line := describeRefusals(t, node, "describeOrphanGCRefusal", []string{string(kind)})[0]
+	for _, want := range wants {
+		if !strings.Contains(line, want) {
+			t.Errorf("the Jobs card says %q, without %q", line, want)
+		}
 	}
 }
 
