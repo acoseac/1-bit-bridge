@@ -17,8 +17,14 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/player/engine"
 )
 
+// resetInstall writes a config, a data dir and a minted player identity, and
+// answers the config's path and the data dir. It first waits for every hold an
+// earlier test's backup work left behind: one refuses this install's backups,
+// since the process has one verification slot, and may still read the seams
+// set below (backlog B1355).
 func resetInstall(t *testing.T, adminAddr string) (string, string) {
 	t.Helper()
+	awaitNoHolds(t, "an earlier test's backup work still held the process")
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "bridge.yaml")
 	if err := os.WriteFile(cfg, []byte(fmt.Sprintf("dataDir: %s\nlibraryRoots: [%s]\nadminAddress: %s\n", dir, dir, adminAddr)), 0600); err != nil {
