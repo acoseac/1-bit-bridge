@@ -47,6 +47,9 @@ import (
 // operator's data, and including it in the ratio would let a crashed run
 // trip the guard on the next one.
 type SidecarInventory struct {
+	// WalkedRoot is the resolved directory the walk visited. Nothing sets
+	// it yet.
+	WalkedRoot string
 	// Files is every candidate the walk classified — the ones Consider
 	// accepted. Scratch files are NOT among them.
 	Files int

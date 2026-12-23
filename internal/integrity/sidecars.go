@@ -224,6 +224,8 @@ type OrphanSidecarSweeper struct {
 	// maxOrphanPercent is the mass-orphan refusal's threshold
 	// (cfg.Integrity.VariantSweepMaxDeletePercent); see MassOrphanRefusal.
 	maxOrphanPercent int
+	// libraryLayout answers where the library lies; see SetLibraryLayout.
+	libraryLayout func() LibraryLayout
 
 	// latch is the refusal's log latch (refusalLatch, shared with
 	// VariantWatcher), the only state that crosses ticks. Its kind is the
@@ -356,6 +358,12 @@ func NewOrphanSidecarSweeper(lister SidecarLister, outputDir func() string, inte
 // linker drops the call when unused.
 func (s *OrphanSidecarSweeper) SetOnTickComplete(fn func(unlinked int)) {
 	s.onTickComplete = fn
+}
+
+// SetLibraryLayout gives the sweep the library's layout. Nothing reads it
+// yet.
+func (s *OrphanSidecarSweeper) SetLibraryLayout(fn func() LibraryLayout) {
+	s.libraryLayout = fn
 }
 
 // Start spins up the long-lived sweep goroutine and returns a
@@ -879,6 +887,9 @@ const (
 	// variants directory holds sidecar files, so every one of them would
 	// read as an orphan (emptyCatalogRefusal).
 	OrphanRefusalEmptyCatalog OrphanRefusalKind = "emptyCatalog"
+	// OrphanRefusalLibraryRoot: a library root and the variants directory
+	// overlap. Nothing refuses for it yet.
+	OrphanRefusalLibraryRoot OrphanRefusalKind = "libraryRoot"
 )
 
 // OrphanRefusalKinds is every kind a refusing streak can be, for a caller

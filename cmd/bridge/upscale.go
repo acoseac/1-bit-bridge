@@ -1711,6 +1711,8 @@ type gcOptions struct {
 	// read: an operator who raised it to allow a big row reap is saying
 	// something about mass deletion, not about one direction of it.
 	maxDeletePercent int
+	// library is where the library lies. Nothing reads it yet.
+	library integrity.LibraryLayout
 }
 
 // runGC performs symmetric garbage collection on the variant store:

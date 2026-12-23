@@ -1,0 +1,170 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/integrity"
+	"github.com/acoseac/1-bit-bridge/internal/manifest"
+	"github.com/acoseac/1-bit-bridge/internal/transcode"
+)
+
+// plantLibraryInVariants writes, all past the grace, one orphan with a
+// rendition's name into variants, and into the library folder it returns, in
+// variants too, two originals, the second named as a rendition is.
+func plantLibraryInVariants(t *testing.T, variants string) (library string) {
+	t.Helper()
+	library = filepath.Join(variants, "Music")
+	writeAgedFile(t, transcode.VariantSidecarPath(variants, "Artist/Gone/01.flac", gcIdentityVariant), time.Hour)
+	writeAgedFile(t, filepath.Join(library, "01.flac"), time.Hour)
+	writeAgedFile(t, filepath.Join(library, "02.flac.optimized-v2-44100-16.flac"), time.Hour)
+	return library
+}
+
+// requireGCRefusedForLibrary fails the test unless a run answered exit code 1
+// and named library on stderr, and dir holds the files it held before, with
+// their bytes.
+func requireGCRefusedForLibrary(t *testing.T, code int, stderr, library, dir string, before map[string]string) {
+	t.Helper()
+	for _, want := range []string{"GC: refusing to run — ", "library root " + strconv.Quote(library), "no row was removed"} {
+		if code != 1 || !strings.Contains(stderr, want) {
+			t.Errorf("exit %d, want 1 and %q on stderr:\n%s", code, want, stderr)
+		}
+	}
+	if after := filesBelow(t, dir); !maps.Equal(after, before) {
+		t.Errorf("the run left %q, want %q with their bytes", slices.Sorted(maps.Keys(after)), slices.Sorted(maps.Keys(before)))
+	}
+}
+
+// TestNoGCRunsWhileALibraryRootIsInTheVariantsDirectory — an original there
+// has no row and may be named as a rendition is, and each of the three
+// commands removed it. A refused run removes nothing at all: not the orphan,
+// the row of a rendition that is missing, or an old render scratch.
+func TestNoGCRunsWhileALibraryRootIsInTheVariantsDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		run   func(context.Context, []string, io.Writer, io.Writer) int
+		flags []string
+	}{
+		{"upscale", upscaleCmd, nil},
+		{"optimize", optimizeCmd, nil},
+		{"render", renderCmd, nil},
+		{"upscale with every override", upscaleCmd, []string{"--allow-empty", "--allow-mass-delete", "--allow-mass-orphans", "--allow-partial-walk"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, dataDir := t.TempDir(), t.TempDir()
+			variants, temp := filepath.Join(base, "transcoded"), filepath.Join(base, "tmp")
+			library := plantLibraryInVariants(t, variants)
+			writeAgedFile(t, filepath.Join(transcode.RenderScratchDir(temp), "job.stageA.sox"), 24*time.Hour)
+			body := fmt.Sprintf("dataDir: %q\nlibraryRoots:\n    - %q\nupscale:\n    enabled: true\n    variantsDir: %q\n    tempDir: %q\n", dataDir, library, variants, temp)
+			cfgPath := filepath.Join(base, "bridge.yaml")
+			if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			store := openGCStore(t, manifest.DefaultDBPath(dataDir))
+			gcSeedVariant(t, store, variants, "Artist/Present/01.flac", true)
+			gcSeedVariant(t, store, variants, "Artist/Missing/01.flac", false)
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			before := filesBelow(t, base)
+
+			var stdout, stderr bytes.Buffer
+			code := tc.run(context.Background(), append([]string{"--config", cfgPath, "--gc"}, tc.flags...), &stdout, &stderr)
+			requireGCRefusedForLibrary(t, code, stderr.String(), library, base, before)
+			gcRequireKept(t, openGCStore(t, manifest.DefaultDBPath(dataDir)), 2, stderr.String())
+		})
+	}
+}
+
+// TestAGCAsksTheLateOverlapQuestionOfTheTreeItWalked — the unlinks go to the
+// tree the walk visited, so a root in that tree refuses them wherever the
+// variants link leads by then. The link leads to "b" as the run starts and
+// takes its directory's identity, to "a", which holds the library, for the
+// walk alone, and to "b" again before that identity is asked: led from "a" to
+// "b" there and nowhere else, the changed identity would refuse the run
+// first.
+func TestAGCAsksTheLateOverlapQuestionOfTheTreeItWalked(t *testing.T) {
+	gcClearDirHooks(t)
+	base := t.TempDir()
+	a, b, link := filepath.Join(base, "a"), filepath.Join(base, "b"), filepath.Join(base, "transcoded")
+	library := plantLibraryInVariants(t, a)
+	leadTo := func(dir string) {
+		_ = os.Remove(link)
+		if err := os.Symlink(dir, link); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+	}
+	store := gcIdentityStore(t)
+	for _, dir := range []string{a, b} { // the one row's rendition, in both
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		leadTo(dir)
+		gcSeedVariant(t, store, link, "Artist/Present/01.flac", true)
+	}
+	gcAfterClassifiedRow = func(string, integrity.SidecarVerdict) { leadTo(a) }
+	gcBeforeForwardSweep = func() { leadTo(b) }
+	before := filesBelow(t, base)
+
+	var stdout, stderr bytes.Buffer
+	code := runGC(context.Background(), &stdout, &stderr, store, link, t.TempDir(), gcOptions{maxDeletePercent: 20,
+		library: integrity.LibraryLayout{Roots: []string{library}, DataDir: t.TempDir()}})
+	requireGCRefusedForLibrary(t, code, stderr.String(), library, base, before)
+	gcRequireKept(t, store, 1, stderr.String())
+}
+
+// TestServesOrphanSweepIsGivenTheLibraryLayout reads main.go: runServe gives
+// the orphan sweep it starts the live config's roots and data directory,
+// before the start. A sweep with no layout asks nothing and refuses nothing.
+func TestServesOrphanSweepIsGivenTheLibraryLayout(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serve := topLevelFuncNamed(f, "runServe")
+	if serve == nil {
+		t.Fatal("main.go has no runServe")
+	}
+	var calls []string // the sweep's methods, in the order runServe calls them
+	layout := map[string]string{}
+	ast.Inspect(serve.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && isIdent(sel.X, "orphanSweeper") {
+			calls = append(calls, sel.Sel.Name)
+			ast.Inspect(call, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.AssignStmt:
+					layout[types.ExprString(x.Lhs[0])] = types.ExprString(x.Rhs[0])
+				case *ast.KeyValueExpr:
+					layout[types.ExprString(x.Key)] = types.ExprString(x.Value)
+				}
+				return true
+			})
+		}
+		return true
+	})
+	if want := []string{"SetLibraryLayout", "Start"}; !slices.Equal(calls, want) {
+		t.Errorf("runServe calls %v on its orphan sweep, want %v", calls, want)
+	}
+	if want := map[string]string{"live": "liveCfg()", "Roots": "live.LibraryRoots", "DataDir": "live.DataDir"}; !maps.Equal(layout, want) {
+		t.Errorf("the layout it gives is made of %v, want %v", layout, want)
+	}
+}

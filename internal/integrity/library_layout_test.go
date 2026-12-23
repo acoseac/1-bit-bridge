@@ -1,0 +1,234 @@
+package integrity
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"os"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
+)
+
+// overlapSweep is a background sweep of a variants directory that holds one
+// rendition with its row and one orphan with a rendition's name, beside a
+// library folder with two originals, the second named as a rendition is
+// (backlog B1658). Every file is past the grace.
+type overlapSweep struct {
+	*OrphanSidecarSweeper
+	catalog *switchableLister
+	layout  LibraryLayout // the sweep's answer, read anew at each question
+	kept    []string      // the rendition, then the two originals
+	orphan  string
+}
+
+// newOverlapSweep plants the files, the originals in library, and returns the
+// sweep of dir over a layout of roots, its data directory elsewhere.
+func newOverlapSweep(t *testing.T, dir, library string, roots ...string) *overlapSweep {
+	t.Helper()
+	files := seedTree(t, dir, "Artist/gone.flac.upscaled-v2-176400-24.flac", "Artist/01.flac.upscaled-v2-176400-24.flac")
+	files = append(files, seedTree(t, library, "01.flac", "02.flac.optimized-v2-44100-16.flac")...)
+	for _, p := range files {
+		ageFixtures(t, p)
+	}
+	o := &overlapSweep{
+		catalog: &switchableLister{rows: rowsNaming(files[1:2])},
+		layout:  LibraryLayout{Roots: roots, DataDir: filepath.Join(t.TempDir(), "data")},
+		kept:    files[1:],
+		orphan:  files[0],
+	}
+	o.OrphanSidecarSweeper = NewOrphanSidecarSweeper(o.catalog, staticDir(dir), time.Hour, sweepPercent)
+	o.gracePeriodForTest = time.Nanosecond
+	o.SetLibraryLayout(func() LibraryLayout { return o.layout })
+	return o
+}
+
+// requireKept fails the test for each of paths that is gone or holds other
+// bytes than seedTree wrote.
+func requireKept(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, p := range paths {
+		if b, err := os.ReadFile(p); err != nil || string(b) != "x" {
+			t.Errorf("%s holds %q, %v; want it as it was", p, b, err)
+		}
+	}
+}
+
+// requireRefusal fails the test unless every file is there and the sweep
+// refuses for the overlap.
+func (o *overlapSweep) requireRefusal(t *testing.T) {
+	t.Helper()
+	requireKept(t, append(o.kept, o.orphan)...)
+	if got := o.Status(); got.Refusing != OrphanRefusalLibraryRoot || got.Since.IsZero() {
+		t.Errorf("the status is %+v, want refusing %q since the tick", got, OrphanRefusalLibraryRoot)
+	}
+}
+
+// requireSwept fails the test unless the orphan alone is gone and the sweep
+// refuses nothing.
+func (o *overlapSweep) requireSwept(t *testing.T) {
+	t.Helper()
+	requireKept(t, o.kept...)
+	if _, err := os.Stat(o.orphan); !os.IsNotExist(err) || o.Status() != (OrphanSweepStatus{}) {
+		t.Errorf("the orphan's stat says %v and the status is %+v, want it gone and no refusal", err, o.Status())
+	}
+}
+
+// TestNoOrphanSweepRunsWhileALibraryRootAndTheVariantsDirectoryOverlap — an
+// original in the variants directory has no row, so the sweep read it as an
+// orphan and unlinked it. Paths are below the case's folder; the data
+// directory is "data" but where the case names another.
+func TestNoOrphanSweepRunsWhileALibraryRootAndTheVariantsDirectoryOverlap(t *testing.T) {
+	const in = "transcoded/Music"
+	for _, tc := range []struct {
+		name                     string
+		dir, library, root, data string
+		link, target             string // a link made first; onto itself where target is empty
+		sweeps                   bool
+	}{
+		{name: "a root in it", dir: "transcoded", library: in, root: in},
+		{name: "a root at it", dir: "transcoded", library: "transcoded", root: "transcoded"},
+		{name: "a root in it through a link outside it", dir: "transcoded", library: in, root: "alias", link: "alias", target: in},
+		{name: "a root that is a link onto itself", dir: "transcoded", library: in, root: "loop", link: "loop"},
+		{name: "a default folder that links into a root", dir: "data/transcoded", library: "Music/made/Album", root: "Music",
+			link: "data/transcoded", target: "Music/made"},
+		{name: "a default folder that links into a root in the data directory", dir: "data/transcoded", library: "data/Music/made/Album",
+			root: "data/Music", link: "data/transcoded", target: "data/Music/made"},
+		{name: "a sibling whose name starts with its name", dir: "transcoded", library: "transcoded-music", root: "transcoded-music", sweeps: true},
+		{name: "a data directory in a root", dir: "Music/bridge/transcoded", library: "Music", root: "Music", data: "Music/bridge", sweeps: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			at := func(rel string) string { return filepath.Join(base, filepath.FromSlash(rel)) }
+			if tc.link != "" {
+				target := at(tc.link)
+				if tc.target != "" {
+					target = mkdirAllUnder(t, base, tc.target)
+				}
+				mkdirAllUnder(t, base, path.Dir(tc.link))
+				if err := os.Symlink(target, at(tc.link)); err != nil {
+					t.Skipf("symlink: %v", err)
+				}
+			}
+			o := newOverlapSweep(t, at(tc.dir), at(tc.library), at(tc.root))
+			o.layout.DataDir = at(cmp.Or(tc.data, "data"))
+			rec := loggingtest.Record(t)
+
+			o.tick(context.Background())
+			if tc.sweeps {
+				o.requireSwept(t)
+				return
+			}
+			o.requireRefusal(t)
+			requireLinesSay(t, rec.Failures(), 1, "the refusal", "WARN orphan sidecar sweep: refusing to unlink",
+				"library root "+strconv.Quote(at(tc.root)), "nothing was unlinked")
+			requireLinesSay(t, rec.Lines(msgOrphanTickComplete), 1, "the tick's summary", " refused=true", " unlinked=0")
+		})
+	}
+}
+
+// TestALateOverlapRefusalKeepsItsStreak — the settings can change during a
+// long walk, so the sweep asks again right before its unlinks, and a refusal
+// there goes on with the streak an earlier tick began: what the tick's walk
+// proved does not end it first.
+func TestALateOverlapRefusalKeepsItsStreak(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "transcoded")
+	o := newOverlapSweep(t, dir, filepath.Join(dir, "Music"))
+	o.beforeUnlinksForTest = func() { o.layout.Roots = []string{filepath.Join(dir, "Music")} }
+	rec := loggingtest.Record(t)
+
+	o.tick(context.Background())
+	o.requireRefusal(t)
+	first := o.Status()
+	o.layout.Roots = nil
+	o.tick(context.Background())
+	o.requireRefusal(t)
+
+	if got := o.Status(); got != first {
+		t.Errorf("the second tick's status is %+v, want the first's, %+v", got, first)
+	}
+	requireLinesSay(t, rec.Failures(), 1, "one refusal line for both ticks", "WARN orphan sidecar sweep: refusing to unlink")
+	requireLinesSay(t, rec.Lines(msgOrphanRefusalLifted), 0, "no line that the streak ended")
+	requireLinesSay(t, rec.Lines(msgOrphanTickComplete), 2, "a summary for each tick", " refused=true")
+}
+
+// TestAnOverlapRefusalEndsOnceTheFoldersAreApart — moving the library folder
+// out is the refusal's own advice, and the next tick then sweeps and says the
+// refusals ended, over a variants directory that holds nothing any more and a
+// catalog with no row too.
+func TestAnOverlapRefusalEndsOnceTheFoldersAreApart(t *testing.T) {
+	for name, empty := range map[string]bool{"a rendition and an orphan stay": false, "nothing stays and no row": true} {
+		t.Run(name, func(t *testing.T) {
+			base := t.TempDir()
+			dir, moved := filepath.Join(base, "transcoded"), filepath.Join(base, "Music")
+			library := filepath.Join(dir, "Music")
+			o := newOverlapSweep(t, dir, library, library)
+			if empty { // the library's files alone; the first stands in for the orphan
+				if err := os.RemoveAll(filepath.Dir(o.orphan)); err != nil {
+					t.Fatal(err)
+				}
+				o.catalog.rows, o.kept, o.orphan = nil, o.kept[1:], o.kept[1]
+			}
+			rec := loggingtest.Record(t)
+
+			o.tick(context.Background())
+			o.requireRefusal(t)
+			if err := os.Rename(library, moved); err != nil {
+				t.Fatal(err)
+			}
+			o.layout.Roots = []string{moved}
+			for i, p := range o.kept {
+				o.kept[i] = strings.Replace(p, library, moved, 1)
+			}
+			o.tick(context.Background())
+			o.requireSwept(t)
+			requireLinesSay(t, rec.Lines(msgOrphanRefusalLifted), 1, "the streak's end", " ended=libraryRoot")
+		})
+	}
+}
+
+// TestTheLateOverlapQuestionIsAskedOfTheTreeTheSweepWalked — the unlinks go
+// to the tree the walk visited, wherever the variants link leads by then, so
+// a root in that tree refuses them once the link leads elsewhere.
+func TestTheLateOverlapQuestionIsAskedOfTheTreeTheSweepWalked(t *testing.T) {
+	base := t.TempDir()
+	walked, elsewhere := mkdirAllUnder(t, base, "a"), mkdirAllUnder(t, base, "b")
+	link := filepath.Join(base, "transcoded")
+	if err := os.Symlink(walked, link); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	o := newOverlapSweep(t, walked, filepath.Join(walked, "Music"))
+	o.outputDir = staticDir(link)
+	o.catalog.rows = rowsNaming([]string{link + strings.TrimPrefix(o.kept[0], walked)})
+	o.beforeUnlinksForTest = func() {
+		o.layout.Roots = []string{filepath.Join(walked, "Music")}
+		if err := errors.Join(os.Remove(link), os.Symlink(elsewhere, link)); err != nil {
+			t.Fatalf("repoint the variants link: %v", err)
+		}
+	}
+
+	o.tick(context.Background())
+	o.requireRefusal(t)
+}
+
+// unaskedLister fails its test when the sweep lists the catalog.
+type unaskedLister struct{ t *testing.T }
+
+func (l unaskedLister) AllVariants(context.Context) ([]VariantSnapshot, error) {
+	l.t.Error("the sweep listed the catalog before it asked about the overlap")
+	return nil, nil
+}
+
+// TestTheOverlapIsAskedBeforeTheCatalogIsListed — the question costs a few
+// lookups a root, the listing and the walk minutes.
+func TestTheOverlapIsAskedBeforeTheCatalogIsListed(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "transcoded")
+	o := newOverlapSweep(t, dir, filepath.Join(dir, "Music"), filepath.Join(dir, "Music"))
+	o.lister = unaskedLister{t}
+	o.tick(context.Background())
+}
