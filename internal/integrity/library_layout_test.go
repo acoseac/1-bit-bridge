@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -193,6 +194,92 @@ func TestOverlapTakesOneFolderInTwoSpellingsForOne(t *testing.T) {
 				check("Overlap, on a disk that takes both", l.Overlap(at(tc.tree)))
 			}
 		})
+	}
+}
+
+// TestADataDirectoryInARootIsPassedOverOnlyByItsSpellingOnDisk — the scan
+// meets the data directory by the name the disk lists, and passes over it by
+// its configured one. Where a disk opens both spellings of a name (macOS: an
+// accent composed and decomposed), the two can differ: the scan then indexes
+// that folder, and an original in the variants directory there is no orphan.
+// A spelling that differs in case alone is the scan's to fold, and it does,
+// but for Linux.
+func TestADataDirectoryInARootIsPassedOverOnlyByItsSpellingOnDisk(t *testing.T) {
+	const composed, decomposed = "Caf\u00e9", "Cafe\u0301"
+	for _, tc := range []struct {
+		name, onDisk, data string // both below the root
+		overlaps           bool
+	}{
+		{name: "a folder above it, decomposed on disk", onDisk: decomposed + "/bridge", data: composed + "/bridge", overlaps: true},
+		{name: "a folder above it, composed on disk", onDisk: composed + "/bridge", data: decomposed + "/bridge", overlaps: true},
+		{name: "its own name", onDisk: decomposed, data: composed, overlaps: true},
+		{name: "decomposed in both", onDisk: decomposed + "/bridge", data: decomposed + "/bridge"},
+		// Linux compares names exactly, on a disk that folds case too.
+		{name: "another case", onDisk: "Bridge", data: "bridge", overlaps: runtime.GOOS == "linux"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "Music")
+			mkdirAllUnder(t, root, tc.onDisk+"/transcoded")
+			data := filepath.Join(root, filepath.FromSlash(tc.data))
+			if _, err := os.Stat(data); err != nil {
+				t.Skipf("this disk takes the two spellings for two folders: %v", err)
+			}
+			dataDir, _ := fsutil.IdentifyDataDir(data)
+			if passed := dataDir.Names(root, filepath.Join(root, filepath.FromSlash(tc.onDisk))); passed == tc.overlaps {
+				t.Fatalf("the scan passes over that folder: %v; the case is about the other answer", passed)
+			}
+			got := LibraryLayout{Roots: []string{root}, DataDir: data}.Overlap(filepath.Join(data, "transcoded"))
+			want := "library root " + strconv.Quote(root) + " and the variants directory overlap: "
+			if tc.overlaps != strings.HasPrefix(got, want) || !tc.overlaps && got != "" {
+				t.Errorf("Overlap says %q; the scan indexes that folder: %v", got, tc.overlaps)
+			}
+		})
+	}
+}
+
+// TestOverlapCannotTellWhatADirectoryItCannotListCallsTheDataDirectory — a
+// folder can let a known name through and refuse to list its names. Which
+// name a scan would meet the data directory by has no answer then.
+func TestOverlapCannotTellWhatADirectoryItCannotListCallsTheDataDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("no folder here refuses to list its names")
+	}
+	root := filepath.Join(t.TempDir(), "Music")
+	tree := mkdirAllUnder(t, root, "shelf/bridge/transcoded")
+	shelf := filepath.Join(root, "shelf")
+	if err := os.Chmod(shelf, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(shelf, 0o700) })
+	data := filepath.Dir(tree)
+	got := LibraryLayout{Roots: []string{root}, DataDir: data}.Overlap(tree)
+	want := "cannot tell whether library root " + strconv.Quote(root) + " and the variants directory overlap, because the name the disk lists " + strconv.Quote(data) + " by cannot be read"
+	advice := ": let the bridge list every folder from that library root down to the data directory"
+	if !strings.HasPrefix(got, want) || !strings.HasSuffix(got, advice) {
+		t.Errorf("Overlap says %q, want %q and %q", got, want, advice)
+	}
+}
+
+// TestADataDirectoryThatIsThereAfterAllIsNotPassedOverAsMissing — a folder
+// that went missing while its name was looked up can be back for the walk, so
+// a missing name is no answer unless the data directory is missing too.
+func TestADataDirectoryThatIsThereAfterAllIsNotPassedOverAsMissing(t *testing.T) {
+	root := mkdirAllUnder(t, t.TempDir(), "Music")
+	data := filepath.Join(root, "shelf", "bridge")
+	tree := filepath.Join(data, "transcoded")
+	l := LibraryLayout{Roots: []string{root}, DataDir: data}
+	if got := l.Overlap(tree); got != "" {
+		t.Errorf("Overlap says %q of a data directory that is not there", got)
+	}
+	back := func(p string) (fs.FileInfo, error) {
+		if p == data {
+			return os.Stat(root) // any folder that is there
+		}
+		return os.Stat(p)
+	}
+	want := "because the name the disk lists " + strconv.Quote(data) + " by cannot be read"
+	if got := l.overlap([]string{tree}, back); !strings.Contains(got, want) {
+		t.Errorf("overlap says %q of one that is back, want %q", got, want)
 	}
 }
 

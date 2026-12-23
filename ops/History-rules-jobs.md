@@ -2140,7 +2140,8 @@
   configured (`fsutil.DataDir.Names`), and follows no link below the root. So
   the exception asks for the folder the data directory really is, by the name
   the walk meets it by (`scanPassesOver`: its path below the root, both
-  resolved, joined to the root as configured), and never by identity. The
+  resolved, each part spelled as the disk lists it, joined to the root as
+  configured), and never by identity. The
   scan indexes what is there, and the exception does not apply, where the
   root is a link and the data directory is named by where it leads, where the
   data directory is named through a link and the root is not, and where the
@@ -2148,6 +2149,23 @@
   the data directory's path spells the root's own part in another case on
   macOS or Linux, which on macOS is more than it takes. A root inside the
   data directory is served, and has no exception.
+
+  **The exception reads the data directory's name off the disk**
+  (2026-12-23, backlog B1669). It took the name as configured, and a Mac's
+  disk opens `Café` whether its accent is composed or decomposed. With the
+  other of the two in the settings, the scan met that folder by a name it did
+  not know as the data directory's and indexed it, the exception still
+  answered that the scan passes over it, and a clean-up took an original
+  there for an orphan. Each part is now spelled as the folder above it lists
+  it (`fsutil.Speller`, by identity), and the scan's own comparison decides,
+  so another case is still passed over on macOS, where the scan folds case,
+  and is refused on a Linux disk that folds case, where the scan does not. A
+  data directory that is not there keeps its configured name, since it holds
+  nothing to unlink; one in a folder that does not let its names be listed is
+  a refusal of its own, and so is one whose name went missing during the look
+  and that is there when asked again. The scan itself still indexes such a folder, and
+  nothing in it is served (`fsutil.DataDir.Check`): the remedy is the
+  spelling in the settings.
 
   Both sweeps ask before they list or remove anything, `--gc` before its
   scratch purge too, and again right before their unlinks, since the settings
@@ -2246,9 +2264,11 @@
 
   **Residuals**: the whole tree is refused, renditions included. A bind mount
   of a folder below the other one is not seen, as no folder above it is that
-  one. On a Linux disk that folds case, a data directory configured in
-  another case than its folder's own name keeps the exception, though the
-  scan compares names exactly there and indexes it. A change made while a
+  one. On a Linux disk that tells case apart, a link that spells the data
+  directory's name in capitals makes the disk look like one that folds case
+  (`fsutil.IsUnderAny`), and a variants directory linked to a folder whose
+  name differs from the data directory's in case alone then counts as lying
+  in it. A change made while a
   chunk is unlinked counts from the next tick, and one after `--gc`'s second
   question from its next run. `--gc` does not see a running service that
   loads another configuration file, or whose environment names folders its
