@@ -11,9 +11,13 @@ writer was parked, and the release's budget runs on the fake clock, which only t
 
 - `WriteDSD` runs on a goroutine of its own, which the test's cleanup joins. `Finish` now starts once the
   writer is parked: started beside the write, it could come first and the fault would never happen.
-- Nothing in the bridge changed. With a real clock the budget ends the wait after 2 s.
+- The cleanup revokes the sink first, so a run where the fault never comes ends too, and a `Finish` that
+  misses its deadline ends the test there. The test also checks that the recorded fault is the injected one.
+- `qualificationVersion` is 78: the check behind "native qualification evidence" counts the package's test
+  files. Nothing else in the bridge changed. With a real clock the budget ends the wait after 2 s.
 
 Shown with a 50 ms sleep before `WriteDSD`'s answer (`sink_dsd.go`, not committed), which forces the order:
 the old test hangs in `releaseOutcome`, as in the run's dump; the new one passed 20 of 20 under the race
-detector. The package's other `TestNative…` cases, 105 in all, pass with a sleep of 3 ms there. Without
+detector. The package's 104 other `TestNative…` cases pass with a sleep of 3 ms there, which looks at that
+one answer and at no other write. Without
 the sleep the new test passed 200 of 200 under the race detector.
