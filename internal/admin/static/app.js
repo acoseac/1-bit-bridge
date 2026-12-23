@@ -7058,6 +7058,12 @@ function describeOrphanGCRefusal(kind) {
       return "A library folder and the variants directory overlap, or the bridge cannot tell, so a recording of yours " +
         "could read as an orphan: nothing is unlinked until you move that folder out or choose another variants directory. " +
         "If a folder cannot be reached, make it reachable, or take it out of the settings.";
+    case "settingsFile":
+      return "The bridge cannot tell which library folders its settings file names: the file could not be read, its name " +
+        "now opens another file than the one this bridge started with, or the bridge could not tell at its start which " +
+        "file it opened. Nothing is unlinked. Make the file readable; if you pointed the settings at another file, point " +
+        "them back, or make sure the file they open now names every folder that holds recordings of yours before you " +
+        "restart the bridge.";
     default:
       return `Nothing is unlinked (${kind}).`;
   }
