@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/backup"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/player/engine"
 )
@@ -20,6 +22,24 @@ func upgradeInstall(t *testing.T) (string, string) {
 		}
 	}
 	return cfg, dir
+}
+
+// TestThePlayerFixtureWaitsForAnEarlierTestsCheck: a check an earlier test's
+// serve gave up at its stop holds this process's one verification slot until
+// its thread ends, which on a loaded machine is after that test. An install
+// made meanwhile has a backup refused for it (backlog B1355), so resetInstall
+// answers once it is gone.
+func TestThePlayerFixtureWaitsForAnEarlierTestsCheck(t *testing.T) {
+	_, dataDir, root := backupInstall(t)
+	letGo := checkGivenUpIn(t, nil, dataDir, root)
+	if backup.ActiveHoldsForTest() == 0 {
+		t.Fatal("the earlier check holds nothing, so there is nothing to wait for")
+	}
+	time.AfterFunc(200*time.Millisecond, letGo)
+	upgradeInstall(t)
+	if n := backup.ActiveHoldsForTest(); n != 0 {
+		t.Errorf("the install was answered with %d holds of an earlier check still held", n)
+	}
 }
 
 func TestBackupUpgradeBusyNamesStoppingTheService(t *testing.T) {
