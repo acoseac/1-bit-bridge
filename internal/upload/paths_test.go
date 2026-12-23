@@ -8,89 +8,151 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
 
+// inDotNamedFolders are files in folders whose names start with dots and which
+// a scan walks, since they are an album's or an artist's (fsutil.HiddenDir):
+// three or more dots and then something else, or one dot and then an ASCII
+// digit. The last two are one album spelled twice, its accent composed and
+// decomposed, written by their code points: an upload keeps the spelling it is
+// sent.
+var inDotNamedFolders = []string{
+	"Metallica/...And Justice for All/01.flac",
+	".38 Special/01.flac",
+	".5/....Baby/01.flac",
+	".38.flac/01.flac",
+	"Metallica/...And Justic\u00e9 for All/01.flac",
+	"Metallica/...And Justice\u0301 for All/01.flac",
+}
+
 func TestValidateRelPath(t *testing.T) {
-	cases := []struct {
+	const (
+		accepted     = ""
+		padded       = "leading or trailing whitespace"
+		emptySegment = "empty path segment"
+		backslash    = "contains a backslash"
+		control      = "control character in segment"
+		leadingDot   = "segment starts with a dot"
+		trailingDot  = "segment ends with a dot or space"
+	)
+	type relPathCase struct {
 		name string
 		in   string
-		ok   bool
-	}{
+		// reason is what the refusal says after ErrInvalidPath's own words,
+		// or accepted: the path comes back as it was sent.
+		reason string
+	}
+	cases := []relPathCase{
 		// Shapes a real library produces.
-		{"simple", "Pink Floyd/Dark Side/01 Speak to Me.flac", true},
-		{"root level file", "track.flac", true},
-		{"unicode", "Zdob și Zdub/Ethnomecanica/01 Ливень.flac", true},
-		{"spaces and punctuation", "AC-DC/Back in Black (Remaster)/01 Hells Bells.flac", true},
-		{"cover art", "Artist/Album/cover.jpg", true},
-		{"booklet", "Artist/Album/booklet.pdf", true},
-		{"lyrics companion", "Artist/Album/01 Song.lrc", true},
-		{"cue sheet", "Artist/Album/album.cue", true},
-		{"uppercase extension", "Artist/Album/01 Song.FLAC", true},
+		{"simple", "Pink Floyd/Dark Side/01 Speak to Me.flac", accepted},
+		{"root level file", "track.flac", accepted},
+		{"unicode", "Zdob și Zdub/Ethnomecanica/01 Ливень.flac", accepted},
+		{"spaces and punctuation", "AC-DC/Back in Black (Remaster)/01 Hells Bells.flac", accepted},
+		{"cover art", "Artist/Album/cover.jpg", accepted},
+		{"booklet", "Artist/Album/booklet.pdf", accepted},
+		{"lyrics companion", "Artist/Album/01 Song.lrc", accepted},
+		{"cue sheet", "Artist/Album/album.cue", accepted},
+		{"uppercase extension", "Artist/Album/01 Song.FLAC", accepted},
 
 		// Traversal and absolutes.
-		{"parent traversal", "../etc/passwd.flac", false},
-		{"embedded traversal", "Artist/../../etc/passwd.flac", false},
-		{"dot segment", "Artist/./Album/x.flac", false},
-		{"absolute", "/etc/passwd.flac", false},
-		{"drive qualified", "C:/Windows/x.flac", false},
-		{"unc-ish", "//server/share/x.flac", false},
-		{"empty", "", false},
-		{"double slash", "Artist//Album/x.flac", false},
-		{"trailing slash", "Artist/Album/", false},
+		{"parent traversal", "../etc/passwd.flac", `".." segment`},
+		{"embedded traversal", "Artist/../../etc/passwd.flac", `".." segment`},
+		{"dot segment", "Artist/./Album/x.flac", `"." segment`},
+		{"absolute", "/etc/passwd.flac", "absolute"},
+		{"drive qualified", "C:/Windows/x.flac", "drive-qualified"},
+		{"unc-ish", "//server/share/x.flac", "absolute"},
+		{"empty", "", "empty"},
+		{"double slash", "Artist//Album/x.flac", emptySegment},
+		{"trailing slash", "Artist/Album/", emptySegment},
 
 		// Separator confusion. A backslash is REFUSED rather than
 		// interpreted: as a separator it is wrong on POSIX, as a literal it
 		// is dangerous on Windows, so the same declared path would mean two
 		// different things depending on the host.
-		{"backslash traversal", `..\..\Windows\System32\x.flac`, false},
-		{"backslash in name", `AC\DC/x.flac`, false},
+		{"backslash traversal", `..\..\Windows\System32\x.flac`, backslash},
+		{"backslash in name", `AC\DC/x.flac`, backslash},
 
 		// Bytes that must never reach a filesystem call.
-		{"NUL", "Artist/Al\x00bum/x.flac", false},
-		{"newline", "Artist/Al\nbum/x.flac", false},
-		{"control char", "Artist/Al\x07bum/x.flac", false},
+		{"NUL", "Artist/Al\x00bum/x.flac", "contains NUL"},
+		{"newline", "Artist/Al\nbum/x.flac", control},
+		{"control char", "Artist/Al\x07bum/x.flac", control},
 
 		// Windows-hostile names, refused on every host: a library restored
 		// onto Windows must not carry a file that cannot be opened there.
-		{"reserved CON", "Artist/Album/CON.flac", false},
-		{"reserved NUL basename", "Artist/NUL/x.flac", false},
-		{"reserved COM1", "Artist/Album/COM1.flac", false},
-		{"reserved lowercase", "Artist/Album/con.flac", false},
-		{"reserved as directory", "CON/Album/x.flac", false},
-		{"not reserved — CONCERT", "Artist/CONCERT/x.flac", true},
-		{"not reserved — COM10", "Artist/Album/COM10.flac", true},
-		{"trailing dot", "Artist/Album./x.flac", false},
-		{"trailing space", "Artist/Album /x.flac", false},
-		{"leading space", " Various/Album/01.flac", false},
-		{"trailing space on the path", "Artist/01.flac ", false},
-		{"colon", "Artist/Al:bum/x.flac", false},
-		{"question mark", "Artist/Album/x?.flac", false},
-		{"pipe", "Artist/Album/x|y.flac", false},
+		{"reserved CON", "Artist/Album/CON.flac", `"CON" is a reserved device name`},
+		{"reserved NUL basename", "Artist/NUL/x.flac", `"NUL" is a reserved device name`},
+		{"reserved COM1", "Artist/Album/COM1.flac", `"COM1" is a reserved device name`},
+		{"reserved lowercase", "Artist/Album/con.flac", `"con" is a reserved device name`},
+		{"reserved as directory", "CON/Album/x.flac", `"CON" is a reserved device name`},
+		{"not reserved — CONCERT", "Artist/CONCERT/x.flac", accepted},
+		{"not reserved — COM10", "Artist/Album/COM10.flac", accepted},
+		{"trailing dot", "Artist/Album./x.flac", trailingDot},
+		{"trailing space", "Artist/Album /x.flac", trailingDot},
+		{"leading space", " Various/Album/01.flac", padded},
+		{"trailing space on the path", "Artist/01.flac ", padded},
+		{"colon", "Artist/Al:bum/x.flac", `':' is not allowed in a filename`},
+		{"question mark", "Artist/Album/x?.flac", `'?' is not allowed in a filename`},
+		{"pipe", "Artist/Album/x|y.flac", `'|' is not allowed in a filename`},
 
-		// Dot-prefixed segments would land inside a directory the scanner
-		// skips — which is how staging and trash hide — so a client must
-		// never be able to write there.
-		{"dot dir", ".bridge-upload/x.flac", false},
-		{"dot dir nested", "Artist/.hidden/x.flac", false},
-		{"dot file", "Artist/Album/.hidden.flac", false},
+		// A folder the scanner skips for its leading dot is how staging and
+		// trash hide, so a client must never be able to write into one; and a
+		// file is never library content once its name starts with a dot.
+		{"dot dir", ".bridge-upload/x.flac", leadingDot},
+		{"dot dir nested", "Artist/.hidden/x.flac", leadingDot},
+		{"dot file", "Artist/Album/.hidden.flac", leadingDot},
 
 		// Extension gate.
-		{"executable", "Artist/Album/evil.sh", false},
-		{"archive", "Artist/Album/album.zip", false},
-		{"no extension", "Artist/Album/README", false},
-		{"png cover is refused, not silently ignored", "Artist/Album/cover.png", false},
+		{"executable", "Artist/Album/evil.sh", `".sh" is not an accepted file type`},
+		{"archive", "Artist/Album/album.zip", `".zip" is not an accepted file type`},
+		{"no extension", "Artist/Album/README", `"" is not an accepted file type`},
+		{"png cover is refused, not silently ignored", "Artist/Album/cover.png", `".png" is not an accepted file type`},
 	}
+
+	for _, in := range inDotNamedFolders {
+		cases = append(cases, relPathCase{"an album's folder: " + in, in, accepted})
+	}
+	// The other dot-named folders, first in the path and nested. A scan walks
+	// the last two, and another rule refuses them.
+	for _, folder := range []struct{ name, reason string }{
+		{".bridge-upload", leadingDot}, {".Bridge-Upload", leadingDot}, {".BRIDGE-UPLOAD", leadingDot},
+		{".bridge-trash", leadingDot}, {".Bridge-Trash", leadingDot}, {".BRIDGE-TRASH", leadingDot},
+		{".", `"." segment`}, {"..", `".." segment`},
+		{"...", leadingDot}, {"....", leadingDot},
+		{"..data", leadingDot}, {"..38", leadingDot},
+		{".hidden", leadingDot},
+		{".\u0663", leadingDot}, // a digit, but not an ASCII one
+		{".5.", trailingDot}, {"...Album ", trailingDot},
+	} {
+		for _, in := range []string{folder.name + "/01.flac", "Artist/" + folder.name + "/01.flac"} {
+			cases = append(cases, relPathCase{"a folder refused: " + in, in, folder.reason})
+		}
+	}
+	// A file is refused for its leading dot whatever follows it, the two
+	// shapes of album folder included.
+	for _, file := range []string{".38.flac", "...x.flac", "._01.flac"} {
+		for _, in := range []string{file, "Artist/Album/" + file} {
+			cases = append(cases, relPathCase{"a file refused: " + in, in, leadingDot})
+		}
+	}
+
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := ValidateRelPath(c.in)
-			if c.ok && err != nil {
-				t.Fatalf("ValidateRelPath(%q) = error %v, want accepted", c.in, err)
+			if c.reason == accepted {
+				if err != nil {
+					t.Fatalf("ValidateRelPath(%q) = error %v, want accepted", c.in, err)
+				}
+				if got != c.in {
+					t.Errorf("ValidateRelPath(%+q) = %+q, want the path as it was sent", c.in, got)
+				}
+				return
 			}
-			if !c.ok {
-				if err == nil {
-					t.Fatalf("ValidateRelPath(%q) = %q, want rejected", c.in, got)
-				}
-				if !errors.Is(err, ErrInvalidPath) {
-					t.Errorf("rejection does not wrap ErrInvalidPath: %v", err)
-				}
+			if err == nil {
+				t.Fatalf("ValidateRelPath(%q) = %q, want rejected", c.in, got)
+			}
+			if !errors.Is(err, ErrInvalidPath) {
+				t.Errorf("rejection does not wrap ErrInvalidPath: %v", err)
+			}
+			if want := ErrInvalidPath.Error() + ": " + c.reason; err.Error() != want {
+				t.Errorf("ValidateRelPath(%q) is rejected with %q, want %q", c.in, err, want)
 			}
 		})
 	}
@@ -154,13 +216,19 @@ func TestIsUnderStaging(t *testing.T) {
 		StagingDirName + "/sid/f.part",
 		"Artist/" + StagingDirName + "/x",
 		".bridge-trash/2026/x.flac",
+		".bridge-upload/x.flac",
+		"A/.BRIDGE-TRASH/x.flac",
+		"A/.hidden/x.flac",
+		"A/.38.flac", // a file, which its leading dot hides whatever follows
 	} {
 		if !IsUnderStaging(p) {
 			t.Errorf("IsUnderStaging(%q) = false, want true", p)
 		}
 	}
-	if IsUnderStaging("Artist/Album/01.flac") {
-		t.Error("a normal path was reported as staging")
+	for _, p := range append([]string{"Artist/Album/01.flac"}, inDotNamedFolders...) {
+		if IsUnderStaging(p) {
+			t.Errorf("IsUnderStaging(%q) = true, want false", p)
+		}
 	}
 }
 

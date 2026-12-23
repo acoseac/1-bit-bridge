@@ -25,8 +25,14 @@ type dataDirRoot struct {
 
 func newDataDirRoot(t *testing.T) dataDirRoot {
 	t.Helper()
+	return newDataDirRootNamed(t, "state")
+}
+
+// newDataDirRootNamed is newDataDirRoot with a data directory of that name.
+func newDataDirRootNamed(t *testing.T, name string) dataDirRoot {
+	t.Helper()
 	root := t.TempDir()
-	dataDir := filepath.Join(root, "state")
+	dataDir := filepath.Join(root, name)
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -148,6 +154,27 @@ func TestAnUploadWritesNothingIntoTheDataDirectory(t *testing.T) {
 			s, err := m.Create(decls, CreateOptions{})
 			if !errors.Is(err, fsutil.ErrInDataDir) {
 				t.Fatalf("Create = %+v, %v; want ErrInDataDir", s, err)
+			}
+			if after := treeOf(t, f.root); !slices.Equal(after, before) {
+				t.Errorf("the refused upload wrote: the tree holds %q, it held %q", after, before)
+			}
+		})
+	}
+}
+
+// TestAnUploadWritesNothingIntoADataDirectoryNamedLikeAnAlbum: a data directory
+// whose name starts with dots as an album's or an artist's folder may
+// (fsutil.HiddenDir) takes no upload either: its name is let through, and the
+// create is refused for what the folder is, with nothing staged.
+func TestAnUploadWritesNothingIntoADataDirectoryNamedLikeAnAlbum(t *testing.T) {
+	for _, name := range []string{"...state", ".5state"} {
+		t.Run(name, func(t *testing.T) {
+			f := newDataDirRootNamed(t, name)
+			m := managerFencing(t, f.dataDir, []string{f.root})
+			before := treeOf(t, f.root)
+			s, err := m.Create([]FileDecl{{Path: name + "/01.flac", Size: 4}}, CreateOptions{})
+			if !errors.Is(err, fsutil.ErrInDataDir) {
+				t.Errorf("Create = %+v, %v; want ErrInDataDir", s, err)
 			}
 			if after := treeOf(t, f.root); !slices.Equal(after, before) {
 				t.Errorf("the refused upload wrote: the tree holds %q, it held %q", after, before)
