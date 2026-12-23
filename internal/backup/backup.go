@@ -207,8 +207,11 @@ type Targets struct {
 	// it, and DataDirID the identity its path led to, sampled through a handle
 	// before the lock (fsutil.DirIdentity): with them, a snapshot's
 	// bridge.yaml the restore installs must select that directory
-	// (lookUpDataDir, backlog B1167). An empty DataDir skips it, for a caller
-	// that restores files one by one; bridge restore sets both.
+	// (lookUpDataDir, backlog B1167), a ManifestDB directly in it is replaced
+	// through the directory itself, held open (promoteDatabase), and the new
+	// backup epoch is written only while the path still leads there
+	// (mintRestoredEpoch, backlog B1178). An empty DataDir skips all three, for a
+	// caller that restores files one by one; bridge restore sets both.
 	DataDir   string
 	DataDirID os.FileInfo
 }
@@ -545,7 +548,11 @@ func Restore(snapshotDir string, dst Targets) error {
 // round). It mints the restored database's backup epoch once it has let
 // bridge.yaml's lock go, under the store's hold, on every return after the
 // copy, a late refusal's included (its fourth round: mintRestoredEpoch, its
-// error joined to the restore's). It completes a player seal the destination
+// error joined to the restore's). Where its caller gives the data directory's
+// identity too (Targets.DataDirID), the database is replaced, and the files
+// beside it removed, only in the directory the restore was started on
+// (promoteDatabase), and the epoch is written only while the path still leads
+// there (backlog B1178). It completes a player seal the destination
 // left incomplete only once every refusal before its first write has passed,
 // the config's checks and the marker's record included, wherever it has a
 // player target. Where its caller names the data directory it locked
@@ -670,7 +677,7 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 		if dbReplaced == "" {
 			return
 		}
-		if mintErr := mintRestoredEpoch(dbReplaced, opts); mintErr != nil {
+		if mintErr := mintRestoredEpoch(dbReplaced, dst, opts); mintErr != nil {
 			err = errors.Join(err, mintErr)
 		}
 	}()
@@ -968,11 +975,10 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 			// whether the removals outlast a crash before the rename is not
 			// established. A refusal there renames nothing, and names what this
 			// restore wrote before it. The restore holds the store's lifetime lock
-			// exclusively, so nothing else writes the database meanwhile.
-			if opts.beforeDatabaseCopy != nil {
-				opts.beforeDatabaseCopy()
-			}
-			if err := promoteDatabase(staged[name], target, opts); err != nil {
+			// exclusively, so nothing else writes the database meanwhile. Given the
+			// data directory's identity, the promotion takes its copy out of staged
+			// and works in that directory, held open (backlog B1178).
+			if err := promoteDatabase(staged, target, dst, opts); err != nil {
 				return &promotionRefusal{restored: restored, unrestored: unrestoredFrom(m.Files[i:], mapping),
 					recorded: recorded, sealed: sealed, err: err}
 			}
@@ -1006,8 +1012,17 @@ func RestoreWithOptions(snapshotDir string, dst Targets, opts RestoreOptions) (e
 // file. Only where the mint's checkpoint completed (backlog B653 PR 2a): a
 // checkpoint that did not leaves the epoch, and any migration step the open
 // ran, in the WAL, which is kept for the next open to replay, and said; any
-// other error keeps it too.
-func mintRestoredEpoch(target string, opts RestoreOptions) error {
+// other error keeps it too. Given the data directory's identity (dst.DataDir and
+// DataDirID), it opens and removes nothing once the path no longer leads there,
+// since the database at target is another directory's then, and says that the
+// restored one got no new epoch (backlog B1178). What it opens and removes after
+// that comparison, it reaches by path.
+func mintRestoredEpoch(target string, dst Targets, opts RestoreOptions) error {
+	if dst.DataDir != "" && dst.DataDirID != nil {
+		if err := fsutil.DirStillIs(dst.DataDir, dst.DataDirID); err != nil {
+			return fmt.Errorf("the snapshot's database is in place, but %s, so the new backup epoch was not written: %w", dataDirMoved(err), err)
+		}
+	}
 	switch err := manifest.ResetBackupEpoch(target); {
 	case errors.Is(err, manifest.ErrEpochCheckpointBusy):
 		warnRestore(opts, fmt.Sprintf("restore: wrote %s, but its new backup epoch is still in its WAL (%s): "+

@@ -2,6 +2,7 @@ package backup_test
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -83,13 +84,16 @@ func (r *rootRestore) plant(t *testing.T) {
 	r.d2Was = treeState(t, r.d2)
 }
 
-// run restores the snapshot over the database in path and answers the
-// restore's warnings and its error.
-func (r *rootRestore) run(t *testing.T) (warns []string, err error) {
+// run restores the snapshot over the database in path, the data directory
+// given too unless byPath, and answers the restore's warnings and its error.
+func (r *rootRestore) run(t *testing.T, byPath bool) (warns []string, err error) {
 	t.Helper()
-	id, err := fsutil.DirIdentity(r.path)
-	if err != nil {
-		t.Fatal(err)
+	dst := backup.Targets{ManifestDB: filepath.Join(r.path, backup.ManifestDBFileName)}
+	if !byPath {
+		dst.DataDir = r.path
+		if dst.DataDirID, err = fsutil.DirIdentity(r.path); err != nil {
+			t.Fatal(err)
+		}
 	}
 	step := func(name string) {
 		if r.ran = append(r.ran, name); r.at[name] != nil {
@@ -117,8 +121,7 @@ func (r *rootRestore) run(t *testing.T) (warns []string, err error) {
 		step("copy")
 	})
 	opts = backup.WithAfterDatabaseCopyForTest(opts, func() { step("copied") })
-	err = backup.RestoreWithOptions(r.snap, backup.Targets{DataDir: r.path, DataDirID: id,
-		ManifestDB: filepath.Join(r.path, backup.ManifestDBFileName)}, opts)
+	err = backup.RestoreWithOptions(r.snap, dst, opts)
 	return warns, err
 }
 
@@ -127,7 +130,7 @@ func (r *rootRestore) run(t *testing.T) (warns []string, err error) {
 // the data directory's path.
 func TestEachStepOfARestoreGivenItsDirectoryRunsOnce(t *testing.T) {
 	r := newRootRestore(t, walRow, nil)
-	if warns, err := r.run(t); err != nil || len(warns) > 0 {
+	if warns, err := r.run(t, false); err != nil || len(warns) > 0 {
 		t.Errorf("the restore = %v, warning %q; want it to complete with no warning", err, warns)
 	}
 	if !slices.Equal(r.ran, rootSteps) {
@@ -140,7 +143,8 @@ func TestEachStepOfARestoreGivenItsDirectoryRunsOnce(t *testing.T) {
 // on, to D2. The restore stops at its next look at the path, or, where the
 // path led to D2 during the settle alone, at its own look at D1's sidecars: D2
 // keeps every file as it was, D1 what it had committed, or the snapshot's
-// database once that is in place, and no staged copy is left.
+// database once that is in place, and no staged copy is left, but the one a
+// restore that never held D1 names.
 func TestARestoreKeepsToTheDirectoryItWasStartedOn(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the cases repoint a symbolic link, which Windows makes only with a privilege (backlog B1178)")
@@ -157,6 +161,7 @@ func TestARestoreKeepsToTheDirectoryItWasStartedOn(t *testing.T) {
 		kept  bool      // whether D1's database and its sidecars keep their bytes
 		reads [2]string // the probe's rows in D1's and D2's database after it, none where D2 has no database
 	}{
+		{"before the directory is held", cleanTarget, true, map[string]bool{"writes": true}, fsutil.ErrDirReplaced, moved, 1, true, [2]string{"c1,c2,w1", "c1,c2"}},
 		{"before the settle", func(t *testing.T, scratch, target string) {
 			straySidecars(t, scratch, target)
 			if err := os.WriteFile(target+"-journal", []byte("stray"), 0o600); err != nil {
@@ -186,7 +191,7 @@ func TestARestoreKeepsToTheDirectoryItWasStartedOn(t *testing.T) {
 				}
 			}
 			d1Was := setState(t, r.db)
-			_, err := r.run(t)
+			_, err := r.run(t, false)
 			if !errors.Is(err, tc.want) || !strings.Contains(err.Error(), tc.says) {
 				t.Errorf("the restore = %v; want %q, saying %q", err, tc.want, tc.says)
 			}
@@ -197,8 +202,9 @@ func TestARestoreKeepsToTheDirectoryItWasStartedOn(t *testing.T) {
 			if now := setState(t, r.db); tc.kept && !maps.Equal(d1Was, now) {
 				t.Errorf("D1's database and its sidecars changed:\nbefore %v\nafter  %v", d1Was, now)
 			}
-			if left := stagingFiles(t, r.dir); len(left) > 0 {
-				t.Errorf("D1 holds the staged copies %q; want none", left)
+			left := stagingFiles(t, r.dir)
+			if named := len(left) == 1 && strings.Contains(fmt.Sprint(err), filepath.Base(left[0])); named != (tc.steps == 1) || !named && len(left) > 0 {
+				t.Errorf("D1 holds the staged copies %q; want none, but one that the refusal names where D1 was never held", left)
 			}
 			for i, dir := range []string{r.dir, r.d2} {
 				if tc.reads[i] == "" {
@@ -209,5 +215,63 @@ func TestARestoreKeepsToTheDirectoryItWasStartedOn(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestARestoreGivenItsDirectoryEndsAsOneByPath: with its path let be, a restore
+// given its data directory ends as one given the database's path alone does, over
+// a healthy, a missing and a damaged database: complete, the rest the same.
+func TestARestoreGivenItsDirectoryEndsAsOneByPath(t *testing.T) {
+	for name, build := range map[string]func(t *testing.T, scratch, target string){
+		"healthy": walRow, "missing": straySidecars, "damaged": func(t *testing.T, scratch, target string) {
+			damagedSchema(t, scratch, target)
+			straySidecars(t, scratch, target)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var ends [2]string
+			for i := range ends {
+				r := newRootRestore(t, build, nil)
+				warns, err := r.run(t, i == 0)
+				ends[i] = strings.ReplaceAll(fmt.Sprintf("the restore = %v, warnings %v, steps %v, reads %+v, entries %v",
+					err, warns, r.ran, readSettled(t, r.db, nil), names(t, r.dir)), r.dir, "<dir>")
+			}
+			if ends[0] != ends[1] || !strings.HasPrefix(ends[0], "the restore = <nil>") || !strings.Contains(ends[0], "probe:none integrity:ok") {
+				t.Errorf("by path:\n%s\ngiven its directory:\n%s\nwant both complete, and the same", ends[0], ends[1])
+			}
+		})
+	}
+}
+
+// TestAHeldDirectorysSidecarsAreAskedThemselves: SettledIn passes an empty -wal
+// and a -journal that is empty or begins with a zero byte, and refuses any other
+// and one that is no regular file, a link that leads nowhere included.
+func TestAHeldDirectorysSidecarsAreAskedThemselves(t *testing.T) {
+	for _, tc := range []struct {
+		name, holds string // its bytes, or "no file" where what stands there is none
+		want        error
+	}{
+		{"-journal", "", nil}, {"-journal", "\x00", nil}, {"-journal", "\xd9", manifest.ErrUnfinishedWrite}, {"-wal", "", nil},
+		{"-wal", "w", manifest.ErrWALNotEmpty}, {"-journal", "no file", fsutil.ErrLockFileNotAFile}, {"-wal", "no file", fsutil.ErrLockFileNotAFile},
+	} {
+		root, err := os.OpenRoot(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch name := "db" + tc.name; {
+		case tc.holds != "no file":
+			err = root.WriteFile(name, []byte(tc.holds), 0o600)
+		case runtime.GOOS == "windows": // which makes a link only with a privilege
+			err = root.Mkdir(name, 0o700)
+		default:
+			err = root.Symlink("nowhere", name)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := manifest.SettledIn(root, "db"); !errors.Is(err, tc.want) {
+			t.Errorf("beside a %s holding %q SettledIn = %v; want %v", tc.name, tc.holds, err, tc.want)
+		}
+		root.Close()
 	}
 }

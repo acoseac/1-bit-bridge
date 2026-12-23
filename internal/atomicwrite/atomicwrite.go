@@ -62,6 +62,7 @@ package atomicwrite
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -281,18 +282,19 @@ func platformSyncDir() func(d *os.File) error {
 
 // SetSyncDirForTest swaps the strict writer's and the probe's directory
 // barrier for a test in another package: fn is handed the name of the
-// directory the barrier is to fsync, which it has opened, and fn's answer is
-// the fsync's; nil is a platform with no barrier. It returns what puts the
-// barrier before it back. The seam is process-global: a test that uses it
-// MUST NOT call `t.Parallel()`, and restores it in a `t.Cleanup`. Public only
-// because the player engine's tests drive its reservation and its probe
+// directory the barrier is to fsync, which it has opened, cleaned, since one
+// opened through a root (SyncRoot) is named with a "." after the root's name,
+// and fn's answer is the fsync's; nil is a platform with no barrier. It returns
+// what puts the barrier before it back. The seam is process-global: a test that
+// uses it MUST NOT call `t.Parallel()`, and restores it in a `t.Cleanup`. Public
+// only because the player engine's tests drive its reservation and its probe
 // through the real WriteBytesDurable and ProbeDurable, with a barrier that
 // fails and, on Windows too, with one that answers.
 func SetSyncDirForTest(fn func(dir string) error) (restore func()) {
 	prev := syncDir
 	syncDir = nil
 	if fn != nil {
-		syncDir = func(d *os.File) error { return fn(d.Name()) }
+		syncDir = func(d *os.File) error { return fn(filepath.Clean(d.Name())) }
 	}
 	return func() { syncDir = prev }
 }
@@ -382,7 +384,14 @@ func commitDirEntry(path string) {
 	if syncParentDir == nil {
 		return
 	}
-	if err := syncParentDir(path); err != nil {
+	warnUnsynced(path, syncParentDir(path))
+}
+
+// warnUnsynced is the warning, once per process, of a barrier that answered err
+// after a rename to path had committed (commitDirEntry's and CommitInRoot's); a
+// nil err says nothing.
+func warnUnsynced(path string, err error) {
+	if err != nil {
 		dirSyncWarnOnce.Do(func() {
 			logger.Warn("parent directory fsync failed; atomic writes on this filesystem are not crash-durable (logged once per process)",
 				"path", path, "err", err)
@@ -474,8 +483,9 @@ func RenameWithRetryCtx(ctx context.Context, src, dst string) error {
 // rename lands in the directory r opened whatever its path names now. No
 // directory barrier follows it: commitDirEntry's would sync the directory
 // at the path, which may by then be another, and a caller that renames
-// through a root syncs through it (fsutil.FsyncInRoot), as the analysis
-// pool's waveform-only repair does (backlog B652, round 2).
+// through a root syncs through it: by fsutil.FsyncInRoot, as the analysis
+// pool's waveform-only repair does (backlog B652, round 2), or by CommitInRoot,
+// as a restore's promotion does (backlog B1178).
 func RenameInRootCtx(ctx context.Context, r *os.Root, src, dst string) error {
 	return retryIO(ctx, func() error { return r.Rename(src, dst) }, func(error) bool { return true })
 }
@@ -925,6 +935,41 @@ func sameAndSynced(path string, data []byte) (bool, error) {
 // platform has no barrier (Windows), and otherwise the open's error or the
 // fsync's, which matches ErrBarrierFailed.
 func SyncDirectory(dir string) error { return syncDirAt(dir) }
+
+// SyncRoot is SyncDirectory through r: it fsyncs the directory r opened,
+// whatever its path leads to now, with SyncDirectory's answers, which name the
+// directory as r was opened.
+func SyncRoot(r *os.Root) error { return syncRoot(r, syncDir) }
+
+// CommitInRoot is commitDirEntry through r, for a rename RenameInRootCtx has
+// committed to name in r: the platform's barrier on the directory r opened, a
+// failure (always an *fs.PathError; a platform with no barrier fails nothing)
+// warned of in commitDirEntry's words, once per process for both, and never
+// answered. A test's barrier (SetSyncDirForTest) does not stand in for it, as it
+// does not for commitDirEntry's.
+func CommitInRoot(r *os.Root, name string) {
+	if pe := (*fs.PathError)(nil); errors.As(syncRoot(r, platformSyncDir()), &pe) {
+		warnUnsynced(filepath.Join(r.Name(), name), fmt.Errorf("%s dir %q: %w", pe.Op, pe.Path, pe))
+	}
+}
+
+// syncRoot runs barrier on the directory r opened, through a handle opened
+// through r, and answers as syncDirAt does; a nil barrier is a platform with
+// none.
+func syncRoot(r *os.Root, barrier func(d *os.File) error) error {
+	if barrier == nil {
+		return ErrNoDirectoryBarrier
+	}
+	d, err := r.Open(".")
+	if err != nil {
+		return &fs.PathError{Op: "open", Path: r.Name(), Err: errors.Unwrap(err)}
+	}
+	defer func() { _ = d.Close() }()
+	if err := barrier(d); err != nil {
+		return &barrierError{err: &fs.PathError{Op: "sync", Path: r.Name(), Err: cmp.Or(errors.Unwrap(err), err)}}
+	}
+	return nil
+}
 
 // syncDirAt is the strict barrier on dir: it opens dir and fsyncs that
 // descriptor, which makes the entries dir holds durable. Only the fsync's

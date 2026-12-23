@@ -175,6 +175,41 @@ func settledSidecars(path string, h SettleHooks) error {
 	return nil
 }
 
+// SettledIn asks settledSidecars' questions of the directory r holds, through r
+// and with no test's hooks: the -journal of the database named db there is not
+// there, or a regular file journalVerdict passes, and its -wal is not there or
+// is empty; the refusals are the same (ErrUnfinishedWrite, ErrWALNotEmpty). Each
+// name is looked at before anything opens it, and one that is no regular file
+// refuses (fsutil.ErrLockFileNotAFile), since an open through a root follows a
+// link that stays inside it; a -journal gone between its look and its open
+// refuses too. A restore asks it once a settle has answered nil: the settle goes
+// by path, which may have led to another directory while it ran, so its answer
+// is no evidence for the directory the restore holds (backlog B1178).
+func SettledIn(r *os.Root, db string) error {
+	for _, name := range []string{db + "-journal", db + "-wal"} {
+		switch fi, err := r.Lstat(name); {
+		case fsutil.NotThere(err):
+		case err != nil:
+			return fmt.Errorf("look at %s after the settle: %w", name, err)
+		case !fi.Mode().IsRegular():
+			return fmt.Errorf("%s is not a regular file after the settle: %w", name, fsutil.ErrLockFileNotAFile)
+		case name == db+"-wal" && fi.Size() > 0:
+			return fmt.Errorf("%s %w (%d bytes)", name, ErrWALNotEmpty, fi.Size())
+		case name == db+"-journal":
+			b := make([]byte, 1)
+			f, openErr := r.Open(name)
+			if openErr == nil {
+				_, err = io.ReadFull(f, b)
+				f.Close()
+			}
+			if err := journalVerdict(name, openErr, err, b[0]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // journalVerdict is the check after the settle on the -journal named name,
 // from what its open answered, what the read of its first byte answered and
 // that byte: a -journal not there at its open (an *fs.PathError whose Op is
