@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
@@ -321,40 +322,49 @@ func TestAnOverlapIsNamedWhileTheSettingsFileCannotBeRead(t *testing.T) {
 // TestARefusalOfTheOtherKindIsSaidAtOnce — a settings file that cannot be read
 // and a folder to move are different work, so a sweep that goes from one to the
 // other, either way, says so in its next tick and not a day later, and its
-// status is the new streak's.
+// status is the new streak's, which starts at that tick. The second tick of a
+// kind, an hour after the first, keeps the first one's start and says nothing
+// more.
 func TestARefusalOfTheOtherKindIsSaidAtOnce(t *testing.T) {
 	for _, order := range [][]OrphanRefusalKind{
 		{OrphanRefusalSettingsFile, OrphanRefusalLibraryRoot},
 		{OrphanRefusalLibraryRoot, OrphanRefusalSettingsFile},
 	} {
 		t.Run(string(order[0])+" first", func(t *testing.T) {
-			base := t.TempDir()
-			dir := filepath.Join(base, "transcoded")
-			inside := filepath.Join(dir, "Music")
-			o := newOverlapSweep(t, dir, filepath.Join(base, "Music"))
-			reasons := map[OrphanRefusalKind]string{
-				OrphanRefusalSettingsFile: "a made-up cause",
-				OrphanRefusalLibraryRoot:  "library root " + strconv.Quote(inside),
-			}
-			rec := loggingtest.Record(t)
+			synctest.Test(t, func(t *testing.T) { // its clock moves in the case's sleeps alone
+				base := t.TempDir()
+				dir := filepath.Join(base, "transcoded")
+				inside := filepath.Join(dir, "Music")
+				o := newOverlapSweep(t, dir, filepath.Join(base, "Music"))
+				reasons := map[OrphanRefusalKind]string{
+					OrphanRefusalSettingsFile: "a made-up cause",
+					OrphanRefusalLibraryRoot:  "library root " + strconv.Quote(inside),
+				}
+				rec := loggingtest.Record(t)
 
-			said := 0
-			for _, kind := range order {
-				o.layout.Roots, o.unread = nil, nil
-				if kind == OrphanRefusalLibraryRoot {
-					o.layout.Roots = []string{inside}
-				} else {
-					o.unread = errors.New(reasons[kind])
+				said := 0
+				for _, kind := range order {
+					o.layout.Roots, o.unread = nil, nil
+					if kind == OrphanRefusalLibraryRoot {
+						o.layout.Roots = []string{inside}
+					} else {
+						o.unread = errors.New(reasons[kind])
+					}
+					start := time.Now()
+					for range 2 {
+						o.tick(context.Background())
+						o.requireRefusal(t, kind)
+						if since := o.Status().Since; !since.Equal(start) {
+							t.Errorf("it refuses as %q since %v, want since the first such tick, %v", kind, since, start)
+						}
+						time.Sleep(time.Hour)
+					}
+					warned := rec.Failures()
+					requireLinesSay(t, warned[said:], 1, "the refusal as "+string(kind), "WARN orphan sidecar sweep: refusing to unlink", reasons[kind])
+					said = len(warned)
 				}
-				for range 2 { // the streak's second tick says nothing more
-					o.tick(context.Background())
-					o.requireRefusal(t, kind)
-				}
-				warned := rec.Failures()
-				requireLinesSay(t, warned[said:], 1, "the refusal as "+string(kind), "WARN orphan sidecar sweep: refusing to unlink", reasons[kind])
-				said = len(warned)
-			}
-			requireLinesSay(t, rec.Lines(msgOrphanRefusalLifted), 0, "no line that the refusals ended")
+				requireLinesSay(t, rec.Lines(msgOrphanRefusalLifted), 0, "no line that the refusals ended")
+			})
 		})
 	}
 }

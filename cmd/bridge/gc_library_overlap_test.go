@@ -253,7 +253,7 @@ func askTheSweepsLayout(t *testing.T, live func() *config.Config, name string, b
 		looks++
 		return live()
 	}
-	layout, err := sweepLibraryLayout(look(), name, boot, read)
+	layout, err := sweepLibraryLayout(look, name, boot, read)
 	if looks != 1 {
 		t.Errorf("it looked at the settings in effect %d times, want once", looks)
 	}
@@ -262,22 +262,31 @@ func askTheSweepsLayout(t *testing.T, live func() *config.Config, name string, b
 
 // TestTheSweepsLayoutIsOfTheFileTheBridgeStartedWith — serve was given a link,
 // or the settings file itself where a row says so, and each row changes what
-// that name opens, the file or the settings in effect, before the background
-// sweep's question or while it reads (backlog B1669). It reads the file of the
-// boot, never what the name opens by then, but where the boot could tell of no
-// file. A save that put a new file in that one's place is read as such, and a
-// relative folder is in the directory of the name serve was given, where the
-// loader has it. The console writes a folder into the file before it publishes
-// the settings, so one that it adds once the file has been read is in the
-// settings in effect alone. Wherever the folders the settings name cannot be
-// told, the error says what to do, which is no bare restart, and the folders in
-// effect come with it.
+// that name opens, the file or the settings in effect: before the background
+// sweep's question, while it reads, or as it asks for the settings in effect
+// (backlog B1669). It reads the file of the boot, never what the name opens by
+// then, but where the boot could tell of no file. A save that put a new file in
+// that one's place is read as such, and a relative folder is in the directory
+// of the name serve was given, where the loader has it. The console writes a
+// folder into the file before it publishes the settings, so one that it adds
+// once the file has been read is in the settings in effect alone, which are
+// asked for last. Wherever the folders the settings name cannot be told, the
+// error says what is wrong and what to do about it, which is no bare restart,
+// and the folders that can be told come with it: those in effect, and the
+// file's where it decodes.
 func TestTheSweepsLayoutIsOfTheFileTheBridgeStartedWith(t *testing.T) {
-	const (
-		repointed = "now opens another file than the one this bridge started with"
-		unread    = "the settings file cannot be read ("
-		gone      = "is gone: put it back"
+	const ( // the errors' words
+		repointed = "now opens another file than the one this bridge started with, or none: point it back"
+		nowhere   = "no longer leads to the file this bridge started with ("
+		unknown   = "could not tell which file the settings name"
 		before    = "names every folder that holds recordings of yours before you restart the bridge"
+		unread    = "the settings file cannot be read ("
+		readable  = "): make it readable"
+		invalid   = "the settings file is not valid ("
+		mend      = "): mend what it holds"
+		gone      = "is gone: put it back"
+
+		first, cut = "libraryRoots: [Recordings]\n", "libraryRoots: [\n" // the first file's text, and one that does not decode
 	)
 	type files struct {
 		link, first, second string
@@ -285,39 +294,49 @@ func TestTheSweepsLayoutIsOfTheFileTheBridgeStartedWith(t *testing.T) {
 	}
 	leadTo := func(f files, target string) error { return errors.Join(os.Remove(f.link), os.Symlink(target, f.link)) }
 	repoint := func(f files) error { return leadTo(f, f.second) }
+	remove := func(f files) error { return os.Remove(f.first) }
+	write := func(text string) func(files) error {
+		return func(f files) error { return os.WriteFile(f.first, []byte(text), 0o600) }
+	}
 	for _, tc := range []struct {
 		name             string
 		earlier, reading func(files) error // done before the question, and once the file has been read
+		asked            func(files) error // done as the settings in effect are asked for
 		direct           bool              // serve was given the first file itself and no link
 		noFile           bool              // the boot resolved the name to no file
 		folder           string            // the settings file's, in the answer
-		says             []string          // the error's words; none where it answers without one
+		says             []string          // the words above that the error holds, in their order; none where it answers without one
 	}{
 		{name: "the link as it was", folder: "Recordings"},
 		{name: "a save in the file's place", earlier: func(f files) error { return os.Rename(f.second, f.first) }, folder: "Elsewhere"},
 		{name: "a folder added during the read", reading: func(f files) error { addFolder(f.live, f.first+".added"); return nil }, folder: "Recordings"},
-		{name: "the file gone during the read", direct: true, reading: func(f files) error { return os.Remove(f.first) },
+		{name: "the file gone during the read", direct: true, reading: remove, folder: "Recordings", says: []string{gone}},
+		{name: "the file put back as the settings in effect are asked for", direct: true, reading: remove, asked: write(first),
 			folder: "Recordings", says: []string{gone}},
 		{name: "a directory in the file's place during the read", direct: true,
 			reading: func(f files) error { return errors.Join(os.Remove(f.first), os.Mkdir(f.first, 0o755)) },
 			folder:  "Recordings", says: []string{gone}},
-		{name: "the name repointed", earlier: repoint, says: []string{repointed, before}},
-		{name: "the name repointed during the read", reading: repoint, says: []string{repointed, before}},
-		{name: "the name gone", earlier: func(f files) error { return os.Remove(f.link) }, says: []string{repointed + ", or none", before}},
+		{name: "the name repointed", earlier: repoint, folder: "Recordings", says: []string{repointed, before}},
+		{name: "the name repointed during the read", reading: repoint, folder: "Recordings", says: []string{repointed, before}},
+		{name: "the name pointed back as the settings in effect are asked for", reading: repoint,
+			asked: func(f files) error { return leadTo(f, f.first) }, folder: "Recordings", says: []string{repointed, before}},
+		{name: "the name gone", earlier: func(f files) error { return os.Remove(f.link) }, folder: "Recordings", says: []string{repointed, before}},
 		{name: "a link that leads nowhere", earlier: func(f files) error { return leadTo(f, f.second+".gone") },
-			says: []string{"no longer leads to the file this bridge started with (", before}},
-		{name: "the file gone", earlier: func(f files) error { return os.Remove(f.first) }, says: []string{unread, "make it readable"}},
-		{name: "a file that does not decode", earlier: func(f files) error { return os.WriteFile(f.first, []byte("libraryRoots: [\n"), 0o600) },
-			says: []string{unread, "make it readable"}},
-		{name: "a boot that resolved no file", noFile: true, folder: "Recordings", says: []string{"could not tell which file the settings name", before}},
+			folder: "Recordings", says: []string{nowhere, before}},
+		{name: "the file gone", earlier: remove, says: []string{unread, readable}},
+		{name: "a file that does not decode", earlier: write(cut), says: []string{invalid, mend}},
+		{name: "an empty file", earlier: write(""), says: []string{invalid, mend}},
+		{name: "a boot that resolved no file", noFile: true, folder: "Recordings", says: []string{unknown, before}},
+		{name: "a boot that resolved no file, over one that does not decode", noFile: true, earlier: write(cut),
+			says: []string{unknown, before, invalid, mend}},
+		{name: "a boot that resolved no file, where none is", noFile: true, earlier: remove, says: []string{unknown, before, unread, readable}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := t.TempDir()
 			links, kept := filepath.Join(base, "links"), filepath.Join(base, "files")
 			live := config.NewRuntimeConfig(&config.Config{LibraryRoots: []string{filepath.Join(base, "Music")}, DataDir: filepath.Join(base, "data")})
 			f := files{filepath.Join(links, "settings.yaml"), filepath.Join(kept, "bridge.yaml"), filepath.Join(kept, "second.yaml"), live}
-			if err := errors.Join(os.Mkdir(links, 0o755), os.Mkdir(kept, 0o755),
-				os.WriteFile(f.first, []byte("libraryRoots: [Recordings]\n"), 0o600),
+			if err := errors.Join(os.Mkdir(links, 0o755), os.Mkdir(kept, 0o755), write(first)(f),
 				os.WriteFile(f.second, []byte("libraryRoots: [Elsewhere]\n"), 0o600)); err != nil {
 				t.Fatal(err)
 			}
@@ -343,9 +362,13 @@ func TestTheSweepsLayoutIsOfTheFileTheBridgeStartedWith(t *testing.T) {
 			}
 
 			do(tc.earlier)
-			var asked []string
-			got, err := askTheSweepsLayout(t, live.Load, name, boot, func(path string) ([]byte, error) {
-				asked = append(asked, path)
+			inEffect := func() *config.Config {
+				do(tc.asked)
+				return live.Load()
+			}
+			var reads []string
+			got, err := askTheSweepsLayout(t, inEffect, name, boot, func(path string) ([]byte, error) {
+				reads = append(reads, path)
 				raw, err := config.ReadConfigBytes(path)
 				do(tc.reading)
 				if now, err := config.ResolveFile(name); tc.direct && (err != nil || now != started) {
@@ -354,8 +377,8 @@ func TestTheSweepsLayoutIsOfTheFileTheBridgeStartedWith(t *testing.T) {
 				return raw, err
 			})
 
-			if !slices.Equal(asked, []string{started}) {
-				t.Errorf("it read %q, want %q alone", asked, started)
+			if !slices.Equal(reads, []string{started}) {
+				t.Errorf("it read %q, want %q alone", reads, started)
 			}
 			want, dataDir := live.Load().LibraryRoots, live.Load().DataDir // as they are by the end
 			if tc.folder != "" {
@@ -364,13 +387,14 @@ func TestTheSweepsLayoutIsOfTheFileTheBridgeStartedWith(t *testing.T) {
 			if !slices.Equal(got.Roots, want) || got.DataDir != dataDir {
 				t.Errorf("the answer is %+v, want the roots %q and the data directory %q", got, want, dataDir)
 			}
-			if (err == nil) != (tc.says == nil) {
-				t.Fatalf("the error is %v, want one that says %q", err, tc.says)
-			}
-			for _, words := range tc.says {
-				if !strings.Contains(err.Error(), words) {
-					t.Errorf("the error is %q, without %q", err, words)
+			var says []string
+			for _, words := range []string{repointed, nowhere, unknown, before, unread, readable, invalid, mend, gone} {
+				if err != nil && strings.Contains(err.Error(), words) {
+					says = append(says, words)
 				}
+			}
+			if (err == nil) != (tc.says == nil) || !slices.Equal(says, tc.says) {
+				t.Errorf("the error is %v, which says %q of the words above; want %q", err, says, tc.says)
 			}
 		})
 	}
@@ -486,10 +510,12 @@ func TestAGCAsksTheLateOverlapQuestionOfTheTreeItWalked(t *testing.T) {
 
 // TestServesOrphanSweepIsGivenTheLibraryLayout reads main.go: runServe gives
 // the orphan sweep it starts, before the start, a layout made anew at each
-// question, of the live config and of the file its boot read was of as that
-// file reads by then (sweepLibraryLayout), the error beside it included. A
-// sweep with no layout asks nothing and refuses nothing, and one of the live
-// config alone misses a folder that only the file names (backlog B1669).
+// question, of the file its boot read was of as that file reads by then, and of
+// the live config, which it hands over as what loads it, for a look after that
+// read (sweepLibraryLayout), the error beside it included. A sweep with no
+// layout asks nothing and refuses nothing, one of the live config alone misses
+// a folder that only the file names, and one of a live config loaded for it
+// before the read misses a folder added during the read (backlog B1669).
 func TestServesOrphanSweepIsGivenTheLibraryLayout(t *testing.T) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "main.go", nil, 0)
@@ -523,7 +549,7 @@ func TestServesOrphanSweepIsGivenTheLibraryLayout(t *testing.T) {
 		t.Errorf("runServe calls %v on its orphan sweep, want %v", calls, want)
 	}
 	if want := []string{
-		"return sweepLibraryLayout(liveCfg(), *configPath, cfgBootFile, config.ReadConfigBytes)",
+		"return sweepLibraryLayout(liveCfg, *configPath, cfgBootFile, config.ReadConfigBytes)",
 	}; !slices.Equal(layout, want) {
 		t.Errorf("the layout it gives is made by %q, want %q", layout, want)
 	}

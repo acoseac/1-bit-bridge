@@ -115,7 +115,8 @@ func TestServesOrphanSweepCountsAFolderOnlyTheSettingsFileNames(t *testing.T) {
 // TestServesOrphanSweepCountsThatFolderWhereItsBootResolvedNoFile — a serve
 // that could resolve its settings' name to a file at none of its boot reads
 // read them by that name, so the file it opens can name a folder too, and the
-// sweep reads it by name as well.
+// sweep reads it by name as well. The folder is the reason then, and that serve
+// cannot tell its file a clause after it.
 func TestServesOrphanSweepCountsThatFolderWhereItsBootResolvedNoFile(t *testing.T) {
 	var asked atomic.Bool
 	t.Cleanup(config.SetBootResolveForTest(func(string) (string, error) {
@@ -126,8 +127,10 @@ func TestServesOrphanSweepCountsThatFolderWhereItsBootResolvedNoFile(t *testing.
 	if !asked.Load() {
 		t.Error("serve resolved its settings' name some other way, so this shows nothing")
 	}
-	if want := "library root " + strconv.Quote(library); !strings.Contains(refusal, want) {
-		t.Errorf("the sweep warns %q, without %q", refusal, want)
+	for _, want := range []string{"library root " + strconv.Quote(library), "; and this bridge could not tell which file the settings name"} {
+		if !strings.Contains(refusal, want) {
+			t.Errorf("the sweep warns %q, without %q", refusal, want)
+		}
 	}
 }
 
@@ -163,7 +166,7 @@ func TestServesOrphanSweepRefusesOverSettingsThatDoNotDecode(t *testing.T) {
 					}
 				}
 			})
-			for _, want := range []string{"the settings file cannot be read (", "): make it readable"} { // the reason's, not the message's
+			for _, want := range []string{"the settings file is not valid (", "): mend what it holds"} { // the reason's, not the message's
 				if !strings.Contains(refusal, want) {
 					t.Errorf("the sweep warns %q, without %q", refusal, want)
 				}
@@ -174,32 +177,52 @@ func TestServesOrphanSweepRefusesOverSettingsThatDoNotDecode(t *testing.T) {
 
 // TestServesOrphanSweepRefusesOnceItsSettingsNameOpensAnotherFile — serve is
 // given a link, and after its boot read the link is pointed at another file, as
-// valid, that does not name the folder. The sweep read what the name opened by
-// then, and took the originals in the folder for orphans (backlog B1669). It
-// refuses, and its advice is more than a restart: the next serve would know
-// nothing of a folder that the new file leaves out.
+// valid, where one of the two alone names the folder. The sweep read what the
+// name opened by then, and took the originals in a folder that only the first
+// names for orphans (backlog B1669). Such a folder is the reason now, and the
+// settings a clause after it; one that only the second names is not looked for,
+// and the name alone refuses. The advice is more than a restart in both: the
+// next serve would know nothing of a folder that the new file leaves out.
 func TestServesOrphanSweepRefusesOnceItsSettingsNameOpensAnotherFile(t *testing.T) {
-	_, refusal := sweepOverAFolderInTheFileAlone(t, "settingsFile", func(b *refusalBoot) {
-		first, folder := b.opts.configPath, "  - "+b.fileRoots[len(b.fileRoots)-1]+"\n"
-		link, second := filepath.Join(filepath.Dir(first), "settings.yaml"), filepath.Join(filepath.Dir(first), "second.yaml")
-		symlinkOrSkip(t, first, link)
-		b.opts.configPath = link
-		b.opts.afterConfigRead = func() {
-			raw, err := os.ReadFile(first)
-			text := strings.Replace(string(raw), folder, "", 1)
-			if _, invalid := config.LoadBytes(link, []byte(text)); err != nil || invalid != nil || text == string(raw) {
-				t.Errorf("the first file (%v) without the folder's line does not load (%v), or named no folder:\n%s", err, invalid, text)
+	for _, tc := range []struct {
+		name, kind string
+		inFirst    bool // the first file names the folder and the second does not, or the reverse
+	}{
+		{"the first file alone names the folder", "libraryRoot", true},
+		{"the second file alone names the folder", "settingsFile", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			library, refusal := sweepOverAFolderInTheFileAlone(t, tc.kind, func(b *refusalBoot) {
+				first := b.opts.configPath
+				link, second := filepath.Join(filepath.Dir(first), "settings.yaml"), filepath.Join(filepath.Dir(first), "second.yaml")
+				symlinkOrSkip(t, first, link)
+				b.opts.configPath = link
+				from, to := "  - "+strings.Join(b.fileRoots, "\n  - ")+"\n", "  - "+b.fileRoots[0]+"\n"
+				if !tc.inFirst {
+					b.fileRoots, from, to = b.fileRoots[:1], to, from
+				}
+				b.opts.afterConfigRead = func() {
+					raw, err := os.ReadFile(first)
+					text := strings.Replace(string(raw), from, to, 1)
+					if _, invalid := config.LoadBytes(link, []byte(text)); err != nil || invalid != nil || text == string(raw) {
+						t.Errorf("the first file (%v) with the second's folders does not load (%v), or had them already:\n%s", err, invalid, text)
+					}
+					if err := errors.Join(os.WriteFile(second, []byte(text), 0o600), os.Remove(link), os.Symlink(second, link)); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+			wants := []string{"opens another file than the one this bridge started with",
+				"names every folder that holds recordings of yours before you restart the bridge"}
+			if tc.inFirst {
+				wants = append(wants, "library root "+strconv.Quote(library), "; and the settings name ")
 			}
-			if err := errors.Join(os.WriteFile(second, []byte(text), 0o600), os.Remove(link), os.Symlink(second, link)); err != nil {
-				t.Error(err)
+			for _, want := range wants {
+				if !strings.Contains(refusal, want) {
+					t.Errorf("the sweep warns %q, without %q", refusal, want)
+				}
 			}
-		}
-	})
-	for _, want := range []string{"opens another file than the one this bridge started with",
-		"names every folder that holds recordings of yours before you restart the bridge"} {
-		if !strings.Contains(refusal, want) {
-			t.Errorf("the sweep warns %q, without %q", refusal, want)
-		}
+		})
 	}
 }
 
