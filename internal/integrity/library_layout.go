@@ -51,6 +51,7 @@ func (l LibraryLayout) Overlap(trees ...string) (reason string) {
 // as no filesystem it makes does.
 func (l LibraryLayout) overlap(trees []string, stat func(string) (fs.FileInfo, error)) (reason string) {
 	in := func(p, dir string) bool { return fsutil.IsUnderAny(p, []string{dir}) != "" }
+	missing := func(p string) bool { _, err := stat(p); return errors.Is(err, fs.ErrNotExist) }
 	for _, root := range l.Roots {
 		for _, tree := range trees {
 			if root == "" || tree == "" {
@@ -65,6 +66,11 @@ func (l LibraryLayout) overlap(trees []string, stat func(string) (fs.FileInfo, e
 			if in(tree, l.DataDir) && in(l.DataDir, root) {
 				if excepted, err = l.scanPassesOver(root, stat); err != nil {
 					advice = "let the bridge list every folder from that library root down to the data directory"
+				} else if excepted && !(missing(l.DataDir) && missing(tree)) {
+					// in folds case where the disk seems to, and a link can make it
+					// seem so: only what lies in that very folder is excepted, and
+					// nothing that is there lies in one that is missing.
+					excepted, err = liesIn(tree, l.DataDir, stat)
 				}
 			}
 			overlaps := in(root, tree) || !excepted && in(tree, root)
