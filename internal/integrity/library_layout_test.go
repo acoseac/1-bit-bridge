@@ -264,6 +264,29 @@ func TestANeighbourOfTheDataDirectoryIsNotTakenForItByCase(t *testing.T) {
 	}
 }
 
+// TestATreeThatIsThereIsInNoDataDirectoryThatIsMissing — with the data
+// directory gone, a link that spells the library root in another case makes the
+// disk look as if it folded case. A neighbour "Data" that is there is then in
+// the missing "data" by name alone, and the scan indexes it.
+func TestATreeThatIsThereIsInNoDataDirectoryThatIsMissing(t *testing.T) {
+	top := t.TempDir()
+	root := mkdirAllUnder(t, top, "Music")
+	tree, data := mkdirAllUnder(t, root, "Data/transcoded"), filepath.Join(root, "data")
+	if _, err := os.Stat(data); err == nil {
+		t.Skip("this disk takes the two names for one folder")
+	}
+	if err := os.Symlink(root, filepath.Join(top, "MUSIC")); err != nil {
+		t.Skipf("no link can be made here: %v", err)
+	}
+	if fsutil.IsUnderAny(tree, []string{data}) == "" {
+		t.Fatal("the link no longer makes the disk look as if it folded case: this case asks nothing")
+	}
+	want := "library root " + strconv.Quote(root) + " and the variants directory overlap: "
+	if got := (LibraryLayout{Roots: []string{root}, DataDir: data}).Overlap(tree); !strings.HasPrefix(got, want) {
+		t.Errorf("Overlap says %q, want %q", got, want)
+	}
+}
+
 // TestOverlapCannotTellWhatADirectoryItCannotListCallsTheDataDirectory — a
 // folder can let a known name through and refuse to list its names. Which
 // name a scan would meet the data directory by has no answer then.
