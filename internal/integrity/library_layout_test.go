@@ -237,6 +237,33 @@ func TestADataDirectoryInARootIsPassedOverOnlyByItsSpellingOnDisk(t *testing.T) 
 	}
 }
 
+// TestANeighbourOfTheDataDirectoryIsNotTakenForItByCase — on a disk that tells
+// "data" from "Data", a link "DATA" to the first makes the disk look as if it
+// folded case. A variants directory that leads into the second is then in the
+// data directory by name alone: the scan indexes it, so it is not excepted.
+func TestANeighbourOfTheDataDirectoryIsNotTakenForItByCase(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "Music")
+	data := mkdirAllUnder(t, root, "data")
+	neighbour := mkdirAllUnder(t, root, "Data/transcoded")
+	if _, err := os.Stat(filepath.Join(data, "transcoded")); err == nil {
+		t.Skip("this disk takes the two names for one folder")
+	}
+	own := mkdirAllUnder(t, data, "own")
+	for link, to := range map[string]string{filepath.Join(root, "DATA"): data, filepath.Join(data, "transcoded"): neighbour} {
+		if err := os.Symlink(to, link); err != nil {
+			t.Skipf("no link can be made here: %v", err)
+		}
+	}
+	l := LibraryLayout{Roots: []string{root}, DataDir: data}
+	want := "library root " + strconv.Quote(root) + " and the variants directory overlap: "
+	if got := l.Overlap(filepath.Join(data, "transcoded")); !strings.HasPrefix(got, want) {
+		t.Errorf("a neighbour's folder: Overlap says %q, want %q", got, want)
+	}
+	if got := l.Overlap(own); got != "" {
+		t.Errorf("a folder of the data directory itself: Overlap says %q", got)
+	}
+}
+
 // TestOverlapCannotTellWhatADirectoryItCannotListCallsTheDataDirectory — a
 // folder can let a known name through and refuse to list its names. Which
 // name a scan would meet the data directory by has no answer then.
