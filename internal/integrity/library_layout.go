@@ -65,6 +65,10 @@ func (l LibraryLayout) overlap(trees []string, stat func(string) (fs.FileInfo, e
 			if in(tree, l.DataDir) && in(l.DataDir, root) {
 				if excepted, err = l.scanPassesOver(root, stat); err != nil {
 					advice = "let the bridge list every folder from that library root down to the data directory"
+				} else if _, gone := stat(l.DataDir); excepted && !errors.Is(gone, fs.ErrNotExist) {
+					// in folds case where the disk seems to, and a link can make it
+					// seem so: only what lies in that very folder is excepted.
+					excepted, err = liesIn(tree, l.DataDir, stat)
 				}
 			}
 			overlaps := in(root, tree) || !excepted && in(tree, root)
