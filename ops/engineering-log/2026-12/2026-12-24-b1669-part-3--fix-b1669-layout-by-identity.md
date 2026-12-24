@@ -15,11 +15,12 @@ The rule and its reasons are in `ops/History-rules-jobs.md`.
 
 `TestANeighbourOfTheDataDirectoryIsNotTakenForItByCase` failed on Linux (ext4) without the change: the
 question answered "". A disk that folds case skips it. It also asks for a folder of the data directory
-itself, which stays excepted. `TestATreeThatIsThereIsInNoDataDirectoryThatIsMissing` does the same for the
-missing data directory.
+itself, which stays excepted. `TestATreeThatIsThereIsInNoDataDirectoryThatIsMissing` asks
+about a neighbour that is there while the data directory is missing.
 
 The other half is a sentence in the README. A clean-up knows only the library folders the settings name, so
 a folder taken out of `bridge.yaml` by hand is no longer asked about: by `--gc` and its sister commands at
-once, by the background clean-up from the bridge's next start. The commands take a file whose name looks
+once, by the background clean-up from the bridge's next start at the latest (it asks about the folders in
+effect too). The commands take a file whose name looks
 like a rendition's, the background one any `.flac` file. The README now says so, and to move one's own
 recordings out of the renditions directory first.

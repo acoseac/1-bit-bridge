@@ -281,8 +281,12 @@ func TestATreeThatIsThereIsInNoDataDirectoryThatIsMissing(t *testing.T) {
 	if fsutil.IsUnderAny(tree, []string{data}) == "" {
 		t.Fatal("the link no longer makes the disk look as if it folded case: this case asks nothing")
 	}
+	l := LibraryLayout{Roots: []string{root}, DataDir: data}
+	if over, err := l.scanPassesOver(root, os.Stat); !over || err != nil {
+		t.Fatalf("the scan passes over the missing data directory: %v, %v: this case asks nothing", over, err)
+	}
 	want := "library root " + strconv.Quote(root) + " and the variants directory overlap: "
-	if got := (LibraryLayout{Roots: []string{root}, DataDir: data}).Overlap(tree); !strings.HasPrefix(got, want) {
+	if got := l.Overlap(tree); !strings.HasPrefix(got, want) {
 		t.Errorf("Overlap says %q, want %q", got, want)
 	}
 }
