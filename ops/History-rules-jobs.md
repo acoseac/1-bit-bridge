@@ -2269,7 +2269,7 @@
   (`fsutil.IsUnderAny`), and a variants directory linked to a folder whose
   name differs from the data directory's in case alone then counted as lying
   in it. Since 2026-12-24 the exception also asks for that folder by identity
-  (`liesIn`) where the data directory is there. A change made while a
+  (`liesIn`), unless both folders are missing. A change made while a
   chunk is unlinked counts from the next tick, and one after `--gc`'s second
   question from its next run. `--gc` does not see a running service that
   loads another configuration file, or whose environment names folders its

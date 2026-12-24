@@ -8,13 +8,18 @@ the disk look as if it folded case. A variants directory that leads into a neigh
 lying in `data`, although the scan indexes the neighbour, so an original recording there could be deleted.
 
 The exception now also needs the variants directory to lie in the data directory by identity (`liesIn`)
-where the data directory is there. One that is missing keeps the answer it had: it holds nothing to delete.
+unless both folders are missing, when there is nothing to delete. A variants directory that is there lies in
+no data directory that is missing: a link that spells the library root in capitals gave that layout the
+exception too.
 The rule and its reasons are in `ops/History-rules-jobs.md`.
 
 `TestANeighbourOfTheDataDirectoryIsNotTakenForItByCase` failed on Linux (ext4) without the change: the
 question answered "". A disk that folds case skips it. It also asks for a folder of the data directory
-itself, which stays excepted.
+itself, which stays excepted. `TestATreeThatIsThereIsInNoDataDirectoryThatIsMissing` does the same for the
+missing data directory.
 
 The other half is a sentence in the README. A clean-up knows only the library folders the settings name, so
-a folder taken out of `bridge.yaml` by hand is no longer asked about, before a restart as after it. The
-README now says to move one's own recordings out of the renditions directory first.
+a folder taken out of `bridge.yaml` by hand is no longer asked about: by `--gc` and its sister commands at
+once, by the background clean-up from the bridge's next start. The commands take a file whose name looks
+like a rendition's, the background one any `.flac` file. The README now says so, and to move one's own
+recordings out of the renditions directory first.
