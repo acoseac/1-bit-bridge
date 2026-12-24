@@ -2267,8 +2267,9 @@
   one. On a Linux disk that tells case apart, a link that spells the data
   directory's name in capitals makes the disk look like one that folds case
   (`fsutil.IsUnderAny`), and a variants directory linked to a folder whose
-  name differs from the data directory's in case alone then counts as lying
-  in it. A change made while a
+  name differs from the data directory's in case alone then counted as lying
+  in it. Since 2026-12-24 the exception also asks for that folder by identity
+  (`liesIn`) where the data directory is there. A change made while a
   chunk is unlinked counts from the next tick, and one after `--gc`'s second
   question from its next run. `--gc` does not see a running service that
   loads another configuration file, or whose environment names folders its
