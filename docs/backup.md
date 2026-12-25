@@ -279,7 +279,8 @@ storage does not answer within about 20 seconds. It refuses a snapshot that a
 newer bridge wrote, naming both schema versions: update this bridge first, then
 restore again. One it cannot read, because this user may not or because the disk
 answers with an error, it refuses with that cause, not as a folder that holds no
-snapshot.
+snapshot. On Windows a manifest this user may not read is said to be busy,
+because Windows gives the same error for both.
 
 Once you have confirmed, restore also takes the lock of the folder that holds
 the snapshot, the lock the bridge that keeps those snapshots checks and prunes

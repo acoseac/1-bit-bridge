@@ -412,13 +412,18 @@ func TestRestoreRefusesSchemaMismatch(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(snap, backup.ManifestFile), []byte(manifest), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			given, b := throughALinkedFolder(t, snap), newDestinationBox(t)
-			err := backup.RestoreWithOptions(given, b.targets, backup.RestoreOptions{})
-			if want := fmt.Sprintf("the snapshot %s was written by a newer bridge (its schema is v%d, and this bridge supports up to v%d): "+
-				"update this bridge first, then restore again; nothing was restored", given, backup.SchemaVersion+1, backup.SchemaVersion); err == nil || err.Error() != want {
-				t.Errorf("the restore answered %v\nwant %s", err, want)
+			for _, linked := range []bool{false, true} { // the plain path first: a link may skip the rest
+				given, b := snap, newDestinationBox(t)
+				if linked {
+					given = throughALinkedFolder(t, snap)
+				}
+				err := backup.RestoreWithOptions(given, b.targets, backup.RestoreOptions{})
+				if want := fmt.Sprintf("the snapshot %s was written by a newer bridge (its schema is v%d, and this bridge supports up to v%d): "+
+					"update this bridge first, then restore again; nothing was restored", given, backup.SchemaVersion+1, backup.SchemaVersion); err == nil || err.Error() != want {
+					t.Errorf("the restore answered %v\nwant %s", err, want)
+				}
+				b.requireUntouched(t, "the refused restore")
 			}
-			b.requireUntouched(t, "the refused restore")
 		})
 	}
 }
