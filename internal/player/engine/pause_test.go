@@ -450,8 +450,9 @@ func TestDeviceReleasedBeforePauseReply(t *testing.T) {
 	})
 }
 
-// pausedBeforeB plays a with b prepared, the Prepare's answer taken before any
-// clock advance, and pauses, answering the session, b and the Pause's origin.
+// pausedBeforeB plays a with b prepared, the Prepare's answer and the report of
+// the reservation written ahead at a's insert taken before any clock advance,
+// and pauses, answering the session, b and the Pause's origin.
 func pausedBeforeB(t *testing.T) (*harness, *fakeSession, OccurrenceID, uint64) {
 	t.Helper()
 	h := startHarness(t)
@@ -459,6 +460,12 @@ func pausedBeforeB(t *testing.T) (*harness, *fakeSession, OccurrenceID, uint64) 
 	_, s := h.playing(0, "a", "b")
 	b := s.prepared(s.first.ID, 1).ID
 	h.waitApplied("handled call prepare", mark)
+	// a's insert left less than a block reserved ahead, so it began a
+	// reservation write on a goroutine of its own, and the owner publishes a
+	// snapshot as it handles that write's report, though nothing it shows has
+	// changed. Handled here, the report publishes nothing into a window a
+	// caller opens on Changed (B916, B1684).
+	h.waitApplied("handled reservation", mark)
 	var origin atomic.Uint64
 	h.be.script(func() {
 		h.be.onPause = func(ctx context.Context, _ *fakeSession) error { origin.Store(PauseOrigin(ctx)); return nil }
@@ -654,8 +661,12 @@ func TestAPausedInstallationPublishesOnlyAReleaseItClears(t *testing.T) {
 				h.handled("handled device released", func() { s.ev.(ReleaseOriginEvents).DeviceReleasedFrom(s.id, origin, s.first.ID) })
 			}
 			// Noted, an installation of an occurrence the session does not hold
-			// leaves nothing posted before it pending.
+			// leaves nothing posted before it pending; the reservation's report,
+			// which could still be on its way, pausedBeforeB has waited for.
 			h.handled("handled current occurrence", func() { s.ev.(CurrentOccurrenceEvents).CurrentOccurrence(s.id, b+100, nil) })
+			if released := h.snap().DeviceReleased(); released != (c == "anothers_cleared") {
+				t.Fatalf("before the installation: device released %v; want a's release shown in anothers_cleared alone", released)
+			}
 			ch := h.eng.Changed()
 			h.handled("handled current occurrence", func() { s.ev.(CurrentOccurrenceEvents).CurrentOccurrence(s.id, b, &NativePlan{}) })
 			if published, sn := signalled(ch), h.snap(); c == "none_to_clear" && published {
