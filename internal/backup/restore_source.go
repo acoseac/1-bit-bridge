@@ -95,7 +95,7 @@ import (
 // that a read's error names is spelled below that path (spelledAsGiven).
 // Where the snapshot resolves may follow the path given in a failed call's own
 // words alone: the lock's file, in the folder the snapshot resolves into, and
-// a lookup that found the snapshot gone, which names where it led. A hold
+// a failed lookup of the snapshot, which names where it led. A hold
 // given up that refuses the restore keeps its own name, its snapshot's folder
 // name as the marker beside the lock holds it for every process
 // (StuckCheck.Snapshot), which names no path: the marker is unchanged.
@@ -108,9 +108,13 @@ var ErrSnapshotGone = errors.New("the snapshot is no longer there")
 
 // ErrNotASnapshot is bridge restore's refusal, before its prompt, of a path
 // that holds no snapshot (CheckRestoreSource): nothing there, or no
-// manifest.json that reads with a schema. One of a schema this bridge does not
-// take reads as a snapshot here, and the restore refuses it in its own words.
+// manifest.json that decodes at a schema this bridge knows. A newer schema is
+// ErrNewerSnapshot, and a look that failed otherwise says its cause (lookFailed).
 var ErrNotASnapshot = errors.New("not a recognized snapshot directory (no readable manifest.json with a supported schema)")
+
+// ErrNewerSnapshot is the refusal of a snapshot whose schema is past
+// SchemaVersion, before bridge restore's prompt and by the restore itself.
+var ErrNewerSnapshot = errors.New("written by a newer bridge")
 
 // ErrSnapshotBusy is bridge restore's refusal, before its prompt, of a snapshot
 // whose manifest Windows kept refusing past the read's retries
@@ -453,15 +457,16 @@ func takeSource(h *hold, snapshotDir string, wait time.Duration) *sourceHold {
 		return s
 	}
 	h.enter(stepReadSnapshot)
-	m, err := readManifest(filepath.Join(snap, ManifestFile))
+	var m Manifest
+	data, err := os.ReadFile(filepath.Join(snap, ManifestFile))
 	err = spelledAsGiven(err, snap, snapshotDir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		err = snapshotGone(snapshotDir, err)
 	case err != nil:
 		err = fmt.Errorf("read snapshot manifest: %w", err)
-	case m.SchemaVersion < 1 || m.SchemaVersion > SchemaVersion:
-		err = fmt.Errorf("snapshot schema v%d not supported (this bridge supports v%d)", m.SchemaVersion, SchemaVersion)
+	default:
+		m, err = sourceManifest(snapshotDir, data)
 	}
 	if err != nil {
 		return &sourceHold{err: err}
@@ -485,8 +490,9 @@ func takeSource(h *hold, snapshotDir string, wait time.Duration) *sourceHold {
 // once it holds the lock), and its manifest read, made again on ctx while
 // Windows refuses it for a moment (atomicwrite.ReadWithRetryCtx, backlog
 // B898). It answers ErrCheckStillRunning, ErrNotASnapshot, ErrSnapshotBusy
-// for a refusal past the read's retries, a stop wrapping ctx's error where ctx
-// ends them, sourceExpiryError's refusal, or nil.
+// for a refusal past the read's retries, ErrNewerSnapshot, another failure's
+// cause (lookFailed), a stop wrapping ctx's error where ctx ends the retries or
+// has ended once a look finds nothing wrong, sourceExpiryError's refusal, or nil.
 // It writes nothing, and holds nothing past its return: the lock it tries to
 // ask whether another holds it, it lets go at once, and a worker given up
 // holds nothing.
@@ -500,6 +506,9 @@ func CheckRestoreSource(ctx context.Context, snapshotDir string, wait time.Durat
 	if !answered {
 		return sourceExpiryError(snapshotDir, ctx.Err())
 	}
+	if err == nil && ctx.Err() != nil {
+		return lookStopped(snapshotDir, ctx.Err())
+	}
 	return err
 }
 
@@ -507,7 +516,7 @@ func CheckRestoreSource(ctx context.Context, snapshotDir string, wait time.Durat
 func checkSource(ctx context.Context, snapshotDir string) error {
 	snap, root, err := resolveSnapshotIn(snapshotDir, "")
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrNotASnapshot, err)
+		return lookFailed(snapshotDir, err, false)
 	}
 	if check, held := StuckCheckOf(root); held {
 		return heldRefusal(snapshotDir, stillRunning(check))
@@ -517,23 +526,52 @@ func checkSource(ctx context.Context, snapshotDir string) error {
 		data, err = readSourceManifest(filepath.Join(snap, ManifestFile))
 		return err
 	})
-	var m Manifest
 	switch {
 	case errors.Is(err, atomicwrite.ErrReadBusy):
 		return fmt.Errorf("%w: %w", ErrSnapshotBusy, spelledAsGiven(err, snap, snapshotDir))
 	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
-		return fmt.Errorf("the restore was stopped while it read the snapshot %s, before its prompt: %w; nothing was restored",
-			snapshotDir, err)
-	case err == nil:
-		err = json.Unmarshal(data, &m)
+		return lookStopped(snapshotDir, err)
+	case err != nil:
+		at, statErr := os.Stat(filepath.Join(snap, ManifestFile))
+		return lookFailed(snapshotDir, spelledAsGiven(err, snap, snapshotDir), statErr == nil && at.IsDir())
 	}
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrNotASnapshot, spelledAsGiven(err, snap, snapshotDir))
+	if _, err = sourceManifest(snapshotDir, data); err != nil && !errors.Is(err, ErrNewerSnapshot) {
+		return fmt.Errorf("%w: %w", ErrNotASnapshot, err)
 	}
-	if m.SchemaVersion <= 0 {
-		return ErrNotASnapshot
+	return err
+}
+
+// lookStopped is the look's refusal once ctx has ended, why being its error.
+func lookStopped(snapshotDir string, why error) error {
+	return fmt.Errorf("the restore was stopped while it read the snapshot %s, before its prompt: %w; nothing was restored", snapshotDir, why)
+}
+
+// lookFailed is the look's refusal for err, a failed lookup or read: its cause,
+// or no snapshot where it shows none (folder: one in the manifest's place).
+func lookFailed(snapshotDir string, err error, folder bool) error {
+	if folder || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return fmt.Errorf("%w: %w", ErrNotASnapshot, err)
 	}
-	return nil
+	return fmt.Errorf("the snapshot %s could not be read: %w; nothing was restored", snapshotDir, err)
+}
+
+// sourceManifest decodes data, the manifest of the snapshot at snapshotDir, and
+// decides whether its schema can be restored, for the look and the restore. The
+// schema is read alone first: a newer one may have changed any other field.
+func sourceManifest(snapshotDir string, data []byte) (m Manifest, err error) {
+	var v struct {
+		SchemaVersion int `json:"schemaVersion"`
+	}
+	if json.Unmarshal(data, &v) == nil && v.SchemaVersion > SchemaVersion {
+		return m, fmt.Errorf("the snapshot %s was %w (its schema is v%d, and this bridge supports up to v%d): update this bridge first, then restore again; nothing was restored",
+			snapshotDir, ErrNewerSnapshot, v.SchemaVersion, SchemaVersion)
+	}
+	if err = json.Unmarshal(data, &m); err != nil {
+		err = fmt.Errorf("read snapshot manifest: decode %s: %w", filepath.Join(snapshotDir, ManifestFile), err)
+	} else if m.SchemaVersion < 1 {
+		err = fmt.Errorf("snapshot schema v%d not supported (this bridge supports v%d)", m.SchemaVersion, SchemaVersion)
+	}
+	return m, err
 }
 
 // sourceLockRefusal is the restore's refusal for err, what the lock of the

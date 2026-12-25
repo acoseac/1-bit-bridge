@@ -402,25 +402,24 @@ func TestRestoreNonNotExistStatErrorPreservesLiveWAL(t *testing.T) {
 
 // Restore must refuse a snapshot whose manifest schema doesn't match
 // — otherwise a future schema change could silently overwrite live
-// state with an incompatible older format.
+// state with an incompatible older format. It says so of a newer one even
+// where that changed the shape of another field (backlog B871).
 func TestRestoreRefusesSchemaMismatch(t *testing.T) {
-	dataDir := t.TempDir()
-	src := primeLiveState(t, dataDir)
-	dst, err := backup.Snapshot(t.Context(), src)
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	// Hand-corrupt the schema version in the manifest.
-	mPath := filepath.Join(dst, backup.ManifestFile)
-	raw := readBytes(t, mPath)
-	if err := os.WriteFile(mPath, []byte(`{"schemaVersion":999,"files":["tokens.json"]}`), 0o600); err != nil {
-		t.Fatalf("rewrite manifest: %v", err)
-	}
-	defer func() { _ = os.WriteFile(mPath, raw, 0o600) }() // restore for cleanup
-
-	err = backup.Restore(dst, backup.Targets{TokensJSON: src.TokensJSON})
-	if err == nil {
-		t.Fatalf("expected error from schema-mismatched snapshot, got nil")
+	for name, files := range map[string]string{"its files as now": `["tokens.json"]`, "its files in another shape": `[{"name":"tokens.json"}]`} {
+		t.Run(name, func(t *testing.T) {
+			snap := snapshotOf(t, storeWithTracks(t, 5))
+			manifest := fmt.Sprintf(`{"schemaVersion":%d,"files":%s}`, backup.SchemaVersion+1, files)
+			if err := os.WriteFile(filepath.Join(snap, backup.ManifestFile), []byte(manifest), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			given, b := throughALinkedFolder(t, snap), newDestinationBox(t)
+			err := backup.RestoreWithOptions(given, b.targets, backup.RestoreOptions{})
+			if want := fmt.Sprintf("the snapshot %s was written by a newer bridge (its schema is v%d, and this bridge supports up to v%d): "+
+				"update this bridge first, then restore again; nothing was restored", given, backup.SchemaVersion+1, backup.SchemaVersion); err == nil || err.Error() != want {
+				t.Errorf("the restore answered %v\nwant %s", err, want)
+			}
+			b.requireUntouched(t, "the refused restore")
+		})
 	}
 }
 

@@ -1004,3 +1004,48 @@ func TestTheLookBeforeThePromptReadsABusyManifestAgain(t *testing.T) {
 		})
 	}
 }
+
+// TestTheLookBeforeThePromptSaysAStopAndAFailedRead (backlog B871): a stop
+// during the look's read, which answers all the same, is said as the stop its
+// worker met, never nil, after which bridge restore would ask, nor as the
+// bound's expiry ("did not answer"); but a manifest that does not decode is
+// still no snapshot, which says more. A read that fails for anything but an
+// absence names the snapshot as it was given and the cause, and is no
+// ErrNotASnapshot.
+func TestTheLookBeforeThePromptSaysAStopAndAFailedRead(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		stop       bool
+		fail, want error
+		says       string
+	}{
+		{"stopped beside a good manifest", `{"schemaVersion":2}`, true, nil, context.Canceled, "was stopped while it read the snapshot"},
+		{"stopped beside a broken manifest", "{not json", true, nil, backup.ErrNotASnapshot, ""},
+		{"an I/O error", `{"schemaVersion":2}`, false, syscall.EIO, syscall.EIO, "could not be read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := lookableSnapshot(t, tc.body)
+			given := throughALinkedFolder(t, snap)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			err := lookAt(t, ctx, given, func(p string) ([]byte, error) {
+				if tc.stop {
+					cancel()
+				}
+				if tc.fail != nil {
+					return nil, &fs.PathError{Op: "read", Path: p, Err: tc.fail}
+				}
+				return os.ReadFile(p)
+			}, nil)
+			if notOne := tc.says == ""; !errors.Is(err, tc.want) || errors.Is(err, backup.ErrNotASnapshot) != notOne {
+				t.Fatalf("the look answered %v, want %v", err, tc.want)
+			}
+			if words := err.Error(); tc.says != "" {
+				requireNamedAsGiven(t, "the look's refusal", err, given, snap)
+				if !strings.Contains(words, tc.says) || !strings.HasSuffix(words, "; nothing was restored") || strings.Contains(words, "did not answer") {
+					t.Errorf("the look said %q, want it to say %q and that nothing was restored", words, tc.says)
+				}
+			}
+		})
+	}
+}
