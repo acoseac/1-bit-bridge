@@ -275,7 +275,12 @@ being installed keeps waiting is refused the same way, with nothing restored.
 Before it asks you to confirm, restore looks at the snapshot. It refuses at
 once, with nothing restored, while a check, a prune or a restore of those
 snapshots that did not end still holds them, and it refuses a snapshot whose
-storage does not answer within about 20 seconds.
+storage does not answer within about 20 seconds. It refuses a snapshot that a
+newer bridge wrote, naming both schema versions: update this bridge first, then
+restore again. One it cannot read, because this user may not or because the disk
+answers with an error, it refuses with that cause, not as a folder that holds no
+snapshot. On Windows a manifest this user may not read is said to be busy,
+because Windows gives the same error for both.
 
 Once you have confirmed, restore also takes the lock of the folder that holds
 the snapshot, the lock the bridge that keeps those snapshots checks and prunes

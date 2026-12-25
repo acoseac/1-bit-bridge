@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -291,5 +292,80 @@ func TestBridgeRestoreSaysASnapshotItFoundBusyIsBusy(t *testing.T) {
 				t.Errorf("bridge restore whose look answered %v = %d\nstdout:\n%s\nstderr:\n%s", tc.answer, code, stdout.String(), stderr.String())
 			}
 		})
+	}
+}
+
+// TestBridgeRestoreSaysWhatIsWrongBeforeItAsks (backlog B871): bridge restore,
+// with --yes or without, asks nothing and begins no restore of a snapshot a
+// newer bridge wrote, whatever the shape of its other fields, nor of one this
+// user may not read: exit 1, naming the snapshot as given and the cause. What
+// shows that no snapshot is there keeps its one line and exit 2. A disk's
+// error is TestTheLookBeforeThePromptSaysAStopAndAFailedRead's, internal/backup.
+func TestBridgeRestoreSaysWhatIsWrongBeforeItAsks(t *testing.T) {
+	cfg, _, _ := seedRestorableInstall(t, closedAdminAddr(t))
+	begun, prev := 0, restoreWithOptions
+	restoreWithOptions = func(string, backup.Targets, backup.RestoreOptions) error { begun++; return nil }
+	t.Cleanup(func() { restoreWithOptions = prev })
+	manifestOf := func(snap string) string { return filepath.Join(snap, backup.ManifestFile) }
+	holds := func(body string) func(string) error {
+		return func(snap string) error {
+			return errors.Join(os.Mkdir(snap, 0o700), os.WriteFile(manifestOf(snap), []byte(body), 0o600))
+		}
+	}
+	newer, known := fmt.Sprintf(`{"schemaVersion":%d,"files":`, backup.SchemaVersion+1), holds(fmt.Sprintf(`{"schemaVersion":%d}`, backup.SchemaVersion))
+	versions := []string{"a newer bridge", fmt.Sprintf("v%d,", backup.SchemaVersion+1), fmt.Sprintf("v%d)", backup.SchemaVersion), "update this bridge first"}
+	denied := []string{"could not be read", syscall.EACCES.Error()}
+	for _, tc := range []struct {
+		name string
+		make func(snap string) error
+		deny func(snap string) string // what this user may then not read
+		says []string                 // none for exit 2's one line
+	}{
+		{"a newer schema", holds(newer + `["tokens.json"]}`), nil, versions},
+		{"a newer schema with its files in another shape", holds(newer + `[{"name":"tokens.json"}]}`), nil, versions},
+		{"a folder above it that may not be crossed", known, filepath.Dir, denied},
+		{"a manifest that may not be read", known, manifestOf, denied},
+		{"a missing folder", func(string) error { return nil }, nil, nil},
+		{"a plain file", func(snap string) error { return os.WriteFile(snap, nil, 0o600) }, nil, nil},
+		{"a plain file above it", func(snap string) error {
+			return errors.Join(os.Remove(filepath.Dir(snap)), os.WriteFile(filepath.Dir(snap), nil, 0o600))
+		}, nil, nil},
+		{"a folder named manifest.json", func(snap string) error { return os.MkdirAll(manifestOf(snap), 0o700) }, nil, nil},
+		{"broken JSON", holds("{not json"), nil, nil},
+		{"JSON that is no object", holds("[]"), nil, nil},
+		{"a version of another type", holds(`{"schemaVersion":"3"}`), nil, nil},
+		{"schema 0", holds(`{"schemaVersion":0}`), nil, nil},
+	} {
+		for _, args := range [][]string{{"--config", cfg}, {"--config", cfg, "--yes"}} {
+			t.Run(tc.name+strings.Join(args[2:], ""), func(t *testing.T) {
+				snap := filepath.Join(t.TempDir(), "backups", "20261225T000000Z")
+				if err := errors.Join(os.Mkdir(filepath.Dir(snap), 0o700), tc.make(snap)); err != nil {
+					t.Fatal(err)
+				}
+				if tc.deny != nil {
+					if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+						t.Skip("needs a mode that refuses this user a read, which Windows has none of and root passes")
+					}
+					if err := os.Chmod(tc.deny(snap), 0); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = os.Chmod(tc.deny(snap), 0o700) })
+				}
+				begun = 0
+				var stdout, stderr strings.Builder
+				code := restoreCmd(context.Background(), append(args, snap), strings.NewReader("yes\n"), &stdout, &stderr)
+				said := stderr.String()
+				ok := code == 2 && said == fmt.Sprintf("restore: %q is not a recognized snapshot directory (no readable manifest.json with a supported schema)\n", snap)
+				if tc.says != nil {
+					ok = code == 1 && saysPath(said, snap) && strings.HasSuffix(said, "; nothing was restored\n") && !strings.Contains(said, "not a recognized snapshot")
+				}
+				for _, want := range tc.says {
+					ok = ok && strings.Contains(said, want)
+				}
+				if !ok || begun != 0 || stdout.Len() != 0 || strings.Contains(said, "Type 'yes'") {
+					t.Errorf("bridge restore = %d, %d restores begun, want it to say %q\nstdout:\n%s\nstderr:\n%s", code, begun, tc.says, stdout.String(), said)
+				}
+			})
+		}
 	}
 }
