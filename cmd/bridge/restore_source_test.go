@@ -333,6 +333,7 @@ func TestBridgeRestoreSaysWhatIsWrongBeforeItAsks(t *testing.T) {
 		{"a folder named manifest.json", func(snap string) error { return os.MkdirAll(manifestOf(snap), 0o700) }, nil, nil},
 		{"broken JSON", holds("{not json"), nil, nil},
 		{"JSON that is no object", holds("[]"), nil, nil},
+		{"a version of another type", holds(`{"schemaVersion":"3"}`), nil, nil},
 		{"schema 0", holds(`{"schemaVersion":0}`), nil, nil},
 	} {
 		for _, args := range [][]string{{"--config", cfg}, {"--config", cfg, "--yes"}} {
