@@ -15,9 +15,9 @@ restore itself refuses before it writes, but the person at the terminal was misl
 - **A snapshot that could not be read was called no snapshot**, exit 2, with no cause: a folder above it
   that this user may not cross, a manifest this user may not read, an I/O error.
 
-The built bridge showed each of them; the stop came while the manifest was a named pipe with no writer,
-and the I/O error from a manifest that is a link to `/proc/self/mem`. With the change it asks nothing in
-these cases and exits 1, S being the snapshot as it was typed:
+The built bridge showed each of them; the stop came while the manifest was a named pipe that was written to
+only afterwards, and the I/O error from a manifest that is a link to `/proc/self/mem`. With the change it
+asks nothing in these cases and exits 1, S being the snapshot as it was typed:
 
 - "the restore was stopped while it read the snapshot S, before its prompt: context canceled; nothing was
   restored";
@@ -37,6 +37,8 @@ keep their line and exit 2.
 - **What shows that no snapshot is there is a closed list**: `fs.ErrNotExist`, `syscall.ENOTDIR`, and a
   folder in the manifest's place. That folder is asked for with a stat once the read has failed, not by an
   error number, and on the look's worker, so storage that does not answer stays within the look's bound.
+  Whatever is not on the list could not be read, exit 1: a link that leads to itself and a name longer than
+  the system takes are among it, and were exit 2 before (the built bridge, on Linux).
 - **On Windows a plain file on the path answers `ERROR_PATH_NOT_FOUND`**, which Go's `syscall.Errno` counts
   as `fs.ErrNotExist`, so it is still no snapshot. `ERROR_BAD_NETPATH` counts so too, so a share that
   cannot be reached is still called no snapshot there. Both were read in Go 1.27.5's source, not run.
