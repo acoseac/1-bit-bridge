@@ -3432,6 +3432,33 @@ function initConsoleSessions() {
   });
 }
 
+// pairTokenOut: a mint or a rotation is out, one at a time on the whole page, across its swaps.
+let pairTokenOut = false;
+function pairTokenBusy() {
+  if (pairTokenOut) alert("The bridge has not answered yet about the last token: wait for it.");
+  return pairTokenOut;
+}
+
+// showPairToken shows a new token, whole and under the heading of the write
+// that made it, in the dialog of the page shown when the bridge answers.
+function showPairToken(r, heading) {
+  const modal = document.getElementById("pair-modal");
+  if (!modal) {
+    const where = document.body.dataset.socket === "lan" ? "from the bridge's own machine, or over an SSH tunnel to it," : "on the Devices page";
+    alert(`The new token of ${r.name} (ID ${r.id}) could not be shown. Rotating that device's token ${where} gives a new one.`);
+    return;
+  }
+  document.getElementById("pair-qr-img").src = r.qrDataURL;
+  document.getElementById("pair-url").textContent = r.url;
+  document.getElementById("pair-token").textContent = r.rawToken;
+  document.getElementById("pair-fp").textContent = r.fingerprint;
+  renderPairAlternates(r.alternates || [], r.url);
+  modal.querySelector("#pair-step-result h2").textContent = heading;
+  document.getElementById("pair-step-form").hidden = true;
+  document.getElementById("pair-step-result").hidden = false;
+  if (!modal.open) modal.showModal();
+}
+
 // initPairModal wires the pairing dialog (layout.html's "pair-dialog")
 // on a page that renders it, and returns the function that opens it at
 // its first step; null on a page without it. The Devices page's "Pair
@@ -3456,20 +3483,18 @@ function initPairModal() {
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (pairTokenBusy()) return;
     const name = form.name.value.trim();
     const url = form.url.value.trim();
     if (!name || !url) return;
+    pairTokenOut = true;
     try {
       const r = await API.post("/api/tokens", { name, url });
-      document.getElementById("pair-qr-img").src = r.qrDataURL;
-      document.getElementById("pair-url").textContent = r.url;
-      document.getElementById("pair-token").textContent = r.rawToken;
-      document.getElementById("pair-fp").textContent = r.fingerprint;
-      renderPairAlternates(r.alternates || [], r.url);
-      stepForm.hidden = true;
-      stepResult.hidden = false;
+      showPairToken(r, "Scan, then paste");
     } catch (err) {
       alert("Pair failed: " + err.message);
+    } finally {
+      pairTokenOut = false;
     }
   });
 
@@ -3495,6 +3520,7 @@ function initPairModal() {
   });
 
   return () => {
+    if (pairTokenBusy()) return;
     stepForm.hidden = false;
     stepResult.hidden = true;
     form.reset();
@@ -3514,10 +3540,7 @@ function lanRotationWarning() {
 
 function initDevices() {
   initConsoleSessions();
-  const modal = document.getElementById("pair-modal");
   const openBtn = document.getElementById("pair-open");
-  const stepForm = document.getElementById("pair-step-form");
-  const stepResult = document.getElementById("pair-step-result");
 
   // Pending pairing requests are hydrated by the SSE stream wired at
   // the bottom of this file. The initial snapshot lands within ms of
@@ -3549,6 +3572,7 @@ function initDevices() {
   // new row. The previous raw stops validating immediately.
   document.querySelectorAll(".rotate-token").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      if (pairTokenBusy()) return;
       const tr = btn.closest("tr");
       const id = tr.dataset.id;
       const name = tr.dataset.name || tr.querySelector("td").textContent;
@@ -3560,22 +3584,14 @@ function initDevices() {
       let ask = `Rotate the token for ${name}?\n\nThe device will need to scan a fresh QR (or paste the new raw token) before it can reach the bridge again. The previous raw token stops working immediately.`;
       if (document.body && document.body.dataset.socket === "lan") ask += `\n\n${lanRotationWarning()}`;
       if (!confirm(ask)) return;
+      pairTokenOut = true;
       try {
         const r = await API.post(`/api/tokens/${id}/rotate`, {});
-        document.getElementById("pair-qr-img").src = r.qrDataURL;
-        document.getElementById("pair-url").textContent = r.url;
-        document.getElementById("pair-token").textContent = r.rawToken;
-        document.getElementById("pair-fp").textContent = r.fingerprint;
-        renderPairAlternates(r.alternates || [], r.url);
-        // Tweak the result-section heading so the operator knows
-        // they're looking at a rotation, not a fresh pair.
-        const heading = stepResult.querySelector("h2");
-        if (heading) heading.textContent = "Token rotated — re-scan on the device";
-        stepForm.hidden = true;
-        stepResult.hidden = false;
-        modal.showModal();
+        showPairToken(r, "Token rotated — re-scan on the device");
       } catch (err) {
         alert("Rotate failed: " + err.message);
+      } finally {
+        pairTokenOut = false;
       }
     });
   });
