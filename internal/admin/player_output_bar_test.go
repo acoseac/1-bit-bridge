@@ -1752,6 +1752,12 @@ func TestAnAddAtNoTrackDrawsItsShuffleOrderFromTheRowSelected(t *testing.T) { ba
 // and a playlist's each hand over their cover with what they add.
 func TestAnAlbumAddedAfterAStopPlaysOnceUnderItsOwnCover(t *testing.T) { barScenario(t, 6) }
 
+// TestAnAddAfterAPlayOfNothingPlayableIsShuffledToo pins the order of a play
+// that loads nothing: a playlist's page keeps its Shuffle once its tracks have
+// failed, and the last queue's place then stays over the list, past its end
+// where the list is shorter. Each track added to it plays once, shuffled.
+func TestAnAddAfterAPlayOfNothingPlayableIsShuffledToo(t *testing.T) { barScenario(t, 4) }
+
 // TestAnEmptyQueueTakenFromTheBridgeLeavesNothingPlaying pins that a switch to
 // this browser that hands over no track lets go of what this browser played on
 // until then, so a track added after it stops nothing.

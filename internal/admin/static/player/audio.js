@@ -636,7 +636,8 @@ function playQueueNow(tracks, start, { albumArt, shuffle, permit }) {
   state.skipped = 0;
   state.error = "";
   const idx = clampIndex(start);
-  reshuffle(idx);
+  // Where nothing can play nothing is loaded, and the index stays as it is.
+  reshuffle(idx < 0 ? state.index : idx);
   if (idx < 0) {
     state.error = "Nothing in this selection can play in a browser.";
     // Nothing will load, so nothing is being waited for. Without this a
@@ -1149,8 +1150,10 @@ function reshuffle(first) {
     const j = randomBelow(i + 1);
     [order[i], order[j]] = [order[j], order[i]];
   }
+  // first can lie past the queue's end: one in which nothing can play keeps
+  // the last one's index (playQueueNow).
   const at = order.indexOf(first);
-  [order[0], order[at]] = [order[at], order[0]];
+  if (at > 0) [order[0], order[at]] = [order[at], order[0]];
   state.shuffleOrder = order;
 }
 

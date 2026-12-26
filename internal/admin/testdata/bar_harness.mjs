@@ -8304,9 +8304,9 @@ S.TestTheOwnersPointerDownAgainEndsItsScrubFirst = async () => {
 // says the whole order, and the place each added row lands at.
 
 // dealt is a case over the page's crypto.getRandomValues, which randomBelow
-// reads, answering draws in turn and 0 past them, each counted (d.n), and
-// puts the page's own back. Draws of 0 deal n rows as 2, 3, …, n, 1; the row
-// that will be current then changes places with the first.
+// reads, answering the nth draw with draws[n] and 0 where there is none, each
+// counted (d.n), and puts the page's own back. Draws of 0 deal n rows as 2, 3,
+// …, n, 1; the row that will be current then changes places with the first.
 const dealt = (draws, run) => async () => {
   const own = Object.getOwnPropertyDescriptor(globalThis, "crypto");
   const d = { n: 0 };
@@ -8335,6 +8335,15 @@ function stoppedAt(r, n, since, how) {
   check(`${how}: track ${n} selected, stopped, nothing asked of the bridge and nothing played`,
     s.track?.path === `Album/0${n}.flac` && r.el.src.endsWith(`0${n}.flac`) && !!r.el.getAttribute("src") && r.el.paused && !s.playing && !s.loading && sameJSON(soFar(r), since),
     [s.track?.path, r.el.src, r.el.paused, s.playing, s.loading, soFar(r), since]);
+}
+// playlistPage is the controls of a playlist's page, with a cover of its own.
+async function playlistPage(tracks) {
+  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ collection: { id: "p1", name: "List", hasCover: true }, tracks }) });
+  document.title = "Player";
+  const views = await import(new URL("views.js", dirURL));
+  const page = document.createElement("main");
+  await views.renderPlaylistDetail(page, { id: "p1", gen: () => 1, setToolbar: () => {}, setCrumb: () => {}, trail: [] });
+  return albumParts(page);
 }
 
 S.TestAShuffledQueuePlaysEachOfItsTracksOnce = dealt([], async () => {
@@ -8507,14 +8516,38 @@ S.TestAnAlbumAddedAfterAStopPlaysOnceUnderItsOwnCover = dealt([], async () => {
   await playOn(r);
   check("Play plays it first and, though it fails, each of the others once, then a stop", sameJSON(heard(r, since[1]), [21, 23, 24, 22]) && r.el.paused, [heard(r, since[1]), r.audio.snapshot().error]);
   session.handlers.stop();
-  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ collection: { id: "p1", name: "List", hasCover: true }, tracks: rowsOf(31, 32) }) });
-  const views = await import(new URL("views.js", dirURL));
-  const list = document.createElement("main");
-  await views.renderPlaylistDetail(list, { id: "p1", gen: () => 1, setToolbar: () => {}, setCrumb: () => {}, trail: [] });
-  albumParts(list).add?.click();
+  (await playlistPage(rowsOf(31, 32))).add?.click();
   await settle();
   const p = r.audio.snapshot();
   check("a playlist added by its page after the next Stop: under its own cover", p.track?.path === "Album/031.flac" && coverOf(r).src === "/api/library/collection-cover/playlist/p1", [p.track?.path, coverOf(r).src]);
+});
+
+S.TestAnAddAfterAPlayOfNothingPlayableIsShuffledToo = dealt({ 2: 1, 3: 1, 4: 3, 6: 2, 20: 3, 37: 1, 39: 2, 40: 1 }, async () => {
+  const { r, t } = await failing();
+  const list = await playlistPage(rowsOf(1, 2));
+  list.shuffle.click();
+  await settle();
+  for (let i = 0; i < 2; i++) { r.el.fail(4); await settle(); t.fire(1200); await settle(); }
+  list.shuffle.click();
+  await settle();
+  let n = r.el.plays.length;
+  check("a playlist's two tracks failed, then its Shuffle again: nothing in it can play", r.audio.snapshot().error.startsWith("Nothing in this selection") && r.el.paused, [r.audio.snapshot().error, r.el.paused]);
+  r.audio.enqueue(rowsOf(3, 7));
+  r.audio.toggle();
+  await settle();
+  await playOn(r);
+  check("five tracks added then, and Play: each once, at the places drawn", sameJSON(heard(r, n), [6, 7, 4, 3, 5]) && r.el.paused, heard(r, n));
+  for (const [again, order] of [["", [5, 3, 4]], [", shuffle turned on again", [4, 5, 3]]]) {
+    r.audio.playQueue(rowsOf(11, 22), 5);
+    await settle();
+    list.shuffle.click();
+    await settle();
+    n = r.el.plays.length;
+    r.audio.enqueue(rowsOf(3, 5));
+    if (again) r.audio.setShuffle(true);
+    await playOn(r);
+    check(`the same where the last queue's place is past this one's end${again}: each once after the track that played on`, sameJSON(heard(r, n), order) && r.el.paused, heard(r, n));
+  }
 });
 
 S.TestAnEmptyQueueTakenFromTheBridgeLeavesNothingPlaying = async () => {
