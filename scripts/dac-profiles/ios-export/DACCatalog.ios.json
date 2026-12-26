@@ -1927,6 +1927,82 @@
         },
         "siblingNote": null
       }
+    },
+    {
+      "id": "ibasso.dc07ultra",
+      "name": "iBasso DC07 Ultra",
+      "maker": "iBasso",
+      "legacyPatterns": [
+        "iBasso DC07 Ultra"
+      ],
+      "legacyCeiling": "dsd256",
+      "pcm": {
+        "maxRateHz": 768000,
+        "bitDepth": 32
+      },
+      "volumeTopology": "dacOwnsGain",
+      "timing": {
+        "ioBufferMs": null,
+        "dsdResyncMs": null,
+        "pcmEntryResyncMs": null,
+        "coldStartExtraMs": null,
+        "transitionCushionMs": null
+      },
+      "hiddenMode": false,
+      "nameKeys": {
+        "portNames": [
+          "iBasso DC07 Ultra"
+        ],
+        "tokens": [
+          "iBasso DC07 Ultra"
+        ],
+        "excludedTokens": [],
+        "scope": "model"
+      },
+      "evidence": {
+        "heard": [
+          {
+            "rate": "dsd64",
+            "source": {
+              "kind": "submission",
+              "date": "2026-12-25"
+            }
+          },
+          {
+            "rate": "dsd128",
+            "source": {
+              "kind": "submission",
+              "date": "2026-12-25"
+            }
+          },
+          {
+            "rate": "dsd256",
+            "source": {
+              "kind": "submission",
+              "date": "2026-12-25"
+            }
+          }
+        ],
+        "failed": [
+          {
+            "rate": "dsd512",
+            "failure": "carrierRefused",
+            "source": {
+              "kind": "submission",
+              "date": "2026-12-25"
+            }
+          }
+        ],
+        "statement": {
+          "case": "dsdWithoutDoPStatement",
+          "upTo": "dsd512",
+          "source": {
+            "kind": "maker",
+            "date": "2026-12-26"
+          }
+        },
+        "siblingNote": null
+      }
     }
   ]
 }

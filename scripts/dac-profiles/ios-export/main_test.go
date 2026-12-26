@@ -703,6 +703,31 @@ var additions = declared{
 			},
 			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd512"), Source: &source{Kind: "maker", Date: ptr("2026-12-14")}},
 		},
+	}, {
+		// The iBasso DC07 Ultra (B1777), from its wizard submission of
+		// 2026-12-25 (app 2.3 (18), iOS 27.3, its port classed as USBAudio) by
+		// the iOS procedure's rules, and iBasso's product page read 2026-12-26:
+		// DSD64, DSD128 and DSD256 heard, each carrier exact and at the lock
+		// proxy on 3 of 3 attempts at iOS volume 1.0, so DSD256 its legacy
+		// ceiling; DSD512, never attempted, its carrier refused in the PCM
+		// sweep, 768 kHz negotiated; 768 kHz at 32 bits, the maker's figures
+		// too; a volume control of its own that the iOS slider does not move,
+		// and no attempt below iOS maximum, so the DAC owns its gain; every
+		// time null; and the maker's native DSD512, which names no DoP.
+		ID: "ibasso.dc07ultra", Name: "iBasso DC07 Ultra", Maker: "iBasso", LegacyPatterns: []string{"iBasso DC07 Ultra"},
+		LegacyCeiling: "dsd256", PCM: dacprofile.IOSPCM{MaxRateHz: 768000, BitDepth: 32}, VolumeTopology: "dacOwnsGain",
+		NameKeys: nameKeys{PortNames: []string{"iBasso DC07 Ultra"}, Tokens: []string{"iBasso DC07 Ultra"}, ExcludedTokens: []string{}, Scope: "model"},
+		Evidence: evidence{
+			Heard: []heard{
+				{Rate: "dsd64", Source: source{Kind: "submission", Date: ptr("2026-12-25")}},
+				{Rate: "dsd128", Source: source{Kind: "submission", Date: ptr("2026-12-25")}},
+				{Rate: "dsd256", Source: source{Kind: "submission", Date: ptr("2026-12-25")}},
+			},
+			Failed: []failed{
+				{Rate: "dsd512", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-25")}},
+			},
+			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd512"), Source: &source{Kind: "maker", Date: ptr("2026-12-26")}},
+		},
 	}},
 	// The name iOS reported for each added row's port, verbatim, with a
 	// trailing space and in two other cases: the ZH3's, and the Magic-ARC's;
@@ -725,7 +750,8 @@ var additions = declared{
 	// its row's exact match to the strict matcher and no row's to the live
 	// matcher, the disagreement its strict-only declaration permits; then in
 	// three other cases and as its row's name, which holds it and goes on,
-	// each no row's to either matcher; and the M15i's as the M12i's are.
+	// each no row's to either matcher; the M15i's as the M12i's are; and the
+	// DC07 Ultra's as the MD3's are.
 	names: slices.Concat([]corpusName{
 		{Name: "Fosi Audio ZH3", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
 		{Name: "Fosi Audio ZH3 ", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
@@ -769,6 +795,10 @@ var additions = declared{
 		{Name: "m15i mobile headphone amplifier", Live: ptr("questyle.m15i"), Strict: known("questyle.m15i", "token")},
 		{Name: "M15I MOBILE HEADPHONE AMPLIFIER", Live: ptr("questyle.m15i"), Strict: known("questyle.m15i", "token")},
 		{Name: "Questyle M15i", Live: ptr("questyle.m15i"), Strict: known("questyle.m15i", "token")},
+		{Name: "iBasso DC07 Ultra", Live: ptr("ibasso.dc07ultra"), Strict: known("ibasso.dc07ultra", "exact")},
+		{Name: "iBasso DC07 Ultra ", Live: ptr("ibasso.dc07ultra"), Strict: known("ibasso.dc07ultra", "exact")},
+		{Name: "ibasso dc07 ultra", Live: ptr("ibasso.dc07ultra"), Strict: known("ibasso.dc07ultra", "token")},
+		{Name: "IBASSO DC07 ULTRA", Live: ptr("ibasso.dc07ultra"), Strict: known("ibasso.dc07ultra", "token")},
 	}),
 	// Fosi Audio's products that take USB audio from a host, as its store
 	// listed them on 2026-11-19, each named as the ZH3 names itself, but the
@@ -787,7 +817,10 @@ var additions = declared{
 	// (B1448), both kept while the FC4's row is withheld (B1321SB); then
 	// Questyle's M15 and M15C, as a published review and the M15C's manual
 	// name them for selecting each on a computer, neither name seen reported
-	// on iOS (B1420). No row may reach one, by either matcher.
+	// on iOS (B1420); then iBasso's older dongles' series name in the two
+	// spellings public hardware probes show, and its DC07 Pro, as a comment in
+	// the Linux kernel names it, its iOS name unverified (B1777). No row may
+	// reach one, by either matcher.
 	siblings: slices.Concat(
 		noMatch("Fosi Audio ZD3", "Fosi Audio K7", "Fosi Audio DS1", "Fosi Audio DS2", "Fosi Audio SK02",
 			"Fosi Audio GR40", "Fosi Audio ZH1", "Fosi Audio Q6", "Fosi Audio DS3", "Fosi Audio K5 Pro",
@@ -804,6 +837,9 @@ var additions = declared{
 		noMatch("HiBy FC4 with Display"),
 		noMatch("M15"),
 		noMatch("Questyle M15C"),
+		noMatch("iBasso-DC-Series"),
+		noMatch("IBASSO-DC-Series"),
+		noMatch("iBasso DC07 Pro"),
 	),
 	strictOnly: []strictOnly{
 		{"kiwiears.ad1", "a port name too short for a legacy pattern that leaves its sibling out"},
