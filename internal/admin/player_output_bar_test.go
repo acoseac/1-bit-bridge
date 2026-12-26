@@ -1705,3 +1705,32 @@ func TestASkipTimerBeforeAResumesAnswerPlaysNothingOfTheNextTrack(t *testing.T) 
 func TestAResumeHeldAcrossTheStopAfterThreeUnplayableTracksStartsNothingAfterIt(t *testing.T) {
 	barScenario(t, 4)
 }
+
+// TestAShuffledQueuePlaysEachOfItsTracksOnce pins B1852 for a queue played: its
+// shuffle order is drawn with the track chosen first, whatever queue came
+// before it, so each of the others plays once before the end.
+func TestAShuffledQueuePlaysEachOfItsTracksOnce(t *testing.T) { barScenario(t, 3) }
+
+// TestAShuffledQueueTakenFromTheBridgePlaysEachOfItsTracksOnce pins the same
+// for the bridge's queue taken by a switch to this browser.
+func TestAShuffledQueueTakenFromTheBridgePlaysEachOfItsTracksOnce(t *testing.T) { barScenario(t, 1) }
+
+// TestAShuffledQueueRestoredAtALoadPlaysEachOfItsTracksOnce pins the same for
+// the queue a tab saved, restored as its page loads.
+func TestAShuffledQueueRestoredAtALoadPlaysEachOfItsTracksOnce(t *testing.T) { barScenario(t, 1) }
+
+// TestTracksAddedToAShuffledQueueLandAheadOfTheOnePlaying pins that an add
+// edits the order, never draws it again: each added track at a random place
+// after the current one, what was heard keeping its place, the element
+// untouched, and the track warmed next changing only where one lands before it.
+func TestTracksAddedToAShuffledQueueLandAheadOfTheOnePlaying(t *testing.T) { barScenario(t, 6) }
+
+// TestARowRemovedFromAShuffledQueueLeavesTheRestOfItsOrder pins that a removal
+// takes its row out of the order and moves nothing else in it, the current
+// row's successor being the order's next, stopped where nothing played.
+func TestARowRemovedFromAShuffledQueueLeavesTheRestOfItsOrder(t *testing.T) { barScenario(t, 4) }
+
+// TestTheLastPlayableRowOfAShuffleOrderRemovedGivesWayToItsFirst pins where the
+// order holds nothing playable after the current row removed: its first
+// playable row, stopped with repeat off and played with repeat "all".
+func TestTheLastPlayableRowOfAShuffleOrderRemovedGivesWayToItsFirst(t *testing.T) { barScenario(t, 5) }

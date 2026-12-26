@@ -635,8 +635,8 @@ function playQueueNow(tracks, start, { albumArt, shuffle, permit }) {
   if (shuffle !== undefined) state.shuffle = !!shuffle;
   state.skipped = 0;
   state.error = "";
-  reshuffle();
   const idx = clampIndex(start);
+  reshuffle(idx);
   if (idx < 0) {
     state.error = "Nothing in this selection can play in a browser.";
     // Nothing will load, so nothing is being waited for. Without this a
@@ -652,9 +652,10 @@ function playQueueNow(tracks, start, { albumArt, shuffle, permit }) {
 /** Append without disturbing what's playing. */
 export function enqueue(tracks) {
   init();
+  const from = state.queue.length;
   const add = tracks.filter(Boolean).map((t) => ({ ...t }));
   state.queue = state.queue.concat(add);
-  reshuffle();
+  addToOrder(from);
   maybePrime();
   persist();
   emit();
@@ -663,25 +664,34 @@ export function enqueue(tracks) {
 export function removeAt(i) {
   if (i < 0 || i >= state.queue.length) return;
   state.queue.splice(i, 1);
+  const after = removeFromOrder(i);
   if (i < state.index) state.index -= 1;
   else if (i === state.index) {
     // The row that plays is gone (no other removal is the reader's action):
     // its successor is loaded stopped, and plays only as a start does,
-    // through the gate (S1); with none, the queue points at no track.
+    // through the gate (S1); with none, the queue points at no track. In a
+    // shuffle order it is the next row there that can play and, past the last
+    // of them, the first, which goes on by itself only under repeat "all".
     readerAction();
     const play = intent;
-    const next = clampIndex(state.index);
+    const order = state.shuffleOrder;
+    const ahead = after.find(playableAt);
+    const next = order ? ahead ?? order.find(playableAt) ?? -1 : clampIndex(state.index);
     if (next < 0) {
       intent = state.playing = state.loading = false;
       state.index = -1;
+      state.shuffleOrder = null;
       abandon(state.el);
     } else load(next, { autoplay: false });
-    if (play && next >= 0) {
+    if (play && next >= 0 && (!order || ahead !== undefined || state.repeat === "all")) {
       intent = true;
       continueStart((permit) => playNow(permit), { fresh: true });
+    } else if (play && next >= 0) {
+      // Stopped by its load, which fires no pause to say so.
+      state.playing = false;
+      setSessionState("paused");
     }
   }
-  reshuffle();
   maybePrime();
   persist();
   emit();
@@ -697,6 +707,7 @@ export function clearQueue() {
   startCancel?.();
   state.queue = [];
   state.index = -1;
+  state.shuffleOrder = null;
   state.playing = false;
   state.loading = false;
   abandon(state.el);
@@ -1044,7 +1055,7 @@ export function setVolume(v) {
 
 export function setShuffle(on) {
   state.shuffle = !!on;
-  reshuffle();
+  reshuffle(state.index);
   maybePrime();
   persist();
   emit();
@@ -1070,12 +1081,6 @@ export function cycleRepeat() {
   emit();
 }
 
-/**
- * Shuffle is a PERMUTATION generated once when it turns on, not a
- * random pick per next(). The random-per-next form is the classic bug
- * where one track plays three times in a row and turning shuffle off
- * loses your place.
- */
 // randomBelow returns a uniformly-distributed integer in [0, n).
 //
 // Uses crypto.getRandomValues rather than Math.random. A shuffle order
@@ -1104,22 +1109,53 @@ function randomBelow(n) {
   return v % n;
 }
 
-function reshuffle() {
-  if (!state.shuffle || state.queue.length === 0) {
-    state.shuffleOrder = null;
-    return;
-  }
+/**
+ * Draw the shuffle order of the queue: a PERMUTATION, not a random pick per
+ * next(). The random-per-next form is the classic bug where one track plays
+ * three times in a row and turning shuffle off loses your place.
+ *
+ * first is the index that will be current: the caller hands it over, since
+ * state.index is still the last queue's while a new one is set. It stands
+ * first, so that each other track plays once before the end; anywhere else,
+ * the tracks drawn before it would never play. With shuffle off, or no track
+ * current, there is no order.
+ *
+ * Drawn as a queue is set and as shuffle turns on. While a track is current an
+ * order is edited (addToOrder, removeFromOrder), never drawn again, which
+ * would play again what was heard (B1852).
+ */
+function reshuffle(first) {
+  state.shuffleOrder = null;
+  if (!state.shuffle || first < 0) return;
   const order = state.queue.map((_, i) => i);
   for (let i = order.length - 1; i > 0; i--) {
     const j = randomBelow(i + 1);
     [order[i], order[j]] = [order[j], order[i]];
   }
-  if (state.index >= 0) {
-    // Keep the current track first so turning shuffle on doesn't jump.
-    const at = order.indexOf(state.index);
-    if (at > 0) [order[0], order[at]] = [order[at], order[0]];
-  }
+  const at = order.indexOf(first);
+  [order[0], order[at]] = [order[at], order[0]];
   state.shuffleOrder = order;
+}
+
+// addToOrder gives each row from index from on, new to the queue, a random
+// place in the order after the current track's.
+function addToOrder(from) {
+  const order = state.shuffleOrder;
+  if (!order) return;
+  const next = order.indexOf(state.index) + 1;
+  for (let i = from; i < state.queue.length; i++) {
+    order.splice(next + randomBelow(order.length - next + 1), 0, i);
+  }
+}
+
+// removeFromOrder takes row i, gone from the queue, out of the order, nothing
+// else in it moving, and answers the rows that stood after it there.
+function removeFromOrder(i) {
+  const order = state.shuffleOrder;
+  if (!order) return [];
+  const at = order.indexOf(i);
+  state.shuffleOrder = order.filter((x) => x !== i).map((x) => (x > i ? x - 1 : x));
+  return state.shuffleOrder.slice(at);
 }
 
 // ---- The bar's output (B634) ----
@@ -1244,8 +1280,8 @@ export function take(h, play, permit) {
   state.queue = (h?.queue || []).filter(Boolean).map((t) => ({ ...t }));
   state.skipped = 0;
   state.error = "";
-  reshuffle();
   const idx = h && h.index >= 0 && h.index < state.queue.length ? h.index : clampIndex(0);
+  reshuffle(idx);
   const track = state.queue[idx];
   if (!track) {
     state.index = -1;
@@ -1395,11 +1431,11 @@ function restore() {
   state.shuffle = !!saved.shuffle;
   state.repeat = saved.repeat || "off";
   state.albumArt = saved.albumArt || null;
-  reshuffle();
   const idx = Math.min(Math.max(0, Math.trunc(saved.index) || 0), state.queue.length - 1);
   const track = state.queue[idx];
   const target = track && resolvePlayable(track, audioURL);
   if (!target) return;
+  reshuffle(idx);
   state.index = idx;
   state.el.src = target.url;
   state.source = target.key;

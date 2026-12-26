@@ -8293,6 +8293,150 @@ S.TestTheOwnersPointerDownAgainEndsItsScrubFirst = async () => {
   check("down on M, its end never delivered, then down on Z: the lift heard between M's jump and Z's", sameJSON(calls.slice(n), ["M", "lift", "Z"]), calls.slice(n));
 };
 
+// ---- This browser's shuffle order (B1852) ----
+//
+// A shuffle order is drawn with the track that will be current first, and is
+// edited where a row is added or removed. The draws are each case's own, so
+// that it says the whole order, and the place each added row lands at.
+
+// dealt is a case over the page's crypto.getRandomValues, which randomBelow
+// reads, answering draws in turn and 0 past them, each counted (d.n), and
+// puts the page's own back. Draws of 0 deal n rows as 2, 3, …, n, 1; the row
+// that will be current then changes places with the first.
+const dealt = (draws, run) => async () => {
+  const own = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  const d = { n: 0 };
+  Object.defineProperty(globalThis, "crypto", { configurable: true, value: { getRandomValues: (b) => { b[0] = draws[d.n] ?? 0; d.n += 1; return b; } } });
+  try { await run(d); } finally { Object.defineProperty(globalThis, "crypto", own); }
+};
+const rowsOf = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => flac(from + i));
+// heard is the tracks played, by number, from the nth play on.
+const heard = (r, n = 0) => r.el.plays.slice(n).map((src) => Number(/0(\d+)\.flac/.exec(src)?.[1]));
+// playOn lets the track playing end, and each that follows it, n of them or
+// until this browser stops by itself.
+async function playOn(r, n = 40) {
+  for (let i = 0; i < n && !r.el.paused; i++) {
+    r.el.metadata(200);
+    r.el.end();
+    await settle();
+  }
+}
+// element is what a load, a seek, a pause or a play of it would change.
+const element = ({ el }) => [el.src, el.currentTime, el.duration, el.paused, el.plays.length];
+// soFar is what was asked of the bridge and played until now; stoppedAt checks
+// that track n is loaded since then and stopped, nothing more asked or played.
+const soFar = (r) => [r.s.posts().length, r.el.plays.length];
+function stoppedAt(r, n, since, how) {
+  const s = r.audio.snapshot();
+  check(`${how}: track ${n} selected, stopped, nothing asked of the bridge and nothing played`,
+    s.track?.path === `Album/0${n}.flac` && r.el.src.endsWith(`0${n}.flac`) && !!r.el.getAttribute("src") && r.el.paused && !s.playing && !s.loading && sameJSON(soFar(r), since),
+    [s.track?.path, r.el.src, r.el.paused, s.playing, s.loading, soFar(r), since]);
+}
+
+S.TestAShuffledQueuePlaysEachOfItsTracksOnce = dealt([], async () => {
+  const r = await pageRig();
+  const order = [1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 2];
+  r.audio.playQueue(rowsOf(1, 12), 0, { shuffle: true });
+  await playOn(r);
+  check("twelve tracks in a fresh tab: the one chosen first, each of the others once, then a stop", sameJSON(heard(r), order) && r.el.paused, heard(r));
+  r.audio.playQueue(rowsOf(21, 28), 5, { shuffle: false });
+  await settle();
+  check("a queue before them, at its sixth track", r.audio.snapshot().index === 5 && !r.el.paused, r.audio.snapshot().index);
+  const n = r.el.plays.length;
+  r.audio.playQueue(rowsOf(1, 12), 0, { shuffle: true });
+  await playOn(r);
+  check("twelve after it: the same", sameJSON(heard(r, n), order) && r.el.paused, heard(r, n));
+});
+
+S.TestAShuffledQueueTakenFromTheBridgePlaysEachOfItsTracksOnce = dealt([], async () => {
+  // Shuffle stays on from the tab's own queue, whose place the bridge's takes.
+  store.set("bridge-player-queue", JSON.stringify({ queue: [flac(20)], index: 0, at: 0, shuffle: true, repeat: "off" }));
+  const r = await handedOver({ tracks: rowsOf(1, 12).map((t) => ({ id: t.path, path: t.path, track: t })), selected: 3, position: 0, playing: true });
+  await playOn(r);
+  check("the bridge's fourth track first, each of the others once, then a stop", sameJSON(heard(r), [4, 3, 2, 5, 6, 7, 8, 9, 10, 11, 12, 1]) && r.el.paused, heard(r));
+});
+
+S.TestAShuffledQueueRestoredAtALoadPlaysEachOfItsTracksOnce = dealt([], async () => {
+  const r = await pageRig({ saved: { queue: rowsOf(1, 12), index: 3, at: 0, shuffle: true, repeat: "off" } });
+  r.audio.toggle();
+  await playOn(r);
+  check("the fourth track first, each of the others once, then a stop", sameJSON(heard(r), [4, 3, 2, 5, 6, 7, 8, 9, 10, 11, 12, 1]) && r.el.paused, heard(r));
+});
+
+S.TestTracksAddedToAShuffledQueueLandAheadOfTheOnePlaying = dealt([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 1], async (d) => {
+  const r = await pageRig();
+  r.audio.playQueue(rowsOf(1, 12), 0, { shuffle: true });
+  await playOn(r, 3);
+  r.el.metadata(200);
+  r.el.currentTime = 180;
+  r.el.fire("timeupdate");
+  const warmed = () => r.audios[1].src;
+  check("the fourth track near its end, the next of the order warmed", sameJSON(heard(r), [1, 3, 4, 5]) && warmed().endsWith("06.flac"), [heard(r), warmed()]);
+  const before = element(r);
+  r.audio.enqueue([flac(13), flac(14)]);
+  await settle();
+  check("two tracks added: a draw each, the element untouched, what was warmed still next",
+    d.n === 13 && sameJSON(element(r), before) && r.audio.snapshot().index === 4 && warmed().endsWith("06.flac"), [d.n, element(r), before, r.audio.snapshot().index, warmed()]);
+  r.audio.enqueue([flac(15)]);
+  check("one that lands right after the track playing is warmed in its place", sameJSON(element(r), before) && warmed().endsWith("015.flac"), [element(r), warmed()]);
+  await playOn(r);
+  check("each track not heard yet plays once, the added ones at the places drawn, and none heard plays again",
+    sameJSON(heard(r), [1, 3, 4, 5, 15, 6, 14, 7, 8, 13, 9, 10, 11, 12, 2]) && r.el.paused, heard(r));
+  const n = r.el.plays.length;
+  r.audio.enqueue([flac(16)]);
+  await settle();
+  check("one added once the order has ended starts nothing", r.el.paused && r.el.plays.length === n, heard(r, n));
+  r.audio.advance(1);
+  await playOn(r);
+  check("and Next plays it, and nothing heard again", sameJSON(heard(r, n), [16]) && r.el.paused, heard(r, n));
+});
+
+S.TestARowRemovedFromAShuffledQueueLeavesTheRestOfItsOrder = dealt([], async (d) => {
+  const r = await pageRig();
+  r.audio.playQueue(rowsOf(1, 12), 3, { shuffle: true });
+  await playOn(r, 1);
+  r.el.metadata(200);
+  r.el.currentTime = 50;
+  const before = element(r);
+  r.audio.removeAt(3);
+  r.audio.removeAt(6);
+  await settle();
+  const s = r.audio.snapshot();
+  check("a heard row and one ahead removed: nothing drawn, the element untouched, its track the current one",
+    sameJSON(heard(r), [4, 3]) && d.n === 11 && sameJSON(element(r), before) && s.track?.path === "Album/03.flac", [heard(r), d.n, element(r), before, s.track?.path]);
+  r.audio.removeAt(s.index);
+  await settle();
+  check("the row playing removed: the next of the order plays, not of the list", sameJSON(heard(r), [4, 3, 2]) && !r.el.paused, heard(r));
+  r.audio.toggle();
+  await settle();
+  const since = soFar(r);
+  r.audio.removeAt(r.audio.snapshot().index);
+  await settle();
+  stoppedAt(r, 5, since, "the current row removed while paused");
+  r.audio.toggle();
+  await playOn(r);
+  check("the rest play once, in the order they had, no row removed or heard again", sameJSON(heard(r), [4, 3, 2, 5, 6, 7, 9, 10, 11, 12, 1]) && r.el.paused, heard(r));
+});
+
+S.TestTheLastPlayableRowOfAShuffleOrderRemovedGivesWayToItsFirst = dealt([], async () => {
+  const r = await gatedPlaying();
+  for (const repeat of ["off", "all"]) {
+    if (repeat === "all") r.audio.cycleRepeat();
+    r.audio.playQueue([dsd(1), flac(2), flac(3), flac(4), flac(5)], 2, { shuffle: true });
+    await settle();
+    await playOn(r, 3);
+    check(`repeat ${repeat}: the last playable row of the order playing, one this browser cannot play after it`, sameJSON(heard(r).slice(-4), [3, 2, 4, 5]), heard(r));
+    const since = soFar(r);
+    r.audio.removeAt(4);
+    await settle();
+    if (repeat === "all") check("repeat all: the order's first row plays, through a barrier of its own", heard(r).at(-1) === 3 && !r.el.paused && sameJSON(soFar(r), since.map((n) => n + 1)), [heard(r), soFar(r), since]);
+    else {
+      stoppedAt(r, 3, since, "repeat off, the order's first row");
+      check("the lock screen told so", session.playbackState === "paused", session.playbackState);
+    }
+  }
+});
+
 const name = scenarioName;
 if (!S[name]) {
   R.fail.push({ name: "scenario", detail: `no scenario ${name}` });
