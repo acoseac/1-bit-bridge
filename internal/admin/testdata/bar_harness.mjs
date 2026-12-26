@@ -8488,8 +8488,9 @@ S.TestAnAlbumAddedAfterAStopPlaysOnceUnderItsOwnCover = dealt([], async () => {
   session.handlers.stop();
   await settle();
   const s = r.audio.snapshot();
-  check("two tracks that could not play, then the lock screen's Stop: no queue and no track, shuffle and repeat kept",
-    sameJSON(heard(r, 1), [1, 3, 4, 5, 6]) && s.queue.length === 0 && s.index === -1 && s.shuffle && s.repeat === "all", [heard(r), s.queue.length, s.index, s.shuffle, s.repeat]);
+  check("two tracks that could not play, then the lock screen's Stop: no queue, no track and no cover, shuffle and repeat kept",
+    sameJSON(heard(r, 1), [1, 3, 4, 5, 6]) && s.queue.length === 0 && s.index === -1 && s.albumArt === null && s.shuffle && s.repeat === "all",
+    [heard(r), s.queue.length, s.index, s.albumArt, s.shuffle, s.repeat]);
   r.audio.cycleRepeat();
   r.audio.cycleRepeat();
   const since = soFar(r);
@@ -8505,6 +8506,15 @@ S.TestAnAlbumAddedAfterAStopPlaysOnceUnderItsOwnCover = dealt([], async () => {
   await fails();
   await playOn(r);
   check("Play plays it first and, though it fails, each of the others once, then a stop", sameJSON(heard(r, since[1]), [21, 23, 24, 22]) && r.el.paused, [heard(r, since[1]), r.audio.snapshot().error]);
+  session.handlers.stop();
+  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ collection: { id: "p1", name: "List", hasCover: true }, tracks: rowsOf(31, 32) }) });
+  const views = await import(new URL("views.js", dirURL));
+  const list = document.createElement("main");
+  await views.renderPlaylistDetail(list, { id: "p1", gen: () => 1, setToolbar: () => {}, setCrumb: () => {}, trail: [] });
+  albumParts(list).add?.click();
+  await settle();
+  const p = r.audio.snapshot();
+  check("a playlist added by its page after the next Stop: under its own cover", p.track?.path === "Album/031.flac" && coverOf(r).src === "/api/library/collection-cover/playlist/p1", [p.track?.path, coverOf(r).src]);
 });
 
 S.TestAnEmptyQueueTakenFromTheBridgeLeavesNothingPlaying = async () => {

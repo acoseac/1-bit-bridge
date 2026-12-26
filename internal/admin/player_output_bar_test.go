@@ -1748,8 +1748,9 @@ func TestAnAddAtNoTrackDrawsItsShuffleOrderFromTheRowSelected(t *testing.T) { ba
 
 // TestAnAlbumAddedAfterAStopPlaysOnceUnderItsOwnCover pins what the lock
 // screen's Stop leaves of a shuffled queue: shuffle and repeat, and neither its
-// order, its cover nor its count of tracks that could not play.
-func TestAnAlbumAddedAfterAStopPlaysOnceUnderItsOwnCover(t *testing.T) { barScenario(t, 5) }
+// order, its cover nor its count of tracks that could not play. An album's page
+// and a playlist's each hand over their cover with what they add.
+func TestAnAlbumAddedAfterAStopPlaysOnceUnderItsOwnCover(t *testing.T) { barScenario(t, 6) }
 
 // TestAnEmptyQueueTakenFromTheBridgeLeavesNothingPlaying pins that a switch to
 // this browser that hands over no track lets go of what this browser played on
