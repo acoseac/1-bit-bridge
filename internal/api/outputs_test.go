@@ -648,7 +648,10 @@ func TestCancelledCallerDoesNotSpoilTheBuild(t *testing.T) {
 func TestBuildDeadlineIsNotCached(t *testing.T) {
 	var statuses atomic.Int32
 	cfg := quietOutputs("linux", "on")
-	cfg.BuildLimit = time.Millisecond
+	// Status waits for the limit, so the limit is what each build takes. It must
+	// also outlast the way to Status on a loaded host, or a build that ends
+	// before its Status call reads as a cached one.
+	cfg.BuildLimit = 250 * time.Millisecond
 	cfg.Dial = func(context.Context, string, string) (outputSession, error) {
 		return &fakeOutputSession{waitCtx: true, version: "0.24.0", statuses: &statuses}, nil
 	}
