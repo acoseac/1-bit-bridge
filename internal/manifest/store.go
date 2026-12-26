@@ -131,6 +131,12 @@ type Store struct {
 	// finish. Production leaves it nil.
 	immediateOnEnd func(stmt string) error
 
+	// secureDeleteRestore, when set, runs in withSecureDelete before the
+	// statement that puts a connection's own setting back, and a non-nil
+	// error is that statement's. Tests fail it there. Production leaves it
+	// nil.
+	secureDeleteRestore func() error
+
 	// upscaleTargetBeforeCommit, when set, runs in SetUpscaleTarget once
 	// both keys are written and before the transaction commits, with the
 	// transaction. A non-nil error is SetUpscaleTarget's, and the
@@ -6497,9 +6503,9 @@ func removeSidecarFiles(paths []string) {
 	}
 }
 
-// rowQueryer is the read surface shared by *sql.DB and *sql.Tx, so a
-// helper can enumerate rows either on the pool (default) or pinned to an
-// in-flight transaction's single connection. Lets listWaveformSidecars
+// rowQueryer is the read surface shared by *sql.DB, *sql.Tx and *sql.Conn,
+// so a helper can enumerate rows either on the pool (default) or pinned to
+// an in-flight transaction's single connection. Lets listWaveformSidecars
 // serve both the pooled callers and DeleteTracksBatch's tx-pinned batch
 // from one implementation.
 type rowQueryer interface {

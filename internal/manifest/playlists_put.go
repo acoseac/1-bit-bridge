@@ -132,8 +132,8 @@ func (s *Store) PutPlaylist(ctx context.Context, deviceToken string, p PlaylistR
 	return PlaylistPutResult{LastModifiedAt: p.LastModifiedAt}, nil
 }
 
-func loadPlaylistItems(ctx context.Context, tx *sql.Tx, id string) ([]PlaylistItemRow, error) {
-	rows, err := tx.QueryContext(ctx, `
+func loadPlaylistItems(ctx context.Context, q rowQueryer, id string) ([]PlaylistItemRow, error) {
+	rows, err := q.QueryContext(ctx, `
 		SELECT position,
 		       COALESCE(path, ''), COALESCE(origin_fingerprint, ''),
 		       COALESCE(origin_path, ''), COALESCE(title, ''), COALESCE(artist, '')

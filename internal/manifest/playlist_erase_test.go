@@ -1,11 +1,17 @@
 package manifest
 
 import (
+	"bytes"
+	"context"
 	"database/sql"
 	"encoding/hex"
+	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/dsn"
 )
@@ -35,6 +41,301 @@ func storedPlaylistOf(t *testing.T, db *sql.DB, id string) storedPlaylist {
 		t.Fatalf("read playlist %s: %v", id, err)
 	}
 	return p
+}
+
+// playlistsToErase fills a store with a live playlist, one deleted at deleted
+// and one deleted a nanosecond later, each written a year before.
+func playlistsToErase(t *testing.T, s *Store, deleted time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	for _, id := range []string{"live", "gone", "later"} {
+		p, items := samplePlaylist(id, "Name of "+id, 100)
+		s.now = func() time.Time { return deleted.AddDate(-1, 0, 0) }
+		if err := s.UpsertPlaylist(ctx, "dev-writer", p, items); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, at := range map[string]time.Time{"gone": deleted, "later": deleted.Add(1)} {
+		s.now = func() time.Time { return at }
+		if ok, err := s.TombstonePlaylist(ctx, id, "dev-deleter"); err != nil || !ok {
+			t.Fatalf("delete %s: ok=%v err=%v", id, ok, err)
+		}
+	}
+}
+
+// erasedPlaylist is what one of those playlists is left with once erased.
+func erasedPlaylist(before storedPlaylist, id string, at time.Time) storedPlaylist {
+	_, items := samplePlaylist(id, "", 0)
+	return storedPlaylist{
+		Modified: before.Modified, Updated: before.Updated, Deleted: true,
+		PurgedAt: sql.NullInt64{Int64: at.UnixNano(), Valid: true},
+		Digest:   string(playlistBodyDigest(playlistDigestV1, "Name of "+id, items)),
+	}
+}
+
+// TestADeletedPlaylistIsErasedAtTheWindowAndNotBefore: to the nanosecond, and
+// whatever cutoff a caller passes. A live playlist, however old, is never
+// touched, the ids a client is sent stay as they were, and nothing is published.
+// A snapshot taken before the erase holds the content again, and its own next
+// pass erases that too.
+func TestADeletedPlaylistIsErasedAtTheWindowAndNotBefore(t *testing.T) {
+	s, path, notes := openNotifyingStore(t)
+	ctx := context.Background()
+	deleted := time.Unix(1_700_000_000, 5)
+	end := deleted.Add(DeletedPlaylistRetention)
+	playlistsToErase(t, s, deleted)
+	want := map[string]storedPlaylist{}
+	for _, id := range []string{"live", "gone", "later"} {
+		want[id] = storedPlaylistOf(t, s.db, id)
+	}
+	ids, err := s.ListPlaylistTombstoneIDs(ctx)
+	if err != nil || len(ids) != 2 {
+		t.Fatalf("deleted ids = %v (err %v), want two", ids, err)
+	}
+	snapshot := filepath.Join(filepath.Dir(path), "snapshot.db")
+	if _, err := s.db.Exec(`VACUUM INTO ?`, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	notes.pl = nil
+
+	for _, leg := range []struct {
+		name        string
+		now, cutoff time.Time
+		erased      int64
+	}{
+		{"two days on, with yesterday for a cutoff", deleted.Add(48 * time.Hour), deleted.Add(24 * time.Hour), 0},
+		{"a nanosecond before the window ends", end.Add(-1), end.Add(-2), 0},
+		{"with no cutoff", end, time.Unix(0, 0), 0},
+		{"with a cutoff before the window's own", end, deleted.Add(-1), 0},
+		{"at the window's end", end, deleted, 1},
+		{"again", end, deleted, 0},
+	} {
+		s.now = func() time.Time { return leg.now }
+		if n, err := s.EraseDeletedPlaylists(ctx, leg.cutoff.UnixNano()); err != nil || n != leg.erased {
+			t.Fatalf("%s: erased %d (err %v), want %d", leg.name, n, err, leg.erased)
+		}
+		if leg.erased > 0 {
+			want["gone"] = erasedPlaylist(want["gone"], "gone", leg.now)
+		}
+		for id := range want {
+			if got := storedPlaylistOf(t, s.db, id); got != want[id] {
+				t.Fatalf("%s: %s = %+v, want %+v", leg.name, id, got, want[id])
+			}
+		}
+	}
+	if after, err := s.ListPlaylistTombstoneIDs(ctx); err != nil || !slices.Equal(after, ids) {
+		t.Errorf("deleted ids after the erase = %v (err %v), want %v", after, err, ids)
+	}
+	if len(notes.pl) != 0 {
+		t.Errorf("the erase published %d playlist changes", len(notes.pl))
+	}
+
+	restored, err := OpenStore(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = restored.Close() })
+	restored.now = func() time.Time { return end }
+	if n, err := restored.EraseDeletedPlaylists(ctx, deleted.UnixNano()); err != nil || n != 1 {
+		t.Fatalf("a snapshot's erase = %d (err %v), want 1", n, err)
+	}
+	if got := storedPlaylistOf(t, restored.db, "gone"); got != want["gone"] {
+		t.Errorf("a snapshot's playlist = %+v, want %+v", got, want["gone"])
+	}
+}
+
+// TestTheEraseOfOnePlaylistRefusesOneThatIsNotDue calls the write for one
+// playlist as a caller that looked at nothing would, and commits whatever it
+// left behind.
+func TestTheEraseOfOnePlaylistRefusesOneThatIsNotDue(t *testing.T) {
+	s := newDeviceTestStore(t)
+	ctx := context.Background()
+	yesterday := time.Unix(1_700_000_000, 0)
+	now := yesterday.Add(24 * time.Hour)
+	playlistsToErase(t, s, yesterday)
+	erase := func(id string, cutoff time.Time) error {
+		conn, err := s.db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		tx, _, err := beginImmediatePinned(ctx, conn, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		erased := eraseDeletedPlaylist(ctx, conn, id, cutoff.UnixNano(), now.UnixNano())
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		return erased
+	}
+	refused := func(what, id string, cutoff time.Time) {
+		t.Helper()
+		before := storedPlaylistOf(t, s.db, id)
+		if err := erase(id, cutoff); err == nil {
+			t.Errorf("%s: the erase did not refuse it", what)
+		}
+		if got := storedPlaylistOf(t, s.db, id); got != before {
+			t.Errorf("%s: left as %+v, want %+v", what, got, before)
+		}
+	}
+	due := now.Add(-DeletedPlaylistRetention)
+	refused("a live playlist written a year ago", "live", due)
+	refused("a playlist deleted yesterday", "gone", due)
+	refused("one deleted a nanosecond after the cutoff", "later", yesterday)
+	if err := erase("gone", yesterday); err != nil {
+		t.Fatalf("a playlist deleted at the cutoff: %v", err)
+	}
+	refused("one erased already", "gone", yesterday)
+}
+
+// TestTheEraseGivesItsConnectionBackAsItWas: on every way out the one
+// connection of the pool has its own secure_delete again, here 2 (fast), or is
+// gone and a new one, with SQLite's 0, is in its place.
+func TestTheEraseGivesItsConnectionBackAsItWas(t *testing.T) {
+	failed := errors.New("injected")
+	for _, leg := range []struct {
+		name    string
+		arrange func(s *Store, cancel func())
+		erased  int64
+		fails   error
+		kept    bool
+	}{
+		{"an erase that lands", func(*Store, func()) {}, 1, nil, true},
+		{"a cancellation before its commit", func(s *Store, cancel func()) {
+			s.immediateOnEnd = func(stmt string) error {
+				if stmt == "COMMIT" {
+					cancel()
+				}
+				return nil
+			}
+		}, 0, context.Canceled, true},
+		{"a commit and a rollback that fail", func(s *Store, _ func()) {
+			s.immediateOnEnd = func(string) error { return failed }
+		}, 0, failed, false},
+		{"a setting that cannot be put back", func(s *Store, _ func()) {
+			s.secureDeleteRestore = func() error { return failed }
+		}, 1, nil, false},
+	} {
+		t.Run(leg.name, func(t *testing.T) {
+			s := newDeviceTestStore(t)
+			deleted := time.Unix(1_700_000_000, 0)
+			playlistsToErase(t, s, deleted)
+			s.now = func() time.Time { return deleted.Add(DeletedPlaylistRetention) }
+			want := storedPlaylistOf(t, s.db, "gone")
+			if leg.erased > 0 {
+				want = erasedPlaylist(want, "gone", s.now())
+			}
+			markSinglePoolConn(t, context.Background(), s)
+			if _, err := s.db.Exec(`PRAGMA secure_delete = FAST`); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			leg.arrange(s, cancel)
+
+			if n, err := s.EraseDeletedPlaylists(ctx, deleted.UnixNano()); n != leg.erased || !errors.Is(err, leg.fails) {
+				t.Errorf("erased %d (err %v), want %d (%v)", n, err, leg.erased, leg.fails)
+			}
+			setting := 2
+			if !leg.kept {
+				setting = 0
+				requireMarkedConnDiscarded(t, context.Background(), s, leg.name)
+			}
+			var got int
+			if err := s.db.QueryRow(`PRAGMA secure_delete`).Scan(&got); err != nil || got != setting {
+				t.Errorf("the pool's connection has secure_delete %d (err %v), want %d", got, err, setting)
+			}
+			if got := storedPlaylistOf(t, s.db, "gone"); got != want {
+				t.Errorf("the playlist is %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// TestTheEraseZeroesTheTracksItDeletes reads the database file itself, closed
+// so that nothing is left in the WAL: the row is gone either way, and only
+// secure_delete takes its bytes.
+func TestTheEraseZeroesTheTracksItDeletes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bridge.db")
+	deleted := time.Unix(1_700_000_000, 0)
+	holds := func(step func(*Store)) bool {
+		t.Helper()
+		s, err := OpenStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		step(s)
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bytes.Contains(raw, []byte("Secret/Track.flac"))
+	}
+	ctx := context.Background()
+	if !holds(func(s *Store) {
+		s.now = func() time.Time { return deleted }
+		if err := s.UpsertPlaylist(ctx, "dev", PlaylistRow{ID: "gone", Name: "Name", LastModifiedAt: 1},
+			[]PlaylistItemRow{{Path: "Secret/Track.flac"}}); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := s.TombstonePlaylist(ctx, "gone", "dev"); err != nil || !ok {
+			t.Fatalf("delete: ok=%v err=%v", ok, err)
+		}
+	}) {
+		t.Fatal("the file does not hold the track's path before the erase")
+	}
+	if holds(func(s *Store) {
+		s.now = func() time.Time { return deleted.Add(DeletedPlaylistRetention) }
+		if n, err := s.EraseDeletedPlaylists(ctx, deleted.UnixNano()); err != nil || n != 1 {
+			t.Fatalf("erased %d (err %v), want 1", n, err)
+		}
+	}) {
+		t.Error("the file still holds the track's path after the erase")
+	}
+}
+
+// TestAPlaylistAnOlderVersionBroughtBackIsNotAnErasedOne: a version from before
+// v65 can open this database, and its PUT revives an erased playlist without
+// clearing the two columns it does not know. Deleted again, the playlist has
+// content like any other, for all that purged_at says.
+func TestAPlaylistAnOlderVersionBroughtBackIsNotAnErasedOne(t *testing.T) {
+	s := newDeviceTestStore(t)
+	ctx := context.Background()
+	deleted := time.Unix(1_700_000_000, 0)
+	playlistsToErase(t, s, deleted)
+	s.now = func() time.Time { return deleted.Add(DeletedPlaylistRetention) }
+	if n, err := s.EraseDeletedPlaylists(ctx, deleted.UnixNano()); err != nil || n != 1 {
+		t.Fatalf("erased %d (err %v), want 1", n, err)
+	}
+	marker := storedPlaylistOf(t, s.db, "gone")
+	if _, err := s.db.Exec(`
+		UPDATE playlists SET device_token = 'dev-old', name = 'Back', last_modified_at = 200, deleted = 0, deleted_by = ''
+		 WHERE id = 'gone';
+		INSERT INTO playlist_items (playlist_id, position, path) VALUES ('gone', 0, 'c.flac')`); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.TombstonePlaylist(ctx, "gone", "dev-old"); err != nil || !ok {
+		t.Fatalf("delete it again: ok=%v err=%v", ok, err)
+	}
+	back := storedPlaylistOf(t, s.db, "gone")
+	if back.Name != "Back" || back.Items != 1 || back.PurgedAt != marker.PurgedAt || back.Digest != marker.Digest {
+		t.Fatalf("the fixture is %+v, want its content beside the old marks of %+v", back, marker)
+	}
+
+	redeleted := s.now()
+	s.now = func() time.Time { return redeleted.Add(DeletedPlaylistRetention) }
+	if n, err := s.EraseDeletedPlaylists(ctx, redeleted.UnixNano()); err != nil || n != 2 {
+		t.Fatalf("the next pass erased %d (err %v), want this one and the one deleted a nanosecond later", n, err)
+	}
+	got := storedPlaylistOf(t, s.db, "gone")
+	if got.Name != "" || got.Items != 0 || got.PurgedAt.Int64 != s.now().UnixNano() ||
+		!playlistMatchesDigest([]byte(got.Digest), "Back", []PlaylistItemRow{{Path: "c.flac"}}) {
+		t.Errorf("erased again as %+v, want new marks of its last content", got)
+	}
 }
 
 // TestPlaylistEraseColumnsV65: a v64 database with a live playlist and a
