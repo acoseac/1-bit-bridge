@@ -183,6 +183,8 @@ func TestTheDACRuleReadsTheWholeQuotedValue(t *testing.T) {
 		{`{"dac":"20b1:3009 Model \"/srv/Music\" TAIL","err":"y"}`, `{"dac":"20b1:3009","err":"y"}`},
 		{`msg=x dac="20b1:3009 Model \"/srv/Music\" TAIL" state="/srv/data/player-dsd.json"`, `msg=x dac="20b1:3009" state="<path>"`},
 		{`msg=x dac="20b1:3009 a\\" b="c d"`, `msg=x dac="20b1:3009" b="c d"`},
+		// A path rule that ran first would take the comma the key is found by.
+		{`[/srv/a/b,"dac":"20b1:3009 GO bar"]`, `[<path>"dac":"20b1:3009"]`},
 		{`msg=x dac=20b1:3009 err=y`, `msg=x dac=20b1:3009 err=y`},
 		{`{"dac":"20b1:3009","err":"y"}`, `{"dac":"20b1:3009","err":"y"}`},
 		{`msg=x dac="some other words" err=y`, `msg=x dac="some other words" err=y`},
