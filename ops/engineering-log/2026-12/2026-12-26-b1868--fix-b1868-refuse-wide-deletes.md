@@ -39,7 +39,9 @@ Six controls, each one change to a committed file, were red where predicted and 
 
 - the call taken out of clear-missing: its three refused cases, its row in the list and its row in the source check;
 - the new check taken out of `parseTranscodeArgs`: the pair in both orders for all four, and the parser's two rows;
-- clear-missing's call moved below the config's load: the case whose config is not there;
+- clear-missing's call moved below the config's load: the case whose config is not there, and, once the file
+  itself holds the change, its row in the source check (the first run used an overlay, which that check does not
+  read);
 - the pair's check put before the stray word's: the parser's row that has one;
 - a check of whether a flag was given, not of its value: every `=false` case;
 - no check that a flag is defined: a panic in the parser's test.
