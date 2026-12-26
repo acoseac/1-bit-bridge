@@ -960,7 +960,10 @@ func TestTheIOSNameKeysLint(t *testing.T) {
 // name, and for the Questyle M12i (B1301) the M12's name as its port name and
 // its token cut to M12, and the Hugo's name as the Hugo 2's port name
 // (B1293), and for the Questyle M15i (B1420) the M15's and the M15C's names
-// each as its port name and its token cut to M15, which both names hold, are
+// each as its port name and its token cut to M15, which both names hold, and
+// for the iBasso DC07 Ultra (B1777) its maker's older series name in each of
+// its two spellings and the DC07 Pro's name each as its port name and its
+// token widened to its maker's name, which all three hold once folded, are
 // each refused. And a fixture row in the shape B1448 gave the HiBy FC4's row,
 // withheld since B1321SB (a port name long enough for a token, no legacy
 // pattern and no token, and a known sibling whose longer name opens with
@@ -1060,6 +1063,24 @@ func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 		{"the M15i's token cut to M15, which the M15C's name holds", "questyle.m15i", "Questyle M15C",
 			func(x *IOS) { x.NameTokens = []string{"M15"} },
 			`"Questyle M15C" reaches this model row through the strict matcher, by its token`},
+		{"iBasso's older series name as the DC07 Ultra's port name", "ibasso.dc07ultra", "iBasso-DC-Series",
+			func(x *IOS) { x.PortNames = append(x.PortNames, "iBasso-DC-Series") },
+			`"iBasso-DC-Series" reaches this model row through the strict matcher, by its port name`},
+		{"the DC07 Ultra's token widened to iBasso, which the series name holds", "ibasso.dc07ultra", "iBasso-DC-Series",
+			func(x *IOS) { x.NameTokens = []string{"iBasso"} },
+			`"iBasso-DC-Series" reaches this model row through the strict matcher, by its token`},
+		{"the series name's other spelling as the DC07 Ultra's port name", "ibasso.dc07ultra", "IBASSO-DC-Series",
+			func(x *IOS) { x.PortNames = append(x.PortNames, "IBASSO-DC-Series") },
+			`"IBASSO-DC-Series" reaches this model row through the strict matcher, by its port name`},
+		{"the DC07 Ultra's token widened to iBasso, which the other spelling holds", "ibasso.dc07ultra", "IBASSO-DC-Series",
+			func(x *IOS) { x.NameTokens = []string{"iBasso"} },
+			`"IBASSO-DC-Series" reaches this model row through the strict matcher, by its token`},
+		{"the DC07 Pro's name as the DC07 Ultra's port name", "ibasso.dc07ultra", "iBasso DC07 Pro",
+			func(x *IOS) { x.PortNames = append(x.PortNames, "iBasso DC07 Pro") },
+			`"iBasso DC07 Pro" reaches this model row through the strict matcher, by its port name`},
+		{"the DC07 Ultra's token widened to iBasso, which the DC07 Pro's name holds", "ibasso.dc07ultra", "iBasso DC07 Pro",
+			func(x *IOS) { x.NameTokens = []string{"iBasso"} },
+			`"iBasso DC07 Pro" reaches this model row through the strict matcher, by its token`},
 	} {
 		db := mustDefault(t)
 		i := slices.IndexFunc(db.Profiles, func(p Profile) bool { return p.ID == tc.id })
