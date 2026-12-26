@@ -197,7 +197,8 @@ Audited PR-by-PR; verified clean at the time of this section's introduction. Re-
   tombstone is the delta signal.
 - **A playlist tombstone is DATA, and `updated_at` on a `deleted = 1` row IS
   the delete time.** `DELETE /v1/playlists/{id}` sets a flag and keeps every
-  `playlist_items` row, so the console can lift it (`RestorePlaylist`, behind
+  `playlist_items` row for 30 days (the next bullet), so the console can lift
+  it (`RestorePlaylist`, behind
   `GET /api/playlists/deleted` + `POST /api/playlists/{id}/restore`) — which is
   what the 2026-09-20 incident needed and did not have: a freshly-paired phone
   replayed a queued delete, 17 DELETEs in 26 s, and recovery was an `UPDATE`
@@ -213,6 +214,7 @@ Audited PR-by-PR; verified clean at the time of this section's introduction. Re-
   rows — hence `playlists.deleted_by` (v45), cleared on restore so a stale
   value cannot attribute the next delete. The custom cover does NOT come back:
   the DELETE unlinks the JPEG (`api.pruneCover`) and nothing keeps a copy.
+- **…and 30 days after the delete the bridge erases what the playlist held, its name, its items and both device tokens, and the row stays: its id, its flag, both its times, `purged_at` and a digest of the body (v65), so the delete still reaches a device that comes back later, and an unchanged copy there still revives nothing** (2026-12-26, backlog B749, the owner's decision). `Store.EraseDeletedPlaylists`, the fourth step of serve's daily retention pass, is the one code that does it, always on and with no setting. **Don't let the erase rest on its candidate query or on a caller's cutoff: the UPDATE that writes holds `deleted = 1`, the cutoff and not erased yet, the items go only once it has changed exactly one row, and the store caps the cutoff at its own clock less `DeletedPlaylistRetention`. Don't move `updated_at` or `last_modified_at` at an erase, drop the id from `deletedIds`, or publish an event. Don't take `purged_at` alone for an erased row: it is one only while it has no name and no items either, since a version from before v65 revives a playlist and leaves the column set. Don't compare another item field, or hash the body another way, without a new version of the digest's format: what the stored ones were made from is gone. Don't revive a playlist but through `writePlaylist` or `RestorePlaylist`, which clear both columns, and never restore an erased one (`ErrPlaylistErased`, 410 `erased`). Don't put a name or an id in the pass's log line, or claim more than "erased from the database".** `TestADeletedPlaylistIsErasedAtTheWindowAndNotBefore`, `TestTheEraseOfOnePlaylistRefusesOneThatIsNotDue`, `TestTheEraseGivesItsConnectionBackAsItWas`, `TestTheEraseZeroesTheTracksItDeletes`, `TestAPutJudgesAnErasedPlaylistAsTheDeletedOneItWas`, `TestAPlaylistAnOlderVersionBroughtBackIsNotAnErasedOne`, `TestTheDigestAnswersAsPlaylistBodyEqual`, `TestTheDigestsFormatIsPinned`, `TestAnErasedPlaylistOnTheWire`, `TestAnErasedPlaylistIsNeitherListedNorRestored`, `TestSweepErasesAPlaylistDeletedPastTheWindowAndNoOther` and `TestSweepSaysWhatCameOfTheErase` pin it. → History-rules-wire.md
 - **Favorites revisions are compare-and-swap, and a legacy PUT is additions
   only** (2026-10-07). `PUT /v1/favorites` with `baseRevision` stores the
   body when that revision is current, or when the normalized body already
