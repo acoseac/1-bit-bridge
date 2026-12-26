@@ -1,8 +1,11 @@
 package manifest
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"sort"
 )
@@ -177,7 +180,9 @@ func playlistBodyEqual(storedName string, stored []PlaylistItemRow, name string,
 // the ones PUT and the row scan write: Position, Path, OriginFingerprint,
 // OriginPath, Title and Artist. A field added to PlaylistItemRow later
 // is not part of this comparison until it is named here, so it cannot
-// turn a repeat PUT into a write.
+// turn a repeat PUT into a write. A field named here is hashed too, which
+// takes a new format version of playlistBodyDigest: the digests already
+// stored were made without it, and what they were made from is gone.
 func playlistItemWireEqual(a, b PlaylistItemRow) bool {
 	return a.Position == b.Position &&
 		a.Path == b.Path &&
@@ -185,6 +190,43 @@ func playlistItemWireEqual(a, b PlaylistItemRow) bool {
 		a.OriginPath == b.OriginPath &&
 		a.Title == b.Title &&
 		a.Artist == b.Artist
+}
+
+// playlistDigestV1 is the format of every body_digest written so far.
+const playlistDigestV1 byte = 1
+
+// playlistBodyDigest is what an erased playlist keeps of its body, for
+// playlistMatchesDigest to answer as playlistBodyEqual would: the format
+// version, then the SHA-256 of that byte, the name and, in position order,
+// the fields playlistItemWireEqual compares. A position, and the byte length
+// before each text, is eight big-endian bytes. A format this code does not
+// know has no digest (nil).
+func playlistBodyDigest(version byte, name string, items []PlaylistItemRow) []byte {
+	if version != playlistDigestV1 {
+		return nil
+	}
+	h := sha256.New()
+	_, _ = h.Write([]byte{version})
+	var b [8]byte
+	number := func(v int) { binary.BigEndian.PutUint64(b[:], uint64(v)); _, _ = h.Write(b[:]) }
+	text := func(s string) { number(len(s)); _, _ = h.Write([]byte(s)) }
+	text(name)
+	ordered := append([]PlaylistItemRow(nil), items...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Position < ordered[j].Position })
+	for _, it := range ordered {
+		number(it.Position)
+		for _, s := range []string{it.Path, it.OriginFingerprint, it.OriginPath, it.Title, it.Artist} {
+			text(s)
+		}
+	}
+	return h.Sum([]byte{version})
+}
+
+// playlistMatchesDigest reports whether a body is the one an erased playlist's
+// digest was made of, hashed in the format the digest's first byte names. No
+// digest, and one in a format this code does not know, matches nothing.
+func playlistMatchesDigest(digest []byte, name string, items []PlaylistItemRow) bool {
+	return len(digest) > 0 && bytes.Equal(digest, playlistBodyDigest(digest[0], name, items))
 }
 
 func writePlaylist(ctx context.Context, tx *sql.Tx, s *Store, deviceToken string, p PlaylistRow, items []PlaylistItemRow, stamp int64) error {

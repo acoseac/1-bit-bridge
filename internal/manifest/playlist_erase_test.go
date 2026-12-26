@@ -2,7 +2,9 @@ package manifest
 
 import (
 	"database/sql"
+	"encoding/hex"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/acoseac/1-bit-bridge/internal/dsn"
@@ -91,5 +93,79 @@ func TestPlaylistEraseColumnsV65(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestTheDigestAnswersAsPlaylistBodyEqual asks every pair of these bodies both
+// ways. Each wire field is edited in turn, so one that playlistItemWireEqual
+// compares and the digest leaves out fails here.
+func TestTheDigestAnswersAsPlaylistBodyEqual(t *testing.T) {
+	type body struct {
+		name  string
+		items []PlaylistItemRow
+	}
+	item := PlaylistItemRow{Position: 1, Path: "ab", OriginFingerprint: "cd", OriginPath: "ef", Title: "gh", Artist: "ij"}
+	last := PlaylistItemRow{Position: 2, Path: "kl"}
+	bodies := []body{
+		{"Mix", nil},
+		{"Mi", nil},
+		{"mix", nil},
+		{"Mix", []PlaylistItemRow{{Position: 1}}},
+		{"Mix", []PlaylistItemRow{{Position: 257}}},
+		{"Mix", []PlaylistItemRow{{Position: 1<<24 + 1}}},
+		{"Mix", []PlaylistItemRow{item}},
+		{"Mix", []PlaylistItemRow{item, last}},
+		{"Mix", []PlaylistItemRow{last, item}}, // the same body, listed out of order
+		// Text moved over the boundary of the name, of a field and of an item.
+		{"Mixab", []PlaylistItemRow{{Position: 1, OriginFingerprint: "cd", OriginPath: "ef", Title: "gh", Artist: "ij"}}},
+		{"Mix", []PlaylistItemRow{{Position: 1, Path: "abc", OriginFingerprint: "d", OriginPath: "ef", Title: "gh", Artist: "ij"}}},
+		{"Mix", []PlaylistItemRow{{Position: 1, Path: "ab", OriginFingerprint: "cde", OriginPath: "f", Title: "gh", Artist: "ij"}}},
+		{"Mix", []PlaylistItemRow{{Position: 1, Path: "ab", OriginFingerprint: "cd", OriginPath: "efg", Title: "h", Artist: "ij"}}},
+		{"Mix", []PlaylistItemRow{{Position: 1, Path: "ab", OriginFingerprint: "cd", OriginPath: "ef", Title: "ghij"}}},
+		{"Mix", []PlaylistItemRow{{Position: 1, Artist: "ab"}, {Position: 2}}},
+		{"Mix", []PlaylistItemRow{{Position: 1}, {Position: 2, Path: "ab"}}},
+	}
+	for _, field := range playlistItemWireFields {
+		edited := item
+		if f := reflect.ValueOf(&edited).Elem().FieldByName(field); f.CanInt() {
+			f.SetInt(f.Int() + 1)
+		} else {
+			f.SetString(f.String() + "x")
+		}
+		bodies = append(bodies, body{"Mix", []PlaylistItemRow{edited}})
+	}
+	for i, a := range bodies {
+		digest := playlistBodyDigest(playlistDigestV1, a.name, a.items)
+		for j, b := range bodies {
+			want := playlistBodyEqual(a.name, a.items, b.name, b.items)
+			if got := playlistMatchesDigest(digest, b.name, b.items); got != want {
+				t.Errorf("bodies %d and %d: the digest says %v, playlistBodyEqual %v", i, j, got, want)
+			}
+		}
+	}
+}
+
+// TestTheDigestsFormatIsPinned: a digest outlives the text it was made of, so
+// version 1 must hash as it always has. The expected value was computed apart
+// from this code, from the format's description.
+func TestTheDigestsFormatIsPinned(t *testing.T) {
+	const name = "Café"
+	items := []PlaylistItemRow{
+		{Position: 0, Path: "Dir/One.flac"},
+		{Position: 1, OriginFingerprint: "share", OriginPath: "Dir/Two.flac", Title: "Two", Artist: "Artist"},
+	}
+	digest := playlistBodyDigest(playlistDigestV1, name, items)
+	if got, want := hex.EncodeToString(digest), "018e84e90794d1f284afdb6aed609feef13a7db0ce69f90eb2f26e650600f00db7"; got != want {
+		t.Fatalf("the version 1 digest is %s, want %s", got, want)
+	}
+	for what, stored := range map[string][]byte{
+		"a digest in an unknown format": append([]byte{playlistDigestV1 + 1}, digest[1:]...),
+		"a digest cut short":            digest[:32],
+		"a version byte alone":          digest[:1],
+		"no digest":                     nil,
+	} {
+		if playlistMatchesDigest(stored, name, items) {
+			t.Errorf("%s matches a body", what)
+		}
 	}
 }
