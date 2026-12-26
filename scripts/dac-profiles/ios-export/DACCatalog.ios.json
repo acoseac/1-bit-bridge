@@ -2003,6 +2003,84 @@
         },
         "siblingNote": null
       }
+    },
+    {
+      "id": "snowsky.melody",
+      "name": "Snowsky Melody",
+      "maker": "Snowsky",
+      "legacyPatterns": [
+        "SNOWSKY Melody"
+      ],
+      "legacyCeiling": "dsd64",
+      "pcm": {
+        "maxRateHz": 384000,
+        "bitDepth": 32
+      },
+      "volumeTopology": "hostSyncedDACGain",
+      "timing": {
+        "ioBufferMs": null,
+        "dsdResyncMs": null,
+        "pcmEntryResyncMs": null,
+        "coldStartExtraMs": 300,
+        "transitionCushionMs": null
+      },
+      "hiddenMode": false,
+      "nameKeys": {
+        "portNames": [
+          "SNOWSKY Melody"
+        ],
+        "tokens": [
+          "SNOWSKY Melody"
+        ],
+        "excludedTokens": [],
+        "scope": "model"
+      },
+      "evidence": {
+        "heard": [
+          {
+            "rate": "dsd64",
+            "source": {
+              "kind": "submission",
+              "date": "2026-12-26"
+            }
+          }
+        ],
+        "failed": [
+          {
+            "rate": "dsd128",
+            "failure": "heardSilence",
+            "source": {
+              "kind": "submission",
+              "date": "2026-12-26"
+            }
+          },
+          {
+            "rate": "dsd256",
+            "failure": "carrierRefused",
+            "source": {
+              "kind": "submission",
+              "date": "2026-12-26"
+            }
+          },
+          {
+            "rate": "dsd512",
+            "failure": "carrierRefused",
+            "source": {
+              "kind": "submission",
+              "date": "2026-12-26"
+            }
+          }
+        ],
+        "statement": {
+          "case": "dsdWithoutDoPStatement",
+          "upTo": "dsd256",
+          "source": {
+            "kind": "maker",
+            "date": "2026-12-26"
+          }
+        },
+        "siblingNote": null
+      }
     }
   ]
 }

@@ -728,6 +728,36 @@ var additions = declared{
 			},
 			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd512"), Source: &source{Kind: "maker", Date: ptr("2026-12-26")}},
 		},
+	}, {
+		// The Snowsky Melody (B1786), from its wizard submission of 2026-12-26
+		// (app 2.3 (18), iOS 26.6.2, its port classed as Headphones) by the iOS
+		// procedure's rules, and FiiO's Melody parameters page read that day:
+		// DSD64 heard, 3 of 3 attempts at the lock proxy at iOS volume 0.5, so
+		// its legacy ceiling; DSD128 heard as silence, the proxy on all three
+		// attempts at that volume; DSD256 refused on every attempt; DSD512,
+		// never attempted, its 1411.2 kHz carrier asked in the PCM sweep and
+		// 384 kHz negotiated, refused; so 384 kHz, at 32 bits by the page; a
+		// volume control of its own that the iOS slider moves, DoP held below
+		// iOS maximum with the tone heard, so host-synced; a cold DSD64 start
+		// that clicked at +0 ms and was clean at +300 ms, so 300 ms, and every
+		// other time null, the DSD settle, PCM entry and rate-change ladders
+		// after DSD128 all silent until a replug, which settles none of them;
+		// and the page's DSD64/128/256, a figure that names no transport.
+		ID: "snowsky.melody", Name: "Snowsky Melody", Maker: "Snowsky", LegacyPatterns: []string{"SNOWSKY Melody"},
+		LegacyCeiling: "dsd64", PCM: dacprofile.IOSPCM{MaxRateHz: 384000, BitDepth: 32}, VolumeTopology: "hostSyncedDACGain",
+		Timing:   dacprofile.IOSTiming{ColdStartExtraMs: ptr(300)},
+		NameKeys: nameKeys{PortNames: []string{"SNOWSKY Melody"}, Tokens: []string{"SNOWSKY Melody"}, ExcludedTokens: []string{}, Scope: "model"},
+		Evidence: evidence{
+			Heard: []heard{
+				{Rate: "dsd64", Source: source{Kind: "submission", Date: ptr("2026-12-26")}},
+			},
+			Failed: []failed{
+				{Rate: "dsd128", Failure: "heardSilence", Source: source{Kind: "submission", Date: ptr("2026-12-26")}},
+				{Rate: "dsd256", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-26")}},
+				{Rate: "dsd512", Failure: "carrierRefused", Source: source{Kind: "submission", Date: ptr("2026-12-26")}},
+			},
+			Statement: statement{Case: "dsdWithoutDoPStatement", UpTo: ptr("dsd256"), Source: &source{Kind: "maker", Date: ptr("2026-12-26")}},
+		},
 	}},
 	// The name iOS reported for each added row's port, verbatim, with a
 	// trailing space and in two other cases: the ZH3's, and the Magic-ARC's;
@@ -751,7 +781,7 @@ var additions = declared{
 	// matcher, the disagreement its strict-only declaration permits; then in
 	// three other cases and as its row's name, which holds it and goes on,
 	// each no row's to either matcher; the M15i's as the M12i's are; and the
-	// DC07 Ultra's as the MD3's are.
+	// DC07 Ultra's and the Melody's as the MD3's are.
 	names: slices.Concat([]corpusName{
 		{Name: "Fosi Audio ZH3", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
 		{Name: "Fosi Audio ZH3 ", Live: ptr("fosiaudio.zh3"), Strict: known("fosiaudio.zh3", "exact")},
@@ -799,6 +829,10 @@ var additions = declared{
 		{Name: "iBasso DC07 Ultra ", Live: ptr("ibasso.dc07ultra"), Strict: known("ibasso.dc07ultra", "exact")},
 		{Name: "ibasso dc07 ultra", Live: ptr("ibasso.dc07ultra"), Strict: known("ibasso.dc07ultra", "token")},
 		{Name: "IBASSO DC07 ULTRA", Live: ptr("ibasso.dc07ultra"), Strict: known("ibasso.dc07ultra", "token")},
+		{Name: "SNOWSKY Melody", Live: ptr("snowsky.melody"), Strict: known("snowsky.melody", "exact")},
+		{Name: "SNOWSKY Melody ", Live: ptr("snowsky.melody"), Strict: known("snowsky.melody", "exact")},
+		{Name: "snowsky melody", Live: ptr("snowsky.melody"), Strict: known("snowsky.melody", "token")},
+		{Name: "SNOWSKY MELODY", Live: ptr("snowsky.melody"), Strict: known("snowsky.melody", "token")},
 	}),
 	// Fosi Audio's products that take USB audio from a host, as its store
 	// listed them on 2026-11-19, each named as the ZH3 names itself, but the
@@ -819,8 +853,10 @@ var additions = declared{
 	// name them for selecting each on a computer, neither name seen reported
 	// on iOS (B1420); then iBasso's older dongles' series name in the two
 	// spellings public hardware probes show, and its DC07 Pro, as a comment in
-	// the Linux kernel names it, its iOS name unverified (B1777). No row may
-	// reach one, by either matcher.
+	// the Linux kernel names it, its iOS name unverified (B1777); then
+	// Snowsky's Tiny B, as a public USB product table names it, read on
+	// 2026-12-26, its iOS name not seen (B1786). No row may reach one, by
+	// either matcher.
 	siblings: slices.Concat(
 		noMatch("Fosi Audio ZD3", "Fosi Audio K7", "Fosi Audio DS1", "Fosi Audio DS2", "Fosi Audio SK02",
 			"Fosi Audio GR40", "Fosi Audio ZH1", "Fosi Audio Q6", "Fosi Audio DS3", "Fosi Audio K5 Pro",
@@ -840,6 +876,7 @@ var additions = declared{
 		noMatch("iBasso-DC-Series"),
 		noMatch("IBASSO-DC-Series"),
 		noMatch("iBasso DC07 Pro"),
+		noMatch("SNOWSKY TINY B"),
 	),
 	strictOnly: []strictOnly{
 		{"kiwiears.ad1", "a port name too short for a legacy pattern that leaves its sibling out"},
