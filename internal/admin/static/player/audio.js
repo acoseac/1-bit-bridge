@@ -649,13 +649,23 @@ function playQueueNow(tracks, start, { albumArt, shuffle, permit }) {
   load(idx, { autoplay: true, permit });
 }
 
-/** Append without disturbing what's playing. */
-export function enqueue(tracks) {
+/**
+ * Append without disturbing what's playing. With no track current, the first
+ * of the rows added that can play is selected, stopped, under albumArt, for
+ * the bar to show and Play to play (B1853). Nothing starts, and it is no
+ * action of the reader's: a switch of output outstanding goes on as it was.
+ */
+export function enqueue(tracks, { albumArt = null } = {}) {
   init();
   const from = state.queue.length;
   const add = tracks.filter(Boolean).map((t) => ({ ...t }));
   state.queue = state.queue.concat(add);
-  addToOrder(from);
+  const first = state.index < 0 ? state.queue.findIndex((_, i) => i >= from && playableAt(i)) : -1;
+  if (first >= 0) {
+    state.albumArt = albumArt;
+    reshuffle(first);
+    load(first, { autoplay: false });
+  } else addToOrder(from);
   maybePrime();
   persist();
   emit();
@@ -677,12 +687,8 @@ export function removeAt(i) {
     const order = state.shuffleOrder;
     const ahead = after.find(playableAt);
     const next = order ? ahead ?? order.find(playableAt) ?? -1 : clampIndex(state.index);
-    if (next < 0) {
-      intent = state.playing = state.loading = false;
-      state.index = -1;
-      state.shuffleOrder = null;
-      abandon(state.el);
-    } else load(next, { autoplay: false });
+    if (next < 0) letGo();
+    else load(next, { autoplay: false });
     if (play && next >= 0 && (!order || ahead !== undefined || state.repeat === "all")) {
       intent = true;
       continueStart((permit) => playNow(permit), { fresh: true });
@@ -699,21 +705,32 @@ export function removeAt(i) {
 
 export function clearQueue() {
   playbackGen += 1;
-  intent = false;
   readerAction();
-  state.el?.pause();
+  letGo();
   // A Stop lets go of the starts the gate holds, as the explicit Pause does:
   // a row waiting for the epoch or behind its barrier plays nothing.
   startCancel?.();
   state.queue = [];
-  state.index = -1;
-  state.shuffleOrder = null;
-  state.playing = false;
-  state.loading = false;
-  abandon(state.el);
-  cancelPrime();
   persist();
   emit();
+}
+
+// letGo leaves the player at no track: the element stopped, its source and
+// what was warmed let go, and no order, cover or count of failures kept from
+// the queue it played. The lock screen is told here, since the load that lets
+// the source go takes the pause's event with it.
+function letGo() {
+  intent = false;
+  state.el?.pause();
+  abandon(state.el);
+  cancelPrime();
+  setSessionState("paused");
+  state.index = -1;
+  state.shuffleOrder = null;
+  state.albumArt = null;
+  state.skipped = 0;
+  state.playing = false;
+  state.loading = false;
 }
 
 function clampIndex(from) {
@@ -1284,7 +1301,8 @@ export function take(h, play, permit) {
   reshuffle(idx);
   const track = state.queue[idx];
   if (!track) {
-    state.index = -1;
+    // Nothing may play on under a bar that shows no track.
+    letGo();
     persist();
     emit();
     return;

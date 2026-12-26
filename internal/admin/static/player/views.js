@@ -31,13 +31,17 @@ function playOn(scope, tracks, start, albumArt) {
   audio.playQueue(tracks, start, { albumArt });
 }
 
-/** Add scope at the end of the output chosen's queue. */
-function addOn(scope, tracks) {
+/**
+ * Add scope at the end of the output chosen's queue. The browser's takes
+ * albumArt too, for where the add selects its track: an album's rows state no
+ * cover of their own (B1853).
+ */
+function addOn(scope, tracks, albumArt) {
   if (chosenOutput() === "bridge") {
     currentOutput()?.append(scope.album || scope.playlist ? scope : { tracks: tracks.map((t) => t.path) });
     return;
   }
-  audio.enqueue(tracks);
+  audio.enqueue(tracks, { albumArt });
 }
 
 /** The Shuffle button: the browser's, disabled with its words for the bridge (§7.5). */
@@ -853,7 +857,7 @@ export async function renderAlbum(view, ctx) {
     actions = el("div", { class: "detail-actions" },
       el("button", { class: "btn btn-primary", text: "Play", on: { click: () => playOn(scope, ed.rows, 0, art) } }),
       shuffleButton(ed.rows, art),
-      el("button", { class: "btn", text: "Add to queue", on: { click: () => addOn(scope, ed.rows) } }));
+      el("button", { class: "btn", text: "Add to queue", on: { click: () => addOn(scope, ed.rows, art) } }));
     // Where no row plays on the output chosen, the three are disabled, the
     // count line saying why (B1021): a Play that can start nothing still asked
     // the start's barrier of the bridge.
@@ -2659,7 +2663,7 @@ function collectionActions(tracks, art, scope = {}) {
   row.appendChild(shuffleButton(tracks, art));
   row.appendChild(el("button", {
     class: "btn", text: "Add to queue",
-    on: { click: () => addOn(scope, tracks) },
+    on: { click: () => addOn(scope, tracks, art) },
   }));
   return row;
 }

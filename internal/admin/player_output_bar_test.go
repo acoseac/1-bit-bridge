@@ -1734,3 +1734,29 @@ func TestARowRemovedFromAShuffledQueueLeavesTheRestOfItsOrder(t *testing.T) { ba
 // order holds nothing playable after the current row removed: its first
 // playable row, stopped with repeat off and played with repeat "all".
 func TestTheLastPlayableRowOfAShuffleOrderRemovedGivesWayToItsFirst(t *testing.T) { barScenario(t, 5) }
+
+// TestAnAddAtNoTrackSelectsItsFirstPlayableRowStopped pins B1853: with no
+// current track, Add to queue selects the first of the rows it adds that this
+// browser plays, none before them, and none where it plays none of them; the
+// bar shows it, stopped, and Play plays it.
+func TestAnAddAtNoTrackSelectsItsFirstPlayableRowStopped(t *testing.T) { barScenario(t, 5) }
+
+// TestAnAddAtNoTrackDrawsItsShuffleOrderFromTheRowSelected pins the two
+// together: in a fresh tab, and after a Stop with shuffle turned on since, the
+// add draws the order as it selects its row, with that row first.
+func TestAnAddAtNoTrackDrawsItsShuffleOrderFromTheRowSelected(t *testing.T) { barScenario(t, 3) }
+
+// TestAnAlbumAddedAfterAStopPlaysOnceUnderItsOwnCover pins what the lock
+// screen's Stop leaves of a shuffled queue: shuffle and repeat, and neither its
+// order, its cover nor its count of tracks that could not play.
+func TestAnAlbumAddedAfterAStopPlaysOnceUnderItsOwnCover(t *testing.T) { barScenario(t, 5) }
+
+// TestAnEmptyQueueTakenFromTheBridgeLeavesNothingPlaying pins that a switch to
+// this browser that hands over no track lets go of what this browser played on
+// until then, so a track added after it stops nothing.
+func TestAnEmptyQueueTakenFromTheBridgeLeavesNothingPlaying(t *testing.T) { barScenario(t, 6) }
+
+// TestAnAddAtNoTrackLeavesASwitchToThisBrowserToPlay pins that the row an add
+// selects is no action of the reader's: a switch to this browser outstanding
+// still takes the bridge's queue and plays it.
+func TestAnAddAtNoTrackLeavesASwitchToThisBrowserToPlay(t *testing.T) { barScenario(t, 4) }
