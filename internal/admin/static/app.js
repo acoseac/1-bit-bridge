@@ -1530,7 +1530,9 @@ function renderUpdateTile(u) {
   const rollbackBtn = document.getElementById("update-rollback");
   if (rollbackBtn) rollbackBtn.hidden = !u?.canRollback;
 
-  const actions = document.querySelector(".panel-head .panel-actions");
+  // The Updates panel's own actions, which hold Check now: the page's first
+  // .panel-actions is the Tailscale panel's (backlog B1847).
+  const actions = checkBtn?.closest(".panel-actions");
   let installBtn = document.getElementById("update-install");
   if (actions) {
     const should = u?.updateAvailable && u?.canInstall && !checksOff;
