@@ -350,11 +350,11 @@ func (s *Server) apiVariantFailureRetry(w http.ResponseWriter, r *http.Request) 
 	// Sub-component logger, and the operator-supplied path is scrubbed of
 	// control characters first.
 	//
-	// slog's TextHandler already quotes and escapes values (verified: a
-	// newline renders as a literal \n, so a forged `level=ERROR` line is not
+	// slog's handlers already quote and escape values (verified: a newline
+	// renders as a literal \n, so a forged `level=ERROR` line is not
 	// possible), so this is not closing an exploitable hole. It is worth
-	// doing anyway because this log is READ BACK AS TEXT by
-	// /api/logs/export, whose parser keys on a strict `time= level=` prefix
+	// doing anyway because this log is READ BACK, line by line, by
+	// /api/logs/export, whose parser keys on what a record begins with
 	// — belt-and-braces for the one consumer that parses it, and it keeps
 	// the taint flow from reaching a sink at all.
 	logging.Component("admin.upscale-failures").Info("transcode-failure suppressions cleared",

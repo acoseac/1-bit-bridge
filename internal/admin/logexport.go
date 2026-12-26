@@ -2,18 +2,20 @@
 // optionally redacting host-identifying detail, and stream the result as a
 // download.
 //
-// # Why this parses text rather than reading structured records
+// # Why this parses the file's lines, in two forms
 //
-// logging.Init installs slog's TEXT handler on stderr, and the service units
-// redirect stdout AND stderr to one file. So the log is a mix: structured
-// records (`time=… level=INFO msg=… component=…`) interleaved with the
-// unstructured startup banner the CLI prints to stdout (version line, library
-// name, TLS fingerprint block). There is no second, structured copy to read —
-// the file IS the log — so filtering means parsing it back.
+// logging.Init installs slog's JSON handler where stderr is no terminal, as
+// under every service, and its text handler otherwise (BRIDGE_LOG_FORMAT names
+// one outright), and the service units redirect stdout AND stderr to one file.
+// So the log is a mix, line by line: records of either handler
+// (`{"time":"…","level":"INFO","msg":…}`, `time=… level=INFO msg=…`)
+// interleaved with the unstructured startup banner the CLI prints to stdout
+// (version line, library name, TLS fingerprint block). There is no second copy
+// to read — the file IS the log — so filtering means parsing it back.
 //
-// TextHandler always emits `time=` then `level=` as the first two fields, in
-// that order, which makes a strict prefix parse both cheap and self-limiting:
-// a line that does not start that way is unstructured by definition, and is
+// Both handlers write the time and then the level as a record's first two
+// fields, which makes a strict prefix parse both cheap and self-limiting: a
+// line that does not start that way is unstructured by definition, and is
 // treated as such rather than guessed at.
 package admin
 
@@ -41,7 +43,7 @@ import (
 const maxLogScanBytes = 64 << 20
 
 // maxLogLineBytes caps a single line. A panic record carries a full
-// debug.Stack() (TextHandler quotes it, so it stays one physical line), which
+// debug.Stack() (both handlers quote it, so it stays one physical line), which
 // comfortably exceeds bufio.Scanner's 64 KiB default — that default would have
 // aborted the scan at the first panicking-file record, i.e. exactly the line an
 // operator is exporting the log to find.
@@ -81,12 +83,13 @@ func parseLogLevelName(s string) (logLevel, bool) {
 	return levelDebug, false
 }
 
-// levelFromRecord maps a slog TextHandler level token onto the ordering.
+// levelFromRecord maps a record's level, as either handler writes it, onto
+// the ordering.
 //
-// Handles the offset form TextHandler emits for non-standard levels
-// ("WARN+1", "ERROR+4") by matching on the base name, so a custom level sorts
-// with its neighbours instead of falling through to levelNone and being
-// mistaken for banner text.
+// Handles the offset form slog gives non-standard levels ("WARN+1",
+// "ERROR+4") by matching on the base name, so a custom level sorts with its
+// neighbours instead of falling through to levelNone and being mistaken for
+// banner text.
 func levelFromRecord(tok string) logLevel {
 	switch {
 	case strings.HasPrefix(tok, "ERROR"):
@@ -101,36 +104,30 @@ func levelFromRecord(tok string) logLevel {
 	return levelNone
 }
 
+// recordRe matches the time and the level a record begins with, as TextHandler
+// writes them and as JSONHandler does.
+var recordRe = regexp.MustCompile(`^(?:time=([^ ]*) level=([^ ]*)|\{"time":"([^"]*)","level":"([^"]*)")`)
+
 // parseLogLine extracts the level and timestamp from one line.
 //
 // Returns levelNone when the line is not a structured record. Both fields are
-// read as a strict prefix — `time=<value> level=<value> ` — because that is
-// what TextHandler guarantees; scanning the whole line for "level=" instead
-// would match the text inside a quoted msg.
+// read as a strict prefix (recordRe) because that is what the handlers
+// guarantee; scanning the whole line for the level instead would match the
+// text inside a msg, or an attribute that has its name.
 func parseLogLine(line string) (logLevel, time.Time) {
-	rest, ok := strings.CutPrefix(line, "time=")
-	if !ok {
+	m := recordRe.FindStringSubmatch(line)
+	if m == nil {
 		return levelNone, time.Time{}
 	}
-	tsTok, rest, ok := strings.Cut(rest, " ")
-	if !ok {
-		return levelNone, time.Time{}
-	}
-	lvlTok, ok := strings.CutPrefix(rest, "level=")
-	if !ok {
-		return levelNone, time.Time{}
-	}
-	if i := strings.IndexByte(lvlTok, ' '); i >= 0 {
-		lvlTok = lvlTok[:i]
-	}
-	lvl := levelFromRecord(lvlTok)
+	// One form matched, so the other's groups are empty.
+	lvl := levelFromRecord(m[2] + m[4])
 	if lvl == levelNone {
 		return levelNone, time.Time{}
 	}
-	// RFC3339Nano covers TextHandler's millisecond form. A record whose
+	// RFC3339Nano covers TextHandler's millisecond form too. A record whose
 	// timestamp will not parse still counts as structured — its level is
 	// usable, and only the age filter degrades (see logFilter.keep).
-	ts, err := time.Parse(time.RFC3339Nano, tsTok)
+	ts, err := time.Parse(time.RFC3339Nano, m[1]+m[3])
 	if err != nil {
 		return lvl, time.Time{}
 	}
@@ -219,13 +216,22 @@ var (
 	// quotedPathRe matches an absolute path inside a quoted value, to the
 	// CLOSING QUOTE rather than to the first space.
 	//
-	// This is the common case and it has to come first. TextHandler quotes any
-	// value containing a space, and music paths contain spaces constantly
-	// ("Album (Deluxe)", "The Dark Side of the Moon") — so the unquoted rule
-	// below, which stops at whitespace, would redact `/Music/Album` and leave
+	// This is the common case and it has to come before the unquoted rules.
+	// JSONHandler quotes every string and TextHandler any value containing a
+	// space, and music paths contain spaces constantly ("Album (Deluxe)",
+	// "The Dark Side of the Moon") — so the unquoted rule below, which stops
+	// at whitespace, would redact `/Music/Album` and leave
 	// ` (Deluxe)/track.flac` sitting in the output. Matching to the quote
-	// removes the whole value.
-	quotedPathRe = regexp.MustCompile(`"(?:/|[A-Za-z]:\\)[^"]*"`)
+	// removes the whole value. A quote in the path is escaped and does not end
+	// it, and a drive's backslash is read with what follows it: `"D:\\"` ends
+	// there, and in `\"C:\"` it is the quote's.
+	quotedPathRe = regexp.MustCompile(`"(?:/|[A-Za-z]:\\[^"])(?:[^"\\]|\\.)*"`)
+	// escapedPathRe matches the path an error's text quotes with %q, whose
+	// quotes the handler escaped (`"err":"open \"/srv/a b\": …"`), up to its
+	// own closing one: what %q had escaped inside it (`\\\"`, `\\\\`) is read
+	// whole. It comes before quotedPathRe, which would take the rest of the
+	// error's text along.
+	escapedPathRe = regexp.MustCompile(`\\"(?:/|[A-Za-z]:\\\\(?:\\\\)?)(?:[^"\\]|\\[^"\\]|\\\\(?:[^"\\]|\\.))*\\"`)
 	// absPathRe matches a POSIX absolute path in a position where a path can
 	// legitimately start: line start, whitespace, `=`, a quote, or an opening
 	// bracket / paren / comma.
@@ -240,17 +246,23 @@ var (
 	// The path body stays greedy over `]` and `)`. A real album directory
 	// contains parens — `/Music/Album (Deluxe)/track.flac` — and stopping at
 	// one would leave the tail of the path visible, which is a worse failure
-	// than swallowing a closing bracket.
-	absPathRe = regexp.MustCompile(`(^|[\s="\[(,])(/[^\s"=]*/[^\s"=]*)`)
-	// winPathRe matches a drive-letter path (`C:\Users\…`).
-	winPathRe = regexp.MustCompile(`(^|[\s="\[(,])([A-Za-z]:\\[^\s"=]*)`)
+	// than swallowing a closing bracket. It takes an escape (`\"`, `\\`) whole:
+	// the backslash alone would leave a quote that ends the value early.
+	absPathRe = regexp.MustCompile(`(^|[\s="\[(,])(/(?:[^\s"=\\]|\\["\\]?)*/(?:[^\s"=\\]|\\["\\]?)*)`)
+	// winPathRe matches a drive-letter path (`C:\Users\…`, `C:\\Users\\…`).
+	winPathRe = regexp.MustCompile(`(^|[\s="\[(,])([A-Za-z]:\\["\\]?(?:[^\s"=\\]|\\["\\]?)*)`)
 	// ipv4Re matches a dotted quad. Four octets, so version strings like
 	// "0.1.8" cannot match.
 	ipv4Re = regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`)
 	// ipv6Re matches a bracketed IPv6 literal, the form that appears in the
-	// bridge's endpoint and RemoteAddr logging.
-	ipv6Re = regexp.MustCompile(`\[[0-9a-fA-F:]{2,}(?:%[0-9a-zA-Z._-]+)?\]`)
+	// bridge's endpoint and RemoteAddr logging, and a JSON list of one address
+	// (["fd22::2"]), which TextHandler writes as that literal. The colon is
+	// required: a list of one number ([12]) is no address, and would no longer
+	// be JSON.
+	ipv6Re = regexp.MustCompile(`\[(?:` + ipv6Addr + `|"` + ipv6Addr + `")\]`)
 )
+
+const ipv6Addr = `[0-9a-fA-F]*:[0-9a-fA-F:]+(?:%[0-9a-zA-Z._-]+)?`
 
 // redactLogLine removes the two classes of host-identifying detail the
 // bridge's own privacy commitment names: absolute filesystem paths and IP
@@ -272,21 +284,22 @@ var (
 //
 // Known limitation, stated rather than hidden: an UNQUOTED absolute path
 // containing a space leaves its tail behind, because the unquoted rule stops
-// at whitespace and there is no closing delimiter to run to. In practice the
-// only such text is the startup banner's `(roots: [/srv/My Music])` — every
-// structured record quotes a spaced value and takes the quoted rule. Widening
-// the unquoted rule past whitespace would swallow the rest of the LINE, which
-// is the worse failure: it would eat the log message itself.
+// at whitespace and there is no closing delimiter to run to. Such text is the
+// startup banner's `(roots: [/srv/My Music])`, and an error that names a path
+// without quoting it (`open /srv/My Music/a.flac: …`); a spaced path that is a
+// value of its own is quoted, and takes the quoted rule. Widening the unquoted
+// rule past whitespace would swallow the rest of the LINE, which is the worse
+// failure: it would eat the log message itself.
+//
+// Every rule reads an escape whole, so a JSON record is still JSON after it.
 func redactLogLine(line string) string {
-	// The DAC's attribute before every other rule: quotedPathRe reads a
-	// quoted path to the next quote, escaped or not, so inside a product
-	// string that holds one it would end the dac value's escaping early, and
-	// a DAC rule run after it would stop at that quote with the rest of the
-	// product string left behind.
+	// The DAC's attribute before every other rule, so that each product string
+	// goes as its handler wrote it, before a path rule has read any of it.
 	line = dacTextRe.ReplaceAllString(line, `${1}${2}"${3}"`)
 	line = dacJSONRe.ReplaceAllString(line, `${1}${2}"${3}"`)
 	// Quoted first: it is the more specific rule, and once it has replaced a
 	// value there is no '/' left inside for the unquoted rules to re-match.
+	line = escapedPathRe.ReplaceAllString(line, `\"<path>\"`)
 	line = quotedPathRe.ReplaceAllString(line, `"<path>"`)
 	line = absPathRe.ReplaceAllString(line, "${1}<path>")
 	line = winPathRe.ReplaceAllString(line, "${1}<path>")
@@ -297,8 +310,11 @@ func redactLogLine(line string) string {
 		return "<ip>"
 	})
 	line = ipv6Re.ReplaceAllStringFunc(line, func(ip string) string {
-		if ip == "[::1]" || ip == "[::]" {
+		if addr := strings.Trim(ip, `["]`); addr == "::1" || addr == "::" {
 			return ip
+		}
+		if strings.HasPrefix(ip, `["`) {
+			return `["<ip>"]`
 		}
 		return "<ip>"
 	})
