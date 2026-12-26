@@ -963,7 +963,9 @@ func TestTheIOSNameKeysLint(t *testing.T) {
 // each as its port name and its token cut to M15, which both names hold, and
 // for the iBasso DC07 Ultra (B1777) its maker's older series name in each of
 // its two spellings and the DC07 Pro's name each as its port name and its
-// token widened to its maker's name, which all three hold once folded, are
+// token widened to its maker's name, which all three hold once folded, and
+// for the Snowsky Melody (B1786) the Tiny B's name as its port name and its
+// token cut to SNOWSKY, its brand's name, which the Tiny B's holds too, are
 // each refused. And a fixture row in the shape B1448 gave the HiBy FC4's row,
 // withheld since B1321SB (a port name long enough for a token, no legacy
 // pattern and no token, and a known sibling whose longer name opens with
@@ -1081,6 +1083,12 @@ func TestNoKnownSiblingReachesAModelRow(t *testing.T) {
 		{"the DC07 Ultra's token widened to iBasso, which the DC07 Pro's name holds", "ibasso.dc07ultra", "iBasso DC07 Pro",
 			func(x *IOS) { x.NameTokens = []string{"iBasso"} },
 			`"iBasso DC07 Pro" reaches this model row through the strict matcher, by its token`},
+		{"the Tiny B's name as the Melody's port name", "snowsky.melody", "SNOWSKY TINY B",
+			func(x *IOS) { x.PortNames = append(x.PortNames, "SNOWSKY TINY B") },
+			`"SNOWSKY TINY B" reaches this model row through the strict matcher, by its port name`},
+		{"the Melody's token cut to SNOWSKY, which the Tiny B's name holds", "snowsky.melody", "SNOWSKY TINY B",
+			func(x *IOS) { x.NameTokens = []string{"SNOWSKY"} },
+			`"SNOWSKY TINY B" reaches this model row through the strict matcher, by its token`},
 	} {
 		db := mustDefault(t)
 		i := slices.IndexFunc(db.Profiles, func(p Profile) bool { return p.ID == tc.id })

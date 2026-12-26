@@ -128,7 +128,8 @@
     "Questyle M15C",
     "iBasso-DC-Series",
     "IBASSO-DC-Series",
-    "iBasso DC07 Pro"
+    "iBasso DC07 Pro",
+    "SNOWSKY TINY B"
   ],
   "profiles": [
     {
@@ -3150,6 +3151,68 @@
       "provenance": [
         "dop: heard DSD64, DSD128, DSD256: submission 2026-12-25 (a clean tone at each rate, the exact carrier and the lock proxy on all three attempts at each, iOS volume 1.0); refused DSD512: submission 2026-12-25 (no DSD512 attempt: the PCM sweep requested 1411.2 kHz and negotiated 768 kHz); stated DSD to DSD512: maker 2026-12-26 (iBasso's DC07 Ultra product page, read that day, its specification image: \"DSD: Native DSD 512x\", native DSD, which names no DoP, DoP at DSD512 needing a 1411.2 kHz carrier, above the page's own PCM figure)",
         "ios: wizard submission 2026-12-25 (app 2.3 (18), iOS 27.3): the name iOS reported for its port, iBasso DC07 Ultra, 17 bytes with no trailing space (USBAudio, not as headphones, direct USB-C and bus-powered, the UID's manufacturer field iBasso), verbatim as its port name, legacy pattern and token. The name carries the maker and model. The port name in UAC 1.0 mode is unknown. That mode would take this row's higher figures if it kept this name. DSD256 was the highest rate heard, its legacy ceiling. PCM measured 768 kHz, 1411.2 kHz renegotiated to it, at 32 bits as stated in the run and in the images on iBasso's DC07 Ultra product page read 2026-12-26. The DAC owning its gain: the answers give it a volume control of its own that the iOS slider does not move, and every DSD attempt ran at iOS volume 1.0, so no attempt below iOS maximum splits the answers, and whether iOS scales the samples below maximum on it is not measured. The maker's page gives it a volume knob. Every time null, the 40 ms buffer request granted only at 44.1 kHz, DSD256 clean from 150 ms, both PCM entries clean at 150 ms, cold DSD64 clean at +0 ms and no clicks across the transitions"
+      ]
+    },
+    {
+      "id": "snowsky.melody",
+      "name": "Snowsky Melody",
+      "match": [],
+      "native": null,
+      "dop": {
+        "heardBitRates": [
+          2822400
+        ],
+        "statedMaxBitRate": 0,
+        "statedWithoutDoP": {
+          "kind": "dsd",
+          "maxBitRate": 11289600
+        },
+        "refusedBitRates": [
+          5644800,
+          11289600,
+          22579200
+        ],
+        "analogVolumeControls": [],
+        "unityAtRawMax": [],
+        "source": {
+          "kind": "listening",
+          "ref": "wizard submission 2026-12-26 (app 2.3 (18), iOS 26.6.2)"
+        }
+      },
+      "timing": null,
+      "caveats": [],
+      "ios": {
+        "order": 33,
+        "maker": "Snowsky",
+        "legacyPatterns": [
+          "SNOWSKY Melody"
+        ],
+        "legacyCeilingBitRate": 2822400,
+        "portNames": [
+          "SNOWSKY Melody"
+        ],
+        "nameTokens": [
+          "SNOWSKY Melody"
+        ],
+        "excludedTokens": [],
+        "nameScope": "model",
+        "siblingNote": null,
+        "pcm": {
+          "maxRateHz": 384000,
+          "bitDepth": 32
+        },
+        "volumeTopology": "hostSyncedDACGain",
+        "timing": {
+          "ioBufferMs": null,
+          "dsdResyncMs": null,
+          "pcmEntryResyncMs": null,
+          "coldStartExtraMs": 300,
+          "transitionCushionMs": null
+        }
+      },
+      "provenance": [
+        "dop: heard DSD64: submission 2026-12-26 (a clean tone, the lock proxy on all three attempts at iOS volume 0.5); silence at DSD128: submission 2026-12-26 (silence, the lock proxy on all three attempts at iOS volume 0.5, no underrun, the port reported as Headphones and DSD64 heard clean at the same volume); refused DSD256: submission 2026-12-26 (its 705.6 kHz carrier not negotiated on any of three attempts); refused DSD512: submission 2026-12-26 (no DSD512 attempt: the PCM sweep requested 1411.2 kHz and negotiated 384 kHz); stated DSD to DSD256: maker 2026-12-26 (FiiO's Melody parameters page, read that day: \"DSD64/128/256\", a figure that names no transport, DoP at DSD256 needing a 705.6 kHz carrier, above the page's own PCM figure)",
+        "ios: wizard submission 2026-12-26 (app 2.3 (18), iOS 26.6.2): the name iOS reported for its port, SNOWSKY Melody, 14 ASCII bytes with no surrounding space (Headphones, direct USB-C and bus-powered, the UID's manufacturer field FIIO), verbatim as its port name, legacy pattern and token. The name carries the brand and model. The port name with the headphones classification off is unknown, as is the name in UAC 1.0 mode. DSD64 was the highest rate heard, its legacy ceiling. PCM measured 384 kHz, with 705.6, 768 and 1411.2 kHz each renegotiated to 384 kHz, at 32 bits from FiiO's Melody parameters page read 2026-12-26 (\"Max supported sampling rate 384K/32bit\"), no depth given in the run. hostSyncedDACGain, measured: a volume control of its own, the iOS slider changing its level, and DoP held at DSD64 with a clean tone heard at iOS volume 0.5, below maximum. The maker's product page, read the same day, gives it two volume modes, of 60 and 120 steps: the run used one of them, unknown which, and the other is unmeasured. The page also gives it a 10-band equaliser of its own: DoP with it on is unmeasured. The IO buffer stays on the default, 40.6 ms granted at 44.1 kHz and 2.7 ms at 384 kHz. DSD settle and PCM entry undetermined: after the silent DSD128 attempts, DSD64 at five settles from 150 to 1000 ms, PCM 44.1 kHz after DoP at six waits and PCM 44.1 to 96 kHz at six waits were all silent at matched rates until a replug, the DSD64 lock proxy held throughout its ladder. One unit in one run, the cause unknown. Cold DSD64 after the replug gave a click then the tone at +0 ms and a clean tone at +300 ms, one try each, so 300 ms extra. Transition clicks not sure, the cushion unset"
       ]
     }
   ]
