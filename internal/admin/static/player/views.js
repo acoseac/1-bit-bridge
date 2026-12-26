@@ -2122,8 +2122,8 @@ export async function renderPlaylists(view, ctx) {
 /**
  * "Recently deleted", with an undo.
  *
- * DELETE /v1/playlists/{id} writes a tombstone and keeps every item row,
- * so nothing is actually gone — but until this panel the only way back
+ * DELETE /v1/playlists/{id} writes a tombstone and keeps every item row for
+ * 30 days, so nothing is gone yet — but until this panel the only way back
  * was an UPDATE against the live database. On 2026-09-20 a freshly
  * paired phone replayed a queued delete and sent 17 DELETEs in 26
  * seconds; the bridge did exactly what the contract says and the
@@ -2150,7 +2150,7 @@ function deletedPlaylistsPanel() {
   return box;
 }
 
-async function loadDeletedPlaylists(box) {
+async function loadDeletedPlaylists(box, notice = "") {
   try {
     const r = await api.deletedPlaylists();
     clear(box);
@@ -2158,19 +2158,36 @@ async function loadDeletedPlaylists(box) {
     // would otherwise leave the error state's reveal behind as an empty
     // bordered box. fillDeletedPlaylists reveals it only when it has rows.
     box.setAttribute("hidden", "");
+    notice = sayNotRestored(box, notice);
     fillDeletedPlaylists(box, r);
   } catch (e) {
     if (isAborted(e)) return;
     clear(box);
+    notice = sayNotRestored(box, notice);
     box.append(
       el("p", { class: "muted small deleted-note",
         text: "Could not check for deleted playlists." }),
       el("button", {
         class: "btn btn-quiet", text: "Try again",
-        on: { click: () => void loadDeletedPlaylists(box) },
+        on: { click: () => void loadDeletedPlaylists(box, notice) },
       }));
     box.removeAttribute("hidden");
   }
+}
+
+// What a Restore did not bring back, and why: said by the next panel whose
+// read ends, since the redraw takes the panel its button was in.
+let restoreNotice = "";
+
+/** Say notice, or that, at the top of box, and answer it for a Try again to keep. */
+function sayNotRestored(box, notice) {
+  const said = notice || restoreNotice;
+  restoreNotice = "";
+  if (said) {
+    box.append(el("p", { class: "small deleted-note", text: said }));
+    box.removeAttribute("hidden");
+  }
+  return said;
 }
 
 function fillDeletedPlaylists(box, r) {
@@ -2181,14 +2198,14 @@ function fillDeletedPlaylists(box, r) {
     el("h2", { class: "deleted-title", text: "Recently deleted" }));
   const status = el("span", { class: "muted small", attrs: { role: "status" } });
   if (rows.length > 1) {
-    head.appendChild(restoreButton(rows.map((p) => p.id),
-      `Restore all ${rows.length}`, status));
+    head.appendChild(restoreButton(rows, `Restore all ${rows.length}`, status));
   }
   head.appendChild(status);
 
   const note = el("p", { class: "muted small deleted-note" },
     burstSentence(rows, r.burst) +
-    " Deleting only hid these — the tracks are still stored. A cover you " +
+    " A deleted playlist stays here for 30 days; after that its name and " +
+    "track list are erased from the bridge's database. A cover you " +
     "uploaded is not restored.");
 
   const list = el("ul", { class: "deleted-list" });
@@ -2232,7 +2249,7 @@ function deletedRow(p, status) {
     el("div", { class: "deleted-item-text" },
       el("span", { class: "deleted-item-name", text: p.name || p.id }),
       el("span", { class: "muted small", text: meta })),
-    restoreButton([p.id], "Restore", status));
+    restoreButton([p], "Restore", status));
 }
 
 /**
@@ -2242,35 +2259,41 @@ function deletedRow(p, status) {
  * session and seventeen concurrent writes against a store that
  * serialises every writer on one mutex buys nothing but a less legible
  * failure. A partial result is REPORTED rather than swallowed — "restored
- * 15 of 17" is the true thing, and the rows that failed are still listed
- * after the re-render.
+ * 15 of 17" is the true thing — with the names it did not bring back and the
+ * bridge's own words for why: one erased since this page was drawn (410
+ * `erased`) is not in the list the re-render reads, so nothing else would say.
  *
  * Then route(), the regenerateAllButton idiom: a restored playlist has to
  * appear in the grid above and leave this panel, and re-running the route
  * is one honest refetch rather than two in-place mutations that can
- * disagree with the server.
+ * disagree with the server. The words come after it: route() announces its
+ * title, which would take their place in the live region.
  */
-function restoreButton(ids, label, status) {
+function restoreButton(rows, label, status) {
   const btn = el("button", { class: "btn btn-quiet", text: label });
   btn.addEventListener("click", async () => {
     setDisabled(btn, true);
     status.textContent = "Restoring…";
     let ok = 0;
-    for (const id of ids) {
+    const refused = new Map(); // the bridge's words, to the names they are about
+    for (const p of rows) {
       try {
-        await api.restorePlaylist(id);
+        await api.restorePlaylist(p.id);
         ok++;
-      } catch {
-        /* counted by omission; the message below reports the shortfall */
+      } catch (e) {
+        refused.set(e.message, [...(refused.get(e.message) || []), p.name || p.id]);
       }
     }
-    if (ok === ids.length) {
-      announce(`Restored ${plural(ok, "playlist")}.`);
-    } else {
-      status.textContent = `Restored ${ok} of ${ids.length}.`;
+    let said = `Restored ${plural(ok, "playlist")}.`;
+    if (refused.size) {
+      said = [`Restored ${ok} of ${rows.length}.`,
+        ...[...refused].map(([why, names]) => `Not restored: ${names.join(", ")}. ${why}`)].join(" ");
+      restoreNotice = said;
+      status.textContent = said;
       setDisabled(btn, false);
     }
     await window.__player?.route?.();
+    announce(said);
   });
   return btn;
 }

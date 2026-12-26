@@ -378,29 +378,53 @@ func TestAPutJudgesAnErasedPlaylistAsTheDeletedOneItWas(t *testing.T) {
 // TestAPlaylistAnOlderVersionBroughtBackIsNotAnErasedOne: a version from before
 // v65 can open this database, and its PUT revives an erased playlist without
 // clearing the two columns it does not know. Deleted again, the playlist has
-// content like any other, for all that purged_at says.
+// content like any other, for all that purged_at says: it is listed, restored,
+// compared with a PUT and erased by that content.
 func TestAPlaylistAnOlderVersionBroughtBackIsNotAnErasedOne(t *testing.T) {
 	s := newDeviceTestStore(t)
 	ctx := context.Background()
 	deleted := time.Unix(1_700_000_000, 0)
 	playlistsToErase(t, s, deleted)
-	s.now = func() time.Time { return deleted.Add(DeletedPlaylistRetention) }
-	if n, err := s.EraseDeletedPlaylists(ctx, deleted.UnixNano()); err != nil || n != 1 {
-		t.Fatalf("erased %d (err %v), want 1", n, err)
+	later := deleted.Add(1)
+	s.now = func() time.Time { return later.Add(DeletedPlaylistRetention) }
+	if n, err := s.EraseDeletedPlaylists(ctx, later.UnixNano()); err != nil || n != 2 {
+		t.Fatalf("erased %d (err %v), want 2", n, err)
 	}
 	marker := storedPlaylistOf(t, s.db, "gone")
 	if _, err := s.db.Exec(`
 		UPDATE playlists SET device_token = 'dev-old', name = 'Back', last_modified_at = 200, deleted = 0, deleted_by = ''
-		 WHERE id = 'gone';
-		INSERT INTO playlist_items (playlist_id, position, path) VALUES ('gone', 0, 'c.flac')`); err != nil {
+		 WHERE deleted = 1;
+		INSERT INTO playlist_items (playlist_id, position, path) VALUES ('gone', 0, 'c.flac'), ('later', 0, 'c.flac')`); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := s.TombstonePlaylist(ctx, "gone", "dev-old"); err != nil || !ok {
-		t.Fatalf("delete it again: ok=%v err=%v", ok, err)
+	for _, id := range []string{"gone", "later"} {
+		if ok, err := s.TombstonePlaylist(ctx, id, "dev-old"); err != nil || !ok {
+			t.Fatalf("delete %s again: ok=%v err=%v", id, ok, err)
+		}
 	}
 	back := storedPlaylistOf(t, s.db, "gone")
 	if back.Name != "Back" || back.Items != 1 || back.PurgedAt != marker.PurgedAt || back.Digest != marker.Digest {
 		t.Fatalf("the fixture is %+v, want its content beside the old marks of %+v", back, marker)
+	}
+
+	// The console lists both, and a restore leaves no mark behind.
+	listed := func() int {
+		t.Helper()
+		rows, err := s.ListDeletedPlaylistsForAdmin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(rows)
+	}
+	if n := listed(); n != 2 {
+		t.Errorf("the console lists %d deleted playlists, want both", n)
+	}
+	if ok, err := s.RestorePlaylist(ctx, "later"); err != nil || !ok {
+		t.Errorf("restore: ok=%v err=%v", ok, err)
+	}
+	live := storedPlaylist{Name: "Back", Writer: "dev-old", Modified: 200, Updated: s.now().UnixNano(), Items: 1}
+	if got := storedPlaylistOf(t, s.db, "later"); got != live {
+		t.Errorf("restored as %+v, want %+v", got, live)
 	}
 
 	// A PUT is judged by that content, and not by the old digest.
@@ -417,11 +441,19 @@ func TestAPlaylistAnOlderVersionBroughtBackIsNotAnErasedOne(t *testing.T) {
 
 	redeleted := s.now()
 	s.now = func() time.Time { return redeleted.Add(DeletedPlaylistRetention) }
-	if n, err := s.EraseDeletedPlaylists(ctx, redeleted.UnixNano()); err != nil || n != 2 {
-		t.Fatalf("the next pass erased %d (err %v), want this one and the one deleted a nanosecond later", n, err)
+	if n, err := s.EraseDeletedPlaylists(ctx, redeleted.UnixNano()); err != nil || n != 1 {
+		t.Fatalf("the next pass erased %d (err %v), want 1", n, err)
 	}
 	want := erasedPlaylist(back, "gone", s.now())
 	want.Digest = fmt.Sprintf("%X", playlistBodyDigest(playlistDigestV1, "Back", content))
+
+	// Now it is an erased one: not listed, and a restore refuses it.
+	if n := listed(); n != 0 {
+		t.Errorf("the console lists %d deleted playlists, want none", n)
+	}
+	if ok, err := s.RestorePlaylist(ctx, "gone"); ok || !errors.Is(err, ErrPlaylistErased) {
+		t.Errorf("restore of an erased playlist: ok=%v err=%v, want ErrPlaylistErased", ok, err)
+	}
 	if got := storedPlaylistOf(t, s.db, "gone"); got != want {
 		t.Errorf("erased again as %+v, want %+v", got, want)
 	}

@@ -1,6 +1,8 @@
 package admin
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -10,8 +12,9 @@ import (
 
 // The console's undo for a playlist delete.
 //
-// DELETE /v1/playlists/{id} writes a tombstone and nothing else: the row
-// stays, `playlist_items` stays, and the id joins the `deletedIds` feed so
+// DELETE /v1/playlists/{id} writes a tombstone: the row stays, its name and
+// `playlist_items` stay until manifest.EraseDeletedPlaylists erases them 30
+// days later, and the id joins the `deletedIds` feed so
 // the delete propagates to the user's other devices. That is the right wire
 // behaviour and it left the operator with no way back — on 2026-09-20 a
 // freshly-paired phone sent 17 DELETEs in 26 seconds (an app-side
@@ -81,7 +84,8 @@ type playlistRestoredResponse struct {
 }
 
 // apiDeletedPlaylistsList handles GET /api/playlists/deleted — every
-// tombstoned playlist, most-recently-deleted first.
+// tombstoned playlist that can still be restored, most-recently-deleted
+// first.
 //
 // Unbounded on purpose. Tombstones are one row per playlist a device ever
 // deleted and never revived, so the set is small by construction; capping it
@@ -143,6 +147,10 @@ func (s *Server) apiDeletedPlaylistsList(w http.ResponseWriter, r *http.Request)
 // view is stale — and telling them that is more use than a cheerful 200
 // about a row nothing touched.
 //
+// 410 `erased` when the row is there and its content is not: the daily pass
+// erased it (manifest.EraseDeletedPlaylists) after the page that offers the
+// button was drawn. The console shows this sentence as it is.
+//
 // The playlist's items come back with it: DELETE only ever set a flag. What
 // does NOT come back is an operator-uploaded cover — the DELETE unlinked the
 // JPEG (api.pruneCover), so a restored playlist falls back to the
@@ -162,6 +170,12 @@ func (s *Server) apiPlaylistRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	restored, err := s.deps.Manifest.RestorePlaylist(r.Context(), id)
+	if errors.Is(err, manifest.ErrPlaylistErased) {
+		writeError(w, http.StatusGone, "erased", fmt.Sprintf(
+			"The playlist's content was erased %d days after it was deleted, so it cannot be restored.",
+			manifest.DeletedPlaylistRetention/(24*time.Hour)))
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return

@@ -626,3 +626,16 @@ func TestTheFavoritesFrameQueuedBeforeABoostAppendsNothing(t *testing.T) {
 // request, no callout, no capture); the filtered list then stands under a
 // rail of its own.
 func TestTheOldRailTakesNoScrubWhileAFiltersRowsAreHeld(t *testing.T) { listScenario(t, 6) }
+
+// TestARestoreOfAnErasedPlaylistSaysWhy (backlog B749): Recently deleted says
+// that a playlist stays there for 30 days, and a Restore pressed on a page
+// drawn before the daily pass erased its playlist says so by name, in the
+// bridge's sentence, on the page drawn after it and in the live region, also
+// where the list then fails to load.
+func TestARestoreOfAnErasedPlaylistSaysWhy(t *testing.T) { listScenario(t, 4) }
+
+// TestARestoreAllSaysWhichPlaylistWasErased (backlog B749): Restore all over an
+// erased playlist and one still there brings the second back and names the
+// first, on a page with nothing left to list, the first to be read after it,
+// and on no later one.
+func TestARestoreAllSaysWhichPlaylistWasErased(t *testing.T) { listScenario(t, 4) }
