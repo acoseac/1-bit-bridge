@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -25,7 +26,7 @@ type storedPlaylist struct {
 	Modified, Updated     int64
 	Deleted               bool
 	PurgedAt              sql.NullInt64
-	Digest                string // body_digest's bytes, none where it is NULL
+	Digest                string // body_digest in hexadecimal, empty where it is NULL
 	Items                 int
 }
 
@@ -34,7 +35,7 @@ func storedPlaylistOf(t *testing.T, db *sql.DB, id string) storedPlaylist {
 	var p storedPlaylist
 	if err := db.QueryRow(`
 		SELECT name, device_token, deleted_by, last_modified_at, updated_at, deleted,
-		       purged_at, COALESCE(body_digest, ''),
+		       purged_at, hex(COALESCE(body_digest, '')),
 		       (SELECT COUNT(*) FROM playlist_items WHERE playlist_id = playlists.id)
 		  FROM playlists WHERE id = ?`, id).Scan(&p.Name, &p.Writer, &p.Deleter, &p.Modified,
 		&p.Updated, &p.Deleted, &p.PurgedAt, &p.Digest, &p.Items); err != nil {
@@ -69,7 +70,7 @@ func erasedPlaylist(before storedPlaylist, id string, at time.Time) storedPlayli
 	return storedPlaylist{
 		Modified: before.Modified, Updated: before.Updated, Deleted: true,
 		PurgedAt: sql.NullInt64{Int64: at.UnixNano(), Valid: true},
-		Digest:   string(playlistBodyDigest(playlistDigestV1, "Name of "+id, items)),
+		Digest:   fmt.Sprintf("%X", playlistBodyDigest(playlistDigestV1, "Name of "+id, items)),
 	}
 }
 
@@ -298,6 +299,82 @@ func TestTheEraseZeroesTheTracksItDeletes(t *testing.T) {
 	}
 }
 
+// TestAPutJudgesAnErasedPlaylistAsTheDeletedOneItWas sends every kind of PUT to
+// two playlists deleted with one body, one of them erased since, and both answer
+// alike. So an identical body revives neither, whatever its stamp and its base.
+// Another body goes by those two, and a playlist it revives keeps no mark of the
+// erase.
+func TestAPutJudgesAnErasedPlaylistAsTheDeletedOneItWas(t *testing.T) {
+	s := newDeviceTestStore(t)
+	ctx := context.Background()
+	deleted := time.Unix(1_700_000_000, 0)
+	at := func(when time.Time) { s.now = func() time.Time { return when } }
+	_, items := samplePlaylist("", "", 0)
+	edited := slices.Clone(items)
+	edited[1].Title = "Another"
+	const identical = "the deleted body"
+	type put struct {
+		body, name  string
+		items       []PlaylistItemRow
+		stamp, base int64 // no base where it is 0
+	}
+	var puts []put
+	for _, stamp := range []int64{99, 100, 101} {
+		for _, base := range []int64{0, 99, 100} {
+			puts = append(puts, put{identical, "Mix", items, stamp, base},
+				put{"another name", "Other", items, stamp, base},
+				put{"another title", "Mix", edited, stamp, base})
+		}
+	}
+	for i := range puts {
+		for id, when := range map[string]time.Time{fmt.Sprint("erased-", i): deleted, fmt.Sprint("kept-", i): deleted.Add(1)} {
+			at(when)
+			if err := s.UpsertPlaylist(ctx, "dev", PlaylistRow{ID: id, Name: "Mix", LastModifiedAt: 100}, items); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := s.TombstonePlaylist(ctx, id, "dev"); err != nil || !ok {
+				t.Fatalf("delete %s: ok=%v err=%v", id, ok, err)
+			}
+		}
+	}
+	end := deleted.Add(DeletedPlaylistRetention)
+	at(end)
+	if n, err := s.EraseDeletedPlaylists(ctx, deleted.UnixNano()); err != nil || n != int64(len(puts)) {
+		t.Fatalf("erased %d (err %v), want %d", n, err, len(puts))
+	}
+
+	for i, p := range puts {
+		what := fmt.Sprintf("%s with stamp %d and base %d", p.body, p.stamp, p.base)
+		var base *int64
+		if p.base != 0 {
+			base = &p.base
+		}
+		send := func(id string) (PlaylistPutResult, error) {
+			return s.PutPlaylist(ctx, "dev-late", PlaylistRow{ID: id, Name: p.name, LastModifiedAt: p.stamp}, p.items, base)
+		}
+		id := fmt.Sprint("erased-", i)
+		want := storedPlaylistOf(t, s.db, id)
+		res, err := send(id)
+		if kept, keptErr := send(fmt.Sprint("kept-", i)); res != kept || fmt.Sprint(err) != fmt.Sprint(keptErr) {
+			t.Errorf("%s: an erased playlist answers %+v (%v), one with its content %+v (%v)", what, res, err, kept, keptErr)
+		}
+		if res.Unchanged != (p.body == identical) {
+			t.Errorf("%s: unchanged = %v", what, res.Unchanged)
+		}
+		if err == nil && !res.Unchanged {
+			want = storedPlaylist{Name: p.name, Writer: "dev-late", Modified: res.LastModifiedAt, Updated: end.UnixNano(), Items: 2}
+		}
+		if got := storedPlaylistOf(t, s.db, id); got != want {
+			t.Errorf("%s: left %+v, want %+v", what, got, want)
+		}
+		var mismatch *PlaylistBaseMismatch
+		if errors.As(err, &mismatch) && (len(mismatch.Items) != 0 ||
+			mismatch.Row != PlaylistRow{ID: id, LastModifiedAt: 100, UpdatedAt: deleted.UnixNano(), Deleted: true}) {
+			t.Errorf("%s: the mismatch carries %+v and %d items, want the bare marker", what, mismatch.Row, len(mismatch.Items))
+		}
+	}
+}
+
 // TestAPlaylistAnOlderVersionBroughtBackIsNotAnErasedOne: a version from before
 // v65 can open this database, and its PUT revives an erased playlist without
 // clearing the two columns it does not know. Deleted again, the playlist has
@@ -326,15 +403,27 @@ func TestAPlaylistAnOlderVersionBroughtBackIsNotAnErasedOne(t *testing.T) {
 		t.Fatalf("the fixture is %+v, want its content beside the old marks of %+v", back, marker)
 	}
 
+	// A PUT is judged by that content, and not by the old digest.
+	content := []PlaylistItemRow{{Path: "c.flac"}}
+	res, err := s.PutPlaylist(ctx, "dev", PlaylistRow{ID: "gone", Name: "Back", LastModifiedAt: 300}, content, nil)
+	if err != nil || !res.Unchanged {
+		t.Errorf("a PUT of its content = %+v (err %v), want unchanged", res, err)
+	}
+	erased, items := samplePlaylist("gone", "Name of gone", 300)
+	var mismatch *PlaylistBaseMismatch
+	if res, err = s.PutPlaylist(ctx, "dev", erased, items, rev(100)); !errors.As(err, &mismatch) || mismatch.Row.Name != "Back" {
+		t.Errorf("a PUT of the body erased before = %+v (err %v), want a mismatch with its content", res, err)
+	}
+
 	redeleted := s.now()
 	s.now = func() time.Time { return redeleted.Add(DeletedPlaylistRetention) }
 	if n, err := s.EraseDeletedPlaylists(ctx, redeleted.UnixNano()); err != nil || n != 2 {
 		t.Fatalf("the next pass erased %d (err %v), want this one and the one deleted a nanosecond later", n, err)
 	}
-	got := storedPlaylistOf(t, s.db, "gone")
-	if got.Name != "" || got.Items != 0 || got.PurgedAt.Int64 != s.now().UnixNano() ||
-		!playlistMatchesDigest([]byte(got.Digest), "Back", []PlaylistItemRow{{Path: "c.flac"}}) {
-		t.Errorf("erased again as %+v, want new marks of its last content", got)
+	want := erasedPlaylist(back, "gone", s.now())
+	want.Digest = fmt.Sprintf("%X", playlistBodyDigest(playlistDigestV1, "Back", content))
+	if got := storedPlaylistOf(t, s.db, "gone"); got != want {
+		t.Errorf("erased again as %+v, want %+v", got, want)
 	}
 }
 

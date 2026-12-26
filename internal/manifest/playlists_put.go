@@ -19,7 +19,8 @@ type PlaylistPutResult struct {
 
 // PlaylistBaseMismatch is a revisioned PUT whose baseLastModifiedAt is not
 // the stored stamp and whose body differs. Row is the stored playlist,
-// including a deleted one (GetPlaylist hides those).
+// including a deleted one (GetPlaylist hides those), which has no name and
+// no items left once it has been erased.
 type PlaylistBaseMismatch struct {
 	Row   PlaylistRow
 	Items []PlaylistItemRow
@@ -41,7 +42,10 @@ func (e *PlaylistBaseMismatch) Error() string {
 // one is stored. A matching base with a different body is stored, which
 // revives a deleted row: DELETE does not move last_modified_at, so that
 // base is the pre-deletion version, and dropping the edit would leave
-// the client believing the old playlist was accepted.
+// the client believing the old playlist was accepted. A deleted playlist
+// whose content has been erased is judged the same way, its digest telling
+// whether a body is identical, or an unchanged copy on another device would
+// bring it back.
 func (s *Store) PutPlaylist(ctx context.Context, deviceToken string, p PlaylistRow, items []PlaylistItemRow, base *int64) (PlaylistPutResult, error) {
 	if deviceToken == "" {
 		return PlaylistPutResult{}, errors.New("manifest: UpsertPlaylist requires a device token")
@@ -61,10 +65,12 @@ func (s *Store) PutPlaylist(ctx context.Context, deviceToken string, p PlaylistR
 	var name string
 	var existingLMA, updatedAt int64
 	var deleted int
+	var purgedAt sql.NullInt64
+	var digest []byte
 	err = tx.QueryRowContext(ctx, `
-		SELECT name, last_modified_at, updated_at, deleted
+		SELECT name, last_modified_at, updated_at, deleted, purged_at, body_digest
 		  FROM playlists WHERE id = ?
-	`, p.ID).Scan(&name, &existingLMA, &updatedAt, &deleted)
+	`, p.ID).Scan(&name, &existingLMA, &updatedAt, &deleted, &purgedAt, &digest)
 	if errors.Is(err, sql.ErrNoRows) {
 		if err := writePlaylist(ctx, tx, s, deviceToken, p, items, p.LastModifiedAt); err != nil {
 			return PlaylistPutResult{}, err
@@ -83,6 +89,11 @@ func (s *Store) PutPlaylist(ctx context.Context, deviceToken string, p PlaylistR
 		return PlaylistPutResult{}, err
 	}
 	same := playlistBodyEqual(name, stored, p.Name, items)
+	if deleted != 0 && purgedAt.Valid && name == "" && len(stored) == 0 {
+		// Erased (EraseDeletedPlaylists): what it held is known by its
+		// digest alone.
+		same = playlistMatchesDigest(digest, p.Name, items)
+	}
 
 	// An identical body writes nothing when a base is present or the row
 	// is deleted. A live playlist with no base keeps the stamp guard,
@@ -253,7 +264,11 @@ func writePlaylist(ctx context.Context, tx *sql.Tx, s *Store, deviceToken string
 			-- does read it. The 2026-09-20 incident is on record
 			-- precisely because attribution was the half that was
 			-- missing.
-			deleted_by       = ''
+			deleted_by       = '',
+			-- The marks of an erase go with the flag too: this row has
+			-- its content back.
+			purged_at        = NULL,
+			body_digest      = NULL
 	`, p.ID, deviceToken, p.Name, stamp, now); err != nil {
 		return err
 	}
