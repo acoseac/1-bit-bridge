@@ -219,8 +219,9 @@ func (s *Server) apiLogExport(w http.ResponseWriter, r *http.Request) {
 //
 // Redaction defaults ON here, unlike the plain export. The asymmetry is the
 // point: a bundle exists to be sent somewhere, so the safe default is the one
-// that survives being pasted into a public issue. The operator can still turn
-// it off for their own use.
+// that survives being pasted into a public issue. The page's button sends no
+// choice of its own; an operator can still turn it off, for their own use, with
+// redact=false on the address.
 func (s *Server) apiLogBundle(w http.ResponseWriter, r *http.Request) {
 	f, _, err := parseLogQuery(r, true)
 	if err != nil {
