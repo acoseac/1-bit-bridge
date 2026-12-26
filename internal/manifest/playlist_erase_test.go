@@ -7,14 +7,17 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/dsn"
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 )
 
 // What a deleted playlist keeps once its content has been erased, 30 days
@@ -201,8 +204,9 @@ func TestTheEraseGivesItsConnectionBackAsItWas(t *testing.T) {
 		erased  int64
 		fails   error
 		kept    bool
+		warned  bool
 	}{
-		{"an erase that lands", func(*Store, func()) {}, 1, nil, true},
+		{"an erase that lands", func(*Store, func()) {}, 1, nil, true, false},
 		{"a cancellation before its commit", func(s *Store, cancel func()) {
 			s.immediateOnEnd = func(stmt string) error {
 				if stmt == "COMMIT" {
@@ -210,13 +214,13 @@ func TestTheEraseGivesItsConnectionBackAsItWas(t *testing.T) {
 				}
 				return nil
 			}
-		}, 0, context.Canceled, true},
+		}, 0, context.Canceled, true, false},
 		{"a commit and a rollback that fail", func(s *Store, _ func()) {
 			s.immediateOnEnd = func(string) error { return failed }
-		}, 0, failed, false},
+		}, 0, failed, false, false},
 		{"a setting that cannot be put back", func(s *Store, _ func()) {
 			s.secureDeleteRestore = func() error { return failed }
-		}, 1, nil, false},
+		}, 1, nil, false, true},
 	} {
 		t.Run(leg.name, func(t *testing.T) {
 			s := newDeviceTestStore(t)
@@ -234,9 +238,14 @@ func TestTheEraseGivesItsConnectionBackAsItWas(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			leg.arrange(s, cancel)
+			var log bytes.Buffer
+			loggingtest.SetDefault(t, slog.New(slog.NewTextHandler(&log, nil)))
 
 			if n, err := s.EraseDeletedPlaylists(ctx, deleted.UnixNano()); n != leg.erased || !errors.Is(err, leg.fails) {
 				t.Errorf("erased %d (err %v), want %d (%v)", n, err, leg.erased, leg.fails)
+			}
+			if got := strings.Contains(log.String(), "did not take its secure_delete setting back"); got != leg.warned {
+				t.Errorf("the log says the setting was not put back: %v, want %v\n%s", got, leg.warned, log.String())
 			}
 			setting := 2
 			if !leg.kept {
@@ -296,6 +305,63 @@ func TestTheEraseZeroesTheTracksItDeletes(t *testing.T) {
 		}
 	}) {
 		t.Error("the file still holds the track's path after the erase")
+	}
+}
+
+// TestNoNameOutlivesTheErase reads the closed file too. The name can stay in
+// two places: in the row the erase empties, and where that row was before its
+// delete made it longer, which the erase never sees. Every other playlist is
+// deleted: SQLite joins the places of two neighbours and writes the next row
+// there, which would hide the second.
+func TestNoNameOutlivesTheErase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bridge.db")
+	deleted := time.Unix(1_700_000_000, 0)
+	ctx := context.Background()
+	const count, step = 16, 2
+	name := func(i int) string { return fmt.Sprintf("Secret name %d.", i) }
+	namesAfter := func(run func(*Store)) (held []string) {
+		t.Helper()
+		s, err := OpenStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run(s)
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < count; i += step {
+			if bytes.Contains(raw, []byte(name(i))) {
+				held = append(held, name(i))
+			}
+		}
+		return held
+	}
+	if held := namesAfter(func(s *Store) {
+		s.now = func() time.Time { return deleted }
+		for i := range count {
+			if err := s.UpsertPlaylist(ctx, "dev", PlaylistRow{ID: fmt.Sprint("p", i), Name: name(i), LastModifiedAt: 1}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := 0; i < count; i += step {
+			if ok, err := s.TombstonePlaylist(ctx, fmt.Sprint("p", i), "dev"); err != nil || !ok {
+				t.Fatalf("delete %d: ok=%v err=%v", i, ok, err)
+			}
+		}
+	}); len(held) != count/step {
+		t.Fatalf("before the erase the file holds %q, want all %d names", held, count/step)
+	}
+	if held := namesAfter(func(s *Store) {
+		s.now = func() time.Time { return deleted.Add(DeletedPlaylistRetention) }
+		if n, err := s.EraseDeletedPlaylists(ctx, deleted.UnixNano()); err != nil || n != count/step {
+			t.Fatalf("erased %d (err %v), want %d", n, err, count/step)
+		}
+	}); len(held) != 0 {
+		t.Errorf("the file still holds %q after the erase", held)
 	}
 }
 

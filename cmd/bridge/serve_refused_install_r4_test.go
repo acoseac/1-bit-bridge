@@ -51,6 +51,9 @@ func latestSchemaPresent(t *testing.T, dataDir string) bool {
 	if err := raw.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('playlists') WHERE name IN ('purged_at', 'body_digest')`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
+	if n == 1 {
+		t.Fatal("one of the step's two columns is there without the other")
+	}
 	return n == 2
 }
 

@@ -349,6 +349,9 @@ func (s *Store) withSecureDelete(ctx context.Context, fn func(*sql.Conn) error) 
 		if err == nil {
 			err = setSecureDelete(context.WithoutCancel(ctx), conn, own)
 		}
+		if errors.Is(err, sql.ErrConnDone) {
+			return // fn has discarded it, so no one gets it again
+		}
 		if err != nil {
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 			logger.Warn("a database connection did not take its secure_delete setting back and was discarded", "err", err)

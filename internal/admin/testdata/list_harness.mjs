@@ -3402,6 +3402,25 @@ S.TestARestoreAllSaysWhichPlaylistWasErased = async () => {
   check("a Restore that brings its playlist back says so last", liveSays() === "Restored 1 playlist.", liveSays());
 };
 
+S.TestTwoRestoresAtOnceBothSayWhy = async () => {
+  deletedNow = deletedRows("Dusk", "Dawn", "Noon");
+  await rig("/playlists");
+  posts.set("/api/playlists/dusk/restore", erased);
+  posts.set("/api/playlists/dawn/restore", erased);
+  const pressed = [restoreOf("Dusk"), restoreOf("Dawn")];
+  deletedNow = deletedRows("Noon");
+  // Both are answered before the list that either asked for is read.
+  const release = hold("/api/playlists/deleted");
+  for (const b of pressed) b.fire("click", { detail: 1 });
+  await settle();
+  release();
+  await settle();
+  check("the page drawn after them names both", !!restoreOf("Noon") && ["Not restored: Dusk.", "Not restored: Dawn."].every((s) => viewText().includes(s)), viewText());
+  win.dispatchEvent({ type: "player:rerender" });
+  await settle();
+  check("and its next draw neither", !!restoreOf("Noon") && !viewText().includes("Not restored"), viewText());
+};
+
 const name = scenarioName;
 if (!S[name]) {
   R.fail.push({ name: "scenario", detail: `no scenario ${name}` });

@@ -639,3 +639,8 @@ func TestARestoreOfAnErasedPlaylistSaysWhy(t *testing.T) { listScenario(t, 4) }
 // first, on a page with nothing left to list, the first to be read after it,
 // and on no later one.
 func TestARestoreAllSaysWhichPlaylistWasErased(t *testing.T) { listScenario(t, 4) }
+
+// TestTwoRestoresAtOnceBothSayWhy (backlog B749): of two erased playlists whose
+// Restore buttons are pressed one after the other, the page drawn after both
+// names each, once.
+func TestTwoRestoresAtOnceBothSayWhy(t *testing.T) { listScenario(t, 2) }

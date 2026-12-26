@@ -14,8 +14,9 @@ reaches a device that comes back later.
 - **The console** lists the deleted playlists that still have content and says that they stay 30 days. A Restore
   pressed on a list drawn before the pass is answered 410 `erased`, in words the page shows once it is redrawn.
   Until now the page swallowed every restore that was refused.
-- **No client sees a difference**: `deletedIds`, the list and its `ETag` are the same bytes before and after, and
-  no event is published. `PROTOCOL.md` changes in words only.
+- **A client sees one difference, in a `409`**: `deletedIds`, the list and its `ETag` are the same bytes before and
+  after, and no event is published. The `server` of a `base_mismatch`, the refusal that carries a deleted playlist's
+  copy, has an empty name and no items once it is erased. `PROTOCOL.md` changes in words only.
 
 **On an upgrade the first pass**, five minutes after the start, **erases every playlist deleted 30 days before or
 earlier**, with no further wait: those were deleted that long ago. Going back to a version from before v65 is not
@@ -37,10 +38,11 @@ The rule is in `.claude/rules/wire.md`, after the playlist tombstone's. Its long
 - **A connection that does not take its `secure_delete` setting back is discarded, and the erase stands**: it has
   committed by then. One line at Warn says so.
 - **What the database file keeps**, measured on 40 playlists of 300 tracks, half of them erased, with the store
-  closed: 56 of their 6,000 paths, against 4,236 with `secure_delete` left off, and all 20 names. Each name is a
-  copy that the delete's own UPDATE had left in its page's free space. A `VACUUM`, which the console's Compact
-  runs, took both to none. A snapshot taken before the erase holds the content, and the first pass after a
-  restore of it erases that again. So every text says "erased from the database" and no more.
+  closed: none of the 20 names, and 69 of their 6,000 paths, or 125 where each playlist had been saved twice (3,953
+  and 4,305 with `secure_delete` left off). The paths are copies that a PUT leaves as it fills and replaces pages. A
+  `VACUUM`, which the console's Compact runs, takes them to none. A snapshot taken before the erase holds the
+  content, and the first pass after a restore of it erases that again. So every text says "erased from the database"
+  and no more.
 
 ### Tests and controls
 
@@ -79,3 +81,17 @@ of 132 letters and no place to break it; without the note's `overflow-wrap` the 
 at 375.
 
 Not run: `make test` and `make build-all` over the whole repository, and any test on macOS or Windows.
+
+### Round 2, after the reviews
+
+- **The delete wipes what it leaves behind.** `TombstonePlaylist` now runs with `secure_delete` as well: its UPDATE
+  makes the row longer, so SQLite moves it, and the name left in the page's free space outlasted the erase. Round 1's
+  file held all 20 names of the measurement above. `TestNoNameOutlivesTheErase` reads the closed file.
+- **Two Restores at once each say why.** The page keeps the words of both until it is drawn; the second's had
+  replaced the first's (`TestTwoRestoresAtOnceBothSayWhy`).
+- **No second warning for a connection already discarded**, after a commit and a rollback that both failed; the leg
+  of `TestTheEraseGivesItsConnectionBackAsItWas` that has them asks for a quiet log.
+- **The crash tests' check of step v65 fails on half a step**, where it took one new column of the two for none.
+
+With each of the first three changes taken out, its test was red. `internal/manifest`, `internal/api` and
+`internal/admin` ran whole on macOS (Go 1.27.5), before the last two tests were written.

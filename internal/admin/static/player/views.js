@@ -2176,7 +2176,9 @@ async function loadDeletedPlaylists(box, notice = "") {
 }
 
 // What a Restore did not bring back, and why: said by the next panel whose
-// read ends, since the redraw takes the panel its button was in.
+// read ends, since the redraw takes the panel its button was in. Two Restores
+// can be under way at once, and the second one's redraw ends the first one's
+// read, so the words add up until a panel has said them.
 let restoreNotice = "";
 
 /** Say notice, or that, at the top of box, and answer it for a Try again to keep. */
@@ -2288,7 +2290,7 @@ function restoreButton(rows, label, status) {
     if (refused.size) {
       said = [`Restored ${ok} of ${rows.length}.`,
         ...[...refused].map(([why, names]) => `Not restored: ${names.join(", ")}. ${why}`)].join(" ");
-      restoreNotice = said;
+      restoreNotice = [restoreNotice, said].filter(Boolean).join(" ");
       status.textContent = said;
       setDisabled(btn, false);
     }

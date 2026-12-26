@@ -46,11 +46,17 @@
   **What the file keeps.** The erase runs on one pinned connection with
   `secure_delete` on, whose own setting is put back on every way out, or the
   connection is discarded. That zeroes what the erase frees, not a copy the
-  database made before. Measured on 40 playlists of 300 tracks, half of them
-  erased, the closed file still held 56 of their 6,000 paths (4,236 without
-  `secure_delete`) and each of their names, in the free space the delete's own
-  UPDATE had left; a `VACUUM` took both to none. A WAL not checkpointed yet and a
-  snapshot taken before hold the content whole.
+  database made before. The delete is one that makes such a copy: `deleted_by`
+  makes the row longer, so its UPDATE moves it and leaves the name in the page's
+  free space. `TombstonePlaylist` therefore runs with `secure_delete` too.
+  Measured on 40 playlists of 300 tracks, half of them erased, the closed file
+  held none of the 20 names (all 20 before the delete was wiped as well) and 69
+  of their 6,000 paths, 125 where each had been saved twice (3,953 and 4,305
+  with `secure_delete` left off). Those are copies a PUT leaves as it fills and
+  replaces pages; a `VACUUM` takes them to none. A PUT is left as it is: it runs
+  at every edit of a playlist, and wiping there would not reach the copies made
+  before this version. A WAL not checkpointed yet and a snapshot taken before
+  hold the content whole.
   **The console** lists a deleted playlist while it has content, and the UPDATE
   that would lift the flag refuses one erased since the list was drawn.
   **Rejected**: deleting the row (above); a setting for the window, which would be
@@ -69,11 +75,12 @@
   through `writePlaylist` or `RestorePlaylist`, which clear both columns, and
   never restore an erased one (`ErrPlaylistErased`, 410 `erased`). Don't put a
   name or an id in the pass's log line, or claim more than "erased from the
-  database".**
+  database". Don't take `secure_delete` off `TombstonePlaylist`'s UPDATE either:
+  it moves the row, and the name it leaves in the page outlasts the erase.**
   `TestADeletedPlaylistIsErasedAtTheWindowAndNotBefore`,
   `TestTheEraseOfOnePlaylistRefusesOneThatIsNotDue`,
   `TestTheEraseGivesItsConnectionBackAsItWas`,
-  `TestTheEraseZeroesTheTracksItDeletes`,
+  `TestTheEraseZeroesTheTracksItDeletes`, `TestNoNameOutlivesTheErase`,
   `TestAPutJudgesAnErasedPlaylistAsTheDeletedOneItWas`,
   `TestAPlaylistAnOlderVersionBroughtBackIsNotAnErasedOne`,
   `TestTheDigestAnswersAsPlaylistBodyEqual`, `TestTheDigestsFormatIsPinned`,
