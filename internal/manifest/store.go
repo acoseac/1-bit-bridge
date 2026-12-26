@@ -2849,6 +2849,29 @@ var migrations = []migration{
 		sql:     `-- runs atomically in post()`,
 		post:    migrateIdentifiedHistoryV64,
 	},
+	{
+		// v65 is what a deleted playlist keeps once its content has been erased,
+		// 30 days after the delete (backlog B749): purged_at, when it was erased
+		// on the bridge's clock, and body_digest, a digest of the name and items
+		// that went, which still tells a client's identical body from an edited
+		// one. Both are NULL while the content is there, every existing row's.
+		//
+		// A binary from before v65 skips this step and leaves both as they are
+		// when it brings such a playlist back, so purged_at alone does not say
+		// that a row is erased: it must have no name and no items either.
+		//
+		// Append-only / idempotent per the ladder contract: the ALTERs ride
+		// post(), as v45's does.
+		version: 65,
+		name:    "playlists.purged_at and body_digest (a deleted playlist whose content was erased)",
+		sql:     `-- columns added in post() for idempotency; see migration v9 docblock`,
+		post: func(db *sql.DB) error {
+			return addColumnsIfMissing(db, "playlists",
+				tableColumn{"purged_at", "ALTER TABLE playlists ADD COLUMN purged_at INTEGER"},
+				tableColumn{"body_digest", "ALTER TABLE playlists ADD COLUMN body_digest BLOB"},
+			)
+		},
+	},
 }
 
 func migrateIdentifiedHistoryV64(db *sql.DB) error {
