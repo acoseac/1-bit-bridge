@@ -55,7 +55,8 @@ its default. Clicks were answered "not sure"; the cushion, reserved for Chord, i
 FiiO's two pages were read on 2026-12-26 for the brief, whose quotations these are.
 `https://fiio.com/melody_parameters`: "Max supported sampling rate 384K/32bit" and "DSD64/128/256".
 `https://fiio.com/newsinfo/1072183.html`: "Dual 43131 DACs support up to PCM 384kHz/32bit DSD256 audio decoding", beside
-UAC 1.0 and 2.0 and two volume modes. A check apart from that reading, one request for each page on 2026-12-26: HTTP
+UAC 1.0 and 2.0 and two volume modes. A third page, `https://www.fiio.com/melody`, read the same day, names the modes
+as step sizes ("Mode A", 60 steps, and "Mode B", 120 steps) and lists a 10-band PEQ on the DAC itself. A check apart from that reading, one request for each page on 2026-12-26: HTTP
 200, no redirect, the quoted words in both. The DSD figure names no transport, so it takes the BTR15's form
 (`profiles.json:2736-2740`, `:2784`); the 32 bits supply the depth the run did not give.
 
@@ -165,7 +166,9 @@ gave the hash above; `make docs-check` and the citation guard then ran again on 
 | Tiny A | `SNOWSKY TINY A`, its own row at order 13: DSD64 and DSD128 heard, PCM 384 kHz at 32 bits, PCM entry 800 ms. Its values stay its own. |
 | Tiny B | `SNOWSKY TINY B`, from the public USB product table; no observed iOS name. Neither matcher may give it either Snowsky row. |
 | Melody in UAC 1.0 | Nothing measured, port name unknown. Reusing the name may overstate its PCM or DoP; its volume behaviour is unverified. |
-| Melody with the headphones classification off, or in another volume mode | Port name with the classification off unknown. The reported answers and measured volume behaviour belong to this run. |
+| Melody with the headphones classification off | Port name unknown. The reported answers belong to this run. |
+| Melody in its other volume mode | The run used one of the two, unknown which. The maker describes them as step sizes, 60 and 120, not as another place where the level is set, so the row keeps `hostSyncedDACGain`; the other mode's gain is unmeasured. A report that contradicts it moves the row to `unknown`, as the M15i's did (B1420V). |
+| Melody with its PEQ on | Unmeasured. A DSP that changes the samples turns DoP into noise; the submission reported no such mode, and the row records none. |
 
 The measured rates fit UAC 2.0; no selector position was established. A shared exact name inherits the row. A longer
 name holding the whole token, folded, takes it only as the sole eligible token match after exclusions, with no exact
@@ -185,6 +188,8 @@ under the same stored name and type and an applicable scope, whatever the UID.
    DSD over DoP played up to DSD64 in testing on iOS.
    Its volume control and the iOS slider are one control, and the DAC applies the level itself — iOS does not scale the samples at any volume.
    ```
+   The second is the registry's sentence for this volume class, measured here in one of the DAC's two volume modes (the
+   table above).
 3. Hand-transcribe `DoPEvidenceTests.expected`: DSD64 heard, DSD128 `heardSilence`, DSD256 and DSD512 `carrierRefused`,
    all submission 2026-12-26; `dsdWithoutDoPStatement` through DSD256, maker 2026-12-26.
 4. `DACNameMatcherParityTests` gains the observed pair, the four positive spellings and the Tiny B in the corpus and
