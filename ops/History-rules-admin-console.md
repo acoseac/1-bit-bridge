@@ -118,8 +118,8 @@
   `enqueue` and `removeAt` drew a whole new order, so tracks already heard
   played again. An order is a permutation of every index of the queue, the
   rows this browser cannot play among them (`nextPlayableFrom` walks its
-  positions), and there is one exactly while shuffle is on and the queue
-  stands at a row. `reshuffle(first)` draws it where a queue is set, where
+  positions), and there is one exactly while shuffle is on and `state.index`
+  is not -1. `reshuffle(first)` draws it where a queue is set, where
   shuffle turns on and where an add selects a row at no track, each time with
   the row that will be current first, so that each other one plays once before
   the end. A play in which nothing can play loads nothing and leaves the index
@@ -143,11 +143,11 @@
   stops the element and lets its source go, keeps no order, cover or count of
   failures, and tells the lock screen, since the load that lets the source go
   takes the pause's event with it. **Don't draw an order with any index but
-  the one that will be current, leave a queue that stands at a row without one
-  while shuffle is on, draw one again for a row added or removed, put an added
-  row before the current one, leave an index of the queue out of the order,
-  start what an add selects or count the add as the reader's action, or leave
-  the element playing at no track.**
+  the one that will be current, leave a queue without one while shuffle is on
+  and the index is not -1, draw one again for a row added or removed, put an
+  added row before the current one, leave an index of the queue out of the
+  order, start what an add selects or count the add as the reader's action, or
+  leave the element playing at no track.**
   (`TestAShuffledQueuePlaysEachOfItsTracksOnce`,
   `TestAShuffledQueueTakenFromTheBridgePlaysEachOfItsTracksOnce`,
   `TestAShuffledQueueRestoredAtALoadPlaysEachOfItsTracksOnce`,

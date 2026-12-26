@@ -1138,9 +1138,10 @@ function randomBelow(n) {
  * the tracks drawn before it would never play. With shuffle off, or no track
  * current, there is no order.
  *
- * Drawn as a queue is set and as shuffle turns on. While a track is current an
- * order is edited (addToOrder, removeFromOrder), never drawn again, which
- * would play again what was heard (B1852).
+ * Drawn as a queue is set, as shuffle turns on and as an add selects a row at
+ * no track. While a track is current an order is edited (addToOrder,
+ * removeFromOrder), never drawn again, which would play again what was heard
+ * (B1852).
  */
 function reshuffle(first) {
   state.shuffleOrder = null;

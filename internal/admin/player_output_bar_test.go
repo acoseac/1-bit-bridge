@@ -1748,8 +1748,9 @@ func TestAnAddAtNoTrackDrawsItsShuffleOrderFromTheRowSelected(t *testing.T) { ba
 
 // TestAnAlbumAddedAfterAStopPlaysOnceUnderItsOwnCover pins what the lock
 // screen's Stop leaves of a shuffled queue: shuffle and repeat, and neither its
-// order, its cover nor its count of tracks that could not play. An album's page
-// and a playlist's each hand over their cover with what they add.
+// cover nor its count of tracks that could not play. An album added then plays
+// in an order of its own, under its own cover, which its page, as a playlist's
+// does, hands over with what it adds.
 func TestAnAlbumAddedAfterAStopPlaysOnceUnderItsOwnCover(t *testing.T) { barScenario(t, 6) }
 
 // TestAnAddAfterAPlayOfNothingPlayableIsShuffledToo pins the order of a play

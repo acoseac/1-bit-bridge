@@ -30,7 +30,8 @@ The queue of the console's web player (`static/player/audio.js`), while this bro
 - Every reader of the order (`peek`, `advanceNow`, `nextPlayableFrom` and now `removeAt`) looks the current track
   up in it and walks places from there. So each holds over an edited order, as long as it has every index of the
   queue, the rows this browser cannot play among them. A row that lands right after the current one changes what
-  is next: `maybePrime`, which `enqueue` and `removeAt` call, lets go of what was warmed and warms that row.
+  is next: `maybePrime`, which `enqueue` and `removeAt` call, lets go of what was warmed and, near the track's
+  end, warms that row.
 - Repeat "all" goes round the same order again, at a track's end, at Next and in what is warmed. As before.
 - With the bridge's player chosen, the pages send an add to it and never call `enqueue`; nothing the console
   ships calls `removeAt`; and `take` runs only once this browser is the output. The stopped load touches nothing
@@ -61,15 +62,18 @@ Each control was one change of the committed scripts, and each of the 28 was red
   either page; the cover, the count of failures or the lock screen's word kept by a Stop; and an empty queue taken
   that leaves the element playing.
 
+An order kept by a Stop turns none of them red, since the next add draws its own: nothing outside the player shows
+it. The random sequences below read the player's state, and find it.
+
 Neither of these is committed. The console was pressed in headless Chromium 159 on the old and the new scripts,
 over the package's test server, with three albums of short tones, no player of the bridge's and no sound device.
-On the new ones Shuffle played each track once in a fresh tab, over the queue it had left, after a reload and
-after a Stop. An add in a fresh tab showed the bar with its title and the page's cover, and nothing sounded until
-Play. An add while a track played fired no event of the element, whose time kept step with the clock. And random
-sequences of plays, adds, removals, ends, failures, Stops and takes ran through both scripts under node: with
-shuffle off nothing differed in 3,536 steps of 136 sequences, an add that selects, a take of no track, and the
-cover and the lock screen's word after a Stop left out; with shuffle on 90 of 136 went wrong in the old script,
-and none in the new, nor any of 136 that mix it all.
+On the new ones a shuffled album played each track once in a fresh tab, over the queue it had left, after a
+reload and after a Stop. An add in a fresh tab showed the bar with its title and the page's cover, and nothing
+sounded until Play. An add while a track played fired no event of the element, whose time kept step with the
+clock. And random sequences of plays, adds, removals, ends, failures, Stops and takes ran through both scripts
+under node. With shuffle off nothing differed in 3,536 steps of 136 sequences; left out were an add that selects,
+a take of no track and, from no track to the next play, the cover and the lock screen's word. With shuffle on 90
+of 136 went wrong in the old script and none in the new, nor any of 136 that mix it all.
 
 ### Checks
 
