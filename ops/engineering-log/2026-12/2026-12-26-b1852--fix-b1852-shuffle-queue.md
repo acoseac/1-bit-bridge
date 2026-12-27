@@ -97,7 +97,8 @@ engine but Chromium's was tried.
 - **`letGo` takes the song off the lock screen too**, while the session is this page's: after a Stop its title and
   its cover stood there over "paused".
 - Left as it was while no row is current: for the song that plays on, the bar shows the row at the kept place, or
-  hides where there is none. A reload, a switch to the bridge's player and a removal of that row go by that place.
+  hides where there is none. A reload, a switch to the bridge's player and a removal of that row go by that place,
+  so with shuffle off the rows before it are still passed over after a reload.
 - The splice per added row stays. One pass that merges the added rows into the order draws once for each place in
   it, where the splices draw once for each added row, so the orders the tests hold would change.
 

@@ -134,9 +134,11 @@
   an order has no row put first, an added row goes anywhere in it, and what
   comes next is the first row that can play (`indexNow`), shuffle on, off or
   switched meanwhile; Play goes on with the last song or, where that failed for
-  good, moves on to that row. Once a row is current, `addToOrder`
-  puts each added row at a random place after it, and
-  `removeFromOrder` takes a removed row out, the rest of the order as it was.
+  good, moves on to that row. What the bar shows, a reload, a removal of the row
+  there and a switch to the bridge's player still go by the kept index. Once a
+  row is current, `addToOrder` puts each added row at a random place after it,
+  and `removeFromOrder` takes a removed row out, the rest of the order as it
+  was.
   The row playing, removed, gives way to the order's next playable row and,
   past the last of them, to its first, which goes on by itself only under
   repeat "all". Repeat "all" goes round the same order again. The order is not
