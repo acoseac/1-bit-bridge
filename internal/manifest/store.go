@@ -238,19 +238,21 @@ type Store struct {
 // TestIndexedAtAdvanceIsShared does.
 const indexedAtAdvanceSQL = nextDeltaStampSQL
 
-// bumpIndexedAtByPathSQL is the whole statement for the eight writers whose
+// bumpIndexedAtByPathSQL is the whole statement for the nine writers whose
 // ONLY job is the bump (UpsertVariant / deleteVariantRow, the body of
 // DeleteVariant and DeleteVariantIfUnchanged / UpsertAnalysis /
-// DeleteAnalysis / writeLyricsRowTx / UpsertAtlasLyrics / writeSampleFormatTx /
-// advanceGainedSampleFormatsTx) — one const, eight callers, so those eight
-// cannot drift from each other at all. Binds: (clock, path).
+// DeleteAnalysis / writeLyricsRowTx / settleAtlasDocTx / writeSampleFormatTx /
+// advanceGainedSampleFormatsTx / CommitWaveformRepair) — one const, nine
+// callers, so those nine cannot drift from each other at all. Binds:
+// (clock, path).
 //
-// Said FIVE until 2026-09-23, having missed UpsertAtlasLyrics
+// Said FIVE until 2026-09-23, having missed the Atlas tier's writer
 // (atlas_lyrics.go), which uses the const correctly. The rule held; the
 // count did not — an enumeration in a docblock is a claim like any other.
 // The two sample-format writers (sample_format.go, backlog B513) made it
 // eight; the second is the backfill's, which the open-time fill and the
-// header pass share.
+// header pass share. The waveform repair's (waveform_regen.go, backlog B652)
+// is the ninth.
 const bumpIndexedAtByPathSQL = `
 		UPDATE tracks
 		   SET indexed_at = MAX(?, COALESCE((SELECT MAX(indexed_at) FROM tracks), 0) + 1, COALESCE((SELECT MAX(deleted_at) FROM manifest_deletions), 0) + 1, COALESCE((SELECT CAST(v AS INTEGER) FROM scan_state WHERE k = 'deletion_journal_coverage_start_ns'), 0) + 1)
@@ -2243,19 +2245,21 @@ var migrations = []migration{
 		//
 		// `album_mbid` and `recording_mbid_at_attempt` record the identity the
 		// attempt was made AGAINST; `recording_mbid` is the answer that came
-		// back. Keeping the question separate from the answer is the point. That is what makes a retag
-		// self-invalidating: the candidate query compares them to the track's
-		// CURRENT tags, so correcting a wrong album MBID discards the stale
-		// verdict — including a terminal `instrumental` — with no scanner
-		// hook, no extra write, and nothing to remember to call.
+		// back. Keeping the question separate from the answer is the point: the
+		// candidate query compares them to the track's CURRENT ids, and an
+		// attempt that is not about the track counts as none, a terminal
+		// `instrumental` included, with no scanner hook and nothing to remember
+		// to call. `recording_mbid` also says whose words a network document
+		// holds, so one whose attempt is not about the track is asked about
+		// again (B1796).
 		//
 		// `next_attempt_at` is a DUE TIME, never a tombstone: 0 means "due
 		// now". Nothing here is allowed to mean "never look again", because
-		// the sweeper's real gate is the ABSENCE of a track_lyrics row —
-		// which is what lets a track whose local lyric was later deleted come
-		// back and be re-fetched from its cached recording_mbid. `instrumental`
-		// is the one exception (see AtlasLyricsCandidates): it is a success
-		// that legitimately leaves no row, so status alone must exclude it.
+		// the sweeper offers a track that has no track_lyrics row — which is
+		// what lets a track whose local lyric was later deleted come back and
+		// be re-fetched from its cached recording_mbid. `instrumental` is the
+		// one exception (see AtlasLyricsCandidates): it is a success that
+		// legitimately leaves no row, so status alone must exclude it.
 		//
 		// CASCADE rides the tracks PK, matching track_lyrics: a rename inserts
 		// a new path and takes the attempt with the old one.
@@ -3255,13 +3259,15 @@ func (s *Store) migrate() error {
 // (Track.rowVersion), which MarkEnriched requires the row to still have: the
 // enricher stamps a row seconds or minutes after this read, and a row the
 // scanner or a reconciliation pass rewrote in between is not the row it
-// enriched.
+// enriched. Its Path is the row's own, which the stamp finds the row by, not
+// tags_json's copy (decodeStoredTrack): a track whose name is not UTF-8 was
+// never stamped by that copy, and was offered again in every batch.
 func (s *Store) UnenrichedTracks(ctx context.Context, limit int) ([]Track, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT tags_json, indexed_at FROM tracks
+		SELECT path, tags_json, indexed_at FROM tracks
 		WHERE path IN (
 			SELECT path FROM tracks
 			WHERE enriched_at = 0
@@ -3286,15 +3292,17 @@ func (s *Store) UnenrichedTracks(ctx context.Context, limit int) ([]Track, error
 	}
 	out := make([]Track, 0, capHint)
 	for rows.Next() {
+		var path string
 		var raw []byte
 		var version int64
-		if err := rows.Scan(&raw, &version); err != nil {
+		if err := rows.Scan(&path, &raw, &version); err != nil {
 			return nil, err
 		}
 		var t Track
 		if err := decodeStoredTrack(raw, &t); err != nil {
 			return nil, err
 		}
+		t.Path = path
 		t.rowVersion, t.hasRowVersion = version, true
 		out = append(out, t)
 	}
@@ -3354,15 +3362,15 @@ func formatColumnBinds(t *Track) (rate, bits, isDSD, codec, compression any) {
 	return rate, bits, isDSD, codec, compression
 }
 
-// coerceStoredUTF8 replaces every byte that is not UTF-8 in the text
-// tags_json stores. json.Marshal on go1.26.6 writes such a byte as the
-// \ufffd escape, and the value read back marshals the replacement character
-// itself, so the version-stale diff never matches (backlog B181). go1.27's
-// default encoder writes the replacement raw, which hides that, and its
-// GOEXPERIMENT=nojsonv2 build still writes the escape: coerced, the stored
+// coerceStoredUTF8 replaces each run of bytes that are not UTF-8, in the text
+// tags_json stores, with one U+FFFD. json.Marshal on go1.26.6 writes such a
+// byte as the \ufffd escape, and the value read back marshals the replacement
+// character itself, so the version-stale diff never matches (backlog B181).
+// go1.27's default encoder writes the replacement raw, which hides that, and
+// its GOEXPERIMENT=nojsonv2 build still writes the escape: coerced, the stored
 // text marshals the same under either. A string that is already UTF-8 is
-// unchanged. Path is the row key and is not touched here;
-// marshalForStorage coerces its own copy.
+// unchanged. Path is the row key and is not touched here; marshalForStorage
+// coerces its own copy.
 func coerceStoredUTF8(t *Track) {
 	const repl = "\uFFFD"
 	t.Title = strings.ToValidUTF8(t.Title, repl)
@@ -3511,6 +3519,14 @@ type storedTrackWithRecord struct {
 // Every reader of a stored Track decodes through it, so a writer that writes
 // back a Track it read (the enricher's stamp, the reconciliation writer)
 // keeps the record.
+//
+// The Path it gives is the stored copy, one U+FFFD for each run of bytes that
+// are not UTF-8 (marshalForStorage). For such a name that is no row's path, or
+// the path of another file really named so. UnenrichedTracks, GetTrack and
+// streamTracksToReconcile, whose Tracks are written back by their Path, put
+// their row's in its place. The list, the streams and the pages
+// (scanListedTrack) keep the copy, which is what a client is sent and a page's
+// cursor is made of.
 func decodeStoredTrack(raw []byte, t *Track) error {
 	if err := json.Unmarshal(raw, t); err != nil {
 		return err
@@ -5038,7 +5054,8 @@ func (s *Store) GetTrackWithStat(ctx context.Context, path string) (*Track, int6
 //
 // The Track carries the version of the row it was read from
 // (Track.rowVersion): what the reconciliation writer and MarkEnriched
-// require the row to still have when they write it back.
+// require the row to still have when they write it back. Its Path is the
+// row's, path itself, not tags_json's copy (decodeStoredTrack).
 func (s *Store) GetTrack(ctx context.Context, path string) (*Track, error) {
 	var raw []byte
 	var version int64
@@ -5055,6 +5072,7 @@ func (s *Store) GetTrack(ctx context.Context, path string) (*Track, error) {
 	if err := decodeStoredTrack(raw, &t); err != nil {
 		return nil, err
 	}
+	t.Path = path
 	t.rowVersion, t.hasRowVersion = version, true
 	spliceFirstIndexedAt(&t, firstNS)
 	spliceSampleFormat(&t, sampleFmt)
@@ -5636,6 +5654,40 @@ func (s *Store) streamTracks(ctx context.Context, sp *time.Time, served *formatg
 		if err := scanListedTrack(rows, &t); err != nil {
 			return err
 		}
+		if err := fn(&t); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// streamTracksToReconcile is the reconciliation passes' own read of the
+// library: every row in StreamTracks' order, its Track reused from row to row
+// as StreamTracks reuses its own, with the row's path and version and what
+// tags_json holds. A pass looks its row up by that path, among the routed rows
+// and the held re-reads, and writes it back by it, so it cannot read through
+// StreamTracks, whose Path is tags_json's copy (decodeStoredTrack). It reads no
+// other column: the passes use none.
+func (s *Store) streamTracksToReconcile(ctx context.Context, fn func(*Track) error) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT path, tags_json, indexed_at FROM tracks ORDER BY path ASC`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var t Track
+	for rows.Next() {
+		var path string
+		var raw []byte
+		var version int64
+		if err := rows.Scan(&path, &raw, &version); err != nil {
+			return err
+		}
+		t = Track{}
+		if err := decodeStoredTrack(raw, &t); err != nil {
+			return err
+		}
+		t.Path = path
+		t.rowVersion, t.hasRowVersion = version, true
 		if err := fn(&t); err != nil {
 			return err
 		}

@@ -401,12 +401,12 @@ type runUpscaleParams struct {
 	force          bool
 	outputDir      string
 
-	// soxInfo is this run's ProbeSox snapshot, used to refuse sources the
-	// installed sox cannot decode. Probed ONCE per run (soxCLIReady already
-	// pays for it) rather than per track — the CLI is a one-shot process, so
-	// a TTL cache would buy nothing. Zero value (FormatsKnown false) fails
-	// OPEN via SoxInfo.CanDecode, matching the server-side gates.
-	soxInfo transcode.SoxInfo
+	// canDecode is this run's transcode.DecodeCheck, which refuses the
+	// sources this host cannot decode, through sox or through ffmpeg. It
+	// belongs to the run's walk and its goroutine: runUpscaleBatch makes it,
+	// over ONE probe of sox (the CLI is a one-shot process, so a TTL cache
+	// would buy nothing), and cliAlbumMateSpec drops it. Nil refuses nothing.
+	canDecode func(path string) bool
 
 	// Kind discriminates upscale (zero-value / JobKindUpscale,
 	// legacy CLI behavior) from optimize (CarPlay-targeted
@@ -419,7 +419,7 @@ type runUpscaleParams struct {
 	kind transcode.JobKind
 
 	// dsdCaps is this run's DSD-render capability, probed ONCE per run
-	// like soxInfo (a one-shot process gains nothing from the 30 s TTL
+	// like sox (a one-shot process gains nothing from the 30 s TTL
 	// the server-side snapshot carries). The ZERO VALUE refuses every
 	// DSD source, which is exactly what `bridge upscale` and a
 	// `bridge optimize` on a bridge without the feature did before the
@@ -578,19 +578,19 @@ func classifyUpscaleTrack(
 		counters.notPCM++
 		return nil, 0
 	}
-	// Refuse what this sox build cannot decode, mirroring the server-side
-	// gates (Coordinator's walks, EnqueueOne, the auto-optimize sweeper).
+	// Refuse what this host cannot decode, through sox or through ffmpeg,
+	// with the check the server-side gates ask (Coordinator's walks,
+	// EnqueueOne, the auto-optimize sweeper).
 	// ALAC is the case that matters: lossless, so IsLossyCodec lets it
 	// through, and it carries real PCM geometry since PR #440 — so without
 	// this it reached a sox with no MP4 demuxer and failed per file.
 	// Counted under notPCM: the accurate bucket for "this pipeline cannot
 	// take it", the same one DSD and lossy use.
-	// A DSD source skips this: sox cannot read DSF/DFF at all — ffmpeg
-	// decodes it and sox only takes the raw pipe — so asking sox whether
-	// it can open the file would refuse every DSD candidate. The route
+	// A DSD source skips this: classifyDSDShape above has settled it by
+	// the run's dsdCaps, which carry ffmpeg's DSD decoders. The route
 	// itself is decided (and fail-closed) inside transcode.Run; this
 	// check is layering for the PCM path, not the verdict.
-	if !trackIsDSD && !p.soxInfo.CanDecode(t.Path) {
+	if !trackIsDSD && p.canDecode != nil && !p.canDecode(t.Path) {
 		counters.notPCM++
 		return nil, 0
 	}
@@ -834,15 +834,15 @@ func runUpscaleWorker(
 // `runUpscaleWorker`). Behaviour and exit codes are byte-identical;
 // locked by the existing cmd/bridge upscale test suite.
 func runUpscaleBatch(ctx context.Context, stdout, stderr io.Writer, store *manifest.Store, cfg *config.Config, resolver *bridgefs.Resolver, p runUpscaleParams) int {
-	// One probe for the whole run, feeding the classifier's decodability
-	// gate. A probe FAILURE leaves the zero value, whose FormatsKnown=false
-	// makes CanDecode fail open — the documented posture everywhere else.
+	// One decode check for the whole walk below, over one probe of sox. A
+	// probe FAILURE refuses nothing (SnapshotOrOpen) — the documented posture
+	// everywhere else.
 	// bootstrapTranscodeCmd's soxCLIReady has already run by here, so this
 	// is the second fork-exec of sox for the command. A 32-bit upscale
 	// asks the encode probe once more, before the walk.
-	if info, perr := transcode.ProbeSox(ctx); perr == nil {
-		p.soxInfo = info
-	}
+	p.canDecode = transcode.DecodeCheck(transcode.SnapshotOrOpen(func() (transcode.SoxInfo, error) {
+		return transcode.ProbeSox(ctx)
+	}))
 	// A 32-bit target this host's sox cannot write is refused before the
 	// walk, once per run. Optimize and the PCM render target 16 and 24.
 	// A probe that did not run falls through: soxCLIReady already refused
@@ -994,6 +994,9 @@ func newCLIAlbumGainer(store *manifest.Store, resolver *bridgefs.Resolver, p run
 func cliAlbumMateSpec(store *manifest.Store, resolver *bridgefs.Resolver, p runUpscaleParams) albumgain.SpecFor {
 	mate := p
 	mate.filter, mate.force, mate.dryRun = "", true, false
+	// The workers ask this on goroutines of their own, and the decode check is
+	// the walk's. A mate is a DSD source, which is not asked it.
+	mate.canDecode = nil
 	return func(ctx context.Context, path string, like transcode.JobSpec) (transcode.JobSpec, error) {
 		t, err := store.LookupTrack(ctx, path)
 		if err != nil {

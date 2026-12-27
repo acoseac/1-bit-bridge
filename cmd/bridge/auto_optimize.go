@@ -42,6 +42,22 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/transcode"
 )
 
+// renditionCandidates is what a sweep reads of the store: its two lists, a
+// page at a time (manifest.CandidatePosition says why by position), and how
+// long each of them is. *manifest.Store in production.
+type renditionCandidates interface {
+	ListAutoOptimizeCandidates(ctx context.Context, after manifest.CandidatePosition, limit int, opts manifest.EligibilityOpts) ([]manifest.AutoOptimizeCandidate, error)
+	ListSupersededPCMRenditions(ctx context.Context, after manifest.CandidatePosition, limit int, opts manifest.EligibilityOpts) ([]manifest.AutoOptimizeCandidate, error)
+	CountAutoOptimizeCandidates(ctx context.Context, opts manifest.EligibilityOpts) (int, error)
+	CountSupersededPCMRenditions(ctx context.Context, opts manifest.EligibilityOpts) (int, error)
+}
+
+// autoOptimizePageRows is the fewest rows a sweep asks for in one page of a
+// list. The rows it passes over do not count against its cap, so a small cap
+// does not shorten a page: a library of such rows would then take a query for
+// every few of them.
+const autoOptimizePageRows = 500
+
 // autoOptimizeSweeper bundles the sweeper's dependencies. The config
 // readers are closures, not snapshots, for two different reasons:
 //
@@ -53,7 +69,7 @@ import (
 //     construction would keep writing to the old volume, which is the
 //     bug PR #504 fixed for the disk pre-flight.
 type autoOptimizeSweeper struct {
-	store    *manifest.Store
+	store    renditionCandidates
 	resolver *bridgefs.Resolver
 
 	// enqueue is the pool's submit entry point, injected rather than
@@ -88,18 +104,21 @@ type autoOptimizeSweeper struct {
 	// which is the pre-#863 behaviour.
 	lanes func() int
 
-	// soxInfo returns the cached ProbeSox snapshot so planCandidate can
-	// refuse sources this build cannot decode. Wired to the same 30s-TTL
-	// cache the per-track enqueuer, the batch coordinator and the admin
-	// tile read. Nil-safe and fail-open, matching every other consumer.
+	// soxInfo returns the cached ProbeSox snapshot, the sox half of what
+	// this host decodes (transcode.DecodeCheck adds ffmpeg), so
+	// planCandidate can refuse the other sources. Asked once a sweep.
+	// Wired to the same 30s-TTL cache the per-track enqueuer, the batch
+	// coordinator and the admin tile read. Nil-safe and fail-open,
+	// matching every other consumer.
 	soxInfo func() (transcode.SoxInfo, error)
 
 	// dsdCaps returns the live DSD-render capability. It decides whether
 	// the candidate query admits DSD sources at all (the compact
-	// `optimized-dsd-` tier rides this sweep). Nil-safe and fail-CLOSED:
-	// unwired grants nothing. The scratch volume is probed on every
-	// sweep, whatever these caps say: a PCM job's gain-guard file lands
-	// in the same directory.
+	// `optimized-dsd-` tier rides this sweep). Asked once a sweep: each
+	// call looks for ffmpeg again while DSD rendering is on. Nil-safe and
+	// fail-CLOSED: unwired grants nothing. The scratch volume is probed
+	// on every sweep, whatever these caps say: a PCM job's gain-guard
+	// file lands in the same directory.
 	dsdCaps func() transcode.DSDRenderCaps
 	// tempDir resolves the render scratch directory per sweep (empty =
 	// the OS temp dir). Forwarded onto every JobSpec — a PCM job's
@@ -137,28 +156,59 @@ func (sw *autoOptimizeSweeper) probeFree(dir, role string) (int64, error) {
 	return transcode.AvailableDiskSpaceNearest(dir, role)
 }
 
-// eligibilityOpts is the SQL form of the DSD-render caps the candidate
-// query takes (manifest cannot import transcode). The zero caps fold to
-// the zero opts, under which the query is byte-identical to pre-v43.
-func (sw *autoOptimizeSweeper) eligibilityOpts() manifest.EligibilityOpts {
-	caps := sw.caps()
+// eligibilityOptsFor is the SQL form of the DSD-render caps the candidate
+// queries take (manifest cannot import transcode). The zero caps fold to
+// the zero opts, under which the queries select no DSD source.
+func eligibilityOptsFor(caps transcode.DSDRenderCaps) manifest.EligibilityOpts {
 	return manifest.EligibilityOpts{DSDRender: caps.Active(), DST: caps.Active() && caps.DecodeDST}
 }
 
-// soxSnapshot takes ONE probe result per sweep. Hoisted for the same
-// consistency reason as the coordinator's walks, not for speed.
+// autoOptimizeSweep is one sweep under way: what begin read for it, and what
+// it still has to spend. Both lists and every page of them are judged by the
+// one reading of the tools, so that no two rows that are not DSD are judged by
+// two answers, and spend from the one cap and the one disk budget.
+type autoOptimizeSweep struct {
+	// outputDir is where the renditions go. outputFree and scratchFree are
+	// its volume's free bytes and the render scratch's, as read; shared says
+	// that the two are one volume.
+	outputDir               string
+	outputFree, scratchFree int64
+	shared                  bool
 
-func (sw *autoOptimizeSweeper) soxSnapshot() transcode.SoxInfo {
-	return transcode.SnapshotOrOpen(sw.soxInfo)
+	// opts is what this host renders of DSD, for the queries, and decodes
+	// whether it decodes a file that is not DSD. A DSD row is judged by the
+	// sweeper's live caps instead: the operator can switch DSD copies off
+	// while a sweep runs, and it then queues no more of them.
+	opts    manifest.EligibilityOpts
+	decodes func(path string) bool
+
+	// left is how many more jobs the cap lets the sweep hand to the queue.
+	left int
+	// counts is the sweep's result so far. Its ProjectedBytes is the disk
+	// budget's running sum, over all pages and both lists.
+	counts *admin.AutoOptimizeSweepCounts
 }
 
-// sweepOnce enqueues up to `maxPerSweep` optimize jobs and returns the
-// counts for the admin card. Returns nil when the sweep failed or was
-// cancelled, so sweepStatus keeps the previous successful breakdown.
+// passOver counts a row the sweep queues nothing for.
+func (run *autoOptimizeSweep) passOver(verdict planVerdict) {
+	switch verdict {
+	case planIneligible:
+		run.counts.Ineligible++
+	case planUnresolvable:
+		run.counts.Unresolvable++
+	case planChangedSinceScan:
+		run.counts.ChangedSinceScan++
+	}
+}
+
+// sweepOnce hands the queue up to `maxPerSweep` jobs and returns the counts
+// for the admin card. Returns nil when the sweep failed or was cancelled, so
+// sweepStatus keeps the previous successful breakdown.
 //
-// Split into preflight / per-candidate plan / drain, the way
-// Coordinator.SubmitOptimize is split — the pipeline reads as its four
-// stages and each stays under the repo's cognitive-complexity gate.
+// Split into preflight (begin), drain (a list, then a page of it) and
+// per-candidate plan, the way Coordinator.SubmitOptimize is split: the
+// pipeline reads as its stages and each stays under the repo's
+// cognitive-complexity gate.
 func (sw *autoOptimizeSweeper) sweepOnce(ctx context.Context) *admin.AutoOptimizeSweepCounts {
 	if !sw.enabled() {
 		// Report the disabled state rather than returning nil: nil means
@@ -167,16 +217,30 @@ func (sw *autoOptimizeSweeper) sweepOnce(ctx context.Context) *admin.AutoOptimiz
 		return &admin.AutoOptimizeSweepCounts{Disabled: true}
 	}
 
-	cands, err := sw.store.ListAutoOptimizeCandidates(ctx, sw.maxPerSweep(), sw.eligibilityOpts())
-	if err != nil {
-		// A cancelled context here is a normal shutdown, not a fault —
-		// the suppression the analysis + fingerprint sweepers apply.
-		if ctx.Err() == nil {
-			logger.Warn("auto-optimize sweep: list candidates", "err", err)
-		}
+	run := sw.begin(ctx)
+	if run == nil {
+		return nil
+	}
+	if !sw.drainList(ctx, run, candidateList{
+		kind:   transcode.JobKindOptimize,
+		read:   sw.store.ListAutoOptimizeCandidates,
+		failed: "auto-optimize sweep: list candidates",
+	}) {
+		return nil
+	}
+	if !sw.drainSupersededPCMRenditions(ctx, run) {
 		return nil
 	}
 
+	run.counts.Remaining = sw.remainingBacklog(ctx, run.opts)
+	logAutoOptimizeSweep(run.counts)
+	return run.counts
+}
+
+// begin reads what the whole sweep goes by: the free space, what this host
+// decodes and renders, and the cap. Nil when the free space could not be
+// read, which skips the sweep.
+func (sw *autoOptimizeSweeper) begin(ctx context.Context) *autoOptimizeSweep {
 	outputDir := sw.outputDir()
 	freeBytes, derr := sw.probeFree(outputDir, transcode.ProbeRoleVariants)
 	if derr != nil {
@@ -222,21 +286,19 @@ func (sw *autoOptimizeSweeper) sweepOnce(ctx context.Context) *admin.AutoOptimiz
 		return nil
 	}
 
-	counts := &admin.AutoOptimizeSweepCounts{
-		MinFreeBytes: sw.minFreeBytes(),
-		FreeBytes:    freeBytes,
+	return &autoOptimizeSweep{
+		outputDir:   outputDir,
+		outputFree:  freeBytes,
+		scratchFree: scratchFree,
+		shared:      shared,
+		opts:        eligibilityOptsFor(sw.caps()),
+		decodes:     transcode.DecodeCheck(transcode.SnapshotOrOpen(sw.soxInfo)),
+		left:        sw.maxPerSweep(),
+		counts: &admin.AutoOptimizeSweepCounts{
+			MinFreeBytes: sw.minFreeBytes(),
+			FreeBytes:    freeBytes,
+		},
 	}
-	// A drain reports true when the context was cancelled mid-drain.
-	if sw.drainCandidates(ctx, cands, transcode.JobKindOptimize, outputDir, freeBytes, scratchFree, shared, counts) {
-		return nil
-	}
-	if sw.drainSupersededPCMRenditions(ctx, outputDir, freeBytes, scratchFree, shared, counts) {
-		return nil
-	}
-
-	counts.Remaining = sw.remainingBacklog(ctx)
-	logAutoOptimizeSweep(counts)
-	return counts
 }
 
 // remainingBacklog is the admin card's "N remaining". A second pass over
@@ -246,8 +308,7 @@ func (sw *autoOptimizeSweeper) sweepOnce(ctx context.Context) *admin.AutoOptimiz
 // While DSD renditions are on it counts the faithful renditions still on an
 // older DSD schema too, which drainSupersededPCMRenditions moves. A failed
 // count is logged and adds nothing.
-func (sw *autoOptimizeSweeper) remainingBacklog(ctx context.Context) int {
-	opts := sw.eligibilityOpts()
+func (sw *autoOptimizeSweeper) remainingBacklog(ctx context.Context, opts manifest.EligibilityOpts) int {
 	remaining, err := sw.store.CountAutoOptimizeCandidates(ctx, opts)
 	if err != nil && ctx.Err() == nil {
 		logger.Warn("auto-optimize sweep: count remaining", "err", err)
@@ -269,7 +330,8 @@ const (
 	// planEnqueue: the spec is ready to submit.
 	planEnqueue planVerdict = iota
 	// planIneligible: the Go gate refused it (SQL-mirror drift, or a
-	// source rate the target resolver can't map).
+	// source rate the target resolver can't map), or nothing on this host
+	// decodes it.
 	planIneligible
 	// planUnresolvable: the file isn't readable right now.
 	planUnresolvable
@@ -287,22 +349,28 @@ const (
 // `kind` is the tier: JobKindOptimize for the compact candidates, or
 // JobKindPCMRender for a faithful rendition being moved to the current DSD
 // schema (drainSupersededPCMRenditions).
-func (sw *autoOptimizeSweeper) planCandidate(c manifest.AutoOptimizeCandidate, kind transcode.JobKind, outputDir string, soxInfo transcode.SoxInfo) (transcode.JobSpec, int64, planVerdict) {
+func (sw *autoOptimizeSweeper) planCandidate(c manifest.AutoOptimizeCandidate, kind transcode.JobKind, run *autoOptimizeSweep) (transcode.JobSpec, int64, planVerdict) {
 	if kind == transcode.JobKindPCMRender {
-		return sw.planPCMRender(c, outputDir)
+		return sw.planPCMRender(c, run)
 	}
 	// Re-run the GO gate. The SQL predicate that selected this row is a
 	// documented MIRROR of it (pinned by the admin package's lockstep
 	// test), and on a path that spends disk and CPU the Go gate stays
 	// authoritative — a mirror drift must under-generate, never
 	// mis-generate.
-	if !transcode.OptimizeEligibleFor(c.Path, c.Codec, c.SampleRate, c.BitsPerSample, c.IsDSD, c.Compression, sw.caps()) {
+	var caps transcode.DSDRenderCaps // read for a DSD row alone
+	if c.IsDSD {
+		caps = sw.caps()
+	}
+	if !transcode.OptimizeEligibleFor(c.Path, c.Codec, c.SampleRate, c.BitsPerSample, c.IsDSD, c.Compression, caps) {
 		return transcode.JobSpec{}, 0, planIneligible
 	}
-	// Refuse what this sox build cannot decode. OptimizeEligible treats
-	// .m4a as a PCM candidate (ALAC-in-M4A is the common case), which is
-	// right as a FORMAT judgement — whether the installed sox can open that
-	// container is a property of the BUILD, and only the probe knows it.
+	// Refuse what this host cannot decode. OptimizeEligible treats .m4a as
+	// a PCM candidate (ALAC-in-M4A is the common case), which is right as a
+	// FORMAT judgement — whether that container opens here is a property of
+	// the sox BUILD and of an ffmpeg beside it, and only the probes know
+	// it. The sox build alone was asked until B1860, and every ALAC file on
+	// a stock sox passed over though ffmpeg decodes it.
 	//
 	// This arm is what keeps the sweeper from looping. A failed job writes
 	// no variant row, so the candidate query re-selects the same source on
@@ -313,7 +381,7 @@ func (sw *autoOptimizeSweeper) planCandidate(c manifest.AutoOptimizeCandidate, k
 	//
 	// PCM only: a DSD source decodes through ffmpeg, and its decodability
 	// is the ffmpeg half of the caps the gate above already consulted.
-	if !c.IsDSD && !soxInfo.CanDecode(c.Path) {
+	if !c.IsDSD && !run.decodes(c.Path) {
 		return transcode.JobSpec{}, 0, planIneligible
 	}
 	targetRate, terr := transcode.ResolveTargetRateForOptimize(c.SampleRate)
@@ -353,7 +421,7 @@ func (sw *autoOptimizeSweeper) planCandidate(c manifest.AutoOptimizeCandidate, k
 		TargetSampleRate: targetRate,
 		TargetBits:       optimizeTargetBits,
 		Quality:          transcode.QualityVeryHigh,
-		OutputDir:        outputDir,
+		OutputDir:        run.outputDir,
 		Kind:             transcode.JobKindOptimize,
 		// Background demotes this to the Pool's LOW-priority lane. Without
 		// it a library-wide sweep would head-of-line block the on-demand
@@ -375,76 +443,115 @@ func (sw *autoOptimizeSweeper) planCandidate(c manifest.AutoOptimizeCandidate, k
 	return spec, projected, planEnqueue
 }
 
-// drainCandidates submits the planned candidates, maintaining the running
-// disk budget. Returns true when the context was cancelled mid-drain, so
-// the caller can discard partial counts (shutdown is not a sweep result).
-func (sw *autoOptimizeSweeper) drainCandidates(ctx context.Context, cands []manifest.AutoOptimizeCandidate, kind transcode.JobKind, outputDir string, freeBytes, scratchFree int64, shared bool, counts *admin.AutoOptimizeSweepCounts) (aborted bool) {
-	floor := counts.MinFreeBytes
-	var projectedTotal int64
-	defer func() { counts.ProjectedBytes = projectedTotal }()
+// candidateList is one of the two lists a sweep looks at: how a page of it is
+// read, the tier its rows are rendered in, and what the sweep logs when a page
+// cannot be read.
+type candidateList struct {
+	kind   transcode.JobKind
+	read   func(ctx context.Context, after manifest.CandidatePosition, limit int, opts manifest.EligibilityOpts) ([]manifest.AutoOptimizeCandidate, error)
+	failed string
+}
 
-	// One probe result for the whole sweep — see soxSnapshot.
-	soxInfo := sw.soxSnapshot()
-
-	for _, c := range cands {
+// drainList looks at one list a page at a time and hands the queue a job for
+// each row that wants one, until the list ends or drainPage ends it.
+//
+// It reads on past the first page for the sake of the rows it queues nothing
+// for. Until backlog B1861 a sweep read only as many rows as its cap. No sweep
+// changes a row it passes over, so once the newest rows were all of that kind,
+// every sweep read those same rows and no older one ever got its copy.
+//
+// It returns false when the sweep has no result to report: the context was
+// cancelled, or not even the first page could be read. A later page that cannot
+// be read ends the list alone, and what the sweep did until then is reported.
+func (sw *autoOptimizeSweeper) drainList(ctx context.Context, run *autoOptimizeSweep, list candidateList) bool {
+	var after manifest.CandidatePosition // the top of the list
+	for run.left > 0 {
+		limit := max(autoOptimizePageRows, run.left)
+		page, err := list.read(ctx, after, limit, run.opts)
+		// The context before the error: a cancelled context here is a normal
+		// shutdown, not a fault, the suppression the analysis + fingerprint
+		// sweepers apply.
 		if ctx.Err() != nil {
-			return true
+			return false
 		}
-		spec, projected, verdict := sw.planCandidate(c, kind, outputDir, soxInfo)
-		switch verdict {
-		case planIneligible:
-			counts.Ineligible++
-			continue
-		case planUnresolvable:
-			counts.Unresolvable++
-			continue
-		case planChangedSinceScan:
-			counts.ChangedSinceScan++
+		if err != nil {
+			logger.Warn(list.failed, "err", err)
+			return after != (manifest.CandidatePosition{})
+		}
+		if !sw.drainPage(ctx, run, list.kind, page) || len(page) < limit {
+			break
+		}
+		after = page[len(page)-1].Position()
+	}
+	return ctx.Err() == nil
+}
+
+// drainPage plans each row of a page and submits it, and returns whether the
+// list goes on after the page. It does not once the cap is spent, the next job
+// would cross the disk floor, the queue is full or the context is cancelled.
+//
+// The cap counts the jobs handed to the queue, whatever the queue answers. A
+// sweep that runs while the last one's jobs still wait then queues no more
+// beside them, and a queue that fails every job is told of in as many warnings
+// as the cap, not in one for each row of the library.
+func (sw *autoOptimizeSweeper) drainPage(ctx context.Context, run *autoOptimizeSweep, kind transcode.JobKind, page []manifest.AutoOptimizeCandidate) bool {
+	for _, c := range page {
+		if ctx.Err() != nil {
+			return false
+		}
+		spec, projected, verdict := sw.planCandidate(c, kind, run)
+		if verdict != planEnqueue {
+			run.passOver(verdict)
 			continue
 		}
-		temp := spec.TempVolumeBytes()
-		if shared && temp > 0 {
-			// One volume. The peak is the survey's scratches per lane, or
-			// this rendition (plus the ones already admitted) beside one
-			// scratch per lane. Checking the two apart admits a job whose
-			// Stage C does not fit. Scratch is still freed per job, so
-			// earlier renditions stay in projectedTotal and this job's
-			// scratch is not added on top of theirs.
-			peak := transcode.SharedVolumeHold(projected, spec.RenderScratchBytes(), spec.GuardTempBytes(), sw.laneCount())
-			free := freeBytes
-			if scratchFree < free {
-				free = scratchFree
-			}
-			if free-(projectedTotal+peak) < floor {
-				counts.DiskFloorReached = true
-				return false
-			}
-		} else if freeBytes-(projectedTotal+projected) < floor {
-			// Running budget, not a point check: the on-demand path's
-			// per-batch diskPreflight can't bound a loop that runs forever.
+		if !sw.fitsAboveFloor(run, spec, projected) {
 			// Stop rather than skip-and-continue — candidates are ordered
 			// newest-indexed-first, so everything after this point is lower
 			// priority anyway, and continuing would let a run of small files
 			// sneak past a floor a big one just hit.
-			counts.DiskFloorReached = true
-			return false
-		} else if scratch := transcode.BytesForLanes(temp, sw.laneCount()); scratch > 0 && scratchFree-scratch < floor {
-			// The temp volume, a different one from the renditions. A DSD
-			// render holds two Stage A scratches while it surveys; a PCM
-			// job holds one gain-guard file. A point check, not a running
-			// sum — scratch is freed per job — sized for every lane,
-			// because that peak is held at once.
-			counts.DiskFloorReached = true
+			run.counts.DiskFloorReached = true
 			return false
 		}
-		if sw.submit(spec, c.StaleVariantID != "", counts) {
-			projectedTotal += projected
+		if sw.submit(spec, c.StaleVariantID != "", run.counts) {
+			run.counts.ProjectedBytes += projected
 		}
-		if counts.QueueSaturated {
+		run.left--
+		if run.left == 0 || run.counts.QueueSaturated {
 			return false
 		}
 	}
-	return false
+	return true
+}
+
+// fitsAboveFloor reports whether the disk keeps its free-space floor with one
+// more job, whose rendition is projected at that many bytes, beside the ones
+// the sweep has queued already.
+//
+// Running budget, not a point check: the on-demand path's per-batch
+// diskPreflight can't bound a loop that runs forever.
+func (sw *autoOptimizeSweeper) fitsAboveFloor(run *autoOptimizeSweep, spec transcode.JobSpec, projected int64) bool {
+	floor, queued := run.counts.MinFreeBytes, run.counts.ProjectedBytes
+	temp := spec.TempVolumeBytes()
+	if run.shared && temp > 0 {
+		// One volume. The peak is the survey's scratches per lane, or
+		// this rendition (plus the ones already admitted) beside one
+		// scratch per lane. Checking the two apart admits a job whose
+		// Stage C does not fit. Scratch is still freed per job, so
+		// earlier renditions stay in the running sum and this job's
+		// scratch is not added on top of theirs.
+		peak := transcode.SharedVolumeHold(projected, spec.RenderScratchBytes(), spec.GuardTempBytes(), sw.laneCount())
+		return min(run.outputFree, run.scratchFree)-(queued+peak) >= floor
+	}
+	if run.outputFree-(queued+projected) < floor {
+		return false
+	}
+	// The temp volume, a different one from the renditions. A DSD
+	// render holds two Stage A scratches while it surveys; a PCM
+	// job holds one gain-guard file. A point check, not a running
+	// sum — scratch is freed per job — sized for every lane,
+	// because that peak is held at once.
+	scratch := transcode.BytesForLanes(temp, sw.laneCount())
+	return scratch <= 0 || run.scratchFree-scratch >= floor
 }
 
 // drainSupersededPCMRenditions moves the FAITHFUL renditions to the current
@@ -458,36 +565,33 @@ func (sw *autoOptimizeSweeper) drainCandidates(ctx context.Context, cands []mani
 // A sweep that already stopped — disk floor, full queue, cap spent — adds
 // nothing. The superseded row stays: a phone that downloaded it finds its
 // id and gain in the manifest, which lists the new one first.
-func (sw *autoOptimizeSweeper) drainSupersededPCMRenditions(ctx context.Context, outputDir string, freeBytes, scratchFree int64, shared bool, counts *admin.AutoOptimizeSweepCounts) (aborted bool) {
-	budget := sw.maxPerSweep() - counts.Enqueued
-	if !sw.caps().Active() || counts.DiskFloorReached || counts.QueueSaturated || budget <= 0 {
+//
+// It returns false only when the context was cancelled. A list that cannot be
+// read ends this pass alone, and the sweep still has the compact one to report.
+func (sw *autoOptimizeSweeper) drainSupersededPCMRenditions(ctx context.Context, run *autoOptimizeSweep) bool {
+	if !sw.caps().Active() || run.counts.DiskFloorReached || run.counts.QueueSaturated {
+		return true
+	}
+	before := run.counts.Enqueued
+	sw.drainList(ctx, run, candidateList{
+		kind:   transcode.JobKindPCMRender,
+		read:   sw.store.ListSupersededPCMRenditions,
+		failed: "auto-optimize sweep: list superseded faithful renditions",
+	})
+	if ctx.Err() != nil {
 		return false
 	}
-	cands, err := sw.store.ListSupersededPCMRenditions(ctx, budget, sw.eligibilityOpts())
-	if err != nil {
-		if ctx.Err() == nil {
-			logger.Warn("auto-optimize sweep: list superseded faithful renditions", "err", err)
-		}
-		return false
-	}
-	before := counts.Enqueued
-	// The compact pass already spent part of the sidecar budget; charge it
-	// here too, so the two passes together stay above the floor, and add it
-	// back afterwards — drainCandidates reports only its own projection.
-	compactProjected := counts.ProjectedBytes
-	aborted = sw.drainCandidates(ctx, cands, transcode.JobKindPCMRender, outputDir, freeBytes-compactProjected, scratchFree, shared, counts)
-	counts.ProjectedBytes += compactProjected
-	if n := counts.Enqueued - before; n > 0 && !aborted {
+	if n := run.counts.Enqueued - before; n > 0 {
 		logger.Info("auto-optimize sweep: faithful renditions moved to the current DSD schema",
 			"enqueued", n, "schema", transcode.DSDRenditionSchemaVersion)
 	}
-	return aborted
+	return true
 }
 
 // planPCMRender is planCandidate for the faithful tier: the DSD gate,
 // the family's 4× base rate at 24 bits, on the background lane, with the
 // render facts from the track row exactly as the compact tier takes them.
-func (sw *autoOptimizeSweeper) planPCMRender(c manifest.AutoOptimizeCandidate, outputDir string) (transcode.JobSpec, int64, planVerdict) {
+func (sw *autoOptimizeSweeper) planPCMRender(c manifest.AutoOptimizeCandidate, run *autoOptimizeSweep) (transcode.JobSpec, int64, planVerdict) {
 	if !transcode.PCMRenderEligible(c.Path, c.Codec, c.IsDSD, c.SampleRate, c.Compression, sw.caps()) {
 		return transcode.JobSpec{}, 0, planIneligible
 	}
@@ -518,7 +622,7 @@ func (sw *autoOptimizeSweeper) planPCMRender(c manifest.AutoOptimizeCandidate, o
 		TargetSampleRate:  targetRate,
 		TargetBits:        pcmRenderTargetBits,
 		Quality:           transcode.QualityVeryHigh,
-		OutputDir:         outputDir,
+		OutputDir:         run.outputDir,
 		TempDir:           sw.renderTempDir(),
 		Kind:              transcode.JobKindPCMRender,
 		Background:        true,

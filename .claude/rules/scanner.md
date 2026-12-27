@@ -145,7 +145,7 @@ lost my library."
   readers' truth; the columns are query accelerators. `marshalForStorage` zeroes
   the spliced fields (`Enriched`, `BPMEstimated`, `Variants`) on the way in.
 - **Bump `manifest.ExtractorVersion` on EVERY extraction-logic change** (const, must stay ≥ 1 — at 0 the `stored >= current` gate never re-extracts) → History-rules-scanner.md
-- **A string stored in `tags_json` is valid UTF-8, decoded where the format says what the bytes are** (2026-10-14, backlog B181) → History-rules-scanner.md
+- **A string stored in `tags_json` is valid UTF-8, decoded where the format says what the bytes are** (2026-10-14, backlog B181). **A path among them is a copy: never write a row back, or open its file, by the path the list, the streams or the pages give** (B1804) → History-rules-scanner.md
 - **`plausibleDuration` has BOTH ends, and "empty" has three spellings** (ExtractorVersion 13, #966) → History-rules-scanner.md
 - **A fix placed IN FRONT of a check can destroy that check's input, and the AIFF sentinel is the case** (ExtractorVersion 14, #967) → History-rules-scanner.md
 - **A range gate does not protect a value computed in a type that can wrap INTO the range.** → History-rules-scanner.md
@@ -211,6 +211,7 @@ lost my library."
   Linux watch-limit handling is two-layer (runtime fallback to periodic-only, plus
   a `bridge doctor` pre-flight at 80% of the budget).
 - **…and on macOS every watch is an open file, so the watcher keeps to a budget and releases what fsnotify keeps** (2026-10-02, backlog B212) **Never Add a folder from its Create handler on kqueue** → History-rules-scanner.md
+- **…and on Linux a Rename releases every watch at and under the name it carries, before the Create of the new name is handled** (2026-12-27, backlog B1806) **Don't make the release on the watcher's loop, take an event before it has ended, release the named folder alone, compare names without the separator, or ask first whether that folder is still watched.** → History-rules-scanner.md
 - **A folder on the watch list is watched before the event that flushed it is handled** (2026-10-13, backlog B337) → History-rules-scanner.md
 - **A quiet kqueue flush writes a file outside the library, and that file's event is what watches the waiting folder** (2026-10-13, backlog B361) → History-rules-scanner.md
 - **Carry the `acoseac/fsnotify` replace for the kqueue remove/Close order race until upstream ships a fix for fsnotify/fsnotify#795** (2026-10-20, backlog B401) **Don't drop the replace or bump fsnotify past it until a release carries that fix, and then remove the replace in the same change.** → History-rules-scanner.md

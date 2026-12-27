@@ -30,7 +30,7 @@ func TestAutoOptimizeCandidatesMoveDSDToTheCurrentSchema(t *testing.T) {
 		seedOptimizeVariant(t, s, path, id, m, sz)
 	}
 	opts := EligibilityOpts{DSDRender: true}
-	cands, err := s.ListAutoOptimizeCandidates(ctx, 100, opts)
+	cands, err := s.ListAutoOptimizeCandidates(ctx, CandidatePosition{}, 100, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,20 +80,20 @@ func TestListSupersededPCMRenditions(t *testing.T) {
 		sort.Strings(out)
 		return out
 	}
-	got, err := s.ListSupersededPCMRenditions(ctx, 100, EligibilityOpts{DSDRender: true})
+	got, err := s.ListSupersededPCMRenditions(ctx, CandidatePosition{}, 100, EligibilityOpts{DSDRender: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if p := paths(got); strings.Join(p, ",") != "D/drift.dsf,D/v1.dsf" {
 		t.Errorf("superseded %v, want the v1-only track and the one whose current rendition is stale", p)
 	}
-	if off, _ := s.ListSupersededPCMRenditions(ctx, 100, EligibilityOpts{}); len(off) != 0 {
+	if off, _ := s.ListSupersededPCMRenditions(ctx, CandidatePosition{}, 100, EligibilityOpts{}); len(off) != 0 {
 		t.Errorf("with DSD renditions off nothing is re-rendered, got %v", paths(off))
 	}
-	if one, _ := s.ListSupersededPCMRenditions(ctx, 1, EligibilityOpts{DSDRender: true}); len(one) != 1 {
+	if one, _ := s.ListSupersededPCMRenditions(ctx, CandidatePosition{}, 1, EligibilityOpts{DSDRender: true}); len(one) != 1 {
 		t.Errorf("limit 1 returned %d rows", len(one))
 	}
-	if zero, err := s.ListSupersededPCMRenditions(ctx, 0, EligibilityOpts{DSDRender: true}); zero != nil || err != nil {
+	if zero, err := s.ListSupersededPCMRenditions(ctx, CandidatePosition{}, 0, EligibilityOpts{DSDRender: true}); zero != nil || err != nil {
 		t.Errorf("limit 0 must return nothing, got %v / %v", zero, err)
 	}
 }

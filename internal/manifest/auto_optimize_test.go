@@ -59,7 +59,7 @@ func seedOptimizeVariant(t *testing.T, s *Store, path, variantID string, srcMTim
 
 func candidatePaths(t *testing.T, s *Store, limit int) []string {
 	t.Helper()
-	cands, err := s.ListAutoOptimizeCandidates(context.Background(), limit, EligibilityOpts{})
+	cands, err := s.ListAutoOptimizeCandidates(context.Background(), CandidatePosition{}, limit, EligibilityOpts{})
 	if err != nil {
 		t.Fatalf("ListAutoOptimizeCandidates: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestListAutoOptimizeCandidatesSelectionContract(t *testing.T) {
 	sm, ss := trackRowMTimeAndSize(t, s, staleVariant)
 	seedOptimizeVariant(t, s, staleVariant, "optimized-v2-48000-16", sm-1, ss-42)
 
-	cands, err := s.ListAutoOptimizeCandidates(ctx, 100, EligibilityOpts{})
+	cands, err := s.ListAutoOptimizeCandidates(ctx, CandidatePosition{}, 100, EligibilityOpts{})
 	if err != nil {
 		t.Fatalf("ListAutoOptimizeCandidates: %v", err)
 	}
@@ -341,7 +341,7 @@ func TestListAutoOptimizeCandidatesReadsAPCMRowsDuration(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.ListAutoOptimizeCandidates(context.Background(), 10, EligibilityOpts{})
+	got, err := s.ListAutoOptimizeCandidates(context.Background(), CandidatePosition{}, 10, EligibilityOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -97,7 +97,7 @@ type FFmpegInfo struct {
 // SHOULD answer true has Path set, because ProbeFFmpeg assigns it before
 // probing and the missing-binaries early return does not. No production
 // caller passed a zero value, so this changes no answer today; it removes a
-// trap for the next one, starting with CanDecodeVia below.
+// trap for the next one, starting with DecodeCheck.
 func (i FFmpegInfo) Available() bool {
 	return i.Path != "" && len(i.MissingBinaries) == 0
 }
@@ -230,10 +230,12 @@ var ffmpegSnap struct {
 // FFmpegSnapshot returns the cached ProbeFFmpeg result, re-probing when the
 // cache is older than ffmpegSnapshotTTL or the resolved ffmpeg path changed
 // (so a toolchain installed after the last probe, or a test seam flip, is
-// seen). Binary presence is re-checked LIVE on every call — it costs two
-// LookPaths — so "ffmpeg vanished from PATH" is never masked by a cached
-// capability. A probe that fails is cached too (as DecodersKnown=false), the
-// same 30 s of quiet the sox cache gives a broken install.
+// seen). Binary presence is re-checked LIVE on every call — it costs three
+// LookPaths, two where a binary is missing — so "ffmpeg vanished from PATH"
+// is never masked by a cached capability. A walk that judges many sources
+// takes one snapshot and keeps it (DecodeCheck). A probe that fails is cached
+// too (as DecodersKnown=false), the same 30 s of quiet the sox cache gives a
+// broken install.
 //
 // Serialised under one mutex on purpose: concurrent first callers (a batch
 // walk fanning out) share one spawn instead of each paying it.

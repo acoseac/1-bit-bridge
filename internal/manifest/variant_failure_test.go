@@ -249,7 +249,7 @@ func TestMigration48ExpiresEverySuppressionOnceAndKeepsTheCount(t *testing.T) {
 	}
 	candidates := func() int {
 		t.Helper()
-		c, err := s.ListAutoOptimizeCandidates(ctx, 100, EligibilityOpts{})
+		c, err := s.ListAutoOptimizeCandidates(ctx, CandidatePosition{}, 100, EligibilityOpts{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -295,7 +295,7 @@ func TestListAutoOptimizeCandidatesSkipsSuppressed(t *testing.T) {
 	seedFailTrack(t, s, "A/good.flac", 1000, 1700000000)
 	seedFailTrack(t, s, "A/doomed.flac", 1000, 1700000000)
 
-	before, err := s.ListAutoOptimizeCandidates(context.Background(), 100, EligibilityOpts{})
+	before, err := s.ListAutoOptimizeCandidates(context.Background(), CandidatePosition{}, 100, EligibilityOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +308,7 @@ func TestListAutoOptimizeCandidatesSkipsSuppressed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	after, err := s.ListAutoOptimizeCandidates(context.Background(), 100, EligibilityOpts{})
+	after, err := s.ListAutoOptimizeCandidates(context.Background(), CandidatePosition{}, 100, EligibilityOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}

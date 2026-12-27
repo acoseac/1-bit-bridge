@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,8 +51,9 @@ type pendingScan struct {
 //
 // Concurrency: Run() owns one goroutine for the fsnotify event
 // loop and spawns one fire-and-forget goroutine per debounced
-// dispatch. The debounce map is mutex-protected; scan invocations
-// serialise via Scanner's own s.mu.
+// dispatch. On Linux a Rename's release has a goroutine too, which
+// the loop waits for (releaseRenamed). The debounce map is
+// mutex-protected; scan invocations serialise via Scanner's own s.mu.
 type Watcher struct {
 	scanner  *Scanner
 	debounce time.Duration
@@ -1100,7 +1102,8 @@ func (wt *Watcher) addWatch(path string) (watchAddResult, error) {
 // drops into freshly-mkdir'd folders inside already-watched
 // libraries get seen. On kqueue the event is accounted for first
 // (accountEvent), and the new folder waits for its watch
-// (flushPendingAdds).
+// (flushPendingAdds). On Linux a Rename first releases the watches
+// at and under the name it carries (releaseRenamed).
 func (wt *Watcher) handleEvent(ctx context.Context, ev fsnotify.Event) {
 	if wt.fds != nil {
 		wt.accountEvent(ev)
@@ -1149,6 +1152,9 @@ func (wt *Watcher) handleEvent(ctx context.Context, ev fsnotify.Event) {
 			return
 		}
 	}
+	if runtime.GOOS == "linux" && ev.Op&fsnotify.Rename != 0 {
+		wt.releaseRenamed(ev.Name)
+	}
 	if ev.Op&fsnotify.Create != 0 {
 		if info, err := dirStat(ev.Name); err == nil && info.IsDir() {
 			// New subtree under a watched root — start watching it.
@@ -1174,6 +1180,67 @@ func (wt *Watcher) handleEvent(ctx context.Context, ev fsnotify.Event) {
 	wt.scheduleScan(ctx, dir)
 	if hook := wt.afterEventForTests; hook != nil {
 		hook(ev)
+	}
+}
+
+// releaseRenamed releases, on Linux, every watch at or under name, the path a
+// Rename carries (backlog B1806). inotify's watches follow the folders a rename
+// moves, while fsnotify goes on naming their events after the path each watch
+// was added on, and answers an Add of a folder's new path with the watch it
+// has, old path included (register, backend_inotify.go). On macOS the account
+// releases them (accountEvent), and Windows refuses such a rename while the
+// folders are watched. name is cleaned, as the paths fsnotify keeps are: it
+// joins one of them and what changed there with a separator, so a root of /
+// sends //Artist.
+//
+// Why the order is safe, for a move between watched folders: the kernel notes
+// that the folder left the one, that it came to the other, and then that it
+// moved itself (IN_MOVED_FROM, IN_MOVED_TO, IN_MOVE_SELF). That order is the
+// kernel's; fsnotify's source cannot show it. fsnotify sends the first as this
+// Rename and the second as the Create. Its events channel has no buffer
+// (fsnotify.NewWatcher), so before the loop is done here its reader can neither
+// send the Create nor reach the IN_MOVE_SELF behind it, whose handling removes
+// the folder's watch; and it drops an event the kernel had queued for a watch
+// that is gone (byWd answers nil). Where no Create follows, the folder having
+// left the library, the reader may reach IN_MOVE_SELF during the release: the
+// two take turns at fsnotify's lock, and the second finds the watch gone, so an
+// error of Remove says nothing here (as in releaseTree).
+//
+// The release has a goroutine of its own, which ends with it, because the loop
+// is the only receiver of fsnotify's errors. The reader holds fsnotify's lock
+// while it handles IN_MOVE_SELF, and where the kernel has dropped that watch
+// already (a folder moved out, then deleted) it sends the error of its own
+// removal with the lock still held: a loop that waited for the lock itself, in
+// WatchList or Remove, would never receive it. So the loop receives errors until
+// the release is done, and no event, since the Create has to wait.
+//
+// Whether name itself is watched is not asked first, though that would spare the
+// pass for a file renamed: for a folder moved out the reader may have removed
+// that one watch already, while the watches below it stay. A pass over 20,000
+// watches took 0.8 ms.
+func (wt *Watcher) releaseRenamed(name string) {
+	name = filepath.Clean(name)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, p := range wt.w.WatchList() {
+			if pathAtOrUnder(p, name) {
+				_ = wt.w.Remove(p)
+			}
+		}
+	}()
+	errs := wt.w.Errors
+	for {
+		select {
+		case <-done:
+			return
+		case err, ok := <-errs:
+			if !ok {
+				errs = nil // fsnotify has closed: the release alone is waited for
+				continue
+			}
+			watcherLogger.Warn("fsnotify error", "err", err)
+		}
 	}
 }
 

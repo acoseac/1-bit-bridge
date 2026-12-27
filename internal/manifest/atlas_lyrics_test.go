@@ -65,7 +65,8 @@ func TestAScanDoesNotReapANetworkLyricsRow(t *testing.T) {
 	s := openTestStore(t)
 	seedAtlasTrack(t, s, "a/x.flac", "album-1", "", "Song", 1, 1, 100)
 
-	ok, err := s.UpsertAtlasLyrics(ctx, "a/x.flac", atlasDoc("[00:01.00] la", true), lyrics.SourceAtlasLRC)
+	ok, err := s.UpsertAtlasLyrics(ctx, "a/x.flac", "album-1", "", "rec-1",
+		atlasDoc("[00:01.00] la", true), lyrics.SourceAtlasLRC)
 	if err != nil || !ok {
 		t.Fatalf("seed the network row: ok=%v err=%v", ok, err)
 	}
@@ -115,7 +116,7 @@ func TestALocalDocumentTakesTheRowOnlyWhenItOutranksTheNetworkOne(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			s := openTestStore(t)
 			seedAtlasTrack(t, s, "a/x.flac", "album-1", "", "Song", 1, 1, 100)
-			if _, err := s.UpsertAtlasLyrics(ctx, "a/x.flac",
+			if _, err := s.UpsertAtlasLyrics(ctx, "a/x.flac", "album-1", "", "rec-1",
 				atlasDoc("[00:01.00] net", tc.network == lyrics.SourceAtlasLRC), tc.network); err != nil {
 				t.Fatal(err)
 			}
@@ -153,8 +154,11 @@ func TestUpsertAtlasLyricsRefusesToDemote(t *testing.T) {
 		SidecarName: "x.lrc",
 		Tag:         lyrics.Tag(lyrics.Doc{Format: "lrc", Synced: true, Body: "[00:02.00] mine"}),
 	}
+	// The album id is the one the sweep asks with below, so the sidecar's rank
+	// is what refuses the write and not the check of the track's ids.
 	if err := s.UpsertTrack(ctx, &Track{
-		Path: "a/x.flac", Size: 1, ModTime: time.Unix(0, 0).UTC(), lyrics: doc,
+		Path: "a/x.flac", Size: 1, ModTime: time.Unix(0, 0).UTC(),
+		MusicBrainzAlbumID: "album-1", lyrics: doc,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +167,7 @@ func TestUpsertAtlasLyricsRefusesToDemote(t *testing.T) {
 		t.Fatal("seed the sidecar row")
 	}
 
-	took, err := s.UpsertAtlasLyrics(ctx, "a/x.flac",
+	took, err := s.UpsertAtlasLyrics(ctx, "a/x.flac", "album-1", "", "rec-1",
 		atlasDoc("[00:01.00] theirs", true), lyrics.SourceAtlasLRC)
 	if err != nil {
 		t.Fatal(err)
@@ -186,7 +190,8 @@ func TestANetworkRowCarriesNoLocalProvenance(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)
 	seedAtlasTrack(t, s, "a/x.flac", "album-1", "", "Song", 1, 1, 100)
-	if _, err := s.UpsertAtlasLyrics(ctx, "a/x.flac", atlasDoc("words", false), lyrics.SourceAtlas); err != nil {
+	if _, err := s.UpsertAtlasLyrics(ctx, "a/x.flac", "album-1", "", "rec-1",
+		atlasDoc("words", false), lyrics.SourceAtlas); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := s.GetLyrics(ctx, "a/x.flac")
@@ -205,7 +210,8 @@ func TestUpsertAtlasLyricsAdvancesTheDeltaCursor(t *testing.T) {
 	seedAtlasTrack(t, s, "a/y.flac", "album-1", "", "Other", 1, 2, 100)
 
 	before := indexedAtOf(t, s, "a/x.flac")
-	if _, err := s.UpsertAtlasLyrics(ctx, "a/x.flac", atlasDoc("words", false), lyrics.SourceAtlas); err != nil {
+	if _, err := s.UpsertAtlasLyrics(ctx, "a/x.flac", "album-1", "", "rec-1",
+		atlasDoc("words", false), lyrics.SourceAtlas); err != nil {
 		t.Fatal(err)
 	}
 	after := indexedAtOf(t, s, "a/x.flac")
@@ -232,10 +238,11 @@ func TestAtlasLyricsCandidatesGateOnTheRowNotTheVerdict(t *testing.T) {
 
 	// A successful fetch: the row exists, so it stops being a candidate even
 	// though its attempt has no future due time.
-	if _, err := s.UpsertAtlasLyrics(ctx, "a/x.flac", atlasDoc("words", false), lyrics.SourceAtlas); err != nil {
+	if _, err := s.UpsertAtlasLyrics(ctx, "a/x.flac", "album-1", "", "rec-1",
+		atlasDoc("words", false), lyrics.SourceAtlas); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.MarkAtlasLyricsAttempt(ctx, "a/x.flac", "album-1", "", "rec-1",
+	if _, err := s.MarkAtlasLyricsAttempt(ctx, "a/x.flac", "album-1", "", "rec-1",
 		AtlasLyricsAvailable, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +293,7 @@ func TestInstrumentalIsTerminalWithoutARow(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)
 	seedAtlasTrack(t, s, "a/x.flac", "album-1", "", "Song", 1, 1, 100)
-	if err := s.MarkAtlasLyricsAttempt(ctx, "a/x.flac", "album-1", "", "rec-1",
+	if _, err := s.MarkAtlasLyricsAttempt(ctx, "a/x.flac", "album-1", "", "rec-1",
 		AtlasLyricsInstrumental, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +319,7 @@ func TestARetagInvalidatesTheStoredVerdict(t *testing.T) {
 			seedAtlasTrack(t, s, "a/x.flac", "wrong-album", "", "Song", 1, 1, 100)
 			// Parked far in the future, so only the MBID change can revive it.
 			future := time.Now().Add(400 * 24 * time.Hour).UnixNano()
-			if err := s.MarkAtlasLyricsAttempt(ctx, "a/x.flac", "wrong-album", "", "rec-1",
+			if _, err := s.MarkAtlasLyricsAttempt(ctx, "a/x.flac", "wrong-album", "", "rec-1",
 				tc.status, future); err != nil {
 				t.Fatal(err)
 			}
@@ -379,7 +386,7 @@ func TestAtlasLyricsAttemptsResetOnANewIdentity(t *testing.T) {
 	s := openTestStore(t)
 	seedAtlasTrack(t, s, "a/x.flac", "album-1", "", "Song", 1, 1, 100)
 	for i := 0; i < 3; i++ {
-		if err := s.MarkAtlasLyricsAttempt(ctx, "a/x.flac", "album-1", "", "",
+		if _, err := s.MarkAtlasLyricsAttempt(ctx, "a/x.flac", "album-1", "", "",
 			AtlasLyricsPending, 0); err != nil {
 			t.Fatal(err)
 		}
@@ -387,7 +394,10 @@ func TestAtlasLyricsAttemptsResetOnANewIdentity(t *testing.T) {
 	if n := attemptCount(t, s, "a/x.flac"); n != 3 {
 		t.Errorf("attempts = %d, want 3", n)
 	}
-	if err := s.MarkAtlasLyricsAttempt(ctx, "a/x.flac", "album-2", "", "",
+	// The track itself moves too: a verdict about ids it does not carry now is
+	// not written at all.
+	seedAtlasTrack(t, s, "a/x.flac", "album-2", "", "Song", 1, 1, 100)
+	if _, err := s.MarkAtlasLyricsAttempt(ctx, "a/x.flac", "album-2", "", "",
 		AtlasLyricsPending, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -458,14 +468,23 @@ func TestUpsertAtlasLyricsRefusesNonNetworkSourcesAndEmptyBodies(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)
 	seedAtlasTrack(t, s, "a/x.flac", "album-1", "", "Song", 1, 1, 100)
-	if _, err := s.UpsertAtlasLyrics(ctx, "a/x.flac", atlasDoc("w", false), lyrics.SourceTextPlain); err == nil {
+	if _, err := s.UpsertAtlasLyrics(ctx, "a/x.flac", "album-1", "", "rec-1",
+		atlasDoc("w", false), lyrics.SourceTextPlain); err == nil {
 		t.Error("a local source was accepted as a network write")
 	}
-	if _, err := s.UpsertAtlasLyrics(ctx, "a/x.flac", atlasDoc("", false), lyrics.SourceAtlas); err == nil {
+	if _, err := s.UpsertAtlasLyrics(ctx, "a/x.flac", "album-1", "", "rec-1",
+		atlasDoc("", false), lyrics.SourceAtlas); err == nil {
 		t.Error("an empty body was accepted")
 	}
-	if _, err := s.UpsertAtlasLyrics(ctx, "", atlasDoc("w", false), lyrics.SourceAtlas); err == nil {
+	if _, err := s.UpsertAtlasLyrics(ctx, "", "album-1", "", "rec-1",
+		atlasDoc("w", false), lyrics.SourceAtlas); err == nil {
 		t.Error("an empty path was accepted")
+	}
+	// A document whose attempt names no recording would be offered again at
+	// every sweep, and replaced by itself.
+	if _, err := s.UpsertAtlasLyrics(ctx, "a/x.flac", "album-1", "", "",
+		atlasDoc("w", false), lyrics.SourceAtlas); err == nil {
+		t.Error("a document of no recording was accepted")
 	}
 }
 
@@ -484,10 +503,12 @@ func TestAtlasLyricsStats(t *testing.T) {
 	// excluded.
 	seedAtlasTrack(t, s, "a/5.flac", "album-1", "", "Five", 1, 5, 100)
 
-	if _, err := s.UpsertAtlasLyrics(ctx, "a/1.flac", atlasDoc("[00:01.00] x", true), lyrics.SourceAtlasLRC); err != nil {
+	if _, err := s.UpsertAtlasLyrics(ctx, "a/1.flac", "album-1", "", "rec",
+		atlasDoc("[00:01.00] x", true), lyrics.SourceAtlasLRC); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.UpsertAtlasLyrics(ctx, "a/2.flac", atlasDoc("plain", false), lyrics.SourceAtlas); err != nil {
+	if _, err := s.UpsertAtlasLyrics(ctx, "a/2.flac", "album-1", "", "rec",
+		atlasDoc("plain", false), lyrics.SourceAtlas); err != nil {
 		t.Fatal(err)
 	}
 	for p, st := range map[string]string{
@@ -495,7 +516,7 @@ func TestAtlasLyricsStats(t *testing.T) {
 		"a/2.flac": AtlasLyricsAvailable,
 		"a/3.flac": AtlasLyricsInstrumental,
 	} {
-		if err := s.MarkAtlasLyricsAttempt(ctx, p, "album-1", "", "rec", st, 0); err != nil {
+		if _, err := s.MarkAtlasLyricsAttempt(ctx, p, "album-1", "", "rec", st, 0); err != nil {
 			t.Fatal(err)
 		}
 	}

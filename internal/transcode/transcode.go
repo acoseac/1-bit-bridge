@@ -1528,11 +1528,10 @@ func CreatedAtNow() int64 { return time.Now().UnixNano() }
 //
 // Only shapes the pipeline can actually be handed are listed: lossy
 // sources (manifest.IsLossyCodec) are excluded upstream. The DSD entries
-// are LOAD-BEARING even though DSD never routes to sox-direct: an
-// extension absent from this map fails OPEN below, and a fail-open
-// "sox can read .dsf" would let the DSD chain be granted on a host whose
-// ffmpeg lacks the decoders (decodeRouteFor checks DSD first, but the
-// direct CanDecode callers do not go through it).
+// stay although DSD never routes to sox-direct and decodeRouteFor settles
+// it before it asks CanDecode: an extension absent from this map fails OPEN
+// below, so without them CanDecode itself would say that sox reads .dsf, on
+// a host whose ffmpeg lacks the decoders too.
 var soxFormatsForExt = map[string][]string{
 	".flac": {"flac"},
 	".wav":  {"wav", "wavpcm"},
@@ -1547,49 +1546,56 @@ var soxFormatsForExt = map[string][]string{
 	".dff":  {"dff", "dsdiff"},
 }
 
-// CanDecodeVia reports whether the sox build described by `probe` can read
-// sourcePath, and is the single home for the FAIL-OPEN policy every consumer
-// of that verdict shares.
-//
-// Fails open on a nil closure AND on a probe error, on top of the two
-// fail-open cases CanDecode itself documents. The rule that matters: the probe
-// exists to make refusals HONEST — it must never become a new way for a
-// candidate walk to lose real work because sox couldn't be inspected.
-//
-// Exported and shared because this policy had been written out four times
-// (the per-track enqueuer, both batch walks, the auto-optimize sweeper) and
-// four copies of a safety default is four chances for one to drift.
+// CanDecodeVia is DecodeCheck for one path, from a probe: what a request for
+// one track asks, which has no walk to share a check with.
 func CanDecodeVia(probe func() (SoxInfo, error), sourcePath string) bool {
-	// Consults the ffmpeg fallback too, so the four gate call sites keep
-	// asking one question ("can this be decoded at all?") and gained ALAC
-	// coverage without four separate edits — the same reason this policy was
-	// centralised here in the first place. The cached capability snapshot
-	// (not the bare LookPath) is what lets a DSD source answer "no" on a
-	// host whose ffmpeg was built without the DSD decoders.
-	//
-	// Gated on the extension, exactly as Run is, and for the same documented
-	// reason. FFmpegSnapshot re-checks binary presence LIVE on every call —
-	// two exec.LookPath PATH walks — even with a warm cache, and this
-	// function is called PER TRACK by four walks. Measured on this package:
-	//
-	//	CanDecodeVia on a .flac    20,881 ns/op    51 allocs/op
-	//	needsDecodeRouting            23.71 ns/op     0 allocs/op
-	//
-	// ~880x, on the sources that make up nearly the whole library — about a
-	// second of pure PATH-walking and 2.5M allocations per 50k-track walk.
-	//
-	// Behaviour-preserving by construction, not by inspection: decodeRouteFor
-	// reads `ff` only in the classDSD arm and in `ff.Available() && class ==
-	// classMP4`, and decodeClassForExt maps exactly the MP4 and DSD
-	// extensions with classSoxOnly as its zero value — precisely the set
-	// needsDecodeRouting selects. The zero FFmpegInfo passed on the gated
-	// path is inert there, and Available() answering false on it (see
-	// ffmpeg_probe.go) is what keeps that true if the arms ever change.
-	var ff FFmpegInfo
-	if needsDecodeRouting(sourcePath) {
-		ff = FFmpegSnapshot()
+	return DecodeCheck(SnapshotOrOpen(probe))(sourcePath)
+}
+
+// DecodeCheck returns the question every gate asks of a source that is not DSD
+// before it offers or queues a job for it: can this host decode the file at
+// all, through sox or through ffmpeg (decodeRouteFor)? It is asked here and
+// nowhere else.
+// Five gates asked SoxInfo.CanDecode, which knows sox alone, and so refused
+// the hi-res ALAC that a request for the same file took (backlog B1860).
+//
+// It fails OPEN where CanDecode does, the zero SoxInfo of a missing or failed
+// probe included (SnapshotOrOpen): the probe exists to make refusals honest,
+// never to lose real work because sox could not be inspected.
+//
+// It refuses every .dsf and .dff, whatever sox and ffmpeg read. Each gate
+// settles a DSD source by the DSDRenderCaps before it asks this, so one that
+// comes here is a row the scanner did not record as DSD, for want of a DSD rate
+// in the file's header. A yes would hand it to the DSD decoder, with DSD copies
+// switched off too.
+//
+// One check belongs to one walk, one sweep or one request, on one goroutine.
+// It takes the ffmpeg snapshot at the first path whose decoder is in question
+// (needsDecodeRouting) and keeps it:
+//
+//   - So that one listing is judged by one answer. ffmpeg can come or go while
+//     a walk runs, and the snapshot reads its presence live.
+//   - Because a snapshot searches PATH three times, whatever is cached. Taken
+//     for every path it cost 20,881 ns and 51 allocations a FLAC, against 24 ns
+//     and none for the extension alone: about a second in a walk of 50,000
+//     tracks that held no such path.
+//
+// A path that is not in question gets the zero FFmpegInfo, which changes no
+// answer: decodeRouteFor reads it only for the extensions needsDecodeRouting
+// selects (TestCanDecodeViaGateChangesNoVerdict), and it grants nothing
+// (FFmpegInfo.Available).
+func DecodeCheck(info SoxInfo) func(path string) bool {
+	ffmpeg := sync.OnceValue(FFmpegSnapshot)
+	return func(path string) bool {
+		if decodeClassOf(path) == classDSD {
+			return false
+		}
+		var ff FFmpegInfo
+		if needsDecodeRouting(path) {
+			ff = ffmpeg()
+		}
+		return decodeRouteFor(info, ff, path) != routeNone
 	}
-	return decodeRouteFor(SnapshotOrOpen(probe), ff, sourcePath) != routeNone
 }
 
 // SnapshotOrOpen returns the probe's SoxInfo, or the ZERO value when the probe
@@ -1613,7 +1619,9 @@ func SnapshotOrOpen(probe func() (SoxInfo, error)) SoxInfo {
 	return info
 }
 
-// CanDecode reports whether this sox build can read the given source file.
+// CanDecode reports whether this sox build can read the given source file:
+// sox's half of the question. decodeRouteFor asks it; a gate asks DecodeCheck,
+// which counts ffmpeg too.
 //
 // It exists because the eligibility gate and the decoder disagreed. ALAC
 // clears every check upstream — manifest.IsLossyCodec doesn't list it (it

@@ -48,10 +48,9 @@ func (c eligibilityCase) trackPath(folder string) string {
 
 // eligibilityMatrix covers the allowlist, the codec-empty extension
 // fallback, the CarPlay-floor boundaries, DSD, lossy, and unknown
-// geometry. Rows must be REALISTIC (e.g. DSD carries DSD-scale rates)
-// — the SQL's belt-and-braces is_dsd arm intentionally also excludes
-// impossible low-rate DSD rows the Go Submit walk would let through
-// on rate alone.
+// geometry. The DSD rows carry DSD-scale rates but for one, dsd-low-rate,
+// whose rate and depth lie within the upscale target: the DSD flag alone
+// refuses it.
 var eligibilityMatrix = []eligibilityCase{
 	{name: "flac-cd-floor", codec: "FLAC", ext: ".flac", rate: 44100, bits: 16, isDSD: false},
 	{name: "flac-48-floor", codec: "FLAC", ext: ".flac", rate: 48000, bits: 16, isDSD: false},
@@ -78,6 +77,7 @@ var eligibilityMatrix = []eligibilityCase{
 	// (never), a forged isDSD on a lossy row (never — codec AND flag), and
 	// the codec-empty extension fallback.
 	{name: "dsf-dsd128", codec: "DSF", ext: ".dsf", rate: 5644800, bits: 1, isDSD: true},
+	{name: "dsd-low-rate", codec: "DSF", ext: ".dsf", rate: 88200, bits: 1, isDSD: true},
 	{name: "dff-dsd64-48k", codec: "DFF", ext: ".dff", rate: 3072000, bits: 1, isDSD: true},
 	{name: "dff-dst", codec: "DFF", ext: ".dff", rate: 2822400, bits: 1, isDSD: true, compression: "DST"},
 	{name: "dsd-odd-rate", codec: "DSF", ext: ".dsf", rate: 3000000, bits: 1, isDSD: true},
@@ -242,10 +242,8 @@ func TestEligibilitySQLAgreesWithPCMRenderEligible(t *testing.T) {
 // (manifest.IsLossyCodec — the re-statement calls the REAL shared
 // predicate, same as Submit does), not a WavPack or Monkey's Audio
 // file (formatgate.Gated, likewise), known geometry, never downsample
-// on either axis, skip exact-at-target. Submit has no DSD arm (real
-// DSD falls out via rate > target), so the re-statement doesn't
-// either; the matrix keeps DSD rows realistic so the SQL's defensive
-// is_dsd arm agrees.
+// on either axis, skip exact-at-target, and never a DSD row, whatever its
+// rate.
 func TestEligibilitySQLAgreesWithUpscaleSubmitGate(t *testing.T) {
 	const targetRate, targetBits = 192000, 24
 	submitGate := upscaleSubmitGate(targetRate, targetBits)
@@ -258,22 +256,29 @@ func TestEligibilitySQLAgreesWithUpscaleSubmitGate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EligibleCountsForFolders: %v", err)
 	}
-	gatedWithGeometry := 0
+	gatedWithGeometry, dsdWithinTarget := 0, 0
 	for i, c := range eligibilityMatrix {
-		want := submitGate(c.trackPath(paths[i]), c.codec, c.rate, c.bits)
+		want := submitGate(c.trackPath(paths[i]), c.codec, c.isDSD, c.rate, c.bits)
 		got := counts[paths[i]].Upscale == 1
 		if got != want {
 			t.Errorf("%s: SQL upscale-eligible=%v, Submit gate=%v — mirrors diverged",
 				c.name, got, want)
 		}
 		if formatgate.Gated(c.trackPath(paths[i])) && !c.isDSD && !manifest.IsLossyCodec(c.codec) &&
-			submitGate("x.flac", c.codec, c.rate, c.bits) {
+			submitGate("x.flac", c.codec, c.isDSD, c.rate, c.bits) {
 			gatedWithGeometry++
+		}
+		if c.isDSD && submitGate(c.trackPath(paths[i]), c.codec, false, c.rate, c.bits) {
+			dsdWithinTarget++
 		}
 	}
 	// Vacuity guard: the path term must decide some row on its own, a gated
 	// file whose codec and geometry the gate would take at another path.
 	if gatedWithGeometry == 0 {
 		t.Error("no gated row would be eligible but for its path; the matrix has stopped exercising the path term")
+	}
+	// And the DSD term: a DSD row the gate would take but for its flag.
+	if dsdWithinTarget == 0 {
+		t.Error("no DSD row would be eligible but for its flag; the matrix has stopped exercising the DSD term")
 	}
 }

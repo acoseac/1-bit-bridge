@@ -2274,7 +2274,10 @@ type AutoOptimizeConfig struct {
 	// safety net for candidates a nudge missed.
 	IntervalSec int `yaml:"intervalSec,omitempty"`
 
-	// MaxPerSweep caps how many jobs one sweep enqueues. Zero
+	// MaxPerSweep caps how many jobs one sweep hands to the queue, over
+	// both its lists and whatever the queue answers: queued, already in
+	// flight, or an error. It is no limit on the tracks a sweep looks at,
+	// so the ones it passes over never use it up (backlog B1861). Zero
 	// resolves to DefaultAutoOptimizeMaxPerSweep.
 	//
 	// **Not just a queue guard**: `UpsertVariant` strict-advances the
@@ -2303,7 +2306,7 @@ type AutoOptimizeConfig struct {
 // than the operator hoped", never "filled the disk" or "flooded every
 // paired device with a delta".
 const (
-	// DefaultAutoOptimizeMaxPerSweep bounds one sweep's enqueues.
+	// DefaultAutoOptimizeMaxPerSweep bounds the jobs of one sweep.
 	// 200 tracks at typical optimize throughput is on the order of a
 	// few minutes of pool time — enough to make visible progress
 	// between sweeps without monopolising the queue.
@@ -2314,7 +2317,7 @@ const (
 	DefaultAutoOptimizeMinFreeBytes int64 = 5 << 30
 )
 
-// EffectiveMaxPerSweep resolves the per-sweep enqueue cap, defaulting
+// EffectiveMaxPerSweep resolves the cap on one sweep's jobs, defaulting
 // at zero. A negative value is treated as the default rather than as
 // "unlimited" — the cap is a safety property, so the ambiguous input
 // resolves to the safe reading.
