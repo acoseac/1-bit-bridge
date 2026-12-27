@@ -5581,6 +5581,9 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// time-window halves are policy and default OFF. The config is read
 	// live on every pass, so a settings change lands on the next tick.
 	//
+	// The same pass erases what a playlist held, 30 days after its delete,
+	// always.
+	//
 	// bgWriters-joined: these are writers, and shutdown must not race
 	// Store.Close.
 	bgWriters.Add(1)

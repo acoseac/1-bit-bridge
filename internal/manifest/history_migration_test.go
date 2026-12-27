@@ -41,8 +41,8 @@ func TestHistoryV64(t *testing.T) {
 	requireV64 := func(t *testing.T, db *sql.DB, stage string) {
 		t.Helper()
 		var v int
-		if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil || v != 64 {
-			t.Fatalf("%s: user_version=%d (err %v), want schema 64", stage, v, err)
+		if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil || v != LadderTop() {
+			t.Fatalf("%s: user_version=%d (err %v), want schema %d", stage, v, err, LadderTop())
 		}
 		for _, obj := range []struct{ kind, name string }{
 			{"table", "playback_history_identified"},
@@ -328,8 +328,8 @@ func TestHistoryV64(t *testing.T) {
 		if tables, ok := RequiredSchema(64); !ok || len(tables["playback_history_identified"]) == 0 || len(tables["history_sync_state"]) == 0 {
 			t.Errorf("RequiredSchema(64) = %v, ok=%v", tables, ok)
 		}
-		if tables, ok := RequiredSchema(65); ok || tables != nil {
-			t.Errorf("RequiredSchema(65) = %v, ok=%v, want rejected", tables, ok)
+		if tables, ok := RequiredSchema(LadderTop() + 1); ok || tables != nil {
+			t.Errorf("RequiredSchema(%d) = %v, ok=%v, want rejected", LadderTop()+1, tables, ok)
 		}
 	})
 }

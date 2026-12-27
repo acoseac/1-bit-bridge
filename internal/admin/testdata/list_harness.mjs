@@ -608,7 +608,7 @@ function answer(e) {
     return { body: { albums: lib.albums.filter((a) => fold(a.title).includes(f)).slice(0, 12).map((a) => ({ id: a.id, name: a.title, detail: a.albumArtist })), artists: [], tracks: [] } };
   }
   if (p === "/api/player/favorites" && manyAlbums) return { body: { albums: lib.albums.slice(0, manyAlbums), tracks: [] } };
-  if (p === "/api/playlists/deleted") return { body: { deleted: [] } };
+  if (p === "/api/playlists/deleted") return { body: { deleted: deletedNow } };
   if (p === "/api/player/sources") return { body: { sources: [{ id: "nas", name: "NAS" }] } };
   if (p === "/api/settings") return { body: { allowDelete: false } };
   // The bridge's player where a case offers one (bridgeNow): its state now
@@ -624,6 +624,8 @@ const log = [];
 // and a POST's answer by its path, where a case sets one (posts).
 let bridgeNow = null;
 const posts = new Map();
+// The rows of Recently deleted, as the bridge lists them now.
+let deletedNow = [];
 // manyAlbums, where a case sets it, is how many of its own albums an artist's
 // detail answers (else three) and how many albums the favorites answer (else
 // a 404).
@@ -3340,6 +3342,83 @@ S["TestAClaimEndsWhereTheFocusLands/TheReaderMovedWhileASwitchRuns"] = async () 
   await settle();
   check("the switch lands, this browser the output with Play live: the focus stays on the heading", npBar().dataset.output === "browser" && !play.disabled && headingFocused(),
     [npBar().dataset.output, play.disabled, focusOf()]);
+};
+
+// ---- A deleted playlist erased since the page was drawn (B749) ----
+//
+// The page reads Recently deleted once a draw, so one left open offers a
+// Restore for a playlist the daily pass has erased since. The bridge answers
+// it 410 with a sentence, and the restore draws the page anew.
+
+const erasedSaid = "The playlist's content was erased 30 days after it was deleted, so it cannot be restored.";
+const erased = () => ({ status: 410, body: { error: "erased", message: erasedSaid } });
+const deletedRows = (...names) => names.map((name) => ({ id: name.toLowerCase(), name, trackCount: 3, deletedAt: "2026-11-20T08:00:00Z" }));
+// restoreOf is the Restore button of the deleted playlist named so.
+const restoreOf = (name) => doc.getElementById("player-view").querySelectorAll(".deleted-item")
+  .find((li) => li.querySelector(".deleted-item-name").textContent === name)?.querySelector("button");
+const liveSays = () => doc.getElementById("player-live").textContent;
+
+S.TestARestoreOfAnErasedPlaylistSaysWhy = async () => {
+  deletedNow = deletedRows("Dusk", "Dawn");
+  await rig("/playlists");
+  check("Recently deleted lists both, and says for how long", !!restoreOf("Dusk") && !!restoreOf("Dawn") && viewText().includes("30 days"), viewText());
+  // The daily pass erases Dusk behind the page.
+  deletedNow = deletedRows("Dawn");
+  posts.set("/api/playlists/dusk/restore", erased);
+  await navigate(restoreOf("Dusk"));
+  check("its Restore: the page drawn again lists Dawn alone, and names Dusk with the bridge's sentence",
+    !restoreOf("Dusk") && !!restoreOf("Dawn") && viewText().includes("Dusk") && viewText().includes(erasedSaid), viewText());
+  check("which the live region says last", liveSays().includes(erasedSaid), liveSays());
+  // Dawn is erased too, and the list drawn after its Restore fails to load.
+  deletedNow = [];
+  posts.set("/api/playlists/dawn/restore", erased);
+  fail("/api/playlists/deleted");
+  await navigate(restoreOf("Dawn"));
+  const unread = viewText();
+  await navigate(button("Try again"));
+  check("a list that does not load keeps the sentence beside its Try again, and after it",
+    unread.includes("Could not check for deleted playlists.") && unread.includes(erasedSaid) && viewText().includes(erasedSaid) && !button("Try again"), [unread, viewText()]);
+};
+
+S.TestARestoreAllSaysWhichPlaylistWasErased = async () => {
+  deletedNow = deletedRows("Dusk", "Dawn");
+  await rig("/playlists");
+  posts.set("/api/playlists/dusk/restore", erased);
+  posts.set("/api/playlists/dawn/restore", () => { deletedNow = []; return { body: { id: "dawn", restored: true } }; });
+  const redraw = async () => { win.dispatchEvent({ type: "player:rerender" }); await settle(); };
+  const release = hold("/api/playlists/deleted");
+  await navigate(button("Restore all 2"));
+  const said = liveSays();
+  // The page is drawn once more before the list its Restore asked for is read.
+  await redraw();
+  release();
+  check("Restore all over one erased and one still there: the page drawn again, with nothing left to list, says one of two came back and which did not, and why",
+    !restoreOf("Dawn") && ["Restored 1 of 2.", "Dusk", erasedSaid].every((s) => viewText().includes(s)) && !viewText().includes("Dawn"), viewText());
+  check("and so did the live region, last", ["Restored 1 of 2.", "Dusk", erasedSaid].every((s) => said.includes(s)), said);
+  deletedNow = deletedRows("Dawn");
+  await redraw();
+  check("the page's next draw says nothing of it", !!restoreOf("Dawn") && !viewText().includes(erasedSaid), viewText());
+  await navigate(restoreOf("Dawn"));
+  check("a Restore that brings its playlist back says so last", liveSays() === "Restored 1 playlist.", liveSays());
+};
+
+S.TestTwoRestoresAtOnceBothSayWhy = async () => {
+  deletedNow = deletedRows("Dusk", "Dawn", "Noon");
+  await rig("/playlists");
+  posts.set("/api/playlists/dusk/restore", erased);
+  posts.set("/api/playlists/dawn/restore", erased);
+  const pressed = [restoreOf("Dusk"), restoreOf("Dawn")];
+  deletedNow = deletedRows("Noon");
+  // Both are answered before the list that either asked for is read.
+  const release = hold("/api/playlists/deleted");
+  for (const b of pressed) b.fire("click", { detail: 1 });
+  await settle();
+  release();
+  await settle();
+  check("the page drawn after them names both", !!restoreOf("Noon") && ["Not restored: Dusk.", "Not restored: Dawn."].every((s) => viewText().includes(s)), viewText());
+  win.dispatchEvent({ type: "player:rerender" });
+  await settle();
+  check("and its next draw neither", !!restoreOf("Noon") && !viewText().includes("Not restored"), viewText());
 };
 
 const name = scenarioName;

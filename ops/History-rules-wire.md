@@ -1,0 +1,93 @@
+# Long form: the entries of `.claude/rules/wire.md`
+
+> The long forms of those entries of `.claude/rules/wire.md` that end `→ History-rules-wire.md`, the first written with its line on 2026-12-26 (backlog B749). **These entries are still binding.** Every other entry of that file is whole there. The record, with the runs and the controls, is in `ops/engineering-log/`.
+
+## The wire contract
+
+- **…and 30 days after the delete the bridge erases what the playlist held, its
+  name, its items and both device tokens, and the row stays: its id, its flag,
+  both its times, `purged_at` and a digest of the body (v65), so the delete still
+  reaches a device that comes back later, and an unchanged copy there still
+  revives nothing** (2026-12-26, backlog B749, the owner's decision). Until then
+  a deleted playlist kept its name and its tracks for good: nothing in the tree
+  removed them. `Store.EraseDeletedPlaylists`, the fourth step of serve's daily
+  retention pass, is the one code that does it, always on and with no setting.
+  **What stays, and why.** The row has to stay: without it a device that missed
+  the delete uploads its copy as a new playlist. `updated_at` is the time of the
+  delete (the entry before this one) and orders `deletedIds`, and
+  `last_modified_at` is the LWW guard key, so neither moves; the list and its
+  `ETag` are the same bytes before and after, and no event is published.
+  `device_token` and `deleted_by` go because nothing reads them on an erased row:
+  the console lists none, and the mass-delete count looks back 60 seconds.
+  **What protects a playlist that is not due** is the statement that writes, not
+  the query that finds candidates: `eraseDeletedPlaylist`'s UPDATE holds
+  `deleted = 1`, the cutoff and not erased yet, it has to change exactly one row
+  before the items are deleted, and anything else rolls the pass back, all in one
+  transaction under `Store.mu`. Its test calls that write directly, with a live
+  playlist and with one deleted the day before: through the pass, the candidate
+  query hides a broken term, as the controls show. The cutoff a caller passes is
+  capped at the store's own clock less the window, which is elapsed time: 30
+  calendar days are an hour more or less where the clocks changed in between. The
+  clock is trusted, as the two window reaps trust it, so one that jumps forward
+  erases early.
+  **What an erased row is**: `purged_at` set, no name and no items. `purged_at`
+  alone does not say it. A version from before v65 opens this database, since the
+  ladder skips a step above its own; it compares a PUT with the empty body it
+  finds, revives the playlist and leaves both columns set, and a later delete
+  then leaves a playlist with content which `purged_at` calls erased. That one is
+  listed, restored, compared and erased by its content. What such a version
+  revives by itself nothing here prevents: going back to one is not supported.
+  **The digest** is 33 bytes: its format's version, then the SHA-256 of that
+  byte, the name and, in position order, the six fields `playlistItemWireEqual`
+  compares, each text after its length in bytes, so that two bodies never hash
+  the same bytes. It answers as `playlistBodyEqual` would. One in a format the
+  code does not know matches nothing, so the body sent counts as an edited one: a
+  playlist is brought back sooner than an edit is dropped.
+  **What the file keeps.** The erase runs on one pinned connection with
+  `secure_delete` on, whose own setting is put back on every way out, or the
+  connection is discarded. That zeroes what the erase frees, not a copy the
+  database made before. The delete is one that makes such a copy: `deleted_by`
+  makes the row longer, so its UPDATE moves it and leaves the name in the page's
+  free space. `TombstonePlaylist` therefore runs with `secure_delete` too.
+  Measured on 40 playlists of 300 tracks, half of them erased, the closed file
+  held none of the 20 names (all 20 before the delete was wiped as well) and 69
+  of their 6,000 paths, 125 where each had been saved twice (3,953 and 4,305
+  with `secure_delete` left off). Those are copies a PUT leaves as it fills and
+  replaces pages. A PUT that renames a playlist, and a restore, change the
+  length of its row too, so a copy of a name, a former one included, can stay
+  the same way until SQLite uses the place again; that was not measured. A
+  `VACUUM` rewrites the file without any of them. A PUT is left as it is: it runs
+  at every edit of a playlist, and wiping there would not reach the copies made
+  before this version. A WAL not checkpointed yet and a snapshot taken before
+  hold the content whole.
+  **The console** lists a deleted playlist while it has content, and the UPDATE
+  that would lift the flag refuses one erased since the list was drawn.
+  **Rejected**: deleting the row (above); a setting for the window, which would be
+  one more thing to explain and to get wrong; a check of the three terms in the
+  candidate query alone; and `purged_at` as the one mark of an erased row.
+  **Don't let the erase rest on its candidate query or on a caller's cutoff: the
+  UPDATE that writes holds `deleted = 1`, the cutoff and not erased yet, the
+  items go only once it has changed exactly one row, and the store caps the
+  cutoff at its own clock less `DeletedPlaylistRetention`. Don't move
+  `updated_at` or `last_modified_at` at an erase, drop the id from `deletedIds`,
+  or publish an event. Don't take `purged_at` alone for an erased row: it is one
+  only while it has no name and no items either, since a version from before v65
+  revives a playlist and leaves the column set. Don't compare another item field,
+  or hash the body another way, without a new version of the digest's format:
+  what the stored ones were made from is gone. Don't revive a playlist but
+  through `writePlaylist` or `RestorePlaylist`, which clear both columns, and
+  never restore an erased one (`ErrPlaylistErased`, 410 `erased`). Don't put a
+  name or an id in the pass's log line, or claim more than "erased from the
+  database". Don't take `secure_delete` off `TombstonePlaylist`'s UPDATE either:
+  it moves the row, and the name it leaves in the page outlasts the erase.**
+  `TestADeletedPlaylistIsErasedAtTheWindowAndNotBefore`,
+  `TestTheEraseOfOnePlaylistRefusesOneThatIsNotDue`,
+  `TestTheEraseGivesItsConnectionBackAsItWas`,
+  `TestTheEraseZeroesTheTracksItDeletes`, `TestNoNameOutlivesTheErase`,
+  `TestAPutJudgesAnErasedPlaylistAsTheDeletedOneItWas`,
+  `TestAPlaylistAnOlderVersionBroughtBackIsNotAnErasedOne`,
+  `TestTheDigestAnswersAsPlaylistBodyEqual`, `TestTheDigestsFormatIsPinned`,
+  `TestAnErasedPlaylistOnTheWire`,
+  `TestAnErasedPlaylistIsNeitherListedNorRestored`,
+  `TestSweepErasesAPlaylistDeletedPastTheWindowAndNoOther` and
+  `TestSweepSaysWhatCameOfTheErase` pin it.

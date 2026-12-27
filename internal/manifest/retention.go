@@ -1,6 +1,7 @@
 package manifest
 
-// Retention for the two tables that have never had any.
+// Retention for the two tables that have never had any, and for what a
+// deleted playlist held.
 //
 // Neither `device_registrations` nor `playback_history` has ever had a
 // DELETE anywhere in the tree. Both were documented as future work when
@@ -18,12 +19,26 @@ package manifest
 //     not today's size — it is that there is no bound and, until now, no
 //     way to see it. That gets a knob, defaulted OFF, with its
 //     consequence stated rather than hidden.
+//
+// A deleted playlist is a third (backlog B749). Its row has to stay, or a
+// device that missed the delete brings the playlist back, so what goes is
+// what the row held: the name and the track list, 30 days after the
+// delete, always, with no knob.
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"time"
 )
+
+// DeletedPlaylistRetention is how long a deleted playlist keeps its name and
+// its track list, for the console to restore it from. A constant on purpose:
+// no configuration key and no control moves it.
+const DeletedPlaylistRetention = 30 * 24 * time.Hour
 
 // ErrNoLiveTokens is returned by ReapOrphanDeviceRegistrations when the
 // caller supplies an empty live-token set.
@@ -51,8 +66,9 @@ import (
 // empty IN-list is harmless; it is harmless in one spelling only.
 var ErrNoLiveTokens = errors.New("manifest: refusing to reap device registrations against an empty live-token set")
 
-// ErrCutoffNotInThePast is returned by the two WINDOW reaps when the
-// cutoff they are handed is not a moment in the past.
+// ErrCutoffNotInThePast is returned by the two WINDOW reaps, and by
+// EraseDeletedPlaylists, when the cutoff they are handed is not a moment
+// in the past.
 //
 // It is deliberately NOT symmetric with the `beforeNS <= 0` no-op beside
 // it. Zero means "disabled" -- callers spell "keep everything" that way
@@ -213,6 +229,158 @@ func (s *Store) ReapPlaybackHistory(ctx context.Context, beforeNS int64) (int64,
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// EraseDeletedPlaylists erases what each playlist deleted at or before
+// beforeNS held, and answers how many it erased. None goes sooner than
+// DeletedPlaylistRetention after its delete, whatever a caller passes: the
+// cutoff is capped at this store's own clock less that window.
+//
+// The name, the items and both device tokens go. The row stays with what the
+// sync needs: the id, which deletedIds still lists for a device that comes
+// back later; last_modified_at and a digest of the body, by which PutPlaylist
+// judges a copy as it did before; and updated_at, which on a deleted row is
+// the time of the delete, so it does not move. A client is sent the same
+// bytes, so nothing is published.
+//
+// The clock is trusted, as the two window reaps trust it: one that jumps
+// forward erases early.
+//
+// Holds s.mu, across one transaction.
+func (s *Store) EraseDeletedPlaylists(ctx context.Context, beforeNS int64) (int64, error) {
+	if beforeNS <= 0 {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	if beforeNS >= now.UnixNano() {
+		return 0, ErrCutoffNotInThePast
+	}
+	cutoff := min(beforeNS, now.Add(-DeletedPlaylistRetention).UnixNano())
+	var erased int64
+	err := s.withSecureDelete(ctx, func(conn *sql.Conn) error {
+		tx, _, err := beginImmediatePinned(ctx, conn, s.immediateOnEnd, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		ids, err := collectStringColumn(conn.QueryContext(ctx, `
+			SELECT id FROM playlists
+			 WHERE deleted = 1 AND updated_at <= ?
+			   AND NOT (purged_at IS NOT NULL AND name = ''
+			            AND NOT EXISTS (SELECT 1 FROM playlist_items WHERE playlist_id = playlists.id))
+		`, cutoff))
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if err := eraseDeletedPlaylist(ctx, conn, id, cutoff, now.UnixNano()); err != nil {
+				return err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		erased = int64(len(ids))
+		return nil
+	})
+	return erased, err
+}
+
+// eraseDeletedPlaylist erases one playlist inside its caller's transaction,
+// which the caller rolls back on an error. The UPDATE itself holds what has to
+// be true, whatever the caller looked at: the playlist is deleted, since
+// cutoff or before, and not erased yet. The items go only once it has changed
+// exactly one row.
+func eraseDeletedPlaylist(ctx context.Context, conn *sql.Conn, id string, cutoff, now int64) error {
+	var name string
+	if err := conn.QueryRowContext(ctx, `SELECT name FROM playlists WHERE id = ?`, id).Scan(&name); err != nil {
+		return err
+	}
+	items, err := loadPlaylistItems(ctx, conn, id)
+	if err != nil {
+		return err
+	}
+	res, err := conn.ExecContext(ctx, `
+		UPDATE playlists
+		   SET name = '', device_token = '', deleted_by = '', purged_at = ?, body_digest = ?
+		 WHERE id = ? AND deleted = 1 AND updated_at <= ?
+		   -- Not erased yet. purged_at alone does not say so: a version from
+		   -- before v65 revives a playlist and leaves purged_at set.
+		   AND NOT (purged_at IS NOT NULL AND name = ''
+		            AND NOT EXISTS (SELECT 1 FROM playlist_items WHERE playlist_id = playlists.id))
+	`, now, playlistBodyDigest(playlistDigestV1, name, items), id, cutoff)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return errors.New("manifest: refusing to erase a playlist that is live, deleted after the cutoff, or erased already")
+	}
+	_, err = conn.ExecContext(ctx, `DELETE FROM playlist_items WHERE playlist_id = ?`, id)
+	return err
+}
+
+// withSecureDelete runs fn on one pinned connection with secure_delete on, so
+// that SQLite writes zeros over what fn deletes, and puts the connection's own
+// setting back before the pool has it again, however fn ended and whether or
+// not ctx is cancelled by then. A connection that does not take it back is
+// discarded, which is not fn's failure: what fn did stands.
+//
+// It is about the pages fn changes. A copy the database made earlier can
+// outlast it, in a page's free space, in the WAL or in a snapshot.
+func (s *Store) withSecureDelete(ctx context.Context, fn func(*sql.Conn) error) error {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	var own int
+	if err := conn.QueryRowContext(ctx, `PRAGMA secure_delete`).Scan(&own); err != nil {
+		return err
+	}
+	defer func() {
+		var err error
+		if s.secureDeleteRestore != nil {
+			err = s.secureDeleteRestore()
+		}
+		if err == nil {
+			err = setSecureDelete(context.WithoutCancel(ctx), conn, own)
+		}
+		if errors.Is(err, sql.ErrConnDone) {
+			return // fn has discarded it, so no one gets it again
+		}
+		if err != nil {
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			logger.Warn("a database connection did not take its secure_delete setting back and was discarded", "err", err)
+		}
+	}()
+	if err := setSecureDelete(ctx, conn, 1); err != nil {
+		return err
+	}
+	return fn(conn)
+}
+
+// setSecureDelete sets a connection's secure_delete to a value the pragma
+// reports, 0 (off), 1 (on) or 2 (fast), and checks that it took it.
+func setSecureDelete(ctx context.Context, conn *sql.Conn, value int) error {
+	set := `PRAGMA secure_delete = OFF`
+	switch value {
+	case 1:
+		set = `PRAGMA secure_delete = ON`
+	case 2:
+		set = `PRAGMA secure_delete = FAST`
+	}
+	var got int
+	if err := conn.QueryRowContext(ctx, set).Scan(&got); err != nil {
+		return err
+	}
+	if got != value {
+		return fmt.Errorf("manifest: secure_delete reads %d once set to %d", got, value)
+	}
+	return nil
 }
 
 // RetentionCounts is the visibility half, and arguably the half that pays

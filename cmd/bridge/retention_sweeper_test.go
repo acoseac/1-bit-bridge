@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/config"
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
 
@@ -48,7 +50,7 @@ func regCount(t *testing.T, s *manifest.Store) int64 {
 // assertion goes green against a sweeper that skips nothing. (Verified —
 // the first version of this test did exactly that.)
 //
-// It records the two WINDOW cutoffs for the same reason one level along:
+// It records the WINDOW cutoffs for the same reason one level along:
 // from cmd/bridge the store's clock is unreachable (`Store.now` is
 // unexported), so a behavioural "was a stale row deleted" assertion needs
 // a fixture this package cannot build. What CAN be pinned from here — and
@@ -62,6 +64,10 @@ type countingReaper struct {
 	staleCutoffs []int64
 	histCalls    int
 	histCutoffs  []int64
+	eraseCalls   int
+	eraseCutoffs []int64
+	// erase answers in the store's place, where a case sets it.
+	erase func() (int64, error)
 }
 
 func (c *countingReaper) ReapOrphanDeviceRegistrations(ctx context.Context, ids []string) (int64, error) {
@@ -80,6 +86,15 @@ func (c *countingReaper) ReapPlaybackHistory(ctx context.Context, beforeNS int64
 	c.histCalls++
 	c.histCutoffs = append(c.histCutoffs, beforeNS)
 	return c.inner.ReapPlaybackHistory(ctx, beforeNS)
+}
+
+func (c *countingReaper) EraseDeletedPlaylists(ctx context.Context, beforeNS int64) (int64, error) {
+	c.eraseCalls++
+	c.eraseCutoffs = append(c.eraseCutoffs, beforeNS)
+	if c.erase != nil {
+		return c.erase()
+	}
+	return c.inner.EraseDeletedPlaylists(ctx, beforeNS)
 }
 
 // TestSweepSkipsTheOrphanReapWhenTheTokenSetCannotBeRead is the assertion
@@ -320,7 +335,7 @@ func TestSweepRefusesAnOverflowedWindowRatherThanEmptyingTheTable(t *testing.T) 
 }
 
 // TestSweepDoesNothingOnACancelledContext pins that a shutdown landing
-// inside a pass is a clean exit rather than three Warn lines about a
+// inside a pass is a clean exit rather than four Warn lines about a
 // failure that is not one.
 func TestSweepDoesNothingOnACancelledContext(t *testing.T) {
 	s := retentionFixture(t)
@@ -340,9 +355,9 @@ func TestSweepDoesNothingOnACancelledContext(t *testing.T) {
 		now: time.Now,
 	}
 	r.sweep(ctx)
-	if c.orphanCalls+c.staleCalls+c.histCalls != 0 {
-		t.Errorf("a cancelled context still reached the reaps: orphan=%d stale=%d history=%d",
-			c.orphanCalls, c.staleCalls, c.histCalls)
+	if c.orphanCalls+c.staleCalls+c.histCalls+c.eraseCalls != 0 {
+		t.Errorf("a cancelled context still reached the reaps: orphan=%d stale=%d history=%d erase=%d",
+			c.orphanCalls, c.staleCalls, c.histCalls, c.eraseCalls)
 	}
 }
 
@@ -378,5 +393,147 @@ func TestSweepReadsConfigLive(t *testing.T) {
 	if rc, _ := s.RetentionCounts(ctx); rc.PlaybackHistoryRows != 0 {
 		t.Errorf("history rows = %d after enabling retention; the sweep must read the config live",
 			rc.PlaybackHistoryRows)
+	}
+}
+
+// playlistAtRest is what the database holds of one playlist: its row, and how
+// many items it has.
+type playlistAtRest struct {
+	Name, Writer, Deleter string
+	Deleted               bool
+	Modified, Updated     int64
+	Items                 int
+}
+
+// TestSweepErasesAPlaylistDeletedPastTheWindowAndNoOther runs the pass with the
+// default config over a real store: a playlist deleted 31 days ago loses its
+// name, its items and both device tokens, and keeps its id, its flag and both
+// its times; one deleted 29 days ago and a live one last written a year ago
+// stay as they were. The pass logs how many it erased, and no name or id.
+func TestSweepErasesAPlaylistDeletedPastTheWindowAndNoOther(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, err := manifest.OpenStore(manifest.DefaultDBPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	raw := openRawStore(t, dir)
+	atRest := func(id string) playlistAtRest {
+		t.Helper()
+		var p playlistAtRest
+		if err := raw.QueryRow(`
+			SELECT name, device_token, deleted_by, deleted, last_modified_at, updated_at,
+			       (SELECT COUNT(*) FROM playlist_items WHERE playlist_id = playlists.id)
+			  FROM playlists WHERE id = ?`, id).Scan(&p.Name, &p.Writer, &p.Deleter,
+			&p.Deleted, &p.Modified, &p.Updated, &p.Items); err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		return p
+	}
+
+	const day = 24 * time.Hour
+	now := time.Now()
+	before := map[string]playlistAtRest{}
+	for _, c := range []struct {
+		id      string
+		age     time.Duration
+		deleted bool
+	}{{"pl-31-days", 31 * day, true}, {"pl-29-days", 29 * day, true}, {"pl-live", 365 * day, false}} {
+		if err := s.UpsertPlaylist(ctx, "dev-writer",
+			manifest.PlaylistRow{ID: c.id, Name: "Name of " + c.id, LastModifiedAt: 100},
+			[]manifest.PlaylistItemRow{{Position: 0, Path: "a.flac"}, {Position: 1, Path: "b.flac"}}); err != nil {
+			t.Fatal(err)
+		}
+		if c.deleted {
+			if ok, err := s.TombstonePlaylist(ctx, c.id, "dev-deleter"); err != nil || !ok {
+				t.Fatalf("delete %s: ok=%v err=%v", c.id, ok, err)
+			}
+		}
+		if _, err := raw.Exec(`UPDATE playlists SET updated_at = ? WHERE id = ?`, now.Add(-c.age).UnixNano(), c.id); err != nil {
+			t.Fatal(err)
+		}
+		before[c.id] = atRest(c.id)
+	}
+
+	logs := loggingtest.Record(t)
+	r := &retentionSweeper{
+		store:     s,
+		liveToken: func() ([]string, error) { return nil, nil },
+		cfg:       func() *config.Config { return &config.Config{} },
+		now:       func() time.Time { return now },
+	}
+	r.sweep(ctx)
+
+	want := before["pl-31-days"]
+	want.Name, want.Writer, want.Deleter, want.Items = "", "", "", 0
+	if got := atRest("pl-31-days"); got != want {
+		t.Errorf("deleted 31 days ago, after the pass: %+v, want %+v", got, want)
+	}
+	for _, id := range []string{"pl-29-days", "pl-live"} {
+		if got := atRest(id); got != before[id] {
+			t.Errorf("%s after the pass: %+v, want it as it was: %+v", id, got, before[id])
+		}
+	}
+	if got := logs.Lines("retention: erased playlists deleted past the window"); len(got) != 1 || !strings.Contains(got[0], "playlists=1") {
+		t.Errorf("the pass's line = %q, want one that counts one playlist", got)
+	}
+	if got := logs.Carrying("Name of", "pl-", "dev-"); len(got) != 0 {
+		t.Errorf("a line names a playlist or a device: %q", got)
+	}
+}
+
+// TestSweepSaysWhatCameOfTheErase: the pass hands the erase the store's window
+// as elapsed time, which 30 calendar days are not where the clocks changed in
+// between. A cutoff the store refuses and a failure are one line each at Warn,
+// and a stop inside the erase is none.
+func TestSweepSaysWhatCameOfTheErase(t *testing.T) {
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	april := time.Date(2026, time.April, 10, 12, 0, 0, 0, berlin)
+	if april.AddDate(0, 0, -30).Equal(april.Add(-manifest.DeletedPlaylistRetention)) {
+		t.Fatal("fixture: the clocks did not change in those 30 days, so a calendar cutoff would pass")
+	}
+	for _, tc := range []struct {
+		name  string
+		now   time.Time
+		erase func(stop func()) (int64, error) // nil: the store's own
+		want  string
+	}{
+		{"a clock the store's is behind", time.Now().Add(manifest.DeletedPlaylistRetention + time.Hour), nil,
+			"WARN retention: refusing a deleted-playlist cutoff that is not in the past component=bridge cutoff="},
+		{"a failure", april, func(func()) (int64, error) { return 0, errors.New("disk I/O error") },
+			"WARN retention: erasing deleted playlists failed component=bridge err=disk I/O error"},
+		{"a stop", april, func(stop func()) (int64, error) { stop(); return 0, context.Canceled }, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			c := &countingReaper{inner: retentionFixture(t)}
+			if tc.erase != nil {
+				c.erase = func() (int64, error) { return tc.erase(stop) }
+			}
+			logs := loggingtest.Record(t)
+			r := &retentionSweeper{
+				store:     c,
+				liveToken: func() ([]string, error) { return nil, nil },
+				cfg:       func() *config.Config { return &config.Config{} },
+				now:       func() time.Time { return tc.now },
+			}
+			r.sweep(ctx)
+			if want := tc.now.Add(-30 * 24 * time.Hour).UnixNano(); c.eraseCalls != 1 || c.eraseCutoffs[0] != want {
+				t.Errorf("the erase was called with %d, want once with %d", c.eraseCutoffs, want)
+			}
+			got := logs.Failures()
+			said := len(got) == 1 && strings.HasPrefix(got[0], tc.want)
+			if tc.want == "" {
+				said = len(got) == 0
+			}
+			if !said {
+				t.Errorf("the pass said %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
