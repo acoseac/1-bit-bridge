@@ -746,7 +746,7 @@ func acceptFolded(cand, candFold, query, queryFold string) bool {
 
 // MayBeOneArtist reports whether two artist names may be one artist's: "Herbert
 // von Karajan" and "Karajan", "The Who" and "Who", "U2 feat. Guest" and "U2". It
-// is for a caller that must take two names for two artists before it acts.
+// is for a caller that acts only where two names look like two artists.
 //
 // A yes is a doubt, not a proof: "Anna Karajan" and "Karajan" get one too. So it
 // never says that an id, a picture or a text of one name is the other's, and no
@@ -757,8 +757,8 @@ func acceptFolded(cand, candFold, query, queryFold string) bool {
 // id are doubtful (Builder.doubtful). A second copy of the comparison there would
 // drift from the one the lookups accept names by.
 func MayBeOneArtist(a, b string) bool {
-	for _, x := range []string{a, LeadCredit(a)} {
-		for _, y := range []string{b, LeadCredit(b)} {
+	for _, x := range slices.Compact([]string{a, LeadCredit(a)}) {
+		for _, y := range slices.Compact([]string{b, LeadCredit(b)}) {
 			if mayBeOneName(x, y) {
 				return true
 			}
