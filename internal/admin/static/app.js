@@ -6638,8 +6638,7 @@ function mountJobTrays() {
         // 0 IS the unset sentinel for this field (cmd/bridge only
         // overrides the updater's own 6 h when the config value is > 0),
         // so clearing the box has to mean the default, as the hint
-        // promises, rather than "Enter a whole number." (CodeRabbit on
-        // PR #763.)
+        // promises, rather than "Enter a whole number." (PR #763.)
         emptyValue: 0,
         hint: "Clear it to go back to the bridge's default of 6 hours.",
       },
