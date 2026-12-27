@@ -822,10 +822,10 @@ func (e *Enricher) resolveArtist(ctx context.Context, t *manifest.Track) error {
 		// The artist LADDER does not change this. It was tempting to start
 		// caching no-matches once a miss could cost several rungs instead
 		// of one, but measured on the 300 unresolved artists of the
-		// production library the ladder generates 1 rung for 79 of them and
-		// 2 for 214 — a 1.47x request multiplier on a cold pass, shrinking
-		// as artists resolve and get positively cached. That is not worth
-		// trading away a documented invariant. See buildArtistLadder.
+		// production library the ladder generated 529 rungs, 1.76 for each,
+		// and a search sends fewer requests where it stops before the last.
+		// That is not worth trading away a documented invariant. See
+		// buildArtistLadder.
 		//
 		// isValidMBID, not just != "": res.MBID lands in ArtistImagePath's
 		// filepath.Join as the leading component. Same rationale as the
