@@ -17,7 +17,7 @@ import (
 type PlaylistCoverStore interface {
 	PlaylistCoversByScope(ctx context.Context, scope string) (map[string]manifest.PlaylistCover, error)
 	GetPlaylistCover(ctx context.Context, scope, key string) (manifest.PlaylistCover, bool, error)
-	DeletePlaylistCover(ctx context.Context, scope, key string) (hash, ext string, ok bool, err error)
+	RemovePlaylistCover(ctx context.Context, dataDir, scope, key string) error
 }
 
 // WithPlaylistCoverStore wires custom-cover resolution. Returns the receiver.
@@ -64,22 +64,16 @@ func (s *Server) coverHashForKey(ctx context.Context, scope, key string) string 
 }
 
 // pruneCover removes a cover mapping + its on-disk JPEG (orphan cleanup on
-// playlist delete). Best-effort — never fails the caller's operation.
+// playlist delete). Best-effort — never fails the caller's operation. It waits for
+// a change of the cover under way and removes nothing once ctx is over by then, so
+// its caller hands it one that does not end with the request.
 func (s *Server) pruneCover(ctx context.Context, scope, key string) {
-	if s.coverStore == nil {
+	cfg := s.cfgHolder.Load()
+	if s.coverStore == nil || cfg == nil {
 		return
 	}
-	_, ext, ok, err := s.coverStore.DeletePlaylistCover(ctx, scope, key)
-	if err != nil {
+	if err := s.coverStore.RemovePlaylistCover(ctx, cfg.DataDir, scope, key); err != nil {
 		logger.Warn("prune cover mapping", "scope", scope, "err", err)
-		return
-	}
-	if ok {
-		if cfg := s.cfgHolder.Load(); cfg != nil {
-			if rmErr := os.Remove(manifest.PlaylistCoverPath(cfg.DataDir, scope, key, ext)); rmErr != nil && !os.IsNotExist(rmErr) {
-				logger.Warn("prune cover unlink", "scope", scope, "err", rmErr)
-			}
-		}
 	}
 }
 

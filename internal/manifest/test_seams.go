@@ -137,3 +137,17 @@ func (s *Store) SetAcoustIDMatchForTest(ctx context.Context, path, acoustID stri
 func (s *Store) SetResetEnrichedBeforeCommitForTest(fn func(ctx context.Context) error) {
 	s.resetEnrichedBeforeCommit = fn
 }
+
+// SetAfterCoverWriteForTest makes fn run in every PutPlaylistCover and
+// CopyPlaylistCover of s once the cover's file is written and before its row is,
+// under the covers' lock: a test's hold between the two, where a request can end
+// (backlog B1795). An error fn returns is the write's own, one that landed and
+// failed all the same. On the store it serves, never a package variable. Call it
+// while no cover is being changed; production code never calls it with a non-nil
+// fn.
+func (s *Store) SetAfterCoverWriteForTest(fn func() error) { s.afterCoverWrite = fn }
+
+// SetCoverLockWaitsForTest makes fn run in every change of a cover of s that
+// finds the covers' lock held, before it waits for it: how a test hears that one
+// change waits for another. Its rules are SetAfterCoverWriteForTest's.
+func (s *Store) SetCoverLockWaitsForTest(fn func()) { s.coverLockWaits = fn }

@@ -75,6 +75,29 @@ func TestAMassPlaylistDeleteWarnsOncePastTheThreshold(t *testing.T) {
 	}
 }
 
+// The delete that crosses the threshold waits for an upload of its playlist's cover,
+// and its client is gone by the time that is over.
+func TestAMassPlaylistDeleteWarnsThoughItsClientHasGone(t *testing.T) {
+	buf := withTestSlog(t)
+	r := newCoverRig(t)
+	seedAndDelete(t, r.srv, r.token, r.device, manifest.PlaylistDeleteBurstThreshold-1)
+	// The registration names another token by now, so the line's is the request's own.
+	if err := r.store.UpsertDeviceRegistration(t.Context(), r.device, "another", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := countWarnLines(buf.String(), "playlist mass delete"); got != 0 {
+		t.Fatalf("warnings below the threshold = %d, want 0", got)
+	}
+
+	r.deleteBesideAnUpload(t, true)
+
+	asked, ok := r.srv.store.Validate(r.token)
+	out := buf.String()
+	if got := countWarnLines(out, "playlist mass delete"); got != 1 || !ok || !strings.Contains(out, "tokenId="+asked.ID+" ") {
+		t.Errorf("mass-delete warnings = %d, want 1, of the token %q\n%s", got, asked.ID, out)
+	}
+}
+
 func TestADeleteUnderTheThresholdIsSilent(t *testing.T) {
 	buf := withTestSlog(t)
 	token, dt, srv := newPlaylistTestServer(t)
