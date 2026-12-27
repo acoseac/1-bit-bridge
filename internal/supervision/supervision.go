@@ -14,27 +14,41 @@
 //
 // `IsSupervised()` lets the admin UI tailor the button label and
 // confirm wording so operators see honest text. The detection is a
-// best-effort heuristic — false negatives (a custom systemd unit
-// that strips INVOCATION_ID, an exotic supervision tree) make the
-// UI more conservative than necessary, never less. We never claim
-// supervised when we shouldn't.
+// best-effort heuristic. It asks whether the service manager started
+// this very process, not only whether the manager's variables are set:
+// every child inherits those, so they alone took a bridge started by
+// hand in a terminal for a service (backlog B1813). Never claiming
+// supervised when we shouldn't is the aim, not a guarantee; a wrong
+// "no" only makes the UI more conservative than necessary. Known to
+// come out wrong:
+//
+//   - "no" though something would relaunch us: a custom systemd unit
+//     that strips INVOCATION_ID, an exotic supervision tree, a bridge
+//     that a wrapper script starts without `exec` (the manager
+//     started the script, not us).
+//   - "yes" though nothing would: a unit or a job that is not set to
+//     relaunch its process; a child on a systemd that sets no
+//     SYSTEMD_EXEC_PID (before version 248), or whose wrapper removed
+//     it; and on macOS a child with a job's label whose own parent has
+//     gone, so that PID 1 became its parent.
 //
 // Detection by platform:
 //
 //   - macOS (launchd):   `XPC_SERVICE_NAME` env var, set by launchd
-//     for jobs it manages. Present for any plist-installed daemon
-//     or agent.
+//     to the job's label for any plist-installed daemon or agent
+//     ("0" and a desktop app's `application.…` are no such label),
+//     in a process whose parent is launchd itself, PID 1.
 //   - Linux (systemd):   `INVOCATION_ID` env var, set by systemd
-//     for services it spawns. The `JOURNAL_STREAM` companion var
-//     could also be checked but `INVOCATION_ID` is the documented
-//     "is this a systemd service" signal.
+//     for services it spawns, with a `SYSTEMD_EXEC_PID` that is our
+//     own PID or is not there at all. Or socket activation:
+//     `LISTEN_FDS` above 0 with a `LISTEN_PID` that is our own PID.
 //   - Windows (SCM):     `svc.IsWindowsService()` from
 //     `golang.org/x/sys/windows/svc` — already imported elsewhere
 //     in the bridge for the SCM lifecycle commands.
 //
 // All three checks run on the appropriate platform; a `_test.go`
-// pins the env-var path so a future refactor that drops one of
-// the checks fails the build.
+// pins the launchd and systemd ones so a future refactor that drops
+// one of the checks fails the build.
 package supervision
 
 // RestartExitCode is the status `bridge serve` exits with when it stops
