@@ -462,7 +462,7 @@ func (b *Builder) Add(r Row) {
 // does not say which one did. Where MusicBrainz knows an artist by the
 // whole tag, "Band feat. Guest", Band gets a vote for that artist. Before
 // B1800 every name on the row got it. Band shows the id most of its tracks
-// vote for, so its other tracks outvote that one.
+// vote for, so other tracks of Band's, where there are any, outvote it.
 func artistIDOwners(r Row, res dupes.Resolved) []string {
 	if r.ArtistMBID == "" || strings.TrimSpace(r.Artist) == "" {
 		return nil
