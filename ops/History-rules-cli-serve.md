@@ -6013,8 +6013,13 @@ that puts the old one back where the new one is refused its place; and a serve
 started over that marker waits for the marker's lock and then takes the landed
 install for a failed one. After the wait `SwapPending` and the marker say what
 became of it, a second, newer install included, which starts with
-`SwapPending` already set. A download is not waited for. The wait is some 18 s
-at the longest, Windows' stop of the service with the put-back after it.
+`SwapPending` already set. A download is not waited for, nor one that holds the
+marker's lock and not yet `swapMu`: each asks its context again once it has
+both, so it writes nothing after a serve that has stopped. A marker that
+updater armed itself is no yes after the wait: its swap did not land, and the
+old program is back, whatever became of the marker. The tries of an install
+that is refused its place take some 25 s at the longest, on Windows, the stop
+of the service included; the disk's own time comes on top, and has no limit.
 
 *The install marker.* An install another process made shows in its marker
 alone, `update-state.json` in the data dir. The marker is a yes only where two
@@ -6038,9 +6043,10 @@ which would make the lock's file.
 
 *Accepted.* Another process's swap still under way is not waited for. One
 whose marker says its swap has begun ends the menu, which that process does not
-need; one that begins after the question is seen after the serve. An install of
-the menu's own that arms between the question and the serve's start is not
-waited for either. An install armed before this menu started and swapped after
+need; one that begins after the question can still land before the serve's
+housekeeping, which then puts the old program back, as with any start. An
+install of the menu's own that arms between the question and the serve's start
+is not waited for either. An install armed before this menu started and swapped after
 it is not seen, nor one that a clock set back in between dates before the
 menu. Where the marker alone says so: past six hours, or once another start
 has confirmed the install, a start puts nothing back, so the menu serves with

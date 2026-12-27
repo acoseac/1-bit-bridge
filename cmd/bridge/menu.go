@@ -471,7 +471,9 @@ const menuUpdateInstalled = "\n  An update was installed, and this menu still ru
 // serve's to judge, whose housekeeping puts back a program that really
 // failed. An install or a rollback of that updater's still under way is
 // waited for first (updater.Updater.WaitSwap): this process is the one that
-// finishes it. It only reads, and answers no where it cannot: serve says why.
+// finishes it. A marker that updater armed is then no yes: its swap did not
+// land, and the old program is back. It only reads, and answers no where it
+// cannot: serve says why.
 func menuReplaced(cfgPath string) bool {
 	menuUpdater.WaitSwap()
 	if menuUpdater.SwapPending() {
@@ -482,7 +484,7 @@ func menuReplaced(cfgPath string) bool {
 		return false
 	}
 	st, err := updater.LoadState(cfg.DataDir)
-	return err == nil && st.AttemptedAt.After(menuStarted) &&
+	return err == nil && !menuUpdater.Armed(st) && st.AttemptedAt.After(menuStarted) &&
 		updater.DecideBootAction(st, version.ServerVersion, time.Now()) == updater.BootInstallFailed
 }
 

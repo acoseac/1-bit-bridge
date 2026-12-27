@@ -327,12 +327,9 @@ func TestTheMenuServesNothingOverAnUpdateInstalledElsewhere(t *testing.T) {
 // that end would leave no program, or put the old one back over the new.
 func TestAMenuStartWaitsForItsOwnInstall(t *testing.T) {
 	for _, when := range []string{"as serve returns", "as the next start is picked"} {
-		for _, lands := range []bool{false, true} {
-			name := when + ", refused its place"
-			if lands {
-				name = when + ", landed"
-			}
-			t.Run(name, func(t *testing.T) {
+		for _, ends := range []string{"landed", "refused its place", "refused its place, its marker left"} {
+			lands := ends == "landed"
+			t.Run(when+", "+ends, func(t *testing.T) {
 				k := newKeptInstall(t)
 				dataDir := filepath.Join(k.base, "disk", "bridge")
 				k.writeConfig(t, "dataDir: "+dataDir+"\n", "")
@@ -341,12 +338,17 @@ func TestAMenuStartWaitsForItsOwnInstall(t *testing.T) {
 				install := func() {
 					release := upd.HoldSwapForTest()
 					saveInstallElsewhere(t, dataDir, nil)
+					st, err := updater.LoadState(dataDir)
+					if err != nil {
+						t.Fatal(err)
+					}
+					upd.NoteArmedForTest(st)
 					go func() {
 						defer close(ended)
 						defer release()
 						time.Sleep(100 * time.Millisecond) // a start that does not wait has answered
 						upd.SetSwapPendingForTest(lands)
-						if !lands {
+						if ends == "refused its place" {
 							if err := updater.SaveState(dataDir, updater.State{}); err != nil {
 								t.Error(err)
 							}

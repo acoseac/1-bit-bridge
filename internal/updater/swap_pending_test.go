@@ -104,3 +104,58 @@ func TestWaitSwapWaitsForAnInstallAndARollback(t *testing.T) {
 		}
 	}
 }
+
+// TestAnInstallOrARollbackStoppedAsItReachesItsSwapWritesNothing: one that
+// holds the marker's lock and not yet swapMu is not waited for, so its caller
+// may have gone on by the time it has both. ctx is asked again there, and the
+// program, its backup and the marker stay as they were.
+func TestAnInstallOrARollbackStoppedAsItReachesItsSwapWritesNothing(t *testing.T) {
+	fix := newInstallFixture(t, "0.2.3")
+	dir, live := installLayout(t)
+	upd := installingUpdater(t, fix, "0.2.1")
+	opts := InstallOptions{DataDir: dir, BinaryPath: live, Force: true, Verifier: noopVerifier}
+	install := func(ctx context.Context) error { _, err := upd.Install(ctx, opts); return err }
+	files := func() [3]string {
+		return [3]string{readFile(t, live), readFile(t, live+".bak"), readFile(t, StatePath(dir))}
+	}
+	ended, end := context.WithCancel(context.Background())
+	end()
+	for _, tc := range []struct {
+		name string
+		run  func(context.Context) error
+	}{
+		{"an install", install},
+		{"a rollback", func(ctx context.Context) error { return upd.Rollback(ctx, opts) }},
+	} {
+		if tc.name == "a rollback" { // of an install that lands first
+			if err := install(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := files()
+		ctx, cancel := context.WithCancel(context.Background())
+		release := upd.HoldSwapForTest()
+		answer := make(chan error, 1)
+		go func() { answer <- tc.run(ctx) }()
+		// With an ended ctx LockState answers at once: the lock, or that it is
+		// held, which only the run here holds.
+		for deadline := time.Now().Add(withinTheTest); ; time.Sleep(time.Millisecond) {
+			lock, err := LockState(ended, dir)
+			if err != nil {
+				break
+			}
+			lock.Release()
+			if time.Now().After(deadline) {
+				t.Fatalf("%s never took the marker's lock", tc.name)
+			}
+		}
+		cancel()
+		release()
+		if err := <-answer; !errors.Is(err, context.Canceled) {
+			t.Errorf("%s = %v, want it stopped", tc.name, err)
+		}
+		if got := files(); got != before {
+			t.Errorf("%s wrote after its caller had stopped: %q, want %q", tc.name, got, before)
+		}
+	}
+}

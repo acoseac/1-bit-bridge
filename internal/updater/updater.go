@@ -440,8 +440,9 @@ func (u *Updater) SwapPending() bool { return u != nil && u.swapPending.Load() }
 // the marker then say what became of it. For the launcher menu too (backlog
 // B1869), which would otherwise end the process that puts the old program
 // back where the new one is refused its place, or serve over a swap about to
-// land. A download is not waited for: nothing is armed yet. The longest is
-// Windows' stop of the service with its put-back after it, some 18 s. A nil
+// land. A download is not waited for: nothing is armed yet. An install that
+// is refused its place tries for some 25 s at the longest, on Windows, the
+// stop of the service included; the disk's own time comes on top. A nil
 // updater swaps nothing.
 func (u *Updater) WaitSwap() {
 	if u == nil {

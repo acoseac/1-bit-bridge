@@ -502,8 +502,11 @@ func (u *Updater) install(ctx context.Context, a *admission, opts InstallOptions
 		return status, err
 	}
 	defer lock.Release()
-	u.swapMu.Lock() // WaitSwap's
+	u.swapMu.Lock() // WaitSwap's, and ctx once more under it: who waited may have gone on
 	defer u.swapMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return status, err
+	}
 	// The recovery latch, under the lock (backlog B898): a binary a failed
 	// put-back left missing, in any process, refuses every install, of any
 	// release, however old the marker, until it is renamed back.
@@ -705,8 +708,11 @@ func (u *Updater) Rollback(ctx context.Context, opts InstallOptions) error {
 		return err
 	}
 	defer lock.Release()
-	u.swapMu.Lock() // WaitSwap's
+	u.swapMu.Lock() // WaitSwap's, and ctx once more under it: who waited may have gone on
 	defer u.swapMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// The recovery latch first, before the marker is read (backlog B898): a
 	// binary that is not there refuses as ErrBinaryMissing, whatever the
 	// marker says or whether it can be read, and nothing is written. The
