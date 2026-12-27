@@ -429,6 +429,144 @@ func TestAPerformerDoesNotShowTheAlbumArtistsID(t *testing.T) {
 	}
 }
 
+// TestAPerformerKeepsAnIDNotProvenTheAlbumArtists: nothing says that the id on a
+// performer's row is the album artist's where the album artist's own tracks do
+// not carry it, or carry a second one. Nor does a row that only looks like such
+// a track: each of the last four would prove it if it were one.
+func TestAPerformerKeepsAnIDNotProvenTheAlbumArtists(t *testing.T) {
+	aria := Row{Path: "K/Arias/1.flac", Album: "Arias", AlbumArtist: "Karajan", Artist: "Obscure Soprano", ArtistMBID: mainArtistID}
+	for _, tc := range []struct {
+		name string
+		rows []Row
+		want map[string]string
+	}{
+		{
+			"the album artist has no track of their own",
+			nil,
+			map[string]string{"Karajan": "", "Obscure Soprano": mainArtistID},
+		},
+		{
+			"their own tracks carry another id",
+			[]Row{{Path: "K/Overtures/1.flac", Album: "Overtures", AlbumArtist: "Karajan", Artist: "Karajan", ArtistMBID: guestArtistID}},
+			map[string]string{"Karajan": guestArtistID, "Obscure Soprano": mainArtistID},
+		},
+		{
+			"their own tracks carry two ids",
+			[]Row{
+				{Path: "K/Overtures/1.flac", Album: "Overtures", AlbumArtist: "Karajan", Artist: "Karajan", ArtistMBID: mainArtistID},
+				{Path: "K/Overtures/2.flac", Album: "Overtures", AlbumArtist: "Karajan", Artist: "Karajan", ArtistMBID: guestArtistID},
+			},
+			map[string]string{"Karajan": mainArtistID, "Obscure Soprano": mainArtistID},
+		},
+		{
+			"their track has no album tag, the folder naming one",
+			[]Row{{Path: "K/Overtures/1.flac", AlbumArtist: "Karajan", Artist: "Karajan", ArtistMBID: mainArtistID}},
+			map[string]string{"Karajan": mainArtistID, "Obscure Soprano": mainArtistID},
+		},
+		{
+			"a track has no artist tag, the folder naming them",
+			[]Row{{Path: "Karajan/Overtures/1.flac", Album: "Overtures", ArtistMBID: mainArtistID}},
+			map[string]string{"Karajan": "", "Obscure Soprano": mainArtistID},
+		},
+		{
+			"they are the first of two artists on their track",
+			[]Row{{Path: "K/Overtures/1.flac", Album: "Overtures", AlbumArtist: "Karajan", Artist: "Karajan; Somebody", ArtistMBID: mainArtistID}},
+			map[string]string{"Karajan": mainArtistID, "Somebody": "", "Obscure Soprano": mainArtistID},
+		},
+		{
+			"they are the first of two album artists on their track",
+			[]Row{{Path: "K/Overtures/1.flac", Album: "Overtures", AlbumArtist: "Karajan; Berliner Philharmoniker", Artist: "Karajan", ArtistMBID: mainArtistID}},
+			map[string]string{"Karajan": mainArtistID, "Berliner Philharmoniker": "", "Obscure Soprano": mainArtistID},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) { wantArtistIDs(t, tc.want, append(tc.rows, aria)...) })
+	}
+}
+
+// TestAnIDThePerformersOwnTrackCarriesKeepsItsVotes: one track of an album of the
+// soprano's own carries the id as well, so it may be the soprano's after all, and
+// the two votes from Karajan's album count. Without them the soprano's other id
+// would win by two to one.
+func TestAnIDThePerformersOwnTrackCarriesKeepsItsVotes(t *testing.T) {
+	wantArtistIDs(t, map[string]string{"Karajan": mainArtistID, "Obscure Soprano": mainArtistID},
+		Row{Path: "K/Arias/1.flac", Album: "Arias", AlbumArtist: "Karajan", Artist: "Obscure Soprano", ArtistMBID: mainArtistID},
+		Row{Path: "K/Arias/2.flac", Album: "Arias", AlbumArtist: "Karajan", Artist: "Obscure Soprano", ArtistMBID: mainArtistID},
+		Row{Path: "K/Overtures/1.flac", Album: "Overtures", AlbumArtist: "Karajan", Artist: "Karajan", ArtistMBID: mainArtistID},
+		Row{Path: "S/Recital/1.flac", Album: "Recital", AlbumArtist: "Obscure Soprano", Artist: "Obscure Soprano", ArtistMBID: mainArtistID},
+		Row{Path: "S/Songs/1.flac", Album: "Songs", AlbumArtist: "Obscure Soprano", Artist: "Obscure Soprano", ArtistMBID: guestArtistID},
+		Row{Path: "S/Songs/2.flac", Album: "Songs", AlbumArtist: "Obscure Soprano", Artist: "Obscure Soprano", ArtistMBID: guestArtistID},
+	)
+}
+
+// TestAPerformerKeepsTheIDWhereNoOneArtistHasTheAlbum: a row that names two album
+// artists, none or a placeholder names no one artist the id could be instead of
+// the performer's. Karajan's own track carries the id in every case, and so does
+// a track with the placeholder for its artist, which is nobody's own.
+func TestAPerformerKeepsTheIDWhereNoOneArtistHasTheAlbum(t *testing.T) {
+	aria := Row{Path: "K/Arias/1.flac", Album: "Arias", Artist: "Obscure Soprano", ArtistMBID: mainArtistID}
+	overture := Row{Path: "K/Overtures/1.flac", Album: "Overtures", AlbumArtist: "Karajan", Artist: "Karajan", ArtistMBID: mainArtistID}
+	for _, tc := range []struct {
+		name, albumArtist string
+		rows              []Row
+		want              map[string]string
+	}{
+		{
+			"two album artists", "Karajan; Berliner Philharmoniker", nil,
+			map[string]string{"Karajan": mainArtistID, "Berliner Philharmoniker": "", "Obscure Soprano": mainArtistID},
+		},
+		{
+			"no album artist tag", "", nil,
+			map[string]string{"Karajan": mainArtistID, "Obscure Soprano": mainArtistID},
+		},
+		{
+			"a placeholder", "Various Artists",
+			[]Row{{Path: "V/Comp/1.flac", Album: "Comp", AlbumArtist: "Various Artists", Artist: "Various Artists", ArtistMBID: mainArtistID}},
+			map[string]string{"Karajan": mainArtistID, "Various Artists": "", "Obscure Soprano": mainArtistID},
+		},
+		{
+			"a placeholder as written", "CD [01]",
+			[]Row{{Path: "V/Comp/1.flac", Album: "Comp", AlbumArtist: "CD [01]", Artist: "CD [01]", ArtistMBID: mainArtistID}},
+			map[string]string{"Karajan": mainArtistID, "CD": "", "Obscure Soprano": mainArtistID},
+		},
+		{
+			// As written it is no placeholder and is looked up, so the name the
+			// catalog shortens it to has the id (artistIDOwners).
+			"a placeholder once cleaned", "Unknown [12]",
+			[]Row{{Path: "V/Comp/1.flac", Album: "Comp", AlbumArtist: "Unknown [12]", Artist: "Unknown [12]", ArtistMBID: mainArtistID}},
+			map[string]string{"Karajan": mainArtistID, "Unknown": mainArtistID, "Obscure Soprano": mainArtistID},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			aria := aria
+			aria.AlbumArtist = tc.albumArtist
+			wantArtistIDs(t, tc.want, append(tc.rows, aria, overture)...)
+		})
+	}
+}
+
+// TestANameThatMayBeTheAlbumArtistsKeepsTheID: a performer and an album artist
+// whose names differ can be one artist, whose id is then right for both rows. The
+// album artist has a track of their own with the id in each case, which would
+// take it from a name that is surely another's.
+func TestANameThatMayBeTheAlbumArtistsKeepsTheID(t *testing.T) {
+	for _, tc := range []struct{ performer, albumArtist string }{
+		{"Herbert von Karajan", "Karajan"},
+		{"Karajan, Herbert von", "Herbert von Karajan"},
+		{"The Carpenters", "Carpenters"},
+		{"The Who", "Who"},
+		{"Björk", "Bjork"},
+		{"Band feat. Guest", "Band"},
+		{"U2 feat. Guest", "U2"},
+	} {
+		t.Run(tc.performer, func(t *testing.T) {
+			wantArtistIDs(t, map[string]string{tc.performer: mainArtistID, tc.albumArtist: mainArtistID},
+				Row{Path: "A/X/1.flac", Album: "X", AlbumArtist: tc.albumArtist, Artist: tc.performer, ArtistMBID: mainArtistID},
+				Row{Path: "A/Y/1.flac", Album: "Y", AlbumArtist: tc.albumArtist, Artist: tc.albumArtist, ArtistMBID: mainArtistID},
+			)
+		})
+	}
+}
+
 // TestAlbumTitleIsDisplayCleaned — the routed library's folder names
 // carry bracket cruft, and the tile must read like the phone's.
 func TestAlbumTitleIsDisplayCleaned(t *testing.T) {

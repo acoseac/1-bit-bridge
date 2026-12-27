@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/acoseac/1-bit-bridge/internal/dsn"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
 
@@ -175,6 +177,66 @@ func TestAPerformerDoesNotShowTheAlbumArtistsPicture(t *testing.T) {
 		"Karajan":         shownAs(portraits, karajanMBID, 3, "Arias", "Overtures"),
 		"Obscure Soprano": shownAs(portraits, "", 2, "Arias"),
 	})
+}
+
+// storedVotes is what the store holds of the tracks: the artist id and the time
+// of the lookup by path, and the watermark a delta client asks from.
+type storedVotes struct {
+	ArtistMBID map[string]string
+	EnrichedAt map[string]int64
+	Watermark  int64
+}
+
+// readStoredVotes reads enriched_at with a query of its own, since GetTrack does
+// not read it.
+func readStoredVotes(t *testing.T, srv *Server, dataDir string, tracks []votesTrack) storedVotes {
+	t.Helper()
+	db, err := sql.Open("sqlite", dsn.File(manifest.DefaultDBPath(dataDir), "mode=ro&_pragma=busy_timeout(5000)"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	stored := storedVotes{ArtistMBID: map[string]string{}, EnrichedAt: map[string]int64{}}
+	for _, tr := range tracks {
+		row, err := srv.deps.Manifest.GetTrack(t.Context(), tr.path)
+		if err != nil || row == nil {
+			t.Fatalf("GetTrack(%q) = %v, %v", tr.path, row, err)
+		}
+		stored.ArtistMBID[tr.path] = row.ArtistMBID
+		var at int64
+		if err := db.QueryRow(`SELECT enriched_at FROM tracks WHERE path = ?`, tr.path).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		stored.EnrichedAt[tr.path] = at
+	}
+	watermark, ok, err := srv.deps.Manifest.LibraryWatermark(t.Context())
+	if err != nil || !ok {
+		t.Fatalf("LibraryWatermark = %d, %v, %v", watermark, ok, err)
+	}
+	stored.Watermark = watermark
+	return stored
+}
+
+// TestShowingAnArtistChangesNothingStored: the id the soprano no longer shows is
+// left out as the pages are built. The tracks keep it, no lookup becomes due, and
+// a phone's next delta has nothing new.
+func TestShowingAnArtistChangesNothingStored(t *testing.T) {
+	srv, cfg, _ := newTestServer(t)
+	tracks := oldIndexTracks()
+	seedArtistVotes(t, srv, tracks)
+	before := readStoredVotes(t, srv, cfg.DataDir, tracks)
+	for _, tr := range tracks {
+		if before.ArtistMBID[tr.path] != karajanMBID || before.EnrichedAt[tr.path] == 0 {
+			t.Fatalf("%s is stored with id %q, looked up at %d: not the finished row of the case",
+				tr.path, before.ArtistMBID[tr.path], before.EnrichedAt[tr.path])
+		}
+	}
+	if soprano := shownArtists(t, srv)["Obscure Soprano"]; soprano.List.Tracks != 2 {
+		t.Fatalf("the soprano is shown as %+v, want both tracks: the pages were not read", soprano)
+	}
+	if after := readStoredVotes(t, srv, cfg.DataDir, tracks); !reflect.DeepEqual(after, before) {
+		t.Errorf("stored after the requests\n %+v, before them\n %+v", after, before)
+	}
 }
 
 // TestAPerformerShowsTheirOwnPictureOverTheAlbumArtists: one track of an album

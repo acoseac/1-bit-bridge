@@ -257,7 +257,32 @@ type Builder struct {
 	composers    map[string]*axisAcc
 	stats        Stats
 	sourceTracks map[string]int
+
+	// These two maps keep the album artist's id off a performer's page (backlog
+	// B1911). Before B1825 the lookup of a performer MusicBrainz did not know went
+	// on to the album artist, and a row with an id is as a rule not looked up
+	// again. The row does not say so; the album artist's own tracks can. Nothing
+	// of the maps goes into the Catalog.
+	//
+	// witnesses is, by artist key, the set of ids the artist's own tracks carry
+	// (witnessKey). doubtful counts the votes for an id that a performer got on
+	// the albums of one other artist, as far as their names tell
+	// (enrich.MayBeOneArtist). Build leaves such a vote out where the album
+	// artist's witnesses hold its id and no other, and the performer's own do not
+	// hold it.
+	//
+	// Accepted: a performer who is the album artist under a name the comparison
+	// does not match (initials, another spelling, a former name) shows no picture
+	// where every vote is from that artist's albums. It was the right one, and
+	// none is better than another artist's. An id a fingerprint gave is judged
+	// like any other.
+	witnesses map[string]map[string]struct{}
+	doubtful  map[doubtfulVote]int
 }
+
+// doubtfulVote is a vote for an artist id on the album of another artist. Both
+// artists are keys of Builder.artists.
+type doubtfulVote struct{ performer, albumArtist, id string }
 
 type voteMap map[string]int
 
@@ -335,6 +360,8 @@ func New() *Builder {
 		genres:       map[string]*axisAcc{},
 		composers:    map[string]*axisAcc{},
 		sourceTracks: map[string]int{},
+		witnesses:    map[string]map[string]struct{}{},
+		doubtful:     map[doubtfulVote]int{},
 	}
 }
 
@@ -424,13 +451,19 @@ func (b *Builder) Add(r Row) {
 		}
 		ar.nameVotes.add(name)
 		if slices.Contains(idOwners, key) {
-			ar.mbidVotes.add(r.ArtistMBID)
+			b.voteForID(ar, name, r)
 		}
 		ar.tracks++
 		ar.albums[albumID]++
 		if r.IndexedAt > 0 && (ar.addedAt == 0 || r.IndexedAt < ar.addedAt) {
 			ar.addedAt = r.IndexedAt
 		}
+	}
+	if key := witnessKey(r); key != "" {
+		if b.witnesses[key] == nil {
+			b.witnesses[key] = map[string]struct{}{}
+		}
+		b.witnesses[key][r.ArtistMBID] = struct{}{}
 	}
 
 	addAxis(b.genres, genreSegments(r.Genre), albumID)
@@ -495,6 +528,62 @@ func leadCreditKey(artist string) string {
 		return ""
 	}
 	return dupes.Normalize(name)
+}
+
+// voteForID gives ar the row's artist id, which artistIDOwners lets its name
+// have. The vote is doubtful where the row's album artist is one other artist by
+// name. That is asked of the one name, never of the whole artist tag: "Obscure
+// Soprano; Karajan" matches Karajan.
+func (b *Builder) voteForID(ar *artistAcc, name string, r Row) {
+	albumArtist := soleCredit(r.AlbumArtist)
+	key := dupes.Normalize(albumArtist)
+	if key == "" || key == ar.id || enrich.MayBeOneArtist(name, albumArtist) {
+		ar.mbidVotes.add(r.ArtistMBID)
+		return
+	}
+	b.doubtful[doubtfulVote{performer: ar.id, albumArtist: key, id: r.ArtistMBID}]++
+}
+
+// witnessKey returns the key of the artist whose own track a row is, so that the
+// row's id is that artist's, or "" where the row is no such witness. It has an
+// id, an album tag and an artist tag that names one artist, and its album artist
+// tag is blank or names the same one. All as tagged, never as resolved:
+// dupes.Resolve fills an empty tag from the path, and a folder's name proves
+// nothing.
+func witnessKey(r Row) string {
+	if r.ArtistMBID == "" || strings.TrimSpace(r.Album) == "" {
+		return ""
+	}
+	key := dupes.Normalize(soleCredit(r.Artist))
+	if strings.TrimSpace(r.AlbumArtist) != "" && dupes.Normalize(soleCredit(r.AlbumArtist)) != key {
+		return ""
+	}
+	return key
+}
+
+// soleCredit returns the one artist a tag names, as the catalog shows the name.
+// It is "" where the tag is blank, names several, or is a placeholder, as
+// written ("CD [01]") or once cleaned ("Unknown [12]").
+func soleCredit(tag string) string {
+	credits := dupes.SplitArtistDisplayName(dupes.CleanArtistName(tag))
+	if len(credits) != 1 || enrich.IsPlaceholderArtist(tag) || enrich.IsPlaceholderArtist(credits[0]) {
+		return ""
+	}
+	return credits[0]
+}
+
+// settleDoubtfulVotes counts the doubtful votes, once every row is in, but those
+// for an id that the witnesses say is the album artist's.
+func (b *Builder) settleDoubtfulVotes() {
+	for v, n := range b.doubtful {
+		theirs := b.witnesses[v.albumArtist]
+		_, proven := theirs[v.id]
+		_, own := b.witnesses[v.performer][v.id]
+		if proven && len(theirs) == 1 && !own {
+			continue
+		}
+		b.artists[v.performer].mbidVotes[v.id] += n
+	}
 }
 
 // artistSegmentsFor returns the deduped credit segments for one row —
@@ -567,6 +656,7 @@ func (b *Builder) Build(now time.Time) *Catalog {
 		c.albumIndex[a.ID] = i
 	}
 
+	b.settleDoubtfulVotes()
 	c.Artists = make([]Artist, 0, len(b.artists))
 	for _, ar := range b.artists {
 		c.Artists = append(c.Artists, ar.finish())

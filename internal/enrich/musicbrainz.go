@@ -28,6 +28,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -741,6 +742,51 @@ func acceptFolded(cand, candFold, query, queryFold string) bool {
 		return strings.EqualFold(cand, query)
 	}
 	return foldedTokenContains(candFold, queryFold)
+}
+
+// MayBeOneArtist reports whether two artist names may be one artist's: "Herbert
+// von Karajan" and "Karajan", "The Who" and "Who", "U2 feat. Guest" and "U2". It
+// is for a caller that must take two names for two artists before it acts.
+//
+// A yes is a doubt, not a proof: "Anna Karajan" and "Karajan" get one too. So it
+// never says that an id, a picture or a text of one name is the other's, and no
+// lookup asks it. Nor is a no a proof: initials, another spelling and a former
+// name get one.
+//
+// Exported for internal/librarycat, where it decides which votes for an artist
+// id are doubtful (Builder.doubtful). A second copy of the comparison there would
+// drift from the one the lookups accept names by.
+func MayBeOneArtist(a, b string) bool {
+	for _, x := range []string{a, LeadCredit(a)} {
+		for _, y := range []string{b, LeadCredit(b)} {
+			if mayBeOneName(x, y) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mayBeOneName is MayBeOneArtist for two names without their lead credits. One
+// holds the other word for word (acceptFolded, which takes a name of three
+// letters or fewer only whole); or they are equal without a leading article,
+// "The Who" and "Who"; or they are the same words in another order, two or more,
+// "Karajan, Herbert von" and "Herbert von Karajan".
+func mayBeOneName(a, b string) bool {
+	aFold, bFold := foldName(a), foldName(b)
+	if acceptFolded(a, aFold, b, bFold) {
+		return true
+	}
+	if aFold == "" || bFold == "" {
+		return false
+	}
+	if stripLeadingArticle(aFold) == stripLeadingArticle(bFold) {
+		return true
+	}
+	aWords, bWords := strings.Fields(aFold), strings.Fields(bFold)
+	slices.Sort(aWords)
+	slices.Sort(bWords)
+	return len(aWords) > 1 && slices.Equal(aWords, bWords)
 }
 
 // luceneSpecialChars are the characters MusicBrainz's Lucene-style query
