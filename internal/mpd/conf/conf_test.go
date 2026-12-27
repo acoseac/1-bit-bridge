@@ -647,6 +647,45 @@ func TestAnIncludePatternIsNotFollowed(t *testing.T) {
 	}
 }
 
+// TestAFileSaysWhetherMPDMayRunAsAnotherUser: yes for a top-level user, an
+// included file's too, and for what may hold one and was not read: an
+// include not followed or unreadable, a line too long. An optional include
+// that is not there holds none. The user's name is printed nowhere.
+func TestAFileSaysWhetherMPDMayRunAsAnotherUser(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "mpd.conf")
+	mustWrite(t, filepath.Join(root, "user.conf"), "user \"radio\"\n")
+	mustWrite(t, filepath.Join(root, "nested.conf"), "include \"user.conf\"\n")
+	mustWrite(t, filepath.Join(root, "folder", "port.conf"), "port \"6601\"\n")
+	for text, want := range map[string]bool{
+		"port \"6600\"\n# user \"radio\"\n":                    false,
+		"audio_output {\nuser \"radio\"\n}\n":                  false,
+		"include \"folder/port.conf\"\n":                       false,
+		"include_optional \"gone.conf\"\n":                     false,
+		"user \"radio\"\n":                                     true,
+		"user radio\n":                                         true,
+		"include \"user.conf\"\n":                              true,
+		"include \"nested.conf\"\n":                            true,
+		"include \"gone.conf\"\n":                              true,
+		"include \"mpd.conf\"\n":                               true,
+		"include folder/port.conf\n":                           true,
+		"include_optional \"folder\"\n":                        true,
+		"include \"folder/*.conf\"\n":                          true,
+		"include_optional \"folder/*.conf\"\n":                 true,
+		"user \"" + strings.Repeat("x", maxLineBytes) + "\"\n": true,
+	} {
+		mustWrite(t, path, text)
+		f, err := ReadFile(root, "/mpd.conf", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := f.MayRunAsAnotherUser(); got != want {
+			t.Errorf("%.40q: %v, want %v; problems %q", text, got, want, f.Problems)
+		}
+		assertNoSecret(t, "radio", f)
+	}
+}
+
 func TestConfCandidateKeepsACloudPlaceholder(t *testing.T) {
 	if !confCandidate(fs.ModeIrregular | 0o666) {
 		t.Fatal("a Windows cloud placeholder (ModeIrregular) was refused; IsRegular rejects it")

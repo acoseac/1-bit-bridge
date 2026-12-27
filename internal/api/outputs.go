@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -69,13 +70,17 @@ type OutputPlayer struct {
 // http://127.0.0.1:<port>, which only this MPD can reach: the app hands
 // it <base>/dlna/file/<trackID> for a bridge track its database lacks.
 // Additive, and absent while the route is not serving.
+// MusicFolderUnknown is for the player checklist, which reads this struct in
+// this process, and is never on the wire: MPD answered, and the folder it
+// plays from is not known.
 type OutputMPD struct {
-	Port             int      `json:"port"`
-	Addresses        []string `json:"addresses"`
-	Version          string   `json:"version"`
-	State            string   `json:"state"`
-	ReachableFromLAN bool     `json:"reachableFromLAN"`
-	LoopbackBaseURL  string   `json:"loopbackBaseURL,omitempty"`
+	Port               int      `json:"port"`
+	Addresses          []string `json:"addresses"`
+	Version            string   `json:"version"`
+	State              string   `json:"state"`
+	ReachableFromLAN   bool     `json:"reachableFromLAN"`
+	LoopbackBaseURL    string   `json:"loopbackBaseURL,omitempty"`
+	MusicFolderUnknown bool     `json:"-"`
 }
 
 // OutputDAC is one sound card. IsMPDsOutput is true or null, never
@@ -937,10 +942,7 @@ func sessionBroken(err error) bool {
 func (o *localOutputs) build(ctx context.Context) (OutputsResponse, error) {
 	cfg := o.outputConfig()
 	_, rep, opt := o.probe(ctx)
-	endpoint := rep.MPD.Endpoint
-	if endpoint == "" {
-		endpoint = opt.Endpoint
-	}
+	endpoint, shown := endpoints(rep, opt)
 	sess, _ := o.session(ctx, endpoint, cfg.Password)
 	redialed := false
 	// again drops a dead session and dials once more in this build.
@@ -978,7 +980,7 @@ func (o *localOutputs) build(ctx context.Context) (OutputsResponse, error) {
 		player.Version = version
 	}
 	var lookup mpd.PathLookup
-	if sess != nil && rep.MusicDirectory != "" {
+	if sess != nil && rep.MusicFolder() != "" {
 		lookup = func(ctx context.Context, mpdPath string) (bool, error) {
 			if sess == nil {
 				return false, errors.New("mpd: no session")
@@ -994,13 +996,16 @@ func (o *localOutputs) build(ctx context.Context) (OutputsResponse, error) {
 			return ok, nil
 		}
 	}
-	rules := o.pathRules(ctx, rep.MusicDirectory, lookup)
+	rules := o.pathRules(ctx, rep.MusicFolder(), lookup)
 	mpdInfo := &OutputMPD{
 		Port:             port,
 		Addresses:        addrs,
 		Version:          version,
 		State:            state,
 		ReachableFromLAN: len(addrs) > 0,
+		// Not after an inspection given up, or one MPD did not answer: the
+		// next one may tell the folder.
+		MusicFolderUnknown: version != "" && rep.MPD.Version != "" && rep.MusicFolder() == "",
 	}
 	if o.loopback != nil {
 		mpdInfo.LoopbackBaseURL = o.loopback()
@@ -1010,7 +1015,7 @@ func (o *localOutputs) build(ctx context.Context) (OutputsResponse, error) {
 	var outputs []OutputInfo
 	if len(dacs) == 0 {
 		one := base
-		one.ID = outputID(o.identity, endpoint, "", "")
+		one.ID = outputID(o.identity, shown, "", "")
 		outputs = []OutputInfo{one}
 	} else {
 		outputs = make([]OutputInfo, len(dacs))
@@ -1020,7 +1025,7 @@ func (o *localOutputs) build(ctx context.Context) (OutputsResponse, error) {
 			one.PathRules = copied
 			d := dac
 			one.DAC = &d
-			one.ID = outputID(o.identity, endpoint, dac.ID, dac.USBID)
+			one.ID = outputID(o.identity, shown, dac.ID, dac.USBID)
 			outputs[i] = one
 		}
 	}
@@ -1068,7 +1073,8 @@ func (o *localOutputs) pathRules(ctx context.Context, musicDir string, lookup mp
 	o.mu.Unlock()
 	var tracks []string
 	trackErr := false
-	if o.tracks != nil {
+	// With no folder no root is matched, and no track is asked for.
+	if o.tracks != nil && musicDir != "" {
 		got, err := o.tracks(ctx)
 		if err != nil {
 			trackErr = true
@@ -1306,16 +1312,37 @@ func hostOf(raw string) string {
 	return u.Hostname()
 }
 
+// endpoints is MPD's address to dial and the one to show, each the configured
+// one where the probe left none. An output's id is made from the one to show:
+// it is a plain hash that clients keep, and the address to dial can hold MPD's
+// password.
+func endpoints(rep mpd.Report, opt mpd.Options) (dial, shown string) {
+	return cmp.Or(rep.DialEndpoint(), opt.Endpoint), cmp.Or(rep.MPD.Endpoint, opt.Endpoint)
+}
+
+// listenPort is the port in the address dialled, else the one MPD's
+// configuration file gives, else MPD's default. The file is opened only where
+// the probe read it: a probe given up may have hung on that very file.
 func listenPort(endpoint string, rep mpd.Report, opt mpd.Options) int {
 	if p, ok := tcpPort(endpoint); ok {
 		return p
 	}
-	if rep.ConfPath != "" {
-		if f, err := conf.ReadFile(opt.Root, rep.ConfPath, rep.ConfPath); err == nil && f.Port != nil && *f.Port > 0 {
+	if rep.ConfFile() != "" {
+		root, path := confName(rep, opt)
+		if f, err := conf.ReadFile(root, path, path); err == nil && f.Port != nil && *f.Port > 0 {
 			return *f.Port
 		}
 	}
 	return conf.DefaultPort
+}
+
+// confName is the configuration file to open again, and the root it is read
+// under. The probe may name the file it read by its symlink-resolved path, so
+// a configured one is opened by its own name: a relative include is looked for
+// beside that one, as the probe did.
+func confName(rep mpd.Report, opt mpd.Options) (root, path string) {
+	path = cmp.Or(opt.Conf, rep.ConfFile())
+	return confRoot(opt.Root, path), path
 }
 
 func tcpPort(endpoint string) (int, bool) {
@@ -1368,6 +1395,7 @@ func OutputIdentity(dataDir string) string {
 
 // outputID is what the app stores for an output. The card index is not
 // an input: it changes when a DAC is replugged or the box reboots.
+// endpoint is MPD's address as shown, never the one dialled (endpoints).
 // alsaID is the id string from /proc/asound/cards, and usbID is
 // vendor:product. Both are empty when the element names no card.
 func outputID(identity, endpoint, alsaID, usbID string) string {

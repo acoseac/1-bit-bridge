@@ -40,7 +40,7 @@ var sqlOpenSites = map[sqlOpenSite]string{
 var admissionOrder = map[sqlOpenSite][]string{
 	{"internal/manifest/store.go", "openStore"}:                     {"holdStoreShared", "CheckRestoreJournal", "symlinkAtStore", "Precreate", "lockLadder", "openStoreDB"},
 	{"internal/manifest/migration_pending.go", "PendingMigrations"}: {"holdStoreShared", "CheckRestoreJournal", "Open"},
-	{"internal/backup/backup.go", "captureInto"}:                    {"holdLiveStore", "completeCapturedPlayerSeal", "MkdirAll", "createUniqueSnapshotDir", "vacuumInto"},
+	{"internal/backup/backup.go", "captureInto"}:                    {"holdLiveStore", "completeCapturedPlayerSeal", "mkdirBackups", "createUniqueSnapshotDir", "vacuumInto"},
 	{"internal/backup/restore_store.go", "holdLiveStore"}:           {"HoldLiveStore", "CheckRestoreJournal"},
 	{"internal/backup/backup.go", "RestoreWithOptions"}:             {"holdRestoredStore", "promoteDatabase"},
 }

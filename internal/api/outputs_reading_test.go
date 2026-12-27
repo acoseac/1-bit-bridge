@@ -1618,9 +1618,26 @@ func TestAHybridMPDFetchesThroughTheLoopbackRouteIsLossy(t *testing.T) {
 // the bridge's row when a root's prefix rule and os.SameFile say so, and a
 // song it fetches from the loopback track route is the row its id names.
 // A file changed since the scan, a URL elsewhere, a path outside every
-// root and a lossy row are named as such.
+// root and a lossy row are named as such. In a music folder written with ~
+// the row is named only where that is the bridge's own home.
 func TestReadingNamesTheBridgesOwnRow(t *testing.T) {
 	c := piCaptures[0]
+	t.Run("in a folder written with ~", func(t *testing.T) {
+		hs, token, id := newHomeRig(t, ownConf, "~/mpd/Music", "").serve()
+		_, got, raw := getReading(t, hs, token, id)
+		wantVerdict(t, got, raw, signalpath.FormatPreserved)
+		if row := got.Song.Row; row == nil || row.Via != "path" || row.Path != c.file || !row.Current {
+			t.Fatalf("row %+v", row)
+		}
+	})
+	t.Run("in a folder written with ~ in a file under etc", func(t *testing.T) {
+		hs, token, id := newHomeRig(t, "etc/mpd.conf", "~/mpd/Music", "").serve()
+		_, got, raw := getReading(t, hs, token, id)
+		wantVerdict(t, got, raw, signalpath.Withheld, signalpath.SourceUnknown)
+		if got.Song == nil || got.Song.Row != nil {
+			t.Fatalf("song %+v", got.Song)
+		}
+	})
 	t.Run("by the loopback route", func(t *testing.T) {
 		rig := newReadingRig(t, c.name, c.file, c.track, capturedStatus(t, c.name))
 		const trackID = "0123456789abcdef"

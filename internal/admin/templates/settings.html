@@ -999,7 +999,7 @@
         <label for="backupKeep">Snapshots to keep</label>
         <input type="number" id="backupKeep" name="backupKeep"
                value="{{.Data.BackupKeep}}">
-        <p class="hint">0 is the default, 7; a negative number keeps every snapshot. When retention is enabled, older snapshots are pruned after each run. Kept beyond this count: the newest whose database is verified (while none is, the newest snapshot taken before verification was introduced), the newest whose database verdict is FAILED or INCOMPLETE, and every snapshot whose check is still to come or under way.</p>
+        <p class="hint">0 is the default, 7; a negative number keeps every snapshot. When retention is enabled, older snapshots are pruned after each run. Where the disk that holds them is full, a run may also remove some between its first try and its second, even if the second fails. Kept beyond this count: the newest whose database is verified (while none is, the newest snapshot taken before verification was introduced), the newest whose database verdict is FAILED or INCOMPLETE, and every snapshot whose check is still to come or under way.</p>
       </div>
 
       <h2 class="section-head">Data retention</h2>

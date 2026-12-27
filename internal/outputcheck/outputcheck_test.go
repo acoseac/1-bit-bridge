@@ -67,6 +67,10 @@ func TestEveryLineIsGreenOrSaysItsFixInOneSentence(t *testing.T) {
 		"unproven":             func(in *Input) { in.Roots[0] = RootRule{Root: "INTERNAL", State: "unproven"} },
 		"mismatch":             func(in *Input) { in.Roots[0] = RootRule{Root: "INTERNAL", State: "mismatch", Checked: 20, Found: 3} },
 		"unchecked":            func(in *Input) { in.Roots[0] = RootRule{Root: "INTERNAL", State: "unchecked"} },
+		"unchecked, the folder unknown": func(in *Input) {
+			in.Player.MusicFolderUnknown = true
+			in.Roots[0] = RootRule{Root: "INTERNAL", State: "unchecked"}
+		},
 		"unproven, no route": func(in *Input) {
 			in.Roots[0] = RootRule{Root: "INTERNAL", State: "unproven"}
 			in.Loopback = Loopback{Err: "listen tcp4 127.0.0.1:7791: bind: address already in use"}
@@ -214,6 +218,10 @@ func TestEachStateSaysWhatToDo(t *testing.T) {
 		{"unproven", func(in *Input) { in.Roots[0] = RootRule{Root: "INTERNAL", State: "unproven"} }, "music", Warn, []string{"INTERNAL", "music directory"}},
 		{"mismatch", func(in *Input) { in.Roots[0] = RootRule{Root: "INTERNAL", State: "mismatch", Checked: 20, Found: 3} }, "music", Warn, []string{"Update MPD's database"}},
 		{"unchecked", func(in *Input) { in.Roots[0] = RootRule{Root: "INTERNAL", State: "unchecked"} }, "music", Warn, []string{"Player line"}},
+		{"unchecked, the folder unknown", func(in *Input) {
+			in.Player.MusicFolderUnknown = true
+			in.Roots[0] = RootRule{Root: "INTERNAL", State: "unchecked"}
+		}, "music", Warn, []string{"music_directory", "absolute path", "restart MPD"}},
 		{"unproven, port taken", func(in *Input) {
 			in.Roots[0] = RootRule{Root: "INTERNAL", State: "unproven"}
 			in.Loopback = Loopback{Err: "bind: address already in use"}

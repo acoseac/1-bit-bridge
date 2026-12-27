@@ -345,11 +345,12 @@ func checklistInput(resp api.OutputsResponse) outputcheck.Input {
 		}
 		if i == 0 || in.Player.Port == 0 {
 			in.Player = outputcheck.Player{
-				Software:   o.Player.Software,
-				Version:    o.Player.Version,
-				MPDVersion: o.MPD.Version,
-				Port:       o.MPD.Port,
-				Addresses:  o.MPD.Addresses,
+				Software:           o.Player.Software,
+				Version:            o.Player.Version,
+				MPDVersion:         o.MPD.Version,
+				Port:               o.MPD.Port,
+				Addresses:          o.MPD.Addresses,
+				MusicFolderUnknown: o.MPD.MusicFolderUnknown,
 			}
 			in.Loopback.BaseURL = o.MPD.LoopbackBaseURL
 			in.Roots = nil
