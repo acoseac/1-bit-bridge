@@ -112,14 +112,6 @@ func (s *Store) replaceCover(ctx context.Context, dataDir string, c PlaylistCove
 		if err = s.SetPlaylistCover(ctx, c); err == nil {
 			return nil
 		}
-		// An error does not say that no row was written: the row does.
-		row, ok, rerr := s.GetPlaylistCover(ctx, c.Scope, c.Key)
-		if rerr == nil && ok && row.ImageHash == c.ImageHash {
-			return nil
-		}
-		if rerr != nil {
-			err = fmt.Errorf("%w; reading its row again: %w", err, rerr)
-		}
 		err = fmt.Errorf("%w: %w", ErrCoverNotRecorded, err)
 	}
 	if rerr := restoreCover(path, old, had); rerr != nil {

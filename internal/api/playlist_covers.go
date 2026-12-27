@@ -64,7 +64,9 @@ func (s *Server) coverHashForKey(ctx context.Context, scope, key string) string 
 }
 
 // pruneCover removes a cover mapping + its on-disk JPEG (orphan cleanup on
-// playlist delete). Best-effort — never fails the caller's operation.
+// playlist delete). Best-effort — never fails the caller's operation. It waits for
+// a change of the cover under way and removes nothing once ctx is over by then, so
+// its caller hands it one that does not end with the request.
 func (s *Server) pruneCover(ctx context.Context, scope, key string) {
 	cfg := s.cfgHolder.Load()
 	if s.coverStore == nil || cfg == nil {

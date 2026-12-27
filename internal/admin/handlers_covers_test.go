@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -150,8 +151,9 @@ func coverUpload(t *testing.T, side int) (body []byte, hash string) {
 	return body, hash
 }
 
-// sendCover sends the console a change of a cover on ctx and returns its status.
-func sendCover(ctx context.Context, srv *Server, method, scope, key string, body io.Reader) int {
+// sendCover sends the console a change of a cover on ctx and returns its answer, the
+// status and a refusal's own words: "200", "500 could not record cover".
+func sendCover(ctx context.Context, srv *Server, method, scope, key string, body io.Reader) string {
 	route := "/api/playlists/"
 	if scope == manifest.CoverScopeSmartMix {
 		route = "/api/smart-playlists/"
@@ -161,7 +163,11 @@ func sendCover(ctx context.Context, srv *Server, method, scope, key string, body
 	req.Header.Set("content-type", "application/json")
 	rw := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rw, req)
-	return rw.Code
+	var refusal struct{ Message string }
+	if rw.Code >= 400 {
+		_ = json.Unmarshal(rw.Body.Bytes(), &refusal) // no words where it is no refusal
+	}
+	return strings.TrimSpace(fmt.Sprint(rw.Code, " ", refusal.Message))
 }
 
 // requireCover requires the hash of a cover's bytes on disk and the hash its row
@@ -189,8 +195,8 @@ func requireCover(t *testing.T, srv *Server, scope, key, wantFile, wantRow strin
 func storeCover(t *testing.T, srv *Server, scope, key string, side int) string {
 	t.Helper()
 	body, hash := coverUpload(t, side)
-	if code := sendCover(t.Context(), srv, "POST", scope, key, bytes.NewReader(body)); code != 200 {
-		t.Fatalf("upload: %d, want 200", code)
+	if got := sendCover(t.Context(), srv, "POST", scope, key, bytes.NewReader(body)); got != "200" {
+		t.Fatalf("upload: %s, want 200", got)
 	}
 	requireCover(t, srv, scope, key, hash, hash)
 	return hash
@@ -212,13 +218,14 @@ func refuseCoverRows(t *testing.T, srv *Server) {
 }
 
 // TestACoverThatCannotBeRecordedLeavesTheOneBeforeIt: the database refuses the
-// row of a new cover once its file is written, the request still live, and what
-// was there before is there again: its bytes and its hash, or neither.
+// row of a new cover once its file is written, which the hook counts, the request
+// still live, and what was there before is there again: its bytes and its hash, or
+// neither.
 func TestACoverThatCannotBeRecordedLeavesTheOneBeforeIt(t *testing.T) {
 	upload := func(t *testing.T, srv *Server, scope, key string) {
 		body, _ := coverUpload(t, 50)
-		if code := sendCover(t.Context(), srv, "POST", scope, key, bytes.NewReader(body)); code != 500 {
-			t.Errorf("upload: %d, want 500", code)
+		if got := sendCover(t.Context(), srv, "POST", scope, key, bytes.NewReader(body)); got != "500 could not record cover" {
+			t.Errorf("upload: %s, want 500 could not record cover", got)
 		}
 	}
 	for _, c := range []struct {
@@ -242,7 +249,12 @@ func TestACoverThatCannotBeRecordedLeavesTheOneBeforeIt(t *testing.T) {
 				old = storeCover(t, srv, c.scope, c.key, c.before)
 			}
 			refuseCoverRows(t, srv)
+			written := 0
+			srv.deps.Manifest.SetAfterCoverWriteForTest(func() error { written++; return nil })
 			c.change(t, srv, c.scope, c.key)
+			if written != 1 {
+				t.Fatalf("the change wrote %d files, want the one whose row is refused", written)
+			}
 			requireCover(t, srv, c.scope, c.key, old, old)
 		})
 	}
@@ -265,12 +277,15 @@ func (b cancelAtEnd) Read(p []byte) (int, error) {
 
 // TestACoverIsLeftAloneOnceItsRequestIsOver: a request that has ended before its
 // change begins, an upload's once its body has been read, changes neither the
-// file nor the row, and its answer is no success.
+// file nor the row, and is answered as a change that could not be made.
 func TestACoverIsLeftAloneOnceItsRequestIsOver(t *testing.T) {
-	for method, scope := range map[string]string{"POST": manifest.CoverScopePlaylist, "DELETE": manifest.CoverScopeSmartMix} {
+	for method, c := range map[string]struct{ scope, answer string }{
+		"POST":   {manifest.CoverScopePlaylist, "500 could not write cover"},
+		"DELETE": {manifest.CoverScopeSmartMix, "500 could not delete cover"},
+	} {
 		t.Run(method, func(t *testing.T) {
 			srv, _, _ := newTestServer(t)
-			old := storeCover(t, srv, scope, coverPlaylist, 40)
+			old := storeCover(t, srv, c.scope, coverPlaylist, 40)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			var body io.Reader
@@ -279,10 +294,10 @@ func TestACoverIsLeftAloneOnceItsRequestIsOver(t *testing.T) {
 			} else {
 				cancel()
 			}
-			if code := sendCover(ctx, srv, method, scope, coverPlaylist, body); code < 300 || ctx.Err() == nil {
-				t.Errorf("answered %d with the request's context %v, want no success and a request cancelled", code, ctx.Err())
+			if got := sendCover(ctx, srv, method, c.scope, coverPlaylist, body); got != c.answer || ctx.Err() == nil {
+				t.Errorf("answered %s with the request's context %v, want %s and a request cancelled", got, ctx.Err(), c.answer)
 			}
-			requireCover(t, srv, scope, coverPlaylist, old, old)
+			requireCover(t, srv, c.scope, coverPlaylist, old, old)
 		})
 	}
 }
@@ -297,8 +312,8 @@ func TestACoverWrittenAsItsRequestEndsIsRecorded(t *testing.T) {
 	defer cancel()
 	srv.deps.Manifest.SetAfterCoverWriteForTest(func() error { cancel(); return nil })
 	body, hash := coverUpload(t, 50)
-	if code := sendCover(ctx, srv, "POST", scope, key, bytes.NewReader(body)); code != 200 || ctx.Err() == nil {
-		t.Errorf("answered %d with the request's context %v, want 200 and a request cancelled", code, ctx.Err())
+	if got := sendCover(ctx, srv, "POST", scope, key, bytes.NewReader(body)); got != "200" || ctx.Err() == nil {
+		t.Errorf("answered %s with the request's context %v, want 200 and a request cancelled", got, ctx.Err())
 	}
 	requireCover(t, srv, scope, key, hash, hash)
 }
@@ -310,28 +325,30 @@ func TestACoverWrittenAsItsRequestEndsIsRecorded(t *testing.T) {
 func TestAChangeOfACoverWaitsForTheOneUnderWay(t *testing.T) {
 	const mix, list = manifest.CoverScopeSmartMix, manifest.CoverScopePlaylist
 	keys := map[string]string{mix: "christmas", list: coverPlaylist}
-	type change func(ctx context.Context, srv *Server, body []byte)
-	var upload change = func(ctx context.Context, srv *Server, body []byte) {
-		sendCover(ctx, srv, "POST", list, keys[list], bytes.NewReader(body))
+	type change func(ctx context.Context, srv *Server, body []byte) string
+	var upload change = func(ctx context.Context, srv *Server, body []byte) string {
+		return sendCover(ctx, srv, "POST", list, keys[list], bytes.NewReader(body))
 	}
-	var remove change = func(ctx context.Context, srv *Server, _ []byte) {
-		sendCover(ctx, srv, "DELETE", list, keys[list], nil)
+	var remove change = func(ctx context.Context, srv *Server, _ []byte) string {
+		return sendCover(ctx, srv, "DELETE", list, keys[list], nil)
 	}
-	var copyMix change = func(ctx context.Context, srv *Server, _ []byte) {
+	var copyMix change = func(ctx context.Context, srv *Server, _ []byte) string {
 		srv.copySmartMixCoverToPlaylist(ctx, keys[mix], keys[list])
+		return "" // a copy that fails is a warning in the log
 	}
 	for _, c := range []struct {
 		name, scope string // of the cover whose upload is parked
 		second      change
-		ends        bool // the second's request, while it waits
-		side        int  // of the playlist's picture in the end, 0 for none
+		ends        bool   // the second's request, while it waits
+		answer      string // the second's
+		side        int    // of the playlist's picture in the end, 0 for none
 	}{
-		{"another upload", list, upload, false, 60},
-		{"another upload whose request ends", list, upload, true, 50},
-		{"a delete", list, remove, false, 0},
-		{"a delete whose request ends", list, remove, true, 50},
-		{"a smart mix's copied over it as its request ends", list, copyMix, true, 60},
-		{"a copy of it", mix, copyMix, false, 50},
+		{"another upload", list, upload, false, "200", 60},
+		{"another upload whose request ends", list, upload, true, "500 could not write cover", 50},
+		{"a delete", list, remove, false, "204", 0},
+		{"a delete whose request ends", list, remove, true, "500 could not delete cover", 50},
+		{"a smart mix's copied over it as its request ends", list, copyMix, true, "", 60},
+		{"a copy of it", mix, copyMix, false, "", 50},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv, _, _ := newTestServer(t)
@@ -361,12 +378,13 @@ func TestAChangeOfACoverWaitsForTheOneUnderWay(t *testing.T) {
 				return ended
 			}
 
-			ctx, code := t.Context(), 0
-			uploaded := start(func() { code = sendCover(ctx, srv, "POST", c.scope, keys[c.scope], bytes.NewReader(first)) })
+			ctx := t.Context()
+			var firstGot, secondGot string
+			uploaded := start(func() { firstGot = sendCover(ctx, srv, "POST", c.scope, keys[c.scope], bytes.NewReader(first)) })
 			await(t, parked, "the upload did not write its file")
 			secondCtx, end := context.WithCancel(ctx)
 			defer end()
-			changed := start(func() { c.second(secondCtx, srv, second) })
+			changed := start(func() { secondGot = c.second(secondCtx, srv, second) })
 			select {
 			case <-waits:
 			case <-changed:
@@ -388,8 +406,8 @@ func TestAChangeOfACoverWaitsForTheOneUnderWay(t *testing.T) {
 			release()
 			await(t, uploaded, "the upload let go did not end")
 			await(t, changed, "the second change did not end")
-			if code != 200 {
-				t.Errorf("the upload let go: %d, want 200", code)
+			if firstGot != "200" || secondGot != c.answer {
+				t.Errorf("the upload let go was answered %q and the second change %q, want 200 and %q", firstGot, secondGot, c.answer)
 			}
 			requireCover(t, srv, list, keys[list], want, want)
 		})
@@ -429,8 +447,8 @@ func TestACoverThatCannotBeReadIsNotReplaced(t *testing.T) {
 				t.Fatal(err)
 			}
 			body, _ := coverUpload(t, 50)
-			if code := sendCover(t.Context(), srv, "POST", scope, key, bytes.NewReader(body)); code != 500 {
-				t.Errorf("upload: %d, want 500", code)
+			if got := sendCover(t.Context(), srv, "POST", scope, key, bytes.NewReader(body)); got != "500 could not write cover" {
+				t.Errorf("upload: %s, want 500 could not write cover", got)
 			}
 			if err := c.mend(path, fi.Size()); err != nil {
 				t.Fatal(err)
@@ -440,8 +458,8 @@ func TestACoverThatCannotBeReadIsNotReplaced(t *testing.T) {
 			if err := c.spoil(path, fi.Size()); err != nil {
 				t.Fatal(err)
 			}
-			if code := sendCover(t.Context(), srv, "DELETE", scope, key, nil); code != 204 {
-				t.Errorf("delete: %d, want 204", code)
+			if got := sendCover(t.Context(), srv, "DELETE", scope, key, nil); got != "204" {
+				t.Errorf("delete: %s, want 204", got)
 			}
 			requireCover(t, srv, scope, key, "", "")
 			storeCover(t, srv, scope, key, 50)

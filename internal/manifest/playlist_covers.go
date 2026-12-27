@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 )
@@ -115,8 +116,10 @@ type PlaylistCover struct {
 }
 
 // SetPlaylistCover upserts a cover mapping, the row alone: a cover's file and its
-// row change together, through PutPlaylistCover and CopyPlaylistCover. Writer
-// contract — s.mu.
+// row change together, through PutPlaylistCover and CopyPlaylistCover. A statement
+// that answers an error may have written the row all the same, so the row, read
+// again, decides: an error says that it does not name c's hash, or that it could not
+// be read. Writer contract — s.mu.
 func (s *Store) SetPlaylistCover(ctx context.Context, c PlaylistCover) error {
 	if c.Scope == "" || c.Key == "" || c.ImageHash == "" {
 		return errors.New("manifest: SetPlaylistCover requires scope, key, image_hash")
@@ -131,7 +134,8 @@ func (s *Store) SetPlaylistCover(ctx context.Context, c PlaylistCover) error {
 		`SELECT image_hash FROM playlist_covers WHERE scope = ? AND key = ?`, c.Scope, c.Key).Scan(&prev); {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
-		return err
+		// What the row named before is not known, so a success here announces nothing.
+		return s.unlessRecorded(ctx, c, err)
 	}
 	changed := !prev.Valid || prev.String != c.ImageHash
 	_, err := s.db.ExecContext(ctx, `
@@ -143,12 +147,28 @@ func (s *Store) SetPlaylistCover(ctx context.Context, c PlaylistCover) error {
 			updated_at = excluded.updated_at
 	`, c.Scope, c.Key, c.ImageHash, c.Ext, c.UpdatedAt)
 	if err != nil {
-		return err
+		if err = s.unlessRecorded(ctx, c, err); err != nil {
+			return err
+		}
 	}
 	if changed && coverChangesPlaylistList(ctx, s.db, c.Scope, c.Key) {
 		s.notePlaylists(ctx)
 	}
 	return nil
+}
+
+// unlessRecorded judges err, the answer of a statement of SetPlaylistCover, by c's
+// row: nil where the row names c's hash all the same, else err, beside it the error
+// of a row that cannot be read. Its caller holds s.mu.
+func (s *Store) unlessRecorded(ctx context.Context, c PlaylistCover, err error) error {
+	row, ok, rerr := s.GetPlaylistCover(context.WithoutCancel(ctx), c.Scope, c.Key)
+	switch {
+	case rerr != nil:
+		return fmt.Errorf("%w; reading its row again: %w", err, rerr)
+	case ok && row.ImageHash == c.ImageHash:
+		return nil
+	}
+	return err
 }
 
 // GetPlaylistCover returns the cover mapping for (scope,key); ok=false when
