@@ -69,6 +69,10 @@ func detectState() menuState {
 	}
 }
 
+// menuStateNow is where menuLoop asks for its state, so that a test can give
+// it one: detectState asks the host which service is installed.
+var menuStateNow = detectState
+
 // menuProbeTimeout bounds the run-state dial in detectState.
 //
 // The probe is SYNCHRONOUS, and deliberately so. A cached value updated
@@ -211,7 +215,7 @@ func installAsServiceLabel(s menuState) string {
 // handler intentionally.
 func menuLoop(ctx context.Context, in *bufio.Reader, stdout, stderr io.Writer) int {
 	for {
-		state := detectState()
+		state := menuStateNow()
 		fmt.Fprintln(stdout)
 		fmt.Fprint(stdout, logo(version.ServerVersion, version.ProtocolVersion))
 		writeStatusLine(stdout, state)
