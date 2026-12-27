@@ -5160,9 +5160,10 @@ function mapEnrichSourceToBases(fd) {
  *
  * `enrichBases` is passed in rather than resolved here because resolving
  * it can FAIL (an unparseable Atlas URL), and the caller is where that
- * error has a message element to go to.
+ * error has a message element to go to. `keepUnconfirmed` is the caller's
+ * too: it hears how each save ended.
  */
-function buildSettingsPayload(form, fd, enrichBases) {
+function buildSettingsPayload(form, fd, enrichBases, keepUnconfirmed) {
   const body = {
     libraryName: fd.get("libraryName"),
     listenAddress: fd.get("listenAddress"),
@@ -5219,8 +5220,10 @@ function buildSettingsPayload(form, fd, enrichBases) {
     // was given or last saved (its defaultValue, which the submit handler
     // moves). A save of another setting must not put an old page's number
     // back over one set since: 7 over -1 turns the deletion of old snapshots
-    // on. Nor may it round a number past 2^53.
-    backupKeep: fd.get("backupKeep") === form.querySelector('[name="backupKeep"]')?.defaultValue
+    // on. Nor may it round a number past 2^53. But while a count this page
+    // sent is unconfirmed, the file may hold that one, and the box's goes out
+    // whatever its text.
+    backupKeep: !keepUnconfirmed && fd.get("backupKeep") === form.querySelector('[name="backupKeep"]')?.defaultValue
       ? undefined
       : numOrUndef(fd.get("backupKeep")),
     // Data retention. numOrUndef for the same reason as the interval
@@ -5406,6 +5409,14 @@ function initSettings() {
     ? normaliseCustomEndpointsText(customEndpointsField.value)
     : "";
 
+  // keepSaves numbers the saves that carry the snapshot count, and
+  // keepUnconfirmed says that the latest of them went out and has no answer
+  // that settles it: the bridge may have written its count or not. Only that
+  // save's own answer takes the mark down. An older one's says nothing of the
+  // count sent after it.
+  let keepSaves = 0;
+  let keepUnconfirmed = false;
+
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const fd = new FormData(form);
@@ -5434,14 +5445,18 @@ function initSettings() {
       return;
     }
 
-    const body = buildSettingsPayload(form, fd, enrichBases);
+    const body = buildSettingsPayload(form, fd, enrichBases, keepUnconfirmed);
+    const keepSave = body.backupKeep === undefined ? 0 : ++keepSaves;
+    const unconfirmedBefore = keepUnconfirmed;
+    if (keepSave) keepUnconfirmed = true;
 
     try {
       const r = await API.patch("/api/settings", body);
       // The next save compares the snapshot count with the text just saved,
       // never with the box, which may have been typed in since.
-      if (body.backupKeep !== undefined) {
+      if (keepSave && keepSave === keepSaves) {
         form.querySelector('[name="backupKeep"]').defaultValue = fd.get("backupKeep");
+        keepUnconfirmed = false;
       }
       // Sync the Advanced raw inputs to what was actually saved so the
       // picker view and the raw view can't disagree after a save.
@@ -5490,6 +5505,11 @@ function initSettings() {
         void API.get("/api/updates").then(renderUpdateTile).catch(() => {});
       }
     } catch (err) {
+      // A 4xx with a code is the bridge's own refusal, which wrote nothing:
+      // the count stands as it did before this save.
+      if (keepSave && keepSave === keepSaves && err.code && err.status >= 400 && err.status < 500) {
+        keepUnconfirmed = unconfirmedBefore;
+      }
       showMsg(msg, "err", "Save failed: " + err.message + updateChecksOffLost(body, err));
     }
   });
