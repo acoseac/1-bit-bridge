@@ -180,7 +180,8 @@ func sweepLibraryLayout(live func() *config.Config, name string, boot config.Boo
 }
 
 // parseTranscodeArgs parses a transcode-family command's flags and applies the
-// positional guard, returning false when the caller should exit 2.
+// positional guard, then the one on --gc with --dry-run, returning false when
+// the caller should exit 2.
 //
 // The two steps live together because they are one step: every command that
 // owns a --filter must run the guard IMMEDIATELY after Parse, before it can
@@ -191,7 +192,22 @@ func parseTranscodeArgs(fs *flag.FlagSet, cmd string, args []string, stderr io.W
 	if err := fs.Parse(args); err != nil {
 		return false
 	}
-	return !refuseFilterPositional(fs, cmd, stderr)
+	return !refuseFilterPositional(fs, cmd, stderr) && !refuseGCDryRun(fs, cmd, stderr)
+}
+
+// refuseGCDryRun says whether fs was given both --gc and --dry-run, refusing the
+// pair on stderr. --gc has no preview, and each of the four commands takes it
+// before it reads --dry-run, so the pair removed what its operator had asked
+// only to see (backlog B1872). It reads the values parsed, so --dry-run=false is
+// no conflict, and a command that does not define both flags has none.
+func refuseGCDryRun(fs *flag.FlagSet, cmd string, stderr io.Writer) bool {
+	for _, name := range []string{"gc", "dry-run"} {
+		if f := fs.Lookup(name); f == nil || f.Value.String() != "true" {
+			return false
+		}
+	}
+	fmt.Fprintf(stderr, "%s: --gc and --dry-run cannot be used together: --gc has no preview. Nothing was removed.\n", cmd)
+	return true
 }
 
 // refuseFilterPositional is the fs.NArg() guard for the four transcode-family

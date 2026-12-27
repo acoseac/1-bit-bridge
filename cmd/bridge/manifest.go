@@ -66,6 +66,10 @@ func manifestCmd(ctx context.Context, args []string, stdin io.Reader, stdout, st
 // rows there. The resolved config + DB paths are printed before anything
 // is touched (on the --yes path too, so a scripted run leaves a record
 // of which database it hit).
+//
+// It takes flags only. A folder does not narrow the purge, and flag stops at
+// the first word that is not one, leaving a --config after it unread: so any
+// such word is refused before the config is read (backlog B1868).
 func manifestClearMissingCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet(cmdNameManifestClearMissing, flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -74,6 +78,9 @@ func manifestClearMissingCmd(ctx context.Context, args []string, stdin io.Reader
 	fs.BoolVar(&yes, "y", false, "short alias for --yes")
 	cfgPath := fs.String("config", "", "path to bridge.yaml (default: ./bridge.yaml, else the platform config dir)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if refuseStrayArgument(fs, cmdNameManifestClearMissing, stderr) {
 		return 2
 	}
 

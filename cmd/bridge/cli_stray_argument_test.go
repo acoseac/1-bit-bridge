@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/doctor"
+	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	servertls "github.com/acoseac/1-bit-bridge/internal/tls"
 	"github.com/acoseac/1-bit-bridge/internal/updater"
 )
@@ -39,7 +40,9 @@ func newStrayFixture(t *testing.T) strayFixture {
 		t.Fatal(err)
 	}
 	pair := func(cfg, data string) (string, string) {
-		body := "libraryRoots:\n  - " + lib + "\ndataDir: " + data + "\nupdate:\n  checkEnabled: false\n"
+		// An ephemeral admin port: clear-missing asks a fixed one, the default
+		// included, whether a bridge runs, and one on this host would answer.
+		body := "libraryRoots:\n  - " + lib + "\ndataDir: " + data + "\nupdate:\n  checkEnabled: false\nadminAddress: 127.0.0.1:0\n"
 		if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -87,9 +90,10 @@ func strayTree(t *testing.T, dir string) string {
 	return tree.String()
 }
 
-// strayCall runs one of the five through its real entry point: cert rotate
-// declining its prompt, update off by its file with the test's releases client,
-// and serve through run, its deadline failing a case that would start a bridge.
+// strayCall runs one of the six through its real entry point: cert rotate and
+// clear-missing declining their questions, update off by its file with the test's
+// releases client, and serve through run, its deadline failing a case that would
+// start a bridge.
 func strayCall(t *testing.T, cmd string, args []string, stdout, stderr *bytes.Buffer) int {
 	t.Helper()
 	switch cmd {
@@ -99,6 +103,8 @@ func strayCall(t *testing.T, cmd string, args []string, stdout, stderr *bytes.Bu
 		return certRotateCmd(args, strings.NewReader("no\n"), stdout, stderr)
 	case "doctor":
 		return doctorCmd(args, stdout, stderr)
+	case "manifest clear-missing":
+		return manifestClearMissingCmd(t.Context(), args, strings.NewReader("no\n"), stdout, stderr)
 	case "update":
 		t.Setenv(updateCheckVar, "")
 		os.Unsetenv(updateCheckVar)
@@ -114,17 +120,18 @@ func strayCall(t *testing.T, cmd string, args []string, stdout, stderr *bytes.Bu
 	return code
 }
 
-// TestTheFiveCommandsRefuseAStrayArgument: flag stops at the first argument
+// TestTheSixCommandsRefuseAStrayArgument: flag stops at the first argument
 // that is not a flag, so a config path a shell's quoting split arrives as
-// --config <its head> and a stray tail. Each of the five names the first stray
+// --config <its head> and a stray tail. Each of the six names the first stray
 // argument on stderr in two lines and exits 2, nothing else printed or changed
 // under D; plain serve, though, then does exactly what the call without it does.
-func TestTheFiveCommandsRefuseAStrayArgument(t *testing.T) {
+func TestTheSixCommandsRefuseAStrayArgument(t *testing.T) {
 	const tail = "Briens Dir/bridge.yaml"
 	for _, c := range []struct{ name, cmd, stray, words string }{
 		{"cert info", "cert info", tail, "<split>"},
 		{"cert rotate", "cert rotate", tail, "<split>|--yes"},
 		{"doctor", "doctor", tail, "<split>"},
+		{"manifest clear-missing", "manifest clear-missing", tail, "--yes|<split>"},
 		{"serve --validate-config", "serve", tail, "--validate-config|<split>"},
 		{"serve (plain)", "serve", tail, "--config|<absent>|" + tail},
 		{"update", "update", tail, "<split>|--check"},
@@ -168,18 +175,20 @@ func TestTheFiveCommandsRefuseAStrayArgument(t *testing.T) {
 	}
 }
 
-// TestTheFiveCommandsTakeAPathWithASpaceAsOneArgument is the guard beside it:
-// handed the intended config's path as one argument, the five read that config
+// TestTheSixCommandsTakeAPathWithASpaceAsOneArgument is the guard beside it:
+// handed the intended config's path as one argument, the six read that config
 // (exiting with one of code's) and refuse nothing, pair B as it was, and cert
 // info with nothing after its flags runs as before. Each row tells B from A, at
 // <head>: cert info and cert rotate by B's fingerprint, doctor by its config-file
-// and data-dir lines, update by the path its refusal names, and serve
+// and data-dir lines, clear-missing by the config it prints before the question
+// it is declined at, update by the path its refusal names, and serve
 // --validate-config by taking B where A, made to refuse first, is refused.
-func TestTheFiveCommandsTakeAPathWithASpaceAsOneArgument(t *testing.T) {
+func TestTheSixCommandsTakeAPathWithASpaceAsOneArgument(t *testing.T) {
 	for _, c := range []struct{ name, cmd, words, says, saysNot, code string }{
 		{"cert info", "cert info", "--config|<intended>", "<fpB>", "<fpA>", "0"},
 		{"cert rotate", "cert rotate", "--config|<intended>", "Current fingerprint: <fpB>\n|\nAborted.\n", "<fpA>", "1"},
 		{"doctor", "doctor", "--config|<intended>", "", "", "0|1"},
+		{"manifest clear-missing", "manifest clear-missing", "--config|<intended>", "Config:   <intended>\n|Type WIPE to confirm: ", "", "1"},
 		{"serve --validate-config", "serve", "--validate-config|--config|<intended>", "", "", "0"},
 		{"update", "update", "--config|<intended>|--check", "update checks are off (update.checkEnabled is false in <intended>)", "", "1"},
 		{"cert info, nothing after its flags", "cert info", "--config|<head>|--json", "", "", "0"},
@@ -187,7 +196,7 @@ func TestTheFiveCommandsTakeAPathWithASpaceAsOneArgument(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newStrayFixture(t)
 			if c.cmd == "serve" {
-				head, refusal := f.r.Replace("<head>"), updater.ConfigRefusedPrefix+"line 6: that key is not a field of type config.Config"
+				head, refusal := f.r.Replace("<head>"), updater.ConfigRefusedPrefix+"line 7: that key is not a field of type config.Config"
 				a, err := os.ReadFile(head)
 				if err == nil {
 					err = os.WriteFile(head, append(a, "notASetting: 1\n"...), 0o600)
@@ -225,15 +234,81 @@ func TestTheFiveCommandsTakeAPathWithASpaceAsOneArgument(t *testing.T) {
 	}
 }
 
-// TestEachOfTheFiveCallsTheStrayArgumentRefusal pins the call as
+// missingRows are the rows writeMissingInstall's installs hold, each marked
+// missing: one in the album a stray folder names, one in another.
+var missingRows = []string{"Album A/01.flac", "Album B/01.flac"}
+
+// writeMissingInstall writes an install holding missingRows at dir and returns
+// its config's path. Its admin port is ephemeral, as newStrayFixture's are.
+func writeMissingInstall(t *testing.T, dir string) string {
+	t.Helper()
+	cfg, data, lib := filepath.Join(dir, "bridge.yaml"), filepath.Join(dir, "data"), filepath.Join(dir, "Music")
+	body := fmt.Sprintf("libraryRoots:\n  - %q\ndataDir: %q\nadminAddress: 127.0.0.1:0\n", lib, data)
+	if err := errors.Join(os.Mkdir(lib, 0o755), os.WriteFile(cfg, []byte(body), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	store := openGCStore(t, manifest.DefaultDBPath(data))
+	for _, row := range missingRows {
+		if err := store.UpsertTrack(t.Context(), &manifest.Track{Path: row, Size: 1, ModTime: time.Unix(0, 0).UTC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := store.IncrementMissingTracksAndDeleteAtThreshold(t.Context(), missingRows, 99)
+	if err = errors.Join(err, store.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+// TestClearMissingRefusesAWordAfterItsFlags: a folder after --yes was dropped,
+// and every row marked missing went; a word before --config had it purge the
+// install of the folder it ran from (backlog B1868). Both are refused, exit 2,
+// the word named before any config is read, and no row goes from either install;
+// with flags alone the rows of the install --config names go, and no others.
+func TestClearMissingRefusesAWordAfterItsFlags(t *testing.T) {
+	for _, c := range []struct{ name, words, stray string }{
+		{"a folder", "--yes|Album A", "Album A"},
+		{"a word before --config", "--yes|stray|--config|<other>", "stray"},
+		{"a folder, its config not there", "--yes|--config|<absent>|Album A", "Album A"},
+		{"flags alone", "--yes|--config|<other>", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			here, _ := isolateConfigEnv(t)
+			other := t.TempDir()
+			writeMissingInstall(t, here)
+			cfg := writeMissingInstall(t, other)
+			args := strings.Split(strings.NewReplacer("<other>", cfg, "<absent>", cfg+".absent").Replace(c.words), "|")
+			code, says := 0, ""
+			if c.stray != "" {
+				code, says = 2, "manifest clear-missing: unexpected argument \""+c.stray+"\"\n"
+			}
+			var stdout, stderr bytes.Buffer
+			if got := strayCall(t, "manifest clear-missing", args, &stdout, &stderr); got != code || !strings.HasPrefix(stderr.String(), says) {
+				t.Errorf("clear-missing %q exited %d, want %d and first %q\nstdout: %s\nstderr: %s", args, got, code, says, stdout.String(), stderr.String())
+			}
+			for _, row := range missingRows {
+				if !trackExists(t, here, row) {
+					t.Errorf("clear-missing %q removed %q from the install of the folder it ran in", args, row)
+				}
+				if there := trackExists(t, other, row); there != (c.stray != "") {
+					t.Errorf("clear-missing %q left %q in the other install: %v, want %v", args, row, there, c.stray != "")
+				}
+			}
+		})
+	}
+}
+
+// TestEachOfTheSixCallsTheStrayArgumentRefusal pins the call as
 // TestEveryPathScopedFlagsetGuardsItsPositionals pins its guard: once in each of
-// the five, after fs.Parse and before every read of the config, with comments and
-// literals stripped (readPackageFile), and by its FlagSet's name as written.
-func TestEachOfTheFiveCallsTheStrayArgumentRefusal(t *testing.T) {
+// the six, after fs.Parse and before every read of the config, with comments and
+// literals stripped (readPackageFile), and by its FlagSet's name as written: a
+// literal, but for clear-missing's, which manifest.go keeps in a constant.
+func TestEachOfTheSixCallsTheStrayArgumentRefusal(t *testing.T) {
 	pins := []struct{ file, fn, name, reads string }{
 		{"cert.go", "certInfoCmd", "cert info", "loadCLIConfig("},
 		{"cert.go", "certRotateCmd", "cert rotate", "loadCLIConfig("},
 		{"doctor.go", "doctorCmd", "doctor", "buildDoctorDeps("},
+		{"manifest.go", "manifestClearMissingCmd", "manifest clear-missing", "loadCLIConfig("},
 		{"main.go", "serveCmd", "serve", "checkServeConfig( runServe("},
 		{"update.go", "updateCmd", "update", "loadCLIConfigFile("},
 	}
@@ -256,10 +331,14 @@ func TestEachOfTheFiveCallsTheStrayArgumentRefusal(t *testing.T) {
 				t.Fatal(err)
 			}
 			written := strings.ReplaceAll(string(raw), "\r\n", "\n")
-			if n := strings.Count(written, `flag.NewFlagSet("`+p.name+`"`); n != 1 {
-				t.Fatalf("%s makes a FlagSet named %q %d times, want 1", p.file, p.name, n)
+			name, blanked := `"`+p.name+`"`, `""`
+			if p.name == cmdNameManifestClearMissing {
+				name, blanked = "cmdNameManifestClearMissing", "cmdNameManifestClearMissing"
 			}
-			const call = `refuseStrayArgument(fs, "", stderr)`
+			if n := strings.Count(written, "flag.NewFlagSet("+name+","); n != 1 {
+				t.Fatalf("%s makes a FlagSet named %s %d times, want 1", p.file, name, n)
+			}
+			call := "refuseStrayArgument(fs, " + blanked + ", stderr)"
 			if n := strings.Count(body, call); n != 1 {
 				t.Fatalf("%s calls refuseStrayArgument %d times, want 1", p.fn, n)
 			}
@@ -269,14 +348,14 @@ func TestEachOfTheFiveCallsTheStrayArgumentRefusal(t *testing.T) {
 					t.Errorf("%s does not call refuseStrayArgument after fs.Parse(args) and before %s", p.fn, read)
 				}
 			}
-			if n := strings.Count(written, `refuseStrayArgument(fs, "`+p.name+`", stderr)`); n != 1 {
-				t.Errorf("%s calls refuseStrayArgument naming %q %d times, want 1", p.file, p.name, n)
+			if n := strings.Count(written, "refuseStrayArgument(fs, "+name+", stderr)"); n != 1 {
+				t.Errorf("%s calls refuseStrayArgument naming %s %d times, want 1", p.file, name, n)
 			}
 		})
 	}
 }
 
-// TestInRepoLaunchersPassTheFiveNoPositionalArgument holds every launcher this
+// TestInRepoLaunchersPassTheSixNoPositionalArgument holds every launcher this
 // repository writes to flags alone: each word after the command a flag of it or
 // the value of a flag that takes one, and, in the four lines a shell or systemd
 // splits into words, the config's value in double quotes, or a path with a space
@@ -284,7 +363,7 @@ func TestEachOfTheFiveCallsTheStrayArgumentRefusal(t *testing.T) {
 // in its launcher is a split path or a mistake, and the warning is all that would
 // say so. It cannot see a unit, a task or a wrapper written by hand on a host.
 // Each anchor takes the binary's one word and gives the words after it.
-func TestInRepoLaunchersPassTheFiveNoPositionalArgument(t *testing.T) {
+func TestInRepoLaunchersPassTheSixNoPositionalArgument(t *testing.T) {
 	takesValue := map[string]map[string]bool{
 		"serve":  {"config": true, "addr": true, "init-if-missing": false, "validate-config": false},
 		"update": {"config": true, "check": false, "yes": false, "y": false, "override-client-floor": false},
