@@ -1158,6 +1158,13 @@ func TestPlayOverARetrysMessageStartsWhereTheBarStands(t *testing.T) { barScenar
 // plays by itself the track stands at its end, and Play starts it over.
 func TestAPlaceAtTheVeryEndIsPlayedToItsEndAndNotStartedOver(t *testing.T) { barScenario(t, 20) }
 
+// TestAResumeDuringPlayOverAnErrorPlaysOnItsOwnAnswerAlone pins the browser's
+// own resume while Play over an error waits for its metadata: that metadata
+// seeks and leaves the start to the resume's barrier, though the Play's own
+// permit still holds; admitted, it plays once, from the place, and refused,
+// not at all.
+func TestAResumeDuringPlayOverAnErrorPlaysOnItsOwnAnswerAlone(t *testing.T) { barScenario(t, 6) }
+
 // TestATrackIsRetriedOnceForEachStretchThatPlayed pins how often: again only
 // more than 30 seconds past the last error retried, 0 a place like any other,
 // so a file damaged at one place ends with the message after one retry.

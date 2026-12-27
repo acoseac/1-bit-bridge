@@ -1332,8 +1332,10 @@ function loadAt(index, { autoplay, at, permit }) {
     state.el.removeEventListener("loadedmetadata", once);
     if (mine !== playbackGen) return;
     seekTo(at, autoplay && intent);
-    // One start a playback: none once the reader's Play plays it, or a pause.
-    if (!autoplay || !intent || !state.el.paused) return;
+    // One start a playback: none once the reader's Play plays it, or a pause;
+    // and none while a resume of the browser's own waits on the gate, whose
+    // answer plays it from here or refuses it, as with an error's retry (init).
+    if (!autoplay || !intent || resumeWait || !state.el.paused) return;
     if (permit && !permit()) {
       // Refused, it ends what this browser meant to play (round 4, T2).
       intent = false;

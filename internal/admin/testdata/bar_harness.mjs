@@ -2653,6 +2653,31 @@ S.TestAPlaceAtTheVeryEndIsPlayedToItsEndAndNotStartedOver = async () => {
   }
 };
 
+S.TestAResumeDuringPlayOverAnErrorPlaysOnItsOwnAnswerAlone = async () => {
+  // The browser's own resume before the metadata, its barrier held: the
+  // start's own permit still holds as the metadata comes.
+  const r = await failingBar();
+  for (const [what, refuse, playedAt] of [["admitted", false, [40]], ["refused", true, []]]) {
+    await failsAt(r);
+    r.el.fail(2);
+    await settle();
+    r.byClass("np-btn-play").click();
+    await settle();
+    const held = gate();
+    if (refuse) heldBarrier(r, held, { refuse });
+    await resumeQueued(r, held);
+    Object.assign(r.el, { plays: [], playedAt: [], seeks: [] });
+    r.el.metadata(200);
+    await settle();
+    check(`to be ${what}: the metadata seeks, and nothing plays before the answer`, sameJSON([r.el.seeks, r.el.playedAt], [[40], []]) && r.el.paused && r.audio.snapshot().loading,
+      [r.el.seeks, r.el.playedAt, r.el.paused, r.audio.snapshot().loading]);
+    held.open();
+    await settle();
+    check(`${what}: ${refuse ? "nothing plays" : "one play, from the place"}`, sameJSON([r.el.seeks, r.el.playedAt], [[40], playedAt]) && r.el.paused === refuse && r.audio.snapshot().playing === !refuse,
+      [r.el.seeks, r.el.playedAt, r.el.paused, r.audio.snapshot().playing]);
+  }
+};
+
 S.TestATrackIsRetriedOnceForEachStretchThatPlayed = async () => {
   const r = await failingBar();
   for (const [what, length, places, playedAt, ends] of [
