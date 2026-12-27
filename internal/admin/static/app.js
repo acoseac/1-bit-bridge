@@ -7744,9 +7744,8 @@ function initLogExport() {
   const bundle = document.getElementById("logs-bundle");
   if (bundle) {
     bundle.addEventListener("click", () => {
-      // The bundle fixes its own window and level, and the server redacts it
-      // unless the address says otherwise. The controls above are the
-      // download's: its unticked box must not send a bundle out unredacted.
+      // The bundle fixes its own window, level and redaction, whatever the
+      // address asks. The controls above are the download's.
       globalThis.location = "/api/logs/bundle";
     });
   }

@@ -141,25 +141,27 @@ func TestTheRedactedExportDropsADACsProductString(t *testing.T) {
 	requireDACLines(t, "redacted export", rec.Body.String(), want)
 }
 
-// TestTheBundleDropsADACsProductString: the bug-report bundle, redacted by
-// default, gives the same lines as the redacted export.
+// TestTheBundleDropsADACsProductString: the bug-report bundle gives the same
+// lines as the redacted export, asked for redact=false too.
 func TestTheBundleDropsADACsProductString(t *testing.T) {
 	log, _, want := dacLogFixture(t)
 	s := logTestServer(t, log)
-	rec := doGet(t, s, "/api/logs/bundle")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d", rec.Code)
+	for _, path := range []string{"/api/logs/bundle", "/api/logs/bundle?redact=false"} {
+		rec := doGet(t, s, path)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d", path, rec.Code)
+		}
+		requireDACLines(t, path, rec.Body.String(), want)
 	}
-	requireDACLines(t, "bundle", rec.Body.String(), want)
 }
 
 // TestTheUnredactedExportKeepsADACsProductString: the export without
-// redaction, the operator's own choice and its default, and the bundle with
-// redaction turned off, give every line as it was written, byte for byte.
+// redaction, the operator's own choice and its default, gives every line as it
+// was written, byte for byte.
 func TestTheUnredactedExportKeepsADACsProductString(t *testing.T) {
 	log, written, _ := dacLogFixture(t)
 	s := logTestServer(t, log)
-	for _, path := range []string{"/api/logs/export?level=all&since=all", "/api/logs/export?level=all&since=all&redact=false", "/api/logs/bundle?redact=false"} {
+	for _, path := range []string{"/api/logs/export?level=all&since=all", "/api/logs/export?level=all&since=all&redact=false"} {
 		got := dacLogLines(doGet(t, s, path).Body.String())
 		if strings.Join(got, "\n") != strings.Join(written, "\n") {
 			t.Errorf("%s gives\n%s\nwant the lines as written\n%s", path, strings.Join(got, "\n"), strings.Join(written, "\n"))

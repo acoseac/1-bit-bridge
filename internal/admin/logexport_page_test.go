@@ -30,14 +30,16 @@ console.log(JSON.stringify(went));
 `
 
 // TestTheBundleButtonLeavesTheRedactionToTheServer: whatever the box says, the
-// bundle's button asks for the bundle and no more, so the server's default
-// holds (TestLogBundleCarriesContextAndRedactsByDefault), and "Download log"
-// sends the box as it stands. The first half is held to the source too, for a
-// host without node.
+// bundle's button asks for the bundle and no more, and the server redacts it
+// (TestLogBundleIsRedactedWhateverIsAsked), and "Download log" sends the box
+// as it stands. The first half is held to the source too, for a host without
+// node: no redact of the function's own, and none of the download's query past
+// the bundle's button.
 func TestTheBundleButtonLeavesTheRedactionToTheServer(t *testing.T) {
 	src := readConsoleJS(t, "static/app.js")
-	if init := stripJSComments(extractJSFunction(t, src, "initLogExport")); strings.Contains(init, "redact") {
-		t.Errorf("initLogExport has a redact of its own to send:\n%s", init)
+	init := stripJSComments(extractJSFunction(t, src, "initLogExport"))
+	if _, button, found := strings.Cut(init, `"logs-bundle"`); !found || strings.Contains(init, "redact") || strings.Contains(button, "logExportQuery") {
+		t.Errorf("the bundle's button has a choice of its own to send:\n%s", init)
 	}
 	script := withReachedFunctions(t, logButtonsRun, src, "initLogExport", "logExportQuery")
 	requireCarried(t, logButtonsRun, script[len(logButtonsRun):], src)

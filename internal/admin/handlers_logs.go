@@ -189,7 +189,7 @@ func (s *Server) apiLogExport(w http.ResponseWriter, r *http.Request) {
 	}
 	// Default OFF for the plain export: this is the operator reading their own
 	// bridge's log on a loopback console, where the absolute paths are usually
-	// the whole point. The bundle flips the default — see apiLogBundle.
+	// the whole point. The bundle is always redacted — see apiLogBundle.
 	f, sinceLabel, err := parseLogQuery(r, false)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad-request", err.Error())
@@ -217,23 +217,23 @@ func (s *Server) apiLogExport(w http.ResponseWriter, r *http.Request) {
 // the preflight checks say, and the recent log — the context that makes the
 // log interpretable by someone who is not sitting at the machine.
 //
-// Redaction defaults ON here, unlike the plain export. The asymmetry is the
-// point: a bundle exists to be sent somewhere, so the safe default is the one
-// that survives being pasted into a public issue. The page's button sends no
-// choice of its own; an operator can still turn it off, for their own use, with
-// redact=false on the address.
+// Redaction is always ON here, unlike the plain export. The asymmetry is the
+// point: a bundle exists to be sent somewhere, so it is always the file that
+// survives being pasted into a public issue. An operator who wants the plain
+// log has the log download, its box unticked.
 func (s *Server) apiLogBundle(w http.ResponseWriter, r *http.Request) {
 	f, _, err := parseLogQuery(r, true)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad-request", err.Error())
 		return
 	}
-	// The bundle fixes its own window and level regardless of what the query
-	// asked: it is a report shape, not a general export. Only `redact` is
-	// honoured, because that is the one choice whose right answer depends on
-	// where the file is going.
+	// The bundle fixes its own window, level and redaction regardless of what
+	// the query asked: it is a report shape, not a general export. The page
+	// promises it is always redacted, and a console tab open since before this
+	// bridge's update still sends redact=false for its unticked box.
 	f.minLevel = levelDebug
 	f.since = time.Now().Add(-bundleLogWindow)
+	f.redact = true
 
 	name := "bridge-bugreport-" + time.Now().UTC().Format("20060102-150405") + ".txt"
 	setDownloadHeaders(w, "text/plain; charset=utf-8", name)
@@ -387,7 +387,8 @@ func (s *Server) writeBundleLogTail(w http.ResponseWriter, f *logFilter) {
 	ring := &tailRing{max: maxBundleLogLines}
 	st, err := streamFilteredLog(ring, path, f)
 	if err != nil {
-		fmt.Fprintf(w, "reading log failed: %v\n", err)
+		// The error names the log's own path.
+		fmt.Fprintf(w, "reading log failed: %s\n", bundleText(err.Error(), f.redact))
 	}
 	for _, line := range ring.lines() {
 		fmt.Fprintln(w, line)
