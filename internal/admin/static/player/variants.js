@@ -312,17 +312,18 @@ function kindRow(kind, panel) {
     onSaved: () => redraw(panel),
   }) : null);
 
-  const row = { kind, cov: { covered: 0, eligible: 0, exempt: 0, stale: 0 } };
+  // `genOff` is whether the last redraw turned Generate off, which run() asks
+  // before it gives the button back: a tray save can redraw the row while a
+  // request is out.
+  const row = { kind, cov: { covered: 0, eligible: 0, exempt: 0, stale: 0 }, genOff: false };
   const gen = el("button", { class: "btn btn-primary", text: kind.action });
   // No refresh callback on generate, deliberately. The work has only
   // been QUEUED when the response arrives, so re-rendering here would
   // repaint the same numbers and destroy the status line the operator
   // just read. The live refresh brings the real result when it lands.
   gen.addEventListener("click", () =>
-    run(gen, status, () => generateVariants(panel.scope, kind.key),
-      (r) => r.enqueuedCount > 0
-        ? `Queued ${r.enqueuedCount}. They appear as they finish.`
-        : "Nothing to queue — everything eligible is already covered."));
+    run(gen, status, () => generateVariants(panel.scope, kind.key), describeBatch,
+      { isOff: () => row.genOff }));
   const del = el("button", { class: "btn", text: "Delete" });
   del.addEventListener("click", () => {
     const held = heldCount(row.cov);
@@ -330,8 +331,8 @@ function kindRow(kind, panel) {
       `Delete ${held} ${kind.title} variant${held === 1 ? "" : "s"}?\n\n` +
       `The cached copies are removed from disk. Your original files are not touched.`)) return;
     run(del, status, () => deleteVariants(panel.scope, kind.key),
-      (r) => `Deleted ${r.deletedCount}, freed ${bytes(r.freedBytes) || "0 B"}.`,
-      panel.onChanged);
+      (r) => ({ text: `Deleted ${r.deletedCount}, freed ${bytes(r.freedBytes) || "0 B"}.` }),
+      { onChanged: panel.onChanged });
   });
   const head = el("div", { class: "variant-kind-head" },
     el("span", { class: "variant-kind-title", text: kind.title }),
@@ -352,7 +353,8 @@ function kindRow(kind, panel) {
     // request. A live button that answers "enqueued 0" reads as a
     // failure; a disabled one with the note beside it reads as done.
     const missing = Math.max(0, c.eligible - c.covered);
-    setDisabled(gen, !actionable || missing === 0);
+    row.genOff = !actionable || missing === 0;
+    setDisabled(gen, row.genOff);
     // Delete stays available on a bridge with no sox: reclaiming disk is
     // exactly what an operator without a toolchain still needs to do.
     //
@@ -420,27 +422,58 @@ function heldCount(c) {
 }
 
 /**
+ * What a batch's answer means to the reader, for run().
+ *
+ * `truncated` is why the bridge took no more of the batch: "queue_full", or
+ * "stopped" for anything else (backlog B1857). It comes with no count of the
+ * tracks left out, some of which may be converting for another batch, and
+ * neither does a batch that queued nothing say that everything is covered.
+ */
+function describeBatch({ enqueuedCount: queued, truncated }) {
+  const full = truncated === "queue_full";
+  if (truncated && queued > 0) {
+    return { again: true, text: full
+      ? `Queued ${queued}. The queue is full now, so the rest did not fit: ` +
+        "press the button again when some have finished."
+      : `Queued ${queued}, then the bridge stopped taking conversions.` };
+  }
+  if (truncated) {
+    return { again: true, failed: true, text: full
+      ? "The queue is full, so nothing was added. Try again when some conversions have finished."
+      : "The bridge is not taking conversions right now." };
+  }
+  if (queued > 0) return { text: `Queued ${queued}. They appear as they finish.` };
+  return { again: true, text: "Nothing new to queue here." };
+}
+
+/**
  * Drive one mutation: disable, call, report, invite a refresh.
  *
- * The button is re-enabled on failure only. On success the caller
- * re-renders from fresh data, which replaces this node — re-enabling it
- * first would be a frame of the old state. It takes focus back when it is
- * re-enabled (setDisabled), so a failed request does not cost a keyboard
- * user their place.
+ * `describe` turns the answer into its `text`, whether that is shown as an
+ * error is (`failed`), and whether the reader may ask again (`again`). The
+ * button works again after an answer that says so and after a request that
+ * failed, unless a redraw has turned it off meanwhile (`isOff`). After any
+ * other answer it stays off until the caller re-renders from fresh data:
+ * re-enabling it first would be a frame of the old state. It takes focus back
+ * when it is re-enabled (setDisabled), so neither costs a keyboard user their
+ * place.
  */
-async function run(button, status, call, describe, onChanged) {
+async function run(button, status, call, describe, { isOff, onChanged }) {
+  const giveBack = () => { if (!isOff?.()) setDisabled(button, false); };
   setDisabled(button, true);
   clear(status);
   status.textContent = "Working…";
   status.classList.remove("variant-status-error");
   try {
-    const res = await call();
-    status.textContent = describe(res);
+    const said = describe(await call());
+    status.textContent = said.text;
+    if (said.failed) status.classList.add("variant-status-error");
+    if (said.again) giveBack();
     if (onChanged) onChanged();
   } catch (e) {
     status.textContent = e?.message || "Request failed.";
     status.classList.add("variant-status-error");
-    setDisabled(button, false);
+    giveBack();
   }
 }
 
