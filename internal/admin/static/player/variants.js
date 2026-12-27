@@ -7,7 +7,7 @@
 // "0 / 16" would be an accusation. The exempt remainder is a muted
 // footnote for the same reason.
 
-import { el, clear, setDisabled } from "./ui.js";
+import { el, setDisabled } from "./ui.js";
 import { bytes } from "./format.js";
 import { generateVariants, deleteVariants, isAborted } from "./api.js";
 
@@ -181,7 +181,7 @@ function reconcile(parent, desired) {
  */
 async function redraw(panel) {
   if (!panel.refresh) {
-    if (panel.onChanged) panel.onChanged();
+    if (panel.onChanged) redrawPage(panel.onChanged);
     return;
   }
   const seq = ++panel.seq;
@@ -194,7 +194,7 @@ async function redraw(panel) {
     // handing over to the route here would re-render it away under the
     // newer one, and take the tray and the focus with it.
     if (isAborted(e) || gone() || seq !== panel.seq) return;
-    if (panel.onChanged) panel.onChanged();
+    if (panel.onChanged) redrawPage(panel.onChanged);
     return;
   }
   // No summary in the answer (the bridge logged and dropped it): keep what is
@@ -312,27 +312,32 @@ function kindRow(kind, panel) {
     onSaved: () => redraw(panel),
   }) : null);
 
-  // `genOff` is whether the last redraw turned Generate off, which run() asks
-  // before it gives the button back: a tray save can redraw the row while a
-  // request is out.
-  const row = { kind, cov: { covered: 0, eligible: 0, exempt: 0, stale: 0 }, genOff: false };
   const gen = el("button", { class: "btn btn-primary", text: kind.action });
+  const del = el("button", { class: "btn", text: "Delete" });
+  // `genOff` and `delOff` are what the numbers say of the two buttons, from
+  // the last paint. The press that is shown here says the rest (showPress).
+  const row = {
+    kind, status, gen, del, genOff: true, delOff: true,
+    cov: { covered: 0, eligible: 0, exempt: 0, stale: 0 },
+  };
+  const press = pressOf(panel.scope, kind.key);
+  press.row = row;
   // No refresh callback on generate, deliberately. The work has only
   // been QUEUED when the response arrives, so re-rendering here would
-  // repaint the same numbers and destroy the status line the operator
-  // just read. The live refresh brings the real result when it lands.
+  // read the same numbers again. The live refresh brings the real result
+  // when it lands.
   gen.addEventListener("click", () =>
-    run(gen, status, () => generateVariants(panel.scope, kind.key), describeBatch,
-      { isOff: () => row.genOff }));
-  const del = el("button", { class: "btn", text: "Delete" });
+    run(press, "generate", () => generateVariants(panel.scope, kind.key), describeBatch));
   del.addEventListener("click", () => {
     const held = heldCount(row.cov);
     if (!confirm(
       `Delete ${held} ${kind.title} variant${held === 1 ? "" : "s"}?\n\n` +
       `The cached copies are removed from disk. Your original files are not touched.`)) return;
-    run(del, status, () => deleteVariants(panel.scope, kind.key),
-      (r) => ({ text: `Deleted ${r.deletedCount}, freed ${bytes(r.freedBytes) || "0 B"}.` }),
-      { onChanged: panel.onChanged });
+    // `again`, because this answer is followed by fresh numbers: they say
+    // whether there is still, or again, something to delete.
+    run(press, "delete", () => deleteVariants(panel.scope, kind.key),
+      (r) => ({ again: true, text: `Deleted ${r.deletedCount}, freed ${bytes(r.freedBytes) || "0 B"}.` }),
+      panel.onChanged);
   });
   const head = el("div", { class: "variant-kind-head" },
     el("span", { class: "variant-kind-title", text: kind.title }),
@@ -354,7 +359,6 @@ function kindRow(kind, panel) {
     // failure; a disabled one with the note beside it reads as done.
     const missing = Math.max(0, c.eligible - c.covered);
     row.genOff = !actionable || missing === 0;
-    setDisabled(gen, row.genOff);
     // Delete stays available on a bridge with no sox: reclaiming disk is
     // exactly what an operator without a toolchain still needs to do.
     //
@@ -364,7 +368,8 @@ function kindRow(kind, panel) {
     // on the Roots page; a single browser confirm() beside a coverage bar
     // is not the guard it deserves.
     const wholeLibrary = panel.scope.path === "";
-    setDisabled(del, heldCount(c) === 0 || wholeLibrary);
+    row.delOff = heldCount(c) === 0 || wholeLibrary;
+    showPress(press);
     if (wholeLibrary && heldCount(c) > 0) {
       del.title = "Clearing every variant is done from the Roots page.";
     } else {
@@ -446,34 +451,99 @@ function describeBatch({ enqueuedCount: queued, truncated }) {
   return { again: true, text: "Nothing new to queue here." };
 }
 
+// ---- What became of a press ----
+//
+// A press of Generate or Delete belongs to its scope and kind for as long as
+// the reader stays on the page, not to the row it was made on. The live
+// refresh below redraws the page as conversions finish, and a row that held
+// its own answer took it along: "the queue is full" could vanish at once, and
+// a request still out left the new row's Generate on, to send the batch again
+// (backlog B1857).
+//
+// So the state is kept here, by scope and kind, and the redraws this module
+// asks for carry it over (redrawPage). Every other route starts with none
+// (clearVariantRefresh), the way back to a page included.
+const presses = new Map();
+let redrawing = false;
+
 /**
- * Drive one mutation: disable, call, report, invite a refresh.
+ * The state of the two buttons of one scope and kind: the one a redraw carried
+ * over, or a new one.
  *
- * `describe` turns the answer into its `text`, whether that is shown as an
- * error is (`failed`), and whether the reader may ask again (`again`). The
- * button works again after an answer that says so and after a request that
- * failed, unless a redraw has turned it off meanwhile (`isOff`). After any
- * other answer it stays off until the caller re-renders from fresh data:
- * re-enabling it first would be a frame of the old state. It takes focus back
- * when it is re-enabled (setDisabled), so neither costs a keyboard user their
- * place.
+ * `out` holds the buttons whose request is out. `line` is what the status line
+ * says and which button's answer that is, always the last one pressed: its
+ * `text`, whether it is shown as an error is (`failed`), and whether the reader
+ * may ask again (`again`). `row` is the row that shows it now.
  */
-async function run(button, status, call, describe, { isOff, onChanged }) {
-  const giveBack = () => { if (!isOff?.()) setDisabled(button, false); };
-  setDisabled(button, true);
-  clear(status);
-  status.textContent = "Working…";
-  status.classList.remove("variant-status-error");
+function pressOf(scope, key) {
+  const id = JSON.stringify([scope, key]);
+  const kept = presses.get(id);
+  const press = kept?.carried ? kept : { id, out: new Set(), line: { text: "" } };
+  press.carried = false;
+  presses.set(id, press);
+  return press;
+}
+
+/**
+ * Put a press on its row.
+ *
+ * One rule for a button, on every paint: it is off while the numbers say so,
+ * while its own request is out, and after an answer that leaves nothing to ask
+ * for. Never because the row before had it off: the numbers may have changed.
+ */
+function showPress({ out, line, row }) {
+  // Written only when it changes: a live region is read out each time.
+  if (row.status.textContent !== line.text) {
+    row.status.textContent = line.text;
+    row.status.classList.remove("variant-status-error");
+    if (line.failed) row.status.classList.add("variant-status-error");
+  }
+  const taken = (button) => out.has(button) || (line.button === button && !line.again);
+  setDisabled(row.gen, row.genOff || taken("generate"));
+  setDisabled(row.del, row.delOff || taken("delete"));
+}
+
+/**
+ * Drive one mutation: turn its button off, call, report, invite a refresh.
+ *
+ * `describe` turns the answer into a press's `line`. A request that failed may
+ * be asked for again. The button takes focus back when it is on again
+ * (setDisabled), so it does not cost a keyboard user their place; one that a
+ * redraw put in its place never had the focus and takes none.
+ *
+ * An older request that ends after the other button was pressed leaves the line
+ * to that one. A request whose page the reader has left does nothing at all:
+ * its redraw would be of the page they are on now.
+ */
+async function run(press, button, call, describe, onChanged) {
+  press.out.add(button);
+  press.line = { button, text: "Working…" };
+  showPress(press);
+  let said;
   try {
-    const said = describe(await call());
-    status.textContent = said.text;
-    if (said.failed) status.classList.add("variant-status-error");
-    if (said.again) giveBack();
-    if (onChanged) onChanged();
+    said = describe(await call());
   } catch (e) {
-    status.textContent = e?.message || "Request failed.";
-    status.classList.add("variant-status-error");
-    giveBack();
+    said = { again: true, failed: true, text: e?.message || "Request failed." };
+  }
+  if (presses.get(press.id) !== press) return;
+  press.out.delete(button);
+  if (press.line.button === button) press.line = { button, ...said };
+  showPress(press);
+  if (onChanged && !said.failed) redrawPage(onChanged);
+}
+
+/**
+ * Have the page redrawn, with every press carried over.
+ *
+ * `ask` reaches route(), and route() clearVariantRefresh, before it returns
+ * (boot.js's player:rerender listener), so the flag need only stand meanwhile.
+ */
+function redrawPage(ask) {
+  redrawing = true;
+  try {
+    ask();
+  } finally {
+    redrawing = false;
   }
 }
 
@@ -492,9 +562,12 @@ async function run(button, status, call, describe, { isOff, onChanged }) {
 
 // The current view's hook, or null. Exactly one is live at a time:
 // route() clears it before every dispatch, so a view the user has
-// navigated away from can never be refreshed.
+// navigated away from can never be refreshed. An object of each view's own
+// around the function, which is the same one for them all.
 let variantRefresh = null;
 let variantRefreshAt = 0;
+// Whether the queue emptied while there was no hook, the view still fetching.
+let settledUnheard = false;
 
 // Minimum spacing between refreshes while work is still in flight. The
 // stream ticks at 500 ms during a batch and each refresh costs a
@@ -510,24 +583,61 @@ const VARIANT_REFRESH_MIN_MS = 8000;
  * The event only fires when work has actually COMPLETED, so there is no
  * "is this news?" test here. `settled` means the queue is now empty:
  * that update bypasses the throttle, because it is the final state and
- * throttling it away would leave the panel permanently behind.
+ * throttling it away would leave the panel permanently behind. For the same
+ * reason one that finds no hook is remembered (onVariantChange).
  */
 export function wireVariantRefresh() {
   window.addEventListener("bridge:upscale", (ev) => {
-    if (!variantRefresh) return;
     const settled = !!ev.detail?.settled;
+    if (!variantRefresh) {
+      if (settled) settledUnheard = true;
+      return;
+    }
     if (!settled && Date.now() - variantRefreshAt < VARIANT_REFRESH_MIN_MS) return;
-    variantRefreshAt = Date.now();
-    variantRefresh();
+    refreshPage(settled);
   });
 }
 
-/** Views call this to be told when generated variants may have landed. */
-export function onVariantChange(fn) {
-  variantRefresh = fn;
+/**
+ * Redraw the page for the numbers that have changed.
+ *
+ * With the queue empty those numbers are the answer, and "the queue is full"
+ * would be false, so an answer that has landed goes. A request still out keeps
+ * its line: its answer is still to come.
+ */
+function refreshPage(settled) {
+  variantRefreshAt = Date.now();
+  if (settled) {
+    for (const { out, line } of presses.values()) {
+      if (!out.has(line.button)) Object.assign(line, { text: "", failed: false, again: true });
+    }
+  }
+  redrawPage(variantRefresh.ask);
 }
 
-/** route() calls this up front, before dispatching the next view. */
+/**
+ * Views call this to be told when generated variants may have landed.
+ *
+ * Where the queue emptied while the view was fetching, that was the last event
+ * there will be, and the numbers the view read may be from before it. It gets
+ * its refresh now, in a task of its own since it may still be drawing, unless
+ * the reader has moved on by then.
+ */
+export function onVariantChange(fn) {
+  const hook = { ask: fn };
+  variantRefresh = hook;
+  if (!settledUnheard) return;
+  settledUnheard = false;
+  setTimeout(() => { if (variantRefresh === hook) refreshPage(true); });
+}
+
+/**
+ * route() calls this up front, before dispatching the next view. A press goes
+ * with the page it was made on, unless this module asked for the redraw.
+ */
 export function clearVariantRefresh() {
   variantRefresh = null;
+  settledUnheard = false;
+  if (!redrawing) presses.clear();
+  for (const press of presses.values()) press.carried = true;
 }
