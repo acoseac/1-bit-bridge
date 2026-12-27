@@ -194,6 +194,7 @@ func TestAPlaceholderAlbumArtistIsNeverAsked(t *testing.T) {
 		{"Unknown", "Various Artists", []string{"Unknown"}},
 		{"Untitled", "VA", []string{"Untitled"}},
 		{"CD 01", "Various Artists", nil},
+		// Passed before the change too: no rung ever asks for this name.
 		{"CD 01", "Unknown Artist", nil},
 	} {
 		t.Run(tc.artist+" by "+tc.albumArtist, func(t *testing.T) {

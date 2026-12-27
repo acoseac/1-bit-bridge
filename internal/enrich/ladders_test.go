@@ -262,6 +262,41 @@ func TestTruncateAtFirstRole(t *testing.T) {
 	}
 }
 
+// TestLeadCredit: the narrowest name each tag gives, as the tag writes it. The
+// last two are names the ladder drops, which the tag gives all the same.
+func TestLeadCredit(t *testing.T) {
+	for _, tc := range []struct{ tag, want string }{
+		// One credit, no role: the whole tag.
+		{"Metallica", "Metallica"},
+		{"  Metallica  ", "Metallica"},
+		{"Peter, Paul & Mary", "Peter, Paul & Mary"},
+		{"Sleeping with Sirens", "Sleeping with Sirens"},
+		{"AC/DC", "AC/DC"},
+		{"", ""},
+		// The head credit.
+		{"Band feat. Guest", "Band"},
+		{"Band ft. Guest", "Band"},
+		{"Band / Guest", "Band"},
+		{"Emmylou Harris; Mark Knopfler", "Emmylou Harris"},
+		{"Band* feat. Guest", "Band*"},
+		{"Band [123] feat. Guest", "Band [123]"},
+		// The credit before a role.
+		{"Band, Conductor", "Band"},
+		{"Madeleine Peyroux, Guitar, Vocalist", "Madeleine Peyroux"},
+		// Both.
+		{"ABDULLAH IBRAHIM, Composer feat. Noah Jackson, Soloist", "ABDULLAH IBRAHIM"},
+		// A duplicate of the whole tag to the ladder, and one it never asks for.
+		{"Metallica / ∆", "Metallica"},
+		{"CD 01 feat. Guest", "CD 01"},
+	} {
+		t.Run(tc.tag, func(t *testing.T) {
+			if got := LeadCredit(tc.tag); got != tc.want {
+				t.Errorf("LeadCredit(%q) = %q, want %q", tc.tag, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestBuildReleaseLadderIsAdditiveAndCapped pins that rungs 1-4 are
 // TestBuildReleaseLadderDropsUnanswerableArtists pins the release half of the
 // per-rung rule.

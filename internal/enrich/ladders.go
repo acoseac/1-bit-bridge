@@ -19,6 +19,7 @@
 package enrich
 
 import (
+	"cmp"
 	"context"
 	"regexp"
 	"strings"
@@ -296,6 +297,39 @@ func truncateAtFirstRole(artist string) string {
 	return ""
 }
 
+// narrowerCredits returns the two shorter forms of an artist tag, each "" where
+// the tag has none: head, its first credit, and cut, that credit (or the whole
+// tag, where it is the only one) before its first role word. Both steps are in
+// one place, so what buildArtistLadder asks for and what LeadCredit names cannot
+// drift apart.
+//
+// Role-truncate the NARROWEST name available. Applying it to the full
+// string when a head credit exists produces a useless hybrid rung —
+// "ABDULLAH IBRAHIM, Composer feat. Noah Jackson, Soloist" cut at its
+// LAST role segment gives "ABDULLAH IBRAHIM, Composer feat. Noah
+// Jackson", one wasted request on the way to the answer.
+func narrowerCredits(artist string) (head, cut string) {
+	head = splitHeadCredit(artist)
+	return head, truncateAtFirstRole(cmp.Or(head, artist))
+}
+
+// LeadCredit returns the narrowest name an artist tag gives by itself: its head
+// credit, cut at the first role word, or the whole tag where neither applies.
+// "Band feat. Guest" and "Band, Conductor" both give "Band".
+//
+// It says what the tag names, not what the ladder asks for: the ladder drops
+// this name where it is a duplicate ("Metallica / ∆") or unsearchable ("CD 01
+// feat. Guest"). Nor does it say which rung matched. The ladder stops at its
+// first match, so where MusicBrainz knows an artist by the whole tag, the id is
+// that artist's and not the lead credit's.
+//
+// Exported for internal/librarycat, where artistIDOwners lets the lead credit
+// share the id its row was looked up for, and accepts that case.
+func LeadCredit(artist string) string {
+	head, cut := narrowerCredits(artist)
+	return cmp.Or(cut, head, strings.TrimSpace(artist))
+}
+
 // --- cache keys ---
 //
 // A memo key must name every input its ladder reads. These two live here, next
@@ -547,13 +581,13 @@ func buildReleaseLadder(artist, albumArtist, album string) []releaseAttempt {
 // "The Carpenters" -> "Carpenters" costs zero extra requests.
 //
 // COST, measured on the 300 unresolved artists of the production library:
-// this generates 1 rung for 79 of them, 2 for 214, 3 for 6 and 4 for 1 —
-// a 1.47x request multiplier on a cold pass, which shrinks as artists
-// resolve and get positively cached. (Rung 5 ran after every tag then, so it
-// is a ceiling now.) That number is why resolveArtist
-// still does NOT cache a clean no-match: the ladder is not expensive
-// enough to justify trading away that documented invariant. Re-measure
-// before concluding otherwise.
+// this generated 1 rung for 79 of them, 2 for 214, 3 for 6 and 4 for 1,
+// which is 529 rungs, 1.76 for each. That is what a search may cost, not the
+// requests it sends: those depend on where it stops, which is at its first
+// match. (Rung 5 ran after every tag then, so there are no more than that
+// now.) That number is why resolveArtist still does NOT cache a clean
+// no-match: the ladder is not expensive enough to justify trading away that
+// documented invariant. Re-measure before concluding otherwise.
 func buildArtistLadder(artist, albumArtist string) []string {
 	artist = strings.TrimSpace(artist)
 	albumArtist = strings.TrimSpace(albumArtist)
@@ -610,18 +644,9 @@ func buildArtistLadder(artist, albumArtist string) []string {
 	}
 
 	add(artist)
-	head := splitHeadCredit(artist)
+	head, cut := narrowerCredits(artist)
 	add(head)
-	// Role-truncate the NARROWEST name available. Applying it to the full
-	// string when a head credit exists produces a useless hybrid rung —
-	// "ABDULLAH IBRAHIM, Composer feat. Noah Jackson, Soloist" cut at its
-	// LAST role segment gives "ABDULLAH IBRAHIM, Composer feat. Noah
-	// Jackson", one wasted request on the way to the answer.
-	base := artist
-	if head != "" {
-		base = head
-	}
-	add(truncateAtFirstRole(base))
+	add(cut)
 	if artistLadderUsesAlbumArtist(artist, albumArtist) {
 		add(albumArtist)
 	}

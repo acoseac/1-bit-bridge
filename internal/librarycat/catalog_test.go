@@ -212,9 +212,10 @@ func TestSecondaryArtistsGetRows(t *testing.T) {
 
 // TestARowsArtistIDGoesToTheNameItWasLookedUpFor: a row holds one artist id
 // and may name several artists, and the picture and the biography follow the
-// id. So at most one of its names takes it, and none where the row does not say
-// whose it is (backlog B1800). Each case lists every artist row it makes, so a
-// name that lost its row fails too.
+// id. So only a name it was looked up for takes it, and none where the row does
+// not say whose it is (backlog B1800). Here that is one name at most; two share
+// it in TestABandWithAGuestOnEveryTrackKeepsItsID. Each case lists every artist
+// row it makes, so a name that lost its row fails too.
 func TestARowsArtistIDGoesToTheNameItWasLookedUpFor(t *testing.T) {
 	for _, tc := range []struct {
 		name string

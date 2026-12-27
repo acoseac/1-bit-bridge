@@ -250,7 +250,7 @@ func isPlaceholderArtistFolded(folded string) bool {
 // "Various Artists", "CD 01". An empty tag is none, and answers false.
 //
 // Exported, as IsUnsearchableArtist is, for internal/librarycat, which gives a
-// row's one artist id to the name it was looked up for. A second copy of either
+// row's one artist id to the names it was looked up for. A second copy of either
 // test there would drift from the ladder that looked the id up.
 func IsPlaceholderArtist(artist string) bool {
 	return isPlaceholderArtistFolded(foldName(artist))
