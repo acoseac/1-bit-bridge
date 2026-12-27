@@ -4605,12 +4605,14 @@ function trayLabelFor(row, input) {
 
 // trayValueOf reads a control's current value in the shape the PATCH
 // field expects — bool for a switch, string for a select, number for a
-// number field.
+// number field, or null for a number box that holds no whole number.
 function trayValueOf(ctl) {
   if (ctl.row.type === "select") return ctl.input.value;
   if (ctl.row.type === "number") {
-    const n = parseInt(ctl.input.value, 10);
-    if (!Number.isNaN(n)) return n;
+    // A box whose text the browser cannot read has the value "" too, and is
+    // not a blank one.
+    if (ctl.input.validity.badInput) return null;
+    if (ctl.input.value !== "") return wholeNumber(ctl.input.value) ?? null;
     // A field whose stored 0 means "use the built-in default" can be
     // cleared back to it, the way the Settings form's own `|| "0"` does.
     // Only where the row says so: for a field with no such sentinel a
@@ -4716,7 +4718,7 @@ async function saveTrayField(ctl, status) {
   const value = trayValueOf(ctl);
   if (value == null) {
     status.dataset.tone = "err";
-    status.textContent = "Enter a number.";
+    status.textContent = "Enter a whole number.";
     return;
   }
   status.dataset.tone = "";
@@ -5097,6 +5099,27 @@ function numOrUndef(v) {
   return Number.isNaN(n) ? undefined : n;
 }
 
+// wholeNumber is the number a text writes in plain digits, or undefined where
+// it writes none that can be sent as typed: a browser's number box takes 1e3,
+// of which parseInt reads the 1, and past 2^53 a number is rounded.
+function wholeNumber(text) {
+  const n = Number(text);
+  return /^-?\d+$/.test(text) && Number.isSafeInteger(n) ? n : undefined;
+}
+
+// notPlainDigits is the label of the form's first number box whose text cannot
+// be sent as typed, or "". A blank box and one that holds what the bridge gave
+// it pass, whatever that is; the snapshot count's does not where the save has
+// to send it anyway (keepUnconfirmed, buildSettingsPayload).
+function notPlainDigits(form, keepUnconfirmed) {
+  for (const box of form.querySelectorAll('input[type="number"]')) {
+    const asked = box.value !== box.defaultValue || (keepUnconfirmed && box.name === "backupKeep");
+    if (box.disabled || box.value === "" || !asked || wholeNumber(box.value) !== undefined) continue;
+    return (box.labels[0]?.textContent || box.name).replace(/\s+/g, " ").trim();
+  }
+  return "";
+}
+
 function prefersReducedMotion() {
   return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
@@ -5419,6 +5442,11 @@ function initSettings() {
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const badBox = notPlainDigits(form, keepUnconfirmed);
+    if (badBox) {
+      showMsg(msg, "err", badBox + ": write a whole number in digits.");
+      return;
+    }
     const fd = new FormData(form);
 
     // Custom-endpoints diff check. Only confirm when the normalised
@@ -6609,9 +6637,9 @@ function mountJobTrays() {
         label: "Check every", unit: "hours", placeholder: "6 (default)",
         // 0 IS the unset sentinel for this field (cmd/bridge only
         // overrides the updater's own 6 h when the config value is > 0),
-        // so clearing the box has to mean the default rather than "Enter
-        // a number." — which is what the hint promised and the generic
-        // NaN guard refused. (CodeRabbit on PR #763.)
+        // so clearing the box has to mean the default, as the hint
+        // promises, rather than "Enter a whole number." (CodeRabbit on
+        // PR #763.)
         emptyValue: 0,
         hint: "Clear it to go back to the bridge's default of 6 hours.",
       },

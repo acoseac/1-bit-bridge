@@ -101,6 +101,23 @@ func brokenConstraint(in *html.Node) string {
 	return ""
 }
 
+// labelOf is the text of an input's label, the one around it or the one that
+// names its id, or "".
+func labelOf(in *html.Node) string {
+	root := in
+	for n := in; n != nil; n = n.Parent {
+		if n.Data == "label" {
+			return htmlText(n)
+		}
+		root = n
+	}
+	id := railAttr(in, "id")
+	if l := railFind(root, func(n *html.Node) bool { return n.Data == "label" && id != "" && railAttr(n, "for") == id }); l != nil {
+		return htmlText(l)
+	}
+	return ""
+}
+
 // settingsFormRun is a rendered form's inputs under the submit handler of
 // initSettings. An input holds what was typed, else its value attribute, which
 // is defaultValue. A control that is not here is one the page did not offer.
@@ -109,7 +126,7 @@ func brokenConstraint(in *html.Node) string {
 const settingsFormRun = `
 const input = JSON.parse(await (await import("node:fs/promises")).readFile(process.argv[2], "utf8"));
 class Control {
-  constructor(c) { Object.assign(this, { typed: null, hidden: false }, c); }
+  constructor(c) { Object.assign(this, { typed: null, hidden: false, labels: c.label ? [{ textContent: c.label }] : [] }, c); }
   get value() { return this.typed ?? this.defaultValue; }
   set value(v) { this.typed = String(v); }
   closest() { return null; }
@@ -120,6 +137,7 @@ let submit = null, said = "", autocertPollTimer = null;
 const form = {
   addEventListener: (_, fn) => { submit = fn; },
   querySelector: (sel) => control(/name="?(\w+)/.exec(sel)[1]),
+  querySelectorAll: (sel) => controls.filter((c) => sel === 'input[type="' + c.type + '"]'),
 };
 globalThis.document = { getElementById: (id) => (id === "settings-form" ? form : null) };
 globalThis.CSS = { escape: (s) => s };
@@ -189,7 +207,7 @@ func settingsForm(t *testing.T, srv *Server, steps string) string {
 	}
 	var controls []map[string]any
 	for _, in := range settingsInputs(t, pageOn(t, srv, "/settings", false)) {
-		c := map[string]any{"name": railAttr(in, "name"), "type": railAttr(in, "type"), "defaultValue": railAttr(in, "value"),
+		c := map[string]any{"name": railAttr(in, "name"), "type": railAttr(in, "type"), "label": labelOf(in), "defaultValue": railAttr(in, "value"),
 			"disabled": htmlHasAttr(in, "disabled"), "checked": htmlHasAttr(in, "checked")}
 		if c["type"] == "checkbox" {
 			c["defaultValue"] = "on"
@@ -350,38 +368,145 @@ func TestACountWhoseSaveIsNotConfirmedIsSentAgain(t *testing.T) {
 	}
 }
 
-// backupsTrayRun mounts the Jobs page's trays as they ship and prints the
-// bounds and the hint of the row that holds the count.
-const backupsTrayRun = `
+// TestTheSettingsFormRefusesANumberThatIsNotPlainDigits: a browser takes 1e3
+// for a number, of which parseInt reads the 1, and past 2^53 a number is
+// rounded. The form sends nothing then and names the box; the plain digits
+// typed after it are saved. The count the page was given is asked too, once the
+// page has to send it.
+func TestTheSettingsFormRefusesANumberThatIsNotPlainDigits(t *testing.T) {
+	refused := func(label string) string { return "nothing err: " + label + ": write a whole number in digits." }
+	for _, tc := range []struct{ box, label, typed string }{
+		{"backupKeep", "Snapshots to keep", "1e3"},
+		{"backupKeep", "Snapshots to keep", "9007199254740993"},
+		{"backupKeep", "Snapshots to keep", "1e-400"},
+		{"scanIntervalSec", "Scan interval (seconds)", "1e3"},
+		{"updateCheckIntervalHours", "Check interval (hours)", "1e3"},
+		{"backupIntervalHours", "Snapshot every (hours)", "1e3"},
+		{"retentionPlaybackHistoryDays", "Keep playback history for (days)", "1e3"},
+		{"retentionDeviceRegistrationDays", "Forget unseen devices after (days)", "1e3"},
+	} {
+		t.Run(tc.box+" "+tc.typed, func(t *testing.T) {
+			srv, _, _ := newTestServer(t)
+			did, _, _ := strings.Cut(settingsForm(t, srv, tc.box+"="+tc.typed+", save, "+tc.box+"=120, save"), "; ")
+			if want := refused(tc.label); did != want {
+				t.Errorf("the save of %s: %q, want %q", tc.typed, did, want)
+			}
+			var now map[string]any
+			if doJSON(t, srv.Handler(), "GET", "/api/settings", nil, &now); now[tc.box] != 120.0 {
+				t.Errorf("the 120 typed after it is not saved: the bridge holds %v", now[tc.box])
+			}
+		})
+	}
+	t.Run("the page's own count after a save with no answer", func(t *testing.T) {
+		srv, inFile := bridgeKeeping(t, "9007199254740993")
+		did := settingsForm(t, srv, "backupKeep=7, send, lose 1, backupKeep=9007199254740993, save")
+		if want := "7 lost; " + refused("Snapshots to keep"); did != want || inFile() != "7" {
+			t.Errorf("the saves: %q over a file at %s, want %q over 7", did, inFile(), want)
+		}
+	})
+}
+
+// jobTraysRun mounts the Jobs page's trays as they ship, makes the changes in
+// their number boxes, and prints the bounds and the hint of the count's row,
+// and what each change sent and the tray then said.
+const jobTraysRun = `
+const cases = JSON.parse(await (await import("node:fs/promises")).readFile(process.argv[2], "utf8"));
 const walk = (n, f) => { f(n); for (const c of n.children) walk(c, f); };
-document.querySelector = () => Object.assign(new El("div"), { parentNode: { insertBefore: (tray) => walk(tray, (row) => {
-  let count = null, hint = "";
-  walk(row, (n) => {
-    if (n.dataset.field === "backupKeep") count = n;
-    if (n.className === "tray-hint") hint = n.textContent;
+const rows = {};
+document.querySelector = () => Object.assign(new El("div"), { parentNode: { insertBefore: (tray) => {
+  let status = null;
+  walk(tray, (n) => { if (n.className === "tray-status") status = n; });
+  walk(tray, (row) => {
+    if (row.className !== "tray-row") return;
+    let box = null, hint = "";
+    walk(row, (n) => {
+      if (n.type === "number") box = n;
+      if (n.className === "tray-hint") hint = n.textContent;
+    });
+    if (box) rows[box.dataset.field] = { box, hint, status };
   });
-  if (row.className === "tray-row" && count) console.log(JSON.stringify({ min: count.min ?? "", max: count.max ?? "", hint }));
-}) } });
+} } });
 mountJobTrays();
+await new Promise((r) => setTimeout(r, 0)); // the settings snapshot lands
+const changes = [];
+for (const c of cases ?? []) {
+  const { box, status } = rows[c.field];
+  patches = [];
+  patchAnswer = {};
+  box.value = c.text;
+  box.validity.badInput = c.unreadable;
+  await box.dispatch("change");
+  changes.push((patches.map((p) => JSON.stringify(p)).join() || "nothing") + " " + status.textContent);
+}
+const { box, hint } = rows.backupKeep;
+console.log(JSON.stringify({ min: box.min ?? "", max: box.max ?? "", hint, changes }));
 `
 
-// TestTheBackupsTrayTakesEveryCount: the tray saves on change and asks nothing
-// of the input's bounds, so they are read from the input it makes.
-func TestTheBackupsTrayTakesEveryCount(t *testing.T) {
+// jobTrays is what jobTraysRun printed.
+type jobTrays struct {
+	Min, Max, Hint string
+	Changes        []string
+}
+
+// runJobTrays runs jobTraysRun over the changes.
+func runJobTrays(t *testing.T, changes any) jobTrays {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node not installed; this test executes the shipped console source")
 	}
-	names := append([]string{"mountJobTrays", "attachFeatureTray", "carPlayBlurb"}, trayHarnessFunctions...)
-	raw := runScriptUnderNode(t, node, withFunctions(t, trayHarnessPreamble+backupsTrayRun, readConsoleJS(t, "static/app.js"), names...), nil)
-	var row struct{ Min, Max, Hint string }
-	if err := json.Unmarshal(raw, &row); err != nil {
+	script := withReachedFunctions(t, trayHarnessPreamble+jobTraysRun, readConsoleJS(t, "static/app.js"), "mountJobTrays", "carPlayBlurb")
+	raw := runScriptUnderNode(t, node, script, changes)
+	var out jobTrays
+	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatalf("node answered %s: %v", raw, err)
 	}
+	return out
+}
+
+// TestTheBackupsTrayTakesEveryCount: the tray saves on change and asks nothing
+// of the input's bounds, so they are read from the input it makes.
+func TestTheBackupsTrayTakesEveryCount(t *testing.T) {
+	row := runJobTrays(t, nil)
 	if row.Min != "" || row.Max != "" {
 		t.Errorf("the tray's count takes %q to %q, want no bound", row.Min, row.Max)
 	}
 	if row.Hint != keepHint {
 		t.Errorf("the tray says %q of the count, want %q", row.Hint, keepHint)
+	}
+}
+
+// TestATrayRefusesANumberThatIsNotPlainDigits: every number row of the trays
+// refuses what the Settings form refuses, and a box the browser cannot read,
+// whose value is "" as a blank one's is: the update check's blank box asks for
+// the default, and sends 0.
+func TestATrayRefusesANumberThatIsNotPlainDigits(t *testing.T) {
+	const refused = "nothing Enter a whole number."
+	type change struct {
+		Field      string `json:"field"`
+		Text       string `json:"text"`
+		Unreadable bool   `json:"unreadable"`
+		want       string
+	}
+	changes := []change{
+		{"scanIntervalSec", "1e3", false, refused},
+		{"backupIntervalHours", "1e3", false, refused},
+		{"backupKeep", "1e3", false, refused},
+		{"updateCheckIntervalHours", "1e3", false, refused},
+		{"backupKeep", "9007199254740993", false, refused},
+		{"backupKeep", "", true, refused},
+		{"updateCheckIntervalHours", "", true, refused},
+		{"backupKeep", "", false, refused},
+		{"backupKeep", "-1", false, `{"backupKeep":-1} Saved.`},
+		{"updateCheckIntervalHours", "", false, `{"updateCheckIntervalHours":0} Saved.`},
+	}
+	did := runJobTrays(t, changes).Changes
+	if len(did) != len(changes) {
+		t.Fatalf("the trays made the changes %q, want %d", did, len(changes))
+	}
+	for i, c := range changes {
+		if did[i] != c.want {
+			t.Errorf("%s at %q, unreadable %v: %q, want %q", c.Field, c.Text, c.Unreadable, did[i], c.want)
+		}
 	}
 }
