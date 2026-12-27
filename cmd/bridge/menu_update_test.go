@@ -354,6 +354,8 @@ func TestAMenuStartWaitsForItsOwnInstall(t *testing.T) {
 							}
 						}
 					}()
+					// It ends by itself, so there is nothing to cancel.
+					drainLoopOnCleanup(t, func() {}, ended, "the install's end")
 				}
 				serves := 0
 				standInForMenuServe(t, k.cfg, func(_ context.Context, opts serveOpts, _, _ io.Writer) int {
