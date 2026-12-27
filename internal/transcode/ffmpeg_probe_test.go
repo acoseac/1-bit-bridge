@@ -281,26 +281,36 @@ func TestFFmpegSnapshot_UnparseableProbeGrantsNothing(t *testing.T) {
 	}
 }
 
-// TestCanDecodeViaRefusesDSDWithoutTheDecoders is the gate-level twin of the
-// route table: the four call sites of CanDecodeVia must answer "no" for a
-// DSD source on a host whose ffmpeg cannot decode it, and "yes" once it can.
-func TestCanDecodeViaRefusesDSDWithoutTheDecoders(t *testing.T) {
+// TestCanDecodeViaRefusesADSDContainer: the check is asked of a source that is
+// not DSD, so a .dsf or .dff it is handed is a row the scanner did not record as
+// DSD. No host makes a copy of such a file, whatever its ffmpeg and its sox read.
+func TestCanDecodeViaRefusesADSDContainer(t *testing.T) {
 	stock := func() (SoxInfo, error) { return soxThatReads("flac", "wav"), nil }
+	for _, tc := range []struct {
+		name string
+		sox  func() (SoxInfo, error)
+	}{
+		{"a stock sox", stock},
+		{"a sox that lists dsf", func() (SoxInfo, error) { return soxThatReads("dsf", "dff"), nil }},
+		{"no sox probe", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withFakeFFmpeg(t, readFixture(t, "ffmpeg-decoders-brew-8.1.txt"), 0)
+			if !FFmpegSnapshot().HasDSD {
+				t.Fatal("fixture broken: this ffmpeg has no DSD decoders")
+			}
+			for _, path := range []string{"/l/a.dsf", "/l/a.DFF"} {
+				if CanDecodeVia(tc.sox, path) {
+					t.Errorf("CanDecodeVia(%q) = true, want false", path)
+				}
+			}
+		})
+	}
 
+	// The two families are judged apart: an ffmpeg without the DSD decoders
+	// still opens an ALAC.
 	withFakeFFmpeg(t, withoutLines(readFixture(t, "ffmpeg-decoders-brew-8.1.txt"), " dsd_"), 0)
-	if CanDecodeVia(stock, "/l/a.dsf") {
-		t.Error("ffmpeg present but built without dsd_* must refuse a DSD source")
-	}
 	if !CanDecodeVia(stock, "/l/a.m4a") {
-		t.Error("the same ffmpeg still decodes ALAC — the two families are judged separately")
-	}
-
-	withFakeFFmpeg(t, readFixture(t, "ffmpeg-decoders-brew-8.1.txt"), 0)
-	if !CanDecodeVia(stock, "/l/a.dsf") || !CanDecodeVia(stock, "/l/a.dff") {
-		t.Error("with the decoders present both DSD containers are decodable")
-	}
-	withFFmpeg(t, false)
-	if CanDecodeVia(stock, "/l/a.dsf") {
-		t.Error("without ffmpeg a DSD source must be refused")
+		t.Error("an ffmpeg without the DSD decoders must still decode ALAC")
 	}
 }

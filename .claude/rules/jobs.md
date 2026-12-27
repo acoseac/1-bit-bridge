@@ -52,7 +52,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
 
 - **THREE CLI commands feed the same classifier and worker pool, split by tier, and their DSD arms are gated per RUN.** → History-rules-jobs.md
 - **"We could not read the decoder listing" is not "your ffmpeg lacks the decoders", and `HasDSD == false` means both.** → History-rules-jobs.md
-- **A DSD source SKIPS the `soxInfo.CanDecode` check in `classifyUpscaleTrack`.** → History-rules-jobs.md
+- **A DSD source SKIPS the decode check (`transcode.DecodeCheck`) in `classifyUpscaleTrack`.** → History-rules-jobs.md
 
 - **The DSD decimation was MEASURED and it does not alias — but the test that says so is a DIFFERENTIAL, and an absolute in-band bar cannot replace it** (PR B4; numbers + method in `ops/engineering-log.md`) → History-rules-jobs.md
 - **`sinc -a 110 -t 10000 -35000`: `-t` is the FULL transition width CENTRED on the cutoff, and the stopband is -116.8 dB.** → History-rules-jobs.md
@@ -119,6 +119,16 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   `indexed_at`, so an uncapped first sweep pushes one delta row per variant to
   every paired device at once. The disk floor is a RUNNING budget and the probe
   fails CLOSED.
+- **The cap counts the jobs handed to the queue, whatever it answers; a row the
+  sweep passes over spends none of it, and the sweep reads on, a page after the
+  last row's `(indexed_at, path)`** (B1861). **Never page by an offset, and never
+  stop at the first page: 200 rows nothing decodes then hide every older one.**
+- **`transcode.DecodeCheck` is the one question "can this host decode it", asked
+  of a source that is not DSD** (B1860): sox, or ffmpeg for ALAC. **Never ask
+  `SoxInfo.CanDecode` at a gate**; one check per walk, since each ffmpeg snapshot
+  searches PATH. It refuses every `.dsf`/`.dff`; a DSD row is judged by the live
+  `DSDRenderCaps`, read for each row, so switching DSD copies off ends them at
+  once.
 - **Disk pre-flight grades the VARIANTS volume, resolved per call** from the
   live config holder — not `DataDir`, and never snapshotted at adapter
   construction. `AvailableDiskSpaceNearest` walks to the nearest existing

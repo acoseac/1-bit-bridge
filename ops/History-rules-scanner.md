@@ -1903,13 +1903,58 @@
   differs, and the scan after that stamps. Run the stamp test under
   `GOEXPERIMENT=nojsonv2`: since `go.mod` moved to go1.27.2 (2026-10-18,
   B452, B460) `GOTOOLCHAIN=go1.26.6` no longer builds the module, and that
-  experiment keeps the encoder that writes the `\ufffd` escape. go1.27's
+  experiment keeps the encoder that writes the `\ufffd` escape. (That build
+  fails since `go.mod` names `github.com/prometheus/common` v0.72.0,
+  2026-10-21, #1306: two of its files for go1.27 import `encoding/json/v2`,
+  which the experiment takes away. It builds with a copy of the module
+  without the two, which a second go.mod, `-modfile`, names.) go1.27's
   default `encoding/json` is built on json/v2 and marshals the invalid bytes
   as the raw replacement, so the stamp half of the bug is invisible there
   (measured 2026-10-18 on go1.27.1, whose `encoding/json/jsontext` is
   1.27.2's too, with the decodes and the coercion reverted: the
   default build failed only the four title checks; `nojsonv2` also moved
   `indexed_at` and reset `enriched_at` on both files).
+
+    **A track handed to the enricher or to the passes after a scan carries its
+    row's path, where the path stored in `tags_json` and sent to a client has
+    one U+FFFD for each run of bytes that are not UTF-8** (2026-12-27, backlog
+    B1804). `decodeStoredTrack` gives the stored copy, and until then every
+    reader left it there, so a file named in an old encoding came back under a
+    name no row has. The enricher's stamp was refused as a row changed
+    meanwhile, so the track was looked up again in every batch, and a hundred
+    of them left no other track a place. The passes changed nothing on such a
+    track, a held re-read was written with its file's own values, and an SACD
+    image's tracks were written a second time, under that name, once a cover
+    was put beside it. A routed row was not left out either, though no ingest
+    makes one with such a name: its path is made of XML text. Where another
+    file is really named with U+FFFD, both rows can have one `indexed_at` (one
+    batch, one stamp), and the write went to that file's row.
+    `UnenrichedTracks`, `GetTrack` and `streamTracksToReconcile`, the passes'
+    own read, now put the row's path in the copy's place. The album-title pass
+    compares a folder's name with a stored title, so it replaces the bytes in
+    the name as the store does, for that comparison alone: `strings.ToLower`
+    makes one U+FFFD of each byte, not of each run. A held re-read needs no
+    such step, since `ExtractWithContext` hands over its text replaced
+    already. **Don't write a row back by the path `decodeStoredTrack` gives,
+    and don't give the list, the streams or the pages the row's path without
+    changing what is made of it there (a page's cursor,
+    `ResetEnrichedByPaths`)**: a cursor is made of the path the client was
+    sent, and the fingerprint sweeper hands the paths it streams to
+    `ResetEnrichedByPaths`, whose JSON would turn a row's own path into the
+    other file's. What `tags_json` stores did not change, so no row is read
+    again. Left as it is: a client asks for the file by the path it was sent,
+    which is not the file's name, so such a track is listed and does not play
+    from the app. `TestTheEnrichersBatchCarriesTheRowsOwnPath`,
+    `TestGetTrackReturnsThePathItWasAsked`,
+    `TestAStampReachesItsOwnRowBesideAFileWithTheReplacedName`,
+    `TestAPassWritesItsOwnRowBesideAFileWithTheReplacedName`,
+    `TestEachPassSettlesARowWhoseNameIsNotUTF8`,
+    `TestTheAlbumTitlePassTakesTwoBadBytesForTheFoldersName`,
+    `TestAHeldReReadFindsTheRowWhoseNameIsNotUTF8`,
+    `TestARoutedRowWhoseNameIsNotUTF8StaysOutOfThePasses`,
+    `TestAStampLeavesTheStoredCopyOfThePathReplaced`,
+    `TestAClientIsSentTheReplacedPath` and the enricher's
+    `TestATrackWhoseNameIsNotUTF8IsFinishedOnce` pin it.
 
 - **`plausibleDuration` has BOTH ends, and "empty" has three spellings**
   (ExtractorVersion 13, #966). The gate defended the ceiling alone until
@@ -3277,6 +3322,61 @@
   `TestKqueueWatcherLeavesTheProcessOpenFiles` (children that lower their own
   hard limit to 160: on main each could no longer open a file once the watcher
   had run).
+
+- **…and on Linux a Rename releases every watch at and under the name it
+  carries, before the Create of the new name is handled: inotify's watches
+  follow a renamed folder, and fsnotify goes on naming their events after its
+  old path** (2026-12-27, backlog B1806). Every folder has an inotify watch of
+  its own. The Create of the new name did ask for a watch on the renamed
+  folder and on each folder in it, but the kernel answers with the watch it
+  already has, and fsnotify's `register` then keeps its old record, path
+  included. So a track dropped into `Artist Renamed/Album` came as an event
+  under `Artist/Album`, the bridge scanned a folder that was no longer there,
+  and the track was missing until the next full scan (six hours by default).
+  That scan leaves the watches as they are, so the next track was missed too,
+  until a restart. The renamed folder could also lose its own watch: where
+  its Add came before fsnotify's reader had handled the kernel's note that the
+  folder itself moved (`IN_MOVE_SELF`), the Add was answered with the old
+  watch, which the reader then removed. A folder moved out of the library left
+  the watches of the folders in it, and changes there still asked for scans.
+  `releaseRenamed` removes every path of fsnotify's `WatchList` at or under
+  the name (`pathAtOrUnder`). The name is cleaned first, as those paths are: a
+  root of `/` sends `//Artist`. **The order is safe for a move between folders
+  that are watched.** The kernel notes that the folder left the one, that it
+  came to the other, and then that it moved itself. fsnotify's events channel
+  has no buffer, so before the loop has dealt with the Rename its reader can
+  neither send the Create nor reach the note behind it, and it drops a note
+  for a watch that is gone. **The release runs in a goroutine, and the loop
+  waits for its end, receiving fsnotify's errors but no event.** The reader
+  handles `IN_MOVE_SELF` with fsnotify's lock held. Where the folder has been
+  deleted since, the removal of its watch fails, and the reader sends that
+  error with the lock still held, to the loop, its only receiver. A loop that
+  made the release itself waited for that lock for ever (shown with the
+  release made so). **Whether the folder itself is still watched is not asked
+  first**: for one moved out the reader may have removed that one watch
+  already, and the others would stay. So the pass is made for a renamed file
+  too, as when a tag editor saves a song: 0.8 ms over 20,001 watches. A
+  program that renames 1,000 files a second is kept up with there. One that
+  renames more than about 8,000 at once fills the kernel's queue (16,384
+  events) before the loop is through, and what the kernel then drops waits for
+  the next full scan. **What is promised is a rename, or a move between
+  folders that are already watched.** A folder moved into one made a moment
+  before, or into one renamed a moment before, whose own Create still waits,
+  stays as it was: that Create is handled first, its walk is answered with the
+  old watches, and no Create of the moved folder ever comes, so once the Rename
+  has been handled nothing watches it again. Until a restart, a change in it waits for the next full scan. A
+  configured root nested in the renamed folder loses its watch with the rest;
+  the next check of the roots' own watches (`checkRootWatches`, every 30 s)
+  looks at that root again and holds it. macOS's account releases what a
+  Rename leaves (`accountEvent`, the bullet above), and Windows refuses such a
+  rename while the folders are watched. **Don't make the release on the
+  watcher's loop, take an event before it has ended, release the named folder
+  alone, compare names without the separator, or ask first whether that folder
+  is still watched.** `TestTracksDroppedIntoARenamedFolderAreIndexed`,
+  `TestARenameReleasesTheWatchesUnderTheOldName`,
+  `TestAFolderMovedOutOfTheLibraryIsNotWatched`,
+  `TestARenameLeavesTheOtherWatches`, `TestTheReleaseOfARenamedFolderEnds` and
+  `TestTheWatcherHoldsARootNestedInARenamedFolder` pin it.
 
 - **A folder on the watch list is watched before the event that flushed it
   is handled** (2026-10-13, backlog B337). `receive` flushes pending adds

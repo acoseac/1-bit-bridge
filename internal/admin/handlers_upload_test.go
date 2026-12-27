@@ -545,3 +545,75 @@ func TestUploadCreateRejectsANegativeModified(t *testing.T) {
 		t.Fatalf("message = %q", msg)
 	}
 }
+
+// TestUploadSessionCarriesItsPick: a session's pick, the console's mark of the
+// whole choice it was made from, is in the create's answer, in the list and in
+// the session's own read, as it was sent. Where none was sent the key is in
+// none of the three.
+func TestUploadSessionCarriesItsPick(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	enableUploads(t, srv)
+	h := srv.Handler()
+	mark := strings.Repeat("0a", 32)
+	marked := createSession(t, srv, []map[string]any{{"path": "Album/01.flac", "size": 64}}, map[string]any{"pick": mark})
+	plain := createSession(t, srv, []map[string]any{{"path": "Album/02.flac", "size": 64}}, nil)
+
+	check := func(from string, sess map[string]any) {
+		t.Helper()
+		pick, has := sess["pick"]
+		switch sess["id"] {
+		case marked["id"]:
+			if pick != mark {
+				t.Errorf("%s: the pick is %v, want %q as it was sent", from, pick, mark)
+			}
+		case plain["id"]:
+			if has {
+				t.Errorf("%s: a session made with no pick has the key: %v", from, pick)
+			}
+		default:
+			t.Errorf("%s: a session nobody made: %v", from, sess)
+		}
+	}
+	check("the create", marked)
+	check("the create", plain)
+	var listed []map[string]any
+	if code := doJSON(t, h, "GET", "/api/upload/sessions", nil, &listed); code != http.StatusOK || len(listed) != 2 {
+		t.Fatalf("list = %d %v, want both sessions", code, listed)
+	}
+	for _, sess := range listed {
+		check("the list", sess)
+	}
+	for _, id := range []any{marked["id"], plain["id"]} {
+		var sess map[string]any
+		if code := doJSON(t, h, "GET", "/api/upload/sessions/"+id.(string), nil, &sess); code != http.StatusOK {
+			t.Fatalf("read = %d %v", code, sess)
+		}
+		check("the read", sess)
+	}
+}
+
+// TestUploadCreateRefusesAMalformedPick: a pick that is not 64 lowercase hex
+// characters refuses the whole request, whose file is good, with 400, and no
+// session is made.
+func TestUploadCreateRefusesAMalformedPick(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	enableUploads(t, srv)
+	h := srv.Handler()
+	good := strings.Repeat("0a", 32)
+	for name, pick := range map[string]string{
+		"empty": "", "short": good[1:], "long": good + "0", "uppercase": strings.ToUpper(good), "not hex": good[1:] + "g",
+	} {
+		var body map[string]any
+		code := doJSON(t, h, "POST", "/api/upload/sessions", map[string]any{
+			"files": []map[string]any{{"path": "Album/01.flac", "size": 64}}, "pick": pick,
+		}, &body)
+		msg, _ := body["message"].(string)
+		if code != http.StatusBadRequest || body["error"] != "invalid_request" || !strings.Contains(msg, "pick") {
+			t.Errorf("create with a pick that is %s = %d %v, want 400 invalid_request naming it", name, code, body)
+		}
+	}
+	var listed []map[string]any
+	if code := doJSON(t, h, "GET", "/api/upload/sessions", nil, &listed); code != http.StatusOK || len(listed) != 0 {
+		t.Errorf("after the refusals the list = %d %v, want none", code, listed)
+	}
+}

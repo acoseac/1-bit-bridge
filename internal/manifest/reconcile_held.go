@@ -125,8 +125,8 @@ var trackNumberStep = reconcileStep{
 var reconcileSteps = []reconcileStep{albumTitleStep, albumArtistStep, yearStep, yearByMBIDStep, yearAfterMBIDStep, trackNumberStep}
 
 // reconcileTargetOf is t's projection for the passes: every field any of
-// them reads. The integers are copied, never shared: StreamTracks reuses one
-// Track across rows, so a callback must not keep its pointers.
+// them reads. The integers are copied, never shared: streamTracksToReconcile
+// reuses one Track across rows, so a callback must not keep its pointers.
 func reconcileTargetOf(t *Track) ReconcileTarget {
 	return ReconcileTarget{
 		Path:               t.Path,
@@ -160,10 +160,11 @@ func copyIntPtr(p *int) *int {
 // leaving out the UPnP-routed rows (routedSet, computed once by the caller:
 // reconciling them re-opens the enrich→walk→wipe loop on hybrid libraries),
 // and never materializing every full Track (OOM discipline on low-memory
-// hosts). A row in overlay is read from it in place of its stored values.
+// hosts). A row in overlay is read from it in place of its stored values. Both
+// are keyed by the row's own path, which the stream gives.
 func (s *Scanner) streamReconcileTargets(ctx context.Context, routedSet map[string]struct{}, overlay map[string]*Track) ([]ReconcileTarget, error) {
 	var targets []ReconcileTarget
-	if err := s.store.StreamTracks(ctx, nil, func(t *Track) error {
+	if err := s.store.streamTracksToReconcile(ctx, func(t *Track) error {
 		if _, isRouted := routedSet[t.Path]; isRouted {
 			return nil
 		}

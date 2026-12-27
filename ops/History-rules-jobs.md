@@ -31,16 +31,18 @@
   not have been. The control reproduces the reported message verbatim from a
   probe that merely timed out.
 
-- **A DSD source SKIPS the `soxInfo.CanDecode` check in
-  `classifyUpscaleTrack`.** sox cannot open DSF/DFF at all — ffmpeg decodes
-  and sox takes the raw pipe — so asking sox would refuse every DSD
-  candidate. The route is decided, and fails CLOSED, inside `transcode.Run`
-  (`ErrDSDDecodeUnavailable`); this check is layering for the PCM path, never
-  the verdict. `ffmpegDSDCLIReady` refuses BEFORE the library walk, which is
-  the difference between one honest message and one failed job per DSD track;
-  `dst` is a NOTE there, never a refusal, because a build with the `dsd_*`
-  decoders and no `dst` renders plain DSF/DFF and skips only DST-compressed
-  DSDIFF.
+- **A DSD source SKIPS the decode check (`transcode.DecodeCheck`) in
+  `classifyUpscaleTrack`.** The tier's own gate has judged it by then, by the
+  run's one reading of ffmpeg's DSD decoders (`runUpscaleParams.dsdCaps`).
+  Until B1860 the check was sox's alone (`soxInfo.CanDecode`), and sox cannot
+  open DSF/DFF at all — ffmpeg decodes and sox takes the raw pipe — so asking
+  it would have refused every DSD candidate. The route is decided, and fails
+  CLOSED, inside `transcode.Run` (`ErrDSDDecodeUnavailable`); this check is
+  layering for the PCM path, never the verdict. `ffmpegDSDCLIReady` refuses
+  BEFORE the library walk, which is the difference between one honest message
+  and one failed job per DSD track; `dst` is a NOTE there, never a refusal,
+  because a build with the `dsd_*` decoders and no `dst` renders plain DSF/DFF
+  and skips only DST-compressed DSDIFF.
 
 - **The DSD decimation was MEASURED and it does not alias — but the test that
   says so is a DIFFERENTIAL, and an absolute in-band bar cannot replace it**
@@ -395,6 +397,40 @@
   required (ffprobe supplies the pipe's geometry and the guard's duration) and
   some distros package them apart, so blaming ffmpeg sends that operator to a
   binary they already have.
+
+- **…and every gate that refuses what this host cannot decode asks
+  `transcode.DecodeCheck`, one check a walk, a sweep or a request: the sweep,
+  both batch walks, the CLI and the console's `no_decoder` badge**
+  (2026-12-27, backlog B1860). A request for one track asked the route rule
+  (`CanDecodeVia`, over `decodeRouteFor`), and those five asked the sox
+  snapshot alone (`SoxInfo.CanDecode`). No stock sox has an MP4 demuxer, so
+  with ffmpeg installed a hi-res ALAC was rendered when a phone asked for that
+  one track and refused everywhere else: no batch took it, no CarPlay copy of
+  it was made ahead of time, and the console said that nothing here decodes
+  it. `DecodeCheck` takes a sox snapshot and returns the check, and
+  `CanDecodeVia` is that check for one path. **One check is one answer for a
+  whole listing**: it looks for ffmpeg at the first path whose decoder is in
+  question (`needsDecodeRouting`: MP4 or DSD) and keeps what it found, since
+  `FFmpegSnapshot` searches PATH three times a call and reads ffmpeg's
+  presence live, so that a check a path could judge two rows of one listing by
+  two answers. A walk that meets no such path never looks. It fails open where
+  `CanDecode` does: the zero `SoxInfo` of a missing or failed probe refuses
+  nothing. **The DSD refusals stay in front of it**: it says yes to a `.dsf`
+  where ffmpeg has the decoders, and a gate for PCM would then take one. The
+  upscale walk had only its rate rule there and now refuses a DSD row by the
+  row's flag, whatever its rate, as `upscaleEligibleSQL` does. **Don't ask
+  `SoxInfo.CanDecode` at a gate, keep a check past the walk, the sweep or the
+  request it was made for, take an ffmpeg snapshot a path, or drop the DSD
+  refusal in front of it.** `TestBatchWalksRefuseUndecodableSources`,
+  `TestAutoOptimizeSweepTakesALACThroughFFmpeg`,
+  `TestTheCLITakesALACThroughFFmpeg` and
+  `TestTheConsolesNoDecoderBadgeCountsFFmpeg` hold the five gates,
+  `TestDecodeCheckTakesOneFFmpegSnapshot`,
+  `TestDecodeCheckJudgesAWholeWalkByOneSnapshot` and
+  `TestAutoOptimizeSweepAsksTheHostOnce` the one answer,
+  `TestCanDecodeViaGateChangesNoVerdict` that a path judged without a look for
+  ffmpeg is judged as it would be with one, and
+  `TestTheUpscaleWalkRefusesADSDRow` the refusal in front.
 
 - **`redactSoxErr` must know EVERY absolute-path family a job can name, and the
   journal gets the redacted message too.** sox's stderr quotes its argv, so a
@@ -1161,6 +1197,68 @@
   `describeVariants` and the Go gates),
   `TestABatchRendersARenditionThatARetagAndAScanMadeStale`,
   `TestTheCoverageBarsDropForAStaleRenditionUntilItIsRenderedAgain`.
+
+- **`maxPerSweep` caps the jobs a sweep hands to the queue, over both its
+  lists and whatever the queue answers, never the rows it looks at, and each
+  list is read in pages by position, `(indexed_at, path)`** (2026-12-27,
+  backlog B1861). The cap is not just a queue guard: `UpsertVariant`
+  strict-advances `indexed_at`, so an uncapped first sweep pushes one delta
+  row per variant to every paired device at once. But until B1861 a sweep also
+  listed only as many rows as its cap, once, newest first, and the rows it
+  passes over (ineligible, unresolvable, changed since the scan) used that
+  list up. No sweep changes a row it passes over, so once the newest
+  candidates, as many as the cap (200), were all of that kind, every sweep
+  read the same ones and no older track ever got its copy: 200 hi-res ALAC
+  tracks on a host that decodes none were enough.
+  **What the cap counts** is the jobs handed to `submit`: queued, already in
+  flight, or refused with an error. So a sweep that runs while the last one's
+  jobs still wait queues no more beside them, and a queue that fails every job
+  is told of in as many warnings as the cap. The second list, the superseded
+  faithful renditions, gets what the first left, and a cap of zero or less
+  reads no page.
+  **By position, not by OFFSET**: a job that finishes during the sweep takes
+  its row out of the list and moves the row's stamp forward, and a scan moves
+  stamps too, so that an offset would skip a row nobody has looked at. A row
+  that moves goes ahead of the reader, who meets it at the next sweep, and
+  never twice in one.
+  **The stamp stands alone in a range term** (`afterPositionSQL`,
+  `t.indexed_at <= ?` and then the tie-break), so that each page is a search
+  through `idx_tracks_indexed` that begins where the last one ended. Measured
+  over libraries whose every candidate is refused, stamped 200 rows at a time:
+  208 ms a sweep for 25,000 rows and 405 ms for 50,000. The same position as
+  one condition (`indexed_at < ? OR (indexed_at = ? AND path > ?)`) has the
+  planner read and sort all that is left at every page: 3.4 s and 12.7 s. The
+  index holds the stamp alone, so rows that share one are sorted as they are
+  read, and a page that ends among them reads them all again: 265 and 515 ms
+  where 500 rows share a stamp, the most a scan stamps together, and 3.5 and
+  13.8 s where all of them do. Only migration v34, a step of the past, ever
+  wrote a larger group than a scan's. A page asks for 500 rows, or for as many
+  as the cap has left when that is more.
+  **One reading and one disk sum serve the whole sweep** (`autoOptimizeSweep`):
+  the free bytes, the sox snapshot, the decode check and the DSD capabilities
+  are read once, the disk floor is a RUNNING budget over every page of both
+  lists against the free bytes as they were read, and the disk probe fails
+  CLOSED. The context is asked before a page's error, so that a shutdown is no
+  fault and the card keeps its last good result. The counts of the rows passed
+  over can be larger than the cap.
+  **Don't list only as many rows as the cap, page by OFFSET, drop the plain
+  range term beside the tie-break, count only the jobs the queue took, start
+  the disk sum again at a page or a list, or let the disk probe fail open.**
+  `TestAutoOptimizeSweepGoesPastTheRowsItPassesOver`,
+  `TestAutoOptimizeSweepPagesWhileItsListMoves`,
+  `TestAutoOptimizeSweepPagesTheFaithfulListToo`,
+  `TestAutoOptimizeSweepCapCountsEveryJobHandedOver`,
+  `TestAutoOptimizeSweepWithNoCapReadsNoPage`,
+  `TestAutoOptimizeSweepKeepsOneDiskSumOverItsPages`,
+  `TestAutoOptimizeSweepKeepsOneDiskSumOverBothLists`,
+  `TestAutoOptimizeSweepWithoutItsFirstPageReportsNothing`,
+  `TestAutoOptimizeSweepReportsWhatItDidBeforeAPageFailed`,
+  `TestAutoOptimizeSweepCancelledDuringAPageReportsNothing`,
+  `TestAutoOptimizeSweepAsksTheHostOnce`,
+  `TestAutoOptimizeSweepPageHoldsFiveHundredRowsOrTheCap` and
+  `TestAutoOptimizeSweepReadsNoPagePastItsEnd` pin it, with internal/manifest's
+  `TestCandidatePagesJoinIntoTheWholeList` and
+  `TestCandidatePagesSearchTheStampsIndex`, which holds the plan.
 
 - **A WavPack or Monkey's Audio file is never a rendition's source or an
   analysis's** (2026-11-06, backlog B489). The bridge serves both formats as

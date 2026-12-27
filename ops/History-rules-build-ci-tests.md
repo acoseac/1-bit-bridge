@@ -1611,6 +1611,60 @@ Record: `ops/engineering-log/2026-11/2026-11-28-b1053--fix-b1053-kernel-file-cac
 
 - **cmd/bridge's ordinary test start (`TestMain`, past its five early dispatches) unsets every variable whose name starts with BRIDGE_ before any fixture is configured (`sweepBridgeEnv`): exactly on Unix, without regard to case on Windows (`hostName`), unknown and empty ones included, every other entry kept, and a name it cannot unset fails the start, named without its value** (2026-12-05, backlog B1181: `config.Load` takes a `BRIDGE_*` override over the YAML it reads, so a shell's `BRIDGE_DATA_DIR` sent `TestAFreeLockLetsRestoreProceedOnAnEphemeralAdminPort`'s restore, given its fixture's `--config`, to a stopped installation's database, which it replaced, answering success). The sweep removes environment entries and nothing more: a value read before it, as package initialization reads `BRIDGE_DLNA_TRACE` into a boolean in `internal/dlna`, is backlog B1191's. A child the suite starts that runs this ordinary start (the data dir holder, the fresh-process prune, a fixture leaf's child) is swept like any start: its `CMDBRIDGE_TEST_` selector, read once m.Run has begun, survives, and a BRIDGE_ value it inherited, a parent test's `t.Setenv` included, does not. Only the five early dispatches (the fingerprint stand-in, run-as-bridge, backup boot, verification fault, stuck check) return before the sweep and keep what they inherit: `installBridgeCopy` sets `CMDBRIDGE_TEST_RUN_AS_BRIDGE=1` with `t.Setenv` in its test, and the copy, which `TestMain` sends down that branch by that key, keeps the `BRIDGE_DATA_DIR` the test set. The installer's tests give `BRIDGE_INSTALL_TEST_SOURCE=1` to `sh` itself, no test process. The three opt-ins a test reads (`BRIDGE_EXPORT_IOS_FIXTURES`, `BRIDGE_WRITE_DSD_GOLDENS`, `BRIDGE_TEST_CASE_INSENSITIVE_DIR`) are held by the sweep (`bridgeOptIns`) and read through `optIn`, which looks up its owner's canonical key during m.Run, so the test cache keys a run on it, a value the test set itself, "" included, before the held one. The config's place stays `isolateConfigEnv`'s. **Don't give a child's selector a BRIDGE_ name, sweep inside an early dispatch, read a BRIDGE_ variable a test did not set but through `optIn`, or answer an opt-in from what the start held without asking its name during m.Run: the test cache then answers a run with the opt-in set from one without it.** `TestRestoreFixtureEnvironment`'s leaves pin the sweep, each its own part: `inherited_data_dir` the database a restore targets, `namespace` every inherited BRIDGE_ entry gone and every other kept, `retired_fingerprint_key` the retired dispatch key, `test_owned_child_override` a test's own value through a run-as-bridge copy; `TestOptInPrecedence` pins `optIn`'s order and `TestIOSBridgeDSDFixturesWithoutProvenance` the export's opt-out; the cache's replay is an external experiment, in the record: `ops/engineering-log/2026-12/2026-12-05-b1181--fix-b1181-restore-fixture-env.md`.
 
+### B1873 and B1874 — the Windows scripts check what they run (2026-12-27)
+
+- **The Windows scripts `setup-`, `update-` and `rotate-cert-` (`deploy/windows`) check the exit code of every program they run, and setup never replaces a saved setting** (2026-12-27, backlog B1873 and B1874): `$ErrorActionPreference = 'Stop'` does not look at that code, and a script read through a pipe goes on after an error, so each keeps its steps in one function called on its last line and ends a failure with the step's name and `exit 1`. **Don't run a program without its check, put a step outside that function or a character beyond ASCII outside a comment, stop the task before the new program is built, or write over a setting the owner saved.** `deploy/windows/scripts_test.go` runs the real scripts and holds them to it.
+
+After a failed `go build`, update started the old program again and gave the
+new version as running, and setup went on to "Done". After a failed
+`cert rotate`, rotate asked for every device to be paired again. And setup,
+run to update an install, wrote its own folder for converted files over the
+one the owner had saved.
+
+Why the scripts are shaped as they are, measured with PowerShell 7.7.1 on
+Linux, a script run with `-File` and through a pipe
+(`pwsh -NoProfile -Command - < script`):
+
+- Through the pipe PowerShell runs a script statement by statement. After an
+  error the next statement runs, and `pwsh` ends with 0 if the last one
+  worked. `exit 1` in a function ends the script there with 1, both ways, and
+  a `trap` in that function brings PowerShell's own errors to the same end.
+- A script cut off on its way through the pipe has run every statement that
+  arrived. With its steps at the top level, update stopped the bridge and
+  never started it again. With one function called last, nothing runs. The
+  call has an empty line before and after it: a last block with none after it
+  never runs.
+- A here-string loses its empty lines through the pipe, so setup puts them in
+  itself.
+- Where PowerShell reads its input as Windows-1252, a dash beyond ASCII in a
+  string left the whole function unread: nothing ran, and the exit code was
+  0. In a comment it does no harm.
+
+What setup does with `bridge.yaml`:
+
+- A saved `upscale.variantsDir` stays, also when `BRIDGE_VARIANTS` names
+  another folder. Where none is saved, one is written on a fresh install or
+  when that variable is set. The key is looked for among the direct settings
+  of the top-level `upscale` block alone, and written at the indentation of
+  the block's first setting. A block written on one line with settings in it
+  is left as it is, and the script says so.
+- A changed text goes to a file beside the config first. Only once the program
+  just built loads it (`serve --validate-config`) is the same text written to
+  the config's own path, which follows a link; a file moved into its place
+  would cut the link.
+
+A failed `cert rotate` can have stopped before, between or after its two
+renames, so rotate says neither that the fingerprint changed nor that it did
+not, and asks the owner to compare it.
+
+Rejected: `$PSNativeCommandUseErrorActionPreference`, PowerShell's own look at
+an exit code. It names the program and not the step ("Program "sh" ended with
+non-zero exit code: 3"), and `init`, the settings check, `cert rotate` and
+`cert info` are all `bridge.exe`. The scripts also ask for no more than
+PowerShell 7, and its first releases do not have it.
+
+Record: `ops/engineering-log/2026-12/2026-12-27-b1873--fix-b1873-windows-scripts.md`.
+
 ## B514 — deterministic medium evidence and controls (2026-10-23)
 
 Mount tables, device identities and statfs sequences are explicit fixtures.
