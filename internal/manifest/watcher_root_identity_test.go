@@ -524,14 +524,18 @@ func (r *renameFixture) at(rel string) string {
 	return filepath.Join(r.dir, filepath.FromSlash(rel))
 }
 
+// hasHandled reports whether the watcher has handled an event of op at path.
+func (r *renameFixture) hasHandled(path string, op fsnotify.Op) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.ContainsFunc(r.handled, func(ev fsnotify.Event) bool { return ev.Name == path && ev.Has(op) })
+}
+
 // waitHandled waits until the watcher has handled an event of op at path.
 func (r *renameFixture) waitHandled(t *testing.T, path string, op fsnotify.Op) {
 	t.Helper()
-	watchWaitUntil(t, func() bool {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		return slices.ContainsFunc(r.handled, func(ev fsnotify.Event) bool { return ev.Name == path && ev.Has(op) })
-	}, nil, fmt.Sprintf("the watcher never handled a %s of %s", op, path))
+	watchWaitUntil(t, func() bool { return r.hasHandled(path, op) }, nil,
+		fmt.Sprintf("the watcher never handled a %s of %s", op, path))
 }
 
 // settle waits until the watcher has handled everything that has happened and
@@ -742,6 +746,194 @@ func TestAFolderMovedOutOfTheLibraryIsNotWatched(t *testing.T) {
 	case root := <-held:
 		t.Errorf("the watcher held %s, which still holds Band", root)
 	default:
+	}
+}
+
+// TestARenameLeavesTheOtherWatches (backlog B1806): the release of what is
+// watched under a name that went takes nothing else.
+func TestARenameLeavesTheOtherWatches(t *testing.T) {
+	t.Run("a folder whose name begins with the same letters", func(t *testing.T) {
+		r := newRenameFixture(t, "Artist B/Album/01.flac")
+		startWatcher(t, r.w)
+		r.rename(t, "Artist", "Artist Renamed")
+		r.drop(t, "Artist B/02.flac")
+		r.drop(t, "Artist B/Album/02.flac")
+	})
+	// As a tag editor saves one: a file of its own, renamed over the song.
+	t.Run("a file renamed over a song", func(t *testing.T) {
+		r := newRenameFixture(t)
+		startWatcher(t, r.w)
+		before := watchesUnder(r.w, r.dir)
+		song, saved := r.at("Artist/Album/01.flac"), r.at("Artist/Album/01.flac.tmp")
+		if err := os.WriteFile(saved, []byte("not a real flac either"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(saved, song); err != nil {
+			t.Fatal(err)
+		}
+		r.settle(t)
+		if runtime.GOOS == "linux" && !r.hasHandled(saved, fsnotify.Rename) {
+			t.Fatal("premise: the watcher handled no Rename of the saved file")
+		}
+		if got := watchesUnder(r.w, r.dir); !slices.Equal(got, before) {
+			t.Errorf("a file renamed over a song left the watches as %q, want %q", got, before)
+		}
+	})
+}
+
+// TestTheReleaseOfARenamedFolderEnds (backlog B1806): the watcher's loop waits
+// for the release of a renamed folder's watches, which takes fsnotify's lock
+// (releaseRenamed), so nothing may keep that release from ending.
+func TestTheReleaseOfARenamedFolderEnds(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the release is Linux's alone")
+	}
+	// fsnotify's reader holds its lock while it handles the note that a folder
+	// moved (IN_MOVE_SELF). Where the folder has been deleted since, the removal of
+	// its watch fails, and the reader sends that error with the lock held, to the
+	// watcher's loop, the only receiver. A loop that waited for the lock itself
+	// would wait for ever. The loop is held here at an earlier event until the
+	// folder is gone, and at the folder's Rename until the reader has the lock.
+	t.Run("while fsnotify has an error to send under its lock", func(t *testing.T) {
+		r := newRenameFixture(t)
+		r.w.rootCheckEvery = time.Hour // the release alone is under test
+		mark, old := r.at("Band/Record/mark.txt"), r.at("Artist")
+		holds := []string{mark, old}
+		held, goOn := make(chan struct{}, len(holds)), make(chan struct{})
+		r.w.dropEventForTests = func(ev fsnotify.Event) bool {
+			if len(holds) > 0 && ev.Name == holds[0] {
+				holds = holds[1:]
+				held <- struct{}{}
+				<-goOn
+			}
+			return false
+		}
+		waitHeld := func(msg string) {
+			t.Helper()
+			select {
+			case <-held:
+			case <-watchGiveUp(t, watchWaitReserve):
+				t.Fatal(msg)
+			}
+		}
+		rec := loggingtest.Record(t)
+		startWatcher(t, r.w)
+		t.Cleanup(func() {
+			close(goOn)
+			if t.Failed() { // a loop that hangs is let go, so that the watcher stops
+				go func() {
+					for range r.w.w.Errors {
+					}
+				}()
+			}
+		})
+		if err := os.WriteFile(mark, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		waitHeld("the watcher never received the event of a file made in Band")
+		out := filepath.Join(t.TempDir(), "out")
+		if err := os.Rename(old, out); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(out); err != nil {
+			t.Fatal(err)
+		}
+		goOn <- struct{}{}
+		waitHeld("the watcher never received the Rename of the folder")
+		watchWaitUntil(t, func() bool {
+			got := make(chan struct{})
+			go func() { r.w.w.WatchList(); close(got) }()
+			select {
+			case <-got:
+				return false
+			case <-time.After(500 * time.Millisecond):
+				return true
+			}
+		}, nil, "premise: fsnotify's reader never held its lock over an error nobody receives")
+		goOn <- struct{}{}
+		began := time.Now()
+		watchWaitUntil(t, func() bool { return r.hasHandled(old, fsnotify.Rename) }, func() string {
+			if time.Since(began) < 20*time.Second {
+				return ""
+			}
+			return "the loop waits for the lock fsnotify's reader holds until the loop receives its error"
+		}, "the release of the folder's watches never ended")
+		if got := rec.Failures("fsnotify error"); len(got) != 1 {
+			t.Errorf("fsnotify's error was logged %d times, want once: %q", len(got), got)
+		}
+		r.drop(t, "Band/Record/02.flac")
+	})
+	// A closed channel is always ready: read as an error it would be logged over
+	// and over until the release is done.
+	t.Run("once fsnotify has closed", func(t *testing.T) {
+		r := newRenameFixture(t)
+		r.w.debounce = time.Hour
+		t.Cleanup(r.w.cancelAllPending)
+		if err := r.w.w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		rec := loggingtest.Record(t)
+		r.w.handleEvent(context.Background(), fsnotify.Event{Name: r.at("Artist"), Op: fsnotify.Rename})
+		if got := rec.Failures("fsnotify error"); len(got) != 0 {
+			t.Errorf("the close of fsnotify's errors was logged as %d errors", len(got))
+		}
+	})
+}
+
+// TestTheWatcherHoldsARootNestedInARenamedFolder (backlog B1806): the watches of
+// a library root inside a folder that is renamed go with the folder's, and the
+// next check of the roots' own watches (checkRootWatches) finds the root's gone,
+// looks at the root again and holds it, its path being gone too. Without the
+// release the same check holds it by the folder's identity.
+func TestTheWatcherHoldsARootNestedInARenamedFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows refuses to rename a folder while the watcher's ReadDirectoryChangesW handles are open under it (Access is denied)")
+	}
+	dir := t.TempDir()
+	outer := filepath.Join(dir, "music")
+	drive := filepath.Join(outer, "Drive")
+	inner := filepath.Join(drive, "usb")
+	writeTracks(t, filepath.Join(outer, "Artist", "Album", "01.flac"), filepath.Join(inner, "Band", "Record", "01.flac"))
+	scanner := NewScanner([]string{outer, inner}, openStoreIn(t, dir), "")
+	if _, err := scanner.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	w, err := NewWatcher(scanner, 50*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.recheckFirst, w.recheckMax, w.rootCheckEvery = 20*time.Millisecond, 100*time.Millisecond, 20*time.Millisecond
+	checks, held, handled := &rootChecks{}, make(chan string, 8), make(chan struct{}, 1)
+	w.afterRootCheckForTests = checks.hook
+	w.afterHoldForTests = func(root string) { held <- root }
+	w.afterEventForTests = func(ev fsnotify.Event) {
+		if ev.Name == drive+" Renamed" {
+			select {
+			case handled <- struct{}{}:
+			default:
+			}
+		}
+	}
+	startWatcher(t, w)
+	if err := os.Rename(drive, drive+" Renamed"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-handled:
+	case <-watchGiveUp(t, watchWaitReserve):
+		t.Fatal("the watcher never handled the renamed folder's Create")
+	}
+	checks.pass(t, 1)
+	select {
+	case got := <-held:
+		if got != inner {
+			t.Errorf("the watcher held %q, want %q", got, inner)
+		}
+	default:
+		t.Fatal("a check of the roots' own watches has run since the rename, and the watcher holds no root")
+	}
+	if got := watchesUnder(w, inner); len(got) != 0 {
+		t.Errorf("the watcher watches %q, at or under a root it holds", got)
 	}
 }
 
