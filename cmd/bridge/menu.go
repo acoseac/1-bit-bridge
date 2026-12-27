@@ -8,7 +8,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -202,17 +201,11 @@ func installAsServiceLabel(s menuState) string {
 // menu — Go contexts can't be un-canceled, so a single shared
 // signal ctx would lock out all subsequent invocations.
 //
-// Termination signals at the menu's input prompt (SIGINT / SIGTERM
-// while the loop is blocked in `in.ReadBytes('\n')`) are handled by
-// Go's default signal disposition — both default to "terminate the
-// process," which is the right UX at a synchronous prompt. We don't
-// wire ctx.Done() into the read loop because cooked-mode bufio reads
-// don't observe ctx anyway; the reader can't unblock until the user
-// presses Enter. PR #65 reviewer flagged the "ctx unused" pattern as
-// a possible disconnect from main's signal-wired ctx — the actions
-// that DO need cancellation (actStartNow) build their own scope, and
-// idle-prompt cancellation is delegated to the runtime's default
-// handler intentionally.
+// SIGINT and SIGTERM at a question of the menu end the process through
+// atPrompt, which registers them for that question. Go's default handling
+// doesn't end it there: main has registered both for every command. Nor
+// does ctx: a cooked-mode bufio read doesn't observe it, and unblocks
+// only when the user presses Enter.
 func menuLoop(ctx context.Context, in *bufio.Reader, stdout, stderr io.Writer) int {
 	for {
 		state := menuStateNow()
@@ -221,8 +214,7 @@ func menuLoop(ctx context.Context, in *bufio.Reader, stdout, stderr io.Writer) i
 		writeStatusLine(stdout, state)
 		opts := optionsFor(state)
 		fmt.Fprint(stdout, renderOptions(opts))
-		fmt.Fprint(stdout, "\n  ", paint(cBoldMagenta, ">"), " ")
-		choice := readMenuChoice(in, opts)
+		choice := readMenuChoice(in, stdout, opts)
 		var picked menuOption
 		for _, o := range opts {
 			if o.key == choice {
@@ -241,8 +233,10 @@ func menuLoop(ctx context.Context, in *bufio.Reader, stdout, stderr io.Writer) i
 		// Action wants the loop to continue. Pause briefly so the
 		// user can read whatever the action printed before the
 		// menu repaints over it.
-		fmt.Fprint(stdout, "\n  ", paint(cDim, "Press Enter to return to the menu..."))
-		_, _ = in.ReadString('\n')
+		_, _ = atPrompt(func() (string, error) {
+			fmt.Fprint(stdout, "\n  ", paint(cDim, "Press Enter to return to the menu..."))
+			return in.ReadString('\n')
+		})
 	}
 }
 
@@ -298,19 +292,22 @@ func renderOptions(opts []menuOption) string {
 	return frame("what would you like to do?", lines)
 }
 
-// readMenuChoice reads a line from the user. Returns the first byte
+// readMenuChoice prints the `>` and reads a line. Returns the first byte
 // of the trimmed input upper-cased, or 0 if the input contained any
 // `\x1b` byte (arrow-key swallow — discard the line and re-prompt
 // silently). Validates against the option set so an unrecognised
 // key falls through to a re-prompt rather than dispatching nil.
 //
-// Documented limitation: bufio.ReadBytes blocks until newline, so
+// Documented limitation: bufio.ReadString blocks until newline, so
 // a bare ↑ press shows nothing until the user presses Enter (then
 // the line containing `\x1b[A` is discarded and the menu repaints).
 // Trade-off for not importing golang.org/x/term raw mode — see
 // PR #64 plan notes. DO NOT file as "menu hangs on arrow key".
-func readMenuChoice(in *bufio.Reader, opts []menuOption) rune {
-	line, err := in.ReadBytes('\n')
+func readMenuChoice(in *bufio.Reader, stdout io.Writer, opts []menuOption) rune {
+	line, err := atPrompt(func() (string, error) {
+		fmt.Fprint(stdout, "\n  ", paint(cBoldMagenta, ">"), " ")
+		return in.ReadString('\n')
+	})
 	if err != nil && len(line) == 0 {
 		// EOF or pipe-closed — exit the loop cleanly.
 		return 'Q'
@@ -318,10 +315,10 @@ func readMenuChoice(in *bufio.Reader, opts []menuOption) rune {
 	// Any arrow-key (or other CSI) escape sequence in the line ⇒
 	// drop the whole line and re-prompt. Returning 0 signals the
 	// loop's "no valid pick, repaint" path.
-	if bytes.ContainsRune(line, '\x1b') {
+	if strings.ContainsRune(line, '\x1b') {
 		return 0
 	}
-	trimmed := bytes.TrimSpace(line)
+	trimmed := strings.TrimSpace(line)
 	if len(trimmed) == 0 {
 		return 0
 	}
@@ -487,8 +484,10 @@ func actInstallService(_ context.Context, in *bufio.Reader, stdout, stderr io.Wr
 		fmt.Fprintln(stdout, paint(cBrightYellow, "  Running as root will resolve $HOME to /root and"))
 		fmt.Fprintln(stdout, paint(cBrightYellow, "  silently break the bridge config dir at next launch."))
 		fmt.Fprintln(stdout, paint(cBrightYellow, "  Type INSTALL-AS-ROOT to proceed:"))
-		fmt.Fprint(stdout, "  > ")
-		line, _ := in.ReadString('\n')
+		line, _ := atPrompt(func() (string, error) {
+			fmt.Fprint(stdout, "  > ")
+			return in.ReadString('\n')
+		})
 		if strings.TrimSpace(line) != "INSTALL-AS-ROOT" {
 			fmt.Fprintln(stdout, "  cancelled.")
 			return -1
@@ -553,8 +552,10 @@ func actPair(_ context.Context, in *bufio.Reader, stdout, stderr io.Writer, s me
 		return -1
 	}
 	fmt.Fprintln(stdout)
-	fmt.Fprint(stdout, "  Device name (e.g. \"iPhone 15 Pro\"): ")
-	line, _ := in.ReadString('\n')
+	line, _ := atPrompt(func() (string, error) {
+		fmt.Fprint(stdout, "  Device name (e.g. \"iPhone 15 Pro\"): ")
+		return in.ReadString('\n')
+	})
 	name := strings.TrimSpace(line)
 	if name == "" {
 		fmt.Fprintln(stdout, "  cancelled.")
@@ -635,8 +636,10 @@ func actUninstall(_ context.Context, in *bufio.Reader, stdout, stderr io.Writer,
 	// deferred.
 	serviceStillInstalled := s.kind != packaging.KindNone
 	if s.kind != packaging.KindNone {
-		fmt.Fprintf(stdout, "  Uninstall the %s? [y/N] ", s.kind.Description())
-		line, _ := in.ReadString('\n')
+		line, _ := atPrompt(func() (string, error) {
+			fmt.Fprintf(stdout, "  Uninstall the %s? [y/N] ", s.kind.Description())
+			return in.ReadString('\n')
+		})
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "y") {
 			if _, err := uninstallService(); err != nil {
 				fmt.Fprintf(stderr, "  service uninstall failed: %v\n", err)
@@ -681,8 +684,10 @@ func actUninstall(_ context.Context, in *bufio.Reader, stdout, stderr io.Writer,
 		fmt.Fprintln(stdout, "    Will NOT touch:")
 		fmt.Fprintln(stdout, "      • your music library — this wipe removes only the config dir")
 		fmt.Fprintln(stdout, "        above; --library paths live outside it and are not touched")
-		fmt.Fprint(stdout, "  Type WIPE to confirm: ")
-		line, _ := in.ReadString('\n')
+		line, _ := atPrompt(func() (string, error) {
+			fmt.Fprint(stdout, "  Type WIPE to confirm: ")
+			return in.ReadString('\n')
+		})
 		if strings.TrimSpace(line) == "WIPE" {
 			if err := os.RemoveAll(cfgDir); err != nil {
 				fmt.Fprintf(stderr, "  wipe failed: %v\n", err)

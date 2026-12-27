@@ -170,10 +170,14 @@ func TestASignalAtTheOverwriteQuestionKeepsTheConfig(t *testing.T) {
 }
 
 // TestASignalEndsTheMenu: Ctrl-C at the launcher menu's prompt ends the
-// bridge with 130.
+// bridge with 130, and writes nothing to a standard error that is no
+// terminal, where a full pipe would hold the exit up.
 func TestASignalEndsTheMenu(t *testing.T) {
 	b := startAskingMenu(t)
 	b.requireEndedBy(t, syscall.SIGINT, 130)
+	if got := b.stderr.String(); got != "" {
+		t.Errorf("the menu wrote %q to a pipe as it was ended, want nothing", got)
+	}
 }
 
 // TestCtrlCStopsTheMenusBridgeAndTheNextSignalEndsTheMenu: Ctrl-C while the

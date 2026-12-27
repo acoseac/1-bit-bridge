@@ -130,14 +130,14 @@ func TestMenuOptionsPosixSudoWarning(t *testing.T) {
 func TestMenuDispatchExitsOnQ(t *testing.T) {
 	in := bufio.NewReader(strings.NewReader("Q\n"))
 	opts := optionsFor(menuState{initialized: false})
-	got := readMenuChoice(in, opts)
+	got := readMenuChoice(in, io.Discard, opts)
 	if got != 'Q' {
 		t.Errorf("readMenuChoice(\"Q\") = %c, want Q", got)
 	}
 }
 
 // TestArrowKeyDiscarded covers the cooked-mode arrow-key swallow.
-// `bufio.ReadBytes('\n')` blocks until newline, so a bare ↑ press
+// `bufio.ReadString('\n')` blocks until newline, so a bare ↑ press
 // plus Enter delivers `\x1b[A\n`. Our policy is to drop any line
 // containing `\x1b` and re-prompt — readMenuChoice signals that by
 // returning 0 (caller's loop continues). The mixed-arrow-then-digit
@@ -162,7 +162,7 @@ func TestArrowKeyDiscarded(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			r := bufio.NewReader(strings.NewReader(c.in))
-			got := readMenuChoice(r, opts)
+			got := readMenuChoice(r, io.Discard, opts)
 			if got != 0 {
 				t.Errorf("readMenuChoice(%q) = %c (%d), want 0 (discarded)", c.in, got, got)
 			}
@@ -170,10 +170,10 @@ func TestArrowKeyDiscarded(t *testing.T) {
 	}
 	// Now confirm a clean digit DOES return after the swallow loop:
 	r := bufio.NewReader(strings.NewReader("\x1b[A\n1\n"))
-	if got := readMenuChoice(r, opts); got != 0 {
+	if got := readMenuChoice(r, io.Discard, opts); got != 0 {
 		t.Errorf("first read should swallow arrow: got %c", got)
 	}
-	if got := readMenuChoice(r, opts); got != '1' {
+	if got := readMenuChoice(r, io.Discard, opts); got != '1' {
 		t.Errorf("second read should return 1: got %c", got)
 	}
 }
