@@ -9288,9 +9288,12 @@ function clearCamelot(segByCode) {
 // replacement was /folders, and that would have been wrong: a harmonic
 // key is not a place, and a folder tree cannot filter by one. It goes
 // to /tracks, which is a list of tracks — the shape the question has.
+//
+// boostNavigate, not location.href, which stopped the music (B1850): a full
+// page load takes the <audio> element with it.
 function camelotOpenKeyByCode(code) {
   if (!/^\d+[AB]$/i.test(code)) return;
-  window.location.href = `/tracks?camelot=${encodeURIComponent(code)}`;
+  boostNavigate(`/tracks?camelot=${encodeURIComponent(code)}`);
 }
 
 function camelotPolar(cx, cy, r, deg) {
@@ -9990,7 +9993,16 @@ async function boostSwap(url, opts = {}) {
 
 // boostNavigate is a forward navigation (a click). It fetches first and pushes
 // history only on success, so a failed boost degrades to a clean hard load.
+//
+// With the router off it is an ordinary full load. A control's own handler
+// calls this whether the router runs or not, and wireBoostRouter then adds no
+// popstate listener: Back after a swap would change the address and leave the
+// page as it was.
 function boostNavigate(href) {
+  if (!BOOST_ENABLED) {
+    location.assign(href);
+    return;
+  }
   boostSwap(href, { push: href }).then((ok) => {
     if (!ok) location.assign(href);
   });

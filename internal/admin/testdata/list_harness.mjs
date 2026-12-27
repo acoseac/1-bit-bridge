@@ -29,9 +29,12 @@
 // (Media), navigator.mediaSession, the bridge player's GET now (no player
 // offered, unless a case holds it or offers one, bridgeNow, with its queue),
 // and the detail pages' answers: an album's (its rows where a case sets them,
-// else none), an artist's, a playlist's, a smart mix's, a key's tracks (none)
-// and a search's albums. A case can load an operator page in place of a
-// player page (rig's `operator`). A reload keeps the
+// else none), an artist's, a playlist's, a smart mix's, a key's tracks (its
+// rows where a case sets them, else none) and a search's albums. A case can
+// load an operator page in place of a player page (rig's `operator`), which
+// holds the dashboard's Camelot wheel where the case gives its counts
+// (wheelCounts). A full page load the page asks for, through location.assign
+// or location.href, is recorded and loads nothing (loads). A reload keeps the
 // tab's history and its session and local storage and makes everything else anew, the
 // modules from a copy of their directory, since node evaluates a module once
 // per URL.
@@ -264,7 +267,7 @@ class El {
   setPointerCapture(id) { (this.captures ||= []).push(id); }
   releasePointerCapture(id) { (this.releases ||= []).push(id); }
   scrollIntoView() { if (isList(this)) { codeScrolls.push(["intoView", top(this)]); scrollTo(top(this) - layout.pinned); } }
-  set innerHTML(h) { for (const c of [...this.children]) this.removeChild(c); if (h === "SHELL") shell(this); else if (h) this.append(mk("h1", {}, "Stats")); }
+  set innerHTML(h) { for (const c of [...this.children]) this.removeChild(c); if (h === "SHELL") shell(this); else if (h) operatorPage(this); }
   // The bar's rendered height, as player.css lays it out: none while hidden,
   // the page's on Now Playing, the docked bar's elsewhere (layout's barH and
   // nowBarH); any other element's none.
@@ -354,10 +357,13 @@ function rectOf(n) {
 // ---- The window, its history and its location ----
 
 const H = { entries: [], index: 0, pushes: 0, replaces: 0, gos: [] };
+// The address of each full page load the page asked for, by either way.
+const loads = [];
 const loc = {
   origin: "http://x", hash: "", pathname: "/", search: "",
   get href() { return `http://x${this.pathname}${this.search}`; },
-  assign(h) { R.assigned = h; },
+  set href(h) { loads.push(String(h)); },
+  assign(h) { loads.push(String(h)); },
 };
 function setURL(url) {
   const u = new URL(String(url), "http://x/");
@@ -521,9 +527,9 @@ const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const hex = (n) => n.toString(16).padStart(16, "0");
 const fold = (s) => s.replace(/^the /i, "").normalize("NFD").replace(/\p{M}/gu, "").toUpperCase().replace(/[^\p{L}\p{N}]/gu, "");
 const SNAP = "2026-11-26T08:00:00Z";
-// tracks are an album's rows by its id, which its detail answers (none unless
-// a case sets them).
-const lib = { albums: [], artists: [], genres: [], composers: [], playlists: [], mixes: [], tracks: new Map() };
+// tracks are an album's rows by its id, which its detail answers, and keys the
+// tracks of a key by its wheel code (each none unless a case sets them).
+const lib = { albums: [], artists: [], genres: [], composers: [], playlists: [], mixes: [], tracks: new Map(), keys: new Map() };
 function library(o = {}) {
   const n = { albums: 1400, artists: 400, genres: 80, composers: 80, playlists: 6, mixes: 12, ...o };
   lib.tracks = new Map();
@@ -602,7 +608,7 @@ function answer(e) {
     const c = lib[m[1]].find((x) => x.id === m[2]);
     return c ? { body: { collection: c, tracks: [] } } : { status: 404, body: { error: "not_found" } };
   }
-  if (p === "/api/library/browse" && q.get("camelot")) return { body: { keyName: "A minor", keyFilter: q.get("camelot"), tracks: [] } };
+  if (p === "/api/library/browse" && q.get("camelot")) return { body: { keyName: "A minor", keyFilter: q.get("camelot"), tracks: lib.keys.get(q.get("camelot")) || [] } };
   if (p === "/api/player/search") {
     const f = fold(q.get("q") || "");
     return { body: { albums: lib.albums.filter((a) => fold(a.title).includes(f)).slice(0, 12).map((a) => ({ id: a.id, name: a.title, detail: a.albumArtist })), artists: [], tracks: [] } };
@@ -692,6 +698,18 @@ function shell(main) {
     mk("p", { id: "player-live" }));
 }
 
+// operatorPage builds an operator page inside main: its heading alone and,
+// where a case gives its counts by key (wheelCounts), what
+// templates/dashboard.html holds for the Camelot wheel.
+let wheelCounts = null;
+function operatorPage(main) {
+  main.append(mk("h1", {}, "Stats"));
+  if (!wheelCounts) return;
+  const data = mk("script", { type: "application/json", id: "key-coverage-data" });
+  data.textContent = JSON.stringify(wheelCounts);
+  main.append(mk("div", { id: "camelot-wheel", "data-label": "Camelot wheel" }), mk("div", { id: "camelot-readout" }), data);
+}
+
 // rig opens the page at path and boots the shipped player there, as a page
 // load does: one entry, its state null (or `state`, an entry an older build
 // recorded); with `operator`, an operator page, whose main holds no player
@@ -754,7 +772,7 @@ async function reload(o = {}) {
 
 // makePage builds the document a player page loads into: the shell's
 // header, main and the player's mount points; an operator page's main holds
-// its heading alone.
+// what operatorPage builds.
 function makePage(operator = false) {
   const html = new El("html");
   const body = new El("body");
@@ -763,7 +781,7 @@ function makePage(operator = false) {
   body.append(mk("header", { class: "sidebar" },
     mk("button", { id: "nav-toggle", class: "nav-toggle", type: "button", "aria-controls": "sidebar-drawer", "aria-expanded": "false", "aria-label": "Menu" }),
     mk("nav", { id: "primary-nav" }, mk("a", { href: "/stats", "data-tab": "stats" }, "Stats"), mk("a", { href: "/albums", "data-tab": "player" }, "Browse"))), main);
-  if (operator) main.append(mk("h1", {}, "Stats"));
+  if (operator) operatorPage(main);
   else shell(main);
   doc = {
     documentElement: html, body, activeElement: body, listeners: {}, visibilityState: "visible", title: "",
@@ -2461,8 +2479,8 @@ S.TestABarLinkOnAnOperatorPageRendersItsPage = async () => {
   fail(`/album/${a.id}`);
   const pushes = H.pushes;
   await navigate(npBar().querySelector(".np-title a"));
-  check("a boost that fails loads the album's page as it always has, pushing nothing", R.assigned === `http://x/album/${a.id}` && H.pushes === pushes,
-    [R.assigned, H.pushes - pushes]);
+  check("a boost that fails loads the album's page as it always has, pushing nothing", same(loads, [`http://x/album/${a.id}`]) && H.pushes === pushes,
+    [loads, H.pushes - pushes]);
 };
 
 // With app.js's router listening before boot.js's (rig's routerFirst), a
@@ -2548,6 +2566,69 @@ S.TestABarLinkWithTheBoostRouterOffIsTheBrowsersOwnLoad = async () => {
   check("the click is left to the browser, which loads the album's page, and the player pushes nothing",
     !!ev && ev.defaultPrevented === false && H.pushes === pushes && location.pathname === "/stats" && mainHeading() === "Stats",
     [ev?.defaultPrevented, H.pushes - pushes, location.pathname]);
+};
+
+// ---- The dashboard's Camelot wheel (backlog B1850) ----
+//
+// A key of the wheel lists its tracks on a player page, which the boost router
+// swaps in over the dashboard, this browser playing on. With boost off nothing
+// would bring the dashboard back at Back, so the key is an ordinary load.
+
+// KEY is a key of the wheel and KEY_ROWS its tracks, as GET
+// /api/library/browse answers them.
+const KEY = "8A";
+const KEY_ROWS = ["Anchor", "Beacon", "Cinder"].map((name) => ({ name, path: `Lib/Keys/${name}.flac`, sizeBytes: 1048576, codec: "FLAC", isUpscaled: false, isOptimized: false }));
+const wheelKey = () => doc.getElementById("camelot-wheel")?.querySelector(`[data-code="${KEY}"]`) || null;
+
+// opensAKey presses a key of the dashboard's wheel while this browser plays an
+// album, then goes Back.
+async function opensAKey(press) {
+  if (!boostScript) return check("app.js's wheel and its boost router are given", false, "no boost script");
+  wheelCounts = { [KEY]: KEY_ROWS.length };
+  const el = await playingThenStats();
+  lib.keys.set(KEY, KEY_ROWS);
+  const key = wheelKey();
+  check("the dashboard's wheel draws the key as a button, this browser playing", location.pathname === "/stats" && key?.attrs.role === "button" && el.paused === false,
+    [location.pathname, key?.attrs, el.paused]);
+  if (!key) return;
+  const asked = log.length;
+  const pushes = H.pushes;
+  const calls = el.calls.length;
+  press(key);
+  await settle();
+  const address = `/tracks?camelot=${KEY}`;
+  const pages = log.slice(asked).filter((e) => e.partial).map((e) => `${e.path}?${e.query}`);
+  check("the key's page is swapped in, at its whole address", location.pathname + location.search === address && !!doc.getElementById("player-view") && same(pages, [address]),
+    [location.pathname + location.search, pages]);
+  const reads = log.slice(asked).filter((e) => e.path === "/api/library/browse").map((e) => e.query.toString());
+  check("the player asks the bridge once for that key's tracks and shows them", same(reads, [`camelot=${KEY}`]) && same(rows().map(titleOf), KEY_ROWS.map((t) => t.name)),
+    [reads, rows().map(titleOf)]);
+  check("one history entry is added", H.pushes === pushes + 1 && H.index === H.entries.length - 1 && here().url === address, [H.pushes - pushes, here().url]);
+  await back();
+  check("one Back returns to the dashboard, its wheel drawn again", location.pathname === "/stats" && !doc.getElementById("player-view") && mainHeading() === "Stats" && !!wheelKey(),
+    [location.pathname, mainHeading(), !!wheelKey()]);
+  // A full page load ends the document, and the audio element with it.
+  check("no full page load, and the same audio element plays on, neither paused nor loaded",
+    loads.length === 0 && doc.getElementById("bridge-audio") === el && el.paused === false && el.calls.length === calls, [loads, el.calls.slice(calls)]);
+}
+
+S["TestAKeyOfTheCamelotWheelLeavesTheMusicPlaying/AClick"] = () => opensAKey((key) => key.fire("click", { detail: 1 }));
+
+S["TestAKeyOfTheCamelotWheelLeavesTheMusicPlaying/Enter"] = () => opensAKey((key) => key.fire("keydown", { key: "Enter" }));
+
+S["TestAKeyOfTheCamelotWheelLeavesTheMusicPlaying/TheBoostRouterOff"] = async () => {
+  if (!boostScript) return check("app.js's wheel is given, its boost router off", false, "no boost script");
+  wheelCounts = { [KEY]: KEY_ROWS.length };
+  await rig("/stats", { operator: true });
+  const key = wheelKey();
+  check("the dashboard's wheel draws the key as a button", key?.attrs.role === "button", key?.attrs);
+  const asked = log.length;
+  const pushes = H.pushes;
+  key?.fire("click", { detail: 1 });
+  await settle();
+  check("a click is one ordinary load of the key's page", same(loads, [`/tracks?camelot=${KEY}`]), loads);
+  check("no page is asked for to swap in, and nothing is pushed", !log.slice(asked).some((e) => e.partial) && H.pushes === pushes && location.pathname === "/stats" && !!wheelKey(),
+    [log.slice(asked).filter((e) => e.partial).map((e) => e.path), H.pushes - pushes, location.pathname]);
 };
 
 // ---- Now Playing, /now (CON025) ----
