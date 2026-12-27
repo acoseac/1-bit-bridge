@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/acoseac/1-bit-bridge/internal/handshakelog/handshaketest"
 	"github.com/acoseac/1-bit-bridge/internal/player/decode"
 	"github.com/acoseac/1-bit-bridge/internal/player/format"
 )
@@ -115,5 +118,41 @@ func TestFLACEOF(t *testing.T) {
 	n, err := d.ReadFrames(context.Background(), buf)
 	if n != 0 || err != io.EOF {
 		t.Fatalf("n=%d err=%v, want 0, EOF", n, err)
+	}
+}
+
+// TestTheFLACLibraryStillLogsItsNoteForEveryFrame pins the text logging.Init
+// keeps out of the bridge's log to what the library writes: a line of the
+// standard log package for every frame at each of the two rates it has no
+// test files for, which it logs at two places of its own. It turns red when an
+// upgrade of the library rewords the note or drops it, and the filter in
+// internal/logging is then corrected or removed.
+func TestTheFLACLibraryStillLogsItsNoteForEveryFrame(t *testing.T) {
+	const note = "frame.Frame.parseHeader: The flac library test cases do not yet include any audio files with sample rate "
+	const frames, flacFrames = 8192, 2 // encodeFLACPCM's blocks hold 4,096
+	for _, rate := range []int{176400, 24000} {
+		t.Run(strconv.Itoa(rate), func(t *testing.T) {
+			raw := encodeFLACPCM(t, rate, 24, constantStereo(frames, 1234))
+			logs := handshaketest.CaptureStdLog(t)
+			d, err := openPCM(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Close()
+			if got := len(readAll(t, d)); got != frames*2 {
+				t.Fatalf("got %d samples, want %d", got, frames*2)
+			}
+			notes := 0
+			for line := range strings.Lines(logs.String()) {
+				if strings.HasPrefix(line, note+strconv.Itoa(rate)) {
+					notes++
+				}
+			}
+			if notes != flacFrames {
+				t.Errorf("%d lines of the log package begin with the FLAC library's note, want %d, one a frame: "+
+					"if the library words it otherwise now, correct flacRateNote in internal/logging, "+
+					"and if it no longer writes it, remove the filter there. It wrote:\n%s", notes, flacFrames, logs)
+			}
+		})
 	}
 }

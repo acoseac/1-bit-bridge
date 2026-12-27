@@ -656,7 +656,24 @@ var Ext = map[string]bool{
 // com.apple.iTunes mean are read by the ilst walk (B428). Existing work answers
 // keep their precedence; newly populated rows join the delta, unchanged rows
 // only stamp. Protocol stays 1.
-const ExtractorVersion = 33
+//
+// v34 — an ID3v2.2 tag's years are read: TYE, its release year, and TOR, its
+// original year (backlog B1798). dhowden reads TYE, but the presence gate asked
+// for the longer names alone, so every file with such a tag (iTunes wrote them
+// for years) indexed with no year, and nothing asked for TOR. Each is asked for
+// in a tag of that format alone, by its exact name. Only a row whose year or
+// original year changes takes the full-upsert leg (its enrichment re-queued
+// once) and is the iOS delta. One whose year moves is held to the scan's tail
+// first (#1128's hold) and votes there on its album's year, so a row beside it
+// that the year pass then moves is in the delta too. One that loses the vote
+// keeps the year it showed, its record of its tag renewed, and is stamped. One
+// that already shows its TYE, because its album gave it that year, loses the
+// pass's record alone and is stamped. A year is also part of what makes two rows copies of one track,
+// so where duplicates are filtered a changed year can bring back a copy that
+// was held back, or hold one back. Every other row re-extracts byte-identical and rides the
+// version-stamp leg; SACD ISO virtual rows re-expand as on every bump.
+// ProtocolVersion stays 1.
+const ExtractorVersion = 34
 
 // Extract reads as much metadata as it can from the file at absPath and
 // fills in the Track at t. Path, Size, ModTime on t MUST already be set by
@@ -1292,14 +1309,14 @@ func populateFromTagMetadata(m tag.Metadata, t *Track) {
 		// as `*tag.Position`, until backlog B743: the dhowden pinned
 		// here has no such type and keeps `trkn` as an int, the atom's
 		// low byte.)
-		if hasAnyRawKey(raw, yearTagAliases...) {
+		if hasAnyRawKey(raw, yearTagAliases...) || id3v22HasFrame(m.Format(), raw, "TYE") {
 			y := m.Year()
-			// dhowden's `Year()` returns 0 for an ISO-8601 date value like
-			// "2023-06-09" in an ID3v2 tag (a valid TDRC — Melody Gardot's
-			// "Entre eux deux (The Paris Sessions)" is tagged that way).
+			// dhowden's `Year()` reads an ID3v2 value that is a whole
+			// number or a full date ("2023-06-09") and returns 0 for any
+			// other: a year and a month, a timestamp, a padded year.
 			// Recover the 4-digit year from the raw tags the same way
-			// `OriginalYear` already does (`parseYearPrefix`), so a
-			// full-date release tag doesn't surface as year 0.
+			// `OriginalYear` already does (`parseYearPrefix`), so such a
+			// release tag doesn't surface as year 0.
 			//
 			// Its Vorbis reader (FLAC, Ogg Vorbis, Opus, Ogg FLAC) answers
 			// 1 instead (backlog B222): it parses DATE with a layout chosen
@@ -1315,6 +1332,12 @@ func populateFromTagMetadata(m tag.Metadata, t *Track) {
 			if y == 0 || (y == 1 && m.Format() == tag.VORBIS) {
 				y = rawDateYear(raw)
 			}
+			// An ID3v2.2 tag's TYE is not among rawDateYear's tags, and is
+			// read in a tag of that format alone (backlog B1798): a Vorbis
+			// DATE holding no year keeps its 0 beside a comment named TYE.
+			if y == 0 {
+				y, _ = id3v22Year(m.Format(), raw, "TYE")
+			}
 			t.Year = &y
 		}
 		// A track or disc number is the one the tag writes, read by
@@ -1327,12 +1350,12 @@ func populateFromTagMetadata(m tag.Metadata, t *Track) {
 		// aliases of every format, TRK and TPA made a Vorbis comment of
 		// that name a present 0, a number nothing reads.
 		if hasAnyRawKey(raw, "trck", "tracknumber", "trkn") ||
-			id3v22HasFrame(m.Format(), raw, trackNumberKeys) || id3v1HasTrack(m.Format(), raw) {
+			id3v22HasFrame(m.Format(), raw, trackNumberKeys.id3v22) || id3v1HasTrack(m.Format(), raw) {
 			tn, _ := m.Track()
 			tn = numberAsWritten(m.Format(), raw, tn, trackNumberKeys)
 			t.TrackNumber = &tn
 		}
-		if hasAnyRawKey(raw, "tpos", "discnumber", "disk") || id3v22HasFrame(m.Format(), raw, discNumberKeys) {
+		if hasAnyRawKey(raw, "tpos", "discnumber", "disk") || id3v22HasFrame(m.Format(), raw, discNumberKeys.id3v22) {
 			d, _ := m.Disc()
 			d = numberAsWritten(m.Format(), raw, d, discNumberKeys)
 			t.DiscNumber = &d
@@ -1436,11 +1459,15 @@ func populateFromTagMetadata(m tag.Metadata, t *Track) {
 		}
 		// OriginalYear: parsed via strconv to mirror dhowden's
 		// year parse. Accepts both 4-digit "YYYY" and ISO-8601
-		// "YYYY-MM-DD" prefixes (TDOR is ISO-8601 in ID3v2.4).
+		// "YYYY-MM-DD" prefixes (TDOR is ISO-8601 in ID3v2.4). An
+		// ID3v2.2 tag names it TOR, read in a tag of that format
+		// alone (backlog B1798).
 		if v, ok := stringOf(raw, "tory", "tdor", "originalyear", "originaldate"); ok && v != "" {
 			if y, err := parseYearPrefix(v); err == nil {
 				t.OriginalYear = &y
 			}
+		} else if y, ok := id3v22Year(m.Format(), raw, "TOR"); ok {
+			t.OriginalYear = &y
 		}
 		// BPM: TBPM is an integer-valued text frame in ID3v2; the
 		// MP4 `tmpo` atom is a uint16. Both surface via stringOf
@@ -2286,7 +2313,9 @@ func parseReplayGain(s string) *float64 {
 // yearTagAliases are the raw tags a release year is read from, in the order
 // rawDateYear asks them: ID3v2.4's recording and release times, ID3v2.3's
 // year, Vorbis's DATE and YEAR, MP4's ©day. A track carries a year (Some, if
-// only 0) exactly when one of them is present.
+// only 0) exactly when one of them, or an ID3v2.2 tag's TYE, is present. TYE is
+// asked for apart, in a tag of that format alone (id3v22HasFrame): in this list
+// a Vorbis comment or an MP4 freeform of that name would be a year.
 var yearTagAliases = []string{"tdrc", "tdrl", "tyer", "date", "year", "©day", "©yyy"}
 
 // rawDateYear is the year the first of the year tags that holds one says, the
@@ -2311,10 +2340,10 @@ func rawDateYear(raw map[string]any) int {
 // four characters aren't a parseable integer in the realistic
 // year range [1, 9999].
 //
-// Used by populateFromTagMetadata for `OriginalYear` parsing: ID3v2.3
-// `TORY` is a 4-digit year, ID3v2.4 `TDOR` is an ISO-8601 timestamp,
-// Vorbis `ORIGINALDATE` is operator-discretion (often ISO-8601). The
-// prefix parse handles all three uniformly.
+// Used by populateFromTagMetadata for `OriginalYear` parsing: ID3v2.2
+// `TOR` and ID3v2.3 `TORY` are a 4-digit year, ID3v2.4 `TDOR` is an
+// ISO-8601 timestamp, Vorbis `ORIGINALDATE` is operator-discretion
+// (often ISO-8601). The prefix parse handles all four uniformly.
 //
 // **5+ digit prefix rejection** (CodeRabbit Minor post-merge on
 // PR #228 → #231): a malformed value like `"10000-01-01"` used to
@@ -2457,14 +2486,27 @@ func acceptedNumberTail(tail string) bool {
 	return len(rest) < len(tail) && len(rest) >= 2 && strings.EqualFold(rest[:2], "of")
 }
 
-// id3v22HasFrame reports whether an ID3v2.2 tag holds the frame keys name for
-// it (TRK or TPA), which dhowden keys by those three letters. A tag of any
+// id3v22HasFrame reports whether an ID3v2.2 tag holds the frame named frame,
+// which dhowden keys by those three letters: its track and disc numbers (TRK,
+// TPA), its release and original years (TYE, TOR; backlog B1798). A tag of any
 // other format answers no: a Vorbis comment or an MP4 freeform of that name is
 // nothing dhowden's accessors read, and counted present it was stored as a 0
 // (backlog B743, round 2).
-func id3v22HasFrame(f tag.Format, raw map[string]any, keys tagNumberKeys) bool {
-	_, ok := raw[keys.id3v22]
+func id3v22HasFrame(f tag.Format, raw map[string]any, frame string) bool {
+	_, ok := raw[frame]
 	return f == tag.ID3v2_2 && ok
+}
+
+// id3v22Year is the year an ID3v2.2 tag's frame (TYE or TOR) holds, read by
+// parseYearPrefix, or 0 and false when the frame is missing or holds none, or
+// the tag is of any other format (id3v22HasFrame).
+func id3v22Year(f tag.Format, raw map[string]any, frame string) (int, bool) {
+	if !id3v22HasFrame(f, raw, frame) {
+		return 0, false
+	}
+	s, _ := raw[frame].(string)
+	y, err := parseYearPrefix(s)
+	return y, err == nil
 }
 
 // id3v1HasTrack reports whether an ID3v1 tag holds a track number: ID3v1.1's
