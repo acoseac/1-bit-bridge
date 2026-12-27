@@ -55,8 +55,8 @@ build-all: check-build-tags
 # timeout goroutine-dump landed, not a hang). 45m, not 30m, since cmd/bridge's
 # whole package took 1,741s of 1,800 under -race on a loaded Linux test box
 # (2026-11-21, backlog B897): a timeout there is the host's, not a hang. CI's
-# race suite runs slices of packages (test-shard.sh, 30m each) and its native
-# legs run without -race (gate.yml, 30m), so neither moves. A genuine hang
+# race suite runs slices of packages (test-shard.sh, 30m each); its native
+# legs run without -race and take 45m too (gate.yml, B1893). A genuine hang
 # still fails at the package timeout, now 45m, so it reports 15 minutes
 # later than at 30m.
 # Use disk-backed scratch space unless the caller supplied a non-empty TMPDIR.
