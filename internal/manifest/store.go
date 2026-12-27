@@ -3259,13 +3259,15 @@ func (s *Store) migrate() error {
 // (Track.rowVersion), which MarkEnriched requires the row to still have: the
 // enricher stamps a row seconds or minutes after this read, and a row the
 // scanner or a reconciliation pass rewrote in between is not the row it
-// enriched.
+// enriched. Its Path is the row's own, which the stamp finds the row by, not
+// tags_json's copy (decodeStoredTrack): a track whose name is not UTF-8 was
+// never stamped by that copy, and was offered again in every batch.
 func (s *Store) UnenrichedTracks(ctx context.Context, limit int) ([]Track, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT tags_json, indexed_at FROM tracks
+		SELECT path, tags_json, indexed_at FROM tracks
 		WHERE path IN (
 			SELECT path FROM tracks
 			WHERE enriched_at = 0
@@ -3290,15 +3292,17 @@ func (s *Store) UnenrichedTracks(ctx context.Context, limit int) ([]Track, error
 	}
 	out := make([]Track, 0, capHint)
 	for rows.Next() {
+		var path string
 		var raw []byte
 		var version int64
-		if err := rows.Scan(&raw, &version); err != nil {
+		if err := rows.Scan(&path, &raw, &version); err != nil {
 			return nil, err
 		}
 		var t Track
 		if err := decodeStoredTrack(raw, &t); err != nil {
 			return nil, err
 		}
+		t.Path = path
 		t.rowVersion, t.hasRowVersion = version, true
 		out = append(out, t)
 	}
@@ -3358,15 +3362,15 @@ func formatColumnBinds(t *Track) (rate, bits, isDSD, codec, compression any) {
 	return rate, bits, isDSD, codec, compression
 }
 
-// coerceStoredUTF8 replaces every byte that is not UTF-8 in the text
-// tags_json stores. json.Marshal on go1.26.6 writes such a byte as the
-// \ufffd escape, and the value read back marshals the replacement character
-// itself, so the version-stale diff never matches (backlog B181). go1.27's
-// default encoder writes the replacement raw, which hides that, and its
-// GOEXPERIMENT=nojsonv2 build still writes the escape: coerced, the stored
+// coerceStoredUTF8 replaces each run of bytes that are not UTF-8, in the text
+// tags_json stores, with one U+FFFD. json.Marshal on go1.26.6 writes such a
+// byte as the \ufffd escape, and the value read back marshals the replacement
+// character itself, so the version-stale diff never matches (backlog B181).
+// go1.27's default encoder writes the replacement raw, which hides that, and
+// its GOEXPERIMENT=nojsonv2 build still writes the escape: coerced, the stored
 // text marshals the same under either. A string that is already UTF-8 is
-// unchanged. Path is the row key and is not touched here;
-// marshalForStorage coerces its own copy.
+// unchanged. Path is the row key and is not touched here; marshalForStorage
+// coerces its own copy.
 func coerceStoredUTF8(t *Track) {
 	const repl = "\uFFFD"
 	t.Title = strings.ToValidUTF8(t.Title, repl)
@@ -3515,6 +3519,14 @@ type storedTrackWithRecord struct {
 // Every reader of a stored Track decodes through it, so a writer that writes
 // back a Track it read (the enricher's stamp, the reconciliation writer)
 // keeps the record.
+//
+// The Path it gives is the stored copy, one U+FFFD for each run of bytes that
+// are not UTF-8 (marshalForStorage). For such a name that is no row's path, or
+// the path of another file really named so. UnenrichedTracks, GetTrack and
+// streamTracksToReconcile, whose Tracks are written back by their Path, put
+// their row's in its place. The list, the streams and the pages
+// (scanListedTrack) keep the copy, which is what a client is sent and a page's
+// cursor is made of.
 func decodeStoredTrack(raw []byte, t *Track) error {
 	if err := json.Unmarshal(raw, t); err != nil {
 		return err
@@ -5042,7 +5054,8 @@ func (s *Store) GetTrackWithStat(ctx context.Context, path string) (*Track, int6
 //
 // The Track carries the version of the row it was read from
 // (Track.rowVersion): what the reconciliation writer and MarkEnriched
-// require the row to still have when they write it back.
+// require the row to still have when they write it back. Its Path is the
+// row's, path itself, not tags_json's copy (decodeStoredTrack).
 func (s *Store) GetTrack(ctx context.Context, path string) (*Track, error) {
 	var raw []byte
 	var version int64
@@ -5059,6 +5072,7 @@ func (s *Store) GetTrack(ctx context.Context, path string) (*Track, error) {
 	if err := decodeStoredTrack(raw, &t); err != nil {
 		return nil, err
 	}
+	t.Path = path
 	t.rowVersion, t.hasRowVersion = version, true
 	spliceFirstIndexedAt(&t, firstNS)
 	spliceSampleFormat(&t, sampleFmt)
@@ -5640,6 +5654,40 @@ func (s *Store) streamTracks(ctx context.Context, sp *time.Time, served *formatg
 		if err := scanListedTrack(rows, &t); err != nil {
 			return err
 		}
+		if err := fn(&t); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// streamTracksToReconcile is the reconciliation passes' own read of the
+// library: every row in StreamTracks' order, its Track reused from row to row
+// as StreamTracks reuses its own, with the row's path and version and what
+// tags_json holds. A pass looks its row up by that path, among the routed rows
+// and the held re-reads, and writes it back by it, so it cannot read through
+// StreamTracks, whose Path is tags_json's copy (decodeStoredTrack). It reads no
+// other column: the passes use none.
+func (s *Store) streamTracksToReconcile(ctx context.Context, fn func(*Track) error) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT path, tags_json, indexed_at FROM tracks ORDER BY path ASC`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var t Track
+	for rows.Next() {
+		var path string
+		var raw []byte
+		var version int64
+		if err := rows.Scan(&path, &raw, &version); err != nil {
+			return err
+		}
+		t = Track{}
+		if err := decodeStoredTrack(raw, &t); err != nil {
+			return err
+		}
+		t.Path = path
+		t.rowVersion, t.hasRowVersion = version, true
 		if err := fn(&t); err != nil {
 			return err
 		}
