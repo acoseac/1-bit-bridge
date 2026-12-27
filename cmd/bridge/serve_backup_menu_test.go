@@ -121,8 +121,9 @@ func (r *menuServeRun) stopAndJoin(t *testing.T) (serveCode, actionCode int) {
 // startMenuServe runs one real serve lifecycle through actStartNow and
 // runServeForMenu, preserving every option actStartNow supplies while
 // injecting fresh loopback listeners and deriving a cancellable child of
-// actStartNow's own signal context.
-func (fx *menuBackupFixture) startMenuServe(t *testing.T, extraYAML string, releaseAll func()) *menuServeRun {
+// actStartNow's own signal context. Each of with may add to those options
+// before serve takes them.
+func (fx *menuBackupFixture) startMenuServe(t *testing.T, extraYAML string, releaseAll func(), with ...func(*serveOpts)) *menuServeRun {
 	t.Helper()
 	lan, admin := holdLoopback(t), holdLoopback(t)
 	fx.writeConfig(t, lan.addr, admin.addr, extraYAML)
@@ -147,6 +148,9 @@ func (fx *menuBackupFixture) startMenuServe(t *testing.T, extraYAML string, rele
 			defer stopRelay()
 			opts.lanListener = lan.ln
 			opts.adminListener = admin.ln
+			for _, add := range with {
+				add(&opts)
+			}
 			code := runServe(childCtx, opts, out, errW)
 			serveCode.Store(int64(code))
 			return code
