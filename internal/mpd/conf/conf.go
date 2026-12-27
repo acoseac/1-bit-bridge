@@ -1,7 +1,8 @@
 // Package conf reads an MPD configuration file: the settings the bridge
 // needs in order to find the daemon and to describe how it plays
 // (where it listens, the outputs, replay gain, the resampler, the
-// filters), and nothing else.
+// filters), its music directory and whether MPD may run as another user,
+// and nothing else.
 //
 // The grammar is MPD's, from src/config/File.cxx and src/util/Tokenizer.cxx
 // (v0.24.4): a line is a word, then a double-quoted value or a '{' that
@@ -130,7 +131,15 @@ type File struct {
 
 	passwords    []string
 	hadResampler bool
+	otherUser    bool
 }
+
+// MayRunAsAnotherUser reports whether MPD may run as another user than the
+// one who starts it, whose home a '~' in this file then is: a top-level user
+// was read, here or in an included file, or something that may hold one was
+// not read (an include not followed or unreadable, a line too long). An
+// optional include that is not there holds none. The name is not kept.
+func (f File) MayRunAsAnotherUser() bool { return f.otherUser }
 
 // AudioOutput is one audio_output block. An omitted setting is an empty
 // string, which for enabled means the file did not say: MPD then enables
@@ -627,6 +636,7 @@ func parseFile(text, name, dir string, load *loader) File {
 		ln := i + 1
 		if len(line) > maxLineBytes {
 			p.add(ln, "line longer than %d bytes", maxLineBytes)
+			f.otherUser = true
 			continue
 		}
 		trim := trimLeft(line)
@@ -694,11 +704,13 @@ func parseFile(text, name, dir string, load *loader) File {
 		}
 		if word == "include" || word == "include_optional" {
 			value, _, ok := p.quoted(ln, rest, false)
-			if !ok {
-				continue
+			if !ok || !p.include(ln, value, word == "include_optional") {
+				f.otherUser = true
 			}
-			p.include(ln, value, word == "include_optional")
 			continue
+		}
+		if word == "user" {
+			f.otherUser = true
 		}
 		value, _, ok := p.quoted(ln, rest, word == "password")
 		if !ok {
@@ -911,29 +923,32 @@ func (p *prober) closeBlock(b *blockState) {
 	}
 }
 
-func (p *prober) include(line int, name string, optional bool) {
+// include reads the file one directive names into p's. It reports whether
+// nothing MPD may read there was left out: false for an include not followed
+// or not read, true for an optional one that is not there.
+func (p *prober) include(line int, name string, optional bool) bool {
 	// MPD expands a pattern in either directive; this reader does not, so
 	// the files MPD reads through one are not read here, and a pattern is
 	// never a missing file include_optional may skip.
 	if strings.ContainsAny(name, "*?[") {
 		p.add(line, "include %s: a pattern is not followed", quotePath(name))
-		return
+		return false
 	}
 	if p.load == nil {
 		if !optional {
 			p.add(line, "include %s: not followed", quotePath(name))
 		}
-		return
+		return false
 	}
 	host, err := p.load.resolve(p.dir, name)
 	if err != nil {
 		// A path that leaves the root is refused for either directive.
 		// include_optional only swallows a file that is not there.
 		if optional && errors.Is(err, errNotFound) {
-			return
+			return true
 		}
 		p.add(line, "include %s: %s", quotePath(name), cleanErr(err))
-		return
+		return false
 	}
 	key, err := filepath.EvalSymlinks(host)
 	if err != nil {
@@ -942,23 +957,23 @@ func (p *prober) include(line int, name string, optional bool) {
 	}
 	if _, cyc := p.load.stack[key]; cyc {
 		p.add(line, "include %s: cycle", quotePath(name))
-		return
+		return false
 	}
 	if p.load.depth >= maxIncludeDepth {
 		p.add(line, "include %s: nested more than %d files", quotePath(name), maxIncludeDepth)
-		return
+		return false
 	}
 	if p.load.files >= maxIncludeFiles {
 		p.add(line, "include %s: more than %d files", quotePath(name), maxIncludeFiles)
-		return
+		return false
 	}
 	text, err := p.load.open(host)
 	if err != nil {
 		if optional && errors.Is(err, errNotFound) {
-			return
+			return true
 		}
 		p.add(line, "include %s: %s", quotePath(name), cleanErr(err))
-		return
+		return false
 	}
 	p.load.stack[key] = struct{}{}
 	p.load.depth++
@@ -966,6 +981,7 @@ func (p *prober) include(line int, name string, optional bool) {
 	p.load.depth--
 	delete(p.load.stack, key)
 	mergeFile(p.file, child)
+	return true
 }
 
 func mergeFile(dst *File, src File) {
@@ -977,6 +993,7 @@ func mergeFile(dst *File, src File) {
 		dst.Port = src.Port
 	}
 	dst.passwords = append(dst.passwords, src.passwords...)
+	dst.otherUser = dst.otherUser || src.otherUser
 	dst.Outputs = append(dst.Outputs, src.Outputs...)
 	if src.hadResampler {
 		if dst.hadResampler {

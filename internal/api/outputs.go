@@ -937,7 +937,7 @@ func sessionBroken(err error) bool {
 func (o *localOutputs) build(ctx context.Context) (OutputsResponse, error) {
 	cfg := o.outputConfig()
 	_, rep, opt := o.probe(ctx)
-	endpoint := rep.MPD.Endpoint
+	endpoint := rep.DialEndpoint()
 	if endpoint == "" {
 		endpoint = opt.Endpoint
 	}
@@ -978,7 +978,7 @@ func (o *localOutputs) build(ctx context.Context) (OutputsResponse, error) {
 		player.Version = version
 	}
 	var lookup mpd.PathLookup
-	if sess != nil && rep.MusicDirectory != "" {
+	if sess != nil && rep.MusicFolder() != "" {
 		lookup = func(ctx context.Context, mpdPath string) (bool, error) {
 			if sess == nil {
 				return false, errors.New("mpd: no session")
@@ -994,7 +994,7 @@ func (o *localOutputs) build(ctx context.Context) (OutputsResponse, error) {
 			return ok, nil
 		}
 	}
-	rules := o.pathRules(ctx, rep.MusicDirectory, lookup)
+	rules := o.pathRules(ctx, rep.MusicFolder(), lookup)
 	mpdInfo := &OutputMPD{
 		Port:             port,
 		Addresses:        addrs,
@@ -1310,8 +1310,8 @@ func listenPort(endpoint string, rep mpd.Report, opt mpd.Options) int {
 	if p, ok := tcpPort(endpoint); ok {
 		return p
 	}
-	if rep.ConfPath != "" {
-		if f, err := conf.ReadFile(opt.Root, rep.ConfPath, rep.ConfPath); err == nil && f.Port != nil && *f.Port > 0 {
+	if file := rep.ConfFile(); file != "" {
+		if f, err := conf.ReadFile(opt.Root, file, file); err == nil && f.Port != nil && *f.Port > 0 {
 			return *f.Port
 		}
 	}

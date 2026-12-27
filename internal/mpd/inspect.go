@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path"
 	"strings"
 
 	"github.com/acoseac/1-bit-bridge/internal/mpd/conf"
@@ -57,10 +58,13 @@ type NamedResampler struct {
 	Quality string `json:"quality"`
 }
 
-// Report is what bridge output player prints. Every field is present in
-// JSON; a slice is empty rather than null, and ConfigPermitted is null
-// when the config command was not attempted. Password values are not a
-// field: PasswordSet and PasswordCount are the only trace of them.
+// Report is what bridge output player prints. Every exported field is
+// present in JSON; a slice is empty rather than null, and ConfigPermitted
+// is null when the config command was not attempted. Password values are
+// not a field: PasswordSet and PasswordCount are the only trace of them.
+// A path in an exported field is for showing alone, with a password in it
+// replaced and a leading ~ as the file has it. What to dial, open or stat
+// is DialEndpoint's, ConfFile's and MusicFolder's.
 type Report struct {
 	Software            Software       `json:"software"`
 	MPD                 Daemon         `json:"mpd"`
@@ -78,6 +82,59 @@ type Report struct {
 	Filters             []NamedFilter  `json:"filters"`
 	ZeroconfEnabled     string         `json:"zeroconfEnabled"`
 	Problems            []string       `json:"problems"`
+
+	paths *reportPaths
+}
+
+// reportPaths is what Inspect dialled, read and settled on, as it is: a
+// path here can hold MPD's password. A Report holds it by a pointer, which
+// every fmt verb prints as an address, where it would print the fields of a
+// struct. Nothing changes it once Inspect has returned.
+type reportPaths struct {
+	endpoint  string // the address dialled, whether or not MPD answered
+	conf      string // the configuration file read
+	music     string // the folder MPD plays from, "" when that is not known
+	written   string // music_directory as the file has it
+	otherUser bool   // the file's MayRunAsAnotherUser
+}
+
+// kept is r's paths for use: the exported fields for a report made by hand,
+// and for no other. One Inspect left empty is an answer.
+func (r Report) kept() reportPaths {
+	if r.paths != nil {
+		return *r.paths
+	}
+	return reportPaths{endpoint: r.MPD.Endpoint, conf: r.ConfPath, music: r.MusicDirectory, written: r.MusicDirectory}
+}
+
+// DialEndpoint is the address Inspect dialled, "" when it dialled none. Like
+// ConfFile's and MusicFolder's, the value can hold MPD's password: it is to
+// be used, and never printed, logged or sent.
+func (r Report) DialEndpoint() string { return r.kept().endpoint }
+
+// ConfFile is the configuration file Inspect read, "" when it read none.
+func (r Report) ConfFile() string { return r.kept().conf }
+
+// MusicFolder is the folder MPD plays from, "" when it is not known, as for
+// one written with ~ that may be another user's.
+func (r Report) MusicFolder() string { return r.kept().music }
+
+// MusicFolderIn is MusicFolder once the configuration has been read again as
+// f, the zero File where it could not be. It expands nothing, since that can
+// stat: for a folder written with ~ or a variable it is the one Inspect
+// settled on while f still says what the file said then, about the user too,
+// and "" otherwise.
+func (r Report) MusicFolderIn(f conf.File) string {
+	k := r.kept()
+	switch {
+	case f.MusicDirectory == "":
+		return k.music
+	case !expandable(f.MusicDirectory):
+		return f.MusicDirectory
+	case f.MusicDirectory == k.written && f.MayRunAsAnotherUser() == k.otherUser:
+		return k.music
+	}
+	return ""
 }
 
 // Found reports whether anything about a player was read: a known
@@ -143,8 +200,10 @@ func OptionsForHost(goos, root, confPath, endpoint, password string, getenv func
 // the read commands. A daemon that is down is a problem on the report,
 // not a failure of the call: the file is still worth printing.
 func Inspect(ctx context.Context, opt Options) Report {
-	var rep Report
+	paths := &reportPaths{}
+	rep := Report{paths: paths}
 	var file *conf.File
+	named := opt.Conf // the file as it was named, or found, no link followed
 	if opt.Root != "" {
 		sw, probs := detectSoftware(opt.Root)
 		rep.Software = sw
@@ -160,6 +219,7 @@ func Inspect(ctx context.Context, opt Options) Report {
 	} else if opt.Root != "" {
 		loc := conf.Locate{Root: opt.Root, Home: opt.Home, XDGConfigHome: opt.XDGConfigHome}
 		if logical, host, ok := loc.Find(); ok {
+			named = logical
 			f, err := conf.ReadFile(opt.Root, logical, host)
 			if err != nil {
 				rep.Problems = append(rep.Problems, "conf: "+err.Error())
@@ -170,28 +230,41 @@ func Inspect(ctx context.Context, opt Options) Report {
 	}
 	if file != nil {
 		applyConf(&rep, *file)
+		paths.conf, paths.written, paths.otherUser = file.Path, file.MusicDirectory, file.MayRunAsAnotherUser()
 	}
 	endpoint := opt.Endpoint
 	if endpoint == "" && file != nil {
 		endpoint, _ = file.Endpoint(opt.Home)
 	}
-	addr, _, err := resolveDial(endpoint, pathEnv{
+	env := pathEnv{
 		Home: opt.Home, XDGConfigHome: opt.XDGConfigHome,
 		XDGRuntimeDir: opt.XDGRuntimeDir, XDGCacheHome: opt.XDGCacheHome,
 		XDGMusicDir: opt.XDGMusicDir,
-	})
+	}
+	addr, _, err := resolveDial(endpoint, env)
+	daemon := ""
 	if endpoint != "" {
 		if err != nil {
 			// Leave the endpoint empty. The problem says why, and the
 			// path can hold a password, so it stays out of the report.
 			rep.Problems = append(rep.Problems, redactConf(file, err.Error()))
 		} else {
-			askDaemon(ctx, &rep, addr, opt.Password)
+			daemon = askDaemon(ctx, &rep, addr, opt.Password)
+			paths.endpoint = rep.MPD.Endpoint
 			rep.MPD.Endpoint = redactConf(file, rep.MPD.Endpoint)
 			for i := range rep.Problems {
 				rep.Problems[i] = redactConf(file, rep.Problems[i])
 			}
 		}
+	}
+	own := !paths.otherUser && underOwnHome(named, env)
+	var known bool
+	if paths.music, known = musicFolder(paths.written, daemon, own, env); !known {
+		rep.Problems = append(rep.Problems, redactConf(file,
+			"music_directory is written with ~ or a variable, and MPD did not say which folder it means"))
+	}
+	if rep.MusicDirectory == "" {
+		rep.MusicDirectory = conf.RedactSecrets(redactConf(file, daemon), opt.Password)
 	}
 	if rep.Software.Name == "" && (rep.MPD.Version != "" || rep.ConfPath != "") {
 		rep.Software.Name = "MPD"
@@ -256,12 +329,15 @@ func effectiveEnabled(file string, live *bool) string {
 	return file
 }
 
-func askDaemon(ctx context.Context, rep *Report, endpoint, password string) {
+// askDaemon asks the daemon at endpoint the read commands and puts what it
+// says into rep. music is the music_directory it names, "" for none: that
+// path can hold a password, so what of it is shown is Inspect's to say.
+func askDaemon(ctx context.Context, rep *Report, endpoint, password string) (music string) {
 	c, err := Dial(ctx, endpoint, password)
 	if err != nil {
 		rep.Problems = append(rep.Problems, redact(err, password).Error())
 		rep.MPD.Endpoint = endpoint
-		return
+		return ""
 	}
 	defer func() { _ = c.Close() }()
 	rep.MPD.Version = c.Version()
@@ -282,11 +358,7 @@ func askDaemon(ctx context.Context, rep *Report, endpoint, password string) {
 	case err == nil:
 		yes := true
 		rep.ConfigPermitted = &yes
-		if rep.MusicDirectory == "" {
-			if md, ok := cfg.Get("music_directory"); ok {
-				rep.MusicDirectory = md
-			}
-		}
+		music, _ = cfg.Get("music_directory")
 	default:
 		var ack *ACKError
 		if errors.As(err, &ack) && ack.Code == ACKPermission {
@@ -296,6 +368,7 @@ func askDaemon(ctx context.Context, rep *Report, endpoint, password string) {
 			note(rep, err, password)
 		}
 	}
+	return music
 }
 
 func note(rep *Report, err error, password string) {
@@ -610,6 +683,10 @@ var (
 	errEndpointVar    = errors.New("mpd: unknown socket variable")
 )
 
+// expandSocket expands a socket, or a music_directory (musicFolder), as
+// MPD's ParsePath does: ~ and ~/ in env's home, a leading variable to its
+// value, and a path that begins with / as it is. Anything else is an error,
+// ~user and an unset variable included, and none quotes the path.
 func expandSocket(endpoint string, env pathEnv) (string, error) {
 	switch {
 	case strings.HasPrefix(endpoint, "/"):
@@ -682,6 +759,48 @@ func absDir(p string) bool {
 	}
 	fi, err := os.Stat(p)
 	return err == nil && fi.IsDir()
+}
+
+// expandable reports whether MPD expands dir, a music_directory: it begins
+// with ~ or with a variable.
+func expandable(dir string) bool {
+	return strings.HasPrefix(dir, "~") || strings.HasPrefix(dir, "$")
+}
+
+// musicFolder is the folder MPD plays from, given the file's music_directory
+// and the one the daemon names, each "" for none. A written one that MPD
+// expands is the folder the daemon names, else its expansion in env where
+// own says that MPD is the bridge's own user's. It is false where neither
+// holds: ~ may be another user's home then, and no folder is claimed.
+func musicFolder(written, daemon string, own bool, env pathEnv) (string, bool) {
+	switch {
+	case written == "":
+		return daemon, true
+	case !expandable(written):
+		return written, true
+	case strings.HasPrefix(daemon, "/"):
+		return daemon, true
+	case own:
+		dir, err := expandSocket(written, env)
+		return dir, err == nil
+	}
+	return "", false
+}
+
+// underOwnHome reports whether the configuration file named, or found, lies
+// below the bridge's home or its XDG_CONFIG_HOME, by the components of the
+// cleaned paths: it follows no link and stats nothing. A home that is empty,
+// relative or / holds nothing.
+func underOwnHome(file string, env pathEnv) bool {
+	for _, home := range []string{env.Home, env.XDGConfigHome} {
+		if !strings.HasPrefix(home, "/") || path.Clean(home) == "/" {
+			continue
+		}
+		if _, ok := pathUnder(home, file); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func redactConf(file *conf.File, s string) string {

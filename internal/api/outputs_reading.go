@@ -412,7 +412,7 @@ func (o *localOutputs) takeReading(ctx context.Context) (snap *readingSnap) {
 	cfg := o.outputConfig()
 	_, rep, opt, _, probeLate := o.probeVerdict(ctx)
 	s := &readingSnap{rep: rep, password: cfg.Password}
-	s.endpoint = rep.MPD.Endpoint
+	s.endpoint = rep.DialEndpoint()
 	if s.endpoint == "" {
 		s.endpoint = opt.Endpoint
 	}
@@ -855,11 +855,12 @@ func (o *localOutputs) readConf(ctx context.Context, s *readingSnap, opt mpd.Opt
 		file conf.File
 		read bool
 	}
-	// Inspect's display path may be symlink-resolved. Reopen the configured
-	// name so relative includes use the same directory as the probe.
+	// The file Inspect read may be named by its symlink-resolved path. Reopen
+	// the configured name so relative includes use the same directory as the
+	// probe, and the file the probe found where none is configured.
 	path := opt.Conf
 	if path == "" {
-		path = s.rep.ConfPath
+		path = s.rep.ConfFile()
 	}
 	root := confRoot(opt.Root, path)
 	r, late, failed := boundedStep(o, &o.reading.conf, ctx, o.limits.conf, "the mpd.conf read", func() result {
@@ -1013,10 +1014,7 @@ func (o *localOutputs) lookUpSong(ctx context.Context, s *readingSnap) *songRow 
 	if uri == "" || o.track == nil {
 		return nil
 	}
-	musicDir := s.rep.MusicDirectory
-	if s.confRead && s.conf.MusicDirectory != "" {
-		musicDir = s.conf.MusicDirectory
-	}
+	musicDir := s.rep.MusicFolderIn(s.conf)
 	roots := o.roots()
 	base := ""
 	if o.loopback != nil {
