@@ -17,8 +17,9 @@ under every service, and the export read the text handler's records alone.
 ### What holds now
 
 - `recordRe`, one pattern anchored at the line's start, reads the time and the level of either form. A line that
-  does not begin with a time, or ends inside its level, is no record; a time that does not parse leaves the
-  record its level. One file may hold both forms, and a banner goes by the record before it, whichever it is.
+  does not begin with a time is no record, nor is a JSON line that ends inside its level; a text line counts as
+  soon as the level's name is whole. A time that does not parse leaves the record its level. One file may hold
+  both forms, and a banner goes by the record before it, whichever it is.
 - The lines come out as the file has them, after the hiding, whose rules read an escape whole. `escapedPathRe`
   is new: it takes a path an error quotes, up to that path's own closing quote.
 - A JSON list of one IPv6 address is hidden, as the text handler's form of it was. A list of one number (`[12]`),
@@ -75,3 +76,45 @@ packages split over several processes:
 
 `make test`, `make build-all` and the whole of `internal/admin` under `-race` were not run, and nothing was run on
 Windows or macOS, in a browser or against an installed service.
+
+### Round 2
+
+JSON lines already reached the bundle, and the download at "Everything", on 6dbc8ba4; round 1 let them through the
+other levels too. Two promises of the hiding did not hold for them, or for the text handler's lines:
+
+- **An IPv6 address without brackets stayed**, as on the base: a warning's `addr` (`internal/api`), a login's
+  `ip`, the `host` the console refuses, the lists of several that `internal/mdns` logs, and the certificate
+  check's prose in the bundle. Of `::ffff:192.0.2.1` the IPv4 rule left the head. `ipv6Re` now finds what may be
+  an address, a whole run of hex digits and at least two colons with its dotted tail and its zone, and
+  `netip.ParseAddr` decides, before the IPv4 rule. A time, a MAC address, a certificate fingerprint, a USB ID and
+  `file.go:12:3` stay as they are, and so do the loopback and the unspecified address. A time in brackets
+  (`[23:14:04]`), which the old rule hid, stays too. A list keeps its brackets, its quotes and its commas.
+- **The bundle took `redact=false`**, which a console tab open across the update still sends for its unticked box.
+  It is redacted now whatever is asked, and so is the error of a log that does not open, which names its path.
+
+Red on 4040f5fa, as predicted: `TestTheRedactionHidesTheAddressesTheBridgeLogs`,
+`TestTheRedactionHidesAnIPv6AddressAfterAnEscape`, `TestTheBundleHidesTheCertificateChecksAddresses`,
+`TestLogBundleIsRedactedWhateverIsAsked`, `TestTheBundleHidesAnUnreadableLogsPath`, the two DAC tests that now ask
+the bundle with `redact=false`, seven rows of `TestTheRedactionHidesAnIPv6AddressWhereverItStands`, and
+`[23:14:04]` in `TestTheRedactionLeavesWhatIsNoAddress`. The addresses in brackets with a port, the loopback and
+the unspecified ones and the other rows of what is no address were green there.
+
+The control took every candidate, whatever `netip.ParseAddr` said. The five rows of what the pattern finds and the
+parser refuses went red, and one test nobody had predicted: round 1's IPv4 address with a port before a colon
+(`192.0.2.7:443: `), whose end is such a candidate too. The package's other 1,445 tests stood.
+
+Not committed: random addresses among punctuation, brackets and escapes, through both handlers. All 193,107 lines
+with an address lost it and kept what stood around it, and all 64,511 with a run of groups that is no address came
+out as written. Its first run found what the round's third commit mends, a plain backslash before `::5` read as an
+escape. The hiding reads 5.2 to 5.5 MiB/s, where the base's rules read 6.4 to 6.7 in the same run.
+
+The machine holds no bridge's log, so this branch's bridge ran once on loopback, its output in the log its console
+reads, as a service has it, and refused two requests that named an IPv6 host. It wrote 17 lines, 7 of them JSON
+records. The download as the page asks for it by default gave the two warnings. The redacted download and the
+bundle, asked with `redact=false` too, named neither an address nor the run's folder. Against round 1's rules those
+two warnings alone came out otherwise, their address now hidden. So did 12 of the 7,386 lines that round 1's test
+runs printed, each for an address now hidden.
+
+On the last commit: `internal/admin` in full, 1,447 tests by name declared, started and finished, 1,446 pass and
+the one skip of round 1; the 30 tests of the hiding, the export and the bundle three times each under `-race`; the
+same sweeps of `cmd/bridge`; `go vet ./...`, `gofmt -l .` and `make docs-check` clean.
