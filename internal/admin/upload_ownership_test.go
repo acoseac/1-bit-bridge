@@ -198,15 +198,16 @@ func TestAnUploadRunOwnsThePageFromItsFirstAwait(t *testing.T) {
 	}
 
 	// What a run's transfer, its chunks, its identity reads, its session's
-	// create and its report work on is the run's, never the page's upload.
-	for _, name := range []string{"transferAll", "putUploadChunkVerified", "putUploadChunk", "chunkDigestHeaders", "attachUploadIdentity", "createUploadSession", "reportCommit"} {
+	// create and read, its failure and its report work on is the run's, never
+	// the page's upload.
+	for _, name := range []string{"transferAll", "putUploadChunkVerified", "putUploadChunk", "chunkDigestHeaders", "attachUploadIdentity", "createUploadSession", "reportCommit", "readUploadSession", "uploadFailureOf"} {
 		if strings.Contains(uploadJSFunction(t, src, name), "uploadState") {
 			t.Errorf("%s reads or writes uploadState, which may be another upload's by the time it runs: it works on what its run took", name)
 		}
 	}
 	transfer := uploadJSFunction(t, src, "transferAll")
-	if !strings.Contains(transfer, "new Map(run.picked.map(") {
-		t.Error("transferAll does not send the files its run took at its start")
+	if !strings.Contains(transfer, "for (const p of run.picked) {\n    if (!byPath.has(p.path)) byPath.set(p.path, p.file);\n  }") {
+		t.Error("transferAll does not send the files its run took at its start, of two at one path the first, the one the bridge records (B1848)")
 	}
 	if at := strings.Index(transfer, "const paint = () => {"); at < 0 || !strings.HasPrefix(strings.TrimSpace(transfer[at+len("const paint = () => {"):]), "if (!uploadOwns(run)) return;") {
 		t.Error("transferAll's paint touches the page without asking whether it is still the run's")
@@ -346,20 +347,24 @@ func TestTheUploadPageRefusesAnotherUploadWhileARunOwnsIt(t *testing.T) {
 	if stop := strings.Index(retry, `document.getElementById("upload-progress").hidden = false;`); stop < 0 || stop > strings.Index(retry, "await ") {
 		t.Error("Stop is not offered until Try again has read its session: a stop during that read cannot be pressed")
 	}
-	// A stop says its session's progress is kept and that starting again
-	// resumes it, which holds only once the session is on the page's list: one
-	// made since the page's last read is in none. It goes there at once, before
-	// the list is read back (round 2: a pick made before that read answered
-	// started over in a second session), as the page's own change of the list
-	// (round 3: changeResumable, so that no read asked before the stop takes
-	// it off again), and at the list's end, so the one the banner shows, the
-	// one Discard it takes, stays the first.
-	stopped := uploadJSFunction(t, src, "showUploadStopped")
-	if !strings.Contains(stopped, "start again to resume") || !strings.Contains(stopped, "refreshResumable();") {
-		t.Error("a stopped upload's session is not read back into the page's list, so choosing the same files again starts over, against what the stop says")
+	// A stop says its session's progress is kept and that the same files carry
+	// it on, and a failure says so too (B1848), which holds only once the
+	// session is on the page's list: one made since the page's last read is in
+	// none. Both put it there through one function, at once, before the list is
+	// read back (round 2: a pick made before that read answered started over in
+	// a second session), as the page's own change of the list (round 3:
+	// changeResumable, so that no read asked before takes it off again), and at
+	// the list's end, so the one the banner shows, the one Discard it takes,
+	// stays the first.
+	if stopped := uploadJSFunction(t, src, "showUploadStopped"); !strings.Contains(stopped, "choose the same files again to carry on") || !strings.Contains(stopped, "keepUploadSession(run.session);") {
+		t.Error("a stopped upload's session is not put on the page's list, so choosing the same files again starts over, against what the stop says")
 	}
-	if put, read := strings.Index(stopped, "changeResumable("), strings.Index(stopped, "refreshResumable();"); put < 0 || read < put || !strings.Contains(stopped, "[...resumableSessions, s]") || strings.Contains(stopped, "await ") {
-		t.Errorf("a stopped upload's session is on the page's list only once the list is read back, so the same files chosen again before then start over:\n%s", stopped)
+	if failure := uploadJSFunction(t, src, "showUploadFailure"); !strings.Contains(failure, "or the same files, to carry on") || !strings.Contains(failure, "keepUploadSession(session, ") {
+		t.Error("a failed upload's session is not put on the page's list, so choosing the same files again starts over, against what the failure says")
+	}
+	keep := uploadJSFunction(t, src, "keepUploadSession")
+	if put, read := strings.Index(keep, "changeResumable("), strings.Index(keep, "refreshResumable();"); put < 0 || read < put || !strings.Contains(keep, "[...resumableSessions, session]") || strings.Contains(keep, "await ") {
+		t.Errorf("a stopped or failed upload's session is on the page's list only once the list is read back, so the same files chosen again before then start over:\n%s", keep)
 	}
 	if !strings.Contains(uploadJSFunction(t, src, "showUploadRunEnd"), "showUploadStopped(run);") {
 		t.Error("showUploadRunEnd does not hand the stopped run, whose session goes on the list, to showUploadStopped")
@@ -387,10 +392,11 @@ func TestTheUploadPageRefusesAnotherUploadWhileARunOwnsIt(t *testing.T) {
 // TestTheListOfInterruptedUploadsTakesNoReadOlderThanThePagesOwnChange: the
 // page changes its list of interrupted uploads itself, at once, where it knows
 // the server's answer has changed before a read could say so (B797's round 3):
-// Stop puts its session on it, and a commit (whatever its files' outcomes) or
-// Discard it, once answered, takes its session off, a commit whether or not
-// its run still owns the page, as does the delete of a session the pre-flight
-// found already in the library. Each change advances the list's generation
+// a stop or a failure puts its session on it, and a commit (whatever its
+// files' outcomes) or Discard it, once answered, takes its session off, a
+// commit whether or not its run still owns the page, as do the delete of a
+// session the pre-flight found already in the library and a session's own read
+// that says it is gone (B1848). Each change advances the list's generation
 // and draws the banner again from the list's first session, the one Discard
 // it takes. A read asked under an older generation, or older than a read taken
 // already, or one that fails, changes nothing; one asked under the current
@@ -450,9 +456,9 @@ func TestTheListOfInterruptedUploadsTakesNoReadOlderThanThePagesOwnChange(t *tes
 		t.Error("the banner is not drawn from the list's first session, the one Discard it takes")
 	}
 
-	stopped := uploadJSFunction(t, src, "showUploadStopped")
-	if !strings.Contains(stopped, "resumableSessions.map((x) => (x.id === s.id ? s : x))") {
-		t.Errorf("a stopped session already on the list keeps the offsets the list last read, not what its chunks answered:\n%s", stopped)
+	keep := uploadJSFunction(t, src, "keepUploadSession")
+	if !strings.Contains(keep, "resumableSessions.map((x) => (x.id === session.id ? session : x))") {
+		t.Errorf("a stopped or failed session already on the list keeps the offsets the list last read, not what its chunks answered:\n%s", keep)
 	}
 	transfer := uploadJSFunction(t, src, "transferAll")
 	if at := strings.Index(transfer, "offset = res.offset;"); at < 0 {
@@ -509,6 +515,11 @@ const (
 	// File.lastModified in milliseconds, past 2^31: an int64, not the int an
 	// untyped constant becomes in a map of any, which a 32-bit build overflows.
 	ownershipModified = int64(1700000000000)
+	// More chunks than any case sends. A page that sends a file shorter than
+	// its session says goes on with empty chunks without end, the server
+	// answering each with the offset it holds: the rig refuses every chunk past
+	// these, which ends the upload, and the case fails for it.
+	ownershipMostPuts = 32
 )
 
 // ownershipReq is one request the page made, as the rig saw it.
@@ -527,15 +538,18 @@ type ownershipReq struct {
 
 // ownershipRule acts on the nth request of a kind, counted from 1: it holds
 // it until the script lets it go, takes the root's volume away before it is
-// served, or answers it with Answer and AnswerBody, never serving it; in that
-// order, where a rule names more than one. HoldAnswer, a rule of its own,
-// serves the request as it arrives and holds the answer until the script lets
-// it go: the server's word at that moment, delivered late.
+// served, drops its connection, unserved (Drop) or once it was served, its
+// answer lost (Lost), or answers it with Answer and AnswerBody, never serving
+// it; in that order, where a rule names more than one. HoldAnswer, a rule of
+// its own, serves the request as it arrives and holds the answer until the
+// script lets it go: the server's word at that moment, delivered late.
 type ownershipRule struct {
 	Kind       string
 	Nth        int
 	Hold       string
 	Away       bool
+	Drop       bool
+	Lost       bool
 	Answer     int
 	AnswerBody string
 	HoldAnswer string
@@ -550,9 +564,10 @@ func (h *ownershipHold) let() { h.releaseOnce.Do(func() { close(h.release) }) }
 
 // ownershipRig is the console's real handlers behind a test server that
 // records every request the upload page makes, in order, acts on the ones the
-// case's rules name, and takes the script's own requests under /__test/: put
-// the volume back, wait until a held request is reached, let it go, delete a
-// session as another tab would.
+// case's rules name, refuses the chunks past ownershipMostPuts, and takes the
+// script's own requests under /__test/: put the volume back, wait until a held
+// request is reached, let it go, delete a session as another tab would, wait
+// until the index holds a path.
 type ownershipRig struct {
 	t    *testing.T
 	srv  *Server
@@ -708,6 +723,19 @@ func (rig *ownershipRig) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return
+	case "/__test/indexed":
+		// The scans a commit started, waited for; then the index asked.
+		path := r.URL.Query().Get("path")
+		if !srvBgScansJoin(rig.srv, bgScansWaitBound) {
+			http.Error(w, "the background scans did not settle", http.StatusInternalServerError)
+			return
+		}
+		if track, err := rig.srv.deps.Manifest.GetTrack(r.Context(), path); err != nil || track == nil {
+			http.Error(w, "the index holds no track at "+path, http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
 
 	kind, sid, fid := ownershipKind(r.Method, r.URL.Path)
@@ -730,6 +758,10 @@ func (rig *ownershipRig) serve(w http.ResponseWriter, r *http.Request) {
 		if candidate.Kind == kind && candidate.Nth == nth {
 			rule = candidate
 		}
+	}
+	if kind == "put" && nth > ownershipMostPuts {
+		rule = ownershipRule{Answer: http.StatusInternalServerError,
+			AnswerBody: `{"error":"test_too_many_chunks","message":"the rig refused a chunk past the most any case sends"}`}
 	}
 	rig.mu.Unlock()
 
@@ -773,6 +805,17 @@ func (rig *ownershipRig) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if rule.Away {
 		rig.note(rig.vol.away())
+	}
+	if rule.Lost {
+		rec := httptest.NewRecorder()
+		rig.h.ServeHTTP(rec, r)
+		rig.mu.Lock()
+		rig.reqs[idx].Status, rig.reqs[idx].Answer, rig.reqs[idx].Served = rec.Code, rec.Body.Bytes(), true
+		rig.mu.Unlock()
+	}
+	if rule.Drop || rule.Lost {
+		// The connection closed with no answer: the page's request fails.
+		panic(http.ErrAbortHandler)
 	}
 	rw := &ownershipWriter{ResponseWriter: w}
 	served := rule.Answer == 0
@@ -950,6 +993,7 @@ type ownershipShown struct {
 	Error           string   `json:"error"`
 	RetryShown      bool     `json:"retryShown"`
 	Result          string   `json:"result"`
+	DupeNote        string   `json:"dupeNote"`
 	Busy            string   `json:"busy"`
 	FilesDisabled   bool     `json:"filesDisabled"`
 	FolderDisabled  bool     `json:"folderDisabled"`
@@ -962,6 +1006,7 @@ type ownershipShown struct {
 	BannerShown     bool     `json:"bannerShown"`
 	BannerText      string   `json:"bannerText"`
 	Listed          []string `json:"listed"`
+	ListReads       int      `json:"listReads"` // reads of the list asked by then
 	Preview         []string `json:"preview"`
 }
 
@@ -1143,6 +1188,19 @@ class PageEl {
   scrollIntoView() {}
   focus() {}
 }
+// FileInputEl is a file input. Clearing its value forgets its files, in the
+// list itself, as a browser empties the FileList a page may still hold; no
+// other value can be set.
+class FileInputEl extends PageEl {
+  get value() {
+    return this.files.length ? "C:\\fakepath\\" + this.files[0].name : "";
+  }
+  set value(v) {
+    if (v !== "") throw new Error("a file input takes no value but the empty one");
+    if (this.files) this.files.length = 0;
+  }
+}
+const pickerIDs = ["upload-files", "upload-folder"];
 globalThis.document = {
   getElementById: (id) => (page === null ? null : page.els.get(id) ?? null),
   createElement: () => new PageEl("", page.els),
@@ -1162,7 +1220,7 @@ const resumableDiscarding = new Set();
 // what it does with that read's answer.
 const newPage = () => {
   const els = new Map();
-  for (const id of pageIDs) els.set(id, new PageEl(id, els));
+  for (const id of pageIDs) els.set(id, pickerIDs.includes(id) ? new FileInputEl(id, els) : new PageEl(id, els));
   for (const id of hiddenAsShipped) els.get(id).hidden = true;
   els.get("upload-busy").text = input.busyWords;
   page = { els, nav: new AbortController(), ready: answerParsed("GET /api/upload/sessions", listReadsMade() + 1) };
@@ -1188,12 +1246,17 @@ const click = (id) => {
   if (!shows(e) || e.disabled) return null;
   return Promise.all(e.fire("click", {}));
 };
-// pick chooses files with the folder picker: through its label, which a
-// hidden or disabled input does not answer, then its change event.
-const pick = (files) => {
-  const e = el("upload-folder");
+// pick chooses files with the folder picker, or with the one named: through its
+// label, which a hidden or disabled input does not answer, then its change
+// event. The files the input holds already, the same paths in the same order,
+// send no change (null), as in WebKit, which sends cancel for them.
+const pathOf = (f) => f.webkitRelativePath || f.name;
+const pick = (files, id = "upload-folder") => {
+  const e = el(id);
   if (!shows(e) || e.disabled) return null;
-  e.files = files;
+  const held = e.files;
+  e.files = [...files];
+  if (held.length === files.length && files.every((f, i) => pathOf(f) === pathOf(held[i]))) return null;
   return Promise.all(e.fire("change", {}));
 };
 // drop drops on the drop target, a div, which takes every drop: its handler
@@ -1290,6 +1353,7 @@ const shown = () => {
     error: text("upload-error"),
     retryShown: shows(el("upload-retry")),
     result: text("upload-result"),
+    dupeNote: text("upload-dupe-note"),
     busy: text("upload-busy"),
     filesDisabled: el("upload-files").disabled,
     folderDisabled: el("upload-folder").disabled,
@@ -1302,6 +1366,7 @@ const shown = () => {
     bannerShown: shows(el("upload-resume")),
     bannerText: text("upload-resume-text"),
     listed: resumableSessions.map((s) => s.id),
+    listReads: listReadsMade(),
     preview: shows(el("upload-review")) ? el("upload-preview").children.map((c) => c.textContent) : [],
   };
 };
@@ -1844,6 +1909,11 @@ const steps = {
     out.shown.final = shown();
   },
 };
+`
+
+// ownershipRunEnd runs the case input.case names, once ownershipRun, and what
+// adds steps to its own (carryOnSteps), have told the script what each does.
+const ownershipRunEnd = `
 try {
   await steps[input.case]();
 } catch (e) {
@@ -1901,11 +1971,10 @@ func requireCarried(t *testing.T, harness, functions, src string) {
 	}
 }
 
-// ownershipScript is ownershipRun after app.js's API, the upload page's
-// constants and every function of app.js the page's wiring reaches. The
-// pickers' collectFromInput is named: it is called inside stageFiles' own
-// parentheses, which withReachedFunctions' scan does not see. What the script
-// carries is checked (requireCarried) before node is looked for.
+// ownershipScript is ownershipRun, with carryOnSteps' cases beside its own,
+// after app.js's API, the upload page's constants and every function of app.js
+// the page's wiring reaches. What the script carries is checked
+// (requireCarried) before node is looked for.
 func ownershipScript(t *testing.T) (script, node string) {
 	t.Helper()
 	src := readConsoleJS(t, "static/app.js")
@@ -1913,8 +1982,8 @@ func ownershipScript(t *testing.T) (script, node string) {
 	for _, c := range []string{"const BYTE_UNITS = ", "const UPLOAD_PARALLEL_FILES = ", "const UPLOAD_DIGEST_RETRIES = ", "const UPLOAD_JUNK_NAMES = ", "const resumableReads = "} {
 		harness += jsStatement(t, src, c)
 	}
-	harness += ownershipRun
-	script = withReachedFunctions(t, harness, src, "wireUpload", "stageFiles", "collectFromInput",
+	harness += ownershipRun + carryOnSteps + ownershipRunEnd
+	script = withReachedFunctions(t, harness, src, "wireUpload", "stageFiles",
 		"startUpload", "retryUpload", "discardResumable", "resetUpload", "errorFromResponse")
 	requireCarried(t, harness, script[len(harness):], src)
 	node, err := exec.LookPath("node")
@@ -1937,7 +2006,7 @@ func runOwnershipCase(t *testing.T, rig *ownershipRig, script, node, name string
 		"base": rig.ts.URL, "case": name, "busyWords": uploadBusyWords(readFile(t, "templates/upload.html")),
 		"path": ownershipPath, "old": ownershipOld, "new": ownershipNew,
 		"otherPath": ownershipOtherPath, "other": ownershipOther, "lastModified": ownershipModified,
-		"session": rig.session,
+		"session": rig.session, "carryOn": carryOnInput,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1967,6 +2036,9 @@ func runOwnershipCase(t *testing.T, rig *ownershipRig, script, node, name string
 	}
 	if got.Error != "" {
 		t.Fatalf("the page's run stopped at a step: %s\nwhat it showed: %+v\nwhat it took: %v\nrequests: %v", got.Error, got.Shown, got.Took, rig.requests())
+	}
+	if sent := len(rig.of("put", "")); sent > ownershipMostPuts {
+		t.Errorf("the page sent %d chunks, where no case sends more than %d: it went on without end until the rig refused one", sent, ownershipMostPuts)
 	}
 	return got
 }

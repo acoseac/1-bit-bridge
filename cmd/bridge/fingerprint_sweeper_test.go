@@ -859,6 +859,42 @@ func TestCollectCandidatesIsNotStarvedByUnresolvableRows(t *testing.T) {
 	}
 }
 
+// TestCollectCandidatesPassesOverNamesItCannotOpen (B1804): a file whose name
+// is not UTF-8 is on disk and its row is enriched, but the stream gives its
+// name's stored copy, which opens no file. More of them than the scan cap,
+// sorted first, must not keep the sweep from the tracks behind them.
+func TestCollectCandidatesPassesOverNamesItCannotOpen(t *testing.T) {
+	f := newCandidateFixture(t)
+	ctx := context.Background()
+	const perRun = 2
+	dur := 240.0
+	for i := range perRun*candidateScanFactor + 1 {
+		tr := &manifest.Track{Path: fmt.Sprintf("a%d-caf\xe9.flac", i), Size: f.size, ModTime: f.mtime, Duration: &dur}
+		if err := f.store.UpsertTrack(ctx, tr); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.store.MarkEnriched(ctx, tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.seed(t, "zreal-1.flac", "")
+	f.seed(t, "zreal-2.flac", "")
+
+	s := &fingerprintSweeper{
+		store:     f.store,
+		resolver:  bridgefs.New([]string{f.root}),
+		cache:     acoustid.NewCache(16),
+		maxPerRun: perRun,
+	}
+	got, err := s.collectCandidates(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].path != "zreal-1.flac" || got[1].path != "zreal-2.flac" {
+		t.Fatalf("candidates = %+v, want the two tracks whose names open a file", got)
+	}
+}
+
 // TestResolveCandidatesStopsAtTheWorkCap pins the other half: the extra rows
 // scanCap allows are a memory allowance, not extra work. A healthy library
 // resolves the first maxPerRun and never stats the rest.

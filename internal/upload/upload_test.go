@@ -298,6 +298,86 @@ func TestCreateRejectsANegativeModified(t *testing.T) {
 	}
 }
 
+// TestCreateKeepsThePickAsItCame: the client's mark of the whole choice a
+// session was made from is kept as it came, and given back by every read of
+// the session, a manager's made anew on the same folder included, as a restart
+// makes one. A session made without a mark has none, and its manifest no key
+// for one, as a manifest written before the field.
+func TestCreateKeepsThePickAsItCame(t *testing.T) {
+	root := t.TempDir()
+	roots := func() []string { return []string{root} }
+	free := WithFreeBytes(func(string) (int64, error) { return roomyDisk, nil })
+	m := NewManager(Config{}, roots, free)
+	mark := strings.Repeat("0a", 32)
+	marked := mustCreate(t, m, []FileDecl{{Path: "Album/01.flac", Size: 64}}, CreateOptions{Pick: &mark})
+	plain := mustCreate(t, m, []FileDecl{{Path: "Album/02.flac", Size: 64}}, CreateOptions{})
+
+	want := map[string]string{marked.ID: mark, plain.ID: ""}
+	check := func(from string, s *Session) {
+		t.Helper()
+		if pick, made := want[s.ID]; !made || s.Pick != pick {
+			t.Errorf("%s: session %s has the pick %q, want %q", from, s.ID, s.Pick, pick)
+		}
+	}
+	check("the create", marked)
+	check("the create", plain)
+
+	again := NewManager(Config{}, roots, free)
+	listed, err := again.List()
+	if err != nil || len(listed) != len(want) {
+		t.Fatalf("List = %d sessions, %v; want %d", len(listed), err, len(want))
+	}
+	for _, s := range listed {
+		check("the list after a restart", s)
+	}
+	for id, pick := range want {
+		s, err := again.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check("the read after a restart", s)
+		raw, err := os.ReadFile(again.manifestPath(root, id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if got, has := doc["pick"]; has != (pick != "") {
+			t.Errorf("the manifest of a session with the pick %q holds the key: %v (%v)", pick, has, got)
+		}
+	}
+}
+
+// TestCreateRefusesAMalformedPick: a pick is 64 lowercase hex characters, or
+// is not sent. Anything else refuses the whole request, whose files are good
+// here, and nothing is staged.
+func TestCreateRefusesAMalformedPick(t *testing.T) {
+	good := strings.Repeat("0a", 32)
+	for name, pick := range map[string]string{
+		"empty":                    "",
+		"a character short":        good[1:],
+		"a character long":         good + "0",
+		"uppercase":                strings.ToUpper(good),
+		"not hex":                  good[1:] + "g",
+		"a line break at its end":  good[1:] + "\n",
+		"a line break after it":    good + "\n",
+		"64 bytes, not characters": strings.Repeat("é", 32),
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, root := newTestManager(t)
+			s, err := m.Create([]FileDecl{{Path: "Album/01.flac", Size: 64}}, CreateOptions{Pick: &pick})
+			if !errors.Is(err, ErrInvalidPick) {
+				t.Errorf("Create with the pick %q = %+v, %v; want ErrInvalidPick", pick, s, err)
+			}
+			if _, err := os.Stat(filepath.Join(root, StagingDirName)); !os.IsNotExist(err) {
+				t.Errorf("the refused create left a staging folder: %v", err)
+			}
+		})
+	}
+}
+
 func TestDeclaredDigestMismatchRefusesCompletion(t *testing.T) {
 	m, _ := newTestManager(t)
 	body := []byte("the real bytes")

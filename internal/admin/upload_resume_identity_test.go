@@ -11,6 +11,11 @@ import (
 // TestASameSizeEditDoesNotResume runs the shipped resume match. A file
 // retagged in place keeps its path and its size, and the staged prefix then
 // belongs to a different version of the file. The match has to see that.
+//
+// A session made with the mark of everything that was chosen (its pick) is
+// that choice's alone, whatever its own files say, since it holds none of the
+// files it left out; one made before there was a mark is matched by its files.
+// One with nothing staged is no choice's (B1848).
 func TestASameSizeEditDoesNotResume(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -21,6 +26,8 @@ func TestASameSizeEditDoesNotResume(t *testing.T) {
 const resumableDiscarding = new Set();
 ` + extractJSFunction(t, js, "resumeIdentityComplete") + `
 ` + extractJSFunction(t, js, "sessionKey") + `
+` + extractJSFunction(t, js, "uploadEntries") + `
+` + extractJSFunction(t, js, "isSessionOfPick") + `
 ` + extractJSFunction(t, js, "findResumable") + `
 ` + extractJSFunction(t, js, "findFilesOnlyMatch") + `
 const errors = [];
@@ -33,11 +40,13 @@ const pick = (modified, fingerprint) => [{
   modified,
   fingerprint,
 }];
-resumableSessions = [{
+const staged = (offset, more = {}) => [{
   id: "staged",
   overwrite: false,
-  files: [{ path: "Album/01.flac", size: 64, modified: 1700000000000, fingerprint: fp1 }],
+  files: [{ path: "Album/01.flac", size: 64, modified: 1700000000000, fingerprint: fp1, offset }],
+  ...more,
 }];
+resumableSessions = staged(32);
 check(!!findResumable(pick(1700000000000, fp1), false), "the same file did not resume");
 check(!findResumable(pick(1700000000001, fp2), false), "a same-size edit resumed");
 check(!findResumable(pick(1700000000000, fp2), false), "a file with the same mtime and a different head resumed");
@@ -46,10 +55,28 @@ check(!!findFilesOnlyMatch(pick(1700000000000, fp1)), "an overwrite mismatch was
 resumableSessions = [{
   id: "old",
   overwrite: false,
-  files: [{ path: "Album/01.flac", size: 64 }],
+  files: [{ path: "Album/01.flac", size: 64, offset: 32 }],
 }];
 check(!findResumable(pick(1700000000000, fp1), false), "a session written before identity resumed");
 check(!findFilesOnlyMatch(pick(1700000000000, fp1)), "a session written before identity still counted as the same files");
+const mark1 = "12".repeat(32);
+const mark2 = "34".repeat(32);
+resumableSessions = staged(32, { pick: mark1 });
+check(!!findResumable(pick(1700000000000, fp1), false, mark1), "the choice a session was made from did not resume it");
+check(!!findFilesOnlyMatch(pick(1700000000000, fp1), mark1), "an overwrite mismatch of a marked session was not explained");
+check(!findResumable(pick(1700000000000, fp1), true, mark1), "a marked session's resume ignored the overwrite choice");
+check(!findResumable(pick(1700000000000, fp1), false, mark2), "a choice with another mark resumed a session by the files it kept");
+check(!findFilesOnlyMatch(pick(1700000000000, fp1), mark2), "a choice with another mark still counted as the same files");
+check(!findResumable(pick(1700000000000, fp1), false, undefined), "a choice with no mark resumed a marked session");
+for (const more of [{}, { pick: mark1 }]) {
+  resumableSessions = staged(0, more);
+  check(!findResumable(pick(1700000000000, fp1), false, mark1), "a session with nothing staged resumed");
+  check(!findFilesOnlyMatch(pick(1700000000000, fp1), mark1), "a session with nothing staged was explained as one to resume");
+}
+resumableSessions = staged(0);
+resumableSessions[0].files.push({ path: "Album/02.flac", size: 64, modified: 1700000000000, fingerprint: fp2, offset: 8 });
+const both = [...pick(1700000000000, fp1), { ...pick(1700000000000, fp2)[0], path: "Album/02.flac" }];
+check(!!findResumable(both, false), "a session with one of its files staged did not resume");
 if (errors.length) {
   process.stderr.write(errors.join("\n") + "\n");
   process.exit(1);

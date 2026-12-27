@@ -1852,13 +1852,58 @@
   differs, and the scan after that stamps. Run the stamp test under
   `GOEXPERIMENT=nojsonv2`: since `go.mod` moved to go1.27.2 (2026-10-18,
   B452, B460) `GOTOOLCHAIN=go1.26.6` no longer builds the module, and that
-  experiment keeps the encoder that writes the `\ufffd` escape. go1.27's
+  experiment keeps the encoder that writes the `\ufffd` escape. (That build
+  fails since `go.mod` names `github.com/prometheus/common` v0.72.0,
+  2026-10-21, #1306: two of its files for go1.27 import `encoding/json/v2`,
+  which the experiment takes away. It builds with a copy of the module
+  without the two, which a second go.mod, `-modfile`, names.) go1.27's
   default `encoding/json` is built on json/v2 and marshals the invalid bytes
   as the raw replacement, so the stamp half of the bug is invisible there
   (measured 2026-10-18 on go1.27.1, whose `encoding/json/jsontext` is
   1.27.2's too, with the decodes and the coercion reverted: the
   default build failed only the four title checks; `nojsonv2` also moved
   `indexed_at` and reset `enriched_at` on both files).
+
+    **A track handed to the enricher or to the passes after a scan carries its
+    row's path, where the path stored in `tags_json` and sent to a client has
+    one U+FFFD for each run of bytes that are not UTF-8** (2026-12-27, backlog
+    B1804). `decodeStoredTrack` gives the stored copy, and until then every
+    reader left it there, so a file named in an old encoding came back under a
+    name no row has. The enricher's stamp was refused as a row changed
+    meanwhile, so the track was looked up again in every batch, and a hundred
+    of them left no other track a place. The passes changed nothing on such a
+    track, a held re-read was written with its file's own values, and an SACD
+    image's tracks were written a second time, under that name, once a cover
+    was put beside it. A routed row was not left out either, though no ingest
+    makes one with such a name: its path is made of XML text. Where another
+    file is really named with U+FFFD, both rows can have one `indexed_at` (one
+    batch, one stamp), and the write went to that file's row.
+    `UnenrichedTracks`, `GetTrack` and `streamTracksToReconcile`, the passes'
+    own read, now put the row's path in the copy's place. The album-title pass
+    compares a folder's name with a stored title, so it replaces the bytes in
+    the name as the store does, for that comparison alone: `strings.ToLower`
+    makes one U+FFFD of each byte, not of each run. A held re-read needs no
+    such step, since `ExtractWithContext` hands over its text replaced
+    already. **Don't write a row back by the path `decodeStoredTrack` gives,
+    and don't give the list, the streams or the pages the row's path without
+    changing what is made of it there (a page's cursor,
+    `ResetEnrichedByPaths`)**: a cursor is made of the path the client was
+    sent, and the fingerprint sweeper hands the paths it streams to
+    `ResetEnrichedByPaths`, whose JSON would turn a row's own path into the
+    other file's. What `tags_json` stores did not change, so no row is read
+    again. Left as it is: a client asks for the file by the path it was sent,
+    which is not the file's name, so such a track is listed and does not play
+    from the app. `TestTheEnrichersBatchCarriesTheRowsOwnPath`,
+    `TestGetTrackReturnsThePathItWasAsked`,
+    `TestAStampReachesItsOwnRowBesideAFileWithTheReplacedName`,
+    `TestAPassWritesItsOwnRowBesideAFileWithTheReplacedName`,
+    `TestEachPassSettlesARowWhoseNameIsNotUTF8`,
+    `TestTheAlbumTitlePassTakesTwoBadBytesForTheFoldersName`,
+    `TestAHeldReReadFindsTheRowWhoseNameIsNotUTF8`,
+    `TestARoutedRowWhoseNameIsNotUTF8StaysOutOfThePasses`,
+    `TestAStampLeavesTheStoredCopyOfThePathReplaced`,
+    `TestAClientIsSentTheReplacedPath` and the enricher's
+    `TestATrackWhoseNameIsNotUTF8IsFinishedOnce` pin it.
 
 - **`plausibleDuration` has BOTH ends, and "empty" has three spellings**
   (ExtractorVersion 13, #966). The gate defended the ceiling alone until

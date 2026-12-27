@@ -247,12 +247,13 @@ func (l lyricsSinkAdapter) AtlasLyricsCandidates(ctx context.Context, now int64,
 	return out, nil
 }
 
-func (l lyricsSinkAdapter) UpsertAtlasLyrics(ctx context.Context, path string, doc lyrics.Doc, source lyrics.Source) (bool, error) {
-	return l.store.UpsertAtlasLyrics(ctx, path, doc, source)
+func (l lyricsSinkAdapter) UpsertAtlasLyrics(ctx context.Context, path, albumMBID, trackMBID, resolvedMBID string,
+	doc lyrics.Doc, source lyrics.Source) (bool, error) {
+	return l.store.UpsertAtlasLyrics(ctx, path, albumMBID, trackMBID, resolvedMBID, doc, source)
 }
 
 func (l lyricsSinkAdapter) MarkAtlasLyricsAttempt(ctx context.Context, path, albumMBID, trackMBID,
-	resolvedMBID, status string, nextAttemptAt int64) error {
+	resolvedMBID, status string, nextAttemptAt int64) (bool, error) {
 	return l.store.MarkAtlasLyricsAttempt(ctx, path, albumMBID, trackMBID, resolvedMBID, status, nextAttemptAt)
 }
 

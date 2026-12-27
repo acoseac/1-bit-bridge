@@ -335,12 +335,12 @@ type stoppingLyrics struct {
 }
 
 func (s *stoppingLyrics) MarkAtlasLyricsAttempt(ctx context.Context, path, albumMBID, trackMBID,
-	resolvedMBID, status string, nextAttemptAt int64) error {
+	resolvedMBID, status string, nextAttemptAt int64) (bool, error) {
 	if s.fail != nil {
-		return s.fail
+		return false, s.fail
 	}
 	s.cancel()
-	return ctx.Err()
+	return false, ctx.Err()
 }
 
 // refetcherFunc adapts a function to CoverRefetcher.
