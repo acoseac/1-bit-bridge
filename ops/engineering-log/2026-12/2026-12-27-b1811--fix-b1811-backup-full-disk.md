@@ -85,6 +85,12 @@ its page writes with them. With `ENOSPC` the pass over three snapshots, `keep` 3
 pruned once and left the newest two. With `EDQUOT` SQLite answered `SQLITE_IOERR_WRITE`: one capture, no prune, and all
 three left.
 
+That a copy's `SQLITE_FULL` is about the snapshot's own volume was measured with `strace`, outside the repository too.
+The copy of a store of 60,000 tracks wrote its 36 MB into the snapshot's folder alone, while an index build beside it,
+the control, spilled its sort into SQLite's temporary folder. The one write elsewhere is to the live database's `-shm`,
+which SQLite extends as it opens that database. Failed with `ENOSPC`, it answered `SQLITE_IOERR_SHMSIZE`: one capture,
+no prune, and all three left.
+
 ### Checks
 
 On go1.27.5, linux/amd64, as an ordinary user and with the release tags: `gofmt -l` lists nothing; `go vet` of the three
