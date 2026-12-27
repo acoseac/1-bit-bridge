@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 )
 
 // libraryFLAC writes a tagged FLAC at rel under root, making its folders.
@@ -279,6 +281,70 @@ func TestScanner_ABumpStillAppliesAnExtractorChangeAcrossAWholeAlbum(t *testing.
 	}
 	if moved := movedRows(t, store, before); len(moved) != len(rels) {
 		t.Errorf("rows moved: %v, want all %d: every device must pull the new reading", moved, len(rels))
+	}
+}
+
+// TestScanner_ARowDeletedBeforeItsHeldRewriteStaysDeleted: the console deletes
+// a row between the scan's look at the stored rows and its write of the
+// re-reads it held. The rewrite does not put the row back, and it writes the
+// rows beside it, whichever way the scan settles what it held: as its
+// reconciliation passes will leave the rows, or as the files read, where the
+// library does not stream or the routed rows cannot be listed (backlog B1801).
+func TestScanner_ARowDeletedBeforeItsHeldRewriteStaysDeleted(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		gone string // a table the scan does not find
+		says string // what only a scan that goes this way logs
+	}{
+		{"as the passes will leave them", "", "version-stale re-reads written as reconciliation leaves them"},
+		{"the library does not stream", "track_analysis", "held re-reads written unreconciled"},
+		{"the routed rows cannot be listed", "upnp_track_routing", "reconciliation skipped: routed exclusion set"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			store, sc := newScanFixture(t, root)
+			rels := []string{"Band/Album/01 One.flac", "Band/Album/02 Two.flac", "Band/Album/03 Three.flac"}
+			for i, rel := range rels {
+				libraryFLAC(t, root, rel, bandTags([]string{"One", "Two", "Three"}[i], "New Reading", "Album", "2001"))
+			}
+			scanOnce(t, sc, "index")
+			// What an older extractor stored: another reading of every track's tag.
+			if _, err := store.db.Exec(`UPDATE tracks SET tags_json = json_set(tags_json, '$.albumArtist', 'Old Reading')`); err != nil {
+				t.Fatal(err)
+			}
+			rewindAll(t, store)
+			if tc.gone != "" {
+				if _, err := store.db.Exec(`ALTER TABLE ` + tc.gone + ` RENAME TO ` + tc.gone + `_gone`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sc.SetBeforeHeldWriteForTests(func() {
+				if err := store.DeleteTrack(context.Background(), rels[0]); err != nil {
+					t.Errorf("the delete of %s: %v", rels[0], err)
+				}
+			})
+			rec := loggingtest.Record(t)
+
+			n, err := sc.Scan(context.Background())
+
+			if err != nil {
+				t.Fatal(err)
+			}
+			if lines := rec.Lines(tc.says); len(lines) != 1 {
+				t.Fatalf("the scan logged %q %d times, want once: it went another way", tc.says, len(lines))
+			}
+			if n != len(rels)-1 {
+				t.Errorf("the scan counts %d rows written, want %d", n, len(rels)-1)
+			}
+			if title, ok := rowTitle(t, store, rels[0]); ok {
+				t.Errorf("the deleted row is back, titled %q", title)
+			}
+			for _, rel := range rels[1:] {
+				if got := readTrack(t, store, rel).AlbumArtist; got != "New Reading" {
+					t.Errorf("%s: album artist %q, want the new reading %q", rel, got, "New Reading")
+				}
+			}
+		})
 	}
 }
 
