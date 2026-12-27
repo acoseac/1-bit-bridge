@@ -38,8 +38,10 @@
 package logging
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"log"
 	"log/slog"
 	"os"
 	"slices"
@@ -65,6 +67,15 @@ var (
 // which calls `slog.Default().Handler()` at log time. Updating the
 // default is what propagates the new handler to every existing
 // component logger.
+//
+// slog.SetDefault also leaves a writer of slog's own on the standard
+// `log` package, which logs each line written there (net/http's servers
+// write there, and other libraries) as an Info record. Init puts a
+// flacNoteFilter around that writer: it drops one text alone, the FLAC
+// library's note on a sample rate, and every other line reaches the log
+// as before. Nothing may set the `log` package's output, flags or prefix
+// after Init: a new output takes the filter out, and a flag or a prefix
+// puts text before the note, which the filter knows by its start.
 func Init(w io.Writer) *slog.Logger {
 	once.Do(func() {
 		if w == nil {
@@ -78,8 +89,36 @@ func Init(w io.Writer) *slog.Logger {
 			handler = slog.NewTextHandler(w, opts)
 		}
 		slog.SetDefault(slog.New(handler))
+		log.SetOutput(&flacNoteFilter{next: log.Writer()})
 	})
 	return slog.Default()
+}
+
+// flacRateNote begins the one text flacNoteFilter drops: a note to the
+// authors of github.com/mewkiz/flac (v1.0.14, frame/frame.go lines 467 and
+// 484), which the library logs for every frame at 176.4 kHz and at 24 kHz.
+// The bridge's own player decodes frame by frame, so a 176.4 kHz song in
+// blocks of 4,096 samples wrote some 43 of them a second. The text stops
+// before the rate, since the library may come to say the same of another.
+// TestTheFLACLibraryStillLogsItsNoteForEveryFrame (internal/player/decode)
+// says when an upgrade words it otherwise.
+var flacRateNote = []byte("frame.Frame.parseHeader: The flac library test cases do not yet include any audio files with sample rate ")
+
+// flacNoteFilter is what Init leaves on the standard `log` package, around
+// the writer slog.SetDefault put there. It keeps no state, so it takes no
+// lock.
+type flacNoteFilter struct{ next io.Writer }
+
+// Write drops p when it is the FLAC library's note alone, and answers it as
+// written. Anything else goes on unchanged: one call of the `log` package is
+// one write, so a note with a second line after it is passed on whole, as
+// that line may be a real one.
+func (f *flacNoteFilter) Write(p []byte) (int, error) {
+	line := bytes.TrimSuffix(p, []byte("\n"))
+	if bytes.HasPrefix(line, flacRateNote) && bytes.IndexByte(line, '\n') < 0 {
+		return len(p), nil
+	}
+	return f.next.Write(p)
 }
 
 // FormatEnvVar selects the log format.
