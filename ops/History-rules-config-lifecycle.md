@@ -5048,6 +5048,28 @@ B1183's round 2 refuses what round 1 ignored. Serve and its settings check (`bri
   `TestABackupTickerWhoseCadenceIsOffTakesNoPassUntilItIsSwitchedOn` and
   `TestSweepLoopDormantServesANudgeFromTheSettleWindow`.
 
+- **`ReapOrphans`-style directory reapers must refuse an empty root, BEFORE
+  anything resolves it — and not because `os.ReadDir("")` reads the working
+  directory, which is false.** It fails with ENOENT on every platform, and
+  `filepath.WalkDir("")` visits `""` with an lstat ENOENT (measured with
+  go1.26.6 on macOS, Linux and Windows; this bullet said otherwise until
+  #1031). The working directory is reached through what an empty root
+  BECOMES: `filepath.Clean("")` is `"."`, `filepath.Abs("")` is the working
+  directory, `filepath.EvalSymlinks("")` answers `"."`, and
+  `filepath.Join("", name)` is relative to it, which let `os.RemoveAll`
+  delete the working directory's `sub/` in the probe. The EvalSymlinks case
+  is why `integrity.TakeSidecarInventory`'s and
+  `TreeHoldsVariantSidecars`' refusals are load-bearing: both resolve the
+  root before walking. Everywhere else the refusal keeps a future
+  resolution from reaching the working directory, and makes an empty root
+  an explicit answer rather than one that rests on ReadDir's error (in
+  `backup.ReapOrphans`, an error the caller reports instead of a silent
+  no-op). **A test of such a refusal must plant something in the working
+  directory** (`t.Chdir` into a temp dir) and require it untouched, or it
+  cannot see the change that matters, a root resolved before the listing.
+  The updater's and the orphan sweeper's planted nothing and passed with the
+  refusal deleted, and backup's had no test.
+
 ## Every stored name is one a pairing code can carry (#1046)
 
 - **…and every stored name is one a pairing code can CARRY** (#1046). The

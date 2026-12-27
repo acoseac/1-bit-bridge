@@ -3,7 +3,7 @@
 While the bridge's own player played a 176.4 kHz FLAC, the log took one Info line per audio frame:
 `frame.Frame.parseHeader: The flac library test cases do not yet include any audio files with sample rate 176400. …`.
 The library, `github.com/mewkiz/flac` v1.0.14, writes that note to its own authors through the standard `log`
-package, for every frame whose header names 176.4 kHz or 24 kHz (`frame/frame.go`, lines 467 and 484), and
+package, for every frame whose header gives 176.4 kHz or 24 kHz by its short code (`frame/frame.go`, lines 467 and 484), and
 `slog.SetDefault`, which `logging.Init` calls, sends that package's lines to the bridge's log. With blocks of 4,096
 samples that is some 43 lines a second, about 155,000 an hour, and the lines that matter drown in them.
 
