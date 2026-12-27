@@ -206,8 +206,8 @@ func TestAnUploadRunOwnsThePageFromItsFirstAwait(t *testing.T) {
 		}
 	}
 	transfer := uploadJSFunction(t, src, "transferAll")
-	if !strings.Contains(transfer, "new Map(run.picked.map(") {
-		t.Error("transferAll does not send the files its run took at its start")
+	if !strings.Contains(transfer, "for (const p of run.picked) {\n    if (!byPath.has(p.path)) byPath.set(p.path, p.file);\n  }") {
+		t.Error("transferAll does not send the files its run took at its start, of two at one path the first, the one the bridge records (B1848)")
 	}
 	if at := strings.Index(transfer, "const paint = () => {"); at < 0 || !strings.HasPrefix(strings.TrimSpace(transfer[at+len("const paint = () => {"):]), "if (!uploadOwns(run)) return;") {
 		t.Error("transferAll's paint touches the page without asking whether it is still the run's")
@@ -515,6 +515,11 @@ const (
 	// File.lastModified in milliseconds, past 2^31: an int64, not the int an
 	// untyped constant becomes in a map of any, which a 32-bit build overflows.
 	ownershipModified = int64(1700000000000)
+	// More chunks than any case sends. A page that sends a file shorter than
+	// its session says goes on with empty chunks without end, the server
+	// answering each with the offset it holds: the rig refuses every chunk past
+	// these, which ends the upload, and the case fails for it.
+	ownershipMostPuts = 32
 )
 
 // ownershipReq is one request the page made, as the rig saw it.
@@ -559,9 +564,10 @@ func (h *ownershipHold) let() { h.releaseOnce.Do(func() { close(h.release) }) }
 
 // ownershipRig is the console's real handlers behind a test server that
 // records every request the upload page makes, in order, acts on the ones the
-// case's rules name, and takes the script's own requests under /__test/: put
-// the volume back, wait until a held request is reached, let it go, delete a
-// session as another tab would, wait until the index holds a path.
+// case's rules name, refuses the chunks past ownershipMostPuts, and takes the
+// script's own requests under /__test/: put the volume back, wait until a held
+// request is reached, let it go, delete a session as another tab would, wait
+// until the index holds a path.
 type ownershipRig struct {
 	t    *testing.T
 	srv  *Server
@@ -752,6 +758,10 @@ func (rig *ownershipRig) serve(w http.ResponseWriter, r *http.Request) {
 		if candidate.Kind == kind && candidate.Nth == nth {
 			rule = candidate
 		}
+	}
+	if kind == "put" && nth > ownershipMostPuts {
+		rule = ownershipRule{Answer: http.StatusInternalServerError,
+			AnswerBody: `{"error":"test_too_many_chunks","message":"the rig refused a chunk past the most any case sends"}`}
 	}
 	rig.mu.Unlock()
 
@@ -2026,6 +2036,9 @@ func runOwnershipCase(t *testing.T, rig *ownershipRig, script, node, name string
 	}
 	if got.Error != "" {
 		t.Fatalf("the page's run stopped at a step: %s\nwhat it showed: %+v\nwhat it took: %v\nrequests: %v", got.Error, got.Shown, got.Took, rig.requests())
+	}
+	if sent := len(rig.of("put", "")); sent > ownershipMostPuts {
+		t.Errorf("the page sent %d chunks, where no case sends more than %d: it went on without end until the rig refused one", sent, ownershipMostPuts)
 	}
 	return got
 }

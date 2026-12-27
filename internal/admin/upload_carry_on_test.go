@@ -130,14 +130,19 @@ const uploadOnce = async (files) => {
   await uploadOf(files);
   out.shown.final = shown();
 };
-// failedThen uploads OLD, which the case's rule fails, reads the page at once,
-// and, where read, once the failure's own read of the list has answered; then
-// runs then.
-const failedThen = (read, then) => async () => {
+const oldAlone = () => [oldFile()];
+// biggerTwin and smallerTwin are OLD and, at its path, a second file with other
+// bytes, longer than OLD or shorter.
+const biggerTwin = () => [oldFile(), fileAt(input.path, input.new + input.other)];
+const smallerTwin = () => [oldFile(), fileAt(input.path, input.other)];
+// failedThen uploads what files answers, which the case's rule fails, reads the
+// page at once, and, where read, once the failure's own read of the list has
+// answered; then runs then.
+const failedThen = (read, then, files = oldAlone) => async () => {
   newPage();
   await ready();
   const answered = answerParsed("GET /api/upload/sessions", 2);
-  await uploadOf([oldFile()]);
+  await uploadOf(files());
   out.shown.failed = shown();
   if (read && listReadsMade() === 2) {
     await settle(answered, "the failure's read of the list");
@@ -190,6 +195,10 @@ Object.assign(steps, {
   "overwrite-changed": () => interruptedThen([oldFile(), coverFile()], [oldFile(), coverFile()], tickOverwrite),
   "twins-swapped": () => interruptedThen([oldFile(), newFile()], [newFile(), oldFile()]),
   "twin-alone": () => interruptedThen([oldFile(), newFile()], [oldFile()]),
+  "bigger-twin": () => uploadOnce(biggerTwin()),
+  "bigger-twin-try-again": failedThen(false, tryAgain, biggerTwin),
+  "smaller-twin": () => uploadOnce(smallerTwin()),
+  "smaller-twin-try-again": failedThen(false, tryAgain, smallerTwin),
   // A Cancel while the first create's answer is out leaves its session with
   // nothing staged; the same files are then chosen on a fresh page.
   "nothing-staged": async () => {
@@ -447,8 +456,8 @@ func TestAFolderWithFilesTheBridgeLeavesOutIsCarriedOn(t *testing.T) {
 // chunk, a choice that is not the same one in every file, one the bridge leaves
 // out included, or in "Replace files that already exist", never takes its
 // session: what is staged is of the choice it was made from. Nor does a choice
-// with two files at one path, or one of the two alone: the session records the
-// first of them and was sent the bytes of the last.
+// with two files at one path, or one of the two alone: the session is of the
+// first of them, and no picker promises which of the two it lists first.
 func TestAChangedChoiceStartsOver(t *testing.T) {
 	script, node := ownershipScript(t)
 	const startingOver = "Starting over rather than resuming"
@@ -464,8 +473,8 @@ func TestAChangedChoiceStartsOver(t *testing.T) {
 		{"a file taken out of it", "file-removed", ownershipOld, ownershipOld, nil, "1 added", false},
 		{"a file the bridge leaves out changed in place", "cover-edited", ownershipOld, ownershipOld, skipped, "1 added", false},
 		{"the overwrite box ticked", "overwrite-changed", ownershipOld, ownershipOld, append([]string{startingOver}, skipped...), "1 added", false},
-		{"two files at one path, in the other order", "twins-swapped", ownershipNew, ownershipOld, []string{"declared twice"}, "1 added", true},
-		{"the first of two files at one path, alone", "twin-alone", ownershipNew, ownershipOld, nil, "1 added", true},
+		{"two files at one path, in the other order", "twins-swapped", ownershipOld, ownershipNew, []string{"declared twice"}, "1 added", true},
+		{"the first of two files at one path, alone", "twin-alone", ownershipOld, ownershipOld, nil, "1 added", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newOwnershipRig(t, carryOnInterrupted...)
@@ -494,6 +503,50 @@ func TestAChangedChoiceStartsOver(t *testing.T) {
 			rig.requireFilePuts(t, made[1], rig.fileIDOf(made[1], ownershipPath), tc.then, carryOnEveryChunk)
 			rig.requireListed(t, made[0])
 		})
+	}
+}
+
+// TestOfTwoFilesAtOnePathTheFirstIsSent: two files are chosen at one path, as
+// two files of one name dropped from two folders are, the second longer than
+// the first or shorter. The bridge records the first and says that the path was
+// declared twice, and the first is what the page sends it, in a new upload and
+// after Try again. The second's bytes, sent under the first one's name and size,
+// landed cut short where it was longer, and never came to an end where it was
+// shorter.
+func TestOfTwoFilesAtOnePathTheFirstIsSent(t *testing.T) {
+	script, node := ownershipScript(t)
+	for _, second := range []struct{ name, script string }{
+		{"the second longer", "bigger-twin"},
+		{"the second shorter", "smaller-twin"},
+	} {
+		for _, sent := range []struct {
+			name, script string
+			rules        []ownershipRule
+			puts         []ownershipPut
+			error        string // what the page's error says in the end, "" for no error
+		}{
+			{"a new upload", "", nil, carryOnEveryChunk, "declared twice"},
+			{"after Try again", "-try-again", []ownershipRule{carryOnFailure("put", 2)},
+				[]ownershipPut{{0, 200}, {8, 500}, {8, 200}, {16, 200}, {24, 200}}, ""},
+		} {
+			t.Run(second.name+"/"+sent.name, func(t *testing.T) {
+				rig := newOwnershipRig(t, sent.rules...)
+				got := runOwnershipCase(t, rig, script, node, second.script+sent.script)
+				rig.requireFile(t, ownershipPath, ownershipOld)
+				final := got.Shown["final"]
+				if !strings.Contains(final.Result, "1 added") || final.RetryShown {
+					t.Errorf("in the end the page shows %+v, want 1 added", final)
+				}
+				if (final.Error == "") != (sent.error == "") || !strings.Contains(final.Error, sent.error) {
+					t.Errorf("in the end the page's error says %q, want %q", final.Error, sent.error)
+				}
+				made := rig.sessionsMade()
+				if len(made) != 1 {
+					t.Fatalf("the page made the sessions %q, want one", made)
+				}
+				rig.requirePuts(t, made[0], ownershipOld, sent.puts)
+			})
+		}
 	}
 }
 
@@ -678,6 +731,27 @@ func TestAFailedUploadIsCarriedOnFromThePage(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// TestAFailureTakesTheContinuingLineAway: an interrupted upload is carried on,
+// the page saying from where, and its next chunk fails. The failure and Try
+// again are what the page shows then: no line above them still says that the
+// upload is being continued.
+func TestAFailureTakesTheContinuingLineAway(t *testing.T) {
+	script, node := ownershipScript(t)
+	refused := carryOnFailure("put", 1)
+	refused.Hold = "put"
+	rig := newOwnershipRig(t, refused)
+	sid := rig.interruptedSession(t)
+	got := runOwnershipCase(t, rig, script, node, "ordinary")
+	if during := got.Shown["during"]; during.Result != "Continuing the interrupted upload from 8 B." {
+		t.Fatalf("while its chunk is out the page says %q, want that the upload is being continued", during.Result)
+	}
+	failed := got.Shown["final"]
+	requireFailed(t, "once it failed", failed, "a failure the test made", sid)
+	if failed.Result != "" {
+		t.Errorf("beside its failure the page still says %q", failed.Result)
 	}
 }
 
