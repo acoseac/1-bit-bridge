@@ -2,8 +2,8 @@ package enrich
 
 import "testing"
 
-// TestMayBeOneArtistDoubtsBothWaysRound: two names that one artist can have get a
-// yes, and two that nothing connects a no, whichever is given first.
+// TestMayBeOneArtistDoubtsBothWaysRound writes out the answer for pairs of names.
+// It is the same whichever is given first.
 func TestMayBeOneArtistDoubtsBothWaysRound(t *testing.T) {
 	for _, tc := range []struct {
 		a, b string
