@@ -11,10 +11,10 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/enrichgate"
+	"github.com/acoseac/1-bit-bridge/internal/neterr"
 )
 
 // DefaultBaseURL is the public AcoustID web service root.
@@ -509,8 +509,11 @@ func (e *RateLimitError) Unwrap() error { return e.err }
 
 // IsTransient reports whether err is worth retrying later.
 //
-// Transient: 429, any 5xx, timeouts, and the connection-level errnos that a
-// restarting upstream or a boot-before-network window produce. Persistent:
+// Transient: 429, any 5xx, and an outage (neterr.IsOutage): a timeout, a
+// connection a restarting upstream or a boot-before-network window refuses,
+// resets or has no route for, or a name that did not resolve. "No such host"
+// is not taken for a host that is gone: the resolver of a Mac or a Windows
+// machine with no network can say it too (backlog B1826). Persistent:
 // context.Canceled, 4xx other than 429, and decode failures — those are
 // guaranteed to fail identically on retry.
 //
@@ -519,11 +522,13 @@ func (e *RateLimitError) Unwrap() error { return e.err }
 // misclassify a persistent 4xx whose body quotes "HTTP 503" as transient and
 // retry it forever — the poisoning class documented on enrich.IsTransient.
 func IsTransient(err error) bool {
-	if err == nil {
+	// A nil *net.DNSError is looked for first: errors.Is would panic on it.
+	if err == nil || neterr.HasNilDNSError(err) {
 		return false
 	}
-	// Checked FIRST: a cancel surfaces as context.Canceled, and treating it as
-	// transient would have a shutting-down sweeper log a spurious retry.
+	// Checked before the rest: a cancel surfaces as context.Canceled, and
+	// treating it as transient would have a shutting-down sweeper log a
+	// spurious retry.
 	if errors.Is(err, context.Canceled) {
 		return false
 	}
@@ -546,7 +551,7 @@ func IsTransient(err error) bool {
 	//
 	// Typed-nil guard: errors.As can report true with a nil pointer, and
 	// reading Code off it would panic. Falls THROUGH rather than returning, so
-	// the arms below still get a look — same shape as the *net.DNSError arm.
+	// the checks below still get a look.
 	var uerr *upstreamError
 	if errors.As(err, &uerr) && uerr != nil {
 		return uerr.Code == errCodeInternalError || uerr.Code == errCodeTooManyRequests
@@ -556,33 +561,9 @@ func IsTransient(err error) bool {
 	if code, ok := statusFromMessage(err.Error()); ok {
 		return code >= 500 || code == http.StatusTooManyRequests
 	}
-	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
-		return true
-	}
-	// A DNS failure against a hardcoded-valid host is environmental (resolver
-	// restart, boot-before-network, a captive portal answering SERVFAIL), not
-	// a data-contract problem — transient EXCEPT a hard NXDOMAIN, the one
-	// shape that says the host is genuinely gone. Falls THROUGH on NXDOMAIN
-	// rather than returning, so the errno arm still gets a look.
-	//
-	// Typed-nil guard: errors.As can report true with a nil pointer, and
-	// reading IsNotFound off it would panic.
-	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) && dnsErr != nil && !dnsErr.IsNotFound {
-		return true
-	}
-	// TCP/route-level failures surface as wrapped errnos (net.OpError →
-	// os.SyscallError → errno). ECONNREFUSED and ENETUNREACH belong here: an
-	// upstream restart or a boot-before-network window clears in seconds, and
-	// classifying them persistent is the PR #74 poisoning class.
-	return errors.Is(err, syscall.ECONNRESET) ||
-		errors.Is(err, syscall.ECONNABORTED) ||
-		errors.Is(err, syscall.EPIPE) ||
-		errors.Is(err, syscall.ETIMEDOUT) ||
-		errors.Is(err, syscall.ECONNREFUSED) ||
-		errors.Is(err, syscall.ENETUNREACH) ||
-		errors.Is(err, syscall.EHOSTUNREACH)
+	// Nothing answered. Classifying that persistent is the PR #74 poisoning
+	// class.
+	return neterr.IsOutage(err)
 }
 
 // statusFromMessage recovers the status code from httpError's stable

@@ -476,6 +476,49 @@
   views: a panel that can redraw and is never handed the fetch falls back to
   the re-render without a word.
 
+- **What became of a press on that panel belongs to its scope and kind, not
+  to its row** (2026-12-27, backlog B1857). The live refresh redraws the page
+  as conversions finish, which with a full queue is all the time, and its 8 s
+  count from the last refresh, so the first one can come at once. `run` wrote
+  the answer into its own row, which that redraw took out of the page: "The
+  queue is full now, so the rest did not fit" could vanish at once, and never
+  showed where the redraw came while the request was out. Generate was on in
+  the new row then, and a second press sent the batch again. `variants.js`
+  keeps a press by scope and kind (`presses`): the buttons whose request is
+  out, and what the status line says, which is always the answer of the button
+  pressed last. A panel built for the same scope and kind takes it over
+  (`pressOf`) and shows the answer when it lands. **One rule paints a button,
+  every time** (`showPress`): it is off while the numbers say so, while its own
+  request is out, and after an answer that leaves nothing to ask for. A tray
+  save paints by it too; before, one turned a button on again whose request was
+  still out. The old row's state is never copied, since the coverage may have
+  changed. After a Delete the fresh numbers alone decide: its answer stays to be
+  read, and the button follows what is held.
+  The redraws this module asks for carry the presses over: the live refresh,
+  the one after a Delete, and the one a tray save falls back to. Each reaches
+  `clearVariantRefresh` before its call returns, so a flag around the call
+  (`redrawPage`) tells it from every other route, and those drop the presses: a
+  link, back or forward, the way back to the same page. **Don't paint a button
+  or its answer anywhere but in `showPress`, and don't let `route()` wait before
+  `clearVariantRefresh`.** A request whose page the reader has left paints
+  nothing, and a Delete that ends then redraws nothing: the page it would redraw
+  is the one they are on now.
+  The refresh that comes with the queue empty drops an answer that has landed:
+  the new numbers are the answer, and "the queue is full" would be false. It
+  keeps a request still out. Where that event comes while the view is fetching
+  there is no hook, and no event comes after it, so it is remembered until the
+  next `clearVariantRefresh`, and `onVariantChange` runs the refresh in a task of
+  its own, if its hook is still the current one.
+  Why a batch stopped is `truncated` in the console's answer, `queue_full` or,
+  for anything else, `stopped`, from `transcode.SubmitResult.Truncated`, which
+  both loops set where they end. `/v1` does not carry it, and nothing counts the
+  tracks left out, since some of them may be converting for another batch.
+  `TestAPressBelongsToItsPageNotToItsRow` and
+  `TestThePanelSaysWhatBecameOfABatch` run the shipped panel under node,
+  `TestTheShellRedrawsThePageWithinItsEvent` reads the shell, and
+  `TestABatchSaysWhatEndedItsLoop` and
+  `TestTheConsolesBatchAnswerSaysWhatEndedIt` ask the two loops and the route.
+
 - **Every control that disables itself around a request goes through
   `setDisabled`, which gives focus back** (2026-09-29, backlog B68). The
   Jobs page's "Scan now" read `document.activeElement` as the body while its

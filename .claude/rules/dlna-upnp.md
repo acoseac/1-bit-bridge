@@ -833,6 +833,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   UDNs begin `uuid:`, but odd firmware exists, and only `manual:` is the
   bridge's own. **Don't give the ingest a second synthetic key space** without
   refusing it in `UDNFromUSN` too (`TestAManualServersKeyIsOneNoSSDPPacketCanName`).
+- **A configured server is looked up in the discovery cache through `configuredServerEntry` alone, and whether a new one is configured already is judged in `duplicateServer` alone** (2026-12-27, backlog B1859). **Never offer the bridge's own `manual:` key, and never take it as a new entry's UDN** (`isManualKey`, a 400). → History-rules-dlna-upnp.md
 - **UPnP ingest is skip-if-unchanged**, and `walkFieldsEqual`'s exclusions are
   load-bearing: `ModTime` (stamped at walkStart — including it defeats the skip)
   and the enricher-owned MBID fields (including them marks every enriched row

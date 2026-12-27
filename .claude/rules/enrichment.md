@@ -3,6 +3,7 @@ paths:
   - "internal/enrich/**"
   - "internal/enrichgate/**"
   - "internal/acoustid/**"
+  - "internal/neterr/**"
   - "internal/atlasharvest/**"
   - "internal/baseurl/**"
   - "internal/authredirect/**"
@@ -53,7 +54,10 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   wrong MBID. The acceptance layer cannot catch that even in principle; **never
   generating the query is the only defence.**
 - **Classify errors before caching or stamping.** Transient (5xx, 429, timeouts,
-  ECONNRESET/ECONNREFUSED/ENETUNREACH/EHOSTUNREACH) must NOT `markSkipped` and
+  and every network outage `neterr.IsOutage` names: a refused, reset or
+  unreachable connection in Windows's own numbers too, and any "no such host",
+  since a machine with no network gives that answer as well; backlog B1826)
+  must NOT `markSkipped` and
   must NOT negative-cache — a 30-second outage would otherwise poison every
   in-flight track permanently. The HTTP-code parser must be structural
   (`HasPrefix` + `Atoi`), never a substring match, or a 4xx whose *body* mentions

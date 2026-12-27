@@ -233,3 +233,11 @@ The record behind each rule is in `ops/engineering-log.md` (backlog B451, 2026-1
   through `SmartPlaylistItem.ServedTo`; don't merge through `buildInEachView` a
   family whose builds do not already follow its family-seeded weekly
   order; and don't put `views` on the wire.** → History-rules-smart-mixes.md
+- **A mix fed by history chooses among served tracks (a row in `tracks`,
+  no suppressed duplicate) before its limit; the cut for a client's
+  formats still comes after it** (2026-12-27, backlog B1803). **Don't take
+  a mix's paths from a history aggregation that reaches its limit without
+  asking `servedHistoryPathSQL`, in every shape of its text; don't ask it
+  for each play, or with a bare `path`, which is `t.path` there and lets
+  every path through; and don't count on the drop after the lookup, which
+  refills no place.** → History-rules-smart-mixes.md
