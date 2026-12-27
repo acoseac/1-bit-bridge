@@ -7,6 +7,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // TestSwapPendingFromAnInstallUntilItsRollbackLands: the launcher menu ends on
@@ -48,5 +49,58 @@ func TestSwapPendingFromAnInstallUntilItsRollbackLands(t *testing.T) {
 				t.Errorf("SwapPending = %t after the rollback, want %t", got, want)
 			}
 		})
+	}
+}
+
+// TestWaitSwapWaitsForAnInstallAndARollback: WaitSwap returns only once an
+// install that has armed its marker, or a rollback about to rename, has ended,
+// and SwapPending then says what became of it. It waits for nothing where none
+// runs, or where there is no updater.
+func TestWaitSwapWaitsForAnInstallAndARollback(t *testing.T) {
+	var none *Updater
+	none.WaitSwap()
+	fix := newInstallFixture(t, "0.2.3")
+	dir, live := installLayout(t)
+	upd := installingUpdater(t, fix, "0.2.1")
+	upd.WaitSwap()
+
+	opts := InstallOptions{DataDir: dir, BinaryPath: live, Force: true, Verifier: noopVerifier}
+	for _, tc := range []struct {
+		name string
+		run  func(hold func()) error
+		// pending is what SwapPending says once it has ended.
+		pending bool
+	}{
+		{name: "an install", pending: true, run: func(hold func()) error {
+			o := opts
+			o.holdBeforeSwap = hold
+			_, err := upd.Install(context.Background(), o)
+			return err
+		}},
+		{name: "a rollback", run: func(hold func()) error {
+			o := opts
+			o.RestoreBackup = func(dst, ext string) error { hold(); return RollbackBinary(dst, ext) }
+			return upd.Rollback(context.Background(), o)
+		}},
+	} {
+		at, release, answer := newGate(), newGate(), make(chan error, 1)
+		t.Cleanup(release.open)
+		go func() { answer <- tc.run(func() { at.open(); <-release.ch }) }()
+		awaitGate(t, at, tc.name)
+		waited := make(chan bool, 1)
+		go func() { upd.WaitSwap(); waited <- upd.SwapPending() }()
+		select {
+		case <-waited:
+			t.Errorf("WaitSwap returned with %s still under way", tc.name)
+			waited <- tc.pending
+		case <-time.After(100 * time.Millisecond):
+		}
+		release.open()
+		if got := <-waited; got != tc.pending {
+			t.Errorf("SwapPending = %t once WaitSwap returned after %s, want %t", got, tc.name, tc.pending)
+		}
+		if err := <-answer; err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
 	}
 }

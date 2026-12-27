@@ -336,6 +336,12 @@ type Updater struct {
 	// genuinely newer release.
 	swapPending atomic.Bool
 
+	// swapMu is held by Install and Rollback from the marker's lock through
+	// their marker's writes, their renames and swapPending, so WaitSwap can
+	// wait for the end of one. Taken under installInFlight and the marker's
+	// lock, with nothing taken under it but the leaf mutexes.
+	swapMu sync.Mutex
+
 	// restampSave, nil in production (SaveState), is the auto-installer's
 	// restamp's write of the marker (refreshInstallAttemptedAt): a test's
 	// stand-in for a write that is under way when a stop lands.
@@ -428,6 +434,30 @@ func (u *Updater) NoteArmedForTest(st State) { u.noteArmed(st) }
 // which its start takes for a failed install and rolls back. Only a rollback
 // that landed clears it. A nil updater swapped nothing.
 func (u *Updater) SwapPending() bool { return u != nil && u.swapPending.Load() }
+
+// WaitSwap returns once no install or rollback of this updater's is between
+// its decision under the marker's lock and its end, so that SwapPending and
+// the marker then say what became of it. For the launcher menu too (backlog
+// B1869), which would otherwise end the process that puts the old program
+// back where the new one is refused its place, or serve over a swap about to
+// land. A download is not waited for: nothing is armed yet. The longest is
+// Windows' stop of the service with its put-back after it, some 18 s. A nil
+// updater swaps nothing.
+func (u *Updater) WaitSwap() {
+	if u == nil {
+		return
+	}
+	u.swapMu.Lock()
+	defer u.swapMu.Unlock()
+}
+
+// HoldSwapForTest stands in for an install or a rollback that has decided,
+// for a test in another package: WaitSwap waits until release is called.
+// Production code MUST NOT call it.
+func (u *Updater) HoldSwapForTest() (release func()) {
+	u.swapMu.Lock()
+	return u.swapMu.Unlock
+}
 
 // SetSwapPendingForTest sets what SwapPending answers, for a test in another
 // package that stands in for an install's swap or for a rollback of it: none

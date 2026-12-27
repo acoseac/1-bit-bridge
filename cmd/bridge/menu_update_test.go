@@ -318,35 +318,77 @@ func TestTheMenuServesNothingOverAnUpdateInstalledElsewhere(t *testing.T) {
 	}
 }
 
-// TestAMenuStartReturnsWhileItsOwnInstallStillRuns: serve's drain is bounded,
-// so an install of its own can be between its two renames as serve returns, no
-// program in its place yet. The marker says that its swap has begun, as it says
-// of one installed elsewhere, but the start returns to the menu: the process
-// that would end is the one that puts the program back. Once that swap has
-// landed, the next start ends the menu.
-func TestAMenuStartReturnsWhileItsOwnInstallStillRuns(t *testing.T) {
-	k := newKeptInstall(t)
-	dataDir := filepath.Join(k.base, "disk", "bridge")
-	k.writeConfig(t, "dataDir: "+dataDir+"\n", "")
-	upd := updater.New(updater.Options{})
-	serves := 0
-	standInForMenuServe(t, k.cfg, func(_ context.Context, opts serveOpts, _, _ io.Writer) int {
-		serves++
-		opts.updaterBuilt(upd)
-		saveInstallElsewhere(t, dataDir, func(st *updater.State) { upd.NoteArmedForTest(*st) })
-		return 0
-	})
+// TestAMenuStartWaitsForItsOwnInstall: serve's drain is bounded, so an install
+// of its own can be between its two renames as serve returns, or as the next
+// start is picked: no program in its place yet, and a marker that says its swap
+// has begun, as it says of one installed elsewhere. The start waits for that
+// install's end. Where the new program was refused its place, the old one is
+// back, and the start goes on; where it landed, the menu ends. An answer before
+// that end would leave no program, or put the old one back over the new.
+func TestAMenuStartWaitsForItsOwnInstall(t *testing.T) {
+	for _, when := range []string{"as serve returns", "as the next start is picked"} {
+		for _, lands := range []bool{false, true} {
+			name := when + ", refused its place"
+			if lands {
+				name = when + ", landed"
+			}
+			t.Run(name, func(t *testing.T) {
+				k := newKeptInstall(t)
+				dataDir := filepath.Join(k.base, "disk", "bridge")
+				k.writeConfig(t, "dataDir: "+dataDir+"\n", "")
+				upd := updater.New(updater.Options{})
+				ended := make(chan struct{})
+				install := func() {
+					release := upd.HoldSwapForTest()
+					saveInstallElsewhere(t, dataDir, nil)
+					go func() {
+						defer close(ended)
+						defer release()
+						time.Sleep(100 * time.Millisecond) // a start that does not wait has answered
+						upd.SetSwapPendingForTest(lands)
+						if !lands {
+							if err := updater.SaveState(dataDir, updater.State{}); err != nil {
+								t.Error(err)
+							}
+						}
+					}()
+				}
+				serves := 0
+				standInForMenuServe(t, k.cfg, func(_ context.Context, opts serveOpts, _, _ io.Writer) int {
+					serves++
+					opts.updaterBuilt(upd)
+					if when == "as serve returns" {
+						install()
+					}
+					return 0
+				})
+				start := func() (int, string) {
+					var stdout, stderr bytes.Buffer
+					code := actStartNow(context.Background(), nil, &stdout, &stderr, menuState{cfgPath: k.cfg})
+					return code, stdout.String()
+				}
 
-	var stdout, stderr bytes.Buffer
-	got := actStartNow(context.Background(), nil, &stdout, &stderr, menuState{cfgPath: k.cfg})
-	requireMenuGoesOn(t, got, stdout.String())
-
-	upd.SetSwapPendingForTest(true)
-	stdout.Reset()
-	got = actStartNow(context.Background(), nil, &stdout, &stderr, menuState{cfgPath: k.cfg})
-	requireMenuEndsOverAnUpdate(t, got, 0, stdout.String(), 0)
-	if serves != 1 {
-		t.Errorf("the menu served %d times, want once", serves)
+				want := 1
+				if when == "as the next start is picked" {
+					code, out := start()
+					requireMenuGoesOn(t, code, out)
+					install()
+					if !lands {
+						want = 2
+					}
+				}
+				code, out := start()
+				<-ended
+				if lands {
+					requireMenuEndsOverAnUpdate(t, code, 0, out, 0)
+				} else {
+					requireMenuGoesOn(t, code, out)
+				}
+				if serves != want {
+					t.Errorf("the menu served %d times, want %d", serves, want)
+				}
+			})
+		}
 	}
 }
 
