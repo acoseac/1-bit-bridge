@@ -273,6 +273,29 @@ func breakWalk(t *testing.T, dir string) {
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 }
 
+// TestAnUnreadableSubfolderKeepsItsDatesThroughAFolderChange is the errored
+// subtree's half of the saved dates' rule, in scanner_first_indexed_test.go:
+// the first full scan after a change of folders spends the date of the album
+// it read and keeps the date of the one it could not list.
+func TestAnUnreadableSubfolderKeepsItsDatesThroughAFolderChange(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root: chmod 0000 doesn't block the walk, so the transient error can't be simulated")
+	}
+	const folder = "Artist/Unreadable"
+	inBothDirections(t, func(t *testing.T, toTwo bool) {
+		c := stageFolderChange(t, toTwo, folder)
+		breakWalk(t, c.abs(folder))
+		c.change(t)
+		c.scanAt(t, reproT2, "with one folder unreadable")
+		c.requireOriginalDates(t, "with one folder unreadable", seededSong)
+		requireSaved(t, c.store, "with one folder unreadable", c.key(folder+"/song.flac"))
+		if err := os.Chmod(c.abs(folder), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		c.requireBack(t, seededSong, folder+"/song.flac")
+	})
+}
+
 // TestScannerSparesCaseTwinUnderWalkErrorSubtree pins the ORDER of the
 // two guards in the deletion pass: walk-error sparing must be evaluated
 // BEFORE the case-only-rename reap added by PR #549.

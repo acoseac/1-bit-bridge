@@ -2126,7 +2126,8 @@ func (s *Server) applyRootAddition(w http.ResponseWriter, r *http.Request, abs s
 		// error it produces for server-side observability.
 		if wiped {
 			// The library is still one root. Point the saved dates at
-			// that form so this scan copies them and then clears them.
+			// that form so this scan copies them, then clears those it can
+			// judge.
 			s.deps.Manifest.RetargetFirstIndexedCarry(r.Context(), carryGen, false)
 		}
 		// The in-flight scan was cancelled. Redo it against the roots
@@ -2319,7 +2320,8 @@ func (s *Server) applyRootRemoval(w http.ResponseWriter, r *http.Request, newLis
 		// and only matters for operator observability.
 		if collapsed {
 			// The library is still several roots. Point the saved
-			// dates at that form before the scan that clears them.
+			// dates at that form before the scan that copies them and
+			// clears those it can judge.
 			// A prefix delete that stays multi-root recorded nothing.
 			s.deps.Manifest.RetargetFirstIndexedCarry(r.Context(), carryGen, true)
 		}
