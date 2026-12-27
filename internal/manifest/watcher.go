@@ -51,8 +51,9 @@ type pendingScan struct {
 //
 // Concurrency: Run() owns one goroutine for the fsnotify event
 // loop and spawns one fire-and-forget goroutine per debounced
-// dispatch. The debounce map is mutex-protected; scan invocations
-// serialise via Scanner's own s.mu.
+// dispatch. On Linux a Rename's release has a goroutine too, which
+// the loop waits for (releaseRenamed). The debounce map is
+// mutex-protected; scan invocations serialise via Scanner's own s.mu.
 type Watcher struct {
 	scanner  *Scanner
 	debounce time.Duration
