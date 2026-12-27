@@ -5951,6 +5951,99 @@ dropped, serve's preparation replaced by `os.MkdirAll`, the prepared data
 directory not handed to the unit, the gate moved after the preflight,
 `--skip-doctor` skipping it). The record is in `ops/engineering-log.md`,
 2026-11-13, B664.
+
+## B1869 and B1870 — the launcher menu keeps an installed update, and installs its service on serve's data dir (2026-12-27)
+
+- **The launcher menu ends once a serve it started has swapped the program this process runs: `actStartNow` keeps the updater of the last serve that built one (`serveOpts.updaterBuilt`, `menuUpdater`), asks `Updater.SwapPending` once serve has returned (yes: two lines, and serve's own code ends the menu, a stop's 0 as a restart's 75) and again before the next serve (yes: the same lines, 0, nothing served), and in every other case, an exit 75 with no swap included, goes back to the menu; and off Windows its "Install as a background service" installs the unit on the data dir serve uses with the menu's environment: `actInstallService` asks `prepareKeptDataDir` after the root question and before the log's folder is made, and installs nothing where it refuses** (2026-12-27, backlog B1869, B1870). **Don't serve again from a process whose program was swapped (its start takes the install's marker for a failed install and puts the old program back), end the menu by the exit code alone, take the updater's answer before serve has returned, guess `<config folder>/data` for the data dir, or ask for it on Windows, whose service and Startup launcher read no working directory.** The unit does not carry `BRIDGE_DATA_DIR` on: where the service manager lacks it, serve runs on the file's `dataDir`.
+  `TestAMenuStartEndsTheMenuOnceItsServeInstalledAnUpdate`,
+  `TestTheMenuStartsNoSecondServeOverAnInstalledUpdate`,
+  `TestAMenuStartReturnsToTheMenuWithNoUpdateInstalled`,
+  `TestAMenuStartWhoseServeBuildsNoUpdaterReturnsToTheMenu`,
+  `TestTheMenuInstallsItsServiceOnTheDataDirServeUses`,
+  `TestTheMenuInstallsNoServiceServeWouldRefuse`,
+  `TestTheMenuPreparesNothingBeforeItsOwnRefusals`,
+  `TestTheMenuInstallsOnWindowsAsBefore` and internal/updater's
+  `TestSwapPendingFromAnInstallUntilItsRollbackLands` pin it.
+
+*What was true of an update (B1869).* With no service installed, "Start the
+bridge now" runs serve in the menu's own process and comes back to the menu
+once serve has returned. An update installed from that bridge's console swaps
+the program at its path and asks for a restart; with no service manager to
+make one, the console says to start the bridge by hand, and the menu is where
+an owner does that. But the menu's process was still the old version. Its next
+serve found the install's marker, was not the version the marker names, took
+an install less than six hours old (`updater.RecencyWindow`) for one that had
+failed, and put the old program back. The owner lost the update by doing what
+the console said.
+
+*What the menu asks.* The updater knew it already: `swapPending`, set once an
+install's swap has landed and cleared by a rollback alone, once its put-back
+has. `Updater.SwapPending` reads it and changes nothing. `actStartNow` takes
+serve's updater as serve builds it, before anything serves, and asks it once
+serve has returned, never before: an install can finish while serve drains. A
+yes prints two lines and returns serve's own code, which ends the menu: 75
+after the console's restart, 0 after Ctrl-C, since the program at the path is
+a new one either way. Everything else goes back to the menu as before: a stop,
+a restart asked for by the Settings page, an update rolled back while that
+serve ran, and a start serve refused before it built an updater.
+
+*The next start.* Serve's drain is bounded, so a swap can land once serve has
+returned and the menu is back. The last updater built stays in `menuUpdater`,
+and the next "Start the bridge now" asks it before it serves: a yes prints the
+same two lines and ends the menu with 0. A start that builds no updater leaves
+the one before it in place.
+
+*Accepted.* A swap still under way when the next start is picked is not seen:
+the question is asked once, and nothing waits for an install. A rollback that
+failed and left no program at its path keeps the swap pending, so the menu
+ends there too; the console has said by then how to put the file back.
+
+*What was true of the service (B1870).* "Install as a background service" gave
+the unit `<config folder>/data` for its working directory and never read the
+config: the folder `bridge init` gives a first install, and another one than
+serve's once `dataDir` names a folder of its own. systemd and launchd change
+into it before they start the bridge, so where it was not there the menu said
+"service installed" and the bridge never listened. `bridge init` had the same
+gap over a config it keeps until B664.
+
+*Serve's data dir.* The action asks `prepareKeptDataDir`, as that run of init
+does: the config loaded as serve loads it, the record's check, then serve's
+preparation, with no rule of the menu's own. A refusal is said in that
+function's words, which are init's, then "service not installed.", and the
+menu goes on. The question comes after the root question and the Administrator
+refusal, so an owner who backs out there has had nothing prepared, and before
+the folder of the service's log is made, so a refusal leaves nothing on the
+disk. The data dir is the one serve uses with the menu's environment. The unit
+does not carry `BRIDGE_DATA_DIR` on: under a service manager without it serve
+runs on the file's `dataDir`, which it checks and prepares itself as it
+starts.
+
+*Windows* is asked nothing and keeps `<config folder>/data` in the
+parameters: neither the SCM service nor the Startup launcher reads a working
+directory. The menu's own state decides (`menuState.isWindows`), never
+`runtime.GOOS`, so a test on Linux runs both sides.
+
+*The seams.* `menuStateNow` is `detectState`: a test hands `menuLoop` a state
+of its own, where the real lookup could find a service of the host. The
+install goes through `initHost`, which the suite's TestMain replaces with one
+that refuses, so no test reaches the host's service manager.
+`Updater.SetSwapPendingForTest` stands in for an install's swap, which no test
+outside internal/updater can make.
+
+*Not taken.* Ending the menu on exit 75: a restart asked for by the Settings
+page installs nothing, and a stop after an install is 0. A marker, a flag or
+an exit code of its own: this process alone needs the answer, and has it.
+Running the new version in the menu's place: a change of its own.
+
+Pinned by the tests the line names. Twelve controls, each predicted by name
+before it ran, turned their cases red and nothing else: an answer that is
+always no; the menu ended on 75 alone, and on every 75; no question at the
+next start; the answer copied as the updater is handed over; the log's folder
+made first; the guessed folder in the unit; the refusal ignored; the data dir
+asked for on Windows too, and before the root question; and a rollback that
+leaves the swap pending, or clears it before its put-back. The record is
+`ops/engineering-log/2026-12/2026-12-27-b1869--fix-b1869-menu-update.md`.
+
 ## B650 — the doctor's bound on a library root (2026-11-13)
 
 - **`bridge doctor` and the console's doctor wait on no library root without a bound: every step of a run that touches a root or anything below it is a work of the runner's `doctor.RootProbes`, on a goroutine of its own, waited for five seconds from when it began (each root's stat and listing; the watch-budget counts; the config's load, which validates the bytes it is keyed by (B1172) and resolves every root where `upscale.variantsDir` or `upscale.tempDir` is set, beside a probe of each root the file names, `config.LibraryRootsOf`; and B796's check of the roots' layout, `ProbeRun.Topology`, its own kind in the roots' class, keyed by the roots in effect, asked of two roots or more and of each run's own `ProbeRun` through `Deps.RootTopology`); a root that does not answer is a fail naming it as configured, a load that does not finish fails config-file, a count that does not finish is never a low one, a layout check with no answer warns why (`Wait.Unanswered`: the limit, a stop or the bound), and the run goes on to every other check; the console's runner keeps its works across its runs (`adminDoctorRunnerWith`), one for a key until its worker returns, at most sixteen on the roots and four loads, and the CLI's commands share one for their process (`cliRootProbes`); a confirmed layout conflict alone names paths, the configured roots and the one spelling its edit derives, to a reader with a shell (install-layout names configured paths alone), and none to a managed deployment's, whose fail names its operator** (2026-11-13, backlog B650; B796, 2026-12-04). **Don't touch a root on a run's goroutine, keep the works anywhere but the runner, begin a second work for a key while one is out, say a root is stuck where the run's caller stopped the run, or name a path below a root but a confirmed layout conflict's to a reader with a shell, never a child a probe found or a filesystem error's words.** → History-rules-cli-serve.md
