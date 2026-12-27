@@ -165,8 +165,10 @@ func parseVariantDeleteRequest(q map[string][]string) (req AdminVariantDeleteReq
 	hasPrefix := has("prefix")
 	hasPath := has("path")
 	identity, hasIdentity := identityParams(q)
-	prefix := strings.TrimSpace(get("prefix"))
-	pathParam := strings.TrimSpace(get("path"))
+	// Neither path is trimmed, as in the api package's parser: a blank is
+	// part of the name it stands in (B1841).
+	prefix := get("prefix")
+	pathParam := get("path")
 	confirm := strings.EqualFold(get("confirm"), "true")
 	// Kind narrows the delete to one variant kind. Empty preserves
 	// pre-feature behaviour (deletes BOTH kinds matching the path
