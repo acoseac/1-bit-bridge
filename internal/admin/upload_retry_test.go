@@ -55,15 +55,15 @@ func TestARefusalTheReviewHidOffersARetryOfTheSameSession(t *testing.T) {
 		t.Fatal("app.js has no showUploadFailure")
 	}
 	failure = stripJSComments(failure)
-	for _, want := range []string{
-		"showUploadError(",
-		`e?.code === "root_not_mounted"`,
-		"state?.session",
-		`getElementById("upload-retry").hidden = false;`,
-	} {
+	for _, want := range []string{"showUploadError(", "const session = state?.session;"} {
 		if !strings.Contains(failure, want) {
 			t.Errorf("showUploadFailure has no %s", want)
 		}
+	}
+	// Whatever the reason, and only where there is a session to carry on
+	// (B1848); until then for root_not_mounted alone.
+	if kept := strings.Index(failure, "if (session) {"); kept < 0 || !strings.Contains(jsBlockAt(failure, kept), `getElementById("upload-retry").hidden = false;`) {
+		t.Errorf("showUploadFailure does not offer Try again for every failure of an upload whose session was made:\n%s", failure)
 	}
 
 	retryFn, ok := extractJSFunctionIfPresent(js, "retryUpload")
@@ -73,7 +73,7 @@ func TestARefusalTheReviewHidOffersARetryOfTheSameSession(t *testing.T) {
 	retryFn = stripJSComments(retryFn)
 	for _, want := range []string{
 		"uploadState?.session?.id",
-		"API.get(`/api/upload/sessions/${encodeURIComponent(sid)}`)",
+		"await readUploadSession(run, sid);",
 		"await transferAll(run, session);",
 		"API.post(`/api/upload/sessions/${encodeURIComponent(sid)}/commit`)",
 		"showUploadRunEnd(run, e);",
@@ -81,6 +81,9 @@ func TestARefusalTheReviewHidOffersARetryOfTheSameSession(t *testing.T) {
 		if !strings.Contains(retryFn, want) {
 			t.Errorf("retryUpload has no %s", want)
 		}
+	}
+	if read, ok := extractJSFunctionIfPresent(js, "readUploadSession"); !ok || !strings.Contains(stripJSComments(read), "API.get(`/api/upload/sessions/${encodeURIComponent(sid)}`)") {
+		t.Error("readUploadSession does not read the session from the server, whose offsets are what the retry sends from")
 	}
 	if strings.Contains(retryFn, "createUploadSession(") {
 		t.Error("retryUpload creates a session: the retry carries on the one the refusal stopped")

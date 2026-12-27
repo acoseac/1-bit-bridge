@@ -198,8 +198,9 @@ func TestAnUploadRunOwnsThePageFromItsFirstAwait(t *testing.T) {
 	}
 
 	// What a run's transfer, its chunks, its identity reads, its session's
-	// create and its report work on is the run's, never the page's upload.
-	for _, name := range []string{"transferAll", "putUploadChunkVerified", "putUploadChunk", "chunkDigestHeaders", "attachUploadIdentity", "createUploadSession", "reportCommit"} {
+	// create and read, its failure and its report work on is the run's, never
+	// the page's upload.
+	for _, name := range []string{"transferAll", "putUploadChunkVerified", "putUploadChunk", "chunkDigestHeaders", "attachUploadIdentity", "createUploadSession", "reportCommit", "readUploadSession", "uploadFailureOf"} {
 		if strings.Contains(uploadJSFunction(t, src, name), "uploadState") {
 			t.Errorf("%s reads or writes uploadState, which may be another upload's by the time it runs: it works on what its run took", name)
 		}
@@ -346,20 +347,24 @@ func TestTheUploadPageRefusesAnotherUploadWhileARunOwnsIt(t *testing.T) {
 	if stop := strings.Index(retry, `document.getElementById("upload-progress").hidden = false;`); stop < 0 || stop > strings.Index(retry, "await ") {
 		t.Error("Stop is not offered until Try again has read its session: a stop during that read cannot be pressed")
 	}
-	// A stop says its session's progress is kept and that starting again
-	// resumes it, which holds only once the session is on the page's list: one
-	// made since the page's last read is in none. It goes there at once, before
-	// the list is read back (round 2: a pick made before that read answered
-	// started over in a second session), as the page's own change of the list
-	// (round 3: changeResumable, so that no read asked before the stop takes
-	// it off again), and at the list's end, so the one the banner shows, the
-	// one Discard it takes, stays the first.
-	stopped := uploadJSFunction(t, src, "showUploadStopped")
-	if !strings.Contains(stopped, "start again to resume") || !strings.Contains(stopped, "refreshResumable();") {
-		t.Error("a stopped upload's session is not read back into the page's list, so choosing the same files again starts over, against what the stop says")
+	// A stop says its session's progress is kept and that the same files carry
+	// it on, and a failure says so too (B1848), which holds only once the
+	// session is on the page's list: one made since the page's last read is in
+	// none. Both put it there through one function, at once, before the list is
+	// read back (round 2: a pick made before that read answered started over in
+	// a second session), as the page's own change of the list (round 3:
+	// changeResumable, so that no read asked before takes it off again), and at
+	// the list's end, so the one the banner shows, the one Discard it takes,
+	// stays the first.
+	if stopped := uploadJSFunction(t, src, "showUploadStopped"); !strings.Contains(stopped, "choose the same files again to carry on") || !strings.Contains(stopped, "keepUploadSession(run.session);") {
+		t.Error("a stopped upload's session is not put on the page's list, so choosing the same files again starts over, against what the stop says")
 	}
-	if put, read := strings.Index(stopped, "changeResumable("), strings.Index(stopped, "refreshResumable();"); put < 0 || read < put || !strings.Contains(stopped, "[...resumableSessions, s]") || strings.Contains(stopped, "await ") {
-		t.Errorf("a stopped upload's session is on the page's list only once the list is read back, so the same files chosen again before then start over:\n%s", stopped)
+	if failure := uploadJSFunction(t, src, "showUploadFailure"); !strings.Contains(failure, "or the same files, to carry on") || !strings.Contains(failure, "keepUploadSession(session, ") {
+		t.Error("a failed upload's session is not put on the page's list, so choosing the same files again starts over, against what the failure says")
+	}
+	keep := uploadJSFunction(t, src, "keepUploadSession")
+	if put, read := strings.Index(keep, "changeResumable("), strings.Index(keep, "refreshResumable();"); put < 0 || read < put || !strings.Contains(keep, "[...resumableSessions, session]") || strings.Contains(keep, "await ") {
+		t.Errorf("a stopped or failed upload's session is on the page's list only once the list is read back, so the same files chosen again before then start over:\n%s", keep)
 	}
 	if !strings.Contains(uploadJSFunction(t, src, "showUploadRunEnd"), "showUploadStopped(run);") {
 		t.Error("showUploadRunEnd does not hand the stopped run, whose session goes on the list, to showUploadStopped")
@@ -387,10 +392,11 @@ func TestTheUploadPageRefusesAnotherUploadWhileARunOwnsIt(t *testing.T) {
 // TestTheListOfInterruptedUploadsTakesNoReadOlderThanThePagesOwnChange: the
 // page changes its list of interrupted uploads itself, at once, where it knows
 // the server's answer has changed before a read could say so (B797's round 3):
-// Stop puts its session on it, and a commit (whatever its files' outcomes) or
-// Discard it, once answered, takes its session off, a commit whether or not
-// its run still owns the page, as does the delete of a session the pre-flight
-// found already in the library. Each change advances the list's generation
+// a stop or a failure puts its session on it, and a commit (whatever its
+// files' outcomes) or Discard it, once answered, takes its session off, a
+// commit whether or not its run still owns the page, as do the delete of a
+// session the pre-flight found already in the library and a session's own read
+// that says it is gone (B1848). Each change advances the list's generation
 // and draws the banner again from the list's first session, the one Discard
 // it takes. A read asked under an older generation, or older than a read taken
 // already, or one that fails, changes nothing; one asked under the current
@@ -450,9 +456,9 @@ func TestTheListOfInterruptedUploadsTakesNoReadOlderThanThePagesOwnChange(t *tes
 		t.Error("the banner is not drawn from the list's first session, the one Discard it takes")
 	}
 
-	stopped := uploadJSFunction(t, src, "showUploadStopped")
-	if !strings.Contains(stopped, "resumableSessions.map((x) => (x.id === s.id ? s : x))") {
-		t.Errorf("a stopped session already on the list keeps the offsets the list last read, not what its chunks answered:\n%s", stopped)
+	keep := uploadJSFunction(t, src, "keepUploadSession")
+	if !strings.Contains(keep, "resumableSessions.map((x) => (x.id === session.id ? session : x))") {
+		t.Errorf("a stopped or failed session already on the list keeps the offsets the list last read, not what its chunks answered:\n%s", keep)
 	}
 	transfer := uploadJSFunction(t, src, "transferAll")
 	if at := strings.Index(transfer, "offset = res.offset;"); at < 0 {
@@ -527,15 +533,18 @@ type ownershipReq struct {
 
 // ownershipRule acts on the nth request of a kind, counted from 1: it holds
 // it until the script lets it go, takes the root's volume away before it is
-// served, or answers it with Answer and AnswerBody, never serving it; in that
-// order, where a rule names more than one. HoldAnswer, a rule of its own,
-// serves the request as it arrives and holds the answer until the script lets
-// it go: the server's word at that moment, delivered late.
+// served, drops its connection, unserved (Drop) or once it was served, its
+// answer lost (Lost), or answers it with Answer and AnswerBody, never serving
+// it; in that order, where a rule names more than one. HoldAnswer, a rule of
+// its own, serves the request as it arrives and holds the answer until the
+// script lets it go: the server's word at that moment, delivered late.
 type ownershipRule struct {
 	Kind       string
 	Nth        int
 	Hold       string
 	Away       bool
+	Drop       bool
+	Lost       bool
 	Answer     int
 	AnswerBody string
 	HoldAnswer string
@@ -552,7 +561,7 @@ func (h *ownershipHold) let() { h.releaseOnce.Do(func() { close(h.release) }) }
 // records every request the upload page makes, in order, acts on the ones the
 // case's rules name, and takes the script's own requests under /__test/: put
 // the volume back, wait until a held request is reached, let it go, delete a
-// session as another tab would.
+// session as another tab would, wait until the index holds a path.
 type ownershipRig struct {
 	t    *testing.T
 	srv  *Server
@@ -708,6 +717,19 @@ func (rig *ownershipRig) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return
+	case "/__test/indexed":
+		// The scans a commit started, waited for; then the index asked.
+		path := r.URL.Query().Get("path")
+		if !srvBgScansJoin(rig.srv, bgScansWaitBound) {
+			http.Error(w, "the background scans did not settle", http.StatusInternalServerError)
+			return
+		}
+		if track, err := rig.srv.deps.Manifest.GetTrack(r.Context(), path); err != nil || track == nil {
+			http.Error(w, "the index holds no track at "+path, http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
 
 	kind, sid, fid := ownershipKind(r.Method, r.URL.Path)
@@ -773,6 +795,17 @@ func (rig *ownershipRig) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if rule.Away {
 		rig.note(rig.vol.away())
+	}
+	if rule.Lost {
+		rec := httptest.NewRecorder()
+		rig.h.ServeHTTP(rec, r)
+		rig.mu.Lock()
+		rig.reqs[idx].Status, rig.reqs[idx].Answer, rig.reqs[idx].Served = rec.Code, rec.Body.Bytes(), true
+		rig.mu.Unlock()
+	}
+	if rule.Drop || rule.Lost {
+		// The connection closed with no answer: the page's request fails.
+		panic(http.ErrAbortHandler)
 	}
 	rw := &ownershipWriter{ResponseWriter: w}
 	served := rule.Answer == 0
@@ -963,6 +996,7 @@ type ownershipShown struct {
 	BannerShown     bool     `json:"bannerShown"`
 	BannerText      string   `json:"bannerText"`
 	Listed          []string `json:"listed"`
+	ListReads       int      `json:"listReads"` // reads of the list asked by then
 	Preview         []string `json:"preview"`
 }
 
@@ -1322,6 +1356,7 @@ const shown = () => {
     bannerShown: shows(el("upload-resume")),
     bannerText: text("upload-resume-text"),
     listed: resumableSessions.map((s) => s.id),
+    listReads: listReadsMade(),
     preview: shows(el("upload-review")) ? el("upload-preview").children.map((c) => c.textContent) : [],
   };
 };

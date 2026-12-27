@@ -1,11 +1,15 @@
 package admin
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -106,14 +110,15 @@ const interruptedThen = async (first, then, before = () => {}) => {
   await settle(run, "the upload on the fresh page");
   out.shown.final = shown();
 };
-// refusedThenAgain uploads a known track beside a new one, whose second create
-// the case's rule refuses, runs between, and presses Upload again.
-const refusedThenAgain = async (between = () => {}) => {
+// refusedThenAgain uploads files, a known track beside a new one, which the
+// case's rule refuses with the review still up, runs between, and presses
+// Upload again.
+const refusedThenAgain = async (between = () => {}, files = [knownFile(), oldFile()]) => {
   newPage();
   await ready();
-  await uploadOf([knownFile(), oldFile()]);
+  await uploadOf(files);
   out.shown.refused = shown();
-  between();
+  await between();
   const again = click("upload-start");
   out.took.again = again !== null;
   await settle(again, "Upload pressed again");
@@ -124,6 +129,55 @@ const uploadOnce = async (files) => {
   await ready();
   await uploadOf(files);
   out.shown.final = shown();
+};
+// failedThen uploads OLD, which the case's rule fails, reads the page at once,
+// and, where read, once the failure's own read of the list has answered; then
+// runs then.
+const failedThen = (read, then) => async () => {
+  newPage();
+  await ready();
+  const answered = answerParsed("GET /api/upload/sessions", 2);
+  await uploadOf([oldFile()]);
+  out.shown.failed = shown();
+  if (read && listReadsMade() === 2) {
+    await settle(answered, "the failure's read of the list");
+    out.shown.read = shown();
+  }
+  await then();
+};
+const tryAgain = async () => {
+  const retry = click("upload-retry-button");
+  out.took.retry = retry !== null;
+  await settle(retry, "Try again");
+  out.shown.final = shown();
+};
+const sameFilesAgain = async () => {
+  await uploadOf([oldFile()]);
+  out.shown.final = shown();
+};
+// goneElsewhere deletes the session of the page's upload as another tab would.
+const goneElsewhere = () => rigCall("/__test/abandon?sid=" + encodeURIComponent(uploadState.session.id), "POST");
+// lostPage starts a request the case's rule holds, has leave take the page from
+// the run that made it, and lets the request go.
+const lostPage = async (start, leave) => {
+  const run = start();
+  if (run === null) throw new Error("the page offered no control to press");
+  await reached("held");
+  await leave();
+  out.shown.before = shown();
+  await release("held");
+  await settle(run, "the run that lost the page");
+  out.shown.final = shown();
+};
+const navigated = async () => {
+  navigate();
+  await ready();
+};
+const uploadThatLosesThePage = (leave) => async () => {
+  newPage();
+  await ready();
+  await settle(pick([oldFile()]), "the pick");
+  await lostPage(() => click("upload-start"), leave);
 };
 Object.assign(steps, {
   "same-folder-again": () => sameChoiceAgain("upload-folder", () => [oldFile()]),
@@ -156,6 +210,53 @@ Object.assign(steps, {
   "second-create-refused-overwrite": () => refusedThenAgain(tickOverwrite),
   "known-and-cover": () => uploadOnce([knownFile(), coverFile()]),
   "known-alone": () => uploadOnce([knownFile()]),
+  "failed-try-again": failedThen(false, tryAgain),
+  "failed-same-files": failedThen(false, sameFilesAgain),
+  "failed-read-try-again": failedThen(true, tryAgain),
+  "failed-read-same-files": failedThen(true, sameFilesAgain),
+  "gone-try-again": failedThen(true, async () => {
+    await goneElsewhere();
+    await tryAgain();
+  }),
+  "gone-same-files": failedThen(true, async () => {
+    await goneElsewhere();
+    await sameFilesAgain();
+  }),
+  "gone-while-sending": async () => {
+    newPage();
+    await ready();
+    await settle(pick([oldFile()]), "the pick");
+    const run = click("upload-start");
+    await reached("put");
+    await goneElsewhere();
+    await release("put");
+    await settle(run, "the upload");
+    out.shown.final = shown();
+  },
+  "lost-indexed": failedThen(true, async () => {
+    await rigCall("/__test/indexed?path=" + encodeURIComponent(input.path), "POST");
+    await sameFilesAgain();
+  }),
+  "failure-after-navigation": uploadThatLosesThePage(navigated),
+  "failure-after-cancel": uploadThatLosesThePage(() => settle(click("upload-cancel"), "Cancel")),
+  "gone-after-navigation": failedThen(true, async () => {
+    await goneElsewhere();
+    await lostPage(() => click("upload-retry-button"), navigated);
+  }),
+  // The volume goes; the page's first read of its list, answered before the
+  // session was made, is delivered then; and the volume comes back.
+  "away-same-files": async () => {
+    const first = answerParsed("GET /api/upload/sessions", 1);
+    newPage();
+    await reached("load-list");
+    await uploadOf([oldFile()]);
+    await release("load-list");
+    await settle(first, "the page's first read of its list");
+    out.shown.failed = shown();
+    await back();
+    await sameFilesAgain();
+  },
+  "away-upload-again": () => refusedThenAgain(back, [oldFile()]),
 });
 `
 
@@ -416,8 +517,12 @@ func TestARefusedSecondCreateKeepsTheWholeChoice(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newOwnershipRig(t, carryOnFailure("create", 2))
 			got := runOwnershipCase(t, rig, script, node, tc.script)
-			if refused := got.Shown["refused"]; !refused.ReviewShown || !strings.Contains(refused.Error, "a failure the test made") || !got.Took["again"] {
-				t.Fatalf("the refused create shows %+v, want the refusal and Upload", refused)
+			refused := got.Shown["refused"]
+			if !refused.ReviewShown || refused.RetryShown || refused.Error != "a failure the test made" || !got.Took["again"] {
+				t.Fatalf("the refused create shows %+v, want the refusal alone and Upload: no session was made to keep", refused)
+			}
+			if refused.ListReads != 2 {
+				t.Errorf("the page has read its list %d times once the create was refused, want it read back after the failure", refused.ListReads)
 			}
 			creates := rig.of("create", "")
 			if len(creates) < 3 {
@@ -464,4 +569,278 @@ func TestAChoiceWithNothingNewMakesNoSecondSession(t *testing.T) {
 			}
 		})
 	}
+}
+
+// carryOnGone is what the page says of an upload the bridge no longer holds.
+const carryOnGone = "That upload is no longer on the bridge: it finished, was discarded or expired. " +
+	"Choose the files again to send what is missing."
+
+// carryOnNotFound answers a request with the words the bridge has for a session
+// it does not hold, and for two refusals under which the session stands (a
+// commit into the data directory, a chunk for a file the session does not have).
+func carryOnNotFound(rule ownershipRule) ownershipRule {
+	rule.Answer, rule.AnswerBody = http.StatusNotFound, `{"error":"not_found","message":"a refusal the test made"}`
+	return rule
+}
+
+// requireFailed fails the test unless s shows an upload that failed for why and
+// can be carried on: the reason first, Try again beside it, the session sid on
+// the page's list for the same files to take, and the pickers live.
+func requireFailed(t *testing.T, at string, s ownershipShown, why, sid string) {
+	t.Helper()
+	want := why + ". What was sent so far is kept: choose Try again, or the same files, to carry on."
+	if s.Error != want || !s.RetryShown || s.ReviewShown || s.ProgressShown {
+		t.Errorf("%s: the page shows %+v, want %q and Try again", at, s, want)
+	}
+	requireOnList(t, at, s, sid)
+	requireFree(t, at, s)
+}
+
+// TestAFailedUploadIsCarriedOnFromThePage: an upload fails part way, for
+// whatever reason, and the page keeps its session at once, before its list is
+// read back and where that read fails too. Try again and the same files chosen
+// again both carry that session on from the offset the bridge holds. A commit
+// answered not_found is no proof that the session is gone: the page reads it,
+// and keeps it unless that read says so.
+func TestAFailedUploadIsCarriedOnFromThePage(t *testing.T) {
+	script, node := ownershipScript(t)
+	refusedCommit := carryOnNotFound(ownershipRule{Kind: "commit", Nth: 1})
+	for _, failure := range []struct {
+		name  string
+		rules []ownershipRule
+		why   string
+		kept  string // of the file's bytes, as the banner says
+		puts  []ownershipPut
+		reads int // of the session, by the page
+	}{
+		{"a chunk the bridge fails", []ownershipRule{carryOnFailure("put", 2)}, "a failure the test made", "8 B",
+			[]ownershipPut{{0, 200}, {8, 500}, {8, 200}, {16, 200}, {24, 200}}, 1},
+		// What node's fetch says of a connection that closed with no answer.
+		{"a chunk whose connection drops", []ownershipRule{{Kind: "put", Nth: 2, Drop: true}}, "fetch failed", "8 B",
+			[]ownershipPut{{0, 200}, {8, 0}, {8, 200}, {16, 200}, {24, 200}}, 1},
+		{"a commit answered not_found, its session standing", []ownershipRule{refusedCommit}, "a refusal the test made", "32 B",
+			carryOnEveryChunk, 2},
+		{"that, and the read of the session fails", []ownershipRule{refusedCommit, carryOnFailure("read", 1)}, "a refusal the test made", "32 B",
+			carryOnEveryChunk, 2},
+	} {
+		for _, list := range []struct {
+			name, steps string
+			rule        ownershipRule
+		}{
+			{"the list's read held", "failed-", ownershipRule{Kind: "list", Nth: 2, Hold: "failed-list"}},
+			{"the list's read failed", "failed-read-", ownershipFailedList(2)},
+		} {
+			for _, then := range []struct{ name, steps string }{{"Try again", "try-again"}, {"the same files", "same-files"}} {
+				t.Run(failure.name+"/"+list.name+"/"+then.name, func(t *testing.T) {
+					rig := newOwnershipRig(t, append([]ownershipRule{list.rule}, failure.rules...)...)
+					got := runOwnershipCase(t, rig, script, node, list.steps+then.steps)
+					made := rig.sessionsMade()
+					failed := got.Shown["failed"]
+					requireFailed(t, "once it failed", failed, failure.why, made[0])
+					if want := failure.kept + " of 32 B already transferred"; !strings.Contains(failed.BannerText, want) {
+						t.Errorf("once it failed the banner says %q, want %q", failed.BannerText, want)
+					}
+					if read, ok := got.Shown["read"]; ok != (list.steps == "failed-read-") {
+						t.Errorf("the page read its list back: %v", ok)
+					} else if ok {
+						requireFailed(t, "once the list's read failed", read, failure.why, made[0])
+					}
+					if len(made) != 1 {
+						t.Fatalf("the page made the sessions %q, want the failed upload's alone, carried on", made)
+					}
+					requireAdded(t, "in the end", got.Shown["final"], "1 added")
+					rig.requirePuts(t, made[0], ownershipOld, failure.puts)
+					if reads := len(rig.of("read", made[0])); reads != failure.reads {
+						t.Errorf("the page read its session %d times, want %d", reads, failure.reads)
+					}
+					rig.requireFile(t, ownershipPath, ownershipOld)
+				})
+			}
+		}
+	}
+}
+
+// TestAnUploadTheBridgeNoLongerHoldsIsSaidGone: another tab discards the
+// session of an upload that failed, or of one that is sending what an
+// interrupted one lacked. The page reads it once more, says that it is gone,
+// and that alone: no Try again, nothing on its list, and no line that still
+// says it is being continued. The same files chosen again are a new upload.
+func TestAnUploadTheBridgeNoLongerHoldsIsSaidGone(t *testing.T) {
+	script, node := ownershipScript(t)
+	for _, tc := range []struct {
+		name, script string
+		rule         ownershipRule
+		resumed      bool
+		puts         []ownershipPut // what the session was sent
+		again        string         // what the same files chosen again report
+	}{
+		{"before Try again", "gone-try-again", carryOnFailure("put", 2), false, []ownershipPut{{0, 200}, {8, 500}}, ""},
+		{"while it sends", "gone-while-sending", ownershipRule{Kind: "put", Nth: 1, Hold: "put"}, true, []ownershipPut{{8, 404}}, ""},
+		{"before the same files", "gone-same-files", carryOnFailure("put", 2), false, []ownershipPut{{0, 200}, {8, 500}}, "1 added"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newOwnershipRig(t, tc.rule)
+			var held []string // the sessions the page had, in order
+			if tc.resumed {
+				held = append(held, rig.interruptedSession(t))
+			}
+			got := runOwnershipCase(t, rig, script, node, tc.script)
+			held = append(held, rig.sessionsMade()...)
+			rig.requirePuts(t, held[0], ownershipOld, tc.puts)
+			var gone int
+			for _, read := range rig.of("read", held[0]) {
+				if read.Status == http.StatusNotFound {
+					gone++
+				}
+			}
+			if gone != 1 {
+				t.Errorf("the page found the session gone %d times, want once", gone)
+			}
+			final := got.Shown["final"]
+			if tc.again != "" {
+				if len(held) != 2 {
+					t.Fatalf("the page had the sessions %q, want a new one for the same files", held)
+				}
+				requireAdded(t, "in the end", final, tc.again)
+				rig.requirePuts(t, held[1], ownershipOld, carryOnEveryChunk)
+				rig.requireFile(t, ownershipPath, ownershipOld)
+				return
+			}
+			if final.Error != carryOnGone || final.Result != "" || final.RetryShown || final.ReviewShown || final.ProgressShown {
+				t.Errorf("the page shows %+v, want %q alone", final, carryOnGone)
+			}
+			requireOnList(t, "in the end", final)
+			requireFree(t, "in the end", final)
+			rig.requireFile(t, ownershipPath, "")
+		})
+	}
+}
+
+// TestACommitWhoseAnswerWasLostAddsNothingTwice: a commit lands and its answer
+// is lost, so the page keeps a session the bridge no longer holds, and the same
+// files are chosen again. Once the bridge has indexed them, they are found in
+// the library and nothing is sent. Before that the upload runs as a new one,
+// and the library still holds the file once, as it was.
+func TestACommitWhoseAnswerWasLostAddsNothingTwice(t *testing.T) {
+	script, node := ownershipScript(t)
+	for _, tc := range []struct {
+		name, script string
+		list         ownershipRule
+		indexed      bool
+		result       string
+		puts         []ownershipPut // what the second session was sent
+	}{
+		{"once the bridge has indexed the files", "lost-indexed", ownershipFailedList(2), true,
+			"Nothing to upload — every file is already in the library.", nil},
+		{"before its scan", "failed-same-files", ownershipRule{Kind: "list", Nth: 2, Hold: "failed-list"}, false,
+			"1 skipped (already present)", carryOnEveryChunk},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newOwnershipRig(t, ownershipRule{Kind: "commit", Nth: 1, Lost: true}, tc.list)
+			if !tc.indexed {
+				// A commit's scan ends before it reads anything.
+				ended, end := context.WithCancel(context.Background())
+				end()
+				rig.mu.Lock() // which each request takes before the console has it
+				rig.srv.deps.ScanCtx = ended
+				rig.mu.Unlock()
+			}
+			got := runOwnershipCase(t, rig, script, node, tc.script)
+			made, final := rig.sessionsMade(), got.Shown["final"]
+			requireFailed(t, "once the commit's answer was lost", got.Shown["failed"], "fetch failed", made[0])
+			if len(made) != 2 {
+				t.Fatalf("the page made the sessions %q, want a new one for the same files, the first being gone", made)
+			}
+			rig.requirePuts(t, made[0], ownershipOld, carryOnEveryChunk)
+			rig.requirePuts(t, made[1], ownershipOld, tc.puts)
+			if !strings.Contains(final.Result, tc.result) || final.Error != "" || final.RetryShown {
+				t.Errorf("in the end the page shows %+v, want %q", final, tc.result)
+			}
+			rig.requireFile(t, ownershipPath, ownershipOld)
+			folder := filepath.Dir(filepath.Join(rig.root, filepath.FromSlash(ownershipPath)))
+			if files, err := os.ReadDir(folder); err != nil || len(files) != 1 {
+				t.Errorf("the library's folder holds %v (%v), want the one file", files, err)
+			}
+		})
+	}
+}
+
+// TestAFailureOfAnUploadThatLostThePageChangesNothing: a navigation, or Cancel,
+// takes the page from an upload while a request of it is out, and that request
+// then fails. The page shown since says nothing of it and lists nothing of it,
+// and the run asks nothing more. The one thing a run that lost the page still
+// does is take off the list a session the bridge itself says it does not hold,
+// as a commit does.
+func TestAFailureOfAnUploadThatLostThePageChangesNothing(t *testing.T) {
+	script, node := ownershipScript(t)
+	for _, tc := range []struct {
+		name, script string
+		rules        []ownershipRule
+		reads        int
+		listed       bool // a session is on the list until the request fails
+	}{
+		// The new page's own read of the list fails: it would list the session.
+		{"a chunk, after a navigation", "failure-after-navigation",
+			[]ownershipRule{carryOnNotFound(ownershipRule{Kind: "put", Nth: 2, Hold: "held"}), ownershipFailedList(2)}, 0, false},
+		{"its create, after Cancel", "failure-after-cancel",
+			[]ownershipRule{carryOnNotFound(ownershipRule{Kind: "create", Nth: 1, Hold: "held"})}, 0, false},
+		{"Try again's read of a session that is gone, after a navigation", "gone-after-navigation",
+			[]ownershipRule{carryOnFailure("put", 2), {Kind: "read", Nth: 1, Hold: "held"}, ownershipFailedList(3)}, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newOwnershipRig(t, tc.rules...)
+			got := runOwnershipCase(t, rig, script, node, tc.script)
+			before, final := got.Shown["before"], got.Shown["final"]
+			if (len(before.Listed) > 0) != tc.listed {
+				t.Fatalf("before the request failed the page's list holds %q, want a session on it: %v", before.Listed, tc.listed)
+			}
+			if tc.listed {
+				before.Listed, before.BannerShown, before.BannerText = final.Listed, false, ""
+				requireOnList(t, "once the bridge said the session is gone", final)
+			}
+			if final.Error != "" || final.Result != "" || !reflect.DeepEqual(before, final) {
+				t.Errorf("the page showed\n%+v before the upload that lost it failed, and\n%+v after", before, final)
+			}
+			if reads := rig.of("read", ""); len(reads) != tc.reads {
+				t.Errorf("the page read a session %d times, want %d: a run that lost the page asks nothing more", len(reads), tc.reads)
+			}
+		})
+	}
+}
+
+// TestAVolumeThatWentKeepsItsUploadOnTheList: an upload is refused because its
+// library root's volume went. The bridge lists no session of a root that is
+// away, so the page does not read its list back, nor lets a read asked before
+// ask for one: the session would leave the list, and the same files, chosen
+// once the volume is back, would start over against the page's own words.
+func TestAVolumeThatWentKeepsItsUploadOnTheList(t *testing.T) {
+	script, node := ownershipScript(t)
+	t.Run("as it sends a new upload", func(t *testing.T) {
+		rig := newOwnershipRig(t, ownershipRule{Kind: "list", Nth: 1, HoldAnswer: "load-list"}, ownershipSecondChunkAway)
+		got := runOwnershipCase(t, rig, script, node, "away-same-files")
+		made, failed := rig.sessionsMade(), got.Shown["failed"]
+		requireOnList(t, "once the volume went", failed, made[0])
+		if !strings.Contains(failed.Error, notMountedWords) || !failed.RetryShown || failed.ListReads != 1 {
+			t.Errorf("once the volume went the page shows %+v, want the refusal, Try again and its list not read back", failed)
+		}
+		if len(made) != 1 {
+			t.Fatalf("the page made the sessions %q, want the one, carried on once the volume was back", made)
+		}
+		rig.requirePuts(t, made[0], ownershipOld, []ownershipPut{{0, 200}, {8, 409}, {8, 200}, {16, 200}, {24, 200}})
+		requireAdded(t, "in the end", got.Shown["final"], "1 added")
+	})
+	t.Run("as it reads the session it would carry on", func(t *testing.T) {
+		rig := newOwnershipRig(t, ownershipRule{Kind: "read", Nth: 1, Away: true})
+		sid := rig.interruptedSession(t)
+		got := runOwnershipCase(t, rig, script, node, "away-upload-again")
+		refused := got.Shown["refused"]
+		requireOnList(t, "once the volume went", refused, sid)
+		if !refused.ReviewShown || refused.RetryShown || refused.ListReads != 1 || !got.Took["again"] {
+			t.Errorf("once the volume went the page shows %+v, want the refusal, Upload and its list not read back", refused)
+		}
+		if made := rig.sessionsMade(); len(made) != 0 {
+			t.Errorf("the page made the sessions %q, want the one listed carried on once the volume was back", made)
+		}
+		requireAdded(t, "in the end", got.Shown["final"], "1 added")
+	})
 }
