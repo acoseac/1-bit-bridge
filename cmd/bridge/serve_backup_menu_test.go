@@ -118,11 +118,12 @@ func (r *menuServeRun) stopAndJoin(t *testing.T) (serveCode, actionCode int) {
 	return int(r.serveCode.Load()), int(r.actionCode.Load())
 }
 
-// startMenuServe runs one real serve lifecycle through actStartNow and
-// runServeForMenu, preserving every option actStartNow supplies while
-// injecting fresh loopback listeners and deriving a cancellable child of
-// actStartNow's own signal context. Each of with may add to those options
-// before serve takes them.
+// startMenuServe runs one real serve lifecycle through the start the menu
+// offers (actStartNow) and runServeForMenu, preserving every option
+// actStartNow supplies while injecting fresh loopback listeners and deriving a
+// cancellable child of actStartNow's own signal context. Each of with may add
+// to those options before serve takes them. runServeForMenu, and the updater
+// the start keeps, are put back once that serve has ended.
 func (fx *menuBackupFixture) startMenuServe(t *testing.T, extraYAML string, releaseAll func(), with ...func(*serveOpts)) *menuServeRun {
 	t.Helper()
 	lan, admin := holdLoopback(t), holdLoopback(t)
@@ -134,8 +135,14 @@ func (fx *menuBackupFixture) startMenuServe(t *testing.T, extraYAML string, rele
 	actionCode.Store(-999)
 
 	var seenCtxErr atomic.Value
-	orig := runServeForMenu
-	t.Cleanup(func() { runServeForMenu = orig })
+	orig, last := runServeForMenu, menuUpdater
+	t.Cleanup(func() { runServeForMenu, menuUpdater = orig, last })
+	state := menuState{
+		initialized: true,
+		cfgPath:     fx.cfgPath,
+		kind:        packaging.KindNone,
+	}
+	start := menuAction(t, state, '1')
 
 	b := launchServe(t, func(harnessCtx context.Context, stdout, stderr io.Writer) int {
 		runServeForMenu = func(menuCtx context.Context, opts serveOpts, out, errW io.Writer) int {
@@ -155,12 +162,7 @@ func (fx *menuBackupFixture) startMenuServe(t *testing.T, extraYAML string, rele
 			serveCode.Store(int64(code))
 			return code
 		}
-		state := menuState{
-			initialized: true,
-			cfgPath:     fx.cfgPath,
-			kind:        packaging.KindNone,
-		}
-		ac := actStartNow(context.Background(), bufio.NewReader(strings.NewReader("")), stdout, stderr, state)
+		ac := start(context.Background(), bufio.NewReader(strings.NewReader("")), stdout, stderr, state)
 		actionCode.Store(int64(ac))
 		return int(serveCode.Load())
 	}, func(_ context.CancelFunc, _ <-chan struct{}) {

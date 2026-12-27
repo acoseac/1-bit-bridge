@@ -435,6 +435,20 @@ func TestDetectStateUsesTheProbe(t *testing.T) {
 	}
 }
 
+// menuAction is what the launcher menu runs where the option it offers under
+// key in state s is picked.
+func menuAction(t *testing.T, s menuState, key rune) func(context.Context, *bufio.Reader, io.Writer, io.Writer, menuState) int {
+	t.Helper()
+	opts := optionsFor(s)
+	for _, o := range opts {
+		if o.key == key && o.action != nil {
+			return o.action
+		}
+	}
+	t.Fatalf("the menu offers nothing to run under %c; got %v", key, optionLabels(opts))
+	return nil
+}
+
 // optionLabels renders an option table for failure messages, so a broken
 // assertion says what the menu actually offered.
 func optionLabels(opts []menuOption) []string {

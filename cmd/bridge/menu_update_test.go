@@ -21,9 +21,11 @@ import (
 // which a start takes for an install that did not reach its version, and put
 // the old binary back. The menu ends now where the serve it started returns
 // with an update installed, and asks that serve's updater again before it
-// starts another. These tests mark the swap themselves
-// (updater.SetSwapPendingForTest): no install can be made here, and no test of
-// this package rolls back the program it runs as.
+// starts another. An update installed by `bridge update` in another terminal
+// is one that updater knows nothing of: the marker says it. These tests mark
+// the swap (updater.SetSwapPendingForTest) and write the marker themselves: no
+// install can be made here, and no test of this package rolls back the program
+// it runs as.
 
 // menuUpdateAdvice is what the menu says as it ends over an installed update.
 var menuUpdateAdvice = []string{
@@ -52,14 +54,13 @@ func requireMenuEndsOverAnUpdate(t *testing.T, got, want int, out string, return
 	}
 }
 
-// startMenuServeWithUpdater starts a real serve as the menu's start does
-// (startMenuServe), and returns it once its console answers, with the updater
-// it built and its console's address. The start's own hook, where it has one,
-// is handed the updater first, as it is without the test's. Backups are off,
-// so the serve leaves no hold of a snapshot behind to wait for.
-func startMenuServeWithUpdater(t *testing.T) (r *menuServeRun, upd *updater.Updater, console string) {
+// startMenuServeWithUpdater starts a real serve over fx as the menu's start
+// does (startMenuServe), and returns it once its console answers, with the
+// updater it built and its console's address. The start's own hook, where it
+// has one, is handed the updater first, as it is without the test's. Backups
+// are off, so the serve leaves no hold of a snapshot behind to wait for.
+func startMenuServeWithUpdater(t *testing.T, fx *menuBackupFixture) (r *menuServeRun, upd *updater.Updater, console string) {
 	t.Helper()
-	fx := newMenuBackupFixture(t)
 	var built atomic.Pointer[updater.Updater]
 	r = fx.startMenuServe(t, "backup:\n  intervalHours: 0\n", nil, func(opts *serveOpts) {
 		own := opts.updaterBuilt
@@ -75,8 +76,6 @@ func startMenuServeWithUpdater(t *testing.T) (r *menuServeRun, upd *updater.Upda
 	if upd = built.Load(); upd == nil {
 		t.Fatal("serve answers and has handed its updater to nobody")
 	}
-	// A later test's start asks the last updater, so none is left marked.
-	t.Cleanup(func() { upd.SetSwapPendingForTest(false) })
 	return r, upd, console
 }
 
@@ -102,10 +101,46 @@ var menuServeEnds = []struct {
 func TestAMenuStartEndsTheMenuOnceItsServeInstalledAnUpdate(t *testing.T) {
 	for _, tc := range menuServeEnds {
 		t.Run(tc.name, func(t *testing.T) {
-			r, upd, console := startMenuServeWithUpdater(t)
+			r, upd, console := startMenuServeWithUpdater(t, newMenuBackupFixture(t))
 			upd.SetSwapPendingForTest(true)
 			tc.ask(t, r, console)
 			waitForExit(t, r.servedBridge, tc.code)
+			requireMenuEndsOverAnUpdate(t, int(r.actionCode.Load()), tc.code, r.stdout.String(), 0)
+		})
+	}
+}
+
+// saveInstallElsewhere writes into dataDir the install marker `bridge update`
+// leaves there from another terminal: anotherVersion over this one, armed now,
+// while this process runs, its swap begun.
+func saveInstallElsewhere(t *testing.T, dataDir string) {
+	t.Helper()
+	st := anotherInstall()
+	st.SwapStarted = true
+	if err := updater.SaveState(dataDir, st); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAMenuStartEndsTheMenuOverAnUpdateInstalledElsewhere: `bridge update` in
+// another terminal, run while the menu's serve runs, asks its operator to
+// restart the bridge from the console. The start ends the menu then as it does
+// over an install of its serve's own, with serve's own code, a restart's as a
+// stop's: the marker in the config's data directory, moved here, says what the
+// serve's updater cannot. On main the start returned to the menu, whose next
+// start put the old version back.
+func TestAMenuStartEndsTheMenuOverAnUpdateInstalledElsewhere(t *testing.T) {
+	for _, tc := range menuServeEnds {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newMenuBackupFixture(t)
+			fx.dataDir = filepath.Join(fx.dir, "disk", "bridge")
+			r, upd, console := startMenuServeWithUpdater(t, fx)
+			saveInstallElsewhere(t, fx.dataDir)
+			tc.ask(t, r, console)
+			waitForExit(t, r.servedBridge, tc.code)
+			if upd.SwapPending() {
+				t.Fatal("the serve's own updater says it swapped the program, so the marker decided nothing here")
+			}
 			requireMenuEndsOverAnUpdate(t, int(r.actionCode.Load()), tc.code, r.stdout.String(), 0)
 		})
 	}
@@ -141,7 +176,7 @@ func TestAMenuStartReturnsToTheMenuWithNoUpdateInstalled(t *testing.T) {
 				name = "an update rolled back, " + tc.name
 			}
 			t.Run(name, func(t *testing.T) {
-				r, upd, console := startMenuServeWithUpdater(t)
+				r, upd, console := startMenuServeWithUpdater(t, newMenuBackupFixture(t))
 				if rolledBack {
 					upd.SetSwapPendingForTest(true)
 					upd.SetSwapPendingForTest(false)
@@ -160,8 +195,8 @@ func TestAMenuStartReturnsToTheMenuWithNoUpdateInstalled(t *testing.T) {
 func TestAMenuStartWhoseServeBuildsNoUpdaterReturnsToTheMenu(t *testing.T) {
 	k := newKeptInstall(t)
 	k.writeConfig(t, "", brokenTypo)
-	serve := runServeForMenu
-	t.Cleanup(func() { runServeForMenu = serve })
+	serve, last := runServeForMenu, menuUpdater
+	t.Cleanup(func() { runServeForMenu, menuUpdater = serve, last })
 	built, code := false, 0
 	runServeForMenu = func(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) int {
 		own := opts.updaterBuilt
@@ -184,6 +219,19 @@ func TestAMenuStartWhoseServeBuildsNoUpdaterReturnsToTheMenu(t *testing.T) {
 	requireMenuGoesOn(t, got, stdout.String())
 }
 
+// standInForMenuServe has serve run in the place of the menu's own for the
+// rest of the test, over a menu that has started none yet, which finds the
+// config cfg and no service: the real lookup could find one this host runs.
+func standInForMenuServe(t *testing.T, cfg string, serve func(context.Context, serveOpts, io.Writer, io.Writer) int) {
+	t.Helper()
+	orig, state, last := runServeForMenu, menuStateNow, menuUpdater
+	t.Cleanup(func() { runServeForMenu, menuStateNow, menuUpdater = orig, state, last })
+	runServeForMenu, menuUpdater = serve, nil
+	menuStateNow = func() menuState {
+		return menuState{initialized: true, cfgPath: cfg, kind: packaging.KindNone}
+	}
+}
+
 // TestTheMenuStartsNoSecondServeOverAnInstalledUpdate drives the menu itself,
 // asked to start the bridge twice: where the first serve installed an update,
 // the menu ends as that serve returns, and never waits for an Enter; where the
@@ -204,13 +252,8 @@ func TestTheMenuStartsNoSecondServeOverAnInstalledUpdate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			upd := updater.New(updater.Options{})
-			serve, state := runServeForMenu, menuStateNow
-			t.Cleanup(func() {
-				upd.SetSwapPendingForTest(false)
-				runServeForMenu, menuStateNow = serve, state
-			})
 			serves, paints := 0, 0
-			runServeForMenu = func(_ context.Context, opts serveOpts, _, _ io.Writer) int {
+			standInForMenuServe(t, filepath.Join(t.TempDir(), "bridge.yaml"), func(_ context.Context, opts serveOpts, _, _ io.Writer) int {
 				serves++
 				if opts.updaterBuilt != nil {
 					opts.updaterBuilt(upd)
@@ -220,13 +263,13 @@ func TestTheMenuStartsNoSecondServeOverAnInstalledUpdate(t *testing.T) {
 				}
 				upd.SetSwapPendingForTest(true)
 				return supervision.RestartExitCode
-			}
-			cfg := filepath.Join(t.TempDir(), "bridge.yaml")
+			})
+			state := menuStateNow
 			menuStateNow = func() menuState {
 				if paints++; paints == 2 && tc.late {
 					upd.SetSwapPendingForTest(true)
 				}
-				return menuState{initialized: true, cfgPath: cfg, kind: packaging.KindNone}
+				return state()
 			}
 
 			var stdout, stderr bytes.Buffer
@@ -239,5 +282,27 @@ func TestTheMenuStartsNoSecondServeOverAnInstalledUpdate(t *testing.T) {
 				t.Errorf("the menu asked for an Enter %d times, want %d", n, tc.returned)
 			}
 		})
+	}
+}
+
+// TestTheMenuServesNothingOverAnUpdateInstalledElsewhere drives the menu left
+// open while `bridge update` ran in another terminal, over a config whose data
+// directory is elsewhere: its first start serves nothing and ends it. The menu
+// has started no serve, so no updater tells it of a swap: the marker there
+// does, armed since this process started. On main each start served, whose
+// first act on that marker is to put the old version back.
+func TestTheMenuServesNothingOverAnUpdateInstalledElsewhere(t *testing.T) {
+	k := newKeptInstall(t)
+	dataDir := filepath.Join(k.base, "disk", "bridge")
+	k.writeConfig(t, "dataDir: "+dataDir+"\n", "")
+	saveInstallElsewhere(t, dataDir)
+	serves := 0
+	standInForMenuServe(t, k.cfg, func(context.Context, serveOpts, io.Writer, io.Writer) int { serves++; return 0 })
+
+	var stdout, stderr bytes.Buffer
+	code := menuLoop(context.Background(), bufio.NewReader(strings.NewReader("1\n\n1\n\nQ\n")), &stdout, &stderr)
+	requireMenuEndsOverAnUpdate(t, code, 0, stdout.String(), 0)
+	if serves != 0 {
+		t.Errorf("the menu served %d times over an installed update, want never", serves)
 	}
 }

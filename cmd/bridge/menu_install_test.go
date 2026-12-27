@@ -29,18 +29,11 @@ import (
 func menuInstall(t *testing.T, s menuState, stdin string) string {
 	t.Helper()
 	s.initialized, s.kind = true, packaging.KindNone
-	for _, o := range optionsFor(s) {
-		if o.key != '2' {
-			continue
-		}
-		var out, errOut strings.Builder
-		if code := o.action(context.Background(), bufio.NewReader(strings.NewReader(stdin)), &out, &errOut, s); code != -1 {
-			t.Errorf("the menu's install returned %d, want -1, which stays in the menu", code)
-		}
-		return stripANSI("--- stdout ---\n" + out.String() + "\n--- stderr ---\n" + errOut.String())
+	var out, errOut strings.Builder
+	if code := menuAction(t, s, '2')(context.Background(), bufio.NewReader(strings.NewReader(stdin)), &out, &errOut, s); code != -1 {
+		t.Errorf("the menu's install returned %d, want -1, which stays in the menu", code)
 	}
-	t.Fatal("the menu offers no service install over a config with no service")
-	return ""
+	return stripANSI("--- stdout ---\n" + out.String() + "\n--- stderr ---\n" + errOut.String())
 }
 
 // menuLogDirIsThere reports whether the folder of the service's log is there.
@@ -151,20 +144,39 @@ func TestTheMenuInstallsItsServiceOnTheDataDirServeUses(t *testing.T) {
 }
 
 // TestTheMenuInstallsNoServiceServeWouldRefuse: over a config serve does not
-// load, a data directory the record beside the config refuses and one serve
-// cannot make, the menu says why and that the service is not installed, and
-// installs and makes nothing: neither the data directory nor the folder of the
+// load, one it loads and refuses (two library roots with one folder name, a
+// variable of the menu's environment naming another TLS path than serve's), a
+// data directory the record beside the config refuses and one serve cannot
+// make, the menu says why and that the service is not installed, and installs
+// and makes nothing: neither the data directory nor the folder of the
 // service's log. On main each installed the service.
 func TestTheMenuInstallsNoServiceServeWouldRefuse(t *testing.T) {
 	for _, tc := range []struct {
 		name, extra string
-		// lay lays out what stands at dataDir, or beside the config, before
-		// the install.
+		// lay lays out what stands at dataDir or beside the config, and what
+		// the environment holds, before the install.
 		lay  func(t *testing.T, k keptInstall, dataDir string)
 		says string
 	}{
 		{name: "a config that does not load", extra: brokenTypo,
 			says: "bridge serve does not start on the config"},
+		{name: "two library roots with one folder name",
+			lay: func(t *testing.T, k keptInstall, dataDir string) {
+				other := filepath.Join(k.base, "Other", filepath.Base(k.lib))
+				mkdirs(t, other)
+				k.writeConfig(t, "  - "+other+"\ndataDir: "+dataDir+"\n", "")
+			},
+			says: `duplicate library-root basename "Music"`},
+		{name: "BRIDGE_TLS_CERT_PATH naming another path than serve's",
+			lay: func(t *testing.T, k keptInstall, _ string) {
+				t.Setenv("BRIDGE_TLS_CERT_PATH", filepath.Join(k.base, "other.crt"))
+			},
+			says: "BRIDGE_TLS_CERT_PATH differs from the TLS path serve would use."},
+		{name: "BRIDGE_TLS_KEY_PATH naming another path than serve's",
+			lay: func(t *testing.T, k keptInstall, _ string) {
+				t.Setenv("BRIDGE_TLS_KEY_PATH", filepath.Join(k.base, "other.key"))
+			},
+			says: "BRIDGE_TLS_KEY_PATH differs from the TLS path serve would use."},
 		{name: "a data directory its record refuses",
 			lay: func(t *testing.T, k keptInstall, dataDir string) {
 				writeRecordWithIdentity(t, k.cfg, dataDir, "0123456789abcdef0123456789abcdef")
