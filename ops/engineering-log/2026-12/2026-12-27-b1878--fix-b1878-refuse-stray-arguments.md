@@ -8,8 +8,8 @@ sound. The rule is in `.claude/rules/cli-serve.md`.
 
 - **Five take flags only**: `artwork`, `init`, `scan`, `tsnet logout` and `variants move`. With `word --dry-run` at
   their end, `artwork --gc` removed the cover it should have listed and `variants move` moved the file. With `word
-  --config OTHER`, `tsnet logout --force` wiped the tailnet state of the install found without `--config`, and `scan`
-  scanned that one.
+  --config OTHER`, `scan` scanned the install found without `--config`, and `tsnet logout` asked to wipe the tailnet
+  state of that one, and wiped it once confirmed.
 - **Four take one word**: `restore`, `token rotate`, `token expire` and `token revoke`. `restore --yes SNAPSHOT
   --config OTHER` restored over the install found without `--config`. `token revoke A B` revoked A alone and said so
   for A alone, so the device behind B kept its access.
@@ -25,12 +25,14 @@ sound. The rule is in `.claude/rules/cli-serve.md`.
   `--in`, and is now told where it goes.
 - **Nothing in the repository used a form that is now refused, and no text showed one**: the installer, the setup and
   deploy scripts, the service files, the launcher menu, the console's help, the processes the bridge starts of itself,
-  the workflows, the documents and the tests were read for it.
+  the workflows, the documents and the tests were read for it. One hint is the exception, and an old one: `bridge
+  doctor` prints the folder of `variants move --to` without quotes. For a folder with a space in its path that command
+  was refused before, as if its `--confirm` were missing, and is now told to quote the path.
 
 ### Left for a follow-up
 
 `pair`, `token list`, `tsnet auth`, `tsnet status`, `status`, `health` and `logs` still leave an argument unread, and
-so do `start`, `stop` and `restart`, which have no flags.
+so do `start`, `stop` and `restart`, which have no flags. The doctor's hint above still lacks its quotes.
 
 ### Tests and controls
 
