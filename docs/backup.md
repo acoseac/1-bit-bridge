@@ -232,6 +232,24 @@ come or under way, however long it waits its turn. Every other snapshot is
 kept or removed by `keep`, as before. The prune runs after every snapshot
 taken, whatever its verdict. With retention off, every snapshot stays.
 
+Each snapshot holds a full copy of the database. Where the disk that holds
+the backups is full as a snapshot is written, the run makes room once and
+tries once more. It removes no more than the prune after that snapshot would
+have: with a `keep` of 2 or more it leaves one snapshot fewer than `keep`,
+since the new one takes that place, with a `keep` of 1 it leaves one, and
+beside them it leaves what the paragraph above keeps even when older. Where
+a snapshot is dated later than now (the clock was set back), it leaves
+`keep` of them. With retention off it removes no snapshot, only a folder
+that a power cut left half-written more than an hour ago, which every prune
+removes. Where it could remove nothing, or the second try fails too, no new
+snapshot is written, and however often a run fails this way it goes no
+lower. `bridge backup` and the bridge's log say what was removed and whether
+the snapshot was then written. Free space on that disk, or keep fewer
+snapshots: a lower `keep`, or `--keep` for one run, frees room on a full
+disk too. A snapshot that fails for another reason removes nothing, and
+neither does a disk quota met while the database is copied, which SQLite
+reports as it reports a broken disk.
+
 Checks and prunes take a lock in the backups folder, and none runs where
 the storage grants no file lock: there the bridge checks and prunes nothing,
 takes no scheduled snapshot while the newest one waits for its check, and
