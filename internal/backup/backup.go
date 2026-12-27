@@ -306,7 +306,7 @@ func captureInto(ctx context.Context, src Sources, own **owner) (snapDir string,
 		}
 	}
 	backupsRoot := filepath.Join(src.DataDir, BackupsDirName)
-	if err := fsutil.MkdirAll(backupsRoot, 0o700); err != nil {
+	if err := mkdirBackups(backupsRoot, 0o700); err != nil {
 		return "", fmt.Errorf("create backups root: %w", err)
 	}
 	var dst string
@@ -490,6 +490,11 @@ func captureInto(ctx context.Context, src Sources, own **owner) (snapDir string,
 	}
 	return dst, nil
 }
+
+// mkdirBackups is fsutil.MkdirAll, a capture's making of the backups folder
+// where there is none yet, and a test's stand-in for a volume with no room for
+// it (SetMkdirBackupsForTest).
+var mkdirBackups = fsutil.MkdirAll
 
 // snapshotStep runs do, a step of a capture that makes its snapshot's own
 // folder, writes a file in it or removes it, under the name a test stands a

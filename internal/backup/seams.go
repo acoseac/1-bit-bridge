@@ -33,6 +33,15 @@ func SetCaptureFaultForTest(fn func(step string) error) (restore func()) {
 	return func() { captureFault = prev }
 }
 
+// SetMkdirBackupsForTest replaces the making of the backups folder a capture
+// begins with (fsutil.MkdirAll), given its path and mode, and returns the
+// restore.
+func SetMkdirBackupsForTest(fn func(path string, perm os.FileMode) error) (restore func()) {
+	prev := mkdirBackups
+	mkdirBackups = fn
+	return func() { mkdirBackups = prev }
+}
+
 // afterCheck, nil in production, runs once a verification's check has
 // ended, before its verdict is written, with the backups folder's lock
 // held: a test parks a verification there.
