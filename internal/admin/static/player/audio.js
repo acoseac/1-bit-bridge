@@ -186,14 +186,22 @@ function requestStart(run) {
   if (startGate) startGate(run, { drop: () => startDropped(gen) });
 }
 
+// showStopped shows playback stopped, in the bar and on the lock screen, for a
+// stop that no pause event may follow: a reload pauses the element without one,
+// and a play that never began ends without one (B1854).
+function showStopped() {
+  state.playing = false;
+  state.loading = false;
+  setSessionState("paused");
+  emit();
+}
+
 // startDropped is a start of the reader's that never runs (refused, put
 // aside for another, let go of): over the paused element of the playback it
 // was asked in, the bar shows nothing starting, a handover's spinner gone.
 function startDropped(gen) {
   if (gen !== playbackGen || !state.el.paused) return;
-  state.playing = false;
-  state.loading = false;
-  emit();
+  showStopped();
 }
 
 // continueStart is how playback goes on by itself (S1): run, handed the
@@ -222,9 +230,7 @@ function continueStart(run, { fresh = false } = {}) {
     settled = true;
     if (gen !== playbackGen) return;
     intent = false;
-    state.playing = false;
-    state.loading = false;
-    emit();
+    showStopped();
   };
   const permit = fresh ? null : startPermit;
   if (continueGate) continueGate(permit, go, drop);
@@ -291,10 +297,8 @@ function loadEl(el) {
 function playRefused(e, at) {
   if (at !== playbackGen || e?.name === "AbortError" || e?.name === "NotSupportedError") return;
   intent = false;
-  state.playing = false;
-  state.loading = false;
   if (e?.name === "NotAllowedError" && !currentOutput()?.refusalShown?.()) state.error = "Press play to start.";
-  emit();
+  showStopped();
 }
 
 // ownPlay is the browser's own play of the element (round 4, T1): a call
@@ -595,9 +599,7 @@ function onError() {
       // own waiting on the gate be admitted: neither plays over this (B1015).
       intent = false;
       resumeWait = null;
-      state.playing = false;
-      state.loading = false;
-      emit();
+      showStopped();
     }
   }
 }
@@ -639,9 +641,7 @@ async function handleSourceError(track, src, source) {
       : `The next tracks could not be loaded. Check the source is reachable.`;
     intent = false;
     resumeWait = null;
-    state.playing = false;
-    state.loading = false;
-    emit();
+    showStopped();
     return;
   }
   state.error = {
@@ -1098,10 +1098,8 @@ function nextPlayableFrom(start, delta) {
 
 function stopAtEnd() {
   intent = false;
-  state.playing = false;
-  state.loading = false;
   state.el.pause();
-  emit();
+  showStopped();
 }
 
 /** Pause at once, or play through the start gate (R1, V7). */
@@ -1151,11 +1149,9 @@ function pauseNow() {
   // pause event, which a browser fires a task later, never does.
   startCancel?.();
   // Shown stopped at once, before that event, so the Play the bar then shows
-  // is a Play; a positioned handover's wait is paused already, and its
-  // element fires no pause event to say so.
-  state.playing = false;
-  state.loading = false;
-  emit();
+  // is a Play; a positioned handover's wait, or an error's retry's, is paused
+  // already, and its element fires no pause event to say so.
+  showStopped();
 }
 
 export function seek(seconds) {
@@ -1353,9 +1349,7 @@ function loadAt(index, { autoplay, at, permit }) {
     if (permit && !permit()) {
       // Refused, it ends what this browser meant to play (round 4, T2).
       intent = false;
-      state.playing = false;
-      state.loading = false;
-      emit();
+      showStopped();
       return;
     }
     // A start let go on where no player was offered holds no permit: its

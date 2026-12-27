@@ -1154,6 +1154,15 @@ func TestWhatComesWhileARetryWaitsKeepsTheTracksPlace(t *testing.T) { barScenari
 // stopped, and the metadata plays nothing.
 func TestNextWhileARetryWaitsLeavesNoPauseToPress(t *testing.T) { barScenario(t, 4) }
 
+// TestEveryStopWithNoPauseEventIsToldToTheLockScreen pins the lock screen
+// where playback ends and the element, paused by a reload or never played,
+// fires no pause event: the listener's Pause, a second error, a play the
+// browser, the gate or a handover's permit refuses, a Next that never runs,
+// the queue's end past a source the browser cannot use, and the third such
+// source in a row. Each turns it from playing to paused, the bar stopped and
+// saying why; a session this page has given up is left alone.
+func TestEveryStopWithNoPauseEventIsToldToTheLockScreen(t *testing.T) { barScenario(t, 17) }
+
 // TestPlayOverARetrysMessageStartsWhereTheBarStands pins Play over the message
 // of a second error: it starts, once, at the place the bar still shows.
 func TestPlayOverARetrysMessageStartsWhereTheBarStands(t *testing.T) { barScenario(t, 6) }

@@ -2482,7 +2482,7 @@ async function failingBar() {
 
 // failsAt plays tracks from the first, through the gate, to the place `at`,
 // where the element fails with code: what it seeks and plays is counted from
-// there, before its retry's metadata has come.
+// there, before its retry's metadata has come. With code 0 it plays on.
 async function failsAt(r, { at = 40, code = 2, tracks = [flac(1), flac(2)], length = 200, before } = {}) {
   r.audio.playQueue(tracks, 0);
   await settle();
@@ -2494,7 +2494,7 @@ async function failsAt(r, { at = 40, code = 2, tracks = [flac(1), flac(2)], leng
   r.look();
   Object.assign(r.el, { plays: [], playedAt: [], seeks: [] });
   r.said = [];
-  r.el.fail(code);
+  if (code) r.el.fail(code);
   await settle();
   r.look();
 }
@@ -2600,6 +2600,50 @@ S.TestNextWhileARetryWaitsLeavesNoPauseToPress = async () => {
   r.el.metadata(200);
   await settle();
   check("the metadata then puts the track at its place and plays nothing", sameJSON([r.el.seeks, r.el.plays], [[40], []]) && r.el.paused, [r.el.seeks, r.el.plays, r.el.paused]);
+};
+
+S.TestEveryStopWithNoPauseEventIsToldToTheLockScreen = async () => {
+  // A source refused: its probe says an upstream is away, so none is marked
+  // as one this browser cannot play, and the skip past it is the case's to fire.
+  const t = longTimers();
+  globalThis.fetch = async () => ({ ok: false, status: 503 });
+  const r = await failingBar();
+  const cannotPlay = async (skips) => { r.el.fail(4); await settle(); if (skips) t.fire(1200); await settle(); };
+  let held;
+  let holds = true;
+  let revision = 900;
+  for (const { what, o, until, stops, says = "" } of [
+    { what: "the lock screen's Pause while a retry waits", stops: () => session.handlers.pause() },
+    { what: "a second error then", stops: () => r.el.fail(2), says: 'Playback failed for "T1".' },
+    { what: "a play the browser refuses", until: () => { r.el.playMode = "deny"; }, stops: () => r.el.metadata(200), says: "Press play to start." },
+    { what: "the bridge playing as the retry would go on", until: () => r.frame(playing({ revision })), stops: () => r.el.metadata(200), says: WORDS.bridgePlaying },
+    { what: "a Next pressed before the error, refused while the retry waits", o: { before: () => { held = r.hold = gate(); r.audio.advance(1); } },
+      until: () => r.frame(playing({ revision })), stops: () => held.open(), says: WORDS.bridgeAgain },
+    { what: "the last track's reload one the browser cannot use, its skip at the queue's end", o: { tracks: [flac(1)] }, until: () => cannotPlay(), stops: () => t.fire(1200) },
+    { what: "the third source in a row it cannot use", o: { code: 0, tracks: [flac(1), flac(2), flac(3)] }, until: async () => { await cannotPlay(true); await cannotPlay(true); },
+      stops: () => cannotPlay(), says: "The next tracks could not be loaded." },
+    { what: "a queue taken over the track that sounds, its permit gone by its metadata", o: { code: 0 },
+      until: () => r.audio.take({ queue: [flac(4)], index: 0, position: 30, playing: true }, true, () => holds), stops: () => { holds = false; r.el.metadata(200); } },
+  ]) {
+    revision += 2;
+    r.frame(pub({ revision: revision - 1, silent: true }));
+    r.el.playMode = "resolve";
+    await failsAt(r, o);
+    await until?.();
+    await settle();
+    check(`${what}: the lock screen says playing until then`, session.playbackState === "playing", session.playbackState);
+    await stops();
+    await settle();
+    const s = r.audio.snapshot();
+    const line = r.byClass("np-notice").textContent;
+    check(`${what}: then paused, the bar stopped${says && ", saying why"}`, session.playbackState === "paused" && !s.playing && !s.loading && line.includes(says), [session.playbackState, s.playing, s.loading, line]);
+  }
+  await failsAt(r);
+  r.audio.setMediaSession(false);
+  session.playbackState = "playing";
+  r.el.fail(2);
+  await settle();
+  check("a session given up: another holder's state stands", session.playbackState === "playing" && !r.audio.snapshot().playing, [session.playbackState, r.audio.snapshot().playing]);
 };
 
 S.TestPlayOverARetrysMessageStartsWhereTheBarStands = async () => {
