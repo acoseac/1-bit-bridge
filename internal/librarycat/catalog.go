@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/dupes"
+	"github.com/acoseac/1-bit-bridge/internal/enrich"
 )
 
 // Row is one track's catalog-relevant projection.
@@ -406,7 +407,9 @@ func (b *Builder) Add(r Row) {
 	a.dirs = append(a.dirs, path.Dir(r.Path))
 
 	// Artists: every segment of BOTH credits, so a featured artist is
-	// findable without owning album identity.
+	// findable without owning album identity. The row's one artist id is
+	// a vote for one of them at most.
+	idOwner := artistIDOwner(r, res)
 	for _, name := range artistSegmentsFor(res) {
 		key := dupes.Normalize(name)
 		if key == "" {
@@ -419,7 +422,9 @@ func (b *Builder) Add(r Row) {
 			b.artists[key] = ar
 		}
 		ar.nameVotes.add(name)
-		ar.mbidVotes.add(r.ArtistMBID)
+		if key == idOwner {
+			ar.mbidVotes.add(r.ArtistMBID)
+		}
 		ar.tracks++
 		ar.albums[albumID]++
 		if r.IndexedAt > 0 && (ar.addedAt == 0 || r.IndexedAt < ar.addedAt) {
@@ -429,6 +434,40 @@ func (b *Builder) Add(r Row) {
 
 	addAxis(b.genres, genreSegments(r.Genre), albumID)
 	addAxis(b.composers, composerSegments(r.Composer), albumID)
+}
+
+// artistIDOwner returns the key of the one artist a row's artist id was
+// looked up for, or "" where the row does not say whose it is. The
+// picture and the biography follow the id: given to every name on the
+// row, it put the main artist's on a guest's page and on "Various
+// Artists" (backlog B1800).
+//
+// The enricher looked the artist tag up AS WRITTEN, so r.Artist decides
+// and never res.Artist: dupes.Resolve fills an empty tag from the path.
+//
+//   - The tag names somebody: the first of its "; " segments.
+//   - It is a placeholder the lookup never asks for ("CD 01"): the id is
+//     the album artist's, so they take it, being one credit and no
+//     placeholder themselves.
+//   - It is empty, or any other placeholder ("Unknown", "Various
+//     Artists"): nobody. The id may come from a fingerprint, from a real
+//     entry of that name or from the album artist.
+func artistIDOwner(r Row, res dupes.Resolved) string {
+	if r.ArtistMBID == "" || strings.TrimSpace(r.Artist) == "" {
+		return ""
+	}
+	if !enrich.IsPlaceholderArtist(r.Artist) {
+		return dupes.ArtistID(res.Artist)
+	}
+	if !enrich.IsUnsearchableArtist(r.Artist) ||
+		strings.TrimSpace(r.AlbumArtist) == "" || enrich.IsPlaceholderArtist(r.AlbumArtist) {
+		return ""
+	}
+	credits := dupes.SplitArtistDisplayName(res.AlbumArtist)
+	if len(credits) != 1 {
+		return ""
+	}
+	return dupes.Normalize(credits[0])
 }
 
 // artistSegmentsFor returns the deduped credit segments for one row —

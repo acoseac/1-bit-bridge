@@ -171,23 +171,153 @@ func TestPrimaryAlbumTileIsStable(t *testing.T) {
 	}
 }
 
+// The artist ids the tests below give their rows.
+const (
+	mainArtistID  = "11111111-1111-4111-8111-111111111111"
+	guestArtistID = "22222222-2222-4222-8222-222222222222"
+)
+
+// artistIDs is every artist row of a catalog, by name, with the id it shows.
+func artistIDs(c *Catalog) map[string]string {
+	ids := map[string]string{}
+	for _, a := range c.Artists {
+		ids[a.Name] = a.ArtistMBID
+	}
+	return ids
+}
+
 // TestSecondaryArtistsGetRows mirrors the client: every "; " segment of
 // BOTH credits gets an artist row, so a featured credit is findable
-// without owning album identity.
+// without owning album identity. The track's artist id is the first
+// credit's alone.
 func TestSecondaryArtistsGetRows(t *testing.T) {
 	cat := build(
-		Row{Path: "A/X/1.flac", Album: "X", AlbumArtist: "Alphaville", Artist: "Alphaville; Marian Gold"},
+		Row{Path: "A/X/1.flac", Album: "X", AlbumArtist: "Alphaville", Artist: "Alphaville; Marian Gold",
+			ArtistMBID: mainArtistID},
 	)
-	names := map[string]bool{}
-	for _, a := range cat.Artists {
-		names[a.Name] = true
+	got := artistIDs(cat)
+	for _, name := range []string{"Alphaville", "Marian Gold"} {
+		if _, ok := got[name]; !ok {
+			t.Errorf("both credits must get rows, got %v", got)
+		}
 	}
-	if !names["Alphaville"] || !names["Marian Gold"] {
-		t.Errorf("both credits must get rows, got %v", names)
+	if got["Alphaville"] != mainArtistID || got["Marian Gold"] != "" {
+		t.Errorf("artist ids = %v, want Alphaville's alone: the id was looked up for the first credit", got)
 	}
 	// The album artist still owns album identity.
 	if len(cat.Albums) != 1 || cat.Albums[0].AlbumArtist != "Alphaville" {
 		t.Errorf("album artist = %q, want Alphaville", cat.Albums[0].AlbumArtist)
+	}
+}
+
+// TestARowsArtistIDGoesToTheNameItWasLookedUpFor: a row holds one artist id
+// and may name several artists, and the picture and the biography follow the
+// id. So at most one of its names takes it, and none where the row does not say
+// whose it is (backlog B1800). Each case lists every artist row it makes, so a
+// name that lost its row fails too.
+func TestARowsArtistIDGoesToTheNameItWasLookedUpFor(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		row  Row
+		want map[string]string
+	}{
+		{
+			"a performer on a compilation",
+			Row{Path: "V/Comp/1.flac", Album: "Comp", AlbumArtist: "Various Artists", Artist: "Obscure Soprano"},
+			map[string]string{"Obscure Soprano": mainArtistID, "Various Artists": ""},
+		},
+		{
+			"the album artist is the tag's second credit",
+			Row{Path: "A/X/1.flac", Album: "X", AlbumArtist: "Alphaville", Artist: "Marian Gold; Alphaville"},
+			map[string]string{"Marian Gold": mainArtistID, "Alphaville": ""},
+		},
+		{
+			"two album artists",
+			Row{Path: "A/X/1.flac", Album: "X", AlbumArtist: "Alphaville; Marian Gold", Artist: "Obscure Soprano"},
+			map[string]string{"Obscure Soprano": mainArtistID, "Alphaville": "", "Marian Gold": ""},
+		},
+		{
+			"a band whose name is a number",
+			Row{Path: "A/X/1.flac", Album: "X", AlbumArtist: "Alphaville", Artist: "311"},
+			map[string]string{"311": mainArtistID, "Alphaville": ""},
+		},
+		{
+			"a band whose name is symbols",
+			Row{Path: "A/X/1.flac", Album: "X", AlbumArtist: "Alphaville", Artist: "!!!"},
+			map[string]string{"!!!": mainArtistID, "Alphaville": ""},
+		},
+		{
+			"a folder label, never asked for, with one album artist",
+			Row{Path: "A/X/CD 01/1.flac", Album: "X", AlbumArtist: "Abdullah Ibrahim", Artist: "CD 01"},
+			map[string]string{"Abdullah Ibrahim": mainArtistID, "CD 01": ""},
+		},
+		{
+			"the same label in a spelling the catalog shortens",
+			Row{Path: "A/X/CD 01/1.flac", Album: "X", AlbumArtist: "Abdullah Ibrahim", Artist: "CD [01]"},
+			map[string]string{"Abdullah Ibrahim": mainArtistID, "CD": ""},
+		},
+		{
+			"a folder label with two album artists",
+			Row{Path: "A/X/CD 01/1.flac", Album: "X", AlbumArtist: "Alphaville; Marian Gold", Artist: "CD 01"},
+			map[string]string{"Alphaville": "", "Marian Gold": "", "CD 01": ""},
+		},
+		{
+			"a folder label on a compilation",
+			Row{Path: "V/Comp/CD 01/1.flac", Album: "Comp", AlbumArtist: "Various Artists", Artist: "CD 01"},
+			map[string]string{"Various Artists": "", "CD 01": ""},
+		},
+		{
+			"a folder label and no album artist",
+			Row{Path: "A/X/CD 01/1.flac", Album: "X", Artist: "CD 01"},
+			map[string]string{"CD 01": ""},
+		},
+		{
+			"a folder label the catalog shortens, and no album artist",
+			Row{Path: "A/X/CD 01/1.flac", Album: "X", Artist: "CD [01]"},
+			map[string]string{"CD": ""},
+		},
+		{
+			"a placeholder that may be a real entry's name",
+			Row{Path: "A/X/1.flac", Album: "X", AlbumArtist: "Alphaville", Artist: "Various Artists"},
+			map[string]string{"Alphaville": "", "Various Artists": ""},
+		},
+		{
+			"another placeholder",
+			Row{Path: "A/X/1.flac", Album: "X", AlbumArtist: "Alphaville", Artist: "Unknown"},
+			map[string]string{"Alphaville": "", "Unknown": ""},
+		},
+		{
+			"no artist tag, the folder naming one",
+			Row{Path: "Alphaville/X/1.flac", Album: "X"},
+			map[string]string{"Alphaville": ""},
+		},
+		{
+			"no artist tag, and an album artist",
+			Row{Path: "Marian Gold/X/1.flac", Album: "X", AlbumArtist: "Alphaville"},
+			map[string]string{"Marian Gold": "", "Alphaville": ""},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.row.ArtistMBID = mainArtistID
+			if got := artistIDs(build(tc.row)); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("artist ids = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestAGuestsOwnTracksGiveTheirID: the id a name shows is its rows' most common
+// one, so a guest on more tracks than they have of their own showed the main
+// artist's.
+func TestAGuestsOwnTracksGiveTheirID(t *testing.T) {
+	guest := Row{Album: "X", AlbumArtist: "Alphaville", Artist: "Alphaville; Marian Gold", ArtistMBID: mainArtistID}
+	first, second := guest, guest
+	first.Path, second.Path = "A/X/1.flac", "A/X/2.flac"
+	cat := build(first, second,
+		Row{Path: "M/Y/1.flac", Album: "Y", AlbumArtist: "Marian Gold", Artist: "Marian Gold", ArtistMBID: guestArtistID})
+	want := map[string]string{"Alphaville": mainArtistID, "Marian Gold": guestArtistID}
+	if got := artistIDs(cat); !reflect.DeepEqual(got, want) {
+		t.Errorf("artist ids = %v, want %v", got, want)
 	}
 }
 
