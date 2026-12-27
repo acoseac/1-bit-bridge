@@ -291,14 +291,22 @@ func TestScanner_ABumpStillAppliesAnExtractorChangeAcrossAWholeAlbum(t *testing.
 // reconciliation passes will leave the rows, or as the files read, where the
 // library does not stream or the routed rows cannot be listed (backlog B1801).
 func TestScanner_ARowDeletedBeforeItsHeldRewriteStaysDeleted(t *testing.T) {
+	// A track beside the held ones, which this scan does not read again.
+	const other = "Band/Other/01 Four.flac"
 	for _, tc := range []struct {
-		name string
-		gone string // a table the scan does not find
-		says string // what only a scan that goes this way logs
+		name   string
+		breaks string // the statement that sends the scan this way, if one has to
+		says   string // what only a scan that goes this way logs
 	}{
 		{"as the passes will leave them", "", "version-stale re-reads written as reconciliation leaves them"},
-		{"the library does not stream", "track_analysis", "held re-reads written unreconciled"},
-		{"the routed rows cannot be listed", "upnp_track_routing", "reconciliation skipped: routed exclusion set"},
+		// The other track's stored tags do not decode, so a read of every
+		// track fails at its row, whatever else that read asks for.
+		{"the library does not stream",
+			`UPDATE tracks SET tags_json = json_set(tags_json, '$.mtime', 'never') WHERE path = 'Band/Other/01 Four.flac'`,
+			"held re-reads written unreconciled"},
+		{"the routed rows cannot be listed",
+			`ALTER TABLE upnp_track_routing RENAME TO upnp_track_routing_gone`,
+			"reconciliation skipped: routed exclusion set"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -307,14 +315,18 @@ func TestScanner_ARowDeletedBeforeItsHeldRewriteStaysDeleted(t *testing.T) {
 			for i, rel := range rels {
 				libraryFLAC(t, root, rel, bandTags([]string{"One", "Two", "Three"}[i], "New Reading", "Album", "2001"))
 			}
+			libraryFLAC(t, root, other, bandTags("Four", "Band", "Other", "2001"))
 			scanOnce(t, sc, "index")
 			// What an older extractor stored: another reading of every track's tag.
 			if _, err := store.db.Exec(`UPDATE tracks SET tags_json = json_set(tags_json, '$.albumArtist', 'Old Reading')`); err != nil {
 				t.Fatal(err)
 			}
 			rewindAll(t, store)
-			if tc.gone != "" {
-				if _, err := store.db.Exec(`ALTER TABLE ` + tc.gone + ` RENAME TO ` + tc.gone + `_gone`); err != nil {
+			if _, err := store.db.Exec(`UPDATE tracks SET extractor_version = ? WHERE path = ?`, ExtractorVersion, other); err != nil {
+				t.Fatal(err)
+			}
+			if tc.breaks != "" {
+				if _, err := store.db.Exec(tc.breaks); err != nil {
 					t.Fatal(err)
 				}
 			}
