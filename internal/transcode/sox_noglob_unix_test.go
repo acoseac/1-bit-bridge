@@ -19,8 +19,9 @@ import (
 func recordingSox(t *testing.T, then string) (runs func() [][]string) {
 	t.Helper()
 	log := filepath.Join(t.TempDir(), "runs")
+	t.Setenv("BRIDGE_TEST_SOX_RUNS", log)
 	t.Setenv("PATH", standInTools(t, map[string]string{
-		"sox":     standInSoxHelp + `printf '%s\n' "$@" '' >> '` + log + "'\n" + then,
+		"sox":     standInSoxHelp + `printf '%s\n' "$@" '' >> "$BRIDGE_TEST_SOX_RUNS"` + "\n" + then,
 		"ffmpeg":  standInFFmpeg,
 		"ffprobe": "#!/bin/sh\nprintf 'sample_rate=44100\\nchannels=2\\nduration=0.023220\\n'\n",
 	}))
