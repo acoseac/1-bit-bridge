@@ -23,6 +23,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"regexp"
 	"strings"
@@ -254,15 +255,14 @@ var (
 	// ipv4Re matches a dotted quad. Four octets, so version strings like
 	// "0.1.8" cannot match.
 	ipv4Re = regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`)
-	// ipv6Re matches a bracketed IPv6 literal, the form that appears in the
-	// bridge's endpoint and RemoteAddr logging, and a JSON list of one address
-	// (["fd22::2"]), which TextHandler writes as that literal. The colon is
-	// required: a list of one number ([12]) is no address, and would no longer
-	// be JSON.
-	ipv6Re = regexp.MustCompile(`\[(?:` + ipv6Addr + `|"` + ipv6Addr + `")\]`)
+	// ipv6Re finds what may be an IPv6 address, for ipv6Len to decide: a whole
+	// run of hex digits and at least two colons, with the dotted tail of an
+	// IPv4-mapped address and a zone where they follow. An escape is a match of
+	// its own, passed over: its last characters may be hex digits (\u2028, \b),
+	// and are no part of an address after it.
+	ipv6Re = regexp.MustCompile(`\\(?:u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)|` +
+		`[0-9a-fA-F]*:[0-9a-fA-F]*:[0-9a-fA-F:]*(?:(?:\.\d{1,3}){3})?(?:%[0-9A-Za-z_-]+(?:\.[0-9A-Za-z_-]+)*)?`)
 )
-
-const ipv6Addr = `[0-9a-fA-F]*:[0-9a-fA-F:]+(?:%[0-9a-zA-Z._-]+)?`
 
 // redactLogLine removes the two classes of host-identifying detail the
 // bridge's own privacy commitment names: absolute filesystem paths and IP
@@ -289,7 +289,11 @@ const ipv6Addr = `[0-9a-fA-F]*:[0-9a-fA-F:]+(?:%[0-9a-zA-Z._-]+)?`
 // without quoting it (`open /srv/My Music/a.flac: …`); a spaced path that is a
 // value of its own is quoted, and takes the quoted rule. Widening the unquoted
 // rule past whitespace would swallow the rest of the LINE, which is the worse
-// failure: it would eat the log message itself.
+// failure: it would eat the log message itself. And on a line no handler
+// wrote, a folder in plain quotes that ends in a backslash
+// (`root "D:\My Music\"`) keeps the end of its name (`"<path> Music\"`), the
+// backslash read as an escape of the quote; nothing in the bridge prints a path
+// that way.
 //
 // Every rule reads an escape whole, so a JSON record is still JSON after it.
 func redactLogLine(line string) string {
@@ -303,22 +307,72 @@ func redactLogLine(line string) string {
 	line = quotedPathRe.ReplaceAllString(line, `"<path>"`)
 	line = absPathRe.ReplaceAllString(line, "${1}<path>")
 	line = winPathRe.ReplaceAllString(line, "${1}<path>")
+	// Before the IPv4 rule, which would take the end of ::ffff:192.0.2.1 and
+	// leave its head.
+	line = hideIPv6(line)
 	line = ipv4Re.ReplaceAllStringFunc(line, func(ip string) string {
 		if strings.HasPrefix(ip, "127.") || ip == "0.0.0.0" {
 			return ip
 		}
 		return "<ip>"
 	})
-	line = ipv6Re.ReplaceAllStringFunc(line, func(ip string) string {
-		if addr := strings.Trim(ip, `["]`); addr == "::1" || addr == "::" {
-			return ip
-		}
-		if strings.HasPrefix(ip, `["`) {
-			return `["<ip>"]`
-		}
-		return "<ip>"
-	})
 	return line
+}
+
+// hideIPv6 puts <ip> in the place of each IPv6 address in line, and of the
+// brackets around it where it has them ([fd22::2]:7788).
+func hideIPv6(line string) string {
+	var b strings.Builder
+	kept, escape := 0, 0 // where the text not yet written begins, and where the last escape ends
+	for _, m := range ipv6Re.FindAllStringIndex(line, -1) {
+		from, to := m[0], m[1]
+		if line[from] == '\\' {
+			escape = to
+			continue
+		}
+		// Part of a longer word (file.go:12:3), which an escape before it is not.
+		if from > escape && isWordByte(line[from-1]) || to < len(line) && isWordByte(line[to]) {
+			continue
+		}
+		n := ipv6Len(line[from:to])
+		if n == 0 {
+			continue
+		}
+		to = from + n
+		if strings.HasSuffix(line[:from], "[") && strings.HasPrefix(line[to:], "]") {
+			from, to = from-1, to+1
+		}
+		b.WriteString(line[kept:from])
+		b.WriteString("<ip>")
+		kept = to
+	}
+	if kept == 0 {
+		return line
+	}
+	b.WriteString(line[kept:])
+	return b.String()
+}
+
+// ipv6Len is how much of a candidate of ipv6Re's is an IPv6 address to hide:
+// all of it, all but the text's own colon after it ("lookup fd22::2: no such
+// host"), or none. netip.ParseAddr decides, so a time, a MAC address and a
+// certificate fingerprint stay as they are; the loopback and the unspecified
+// address stay too, IPv4-mapped ones included.
+func ipv6Len(candidate string) int {
+	addr, err := netip.ParseAddr(candidate)
+	if err != nil {
+		candidate = strings.TrimSuffix(candidate, ":")
+		addr, err = netip.ParseAddr(candidate)
+	}
+	if a := addr.Unmap(); err != nil || a.IsLoopback() || a.IsUnspecified() {
+		return 0
+	}
+	return len(candidate)
+}
+
+// isWordByte reports whether c is part of a word as a regexp's \b reads one.
+func isWordByte(c byte) bool {
+	return c == '_' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
 }
 
 // exportStats is what the footer reports.
