@@ -976,8 +976,9 @@ type AdminBatchCoordinator interface {
 
 // AdminBatchSubmitResult is the wire shape returned by the admin
 // Submit endpoint. Mirrors transcode.SubmitResult + api.BatchSubmitResult
-// field-for-field but lives here so the admin templates can
-// JSON-decode without importing either of those packages.
+// field-for-field, but for Truncated, which has no twin in /v1. It lives
+// here so the admin templates can JSON-decode without importing either of
+// those packages.
 type AdminBatchSubmitResult struct {
 	BatchID            string `json:"batchID"`
 	Path               string `json:"path"`
@@ -988,6 +989,11 @@ type AdminBatchSubmitResult struct {
 	ProjectedSizeBytes int64  `json:"projectedSizeBytes"`
 	AvailableBytes     int64  `json:"availableBytes"`
 	EnqueuedCount      int    `json:"enqueuedCount"`
+	// Truncated says what ended the batch before its last track:
+	// "queue_full", or "stopped" for anything else. Left out where nothing
+	// did. It carries no count of the tracks left out, since some of them
+	// may be converting for another batch.
+	Truncated string `json:"truncated,omitempty"`
 }
 
 // AdminBatchRow is the per-row wire shape returned by the admin

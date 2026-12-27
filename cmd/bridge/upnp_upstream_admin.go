@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -138,36 +139,24 @@ func (a *upnpAdminAdapter) ConfiguredServers(ctx context.Context) []admin.UPnPUp
 			RootObjectID:           srv.RootObjectID,
 			SkipTopLevelContainers: slices.Clone(srv.SkipTopLevelContainers),
 		}
-		// Per-server runtime state (FriendlyName + RoutedTracks)
-		// routes through the shared helper so the admin row and the
-		// public /v1/health row can't diverge on the cache lookup
-		// gate (UDN-only — manual entries don't get into the cache)
-		// AND the StableServerKey count keying (UDN OR manual hash —
-		// both routed through one column). Both paths now propagate a
-		// real ctx so a client disconnect cancels the COUNT(*).
-		// The admin DTO surfaces liveness via its own `Discovered` field
-		// (cache.Get below), so the shared helper's `online` is discarded
-		// here — only the public /v1/health DTO carries `online`.
-		row.FriendlyName, row.RoutedTracks, _, _ = lookupUPnPServerRuntime(ctx, srv, a.cache, a.store)
-		// The admin DTO carries operator-internal fields the public
-		// DTO deliberately omits (Discovered / ResolvedUDN /
-		// Manufacturer / ControlURL / LastSeenAt). FriendlyName is
-		// already populated by the shared helper above — don't
-		// overwrite it here.
-		// Trim before the cache lookup so a config UDN with surrounding
-		// whitespace (" uuid:123 ") doesn't miss the SSDP-clean cache key
-		// and false-report Discovered=false. Mirrors the same trim
-		// lookupUPnPServerRuntime already applies for the public
-		// /v1/health row (Gemini on PR #362) — the admin path's parallel
-		// cache.Get was missed by that fix.
-		if trimmedUDN := strings.TrimSpace(srv.UDN); trimmedUDN != "" && a.cache != nil {
-			if info, ok := a.cache.Get(trimmedUDN); ok {
-				row.Discovered = true
-				row.ResolvedUDN = info.UDN
-				row.Manufacturer = info.Manufacturer
-				row.ControlURL = info.ContentDirectoryControlURL
-				row.LastSeenAt = timePtrIfSet(info.LastSeenAt)
-			}
+		// The routed-track count comes from the helper the public
+		// /v1/health row uses, so the two count under one key
+		// (StableServerKey: UDN OR manual hash, both routed through one
+		// column), with a real ctx so a client disconnect cancels the
+		// COUNT(*). The rest of its answer is that row's alone: it looks
+		// up the UDN only, which misses a server given by its address.
+		_, row.RoutedTracks, _, _ = lookupUPnPServerRuntime(ctx, srv, a.cache, a.store)
+		// What the device says of itself comes from its cache entry, the
+		// one its walk uses. Discovered is this row's liveness; all but
+		// FriendlyName are operator-internal fields the public DTO
+		// deliberately omits.
+		if info, ok := configuredServerEntry(a.cache, srv); ok {
+			row.Discovered = true
+			row.ResolvedUDN = ownUDN(info)
+			row.FriendlyName = info.FriendlyName
+			row.Manufacturer = info.Manufacturer
+			row.ControlURL = info.ContentDirectoryControlURL
+			row.LastSeenAt = timePtrIfSet(info.LastSeenAt)
 		}
 		// Last-walk telemetry stays admin-only — the public DTO
 		// deliberately excludes operator-internal walk error strings
@@ -329,29 +318,26 @@ func (l *upnpUpstreamLifecycle) installAdminAdapter(ctx context.Context, cfgHold
 
 // DiscoveredServers returns SSDP-cached MediaServers NOT in the
 // operator-configured list — candidates the admin UI can prefill into
-// the add form. Reads cfg + the SSDP cache (both lock-protected),
-// builds a configured-UDN set for fast exclusion, then sorts by
-// friendlyName ASC for stable UI rendering.
+// the add form. Reads cfg + the SSDP cache (both lock-protected), then
+// sorts by friendlyName ASC for stable UI rendering.
 //
-// Manual-only entries (configured via ManualDescriptionURL, no UDN)
-// don't appear in the SSDP cache by definition — they're not subject
-// to this exclusion path; the discovery list just doesn't include
-// them. The configured list is the authoritative surface for them.
+// Left out is what AddServer would refuse, by the same two checks: a server
+// that is configured already, by its UDN or by its address
+// (duplicateServer), and every key of the bridge's own, under which the
+// manual poller keeps a server given by its address in that cache as well.
+// Such a key goes whether it is configured or not: the poller works from
+// the boot config and goes on refreshing a server that was removed a moment
+// ago.
 func (a *upnpAdminAdapter) DiscoveredServers() []admin.UPnPDiscoveredServer {
 	cfg := a.cfgHolder.Load()
 	if cfg == nil || a.cache == nil {
 		return nil
 	}
-	configuredUDNs := make(map[string]struct{}, len(cfg.UPnPUpstream.Servers))
-	for _, srv := range cfg.UPnPUpstream.Servers {
-		if udn := strings.TrimSpace(srv.UDN); udn != "" {
-			configuredUDNs[udn] = struct{}{}
-		}
-	}
 	cache := a.cache.Snapshot()
 	out := make([]admin.UPnPDiscoveredServer, 0, len(cache))
 	for _, info := range cache {
-		if _, configured := configuredUDNs[info.UDN]; configured {
+		offer := config.UPnPUpstreamServerConfig{UDN: info.UDN}
+		if isManualKey(info.UDN) || duplicateServer(cfg.UPnPUpstream.Servers, cache, offer) != nil {
 			continue
 		}
 		out = append(out, admin.UPnPDiscoveredServer{
@@ -409,28 +395,35 @@ func (a *upnpAdminAdapter) AddServer(_ context.Context, req admin.UPnPServerAddR
 		return fmt.Errorf("%w: manualDescriptionURL names a cloud metadata address, which no media server serves on",
 			admin.ErrUPnPValidation)
 	}
+	// The bridge's own key for a server given by its address, which a page
+	// loaded before DiscoveredServers left it out still offers. As a UDN it
+	// would make a second row with the first one's stable key, and each
+	// row's walk would delete the tracks of the other.
+	if isManualKey(udn) {
+		return fmt.Errorf("%w: udn %q is the bridge's own key for a server added by its address, not a server's UDN; "+
+			"if that server is not listed, add it by its address", admin.ErrUPnPValidation, udn)
+	}
+	// The cache is read before the holder's lock is taken, for the check
+	// below, which runs under it.
+	var seen []upnp.ServerInfo
+	if a.cache != nil {
+		seen = a.cache.Snapshot()
+	}
+	added := config.UPnPUpstreamServerConfig{
+		Name:                   name,
+		UDN:                    udn,
+		ManualDescriptionURL:   manualURL,
+		PathPrefix:             strings.TrimSpace(req.PathPrefix),
+		RootObjectID:           strings.TrimSpace(req.RootObjectID),
+		SkipTopLevelContainers: sanitizeSkipList(req.SkipTopLevelContainers),
+	}
 	return a.updateCfg(func(next *config.Config) error {
-		// Duplicate-identity check against existing rows. UDN match is
-		// the strong identity; ManualDescriptionURL match is the weak
-		// identity for SSDP-unreachable servers. A new row colliding on
-		// either is rejected with 409. Runs on the locked clone so a
-		// concurrent add can't slip the same identity past the check.
-		for _, existing := range next.UPnPUpstream.Servers {
-			if udn != "" && strings.TrimSpace(existing.UDN) == udn {
-				return fmt.Errorf("%w: %q is already configured", admin.ErrUPnPDuplicateUDN, udn)
-			}
-			if manualURL != "" && strings.TrimSpace(existing.ManualDescriptionURL) == manualURL {
-				return fmt.Errorf("%w: %q is already configured", admin.ErrUPnPDuplicateUDN, manualURL)
-			}
+		// Runs on the locked clone so a concurrent add can't slip the
+		// same identity past the check.
+		if err := duplicateServer(next.UPnPUpstream.Servers, seen, added); err != nil {
+			return err
 		}
-		next.UPnPUpstream.Servers = append(next.UPnPUpstream.Servers, config.UPnPUpstreamServerConfig{
-			Name:                   name,
-			UDN:                    udn,
-			ManualDescriptionURL:   manualURL,
-			PathPrefix:             strings.TrimSpace(req.PathPrefix),
-			RootObjectID:           strings.TrimSpace(req.RootObjectID),
-			SkipTopLevelContainers: sanitizeSkipList(req.SkipTopLevelContainers),
-		})
+		next.UPnPUpstream.Servers = append(next.UPnPUpstream.Servers, added)
 		return nil
 	})
 }
@@ -558,6 +551,64 @@ func findConfiguredIdx(cfg *config.Config, identity string) int {
 		}
 	}
 	return -1
+}
+
+// duplicateServer rejects (409) a new server that is one of servers
+// already, by either of the two identities a server has (isServer). Where
+// one row gives the UDN and the other the address, seen, the cache's
+// entries, says whether they are one server: SSDP knows at which address a
+// device describes itself, and the manual poller which UDN that description
+// gives. Taken twice, a server would have two rows, and from the next
+// restart on the poller would leave out the one with the address (backlog
+// B1859).
+//
+// An address that no entry has is taken: nothing is fetched here. The
+// stable keys are compared for a bridge.yaml from when the console still
+// took the bridge's own key for a UDN: beside such a row, one with that
+// server's address would have the same stable key, and each row's walk would
+// delete the tracks of the other.
+func duplicateServer(servers []config.UPnPUpstreamServerConfig, seen []upnp.ServerInfo, added config.UPnPUpstreamServerConfig) error {
+	for _, srv := range servers {
+		// The row is read as an entry too, so one rule judges both.
+		row := upnp.ServerInfo{UDN: strings.TrimSpace(srv.UDN), DescriptionURL: srv.ManualDescriptionURL}
+		if isServer(row, added) || upnpingest.StableServerKey(srv) == upnpingest.StableServerKey(added) ||
+			slices.ContainsFunc(seen, func(info upnp.ServerInfo) bool { return isServer(info, srv) && isServer(info, added) }) {
+			return fmt.Errorf("%w: %q is the server %q", admin.ErrUPnPDuplicateUDN,
+				cmp.Or(added.UDN, added.ManualDescriptionURL), srv.Name)
+		}
+	}
+	return nil
+}
+
+// isServer reports whether info is the server srv names: by its UDN, the one
+// it is cached under or the one its description gives, compared without
+// letter case, or by the address of its description. An identity that srv
+// does not give matches nothing, an entry without one included.
+func isServer(info upnp.ServerInfo, srv config.UPnPUpstreamServerConfig) bool {
+	udn, address := strings.TrimSpace(srv.UDN), strings.TrimSpace(srv.ManualDescriptionURL)
+	return (udn != "" && (strings.EqualFold(info.UDN, udn) || strings.EqualFold(info.DeviceUDN, udn))) ||
+		(address != "" && strings.TrimSpace(info.DescriptionURL) == address)
+}
+
+// isManualKey reports whether udn is in the key space the bridge caches
+// servers given by their address under (discovery.ManualKeyPrefix), in any
+// letter case. No device has a UDN there.
+func isManualKey(udn string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(udn)), discovery.ManualKeyPrefix)
+}
+
+// ownUDN is the UDN the device behind a cache entry gives itself: the one
+// its description named to the manual poller, else the key SSDP cached it
+// under. "" for a server given by its address whose description named none,
+// because its key is the bridge's own.
+func ownUDN(info upnp.ServerInfo) string {
+	if info.DeviceUDN != "" {
+		return info.DeviceUDN
+	}
+	if isManualKey(info.UDN) {
+		return ""
+	}
+	return info.UDN
 }
 
 // sanitizeSkipList trims whitespace + drops empty entries from a

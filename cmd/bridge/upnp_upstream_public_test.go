@@ -192,9 +192,10 @@ func TestPublic_ManualURLServer_OmitsConfiguredUDN(t *testing.T) {
 	if got[0].Name != "Manual" {
 		t.Errorf("Name = %q; want %q", got[0].Name, "Manual")
 	}
-	// Manual-URL entries aren't in the SSDP cache, so liveness can't be
-	// observed here — they default online (a real outage surfaces as a
-	// 503 upnp_server_offline on fetch, not a false offline flag).
+	// A manual-URL entry is in the cache under the bridge's own key, and
+	// this row asks for the configured UDN alone, so it defaults online (a
+	// real outage surfaces as a 503 upnp_server_offline on fetch, not a
+	// false offline flag).
 	if !got[0].Online {
 		t.Error("Online = false; want true (manual-URL entry defaults online)")
 	}
