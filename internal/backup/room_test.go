@@ -235,6 +235,34 @@ func TestTheOnlyVerifiedStaysUntilItsReplacementIsVerified(t *testing.T) {
 	requireFolders(t, "once the new snapshot was verified", folders(t, root), []string{"bundle-00", filepath.Base(res.Dir)})
 }
 
+// TestAnErrorBesideARemovalIsRoomAllTheSame: a prune that removed two
+// snapshots, could not ask whether a third is owed its check and swept past a
+// manifest that does not read made room, so the second capture runs, and the
+// pass keeps both errors and says them after its counts.
+func TestAnErrorBesideARemovalIsRoomAllTheSame(t *testing.T) {
+	src, root, names := bundled(t, storeWithTracks(t, 1), time.Minute, bundleVerified, bundleVerified, bundleVerified, bundleVerified)
+	for _, dir := range []string{filepath.Join(names[1], backup.OwnerLockName), "damaged"} { // a lock that is a folder
+		if err := os.Mkdir(filepath.Join(root, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "damaged", backup.ManifestFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := watchPass(t, root)
+	failSteps(t, map[string][]error{"database": {backuptest.DiskFull(t)}})
+	res := w.take(t, t.Context(), src, 2, 2, 2)
+	requireFolders(t, "as the second capture began", w.found, []string{names[0], names[1], "damaged"})
+	if r := res.Room; !res.Kept() || r.Prune.Deleted != 2 || r.PruneErr == nil || r.Prune.ReapErr == nil {
+		t.Fatalf("the pass kept %q, answered %v and made room as %+v", res.Dir, res.CaptureErr, r)
+	}
+	want := "the disk that holds the backups was full: 2 older snapshot(s) and 0 half-written folder(s) were removed to make room, " +
+		"and the snapshot was then written; " + res.Room.PruneErr.Error() + "; " + res.Room.Prune.ReapErr.Error()
+	if got := res.Room.Words(true); got != want {
+		t.Errorf("the pass says %q, want %q", got, want)
+	}
+}
+
 // TestRoomIsMadeOneBelowKeepOnlyWhereTheNextSnapshotSortsFirst: beside a
 // snapshot whose time is not before now (the clock was set back) the next one
 // would not be the newest, so what the pass that succeeds removes is not
