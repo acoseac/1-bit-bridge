@@ -257,9 +257,9 @@ func TestACorrectedTrackLosesTheOtherRecordingsWords(t *testing.T) {
 		{"the album id corrected and no recording id", retagA1, "", retagA2, ""},
 	} {
 		for _, answer := range everyAtlasAnswer {
-			if tag.toTrack != "" && answer.status == AtlasLyricsUnresolved {
-				continue // tags that name a recording always lead to one
-			}
+			// No sweep files `unresolved` under tags that name a recording. It
+			// would not be about the track, which would be asked about again.
+			notAbout := tag.toTrack != "" && answer.status == AtlasLyricsUnresolved
 			t.Run(tag.name+"/"+answer.name, func(t *testing.T) {
 				s, notes := openRetagged(t, tag.album, tag.track, tag.toAlbum, tag.toTrack)
 				requireAskedAfresh(t, s, retagPath, tag.toAlbum, tag.toTrack)
@@ -286,8 +286,8 @@ func TestACorrectedTrackLosesTheOtherRecordingsWords(t *testing.T) {
 					t.Errorf("after %q\n got %+v\nwant %+v", answer.name, got, want)
 				}
 				requireNotes(t, notes, 1)
-				if again := atlasCandidatePaths(t, s); len(again) != 0 {
-					t.Errorf("offered again at once: %v", again)
+				if again := atlasCandidatePaths(t, s); (len(again) != 0) != notAbout {
+					t.Errorf("offered again at once: %v, want that to be %v", again, notAbout)
 				}
 				offeredOnceDue(t, s)
 			})
