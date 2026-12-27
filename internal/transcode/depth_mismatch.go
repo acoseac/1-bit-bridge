@@ -135,14 +135,14 @@ func CanEncodeFLAC32(ctx context.Context) (bool, error) {
 	flac := filepath.Join(dir, "tiny.flac")
 	// Options bind to the file that follows them. -r precedes -n, or sox
 	// generates at its default rate.
-	gen := exec.CommandContext(ctx, bin, "-r", "44100", "-c", "1", "-b", "16", "-n", wav, "synth", "0.05", "sine", "440")
+	gen := exec.CommandContext(ctx, bin, "-r", "44100", "-c", "1", "-b", "16", "-n", soxNoGlob, wav, "synth", "0.05", "sine", "440")
 	if out, gerr := gen.CombinedOutput(); gerr != nil {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
 		return false, fmt.Errorf("sox synth: %w (%s)", gerr, clipProbe(out))
 	}
-	enc := exec.CommandContext(ctx, bin, wav, "-b", "32", flac)
+	enc := exec.CommandContext(ctx, bin, soxNoGlob, wav, "-b", "32", soxNoGlob, flac)
 	if _, eerr := enc.CombinedOutput(); eerr != nil {
 		if ctx.Err() != nil {
 			return false, ctx.Err()

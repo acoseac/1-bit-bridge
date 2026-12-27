@@ -14,11 +14,17 @@ import (
 // support is unavailable.
 func synthFLAC(t *testing.T, bits int, channels int) string {
 	t.Helper()
+	return synthTone(t, bits, channels, 440)
+}
+
+// synthTone is synthFLAC's two seconds at a pitch of the caller's.
+func synthTone(t *testing.T, bits, channels, hz int) string {
+	t.Helper()
 	requireSox(t)
 	path := filepath.Join(t.TempDir(), "fixture.flac")
-	cmd := exec.Command("sox", "-n", "-r", "44100",
+	cmd := exec.Command(resolveBin(soxLookPath, "sox"), "-n", "-r", "44100",
 		"-c", strconv.Itoa(channels), "-b", strconv.Itoa(bits), path,
-		"synth", "2", "sine", "440", "vol", "0.5")
+		"synth", "2", "sine", strconv.Itoa(hz), "vol", "0.5")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Skipf("sox could not synthesize FLAC (no FLAC support?): %v (%s)", err, out)
 	}

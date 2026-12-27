@@ -133,7 +133,7 @@ func flacMD5DecodeCommand(tool decoderTool, srcAbs string, bits int) (string, []
 		}
 	}
 	return resolveBin(soxLookPath, "sox"), []string{
-		srcAbs,
+		soxNoGlob, srcAbs,
 		"-t", "raw", "-e", "signed", "-b", strconv.Itoa(bits), "-L",
 		"-",
 	}

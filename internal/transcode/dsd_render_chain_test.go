@@ -37,12 +37,12 @@ func TestDSDStageAArgs_PerTier(t *testing.T) {
 	opt := JobSpec{Kind: JobKindOptimize, SourceIsDSD: true, Quality: QualityVeryHigh, TargetSampleRate: 44100, TargetBits: 16}
 
 	gotPCM := strings.Join(pcm.dsdStageAArgs(geo, "/scratch", "/scratch/tok.stageA.sox"), " ")
-	wantPCM := "--temp /scratch -t raw -e float -b 32 -L -r 352800 -c 2 - -e signed -b 32 -t sox /scratch/tok.stageA.sox rate -v -L 176400 sinc -a 110 -t 10000 -35000"
+	wantPCM := "--temp /scratch -t raw -e float -b 32 -L -r 352800 -c 2 - -e signed -b 32 --no-glob -t sox /scratch/tok.stageA.sox rate -v -L 176400 sinc -a 110 -t 10000 -35000"
 	if gotPCM != wantPCM {
 		t.Errorf("faithful stage A =\n  %s\nwant\n  %s", gotPCM, wantPCM)
 	}
 	gotOpt := strings.Join(opt.dsdStageAArgs(geo, "/scratch", "/scratch/tok.stageA.sox"), " ")
-	wantOpt := "--temp /scratch -t raw -e float -b 32 -L -r 352800 -c 2 - -e signed -b 32 -t sox /scratch/tok.stageA.sox rate -v -L 44100"
+	wantOpt := "--temp /scratch -t raw -e float -b 32 -L -r 352800 -c 2 - -e signed -b 32 --no-glob -t sox /scratch/tok.stageA.sox rate -v -L 44100"
 	if gotOpt != wantOpt {
 		t.Errorf("compact stage A =\n  %s\nwant\n  %s", gotOpt, wantOpt)
 	}
@@ -65,7 +65,7 @@ func TestDSDStageAArgs_PerTier(t *testing.T) {
 func TestDSDStageCArgs(t *testing.T) {
 	pcm := JobSpec{Kind: JobKindPCMRender, TargetSampleRate: 176400, TargetBits: 24}
 	got := strings.Join(pcm.dsdStageCArgs("/scratch", "/scratch/tok.stageA.sox", "/v/a.dsf.pcm-v2-176400-24.flac.tok.tmp", dsdPreAttenuationDB+5.0), " ")
-	want := "--temp /scratch /scratch/tok.stageA.sox -b 24 -t flac /v/a.dsf.pcm-v2-176400-24.flac.tok.tmp gain 11.0206 dither -s"
+	want := "--temp /scratch --no-glob /scratch/tok.stageA.sox -b 24 --no-glob -t flac /v/a.dsf.pcm-v2-176400-24.flac.tok.tmp gain 11.0206 dither -s"
 	if got != want {
 		t.Errorf("stage C =\n  %s\nwant\n  %s", got, want)
 	}
@@ -73,7 +73,7 @@ func TestDSDStageCArgs(t *testing.T) {
 		t.Error("no -G on stage C either")
 	}
 	opt := JobSpec{Kind: JobKindOptimize, SourceIsDSD: true, TargetSampleRate: 44100, TargetBits: 16}
-	if !strings.Contains(strings.Join(opt.dsdStageCArgs("/s", "/s/a", "/v/t", dsdPreAttenuationDB), " "), "-b 16 -t flac /v/t gain 6.0206 dither -s") {
+	if !strings.Contains(strings.Join(opt.dsdStageCArgs("/s", "/s/a", "/v/t", dsdPreAttenuationDB), " "), "-b 16 --no-glob -t flac /v/t gain 6.0206 dither -s") {
 		t.Error("compact stage C must write 16-bit and undo exactly the pre-attenuation when G is 0")
 	}
 }

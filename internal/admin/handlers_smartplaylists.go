@@ -6,12 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
 	"github.com/acoseac/1-bit-bridge/internal/formatgate"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/smartplaylist"
@@ -238,41 +236,16 @@ func (s *Server) apiSmartPlaylistSaveAsPlaylist(w http.ResponseWriter, r *http.R
 // copySmartMixCoverToPlaylist clones a smart mix's operator-uploaded cover
 // onto a freshly-saved playlist (same bytes + image hash, playlist scope) so
 // the snapshot keeps its art on the Data page and the /v1 playlist DTOs.
-// Best-effort: any failure logs a warning and leaves the playlist saved
-// without a cover — a cosmetic copy must not fail the save.
+// Best-effort: any failure logs a warning and leaves the playlist saved with
+// the cover it had, a new one with none — a cosmetic copy must not fail the save.
 func (s *Server) copySmartMixCoverToPlaylist(ctx context.Context, slug, playlistID string) {
-	c, ok, err := s.deps.Manifest.GetPlaylistCover(ctx, manifest.CoverScopeSmartMix, slug)
-	if err != nil {
-		logger.Warn("save-as-playlist: cover lookup", "slug", slug, "err", err)
-		return
-	}
-	if !ok {
-		return
-	}
 	cfg := s.deps.CfgHolder.Load()
 	if cfg == nil {
 		return
 	}
-	src := manifest.PlaylistCoverPath(cfg.DataDir, manifest.CoverScopeSmartMix, slug, c.Ext)
-	raw, err := os.ReadFile(src)
-	if err != nil {
-		logger.Warn("save-as-playlist: read mix cover", "slug", slug, "err", err)
-		return
-	}
-	dst := manifest.PlaylistCoverPath(cfg.DataDir, manifest.CoverScopePlaylist, playlistID, c.Ext)
-	if err := atomicwrite.WriteBytes(dst, raw, ".cover-"); err != nil {
-		logger.Warn("save-as-playlist: write playlist cover", "id", playlistID, "err", err)
-		return
-	}
-	if err := s.deps.Manifest.SetPlaylistCover(ctx, manifest.PlaylistCover{
-		Scope: manifest.CoverScopePlaylist, Key: playlistID,
-		ImageHash: c.ImageHash, Ext: c.Ext, UpdatedAt: time.Now().UnixNano(),
-	}); err != nil {
-		logger.Warn("save-as-playlist: record playlist cover", "id", playlistID, "err", err)
-		// Don't leave a JPEG on disk with no DB mapping (mirrors uploadCover).
-		if rmErr := os.Remove(dst); rmErr != nil && !os.IsNotExist(rmErr) {
-			logger.Warn("save-as-playlist: cleanup orphaned cover file", "err", rmErr)
-		}
+	if err := s.deps.Manifest.CopyPlaylistCover(ctx, cfg.DataDir,
+		manifest.CoverScopeSmartMix, slug, manifest.CoverScopePlaylist, playlistID); err != nil {
+		logger.Warn("save-as-playlist: copy the mix's cover", "slug", slug, "id", playlistID, "err", err)
 	}
 }
 
