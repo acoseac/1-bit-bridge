@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -346,8 +348,9 @@ const abandonCarryTimeout = 5 * time.Second
 // RetargetFirstIndexedCarry points a generation at the form the library
 // still has, after the wipe succeeded and the config save did not. The
 // compensating scan, or the next scan, then copies the dates and clears
-// them. toMulti is false when the library is still a single root. A
-// cleanup error is logged and does not replace the save error.
+// those it is done with (settleFirstIndexedCarry). toMulti is false when
+// the library is still a single root. A cleanup error is logged and does
+// not replace the save error.
 func (s *Store) RetargetFirstIndexedCarry(ctx context.Context, generation int64, toMulti bool) {
 	if s == nil || generation <= 0 {
 		return
@@ -367,13 +370,132 @@ func (s *Store) RetargetFirstIndexedCarry(ctx context.Context, generation int64,
 	}
 }
 
-// ClearFirstIndexedCarryGeneration drops the saved dates of one
-// generation. A scan clears the generation it loaded, and only that one.
-func (s *Store) ClearFirstIndexedCarryGeneration(ctx context.Context, generation int64) error {
+// savedDates is what one full scan found that says which saved dates it is
+// done with. A date goes once its track has a filesystem row, or once the
+// scan can say that the file is gone or its folder no longer in the library.
+// It never goes because a scan ended: the dates of a folder that is away
+// wait for a scan that sees it.
+type savedDates struct {
+	generation int64
+	// base is the folder name of the one library root, which its stored
+	// paths leave out. It is empty with several, where the stored path is
+	// the key.
+	base string
+	// roots is every library root of the scan by its folder name, true for
+	// one the walk found no library content in and that holds no
+	// .bridge-allow-empty.
+	roots         map[string]bool
+	seen          map[string]struct{}
+	errorSubtrees map[string]struct{}
+	sacdRead      map[string]map[string]struct{}
+}
+
+// waits reports whether the date saved under key stays for a later scan. It
+// is asked of a date whose track has no row.
+//
+// The key's folder name comes before everything else. A change of folders
+// moves every date still waiting onto its generation, those of a folder
+// that has left the library among them, and without that name such a key
+// can match a path of the folder that stayed.
+//
+// The date then stays while the scan cannot say that the file is gone: the
+// walk could not read the folder it is in, or found nothing in the whole
+// library folder; the walk saw the file, but its read failed or its batch
+// was not written; or the walk saw the SACD image the track is in, and no
+// completed read of the image left the track out.
+func (d *savedDates) waits(key string) bool {
+	folder, path, _ := strings.Cut(key, "/")
+	empty, inLibrary := d.roots[folder]
+	if !inLibrary {
+		return false
+	}
+	if d.base == "" {
+		path = key
+	}
+	if empty || isUnderErroredSubtree(path, d.errorSubtrees) {
+		return true
+	}
+	if _, ok := d.seen[path]; ok {
+		return true
+	}
+	if container, ok := SACDVirtualContainer(path); ok {
+		if _, ok := d.seen[container]; ok {
+			tracks, read := d.sacdRead[container]
+			_, gave := tracks[path]
+			return !read || gave
+		}
+	}
+	return false
+}
+
+// spentCarrySQL deletes a generation's dates whose track has a filesystem
+// row, in a library of several folders, where the stored path is the key. A
+// media server's row at that path is not the file's (carrySnapshotSQL).
+const spentCarrySQL = `DELETE FROM first_indexed_carry
+	WHERE generation = ?
+	  AND EXISTS (
+	      SELECT 1 FROM tracks
+	      WHERE tracks.path = first_indexed_carry.path_key
+	        AND NOT EXISTS (
+	            SELECT 1 FROM upnp_track_routing WHERE source_path = tracks.path
+	        )
+	  )`
+
+// spentCarryOneRootSQL is spentCarrySQL for a library of one folder, whose
+// stored path is the key without the folder's name and the slash. It binds
+// that name three times, after the generation. The key is cut rather than
+// the path extended, so that the lookup uses the index on tracks.path.
+const spentCarryOneRootSQL = `DELETE FROM first_indexed_carry
+	WHERE generation = ?
+	  AND path_key COLLATE BINARY >= ? || '/'
+	  AND path_key COLLATE BINARY < ? || '0'
+	  AND EXISTS (
+	      SELECT 1 FROM tracks
+	      WHERE tracks.path = substr(first_indexed_carry.path_key, length(?) + 2)
+	        AND NOT EXISTS (
+	            SELECT 1 FROM upnp_track_routing WHERE source_path = tracks.path
+	        )
+	  )`
+
+// settleFirstIndexedCarry deletes the saved dates the scan d describes is
+// done with: those whose track has a row, which are nearly all of them after
+// a healthy scan, and then those d does not let wait. One transaction does
+// both, so a failure leaves every date for the next full scan.
+func (s *Store) settleFirstIndexedCarry(ctx context.Context, d *savedDates) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.ExecContext(ctx, `DELETE FROM first_indexed_carry WHERE generation = ?`, generation)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if d.base == "" {
+		_, err = tx.ExecContext(ctx, spentCarrySQL, d.generation)
+	} else {
+		_, err = tx.ExecContext(ctx, spentCarryOneRootSQL, d.generation, d.base, d.base, d.base)
+	}
+	if err != nil {
+		return err
+	}
+	left, err := collectStringColumn(tx.QueryContext(ctx,
+		`SELECT path_key FROM first_indexed_carry WHERE generation = ?`, d.generation))
+	if err != nil {
+		return err
+	}
+	stmt, err := tx.PrepareContext(ctx, `DELETE FROM first_indexed_carry WHERE path_key = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, key := range left {
+		if d.waits(key) {
+			continue
+		}
+		if _, err := stmt.ExecContext(ctx, key); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // foldedFirstIndexedSQL is the subtree insert's fold. Both sides go
@@ -411,14 +533,20 @@ type firstIndexedSnap struct {
 	exact       map[string]struct{}
 	folded      map[string]int64
 	root        map[string]int64
+
+	// sacdRead is the SACD images this scan read whole, by stored path, each
+	// with the tracks it gave (noteSACDRead). The workers write it.
+	sacdMu   sync.Mutex
+	sacdRead map[string]map[string]struct{}
 }
 
 func (s *Store) loadFirstIndexedSnap(ctx context.Context, multiRoot bool) (*firstIndexedSnap, error) {
 	snap := &firstIndexedSnap{
-		multi:  multiRoot,
-		exact:  map[string]struct{}{},
-		folded: map[string]int64{},
-		root:   map[string]int64{},
+		multi:    multiRoot,
+		exact:    map[string]struct{}{},
+		folded:   map[string]int64{},
+		root:     map[string]int64{},
+		sacdRead: map[string]map[string]struct{}{},
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT path, first_indexed_at FROM tracks
@@ -491,16 +619,45 @@ func (s *Scanner) publishFirstIndexed(ctx context.Context, multiRoot bool) {
 	s.firstIndexed = snap
 }
 
-// releaseFirstIndexed drops the snapshot after the workers have joined.
-// The caller clears the generation only when this scan loaded it and the
-// library is already in the form that record was saving toward.
-func (s *Scanner) releaseFirstIndexed() (clear bool, generation int64) {
-	snap := s.firstIndexed
-	s.firstIndexed = nil
+// releaseFirstIndexed drops the snapshot after the workers have joined, and
+// returns what the saved dates it loaded are judged by. That is nil when
+// this scan loaded none, or when the library is not yet in the form they
+// were saved for. emptyRoots is the folder name of each root the walk found
+// no library content in and that holds no .bridge-allow-empty.
+func (s *Scanner) releaseFirstIndexed(roots []string, emptyRoots, seen, errorSubtrees map[string]struct{}) *savedDates {
+	snap, base := s.firstIndexed, s.scanSingleRootBase
+	s.firstIndexed, s.scanSingleRootBase = nil, ""
 	if snap == nil || !snap.loaded || !snap.hasCarry || snap.multi != snap.targetMulti {
-		return false, 0
+		return nil
 	}
-	return true, snap.generation
+	names := make(map[string]bool, len(roots))
+	for _, root := range roots {
+		name := filepath.Base(root)
+		_, empty := emptyRoots[name]
+		names[name] = empty
+	}
+	return &savedDates{
+		generation:    snap.generation,
+		base:          base,
+		roots:         names,
+		seen:          seen,
+		errorSubtrees: errorSubtrees,
+		sacdRead:      snap.sacdRead,
+	}
+}
+
+// noteSACDRead records that this scan has a complete answer about the SACD
+// image at rel, and the tracks that gave: none for a file that is no SACD.
+// A track of the image that is not among them was retired on purpose. A
+// scan with no saved dates to judge keeps no note.
+func (s *Scanner) noteSACDRead(rel string, tracks map[string]struct{}) {
+	snap := s.firstIndexed
+	if snap == nil || !snap.hasCarry {
+		return
+	}
+	snap.sacdMu.Lock()
+	defer snap.sacdMu.Unlock()
+	snap.sacdRead[rel] = tracks
 }
 
 // savedDateKey is the carry key for a path this scan is about to insert.

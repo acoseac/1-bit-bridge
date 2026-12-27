@@ -505,6 +505,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   offered a managed field** until 2026-09-29 (the Jobs page's fingerprint
   Enable button, the Duplicates page's policy radios): the next bullet.
 - **A control on the page that offers a managed field is hidden like a tray's row, and one that only offers a change waits to know** (2026-09-29, backlog B68) → History-rules-admin-console.md
+- **What became of a press on that panel belongs to its scope and kind, not to its row** (2026-12-27, backlog B1857). **Don't paint a button or its answer anywhere but in `showPress`, never copy an old row's state into a new one, and don't let `route()` wait before `clearVariantRefresh`.** → History-rules-admin-console.md
 - **The variant panel redraws IN PLACE after a tray save** (2026-09-29, backlog B68) **Don't let `reconcile` move a node the panel owns that is already in place: detaching a node takes the focus out of its subtree.** → History-rules-admin-console.md
 - **A job card says why a switched-on job is inactive in a note of its
   own, never over its description, and never asks for a restart a live

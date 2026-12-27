@@ -1498,7 +1498,8 @@ function ownedGen(ctx, gen) {
 
 // Whether a render asked under generation at has been overtaken, by a newer
 // render of its entry or by a page its route no longer owns: its failure then
-// paints nothing (B1021). A refined search keeps the entry and the view while
+// paints nothing (B1021), and a folder's or a key's page draws no answer that
+// comes then (B1840). A refined search keeps the entry and the view while
 // route() moves the generation; a boost to an operator page moves none.
 function overtaken(ctx, at) {
   return ctx.gen() !== at || !owned(ctx);
@@ -2880,9 +2881,159 @@ function readAsDataURL(file) {
   });
 }
 
+// ---- The library browser: a folder's level, a key's tracks (B1840) ----
+//
+// GET /api/library/browse answers 500 rows of each list, that list's whole
+// count and, where the page was full, a cursor for the rows past it.
+
+// The lists in the order a page draws them, every folder before every track:
+// what the answer calls a list's rows, its count and its cursor, what a request
+// calls that cursor, and how a row of it is made.
+const BROWSE_LISTS = [
+  { rows: "folders", total: "totalFolders", next: "nextFolderCursor", after: "afterFolder", make: folderRow },
+  { rows: "tracks", total: "totalTracks", next: "nextTrackCursor", after: "afterTrack", make: browseTrackRow },
+];
+
+// The most rows the bridge answers in one page.
+const BROWSE_MAX = 2000;
+
+/**
+ * How many rows a list shows, by its kind and its page, where that is more than
+ * the first page: what the page's next draw asks for again. A folder's page is
+ * drawn again each time generated variants land, every few seconds during a
+ * batch, and on the way back from another page.
+ *
+ * In memory, as folderVariantsOpen is.
+ */
+const browseDepths = new Map();
+
+/**
+ * Draw a folder's level or a key: its head, then each list that has rows, or
+ * `empty` where none has. `ask` requests an answer, api.browse's `more` its
+ * argument, and `scope` names the page in browseDepths.
+ *
+ * It draws once, when every list is as deep as the reader had it: route()
+ * restores the place right after, and its row has to be there by then.
+ */
+async function renderBrowse(view, ctx, { scope, ask, head, empty }) {
+  const at = ctx.gen();
+  const left = () => overtaken(ctx, at);
+  clear(view);
+  view.appendChild(spinner());
+  let r;
+  try {
+    r = await ask();
+  } catch (e) {
+    if (isAborted(e) || left()) return;
+    clear(view);
+    view.appendChild(errorState(e));
+    return;
+  }
+  // Before the lists ask for more, too: what a page the reader has left asked
+  // for here would end the request of the page drawn since (getJSON's keys).
+  if (left()) return;
+  const lists = BROWSE_LISTS.map((kind) => browseList(kind, `${kind.rows} ${scope}`, ask, left));
+  await Promise.all(lists.map((l) => l.open(r)));
+  if (left()) return;
+  clear(view);
+  view.appendChild(head(r));
+  const drawn = lists.map((l) => l.draw()).filter(Boolean);
+  if (!drawn.length) view.appendChild(empty());
+  drawn.forEach((n) => view.appendChild(n));
+}
+
+/**
+ * One list of a browse page: its rows and, while the bridge has more of them, a
+ * foot under them, Show more and how many of how many are shown. `key` is the
+ * list's in browseDepths. `left` says whether the reader has left the page: an
+ * answer that comes after that is not drawn, and no depth is kept of it.
+ */
+function browseList(kind, key, ask, left) {
+  const rows = el("div", { class: "rows" });
+  let first = 0; // how many the first page brought
+  let total = 0;
+  let next = "";
+  const shown = () => rows.childElementCount;
+  const more = () => next !== "" && shown() < total;
+
+  // A page with no rows ends the list, and so does one whose cursor is the one
+  // that asked for it: a name that is no UTF-8 reaches the browser with other
+  // characters in it, and its cursor can bring the same page for ever.
+  const take = (page, sent) => {
+    const came = page[kind.rows] || [];
+    came.forEach((x) => rows.appendChild(kind.make(x)));
+    total = page[kind.total] || 0;
+    next = came.length && page[kind.next] !== sent ? page[kind.next] || "" : "";
+  };
+  const load = async (limit) => {
+    const sent = next;
+    const page = await ask({ after: kind.after, cursor: sent, limit });
+    if (!left()) take(page, sent);
+  };
+  const keepDepth = () => {
+    if (shown() > first) browseDepths.set(key, shown());
+    else browseDepths.delete(key);
+  };
+
+  const foot = () => {
+    const id = `${kind.rows}-shown`;
+    const count = el("span", { attrs: { id } });
+    const note = el("span", { attrs: { role: "status" } });
+    const button = el("button", { class: "btn", text: "Show more", attrs: { type: "button", "aria-describedby": id } });
+    const box = el("div", { class: "detail-actions" }, button, el("span", { class: "detail-stats muted small" }, count, note));
+    const say = () => { count.textContent = `${shown().toLocaleString("en")} of ${total.toLocaleString("en")} ${kind.rows}`; };
+    say();
+    button.addEventListener("click", async () => {
+      const had = shown();
+      let failed = "";
+      setDisabled(button, true);
+      note.textContent = "";
+      try {
+        await load();
+      } catch (e) {
+        failed = `Could not load more: ${e.message}`;
+      }
+      if (left()) return;
+      keepDepth();
+      say();
+      note.textContent = failed;
+      setDisabled(button, false);
+      if (more()) return;
+      // The button goes, and the focus it has, or setDisabled has just given it
+      // back, goes to the first new row, or to the last where none came.
+      const focused = document.activeElement === button;
+      box.remove();
+      if (!focused) return;
+      const row = rows.children[Math.min(had, shown() - 1)];
+      if (row.tagName !== "A") row.setAttribute("tabindex", "-1");
+      row.focus({ preventScroll: true });
+    });
+    return box;
+  };
+
+  return {
+    // open takes the page's first answer and then, in one request, the rest of
+    // what the reader had open. Where that fails the first page stands, its
+    // Show more under it.
+    open: async (r) => {
+      take(r);
+      first = shown();
+      const rest = (browseDepths.get(key) || 0) - first;
+      if (rest > 0 && next) await load(Math.min(rest, BROWSE_MAX)).catch(() => {});
+    },
+    // draw is the list as the page shows it, null where it has no rows. The
+    // rows lie in a list-body, as renderPagedList's do: there player.css gives
+    // them their heights as they go in, and without those WebKit restores no
+    // place.
+    draw: () => {
+      keepDepth();
+      return shown() ? el("div", { class: "list-body" }, rows, more() ? foot() : null) : null;
+    },
+  };
+}
+
 export async function renderFolders(view, ctx) {
   const { params, setToolbar, setCrumb } = ctx;
-  const at = ctx.gen();
   setToolbar(null);
   const path = params.get("path") || "";
   // Both derived from the path, so both are painted BEFORE the fetch:
@@ -2901,33 +3052,16 @@ export async function renderFolders(view, ctx) {
   setCrumb(crumbs(folderAncestors(path), leaf));
   if (leaf) setAxisTitle(leaf);
 
-  clear(view);
-  view.appendChild(spinner());
-  let r;
-  try {
-    r = await api.browse(path);
-  } catch (e) {
-    if (isAborted(e) || overtaken(ctx, at)) return;
-    clear(view);
-    view.appendChild(errorState(e));
-    return;
-  }
-  clear(view);
-
-  // The whole node, not this page. The rollup is the only honest source
-  // for a folder's totals — summing the returned page under-counts the
-  // moment a node has more children than one page, which on a
-  // 647-folder root meant showing half the library.
-  view.appendChild(folderSummary(r, path));
-
-  const list = el("div", { class: "rows" });
-  (r.folders || []).forEach((f) => list.appendChild(folderRow(f)));
-  (r.tracks || []).forEach((t) => list.appendChild(browseTrackRow(t)));
-  if (!list.childElementCount) {
-    view.appendChild(emptyState("Nothing here"));
-    return;
-  }
-  view.appendChild(list);
+  await renderBrowse(view, ctx, {
+    scope: `path=${path}`,
+    ask: (more) => api.browse(path, more),
+    // The whole node, not this page. The rollup is the only honest source
+    // for a folder's totals — summing the returned page under-counts the
+    // moment a node has more children than one page, which on a
+    // 647-folder root meant showing half the library.
+    head: (r) => folderSummary(r, path),
+    empty: () => emptyState("Nothing here"),
+  });
 }
 
 /**
@@ -3150,57 +3284,44 @@ export function renderNow(view, ctx) {
 /**
  * A key-filtered track list.
  *
- * This exists because the Smart Mixes harmonic wheel deep-links to a
+ * This exists because the harmonic wheel on Stats deep-links to a
  * single Camelot code, and the only view that ever answered that was
  * the Library Inspector. Folders would be the wrong home for it —
  * harmonic key has nothing to do with directory structure — so the
  * question gets a view of its own, backed by the same
  * `/api/library/browse?camelot=` the Inspector used, which already
- * returns exactly a filtered track list and no folders.
+ * returns exactly a filtered track list and no folders. The list is
+ * drawn as a folder's tracks are, Show more under it.
  */
 export async function renderTracks(view, ctx) {
   const { params, setToolbar, setCrumb, trail } = ctx;
   setToolbar(null);
   const camelot = (params.get("camelot") || "").toUpperCase();
-  clear(view);
   if (!/^\d+[AB]$/.test(camelot)) {
+    clear(view);
     view.appendChild(emptyState("Tracks by key",
       "Open a segment of the harmonic wheel on Smart Mixes to list the tracks in that key."));
     return;
   }
-  const at = ctx.gen();
-  view.appendChild(spinner());
-  let r;
-  try {
-    r = await api.browseByKey(camelot);
-  } catch (e) {
-    if (isAborted(e) || overtaken(ctx, at)) return;
-    clear(view);
-    view.appendChild(errorState(e));
-    return;
-  }
-  // As renderCollectionDetail's: every route ends the request, a boost none.
-  if (!owned(ctx)) return;
-  clear(view);
-  // The human pitch, not the wheel code: "A minor" names the page in the
-  // same vocabulary the line below it uses.
-  const keyName = r.keyName || camelot;
-  setCrumb(crumbs(crumbAncestors(trail, [CRUMB_ROOTS.mixes]), keyName));
-  setAxisTitle(keyName);
-
-  const tracks = r.tracks || [];
-  // keyName is the human pitch ("A minor"); the code alone is jargon to
-  // anyone who has not memorised the wheel.
-  view.appendChild(el("p", { class: "muted small", text:
-    `${plural(tracks.length, "track")} in ${r.keyName || camelot} (${r.keyFilter || camelot})` }));
-  if (!tracks.length) {
-    view.appendChild(emptyState("Nothing in this key",
-      "No analysed track carries this key. Run an analysis pass if the library is new."));
-    return;
-  }
-  const list = el("div", { class: "rows" });
-  tracks.forEach((t) => list.appendChild(browseTrackRow(t)));
-  view.appendChild(list);
+  await renderBrowse(view, ctx, {
+    scope: `camelot=${camelot}`,
+    ask: (more) => api.browseByKey(camelot, more),
+    head: (r) => {
+      // The human pitch, not the wheel code: "A minor" names the page in the
+      // same vocabulary the line below it uses.
+      const keyName = r.keyName || camelot;
+      setCrumb(crumbs(crumbAncestors(trail, [CRUMB_ROOTS.mixes]), keyName));
+      setAxisTitle(keyName);
+      // keyName is the human pitch ("A minor"); the code alone is jargon to
+      // anyone who has not memorised the wheel. The key's whole count, not the
+      // rows of a page, which stop at 500.
+      const n = r.totalTracks || 0;
+      return el("p", { class: "muted small", text:
+        `${n.toLocaleString("en")} ${n === 1 ? "track" : "tracks"} in ${keyName} (${r.keyFilter || camelot})` });
+    },
+    empty: () => emptyState("Nothing in this key",
+      "No analysed track carries this key. Run an analysis pass if the library is new."),
+  });
 }
 
 export async function renderSearch(view, ctx) {

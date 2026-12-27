@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -584,4 +585,99 @@ func TestRegenerate_HeavyRotationFloorDegrades(t *testing.T) {
 	if len(items) != 3 {
 		t.Errorf("heavyRotation items = %d, want 3 (single plays surfaced by floor 1)", len(items))
 	}
+}
+
+// gonePaths returns n paths that no track is added for: what the history
+// keeps of files that were renamed, moved or deleted.
+func gonePaths(n int) []string {
+	paths := make([]string, n)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("/gone/%02d.flac", i)
+	}
+	return paths
+}
+
+// liveTracks adds n tracks under dir, each by an artist and on an album of
+// its own so that no diversity cap decides a case, and returns their paths.
+func liveTracks(t *testing.T, s *manifest.Store, dir string, n int) []string {
+	t.Helper()
+	paths := make([]string, n)
+	tracks := make([]*manifest.Track, n)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("/%s/%02d.flac", dir, i)
+		tracks[i] = &manifest.Track{
+			Path: paths[i], Size: 1, ModTime: time.Unix(1, 0), Duration: fp(200),
+			Title: "T" + paths[i], Artist: "Artist " + paths[i], Album: "Album " + paths[i],
+		}
+	}
+	if err := s.UpsertTrackBatch(context.Background(), tracks); err != nil {
+		t.Fatalf("UpsertTrackBatch: %v", err)
+	}
+	return paths
+}
+
+// requireShelf regenerates and fails unless the mix with that slug was made
+// and holds want, in any order. Other mixes may have been made beside it.
+func requireShelf(t *testing.T, s *manifest.Store, opts Options, slug string, want []string) {
+	t.Helper()
+	if _, err := Regenerate(context.Background(), s, opts); err != nil {
+		t.Fatalf("Regenerate: %v", err)
+	}
+	got, made := cachedShelves(t, s)[slug]
+	if !made {
+		t.Fatalf("%s was not made, want it with the %d tracks still in the library", slug, len(want))
+	}
+	if !slices.Equal(sortedCopy(got), sortedCopy(want)) {
+		t.Fatalf("%s holds %v, want %v", slug, got, want)
+	}
+}
+
+// Forgotten Favorites reads the most played paths of the whole history. 45
+// favourites whose files are gone, played more than the live ones, used to
+// take all but five of its 50 places, and with fewer than ten tracks left the
+// mix was not made for as long as the history kept their plays.
+func TestRegenerate_ForgottenFavoritesIsMadeOfTracksStillInTheLibrary(t *testing.T) {
+	s := openGenStore(t)
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	opts := DefaultOptions(now.UnixNano(), false)
+
+	live := liveTracks(t, s, "live", opts.Engine.MinForgotten+2)
+	seedDailyPlays(t, s, now, "", []int{40, 41, 42, 43}, gonePaths(opts.Engine.MaxItems-5)...)
+	seedDailyPlays(t, s, now, "", []int{40, 41, 42}, live...)
+
+	requireShelf(t, s, opts, "forgotten-favorites", live)
+}
+
+// Daily Mix's familiar part reads twice the shelf's size, 100 paths. After a
+// change of the library folders the 95 old paths still outrank the new ones,
+// which left five, under the ten the mix needs. With analysis off the
+// familiar part is the whole mix.
+func TestRegenerate_DailyMixIsFamiliarWithTracksStillInTheLibrary(t *testing.T) {
+	s := openGenStore(t)
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	opts := DefaultOptions(now.UnixNano(), false)
+
+	live := liveTracks(t, s, "live", opts.Engine.MinDailyFamiliar+2)
+	seedDailyPlays(t, s, now, "", []int{20, 21, 22}, gonePaths(2*opts.Engine.MaxItems-5)...)
+	seedDailyPlays(t, s, now, "", []int{20, 21}, live...)
+
+	requireShelf(t, s, opts, "daily-mix", live)
+}
+
+// Heavy Rotation lowers its play-count floor until enough paths came back.
+// Ten paths that are gone used to end that at three plays, where only four
+// live tracks are, so the mix was left out although one play as the floor
+// fills it.
+func TestRegenerate_HeavyRotationFloorCountsTracksStillInTheLibrary(t *testing.T) {
+	s := openGenStore(t)
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	opts := DefaultOptions(now.UnixNano(), false) // HeavyRotationMinPlays: 3
+
+	often := liveTracks(t, s, "often", 4)
+	once := liveTracks(t, s, "once", opts.Engine.MinHeavyRotation-2)
+	seedDailyPlays(t, s, now, "", []int{1, 2, 3}, gonePaths(opts.Engine.MinHeavyRotation)...)
+	seedDailyPlays(t, s, now, "", []int{1, 2, 3}, often...)
+	seedDailyPlays(t, s, now, "", []int{1}, once...)
+
+	requireShelf(t, s, opts, "heavy-rotation", slices.Concat(often, once))
 }
