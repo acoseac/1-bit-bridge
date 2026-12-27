@@ -5325,13 +5325,15 @@ function initSettings() {
       backupBtn.textContent = "Snapshotting…";
       try {
         await API.post("/api/backups");
-        await refreshBackups();
       } catch (err) {
         alert("Snapshot failed: " + err.message);
       } finally {
         backupBtn.textContent = oldText;
         setDisabled(backupBtn, false);
       }
+      // After a failure too: on a full disk the bridge may have removed older
+      // snapshots for one it then could not write (B1811).
+      await refreshBackups();
     });
   }
   refreshBackups();

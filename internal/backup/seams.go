@@ -15,6 +15,35 @@ import (
 // t.Cleanup once every verification it started has returned. Production
 // code never calls them.
 
+// captureFault, nil in production, is asked by each step a capture takes in
+// the backups folder (snapshotStep), given the step's name, for the failure to
+// answer in its place.
+var captureFault func(step string) error
+
+// SetCaptureFaultForTest sets the function that stands a failure in for a
+// step a capture takes in the backups folder, and returns the restore: given
+// the step's name, it answers the failure the step meets instead of running,
+// or nil to let it run. The steps are "backups" (the backups folder, made
+// where there is none; SetMkdirBackupsForTest stands in for the making itself),
+// "folder" (the snapshot's own made), "owner" (its owner lock), "database"
+// (VACUUM INTO), "copy" (each file copied beside it), "floor" (the player's
+// reservation floor), "manifest" and "remove" (the folder of a capture that
+// failed, removed again).
+func SetCaptureFaultForTest(fn func(step string) error) (restore func()) {
+	prev := captureFault
+	captureFault = fn
+	return func() { captureFault = prev }
+}
+
+// SetMkdirBackupsForTest replaces the making of the backups folder a capture
+// begins with (fsutil.MkdirAll), given its path and mode, and returns the
+// restore.
+func SetMkdirBackupsForTest(fn func(path string, perm os.FileMode) error) (restore func()) {
+	prev := mkdirBackups
+	mkdirBackups = fn
+	return func() { mkdirBackups = prev }
+}
+
 // afterCheck, nil in production, runs once a verification's check has
 // ended, before its verdict is written, with the backups folder's lock
 // held: a test parks a verification there.
