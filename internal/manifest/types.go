@@ -258,7 +258,7 @@ type Track struct {
 	Work      string `json:"work,omitempty"`
 
 	// OriginalYear distinguishes the year the album was first
-	// released (ID3v2 TORY / TDOR; Vorbis ORIGINALYEAR /
+	// released (ID3v2 TOR / TORY / TDOR; Vorbis ORIGINALYEAR /
 	// ORIGINALDATE) from Year (which often holds the pressing /
 	// remaster year for catalog re-issues). Many collectors treat
 	// OriginalYear as the canonical sort key.
