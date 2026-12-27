@@ -858,6 +858,9 @@ type Result struct {
 	Dir string
 	// CaptureErr is why no bundle was kept.
 	CaptureErr error
+	// Room is what the pass did to make room for its capture, whether or not
+	// a bundle was then kept; the zero Room where it made none.
+	Room Room
 	// Verify is the kept bundle's verification.
 	Verify VerifyResult
 	// VerifyErr reports verification, publication or read-back failures,

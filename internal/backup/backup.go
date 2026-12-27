@@ -309,8 +309,11 @@ func captureInto(ctx context.Context, src Sources, own **owner) (snapDir string,
 	if err := fsutil.MkdirAll(backupsRoot, 0o700); err != nil {
 		return "", fmt.Errorf("create backups root: %w", err)
 	}
-	dst, err := createUniqueSnapshotDir(backupsRoot, time.Now().UTC())
-	if err != nil {
+	var dst string
+	if err := snapshotStep("folder", func() (err error) {
+		dst, err = createUniqueSnapshotDir(backupsRoot, time.Now().UTC())
+		return err
+	}); err != nil {
 		return "", fmt.Errorf("create snapshot dir: %w", err)
 	}
 	// Reap the partial dir on any failure past this point. A failed /
@@ -323,16 +326,17 @@ func captureInto(ctx context.Context, src Sources, own **owner) (snapDir string,
 		if retErr != nil {
 			(*own).release()
 			*own = nil
-			_ = os.RemoveAll(dst)
+			_ = snapshotStep("remove", func() error { return os.RemoveAll(dst) })
 		}
 	}()
 	// The snapshot is this capture's until its verification ends: owned
 	// before anything is copied into it or its manifest is published.
-	o, err := takeOwner(dst)
-	if err != nil {
+	if err := snapshotStep("owner", func() (err error) {
+		*own, err = takeOwner(dst)
+		return err
+	}); err != nil {
 		return "", fmt.Errorf("own the snapshot: %w", err)
 	}
-	*own = o
 
 	var captured []string
 	// Each captured file's size and SHA-256 as it is written (backlog
@@ -341,7 +345,7 @@ func captureInto(ctx context.Context, src Sources, own **owner) (snapDir string,
 	if src.ManifestDB != "" {
 		if _, err := os.Stat(src.ManifestDB); err == nil {
 			out := filepath.Join(dst, ManifestDBFileName)
-			if err := vacuumInto(ctx, src.ManifestDB, out); err != nil {
+			if err := snapshotStep("database", func() error { return vacuumInto(ctx, src.ManifestDB, out) }); err != nil {
 				return "", fmt.Errorf("vacuum manifest db: %w", err)
 			}
 			// SQLite wrote the copy, so its baseline is one read of it, now,
@@ -453,7 +457,7 @@ func captureInto(ctx context.Context, src Sources, own **owner) (snapDir string,
 			if err != nil {
 				return "", err
 			}
-			size, sum, err := writeFromHashed(filepath.Join(dst, engine.ReservationFileName), bytes.NewReader(data), 0o600)
+			size, sum, err := writeSnapshotFile("floor", filepath.Join(dst, engine.ReservationFileName), bytes.NewReader(data), 0o600)
 			if err != nil {
 				return "", err
 			}
@@ -477,10 +481,32 @@ func captureInto(ctx context.Context, src Sources, own **owner) (snapDir string,
 		Baselines:           baselines,
 		Verification:        pendingRecord(now, slices.Contains(captured, ManifestDBFileName), filepath.Base(dst)),
 	}
-	if err := writeManifest(filepath.Join(dst, ManifestFile), m); err != nil {
+	if err := snapshotStep("manifest", func() error { return writeManifest(filepath.Join(dst, ManifestFile), m) }); err != nil {
 		return "", fmt.Errorf("write snapshot manifest: %w", err)
 	}
 	return dst, nil
+}
+
+// snapshotStep runs do, a step of a capture that makes its snapshot's own
+// folder, writes a file in it or removes it, under the name a test stands a
+// failure in for it by (captureFault).
+func snapshotStep(step string, do func() error) error {
+	if captureFault != nil {
+		if err := captureFault(step); err != nil {
+			return err
+		}
+	}
+	return do()
+}
+
+// writeSnapshotFile is writeFromHashed of a file in a snapshot's own folder,
+// as the capture's step named (snapshotStep).
+func writeSnapshotFile(step, dstPath string, r io.Reader, mode os.FileMode) (size int64, sum string, err error) {
+	err = snapshotStep(step, func() (err error) {
+		size, sum, err = writeFromHashed(dstPath, r, mode)
+		return err
+	})
+	return size, sum, err
 }
 
 // Restore copies files from a snapshot directory back into place.
@@ -1856,7 +1882,7 @@ func copyFileHashed(ctx context.Context, srcPath, dstPath string, mode os.FileMo
 		return 0, "", err
 	}
 	defer in.Close()
-	return writeFromHashed(dstPath, in, mode)
+	return writeSnapshotFile("copy", dstPath, in, mode)
 }
 
 // baselineOf is the baseline of the file at path, read once from its start,
