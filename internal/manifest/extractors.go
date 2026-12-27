@@ -667,7 +667,9 @@ var Ext = map[string]bool{
 // first (#1128's hold) and votes there on its album's year, so a row beside it
 // that the year pass then moves is in the delta too. One that already shows its
 // TYE, because its album gave it that year, loses the pass's record alone and
-// is stamped. Every other row re-extracts byte-identical and rides the
+// is stamped. A year is also part of what makes two rows copies of one track,
+// so where duplicates are filtered a changed year can bring back a copy that
+// was held back, or hold one back. Every other row re-extracts byte-identical and rides the
 // version-stamp leg; SACD ISO virtual rows re-expand as on every bump.
 // ProtocolVersion stays 1.
 const ExtractorVersion = 34

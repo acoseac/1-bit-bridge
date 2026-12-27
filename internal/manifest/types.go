@@ -264,10 +264,9 @@ type Track struct {
 	// OriginalYear as the canonical sort key.
 	//
 	// Pointer + omitempty so the absent-vs-zero distinction
-	// matches Year / TrackNumber / DiscNumber. The presence-gate
-	// from PR-B applies: only set when the underlying tag is
-	// actually present in the raw map (a returned "0" still counts
-	// as present; only absence drops to nil).
+	// matches Year / TrackNumber / DiscNumber, but never a 0: it is
+	// set only when the tag is present and holds a year from 1 to
+	// 9999 (parseYearPrefix); anything else is nil.
 	OriginalYear *int `json:"originalYear,omitempty"`
 
 	// Compilation is the file's own "part of a compilation" flag: ID3v2
