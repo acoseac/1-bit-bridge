@@ -2430,6 +2430,23 @@
   the rest (`TestADateDhowdenCannotParseIsReadByItsYearPrefix`,
   `TestAnID3OrMP4DateHoldsNoYearOne`,
   `TestScanner_V22_AnUnparseableDateJoinsTheDelta_AReadableOneOnlyStamps`).
+  **An ID3v2.2 tag's TYE and TOR are its release and original years, asked
+  for in a tag of that format alone** (ExtractorVersion 34, 2026-12-27,
+  backlog B1798). dhowden reads `TYE`, but the presence gate asked for
+  `yearTagAliases` alone, so every file with such a tag (iTunes wrote them
+  for years) indexed with no year, and nothing asked for `TOR`. The gate, the
+  re-read and `TOR` go through `id3v22HasFrame`, the one test of that format,
+  which takes the frame's name since then, and read the text under its exact
+  key. A `TYE` dhowden answers 0 for (`1999-03`, ` 1999 `) is read again by
+  `parseYearPrefix` (`id3v22Year`), one that holds no year is a present 0, and
+  a whole number stands whatever its size (`10000`, `-1`), all as an ID3v2.3
+  `TYER` of that text reads; a `TOR` `parseYearPrefix` refuses is nil.
+  **Don't put TYE in `yearTagAliases` or TOR among the original year's
+  names**: those are asked of every format, in any case, so a Vorbis comment
+  or an MP4 freeform of that name would be a year
+  (`TestAnID3v22TagsYearsAreRead`,
+  `TestAFieldCalledTYEOrTORIsAYearInAnID3v22TagAlone`,
+  `TestScanner_V34_AnID3v22YearJoinsTheDelta_AnUnchangedRowOnlyStamps`).
 
 - **A track or disc number is the leading number of the value the tag
   writes, followed by nothing, by "/" (whitespace before it or none) and

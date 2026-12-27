@@ -117,9 +117,10 @@ var reviewedBuildSites = map[string][]string{
 		"go test -v -race -tags @TAGS@ -overlay \"$RUNNER_TEMP/native-overlay.json\" ./internal/player/playback -run '^TestNativeIntegration' -timeout 5m | tee \"$RUNNER_TEMP/native-backend-integration.log\"",
 
 		"BRIDGE_TEST_SMALL_VOLUME=/mnt/b264-small go test -tags @TAGS@ ./internal/transcode/ -run 'TestARenditionThatCouldNotBeWrittenWholeIsNotPublished' -count=1 -v",
+		"go test -tags @TAGS@ ./internal/transcode/ ./internal/analyze/ -run 'TheFileItIsGivenAndNotItsNeighbour$' -count=1 -v | tee \"$RUNNER_TEMP/sox-names.log\"",
 		"GOTMP=$(go run ./.github/scripts/printtmpdir 2>/dev/null || echo \"$TEMP\")",
 		"run: go vet -tags @TAGS@ ./...",
-		"run: go test -tags @TAGS@ -timeout 30m ./...",
+		"run: go test -tags @TAGS@ -timeout 45m ./...",
 		"go run -tags @TAGS@ ./scripts/dac-profiles/ios-export -check",
 		"go test -tags @TAGS@ ./internal/player/dacprofile ./scripts/dac-profiles/ios-export -count=1 -v",
 		"go test -c -tags @TAGS@ -o \"$RUNNER_TEMP/consolelan.test\" ./internal/consolelan",

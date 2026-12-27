@@ -217,6 +217,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   WaitGroup (SQLite corruption), cleans up in-flight jobs, and flushes the auth
   store's debounce buffer. Same rule for the updater's auto-install restart.
 - **…and a restart request exits with `supervision.RestartExitCode` (75), a stop with 0: an exit 0 is what a supervisor leaves stopped** (2026-09-29, backlog B201). `admin.Deps.Restart` and `AutoInstallRestart` are both `restart.request`, never a bare `cancel`. **Windows needs two more parts, both load-bearing**: the service's recovery actions, and a handler that returns the exit code WITHOUT reporting Stopped first. **And `bridge start` kickstarts a loaded agent.** → History-rules-config-lifecycle.md · doc: docker.md
+- **`supervision.IsSupervised` holds each service manager's variable to a PID as well, because every child inherits the variables** (B1813). launchd: a label that is neither `0` nor `application.…`, under PID 1. systemd: `INVOCATION_ID`, with a `SYSTEMD_EXEC_PID` that is our own or absent (before 248). **Never let a variable alone decide where a PID can be asked**: a bridge started by hand would be offered "Restart now" and stay down.
 - **A live backup retries Windows sharing/access failures while opening files replaced by rename, with atomicwrite’s bounded, cancellable backoff; persistent errors still refuse it.** **Only a reservation refused as data gets backup’s player reset advice; cancellation, an expired context and file-access errors never do. Exhausted sharing/access retries say the file was busy and to retry the backup.** → History-rules-config-lifecycle.md
 - **Atomic writes: stage, then rename with retry.** `RenameWithRetry` absorbs
   the Windows AV scan-on-close window; the deferred `Close` must be registered
@@ -493,6 +494,13 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   every logger to the pre-Init handler forever and Windows service log redirects
   would never reach them. No `log.Printf` anywhere in `internal/`; that is also
   what makes the CodeQL log-injection dismissal sound.
+- **Never set the `log` package's output, flags or prefix after `logging.Init`**
+  (B1815). Init puts `flacNoteFilter` around slog's writer there: it drops the
+  FLAC library's note, one line per frame at 176.4 and 24 kHz, and knows it by
+  its first bytes. A new output takes the filter out; a date, a time, a file or
+  a prefix puts text before the note.
+  `TestTheFLACLibraryStillLogsItsNoteForEveryFrame` turns red when an upgrade
+  begins the note otherwise: look at the filter then.
 - **Use SEPARATE `http.Client`s for a probe and the mutation it gates.**
   `Client.Timeout` caps the whole request regardless of the request context, so
   reusing a 200ms probe client for a 30s mutation fails at 200ms. Same class: the
@@ -509,27 +517,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   creates the user** — otherwise `WORKDIR`/`VOLUME` create it root-owned and the
   first-run cert mint fails. Env overrides apply between defaults and path
   resolution so relative paths keep their config-dir semantics.
-- **`ReapOrphans`-style directory reapers must refuse an empty root, BEFORE
-  anything resolves it — and not because `os.ReadDir("")` reads the working
-  directory, which is false.** It fails with ENOENT on every platform, and
-  `filepath.WalkDir("")` visits `""` with an lstat ENOENT (measured with
-  go1.26.6 on macOS, Linux and Windows; this bullet said otherwise until
-  #1031). The working directory is reached through what an empty root
-  BECOMES: `filepath.Clean("")` is `"."`, `filepath.Abs("")` is the working
-  directory, `filepath.EvalSymlinks("")` answers `"."`, and
-  `filepath.Join("", name)` is relative to it, which let `os.RemoveAll`
-  delete the working directory's `sub/` in the probe. The EvalSymlinks case
-  is why `integrity.TakeSidecarInventory`'s and
-  `TreeHoldsVariantSidecars`' refusals are load-bearing: both resolve the
-  root before walking. Everywhere else the refusal keeps a future
-  resolution from reaching the working directory, and makes an empty root
-  an explicit answer rather than one that rests on ReadDir's error (in
-  `backup.ReapOrphans`, an error the caller reports instead of a silent
-  no-op). **A test of such a refusal must plant something in the working
-  directory** (`t.Chdir` into a temp dir) and require it untouched, or it
-  cannot see the change that matters, a root resolved before the listing.
-  The updater's and the orphan sweeper's planted nothing and passed with the
-  refusal deleted, and backup's had no test.
+- **`ReapOrphans`-style directory reapers must refuse an empty root, BEFORE anything resolves it — and not because `os.ReadDir("")` reads the working directory, which is false.** **A test of such a refusal must plant something in the working directory** (`t.Chdir` into a temp dir) and require it untouched. → History-rules-config-lifecycle.md
 - **…and a listing of the backups folder that `os.ReadDir` answers as not
   there, or as not a directory, asks Lstat before it answers** (2026-10-31,
   B604's fourth round). `os.ReadDir` opens with `O_DIRECTORY` and answers a
