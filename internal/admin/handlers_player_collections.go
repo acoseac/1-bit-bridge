@@ -1,6 +1,9 @@
 package admin
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -41,6 +44,10 @@ type playerCollectionDTO struct {
 	Kind     string `json:"kind,omitempty"`
 	Subtitle string `json:"subtitle,omitempty"`
 	HasCover bool   `json:"hasCover,omitempty"`
+	// CoverVersion is the hash of the uploaded cover's picture as its record
+	// holds it, which the console puts into the cover's address, so another
+	// picture has another address. Left out where there is no uploaded cover.
+	CoverVersion string `json:"coverVersion,omitempty"`
 	// Provenance, playlists only: which device last wrote this backup
 	// and when the bridge received it. A smart mix has neither — it is
 	// generated here — so both stay empty and omitempty drops them.
@@ -151,10 +158,11 @@ func (s *Server) apiPlayerPlaylists(w http.ResponseWriter, r *http.Request) {
 
 	out := make([]playerCollectionDTO, 0, len(rows))
 	for _, p := range rows {
-		_, hasCover := covers[strings.ToLower(p.ID)]
+		cover, hasCover := covers[strings.ToLower(p.ID)]
 		out = append(out, playerCollectionDTO{
 			ID: p.ID, Name: p.Name, Count: p.TrackCount,
 			HasCover:          hasCover,
+			CoverVersion:      cover.ImageHash,
 			Covers:            mosaicFor(cat, heads[p.ID]),
 			DeviceName:        devices[p.DeviceToken],
 			DeviceTokenPrefix: redactDeviceToken(p.DeviceToken),
@@ -203,11 +211,12 @@ func (s *Server) apiPlayerPlaylistDetail(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	covers := s.coverSet(r, manifest.CoverScopePlaylist)
-	_, hasCover := covers[strings.ToLower(row.ID)]
+	cover, hasCover := covers[strings.ToLower(row.ID)]
 	devices := s.deviceNamesByToken(r)
 	writeJSON(w, http.StatusOK, playerCollectionDetailResponse{
 		Collection: playerCollectionDTO{
 			ID: row.ID, Name: row.Name, Count: len(items), HasCover: hasCover,
+			CoverVersion:      cover.ImageHash,
 			Covers:            mosaicFor(cat, paths),
 			DeviceName:        devices[row.DeviceToken],
 			DeviceTokenPrefix: redactDeviceToken(row.DeviceToken),
@@ -264,13 +273,14 @@ func (s *Server) apiPlayerMixes(w http.ResponseWriter, r *http.Request) {
 	now := s.now()
 	out := make([]playerCollectionDTO, 0, len(rows))
 	for _, m := range rows {
-		_, hasCover := covers[strings.ToLower(m.Slug)]
+		cover, hasCover := covers[strings.ToLower(m.Slug)]
 		out = append(out, playerCollectionDTO{
 			ID: m.Slug, Name: m.Title, Kind: m.Kind, Subtitle: m.Subtitle,
-			Count:       smartPlaylistItemCount(m),
-			HasCover:    hasCover,
-			Covers:      mosaicFor(cat, smartMixHeadPaths(m, mosaicScanDepth)),
-			OutOfSeason: smartMixOutOfSeason(m.Kind, now),
+			Count:        smartPlaylistItemCount(m),
+			HasCover:     hasCover,
+			CoverVersion: cover.ImageHash,
+			Covers:       mosaicFor(cat, smartMixHeadPaths(m, mosaicScanDepth)),
+			OutOfSeason:  smartMixOutOfSeason(m.Kind, now),
 		})
 	}
 	writeJSON(w, http.StatusOK, playerMixesResponse{
@@ -330,11 +340,11 @@ func (s *Server) apiPlayerMixDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	covers := s.coverSet(r, manifest.CoverScopeSmartMix)
-	_, hasCover := covers[strings.ToLower(row.Slug)]
+	cover, hasCover := covers[strings.ToLower(row.Slug)]
 	writeJSON(w, http.StatusOK, playerCollectionDetailResponse{
 		Collection: playerCollectionDTO{
 			ID: row.Slug, Name: row.Title, Kind: row.Kind, Subtitle: row.Subtitle,
-			Count: len(views), HasCover: hasCover, Covers: mosaicFor(cat, paths),
+			Count: len(views), HasCover: hasCover, CoverVersion: cover.ImageHash, Covers: mosaicFor(cat, paths),
 			OutOfSeason: smartMixOutOfSeason(row.Kind, s.now()),
 		},
 		Tracks:     tracks,
@@ -469,20 +479,41 @@ func (s *Server) apiPlayerCollectionCover(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusNotFound, "not_found", "no cover")
 		return
 	}
+	// Read once and served from memory: an upload can replace the file right after,
+	// and the bytes hashed below must be the ones the answer carries.
 	name := manifest.PlaylistCoverFilename(scope, key, cover.Ext)
-	full := filepath.Join(manifest.PlaylistCoverDir(cfg.DataDir), name)
-	if _, err := os.Stat(full); err != nil {
+	picture, modTime, err := manifest.ReadPlaylistCoverFile(filepath.Join(manifest.PlaylistCoverDir(cfg.DataDir), name))
+	if os.IsNotExist(err) {
 		writeError(w, http.StatusNotFound, "not_found", "no cover")
 		return
 	}
-	// The image hash IS a content key, so this response is immutable —
-	// the same reasoning artworkCacheControl applies to a versioned
-	// cover.
-	cc := cacheControlPrivateDay
-	if r.URL.Query().Get("v") != "" {
-		cc = "private, max-age=31536000, immutable"
+	if err != nil {
+		logger.Error("collection cover read", "scope", scope, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal", errMsgInternal)
+		return
 	}
-	serveCacheFile(w, r, full, coverContentType(cover.Ext), cc)
+	w.Header().Set("Content-Type", coverContentType(cover.Ext))
+	w.Header().Set("Cache-Control", collectionCoverCacheControl(picture, r.URL.Query().Get("v")))
+	http.ServeContent(w, r, name, modTime, bytes.NewReader(picture))
+}
+
+// collectionCoverCacheControl says how long a browser may keep picture under an
+// address whose v is version: a day where it has none, a year where version is the
+// hash of these very bytes, and not at all where it is another picture's.
+//
+// The version is held to the bytes served, never to the record: a cover's file is
+// replaced before its record, under no lock a reader takes, so no order of reading
+// the two tells which picture is served. And a day under another picture's address is
+// too long: once that picture is chosen again its address is back, and the browser
+// would show what it kept there.
+func collectionCoverCacheControl(picture []byte, version string) string {
+	if version == "" {
+		return cacheControlPrivateDay
+	}
+	if sum := sha256.Sum256(picture); hex.EncodeToString(sum[:]) != version {
+		return "private, no-store"
+	}
+	return "private, max-age=31536000, immutable"
 }
 
 // collectionKeyPattern bounds a cover key: a playlist UUID or a family
