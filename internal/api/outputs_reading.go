@@ -239,7 +239,7 @@ var defaultReadingLimits = readingLimits{
 type readingSnap struct {
 	at        time.Time
 	rep       mpd.Report
-	endpoint  string
+	endpoint  string // MPD's address as shown, which the output ids are made from
 	password  string
 	conf      conf.File
 	confRead  bool
@@ -411,11 +411,8 @@ func (o *localOutputs) takeReading(ctx context.Context) (snap *readingSnap) {
 	}()
 	cfg := o.outputConfig()
 	_, rep, opt, _, probeLate := o.probeVerdict(ctx)
-	s := &readingSnap{rep: rep, password: cfg.Password}
-	s.endpoint = rep.MPD.Endpoint
-	if s.endpoint == "" {
-		s.endpoint = opt.Endpoint
-	}
+	dial, shown := endpoints(rep, opt)
+	s := &readingSnap{rep: rep, endpoint: shown, password: cfg.Password}
 
 	var sess outputSession
 	var code string
@@ -425,7 +422,7 @@ func (o *localOutputs) takeReading(ctx context.Context) (snap *readingSnap) {
 		// names is not known, and there is no MPD to dial.
 		s.unidentified, code = true, signalpath.MPDTimeout
 	} else {
-		sess, code = o.readingSession(ctx, s.endpoint, cfg.Password)
+		sess, code = o.readingSession(ctx, dial, cfg.Password)
 	}
 	ask := func(cmd func(outputSession, context.Context) (mpd.Reply, error)) (mpd.Reply, bool) {
 		if code != "" {
@@ -439,7 +436,7 @@ func (o *localOutputs) takeReading(ctx context.Context) (snap *readingSnap) {
 	if broken {
 		// A session MPD closed (a restart, a timeout of its own) is dialled
 		// once more in this reading.
-		if sess, code = o.readingSession(ctx, s.endpoint, cfg.Password); code == "" {
+		if sess, code = o.readingSession(ctx, dial, cfg.Password); code == "" {
 			before, _ = ask(statusCommand)
 		}
 	}
@@ -855,13 +852,7 @@ func (o *localOutputs) readConf(ctx context.Context, s *readingSnap, opt mpd.Opt
 		file conf.File
 		read bool
 	}
-	// Inspect's display path may be symlink-resolved. Reopen the configured
-	// name so relative includes use the same directory as the probe.
-	path := opt.Conf
-	if path == "" {
-		path = s.rep.ConfPath
-	}
-	root := confRoot(opt.Root, path)
+	root, path := confName(s.rep, opt)
 	r, late, failed := boundedStep(o, &o.reading.conf, ctx, o.limits.conf, "the mpd.conf read", func() result {
 		r := result{}
 		if path != "" {
@@ -1013,10 +1004,7 @@ func (o *localOutputs) lookUpSong(ctx context.Context, s *readingSnap) *songRow 
 	if uri == "" || o.track == nil {
 		return nil
 	}
-	musicDir := s.rep.MusicDirectory
-	if s.confRead && s.conf.MusicDirectory != "" {
-		musicDir = s.conf.MusicDirectory
-	}
+	musicDir := s.rep.MusicFolderIn(s.conf, s.confRead)
 	roots := o.roots()
 	base := ""
 	if o.loopback != nil {

@@ -28,6 +28,8 @@ const (
 	errMsgSnapshotNotPermitted = "the bridge is not allowed to read a file it backs up, or to write in its backups " +
 		"folder, so no snapshot was kept: give the user the bridge runs as access to its data directory and its " +
 		"config file, then run the backup again"
+	errMsgSnapshotDiskFull = "the disk that holds the backups is full, so no snapshot was kept: free space on that " +
+		"disk, or keep fewer snapshots (\"Snapshots to keep\" in Settings), then run the backup again"
 	errMsgSnapshotStopped = "the backup stopped before it finished (the bridge is shutting down, or the request " +
 		"went away), so no snapshot was kept: run the backup again"
 	errMsgSnapshotFailed = "the bridge could not take the snapshot and kept none of it: the bridge's log says why, " +
@@ -47,15 +49,17 @@ func backupsListRefusal(err error) string {
 // snapshotRefusal is what the console says of err, a snapshot that failed:
 // a file held busy past the read's retries (asked first: on Windows a busy
 // read's last error is an access denial, which is also a permission's), a
-// stop before the end, a permission it lacks, or, for anything else, read
-// the log, which also carries the advice a refusal of the player's identity
-// gives (`bridge reset-player`).
+// stop before the end, a disk with no room left for it, a permission it
+// lacks, or, for anything else, read the log, which also carries the advice a
+// refusal of the player's identity gives (`bridge reset-player`).
 func snapshotRefusal(err error) string {
 	switch {
 	case errors.Is(err, atomicwrite.ErrReadBusy):
 		return errMsgSnapshotBusy
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return errMsgSnapshotStopped
+	case backup.DiskFull(err):
+		return errMsgSnapshotDiskFull
 	case errors.Is(err, fs.ErrPermission):
 		return errMsgSnapshotNotPermitted
 	}
@@ -207,7 +211,9 @@ func pruneWarningText(pruneErr, reapErr error) string {
 // verification and the prune after it run as a job (verifyInBackground).
 // The optional `keep` field in the JSON body overrides the configured
 // retention for this snapshot only — a missing value falls back to
-// `EffectiveKeep()`.
+// `EffectiveKeep()` — for both prunes it can bring: the one that makes room
+// for it on a full disk (backup.CaptureMakingRoom), before the answer, and
+// the one after its verification.
 //
 // Note: this handler does NOT implement download/export — see the
 // list-response comment for why. Operators who need to move
@@ -233,29 +239,34 @@ func (s *Server) apiBackupsCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The capture uses the request context so a slow VACUUM doesn't
-	// outlive a client disconnect. Its verification and the prune after it
-	// do not (backlog B653): they run as a job on the server's own context
-	// (verifyInBackground), so a request that goes away once its snapshot
-	// is written leaves the verdict to come as it would have come.
+	keep := cfg.Backup.EffectiveKeep()
+	if body.Keep != nil {
+		keep = *body.Keep
+	}
+
+	// The capture, and what makes room for it on a full disk, use the
+	// request context so a slow VACUUM doesn't outlive a client disconnect.
+	// Its verification and the prune after it do not (backlog B653): they
+	// run as a job on the server's own context (verifyInBackground), so a
+	// request that goes away once its snapshot is written leaves the verdict
+	// to come as it would have come.
 	src := s.deps.BackupSources
-	capture, err := backup.CaptureSnapshot(r.Context(), src)
+	capture, room, err := backup.CaptureMakingRoom(r.Context(), src, func() int { return keep })
+	// The jobs card caches what the backups folder holds; drop it so the
+	// operator who just pressed this sees their snapshot on the next poll
+	// rather than up to a TTL later, or, where none was kept, what was
+	// removed to make room for it. The job drops it again once its verdict
+	// is written.
+	s.invalidateLastBackup()
+	if room.Full != nil {
+		logger.Warn("admin: a backup met a full disk", "room", room.Words(err == nil))
+	}
 	if err != nil {
 		logger.Error("admin: no snapshot was taken", "err", err)
 		writeError(w, http.StatusInternalServerError, "snapshot-failed", snapshotRefusal(err))
 		return
 	}
 	dst := capture.Dir
-	// The jobs card caches what the backups folder holds; drop it so the
-	// operator who just pressed this sees their snapshot on the next poll
-	// rather than up to a TTL later. The job drops it again once its verdict
-	// is written.
-	s.invalidateLastBackup()
-
-	keep := cfg.Backup.EffectiveKeep()
-	if body.Keep != nil {
-		keep = *body.Keep
-	}
 	s.verifyInBackground(capture, filepath.Join(src.DataDir, backup.BackupsDirName), keep)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"dirName":      filepath.Base(dst),

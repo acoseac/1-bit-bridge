@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,7 +40,7 @@ import (
 func TestChecklistInputReadsTheOutputsBody(t *testing.T) {
 	yes := true
 	mpdObj := &api.OutputMPD{Port: 6600, Addresses: []string{"192.168.1.42"}, Version: "0.24.0", State: "play",
-		ReachableFromLAN: true, LoopbackBaseURL: "http://127.0.0.1:7791"}
+		ReachableFromLAN: true, LoopbackBaseURL: "http://127.0.0.1:7791", MusicFolderUnknown: true}
 	rules := []api.OutputPathRule{{Root: "INTERNAL", State: "mismatch", Checked: 20, Found: 3}}
 	resp := api.OutputsResponse{Outputs: []api.OutputInfo{
 		{Kind: "mpd", Player: api.OutputPlayer{Software: "volumio", Version: "4.119"}, MPD: mpdObj, PathRules: rules,
@@ -51,7 +52,7 @@ func TestChecklistInputReadsTheOutputsBody(t *testing.T) {
 	}}
 	in := checklistInput(resp)
 	if in.Player.Software != "volumio" || in.Player.Version != "4.119" || in.Player.MPDVersion != "0.24.0" ||
-		in.Player.Port != 6600 || len(in.Player.Addresses) != 1 || in.Player.Addresses[0] != "192.168.1.42" {
+		in.Player.Port != 6600 || len(in.Player.Addresses) != 1 || in.Player.Addresses[0] != "192.168.1.42" || !in.Player.MusicFolderUnknown {
 		t.Fatalf("player %+v", in.Player)
 	}
 	if in.Loopback.BaseURL != "http://127.0.0.1:7791" {
@@ -622,6 +623,99 @@ func TestBridgeDoctorSaysTheLoopbackRouteIsNotServing(t *testing.T) {
 	if line.Status != doctor.Fail || !strings.Contains(line.Summary, "answers but is not serving") ||
 		!strings.Contains(line.Hint, "Restart the bridge") {
 		t.Fatalf("music line %+v, want a fail saying the route answers but is not serving", line)
+	}
+}
+
+// TestTheChecklistsMusicLineWhereMPDsFolderIsNotKnown: where MPD answered and
+// the folder it plays from is not known, the Music line says that and how to
+// make it known, since asking MPD again changes nothing. Where the loopback
+// route does not serve, the line fails with the route's own fix, as for any
+// root, and its summary alone names the folder. Every other reason for an
+// unchecked root keeps its words: a known folder beside an index with no
+// track, an MPD that stopped after it was inspected, and an inspection given
+// up, which leaves no report. Each row is read both ways in: by bridge doctor
+// through its one-shot builder, and by the console from the body serve
+// composes, the bridge's own player's element in it.
+func TestTheChecklistsMusicLineWhereMPDsFolderIsNotKnown(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	music := filepath.Join(dir, "Music")
+	if err := os.MkdirAll(music, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var song atomic.Value
+	song.Store("")
+	addr := serveFakeMPD(t, &song)
+	inspected := func(endpoint, folder string) mpd.Report {
+		return mpd.Report{Software: mpd.Software{Name: "Volumio", Version: "4.119"},
+			MPD: mpd.Daemon{Version: "0.24.0", Endpoint: endpoint}, MusicDirectory: folder}
+	}
+	other := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(other.Close)
+	serving, refusing := portOf(t, startProbedRoute(t, true).BaseURL()), portOf(t, startProbedRoute(t, false).BaseURL())
+	const (
+		notTold  = "MPD's music folder could not be told, so Music was not checked"
+		notAsked = "MPD was not asked about Music"
+		plays    = "; it plays through the bridge's loopback HTTP route"
+		silent   = ", and the bridge's loopback HTTP route is not serving"
+		refuses  = ", and the running bridge's loopback HTTP route answers but is not serving tracks"
+		write    = "Write music_directory in MPD's configuration as an absolute path, then restart MPD."
+		askAgain = "Make sure MPD answers (the Player line), then check again."
+	)
+	for _, tc := range []struct {
+		name string
+		// report is what the inspection left, and port the loopback route's.
+		report       mpd.Report
+		port         int
+		status       outputcheck.Status
+		summary, fix string
+	}{
+		{"not known, the route serving", inspected(addr, ""), serving, outputcheck.Warn, notTold + plays, write},
+		{"not known, the route stopped", inspected(addr, ""), 0, outputcheck.Fail, notTold + silent,
+			"Start the bridge, so MPD can fetch those tracks over its loopback HTTP route."},
+		{"not known, the route's port taken", inspected(addr, ""), portOf(t, other.URL), outputcheck.Fail, notTold + silent,
+			"Free the route's port or set output.loopbackPort, then restart the bridge."},
+		{"not known, the route refusing", inspected(addr, ""), refusing, outputcheck.Fail, notTold + refuses,
+			"Restart the bridge, so it reads output.mpd and looks for MPD again."},
+		{"known, no track in the index", inspected(addr, music), serving, outputcheck.Warn, notAsked + plays, askAgain},
+		{"MPD stopped since", inspected("/nonexistent/mpd/socket", ""), serving, outputcheck.Warn, notAsked + plays, askAgain},
+		{"the inspection given up", mpd.Report{}, serving, outputcheck.Warn, notAsked + plays, askAgain},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{LibraryRoots: []string{music}, DataDir: filepath.Join(dir, "data"), ListenAddress: "127.0.0.1:0",
+				Output: config.OutputConfig{MPD: "on", Endpoint: addr, LoopbackPort: &tc.port}}
+			box := func(c *api.LocalOutputsConfig) {
+				linuxBoxSeam(music)(c)
+				c.Inspect = func(context.Context, mpd.Options) mpd.Report { return tc.report }
+				c.Tracks = func(context.Context) ([]string, error) { return nil, nil }
+			}
+			line := findCheck(t, doctor.Report{Checks: doctorOutputChecklist("", cfg, box)(ctx)}, "music")
+			if want := (doctor.Check{Name: "music", Status: doctor.Status(tc.status), Summary: tc.summary, Hint: tc.fix}); line != want {
+				t.Errorf("bridge doctor's line\n%+v\nwant\n%+v", line, want)
+			}
+
+			base, routeErr := probeLoopbackRoute(ctx, tc.port)
+			lcfg := api.LocalOutputsConfig{LoopbackBaseURL: func() string { return base }}
+			box(&lcfg)
+			store, err := auth.OpenStore(filepath.Join(t.TempDir(), tokensFileName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := api.New(cfg, store, nil, "fp").WithLocalOutputs(lcfg).
+				WithBridgeOutput(staticBridgeOutput{api.BridgeOutputFacts{Listed: true, UUID: thePlayerUUID, State: "stopped", Codecs: []string{"flac"}}})
+			body, err := srv.LocalOutputsResponse(ctx)
+			if err != nil || len(body.Outputs) != 2 || body.Outputs[1].Kind != api.OutputKindBridge {
+				t.Fatalf("serve's body %+v, error %v: want MPD's element and then the player's", body, err)
+			}
+			lines, ok := consoleOutputChecklist(outputChecklistSource{Active: srv.LocalOutputsActive, Outputs: srv.LocalOutputsResponse,
+				LoopbackErr: func() error { return routeErr }, Tokens: store.List})(ctx)
+			if !ok || len(lines) != 4 {
+				t.Fatalf("console: ok %v, %d lines", ok, len(lines))
+			}
+			if want := (admin.OutputCheckLine{Key: "music", Title: "Music", Status: string(tc.status), Summary: tc.summary, Fix: tc.fix}); lines[2] != want {
+				t.Errorf("the console's line\n%+v\nwant\n%+v", lines[2], want)
+			}
+		})
 	}
 }
 

@@ -15,8 +15,14 @@ package backuptest
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
+	"runtime"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -24,6 +30,8 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/dsn"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/sqlitetest"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // sourceRows is how many rows WriteSource writes. A VACUUM compares keys only
@@ -87,6 +95,55 @@ func WriteSource(t testing.TB, path string) {
 func ParkVacuum(t testing.TB) *sqlitetest.Park {
 	t.Helper()
 	return sqlitetest.Arm(t)
+}
+
+// DiskFull answers the driver's own error of a statement that found no room,
+// SQLite's SQLITE_FULL, got from a database of the test's own held to four
+// pages, for a test to stand in for a step of a capture
+// (backup.SetCaptureFaultForTest).
+func DiskFull(t testing.TB) error {
+	t.Helper()
+	db, err := sql.Open("sqlite", dsn.File(filepath.Join(t.TempDir(), "full.db"), "_pragma=max_page_count(4)"))
+	if err != nil {
+		t.Fatalf("backuptest: open a database to fill: %v", err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`CREATE TABLE filled AS SELECT zeroblob(1 << 20) AS b`)
+	var se *sqlite.Error
+	if !errors.As(err, &se) || se.Code()&0xff != sqlite3.SQLITE_FULL {
+		t.Fatalf("backuptest: a database held to four pages answered %v, want SQLITE_FULL", err)
+	}
+	return err
+}
+
+// VolumeFull is the platform's own error of a volume with no room left.
+func VolumeFull() syscall.Errno {
+	if runtime.GOOS == "windows" {
+		return syscall.Errno(112) // ERROR_DISK_FULL: the ENOSPC Go names there is its own
+	}
+	return syscall.ENOSPC
+}
+
+// NoRoomForBackups refuses with errno every making of the backups folder root,
+// which is not there yet, until the test ends (backup.SetMkdirBackupsForTest),
+// as a volume with no room for it does. It answers that refusal, and a check
+// that the making was tried once and left root absent. Call it before
+// registering what drains the test's captures, so that the seam is put back
+// after them.
+func NoRoomForBackups(t testing.TB, root string, errno syscall.Errno) (refused error, requireAbsent func()) {
+	t.Helper()
+	var makings atomic.Int32
+	refused = &os.PathError{Op: "mkdir", Path: backup.BackupsDirName, Err: errno}
+	t.Cleanup(backup.SetMkdirBackupsForTest(func(string, os.FileMode) error {
+		makings.Add(1)
+		return refused
+	}))
+	return refused, func() {
+		t.Helper()
+		if _, err := os.Lstat(root); makings.Load() != 1 || !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the backups folder's making was tried %d time(s), and the folder answers %v; want once, and none there", makings.Load(), err)
+		}
+	}
 }
 
 // AwaitIdle waits for retained backup workers after their callers have been

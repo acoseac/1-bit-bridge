@@ -67,13 +67,16 @@ type Input struct {
 
 // Player is the player software and the MPD it drives. MPDVersion is
 // empty when MPD did not answer. Addresses are the LAN addresses on which
-// MPD's port answered: what a phone can reach.
+// MPD's port answered: what a phone can reach. MusicFolderUnknown is an MPD
+// that answered and whose music folder is not known, so that no root could be
+// checked against it: the Music line alone reads it.
 type Player struct {
-	Software   string // volumio, moode, mpd, or ""
-	Version    string
-	MPDVersion string
-	Port       int
-	Addresses  []string
+	Software           string // volumio, moode, mpd, or ""
+	Version            string
+	MPDVersion         string
+	Port               int
+	Addresses          []string
+	MusicFolderUnknown bool
 }
 
 // DAC is one candidate card. IsMPDsOutput is true only when MPD's ALSA
@@ -122,10 +125,11 @@ type Loopback struct {
 
 // Lines judges in. It returns Player, DAC, Music and Phone, in that order.
 func Lines(in Input) []Line {
+	music := musicLine(in.Roots, in.Loopback, in.Player.MusicFolderUnknown)
 	if in.Unread != "" {
-		return []Line{unreadPlayerLine(in.Unread), uncheckedDACLine(), musicLine(in.Roots, in.Loopback), phoneLine(in.Phones, in.Tokens)}
+		return []Line{unreadPlayerLine(in.Unread), uncheckedDACLine(), music, phoneLine(in.Phones, in.Tokens)}
 	}
-	return []Line{playerLine(in.Player), dacLine(in.DACs, in.Bridge, in.InspectConfig), musicLine(in.Roots, in.Loopback), phoneLine(in.Phones, in.Tokens)}
+	return []Line{playerLine(in.Player), dacLine(in.DACs, in.Bridge, in.InspectConfig), music, phoneLine(in.Phones, in.Tokens)}
 }
 
 // unreadPlayerLine is the Player line of a box the bridge could not read:
@@ -329,7 +333,7 @@ func dsdName(rate int) string {
 	}
 }
 
-func musicLine(roots []RootRule, lb Loopback) Line {
+func musicLine(roots []RootRule, lb Loopback, folderUnknown bool) Line {
 	l := Line{Key: "music", Title: "Music"}
 	if len(roots) == 0 {
 		l.Status = OK
@@ -356,6 +360,11 @@ func musicLine(roots []RootRule, lb Loopback) Line {
 	case "unchecked":
 		l.Summary = "MPD was not asked about " + first.Root
 		l.Fix = "Make sure MPD answers (the Player line), then check again."
+		if folderUnknown {
+			// MPD answers: checking again would say the same.
+			l.Summary = "MPD's music folder could not be told, so " + first.Root + " was not checked"
+			l.Fix = "Write music_directory in MPD's configuration as an absolute path, then restart MPD."
+		}
 	default:
 		l.Summary = first.Root + " is not in MPD's music directory"
 		l.Fix = "Link " + first.Root + " into MPD's music directory (or move it there), then update MPD's database."
