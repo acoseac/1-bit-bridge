@@ -13,8 +13,9 @@
 # footgun in ops/deployment-runbook.md).
 
 $ErrorActionPreference = 'Stop'
-$exe      = 'C:\1-bit-bridge\bin\bridge.exe'
-$cfg      = 'C:\1-bit-bridge\data\bridge.yaml'
+$root     = if ($env:BRIDGE_ROOT) { $env:BRIDGE_ROOT } else { 'C:\1-bit-bridge' }
+$exe      = Join-Path $root 'bin\bridge.exe'
+$cfg      = Join-Path $root 'data\bridge.yaml'
 $taskName = '1-bit-bridge (home-pc)'
 
 Write-Host "--- 1. Stop the bridge (scheduled task + any orphan) ---"

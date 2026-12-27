@@ -11,7 +11,7 @@
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
-$root     = 'C:\1-bit-bridge'
+$root     = if ($env:BRIDGE_ROOT) { $env:BRIDGE_ROOT } else { 'C:\1-bit-bridge' }
 $src      = Join-Path $root 'src'
 $exe      = Join-Path $root 'bin\bridge.exe'
 $taskName = '1-bit-bridge (home-pc)'
