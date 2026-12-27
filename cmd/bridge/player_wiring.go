@@ -83,10 +83,15 @@ func playerSessionAdapter(t *updater.Tracker) func() func() {
 // reader rebuilds — so this goroutine does no work beyond the wakeup.
 // That laziness is also the debounce: postScanNudges fires after every
 // successful FULL scan, so a bulk import coalesces into one rebuild, and
-// into none at all if nobody has the player open. A watcher-driven
-// ScanSubtree does not fire it (the scanner's post-scan hook is
-// full-scan-only), so its changes reach the catalog at the next full scan;
-// this comment said otherwise until 2026-09-29 (backlog B83).
+// into none at all if nobody has the player open.
+//
+// A folder scan (ScanSubtree) does not fire it: the scanner's post-scan
+// hook is full-scan-only. The console's own two, after an upload and after
+// a delete or a restore, move the epoch themselves (internal/admin's
+// upload_scan.go, backlog B1838). One the file watcher starts does not, so
+// its changes reach the catalog at the next full scan or at the refresh
+// after the snapshot's TTL; this comment said otherwise until 2026-09-29
+// (backlog B83).
 //
 // Not joined to bgWriters: it writes nothing, so it has no ordering
 // relationship with Store.Close. scanCtx cancellation is its whole

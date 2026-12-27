@@ -265,13 +265,13 @@
   },
   {
     "name": "audio of the compact tier's rendition",
-    "status": 400,
+    "status": 404,
     "header": {
       "Cache-Control": [
         "no-store"
       ],
       "Content-Length": [
-        "55"
+        "50"
       ],
       "Content-Type": [
         "application/json"
@@ -280,17 +280,17 @@
         "\u003cdate\u003e"
       ]
     },
-    "body": "eyJlcnJvciI6ImJhZF9yZXF1ZXN0IiwibWVzc2FnZSI6ImludmFsaWQgdmFyaWFudCBpZCJ9Cg=="
+    "body": "eyJlcnJvciI6Im5vdF9mb3VuZCIsIm1lc3NhZ2UiOiJubyBzdWNoIHZhcmlhbnQifQo="
   },
   {
     "name": "audio of the compact tier's rendition, HEAD",
-    "status": 400,
+    "status": 404,
     "header": {
       "Cache-Control": [
         "no-store"
       ],
       "Content-Length": [
-        "55"
+        "50"
       ],
       "Content-Type": [
         "application/json"

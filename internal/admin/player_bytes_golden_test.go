@@ -28,6 +28,11 @@ import (
 // make. A Date header is compared by its presence and form alone;
 // everything else exactly. BRIDGE_WRITE_BYTE_ROUTE_GOLDEN=1 writes the
 // golden instead of comparing.
+//
+// Two cases are no longer the base's: the DSD compact tier's rendition and
+// its HEAD are answered as a rendition the track lacks, 404, where the base
+// refused that id, 400. The page offers the compact copy of every DSD track
+// that has one, so on a home bridge none played (backlog B1845).
 
 // playerBytesGoldenPath is the console's golden.
 const playerBytesGoldenPath = "testdata/player_bytes_off.golden.json"
@@ -53,7 +58,8 @@ var playerGoldenModTime = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 var playerGoldenDateForm = regexp.MustCompile(`^[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT$`)
 
 // TestTheConsolesByteRoutesAnswerAsTheBaseWithDirectMediaOff: the console's
-// byte routes answer each case as the base did, with direct media off.
+// byte routes answer each case as the golden has it, with direct media off:
+// as the base did, but for the compact tier's two.
 func TestTheConsolesByteRoutesAnswerAsTheBaseWithDirectMediaOff(t *testing.T) {
 	base := playerBytesGoldenServer(t)
 	const src = "path=Artist/Album/01.flac"

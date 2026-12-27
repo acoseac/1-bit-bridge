@@ -234,8 +234,9 @@ func (s *Server) upscaleBatchSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	// Same path-normalisation contract as POST /v1/upscale: forward-
 	// slash, no traversal. Empty string is a legitimate "whole-library"
-	// scope and accepted.
-	libraryRel := strings.ReplaceAll(strings.TrimSpace(req.Path), `\`, "/")
+	// scope and accepted. Nothing is trimmed: a blank is part of the name
+	// it stands in, and blanks alone are a folder called so (B1841).
+	libraryRel := strings.ReplaceAll(req.Path, `\`, "/")
 	// TrimLeft, not TrimPrefix: TrimPrefix strips exactly ONE slash, so
 	// "//" survived as "/", path.Clean("/") is "/" (the `== "."` guard
 	// below doesn't catch it), and the store's prefix helpers trim that
@@ -244,7 +245,11 @@ func (s *Server) upscaleBatchSubmit(w http.ResponseWriter, r *http.Request) {
 	libraryRel = strings.TrimLeft(libraryRel, "/")
 	if libraryRel != "" {
 		cleaned := path.Clean(libraryRel)
-		if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		// A name with a `..` after it (" /..", "foo/..") cleans to the
+		// root, and is refused: it never asks for the whole library. A path
+		// of single dots alone, which holds no two side by side, does.
+		if cleaned == ".." || strings.HasPrefix(cleaned, "../") ||
+			(cleaned == "." && strings.Contains(libraryRel, "..")) {
 			writeError(w, http.StatusBadRequest, "bad_request",
 				"path contains traversal segments")
 			return
