@@ -112,3 +112,30 @@ func TestTheConsolesCreateMakesRoomOnAFullDisk(t *testing.T) {
 		})
 	}
 }
+
+// TestTheConsolesFirstCreateSaysThatItsDiskIsFull: an install's first POST
+// /api/backups, on a disk with no room for the backups folder itself, tries
+// once and answers the full disk's sentence. The log has the error, its errno
+// in it, and that nothing was removed, with no word of a failed prune; the
+// folder is still absent.
+func TestTheConsolesFirstCreateSaysThatItsDiskIsFull(t *testing.T) {
+	logs := loggingtest.Record(t)
+	s, _, _ := newTestServer(t)
+	dataDir := t.TempDir()
+	s.deps.BackupSources = liveStore(t, dataDir)
+	refused, requireAbsent := backuptest.NoRoomForBackups(t, filepath.Join(dataDir, backup.BackupsDirName), backuptest.VolumeFull())
+	t.Cleanup(func() { s.WaitForBackupJobs(); backuptest.AwaitIdle(t) }) // before the seam is put back
+
+	var body saveRefusalBody
+	code := doJSON(t, s.Handler(), http.MethodPost, "/api/backups", nil, &body)
+	if code != http.StatusInternalServerError || body.Error != "snapshot-failed" || body.Message != errMsgSnapshotDiskFull {
+		t.Errorf("POST /api/backups = %d %q %q, want 500 snapshot-failed %q", code, body.Error, body.Message, errMsgSnapshotDiskFull)
+	}
+	requireTheFaultLogged(t, logs, snapshotNotTakenLine, "create backups root: "+refused.Error())
+	const said = "the disk that holds the backups was full: 0 older snapshot(s) and 0 half-written folder(s) " +
+		"were removed to make room, and no snapshot was written"
+	if lines := logs.Carrying(said); len(lines) != 1 || !strings.HasPrefix(lines[0], "WARN ") || !strings.HasSuffix(lines[0], said) {
+		t.Errorf("the log does not warn once that %s, and no more: %q", said, logs.All())
+	}
+	requireAbsent()
+}

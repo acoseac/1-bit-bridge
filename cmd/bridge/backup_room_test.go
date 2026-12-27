@@ -130,6 +130,25 @@ func TestBridgeBackupSaysTheRoomItMade(t *testing.T) {
 	}
 }
 
+// TestTheFirstBridgeBackupSaysThatItsDiskIsFull: an install's first bridge
+// backup, on a disk with no room for the backups folder itself, tries once,
+// says that the disk is full, that nothing was removed and what to do, with
+// the error's errno and no word of a failed prune, and exits 1; the folder is
+// still absent.
+func TestTheFirstBridgeBackupSaysThatItsDiskIsFull(t *testing.T) {
+	cfgPath, _, root := backupInstall(t)
+	refused, requireAbsent := backuptest.NoRoomForBackups(t, root, backuptest.VolumeFull())
+	t.Cleanup(func() { awaitNoHolds(t, "the backup's holds were not let go") }) // before the seam is put back
+	var stdout, stderr safeBuffer
+	code := backupCmd([]string{"--config", cfgPath, "--keep", "2"}, &stdout, &stderr)
+	want := "snapshot: " + roomNoneGone + roomNothing + "\n" +
+		"snapshot: the disk that holds the backups is full: free space there, or keep fewer snapshots (create backups root: " + refused.Error() + ")\n"
+	if code != 1 || stdout.String() != "" || stderr.String() != want {
+		t.Errorf("bridge backup = %d\nstdout %s\nstderr %s\nwant 1, no snapshot, and stderr\n%s", code, stdout.String(), stderr.String(), want)
+	}
+	requireAbsent()
+}
+
 // TestTheTickerSaysTheRoomItMade: serve's ticker says the same line, and asks
 // its provider for the retention again at each of the pass's two prunes. A
 // pass that kept nothing names what ended it and leaves the run state no

@@ -306,7 +306,7 @@ func captureInto(ctx context.Context, src Sources, own **owner) (snapDir string,
 		}
 	}
 	backupsRoot := filepath.Join(src.DataDir, BackupsDirName)
-	if err := mkdirBackups(backupsRoot, 0o700); err != nil {
+	if err := snapshotStep("backups", func() error { return mkdirBackups(backupsRoot, 0o700) }); err != nil {
 		return "", fmt.Errorf("create backups root: %w", err)
 	}
 	var dst string
@@ -496,10 +496,10 @@ func captureInto(ctx context.Context, src Sources, own **owner) (snapDir string,
 // it (SetMkdirBackupsForTest).
 var mkdirBackups = fsutil.MkdirAll
 
-// snapshotStep runs do, a step of a capture that makes its snapshot's own
-// folder, writes a file in it or removes it, under the name a test stands a
-// failure in for it by (captureFault), and marks its failure as one met there
-// (snapshotWriteError).
+// snapshotStep runs do, a step of a capture that makes the backups folder or
+// its snapshot's own in it, writes a file in that one or removes it, under the
+// name a test stands a failure in for it by (captureFault), and marks its
+// failure as one met there (snapshotWriteError).
 func snapshotStep(step string, do func() error) error {
 	var err error
 	if captureFault != nil {

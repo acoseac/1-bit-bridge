@@ -33,8 +33,10 @@ type Room struct {
 // space freed none, and neither did any pass after it (backlog B1811). Here
 // such a failure (DiskFull), its own folder gone and ctx live, runs one prune
 // and, where that is known to have removed something, the capture once more;
-// never a third, nor a second prune of this kind. Every snapshot the bridge
-// takes is taken here (SnapshotAndVerify, the console's create).
+// never a third, nor a second prune of this kind. A first backup whose volume
+// has no room for the backups folder itself finds nothing to remove, and is
+// not tried again. Every snapshot the bridge takes is taken here
+// (SnapshotAndVerify, the console's create).
 //
 // The prune is PruneContext's own, with its lock, its sweep and all that
 // recovery needs, by keep as it answers when the prune starts, and one lower
@@ -76,12 +78,12 @@ func keepNow(keep func() int) int {
 	return keep()
 }
 
-// DiskFull reports whether err is a capture's, met writing its snapshot's own
-// folder or a file in it (snapshotWriteError) because the volume that holds it
-// is full, told by SQLite's code or the platform's errno, never by their
-// words. One case is left alone: a user's quota that SQLite's own write meets,
-// which SQLite answers as a plain write error (SQLITE_IOERR_WRITE), as it does
-// a broken disk's, for which no backup may go.
+// DiskFull reports whether err is a capture's, met making the backups folder,
+// its snapshot's own in it or a file in that one (snapshotWriteError) because
+// the volume that holds them is full, told by SQLite's code or the platform's
+// errno, never by their words. One case is left alone: a user's quota that
+// SQLite's own write meets, which SQLite answers as a plain write error
+// (SQLITE_IOERR_WRITE), as it does a broken disk's, for which no backup may go.
 func DiskFull(err error) bool {
 	var w *snapshotWriteError
 	if !errors.As(err, &w) {
@@ -94,11 +96,11 @@ func DiskFull(err error) bool {
 	return slices.ContainsFunc(fullErrnos, func(full syscall.Errno) bool { return errors.Is(w.err, full) })
 }
 
-// snapshotWriteError marks a failure a capture met writing its snapshot's own
-// folder or a file in it (snapshotStep), and reads as that failure. Only these
-// can say that the disk that holds the backups is full: the live files, the
-// store's lock and the player's identity may lie on another, where a prune
-// frees nothing.
+// snapshotWriteError marks a failure a capture met making the backups folder,
+// its snapshot's own in it or a file in that one (snapshotStep), and reads as
+// that failure. Only these can say that the disk that holds the backups is
+// full: the live files, the store's lock and the player's identity may lie on
+// another, where a prune frees nothing.
 type snapshotWriteError struct{ err error }
 
 func (e *snapshotWriteError) Error() string { return e.err.Error() }

@@ -15,18 +15,20 @@ import (
 // t.Cleanup once every verification it started has returned. Production
 // code never calls them.
 
-// captureFault, nil in production, is asked by each step of a capture that
-// makes its snapshot's own folder, writes a file in it or removes it, given
-// the step's name, for the failure to answer in its place (snapshotStep).
+// captureFault, nil in production, is asked by each step a capture takes in
+// the backups folder (snapshotStep), given the step's name, for the failure to
+// answer in its place.
 var captureFault func(step string) error
 
 // SetCaptureFaultForTest sets the function that stands a failure in for a
-// step a capture takes in its snapshot's own folder, and returns the restore:
-// given the step's name, it answers the failure the step meets instead of
-// running, or nil to let it run. The steps are "folder" (the folder made),
-// "owner" (its owner lock), "database" (VACUUM INTO), "copy" (each file copied
-// beside it), "floor" (the player's reservation floor), "manifest" and
-// "remove" (the folder of a capture that failed, removed again).
+// step a capture takes in the backups folder, and returns the restore: given
+// the step's name, it answers the failure the step meets instead of running,
+// or nil to let it run. The steps are "backups" (the backups folder, made
+// where there is none; SetMkdirBackupsForTest stands in for the making itself),
+// "folder" (the snapshot's own made), "owner" (its owner lock), "database"
+// (VACUUM INTO), "copy" (each file copied beside it), "floor" (the player's
+// reservation floor), "manifest" and "remove" (the folder of a capture that
+// failed, removed again).
 func SetCaptureFaultForTest(fn func(step string) error) (restore func()) {
 	prev := captureFault
 	captureFault = fn

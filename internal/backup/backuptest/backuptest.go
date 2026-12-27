@@ -17,7 +17,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
+	"runtime"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -109,6 +114,36 @@ func DiskFull(t testing.TB) error {
 		t.Fatalf("backuptest: a database held to four pages answered %v, want SQLITE_FULL", err)
 	}
 	return err
+}
+
+// VolumeFull is the platform's own error of a volume with no room left.
+func VolumeFull() syscall.Errno {
+	if runtime.GOOS == "windows" {
+		return syscall.Errno(112) // ERROR_DISK_FULL: the ENOSPC Go names there is its own
+	}
+	return syscall.ENOSPC
+}
+
+// NoRoomForBackups refuses with errno every making of the backups folder root,
+// which is not there yet, until the test ends (backup.SetMkdirBackupsForTest),
+// as a volume with no room for it does. It answers that refusal, and a check
+// that the making was tried once and left root absent. Call it before
+// registering what drains the test's captures, so that the seam is put back
+// after them.
+func NoRoomForBackups(t testing.TB, root string, errno syscall.Errno) (refused error, requireAbsent func()) {
+	t.Helper()
+	var makings atomic.Int32
+	refused = &os.PathError{Op: "mkdir", Path: backup.BackupsDirName, Err: errno}
+	t.Cleanup(backup.SetMkdirBackupsForTest(func(string, os.FileMode) error {
+		makings.Add(1)
+		return refused
+	}))
+	return refused, func() {
+		t.Helper()
+		if _, err := os.Lstat(root); makings.Load() != 1 || !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the backups folder's making was tried %d time(s), and the folder answers %v; want once, and none there", makings.Load(), err)
+		}
+	}
 }
 
 // AwaitIdle waits for retained backup workers after their callers have been

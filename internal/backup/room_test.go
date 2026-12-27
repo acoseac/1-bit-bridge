@@ -413,6 +413,29 @@ func TestEveryWriteOfTheSnapshotsOwnCallsForRoom(t *testing.T) {
 	}
 }
 
+// TestTheFirstBackupSaysThatItsDiskIsFull: where the making of the backups
+// folder itself, at an install's first backup, finds its volume full, the pass
+// answers that error, its errno in it, as a full disk. Nothing is there to
+// remove then: no prune runs or fails, the capture is not tried again, and the
+// folder is still absent.
+func TestTheFirstBackupSaysThatItsDiskIsFull(t *testing.T) {
+	live := storeWithTracks(t, 1)
+	for _, errno := range volumeFull {
+		t.Run(errno.Error(), func(t *testing.T) {
+			src, root, _ := bundled(t, live, 0)
+			refused, requireAbsent := backuptest.NoRoomForBackups(t, root, errno)
+			res := watchPass(t, root).take(t, t.Context(), src, 7, 1, 0)
+			if err := res.CaptureErr; !errors.Is(err, refused) || !errors.Is(err, errno) || !backup.DiskFull(err) {
+				t.Errorf("the pass answered %v, want %v, known as a full disk", err, refused)
+			}
+			if res.Room != (backup.Room{Full: res.CaptureErr}) {
+				t.Errorf("the pass says it made room as %+v, want the full disk alone", res.Room)
+			}
+			requireAbsent()
+		})
+	}
+}
+
 // TestAStopOnceRoomWasMadeCapturesNothingMore: a pass stopped while its prune
 // makes room, or as that prune begins, takes no second capture and answers
 // the stop, never the full disk; what the prune removed before it is said.
