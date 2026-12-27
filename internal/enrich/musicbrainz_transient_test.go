@@ -51,23 +51,30 @@ func TestIsTransient_PinsClassification(t *testing.T) {
 		// case stays false even after the E2 DNSError arm was added.
 		{"generic net.Error non-timeout", &fakeNetErr{timeout: false}, false},
 
-		// *net.DNSError classification (E2): against our hardcoded-valid
-		// hosts, any DNS failure EXCEPT a hard NXDOMAIN is environmental
-		// (local resolver restart, boot-before-network, a captive-portal /
-		// Pi-hole SERVFAIL or REFUSED) and MUST be transient so the
-		// in-flight queue isn't poisoned. NXDOMAIN (IsNotFound) is the one
-		// persistent shape. Gated on IsNotFound, NOT the Go-1.18-deprecated
-		// IsTemporary. Gemini-consulted 2026-07-13.
-		{"DNSError SERVFAIL (not NXDOMAIN)",
+		// *net.DNSError classification: a name that did not resolve is
+		// transient whatever the resolver said (its restart,
+		// boot-before-network, a captive portal's or Pi-hole's SERVFAIL or
+		// REFUSED), so the in-flight queue isn't poisoned. "No such host"
+		// (IsNotFound) too, which was persistent until backlog B1826: the
+		// resolver of a Mac or a Windows machine with no network can give
+		// that same answer, and nothing in the error tells the two apart.
+		{"DNSError SERVFAIL",
 			&net.DNSError{Err: "server misbehaving", Name: "musicbrainz.org"}, true},
-		{"DNSError REFUSED (not NXDOMAIN)",
+		{"DNSError REFUSED",
 			&net.DNSError{Err: "connection refused", Name: "coverartarchive.org"}, true},
-		{"DNSError NXDOMAIN stays persistent",
-			&net.DNSError{Err: "no such host", Name: "nope.invalid", IsNotFound: true}, false},
+		{"DNSError no such host",
+			&net.DNSError{Err: "no such host", Name: "musicbrainz.org", IsNotFound: true}, true},
 		{"DNSError timeout (caught by the net.Error timeout arm)",
 			&net.DNSError{Err: "i/o timeout", Name: "musicbrainz.org", IsTimeout: true}, true},
 		{"wrapped DNSError SERVFAIL survives errors.As",
 			fmt.Errorf("lookup: %w", &net.DNSError{Err: "server misbehaving", Name: "musicbrainz.org"}), true},
+
+		// A nil *net.DNSError says nothing about the network, and errors.Is
+		// panics on one: looked for before the cancel check, or these rows
+		// panic there.
+		{"nil *net.DNSError", (*net.DNSError)(nil), false},
+		{"nil *net.DNSError via dial OpError",
+			&net.OpError{Op: "dial", Net: "tcp", Err: (*net.DNSError)(nil)}, false},
 
 		// TCP-level resets / aborts are transient — the upstream
 		// closed the socket mid-handshake, not a permanent state.
