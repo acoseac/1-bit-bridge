@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,6 +37,7 @@ func linesOf(s string) []string {
 }
 
 func TestParseLogLine(t *testing.T) {
+	at := time.Now()
 	for _, tc := range []struct {
 		name    string
 		line    string
@@ -66,6 +68,42 @@ func TestParseLogLine(t *testing.T) {
 			`time=not-a-time level=ERROR msg=x`,
 			levelError, false,
 			"severity is still usable; only the age filter degrades",
+		},
+		{"json info record", logLine(t, "json", at, slog.LevelInfo), levelInfo, true, ""},
+		{"json error record", logLine(t, "json", at, slog.LevelError), levelError, true, ""},
+		{"json warn record", logLine(t, "json", at, slog.LevelWarn), levelWarn, true, ""},
+		{"json debug record", logLine(t, "json", at, slog.LevelDebug), levelDebug, true, ""},
+		{"json offset level sorts with its base", logLine(t, "json", at, slog.LevelWarn+1), levelWarn, true, ""},
+		{
+			"json attribute named level is not the record's",
+			logLine(t, "json", at, slog.LevelInfo, slog.String("level", "ERROR")),
+			levelInfo, true,
+			"the record's own level is its second field",
+		},
+		{
+			"json record without a leading level is unstructured",
+			`{"time":"2026-08-16T21:05:52.08+02:00","msg":"x","level":"ERROR"}`,
+			levelNone, false,
+			"a whole-line search for \"level\" would find the attribute",
+		},
+		{"json payload further in is no record", `peer payload: {"level":"ERROR"}`, levelNone, false, ""},
+		{
+			"json record without a time is unstructured",
+			logLine(t, "json", time.Time{}, slog.LevelError), levelNone, false,
+			"both handlers leave a zero time out",
+		},
+		{
+			"json unparseable timestamp keeps its level",
+			`{"time":"not-a-time","level":"ERROR","msg":"x"}`, levelError, false, "",
+		},
+		{
+			"json record cut off inside its level is unstructured",
+			`{"time":"2026-08-16T21:05:52.08+02:00","level":"ERROR`, levelNone, false,
+			"nothing says the level ends there",
+		},
+		{
+			"json record cut off after its level keeps it",
+			`{"time":"2026-08-16T21:05:52.08+02:00","level":"ERROR","msg":"dial t`, levelError, true, "",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -248,7 +286,8 @@ func TestRedactLogLine(t *testing.T) {
 		{
 			// The documented limitation, pinned so it cannot silently get
 			// WORSE: an unquoted spaced path loses its head but keeps its
-			// tail. Only the startup banner produces this shape.
+			// tail. The startup banner produces this shape, and an error
+			// that names a path without quoting it.
 			name:     "unquoted spaced path loses its head (known limitation)",
 			in:       `Library: "Test" (roots: [/srv/My Music])`,
 			wantGone: []string{"/srv/My"},

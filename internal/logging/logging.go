@@ -52,8 +52,8 @@ var (
 	once sync.Once
 )
 
-// Init configures slog's default Logger to write text-format records
-// to w. Called once at process startup from `cmd/bridge/main.go`.
+// Init configures slog's default Logger to write its records to w, in the
+// format jsonRequested picks. Called once at startup from `cmd/bridge/main.go`.
 // Repeat calls are no-ops — the destination is locked in after the
 // first configuration so a misuse from a test can't flip the
 // destination underneath an in-flight log line.
@@ -96,9 +96,9 @@ const FormatEnvVar = "BRIDGE_LOG_FORMAT"
 // An operator running `bridge serve` in a terminal is READING these
 // lines, and text is what a person reads. A container ships stdout to a
 // collector that parses them, and text is what forces that collector to
-// guess — this repo's own log-export code has to reconstruct structure
-// out of the text format with a strict `time=` + `level=` prefix scan,
-// which is a fair sign it should have been structured on the way out.
+// guess. The console's log export parses both, each by the time and level
+// its handler begins a record with (recordRe, internal/admin/logexport.go):
+// a handler that began one otherwise would have its lines read as no record.
 //
 // A TTY is the honest discriminator for "a human is looking at this".
 // The explicit variable exists for the cases it gets wrong: a

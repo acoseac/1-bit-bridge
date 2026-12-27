@@ -103,6 +103,9 @@ func artworkCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if refuseStrayArgument(fs, "artwork", stderr) {
+		return 2
+	}
 
 	if !*gc {
 		fmt.Fprintln(stderr, "Usage: bridge artwork --gc [--dry-run | --confirm "+artworkGCConfirmPhrase+"] [--config bridge.yaml]")

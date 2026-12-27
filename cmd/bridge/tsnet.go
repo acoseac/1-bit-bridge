@@ -546,6 +546,9 @@ func tsnetLogoutCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) in
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
+	if refuseStrayArgument(fs, "tsnet logout", stderr) {
+		return 2
+	}
 	cfg, cfgPath, err := loadCLIConfig(*configPath)
 	if err != nil {
 		fmt.Fprintf(stderr, configLoadFailedFormat, err)
