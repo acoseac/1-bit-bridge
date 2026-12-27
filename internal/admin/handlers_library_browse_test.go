@@ -425,6 +425,17 @@ func TestNormaliseBrowsePath_PureUnit(t *testing.T) {
 		{"foo/../../bar", "", false},
 		{"foo/../bar", "bar", true}, // single-level resolves cleanly
 		{"foo\\bar", "", false},     // backslash refused
+		// A blank belongs to the name it stands in (B1841).
+		{"Live ", "Live ", true},
+		{" Live", " Live", true},
+		{"A/Live /B", "A/Live /B", true},
+		{" ", " ", true},
+		// Slashes and dots alone are the root. A name and its parent clean
+		// to the root too, and are refused.
+		{"/./", "", true},
+		{" /..", "", false},
+		{" /../", "", false},
+		{"foo/..", "", false},
 	}
 	for _, c := range cases {
 		got, ok := normaliseBrowsePath(c.raw)

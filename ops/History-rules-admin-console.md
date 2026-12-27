@@ -183,6 +183,73 @@
   `TestAnAlbumPlayedAfterAStopIsOnTheLockScreen`,
   `TestAnAddAtNoTrackLeavesASwitchToThisBrowserToPlay`.)
 
+- **Never read a track's place but by `placeNow`, play a retry before its seek
+  or at the end, or check a cover's `v` by its record** (2026-12-27, backlog
+  B1854 and B1844).
+  The place. A network or a decode error is answered by giving the element its
+  address again (`onError`, `static/player/audio.js`), and that load sets the
+  element's place back to 0 and its length to none: a track that failed forty
+  minutes in began again, and so did the bar. `kept` holds the place and the
+  length across it, where the scrubber could seek. While it stands `placeNow`
+  and `durationNow` answer it, to the bar, the saved queue, a switch to the
+  bridge's player and the lock screen's relative seeks, and `standAt` moves
+  it, so a seek made meanwhile wins; every other load ends it (`loadEl`). The
+  reload's metadata seeks there, and only then the play asks its permit
+  (`init`). Every start at a place seeks first too (`loadAt`), a queue taken
+  from the bridge's player among them and Play over the error's message, which
+  goes on from the place the bar shows. A track is retried again only more than
+  30 seconds past its last error retried (`_retried`), so a file damaged at one
+  place ends with the message.
+  Both seeks are `seekTo`'s. A browser's `play()` over an element at its end
+  goes back to 0 first, so a track dragged to its end during the reload, or one
+  whose reload is shorter than its place, started over. Where the play follows
+  by itself the place is a quarter of a second before the end at the latest:
+  the track ends by itself, and the next one, repeat one and the gate go their
+  ordinary way. Where nothing plays by itself the end stands, and Play there
+  starts the track over. Both leave the start to a resume of the browser's own
+  that waits on the gate (`resumeWait`): admitted it plays once, from the
+  place, and refused it plays nothing.
+  In the retry's wait the element is paused and silent while the music is meant
+  to go on, so `state.playing` and `state.loading` both stand and the lock
+  screen says that it plays: `state.playing` is what the bar shows, never proof
+  that the element sounds. The bar's Pause pauses there (`toggle`), and the
+  metadata then plays nothing. A start asked there shows the bar stopped at once
+  (`requestStart`): were its barrier still out when the metadata comes, the
+  Pause left standing would start the track. A switch to the bridge's player
+  sends the place, playing (`handover`). The reload paused the element with no
+  event, so no stop there has one either: `showStopped` tells the bar and the
+  lock screen of such a stop, and of a play that never began (a Stop's `letGo`
+  tells them itself). A source the browser cannot use tells the lock screen
+  nothing by itself, since the next track usually follows it (`stopAtEnd` where
+  none does), and a session this page has given up is left alone.
+  The cover. A playlist's or a mix's cover has its picture's hash in its
+  address (`coverVersion`, as `v`), so another picture has another address. The
+  route (`apiPlayerCollectionCover`) hashes the bytes it serves and compares `v`
+  with that: an upload replaces the file and then the record, under no lock a
+  reader takes, so the record can name another picture than the one served. The
+  picture its address names is kept for a year; another is not kept at all,
+  since it would be shown in that one's place once that one was chosen again;
+  and an address with no `v` is kept for a day.
+  **Don't read the place or the length from the element while a reload is out,
+  seek to the very end where the play follows by itself, play from a metadata
+  handler while a resume waits on the gate, take `state.playing` to mean that
+  the element sounds, end the retry's wait without telling the lock screen, or
+  let a browser keep a picture under an address that names another.**
+  (`TestARetryGoesOnWhereTheTrackFailed`,
+  `TestWhatComesWhileARetryWaitsKeepsTheTracksPlace`,
+  `TestNextWhileARetryWaitsLeavesNoPauseToPress`,
+  `TestASwitchToTheBridgeWhileARetryWaitsHandsOverItsPlace`,
+  `TestARepeatOneReplayBeginsAtItsStartThoughItsSourceFailed`,
+  `TestATrackIsRetriedOnceForEachStretchThatPlayed`,
+  `TestAnErrorBeforeAPositionedStartsMetadataIsRetriedAsItWas`,
+  `TestPlayOverARetrysMessageStartsWhereTheBarStands`,
+  `TestAPlaceAtTheVeryEndIsPlayedToItsEndAndNotStartedOver`,
+  `TestAResumeDuringPlayOverAnErrorPlaysOnItsOwnAnswerAlone` and
+  `TestEveryStopWithNoPauseEventIsToldToTheLockScreen` for the place;
+  `TestACollectionSaysWhichPictureItsCoverIs`,
+  `TestACoverIsKeptForAYearOnlyAsThePictureItsAddressNames` and
+  `TestANewCoverHasAnAddressOfItsOwn` for the cover.)
+
 - **A pairing request reads the endpoint list its QR carries before it takes the console's lock and writes a token, on the request's context, and looks at that context again once it holds the lock: one that ends while its list waits returns before the lock, and one whose context has ended when the handler acquires `Server.mu` performs no credential mutation; neither answers** (2026-11-23, backlog B997, from B989's review, and its second round, from round 1's). Until then the mint (`apiTokensMint`) and the rotation (`apiTokensRotate`) took `Server.mu`, minted or rotated the token (`Auth.Mint`, `Auth.Rotate`), and only then built the QR's alternates through `pairAlternates`, which called the provider (`Deps.Endpoints`, the API's `ReachableEndpoints`) with no context. That provider's Tailscale status read can wait behind another caller's at the API's status cache's lock (`tailscaleStatusMu`), up to its own bound, so a request whose client had left kept the console's lock for that read, the pairing requests behind it waiting on the lock, and had already written a secret nobody was shown. The handlers now read the list first (`pairingEndpoints`, waited for through `endpointsWithin`, as the console's endpoint list is), after their body's checks and before the lock, and hand it to `pairAlternates`, which takes the list, not the provider. A request that ends while the list waits returns before the lock, answering nothing (the handler writes no response and returns no error); the shared read goes on to its end and is cached for every caller. A public bridge, and a listen address with no port, read no list, as `pairAlternates` consulted none there before. Round 2: the handlers then waited for `Server.mu` and wrote with no look at the context, so a request cancelled while it waited behind another pairing write still minted or rotated (a rotation ending the old secret and its code, with nobody shown the new ones), and a request already ended went straight to the write down the paths that read no list (a public bridge, no provider, a listen address with no port). Each handler now looks at its request's context once it holds the lock (taken through `lockPairingWrite`, whose hook, `testPairingWriteWaits`, tells a test the write found the lock held), and returns answering nothing where it has ended. The guarantee is that look's: a request whose context has ended when the handler acquires `Server.mu` performs no credential mutation. After it, `Auth.Mint` and `Auth.Rotate` take their own lock and persist with no context, so a cancellation during that later wait can still precede a write. **Don't read the list under `Server.mu`, after `Auth.Mint` or `Auth.Rotate`, or with no context, hand `pairAlternates` the provider, or write a credential before the look under the lock; and don't promise that every cancelled request writes nothing: `Auth.Mint` and `Auth.Rotate` take their own lock and persist with no context after that look.** `TestAPairingRequestThatEndsWhileItsListWaitsChangesNoCredential` (the mint and the rotation, each with the shared read held: the handler returns at its request's end having answered nothing, no token made or rotated and no code issued, the rotated token's secret and code from before still working, and the read, let go, cached whole for `/v1/health`, asked once), `TestAPairingRequestEndedWhileItWaitsForTheLockWritesNothing` (the case holds the lock, the handler's arrival at it is signalled once its list is read, the request ends there and the lock is let go: nothing answered, no token made or rotated, no code issued), `TestAnEndedPairingRequestOnAPathThatReadsNoListWritesNothing` (an ended request on a public bridge, with no provider and with no listen port, each handler called directly, a provider wired there never asked) and `TestPairAlternatesPublicModeNeverConsultsTheProvider` pin it; with the provider called again with no context the first fails at the handler's return, with the list read after the mint or the rotation it fails at the unchanged credentials, and with the look under the lock removed the second and the third fail there.
 
 - **A panic of the endpoint list's provider has exactly one reporter, decided by one claim: the provider's goroutine claims the answer for the caller as it hands it over, and the waiting caller claims it for the goroutine as it stops waiting at its context's end; whichever comes first decides** (2026-11-23, backlog B997, from B989's review). `endpointsWithin` runs the provider on a goroutine of its own, so a panic there has two possible reporters: the caller, which raises it again as a direct call would, and the goroutine, which logs it where no caller waits for it any more. B989's version logged it only where the context had ended at the recovery, and without its value: a cancellation landing after that look and before the hand-off left the panic neither raised nor logged, and one landing before the recovery while the caller had yet to choose between the answer and the context's end could have it logged and raised both. One `atomic.Bool` both sides compare and swap decides it now: where the goroutine's claim comes first, the caller, still waiting or yet to choose, raises the panic again whichever arm its select takes, and nothing logs it; where the caller's comes first, the goroutine logs it, its value under `panic` beside `stack`, the stack read at the recovery. A list handed over once the context has ended is dropped for the context's error. The wait's steps are seams on the server (`Server.testEndpoints`: the caller's choice, the goroutine just before its claim, and the goroutine's end). **Don't decide the log by the context at the recovery, return from the wait at the context's end without the caller's claim, read the stack anywhere but at the recovery, or log a panic without its value.** `TestAPanicAfterItsRequestEndedIsLoggedWithItsValue`, `TestAPanicWhileItsCallerWaitsIsRaisedAgainAndNotLogged` (which asks the log once the goroutine has ended), `TestACancellationBetweenTheRecoveryAndTheHandOffIsReportedOnce` (the goroutine held before its claim while the request ends) and `TestAPanicReadyBesideTheRequestsEndBeforeTheChoiceIsReportedOnce` (the caller held before its choice while both become ready, sixteen rounds) pin it; the context's look put back at the recovery fails the third and the fourth.
@@ -408,6 +475,49 @@
   `TestTheAlbumAndArtistViewsLetTheirVariantPanelRedrawInPlace` the shipped
   views: a panel that can redraw and is never handed the fetch falls back to
   the re-render without a word.
+
+- **What became of a press on that panel belongs to its scope and kind, not
+  to its row** (2026-12-27, backlog B1857). The live refresh redraws the page
+  as conversions finish, which with a full queue is all the time, and its 8 s
+  count from the last refresh, so the first one can come at once. `run` wrote
+  the answer into its own row, which that redraw took out of the page: "The
+  queue is full now, so the rest did not fit" could vanish at once, and never
+  showed where the redraw came while the request was out. Generate was on in
+  the new row then, and a second press sent the batch again. `variants.js`
+  keeps a press by scope and kind (`presses`): the buttons whose request is
+  out, and what the status line says, which is always the answer of the button
+  pressed last. A panel built for the same scope and kind takes it over
+  (`pressOf`) and shows the answer when it lands. **One rule paints a button,
+  every time** (`showPress`): it is off while the numbers say so, while its own
+  request is out, and after an answer that leaves nothing to ask for. A tray
+  save paints by it too; before, one turned a button on again whose request was
+  still out. The old row's state is never copied, since the coverage may have
+  changed. After a Delete the fresh numbers alone decide: its answer stays to be
+  read, and the button follows what is held.
+  The redraws this module asks for carry the presses over: the live refresh,
+  the one after a Delete, and the one a tray save falls back to. Each reaches
+  `clearVariantRefresh` before its call returns, so a flag around the call
+  (`redrawPage`) tells it from every other route, and those drop the presses: a
+  link, back or forward, the way back to the same page. **Don't paint a button
+  or its answer anywhere but in `showPress`, and don't let `route()` wait before
+  `clearVariantRefresh`.** A request whose page the reader has left paints
+  nothing, and a Delete that ends then redraws nothing: the page it would redraw
+  is the one they are on now.
+  The refresh that comes with the queue empty drops an answer that has landed:
+  the new numbers are the answer, and "the queue is full" would be false. It
+  keeps a request still out. Where that event comes while the view is fetching
+  there is no hook, and no event comes after it, so it is remembered until the
+  next `clearVariantRefresh`, and `onVariantChange` runs the refresh in a task of
+  its own, if its hook is still the current one.
+  Why a batch stopped is `truncated` in the console's answer, `queue_full` or,
+  for anything else, `stopped`, from `transcode.SubmitResult.Truncated`, which
+  both loops set where they end. `/v1` does not carry it, and nothing counts the
+  tracks left out, since some of them may be converting for another batch.
+  `TestAPressBelongsToItsPageNotToItsRow` and
+  `TestThePanelSaysWhatBecameOfABatch` run the shipped panel under node,
+  `TestTheShellRedrawsThePageWithinItsEvent` reads the shell, and
+  `TestABatchSaysWhatEndedItsLoop` and
+  `TestTheConsolesBatchAnswerSaysWhatEndedIt` ask the two loops and the route.
 
 - **Every control that disables itself around a request goes through
   `setDisabled`, which gives focus back** (2026-09-29, backlog B68). The
@@ -666,3 +776,31 @@
   `TestAnUploadWritesNothingIntoADataDirectoryNamedLikeAnAlbum`,
   `TestAnUploadIntoAlbumFoldersWhoseNamesStartWithDotsIsIndexedAndRestored`,
   `TestASessionTakesAlbumFoldersWhoseNamesStartWithDotsAndNoDotNamedFile`.)
+
+- **`/api/stats` is guarded in both directions too, and there "read" means the
+  console OR `bridge status`.** Unlike `/api/jobs` this payload has a SECOND
+  consumer — `cmd/bridge/status.go` decodes it into a `map[string]any` and
+  prints ten fields — so an app.js-only sweep reports seven false positives, and
+  a missing KEY there is nil, formats to `""`, and silently drops a line from
+  `bridge status` (`TestBridgeStatusOnlyReadsRealStatsFields`, by AST: the
+  subject is a string literal, which this repo's comment strippers blank). **A
+  `bridge status --json` dump does NOT count as a read** — it passes the whole
+  decoded map through verbatim, so it would exonerate every field, which is the
+  same as having no guard. Four had no reader at all: `tracksUnreadable` (the
+  one query in `readStatsDBPart` run for a single field — a SELECT per snapshot
+  for nobody, #947's own addition, now the dashboard's alarm row, hidden at zero
+  and pointing at the Jobs list built from the same predicate), plus three
+  duplicates now GONE rather than exempted — `startedAt` (`uptimeSec` on the
+  same payload), `dbBytes` (an `os.Stat` per snapshot for what
+  `/api/diagnostics` serves) and `upnpRoutedTracks` (the COUNT is earned,
+  `trackSourceCounts` hands it to `/api/sources`; the scalar was
+  `sources.routedTotal` one payload over). **No exemption list, on purpose** —
+  it is the frictionless way to put a fifth one back, which is the failure the
+  jobs guard exists for. `statsResponse` is FLAT, so the recursion question does
+  not arise, and that is ASSERTED rather than assumed so a future NON-SCALAR
+  field forces the decision — an allowlist of scalar kinds plus `time.Time`,
+  not a list of the shapes to reject, because a map or a slice marshals nested
+  leaves exactly as a struct does and `reads` counts every PREFIX of a path.
+  The JS root is scoped to ONE function: `applyStats`'s
+  parameter is `s` and app.js has seven one-argument functions whose parameter
+  is `s`, so an unscoped root is a false PASS. (#948)

@@ -241,6 +241,115 @@ func TestPlayStatsForgotten(t *testing.T) {
 	}
 }
 
+// liveAndGonePlays is one history that qualifies for every aggregation a mix
+// takes its paths from: on each of three days more than 30 days before now,
+// over CarPlay, two plays of /live.flac and three of /gone.flac, the last of
+// the day among them. /gone.flac so outranks /live.flac in all of them, 9
+// plays to 6 and the later last play.
+func liveAndGonePlays(now int64) []PlaybackHistoryRow {
+	var rows []PlaybackHistoryRow
+	for _, daysAgo := range []int64{41, 42, 43} {
+		at := now - daysAgo*int64(24*time.Hour)
+		for _, p := range []string{"/live.flac", "/gone.flac", "/live.flac", "/gone.flac", "/gone.flac"} {
+			rows = append(rows, PlaybackHistoryRow{Path: p, StartedAt: at, DurationUsed: 200, IfaceType: "CarPlay"})
+			at += int64(10 * time.Minute)
+		}
+	}
+	return rows
+}
+
+// The history keeps a path after its file was renamed, moved or deleted, and
+// after its track became a suppressed duplicate. The mixes look these paths up
+// in tracks afterwards and nothing refills a place, so each aggregation has to
+// choose among the tracks the bridge serves before its limit: with a limit of
+// 1, the path that is not served would take the only place.
+func TestHistoryQueriesChooseAmongServedTracks(t *testing.T) {
+	now := utcNS(2026, 1, 20, 12, 0)
+	day := int64(24 * time.Hour)
+	since := now - 60*day
+
+	inWindow := func(minPlays int) func(context.Context, *Store) ([]PlayStatRow, error) {
+		return func(ctx context.Context, s *Store) ([]PlayStatRow, error) {
+			return s.PlayStatsInWindow(ctx, since, 0, 30.0, minPlays, 1)
+		}
+	}
+	queries := []struct {
+		name string
+		read func(context.Context, *Store) ([]PlayStatRow, error)
+	}{
+		// Its text has two shapes, with a play-count floor (3) and without.
+		{"PlayStatsInWindow minPlays 0", inWindow(0)},
+		{"PlayStatsInWindow minPlays 1", inWindow(1)},
+		{"PlayStatsInWindow minPlays 3", inWindow(3)},
+		{"PlayStatsForgotten", func(ctx context.Context, s *Store) ([]PlayStatRow, error) {
+			return s.PlayStatsForgotten(ctx, 30.0, now-30*day, 3, 1)
+		}},
+		{"RecentDistinctPlays", func(ctx context.Context, s *Store) ([]PlayStatRow, error) {
+			return s.RecentDistinctPlays(ctx, 30.0, 1)
+		}},
+		{"PlayStatsByInterfaceInWindow", func(ctx context.Context, s *Store) ([]PlayStatRow, error) {
+			return s.PlayStatsByInterfaceInWindow(ctx, since, "CarPlay", 30.0, 1)
+		}},
+		{"OnRepeatCandidates", func(ctx context.Context, s *Store) ([]PlayStatRow, error) {
+			return s.OnRepeatCandidates(ctx, since, 30.0, 4, 3, 1)
+		}},
+	}
+	states := []struct {
+		name string
+		make func(*testing.T, *Store) // what /gone.flac is in tracks
+	}{
+		{"no row in tracks", func(*testing.T, *Store) {}},
+		{"a suppressed duplicate", func(t *testing.T, s *Store) {
+			mustUpsertTrack(t, s, &Track{Path: "/gone.flac"})
+			suppress(t, s, "/gone.flac")
+		}},
+	}
+	for _, state := range states {
+		t.Run(state.name, func(t *testing.T) {
+			s := newSPStore(t)
+			mustUpsertTrack(t, s, &Track{Path: "/live.flac"})
+			state.make(t, s)
+			mustInsertHistory(t, s, liveAndGonePlays(now)...)
+			for _, q := range queries {
+				t.Run(q.name, func(t *testing.T) {
+					rows, err := q.read(context.Background(), s)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(rows) != 1 || rows[0].Path != "/live.flac" || rows[0].Plays != 6 {
+						t.Fatalf("want the served track alone, [/live.flac x6], got %+v", rows)
+					}
+				})
+			}
+		})
+	}
+}
+
+// Only the choice looks at tracks, the plays stay as they were recorded: a
+// track that comes back to its old path is chosen again with all of them.
+func TestATrackThatComesBackCountsWithItsKeptPlays(t *testing.T) {
+	s := newSPStore(t)
+	now := utcNS(2026, 1, 20, 12, 0)
+	mustUpsertTrack(t, s, &Track{Path: "/live.flac"})
+	mustInsertHistory(t, s, liveAndGonePlays(now)...)
+	forgotten := func() []PlayStatRow {
+		t.Helper()
+		rows, err := s.PlayStatsForgotten(context.Background(), 30.0, now-30*int64(24*time.Hour), 3, 1)
+		if err != nil {
+			t.Fatalf("PlayStatsForgotten: %v", err)
+		}
+		return rows
+	}
+
+	if rows := forgotten(); len(rows) != 1 || rows[0].Path != "/live.flac" || rows[0].Plays != 6 {
+		t.Fatalf("while /gone.flac has no track: want [/live.flac x6], got %+v", rows)
+	}
+	mustUpsertTrack(t, s, &Track{Path: "/gone.flac"})
+	if rows := forgotten(); len(rows) != 1 || rows[0].Path != "/gone.flac" || rows[0].Plays != 9 {
+		t.Fatalf("once /gone.flac is a track again: want [/gone.flac x9], got %+v", rows)
+	}
+}
+
 func TestRecentDistinctPlays(t *testing.T) {
 	s := newSPStore(t)
 	ctx := context.Background()

@@ -94,7 +94,8 @@ type Scanner struct {
 	store *Store
 	// firstIndexed is the dates this scan's inserts may copy. The scan
 	// publishes it before the workers start and does not write it again
-	// until they have joined.
+	// until they have joined. The workers note on it which SACD images
+	// they read whole (noteSACDRead).
 	firstIndexed *firstIndexedSnap
 	// scanSingleRootBase is the folder name of the one root this scan is
 	// walking. A multi-root scan leaves it empty, because the stored path
@@ -816,14 +817,13 @@ func (s *Scanner) Scan(ctx context.Context) (int, error) {
 	s.unread.reset()
 	s.artUnread.reset()
 	// Declared here so the scan-end event, registered BEFORE the flag
-	// clears, closes over the same scanOK the post-scan hook uses. The
-	// carry is the first-indexed dates this scan may clear; the hook
-	// clears them only on that same successful exit. Exit order is
-	// LIFO: the hook runs while IsScanning is still true, the flag then
-	// clears, and this callback publishes after that.
+	// clears, closes over the same scanOK the post-scan hook uses. dates
+	// is what this scan found about the saved first-indexed dates; the
+	// hook deletes those it is done with, only on that same successful
+	// exit. Exit order is LIFO: the hook runs while IsScanning is still
+	// true, the flag then clears, and this callback publishes after that.
 	scanOK := false
-	carryClear := false
-	var carryGen int64
+	var dates *savedDates
 	defer func() {
 		if !scanOK || ctx.Err() != nil {
 			return
@@ -847,8 +847,8 @@ func (s *Scanner) Scan(ctx context.Context) (int, error) {
 		if !scanOK || ctx.Err() != nil {
 			return
 		}
-		if carryClear {
-			if err := s.store.ClearFirstIndexedCarryGeneration(ctx, carryGen); err != nil {
+		if dates != nil {
+			if err := s.store.settleFirstIndexedCarry(ctx, dates); err != nil {
 				scanLogger.Warn("first-indexed carry", "err", err)
 			}
 		}
@@ -1046,9 +1046,15 @@ func (s *Scanner) Scan(ctx context.Context) (int, error) {
 	// row under the dropped root. Per-root interrogation (not a
 	// global post-loop check) isolates the protection to the failing
 	// mount.
+	//
+	// The guard finds no history once a change of folders has wiped the
+	// rows. The saved first-indexed dates are judged by the emptiness alone
+	// (emptyRoots, by folder name): the root is not sentinel'd for them, so
+	// a new folder that is really empty is scanned as it always was.
 	var (
-		walkErr error
-		tallies walkTallies
+		walkErr    error
+		tallies    walkTallies
+		emptyRoots = make(map[string]struct{})
 	)
 	for _, root := range roots {
 		rootSentinel := relPath(root, root, multiRoot)
@@ -1085,8 +1091,11 @@ func (s *Scanner) Scan(ctx context.Context) (int, error) {
 		// The links this root's walk passed over: a root holding nothing
 		// else gets the line that names them (emptyRootMustBeSpared).
 		rootLinks := tallies.dirLinks.rels[linksBefore:]
-		if observed == 0 && !hasAllowEmptySentinel(root) && s.emptyRootMustBeSpared(ctx, root, multiRoot, rootLinks) {
-			errorSubtrees[rootSentinel] = struct{}{}
+		if observed == 0 && !hasAllowEmptySentinel(root) {
+			emptyRoots[filepath.Base(root)] = struct{}{}
+			if s.emptyRootMustBeSpared(ctx, root, multiRoot, rootLinks) {
+				errorSubtrees[rootSentinel] = struct{}{}
+			}
 		}
 	}
 
@@ -1096,14 +1105,14 @@ func (s *Scanner) Scan(ctx context.Context) (int, error) {
 	// final batch.
 	close(paths)
 	workersWG.Wait()
-	s.scanSingleRootBase = ""
 	close(writes)
 	writerWG.Wait()
-	// The workers have finished reading the snapshot. Clear only the
-	// generation this scan loaded, and only when the library is already
-	// in the form that record was saving toward. An error return below
-	// leaves scanOK false, so the dates stay for the next scan.
-	carryClear, carryGen = s.releaseFirstIndexed()
+	// The workers have finished reading the snapshot. Take what the saved
+	// dates are judged by: only those of the generation this scan loaded,
+	// and only when the library is already in the form that record was
+	// saving toward. An error return below leaves scanOK false, so all of
+	// them stay for the next scan.
+	dates = s.releaseFirstIndexed(roots, emptyRoots, seen, errorSubtrees)
 
 	count := int(committed.Load())
 	// A ctx cancel during the workers/writer Wait window (clean walk
@@ -2362,6 +2371,7 @@ func (s *Scanner) processSACDISO(ctx context.Context, pi pathInfo, ec *ExtractCo
 	// An image this process already probed whole and found nothing in,
 	// unchanged since: no open, no probe (backlog B157).
 	if s.knownNotSACD(pi) {
+		s.noteSACDRead(pi.rel, nil)
 		return nil
 	}
 	rep := SACDVirtualTrackPath(pi.rel, 1)
@@ -2406,6 +2416,7 @@ func (s *Scanner) processSACDISO(ctx context.Context, pi pathInfo, ec *ExtractCo
 	for _, t := range tracks {
 		fresh[t.Path] = struct{}{}
 	}
+	s.noteSACDRead(pi.rel, fresh)
 	// Whether the retire below ran to the end: a "not an SACD" verdict is
 	// recorded only then, or rows it could not list or retire would wait
 	// for this process to end.

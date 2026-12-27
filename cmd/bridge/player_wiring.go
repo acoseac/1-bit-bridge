@@ -83,10 +83,15 @@ func playerSessionAdapter(t *updater.Tracker) func() func() {
 // reader rebuilds — so this goroutine does no work beyond the wakeup.
 // That laziness is also the debounce: postScanNudges fires after every
 // successful FULL scan, so a bulk import coalesces into one rebuild, and
-// into none at all if nobody has the player open. A watcher-driven
-// ScanSubtree does not fire it (the scanner's post-scan hook is
-// full-scan-only), so its changes reach the catalog at the next full scan;
-// this comment said otherwise until 2026-09-29 (backlog B83).
+// into none at all if nobody has the player open.
+//
+// A folder scan (ScanSubtree) does not fire it: the scanner's post-scan
+// hook is full-scan-only. The console's own two, after an upload and after
+// a delete or a restore, move the epoch themselves (internal/admin's
+// upload_scan.go, backlog B1838). One the file watcher starts does not, so
+// its changes reach the catalog at the next full scan or at the refresh
+// after the snapshot's TTL; this comment said otherwise until 2026-09-29
+// (backlog B83).
 //
 // Not joined to bgWriters: it writes nothing, so it has no ordering
 // relationship with Store.Close. scanCtx cancellation is its whole
@@ -147,28 +152,16 @@ func playerUPnPSourcesAdapter(lc *upnpUpstreamLifecycle, holder *config.RuntimeC
 
 // upnpSourceFor resolves one configured upstream to its facet row.
 //
-// The UDN is trimmed before the cache lookup for the same reason every
-// other cache read here trims: a hand-edited bridge.yaml UDN with stray
-// whitespace would otherwise miss the SSDP-clean key and false-report an
-// upstream that is up as offline.
-//
-// A manual-URL entry has no UDN to look up and is not discoverable at all
-// yet (see discoveryServerResolver's TODO), so false is the accurate
-// answer rather than a pessimistic one. It also cannot be ingested today,
-// so it contributes no tracks and the facet skips it anyway.
+// Online means that the cache holds the entry its walk uses
+// (configuredServerEntry), so a server given by its address is online once
+// the manual poller has fetched it, and offline when that entry ages out.
 func upnpSourceFor(srv config.UPnPUpstreamServerConfig, cache *upnp.ServerCache) admin.UPnPSource {
+	info, online := configuredServerEntry(cache, srv)
 	name := strings.TrimSpace(srv.Name)
-	online := false
-	if udn := strings.TrimSpace(srv.UDN); udn != "" {
-		if info, ok := cache.Get(udn); ok {
-			online = true
-			if name == "" {
-				// Trimmed too: a whitespace-only friendly name would
-				// otherwise pass the empty check below and render as a
-				// blank row.
-				name = strings.TrimSpace(info.FriendlyName)
-			}
-		}
+	if name == "" {
+		// Trimmed too: a whitespace-only friendly name would otherwise
+		// pass the empty check below and render as a blank row.
+		name = strings.TrimSpace(info.FriendlyName)
 	}
 	if name == "" {
 		name = "Upstream server"

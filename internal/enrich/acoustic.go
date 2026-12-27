@@ -103,6 +103,9 @@ func (e *Enricher) acousticActive() bool {
 // foldForMatch maps every non-alphanumeric except apostrophes to a space and
 // collapses runs, so "[Unknown Artist]" and "(no artist)" already fold onto
 // entries here.
+//
+// Read by isPlaceholderArtistFolded too, so an entry added here also lets the
+// album artist's id stand on every track whose artist tag it is.
 var junkArtistTags = map[string]struct{}{
 	"an unknown artist": {},
 	"unknown artist":    {},
@@ -227,6 +230,37 @@ func isUnsearchableArtistFolded(folded string) bool {
 		return true
 	}
 	return isDiscOrTrackLabel(folded)
+}
+
+// isPlaceholderArtistFolded reports whether an ALREADY-FOLDED artist tag names
+// nobody: one MusicBrainz is never asked for, or an entry of junkArtistTags.
+//
+// NOT isJunkArtistTag, which also takes all-digit names and names that fold to
+// nothing. "311" and "!!!" are bands, and one MusicBrainz does not know is
+// still not the album artist (artistLadderUsesAlbumArtist).
+func isPlaceholderArtistFolded(folded string) bool {
+	if isUnsearchableArtistFolded(folded) {
+		return true
+	}
+	_, placeholder := junkArtistTags[folded]
+	return placeholder
+}
+
+// IsPlaceholderArtist reports whether an artist tag names nobody: "Unknown",
+// "Various Artists", "CD 01". An empty tag is none, and answers false.
+//
+// Exported, as IsUnsearchableArtist is, for internal/librarycat, which gives a
+// row's one artist id to the names it was looked up for. A second copy of either
+// test there would drift from the ladder that looked the id up.
+func IsPlaceholderArtist(artist string) bool {
+	return isPlaceholderArtistFolded(foldName(artist))
+}
+
+// IsUnsearchableArtist reports whether an artist tag is a placeholder that
+// MusicBrainz is never asked for, so that an id on its row is another name's:
+// "CD 01", but not "Unknown". The rule is isUnsearchableArtistTag's.
+func IsUnsearchableArtist(artist string) bool {
+	return isUnsearchableArtistTag(artist)
 }
 
 func isAllDigits(s string) bool {

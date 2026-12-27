@@ -32,8 +32,8 @@ import (
 // + operator-authed; public = LAN-exposed once paired) and the
 // type-level split enforces that distinction at compile time. The
 // shared per-server lookup helper (`lookupUPnPServerRuntime`) means
-// the cache + store keying stays consistent across both adapters even
-// though the DTOs differ.
+// the store keying stays consistent across both adapters even though
+// the DTOs differ.
 type upnpPublicAdapter struct {
 	cfgHolder *config.RuntimeConfig
 	cache     *upnp.ServerCache
@@ -104,19 +104,20 @@ func (a *upnpPublicAdapter) PublicServers(ctx context.Context) []api.UPnPUpstrea
 
 // lookupUPnPServerRuntime is the single chokepoint that resolves the
 // per-server runtime state (SSDP friendly-name + manifest-routed-track
-// count) for ONE configured upstream. Shared between the admin and
-// public adapters so the cache lookup gate (UDN-keyed, manual entries
-// surface empty) AND the routed-track count keying
-// (`upnpingest.StableServerKey` — covers both UDN and hashed-URL keys
-// via one column) stay in lockstep across both surfaces.
+// count) for ONE configured upstream, as /v1/health's row carries it. The
+// admin adapter takes the count alone from here, so that the count's
+// keying (`upnpingest.StableServerKey` — covers both UDN and hashed-URL
+// keys via one column) stays in lockstep across both surfaces; what the
+// console says of the device comes from configuredServerEntry.
 //
 // `ctx` propagates through to the SQLite COUNT(*) so a client
-// disconnect cancels the query. `cache` / `store` are nil-tolerant —
-// returns ("", 0) on either nil, matching the surface-level "no
-// runtime info" semantic both adapters expect.
+// disconnect cancels the query.
 //
-// Returns ("" string, 0 int) for any of: nil cache, nil store, manual
-// entry with no UDN to look up, fresh SSDP cache miss, store error.
+// The cache and the store are read separately. The friendly name is ""
+// without a cache, on a cache miss, and for an entry with no UDN (its
+// address is not asked for, though the cache holds it under its stable
+// key). The routed count is the store's whatever the cache says, and 0
+// without a store or on a store error.
 // The signature deliberately avoids surfacing the error — callers
 // treat absence as "warm-up window", not "operational failure".
 func lookupUPnPServerRuntime(
@@ -125,11 +126,11 @@ func lookupUPnPServerRuntime(
 	cache *upnp.ServerCache,
 	store *manifest.Store,
 ) (friendlyName string, routedTracks int, online bool, descriptionURL string) {
-	// SSDP-keyed friendly-name + liveness lookup applies only to servers
-	// configured with a UDN — manual-URL entries don't get into the
-	// discovery cache (the M-SEARCH responder matches by UDN, and a
-	// manual entry pre-discovery has none). Manual entries surface
-	// FriendlyName == "" and online == true (their real reachability
+	// The friendly-name + liveness lookup asks the cache for the
+	// configured UDN alone. A server given by its address is in there too,
+	// under its stable key (the manual poller), but its public row does not
+	// say so: it surfaces FriendlyName == "" and online == true, which is
+	// what api.UPnPUpstreamPublicServer documents (its real reachability
 	// surfaces as a 503 upnp_server_offline on fetch). A UDN entry is
 	// online iff it's currently in the discovery cache — refreshed every
 	// M-SEARCH, evicted at ServerTTL (≈180s) — so powering the upstream

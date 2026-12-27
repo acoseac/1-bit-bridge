@@ -62,12 +62,18 @@ type cachedCatalog struct {
 // InvalidateLibraryCatalog marks the snapshot stale. Cheap and
 // non-blocking: it bumps a counter, and the NEXT reader rebuilds.
 //
-// That laziness IS the debounce. postScanNudges fires after every
-// successful scan including watcher-driven ScanSubtree, so a bulk
-// import or a noisy inotify burst would re-fold the whole library
-// dozens of times under an eager rebuild. Here a burst just bumps the
-// epoch repeatedly and costs one rebuild — and if nobody is looking at
-// the player, it costs none at all.
+// Its callers are every successful full scan (postScanNudges, through
+// cmd/bridge's startCatalogInvalidator), a delete once its rows are
+// retired (retireAndRescan), and the console's own folder scans, after
+// each folder and before the next one's scan (upload_scan.go). A folder
+// scan of the file watcher does not call it: what one changed is in the
+// catalog after the next full scan, or after the refresh that follows
+// catalogCacheTTL.
+//
+// That laziness IS the debounce. An upload into eight folders bumps the
+// epoch eight times, and an eager rebuild would re-fold the whole
+// library at each. Here a burst costs one rebuild — and if nobody is
+// looking at the player, it costs none at all.
 func (s *Server) InvalidateLibraryCatalog() {
 	s.catalogEpoch.Add(1)
 }

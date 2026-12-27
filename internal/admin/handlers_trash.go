@@ -151,11 +151,17 @@ func trashResultDTOOf(res *trash.Result) trashResultDTO {
 // wrote, and a rescan under another spelling indexes the folder a second time
 // (backlog B219). A path whose spelling could not be read leaves the rescan to
 // the whole library (res.FullScan).
+//
+// The player's catalog is marked stale as soon as the rows are retired, so the
+// web player drops them at once, not once the rescan has run; and when the
+// retirement answers an error too, since a part of it may stand (backlog
+// B1838).
 func (s *Server) retireAndRescan(r *http.Request, label string, paths []string, res *trash.Result) {
 	if len(paths) > 0 && s.deps.Manifest != nil {
 		if _, err := s.deps.Manifest.IncrementMissingTracksAndDeleteAtThreshold(r.Context(), paths, 1); err != nil {
 			logger.Error("retire trashed rows", "err", err)
 		}
+		s.InvalidateLibraryCatalog()
 	}
 	if res.FullScan {
 		s.spawnBackgroundScan(label)

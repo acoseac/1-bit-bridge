@@ -15,8 +15,8 @@ import (
 // id in the alphabet /v1/media-url takes. With it nil they answer as they did.
 
 // mediaVariantIDPattern is a rendition id's alphabet while direct media is
-// on (the plan's §3.2): the DSD compact tier's id among them, which
-// variantIDPattern refuses.
+// on (the plan's §3.2), /v1/media-url's: wider than variantIDPattern, the
+// console's own, which takes the DSD compact tier's id too since B1845.
 var mediaVariantIDPattern = regexp.MustCompile(`^[a-z0-9-]{1,128}$`)
 
 // variantIDPermitted reports whether id may name a rendition here.

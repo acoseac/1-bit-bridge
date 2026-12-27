@@ -344,41 +344,42 @@ type PlayStatRow struct {
 	FirstPlayed int64 // UnixNano of the earliest qualifying play in scope
 }
 
-// PlayStatsInWindow returns the most-played track paths in [sinceNS, untilNS)
-// counting only QUALIFYING plays (duration_used >= minDuration, the "30s
-// rule" applied at generation time, never at ingestion). untilNS <= 0 means
-// open-ended (up to now). Backs Heavy Rotation (14-day window) and the Daily
-// Mix "familiar" set (wider window). Read path — no s.mu.
+// PlayStatsInWindow returns the most-played paths of served tracks
+// (servedHistoryPathSQL) in [sinceNS, untilNS), counting only QUALIFYING
+// plays (duration_used >= minDuration, the "30s rule" applied at generation
+// time, never at ingestion). untilNS <= 0 means open-ended (up to now). Backs
+// Heavy Rotation (14-day window) and the Daily Mix "familiar" set (wider
+// window). Read path — no s.mu.
 // `minPlays` is an optional play-count floor (Heavy Rotation's ≥N-plays
-// gate): rows are kept only when COUNT(*) >= minPlays. A value <= 1 is a
-// no-op (GROUP BY already implies COUNT(*) >= 1), so callers that want the
-// unfiltered pool (the Daily Mix "familiar" set) pass 0.
+// gate): rows are kept only when COUNT(*) >= minPlays. A value <= 1 asks for
+// no count (GROUP BY already implies COUNT(*) >= 1), so callers that want
+// every served track played (the Daily Mix "familiar" set) pass 0.
 func (s *Store) PlayStatsInWindow(ctx context.Context, sinceNS, untilNS int64, minDuration float64, minPlays, limit int) ([]PlayStatRow, error) {
 	limit = clampLimit(limit, 100, 5000)
 	q := `
 		SELECT path, COUNT(*) AS n, MAX(started_at) AS last, MIN(started_at) AS first
-		  FROM playback_history
+		  FROM playback_history h
 		 WHERE duration_used >= ? AND started_at >= ?`
 	args := []any{minDuration, sinceNS}
 	if untilNS > 0 {
 		q += ` AND started_at < ?`
 		args = append(args, untilNS)
 	}
-	q += ` GROUP BY path`
+	q += ` GROUP BY path HAVING `
 	if minPlays > 1 {
-		q += ` HAVING COUNT(*) >= ?`
+		q += `COUNT(*) >= ? AND `
 		args = append(args, minPlays)
 	}
-	q += ` ORDER BY n DESC, last DESC LIMIT ?`
+	q += servedHistoryPathSQL + ` ORDER BY n DESC, last DESC LIMIT ?`
 	args = append(args, limit)
 	return s.scanPlayStats(ctx, q, args...)
 }
 
-// PlayStatsForgotten returns track paths with at least minPlays qualifying
-// plays whose MOST RECENT qualifying play predates notSinceNS — the
-// "nostalgia" (Forgotten Favorites) set: loved before, untouched lately.
-// The HAVING uses bare aggregates (not aliases) for portability. Read path
-// — no s.mu.
+// PlayStatsForgotten returns the paths of served tracks (servedHistoryPathSQL)
+// with at least minPlays qualifying plays whose MOST RECENT qualifying play
+// predates notSinceNS — the "nostalgia" (Forgotten Favorites) set: loved
+// before, untouched lately. The HAVING uses bare aggregates (not aliases) for
+// portability. Read path — no s.mu.
 func (s *Store) PlayStatsForgotten(ctx context.Context, minDuration float64, notSinceNS int64, minPlays, limit int) ([]PlayStatRow, error) {
 	limit = clampLimit(limit, 100, 5000)
 	if minPlays < 1 {
@@ -386,23 +387,25 @@ func (s *Store) PlayStatsForgotten(ctx context.Context, minDuration float64, not
 	}
 	q := `
 		SELECT path, COUNT(*) AS n, MAX(started_at) AS last, MIN(started_at) AS first
-		  FROM playback_history
+		  FROM playback_history h
 		 WHERE duration_used >= ?
 		 GROUP BY path
-		HAVING COUNT(*) >= ? AND MAX(started_at) < ?
+		HAVING COUNT(*) >= ? AND MAX(started_at) < ? AND ` + servedHistoryPathSQL + `
 		 ORDER BY n DESC LIMIT ?`
 	return s.scanPlayStats(ctx, q, minDuration, minPlays, notSinceNS, limit)
 }
 
-// RecentDistinctPlays returns distinct track paths ordered by most-recent
-// qualifying play, newest first — backs Recently Played. Read path — no s.mu.
+// RecentDistinctPlays returns the distinct paths of served tracks
+// (servedHistoryPathSQL) ordered by most-recent qualifying play, newest first
+// — backs Recently Played. Read path — no s.mu.
 func (s *Store) RecentDistinctPlays(ctx context.Context, minDuration float64, limit int) ([]PlayStatRow, error) {
 	limit = clampLimit(limit, 100, 5000)
 	q := `
 		SELECT path, COUNT(*) AS n, MAX(started_at) AS last, MIN(started_at) AS first
-		  FROM playback_history
+		  FROM playback_history h
 		 WHERE duration_used >= ?
 		 GROUP BY path
+		HAVING ` + servedHistoryPathSQL + `
 		 ORDER BY MAX(started_at) DESC LIMIT ?`
 	return s.scanPlayStats(ctx, q, minDuration, limit)
 }
@@ -574,8 +577,9 @@ type TrackFeatureRow struct {
 // duplicate that slipped into a Daily Mix would reference a track the
 // client's manifest no longer contains. Baking it here also drops
 // suppressed paths arriving via playback HISTORY (TrackFeaturesForPaths
-// hydrates history paths through this select, and its drop-missing
-// contract makes the exclusion free).
+// hydrates history paths through this select), as the second guard: a path
+// dropped only here has already taken a place under its query's LIMIT, so
+// the aggregations ask servedHistoryPathSQL before theirs.
 const trackFeatureSelect = `
 	SELECT t.path,
 	       COALESCE(json_extract(t.tags_json, '$.title'),  '') AS title,
@@ -592,11 +596,24 @@ const trackFeatureSelect = `
 	  LEFT JOIN track_analysis ta ON ta.source_path = t.path
 	 WHERE t.dupe_suppressed = 0`
 
+// servedHistoryPathSQL asks that the path of an outer row h is a track the
+// bridge serves: a row in tracks that is no suppressed duplicate, the two
+// facts trackFeatureSelect asks for. The history keeps a path after its file
+// was renamed, moved or deleted. A mix drops such a path once the features
+// are read, and nothing refills the place, so every aggregation of the
+// history a mix takes its candidates from asks this before its LIMIT (backlog
+// B1803): once for each path, in the HAVING of the grouped query or the WHERE
+// around it, never for each play. The outer rows are h in every one of them,
+// because a bare path in here would be t.path and let every path through.
+const servedHistoryPathSQL = `EXISTS (SELECT 1 FROM tracks t WHERE t.path = h.path AND t.dupe_suppressed = 0)`
+
 // TrackFeaturesForPaths hydrates metadata + analysis features for a set of
 // track paths (the path lists the history aggregations produced). Chunks the
-// IN-list to stay well under SQLite's bound-variable limit. Paths not in
-// `tracks` (e.g. a since-deleted track) simply don't appear in the result —
-// the caller drops them. Read path — no s.mu.
+// IN-list to stay well under SQLite's bound-variable limit. A path that is no
+// served track doesn't appear in the result, and the caller drops it: the
+// second guard, for the paths PlayCountsByHourPath reads without asking and
+// for a track that went between an aggregation and this read (unless the
+// caller holds its favorites row from before). Read path — no s.mu.
 func (s *Store) TrackFeaturesForPaths(ctx context.Context, paths []string) ([]TrackFeatureRow, error) {
 	const chunk = 400
 	var out []TrackFeatureRow
@@ -646,25 +663,28 @@ func (s *Store) FavoritedTrackFeatures(ctx context.Context) ([]TrackFeatureRow, 
 	return scanTrackFeatures(rows)
 }
 
-// PlayStatsByInterfaceInWindow returns the most-played track paths in
-// [sinceNS, now) filtered to a SPECIFIC iface_type (e.g. "CarPlay" for the
-// Drive Mix family). Same "30s rule" + plays-desc / last-played-tiebreak shape
-// as PlayStatsInWindow — this is a deliberately separate signature so the
-// existing PlayStatsInWindow callers (Heavy Rotation / Familiar / Forgotten)
-// aren't widened to take an iface filter. Read path — no s.mu.
+// PlayStatsByInterfaceInWindow returns the most-played paths of served tracks
+// (servedHistoryPathSQL) in [sinceNS, now) filtered to a SPECIFIC iface_type
+// (e.g. "CarPlay" for the Drive Mix family). Same "30s rule" + plays-desc /
+// last-played-tiebreak shape as PlayStatsInWindow — this is a deliberately
+// separate signature so the existing PlayStatsInWindow callers (Heavy Rotation
+// / Familiar / Forgotten) aren't widened to take an iface filter. Read path —
+// no s.mu.
 func (s *Store) PlayStatsByInterfaceInWindow(ctx context.Context, sinceNS int64, ifaceType string, minDuration float64, limit int) ([]PlayStatRow, error) {
 	limit = clampLimit(limit, 100, 5000)
 	q := `
 		SELECT path, COUNT(*) AS n, MAX(started_at) AS last, MIN(started_at) AS first
-		  FROM playback_history
+		  FROM playback_history h
 		 WHERE duration_used >= ? AND started_at >= ? AND iface_type = ?
-		 GROUP BY path ORDER BY n DESC, last DESC LIMIT ?`
+		 GROUP BY path
+		HAVING ` + servedHistoryPathSQL + `
+		 ORDER BY n DESC, last DESC LIMIT ?`
 	return s.scanPlayStats(ctx, q, minDuration, sinceNS, ifaceType, limit)
 }
 
-// OnRepeatCandidates returns track paths whose per-day repeat behaviour
-// suggests sustained obsession — for the "On Repeat" family. A track qualifies
-// when, in [sinceNS, now), it has:
+// OnRepeatCandidates returns the paths of served tracks (servedHistoryPathSQL)
+// whose per-day repeat behaviour suggests sustained obsession — for the "On
+// Repeat" family. A track qualifies when, in [sinceNS, now), it has:
 //   - at least `minTotalPlays` total qualifying plays (summed across all
 //     the user's paired devices), AND
 //   - at least `minRepeatDays` distinct CALENDAR DAYS on which the path
@@ -714,8 +734,8 @@ func (s *Store) OnRepeatCandidates(ctx context.Context, sinceNS int64, minDurati
 			 GROUP BY path
 		)
 		SELECT path, total_plays, last_played, first_played
-		  FROM per_path
-		 WHERE total_plays >= ? AND repeat_days >= ?
+		  FROM per_path h
+		 WHERE total_plays >= ? AND repeat_days >= ? AND ` + servedHistoryPathSQL + `
 		 ORDER BY total_plays DESC, repeat_days DESC, last_played DESC
 		 LIMIT ?`
 	return s.scanPlayStats(ctx, q, minDuration, sinceNS, minTotalPlays, minRepeatDays, limit)

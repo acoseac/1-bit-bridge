@@ -70,10 +70,13 @@ func playerContentType(ext string) string {
 }
 
 // variantIDPattern bounds the ?variant= parameter before it reaches a
-// store lookup. Variant ids are minted as <kind>-v<schema>-<rate>-<bits>
+// store lookup. Variant ids are minted as <kind>-v<schema>-<rate>-<bits>,
+// and the DSD compact tier's as optimized-dsd-v<schema>-<rate>-<bits>,
 // so the alphabet is narrow by construction; pinning it here keeps an
-// arbitrary string out of a query and out of any future path join.
-var variantIDPattern = regexp.MustCompile(`^[a-z]+-v[0-9]+-[0-9]+-[0-9]+$`)
+// arbitrary string out of a query and out of any future path join. It
+// takes every form pickPlayableVariant offers: without the compact tier's,
+// the copy offered first for a DSD track always answered 400 (B1845).
+var variantIDPattern = regexp.MustCompile(`^(?:[a-z]+|optimized-dsd)-v[0-9]+-[0-9]+-[0-9]+$`)
 
 // Playability kinds. The server reports what it KNOWS; the browser
 // decides what it can decode.
