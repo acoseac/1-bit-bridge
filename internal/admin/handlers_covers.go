@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -13,11 +14,9 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"time"
 
 	"golang.org/x/image/draw"
 
-	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
 
@@ -124,8 +123,9 @@ func decodeCoverBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	return raw, nil
 }
 
-// uploadCover is the shared upload path for both scopes: validate + resize +
-// atomic-write the JPEG, then upsert the (scope,key)→hash mapping.
+// uploadCover is the shared upload path for both scopes: validate + resize, then
+// store the JPEG and its (scope,key)→hash mapping together (PutPlaylistCover). An
+// upload that fails leaves the cover that was there.
 func (s *Server) uploadCover(w http.ResponseWriter, r *http.Request, scope, key string) {
 	// The key feeds BOTH the on-disk filename (sha256 of scope+key,
 	// byte-exact) and the playlist_covers row, so the write side has to
@@ -158,25 +158,27 @@ func (s *Server) uploadCover(w http.ResponseWriter, r *http.Request, scope, key 
 		writeError(w, http.StatusInternalServerError, "internal", "could not create covers dir")
 		return
 	}
-	path := manifest.PlaylistCoverPath(cfg.DataDir, scope, key, "jpg")
-	if err := atomicwrite.WriteBytes(path, out, ".cover-"); err != nil {
-		logger.Error("uploadCover: write", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal", "could not write cover")
-		return
-	}
-	if err := s.deps.Manifest.SetPlaylistCover(r.Context(), manifest.PlaylistCover{
-		Scope: scope, Key: key, ImageHash: hash, Ext: "jpg", UpdatedAt: time.Now().UnixNano(),
-	}); err != nil {
-		logger.Error("uploadCover: set mapping", "err", err)
-		// Don't leave a JPEG on disk with no DB mapping (an unreferenced
-		// orphan) — unlink the file we just wrote (Gemini MEDIUM on PR #402).
-		if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
-			logger.Warn("uploadCover: cleanup orphaned file", "err", rmErr)
+	if err := s.deps.Manifest.PutPlaylistCover(r.Context(), cfg.DataDir, scope, key, out, hash); err != nil {
+		line, text := "uploadCover: write", "could not write cover"
+		if errors.Is(err, manifest.ErrCoverNotRecorded) {
+			line, text = "uploadCover: set mapping", "could not record cover"
 		}
-		writeError(w, http.StatusInternalServerError, "internal", "could not record cover")
+		coverChangeFailed(w, line, text, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"imageHash": hash})
+}
+
+// coverChangeFailed answers a change of a cover that failed: line and err for the
+// log, text for the body. A request that was over before the change began changed
+// nothing and nobody reads its answer, so it is no error of the bridge's.
+func coverChangeFailed(w http.ResponseWriter, line, text string, err error) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		logger.Debug(line, "err", err)
+	} else {
+		logger.Error(line, "err", err)
+	}
+	writeError(w, http.StatusInternalServerError, "internal", text)
 }
 
 // deleteCover removes a cover mapping + its on-disk JPEG.
@@ -191,19 +193,14 @@ func (s *Server) deleteCover(w http.ResponseWriter, r *http.Request, scope, key 
 		writeError(w, http.StatusBadRequest, "bad_request", "missing key")
 		return
 	}
-	_, ext, ok, err := s.deps.Manifest.DeletePlaylistCover(r.Context(), scope, key)
-	if err != nil {
-		logger.Error("deleteCover: delete mapping", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal", "could not delete cover")
+	cfg := s.deps.CfgHolder.Load()
+	if cfg == nil {
+		writeError(w, http.StatusInternalServerError, "internal", "config unavailable")
 		return
 	}
-	if ok {
-		cfg := s.deps.CfgHolder.Load()
-		if cfg != nil {
-			if rmErr := os.Remove(manifest.PlaylistCoverPath(cfg.DataDir, scope, key, ext)); rmErr != nil && !os.IsNotExist(rmErr) {
-				logger.Warn("deleteCover: unlink file", "err", rmErr)
-			}
-		}
+	if err := s.deps.Manifest.RemovePlaylistCover(r.Context(), cfg.DataDir, scope, key); err != nil {
+		coverChangeFailed(w, "deleteCover: delete mapping", "could not delete cover", err)
+		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

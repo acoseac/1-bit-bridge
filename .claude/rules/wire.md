@@ -273,7 +273,9 @@ Audited PR-by-PR; verified clean at the time of this section's introduction. Re-
   (`{"epoch":"…"}`) and `library.changed` (`{"indexedAt":"…"}`) go through
   `eventBroker.Publish`, so they carry `id:` and take part in
   `Last-Event-ID` replay. The store notifies from a hook installed by
-  serve, and the hook runs only after `Commit` has returned nil and only
+  serve, and the hook runs only after `Commit` has returned nil (or, for
+  a cover's row whose statement answered an error, once the row, read
+  again, names the new hash: `SetPlaylistCover`, B1795) and only
   when the write changed the document, the playlist list, or what a
   delta client sees (`indexed_at`, or a journaled deletion or
   suppression). A rolled-back write, a `409`, and a no-op publish

@@ -45,11 +45,13 @@ func backupCmd(args []string, stdout, stderr io.Writer) int {
 // verification it stops writes INCOMPLETE and says so (backlog B653).
 //
 // Every snapshot takes the one path (backup.SnapshotAndVerify): the capture,
+// once more after older snapshots made room for it where the disk was full,
 // then its verification (the database's baseline, SQLite's quick_check and
 // the schema its version requires; the other files' sizes and hashes), then
-// the prune, whatever the verdict. The command says what was kept, and
-// exits 0 only for a snapshot both of whose verdicts are VERIFIED (or one of
-// an install that has no database yet, whose files are).
+// the prune, whatever the verdict. The command says what was removed to make
+// room and what was kept, and exits 0 only for a snapshot both of whose
+// verdicts are VERIFIED (or one of an install that has no database yet, whose
+// files are).
 //
 // `bridge backup --verify <snapshot> [--full]` takes no snapshot: it checks
 // the one given, which must be a snapshot in the backups folder of the
@@ -109,14 +111,15 @@ func backupCmdContext(ctx context.Context, args []string, stdout, stderr io.Writ
 	// and their warnings are never seen". It runs after a kept snapshot
 	// whatever its verdict (backup.Finish).
 	res := backup.SnapshotAndVerify(ctx, src, backup.SnapshotOptions{
-		Keep: func() int { return retain },
+		Keep:   func() int { return retain },
+		OnRoom: func(words string) { fmt.Fprintf(stderr, "snapshot: %s\n", words) },
 		OnKept: func(dir string) {
 			fmt.Fprintf(stdout, "Snapshot written: %s\n", dir)
 			fmt.Fprintln(stdout, backup.SensitivityNotice)
 		},
 	})
 	if !res.Kept() {
-		fmt.Fprintf(stderr, "snapshot: %v\n", res.CaptureErr)
+		fmt.Fprintf(stderr, "snapshot: %s\n", backup.RefusalWords(res.CaptureErr))
 		return 1
 	}
 	code := 0
@@ -695,18 +698,21 @@ const startupBackupSkipThreshold = 24 * time.Hour
 // a baseline before any pairings, but a restart loop doesn't cost one
 // snapshot per boot; and then a snapshot on the configured interval. Each
 // snapshot takes the one path every snapshot takes (backup.SnapshotAndVerify:
-// the capture, its verification, the prune after it whatever the verdict),
-// and none is taken while the backups folder grants no lock and its newest
-// snapshot owes its check (captureHeldBack). With the cadence off at boot it
+// the capture, once more after room was made on a full disk, its
+// verification, the prune after it whatever the verdict), and none is taken
+// while the backups folder grants no lock and its newest snapshot owes its
+// check (captureHeldBack). With the cadence off at boot it
 // takes no snapshot and prunes nothing (backlog B209). All errors are logged
 // to stderr — never fatal, since a failed backup must never take down the
 // running bridge.
 // runBackupTicker takes its cadence AND its retention as providers,
 // re-read per use rather than captured once.
 //
-// `keep` is read at PRUNE time, which is the only moment it means
-// anything: retention is not a lifecycle, it is an argument to a function
-// that runs on a schedule, and capturing it was never buying anything.
+// `keep` is read at PRUNE time, afresh for each prune of a pass (the one
+// that makes room on a full disk, and the one after a kept snapshot), which
+// is the only moment it means anything: retention is not a lifecycle, it is
+// an argument to a function that runs on a schedule, and capturing it was
+// never buying anything.
 //
 // `interval` is read before the startup snapshot and before each wait. A
 // provider returning <= 0 parks the loop instead of ending it — the
@@ -806,19 +812,21 @@ func runBackupTickerWithOrigin(ctx context.Context, src backup.Sources, keep fun
 		// is never held up by it. PruneContext's rule, and unconditionally:
 		// see backupCmd for both rationales.
 		res := backup.SnapshotAndVerify(ctx, src, backup.SnapshotOptions{
-			Keep: keep,
+			Keep:   keep,
+			OnRoom: func(words string) { fmt.Fprintf(stderr, "backup (%s): %s\n", triggered, words) },
 			OnKept: func(dir string) {
 				fmt.Fprintf(stdout, "backup (%s): wrote %s\n", triggered, dir)
 			},
 		})
 		if !res.Kept() {
-			// A snapshot the shutdown stopped is not reported: Snapshot has
+			// A snapshot the shutdown stopped is not reported: its capture has
 			// removed its partial directory, so the backups directory is as
-			// this pass found it, and the next pass decides from there. nil
-			// still goes to the run state, which means "no new counts" for a
-			// failed pass and a stopped one alike, since `running` has to clear.
+			// this pass found it, but for what was removed to make room, which
+			// OnRoom has said, and the next pass decides from there. nil still
+			// goes to the run state, which means "no new counts" for a failed
+			// pass and a stopped one alike, since `running` has to clear.
 			if failure := ctxerr.WithoutCancellation(ctx, res.CaptureErr); failure != nil {
-				fmt.Fprintf(stderr, "backup (%s): snapshot failed: %v\n", triggered, failure)
+				fmt.Fprintf(stderr, "backup (%s): snapshot failed: %s\n", triggered, backup.RefusalWords(failure))
 			}
 			status.sweepFinished(nil)
 			return

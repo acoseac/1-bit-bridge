@@ -474,12 +474,15 @@ func (s *Server) deletePlaylist(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such playlist")
 		return
 	}
+	// The playlist is deleted, and a second DELETE would be a 404, so what
+	// follows does not end with a client that leaves.
+	ctx := context.WithoutCancel(r.Context())
 	// Orphan cleanup: drop any custom cover for this playlist so its JPEG
 	// doesn't linger on disk after the playlist is gone (best-effort).
 	// This is why a restore cannot bring the cover back: the bytes are
 	// gone, and nothing keeps a copy.
-	s.pruneCover(r.Context(), manifest.CoverScopePlaylist, id)
-	s.warnOnPlaylistDeleteBurst(r, dt)
+	s.pruneCover(ctx, manifest.CoverScopePlaylist, id)
+	s.warnOnPlaylistDeleteBurst(ctx, dt)
 	writeJSON(w, http.StatusOK, playlistDeletedResponse{ID: id, Deleted: true})
 }
 
@@ -500,14 +503,16 @@ func (s *Server) deletePlaylist(w http.ResponseWriter, r *http.Request) {
 // journal later, and a failed count must not turn a successful delete into
 // a 500. Runs inline rather than in a goroutine: it is one indexed-free
 // COUNT over a table with one row per playlist, on a request that is
-// human-paced by nature, and a goroutine here would outlive the request
-// context it reads through.
-func (s *Server) warnOnPlaylistDeleteBurst(r *http.Request, deviceToken string) {
+// human-paced by nature, and a goroutine here would outlive the request.
+//
+// ctx carries the request's values and does not end with it: a client that
+// leaves while its playlist's cover is cleaned up is counted all the same.
+func (s *Server) warnOnPlaylistDeleteBurst(ctx context.Context, deviceToken string) {
 	if deviceToken == "" {
 		return
 	}
 	since := time.Now().Add(-manifest.PlaylistDeleteBurstWindow)
-	burst, err := s.playlistStore.CountRecentPlaylistTombstonesBy(r.Context(), deviceToken, since)
+	burst, err := s.playlistStore.CountRecentPlaylistTombstonesBy(ctx, deviceToken, since)
 	if err != nil {
 		logger.Warn("playlist delete burst check failed", "err", err)
 		return
@@ -523,7 +528,7 @@ func (s *Server) warnOnPlaylistDeleteBurst(r *http.Request, deviceToken string) 
 	// context one is the token that authenticated THIS request, which is
 	// what an operator matches against the Devices page, while the
 	// registration's can lag by a rebind.
-	tokenID := tokenIDFromContext(r.Context())
+	tokenID := tokenIDFromContext(ctx)
 	if tokenID == "" {
 		tokenID = burst.TokenID
 	}

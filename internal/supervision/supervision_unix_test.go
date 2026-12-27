@@ -6,134 +6,116 @@ import (
 	"os"
 	"strconv"
 	"testing"
+
+	"github.com/acoseac/1-bit-bridge/internal/packaging"
 )
 
-// Pins the contract that the admin UI relies on: each documented
-// supervisor env var, on its own, flips IsSupervised to true; both
-// unset returns false. A future refactor that swaps the env-var
-// names without updating the UI would silently break the "honest
-// confirm dialog" feature this package exists for; this test makes
-// such a refactor a build failure.
-func TestIsSupervised_envVarMatrix(t *testing.T) {
-	// Save + restore so the test is hermetic against the runner's
-	// environment (the user's shell may legitimately have one of
-	// these set when running the suite).
-	saved := map[string]string{
-		"XPC_SERVICE_NAME": os.Getenv("XPC_SERVICE_NAME"),
-		"INVOCATION_ID":    os.Getenv("INVOCATION_ID"),
-		"LISTEN_FDS":       os.Getenv("LISTEN_FDS"),
-		"LISTEN_PID":       os.Getenv("LISTEN_PID"),
-	}
-	t.Cleanup(func() {
-		for k, v := range saved {
-			if v == "" {
-				_ = os.Unsetenv(k)
-			} else {
-				_ = os.Setenv(k, v)
-			}
-		}
-	})
-
-	myPID := strconv.Itoa(os.Getpid())
-	// Derive a non-self PID from os.Getppid() — guaranteed != myPID
-	// for any non-init process (and the test harness always has a
-	// parent). Beats a hardcoded literal like "99999" which can in
-	// principle collide with the test runner's actual PID on a busy
-	// system; the collision would silently flip the env-leak guard
-	// case to passing-for-the-wrong-reason.
-	otherPID := strconv.Itoa(os.Getppid())
-
+// TestStartedByServiceManager pins the contract the admin UI relies on: a
+// service manager's variables count only where that manager started this very
+// process. A child inherits them, and the console must not offer it "Restart
+// now"; the bridge that `bridge init` installs must stay recognised. Each case
+// hands the rule its environment and both PIDs, so the runner's own cannot
+// change an answer.
+func TestStartedByServiceManager(t *testing.T) {
+	const (
+		selfPID    = 4242
+		ordinary   = 4000 // a parent that is not launchd: a shell, a user manager
+		invocation = "abc123def456"
+		appLabel   = "application.com.example.app.314812687.314812694"
+	)
+	self, foreign := strconv.Itoa(selfPID), strconv.Itoa(ordinary)
+	type env map[string]string
 	cases := []struct {
-		name      string
-		xpc       string
-		inv       string
-		listenFDs string
-		listenPID string
-		want      bool
+		name string
+		env  env
+		ppid int
+		want bool
 	}{
-		{"all unset", "", "", "", "", false},
-		{"launchd only", "com.acoseac.onebit.bridge", "", "", "", true},
-		{"systemd only", "", "abc123def456", "", "", true},
-		{"both set", "com.acoseac.onebit.bridge", "abc123def456", "", "", true},
-		// macOS sentinel: the entire user session is a launchd
-		// subtree, so every shell-spawned process inherits
-		// XPC_SERVICE_NAME=0 from its ancestor. "0" means "you
-		// have a launchd ancestor but you are NOT a managed
-		// job" — must NOT count as supervised. Found post-merge
-		// on the local Mac dev fixture: nohup-launched bridge
-		// had XPC=0 inherited from zsh, the prior detection
-		// treated it as supervised, and the admin UI promised
-		// an auto-relaunch that wasn't going to happen.
-		{"launchd zero sentinel", "0", "", "", "", false},
-		// Whitespace-only is not a real Label (real launchd
-		// Labels are reverse-DNS strings). Treat as
-		// unsupervised — matches the package doc's
-		// "false negatives fine, false positives not" stance
-		// against an accidental shell `export
-		// XPC_SERVICE_NAME=" "` falsely promoting the process
-		// to "managed". The trim happens in the production
-		// code so " " === "".
-		{"launchd whitespace only", " ", "", "", "", false},
-		{"launchd whitespace plus zero", "  0  ", "", "", "", false},
-		// systemd-side analog: INVOCATION_ID has no documented
-		// sentinel — it's either unset or a UUID. We don't
-		// trim or filter "0" there; if a future systemd
-		// version starts using a sentinel we'll learn it the
-		// honest way.
-		{"systemd literal zero (still set)", "", "0", "", "", true},
-		// systemd socket activation: LISTEN_FDS is set when a
-		// .socket unit hands fds to the bridge. Per sd_listen_fds(3)
-		// LISTEN_PID MUST equal getpid() — the env can leak from a
-		// parent that exec()'d us. Both gates required.
-		{"systemd socket activation (LISTEN_FDS + matching PID)", "", "", "3", myPID, true},
-		// Env-leak guard: parent was socket-activated, exec()'d us,
-		// LISTEN_PID stayed pointing at the parent. Promoting us to
-		// supervised would lie to the admin UI about auto-relaunch.
-		{"LISTEN_FDS set but LISTEN_PID is parent", "", "", "3", otherPID, false},
-		// sd_listen_fds(3) sentinel: LISTEN_FDS=0 means "no fds
-		// passed" — same shape as the XPC=0 launchd sentinel. Even
-		// with a matching LISTEN_PID, the process was not actually
-		// socket-activated and the admin UI must NOT promise
-		// auto-relaunch.
-		{"LISTEN_FDS zero sentinel (matching PID)", "", "", "0", myPID, false},
-		// Non-numeric LISTEN_FDS is malformed per spec; treat as
-		// unsupervised. Real systemd always sets a small positive
-		// integer.
-		{"LISTEN_FDS non-numeric (matching PID)", "", "", "garbage", myPID, false},
-		// LISTEN_FDS without LISTEN_PID is malformed per spec —
-		// treat conservatively (false). Real systemd always sets
-		// the pair together.
-		{"LISTEN_FDS set, LISTEN_PID unset", "", "", "3", "", false},
-		// Empty LISTEN_FDS is "no fds inherited" → not socket-
-		// activated. LISTEN_PID alone proves nothing.
-		{"LISTEN_FDS empty, LISTEN_PID matches", "", "", "", myPID, false},
+		// PID 1 is also the parent of what lost its own, so alone it says
+		// nothing.
+		{"all unset", nil, 1, false},
+
+		// launchd. The parent is PID 1 in every case but the two that are
+		// about the parent, so that it cannot hide a broken label test.
+		{"launchd only", env{"XPC_SERVICE_NAME": "com.acoseac.onebit.bridge"}, 1, true},
+		{"both set", env{"XPC_SERVICE_NAME": "com.acoseac.onebit.bridge", "INVOCATION_ID": invocation}, 1, true},
+		{"launchd, the label init installs", env{"XPC_SERVICE_NAME": packaging.ServiceLabel}, 1, true},
+		{"launchd, a child of the installed job", env{"XPC_SERVICE_NAME": packaging.ServiceLabel}, ordinary, false},
+		// "0" is no job's label: a bridge started with nohup from zsh
+		// inherited it, and the console promised a relaunch that was not
+		// going to happen (found on a Mac after PR #124). Nor is white
+		// space a label, alone or around a "0".
+		{"launchd zero sentinel", env{"XPC_SERVICE_NAME": "0"}, 1, false},
+		{"launchd whitespace only", env{"XPC_SERVICE_NAME": " "}, 1, false},
+		{"launchd whitespace plus zero", env{"XPC_SERVICE_NAME": "  0  "}, 1, false},
+		// A shell inside a desktop app inherits the app's own label, and
+		// what a closed window leaves running has PID 1 as its parent.
+		{"launchd, a desktop app's label", env{"XPC_SERVICE_NAME": appLabel}, ordinary, false},
+		{"launchd, a desktop app's label, parent gone", env{"XPC_SERVICE_NAME": appLabel}, 1, false},
+		{"launchd, a desktop app's label in white space", env{"XPC_SERVICE_NAME": " " + appLabel + " "}, 1, false},
+
+		// systemd. The parent is a user manager, which is not PID 1.
+		// SYSTEMD_EXEC_PID is not there before systemd 248, and one that
+		// is there must be ours. INVOCATION_ID has no sentinel to filter.
+		{"systemd only", env{"INVOCATION_ID": invocation}, ordinary, true},
+		{"systemd literal zero (still set)", env{"INVOCATION_ID": "0"}, ordinary, true},
+		{"SYSTEMD_EXEC_PID ours", env{"INVOCATION_ID": invocation, "SYSTEMD_EXEC_PID": self}, ordinary, true},
+		{"SYSTEMD_EXEC_PID our parent's", env{"INVOCATION_ID": invocation, "SYSTEMD_EXEC_PID": foreign}, ordinary, false},
+		{"SYSTEMD_EXEC_PID malformed", env{"INVOCATION_ID": invocation, "SYSTEMD_EXEC_PID": "garbage"}, ordinary, false},
+		{"SYSTEMD_EXEC_PID empty", env{"INVOCATION_ID": invocation, "SYSTEMD_EXEC_PID": ""}, ordinary, false},
+		{"SYSTEMD_EXEC_PID ours, INVOCATION_ID unset", env{"SYSTEMD_EXEC_PID": self}, ordinary, false},
+
+		// systemd socket activation, sd_listen_fds(3): LISTEN_FDS counts
+		// the descriptors passed, 0 being none, and LISTEN_PID names the
+		// process they were passed to. A child inherits both.
+		{"systemd socket activation (LISTEN_FDS + matching PID)", env{"LISTEN_FDS": "3", "LISTEN_PID": self}, ordinary, true},
+		{"socket activation, SYSTEMD_EXEC_PID our parent's", env{"INVOCATION_ID": invocation, "SYSTEMD_EXEC_PID": foreign, "LISTEN_FDS": "3", "LISTEN_PID": self}, ordinary, true},
+		{"LISTEN_FDS set but LISTEN_PID is parent", env{"LISTEN_FDS": "3", "LISTEN_PID": foreign}, ordinary, false},
+		{"LISTEN_FDS zero sentinel (matching PID)", env{"LISTEN_FDS": "0", "LISTEN_PID": self}, ordinary, false},
+		{"LISTEN_FDS non-numeric (matching PID)", env{"LISTEN_FDS": "garbage", "LISTEN_PID": self}, ordinary, false},
+		{"LISTEN_FDS set, LISTEN_PID unset", env{"LISTEN_FDS": "3"}, ordinary, false},
+		{"LISTEN_FDS unset, LISTEN_PID matches", env{"LISTEN_PID": self}, ordinary, false},
+		{"LISTEN_FDS empty, LISTEN_PID matches", env{"LISTEN_FDS": "", "LISTEN_PID": self}, ordinary, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.xpc == "" {
-				_ = os.Unsetenv("XPC_SERVICE_NAME")
-			} else {
-				_ = os.Setenv("XPC_SERVICE_NAME", tc.xpc)
-			}
-			if tc.inv == "" {
-				_ = os.Unsetenv("INVOCATION_ID")
-			} else {
-				_ = os.Setenv("INVOCATION_ID", tc.inv)
-			}
-			if tc.listenFDs == "" {
-				_ = os.Unsetenv("LISTEN_FDS")
-			} else {
-				_ = os.Setenv("LISTEN_FDS", tc.listenFDs)
-			}
-			if tc.listenPID == "" {
-				_ = os.Unsetenv("LISTEN_PID")
-			} else {
-				_ = os.Setenv("LISTEN_PID", tc.listenPID)
-			}
-			if got := IsSupervised(); got != tc.want {
-				t.Fatalf("IsSupervised() = %v, want %v (XPC=%q INVOCATION=%q LISTEN_FDS=%q LISTEN_PID=%q)",
-					got, tc.want, tc.xpc, tc.inv, tc.listenFDs, tc.listenPID)
+			lookup := func(name string) (string, bool) { v, ok := tc.env[name]; return v, ok }
+			if got := startedByServiceManager(lookup, selfPID, tc.ppid); got != tc.want {
+				t.Fatalf("startedByServiceManager(%q, pid %d, parent %d) = %v, want %v",
+					tc.env, selfPID, tc.ppid, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestIsSupervisedAsksAboutThisProcess covers what the cases above cannot:
+// that IsSupervised hands the rule the real environment and this process's own
+// PID. Of the parent's PID the last case shows only that it is not taken for 1:
+// any other number would pass there too.
+func TestIsSupervisedAsksAboutThisProcess(t *testing.T) {
+	// Empty counts as not set for these, and t.Setenv puts back what was there.
+	for _, name := range []string{"XPC_SERVICE_NAME", "LISTEN_FDS", "LISTEN_PID"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("INVOCATION_ID", "abc123def456")
+	t.Setenv("SYSTEMD_EXEC_PID", strconv.Itoa(os.Getppid()))
+	if IsSupervised() {
+		t.Error("SYSTEMD_EXEC_PID names our parent: IsSupervised() = true, want false")
+	}
+	t.Setenv("SYSTEMD_EXEC_PID", strconv.Itoa(os.Getpid()))
+	if !IsSupervised() {
+		t.Error("SYSTEMD_EXEC_PID names this process: IsSupervised() = false, want true")
+	}
+	if err := os.Unsetenv("SYSTEMD_EXEC_PID"); err != nil {
+		t.Fatal(err)
+	}
+	if !IsSupervised() {
+		t.Error("no SYSTEMD_EXEC_PID, as before systemd 248: IsSupervised() = false, want true")
+	}
+
+	t.Setenv("INVOCATION_ID", "")
+	t.Setenv("XPC_SERVICE_NAME", packaging.ServiceLabel)
+	if got, want := IsSupervised(), os.Getppid() == 1; got != want {
+		t.Errorf("the installed label under parent %d: IsSupervised() = %v, want %v", os.Getppid(), got, want)
 	}
 }
