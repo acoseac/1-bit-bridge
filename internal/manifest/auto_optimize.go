@@ -34,6 +34,7 @@ package manifest
 import (
 	"context"
 	"fmt"
+	"math"
 )
 
 // AutoOptimizeCandidate is one track the auto-optimize sweeper should
@@ -81,6 +82,70 @@ type AutoOptimizeCandidate struct {
 	// DSD v1 → v2 move relies on exactly that: a phone that downloaded a v1
 	// rendition finds its id, and its gain, still in the manifest.
 	StaleVariantID string
+	// IndexedAt is the row's stamp, the first term of the list's order. With
+	// Path it is the row's place in the list (Position).
+	IndexedAt int64
+}
+
+// Position is the candidate's place in the list it came from. The next page
+// begins after the position of the last row of the one before.
+func (c AutoOptimizeCandidate) Position() CandidatePosition {
+	return CandidatePosition{IndexedAt: c.IndexedAt, Path: c.Path}
+}
+
+// CandidatePosition is a place in the two candidate lists of the auto-optimize
+// sweep, whose order is indexed_at descending and then path. The zero value is
+// the top of a list.
+//
+// A list is read by position and not by offset, because it moves while it is
+// read: a job that finishes takes its row out (the rendition now exists) and
+// moves the row's stamp forward (UpsertVariant), and a scan moves stamps too.
+// By offset, each row gone from the pages already read would hide one row
+// nobody has looked at. By position a row that moves goes ahead of the reader,
+// who meets it at the next sweep, and never twice in one.
+type CandidatePosition struct {
+	IndexedAt int64
+	Path      string
+}
+
+// binds lays the position out for afterPositionSQL. The top is the largest
+// stamp the column can hold and a path before every other, so it leaves no row
+// out.
+func (p CandidatePosition) binds() []any {
+	if p == (CandidatePosition{}) {
+		p.IndexedAt = math.MaxInt64
+	}
+	return []any{p.IndexedAt, p.IndexedAt, p.Path}
+}
+
+// afterPositionSQL keeps the rows that come after a position in the candidate
+// lists' order: those of an older stamp, and those of its stamp with a later
+// path.
+//
+// The stamp stands alone in a plain range term, beside the tie-break, and that
+// is what keeps a sweep over many pages linear: SQLite serves the term from
+// idx_tracks_indexed, so a page begins where the last one ended. The same rows
+// asked for in one condition, `indexed_at < ? OR (indexed_at = ? AND path > ?)`,
+// have the planner read and sort everything after the position on every page,
+// and a sweep costs the square of its pages (backlog B1861: 3.4 s over 25,000
+// rows and 12.7 s over 50,000, where this takes 0.2 and 0.4).
+// TestCandidatePagesSearchTheStampsIndex holds the plan.
+//
+// The index holds the stamp alone. Rows of one stamp are sorted by path as they
+// are read, and a page that ends among them reads that stamp's rows again.
+//
+// BINDS (CandidatePosition.binds): the stamp twice, then the path.
+const afterPositionSQL = `t.indexed_at <= ? AND (t.indexed_at < ? OR t.path > ?)`
+
+// candidateBinds lays out the seven binds of the two candidate statements in
+// their textual order: the position's three (afterPositionSQL), the two
+// DSD-render ones (EligibilityOpts.binds: dsdRender, dst), the
+// transcode-failure suppression's cutoff and the LIMIT. A list and the count
+// that wraps it both take them from here, so a bind added to the statements is
+// added in one place.
+func (s *Store) candidateBinds(after CandidatePosition, opts EligibilityOpts, limit int) []any {
+	binds := append(after.binds(), opts.binds()...)
+	return append(binds, s.VariantFailureCutoff(), limit)
 }
 
 // autoOptimizeCandidateSQL selects, newest-indexed-first, the tracks
@@ -151,12 +216,10 @@ type AutoOptimizeCandidate struct {
 // spend order under a cap or a disk floor: the head of the queue is the
 // music most likely to be reached for next.
 //
-// BINDS (textual order): the two DSD-render binds (EligibilityOpts.binds
-// — dsdRender, dst), the transcode-failure suppression cutoff, then
-// limit. Both callers — ListAutoOptimizeCandidates and the COUNT wrapper —
-// must bind all four, in that order.
+// BINDS: candidateBinds, which both ListAutoOptimizeCandidates and the COUNT
+// wrapper take them from.
 const autoOptimizeCandidateSQL = `
-	SELECT t.path, t.size, t.mtime_ns,
+	SELECT t.path, t.size, t.mtime_ns, t.indexed_at,
 	       COALESCE(t.sample_rate, 0), COALESCE(t.bits_per_sample, 0),
 	       COALESCE(t.codec, ''),
 	       COALESCE(t.is_dsd, 0), COALESCE(t.compression, ''),
@@ -168,7 +231,8 @@ const autoOptimizeCandidateSQL = `
 	                  ORDER BY sv.variant_id ASC
 	                  LIMIT 1), '') AS stale_variant_id
 	  FROM tracks t
-	 WHERE t.size > 0
+	 WHERE ` + afterPositionSQL + `
+	   AND t.size > 0
 	   AND COALESCE(t.dupe_suppressed, 0) = 0
 	   AND NOT EXISTS (SELECT 1 FROM upnp_track_routing u
 	                    WHERE u.source_path = t.path)
@@ -188,27 +252,27 @@ const autoOptimizeCandidateSQL = `
 	 LIMIT ?`
 
 // ListAutoOptimizeCandidates returns up to `limit` tracks needing an
-// `optimized-*` variant, newest-indexed first. See
-// autoOptimizeCandidateSQL for the selection contract.
+// `optimized-*` variant, newest-indexed first: the page that begins after
+// `after`, the zero position being the top of the list. A page shorter than
+// `limit` is the list's last. See autoOptimizeCandidateSQL for the selection
+// contract.
 //
-// A non-positive `limit` returns no rows and no error — the caller's
-// cap is a safety property (see config.AutoOptimizeConfig.MaxPerSweep),
-// so an unset one must not read as "unbounded".
+// A non-positive `limit` returns no rows and no error, so that an unset one
+// never reads as "unbounded".
 //
 // Read-only, so no `s.mu` (WAL handles concurrent readers).
-func (s *Store) ListAutoOptimizeCandidates(ctx context.Context, limit int, opts EligibilityOpts) ([]AutoOptimizeCandidate, error) {
+func (s *Store) ListAutoOptimizeCandidates(ctx context.Context, after CandidatePosition, limit int, opts EligibilityOpts) ([]AutoOptimizeCandidate, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
-	return s.listRenditionCandidates(ctx, autoOptimizeCandidateSQL, "auto-optimize", limit, opts)
+	return s.listRenditionCandidates(ctx, autoOptimizeCandidateSQL, "auto-optimize", after, limit, opts)
 }
 
 // listRenditionCandidates runs one of the two candidate statements that
-// share autoOptimizeCandidateSQL's columns and its bind order (the two
-// DSD-render binds, the suppression cutoff, the LIMIT) and scans the rows.
-func (s *Store) listRenditionCandidates(ctx context.Context, query, what string, limit int, opts EligibilityOpts) ([]AutoOptimizeCandidate, error) {
-	rows, err := s.db.QueryContext(ctx, query,
-		append(opts.binds(), s.VariantFailureCutoff(), limit)...)
+// share autoOptimizeCandidateSQL's columns and its binds (candidateBinds) and
+// scans the rows.
+func (s *Store) listRenditionCandidates(ctx context.Context, query, what string, after CandidatePosition, limit int, opts EligibilityOpts) ([]AutoOptimizeCandidate, error) {
+	rows, err := s.db.QueryContext(ctx, query, s.candidateBinds(after, opts, limit)...)
 	if err != nil {
 		return nil, fmt.Errorf("list %s candidates: %w", what, err)
 	}
@@ -219,7 +283,7 @@ func (s *Store) listRenditionCandidates(ctx context.Context, query, what string,
 			c     AutoOptimizeCandidate
 			isDSD int
 		)
-		if err := rows.Scan(&c.Path, &c.Size, &c.MTimeNS,
+		if err := rows.Scan(&c.Path, &c.Size, &c.MTimeNS, &c.IndexedAt,
 			&c.SampleRate, &c.BitsPerSample, &c.Codec,
 			&isDSD, &c.Compression, &c.DurationSec, &c.Channels,
 			&c.StaleVariantID); err != nil {
@@ -237,10 +301,11 @@ func (s *Store) listRenditionCandidates(ctx context.Context, query, what string,
 // request only, and a phone that already holds a `pcm-` rendition never asks
 // for another, so the sweeper re-renders exactly these — never a track that
 // had none, which would render a 5 GB-an-hour tier nobody asked for. Same
-// served / local / eligible / suppression rules, columns and bind order as
-// autoOptimizeCandidateSQL, so both scan into AutoOptimizeCandidate.
+// served / local / eligible / suppression rules, columns, order and binds as
+// autoOptimizeCandidateSQL, so both scan into AutoOptimizeCandidate and are
+// read by position alike.
 const supersededPCMRenditionSQL = `
-	SELECT t.path, t.size, t.mtime_ns,
+	SELECT t.path, t.size, t.mtime_ns, t.indexed_at,
 	       COALESCE(t.sample_rate, 0), COALESCE(t.bits_per_sample, 0),
 	       COALESCE(t.codec, ''),
 	       COALESCE(t.is_dsd, 0), COALESCE(t.compression, ''),
@@ -252,7 +317,8 @@ const supersededPCMRenditionSQL = `
 	                  ORDER BY sv.variant_id ASC
 	                  LIMIT 1), '') AS stale_variant_id
 	  FROM tracks t
-	 WHERE t.size > 0
+	 WHERE ` + afterPositionSQL + `
+	   AND t.size > 0
 	   AND COALESCE(t.dupe_suppressed, 0) = 0
 	   AND NOT EXISTS (SELECT 1 FROM upnp_track_routing u
 	                    WHERE u.source_path = t.path)
@@ -271,18 +337,18 @@ const supersededPCMRenditionSQL = `
 
 // ListSupersededPCMRenditions returns up to `limit` DSD tracks whose
 // faithful rendition should be rendered again on the current DSD schema,
-// newest-indexed first. See supersededPCMRenditionSQL. A non-positive limit
-// returns nothing, as ListAutoOptimizeCandidates does.
-func (s *Store) ListSupersededPCMRenditions(ctx context.Context, limit int, opts EligibilityOpts) ([]AutoOptimizeCandidate, error) {
+// newest-indexed first. See supersededPCMRenditionSQL. The position and the
+// limit are ListAutoOptimizeCandidates' own.
+func (s *Store) ListSupersededPCMRenditions(ctx context.Context, after CandidatePosition, limit int, opts EligibilityOpts) ([]AutoOptimizeCandidate, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
-	return s.listRenditionCandidates(ctx, supersededPCMRenditionSQL, "superseded pcm rendition", limit, opts)
+	return s.listRenditionCandidates(ctx, supersededPCMRenditionSQL, "superseded pcm rendition", after, limit, opts)
 }
 
 // supersededPCMRenditionCountSQL is the faithful migration pass's count,
 // built the way autoOptimizeCandidateCountSQL is: one copy of the predicate
-// serves the listing and the sweep card's backlog, with the same four binds.
+// serves the listing and the sweep card's backlog, with the same binds.
 const supersededPCMRenditionCountSQL = `SELECT COUNT(*) FROM (` + supersededPCMRenditionSQL + `)`
 
 // CountSupersededPCMRenditions returns how many DSD tracks still hold a
@@ -297,16 +363,14 @@ func (s *Store) CountSupersededPCMRenditions(ctx context.Context, opts Eligibili
 // of the predicate serves both. A true `const` (compile-time folded)
 // rather than a concatenation at the call site — the shape that keeps
 // SonarCloud `go:S2077` quiet, per the `trackFeatureSelect` precedent.
-// The inner ORDER BY is redundant for a count and SQLite drops it;
-// binding -1 for the inner LIMIT is SQLite's "no limit", which is what
-// an uncapped count wants.
+// The inner ORDER BY means nothing to a count, and SQLite keeps it all the
+// same: it runs the listing as a co-routine, in the listing's order.
 //
-// FOUR binds, and the order is load-bearing: the two DSD-render binds
-// first (their `?`s sit inside the eligibility arm), then the suppression
-// cutoff (its `?` is in the WHERE clause) and the LIMIT last. Sharing the
-// statement is what keeps the card's number and the sweeper's selection in
-// agreement — but it also means a new bind has to be added at BOTH call
-// sites, which is how this broke when the debounce landed.
+// Sharing the statement is what keeps the card's number and the sweeper's
+// selection in agreement. The binds are shared with it: written out at both
+// call sites, they are how this broke when the debounce landed, so both take
+// them from candidateBinds, a count from the top of the list and with -1 for
+// the inner LIMIT, SQLite's "no limit".
 const autoOptimizeCandidateCountSQL = `SELECT COUNT(*) FROM (` + autoOptimizeCandidateSQL + `)`
 
 // CountAutoOptimizeCandidates returns how many tracks currently want an
@@ -324,17 +388,14 @@ func (s *Store) CountAutoOptimizeCandidates(ctx context.Context, opts Eligibilit
 
 // countRenditionCandidates runs one of the two count statements that wrap a
 // candidate listing (autoOptimizeCandidateCountSQL,
-// supersededPCMRenditionCountSQL), with the listing's bind order: the two
-// DSD-render binds, the suppression cutoff (its `?` sits in the WHERE), then
-// the LIMIT, where -1 is SQLite's "no limit", which an uncapped count wants.
-// It is listRenditionCandidates' twin. The statement arrives as a parameter,
-// which also keeps SonarCloud's go:S2077 quiet: it follows a named const to
-// its concatenation, and these statements are concatenations of shared
-// predicates by design.
+// supersededPCMRenditionCountSQL), with the listing's binds from the top of the
+// list and no limit (-1). It is listRenditionCandidates' twin. The statement
+// arrives as a parameter, which also keeps SonarCloud's go:S2077 quiet: it
+// follows a named const to its concatenation, and these statements are
+// concatenations of shared predicates by design.
 func (s *Store) countRenditionCandidates(ctx context.Context, query, what string, opts EligibilityOpts) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, query,
-		append(opts.binds(), s.VariantFailureCutoff(), -1)...).Scan(&n)
+	err := s.db.QueryRowContext(ctx, query, s.candidateBinds(CandidatePosition{}, opts, -1)...).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("count %s candidates: %w", what, err)
 	}

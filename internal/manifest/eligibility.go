@@ -74,10 +74,11 @@ const optimizeEligibleSQL = `(
 // set — upscaling decoded lossy audio adds no fidelity, and
 // PROTOCOL.md documents the /v1/upscale gate as "PCM"), known
 // geometry, never downsample on either axis, skip the exact-at-target
-// no-op. DSD falls out via rate > target (2.8 MHz DSD rates dwarf any
-// PCM target); the explicit is_dsd arm is belt-and-braces for exotic
-// rows. A NULL/empty codec is NOT lossy (legacy pre-codec rows with
-// valid geometry stay eligible — IsLossyCodec's documented fail-open).
+// no-op. A DSD row is refused by its flag, whatever its rate, as the walk
+// refuses it (real DSD would fall out via rate > target too: its 2.8 MHz
+// and up dwarf any PCM target). A NULL/empty codec is NOT lossy (legacy
+// pre-codec rows with valid geometry stay eligible — IsLossyCodec's
+// documented fail-open).
 // Never a WavPack or Monkey's Audio file, by its path as
 // formatgate.Gated reads it (ungatedPathSQLT, backlog B489): the bridge
 // serves those as they are and decodes nothing of theirs.

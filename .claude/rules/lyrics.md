@@ -175,9 +175,12 @@ no failing test — which is the shape to expect in this area.
   a second copy of it: `atlas-lrc` at 5 sits above every UNTIMED local
   document and below every timed one (the app's DD3 rule expressed in the
   ladder), plain `atlas` at 8 beats nothing. `UpsertAtlasLyrics` applies the
-  same order in reverse and **refuses to demote**, so two sweeps cannot
-  alternate a track between documents — every write strict-advances
-  `indexed_at`, and a flap is a delta to every paired device per cycle.
+  same order in reverse and **refuses to demote** a local document, or a
+  network one of the SAME recording, so two sweeps cannot alternate a track
+  between documents — every change a client can see strict-advances
+  `indexed_at`, and a flap is a delta to every paired device per cycle. A network document of ANOTHER
+  recording has no rank to defend: the tier replaces or removes it (B1796,
+  the entries on the sweeper's gate and on `writeAtlasVerdict` below).
 - **A release is not the RUN.** Any release-fetch error used to abort the whole
   sweep, and the candidate query is `ORDER BY albumMBID, t.path` — deterministic
   — so one unanswerable release aborted at the same point on every 60-second
@@ -191,7 +194,7 @@ no failing test — which is the shape to expect in this area.
   Two sentinels, not one.
 - **`isUpstreamAnswered` governs BOTH legs.** The release leg had it and the
   recording leg did not, so a durable 404 wrote no verdict — and the candidate
-  query gates on the ABSENCE of a row, so the track returned every sweep forever.
+  query gates on the lyrics row, so the track returned every sweep forever.
   At `LIMIT 400` over a deterministic order, a few hundred stale
   `musicBrainzTrackID`s hold every slot and nothing else is ever considered.
 - **An UNRECOGNISED upstream status is transient, and never written verbatim.**
@@ -223,14 +226,66 @@ no failing test — which is the shape to expect in this area.
   Binding the row to the audio file only moves the bug — a tagger writing a
   genre changes that mtime and stales a document that never came from there.
   Server-side only; `lyricsDocument` never carried the stat fields.
-- **The sweeper's gate is the ABSENCE of a `track_lyrics` row, never the
-  verdict.** That is what lets a track whose Atlas document was displaced by a
-  local one — or whose local one its owner deleted — come back and be
-  re-fetched from its cached recording MBID in one call. `instrumental` is the
-  ONE verdict that must exclude by status, because it is a success that
-  correctly leaves no row. And the attempt row records the identity it was
-  made AGAINST, not just the answer, so a retag invalidates a stale verdict by
-  construction — no scanner hook, nothing to remember to call.
+- **The sweeper's gate is the `track_lyrics` row, never the verdict, and a
+  network row keeps its track out only while an attempt vouches for it**
+  (2026-12-27, backlog B1796). A track with no row is offered, once it carries
+  an id and its backoff is over: that is what
+  lets one whose Atlas document was displaced by a local one — or whose local
+  one its owner deleted — come back and be re-fetched from its cached
+  recording MBID in one call. `instrumental` is the ONE verdict that must
+  exclude by status, because it is a success that correctly leaves no row. A
+  network document is of the recording its attempt names, so its track is
+  offered too, whatever the backoff, until an attempt is about the track and
+  names a recording. **An attempt is ABOUT a track whose tags name a recording
+  when it resolved to that recording, on whatever album, and about one whose
+  tags name none when it was made for its album and named none either.** Any
+  other counts as no attempt: no cached recording, no backoff, no
+  `instrumental`. The candidate query's join, the addressable count's and the
+  upsert's restart of `attempts` ask it alike, and all three, with
+  `holdsOtherWords`, compare ids in either case, since a tagger may write one in
+  capitals (`TestAnIDInCapitalsIsTheSameID`); so a retag invalidates a stale
+  verdict by construction — no scanner hook, nothing to remember to call. The
+  join asked the path alone until then: a corrected track was offered with the
+  OLD recording cached, which `resolveRecording` prefers, so the answer about
+  the old song was filed under the new ids, an `instrumental` for good, and a
+  document once stored was never asked about again. A track left with neither
+  id is offered only for the network document it holds, and only once
+  `enriched_at != 0`: the scan of a changed file takes
+  the looked-up ids away, and the enricher brings them back.
+- **A verdict and what follows from it for the track's document are ONE
+  transaction, `writeAtlasVerdict`** (2026-12-27, backlog B1796): an attempt
+  that landed alone would vouch for the words of another recording. It reads
+  the track's ids again first, and writes nothing at all where they are not
+  the ones the candidate carried, since a sweep reads its candidates minutes
+  before it writes. Words of another recording than the answer names are
+  replaced whatever their rank, or removed where the answer brings none,
+  `pending` and `unresolved` included; a request that failed removes nothing.
+  The attempt is written in each of these cases, `available` where a network
+  document of the same recording stays, or the track is offered at every
+  sweep. A removal advances `indexed_at` and counts against
+  `lyricsSweepBudget` as a new document does, in both passes. Where a timed
+  row goes and no timed one takes its place, the same transaction zeroes the
+  track's `extractor_version`, so the next scan stores the words the file
+  holds itself, which that row outranked; never for an SACD image's virtual
+  track, whose image is judged by its first track's row. **Don't join the
+  attempt on the path alone where candidates are picked or counted (the
+  write's own read of it does, on purpose), write a verdict or its document without the
+  other, let an answer leave the words of another recording, leave the attempt
+  unwritten where the rank rule keeps the row, remove a local row here, or
+  offer a track with neither id before the enricher has been there.**
+  `TestTheTierIsOfferedEveryTrackWhoseWordsAreNotItsRecordings`,
+  `TestAnIDThatAgreesWithTheWordsAsksNothing`,
+  `TestATrackWithNoIDsIsAskedAboutOnlyOnceTheEnricherHasBeenThere`,
+  `TestACorrectedTrackLosesTheOtherRecordingsWords`,
+  `TestAnotherReleaseOfTheSameRecordingKeepsItsWords`,
+  `TestAnAnswerToAnotherQuestionWritesNothing`,
+  `TestAnAnswerIsCountedOnFromTheAttemptsOffered`,
+  `TestNoAnswerRemovesTheOwnersOwnWords`,
+  `TestTheFilesOwnWordsComeBackAtTheNextScan`,
+  `TestAVirtualTrackLosesTheWordsAndKeepsItsExtractorVersion`, over the sweep
+  `TestACorrectedTrackIsNeverAskedAboutByItsOldRecording` and
+  `TestASweepOfCorrectedTracksStopsAtItsBudget`, and cmd/bridge's
+  `TestTheLyricsAdapterHandsEachIDOverInItsPlace` pin it.
 - **Corroboration, not duration, is the matcher's discriminator.** Atlas's
   release listing carries no ISRC and no per-track artist, so the keys are
   position, number, title and length. Measured over 752 tracks on 30 releases:
@@ -266,9 +321,10 @@ no failing test — which is the shape to expect in this area.
   by every queued caller and one client hanging up must not synthesize a
   failure for the rest; a failure serves LAST-GOOD rather than blanking a
   card; and the clock is stamped on failure TOO, or the TTL never trips and
-  every poll re-runs a scan that is already failing. `AtlasLyricsStats` is
-  25.8 ms at 21,000 tracks — the JSON predicate cannot use the functional
-  index on `$.musicBrainzAlbumID` because it is wrapped in COALESCE.
+  every poll re-runs a scan that is already failing. `AtlasLyricsStats` was
+  25.8 ms at 21,000 tracks, and its count takes over half as long again since
+  B1796 — the JSON predicate cannot use the functional index on
+  `$.musicBrainzAlbumID` because it is wrapped in COALESCE.
 
 - **Every pass that WRITES checks the scan latch, not just the first.**
   `tickLyrics` re-checked `ScanInProgress` per candidate in pass one and

@@ -360,7 +360,10 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   stop puts its session on the page's list of interrupted uploads at once,
   at the list's end so the banner's session, the one Discard it takes, stays
   the first, then reads the list back (`showUploadStopped`): choosing the
-  same files carries the session on, as the stop's words say, even before
+  same files carries the session on, as the stop's words say, files the
+  bridge left out among them (the session keeps the whole choice's mark,
+  `pick`; backlog B1848), and a failed upload's session is kept the same way
+  (`keepUploadSession`), even before
   that read answers (round 2: the controls came back first, and a pick in
   between started over in a second session). That list is the console's,
   kept across a navigation, and has a generation (`resumableReads`, round

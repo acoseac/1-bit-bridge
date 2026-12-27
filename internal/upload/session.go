@@ -25,7 +25,11 @@ type sessionDoc struct {
 	CreatedAt time.Time `json:"createdAt"`
 	Overwrite bool      `json:"overwrite"`
 	MaxBytes  int64     `json:"maxBytes,omitempty"`
-	Files     []fileDoc `json:"files"`
+	// Pick is CreateOptions.Pick as it came. Empty on a session made with
+	// none, one written before the field existed among them; a bridge from
+	// before it reads the manifest without it.
+	Pick  string    `json:"pick,omitempty"`
+	Files []fileDoc `json:"files"`
 }
 
 type fileDoc struct {

@@ -458,7 +458,7 @@ func TestRunAutoOptimizeSweeperSweepsOnNudge(t *testing.T) {
 // seedALACTrack is seedTrack's ALAC twin: a real file plus a hi-res
 // ALAC-in-M4A row. Lossless with real PCM geometry, so it clears
 // OptimizeEligible exactly as a hi-res FLAC does — the only thing that can
-// exclude it is whether the installed sox can open the container.
+// exclude it is whether this host can decode it, through sox or ffmpeg.
 func (f *autoOptimizeFixture) seedALACTrack(t *testing.T, rel string, sizeBytes int) {
 	t.Helper()
 	f.seedTrack(t, rel, sizeBytes)
@@ -484,15 +484,14 @@ func (f *autoOptimizeFixture) seedALACTrack(t *testing.T, rel string, sizeBytes 
 // the Docker image: hi-res ALAC clears OptimizeEligible (lossless, real PCM
 // geometry since PR #440) and then fails with `sox FAIL formats: no handler
 // for file extension 'm4a'`, because sox has no MP4 demuxer in essentially any
-// build. Without this gate the sweeper would burn CPU on it every sweep.
+// build. Without this gate the sweeper would burn CPU on it every sweep, on a
+// host with no ffmpeg to decode it instead.
 func TestAutoOptimizeSweepSkipsUndecodableSources(t *testing.T) {
+	ffmpegOnPath(t, false)
 	f := newAutoOptimizeFixture(t)
 	f.seedTrack(t, "Artist/Album/01.flac", 30<<20)
 	f.seedALACTrack(t, "Artist/Album/02.m4a", 30<<20)
-	f.sweeper.soxInfo = func() (transcode.SoxInfo, error) {
-		// A build that reads FLAC but has no MP4 demuxer — i.e. ours.
-		return transcode.SoxInfo{FormatsKnown: true, HasFLAC: true, Formats: []string{"flac", "wav"}}, nil
-	}
+	f.sweeper.soxInfo = stockSox
 
 	counts := f.sweeper.sweepOnce(context.Background())
 	if counts == nil {
@@ -502,7 +501,7 @@ func TestAutoOptimizeSweepSkipsUndecodableSources(t *testing.T) {
 		t.Fatalf("enqueued %d jobs, want 1 (the FLAC only)", got)
 	}
 	if got := f.submitted.specs[0].SourceLibraryRel; !strings.HasSuffix(got, "01.flac") {
-		t.Errorf("enqueued %q, want the FLAC — the ALAC would fail at sox and be re-selected forever", got)
+		t.Errorf("enqueued %q, want the FLAC — nothing here decodes the ALAC, which would fail and be re-selected forever", got)
 	}
 	if counts.Ineligible != 1 {
 		t.Errorf("Ineligible=%d, want 1: the file is fine, the toolchain just can't read it", counts.Ineligible)
