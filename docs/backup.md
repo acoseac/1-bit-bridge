@@ -246,9 +246,10 @@ snapshot is written, and however often a run fails this way it goes no
 lower. `bridge backup` and the bridge's log say what was removed and whether
 the snapshot was then written. Free space on that disk, or keep fewer
 snapshots: a lower `keep`, or `--keep` for one run, frees room on a full
-disk too. A snapshot that fails for another reason removes nothing, and
-neither does a disk quota met while the database is copied, which SQLite
-reports as it reports a broken disk.
+disk too. A first try that fails for another reason removes nothing, and
+neither does one that meets a disk quota while the database is copied, which
+SQLite reports as it reports a broken disk. The second try, once room was
+made, can still fail for either reason.
 
 Checks and prunes take a lock in the backups folder, and none runs where
 the storage grants no file lock: there the bridge checks and prunes nothing,
