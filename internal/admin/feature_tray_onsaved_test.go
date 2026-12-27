@@ -32,6 +32,7 @@ class El {
     this.tagName = tag; this.children = []; this.attributes = {}; this.dataset = {};
     this.listeners = {}; this.className = ""; this.own = ""; this.hidden = false;
     this.isDisabled = false; this.checked = false; this.value = ""; this.isConnected = true;
+    this.validity = { badInput: false };
   }
   get disabled() { return this.isDisabled; }
   set disabled(v) {
@@ -83,7 +84,7 @@ var trayHarnessFunctions = []string{
 	"escapeHTML", "pruneDetachedTrays", "traySettingsSnapshot", "trayFieldManaged",
 	"buildFeatureTray", "buildTrayRow", "trayControlFor", "trayLabelFor", "trayValueOf",
 	"trayApplyValue", "syncTray", "applyTrayManaged", "applyStatusFor", "saveTrayField", "setDisabled",
-	"updateChecksOffLost",
+	"updateChecksOffLost", "wholeNumber",
 }
 
 // trayHarnessRun builds one tray per case with the shipped buildFeatureTray,

@@ -306,7 +306,14 @@ function railEntries(kind, buckets, now) {
     }
     return out;
   }
-  const byKey = new Map(buckets.map((b) => [b.key, b]));
+  // A list in letter order can have two groups of one letter: # is what sorts
+  // before A and what sorts after Z. They are one entry, which counts both and
+  // jumps to the first.
+  const byKey = new Map();
+  for (const b of buckets) {
+    const first = byKey.get(b.key);
+    byKey.set(b.key, first ? { ...first, count: first.count + b.count } : b);
+  }
   return RAIL_LETTERS.map((l) => ({ label: l, words: l, buckets: byKey.has(l) ? [byKey.get(l)] : [] }));
 }
 

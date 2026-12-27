@@ -1,6 +1,13 @@
 package admin
 
-import "testing"
+import (
+	"encoding/json"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/manifest"
+)
 
 // The jump rail's kinds and its scrub (B1021 PR 3b): ui.js's rail alone,
 // under node over testdata/bar_harness.mjs's DOM model, its entries laid out
@@ -74,3 +81,32 @@ func TestAScrubsLiftOwesItsClickASecondAtMost(t *testing.T) { barScenario(t, 10)
 // once, A the only jump, and its lift then adds nothing; down on M, then on
 // Z, the lift is heard between their jumps.
 func TestTheOwnersPointerDownAgainEndsItsScrubFirst(t *testing.T) { barScenario(t, 3) }
+
+// TestALetterInTwoGroupsIsOneEntryOfTheRail: a list in letter order files under
+// # what sorts before A and what sorts after Z, so the bridge sends two groups
+// of that letter (backlog B1843). The rail's one # counts the names of both, and
+// a click, a tap and a scrub at its top and at its bottom each jump once, to the
+// first group.
+func TestALetterInTwoGroupsIsOneEntryOfTheRail(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	for _, name := range []string{"123", "Bach", "Łukaszewski"} {
+		seedTracks(t, srv.deps.Manifest, &manifest.Track{Path: name + "/01.flac", Title: "T", Album: name, AlbumArtist: name,
+			Artist: name, Composer: name, Codec: "FLAC", Size: 1000, ModTime: time.Unix(1, 0)})
+	}
+	var lists []map[string]any
+	for _, c := range []struct{ list, items, name string }{
+		{"composers", "entries", "name"}, {"artists", "artists", "name"},
+		{"albums?sort=title", "albums", "title"}, {"albums?sort=artist", "albums", "title"},
+	} {
+		page := getFiltered(t, srv, "/api/player/"+c.list, c.items, c.name)
+		if want := []playerBucketDTO{{"#", 0, 1}, {"B", 1, 1}, {"#", 2, 1}}; !slices.Equal(page.buckets(t), want) {
+			t.Fatalf("premise: %s sends the groups %v, want %v", c.list, page.buckets(t), want)
+		}
+		lists = append(lists, map[string]any{"list": c.list, "names": page.names, "buckets": page.keys["buckets"]})
+	}
+	input, err := json.Marshal(lists)
+	if err != nil {
+		t.Fatal(err)
+	}
+	harnessScenario(t, "bar_harness.mjs", 4*len(lists), string(input))
+}

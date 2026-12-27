@@ -4605,12 +4605,14 @@ function trayLabelFor(row, input) {
 
 // trayValueOf reads a control's current value in the shape the PATCH
 // field expects — bool for a switch, string for a select, number for a
-// number field.
+// number field, or null for a number box that holds no whole number.
 function trayValueOf(ctl) {
   if (ctl.row.type === "select") return ctl.input.value;
   if (ctl.row.type === "number") {
-    const n = parseInt(ctl.input.value, 10);
-    if (!Number.isNaN(n)) return n;
+    // A box whose text the browser cannot read has the value "" too, and is
+    // not a blank one.
+    if (ctl.input.validity.badInput) return null;
+    if (ctl.input.value !== "") return wholeNumber(ctl.input.value) ?? null;
     // A field whose stored 0 means "use the built-in default" can be
     // cleared back to it, the way the Settings form's own `|| "0"` does.
     // Only where the row says so: for a field with no such sentinel a
@@ -4716,7 +4718,7 @@ async function saveTrayField(ctl, status) {
   const value = trayValueOf(ctl);
   if (value == null) {
     status.dataset.tone = "err";
-    status.textContent = "Enter a number.";
+    status.textContent = "Enter a whole number.";
     return;
   }
   status.dataset.tone = "";
@@ -5097,6 +5099,27 @@ function numOrUndef(v) {
   return Number.isNaN(n) ? undefined : n;
 }
 
+// wholeNumber is the number a text writes in plain digits, or undefined where
+// it writes none that can be sent as typed: a browser's number box takes 1e3,
+// of which parseInt reads the 1, and past 2^53 a number is rounded.
+function wholeNumber(text) {
+  const n = Number(text);
+  return /^-?\d+$/.test(text) && Number.isSafeInteger(n) ? n : undefined;
+}
+
+// notPlainDigits is the label of the form's first number box whose text cannot
+// be sent as typed, or "". A blank box and one that holds what the bridge gave
+// it pass, whatever that is; the snapshot count's does not where the save has
+// to send it anyway (keepUnconfirmed, buildSettingsPayload).
+function notPlainDigits(form, keepUnconfirmed) {
+  for (const box of form.querySelectorAll('input[type="number"]')) {
+    const asked = box.value !== box.defaultValue || (keepUnconfirmed && box.name === "backupKeep");
+    if (box.disabled || box.value === "" || !asked || wholeNumber(box.value) !== undefined) continue;
+    return (box.labels[0]?.textContent || box.name).replace(/\s+/g, " ").trim();
+  }
+  return "";
+}
+
 function prefersReducedMotion() {
   return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
@@ -5160,9 +5183,10 @@ function mapEnrichSourceToBases(fd) {
  *
  * `enrichBases` is passed in rather than resolved here because resolving
  * it can FAIL (an unparseable Atlas URL), and the caller is where that
- * error has a message element to go to.
+ * error has a message element to go to. `keepUnconfirmed` is the caller's
+ * too: it hears how each save ended.
  */
-function buildSettingsPayload(form, fd, enrichBases) {
+function buildSettingsPayload(form, fd, enrichBases, keepUnconfirmed) {
   const body = {
     libraryName: fd.get("libraryName"),
     listenAddress: fd.get("listenAddress"),
@@ -5215,7 +5239,16 @@ function buildSettingsPayload(form, fd, enrichBases) {
     // value for the interval (it disables the periodic ticker), so
     // coercing a blank field to 0 would silently turn backups off.
     backupIntervalHours: numOrUndef(fd.get("backupIntervalHours")),
-    backupKeep: numOrUndef(fd.get("backupKeep")),
+    // The count goes out only where its text is no longer the one the page
+    // was given or last saved (its defaultValue, which the submit handler
+    // moves). A save of another setting must not put an old page's number
+    // back over one set since: 7 over -1 turns the deletion of old snapshots
+    // on. Nor may it round a number past 2^53. But while a count this page
+    // sent is unconfirmed, the file may hold that one, and the box's goes out
+    // whatever its text.
+    backupKeep: !keepUnconfirmed && fd.get("backupKeep") === form.querySelector('[name="backupKeep"]')?.defaultValue
+      ? undefined
+      : numOrUndef(fd.get("backupKeep")),
     // Data retention. numOrUndef for the same reason as the interval
     // above and a sharper one: 0 is the MEANINGFUL default here ("keep
     // everything"), and it is also how an operator turns a window back
@@ -5401,8 +5434,21 @@ function initSettings() {
     ? normaliseCustomEndpointsText(customEndpointsField.value)
     : "";
 
+  // keepSaves numbers the saves that carry the snapshot count, and
+  // keepUnconfirmed says that the latest of them went out and has no answer
+  // that settles it: the bridge may have written its count or not. Only that
+  // save's own answer takes the mark down. An older one's says nothing of the
+  // count sent after it.
+  let keepSaves = 0;
+  let keepUnconfirmed = false;
+
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const badBox = notPlainDigits(form, keepUnconfirmed);
+    if (badBox) {
+      showMsg(msg, "err", badBox + ": write a whole number in digits.");
+      return;
+    }
     const fd = new FormData(form);
 
     // Custom-endpoints diff check. Only confirm when the normalised
@@ -5429,10 +5475,19 @@ function initSettings() {
       return;
     }
 
-    const body = buildSettingsPayload(form, fd, enrichBases);
+    const body = buildSettingsPayload(form, fd, enrichBases, keepUnconfirmed);
+    const keepSave = body.backupKeep === undefined ? 0 : ++keepSaves;
+    const unconfirmedBefore = keepUnconfirmed;
+    if (keepSave) keepUnconfirmed = true;
 
     try {
       const r = await API.patch("/api/settings", body);
+      // The next save compares the snapshot count with the text just saved,
+      // never with the box, which may have been typed in since.
+      if (keepSave && keepSave === keepSaves) {
+        form.querySelector('[name="backupKeep"]').defaultValue = fd.get("backupKeep");
+        keepUnconfirmed = false;
+      }
       // Sync the Advanced raw inputs to what was actually saved so the
       // picker view and the raw view can't disagree after a save.
       const mbRaw = form.querySelector('[name="enrichMusicBrainzBaseURL"]');
@@ -5480,6 +5535,11 @@ function initSettings() {
         void API.get("/api/updates").then(renderUpdateTile).catch(() => {});
       }
     } catch (err) {
+      // A 4xx with a code is the bridge's own refusal, which wrote nothing:
+      // the count stands as it did before this save.
+      if (keepSave && keepSave === keepSaves && err.code && err.status >= 400 && err.status < 500) {
+        keepUnconfirmed = unconfirmedBefore;
+      }
       showMsg(msg, "err", "Save failed: " + err.message + updateChecksOffLost(body, err));
     }
   });
@@ -6547,8 +6607,9 @@ function mountJobTrays() {
         hint: "0 turns the periodic snapshot off; the button above still writes one.",
       },
       {
-        field: "backupKeep", type: "number", min: 1,
+        field: "backupKeep", type: "number",
         label: "Keep", unit: "snapshots",
+        hint: "0 is the default, 7; a negative number keeps every snapshot.",
       },
     ],
     link: { href: "/settings?tab=backups", text: "Backup settings →" },
@@ -6578,9 +6639,8 @@ function mountJobTrays() {
         label: "Check every", unit: "hours", placeholder: "6 (default)",
         // 0 IS the unset sentinel for this field (cmd/bridge only
         // overrides the updater's own 6 h when the config value is > 0),
-        // so clearing the box has to mean the default rather than "Enter
-        // a number." — which is what the hint promised and the generic
-        // NaN guard refused. (CodeRabbit on PR #763.)
+        // so clearing the box has to mean the default, as the hint
+        // promises, rather than "Enter a whole number." (PR #763.)
         emptyValue: 0,
         hint: "Clear it to go back to the bridge's default of 6 hours.",
       },
@@ -9277,9 +9337,12 @@ function clearCamelot(segByCode) {
 // replacement was /folders, and that would have been wrong: a harmonic
 // key is not a place, and a folder tree cannot filter by one. It goes
 // to /tracks, which is a list of tracks — the shape the question has.
+//
+// boostNavigate, not location.href, which stopped the music (B1850): a full
+// page load takes the <audio> element with it.
 function camelotOpenKeyByCode(code) {
   if (!/^\d+[AB]$/i.test(code)) return;
-  window.location.href = `/tracks?camelot=${encodeURIComponent(code)}`;
+  boostNavigate(`/tracks?camelot=${encodeURIComponent(code)}`);
 }
 
 function camelotPolar(cx, cy, r, deg) {
@@ -9979,7 +10042,16 @@ async function boostSwap(url, opts = {}) {
 
 // boostNavigate is a forward navigation (a click). It fetches first and pushes
 // history only on success, so a failed boost degrades to a clean hard load.
+//
+// With the router off it is an ordinary full load. A control's own handler
+// calls this whether the router runs or not, and wireBoostRouter then adds no
+// popstate listener: Back after a swap would change the address and leave the
+// page as it was.
 function boostNavigate(href) {
+  if (!BOOST_ENABLED) {
+    location.assign(href);
+    return;
+  }
   boostSwap(href, { push: href }).then((ok) => {
     if (!ok) location.assign(href);
   });
