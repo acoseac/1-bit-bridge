@@ -424,6 +424,15 @@ func TestAPerformerDoesNotShowTheAlbumArtistsID(t *testing.T) {
 			},
 			map[string]string{"∆": mainArtistID, "!!!": ""},
 		},
+		{
+			// A file's own id is stored in the letter case of its tag.
+			"the same id in capitals on the album artist's track",
+			[]Row{
+				{Path: "K/Arias/1.flac", Album: "Arias", AlbumArtist: "Karajan", Artist: "Obscure Soprano", ArtistMBID: "abcdefab-1111-4111-8111-111111111111"},
+				{Path: "K/Overtures/1.flac", Album: "Overtures", AlbumArtist: "Karajan", Artist: "Karajan", ArtistMBID: "ABCDEFAB-1111-4111-8111-111111111111"},
+			},
+			map[string]string{"Karajan": "ABCDEFAB-1111-4111-8111-111111111111", "Obscure Soprano": ""},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) { wantArtistIDs(t, tc.want, tc.rows...) })
 	}
@@ -486,15 +495,16 @@ func TestAPerformerKeepsAnIDNotProvenTheAlbumArtists(t *testing.T) {
 // TestAnIDThePerformersOwnTrackCarriesKeepsItsVotes: one track of an album of the
 // soprano's own carries the id as well, so it may be the soprano's after all, and
 // the two votes from Karajan's album count. Without them the soprano's other id
-// would win by two to one.
+// would win by two to one, and as one vote they would leave a tie, which that
+// other id wins as the lower of the two.
 func TestAnIDThePerformersOwnTrackCarriesKeepsItsVotes(t *testing.T) {
-	wantArtistIDs(t, map[string]string{"Karajan": mainArtistID, "Obscure Soprano": mainArtistID},
-		Row{Path: "K/Arias/1.flac", Album: "Arias", AlbumArtist: "Karajan", Artist: "Obscure Soprano", ArtistMBID: mainArtistID},
-		Row{Path: "K/Arias/2.flac", Album: "Arias", AlbumArtist: "Karajan", Artist: "Obscure Soprano", ArtistMBID: mainArtistID},
-		Row{Path: "K/Overtures/1.flac", Album: "Overtures", AlbumArtist: "Karajan", Artist: "Karajan", ArtistMBID: mainArtistID},
-		Row{Path: "S/Recital/1.flac", Album: "Recital", AlbumArtist: "Obscure Soprano", Artist: "Obscure Soprano", ArtistMBID: mainArtistID},
-		Row{Path: "S/Songs/1.flac", Album: "Songs", AlbumArtist: "Obscure Soprano", Artist: "Obscure Soprano", ArtistMBID: guestArtistID},
-		Row{Path: "S/Songs/2.flac", Album: "Songs", AlbumArtist: "Obscure Soprano", Artist: "Obscure Soprano", ArtistMBID: guestArtistID},
+	wantArtistIDs(t, map[string]string{"Karajan": guestArtistID, "Obscure Soprano": guestArtistID},
+		Row{Path: "K/Arias/1.flac", Album: "Arias", AlbumArtist: "Karajan", Artist: "Obscure Soprano", ArtistMBID: guestArtistID},
+		Row{Path: "K/Arias/2.flac", Album: "Arias", AlbumArtist: "Karajan", Artist: "Obscure Soprano", ArtistMBID: guestArtistID},
+		Row{Path: "K/Overtures/1.flac", Album: "Overtures", AlbumArtist: "Karajan", Artist: "Karajan", ArtistMBID: guestArtistID},
+		Row{Path: "S/Recital/1.flac", Album: "Recital", AlbumArtist: "Obscure Soprano", Artist: "Obscure Soprano", ArtistMBID: guestArtistID},
+		Row{Path: "S/Songs/1.flac", Album: "Songs", AlbumArtist: "Obscure Soprano", Artist: "Obscure Soprano", ArtistMBID: mainArtistID},
+		Row{Path: "S/Songs/2.flac", Album: "Songs", AlbumArtist: "Obscure Soprano", Artist: "Obscure Soprano", ArtistMBID: mainArtistID},
 	)
 }
 

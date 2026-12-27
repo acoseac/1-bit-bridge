@@ -442,7 +442,7 @@ func (b *Builder) Add(r Row) {
 			if b.witnesses[key] == nil {
 				b.witnesses[key] = map[string]struct{}{}
 			}
-			b.witnesses[key][r.ArtistMBID] = struct{}{}
+			b.witnesses[key][strings.ToLower(r.ArtistMBID)] = struct{}{}
 		}
 	}
 	for _, name := range artistSegmentsFor(res) {
@@ -545,9 +545,10 @@ func (b *Builder) voteForID(ar *artistAcc, name, albumArtist, id string) {
 
 // witnessKey returns the key of the artist whose own track a row with an id is,
 // or "": the artist tag names one artist, the album artist tag is blank or names
-// the same one, and there is an album tag. All as tagged, never as resolved, since
-// dupes.Resolve fills an empty tag from the path and a folder's name proves
-// nothing. albumArtist is the album artist tag's soleCredit.
+// the same one, and there is an album tag. All as the row has them, never as
+// dupes.Resolve fills them in from the path. The scanner stores a folder's name for
+// a file without tags, and that counts: it is the name the id was looked up for.
+// albumArtist is the album artist tag's soleCredit.
 func witnessKey(r Row, albumArtist string) string {
 	artist := albumArtist
 	if r.Artist != r.AlbumArtist {
@@ -574,11 +575,13 @@ func soleCredit(tag string) string {
 }
 
 // settleDoubtfulVotes counts the doubtful votes, once every row is in, except
-// those for an id that the witnesses say is the album artist's.
+// those for an id that the witnesses say is the album artist's. A file's own id
+// is stored as it was tagged, so ids are compared in one letter case.
 func (b *Builder) settleDoubtfulVotes() {
 	for v, n := range b.doubtful {
-		_, theirs := b.witnesses[v.albumArtist][v.id]
-		_, own := b.witnesses[v.performer][v.id]
+		id := strings.ToLower(v.id)
+		_, theirs := b.witnesses[v.albumArtist][id]
+		_, own := b.witnesses[v.performer][id]
 		if !theirs || own || len(b.witnesses[v.albumArtist]) > 1 {
 			b.artists[v.performer].mbidVotes[v.id] += n
 		}
