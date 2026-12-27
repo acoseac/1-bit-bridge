@@ -5954,7 +5954,7 @@ directory not handed to the unit, the gate moved after the preflight,
 
 ## B1869 and B1870 — the launcher menu keeps an installed update, and installs its service on serve's data dir (2026-12-27)
 
-- **The launcher menu ends, before a serve or after one, once an install has replaced the program it runs, and off Windows its "Install as a background service" installs nothing where `serveConfigRefusal` or `prepareKeptDataDir` refuses, and gives the unit the data dir serve uses** (2026-12-27, backlog B1869, B1870). **The menu must ask `menuReplaced` (its last serve's updater, then the install marker) before every serve and again once serve has returned, and never serve over a yes: its start would put the old program back.** A yes before a serve prints two lines and returns 0. A yes after one prints the same lines and returns serve's own code, a stop's 0 as a restart's 75. Either ends the menu, and every other case, an exit 75 with no install included, goes back to it. **A menu started after the install must serve, since serve's housekeeping is what puts a program back after an install that really failed: never take a marker armed before this process started (`menuStarted`) for a yes.** **Never end the menu by the exit code alone, or keep an answer from before serve returned for the one after it.** **The question must only read: never take the marker's lock, make a file, or read the marker of a data dir that is away (`dataDirAway`).** **Off Windows the install must ask `serveConfigRefusal`, then `prepareKeptDataDir`, before it makes the log's folder, and give the unit the data dir that answers, never a guessed `<config folder>/data`.** It asks both after the root question and the Administrator refusal. The unit does not carry `BRIDGE_DATA_DIR` on: where the service manager lacks it, serve runs on the file's `dataDir`.
+- **The launcher menu's "Start the bridge now" ends the menu, before its serve or after it, once an install has replaced the program the menu runs, and off Windows the menu's "Install as a background service" installs nothing where `serveConfigRefusal` or `prepareKeptDataDir` refuses, and gives the unit the data dir serve uses** (2026-12-27, backlog B1869, B1870). **`actStartNow` must ask `menuReplaced` (its last serve's updater, then the install marker) before it serves and again once serve has returned, and never serve over a yes: that start would put the old program back.** A yes before a serve prints two lines and returns 0. A yes after one prints the same lines and returns serve's own code, a stop's 0 as a restart's 75. Either ends the menu, and every other case, an exit 75 with no install included, goes back to it. **A menu started after the install must serve, since serve's housekeeping is what puts a program back after an install that really failed: never take a marker armed before this process started (`menuStarted`) for a yes.** **Never end the menu by the exit code alone, or keep an answer from before serve returned for the one after it.** **The question must only read: never take the marker's lock, make a file, or read the marker of a data dir that is away (`dataDirAway`).** **Off Windows the install must ask `serveConfigRefusal`, then `prepareKeptDataDir`, before it makes the log's folder, and give the unit the data dir that answers, never a guessed `<config folder>/data`.** It asks both after the root question and the Administrator refusal. The unit does not carry `BRIDGE_DATA_DIR` on: where the service manager lacks it, serve runs on the file's `dataDir`.
   `TestAMenuStartEndsTheMenuOnceItsServeInstalledAnUpdate`,
   `TestTheMenuStartsNoSecondServeOverAnInstalledUpdate`,
   `TestTheMenuServesNothingOverAnUpdateInstalledElsewhere`,
@@ -6036,6 +6036,14 @@ record was written first, so the next start settles it, but a stop between
 Windows' two renames leaves no program at the path, as a crash there does.
 Each question loads the config again, so a warning that its load logs is
 logged again.
+
+*The setup's own start.* On Windows the setup that the menu runs can start the
+bridge in the menu's process too (`finishInit`, "Start the bridge now in this
+terminal?"). That start is as it was. It asks nothing, before or after, and it
+hands the menu no updater, so the menu goes on after an update installed
+there. The next "Start the bridge now" sees that install by its marker. The
+setup run again, and the bridge started from it, would not see it and would
+put the old program back.
 
 *What was true of the service (B1870).* "Install as a background service" gave
 the unit `<config folder>/data` for its working directory and never read the
