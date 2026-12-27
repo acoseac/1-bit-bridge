@@ -246,11 +246,11 @@ type atlasTrackState struct {
 }
 
 // asks reports whether the track still asks the question v answers, which it
-// does while it carries the ids it was asked about with. One with neither id
-// asks nothing before the enricher has been there: the ids a scan took away
-// may still come back.
+// does while it carries the ids it was asked about with, in either case. One
+// with neither id asks nothing before the enricher has been there: the ids a
+// scan took away may still come back.
 func (st atlasTrackState) asks(v atlasVerdict) bool {
-	if st.albumMBID != v.albumMBID || st.trackMBID != v.trackMBID {
+	if !strings.EqualFold(st.albumMBID, v.albumMBID) || !strings.EqualFold(st.trackMBID, v.trackMBID) {
 		return false
 	}
 	return st.albumMBID != "" || st.trackMBID != "" || st.enrichedAt != 0

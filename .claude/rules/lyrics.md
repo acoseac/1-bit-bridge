@@ -177,8 +177,8 @@ no failing test — which is the shape to expect in this area.
   ladder), plain `atlas` at 8 beats nothing. `UpsertAtlasLyrics` applies the
   same order in reverse and **refuses to demote** a local document, or a
   network one of the SAME recording, so two sweeps cannot alternate a track
-  between documents — every write strict-advances `indexed_at`, and a flap is
-  a delta to every paired device per cycle. A network document of ANOTHER
+  between documents — every change a client can see strict-advances
+  `indexed_at`, and a flap is a delta to every paired device per cycle. A network document of ANOTHER
   recording has no rank to defend: the tier replaces or removes it (B1796,
   the entries on the sweeper's gate and on `writeAtlasVerdict` below).
 - **A release is not the RUN.** Any release-fetch error used to abort the whole
@@ -228,7 +228,8 @@ no failing test — which is the shape to expect in this area.
   Server-side only; `lyricsDocument` never carried the stat fields.
 - **The sweeper's gate is the `track_lyrics` row, never the verdict, and a
   network row keeps its track out only while an attempt vouches for it**
-  (2026-12-27, backlog B1796). A track with no row is offered: that is what
+  (2026-12-27, backlog B1796). A track with no row is offered, once it carries
+  an id and its backoff is over: that is what
   lets one whose Atlas document was displaced by a local one — or whose local
   one its owner deleted — come back and be re-fetched from its cached
   recording MBID in one call. `instrumental` is the ONE verdict that must
@@ -248,7 +249,8 @@ no failing test — which is the shape to expect in this area.
   OLD recording cached, which `resolveRecording` prefers, so the answer about
   the old song was filed under the new ids, an `instrumental` for good, and a
   document once stored was never asked about again. A track left with neither
-  id is offered only once `enriched_at != 0`: the scan of a changed file takes
+  id is offered only for the network document it holds, and only once
+  `enriched_at != 0`: the scan of a changed file takes
   the looked-up ids away, and the enricher brings them back.
 - **A verdict and what follows from it for the track's document are ONE
   transaction, `writeAtlasVerdict`** (2026-12-27, backlog B1796): an attempt
@@ -266,7 +268,8 @@ no failing test — which is the shape to expect in this area.
   track's `extractor_version`, so the next scan stores the words the file
   holds itself, which that row outranked; never for an SACD image's virtual
   track, whose image is judged by its first track's row. **Don't join the
-  attempt on the path alone, write a verdict or its document without the
+  attempt on the path alone where candidates are picked or counted (the
+  write's own read of it does, on purpose), write a verdict or its document without the
   other, let an answer leave the words of another recording, leave the attempt
   unwritten where the rank rule keeps the row, remove a local row here, or
   offer a track with neither id before the enricher has been there.**

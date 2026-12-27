@@ -342,6 +342,14 @@ func TestAnIDInCapitalsIsTheSameID(t *testing.T) {
 			}
 		})
 	}
+	t.Run("written while Atlas answers", func(t *testing.T) {
+		s, _, _ := openNotifyingStore(t)
+		seedAtlasTrack(t, s, retagPath, album, recording, "Song", 1, 1, 100)
+		pendingAnswer.mustWrite(t, s, retagPath, retagA1, retagR1, retagR1)
+		if cand := offeredOnceDue(t, s)[retagPath]; cand.Attempts != 1 {
+			t.Errorf("offered with %d attempts, want 1: the answer was dropped", cand.Attempts)
+		}
+	})
 	s, notes := openRetagged(t, retagA1, retagR1, album, recording)
 	if unavailableAnswer.mustWrite(t, s, retagPath, album, recording, recording) {
 		t.Error("the store said that the document changed")
