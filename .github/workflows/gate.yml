@@ -637,12 +637,12 @@ jobs:
   cross-platform:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # 60, not 30: the per-package `go test -timeout 30m` below has to be
+    # 90, not 45: the per-package `go test -timeout 45m` below has to be
     # able to actually reach its ceiling on more than one slow package
     # without the job being killed out from under it first. A job killed
     # at the wall clock loses the log tail, which is the part worth
     # reading.
-    timeout-minutes: 60
+    timeout-minutes: 90
     permissions:
       contents: read
     strategy:
@@ -733,11 +733,12 @@ jobs:
       # liveness, and it cannot run from a non-Windows host.
       - name: vet
         run: go vet -tags ts_omit_webclient,ts_omit_debugeventbus ./...
-      # -timeout 30m rather than Go's 10m/package default. The Makefile's
-      # race-enabled `test` target takes 45m (backlog B897); these legs run
-      # without -race, and their slowest package, cmd/bridge on Windows,
-      # took 714-1,167s (at most 65% of 30m) on the eight main runs of
-      # 2026-11-21 and 2026-11-22. The Makefile already documents
+      # -timeout 45m rather than Go's 10m/package default, as the Makefile's
+      # race-enabled `test` target has (backlog B897). It was 30m until
+      # 2026-12-27 (backlog B1893): cmd/bridge on Windows took 1,161-1,588s
+      # on the eight green runs before that day, and then a runner about
+      # half again as slow stopped it and internal/admin at 1,800s, with no
+      # test of theirs hanging. The Makefile already documents
       # why 10m is too short even on Linux (internal/adminauth pays real
       # bcrypt cost-12 per simulated login across its rate-limit tests);
       # Windows is slower still, and the first full run had
@@ -749,9 +750,9 @@ jobs:
       #
       # `go test` applies the timeout PER package binary, so the job-level
       # timeout-minutes above has to leave room for several slow packages
-      # in sequence — hence 60 there against 30 here.
+      # in sequence — hence 90 there against 45 here.
       - name: test
-        run: go test -tags ts_omit_webclient,ts_omit_debugeventbus -timeout 30m ./...
+        run: go test -tags ts_omit_webclient,ts_omit_debugeventbus -timeout 45m ./...
 
   # Single green signal that fans in the parallel jobs. `if: always()` + the
   # explicit result check means a failed (or cancelled) dependency fails the
