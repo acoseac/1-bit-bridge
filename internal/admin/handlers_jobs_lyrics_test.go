@@ -71,12 +71,12 @@ func TestJobsLyricsCardReportsTheRealCounts(t *testing.T) {
 	seed("a/3.flac", "alb", 3)
 	seed("a/4.flac", "alb", 4)
 
-	if _, err := st.UpsertAtlasLyrics(ctx, "a/1.flac",
+	if _, err := st.UpsertAtlasLyrics(ctx, "a/1.flac", "alb", "", "rec",
 		lyrics.Doc{Format: lyrics.FormatLRC, Synced: true, Body: "[00:01.00] x"},
 		lyrics.SourceAtlasLRC); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.UpsertAtlasLyrics(ctx, "a/2.flac",
+	if _, err := st.UpsertAtlasLyrics(ctx, "a/2.flac", "alb", "", "rec",
 		lyrics.Doc{Format: lyrics.FormatText, Body: "plain"}, lyrics.SourceAtlas); err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestJobsLyricsCardReportsTheRealCounts(t *testing.T) {
 		"a/3.flac": manifest.AtlasLyricsInstrumental,
 		"a/4.flac": manifest.AtlasLyricsPending,
 	} {
-		if err := st.MarkAtlasLyricsAttempt(ctx, p, "alb", "", "rec", status, 0); err != nil {
+		if _, err := st.MarkAtlasLyricsAttempt(ctx, p, "alb", "", "rec", status, 0); err != nil {
 			t.Fatal(err)
 		}
 	}

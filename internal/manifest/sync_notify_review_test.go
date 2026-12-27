@@ -244,7 +244,8 @@ func TestIndexedAtWritersOutsideAScanReachTheLibraryHook(t *testing.T) {
 
 	seedAtlasTrack(t, s, "B/1.flac", album, "22222222-2222-4222-8222-222222222222", "Song", 1, 1, 100)
 	notes.lib = nil
-	ok, err := s.UpsertAtlasLyrics(ctx, "B/1.flac", atlasDoc("[00:01.00] la", true), lyrics.SourceAtlasLRC)
+	ok, err := s.UpsertAtlasLyrics(ctx, "B/1.flac", album, "22222222-2222-4222-8222-222222222222",
+		"22222222-2222-4222-8222-222222222222", atlasDoc("[00:01.00] la", true), lyrics.SourceAtlasLRC)
 	if err != nil || !ok {
 		t.Fatalf("atlas ok %v err %v", ok, err)
 	}

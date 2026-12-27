@@ -43,22 +43,26 @@ func (f *fakeLyricsSink) AtlasLyricsCandidates(context.Context, int64, int) ([]L
 	return f.candidates, nil
 }
 
-func (f *fakeLyricsSink) UpsertAtlasLyrics(_ context.Context, path string, doc lyrics.Doc,
-	src lyrics.Source) (bool, error) {
+// UpsertAtlasLyrics writes the `available` verdict beside the document, as the
+// store does: the client stamps nothing after it.
+func (f *fakeLyricsSink) UpsertAtlasLyrics(_ context.Context, path, albumMBID, trackMBID, resolvedMBID string,
+	doc lyrics.Doc, src lyrics.Source) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.docs[path] = doc
 	f.sources[path] = src
+	f.attempts[path] = fakeAttempt{albumMBID, trackMBID, resolvedMBID, statusAvailable, 0}
+	f.order = append(f.order, path+":"+statusAvailable)
 	return true, nil
 }
 
 func (f *fakeLyricsSink) MarkAtlasLyricsAttempt(_ context.Context, path, albumMBID, trackMBID,
-	resolvedMBID, status string, nextAttemptAt int64) error {
+	resolvedMBID, status string, nextAttemptAt int64) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.attempts[path] = fakeAttempt{albumMBID, trackMBID, resolvedMBID, status, nextAttemptAt}
 	f.order = append(f.order, path+":"+status)
-	return nil
+	return false, nil
 }
 
 // atlasStub serves the two endpoints the tier uses. `recordings` maps a
@@ -105,7 +109,7 @@ func (a *atlasStub) server(t *testing.T) *httptest.Server {
 	return srv
 }
 
-func lyricsClient(t *testing.T, stub *atlasStub, sink *fakeLyricsSink) (*Client, State) {
+func lyricsClient(t *testing.T, stub *atlasStub, sink LyricsSink) (*Client, State) {
 	t.Helper()
 	srv := stub.server(t)
 	return &Client{
