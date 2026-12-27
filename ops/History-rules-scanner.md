@@ -1592,6 +1592,57 @@
   `TestAStampOverARowThatChangedMidEnrichmentIsNotCounted` and
   `TestASkipOverARowThatChangedMidEnrichmentIsNotCounted`.
 
+- **A path that had a row when a scan took its snapshot is written only while
+  it still has one, and a rewrite the scan held until its tail always asks:
+  the statement that writes asks for the row, and a track it refuses is not
+  counted, backed, given lyrics or announced** (2026-12-27, backlog B1801).
+  The console's trash moves a file, deletes its row, queues a rescan and
+  waits for no scan that is running, which can take hours. A scan that had
+  read the file before it moved then wrote the whole row back: the track
+  stood in every library again, playing it gave 404, and it stayed until as
+  many scans had missed its file as the threshold asks. **The question is
+  part of the write.** `upsertTrackBatch` takes `hadRow`, which answers for a
+  path whether it had a row when the caller took what it writes, and binds
+  that for each track: the INSERT selects its values `WHERE ? = 0 OR EXISTS
+  (SELECT 1 FROM tracks WHERE path = ?)`, under `Store.mu` and inside the
+  `BEGIN IMMEDIATE` transaction, so no deletion comes between the question
+  and the answer. It returns the tracks it wrote, once they are committed,
+  and only those are counted, shown as progress and added to `backed`, whose
+  paths prove a case-only rename (`reapCaseRename`). A refused track's lyrics
+  are not written either: `track_lyrics` refers to the row, and the failed
+  foreign key would roll the whole batch back. A batch with nothing else in
+  it commits nothing and announces no change. **Who asks**: `Scan`, of the
+  paths it listed before its walk; `ScanSubtree`, of those below its scope
+  and of the scope itself, which can be one audio file (`TrackPathsUnder`
+  does not list it, so its row is looked up with the snapshot, and it stays
+  out of the set the deletion pass judges); and `writeHeld`, of every row,
+  since each had one when it was merged (`mergeHeldWithStored`), on all three
+  ways that lead there. The writer reads both snapshots beside the walk, so
+  nothing changes them once it runs. **Why a refusal loses nothing**: no run
+  deletes a path's row and then writes that path (the retire of an SACD
+  image's tracks takes only those its fresh listing leaves out, and the
+  deletion pass starts once the writer has ended); a file put back while the
+  scan runs is indexed by the rescan its restore queues (one loose in the
+  only library folder, whose restore queues none, by the next full scan, as
+  after any restore); and a path that had no row is new and is written as
+  before, which is how a restored track comes back. The condition costs about
+  5 µs a row: a batch of 500 took 53.1 ms against 50.7 for new rows and 53.7
+  against 51.5 for rewrites (medians of eight alternating rounds of 40
+  batches, Linux), a quarter of a second on a first scan of 50,000 tracks.
+  Rejected: a trash that waits for the scan, and a lookup before the
+  transaction, which leaves the gap open. Not covered: a file found for the
+  first time and deleted before its first row is written still gets one.
+  **Don't ask it of a path that had no row, add a subtree scan's own scope to
+  the set its deletion pass judges, change a snapshot once the writer runs,
+  or give `UpsertTrack` and `UpsertTrackBatch` the condition.**
+  `TestATrackTrashedDuringAFullScanStaysDeleted`,
+  `TestATrackTrashedDuringASubtreeScanStaysDeleted`,
+  `TestAScanWhoseEveryRowWasTrashedAnnouncesNothing`,
+  `TestATrackTrashedDuringAScanIsNoEvidenceOfARename`,
+  `TestATrackTrashedBeforeItsHeldRewriteStaysDeleted`,
+  `TestARestoredTrackIsServedAndItsDeletionForgotten` and
+  `TestScanner_ARowDeletedBeforeItsHeldRewriteStaysDeleted`.
+
 - **Any path predicate that writes, deletes, or bounds a scope MUST be a byte
   range, never `LIKE`.** Nothing sets `case_sensitive_like`, so `path LIKE
   'p/%'` matches a case-twin sibling — a DIFFERENT directory on a case-sensitive

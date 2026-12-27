@@ -91,3 +91,28 @@
   `TestAnErasedPlaylistIsNeitherListedNorRestored`,
   `TestSweepErasesAPlaylistDeletedPastTheWindowAndNoOther` and
   `TestSweepSaysWhatCameOfTheErase` pin it.
+
+- **…and a duplicate stamp clears a path's tombstone only where it leaves a
+  served row there, and a stamp that changed no row journals, clears and
+  announces nothing** (2026-12-27, backlog B1801; the entry on the tombstone a
+  served→suppressed transition writes is the one it goes on from). A scan ends
+  with the choice between duplicate copies, and `ApplyDupeStamps` stores what
+  that choice found for each path. The console can delete a copy in between: the
+  row goes, and the deletion leaves a tombstone at its path. The stamp of such a
+  copy changed no row, but its clear had no condition and took that tombstone
+  away. The bridge's own library was right; a phone that had not synced in
+  between was never told of the deletion and kept the track. And a pending
+  suppression of a deleted copy journalled nothing, since the journal takes its
+  path from the row, and was announced as a change all the same.
+  **The stamp's own count of changed rows is read first**, with its error, and
+  where it is 0 the row is gone and nothing else is done for that path. **The
+  clear asks for the served row itself** (`clearTombstoneIfServedSQL`, which
+  `UpsertTrack` uses too). It reads the row as the stamp in the same transaction
+  has just written it, so a lift and the clear of a stale stamp work as before;
+  after the count it is the second guard. A journal insert announces a change
+  only when it wrote a row.
+  **Don't clear a tombstone without asking for its served row, or announce a
+  change for a stamp that changed nothing.**
+  `TestACopyTrashedBeforeItsStampIsClearedStaysDeleted`,
+  `TestASuppressionOfATrashedCopyAnnouncesNothing` and
+  `TestACopyServedAgainIsSentAndItsDeletionForgotten` pin it.
