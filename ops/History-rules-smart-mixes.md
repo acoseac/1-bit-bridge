@@ -1,6 +1,6 @@
 # Long form of `.claude/rules/smart-mixes.md`
 
-> Written on 2026-12-05 for `.claude/rules/smart-mixes.md`, which keeps the entry below as one bullet (its bold title plus its own "Don't…" sentences, ending `→ History-rules-smart-mixes.md`). **The entry is still binding.** This file keeps its reasoning, its accepted residuals and its tests. Change the entry here and its bullet in the rules file in the same commit. The `##` below names the rules-file section the entry belongs to.
+> Written on 2026-12-05 for `.claude/rules/smart-mixes.md`, which keeps each entry below as one bullet (its bold title plus its own "Don't…" sentences, ending `→ History-rules-smart-mixes.md`). **The entries are still binding.** This file keeps their reasoning, their accepted residuals and their tests. Change an entry here and its bullet in the rules file in the same commit. The `##` below names the rules-file section the entries belong to.
 
 ## Smart mixes
 
@@ -80,3 +80,46 @@
   `TestLiftOffIsBuiltForEachViewFromTheTracksItTakes`,
   `TestThePoolLimitCasesWavPackFileFallsInsideAPoolOfNine`,
   `TestTheConsoleShowsAFamilyBuiltForEachViewAsServedToEveryFormat`.
+- **A mix fed by history chooses among served tracks (a row in `tracks`, no suppressed duplicate)
+  before its limit; the cut for a client's formats still comes after it** (2026-12-27, backlog
+  B1803). `playback_history` keeps a path until the retention setting removes its plays, by default
+  for good: also after its file was renamed, moved or deleted, or after a change of the library
+  folders gave every track a new path. The queries a mix takes its paths from counted such a path
+  toward their `LIMIT`, the lookup after them dropped it, and nothing refilled the place. Forgotten
+  Favorites reads the 50 most played of the old favourites with no lower bound in time: once more
+  than 40 of them were gone it was not made, however many live ones qualified. Daily Mix could lose
+  its 100 familiar places to the old paths for weeks after a change of the library folders. Heavy
+  Rotation's floor loop counted paths that are gone, and could stop at three plays where one play
+  as the floor would have filled the mix.
+  **The condition.** `servedHistoryPathSQL` is an `EXISTS` over `tracks t` with
+  `t.path = h.path AND t.dupe_suppressed = 0`, the two facts `trackFeatureSelect` asks for. Five
+  queries ask it before their `LIMIT`: `PlayStatsInWindow` (Heavy Rotation, Daily Mix's familiar
+  part), `PlayStatsForgotten`, `RecentDistinctPlays`, `PlayStatsByInterfaceInWindow` (Drive Mix)
+  and `OnRepeatCandidates`. Each asks it once for each path, through the primary key of `tracks`: in
+  the `HAVING` of the grouped query, after its play counts, or in the `WHERE` around it. The outer
+  rows are `h` in all five, because a bare `path` inside the `EXISTS` is `t.path` and lets every
+  path through. `PlayStatsInWindow` asks for no play count at `minPlays` 0 and 1, and asks the
+  condition there too. No limit, floor, window or order moved.
+  **Where it is not asked.** `PlayCountsByHourPath` has no `LIMIT`, and `buildTimeOfDay` looks a
+  path up before the path takes one of its hour's places, so one that is gone takes none; its plays
+  still count toward the two play floors. `AllPlayedPaths` only takes tracks out of Daily Mix's
+  discovery part. `OrderedPlayEvents` measures how long the user listens, and a play of a deleted
+  track is a play. `LovedArtistDeepCuts` joins `tracks` itself. `TopTracks`, the console's list of
+  the most played, is no mix and keeps a deleted track on purpose. The drop after the lookup
+  (`TrackFeaturesForPaths`, `itemsFromPaths`) stays as the second guard: for Time of Day's paths,
+  and for a track that went between the two reads.
+  **Residuals, accepted.** The plays belong to a path. A renamed file's plays stay with its old
+  path, its count under the new one starts with whatever that path already has, and nothing carries
+  them over; a track that comes back to its old path counts again with the plays still kept.
+  Recently Played and Heavy Rotation also feed Finish Line, Auto Mix's first track and the tracks
+  the discovery shelves leave out. With their places refilled these get other tracks, and a long
+  track let in can end Finish Line's sum before it has three, so that mix can be missing on a day it
+  was made before. The families fed by plays are still cut before the client's format gate, as the
+  entry above says. **Don't take a mix's paths from a history aggregation that reaches its limit
+  without asking `servedHistoryPathSQL`, in every shape of its text; don't ask it for each play, or
+  with a bare `path`, which is `t.path` there and lets every path through; and don't count on the
+  drop after the lookup, which refills no place.** Tests:
+  `TestHistoryQueriesChooseAmongServedTracks`, `TestATrackThatComesBackCountsWithItsKeptPlays`,
+  `TestRegenerate_ForgottenFavoritesIsMadeOfTracksStillInTheLibrary`,
+  `TestRegenerate_DailyMixIsFamiliarWithTracksStillInTheLibrary`,
+  `TestRegenerate_HeavyRotationFloorCountsTracksStillInTheLibrary`.
