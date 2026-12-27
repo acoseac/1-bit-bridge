@@ -173,7 +173,9 @@ func TestSidecarFilenameLengthBounded(t *testing.T) {
 
 // TestSoxArgsShape pins the exact argv shape we hand to sox.
 // `--temp` names the bridge scratch directory and `-G` (gain-guard)
-// follows it, both global options ahead of the input; quality
+// follows it, both global options ahead of the input; `--no-glob` is an
+// option of the one file name after it, so the input and the output each
+// have their own (soxNoGlob); quality
 // "very-high" → `rate -v -L <Hz>` (linear phase pinned explicitly;
 // byte-identical to sox's default — see SoxArgs), dither -s, bit
 // depth flag -b N, .tmp suffix on output. Any change to this shape
@@ -191,9 +193,9 @@ func TestSoxArgsShape(t *testing.T) {
 	want := []string{
 		"--temp", renderScratchDir(j.TempDir),
 		"-G",
-		"/lib/Music/Album/01.flac",
+		"--no-glob", "/lib/Music/Album/01.flac",
 		"-b", "24",
-		"-t", "flac",
+		"--no-glob", "-t", "flac",
 		tmpPath, // per-job token — pinned by shape below, not by literal
 		"rate", "-v", "-L", "176400",
 		"dither", "-s",
@@ -209,8 +211,8 @@ func TestSoxArgsShape(t *testing.T) {
 	// Q2: the returned tmpPath IS the sox output argument, and finalPath is the
 	// rename target — so RunSox renames exactly the file sox wrote, with no
 	// independent SidecarPath recomputation.
-	if tmpPath != args[8] {
-		t.Errorf("tmpPath %q != sox output arg args[8] %q", tmpPath, args[8])
+	if tmpPath != args[10] {
+		t.Errorf("tmpPath %q != sox output arg args[10] %q", tmpPath, args[10])
 	}
 	if finalPath != j.SidecarPath() {
 		t.Errorf("finalPath = %q, want %q", finalPath, j.SidecarPath())
@@ -317,11 +319,11 @@ func TestSoxArgsIncludesGuardFlag(t *testing.T) {
 		TempDir:          "/scratch",
 	}
 	args, _, _, _ := j.SoxArgs()
-	if len(args) < 4 {
+	if len(args) < 5 {
 		t.Fatalf("SoxArgs returned %v", args)
 	}
-	if args[0] != "--temp" || args[1] != renderScratchDir(j.TempDir) || args[2] != "-G" || args[3] != j.SourceAbsPath {
-		t.Errorf("argv head = %q, want --temp %s -G %s", args[:4], renderScratchDir(j.TempDir), j.SourceAbsPath)
+	if args[0] != "--temp" || args[1] != renderScratchDir(j.TempDir) || args[2] != "-G" || args[3] != "--no-glob" || args[4] != j.SourceAbsPath {
+		t.Errorf("argv head = %q, want --temp %s -G --no-glob %s", args[:5], renderScratchDir(j.TempDir), j.SourceAbsPath)
 	}
 }
 

@@ -12,7 +12,7 @@ import (
 // exists to find (and at 44.1 kHz would low-pass them away).
 func nativeRateDecodeArgs(srcAbs string, channels int) []string {
 	return []string{
-		srcAbs,
+		soxNoGlob, srcAbs,
 		"-t", "raw", "-e", "float", "-b", "32", "-L",
 		"-c", strconv.Itoa(channels),
 		"-",
