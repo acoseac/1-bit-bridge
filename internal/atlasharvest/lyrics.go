@@ -13,11 +13,21 @@ import (
 
 // LyricsSink is the store side of the network lyrics tier. Nil disables the
 // feature outright, the same way a nil Booklets disables booklets.
+//
+// Both writers take the ids the candidate carried and the recording those led
+// to, and write nothing where the track's ids have changed since. Each reports
+// whether the track's document changed, which is what the sweep's budget
+// counts.
 type LyricsSink interface {
 	AtlasLyricsCandidates(ctx context.Context, now int64, limit int) ([]LyricsCandidate, error)
-	UpsertAtlasLyrics(ctx context.Context, path string, doc lyrics.Doc, source lyrics.Source) (bool, error)
+	// UpsertAtlasLyrics stores a document and the `available` verdict it came
+	// under, and reports whether the document was taken.
+	UpsertAtlasLyrics(ctx context.Context, path, albumMBID, trackMBID, resolvedMBID string,
+		doc lyrics.Doc, source lyrics.Source) (bool, error)
+	// MarkAtlasLyricsAttempt records every other verdict, and reports whether
+	// it removed the words of another recording.
 	MarkAtlasLyricsAttempt(ctx context.Context, path, albumMBID, trackMBID,
-		resolvedMBID, status string, nextAttemptAt int64) error
+		resolvedMBID, status string, nextAttemptAt int64) (bool, error)
 }
 
 // LyricsCandidate mirrors manifest.AtlasLyricsCandidate. Declared here so this
@@ -40,12 +50,13 @@ const (
 	// queue guard. Every write strict-advances indexed_at, so an uncapped
 	// first sweep over the 9,454 addressable tracks measured here would push
 	// 9,454 delta rows to every paired device at once — the same reason
-	// auto-optimize has maxPerSweep.
+	// auto-optimize has maxPerSweep. Removing the words of a corrected track
+	// advances it too, so a removal counts here as a new document does.
 	lyricsSweepBudget = 120
 
 	// lyricsCandidateBatch is how many candidates one sweep considers. Larger
-	// than the write budget on purpose: instrumentals and misses consume a
-	// candidate without consuming a write.
+	// than the write budget on purpose: an instrumental or a miss of a track
+	// that has no words consumes a candidate without consuming a write.
 	lyricsCandidateBatch = 400
 
 	// lyricsPacing is the gap between recording requests. Atlas is self-hosted,
@@ -108,8 +119,8 @@ const (
 
 	// lyricsUnresolvedBackoff is for a track we could not turn into a
 	// recording MBID at all. The inputs are the operator's tags, which change
-	// far more slowly than the upstream, and a retag invalidates the row
-	// immediately anyway — so this is long.
+	// far more slowly than the upstream, and a corrected id takes the track
+	// out of this wait at once — so this is long.
 	lyricsUnresolvedBackoff = 14 * 24 * time.Hour
 )
 
@@ -200,7 +211,9 @@ func (c *Client) tickLyrics(ctx context.Context, st State) error {
 			return err // auth, or a cancelled context: facts about the RUN
 		}
 		if mbid == "" {
-			c.stamp(ctx, cand, "", statusUnresolved, lyricsUnresolvedBackoff)
+			if c.stamp(ctx, cand, "", statusUnresolved, lyricsUnresolvedBackoff) {
+				written++
+			}
 			c.log().DebugContext(ctx, "atlaslyrics.unresolved", "album", cand.AlbumMBID)
 			continue
 		}
@@ -230,8 +243,9 @@ func (c *Client) tickLyrics(ctx context.Context, st State) error {
 		// already collected in `pending`, and this loop then drained it into
 		// track_lyrics with the scan under way — the double indexed_at bump
 		// the guard exists to prevent, one loop later. Nothing is stamped
-		// for what is left behind: with no attempt row the candidate query
-		// offers it again next tick, and the recording is warm by then.
+		// for what is left behind, so its words stay as they are: with no
+		// attempt about it the candidate query offers it again next tick, and
+		// the recording is warm by then.
 		if c.scanInProgress() {
 			c.log().DebugContext(ctx, "atlaslyrics.stood_down_for_scan", "pass", 2)
 			break
@@ -252,7 +266,9 @@ func (c *Client) tickLyrics(ctx context.Context, st State) error {
 			if cand.Attempts >= maxPendingAttempts {
 				back = lyricsMissBackoff
 			}
-			c.stamp(ctx, cand, pendingMBID[cand.Path], statusPending, back)
+			if c.stamp(ctx, cand, pendingMBID[cand.Path], statusPending, back) {
+				written++
+			}
 		}
 	}
 
@@ -342,7 +358,9 @@ func (c *Client) resolveRecording(ctx context.Context, st State, cand LyricsCand
 	return e.RecordingMBID, tier, nil
 }
 
-// applyRecording asks Atlas about one recording and acts on the answer.
+// applyRecording asks Atlas about one recording and acts on the answer. It
+// reports whether the track's document changed, by a new one or by the removal
+// of another recording's.
 func (c *Client) applyRecording(ctx context.Context, st State, cand LyricsCandidate,
 	mbid string, tier MatchTier) (bool, string, error) {
 	var rec recordingResponse
@@ -359,8 +377,8 @@ func (c *Client) applyRecording(ctx context.Context, st State, cand LyricsCandid
 		// attempt row untouched re-offers this candidate on the next sweep.
 		//
 		// A DURABLE one is a fact about the track, and leaving it unstamped is
-		// its own trap: the candidate query gates on the ABSENCE of a row, so
-		// an unstamped miss is re-offered every sweep forever. The query is
+		// its own trap: the candidate query gates on the lyrics row, so an
+		// unstamped miss is re-offered every sweep forever. The query is
 		// `LIMIT 400` over a deterministic order, so once 400 such rows
 		// accumulate — a stale musicBrainzTrackID is all it takes — they hold
 		// every slot and no other track is ever considered again.
@@ -372,8 +390,7 @@ func (c *Client) applyRecording(ctx context.Context, st State, cand LyricsCandid
 		// *httpStatusError, so it takes the transient arm by construction.
 		if isUpstreamAnswered(err) {
 			c.log().DebugContext(ctx, "atlaslyrics.recording_unknown", "mbid", mbid, "error", err)
-			c.stamp(ctx, cand, mbid, statusUnavailable, lyricsMissBackoff)
-			return false, statusUnavailable, nil
+			return c.stamp(ctx, cand, mbid, statusUnavailable, lyricsMissBackoff), statusUnavailable, nil
 		}
 		c.log().DebugContext(ctx, "atlaslyrics.recording_fetch_failed", "error", err)
 		return false, "", nil
@@ -384,13 +401,11 @@ func (c *Client) applyRecording(ctx context.Context, st State, cand LyricsCandid
 		// A SUCCESS, not a miss. There is no document to store, and storing an
 		// empty one would 404 at the endpoint anyway; the attempt row is what
 		// stops it being asked about forever.
-		c.stamp(ctx, cand, mbid, statusInstrumental, 0)
-		return false, statusInstrumental, nil
+		return c.stamp(ctx, cand, mbid, statusInstrumental, 0), statusInstrumental, nil
 	case statusPending:
 		return false, statusPending, nil
 	case statusUnavailable:
-		c.stamp(ctx, cand, mbid, statusUnavailable, lyricsMissBackoff)
-		return false, statusUnavailable, nil
+		return c.stamp(ctx, cand, mbid, statusUnavailable, lyricsMissBackoff), statusUnavailable, nil
 	case statusAvailable:
 		// Falls through to the document read below.
 	default:
@@ -420,22 +435,21 @@ func (c *Client) applyRecording(ctx context.Context, st State, cand LyricsCandid
 		// again in the same tick about a status we could not read is the extra
 		// request this arm is trying to avoid. (Gemini on PR #893.)
 		c.log().WarnContext(ctx, "atlaslyrics.unknown_status", "status", rec.Status, "mbid", mbid)
-		c.stamp(ctx, cand, mbid, statusPending, lyricsPendingBackoff)
-		return false, "", nil
+		return c.stamp(ctx, cand, mbid, statusPending, lyricsPendingBackoff), "", nil
 	}
 
 	doc, source, ok := documentFrom(rec)
 	if !ok {
 		// `available` with nothing usable in it — treat as the miss it is,
 		// rather than trusting the label over the payload.
-		c.stamp(ctx, cand, mbid, statusUnavailable, lyricsMissBackoff)
-		return false, statusUnavailable, nil
+		return c.stamp(ctx, cand, mbid, statusUnavailable, lyricsMissBackoff), statusUnavailable, nil
 	}
-	took, err := c.Lyrics.UpsertAtlasLyrics(ctx, cand.Path, doc, source)
+	// The store writes the `available` verdict with the document, so there is
+	// nothing to stamp after it.
+	took, err := c.Lyrics.UpsertAtlasLyrics(ctx, cand.Path, cand.AlbumMBID, cand.TrackMBID, mbid, doc, source)
 	if err != nil {
 		return false, "", fmt.Errorf("store atlas lyrics: %w", err)
 	}
-	c.stamp(ctx, cand, mbid, statusAvailable, 0)
 	// Counts, source, tier and lengths — never the text.
 	c.log().DebugContext(ctx, "atlaslyrics.stored", "took", took, "synced", doc.Synced,
 		"bytes", len(doc.Body), "upstream", rec.Source, "match", tier.String())
@@ -476,22 +490,26 @@ func documentFrom(rec recordingResponse) (lyrics.Doc, lyrics.Source, bool) {
 	return lyrics.Doc{}, "", false
 }
 
-// stamp records the attempt. A stamping failure is logged and swallowed: the
-// document is already stored, and refusing the sweep over a bookkeeping write
-// would lose that.
-func (c *Client) stamp(ctx context.Context, cand LyricsCandidate, mbid, status string, backoff time.Duration) {
+// stamp records an answer that brought no document, and reports whether the
+// track lost the words of another recording by it. A stamping failure is logged
+// and swallowed: nothing was written, so the next sweep asks about this track
+// again, and the rest of this one need not wait for that.
+func (c *Client) stamp(ctx context.Context, cand LyricsCandidate, mbid, status string, backoff time.Duration) bool {
 	var next int64
 	if backoff > 0 {
 		next = c.now().Add(backoff).UnixNano()
 	}
-	if err := c.Lyrics.MarkAtlasLyricsAttempt(ctx, cand.Path, cand.AlbumMBID, cand.TrackMBID,
-		mbid, status, next); err != nil {
+	removed, err := c.Lyrics.MarkAtlasLyricsAttempt(ctx, cand.Path, cand.AlbumMBID, cand.TrackMBID,
+		mbid, status, next)
+	if err != nil {
 		// A stamp the shutdown stopped is not reported. The attempt is
 		// simply not recorded, as for a stamp that failed.
 		if failure := ctxerr.WithoutCancellation(ctx, err); failure != nil {
 			c.log().WarnContext(ctx, "atlaslyrics.stamp_failed", "status", status, "error", failure)
 		}
+		return false
 	}
+	return removed
 }
 
 // fetchReleaseTracks walks a release's entries.
