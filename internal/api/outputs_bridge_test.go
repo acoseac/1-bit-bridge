@@ -135,14 +135,15 @@ func keysOf(m map[string]json.RawMessage) []string {
 
 // TestAnMPDElementsBytesAreMains: the bridge object is an omitempty pointer
 // beside mpd, so an MPD element marshals to the bytes it did before kind
-// bridge existed (captured from main at 9e7b2675).
+// bridge existed (captured from main at 9e7b2675), and what it tells the
+// checklist alone, a music folder not known, is not among them.
 func TestAnMPDElementsBytesAreMains(t *testing.T) {
 	yes := true
 	body := OutputsResponse{Outputs: []OutputInfo{{
 		ID:     "0f3c",
 		Kind:   "mpd",
 		Player: OutputPlayer{Software: "volumio", Version: "4.119"},
-		MPD:    &OutputMPD{Port: 6600, Addresses: []string{"192.168.1.42"}, Version: "0.24.0", State: "play", ReachableFromLAN: true, LoopbackBaseURL: "http://127.0.0.1:7791"},
+		MPD:    &OutputMPD{Port: 6600, Addresses: []string{"192.168.1.42"}, Version: "0.24.0", State: "play", ReachableFromLAN: true, LoopbackBaseURL: "http://127.0.0.1:7791", MusicFolderUnknown: true},
 		DAC: &OutputDAC{Card: 5, ID: "Audio", Name: "iFi (by AMR) HD USB Audio", USBID: "20b1:3009", IsMPDsOutput: &yes,
 			Capabilities: OutputCapabilities{MaxPCMRate: 384000, PCMBitDepths: []int{16, 24, 32}, NativeDSD: true, NativeDSDRates: []int{2822400, 5644800}, DSDFormats: []string{"DSD_U32_BE"}}},
 		PathRules: []OutputPathRule{{Root: "Music", StripBridgePrefix: "Music/", PrependMpdPrefix: "", State: "proven", Checked: 20, Found: 20}},
