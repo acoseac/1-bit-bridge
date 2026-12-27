@@ -89,8 +89,9 @@ func TestStartedByServiceManager(t *testing.T) {
 }
 
 // TestIsSupervisedAsksAboutThisProcess covers what the cases above cannot:
-// that IsSupervised hands the rule the real environment, this process's own
-// PID and its parent's.
+// that IsSupervised hands the rule the real environment and this process's own
+// PID. Of the parent's PID the last case shows only that it is not taken for 1:
+// any other number would pass there too.
 func TestIsSupervisedAsksAboutThisProcess(t *testing.T) {
 	// Empty counts as not set for these, and t.Setenv puts back what was there.
 	for _, name := range []string{"XPC_SERVICE_NAME", "LISTEN_FDS", "LISTEN_PID"} {
