@@ -1498,7 +1498,8 @@ function ownedGen(ctx, gen) {
 
 // Whether a render asked under generation at has been overtaken, by a newer
 // render of its entry or by a page its route no longer owns: its failure then
-// paints nothing (B1021). A refined search keeps the entry and the view while
+// paints nothing (B1021), and a folder's or a key's page draws no answer that
+// comes then (B1840). A refined search keeps the entry and the view while
 // route() moves the generation; a boost to an operator page moves none.
 function overtaken(ctx, at) {
   return ctx.gen() !== at || !owned(ctx);

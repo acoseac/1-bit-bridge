@@ -2895,7 +2895,16 @@ const heldFurtherPage = async (url) => {
   await pressMore("tracks");
   return late;
 };
-// The rest a redraw asks for, of a list the reader had opened to 1,000.
+// The first page of a redraw of a list the reader had opened to 1,000, which
+// asks for the rest once it has come.
+const heldRedraw = async (url) => {
+  await goTo(url);
+  await pressMore("tracks");
+  const late = hold(BROWSE, null, true);
+  await drawAgain();
+  return late;
+};
+// And that rest.
 const heldRest = async (url) => {
   await goTo(url);
   await pressMore("tracks");
@@ -2906,6 +2915,8 @@ const heldRest = async (url) => {
 for (const [name, begin, o] of [
   ["AFirstPageAfterARedraw", heldFirstPage, {}],
   ["AFirstPageAfterAnOperatorPage", heldFirstPage, { boosted: true }],
+  ["AnOpenedListsFirstPageAfterARedraw", heldRedraw, { deep: 1000 }],
+  ["AnOpenedListsFirstPageAfterAnOperatorPage", heldRedraw, { boosted: true, deep: 1000 }],
   ["AFurtherPageAfterARedraw", heldFurtherPage, {}],
   ["AFurtherPageAfterAnOperatorPage", heldFurtherPage, { boosted: true }],
   ["AFailedFurtherPageAfterAnOperatorPage", heldFurtherPage, { boosted: true, broken: true }],

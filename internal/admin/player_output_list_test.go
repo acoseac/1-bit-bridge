@@ -289,11 +289,13 @@ func TestAPageThatFailsLeavesItsListAndItsButton(t *testing.T) {
 // and a key's page, each with a request whose abort reaches nothing answered
 // late, once the page has been drawn again and once an operator page has
 // replaced it through app.js's own boost router: the first page, a further
-// one, and the rest a redraw asks for of a list the reader had opened, or a
-// failure in place of the last two. Nothing is drawn, asked for, scrolled,
-// retitled or hooked to a variant job, and the page's next draw is as deep as
-// the reader had it. Until then a folder's page asked nothing before it drew
-// its answer, and a key's only whether its view was still the page's.
+// one, the first of a redraw of a list the reader had opened, which is to ask
+// for the rest, and that rest; or a failure in place of a further page and of
+// the rest. Nothing is drawn, asked for, scrolled, retitled or hooked to a
+// variant job, and the page's next draw is as deep as the reader had it. Until
+// then a folder's page asked nothing before it drew its answer, and a key's
+// only whether its view was still the page's. A first page's failure is
+// TestALateFailurePaintsOnlyThePageThatAsked's.
 func TestALateAnswerDrawsNothingOnAFoldersOrAKeysPage(t *testing.T) {
 	boost := boostScriptFile(t)
 	for _, c := range []struct {
@@ -303,6 +305,8 @@ func TestALateAnswerDrawsNothingOnAFoldersOrAKeysPage(t *testing.T) {
 	}{
 		{"AFirstPageAfterARedraw", 4, nil},
 		{"AFirstPageAfterAnOperatorPage", 6, []string{boost}},
+		{"AnOpenedListsFirstPageAfterARedraw", 4, nil},
+		{"AnOpenedListsFirstPageAfterAnOperatorPage", 6, []string{boost}},
 		{"AFurtherPageAfterARedraw", 4, nil},
 		{"AFurtherPageAfterAnOperatorPage", 4, []string{boost}},
 		{"AFailedFurtherPageAfterAnOperatorPage", 4, []string{boost}},
