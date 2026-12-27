@@ -326,8 +326,50 @@ func TestTheBundleHidesAnUnreadableLogsPath(t *testing.T) {
 		t.Fatalf("status = %d", rec.Code)
 	}
 	body := rec.Body.String()
-	if want := "\nreading log failed: open <path> " + syscall.EACCES.Error() + "\n"; !strings.Contains(body, want) || strings.Contains(body, path) {
+	if want := "\nreading log failed: open <path>: " + syscall.EACCES.Error() + "\n"; !strings.Contains(body, want) || strings.Contains(body, path) {
 		t.Errorf("the bundle is\n%s\nwant in it%sand the path nowhere", body, want)
+	}
+}
+
+// TestTheRedactedTextHidesALogsPathWithASpace: an error, a reason and a
+// preflight line print the log's path bare, and a rule that ends a path at its
+// first space would leave the rest of a folder's name standing. A download not
+// asked to redact names the file it could not read.
+func TestTheRedactedTextHidesALogsPathWithASpace(t *testing.T) {
+	s := logTestServer(t, "")
+	dir := filepath.Join(t.TempDir(), "Jane Roe")
+	path := filepath.Join(dir, "1-bit-bridge.log")
+	s.deps.LogPath = path
+	s.deps.DoctorRun = func(context.Context) *DoctorReport {
+		return &DoctorReport{OK: 1, Checks: []DoctorCheck{{
+			Name: "log-size", Status: "ok", Summary: "2 KB (" + path + ")", Hint: "see " + path,
+		}}}
+	}
+	check := func(url, want string) {
+		t.Helper()
+		body := doGet(t, s, url).Body.String()
+		if !strings.Contains(body, want) || strings.Contains(body, "Roe") {
+			t.Errorf("%s gives\n%s\nwant in it %q, and the folder's name nowhere", url, body, want)
+		}
+	}
+	check("/api/logs/bundle", "\nno log file at <path> ")
+	check("/api/logs/bundle", " 2 KB (<path>)\n")
+	check("/api/logs/bundle", " see <path>\n")
+
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		return // a file's mode keeps nobody out here
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("a line\n"), 0); err != nil {
+		t.Fatal(err)
+	}
+	refused := "open <path>: " + syscall.EACCES.Error() + "\n"
+	check("/api/logs/bundle", "\nreading log failed: "+refused)
+	check("/api/logs/export?redact=true", "\n# EXPORT FAILED PART-WAY: "+refused)
+	if body := doGet(t, s, "/api/logs/export").Body.String(); !strings.Contains(body, "PART-WAY: open "+path+": ") {
+		t.Errorf("a download not asked to redact is\n%s\nwant the file's path in it", body)
 	}
 }
 

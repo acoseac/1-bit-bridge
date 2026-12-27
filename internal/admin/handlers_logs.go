@@ -206,7 +206,8 @@ func (s *Server) apiLogExport(w http.ResponseWriter, r *http.Request) {
 		// let the footer carry what did happen — a truncated file with an
 		// explanatory footer beats one that just stops.
 		logger.Warn("log export stream", "err", err)
-		fmt.Fprintf(w, "\n# EXPORT FAILED PART-WAY: %v\n", err)
+		// The error names the log's own path, which a redacted file must not.
+		fmt.Fprintf(w, "\n# EXPORT FAILED PART-WAY: %s\n", s.bundleText(err.Error(), f.redact))
 	}
 	writeExportFooter(w, st, f, sinceLabel)
 }
@@ -244,8 +245,8 @@ func (s *Server) apiLogBundle(w http.ResponseWriter, r *http.Request) {
 	s.writeBundleLogTail(w, f)
 }
 
-// bundleText passes free text through the redactor when the bundle is
-// redacted.
+// bundleText passes free text through the redactor when the file it goes into,
+// the bundle or a log download, is redacted.
 //
 // Load-bearing for every non-log section. Redaction used to be applied only
 // inside streamFilteredLog, so the header promised "absolute paths replaced"
@@ -255,11 +256,18 @@ func (s *Server) apiLogBundle(w http.ResponseWriter, r *http.Request) {
 // it. Any future section that emits a string rather than a number goes through
 // here. (Found by running the real endpoint, not by the handler tests, whose
 // server has no doctor wired.)
-func bundleText(s string, redact bool) string {
+//
+// The log's own path goes first, whole: these lines print it bare, and the
+// redactor ends a bare path at its first space, which would leave the rest of
+// a folder named "Jane Roe" standing.
+func (s *Server) bundleText(text string, redact bool) string {
 	if !redact {
-		return s
+		return text
 	}
-	return redactLogLine(s)
+	if path := strings.TrimSpace(s.deps.LogPath); path != "" {
+		text = strings.ReplaceAll(text, path, "<path>")
+	}
+	return redactLogLine(text)
 }
 
 func (s *Server) writeBundleHeader(w http.ResponseWriter, redacted bool) {
@@ -364,9 +372,9 @@ func (s *Server) writeBundleDoctor(w http.ResponseWriter, r *http.Request, redac
 	// library roots, the cert location — so both go through bundleText. Name
 	// and Status are fixed vocabulary.
 	for _, c := range rep.Checks {
-		fmt.Fprintf(w, "[%-4s] %-22s %s\n", c.Status, c.Name, bundleText(c.Summary, redact))
+		fmt.Fprintf(w, "[%-4s] %-22s %s\n", c.Status, c.Name, s.bundleText(c.Summary, redact))
 		if c.Hint != "" {
-			fmt.Fprintf(w, "         ↳ %s\n", bundleText(c.Hint, redact))
+			fmt.Fprintf(w, "         ↳ %s\n", s.bundleText(c.Hint, redact))
 		}
 	}
 	fmt.Fprintf(w, "\n%d ok, %d warn, %d fail\n\n", rep.OK, rep.Warn, rep.Fail)
@@ -379,7 +387,7 @@ func (s *Server) writeBundleLogTail(w http.ResponseWriter, f *logFilter) {
 	if reason != "" {
 		// The reason embeds the resolved log path, so it is redactable text
 		// like any other — not a status string.
-		fmt.Fprintf(w, "%s\n", bundleText(reason, f.redact))
+		fmt.Fprintf(w, "%s\n", s.bundleText(reason, f.redact))
 		return
 	}
 	// Collected through a ring rather than streamed, because the bundle wants
@@ -388,7 +396,7 @@ func (s *Server) writeBundleLogTail(w http.ResponseWriter, f *logFilter) {
 	st, err := streamFilteredLog(ring, path, f)
 	if err != nil {
 		// The error names the log's own path.
-		fmt.Fprintf(w, "reading log failed: %s\n", bundleText(err.Error(), f.redact))
+		fmt.Fprintf(w, "reading log failed: %s\n", s.bundleText(err.Error(), f.redact))
 	}
 	for _, line := range ring.lines() {
 		fmt.Fprintln(w, line)

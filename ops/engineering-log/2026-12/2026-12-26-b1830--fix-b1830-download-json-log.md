@@ -96,8 +96,9 @@ Red on 4040f5fa, as predicted: `TestTheRedactionHidesTheAddressesTheBridgeLogs`,
 `TestTheRedactionHidesAnIPv6AddressAfterAnEscape`, `TestTheBundleHidesTheCertificateChecksAddresses`,
 `TestLogBundleIsRedactedWhateverIsAsked`, `TestTheBundleHidesAnUnreadableLogsPath`, the two DAC tests that now ask
 the bundle with `redact=false`, seven rows of `TestTheRedactionHidesAnIPv6AddressWhereverItStands`, and
-`[23:14:04]` in `TestTheRedactionLeavesWhatIsNoAddress`. The addresses in brackets with a port, the loopback and
-the unspecified ones and the other rows of what is no address were green there.
+`[23:14:04]` in `TestTheRedactionLeavesWhatIsNoAddress`; the eighth row, the plain backslash of the third commit,
+fails there too. The addresses in brackets with a port, all but the IPv4-mapped one, the loopback and the
+unspecified ones and the other rows of what is no address were green there.
 
 The control took every candidate, whatever `netip.ParseAddr` said. The five rows of what the pattern finds and the
 parser refuses went red, and one test nobody had predicted: round 1's IPv4 address with a port before a colon
@@ -119,3 +120,13 @@ On this round's code: `internal/admin` in full, 1,447 tests by name declared, st
 the one skip of round 1, and the same again under `-race`, which round 1 had not run; the 30 tests of the hiding,
 the export and the bundle three times each under `-race`; the same sweeps of `cmd/bridge`; `go vet ./...`, and for
 Windows and macOS over `internal/admin` and `internal/logging`; `gofmt -l .` and `make docs-check` clean.
+
+### After round 2's review
+
+Two of its findings were of the same kind. A redacted download whose log could not be opened or read ended with the
+error as it stood, the log's path in it. And the bundle's own lines (why there is no log, the preflight's log size,
+the error of a log that does not open) print that path bare, so a folder with a space in its name kept its end:
+`<path> Roe/1-bit-bridge.log`. `bundleText` now takes the log's own path out first, whole, and the download's error
+goes through it too. `TestTheRedactedTextHidesALogsPathWithASpace` was red on 382672ab in every redacted line it
+reads and green on a download that is not asked to redact. Any other bare path with a space keeps its end, as
+`redactLogLine` says.
