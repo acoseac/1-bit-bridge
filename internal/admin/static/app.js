@@ -2730,8 +2730,10 @@ async function startUpload() {
     const isResumed = session !== null;
     let startingOver = "";
     if (!isResumed) {
+      // Its setting is compared: another session of this choice may stand
+      // beside one found gone just now, and have the setting as it is.
       const otherSetting = findFilesOnlyMatch(run.picked, run.pick);
-      if (otherSetting) {
+      if (otherSetting && !!otherSetting.overwrite !== overwrite) {
         startingOver =
           `Starting over rather than resuming: the interrupted upload was created with ` +
           `"Replace files that already exist" ${overwrite ? "off" : "on"}, and it is now ` +

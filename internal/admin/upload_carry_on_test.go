@@ -218,10 +218,31 @@ Object.assign(steps, {
     await goneElsewhere();
     await tryAgain();
   }),
+  "gone-try-again-stopped": failedThen(true, async () => {
+    await goneElsewhere();
+    const run = click("upload-retry-button");
+    await reached("read");
+    await settle(click("upload-abort"), "Stop");
+    await release("read");
+    await settle(run, "the stopped Try again");
+    out.shown.final = shown();
+  }),
   "gone-same-files": failedThen(true, async () => {
     await goneElsewhere();
     await sameFilesAgain();
   }),
+  "first-of-two-gone": async () => {
+    newPage();
+    await ready();
+    await rigCall("/__test/abandon?sid=" + encodeURIComponent(resumableSessions[0].id), "POST");
+    await settle(pick([oldFile()]), "the pick");
+    const run = click("upload-start");
+    await reached("put");
+    out.shown.under = shown();
+    await release("put");
+    await settle(run, "the upload");
+    out.shown.final = shown();
+  },
   "gone-while-sending": async () => {
     newPage();
     await ready();
@@ -669,17 +690,20 @@ func TestAnUploadTheBridgeNoLongerHoldsIsSaidGone(t *testing.T) {
 	script, node := ownershipScript(t)
 	for _, tc := range []struct {
 		name, script string
-		rule         ownershipRule
+		rules        []ownershipRule
 		resumed      bool
 		puts         []ownershipPut // what the session was sent
 		again        string         // what the same files chosen again report
 	}{
-		{"before Try again", "gone-try-again", carryOnFailure("put", 2), false, []ownershipPut{{0, 200}, {8, 500}}, ""},
-		{"while it sends", "gone-while-sending", ownershipRule{Kind: "put", Nth: 1, Hold: "put"}, true, []ownershipPut{{8, 404}}, ""},
-		{"before the same files", "gone-same-files", carryOnFailure("put", 2), false, []ownershipPut{{0, 200}, {8, 500}}, "1 added"},
+		{"before Try again", "gone-try-again", []ownershipRule{carryOnFailure("put", 2)}, false, []ownershipPut{{0, 200}, {8, 500}}, ""},
+		// A stop would say that what was sent is kept.
+		{"before Try again, stopped as it reads the session", "gone-try-again-stopped",
+			[]ownershipRule{carryOnFailure("put", 2), {Kind: "read", Nth: 1, Hold: "read"}}, false, []ownershipPut{{0, 200}, {8, 500}}, ""},
+		{"while it sends", "gone-while-sending", []ownershipRule{{Kind: "put", Nth: 1, Hold: "put"}}, true, []ownershipPut{{8, 404}}, ""},
+		{"before the same files", "gone-same-files", []ownershipRule{carryOnFailure("put", 2)}, false, []ownershipPut{{0, 200}, {8, 500}}, "1 added"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newOwnershipRig(t, tc.rule)
+			rig := newOwnershipRig(t, tc.rules...)
 			var held []string // the sessions the page had, in order
 			if tc.resumed {
 				held = append(held, rig.interruptedSession(t))
@@ -714,6 +738,35 @@ func TestAnUploadTheBridgeNoLongerHoldsIsSaidGone(t *testing.T) {
 			rig.requireFile(t, ownershipPath, "")
 		})
 	}
+}
+
+// TestAGoneSessionBesideAnotherOfItsChoiceIsNoChangedSetting: two sessions of
+// one choice are on the page's list, and the one it would carry on is gone by
+// the time the page reads it. The files go up as a new upload, and the page
+// does not say that "Replace files that already exist" was changed, which is so
+// of neither.
+func TestAGoneSessionBesideAnotherOfItsChoiceIsNoChangedSetting(t *testing.T) {
+	script, node := ownershipScript(t)
+	rig := newOwnershipRig(t, ownershipRule{Kind: "put", Nth: 1, Hold: "put"})
+	left, other := rig.interruptedSession(t), rig.interruptedSession(t)
+	got := runOwnershipCase(t, rig, script, node, "first-of-two-gone")
+	reads := rig.of("read", "")
+	if len(reads) != 1 || reads[0].Status != http.StatusNotFound {
+		t.Fatalf("the page read its sessions as %+v, want one read, of the one that is gone", reads)
+	}
+	if reads[0].Session == left {
+		left = other
+	}
+	if under := got.Shown["under"]; under.Error != "" || under.Result != "" {
+		t.Errorf("as the files go up again the page says %q (result %q), want nothing", under.Error, under.Result)
+	}
+	made := rig.sessionsMade()
+	if len(made) != 1 {
+		t.Fatalf("the page made the sessions %q, want one new one", made)
+	}
+	rig.requirePuts(t, made[0], ownershipOld, carryOnEveryChunk)
+	rig.requireListed(t, left)
+	requireAdded(t, "in the end", got.Shown["final"], "1 added")
 }
 
 // TestACommitWhoseAnswerWasLostAddsNothingTwice: a commit lands and its answer
