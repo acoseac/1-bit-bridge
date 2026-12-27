@@ -6036,12 +6036,14 @@ an exit code of its own: this process alone needs the answer, and has it.
 Running the new version in the menu's place: a change of its own.
 
 Pinned by the tests the line names. Twelve controls, each predicted by name
-before it ran, turned their cases red and nothing else: an answer that is
-always no; the menu ended on 75 alone, and on every 75; no question at the
-next start; the answer copied as the updater is handed over; the log's folder
-made first; the guessed folder in the unit; the refusal ignored; the data dir
-asked for on Windows too, and before the root question; and a rollback that
-leaves the swap pending, or clears it before its put-back. The record is
+and run over every test of the part it changes (the menu's start, its
+install, or all of internal/updater), turned their cases red and nothing else
+there: an answer that is always no; the menu ended on 75 alone, and on every
+75; no question at the next start; the answer copied as the updater is handed
+over; the log's folder made first; the guessed folder in the unit; the
+refusal ignored; the data dir asked for on Windows too, and before the root
+question; and a rollback that leaves the swap pending, or clears it before
+its put-back. The record is
 `ops/engineering-log/2026-12/2026-12-27-b1869--fix-b1869-menu-update.md`.
 
 ## B650 — the doctor's bound on a library root (2026-11-13)
