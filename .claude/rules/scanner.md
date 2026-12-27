@@ -145,7 +145,7 @@ lost my library."
   readers' truth; the columns are query accelerators. `marshalForStorage` zeroes
   the spliced fields (`Enriched`, `BPMEstimated`, `Variants`) on the way in.
 - **Bump `manifest.ExtractorVersion` on EVERY extraction-logic change** (const, must stay ≥ 1 — at 0 the `stored >= current` gate never re-extracts) → History-rules-scanner.md
-- **A string stored in `tags_json` is valid UTF-8, decoded where the format says what the bytes are** (2026-10-14, backlog B181) → History-rules-scanner.md
+- **A string stored in `tags_json` is valid UTF-8, decoded where the format says what the bytes are** (2026-10-14, backlog B181). **A path among them is a copy: never write a row back, or open its file, by the path the list, the streams or the pages give** (B1804) → History-rules-scanner.md
 - **`plausibleDuration` has BOTH ends, and "empty" has three spellings** (ExtractorVersion 13, #966) → History-rules-scanner.md
 - **A fix placed IN FRONT of a check can destroy that check's input, and the AIFF sentinel is the case** (ExtractorVersion 14, #967) → History-rules-scanner.md
 - **A range gate does not protect a value computed in a type that can wrap INTO the range.** → History-rules-scanner.md

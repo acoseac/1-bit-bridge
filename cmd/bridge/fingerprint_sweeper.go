@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/acoseac/1-bit-bridge/internal/acoustid"
 	"github.com/acoseac/1-bit-bridge/internal/admin"
@@ -348,6 +350,12 @@ func (s *fingerprintSweeper) collectCandidates(ctx context.Context) ([]candidate
 		}
 		// Only tracks still missing what fingerprinting can supply.
 		if t.ArtistMBID != "" && t.MusicBrainzAlbumID != "" {
+			return nil
+		}
+		// ...and whose file can be opened. The stream gives the stored copy of
+		// a name that is not UTF-8, one U+FFFD for each run of bytes that are
+		// not: no file has that name, or another one does (B1804).
+		if strings.ContainsRune(t.Path, utf8.RuneError) {
 			return nil
 		}
 		// ...and not tracks a fingerprint has already had its say on. Matched

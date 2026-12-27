@@ -136,6 +136,9 @@ func TestATrackWhoseNameIsNotUTF8IsFinishedOnce(t *testing.T) {
 			t.Errorf("the row at %q holds release %q and artist %q, want %q and %q",
 				album.path, got.MusicBrainzAlbumID, got.ArtistMBID, album.release, album.artistID)
 		}
+		if got.ArtworkMBID != album.release {
+			t.Errorf("the row at %q holds cover %q, want %q", album.path, got.ArtworkMBID, album.release)
+		}
 		for _, kind := range []string{"release search", "artist search", "cover"} {
 			if n := services.times(kind, album); n != 1 {
 				t.Errorf("the %s of %s was made %d times, want once", kind, album.title, n)
