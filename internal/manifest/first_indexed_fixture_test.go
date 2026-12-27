@@ -221,6 +221,12 @@ func stageFolderChange(t *testing.T, toTwo bool, folders ...string) *folderChang
 func (c *folderChange) change(t *testing.T) {
 	t.Helper()
 	recordAndWipe(t, c.store, !c.toTwo, filepath.Base(c.root))
+	c.setRoots()
+}
+
+// setRoots gives the scanner the set of folders the library has after the
+// change.
+func (c *folderChange) setRoots() {
 	if c.toTwo {
 		c.sc.SetRoots([]string{c.root, c.other})
 	} else {

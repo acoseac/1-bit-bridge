@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -342,6 +343,47 @@ func TestAnUnchangedSACDImageSaysNothingAboutItsDates(t *testing.T) {
 	})
 }
 
+// A read that completed says which tracks the image has. The others were
+// retired on purpose, so their dates go.
+func TestTheDatesOfRetiredSACDTracksGo(t *testing.T) {
+	noSACD := []byte(strings.Repeat("Z", 2_000_000))
+	for _, tc := range []struct {
+		name    string
+		replace func(t *testing.T, c *folderChange)
+		opens   int64
+		left    []string
+	}{
+		{"a shorter re-rip", func(t *testing.T, c *folderChange) {
+			c.replaceDisc(t, oneTrackDisc(t), reproT2)
+		}, 1, []string{discFirst}},
+		{"a file that is no SACD", func(t *testing.T, c *folderChange) {
+			c.replaceDisc(t, noSACD, reproT2)
+		}, 1, nil},
+		{"a file an earlier scan found to be no SACD", func(t *testing.T, c *folderChange) {
+			c.replaceDisc(t, noSACD, reproT2)
+			if _, err := c.sc.ScanSubtree(context.Background(), c.abs("Artist")); err != nil {
+				t.Fatal(err)
+			}
+		}, 0, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inBothDirections(t, func(t *testing.T, toTwo bool) {
+				c := stageDiscChange(t, toTwo)
+				c.change(t)
+				tc.replace(t, c)
+				requireSaved(t, c.store, "before the full scan", c.key(seededSong), c.key(discFirst), c.key(discSecond))
+				opens := countSACDOpens(c.sc)
+				c.scanAt(t, reproT2, tc.name)
+				if n := opens.Load(); n != tc.opens {
+					t.Errorf("the scan opened the image %d times, want %d", n, tc.opens)
+				}
+				requireSaved(t, c.store, tc.name)
+				c.requireOriginalDates(t, tc.name, append(tc.left, seededSong)...)
+			})
+		})
+	}
+}
+
 // An add that ended before its full scan, then a change to the added folder
 // alone, leave dates of both folders waiting. No scan sees the folder that
 // was removed again, so its dates go. Those of the folder that stayed are
@@ -436,4 +478,107 @@ func TestASubtreeScanUsesADateAFullScanKept(t *testing.T) {
 	c.requireOriginalDates(t, "after the subtree scan", seededSong)
 	requireSaved(t, c.store, "after the subtree scan", c.key(seededSong))
 	c.requireBack(t, seededSong)
+}
+
+// The scan is done with its dates in one transaction. One it cannot delete
+// leaves them all, and the next full scan asks again.
+func TestARefusedDeletionOfASavedDateLeavesThemAll(t *testing.T) {
+	const gone = "Artist/Gone/song.flac"
+	inBothDirections(t, func(t *testing.T, toTwo bool) {
+		c := stageFolderChange(t, toTwo, "Artist/Gone")
+		c.change(t)
+		if err := os.Remove(c.abs(gone)); err != nil {
+			t.Fatal(err)
+		}
+		lift := refuseWrites(t, c.store, `BEFORE DELETE ON first_indexed_carry WHEN OLD.path_key = '`+c.key(gone)+`'`)
+		rec := loggingtest.Record(t)
+		c.scanAt(t, reproT2, "with one deletion refused")
+		mustReportOnce(t, rec, "first-indexed carry")
+		c.requireOriginalDates(t, "with one deletion refused", seededSong)
+		requireSaved(t, c.store, "with one deletion refused", c.key(seededSong), c.key(gone))
+		lift()
+		c.scanAt(t, reproT3, "with nothing refused")
+		requireSaved(t, c.store, "with nothing refused")
+	})
+}
+
+func TestAFolderEmptyOnPurposeLeavesNoSavedDate(t *testing.T) {
+	inBothDirections(t, func(t *testing.T, toTwo bool) {
+		c := stageFolderChange(t, toTwo)
+		c.change(t)
+		emptyFolder(t, c.root)
+		writeLibraryFile(t, c.root, allowEmptySentinelFilename, nil)
+		c.scanAt(t, reproT2, "with the folder empty on purpose")
+		requireSaved(t, c.store, "with the folder empty on purpose")
+	})
+}
+
+// The folder keeps another track, or it would count as empty.
+func TestADeletedFileLeavesNoSavedDate(t *testing.T) {
+	const kept = "Artist/Kept/song.flac"
+	inBothDirections(t, func(t *testing.T, toTwo bool) {
+		c := stageFolderChange(t, toTwo, "Artist/Kept")
+		c.change(t)
+		if err := os.Remove(c.abs(seededSong)); err != nil {
+			t.Fatal(err)
+		}
+		c.scanAt(t, reproT2, "with one file deleted")
+		c.requireOriginalDates(t, "with one file deleted", kept)
+		requireSaved(t, c.store, "with one file deleted")
+	})
+}
+
+// A scan that was cancelled, or that ran before the library took the form
+// the dates were saved for, is done with none of them, whatever rows it
+// wrote.
+func TestAScanThatSettlesNothingKeepsEverySavedDate(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		scan func(t *testing.T, c *folderChange)
+	}{
+		{"cancelled while it reads the files", func(t *testing.T, c *folderChange) {
+			c.change(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			c.sc.openAudio = func(abs string) (extractSource, error) {
+				cancel()
+				return os.Open(abs)
+			}
+			if _, err := c.sc.Scan(ctx); !errors.Is(err, context.Canceled) {
+				t.Fatalf("the scan returned %v, want it cancelled", err)
+			}
+			c.sc.openAudio = nil
+		}},
+		{"cancelled once its rows are written", func(t *testing.T, c *folderChange) {
+			c.change(t)
+			writeLibraryFile(t, c.root, "Artist/Album/list.m3u", []byte("song.flac\n"))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			countPlaylistReads(c.sc, func(string) error { cancel(); return nil })
+			if _, err := c.sc.Scan(ctx); err != nil || ctx.Err() == nil {
+				t.Fatalf("the scan returned %v with its context %v, want it cancelled past its writes", err, ctx.Err())
+			}
+			c.sc.readPlaylist = nil
+			c.requireOriginalDates(t, "cancelled", seededSong)
+		}},
+		{"not in the saved form", func(t *testing.T, c *folderChange) {
+			roots := c.sc.Roots()
+			c.change(t)
+			c.sc.SetRoots(roots)
+			c.scanAt(t, reproT2, "in the form before the change")
+			if n := countTracksHelper(t, c.store); n != len(roots) {
+				t.Fatalf("the scan wrote %d rows, want %d", n, len(roots))
+			}
+			c.setRoots()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inBothDirections(t, func(t *testing.T, toTwo bool) {
+				c := stageFolderChange(t, toTwo)
+				tc.scan(t, c)
+				requireSaved(t, c.store, tc.name, c.key(seededSong))
+				c.requireBack(t, seededSong)
+			})
+		})
+	}
 }
