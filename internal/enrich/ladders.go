@@ -19,6 +19,7 @@
 package enrich
 
 import (
+	"cmp"
 	"context"
 	"regexp"
 	"strings"
@@ -296,6 +297,39 @@ func truncateAtFirstRole(artist string) string {
 	return ""
 }
 
+// narrowerCredits returns the two shorter forms of an artist tag, each "" where
+// the tag has none: head, its first credit, and cut, that credit (or the whole
+// tag, where it is the only one) before its first role word. Both steps are in
+// one place, so what buildArtistLadder asks for and what LeadCredit names cannot
+// drift apart.
+//
+// Role-truncate the NARROWEST name available. Applying it to the full
+// string when a head credit exists produces a useless hybrid rung —
+// "ABDULLAH IBRAHIM, Composer feat. Noah Jackson, Soloist" cut at its
+// LAST role segment gives "ABDULLAH IBRAHIM, Composer feat. Noah
+// Jackson", one wasted request on the way to the answer.
+func narrowerCredits(artist string) (head, cut string) {
+	head = splitHeadCredit(artist)
+	return head, truncateAtFirstRole(cmp.Or(head, artist))
+}
+
+// LeadCredit returns the narrowest name an artist tag gives by itself: its head
+// credit, cut at the first role word, or the whole tag where neither applies.
+// "Band feat. Guest" and "Band, Conductor" both give "Band".
+//
+// It says what the tag names, not what the ladder asks for: the ladder drops
+// this name where it is a duplicate ("Metallica / ∆") or unsearchable ("CD 01
+// feat. Guest"). Nor does it say which rung matched. The ladder stops at its
+// first match, so where MusicBrainz knows an artist by the whole tag, the id is
+// that artist's and not the lead credit's.
+//
+// Exported for internal/librarycat, where artistIDOwners lets the lead credit
+// share the id its row was looked up for, and accepts that case.
+func LeadCredit(artist string) string {
+	head, cut := narrowerCredits(artist)
+	return cmp.Or(cut, head, strings.TrimSpace(artist))
+}
+
 // --- cache keys ---
 //
 // A memo key must name every input its ladder reads. These two live here, next
@@ -314,12 +348,12 @@ func truncateAtFirstRole(artist string) string {
 // performer and albumArtist with the composer, so "Berliner Philharmoniker" /
 // "Symphony No. 5" is one key for Beethoven's and Mahler's alike.
 //
-// Both helpers collapse to the historic key when albumArtist is absent or
-// folds to the artist — the same useAlbumArtist test buildReleaseLadder uses
-// to decide whether the rung exists at all. So a library where the two agree
-// keeps byte-identical keys and the sibling-track sharing these caches exist
-// for is untouched; only the tracks that could get a wrong answer get a
-// narrower key.
+// Both helpers collapse to the historic key where albumArtist adds no rung, by
+// the very test their builder asks: laddersUseAlbumArtist for the release
+// ladder, artistLadderUsesAlbumArtist for the artist one. So a library where
+// the two tags agree keeps byte-identical keys and the sibling-track sharing
+// these caches exist for is untouched; only the tracks that could get a wrong
+// answer get a narrower key.
 
 // releaseCacheKey keys the album cache on every input buildReleaseLadder
 // reads.
@@ -370,17 +404,41 @@ func acousticCacheKey(artistName, album string) string {
 }
 
 // artistCacheKey keys the artist cache on every input buildArtistLadder
-// reads.
+// reads: the artist, and the album artist exactly where its rung can run. A
+// performer on albums by several album artists is one entry, and one search.
 func artistCacheKey(artist, albumArtist string) string {
-	if !laddersUseAlbumArtist(artist, albumArtist) {
+	if !artistLadderUsesAlbumArtist(artist, albumArtist) {
 		return "artist\x00" + artist
 	}
 	return "artist\x00" + artist + "\x00" + albumArtist
 }
 
-// laddersUseAlbumArtist reports whether albumArtist can contribute a rung the
-// artist alone would not produce. Shared by both builders and both keys, so a
-// key can never disagree with the ladder it is memoizing.
+// artistLadderUsesAlbumArtist reports whether the artist ladder's last rung,
+// the album artist, can run: only for an artist tag that names nobody, and
+// never with an album artist that names nobody either. Shared by
+// buildArtistLadder and artistCacheKey, so the key can never disagree with the
+// ladder it is memoizing.
+//
+// Everywhere else a miss stays a miss. The id is stored as the track ARTIST's,
+// and that artist's page shows the picture and the biography it leads to. So
+// asking for the album artist after a performer MusicBrainz does not know put
+// the conductor on the soprano's page (backlog B1825): no id is better than
+// somebody else's. That holds too when the album artist is a later credit of
+// the same tag ("Solisti; Ennio Morricone"), where the id would stand for the
+// first.
+//
+// NOT laddersUseAlbumArtist, which asks only whether the two names differ. An
+// album may be credited to either of them, so the RELEASE ladder asks both.
+func artistLadderUsesAlbumArtist(artist, albumArtist string) bool {
+	return strings.TrimSpace(albumArtist) != "" &&
+		IsPlaceholderArtist(artist) && !IsPlaceholderArtist(albumArtist)
+}
+
+// laddersUseAlbumArtist reports whether albumArtist can contribute a rung to
+// the release ladder that the artist alone would not produce. Shared by
+// buildReleaseLadder and releaseCacheKey, so the key can never disagree with
+// the ladder it is memoizing. The artist ladder's test is
+// artistLadderUsesAlbumArtist.
 func laddersUseAlbumArtist(artist, albumArtist string) bool {
 	artist = strings.TrimSpace(artist)
 	albumArtist = strings.TrimSpace(albumArtist)
@@ -392,8 +450,8 @@ func laddersUseAlbumArtist(artist, albumArtist string) bool {
 		// Two symbol-only names both fold to "", so the folded compare
 		// calls "!!!" and "∆" the same artist — dropping the albumArtist
 		// rung AND collapsing the two cache keys onto one entry. Fall back
-		// to the raw compare, which is what pickBestArtist's A1 pass uses
-		// to resolve these names in the first place.
+		// to the raw compare, which is what acceptFolded uses to accept a
+		// release by one of these names in the first place.
 		return !strings.EqualFold(artist, albumArtist)
 	}
 	return aaf != af
@@ -514,19 +572,22 @@ func buildReleaseLadder(artist, albumArtist, album string) []releaseAttempt {
 //  2. head credit            — "Ennio Morricone; Solisti e Orchestre"
 //  3. role-truncated         — "Madeleine Peyroux, Guitar, Vocalist"
 //  4. head credit THEN role  — "ABDULLAH IBRAHIM, Composer feat. …"
-//  5. t.AlbumArtist          — when it folds differently from all of the above
+//  5. t.AlbumArtist          — only where the tag names nobody ("CD 01",
+//     "Unknown") and the album artist names somebody; see
+//     artistLadderUsesAlbumArtist
 //
 // Leading-article handling is deliberately NOT a rung: pickBestArtist's A3
 // pass compares article-stripped forms on candidates it already has, so
 // "The Carpenters" -> "Carpenters" costs zero extra requests.
 //
 // COST, measured on the 300 unresolved artists of the production library:
-// this generates 1 rung for 79 of them, 2 for 214, 3 for 6 and 4 for 1 —
-// a 1.47x request multiplier on a cold pass, which shrinks as artists
-// resolve and get positively cached. That number is why resolveArtist
-// still does NOT cache a clean no-match: the ladder is not expensive
-// enough to justify trading away that documented invariant. Re-measure
-// before concluding otherwise.
+// this generated 1 rung for 79 of them, 2 for 214, 3 for 6 and 4 for 1,
+// which is 529 rungs, 1.76 for each. That is what a search may cost, not the
+// requests it sends: those depend on where it stops, which is at its first
+// match. (Rung 5 ran after every tag then, so there are no more than that
+// now.) That number is why resolveArtist still does NOT cache a clean
+// no-match: the ladder is not expensive enough to justify trading away that
+// documented invariant. Re-measure before concluding otherwise.
 func buildArtistLadder(artist, albumArtist string) []string {
 	artist = strings.TrimSpace(artist)
 	albumArtist = strings.TrimSpace(albumArtist)
@@ -545,9 +606,10 @@ func buildArtistLadder(artist, albumArtist string) []string {
 		// It was applied one level up, at the top of resolveArtist, which
 		// returned before the ladder was ever built. That skipped the
 		// albumArtist rung too — the rung whose entire purpose is to
-		// recover an artist when the artist tag is a folder label. The tag
-		// that triggered the guard was the tag the rung existed for, so the
-		// guard removed the answer along with the pointless question.
+		// recover an artist when the artist tag names nobody, and which
+		// runs for no other tag. The tag that triggered the guard was the
+		// tag the rung existed for, so the guard removed the answer along
+		// with the pointless question.
 		//
 		// buildArtistLadder's own test names the case: artist "CD 01",
 		// albumArtist "Abdullah Ibrahim". It kept passing because it drives
@@ -582,19 +644,12 @@ func buildArtistLadder(artist, albumArtist string) []string {
 	}
 
 	add(artist)
-	head := splitHeadCredit(artist)
+	head, cut := narrowerCredits(artist)
 	add(head)
-	// Role-truncate the NARROWEST name available. Applying it to the full
-	// string when a head credit exists produces a useless hybrid rung —
-	// "ABDULLAH IBRAHIM, Composer feat. Noah Jackson, Soloist" cut at its
-	// LAST role segment gives "ABDULLAH IBRAHIM, Composer feat. Noah
-	// Jackson", one wasted request on the way to the answer.
-	base := artist
-	if head != "" {
-		base = head
+	add(cut)
+	if artistLadderUsesAlbumArtist(artist, albumArtist) {
+		add(albumArtist)
 	}
-	add(truncateAtFirstRole(base))
-	add(albumArtist)
 	return out
 }
 
