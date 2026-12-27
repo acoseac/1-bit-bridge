@@ -1133,6 +1133,42 @@ func TestARetryPlaysOnlyWhatThisBrowserMeantToPlay(t *testing.T) { barScenario(t
 // page load plays nothing when its source fails and is retried.
 func TestARestoredQueuesRetryPlaysNothing(t *testing.T) { barScenario(t, 2) }
 
+// TestARetryGoesOnWhereTheTrackFailed pins B1854's kept place: the retry of a
+// network or a decode error seeks once to where the track failed and only then
+// plays, a DSD track's FLAC sidecar too; paused, it stands there; and where
+// the source could not be sought, or stood at its start, it starts from the
+// beginning at once.
+func TestARetryGoesOnWhereTheTrackFailed(t *testing.T) { barScenario(t, 16) }
+
+// TestWhatComesWhileARetryWaitsKeepsTheTracksPlace pins that wait, up to the
+// reload's metadata: the bar shows the track starting at its place and its
+// length, whatever the reload's `emptied` and a `stalled` say; the listener's
+// seek, Play, Pause and Next win, a relative seek counting from the place; a
+// resume of the browser's own plays it, once; a start refused plays nothing.
+func TestWhatComesWhileARetryWaitsKeepsTheTracksPlace(t *testing.T) { barScenario(t, 36) }
+
+// TestPlayOverARetrysMessageStartsWhereTheBarStands pins Play over the message
+// of a second error: it starts, once, at the place the bar still shows.
+func TestPlayOverARetrysMessageStartsWhereTheBarStands(t *testing.T) { barScenario(t, 6) }
+
+// TestATrackIsRetriedOnceForEachStretchThatPlayed pins how often: again only
+// more than 30 seconds past the last error retried, 0 a place like any other,
+// so a file damaged at one place ends with the message after one retry.
+func TestATrackIsRetriedOnceForEachStretchThatPlayed(t *testing.T) { barScenario(t, 6) }
+
+// TestAnErrorBeforeAPositionedStartsMetadataIsRetriedAsItWas pins that such an
+// error keeps nothing: the handover's own listener still seeks to its place.
+func TestAnErrorBeforeAPositionedStartsMetadataIsRetriedAsItWas(t *testing.T) { barScenario(t, 2) }
+
+// TestASwitchToTheBridgeWhileARetryWaitsHandsOverItsPlace pins the switch in
+// that wait: the bridge goes on from the place, playing only if this browser
+// meant to, and this browser keeps it in the saved queue alone.
+func TestASwitchToTheBridgeWhileARetryWaitsHandsOverItsPlace(t *testing.T) { barScenario(t, 5) }
+
+// TestARepeatOneReplayBeginsAtItsStartThoughItsSourceFailed pins a repeat-one
+// replay admitted in that wait: it moves the kept place back to the start.
+func TestARepeatOneReplayBeginsAtItsStartThoughItsSourceFailed(t *testing.T) { barScenario(t, 1) }
+
 // TestABarrierLostPastItsDeadlineFreesTheNextStart pins S3, Q2 and Q9: a
 // barrier whose request never settles, lost at 30 s and read back done,
 // starts nothing, asks for Play again, and the next start sends a barrier of

@@ -999,23 +999,30 @@ function textNode(s) { const t = new El("#text"); t.own = String(s); return t; }
 // pending; load() pauses the element with no event, removes the queued tasks,
 // settling at once the promises they would have settled (a play's resolved,
 // those a pause took refused with AbortError), as the spec's load algorithm
-// does, refuses the pending plays (AbortError) and resets its position and
-// error; a track's end (end()) and a media error (fail()) are queued tasks too, an
-// error of code 4 refusing the pending plays (NotSupportedError). A play's
-// promise resolves after its event by default (playMode "resolve"), stays
-// pending until the case settles it ("pend": settlePlays()), or is refused at
-// once with NotAllowedError ("deny"). Every play() is recorded with the source
-// it played (plays).
+// does, refuses the pending plays (AbortError) and resets its position, its
+// duration and its error; a new src runs that same load at once, before the
+// page's own load(); a track's end (end()) and a media error (fail()) are
+// queued tasks too, an error of code 4 refusing the pending plays
+// (NotSupportedError). A play's promise resolves after its event by default
+// (playMode "resolve"), stays pending until the case settles it ("pend":
+// settlePlays()), or is refused at once with NotAllowedError ("deny"). Every
+// play() is recorded with the source it played (plays) and the place it stood
+// at (playedAt), and every write of currentTime, which is a seek, with its
+// value (seeks): what playback itself reaches is no write, so a case that
+// plays on to a place sets `place`.
 const domError = (name) => Object.assign(new Error(name), { name });
 class AudioEl extends El {
   constructor() {
     super("audio");
-    this.currentTime = 0; this.duration = NaN; this.paused = true; this.readyState = 0; this.error = null; this.ended = false;
-    this.buffered = { length: 0 }; this.playbackRate = 1; this.volume = 1; this.preload = "none"; this._src = ""; this.plays = [];
+    this.place = 0; this.duration = NaN; this.paused = true; this.readyState = 0; this.error = null; this.ended = false;
+    this.buffered = { length: 0 }; this.playbackRate = 1; this.volume = 1; this.preload = "none"; this._src = "";
+    this.plays = []; this.playedAt = []; this.seeks = [];
     this.playMode = "resolve"; this.pending = []; this.tasks = [];
   }
+  get currentTime() { return this.place; }
+  set currentTime(v) { this.seeks.push(v); this.place = v; }
   get src() { return this._src; }
-  set src(v) { this._src = String(v); this.attrs.src = String(v); }
+  set src(v) { this._src = String(v); this.attrs.src = String(v); this.load(); }
   canPlayType(ct) { return /flac|wav|mpeg|mp4|aac/.test(ct) ? "probably" : ""; }
   // task queues fn as a media element task, which a load() removes, running
   // its settle (the promises fn would have settled) as it does.
@@ -1032,12 +1039,13 @@ class AudioEl extends El {
       t.live = false;
     }
     this.tasks = [];
-    this.currentTime = 0; this.duration = NaN; this.readyState = 0; this.ended = false; this.error = null;
+    this.place = 0; this.duration = NaN; this.readyState = 0; this.ended = false; this.error = null;
     if (!this.paused) this.paused = true;
     this.refusePlays("AbortError");
   }
   play() {
     this.plays.push(this._src);
+    this.playedAt.push(this.place);
     if (this.playMode === "deny") return Promise.reject(domError("NotAllowedError"));
     if (this.error?.code === 4) return Promise.reject(domError("NotSupportedError"));
     const p = new Promise((resolve, reject) => this.pending.push({ resolve, reject }));
@@ -1073,7 +1081,7 @@ class AudioEl extends El {
   // end is the playback's end: paused, pause fired, then ended.
   end() {
     this.task(() => {
-      if (Number.isFinite(this.duration)) this.currentTime = this.duration;
+      if (Number.isFinite(this.duration)) this.place = this.duration;
       this.ended = true;
       if (!this.paused) {
         this.paused = true;
@@ -2446,7 +2454,210 @@ S.TestARestoredQueuesRetryPlaysNothing = async () => {
   check("restored paused at its position", r.el.paused && r.el.currentTime === 40 && r.el.plays.length === 0, [r.el.paused, r.el.currentTime]);
   r.el.fail(2);
   await settle();
+  // Its reload's metadata, where a retry that meant to play would (B1854).
+  r.el.metadata(200);
+  await settle();
   check("its retry plays nothing and asks nothing", r.el.paused && r.el.plays.length === 0 && !r.audio.snapshot().playing && r.s.posts().length === 0, [r.el.paused, r.el.plays, r.s.posts()]);
+};
+
+// failingBar is gatedPlaying under the mounted bar, r.said keeping what the
+// first track's elapsed time reads at every render of the bar and the place
+// every save of it keeps.
+async function failingBar() {
+  const r = await gatedPlaying({ bar: true });
+  const say = (v) => { if (r.audio.snapshot().index === 0) r.said.push(v); };
+  const set = store.set.bind(store);
+  store.set = (k, v) => { if (k === "bridge-player-queue") say(JSON.parse(v).at); return set(k, v); };
+  const time = r.byClass("np-time");
+  Object.defineProperty(time, "textContent", { get: () => time.own, set: (v) => { time.own = v; say(v); } });
+  // look has the bar drawn and the queue saved as they stand; never at 0 is
+  // that nothing drawn or saved since the failure put the track at its start.
+  r.look = () => r.audio.setShuffle(false);
+  r.neverAt0 = () => r.said.length > 1 && !r.said.some((v) => v === 0 || v === "0:00");
+  r.said = [];
+  return r;
+}
+
+// failsAt plays tracks from the first, through the gate, to the place `at`,
+// where the element fails with code: what it seeks and plays is counted from
+// there, before its retry's metadata has come.
+async function failsAt(r, { at = 40, code = 2, tracks = [flac(1), flac(2)], length = 200, before } = {}) {
+  r.audio.playQueue(tracks, 0);
+  await settle();
+  r.el.metadata(length);
+  await settle();
+  r.el.place = at;
+  await before?.();
+  await settle();
+  r.look();
+  Object.assign(r.el, { plays: [], playedAt: [], seeks: [] });
+  r.said = [];
+  r.el.fail(code);
+  await settle();
+  r.look();
+}
+
+S.TestARetryGoesOnWhereTheTrackFailed = async () => {
+  const r = await failingBar();
+  const sidecar = { kind: "none", contentType: "audio/x-dsf", variantId: "pcm-1", variantContentType: "audio/flac" };
+  for (const [what, o, waits, reloaded, seeks, playedAt] of [
+    ["a network error at 40 s: one seek there, then one play", {}, true, 200, [40], [40]],
+    ["a decode error the same", { code: 3 }, true, 200, [40], [40]],
+    ["a DSD track's FLAC sidecar at its place too", { tracks: [dsd(1, { play: sidecar })] }, true, 200, [40], [40]],
+    ["paused at 40 s: it stands there and plays nothing", { before: () => session.handlers.pause() }, true, 200, [40], []],
+    ["reloaded shorter than the place: at its new end", {}, true, 30, [30], [30]],
+    ["reloaded with no length: from its start, no seek", {}, true, Infinity, [], [0]],
+    ["a source without a length: from its start", { length: Infinity }, false, Infinity, [], [0]],
+    ["a track at its start: from there", { at: 0 }, false, 200, [], [0]],
+  ]) {
+    await failsAt(r, o);
+    check(`${what}: ${waits ? "until the metadata nothing plays or puts it at 0" : "it plays at once, as it always has"}`,
+      waits ? r.neverAt0() && r.el.plays.length === 0 : r.el.plays.length === 1, [r.said, r.el.plays]);
+    r.el.metadata(reloaded);
+    await settle();
+    check(what, sameJSON([r.el.seeks, r.el.playedAt], [seeks, playedAt]) && r.audio.snapshot().playing === playedAt.length > 0 && r.el.place === (seeks[0] || 0),
+      [r.el.seeks, r.el.playedAt, r.audio.snapshot().playing, r.el.place]);
+  }
+};
+
+S.TestWhatComesWhileARetryWaitsKeepsTheTracksPlace = async () => {
+  const { duration } = await import(new URL("format.js", dirURL));
+  const r = await failingBar();
+  let held;
+  const resumes = async () => { held = await resumeQueued(r); };
+  const slide = () => { const s = r.byClass("np-seek"); s.value = "500"; s.fire("input"); s.fire("change"); };
+  for (const { what, before, act, late, seeks, playedAt } of [
+    { what: "Next: the next track, and nothing of this one", act: () => r.audio.advance(1), seeks: [], playedAt: [0] },
+    { what: "Next, its barrier answered after the metadata", act: () => { held = r.hold = gate(); r.audio.advance(1); }, late: () => held.open(), seeks: [40], playedAt: [0] },
+    { what: "the bar's slider moved to 100 s", act: slide, seeks: [100], playedAt: [100] },
+    { what: "the lock screen's 10 s back, from 40", act: () => session.handlers.seekbackward({}), seeks: [30], playedAt: [30] },
+    { what: "its 5 s forward", act: () => session.handlers.seekforward({ seekOffset: 5 }), seeks: [45], playedAt: [45] },
+    { what: "its 200 s forward: the track's end", act: () => session.handlers.seekforward({ seekOffset: 200 }), seeks: [200], playedAt: [200] },
+    { what: "Play pressed", act: () => r.byClass("np-btn-play").click(), seeks: [40], playedAt: [0] },
+    { what: "Pause pressed", act: () => session.handlers.pause(), seeks: [40], playedAt: [] },
+    { what: "a resume of the browser's own admitted before the metadata", before: resumes, act: () => held.open(), seeks: [40], playedAt: [0] },
+    { what: "and one admitted after it", before: resumes, late: () => held.open(), seeks: [40], playedAt: [40] },
+    { what: "the bridge playing since: the start refused", act: () => r.frame(playing({ revision: 900 })), seeks: [40], playedAt: [] },
+  ]) {
+    await failsAt(r, { before });
+    r.el.fire("emptied");
+    r.el.fire("stalled");
+    const s = r.audio.snapshot();
+    check(`${what}: until then the bar shows it starting at 0:40 of 3:20, not playing`,
+      s.loading && !s.playing && r.el.paused && r.byClass("np-time").own === "0:40" && r.byClass("np-time-total").textContent === "3:20",
+      [s.loading, s.playing, r.el.paused, r.byClass("np-time").own, r.byClass("np-time-total").textContent]);
+    act?.();
+    await settle();
+    r.look();
+    // What plays before the metadata, with nothing to sound yet, is what was
+    // pressed or admitted then; the seek still comes before the first sound.
+    const early = r.el.plays.length;
+    const shown = r.byClass("np-time").own;
+    r.el.metadata(200);
+    await settle();
+    late?.();
+    await settle();
+    check(what, sameJSON([r.el.seeks, r.el.playedAt, early], [seeks, playedAt, playedAt[0] === 0 && !late ? 1 : 0]) && r.el.paused === !playedAt.length && r.audio.snapshot().playing === !!playedAt.length,
+      [r.el.seeks, r.el.playedAt, early, r.el.paused, r.audio.snapshot().playing]);
+    check(`${what}: the bar shows where it will go on, and neither it nor a save put it at 0`, r.neverAt0() && (!seeks.length || shown === duration(seeks[0])), [shown, r.said]);
+  }
+  check("the start refused is said", r.out.view().line === WORDS.bridgePlaying && !r.audio.snapshot().loading, [r.out.view().line, r.audio.snapshot().loading]);
+};
+
+S.TestPlayOverARetrysMessageStartsWhereTheBarStands = async () => {
+  const r = await failingBar();
+  for (const [what, reloaded, at] of [["before its metadata", false, 40], ["five seconds on", true, 45]]) {
+    await failsAt(r);
+    if (reloaded) r.el.metadata(200);
+    await settle();
+    if (reloaded) r.el.place = at;
+    r.el.fail(2);
+    await settle();
+    r.look();
+    const s = r.audio.snapshot();
+    check(`a second error ${what}: the message, the track left at its place`, /^Playback failed for "T1"/.test(s.error) && !s.playing && !s.loading && s.currentTime === at && r.neverAt0(),
+      [s.error, s.playing, s.loading, s.currentTime, r.said]);
+    Object.assign(r.el, { plays: [], playedAt: [], seeks: [] });
+    r.byClass("np-btn-play").click();
+    await settle();
+    r.el.fire("emptied");
+    check("Play over it waits for the metadata, shown starting", r.audio.snapshot().loading && r.el.plays.length === 0, [r.audio.snapshot().loading, r.el.plays]);
+    r.el.metadata(200);
+    await settle();
+    check("and starts there, once", sameJSON([r.el.seeks, r.el.playedAt], [[at], [at]]) && r.audio.snapshot().playing, [r.el.seeks, r.el.playedAt, r.audio.snapshot().playing]);
+  }
+};
+
+S.TestATrackIsRetriedOnceForEachStretchThatPlayed = async () => {
+  const r = await failingBar();
+  for (const [what, length, places, playedAt, ends] of [
+    ["five seconds after the retry: the message", 200, [40, 45], [40], true],
+    ["30 seconds after it: the message", 200, [40, 70], [40], true],
+    ["more than 30 seconds after it: a retry at its own place", 200, [40, 71], [40, 71], false],
+    ["a source that cannot be sought, at 40 s twice: from its start, then the message", Infinity, [40, 40], [0], true],
+    ["at its start twice: the message", 200, [0, 0], [0], true],
+    ["a jump far ahead after the retry, two errors there: one retry, then the message", 200, [40, 150, 150], [40, 150], true],
+  ]) {
+    await failsAt(r, { at: places[0], length });
+    r.el.metadata(length);
+    await settle();
+    for (const at of places.slice(1)) {
+      r.el.place = at;
+      r.el.fail(2);
+      await settle();
+      if (r.el.readyState === 0) r.el.metadata(length);
+      await settle();
+    }
+    const s = r.audio.snapshot();
+    check(what, sameJSON(r.el.playedAt, playedAt) && /^Playback failed for "T1"/.test(s.error) === ends && s.playing === !ends, [r.el.playedAt, s.error, s.playing]);
+  }
+};
+
+S.TestAnErrorBeforeAPositionedStartsMetadataIsRetriedAsItWas = async () => {
+  const r = await handedOver(handoverAt30);
+  r.el.fail(2);
+  await settle();
+  check("the retry plays at once, nothing kept to seek to", sameJSON([r.el.seeks, r.el.playedAt], [[], [0]]), [r.el.seeks, r.el.playedAt]);
+  r.el.metadata(200);
+  await settle();
+  check("the handover's own listener seeks to its place, nothing played twice", sameJSON([r.el.seeks, r.el.plays.length], [[30], 1]) && !r.el.paused, [r.el.seeks, r.el.plays, r.el.paused]);
+};
+
+S.TestASwitchToTheBridgeWhileARetryWaitsHandsOverItsPlace = async () => {
+  const r = await failingBar();
+  r.s.on("POST", ROUTES.replace, async (e) => answer(recOf(e, { kind: "replace", sent: 2, of: 2 }), playing({ revision: 900 })));
+  let held;
+  for (const [what, before] of [["paused before the error", () => session.handlers.pause()], ["a resume of the browser's own waiting", async () => { held = await resumeQueued(r); }]]) {
+    await failsAt(r, { before });
+    check(`${what}: handed over at its place, stopped`, sameJSON([r.audio.handover().position, r.audio.handover().playing], [40, false]), r.audio.handover());
+  }
+  held.open();
+  await settle();
+  await failsAt(r);
+  await r.out.pick("bridge");
+  await settle();
+  const sent = r.s.posts(ROUTES.replace)[0]?.body;
+  check("playing before it: the bridge is asked to play on from there", sent?.position === 40 && sent?.play === true, sent);
+  const { at } = JSON.parse(store.get("bridge-player-queue"));
+  check("the saved queue has the place, and this browser, its source let go, none", at === 40 && r.audio.snapshot().currentTime === 0, [at, r.audio.snapshot().currentTime]);
+};
+
+S.TestARepeatOneReplayBeginsAtItsStartThoughItsSourceFailed = async () => {
+  // Under repeat one the track's end waits on its barrier while the element
+  // fails there; the replay admitted before the reload's metadata.
+  const r = await gatedPlaying();
+  r.audio.cycleRepeat();
+  r.audio.cycleRepeat();
+  const held = r.hold = gate();
+  r.el.end();
+  await settle();
+  r.el.fail(2);
+  await settle();
+  held.open();
+  await settle();
+  r.el.metadata(200);
+  await settle();
+  check("the replay stands at the track's start, never at the end it failed at", r.el.place === 0 && r.el.playedAt.length === 2 && !r.el.paused, [r.el.place, r.el.playedAt, r.el.paused]);
 };
 
 // barrierRig is a tab beside a silent bridge whose first barrier's POST
@@ -8604,7 +8815,13 @@ S.TestTracksAddedAfterAPlayOfNothingAreEachHeardInTheirOrder = async () => {
   await eachOnce(r, await addedOver(r, 2, add, { shuffle: false }, how), [3, 4, 5], how);
   how = "at the second, and the song that played on fails for good, then Play";
   let n = await addedOver(r, 3, add, { shuffle: false }, how);
-  for (let i = 0; i < 2; i++) { r.el.fail(2); await settle(); }
+  r.el.fail(2);
+  await settle();
+  // Its retry plays once its reload's metadata has come (B1854).
+  r.el.metadata(200);
+  await settle();
+  r.el.fail(2);
+  await settle();
   r.audio.toggle();
   await settle();
   await eachOnce(r, n, [14, 3, 4, 5], how);

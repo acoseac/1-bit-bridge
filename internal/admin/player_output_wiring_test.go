@@ -334,13 +334,17 @@ func jsBlankFuncBody(code []byte, s, e int) {
 	}
 }
 
-// The continuations of audio.js, each by the function that makes it: what
-// playback does by itself, through continueStart alone (round 3, S1).
-var audioContinuations = map[string]string{
-	"init":              "a track's end, the element's ended",
-	"handleSourceError": "the skip past a source that cannot play",
-	"removeAt":          "a removed row's successor",
-	"onError":           "the retry after a network or decode error",
+// The continuations of audio.js, each by the function that makes it, how many
+// it makes and why: what playback does by itself, through continueStart alone
+// (round 3, S1).
+var audioContinuations = map[string]struct {
+	n   int
+	why string
+}{
+	"init":              {2, "a track's end, the element's ended; and an error's retry at its reload's metadata, at the place kept (B1854)"},
+	"handleSourceError": {1, "the skip past a source that cannot play"},
+	"removeAt":          {1, "a removed row's successor"},
+	"onError":           {1, "the retry after a network or decode error, where no place is kept"},
 }
 
 // jsTopFunctions is every top-level function of src by name: its body (to
@@ -531,9 +535,9 @@ func checkTheContinuationsAndTheGatesWiring(t *testing.T, src string, fns map[st
 	// fresh one) and asks again, when the gate lets it go on, whether the
 	// playback it continues is still the one this browser means to play; and
 	// nothing calls the old way on (advance with auto).
-	for name, why := range audioContinuations {
-		if !strings.Contains(fns[name].body, "continueStart(") {
-			t.Errorf("audio.js's %s (%s) goes on without continueStart", name, why)
+	for name, c := range audioContinuations {
+		if n := strings.Count(fns[name].body, "continueStart("); n != c.n {
+			t.Errorf("audio.js's %s (%s) goes on through continueStart %d times, want %d", name, c.why, n, c.n)
 		}
 	}
 	cont := fns["continueStart"].body
@@ -661,8 +665,8 @@ var sessionHandlers = []string{
 	`set("nexttrack", () => advance(1));`,
 	`set("stop", () => clearQueue());`,
 	`set("seekto", (d) => { if (d && typeof d.seekTime === "number") seek(d.seekTime); });`,
-	`set("seekbackward", (d) => seek(state.el.currentTime - (d?.seekOffset || 10)));`,
-	`set("seekforward", (d) => seek(state.el.currentTime + (d?.seekOffset || 10)));`,
+	`set("seekbackward", (d) => seek(placeNow() - (d?.seekOffset || 10)));`,
+	`set("seekforward", (d) => seek(placeNow() + (d?.seekOffset || 10)));`,
 }
 
 // TestTheHistoryListsTheMediaSessionsStartsAsTheyAreSet holds the long form

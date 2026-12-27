@@ -68,6 +68,25 @@ const PROBE_TIMEOUT_MS = 4000;
 let heldAt = null;
 let heldPlaying = false;
 
+// The place and the duration of a track whose network or decode error is being
+// retried (B1854), { at, duration } in seconds: the retry's reload sets both of
+// the element's back, so they are kept until its metadata, which seeks there
+// before anything sounds. Any other load of the element ends them, and there
+// are none where the source could not be sought.
+let kept = null;
+// placeNow and durationNow answer where this browser stands and how long its
+// track is, and standAt moves it: the kept ones while there are any, else the
+// element's own, which read none until that metadata.
+const placeNow = () => kept?.at ?? state.el?.currentTime ?? 0;
+const durationNow = () => kept?.duration ?? state.el?.duration ?? NaN;
+function standAt(seconds) {
+  if (kept) kept.at = Math.min(seconds, kept.duration);
+  else state.el.currentTime = seconds;
+}
+
+/** How far past its last retried error a track has to come for another to be retried. */
+const RETRY_STRETCH_S = 30;
+
 // The start gate (B634 round 2, R1): output.js's gateStart, set by boot.js
 // before the bar mounts. Every start of the element asks it (playQueue,
 // toggle's play, an advance a reader asks for, the MediaSession's handlers,
@@ -231,11 +250,14 @@ function unmark(mark) {
 }
 
 // loadEl runs the element's load algorithm, which removes the `play` events
-// the marks wait for and the `pause` events of the protective pauses.
+// the marks wait for and the `pause` events of the protective pauses, and ends
+// the place an error's retry kept: a load and a source let go go on from none,
+// and the retry's own reload sets it after this.
 function loadEl(el) {
   if (el === state.el) {
     marks.length = 0;
     ownPauses = 0;
+    kept = null;
   }
   el.load();
 }
@@ -318,8 +340,8 @@ export function snapshot() {
     seekable: state.seekable,
     error: state.error,
     albumArt: state.albumArt,
-    currentTime: state.el ? state.el.currentTime : 0,
-    duration: state.el && Number.isFinite(state.el.duration) ? state.el.duration : 0,
+    currentTime: placeNow(),
+    duration: Number.isFinite(durationNow()) ? durationNow() : 0,
     buffered: bufferedAhead(),
   };
 }
@@ -363,6 +385,9 @@ function bufferedAhead() {
  * buffer, and only the element knows it has starved.
  */
 function setLoading(on) {
+  // A start that waits for its metadata (loadAt, an error's retry) waits on a
+  // paused element: neither its load's `emptied` nor a `stalled` ends that.
+  if (!on && intent && state.el.paused) return;
   if (state.loading === !!on) return;
   state.loading = !!on;
   emit();
@@ -456,8 +481,20 @@ export function init() {
     // Infinity produces a control that lies, so the UI is told to show
     // elapsed only.
     state.seekable = Number.isFinite(state.el.duration) && state.el.duration > 0;
+    const back = kept;
+    kept = null;
+    if (back && Number.isFinite(state.el.duration)) state.el.currentTime = Math.min(back.at, state.el.duration);
     updatePositionState();
     emit();
+    // An error's retry goes on from there and only now, its permit asked just
+    // before the play (V4): never where this browser no longer means to play,
+    // where a resume of its own still waits on the gate, or where the
+    // listener's Play or that resume came first and plays it already.
+    if (!back || !intent || resumeWait || !state.el.paused) return;
+    continueStart((permit) => {
+      startPermit = permit;
+      playEl();
+    });
   });
   state.el.addEventListener("error", onError);
 
@@ -484,9 +521,15 @@ function onError() {
       emit();
       void handleSourceError(track, state.el.src, state.source);
       return;
-    default: { // 2 network / 3 decode — retry once, then surface.
-      if (!track._retried) {
-        track._retried = true;
+    default: { // 2 network / 3 decode — retry, then surface.
+      // Read before the new address, which sets both of the element's back.
+      const at = placeNow();
+      const duration = durationNow();
+      // One retry for each stretch that played: _retried is the place of the
+      // last error retried, 0 a place like any other, so a file damaged at one
+      // place ends with the message (B1854).
+      if (at > (track._retried ?? -Infinity) + RETRY_STRETCH_S) {
+        track._retried = at;
         // The reload pauses the element, so whether the retry plays is what
         // this browser meant before it (S2, Q8): a take made stopped, or a
         // queue restored at load, plays nothing; playback goes on as a
@@ -495,6 +538,9 @@ function onError() {
         const busted = state.el.src + (state.el.src.includes("?") ? "&" : "?") + "_r=" + Date.now();
         state.el.src = busted;
         loadEl(state.el);
+        // What the scrubber could seek goes on from there; anything else
+        // starts from its beginning.
+        if (state.seekable && at > 0 && [at, duration].every(Number.isFinite)) kept = { at, duration };
         if (!wanted) {
           state.playing = false;
           state.loading = false;
@@ -505,6 +551,13 @@ function onError() {
         // reloaded once it is admitted, and nothing if it is cancelled or
         // refused (B1015).
         if (resumeWait) return;
+        if (kept) {
+          // Its metadata seeks there and starts it (init).
+          state.playing = false;
+          state.loading = true;
+          emit();
+          return;
+        }
         continueStart((permit) => {
           startPermit = permit;
           playEl();
@@ -947,7 +1000,7 @@ function advanceNow(delta, { auto = false, skip = false, permit } = {}) {
     // restart.
     if (permit !== undefined) startPermit = permit;
     intent = true;
-    state.el.currentTime = 0;
+    standAt(0);
     playEl();
     return;
   }
@@ -1049,14 +1102,15 @@ export function toggle() {
   readerAction();
   // Over a failed element Play is a start: when it runs, a source it cannot
   // use moves on, a network or decode error reloads, its retry there again,
-  // unless what failed is the last queue's song (unstarted): that moves on too.
+  // and goes on where the bar shows the track (B1854), unless what failed is
+  // the last queue's song (unstarted): that moves on too.
   requestStart((permit) => {
     const code = state.el.error?.code;
     if (code === 4 || (unstarted && code > 1)) return advanceNow(1, { permit });
     if (code !== 2 && code !== 3) return playNow(permit);
     delete state.queue[state.index]?._retried;
     state.skipped = 0;
-    load(state.index, { autoplay: true, permit });
+    loadAt(state.index, { autoplay: true, at: placeNow(), permit });
   });
 }
 
@@ -1078,7 +1132,7 @@ function pauseNow() {
 
 export function seek(seconds) {
   if (!state.el || !state.seekable) return;
-  state.el.currentTime = Math.max(0, seconds);
+  standAt(Math.max(0, seconds));
 }
 
 export function setVolume(v) {
@@ -1204,7 +1258,9 @@ function removeFromOrder(i) {
  * from the player's own state BEFORE the source is let go (G11), since
  * letting go resets the element's position. A browser already suspended for
  * the bridge (a pick of the bridge made again while the first is
- * unconfirmed, R3) hands over what it held when it stopped.
+ * unconfirmed, R3) hands over what it held when it stopped. One whose error's
+ * retry waits for its metadata, not playing meanwhile, hands over the place
+ * kept, playing where that metadata would start it (B1854).
  */
 export function handover() {
   const track = state.index >= 0 ? state.queue[state.index] : null;
@@ -1212,8 +1268,8 @@ export function handover() {
   return {
     queue: state.queue.map((t) => ({ ...t })),
     index: state.index,
-    playing: held ? heldPlaying : state.playing,
-    position: held ? heldAt : (state.el ? Math.floor(state.el.currentTime || 0) : 0),
+    playing: held ? heldPlaying : state.playing || (kept !== null && intent && !resumeWait),
+    position: held ? heldAt : Math.floor(placeNow()),
     pcm: !!track && !track.isDsd,
   };
 }
@@ -1403,8 +1459,8 @@ function wireMediaSession() {
   set("nexttrack", () => advance(1));
   set("stop", () => clearQueue());
   set("seekto", (d) => { if (d && typeof d.seekTime === "number") seek(d.seekTime); });
-  set("seekbackward", (d) => seek(state.el.currentTime - (d?.seekOffset || 10)));
-  set("seekforward", (d) => seek(state.el.currentTime + (d?.seekOffset || 10)));
+  set("seekbackward", (d) => seek(placeNow() - (d?.seekOffset || 10)));
+  set("seekforward", (d) => seek(placeNow() + (d?.seekOffset || 10)));
 }
 
 function updateMetadata(track) {
@@ -1448,7 +1504,7 @@ function persist() {
   try {
     // A suspended browser keeps the position its handover read: its
     // element's was reset when the source was let go (§7.3, step 1).
-    const at = heldAt !== null ? heldAt : (state.el ? state.el.currentTime : 0);
+    const at = heldAt ?? placeNow();
     sessionStorage.setItem(STORE_KEY, JSON.stringify({
       queue: state.queue, index: state.index, shuffle: state.shuffle,
       repeat: state.repeat, at,
