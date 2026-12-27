@@ -337,7 +337,7 @@ func (j JobSpec) dsdStageAArgs(geo sourceGeometry, scratchDir, scratchPath strin
 	args := []string{"--temp", scratchDir}
 	args = append(args, soxStdinInputArgs(geo)...)
 	args = append(args,
-		"-e", "signed", "-b", "32", "-t", "sox", scratchPath,
+		"-e", "signed", "-b", "32", soxNoGlob, "-t", "sox", scratchPath,
 		"rate", j.rateFlag(), "-L", strconv.Itoa(j.TargetSampleRate),
 	)
 	if j.Kind == JobKindPCMRender {
@@ -352,9 +352,9 @@ func (j JobSpec) dsdStageAArgs(geo sourceGeometry, scratchDir, scratchPath strin
 func (j JobSpec) dsdStageCArgs(scratchDir, scratchPath, tmpPath string, totalGainDB float64) []string {
 	return []string{
 		"--temp", scratchDir,
-		scratchPath,
+		soxNoGlob, scratchPath,
 		"-b", strconv.Itoa(j.TargetBits),
-		"-t", "flac",
+		soxNoGlob, "-t", "flac",
 		tmpPath,
 		"gain", strconv.FormatFloat(totalGainDB, 'f', 4, 64),
 		"dither", "-s",

@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// withRecordingSox installs a fake sox that records its argv to a file and
+// withRecordingSox installs a fake sox that appends its argv to a file and
 // emits `pcm` on stdout — so the argv TruePeakDBTP builds is observable
 // without a real sox, and the meter's arithmetic can be pinned on known
 // samples.
@@ -26,7 +26,7 @@ func withRecordingSox(t *testing.T, pcm []byte) (argsFile string) {
 	if err := os.WriteFile(pcmFile, pcm, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + argsFile + "'\ncat '" + pcmFile + "'\n"
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '" + argsFile + "'\ncat '" + pcmFile + "'\n"
 	bin := filepath.Join(dir, "sox")
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -73,7 +73,7 @@ func TestTruePeakDBTP_DecodesAtNativeRateViaSox(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(strings.Split(strings.TrimSpace(string(argv)), "\n"), " ")
-	if want := "/scratch/a1b2.stageA.sox -t raw -e float -b 32 -L -c 2 -"; got != want {
+	if want := "--no-glob /scratch/a1b2.stageA.sox -t raw -e float -b 32 -L -c 2 -"; got != want {
 		t.Errorf("sox argv = %q, want %q", got, want)
 	}
 	if strings.Contains(got, "-r ") {
