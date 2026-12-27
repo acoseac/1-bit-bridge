@@ -51,9 +51,11 @@ others hold what has to keep working.
 - B1838's changes go through their routes, and the epoch is read as each folder's scan begins, at the scanner's own
   barrier. Today's store retires in one transaction and cannot remove rows and then answer an error, so
   `TestARetirementThatFailsStillMovesTheCatalog` removes the row first and then lets the retirement fail.
-- `TestADeleteOfRenditionsTakesTheFolderItNamesAlone` asks both delete routes over sibling folders on disk, each with a
-  rendition of its own, and looks at the rows and the files after it. Cases that need a folder ending in a space are
-  skipped on Windows, which cannot keep one.
+- `TestADeleteOfRenditionsTakesTheFolderItNamesAlone` asks both delete routes over four tracks whose folders' names
+  differ in spaces alone, each with a rendition of its own, and looks at the rows and the files after it. Those folders
+  are in the index alone and the renditions' files have plain names, so all its cases run on Windows too. The test that
+  makes such folders on disk is `TestASubmitWalksTheFolderItNamesAlone`, which is skipped on Windows, where no folder's
+  name can end in a space.
 - `TestTheCompactCopyTheConsoleOffersPlays` takes the address the track's row gives and asks it for the bytes, whole and
   in part, with direct media off, on, and under the hosted switch alone.
 - Two cases of the console's golden for its byte routes, the compact tier's id asked of a track without that rendition,
