@@ -6927,12 +6927,15 @@ with no input, and `ask` and `confirm` then took the default by themselves.
 *A registration for each question.* It is made before the question prints, so
 the question's text on the screen means that its signals work. A signal that
 came earlier, during init's work or to a bridge the menu ran, never ends a
-later question. `main`'s registration stays: without it a signal would end
-`scan` and the others where they stand, and init halfway through a
-certificate or its config. At its questions init has nothing half written. At
-those about the library folder, an existing config and the display name it has
-written nothing; at those about how to start the bridge and whether to start
-it now, the config and the TLS pair are whole and no service work has begun.
+later question, unless Go's own dispatch, which hands signals on from a
+goroutine of its own, still had it in hand as the question registered.
+`main`'s registration stays: without it a signal would end `scan` and the
+others where they stand, and init halfway through a certificate or its
+config. At its questions init has no config and no certificate half written.
+At those about the library folder, an existing config and the display name it
+has begun neither, though its checks may have made the config directory; at
+those about how to start the bridge and whether to start it now, the config
+and the TLS pair are whole and no service work has begun.
 
 *Once a signal is taken.* `atPrompt` never returns: its caller would write a
 file or start a bridge while the exit is on its way. The read can end at the
@@ -6940,12 +6943,15 @@ moment a signal comes. So once it has ended, `atPrompt` waits for its
 goroutine, which may have taken the signal, gives the channel back
 (`signal.Stop`, after which nothing more enters it) and looks in it once more.
 The newline before the exit goes to stderr, and only where stderr is a
-terminal: a pipe nobody reads can be full, and would hold the exit up.
+terminal: a pipe nobody reads can be full, and would hold the exit up. A
+terminal whose output is held (Ctrl-S) holds a plain `kill`'s exit up until it
+is let go.
 
 *Windows.* A Ctrl-C there can end the read of a console, with an error and no
 input, a moment before the signal arrives. After such a read `atPrompt` waits
 up to a second for it, on Windows alone and only where stdin is a terminal. A
-signal later than that finds the question's default taken, as before.
+signal later than that finds the question's default taken, as before. An end
+of input typed there takes the default after that second.
 
 *What stays as it was.* The cause `main` puts in its context, which
 `restore_root.go` prints. The two scopes in which serve runs, from the menu

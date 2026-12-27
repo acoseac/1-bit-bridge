@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -43,13 +44,18 @@ type askedQuestions struct {
 type question func(in *bufio.Reader, out io.Writer) string
 
 // standInForSignals puts an askedQuestions in the place of promptSignals for
-// the test. Its exit never returns, as the real one does not.
+// the test. Its exit never returns, as the real one does not: it parks until
+// the test's cleanup and then ends its goroutine, and the question that waited
+// for that ends its own as it gives its channel back.
 func standInForSignals(t *testing.T) *askedQuestions {
 	t.Helper()
 	q := &askedQuestions{registered: make(chan chan<- os.Signal, 16), exited: make(chan os.Signal, 16),
 		waited: make(chan struct{}, 16)}
-	orig := promptSignals
-	t.Cleanup(func() { promptSignals = orig })
+	orig, testOver := promptSignals, make(chan struct{})
+	t.Cleanup(func() {
+		promptSignals = orig
+		close(testOver)
+	})
 	promptSignals.notify = func(c chan<- os.Signal) {
 		q.mu.Lock()
 		if q.open != nil {
@@ -60,6 +66,11 @@ func standInForSignals(t *testing.T) *askedQuestions {
 		q.registered <- c
 	}
 	promptSignals.stop = func(c chan<- os.Signal) {
+		select {
+		case <-testOver:
+			runtime.Goexit()
+		default:
+		}
 		q.mu.Lock()
 		if q.open != c {
 			q.faults = append(q.faults, "a question gave back a channel that it had not registered")
@@ -72,7 +83,8 @@ func standInForSignals(t *testing.T) *askedQuestions {
 	}
 	promptSignals.exit = func(s os.Signal) {
 		q.exited <- s
-		select {}
+		<-testOver
+		runtime.Goexit()
 	}
 	promptSignals.wait = func() time.Duration {
 		q.waited <- struct{}{}
@@ -93,7 +105,8 @@ func (q *askedQuestions) Write(p []byte) (int, error) {
 }
 
 // start asks on a goroutine of its own, with what typed holds as its input:
-// a question whose signal was taken never returns, and is left there.
+// a question whose signal was taken never returns, and stays there until the
+// test's cleanup.
 func (q *askedQuestions) start(ask question, typed io.Reader) (answered <-chan string) {
 	answers := make(chan string, 1)
 	go func() {
@@ -294,7 +307,7 @@ func TestEveryQuestionIsAskedWithItsOwnSignals(t *testing.T) {
 func TestAQuestionWaitsForTheSignalThatEndedItsRead(t *testing.T) {
 	t.Run("a signal within the wait ends the process", func(t *testing.T) {
 		q := standInForSignals(t)
-		q.wait = time.Hour
+		q.wait = withinTheTest
 		answered := q.start(goOn, strings.NewReader(""))
 		sigs := beforeTheAnswer(t, q.registered, answered, "its signals registered")
 		beforeTheAnswer(t, q.waited, answered, "its wait for a late signal")
