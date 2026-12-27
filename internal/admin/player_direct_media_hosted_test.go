@@ -169,18 +169,28 @@ func TestARelayedUpstreamErrorLosesTheBridgesErrorHeadersUnderTheHostedSwitch(t 
 }
 
 // TestTheConsoleKeepsTheBaseRenditionAlphabetUnderTheHostedSwitchAlone:
-// beside the direct-media fixture's own rows, which take the DSD compact
-// tier's id, the hold-only guard keeps the base alphabet: that id is 400
-// bad_request on both routes, before any lookup.
+// beside the direct-media fixture, whose guard takes /v1/media-url's alphabet,
+// the hold-only guard keeps the console's own: an id only the wide one takes
+// is 400 bad_request on both routes, before any lookup. The DSD compact tier's
+// id is in both (B1845), and a held library refuses that copy as its original.
 func TestTheConsoleKeepsTheBaseRenditionAlphabetUnderTheHostedSwitchAlone(t *testing.T) {
 	p := newPlayerDM(t, nil)
-	p.rewireHosted(true, nil)
-	p.set(playerHostedHeld())
-	for _, route := range []string{"/api/player/audio", "/api/player/download"} {
-		w := p.get(http.MethodGet, route+"?path="+playerDMSmall+"&variant="+playerDMCompact, nil)
-		if w.Code != http.StatusBadRequest || w.Header().Get("X-Onebit-Error-Code") != "bad_request" {
-			t.Errorf("%s with the compact tier's id answered %d, code %q, want 400 bad_request", route, w.Code,
-				w.Header().Get("X-Onebit-Error-Code"))
+	routes := []string{"/api/player/audio", "/api/player/download"}
+	want := func(variant string, status int, code string) {
+		t.Helper()
+		for _, route := range routes {
+			w := p.get(http.MethodGet, route+"?path="+playerDMSmall+"&variant="+variant, nil)
+			if got := w.Header().Get("X-Onebit-Error-Code"); w.Code != status || got != code {
+				t.Errorf("%s of the rendition %q answered %d, code %q, want %d %q", route, variant, w.Code, got, status, code)
+			}
 		}
 	}
+	const wideAlone = "optimized-dsd-dsd-v2-44100-16"
+	want(wideAlone, http.StatusNotFound, "not_found")
+	p.rewireHosted(true, nil)
+	p.set(playerHostedHeld())
+	want(wideAlone, http.StatusBadRequest, "bad_request")
+	p.set(playerHostedHeld("fair_use"))
+	want("", http.StatusForbidden, "library_held")
+	want(playerDMCompact, http.StatusForbidden, "library_held")
 }

@@ -21,7 +21,7 @@ var libraryFileReaders = map[string]string{
 	"openSACDContainer":     "an .iso container, read under sacdReadOutcome's rule",
 	"ExpandSACDISO":         "an .iso container, outside a scan",
 	"readFolderArt":         "a folder's cover",
-	"readCoverFile":         "a playlist's or a smart mix's own cover, in the data directory (backlog B1795)",
+	"ReadPlaylistCoverFile": "a playlist's or a smart mix's own cover, in the data directory (backlog B1795)",
 	"readSidecarCandidate":  "a lyrics sidecar",
 	"readPlaylistFile":      "a playlist file (.m3u / .m3u8), read whole or not written (backlog B431)",
 	"openCorrectionFile":    "a hybrid WavPack file's correction file (.wvc), whose read that does not complete is the extraction's (observeCorrection, backlog B489)",

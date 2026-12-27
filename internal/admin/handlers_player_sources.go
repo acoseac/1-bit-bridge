@@ -312,11 +312,8 @@ func narrowArtists(cat *librarycat.Catalog, source string) ([]librarycat.Artist,
 // It RE-SORTS a narrowed genre list, because finishAxis orders genres
 // by track count and the counts have just changed: leaving the original
 // order would present a list sorted by a number the reader can no
-// longer see. Composers are alphabetical, so their order is unaffected
-// and the same re-sort is a no-op for them — detected the way
-// axisIsAlphabetical detects it, rather than by trusting which axis
-// this is.
-func narrowAxis(cat *librarycat.Catalog, entries []librarycat.AxisEntry, source string) ([]librarycat.AxisEntry, error) {
+// longer see. Composers are alphabetical, so their order stands.
+func narrowAxis(cat *librarycat.Catalog, entries []librarycat.AxisEntry, alphabetical bool, source string) ([]librarycat.AxisEntry, error) {
 	sourceID, err := parseSourceFilter(source)
 	if err != nil {
 		return nil, err
@@ -325,7 +322,6 @@ func narrowAxis(cat *librarycat.Catalog, entries []librarycat.AxisEntry, source 
 	if allow == nil {
 		return entries, nil
 	}
-	alphabetical := axisIsAlphabetical(entries)
 	out := make([]librarycat.AxisEntry, 0, len(entries))
 	for _, e := range entries {
 		ids, counts, tracks, ok := narrowGroup(e.AlbumIDs, e.AlbumTracks, allow)

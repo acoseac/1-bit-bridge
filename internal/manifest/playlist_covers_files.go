@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
@@ -138,23 +139,28 @@ func restoreCover(path string, old []byte, had bool) error {
 	return nil
 }
 
-// readCoverFile reads the cover's file at path whole; there is false where there
-// is none. What is no file, and one of more than maxCoverFileBytes, is an error.
+// readCoverFile is ReadPlaylistCoverFile for a change of a cover, to which none
+// there is no error: there is false.
 func readCoverFile(path string) (data []byte, there bool, err error) {
-	f, _, err := fsutil.OpenAsFile(path)
+	data, _, err = ReadPlaylistCoverFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
 	}
+	return data, err == nil, err
+}
+
+// ReadPlaylistCoverFile reads the cover's file at path whole, and its time, both of
+// the one file it opened, whatever replaces it meanwhile. What is no file, and one
+// of more than maxCoverFileBytes, is an error.
+func ReadPlaylistCoverFile(path string) (data []byte, modTime time.Time, err error) {
+	f, info, err := fsutil.OpenAsFile(path)
 	if err != nil {
-		return nil, false, err
+		return nil, time.Time{}, err
 	}
 	defer f.Close()
 	data, err = io.ReadAll(io.LimitReader(f, maxCoverFileBytes+1))
-	if err != nil {
-		return nil, false, err
+	if err == nil && len(data) > maxCoverFileBytes {
+		err = fmt.Errorf("the file is over %d bytes", maxCoverFileBytes)
 	}
-	if len(data) > maxCoverFileBytes {
-		return nil, false, fmt.Errorf("the file is over %d bytes", maxCoverFileBytes)
-	}
-	return data, true, nil
+	return data, info.ModTime(), err
 }

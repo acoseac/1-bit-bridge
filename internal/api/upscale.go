@@ -201,6 +201,20 @@ func (s *Server) folderWalkPath(libraryRel, abs string) (string, error) {
 	return fsutil.WalkableRoot(abs)
 }
 
+// leadsToItsRoot reports whether libraryRel names something below its library
+// root and still resolved to abs, that root itself. Windows drops the blanks
+// and dots a path ends in, so there a folder called by blanks alone, which it
+// cannot keep, would be the whole library (B1841). No other path does it: the
+// resolver refuses `..`, and a path of slashes and single dots names nothing.
+func (s *Server) leadsToItsRoot(libraryRel, abs string) bool {
+	root, suffix, err := s.resolver.SplitRoot(libraryRel)
+	if err != nil || suffix == "" {
+		return false
+	}
+	rootAbs, err := filepath.Abs(root)
+	return err == nil && rootAbs == abs
+}
+
 func (s *Server) upscaleRequest(w http.ResponseWriter, r *http.Request) {
 	if s.refuseUpscaleMutationInDemoMode(w) {
 		return
@@ -248,7 +262,9 @@ func (s *Server) upscaleRequest(w http.ResponseWriter, r *http.Request) {
 	// backslashes that would survive the resolver's tolerance
 	// only to land at `path.Join` below in unexpected shapes.
 	// Cheap defensive normalisation (Gemini medium on PR #109).
-	libraryRel := strings.ReplaceAll(strings.TrimSpace(req.Path), `\`, "/")
+	// Nothing is trimmed: a blank is part of the name it stands in,
+	// and without it `Live ` was its neighbour `Live` (B1841).
+	libraryRel := strings.ReplaceAll(req.Path, `\`, "/")
 	if libraryRel == "" {
 		writeError(w, http.StatusBadRequest, "bad_request", "path is required")
 		return
@@ -296,6 +312,9 @@ func (s *Server) upscaleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	abs, info, err := s.resolver.ResolveChecked(libraryRel)
+	if err == nil && s.leadsToItsRoot(libraryRel, abs) {
+		err = bridgefs.ErrNotFound
+	}
 	if err != nil {
 		// Same error mapping as serveFile — keeps the 400/404
 		// surface consistent across all path-validating

@@ -828,10 +828,12 @@
         </small>
       </div>
 
+      {{/* No pattern: config.ParseQuietHours takes more than HH:MM-HH:MM, and
+           the page shows the save's answer where it refuses. */}}
       <div class="field">
         <label>Quiet hours
           <input name="updateQuietHours" type="text" placeholder="HH:MM-HH:MM (optional)"
-                 value="{{.Data.UpdateQuietHours}}" pattern="^[0-9]{2}:[0-9]{2}-[0-9]{2}:[0-9]{2}$">
+                 value="{{.Data.UpdateQuietHours}}">
         </label>
         <small class="hint">
           Restricts auto-install to a daily window in server-local time.
@@ -990,11 +992,14 @@
                value="{{.Data.BackupIntervalHours}}">
         <p class="hint">0 disables the periodic snapshot; manual "Snapshot now" still works.</p>
       </div>
+      {{/* No min and no max: config.Validate takes every whole number, and a
+           stored one outside its bounds would make the browser refuse the whole
+           form, whatever setting was changed. */}}
       <div class="field">
         <label for="backupKeep">Snapshots to keep</label>
-        <input type="number" id="backupKeep" name="backupKeep" min="1" max="365"
+        <input type="number" id="backupKeep" name="backupKeep"
                value="{{.Data.BackupKeep}}">
-        <p class="hint">When retention is enabled, older snapshots are pruned after each run. Where the disk that holds them is full, a run may also remove some between its first try and its second, even if the second fails. Kept beyond this count: the newest whose database is verified (while none is, the newest snapshot taken before verification was introduced), the newest whose database verdict is FAILED or INCOMPLETE, and every snapshot whose check is still to come or under way.</p>
+        <p class="hint">0 is the default, 7; a negative number keeps every snapshot. When retention is enabled, older snapshots are pruned after each run. Where the disk that holds them is full, a run may also remove some between its first try and its second, even if the second fails. Kept beyond this count: the newest whose database is verified (while none is, the newest snapshot taken before verification was introduced), the newest whose database verdict is FAILED or INCOMPLETE, and every snapshot whose check is still to come or under way.</p>
       </div>
 
       <h2 class="section-head">Data retention</h2>
