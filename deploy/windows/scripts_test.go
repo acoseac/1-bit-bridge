@@ -38,6 +38,7 @@ const (
 
 	asFile      = "as a file"
 	throughPipe = "through a pipe"
+	cutOff      = "cut off in a pipe"
 
 	version    = "v9.8.7-3-gabc1234" // what git says it checked out
 	oldProgram = "the program from before\n"
@@ -377,18 +378,22 @@ type outcome struct {
 	calls          []string // each step, in order
 }
 
-// run runs the script beside this file in the box, how one of asFile and
-// throughPipe.
+// run runs the script beside this file in the box, how one of asFile,
+// throughPipe and cutOff, which loses the script from the end of its last block
+// on.
 func (b *box) run(script, how string) outcome {
 	b.t.Helper()
 	pwsh := powerShell(b.t)
 	program, path := standInBridge(b.t)
 	text := prelude + b.read(script)
+	if how == cutOff {
+		text = text[:strings.LastIndex(text, "}")]
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	var cmd *exec.Cmd
-	if how == throughPipe {
+	if how != asFile {
 		cmd = exec.CommandContext(ctx, pwsh, "-NoProfile", "-Command", "-")
 		cmd.Stdin = strings.NewReader(text)
 	} else {
@@ -901,6 +906,20 @@ func TestRotateAsksToPairAgainOnlyAfterARotation(t *testing.T) {
 			if !c.rotated && strings.Contains(o.stdout+o.stderr, "changed") {
 				t.Error("a rotation that failed says whether the fingerprint changed")
 			}
+		})
+	}
+}
+
+// TestAScriptCutOffOnItsWayDoesNothing is why each script's steps stand in one
+// function that its last line calls. PowerShell runs what a pipe brings
+// statement by statement, so a connection lost halfway would otherwise leave
+// the bridge stopped, with exit code 0 and not a word.
+func TestAScriptCutOffOnItsWayDoesNothing(t *testing.T) {
+	for _, script := range []string{setupScript, updateScript, rotateScript} {
+		t.Run(script, func(t *testing.T) {
+			t.Parallel()
+			b := installed(t, "libraryName: home-pc\n")
+			b.wantCalls(b.run(script, cutOff), nil)
 		})
 	}
 }

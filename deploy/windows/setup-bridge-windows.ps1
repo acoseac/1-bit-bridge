@@ -166,4 +166,5 @@ customEndpoints:
 
 Invoke-Setup
 
-# Leave the empty line above: read through a pipe, PowerShell can wait for it.
+# The call stands last, so a script cut off on its way through a pipe runs
+# nothing. Keep the empty line above: PowerShell can wait for it there.
