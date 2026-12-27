@@ -41,10 +41,13 @@ type uploadFileDeclDTO struct {
 }
 
 type uploadCreateRequest struct {
-	Root      string              `json:"root,omitempty"`
-	Overwrite bool                `json:"overwrite,omitempty"`
-	MaxBytes  int64               `json:"maxBytes,omitempty"`
-	Files     []uploadFileDeclDTO `json:"files"`
+	Root      string `json:"root,omitempty"`
+	Overwrite bool   `json:"overwrite,omitempty"`
+	MaxBytes  int64  `json:"maxBytes,omitempty"`
+	// Pick is upload.CreateOptions.Pick, the page's mark of everything that
+	// was chosen; a client that sends none is served as before it existed.
+	Pick  *string             `json:"pick,omitempty"`
+	Files []uploadFileDeclDTO `json:"files"`
 }
 
 type uploadFileDTO struct {
@@ -73,12 +76,15 @@ type uploadRejectedDTO struct {
 }
 
 type uploadSessionDTO struct {
-	ID         string          `json:"id"`
-	Root       string          `json:"root"`
-	CreatedAt  string          `json:"createdAt"`
-	Overwrite  bool            `json:"overwrite"`
-	ChunkBytes int64           `json:"chunkBytes"`
-	Files      []uploadFileDTO `json:"files"`
+	ID         string `json:"id"`
+	Root       string `json:"root"`
+	CreatedAt  string `json:"createdAt"`
+	Overwrite  bool   `json:"overwrite"`
+	ChunkBytes int64  `json:"chunkBytes"`
+	// Pick is the create's own, by which the page tells the same choice made
+	// again; absent where the create sent none.
+	Pick  string          `json:"pick,omitempty"`
+	Files []uploadFileDTO `json:"files"`
 	// Rejected lists declared files the session would not accept. Reported,
 	// not fatal — see upload.RejectedFile.
 	Rejected []uploadRejectedDTO `json:"rejected,omitempty"`
@@ -195,7 +201,7 @@ func writeUploadError(w http.ResponseWriter, err error) {
 		// an operator reading "upload failed" while the real reason sits in a
 		// log they have no reason to open.
 		writeError(w, http.StatusServiceUnavailable, "library_read_only", err.Error())
-	case errors.Is(err, upload.ErrInvalidPath), errors.Is(err, upload.ErrUnknownRoot):
+	case errors.Is(err, upload.ErrInvalidPath), errors.Is(err, upload.ErrUnknownRoot), errors.Is(err, upload.ErrInvalidPick):
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	default:
 		logger.Error("upload request failed", "err", err)
@@ -210,6 +216,7 @@ func uploadSessionDTOOf(s *upload.Session, dupes map[string]string) uploadSessio
 		CreatedAt:  s.CreatedAt.UTC().Format("2006-01-02T15:04:05Z07:00"),
 		Overwrite:  s.Overwrite,
 		ChunkBytes: s.ChunkBytes,
+		Pick:       s.Pick,
 		Files:      make([]uploadFileDTO, 0, len(s.Files)),
 	}
 	for _, r := range s.Rejected {
@@ -252,7 +259,7 @@ func (s *Server) apiUploadCreate(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	sess, err := m.Create(decls, upload.CreateOptions{
-		Root: req.Root, Overwrite: req.Overwrite, MaxBytes: req.MaxBytes,
+		Root: req.Root, Overwrite: req.Overwrite, MaxBytes: req.MaxBytes, Pick: req.Pick,
 	})
 	if err != nil {
 		writeUploadError(w, err)
