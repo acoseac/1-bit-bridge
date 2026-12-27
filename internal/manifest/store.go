@@ -238,19 +238,21 @@ type Store struct {
 // TestIndexedAtAdvanceIsShared does.
 const indexedAtAdvanceSQL = nextDeltaStampSQL
 
-// bumpIndexedAtByPathSQL is the whole statement for the eight writers whose
+// bumpIndexedAtByPathSQL is the whole statement for the nine writers whose
 // ONLY job is the bump (UpsertVariant / deleteVariantRow, the body of
 // DeleteVariant and DeleteVariantIfUnchanged / UpsertAnalysis /
-// DeleteAnalysis / writeLyricsRowTx / UpsertAtlasLyrics / writeSampleFormatTx /
-// advanceGainedSampleFormatsTx) — one const, eight callers, so those eight
-// cannot drift from each other at all. Binds: (clock, path).
+// DeleteAnalysis / writeLyricsRowTx / settleAtlasDocTx / writeSampleFormatTx /
+// advanceGainedSampleFormatsTx / CommitWaveformRepair) — one const, nine
+// callers, so those nine cannot drift from each other at all. Binds:
+// (clock, path).
 //
-// Said FIVE until 2026-09-23, having missed UpsertAtlasLyrics
+// Said FIVE until 2026-09-23, having missed the Atlas tier's writer
 // (atlas_lyrics.go), which uses the const correctly. The rule held; the
 // count did not — an enumeration in a docblock is a claim like any other.
 // The two sample-format writers (sample_format.go, backlog B513) made it
 // eight; the second is the backfill's, which the open-time fill and the
-// header pass share.
+// header pass share. The waveform repair's (waveform_regen.go, backlog B652)
+// is the ninth.
 const bumpIndexedAtByPathSQL = `
 		UPDATE tracks
 		   SET indexed_at = MAX(?, COALESCE((SELECT MAX(indexed_at) FROM tracks), 0) + 1, COALESCE((SELECT MAX(deleted_at) FROM manifest_deletions), 0) + 1, COALESCE((SELECT CAST(v AS INTEGER) FROM scan_state WHERE k = 'deletion_journal_coverage_start_ns'), 0) + 1)
@@ -2243,19 +2245,21 @@ var migrations = []migration{
 		//
 		// `album_mbid` and `recording_mbid_at_attempt` record the identity the
 		// attempt was made AGAINST; `recording_mbid` is the answer that came
-		// back. Keeping the question separate from the answer is the point. That is what makes a retag
-		// self-invalidating: the candidate query compares them to the track's
-		// CURRENT tags, so correcting a wrong album MBID discards the stale
-		// verdict — including a terminal `instrumental` — with no scanner
-		// hook, no extra write, and nothing to remember to call.
+		// back. Keeping the question separate from the answer is the point: the
+		// candidate query compares them to the track's CURRENT ids, and an
+		// attempt that is not about the track counts as none, a terminal
+		// `instrumental` included, with no scanner hook and nothing to remember
+		// to call. `recording_mbid` also says whose words a network document
+		// holds, so one whose attempt is not about the track is asked about
+		// again (B1796).
 		//
 		// `next_attempt_at` is a DUE TIME, never a tombstone: 0 means "due
 		// now". Nothing here is allowed to mean "never look again", because
-		// the sweeper's real gate is the ABSENCE of a track_lyrics row —
-		// which is what lets a track whose local lyric was later deleted come
-		// back and be re-fetched from its cached recording_mbid. `instrumental`
-		// is the one exception (see AtlasLyricsCandidates): it is a success
-		// that legitimately leaves no row, so status alone must exclude it.
+		// the sweeper offers a track that has no track_lyrics row — which is
+		// what lets a track whose local lyric was later deleted come back and
+		// be re-fetched from its cached recording_mbid. `instrumental` is the
+		// one exception (see AtlasLyricsCandidates): it is a success that
+		// legitimately leaves no row, so status alone must exclude it.
 		//
 		// CASCADE rides the tracks PK, matching track_lyrics: a rename inserts
 		// a new path and takes the attempt with the old one.

@@ -270,12 +270,15 @@ func TestRunGCReverseSweepRemovesOrphanRows(t *testing.T) {
 	}
 
 	// Snapshot of indexed_at via the public API: `ListTracks(since:)`
-	// returns rows where `indexed_at > since`. Captured just before
-	// runGC so the reverse-sweep bump for the dead-row's parent
-	// crosses this watermark.
-	watermark := time.Now()
-	// Brief sleep so the bump (UnixNano) is strictly > watermark.
-	time.Sleep(2 * time.Millisecond)
+	// returns rows where `indexed_at > since`. The newest stamp the store
+	// has given, read just before runGC, never the clock: where the clock
+	// stands still between two writes, as Windows' does, a stamp goes past
+	// it by 1 ns, and the live row's would count as newer (B733).
+	newest, ok, err := store.LibraryWatermark(context.Background())
+	if err != nil || !ok {
+		t.Fatalf("LibraryWatermark: ok %v, err %v", ok, err)
+	}
+	watermark := time.Unix(0, newest)
 
 	var stdout, stderr bytes.Buffer
 	rc := runGC(context.Background(), &stdout, &stderr, store, transcodedDir, t.TempDir(), gcOptions{maxDeletePercent: 20})

@@ -703,11 +703,12 @@ func (s *Server) apiAutoOptimizeSweep(w http.ResponseWriter, _ *http.Request) {
 // Not a guess at an acceptable cost — the same rule this server already
 // applies to its database-accounting block, applied to the other query that
 // turned a polled handler into a full table scan. Measured at 25.8 ms over
-// 21,000 tracks: the addressable count is a scan with a `json_extract` per row
-// and two NOT EXISTS anti-joins, and the JSON predicate cannot use the
-// functional index on `$.musicBrainzAlbumID` because it is wrapped in
-// COALESCE. The Jobs page polls every 10 s, so this cuts the rate by three for
-// numbers that move once a sweep.
+// 21,000 tracks, and the count takes over half as long again since B1796: it
+// is a scan with a few `json_extract`s per row and a lookup in three other
+// tables, and the JSON predicate cannot use the functional index on
+// `$.musicBrainzAlbumID` because it is wrapped in COALESCE. The Jobs page
+// polls every 10 s, so this cuts the rate by three for numbers that move once
+// a sweep.
 const lyricsStatsTTL = 30 * time.Second
 
 // lyricsStatsSnapshot is the cached half. Unexported and unTAGGED: not a wire

@@ -115,10 +115,10 @@
         the review collapses when the upload starts, and an error raised during
         it must survive that. role=alert so it is announced, not just shown. */ -}}
     <p class="error" id="upload-error" hidden role="alert"></p>
-    {{- /* Outside #upload-review for the same reason: a write refused because
-        its library root reads as a volume not mounted (backlog B776) comes
-        after the review collapsed, and Try again carries on the same session
-        once the volume is back. */ -}}
+    {{- /* Outside #upload-review for the same reason: a chunk or a commit that
+        fails (the network, a server error, a library root that reads as a
+        volume not mounted, backlog B776) does so after the review collapsed,
+        and Try again carries on the same session. */ -}}
     <div class="row-actions" id="upload-retry" hidden>
       <button type="button" id="upload-retry-button" class="btn primary">Try again</button>
     </div>
