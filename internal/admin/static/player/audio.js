@@ -97,6 +97,14 @@ let startPermit = null;
 // element cannot say it, since load() pauses it and a track's end pauses it
 // before `ended`.
 let intent = false;
+// Whether no row of this queue has been current yet: set where nothing in a new
+// queue can play (playQueueNow), so that nothing of it is loaded, the last
+// queue's song plays on, and state.index stays that song's place. That is no
+// row of this queue, however long an add makes it: what comes next is the first
+// that can play, until a load makes a row current.
+let unstarted = false;
+// indexNow is the index playback goes on from: none, before the first row, then.
+const indexNow = () => (unstarted ? -1 : state.index);
 // The marks of the bar's own plays whose `play` event has not come (round 4,
 // T1, W1): a play() on a paused element queues one `play` event, which takes
 // the oldest mark; one on a playing element queues none and leaves none. A
@@ -637,6 +645,7 @@ function playQueueNow(tracks, start, { albumArt, shuffle, permit }) {
   state.error = "";
   const idx = clampIndex(start);
   // Where nothing can play nothing is loaded, and the index stays as it is.
+  unstarted = idx < 0 && state.index >= 0;
   reshuffle(idx < 0 ? state.index : idx);
   if (idx < 0) {
     state.error = "Nothing in this selection can play in a browser.";
@@ -719,14 +728,17 @@ export function clearQueue() {
 // letGo leaves the player at no track: the element stopped, its source and
 // what was warmed let go, and no order, cover or count of failures kept from
 // the queue it played. The lock screen is told here, since the load that lets
-// the source go takes the pause's event with it.
+// the source go takes the pause's event with it, and shows no song then, while
+// the session is this page's.
 function letGo() {
   intent = false;
   state.el?.pause();
   abandon(state.el);
   cancelPrime();
   setSessionState("paused");
+  if (navigator.mediaSession && sessionActive) navigator.mediaSession.metadata = null;
   state.index = -1;
+  unstarted = false;
   state.shuffleOrder = null;
   state.albumArt = null;
   state.skipped = 0;
@@ -764,6 +776,7 @@ function load(index, { autoplay, permit }) {
   // A load says whether this browser means to play what it loads (S2).
   intent = !!autoplay;
   state.index = index;
+  unstarted = false;
   state.degraded = target.degraded;
   state.seekable = true;
   state.error = "";
@@ -900,14 +913,14 @@ function abandon(el) {
 function peek(delta) {
   const order = state.shuffleOrder;
   if (order) {
-    const pos = order.indexOf(state.index);
+    const pos = order.indexOf(indexNow());
     const nextPos = pos + delta;
     if (nextPos < 0 || nextPos >= order.length) {
       return state.repeat === "all" ? state.queue[order[(nextPos + order.length) % order.length]] : null;
     }
     return state.queue[order[nextPos]];
   }
-  const i = state.index + delta;
+  const i = indexNow() + delta;
   if (i < 0 || i >= state.queue.length) {
     return state.repeat === "all" ? state.queue[(i + state.queue.length) % state.queue.length] : null;
   }
@@ -941,7 +954,7 @@ function advanceNow(delta, { auto = false, skip = false, permit } = {}) {
   const order = state.shuffleOrder;
   let nextIndex;
   if (order) {
-    const pos = order.indexOf(state.index);
+    const pos = order.indexOf(indexNow());
     let nextPos = pos + delta;
     if (nextPos < 0 || nextPos >= order.length) {
       if (state.repeat !== "all") { stopAtEnd(); return; }
@@ -949,7 +962,7 @@ function advanceNow(delta, { auto = false, skip = false, permit } = {}) {
     }
     nextIndex = order[nextPos];
   } else {
-    nextIndex = state.index + delta;
+    nextIndex = indexNow() + delta;
     if (nextIndex < 0 || nextIndex >= state.queue.length) {
       if (state.repeat !== "all") { stopAtEnd(); return; }
       nextIndex = (nextIndex + state.queue.length) % state.queue.length;
@@ -1035,10 +1048,11 @@ export function toggle() {
   }
   readerAction();
   // Over a failed element Play is a start: when it runs, a source it cannot
-  // use moves on, a network or decode error reloads, its retry there again.
+  // use moves on, a network or decode error reloads, its retry there again,
+  // unless what failed is the last queue's song (unstarted): that moves on too.
   requestStart((permit) => {
     const code = state.el.error?.code;
-    if (code === 4) return advanceNow(1, { permit });
+    if (code === 4 || (unstarted && code > 1)) return advanceNow(1, { permit });
     if (code !== 2 && code !== 3) return playNow(permit);
     delete state.queue[state.index]?._retried;
     state.skipped = 0;
@@ -1135,12 +1149,14 @@ function randomBelow(n) {
  * first is the index that will be current: the caller hands it over, since
  * state.index is still the last queue's while a new one is set. It stands
  * first, so that each other track plays once before the end; anywhere else,
- * the tracks drawn before it would never play. With shuffle off, or no track
- * current, there is no order.
+ * the tracks drawn before it would never play. With shuffle off, or at no
+ * track, there is no order.
  *
  * Drawn as a queue is set, as shuffle turns on and as an add selects a row at
- * no track. While a track is current an order is edited (addToOrder,
- * removeFromOrder), never drawn again, which would play again what was heard
+ * no track. While a row of this queue is current an add or a removal edits the
+ * order (addToOrder, removeFromOrder) and never draws it again, which would
+ * play again what was heard. The last queue's index, kept (unstarted), is no
+ * current row: none stands first then, and the first drawn is the next to play
  * (B1852).
  */
 function reshuffle(first) {
@@ -1151,19 +1167,17 @@ function reshuffle(first) {
     const j = randomBelow(i + 1);
     [order[i], order[j]] = [order[j], order[i]];
   }
-  // first can lie past the queue's end: one in which nothing can play keeps
-  // the last one's index (playQueueNow).
-  const at = order.indexOf(first);
+  const at = unstarted ? 0 : order.indexOf(first);
   if (at > 0) [order[0], order[at]] = [order[at], order[0]];
   state.shuffleOrder = order;
 }
 
 // addToOrder gives each row from index from on, new to the queue, a random
-// place in the order after the current track's.
+// place in the order after the current row's, or anywhere where none is.
 function addToOrder(from) {
   const order = state.shuffleOrder;
   if (!order) return;
-  const next = order.indexOf(state.index) + 1;
+  const next = order.indexOf(indexNow()) + 1;
   for (let i = from; i < state.queue.length; i++) {
     order.splice(next + randomBelow(order.length - next + 1), 0, i);
   }
@@ -1299,6 +1313,7 @@ export function take(h, play, permit) {
   readerAction();
   heldAt = null;
   state.queue = (h?.queue || []).filter(Boolean).map((t) => ({ ...t }));
+  unstarted = false;
   state.skipped = 0;
   state.error = "";
   const idx = h && h.index >= 0 && h.index < state.queue.length ? h.index : clampIndex(0);
@@ -1337,7 +1352,8 @@ export function start(permit) {
 }
 
 function playNow(permit) {
-  if (state.index < 0 || !state.queue[state.index]) return;
+  // The last queue's song plays on where it is still held, a row at its place or none.
+  if (state.index < 0 || !(state.queue[state.index] || (unstarted && state.el.getAttribute("src")))) return;
   intent = true;
   if (!state.el.getAttribute("src")) {
     loadAt(state.index, { autoplay: true, at: heldAt || 0, permit });

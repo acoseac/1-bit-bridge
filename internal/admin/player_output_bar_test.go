@@ -1755,9 +1755,52 @@ func TestAnAlbumAddedAfterAStopPlaysOnceUnderItsOwnCover(t *testing.T) { barScen
 
 // TestAnAddAfterAPlayOfNothingPlayableIsShuffledToo pins the order of a play
 // that loads nothing: a playlist's page keeps its Shuffle once its tracks have
-// failed, and the last queue's place then stays over the list, past its end
-// where the list is shorter. Each track added to it plays once, shuffled.
+// failed, and the last queue's place then stands at one of the list's own
+// rows, or past the end of the list and of what is added. Each track added
+// plays once, at the place drawn. The next four hold it where what is added
+// reaches that place.
 func TestAnAddAfterAPlayOfNothingPlayableIsShuffledToo(t *testing.T) { barScenario(t, 4) }
+
+// TestTracksAddedAfterAPlayOfNothingAreEachHeardShuffled pins that the place
+// the last queue's song keeps over a list in which nothing can play is no row
+// of that list, though an add makes it long enough to hold one there: the song
+// plays on untouched, and then each track added is heard, from the order's
+// first on.
+func TestTracksAddedAfterAPlayOfNothingAreEachHeardShuffled(t *testing.T) { barScenario(t, 2) }
+
+// TestTracksAddedAfterAPlayOfNothingAreEachHeardInTheirOrder pins the same with
+// shuffle off, from the list's first on, also where the song that played on
+// fails for good, or is paused, and Play is pressed.
+func TestTracksAddedAfterAPlayOfNothingAreEachHeardInTheirOrder(t *testing.T) { barScenario(t, 6) }
+
+// TestTracksAddedAfterAPlayOfNothingAreEachHeardOnceShuffleIsPressedAgain pins
+// the same for an order drawn while the last queue's song still plays: no row
+// is current, so none stands first in it.
+func TestTracksAddedAfterAPlayOfNothingAreEachHeardOnceShuffleIsPressedAgain(t *testing.T) {
+	barScenario(t, 2)
+}
+
+// TestTracksOfTwoAddsAfterAPlayOfNothingAreEachHeard pins the same for two adds,
+// the second alone reaching the place the last queue's song keeps.
+func TestTracksOfTwoAddsAfterAPlayOfNothingAreEachHeard(t *testing.T) { barScenario(t, 4) }
+
+// TestAStopTakesItsSongOffTheLockScreen pins that a Stop leaves no title and no
+// cover on the lock screen, which says paused.
+func TestAStopTakesItsSongOffTheLockScreen(t *testing.T) { barScenario(t, 3) }
+
+// TestAnEmptyQueueTakenFromTheBridgeTakesTheSongOffTheLockScreen pins the same
+// for a switch to this browser that hands over no track.
+func TestAnEmptyQueueTakenFromTheBridgeTakesTheSongOffTheLockScreen(t *testing.T) {
+	barScenario(t, 6)
+}
+
+// TestAnEmptiedQueueLeavesAnotherHoldersLockScreenAlone pins that a queue
+// emptied once this page has given the session up writes nothing to it.
+func TestAnEmptiedQueueLeavesAnotherHoldersLockScreenAlone(t *testing.T) { barScenario(t, 1) }
+
+// TestAnAlbumPlayedAfterAStopIsOnTheLockScreen pins that what plays after a Stop
+// is on the lock screen again, under its own title and cover.
+func TestAnAlbumPlayedAfterAStopIsOnTheLockScreen(t *testing.T) { barScenario(t, 1) }
 
 // TestAnEmptyQueueTakenFromTheBridgeLeavesNothingPlaying pins that a switch to
 // this browser that hands over no track lets go of what this browser played on

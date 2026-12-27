@@ -2133,7 +2133,7 @@ async function gatedPlaying(o = {}) {
     return answer(recOf(e, { kind: "switch-out", silence: rev }), pub({ revision: rev, silent: true }));
   });
   if (o.pend) r.el.playMode = "pend";
-  r.audio.playQueue(o.tracks || [flac(1), flac(2), flac(3)], 0);
+  r.audio.playQueue(o.tracks || [flac(1), flac(2), flac(3)], 0, { albumArt: o.albumArt });
   await settle();
   if (o.pend) return r;
   r.el.metadata(200);
@@ -8549,6 +8549,139 @@ S.TestAnAddAfterAPlayOfNothingPlayableIsShuffledToo = dealt({ 2: 1, 3: 1, 4: 3, 
     check(`the same where the last queue's place is past this one's end${again}: each once after the track that played on`, sameJSON(heard(r, n), order) && r.el.paused, heard(r, n));
   }
 });
+
+// deadList is failing beside a playlist's page whose two tracks have both
+// failed, by button, so that nothing in it can play as r.press presses it.
+async function deadList(button) {
+  const { r, t } = await failing();
+  const list = await playlistPage(rowsOf(1, 2));
+  r.press = () => list[button].click();
+  r.press();
+  await settle();
+  for (let i = 0; i < 2; i++) { r.el.fail(4); await settle(); t.fire(1200); await settle(); }
+  return r;
+}
+// addedOver presses that list over the song at place at of a queue of twelve,
+// near its end, then runs add, and checks that the song plays on as it was,
+// that place kept over the list, and that the next to play is warmed: track
+// warmed, or none, where the next row is one this browser cannot play.
+async function addedOver(r, at, add, { shuffle, warmed = null }, how) {
+  r.audio.playQueue(rowsOf(11, 22), at);
+  await settle();
+  r.el.metadata(200);
+  r.el.currentTime = 180;
+  r.press();
+  await settle();
+  const before = element(r);
+  const since = soFar(r);
+  add();
+  await settle();
+  const s = r.audio.snapshot();
+  const next = r.audios[1].src;
+  check(`${how}: shuffle ${shuffle ? "on" : "off"}, the song that played plays on as it was, and what comes next is warmed`,
+    s.shuffle === shuffle && s.repeat === "off" && s.index === at && r.el.src.endsWith(`0${11 + at}.flac`) && !r.el.paused && sameJSON(element(r), before) && sameJSON(soFar(r), since)
+      && (warmed ? next.endsWith(`0${warmed}.flac`) : next === ""),
+    [s.shuffle, s.repeat, s.index, element(r), before, soFar(r), since, next]);
+  return since[1];
+}
+// eachOnce lets the song end, and each that follows it, and checks that the
+// tracks played from the nth play on are want, then a stop.
+async function eachOnce(r, n, want, how) {
+  await playOn(r);
+  check(`${how}: each track that can play heard once, then a stop`, sameJSON(heard(r, n), want) && r.el.paused, heard(r, n));
+}
+
+S.TestTracksAddedAfterAPlayOfNothingAreEachHeardShuffled = dealt({ 13: 1, 15: 4 }, async () => {
+  const r = await deadList("shuffle");
+  const how = "three added, the last queue's place among them";
+  await eachOnce(r, await addedOver(r, 2, () => r.audio.enqueue(rowsOf(3, 5)), { shuffle: true, warmed: 4 }, how), [4, 3, 5], how);
+});
+
+S.TestTracksAddedAfterAPlayOfNothingAreEachHeardInTheirOrder = async () => {
+  const r = await deadList("play");
+  const add = () => r.audio.enqueue(rowsOf(3, 5));
+  let how = "three added, the last queue's place at the first of them";
+  await eachOnce(r, await addedOver(r, 2, add, { shuffle: false }, how), [3, 4, 5], how);
+  how = "at the second, and the song that played on fails for good, then Play";
+  let n = await addedOver(r, 3, add, { shuffle: false }, how);
+  for (let i = 0; i < 2; i++) { r.el.fail(2); await settle(); }
+  r.audio.toggle();
+  await settle();
+  await eachOnce(r, n, [14, 3, 4, 5], how);
+  how = "past them, and the song that played on paused, then Play";
+  n = await addedOver(r, 5, add, { shuffle: false }, how);
+  r.audio.toggle();
+  await settle();
+  r.audio.toggle();
+  await settle();
+  await eachOnce(r, n, [16, 3, 4, 5], how);
+};
+
+S.TestTracksAddedAfterAPlayOfNothingAreEachHeardOnceShuffleIsPressedAgain = dealt({ 13: 1, 15: 4, 16: 2, 18: 2, 19: 1 }, async () => {
+  const r = await deadList("shuffle");
+  const how = "three added, then shuffle off and on again";
+  const add = () => { r.audio.enqueue(rowsOf(3, 5)); r.audio.setShuffle(false); r.audio.setShuffle(true); };
+  await eachOnce(r, await addedOver(r, 2, add, { shuffle: true, warmed: 4 }, how), [4, 5, 3], how);
+});
+
+S.TestTracksOfTwoAddsAfterAPlayOfNothingAreEachHeard = dealt({ 13: 1, 14: 3, 15: 2 }, async () => {
+  const r = await deadList("shuffle");
+  const add = () => { r.audio.enqueue(rowsOf(3, 4)); r.audio.enqueue(rowsOf(5, 6)); };
+  let how = "two added, then two, the last queue's place among the second";
+  await eachOnce(r, await addedOver(r, 4, add, { shuffle: true, warmed: 6 }, how), [6, 3, 5, 4], how);
+  how = "the same, then shuffle turned off";
+  const off = () => { add(); r.audio.setShuffle(false); };
+  await eachOnce(r, await addedOver(r, 4, off, { shuffle: false }, how), [3, 4, 5, 6], how);
+});
+
+// lockScreen is what the lock screen shows: a title, its cover, and the state.
+const lockScreen = () => [session.metadata?.title, session.metadata?.artwork?.[0]?.src, session.playbackState];
+// offTheLockScreen checks that nothing of what played is on it any more.
+const offTheLockScreen = (how) => check(`${how}: no song on the lock screen, and it says paused`, session.metadata === null && session.playbackState === "paused", [session.metadata, session.playbackState]);
+
+S.TestAStopTakesItsSongOffTheLockScreen = async () => {
+  const r = await pageRig();
+  r.audio.playQueue(rowsOf(1, 3), 0, { albumArt: "/cover/a" });
+  await settle();
+  check("a song playing, its title and its cover on the lock screen", sameJSON(lockScreen(), ["T1", "/cover/a", "playing"]), lockScreen());
+  session.handlers.stop();
+  offTheLockScreen("right after the Stop");
+  await settle();
+  offTheLockScreen("and once the element has told what it had left to tell");
+};
+
+S.TestAnEmptyQueueTakenFromTheBridgeTakesTheSongOffTheLockScreen = async () => {
+  const { r, k } = await switchOutstanding({ empty: true, albumArt: "/cover/a" });
+  check("a song playing on, its title and its cover on the lock screen", sameJSON(lockScreen(), ["T1", "/cover/a", "playing"]), lockScreen());
+  await answered(k);
+  check("the bridge's queue, taken, holds nothing", r.audio.snapshot().queue.length === 0, r.audio.snapshot().queue.length);
+  offTheLockScreen("once it is taken");
+};
+
+S.TestAnEmptiedQueueLeavesAnotherHoldersLockScreenAlone = async () => {
+  const r = await pageRig();
+  r.audio.playQueue(rowsOf(1, 3), 0, { albumArt: "/cover/a" });
+  await settle();
+  r.audio.setMediaSession(false);
+  const theirs = new MediaMetadata({ title: "Another's" });
+  session.metadata = theirs;
+  session.playbackState = "playing";
+  r.audio.clearQueue();
+  await settle();
+  check("the session given up, then the queue emptied: another holder's title and state stand", r.audio.snapshot().queue.length === 0 && session.metadata === theirs && session.playbackState === "playing",
+    [r.audio.snapshot().queue.length, session.metadata, session.playbackState]);
+};
+
+S.TestAnAlbumPlayedAfterAStopIsOnTheLockScreen = async () => {
+  const r = await pageRig();
+  r.audio.playQueue(rowsOf(1, 3), 0, { albumArt: "/cover/a" });
+  await settle();
+  session.handlers.stop();
+  await settle();
+  r.audio.playQueue(rowsOf(21, 23), 1, { albumArt: "/cover/b" });
+  await settle();
+  check("an album played after a Stop: its own title and cover on the lock screen", sameJSON(lockScreen(), ["T22", "/cover/b", "playing"]), lockScreen());
+};
 
 S.TestAnEmptyQueueTakenFromTheBridgeLeavesNothingPlaying = async () => {
   const { r, k } = await switchOutstanding({ empty: true });
