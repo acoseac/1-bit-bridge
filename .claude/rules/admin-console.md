@@ -101,6 +101,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   same class covers apply-semantics stated in three places (badge, hint prose,
   server report); each surface is walked from its own side, because a test that
   walks one proves nothing about the others.
+- **The Settings page and the trays never bound the snapshot count, leave it out unless changed or unconfirmed, and refuse a number that is not plain digits; an axis says its order, nobody infers it from its entries** (B1849, B1843). → History-rules-admin-console.md
 - **`.small` had no rule in either stylesheet for months**, and `.hint.warn` /
   `.error` were inert class combinations — everything asking to recede rendered
   at body size. A test connects emitted classes to rules and records which are
