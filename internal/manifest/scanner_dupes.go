@@ -134,9 +134,9 @@ func (s *Scanner) restampDuplicatesNonFatal(ctx context.Context) {
 //     deleted, or the key changed) are cleared; a row transitioning
 //     suppressed→served carries the strict-advance indexed_at bump so
 //     delta-syncing clients recover it. Rows BECOMING suppressed are
-//     not bumped — they leave the served stream, and already-synced
-//     clients keep them (hidden by the client-side dedup) until their
-//     next full sync; that asymmetry is the whole delta story.
+//     not bumped — they leave the served stream, and a tombstone in the
+//     deletion journal tells already-synced clients to drop them
+//     (DupeStamp.JournalDelete).
 //  4. Persist the DupeSummary scan-state document for the admin tiles
 //     and the CLI (after the stamps commit, so the summary always
 //     describes applied state).

@@ -4333,6 +4333,12 @@ func (t *immediateTx) execEnd(ctx context.Context, stmt string) error {
 
 // prepareTrackUpsert prepares the one INSERT both track upserts run.
 // first_indexed_at is written only on insert; the conflict arm leaves it.
+//
+// The two binds after the row's values are its condition: whether the path
+// must still have a row, 0 or 1, and the path again. With 1 a path that has
+// none is not inserted, and the statement changes no row
+// (upsertTrackBatch's hadRow). Asked here, inside the write, no deletion can
+// come between the question and the answer.
 func prepareTrackUpsert(ctx context.Context, tx dbTx) (*sql.Stmt, error) {
 	return tx.PrepareContext(ctx, `
 		INSERT INTO tracks(path, size, mtime_ns, tags_json, indexed_at,
@@ -4341,7 +4347,8 @@ func prepareTrackUpsert(ctx context.Context, tx dbTx) (*sql.Stmt, error) {
 		                   folder_art_key, extract_refused, first_indexed_at,
 		                   sample_format, sample_format_size, sample_format_mtime_ns,
 		                   correction_key)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+		 WHERE ? = 0 OR EXISTS (SELECT 1 FROM tracks WHERE path = ?)
 		ON CONFLICT(path) DO UPDATE SET
 			size          = excluded.size,
 			mtime_ns      = excluded.mtime_ns,
@@ -4436,7 +4443,7 @@ func prepareTrackUpsert(ctx context.Context, tx dbTx) (*sql.Stmt, error) {
 // before that read: a deferred transaction that reads and then writes
 // fails SQLITE_BUSY_SNAPSHOT when another connection commits in between,
 // and busy_timeout does not retry that code. Binding that integer (the
-// fifth VALUES placeholder) keeps a same-nanosecond rewrite strictly past
+// fifth placeholder) keeps a same-nanosecond rewrite strictly past
 // a cursor the client already holds, including a tombstone or a coverage
 // start above this row. The conflict arm stores it with
 // indexed_at = excluded.indexed_at. first_indexed_at stays the scan clock.
@@ -4474,7 +4481,8 @@ func (s *Store) UpsertTrack(ctx context.Context, t *Track) error {
 	_, err = stmt.ExecContext(ctx, t.Path, t.Size, t.ModTime.UnixNano(), raw, stamp,
 		rate, bits, isDSD, codec, ExtractorVersion, t.audioMD5, compression, t.folderArtKey,
 		boolToInt(t.extractRefused), firstIndexedInsertNS(t.carryFirstIndexedNS, now),
-		sampleFormatColumn(t), t.Size, t.ModTime.UnixNano(), t.correctionKey)
+		sampleFormatColumn(t), t.Size, t.ModTime.UnixNano(), t.correctionKey,
+		0, t.Path)
 	if err != nil {
 		return err
 	}
@@ -4505,10 +4513,28 @@ func (s *Store) UpsertTrack(ctx context.Context, t *Track) error {
 }
 
 // UpsertTrackBatch writes (or replaces) many tracks inside a single
+// transaction, whether or not their paths have rows: upsertTrackBatch with
+// no condition. The scanner's writer asks for one.
+func (s *Store) UpsertTrackBatch(ctx context.Context, ts []*Track) error {
+	_, err := s.upsertTrackBatch(ctx, ts, nil)
+	return err
+}
+
+// upsertTrackBatch writes (or replaces) many tracks inside a single
 // transaction with one prepared statement reused across rows. The
 // scanner's writer goroutine calls this with up-to-`scanBatchSize`
 // rows per flush — collapsing the N×fsync of per-row autocommit (50k
 // transactions on a 50k-track library) into ~N/500 transactions.
+//
+// hadRow answers whether a path had a row when the caller took what it
+// writes. Such a path is written only while it still has one, so a track
+// deleted since (the console's trash) is not put back by what was read of
+// its file before (backlog B1801). A nil hadRow asks that of no path. It
+// is called before the lock is taken.
+//
+// It returns the tracks it wrote, once they are committed. One whose row
+// was gone is left out, and its lyrics are not written; a batch of nothing
+// else commits nothing and announces no change of the library.
 //
 // Empty input is a no-op. On any per-row error the transaction rolls
 // back via the deferred Rollback (Commit-after-Rollback is harmless),
@@ -4519,9 +4545,9 @@ func (s *Store) UpsertTrack(ctx context.Context, t *Track) error {
 // `MarkEnriched` / `WipeAllTracks` / `DeleteTracksByPrefix` don't
 // interleave their multi-statement sections with our writes — matches
 // the existing convention from those callers.
-func (s *Store) UpsertTrackBatch(ctx context.Context, ts []*Track) error {
+func (s *Store) upsertTrackBatch(ctx context.Context, ts []*Track, hadRow func(path string) bool) ([]*Track, error) {
 	if len(ts) == 0 {
-		return nil
+		return nil, nil
 	}
 	// Pre-marshal every row OUTSIDE the lock so the critical section
 	// only covers the actual SQLite writes. JSON marshalling 500 rows
@@ -4545,12 +4571,13 @@ func (s *Store) UpsertTrackBatch(ctx context.Context, ts []*Track) error {
 		firstNS     int64
 		sampleFmt   string
 		corrKey     string
+		needsRow    int
 	}
 	rows := make([]row, len(ts))
 	for i, t := range ts {
 		raw, err := marshalForStorage(t)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		rate, bits, isDSD, codec, compression := formatColumnBinds(t)
 		rows[i] = row{
@@ -4569,6 +4596,7 @@ func (s *Store) UpsertTrackBatch(ctx context.Context, ts []*Track) error {
 			firstNS:     t.carryFirstIndexedNS,
 			sampleFmt:   sampleFormatColumn(t),
 			corrKey:     t.correctionKey,
+			needsRow:    boolToInt(hadRow != nil && hadRow(t.Path)),
 		}
 	}
 
@@ -4577,7 +4605,7 @@ func (s *Store) UpsertTrackBatch(ctx context.Context, ts []*Track) error {
 	beginAt := time.Now()
 	tx, err := s.beginImmediate(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	observeLockWait("upsert_batch", beginAt)
 	defer func() { _ = tx.Rollback() }()
@@ -4590,27 +4618,40 @@ func (s *Store) UpsertTrackBatch(ctx context.Context, ts []*Track) error {
 	// clock, not this stamp.
 	stmt, err := prepareTrackUpsert(ctx, tx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer stmt.Close()
 	now := s.now().UnixNano()
 	stamp, err := readNextDeltaStamp(ctx, tx, now)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if s.afterDeltaStampRead != nil {
 		s.afterDeltaStampRead()
 	}
-	for _, r := range rows {
-		if _, err := stmt.ExecContext(ctx, r.path, r.size, r.mtime, r.tagsRaw, stamp,
+	written := make([]*Track, 0, len(ts))
+	for i, r := range rows {
+		res, err := stmt.ExecContext(ctx, r.path, r.size, r.mtime, r.tagsRaw, stamp,
 			r.rate, r.bits, r.isDSD, r.codec, ExtractorVersion, r.audioMD5, r.compression, r.artKey,
-			r.refused, firstIndexedInsertNS(r.firstNS, now), r.sampleFmt, r.size, r.mtime, r.corrKey); err != nil {
-			return err
+			r.refused, firstIndexedInsertNS(r.firstNS, now), r.sampleFmt, r.size, r.mtime, r.corrKey,
+			r.needsRow, r.path)
+		if err != nil {
+			return nil, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if n > 0 {
+			written = append(written, ts[i])
 		}
 	}
-	for _, t := range ts {
+	if len(written) == 0 {
+		return nil, nil
+	}
+	for _, t := range written {
 		if _, err := writeLyricsRowTx(ctx, tx, t, now); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	// Tombstone clear (deletion_journal.go): one served-tombstone sweep
@@ -4621,13 +4662,13 @@ func (s *Store) UpsertTrackBatch(ctx context.Context, ts []*Track) error {
 	// `dupe_suppressed = 0` guard in lockstep with the single-row path,
 	// so a content-changed-but-still-suppressed row's tombstone stays.
 	if _, err := tx.ExecContext(ctx, clearAllServedTombstonesSQL); err != nil {
-		return err
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return nil, err
 	}
 	s.noteLibrary(ctx)
-	return nil
+	return written, nil
 }
 
 // DeleteTrack removes a track by path. Missing rows are not an error.

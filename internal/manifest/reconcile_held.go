@@ -271,10 +271,11 @@ func (s *Scanner) takeHeldReconciles() []*Track {
 // while one judged against its siblings' stored rows would be voted back to
 // the old reading, row by row, and never applied.
 //
-// A re-read whose row is gone (reaped since its worker read it) writes
-// nothing. A failed stream writes the held re-reads as they stand
-// (settleHeldUnreconciled's answer); a shutdown writes nothing, and the next
-// scan re-reads them, since their rows keep their stale version.
+// A re-read whose row is gone (reaped since its worker read it, or deleted
+// by the console before its own write: writeHeld) writes nothing. A failed
+// stream writes the held re-reads as they stand (settleHeldUnreconciled's
+// answer); a shutdown writes nothing, and the next scan re-reads them, since
+// their rows keep their stale version.
 func (s *Scanner) settleHeldReconciles(ctx context.Context, routedSet map[string]struct{}) int {
 	held := s.takeHeldReconciles()
 	if len(held) == 0 || ctx.Err() != nil {
@@ -355,8 +356,11 @@ func (s *Scanner) mergeHeldWithStored(ctx context.Context, held []*Track) ([]*Tr
 
 // writeHeld writes merged re-reads, each stamped when it marshals as its
 // stored row (markStampIfUnchanged) and written whole otherwise, in the
-// writer's batches. It returns how many rows it wrote, and how many of the
-// re-reads it stamped and wrote whole.
+// writer's batches. Every one of them had a row when it was merged
+// (mergeHeldWithStored), so a whole write asks that the row is still there:
+// one the console deleted since is not put back (backlog B1801). It returns
+// how many rows it wrote, how many of the re-reads it stamped, and how many
+// whole rewrites the store took.
 func (s *Scanner) writeHeld(ctx context.Context, live []*Track, stored map[string]*Track) (written, stamped, rewritten int) {
 	var full, stamps []*Track
 	for _, t := range live {
@@ -370,13 +374,14 @@ func (s *Scanner) writeHeld(ctx context.Context, live []*Track, stored map[strin
 	s.noteBeforeHeldWrite()
 	for start := 0; start < len(full); start += scanBatchSize {
 		chunk := full[start:min(start+scanBatchSize, len(full))]
-		if err := s.store.UpsertTrackBatch(ctx, chunk); err != nil {
+		kept, err := s.store.upsertTrackBatch(ctx, chunk, func(string) bool { return true })
+		if err != nil {
 			if failure := ctxerr.WithoutCancellation(ctx, err); failure != nil {
 				scanLogger.Error("upsert batch", "rows", len(chunk), "err", failure)
 			}
-			continue
 		}
-		written += len(chunk)
+		written += len(kept)
+		rewritten += len(kept)
 	}
 	for start := 0; start < len(stamps); start += scanBatchSize {
 		chunk := stamps[start:min(start+scanBatchSize, len(stamps))]
@@ -393,5 +398,5 @@ func (s *Scanner) writeHeld(ctx context.Context, live []*Track, stored map[strin
 		s.progress.Add(int64(written))
 		s.noteScanProgress(time.Now())
 	}
-	return written, len(stamps), len(full)
+	return written, len(stamps), rewritten
 }

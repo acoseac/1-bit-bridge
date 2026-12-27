@@ -154,16 +154,7 @@ func (u *scanUnderway) requireDeleted(t *testing.T, when, rel string, changed ..
 	if ly != nil {
 		t.Errorf("%s: the deleted track has lyrics again, from %q", when, ly.SidecarName)
 	}
-	m := deltaSince(t, u.srv, u.cursor)
-	if m.DeltaIncomplete {
-		t.Errorf("%s: the delta sends the phone to a full sync", when)
-	}
-	if want := []string{rel}; !slices.Equal(m.Deleted, want) {
-		t.Errorf("%s: the delta's deletions are %+q, want %+q", when, m.Deleted, want)
-	}
-	if got := deltaTracks(m); !slices.Equal(got, changed) {
-		t.Errorf("%s: the delta's tracks are %+q, want %+q", when, got, changed)
-	}
+	requireDelta(t, u.srv, when, u.cursor, []string{rel}, changed)
 }
 
 // requireNothingAnnounced fails if the store has announced a library change
@@ -201,14 +192,26 @@ func deltaSince(t *testing.T, srv *Server, cursor time.Time) manifest.Manifest {
 	return m
 }
 
-// deltaTracks is the path of every track a delta carries, sorted.
-func deltaTracks(m manifest.Manifest) []string {
+// requireDelta fails unless the delta a phone holding cursor is sent covers
+// all there was since, and holds exactly the deletions and the tracks given,
+// both sorted.
+func requireDelta(t *testing.T, srv *Server, when string, cursor time.Time, deleted, tracks []string) {
+	t.Helper()
+	m := deltaSince(t, srv, cursor)
+	if m.DeltaIncomplete {
+		t.Errorf("%s: the delta sends the phone to a full sync", when)
+	}
+	if !slices.Equal(m.Deleted, deleted) {
+		t.Errorf("%s: the delta's deletions are %+q, want %+q", when, m.Deleted, deleted)
+	}
 	var paths []string
 	for _, tr := range m.Tracks {
 		paths = append(paths, tr.Path)
 	}
 	slices.Sort(paths)
-	return paths
+	if !slices.Equal(paths, tracks) {
+		t.Errorf("%s: the delta's tracks are %+q, want %+q", when, paths, tracks)
+	}
 }
 
 // requireTitle fails unless rel's row carries the title its file holds now.
@@ -565,4 +568,62 @@ func TestASuppressionOfATrashedCopyAnnouncesNothing(t *testing.T) {
 	u.finish(t)
 	u.requireNothingAnnounced(t)
 	u.requireDeleted(t, "once the stamps were written", dupeTwin)
+}
+
+// TestARestoredTrackIsServedAndItsDeletionForgotten: a track deleted and put
+// back has no row when the restore's scan starts, so it is new to that scan,
+// which writes it as it writes any new file. Its entry leaves the deletion
+// journal, and a phone that has dropped the track is sent it again.
+func TestARestoredTrackIsServedAndItsDeletionForgotten(t *testing.T) {
+	srv, _ := newScannedAlbum(t)
+	trashPaths(t, srv, heldTarget)
+	wantRows(t, srv, "after the delete", heldSibling)
+	if n := journalled(t, srv, heldTarget); n != 1 {
+		t.Fatalf("the deletion journal holds %d entries for the deleted track, want 1", n)
+	}
+	cursor := libraryCursor(t, srv)
+
+	restoreTheOneEntry(t, srv)
+
+	requireTitle(t, srv, heldTarget, "Target")
+	requireDelta(t, srv, "after the restore", cursor, nil, []string{heldTarget})
+	if n := journalled(t, srv, heldTarget); n != 0 {
+		t.Errorf("the deletion journal still holds %d entries for the restored track", n)
+	}
+}
+
+// TestACopyServedAgainIsSentAndItsDeletionForgotten: the duplicates filter
+// hides a copy from every device, and later shows it again. Hidden, the copy
+// keeps its row and a phone is sent its deletion. Shown again, its row is newer
+// than anything that phone has seen, so it is sent the copy, and the deletion
+// has left the journal.
+func TestACopyServedAgainIsSentAndItsDeletionForgotten(t *testing.T) {
+	srv, _ := newScannedPair(t)
+	filter := func(mode dupes.FilterMode) {
+		t.Helper()
+		setDupeFilter(srv, mode)
+		if _, err := srv.deps.Scanner.RestampDuplicates(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	filter(dupes.FilterOff)
+	wantServed(t, srv, "with the filter off", dupeLoser, dupeWinner, dupeSolo)
+
+	cursor := libraryCursor(t, srv)
+	filter(dupes.FilterHighestQuality)
+	requireDelta(t, srv, "with the copy hidden", cursor, []string{dupeLoser}, nil)
+	wantRows(t, srv, "with the copy hidden", dupeLoser, dupeWinner, dupeSolo)
+	if n := readInt(t, srv, `SELECT dupe_suppressed FROM tracks WHERE path = ?`, dupeLoser); n != 1 {
+		t.Errorf("the hidden copy's row is marked %d, want 1", n)
+	}
+
+	cursor = libraryCursor(t, srv)
+	filter(dupes.FilterOff)
+	requireDelta(t, srv, "with the copy served again", cursor, nil, []string{dupeLoser})
+	if at := readInt(t, srv, `SELECT indexed_at FROM tracks WHERE path = ?`, dupeLoser); at <= cursor.UnixNano() {
+		t.Errorf("the copy's row is stamped %d, which is not past the phone's %d", at, cursor.UnixNano())
+	}
+	if n := journalled(t, srv, dupeLoser); n != 0 {
+		t.Errorf("the deletion journal still holds %d entries for the copy served again", n)
+	}
 }
