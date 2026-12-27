@@ -203,6 +203,53 @@ func TestABarLinkOnAnOperatorPageRendersItsPage(t *testing.T) {
 	listScenario(t, 10, boostScriptFile(t))
 }
 
+// TestAKeyOfTheCamelotWheelLeavesTheMusicPlaying (backlog B1850): this browser
+// playing an album, a key with tracks clicked, or Enter pressed on it, on the
+// dashboard's wheel: the boost router swaps /tracks?camelot=8A in, the player
+// asks the bridge for that key's tracks and shows them, one history entry is
+// added, one Back returns to the dashboard and its wheel, and the same audio
+// element plays on with no full page load. Until then the key set
+// location.href, a full page load, which ended playback. With boost off
+// (?boost=0) no popstate listener could bring the dashboard back, so the key
+// is one ordinary page load and nothing is swapped or pushed.
+func TestAKeyOfTheCamelotWheelLeavesTheMusicPlaying(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		checks int
+		boost  string
+	}{
+		{"AClick", 6, "true"},
+		{"Enter", 6, "true"},
+		{"TheBoostRouterOff", 3, "false"},
+	} {
+		t.Run(c.name, func(t *testing.T) { listScenario(t, c.checks, wheelScriptFile(t, c.boost)) })
+	}
+}
+
+// wheelScriptFile writes app.js's boost router, its BOOST_ENABLED as given, and
+// its Camelot wheel, assembled from the shipped app.js, to a file for the list
+// harness to run. The page's init, at the load and after each swap, is the
+// wheel's alone: what else the dashboard's initStats wires is not in the page
+// model.
+func wheelScriptFile(t *testing.T, boost string) string {
+	t.Helper()
+	src := readConsoleJS(t, "static/app.js")
+	if !strings.Contains(extractJSFunction(t, src, "initStats"), "\n  initCamelotWheel();\n") {
+		t.Fatal("the dashboard's initStats does not draw the Camelot wheel, which this script's dispatchPageInit does in its place")
+	}
+	prefix := jsStatement(t, src, "const CAMELOT_NS = ") + strings.NewReplacer(
+		"const BOOST_ENABLED = true;", "const BOOST_ENABLED = "+boost+";",
+		"function dispatchPageInit() {}", "function dispatchPageInit() { initCamelotWheel(); }",
+	).Replace(boostPrefix) + "dispatchPageInit();\n"
+	script := withReachedFunctions(t, prefix, src, "wireBoostRouter", "initCamelotWheel")
+	requireCarried(t, prefix, script[len(prefix):], src)
+	path := filepath.Join(t.TempDir(), "wheel.js")
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 // TestTheBarsOpenerOpensNowOnAPlayerPage (CON025): this browser playing, the
 // albums scrolled to row 150, the bar's opener renders Now Playing in the
 // same player view with one entry, asking no page of the server and nothing

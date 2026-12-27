@@ -10,7 +10,8 @@
 // Every race is made by holding a request (hold), never by a timer: a held
 // request answers when the scenario lets it go. The script after the scenario,
 // where its Go test hands one over, is app.js's setDisabled and its
-// publication on window, cut from the shipped app.js (sharedControls).
+// publication on window, cut from the shipped app.js (sharedControls); a
+// scenario that wires no controls reads its own input there (process.argv[4]).
 
 const [, , dirURL, scenarioName, controlsScript] = process.argv;
 const R = { pass: [], fail: [], log: [] };
@@ -8677,6 +8678,42 @@ S.TestTheOwnersPointerDownAgainEndsItsScrubFirst = async () => {
   down("M");
   down("Z");
   check("down on M, its end never delivered, then down on Z: the lift heard between M's jump and Z's", sameJSON(calls.slice(n), ["M", "lift", "Z"]), calls.slice(n));
+};
+
+S.TestALetterInTwoGroupsIsOneEntryOfTheRail = async () => {
+  const pg = page();
+  const ui = await import(new URL("ui.js", dirURL));
+  // Each list as the bridge answered it: its names, in order, and its buckets.
+  for (const { list, names, buckets } of JSON.parse(process.argv[4])) {
+    let jumps = [];
+    const rail = ui.indexRail(buckets, (b) => jumps.push(names[b.offset]));
+    pg.body.appendChild(rail);
+    const m = railModel(rail, { h: 40 });
+    const letter = (k) => m.entries.find((n) => n.textContent === k);
+    const counts = ["#", "B"].map((k) => letter(k).getAttribute("title"));
+    check(`${list}: the one # counts the names of both its groups`, sameJSON(counts, ["2 under #", "1 under B"]), counts);
+    const point = (type, on, k, fy, o) => on.fire(type, { pointerType: "touch", pointerId: 3, isPrimary: true, ...m.at(letter(k), fy), ...o });
+    const ways = {
+      click: [["123"], (fy) => {
+        point("pointerdown", letter("#"), "#", fy, { pointerType: "mouse", pointerId: 1 });
+        point("click", letter("#"), "#", fy, { detail: 1 });
+      }],
+      tap: [["123"], (fy) => {
+        point("pointerdown", letter("#"), "#", fy);
+        point("pointerup", rail, "#", fy);
+        point("click", letter("#"), "#", fy, { detail: 1 });
+      }],
+      scrub: [["Bach", "123"], (fy) => {
+        point("pointerdown", letter("B"), "B", 0.5);
+        point("pointermove", rail, "#", fy);
+        point("pointerup", rail, "#", fy);
+      }],
+    };
+    for (const [way, [want, go]] of Object.entries(ways)) {
+      const took = [0.1, 0.9].map((fy) => { jumps = []; go(fy); return jumps; });
+      check(`${list}: a ${way} at the top of # and one at its bottom each jump to 123, once`, sameJSON(took, [want, want]), took);
+    }
+  }
 };
 
 // ---- This browser's shuffle order, and an add at no track (B1852, B1853) ----

@@ -200,22 +200,21 @@ func TestTheListsTakeANameFilter(t *testing.T) {
 	}
 }
 
-// TestAFilteredGenreListDrawsNoRail holds the genre rail to the list before
-// its name filter: genres are ordered by track count, so a filter that leaves
-// one genre, which reads in letter order, still draws no rail, while the
-// composers, alphabetical, keep theirs filtered.
+// TestAFilteredGenreListDrawsNoRail: genres are ordered by track count, so
+// they draw no rail, not even where a filter leaves one genre, which reads in
+// letter order; the composers, alphabetical, keep theirs filtered.
 func TestAFilteredGenreListDrawsNoRail(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 	seedNameFilterLibrary(t, srv)
 	if all := getFiltered(t, srv, "/api/player/genres", "entries", "name"); all.buckets(t) != nil || len(all.names) != 4 {
-		t.Fatalf("genres: %q with buckets %v: the case's genre list is not count-ordered", all.names, all.buckets(t))
+		t.Fatalf("genres: %q with buckets %v: want all four, and no rail", all.names, all.buckets(t))
 	}
 	one := getFiltered(t, srv, "/api/player/genres?q=acid", "entries", "name")
 	if !slices.Equal(one.names, []string{"Acid Jazz"}) {
 		t.Fatalf("genres q=acid: %q", one.names)
 	}
 	if _, sent := one.keys["buckets"]; sent {
-		t.Errorf("genres q=acid sends buckets %v: the rail was decided on the filtered list", one.buckets(t))
+		t.Errorf("genres q=acid sends buckets %v: a list by track count has no rail", one.buckets(t))
 	}
 	if b := getFiltered(t, srv, "/api/player/composers?q=beatles", "entries", "name").buckets(t); len(b) != 1 || b[0].Key != "B" {
 		t.Errorf("composers q=beatles: buckets %v, want the filtered list's one letter", b)

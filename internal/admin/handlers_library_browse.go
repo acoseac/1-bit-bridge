@@ -923,6 +923,10 @@ func (s *Server) apiLibraryBrowseProjection(w http.ResponseWriter, r *http.Reque
 //
 // Empty input returns ("", true) — that's the root-level browse.
 //
+// Nothing is trimmed: a blank is part of the name it stands in, so
+// a folder may begin or end with one, or be called by blanks alone,
+// and trimmed it would be its neighbour, or the root (B1841).
+//
 // We deliberately call `path.Clean` WITHOUT a leading slash so
 // the function preserves any unresolved `..` segments. A `..`
 // at the root of the cleaned result means the input would
@@ -930,7 +934,6 @@ func (s *Server) apiLibraryBrowseProjection(w http.ResponseWriter, r *http.Reque
 // silently absorb such cases (path.Clean("/../etc") returns
 // "/etc", losing the escape signal).
 func normaliseBrowsePath(raw string) (string, bool) {
-	raw = strings.TrimSpace(raw)
 	// Forward slashes only — manifest stores forward-slash paths
 	// exclusively. Reject the input rather than silently
 	// normalising backslashes.
@@ -953,8 +956,12 @@ func normaliseBrowsePath(raw string) (string, bool) {
 	// path.Clean("") and path.Clean(".") both return "." — both
 	// mean "the root we already are at." Map to empty so callers
 	// that compare `==""` don't have to handle a special sentinel.
+	// Slashes and single dots alone, which hold no two dots side by
+	// side, ask for the root. A name with a `..` after it (" /..",
+	// "foo/..") cleans to it too and is refused: a scope that names a
+	// folder never becomes the whole library.
 	if cleaned == "." {
-		return "", true
+		return "", !strings.Contains(raw, "..")
 	}
 	// `..` at the head of the cleaned result means the input
 	// would resolve above the library root. path.Clean leaves

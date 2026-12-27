@@ -315,15 +315,25 @@ func TestTheConsolesErrorsCarryTheirCodeUnderTheHostedSwitchAlone(t *testing.T) 
 }
 
 // TestTheConsoleKeepsTheBaseRenditionAlphabetUnderTheHostedSwitchAlone: the
-// DSD compact tier's rendition id takes /v1/media-url's alphabet only where
-// direct media is on, so under the hosted switch alone the console refuses
-// it as before, 400 bad_request, before any lookup.
+// console takes /v1/media-url's alphabet only where direct media is on, so
+// under the hosted switch alone an id only that alphabet takes is refused as
+// before, 400 bad_request, before any lookup. The DSD compact tier's id is in
+// the console's own (B1845): it is looked up, and this track has no such copy.
 func TestTheConsoleKeepsTheBaseRenditionAlphabetUnderTheHostedSwitchAlone(t *testing.T) {
 	h := startHostedBridge(t, holdFileDoc(1, "active", nil, 1), nil)
-	for _, route := range []string{"/api/player/audio", "/api/player/download"} {
-		resp, body := dmConsoleGet(t, h.consoleBridge, route+"?path="+dmTrack+"&variant=optimized-dsd-v2-44100-16")
-		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "invalid variant id") {
-			t.Errorf("%s with the compact tier's id answered %d %q, want 400 invalid variant id", route, resp.StatusCode, body)
+	for _, c := range []struct {
+		variant string
+		status  int
+		message string
+	}{
+		{"optimized-dsd-dsd-v2-44100-16", http.StatusBadRequest, "invalid variant id"},
+		{"optimized-dsd-v2-44100-16", http.StatusNotFound, "no such variant"},
+	} {
+		for _, route := range []string{"/api/player/audio", "/api/player/download"} {
+			resp, body := dmConsoleGet(t, h.consoleBridge, route+"?path="+dmTrack+"&variant="+c.variant)
+			if resp.StatusCode != c.status || !strings.Contains(string(body), c.message) {
+				t.Errorf("%s with the id %s answered %d %q, want %d %s", route, c.variant, resp.StatusCode, body, c.status, c.message)
+			}
 		}
 	}
 }

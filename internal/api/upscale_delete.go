@@ -358,8 +358,10 @@ func parseVariantDeleteQuery(q map[string][]string) (req VariantDeleteRequest, e
 
 	hasPrefix := has("prefix")
 	hasPath := has("path")
-	prefix := strings.TrimSpace(get("prefix"))
-	pathParam := strings.TrimSpace(get("path"))
+	// Neither path is trimmed: a blank is part of the name it stands in, and
+	// without it a delete of `Live ` was one of its neighbour `Live` (B1841).
+	prefix := get("prefix")
+	pathParam := get("path")
 	confirm := strings.EqualFold(get("confirm"), "true")
 	// Kind narrows the delete to one variant kind. Empty preserves
 	// the pre-feature behaviour (deletes BOTH kinds matching the

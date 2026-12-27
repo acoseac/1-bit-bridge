@@ -96,9 +96,10 @@ type playerBucketDTO struct {
 //
 // letterAt returns the bucket for one entry; a caller that sorts by a
 // different key passes a different letterAt, which is why this takes a
-// function instead of reading a Bucket field. A key that came back
-// after another would make a second bucket: each caller's keys follow
-// its sort, so every key is one run.
+// function instead of reading a Bucket field. A key that comes back
+// after another makes a second bucket. Each caller's keys follow its
+// sort, so every key is one run but the letters' #: a name that starts
+// with a digit sorts before A, and one such as Łukaszewski after Z.
 func buildBuckets(n int, letterAt func(i int) string) []playerBucketDTO {
 	if n == 0 {
 		return nil
@@ -805,14 +806,22 @@ func (s *Server) apiPlayerArtists(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiPlayerGenres(w http.ResponseWriter, r *http.Request) {
-	s.serveAxis(w, r, func(c *librarycat.Catalog) []librarycat.AxisEntry { return c.Genres })
+	s.serveAxis(w, r, false, func(c *librarycat.Catalog) []librarycat.AxisEntry { return c.Genres })
 }
 
 func (s *Server) apiPlayerComposers(w http.ResponseWriter, r *http.Request) {
-	s.serveAxis(w, r, func(c *librarycat.Catalog) []librarycat.AxisEntry { return c.Composers })
+	s.serveAxis(w, r, true, func(c *librarycat.Catalog) []librarycat.AxisEntry { return c.Composers })
 }
 
-func (s *Server) serveAxis(w http.ResponseWriter, r *http.Request,
+// serveAxis answers a page of the genres or of the composers.
+//
+// alphabetical is the order the catalog gives the axis (librarycat.finishAxis):
+// composers go by surname, genres by track count, over which a letter rail
+// would point at scattered offsets and mislead. The caller says it, because
+// the entries can't: a composer such as Łukaszewski sorts after Z and is filed
+// under #, which is less than any letter, and counts can happen to fall in
+// letter order.
+func (s *Server) serveAxis(w http.ResponseWriter, r *http.Request, alphabetical bool,
 	pick func(*librarycat.Catalog) []librarycat.AxisEntry) {
 	cat, ok := s.playerCatalog(w, r)
 	if !ok {
@@ -823,18 +832,12 @@ func (s *Server) serveAxis(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	entries, err := narrowAxis(cat, pick(cat), r.URL.Query().Get("source"))
+	entries, err := narrowAxis(cat, pick(cat), alphabetical, r.URL.Query().Get("source"))
 	name, nameErr := nameFilter(r.URL.Query().Get("q"))
 	if err = errors.Join(err, nameErr); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	// Genres are ordered by track count, not alphabetically
-	// (librarycat.finishAxis), so a letter rail would point at scattered
-	// offsets and mislead. Composers ARE alphabetical. Decided on the list
-	// before its name filter, which can leave a count-ordered list that
-	// happens to read in letter order.
-	alphabetical := axisIsAlphabetical(entries)
 	entries = namedOnly(entries, name, func(e librarycat.AxisEntry) string { return e.SortName })
 	start, end := pageSlice(len(entries), offset, limit)
 	out := make([]playerAxisDTO, 0, end-start)
@@ -900,23 +903,6 @@ func (s *Server) cachedArtistImages() map[string]string {
 	s.artistImages, s.artistImagesAt = files, now
 	s.artistImagesMu.Unlock()
 	return files
-}
-
-// axisIsAlphabetical reports whether an axis list is actually in
-// letter order, which is what makes a jump rail meaningful.
-//
-// Checked rather than assumed per axis: finishAxis orders GENRES by
-// track count and COMPOSERS by surname, and a rail drawn over a
-// count-ordered list sends the reader to the wrong place while looking
-// authoritative. Cheap — one pass over an already-materialised slice,
-// first page only.
-func axisIsAlphabetical(entries []librarycat.AxisEntry) bool {
-	for i := 1; i < len(entries); i++ {
-		if entries[i-1].Bucket > entries[i].Bucket {
-			return false
-		}
-	}
-	return true
 }
 
 func (s *Server) apiPlayerStats(w http.ResponseWriter, r *http.Request) {
