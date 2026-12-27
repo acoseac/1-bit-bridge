@@ -147,28 +147,16 @@ func playerUPnPSourcesAdapter(lc *upnpUpstreamLifecycle, holder *config.RuntimeC
 
 // upnpSourceFor resolves one configured upstream to its facet row.
 //
-// The UDN is trimmed before the cache lookup for the same reason every
-// other cache read here trims: a hand-edited bridge.yaml UDN with stray
-// whitespace would otherwise miss the SSDP-clean key and false-report an
-// upstream that is up as offline.
-//
-// A manual-URL entry has no UDN to look up and is not discoverable at all
-// yet (see discoveryServerResolver's TODO), so false is the accurate
-// answer rather than a pessimistic one. It also cannot be ingested today,
-// so it contributes no tracks and the facet skips it anyway.
+// Online means that the cache holds the entry its walk uses
+// (configuredServerEntry), so a server given by its address is online once
+// the manual poller has fetched it, and offline when that entry ages out.
 func upnpSourceFor(srv config.UPnPUpstreamServerConfig, cache *upnp.ServerCache) admin.UPnPSource {
+	info, online := configuredServerEntry(cache, srv)
 	name := strings.TrimSpace(srv.Name)
-	online := false
-	if udn := strings.TrimSpace(srv.UDN); udn != "" {
-		if info, ok := cache.Get(udn); ok {
-			online = true
-			if name == "" {
-				// Trimmed too: a whitespace-only friendly name would
-				// otherwise pass the empty check below and render as a
-				// blank row.
-				name = strings.TrimSpace(info.FriendlyName)
-			}
-		}
+	if name == "" {
+		// Trimmed too: a whitespace-only friendly name would otherwise
+		// pass the empty check below and render as a blank row.
+		name = strings.TrimSpace(info.FriendlyName)
 	}
 	if name == "" {
 		name = "Upstream server"

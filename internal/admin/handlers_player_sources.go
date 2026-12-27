@@ -30,13 +30,14 @@ import (
 //     URL alone. It is what the catalog's rows carry, so it is the
 //     only thing that can decide membership.
 //   - Online is resolved by the provider against the SSDP cache, which
-//     is keyed on the RAW UDN as the device reported it.
+//     is keyed on the RAW UDN as the device reported it, or on the Key
+//     for an upstream the manual poller fetched from its description URL.
 //
-// Asking the liveness lookup for a Key is therefore wrong whenever the
-// device's UDN is not already lowercase, and always wrong for a manual
-// entry — it silently answers "offline" for an upstream that is up.
-// Resolving it on the provider's side, where the config row holds both
-// spellings, is what keeps the two apart.
+// Asking the liveness lookup for a Key alone is therefore wrong whenever
+// SSDP found a device whose UDN is not already lowercase — it silently
+// answers "offline" for an upstream that is up. Resolving it on the
+// provider's side, where the config row holds both spellings, is what
+// keeps the two apart.
 type UPnPSource struct {
 	Key    string
 	Name   string

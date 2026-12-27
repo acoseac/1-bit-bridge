@@ -364,6 +364,38 @@ func withoutStoppedServers(ctx context.Context, res upnpingest.IngestResult) upn
 	return res
 }
 
+// configuredServerEntry is the one lookup of a configured server in the
+// discovery cache. Where its walk goes, what the console's row says and what
+// the player's badges say all come from the entry found here, so the console
+// cannot call a server missing that a walk is reading (backlog B1859).
+// /v1/health's row alone asks for the UDN by itself: lookupUPnPServerRuntime.
+//
+// The UDN comes first, trimmed, because a hand-edited bridge.yaml can carry
+// stray whitespace and the cache's keys carry none. Then, for a server with a
+// manual address, the key the ManualPoller keeps it under: the ingest's
+// StableServerKey (`manual:<sha256(url)>` when there is no UDN, the lowercased
+// UDN when there is), not the device's own UDN; internal/upnp/manual.go says
+// why. A server configured with both gets that second lookup too: its address
+// is the fallback for when SSDP has not found the device, and only asking
+// here makes the fallback real.
+//
+// The poller refreshes its entry at each M-SEARCH interval, so a miss means
+// that the address has not answered yet, or has stopped answering.
+func configuredServerEntry(cache *upnp.ServerCache, srv config.UPnPUpstreamServerConfig) (upnp.ServerInfo, bool) {
+	if cache == nil {
+		return upnp.ServerInfo{}, false
+	}
+	if udn := strings.TrimSpace(srv.UDN); udn != "" {
+		if info, ok := cache.Get(udn); ok {
+			return info, true
+		}
+	}
+	if strings.TrimSpace(srv.ManualDescriptionURL) != "" {
+		return cache.Get(upnpingest.StableServerKey(srv))
+	}
+	return upnp.ServerInfo{}, false
+}
+
 // discoveryServerResolver implements upnpingest.ServerResolver against
 // the SSDP discovery cache. Returns "" + nil when the configured server
 // hasn't been seen yet — the ingester logs + skips that server for this
@@ -374,37 +406,8 @@ type discoveryServerResolver struct{ cache *upnp.ServerCache }
 // found under, from the one cache entry, so the ingest's SOAP requests are
 // judged against the approval that came with the URL they are sent to.
 func (r *discoveryServerResolver) ResolveControlURL(_ context.Context, srv config.UPnPUpstreamServerConfig) (string, discovery.DialApproval, error) {
-	// Trim mirrors lookupUPnPServerRuntime + ConfiguredServers (Gemini on
-	// PR #362) — a hand-edited bridge.yaml UDN with stray whitespace
-	// otherwise splits the brain: admin/health report the server online
-	// (trimmed lookups hit) while the ingest misses the cache every tick.
-	if udn := strings.TrimSpace(srv.UDN); udn != "" {
-		if info, ok := r.cache.Get(udn); ok {
-			return info.ContentDirectoryControlURL, info.DialApproval, nil
-		}
-	}
-	// Manual-URL servers live in the SAME cache, under the ingest's
-	// StableServerKey (`manual:<sha256(url)>` when there is no UDN, the
-	// lowercased UDN when there is) rather than the device's own UDN —
-	// see internal/upnp/manual.go for why. So resolving one is the same
-	// cache lookup, against the other spelling.
-	//
-	// Tried for a UDN-configured server TOO, not just a UDN-less one:
-	// with both configured, the manual URL is the fallback for when SSDP
-	// has not found the device, and only reaching for it here makes that
-	// fallback real.
-	//
-	// The entry is written by the ManualPoller, which refreshes on the
-	// SSDP TTL cadence; a miss here means the URL has not answered yet
-	// (or has stopped), and the ingest reports that as not-discoverable,
-	// which is now the honest answer rather than a euphemism for
-	// unimplemented.
-	if strings.TrimSpace(srv.ManualDescriptionURL) != "" {
-		if info, ok := r.cache.Get(upnpingest.StableServerKey(srv)); ok {
-			return info.ContentDirectoryControlURL, info.DialApproval, nil
-		}
-	}
-	return "", discovery.DialApproval{}, nil
+	info, _ := configuredServerEntry(r.cache, srv)
+	return info.ContentDirectoryControlURL, info.DialApproval, nil
 }
 
 // serverCacheHostResolver implements api.UPnPServerHostResolver against
