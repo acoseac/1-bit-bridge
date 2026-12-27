@@ -53,7 +53,10 @@
   held none of the 20 names (all 20 before the delete was wiped as well) and 69
   of their 6,000 paths, 125 where each had been saved twice (3,953 and 4,305
   with `secure_delete` left off). Those are copies a PUT leaves as it fills and
-  replaces pages; a `VACUUM` takes them to none. A PUT is left as it is: it runs
+  replaces pages. A PUT that renames a playlist, and a restore, change the
+  length of its row too, so a copy of a name, a former one included, can stay
+  the same way until SQLite uses the place again; that was not measured. A
+  `VACUUM` rewrites the file without any of them. A PUT is left as it is: it runs
   at every edit of a playlist, and wiping there would not reach the copies made
   before this version. A WAL not checkpointed yet and a snapshot taken before
   hold the content whole.

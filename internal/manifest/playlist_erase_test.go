@@ -308,11 +308,12 @@ func TestTheEraseZeroesTheTracksItDeletes(t *testing.T) {
 	}
 }
 
-// TestNoNameOutlivesTheErase reads the closed file too. The name can stay in
-// two places: in the row the erase empties, and where that row was before its
-// delete made it longer, which the erase never sees. Every other playlist is
-// deleted: SQLite joins the places of two neighbours and writes the next row
-// there, which would hide the second.
+// TestNoNameOutlivesTheErase reads the closed file too. The name of a playlist
+// saved once can stay in two places: in the row the erase empties, and where
+// that row was before its delete made it longer, which the erase never sees. (A
+// rename or a restore can leave one more, which neither wipes.) Every other
+// playlist is deleted: SQLite joins the places of two neighbours and writes the
+// next row there, which would hide the second.
 func TestNoNameOutlivesTheErase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bridge.db")
 	deleted := time.Unix(1_700_000_000, 0)

@@ -40,9 +40,10 @@ The rule is in `.claude/rules/wire.md`, after the playlist tombstone's. Its long
 - **What the database file keeps**, measured on 40 playlists of 300 tracks, half of them erased, with the store
   closed: none of the 20 names, and 69 of their 6,000 paths, or 125 where each playlist had been saved twice (3,953
   and 4,305 with `secure_delete` left off). The paths are copies that a PUT leaves as it fills and replaces pages. A
-  `VACUUM`, which the console's Compact runs, takes them to none. A snapshot taken before the erase holds the
-  content, and the first pass after a restore of it erases that again. So every text says "erased from the database"
-  and no more.
+  playlist that was renamed, or restored, before its last delete can leave a copy of a name the same way, a former
+  one included; that was not measured. A `VACUUM`, which the console's Compact runs, rewrites the file without them.
+  A snapshot taken before the erase holds the content, and the first pass after a restore of it erases that again.
+  So every text says "erased from the database" and no more.
 
 ### Tests and controls
 
@@ -90,8 +91,9 @@ Not run: `make test` and `make build-all` over the whole repository, and any tes
 - **Two Restores at once each say why.** The page keeps the words of both until it is drawn; the second's had
   replaced the first's (`TestTwoRestoresAtOnceBothSayWhy`).
 - **No second warning for a connection already discarded**, after a commit and a rollback that both failed; the leg
-  of `TestTheEraseGivesItsConnectionBackAsItWas` that has them asks for a quiet log.
+  of `TestTheEraseGivesItsConnectionBackAsItWas` that has them asks that this one warning is not in the log.
 - **The crash tests' check of step v65 fails on half a step**, where it took one new column of the two for none.
 
 With each of the first three changes taken out, its test was red. `internal/manifest`, `internal/api` and
-`internal/admin` ran whole on macOS (Go 1.27.5), before the last two tests were written.
+`internal/admin` ran whole on macOS (Go 1.27.5), before the last two tests were written; the pull request's own
+checks ran the whole repository afterwards.
