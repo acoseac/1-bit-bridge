@@ -309,7 +309,11 @@ func reconcileAlbumTitles(tracks []ReconcileTarget) []ReconcileTarget {
 		if len(idxs) < 2 {
 			continue
 		}
-		normBase := normTitle(pathBase(dir))
+		// The store holds a title with one U+FFFD for each run of bytes that
+		// are not UTF-8 (coerceStoredUTF8), where ToLower makes one of each
+		// byte, so the folder's name is replaced the same way to compare them.
+		// Grouping and writing keep the path as it is.
+		normBase := normTitle(strings.ToValidUTF8(pathBase(dir), "\uFFFD"))
 		if normBase == "" {
 			continue
 		}
