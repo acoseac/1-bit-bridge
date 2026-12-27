@@ -331,9 +331,9 @@ type Updater struct {
 	// better than the clock does, so the two are ORed (CodeRabbit on
 	// #977).
 	//
-	// Version-agnostic, which is why it is only ever consulted AFTER
-	// swapAwaitingRestart has matched the target: consulted before, it
-	// refused a genuinely newer release.
+	// Version-agnostic, which is why swapAwaitingRestart consults it only
+	// AFTER it has matched the target: consulted before, it refused a
+	// genuinely newer release.
 	swapPending atomic.Bool
 
 	// restampSave, nil in production (SaveState), is the auto-installer's
@@ -420,6 +420,19 @@ func (u *Updater) noteArmed(st State) {
 // no install can be made, the release it downloads being on GitHub's hosts
 // alone (ValidateUpdaterAssetURL). Production code MUST NOT call it.
 func (u *Updater) NoteArmedForTest(st State) { u.noteArmed(st) }
+
+// SwapPending reports whether this process swapped its binary and nothing has
+// restarted into it: what runs is no longer the program at its path. For a
+// process that outlives its serve, as the launcher menu does (backlog B1869):
+// a serve started there again is the old version over a recent install marker,
+// which its start takes for a failed install and rolls back. Only a rollback
+// that landed clears it. A nil updater swapped nothing.
+func (u *Updater) SwapPending() bool { return u != nil && u.swapPending.Load() }
+
+// SetSwapPendingForTest sets what SwapPending answers, for a test in another
+// package that stands in for an install's swap or for a rollback of it: none
+// can be made there (NoteArmedForTest). Production code MUST NOT call it.
+func (u *Updater) SetSwapPendingForTest(pending bool) { u.swapPending.Store(pending) }
 
 // ErrUpdateChecksOff means update checks are off (update.checkEnabled,
 // backlog B761): the check or the install asked for was refused before

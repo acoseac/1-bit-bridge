@@ -69,6 +69,11 @@ func detectState() menuState {
 	}
 }
 
+// menuStateNow is detectState, a seam: a test hands menuLoop a state of its
+// own, where the real lookup could find a service this host runs. Production
+// code MUST NOT mutate it.
+var menuStateNow = detectState
+
 // menuProbeTimeout bounds the run-state dial in detectState.
 //
 // The probe is SYNCHRONOUS, and deliberately so. A cached value updated
@@ -211,7 +216,7 @@ func installAsServiceLabel(s menuState) string {
 // handler intentionally.
 func menuLoop(ctx context.Context, in *bufio.Reader, stdout, stderr io.Writer) int {
 	for {
-		state := detectState()
+		state := menuStateNow()
 		fmt.Fprintln(stdout)
 		fmt.Fprint(stdout, logo(version.ServerVersion, version.ProtocolVersion))
 		writeStatusLine(stdout, state)
@@ -466,7 +471,8 @@ func actStartNow(_ context.Context, _ *bufio.Reader, stdout, stderr io.Writer, s
 	return -1
 }
 
-// actInstallService routes to the existing packaging.Install path.
+// actInstallService routes to the existing packaging.Install path, through
+// initHost, where a test stands in for it.
 // On Windows-non-elevated, the SCM-install option is gated by
 // installAsServiceLabel; if the user picks it anyway, we surface the
 // elevation error inline rather than letting it crash the menu.
@@ -531,7 +537,7 @@ func actInstallService(_ context.Context, in *bufio.Reader, stdout, stderr io.Wr
 		WorkingDir: dataDir,
 		LogPath:    logPath,
 	}
-	unitPath, err := packaging.Install(params)
+	unitPath, err := initHost.install(params)
 	if err != nil {
 		fmt.Fprintf(stderr, "  install failed: %v\n", err)
 		return -1

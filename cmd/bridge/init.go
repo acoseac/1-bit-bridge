@@ -1241,13 +1241,14 @@ type initHostOps struct {
 	save func(stderr io.Writer, cfgPath string, asRead configAsRead, cfg *config.Config) int
 }
 
-// initHost is finishInit's host. A test puts a stand-in in its place to run
-// init's launch path, and see the unit it would install, its working
+// initHost is finishInit's host, and its install the launcher menu's too
+// (actInstallService). A test puts a stand-in in its place to run either's
+// launch path, and see the unit it would install, its working
 // directory included, without registering one with the host's service
 // manager, starting a bridge or opening a browser; the suite's TestMain puts
 // one that refuses. A package var for the reason uninstallService is one:
-// init runs on its caller's goroutine, and nothing reads it once initCmd has
-// returned.
+// both run on their caller's goroutine, and nothing reads it once initCmd or
+// the menu's action has returned.
 var initHost = initHostOps{
 	install:        packaging.Install,
 	installStartup: packaging.InstallStartup,
