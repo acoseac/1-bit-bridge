@@ -153,7 +153,11 @@ function make(summary, opts = {}) {
 // The reader's save: focus is in the tray's switch (saveTrayField gave it
 // back), and the tray calls onSaved for the field.
 const save = async (b, field) => { b.sw.focus(); b.spec.onSaved(field); await settle(); };
+`
 
+// variantsInPlaceScenarios are the redraws, and the Deletes, that
+// TestAVariantTraySaveRedrawsThePanelInPlace reads on that DOM.
+const variantsInPlaceScenarios = `
 const out = {};
 
 // The panel's own tray: upscaling switched on from it.
@@ -436,10 +440,19 @@ const (
 	inPlaceKindSwitch  = "switch of CarPlay-optimized variants"
 )
 
-// runVariantsInPlaceHarness runs variantsInPlaceHarness against the shipped
-// variants.js, with app.js's own setDisabled, and returns what it printed. It
-// skips the test where node is not installed.
+// runVariantsInPlaceHarness runs variantsInPlaceScenarios and returns what they
+// printed.
 func runVariantsInPlaceHarness(t *testing.T) inPlaceOutcome {
+	t.Helper()
+	var out inPlaceOutcome
+	runVariantScenarios(t, variantsInPlaceScenarios, &out)
+	return out
+}
+
+// runVariantScenarios runs scenarios on variantsInPlaceHarness against the
+// shipped variants.js, with app.js's own setDisabled, and decodes what they
+// printed into out. It skips the test where node is not installed.
+func runVariantScenarios(t *testing.T, scenarios string, out any) {
 	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -448,7 +461,7 @@ func runVariantsInPlaceHarness(t *testing.T) inPlaceOutcome {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "inplace.mjs")
 	app := readFile(t, "static/app.js")
-	if err := os.WriteFile(script, []byte(extractJSFunction(t, app, "setDisabled")+"\n"+variantsInPlaceHarness), 0o600); err != nil {
+	if err := os.WriteFile(script, []byte(extractJSFunction(t, app, "setDisabled")+"\n"+variantsInPlaceHarness+scenarios), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	module, err := filepath.Abs(filepath.Join("static", "player", "variants.js"))
@@ -459,11 +472,9 @@ func runVariantsInPlaceHarness(t *testing.T) inPlaceOutcome {
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, raw)
 	}
-	var out inPlaceOutcome
-	if err := json.Unmarshal(raw, &out); err != nil {
+	if err := json.Unmarshal(raw, out); err != nil {
 		t.Fatalf("the harness printed %q: %v", raw, err)
 	}
-	return out
 }
 
 // checkPanelTraySave checks the panel's own tray: generation off, the reader

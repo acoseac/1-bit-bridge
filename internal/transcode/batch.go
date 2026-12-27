@@ -365,6 +365,11 @@ type SubmitResult struct {
 	ProjectedSizeBytes int64
 	AvailableBytes     int64
 	EnqueuedCount      int
+	// Truncated is nil, or the error Enqueue ended the batch's loop with
+	// (ErrQueueFull, ErrPoolClosed): the tracks after it were left out, which
+	// EnqueuedCount alone cannot say. A track another batch is already
+	// converting is passed over and ends nothing.
+	Truncated error
 }
 
 // diskPreflight grades the volume the variants will actually be
@@ -820,6 +825,7 @@ func (c *Coordinator) submitUpscaleProjections(ctx context.Context, path string,
 			"err", err)
 	}
 	enqueued := 0
+	var truncated error
 	for _, ca := range cands {
 		spec := JobSpec{
 			SourceAbsPath:     ca.absPath,
@@ -849,6 +855,7 @@ func (c *Coordinator) submitUpscaleProjections(ctx context.Context, path string,
 			continue
 		}
 		if err != nil {
+			truncated = err
 			// Queue full or pool closed — log the failure and stop
 			// enqueueing further jobs, BUT keep the batch in
 			// `liveBatches` so the already-enqueued jobs' callbacks
@@ -972,6 +979,7 @@ func (c *Coordinator) submitUpscaleProjections(ctx context.Context, path string,
 		ProjectedSizeBytes: totalProjected,
 		AvailableBytes:     available,
 		EnqueuedCount:      enqueued,
+		Truncated:          truncated,
 	}, nil
 }
 
@@ -1323,7 +1331,7 @@ func (c *Coordinator) submitRenditionProjections(ctx context.Context, path strin
 		c.logger.Warn(op+": transition to running",
 			"batchID", batchID.String(), "err", err)
 	}
-	enqueued := c.enqueueOptimizeJobs(batchID, picked.cands, outputDir)
+	enqueued, truncated := c.enqueueOptimizeJobs(batchID, picked.cands, outputDir)
 	c.publishProgress(batchID)
 	return &SubmitResult{
 		BatchID:            batchID,
@@ -1335,6 +1343,7 @@ func (c *Coordinator) submitRenditionProjections(ctx context.Context, path strin
 		ProjectedSizeBytes: picked.totalProjected,
 		AvailableBytes:     available,
 		EnqueuedCount:      enqueued,
+		Truncated:          truncated,
 	}, nil
 }
 
@@ -1513,9 +1522,9 @@ func (c *Coordinator) initOptimizeBatchState(ctx context.Context, batchPath stri
 // pool-closed mid-batch, drops the never-enqueued tail from
 // `RemainingIDs` and persists the truncated row so a partial enqueue
 // still reaches a terminal status. Returns the count successfully
-// enqueued.
-func (c *Coordinator) enqueueOptimizeJobs(batchID uuid.UUID, cands []optimizeCandidate, outputDir string) int {
-	enqueued := 0
+// enqueued, and the error that ended the loop, nil where every
+// candidate had its turn.
+func (c *Coordinator) enqueueOptimizeJobs(batchID uuid.UUID, cands []optimizeCandidate, outputDir string) (enqueued int, truncated error) {
 	tag := "optimize"
 	if len(cands) > 0 && cands[0].kind == JobKindPCMRender {
 		tag = "pcm"
@@ -1557,6 +1566,7 @@ func (c *Coordinator) enqueueOptimizeJobs(batchID uuid.UUID, cands []optimizeCan
 			continue
 		}
 		if err != nil {
+			truncated = err
 			c.handleOptimizeEnqueueFailure(batchID, cands, ca.path, enqueued, err)
 			break
 		}
@@ -1567,7 +1577,7 @@ func (c *Coordinator) enqueueOptimizeJobs(batchID uuid.UUID, cands []optimizeCan
 	// half of the predicate is what keeps a queue-full break that already set a
 	// terminal status from being clobbered — see completeIfDrained.
 	c.completeIfDrained(batchID, tag)
-	return enqueued
+	return enqueued, truncated
 }
 
 // handleOptimizeEnqueueFailure drops the never-enqueued tail from the

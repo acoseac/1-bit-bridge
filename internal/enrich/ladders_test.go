@@ -262,6 +262,41 @@ func TestTruncateAtFirstRole(t *testing.T) {
 	}
 }
 
+// TestLeadCredit: the narrowest name each tag gives, as the tag writes it. The
+// last two are names the ladder drops, which the tag gives all the same.
+func TestLeadCredit(t *testing.T) {
+	for _, tc := range []struct{ tag, want string }{
+		// One credit, no role: the whole tag.
+		{"Metallica", "Metallica"},
+		{"  Metallica  ", "Metallica"},
+		{"Peter, Paul & Mary", "Peter, Paul & Mary"},
+		{"Sleeping with Sirens", "Sleeping with Sirens"},
+		{"AC/DC", "AC/DC"},
+		{"", ""},
+		// The head credit.
+		{"Band feat. Guest", "Band"},
+		{"Band ft. Guest", "Band"},
+		{"Band / Guest", "Band"},
+		{"Emmylou Harris; Mark Knopfler", "Emmylou Harris"},
+		{"Band* feat. Guest", "Band*"},
+		{"Band [123] feat. Guest", "Band [123]"},
+		// The credit before a role.
+		{"Band, Conductor", "Band"},
+		{"Madeleine Peyroux, Guitar, Vocalist", "Madeleine Peyroux"},
+		// Both.
+		{"ABDULLAH IBRAHIM, Composer feat. Noah Jackson, Soloist", "ABDULLAH IBRAHIM"},
+		// A duplicate of the whole tag to the ladder, and one it never asks for.
+		{"Metallica / ∆", "Metallica"},
+		{"CD 01 feat. Guest", "CD 01"},
+	} {
+		t.Run(tc.tag, func(t *testing.T) {
+			if got := LeadCredit(tc.tag); got != tc.want {
+				t.Errorf("LeadCredit(%q) = %q, want %q", tc.tag, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestBuildReleaseLadderIsAdditiveAndCapped pins that rungs 1-4 are
 // TestBuildReleaseLadderDropsUnanswerableArtists pins the release half of the
 // per-rung rule.
@@ -471,18 +506,20 @@ func TestBuildArtistLadderKeepsSymbolOnlyNames(t *testing.T) {
 
 // TestBuildArtistLadderDoesNotCollapseDistinctSymbolNames: every
 // empty-folding name shares one dedup key unless the key falls back to the
-// raw string, so "∆" would be swallowed as a duplicate of "!!!".
+// raw string, so the head credit "!!!" would be swallowed as a duplicate of
+// the whole tag "!!! / ∆".
 func TestBuildArtistLadderDoesNotCollapseDistinctSymbolNames(t *testing.T) {
-	got := buildArtistLadder("!!!", "∆")
+	got := buildArtistLadder("!!! / ∆", "")
 	if len(got) != 2 {
 		t.Fatalf("ladder = %q, want both distinct symbol-only names", got)
 	}
-	if got[0] != "!!!" || got[1] != "∆" {
-		t.Errorf("ladder = %q, want [\"!!!\" \"∆\"]", got)
+	if got[0] != "!!! / ∆" || got[1] != "!!!" {
+		t.Errorf("ladder = %q, want [\"!!! / ∆\" \"!!!\"]", got)
 	}
-	// A genuine duplicate must still dedup.
-	if dup := buildArtistLadder("!!!", "!!!"); len(dup) != 1 {
-		t.Errorf("ladder = %q, want the identical albumArtist deduped away", dup)
+	// A genuine duplicate must still dedup: the head credit of this tag folds
+	// to what the whole tag folds to.
+	if dup := buildArtistLadder("Metallica / ∆", ""); len(dup) != 1 {
+		t.Errorf("ladder = %q, want the head credit deduped away", dup)
 	}
 }
 
@@ -515,10 +552,12 @@ func TestLaddersUseAlbumArtistComparesRawWhenBothFoldAway(t *testing.T) {
 			t.Errorf("albumArtist %q adds no rung over \"!!!\"", aa)
 		}
 	}
-	// And the keys follow the ladder, which is the invariant the two share.
-	if artistCacheKey("!!!", "∆") == artistCacheKey("!!!", "") {
-		t.Error("artistCacheKey collapsed two distinct symbol-only artists onto one entry")
+	// The artist ladder asks for no album artist where the tag names somebody,
+	// and "!!!" does, so its key has one entry whoever the album artist is.
+	if artistCacheKey("!!!", "∆") != artistCacheKey("!!!", "") {
+		t.Error("artistCacheKey splits on an album artist the ladder never asks for")
 	}
+	// And the release key follows its ladder, which is the invariant the two share.
 	if releaseCacheKey("!!!", "∆", "Album") == releaseCacheKey("!!!", "", "Album") {
 		t.Error("releaseCacheKey collapsed two distinct symbol-only artists onto one entry")
 	}

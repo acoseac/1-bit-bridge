@@ -1688,7 +1688,8 @@ type adminBatchCoordinatorAdapter struct {
 // the admin-side adapter; same dedup pattern, different target
 // value types (admin.AdminBatchSubmitResult / AdminBatchInsufficient-
 // DiskSpace can't share with api's because the admin package
-// intentionally doesn't import internal/api).
+// intentionally doesn't import internal/api). The console's answer
+// carries one thing more, what ended the batch (truncatedWord).
 func translateAdminSubmitResult(res *transcode.SubmitResult, err error) (admin.AdminBatchSubmitResult, error) {
 	if err != nil {
 		var dskErr *transcode.InsufficientDiskSpaceError
@@ -1711,7 +1712,22 @@ func translateAdminSubmitResult(res *transcode.SubmitResult, err error) (admin.A
 		ProjectedSizeBytes: res.ProjectedSizeBytes,
 		AvailableBytes:     res.AvailableBytes,
 		EnqueuedCount:      res.EnqueuedCount,
+		Truncated:          truncatedWord(res.Truncated),
 	}, nil
+}
+
+// truncatedWord is what the console is told ended a batch before its last
+// track, "" where nothing did. Only a full queue says to wait for room: anything
+// else, a closed pool above all, is "stopped".
+func truncatedWord(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, transcode.ErrQueueFull):
+		return "queue_full"
+	default:
+		return "stopped"
+	}
 }
 
 func (a *adminBatchCoordinatorAdapter) Submit(ctx context.Context, libraryRelPath string, targetRate, targetBits int) (admin.AdminBatchSubmitResult, error) {

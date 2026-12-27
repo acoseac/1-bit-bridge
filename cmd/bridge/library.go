@@ -425,9 +425,9 @@ func wipeManifest(ctx context.Context, cfg *config.Config) (int64, error) {
 
 // retargetAbandonedCarry points a generation at the form the library
 // still has when the config save after a wipe failed. The next scan
-// copies the dates and clears them. There is no compensating scan on
-// this path. An error opening the store is logged beside the save
-// error the caller prints; it does not replace that error.
+// copies the dates and clears those it can judge. There is no
+// compensating scan on this path. An error opening the store is logged
+// beside the save error the caller prints; it does not replace that error.
 func retargetAbandonedCarry(ctx context.Context, cfg *config.Config, generation int64, toMulti bool) {
 	if generation <= 0 {
 		return
