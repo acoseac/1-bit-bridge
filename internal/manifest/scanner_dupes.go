@@ -261,6 +261,7 @@ func (s *Scanner) restampDuplicates(ctx context.Context, insideScan bool) (int, 
 	if hook := beforeApplyDupeStampsHookForTests; hook != nil {
 		hook()
 	}
+	s.noteBeforeDupeStamps(stamps)
 	if !insideScan && s.activeScans.Load() > 0 {
 		scanLogger.Info("duplicate stamping deferred: a scan is in flight",
 			"stamps", len(stamps))

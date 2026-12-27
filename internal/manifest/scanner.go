@@ -226,6 +226,14 @@ type Scanner struct {
 	// beforeScanLock runs immediately before Scan or ScanSubtree takes mu.
 	// Nil in production.
 	beforeScanLock atomic.Pointer[func()]
+	// beforeHeldWrite runs in writeHeld once the held re-reads are merged
+	// with their stored rows and sorted, before the first of them is written:
+	// the store's lock is not taken yet. Nil in production.
+	beforeHeldWrite atomic.Pointer[func()]
+	// beforeDupeStamps runs in restampDuplicates between the election and the
+	// write of its stamps, with those stamps, before the store's lock is
+	// taken. Nil in production.
+	beforeDupeStamps atomic.Pointer[func([]DupeStamp)]
 
 	// foldingHook, when set, answers in fsutil.FoldingIn's place for how a
 	// folder compares the names in it (Scanner.foldingIn): a test stands in
@@ -533,6 +541,42 @@ func (s *Scanner) noteBeforeScanLock() {
 		return
 	}
 	(*hook)()
+}
+
+// SetBeforeHeldWriteForTests installs a hook that runs once a scan has merged
+// the re-reads it held with their stored rows, and before it writes the first
+// of them. A nil hook clears it. Production does not call this.
+func (s *Scanner) SetBeforeHeldWriteForTests(hook func()) {
+	if hook == nil {
+		s.beforeHeldWrite.Store(nil)
+		return
+	}
+	s.beforeHeldWrite.Store(&hook)
+}
+
+// noteBeforeHeldWrite runs the test hook, if one is set.
+func (s *Scanner) noteBeforeHeldWrite() {
+	if hook := s.beforeHeldWrite.Load(); hook != nil {
+		(*hook)()
+	}
+}
+
+// SetBeforeDupeStampsForTests installs a hook that runs between a duplicate
+// election and the write of its stamps, and is given them. A nil hook clears
+// it. Production does not call this.
+func (s *Scanner) SetBeforeDupeStampsForTests(hook func([]DupeStamp)) {
+	if hook == nil {
+		s.beforeDupeStamps.Store(nil)
+		return
+	}
+	s.beforeDupeStamps.Store(&hook)
+}
+
+// noteBeforeDupeStamps runs the test hook, if one is set.
+func (s *Scanner) noteBeforeDupeStamps(stamps []DupeStamp) {
+	if hook := s.beforeDupeStamps.Load(); hook != nil {
+		(*hook)(stamps)
+	}
 }
 
 // StartParkedScanForTests installs the after-extract hook and starts Scan.

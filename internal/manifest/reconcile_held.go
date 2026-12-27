@@ -367,6 +367,7 @@ func (s *Scanner) writeHeld(ctx context.Context, live []*Track, stored map[strin
 			full = append(full, t)
 		}
 	}
+	s.noteBeforeHeldWrite()
 	for start := 0; start < len(full); start += scanBatchSize {
 		chunk := full[start:min(start+scanBatchSize, len(full))]
 		if err := s.store.UpsertTrackBatch(ctx, chunk); err != nil {
