@@ -21,6 +21,8 @@ removed. The rule is in `.claude/rules/backup.md`, after the line that says ever
   A capture also meets volumes that are not the backups' own: at the store's lock, at the player's identity, and at a
   live file, whose read is told from the copy's write (`sourceReads`). When one of those is full, a prune of the backups
   frees nothing there.
+- **The making of the backups folder is marked too**, so an install's first backup on a full disk says that the disk is
+  full. Nothing is there to remove then, and it is tried once.
 - **Full is told by SQLite's code or by the errno.** `internal/transcode` has a table of errnos too, and it is not
   shared: it sorts what stops a render into kinds of its own, among them a read-only volume and one that is gone, and
   `internal/backup` would import the transcoder for two errnos a platform.
@@ -37,6 +39,8 @@ removed. The rule is in `.claude/rules/backup.md`, after the line that says ever
   take minutes.
 - **The console answers 500 `snapshot-failed` as before**, with a sentence of its own for a full disk, and reads its
   last backup afresh after every create, one that failed included.
+- **Settings counts the snapshots again after a "Snapshot now" that failed too**, since it may have removed some. It does
+  so once the reason has been shown and the button is back, so a count that fails or hangs holds up neither.
 
 ### Left for a follow-up
 
@@ -46,21 +50,23 @@ macOS the test makes a disk image of its own.
 
 ### Tests and controls
 
-Nine tests in `internal/backup` take passes over snapshots and hold how many captures and prunes each begins and what is
-left of the snapshots; a tenth asks `DiskFull` alone. `TestBridgeBackupSaysTheRoomItMade`,
-`TestTheTickerSaysTheRoomItMade` and `TestTheConsolesCreateMakesRoomOnAFullDisk` hold what each caller says and
-answers.
+Ten tests in `internal/backup` take passes and hold how many captures and prunes each begins and what is left of the
+snapshots; an eleventh asks `DiskFull` alone. `TestBridgeBackupSaysTheRoomItMade`, `TestTheTickerSaysTheRoomItMade` and
+`TestTheConsolesCreateMakesRoomOnAFullDisk` hold what each caller says and answers. A first backup has a test in each of
+the three packages, `TestTheFirstBackupSaysThatItsDiskIsFull` in `internal/backup`, and
+`TestSnapshotNowCountsTheSnapshotsAgainHoweverItEnded` runs the Settings page's script under node.
 
 The first commit adds a seam at the capture's own steps and the new fields of `Result`, empty, and changes no
 behaviour. On it 7 of the 8 tests that `internal/backup` had then were red, the eighth being the one for a real volume,
 and so were both in `cmd/bridge` and the one in `internal/admin`. Six rows of
 `TestNothingGoesButForTheSnapshotsOwnFullVolume` were green there, since they hold what has to stay as it was. The
-controls turn each of them red.
+controls turn each of them red. The first backup and the count in Settings came later and the same way: a seam at the
+folder's own making, since the first seam answers before its step runs, and on it their four tests, all red.
 
-Twenty-two controls, each one edit of a committed file, given to `go test` through `-overlay` so the tree stayed as
-committed. All are red:
+Twenty-six controls, each one edit of a committed file, given to `go test` through `-overlay`, the console's script in a
+copy of its package's folder, so the tree stayed as committed. All are red:
 
-- the prune stops at `keep`: 18 rows over the three packages;
+- the prune stops at `keep`: 19 rows over the three packages;
 - room is made on any error: a permission, a busy source, a source that is no database, and both volumes that are not
   the backups' own;
 - no look at the context before the second capture: four rows, the ticker's shutdown and the console's client that went
@@ -68,17 +74,23 @@ committed. All are red:
 - a loop in place of one retry: 22 rows, by the count of prunes where the captures are the same;
 - a full volume elsewhere treated like the backups' own: the store's lock, the player's identity, and the test of
   `DiskFull` itself;
-- the console calls `CaptureSnapshot`: all seven of its rows;
+- the console calls `CaptureSnapshot`: every row of its three tests;
 - one for each further decision: a `keep` of 1 goes one lower; the clock is not asked; room is made beside the attempt's
   own folder; a stopped pass goes on to its prune; a second capture runs though nothing was removed; a swept folder
   counts for nothing; an error beside a removal forbids the second capture; the first error stays the pass's; `EDQUOT`
   is no full disk; a read of the live file counts as a write; the retention is read once a pass; a prune given up is
   told with counts, and so is one that did not run; the sweep's error is not said; the stop is told as the prune's
-  failure too; the console keeps its cached last backup when the pass fails.
+  failure too; the console keeps its cached last backup when the pass fails;
+- the backups folder is made outside its step: the three tests of a first backup;
+- Settings counts again after a success alone: its two steps where the create fails;
+- the first error is answered as the second capture's, which never runs: 34 rows, the 12 of
+  `TestEveryWriteOfTheSnapshotsOwnCallsForRoom` with a half-written folder among them;
+- the error of a source that is no database is swapped for another: that row alone.
 
-Two of them showed a gap in the tests, closed since. The one for a `keep` of 1 stayed green until a row had a newest
-snapshot from before verification, and no test had an error beside a removal. The one that captures again though nothing
-was removed does not end by itself: its new snapshot waits for the lock the test holds, until the run's limit.
+Four of them showed a gap in the tests, closed since. The one for a `keep` of 1 stayed green until a row had a newest
+snapshot from before verification, and no test had an error beside a removal. The last two stay green against the tests
+they name as those stood first: one read `Retried` alone, and the row took any error. The one that captures again though
+nothing was removed does not end by itself: its new snapshot waits for the lock the test holds, until the run's limit.
 
 SQLite was shown the kernel's own errors once, outside the repository, by a filter on the test's process that answered
 its page writes with them. With `ENOSPC` the pass over three snapshots, `keep` 3, read `SQLITE_FULL` at both captures,
@@ -99,9 +111,9 @@ once, in shards:
 
 | Package | Tests |
 |---|---|
-| `internal/backup` | 362 pass, 3 skip |
-| `internal/admin` | 1,475 pass, 1 skip |
-| `cmd/bridge`, its files on backups, restores and the player's identity | 158 pass |
+| `internal/backup` | 363 pass, 3 skip |
+| `internal/admin` | 1,477 pass, 1 skip |
+| `cmd/bridge`, its files on backups, restores and the player's identity | 159 pass |
 
 The 411 tests of `cmd/bridge` in the files that read the repository's sources ran without `-race`: 408 pass, 3 skip. The
 skips are the real full volume, two helper processes, two cases for a volume that folds case and two for root. Nothing
