@@ -79,13 +79,12 @@ func TestArtistImageQueryName(t *testing.T) {
 // Rachel Podger while the tag names four entities. resolveArtist then read
 // only res.MBID and handed Deezer the ORIGINAL tag.
 //
-// That is not merely a worse query. pickDeezerArtist tries exact name, then
-// either-direction substring — under which a candidate literally named
-// "Brecon Baroque" IS contained in the tag and wins — and failing both
-// returns list[0] unconditionally. Whatever comes back is hardlinked to
-// Rachel Podger's MBID and served by /v1/artist-image from then on. Before
-// the ladder existed this could not happen: MusicBrainz got the same string,
-// so a multi-credit tag got no MBID and Deezer was never reached.
+// That is not merely a worse query. pickDeezerArtist takes a result by the
+// name it was asked for, so the tag finds nobody, or, as here, an artist of
+// that other name, whose portrait is hardlinked to Rachel Podger's MBID and
+// served by /v1/artist-image from then on. Before the ladder existed this
+// could not happen: MusicBrainz got the same string, so a multi-credit tag got
+// no MBID and Deezer was never reached.
 func TestResolveArtistFetchesPortraitByCanonicalName(t *testing.T) {
 	const (
 		tag       = "Rachel Podger, Conductor, Brecon Baroque, Ensemble"
