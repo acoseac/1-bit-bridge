@@ -2834,9 +2834,11 @@ func sacdLibraryRelative(msg string, pi pathInfo) string {
 // a path a successful upsert or stamp persisted. The workers add a path
 // the skip gate accepted and a path keepUnread kept because it already
 // had a row. The deletion pass reads the set after both have returned. A
-// failed flush, a held reconcile, a track whose row was deleted since the
-// snapshot, and a new spelling the worker could not read record nothing,
-// so the case-only rename reap treats that spelling as unseen.
+// failed flush, a held reconcile, a full write refused because the track's
+// row was deleted since the snapshot, and a new spelling the worker could
+// not read record nothing, so the case-only rename reap treats that spelling
+// as unseen. A version stamp does not say whether it found its row: one
+// deleted since the snapshot is still counted and recorded.
 func (s *Scanner) runScanWriter(ctx context.Context, writes <-chan *Track, hadRow func(path string) bool, committed *atomic.Int64, backed *backedPaths, wg *sync.WaitGroup) {
 	defer wg.Done()
 	batch := make([]*Track, 0, scanBatchSize)

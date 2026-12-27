@@ -11,6 +11,7 @@ paths:
   - "internal/manifest/format_view*.go"
   - "internal/manifest/search*.go"
   - "internal/manifest/sync_*.go"
+  - "internal/manifest/dupe_stamps*.go"
   - "internal/manifest/history*.go"
   - "internal/advertise/**"
   - "internal/mdns/**"
@@ -195,6 +196,7 @@ Audited PR-by-PR; verified clean at the time of this section's introduction. Re-
   the same transaction as the stamp**, and the since-leg emits it as
   `deleted: [paths]`. `indexed_at` is still never bumped on suppression; the
   tombstone is the delta signal.
+- **…and a duplicate stamp clears a path's tombstone only where it leaves a served row there, and a stamp that changed no row journals, clears and announces nothing (`ApplyDupeStamps`, `clearTombstoneIfServedSQL`; B1801).** **Don't clear a tombstone without asking for its served row, or announce a change for a stamp that changed nothing.** → History-rules-wire.md
 - **A playlist tombstone is DATA, and `updated_at` on a `deleted = 1` row IS
   the delete time.** `DELETE /v1/playlists/{id}` sets a flag and keeps every
   `playlist_items` row for 30 days (the next bullet), so the console can lift
