@@ -465,6 +465,10 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
  * by: under content-visibility: auto WebKit gave the genres' rows none yet,
  * and their restored place clamped to the window's height. */
 .list-body > .rows { content-visibility: visible; }
+/* A folder's tracks are a list of their own under its folders (B1840): the line
+ * between the two, which a list's last row draws none of, clear of the folders'
+ * Show more. */
+.list-body + .list-body { margin-top: var(--space-2); border-top: 1px solid var(--border); }
 
 /* ---- Rows (artists, genres, composers, folders, search) ---- */
 
