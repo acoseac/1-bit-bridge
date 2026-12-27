@@ -21,8 +21,10 @@ func pathsOf(stats []PlayStat) []string {
 	return out
 }
 
-// itemsFromPaths hydrates paths into items via the feature map, dropping
-// paths that no longer resolve (a since-deleted track), capped at maxItems.
+// itemsFromPaths hydrates paths into items via the feature map, capped at
+// maxItems. A path the map does not hold (a track deleted since its query
+// ran) is dropped, as the second guard: the history queries choose among
+// served tracks themselves, before their limits.
 // Thin wrapper over itemsFromPathsDiverse with the diversity caps disabled
 // (0 = no cap) — one implementation, no duplicated hydrate/append loop.
 func itemsFromPaths(paths []string, features map[string]TrackFeature, maxItems int) []Item {

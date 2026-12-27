@@ -243,12 +243,14 @@ func assembleInputs(ctx context.Context, store *manifest.Store, opts Options) (s
 	// if that would starve the mix below MinHeavyRotation during a quiet week.
 	// SQLite is in-process (zero network) so a few sequential queries are
 	// cleaner + more testable than a single windowed-rank query (both review
-	// rounds preferred the Go loop). floor==1 is a no-op HAVING → the full
-	// pool, so the family never hides purely because of the floor.
+	// rounds preferred the Go loop). floor==1 asks for no count → the full
+	// pool, so the family never hides purely because of the floor. Every floor
+	// reads served tracks alone, so paths that are gone never end the loop
+	// (backlog B1803).
 	var heavy []manifest.PlayStatRow
 	// `max(1, …)` so a config of 0 / negative doesn't make the `floor >= 1`
-	// loop skip entirely and starve the mix (Gemini on PR #497); floor 1 is a
-	// no-op HAVING = the full pool.
+	// loop skip entirely and starve the mix (Gemini on PR #497); floor 1 is
+	// the full pool.
 	for floor := max(1, opts.HeavyRotationMinPlays); floor >= 1; floor-- {
 		var qerr error
 		heavy, qerr = store.PlayStatsInWindow(ctx, now-opts.HeavyWindow.Nanoseconds(), 0, opts.MinPlaySeconds, floor, heavyRotationCandidateLimit)
@@ -259,7 +261,7 @@ func assembleInputs(ctx context.Context, store *manifest.Store, opts Options) (s
 			break
 		}
 	}
-	// familiar: unfiltered pool (minPlays 0) — the Daily Mix family keeps
+	// familiar: no play-count floor (minPlays 0) — the Daily Mix family keeps
 	// single-play tracks by design.
 	familiar, err := store.PlayStatsInWindow(ctx, now-opts.FamiliarWindow.Nanoseconds(), 0, opts.MinPlaySeconds, 0, eng.MaxItems*2)
 	if err != nil {
