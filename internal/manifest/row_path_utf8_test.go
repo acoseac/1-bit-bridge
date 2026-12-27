@@ -322,7 +322,8 @@ func TestAHeldReReadFindsTheRowWhoseNameIsNotUTF8(t *testing.T) {
 	seed := func(t *testing.T, stored *Track) (*Store, *Scanner, map[string]int64) {
 		t.Helper()
 		s, sc := newScanFixture(t, t.TempDir())
-		putRows(t, s, stored, heldRow(illFormedFolder+"/02.flac"), heldRow(illFormedFolder+"/03.flac"))
+		dir := trackDir(stored.Path)
+		putRows(t, s, stored, heldRow(dir+"/02.flac"), heldRow(dir+"/03.flac"))
 		return s, sc, rewindAll(t, s)
 	}
 	settle := func(t *testing.T, sc *Scanner, reread *Track) {
@@ -352,6 +353,17 @@ func TestAHeldReReadFindsTheRowWhoseNameIsNotUTF8(t *testing.T) {
 		requireStored(t, s, illFormedPath, "year", "2011")
 		requireStored(t, s, illFormedPath, "taggedYear.year", "1968")
 		requireNoRevision(t, s, "the held re-read", []string{illFormedPath}, before)
+	})
+	// A file with no album tag has its folder's name for one, which the
+	// extractor hands over as tags_json stores it and the title pass replaces.
+	t.Run("its folder's name for a title, two bad bytes in a row", func(t *testing.T) {
+		pair := illFormedPair + "/track.flac"
+		s, sc, before := seed(t, heldRow(pair))
+		reread := heldRow(pair)
+		reread.Album = replacedFolder
+		settle(t, sc, reread)
+		requireStored(t, s, pair, "album", "Album Title")
+		requireNoRevision(t, s, "the held re-read", []string{pair}, before)
 	})
 	t.Run("a changed track is written once", func(t *testing.T) {
 		s, sc, before := seed(t, heldRow(illFormedPath))
