@@ -99,6 +99,9 @@ func variantsMoveCmd(ctx context.Context, args []string, stdout, stderr io.Write
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if refuseStrayArgument(fs, "variants move", stderr) {
+		return 2
+	}
 	if *to == "" {
 		fmt.Fprintln(stderr, "missing --to <path>")
 		return 2

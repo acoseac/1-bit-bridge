@@ -150,6 +150,9 @@ func tokenRotateCmd(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if refuseSecondArgument(fs, "token rotate", "token ID", stderr) {
+		return 2
+	}
 	if fs.NArg() < 1 {
 		fmt.Fprintln(stderr, "rotate: missing token ID argument")
 		fmt.Fprintln(stderr, "Usage: bridge token rotate [--config X] <id>")
@@ -189,6 +192,9 @@ func tokenExpire(args []string, stdout, stderr io.Writer,
 	in := fs.Duration("in", 0, "invalidate the token after this duration from now (e.g. 24h, 7*24h). Required unless --clear is set.")
 	clear := fs.Bool("clear", false, "remove an existing expiry from the token")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if refuseSecondArgument(fs, "token expire", "token ID", stderr) {
 		return 2
 	}
 	if fs.NArg() < 1 {
@@ -237,6 +243,9 @@ func tokenRevokeCmd(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	configPath := fs.String("config", "", configFlagUsage)
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if refuseSecondArgument(fs, "token revoke", "token ID", stderr) {
 		return 2
 	}
 	if fs.NArg() < 1 {
