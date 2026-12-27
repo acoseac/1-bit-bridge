@@ -2563,7 +2563,7 @@ function seasonNote(c) {
 }
 
 function collectionArt(c, scope) {
-  if (c.hasCover) return cover(collectionCoverURL(scope, c.id), c.name || "");
+  if (c.hasCover) return cover(collectionCoverURL(scope, c.id, c.coverVersion), c.name || "");
   const refs = Array.isArray(c.covers) ? c.covers : [];
   if (refs.length >= 4) {
     const box = el("div", { class: "cover cover-mosaic" });
@@ -2637,7 +2637,7 @@ async function renderCollectionDetail(view, ctx, opts) {
   // The single URL, for the things that can only carry one: the
   // now-playing bar's queue art and the track rows' fallback.
   const art = c.hasCover
-    ? collectionCoverURL(opts.scope, c.id)
+    ? collectionCoverURL(opts.scope, c.id, c.coverVersion)
     : (c.covers?.length ? coverURL(c.covers[0], 500) : null);
 
   const stats = [plural(c.count ?? tracks.length, "track"), totalDuration(
@@ -2807,10 +2807,11 @@ function playlistActions(c) {
  * ring via :focus-within. (Same reasoning as the retired page's control,
  * which learned it from a review.)
  *
- * Re-routes on success rather than swapping the <img> src: the cover
- * appears on the tile and in the now-playing bar too, and the read URL
- * is unversioned, so a re-fetch is the only thing that makes every copy
- * of it agree.
+ * Re-routes on success rather than swapping the <img> src: the page reads
+ * its collection again and draws the new picture's address, which carries
+ * its version, and a grid does when it is next opened. A queue started from
+ * here keeps the address it began with, in the now-playing bar too, until
+ * it is started again.
  */
 function coverControl(scope, c, status) {
   const box = el("span", { class: "cover-control" });

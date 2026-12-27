@@ -28,8 +28,9 @@
 // audio element, paused until a play and recording every play, pause and load
 // (Media), navigator.mediaSession, the bridge player's GET now (no player
 // offered, unless a case holds it or offers one, bridgeNow, with its queue),
-// and the detail pages' answers: an album's (its rows where a case sets them,
-// else none), an artist's, a playlist's, a smart mix's and a search's albums.
+// and the detail pages' answers: an album's, a playlist's and a smart mix's
+// (their rows where a case sets them, else none), an artist's and a search's
+// albums.
 // A folder's level and a key's tracks, where a case sets their rows, are
 // answered in pages as the server answers them, by a cursor's presence
 // (browse), each request's address kept as the page wrote it (its `url` on the
@@ -549,9 +550,10 @@ const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const hex = (n) => n.toString(16).padStart(16, "0");
 const fold = (s) => s.replace(/^the /i, "").normalize("NFD").replace(/\p{M}/gu, "").toUpperCase().replace(/[^\p{L}\p{N}]/gu, "");
 const SNAP = "2026-11-26T08:00:00Z";
-// tracks are an album's rows by its id, which its detail answers, keys the
-// tracks of a key by its wheel code, and levels a folder's own folders and
-// tracks by its path (each none unless a case sets them).
+// tracks are the rows of an album, a playlist or a mix by its id, which its
+// detail answers, keys the tracks of a key by its wheel code, and levels a
+// folder's own folders and tracks by its path (each none unless a case sets
+// them).
 const lib = { albums: [], artists: [], genres: [], composers: [], playlists: [], mixes: [], tracks: new Map(), keys: new Map(), levels: new Map() };
 function library(o = {}) {
   const n = { albums: 1400, artists: 400, genres: 80, composers: 80, playlists: 6, mixes: 12, ...o };
@@ -657,7 +659,7 @@ function answer(e) {
   if (p === "/api/player/mixes") return { body: { enabled: true, collections: lib.mixes, snapshotAt: SNAP } };
   if ((m = /^\/api\/player\/(playlists|mixes)\/(\w+)$/.exec(p))) {
     const c = lib[m[1]].find((x) => x.id === m[2]);
-    return c ? { body: { collection: c, tracks: [] } } : { status: 404, body: { error: "not_found" } };
+    return c ? { body: { collection: c, tracks: structuredClone(lib.tracks.get(c.id) || []) } } : { status: 404, body: { error: "not_found" } };
   }
   if (p === "/api/library/browse") return browse(q);
   if (p === "/api/player/search") {
@@ -3972,6 +3974,35 @@ S.TestTwoRestoresAtOnceBothSayWhy = async () => {
   win.dispatchEvent({ type: "player:rerender" });
   await settle();
   check("and its next draw neither", !!restoreOf("Noon") && !viewText().includes("Not restored"), viewText());
+};
+
+// ---- A playlist's and a smart mix's own cover (backlog B1844) ----
+
+S.TestANewCoverHasAnAddressOfItsOwn = async () => {
+  globalThis.FileReader = class { readAsDataURL() { this.result = "data:image/png;base64,"; this.onload(); } };
+  await rig("/albums");
+  const { snapshot } = await import(new URL("audio.js", dirURL));
+  const inView = (s) => doc.getElementById("player-view").querySelector(s);
+  const drawn = (n) => n?.querySelector("img")?.attrs.src;
+  for (const [list, scope, admin] of [["playlists", "playlist", "playlists"], ["mixes", "smartmix", "smart-playlists"]]) {
+    const c = Object.assign(lib[list][1], { hasCover: true, coverVersion: "one" });
+    const address = (v) => `/api/library/collection-cover/${scope}/${c.id}?v=${v}`;
+    lib.tracks.set(c.id, barRows(lib.albums[0]));
+    await navigate(doc.getElementById("player-sections").querySelectorAll("a").find((a) => a.dataset.section === list));
+    check(`${list}: the tile's picture has its version in its address`, drawn(tile(1)) === address("one"), drawn(tile(1)));
+    await navigate(tile(1));
+    check(`${list}: so has the page's`, drawn(inView(".detail-art")) === address("one"), drawn(inView(".detail-art")));
+    await navigate(button("Play"));
+    check(`${list}: and the one the queue takes from Play`, snapshot().albumArt === address("one"), snapshot().albumArt);
+    posts.set(`/api/${admin}/${c.id}/cover`, () => { c.coverVersion = "two"; return { body: { imageHash: "two" } }; });
+    const picked = inView('input[type="file"]');
+    picked.files = [{}];
+    picked.fire("change");
+    await settle();
+    check(`${list}: once another is uploaded, the page draws that one's address`, drawn(inView(".detail-art")) === address("two"), drawn(inView(".detail-art")));
+    await back();
+    check(`${list}: and so does the tile`, drawn(tile(1)) === address("two"), drawn(tile(1)));
+  }
 };
 
 const name = scenarioName;

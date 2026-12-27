@@ -247,9 +247,16 @@ async function deleteJSON(url) {
   return res.status === 204 ? null : res.json();
 }
 
-/** Cover URL for a playlist or smart-mix operator upload. */
-export function collectionCoverURL(scope, key) {
-  return `/api/library/collection-cover/${encodeURIComponent(scope)}/${encodeURIComponent(key)}`;
+/**
+ * Cover URL for a playlist or smart-mix operator upload.
+ *
+ * `version` is the picture's hash, `coverVersion` on the DTO, so another
+ * picture has another address. Without it the browser may show for a day the
+ * picture an upload has replaced.
+ */
+export function collectionCoverURL(scope, key, version) {
+  const v = version ? `?v=${encodeURIComponent(version)}` : "";
+  return `/api/library/collection-cover/${encodeURIComponent(scope)}/${encodeURIComponent(key)}${v}`;
 }
 
 function qs(params = {}) {
