@@ -344,10 +344,20 @@ type Store struct {
 // state and the caller's startup flow decides whether to refuse
 // service or proceed.
 func OpenStore(path string) (*Store, error) {
+	return openStore(path, time.Now)
+}
+
+// OpenStoreWithClockForTest is OpenStore with now as the store's clock from
+// before its load, which reads it too. Production code never calls it.
+func OpenStoreWithClockForTest(path string, now func() time.Time) (*Store, error) {
+	return openStore(path, now)
+}
+
+func openStore(path string, now func() time.Time) (*Store, error) {
 	s := &Store{
 		path:     path,
 		sessions: make(map[[sha256.Size]byte]*Session),
-		now:      time.Now,
+		now:      now,
 		lockWait: storeLockWait,
 		tryLock:  fsutil.TryLock,
 	}
@@ -1375,17 +1385,33 @@ func (s *Store) evictOldestSessionLocked() {
 // next request rather than at this process's next write. A file it cannot
 // read is ErrStoreUnreadable: the session is refused and kept.
 func (s *Store) ValidateSession(raw string) (*Session, error) {
+	return s.lookupSession(raw, true)
+}
+
+// CheckSession is ValidateSession for a check that is no use of the session,
+// such as the console's live feed makes before each write. It refuses the
+// same sessions for the same reasons, and leaves one that passes as it was,
+// nothing marked to be written, so the checks extend no session's idle life.
+func (s *Store) CheckSession(raw string) error {
+	_, err := s.lookupSession(raw, false)
+	return err
+}
+
+// lookupSession is the one lookup of ValidateSession and CheckSession.
+// activity says whether the check is use of the session, which dates it. The
+// clock is read after the file, so both limits hold when it decides.
+func (s *Store) lookupSession(raw string, activity bool) (*Session, error) {
 	if raw == "" {
 		return nil, ErrSessionNotFound
 	}
 	digest := sha256.Sum256([]byte(raw))
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := s.now()
 	if err := s.refreshIfChangedLocked(); err != nil {
-		s.logUnreadableLocked(now, err)
+		s.logUnreadableLocked(s.now(), err)
 		return nil, err
 	}
+	now := s.now()
 	sess, ok := s.sessions[digest]
 	if !ok {
 		return nil, ErrSessionNotFound
@@ -1397,6 +1423,10 @@ func (s *Store) ValidateSession(raw string) (*Session, error) {
 		// so it rides the debounce rather than forcing a write.
 		s.sessionsDirty = true
 		return nil, ErrSessionExpired
+	}
+	if !activity {
+		out := *sess
+		return &out, nil
 	}
 	sess.LastUsedAt = now
 	out := *sess
@@ -1418,7 +1448,8 @@ func (s *Store) ValidateSession(raw string) (*Session, error) {
 // (adoptLocked): a sign-out another process wrote, and the credential.
 // Caller MUST hold s.mu.
 //
-// It runs on every console request, so an unchanged file must cost little,
+// It runs on every console request and before each update and heartbeat of a
+// live feed opened with a session, so an unchanged file must cost little,
 // and it does: a stat, where a read and parse grows with the session count
 // (measured on darwin/arm64: 2 µs against 22 µs at one session and 1.75 ms
 // at maxSessions). The stat misses only a rewrite that keeps the file's

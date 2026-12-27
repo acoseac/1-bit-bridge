@@ -267,6 +267,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   refused every console request until it was chowned; since #1048 the
   write keeps the file's owner (the KeepOwner bullet under Config, settings
   and process lifecycle).
+- **A check that asks only whether a session still holds, the live feed's, goes through `adminauth.Store.CheckSession`, which shares `ValidateSession`'s one locked lookup (the file read again whenever a stat says it changed, the refusals, both limits, the clock read after the file) and leaves a session that passes as it was: its `LastUsedAt`, what waits to be written and the debounce** (2026-12-27, backlog B1792). **Don't give the passive check a lookup of its own, let it record activity or mark the store dirty, or read the clock before the file.** → History-rules-auth-tls.md
 - **A console login's session is admitted against what its check read of the
   FILE, on the read its own write is built from: a rotation or a sign-out
   landing between the check and the session refuses it** (2026-11-13,

@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -153,7 +154,7 @@ func (s *Server) sessionMiddleware(next http.Handler) http.Handler {
 		}
 
 		if _, err := s.requireSession(r); err == nil {
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionAdmittedKey{}, true)))
 			return
 		} else if errors.Is(err, adminauth.ErrStoreUnreadable) {
 			// The file may hold a sign-out, so the session is refused,
@@ -205,6 +206,11 @@ func (s *Server) sessionMiddleware(next http.Handler) http.Handler {
 		http.Redirect(w, r, loginURL, http.StatusFound)
 	})
 }
+
+// sessionAdmittedKey marks the context of a request sessionMiddleware let in
+// on a valid session, for a handler that outlives its admission (the live
+// feed's feedSession). It carries that fact alone, never the cookie.
+type sessionAdmittedKey struct{}
 
 // isAuthBypassPath returns true for the small set of routes that
 // must work without a session (login form itself, static assets,

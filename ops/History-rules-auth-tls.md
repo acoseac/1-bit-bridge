@@ -129,3 +129,38 @@ one, by the syntax tree: a new one joins it.
 `TestServesLoopbackRouteServesNothingOfItsDataDirectory` and
 `TestAPublicBridgesConsoleUploadsNothingIntoItsDataDirectory` pin it. The
 record is `ops/engineering-log/2026-12/2026-12-22-b1464--fix-b1464-datadir-not-served.md`.
+
+- **A check that asks only whether a session still holds, the live feed's, goes through `adminauth.Store.CheckSession`, which shares `ValidateSession`'s one locked lookup (the file read again whenever a stat says it changed, the refusals, both limits, the clock read after the file) and leaves a session that passes as it was: its `LastUsedAt`, what waits to be written and the debounce** (2026-12-27, backlog B1792). **Don't give the passive check a lookup of its own, let it record activity or mark the store dirty, or read the clock before the file.** → History-rules-auth-tls.md
+
+*Two entries, one lookup.* `ValidateSession`, which the console's session
+middleware asks of every request, is use of the session. `CheckSession` is not:
+it only asks whether the session still holds. Both are `lookupSession`, told by
+`activity` which of the two it is, so they refuse the same sessions for the same
+reasons: an empty token or a session the store does not hold
+(`ErrSessionNotFound`), one past a limit (`ErrSessionExpired`: the session goes,
+and the store's next write carries that), and any session while the file does
+not read (`ErrStoreUnreadable`: the session stays). Both take the store's mutex
+once, and read the file again first whenever a stat says it changed, so a
+sign-out's marker is taken by whichever of them comes first. A missing file ends
+nothing, for either.
+
+*What a check that passes leaves alone.* `CheckSession` returns before the
+session is dated, before `sessionsDirty` is set and before the debounced write.
+So the feed's checks extend no session: the 24-hour limit counts on from the
+last request. The check marks nothing to be written and starts no flush window,
+and an activity date that waits to be written goes on waiting.
+
+*The clock after the file.* For either entry both limits are judged by a clock
+read once the file has been, so they hold when the decision is made, however
+long that read took.
+
+*What it costs.* One stat while the file has not changed, as for a request.
+
+*A clock for tests.* `OpenStoreWithClockForTest` opens a store on the test's
+clock from before its load, which reads it too. Production code never calls it.
+
+`TestBothSessionChecksAnswerAlike`, `TestASessionCheckReadsItsClockAfterTheFile`
+and `TestACheckThatIsNoActivityLeavesTheStoreAsItWas` (internal/adminauth);
+`TestTheLiveFeedsChecksAreNoActivity`, `TestTheLiveFeedEndsPastTheIdleLimit` and
+`TestTheLiveFeedEndsPastTheSevenDayLimit` (internal/admin) pin it. The record is
+`ops/engineering-log/2026-12/2026-12-27-b1792--fix-b1792-live-updates.md`.
