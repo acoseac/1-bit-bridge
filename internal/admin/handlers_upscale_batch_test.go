@@ -63,7 +63,7 @@ func TestVariantFailureRetryClearsScoped(t *testing.T) {
 
 // TestScrubForLog pins the log-sink scrubbing. slog already escapes, so this
 // is not closing an exploitable hole — but /api/logs/export parses this log
-// back as text on a strict `time= level=` prefix, so control characters in an
+// back line by line, by what a record begins with, so control characters in an
 // operator-supplied path have no business reaching it.
 func TestScrubForLog(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{

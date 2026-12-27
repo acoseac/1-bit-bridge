@@ -11,12 +11,6 @@ import (
 // deployments want opposite things and neither should have to say so: a
 // person running `bridge serve` in a terminal is READING these lines,
 // and a container ships them to a collector that parses them.
-//
-// The strongest evidence that text was the wrong default off-terminal
-// is in this repo already — the log-export handler reconstructs
-// structure out of the text format with a strict `time=` + `level=`
-// prefix scan, precisely because a whole-line search for `level=`
-// matches text inside a quoted msg.
 func TestJSONRequested(t *testing.T) {
 	// A non-file writer is never a terminal and must not be probed as
 	// one. Text keeps every existing test's expectations.

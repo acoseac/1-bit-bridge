@@ -209,12 +209,12 @@
     </div>
 
     <p class="hint" id="logs-redact-hint" hidden>
-      Replaces absolute filesystem paths and non-loopback IPs, and drops a DAC's
-      product string from the player's lines that name a DAC, keeping its USB
-      IDs. Library-relative paths and loopback addresses are kept, because they
-      identify nobody and are usually the reason the line is being read. This
-      is a courtesy pass, not an anonymiser — read the file before posting it
-      somewhere public.
+      For Download log only. Replaces absolute filesystem paths and non-loopback
+      IPs, and drops a DAC's product string from the player's lines that name a
+      DAC, keeping its USB IDs. Library-relative paths and loopback addresses
+      are kept, because they identify nobody and are usually the reason the line
+      is being read. This is a courtesy pass, not an anonymiser — read the file
+      before posting it somewhere public.
     </p>
 
     <div class="panel-actions" id="logs-actions" hidden>
@@ -224,7 +224,8 @@
     <p class="hint" id="logs-bundle-hint" hidden>
       The bundle is one pasteable text file: version and platform, the counters
       on this page, the preflight results, and the last 24 hours of log. It is
-      redacted by default — it exists to be sent somewhere.
+      always redacted, whatever the box above says — it exists to be sent
+      somewhere.
     </p>
   </div>
 

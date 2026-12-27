@@ -10,19 +10,17 @@ import (
 // redaction drops, beside the paths and the IPs.
 
 // TestTheBundleAndTheConsoleSayWhatTheRedactionDrops: the bundle's header,
-// when it is redacted, and the Diagnostics page's text for the redacted export
-// say that a DAC's product string is dropped from the player's lines that
-// name a DAC, its USB IDs kept.
+// asked for redact=false too, and the Diagnostics page's text for the redacted
+// export say that a DAC's product string is dropped from the player's lines
+// that name a DAC, its USB IDs kept.
 func TestTheBundleAndTheConsoleSayWhatTheRedactionDrops(t *testing.T) {
 	s := logTestServer(t, "")
 	fold := func(s string) string { return strings.Join(strings.Fields(s), " ") }
-	bundle := fold(doGet(t, s, "/api/logs/bundle").Body.String())
 	const header = "a DAC's product string dropped from the player's lines that name a DAC, its USB IDs kept."
-	if !strings.Contains(bundle, header) {
-		t.Errorf("the redacted bundle's header does not say %q:\n%s", header, bundle)
-	}
-	if plain := fold(doGet(t, s, "/api/logs/bundle?redact=false").Body.String()); strings.Contains(plain, "product string") {
-		t.Errorf("an unredacted bundle's header says what a redaction drops:\n%s", plain)
+	for _, path := range []string{"/api/logs/bundle", "/api/logs/bundle?redact=false"} {
+		if bundle := fold(doGet(t, s, path).Body.String()); !strings.Contains(bundle, header) {
+			t.Errorf("%s: the bundle's header does not say %q:\n%s", path, header, bundle)
+		}
 	}
 	rec := doGet(t, s, "/diagnostics")
 	if rec.Code != http.StatusOK {

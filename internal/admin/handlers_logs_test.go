@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
@@ -289,11 +291,85 @@ func leakContext(body, needle string) string {
 	return "(not found)"
 }
 
-func TestLogBundleRedactionCanBeDisabled(t *testing.T) {
+// TestLogBundleIsRedactedWhateverIsAsked: the page says the bundle is always
+// redacted, and a tab open since before that still sends redact=false. A value
+// that is no answer is refused, as on the export.
+func TestLogBundleIsRedactedWhateverIsAsked(t *testing.T) {
 	s := logTestServer(t, realLogSample+"\n")
-	body := doGet(t, s, "/api/logs/bundle?redact=false").Body.String()
-	if !strings.Contains(body, "/Users/arsenie/medialibtest") {
-		t.Error("redact=false still redacted the bundle")
+	for _, query := range []string{"", "?redact=true", "?redact=false", "?redact=0"} {
+		body := doGet(t, s, "/api/logs/bundle"+query).Body.String()
+		if !strings.Contains(body, "\nredacted:         true\n") || !strings.Contains(body, "\n# redacted:   true") {
+			t.Errorf("%q: the bundle does not say it is redacted", query)
+		}
+		if strings.Contains(body, "/Users/arsenie") {
+			t.Errorf("%q: the bundle leaks a path: %s", query, leakContext(body, "/Users/arsenie"))
+		}
+	}
+	if rec := doGet(t, s, "/api/logs/bundle?redact=maybe"); rec.Code != http.StatusBadRequest {
+		t.Errorf("redact=maybe: status = %d, want 400", rec.Code)
+	}
+}
+
+// TestTheBundleHidesAnUnreadableLogsPath: the error of a log that does not
+// open names its file, and goes through the redaction like the lines would.
+func TestTheBundleHidesAnUnreadableLogsPath(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a file's mode keeps nobody out here")
+	}
+	s := logTestServer(t, "a line\n")
+	path := s.deps.LogPath
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	rec := doGet(t, s, "/api/logs/bundle")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if want := "\nreading log failed: open <path>: " + syscall.EACCES.Error() + "\n"; !strings.Contains(body, want) || strings.Contains(body, path) {
+		t.Errorf("the bundle is\n%s\nwant in it%sand the path nowhere", body, want)
+	}
+}
+
+// TestTheRedactedTextHidesALogsPathWithASpace: an error, a reason and a
+// preflight line print the log's path bare, and a rule that ends a path at its
+// first space would leave the rest of a folder's name standing. A download not
+// asked to redact names the file it could not read.
+func TestTheRedactedTextHidesALogsPathWithASpace(t *testing.T) {
+	s := logTestServer(t, "")
+	dir := filepath.Join(t.TempDir(), "Jane Roe")
+	path := filepath.Join(dir, "1-bit-bridge.log")
+	s.deps.LogPath = path
+	s.deps.DoctorRun = func(context.Context) *DoctorReport {
+		return &DoctorReport{OK: 1, Checks: []DoctorCheck{{
+			Name: "log-size", Status: "ok", Summary: "2 KB (" + path + ")", Hint: "see " + path,
+		}}}
+	}
+	check := func(url, want string) {
+		t.Helper()
+		body := doGet(t, s, url).Body.String()
+		if !strings.Contains(body, want) || strings.Contains(body, "Roe") {
+			t.Errorf("%s gives\n%s\nwant in it %q, and the folder's name nowhere", url, body, want)
+		}
+	}
+	check("/api/logs/bundle", "\nno log file at <path> ")
+	check("/api/logs/bundle", " 2 KB (<path>)\n")
+	check("/api/logs/bundle", " see <path>\n")
+
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		return // a file's mode keeps nobody out here
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("a line\n"), 0); err != nil {
+		t.Fatal(err)
+	}
+	refused := "open <path>: " + syscall.EACCES.Error() + "\n"
+	check("/api/logs/bundle", "\nreading log failed: "+refused)
+	check("/api/logs/export?redact=true", "\n# EXPORT FAILED PART-WAY: "+refused)
+	if body := doGet(t, s, "/api/logs/export").Body.String(); !strings.Contains(body, "PART-WAY: open "+path+": ") {
+		t.Errorf("a download not asked to redact is\n%s\nwant the file's path in it", body)
 	}
 }
 

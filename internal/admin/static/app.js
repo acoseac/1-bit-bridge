@@ -7748,13 +7748,9 @@ function initLogExport() {
   const bundle = document.getElementById("logs-bundle");
   if (bundle) {
     bundle.addEventListener("click", () => {
-      // Only `redact` is honoured by the bundle — it fixes its own window
-      // and level — so sending the rest would imply a control the endpoint
-      // deliberately ignores.
-      const redact = document.getElementById("logs-redact");
-      const q = new URLSearchParams();
-      q.set("redact", redact && !redact.checked ? "false" : "true");
-      globalThis.location = `/api/logs/bundle?${q.toString()}`;
+      // The bundle fixes its own window, level and redaction, whatever the
+      // address asks. The controls above are the download's.
+      globalThis.location = "/api/logs/bundle";
     });
   }
 }
