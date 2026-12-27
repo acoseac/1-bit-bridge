@@ -25,8 +25,8 @@ Three faults that share no code, one commit each. What the console takes for a r
   before it builds, and stores the result under that number and only while the epoch has not moved. A read that joins
   a build under way may still get that build's older list once.
 - **No library path is trimmed**: not in the console's browse, projection, Generate, Delete and retry, nor in `/v1`'s
-  two submits and its delete. The trims of a kind, a key, an id or a slug stay, and so does that of the renditions'
-  folder, which an operator types on a settings page.
+  two submits and its delete. `POST /v1/history/batch` still trims a played path's ends. The trims of a kind, a key,
+  an id or a slug stay, and so does that of the renditions' folder, which an operator types on a settings page.
 - **Blanks alone name a folder called so, never the whole library.** Only an empty path, or one of slashes and single
   dots alone, keeps what it means at each route.
 - **A path that names something and still cleans to the root is refused**, like one that leaves the library: `" /.."`,
@@ -39,9 +39,9 @@ Three faults that share no code, one commit each. What the console takes for a r
   neighbour again.
 - **The console's pattern takes `optimized-dsd-` and no other new form.** The rule that it refuses this id while direct
   media is off held the old answers still while direct media was built, and gave no reason of its own. What stays: the
-  console takes `/v1/media-url`'s wide alphabet with direct media on alone, and a held library refuses the copy as it
-  refuses the original. The id is still only a key of that track's rows, and the file must lie in the renditions'
-  folder.
+  console takes `/v1/media-url`'s wide alphabet with direct media on alone, and a hosted bridge whose library is held
+  refuses the copy as it refuses the original (elsewhere direct media serves every local rendition, as before). The id
+  is still only a key of that track's rows, and the file must lie in the renditions' folder.
 
 ### Tests and controls
 
