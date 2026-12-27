@@ -665,9 +665,10 @@ var Ext = map[string]bool{
 // original year changes takes the full-upsert leg (its enrichment re-queued
 // once) and is the iOS delta. One whose year moves is held to the scan's tail
 // first (#1128's hold) and votes there on its album's year, so a row beside it
-// that the year pass then moves is in the delta too. One that already shows its
-// TYE, because its album gave it that year, loses the pass's record alone and
-// is stamped. A year is also part of what makes two rows copies of one track,
+// that the year pass then moves is in the delta too. One that loses the vote
+// keeps the year it showed, its record of its tag renewed, and is stamped. One
+// that already shows its TYE, because its album gave it that year, loses the
+// pass's record alone and is stamped. A year is also part of what makes two rows copies of one track,
 // so where duplicates are filtered a changed year can bring back a copy that
 // was held back, or hold one back. Every other row re-extracts byte-identical and rides the
 // version-stamp leg; SACD ISO virtual rows re-expand as on every bump.
