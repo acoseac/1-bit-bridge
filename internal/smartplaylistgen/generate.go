@@ -249,7 +249,7 @@ func assembleInputs(ctx context.Context, store *manifest.Store, opts Options) (s
 	// (backlog B1803).
 	var heavy []manifest.PlayStatRow
 	// `max(1, …)` so a config of 0 / negative doesn't make the `floor >= 1`
-	// loop skip entirely and starve the mix (Gemini on PR #497); floor 1 is
+	// loop skip entirely and starve the mix (PR #497); floor 1 is
 	// the full pool.
 	for floor := max(1, opts.HeavyRotationMinPlays); floor >= 1; floor-- {
 		var qerr error
