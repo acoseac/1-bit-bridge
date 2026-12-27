@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/html"
 	"gopkg.in/yaml.v3"
 )
 
@@ -316,9 +317,15 @@ func TestTheUpdatesPanelScriptSaysUpdateChecksAreOff(t *testing.T) {
 }
 
 // TestTheUpdatesPanelShowsUpdateChecksOff runs the shipped panel under node,
-// where node is installed, over updates frames: checks on with a candidate
-// (Install and Check now offered), checks off (the status says so, Check now
-// hidden, no Install, Roll back as canRollback says), and on again.
+// where node is installed, over updates frames, on a bridge that is supervised
+// and on one that is not. A release on offer brings Install into the Updates
+// panel's own actions, before Check now, in the words the bridge's supervision
+// gives it, and brings the Tailscale panel nothing (backlog B1847: Install went
+// into the page's first actions, which are that panel's); the same offer again
+// leaves one button with one click listener; and it goes with the release, and
+// with the checks (the status says they are off, Check now hidden, Roll back as
+// canRollback says). No frame sends a request: an install starts from the
+// reader's click.
 func TestTheUpdatesPanelShowsUpdateChecksOff(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -327,33 +334,96 @@ func TestTheUpdatesPanelShowsUpdateChecksOff(t *testing.T) {
 	checked := time.Date(2026, 11, 4, 11, 0, 0, 0, time.UTC)
 	on := UpdateStatus{CurrentVersion: "0.2.4", LatestVersion: "0.2.5", UpdateAvailable: true, Channel: "stable",
 		LastCheck: &checked, CanInstall: true, CanRollback: true, CheckEnabled: true}
+	none := on
+	none.LatestVersion, none.UpdateAvailable = "0.2.4", false
 	off := UpdateStatus{CurrentVersion: "0.2.4", Channel: "stable", LastCheck: &checked, CanInstall: true, CanRollback: true}
-	got := runUpdatesPanel(t, node, []updatesPanelStep{
-		{Frame: updatesFrame(t, on)},
-		{Frame: updatesFrame(t, off)},
-		{Frame: updatesFrame(t, on)},
-	})
-	for i, want := range []struct {
-		status      []string
-		install     bool
-		checkHidden bool
+	frames := []struct {
+		name   string
+		st     UpdateStatus
+		status string
 	}{
-		{[]string{"update available", "0.2.5"}, true, false},
-		{[]string{"update checks off"}, false, true},
-		{[]string{"update available", "0.2.5"}, true, false},
-	} {
-		g := got[i]
-		for _, s := range want.status {
-			if !strings.Contains(g.Status, s) {
-				t.Errorf("frame %d: the status reads %q, want it to say %q", i, g.Status, s)
+		{"no release on offer", none, "up to date· latest 0.2.4"},
+		{"a release on offer", on, "update available· 0.2.5"},
+		{"the same offer again", on, "update available· 0.2.5"},
+		{"the release gone, checks on", none, "up to date· latest 0.2.4"},
+		{"on offer again", on, "update available· 0.2.5"},
+		{"checks off", off, "update checks off"},
+		{"checks on again", on, "update available· 0.2.5"},
+	}
+	steps := make([]updatesPanelStep, 0, len(frames))
+	for _, f := range frames {
+		steps = append(steps, updatesPanelStep{Frame: updatesFrame(t, f.st)})
+	}
+	for _, supervised := range []bool{true, false} {
+		offered := updatesPanelActions{Updates: "update-install " + actionsWithNoRelease.Updates,
+			Tailscale: actionsWithNoRelease.Tailscale, Install: "Install & restart", Supervised: "true", Clicks: 1}
+		if !supervised {
+			offered.Install, offered.Supervised = "Install & stop", "false"
+		}
+		for i, g := range runUpdatesPanel(t, node, supervised, steps) {
+			f, want := frames[i], actionsWithNoRelease
+			if f.st.UpdateAvailable {
+				want = offered
+			}
+			if g.Actions != want {
+				t.Errorf("supervised %v, frame %d (%s): the actions are %+v, want %+v", supervised, i, f.name, g.Actions, want)
+			}
+			if g.Status != f.status {
+				t.Errorf("supervised %v, frame %d (%s): the status reads %q, want %q", supervised, i, f.name, g.Status, f.status)
+			}
+			if g.CheckHidden == f.st.CheckEnabled {
+				t.Errorf("supervised %v, frame %d (%s): Check now hidden %v with checks on %v", supervised, i, f.name, g.CheckHidden, f.st.CheckEnabled)
+			}
+			if g.RollbackHidden {
+				t.Errorf("supervised %v, frame %d (%s): Roll back hidden; the rollback is not the switch's", supervised, i, f.name)
+			}
+			if g.Posts != "" {
+				t.Errorf("supervised %v, frame %d (%s): a frame alone sent %q", supervised, i, f.name, g.Posts)
 			}
 		}
-		if g.Install != want.install || g.CheckHidden != want.checkHidden {
-			t.Errorf("frame %d: Install %v, Check now hidden %v; want %v, %v",
-				i, g.Install, g.CheckHidden, want.install, want.checkHidden)
+	}
+}
+
+// TestTheActionsThatHoldCheckNowSayWhetherTheBridgeIsSupervised holds the
+// Settings page to the two actions spans updatesPanelRun models, with no
+// release on offer, update checks on or off: the one that holds Check now, where
+// renderUpdateTile makes Install, holds Roll back after it and says whether the
+// bridge is supervised; the page's first is the Tailscale panel's, holds its
+// Re-mint cert alone and says nothing of it.
+func TestTheActionsThatHoldCheckNowSayWhetherTheBridgeIsSupervised(t *testing.T) {
+	buttons := func(actions *html.Node) string {
+		var ids []string
+		for _, b := range htmlElements(actions, "button") {
+			ids = append(ids, railAttr(b, "id"))
 		}
-		if g.RollbackHidden {
-			t.Errorf("frame %d: Roll back hidden; the rollback is not the switch's", i)
+		return strings.Join(ids, " ")
+	}
+	for _, supervised := range []bool{true, false} {
+		for _, checks := range []bool{true, false} {
+			t.Run(fmt.Sprintf("supervised %v, checks on %v", supervised, checks), func(t *testing.T) {
+				srv, _, _ := newTestServer(t)
+				srv.deps.IsSupervised = supervised
+				srv.deps.Updater = stubUpdater{st: UpdateStatus{CurrentVersion: "0.2.4", Channel: "stable", CanInstall: true, CheckEnabled: checks}}
+				w := httptest.NewRecorder()
+				srv.Handler().ServeHTTP(w, loopbackReq(http.MethodGet, "/settings", ""))
+				page, err := html.Parse(w.Body)
+				if w.Code != http.StatusOK || err != nil {
+					t.Fatalf("GET /settings = %d: %v", w.Code, err)
+				}
+				first, check := railFind(page, byClass("panel-actions")), railFind(page, byID("update-check"))
+				if check == nil || !railHasClass(check.Parent, "panel-actions") {
+					t.Fatal("Check now is not on the page, or not in a panel's actions")
+				}
+				if got := (updatesPanelActions{Updates: buttons(check.Parent), Tailscale: buttons(first)}); got != actionsWithNoRelease {
+					t.Errorf("the actions that hold Check now and the page's first are %+v, want %+v", got, actionsWithNoRelease)
+				}
+				if got := railAttr(check.Parent, "data-supervised"); got != fmt.Sprint(supervised) {
+					t.Errorf("the actions that hold Check now have data-supervised=%q, want %v", got, supervised)
+				}
+				if htmlHasAttr(first, "data-supervised") {
+					t.Error("the page's first actions have a data-supervised")
+				}
+			})
 		}
 	}
 }

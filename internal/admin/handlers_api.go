@@ -348,6 +348,9 @@ type tokenRow struct {
 	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
 	RotatedAt  *time.Time `json:"rotatedAt,omitempty"`
 	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
+	// ExpiresText is the Devices page's words for ExpiresAt, which
+	// pageDevices alone sets. Never in the JSON.
+	ExpiresText string `json:"-"`
 	// ClientVersion is the device's most recent self-reported
 	// X-Client-Version (auth.Token.LastClientVersion). Empty for
 	// devices that have never presented the header (older iOS builds,

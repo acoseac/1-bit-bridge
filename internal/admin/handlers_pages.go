@@ -23,7 +23,7 @@ var tmplFuncs = template.FuncMap{
 	"uptimeHuman": uptimeHuman,
 	"timeAgo":     timeAgo,
 	"timeAgoPtr":  timeAgoPtr,
-	"formatTime":  func(t time.Time) string { return t.Format("2006-01-02 15:04:05 MST") },
+	"formatTime":  formatTime,
 	"basename":    filepath.Base,
 	// json embeds a value as a JSON literal inside a <script
 	// type="application/json"> block for client-side hydration. Returns
@@ -454,20 +454,20 @@ func (s *Server) pageDevices(w http.ResponseWriter, r *http.Request) {
 	tokens := s.deps.Auth.List()
 	rows := make([]tokenRow, 0, len(tokens))
 	for _, t := range tokens {
-		// ExpiresAt + RotatedAt are as load-bearing as the rest: the
-		// template renders "never" for a nil ExpiresAt, and `#tokens-body`
-		// is never repainted from /api/tokens — the only client-side write
-		// to `.expires-cell` is the in-session echo of the PATCH response.
-		// Omitting them here (as this did until 2026-08-06) meant an expiry
-		// set in one session reverted to "never" on the next page load,
-		// while auth.Store went on enforcing it and the device stopped
-		// working. apiTokensList already populates both; keep the two
-		// projections in step.
+		// ExpiresText is as load-bearing as the rest: the template renders
+		// "never" for an empty one, and `#tokens-body` is never repainted
+		// from /api/tokens — the only client-side write to `.expires-cell`
+		// is the in-session echo of the PATCH response. Omitting ExpiresAt
+		// here (as this did until 2026-08-06) meant an expiry set in one
+		// session reverted to "never" on the next page load, while
+		// auth.Store went on enforcing it and the device stopped working.
+		// apiTokensList already populates ExpiresAt and RotatedAt; keep the
+		// two projections in step.
 		rows = append(rows, tokenRow{
 			ID: t.ID, Name: t.Name,
 			CreatedAt: t.CreatedAt, LastUsedAt: zeroTime(t.LastUsedAt),
 			RotatedAt: zeroTime(t.RotatedAt), ExpiresAt: t.ExpiresAt,
-			ClientVersion: t.LastClientVersion,
+			ExpiresText: expiresText(t.ExpiresAt), ClientVersion: t.LastClientVersion,
 		})
 	}
 	data := map[string]any{"Tokens": rows}
@@ -722,6 +722,23 @@ func timeAgo(t time.Time) string {
 		return itoa(int64(d.Hours())) + "h ago"
 	}
 	return itoa(int64(d.Hours()/24)) + "d ago"
+}
+
+func formatTime(t time.Time) string { return t.Format("2006-01-02 15:04:05 MST") }
+
+// expiresText is a token's Expires cell on the Devices page: "" for no expiry
+// and for a zero time, which auth.Store does not enforce (the page writes
+// never); its moment in UTC while it is ahead; "expired 3d ago" once the store
+// refuses the token. timeAgo alone says "just now" of every time ahead
+// (backlog B1858).
+func expiresText(t *time.Time) string {
+	if t == nil || t.IsZero() {
+		return ""
+	}
+	if time.Now().After(*t) {
+		return "expired " + timeAgo(*t)
+	}
+	return formatTime(t.UTC())
 }
 
 // playerRoutes are the player's client-side routes, registered

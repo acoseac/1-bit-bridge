@@ -1530,7 +1530,9 @@ function renderUpdateTile(u) {
   const rollbackBtn = document.getElementById("update-rollback");
   if (rollbackBtn) rollbackBtn.hidden = !u?.canRollback;
 
-  const actions = document.querySelector(".panel-head .panel-actions");
+  // The Updates panel's own actions, which hold Check now: the page's first
+  // .panel-actions is the Tailscale panel's (backlog B1847).
+  const actions = checkBtn?.closest(".panel-actions");
   let installBtn = document.getElementById("update-install");
   if (actions) {
     const should = u?.updateAvailable && u?.canInstall && !checksOff;
@@ -3627,8 +3629,10 @@ function initDevices() {
         const r = await API.patch(`/api/tokens/${id}`, body);
         const cell = tr.querySelector(".expires-cell");
         if (cell) {
+          // With its zone named: loaded again, the page shows the expiry in
+          // UTC (expiresText in handlers_pages.go), where it can be another day.
           cell.textContent = r.expiresAt
-            ? new Date(r.expiresAt).toLocaleString()
+            ? new Date(r.expiresAt).toLocaleString(undefined, { timeZoneName: "short" })
             : "never";
         }
       } catch (err) {

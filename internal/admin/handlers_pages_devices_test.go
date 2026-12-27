@@ -1,8 +1,10 @@
 package admin
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,36 +21,84 @@ import (
 // reverted it to "never" — while auth.Store went on enforcing the expiry and
 // returning ErrExpired. The console asserted the opposite of what the token
 // store was doing.
+//
+// An expiry ahead then read "just now" (backlog B1858): the cell gives its
+// moment in UTC, and says "expired" of one that is past. A zero time, which
+// auth.Store does not enforce, reads as no expiry does. The cell's text is the
+// page's alone: /api/tokens carries none of it.
 func TestPageDevicesRendersRealExpiry(t *testing.T) {
-	srv, _, _ := newTestServer(t)
+	now := time.Now().UTC()
+	ahead := now.Add(30 * 24 * time.Hour)
+	for _, tc := range []struct {
+		name string
+		at   time.Time
+		want string
+	}{
+		{"30 days ahead", ahead, ahead.Format("2006-01-02 15:04:05") + " UTC"},
+		{"72 hours past", now.Add(-72 * time.Hour), "expired 3d ago"},
+		{"a zero time", time.Time{}, "<em>never</em>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _, _ := newTestServer(t)
+			_, tok, err := srv.deps.Auth.Mint("iPhone")
+			if err != nil {
+				t.Fatalf("Mint: %v", err)
+			}
+			if _, err := srv.deps.Auth.SetExpiry(tok.ID, &tc.at); err != nil {
+				t.Fatalf("SetExpiry: %v", err)
+			}
 
-	_, tok, err := srv.deps.Auth.Mint("iPhone")
-	if err != nil {
-		t.Fatalf("Mint: %v", err)
-	}
-	exp := time.Now().Add(72 * time.Hour)
-	if _, err := srv.deps.Auth.SetExpiry(tok.ID, &exp); err != nil {
-		t.Fatalf("SetExpiry: %v", err)
-	}
+			w := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(w, loopbackReq(http.MethodGet, "/devices", ""))
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d; want 200", w.Code)
+			}
+			cell, ok := expiresCellFor(w.Body.String(), tok.ID)
+			if !ok {
+				t.Fatalf("no expires-cell found for token %s in rendered page", tok.ID)
+			}
+			_, text, _ := strings.Cut(cell, ">")
+			if got := strings.TrimSpace(text); got != tc.want {
+				t.Errorf("the Expires cell reads %q, want %q", got, tc.want)
+			}
 
-	req := httptest.NewRequest(http.MethodGet, "/devices", nil)
-	req.RemoteAddr = "127.0.0.1:54321"
-	req.Host = testConsoleHost
-	w := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d; want 200", w.Code)
+			var rows []map[string]any
+			if code := doJSON(t, srv.Handler(), http.MethodGet, "/api/tokens", nil, &rows); code != http.StatusOK || len(rows) != 1 {
+				t.Fatalf("GET /api/tokens = %d with %d rows, want 200 with one", code, len(rows))
+			}
+			if got, want := slices.Sorted(maps.Keys(rows[0])), []string{"createdAt", "expiresAt", "id", "name"}; !slices.Equal(got, want) {
+				t.Errorf("a row of /api/tokens carries %v, want %v", got, want)
+			}
+		})
 	}
+}
 
-	body := w.Body.String()
-	row, ok := expiresCellFor(body, tok.ID)
-	if !ok {
-		t.Fatalf("no expires-cell found for token %s in rendered page", tok.ID)
-	}
-	if strings.Contains(row, "never") {
-		t.Errorf("expiry cell renders %q — the page reports a token that DOES "+
-			"expire as never-expiring, and nothing repaints it from /api/tokens",
-			strings.TrimSpace(row))
+// TestAnExpiryJustSetNamesItsZone runs the shipped Devices page's Expiry…
+// button under node. The cell shows the expiry it has just set in the browser's
+// own time, its date and time as before, and names that zone, since the page
+// loaded again shows it in UTC, where it can be another day (backlog B1858).
+// Cleared, it reads never.
+func TestAnExpiryJustSetNamesItsZone(t *testing.T) {
+	const steps = `
+process.env.TZ = "America/New_York";
+const cell = el(), tr = { dataset: rotation, querySelector: () => cell };
+const expiry = el({ closest: () => tr });
+document.querySelectorAll = (sel) => (sel === ".set-expiry-token" ? [expiry] : []);
+devices();
+const at = new Date("2027-01-26T04:30:00Z");
+globalThis.prompt = () => "30d"; expiry.fire("click");
+await answer(200, { expiresAt: at.toISOString() });
+const zone = new Intl.DateTimeFormat(undefined, { timeZoneName: "short" }).formatToParts(at).find((p) => p.type === "timeZoneName").value;
+check("what " + cell.textContent + " leaves out", [...at.toLocaleString().split(/[\s,]+/), zone].filter((w) => !cell.textContent.includes(w)), []);
+globalThis.prompt = () => ""; expiry.fire("click");
+await answer(200, {});
+check("a cleared expiry", cell.textContent, "never");
+check("what the page says", said, []);
+`
+	script := pairTokenScript(t, readConsoleJS(t, "static/app.js")) + steps + pairTokenEnd
+	input := map[string]any{"mint": pairResult{}, "rotation": pairResult{ID: "c0de", Name: "Old iPhone"}}
+	if got := strings.TrimSpace(string(runScriptUnderNode(t, barNode(t), script, input))); got != "[]" {
+		t.Error(got)
 	}
 }
 

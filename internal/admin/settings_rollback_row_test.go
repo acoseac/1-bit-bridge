@@ -118,26 +118,42 @@ func TestTheUpdatesPanelScriptShowsWhyRollBackIsNotOffered(t *testing.T) {
 
 // updatesPanelRun is the Updates panel as the Settings page ships it (Roll
 // back and every row hidden, each row's label the element before it, Last
-// check "never", Check now, and the actions span Install & restart is made
-// in; no Jobs line), and a run that wires the panel as initSettings does
+// check "never", and the actions span that holds Check now and Roll back and
+// says whether the bridge is supervised; no Jobs line), after the Tailscale
+// panel, whose actions are the page's first and say nothing of it
+// (TestTheActionsThatHoldCheckNowSayWhetherTheBridgeIsSupervised holds both
+// spans to the page), and a run that wires the panel as initSettings does
 // (wireUpdatePanel), opens the stream as every page does (startEventStream,
 // over an EventSource the run holds), and takes each step in turn: an updates
 // frame handed to the stream's own updates listener, or a click on Check now
 // whose POST, through the console's API, gets the answer the step names from
-// fetch. After each step it prints what the panel shows and the requests the
+// fetch. After each step it prints what the panels show and the requests the
 // step made. Date.now is fixed, so Last check reads the same in every run.
 // API is the shipped const, put before this run by runUpdatesPanel: a click
 // made here would find a const declared after the run in its dead zone.
 const updatesPanelRun = `
 class PanelEl {
   constructor(id, label) {
-    this.id = id; this.hidden = false; this.innerHTML = ""; this.textContent = "";
-    this.previousElementSibling = label || null;
+    this.id = id; this.className = ""; this.hidden = false; this.innerHTML = ""; this.textContent = "";
+    this.previousElementSibling = label || null; this.parent = null; this.kids = [];
     this.dataset = {}; this.disabled = false; this.isConnected = true; this.listeners = {};
   }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
   async click() { for (const fn of this.listeners.click || []) await fn(); }
-  remove() { if (panelEls.get(this.id) === this) panelEls.delete(this.id); this.isConnected = false; }
+  get firstChild() { return this.kids[0] ?? null; }
+  insertBefore(node, before) {
+    const at = before === null ? this.kids.length : this.kids.indexOf(before);
+    if (at < 0) throw new Error("NotFoundError: not a child of this node");
+    this.kids.splice(at, 0, node);
+    node.parent = this;
+    return panelAdd(node);
+  }
+  closest(sel) { return sel === "." + this.className ? this : this.parent?.closest(sel) ?? null; }
+  remove() {
+    if (panelEls.get(this.id) === this) panelEls.delete(this.id);
+    this.parent?.kids.splice(this.parent.kids.indexOf(this), 1);
+    this.parent = null; this.isConnected = false;
+  }
   appendChild(child) { return child; }
   focus() {}
 }
@@ -145,20 +161,25 @@ const panelEls = new Map();
 const panelAdd = (el) => { panelEls.set(el.id, el); return el; };
 panelAdd(new PanelEl("update-status"));
 panelAdd(new PanelEl("update-last-check")).textContent = "never";
-panelAdd(new PanelEl("update-check")).textContent = "Check now";
-panelAdd(new PanelEl("update-rollback")).hidden = true;
 for (const id of ["update-last-error", "update-deferred", "update-rollback-refused"]) {
   const label = new PanelEl(id + "-label");
   label.hidden = true;
   panelAdd(new PanelEl(id, label)).hidden = true;
 }
-const panelActions = new PanelEl("update-actions");
-panelActions.dataset.supervised = "true";
-panelActions.firstChild = null;
-panelActions.insertBefore = (node) => panelAdd(node);
+const panelActions = (...ids) => {
+  const actions = new PanelEl("");
+  actions.className = "panel-actions";
+  for (const id of ids) actions.insertBefore(new PanelEl(id), null);
+  return actions;
+};
+const tailscaleActions = panelActions("tailscale-refresh");
+const updatesActions = panelActions("update-check", "update-rollback");
+panelEls.get("update-check").textContent = "Check now";
+panelEls.get("update-rollback").hidden = true;
+const panelButtons = (actions) => actions.kids.map((b) => b.id).join(" ");
 globalThis.document = {
   getElementById: (id) => panelEls.get(id) ?? null,
-  querySelector: (sel) => (sel === ".panel-head .panel-actions" ? panelActions : null),
+  querySelector: (sel) => (sel === ".panel-head .panel-actions" ? tailscaleActions : null),
   createElement: () => new PanelEl(""),
   createTextNode: (data) => ({ data }),
   activeElement: null,
@@ -191,6 +212,7 @@ const panelRow = (id) => {
   return { hidden: row.hidden, labelHidden: row.previousElementSibling.hidden, text: panelText(row.innerHTML) };
 };
 const input = JSON.parse(await (await import("node:fs/promises")).readFile(process.argv[2], "utf8"));
+updatesActions.dataset.supervised = String(input.supervised);
 wireUpdatePanel();
 startEventStream();
 const out = [];
@@ -203,11 +225,15 @@ for (const step of input.steps) {
     panelAnswer = step.check;
     await panelEls.get("update-check").click();
   }
-  const check = panelEls.get("update-check");
+  const check = panelEls.get("update-check"), install = panelEls.get("update-install");
   out.push({
     status: panelText(panelEls.get("update-status").innerHTML),
     lastCheck: panelEls.get("update-last-check").textContent,
-    install: panelEls.has("update-install"),
+    install: install !== undefined,
+    actions: {
+      updates: panelButtons(updatesActions), tailscale: panelButtons(tailscaleActions),
+      install: install?.textContent, supervised: install?.dataset.supervised, clicks: install?.listeners.click?.length,
+    },
     rollbackHidden: panelEls.get("update-rollback").hidden,
     lastError: panelRow("update-last-error"),
     deferred: panelRow("update-deferred"),
@@ -247,19 +273,34 @@ type updatesPanelRow struct {
 	Text        string `json:"text"`
 }
 
+// updatesPanelActions is the buttons of the Updates and the Tailscale panel's
+// actions, by id and in order, and, where Install is offered, its words, its
+// data-supervised and its click listeners.
+type updatesPanelActions struct {
+	Updates    string `json:"updates"`
+	Tailscale  string `json:"tailscale"`
+	Install    string `json:"install"`
+	Supervised string `json:"supervised"`
+	Clicks     int    `json:"clicks"`
+}
+
+// actionsWithNoRelease is both panels' actions while no release is on offer.
+var actionsWithNoRelease = updatesPanelActions{Updates: "update-check update-rollback", Tailscale: "tailscale-refresh"}
+
 // updatesPanelShown is what the Updates panel shows after a step, and the
 // requests the step made.
 type updatesPanelShown struct {
-	Status         string          `json:"status"`
-	LastCheck      string          `json:"lastCheck"`
-	Install        bool            `json:"install"`
-	RollbackHidden bool            `json:"rollbackHidden"`
-	LastError      updatesPanelRow `json:"lastError"`
-	Deferred       updatesPanelRow `json:"deferred"`
-	Refusal        updatesPanelRow `json:"refusal"`
-	CheckButton    string          `json:"checkButton"`
-	CheckHidden    bool            `json:"checkHidden"`
-	Posts          string          `json:"posts"`
+	Status         string              `json:"status"`
+	LastCheck      string              `json:"lastCheck"`
+	Install        bool                `json:"install"`
+	Actions        updatesPanelActions `json:"actions"`
+	RollbackHidden bool                `json:"rollbackHidden"`
+	LastError      updatesPanelRow     `json:"lastError"`
+	Deferred       updatesPanelRow     `json:"deferred"`
+	Refusal        updatesPanelRow     `json:"refusal"`
+	CheckButton    string              `json:"checkButton"`
+	CheckHidden    bool                `json:"checkHidden"`
+	Posts          string              `json:"posts"`
 }
 
 // rows is what a step shows but for the Last error row and the requests it
@@ -337,17 +378,17 @@ func withReachedFunctions(t *testing.T, script, src string, entries ...string) s
 	return out.String()
 }
 
-// runUpdatesPanel runs updatesPanelRun under node over the steps, after the
-// console's API, with every top-level function of app.js that the panel's
-// wiring (wireUpdatePanel), the stream (startEventStream) and API's reading
-// of a refusal (errorFromResponse) reach, and returns what the panel showed
-// after each step.
-func runUpdatesPanel(t *testing.T, node string, steps []updatesPanelStep) []updatesPanelShown {
+// runUpdatesPanel runs updatesPanelRun under node over the steps, on a bridge
+// that is supervised or not, after the console's API, with every top-level
+// function of app.js that the panel's wiring (wireUpdatePanel), the stream
+// (startEventStream) and API's reading of a refusal (errorFromResponse)
+// reach, and returns what the panel showed after each step.
+func runUpdatesPanel(t *testing.T, node string, supervised bool, steps []updatesPanelStep) []updatesPanelShown {
 	t.Helper()
 	src := readConsoleJS(t, "static/app.js")
 	script := withReachedFunctions(t, extractJSConst(t, src, "API")+updatesPanelRun, src,
 		"wireUpdatePanel", "startEventStream", "errorFromResponse")
-	raw := runScriptUnderNode(t, node, script, map[string]any{"steps": steps})
+	raw := runScriptUnderNode(t, node, script, map[string]any{"steps": steps, "supervised": supervised})
 	var got []updatesPanelShown
 	if err := json.Unmarshal(raw, &got); err != nil || len(got) != len(steps) {
 		t.Fatalf("node answered %s: %v", raw, err)
@@ -401,7 +442,7 @@ func TestTheUpdatesPanelShowsRollBackOrWhyNot(t *testing.T) {
 	for _, s := range steps {
 		run = append(run, updatesPanelStep{Frame: updatesFrame(t, s.st)})
 	}
-	got := runUpdatesPanel(t, node, run)
+	got := runUpdatesPanel(t, node, true, run)
 	for i, s := range steps {
 		g := got[i]
 		if seen := (shown{g.RollbackHidden, g.Refusal.Hidden, g.Refusal.LabelHidden, g.Refusal.Text}); seen != s.want {
@@ -484,7 +525,7 @@ func TestACheckNowThatFailsKeepsTheRowsTheLastStatusRendered(t *testing.T) {
 	for _, s := range steps {
 		run = append(run, s.step)
 	}
-	got := runUpdatesPanel(t, node, run)
+	got := runUpdatesPanel(t, node, true, run)
 
 	for i, s := range steps {
 		g := got[i]
@@ -502,7 +543,7 @@ func TestACheckNowThatFailsKeepsTheRowsTheLastStatusRendered(t *testing.T) {
 		}
 	}
 	// The rows each status renders, which the steps above hold the others to.
-	firstPaint := updatesPanelShown{LastCheck: "never", RollbackHidden: true, LastError: none, Deferred: none, Refusal: none, CheckButton: "Check now"}
+	firstPaint := updatesPanelShown{LastCheck: "never", Actions: actionsWithNoRelease, RollbackHidden: true, LastError: none, Deferred: none, Refusal: none, CheckButton: "Check now"}
 	if got[0] != firstPaint {
 		t.Errorf("the first paint shows %+v, want %+v", got[0], firstPaint)
 	}

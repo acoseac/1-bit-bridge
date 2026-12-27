@@ -37,7 +37,7 @@
           <td data-label="Created">{{timeAgo .CreatedAt}}</td>
           <td data-label="Last used">{{timeAgoPtr .LastUsedAt}}</td>
           <td class="expires-cell" data-label="Expires">
-            {{if .ExpiresAt}}{{timeAgo .ExpiresAt}}{{else}}<em>never</em>{{end}}
+            {{with .ExpiresText}}{{.}}{{else}}<em>never</em>{{end}}
           </td>
           <td class="row-actions" data-label="Actions">
             <button type="button" class="btn rotate-token" title="Generate fresh raw bytes for this token (preserves ID + name; the device must re-scan a new pair QR)">Rotate</button>
