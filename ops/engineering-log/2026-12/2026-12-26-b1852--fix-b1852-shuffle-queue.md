@@ -82,3 +82,38 @@ On go1.27.5 and node v24.24.0, linux/amd64, with the release tags: `gofmt -l` li
 once, in four shards of one binary without `-race`: 1,445 pass, and one skips for want of a volume that folds
 letter case. `make test` and `make build-all` were not run, nothing was run on Windows or macOS, and no browser
 engine but Chromium's was tried.
+
+### Round 2
+
+- **An add after a play in which nothing can play could still lose tracks.** The index kept there is the last
+  queue's. Once an add made the new queue long enough to have a row at it, that row was taken for the current one:
+  it and each row before it never played, in the order under shuffle and, as before this change, in the list
+  without. The player now knows that no row of its queue is current yet (`unstarted`): set by such a play, cleared
+  as a load makes a row current and as the queue is emptied or taken from the bridge. While it is set `indexNow`,
+  which `peek`, `advanceNow` and `addToOrder` ask, is -1, and `reshuffle` puts no row first. Drawing the order
+  again from the kept index would still have lost that row.
+- Play over the song that plays on, where it has failed for good, goes on to the queue's first row that can play.
+  Where its place lies past the queue's end, Play after a Pause resumes it, which did nothing before.
+- **`letGo` takes the song off the lock screen too**, while the session is this page's: after a Stop its title and
+  its cover stood there over "paused".
+- Left as it was while no row is current: for the song that plays on, the bar shows the row at the kept place, or
+  hides where there is none. A reload, a switch to the bridge's player and a removal of that row go by that place.
+- The splice per added row stays. One pass that merges the added rows into the order draws once for each place in
+  it, where the splices draw once for each added row, so the orders the tests hold would change.
+
+Eight scenarios, 25 checks. On the script before this round the four of the adds fail, by what is heard and by what
+is warmed, and the two that empty the queue, by the title left. Another holder's session left alone and an album
+played after a Stop pass there too. The one control, the mark never set, turned those four red and no other of the
+package's 1,454 tests.
+
+In headless Chromium, as above: a song at the seventh place of its queue, a play of two rows that cannot play, then
+an album of six added by its page. The script before played one of the six with shuffle off and five with it on.
+This one played each once, and as they were added the song's element fired nothing and its time kept step with the
+clock. After a Stop the session's metadata is null.
+
+Random sequences again. With everything mixed the two scripts did not differ in 5,991 steps of 240 sequences, each
+held until such a play, but for the lock screen's song at no track. In 240 more, adds after such a play and then
+the song ended, skipped, failed or paused, the script before left added tracks unheard in 134 and this one in none.
+
+Checks as above, with `go vet ./...` this time: of `internal/admin`'s 1,454 tests 1,453 pass, and the same one
+skips.
