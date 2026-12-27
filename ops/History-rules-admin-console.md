@@ -526,6 +526,113 @@
   `TestSweepRemovesASessionThatReceivedOnlyEmptyChunks`,
   `TestAZeroLengthFileCompletesOnItsFirstEmptyChunk`.)
 
+- **A stop and a failure keep an upload's session alike, and a choice carries
+  on the session made from it, told by its mark** (2026-12-27, backlog B1848).
+  This is the long form of one passage of B797's entry, "One upload owns the
+  upload page at a time", which stands whole in the rules file but for these
+  words. Until then the passage read:
+
+  > navigation each refuse it. Stop is offered from Try again's start, and a
+  > stop puts its session on the page's list of interrupted uploads at once,
+  > at the list's end so the banner's session, the one Discard it takes, stays
+  > the first, then reads the list back (`showUploadStopped`): choosing the
+  > same files carries the session on, as the stop's words say, even before
+  > that read answers (round 2: the controls came back first, and a pick in
+  > between started over in a second session). That list is the console's,
+  > kept across a navigation, and has a generation (`resumableReads`, round
+  > 3): the page changes the list itself where the server's answer has
+  > changed before a read could say so, Stop putting its session on it (in
+  > place of the copy the list holds already, if any) and taking off, once
+  > answered, a commit's session whatever its files' outcomes and whether or
+  > not the run still owns the page, Discard it's, and the one the pre-flight
+  > deleted; each change advances the generation and draws the banner again
+
+  **What is kept.** Only a stop put its session on the list then, and Try
+  again was offered for `root_not_mounted` alone (B776), so after a dropped
+  connection the same files began a second session from zero, and only a
+  reload found the first. `keepUploadSession` now serves both. Every failure
+  of an upload whose session was made offers Try again, and every failure
+  takes away the line that an interrupted upload is being continued
+  (`showUploadFailure`). After `root_not_mounted` the list is not read back,
+  nor does a stale read that lands then ask for one: `Manager.List` passes
+  over a root it cannot see without saying so, and its answer would take off
+  the list the session that the volume's return carries on.
+
+  **What proves a session gone.** Its own read alone (`readUploadSession`): a
+  chunk for a file the session does not have and a commit into the data
+  directory answer `not_found` too, the session standing. After a `not_found`
+  from either, the page reads the session once. Where that read answers
+  `not_found` as well, the session leaves the list and the run, with no Try
+  again. Any other answer, a failed read among them, keeps the refusal and
+  the session. A session that a choice matched and that turns out to be gone
+  is no failure: the files go up as a new upload.
+
+  **Which session a choice carries on.** A session holds the files the server
+  took, and the one the pre-flight makes leaves out the tracks the library
+  has. The page compared those with every file that was chosen, so one `.log`,
+  one PNG cover or one known track made a folder differ for good, and it went
+  up again beside the bytes already staged. A session now carries `pick`, the
+  SHA-256 of `sessionKey` over everything that was chosen but the system
+  files, which `stageFiles` drops first (`pickMark`). The page takes it before
+  the pre-flight leaves anything out and sends it with both creates. The
+  server takes 64 lower-case hex digits or no field, an explicit `null`
+  counting as none, and answers anything else 400 for the whole request
+  (`upload.ErrInvalidPick`). It keeps the mark in the manifest, gives it back
+  with the session and never compares it. `isSessionOfPick` answers both the
+  match that resumes (`findResumable`, for which the overwrite box must agree
+  too) and the one that explains a changed box (`findFilesOnlyMatch`): a
+  session with a mark is its own choice's alone, and one made before there was
+  a mark is matched by its files, as B176 has it.
+
+  A session whose files all stand at offset 0 is passed over. A Cancel or a
+  failure before the pre-flight's delete leaves one that still holds the
+  tracks the library has, and a resume runs no pre-flight, so it would add
+  each a second time; a new upload loses nothing by it. The page does not
+  delete it: an offset the server could not read is listed as 0, and another
+  tab may be sending to it. It stays listed for Discard it and the sweeper.
+
+  **Of two files at one path the first is sent**, the one `Manager.Create`
+  records; it answers "declared twice" for the second. `transferAll` found its
+  files in a map by path, in which the last one stands, so the second one's
+  bytes went out under the first one's name and size. A longer one landed in
+  the library cut short, with nothing said, and a shorter one kept the page
+  sending empty chunks without end, each answered with the offset the server
+  held. Such a choice still gets no mark and no fingerprints
+  (`attachUploadIdentity`), so whatever is chosen next starts over: no picker
+  promises which of the two it lists first, and an identity does not hold the
+  order.
+
+  Both pickers hand over a copy of their files and are cleared
+  (`stageFromInput`), since WebKit sends `cancel`, not `change`, for the choice
+  an input still holds: choosing the same folder again, as the page asks, did
+  nothing.
+
+  **Don't read the list back while a root is away, take a chunk's or a
+  commit's `not_found` for a session gone, match a session that has a mark by
+  its files, take the mark over the files the server took or after the
+  pre-flight's drop, leave it out of the second create, let the server compare
+  it, carry on a session with nothing staged or delete it from the page, send
+  any but the first of two files at one path, give such a choice an identity,
+  or let a picker keep its last choice.**
+  (`TestAFailedUploadIsCarriedOnFromThePage`,
+  `TestAFailureTakesTheContinuingLineAway`,
+  `TestAnUploadTheBridgeNoLongerHoldsIsSaidGone`,
+  `TestACommitWhoseAnswerWasLostAddsNothingTwice`,
+  `TestAFailureOfAnUploadThatLostThePageChangesNothing`,
+  `TestAVolumeThatWentKeepsItsUploadOnTheList`,
+  `TestAGoneSessionBesideAnotherOfItsChoiceIsNoChangedSetting`,
+  `TestAFolderWithFilesTheBridgeLeavesOutIsCarriedOn`,
+  `TestAChangedChoiceStartsOver`,
+  `TestASessionWithNothingStagedIsPassedOver`,
+  `TestARefusedSecondCreateKeepsTheWholeChoice`,
+  `TestAChoiceWithNothingNewMakesNoSecondSession`,
+  `TestOfTwoFilesAtOnePathTheFirstIsSent`,
+  `TestTheSameChoiceAgainIsTakenByBothPickers`,
+  `TestThePickersForgetTheirFilesOnceCopied`,
+  `TestCreateKeepsThePickAsItCame`, `TestCreateRefusesAMalformedPick`,
+  `TestUploadSessionCarriesItsPick` and
+  `TestUploadCreateRefusesAMalformedPick` pin it.)
+
 - **An upload may name a dot-named folder where a scan walks it ("...And
   Justice for All", ".38 Special") and no other: each folder of its path is
   asked `fsutil.HiddenDir`, and the file its leading dot alone, since a scan

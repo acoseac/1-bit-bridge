@@ -1,7 +1,8 @@
 ## 2026-12-27 — B1848: an interrupted or failed folder upload is carried on from the page
 
 The upload page tells the operator to choose the same folder again to carry an interrupted upload on. Three faults kept
-that from working. Each has a commit of its own, in the order below.
+that from working. Each has a commit of its own, in the order below. A fourth fault, older than this change, came to
+light beside them: of two files at one path, the page sent the one the bridge had not recorded.
 
 ### Both pickers take the same choice again
 
@@ -20,12 +21,13 @@ without the tracks the library has. The page compared every file that was chosen
 bytes already staged.
 
 - **A session carries the mark of the whole choice it was made from, `pick`.** It is the SHA-256 of `sessionKey` (the
-  path, size, modified time and fingerprint of each file) over everything that was chosen. The page takes it before the
-  pre-flight leaves anything out and sends it with both creates. The server keeps it in the manifest, gives it back with
-  the session and compares it with nothing. It takes 64 lower-case hex digits or no field at all; anything else, an
-  empty string too, is a 400 for the whole request. An older bridge passes over the field, in a request and in a
-  manifest. A list of the files left out was not kept instead: the mark says as much in 64 characters, and the operator
-  was told of them as the session was made.
+  path, size, modified time and fingerprint of each file) over everything that was chosen but the system files, such as
+  `.DS_Store`, which `stageFiles` drops first. The page takes it before the pre-flight leaves anything out and sends it
+  with both creates. The server keeps it in the manifest, gives it back with the session and compares it with nothing.
+  It takes 64 lower-case hex digits or no field at all, and an explicit `"pick": null` counts as no field; anything
+  else, an empty string too, is a 400 for the whole request. An older bridge passes over the field, in a request and in
+  a manifest. A list of the files left out was not kept instead: the mark says as much in 64 characters, and the
+  operator was told of them as the session was made.
 - **One function says whether a session was made from a choice, `isSessionOfPick`.** Where the session has a mark, the
   two marks are equal. Where it has none, made before this change, its files are compared as they were. The match that
   resumes and the one that explains a changed overwrite box both ask it.
@@ -40,14 +42,22 @@ bytes already staged.
   And where a known track stands beside a file the bridge does not take, the page says that every file the bridge takes
   is in the library already, below the list of the files it refused, and asks for no second session.
 
-### Two files at one path have no identity
+### Of two files at one path the first is sent, and neither is carried on
 
-The server keeps the first of two files declared at one path, and the page sends the last. The session then records one
-file and holds the other's bytes, so such a choice gets no mark. That alone was not enough. The session still recorded
-the first file's fingerprint, so that file, chosen by itself, matched it by its files and finished the other's bytes:
-the library got `NEW:0123old:4567old:89abold:cdef`. The page before this change did the same. Such a choice now has no
-fingerprints either, and whatever is chosen next starts over. A session an older page made that way cannot be told
-apart, and stays until it expires.
+Two files of one name dropped from two folders are chosen at one path. The server records the first and answers
+"declared twice" for the second. The page sent the second one's bytes under the first one's name and size: `transferAll`
+found its files in a map by path, in which the last one stands. A longer second file landed in the library cut to the
+first one's size, with nothing said. A shorter one ran out before that size was reached, and the page went on with
+empty chunks without end, each answered with the offset the server held. The page now sends the first, in a new upload
+and after Try again.
+
+Such a choice gets no mark and no fingerprints, so whatever is chosen next starts over. That still holds with the first
+file sent: no picker promises which of the two it lists first, and an identity does not hold the order, so the same two
+listed the other way round would finish the one's bytes with the other's. The mark alone left out was not enough. The
+session still recorded the first file's fingerprint, and while the page sent the last, the first file chosen by itself
+matched that session by its files and finished the other's bytes: the library got `NEW:0123old:4567old:89abold:cdef`.
+The page before this change did the same. A session an older page made that way cannot be told apart, and stays until it
+expires.
 
 ### A failed upload keeps its session
 
@@ -58,6 +68,8 @@ a reload found the first.
 - **`keepUploadSession` serves a stop and a failure alike.** The session goes on the list at once, and the list is read
   back. Try again is offered after every failure of an upload whose session was made, below the failure's own words. No
   retry mends some of them (uploads switched off, a console signed out), and those words stand above the button.
+- **A failure takes away the line that the upload is being continued.** At first it did so only for a session that was
+  gone, and "Continuing the interrupted upload from …" stood beside every other failure.
 - **Only a session's own read proves it gone.** A commit into the data directory and a chunk for a file the session does
   not have answer `not_found` too, the session standing. So after a `not_found` from either, the page reads the session
   once (`readUploadSession`). Where that read answers `not_found` as well, the session leaves the list and the run, the
@@ -98,25 +110,30 @@ request can be dropped unserved, or served with its answer lost. No browser was 
 - `TestAFolderWithFilesTheBridgeLeavesOutIsCarriedOn`: a PNG beside a FLAC, and a known track beside a new one, each
   chosen again on a fresh page. `TestAChangedChoiceStartsOver`: a file added, one taken out, the PNG changed in place at
   its size, the overwrite box, and two files at one path, in the other order and the first of them alone.
+- `TestOfTwoFilesAtOnePathTheFirstIsSent`: the second file longer and shorter than the first, in a new upload and after
+  Try again. The rig refuses every chunk past 32, more than any case sends, so a page that sends without end fails its
+  case at once and not at its timeout.
 - `TestASessionWithNothingStagedIsPassedOver`, `TestARefusedSecondCreateKeepsTheWholeChoice` and
   `TestAChoiceWithNothingNewMakesNoSecondSession`.
 - `TestAFailedUploadIsCarriedOnFromThePage`: a chunk answered 500, a chunk whose connection drops, a commit answered
   `not_found` with its session standing, and that with the session's read failing too. Each runs with the list's read
   held and with it failed, and is carried on by Try again and by the same files: sixteen cases.
+  `TestAFailureTakesTheContinuingLineAway`: a chunk answered 500 while an interrupted upload is carried on.
 - `TestAnUploadTheBridgeNoLongerHoldsIsSaidGone`, `TestAGoneSessionBesideAnotherOfItsChoiceIsNoChangedSetting`,
   `TestACommitWhoseAnswerWasLostAddsNothingTwice`, `TestAFailureOfAnUploadThatLostThePageChangesNothing` and
   `TestAVolumeThatWentKeepsItsUploadOnTheList`.
 - On the server, `TestCreateKeepsThePickAsItCame`, `TestCreateRefusesAMalformedPick`, `TestUploadSessionCarriesItsPick`
   and `TestUploadCreateRefusesAMalformedPick`.
 
-All seventeen were red on the code before the part they belong to; the cases of theirs that were green there are guards.
+All nineteen were red on the code before the part they belong to; the cases of theirs that were green there are guards.
 The pins of B776 and B797 that held the stop's old words, or `root_not_mounted` as the one code with a retry, hold the
-new decision.
+new decision. The two cases of two files at one path in `TestAChangedChoiceStartsOver` required the last one's bytes
+until the page sent the first.
 
-Nineteen controls, each one change on a clean tree with its failing tests predicted first, were all red. Each ran the 75
-tests of the console's upload files, and the two on the server the tests of `pick` in `internal/upload` as well. One
-case was red that had not been predicted: with a server that does not keep the mark, a folder with a file taken out
-resumes, since its session is then matched by its files.
+Twenty-one controls, each one change on a clean tree with its failing tests predicted first, were all red. Each ran the
+tests of the console's upload files (75, and 77 for the last two), and the two on the server the tests of `pick` in
+`internal/upload` as well. One case was red that had not been predicted: with a server that does not keep the mark, a
+folder with a file taken out resumes, since its session is then matched by its files.
 
 - The mark: taken over the files the server accepts; taken after the pre-flight; left out of the second create; not
   asked by the match that explains the overwrite box; sent for two files at one path; left out there with the
@@ -127,3 +144,5 @@ resumes, since its session is then matched by its files.
 - A session that is gone: off the list only while its run owns the page; the line that it is being continued left up; a
   Stop said in place of it.
 - The inputs not cleared.
+- The last two: of two files at one path, the last sent again; the line that the upload is being continued taken away
+  only where the failure has no session.
