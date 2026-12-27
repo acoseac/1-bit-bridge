@@ -19,6 +19,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // passWatch counts the captures and the prunes a pass begins, and keeps the
@@ -57,10 +58,13 @@ func (w *passWatch) take(t *testing.T, ctx context.Context, src backup.Sources, 
 }
 
 // failSteps stands each step's errors in for its first runs, one a run, and
-// lets every run past them, or with a nil one, go.
-func failSteps(t *testing.T, faults map[string][]error) {
+// lets every run past them, or with a nil one, go. It counts each step's runs,
+// those it let go among them.
+func failSteps(t *testing.T, faults map[string][]error) (ran map[string]int) {
 	t.Helper()
+	ran = map[string]int{}
 	t.Cleanup(backup.SetCaptureFaultForTest(func(step string) error {
+		ran[step]++
 		if len(faults[step]) == 0 {
 			return nil
 		}
@@ -68,6 +72,7 @@ func failSteps(t *testing.T, faults map[string][]error) {
 		faults[step] = faults[step][1:]
 		return err
 	}))
+	return ran
 }
 
 // folders is the folders in the backups folder at root, sorted: its snapshots
@@ -309,13 +314,14 @@ func TestNothingGoesButForTheSnapshotsOwnFullVolume(t *testing.T) {
 		name    string
 		faults  map[string][]error
 		arrange func(t *testing.T, src *backup.Sources, root string, stop context.CancelFunc)
-		want    error  // in the pass's error; nil for the one SQLite makes
+		want    error  // in the pass's error; nil where SQLite makes it
+		code    int    // SQLite's primary code there
 		says    string // in its words, beside that
 		skipped bool   // room was called for, and its prune did not run
 	}{
 		{name: "a permission", faults: map[string][]error{"database": {denied}}, want: denied},
 		{name: "a busy source", faults: map[string][]error{"copy": {busy}}, want: busy},
-		{name: "a source that is no database", arrange: func(t *testing.T, src *backup.Sources, _ string, _ context.CancelFunc) {
+		{name: "a source that is no database", code: sqlite3.SQLITE_NOTADB, arrange: func(t *testing.T, src *backup.Sources, _ string, _ context.CancelFunc) {
 			src.ManifestDB = filepath.Join(src.DataDir, "bridge.db")
 			if err := os.WriteFile(src.ManifestDB, []byte("not a database, whatever its name says"), 0o600); err != nil {
 				t.Fatal(err)
@@ -372,8 +378,13 @@ func TestNothingGoesButForTheSnapshotsOwnFullVolume(t *testing.T) {
 				tc.arrange(t, &src, root, stop)
 			}
 			res := w.take(t, ctx, src, 1, 1, 0)
-			if err := res.CaptureErr; err == nil || (tc.want != nil && !errors.Is(err, tc.want)) || !strings.Contains(err.Error(), tc.says) {
-				t.Fatalf("the pass answered %v, want %v, saying %q", err, tc.want, tc.says)
+			err := res.CaptureErr
+			asWanted := errors.Is(err, tc.want)
+			if tc.want == nil {
+				asWanted = sqliteCode(err) == tc.code
+			}
+			if !asWanted || !strings.Contains(err.Error(), tc.says) {
+				t.Fatalf("the pass answered %v, want %v, or SQLite's %d, saying %q", err, tc.want, tc.code, tc.says)
 			}
 			if r := res.Room; r.Prune.Skipped != tc.skipped || errors.Is(r.Prune.SkippedFor, backup.ErrBackupsBusy) != tc.skipped || (r.Full != nil) != tc.skipped {
 				t.Errorf("the pass says it made room as %+v", r)
@@ -390,25 +401,38 @@ func TestNothingGoesButForTheSnapshotsOwnFullVolume(t *testing.T) {
 
 // TestEveryWriteOfTheSnapshotsOwnCallsForRoom: whichever step in the
 // snapshot's own folder finds its volume full, by any of the platform's
-// errors that say so, the pass makes room and captures once more.
+// errors that say so, the pass makes room and captures once more, so that step
+// runs twice, the pass ending with its error. Where there is no room to make
+// (retention off, nothing half-written) the step runs once. No snapshot goes
+// either way.
 func TestEveryWriteOfTheSnapshotsOwnCallsForRoom(t *testing.T) {
 	for _, step := range []string{"folder", "owner", "database", "copy", "floor", "manifest"} {
 		for _, errno := range volumeFull {
-			t.Run(fmt.Sprintf("%s: %v", step, errno), func(t *testing.T) {
-				src, root, _ := bundled(t, backup.Sources{}, time.Minute, bundleVerified)
-				halfWritten(t, root)
-				withPlayerUUID(t, &src, snapshotPlayerUUID, 0o600)
-				if step == "database" { // VACUUM INTO never runs, so any file will do
-					src.ManifestDB = src.PlayerUUID
-				}
-				full := &os.PathError{Op: "write", Path: step, Err: errno}
-				failSteps(t, map[string][]error{step: {full, full}})
-				res := backup.SnapshotAndVerify(t.Context(), src, backup.SnapshotOptions{})
-				awaitClean(t)
-				if r := res.Room; !errors.Is(res.CaptureErr, full) || r.Prune.Reaped != 1 || !r.Retried {
-					t.Errorf("the pass answered %v, having made room as %+v", res.CaptureErr, r)
-				}
-			})
+			for _, half := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s: %v, half-written %v", step, errno, half), func(t *testing.T) {
+					src, root, names := bundled(t, backup.Sources{}, time.Minute, bundleVerified)
+					reaped, runs := 0, 1
+					if half {
+						halfWritten(t, root)
+						reaped, runs = 1, 2
+					}
+					withPlayerUUID(t, &src, snapshotPlayerUUID, 0o600)
+					if step == "database" { // VACUUM INTO never runs, so any file will do
+						src.ManifestDB = src.PlayerUUID
+					}
+					full := &os.PathError{Op: "write", Path: step, Err: errno}
+					ran := failSteps(t, map[string][]error{step: {full, full}})
+					res := backup.SnapshotAndVerify(t.Context(), src, backup.SnapshotOptions{})
+					awaitClean(t)
+					if ran[step] != runs {
+						t.Errorf("the step ran %d time(s), want %d", ran[step], runs)
+					}
+					if r := res.Room; !errors.Is(res.CaptureErr, full) || r.Prune.Reaped != reaped || r.Prune.Deleted != 0 || r.Retried != half {
+						t.Errorf("the pass answered %v, having made room as %+v", res.CaptureErr, r)
+					}
+					requireFolders(t, "after the pass", folders(t, root), names)
+				})
+			}
 		}
 	}
 }

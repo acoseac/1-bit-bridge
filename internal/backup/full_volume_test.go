@@ -83,6 +83,16 @@ func fillVolume(t *testing.T, dir string, leave int64) {
 	}
 }
 
+// sqliteCode is the primary code of SQLite's own error in err, and SQLITE_OK
+// where it holds none.
+func sqliteCode(err error) int {
+	var se *sqlite.Error
+	if !errors.As(err, &se) {
+		return sqlite3.SQLITE_OK
+	}
+	return se.Code() & 0xff
+}
+
 // TestAPassRecoversOnARealFullVolume: on a volume with room for a third of a
 // snapshot, SQLite's own VACUUM INTO answers SQLITE_FULL, the code the pass
 // tells a full disk by, and the pass makes room and keeps a verified snapshot.
@@ -98,8 +108,7 @@ func TestAPassRecoversOnARealFullVolume(t *testing.T) {
 	}
 	fillVolume(t, volume, copied.Size()/3)
 	res := watchPass(t, root).take(t, t.Context(), src, 3, 2, 2)
-	var full *sqlite.Error
-	if !errors.As(res.Room.Full, &full) || full.Code()&0xff != sqlite3.SQLITE_FULL {
+	if sqliteCode(res.Room.Full) != sqlite3.SQLITE_FULL {
 		t.Errorf("the full volume answered %v, want SQLITE_FULL", res.Room.Full)
 	}
 	if !res.Kept() || !res.Verify.Record.Passes() || res.Room.Prune.Deleted != 1 {
