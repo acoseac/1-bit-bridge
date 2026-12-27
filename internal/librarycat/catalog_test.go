@@ -3,6 +3,7 @@ package librarycat
 import (
 	"math/rand"
 	"reflect"
+	"slices"
 	"sort"
 	"testing"
 	"time"
@@ -366,6 +367,65 @@ func TestAGuestsOwnTracksGiveTheirID(t *testing.T) {
 	want := map[string]string{"Alphaville": mainArtistID, "Marian Gold": guestArtistID}
 	if got := artistIDs(cat); !reflect.DeepEqual(got, want) {
 		t.Errorf("artist ids = %v, want %v", got, want)
+	}
+}
+
+// wantArtistIDs builds the rows in the order given and in reverse, and compares
+// the id of every artist row with want each time: which of an artist's rows came
+// first must not decide what the artist shows.
+func wantArtistIDs(t *testing.T, want map[string]string, rows ...Row) {
+	t.Helper()
+	reversed := slices.Clone(rows)
+	slices.Reverse(reversed)
+	for _, order := range []struct {
+		name string
+		rows []Row
+	}{{"as listed", rows}, {"reversed", reversed}} {
+		if got := artistIDs(build(order.rows...)); !reflect.DeepEqual(got, want) {
+			t.Errorf("rows %s: artist ids = %v, want %v", order.name, got, want)
+		}
+	}
+}
+
+// TestAPerformerDoesNotShowTheAlbumArtistsID: before B1825 the lookup of a
+// performer MusicBrainz did not know went on to the album artist and stored that
+// artist's id on the performer's track, and a row with an id is not looked up
+// again. Where a track of the album artist's own carries the same id, it is the
+// album artist's, and the performer shows none (backlog B1911).
+func TestAPerformerDoesNotShowTheAlbumArtistsID(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rows []Row
+		want map[string]string
+	}{
+		{
+			"the album artist has a track of their own",
+			[]Row{
+				{Path: "K/Arias/1.flac", Album: "Arias", AlbumArtist: "Karajan", Artist: "Obscure Soprano", ArtistMBID: mainArtistID},
+				{Path: "K/Overtures/1.flac", Album: "Overtures", AlbumArtist: "Karajan", Artist: "Karajan", ArtistMBID: mainArtistID},
+			},
+			map[string]string{"Karajan": mainArtistID, "Obscure Soprano": ""},
+		},
+		{
+			"that track has no album artist tag",
+			[]Row{
+				{Path: "K/Arias/1.flac", Album: "Arias", AlbumArtist: "Karajan", Artist: "Obscure Soprano", ArtistMBID: mainArtistID},
+				{Path: "K/Overtures/1.flac", Album: "Overtures", Artist: "Karajan", ArtistMBID: mainArtistID},
+			},
+			map[string]string{"Karajan": mainArtistID, "Obscure Soprano": ""},
+		},
+		{
+			// ∆ is U+2206, a symbol like the marks beside it. The lookup's
+			// comparison folds both names to nothing, which is not one name.
+			"two different names, both of symbols alone",
+			[]Row{
+				{Path: "T/X/1.flac", Album: "X", AlbumArtist: "∆", Artist: "!!!", ArtistMBID: mainArtistID},
+				{Path: "T/X/2.flac", Album: "X", AlbumArtist: "∆", Artist: "∆", ArtistMBID: mainArtistID},
+			},
+			map[string]string{"∆": mainArtistID, "!!!": ""},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) { wantArtistIDs(t, tc.want, tc.rows...) })
 	}
 }
 
