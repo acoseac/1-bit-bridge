@@ -236,8 +236,8 @@ func TestTheWindowReapsRefuseACutoffThatIsNotInThePast(t *testing.T) {
 			"against now %d — pick a different day count", overflowed, now.UnixNano())
 	}
 
-	// One helper over both reaps rather than the same four assertions
-	// twice per case: the two windows are the same rule and reading them
+	// One helper over the reaps rather than the same four assertions
+	// once more per case: the windows are the same rule and reading them
 	// as one is the point. (SonarCloud go:S3776 via CodeRabbit, PR #859.)
 	mustRefuse := func(t *testing.T, what string, cutoff int64,
 		reap func(context.Context, int64) (int64, error)) {
@@ -258,6 +258,7 @@ func TestTheWindowReapsRefuseACutoffThatIsNotInThePast(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			mustRefuse(t, "ReapPlaybackHistory", cutoff, s.ReapPlaybackHistory)
 			mustRefuse(t, "ReapStaleDeviceRegistrations", cutoff, s.ReapStaleDeviceRegistrations)
+			mustRefuse(t, "EraseDeletedPlaylists", cutoff, s.EraseDeletedPlaylists)
 		})
 	}
 

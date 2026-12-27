@@ -15,6 +15,9 @@ var (
 	// re-reads the server copy and returns it in a 409 body so iOS can
 	// reconcile. Backup hygiene only — single-device backup rarely hits it.
 	ErrPlaylistStale = errors.New("manifest: playlist is stale (server copy is newer)")
+	// ErrPlaylistErased refuses the restore of a deleted playlist whose name
+	// and items have been erased since (EraseDeletedPlaylists).
+	ErrPlaylistErased = errors.New("manifest: the deleted playlist's content has been erased")
 )
 
 // PlaylistRow is the playlists-table row shape. No json tags (wire-type
@@ -195,18 +198,25 @@ func (s *Store) ListPlaylistTombstoneIDs(ctx context.Context) ([]string, error) 
 // updated_at IS the delete time for as long as the row stays tombstoned —
 // this is the only writer of `deleted = 1` in the tree, and it stamps both
 // in one statement. See migration v45 for why there is no deleted_at.
+//
+// With secure_delete, although the content stays: deleted_by makes the row
+// longer, so SQLite moves it, and the name it leaves behind in the page would
+// outlast EraseDeletedPlaylists, which wipes only what it changes itself.
 func (s *Store) TombstonePlaylist(ctx context.Context, id, deletedBy string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	res, err := s.db.ExecContext(ctx, `
-		UPDATE playlists SET deleted = 1, deleted_by = ?, updated_at = ?
-		 WHERE id = ? AND deleted = 0
-	`, deletedBy, s.now().UnixNano(), id)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
+	var n int64
+	if err := s.withSecureDelete(ctx, func(conn *sql.Conn) error {
+		res, err := conn.ExecContext(ctx, `
+			UPDATE playlists SET deleted = 1, deleted_by = ?, updated_at = ?
+			 WHERE id = ? AND deleted = 0
+		`, deletedBy, s.now().UnixNano(), id)
+		if err != nil {
+			return err
+		}
+		n, err = res.RowsAffected()
+		return err
+	}); err != nil {
 		return false, err
 	}
 	if n > 0 {
@@ -221,6 +231,11 @@ func (s *Store) TombstonePlaylist(ctx context.Context, id, deletedBy string) (bo
 // TOMBSTONED row matched (unknown id, or already live — a restore of a
 // live playlist is a no-op, never an error). Holds s.mu; updated_at via
 // s.now().
+//
+// ErrPlaylistErased refuses one whose content has been erased since the
+// delete (EraseDeletedPlaylists), which would come back on every device with
+// no name and no items. The statement that lifts the flag decides it, so no
+// erase can come between.
 //
 // last_modified_at is deliberately NOT touched. It is the CLIENT's
 // wall-clock and the LWW guard key, so moving it to now would make the
@@ -243,8 +258,11 @@ func (s *Store) RestorePlaylist(ctx context.Context, id string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	res, err := s.db.ExecContext(ctx, `
-		UPDATE playlists SET deleted = 0, deleted_by = '', updated_at = ?
+		UPDATE playlists
+		   SET deleted = 0, deleted_by = '', updated_at = ?, purged_at = NULL, body_digest = NULL
 		 WHERE id = ? AND deleted = 1
+		   AND NOT (purged_at IS NOT NULL AND name = ''
+		            AND NOT EXISTS (SELECT 1 FROM playlist_items WHERE playlist_id = playlists.id))
 	`, s.now().UnixNano(), id)
 	if err != nil {
 		return false, err
@@ -255,8 +273,19 @@ func (s *Store) RestorePlaylist(ctx context.Context, id string) (bool, error) {
 	}
 	if n > 0 {
 		s.notePlaylists(ctx)
+		return true, nil
 	}
-	return n > 0, nil
+	// Still deleted, so its content is what the statement found erased.
+	var erased bool
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM playlists WHERE id = ? AND deleted = 1)
+	`, id).Scan(&erased); err != nil {
+		return false, err
+	}
+	if erased {
+		return false, ErrPlaylistErased
+	}
+	return false, nil
 }
 
 // ListAllPlaylistsForAdmin returns every live playlist summary for the
@@ -328,10 +357,11 @@ type AdminDeletedPlaylist struct {
 	DeletedByTokenID string
 }
 
-// ListDeletedPlaylistsForAdmin returns every tombstoned playlist,
-// most-recently-deleted first, for the console's restore panel. Read path
-// — no s.mu. Admin-only; never exposed on /v1, which serves tombstones as
-// bare ids (`deletedIds`) and nothing else.
+// ListDeletedPlaylistsForAdmin returns every tombstoned playlist that still
+// has its content, most-recently-deleted first, for the console's restore
+// panel: one that has been erased (EraseDeletedPlaylists) cannot be restored.
+// Read path — no s.mu. Admin-only; never exposed on /v1, which serves
+// tombstones as bare ids (`deletedIds`) and nothing else.
 //
 // The two LEFT JOINs against device_registrations resolve display names
 // for both devices; both are on that table's PRIMARY KEY, so each group
@@ -348,6 +378,8 @@ func (s *Store) ListDeletedPlaylistsForAdmin(ctx context.Context) ([]AdminDelete
 		  LEFT JOIN device_registrations w ON w.device_token = p.device_token
 		  LEFT JOIN device_registrations d ON d.device_token = p.deleted_by
 		 WHERE p.deleted = 1
+		   AND NOT (p.purged_at IS NOT NULL AND p.name = ''
+		            AND NOT EXISTS (SELECT 1 FROM playlist_items e WHERE e.playlist_id = p.id))
 		 GROUP BY p.id
 		 ORDER BY p.updated_at DESC
 	`)

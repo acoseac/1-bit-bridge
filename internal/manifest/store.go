@@ -131,6 +131,12 @@ type Store struct {
 	// finish. Production leaves it nil.
 	immediateOnEnd func(stmt string) error
 
+	// secureDeleteRestore, when set, runs in withSecureDelete before the
+	// statement that puts a connection's own setting back, and a non-nil
+	// error is that statement's. Tests fail it there. Production leaves it
+	// nil.
+	secureDeleteRestore func() error
+
 	// upscaleTargetBeforeCommit, when set, runs in SetUpscaleTarget once
 	// both keys are written and before the transaction commits, with the
 	// transaction. A non-nil error is SetUpscaleTarget's, and the
@@ -2848,6 +2854,29 @@ var migrations = []migration{
 		name:    "playback_history_identified and history_sync_state (durable identified history)",
 		sql:     `-- runs atomically in post()`,
 		post:    migrateIdentifiedHistoryV64,
+	},
+	{
+		// v65 is what a deleted playlist keeps once its content has been erased,
+		// 30 days after the delete (backlog B749): purged_at, when it was erased
+		// on the bridge's clock, and body_digest, a digest of the name and items
+		// that went, which still tells a client's identical body from an edited
+		// one. Both are NULL while the content is there, every existing row's.
+		//
+		// A binary from before v65 skips this step and leaves both as they are
+		// when it brings such a playlist back, so purged_at alone does not say
+		// that a row is erased: it must have no name and no items either.
+		//
+		// Append-only / idempotent per the ladder contract: the ALTERs ride
+		// post(), as v45's does.
+		version: 65,
+		name:    "playlists.purged_at and body_digest (a deleted playlist whose content was erased)",
+		sql:     `-- columns added in post() for idempotency; see migration v9 docblock`,
+		post: func(db *sql.DB) error {
+			return addColumnsIfMissing(db, "playlists",
+				tableColumn{"purged_at", "ALTER TABLE playlists ADD COLUMN purged_at INTEGER"},
+				tableColumn{"body_digest", "ALTER TABLE playlists ADD COLUMN body_digest BLOB"},
+			)
+		},
 	},
 }
 
@@ -6474,9 +6503,9 @@ func removeSidecarFiles(paths []string) {
 	}
 }
 
-// rowQueryer is the read surface shared by *sql.DB and *sql.Tx, so a
-// helper can enumerate rows either on the pool (default) or pinned to an
-// in-flight transaction's single connection. Lets listWaveformSidecars
+// rowQueryer is the read surface shared by *sql.DB, *sql.Tx and *sql.Conn,
+// so a helper can enumerate rows either on the pool (default) or pinned to
+// an in-flight transaction's single connection. Lets listWaveformSidecars
 // serve both the pooled callers and DeleteTracksBatch's tx-pinned batch
 // from one implementation.
 type rowQueryer interface {

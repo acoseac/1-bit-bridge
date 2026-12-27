@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
@@ -124,6 +127,84 @@ func TestRestoreRefusesWhatItCannotRestore(t *testing.T) {
 	}
 	if code := doJSON(t, h, "POST", "/api/playlists/no-such-id/restore", nil, nil); code != http.StatusNotFound {
 		t.Errorf("restore of an unknown id = %d, want 404", code)
+	}
+}
+
+// TestAnErasedPlaylistIsNeitherListedNorRestored: two playlists were deleted a
+// day apart, the console listed both, and then the daily pass erased the first
+// (backlog B749). The list read again leaves it out. Its Restore, which the page
+// drawn before still offers, is answered 410 with a sentence that says why, and
+// brings nothing back. The other one's brings it back with its tracks.
+func TestAnErasedPlaylistIsNeitherListedNorRestored(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	deleted := time.Unix(1_700_000_000, 0)
+	now := deleted
+	store, err := manifest.OpenStoreWithClockForTest(filepath.Join(t.TempDir(), "bridge.db"),
+		func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	srv.deps.Manifest = store
+	h := srv.Handler()
+	ctx := context.Background()
+	for _, id := range []string{"erased", "kept"} {
+		if err := store.UpsertPlaylist(ctx, testDeviceToken,
+			manifest.PlaylistRow{ID: id, Name: "Name of " + id, LastModifiedAt: 100},
+			[]manifest.PlaylistItemRow{{Position: 0, Path: "a.flac"}, {Position: 1, Path: "b.flac"}}); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := store.TombstonePlaylist(ctx, id, testDeviceToken); err != nil || !ok {
+			t.Fatalf("delete %s: ok=%v err=%v", id, ok, err)
+		}
+		now = now.Add(24 * time.Hour)
+	}
+	listed := func() string {
+		t.Helper()
+		var got deletedPlaylistsResponse
+		if code := doJSON(t, h, "GET", "/api/playlists/deleted", nil, &got); code != http.StatusOK {
+			t.Fatalf("GET deleted: %d", code)
+		}
+		var ids []string
+		for _, p := range got.Deleted {
+			ids = append(ids, p.ID)
+		}
+		return strings.Join(ids, " ")
+	}
+	if got := listed(); got != "kept erased" {
+		t.Fatalf("before the pass the list holds %q, want both", got)
+	}
+	now = deleted.Add(manifest.DeletedPlaylistRetention)
+	if n, err := store.EraseDeletedPlaylists(ctx, deleted.UnixNano()); err != nil || n != 1 {
+		t.Fatalf("erased %d (err %v), want 1", n, err)
+	}
+	if got := listed(); got != "kept" {
+		t.Errorf("after the pass the list holds %q, want the other one alone", got)
+	}
+
+	type refusal struct{ Error, Message string }
+	var got refusal
+	code := doJSON(t, h, "POST", "/api/playlists/erased/restore", nil, &got)
+	if want := (refusal{"erased", "The playlist's content was erased 30 days after it was deleted, so it cannot be restored."}); code != http.StatusGone || got != want {
+		t.Errorf("restore of the erased one = %d %+v, want 410 %+v", code, got, want)
+	}
+	if p, _, err := store.GetPlaylist(ctx, "erased"); err != nil || p != nil {
+		t.Errorf("the erased one came back as %+v (err %v)", p, err)
+	}
+	if code := doJSON(t, h, "POST", "/api/playlists/kept/restore", nil, nil); code != http.StatusOK {
+		t.Errorf("restore of the other one = %d, want 200", code)
+	}
+	if p, items, err := store.GetPlaylist(ctx, "kept"); err != nil || p == nil || p.Name != "Name of kept" || len(items) != 2 {
+		t.Errorf("the other one is %+v with %d items (err %v), want it back with both", p, len(items), err)
+	}
+}
+
+// TestRecentlyDeletedSaysHowLongAPlaylistStays: the panel's script cannot read
+// the store's constant, so its words are held to it here.
+func TestRecentlyDeletedSaysHowLongAPlaylistStays(t *testing.T) {
+	want := fmt.Sprintf("stays here for %d days", manifest.DeletedPlaylistRetention/(24*time.Hour))
+	if !strings.Contains(stripJSComments(readFile(t, "static/player/views.js")), want) {
+		t.Errorf("Recently deleted does not say %q", want)
 	}
 }
 

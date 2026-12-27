@@ -106,6 +106,11 @@ what it claimed**, and none of it had a failing test.
   the honest answer for a window longer than the bridge has existed. The
   property to assert is "no accepted value lands at or after NOW", swept over
   the whole accepted range.
+- **The daily pass's fourth step has a constant window and no setting: 30 days
+  after a playlist's delete, what it held is erased (`EraseDeletedPlaylists`).**
+  Its rule is `wire.md`'s, after the playlist tombstone's (2026-12-26, backlog
+  B749): read it before you change the erase. **Don't give the window a setting,
+  or compute it in calendar days.**
 - **`freelist_count` is a FLOOR on what a compaction returns, never an
   estimate.** It counts only WHOLLY free pages; VACUUM also repacks intra-page
   fragmentation, which is what SCATTERED deletion produces — and scattered

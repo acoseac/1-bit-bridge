@@ -4,7 +4,7 @@ package manifest
 
 // ladderSchemaTop is the ladder's top when ladderColumns was written; the
 // test that writes it fails while it is not LadderTop().
-const ladderSchemaTop = 64
+const ladderSchemaTop = 65
 
 // ladderColumns is every column of every table the ladder makes, with the
 // first and last version that has it (ladderColumn).
@@ -134,12 +134,14 @@ var ladderColumns = []ladderColumn{
 	{"playlist_items", "playlist_id", 11, 0},
 	{"playlist_items", "position", 11, 0},
 	{"playlist_items", "title", 11, 0},
+	{"playlists", "body_digest", 65, 0},
 	{"playlists", "deleted", 11, 0},
 	{"playlists", "deleted_by", 45, 0},
 	{"playlists", "device_token", 11, 0},
 	{"playlists", "id", 11, 0},
 	{"playlists", "last_modified_at", 11, 0},
 	{"playlists", "name", 11, 0},
+	{"playlists", "purged_at", 65, 0},
 	{"playlists", "updated_at", 11, 0},
 	{"release_atlas", "atlas_etag", 21, 0},
 	{"release_atlas", "description", 21, 0},

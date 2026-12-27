@@ -1,6 +1,7 @@
 package main
 
-// Daily retention sweep for the two tables that grow without a bound.
+// Daily retention sweep for the two tables that grow without a bound, and for
+// what a deleted playlist held.
 //
 // A daily tick, NOT a post-scan hook: none of this is related to scanning
 // and firing it on every debounced watcher event would be pure noise.
@@ -38,6 +39,7 @@ type retentionReaper interface {
 	ReapOrphanDeviceRegistrations(ctx context.Context, liveTokenIDs []string) (int64, error)
 	ReapStaleDeviceRegistrations(ctx context.Context, beforeNS int64) (int64, error)
 	ReapPlaybackHistory(ctx context.Context, beforeNS int64) (int64, error)
+	EraseDeletedPlaylists(ctx context.Context, beforeNS int64) (int64, error)
 }
 
 // retentionSweeper holds what one pass needs.
@@ -54,7 +56,7 @@ type retentionSweeper struct {
 // retention sweep costs nothing that the next tick does not recover.
 func (r *retentionSweeper) sweep(ctx context.Context) {
 	// A cancelled context is a shutdown, not a pass worth running. The
-	// three reaps each take Store.mu before they discover the context is
+	// four steps each take Store.mu before they discover the context is
 	// dead, and each would log a Warn about a failure that is a clean
 	// exit -- an operator would go looking for a fault on every restart
 	// that lands inside a sweep.
@@ -140,6 +142,27 @@ func (r *retentionSweeper) sweep(ctx context.Context) {
 		case n > 0:
 			logger.Info("retention: reaped playback history past the window",
 				"rows", n, "days", days)
+		}
+	}
+
+	// 4. What a deleted playlist held — ALWAYS ON, with no knob (backlog
+	//    B749). The cutoff is elapsed time, not calendar days as above, and
+	//    the store holds the same window itself, so no cutoff computed here
+	//    erases anything sooner.
+	if ctx.Err() == nil {
+		cutoff := now.Add(-manifest.DeletedPlaylistRetention).UnixNano()
+		switch n, err := r.store.EraseDeletedPlaylists(ctx, cutoff); {
+		case ctx.Err() != nil:
+			// Shutdown, not a failure.
+		case errors.Is(err, manifest.ErrCutoffNotInThePast):
+			logger.Warn("retention: refusing a deleted-playlist cutoff that is not in the past",
+				"cutoff", cutoff)
+		case err != nil:
+			logger.Warn("retention: erasing deleted playlists failed", "err", err)
+		case n > 0:
+			// The count alone: a name or an id here would keep in the log
+			// what the pass has just erased.
+			logger.Info("retention: erased playlists deleted past the window", "playlists", n)
 		}
 	}
 }
