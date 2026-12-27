@@ -59,6 +59,34 @@ func menuLogDirIsThere(t *testing.T) bool {
 	return err == nil && info.IsDir()
 }
 
+// requireMenuInstallsNothing fails the test unless the install the menu offers
+// in state s over k, with stdin at its question, says each of says, installs
+// and starts nothing, and leaves the disk as it was: no data directory made,
+// and no folder of the service's log.
+func requireMenuInstallsNothing(t *testing.T, calls *initHostCalls, k keptInstall, s menuState, stdin string, says ...string) {
+	t.Helper()
+	before := entriesUnder(t, k.base)
+	if menuLogDirIsThere(t) {
+		t.Fatal("the folder of the service's log is there before the install, so the test cannot see it made")
+	}
+
+	s.cfgPath = k.cfg
+	out := menuInstall(t, s, stdin)
+	defer logRunOnFailure(t, out)
+	requireNoServiceWork(t, calls)
+	for _, want := range says {
+		if !strings.Contains(out, want) {
+			t.Errorf("the menu does not say %q", want)
+		}
+	}
+	if after := entriesUnder(t, k.base); !slices.Equal(before, after) {
+		t.Errorf("the refused install changed what is there:\nbefore %q\nafter  %q", before, after)
+	}
+	if menuLogDirIsThere(t) {
+		t.Error("the refused install made the folder of the service's log")
+	}
+}
+
 // TestTheMenuInstallsItsServiceOnTheDataDirServeUses: the unit's working
 // directory is the data directory serve uses on that config with the menu's
 // own environment, there as the unit is installed; nothing is made but it and
@@ -82,6 +110,7 @@ func TestTheMenuInstallsItsServiceOnTheDataDirServeUses(t *testing.T) {
 		{name: "a relative dataDir", line: func(keptInstall) string { return "state/bridge" },
 			dataDir: func(k keptInstall) string { return filepath.Join(k.cfgDir, "state", "bridge") }},
 		{name: "no dataDir", dataDir: beside},
+		{name: "no dataDir, its folder there", dataDir: beside, there: true},
 		{name: "BRIDGE_DATA_DIR over the file's dataDir", line: disk,
 			dataDir: func(k keptInstall) string { return filepath.Join(k.base, "env", "bridge") }, env: true},
 	} {
@@ -156,25 +185,59 @@ func TestTheMenuInstallsNoServiceServeWouldRefuse(t *testing.T) {
 			if tc.lay != nil {
 				tc.lay(t, k, dataDir)
 			}
-			before := entriesUnder(t, k.base)
-			if menuLogDirIsThere(t) {
-				t.Fatal("the folder of the service's log is there before the install, so the test cannot see it made")
-			}
-
-			out := menuInstall(t, menuState{cfgPath: k.cfg}, "")
-			defer logRunOnFailure(t, out)
-			requireNoServiceWork(t, calls)
-			for _, want := range []string{tc.says, "  service not installed."} {
-				if !strings.Contains(out, want) {
-					t.Errorf("the menu does not say %q", want)
-				}
-			}
-			if after := entriesUnder(t, k.base); !slices.Equal(before, after) {
-				t.Errorf("the refused install changed what is there:\nbefore %q\nafter  %q", before, after)
-			}
-			if menuLogDirIsThere(t) {
-				t.Error("the refused install made the folder of the service's log")
-			}
+			requireMenuInstallsNothing(t, calls, k, menuState{}, "", tc.says, "  service not installed.")
 		})
+	}
+}
+
+// TestTheMenuPreparesNothingBeforeItsOwnRefusals: as root, its question
+// answered with anything but the words it asks for, and on Windows without
+// Administrator, the install ends before it asks for a data directory: none is
+// made, and nothing is installed.
+func TestTheMenuPreparesNothingBeforeItsOwnRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state menuState
+		stdin string
+		says  string
+	}{
+		{"as root, its question answered with something else", menuState{isRoot: true}, "yes\n", "  cancelled."},
+		{"on Windows without Administrator", menuState{isWindows: true}, "", "  SCM install requires Administrator."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := standInForInitHost(t)
+			k := newKeptInstall(t)
+			k.writeConfig(t, "dataDir: "+filepath.Join(k.base, "disk", "bridge")+"\n", "")
+			requireMenuInstallsNothing(t, calls, k, tc.state, tc.stdin, tc.says)
+		})
+	}
+}
+
+// TestTheMenuInstallsOnWindowsAsBefore: on Windows as Administrator the install
+// asks for no data directory, since the service reads no working directory: it
+// is given <config folder>/data as before, and neither that folder nor the
+// config's data directory is made.
+func TestTheMenuInstallsOnWindowsAsBefore(t *testing.T) {
+	calls := standInForInitHost(t)
+	k := newKeptInstall(t)
+	k.writeConfig(t, "dataDir: "+filepath.Join(k.base, "disk", "bridge")+"\n", "")
+	before := entriesUnder(t, k.base)
+
+	out := menuInstall(t, menuState{cfgPath: k.cfg, isWindows: true, isAdmin: true}, "")
+	defer logRunOnFailure(t, out)
+	if n := len(calls.installs); n != 1 {
+		t.Fatalf("the menu installed %d services, want 1", n)
+	}
+	log, err := packaging.DefaultLogPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := calls.installs[0].params
+	want := packaging.Params{BinaryPath: got.BinaryPath, ConfigPath: k.cfg, WorkingDir: filepath.Join(k.cfgDir, "data"), LogPath: log}
+	if got != want || !filepath.IsAbs(got.BinaryPath) {
+		t.Errorf("the menu installed %+v, want %+v, its program by an absolute path", got, want)
+	}
+	if after := entriesUnder(t, k.base); !slices.Equal(before, after) {
+		t.Errorf("the install changed what is there:\nbefore %q\nafter  %q", before, after)
 	}
 }

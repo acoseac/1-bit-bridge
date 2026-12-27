@@ -111,6 +111,79 @@ func TestAMenuStartEndsTheMenuOnceItsServeInstalledAnUpdate(t *testing.T) {
 	}
 }
 
+// requireMenuGoesOn fails the test unless got, what a start returned, stays in
+// the menu, and out, all it said, says so once and nothing of an update.
+func requireMenuGoesOn(t *testing.T, got int, out string) {
+	t.Helper()
+	out = stripANSI(out)
+	defer logRunOnFailure(t, out)
+	if got != -1 {
+		t.Errorf("the start returned %d with no update installed, want -1, which stays in the menu", got)
+	}
+	if strings.Contains(out, menuUpdateAdvice[0]) {
+		t.Error("the start says an update was installed, and none is")
+	}
+	if n := strings.Count(out, "Bridge stopped. Returning to the menu."); n != 1 {
+		t.Errorf("the start says it returns to the menu %d times, want once", n)
+	}
+}
+
+// TestAMenuStartReturnsToTheMenuWithNoUpdateInstalled: a start whose serve
+// installed nothing returns to the menu, after a stop and after a restart
+// asked of the console, whose exit 75 says nothing of an update. So does one
+// whose update was rolled back while its serve ran: the program at the path is
+// this process's own again.
+func TestAMenuStartReturnsToTheMenuWithNoUpdateInstalled(t *testing.T) {
+	for _, rolledBack := range []bool{false, true} {
+		for _, tc := range menuServeEnds {
+			name := "no update, " + tc.name
+			if rolledBack {
+				name = "an update rolled back, " + tc.name
+			}
+			t.Run(name, func(t *testing.T) {
+				r, upd, console := startMenuServeWithUpdater(t)
+				if rolledBack {
+					upd.SetSwapPendingForTest(true)
+					upd.SetSwapPendingForTest(false)
+				}
+				tc.ask(t, r, console)
+				waitForExit(t, r.servedBridge, tc.code)
+				requireMenuGoesOn(t, int(r.actionCode.Load()), r.stdout.String())
+			})
+		}
+	}
+}
+
+// TestAMenuStartWhoseServeBuildsNoUpdaterReturnsToTheMenu: a real serve that
+// refuses its config ends before it builds an updater, and its start returns
+// to the menu.
+func TestAMenuStartWhoseServeBuildsNoUpdaterReturnsToTheMenu(t *testing.T) {
+	k := newKeptInstall(t)
+	k.writeConfig(t, "", brokenTypo)
+	serve := runServeForMenu
+	t.Cleanup(func() { runServeForMenu = serve })
+	built, code := false, 0
+	runServeForMenu = func(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) int {
+		own := opts.updaterBuilt
+		opts.updaterBuilt = func(u *updater.Updater) {
+			built = true
+			if own != nil {
+				own(u)
+			}
+		}
+		code = serve(ctx, opts, stdout, stderr)
+		return code
+	}
+
+	var stdout, stderr bytes.Buffer
+	got := actStartNow(context.Background(), nil, &stdout, &stderr, menuState{cfgPath: k.cfg})
+	if built || code == 0 {
+		t.Fatalf("serve built its updater: %t, and returned %d; want it to end before, refusing its config\nstderr:\n%s",
+			built, code, stderr.String())
+	}
+	requireMenuGoesOn(t, got, stdout.String())
+}
+
 // TestTheMenuStartsNoSecondServeOverAnInstalledUpdate drives the menu itself,
 // asked to start the bridge twice: where the first serve installed an update,
 // the menu ends as that serve returns, and never waits for an Enter; where the
