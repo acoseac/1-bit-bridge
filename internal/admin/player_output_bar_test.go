@@ -1151,6 +1151,13 @@ func TestWhatComesWhileARetryWaitsKeepsTheTracksPlace(t *testing.T) { barScenari
 // of a second error: it starts, once, at the place the bar still shows.
 func TestPlayOverARetrysMessageStartsWhereTheBarStands(t *testing.T) { barScenario(t, 6) }
 
+// TestAPlaceAtTheVeryEndIsPlayedToItsEndAndNotStartedOver pins a place at the
+// track's very end, or past a shorter reload's, from which a browser's play()
+// goes back to 0: an error's retry and Play over its message play the last
+// quarter of a second, once, and go on as at any track's end; where nothing
+// plays by itself the track stands at its end, and Play starts it over.
+func TestAPlaceAtTheVeryEndIsPlayedToItsEndAndNotStartedOver(t *testing.T) { barScenario(t, 20) }
+
 // TestATrackIsRetriedOnceForEachStretchThatPlayed pins how often: again only
 // more than 30 seconds past the last error retried, 0 a place like any other,
 // so a file damaged at one place ends with the message after one retry.

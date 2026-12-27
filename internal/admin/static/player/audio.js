@@ -87,6 +87,19 @@ function standAt(seconds) {
 /** How far past its last retried error a track has to come for another to be retried. */
 const RETRY_STRETCH_S = 30;
 
+/** How long before its end a track that plays on by itself goes on at the latest. */
+const END_LEAD_S = 0.25;
+
+// seekTo puts a track whose metadata has come at the place it goes on from.
+// Where its play follows by itself (plays) that is never the end: a browser's
+// play() over an element at its end begins at 0 again, so the track would start
+// over, while from just before it the track ends by itself. Where nothing plays
+// the end stands, and the listener's Play there does start the track over.
+function seekTo(at, plays) {
+  const end = state.el.duration;
+  if (Number.isFinite(end)) state.el.currentTime = Math.min(at, plays ? Math.max(0, end - END_LEAD_S) : end);
+}
+
 // The start gate (B634 round 2, R1): output.js's gateStart, set by boot.js
 // before the bar mounts. Every start of the element asks it (playQueue,
 // toggle's play, an advance a reader asks for, the MediaSession's handlers,
@@ -483,7 +496,7 @@ export function init() {
     state.seekable = Number.isFinite(state.el.duration) && state.el.duration > 0;
     const back = kept;
     kept = null;
-    if (back && Number.isFinite(state.el.duration)) state.el.currentTime = Math.min(back.at, state.el.duration);
+    if (back) seekTo(back.at, intent);
     updatePositionState();
     emit();
     // An error's retry goes on from there and only now, its permit asked just
@@ -1318,7 +1331,7 @@ function loadAt(index, { autoplay, at, permit }) {
   state.el.addEventListener("loadedmetadata", function once() {
     state.el.removeEventListener("loadedmetadata", once);
     if (mine !== playbackGen) return;
-    if (Number.isFinite(state.el.duration)) state.el.currentTime = Math.min(at, state.el.duration);
+    seekTo(at, autoplay && intent);
     // One start a playback: none once the reader's Play plays it, or a pause.
     if (!autoplay || !intent || !state.el.paused) return;
     if (permit && !permit()) {
