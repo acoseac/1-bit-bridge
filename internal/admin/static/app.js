@@ -2000,8 +2000,8 @@ function wireUpload(signal) {
   // Before any upload: what a page with no SubtleCrypto checks (B989).
   uploadLengthOnlyNote();
 
-  filesInput?.addEventListener("change", () => stageFiles(collectFromInput(filesInput)));
-  folderInput?.addEventListener("change", () => stageFiles(collectFromInput(folderInput)));
+  filesInput?.addEventListener("change", () => stageFromInput(filesInput));
+  folderInput?.addEventListener("change", () => stageFromInput(folderInput));
 
   for (const evt of ["dragenter", "dragover"]) {
     drop?.addEventListener(evt, (e) => {
@@ -2407,6 +2407,18 @@ function collectFromInput(input) {
     file: f,
     path: f.webkitRelativePath || f.name,
   }));
+}
+
+// stageFromInput stages what a picker holds, copied and the input then cleared.
+// An input that still holds its last choice need not say that the same one was
+// made again (WebKit sends cancel for it, not change), and choosing the same
+// files again is how an interrupted upload is carried on (B1848). Clearing it
+// empties the list a page reads its files from, so the copy comes first, and
+// nothing else reads an input's files.
+function stageFromInput(input) {
+  const picked = collectFromInput(input);
+  input.value = "";
+  stageFiles(picked);
 }
 
 // collectFromDataTransfer walks a dropped folder via webkitGetAsEntry, which is
@@ -3109,10 +3121,6 @@ function resetUpload() {
   // number the operator is about to read — hiding it leaves "1 added" with
   // no account of where the other two went. It is cleared when a NEW
   // selection is staged, which is the moment it goes stale.
-  const f = document.getElementById("upload-files");
-  const d = document.getElementById("upload-folder");
-  if (f) f.value = "";
-  if (d) d.value = "";
 }
 
 function initLibrary() {

@@ -1143,6 +1143,19 @@ class PageEl {
   scrollIntoView() {}
   focus() {}
 }
+// FileInputEl is a file input. Clearing its value forgets its files, in the
+// list itself, as a browser empties the FileList a page may still hold; no
+// other value can be set.
+class FileInputEl extends PageEl {
+  get value() {
+    return this.files.length ? "C:\\fakepath\\" + this.files[0].name : "";
+  }
+  set value(v) {
+    if (v !== "") throw new Error("a file input takes no value but the empty one");
+    if (this.files) this.files.length = 0;
+  }
+}
+const pickerIDs = ["upload-files", "upload-folder"];
 globalThis.document = {
   getElementById: (id) => (page === null ? null : page.els.get(id) ?? null),
   createElement: () => new PageEl("", page.els),
@@ -1162,7 +1175,7 @@ const resumableDiscarding = new Set();
 // what it does with that read's answer.
 const newPage = () => {
   const els = new Map();
-  for (const id of pageIDs) els.set(id, new PageEl(id, els));
+  for (const id of pageIDs) els.set(id, pickerIDs.includes(id) ? new FileInputEl(id, els) : new PageEl(id, els));
   for (const id of hiddenAsShipped) els.get(id).hidden = true;
   els.get("upload-busy").text = input.busyWords;
   page = { els, nav: new AbortController(), ready: answerParsed("GET /api/upload/sessions", listReadsMade() + 1) };
@@ -1188,12 +1201,17 @@ const click = (id) => {
   if (!shows(e) || e.disabled) return null;
   return Promise.all(e.fire("click", {}));
 };
-// pick chooses files with the folder picker: through its label, which a
-// hidden or disabled input does not answer, then its change event.
-const pick = (files) => {
-  const e = el("upload-folder");
+// pick chooses files with the folder picker, or with the one named: through its
+// label, which a hidden or disabled input does not answer, then its change
+// event. The files the input holds already, the same paths in the same order,
+// send no change (null), as in WebKit, which sends cancel for them.
+const pathOf = (f) => f.webkitRelativePath || f.name;
+const pick = (files, id = "upload-folder") => {
+  const e = el(id);
   if (!shows(e) || e.disabled) return null;
-  e.files = files;
+  const held = e.files;
+  e.files = [...files];
+  if (held.length === files.length && files.every((f, i) => pathOf(f) === pathOf(held[i]))) return null;
   return Promise.all(e.fire("change", {}));
 };
 // drop drops on the drop target, a div, which takes every drop: its handler
@@ -1844,6 +1862,11 @@ const steps = {
     out.shown.final = shown();
   },
 };
+`
+
+// ownershipRunEnd runs the case input.case names, once ownershipRun, and what
+// adds steps to its own (carryOnSteps), have told the script what each does.
+const ownershipRunEnd = `
 try {
   await steps[input.case]();
 } catch (e) {
@@ -1901,11 +1924,10 @@ func requireCarried(t *testing.T, harness, functions, src string) {
 	}
 }
 
-// ownershipScript is ownershipRun after app.js's API, the upload page's
-// constants and every function of app.js the page's wiring reaches. The
-// pickers' collectFromInput is named: it is called inside stageFiles' own
-// parentheses, which withReachedFunctions' scan does not see. What the script
-// carries is checked (requireCarried) before node is looked for.
+// ownershipScript is ownershipRun, with carryOnSteps' cases beside its own,
+// after app.js's API, the upload page's constants and every function of app.js
+// the page's wiring reaches. What the script carries is checked
+// (requireCarried) before node is looked for.
 func ownershipScript(t *testing.T) (script, node string) {
 	t.Helper()
 	src := readConsoleJS(t, "static/app.js")
@@ -1913,8 +1935,8 @@ func ownershipScript(t *testing.T) (script, node string) {
 	for _, c := range []string{"const BYTE_UNITS = ", "const UPLOAD_PARALLEL_FILES = ", "const UPLOAD_DIGEST_RETRIES = ", "const UPLOAD_JUNK_NAMES = ", "const resumableReads = "} {
 		harness += jsStatement(t, src, c)
 	}
-	harness += ownershipRun
-	script = withReachedFunctions(t, harness, src, "wireUpload", "stageFiles", "collectFromInput",
+	harness += ownershipRun + carryOnSteps + ownershipRunEnd
+	script = withReachedFunctions(t, harness, src, "wireUpload", "stageFiles",
 		"startUpload", "retryUpload", "discardResumable", "resetUpload", "errorFromResponse")
 	requireCarried(t, harness, script[len(harness):], src)
 	node, err := exec.LookPath("node")
@@ -1937,7 +1959,7 @@ func runOwnershipCase(t *testing.T, rig *ownershipRig, script, node, name string
 		"base": rig.ts.URL, "case": name, "busyWords": uploadBusyWords(readFile(t, "templates/upload.html")),
 		"path": ownershipPath, "old": ownershipOld, "new": ownershipNew,
 		"otherPath": ownershipOtherPath, "other": ownershipOther, "lastModified": ownershipModified,
-		"session": rig.session,
+		"session": rig.session, "carryOn": carryOnInput,
 	})
 	if err != nil {
 		t.Fatal(err)
