@@ -368,7 +368,8 @@ func TestIsTransientPinsClassification(t *testing.T) {
 		{"enetunreach", &net.OpError{Err: os.NewSyscallError("connect", syscall.ENETUNREACH)}, true},
 		{"econnreset", &net.OpError{Err: os.NewSyscallError("read", syscall.ECONNRESET)}, true},
 		{"dns servfail", &net.DNSError{Err: "server misbehaving"}, true},
-		{"dns nxdomain", &net.DNSError{Err: "no such host", IsNotFound: true}, false},
+		// A machine with no network can get this answer too (backlog B1826).
+		{"dns no such host", &net.DNSError{Err: "no such host", IsNotFound: true}, true},
 		{"plain decode error", errors.New("acoustid: decoding response: unexpected EOF"), false},
 	}
 	for _, tc := range cases {
