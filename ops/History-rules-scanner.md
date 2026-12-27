@@ -1363,10 +1363,43 @@
  A record merges and bumps the generation. A snapshot with no rows writes
  nothing when no dates are saved yet; when dates are already saved it
  moves them onto the new generation and the form this flip is heading
- toward, and does not delete the keys. A full scan clears only the
- generation it loaded, and only when the library is already in the saved
- form. A subtree scan looks each insert up and does not clear. The
- subtree fold is one `unicode_lower` lookup on
+ toward, and does not delete the keys. A full scan judges only the
+ generation it loaded, and only when it ended well, was not cancelled, and
+ the library is already in the saved form. A subtree scan looks each
+ insert up and drops no date. **A date saved across a change of library
+ folders goes once its track has a filesystem row, or once a full scan can
+ say that the file is gone or that its folder has left the library**
+ (2026-12-27, backlog B1794). Until then the first such scan deleted the
+ whole generation, so every album of a folder that was away during it came
+ back as newly added, for good, on every paired device.
+ `settleFirstIndexedCarry` runs in one transaction, so a failure leaves
+ every date for the next full scan. It first deletes the dates whose track
+ has a row, in SQL and through the index on `tracks.path`: with one
+ library folder it cuts the key, because extending the path would not use
+ that index. A media server's row at that path is not the file's.
+ `savedDates.waits` then judges each key that is left, and asks for its
+ folder name before anything else: a flip moves the dates of every earlier
+ generation onto its own, those of a folder removed since among them, and
+ without that name such a key can match a path of the folder that stayed.
+ The date waits for a later scan where the walk saw the file and it has no
+ row (its read failed, its parse panicked, or its batch was refused); where
+ the walk saw the SACD image of a virtual track, unless a completed read of
+ the image left the track out (`noteSACDRead`: a shorter re-rip, or a file
+ that is no SACD, which an earlier scan may have found); under a folder the
+ walk could not read; and in a library folder the walk found no library
+ content in and that holds no `.bridge-allow-empty`. That last one asks the
+ emptiness alone, because the wipe has removed the rows
+ `emptyRootMustBeSpared` counts. Nor is the folder marked as errored for
+ it: that mark also spares folders and playlists and logs a walk error, and
+ a new folder that is really empty stays as quiet as before. Two things are
+ left open. A volume mounted inside a library folder, whose mount point is
+ a plain empty subfolder, looks like deleted files, as it does to the rest
+ of the scan. And a saved date can wait for as long as its folder stays
+ unreadable. **Don't drop a saved date because a scan ended, or where the
+ scan cannot tell: a library folder it found no library content in, a
+ folder it could not read, a file it saw and wrote no row for, an SACD
+ image it did not read whole.** The subtree fold is one `unicode_lower`
+ lookup on
  `idx_tracks_path_unicode_lower`. The in-memory date map folds with
  `pathFold`, the case-fold-then-NFC `unicode_lower` applies. The rename
  pairing folds with `renameFold` (NFC, then that same lowercase), held
@@ -1377,8 +1410,8 @@
  or cancelled wipe rolls that transaction back, so it does not delete
  dates an earlier flip still has pending. A save that fails after the
  wipe commits retargets that generation at the form the library still
- has, and the compensating scan copies the dates and clears them; a
- cancelled request is that failure. The carry upsert is prepared once for the
+ has, and the compensating scan copies the dates and drops those it is
+ done with; a cancelled request is that failure. The carry upsert is prepared once for the
  snapshot. Both track upserts run one statement. The null-date fill does not order its
  rowid select, which is what lets that select use
  `idx_tracks_first_indexed_at_null`. A path with no recorded date uses
@@ -1426,7 +1459,25 @@
  `TestASaveFailureAfterCollapsingRootsDropsTheSavedDates`,
  `TestACancelledWipeDropsTheSavedDates`,
  `TestACancelledSaveAfterTheWipeDropsTheSavedDates`,
- `TestACancelledCollapseKeepsTheDatesTheAddRecorded`.)
+ `TestACancelledCollapseKeepsTheDatesTheAddRecorded`; for what ends a saved
+ date, `TestAnOfflineFolderKeepsItsDatesThroughAFolderChange`,
+ `TestADateAFullScanKeptGoesThroughALaterFolderChange`,
+ `TestAFolderWhoseRowIsRefusedKeepsItsDatesThroughAFolderChange`,
+ `TestAnUnreadableSubfolderKeepsItsDatesThroughAFolderChange`,
+ `TestAFileTheScanCouldNotReadKeepsItsDateThroughAFolderChange`,
+ `TestABatchTheDatabaseRefusesKeepsItsDates`,
+ `TestAnSACDImageTheScanDidNotReadKeepsItsDates`,
+ `TestAnSACDTrackWhoseBatchIsRefusedKeepsItsDate`,
+ `TestAnUnchangedSACDImageSaysNothingAboutItsDates`,
+ `TestTheDatesOfRetiredSACDTracksGo`,
+ `TestTheDatesOfARemovedFolderGo`,
+ `TestAMediaServersRowDoesNotSpendAFilesDate`,
+ `TestASubtreeScanUsesADateAFullScanKept`,
+ `TestARefusedDeletionOfASavedDateLeavesThemAll`,
+ `TestAFolderEmptyOnPurposeLeavesNoSavedDate`,
+ `TestADeletedFileLeavesNoSavedDate`,
+ `TestAScanThatSettlesNothingKeepsEverySavedDate`,
+ `TestTheSpentDatesAreFoundThroughThePathIndex`.)
 
 - **Every `indexed_at` bump goes through `indexedAtAdvanceSQL`**, which is
   `nextDeltaStampSQL`: the later of the clock and one past each arm of the
