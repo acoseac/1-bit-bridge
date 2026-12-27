@@ -73,6 +73,7 @@ func TestTheRedactionHidesAnIPv6AddressWhereverItStands(t *testing.T) {
 		{"before the text's colon", "lookup fd22::2: no such host", "lookup <ip>: no such host"},
 		{"in prose", "it names 2001:db8::2, fe80::1%en0.100, ::ffff:192.0.2.1. Rotate (or drop fd22::/64).",
 			"it names <ip>, <ip>, <ip>. Rotate (or drop <ip>/64)."},
+		{"after a backslash that escapes nothing", `\::5`, `\<ip>`},
 		{"loopback", "::1, [::1]:7789", "::1, [::1]:7789"},
 		{"unspecified", "::, [::]:7788", "::, [::]:7788"},
 		{"loopback, IPv4-mapped", "::ffff:127.0.0.1", "::ffff:127.0.0.1"},
@@ -89,6 +90,7 @@ func TestTheRedactionHidesAnIPv6AddressWhereverItStands(t *testing.T) {
 func TestTheRedactionHidesAnIPv6AddressAfterAnEscape(t *testing.T) {
 	for _, tc := range []struct{ char, text, json string }{
 		{"\n", `\n`, `\n`}, {"\b", `\b`, `\u0008`}, {"\u2028", `\u2028`, `\u2028`},
+		{"\U000e0001", `\U000e0001`, "\U000e0001"},
 	} {
 		for kind, escape := range map[string]string{"text": tc.text, "json": tc.json} {
 			if line := logLine(t, kind, time.Now(), slog.LevelWarn, slog.String("v", "a "+tc.char+"::5")); !strings.Contains(line, "a "+escape+"::5") {

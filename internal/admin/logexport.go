@@ -257,10 +257,10 @@ var (
 	ipv4Re = regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`)
 	// ipv6Re finds what may be an IPv6 address, for ipv6Len to decide: a whole
 	// run of hex digits and at least two colons, with the dotted tail of an
-	// IPv4-mapped address and a zone where they follow. An escape is a match of
-	// its own, passed over: its last characters may be hex digits (\u2028, \b),
-	// and are no part of an address after it.
-	ipv6Re = regexp.MustCompile(`\\(?:u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)|` +
+	// IPv4-mapped address and a zone where they follow. An escape the handlers
+	// write is a match of its own, passed over: its last characters may be hex
+	// digits (\u2028, \b), and are no part of an address after it.
+	ipv6Re = regexp.MustCompile(`\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|x[0-9a-fA-F]{2}|[abfnrtv\\"])|` +
 		`[0-9a-fA-F]*:[0-9a-fA-F]*:[0-9a-fA-F:]*(?:(?:\.\d{1,3}){3})?(?:%[0-9A-Za-z_-]+(?:\.[0-9A-Za-z_-]+)*)?`)
 )
 
