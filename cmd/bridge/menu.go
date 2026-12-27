@@ -455,24 +455,47 @@ func endMenuServe(origin uint64) {
 // alone reads and writes it.
 var menuUpdater *updater.Updater
 
+// menuStarted is when this process started, by the wall clock, as an install
+// marker's times are. A test sets it.
+var menuStarted = time.Now().Round(0)
+
 // menuUpdateInstalled is what actStartNow says as it ends the menu.
 const menuUpdateInstalled = "\n  An update was installed, and this menu still runs the old version.\n" +
 	"  It closes now: run bridge again to use the new version.\n"
+
+// menuReplaced reports whether this menu runs a program an install has
+// replaced, which its next serve would put back (backlog B1869): the last
+// serve's updater swapped it, or the install marker in the data dir serve
+// would use says so of an install armed since this process started, as
+// `bridge update` in another terminal leaves it. An earlier install is
+// serve's to judge, whose housekeeping puts back a program that really
+// failed. It only reads, and answers no where it cannot: serve says why.
+func menuReplaced(cfgPath string) bool {
+	if menuUpdater.SwapPending() {
+		return true
+	}
+	cfg, path, _, _, err := loadServeConfigFile(cfgPath)
+	if err != nil || dataDirAway(path, cfg.DataDir) != nil {
+		return false
+	}
+	st, err := updater.LoadState(cfg.DataDir)
+	return err == nil && st.AttemptedAt.After(menuStarted) &&
+		updater.DecideBootAction(st, version.ServerVersion, time.Now()) == updater.BootInstallFailed
+}
 
 // actStartNow drives a foreground serve session. CRITICAL: each
 // invocation gets its own signal.NotifyContext scope so a Ctrl+C
 // cancels just this serve, not the menu's outer ctx. A second
 // invocation works because the previous serveCtx was scoped here.
 //
-// Where that serve installed an update, or the last one's landed since, it
-// ends the menu: this process is still the old version, whose next serve
-// would roll the update back (backlog B1869).
+// It ends the menu, before that serve or after it, where an install has
+// replaced the program this process runs (menuReplaced).
 func actStartNow(_ context.Context, _ *bufio.Reader, stdout, stderr io.Writer, s menuState) int {
 	if s.cfgPath == "" {
 		fmt.Fprintln(stderr, menuNoConfigHint)
 		return -1
 	}
-	if menuUpdater.SwapPending() {
+	if menuReplaced(s.cfgPath) {
 		fmt.Fprint(stdout, paint(cBrightYellow, menuUpdateInstalled))
 		return 0
 	}
@@ -481,14 +504,13 @@ func actStartNow(_ context.Context, _ *bufio.Reader, stdout, stderr io.Writer, s
 	serveCtx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	fmt.Fprint(stdout, paint(cBrightCyan, "\n  Starting the bridge — Ctrl+C to stop and return to the menu.\n\n"))
-	var built *updater.Updater
 	code := runServeForMenu(serveCtx, serveOpts{
 		configPath:             s.cfgPath,
 		menuBackupOrigin:       origin,
 		priorMenuBackupOrigins: prior,
-		updaterBuilt:           func(u *updater.Updater) { built, menuUpdater = u, u },
+		updaterBuilt:           func(u *updater.Updater) { menuUpdater = u },
 	}, stdout, stderr)
-	if built.SwapPending() {
+	if menuReplaced(s.cfgPath) {
 		fmt.Fprint(stdout, paint(cBrightYellow, menuUpdateInstalled))
 		return code
 	}
@@ -548,6 +570,15 @@ func actInstallService(_ context.Context, in *bufio.Reader, stdout, stderr io.Wr
 	// it before they start the bridge. Windows reads no working directory.
 	dataDir := filepath.Join(filepath.Dir(s.cfgPath), "data")
 	if !s.isWindows {
+		// What serve refuses of a config it loads (serveConfigRefusal) comes
+		// first; a config it does not load is prepareKeptDataDir's to refuse.
+		if cfg, path, _, _, err := loadServeConfigFile(s.cfgPath); err == nil {
+			if refusal := serveConfigRefusal(cfg, path); refusal != nil {
+				fmt.Fprintln(stderr, refusal.printed)
+				fmt.Fprintln(stdout, "  service not installed.")
+				return -1
+			}
+		}
 		var ok bool
 		if dataDir, ok = prepareKeptDataDir(s.cfgPath, stdout, stderr); !ok {
 			fmt.Fprintln(stdout, "  service not installed.")

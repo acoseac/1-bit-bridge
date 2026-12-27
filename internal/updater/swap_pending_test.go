@@ -4,6 +4,7 @@ package updater
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 )
@@ -22,10 +23,12 @@ func TestSwapPendingFromAnInstallUntilItsRollbackLands(t *testing.T) {
 		name string
 		// restore stands in for the put-back; nil makes it as production does.
 		restore func(dst, backupExt string) error
-		lands   bool
+		// fails is what the rollback answers, nil where it lands.
+		fails error
 	}{
-		{name: "a rollback that lands", lands: true},
-		{name: "a rollback that leaves no binary", restore: func(string, string) error { return ErrBinaryMissing }},
+		{name: "a rollback that lands"},
+		{name: "a rollback that leaves no binary", restore: func(string, string) error { return ErrBinaryMissing },
+			fails: ErrBinaryMissing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			livePath, upd, err := newInstallFixture(t, "0.2.0").install(t, "0.1.0")
@@ -38,11 +41,11 @@ func TestSwapPendingFromAnInstallUntilItsRollbackLands(t *testing.T) {
 			err = upd.Rollback(context.Background(), InstallOptions{
 				DataDir: filepath.Dir(livePath), BinaryPath: livePath, Force: true, RestoreBackup: tc.restore,
 			})
-			if (err == nil) != tc.lands {
-				t.Fatalf("Rollback: %v, want it to land: %t", err, tc.lands)
+			if !errors.Is(err, tc.fails) {
+				t.Fatalf("Rollback: %v, want %v", err, tc.fails)
 			}
-			if got := upd.SwapPending(); got == tc.lands {
-				t.Errorf("SwapPending = %t after the rollback, want %t", got, !tc.lands)
+			if got, want := upd.SwapPending(), tc.fails != nil; got != want {
+				t.Errorf("SwapPending = %t after the rollback, want %t", got, want)
 			}
 		})
 	}

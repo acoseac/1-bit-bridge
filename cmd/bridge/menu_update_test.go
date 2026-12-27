@@ -5,14 +5,18 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/packaging"
 	"github.com/acoseac/1-bit-bridge/internal/supervision"
 	"github.com/acoseac/1-bit-bridge/internal/updater"
+	"github.com/acoseac/1-bit-bridge/internal/version"
 )
 
 // Backlog B1869: the launcher menu undid an update installed from the console
@@ -111,12 +115,19 @@ func TestAMenuStartEndsTheMenuOnceItsServeInstalledAnUpdate(t *testing.T) {
 }
 
 // saveInstallElsewhere writes into dataDir the install marker `bridge update`
-// leaves there from another terminal: anotherVersion over this one, armed now,
-// while this process runs, its swap begun.
-func saveInstallElsewhere(t *testing.T, dataDir string) {
+// leaves there from another terminal: anotherVersion over this one, armed
+// since this process started, its swap begun, but for what but changes, nil
+// for nothing.
+func saveInstallElsewhere(t *testing.T, dataDir string, but func(*updater.State)) {
 	t.Helper()
+	for !time.Now().After(menuStarted) { // Windows' clock moves in steps of 15.6 ms
+		time.Sleep(time.Millisecond)
+	}
 	st := anotherInstall()
 	st.SwapStarted = true
+	if but != nil {
+		but(&st)
+	}
 	if err := updater.SaveState(dataDir, st); err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +146,7 @@ func TestAMenuStartEndsTheMenuOverAnUpdateInstalledElsewhere(t *testing.T) {
 			fx := newMenuBackupFixture(t)
 			fx.dataDir = filepath.Join(fx.dir, "disk", "bridge")
 			r, upd, console := startMenuServeWithUpdater(t, fx)
-			saveInstallElsewhere(t, fx.dataDir)
+			saveInstallElsewhere(t, fx.dataDir, nil)
 			tc.ask(t, r, console)
 			waitForExit(t, r.servedBridge, tc.code)
 			if upd.SwapPending() {
@@ -295,7 +306,7 @@ func TestTheMenuServesNothingOverAnUpdateInstalledElsewhere(t *testing.T) {
 	k := newKeptInstall(t)
 	dataDir := filepath.Join(k.base, "disk", "bridge")
 	k.writeConfig(t, "dataDir: "+dataDir+"\n", "")
-	saveInstallElsewhere(t, dataDir)
+	saveInstallElsewhere(t, dataDir, nil)
 	serves := 0
 	standInForMenuServe(t, k.cfg, func(context.Context, serveOpts, io.Writer, io.Writer) int { serves++; return 0 })
 
@@ -304,5 +315,111 @@ func TestTheMenuServesNothingOverAnUpdateInstalledElsewhere(t *testing.T) {
 	requireMenuEndsOverAnUpdate(t, code, 0, stdout.String(), 0)
 	if serves != 0 {
 		t.Errorf("the menu served %d times over an installed update, want never", serves)
+	}
+}
+
+// TestAMenuStartServesWhereNoInstallSinceItsStartReplacedIt: over the install
+// that ends the menu (saveInstallElsewhere), but for one thing, the menu's
+// start serves and returns to the menu, and asking has changed nothing on the
+// disk. An install armed before the menu started is serve's to judge, whose
+// housekeeping puts back a program that really failed: a menu that ended over
+// it too would end at every start for six hours. What serve refuses, serve
+// says.
+func TestAMenuStartServesWhereNoInstallSinceItsStartReplacedIt(t *testing.T) {
+	remove := func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		// marker changes the install's marker, or when this menu started.
+		marker func(st *updater.State)
+		// lay changes what stands at dataDir, that marker in it, or beside the
+		// config.
+		lay func(t *testing.T, k keptInstall, dataDir string)
+		// says is what the real serve then says; where it is empty, one that
+		// returns 0 stands in for it.
+		says string
+	}{
+		{name: "armed before the menu started",
+			marker: func(st *updater.State) { menuStarted = st.AttemptedAt.Add(time.Second) }},
+		{name: "its swap not begun",
+			marker: func(st *updater.State) { st.SwapStarted = false }},
+		{name: "of the version the menu runs",
+			marker: func(st *updater.State) {
+				st.TargetVersion, st.PreviousVersion = version.ServerVersion, previousVersion
+			}},
+		{name: "older than six hours, the menu older still",
+			marker: func(st *updater.State) {
+				st.AttemptedAt = st.AttemptedAt.Add(-updater.RecencyWindow() - time.Hour)
+				menuStarted = st.AttemptedAt.Add(-time.Hour)
+			}},
+		{name: "a marker that is not JSON",
+			lay: func(t *testing.T, _ keptInstall, dataDir string) { writeFileOrFail(t, updater.StatePath(dataDir)) }},
+		{name: "a marker that cannot be read, a directory in its place",
+			lay: func(t *testing.T, _ keptInstall, dataDir string) {
+				remove(t, updater.StatePath(dataDir))
+				mkdirs(t, updater.StatePath(dataDir))
+			}},
+		{name: "no marker",
+			lay: func(t *testing.T, _ keptInstall, dataDir string) { remove(t, updater.StatePath(dataDir)) }},
+		{name: "no data directory yet",
+			lay: func(t *testing.T, _ keptInstall, dataDir string) { remove(t, filepath.Dir(dataDir)) }},
+		{name: "a config that does not load, the marker where its default data directory goes too",
+			lay: func(t *testing.T, k keptInstall, dataDir string) {
+				saveInstallElsewhere(t, filepath.Join(k.cfgDir, "data"), nil)
+				k.writeConfig(t, "dataDir: "+dataDir+"\n", brokenTypo)
+			},
+			says: "config load failed: "},
+		{name: "a data directory its record refuses",
+			lay: func(t *testing.T, k keptInstall, dataDir string) {
+				writeRecordWithIdentity(t, k.cfg, dataDir, "0123456789abcdef0123456789abcdef")
+				writeIdentity(t, dataDir, "fedcba9876543210fedcba9876543210")
+				if dataDirAway(k.cfg, dataDir) == nil {
+					t.Fatal("the record takes the data directory, so the case shows nothing")
+				}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := newKeptInstall(t)
+			dataDir := filepath.Join(k.base, "disk", "bridge")
+			k.writeConfig(t, "dataDir: "+dataDir+"\n", "")
+			started := menuStarted
+			t.Cleanup(func() { menuStarted = started })
+			saveInstallElsewhere(t, dataDir, tc.marker)
+			if tc.lay != nil {
+				tc.lay(t, k, dataDir)
+			}
+			before := entriesUnder(t, k.base)
+			requireUnchanged := func(when string) {
+				t.Helper()
+				if now := entriesUnder(t, k.base); !slices.Equal(before, now) {
+					t.Errorf("%s, what is there has changed:\nbefore %q\nnow    %q", when, before, now)
+				}
+			}
+			serve, serves := runServeForMenu, 0
+			standInForMenuServe(t, k.cfg, func(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) int {
+				serves++
+				requireUnchanged("as the menu serves")
+				if tc.says == "" {
+					return 0
+				}
+				return serve(ctx, opts, stdout, stderr)
+			})
+
+			var stdout, stderr bytes.Buffer
+			state := menuStateNow()
+			got := menuAction(t, state, '1')(context.Background(), nil, &stdout, &stderr, state)
+			requireMenuGoesOn(t, got, stdout.String())
+			if serves != 1 {
+				t.Errorf("the start served %d times, want once", serves)
+			}
+			if !strings.Contains(stderr.String(), tc.says) {
+				t.Errorf("serve does not say %q:\n%s", tc.says, stderr.String())
+			}
+			requireUnchanged("once the start has returned")
+		})
 	}
 }

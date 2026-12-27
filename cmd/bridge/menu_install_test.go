@@ -160,6 +160,8 @@ func TestTheMenuInstallsNoServiceServeWouldRefuse(t *testing.T) {
 	}{
 		{name: "a config that does not load", extra: brokenTypo,
 			says: "bridge serve does not start on the config"},
+		{name: "an unknown Tailscale mode, which does not load either", extra: "tailscale:\n    mode: bogus\n",
+			says: "tailscale.mode"},
 		{name: "two library roots with one folder name",
 			lay: func(t *testing.T, k keptInstall, dataDir string) {
 				other := filepath.Join(k.base, "Other", filepath.Base(k.lib))
