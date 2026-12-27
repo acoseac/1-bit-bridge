@@ -882,27 +882,36 @@ func (r Result) Kept() bool { return r.Dir != "" }
 
 // SnapshotOptions say how SnapshotAndVerify runs.
 type SnapshotOptions struct {
-	// Keep is the prune's retention (PruneContext), read when the prune
-	// starts, the one moment it means anything; nil is 0, retain
-	// everything.
+	// Keep is a prune's retention (PruneContext), read as each prune starts,
+	// the one moment it means anything: the prune after the bundle, and the
+	// one that makes room before it where the disk is full
+	// (CaptureMakingRoom); nil is 0, retain everything.
 	Keep func() int
 	// Verify says how the bundle's verification runs; its BackupsRoot is
 	// the snapshot's own backups folder where it is "".
 	Verify VerifyOptions
+	// OnRoom, when set, is called where the disk was full, with what the pass
+	// did about it in words (Room.Words), once it is known whether a bundle
+	// was kept and before OnKept.
+	OnRoom func(words string)
 	// OnKept, when set, is called once the bundle is kept, before its
 	// verification.
 	OnKept func(dir string)
 }
 
-// SnapshotAndVerify is the one path every snapshot takes: capture
-// (CaptureSnapshot), then, for a kept bundle, its verification and the prune
+// SnapshotAndVerify is the one path every snapshot takes: capture, once more
+// after room was made where the disk that holds the backups was full
+// (CaptureMakingRoom), then, for a kept bundle, its verification and the prune
 // after it, whatever the verdict (FinishCapture), the capture owning the
-// bundle until its verification has ended. The console's create takes the
-// capture and FinishCapture apart, returning between them.
+// bundle until its verification has ended. The console's create takes
+// CaptureMakingRoom and FinishCapture apart, returning between them.
 func SnapshotAndVerify(ctx context.Context, src Sources, o SnapshotOptions) Result {
-	c, err := CaptureSnapshot(ctx, src)
+	c, room, err := CaptureMakingRoom(ctx, src, o.Keep)
+	if room.Full != nil && o.OnRoom != nil {
+		o.OnRoom(room.Words(err == nil))
+	}
 	if err != nil {
-		return Result{CaptureErr: err}
+		return Result{CaptureErr: err, Room: room}
 	}
 	if o.OnKept != nil {
 		o.OnKept(c.Dir)
@@ -910,7 +919,9 @@ func SnapshotAndVerify(ctx context.Context, src Sources, o SnapshotOptions) Resu
 	if o.Verify.BackupsRoot == "" {
 		o.Verify.BackupsRoot = filepath.Join(src.DataDir, BackupsDirName)
 	}
-	return FinishCapture(ctx, c, o.Keep, o.Verify)
+	res := FinishCapture(ctx, c, o.Keep, o.Verify)
+	res.Room = room
+	return res
 }
 
 // FinishCapture is Finish over a capture whose ownership it holds until the
@@ -939,11 +950,7 @@ func finish(ctx context.Context, dir string, keep func() int, o VerifyOptions, o
 	var prune PruneResult
 	var pruneErr error
 	after := func(ctx context.Context, root string) {
-		n := 0
-		if keep != nil {
-			n = keep()
-		}
-		prune, pruneErr = pruneHeld(ctx, root, n)
+		prune, pruneErr = pruneHeld(ctx, root, keepNow(keep), false)
 		close(pruned)
 	}
 	var abandoned bool

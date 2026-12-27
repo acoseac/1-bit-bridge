@@ -228,7 +228,7 @@ var afterIdentityCopy func()
 // verification: it lets the capture's ownership go, and removes its owner
 // lock with it, so the PENDING it publishes reads by its age (readVerdict)
 // and the prune keeps it no longer than any other. Every caller that
-// verifies what it captures takes CaptureSnapshot instead.
+// verifies what it captures takes CaptureMakingRoom instead.
 func Snapshot(ctx context.Context, src Sources) (string, error) {
 	c, err := CaptureSnapshot(ctx, src)
 	if err != nil {
@@ -321,12 +321,16 @@ func captureInto(ctx context.Context, src Sources, own **owner) (snapDir string,
 	// manifest-less dirs — so without this cleanup the partial dir
 	// (containing a full DB copy) would be invisible to Prune forever
 	// and accumulate unbounded across failures. Its owner lock is let go
-	// first: Windows removes no file a handle holds open.
+	// first: Windows removes no file a handle holds open. One that stays is
+	// said after the failure, and no room is made beside it
+	// (CaptureMakingRoom); the sweep takes it once it is orphanReapGrace old.
 	defer func() {
 		if retErr != nil {
 			(*own).release()
 			*own = nil
-			_ = snapshotStep("remove", func() error { return os.RemoveAll(dst) })
+			if err := snapshotStep("remove", func() error { return os.RemoveAll(dst) }); err != nil {
+				retErr = fmt.Errorf("%w; %w", retErr, &leftBehindError{err})
+			}
 		}
 	}()
 	// The snapshot is this capture's until its verification ends: owned
@@ -489,23 +493,34 @@ func captureInto(ctx context.Context, src Sources, own **owner) (snapDir string,
 
 // snapshotStep runs do, a step of a capture that makes its snapshot's own
 // folder, writes a file in it or removes it, under the name a test stands a
-// failure in for it by (captureFault).
+// failure in for it by (captureFault), and marks its failure as one met there
+// (snapshotWriteError).
 func snapshotStep(step string, do func() error) error {
+	var err error
 	if captureFault != nil {
-		if err := captureFault(step); err != nil {
-			return err
-		}
+		err = captureFault(step)
 	}
-	return do()
+	if err == nil {
+		err = do()
+	}
+	if err != nil {
+		return &snapshotWriteError{err}
+	}
+	return nil
 }
 
 // writeSnapshotFile is writeFromHashed of a file in a snapshot's own folder,
-// as the capture's step named (snapshotStep).
+// as the capture's step named (snapshotStep), a failure to read r answered as
+// it is.
 func writeSnapshotFile(step, dstPath string, r io.Reader, mode os.FileMode) (size int64, sum string, err error) {
+	src := &sourceReads{r: r}
 	err = snapshotStep(step, func() (err error) {
-		size, sum, err = writeFromHashed(dstPath, r, mode)
+		size, sum, err = writeFromHashed(dstPath, src, mode)
 		return err
 	})
+	if src.err != nil {
+		return 0, "", src.err
+	}
 	return size, sum, err
 }
 
@@ -1360,6 +1375,12 @@ func Prune(backupsRoot string, keep int) (PruneResult, error) {
 // prune behind it answering ErrCheckStillRunning, and the prune answers
 // ErrPruneGivenUp, what it removed not known.
 func PruneContext(ctx context.Context, backupsRoot string, keep int) (PruneResult, error) {
+	return pruneContext(ctx, backupsRoot, keep, false)
+}
+
+// pruneContext is PruneContext, which with room set makes room for the
+// snapshot about to be taken (pruneKeepPolicy).
+func pruneContext(ctx context.Context, backupsRoot string, keep int, room bool) (PruneResult, error) {
 	// An empty root is the sweep's refusal, as before, before anything
 	// resolves it into the working directory.
 	if strings.TrimSpace(backupsRoot) == "" {
@@ -1382,7 +1403,7 @@ func PruneContext(ctx context.Context, backupsRoot string, keep int) (PruneResul
 	go func() {
 		defer h.drop()
 		defer h.release()
-		res, err := pruneUnder(ctx, backupsRoot, keep, h)
+		res, err := pruneUnder(ctx, backupsRoot, keep, room, h)
 		done <- answer{res, err}
 	}()
 	stop := ctx.Done()
@@ -1419,9 +1440,9 @@ func PruneContext(ctx context.Context, backupsRoot string, keep int) (PruneResul
 // (ErrCheckStillRunning, stuck.go).
 var ErrPruneGivenUp = errors.New("the prune did not end within its bound and was given up, and holds the snapshots until it ends")
 
-// pruneUnder is PruneContext's work, on a goroutine of its own, its hold h,
+// pruneUnder is pruneContext's work, on a goroutine of its own, its hold h,
 // which that goroutine lets go of once its caller has the answer.
-func pruneUnder(ctx context.Context, backupsRoot string, keep int, h *hold) (PruneResult, error) {
+func pruneUnder(ctx context.Context, backupsRoot string, keep int, room bool, h *hold) (PruneResult, error) {
 	// A folder not made yet holds nothing to prune, and no lock to take.
 	if _, err := lstat(backupsRoot); errors.Is(err, os.ErrNotExist) {
 		return PruneResult{}, nil
@@ -1449,7 +1470,7 @@ func pruneUnder(ctx context.Context, backupsRoot string, keep int, h *hold) (Pru
 	}
 	p, ok := stepOf(h, h.lockedAt().Add(verifyDeadline), stepPruning, func(c, _ context.Context) pruned {
 		clearStaleMarker(root)
-		res, err := pruneHeld(c, root, keep)
+		res, err := pruneHeld(c, root, keep, room)
 		return pruned{res, err}
 	}, nil)
 	if !ok {
@@ -1478,10 +1499,10 @@ func reap(ctx context.Context, backupsRoot string) PruneResult {
 // (SetOnPruneForTest).
 var onPrune func()
 
-// pruneHeld is PruneContext for a caller that holds the lock of the backups
-// folder, given where it resolves: PruneContext's own, and a verification's
+// pruneHeld is pruneContext for a caller that holds the lock of the backups
+// folder, given where it resolves: pruneContext's own, and a verification's
 // Finish, which prunes under the hold its verdict was written in.
-func pruneHeld(ctx context.Context, backupsRoot string, keep int) (PruneResult, error) {
+func pruneHeld(ctx context.Context, backupsRoot string, keep int, room bool) (PruneResult, error) {
 	if onPrune != nil {
 		onPrune()
 	}
@@ -1492,7 +1513,7 @@ func pruneHeld(ctx context.Context, backupsRoot string, keep int) (PruneResult, 
 	if err := ctx.Err(); err != nil {
 		return res, err
 	}
-	n, err := pruneKeepPolicy(ctx, backupsRoot, keep)
+	n, err := pruneKeepPolicy(ctx, backupsRoot, keep, room)
 	res.Deleted = n
 	return res, err
 }
@@ -1500,10 +1521,20 @@ func pruneHeld(ctx context.Context, backupsRoot string, keep int) (PruneResult, 
 // pruneKeepPolicy deletes, by PruneContext's rule, the snapshots under
 // backupsRoot that retention lets go, and answers how many it deleted. Its
 // caller holds the backups folder's lock.
-func pruneKeepPolicy(ctx context.Context, backupsRoot string, keep int) (int, error) {
+//
+// With room set it makes room for the snapshot about to be taken
+// (CaptureMakingRoom), by a keep one lower, never below one: the prune after
+// that snapshot counts it as the newest and removes the oldest past keep, and
+// this removes that same one now. Where a snapshot is dated now or later (the
+// clock was set back) the new one would not be the newest, which one goes
+// after it is not known, and keep stays.
+func pruneKeepPolicy(ctx context.Context, backupsRoot string, keep int, room bool) (int, error) {
 	manifests, err := ListContext(ctx, backupsRoot)
 	if err != nil {
 		return 0, err
+	}
+	if room && keep > 1 && len(manifests) > 0 && manifests[0].CreatedAt.Before(time.Now()) {
+		keep--
 	}
 	if len(manifests) <= keep {
 		return 0, nil

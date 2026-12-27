@@ -15,6 +15,7 @@ package backuptest
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -24,6 +25,8 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/dsn"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/sqlitetest"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // sourceRows is how many rows WriteSource writes. A VACUUM compares keys only
@@ -87,6 +90,25 @@ func WriteSource(t testing.TB, path string) {
 func ParkVacuum(t testing.TB) *sqlitetest.Park {
 	t.Helper()
 	return sqlitetest.Arm(t)
+}
+
+// DiskFull answers the driver's own error of a statement that found no room,
+// SQLite's SQLITE_FULL, got from a database of the test's own held to four
+// pages, for a test to stand in for a step of a capture
+// (backup.SetCaptureFaultForTest).
+func DiskFull(t testing.TB) error {
+	t.Helper()
+	db, err := sql.Open("sqlite", dsn.File(filepath.Join(t.TempDir(), "full.db"), "_pragma=max_page_count(4)"))
+	if err != nil {
+		t.Fatalf("backuptest: open a database to fill: %v", err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`CREATE TABLE filled AS SELECT zeroblob(1 << 20) AS b`)
+	var se *sqlite.Error
+	if !errors.As(err, &se) || se.Code()&0xff != sqlite3.SQLITE_FULL {
+		t.Fatalf("backuptest: a database held to four pages answered %v, want SQLITE_FULL", err)
+	}
+	return err
 }
 
 // AwaitIdle waits for retained backup workers after their callers have been
