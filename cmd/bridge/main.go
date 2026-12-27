@@ -981,7 +981,7 @@ type upscaleEnqueuerAdapter struct {
 	// kept landing on, and disk checks kept grading, the old path.
 	outputDir func() string
 	// soxInfo returns the cached ProbeSox snapshot, so the eligibility
-	// gate can refuse a source THIS sox build cannot decode instead of
+	// gate can refuse a source this HOST cannot decode instead of
 	// advertising it and failing the job later. Read through the same
 	// 30 s-TTL cache the admin tile uses, so the two surfaces agree and
 	// an enqueue costs no extra fork-exec. Nil-safe: an unwired closure
@@ -1037,8 +1037,8 @@ func isDSDTrack(track *manifest.Track) bool {
 	return track.IsDSD != nil && *track.IsDSD
 }
 
-// soxCanDecode reports whether the installed sox can read absPath.
-// Fail-open policy lives in transcode.CanDecodeVia.
+// soxCanDecode reports whether this host can decode absPath, through sox or
+// through ffmpeg. Fail-open policy lives in transcode.DecodeCheck.
 func (a *upscaleEnqueuerAdapter) soxCanDecode(absPath string) bool {
 	return transcode.CanDecodeVia(a.soxInfo, absPath)
 }
@@ -1087,15 +1087,16 @@ func (a *upscaleEnqueuerAdapter) resolveAndLookupTrack(libraryRelativePath strin
 	// upscale path (EnqueueOne) refuses it outright, the optimize and pcm
 	// paths gate it on the DSD-render caps (transcode.DSDRenderEligible).
 	// Its decodability is the ffmpeg half of those caps, not a sox
-	// question, so the live-sox refusal below is PCM-only. That is
+	// question, so the decode check below is PCM-only. That is
 	// LAYERING, not a second verdict: decodeRouteFor answers a DSD path
 	// from the ffmpeg snapshot alone — the same snapshot the caps fold —
 	// so the check would agree either way; skipping it keeps the DSD
 	// refusal attributed to the caps gate and evaluates the route once.
 	//
-	// Refuse what this sox build cannot decode. It answers the same
-	// question as the eligibility gates — "can the pipeline actually
-	// process this?" — and every caller must get the same answer.
+	// Refuse what this host cannot decode (transcode.DecodeCheck). It
+	// answers the same question as the eligibility gates — "can the
+	// pipeline actually process this?" — and every caller must get the
+	// same answer.
 	//
 	// The case that motivated it is ALAC: lossless, so IsLossyCodec
 	// doesn't exclude it; OptimizeEligible names "ALAC" outright; and
@@ -5944,7 +5945,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 			return 1
 		}
 		// Same cached probe the per-track enqueuer and the admin tile read,
-		// so the batch walk refuses sources this sox build cannot decode
+		// so the batch walk refuses sources this host cannot decode
 		// instead of enqueuing jobs that are certain to fail.
 		upscaleCoordinator.WithSoxInfo(soxCache.snapshot)
 		// The DSD-render caps every candidate walk consults, and the
@@ -6099,7 +6100,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 				outputDir: liveVariantsDir,
 				enabled:   autoOptimizeEnabledFn,
 				// Same cached probe every other consumer reads, so a source
-				// this sox build can't decode is skipped instead of being
+				// this host can't decode is skipped instead of being
 				// re-enqueued and re-failed on every sweep.
 				soxInfo: soxCache.snapshot,
 				// The DSD-render caps decide whether the sweep's candidate
@@ -6800,11 +6801,12 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		IsSupervised:    supervision.IsSupervised(),
 		UpscalePrecheck: soxCache.precheck,
 		UpscaleSoxFLAC:  soxCache.flac,
-		// Backs the Inspector's no_decoder badge from the SAME probe the
-		// enqueue gates use, so a tile can't say "eligible" about a source
-		// the batch walk would refuse.
+		// Backs the Inspector's no_decoder badge from the SAME probe and the
+		// SAME check the enqueue gates use, so a tile can't say "eligible"
+		// about a source the batch walk would refuse, nor "no decoder" about
+		// one it would take. One check for each request.
 		SoxCanDecode: func() func(string) bool {
-			return transcode.SnapshotOrOpen(soxCache.snapshot).CanDecode
+			return transcode.DecodeCheck(transcode.SnapshotOrOpen(soxCache.snapshot))
 		},
 		// The live analysis gate (the flag AND a usable sox, read per
 		// call), so the admin tile's `enabled` matches /v1/health's

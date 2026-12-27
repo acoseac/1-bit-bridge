@@ -19,12 +19,11 @@ func countingLookPaths(t *testing.T) *int {
 
 // TestCanDecodeViaSkipsTheProbeForSoxOnlySources pins the extension gate.
 //
-// FFmpegSnapshot re-checks binary presence LIVE on every call — two
+// FFmpegSnapshot re-checks binary presence LIVE on every call — three
 // exec.LookPath PATH walks — even with a warm cache, by design, so that
-// "ffmpeg vanished from PATH" is never masked. CanDecodeVia is called PER
-// TRACK by four walks (the per-track enqueuer, both batch walks, the
-// auto-optimize sweeper), and it consulted the snapshot for every source
-// including the FLAC/WAV/MP3 majority whose decoder was never in question.
+// "ffmpeg vanished from PATH" is never masked. CanDecodeVia takes one for the
+// path it is asked, and it consulted the snapshot for every source, the
+// FLAC/WAV/MP3 majority whose decoder was never in question included.
 //
 // Measured before the fix: 20,881 ns/op and 51 allocs for a .flac, against
 // 23.71 ns/op and 0 allocs for needsDecodeRouting — ~880x, about a second of
@@ -49,10 +48,9 @@ func TestCanDecodeViaSkipsTheProbeForSoxOnlySources(t *testing.T) {
 	}
 
 	// The other side, and the reason the assertion above is not satisfied by
-	// a CanDecodeVia that never probes at all: the two routable families MUST
-	// still reach it, or a DSD source could not answer "no" on a host whose
-	// ffmpeg lacks the dsd_* decoders.
-	for _, ext := range []string{".m4a", ".mp4", ".dsf", ".dff"} {
+	// a CanDecodeVia that never probes at all: an MP4 file MUST still reach
+	// it, or hi-res ALAC would be refused on a host whose ffmpeg opens it.
+	for _, ext := range []string{".m4a", ".mp4"} {
 		t.Run("routable"+ext, func(t *testing.T) {
 			resetFFmpegSnapshotForTest()
 			n := countingLookPaths(t)
@@ -61,6 +59,58 @@ func TestCanDecodeViaSkipsTheProbeForSoxOnlySources(t *testing.T) {
 				t.Errorf("%s never consulted the ffmpeg probe; its decoder IS in question", ext)
 			}
 		})
+	}
+}
+
+// TestDecodeCheckTakesOneFFmpegSnapshot: a walk asks its check once a track,
+// and an ffmpeg snapshot searches PATH each time it is taken. The check takes
+// one, at the first path whose decoder is in question, and none for a walk
+// that has no such path.
+func TestDecodeCheckTakesOneFFmpegSnapshot(t *testing.T) {
+	resetFFmpegSnapshotForTest()
+	t.Cleanup(resetFFmpegSnapshotForTest)
+	lookups := countingLookPaths(t)
+	decodes := DecodeCheck(soxThatReads("flac", "wav"))
+	ask := func(path string, times int) {
+		t.Helper()
+		for range times {
+			if !decodes(path) {
+				t.Fatalf("%s was refused with ffmpeg present", path)
+			}
+		}
+	}
+
+	ask("Album/01.flac", 50)
+	if *lookups != 0 {
+		t.Errorf("50 FLAC paths searched PATH %d times, want 0: sox reads them", *lookups)
+	}
+	ask("Album/02.m4a", 1)
+	one := *lookups
+	if one == 0 {
+		t.Fatal("the first ALAC path never asked for ffmpeg")
+	}
+	ask("Album/02.m4a", 50)
+	if *lookups != one {
+		t.Errorf("50 more ALAC paths searched PATH %d times more, want 0: one check keeps one snapshot", *lookups-one)
+	}
+}
+
+// TestDecodeCheckJudgesAWholeWalkByOneSnapshot: ffmpeg leaves PATH halfway
+// through a walk. The walk's own check goes on with the answer it had, and the
+// next walk's check says no.
+func TestDecodeCheckJudgesAWholeWalkByOneSnapshot(t *testing.T) {
+	sox := soxThatReads("flac", "wav")
+	withFFmpeg(t, true)
+	walk := DecodeCheck(sox)
+	if !walk("Album/01.m4a") {
+		t.Fatal("ALAC was refused with ffmpeg present")
+	}
+	withFFmpeg(t, false)
+	if !walk("Album/02.m4a") {
+		t.Error("one walk judged its two ALAC files by two ffmpeg snapshots")
+	}
+	if DecodeCheck(sox)("Album/02.m4a") {
+		t.Error("a check made once ffmpeg was gone still takes ALAC")
 	}
 }
 

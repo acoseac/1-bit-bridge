@@ -237,9 +237,10 @@ func isLossyCodecLabel(codec string) bool {
 //   - lossy_source   : a known lossy codec (manifest.IsLossyCodec: MP3,
 //     AAC, OGG, OPUS, WMA, and the compressed AIFF-C and WAV encodings)
 //   - unknown_format : extractor couldn't determine sample rate / bit depth
-//   - no_decoder     : lossless with valid geometry, but THIS sox build has
-//     no handler for the container (ALAC-in-M4A on a sox with no MP4 demuxer,
-//     which is essentially every build)
+//   - no_decoder     : lossless with valid geometry, but nothing on this host
+//     decodes the container: this sox build has no handler for it and ffmpeg
+//     does not stand in (ALAC-in-M4A without ffmpeg: essentially no sox build
+//     has an MP4 demuxer)
 //
 // `no_decoder` is last on purpose: it is the only branch that depends on the
 // host's toolchain rather than on the file, so a track is described by what
