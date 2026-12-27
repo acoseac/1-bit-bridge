@@ -2000,8 +2000,8 @@ function wireUpload(signal) {
   // Before any upload: what a page with no SubtleCrypto checks (B989).
   uploadLengthOnlyNote();
 
-  filesInput?.addEventListener("change", () => stageFiles(collectFromInput(filesInput)));
-  folderInput?.addEventListener("change", () => stageFiles(collectFromInput(folderInput)));
+  filesInput?.addEventListener("change", () => stageFromInput(filesInput));
+  folderInput?.addEventListener("change", () => stageFromInput(folderInput));
 
   for (const evt of ["dragenter", "dragover"]) {
     drop?.addEventListener(evt, (e) => {
@@ -2068,15 +2068,16 @@ let resumableSessions = [];
 
 // resumableReads orders the page's reads of that list against the changes the
 // page makes to it itself (B797's round 3). The page changes the list where
-// it knows the server's answer has changed before a read could say so: Stop
-// puts its session on it (showUploadStopped), and a commit or Discard it,
-// once answered, takes its session off (forgetResumable). Each change
-// advances the generation. A read asked under an older generation may have
-// been answered before the change, a session not made yet or not committed
-// yet, so its answer changes nothing; nor does a read answered after a newer
-// one was taken (believed), or a read that fails. A read asked under the
-// current generation is the server's word and replaces the list, a session
-// another tab deleted or the server swept going with it. Before this the
+// it knows the server's answer has changed before a read could say so: a stop
+// or a failure puts its session on it (keepUploadSession), and a commit or
+// Discard it, once answered, or a session's own read that says it is gone,
+// takes its session off (forgetResumable). Each change advances the
+// generation. A read asked under an older generation may have been answered
+// before the change, a session not made yet or not committed yet, so its
+// answer changes nothing; nor does a read answered after a newer one was
+// taken (believed), or a read that fails. A read asked under the current
+// generation is the server's word and replaces the list, a session another
+// tab deleted or the server swept going with it. Before this the
 // page-load read, answered before Stop's session existed and delivered after
 // Stop put it on the list, took it off again, a failed read emptied the
 // list, and the same files chosen again started over in a second session;
@@ -2126,8 +2127,8 @@ function changeResumable(sessions) {
 
 // forgetResumable takes off the list a session the server no longer holds: a
 // commit's once it has answered, whatever its files' outcomes (the server
-// removes the session after any commit it answers), Discard it's, and the one
-// a pre-flight deleted.
+// removes the session after any commit it answers), Discard it's, the one a
+// pre-flight deleted, and one whose own read says so (readUploadSession).
 function forgetResumable(id) {
   changeResumable(resumableSessions.filter((s) => s.id !== id));
 }
@@ -2292,11 +2293,19 @@ async function fileFingerprint(file) {
 
 // attachUploadIdentity reads each pick's resume identity for run, asking
 // before each file whether the run may go on, so a Cancel stops the reads.
+//
+// A choice with two files at one path gets no fingerprints, and so has no
+// identity (resumeIdentityComplete): no later choice carries its upload on.
+// The server records the first of the two and transferAll sends that one, but
+// no picker promises which it lists first, and an identity does not hold the
+// order (sessionKey): the same two listed the other way round would finish the
+// one's staged bytes with the other's (B1848).
 async function attachUploadIdentity(picked, run) {
+  const twins = new Set(picked.map((p) => p.path)).size !== picked.length;
   for (const p of picked) {
     uploadCheckpoint(run);
     p.modified = Math.trunc(p.file.lastModified);
-    p.fingerprint = await fileFingerprint(p.file);
+    p.fingerprint = twins ? undefined : await fileFingerprint(p.file);
   }
 }
 
@@ -2322,8 +2331,48 @@ function sessionKey(entries) {
   return ordered.join("\u0001");
 }
 
-// findResumable returns a staged session that matches BOTH the picked files and
-// the current overwrite choice.
+// uploadEntries is the files of a choice as a session lists its own, which is
+// what sessionKey reads.
+function uploadEntries(picked) {
+  return picked.map((p) => ({ path: p.path, size: p.file.size, modified: p.modified, fingerprint: p.fingerprint }));
+}
+
+// pickMark is the mark of a choice, which every session made from it carries
+// (pick): the SHA-256 of sessionKey over all that was chosen, the files the
+// bridge does not take and the tracks the library has already among it. The
+// session holds neither, so its own files cannot say what was chosen, and a
+// folder with one .log in it never resumed (B1848). A choice with no full
+// identity has no mark (undefined).
+function pickMark(picked) {
+  const entries = uploadEntries(picked);
+  const key = sessionKey(entries);
+  if (key == null) return undefined;
+  const bytes = new TextEncoder().encode(key);
+  return sha256Bytes(bytes);
+}
+
+// isSessionOfPick says whether session s was made from the choice picked, whose
+// mark is pick, so that carrying it on finishes each file's staged bytes with
+// that same file. A session that has a mark is its own choice's alone; one that
+// has none (made before there was a mark) is matched by its files, which then
+// have to be everything that was chosen.
+//
+// A session with nothing staged is passed over. A Cancel or a failure before
+// the pre-flight leaves one that still holds the tracks the library has, and a
+// resume runs no pre-flight, so it would add each a second time; a new upload
+// loses nothing by it. The page does not delete it: an offset the server could
+// not read is listed as 0, and another tab may be sending to it. Passed over
+// too is one Discard it is deleting (resumableDiscarding).
+function isSessionOfPick(s, picked, pick) {
+  if (resumableDiscarding.has(s.id) || !s.files.some((f) => f.offset > 0)) return false;
+  if (s.pick) return s.pick === pick;
+  const entries = uploadEntries(picked);
+  const want = sessionKey(entries);
+  return want != null && sessionKey(s.files) === want;
+}
+
+// findResumable returns a staged session that matches BOTH the choice
+// (isSessionOfPick) and the current overwrite choice.
 //
 // overwrite is fixed when the session is created and is what commit consults,
 // so adopting a session created with overwrite:true while the operator has
@@ -2331,34 +2380,15 @@ function sessionKey(entries) {
 // library against their stated wish — the one direction of this mismatch that
 // destroys data. Treating it as part of the identity refuses both directions
 // rather than reasoning about which is safe.
-function findResumable(picked, overwrite) {
-  const want = sessionKey(picked.map((p) => ({
-    path: p.path, size: p.file.size, modified: p.modified, fingerprint: p.fingerprint,
-  })));
-  if (want == null) return undefined;
-  return resumableSessions.find(
-    (s) =>
-      !resumableDiscarding.has(s.id) &&
-      !!s.overwrite === !!overwrite &&
-      sessionKey(s.files.map((f) => ({
-        path: f.path, size: f.size, modified: f.modified, fingerprint: f.fingerprint,
-      }))) === want,
-  );
+function findResumable(picked, overwrite, pick) {
+  return resumableSessions.find((s) => !!s.overwrite === !!overwrite && isSessionOfPick(s, picked, pick));
 }
 
 // findFilesOnlyMatch is the diagnostic half: same files, different overwrite.
 // Without it the operator ticks a box, watches a full re-upload start, and has
 // no idea why the resume they were offered did not happen.
-function findFilesOnlyMatch(picked) {
-  const want = sessionKey(picked.map((p) => ({
-    path: p.path, size: p.file.size, modified: p.modified, fingerprint: p.fingerprint,
-  })));
-  if (want == null) return undefined;
-  return resumableSessions.find(
-    (s) => !resumableDiscarding.has(s.id) && sessionKey(s.files.map((f) => ({
-      path: f.path, size: f.size, modified: f.modified, fingerprint: f.fingerprint,
-    }))) === want,
-  );
+function findFilesOnlyMatch(picked, pick) {
+  return resumableSessions.find((s) => isSessionOfPick(s, picked, pick));
 }
 
 async function discardResumable() {
@@ -2392,7 +2422,7 @@ async function discardResumable() {
   }
   resumableDiscarding.delete(s.id);
   forgetResumable(s.id);
-  // A refused run's Try again offered this session: it is gone, and so is
+  // A failed run's Try again offered this session: it is gone, and so is
   // the word that it was being discarded.
   if (uploadState?.session?.id === s.id) {
     hideUploadRetry();
@@ -2407,6 +2437,18 @@ function collectFromInput(input) {
     file: f,
     path: f.webkitRelativePath || f.name,
   }));
+}
+
+// stageFromInput stages what a picker holds, copied and the input then cleared.
+// An input that still holds its last choice need not say that the same one was
+// made again (WebKit sends cancel for it, not change), and choosing the same
+// files again is how an interrupted upload is carried on (B1848). Clearing it
+// empties the list a page reads its files from, so the copy comes first, and
+// nothing else reads an input's files.
+function stageFromInput(input) {
+  const picked = collectFromInput(input);
+  input.value = "";
+  stageFiles(picked);
 }
 
 // collectFromDataTransfer walks a dropped folder via webkitGetAsEntry, which is
@@ -2583,29 +2625,80 @@ function showUploadRunEnd(run, e) {
 }
 
 // showUploadStopped says a run was stopped. Its session keeps what it was
-// sent, and choosing the same files carries it on (findResumable), as the
-// message says: so the session goes on the page's list of interrupted uploads
-// at once, since one made since the page's last read is in none, and the
-// controls come back as the run ends, before the list read below answers
-// (B797's round 2: the same files chosen in between started over in a second
-// session). It goes there as the page's own change of the list
-// (changeResumable), so that no read asked before the stop takes it off
-// again, nor a read that fails (round 3: the page-load read, answered before
-// the session existed, did). It goes at the list's end, so the session the
-// banner shows, the one Discard it takes, stays the first; a session the list
-// holds already (a resume's, Try again's) takes its place. Its offsets are
-// what its chunks answered (transferAll), which the banner says.
+// sent, and choosing the same files carries it on, as the message says.
 function showUploadStopped(run) {
-  showUploadResult("Upload stopped. Staged progress is kept — start again to resume.");
-  const s = run.session;
-  if (s?.id) {
+  showUploadResult("Upload stopped. What was sent so far is kept: choose the same files again to carry on.");
+  keepUploadSession(run.session);
+}
+
+// keepUploadSession puts the session of a run that was stopped or failed on
+// the page's list of interrupted uploads, where the same files chosen again
+// find it (findResumable), and reads the list back. It goes there at once,
+// since one made since the page's last read is in none, and the controls come
+// back as the run ends, before that read answers (B797's round 2: the same
+// files chosen in between started over in a second session). It goes there as
+// the page's own change of the list (changeResumable), so that no read asked
+// before takes it off again, nor a read that fails (round 3: the page-load
+// read, answered before the session existed, did). It goes at the list's end,
+// so the session the banner shows, the one Discard it takes, stays the first;
+// a session the list holds already (a resume's, Try again's) takes its place.
+// Its offsets are what its chunks answered (transferAll), which the banner
+// says. A run that ended before its session was made has none, and the list
+// is only read back.
+//
+// readBack is false where a library root is away. The server lists no session
+// under such a root, so a read would take off the list one that the volume's
+// return carries on; and a stale read that lands now asks for none either
+// (refreshResumable, which goes by askedIn).
+function keepUploadSession(session, readBack = true) {
+  if (session?.id) {
     changeResumable(
-      resumableSessions.some((x) => x.id === s.id)
-        ? resumableSessions.map((x) => (x.id === s.id ? s : x))
-        : [...resumableSessions, s],
+      resumableSessions.some((x) => x.id === session.id)
+        ? resumableSessions.map((x) => (x.id === session.id ? session : x))
+        : [...resumableSessions, session],
     );
   }
-  refreshResumable();
+  if (readBack) refreshResumable();
+  else resumableReads.askedIn = resumableReads.generation;
+}
+
+// readUploadSession reads session sid, which run carries on, and answers null
+// where the server says that it holds no such session. This read alone proves
+// that (a commit and a chunk answer not_found for other reasons too), so the
+// session leaves the run, and the page's list whoever owns the page by then,
+// as a committed one does.
+async function readUploadSession(run, sid) {
+  try {
+    return await API.get(`/api/upload/sessions/${encodeURIComponent(sid)}`);
+  } catch (e) {
+    if (e?.code !== "not_found") throw e;
+  }
+  forgetResumable(sid);
+  run.session = null;
+  run.state.session = null;
+  return null;
+}
+
+// uploadGoneError is what a run says of a session the server no longer holds.
+function uploadGoneError() {
+  return new Error(
+    "That upload is no longer on the bridge: it finished, was discarded or expired. " +
+      "Choose the files again to send what is missing.",
+  );
+}
+
+// uploadFailureOf is why a run's transfer or commit failed, e being what it
+// threw: e itself, but for a not_found whose session, read once, turns out to
+// be gone. Where that read says anything else, or fails, e stands and the
+// session is kept. A run that may not go on asks nothing.
+async function uploadFailureOf(run, e) {
+  if (e?.code !== "not_found" || !uploadRunLive(run)) return e;
+  try {
+    if (await readUploadSession(run, run.session.id)) return e;
+  } catch {
+    return e;
+  }
+  return uploadGoneError();
 }
 
 async function startUpload() {
@@ -2614,52 +2707,73 @@ async function startUpload() {
   if (!uploadState || uploadState.run) return;
   const run = beginUploadRun();
   document.getElementById("upload-error").hidden = true;
+  // An earlier run of these files may have said which of them the library has:
+  // this one says so again, where it is still so with the box as it is now.
+  document.getElementById("upload-dupe-note").hidden = true;
   hideUploadRetry();
   try {
     const overwrite = document.getElementById("upload-overwrite")?.checked === true;
 
-    // Same path, size, lastModified and head/tail fingerprint as something
-    // already staged? Continue it. A same-size edit starts over: the staged
-    // prefix belongs to the version the session recorded. transferAll skips
-    // complete files and resumes partial ones from their recorded offset.
+    // Is something already staged from this same choice, each of its files with
+    // the path, size, lastModified and head/tail fingerprint it had then?
+    // Continue it. A same-size edit starts over: the staged prefix belongs to
+    // the version the session recorded. transferAll skips complete files and
+    // resumes partial ones from their recorded offset. One the server no
+    // longer holds is no failure: the choice is uploaded as a new one.
     await attachUploadIdentity(run.picked, run);
     uploadCheckpoint(run);
-    const existing = findResumable(run.picked, overwrite);
-    const isResumed = !!existing;
-    if (!isResumed && findFilesOnlyMatch(run.picked)) {
-      showUploadError(
-        `Starting over rather than resuming: the interrupted upload was created with ` +
-          `"Replace files that already exist" ${overwrite ? "off" : "on"}, and it is now ` +
-          `${overwrite ? "on" : "off"}. That setting is fixed when an upload starts.`,
-      );
-    }
-    let session = isResumed
-      ? await API.get(`/api/upload/sessions/${encodeURIComponent(existing.id)}`)
-      : await createUploadSession(run.picked, overwrite, run);
+    // Taken here, before the pre-flight leaves anything out, and sent with
+    // every create of this run.
+    run.pick = pickMark(run.picked);
+    const existing = findResumable(run.picked, overwrite, run.pick);
+    let session = existing ? await readUploadSession(run, existing.id) : null;
     uploadCheckpoint(run);
-    if (isResumed) {
+    const isResumed = session !== null;
+    let startingOver = "";
+    if (!isResumed) {
+      // Its setting is compared: another session of this choice may stand
+      // beside one found gone just now, and have the setting as it is.
+      const otherSetting = findFilesOnlyMatch(run.picked, run.pick);
+      if (otherSetting && !!otherSetting.overwrite !== overwrite) {
+        startingOver =
+          `Starting over rather than resuming: the interrupted upload was created with ` +
+          `"Replace files that already exist" ${overwrite ? "off" : "on"}, and it is now ` +
+          `${overwrite ? "on" : "off"}. That setting is fixed when an upload starts.`;
+        showUploadError(startingOver);
+      }
+      session = await createUploadSession(run.picked, overwrite, run);
+      uploadCheckpoint(run);
+    } else {
       const done = session.files.reduce((n, f) => n + f.offset, 0);
-      showUploadResult(`Continuing the interrupted upload from ${formatBytes(done)}.`);
+      const held = new Set(session.files.map((f) => f.path));
+      const left = run.picked.filter((p) => !held.has(p.path)).length;
+      showUploadResult(
+        `Continuing the interrupted upload from ${formatBytes(done)}.` +
+          (left
+            ? ` ${left} of the files you chose ${left === 1 ? "was" : "were"} left out when it began, ` +
+              `because the bridge does not take them or already had them.`
+            : ""),
+      );
     }
 
     // Files the SERVER would not take. Reported, not fatal — the acceptable
-    // ones still upload.
-    if (session.rejected?.length) {
-      showUploadError(
-        `${session.rejected.length} file${session.rejected.length === 1 ? " was" : "s were"} skipped:`,
-        session.rejected.map((r) => `${r.path} — ${r.reason}`),
-      );
-    }
+    // ones still upload. Said after why the upload starts over, where it does:
+    // the page has one place for both.
+    // Kept with the upload, since a failure's reason takes that place and Try
+    // again has to say them once more (retryUpload).
+    run.state.rejected = session.rejected;
+    showUploadRejected(session.rejected, startingOver);
 
     // The pre-flight WARNS. Anything the server recognises is dropped from the
     // set by default, and the operator is told what happened and can re-run
-    // with overwrite if that is what they meant.
+    // with overwrite if that is what they meant. What is left, the files this
+    // session accepted and the library does not have, is only what the second
+    // create declares: the run keeps every file that was chosen, so where that
+    // create is refused Upload still offers them all.
     const dupes = isResumed ? [] : session.files.filter((f) => f.duplicateOf);
     if (dupes.length && !overwrite) {
-      const keep = run.picked.filter((p) => {
-        const f = session.files.find((x) => x.path === p.path);
-        return !(f?.duplicateOf);
-      });
+      const fresh = new Set(session.files.filter((f) => !f.duplicateOf).map((f) => f.path));
+      const keep = run.picked.filter((p) => fresh.has(p.path));
       const note = document.getElementById("upload-dupe-note");
       note.hidden = false;
       const one = dupes.length === 1;
@@ -2674,32 +2788,40 @@ async function startUpload() {
       uploadCheckpoint(run);
       if (!keep.length) {
         document.getElementById("upload-review").hidden = true;
-        showUploadResult("Nothing to upload — every file is already in the library.");
+        showUploadResult(
+          session.rejected?.length
+            ? "Nothing to upload — every file the bridge takes is already in the library."
+            : "Nothing to upload — every file is already in the library.",
+        );
         return;
       }
-      run.state.preflightSkipped = dupes.length;
-      run.state.picked = keep;
-      run.picked = keep;
       session = await createUploadSession(keep, overwrite, run);
       uploadCheckpoint(run);
+      run.state.preflightSkipped = dupes.length;
     }
 
     run.session = session;
     run.state.session = session;
     document.getElementById("upload-review").hidden = true;
     document.getElementById("upload-progress").hidden = false;
-    await transferAll(run, session);
-    uploadCheckpoint(run);
-    const res = await API.post(`/api/upload/sessions/${encodeURIComponent(session.id)}/commit`);
-    // The server removes a session after any commit it answers, whatever its
-    // files' outcomes: it leaves the page's list at once, whether or not the
-    // page is still the run's, so that no read answered before the commit
-    // lists it again (the list is the console's, kept across a navigation).
-    forgetResumable(session.id);
-    // A commit already asked for may land after Cancel or a navigation took
-    // the page; it is said only on the page it was asked from.
-    if (!uploadOwns(run)) return;
-    reportCommit(run.state, res);
+    try {
+      await transferAll(run, session);
+      uploadCheckpoint(run);
+      const res = await API.post(`/api/upload/sessions/${encodeURIComponent(session.id)}/commit`);
+      // The server removes a session after any commit it answers, whatever its
+      // files' outcomes: it leaves the page's list at once, whether or not the
+      // page is still the run's, so that no read answered before the commit
+      // lists it again (the list is the console's, kept across a navigation).
+      forgetResumable(session.id);
+      // A commit already asked for may land after Cancel or a navigation took
+      // the page; it is said only on the page it was asked from.
+      if (!uploadOwns(run)) return;
+      reportCommit(run.state, res);
+    } catch (e) {
+      const why = await uploadFailureOf(run, e);
+      if (!uploadOwns(run)) return;
+      throw why;
+    }
   } catch (e) {
     showUploadRunEnd(run, e);
   } finally {
@@ -2707,19 +2829,27 @@ async function startUpload() {
   }
 }
 
-// showUploadFailure says why an upload stopped. Where the server refused it
-// because a library root it writes under reads as a volume that is not
-// mounted (backlog B776), after its session was made, it also offers Try
-// again: the review that holds the Upload button is hidden by then, and the
-// session, which nothing was written beside, commits once the volume is back.
-// A refusal before the session was made leaves the review and its Upload
-// button where they were. state is the failed run's upload, which owns the
-// page (showUploadRunEnd).
+// showUploadFailure says why an upload failed, the reason first, and takes
+// away the line that said an interrupted one was being continued. Where its
+// session was made, that session is kept as a stop's is (keepUploadSession),
+// and Try again is offered beside the reason, whatever the reason is (backlog
+// B1848; until then for a library root that reads as a volume not mounted
+// alone, backlog B776): the review that holds the Upload button is hidden by
+// then. No retry mends some reasons (uploads turned off, a console signed
+// out), and those stand above the button. A failure before the session was
+// made leaves the review and its Upload button where they were. state is the
+// failed run's upload, which owns the page (showUploadRunEnd).
 function showUploadFailure(e, state) {
-  showUploadError(e?.message ? e.message : String(e));
-  if (e?.code === "root_not_mounted" && state?.session) {
+  const session = state?.session;
+  let msg = e?.message ? e.message : String(e);
+  document.getElementById("upload-result").hidden = true;
+  if (session) {
+    if (!/[.!?]$/.test(msg)) msg += ".";
+    msg += " What was sent so far is kept: choose Try again, or the same files, to carry on.";
     document.getElementById("upload-retry").hidden = false;
   }
+  showUploadError(msg);
+  keepUploadSession(session, e?.code !== "root_not_mounted");
 }
 
 // hideUploadRetry takes Try again away: a new pick, a new upload, a reset,
@@ -2729,12 +2859,14 @@ function hideUploadRetry() {
   if (retry) retry.hidden = true;
 }
 
-// retryUpload carries on the upload a refusal stopped (showUploadFailure):
-// the same session, read again from the server, the files it holds complete
+// retryUpload carries on the upload a failure ended (showUploadFailure): the
+// same session, read again from the server, the files it holds complete
 // passed over (transferAll) and the rest sent from the offsets it holds, then
 // committed. It makes no session and sends no finished file again. The
 // session and the files are the run's from its start (beginUploadRun), so
-// nothing picked while the session is read can reach them.
+// nothing picked while the session is read can reach them. A session that
+// read finds gone is said to be, whether or not Stop was pressed meanwhile:
+// a stop would say that it is kept.
 async function retryUpload() {
   const sid = uploadState?.session?.id;
   // A run owns the page already: Try again is disabled then, and this is the
@@ -2751,17 +2883,27 @@ async function retryUpload() {
   // chunk.
   document.getElementById("upload-progress").hidden = false;
   try {
-    const session = await API.get(`/api/upload/sessions/${encodeURIComponent(sid)}`);
+    const session = await readUploadSession(run, sid);
+    if (!uploadOwns(run)) return;
+    if (!session) throw uploadGoneError();
     uploadCheckpoint(run);
     run.session = session;
     run.state.session = session;
-    await transferAll(run, session);
-    uploadCheckpoint(run);
-    const res = await API.post(`/api/upload/sessions/${encodeURIComponent(sid)}/commit`);
-    // Off the page's list at once, as startUpload's commit.
-    forgetResumable(sid);
-    if (!uploadOwns(run)) return;
-    reportCommit(run.state, res);
+    try {
+      await transferAll(run, session);
+      uploadCheckpoint(run);
+      const res = await API.post(`/api/upload/sessions/${encodeURIComponent(sid)}/commit`);
+      // Off the page's list at once, as startUpload's commit.
+      forgetResumable(sid);
+      if (!uploadOwns(run)) return;
+      reportCommit(run.state, res);
+      // Said when the upload began, and written over by the failure since.
+      showUploadRejected(run.state.rejected);
+    } catch (e) {
+      const why = await uploadFailureOf(run, e);
+      if (!uploadOwns(run)) return;
+      throw why;
+    }
   } catch (e) {
     showUploadRunEnd(run, e);
   } finally {
@@ -2769,10 +2911,11 @@ async function retryUpload() {
   }
 }
 
-// createUploadSession records the resume identity already computed for each
-// pick. It does not hash the file. A whole-file digest is optional on the
-// server, and this console does not declare one. A run Cancel or a navigation
-// stopped makes no session.
+// createUploadSession declares picked, with the resume identity already
+// computed for each file, and the mark of everything the run was given
+// (run.pick), whatever part of it picked is. It does not hash the file. A
+// whole-file digest is optional on the server, and this console does not
+// declare one. A run Cancel or a navigation stopped makes no session.
 async function createUploadSession(picked, overwrite, run) {
   const files = [];
   for (const p of picked) {
@@ -2784,13 +2927,17 @@ async function createUploadSession(picked, overwrite, run) {
     });
   }
   uploadCheckpoint(run);
-  return API.post("/api/upload/sessions", { overwrite, files });
+  return API.post("/api/upload/sessions", { overwrite, files, pick: run.pick });
 }
 
 // transferAll sends what session still lacks of run's files: the files the
-// run took at its start, never the page's later pick.
+// run took at its start, never the page's later pick. Of two files at one path
+// it sends the first, the one the server records (Manager.Create).
 async function transferAll(run, session) {
-  const byPath = new Map(run.picked.map((p) => [p.path, p.file]));
+  const byPath = new Map();
+  for (const p of run.picked) {
+    if (!byPath.has(p.path)) byPath.set(p.path, p.file);
+  }
   const queue = session.files.filter((f) => !f.complete);
   const totalBytes = session.files.reduce((n, f) => n + f.size, 0) || 1;
   let doneBytes = session.files.reduce((n, f) => n + f.offset, 0);
@@ -2840,6 +2987,12 @@ async function transferAll(run, session) {
         // handing the same buffer to fetch avoids reading the slice twice.
         // Peak cost is UPLOAD_PARALLEL_FILES x chunkBytes (3 x 4 MiB).
         const bytes = await file.slice(offset, end).arrayBuffer();
+        // Nothing left to read, with bytes still owed: the file got shorter
+        // since it was chosen. The server answers an empty chunk with the
+        // offset it had, so sending it would go round for good.
+        if (!bytes.byteLength) {
+          throw new Error(`${meta.path} is shorter than it was when you chose it.`);
+        }
         const res = await putUploadChunkVerified(run, session.id, meta.id, offset, bytes, failed);
         doneBytes += res.offset - offset;
         offset = res.offset;
@@ -3042,6 +3195,17 @@ function showUploadError(msg, details) {
   el.scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
 
+// showUploadRejected names the files the bridge would not take when the
+// session was made, after lead where there is one to say first.
+function showUploadRejected(rejected, lead) {
+  if (!rejected?.length) return;
+  const skipped = `${rejected.length} file${rejected.length === 1 ? " was" : "s were"} skipped:`;
+  showUploadError(
+    lead ? `${lead} ${skipped}` : skipped,
+    rejected.map((r) => `${r.path} — ${r.reason}`),
+  );
+}
+
 function showUploadResult(msg, withBrowseLink) {
   const el = document.getElementById("upload-result");
   el.hidden = false;
@@ -3094,8 +3258,8 @@ function uploadNoteScanFinished() {
 // so it sends nothing more and touches nothing, though a request it had
 // already made may finish; a session the server made for it meanwhile holds
 // nothing it sent, and stays on the server as an interrupted upload, listed
-// by the banner at its next read and taken away by Discard it. The page is
-// clear at once, for a new pick.
+// by the banner at its next read and taken away by Discard it, which no choice
+// carries on (isSessionOfPick). The page is clear at once, for a new pick.
 function resetUpload() {
   const run = uploadState?.run;
   if (run) run.aborted = true;
@@ -3109,10 +3273,6 @@ function resetUpload() {
   // number the operator is about to read — hiding it leaves "1 added" with
   // no account of where the other two went. It is cleared when a NEW
   // selection is staged, which is the moment it goes stale.
-  const f = document.getElementById("upload-files");
-  const d = document.getElementById("upload-folder");
-  if (f) f.value = "";
-  if (d) d.value = "";
 }
 
 function initLibrary() {

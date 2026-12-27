@@ -33,6 +33,7 @@ var (
 	ErrNoSpace        = errors.New("upload: insufficient free space")
 	ErrIncomplete     = errors.New("upload: file incomplete")
 	ErrUnknownRoot    = errors.New("upload: not a configured library root")
+	ErrInvalidPick    = errors.New("upload: the pick is not 64 lowercase hex characters")
 	// ErrStagedFileShort means the staged `.part` holds fewer bytes than the
 	// durable offset claims — the staged data is gone, so resuming would
 	// commit a zero-filled prefix. See resumeOffset.
@@ -237,6 +238,11 @@ type CreateOptions struct {
 	// MaxBytes is a request-scoped ceiling. It is NOT per-root accounting —
 	// the bridge never tries to learn what a tenant is allowed to hold.
 	MaxBytes int64
+	// Pick is the client's mark of everything the operator chose, the files
+	// this session leaves out included, by which a later choice can be told to
+	// be the same one: 64 lowercase hex characters, or nil for none. It is kept
+	// and given back as it came. The bridge compares it with nothing.
+	Pick *string
 }
 
 // FileStatus is the per-file view returned to clients.
@@ -278,6 +284,7 @@ type Session struct {
 	CreatedAt  time.Time
 	Overwrite  bool
 	ChunkBytes int64
+	Pick       string // CreateOptions.Pick as it came; "" where none did
 	Files      []FileStatus
 	Rejected   []RejectedFile
 }
@@ -287,6 +294,9 @@ type Session struct {
 // Validation is deliberately front-loaded: a rejection here costs nothing,
 // whereas the same rejection at commit costs the whole transfer.
 func (m *Manager) Create(decls []FileDecl, opts CreateOptions) (*Session, error) {
+	if opts.Pick != nil && !validPick(*opts.Pick) {
+		return nil, ErrInvalidPick
+	}
 	root, err := m.resolveRoot(opts.Root)
 	if err != nil {
 		return nil, err
@@ -304,6 +314,9 @@ func (m *Manager) Create(decls []FileDecl, opts CreateOptions) (*Session, error)
 		CreatedAt: m.now().UTC(),
 		Overwrite: opts.Overwrite,
 		MaxBytes:  opts.MaxBytes,
+	}
+	if opts.Pick != nil {
+		doc.Pick = *opts.Pick
 	}
 
 	var total int64
@@ -402,6 +415,12 @@ func (m *Manager) Create(decls []FileDecl, opts CreateOptions) (*Session, error)
 	return out, nil
 }
 
+// validPick reports whether p is what CreateOptions.Pick takes: 64 lowercase
+// hex characters, a SHA-256 as the console writes one.
+func validPick(p string) bool {
+	return len(p) == 64 && strings.Trim(p, "0123456789abcdef") == ""
+}
+
 // checkSpace fails CLOSED. A probe error means no way to honour the floor, and
 // a refused session costs a retry while a wrong guess fills the volume.
 func (m *Manager) checkSpace(root string, need int64) error {
@@ -428,6 +447,7 @@ func (m *Manager) view(doc sessionDoc) *Session {
 		CreatedAt:  doc.CreatedAt,
 		Overwrite:  doc.Overwrite,
 		ChunkBytes: m.cfg.ChunkBytes,
+		Pick:       doc.Pick,
 	}
 	for _, f := range doc.Files {
 		st, err := m.readState(doc.Root, doc.ID, f.ID)
