@@ -115,6 +115,7 @@ bundle, asked with `redact=false` too, named neither an address nor the run's fo
 two warnings alone came out otherwise, their address now hidden. So did 12 of the 7,386 lines that round 1's test
 runs printed, each for an address now hidden.
 
-On the last commit: `internal/admin` in full, 1,447 tests by name declared, started and finished, 1,446 pass and
-the one skip of round 1; the 30 tests of the hiding, the export and the bundle three times each under `-race`; the
-same sweeps of `cmd/bridge`; `go vet ./...`, `gofmt -l .` and `make docs-check` clean.
+On this round's code: `internal/admin` in full, 1,447 tests by name declared, started and finished, 1,446 pass and
+the one skip of round 1, and the same again under `-race`, which round 1 had not run; the 30 tests of the hiding,
+the export and the bundle three times each under `-race`; the same sweeps of `cmd/bridge`; `go vet ./...`, and for
+Windows and macOS over `internal/admin` and `internal/logging`; `gofmt -l .` and `make docs-check` clean.
