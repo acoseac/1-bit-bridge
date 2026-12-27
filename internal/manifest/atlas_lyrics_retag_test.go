@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"cmp"
 	"context"
 	"math"
 	"os"
@@ -761,5 +762,47 @@ func requireOffered(t *testing.T, when string, offered map[string]AtlasLyricsCan
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("offered %s\n got %q\nwant %q", when, got, want)
+	}
+}
+
+// The store tells one question from another as the candidate query does, so an
+// answer is always counted as one more than the track was offered with. That
+// count is what ends the short wait for a recording that never gets warm.
+func TestAnAnswerIsCountedOnFromTheAttemptsOffered(t *testing.T) {
+	const asked = 3
+	for _, tc := range []struct {
+		name             string
+		album, track     string // what the attempts so far were made with, all about retagR1
+		toAlbum, toTrack string // what the track carries now
+		about            int    // how many of those are about it as it is now
+	}{
+		{"a tagged recording", retagA1, retagR1, retagA1, retagR1, asked},
+		{"a tagged recording on another release", retagA1, retagR1, retagA2, retagR1, asked},
+		{"another tagged recording", retagA1, retagR1, retagA1, retagR2, 0},
+		{"a recording id taken away", retagA1, retagR1, retagA1, "", 0},
+		{"a release", retagA1, "", retagA1, "", asked},
+		{"another release", retagA1, "", retagA2, "", 0},
+		{"the recording the release led to, now tagged", retagA1, "", retagA1, retagR1, asked},
+		{"another recording than the release led to, now tagged", retagA1, "", retagA1, retagR2, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openTestStore(t)
+			seedAtlasTrack(t, s, retagPath, tc.album, tc.track, "Song", 1, 1, 100)
+			for range asked {
+				pendingAnswer.mustWrite(t, s, retagPath, tc.album, tc.track, retagR1)
+			}
+			seedAtlasTrack(t, s, retagPath, tc.toAlbum, tc.toTrack, "Song", 1, 1, 100)
+
+			cand, ok := offeredOnceDue(t, s)[retagPath]
+			if !ok || cand.Attempts != tc.about {
+				t.Errorf("offered: %v, with %d attempts, want %d", ok, cand.Attempts, tc.about)
+			}
+			// As the sweep resolves it, the last for a release that leads elsewhere.
+			recording := cmp.Or(cand.CachedMBID, cand.TrackMBID, retagR2)
+			pendingAnswer.mustWrite(t, s, retagPath, tc.toAlbum, tc.toTrack, recording)
+			if n := attemptCount(t, s, retagPath); n != tc.about+1 {
+				t.Errorf("the answer was counted as attempt %d, want %d", n, tc.about+1)
+			}
+		})
 	}
 }
