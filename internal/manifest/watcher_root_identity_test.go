@@ -7,11 +7,15 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 )
@@ -464,6 +468,281 @@ func TestAnOrdinaryRenameDoesNotLoopTheWatcher(t *testing.T) {
 		}
 		f.drop(t, "02.flac", "a file dropped into the root put back never reached the manifest")
 	})
+}
+
+// renameFixture is a library with a folder to rename, Artist, and one beside
+// it, Band, that holds a track of its own, and a watcher over it that has not
+// started. With Artist alone, moving it away leaves the root holding nothing,
+// and the watcher holds such a root and lets all its watches go, whatever the
+// rename did (TestTheWatcherDispatchesNoScanForARootWhoseContentWent). dir is
+// the library's folder as the watches and the events name it: where a linked
+// root leads.
+type renameFixture struct {
+	dir   string
+	store *Store
+	w     *Watcher
+
+	mu      sync.Mutex
+	handled []fsnotify.Event // what the watcher's loop has handled
+	marks   int
+}
+
+// newRenameFixture is newLateMountFixture's library with Band and the other
+// tracks named.
+func newRenameFixture(t *testing.T, others ...string) *renameFixture {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows refuses to rename a folder while the watcher's ReadDirectoryChangesW handles are open under it (Access is denied)")
+	}
+	f := newLateMountFixture(t)
+	r := &renameFixture{dir: f.root, store: f.store, w: f.w}
+	r.index(t, others...)
+	return r
+}
+
+// index writes Band's track and the others, indexes them, and has the watcher
+// note each event it has handled.
+func (r *renameFixture) index(t *testing.T, others ...string) {
+	t.Helper()
+	tracks := append([]string{"Band/Record/01.flac"}, others...)
+	for _, rel := range tracks {
+		writeTracks(t, r.at(rel))
+	}
+	if _, err := r.w.scanner.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mustHoldRows(t, r.store, tracks...)
+	r.w.afterEventForTests = func(ev fsnotify.Event) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.handled = append(r.handled, ev)
+	}
+}
+
+// at is the path of rel, a path in the library, as the watcher names it.
+func (r *renameFixture) at(rel string) string {
+	return filepath.Join(r.dir, filepath.FromSlash(rel))
+}
+
+// waitHandled waits until the watcher has handled an event of op at path.
+func (r *renameFixture) waitHandled(t *testing.T, path string, op fsnotify.Op) {
+	t.Helper()
+	watchWaitUntil(t, func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return slices.ContainsFunc(r.handled, func(ev fsnotify.Event) bool { return ev.Name == path && ev.Has(op) })
+	}, nil, fmt.Sprintf("the watcher never handled a %s of %s", op, path))
+}
+
+// settle waits until the watcher has handled everything that has happened and
+// every scan that asked for has ended, so nothing but its own event brings in a
+// track written next. A file made in Band is the sign of the first: inotify
+// sends events in the order they happened. The scans have ended once none is
+// armed and none is under way: a dispatch goes from pending to scanWG in one
+// turn of mu (scheduleScan), which is held here over both looks. No dispatch
+// waits for mu to end, since Band's track keeps the root from reading as absent
+// (askHold).
+func (r *renameFixture) settle(t *testing.T) {
+	t.Helper()
+	r.marks++
+	mark := r.at(fmt.Sprintf("Band/Record/mark-%d.txt", r.marks))
+	if err := os.WriteFile(mark, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.waitHandled(t, mark, fsnotify.Create)
+	watchWaitUntil(t, func() bool {
+		r.w.mu.Lock()
+		defer r.w.mu.Unlock()
+		if len(r.w.pending) > 0 {
+			return false
+		}
+		r.w.scanWG.Wait()
+		return true
+	}, nil, "the scans the events asked for never ended")
+}
+
+// rename renames a folder of the library and waits until the watcher has dealt
+// with it. The new name's Create is waited for by itself: kqueue keeps no order
+// between two folders' events, so there settle's file says nothing of it.
+func (r *renameFixture) rename(t *testing.T, from, to string) {
+	t.Helper()
+	if err := os.Rename(r.at(from), r.at(to)); err != nil {
+		t.Fatal(err)
+	}
+	r.waitHandled(t, r.at(to), fsnotify.Create)
+	r.settle(t)
+}
+
+// drop writes a track once the watcher watches the folder it goes into under
+// the path the folder has now, and waits until the track is indexed. On kqueue
+// a new folder's watch waits for a flush, which can come after the scans.
+// Elsewhere the watch was to be added as the Create was handled, so after settle
+// one that is not there is not coming.
+func (r *renameFixture) drop(t *testing.T, rel string) {
+	t.Helper()
+	folder := filepath.Dir(r.at(rel))
+	watchWaitUntil(t, func() bool { return slices.Contains(r.w.w.WatchList(), folder) }, func() string {
+		if kqueueBackend {
+			return ""
+		}
+		return fmt.Sprintf("the rename's events have been handled and their scans have ended, and the watches are %q", watchesUnder(r.w, r.dir))
+	}, "the watcher does not watch "+folder)
+	writeTracks(t, r.at(rel))
+	waitForRow(t, r.store, rel, "a track dropped into "+folder+" never reached the manifest")
+}
+
+// watchesUnder is the paths w watches at or under dir, sorted.
+func watchesUnder(w *Watcher, dir string) []string {
+	list := slices.DeleteFunc(w.w.WatchList(), func(p string) bool { return !pathAtOrUnder(p, dir) })
+	slices.Sort(list)
+	return list
+}
+
+// TestTracksDroppedIntoARenamedFolderAreIndexed (backlog B1806): once a folder
+// of the library has been renamed while the bridge runs, a track dropped into
+// it, or into a folder below it, is indexed under the name the folder has now.
+// inotify's watches follow the folders a rename moves, and fsnotify goes on
+// naming their events after the path each watch was added on, even once it is
+// asked for the same folder under its new path: a track dropped into a renamed
+// artist's album asked for a scan of a folder that was no longer there, until a
+// restart. The rename asks for a scan of its own, which would index a track
+// dropped at once, so each drop here waits for that scan's end and for the watch
+// it needs.
+func TestTracksDroppedIntoARenamedFolderAreIndexed(t *testing.T) {
+	t.Run("into an album of the renamed folder", func(t *testing.T) {
+		r := newRenameFixture(t)
+		startWatcher(t, r.w)
+		r.rename(t, "Artist", "Artist Renamed")
+		r.drop(t, "Artist Renamed/Album/02.flac")
+	})
+	// Before B1806 this depended on which came first, the watcher's Add of the
+	// new name or fsnotify's own removal of the moved folder's watch
+	// (IN_MOVE_SELF): an Add that came first was answered with the old watch,
+	// which then went.
+	t.Run("into the renamed folder itself", func(t *testing.T) {
+		r := newRenameFixture(t)
+		startWatcher(t, r.w)
+		r.rename(t, "Artist", "Artist Renamed")
+		r.drop(t, "Artist Renamed/02.flac")
+	})
+	// A watch that kept its old path names the folder rightly again once the
+	// folder has its old name back, so the drop under the new name counts too.
+	t.Run("two folders down, under the new name and under the old one again", func(t *testing.T) {
+		r := newRenameFixture(t, "Artist/Album/CD1/01.flac")
+		startWatcher(t, r.w)
+		r.rename(t, "Artist", "Artist Renamed")
+		r.drop(t, "Artist Renamed/Album/CD1/02.flac")
+		r.rename(t, "Artist Renamed", "Artist")
+		r.drop(t, "Artist/Album/CD1/03.flac")
+	})
+	t.Run("under a linked root", func(t *testing.T) {
+		f := newLinkedRootFixture(t, 50*time.Millisecond)
+		dir, err := filepath.EvalSymlinks(f.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &renameFixture{dir: dir, store: f.store, w: f.w}
+		r.index(t)
+		startWatcher(t, r.w)
+		r.rename(t, "Artist", "Artist Renamed")
+		r.drop(t, "Artist Renamed/Album/02.flac")
+	})
+}
+
+// TestARenameReleasesTheWatchesUnderTheOldName (backlog B1806): on Linux the
+// watches at and under a folder's old name are gone once its Rename has been
+// handled, before the Create of its new name is: an Add of a folder that is
+// still watched is answered with the watch it has, old path included.
+func TestARenameReleasesTheWatchesUnderTheOldName(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("inotify's watches alone stay under the old path: on kqueue the watcher's own account releases them (accountEvent), and Windows refuses such a rename")
+	}
+	t.Run("as the folder above says it went", func(t *testing.T) {
+		r := newRenameFixture(t)
+		old := r.at("Artist")
+		left := make(chan []string, 1)
+		note := r.w.afterEventForTests
+		r.w.afterEventForTests = func(ev fsnotify.Event) {
+			if ev.Name == old && ev.Has(fsnotify.Rename) {
+				select {
+				case left <- watchesUnder(r.w, old):
+				default: // the folder's own Rename (IN_MOVE_SELF), which comes second
+				}
+			}
+			note(ev)
+		}
+		startWatcher(t, r.w)
+		if got := watchesUnder(r.w, old); len(got) != 2 {
+			t.Fatalf("premise: the watcher watches %q at and under %s, want the folder and its album", got, old)
+		}
+		r.rename(t, "Artist", "Artist Renamed")
+		select {
+		case got := <-left:
+			if len(got) != 0 {
+				t.Errorf("the folder's Rename has been handled, and the watcher still watches %q", got)
+			}
+		default:
+			t.Fatal("premise: the watcher handled no Rename of the folder before the Create of its new name")
+		}
+	})
+	// fsnotify joins the path it watches and the name of what changed there with
+	// a separator of its own, so a library root of / names its folders //Artist,
+	// while it keeps the paths it watches cleaned.
+	t.Run("named with a doubled separator", func(t *testing.T) {
+		r := newRenameFixture(t)
+		r.w.debounce = time.Hour
+		t.Cleanup(func() {
+			r.w.cancelAllPending()
+			_ = r.w.w.Close()
+		})
+		if err := r.w.addTree(r.dir, true); err != nil {
+			t.Fatal(err)
+		}
+		old := r.at("Artist")
+		if got := watchesUnder(r.w, old); len(got) != 2 {
+			t.Fatalf("premise: the watcher watches %q at and under %s, want the folder and its album", got, old)
+		}
+		r.w.handleEvent(context.Background(), fsnotify.Event{Name: r.dir + "//Artist", Op: fsnotify.Rename})
+		if got := watchesUnder(r.w, old); len(got) != 0 {
+			t.Errorf("the folder's Rename has been handled, and the watcher still watches %q", got)
+		}
+	})
+}
+
+// TestAFolderMovedOutOfTheLibraryIsNotWatched (backlog B1806): a folder moved
+// out of the library leaves no watch at or under the name it had, and a change
+// in it where it is now asks for no scan. The change is made in its album:
+// fsnotify removes the moved folder's own watch by itself (IN_MOVE_SELF), and
+// left the album's. The track dropped into Band afterwards is the sign that the
+// change would have been heard of by then.
+func TestAFolderMovedOutOfTheLibraryIsNotWatched(t *testing.T) {
+	r := newRenameFixture(t)
+	held := make(chan string, 8)
+	r.w.afterHoldForTests = func(root string) { held <- root }
+	rec := loggingtest.Record(t)
+	startWatcher(t, r.w)
+	old, out := r.at("Artist"), filepath.Join(t.TempDir(), "out")
+	if err := os.Rename(old, out); err != nil {
+		t.Fatal(err)
+	}
+	r.waitHandled(t, old, fsnotify.Rename)
+	r.settle(t)
+	if got := watchesUnder(r.w, old); len(got) != 0 {
+		t.Errorf("the watcher still watches %q, which left the library", got)
+	}
+	writeTracks(t, filepath.Join(out, "Album", "02.flac"))
+	r.drop(t, "Band/Record/02.flac")
+	r.settle(t)
+	for _, line := range rec.Lines("subtree scan") {
+		if strings.Contains(line, old) {
+			t.Errorf("a change outside the library asked for a scan: %s", line)
+		}
+	}
+	select {
+	case root := <-held:
+		t.Errorf("the watcher held %s, which still holds Band", root)
+	default:
+	}
 }
 
 // TestTheWatcherHoldsARootThatWentBetweenItsLookAndItsWalk (B777 item 2): a
