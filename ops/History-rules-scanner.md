@@ -3272,6 +3272,61 @@
   hard limit to 160: on main each could no longer open a file once the watcher
   had run).
 
+- **…and on Linux a Rename releases every watch at and under the name it
+  carries, before the Create of the new name is handled: inotify's watches
+  follow a renamed folder, and fsnotify goes on naming their events after its
+  old path** (2026-12-27, backlog B1806). Every folder has an inotify watch of
+  its own. The Create of the new name did ask for a watch on the renamed
+  folder and on each folder in it, but the kernel answers with the watch it
+  already has, and fsnotify's `register` then keeps its old record, path
+  included. So a track dropped into `Artist Renamed/Album` came as an event
+  under `Artist/Album`, the bridge scanned a folder that was no longer there,
+  and the track was missing until the next full scan (six hours by default).
+  That scan leaves the watches as they are, so the next track was missed too,
+  until a restart. The renamed folder could also lose its own watch: where
+  its Add came before fsnotify's reader had handled the kernel's note that the
+  folder itself moved (`IN_MOVE_SELF`), the Add was answered with the old
+  watch, which the reader then removed. A folder moved out of the library left
+  the watches of the folders in it, and changes there still asked for scans.
+  `releaseRenamed` removes every path of fsnotify's `WatchList` at or under
+  the name (`pathAtOrUnder`). The name is cleaned first, as those paths are: a
+  root of `/` sends `//Artist`. **The order is safe for a move between folders
+  that are watched.** The kernel notes that the folder left the one, that it
+  came to the other, and then that it moved itself. fsnotify's events channel
+  has no buffer, so before the loop has dealt with the Rename its reader can
+  neither send the Create nor reach the note behind it, and it drops a note
+  for a watch that is gone. **The release runs in a goroutine, and the loop
+  waits for its end, receiving fsnotify's errors but no event.** The reader
+  handles `IN_MOVE_SELF` with fsnotify's lock held. Where the folder has been
+  deleted since, the removal of its watch fails, and the reader sends that
+  error with the lock still held, to the loop, its only receiver. A loop that
+  made the release itself waited for that lock for ever (shown with the
+  release made so). **Whether the folder itself is still watched is not asked
+  first**: for one moved out the reader may have removed that one watch
+  already, and the others would stay. So the pass is made for a renamed file
+  too, as when a tag editor saves a song: 0.8 ms over 20,001 watches. A
+  program that renames 1,000 files a second is kept up with there. One that
+  renames more than about 8,000 at once fills the kernel's queue (16,384
+  events) before the loop is through, and what the kernel then drops waits for
+  the next full scan. **What is promised is a rename, or a move between
+  folders that are already watched.** A folder moved into one made a moment
+  before, or into one renamed a moment before, whose own Create still waits,
+  stays as it was: that Create is handled first, its walk is answered with the
+  old watches, and no Create of the moved folder ever comes, so once the Rename
+  has been handled nothing watches it again. Until a restart, a change in it waits for the next full scan. A
+  configured root nested in the renamed folder loses its watch with the rest;
+  the next check of the roots' own watches (`checkRootWatches`, every 30 s)
+  looks at that root again and holds it. macOS's account releases what a
+  Rename leaves (`accountEvent`, the bullet above), and Windows refuses such a
+  rename while the folders are watched. **Don't make the release on the
+  watcher's loop, take an event before it has ended, release the named folder
+  alone, compare names without the separator, or ask first whether that folder
+  is still watched.** `TestTracksDroppedIntoARenamedFolderAreIndexed`,
+  `TestARenameReleasesTheWatchesUnderTheOldName`,
+  `TestAFolderMovedOutOfTheLibraryIsNotWatched`,
+  `TestARenameLeavesTheOtherWatches`, `TestTheReleaseOfARenamedFolderEnds` and
+  `TestTheWatcherHoldsARootNestedInARenamedFolder` pin it.
+
 - **A folder on the watch list is watched before the event that flushed it
   is handled** (2026-10-13, backlog B337). `receive` flushes pending adds
   before `handleEvent`. On kqueue a new folder is added from that flush, so
