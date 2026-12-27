@@ -2,9 +2,11 @@ package admin
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -252,6 +254,79 @@ func TestPlayerSourceFilterNarrowsEveryBrowseAxis(t *testing.T) {
 	}
 	if !has(genres, "Jazz") {
 		t.Errorf("upstream-scoped genres = %v, want Jazz", genres)
+	}
+}
+
+// TestComposersGoByLetterAndGenresByCount holds each axis to its own order in
+// a library whose entries read like the other's (backlog B1843). Łukaszewski
+// sorts after Z, is filed under #, which is less than any letter, and has more
+// tracks than Bach: the composers keep their order and their letters. The
+// genres' counts fall in letter order in the whole library and the other way
+// round in the upstream's: they go by count in both, with no letters.
+func TestComposersGoByLetterAndGenresByCount(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	st, ctx := srv.deps.Manifest, t.Context()
+	for _, a := range []struct {
+		album, genre, composer string
+		tracks                 int
+		routed                 bool
+	}{
+		{"Calm", "Ambient", "Łukaszewski", 4, false},
+		{"Delta", "Blues", "Bach", 1, false},
+		{"Drift", "Ambient", "Bach", 1, true},
+		{"Mud", "Blues", "Łukaszewski", 3, true},
+	} {
+		for n := range a.tracks {
+			path := fmt.Sprintf("%s/%02d.flac", a.album, n+1)
+			if err := st.UpsertTrack(ctx, &manifest.Track{
+				Path: path, Title: path, Album: a.album, AlbumArtist: "The Band", Artist: "The Band",
+				Genre: a.genre, Composer: a.composer, Codec: "FLAC", Size: 1000, ModTime: time.Unix(1, 0),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if !a.routed {
+				continue
+			}
+			if err := st.UpsertUPnPRouting(ctx, &manifest.UPnPRouting{
+				SourcePath: path, ServerUDN: testUpstreamKey,
+				ObjectID: "1", ResURL: "http://10.0.0.5:8200/x", LastSeenAt: time.Unix(2, 0),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	withTestUpstream(srv, true)
+
+	upstream, unknown := upstreamSourceID(), librarycat.SourceID("uuid:not-here")
+	letters := []playerBucketDTO{{"B", 0, 1}, {"#", 1, 1}}
+	for _, c := range []struct {
+		list    string
+		rows    []string // each entry's name and its count
+		letters []playerBucketDTO
+	}{
+		{"composers", []string{"Bach 2", "Łukaszewski 7"}, letters},
+		{"composers?source=" + upstream, []string{"Bach 1", "Łukaszewski 3"}, letters},
+		{"composers?limit=1&offset=1", []string{"Łukaszewski 7"}, nil},
+		{"composers?source=" + unknown, nil, nil},
+		{"genres", []string{"Ambient 5", "Blues 4"}, nil},
+		{"genres?source=" + upstream, []string{"Blues 3", "Ambient 1"}, nil},
+	} {
+		w, _ := playerGet(t, srv, "/api/player/"+c.list)
+		var page playerAxisResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+			t.Fatalf("%s: status %d: %v", c.list, w.Code, err)
+		}
+		var rows []string
+		for _, e := range page.Entries {
+			rows = append(rows, fmt.Sprintf("%s %d", e.Name, e.TrackCount))
+		}
+		if !slices.Equal(rows, c.rows) {
+			t.Errorf("%s: rows %q, want %q", c.list, rows, c.rows)
+		}
+		kind, buckets, kindSent, bucketsSent := railOf(t, srv, "/api/player/"+c.list, "entries")
+		if sent := c.letters != nil; kindSent != sent || bucketsSent != sent || sent && kind != "letters" || !slices.Equal(buckets, c.letters) {
+			t.Errorf("%s: rail %q (sent %v), buckets %v (sent %v); want the letters %v", c.list, kind, kindSent, buckets, bucketsSent, c.letters)
+		}
 	}
 }
 

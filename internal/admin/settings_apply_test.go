@@ -524,9 +524,9 @@ func trayBadgesByField(t *testing.T) map[string]bool {
 // fixture's stored one, and whether such a value exists mechanically.
 //
 // Hand-written per field rather than derived: several have validation
-// floors (scanIntervalSec, backupKeep, updateCheckIntervalHours), and a
-// generated value that trips one would fail the PATCH for a reason
-// unrelated to what is being tested.
+// floors (scanIntervalSec, updateCheckIntervalHours), and a generated
+// value that trips one would fail the PATCH for a reason unrelated to
+// what is being tested.
 func differentValueFor(t *testing.T, field string) (any, bool) {
 	t.Helper()
 	switch field {
