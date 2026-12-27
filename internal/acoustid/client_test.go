@@ -370,6 +370,9 @@ func TestIsTransientPinsClassification(t *testing.T) {
 		{"dns servfail", &net.DNSError{Err: "server misbehaving"}, true},
 		// A machine with no network can get this answer too (backlog B1826).
 		{"dns no such host", &net.DNSError{Err: "no such host", IsNotFound: true}, true},
+		// It says nothing, and errors.Is panics on it.
+		{"nil *net.DNSError", (*net.DNSError)(nil), false},
+		{"nil *net.DNSError wrapped", &net.OpError{Op: "dial", Err: (*net.DNSError)(nil)}, false},
 		{"plain decode error", errors.New("acoustid: decoding response: unexpected EOF"), false},
 	}
 	for _, tc := range cases {
@@ -398,7 +401,7 @@ func (w nilCarrier) Unwrap() error { return w.inner }
 // *upstreamError makes it report true while leaving the target nil; reading
 // Code off that panics. Not reachable from this repo today — Lookup only ever
 // builds &upstreamError{...} — so what this pins is the guard itself against a
-// future wrapper, which is the same bet the *net.DNSError arm already makes.
+// future wrapper, which is the same bet neterr.HasNilDNSError makes.
 func TestIsTransientSurvivesATypedNilEnvelope(t *testing.T) {
 	err := nilCarrier{inner: (*upstreamError)(nil)}
 

@@ -69,6 +69,13 @@ func TestIsTransient_PinsClassification(t *testing.T) {
 		{"wrapped DNSError SERVFAIL survives errors.As",
 			fmt.Errorf("lookup: %w", &net.DNSError{Err: "server misbehaving", Name: "musicbrainz.org"}), true},
 
+		// A nil *net.DNSError says nothing about the network, and errors.Is
+		// panics on one: looked for before the cancel check, or these rows
+		// panic there.
+		{"nil *net.DNSError", (*net.DNSError)(nil), false},
+		{"nil *net.DNSError via dial OpError",
+			&net.OpError{Op: "dial", Net: "tcp", Err: (*net.DNSError)(nil)}, false},
+
 		// TCP-level resets / aborts are transient — the upstream
 		// closed the socket mid-handshake, not a permanent state.
 		{"ECONNRESET", syscall.ECONNRESET, true},
