@@ -40,8 +40,8 @@ is an ordinary page load.
 ### Left for a follow-up
 
 - The router takes the links of the two navigations and those with `data-boost` or `data-route`. No link in the text of
-  the dashboard, Jobs, Settings and Diagnostics is one: 23 of them, "smart mixes" beside the wheel included, and the
-  link at the foot of each tray, are full page loads that end playback in this browser.
+  the dashboard, Jobs, Settings and Diagnostics is one: the 23 to other pages of the console, "smart mixes" beside the
+  wheel included, and the link at the foot of each tray, are full page loads that end playback in this browser.
 - So do the reload after a library folder is added and the one after the pairing dialog is closed on a new token.
 
 ### Tests and controls
