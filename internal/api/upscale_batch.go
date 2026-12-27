@@ -64,9 +64,11 @@ type BatchCoordinator interface {
 
 // BatchSubmitResult is the JSON shape POST /v1/upscale/batch
 // returns on 202 Accepted. Mirrors transcode.SubmitResult field-
-// for-field — the adapter in cmd/bridge translates between the
-// two value types so internal/transcode stays free of the api
-// package wire shape.
+// for-field but for Truncated, why a batch was cut short: these are the
+// keys PROTOCOL.md gives the answer, and the console's own answer alone
+// says it (admin.AdminBatchSubmitResult). The adapter in cmd/bridge
+// translates between the two value types so internal/transcode stays free
+// of the api package wire shape.
 type BatchSubmitResult struct {
 	BatchID            string `json:"batchID"`
 	Path               string `json:"path"`

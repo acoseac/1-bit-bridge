@@ -4,12 +4,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/dupes"
+	"github.com/acoseac/1-bit-bridge/internal/enrich"
 )
 
 // Row is one track's catalog-relevant projection.
@@ -406,7 +408,9 @@ func (b *Builder) Add(r Row) {
 	a.dirs = append(a.dirs, path.Dir(r.Path))
 
 	// Artists: every segment of BOTH credits, so a featured artist is
-	// findable without owning album identity.
+	// findable without owning album identity. The row's one artist id is
+	// a vote for the names it was looked up for, never for a guest.
+	idOwners := artistIDOwners(r, res)
 	for _, name := range artistSegmentsFor(res) {
 		key := dupes.Normalize(name)
 		if key == "" {
@@ -419,7 +423,9 @@ func (b *Builder) Add(r Row) {
 			b.artists[key] = ar
 		}
 		ar.nameVotes.add(name)
-		ar.mbidVotes.add(r.ArtistMBID)
+		if slices.Contains(idOwners, key) {
+			ar.mbidVotes.add(r.ArtistMBID)
+		}
 		ar.tracks++
 		ar.albums[albumID]++
 		if r.IndexedAt > 0 && (ar.addedAt == 0 || r.IndexedAt < ar.addedAt) {
@@ -429,6 +435,66 @@ func (b *Builder) Add(r Row) {
 
 	addAxis(b.genres, genreSegments(r.Genre), albumID)
 	addAxis(b.composers, composerSegments(r.Composer), albumID)
+}
+
+// artistIDOwners returns the keys of the names a row's artist id was
+// looked up for, or none where the row does not say whose it is. The
+// picture and the biography follow the id: given to every name on the
+// row, it put the main artist's on a guest's page and on "Various
+// Artists" (backlog B1800).
+//
+// The enricher looked the artist tag up AS WRITTEN, so r.Artist decides
+// and never res.Artist: dupes.Resolve fills an empty tag from the path.
+//
+//   - The tag names somebody: the first of its "; " segments, and its
+//     lead credit as the lookup narrows it, where the row names that one
+//     too. In practice it is the album artist: "Band feat. Guest" is one
+//     segment, and on an album by Band whose every track has a guest,
+//     nothing else gives Band's own row an id.
+//   - It is a placeholder the lookup never asks for ("CD 01"): the id is
+//     the album artist's, so they take it, being one credit and no
+//     placeholder themselves.
+//   - It is empty, or any other placeholder ("Unknown", "Various
+//     Artists"): nobody. The id may come from a fingerprint, from a real
+//     entry of that name or from the album artist.
+//
+// Accepted: the lookup stops at the first name that matches, and the row
+// does not say which one did. Where MusicBrainz knows an artist by the
+// whole tag, "Band feat. Guest", Band gets a vote for that artist. Before
+// B1800 every name on the row got it. Band shows the id most of its tracks
+// vote for, so other tracks of Band's, where there are any, outvote it.
+func artistIDOwners(r Row, res dupes.Resolved) []string {
+	if r.ArtistMBID == "" || strings.TrimSpace(r.Artist) == "" {
+		return nil
+	}
+	if !enrich.IsPlaceholderArtist(r.Artist) {
+		return []string{dupes.ArtistID(res.Artist), leadCreditKey(r.Artist)}
+	}
+	if !enrich.IsUnsearchableArtist(r.Artist) ||
+		strings.TrimSpace(r.AlbumArtist) == "" || enrich.IsPlaceholderArtist(r.AlbumArtist) {
+		return nil
+	}
+	credits := dupes.SplitArtistDisplayName(res.AlbumArtist)
+	if len(credits) != 1 {
+		return nil
+	}
+	return []string{dupes.Normalize(credits[0])}
+}
+
+// leadCreditKey returns the key of an artist tag's lead credit, or "", which
+// is no artist row's key, where that credit is a placeholder.
+//
+// Narrowed as the tag is written, which is what the lookup does, and cleaned
+// after, as every name here is: "Band* feat. Guest" and "Band [123] feat.
+// Guest" both give "band". Either form can be the one that shows a
+// placeholder: "CD [01]" as written, "Unknown [12]" once cleaned.
+func leadCreditKey(artist string) string {
+	lead := enrich.LeadCredit(artist)
+	name := dupes.CleanArtistName(lead)
+	if enrich.IsPlaceholderArtist(lead) || enrich.IsPlaceholderArtist(name) {
+		return ""
+	}
+	return dupes.Normalize(name)
 }
 
 // artistSegmentsFor returns the deduped credit segments for one row —

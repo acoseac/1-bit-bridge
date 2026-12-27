@@ -250,6 +250,133 @@ func wheelScriptFile(t *testing.T, boost string) string {
 	return path
 }
 
+// TestAFolderShowsEveryRowOfItsLevel (backlog B1840): a level of 647 folders
+// and 1,204 tracks, which the bridge answers 500 of each at a time: the first
+// 500 of each, and under each list Show more with how many of how many it
+// shows; the folders' button asks for folders alone and puts them before the
+// first track, the tracks' for tracks alone; and at the end every row is there
+// once, in order, both buttons gone. Until then the page drew the first 500 of
+// each and said nothing of the rest.
+func TestAFolderShowsEveryRowOfItsLevel(t *testing.T) { listScenario(t, 7) }
+
+// TestAFoldersTwoListsLoadAtOnce (backlog B1840): both lists' buttons pressed,
+// each twice: one request each, neither ending the other, their answers drawn
+// in the order they come, each button disabled until its own.
+func TestAFoldersTwoListsLoadAtOnce(t *testing.T) { listScenario(t, 4) }
+
+// TestAListWithNothingMoreHasNoButton (backlog B1840): exactly 500 folders and
+// 500 tracks, each page full and its cursor given, have no Show more; a level
+// of folders alone draws one list; and one with neither keeps its Nothing here
+// and draws none.
+func TestAListWithNothingMoreHasNoButton(t *testing.T) { listScenario(t, 3) }
+
+// TestAPathGoesOutWholeInEveryRequest (backlog B1840): a folder and rows whose
+// names hold a plus, an ampersand, a percent sign, a blank inside and one at
+// the end, judged on each request's address as the page wrote it, the
+// folder's path and both cursors: the server keeps a plus a plus, so a blank
+// written as one would name another path.
+func TestAPathGoesOutWholeInEveryRequest(t *testing.T) { listScenario(t, 3) }
+
+// TestAPageThatFailsLeavesItsListAndItsButton (backlog B1840): a further page
+// that answers 500 leaves the rows and says so in one line beside the button,
+// which is live again with the focus it had; pressed again it brings that page
+// and the line goes.
+func TestAPageThatFailsLeavesItsListAndItsButton(t *testing.T) {
+	listScenario(t, 3, "", sharedControlsScript(t))
+}
+
+// TestALateAnswerDrawsNothingOnAFoldersOrAKeysPage (backlog B1840): a folder's
+// and a key's page, each with a request whose abort reaches nothing answered
+// late, once the page has been drawn again and once an operator page has
+// replaced it through app.js's own boost router: the first page, a further
+// one, the first of a redraw of a list the reader had opened, which is to ask
+// for the rest, and that rest; or a failure in place of a further page and of
+// the rest. Nothing is drawn, asked for, scrolled, retitled or hooked to a
+// variant job, and the page's next draw is as deep as the reader had it. Until
+// then a folder's page asked nothing before it drew its answer, and a key's
+// only whether its view was still the page's. A first page's failure is
+// TestALateFailurePaintsOnlyThePageThatAsked's.
+func TestALateAnswerDrawsNothingOnAFoldersOrAKeysPage(t *testing.T) {
+	boost := boostScriptFile(t)
+	for _, c := range []struct {
+		name   string
+		checks int
+		args   []string
+	}{
+		{"AFirstPageAfterARedraw", 4, nil},
+		{"AFirstPageAfterAnOperatorPage", 6, []string{boost}},
+		{"AnOpenedListsFirstPageAfterARedraw", 4, nil},
+		{"AnOpenedListsFirstPageAfterAnOperatorPage", 6, []string{boost}},
+		{"AFurtherPageAfterARedraw", 4, nil},
+		{"AFurtherPageAfterAnOperatorPage", 4, []string{boost}},
+		{"AFailedFurtherPageAfterAnOperatorPage", 4, []string{boost}},
+		{"ARememberedRestAfterARedraw", 4, nil},
+		{"ARememberedRestAfterAnOperatorPage", 6, []string{boost}},
+		{"AFailedRememberedRestAfterARedraw", 4, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) { listScenario(t, c.checks, c.args...) })
+	}
+}
+
+// TestTheLastPageHandsOnItsButtonsFocus (backlog B1840): a list's last page
+// takes its Show more away, and the focus the button had, which app.js's own
+// setDisabled is to give back while the rows load, goes to the first new row,
+// a folder's link or a track's row by a tabindex of -1; to the list's last row
+// where the page brought none; and nowhere where the reader has moved it
+// meanwhile or the button never had it. A page with more after it gives it
+// back to the button.
+func TestTheLastPageHandsOnItsButtonsFocus(t *testing.T) {
+	controls := sharedControlsScript(t)
+	for _, name := range []string{
+		"ToTheFirstNewFolder", "ToTheFirstNewTrack", "ToTheListsLastRowWhereNoneCame",
+		"NotWhereTheReaderMovedOn", "NotWhereTheButtonNeverHadIt", "NotBeforeTheLastPage",
+	} {
+		t.Run(name, func(t *testing.T) { listScenario(t, 1, "", controls) })
+	}
+}
+
+// TestAListEndsWhereTheBridgeBringsNothingNew (backlog B1840): names that are
+// no UTF-8 are sent with other bytes in their place, so a cursor made of one
+// can name a place before all of them and bring the same page for ever: an
+// answer whose cursor is the one that was sent ends its list, the rows staying
+// and the button gone, in a redraw too, which asks for the rest once; and so
+// does an answer with no rows, and one with no cursor whose count says there is
+// more, since the server counts the rows apart from the page.
+func TestAListEndsWhereTheBridgeBringsNothingNew(t *testing.T) { listScenario(t, 4) }
+
+// TestEachListKeepsItsDepthAndTheReaderTheirPlace (backlog B1840): a level
+// whose tracks the reader opened to 1,000 and whose folders not, the reader at
+// the 901st track: a variant job's redraw, and Back from another folder, show
+// 500 folders and 1,000 tracks again with that track where it stood, the
+// tracks past the first page asked for in one request; and with the folders
+// opened too, each list comes back at its own depth. Each list's rows lie in a
+// list-body, whose rule WebKit needs for that place and the harness's page
+// does not.
+func TestEachListKeepsItsDepthAndTheReaderTheirPlace(t *testing.T) { listScenario(t, 6) }
+
+// TestAListOpenedPastTheServersBoundComesBackShorter (backlog B1840): the
+// bridge answers 2,000 rows at most, so a list opened to 3,000 comes back
+// from a redraw with 2,500 and its button, which goes on from there.
+func TestAListOpenedPastTheServersBoundComesBackShorter(t *testing.T) { listScenario(t, 4) }
+
+// TestARestThatFailsLeavesTheFirstPageAndItsButton (backlog B1840): both lists
+// opened, and a redraw whose rest of the tracks answers 500: the folders come
+// back as they were and the tracks' first 500 with their button.
+func TestARestThatFailsLeavesTheFirstPageAndItsButton(t *testing.T) { listScenario(t, 3) }
+
+// TestAFolderNamedLikeAKeyHasADepthOfItsOwn (backlog B1840): the folder 8A
+// opened to 1,000 tracks, and the key 8A, which opens at its first 500 and,
+// opened to its end, leaves the folder's depth as it was.
+func TestAFolderNamedLikeAKeyHasADepthOfItsOwn(t *testing.T) { listScenario(t, 3) }
+
+// TestAKeyOfTheWheelShowsEveryTrackOfIt (backlog B1840): a key of 1,204 tracks
+// opened from the dashboard's wheel: its page counts 1,204, not the 500 it
+// shows, Show more names the key in each request and reaches every track, and
+// Back returns to Stats.
+func TestAKeyOfTheWheelShowsEveryTrackOfIt(t *testing.T) {
+	listScenario(t, 4, wheelScriptFile(t, "true"))
+}
+
 // TestTheBarsOpenerOpensNowOnAPlayerPage (CON025): this browser playing, the
 // albums scrolled to row 150, the bar's opener renders Now Playing in the
 // same player view with one entry, asking no page of the server and nothing
@@ -691,3 +818,9 @@ func TestARestoreAllSaysWhichPlaylistWasErased(t *testing.T) { listScenario(t, 4
 // Restore buttons are pressed one after the other, the page drawn after both
 // names each, once.
 func TestTwoRestoresAtOnceBothSayWhy(t *testing.T) { listScenario(t, 2) }
+
+// TestANewCoverHasAnAddressOfItsOwn (backlog B1844): the own cover of a playlist
+// and of a smart mix has its picture's version in the address the tile and the page
+// draw and the queue takes from Play, and another picture uploaded from that page
+// has another address, there and on the tile, so the browser asks for it.
+func TestANewCoverHasAnAddressOfItsOwn(t *testing.T) { listScenario(t, 10) }

@@ -122,11 +122,8 @@ export const api = {
   // The harmonic-key view. Same endpoint as browse, different question:
   // it answers with a flat track list and no folders, because a key is
   // not a place.
-  browseByKey: (camelot) =>
-    getJSON(`/api/library/browse?camelot=${encodeURIComponent(camelot)}`, { key: "browse" }),
-  browse: (path, cursor) =>
-    getJSON(`/api/library/browse?path=${encodeURIComponent(path || "")}` +
-      (cursor ? `&afterFolder=${encodeURIComponent(cursor)}` : ""), { key: "browse" }),
+  browseByKey: (camelot, more) => browsePage("camelot", camelot, more),
+  browse: (path, more) => browsePage("path", path, more),
   // The player's own collection endpoints, not the operator ones:
   // /api/playlists and /api/smart-playlists are summaries-only by
   // design, so they carry no cover refs and nothing playable.
@@ -179,6 +176,28 @@ export const api = {
 };
 
 /**
+ * One answer of the library browser, for a folder's level or for a key: the
+ * first page, or with `more` the rows of one of its lists past a cursor, 500
+ * unless `more.limit` says how many (B1840). `more.after` is the cursor's name
+ * in the query, `more.cursor` the cursor.
+ *
+ * The bridge goes by a cursor's PRESENCE, an empty one's too: it answers the
+ * lists whose cursor is there and leaves the other out. So a request names the
+ * one list it asks for, and none carries an empty cursor.
+ *
+ * encodeURIComponent, NOT qs(), for audioURL's reason: a cursor is a path.
+ *
+ * A folder's two lists can both be loading, and getJSON ends an earlier
+ * request under the same key, so each list's pages have a key of their own.
+ */
+function browsePage(by, value, more) {
+  const url = `/api/library/browse?${by}=${encodeURIComponent(value)}`;
+  if (!more) return getJSON(url, { key: "browse" });
+  const limit = more.limit ? `&limit=${more.limit}` : "";
+  return getJSON(`${url}&${more.after}=${encodeURIComponent(more.cursor)}${limit}`, { key: `browse-${more.after}` });
+}
+
+/**
  * The admin cover endpoint for a scope, which is NOT the read URL —
  * collectionCoverURL below serves the bytes, this mutates them.
  */
@@ -228,9 +247,16 @@ async function deleteJSON(url) {
   return res.status === 204 ? null : res.json();
 }
 
-/** Cover URL for a playlist or smart-mix operator upload. */
-export function collectionCoverURL(scope, key) {
-  return `/api/library/collection-cover/${encodeURIComponent(scope)}/${encodeURIComponent(key)}`;
+/**
+ * Cover URL for a playlist or smart-mix operator upload.
+ *
+ * `version` is the picture's hash, `coverVersion` on the DTO, so another
+ * picture has another address. Without it the browser may show for a day the
+ * picture an upload has replaced.
+ */
+export function collectionCoverURL(scope, key, version) {
+  const v = version ? `?v=${encodeURIComponent(version)}` : "";
+  return `/api/library/collection-cover/${encodeURIComponent(scope)}/${encodeURIComponent(key)}${v}`;
 }
 
 function qs(params = {}) {
