@@ -33,7 +33,7 @@ if ($proc) {
   Write-Host "bridge running:"
   $proc | Format-Table -AutoSize Id, ProcessName, StartTime
 } else {
-  Write-Host "ERROR: bridge did NOT start — check Task Scheduler history"
+  Write-Host "ERROR: bridge did NOT start -- check Task Scheduler history"
   Get-ScheduledTaskInfo -TaskName $taskName |
       Format-List LastRunTime, LastTaskResult, NextRunTime
   exit 1

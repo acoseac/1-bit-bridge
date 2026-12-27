@@ -13,36 +13,63 @@
 # footgun in ops/deployment-runbook.md).
 
 $ErrorActionPreference = 'Stop'
-$exe      = 'C:\1-bit-bridge\bin\bridge.exe'
-$cfg      = 'C:\1-bit-bridge\data\bridge.yaml'
+$root     = if ($env:BRIDGE_ROOT) { $env:BRIDGE_ROOT } else { 'C:\1-bit-bridge' }
+$exe      = Join-Path $root 'bin\bridge.exe'
+$cfg      = Join-Path $root 'data\bridge.yaml'
 $taskName = '1-bit-bridge (home-pc)'
 
-Write-Host "--- 1. Stop the bridge (scheduled task + any orphan) ---"
-try { Stop-ScheduledTask -TaskName $taskName } catch { Write-Host "  (task was not running)" }
-$orphans = Get-Process -Name bridge -ErrorAction SilentlyContinue
-if ($orphans) {
-  Write-Host "  killing $($orphans.Count) orphan bridge process(es)"
-  $orphans | Stop-Process -Force
-}
-Start-Sleep -Seconds 1
-
-Write-Host "`n--- 2. Rotate cert (picks up current customEndpoints in the SANs) ---"
-& $exe cert rotate --config $cfg --yes
-
-Write-Host "`n--- 3. Cert info ---"
-& $exe cert info --config $cfg
-
-Write-Host "`n--- 4. Restart via scheduled task (SSH-safe, detached at the OS level) ---"
-Start-ScheduledTask -TaskName $taskName
-Start-Sleep -Seconds 3
-
-$proc = Get-Process -Name bridge -ErrorAction SilentlyContinue
-if ($proc) {
-  Write-Host "bridge running:"
-  $proc | Format-Table -AutoSize Id, ProcessName, StartTime
-  Write-Host "`nNOTE: cert fingerprint changed — re-pair every iOS device."
-} else {
-  Write-Host "ERROR: bridge did NOT start — check Task Scheduler history"
-  Get-ScheduledTaskInfo -TaskName $taskName | Format-List LastRunTime, LastTaskResult
+# Ends the script here: read through a pipe, PowerShell goes on after an error.
+function Fail([string]$message) {
+  [Console]::Error.WriteLine("ERROR: $message")
   exit 1
 }
+
+function Invoke-Rotation {
+  trap { Fail "$_" }
+  $failed = @()   # the task is started again, whatever fails
+
+  Write-Host "--- 1. Stop the bridge (scheduled task + any orphan) ---"
+  try { Stop-ScheduledTask -TaskName $taskName } catch { Write-Host "  (task was not running)" }
+  try {
+    $orphans = Get-Process -Name bridge -ErrorAction SilentlyContinue
+    if ($orphans) {
+      Write-Host "  killing $($orphans.Count) orphan bridge process(es)"
+      $orphans | Stop-Process -Force
+    }
+    Start-Sleep -Seconds 1
+
+    # $ErrorActionPreference does not look at a program's exit code.
+    Write-Host "`n--- 2. Rotate cert (picks up current customEndpoints in the SANs) ---"
+    & $exe cert rotate --config $cfg --yes
+    if ($LASTEXITCODE -eq 0) {
+      Write-Host "`nNOTE: cert fingerprint changed -- re-pair every iOS device."
+    } else {
+      $failed += "cert rotate failed (exit code $LASTEXITCODE): compare the cert's fingerprint with your devices' before pairing anything again"
+    }
+
+    Write-Host "`n--- 3. Cert info ---"
+    & $exe cert info --config $cfg
+    if ($LASTEXITCODE -ne 0) { $failed += "cert info failed (exit code $LASTEXITCODE)" }
+  } catch { $failed += "$_" }
+
+  Write-Host "`n--- 4. Restart via scheduled task (SSH-safe, detached at the OS level) ---"
+  try { Start-ScheduledTask -TaskName $taskName -ErrorAction Stop } catch {
+    $failed += "the scheduled task could not be started ($_)"
+  }
+  Start-Sleep -Seconds 3
+
+  $proc = Get-Process -Name bridge -ErrorAction SilentlyContinue
+  if ($proc) {
+    Write-Host "bridge running:"
+    $proc | Format-Table -AutoSize Id, ProcessName, StartTime
+  } else {
+    $failed += 'no bridge is running -- check Task Scheduler history'
+    Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction SilentlyContinue | Format-List LastRunTime, LastTaskResult
+  }
+  if ($failed) { Fail ($failed -join '; ') }
+}
+
+Invoke-Rotation
+
+# The call stands last, so a script cut off on its way through a pipe runs
+# nothing. Keep the empty line above: PowerShell can wait for it there.
