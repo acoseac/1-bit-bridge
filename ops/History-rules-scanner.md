@@ -3265,10 +3265,10 @@
   events) before the loop is through, and what the kernel then drops waits for
   the next full scan. **What is promised is a rename, or a move between
   folders that are already watched.** A folder moved into one made a moment
-  before, whose own Create still waits, stays as it was: that Create is handled
-  first, its walk is answered with the old watches, and no Create of the moved
-  folder ever comes, so once the Rename has been handled nothing watches it
-  again. Until a restart, a change in it waits for the next full scan. A
+  before, or into one renamed a moment before, whose own Create still waits,
+  stays as it was: that Create is handled first, its walk is answered with the
+  old watches, and no Create of the moved folder ever comes, so once the Rename
+  has been handled nothing watches it again. Until a restart, a change in it waits for the next full scan. A
   configured root nested in the renamed folder loses its watch with the rest;
   the next check of the roots' own watches (`checkRootWatches`, every 30 s)
   looks at that root again and holds it. macOS's account releases what a

@@ -59,7 +59,7 @@ What was dropped waits for the next full scan. A library with fewer folders has 
 
 ### Left as it was
 
-- **A folder moved into one made a moment before**, whose own Create still waits. That Create is handled first, and the
+- **A folder moved into one made or renamed a moment before**, whose own Create still waits. That Create is handled first, and the
   walk it starts is answered with the old watches. No Create of the moved folder ever comes, so once the Rename has been
   handled nothing watches it again. Until a restart, a change in it waits for the next full scan, as before.
 - **A library folder nested in the renamed one.** Its watch goes with the rest, and the next check of the roots' own
