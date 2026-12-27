@@ -29,8 +29,13 @@
 // (Media), navigator.mediaSession, the bridge player's GET now (no player
 // offered, unless a case holds it or offers one, bridgeNow, with its queue),
 // and the detail pages' answers: an album's (its rows where a case sets them,
-// else none), an artist's, a playlist's, a smart mix's, a key's tracks (its
-// rows where a case sets them, else none) and a search's albums. A case can
+// else none), an artist's, a playlist's, a smart mix's and a search's albums.
+// A folder's level and a key's tracks, where a case sets their rows, are
+// answered in pages as the server answers them, by a cursor's presence
+// (browse), each request's address kept as the page wrote it (its `url` on the
+// log), since a decoded query hides a blank written as a plus; and a case can
+// stand a folder's two lists one under the other, each with its foot
+// (layout's `stacked`). A case can
 // load an operator page in place of a player page (rig's `operator`), which
 // holds the dashboard's Camelot wheel where the case gives its counts
 // (wheelCounts). A full page load the page asks for, through location.assign
@@ -315,8 +320,12 @@ function mk(tag, attrs = {}, ...children) {
 }
 
 // ---- Layout: the list's rows in a grid of `cols`, `rowH` tall, from `listTop` ----
+//
+// A page of several lists lays each from listTop, as if it were alone, unless a
+// case stacks them (`stacked`), where the place of a row in the second follows
+// the first's height: a folder's folders, their foot, then its tracks.
 
-const layout = { cols: 5, rowH: 200, listTop: 400, tail: 300, pageH: 1600, pinned: 65, innerHeight: 800, barH: 112, nowBarH: 667 };
+const layout = { cols: 5, rowH: 200, listTop: 400, tail: 300, pageH: 1600, pinned: 65, innerHeight: 800, barH: 112, nowBarH: 667, stacked: false, footH: 60 };
 // What player.css hides that no script here computes and a case reads: on Now
 // Playing, the shell's sections, its search field and its toolbar, and the
 // bar's More and its opener (its rule `:is(.player-nav, .player-search,
@@ -330,8 +339,21 @@ const codeScrolls = [];
 const isList = (n) => n.isConnected && (n.classList.contains("grid") || n.classList.contains("rows")) && !!n.closest("#player-view");
 const listEl = () => doc?.getElementById("player-view")?.querySelectorAll(".grid, .rows").find(isList) || null;
 const listHeight = (c) => Math.max(Math.min(Math.ceil(c.children.length / layout.cols) * layout.rowH, parseFloat(c.style.maxHeight) || Infinity), parseFloat(c.style.minHeight) || 0);
-const top = (c) => layout.listTop;
-const docHeight = () => { const c = listEl(); return c ? layout.listTop + listHeight(c) + layout.tail : layout.pageH; };
+// stackedAt is where n begins in a stack of the view's lists, or, with none,
+// where the stack ends: each list its height, each button under one its foot's
+// (footH). What stands over the first list is listTop's.
+function stackedAt(n = null) {
+  let y = layout.listTop;
+  let listed = false;
+  for (const x of doc.getElementById("player-view").querySelectorAll(".grid, .rows, button")) {
+    if (x === n) return y;
+    if (isList(x)) { listed = true; y += listHeight(x); }
+    else if (listed) y += layout.footH;
+  }
+  return y;
+}
+const top = (c) => (layout.stacked ? stackedAt(c) : layout.listTop);
+const docHeight = () => { const c = listEl(); return !c ? layout.pageH : (layout.stacked ? stackedAt() : layout.listTop + listHeight(c)) + layout.tail; };
 const maxScroll = () => Math.max(0, docHeight() - layout.innerHeight);
 function scrollTo(y) {
   const v = Math.max(0, Math.min(Math.round(y), maxScroll()));
@@ -342,10 +364,10 @@ function rectOf(n) {
   if (n.box) return n.box();
   const c = n.parentNode && isList(n.parentNode) ? n.parentNode : null;
   if (c) {
-    const t = layout.listTop + Math.floor(c.children.indexOf(n) / layout.cols) * layout.rowH - win.scrollY;
+    const t = top(c) + Math.floor(c.children.indexOf(n) / layout.cols) * layout.rowH - win.scrollY;
     return { ...zero, top: t, bottom: t + layout.rowH, y: t, height: layout.rowH, width: 100, right: 100 };
   }
-  if (isList(n)) { const t = layout.listTop - win.scrollY; return { ...zero, top: t, y: t, bottom: t + listHeight(n), height: listHeight(n) }; }
+  if (isList(n)) { const t = top(n) - win.scrollY; return { ...zero, top: t, y: t, bottom: t + listHeight(n), height: listHeight(n) }; }
   if (n.classList.contains("sentinel") && n.isConnected) {
     const c2 = listEl();
     const t = layout.listTop + (c2 ? listHeight(c2) : 0) - win.scrollY;
@@ -527,9 +549,10 @@ const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const hex = (n) => n.toString(16).padStart(16, "0");
 const fold = (s) => s.replace(/^the /i, "").normalize("NFD").replace(/\p{M}/gu, "").toUpperCase().replace(/[^\p{L}\p{N}]/gu, "");
 const SNAP = "2026-11-26T08:00:00Z";
-// tracks are an album's rows by its id, which its detail answers, and keys the
-// tracks of a key by its wheel code (each none unless a case sets them).
-const lib = { albums: [], artists: [], genres: [], composers: [], playlists: [], mixes: [], tracks: new Map(), keys: new Map() };
+// tracks are an album's rows by its id, which its detail answers, keys the
+// tracks of a key by its wheel code, and levels a folder's own folders and
+// tracks by its path (each none unless a case sets them).
+const lib = { albums: [], artists: [], genres: [], composers: [], playlists: [], mixes: [], tracks: new Map(), keys: new Map(), levels: new Map() };
 function library(o = {}) {
   const n = { albums: 1400, artists: 400, genres: 80, composers: 80, playlists: 6, mixes: 12, ...o };
   lib.tracks = new Map();
@@ -570,6 +593,34 @@ const named = (rows, q, ...fields) => {
   const f = fold(q.get("q") || "");
   return f ? rows.filter((r) => fields.some((x) => fold(r[x]).includes(f))) : rows;
 };
+// browse answers GET /api/library/browse for a level or a key a case has set,
+// a page at a time, as the server does (handlers_library_browse.go): a
+// cursor's presence, an empty one's too, turns its list on and leaves the
+// other off, and a request with neither takes the first page of both; a page
+// is 500 rows, or the request's limit, 2,000 at most; both totals are on every
+// page and the subtree's on a first page alone; and a list's cursor, its last
+// row's path, is there only where its page is full. The rows go by path, which
+// for a name that is no UTF-8 the server orders by its bytes (`bytes`) and
+// sends mangled. A total counts a level's `unlisted` tracks too, which no page
+// holds.
+function browse(q) {
+  const code = q.get("camelot");
+  const level = code ? { folders: [], tracks: lib.keys.get(code) || [] } : lib.levels.get(q.get("path") || "");
+  if (!level) return { status: 404, body: { error: "not_found" } };
+  // A key has no folders, and the server reads no folders' cursor for one.
+  const first = !q.has("afterTrack") && (!!code || !q.has("afterFolder"));
+  const limit = Number(q.get("limit")) > 0 ? Math.min(Number(q.get("limit")), 2000) : 500;
+  const page = (rows, after) => (first || q.has(after) ? rows.filter((r) => (r.bytes || r.path) > (q.get(after) || "")).slice(0, limit) : []);
+  const folders = page(level.folders, "afterFolder");
+  const tracks = page(level.tracks, "afterTrack");
+  return { body: {
+    path: q.get("path") || "", folders, tracks, totalFolders: level.folders.length, totalTracks: level.tracks.length + (level.unlisted || 0), limit,
+    ...(folders.length === limit ? { nextFolderCursor: folders[limit - 1].path } : {}),
+    ...(tracks.length === limit ? { nextTrackCursor: tracks[limit - 1].path } : {}),
+    ...(first ? { subtreeTracks: level.tracks.length + 2 * level.folders.length } : {}),
+    ...(code ? { keyFilter: code, keyName: "A minor" } : {}),
+  } };
+}
 function answer(e) {
   const q = e.query;
   const p = e.path;
@@ -608,7 +659,7 @@ function answer(e) {
     const c = lib[m[1]].find((x) => x.id === m[2]);
     return c ? { body: { collection: c, tracks: [] } } : { status: 404, body: { error: "not_found" } };
   }
-  if (p === "/api/library/browse" && q.get("camelot")) return { body: { keyName: "A minor", keyFilter: q.get("camelot"), tracks: lib.keys.get(q.get("camelot")) || [] } };
+  if (p === "/api/library/browse") return browse(q);
   if (p === "/api/player/search") {
     const f = fold(q.get("q") || "");
     return { body: { albums: lib.albums.filter((a) => fold(a.title).includes(f)).slice(0, 12).map((a) => ({ id: a.id, name: a.title, detail: a.albumArtist })), artists: [], tracks: [] } };
@@ -640,26 +691,32 @@ let manyAlbums = 0;
 const holds = new Map();
 // hold makes the next request for path (whose query meets when, if given)
 // wait until the case lets it go; a deaf hold's request answers then whatever
-// its signal says, as a failure that is no abort would reach its render.
-function hold(path, when = null, deaf = false) {
+// its signal says, as a failure that is no abort would reach its render. A
+// path has one hold at a time, and one more for each name a case gives them
+// (two requests to one endpoint, both under way).
+function hold(path, when = null, deaf = false, name = path) {
   let open;
   const p = new Promise((r) => { open = r; });
-  holds.set(path, { p, when, deaf });
+  holds.set(name, { path, p, when, deaf });
   return () => open();
 }
-const fails = new Set();
-// fail makes the next request for path answer 500.
-function fail(path) { fails.add(path); }
+const fails = new Map();
+// fail makes the next request for path (whose query meets when, if given)
+// answer 500.
+function fail(path, when = null) { fails.set(path, when); }
 globalThis.fetch = async (url, init = {}) => {
   const u = new URL(String(url), "http://x/");
+  // The library browser's handlers read a query through safeQuery (query.go),
+  // which keeps a plus a plus, where URLSearchParams reads it as a blank.
+  const query = u.pathname === "/api/library/browse" ? new URLSearchParams(u.search.replaceAll("+", "%2B")) : u.searchParams;
   let sent = null;
   try { sent = typeof init.body === "string" ? JSON.parse(init.body) : null; } catch { /* not JSON: no body read */ }
-  const e = { path: u.pathname, query: u.searchParams, partial: !!init.headers?.["X-Bridge-Partial"], method: init.method || "GET", body: sent };
+  const e = { url: String(url), path: u.pathname, query, partial: !!init.headers?.["X-Bridge-Partial"], method: init.method || "GET", body: sent };
   log.push(e);
-  const gate = holds.get(e.path);
-  const deaf = !!gate?.deaf && (!gate.when || gate.when(e.query));
-  if (gate && (!gate.when || gate.when(e.query))) {
-    holds.delete(e.path);
+  const [name, gate] = [...holds].find(([, g]) => g.path === e.path && (!g.when || g.when(e.query))) || [];
+  const deaf = !!gate?.deaf;
+  if (gate) {
+    holds.delete(name);
     await new Promise((resolve, reject) => {
       gate.p.then(resolve);
       if (!deaf) init.signal?.addEventListener?.("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
@@ -669,7 +726,7 @@ globalThis.fetch = async (url, init = {}) => {
   await turn();
   inflight -= 1;
   if (init.signal?.aborted && !deaf) throw Object.assign(new Error("aborted"), { name: "AbortError" });
-  const failed = fails.delete(e.path);
+  const failed = fails.has(e.path) && (!fails.get(e.path) || fails.get(e.path)(e.query)) && fails.delete(e.path);
   const { status = 200, body = null, headers = {} } = failed ? { status: 500, body: { error: "internal", message: "The list could not be read." } } : answer(e);
   const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
   return {
@@ -2629,6 +2686,410 @@ S["TestAKeyOfTheCamelotWheelLeavesTheMusicPlaying/TheBoostRouterOff"] = async ()
   check("a click is one ordinary load of the key's page", same(loads, [`/tracks?camelot=${KEY}`]), loads);
   check("no page is asked for to swap in, and nothing is pushed", !log.slice(asked).some((e) => e.partial) && H.pushes === pushes && location.pathname === "/stats" && !!wheelKey(),
     [log.slice(asked).filter((e) => e.partial).map((e) => e.path), H.pushes - pushes, location.pathname]);
+};
+
+// ---- A folder's and a key's lists past their first page (backlog B1840) ----
+//
+// The bridge answers a level of the library, and a harmonic key, 500 rows of
+// each list at a time (browse, above). The page draws a folder's folders and
+// then its tracks, or a key's tracks, and while the bridge has more of a list a
+// foot stands under it: Show more, and how many of how many are shown.
+
+const BROWSE = "/api/library/browse";
+const four = (i) => String(i).padStart(4, "0");
+const inDir = (dir, name) => (dir ? `${dir}/${name}` : name);
+const folderRows = (dir, n, name = (i) => `Artist ${four(i)}`) => Array.from({ length: n }, (_, i) =>
+  ({ name: name(i), path: inDir(dir, name(i)), trackCount: 2, totalSizeBytes: 2097152 }));
+const trackRows = (dir, n, name = (i) => `Track ${four(i)}.flac`) => Array.from({ length: n }, (_, i) =>
+  ({ name: name(i), path: inDir(dir, name(i)), sizeBytes: 1048576, codec: "FLAC", isUpscaled: false, isOptimized: false }));
+// setLevel gives the folder at path its own folders and tracks.
+function setLevel(path, folders, tracks) {
+  lib.levels.set(path, { folders, tracks });
+  return lib.levels.get(path);
+}
+
+const playerView = () => doc.getElementById("player-view");
+const pageRows = () => playerView()?.querySelectorAll(".row") || [];
+// showing is whether the page's rows are the level's first folders and then
+// its first tracks, as many as said, each once, in the server's order.
+const showing = (level, folders, tracks) => same(pageRows().map(titleOf),
+  [...level.folders.slice(0, folders).map((f) => `📁 ${f.name}`), ...level.tracks.slice(0, tracks).map((t) => t.name)]);
+// What the page shows, in short, for a check that fails: its rows counted run
+// by run, folders and tracks, and what each foot says.
+function whatShows() {
+  const runs = [];
+  for (const t of pageRows().map(titleOf)) {
+    const kind = t.startsWith("📁") ? "folders" : "tracks";
+    if (runs.at(-1)?.[1] !== kind) runs.push([0, kind, t]);
+    runs.at(-1)[0] += 1;
+  }
+  return [...runs.map(([n, kind, t]) => `${n} ${kind} from ${t}`), ...feet().map((n) => n.textContent)];
+}
+// The feet on the page, and the one whose words hold what is said ("tracks",
+// "500 of 647 folders"), with its Show more.
+const feet = () => (playerView()?.querySelectorAll("button") || []).filter((b) => b.textContent === "Show more").map((b) => b.parentNode);
+const footOf = (words) => feet().find((n) => n.textContent.includes(words)) || null;
+const showMore = (noun) => footOf(noun)?.querySelector("button") || null;
+// What describes a list's Show more, whose own words are the same under both.
+const describes = (noun) => doc.getElementById(showMore(noun)?.attrs["aria-describedby"] || "none")?.textContent;
+async function pressMore(noun) { showMore(noun)?.click(); await settle(); }
+// The query of each request made of the endpoint since the log held from
+// entries, as the page wrote it.
+const browseAsks = (from = 0) => log.slice(from).filter((e) => e.path === BROWSE).map((e) => e.url.slice(BROWSE.length + 1));
+
+async function goTo(url) {
+  history.pushState({ scrollY: 0 }, "", url);
+  win.dispatchEvent({ type: "popstate" });
+  await settle();
+}
+async function drawAgain() { win.dispatchEvent({ type: "player:rerender" }); await settle(); }
+// A variant job lands with its queue empty, which a folder's page draws again on.
+async function jobLands() { win.dispatchEvent({ type: "bridge:upscale", detail: { settled: true } }); await settle(); }
+
+S.TestAFolderShowsEveryRowOfItsLevel = async () => {
+  const L = setLevel("", folderRows("", 647), trackRows("", 1204));
+  await rig("/folders", { layout: { cols: 1 } });
+  check("one request, and the level's first 500 folders, then its first 500 tracks", same(browseAsks(), ["path="]) && showing(L, 500, 500), [browseAsks(), whatShows()]);
+  check("under each list, how many of how many it shows, which its button is described by", describes("folders") === "500 of 647 folders" && describes("tracks") === "500 of 1,204 tracks",
+    [describes("folders"), describes("tracks"), whatShows()]);
+  let from = log.length;
+  await pressMore("folders");
+  check("Show more under the folders asks for folders alone, after the last one shown", same(browseAsks(from), ["path=&afterFolder=Artist%200499"]), browseAsks(from));
+  check("they go in before the first track, and their Show more goes, the tracks' as it was", showing(L, 647, 500) && !footOf("folders") && !!footOf("500 of 1,204 tracks"), whatShows());
+  from = log.length;
+  await pressMore("tracks");
+  check("Show more under the tracks asks for tracks alone, after the last one shown", same(browseAsks(from), ["path=&afterTrack=Track%200499.flac"]), browseAsks(from));
+  check("and stays while the bridge has more", showing(L, 647, 1000) && !!footOf("1,000 of 1,204 tracks"), whatShows());
+  await pressMore("tracks");
+  check("every folder and every track of the level is there once, in order, and no Show more is left", showing(L, 647, 1204) && feet().length === 0, whatShows());
+};
+
+S.TestAFoldersTwoListsLoadAtOnce = async () => {
+  const L = setLevel("Lib", folderRows("Lib", 647), trackRows("Lib", 1204));
+  await rig("/folders?path=Lib", { layout: { cols: 1 } });
+  const folders = hold(BROWSE, (q) => q.has("afterFolder"), false, "folders");
+  const tracks = hold(BROWSE, (q) => q.has("afterTrack"), false, "tracks");
+  const from = log.length;
+  const buttons = [showMore("folders"), showMore("tracks")];
+  for (const b of buttons) { b?.click(); b?.click(); }
+  await settle();
+  check("each list's button, pressed twice at once, asks once", holds.size === 0 && same(browseAsks(from), ["path=Lib&afterFolder=Lib%2FArtist%200499", "path=Lib&afterTrack=Lib%2FTrack%200499.flac"]),
+    [holds.size, browseAsks(from)]);
+  for (const b of buttons) b?.click();
+  await settle();
+  check("and is disabled while its rows load, and pressed then asks for nothing", browseAsks(from).length === 2 && buttons.every((b) => b?.disabled === true),
+    [browseAsks(from), buttons.map((b) => b?.disabled)]);
+  tracks();
+  await settle();
+  check("the tracks' answer is drawn while the folders' is still to come", showing(L, 500, 1000), whatShows());
+  folders();
+  await settle();
+  check("and then the folders': neither request ended the other", showing(L, 647, 1000) && showMore("tracks")?.disabled === false, whatShows());
+};
+
+S.TestAListWithNothingMoreHasNoButton = async () => {
+  const even = setLevel("Even", folderRows("Even", 500), trackRows("Even", 500));
+  const few = setLevel("Few", folderRows("Few", 3), []);
+  setLevel("None", [], []);
+  await rig("/folders?path=Even", { layout: { cols: 1 } });
+  check("exactly 500 folders and 500 tracks, each page full and its cursor given: no Show more", showing(even, 500, 500) && feet().length === 0, whatShows());
+  await goTo("/folders?path=Few");
+  check("folders alone are one list, with no empty one under it", showing(few, 3, 0) && playerView().querySelectorAll(".rows").length === 1,
+    [whatShows(), playerView().querySelectorAll(".rows").length]);
+  await goTo("/folders?path=None");
+  check("a level with neither says that nothing is here, and draws no list", viewText() === "Nothing here" && playerView().querySelectorAll(".rows").length === 0, viewText());
+};
+
+S.TestAPathGoesOutWholeInEveryRequest = async () => {
+  const dir = "Lib/R&B + 50% off ";
+  const L = setLevel(dir, folderRows(dir, 620, (i) => `A+B & 50% ${four(i)} `), trackRows(dir, 620, (i) => `C+D & 50% ${four(i)} `));
+  const path = "path=Lib%2FR%26B%20%2B%2050%25%20off%20";
+  const afterFolder = "afterFolder=Lib%2FR%26B%20%2B%2050%25%20off%20%2FA%2BB%20%26%2050%25%200499%20";
+  const afterTrack = "afterTrack=Lib%2FR%26B%20%2B%2050%25%20off%20%2FC%2BD%20%26%2050%25%200499%20";
+  await rig(`/folders?${path}`, { layout: { cols: 1 } });
+  await pressMore("folders");
+  await pressMore("tracks");
+  check("a plus, an ampersand, a percent sign and a blank, inside and at the end, go out escaped in the folder's path and in each cursor",
+    same(browseAsks(), [path, `${path}&${afterFolder}`, `${path}&${afterTrack}`]), browseAsks());
+  check("so the rows after each cursor come, each once, in order", showing(L, 620, 620), whatShows());
+  const from = log.length;
+  await drawAgain();
+  check("and so they do in what a redraw asks for", same([...browseAsks(from)].sort(), [path, `${path}&${afterFolder}&limit=120`, `${path}&${afterTrack}&limit=120`]) && showing(L, 620, 620),
+    [browseAsks(from), whatShows()]);
+};
+
+S.TestAPageThatFailsLeavesItsListAndItsButton = async () => {
+  const L = setLevel("Lib", [], trackRows("Lib", 1204));
+  await rig("/folders?path=Lib", { layout: { cols: 1 } });
+  const b = showMore("tracks");
+  const words = footOf("tracks")?.textContent;
+  b?.focus();
+  fail(BROWSE);
+  await pressMore("tracks");
+  const why = "Could not load more: The list could not be read.";
+  check("the rows stay, and one line beside the button, a status, says that no more came and why",
+    showing(L, 0, 500) && footOf("500 of 1,204 tracks")?.textContent === words + why && footOf("tracks").querySelector('[role="status"]')?.textContent === why, whatShows());
+  check("the button is live again, with the focus it had", !!b && b.isConnected && !b.disabled && doc.activeElement === b, [b?.disabled, focusOf()]);
+  const from = log.length;
+  await pressMore("tracks");
+  check("pressed again, it brings the same page, and the line goes", same(browseAsks(from), ["path=Lib&afterTrack=Lib%2FTrack%200499.flac"]) && showing(L, 0, 1000) &&
+    !viewText().includes("Could not load more"), [browseAsks(from), whatShows()]);
+};
+
+// lateAnswers opens a folder and a key of 1,204 tracks each. On each, begin
+// makes the request under test, held where its abort reaches nothing; then the
+// page is drawn again or, with boosted, replaced by an operator page through
+// app.js's boost router, and the answer is let go: out of 1,300 tracks by then,
+// so that whatever is drawn or kept of it shows, or, with broken, a failure.
+// The page it was asked for must stay as it is, drawn again or left behind, and
+// nothing be asked for, scrolled, retitled or, where the page had drawn nothing
+// yet, hooked to a variant job; and the page's next draw shows deep tracks, as
+// before.
+async function lateAnswers(begin, { boosted = false, broken = false, deep = 500 } = {}) {
+  if (boosted && !boostScript) return check("app.js's boost router is given", false, "no boost script");
+  const fill = (n) => {
+    lib.keys.set(KEY, trackRows("Keys", n));
+    return setLevel("Lib", [], trackRows("Lib", n));
+  };
+  fill(1204);
+  await rig("/albums", { layout: { cols: 1 } });
+  let redraws = 0;
+  win.addEventListener("player:rerender", () => { redraws += 1; });
+  for (const [what, url] of [["a folder", "/folders?path=Lib"], ["a key", `/tracks?camelot=${KEY}`]]) {
+    const L = fill(1204);
+    const late = await begin(url);
+    const waiting = holds.size === 0;
+    const view = playerView();
+    const bare = pageRows().length === 0;
+    if (boosted) await navigate(doc.getElementById("primary-nav").querySelector('a[href="/stats"]'));
+    else await drawAgain();
+    const went = boosted ? location.pathname === "/stats" && !view.isConnected : view.isConnected && showing(L, 0, deep);
+    const seen = () => [view.children.length, view.querySelectorAll(".row").length, view.textContent, log.length, codeScrolls.length, doc.title];
+    const nodes = [...view.children];
+    const before = seen();
+    fill(1300);
+    if (broken) fail(BROWSE);
+    late();
+    await settle();
+    check(`${what}: the answer, come late, draws nothing, asks for nothing and scrolls nothing`,
+      waiting && went && fails.size === 0 && same(seen(), before) && nodes.every((n, i) => view.children[i] === n),
+      [waiting, went, fails.size, view.querySelectorAll(".row").length, log.length - before[3], doc.title]);
+    if (boosted && bare) {
+      redraws = 0;
+      await jobLands();
+      check(`${what}: and hooks nothing to a variant job`, waiting && redraws === 0, [waiting, redraws]);
+    }
+    fill(1204);
+    await (boosted ? back() : drawAgain());
+    check(`${what}: and no depth is kept of it`, waiting && showing(L, 0, deep), [waiting, whatShows()]);
+  }
+}
+const heldFirstPage = async (url) => {
+  const late = hold(BROWSE, null, true);
+  await goTo(url);
+  return late;
+};
+const heldFurtherPage = async (url) => {
+  await goTo(url);
+  const late = hold(BROWSE, (q) => q.has("afterTrack"), true);
+  await pressMore("tracks");
+  return late;
+};
+// The rest a redraw asks for, of a list the reader had opened to 1,000.
+const heldRest = async (url) => {
+  await goTo(url);
+  await pressMore("tracks");
+  const late = hold(BROWSE, (q) => q.has("afterTrack"), true);
+  await drawAgain();
+  return late;
+};
+for (const [name, begin, o] of [
+  ["AFirstPageAfterARedraw", heldFirstPage, {}],
+  ["AFirstPageAfterAnOperatorPage", heldFirstPage, { boosted: true }],
+  ["AFurtherPageAfterARedraw", heldFurtherPage, {}],
+  ["AFurtherPageAfterAnOperatorPage", heldFurtherPage, { boosted: true }],
+  ["AFailedFurtherPageAfterAnOperatorPage", heldFurtherPage, { boosted: true, broken: true }],
+  ["ARememberedRestAfterARedraw", heldRest, { deep: 1000 }],
+  ["ARememberedRestAfterAnOperatorPage", heldRest, { boosted: true, deep: 1000 }],
+  ["AFailedRememberedRestAfterARedraw", heldRest, { broken: true, deep: 1000 }],
+]) S[`TestALateAnswerDrawsNothingOnAFoldersOrAKeysPage/${name}`] = () => lateAnswers(begin, o);
+
+// lastPage opens a folder, focuses the Show more of its one list, presses it
+// with the answer held, does what meanwhile does, and lets the answer go.
+async function lastPage(level, noun, { focused = true, meanwhile = null } = {}) {
+  lib.levels.set("Lib", level);
+  await rig("/folders?path=Lib", { layout: { cols: 1 } });
+  const b = showMore(noun);
+  if (focused) b?.focus();
+  const release = hold(BROWSE);
+  await pressMore(noun);
+  const waiting = holds.size === 0 && !!b?.disabled;
+  meanwhile?.();
+  release();
+  await settle();
+  return { b, waiting };
+}
+S["TestTheLastPageHandsOnItsButtonsFocus/ToTheFirstNewFolder"] = async () => {
+  const L = { folders: folderRows("Lib", 647), tracks: [] };
+  const { b, waiting } = await lastPage(L, "folders");
+  check("the last page takes the button away, and the first new folder's link has the focus",
+    waiting && !b.isConnected && showing(L, 647, 0) && doc.activeElement === pageRows()[500] && pageRows()[500].tagName === "A", [waiting, whatShows(), focusOf()]);
+};
+S["TestTheLastPageHandsOnItsButtonsFocus/ToTheFirstNewTrack"] = async () => {
+  const L = { folders: [], tracks: trackRows("Lib", 620) };
+  const { b, waiting } = await lastPage(L, "tracks");
+  check("the first new track, which is no control, takes it by its tabindex of -1",
+    waiting && !b.isConnected && showing(L, 0, 620) && doc.activeElement === pageRows()[500] && pageRows()[500].attrs.tabindex === "-1", [waiting, whatShows(), focusOf()]);
+};
+S["TestTheLastPageHandsOnItsButtonsFocus/ToTheListsLastRowWhereNoneCame"] = async () => {
+  const L = { folders: [], tracks: trackRows("Lib", 620) };
+  // The rows past the first page are removed from the library meanwhile.
+  const { b, waiting } = await lastPage(L, "tracks", { meanwhile: () => { L.tracks = L.tracks.slice(0, 500); } });
+  check("the page brings no row: the button goes, and the list's last row has the focus",
+    waiting && !b.isConnected && showing(L, 0, 500) && doc.activeElement === pageRows()[499] && pageRows()[499].attrs.tabindex === "-1", [waiting, whatShows(), focusOf()]);
+};
+S["TestTheLastPageHandsOnItsButtonsFocus/NotWhereTheReaderMovedOn"] = async () => {
+  const L = { folders: folderRows("Lib", 647), tracks: [] };
+  const { b, waiting } = await lastPage(L, "folders", { meanwhile: () => crumbLink()?.focus() });
+  check("the reader moved to the crumb while it loaded: the focus stays there", waiting && !b.isConnected && showing(L, 647, 0) && !!crumbLink() && doc.activeElement === crumbLink(),
+    [waiting, whatShows(), focusOf()]);
+};
+S["TestTheLastPageHandsOnItsButtonsFocus/NotWhereTheButtonNeverHadIt"] = async () => {
+  const L = { folders: folderRows("Lib", 647), tracks: [] };
+  const { b, waiting } = await lastPage(L, "folders", { focused: false });
+  check("pressed without the focus, the button hands none on: it stays on the heading", waiting && !b.isConnected && showing(L, 647, 0) && headingFocused(), [waiting, whatShows(), focusOf()]);
+};
+S["TestTheLastPageHandsOnItsButtonsFocus/NotBeforeTheLastPage"] = async () => {
+  const L = { folders: [], tracks: trackRows("Lib", 1204) };
+  const { b, waiting } = await lastPage(L, "tracks");
+  check("a page with more after it gives the focus back to the button", waiting && b.isConnected && !b.disabled && showing(L, 0, 1000) && doc.activeElement === b,
+    [waiting, whatShows(), focusOf()]);
+};
+
+S.TestAListEndsWhereTheBridgeBringsNothingNew = async () => {
+  // A name that is no UTF-8 is sent with a mark in its place, here "?", which
+  // the server orders before the bytes it stands for: the cursor made of it is
+  // a place before every one of these names, and each page is the first again.
+  const L = setLevel("Lib", [], trackRows("Lib", 1300, (i) => `T?r ${four(i)}.flac`));
+  L.tracks.forEach((t, i) => { t.bytes = `Lib/T~r ${four(i)}.flac`; });
+  const M = setLevel("Gone", folderRows("Gone", 620), []);
+  await rig("/folders?path=Lib", { layout: { cols: 1 } });
+  let from = log.length;
+  await pressMore("tracks");
+  await pressMore("tracks");
+  check("a page whose cursor is the one that was sent ends its list: one request, the rows stay, no button", browseAsks(from).length === 1 && pageRows().length === 1000 && feet().length === 0,
+    [browseAsks(from), whatShows()]);
+  from = log.length;
+  await drawAgain();
+  check("and so it does in a redraw, which asks for the rest once", browseAsks(from).length === 2 && pageRows().length === 1000 && feet().length === 0, [browseAsks(from), whatShows()]);
+  await goTo("/folders?path=Gone");
+  const offered = !!showMore("folders");
+  M.folders = M.folders.slice(0, 500);
+  await pressMore("folders");
+  check("and so does a page with no rows", offered && showing(M, 500, 0) && feet().length === 0, [offered, whatShows()]);
+  // The server reads its rows and their count one after the other, so the count
+  // can hold a row that no page brings.
+  const N = setLevel("More", [], trackRows("More", 620));
+  N.unlisted = 30;
+  await goTo("/folders?path=More");
+  const counted = !!footOf("500 of 650 tracks");
+  await pressMore("tracks");
+  check("and so does a page that is not full, whatever the count", counted && showing(N, 0, 620) && feet().length === 0, [counted, whatShows()]);
+};
+
+S.TestEachListKeepsItsDepthAndTheReaderTheirPlace = async () => {
+  const L = setLevel("Lib", folderRows("Lib", 647), trackRows("Lib", 1204));
+  setLevel("Lib/Artist 0003", [], trackRows("Lib/Artist 0003", 2));
+  await rig("/folders?path=Lib", { layout: { cols: 1, rowH: 40, stacked: true } });
+  await pressMore("tracks");
+  // Where the 901st track stands in the window, which the first page does not
+  // hold.
+  const at = () => { const row = pageRows().find((n) => titleOf(n) === L.tracks[900].name); return row ? rectOf(row).top : null; };
+  scrollTo(win.scrollY + (at() ?? 0) - layout.pinned - 20);
+  await settle();
+  const stood = at();
+  check("the tracks opened to 1,000, the folders not, and the reader at the 901st track", showing(L, 500, 1000) && stood === layout.pinned + 20, [whatShows(), stood]);
+  // This page has every row's height at once. WebKit has them only where
+  // player.css shows a list's rows outright, which it does in a list-body.
+  const lists = playerView().querySelectorAll(".rows");
+  check("each list's rows lie in a list-body, whose rule a restored place needs in WebKit", lists.length === 2 && lists.every((n) => n.parentNode.classList.contains("list-body")),
+    lists.map((n) => n.parentNode.className));
+  let from = log.length;
+  await jobLands();
+  check("a variant job lands: the page asks for its first page, and then for the rest of the tracks alone, as deep as they were",
+    same(browseAsks(from), ["path=Lib", "path=Lib&afterTrack=Lib%2FTrack%200499.flac&limit=500"]), browseAsks(from));
+  check("500 folders and 1,000 tracks again, the same track at the same place", showing(L, 500, 1000) && stood !== null && at() === stood, [whatShows(), at(), stood]);
+  await navigate(pageRows()[3]);
+  const away = location.search;
+  await back();
+  check("and so after another folder and Back", away === "?path=Lib%2FArtist%200003" && location.search === "?path=Lib" && showing(L, 500, 1000) && stood !== null && at() === stood,
+    [away, location.search, whatShows(), at(), stood]);
+  from = log.length;
+  await pressMore("folders");
+  await drawAgain();
+  check("the folders opened too, each list has its own depth", same([...browseAsks(from + 1)].sort(), ["path=Lib", "path=Lib&afterFolder=Lib%2FArtist%200499&limit=147", "path=Lib&afterTrack=Lib%2FTrack%200499.flac&limit=500"]) &&
+    showing(L, 647, 1000), [browseAsks(from), whatShows()]);
+};
+
+S.TestAListOpenedPastTheServersBoundComesBackShorter = async () => {
+  const L = setLevel("Lib", [], trackRows("Lib", 3400));
+  await rig("/folders?path=Lib", { layout: { cols: 1 } });
+  for (let i = 0; i < 5; i++) await pressMore("tracks");
+  check("five more pages: 3,000 of 3,400 tracks", showing(L, 0, 3000) && !!footOf("3,000 of 3,400 tracks"), whatShows());
+  const from = log.length;
+  await drawAgain();
+  check("a redraw asks for 2,000 past the first page, the most the bridge answers", same(browseAsks(from), ["path=Lib", "path=Lib&afterTrack=Lib%2FTrack%200499.flac&limit=2000"]), browseAsks(from));
+  check("and shows 2,500 with the button, which goes on from there", showing(L, 0, 2500) && !!footOf("2,500 of 3,400 tracks"), whatShows());
+  await pressMore("tracks");
+  check("to 3,000 again", showing(L, 0, 3000), whatShows());
+};
+
+S.TestARestThatFailsLeavesTheFirstPageAndItsButton = async () => {
+  const L = setLevel("Lib", folderRows("Lib", 647), trackRows("Lib", 1204));
+  await rig("/folders?path=Lib", { layout: { cols: 1 } });
+  await pressMore("folders");
+  await pressMore("tracks");
+  check("both lists opened", showing(L, 647, 1000), whatShows());
+  fail(BROWSE, (q) => q.has("afterTrack"));
+  await drawAgain();
+  check("a redraw whose rest of the tracks fails: the first 500 with their button, the folders as they were", showing(L, 647, 500) && !!footOf("500 of 1,204 tracks") && fails.size === 0,
+    [whatShows(), fails.size]);
+  await pressMore("tracks");
+  check("which brings the next page", showing(L, 647, 1000), whatShows());
+};
+
+S.TestAFolderNamedLikeAKeyHasADepthOfItsOwn = async () => {
+  const L = setLevel(KEY, [], trackRows(KEY, 1204));
+  const K = { folders: [], tracks: trackRows("Keys", 1204, (i) => `Key ${four(i)}.flac`) };
+  lib.keys.set(KEY, K.tracks);
+  await rig(`/folders?path=${KEY}`, { layout: { cols: 1 } });
+  await pressMore("tracks");
+  check("the folder opened to 1,000 tracks", showing(L, 0, 1000), whatShows());
+  let from = log.length;
+  await goTo(`/tracks?camelot=${KEY}`);
+  check("the key of its name shows its first 500, asked for once", same(browseAsks(from), [`camelot=${KEY}`]) && showing(K, 0, 500), [browseAsks(from), whatShows()]);
+  await pressMore("tracks");
+  await pressMore("tracks");
+  await goTo(`/folders?path=${KEY}`);
+  check("and the folder still its 1,000 once the key shows all of its own", showing(L, 0, 1000), whatShows());
+};
+
+S.TestAKeyOfTheWheelShowsEveryTrackOfIt = async () => {
+  if (!boostScript) return check("app.js's wheel and its boost router are given", false, "no boost script");
+  const K = { folders: [], tracks: trackRows("Keys", 1204) };
+  lib.keys.set(KEY, K.tracks);
+  wheelCounts = { [KEY]: 1204 };
+  await rig("/stats", { operator: true, layout: { cols: 1 } });
+  wheelKey()?.fire("click", { detail: 1 });
+  await settle();
+  check("the key's page says how many tracks the key has, not how many it shows", viewText().startsWith("1,204 tracks in A minor (8A)") && showing(K, 0, 500) && !!footOf("500 of 1,204 tracks"),
+    [viewText().slice(0, 60), whatShows()]);
+  await pressMore("tracks");
+  await pressMore("tracks");
+  check("each request for more names the key", same(browseAsks(), [`camelot=${KEY}`, `camelot=${KEY}&afterTrack=Keys%2FTrack%200499.flac`, `camelot=${KEY}&afterTrack=Keys%2FTrack%200999.flac`]), browseAsks());
+  check("every track of the key is there once, in order, and no Show more is left", showing(K, 0, 1204) && feet().length === 0, whatShows());
+  await back();
+  check("Back returns to Stats, its wheel drawn again", location.pathname === "/stats" && !playerView() && mainHeading() === "Stats" && !!wheelKey(), [location.pathname, mainHeading()]);
 };
 
 // ---- Now Playing, /now (CON025) ----
