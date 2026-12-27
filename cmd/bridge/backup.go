@@ -464,6 +464,9 @@ func restoreCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if refuseSecondArgument(fs, "restore", "snapshot directory", stderr) {
+		return 2
+	}
 	if fs.NArg() < 1 {
 		fmt.Fprintln(stderr, "restore: missing snapshot directory argument")
 		fmt.Fprintln(stderr, "Usage: bridge restore [--config bridge.yaml] [--yes] <snapshot-dir>")

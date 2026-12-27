@@ -71,8 +71,8 @@ func resolveConfigPath(explicit string) (path string, ok bool) {
 // split arrives as --config <the path's head> and a stray tail, and without this
 // the command reads the shortened path. Its caller returns 2 before it reads any
 // config, but serve without --validate-config, which goes on having said so. It
-// is for commands that take flags only: one with a positional of its own, or a
-// scope flag, has its own check (refusePositionalScope).
+// is for commands that take flags only: one that takes one word has
+// refuseSecondArgument, and one with a scope flag refusePositionalScope.
 func refuseStrayArgument(fs *flag.FlagSet, cmd string, stderr io.Writer) bool {
 	if fs.NArg() == 0 {
 		return false
@@ -80,6 +80,22 @@ func refuseStrayArgument(fs *flag.FlagSet, cmd string, stderr io.Writer) bool {
 	fmt.Fprintf(stderr, "%s: unexpected argument %q\n", cmd, fs.Arg(0))
 	fmt.Fprintf(stderr, "%s takes flags only. If %q is part of a path, quote the whole path so it arrives as one argument; "+
 		"nothing after it was read.\n", cmd, fs.Arg(0))
+	return true
+}
+
+// refuseSecondArgument is refuseStrayArgument for a command that takes one word,
+// what ("token ID"): it says whether fs left more than that one, naming the second
+// in two lines on stderr. The word ends the flags, so a flag after it, or a second
+// word, goes unread: without this restore SNAPSHOT --config X restores the install
+// found without --config, and token revoke A B revokes A alone. Its caller returns
+// 2 before it reads any config, and answers a call with no word itself.
+func refuseSecondArgument(fs *flag.FlagSet, cmd, what string, stderr io.Writer) bool {
+	if fs.NArg() < 2 {
+		return false
+	}
+	fmt.Fprintf(stderr, "%s: unexpected argument %q\n", cmd, fs.Arg(1))
+	fmt.Fprintf(stderr, "%s takes one %s, and its flags go before it. If %q is part of a path, quote the whole path so it arrives as one argument; "+
+		"nothing was done.\n", cmd, what, fs.Arg(1))
 	return true
 }
 

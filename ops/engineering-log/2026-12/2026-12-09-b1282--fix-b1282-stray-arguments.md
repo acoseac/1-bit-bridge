@@ -54,7 +54,7 @@ image (`Dockerfile:211-212`, `serve --config /data/bridge.yaml --init-if-missing
 `runSecondServe` 2, `runSettingsCheck` 8, `bootServe` 41), and the 660 commands of the five in the tracked Markdown's
 code, 16 of them not plain flags and none a positional (a trailing `&`, usage brackets, prose). `compose.yaml`, the
 workflows and the Linux deploy script run none of the five. It cannot see units and tasks written by hand on a host,
-the hosted tenants' units or a user's wrapper. `TestInRepoLaunchersPassTheSixNoPositionalArgument` holds the eight
+the hosted tenants' units or a user's wrapper. `TestInRepoLaunchersPassNoPositionalArgument` holds the eight
 launchers this repository writes to flags alone from now on, the config's value in double quotes in the four lines a
 shell or systemd splits into words.
 
@@ -66,11 +66,11 @@ The other commands that take flags only and leave what follows them unread: `pai
 ### Red first and the controls
 
 Linux amd64, Go 1.27.3, the release tags, `-race -count=1 -v`, each run predicted in writing. On bc7d4d39's production
-code (the tests' commit, 4145131c): `TestTheSixCommandsRefuseAStrayArgument` red in its nine rows (`cert info`,
+code (the tests' commit, 4145131c): `TestFlagsOnlyCommandsRefuseAStrayArgument` red in its nine rows (`cert info`,
 `doctor`, `serve --validate-config` and `doctor` after `--` exit 0 where 2 is wanted; `cert rotate`, `update` and
 `update` with two strays exit 1; plain `serve` and `cert info` with the argument first fail at the stderr comparison
-alone), `TestEachOfTheSixCallsTheStrayArgumentRefusal` red in its five (no call), and
-`TestTheSixCommandsTakeAPathWithASpaceAsOneArgument` (6) and the launchers' test (8) green. At the fix (9b0f70f8) all
+alone), `TestEachFlagsOnlyCommandCallsTheStrayArgumentRefusal` red in its five (no call), and
+`TestFlagsOnlyCommandsTakeAPathWithASpaceAsOneArgument` (6) and the launchers' test (8) green. At the fix (9b0f70f8) all
 32 green, and the 56 tests of the eight files that drive the five green. Eight controls, each an unstaged mutation of
 the fix restored from HEAD, the tree checked clean after each: C1, the call out of `doctorCmd`, reddened the two
 `doctor` rows and the pin's `doctor`; C2, out of `serveCmd`, `serve --validate-config` (exit 0) and plain `serve` (at
@@ -80,4 +80,4 @@ alone; C4, `updateCmd`'s call moved below its config load, the pin's `update` al
 launcher's row alone; C7, the operands swapped, plain `serve` alone, at stderr; C8, ` && *validateConfig` removed,
 plain `serve` alone, at stderr (its reference exits 2, so the exit and stdout checks pass).
 
-Since 8ec688c9 the three rows of `TestTheSixCommandsTakeAPathWithASpaceAsOneArgument` that passed for either config tell B from A, and none stopped: `cert rotate` asks for B's fingerprint before its prompt, none of A's, and the declined prompt's whole `Aborted.` line; `doctor` asks for the ok badge on its `config-file` line naming B's path and on its `data-dir` line naming B's data dir, exit 0 or 1; and `serve --validate-config` first makes A refuse (a key the decoder does not know: exit 78 and that reason) and then takes B, exit 0; four controls, `cert rotate` and `serve --validate-config` handed A's path and `doctor` given A's settings, or settings that do not load, at B's path, left 7b54b7bf's rows green and turned these red at the fingerprint, exit-0, `data-dir` and `config-file` assertions respectively.
+Since 8ec688c9 the three rows of `TestFlagsOnlyCommandsTakeAPathWithASpaceAsOneArgument` that passed for either config tell B from A, and none stopped: `cert rotate` asks for B's fingerprint before its prompt, none of A's, and the declined prompt's whole `Aborted.` line; `doctor` asks for the ok badge on its `config-file` line naming B's path and on its `data-dir` line naming B's data dir, exit 0 or 1; and `serve --validate-config` first makes A refuse (a key the decoder does not know: exit 78 and that reason) and then takes B, exit 0; four controls, `cert rotate` and `serve --validate-config` handed A's path and `doctor` given A's settings, or settings that do not load, at B's path, left 7b54b7bf's rows green and turned these red at the fingerprint, exit-0, `data-dir` and `config-file` assertions respectively.

@@ -345,6 +345,9 @@ func initCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if refuseStrayArgument(fs, "init", stderr) {
+		return 2
+	}
 	// A name the app's pairing parser would refuse is refused here, before
 	// anything is written, as any other bad flag is: one that is not UTF-8
 	// (`--name $'Caf\xe9'` from a Latin-1 terminal was saved as `!!binary`
