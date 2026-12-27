@@ -2759,13 +2759,10 @@ async function startUpload() {
     // Files the SERVER would not take. Reported, not fatal — the acceptable
     // ones still upload. Said after why the upload starts over, where it does:
     // the page has one place for both.
-    if (session.rejected?.length) {
-      const skipped = `${session.rejected.length} file${session.rejected.length === 1 ? " was" : "s were"} skipped:`;
-      showUploadError(
-        startingOver ? `${startingOver} ${skipped}` : skipped,
-        session.rejected.map((r) => `${r.path} — ${r.reason}`),
-      );
-    }
+    // Kept with the upload, since a failure's reason takes that place and Try
+    // again has to say them once more (retryUpload).
+    run.state.rejected = session.rejected;
+    showUploadRejected(session.rejected, startingOver);
 
     // The pre-flight WARNS. Anything the server recognises is dropped from the
     // set by default, and the operator is told what happened and can re-run
@@ -2900,6 +2897,8 @@ async function retryUpload() {
       forgetResumable(sid);
       if (!uploadOwns(run)) return;
       reportCommit(run.state, res);
+      // Said when the upload began, and written over by the failure since.
+      showUploadRejected(run.state.rejected);
     } catch (e) {
       const why = await uploadFailureOf(run, e);
       if (!uploadOwns(run)) return;
@@ -2988,6 +2987,12 @@ async function transferAll(run, session) {
         // handing the same buffer to fetch avoids reading the slice twice.
         // Peak cost is UPLOAD_PARALLEL_FILES x chunkBytes (3 x 4 MiB).
         const bytes = await file.slice(offset, end).arrayBuffer();
+        // Nothing left to read, with bytes still owed: the file got shorter
+        // since it was chosen. The server answers an empty chunk with the
+        // offset it had, so sending it would go round for good.
+        if (!bytes.byteLength) {
+          throw new Error(`${meta.path} is shorter than it was when you chose it.`);
+        }
         const res = await putUploadChunkVerified(run, session.id, meta.id, offset, bytes, failed);
         doneBytes += res.offset - offset;
         offset = res.offset;
@@ -3188,6 +3193,17 @@ function showUploadError(msg, details) {
   }
   el.hidden = false;
   el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
+// showUploadRejected names the files the bridge would not take when the
+// session was made, after lead where there is one to say first.
+function showUploadRejected(rejected, lead) {
+  if (!rejected?.length) return;
+  const skipped = `${rejected.length} file${rejected.length === 1 ? " was" : "s were"} skipped:`;
+  showUploadError(
+    lead ? `${lead} ${skipped}` : skipped,
+    rejected.map((r) => `${r.path} — ${r.reason}`),
+  );
 }
 
 function showUploadResult(msg, withBrowseLink) {

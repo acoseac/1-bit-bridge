@@ -135,6 +135,14 @@ const oldAlone = () => [oldFile()];
 // bytes, longer than OLD or shorter.
 const biggerTwin = () => [oldFile(), fileAt(input.path, input.new + input.other)];
 const smallerTwin = () => [oldFile(), fileAt(input.path, input.other)];
+// cutShortFile is OLD, of which nothing past its second chunk is left to read
+// once it is chosen.
+const cutShortFile = () => {
+  const f = oldFile();
+  const sliceOf = f.slice.bind(f);
+  f.slice = (from, to) => (from < 16 ? sliceOf(from, to) : new Blob([]));
+  return f;
+};
 // failedThen uploads what files answers, which the case's rule fails, reads the
 // page at once, and, where read, once the failure's own read of the list has
 // answered; then runs then.
@@ -199,6 +207,7 @@ Object.assign(steps, {
   "bigger-twin-try-again": failedThen(false, tryAgain, biggerTwin),
   "smaller-twin": () => uploadOnce(smallerTwin()),
   "smaller-twin-try-again": failedThen(false, tryAgain, smallerTwin),
+  "cut-short": () => uploadOnce([cutShortFile()]),
   // A Cancel while the first create's answer is out leaves its session with
   // nothing staged; the same files are then chosen on a fresh page.
   "nothing-staged": async () => {
@@ -523,11 +532,11 @@ func TestOfTwoFilesAtOnePathTheFirstIsSent(t *testing.T) {
 			name, script string
 			rules        []ownershipRule
 			puts         []ownershipPut
-			error        string // what the page's error says in the end, "" for no error
+			error        string // what the page's error says in the end
 		}{
 			{"a new upload", "", nil, carryOnEveryChunk, "declared twice"},
 			{"after Try again", "-try-again", []ownershipRule{carryOnFailure("put", 2)},
-				[]ownershipPut{{0, 200}, {8, 500}, {8, 200}, {16, 200}, {24, 200}}, ""},
+				[]ownershipPut{{0, 200}, {8, 500}, {8, 200}, {16, 200}, {24, 200}}, "declared twice"},
 		} {
 			t.Run(second.name+"/"+sent.name, func(t *testing.T) {
 				rig := newOwnershipRig(t, sent.rules...)
@@ -537,7 +546,7 @@ func TestOfTwoFilesAtOnePathTheFirstIsSent(t *testing.T) {
 				if !strings.Contains(final.Result, "1 added") || final.RetryShown {
 					t.Errorf("in the end the page shows %+v, want 1 added", final)
 				}
-				if (final.Error == "") != (sent.error == "") || !strings.Contains(final.Error, sent.error) {
+				if !strings.Contains(final.Error, sent.error) {
 					t.Errorf("in the end the page's error says %q, want %q", final.Error, sent.error)
 				}
 				made := rig.sessionsMade()
@@ -548,6 +557,25 @@ func TestOfTwoFilesAtOnePathTheFirstIsSent(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestAFileCutShortSinceItWasChosenEndsTheUpload: a file loses its second half
+// between the choice and its last chunks. The page says so and offers Try again.
+// It sent an empty chunk for good, since the console answers one with the
+// offset it already had.
+func TestAFileCutShortSinceItWasChosenEndsTheUpload(t *testing.T) {
+	script, node := ownershipScript(t)
+	rig := newOwnershipRig(t)
+	got := runOwnershipCase(t, rig, script, node, "cut-short")
+	final := got.Shown["final"]
+	if !strings.Contains(final.Error, "is shorter than it was when you chose it") || !final.RetryShown {
+		t.Errorf("in the end the page shows %+v, want the shorter file named and Try again offered", final)
+	}
+	made := rig.sessionsMade()
+	if len(made) != 1 {
+		t.Fatalf("the page made the sessions %q, want one", made)
+	}
+	rig.requirePuts(t, made[0], ownershipOld, carryOnEveryChunk[:2])
 }
 
 // TestASessionWithNothingStagedIsPassedOver: a Cancel before the pre-flight
