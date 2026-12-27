@@ -6901,3 +6901,61 @@ directly in the directory it names keeps it for the whole promotion, and has
 the path compared before the epoch alone.
 The record is in
 `ops/engineering-log/2026-12/2026-12-23-b1178--fix-b1178-restore-keeps-its-directory.md`.
+
+## B1867 — a question of the menu or of `bridge init` ends on Ctrl-C and on a plain kill (2026-12-27)
+
+- **A question of the launcher menu or of `bridge init` is printed and read through `atPrompt` (`cmd/bridge/prompt.go`), which registers SIGINT and SIGTERM for that question alone, before it prints, ends the process with 130 or 143 on one, and never returns once it has taken one; `main`'s registration for every command stays** (2026-12-27, backlog B1867). **Don't print or read a question of theirs outside it, run one inside another, let one answer once a signal is taken, or drop the wait for its goroutine or the last look after `signal.Stop`.**
+  `TestASignalEndsInitAtItsQuestions`,
+  `TestASignalAtTheOverwriteQuestionKeepsTheConfig`,
+  `TestASignalEndsTheMenu`,
+  `TestCtrlCStopsTheMenusBridgeAndTheNextSignalEndsTheMenu`,
+  `TestAQuestionThatTookASignalNeverAnswers`,
+  `TestASignalAsTheQuestionGivesItsChannelBackEndsTheProcess`,
+  `TestEveryQuestionIsAskedWithItsOwnSignals` and
+  `TestAQuestionWaitsForTheSignalThatEndedItsRead` pin it.
+
+*What was true.* `main` registers both signals for every command
+(`signal.NotifyContext`), since `scan`, `analyze`, `upscale` and others stop
+by that context. From then on neither signal ends the process by itself, and
+a read of stdin knows nothing of a context. So at the menu and at init's
+questions Ctrl-C did nothing, and neither did a plain `kill`. Enter, pressed
+next to get out, took the question's default, and at init's last question the
+default starts the bridge. On Windows a Ctrl-C can end the read of a console
+with no input, and `ask` and `confirm` then took the default by themselves.
+`menuLoop`'s comment said that Go's default handling ends the process there.
+
+*A registration for each question.* It is made before the question prints, so
+the question's text on the screen means that its signals work. A signal that
+came earlier, during init's work or to a bridge the menu ran, never ends a
+later question. `main`'s registration stays: without it a signal would end
+`scan` and the others where they stand, and init halfway through a
+certificate or its config. At its questions init has nothing half written. At
+those about the library folder, an existing config and the display name it has
+written nothing; at those about how to start the bridge and whether to start
+it now, the config and the TLS pair are whole and no service work has begun.
+
+*Once a signal is taken.* `atPrompt` never returns: its caller would write a
+file or start a bridge while the exit is on its way. The read can end at the
+moment a signal comes. So once it has ended, `atPrompt` waits for its
+goroutine, which may have taken the signal, gives the channel back
+(`signal.Stop`, after which nothing more enters it) and looks in it once more.
+The newline before the exit goes to stderr, and only where stderr is a
+terminal: a pipe nobody reads can be full, and would hold the exit up.
+
+*Windows.* A Ctrl-C there can end the read of a console, with an error and no
+input, a moment before the signal arrives. After such a read `atPrompt` waits
+up to a second for it, on Windows alone and only where stdin is a terminal. A
+signal later than that finds the question's default taken, as before.
+
+*What stays as it was.* The cause `main` puts in its context, which
+`restore_root.go` prints. The two scopes in which serve runs, from the menu
+(`actStartNow`) and at init's end (`finishInit`): there a signal stops the
+bridge, and the menu comes back where the menu had started it. A piped or
+closed stdin. A signal between two questions, which `main`'s registration
+alone takes, so init goes on to the next one. And the questions of the other
+commands, which are not `atPrompt`'s: `restore`, `cert rotate`,
+`reset-player`, `update`, `tsnet logout`, `manifest clear-missing` and the DSD
+test, and the password question of `admin reset-password`, where a read that
+is killed leaves the terminal without echo.
+The record is in
+`ops/engineering-log/2026-12/2026-12-27-b1867--fix-b1867-prompt-signals.md`.
