@@ -257,6 +257,11 @@ func decodeCommand(tool decoderTool, srcAbs string, channels int) (string, []str
 	return resolveBin(soxLookPath, "sox"), decodeArgs(srcAbs, channels)
 }
 
+// soxNoGlob stands directly before the file's name wherever this package has
+// sox decode one: internal/transcode's soxNoGlob says why, and why the
+// `sox --i` calls do without it.
+const soxNoGlob = "--no-glob"
+
 // decodeArgs builds the sox argv that decodes any supported source to
 // headerless `channels`-channel 48 kHz little-endian float32 PCM on
 // stdout.
@@ -275,7 +280,7 @@ func decodeCommand(tool decoderTool, srcAbs string, channels int) (string, []str
 //     would shrink the displayed envelope.
 func decodeArgs(srcAbs string, channels int) []string {
 	return []string{
-		srcAbs,
+		soxNoGlob, srcAbs,
 		"-t", "raw", "-e", "float", "-b", "32", "-L",
 		"-c", strconv.Itoa(channels), "-r", "48000",
 		"-",

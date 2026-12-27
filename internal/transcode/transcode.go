@@ -810,6 +810,25 @@ func safeVariantFilename(srcBase, variantID string) string {
 // (sanitiseForFAT / truncateUTF8AtMost / truncateUTF8FromEnd) now live in
 // internal/fsutil, shared with internal/analyze's waveform sidecars.
 
+// soxNoGlob stands among the options of every file name this package gives
+// sox, to read or to write: directly before the name, or before a `-t` that
+// already stood there. sox expands wildcards (`[ ]`, `?`, `*`, and also `{ }`
+// and a backslash) in its file names by itself, with no shell involved: for
+// a [1].flac it read the neighbour a 1.flac, and for Why?.flac that file and
+// Why!.flac, one after the other (backlog B1828). The option is about the one
+// name that follows it, so each name has its own. Standard input's `-` is no
+// file name and never has it. Neither do the names of the four `sox --i`
+// calls (soxFileDuration and soxFileSamples here, soxDuration and
+// probeChannels in internal/analyze): `--i` expands nothing, and refuses the
+// option.
+const soxNoGlob = "--no-glob"
+
+// directInput is the input portion of the argv where sox reads the source
+// itself, for SoxArgs and Run alike.
+func (j JobSpec) directInput() []string {
+	return []string{soxNoGlob, j.SourceAbsPath}
+}
+
 // SoxArgs builds the argv for the sox invocation. Returns the
 // exact slice exec.Command will receive (including the leading
 // input/output sentinels), a JSON-friendly settings string for
@@ -865,7 +884,7 @@ func safeVariantFilename(srcBase, variantID string) string {
 // VariantSchemaVersion bump / regeneration is required — existing
 // sidecars stay valid.
 func (j JobSpec) SoxArgs() (args []string, settings string, finalPath string, tmpPath string) {
-	return j.soxArgsFrom([]string{j.SourceAbsPath}, "sox")
+	return j.soxArgsFrom(j.directInput(), "sox")
 }
 
 // soxArgsFrom is SoxArgs with the INPUT portion of the argv supplied by the
@@ -908,7 +927,7 @@ func (j JobSpec) soxArgsFrom(input []string, decoder string) (args []string, set
 	args = append([]string{"--temp", renderScratchDir(j.TempDir), "-G"}, input...)
 	args = append(args,
 		"-b", strconv.Itoa(j.TargetBits),
-		"-t", "flac",
+		soxNoGlob, "-t", "flac",
 		tmpPath,
 		"rate", rateFlag, "-L", strconv.Itoa(j.TargetSampleRate),
 		"dither", "-s",
@@ -1163,7 +1182,7 @@ func Run(ctx context.Context, j JobSpec) (RunResult, error) {
 		}
 		return RunResult{}, err
 	}
-	input := []string{j.SourceAbsPath}
+	input := j.directInput()
 	var geo sourceGeometry
 	if route == routeFFmpegPipe {
 		var perr error

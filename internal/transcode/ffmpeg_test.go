@@ -226,7 +226,7 @@ func TestSoxArgsFromSharesOneChain(t *testing.T) {
 		TargetSampleRate: 176400, TargetBits: 24, Quality: QualityVeryHigh,
 		OutputDir: t.TempDir(), Kind: JobKindUpscale,
 	}
-	direct, directSettings, _, directTmp := j.soxArgsFrom([]string{j.SourceAbsPath}, "sox")
+	direct, directSettings, _, directTmp := j.soxArgsFrom(j.directInput(), "sox")
 	piped, pipedSettings, _, pipedTmp := j.soxArgsFrom(
 		soxStdinInputArgs(sourceGeometry{SampleRate: 44100, Channels: 2}), "ffmpeg+sox")
 
@@ -245,10 +245,10 @@ func TestSoxArgsFromSharesOneChain(t *testing.T) {
 			t.Errorf("argv head = %v, want --temp %s -G", args, scratch)
 		}
 	}
-	if got := direct[3]; got != j.SourceAbsPath {
-		t.Errorf("direct route input = %q, want the source path", got)
+	if got := direct[3:5]; !slices.Equal(got, []string{"--no-glob", j.SourceAbsPath}) {
+		t.Errorf("direct route input = %q, want --no-glob and the source path", got)
 	}
-	if !strings.Contains(strings.Join(piped, " "), "-t raw -e float -b 32 -L -r 44100 -c 2 -") {
+	if !strings.Contains(strings.Join(piped, " "), "-t raw -e float -b 32 -L -r 44100 -c 2 - -b 24") {
 		t.Errorf("piped route must describe the headerless stream: %v", piped)
 	}
 	const wantDirect = `{"resampler":"sox","decoder":"sox","quality":"very-high","rateFlag":"-v","phase":"linear","targetRate":176400,"targetBits":24,"guard":true,"schemaVersion":"v2"}`
