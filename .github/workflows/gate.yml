@@ -291,6 +291,16 @@ jobs:
           sudo chown "$(id -u):$(id -g)" /mnt/b264-small
           BRIDGE_TEST_SMALL_VOLUME=/mnt/b264-small go test -tags ts_omit_webclient,ts_omit_debugeventbus ./internal/transcode/ \
             -run 'TestARenditionThatCouldNotBeWrittenWholeIsNotPublished' -count=1 -v
+      - name: a song beside a neighbour its name matches
+        # sox expands wildcards in a file name by itself, so every name gets
+        # --no-glob (backlog B1828). These tests let the real sox render and
+        # analyse such a song; they skip where none is installed, as on the
+        # other runners. The last line fails this step if one was skipped or
+        # failed, which the pipe before it would hide.
+        run: |
+          go test -tags ts_omit_webclient,ts_omit_debugeventbus ./internal/transcode/ ./internal/analyze/ \
+            -run 'TheFileItIsGivenAndNotItsNeighbour$' -count=1 -v | tee "$RUNNER_TEMP/sox-names.log"
+          test "$(grep -c '^--- PASS: .*TheFileItIsGivenAndNotItsNeighbour' "$RUNNER_TEMP/sox-names.log")" = 2
 
   build-all:
     name: build-all
