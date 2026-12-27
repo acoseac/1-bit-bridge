@@ -5954,13 +5954,13 @@ directory not handed to the unit, the gate moved after the preflight,
 
 ## B1869 and B1870 — the launcher menu keeps an installed update, and installs its service on serve's data dir (2026-12-27)
 
-- **The launcher menu's "Start the bridge now" ends the menu, before its serve or after it, once an install has replaced the program the menu runs, and off Windows the menu's "Install as a background service" installs nothing where `serveConfigRefusal` or `prepareKeptDataDir` refuses, and gives the unit the data dir serve uses** (2026-12-27, backlog B1869, B1870). **`actStartNow` must ask `menuReplaced` (its last serve's updater, then the install marker) before it serves and again once serve has returned, and never serve over a yes: that start would put the old program back.** A yes before a serve prints two lines and returns 0. A yes after one prints the same lines and returns serve's own code, a stop's 0 as a restart's 75. Either ends the menu, and every other case, an exit 75 with no install included, goes back to it. **A menu started after the install must serve, since serve's housekeeping is what puts a program back after an install that really failed: never take a marker armed before this process started (`menuStarted`) for a yes.** **Never end the menu by the exit code alone, or keep an answer from before serve returned for the one after it.** **Never take a marker the menu's own last updater armed (`Updater.Armed`) for a yes while its swap has not landed: that install still runs in this process, and ending it can leave no program in its place.** **The question must only read: never take the marker's lock, make a file, or read the marker of a data dir that is away (`dataDirAway`).** **Off Windows the install must ask `serveConfigRefusal`, then `prepareKeptDataDir`, before it makes the log's folder, and give the unit the data dir that answers, never a guessed `<config folder>/data`.** It asks both after the root question and the Administrator refusal. The unit does not carry `BRIDGE_DATA_DIR` on: where the service manager lacks it, serve runs on the file's `dataDir`.
+- **The launcher menu's "Start the bridge now" ends the menu, before its serve or after it, once an install has replaced the program the menu runs, and off Windows the menu's "Install as a background service" installs nothing where `serveConfigRefusal` or `prepareKeptDataDir` refuses, and gives the unit the data dir serve uses** (2026-12-27, backlog B1869, B1870). **`actStartNow` must ask `menuReplaced` (its last serve's updater, then the install marker) before it serves and again once serve has returned, and never serve over a yes: that start would put the old program back.** A yes before a serve prints two lines and returns 0. A yes after one prints the same lines and returns serve's own code, a stop's 0 as a restart's 75. Either ends the menu, and every other case, an exit 75 with no install included, goes back to it. **A menu started after the install must serve, since serve's housekeeping is what puts a program back after an install that really failed: never take a marker armed before this process started (`menuStarted`) for a yes.** **Never end the menu by the exit code alone, or keep an answer from before serve returned for the one after it.** **`menuReplaced` must first wait for an install or rollback of the menu's own still under way (`Updater.WaitSwap`): ending this process between its renames can leave no program in its place, and a serve over it puts the old program back.** **The question must only read: never take the marker's lock, make a file, or read the marker of a data dir that is away (`dataDirAway`).** **Off Windows the install must ask `serveConfigRefusal`, then `prepareKeptDataDir`, before it makes the log's folder, and give the unit the data dir that answers, never a guessed `<config folder>/data`.** It asks both after the root question and the Administrator refusal. The unit does not carry `BRIDGE_DATA_DIR` on: where the service manager lacks it, serve runs on the file's `dataDir`.
   `TestAMenuStartEndsTheMenuOnceItsServeInstalledAnUpdate`,
   `TestTheMenuStartsNoSecondServeOverAnInstalledUpdate`,
   `TestTheMenuServesNothingOverAnUpdateInstalledElsewhere`,
   `TestAMenuStartEndsTheMenuOverAnUpdateInstalledElsewhere`,
   `TestAMenuStartServesWhereNoInstallSinceItsStartReplacedIt`,
-  `TestAMenuStartReturnsWhileItsOwnInstallStillRuns`,
+  `TestAMenuStartWaitsForItsOwnInstall`,
   `TestAMenuStartReturnsToTheMenuWithNoUpdateInstalled`,
   `TestAMenuStartWhoseServeBuildsNoUpdaterReturnsToTheMenu`,
   `TestTheMenuInstallsItsServiceOnTheDataDirServeUses`,
@@ -6004,6 +6004,18 @@ anything serves, and keeps it in `menuUpdater`: serve's drain is bounded, so a
 swap can land once serve has returned and the menu is back. A start that
 builds no updater leaves the one before it in place.
 
+*A swap still under way.* The question waits first for an install or a rollback
+of that updater's which has taken the marker's lock and not ended
+(`Updater.WaitSwap`; `swapMu`, which `Install` and `Rollback` hold from there
+to their end). Until then neither answer is right: ending the process between
+Windows' two renames leaves no program at its path, and it is this process
+that puts the old one back where the new one is refused its place; and a serve
+started over that marker waits for the marker's lock and then takes the landed
+install for a failed one. After the wait `SwapPending` and the marker say what
+became of it, a second, newer install included, which starts with
+`SwapPending` already set. A download is not waited for. The wait is some 18 s
+at the longest, Windows' stop of the service with the put-back after it.
+
 *The install marker.* An install another process made shows in its marker
 alone, `update-state.json` in the data dir. The marker is a yes only where two
 things hold. A start of this program would take that install for a failed one:
@@ -6024,17 +6036,17 @@ wrong is then serve's to say, in its own words. The question only reads: it
 makes no file, and it does not take the marker's lock (`updater.LockState`),
 which would make the lock's file.
 
-*Accepted.* A swap still under way when a start is picked is not seen: the
-question is asked once, and nothing waits for an install. Nor is an install
-armed before this menu started and swapped after it, or one that a clock set
-back in between dates before the menu. Past six hours, or once another start
+*Accepted.* Another process's swap still under way is not waited for. One
+whose marker says its swap has begun ends the menu, which that process does not
+need; one that begins after the question is seen after the serve. An install of
+the menu's own that arms between the question and the serve's start is not
+waited for either. An install armed before this menu started and swapped after
+it is not seen, nor one that a clock set back in between dates before the
+menu. Where the marker alone says so: past six hours, or once another start
 has confirmed the install, a start puts nothing back, so the menu serves with
 its old program as it did. A rollback that failed and left no program at its
 path keeps the swap pending, so the menu ends there too; the console has said
-by then how to put the file back. A rollback asked for in the console and
-still under way when serve returns is cut short where the menu then ends: its
-record was written first, so the next start settles it, but a stop between
-Windows' two renames leaves no program at the path, as a crash there does.
+by then how to put the file back.
 Each question loads the config again, so a warning that its load logs is
 logged again.
 
