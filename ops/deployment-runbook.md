@@ -96,8 +96,8 @@ Canonical source: [`deploy/windows/`](../deploy/windows/) — `scp deploy/window
 
 | Script | Purpose |
 |---|---|
-| `update-bridge-windows.ps1` | **routine code update (use this for every merge)**: fast-forward `src` → `go build` → restart the scheduled task. **No `bridge init`, so cert + config + pairings are preserved.** |
-| `setup-bridge-windows.ps1` | clone/pull → `go build` → **`bridge init` ONLY on a fresh install (no existing config)** → inject `customEndpoints` + `upscale.variantsDir` into the YAML → print cert info. **On an existing install it preserves the cert + config (no re-init)** — so a routine binary update does NOT re-mint the TLS cert and does NOT invalidate paired iOS devices. (Fixed 2026-06-01 — the prior version re-ran `init -force` on every run, silently re-minting the cert and breaking every pairing on what looked like a plain update.) |
+| `update-bridge-windows.ps1` | **routine code update (use this for every merge)**: fast-forward `src` → `go build` → restart the scheduled task with the new program. A step that fails before the restart leaves the running bridge alone. **No `bridge init`, so cert + config + pairings are preserved.** |
+| `setup-bridge-windows.ps1` | clone/pull → `go build` → **`bridge init` ONLY on a fresh install (no existing config)** → add `customEndpoints` + `upscale.variantsDir` to the YAML where they are missing (a folder saved in the console stays) → print cert info. **On an existing install it preserves the cert + config (no re-init)** — so a routine binary update does NOT re-mint the TLS cert and does NOT invalidate paired iOS devices. (Fixed 2026-06-01 — the prior version re-ran `init -force` on every run, silently re-minting the cert and breaking every pairing on what looked like a plain update.) |
 | `rotate-cert-windows.ps1` | `bridge cert rotate` then restart (use after any `customEndpoints` edit to refresh SANs; **invalidates every paired iOS device's pinned fingerprint** — every device must re-pair) |
 | `firewall-bridge-windows.ps1` | install the 3 inbound rules above (idempotent — removes pre-existing rules with the same DisplayName first) |
 | `task-bridge-windows.ps1` | register the scheduled task + start it now; survives SSH disconnect / logout / reboot |
@@ -114,8 +114,9 @@ scp /tmp/setup-bridge-windows.ps1 \
     /tmp/task-bridge-windows.ps1 \
     <HOMEPC-SSH>:C:/Users/arsenie/Desktop/
 
-# 2. Re-run setup (pulls latest origin/main, rebuilds, refreshes YAML — but
-#    does NOT touch the cert unless you also pass `-force` to bridge init).
+# 2. Re-run setup (pulls latest origin/main, rebuilds, adds to the YAML only
+#    what is missing — but does NOT touch the cert unless you also pass
+#    `-force` to bridge init). If it ends with an error, stop here.
 ssh <HOMEPC-SSH> 'pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass \
     -File C:\Users\arsenie\Desktop\setup-bridge-windows.ps1'
 
@@ -552,11 +553,11 @@ Health-check tail: `tail -25 /tmp/bridge-live/serve.log` — look for the single
 
 Full coordinates + canonical update procedure live in the `home-pc (Windows)` subsection under "Production deployments" above — don't duplicate the deploy commands here; consult that section directly. The host now runs the scheduled-task setup (binary at `C:\1-bit-bridge\bin\bridge.exe`, scheduled task `1-bit-bridge (home-pc)`); the older service-based flow with the desktop-resident exe is deprecated.
 
-**One-line summary**: `scp` any changed helper scripts → `pwsh ... setup-bridge-windows.ps1` (pulls `main`, runs `go build` in-place on the Windows host, refreshes YAML) → `pwsh ... task-bridge-windows.ps1` (re-registers + starts the scheduled task) → `curl -sk https://<host>:7788/v1/health` to confirm `serverVersion`.
+**One-line summary**: `scp` any changed helper scripts → `pwsh ... setup-bridge-windows.ps1` (pulls `main`, runs `go build` in-place on the Windows host, adds to the YAML only what is missing) → `pwsh ... task-bridge-windows.ps1` (re-registers + starts the scheduled task) → `curl -sk https://<host>:7788/v1/health` to confirm `serverVersion`.
 
 **What's safe to skip across upgrades:**
 - TLS cert / fingerprint — unchanged on an update, so paired iOS clients don't need re-pairing. **This is only true because `setup-bridge-windows.ps1` skips `bridge init` when a config already exists** (fixed 2026-06-01). To deliberately re-mint the cert (then every device must re-pair), run `rotate-cert-windows.ps1` — never `init -force`. If you ever see "config exists -- re-running init with -force" in the setup output, you're on the OLD script and it's about to break every pairing; abort and re-pull the fixed script.
-- Config file — `setup-bridge-windows.ps1` only injects missing `customEndpoints` + `upscale.variantsDir` keys; existing config preserved.
+- Config file — `setup-bridge-windows.ps1` only adds `customEndpoints` + `upscale.variantsDir` where they are missing, and on an existing install the folder only while `BRIDGE_VARIANTS` is set; existing config preserved. Until 2026-12-27 it wrote its own folder over a saved one. To go back to the default folder in the console, unset `BRIDGE_VARIANTS` too, or the next run saves the folder it names.
 - Library DB — schema migrations are append-only and idempotent; the same DB carries forward across releases.
 
 ### Step 3 — operator bridge (home NUC since 2026-09-22)

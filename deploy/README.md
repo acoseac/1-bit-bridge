@@ -32,7 +32,7 @@ scp deploy/windows/*.ps1 "$HOMEPC:C:/Users/<user>/Desktop/"
 | Script | When | Cert? |
 |---|---|---|
 | `update-bridge-windows.ps1` | **every routine code update** — pull main, rebuild, restart task | **preserved** |
-| `setup-bridge-windows.ps1` | fresh install only (mints cert) / re-inject YAML keys | minted on fresh; **preserved on existing** |
+| `setup-bridge-windows.ps1` | fresh install only (mints cert) / add the YAML keys that are missing (one that is saved stays) | minted on fresh; **preserved on existing** |
 | `restart-bridge-windows.ps1` | kick the process after a YAML edit / wedge | untouched |
 | `rotate-cert-windows.ps1` | **deliberately** re-mint the cert (after a customEndpoints edit) | **re-minted → every iOS device must re-pair** |
 | `firewall-bridge-windows.ps1` | install the 3 inbound rules (7788 TCP/UDP, 7789 TCP) | n/a |
@@ -43,6 +43,10 @@ Routine update (cert-safe), from the workstation:
 ssh "$HOMEPC" 'pwsh -NoProfile -Command -' < deploy/windows/update-bridge-windows.ps1
 curl -sk "https://${HOMEPC#*@}:7788/v1/health" | jq .serverVersion
 ```
+
+When a step fails, `update`, `setup` and `rotate-cert` end with exit code 1 and
+an error that names it, run either way. `update` stops the bridge only once the
+new program is built.
 
 **Cert policy:** only `rotate-cert-windows.ps1` re-mints. `setup` skips `init`
 when a config exists, and `update` never runs `init`. Never run `bridge init
