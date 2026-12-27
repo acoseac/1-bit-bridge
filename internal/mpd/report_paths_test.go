@@ -55,6 +55,9 @@ func TestTheMusicFolderInspectKeeps(t *testing.T) {
 	// the way to it.
 	onHost := func(file string) func(*testing.T, string, *Options) {
 		return func(t *testing.T, root string, opt *Options) {
+			if runtime.GOOS == "windows" {
+				t.Skip("a home MPD expands begins with /")
+			}
 			opt.Root, opt.Home, opt.Conf = "", root+"/home/pi", root+"/"+file
 		}
 	}
