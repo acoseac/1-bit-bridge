@@ -469,7 +469,10 @@ const menuUpdateInstalled = "\n  An update was installed, and this menu still ru
 // would use says so of an install armed since this process started, as
 // `bridge update` in another terminal leaves it. An earlier install is
 // serve's to judge, whose housekeeping puts back a program that really
-// failed. It only reads, and answers no where it cannot: serve says why.
+// failed. A marker that updater armed itself, with no swap landed, is no yes:
+// that install still runs, perhaps between its two renames, and the process
+// that would end is the one that puts the program back. It only reads, and
+// answers no where it cannot: serve says why.
 func menuReplaced(cfgPath string) bool {
 	if menuUpdater.SwapPending() {
 		return true
@@ -479,7 +482,7 @@ func menuReplaced(cfgPath string) bool {
 		return false
 	}
 	st, err := updater.LoadState(cfg.DataDir)
-	return err == nil && st.AttemptedAt.After(menuStarted) &&
+	return err == nil && !menuUpdater.Armed(st) && st.AttemptedAt.After(menuStarted) &&
 		updater.DecideBootAction(st, version.ServerVersion, time.Now()) == updater.BootInstallFailed
 }
 
