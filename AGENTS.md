@@ -86,8 +86,8 @@ it).
 - **Pre-push gate: `make fmt vet test build-all`.** `make check` in the inner
   loop; `make build-all` once before pushing. CI mirrors this
   command-for-command — keep CI and Makefile in lockstep. The one intended
-  difference is the timeout: `make test` takes 45m per package, while CI's
-  race shards (slices of packages) and its native legs (no `-race`) keep 30m.
+  difference is the timeout: `make test` and CI's native legs (no `-race`)
+  take 45m per package, while CI's race shards (slices of packages) keep 30m.
 - The 45m test timeout (not the 10m default) exists because
   `internal/adminauth`'s suite pays real bcrypt cost-12 per simulated login
   under `-race`, and `cmd/bridge`'s whole package took 1,741 s of 30m on a

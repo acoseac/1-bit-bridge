@@ -496,9 +496,10 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
 - **Never set the `log` package's output, flags or prefix after `logging.Init`**
   (B1815). Init puts `flacNoteFilter` around slog's writer there: it drops the
   FLAC library's note, one line per frame at 176.4 and 24 kHz, and knows it by
-  its first bytes. A new output takes the filter out; a flag or a prefix puts
-  text before the note. `TestTheFLACLibraryStillLogsItsNoteForEveryFrame` turns
-  red when an upgrade words the note otherwise: look at the filter then.
+  its first bytes. A new output takes the filter out; a date, a time, a file or
+  a prefix puts text before the note.
+  `TestTheFLACLibraryStillLogsItsNoteForEveryFrame` turns red when an upgrade
+  begins the note otherwise: look at the filter then.
 - **Use SEPARATE `http.Client`s for a probe and the mutation it gates.**
   `Client.Timeout` caps the whole request regardless of the request context, so
   reusing a 200ms probe client for a 30s mutation fails at 200ms. Same class: the
