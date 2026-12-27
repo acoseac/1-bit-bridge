@@ -374,3 +374,25 @@ func TestFoldedFirstIndexedUsesThePathIndex(t *testing.T) {
 		t.Fatalf("folded date plan %q", plan)
 	}
 }
+
+func TestTheSpentDatesAreFoundThroughThePathIndex(t *testing.T) {
+	s := openTestStore(t)
+	const lookup = "sqlite_autoindex_tracks_1 (path=?)"
+	extended := strings.Replace(spentCarryOneRootSQL,
+		`tracks.path = substr(first_indexed_carry.path_key, length(?) + 2)`,
+		`? || '/' || tracks.path = first_indexed_carry.path_key`, 1)
+	if extended == spentCarryOneRootSQL {
+		t.Fatal("the one-folder statement no longer cuts the key, so the control below is the statement itself")
+	}
+	if plan := explainPlan(t, s, extended, 1, "Music", "Music", "Music"); strings.Contains(plan, lookup) {
+		t.Fatalf("extending the path reaches the path index too, so this fixture cannot tell the two lookups apart: %q", plan)
+	}
+	for form, plan := range map[string]string{
+		"one folder":      explainPlan(t, s, spentCarryOneRootSQL, 1, "Music", "Music", "Music"),
+		"several folders": explainPlan(t, s, spentCarrySQL, 1),
+	} {
+		if !strings.Contains(plan, lookup) {
+			t.Errorf("%s: spent dates plan %q", form, plan)
+		}
+	}
+}
