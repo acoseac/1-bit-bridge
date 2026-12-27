@@ -306,6 +306,53 @@ func TestARowsArtistIDGoesToTheNameItWasLookedUpFor(t *testing.T) {
 	}
 }
 
+// TestABandWithAGuestOnEveryTrackKeepsItsID: "Band feat. Guest" is one name to
+// the catalog, so the band's own row comes from the album artist alone. The
+// lookup narrows the tag to the band, and that row takes the id as well, however
+// the tag spells the band.
+func TestABandWithAGuestOnEveryTrackKeepsItsID(t *testing.T) {
+	for _, tc := range []struct{ artist, shown string }{
+		{"Band feat. Guest", "Band feat. Guest"},
+		{"Band ft. Guest", "Band ft. Guest"},
+		{"Band / Guest", "Band / Guest"},
+		{"Band, Conductor", "Band, Conductor"},
+		{"Band* feat. Guest", "Band feat. Guest"},
+		{"Band [123] feat. Guest", "Band feat. Guest"},
+	} {
+		t.Run(tc.artist, func(t *testing.T) {
+			track := Row{Album: "X", AlbumArtist: "Band", Artist: tc.artist, ArtistMBID: mainArtistID}
+			first, second := track, track
+			first.Path, second.Path = "B/X/1.flac", "B/X/2.flac"
+			want := map[string]string{"Band": mainArtistID, tc.shown: mainArtistID}
+			if got := artistIDs(build(first, second)); !reflect.DeepEqual(got, want) {
+				t.Errorf("artist ids = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// TestNoGuestOrPlaceholderTakesTheLeadCreditsID: an album artist who is not the
+// tag's lead credit takes no id from it. Nor does one who is, where that name is
+// a placeholder, as the tag writes it or as the catalog cleans it.
+func TestNoGuestOrPlaceholderTakesTheLeadCreditsID(t *testing.T) {
+	for _, tc := range []struct{ artist, shown, albumArtist string }{
+		{"Lead feat. Guest", "Lead feat. Guest", "Guest"},
+		{"Lead; Guest", "Lead", "Guest"},
+		{"Unknown feat. Guest", "Unknown feat. Guest", "Unknown"},
+		{"CD [01] feat. Guest", "CD feat. Guest", "CD"},
+		{"Unknown [12] feat. Guest", "Unknown feat. Guest", "Unknown"},
+	} {
+		t.Run(tc.artist, func(t *testing.T) {
+			row := Row{Path: "A/X/1.flac", Album: "X", AlbumArtist: tc.albumArtist, Artist: tc.artist,
+				ArtistMBID: mainArtistID}
+			want := map[string]string{tc.shown: mainArtistID, tc.albumArtist: ""}
+			if got := artistIDs(build(row)); !reflect.DeepEqual(got, want) {
+				t.Errorf("artist ids = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 // TestAGuestsOwnTracksGiveTheirID: the id a name shows is its rows' most common
 // one, so a guest on more tracks than they have of their own showed the main
 // artist's.
