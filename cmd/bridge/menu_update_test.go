@@ -318,6 +318,38 @@ func TestTheMenuServesNothingOverAnUpdateInstalledElsewhere(t *testing.T) {
 	}
 }
 
+// TestAMenuStartReturnsWhileItsOwnInstallStillRuns: serve's drain is bounded,
+// so an install of its own can be between its two renames as serve returns, no
+// program in its place yet. The marker says that its swap has begun, as it says
+// of one installed elsewhere, but the start returns to the menu: the process
+// that would end is the one that puts the program back. Once that swap has
+// landed, the next start ends the menu.
+func TestAMenuStartReturnsWhileItsOwnInstallStillRuns(t *testing.T) {
+	k := newKeptInstall(t)
+	dataDir := filepath.Join(k.base, "disk", "bridge")
+	k.writeConfig(t, "dataDir: "+dataDir+"\n", "")
+	upd := updater.New(updater.Options{})
+	serves := 0
+	standInForMenuServe(t, k.cfg, func(_ context.Context, opts serveOpts, _, _ io.Writer) int {
+		serves++
+		opts.updaterBuilt(upd)
+		saveInstallElsewhere(t, dataDir, func(st *updater.State) { upd.NoteArmedForTest(*st) })
+		return 0
+	})
+
+	var stdout, stderr bytes.Buffer
+	got := actStartNow(context.Background(), nil, &stdout, &stderr, menuState{cfgPath: k.cfg})
+	requireMenuGoesOn(t, got, stdout.String())
+
+	upd.SetSwapPendingForTest(true)
+	stdout.Reset()
+	got = actStartNow(context.Background(), nil, &stdout, &stderr, menuState{cfgPath: k.cfg})
+	requireMenuEndsOverAnUpdate(t, got, 0, stdout.String(), 0)
+	if serves != 1 {
+		t.Errorf("the menu served %d times, want once", serves)
+	}
+}
+
 // TestAMenuStartServesWhereNoInstallSinceItsStartReplacedIt: over the install
 // that ends the menu (saveInstallElsewhere), but for one thing, the menu's
 // start serves and returns to the menu, and asking has changed nothing on the
