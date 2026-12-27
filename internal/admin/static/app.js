@@ -5215,7 +5215,14 @@ function buildSettingsPayload(form, fd, enrichBases) {
     // value for the interval (it disables the periodic ticker), so
     // coercing a blank field to 0 would silently turn backups off.
     backupIntervalHours: numOrUndef(fd.get("backupIntervalHours")),
-    backupKeep: numOrUndef(fd.get("backupKeep")),
+    // The count goes out only where its text is no longer the one the page
+    // was given or last saved (its defaultValue, which the submit handler
+    // moves). A save of another setting must not put an old page's number
+    // back over one set since: 7 over -1 turns the deletion of old snapshots
+    // on. Nor may it round a number past 2^53.
+    backupKeep: fd.get("backupKeep") === form.querySelector('[name="backupKeep"]')?.defaultValue
+      ? undefined
+      : numOrUndef(fd.get("backupKeep")),
     // Data retention. numOrUndef for the same reason as the interval
     // above and a sharper one: 0 is the MEANINGFUL default here ("keep
     // everything"), and it is also how an operator turns a window back
@@ -5431,6 +5438,11 @@ function initSettings() {
 
     try {
       const r = await API.patch("/api/settings", body);
+      // The next save compares the snapshot count with the text just saved,
+      // never with the box, which may have been typed in since.
+      if (body.backupKeep !== undefined) {
+        form.querySelector('[name="backupKeep"]').defaultValue = fd.get("backupKeep");
+      }
       // Sync the Advanced raw inputs to what was actually saved so the
       // picker view and the raw view can't disagree after a save.
       const mbRaw = form.querySelector('[name="enrichMusicBrainzBaseURL"]');
@@ -6545,8 +6557,9 @@ function mountJobTrays() {
         hint: "0 turns the periodic snapshot off; the button above still writes one.",
       },
       {
-        field: "backupKeep", type: "number", min: 1,
+        field: "backupKeep", type: "number",
         label: "Keep", unit: "snapshots",
+        hint: "0 is the default, 7; a negative number keeps every snapshot.",
       },
     ],
     link: { href: "/settings?tab=backups", text: "Backup settings →" },
