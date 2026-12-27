@@ -950,6 +950,7 @@ type ownershipShown struct {
 	Error           string   `json:"error"`
 	RetryShown      bool     `json:"retryShown"`
 	Result          string   `json:"result"`
+	DupeNote        string   `json:"dupeNote"`
 	Busy            string   `json:"busy"`
 	FilesDisabled   bool     `json:"filesDisabled"`
 	FolderDisabled  bool     `json:"folderDisabled"`
@@ -1308,6 +1309,7 @@ const shown = () => {
     error: text("upload-error"),
     retryShown: shows(el("upload-retry")),
     result: text("upload-result"),
+    dupeNote: text("upload-dupe-note"),
     busy: text("upload-busy"),
     filesDisabled: el("upload-files").disabled,
     folderDisabled: el("upload-folder").disabled,
