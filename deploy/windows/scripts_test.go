@@ -622,6 +622,21 @@ func TestSetupWritesTheFolderAskedFor(t *testing.T) {
 			"upscale:\r\n    enabled: true\r\nlibraryName: home-pc\r\n",
 			"upscale:\r\n    variantsDir: 'E:\\new'\r\n    enabled: true\r\nlibraryName: home-pc\r\n",
 		},
+		{
+			"a block with no setting", `E:\new`,
+			"upscale:\nlibraryName: home-pc\n",
+			"upscale:\n  variantsDir: 'E:\\new'\nlibraryName: home-pc\n",
+		},
+		{
+			"over an empty folder", `E:\new`,
+			"upscale:\n    enabled: true\n    variantsDir: \"\"\nlibraryName: home-pc\n",
+			"upscale:\n    enabled: true\n    variantsDir: 'E:\\new'\nlibraryName: home-pc\n",
+		},
+		{
+			"no block", `E:\new`,
+			"libraryName: home-pc\n",
+			"libraryName: home-pc\n\nupscale:\n  variantsDir: 'E:\\new'\n",
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -636,12 +651,35 @@ func TestSetupWritesTheFolderAskedFor(t *testing.T) {
 	}
 }
 
+// TestSetupWritesThroughALinkedConfig is S3 with a config that is a link.
+func TestSetupWritesThroughALinkedConfig(t *testing.T) {
+	t.Parallel()
+	b := installed(t, "").checked()
+	target := filepath.Join(b.library, "..", "settings", "actual.yaml")
+	b.write(target, b.text("upscale:\n  enabled: true\nlibraryName: home-pc\n"))
+	if err := errors.Join(os.Remove(b.config()), os.Symlink(target, b.config())); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("no right to make a link: %v", err)
+		}
+		t.Fatal(err)
+	}
+	b.set(`BRIDGE_VARIANTS=E:\new`)
+	b.wantDone(b.run(setupScript, asFile))
+	if info, err := os.Lstat(b.config()); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the config is no link any more: %v, %v", info, err)
+	}
+	b.wantText(target, b.text("upscale:\n  variantsDir: 'E:\\new'\n  enabled: true\nlibraryName: home-pc\n"))
+	b.wantFolder(`E:\new`)
+	b.wantAlone(target)
+	b.wantAlone(b.config())
+}
+
 // TestSetupAddsWhatAFreshInstallLacks is S3 where this run makes the config.
 func TestSetupAddsWhatAFreshInstallLacks(t *testing.T) {
 	const wan = "\n# Operator-added: WAN endpoint reachable via the router's port-forward\n" +
 		"# of 7788 -> this host. Magic-DNS *.ts.net is auto-advertised separately\n" +
 		"# when Tailscale is running.\ncustomEndpoints:\n  - https://203.0.113.1:7788\n"
-	for _, how := range []string{throughPipe} {
+	for _, how := range []string{asFile, throughPipe} {
 		t.Run(how, func(t *testing.T) {
 			t.Parallel()
 			b := newBox(t).checked()
@@ -839,6 +877,7 @@ func TestRotateAsksToPairAgainOnlyAfterARotation(t *testing.T) {
 		{"a rotation and no bridge", asFile, "bridge=1", true, []string{"no bridge is running"}},
 		{"a rotation and no bridge", throughPipe, "bridge=1", true, []string{"no bridge is running"}},
 		{"a rotation and no start", asFile, "Start-ScheduledTask=1,bridge=1", true, []string{"the scheduled task could not be started"}},
+		{"a rotation", asFile, "", true, nil},
 		{"a rotation", throughPipe, "", true, nil},
 	} {
 		t.Run(c.name+" "+c.how, func(t *testing.T) {

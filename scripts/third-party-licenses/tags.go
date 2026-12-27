@@ -177,7 +177,7 @@ var reviewedBuildSites = map[string][]string{
 		"go build -tags @TAGS@ -ldflags $ldflags -o (Join-Path $binDir 'bridge.exe') .\\cmd\\bridge",
 	},
 	"deploy/windows/update-bridge-windows.ps1": {
-		"go build -tags @TAGS@ -ldflags $ldflags -o $exe .\\cmd\\bridge",
+		"go build -tags @TAGS@ -ldflags $ldflags -o $new .\\cmd\\bridge",
 	},
 	"internal/player/hotplug/testdata/uevent/reconstruct.py": {
 		"(GOOS=linux GOARCH=arm64 go test -c ./internal/player/hotplug), copy it",
