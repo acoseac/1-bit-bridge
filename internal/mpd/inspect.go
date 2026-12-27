@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/acoseac/1-bit-bridge/internal/mpd/conf"
@@ -91,11 +92,11 @@ type Report struct {
 // every fmt verb prints as an address, where it would print the fields of a
 // struct. Nothing changes it once Inspect has returned.
 type reportPaths struct {
-	endpoint  string // the address dialled, whether or not MPD answered
-	conf      string // the configuration file read
-	music     string // the folder MPD plays from, "" when that is not known
-	written   string // music_directory as the file has it
-	otherUser bool   // the file's MayRunAsAnotherUser
+	endpoint string    // the address dialled, whether or not MPD answered
+	conf     string    // the configuration file read
+	music    string    // the folder MPD plays from, "" when that is not known
+	written  string    // music_directory as the file has it
+	said     conf.File // the file as read, less its passwords, for the user it names
 }
 
 // kept is r's paths for use: the exported fields for a report made by hand,
@@ -119,19 +120,20 @@ func (r Report) ConfFile() string { return r.kept().conf }
 // one written with ~ that may be another user's.
 func (r Report) MusicFolder() string { return r.kept().music }
 
-// MusicFolderIn is MusicFolder once the configuration has been read again as
-// f, the zero File where it could not be. It expands nothing, since that can
-// stat: for a folder written with ~ or a variable it is the one Inspect
-// settled on while f still says what the file said then, about the user too,
-// and "" otherwise.
-func (r Report) MusicFolderIn(f conf.File) string {
+// MusicFolderIn is MusicFolder once the configuration has been read again, as
+// f, or could not be, which leaves the folder Inspect settled on. It expands
+// nothing, since that can stat: for a folder written with ~ or a variable it
+// is Inspect's while f says what the file said then, the user it names
+// included, and "" otherwise. A file that names no folder has Inspect's only
+// where the one read then named none either.
+func (r Report) MusicFolderIn(f conf.File, read bool) string {
 	k := r.kept()
 	switch {
-	case f.MusicDirectory == "":
+	case !read:
 		return k.music
-	case !expandable(f.MusicDirectory):
+	case f.MusicDirectory != "" && !expandable(f.MusicDirectory):
 		return f.MusicDirectory
-	case f.MusicDirectory == k.written && f.MayRunAsAnotherUser() == k.otherUser:
+	case k.conf != "" && f.MusicDirectory == k.written && (f.MusicDirectory == "" || f.SameUserAs(k.said)):
 		return k.music
 	}
 	return ""
@@ -203,13 +205,16 @@ func Inspect(ctx context.Context, opt Options) Report {
 	paths := &reportPaths{}
 	rep := Report{paths: paths}
 	var file *conf.File
-	named := opt.Conf // the file as it was named, or found, no link followed
+	named := opt.Conf // the file as it was named, made absolute, or found: no link followed
 	if opt.Root != "" {
 		sw, probs := detectSoftware(opt.Root)
 		rep.Software = sw
 		rep.Problems = append(rep.Problems, probs...)
 	}
 	if opt.Conf != "" {
+		if abs, err := filepath.Abs(opt.Conf); err == nil {
+			named = abs
+		}
 		f, err := conf.ReadHost(opt.Root, opt.Conf)
 		if err != nil {
 			rep.Problems = append(rep.Problems, "conf: "+err.Error())
@@ -230,7 +235,7 @@ func Inspect(ctx context.Context, opt Options) Report {
 	}
 	if file != nil {
 		applyConf(&rep, *file)
-		paths.conf, paths.written, paths.otherUser = file.Path, file.MusicDirectory, file.MayRunAsAnotherUser()
+		paths.conf, paths.written, paths.said = file.Path, file.MusicDirectory, file.Display()
 	}
 	endpoint := opt.Endpoint
 	if endpoint == "" && file != nil {
@@ -257,7 +262,7 @@ func Inspect(ctx context.Context, opt Options) Report {
 			}
 		}
 	}
-	own := !paths.otherUser && underOwnHome(named, env)
+	own := !paths.said.MayRunAsAnotherUser() && underOwnHome(named, env)
 	var known bool
 	if paths.music, known = musicFolder(paths.written, daemon, own, env); !known {
 		rep.Problems = append(rep.Problems, redactConf(file,

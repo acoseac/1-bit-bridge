@@ -82,6 +82,13 @@ func TestTheMusicFolderInspectKeeps(t *testing.T) {
 		{"$XDG_MUSIC_DIR", own, "$XDG_MUSIC_DIR/x", "", "", "/media/music/x", nil},
 		{"a file under XDG_CONFIG_HOME", "conf/mpd/mpd.conf", tilde, "", "", "/home/pi/Music", nil},
 		{"a file in a home that is a link", "real/pi/mpd.conf", tilde, "", "", "ROOT/home/pi/Music", linked("real", "home", onHost("home/pi/mpd.conf"))},
+		{"a relative name below the home", own, tilde, "", "", "ROOT/home/pi/Music", func(t *testing.T, root string, opt *Options) {
+			if runtime.GOOS == "windows" {
+				t.Skip("a home MPD expands begins with /")
+			}
+			t.Chdir(filepath.Join(root, "home", "pi"))
+			opt.Root, opt.Home, opt.Conf = "", root+"/home/pi", ".config/mpd/mpd.conf"
+		}},
 		{"an absolute folder", own, "/srv/mine", "", "/srv/music", "/srv/mine", nil},
 		{"a URL", own, "nfs://nas/music", "", "/srv/music", "nfs://nas/music", nil},
 		{"no folder in the file", own, "", "", "/srv/music", "/srv/music", nil},
@@ -135,11 +142,85 @@ func TestTheMusicFolderInspectKeeps(t *testing.T) {
 	}
 }
 
+// TestTheMusicFolderOnceTheFileIsReadAgain: Inspect settles on the folder the
+// daemon names over its socket, and the file changes afterwards. For one
+// written with ~ that folder is still the one to use only while the value and
+// every user the file and its includes name are what they were, and nothing
+// that may name one went unread either time. A file that names no folder has
+// it only where the one Inspect read named none, and a file that cannot be
+// read keeps it. isDir puts a directory in a file's place, which no user can
+// read as one.
+func TestTheMusicFolderOnceTheFileIsReadAgain(t *testing.T) {
+	const folder, isDir, include, pattern = "/srv/music", "\x00", "include \"more.conf\"\n", "include_optional \"d/*.conf\"\n"
+	const alice, tilde = "user \"alice\"\n" + include, "music_directory \"~/Music\"\n"
+	type files map[string]string
+	for _, tc := range []struct {
+		name        string
+		first, then files // what differs at the inspection, and after it
+		want        string
+	}{
+		{"nothing changed", nil, nil, folder},
+		{"alice, then bob", nil, files{"mpd.conf": "user \"bob\"\n" + include + tilde}, ""},
+		{"alice, then no user", nil, files{"mpd.conf": include + tilde}, ""},
+		{"another folder", nil, files{"mpd.conf": alice + "music_directory \"~/Other\"\n"}, ""},
+		{"an include gains a user", nil, files{"more.conf": "user \"bob\"\n"}, ""},
+		{"an include within one gains a user", nil, files{"deep.conf": "user \"bob\"\n"}, ""},
+		{"an include that cannot be read now", nil, files{"more.conf": isDir}, ""},
+		{"an include within one that cannot be read now", nil, files{"deep.conf": isDir}, ""},
+		{"an include that could not be read then", files{"more.conf": isDir}, files{"more.conf": ""}, ""},
+		{"a pattern now", nil, files{"more.conf": pattern}, ""},
+		{"a pattern then and now", files{"more.conf": pattern}, nil, ""},
+		{"a line too long", nil, files{"more.conf": strings.Repeat("x", 65<<10) + "\n"}, ""},
+		{"a user that does not parse", nil, files{"more.conf": "user bob\n"}, ""},
+
+		{"no folder now", nil, files{"mpd.conf": alice}, ""},
+		{"an empty folder now", nil, files{"mpd.conf": alice + "music_directory \"\"\n"}, ""},
+		{"no folder then or now, another user", files{"mpd.conf": alice}, files{"mpd.conf": "user \"bob\"\n"}, folder},
+		{"no folder now, and no file read then", files{"mpd.conf": isDir}, files{"mpd.conf": alice}, ""},
+		{"an absolute folder now", nil, files{"mpd.conf": alice + "music_directory \"/srv/other\"\n"}, "/srv/other"},
+		{"a file that cannot be read now", nil, files{"mpd.conf": isDir}, folder},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := shortDir(t)
+			file, sock := filepath.Join(dir, "mpd.conf"), filepath.Join(dir, "s")
+			put := func(texts files) {
+				for name, text := range texts {
+					path := filepath.Join(dir, name)
+					if err := os.RemoveAll(path); err != nil {
+						t.Fatal(err)
+					}
+					if text != isDir {
+						writeFile(t, path, text)
+					} else if err := os.Mkdir(path, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			put(files{"mpd.conf": alice + tilde, "more.conf": "include \"deep.conf\"\n", "deep.conf": "# nothing\n"})
+			put(tc.first)
+			socketMPD(t, sock, folder)
+			rep := Inspect(context.Background(), Options{Conf: file, Endpoint: sock})
+			if rep.MusicFolder() != folder {
+				t.Fatalf("Inspect settled on %q; problems %q", rep.MusicFolder(), rep.Problems)
+			}
+			put(tc.then)
+			f, err := conf.ReadHost("", file)
+			if unread := tc.then["mpd.conf"] == isDir; (err != nil) != unread {
+				t.Fatalf("reading the file again: %v, want an error %v", err, unread)
+			}
+			if got := rep.MusicFolderIn(f, err == nil); got != tc.want {
+				t.Errorf("the folder is %q, want %q; problems %q", got, tc.want, f.Problems)
+			}
+		})
+	}
+}
+
 // TestPathsThatHoldThePasswordAreKeptAndNotShown: with the password mpd, the
 // socket, the configuration file's path and the music folder are given for
 // use as they are, and the daemon is reached at that socket. The exported
 // fields, and every way of printing the report, say [redacted] in the place
-// of the password.
+// of the password. The file's user is called mpd too, so that name is not
+// printed either.
 func TestPathsThatHoldThePasswordAreKeptAndNotShown(t *testing.T) {
 	// A JSON key and the types' names in %#v hold the word and are no value.
 	names := regexp.MustCompile(`"mpd":|\bmpd\.(?:Report|Software|Daemon|Output|Named\w+|reportPaths)\b`)
@@ -155,7 +236,7 @@ func TestPathsThatHoldThePasswordAreKeptAndNotShown(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(shortDir(t), "mpd")
 			sock, file, music := dir+"/s", dir+"/mpd.conf", dir+"/music"
-			text, version := "password \"mpd\"\nbind_to_address \""+sock+"\"\n", ""
+			text, version := "user \"mpd\"\npassword \"mpd\"\nbind_to_address \""+sock+"\"\n", ""
 			if tc.named {
 				text += "music_directory \"" + music + "\"\n"
 			}

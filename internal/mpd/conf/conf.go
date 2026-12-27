@@ -1,7 +1,7 @@
 // Package conf reads an MPD configuration file: the settings the bridge
 // needs in order to find the daemon and to describe how it plays
 // (where it listens, the outputs, replay gain, the resampler, the
-// filters), its music directory and whether MPD may run as another user,
+// filters), its music directory and the user it names for MPD to run as,
 // and nothing else.
 //
 // The grammar is MPD's, from src/config/File.cxx and src/util/Tokenizer.cxx
@@ -40,6 +40,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -131,15 +132,24 @@ type File struct {
 
 	passwords    []string
 	hadResampler bool
-	otherUser    bool
+	users        []string // every top-level user, an included file's too, in order
+	userUnread   bool     // something that may hold a user was not read
 }
 
 // MayRunAsAnotherUser reports whether MPD may run as another user than the
 // one who starts it, whose home a '~' in this file then is: a top-level user
 // was read, here or in an included file, or something that may hold one was
-// not read (an include not followed or unreadable, a line too long). An
-// optional include that is not there holds none. The name is not kept.
-func (f File) MayRunAsAnotherUser() bool { return f.otherUser }
+// not read (an include not followed or unreadable, a line too long, a user
+// whose value does not parse). An optional include that is not there holds
+// none. Nothing here gives a user's name out.
+func (f File) MayRunAsAnotherUser() bool { return f.userUnread || len(f.users) > 0 }
+
+// SameUserAs reports whether f and g name the same user for MPD to run as,
+// or both name none: never where something that may hold one was not read, in
+// either.
+func (f File) SameUserAs(g File) bool {
+	return !f.userUnread && !g.userUnread && slices.Equal(f.users, g.users)
+}
 
 // AudioOutput is one audio_output block. An omitted setting is an empty
 // string, which for enabled means the file did not say: MPD then enables
@@ -636,7 +646,7 @@ func parseFile(text, name, dir string, load *loader) File {
 		ln := i + 1
 		if len(line) > maxLineBytes {
 			p.add(ln, "line longer than %d bytes", maxLineBytes)
-			f.otherUser = true
+			f.userUnread = true
 			continue
 		}
 		trim := trimLeft(line)
@@ -705,15 +715,13 @@ func parseFile(text, name, dir string, load *loader) File {
 		if word == "include" || word == "include_optional" {
 			value, _, ok := p.quoted(ln, rest, false)
 			if !ok || !p.include(ln, value, word == "include_optional") {
-				f.otherUser = true
+				f.userUnread = true
 			}
 			continue
 		}
-		if word == "user" {
-			f.otherUser = true
-		}
 		value, _, ok := p.quoted(ln, rest, word == "password")
 		if !ok {
+			f.userUnread = f.userUnread || word == "user"
 			continue
 		}
 		p.setScalar(ln, word, value)
@@ -795,7 +803,8 @@ func (p *prober) quoted(line int, rest string, secret bool) (value, leftover str
 // (src/config/File.cxx) clears that option's list before adding the
 // new value, and GetParam (src/config/Data.hxx) returns the only
 // element left. bind_to_address and password are the repeatable
-// parameters (Templates.cxx) and are appended. A second resampler
+// parameters (Templates.cxx) and are appended. So is user, of which MPD
+// keeps the last: every one is compared (SameUserAs). A second resampler
 // block is the other shape: ReadConfigBlock throws, and closeBlock
 // keeps the first.
 func (p *prober) setScalar(line int, key, value string) {
@@ -813,6 +822,8 @@ func (p *prober) setScalar(line int, key, value string) {
 		p.file.Port = &n
 	case "password":
 		p.file.passwords = append(p.file.passwords, value)
+	case "user":
+		p.file.users = append(p.file.users, value)
 	case "replaygain":
 		p.file.ReplayGain = value
 	case "volume_normalization":
@@ -993,7 +1004,8 @@ func mergeFile(dst *File, src File) {
 		dst.Port = src.Port
 	}
 	dst.passwords = append(dst.passwords, src.passwords...)
-	dst.otherUser = dst.otherUser || src.otherUser
+	dst.users = append(dst.users, src.users...)
+	dst.userUnread = dst.userUnread || src.userUnread
 	dst.Outputs = append(dst.Outputs, src.Outputs...)
 	if src.hadResampler {
 		if dst.hadResampler {
