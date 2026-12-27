@@ -3,11 +3,14 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/auth"
 	"github.com/acoseac/1-bit-bridge/internal/config"
@@ -153,4 +156,79 @@ func TestServeCover_normalisesKeyCase(t *testing.T) {
 			"canonical lowercase key and every sibling playlist endpoint normalises",
 			resp.StatusCode)
 	}
+}
+
+// TestAPrunedCoverWaitsForAnUploadUnderWay parks an upload between a cover's file
+// and its row and deletes the playlist: the delete's prune waits and touches
+// neither, and once the upload is let go it takes both away.
+func TestAPrunedCoverWaitsForAnUploadUnderWay(t *testing.T) {
+	const scope, id = manifest.CoverScopePlaylist, "5d9a2f4c-8e21-4c3a-9b77-0f1e2d3c4b5a"
+	token, device, srv := newPlaylistTestServer(t)
+	store := srv.playlistStore.(*manifest.Store)
+	srv.WithPlaylistCoverStore(store)
+	cfg := srv.cfgHolder.Clone()
+	cfg.DataDir = t.TempDir()
+	srv.cfgHolder.Store(cfg)
+	ctx := t.Context()
+	put := func(picture string) error { // its own text for its hash
+		return store.PutPlaylistCover(ctx, cfg.DataDir, scope, id, []byte(picture), picture)
+	}
+	requireCover := func(wantFile, wantRow string) {
+		t.Helper()
+		file, err := os.ReadFile(manifest.PlaylistCoverPath(cfg.DataDir, scope, id, "jpg"))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if row := srv.coverHashForKey(context.Background(), scope, id); string(file) != wantFile || row != wantRow {
+			t.Errorf("the cover's file holds %q and its row names %q, want %q and %q", file, row, wantFile, wantRow)
+		}
+	}
+	await := func(ch <-chan struct{}, late string) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(10 * time.Second):
+			t.Fatal(late)
+		}
+	}
+	if err := errors.Join(put("old"), store.UpsertPlaylist(ctx, device, manifest.PlaylistRow{ID: id, Name: "Favs", LastModifiedAt: 1}, nil)); err != nil {
+		t.Fatal(err)
+	}
+
+	parked, waits, held := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	store.SetAfterCoverWriteForTest(func() error { close(parked); <-held; return nil })
+	store.SetCoverLockWaitsForTest(sync.OnceFunc(func() { close(waits) }))
+	start := func(change func()) <-chan struct{} {
+		ended := make(chan struct{})
+		go func() { defer close(ended); change() }()
+		t.Cleanup(func() { release(); await(ended, "a change of the cover did not end") })
+		return ended
+	}
+	var putErr error
+	uploaded := start(func() { putErr = put("new") })
+	await(parked, "the upload did not write its file")
+	rec := httptest.NewRecorder()
+	deleted := start(func() {
+		req := httptest.NewRequest("DELETE", "/v1/playlists/"+id, nil).WithContext(ctx)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Device-Token", device)
+		srv.Handler().ServeHTTP(rec, req)
+	})
+	select {
+	case <-waits:
+	case <-deleted:
+		t.Error("the delete did not wait for the upload under way")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the delete neither waited nor ended")
+	}
+	requireCover("new", "old")
+
+	release()
+	await(uploaded, "the upload let go did not end")
+	await(deleted, "the delete did not end")
+	if putErr != nil || rec.Code != 200 {
+		t.Errorf("the upload answered %v and the delete %d, want no error and 200", putErr, rec.Code)
+	}
+	requireCover("", "")
 }

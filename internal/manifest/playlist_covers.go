@@ -114,7 +114,9 @@ type PlaylistCover struct {
 	UpdatedAt int64
 }
 
-// SetPlaylistCover upserts a cover mapping. Writer contract — s.mu.
+// SetPlaylistCover upserts a cover mapping, the row alone: a cover's file and its
+// row change together, through PutPlaylistCover and CopyPlaylistCover. Writer
+// contract — s.mu.
 func (s *Store) SetPlaylistCover(ctx context.Context, c PlaylistCover) error {
 	if c.Scope == "" || c.Key == "" || c.ImageHash == "" {
 		return errors.New("manifest: SetPlaylistCover requires scope, key, image_hash")
@@ -166,9 +168,9 @@ func (s *Store) GetPlaylistCover(ctx context.Context, scope, key string) (Playli
 	return c, true, nil
 }
 
-// DeletePlaylistCover removes a cover mapping and returns the removed row's
-// (hash, ext) so the caller can unlink the on-disk JPEG; ok=false when there
-// was nothing to remove. Writer contract — s.mu.
+// DeletePlaylistCover removes a cover mapping, the row alone, and returns the
+// removed row's (hash, ext); ok=false when there was nothing to remove. A cover
+// is removed with its on-disk JPEG by RemovePlaylistCover. Writer contract — s.mu.
 func (s *Store) DeletePlaylistCover(ctx context.Context, scope, key string) (hash, ext string, ok bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -235,7 +237,7 @@ func (s *Store) PlaylistCoversByScope(ctx context.Context, scope string) (map[st
 //     revived playlist come back intact.
 //
 // The operator already has the precise tool: `DELETE /api/playlists/{id}/cover`
-// → DeletePlaylistCover. This function stays as the primitive for a future
+// → RemovePlaylistCover. This function stays as the primitive for a future
 // EXPLICIT maintenance sweep (the `bridge upscale --gc` shape — operator-
 // triggered, with the live key set computed at that moment), never for an
 // automatic one. Any caller added here must be able to say why its keep-set is

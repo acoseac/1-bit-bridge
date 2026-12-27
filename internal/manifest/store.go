@@ -152,6 +152,22 @@ type Store struct {
 	// (SetResetEnrichedBeforeCommitForTest). Production leaves it nil.
 	resetEnrichedBeforeCommit func(context.Context) error
 
+	// coverMu is held across a playlist cover's file and its row by every change
+	// of one (playlist_covers_files.go), so the two always belong together. It
+	// is taken before mu, never by a caller that holds mu.
+	coverMu sync.Mutex
+
+	// afterCoverWrite, when set, runs in every change of a cover that writes its
+	// file, once the file is written and before its row is, under coverMu. A
+	// non-nil error is the write's own. Tests hold the change there
+	// (SetAfterCoverWriteForTest). Production leaves it nil.
+	afterCoverWrite func() error
+
+	// coverLockWaits, when set, runs in a change of a cover that finds coverMu
+	// held, before it waits for it (SetCoverLockWaitsForTest). Production leaves
+	// it nil.
+	coverLockWaits func()
+
 	// holdNoLocks records that openStore's lifetime-lock hold went on without a
 	// kernel lock because the filesystem definitively answered it keeps none.
 	holdNoLocks bool
