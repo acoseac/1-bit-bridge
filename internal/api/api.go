@@ -1801,9 +1801,11 @@ type UPnPUpstreamPublicServer struct {
 	// is presently in the SSDP discovery cache (refreshed every M-SEARCH,
 	// evicted after ServerTTL ≈ 180s) — so when the operator powers the
 	// upstream (e.g. a Chord 2Go) OFF, this flips false within the TTL
-	// window even though the BRIDGE itself stays reachable. Manual-URL
-	// upstreams aren't in the SSDP cache, so they report true here (their
-	// real reachability surfaces as a 503 `upnp_server_offline` on fetch).
+	// window even though the BRIDGE itself stays reachable. A manual-URL
+	// upstream is in that cache too, under the bridge's own key for it, but
+	// this row asks for the configured UDN alone, so it reports true here
+	// (its real reachability surfaces as a 503 `upnp_server_offline` on
+	// fetch).
 	// iOS uses this to stop offering tracks whose upstream is down instead
 	// of letting the fetch 503 on tap. ALWAYS emitted (not omitempty —
 	// `false` is the load-bearing value); a pre-feature bridge omits the

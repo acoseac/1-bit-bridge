@@ -144,12 +144,21 @@ func waitForRoot(t *testing.T, ch <-chan string, msg string) string {
 	return ""
 }
 
-// mustSayOnce fails the test unless the watcher said it held a root once,
-// at Warn, and that it watched it again once.
+// mustSayOnce fails the test unless the watcher said at Warn that it held a
+// root, never twice in a row for the same finding, and once that it watched it
+// again. One hold may take two lines: the volume is mounted in two steps
+// (mount), so a look between them finds something else than the one before,
+// and the watcher says so (holdRoot).
 func mustSayOnce(t *testing.T, rec *loggingtest.Recorder) {
 	t.Helper()
-	if got := rec.Failures(msgWatchRootHeld); len(got) != 1 {
-		t.Errorf("the watcher said it held the root %d times, want once:\n%v", len(got), got)
+	lines := heldLines(rec)
+	if warned := rec.Failures(msgWatchRootHeld); len(lines) == 0 || len(warned) != len(lines) {
+		t.Errorf("the watcher said it held the root %d times, %d of them at Warn, want one or more, all at Warn: %q", len(lines), len(warned), lines)
+	}
+	for i := 1; i < len(lines); i++ {
+		if lines[i][0] == lines[i-1][0] {
+			t.Errorf("the watcher said twice in a row that it held the root for reads=%q: %q", lines[i][0], lines)
+		}
 	}
 	if got := rec.Lines(msgWatchRootResumed); len(got) != 1 {
 		t.Errorf("the watcher said it watched the root again %d times, want once:\n%v", len(got), got)

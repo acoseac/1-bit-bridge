@@ -91,6 +91,19 @@ func TestAdmin_ConfiguredServers_IncludesManualURLServers(t *testing.T) {
 		t.Errorf("UDN server RoutedTracks = %d; want 1",
 			rowsByName["UDN Server"].RoutedTracks)
 	}
+	// Neither has an entry in the discovery cache, so neither reads as seen.
+	// The manual poller then writes one under that same stable key: the
+	// manual server's row takes it, and keeps its count (backlog B1859).
+	for name, row := range rowsByName {
+		if row.Discovered {
+			t.Errorf("%s reads as discovered with no entry in the cache", name)
+		}
+	}
+	cache.UpsertConfigured(upnp.ServerInfo{UDN: manualKey, DeviceUDN: "uuid:Shelf", FriendlyName: "Shelf NAS", LastSeenAt: time.Now()})
+	if row := a.ConfiguredServers(context.Background())[0]; !row.Discovered || row.FriendlyName != "Shelf NAS" ||
+		row.ResolvedUDN != "uuid:Shelf" || row.RoutedTracks != 2 {
+		t.Errorf("manual server with its entry cached = %+v; want it discovered, named, with its device's UDN and its 2 tracks", row)
+	}
 }
 
 func TestAdmin_ForceRescan_AsyncDoesNotBlockHandler(t *testing.T) {

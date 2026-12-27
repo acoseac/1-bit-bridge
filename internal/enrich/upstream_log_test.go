@@ -2,6 +2,8 @@ package enrich
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"io"
 	"log/slog"
@@ -257,59 +259,76 @@ func TestANilReportsFieldKeepsNoStreak(t *testing.T) {
 	}
 }
 
-// A 503 opens the MusicBrainz streak. A later DNS failure is persistent
-// and is not an answer, so it logs no recovery. The next real response does.
+// A 503 opens the MusicBrainz streak. A later failure with no response behind
+// it is not an answer, so it logs no recovery. The next real response does. A
+// certificate this machine does not trust is a persistent one: its track is
+// stamped, with an Error line. "No such host" is what a machine with no
+// network can get (backlog B1826): its track waits, and the streak's one Warn
+// covers it too.
 func TestATransientStreakSurvivesANonResponse(t *testing.T) {
-	var n atomic.Int32
-	mb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		io.WriteString(w, logArtistBody)
-	}))
-	defer mb.Close()
-	caa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("cover art fetched for local art: %s", r.URL.Path)
-	}))
-	defer caa.Close()
-	client := mb.Client()
-	inner := client.Transport
-	client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		switch n.Add(1) {
-		case 1:
-			return &http.Response{
-				StatusCode: http.StatusServiceUnavailable,
-				Status:     "503 Service Unavailable",
-				Header:     make(http.Header),
-				Body:       io.NopCloser(strings.NewReader("busy")),
-				Request:    r,
-			}, nil
-		case 2:
-			return nil, &net.DNSError{Err: "no such host", Name: r.URL.Hostname(), IsNotFound: true}
-		default:
-			return inner.RoundTrip(r)
-		}
-	})
-	rig := newLogTestRig(t, mb, caa, client, nil)
+	for _, c := range []struct {
+		name   string
+		err    error
+		waits  bool
+		errors int
+	}{
+		{"certificate", &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}, false, 1},
+		{"no such host", &net.OpError{Op: "dial", Net: "tcp",
+			Err: &net.DNSError{Err: "no such host", Name: "musicbrainz.org", IsNotFound: true}}, true, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var n atomic.Int32
+			mb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				io.WriteString(w, logArtistBody)
+			}))
+			defer mb.Close()
+			caa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("cover art fetched for local art: %s", r.URL.Path)
+			}))
+			defer caa.Close()
+			client := mb.Client()
+			inner := client.Transport
+			client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				switch n.Add(1) {
+				case 1:
+					return &http.Response{
+						StatusCode: http.StatusServiceUnavailable,
+						Status:     "503 Service Unavailable",
+						Header:     make(http.Header),
+						Body:       io.NopCloser(strings.NewReader("busy")),
+						Request:    r,
+					}, nil
+				case 2:
+					return nil, c.err
+				default:
+					return inner.RoundTrip(r)
+				}
+			})
+			rig := newLogTestRig(t, mb, caa, client, nil)
 
-	rec := loggingtest.Record(t)
-	artists := []string{"Busy Artist", "Other Artist", "Third Artist"}
-	wantRetry := []bool{true, false, false}
-	for i, artist := range artists {
-		tr := logTrack(40+i, true)
-		tr.Artist = artist
-		if got := rig.enrich(t, tr); got != wantRetry[i] {
-			t.Fatalf("track %d unenriched=%v, want %v\n%s", i, got, wantRetry[i], strings.Join(rec.All(), "\n"))
-		}
-		if i == 1 && len(answeredLines(rec, upstreamMusicBrainz)) != 0 {
-			t.Fatalf("a DNS failure ended the streak\n%s", strings.Join(rec.All(), "\n"))
-		}
-	}
-	if got := answeredLines(rec, upstreamMusicBrainz); len(got) != 1 {
-		t.Fatalf("musicbrainz recovery: %d, want 1\n%s", len(got), strings.Join(rec.All(), "\n"))
-	}
-	if got := linesAt(rec, slog.LevelWarn, "MB artist search"); len(got) != 1 {
-		t.Fatalf("warns: %d, want 1\n%s", len(got), strings.Join(rec.All(), "\n"))
-	}
-	if got := linesAt(rec, slog.LevelError, "MB artist search"); len(got) != 1 {
-		t.Fatalf("dns errors: %d, want 1\n%s", len(got), strings.Join(rec.All(), "\n"))
+			rec := loggingtest.Record(t)
+			artists := []string{"Busy Artist", "Other Artist", "Third Artist"}
+			wantRetry := []bool{true, c.waits, false}
+			for i, artist := range artists {
+				tr := logTrack(40+i, true)
+				tr.Artist = artist
+				if got := rig.enrich(t, tr); got != wantRetry[i] {
+					t.Fatalf("track %d unenriched=%v, want %v\n%s", i, got, wantRetry[i], strings.Join(rec.All(), "\n"))
+				}
+				if i == 1 && len(answeredLines(rec, upstreamMusicBrainz)) != 0 {
+					t.Fatalf("a failure with no response ended the streak\n%s", strings.Join(rec.All(), "\n"))
+				}
+			}
+			if got := answeredLines(rec, upstreamMusicBrainz); len(got) != 1 {
+				t.Fatalf("musicbrainz recovery: %d, want 1\n%s", len(got), strings.Join(rec.All(), "\n"))
+			}
+			if got := linesAt(rec, slog.LevelWarn, "MB artist search"); len(got) != 1 {
+				t.Fatalf("warns: %d, want 1\n%s", len(got), strings.Join(rec.All(), "\n"))
+			}
+			if got := linesAt(rec, slog.LevelError, "MB artist search"); len(got) != c.errors {
+				t.Fatalf("errors: %d, want %d\n%s", len(got), c.errors, strings.Join(rec.All(), "\n"))
+			}
+		})
 	}
 }
 
