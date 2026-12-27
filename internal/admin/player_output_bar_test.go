@@ -1141,11 +1141,18 @@ func TestARestoredQueuesRetryPlaysNothing(t *testing.T) { barScenario(t, 2) }
 func TestARetryGoesOnWhereTheTrackFailed(t *testing.T) { barScenario(t, 16) }
 
 // TestWhatComesWhileARetryWaitsKeepsTheTracksPlace pins that wait, up to the
-// reload's metadata: the bar shows the track starting at its place and its
-// length, whatever the reload's `emptied` and a `stalled` say; the listener's
-// seek, Play, Pause and Next win, a relative seek counting from the place; a
-// resume of the browser's own plays it, once; a start refused plays nothing.
-func TestWhatComesWhileARetryWaitsKeepsTheTracksPlace(t *testing.T) { barScenario(t, 36) }
+// reload's metadata: the bar shows the track at its place and its length, a
+// Pause and a wait, whatever the reload's `emptied` and a `stalled` say; that
+// Pause pauses, and Play after it starts at the place; the listener's seek and
+// Next win, a relative seek counting from the place; a resume of the browser's
+// own plays it, once; a start refused plays nothing.
+func TestWhatComesWhileARetryWaitsKeepsTheTracksPlace(t *testing.T) { barScenario(t, 42) }
+
+// TestNextWhileARetryWaitsLeavesNoPauseToPress pins Next in that wait, its
+// barrier held: the bar shows Play at once, still busy, where a Pause would
+// have started the track, and the lock screen says paused; refused, both stay
+// stopped, and the metadata plays nothing.
+func TestNextWhileARetryWaitsLeavesNoPauseToPress(t *testing.T) { barScenario(t, 4) }
 
 // TestPlayOverARetrysMessageStartsWhereTheBarStands pins Play over the message
 // of a second error: it starts, once, at the place the bar still shows.
@@ -1176,8 +1183,9 @@ func TestAnErrorBeforeAPositionedStartsMetadataIsRetriedAsItWas(t *testing.T) { 
 
 // TestASwitchToTheBridgeWhileARetryWaitsHandsOverItsPlace pins the switch in
 // that wait: the bridge goes on from the place, playing only if this browser
-// meant to, and this browser keeps it in the saved queue alone.
-func TestASwitchToTheBridgeWhileARetryWaitsHandsOverItsPlace(t *testing.T) { barScenario(t, 5) }
+// meant to and its reload has not failed, and this browser keeps it in the
+// saved queue alone.
+func TestASwitchToTheBridgeWhileARetryWaitsHandsOverItsPlace(t *testing.T) { barScenario(t, 7) }
 
 // TestARepeatOneReplayBeginsAtItsStartThoughItsSourceFailed pins a repeat-one
 // replay admitted in that wait: it moves the kept place back to the start.

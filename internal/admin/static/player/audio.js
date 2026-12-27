@@ -170,8 +170,18 @@ export function setContinueGate(gate) {
 // paused element supersedes what this browser meant to play there, a
 // positioned handover's play its metadata defers among it, which then only
 // seeks; one the gate never runs shows that element stopped (startDropped).
+// Where an error's retry waits for its metadata the bar shows Pause over such
+// an element (onError): the start shows it stopped at once, still waiting,
+// since that Pause, pressed while the start's barrier is out, would start it.
 function requestStart(run) {
-  if (state.el?.paused) intent = false;
+  if (state.el?.paused) {
+    intent = false;
+    if (state.playing) {
+      state.playing = false;
+      setSessionState("paused");
+      emit();
+    }
+  }
   const gen = playbackGen;
   if (startGate) startGate(run, { drop: () => startDropped(gen) });
 }
@@ -565,9 +575,12 @@ function onError() {
         // refused (B1015).
         if (resumeWait) return;
         if (kept) {
-          // Its metadata seeks there and starts it (init).
-          state.playing = false;
+          // Its metadata seeks there and starts it (init). The music is meant
+          // to go on, so until then the bar shows Pause, waiting, and the lock
+          // screen that it plays, though the element is paused and silent.
+          state.playing = true;
           state.loading = true;
+          setSessionState("playing");
           emit();
           return;
         }
@@ -1106,9 +1119,11 @@ export function toggle() {
     return;
   }
   // A fetch the user aborted (code 1) fires no pause and is no failure: the
-  // bar's Pause still shown pauses, and Play over it once stopped is Play.
+  // bar's Pause still shown pauses, and Play over it once stopped is Play. The
+  // Pause shown while an error's retry waits for its metadata pauses too, over
+  // an element paused already.
   const failed = state.el.error && state.el.error.code !== 1;
-  if (!state.el.paused && !failed) {
+  if ((!state.el.paused || (state.playing && kept)) && !failed) {
     pauseNow();
     return;
   }
@@ -1272,8 +1287,7 @@ function removeFromOrder(i) {
  * letting go resets the element's position. A browser already suspended for
  * the bridge (a pick of the bridge made again while the first is
  * unconfirmed, R3) hands over what it held when it stopped. One whose error's
- * retry waits for its metadata, not playing meanwhile, hands over the place
- * kept, playing where that metadata would start it (B1854).
+ * retry waits for its metadata hands over the place kept (B1854).
  */
 export function handover() {
   const track = state.index >= 0 ? state.queue[state.index] : null;
@@ -1281,7 +1295,7 @@ export function handover() {
   return {
     queue: state.queue.map((t) => ({ ...t })),
     index: state.index,
-    playing: held ? heldPlaying : state.playing || (kept !== null && intent && !resumeWait),
+    playing: held ? heldPlaying : state.playing,
     position: held ? heldAt : Math.floor(placeNow()),
     pcm: !!track && !track.isDsd,
   };

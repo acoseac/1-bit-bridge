@@ -2537,6 +2537,7 @@ S.TestWhatComesWhileARetryWaitsKeepsTheTracksPlace = async () => {
   let held;
   const resumes = async () => { held = await resumeQueued(r); };
   const slide = () => slideTo(r, 500);
+  const press = () => r.byClass("np-btn-play").click();
   for (const { what, before, act, late, seeks, playedAt } of [
     { what: "Next: the next track, and nothing of this one", act: () => r.audio.advance(1), seeks: [], playedAt: [0] },
     { what: "Next, its barrier answered after the metadata", act: () => { held = r.hold = gate(); r.audio.advance(1); }, late: () => held.open(), seeks: [40], playedAt: [0] },
@@ -2544,8 +2545,10 @@ S.TestWhatComesWhileARetryWaitsKeepsTheTracksPlace = async () => {
     { what: "the lock screen's 10 s back, from 40", act: () => session.handlers.seekbackward({}), seeks: [30], playedAt: [30] },
     { what: "its 5 s forward", act: () => session.handlers.seekforward({ seekOffset: 5 }), seeks: [45], playedAt: [45] },
     { what: "its 200 s forward: just before the track's end", act: () => session.handlers.seekforward({ seekOffset: 200 }), seeks: [199.75], playedAt: [199.75] },
-    { what: "Play pressed", act: () => r.byClass("np-btn-play").click(), seeks: [40], playedAt: [0] },
-    { what: "Pause pressed", act: () => session.handlers.pause(), seeks: [40], playedAt: [] },
+    { what: "the bar's Pause pressed", act: press, seeks: [40], playedAt: [] },
+    { what: "that Pause, then Play", act: () => { press(); press(); }, seeks: [40], playedAt: [0] },
+    { what: "that Pause, then Play once the metadata has come", act: press, late: press, seeks: [40], playedAt: [40] },
+    { what: "the lock screen's Pause", act: () => session.handlers.pause(), seeks: [40], playedAt: [] },
     { what: "a resume of the browser's own admitted before the metadata", before: resumes, act: () => held.open(), seeks: [40], playedAt: [0] },
     { what: "and one admitted after it", before: resumes, late: () => held.open(), seeks: [40], playedAt: [40] },
     { what: "the bridge playing since: the start refused", act: () => r.frame(playing({ revision: 900 })), seeks: [40], playedAt: [] },
@@ -2554,9 +2557,11 @@ S.TestWhatComesWhileARetryWaitsKeepsTheTracksPlace = async () => {
     r.el.fire("emptied");
     r.el.fire("stalled");
     const s = r.audio.snapshot();
-    check(`${what}: until then the bar shows it starting at 0:40 of 3:20, not playing`,
-      s.loading && !s.playing && r.el.paused && r.byClass("np-time").own === "0:40" && r.byClass("np-time-total").textContent === "3:20",
-      [s.loading, s.playing, r.el.paused, r.byClass("np-time").own, r.byClass("np-time-total").textContent]);
+    // A resume that waited before the failure still shows it starting.
+    const button = before ? "Play" : "Pause";
+    check(`${what}: until then the bar shows ${button}, waiting at 0:40 of 3:20`,
+      s.loading && s.playing === !before && !!r.find(button) && r.el.paused && r.byClass("np-time").own === "0:40" && r.byClass("np-time-total").textContent === "3:20",
+      [s.loading, s.playing, !!r.find(button), r.el.paused, r.byClass("np-time").own, r.byClass("np-time-total").textContent]);
     act?.();
     await settle();
     r.look();
@@ -2573,6 +2578,28 @@ S.TestWhatComesWhileARetryWaitsKeepsTheTracksPlace = async () => {
     check(`${what}: the bar shows where it will go on, and neither it nor a save put it at 0`, r.neverAt0() && (!seeks.length || shown === duration(seeks[0])), [shown, r.said]);
   }
   check("the start refused is said", r.out.view().line === WORDS.bridgePlaying && !r.audio.snapshot().loading, [r.out.view().line, r.audio.snapshot().loading]);
+};
+
+S.TestNextWhileARetryWaitsLeavesNoPauseToPress = async () => {
+  const r = await failingBar();
+  // The bar's button, whether it shows a wait, and the lock screen's state.
+  const shows = (what, want) => {
+    const got = [r.byClass("np-btn-play").attrs["aria-label"], r.audio.snapshot().loading, session.playbackState];
+    check(what, sameJSON(got, want), got);
+  };
+  await failsAt(r);
+  shows("a retry waits: Pause, busy, and the lock screen playing", ["Pause", true, "playing"]);
+  const held = gate();
+  heldBarrier(r, held, { refuse: true });
+  r.find("Next").click();
+  await settle();
+  shows("Next pressed, its barrier held: Play, busy, and the lock screen paused", ["Play", true, "paused"]);
+  held.open();
+  await settle();
+  shows("that Next refused: both stopped", ["Play", false, "paused"]);
+  r.el.metadata(200);
+  await settle();
+  check("the metadata then puts the track at its place and plays nothing", sameJSON([r.el.seeks, r.el.plays], [[40], []]) && r.el.paused, [r.el.seeks, r.el.plays, r.el.paused]);
 };
 
 S.TestPlayOverARetrysMessageStartsWhereTheBarStands = async () => {
@@ -2716,10 +2743,21 @@ S.TestAnErrorBeforeAPositionedStartsMetadataIsRetriedAsItWas = async () => {
 S.TestASwitchToTheBridgeWhileARetryWaitsHandsOverItsPlace = async () => {
   const r = await failingBar();
   r.s.on("POST", ROUTES.replace, async (e) => answer(recOf(e, { kind: "replace", sent: 2, of: 2 }), playing({ revision: 900 })));
+  // The probe of a source that cannot be used stays unanswered.
+  longTimers();
+  globalThis.fetch = () => new Promise(() => {});
   let held;
-  for (const [what, before] of [["paused before the error", () => session.handlers.pause()], ["a resume of the browser's own waiting", async () => { held = await resumeQueued(r); }]]) {
+  for (const [what, plays, before, act] of [
+    ["a retry waiting", true],
+    ["its reload a source the browser cannot use", false, undefined, () => r.el.fail(4)],
+    ["paused before the error", false, () => session.handlers.pause()],
+    ["a resume of the browser's own waiting", false, async () => { held = await resumeQueued(r); }],
+  ]) {
     await failsAt(r, { before });
-    check(`${what}: handed over at its place, stopped`, sameJSON([r.audio.handover().position, r.audio.handover().playing], [40, false]), r.audio.handover());
+    act?.();
+    await settle();
+    const h = r.audio.handover();
+    check(`${what}: handed over at its place, ${plays ? "playing" : "stopped"}`, sameJSON([h.position, h.playing], [40, plays]), h);
   }
   held.open();
   await settle();
