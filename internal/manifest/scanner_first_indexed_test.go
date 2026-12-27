@@ -321,6 +321,22 @@ func TestAnSACDImageTheScanDidNotReadKeepsItsDates(t *testing.T) {
 	}
 }
 
+// A read that gave a track says nothing against its date: the track has no
+// row because the database refused its batch.
+func TestAnSACDTrackWhoseBatchIsRefusedKeepsItsDate(t *testing.T) {
+	inBothDirections(t, func(t *testing.T, toTwo bool) {
+		c := stageDiscChange(t, toTwo)
+		c.change(t)
+		lift := refuseWrites(t, c.store, `BEFORE INSERT ON tracks WHEN NEW.path = '`+c.path(discSecond)+`'`)
+		rec := loggingtest.Record(t)
+		c.scanAt(t, reproT2, "with the batch refused")
+		mustReportOnce(t, rec, msgUpsertBatch)
+		requireSaved(t, c.store, "with the batch refused", c.key(seededSong), c.key(discFirst), c.key(discSecond))
+		lift()
+		c.requireBack(t, seededSong, discFirst, discSecond)
+	})
+}
+
 // A scan does not read an image that has not changed since its rows were
 // written, so it cannot say that a track without a row was retired.
 func TestAnUnchangedSACDImageSaysNothingAboutItsDates(t *testing.T) {
@@ -344,7 +360,7 @@ func TestAnUnchangedSACDImageSaysNothingAboutItsDates(t *testing.T) {
 }
 
 // A read that completed says which tracks the image has. The others were
-// retired on purpose, so their dates go.
+// retired on purpose, so their dates go. So do those of a deleted image.
 func TestTheDatesOfRetiredSACDTracksGo(t *testing.T) {
 	noSACD := []byte(strings.Repeat("Z", 2_000_000))
 	for _, tc := range []struct {
@@ -362,6 +378,11 @@ func TestTheDatesOfRetiredSACDTracksGo(t *testing.T) {
 		{"a file an earlier scan found to be no SACD", func(t *testing.T, c *folderChange) {
 			c.replaceDisc(t, noSACD, reproT2)
 			if _, err := c.sc.ScanSubtree(context.Background(), c.abs("Artist")); err != nil {
+				t.Fatal(err)
+			}
+		}, 0, nil},
+		{"no file at all", func(t *testing.T, c *folderChange) {
+			if err := os.Remove(c.abs(discImage)); err != nil {
 				t.Fatal(err)
 			}
 		}, 0, nil},
@@ -530,7 +551,8 @@ func TestADeletedFileLeavesNoSavedDate(t *testing.T) {
 
 // A scan that was cancelled, or that ran before the library took the form
 // the dates were saved for, is done with none of them, whatever rows it
-// wrote.
+// wrote. Nor is one that the library changed under: the dates it loaded are
+// saved anew by then.
 func TestAScanThatSettlesNothingKeepsEverySavedDate(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -569,6 +591,25 @@ func TestAScanThatSettlesNothingKeepsEverySavedDate(t *testing.T) {
 			if n := countTracksHelper(t, c.store); n != len(roots) {
 				t.Fatalf("the scan wrote %d rows, want %d", n, len(roots))
 			}
+			c.setRoots()
+		}},
+		{"changed back while it reads the files", func(t *testing.T, c *folderChange) {
+			c.change(t)
+			var once sync.Once
+			var err error
+			c.sc.openAudio = func(abs string) (extractSource, error) {
+				once.Do(func() {
+					_, err = c.store.RecordFirstIndexedCarryAndWipe(context.Background(), c.toTwo, filepath.Base(c.root))
+				})
+				return os.Open(abs)
+			}
+			c.scanAt(t, reproT2, "changed back meanwhile")
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.sc.openAudio = nil
+			c.requireOriginalDates(t, "changed back meanwhile", seededSong)
+			c.toTwo = !c.toTwo
 			c.setRoots()
 		}},
 	} {
