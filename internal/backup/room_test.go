@@ -196,7 +196,7 @@ func TestAPassThatKeepsFailingStopsAtItsNumber(t *testing.T) {
 		left    []int    // by place in bundles
 	}{
 		{"one below keep", 3, []string{v, v, v, v, v}, []int{0, 1}},
-		{"keep 1 keeps one", 1, []string{v, v, v}, []int{0}},
+		{"keep 1 keeps the newest, and the newest verified", 1, []string{bundleLegacy, v, v}, []int{0, 1}},
 		{"the newest verified stays beside them", 3, []string{f, f, v, v, v}, []int{0, 1, 2}},
 		{"the newest verified is the oldest", 2, []string{f, f, v}, []int{0, 2}},
 		{"one whose check its owner owes stays", 2, []string{v, bundleOwned, v}, []int{0, 1}},
