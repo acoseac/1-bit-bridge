@@ -111,9 +111,9 @@ escape. The hiding reads 5.2 to 5.5 MiB/s, where the base's rules read 6.4 to 6.
 The machine holds no bridge's log, so this branch's bridge ran once on loopback, its output in the log its console
 reads, as a service has it, and refused two requests that named an IPv6 host. It wrote 17 lines, 7 of them JSON
 records. The download as the page asks for it by default gave the two warnings. The redacted download and the
-bundle, asked with `redact=false` too, named neither an address nor the run's folder. Against round 1's rules those
-two warnings alone came out otherwise, their address now hidden. So did 12 of the 7,386 lines that round 1's test
-runs printed, each for an address now hidden.
+bundle, asked with `redact=false` too, held neither of the two addresses nor the run's folder. Against round 1's
+rules those two warnings alone came out otherwise, their address now hidden. So did 12 of the 7,386 lines that
+round 1's test runs printed, each for an address now hidden.
 
 On this round's code: `internal/admin` in full, 1,447 tests by name declared, started and finished, 1,446 pass and
 the one skip of round 1, and the same again under `-race`, which round 1 had not run; the 30 tests of the hiding,
