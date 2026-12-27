@@ -612,8 +612,8 @@ const servedHistoryPathSQL = `EXISTS (SELECT 1 FROM tracks t WHERE t.path = h.pa
 // IN-list to stay well under SQLite's bound-variable limit. A path that is no
 // served track doesn't appear in the result, and the caller drops it: the
 // second guard, for the paths PlayCountsByHourPath reads without asking and
-// for a track that went between an aggregation and this read. Read path — no
-// s.mu.
+// for a track that went between an aggregation and this read (unless the
+// caller holds its favorites row from before). Read path — no s.mu.
 func (s *Store) TrackFeaturesForPaths(ctx context.Context, paths []string) ([]TrackFeatureRow, error) {
 	const chunk = 400
 	var out []TrackFeatureRow

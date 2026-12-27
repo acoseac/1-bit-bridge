@@ -107,7 +107,9 @@
   track is a play. `LovedArtistDeepCuts` joins `tracks` itself. `TopTracks`, the console's list of
   the most played, is no mix and keeps a deleted track on purpose. The drop after the lookup
   (`TrackFeaturesForPaths`, `itemsFromPaths`) stays as the second guard: for Time of Day's paths,
-  and for a track that went between the two reads.
+  and for a track that went between the two reads. It is not a complete one: a favorite whose row
+  was read before the track went puts it back into the shared feature map, so that one build can
+  still hold it. That is older than this rule, and the next build drops it.
   **Residuals, accepted.** The plays belong to a path. A renamed file's plays stay with its old
   path, its count under the new one starts with whatever that path already has, and nothing carries
   them over; a track that comes back to its old path counts again with the plays still kept.
