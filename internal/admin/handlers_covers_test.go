@@ -14,6 +14,7 @@ import (
 	"image/png"
 	"io"
 	"io/fs"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"runtime"
@@ -416,7 +417,7 @@ func TestAChangeOfACoverWaitsForTheOneUnderWay(t *testing.T) {
 
 // TestACoverThatCannotBeReadIsNotReplaced: a cover whose bytes could not be put
 // back after a failure is not written over, though a rename would take its place;
-// it can still be deleted, and a new one uploaded then.
+// it can still be deleted, and a new one uploaded then. Its picture is answered 500.
 func TestACoverThatCannotBeReadIsNotReplaced(t *testing.T) {
 	const scope, key = manifest.CoverScopePlaylist, coverPlaylist
 	const noAccess = "one this user may not read"
@@ -446,6 +447,9 @@ func TestACoverThatCannotBeReadIsNotReplaced(t *testing.T) {
 			if err := c.spoil(path, fi.Size()); err != nil {
 				t.Fatal(err)
 			}
+			if w, _ := playerGet(t, srv, "/api/library/collection-cover/"+scope+"/"+key+"?v="+old); w.Code != http.StatusInternalServerError {
+				t.Errorf("its picture was answered %d, want 500", w.Code)
+			}
 			body, _ := coverUpload(t, 50)
 			if got := sendCover(t.Context(), srv, "POST", scope, key, bytes.NewReader(body)); got != "500 could not write cover" {
 				t.Errorf("upload: %s, want 500 could not write cover", got)
@@ -464,5 +468,94 @@ func TestACoverThatCannotBeReadIsNotReplaced(t *testing.T) {
 			requireCover(t, srv, scope, key, "", "")
 			storeCover(t, srv, scope, key, 50)
 		})
+	}
+}
+
+// TestACollectionSaysWhichPictureItsCoverIs (backlog B1844): a playlist and a smart
+// mix, in their list and on their own page, give the hash of the picture that is
+// their cover, which its address carries: another for another picture, the same for
+// the same one again, and no such field where there is no cover.
+func TestACollectionSaysWhichPictureItsCoverIs(t *testing.T) {
+	const mix = "heavy-rotation"
+	srv, _, _ := newTestServer(t)
+	seedCollectionLibrary(t, srv.deps.Manifest)
+	if err := srv.deps.Manifest.UpsertPlaylist(t.Context(), "dev-token",
+		manifest.PlaylistRow{ID: coverPlaylist, Name: "Mixed", LastModifiedAt: 1},
+		[]manifest.PlaylistItemRow{{Path: "A/Alpha/01.flac"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.deps.Manifest.ReplaceSmartPlaylists(t.Context(), []manifest.StoredSmartPlaylist{{
+		Slug: mix, Kind: "heavyRotation", Title: "Heavy Rotation", ItemsJSON: []byte(`[{"path":"A/Alpha/01.flac"}]`),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ scope, route, key string }{
+		{manifest.CoverScopePlaylist, "/api/player/playlists", coverPlaylist},
+		{manifest.CoverScopeSmartMix, "/api/player/mixes", mix},
+	} {
+		for step, side := range []int{0, 40, 50, 50, 0} { // of the picture uploaded, 0 for its cover removed
+			var want any // nil for no field
+			if side > 0 {
+				want = storeCover(t, srv, c.scope, c.key, side)
+			} else if got := sendCover(t.Context(), srv, "DELETE", c.scope, c.key, nil); got != "204" {
+				t.Fatalf("delete: %s, want 204", got)
+			}
+			_, list := playerGet(t, srv, c.route)
+			_, page := playerGet(t, srv, c.route+"/"+c.key)
+			rows, _ := list["collections"].([]any)
+			for where, said := range map[string]any{"list": append(rows, nil)[0], "page": page["collection"]} {
+				row, _ := said.(map[string]any)
+				if got, there := row["coverVersion"]; row["id"] != c.key || got != want || there != (want != nil) {
+					t.Errorf("step %d, the %s of %s %v: coverVersion %v (there: %v), want %v", step, where, c.scope, row["id"], got, there, want)
+				}
+			}
+		}
+	}
+}
+
+// TestACoverIsKeptForAYearOnlyAsThePictureItsAddressNames (backlog B1844): an answer
+// may be kept for a year only where the address's v is the hash of the bytes it
+// serves, the file's. A picture's that was replaced, an invented one and, while a new
+// picture has its file and not yet its record, the record's are not kept at all: a
+// day under another picture's address could bring the wrong one back once the old one
+// is chosen again. An address with no v is kept a day. Without its file there is no
+// cover.
+func TestACoverIsKeptForAYearOnlyAsThePictureItsAddressNames(t *testing.T) {
+	const scope, key = manifest.CoverScopeSmartMix, "drive-mix"
+	const year, never, day = "private, max-age=31536000, immutable", "private, no-store", "private, max-age=86400"
+	srv, _, _ := newTestServer(t)
+	path := manifest.PlaylistCoverPath(srv.deps.CfgHolder.Load().DataDir, scope, key, "jpg")
+	written := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+	requireAnswers := func(when, picture string, kept map[string]string) {
+		t.Helper()
+		if err := os.Chtimes(path, written, written); err != nil {
+			t.Fatal(err)
+		}
+		for v, cache := range kept {
+			w, _ := playerGet(t, srv, "/api/library/collection-cover/"+scope+"/"+key+v)
+			got := fmt.Sprintf("%d %x %s, %s, %s", w.Code, sha256.Sum256(w.Body.Bytes()), w.Header().Get("Content-Type"),
+				w.Header().Get("Last-Modified"), w.Header().Get("Cache-Control"))
+			if want := "200 " + picture + " image/jpeg, Fri, 02 Jan 2026 03:04:05 GMT, " + cache; got != want {
+				t.Errorf("%s, asked with %.12q:\n got %s\nwant %s", when, v, got, want)
+			}
+		}
+	}
+	first := storeCover(t, srv, scope, key, 40)
+	requireAnswers("one picture", first, map[string]string{"?v=" + first: year, "?v=invented": never, "": day})
+	body, second := coverUpload(t, 50)
+	srv.deps.Manifest.SetAfterCoverWriteForTest(func() error {
+		requireCover(t, srv, scope, key, second, first)
+		requireAnswers("its file replaced and its record not yet", second, map[string]string{"?v=" + first: never, "?v=" + second: year})
+		return nil
+	})
+	if got := sendCover(t.Context(), srv, "POST", scope, key, bytes.NewReader(body)); got != "200" {
+		t.Fatalf("upload: %s, want 200", got)
+	}
+	requireAnswers("another picture", second, map[string]string{"?v=" + first: never, "?v=" + second: year, "": day})
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if w, _ := playerGet(t, srv, "/api/library/collection-cover/"+scope+"/"+key+"?v="+second); w.Code != http.StatusNotFound {
+		t.Errorf("its file gone: answered %d, want 404", w.Code)
 	}
 }

@@ -644,3 +644,9 @@ func TestARestoreAllSaysWhichPlaylistWasErased(t *testing.T) { listScenario(t, 4
 // Restore buttons are pressed one after the other, the page drawn after both
 // names each, once.
 func TestTwoRestoresAtOnceBothSayWhy(t *testing.T) { listScenario(t, 2) }
+
+// TestANewCoverHasAnAddressOfItsOwn (backlog B1844): the own cover of a playlist
+// and of a smart mix has its picture's version in the address the tile and the page
+// draw and the queue takes from Play, and another picture uploaded from that page
+// has another address, there and on the tile, so the browser asks for it.
+func TestANewCoverHasAnAddressOfItsOwn(t *testing.T) { listScenario(t, 10) }
