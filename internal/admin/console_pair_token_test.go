@@ -237,6 +237,16 @@ var pairTokenMark = regexp.MustCompile(`(?m)^let pairTokenOut = .*$`)
 // pairResultHeading is the heading layout.html renders over a new token.
 var pairResultHeading = regexp.MustCompile(`<section id="pair-step-result" hidden>\s*<h2>([^<]+)</h2>`)
 
+// pairTokenScript is pairTokenHarness with the functions of app.js its pages
+// run.
+func pairTokenScript(t *testing.T, src string) string {
+	t.Helper()
+	harness := extractJSConst(t, src, "API") + pairTokenMark.FindString(src) + "\n" + pairTokenHarness
+	script := withReachedFunctions(t, harness, src, "initDevices", "initStats", "showPairToken", "pairTokenBusy", "errorFromResponse")
+	requireCarried(t, harness, script[len(harness):], src)
+	return script
+}
+
 // TestOneTokenAtATimeEachUnderItsOwnHeading runs the shipped Devices page and
 // dashboard under node over pairTokenCases, one process each, since the mark
 // that a write is out outlives a page. The answers are the handlers' own
@@ -258,9 +268,7 @@ func TestOneTokenAtATimeEachUnderItsOwnHeading(t *testing.T) {
 			QRDataURL: "data:image/png;base64,cm90YXRpb24="},
 		"checklist": outputChecklistResponse{Active: true, Lines: []OutputCheckLine{{Key: "phone", Title: "Phone", Status: "warn"}}},
 	}
-	harness := extractJSConst(t, src, "API") + pairTokenMark.FindString(src) + "\n" + pairTokenHarness
-	script := withReachedFunctions(t, harness, src, "initDevices", "initStats", "showPairToken", "pairTokenBusy", "errorFromResponse")
-	requireCarried(t, harness, script[len(harness):], src)
+	script := pairTokenScript(t, src)
 	node := barNode(t)
 	for _, c := range pairTokenCases {
 		t.Run(c.name, func(t *testing.T) {

@@ -3629,8 +3629,10 @@ function initDevices() {
         const r = await API.patch(`/api/tokens/${id}`, body);
         const cell = tr.querySelector(".expires-cell");
         if (cell) {
+          // With its zone named: loaded again, the page shows the expiry in
+          // UTC (expiresText in handlers_pages.go), where it can be another day.
           cell.textContent = r.expiresAt
-            ? new Date(r.expiresAt).toLocaleString()
+            ? new Date(r.expiresAt).toLocaleString(undefined, { timeZoneName: "short" })
             : "never";
         }
       } catch (err) {
