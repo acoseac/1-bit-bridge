@@ -2295,10 +2295,11 @@ async function fileFingerprint(file) {
 // before each file whether the run may go on, so a Cancel stops the reads.
 //
 // A choice with two files at one path gets no fingerprints, and so has no
-// identity (resumeIdentityComplete). The server keeps the first of the two and
-// transferAll sends the last, so its session records one file and holds the
-// other's bytes, which no later choice may finish: neither the same two in
-// another order nor the first of them alone (B1848).
+// identity (resumeIdentityComplete): no later choice carries its upload on.
+// The server records the first of the two and transferAll sends that one, but
+// no picker promises which it lists first, and an identity does not hold the
+// order (sessionKey): the same two listed the other way round would finish the
+// one's staged bytes with the other's (B1848).
 async function attachUploadIdentity(picked, run) {
   const twins = new Set(picked.map((p) => p.path)).size !== picked.length;
   for (const p of picked) {
@@ -2831,26 +2832,24 @@ async function startUpload() {
   }
 }
 
-// showUploadFailure says why an upload failed, the reason first. Where its
+// showUploadFailure says why an upload failed, the reason first, and takes
+// away the line that said an interrupted one was being continued. Where its
 // session was made, that session is kept as a stop's is (keepUploadSession),
 // and Try again is offered beside the reason, whatever the reason is (backlog
 // B1848; until then for a library root that reads as a volume not mounted
 // alone, backlog B776): the review that holds the Upload button is hidden by
 // then. No retry mends some reasons (uploads turned off, a console signed
 // out), and those stand above the button. A failure before the session was
-// made leaves the review and its Upload button where they were; and one whose
-// session is gone (uploadGoneError) also takes away the line that said the
-// upload was being continued. state is the failed run's upload, which owns
-// the page (showUploadRunEnd).
+// made leaves the review and its Upload button where they were. state is the
+// failed run's upload, which owns the page (showUploadRunEnd).
 function showUploadFailure(e, state) {
   const session = state?.session;
   let msg = e?.message ? e.message : String(e);
+  document.getElementById("upload-result").hidden = true;
   if (session) {
     if (!/[.!?]$/.test(msg)) msg += ".";
     msg += " What was sent so far is kept: choose Try again, or the same files, to carry on.";
     document.getElementById("upload-retry").hidden = false;
-  } else {
-    document.getElementById("upload-result").hidden = true;
   }
   showUploadError(msg);
   keepUploadSession(session, e?.code !== "root_not_mounted");
@@ -2933,9 +2932,13 @@ async function createUploadSession(picked, overwrite, run) {
 }
 
 // transferAll sends what session still lacks of run's files: the files the
-// run took at its start, never the page's later pick.
+// run took at its start, never the page's later pick. Of two files at one path
+// it sends the first, the one the server records (Manager.Create).
 async function transferAll(run, session) {
-  const byPath = new Map(run.picked.map((p) => [p.path, p.file]));
+  const byPath = new Map();
+  for (const p of run.picked) {
+    if (!byPath.has(p.path)) byPath.set(p.path, p.file);
+  }
   const queue = session.files.filter((f) => !f.complete);
   const totalBytes = session.files.reduce((n, f) => n + f.size, 0) || 1;
   let doneBytes = session.files.reduce((n, f) => n + f.offset, 0);

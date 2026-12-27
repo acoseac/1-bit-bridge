@@ -736,7 +736,7 @@ func TestAFailedUploadIsCarriedOnFromThePage(t *testing.T) {
 
 // TestAFailureTakesTheContinuingLineAway: an interrupted upload is carried on,
 // the page saying from where, and its next chunk fails. The failure and Try
-// again are what the page shows then: no line above them still says that the
+// again are what the page shows then: no line beside them still says that the
 // upload is being continued.
 func TestAFailureTakesTheContinuingLineAway(t *testing.T) {
 	script, node := ownershipScript(t)
