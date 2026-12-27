@@ -436,7 +436,7 @@ func TestListAutoOptimizeCandidates_DSDArm(t *testing.T) {
 
 	list := func(opts EligibilityOpts) map[string]AutoOptimizeCandidate {
 		t.Helper()
-		cands, err := s.ListAutoOptimizeCandidates(ctx, 100, opts)
+		cands, err := s.ListAutoOptimizeCandidates(ctx, CandidatePosition{}, 100, opts)
 		if err != nil {
 			t.Fatalf("ListAutoOptimizeCandidates(%+v): %v", opts, err)
 		}

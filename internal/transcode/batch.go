@@ -115,13 +115,13 @@ type Coordinator struct {
 	clock    func() time.Time // dependency-injected for tests
 
 	// soxInfo returns the cached ProbeSox snapshot so the BATCH walks can
-	// refuse a source this sox build cannot decode, exactly as the
+	// refuse a source this host cannot decode (DecodeCheck), exactly as the
 	// per-track `EnqueueOne` path already does via its own adapter.
 	//
 	// Wired to the same 30s-TTL cache the admin tile reads, so all the
 	// surfaces agree and a whole-library walk costs no extra fork-exec.
-	// Nil-safe: an unwired closure (direct-construction tests) skips the
-	// check, matching the fail-open posture documented on SoxInfo.CanDecode.
+	// Nil-safe: an unwired closure (direct-construction tests) refuses
+	// nothing, the fail-open posture documented on DecodeCheck.
 	soxInfo func() (SoxInfo, error)
 
 	// dsdRender returns the DSD-render capability (the operator flag
@@ -266,8 +266,8 @@ func droppedFilesError(dropped, total int, prior string) string {
 }
 
 // WithSoxInfo wires the cached sox probe used by the candidate walks to
-// refuse sources this build cannot decode. Returns the receiver so it can
-// be chained onto NewCoordinator at the call site.
+// refuse sources this host cannot decode (DecodeCheck). Returns the receiver
+// so it can be chained onto NewCoordinator at the call site.
 //
 // A setter rather than a NewCoordinator parameter: every existing caller
 // (and a good number of tests) constructs the coordinator positionally, and
@@ -576,10 +576,10 @@ func (c *Coordinator) buildUpscaleCandidates(batchPath string, projections []man
 		resolveErrors  int
 		changed        int
 	)
-	// One probe result for the whole walk — see soxSnapshot: the TTL is 30s
-	// and a large walk can outlive it, so re-probing per track could apply two
-	// different policies within a single batch.
-	soxInfo := c.soxSnapshot()
+	// One check, over one probe result, for the whole walk — see soxSnapshot:
+	// the TTL is 30s and a large walk can outlive it, so re-probing per track
+	// could apply two different policies within a single batch.
+	decodes := DecodeCheck(c.soxSnapshot())
 	for _, t := range projections {
 		if t.HasVariant {
 			out.alreadyCovered++
@@ -615,11 +615,20 @@ func (c *Coordinator) buildUpscaleCandidates(batchPath string, projections []man
 		if formatgate.Gated(t.Path) {
 			continue
 		}
-		// Refuse what this sox build cannot decode, for the same reason
-		// `EnqueueOne` does (cmd/bridge/main.go, resolveAndLookupTrack):
-		// ALAC is lossless, so IsLossyCodec doesn't exclude it, and since
-		// PR #440 populated PCM geometry for M4A it clears the geometry
-		// gate too — so it reached a sox with no MP4 demuxer.
+		// A DSD source is never upscaled, whatever its rate: what the bridge
+		// renders of one is the compact and the faithful tier (SQL mirror:
+		// upscaleEligibleSQL's is_dsd arm). The rate rule below refuses every
+		// row that carries a DSD rate; this refuses one that does not, which
+		// the decode check would let through where ffmpeg reads DSD.
+		if t.IsDSD {
+			continue
+		}
+		// Refuse what this host cannot decode, through sox or through ffmpeg,
+		// for the same reason `EnqueueOne` does (cmd/bridge/main.go,
+		// resolveAndLookupTrack): ALAC is lossless, so IsLossyCodec doesn't
+		// exclude it, and since PR #440 populated PCM geometry for M4A it
+		// clears the geometry gate too — so it reached a sox with no MP4
+		// demuxer.
 		//
 		// That guard was only ever on the per-track path. Measured
 		// 2026-08-17 against the Docker image: a whole-library batch
@@ -629,10 +638,10 @@ func (c *Coordinator) buildUpscaleCandidates(batchPath string, projections []man
 		// job writes no variant row, so the auto-optimize sweeper would
 		// re-select the same source on every sweep, forever.
 		//
-		// Checked on the RELATIVE path: CanDecode only reads the
+		// Checked on the RELATIVE path: the check only reads the
 		// extension, so this needs no resolver call and can sit with the
 		// other cheap predicates, ahead of the resolve below.
-		if !soxInfo.CanDecode(t.Path) {
+		if !decodes(t.Path) {
 			continue
 		}
 		// Eligibility for upscaling. The full skip predicate
@@ -1346,10 +1355,10 @@ func (c *Coordinator) submitRenditionProjections(ctx context.Context, path strin
 //
 // A DSD source (DSF / DSDIFF) is a compact-tier candidate
 // (`optimized-dsd-…`) when transcode.DSDRenderEligible admits it under
-// the wired caps. It decodes through ffmpeg, never sox, so the live-sox
-// refusal below does not apply to it; every other arm — coverage,
-// suppression, the family target rate, the resolver — is shared with the
-// PCM rows. With no caps wired a DSD row is skipped exactly as before.
+// the wired caps. Those caps carry ffmpeg's DSD decoders, so the decode
+// check below is not asked of it; every other arm — coverage, suppression,
+// the family target rate, the resolver — is shared with the PCM rows. With
+// no caps wired a DSD row is skipped exactly as before.
 func (c *Coordinator) buildOptimizeCandidates(batchPath string, projections []manifest.TrackProjection) optimizeCandidates {
 	var (
 		out            optimizeCandidates
@@ -1363,10 +1372,11 @@ func (c *Coordinator) buildOptimizeCandidates(batchPath string, projections []ma
 	// classification out of the loop body.
 	out.totalProjected = 0
 	out.projectionsSeen = len(projections)
-	// One probe result for the whole walk — see soxSnapshot: the TTL is 30s
-	// and a large walk can outlive it, so re-probing per track could apply two
-	// different policies within a single batch. Same for the DSD caps.
-	soxInfo := c.soxSnapshot()
+	// One check, over one probe result, for the whole walk — see soxSnapshot:
+	// the TTL is 30s and a large walk can outlive it, so re-probing per track
+	// could apply two different policies within a single batch. Same for the
+	// DSD caps.
+	decodes := DecodeCheck(c.soxSnapshot())
 	caps := c.dsdCaps()
 	for _, t := range projections {
 		if t.HasVariant {
@@ -1393,17 +1403,17 @@ func (c *Coordinator) buildOptimizeCandidates(batchPath string, projections []ma
 			if !OptimizeEligible(t.Path, t.Codec, t.SampleRate, t.BitsPerSample) {
 				continue
 			}
-			// Same live-sox refusal as the upscale walk above. OptimizeEligible
+			// Same decode check as the upscale walk above. OptimizeEligible
 			// deliberately treats .m4a as a PCM candidate ("ALAC-in-M4A is the
 			// common case"), which is correct as a FORMAT judgement and exactly
-			// why this second, build-dependent check is needed: whether the
-			// installed sox can actually open that container is a property of
-			// the build, not of the file.
+			// why this second, host-dependent check is needed: whether sox or
+			// ffmpeg can open that container here is a property of the host,
+			// not of the file.
 			//
-			// This is the arm that stops the auto-optimize treadmill: a hi-res
-			// ALAC would otherwise be re-selected and re-failed on every sweep,
-			// since a failed job writes no variant row to mark it covered.
-			if !soxInfo.CanDecode(t.Path) {
+			// Where neither can, a hi-res ALAC would otherwise be taken again
+			// and fail again at every submit, since a failed job writes no
+			// variant row to mark it covered.
+			if !decodes(t.Path) {
 				continue
 			}
 		}

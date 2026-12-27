@@ -719,6 +719,10 @@ func newALACGateFixture(t *testing.T) *Coordinator {
 //
 // The per-track EnqueueOne path already had this guard; the batch walks did
 // not. Covers BOTH walks, since each has its own candidate loop.
+//
+// With ffmpeg present the ALAC decodes through its pipe, and both walks take
+// it (backlog B1860): they asked sox alone until then, and refused a file the
+// per-track request took.
 func TestBatchWalksRefuseUndecodableSources(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -731,18 +735,63 @@ func TestBatchWalksRefuseUndecodableSources(t *testing.T) {
 			return c.SubmitOptimize(context.Background(), "Mixed", out)
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := newALACGateFixture(t)
-			c.WithSoxInfo(soxWithoutMP4)
+		for _, ffmpeg := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, ffmpeg %t", tc.name, ffmpeg), func(t *testing.T) {
+				// Before the pool, whose workers read the same lookups: its
+				// cleanup then stops them before these are put back.
+				withFFmpeg(t, ffmpeg)
+				c := newALACGateFixture(t)
+				c.WithSoxInfo(soxWithoutMP4)
 
-			b, err := tc.submit(c, t.TempDir())
-			if err != nil {
-				t.Fatalf("submit: %v", err)
-			}
-			// The FLAC survives, the ALAC does not: a count of 2 means the
-			// undecodable source was enqueued to fail, which is the bug.
-			if b.TotalFiles != 1 {
-				t.Errorf("enqueued %d files, want 1 (the FLAC only — the ALAC has no sox handler)", b.TotalFiles)
+				b, err := tc.submit(c, t.TempDir())
+				if err != nil {
+					t.Fatalf("submit: %v", err)
+				}
+				// The FLAC survives either way. Without ffmpeg a count of 2
+				// means the undecodable source was enqueued to fail; with it a
+				// count of 1 means a source the pool can render was refused.
+				want := 1
+				if ffmpeg {
+					want = 2
+				}
+				if b.TotalFiles != want {
+					t.Errorf("enqueued %d files, want %d", b.TotalFiles, want)
+				}
+			})
+		}
+	}
+}
+
+// TestTheUpscaleWalkRefusesADSDRow: ffmpeg with the DSD decoders makes the
+// decode check say yes to a DSD file, and the walk's rate rule alone passes a
+// row whose recorded rate is no higher than the target. The walk refuses the
+// row for being DSD, whatever its rate and whatever the sox probe answered,
+// as upscaleEligibleSQL does.
+func TestTheUpscaleWalkRefusesADSDRow(t *testing.T) {
+	withFakeFFmpeg(t, readFixture(t, "ffmpeg-decoders-brew-8.1.txt"), 0)
+	if !FFmpegSnapshot().HasDSD {
+		t.Fatal("fixture broken: this ffmpeg has no DSD decoders")
+	}
+	projections := []manifest.TrackProjection{
+		{Path: "DSD/01.dsf", Size: 1 << 20, SampleRate: 176400, BitsPerSample: 1, Codec: "DSF", IsDSD: true},
+		{Path: "DSD/02.flac", Size: 1 << 20, SampleRate: 96000, BitsPerSample: 24, Codec: "FLAC"},
+	}
+	for _, tc := range []struct {
+		name string
+		sox  func() (SoxInfo, error)
+	}{
+		{"a stock sox", soxWithoutMP4},
+		{"a sox that lists dsf", func() (SoxInfo, error) { return soxThatReads("flac", "dsf"), nil }},
+		{"a sox probe that failed", func() (SoxInfo, error) { return SoxInfo{}, errors.New("sox exploded") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _, _ := newTestCoordinatorWithStubbedPool(t, openTempStoreForBatch(t))
+			c.WithSoxInfo(tc.sox)
+			c.resolver = projectionResolver(projections)
+
+			cands := c.buildUpscaleCandidates("DSD", projections, 192000, 24).cands
+			if len(cands) != 1 || cands[0].path != "DSD/02.flac" {
+				t.Errorf("candidates = %+v, want the FLAC alone", cands)
 			}
 		})
 	}

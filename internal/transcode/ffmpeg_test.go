@@ -91,9 +91,9 @@ func ffAbsent() FFmpegInfo {
 	return FFmpegInfo{MissingBinaries: []string{"ffmpeg", "ffprobe"}}
 }
 
-// TestCanDecodeViaCoversTheFallback pins that the four eligibility call sites
-// — all of which funnel through CanDecodeVia — gained ALAC coverage without
-// each having to learn about ffmpeg.
+// TestCanDecodeViaCoversTheFallback pins that a gate which asks CanDecodeVia,
+// or the DecodeCheck it is made of, covers ALAC without having to learn about
+// ffmpeg itself.
 func TestCanDecodeViaCoversTheFallback(t *testing.T) {
 	stock := func() (SoxInfo, error) { return soxThatReads("flac", "wav"), nil }
 

@@ -287,10 +287,13 @@ type Deps struct {
 	// conservatively as "don't assert" rather than "FLAC missing".
 	UpscaleSoxFLAC func() (hasFLAC, known bool)
 
-	// SoxCanDecode reports whether the installed sox can read a given
-	// library-relative path. Backs the Inspector's `no_decoder` skip badge,
-	// so a track the enqueue gates now refuse says WHY on its tile instead
-	// of quietly never being processed.
+	// SoxCanDecode reports whether this host can decode a given
+	// library-relative path for a rendition: sox by itself, or ffmpeg for a
+	// container sox does not open (transcode.DecodeCheck, the question the
+	// enqueue gates ask; until backlog B1860 it was sox's half alone, and an
+	// ALAC file ffmpeg decodes wore the badge). Backs the Inspector's
+	// `no_decoder` skip badge, so a track the enqueue gates refuse says WHY
+	// on its tile instead of quietly never being processed.
 	//
 	// Wired to the same 30s-TTL ProbeSox cache as UpscalePrecheck /
 	// UpscaleSoxFLAC (and, on the enqueue side, the batch coordinator, the
@@ -1238,6 +1241,11 @@ type AutoOptimizeJobState struct {
 // would record a version the serve path or the next sweep calls stale
 // (cmd/bridge rendition_stamp.go). The scan that reads them offers them
 // again.
+//
+// Ineligible, Unresolvable and ChangedSinceScan count every candidate the
+// sweep looked at and passed over, so each can be larger than
+// autoOptimize.maxPerSweep: that caps the jobs a sweep hands to the queue,
+// and a sweep goes on past the rows it passes over (backlog B1861).
 type AutoOptimizeSweepCounts struct {
 	// Disabled marks a sweep that short-circuited because the feature
 	// is off. Reported rather than omitted so an operator who just

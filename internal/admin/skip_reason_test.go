@@ -111,7 +111,8 @@ func TestIsLossyCodecLabel(t *testing.T) {
 // `sox FAIL formats: no handler for file extension 'm4a'`.
 func TestFundamentalSkipReason_NoDecoder(t *testing.T) {
 	rate, bits := f64p(44100), intp(16)
-	// Stands in for SoxInfo.CanDecode on a build with no MP4 demuxer.
+	// Stands in for transcode.DecodeCheck on a host whose sox has no MP4
+	// demuxer and which has no ffmpeg.
 	noMP4 := func(p string) bool { return !strings.HasSuffix(strings.ToLower(p), ".m4a") }
 
 	if got := fundamentalSkipReason(false, false, "ALAC", rate, bits, "A/B.m4a", noMP4); got != "no_decoder" {

@@ -282,8 +282,8 @@ func TestFFmpegSnapshot_UnparseableProbeGrantsNothing(t *testing.T) {
 }
 
 // TestCanDecodeViaRefusesDSDWithoutTheDecoders is the gate-level twin of the
-// route table: the four call sites of CanDecodeVia must answer "no" for a
-// DSD source on a host whose ffmpeg cannot decode it, and "yes" once it can.
+// route table: CanDecodeVia must answer "no" for a DSD source on a host whose
+// ffmpeg cannot decode it, and "yes" once it can.
 func TestCanDecodeViaRefusesDSDWithoutTheDecoders(t *testing.T) {
 	stock := func() (SoxInfo, error) { return soxThatReads("flac", "wav"), nil }
 
