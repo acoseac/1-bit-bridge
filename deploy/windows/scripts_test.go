@@ -929,7 +929,7 @@ func TestAScriptCutOffOnItsWayDoesNothing(t *testing.T) {
 // character it takes for a quote, so a function with one in a string is no
 // function, and the script does nothing at all. In a comment it does no harm.
 func TestTheScriptsReadTheSameInEveryCodePage(t *testing.T) {
-	for _, script := range []string{setupScript, updateScript, rotateScript} {
+	for _, script := range []string{setupScript, updateScript, rotateScript, "restart-bridge-windows.ps1"} {
 		text, err := os.ReadFile(script)
 		if err != nil {
 			t.Fatal(err)
