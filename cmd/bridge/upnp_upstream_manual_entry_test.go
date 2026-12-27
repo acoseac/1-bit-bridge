@@ -62,7 +62,10 @@ func consoleOver(t *testing.T, servers ...config.UPnPUpstreamServerConfig) *upnp
 }
 
 // pollManualServers runs the manual poller once over the console's servers
-// and into its cache, with the server list and the UDNs serve hands it.
+// and into its cache, with the server list and the UDNs serve hands it. It
+// stands for the poll after a restart: serve hands the poller the servers it
+// started with, and this reads the live ones. Never use it for the time
+// between an add and that restart, when the poller does not know the address.
 func pollManualServers(t *testing.T, a *upnpAdminAdapter) {
 	t.Helper()
 	upnp.NewManualPoller(upnp.ManualPollerConfig{

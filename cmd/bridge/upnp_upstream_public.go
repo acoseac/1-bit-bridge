@@ -111,13 +111,13 @@ func (a *upnpPublicAdapter) PublicServers(ctx context.Context) []api.UPnPUpstrea
 // console says of the device comes from configuredServerEntry.
 //
 // `ctx` propagates through to the SQLite COUNT(*) so a client
-// disconnect cancels the query. `cache` / `store` are nil-tolerant —
-// returns ("", 0) on either nil, matching the surface-level "no
-// runtime info" semantic both adapters expect.
+// disconnect cancels the query.
 //
-// Returns ("" string, 0 int) for any of: nil cache, nil store, an entry
-// with no UDN (its address is not asked for, though the cache holds it
-// under its stable key), fresh SSDP cache miss, store error.
+// The cache and the store are read separately. The friendly name is ""
+// without a cache, on a cache miss, and for an entry with no UDN (its
+// address is not asked for, though the cache holds it under its stable
+// key). The routed count is the store's whatever the cache says, and 0
+// without a store or on a store error.
 // The signature deliberately avoids surfacing the error — callers
 // treat absence as "warm-up window", not "operational failure".
 func lookupUPnPServerRuntime(

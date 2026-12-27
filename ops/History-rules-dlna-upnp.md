@@ -650,6 +650,50 @@ declared view, or give an upstream row a codec its header was never read for.**
   `TestFullwidthDigitsAndAPercent25StayOnTheDialCheck`,
   `Test_callbackHostAllowed`.)
 
+- **A configured server is looked up in the discovery cache through
+  `configuredServerEntry` alone, and whether a new one is configured already is
+  judged in `duplicateServer` alone** (2026-12-27, backlog B1859). The manual
+  poller keeps a server given by its address in that cache under the ingest's
+  `StableServerKey`, `manual:<hash of the address>`. The walks' resolver asked
+  for that key. The console's row and the player's source row asked for the UDN
+  alone, so a server that was walked and played read "Not seen yet", and
+  "Discovered on LAN" offered the poller's entry as a new server, its key in the
+  place of a UDN. Taken up, the offer made a second row with the same stable
+  key, and each row's walk deleted the tracks of the other.
+  `configuredServerEntry` asks for the trimmed UDN and then, where there is an
+  address, for the stable key, and the walk, the console and the player read the
+  entry it finds. `/v1/health`'s row keeps its own lookup, by UDN alone: a server
+  given by its address has no friendly name there and always reads online. The
+  lookup compares UDNs exactly, as the walk's always did.
+  A server has two identities, its UDN and the address of its description, and a
+  row names it by either or both. `isServer` compares them, the UDN without
+  letter case and the address as trimmed text; one that is not there matches
+  nothing. `duplicateServer` refuses (409) a new entry that a row is already, or
+  that one entry of the cache ties to a row. That tie counts until a restart: the
+  poller works from the boot configuration and has not fetched an address that
+  was just added, so SSDP's entry alone, which holds the address a device
+  describes itself at, says that the two are one server. With both taken, the
+  poller leaves out the row with the address from the next restart on, and that
+  row reads "Not seen yet" for good. The offer asks `duplicateServer` too, so it
+  leaves out what adding would refuse. One entry with both identities is taken,
+  since its address is the fallback for its UDN, and so is an address the cache
+  does not know: adding fetches nothing.
+  **Never offer the bridge's own `manual:` key, and never take it as a new
+  entry's UDN** (`isManualKey`, a 400). The offer leaves it out configured or
+  not, because the poller goes on refreshing a server that was removed a moment
+  ago. A `bridge.yaml` from before this can hold such a row: it loads, and its
+  edit form shows it. A row with that server's address beside it would have the
+  same stable key, so `duplicateServer` compares the stable keys as well.
+  Loading a configuration refuses none of this, two rows for one server
+  included. (`TestAConfiguredServersRowSaysWhatItsEntryHolds`,
+  `TestThePlayersRowOfAManualServerFollowsItsEntry`,
+  `TestTheConsoleOffersNoServerItHas`,
+  `TestTheConsoleOffersNoServerFoundAtAnAddressItHas`,
+  `TestTheConsoleRefusesAServerItHasByItsAddress`,
+  `TestTheConsoleRefusesAServerUnderItsOtherIdentity`,
+  `TestTheConsoleTakesAServerThatIsNoOther`,
+  `TestAFileThatHoldsAServerUnderEveryIdentityIsLeftAsItIs`.)
+
 ## Strict aliases and cross-package transport (B470 PR 5a2b)
 
 Strict multicast used to select firstOn and only then ask Source, losing a
