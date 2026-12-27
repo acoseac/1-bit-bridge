@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +19,7 @@ import (
 // releases.
 const (
 	retagPath = "a/x.flac"
-	retagR1   = "11111111-1111-4111-8111-111111111111"
+	retagR1   = "eeeeeeee-1111-4111-8111-111111111111"
 	retagR2   = "22222222-2222-4222-8222-222222222222"
 	retagR3   = "33333333-3333-4333-8333-333333333333"
 	retagA1   = "aaaaaaaa-1111-4111-8111-111111111111"
@@ -302,6 +303,8 @@ func TestAnIDThatAgreesWithTheWordsAsksNothing(t *testing.T) {
 		{"the recording id added", retagA1, "", retagA1, retagR1},
 		{"the album id corrected beside a recording id", retagA1, retagR1, retagA2, retagR1},
 		{"the tags written again as they were", retagA1, retagR1, retagA1, retagR1},
+		{"the ids written in capitals", retagA1, retagR1, strings.ToUpper(retagA1), strings.ToUpper(retagR1)},
+		{"the only id written in capitals", retagA1, "", strings.ToUpper(retagA1), ""},
 	} {
 		t.Run(tag.name, func(t *testing.T) {
 			s, notes := openRetagged(t, tag.album, tag.track, tag.toAlbum, tag.toTrack)
@@ -316,6 +319,37 @@ func TestAnIDThatAgreesWithTheWordsAsksNothing(t *testing.T) {
 			requireNotes(t, notes, 0)
 		})
 	}
+}
+
+// A MusicBrainz id is the same id in either case, so a tagger that writes it
+// in capitals has asked no new question: the attempts are counted on, and an
+// answer about the recording leaves its words.
+func TestAnIDInCapitalsIsTheSameID(t *testing.T) {
+	album, recording := strings.ToUpper(retagA1), strings.ToUpper(retagR1)
+	for _, tag := range []struct{ name, track, toTrack string }{
+		{"the recording id", retagR1, recording},
+		{"the album id alone", "", ""},
+	} {
+		t.Run(tag.name, func(t *testing.T) {
+			s, _, _ := openNotifyingStore(t)
+			seedAtlasTrack(t, s, retagPath, retagA1, tag.track, "Song", 1, 1, 100)
+			pendingAnswer.mustWrite(t, s, retagPath, retagA1, tag.track, retagR1)
+			seedAtlasTrack(t, s, retagPath, album, tag.toTrack, "Song", 1, 1, 100)
+			pendingAnswer.mustWrite(t, s, retagPath, album, tag.toTrack, retagR1)
+			if cand := offeredOnceDue(t, s)[retagPath]; cand.Attempts != 2 || cand.CachedMBID != retagR1 {
+				t.Errorf("offered with %d attempts and the cached recording %q, want 2 and %q",
+					cand.Attempts, cand.CachedMBID, retagR1)
+			}
+		})
+	}
+	s, notes := openRetagged(t, retagA1, retagR1, album, recording)
+	if unavailableAnswer.mustWrite(t, s, retagPath, album, recording, recording) {
+		t.Error("the store said that the document changed")
+	}
+	if got := traceOf(t, s, retagPath); got.source != string(lyrics.SourceAtlasLRC) {
+		t.Errorf("the words of the recording went: %+v", got)
+	}
+	requireNotes(t, notes, 0)
 }
 
 // Another release of the same recording: the words were right, so an answer

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/acoseac/1-bit-bridge/internal/lyrics"
 )
@@ -83,9 +84,9 @@ const atlasLyricsCandidateSQL = `
 	  LEFT JOIN atlas_lyrics_attempt a
 	    ON a.source_path = t.path
 	   AND CASE WHEN COALESCE(json_extract(t.tags_json, '$.musicBrainzTrackID'), '') != ''
-	            THEN a.recording_mbid = json_extract(t.tags_json, '$.musicBrainzTrackID')
+	            THEN a.recording_mbid = json_extract(t.tags_json, '$.musicBrainzTrackID') COLLATE NOCASE
 	            ELSE a.recording_mbid_at_attempt = ''
-	             AND a.album_mbid = COALESCE(json_extract(t.tags_json, '$.musicBrainzAlbumID'), '') END
+	             AND a.album_mbid = COALESCE(json_extract(t.tags_json, '$.musicBrainzAlbumID'), '') COLLATE NOCASE END
 	 WHERE NOT EXISTS (SELECT 1 FROM upnp_track_routing r WHERE r.source_path = t.path)
 	   AND t.dupe_suppressed = 0
 	   AND (l.source_path IS NULL OR l.source IN ('atlas-lrc', 'atlas'))
@@ -123,9 +124,9 @@ const atlasLyricsAddressableSQL = `
 	  LEFT JOIN atlas_lyrics_attempt a
 	    ON a.source_path = t.path
 	   AND CASE WHEN COALESCE(json_extract(t.tags_json, '$.musicBrainzTrackID'), '') != ''
-	            THEN a.recording_mbid = json_extract(t.tags_json, '$.musicBrainzTrackID')
+	            THEN a.recording_mbid = json_extract(t.tags_json, '$.musicBrainzTrackID') COLLATE NOCASE
 	            ELSE a.recording_mbid_at_attempt = ''
-	             AND a.album_mbid = COALESCE(json_extract(t.tags_json, '$.musicBrainzAlbumID'), '') END
+	             AND a.album_mbid = COALESCE(json_extract(t.tags_json, '$.musicBrainzAlbumID'), '') COLLATE NOCASE END
 	 WHERE NOT EXISTS (SELECT 1 FROM upnp_track_routing r WHERE r.source_path = t.path)
 	   AND t.dupe_suppressed = 0
 	   AND (l.source_path IS NULL OR l.source IN ('atlas-lrc', 'atlas'))
@@ -257,10 +258,11 @@ func (st atlasTrackState) asks(v atlasVerdict) bool {
 
 // holdsOtherWords reports whether the stored document is a network one that is
 // not known to be of the recording v names. That is so for every network
-// document under an answer that names no recording.
+// document under an answer that names no recording. An id is the same id in
+// either case, here as in the queries' NOCASE.
 func (st atlasTrackState) holdsOtherWords(v atlasVerdict) bool {
 	return st.source.IsNetwork() &&
-		(st.recordingMBID == "" || st.recordingMBID != v.recordingMBID)
+		(st.recordingMBID == "" || !strings.EqualFold(st.recordingMBID, v.recordingMBID))
 }
 
 // atlasTrackStateSQL reads an atlasTrackState. It joins the attempt on the path
@@ -305,9 +307,9 @@ const atlasLyricsAttemptUpsertSQL = `
 		status = excluded.status,
 		attempts = CASE
 			WHEN CASE WHEN excluded.recording_mbid_at_attempt != ''
-			          THEN atlas_lyrics_attempt.recording_mbid = excluded.recording_mbid_at_attempt
+			          THEN atlas_lyrics_attempt.recording_mbid = excluded.recording_mbid_at_attempt COLLATE NOCASE
 			          ELSE atlas_lyrics_attempt.recording_mbid_at_attempt = ''
-			           AND atlas_lyrics_attempt.album_mbid = excluded.album_mbid END
+			           AND atlas_lyrics_attempt.album_mbid = excluded.album_mbid COLLATE NOCASE END
 			THEN atlas_lyrics_attempt.attempts + 1
 			ELSE 1 END,
 		attempted_at = excluded.attempted_at,

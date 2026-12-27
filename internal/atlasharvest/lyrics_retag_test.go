@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -195,9 +196,10 @@ func TestACorrectedTrackIsNeverAskedAboutByItsOldRecording(t *testing.T) {
 		name                            string
 		album                           string
 		recordingBefore, recordingAfter string
+		releases                        []string
 	}{
-		{"its recording was corrected", "alb-1", "rec-1", "rec-2"},
-		{"its release was corrected", "alb-2", "", ""},
+		{"its recording was corrected", "alb-1", "rec-1", "rec-2", nil},
+		{"its release was corrected", "alb-2", "", "", []string{"alb-1", "alb-2"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newSweepRig(t, map[string][]recordingResponse{
@@ -213,6 +215,9 @@ func TestACorrectedTrackIsNeverAskedAboutByItsOldRecording(t *testing.T) {
 			r.tag(t, tc.album, tc.recordingAfter)
 			r.sweep(t)
 			r.requireAsks(t, "after the correction", map[string]int{"rec-1": 1, "rec-2": 1})
+			if !slices.Equal(r.atlas.releases, tc.releases) {
+				t.Errorf("Atlas was asked for the releases %q, want %q", r.atlas.releases, tc.releases)
+			}
 			r.requireWords(t, "after the correction", secondWords)
 		})
 	}

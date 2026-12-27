@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"strings"
 	"sync"
 	"testing"
@@ -74,6 +75,7 @@ type atlasStub struct {
 	recordings map[string][]recordingResponse
 	hits       map[string]int
 	releaseHit int
+	releases   []string // the releases asked about, in turn
 }
 
 func (a *atlasStub) server(t *testing.T) *httptest.Server {
@@ -85,6 +87,7 @@ func (a *atlasStub) server(t *testing.T) *httptest.Server {
 		switch {
 		case strings.Contains(r.URL.Path, "/release/"):
 			a.releaseHit++
+			a.releases = append(a.releases, path.Base(path.Dir(r.URL.Path)))
 			_ = json.NewEncoder(w).Encode(releaseTracksResponse{
 				Tracks: a.release, TotalCount: len(a.release),
 			})
@@ -864,7 +867,7 @@ func TestIsHTTPNotFoundReadsTheCodeNotTheMessage(t *testing.T) {
 // transient/durable split on the RECORDING leg, which had only the transient
 // half — and so classified everything as transient.
 //
-// An unstamped miss is not free: the candidate query gates on the ABSENCE of a
+// An unstamped miss is not free: the candidate query gates on the lyrics
 // row, so the track is re-offered on every sweep forever. The query is
 // LIMIT 400 over a deterministic order, so a few hundred stale
 // musicBrainzTrackIDs hold every slot and no other track is ever considered.
@@ -1048,7 +1051,7 @@ func TestPassTwoStandsDownForAScanThatStartedDuringPassOne(t *testing.T) {
 		t.Errorf("rec-0 was asked %d times, want 1 — the stood-down pass must not collect", got)
 	}
 	// Nothing stamped for what was left behind: the candidate query gates on
-	// the ABSENCE of a row, so the track comes back next tick, warm.
+	// the lyrics row, so the track comes back next tick, warm.
 	if _, stamped := sink.attempts["a/0.flac"]; stamped {
 		t.Error("a candidate the sweep stood down on was stamped")
 	}
