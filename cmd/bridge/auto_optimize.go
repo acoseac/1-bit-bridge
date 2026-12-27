@@ -165,8 +165,8 @@ func eligibilityOptsFor(caps transcode.DSDRenderCaps) manifest.EligibilityOpts {
 
 // autoOptimizeSweep is one sweep under way: what begin read for it, and what
 // it still has to spend. Both lists and every page of them are judged by the
-// one reading, so that no two rows of a sweep are judged by two answers, and
-// spend from the one cap and the one disk budget.
+// one reading of the tools, so that no two rows that are not DSD are judged by
+// two answers, and spend from the one cap and the one disk budget.
 type autoOptimizeSweep struct {
 	// outputDir is where the renditions go. outputFree and scratchFree are
 	// its volume's free bytes and the render scratch's, as read; shared says
@@ -175,9 +175,10 @@ type autoOptimizeSweep struct {
 	outputFree, scratchFree int64
 	shared                  bool
 
-	// caps is what this host renders of DSD, opts the same for the queries,
-	// and decodes whether it decodes a file that is not DSD.
-	caps    transcode.DSDRenderCaps
+	// opts is what this host renders of DSD, for the queries, and decodes
+	// whether it decodes a file that is not DSD. A DSD row is judged by the
+	// sweeper's live caps instead: the operator can switch DSD copies off
+	// while a sweep runs, and it then queues no more of them.
 	opts    manifest.EligibilityOpts
 	decodes func(path string) bool
 
@@ -285,14 +286,12 @@ func (sw *autoOptimizeSweeper) begin(ctx context.Context) *autoOptimizeSweep {
 		return nil
 	}
 
-	caps := sw.caps()
 	return &autoOptimizeSweep{
 		outputDir:   outputDir,
 		outputFree:  freeBytes,
 		scratchFree: scratchFree,
 		shared:      shared,
-		caps:        caps,
-		opts:        eligibilityOptsFor(caps),
+		opts:        eligibilityOptsFor(sw.caps()),
 		decodes:     transcode.DecodeCheck(transcode.SnapshotOrOpen(sw.soxInfo)),
 		left:        sw.maxPerSweep(),
 		counts: &admin.AutoOptimizeSweepCounts{
@@ -359,7 +358,11 @@ func (sw *autoOptimizeSweeper) planCandidate(c manifest.AutoOptimizeCandidate, k
 	// test), and on a path that spends disk and CPU the Go gate stays
 	// authoritative — a mirror drift must under-generate, never
 	// mis-generate.
-	if !transcode.OptimizeEligibleFor(c.Path, c.Codec, c.SampleRate, c.BitsPerSample, c.IsDSD, c.Compression, run.caps) {
+	var caps transcode.DSDRenderCaps // read for a DSD row alone
+	if c.IsDSD {
+		caps = sw.caps()
+	}
+	if !transcode.OptimizeEligibleFor(c.Path, c.Codec, c.SampleRate, c.BitsPerSample, c.IsDSD, c.Compression, caps) {
 		return transcode.JobSpec{}, 0, planIneligible
 	}
 	// Refuse what this host cannot decode. OptimizeEligible treats .m4a as
@@ -566,7 +569,7 @@ func (sw *autoOptimizeSweeper) fitsAboveFloor(run *autoOptimizeSweep, spec trans
 // It returns false only when the context was cancelled. A list that cannot be
 // read ends this pass alone, and the sweep still has the compact one to report.
 func (sw *autoOptimizeSweeper) drainSupersededPCMRenditions(ctx context.Context, run *autoOptimizeSweep) bool {
-	if !run.caps.Active() || run.counts.DiskFloorReached || run.counts.QueueSaturated {
+	if !sw.caps().Active() || run.counts.DiskFloorReached || run.counts.QueueSaturated {
 		return true
 	}
 	before := run.counts.Enqueued
@@ -589,7 +592,7 @@ func (sw *autoOptimizeSweeper) drainSupersededPCMRenditions(ctx context.Context,
 // the family's 4× base rate at 24 bits, on the background lane, with the
 // render facts from the track row exactly as the compact tier takes them.
 func (sw *autoOptimizeSweeper) planPCMRender(c manifest.AutoOptimizeCandidate, run *autoOptimizeSweep) (transcode.JobSpec, int64, planVerdict) {
-	if !transcode.PCMRenderEligible(c.Path, c.Codec, c.IsDSD, c.SampleRate, c.Compression, run.caps) {
+	if !transcode.PCMRenderEligible(c.Path, c.Codec, c.IsDSD, c.SampleRate, c.Compression, sw.caps()) {
 		return transcode.JobSpec{}, 0, planIneligible
 	}
 	targetRate, terr := transcode.ResolveTargetRateForPCMRender(c.SampleRate)

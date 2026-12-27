@@ -48,10 +48,9 @@ func TestCanDecodeViaSkipsTheProbeForSoxOnlySources(t *testing.T) {
 	}
 
 	// The other side, and the reason the assertion above is not satisfied by
-	// a CanDecodeVia that never probes at all: the two routable families MUST
-	// still reach it, or a DSD source could not answer "no" on a host whose
-	// ffmpeg lacks the dsd_* decoders.
-	for _, ext := range []string{".m4a", ".mp4", ".dsf", ".dff"} {
+	// a CanDecodeVia that never probes at all: an MP4 file MUST still reach
+	// it, or hi-res ALAC would be refused on a host whose ffmpeg opens it.
+	for _, ext := range []string{".m4a", ".mp4"} {
 		t.Run("routable"+ext, func(t *testing.T) {
 			resetFFmpegSnapshotForTest()
 			n := countingLookPaths(t)

@@ -1552,17 +1552,22 @@ func CanDecodeVia(probe func() (SoxInfo, error), sourcePath string) bool {
 	return DecodeCheck(SnapshotOrOpen(probe))(sourcePath)
 }
 
-// DecodeCheck returns the question every gate asks of a source before it
-// offers or queues a job for it: can this host decode the file at all, through
-// sox or through ffmpeg (decodeRouteFor)? It is asked here and nowhere else.
+// DecodeCheck returns the question every gate asks of a source that is not DSD
+// before it offers or queues a job for it: can this host decode the file at
+// all, through sox or through ffmpeg (decodeRouteFor)? It is asked here and
+// nowhere else.
 // Five gates asked SoxInfo.CanDecode, which knows sox alone, and so refused
 // the hi-res ALAC that a request for the same file took (backlog B1860).
 //
 // It fails OPEN where CanDecode does, the zero SoxInfo of a missing or failed
 // probe included (SnapshotOrOpen): the probe exists to make refusals honest,
-// never to lose real work because sox could not be inspected. A DSD source is
-// the exception. It needs ffmpeg's DSD decoders whatever sox says, and each
-// gate settles it by a rule of its own before it asks this.
+// never to lose real work because sox could not be inspected.
+//
+// It refuses every .dsf and .dff, whatever sox and ffmpeg read. Each gate
+// settles a DSD source by the DSDRenderCaps before it asks this, so one that
+// comes here is a row the scanner did not record as DSD, for want of a DSD rate
+// in the file's header. A yes would hand it to the DSD decoder, with DSD copies
+// switched off too.
 //
 // One check belongs to one walk, one sweep or one request, on one goroutine.
 // It takes the ffmpeg snapshot at the first path whose decoder is in question
@@ -1582,6 +1587,9 @@ func CanDecodeVia(probe func() (SoxInfo, error), sourcePath string) bool {
 func DecodeCheck(info SoxInfo) func(path string) bool {
 	ffmpeg := sync.OnceValue(FFmpegSnapshot)
 	return func(path string) bool {
+		if decodeClassOf(path) == classDSD {
+			return false
+		}
 		var ff FFmpegInfo
 		if needsDecodeRouting(path) {
 			ff = ffmpeg()

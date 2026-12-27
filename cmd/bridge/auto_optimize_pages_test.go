@@ -632,17 +632,54 @@ func TestAutoOptimizeSweepCancelledDuringAPageReportsNothing(t *testing.T) {
 	}
 }
 
-// TestAutoOptimizeSweepAsksTheHostOnce: a sweep judges every row by one
-// reading of the host's tools, whatever installs or removes them meanwhile.
+// TestAutoOptimizeSweepStopsMakingDSDCopiesOnceTheyAreSwitchedOff: the switch
+// counts for the very next row, not from the next sweep on. The library offers
+// a job of the first list and two of the second.
+func TestAutoOptimizeSweepStopsMakingDSDCopiesOnceTheyAreSwitchedOff(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		off  int // the job after which the switch goes off
+	}{{"in the first list", 1}, {"in the second list", 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAutoOptimizeFixture(t)
+			f.seedTrack(t, "Old/01.flac", 4096)
+			seedSchemaMoveLibrary(t, f)
+			dsdJobs := func() int {
+				n := 0
+				for _, job := range f.submitted.snapshot() {
+					if job.SourceIsDSD {
+						n++
+					}
+				}
+				return n
+			}
+			f.sweeper.dsdCaps = func() transcode.DSDRenderCaps {
+				if dsdJobs() >= tc.off {
+					return transcode.DSDRenderCaps{}
+				}
+				return rendersDSD()
+			}
+
+			sweepOnceOrFail(t, f)
+			if got := dsdJobs(); got != tc.off {
+				t.Errorf("queued %v, %d of them DSD; want %d", sweptPaths(f), got, tc.off)
+			}
+			if !slices.Contains(sweptPaths(f), "Old/01.flac") {
+				t.Errorf("queued %v, want the FLAC too: the switch is for DSD alone", sweptPaths(f))
+			}
+		})
+	}
+}
+
+// TestAutoOptimizeSweepAsksTheHostOnce: a sweep judges every row that is not
+// DSD by one reading of the host's tools, whatever installs or removes them
+// meanwhile.
 func TestAutoOptimizeSweepAsksTheHostOnce(t *testing.T) {
-	t.Run("the DSD capabilities and the sox probe", func(t *testing.T) {
+	t.Run("the sox probe", func(t *testing.T) {
 		f := newAutoOptimizeFixture(t)
 		seedSchemaMoveLibrary(t, f)
-		caps, probes := 0, 0
-		f.sweeper.dsdCaps = func() transcode.DSDRenderCaps {
-			caps++
-			return rendersDSD()
-		}
+		f.sweeper.dsdCaps = rendersDSD
+		probes := 0
 		f.sweeper.soxInfo = func() (transcode.SoxInfo, error) {
 			probes++
 			return stockSox()
@@ -651,8 +688,8 @@ func TestAutoOptimizeSweepAsksTheHostOnce(t *testing.T) {
 		if counts := sweepOnceOrFail(t, f); counts.Enqueued != 3 {
 			t.Fatalf("fixture broken: swept %v, want a job of the first list and two of the second", sweptPaths(f))
 		}
-		if caps != 1 || probes != 1 {
-			t.Errorf("read the DSD capabilities %d times and the sox probe %d times, want once each", caps, probes)
+		if probes != 1 {
+			t.Errorf("read the sox probe %d times, want once", probes)
 		}
 	})
 

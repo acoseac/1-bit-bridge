@@ -766,7 +766,8 @@ func TestBatchWalksRefuseUndecodableSources(t *testing.T) {
 // decode check say yes to a DSD file, and the walk's rate rule alone passes a
 // row whose recorded rate is no higher than the target. The walk refuses the
 // row for being DSD, whatever its rate and whatever the sox probe answered,
-// as upscaleEligibleSQL does.
+// as upscaleEligibleSQL does. The third row is a .dsf whose header gives no DSD
+// rate, which the scanner records as not DSD: the decode check refuses that one.
 func TestTheUpscaleWalkRefusesADSDRow(t *testing.T) {
 	withFakeFFmpeg(t, readFixture(t, "ffmpeg-decoders-brew-8.1.txt"), 0)
 	if !FFmpegSnapshot().HasDSD {
@@ -775,6 +776,7 @@ func TestTheUpscaleWalkRefusesADSDRow(t *testing.T) {
 	projections := []manifest.TrackProjection{
 		{Path: "DSD/01.dsf", Size: 1 << 20, SampleRate: 176400, BitsPerSample: 1, Codec: "DSF", IsDSD: true},
 		{Path: "DSD/02.flac", Size: 1 << 20, SampleRate: 96000, BitsPerSample: 24, Codec: "FLAC"},
+		{Path: "DSD/03.dsf", Size: 1 << 20, SampleRate: 96000, BitsPerSample: 1, Codec: "DSF"},
 	}
 	for _, tc := range []struct {
 		name string
