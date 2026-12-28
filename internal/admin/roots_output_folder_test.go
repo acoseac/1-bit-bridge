@@ -92,6 +92,45 @@ func (lib *servedLibrary) change(t *testing.T, set func(*config.Config)) {
 	}
 }
 
+// startWith makes the bridge one that was started with
+// BRIDGE_UPSCALE_VARIANTS_DIR set to value, which names the folder copies: its
+// console holds the settings that start loads from the file, and the file as
+// it read it, as serve does.
+func (lib *servedLibrary) startWith(t *testing.T, value, copies string) {
+	t.Helper()
+	t.Setenv("BRIDGE_UPSCALE_VARIANTS_DIR", value)
+	cfg, raw, file, err := config.LoadFileAt(lib.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Upscale.VariantsDir != copies {
+		t.Fatalf("a start with the variable %q puts converted files into %s, want %s", value, cfg.Upscale.VariantsDir, copies)
+	}
+	lib.srv.deps.CfgHolder.Store(cfg)
+	lib.srv.deps.CfgHolder.RecordFile(file, raw)
+}
+
+// moveCopies has the console move the folder for converted files to copies: the
+// running bridge puts them there from now on, and its next start puts them into
+// atStart, the folder its variable names.
+func (lib *servedLibrary) moveCopies(t *testing.T, copies, atStart string) {
+	t.Helper()
+	if code := doJSON(t, lib.srv.Handler(), http.MethodPost, "/api/upscale/variants-dir",
+		map[string]string{"path": copies}, nil); code != http.StatusOK {
+		t.Fatalf("the console's change of the folder for converted files answered %d, want 200", code)
+	}
+	if now := lib.srv.deps.CfgHolder.Load().Upscale.VariantsDir; now != copies {
+		t.Fatalf("the running bridge puts converted files into %s after the console's change, want %s", now, copies)
+	}
+	next, err := config.Load(lib.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Upscale.VariantsDir != atStart {
+		t.Fatalf("the next start puts converted files into %s after the console's change, want %s", next.Upscale.VariantsDir, atStart)
+	}
+}
+
 // add asks the console to add folder and returns its answer. It ends no test,
 // so another goroutine may call it.
 func (lib *servedLibrary) add(folder string) *httptest.ResponseRecorder {
@@ -176,6 +215,43 @@ func TestTheConsoleRefusesAFolderThatHoldsAnOutputFolder(t *testing.T) {
 			lib.change(t, func(c *config.Config) { tc.set(c, output) })
 			folders, saved := lib.folders(), readFileOrNil(lib.cfgPath)
 			lib.requireRefused(t, lib.add(filepath.Dir(output)), tc.refusal, folders, saved)
+		})
+	}
+}
+
+// TestTheConsoleAsksForTheOutputFolderOfThisRunAndOfTheNextStart: a BRIDGE_*
+// variable names the folder for converted files, and the console has moved it
+// since, so the running bridge uses one folder and its next start, where the
+// variable counts again, another. The console refuses to add a folder that
+// holds either of them (backlog B1865). It asked for the running bridge's
+// alone: a folder that held the next start's was added, the index and the
+// converted copies were deleted for it, and the bridge would not start again.
+func TestTheConsoleAsksForTheOutputFolderOfThisRunAndOfTheNextStart(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		variable string // the folder the variable names
+		relative bool   // it names it as seen from the settings file's folder
+		running  string // the folder the console has moved it to
+	}{
+		{name: "the next start's", variable: "audio/copies", running: "other/copies"},
+		{name: "the next start's, by a relative name", variable: "audio/copies", relative: true, running: "other/copies"},
+		{name: "this run's", variable: "other/copies", running: "audio/copies"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lib := serveLibrary(t, "Music")
+			atStart, running := lib.folder(t, tc.variable), lib.folder(t, tc.running)
+			value := atStart
+			if tc.relative {
+				rel, err := filepath.Rel(filepath.Dir(lib.cfgPath), atStart)
+				if err != nil {
+					t.Fatal(err)
+				}
+				value = rel
+			}
+			lib.startWith(t, value, atStart)
+			lib.moveCopies(t, running, atStart)
+			folders, saved := lib.folders(), readFileOrNil(lib.cfgPath)
+			lib.requireRefused(t, lib.add(lib.folder(t, "audio")), holdsCopiesRefusal, folders, saved)
 		})
 	}
 }
@@ -286,8 +362,10 @@ func TestAnOutputFolderSavedWhileAnAddWaitsRefusesTheAdd(t *testing.T) {
 
 // TestTheConsoleTakesAFolderBesideTheOutputFolders: an output folder lies in
 // the folder being added only as a folder does, so a name that begins the same
-// is a neighbour; and a setting left empty refuses nothing, though its default
-// lies in the data directory, which the scan leaves out (backlog B1865).
+// is a neighbour; a setting left empty refuses nothing, though its default lies
+// in the data directory, which the scan leaves out; and a variable refuses
+// nothing where the folder it names and the running bridge's both lie elsewhere
+// (backlog B1865).
 func TestTheConsoleTakesAFolderBesideTheOutputFolders(t *testing.T) {
 	requireAdded := func(t *testing.T, lib *servedLibrary, folder string) {
 		t.Helper()
@@ -312,5 +390,12 @@ func TestTheConsoleTakesAFolderBesideTheOutputFolders(t *testing.T) {
 	t.Run("the data directory's parent, nothing set", func(t *testing.T) {
 		lib := serveLibrary(t, "Jazz")
 		requireAdded(t, lib, filepath.Dir(lib.dataDir))
+	})
+	t.Run("a variable's folder and the running one, both elsewhere", func(t *testing.T) {
+		lib := serveLibrary(t, "Music")
+		atStart, running := lib.folder(t, "kept/copies"), lib.folder(t, "other/copies")
+		lib.startWith(t, atStart, atStart)
+		lib.moveCopies(t, running, atStart)
+		requireAdded(t, lib, lib.folder(t, "audio"))
 	})
 }
