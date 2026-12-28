@@ -132,8 +132,9 @@ func (r *tlsRestore) mint(t *testing.T, p tlsPlace) (fingerprint string, pair [2
 }
 
 // leave makes what is at p's two paths what cert and key say of them: a file
-// said to be none there is removed, another one there is another pair's (one
-// pair's where both are), and any other is left as it is.
+// said to be none there is removed, and its folder with it once that is empty,
+// as on a new machine; another one there is another pair's (one pair's where
+// both are), and any other is left as it is.
 func (r *tlsRestore) leave(t *testing.T, p tlsPlace, cert, key string) {
 	t.Helper()
 	other, files := r.mint(t, tlsPlace{"$base/other/bridge.crt", "$base/other/bridge.key"})
@@ -145,6 +146,7 @@ func (r *tlsRestore) leave(t *testing.T, p tlsPlace, cert, key string) {
 			if err := os.Remove(f.path); err != nil {
 				t.Fatal(err)
 			}
+			_ = os.Remove(filepath.Dir(f.path)) // refused while it holds a file
 		case saidAnother:
 			ddWrite(t, f.path, string(files[n]))
 		}
@@ -351,6 +353,7 @@ func TestBridgeRestoreEndsAsBeforeWhereItsSettingsLeadToThePair(t *testing.T) {
 			if c.linked {
 				linkCert, linkKey := r.at(c.captured)
 				cert, key := r.at(c.here)
+				ddMkdir(t, filepath.Dir(linkCert))
 				ddLink(t, cert, linkCert)
 				ddLink(t, key, linkKey)
 			}

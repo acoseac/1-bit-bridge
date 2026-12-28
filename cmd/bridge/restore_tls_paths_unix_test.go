@@ -4,6 +4,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ func TestBridgeRestoreEndsBesideANamedPipeWhereItsSettingsLook(t *testing.T) {
 			if c.cert == saidUnread {
 				pipe = cert
 			}
+			ddMkdir(t, filepath.Dir(pipe))
 			if err := syscall.Mkfifo(pipe, 0o600); err != nil {
 				t.Fatal(err)
 			}
