@@ -40,7 +40,8 @@ its long form, `ops/History-rules-dlna-upnp.md`.
   Such an import removes nothing and stores no update ID, so the next one is not skipped.
 - **A song listed twice is one song**: the same name with the same object ID or the same address. With numbers, an
   overlap of two pages would have become a song nobody has. An empty object ID says nothing, and neither does one that
-  comes again under another name. A container that its parent lists twice under one title is walked once.
+  comes again under another name. A container that its parent lists twice, with one title and one object ID, is walked
+  once.
 - **The cycle check stays each container's own.** Its ancestors are the containers it was reached through, and the
   others of its folder are none.
 - **A folder of several containers gathers no more than the walk can still use.** The walk ends truncated before the
@@ -57,8 +58,8 @@ its long form, `ops/History-rules-dlna-upnp.md`.
 
 ### What stays open
 
-- Two songs whose size and details are all equal can trade places once the server has rebuilt its database. They are
-  nearly always copies of one file.
+- Two songs whose size and details are all equal can trade places once the server has rebuilt its database, or when a
+  listing holds only one of them. They are nearly always copies of one file.
 - A song whose tags and size have both changed at the server can change places with another of its name. So can two
   songs of one size, or of a server that sends no sizes, once their tags change.
 - A song that is missing from one listing loses its path to a new song of its name in the same listing.
