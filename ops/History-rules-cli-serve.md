@@ -1656,9 +1656,10 @@ mentions across the four `ops/audit-*.md` files.
 
 - **A Tailscale check with no usable answer is made again after 30 seconds,
   then after 1, 2, 4 and 8 minutes and every 15 until an answer comes; a
-  complete answer, whatever its mint does, and a host without Tailscale wait
-  for the daily check (`tailscaleAutoPilot.record`)** (2026-12-28, backlog
-  B1808). A music server that was up before its Tailscale after a reboot
+  complete answer, whatever its mint says, and a host without Tailscale wait
+  for the daily check, but a mint that a leaving client cuts off is made
+  again after 30 seconds (`tailscaleAutoPilot.record`, `mintSoon`)**
+  (2026-12-28, backlog B1808). A music server that was up before its Tailscale after a reboot
   missed the one check of its day. The pass took the `*.ts.net` name and
   certificate away, which is right for that moment, and nothing asked again
   for up to 24 hours, with the good pair on disk all along. A miss is a call
@@ -1681,6 +1682,10 @@ mentions across the four `ops/audit-*.md` files.
   day's wait never begins beside what an older miss left. Only the loop's own
   misses lengthen the wait. A click changes it, and wakes the loop, where it
   turns a miss into an answer or an answer into a miss.
+  A click's mint runs on its request's context, so a tab that closes ends it.
+  The answer is settled by then, and with no pair on disk the bridge would be
+  without a certificate for a day. `mintSoon` puts the first short wait back,
+  and the loop makes the next mint, which no browser can cancel.
   A row of misses logs its first line, then only a line whose text differs and
   every miss of the button, and one line once the name is back. An answer
   without a name logs nothing.

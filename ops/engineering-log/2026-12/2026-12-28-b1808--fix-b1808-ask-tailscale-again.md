@@ -26,6 +26,9 @@ bridge's own certificate, which it refuses under that name, while the good pair 
   would then record its complete answer, and the next one would be a day off with no name there: the same loss by
   another way. So a miss takes the name away and publishes before it is recorded, and a complete answer sets the name
   and the pair in one step with the wait.
+- **A mint that a leaving client cuts off is made again after 30 seconds, by the loop.** A click's mint runs on its
+  request's context. The answer is settled by then, so a tab closed during the first mint would have left the bridge
+  without a certificate until the next day. The review of this change found it.
 - **A folder for the certificate that can't be made is a settled answer too.** The name was complete, and asking
   Tailscale again would not make the folder.
 - **No lock across a call, and no time in which an unconfirmed name stays.** A call that hangs would block the button,
@@ -45,14 +48,15 @@ bridge's own certificate, which it refuses under that name, while the good pair 
 
 ### Tests
 
-Ten tests have 34 cases, through the real `Start`, `RefreshNow` and `Disable` over a scripted Tailscale. Eight of the
+Ten tests have 35 cases, through the real `Start`, `RefreshNow` and `Disable` over a scripted Tailscale. Eight of the
 nine in `cmd/bridge` run on `testing/synctest`'s clock, so a day of waiting takes no time, and a check comes at the
 instant its wait ends or not at all. The ninth, on Unix alone, holds a check in its read of the pair, with a named pipe
 in the certificate's place. It runs in real time, since a goroutine in a file read doesn't let that clock move.
 
-Before the fix 26 cases were red. Eight were green, since they hold what has to stay: a click whose client leaves in
+Before the fix 27 cases were red. Eight were green, since they hold what has to stay: a click whose client leaves in
 the daily wait, a host without Tailscale, a refused mint, the four stops, and `Disable` during a click that is then
-answered. No older test changed.
+answered. The 27th, a client that leaves in the mint, was red with the first form of the fix as well. No older test
+changed.
 
 ### Controls
 

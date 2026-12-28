@@ -158,10 +158,11 @@ type tailscaleAutoPilot struct {
 	mu              sync.Mutex
 	lastMintAttempt time.Time
 	lastSnapshot    atomic.Pointer[tailscaleStatus]
-	// What the last answer left behind. record alone writes the two, under
-	// mu: retryWait is the wait before the next check while Tailscale gives
-	// no usable answer (0 is the daily check), and loggedMiss the last line
-	// logged in the present row of misses ("" is none).
+	// What the last answer left behind, written under mu by record and, for a
+	// mint cut off, by mintSoon: retryWait is the wait before the next check
+	// while Tailscale gives no usable answer (0 is the daily check), and
+	// loggedMiss the last line logged in the present row of misses ("" is
+	// none).
 	retryWait  time.Duration
 	loggedMiss string
 	// rearm tells the loop, in the middle of its wait, that a click changed
@@ -359,12 +360,30 @@ func (a *tailscaleAutoPilot) record(trigger string, missed bool, line, suffix st
 		a.retryWait = min(max(2*was, tailscaleFirstRetry), tailscaleMaxRetry)
 	}
 	if click && a.retryWait != was {
-		select {
-		case a.rearm <- struct{}{}:
-		default:
-		}
+		a.wakeLoop()
 	}
 	return say
+}
+
+// mintSoon puts the first short wait back after a mint that was cut off: the
+// client of a click went away, and record had settled the answer for a day
+// before that mint began. The loop then makes one that no browser can cancel. A
+// short wait that a newer miss has set stays as it is.
+func (a *tailscaleAutoPilot) mintSoon() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.retryWait == 0 && !a.disabled.Load() {
+		a.retryWait = tailscaleFirstRetry
+		a.wakeLoop()
+	}
+}
+
+// wakeLoop tells the loop to read its wait anew.
+func (a *tailscaleAutoPilot) wakeLoop() {
+	select {
+	case a.rearm <- struct{}{}:
+	default:
+	}
 }
 
 // detectAndMint is the unified "look at the world, mint if needed,
@@ -552,6 +571,7 @@ func (a *tailscaleAutoPilot) detectAndMint(ctx context.Context, trigger string) 
 	defer cancel()
 	if err := a.cli.MintCert(mintCtx, info.BinaryPath, info.MagicDNSName, certPath, keyPath); err != nil {
 		if passCancelled(ctx) {
+			a.mintSoon()
 			return a.Snapshot()
 		}
 		switch {
