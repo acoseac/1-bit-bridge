@@ -146,6 +146,10 @@ func trashResultDTOOf(res *trash.Result) trashResultDTO {
 // so the copy a deleted duplicate's served twin suppressed is served again
 // (backlog B218). Nothing here has to ask for it.
 //
+// Nor does it wait for a scan already running, which may have read a file
+// before it moved: that scan writes no row back where one was deleted since,
+// and leaves its tombstone (backlog B1801).
+//
 // Both use the spelling the trash read off disk (trash.Result's Paths and
 // Dirs), never the client's: a row is retired only under the path its walk
 // wrote, and a rescan under another spelling indexes the folder a second time

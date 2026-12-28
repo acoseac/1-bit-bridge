@@ -25,9 +25,8 @@ type DupeStampState struct {
 // iOS client must be pushed (`WHERE indexed_at > since` is the delta
 // watermark, and lifting suppression mutates no other row state). A row
 // BECOMING suppressed is deliberately not bumped — it is excluded from
-// the served stream, so a bump would be a wasted write; already-synced
-// clients keep the row until their next full sync, invisible behind the
-// client-side dedup.
+// the served stream, so a bump would be a wasted write; what tells an
+// already-synced client to drop it is the tombstone (JournalDelete).
 type DupeStamp struct {
 	Path        string
 	GroupID     string
@@ -41,9 +40,11 @@ type DupeStamp struct {
 	// before this, suppressed rows lingered on every synced client until
 	// a user-initiated full sync. `indexed_at` is still NEVER bumped on
 	// suppression (the standing rule); the tombstone is the delta signal.
-	// Symmetrically, ANY non-suppressed stamp clears the path's tombstone
-	// (serving and being tombstoned are mutually exclusive), which covers
-	// the 1→0 lift AND the stale-stamp clear without a second flag.
+	// Symmetrically, a non-suppressed stamp clears the path's tombstone
+	// where it leaves a served row there (serving and being tombstoned are
+	// mutually exclusive), which covers the 1→0 lift AND the stale-stamp
+	// clear without a second flag. A stamp whose row is gone journals and
+	// clears nothing: the tombstone there is that deletion's.
 	JournalDelete bool
 }
 
@@ -67,6 +68,8 @@ const applyDupeStampBumpSQL = `
 // another row's value; see indexedAtAdvanceSQL). NEVER touches enriched_at
 // (suppression is a serving decision, not (re-)enrichment — this is
 // deliberately NOT an enriched_at writer) and NEVER rewrites tags_json.
+// A stamp whose row was deleted since the election read it (the console's
+// trash) writes nothing, clears no tombstone and announces nothing.
 // Returns the number of rows actually updated.
 func (s *Store) ApplyDupeStamps(ctx context.Context, stamps []DupeStamp) (int, error) {
 	if len(stamps) == 0 {
@@ -101,7 +104,7 @@ func (s *Store) ApplyDupeStamps(ctx context.Context, stamps []DupeStamp) (int, e
 		return 0, err
 	}
 	defer journal.Close()
-	clearTombstone, err := tx.PrepareContext(ctx, clearTombstoneSQL)
+	clearTombstone, err := tx.PrepareContext(ctx, clearTombstoneIfServedSQL)
 	if err != nil {
 		return 0, err
 	}
@@ -124,28 +127,41 @@ func (s *Store) ApplyDupeStamps(ctx context.Context, stamps []DupeStamp) (int, e
 		if err != nil {
 			return 0, err
 		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		if affected == 0 {
+			// The row was deleted after the election read it (the console's
+			// trash, while a scan ends). Its path's tombstone is that
+			// deletion's, and is what tells a phone to drop the track, so it
+			// stays, and nothing here changed what a client sees (backlog
+			// B1801).
+			continue
+		}
+		n++
+		if st.BumpIndexed {
+			libraryBumped = true
+		}
 		// Deletion-journal coupling (see DupeStamp.JournalDelete): a
-		// served→suppressed transition writes a tombstone; any
-		// non-suppressed stamp clears one. Same transaction as the
-		// stamp write, so the journal and the stamps can't diverge.
-		// The unconditional clear (not clearTombstoneIfServedSQL) is
-		// deliberate: THIS transaction's stamp write is what makes the
-		// row served, and the EXISTS-guarded form reads dupe_suppressed
-		// which this statement just set — same answer, one less join.
+		// served→suppressed transition writes a tombstone; a stamp that
+		// leaves its row served clears one. Same transaction as the
+		// stamp write, so the journal and the stamps can't diverge. The
+		// clear asks for the served row itself, which it reads as this
+		// transaction's stamp has just written it.
 		if st.JournalDelete {
-			if _, err := journal.ExecContext(ctx, now, st.Path); err != nil {
+			wrote, err := journal.ExecContext(ctx, now, st.Path)
+			if err != nil {
 				return 0, err
 			}
-			journaled = true
+			tombstones, err := wrote.RowsAffected()
+			if err != nil {
+				return 0, err
+			}
+			journaled = journaled || tombstones > 0
 		} else if !st.Suppressed {
 			if _, err := clearTombstone.ExecContext(ctx, st.Path); err != nil {
 				return 0, err
-			}
-		}
-		if affected, _ := res.RowsAffected(); affected > 0 {
-			n++
-			if st.BumpIndexed {
-				libraryBumped = true
 			}
 		}
 	}

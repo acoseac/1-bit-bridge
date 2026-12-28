@@ -144,7 +144,10 @@ const clearTombstoneServedGuardSQL = `EXISTS (SELECT 1 FROM tracks
 	                  AND tracks.dupe_suppressed = 0)`
 
 // clearTombstoneIfServedSQL removes a single path's tombstone when a
-// SERVED row exists for it — the single-row upsert path (UpsertTrack).
+// SERVED row exists for it — the single-row upsert path (UpsertTrack) and
+// the stamp that leaves its row served (ApplyDupeStamps). With no such row
+// the tombstone is a deletion's or a suppression's, and a phone that has
+// not synced since still needs it.
 const clearTombstoneIfServedSQL = `DELETE FROM manifest_deletions
 	 WHERE path = ?
 	   AND ` + clearTombstoneServedGuardSQL
@@ -158,11 +161,6 @@ const clearTombstoneIfServedSQL = `DELETE FROM manifest_deletions
 // table-wide, which can only remove tombstones that should not exist.
 const clearAllServedTombstonesSQL = `DELETE FROM manifest_deletions
 	 WHERE ` + clearTombstoneServedGuardSQL
-
-// clearTombstoneSQL removes a path's tombstone unconditionally —
-// ApplyDupeStamps' served-transition leg, where the row's stamp write in
-// the same transaction is what makes it served.
-const clearTombstoneSQL = `DELETE FROM manifest_deletions WHERE path = ?`
 
 // resetDeletionJournalCoverageTx wipes every tombstone and restarts
 // coverage past the watermark that wipe is about to erase, inside the
