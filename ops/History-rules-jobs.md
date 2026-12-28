@@ -1691,6 +1691,55 @@
   `analyze.WaveformExt`, `.waveform.bin` (this bullet said `.1bwf`, an
   extension nothing writes, until 2026-09-28). (#959, #1063)
 
+- **…and it names each walked path under the configured folder with
+  `fsutil.PathUnder`, and a path it cannot name ends the walk with no
+  list** (2026-12-28, backlog B1793). The walk starts where the folder
+  leads, and each name was made by cutting that place off the path as text.
+  That is right only while the place ends in no separator, and a drive's
+  root ends in one. With the variants directory linked to a whole drive,
+  `D:\Artist\01.flac…` under `C:\bridge\variants` was reported as
+  `C:\bridge\variantsArtist\01.flac…`. No row records that, so every healthy
+  rendition read as an orphan, and a clean-up deleted the ones older than
+  the grace period. The mass-orphan check let it pass where every file had
+  its row: it refuses only more orphans than rows, and there were as many.
+  `PathUnder` is what `WalkConfigured` names the library's paths with, by
+  `filepath.Rel` and a join, so the rule has no second copy. A path that is
+  not under the walked root is an error, and it ends the walk as any other
+  walk error does: the inventory is empty and no sweep removes a rendition
+  or scratch it lists. The walked path in its place, or a guess, would be
+  the defect again. What a sweep unlinks is still the walked path.
+  **A file is known by its walked path too, asked second
+  (`sidecarIsKnown`).** Where the folder was `D:\old` and is now a junction
+  to `D:\`, the rows still record `D:\old\Artist\…`: the path the walk
+  visits, and neither the reported nor the canonical one, so every healthy
+  rendition was an orphan. **Don't look a file up by its reported name
+  alone.** `TestSidecarInventoryKnowsAFileByThePathItWalked` holds it.
+  **Don't cut the walked root off a path as text (a drive's root ends in a
+  separator), and don't fall back to the walked path.** The naming is a
+  function of its own (`reportedSidecarPath`), because no test can walk a
+  drive's root. `TestAWalkedPathIsReportedUnderTheConfiguredFolder` and
+  `TestAPathOutsideTheWalkedRootIsNotNamed` ask it by itself,
+  `TestAWalkOfAWholeVolumeIsReportedUnderTheConfiguredFolder` asks it in
+  Windows' own spellings of such a root, and
+  `TestTheInventoryNamesAWalkOfTheWorkingDirectory` goes through a whole
+  walk, of `.`, a root the old cut got wrong on every system.
+
+- **…and every variants sweep, the background one included, removes
+  renditions only, by `integrity.ConsiderVariantSidecar`** (2026-12-28,
+  backlog B1793). The three `--gc` have weighed only files named as
+  renditions since backlog B132. The background sweep had a test of its own
+  and took any `.flac`, and a drive that holds the variants can hold other
+  music, in no library folder the settings name. While the names above were
+  wrong, every rendition was an orphan beside that music, and the
+  mass-orphan check usually refused. With the names right, a few recordings
+  of the owner's would have been the only orphans, too few for that check,
+  and the next tick would have deleted them. One test for all of them also
+  keeps the ratio over what a sweep may remove. **Don't give the background
+  sweep a wider test of its own.**
+  `TestOrphanSidecarSweeperLeavesAForeignRecordingAlone` holds it to that:
+  of twelve renditions with a row, one without and three recordings, a tick
+  removes only the rendition without a row.
+
 - **A sweep that would reap more than `integrity.variantSweepMaxDeletePercent`
   (default 20, floor 10 rows) of the catalog while the tree still holds
   sidecar-shaped files is REFUSED, and every tick that saw rows logs one
@@ -2135,7 +2184,8 @@
   was the empty-known-set one, so #940's own shape (200 rows over 10,048
   stranded files) went in three ticks on the old code: 4,800, 5,000, 248.
   Each tick now lists the catalog, takes the whole tree's inventory
-  (`TakeSidecarInventory`, read-only, a `.flac` Consider, NO `MaxEntries`),
+  (`TakeSidecarInventory`, read-only, over renditions alone, any `.flac`
+  until backlog B1793, NO `MaxEntries`),
   refuses on `MassOrphanRefusalFor` of the FULL `Orphans` count, then on
   `PartialWalkRefusal`, and only then unlinks up to `gcChunkSize` files,
   each path re-checked first (`reclaimOrphan`: a fresh Lstat, the
@@ -2171,10 +2221,11 @@
   catalog is still reaped**, exactly as `--gc` reaps it: the refusal needs
   its floor, `orphans > rows` AND the ratio. The shared walker changed one
   behaviour on purpose: a SYMLINKED variants directory is walked now (the
-  old WalkDir Lstat'd the link and swept nothing). The `.flac` Consider
-  stays, so the ratio is over the files this sweep would remove. The variants
-  sweeps weigh renditions only (`ConsiderVariantSidecar`, backlog B132);
-  until then `upscale --gc`'s nil Consider counted and removed every file.
+  old WalkDir Lstat'd the link and swept nothing). The ratio is over the
+  files this sweep would remove. Every variants sweep weighs renditions only
+  (`ConsiderVariantSidecar`): the three `--gc` since backlog B132, until when
+  `upscale --gc`'s nil Consider counted and removed every file, and this one
+  since backlog B1793, until when it took any `.flac`.
   **A walk
   that could not LIST a directory refuses too** (`PartialWalkRefusal`),
   after the mass-orphan check and under a WARN of its own (CodeRabbit on

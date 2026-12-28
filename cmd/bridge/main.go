@@ -6207,8 +6207,9 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		}
 
 		// Background forward-sweep GC: walks the variants directory
-		// for `.flac` files NOT present in `track_variants.sidecar_path`
-		// and unlinks them. Pairs with the operator-triggered
+		// for renditions (integrity.ConsiderVariantSidecar, no other
+		// file) NOT present in `track_variants.sidecar_path` and
+		// unlinks them. Pairs with the operator-triggered
 		// `bridge upscale --gc` (cmd/bridge/upscale.go) and, since
 		// 2026-09-28, decides as it does: each tick takes the whole
 		// tree's inventory and refuses a mass orphaning

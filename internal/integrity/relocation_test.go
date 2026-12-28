@@ -404,7 +404,7 @@ func TestOrphanSweeperKnowsARelocatedCatalogsCanonicalPaths(t *testing.T) {
 	oldDir := filepath.Join(t.TempDir(), "mnt", "bridge-variants")
 	newDir := t.TempDir()
 	rows, canonical := relocatedCatalog(t, oldDir, newDir, 12)
-	orphan := filepath.Join(newDir, "Artist 0", "Album", "nobody-owns-me.flac")
+	orphan := filepath.Join(newDir, "Artist 0", "Album", "nobody-owns-me.flac.upscaled-v2-176400-24.flac")
 	if err := os.WriteFile(orphan, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
