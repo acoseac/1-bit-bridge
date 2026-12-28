@@ -861,7 +861,7 @@
   `GuardTempBytes` is 0. One lane holds one job, and the pre-flight
   budgets `lanes × max(scratch, guard)` on the upscale submit, the
   rendition submit, the on-demand room check and the sweep. Since
-  backlog B210 that scratch is two Stage A files (the next bullet).
+  backlog B210 that scratch is two Stage A files (its own entry, below).
   The sweep reads that
   volume's free space on every pass, a PCM-only bridge included: a known
   duration makes the guard budget positive, and a free figure left at 0
@@ -891,6 +891,35 @@
   `TestAutoOptimizeSweepSubmitsAPCMJobWhenTheTempVolumeHasRoom`,
   `TestAutoOptimizeSweepProbesTheScratchVolumeOnEverySweep`,
   `TestProbeTempDirRoomClosesBeforeItRemoves`.)
+
+- **…and an on-demand rendition's job is built by `renditionSpec` and
+  nowhere else, whatever its kind, so that it names that folder and
+  carries the duration and the channels its room is counted from**
+  (2026-12-28, backlog B1866). On demand is what `POST /v1/upscale` asks
+  for, and the repair of a stale copy, which goes through the same
+  enqueuers. `EnqueueOptimize` and `EnqueuePCMRender` built their jobs
+  with `renditionSpec`; `EnqueueOne`, the upscale's, wrote its own and
+  left the folder, the duration and the channels out. sox then kept its
+  `-G` file in the system's temp dir and not in `upscale.tempDir`: for
+  five minutes of stereo at 192 kHz that is 460,800,000 bytes. With no
+  duration `TempVolumeBytes` answers 0, so `roomForRendition` never asked
+  for that file's room, with a folder chosen or without one, and on a
+  small volume the job failed later. Its time limit stayed at the pool's
+  base too, however long the track. The kind stays empty, which means an
+  upscale to the rendition's name, the queue's lane and
+  `renditionGates.admits`, and a batch's upscale has none either;
+  `JobKindUpscale` would show in the console's list of running jobs. A
+  row with no duration has the variants volume alone asked, and its file
+  still goes to the chosen folder; one with no channels is counted as
+  stereo. The batches, the auto-optimize sweep and the CLI build jobs of
+  their own, which carry all three. `bridge upscale` lost the folder
+  alone: `upscaleCmd` did not hand it to `runUpscaleBatch`, as
+  `bridge optimize` and `bridge render` do.
+  (`TestAnOnDemandRenditionIsQueuedOnlyWhereItHasRoom`,
+  `TestAnUpscaleRequestQueuesAWholeJob`,
+  `TestAStaleUpscaleIsRepairedOnlyWithRoomForItsScratch`,
+  `TestARenditionTheVolumesRefuseNamesNoDirectory`,
+  `TestBridgeUpscaleKeepsItsScratchInTheChosenFolder`.)
 
 - **A DSD render holds two Stage A scratches while it surveys, and every
   pre-flight reserves both** (2026-10-09, backlog B210). `renderDSD` keeps
