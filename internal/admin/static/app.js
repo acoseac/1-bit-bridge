@@ -5679,10 +5679,11 @@ function initSettings() {
       // An AcoustID key was just persisted: clear the secret from the DOM
       // and flip the placeholder to the on-file state so a later unrelated
       // save can't re-send it and the UI reflects that a key is stored.
+      // A key corrected while this save was out stays for the next one.
       for (const name of ["fingerprintApiKey", "fingerprintUserKey"]) {
         const fpKey = form.querySelector(`[name="${name}"]`);
         if (!fpKey || !body[name]) continue;
-        fpKey.value = "";
+        if (fpKey.value.trim() === body[name]) fpKey.value = "";
         fpKey.placeholder = "key on file — leave blank to keep it";
       }
       // Name the pending fields instead of "some fields": this form
@@ -6998,7 +6999,8 @@ function formatFingerprintResult(last) {
     return "AcoustID refused the user key, so this sweep stopped early. Check the AcoustID user key in Settings.";
   }
   if (last.keyRefused) {
-    return "AcoustID refused the key, so this sweep stopped early. Check the AcoustID key in Settings.";
+    return "AcoustID refused the application key, so this sweep stopped early. " +
+      "Check the AcoustID application key in Settings.";
   }
   return `${last.candidates} examined · ${last.resolved} identified · ${last.requeued} re-queued`;
 }

@@ -108,6 +108,23 @@ On go1.27.5, linux/amd64, with the release tags, before this entry was written. 
 Without it, once, every other package. No failure and no race. `make fmt`, `go vet ./...`, `go vet` of `cmd/bridge` and
 `internal/acoustid` for Windows, `make build-all` and `make docs-check` are clean.
 
+### After review
+
+Three faults around the two boxes, each red in its test before its fix:
+
+- the settings form had no method, so a browser that sent it before the page's script ran would have put both keys in
+  the address. It posts now, as the login form does (`TestTheSettingsPageAsksForEachAcoustIDKey`);
+- a save that ended cleared whatever stood in a key's box, a key corrected while it was out as well. It clears the key it
+  sent (`TestTheSettingsFormSendsEachAcoustIDKeyOnce`, a new case);
+- the Jobs card's sentence for a wrong application key said "the AcoustID key", of which there are two now
+  (`TestTheFingerprintCardSaysWhenTheKeyWasRefused`).
+
+`TestTheConsoleNeverShowsAnAcoustIDKey` no longer asks for `/api/doctor` and `/api/jobs`: the test's server has neither
+the doctor nor the fingerprint card, so those answers were empty.
+
+Left as it is: a key with a control character is taken by a save and refused at the lookup, by name, and the log and the
+Jobs card say AcoustID refused it, though the bridge did not send it. No key AcoustID gives out has one.
+
 ### Not verified
 
 AcoustID was not asked, with a user key or without. No browser opened Settings or the Jobs page: their script ran under

@@ -89,7 +89,8 @@ func TestTheFingerprintCardSaysWhenTheKeyWasRefused(t *testing.T) {
 		t.Skip("node not installed; this test executes the shipped console source")
 	}
 	const (
-		checkTheKey     = "AcoustID refused the key, so this sweep stopped early. Check the AcoustID key in Settings."
+		checkTheKey = "AcoustID refused the application key, so this sweep stopped early. " +
+			"Check the AcoustID application key in Settings."
 		addTheUserKey   = "AcoustID now asks for a user key, so this sweep stopped early. Add yours in Settings."
 		checkTheUserKey = "AcoustID refused the user key, so this sweep stopped early. " +
 			"Check the AcoustID user key in Settings."

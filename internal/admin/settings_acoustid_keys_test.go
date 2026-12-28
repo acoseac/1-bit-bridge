@@ -269,7 +269,8 @@ func TestOneAcoustIDKeyIsManagedWithoutTheOther(t *testing.T) {
 }
 
 // TestTheConsoleNeverShowsAnAcoustIDKey looks for both stored keys in what the
-// console answers about the settings and the fingerprinting.
+// console answers about the settings. The doctor's report and the fingerprint
+// card are the bridge's own, which this server has not got.
 func TestTheConsoleNeverShowsAnAcoustIDKey(t *testing.T) {
 	clearAcoustIDVariables(t)
 	srv, _, cfgPath := newTestServer(t)
@@ -280,7 +281,7 @@ func TestTheConsoleNeverShowsAnAcoustIDKey(t *testing.T) {
 			t.Errorf("premise: the bridge holds fingerprint.%s %q, want %q", key.leaf, held[key.leaf], key.stored)
 		}
 	}
-	for _, path := range []string{"/api/settings", "/settings", "/api/jobs", "/jobs", "/api/doctor"} {
+	for _, path := range []string{"/api/settings", "/settings"} {
 		if code, _ := askConsole(t, srv, "GET", path, nil, acoustIDKeys[0].stored, acoustIDKeys[1].stored); code != 200 {
 			t.Errorf("GET %s: %d", path, code)
 		}
@@ -294,7 +295,8 @@ const keyOnFile = "key on file — leave blank to keep it"
 // own in a .field of its own, the user key's right under the application key's,
 // so that a control plane that owns one hides that one alone. A box holds no
 // value, says whether a key is stored, and says where the key comes from and
-// which variable wins over it.
+// which variable wins over it. The form posts: a browser that sends it before
+// the page's script runs would otherwise put both keys in the address.
 func TestTheSettingsPageAsksForEachAcoustIDKey(t *testing.T) {
 	clearAcoustIDVariables(t)
 	labels := map[string]string{"fingerprintApiKey": "AcoustID application key", "fingerprintUserKey": "AcoustID user key"}
@@ -304,6 +306,14 @@ func TestTheSettingsPageAsksForEachAcoustIDKey(t *testing.T) {
 			storeAcoustIDKeys(t, srv)
 		}
 		page := pageOn(t, srv, "/settings", false)
+		root, err := html.Parse(strings.NewReader(page))
+		if err != nil {
+			t.Fatal(err)
+		}
+		form := railFind(root, func(n *html.Node) bool { return railAttr(n, "id") == "settings-form" })
+		if form == nil || !strings.EqualFold(railAttr(form, "method"), "post") {
+			t.Error("the settings form is not sent by POST")
+		}
 		var fields []*html.Node
 		for _, in := range settingsInputs(t, page) {
 			for _, key := range acoustIDKeys {
@@ -372,7 +382,8 @@ func acoustIDSaves(t *testing.T, srv *Server, steps string) []acoustIDBoxes {
 // sends the keys typed, and once the bridge has them both boxes are empty and
 // say that a key is on file, so that the next save sends neither. A save the
 // bridge refuses leaves both boxes as they were typed. A key typed alone is
-// sent alone, and the other box goes on saying that nothing is stored.
+// sent alone, and the other box goes on saying that nothing is stored. A key
+// corrected while a save is out stays in its box, and the next save sends it.
 func TestTheSettingsFormSendsEachAcoustIDKeyOnce(t *testing.T) {
 	clearAcoustIDVariables(t)
 	const (
@@ -394,6 +405,11 @@ func TestTheSettingsFormSendsEachAcoustIDKeyOnce(t *testing.T) {
 				{"appKey", tooLong, settingsFormBox{"appKey", noApp, false}, settingsFormBox{tooLong, noUser, false}, "failed"},
 				{"appKey", "userKey", stored, stored, "saved"}},
 			map[string]string{"apiKey": "appKey", "userKey": "userKey"}},
+		{"a key corrected while a save is out", "fingerprintUserKey=mistyped, send, fingerprintUserKey=userKey, answer 1, save",
+			[]acoustIDBoxes{
+				{nil, "mistyped", settingsFormBox{Placeholder: noApp}, settingsFormBox{"userKey", keyOnFile, false}, "saved"},
+				{nil, "userKey", settingsFormBox{Placeholder: noApp}, stored, "saved"}},
+			map[string]string{"apiKey": "", "userKey": "userKey"}},
 		{"the user key alone", "fingerprintUserKey=userKey, save",
 			[]acoustIDBoxes{{nil, "userKey", settingsFormBox{Placeholder: noApp}, stored, "saved"}},
 			map[string]string{"apiKey": "", "userKey": "userKey"}},
