@@ -42,6 +42,13 @@ var publicHosts = []string{"acoustid.org"}
 // this only stops a hostile or broken upstream streaming forever.
 const maxResponseBytes = 8 << 20
 
+// maxErrorBytes bounds an error status's body. It is read whole up to here for
+// the code its JSON holds, and one that goes on past it holds none.
+const maxErrorBytes = 64 << 10
+
+// errorExcerptBytes is how much of that body an error's text repeats.
+const errorExcerptBytes = 512
+
 // maxDrainBytes bounds how much of a discarded error body we read back before
 // Close so the keep-alive connection returns to the idle pool. Twin of
 // enrich.maxDrainBytes — keep in lockstep.

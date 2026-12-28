@@ -466,6 +466,7 @@ func TestKeyRefusalTellsARefusedKeyFromEveryOtherAnswer(t *testing.T) {
 		{"a 403 with another code", 403, "", envelope(3, "invalid fingerprint"), "HTTP 403"},
 		{"a 401 with a key code", 401, "", refused, wrongKey},
 		{"code 4 with a Retry-After of no use", 400, "0", refused, wrongKey},
+		{"code 4 after a long message", 400, "", `{"status":"error","error":{"message":"` + strings.Repeat("x", 4096) + `","code":4}}`, wrongKey},
 
 		{"a 401 with a Retry-After", 401, "5", "", ""},
 		{"a 403 with a Retry-After", 403, "5", "", ""},
@@ -479,7 +480,7 @@ func TestKeyRefusalTellsARefusedKeyFromEveryOtherAnswer(t *testing.T) {
 		{"HTTP 200, code 14", 200, "", envelope(14, "rate limit exceeded"), ""},
 		{"HTTP 400, code 3", 400, "", envelope(3, "invalid fingerprint"), ""},
 		{"code 3 whose message names the key", 400, "", envelope(3, "invalid API key"), ""},
-		{"code 4 in a body cut short", 400, "", envelope(4, strings.Repeat("x", 600)), ""},
+		{"code 4 in a body past the limit", 400, "", envelope(4, strings.Repeat("x", maxErrorBytes)), ""},
 		{"HTTP 400 with a page of HTML", 400, "", page, ""},
 		{"HTTP 200 with a page of HTML", 200, "", page, ""},
 		{"a bare 400", 400, "", "", ""},
@@ -501,6 +502,35 @@ func TestKeyRefusalTellsARefusedKeyFromEveryOtherAnswer(t *testing.T) {
 			}
 			wantKeyRefusal(t, err, tc.reason)
 			wantKeyRefusal(t, fmt.Errorf("lookup: %w", err), tc.reason)
+		})
+	}
+}
+
+// TestAnErrorAnswerNeverRepeatsTheKey: an error's text is logged, and it holds
+// the start of what the upstream said, which can be the request it was sent.
+// The key is taken out before the text is cut, so half a key is not left at the
+// cut either.
+func TestAnErrorAnswerNeverRepeatsTheKey(t *testing.T) {
+	const key = "sEcReTkEy1"
+	for _, tc := range []struct {
+		name, body string
+	}{
+		{"at the start", "no such client " + key + ", go away"},
+		{"across the cut", strings.Repeat("x", errorExcerptBytes-len(key)/2) + key},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer srv.Close()
+			_, err := NewClient(srv.URL, key, "ua", srv.Client(), onSwitches).Lookup(context.Background(), testFP())
+			if err == nil {
+				t.Fatal("the lookup must fail")
+			}
+			if text := err.Error(); strings.Contains(text, key[:len(key)/2]) || !strings.HasPrefix(text, "acoustid: HTTP 400: ") {
+				t.Errorf("the error reads %.80q…, want the status and no part of the key", text)
+			}
 		})
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -213,6 +214,9 @@ func TestARefusedKeyMarksNoSongAsUnmatched(t *testing.T) {
 		{"HTTP 400, code 4", http.StatusBadRequest, refusedKeyAnswer, "invalid", "wrong application key (code 4)"},
 		{"HTTP 400, code 6", http.StatusBadRequest, refusedUserKeyAnswer, "invalid", "wrong user key (code 6)"},
 		{"HTTP 400, code 21", http.StatusBadRequest, userKeyRequiredAnswer, "user_key_required", "a user key is required (code 21)"},
+		{"HTTP 400, code 4, in a long answer", http.StatusBadRequest,
+			`{"status":"error","error":{"message":"` + strings.Repeat("client="+wrongKey+" ", 200) + `","code":4}}`,
+			"invalid", "wrong application key (code 4)"},
 		{"HTTP 200, code 4", http.StatusOK, refusedKeyAnswer, "invalid", "wrong application key (code 4)"},
 		{"a bare 401", http.StatusUnauthorized, "", "invalid", "HTTP 401"},
 		{"a bare 403", http.StatusForbidden, "", "invalid", "HTTP 403"},
@@ -458,16 +462,19 @@ func (f answeredBy) RoundTrip(req *http.Request) (*http.Response, error) { retur
 // sweeperDrainGrace for its workers. One that comes back within it hands its
 // match to the pass, which queues the song again. One that comes back after it
 // finds the pass gone and keeps nothing: a match left in memory, which no pass
-// queues again, would hold its song out of every later one. The two rows
-// differ only in when the worker comes back, on synctest's clock.
+// queues again, would hold its song out of every later one. What a newer pass
+// has kept for the song by then stays as it is. The rows differ in when the
+// worker comes back, on synctest's clock, and in that newer pass.
 func TestAWorkerThePassGaveUpOnKeepsNoMatch(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		back time.Duration // when the matched worker comes back
 		kept int           // the matches the pass returns, and what stays in memory
+		next bool          // a newer pass matched the song before that
 	}{
-		{"within the grace", sweeperDrainGrace / 2, 1},
-		{"after the grace", 2 * sweeperDrainGrace, 0},
+		{"within the grace", sweeperDrainGrace / 2, 1, false},
+		{"after the grace", 2 * sweeperDrainGrace, 0, false},
+		{"after the grace and a newer pass", 2 * sweeperDrainGrace, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -503,7 +510,16 @@ func TestAWorkerThePassGaveUpOnKeepsNoMatch(t *testing.T) {
 					return candidate{path: name, absPath: name, size: 5, mtimeNS: 1, durationS: switchDuration, artist: "Some Artist"}
 				}
 
-				time.AfterFunc(tc.back, func() { close(back) })
+				newer := acoustid.Decision{AcoustID: "the newer pass's"}
+				time.AfterFunc(tc.back, func() {
+					if tc.next {
+						// Both songs, since either worker may have had the match.
+						for _, path := range []string{"a.flac", "b.flac"} {
+							s.cache.Set(acoustid.Key{Path: path, Size: 5, MTimeNS: 1}, acoustid.Outcome{Matched: true, Decision: newer})
+						}
+					}
+					close(back)
+				})
 				matches, stopped := s.fingerprintAll(context.Background(), []candidate{song("a.flac"), song("b.flac")})
 				if _, refused := acoustid.KeyRefusal(stopped); !refused {
 					t.Errorf("the pass ended on %v, want the refusal of the key", stopped)
@@ -513,12 +529,62 @@ func TestAWorkerThePassGaveUpOnKeepsNoMatch(t *testing.T) {
 				}
 				time.Sleep(2 * tc.back)
 				synctest.Wait()
+				if tc.next {
+					for _, path := range []string{"a.flac", "b.flac"} {
+						if got, _ := s.cache.LookupPath(path); got.AcoustID != newer.AcoustID {
+							t.Errorf("%s is kept as %q once the worker is back, want what the newer pass kept", path, got.AcoustID)
+						}
+					}
+					return
+				}
 				if n := s.cache.Len(); n != tc.kept {
 					t.Errorf("%d song(s) in memory once the worker is back, want %d", n, tc.kept)
 				}
 			})
 		})
 	}
+}
+
+// TestARateLimitOutlivesTheRefusalThatEndedThePass: one worker is told to wait
+// while another's key is refused. The pass ends on the refusal, and the next one
+// still waits as long as AcoustID asked.
+func TestARateLimitOutlivesTheRefusalThatEndedThePass(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const advice = 2 * time.Minute
+		var asked atomic.Int64
+		acoustID := answeredBy(func(req *http.Request) (*http.Response, error) {
+			if asked.Add(1) > 1 {
+				return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{}, Request: req,
+					Body: io.NopCloser(strings.NewReader(refusedKeyAnswer))}, nil
+			}
+			// The rate limit's body ends once the refusal has stopped the pass.
+			limited := io.NopCloser(strings.NewReader("slow down"))
+			return &http.Response{StatusCode: http.StatusTooManyRequests, Request: req,
+				Header: http.Header{"Retry-After": {strconv.Itoa(int(advice / time.Second))}},
+				Body:   &bodyEOFHook{ReadCloser: limited, at: func() { <-req.Context().Done() }}}, nil
+		})
+		s := &fingerprintSweeper{
+			client:  acoustid.NewClient("http://acoustid.test", "k", "ua", &http.Client{Transport: acoustID}, onSwitches),
+			cache:   acoustid.NewCache(16),
+			workers: 2,
+			compute: func(context.Context, string, time.Duration) (acoustid.Fingerprint, error) {
+				return acoustid.Fingerprint{Value: "AQABz0mUaEkSRZEG", Duration: switchDuration, DistinctB64: 40}, nil
+			},
+		}
+		song := func(name string) candidate {
+			return candidate{path: name, absPath: name, size: 5, mtimeNS: 1, durationS: switchDuration, artist: "Some Artist"}
+		}
+		began := time.Now()
+		_, stopped := s.fingerprintAll(context.Background(), []candidate{song("a.flac"), song("b.flac")})
+		if _, refused := acoustid.KeyRefusal(stopped); !refused {
+			t.Fatalf("the pass ended on %v, want the refusal of the key", stopped)
+		}
+		synctest.Wait()
+		s.awaitPause(context.Background())
+		if waited := time.Since(began); waited < advice {
+			t.Errorf("the next pass may ask again after %v, want the %v AcoustID asked for", waited, advice)
+		}
+	})
 }
 
 // TestAPassTheKeyEndedKeepsWhatItHadLearnt: what AcoustID said of a song before
