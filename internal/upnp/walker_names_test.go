@@ -346,13 +346,13 @@ func TestBrowseFoldersWalk_ContainersOfOneNameSideBySideAreNoCycle(t *testing.T)
 
 func TestBrowseFoldersWalk_AFolderOfSeveralContainersKeepsTheBudgets(t *testing.T) {
 	song := func(id string) string { return listedSong{id: id, title: id}.row() }
-	// Three containers called "Album": the first holds three songs and three
-	// folders, the others a song each.
+	// Three containers called "Album", the last listed behind another folder: the
+	// first holds three songs and three folders, the others a song each.
 	album := func() *namedTree {
 		return &namedTree{pages: map[string][][]string{
-			"r": onePage(folderRow("a", "Album"), folderRow("b", "Album"), folderRow("c", "Album")),
+			"r": onePage(folderRow("a", "Album"), folderRow("b", "Album"), folderRow("o", "Other"), folderRow("c", "Album")),
 			"a": onePage(song("a1"), song("a2"), song("a3"), folderRow("x", "X"), folderRow("y", "Y"), folderRow("z", "Z")),
-			"b": onePage(song("b1")), "c": onePage(song("c1")), "x": onePage(), "y": onePage(), "z": onePage(),
+			"b": onePage(song("b1")), "c": onePage(song("c1")), "x": onePage(), "y": onePage(), "z": onePage(), "o": onePage(),
 		}}
 	}
 	for _, tc := range []struct {
@@ -362,7 +362,7 @@ func TestBrowseFoldersWalk_AFolderOfSeveralContainersKeepsTheBudgets(t *testing.
 		yielded int
 		browsed []string
 	}{
-		{"enough for all", WalkOptions{MaxItems: 5, MaxContainers: 7}, nil, 5, []string{"r", "a", "b", "c", "x", "y", "z"}},
+		{"enough for all", WalkOptions{MaxItems: 5, MaxContainers: 8}, nil, 5, []string{"r", "a", "b", "c", "x", "y", "z", "o"}},
 		{"each container counts", WalkOptions{MaxContainers: 6}, ErrWalkContainerBudget, 5, []string{"r", "a", "b", "c", "x", "y"}},
 		{"more songs than are left", WalkOptions{MaxItems: 2}, ErrWalkTruncated, 0, []string{"r", "a"}},
 		{"more songs after the second", WalkOptions{MaxItems: 3}, ErrWalkTruncated, 0, []string{"r", "a", "b"}},
@@ -384,5 +384,28 @@ func TestBrowseFoldersWalk_AFolderOfSeveralContainersKeepsTheBudgets(t *testing.
 				t.Errorf("Browsed %v (%d containers), want %v", d.browsed, stats.Containers, tc.browsed)
 			}
 		})
+	}
+}
+
+// The import finds the rows of a plain path by reading each stored path back,
+// so only what numberedPath writes may read as a number.
+func TestPlainPathReadsANumberedPathBack(t *testing.T) {
+	for _, plain := range []string{"Mix/01 - Intro.flac", "Mix/Intro (2).flac", "Mix/Intro", "Mix/Vol. 1", "a.b (2)/Intro"} {
+		for _, number := range []int{2, 9, 10, 1234} {
+			numbered := numberedPath(plain, number)
+			if got := PlainPath(numbered); got != plain {
+				t.Errorf("PlainPath(%q) = %q, want %q", numbered, got, plain)
+			}
+		}
+	}
+	for _, p := range []string{
+		"", "Mix/Intro.flac", "Mix/7.flac", "Mix/Intro 2.flac", "Mix/Intro(2).flac", "Mix/Intro (live).flac", "Mix (2)/Intro.flac",
+		// Numbers no song is given, or none written so.
+		"Mix/Intro ().flac", "Mix/Intro (0).flac", "Mix/Intro (1).flac", "Mix/Intro (-2).flac", "Mix/Intro (02).flac",
+		"Mix/Intro (+2).flac", "Mix/Intro ( 2).flac", "Mix/Intro (2) .flac", "Mix/Intro (99999999999999999999).flac",
+	} {
+		if got := PlainPath(p); got != "" {
+			t.Errorf("PlainPath(%q) = %q, want none", p, got)
+		}
 	}
 }

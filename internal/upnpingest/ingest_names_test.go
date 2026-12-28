@@ -379,6 +379,13 @@ func TestIngester_Run_ASongKeepsItsPathWhileOthersComeAndGo(t *testing.T) {
 		map[string]serverSong{introPath: a, secondIntroPath: b, thirdIntroPath: c, realPath: real}, real, a, b, c)
 	step("and gone again", 11, 1, map[string]serverSong{introPath: a, secondIntroPath: b, thirdIntroPath: c}, c, b, a)
 	r.stillEnriched(introPath, secondIntroPath, thirdIntroPath)
+
+	// The second one's number is free then, and still what another song is called.
+	d := introOf("D", 3000)
+	step("called Intro (2) once more", 11, 0,
+		map[string]serverSong{introPath: a, secondIntroPath: b, thirdIntroPath: c, realPath: real}, real, a, b, c)
+	step("a new one for the second", 11, 1,
+		map[string]serverSong{introPath: a, thirdIntroPath: c, "Chord 2Go/Music/01 - Intro (4).flac": d, realPath: real}, d, real, c, a)
 }
 
 // An update of the server, or of how the bridge reads it, changes the tags of
@@ -399,6 +406,29 @@ func TestIngester_Run_SongsWhoseTagsChangeTogetherKeepTheirPaths(t *testing.T) {
 	r.lists(b, a)
 	r.imports(2, 0, 0)
 	r.holds(map[string]serverSong{introPath: a, secondIntroPath: b})
+}
+
+// The size says whose row it is where the details don't, but gives no song a
+// row that another one has, nor any where the server sends no size.
+func TestIngester_Run_OneSizeIsNotOneSong(t *testing.T) {
+	r := newNameRig(t)
+	a, b := introOf("A", 1000), introOf("B", 1000)
+	r.lists(b)
+	r.imports(1, 0, 0)
+	r.lists(a, b)
+	r.imports(2, 1, 0)
+	r.holds(map[string]serverSong{introPath: b, secondIntroPath: a})
+
+	r = newNameRig(t)
+	a, b, c := introOf("A", 0), introOf("B", 0), introOf("C", 0)
+	others, otherPaths := otherSongs(2)
+	r.lists(append(others, a, b)...)
+	r.imports(4, 0, 0)
+	r.lists(append(others, b)...)
+	r.imports(3, 3, 1)
+	r.lists(append(others, c)...)
+	r.imports(3, 2, 1)
+	r.holds(map[string]serverSong{introPath: c, otherPaths[0]: others[0], otherPaths[1]: others[1]})
 }
 
 // Copies of one song that nothing but the object ID tells apart: each keeps its
