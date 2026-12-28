@@ -905,12 +905,13 @@ type Deps struct {
 	// state doesn't flip — operator restart picks it up.
 	MDNSToggle func(enabled bool)
 
-	// TailscaleDisable is the hot-reload callback for the
-	// Tailscale auto-pilot. The Settings PATCH handler fires it
-	// on the any→disabled transition so the running auto-pilot
-	// cancels its ctx + clears the LE cert from certManager.
-	// Transitions INTO cli/tsnet still require restart (auto-
-	// pilot + listener composition need a clean boot).
+	// TailscaleDisable stops the cli auto-pilot: it cancels its
+	// ctx + clears the LE cert from certManager. The Settings PATCH
+	// handler fires it once a change to disabled is saved and
+	// published, and only where TailscaleRunning says that the
+	// auto-pilot runs. It stops no built-in node, which runs until
+	// the process ends, and transitions INTO cli/tsnet still require
+	// restart (auto-pilot + listener composition need a clean boot).
 	TailscaleDisable func()
 
 	// TailscaleRunning says which Tailscale backend this process still
@@ -1355,8 +1356,9 @@ type TailscaleStatus struct {
 	DisablePending bool `json:"disablePending,omitempty"`
 	// PublicMode reports whether the bridge is in public/autocert mode,
 	// where the Tailscale auto-pilot doesn't apply at all. The tile
-	// greys out / hides itself in that case rather than showing a
-	// "Disabled" badge that reads as a misconfiguration.
+	// hides itself in that case rather than showing a "Disabled"
+	// badge that reads as a misconfiguration, unless DisablePending:
+	// the built-in node works there too.
 	PublicMode        bool       `json:"publicMode"`
 	NodeName          string     `json:"nodeName,omitempty"`
 	MagicDNSName      string     `json:"magicDNSName,omitempty"`

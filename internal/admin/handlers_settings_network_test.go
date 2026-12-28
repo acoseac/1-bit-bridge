@@ -81,10 +81,12 @@ func TestSettingsGetReturnsTailscaleModeAndMDNS(t *testing.T) {
 }
 
 // TestSettingsPatchTailscaleToDisabledFiresHotReload pins the
-// hot-reload contract: any → disabled transition fires the
-// TailscaleDisable callback AND does NOT mark RestartRequired.
+// hot-reload contract: while the CLI auto-pilot runs, a change to
+// disabled fires the TailscaleDisable callback AND does NOT mark
+// RestartRequired.
 func TestSettingsPatchTailscaleToDisabledFiresHotReload(t *testing.T) {
 	srv, _, _ := newTestServer(t)
+	srv.deps.TailscaleRunning = func() config.TailscaleMode { return config.TailscaleModeCLI }
 	var called atomic.Int32
 	srv.deps.TailscaleDisable = func() { called.Add(1) }
 	ts := httptest.NewServer(srv.Handler())
@@ -224,6 +226,7 @@ func TestSettingsPatchTailscaleTsnetToDisabledRequiresRestart(t *testing.T) {
 	srv, cfg, _ := newTestServer(t)
 	cfg.Tailscale.Mode = "tsnet"
 	srv.deps.CfgHolder.Store(cfg)
+	srv.deps.TailscaleRunning = func() config.TailscaleMode { return config.TailscaleModeTsnet }
 	var calls atomic.Int32
 	srv.deps.TailscaleDisable = func() { calls.Add(1) }
 	ts := httptest.NewServer(srv.Handler())

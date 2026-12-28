@@ -2742,16 +2742,14 @@ type settingsPatch struct {
 	// compare; never echoed back by GET (see FingerprintKeySet).
 	FingerprintAPIKey *string `json:"fingerprintApiKey,omitempty"`
 	// PR 4: TailscaleMode dropdown (cli|tsnet|disabled).
-	// Hot-reload matrix:
-	//   - any → disabled:    no restart (Deps.TailscaleDisable
-	//                        callback cancels auto-pilot + clears LE cert).
-	//   - disabled → cli:    RestartRequired:true (auto-pilot needs
-	//                        to spin up fresh + wire into certManager).
-	//   - disabled → tsnet:  RestartRequired:true (tsnet.Server is
-	//                        wired at startup; listener composition
-	//                        changes shape).
-	//   - cli ↔ tsnet:       RestartRequired:true (same rewiring as
-	//                        above; both modes are wired at startup).
+	//   - into cli or tsnet: RestartRequired:true (the auto-pilot, the
+	//                        built-in node and the listener composition
+	//                        are built at startup).
+	//   - into disabled:     answered from what this process runs, never
+	//                        from the mode saved last (reportTailscaleOff,
+	//                        backlog B1839): the cli auto-pilot stops at
+	//                        once (Deps.TailscaleDisable), the built-in
+	//                        node at the next restart.
 	TailscaleMode *string `json:"tailscaleMode,omitempty"`
 	// TailscaleUploadDiagnosticLogs sets tailscale.uploadDiagnosticLogs,
 	// the operator's consent to the embedded node uploading Tailscale's
@@ -2821,6 +2819,39 @@ func openHomePortClashRefusal(err error) *cfgAbort {
 			"next start: nothing was saved. Choose another port, or turn casting off on the Player page first."}
 }
 
+// reportTailscaleOff answers a change of the Tailscale mode to disabled from
+// what this process runs (Deps.TailscaleRunning), never from the mode saved
+// last: serve builds one of the two at startup, and a mode saved since has
+// moved neither (backlog B1839). It says whether the cli auto-pilot is to be
+// stopped once the change is saved and published. The built-in node counts
+// from the moment it is built, its start failed or not, so the reason does not
+// say that it is on; and nothing here promises a stop this bridge cannot make.
+func (s *Server) reportTailscaleOff(report applyReport) (stopAutoPilot bool) {
+	var running config.TailscaleMode
+	if s.deps.TailscaleRunning != nil {
+		running = s.deps.TailscaleRunning()
+	}
+	switch {
+	case running == config.TailscaleModeDisabled:
+		report.live("tailscaleMode")
+	case running == config.TailscaleModeCLI && s.deps.TailscaleDisable != nil:
+		report.live("tailscaleMode")
+		return true
+	case running == config.TailscaleModeTsnet:
+		report.restartBecause("tailscaleMode",
+			"turning the built-in Tailscale node off takes effect at the next restart; "+
+				"until then the bridge may stay reachable through it")
+	default:
+		// Nothing says what runs, or nothing here stops the auto-pilot: words
+		// of their own, so that a missing wire does not read as the built-in
+		// node's answer.
+		report.restartBecause("tailscaleMode",
+			"this bridge cannot stop its Tailscale integration while it runs, "+
+				"so the change takes effect at the next restart")
+	}
+	return false
+}
+
 func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	var p settingsPatch
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, adminMaxBodyBytes)).Decode(&p); err != nil {
@@ -2879,15 +2910,16 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	// that used to set `restart = true`. Deliberately not derived
 	// afterwards from a static field→semantics table: several answers
 	// are conditional on this bridge's wiring (no auto-optimize sweeper
-	// → the flip cannot hot-apply; which tailscale transition this is),
-	// and a table computed outside the closure cannot see any of that.
+	// → the flip cannot hot-apply; which Tailscale backend this process
+	// runs), and a table computed outside the closure cannot see any of that.
 	report := applyReport{}
 	var (
-		tailscaleWasDisabled bool
-		tailscaleHotReload   bool
-		mdnsWasEnabled       bool
-		mdnsNowEnabled       bool
-		duplicatesChanged    bool
+		// stopTailscale: the cli auto-pilot runs and was turned off, so it is
+		// told to stop once the save is published (reportTailscaleOff).
+		stopTailscale     bool
+		mdnsWasEnabled    bool
+		mdnsNowEnabled    bool
+		duplicatesChanged bool
 		// cadenceChanged: a background loop's schedule changed, so the
 		// rearm fan-out should wake them to re-read it.
 		cadenceChanged bool
@@ -3454,19 +3486,16 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// PR 4 — Tailscale mode dropdown. Hot-reload matrix:
-		//   any  → disabled:  no restart; cmd-side TailscaleDisable
-		//                     callback cancels the auto-pilot ctx +
-		//                     clears the LE cert from certManager.
-		//   any  → cli|tsnet: RestartRequired — auto-pilot + listener
-		//                     composition need a clean boot.
+		// PR 4 — Tailscale mode dropdown. A change into cli or tsnet is
+		// RestartRequired: the auto-pilot, the built-in node and the
+		// listener composition need a clean boot. A change to disabled is
+		// answered from what this process runs (reportTailscaleOff).
 		// Same posture-default rule from applyDefaults applies on
 		// validation: the new value is taken literally (empty string
 		// is rejected by EffectiveMode → caught by next.Validate
 		// below if user typoed).
 		if p.TailscaleMode != nil {
 			prevMode, _ := next.Tailscale.EffectiveMode()
-			tailscaleWasDisabled = prevMode == config.TailscaleModeDisabled
 			// Empty payload is ambiguous: EffectiveMode() resolves
 			// "" to "cli" (historical default), but applyDefaults
 			// sets it to "disabled" in public mode. The PATCH
@@ -3484,31 +3513,15 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			if modeErr != nil {
 				return &cfgAbort{status: http.StatusBadRequest, code: "validate", msg: modeErr.Error()}
 			}
-			tailscaleNowDisabled := newMode == config.TailscaleModeDisabled
-			// Hot-reload contract: only the cli → disabled
-			// transition fires the in-process Disable callback.
-			// All other transitions need a restart:
-			//   - disabled → cli|tsnet: auto-pilot + listener wiring
-			//     need a clean boot.
-			//   - cli ↔ tsnet:          same as above.
-			//   - tsnet → disabled:     the embedded tsnet.Server
-			//     and its listeners are wired at startup and can't
-			//     be torn down mid-process; without a restart they
-			//     would keep running until SIGINT (Gemini high on
-			//     PR #294).
-			tailscaleHotReload = newMode != prevMode &&
-				tailscaleNowDisabled &&
-				prevMode == config.TailscaleModeCLI
 			switch {
 			case newMode == prevMode:
 				report.unchanged("tailscaleMode")
-			case tailscaleHotReload:
-				report.live("tailscaleMode")
+			case newMode == config.TailscaleModeDisabled:
+				stopTailscale = s.reportTailscaleOff(report)
 			default:
-				// Name the transition: WHICH one it is decides the
-				// answer, so a bare "restart" would drop the only fact
-				// a reader needs to understand why cli → disabled got a
-				// different answer than this did.
+				// Name the transition: a bare "restart" would drop the
+				// only fact a reader needs to understand why a change to
+				// disabled can get a different answer than this did.
 				report.restartBecause("tailscaleMode", fmt.Sprintf(
 					"the %s → %s transition rewires the Tailscale auto-pilot and the "+
 						"listener composition, both of which are built at startup",
@@ -3612,7 +3625,7 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	// disable callbacks read the same RuntimeConfig (via cfgHolder)
 	// for their up-to-date view, and we want them to see the
 	// already-Store'd next snapshot.
-	if p.TailscaleMode != nil && tailscaleHotReload && !tailscaleWasDisabled && s.deps.TailscaleDisable != nil {
+	if stopTailscale {
 		s.deps.TailscaleDisable()
 	}
 	if p.MDNSEnabled != nil && mdnsNowEnabled != mdnsWasEnabled && s.deps.MDNSToggle != nil {
