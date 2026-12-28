@@ -40,7 +40,7 @@ func installWindowsStartup(p Params) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", fmt.Errorf("ensure Startup folder: %w", err)
 	}
-	body, err := render("startup.cmd.tmpl", p)
+	body, err := render(startupCmdTemplate, p)
 	if err != nil {
 		return "", err
 	}

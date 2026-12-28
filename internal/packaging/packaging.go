@@ -439,7 +439,24 @@ func render(name string, p Params) ([]byte, error) {
 	if err := t.Execute(&buf, p); err != nil {
 		return nil, fmt.Errorf("render %s: %w", name, err)
 	}
+	if name == startupCmdTemplate {
+		return crlfLines(buf.Bytes()), nil
+	}
 	return buf.Bytes(), nil
+}
+
+// startupCmdTemplate is the one template that cmd.exe reads.
+const startupCmdTemplate = "startup.cmd.tmpl"
+
+// crlfLines ends every line of body with CR LF, whatever the checkout the
+// template was embedded from had. cmd.exe needs both the launcher's chcp line
+// and these ends (backlog B1833): in a file of bare LFs it goes on, after a
+// line, at a place it has counted in characters and not in bytes, so each
+// letter beyond ASCII in the lines ahead puts it further into the middle of a
+// line, and it runs what is left of that line as a command.
+func crlfLines(body []byte) []byte {
+	body = bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
+	return bytes.ReplaceAll(body, []byte("\n"), []byte("\r\n"))
 }
 
 // CmdEscape prepares a string for use as a double-quoted argument inside a

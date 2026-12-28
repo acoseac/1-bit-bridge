@@ -334,7 +334,8 @@ func TestRenderStartupCmd_Windows(t *testing.T) {
 	// or another, until a line has set that to UTF-8's: the second line, ahead
 	// of every path. cmd.exe reads what comes before in that other page, so all
 	// of it is ASCII, with no byte-order mark, which cmd.exe would take for the
-	// start of a command.
+	// start of a command. Every line ends in CR LF: with bare LFs cmd.exe loses
+	// its place in a file that holds a letter beyond ASCII.
 	body, err = render("startup.cmd.tmpl", Params{
 		BinaryPath: `C:\Users\Jürgen\bridge.exe`,
 		ConfigPath: `C:\Users\Jürgen\AppData\Local\1-bit-bridge\bridge.yaml`,
@@ -344,6 +345,9 @@ func TestRenderStartupCmd_Windows(t *testing.T) {
 		t.Fatalf("render: %v", err)
 	}
 	s = string(body)
+	if lines := strings.Count(s, "\n"); lines == 0 || strings.Count(s, "\r\n") != lines || strings.Count(s, "\r") != lines || !strings.HasSuffix(s, "\r\n") {
+		t.Errorf("a line of the launcher does not end in CR LF, or a CR stands elsewhere\n--\n%q", s)
+	}
 	const utf8Page = "chcp 65001 >nul"
 	for i, line := range strings.SplitN(s, "\n", 3)[:2] {
 		if got, want := strings.TrimSuffix(line, "\r"), []string{"@echo off", utf8Page}[i]; got != want {
