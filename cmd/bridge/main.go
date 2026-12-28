@@ -11,6 +11,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -3862,8 +3863,10 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// The folder uploads are staged in (backlog B1946), which passed the
 	// settings check above: made where its last part is missing, and tried
 	// with a file. A refusal, never a fall back to the libraries' own folders,
-	// which would fill the disk the operator meant to spare.
-	if err := upload.PrepareStaging(cfg.Upload.StagingDir); err != nil {
+	// which would fill the disk the operator meant to spare. The overlap is
+	// asked again: a public bridge starts over a library root that is a link to
+	// nothing, and the folder just made may be what it leads to.
+	if err := cmp.Or(upload.PrepareStaging(cfg.Upload.StagingDir), cfg.CheckUploadStagingOverlap()); err != nil {
 		fmt.Fprintf(stderr, "config: upload.stagingDir: the folder cannot be used: %v\n", err)
 		return 2
 	}

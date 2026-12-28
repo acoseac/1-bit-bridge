@@ -41,9 +41,11 @@ func (m *Manager) Sweep() (removed int, err error) {
 		for _, e := range entries {
 			// Not a session's folder in the staging folder is not ours. A file
 			// in a library's own folder may be the copy a commit is making; one
-			// that began since the entries were read has none among them.
-			if !p.inside && (!e.IsDir() || len(e.Name()) != 32 || strings.Trim(e.Name(), "0123456789abcdef") != "") ||
-				!e.IsDir() && m.commits.size() > 0 {
+			// that began since the entries were read has none among them. Or it
+			// is the mark of an upload.
+			doc := sessionDoc{Root: root, dir: filepath.Join(base, e.Name())}
+			if !p.inside && (!e.IsDir() || len(e.Name()) != idLen || strings.Trim(e.Name(), "0123456789abcdef") != "") ||
+				!e.IsDir() && (m.commits.size() > 0 || m.markLives(doc.dir, e, now)) {
 				continue
 			}
 			if !e.IsDir() {
@@ -52,14 +54,14 @@ func (m *Manager) Sweep() (removed int, err error) {
 				_ = os.Remove(filepath.Join(base, e.Name()))
 				continue
 			}
-			if !m.sessionExpired(root, e, now) {
+			if !m.sessionExpired(doc, e, now) {
 				continue
 			}
 			release := m.hold(e.Name(), false)
 			if release == nil {
 				continue
 			}
-			rmErr := m.removeSession(root, e.Name())
+			rmErr := m.removeSession(doc, e.Name())
 			release()
 			if rmErr != nil {
 				logger.Warn("sweep staging dir", "root", root, "session", e.Name(), "err", rmErr)
@@ -81,10 +83,27 @@ func (m *Manager) Sweep() (removed int, err error) {
 // the bound never fires inside the idle window the operator set.
 const sessionMaxAge = 7 * 24 * time.Hour
 
-func (m *Manager) sessionExpired(root string, e os.DirEntry, now time.Time) bool {
+// markLives is whether the file e, at name in a library's own staging folder,
+// is an upload's mark (sessionDoc.mark) that is not debris yet. Its session is
+// not looked for: two roots can be two names of one folder, each with sessions
+// in a place of its own, and a staging disk that is away looks like an empty
+// one. A mark goes by age alone, a day after the longest life sessionExpired
+// gives a session, from the time in it, or, where that is no time, the file's.
+func (m *Manager) markLives(name string, e os.DirEntry, now time.Time) bool {
+	if !e.Type().IsRegular() || !strings.HasPrefix(e.Name(), markPrefix) {
+		return false
+	}
+	b, _ := os.ReadFile(name)
+	begun, err := time.Parse(time.RFC3339Nano, string(b))
+	if info, ierr := e.Info(); err != nil && ierr == nil {
+		begun = info.ModTime()
+	}
+	return now.Sub(begun) <= max(sessionMaxAge, m.cfg.SessionTTL)+24*time.Hour
+}
+
+func (m *Manager) sessionExpired(doc sessionDoc, e os.DirEntry, now time.Time) bool {
 	idle := now.Add(-m.cfg.SessionTTL)
-	var doc sessionDoc
-	if rerr := readJSONFile(m.manifestPath(root, e.Name()), &doc); rerr != nil {
+	if rerr := readJSONFile(doc.path("manifest.json"), &doc); rerr != nil {
 		// No readable manifest: an orphan. Fall back to the directory's own
 		// mtime, which is meaningful here because the directory was created
 		// when the session started.
@@ -101,7 +120,7 @@ func (m *Manager) sessionExpired(root string, e os.DirEntry, now time.Time) bool
 	if !doc.CreatedAt.IsZero() && doc.CreatedAt.Before(now.Add(-bound)) {
 		return true
 	}
-	activity, ok := m.sessionActivity(root, e.Name(), doc)
+	activity, ok := sessionActivity(doc)
 	if !ok {
 		return false
 	}
@@ -113,11 +132,11 @@ func (m *Manager) sessionExpired(root string, e os.DirEntry, now time.Time) bool
 // mtime stands in for it. A missing meta means that file has taken no chunk
 // yet. ok is false when a meta cannot be read: the idle check then stands
 // down, and the absolute cap above still applies.
-func (m *Manager) sessionActivity(root, sid string, doc sessionDoc) (time.Time, bool) {
+func sessionActivity(doc sessionDoc) (time.Time, bool) {
 	latest := doc.CreatedAt
 	ok := true
 	for _, f := range doc.Files {
-		st, err := m.readState(root, sid, f.ID)
+		st, err := doc.readState(f.ID)
 		if err != nil {
 			ok = false
 			continue
@@ -128,7 +147,7 @@ func (m *Manager) sessionActivity(root, sid string, doc sessionDoc) (time.Time, 
 			}
 			continue
 		}
-		info, err := os.Stat(m.statePath(root, sid, f.ID))
+		info, err := os.Stat(doc.path(f.ID + ".meta"))
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue

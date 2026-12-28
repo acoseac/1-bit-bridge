@@ -68,6 +68,35 @@ func (r *stagedRig) partOf(root string) string {
 	return filepath.Join(r.staging, fmt.Sprintf("%x", sha256.Sum256([]byte(root))))
 }
 
+// markOf is the mark of session sid in its library, as treeOf spells it.
+func markOf(sid string) string { return StagingDirName + "/.begun-" + sid }
+
+// sessionDir is the folder session sid of root lies in: a part of the staging
+// folder where it is there, else the library's own. The tests from before the
+// setting reach into a session by this and the three below; the manager itself
+// goes by the folder it found the manifest in.
+func (m *Manager) sessionDir(root, sid string) string {
+	at := m.places(root)
+	if staged := filepath.Join(at[0].dir, sid); len(at) > 1 {
+		if _, err := os.Lstat(staged); err == nil {
+			return staged
+		}
+	}
+	return filepath.Join(at[len(at)-1].dir, sid)
+}
+
+func (m *Manager) manifestPath(root, sid string) string {
+	return filepath.Join(m.sessionDir(root, sid), "manifest.json")
+}
+
+func (m *Manager) partPath(root, sid, fid string) string {
+	return filepath.Join(m.sessionDir(root, sid), fid+PartSuffix)
+}
+
+func (m *Manager) statePath(root, sid, fid string) string {
+	return filepath.Join(m.sessionDir(root, sid), fid+".meta")
+}
+
 // upFile is one file of an upload.
 type upFile struct {
 	path string
@@ -150,12 +179,12 @@ func chmodOrSkip(t *testing.T, dir string, mode os.FileMode) {
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 }
 
-// TestAnUploadIsPreparedOutsideItsLibrary: until its commit an upload puts no
-// byte under any library, whose own staging folder is there and empty; the
+// TestAnUploadIsPreparedOutsideItsLibrary: until its commit an upload puts
+// nothing under any library but its mark, in the staging folder of its own; the
 // commit brings every file in, with its bytes, in its place and with the mode
 // an uploaded file has always had, one line in the log for each, and leaves
-// neither the staged file, nor the copy's temporary one, nor the session, nor a
-// lock.
+// neither the staged file, nor the copy's temporary one, nor the mark, nor the
+// session, nor a lock.
 func TestAnUploadIsPreparedOutsideItsLibrary(t *testing.T) {
 	rec := loggingtest.Record(t)
 	r := newStagedRig(t, 2)
@@ -163,7 +192,7 @@ func TestAnUploadIsPreparedOutsideItsLibrary(t *testing.T) {
 	song, empty := pattern(1, 3<<20+11), []byte{}
 	s := r.staged(t, CreateOptions{Root: root}, upFile{"Artist/Album/01.flac", song}, upFile{"Artist/Album/02.flac", empty})
 
-	wantLines(t, "the library before the commit", treeOf(t, root), []string{StagingDirName})
+	wantLines(t, "the library before the commit", treeOf(t, root), []string{StagingDirName, markOf(s.ID)})
 	wantLines(t, "the other library", treeOf(t, r.roots[0]), nil)
 	want := []string{s.ID, s.ID + "/manifest.json"}
 	for _, f := range s.Files {
@@ -218,7 +247,7 @@ func TestAStagedSessionIsFinishedAfterARestart(t *testing.T) {
 	s := mustCreate(t, r.Manager, []FileDecl{{Path: "Album/01.flac", Size: 5000}}, CreateOptions{Root: root})
 	fid := s.Files[0].ID
 	mustChunk(t, r.Manager, s.ID, fid, 0, song[:2000])
-	wantLines(t, "the library while the file is sent", treeOf(t, root), []string{StagingDirName})
+	wantLines(t, "the library while the file is sent", treeOf(t, root), []string{StagingDirName, markOf(s.ID)})
 
 	r.restart()
 	back, err := r.Get(s.ID)
@@ -503,10 +532,11 @@ func TestAnUploadNeedsRoomOnBothDisks(t *testing.T) {
 }
 
 // TestAPlaceThatCannotBeReadHidesNoSession: with one library's volume giving a
-// read error, another library's session is found, listed, sent and committed,
-// and so is one that lies in a library whose part of the staging folder gives
-// the error. Only a session found nowhere, and an empty list, answer with it,
-// and a root that reads as not mounted answers first.
+// read error, another library's session is found, sent and committed, and one
+// that lies in a library whose part of the staging folder gives the error is
+// found too. Only a session found nowhere answers with it, and a root that reads
+// as not mounted answers first. A list is
+// TestAListThatCannotReadAPlaceIsAnError's.
 func TestAPlaceThatCannotBeReadHidesNoSession(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("a file in the place of a folder reads as nothing there")
@@ -519,17 +549,11 @@ func TestAPlaceThatCannotBeReadHidesNoSession(t *testing.T) {
 	if _, err := r.Get(s.ID); err != nil {
 		t.Errorf("get: %v", err)
 	}
-	if list, err := r.List(); len(list) != 1 || err != nil {
-		t.Errorf("list: %d sessions, %v, want the one there is", len(list), err)
-	}
 	wantLines(t, "the commit", reportOf(r.Commit(s.ID)), []string{"committed 01.flac"})
 	wantFile(t, filepath.Join(root, "01.flac"), song)
 
 	if _, err := r.Get(s.ID); err == nil || errors.Is(err, ErrNotFound) {
 		t.Errorf("a session found nowhere: %v, want the read error", err)
-	}
-	if _, err := r.List(); err == nil {
-		t.Error("a list that found none says so, want the read error")
 	}
 	away := errors.New("not mounted")
 	r.restart(WithRootGuard(func([]string) error { return away }))
@@ -542,9 +566,6 @@ func TestAPlaceThatCannotBeReadHidesNoSession(t *testing.T) {
 	putFile(t, other.partOf(other.roots[0]), nil)
 	if _, err := other.Get(begun.ID); err != nil {
 		t.Errorf("get beside a staging folder that cannot be read: %v", err)
-	}
-	if list, err := other.List(); len(list) != 1 || err != nil {
-		t.Errorf("list beside a staging folder that cannot be read: %d sessions, %v, want the one there is", len(list), err)
 	}
 }
 

@@ -142,6 +142,13 @@ type Config struct {
 	// presence, empty or not, and its own value, apart from what a variable
 	// made of the leaf. Clone copies it.
 	fileLANKey LANKey
+	// filedStagingDir is upload.stagingDir as that file writes it, before any
+	// variable, and filedStagingAt the folder it names beside the file, both
+	// empty where it names none (backlog B1946). A writer outside the live
+	// holder saves the first (KeepFiledSwitches), and asks for the second
+	// before it adds a library root (CheckFiledStagingOverlap). Clone copies
+	// them.
+	filedStagingDir, filedStagingAt string
 }
 
 // OutputConfig is the bridge reporting the player beside it. MPD is
@@ -640,10 +647,12 @@ type UploadConfig struct {
 	// for a library on a network share, a slow disk or a mounted object store
 	// (backlog B1946). Empty, the default, prepares them in a hidden folder
 	// inside each library root, and a commit is a rename. With a folder named
-	// here a commit copies each file to a temporary name in its root, checks
-	// and syncs the copy, and renames that into place (internal/upload), so it
-	// waits for the copy. Read at startup only: serve refuses to start with
-	// one it cannot use (CheckUploadStagingDir, upload.PrepareStaging).
+	// here a commit copies each file to a temporary name in its root, compares
+	// the hash of what it wrote with the upload's, syncs the copy, and renames
+	// that into place (internal/upload), so it waits for the copy. Nothing is
+	// read back from the library's disk. Read at startup only: serve refuses
+	// to start with one it cannot use (CheckUploadStagingDir,
+	// upload.PrepareStaging).
 	StagingDir string `yaml:"stagingDir,omitempty"`
 }
 
@@ -3233,6 +3242,7 @@ func loadData(path string, data []byte) (*Config, error) {
 	if key, err := LANKeyOf(data); err == nil {
 		cfg.fileLANKey = key
 	}
+	cfg.filedStagingDir = cfg.Upload.StagingDir
 	cfg.applyDefaults()
 	cfg.applyEnvOverrides()
 	absPath, err := filepath.Abs(path)
@@ -3240,6 +3250,7 @@ func loadData(path string, data []byte) (*Config, error) {
 		return nil, fmt.Errorf("abs config path %q: %w", path, err)
 	}
 	cfg.resolvePaths(filepath.Dir(absPath))
+	cfg.filedStagingAt = ResolvePath(filepath.Dir(absPath), cfg.filedStagingDir)
 	// NormalizeAndValidate, not bare Validate: the canonicalisation
 	// (enrich base URLs, autocert domain, customEndpoints prune) is part
 	// of what "loaded config" means to every downstream consumer. `cfg` is
@@ -4386,6 +4397,14 @@ func (c *Config) CheckUploadStagingOverlap(chosen ...string) error {
 		}
 	}
 	return nil
+}
+
+// CheckFiledStagingOverlap is CheckUploadStagingOverlap of chosen and the
+// upload.stagingDir the config file itself names, whatever a variable of this
+// process says: that is the folder the file still names once a writer outside
+// the live holder has saved it (KeepFiledSwitches).
+func (c *Config) CheckFiledStagingOverlap(chosen string) error {
+	return (&Config{Upload: UploadConfig{StagingDir: c.filedStagingAt}}).CheckUploadStagingOverlap(chosen)
 }
 
 // maxCustomEndpointHostLen caps the per-entry hostname at the RFC 1035

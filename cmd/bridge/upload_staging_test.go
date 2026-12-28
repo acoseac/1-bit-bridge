@@ -189,8 +189,8 @@ func firstFileOf(t *testing.T, session map[string]any) string {
 
 // TestServePreparesUploadsInTheFolderItIsTold: a start makes the folder for its
 // own user, leaves nothing of its trial there and says in the log where uploads
-// go; an upload through the console is prepared in it, with nothing of the file
-// in the library, and its commit brings the file in.
+// go; an upload through the console is prepared in it, with nothing in the
+// library but the upload's mark, and its commit brings the file in.
 func TestServePreparesUploadsInTheFolderItIsTold(t *testing.T) {
 	rec := loggingtest.Record(t)
 	b := startConsoleBridge(t, "upload:\n  enabled: true\n  minFreeBytes: 1\n  stagingDir: uploads\n", nil)
@@ -220,10 +220,11 @@ func TestServePreparesUploadsInTheFolderItIsTold(t *testing.T) {
 		return resp
 	}
 	session := uploadStep(t, do, http.MethodPost, "/api/upload/sessions", `{"files":[{"path":"Album/01.flac","size":4}]}`, http.StatusCreated)
-	at := "/api/upload/sessions/" + session["id"].(string)
+	id := session["id"].(string)
+	at := "/api/upload/sessions/" + id
 	uploadStep(t, do, http.MethodPut, at+"/files/"+firstFileOf(t, session)+"?offset=0", "song", http.StatusOK)
-	if got := append(namesIn(t, b.lib), namesIn(t, filepath.Join(b.lib, upload.StagingDirName))...); !slices.Equal(got, []string{upload.StagingDirName}) {
-		t.Errorf("before the commit the library holds %q, want its own staging folder alone, and empty", got)
+	if got := append(namesIn(t, b.lib), namesIn(t, filepath.Join(b.lib, upload.StagingDirName))...); !slices.Equal(got, []string{upload.StagingDirName, ".begun-" + id}) {
+		t.Errorf("before the commit the library holds %q, want its own staging folder with the upload's mark alone", got)
 	}
 	if got := namesIn(t, staging); len(got) != 1 {
 		t.Errorf("the upload is in %q, want it in the one library's folder", got)
@@ -246,8 +247,9 @@ func TestServePreparesUploadsInTheFolderItIsTold(t *testing.T) {
 
 // TestAPublicServeFinishesAnUploadBesideALibraryItCannotRead: a public bridge
 // starts while one library's folder gives a read error, and an upload for
-// another library that lay in the staging folder is listed, sent on and
-// committed.
+// another library that lay in the staging folder is found, sent on and
+// committed. The list of uploads is an error meanwhile, since one may lie in the
+// folder that cannot be read.
 func TestAPublicServeFinishesAnUploadBesideALibraryItCannotRead(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("a path below a file reads as nothing there")
@@ -286,13 +288,9 @@ func TestAPublicServeFinishesAnUploadBesideALibraryItCannotRead(t *testing.T) {
 		t.Helper()
 		return console.do(t, method, path, body, session, stderr)
 	}
-	resp := do(http.MethodGet, "/api/upload/sessions", "")
-	defer resp.Body.Close()
-	var listed []map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&listed); err != nil || len(listed) != 1 || listed[0]["id"] != begun.ID {
-		t.Fatalf("the uploads listed = %d, %v (%v), want the one that was begun", resp.StatusCode, listed, err)
-	}
+	uploadStep(t, do, http.MethodGet, "/api/upload/sessions", "", http.StatusInternalServerError)
 	at := "/api/upload/sessions/" + begun.ID
+	uploadStep(t, do, http.MethodGet, at, "", http.StatusOK)
 	uploadStep(t, do, http.MethodPut, at+"/files/"+begun.Files[0].ID+"?offset=2", "ng", http.StatusOK)
 	if out := uploadStep(t, do, http.MethodPost, at+"/commit", "", http.StatusOK); out["committed"] != 1.0 {
 		t.Errorf("the commit answers %v", out)

@@ -103,24 +103,27 @@ type copyFile interface {
 }
 
 // copyIn copies the staged file part to the new file to, in a library root's
-// own staging folder, and answers nil only for a copy that is whole, is what
-// the session recorded, and is on the disk. What a failed one leaves is the
-// caller's to remove.
+// own staging folder, and answers nil only for a copy whose bytes, as they were
+// written, are what the session recorded, and which the disk took. A file of
+// that name that was there before is refused and stays; a copy that failed is
+// removed.
 //
 // It asks for the library first. The commit asked when it began, which can be
 // long ago, and a volume that went away since then leaves its mount point: a
 // copy there, and then the file at dest, would be read as what the library
 // holds (backlog B776).
-func (m *Manager) copyIn(part, to, dest string, want fileState) error {
+func (m *Manager) copyIn(doc sessionDoc, part, to, dest string, want fileState) error {
 	if m.guard([]string{to, dest}) != nil {
 		return errors.New("the library folder reads as a volume that is not mounted; upload the file again once it is")
+	}
+	if err := doc.here("upload the file again once it is mounted"); err != nil {
+		return err
 	}
 	src, err := os.Open(part)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = src.Close() }()
-	_ = os.Mkdir(filepath.Dir(to), 0o700) // Create made it; somebody may have tidied it away
 	dst, err := m.openCopy(to)
 	if err != nil {
 		return err
@@ -130,10 +133,14 @@ func (m *Manager) copyIn(part, to, dest string, want fileState) error {
 	n, err := io.CopyBuffer(io.MultiWriter(dst, h), io.LimitReader(src, want.Offset+1), make([]byte, 1<<20))
 	if err == nil && (n != want.Offset || hex.EncodeToString(h.Sum(nil)) != want.SHA256) {
 		err = errors.New("the staged file is not what was uploaded; upload it again")
+	} else if err == nil {
+		err = dst.Sync()
 	}
-	// The first that failed. A network share can report a failed write as late
-	// as the close.
-	return cmp.Or(err, dst.Sync(), dst.Close())
+	// A network share can report a failed write as late as the close.
+	if err = cmp.Or(err, dst.Close()); err != nil {
+		_ = os.Remove(to)
+	}
+	return err
 }
 
 // pathless says why a copy did not land, naming no path. A mount nested in the

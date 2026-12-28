@@ -200,6 +200,8 @@ func writeUploadError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusRequestEntityTooLarge, "too_large", err.Error())
 	case errors.Is(err, upload.ErrDigestMismatch):
 		writeError(w, http.StatusBadRequest, "digest_mismatch", err.Error())
+	case errors.Is(err, manifest.ErrRootNotMounted): // a commit without its upload's mark
+		writeError(w, http.StatusConflict, errCodeRootNotMounted, err.Error())
 	case errors.Is(err, upload.ErrCommitRunning):
 		writeError(w, http.StatusConflict, "commit_in_flight", "The bridge is finishing this upload right now. Wait until it is done.")
 	case errors.Is(err, upload.ErrLibraryNotWritable), errors.Is(err, upload.ErrStagingNotWritable):

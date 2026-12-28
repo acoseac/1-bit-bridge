@@ -890,7 +890,7 @@
   `TestChunksGoOnBesideARunningCommit`,
   `TestAFileThatComesDuringTheCopyIsKept`,
   `TestACommitWaitsForItsLibraryToComeBack`,
-  `TestACommitMakesTheLibrarysStagingFolderAgain`,
+  `TestACommitIsRefusedOnceTheLibrarysStagingFolderIsCleared`,
   `TestACopyIsNeverAFileThatIsThere` and `TestACommitCrossesRealDisks` pin
   it.)
 

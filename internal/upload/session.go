@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
 
 // sessionDoc is the on-disk session manifest. It lives beside the parts as
@@ -30,6 +32,10 @@ type sessionDoc struct {
 	// before it reads the manifest without it.
 	Pick  string    `json:"pick,omitempty"`
 	Files []fileDoc `json:"files"`
+
+	// dir is the folder the manifest was found in: the session's one place,
+	// which every later step uses and none looks for again. Never on the disk.
+	dir string
 }
 
 type fileDoc struct {
@@ -66,8 +72,11 @@ type fileState struct {
 	UpdatedAt time.Time `json:"updatedAt,omitempty"`
 }
 
+// idLen is how many hex characters an id has.
+const idLen = 32
+
 func newID() string {
-	var b [16]byte
+	var b [idLen / 2]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		// crypto/rand failing is not a recoverable condition; a
 		// time-derived id would silently collide.
@@ -76,29 +85,36 @@ func newID() string {
 	return hex.EncodeToString(b[:])
 }
 
-// sessionDir is where session sid of root lies: in the root's part of the
-// staging folder where that has it, else in the root's own folder, which
-// without the setting is not looked for first.
-func (m *Manager) sessionDir(root, sid string) string {
-	at := m.places(root)
-	if len(at) > 1 {
-		if _, err := os.Lstat(filepath.Join(at[0].dir, sid)); os.IsNotExist(err) {
-			at = at[1:]
-		}
+// path is where the session has its file of that name.
+func (d sessionDoc) path(name string) string { return filepath.Join(d.dir, name) }
+
+// markPrefix begins the name of an upload's mark, and of the file it is written
+// through.
+const markPrefix = ".begun-"
+
+// mark is the small file a session staged outside its library leaves in the
+// library's own staging folder (Create), named by the session's id and holding
+// the time it was created. It says that this folder is the one the upload was
+// begun for, which a bare mount point is not.
+func (d sessionDoc) mark() string {
+	return filepath.Join(d.Root, StagingDirName, markPrefix+filepath.Base(d.dir))
+}
+
+// staged is whether the session lies outside its library, and so not beside
+// where its mark goes.
+func (d sessionDoc) staged() bool { return filepath.Dir(d.dir) != filepath.Dir(d.mark()) }
+
+// here refuses a commit whose library is without the session's mark, as the
+// root guard refuses one that reads as a volume not mounted. The guard goes by
+// what the index and the folder hold, so it takes a bare mount point for the
+// library where nothing is indexed yet, or once something was written there. A
+// session that lies in the library has no mark and is asked for none. todo is
+// what the refusal says to do.
+func (d sessionDoc) here(todo string) error {
+	if _, err := os.ReadFile(d.mark()); err == nil || !d.staged() {
+		return nil
 	}
-	return filepath.Join(at[0].dir, sid)
-}
-
-func (m *Manager) manifestPath(root, sid string) string {
-	return filepath.Join(m.sessionDir(root, sid), "manifest.json")
-}
-
-func (m *Manager) partPath(root, sid, fid string) string {
-	return filepath.Join(m.sessionDir(root, sid), fid+PartSuffix)
-}
-
-func (m *Manager) statePath(root, sid, fid string) string {
-	return filepath.Join(m.sessionDir(root, sid), fid+".meta")
+	return fmt.Errorf("the library folder is not the one the upload was begun in: the %w, or its %s folder was cleared; %s", manifest.ErrRootNotMounted, StagingDirName, todo)
 }
 
 func readJSONFile(path string, dst any) error {
@@ -109,9 +125,9 @@ func readJSONFile(path string, dst any) error {
 	return json.Unmarshal(b, dst)
 }
 
-func (m *Manager) readState(root, sid, fid string) (fileState, error) {
+func (d sessionDoc) readState(fid string) (fileState, error) {
 	var st fileState
-	err := readJSONFile(m.statePath(root, sid, fid), &st)
+	err := readJSONFile(d.path(fid+".meta"), &st)
 	if os.IsNotExist(err) {
 		return fileState{}, nil // never written to == offset 0
 	}

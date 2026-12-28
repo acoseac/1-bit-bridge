@@ -316,6 +316,8 @@ type Session struct {
 }
 
 // Create validates the declaration, reserves staging, and writes the manifest.
+// A session staged outside its library leaves a mark there first, which its
+// commit asks for (sessionDoc.mark).
 //
 // Validation is deliberately front-loaded: a rejection here costs nothing,
 // whereas the same rejection at commit costs the whole transfer.
@@ -443,12 +445,23 @@ func (m *Manager) Create(decls []FileDecl, opts CreateOptions) (*Session, error)
 			return nil, classifyStagingError("", err)
 		}
 	}
+	doc.dir = dir
 	b, err := json.Marshal(doc)
 	if err != nil {
 		return nil, err
 	}
-	if err := atomicwrite.WriteBytes(m.manifestPath(root, doc.ID), b, ".manifest-"); err != nil {
+	// The mark first, so that no session that can be found is without one, and
+	// both into the folders just made: one that is gone is an error, never a
+	// new one.
+	if m.stagingDir != "" {
+		err = atomicwrite.WriteBytesInExisting(doc.mark(), []byte(doc.CreatedAt.Format(time.RFC3339Nano)), markPrefix)
+	}
+	if err == nil {
+		err = atomicwrite.WriteBytesInExisting(doc.path("manifest.json"), b, ".manifest-")
+	}
+	if err != nil {
 		_ = os.RemoveAll(dir)
+		_ = os.Remove(doc.mark())
 		return nil, fmt.Errorf("write session manifest: %w", err)
 	}
 	out := m.view(doc)
@@ -505,7 +518,7 @@ func (m *Manager) view(doc sessionDoc) *Session {
 		Pick:       doc.Pick,
 	}
 	for _, f := range doc.Files {
-		st, err := m.readState(doc.Root, doc.ID, f.ID)
+		st, err := doc.readState(f.ID)
 		if err != nil {
 			logger.Warn("read upload file state", "session", doc.ID, "file", f.ID, "err", err)
 		}
@@ -538,7 +551,7 @@ func (m *Manager) findSession(sid string) (sessionDoc, error) {
 		if err == nil {
 			// The manifest records its own root; trust the location we
 			// found it in, so a hand-edited Root cannot redirect a commit.
-			doc.Root = p.root
+			doc.Root, doc.dir = p.root, filepath.Join(p.dir, sid)
 			return doc, nil
 		}
 		if !os.IsNotExist(err) {
@@ -591,7 +604,7 @@ func (m *Manager) refuseDataDir(root string, targets ...string) error {
 // every destination it declares, which its commit writes.
 func (m *Manager) createTargets(root string, doc sessionDoc) []string {
 	out := make([]string, 0, len(doc.Files)+1)
-	out = append(out, m.sessionDir(root, doc.ID))
+	out = append(out, filepath.Join(root, StagingDirName, doc.ID))
 	for _, f := range doc.Files {
 		out = append(out, filepath.Join(root, filepath.FromSlash(f.RelPath)))
 	}
@@ -623,18 +636,17 @@ func (m *Manager) Get(sid string) (*Session, error) {
 }
 
 // List returns every live session across every root. A place that cannot be
-// read fails the list only where no session was found in the rest.
+// read fails it, with an error that names the place: the console takes what it
+// gets for the whole list, and an upload it lost cannot be resumed there.
 func (m *Manager) List() ([]*Session, error) {
 	var out []*Session
-	var unread error
 	for _, p := range m.places(m.roots()...) {
 		entries, err := os.ReadDir(p.dir)
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
 			}
-			unread = err
-			continue
+			return nil, fmt.Errorf("list the uploads: %w", err)
 		}
 		for _, e := range entries {
 			if !e.IsDir() {
@@ -644,12 +656,9 @@ func (m *Manager) List() ([]*Session, error) {
 			if err := readJSONFile(filepath.Join(p.dir, e.Name(), "manifest.json"), &doc); err != nil {
 				continue // orphan; the sweeper reaps it
 			}
-			doc.Root = p.root
+			doc.Root, doc.dir = p.root, filepath.Join(p.dir, e.Name())
 			out = append(out, m.view(doc))
 		}
-	}
-	if len(out) == 0 && unread != nil {
-		return nil, unread
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out, nil
@@ -720,14 +729,14 @@ func (m *Manager) WriteChunk(sid, fid string, offset int64, r io.Reader, chunkDi
 	// answer is never kept: a look a chunk (backlog B776's round 2). The folder
 	// upload.stagingDir names is in no root, so there an upload goes on while
 	// its library is away, and the commit asks.
-	if err := m.guard([]string{m.sessionDir(doc.Root, sid)}); err != nil {
+	if err := m.guard([]string{doc.dir}); err != nil {
 		return 0, err
 	}
 
 	unlock := m.locks.lock(sid + "/" + fid)
 	defer unlock()
 
-	st, err := m.readState(doc.Root, sid, fid)
+	st, err := doc.readState(fid)
 	if err != nil {
 		return 0, err
 	}
@@ -752,7 +761,7 @@ func (m *Manager) WriteChunk(sid, fid string, offset int64, r io.Reader, chunkDi
 			ErrTooLarge, contentLength, remaining)
 	}
 
-	part := m.partPath(doc.Root, sid, fid)
+	part := doc.path(fid + PartSuffix)
 	f, err := openStagedFile(part)
 	if err != nil {
 		return st.Offset, err
@@ -841,9 +850,9 @@ func (m *Manager) WriteChunk(sid, fid string, offset int64, r io.Reader, chunkDi
 	if err != nil {
 		return st.Offset, err
 	}
-	// Beside the part it speaks of: a session abandoned meanwhile is no longer
-	// found where it was, and a look for it would end in the library.
-	if err := atomicwrite.WriteBytes(strings.TrimSuffix(part, PartSuffix)+".meta", b, ".meta-"); err != nil {
+	// Into the session's folder or nowhere: with the session discarded meanwhile
+	// that is gone, and a new one would hold a chunk of no upload.
+	if err := atomicwrite.WriteBytesInExisting(doc.path(fid+".meta"), b, ".meta-"); err != nil {
 		return st.Offset, fmt.Errorf("persist upload offset: %w", err)
 	}
 	if copyErr != nil && !errors.Is(copyErr, io.EOF) {
@@ -866,12 +875,19 @@ func (m *Manager) Abandon(sid string) error {
 	if err != nil {
 		return err
 	}
-	return m.removeSession(doc.Root, sid)
+	return m.removeSession(doc, sid)
 }
 
-func (m *Manager) removeSession(root, sid string) error {
-	if err := os.RemoveAll(m.sessionDir(root, sid)); err != nil {
+// removeSession removes the session's folder and then its mark, which a session
+// that is still there needs. A folder in the library takes none with it: a
+// create that could not take back the one it tried there (Create) leaves one of
+// a staged session's name.
+func (m *Manager) removeSession(doc sessionDoc, sid string) error {
+	if err := os.RemoveAll(doc.dir); err != nil {
 		return err
+	}
+	if doc.staged() {
+		_ = os.Remove(doc.mark())
 	}
 	m.locks.forgetPrefix(sid + "/")
 	return nil
@@ -918,6 +934,10 @@ func (m *Manager) Commit(sid string) (*CommitResult, error) {
 	if err := m.guard(targets); err != nil {
 		return nil, err
 	}
+	if err := doc.here("mount it and finish the upload, or discard the upload and start it again"); err != nil {
+		logger.Info("commit refused: the library folder is without the upload's mark", "root", doc.Root, "session", sid)
+		return nil, err
+	}
 	if err := m.refuseDataDir(doc.Root, targets...); err != nil {
 		return nil, err
 	}
@@ -957,7 +977,7 @@ func (m *Manager) Commit(sid string) (*CommitResult, error) {
 	}
 	sort.Strings(res.ScanDirs)
 
-	if err := m.removeSession(doc.Root, sid); err != nil {
+	if err := m.removeSession(doc, sid); err != nil {
 		logger.Warn("remove staging dir after commit", "session", sid, "err", err)
 	}
 	return res, nil
@@ -973,7 +993,7 @@ func (m *Manager) Commit(sid string) (*CommitResult, error) {
 // part, or the file in the library, or both.
 func (m *Manager) commitOne(doc sessionDoc, sid string, fd fileDoc) (CommitOutcome, string) {
 	out := CommitOutcome{Path: fd.RelPath, Bytes: fd.Size}
-	st, err := m.readState(doc.Root, sid, fd.ID)
+	st, err := doc.readState(fd.ID)
 	if err != nil || !fileRecordedComplete(st.Offset, fd.Size, st.SHA256) {
 		out.Status, out.Reason = "failed", "incomplete"
 		return out, ""
@@ -1027,21 +1047,28 @@ func (m *Manager) commitOne(doc sessionDoc, sid string, fd fileDoc) (CommitOutco
 			return out, ""
 		}
 	}
-	part, reason := m.partPath(doc.Root, sid, fd.ID), error.Error
+	part, reason := doc.path(fd.ID+PartSuffix), error.Error
 	from, own := part, filepath.Join(doc.Root, StagingDirName)
 	if filepath.Dir(part) != filepath.Join(own, sid) {
 		from, reason = filepath.Join(own, "."+newID()+".tmp"), pathless
-		defer func() { _ = os.Remove(from) }() // of a copy that landed, nothing is left there
-		if err := m.copyIn(part, from, dest, st); err != nil {
+		if err := m.copyIn(doc, part, from, dest, st); err != nil {
 			out.Status, out.Reason = "failed", reason(err)
 			return out, ""
 		}
+		defer func() { _ = os.Remove(from) }() // of a copy that landed, nothing is left there
 		// Asked again: a copy takes long enough for a file to come here by
 		// another way than an upload, which the lock above keeps out.
 		if there, why := fsutil.StatDestination(m.destStat, dest); !doc.Overwrite && there != fsutil.DestAbsent {
 			if out.Status, out.Reason = "failed", why; there == fsutil.DestPresent {
 				out.Status, out.Reason = "skipped", "a file came to this path during the copy"
 			}
+			return out, ""
+		}
+		// So is the library: an open file outlives the unmount of its disk, so
+		// the copy may have ended well after it, and an album's folder on the
+		// bare mount point would have the guard take that for the library.
+		if err := doc.here("upload the file again once it is mounted"); err != nil {
+			out.Status, out.Reason = "failed", reason(err)
 			return out, ""
 		}
 	}

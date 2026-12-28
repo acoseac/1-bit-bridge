@@ -9,7 +9,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -270,8 +269,8 @@ func scannedSizes(t *testing.T, root string) map[string]int64 {
 
 // TestNobodySeesAHalfCopiedFile: while a file is copied in, whoever opens its
 // place in the library gets the file that was there, or none, and a real scan
-// indexes the same; the copy is one hidden file in the library's own staging
-// folder. Once the commit is over both see the whole file.
+// indexes the same; the copy is one hidden file beside the upload's mark, in the
+// library's own staging folder. Once the commit is over both see the whole file.
 func TestNobodySeesAHalfCopiedFile(t *testing.T) {
 	song := wav(1, copied)
 	for _, tc := range []struct {
@@ -311,8 +310,8 @@ func TestNobodySeesAHalfCopiedFile(t *testing.T) {
 				return true
 			})
 			wantLines(t, "the library but for the copy", rest, library)
-			if len(hidden) != 1 {
-				t.Errorf("the copy is %q, want one hidden file", hidden)
+			if len(hidden) != 2 || !slices.Contains(hidden, markOf(s.ID)) {
+				t.Errorf("the hidden files are %q, want the upload's mark and one copy", hidden)
 			}
 
 			wantLines(t, "the commit", reportOf(held.finish(t)), []string{"committed Album/01.wav"})
@@ -400,7 +399,7 @@ func TestACopyThatFailsLeavesTheLibraryAsItWas(t *testing.T) {
 
 // TestAStagedFileChangedAfterItsUploadIsNotCopiedIn: a staged file that is no
 // longer what was uploaded, by a bit, by its length or because it is gone, is
-// refused, and the library stays as it was.
+// refused, and the library stays as it was before the upload.
 func TestAStagedFileChangedAfterItsUploadIsNotCopiedIn(t *testing.T) {
 	const refused = "the staged file is not what was uploaded; upload it again"
 	song := pattern(1, copied)
@@ -429,20 +428,66 @@ func TestAStagedFileChangedAfterItsUploadIsNotCopiedIn(t *testing.T) {
 			} else if err := os.Remove(part); err != nil {
 				t.Fatal(err)
 			}
-			before := treeOf(t, root)
 
 			wantLines(t, "the commit", reportOf(r.Commit(s.ID)), []string{"failed Album/01.flac: " + tc.reason})
 			wantFile(t, dest, old)
-			wantLines(t, "the library", treeOf(t, root), before)
+			wantLines(t, "the library", treeOf(t, root), []string{StagingDirName, "Album", "Album/01.flac"})
+		})
+	}
+}
+
+// countedCopy counts how often a disk is made to take what was copied.
+type countedCopy struct {
+	copyFile
+	syncs *int
+}
+
+func (c countedCopy) Sync() error {
+	*c.syncs++
+	return c.copyFile.Sync()
+}
+
+// TestACopyThatFailedIsNotSynced: a copy in which a write failed, or whose bytes
+// are not what was uploaded, is closed and removed. The disk is not made to take
+// it first, which with a large file on a slow disk holds the commit for nothing.
+func TestACopyThatFailedIsNotSynced(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		write error  // the disk's answer to a write
+		part  []byte // what is staged at the commit, nil for what was uploaded
+	}{
+		{"a write fails", syscall.EIO, nil},
+		{"the staged file has changed", nil, pattern(3, 5000)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newStagedRig(t, 1)
+			s := r.staged(t, CreateOptions{}, upFile{"01.flac", pattern(1, 5000)}, upFile{"02.flac", pattern(2, 5000)})
+			if tc.part != nil {
+				putFile(t, r.partPath(r.roots[0], s.ID, fileID(t, s, "01.flac")), tc.part)
+			}
+			syncs := 0
+			r.tap(func(nth int, c *tappedCopy) {
+				c.copyFile = countedCopy{c.copyFile, &syncs}
+				if nth == 0 {
+					c.write = func(int) error { return tc.write }
+				}
+			})
+			res, err := r.Commit(s.ID)
+			if err != nil || res.Failed != 1 || res.Committed != 1 {
+				t.Fatalf("the commit: %q, want the first file failed and the second in the library", reportOf(res, err))
+			}
+			if syncs != 1 {
+				t.Errorf("%d copies were synced, want the second file's alone", syncs)
+			}
 		})
 	}
 }
 
 // TestAKilledCommitIsFinishedByTheNext: a bridge killed anywhere in a commit
 // leaves the staged file, or the file in the library, or both. The next start's
-// sweep clears what is left of the copy, and a second commit lands what had not
-// landed and neither damages nor removes what had, whether or not the upload
-// overwrites.
+// sweep clears what is left of the copy, not the upload's mark, and a second
+// commit lands what had not landed and neither damages nor removes what had,
+// whether or not the upload overwrites.
 func TestAKilledCommitIsFinishedByTheNext(t *testing.T) {
 	const there = "skipped Album/01.flac: a file already exists at this path"
 	song, next, old := pattern(1, copied), pattern(2, 3000), []byte("the file that was here")
@@ -500,7 +545,7 @@ func TestAKilledCommitIsFinishedByTheNext(t *testing.T) {
 			if n, err := r.Sweep(); n != 0 || err != nil {
 				t.Errorf("the next start's sweep removed %d sessions (%v), want none", n, err)
 			}
-			wantLines(t, "the library's staging folder after it", treeOf(t, filepath.Join(root, StagingDirName)), nil)
+			wantLines(t, "the library's staging folder after it", treeOf(t, filepath.Join(root, StagingDirName)), []string{filepath.Base(markOf(s.ID))})
 			switch {
 			case tc.landed:
 				wantFile(t, dest, song)
@@ -702,7 +747,8 @@ func TestACommitWaitsForItsLibraryToComeBack(t *testing.T) {
 // enough for the library's volume to go away between two of its files. Each
 // file asks for its library again before its copy, so the next one fails, in
 // words that name no path, and nothing is written on the bare mount point,
-// where the scans would take it for what the library holds.
+// where the scans would take it for what the library holds. The upload's mark
+// goes away with its library, for the sweep to remove once it is old.
 func TestAFileIsNotCopiedToWhereItsLibraryWas(t *testing.T) {
 	away := false
 	var r *stagedRig
@@ -722,26 +768,8 @@ func TestAFileIsNotCopiedToWhereItsLibraryWas(t *testing.T) {
 	wantLines(t, "the commit", reportOf(r.Commit(s.ID)), []string{"committed Album/01.flac",
 		"failed Album/02.flac: the library folder reads as a volume that is not mounted; upload the file again once it is"})
 	wantLines(t, "the bare mount point", treeOf(t, root), nil)
-	wantLines(t, "the library", treeOf(t, volume), []string{StagingDirName, "Album", "Album/01.flac"})
+	wantLines(t, "the library", treeOf(t, volume), []string{StagingDirName, markOf(s.ID), "Album", "Album/01.flac"})
 	wantFile(t, filepath.Join(volume, "Album", "01.flac"), song)
-}
-
-// TestACommitMakesTheLibrarysStagingFolderAgain: the folder a create left empty
-// in the library may have been tidied away by the time of the commit, which
-// makes it again for the bridge's user alone.
-func TestACommitMakesTheLibrarysStagingFolderAgain(t *testing.T) {
-	r := newStagedRig(t, 1)
-	s := r.staged(t, CreateOptions{}, upFile{"01.flac", []byte("audio")})
-	own := filepath.Join(r.roots[0], StagingDirName)
-	if err := os.Remove(own); err != nil {
-		t.Fatal(err)
-	}
-	wantLines(t, "the commit", reportOf(r.Commit(s.ID)), []string{"committed 01.flac"})
-	if info, err := os.Stat(own); err != nil {
-		t.Error(err)
-	} else if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
-		t.Errorf("the folder is made with mode %v, want 0700", info.Mode().Perm())
-	}
 }
 
 // TestACopyIsNeverAFileThatIsThere: the file a commit copies into is a new one.
