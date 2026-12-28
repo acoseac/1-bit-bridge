@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/acoseac/1-bit-bridge/internal/config"
+	"github.com/acoseac/1-bit-bridge/internal/integrity"
 	"github.com/acoseac/1-bit-bridge/internal/packaging"
 )
 
@@ -201,6 +202,7 @@ func TestTheWipeIsWithheldWhereTheLibraryCanBeInTheSettingsFolder(t *testing.T) 
 // to do and quotes nothing the file holds, which can be a secret.
 func TestTheWipeIsWithheldWhereTheSettingsDoNotSayWhereTheLibraryIs(t *testing.T) {
 	const secret = "made-up-secret"
+	outside := t.TempDir()
 	for _, c := range []struct {
 		name, file string
 		gone       bool // removed once the menu is painted
@@ -210,6 +212,9 @@ func TestTheWipeIsWithheldWhereTheSettingsDoNotSayWhereTheLibraryIs(t *testing.T
 		{name: "an empty file", file: ""},
 		{name: "no file", gone: true},
 		{name: "a library folder with no name", file: "libraryRoots: [\"\"]\n"},
+		{name: "a library folder that is null", file: "libraryRoots: [null]\n"},
+		{name: "a dash with nothing behind it", file: "libraryRoots:\n    -\n"},
+		{name: "a null beside a folder that lies outside", file: "libraryRoots:\n    - " + strconv.Quote(outside) + "\n    - ~\n"},
 	} {
 		if err := config.DecodeFile([]byte(c.file), &config.Config{}); strings.Contains(c.file, secret) && !strings.Contains(fmt.Sprint(err), secret) {
 			t.Fatalf("the decoder says %v and quotes nothing of %q, so its row shows nothing", err, c.file)
@@ -241,6 +246,46 @@ func TestALibraryNamedBetweenTheOfferAndWIPEIsKept(t *testing.T) {
 		"your music library — this wipe removes only the settings folder named above; the library folders in your settings lie outside it and are not touched",
 		saysOffer, h.refusal("@/Music"),
 	}, nil)
+}
+
+// TestALibraryNamedDuringTheComparisonIsKept: the comparison of a folder whose
+// disk is slow to answer can last, and the settings are read again behind it,
+// each time that they changed.
+func TestALibraryNamedDuringTheComparisonIsKept(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		names [][]string // the folders that the settings name once a comparison ran, one list for each
+		gone  bool       // the settings file is removed during the first comparison
+		says  string     // in the reason, beside what every refusal says
+	}{
+		{name: "one in the settings folder", names: [][]string{{"~/Music", "@/Music"}}},
+		{name: "one that a second change names", names: [][]string{{"~/Albums"}, {"@/Music"}}},
+		{name: "settings that are gone", gone: true, says: saysNotRead},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newWipeHome(t, "@/Music")
+			h.name(t, "~/Music")
+			real, asked := libraryOverlaps, 0
+			libraryOverlaps = func(layout integrity.LibraryLayout, trees ...string) string {
+				asked++
+				if c.gone && asked == 1 {
+					if err := os.Remove(h.at("@/bridge.yaml")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if asked <= len(c.names) {
+					h.name(t, c.names[asked-1]...)
+				}
+				return real(layout, trees...)
+			}
+			t.Cleanup(func() { libraryOverlaps = real })
+			says := c.says
+			if says == "" {
+				says = h.refusal("@/Music")
+			}
+			h.uninstall(t, false).want(t, 1, 0, "kept", []string{says}, []string{saysWipe, saysOffer})
+		})
+	}
 }
 
 // TestTheWipeIsCarriedOutWhereTheLibraryLiesOutside is what the cases above must

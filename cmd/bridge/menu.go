@@ -714,6 +714,10 @@ func serviceKeepsSettings(s *menuState) string {
 	return wipeKeptInstalled
 }
 
+// libraryOverlaps is integrity.LibraryLayout.Overlap, as a variable so that a
+// test can change the settings while a comparison runs.
+var libraryOverlaps = integrity.LibraryLayout.Overlap
+
 // libraryKeepsSettings reads the settings file anew, and answers why the wipe
 // must not run: "" where every library folder that the settings name lies apart
 // from the settings folder, and only there (backlog B1948).
@@ -741,7 +745,7 @@ func libraryKeepsSettings(s menuState) string {
 		return fmt.Sprintf(wipeKeptUnread, s.cfgPath)
 	}
 	for _, root := range layout.Roots {
-		if (integrity.LibraryLayout{Roots: []string{root}}).Overlap(dir) != "" {
+		if libraryOverlaps(integrity.LibraryLayout{Roots: []string{root}}, dir) != "" {
 			return fmt.Sprintf(wipeKeptLibrary, root, dir)
 		}
 	}
