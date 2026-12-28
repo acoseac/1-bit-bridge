@@ -37,6 +37,9 @@ func TestASweepSendsKeyRefusedOnlyWhenTheKeyWasRefused(t *testing.T) {
 		{"a user key is required",
 			`{"candidates":500,"resolved":0,"requeued":0,"keyRefused":"user_key_required"}`,
 			`{"candidates":500,"resolved":0,"requeued":0,"keyRefused":"user_key_required"}`},
+		{"a wrong user key",
+			`{"candidates":500,"resolved":0,"requeued":0,"keyRefused":"user_key_invalid"}`,
+			`{"candidates":500,"resolved":0,"requeued":0,"keyRefused":"user_key_invalid"}`},
 		{"no refusal",
 			`{"candidates":500,"resolved":2,"requeued":1,"keyRefused":""}`,
 			`{"candidates":500,"resolved":2,"requeued":1}`},
@@ -77,17 +80,20 @@ console.log(JSON.stringify(lines));
 // renderJobCards under node over what GET /api/jobs answers after one sweep
 // and then the next (backlog B1824). After a sweep whose key AcoustID had
 // refused for every song, the card read "500 examined · 0 identified" and the
-// page named no key. A reason this page does not know reads as a wrong key, and
-// the next sweep that meets no refusal shows its counts again.
+// page named no key. It says which of the two keys to look at (backlog B1972),
+// a reason this page does not know reads as a wrong application key, and the
+// next sweep that meets no refusal shows its counts again.
 func TestTheFingerprintCardSaysWhenTheKeyWasRefused(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node not installed; this test executes the shipped console source")
 	}
 	const (
-		checkTheKey = "AcoustID refused the key, so this sweep stopped early. Check the AcoustID key in Settings."
-		userKeyDue  = "AcoustID now asks for a user key, which this version of the bridge can't send, " +
-			"so this sweep stopped early."
+		checkTheKey = "AcoustID refused the application key, so this sweep stopped early. " +
+			"Check the AcoustID application key in Settings."
+		addTheUserKey   = "AcoustID now asks for a user key, so this sweep stopped early. Add yours in Settings."
+		checkTheUserKey = "AcoustID refused the user key, so this sweep stopped early. " +
+			"Check the AcoustID user key in Settings."
 	)
 	sweeps := []struct{ name, left, card string }{
 		{"no sweep yet", `null`, "—"},
@@ -95,7 +101,9 @@ func TestTheFingerprintCardSaysWhenTheKeyWasRefused(t *testing.T) {
 			"500 examined · 12 identified · 11 re-queued"},
 		{"a wrong key", `{"candidates":500,"resolved":0,"requeued":0,"keyRefused":"invalid"}`, checkTheKey},
 		{"a user key is required", `{"candidates":500,"resolved":3,"requeued":3,"keyRefused":"user_key_required"}`,
-			userKeyDue},
+			addTheUserKey},
+		{"a wrong user key", `{"candidates":500,"resolved":0,"requeued":0,"keyRefused":"user_key_invalid"}`,
+			checkTheUserKey},
 		{"a reason this page does not know",
 			`{"candidates":500,"resolved":0,"requeued":0,"keyRefused":"a later bridge's reason"}`, checkTheKey},
 		{"the next sweep, with a good key", `{"candidates":488,"resolved":480,"requeued":479}`,

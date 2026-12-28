@@ -401,6 +401,44 @@ func TestSidecarInventoryUsesTheSameKnownSetAsTheSweeps(t *testing.T) {
 	}
 }
 
+// TestSidecarInventoryKnowsAFileByThePathItWalked: the variants directory was
+// a folder of a volume, and is now a link to the volume itself. Each row still
+// records its file in that folder, where the walk finds it, and neither the
+// name it is reported by nor the row's canonical path is that one. A sweep
+// deletes what is not known, so the walked path has to be looked up as well.
+func TestSidecarInventoryKnowsAFileByThePathItWalked(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	volume := filepath.Join(base, "volume")
+	const id = "upscaled-v2-176400-24"
+	var rows []VariantSnapshot
+	for _, src := range []string{"A/Al/01.flac", "A/Al/02.flac", "B/Bl/01.flac"} {
+		row := VariantSnapshot{SourcePath: src, VariantID: id}
+		row.SidecarPath = CanonicalSidecarPath(filepath.Join(volume, "old"), row)
+		seedTree(t, volume, mustRel(t, volume, row.SidecarPath))
+		rows = append(rows, row)
+	}
+	orphan := seedTree(t, volume, "old/B/Bl/02.flac."+id+".flac")[0]
+	link := filepath.Join(base, "variants")
+	if err := os.Symlink(volume, link); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+
+	inv, err := TakeSidecarInventory(context.Background(), link, KnownSidecarSet(link, rows),
+		SidecarInventoryOptions{Consider: ConsiderVariantSidecar})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inv.Files != 4 || inv.Known != 3 || inv.Orphans != 1 {
+		t.Errorf("Files/Known/Orphans = %d/%d/%d, want 4/3/1", inv.Files, inv.Known, inv.Orphans)
+	}
+	if len(inv.OrphanWalkedPaths) != 1 || inv.OrphanWalkedPaths[0] != orphan {
+		t.Errorf("OrphanWalkedPaths = %v, want [%s]: a sweep unlinks these, and a row records every other file", inv.OrphanWalkedPaths, orphan)
+	}
+}
+
 func mustRel(t *testing.T, base, p string) string {
 	t.Helper()
 	rel, err := filepath.Rel(base, p)
@@ -866,9 +904,10 @@ func TestEmptyCatalogOrphansCountsOnlyWhatAnEmptyCatalogPutsAtRisk(t *testing.T)
 	if err := os.MkdirAll(filepath.Join(root, "Artist", "Album"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	seedTree(t, root, ".DS_Store", "Artist/cover.jpg", "Artist/Album/half.flac.tmp", ".Trashes/501/Album/01.flac")
+	seedTree(t, root, ".DS_Store", "Artist/cover.jpg", "Artist/Album/half.flac.upscaled-v2-176400-24.flac.tmp",
+		".Trashes/501/Album/01.flac.upscaled-v2-176400-24.flac")
 	opts := SidecarInventoryOptions{
-		Consider: shouldConsiderSidecarFile,
+		Consider: ConsiderVariantSidecar,
 		Scratch:  func(name string) bool { return strings.HasSuffix(name, ".tmp") },
 	}
 	inv, err := TakeSidecarInventory(context.Background(), root, map[string]struct{}{}, opts)
@@ -878,7 +917,7 @@ func TestEmptyCatalogOrphansCountsOnlyWhatAnEmptyCatalogPutsAtRisk(t *testing.T)
 	if orphans, _ := EmptyCatalogOrphans(inv, 0); orphans != 0 {
 		t.Errorf("a tree holding nothing the sweep removes: %d orphan(s), want 0 (inventory %+v)", orphans, inv)
 	}
-	seedTree(t, root, "Artist/Album/01.flac")
+	seedTree(t, root, "Artist/Album/01.flac.upscaled-v2-176400-24.flac")
 	if inv, err = TakeSidecarInventory(context.Background(), root, map[string]struct{}{}, opts); err != nil {
 		t.Fatal(err)
 	}

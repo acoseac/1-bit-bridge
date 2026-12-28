@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,7 +46,7 @@ import (
 // MBID. The gate's verdict is printed, never applied.
 //
 // Exit codes: 0 the run completed, 1 the run could not start (enrichment
-// switched off for a lookup, no key, no fpcalc, unwritable output) or
+// switched off for a lookup, no application key, no fpcalc, unwritable output) or
 // enrichment was switched off while it ran, 2 usage error, 130 interrupted
 // mid-batch
 // (POSIX 128+SIGINT) so a script can tell an interrupted run from a complete
@@ -60,6 +61,7 @@ func fingerprintCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 	fs := flag.NewFlagSet("fingerprint", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	key := fs.String("key", "", "AcoustID application key (default: $ACOUSTID_API_KEY)")
+	userKey := fs.String("user-key", "", "AcoustID user key (default: $ACOUSTID_USER_KEY)")
 	lengthSec := fs.Int("length", acoustid.DefaultLengthSeconds, "seconds of audio to fingerprint")
 	noLookup := fs.Bool("no-lookup", false, "fingerprint only; skip the AcoustID call (no key needed)")
 	prefixBytes := fs.Int64("prefix-bytes", 0,
@@ -89,7 +91,7 @@ func fingerprintCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 	// stderr while the run writes there too: one lock orders the two.
 	stderr = &syncWriter{w: stderr}
 	sw := &fingerprintSwitch{explicit: *configPath, stderr: stderr}
-	runCtx, stop, info, client, code := prepareFingerprintRun(ctx, *key, *noLookup, sw, stderr)
+	runCtx, stop, info, client, code := prepareFingerprintRun(ctx, acoustid.Keys{App: *key, User: *userKey}, *noLookup, sw, stderr)
 	defer stop()
 	if code != 0 {
 		return code
@@ -177,11 +179,16 @@ func lastDidLookup(reports []fingerprintReport) bool {
 	return reports[len(reports)-1].LookupMillis > 0
 }
 
-// prepareFingerprintRun resolves the API key, checks the toolchain, and builds
-// the client. Returns a non-zero exit code when the run cannot proceed;
-// a nil client means --no-lookup (fingerprint without contacting AcoustID).
+// prepareFingerprintRun resolves the two keys, each its flag's value, which
+// keys holds, else its variable's, checks the toolchain, and builds the client.
+// Returns a non-zero exit code when the run cannot proceed; a nil client means
+// --no-lookup (fingerprint without contacting AcoustID).
 //
-// A run that would look up asks enrich.enabled first, before the key, the
+// Only the application key is required: a run without a user key says so once
+// and goes on, since whether a lookup needs one is AcoustID's to say
+// (acoustid.Keys).
+//
+// A run that would look up asks enrich.enabled first, before the keys, the
 // probe or any decode (backlog B617): off, or a config it cannot read, it
 // sends nothing and exits 1; on, it says what decided that, and follows the
 // switch from then on, before anything else it does (round 4): runCtx is the
@@ -189,7 +196,7 @@ func lastDidLookup(reports []fingerprintReport) bool {
 // the goroutine that follows it. A switch-off during the probe ends the probe
 // and leaves the run to stop at its first file, as a run stopped later does.
 // --no-lookup sends nothing, so it asks nothing, and runCtx is ctx.
-func prepareFingerprintRun(ctx context.Context, key string, noLookup bool,
+func prepareFingerprintRun(ctx context.Context, keys acoustid.Keys, noLookup bool,
 	sw *fingerprintSwitch, stderr io.Writer) (runCtx context.Context, stop func(),
 	info acoustid.Info, client *acoustid.Client, code int) {
 
@@ -215,21 +222,25 @@ func prepareFingerprintRun(ctx context.Context, key string, noLookup bool,
 			return runCtx, stop, acoustid.Info{}, nil, 1
 		}
 		fmt.Fprint(stderr, st.line())
-		// Followed from this read on, before the key or the probe: a probe
+		// Followed from this read on, before the keys or the probe: a probe
 		// that takes longer than a second would otherwise let the first
 		// lookup go out on this read's answer after a switch-off.
 		runCtx, stop = sw.follow(ctx)
 	}
-	if key == "" {
-		key = os.Getenv("ACOUSTID_API_KEY")
-	}
-	if key == "" && !noLookup {
+	// Trimmed before either is judged missing: blanks alone are no key.
+	keys.App = cmp.Or(strings.TrimSpace(keys.App), strings.TrimSpace(os.Getenv("ACOUSTID_API_KEY")))
+	keys.User = cmp.Or(strings.TrimSpace(keys.User), strings.TrimSpace(os.Getenv("ACOUSTID_USER_KEY")))
+	if keys.App == "" && !noLookup {
 		fmt.Fprint(stderr, "No AcoustID key. Pass --key or set ACOUSTID_API_KEY.\n"+
 			"Get a free application key at https://acoustid.org/new-application\n"+
 			"Or pass --no-lookup to fingerprint without contacting AcoustID.\n")
 		// 1, not 2: this is "the run could not start", the same class as a
 		// missing fpcalc a few lines below — not a malformed command line.
 		return runCtx, stop, acoustid.Info{}, nil, 1
+	}
+	if keys.User == "" && !noLookup {
+		fmt.Fprintln(stderr, "No AcoustID user key: from 1 January 2027 AcoustID refuses lookups without one. "+
+			"Copy yours from https://acoustid.org/api-key and set ACOUSTID_USER_KEY or pass --user-key.")
 	}
 
 	info, err := fingerprintProbe(runCtx)
@@ -253,7 +264,8 @@ func prepareFingerprintRun(ctx context.Context, key string, noLookup bool,
 		version.ServerVersion)
 	// The client's switch is the run's (backlog B617): its last read, which
 	// the goroutine that follows it refreshes once a second.
-	client = acoustid.NewClient(fingerprintLookupBase, key, userAgent, nil, enrichgate.Enrichment(sw.get))
+	client = acoustid.NewClient(fingerprintLookupBase, "", userAgent, nil, enrichgate.Enrichment(sw.get)).
+		WithLiveKeys(func() acoustid.Keys { return keys })
 	return runCtx, stop, info, client, 0
 }
 

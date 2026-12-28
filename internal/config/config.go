@@ -2552,6 +2552,18 @@ type FingerprintConfig struct {
 	// rate-limited and then revoked for everyone.
 	APIKey string `yaml:"apiKey,omitempty"`
 
+	// UserKey is the operator's own AcoustID user key: APIKey names the program
+	// that asks, this one the person. It is free, and shown, signed in, at
+	// https://acoustid.org/api-key
+	//
+	// From 1 January 2027 AcoustID refuses a lookup without one (code 21); until
+	// then it answers one all the same. Whether a lookup needs one is the
+	// service's to decide, so nothing in the bridge requires it.
+	//
+	// ACOUSTID_USER_KEY wins over this field, as ACOUSTID_API_KEY does over
+	// APIKey. Keep it out of version control too.
+	UserKey string `yaml:"userKey,omitempty"`
+
 	// Workers is the size of the fingerprint worker pool. Zero (the default)
 	// resolves to 1 — deliberately NOT NumCPU-derived like analysis.
 	//
@@ -2618,17 +2630,29 @@ func (f FingerprintConfig) EffectiveSweepInterval() time.Duration {
 	return DefaultFingerprintSweepHours * time.Hour
 }
 
-// ResolvedAPIKey returns the AcoustID key, preferring the environment.
+// ResolvedAPIKey returns the AcoustID application key, preferring the
+// environment.
+func (f FingerprintConfig) ResolvedAPIKey() string {
+	return acoustIDKey("ACOUSTID_API_KEY", f.APIKey)
+}
+
+// ResolvedUserKey returns the operator's AcoustID user key by the same rule.
+func (f FingerprintConfig) ResolvedUserKey() string {
+	return acoustIDKey("ACOUSTID_USER_KEY", f.UserKey)
+}
+
+// acoustIDKey is the one rule both AcoustID keys resolve by: the variable wins,
+// then what the file holds, each trimmed, and blanks alone are no key.
 //
 // Resolved at the CONSUMER rather than in applyEnvOverrides, matching how
 // tsnet reads TS_AUTHKEY: it keeps the secret out of the persisted config that
 // Save() writes back, so an operator using the env var never finds their key
 // copied into bridge.yaml on disk.
-func (f FingerprintConfig) ResolvedAPIKey() string {
-	if v := strings.TrimSpace(os.Getenv("ACOUSTID_API_KEY")); v != "" {
+func acoustIDKey(variable, filed string) string {
+	if v := strings.TrimSpace(os.Getenv(variable)); v != "" {
 		return v
 	}
-	return strings.TrimSpace(f.APIKey)
+	return strings.TrimSpace(filed)
 }
 
 // DuplicatesConfig governs serve-time duplicate suppression: the

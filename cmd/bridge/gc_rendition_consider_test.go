@@ -17,15 +17,15 @@ import (
 // The variants sweeps (upscale, optimize and render, one runGC) reclaim a
 // rendition no row names, in either layout, and leave every other file.
 // A .DS_Store, a .keep, a README or a dot-file is never a candidate, and
-// neither is a plain .flac: that is the background sweep's predicate, and
-// these sweeps share the probe's looksLikeVariantSidecar instead. Foreign
-// files are dated past the grace, so a sweep that still takes every file
-// removes them rather than leaving them as recent.
+// neither is a plain .flac: these sweeps, and the background one since
+// backlog B1793, share the probe's looksLikeVariantSidecar. Foreign files
+// are dated past the grace, so a sweep that still takes every file removes
+// them rather than leaving them as recent.
 
 const gcRenditionVariant = "upscaled-v2-176400-24"
 
 // gcForeignNames are files a rendition sweep must leave. notes.flac is
-// here so a Consider of every .flac, the background sweep's, fails too.
+// here so a Consider of every .flac fails too.
 var gcForeignNames = []string{".DS_Store", ".keep", "README.txt", ".hidden", "notes.flac"}
 
 // plantAgedForeignFiles writes each foreign name at the variants root and

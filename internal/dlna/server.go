@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -196,6 +197,16 @@ type ServerConfig struct {
 	// Interface + ServerURL — the original single-interface behaviour,
 	// preserved for callers that pin a specific bind host.
 	AdvertiseEndpoints []AdvertiseEndpoint
+	// CurrentEndpoints, for a wildcard ListenAddress alone, answers what
+	// AdvertiseEndpoints would be if the server started now, or an error
+	// when the host could not be read. nil announces the start's endpoints
+	// until Stop, as a ListenAddress pinned to one address must: it follows
+	// no other lease.
+	CurrentEndpoints func() ([]AdvertiseEndpoint, error)
+	// EndpointPasses, in tests, takes the clock's place: the server reads
+	// CurrentEndpoints once for each function received, and calls it when
+	// that pass is done.
+	EndpointPasses <-chan func()
 
 	// SSDP is the subsystem the MediaServer registers its SSDP device with
 	// (B470 PR 5a1). cmd/bridge's wiring MUST pass serve's own, the one
@@ -255,6 +266,10 @@ type Server struct {
 	ssdpOwned  bool
 	ssdpHandle *SSDPHandle
 	ssdpActive int
+	// ssdpCancel ends the context the registration and the poll of
+	// CurrentEndpoints run on; ssdpPoll waits for the poll's goroutine.
+	ssdpCancel context.CancelFunc
+	ssdpPoll   sync.WaitGroup
 
 	// GENA initial-NOTIFY lifecycle. `notifyCtx` is cancelled by Stop so
 	// an in-flight best-effort NOTIFY POST can't outlive the server;
@@ -584,16 +599,19 @@ func (s *Server) Start(ctx context.Context) error {
 }
 
 // registerSSDP registers the MediaServer with its SSDP subsystem (cfg.SSDP,
-// or a private one it builds) and keeps the registration. An endpoint that
-// fails (no multicast permission on that NIC, a transient flap) is logged
-// and skipped, so the bridge advertises on whatever interfaces DID bind;
-// with none, the private subsystem is closed again and the error is the one
-// the wiring reads as "DLNA disabled".
+// or a private one it builds) and keeps the registration, whose context, a
+// child of ctx, withdrawSSDP cancels. An endpoint that fails (no multicast
+// permission on that NIC, a transient flap) is logged and skipped, so the
+// bridge advertises on whatever interfaces DID bind; with none, the private
+// subsystem is closed again and the error is the one the wiring reads as
+// "DLNA disabled". A server given CurrentEndpoints follows its host from
+// here on (followEndpoints).
 func (s *Server) registerSSDP(ctx context.Context, endpoints []AdvertiseEndpoint) error {
 	s.ssdp, s.ssdpOwned = s.cfg.SSDP, false
 	if s.ssdp == nil {
 		s.ssdp, s.ssdpOwned = NewSSDPSubsystem(ctx, SSDPSubsystemOptions{Logger: s.log}), true
 	}
+	ctx, cancel := context.WithCancel(ctx)
 	h, res, err := s.ssdp.Register(ctx, s.mediaServerRegistration(endpoints))
 	for _, f := range res.Failed {
 		ep := endpoints[f.Position]
@@ -607,6 +625,7 @@ func (s *Server) registerSSDP(ctx context.Context, endpoints []AdvertiseEndpoint
 			slog.String("err", f.Err.Error()))
 	}
 	if err != nil {
+		cancel()
 		if s.ssdpOwned {
 			_ = s.ssdp.Close(context.Background())
 		}
@@ -617,7 +636,88 @@ func (s *Server) registerSSDP(ctx context.Context, endpoints []AdvertiseEndpoint
 		return fmt.Errorf("dlna: SSDP start: %w", err)
 	}
 	s.ssdpHandle, s.ssdpActive = h, len(res.Active)
+	s.ssdpCancel = cancel
+	if s.cfg.CurrentEndpoints != nil {
+		s.ssdpPoll.Go(func() { s.followEndpoints(ctx, h, res.Failed) })
+	}
 	return nil
+}
+
+const (
+	// endpointPollInterval is how often a server given CurrentEndpoints
+	// reads them: far under the 14 minutes between its repeats and the 30
+	// minutes a player keeps an entry, and one listing of the interfaces is
+	// cheap (the OpenHome surface makes one every five seconds).
+	endpointPollInterval = 30 * time.Second
+	// endpointUpdateTimeout bounds the Update a reading leads to. A stop
+	// waits for it, and for the write it may have under way at its end
+	// (ssdpBurstDeadline), so the two stay inside serve's five seconds.
+	endpointUpdateTimeout = 2 * time.Second
+)
+
+// followEndpoints keeps the registration h on the addresses the host has now
+// (B1820): at each tick it reads CurrentEndpoints and hands h the whole set,
+// an unchanged one included, until ctx, the registration's own, ends. A
+// reading that failed, or that holds a URL NewServer would refuse, changes
+// nothing, which one line says until a reading succeeds. failed is what the
+// registration could not open. It holds h rather than read s.ssdpHandle,
+// which withdrawSSDP clears.
+func (s *Server) followEndpoints(ctx context.Context, h *SSDPHandle, failed []SSDPEndpointResult) {
+	clock := time.Tick(endpointPollInterval)
+	if s.cfg.EndpointPasses != nil {
+		clock = nil
+	}
+	for unread, going := false, true; going; {
+		done := func() {}
+		select {
+		case <-ctx.Done():
+			return
+		case <-clock:
+		case done = <-s.cfg.EndpointPasses:
+		}
+		eps, err := s.cfg.CurrentEndpoints()
+		for _, ep := range eps {
+			err = errors.Join(err, checkAdvertisedHost("ServerConfig.CurrentEndpoints", ep.ServerURL, listenLiteral(s.cfg.ListenAddress), ""))
+		}
+		switch {
+		case ctx.Err() != nil:
+			going = false
+		case err == nil:
+			failed, going = s.updateEndpoints(ctx, h, eps, failed)
+		case !unread:
+			s.log.Warn("DLNA could not read the addresses this host has now; it goes on announcing the last ones it read",
+				slog.String("err", err.Error()))
+		}
+		unread = err != nil
+		done()
+	}
+}
+
+// updateEndpoints hands eps to h and answers which of them did not open, or
+// false once the registration has ended. The next reading tries those again,
+// and one line names them unless they are the ones that did not open the
+// last time (was). The byebye of an address the host no longer has often
+// fails, and the new set is active all the same.
+func (s *Server) updateEndpoints(ctx context.Context, h *SSDPHandle, eps []AdvertiseEndpoint, was []SSDPEndpointResult) ([]SSDPEndpointResult, bool) {
+	ctx, cancel := context.WithTimeout(ctx, endpointUpdateTimeout)
+	defer cancel()
+	res, err := h.Update(ctx, s.mediaServerRegistration(eps).Endpoints)
+	if errors.Is(err, ErrSSDPClosed) || errors.Is(err, ErrSSDPWithdrawn) {
+		return nil, false
+	}
+	if err != nil {
+		s.log.Debug("DLNA SSDP byebye failed", slog.String("err", err.Error()))
+	}
+	var missing []string
+	for _, f := range res.Failed {
+		missing = append(missing, fmt.Sprintf("%s on %s: %v", f.Endpoint.Location, f.Endpoint.Interface.Name, f.Err))
+	}
+	same := func(a, b SSDPEndpointResult) bool { return a.Endpoint == b.Endpoint }
+	if len(missing) > 0 && !slices.EqualFunc(res.Failed, was, same) {
+		s.log.Warn("DLNA could not announce every address this host has now; it keeps trying",
+			slog.String("missing", strings.Join(missing, "; ")))
+	}
+	return res.Failed, true
 }
 
 // mediaServerRegistration is the MediaServer's SSDP registration: one
@@ -818,11 +918,16 @@ func (s *Server) WithdrawSSDP(ctx context.Context) { s.withdrawSSDP(ctx) }
 // withdrawSSDP withdraws the MediaServer's SSDP registration under ctx's
 // deadline (SSDPHandle.Withdraw: every send of its endpoints stopped and
 // joined, then their byebye, which ctx's cancellation does not cut), and
-// closes a private subsystem Start built. A byebye that fails is
+// closes a private subsystem Start built. It first ends the registration's
+// context, which stops an Update under way before its next alive and cuts no
+// byebye, and waits for the poll to end, which endpointUpdateTimeout bounds:
+// no Update is left to follow the withdrawal. A byebye that fails is
 // best-effort, as it always was, and logged at Debug; a withdrawal that ran
 // out of time, which cut sends short, is a Warn.
 func (s *Server) withdrawSSDP(ctx context.Context) {
 	if s.ssdpHandle != nil {
+		s.ssdpCancel()
+		s.ssdpPoll.Wait()
 		if err := s.ssdpHandle.Withdraw(ctx); err != nil {
 			if errors.Is(err, context.DeadlineExceeded) {
 				s.log.Warn("DLNA SSDP withdrawal ran out of time; its byebye may not have gone out",

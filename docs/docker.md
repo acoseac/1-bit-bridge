@@ -329,8 +329,9 @@ saved, and the variable sets the setting again at the next start.
 | `BRIDGE_LIBRARY_ROOTS` | `libraryRoots` | Colon-separated list. Example: `/library:/library2`. |
 | `BRIDGE_UPSCALE_ENABLED` | `upscale.enabled` | `true`/`false`. Enables offline PCM upscaling + CarPlay-optimize. Uses the bundled audio toolchain — see [Audio features](#audio-features-upscale--analysis). |
 | `BRIDGE_ANALYSIS_ENABLED` | `analysis.enabled` | `true`/`false`. Enables waveform / loudness / key-tempo analysis. Same toolchain. |
-| `BRIDGE_FINGERPRINT_ENABLED` | `fingerprint.enabled` | `true`/`false`. Enables the acoustic-fingerprinting fallback for tracks whose tags are too poor to match on text. Needs `ACOUSTID_API_KEY` as well. |
-| `ACOUSTID_API_KEY` | `fingerprint.apiKey` | Free application key from [acoustid.org/new-application](https://acoustid.org/new-application). Secret — keep it out of version control. |
+| `BRIDGE_FINGERPRINT_ENABLED` | `fingerprint.enabled` | `true`/`false`. Enables the acoustic-fingerprinting fallback for tracks whose tags are too poor to match on text. Needs the two AcoustID keys below as well. |
+| `ACOUSTID_API_KEY` | `fingerprint.apiKey` | AcoustID application key, which names the program that asks. Free, from [acoustid.org/new-application](https://acoustid.org/new-application). Secret — keep it out of version control. |
+| `ACOUSTID_USER_KEY` | `fingerprint.userKey` | Your AcoustID user key, which names you. Free: sign in and copy it from [acoustid.org/api-key](https://acoustid.org/api-key). From 1 January 2027 AcoustID refuses a lookup without one. Secret — keep it out of version control. |
 | `BRIDGE_ENRICH_ENABLED` | `enrich.enabled` | On when unset or empty. Read as the YAML key is, in any case: `true`, `yes`, `on`, `y`, `t` or `1` is on; `false`, `no`, `off`, `n`, `f` or `0` is off, and so is any other value, with a warning naming the variable. Off stops the background enricher: no new request goes to MusicBrainz, the Cover Art Archive, Deezer, a mirror set below, or Atlas for a premium cover, the harvest's included, one already under way is cut off within a second, and acoustic fingerprinting stops with it. Covers, IDs and artist photos already fetched stay, and the bridge still serves them; what was waiting is enriched once it is on again. The rest of the Atlas harvest and its lyrics, the update check and certificate renewal are separate, and go on. The console's switch governs the running bridge; `bridge fingerprint`, run from a shell, reads the variable, or else the config (the one `--config` names, or the one at the default path), as it starts and once a second while it runs: it refuses a lookup while off, and stops within a second of being switched off, or of a config it read going away or no longer loading. |
 | `BRIDGE_ENRICH_DEEZER_ENABLED` | `enrich.deezerEnabled` | Read as `BRIDGE_ENRICH_ENABLED` is, on when unset or empty. Off stops only the Deezer artist-photo lookups, which no mirror takes over. |
 | `BRIDGE_UPDATE_CHECK_ENABLED` | `update.checkEnabled` | On when unset or empty, read as `BRIDGE_ENRICH_ENABLED` is (a value that reads as neither on nor off is off). On, the bridge sends one request to the GitHub releases API when it starts and then once every check interval (6 h by default), naming its version. Off, it asks GitHub nothing and installs nothing new, by hand or automatically (`update.autoInstall` keeps its setting and waits): the console's Check now and Install answer that update checks are off, and `bridge update` refuses; the update status, the console's Roll back and a start's rollback of an install that failed are never refused. A release from before the switch refuses settings that write `update.checkEnabled`, so while a new version is on probation over such a release the console's switch refuses an off; this variable, with the key out of `bridge.yaml`, keeps the checks off there, and the older release, which ignores it, checks again once it runs. The variable is read as the bridge starts, over `bridge.yaml` and over what the console's switch saved, so a change takes effect once the container is recreated with it (`docker compose up -d`); the console's switch (Settings → Updates) changes the running bridge at once, until its next start. `bridge update` reads this variable and `bridge.yaml` as the service does, when it starts and again before it installs, so run it where the variable is set: `docker exec <container> bridge update` inherits the container's environment, while a `bridge update` run anywhere else needs `BRIDGE_UPDATE_CHECK_ENABLED=false` in its own environment, or `update.checkEnabled: false` in the file, to refuse. |
@@ -455,14 +456,27 @@ volume if the variants directory is network-mounted — render scratch
 > sidecars offline and serves them bit-exact, the same as any other
 > file. See [PROTOCOL.md](../PROTOCOL.md).
 
-**Fingerprinting needs one extra thing beyond the toggle:** a free AcoustID
-application key, from [acoustid.org/new-application](https://acoustid.org/new-application).
-The bridge ships no built-in key on purpose — a key embedded in an open-source
-binary is shared by every install, which is how it gets rate-limited and then
-revoked for everyone. Enabling the feature without a key is not an error: the
-bridge boots normally and disables it with one line in the log. Run
+**Fingerprinting needs two things beyond the toggle**, both free, from AcoustID:
+
+- An **application key**, `ACOUSTID_API_KEY`, which names the program that asks.
+  Register one at [acoustid.org/new-application](https://acoustid.org/new-application).
+  The bridge ships no built-in key on purpose — a key embedded in an open-source
+  binary is shared by every install, which is how it gets rate-limited and then
+  revoked for everyone.
+- Your own **user key**, `ACOUSTID_USER_KEY`, which names you. Sign in and copy
+  yours from [acoustid.org/api-key](https://acoustid.org/api-key). From
+  1 January 2027 AcoustID refuses a lookup without one.
+
+Enabling the feature without an application key is not an error: the bridge
+boots normally and disables it with one line in the log. Without a user key it
+runs, and from that date AcoustID refuses its lookups. Run
 `docker exec 1-bit-bridge bridge doctor --config /data/bridge.yaml` to see the
-`fingerprint-toolchain` check say so plainly.
+`fingerprint-toolchain` check say plainly which of the two is missing.
+
+A container keeps the environment it was created with, so a variable you add or
+change here needs the container recreated (`docker compose up -d`, or a new
+`docker run`); a restart keeps the old value. A key saved in the console's
+Settings applies at once, unless its variable is set: the variable wins.
 
 ### Enabling
 

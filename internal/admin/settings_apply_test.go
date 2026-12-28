@@ -371,6 +371,7 @@ func currentValuesForEveryPatchField(t *testing.T, cfg *config.Config) map[strin
 		// Blank is the documented no-op (the settings form submits this
 		// on every save, so a blank MUST keep the stored key).
 		"fingerprintApiKey":             "",
+		"fingerprintUserKey":            "",
 		"duplicatesFilter":              dupes,
 		"tailscaleMode":                 string(mode),
 		"tailscaleUploadDiagnosticLogs": cfg.Tailscale.UploadDiagnosticLogs,
@@ -568,7 +569,7 @@ func differentValueFor(t *testing.T, field string) (any, bool) {
 	// name that is not blank once trimmed will do; a blank one is refused.
 	case "libraryName":
 		return "Matrix Probe", true
-	case "fingerprintApiKey":
+	case "fingerprintApiKey", "fingerprintUserKey":
 		// Non-blank: a blank submit is the documented no-op and reports
 		// `unchanged`, which the caller treats as "proves nothing".
 		return "probe-key-123", true

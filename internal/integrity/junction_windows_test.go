@@ -68,6 +68,38 @@ func TestSidecarInventoryResolvesAJunctionedRoot(t *testing.T) {
 	}
 }
 
+// TestAWalkOfAWholeVolumeIsReportedUnderTheConfiguredFolder is
+// TestAWalkedPathIsReportedUnderTheConfiguredFolder in Windows' own spellings of
+// a root that ends in a separator: a drive's, a volume's by its GUID and a
+// share's. It compares text alone and opens nothing, since no test may walk a
+// real drive.
+func TestAWalkOfAWholeVolumeIsReportedUnderTheConfiguredFolder(t *testing.T) {
+	const (
+		root      = `C:\bridge\variants`
+		rendition = `Artist\Album\01.flac.upscaled-v2-176400-24.flac`
+		recorded  = root + `\` + rendition
+	)
+	known := KnownSidecarSet(root, []VariantSnapshot{{SidecarPath: recorded}})
+	for _, walkRoot := range []string{
+		`D:\`,
+		`\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\`,
+		`\\server\share\`,
+	} {
+		t.Run(walkRoot, func(t *testing.T) {
+			got, err := reportedSidecarPath(root, walkRoot, walkRoot+rendition)
+			if err != nil {
+				t.Fatalf("no name for %s, walked from %s: %v", walkRoot+rendition, walkRoot, err)
+			}
+			if got != recorded {
+				t.Errorf("reported as %q, want %q", got, recorded)
+			}
+			if _, ok := known[KnownSidecarKey(got)]; !ok {
+				t.Errorf("reported as %q, which its row does not name", got)
+			}
+		})
+	}
+}
+
 // TestTreeHoldsVariantSidecarsThroughAJunction: the reverse guard's evidence
 // that a tree still holds sidecars (MassDeleteRefusal reads it) came back
 // false for a junction'd variants directory full of them, which is the

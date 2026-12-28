@@ -1,6 +1,8 @@
 package config
 
 import (
+	"cmp"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -83,6 +85,79 @@ func TestResolvedAPIKeyPrefersEnvironment(t *testing.T) {
 
 	if got := (FingerprintConfig{}).ResolvedAPIKey(); got != "" {
 		t.Errorf("unset must be empty, got %q", got)
+	}
+}
+
+// clearAcoustIDVariables unsets every variable that sets an AcoustID key, for
+// the rest of the test.
+func clearAcoustIDVariables(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"ACOUSTID_API_KEY", "BRIDGE_FINGERPRINT_API_KEY", "ACOUSTID_USER_KEY", "BRIDGE_FINGERPRINT_USER_KEY"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+}
+
+// TestTheUserKeyIsItsVariablesElseTheFiles: ACOUSTID_USER_KEY wins over the
+// setting, and BRIDGE_FINGERPRINT_USER_KEY, which every setting has, over what
+// bridge.yaml holds; each is trimmed, blanks alone are no key, and nothing of
+// the application key's is the user key (backlog B1972).
+func TestTheUserKeyIsItsVariablesElseTheFiles(t *testing.T) {
+	const fromTheFile = "fingerprint:\n  userKey: \" from-the-file\\t\"\n"
+	for _, c := range []struct {
+		name, file string
+		vars       map[string]string
+		want       string
+	}{
+		{"nothing set", "", nil, ""},
+		{"the file", fromTheFile, nil, "from-the-file"},
+		{"the setting's variable over the file", fromTheFile,
+			map[string]string{"BRIDGE_FINGERPRINT_USER_KEY": " of-the-setting "}, "of-the-setting"},
+		{"AcoustID's variable over the file", fromTheFile,
+			map[string]string{"ACOUSTID_USER_KEY": "\tof-acoustid \n"}, "of-acoustid"},
+		{"AcoustID's variable over the setting's", fromTheFile,
+			map[string]string{"ACOUSTID_USER_KEY": "of-acoustid", "BRIDGE_FINGERPRINT_USER_KEY": "of-the-setting"}, "of-acoustid"},
+		{"AcoustID's variable of blanks alone", fromTheFile,
+			map[string]string{"ACOUSTID_USER_KEY": " \t"}, "from-the-file"},
+		{"the application key's file and variables", "fingerprint:\n  apiKey: an-application-key\n",
+			map[string]string{"ACOUSTID_API_KEY": "another", "BRIDGE_FINGERPRINT_API_KEY": "a-third"}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			clearAcoustIDVariables(t)
+			for name, value := range c.vars {
+				t.Setenv(name, value)
+			}
+			if got := loadAt(t, envSaveConfig(t, c.file)).Fingerprint.ResolvedUserKey(); got != c.want {
+				t.Errorf("the user key is %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestASaveOfAnotherSettingLeavesTheFilesUserKey: the AcoustID user key
+// bridge.yaml holds stays as the file writes it through a save of another
+// setting, whichever variable sets the one this process uses (backlog B1972).
+func TestASaveOfAnotherSettingLeavesTheFilesUserKey(t *testing.T) {
+	for _, variable := range []string{"", "ACOUSTID_USER_KEY", "BRIDGE_FINGERPRINT_USER_KEY"} {
+		t.Run(cmp.Or(variable, "no variable"), func(t *testing.T) {
+			clearAcoustIDVariables(t)
+			if variable != "" {
+				t.Setenv(variable, "from-the-environment")
+			}
+			path := envSaveConfig(t, "fingerprint:\n  userKey: from-the-file\n")
+			if err := bootHolder(t, path).Update(path, func(next *Config) error {
+				next.LibraryName = "Renamed"
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := fileLeaf(t, path, "fingerprint.userKey"); got != "from-the-file" {
+				t.Errorf("after a save of another setting the file holds the user key %v, want its own", got)
+			}
+			if got := loadAt(t, path).LibraryName; got != "Renamed" {
+				t.Errorf("the save left the library's name at %q", got)
+			}
+		})
 	}
 }
 

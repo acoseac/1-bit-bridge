@@ -180,9 +180,10 @@ func looksLikeVariantSidecar(name string) bool {
 // ConsiderVariantSidecar is the variants sweeps' Consider: whether a
 // basename is a rendition sidecar, in either layout
 // looksLikeVariantSidecar already recognises. `bridge upscale --gc`,
-// `bridge optimize --gc` and `bridge render --gc` pass it, and so does
-// the doctor's variants-index probe, so a file one weighs is a file the
-// others reclaim. A foreign file is left where it is.
+// `bridge optimize --gc` and `bridge render --gc` pass it, and so do the
+// background sweep (OrphanSidecarSweeper) and the doctor's variants-index
+// probe, so a file one weighs is a file the others reclaim. A foreign file
+// is left where it is.
 func ConsiderVariantSidecar(name string) bool {
 	return looksLikeVariantSidecar(name)
 }

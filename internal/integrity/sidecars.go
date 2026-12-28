@@ -135,9 +135,9 @@ const orphanRefusalExamples = 3
 
 // OrphanSidecarSweeper walks the variants directory on a cadence
 // (configured via `cfg.Integrity.OrphanSidecarSweepIntervalSec`) and
-// unlinks `.flac` files whose path is NOT present in the current
-// `track_variants` snapshot — neither as a row's recorded `sidecar_path`
-// nor as its canonical path under the tree being walked
+// unlinks renditions (ConsiderVariantSidecar) whose path is NOT present in
+// the current `track_variants` snapshot — neither as a row's recorded
+// `sidecar_path` nor as its canonical path under the tree being walked
 // (KnownSidecarSet). The forward half of the operator-triggered
 // `bridge upscale --gc` sweep, which `VariantWatcher` (in variants.go)
 // does NOT cover — that type handles the REVERSE direction (rows whose
@@ -180,10 +180,11 @@ const orphanRefusalExamples = 3
 //
 // **Never while the library and the variants directory overlap** (backlog
 // B1658). An original recording in the variants directory has no row, and
-// this sweep weighs every `.flac`, so it unlinked originals wherever the
-// checks above let them by: fewer than ten, or no more than the catalog has
-// rows. A tick asks where the library lies (LibraryLayout.Overlap) before it
-// lists the catalog, and again right before its unlinks. It refuses too where
+// this sweep weighed every `.flac` until backlog B1793, so it unlinked
+// originals wherever the checks above let them by: fewer than ten, or no more
+// than the catalog has rows. An original named like a rendition still reads as
+// an orphan. A tick asks where the library lies (LibraryLayout.Overlap) before
+// it lists the catalog, and again right before its unlinks. It refuses too where
 // the bridge cannot tell which folders its settings file names: one of them may
 // be named nowhere else (SetLibraryLayout, backlog B1669).
 //
@@ -215,12 +216,11 @@ const orphanRefusalExamples = 3
 // skips are pruned at the walk; a link to a directory or a Windows
 // junction is never a candidate ("not a REGULAR file", #969); and a walk
 // error fails closed.
-// One difference is deliberate: this sweep considers `.flac` files only
-// (shouldConsiderSidecarFile) where the variants sweeps pass
-// ConsiderVariantSidecar and weigh renditions only, so each ratio is
-// over the files that sweep would remove, as `analyze --gc`'s is over
-// waveform files. Until backlog B132 `upscale --gc` passed a nil
-// Consider and counted every file.
+// The candidates are `--gc`'s too: renditions alone (ConsiderVariantSidecar),
+// so the ratio is over the files this sweep would remove, as `analyze
+// --gc`'s is over waveform files. Until backlog B1793 this sweep took any
+// `.flac`, and unlinked other music kept on the variants' drive wherever it
+// was too little for the mass-orphan check to refuse.
 //
 // Threading: one long-lived goroutine spun up by Start; stops on
 // ctx cancellation OR the stopFn closing the done channel.
@@ -548,7 +548,7 @@ func (s *OrphanSidecarSweeper) tick(ctx context.Context) int {
 
 	chunk := s.effectiveChunkSize()
 	inv, err := TakeSidecarInventory(ctx, root, known, SidecarInventoryOptions{
-		Consider:       shouldConsiderSidecarFile,
+		Consider:       ConsiderVariantSidecar,
 		MaxOrphanPaths: chunk * gcRetainedPerUnlink,
 	})
 	if err != nil {
@@ -906,7 +906,7 @@ func (s *OrphanSidecarSweeper) noteRefusal(now time.Time, root string, r orphanR
 //
 // The decision is EmptyCatalogOrphans', the one the CLI `--gc` sweeps make
 // too: it refuses whenever the walk found a file this sweep would remove
-// (a `.flac`, by its Consider), below the mass-orphan floor too, or an
+// (a rendition, by its Consider), below the mass-orphan floor too, or an
 // entry it could not stat, weighed as one such file. Until 2026-09-28 the
 // refusal asked whether the directory held any entry at all (dirIsEmpty),
 // and a variants directory holding only empty folders, a .DS_Store or the
@@ -1045,13 +1045,13 @@ const orphanEmptyCatalogHint = "nothing was unlinked. With no row naming a sidec
 // orphanLibraryRootHint is the advice of a refusal for a library root that
 // overlaps the variants directory, beside the reason's own, which names the
 // root and says what to move or set.
-const orphanLibraryRootHint = "nothing was unlinked. A recording that lies in both has no variant row and would read as an orphan. " +
+const orphanLibraryRootHint = "nothing was unlinked. A recording that lies in both has no variant row, and one named like a rendition would read as an orphan. " +
 	"This sweep has no override; it logs this when it starts refusing and once a day while it keeps refusing."
 
 // orphanSettingsFileHint is what a refusal for the settings file says beside
 // its reason. What to do is the reason's alone: it depends on the cause, and
 // a restart can lose the folder (SetLibraryLayout).
-const orphanSettingsFileHint = "nothing was unlinked. A recording in a library folder this sweep does not know of has no variant row and would read as an orphan. " +
+const orphanSettingsFileHint = "nothing was unlinked. A recording in a library folder this sweep does not know of has no variant row, and one named like a rendition would read as an orphan. " +
 	"This sweep has no override; it logs this when it starts refusing and once a day while it keeps refusing."
 
 // The orphan sweep's refusal lines: the latched WARN of each kind, and the
@@ -1206,30 +1206,4 @@ func KnownSidecarKey(path string) string {
 		return ""
 	}
 	return strings.ToLower(manifest.NFCCompose(filepath.Clean(path)))
-}
-
-// shouldConsiderSidecarFile is the background sweep's Consider: whether
-// an entry is a candidate for the orphan check at all. Today the answer
-// is "any `.flac` extension", asked of the entry's BASENAME by
-// TakeSidecarInventory (a basename and its full path have the same
-// filepath.Ext, so it answers for either). Extracted as a pure function
-// for unit testing without a real walk.
-//
-// Broader than the variants sweeps' ConsiderVariantSidecar on the names
-// it takes: any `.flac`, where a rendition is a `.flac` named by a
-// rendition id. Until 2026-09-28 this docblock said the operator-triggered
-// `--gc` "uses the same shape", which was never true: at #284, where this
-// predicate came in, `--gc`'s forward sweep already removed every
-// unreferenced file. Until backlog B132 `--gc` passed a nil Consider and
-// counted every file in the variants directory. It now passes
-// ConsiderVariantSidecar and reclaims a rendition only, while this sweep
-// never unlinks anything but a `.flac`, and so measures its mass-orphan
-// ratio over `.flac` files only.
-//
-// Future variant formats (FLAC-only today; opus / wavpack are
-// hypothetical follow-ups) would extend the predicate rather than
-// adding a parallel function — keeps the policy decision in one
-// place.
-func shouldConsiderSidecarFile(path string) bool {
-	return filepath.Ext(path) == ".flac"
 }
