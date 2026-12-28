@@ -32,9 +32,9 @@ import (
 // read) or Deezer had none (so `deezerNegCache` short-circuits). Neither
 // holds when the sibling's IMAGE fetch failed transiently — no file, no
 // negative entry — so the retry goes out under whatever name this path
-// supplies. `pickDeezerArtist` falls through to `list[0]` unconditionally,
-// so a wrong query does not merely miss: it files SOME OTHER artist's
-// portrait under this MBID, and `/v1/artist-image/{mbid}` serves it until
+// supplies. `pickDeezerArtist` takes a result by that name, so the tag finds
+// nobody, or an artist of that other name, and SOME OTHER artist's portrait
+// is then filed under this MBID, which `/v1/artist-image/{mbid}` serves until
 // the cache is cleared.
 func TestArtistCacheHitUsesCanonicalNameForDeezer(t *testing.T) {
 	const (

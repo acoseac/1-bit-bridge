@@ -2,6 +2,7 @@ package enrich
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -108,9 +109,9 @@ type switchUpstreams struct {
 
 // newSwitchUpstreams starts the four services. MusicBrainz knows one artist
 // and one release for any album it is asked about; the Cover Art Archive
-// has a front cover for every release; Deezer has a portrait for the
-// artist; Atlas has no premium cover, so the Cover Art Archive is asked
-// after it.
+// has a front cover for every release; Deezer has a portrait for any artist
+// it is asked for, answering with that name; Atlas has no premium cover, so
+// the Cover Art Archive is asked after it.
 func newSwitchUpstreams(t *testing.T) *switchUpstreams {
 	t.Helper()
 	ups := &switchUpstreams{}
@@ -136,7 +137,8 @@ func newSwitchUpstreams(t *testing.T) *switchUpstreams {
 	ups.deezer = newCountingUpstream(t, func(u *countingUpstream, w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/search/artist"):
-			fmt.Fprintf(w, `{"data":[{"id":1,"name":"Artist","picture_xl":%q,"picture_big":""}]}`, u.srv.URL+"/picture.jpg")
+			name, _ := json.Marshal(r.URL.Query().Get("q"))
+			fmt.Fprintf(w, `{"data":[{"id":1,"name":%s,"picture_xl":%q,"picture_big":""}]}`, name, u.srv.URL+"/picture.jpg")
 		case r.URL.Path == "/picture.jpg":
 			w.Header().Set("Content-Type", "image/jpeg")
 			_, _ = w.Write(switchJPEG)

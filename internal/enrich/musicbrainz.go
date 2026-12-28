@@ -610,6 +610,8 @@ func pickBestRelease(candidates []releaseCandidate, album, artist string) *relea
 //	A3  folded name equality after stripping a leading article, ANY score
 //	A4  top candidate with score >= 90 (UNCHANGED fuzzy fallback)
 //
+// A1–A3 are indexOfArtist's, over the names alone; A4 is this function's own.
+//
 // The score floor is deliberately GONE from A1–A3, and that is the fix.
 // It used to run BEFORE the name was ever compared, so MusicBrainz's
 // right answer was discarded unread. Measured against the production
@@ -635,11 +637,31 @@ func pickBestRelease(candidates []releaseCandidate, album, artist string) *relea
 // beats article-stripped, so the loosest rule can only ever apply to
 // candidates the stricter ones all rejected.
 func pickBestArtist(candidates []artistCandidate, artist string) *artistCandidate {
-	// A1 — raw exact, any score. Reproduces every answer the pre-fold
-	// code produced, byte for byte.
+	names := make([]string, len(candidates))
 	for i := range candidates {
-		if strings.EqualFold(candidates[i].Name, artist) {
-			return &candidates[i]
+		names[i] = candidates[i].Name
+	}
+	if i := indexOfArtist(names, artist); i >= 0 {
+		return &candidates[i]
+	}
+	// A4 — no name match at all; fall back to the top result if its score
+	// is high enough for a fuzzy match. UNCHANGED.
+	if len(candidates) > 0 && candidates[0].Score >= 90 {
+		return &candidates[0]
+	}
+	return nil
+}
+
+// indexOfArtist is the index of the first of names that is artist's by the
+// name alone, or -1 for none: pickBestArtist's passes A1, A2 and A3, each over
+// the whole list before the next. pickDeezerArtist takes a portrait by them too
+// (backlog B1930).
+func indexOfArtist(names []string, artist string) int {
+	// A1 — raw exact. Reproduces every answer the pre-fold code produced,
+	// byte for byte.
+	for i := range names {
+		if strings.EqualFold(names[i], artist) {
+			return i
 		}
 	}
 	// A2 and A3 both compare against the FOLDED query, and a query that
@@ -661,17 +683,17 @@ func pickBestArtist(candidates []artistCandidate, artist string) *artistCandidat
 		// re-folded: foldNameNoArticle(x) is stripLeadingArticle(foldName(x))
 		// by construction, because the article strip is the last stage of the
 		// pipeline.
-		folds := make([]string, len(candidates))
-		for i := range candidates {
-			folds[i] = foldName(candidates[i].Name)
+		folds := make([]string, len(names))
+		for i := range names {
+			folds[i] = foldName(names[i])
 		}
-		// A2 — folded exact, any score.
+		// A2 — folded exact.
 		for i := range folds {
 			if folds[i] == artistFold {
-				return &candidates[i]
+				return i
 			}
 		}
-		// A3 — folded exact ignoring a leading article, any score.
+		// A3 — folded exact ignoring a leading article.
 		//
 		// Kept as its OWN pass rather than merged into A2. The passes are
 		// ordered strictest-first and that order is the safety mechanism: it
@@ -683,17 +705,12 @@ func pickBestArtist(candidates []artistCandidate, artist string) *artistCandidat
 		if artistNoArt != "" {
 			for i := range folds {
 				if stripLeadingArticle(folds[i]) == artistNoArt {
-					return &candidates[i]
+					return i
 				}
 			}
 		}
 	}
-	// A4 — no name match at all; fall back to the top result if its score
-	// is high enough for a fuzzy match. UNCHANGED.
-	if len(candidates) > 0 && candidates[0].Score >= 90 {
-		return &candidates[0]
-	}
-	return nil
+	return -1
 }
 
 // anyArtistCreditMatches reports whether any credit name overlaps the

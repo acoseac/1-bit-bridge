@@ -2,6 +2,7 @@ package enrich
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -33,6 +34,136 @@ func TestDeezerSearchArtistPrefersExactName(t *testing.T) {
 	}
 	if url != "http://x/exact.jpg" {
 		t.Errorf("picked %q, want exact.jpg", url)
+	}
+}
+
+// deezerAnswer is what SearchArtist answers for query when Deezer's search
+// finds list, a JSON array of artists.
+func deezerAnswer(t *testing.T, query, list string) (string, error) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"data":`+list+`}`)
+	}))
+	defer srv.Close()
+	return NewDeezerClient(srv.URL, "test", nil, onDeezerSwitches).SearchArtist(context.Background(), query)
+}
+
+// deezerArtists is a search's list: an artist for each of names, in order, the
+// first one's picture at http://x/1.jpg, the second one's at http://x/2.jpg.
+func deezerArtists(t *testing.T, names ...string) string {
+	t.Helper()
+	list := make([]DeezerArtist, len(names))
+	for i, name := range names {
+		list[i] = DeezerArtist{ID: int64(i + 1), Name: name, PictureXL: fmt.Sprintf("http://x/%d.jpg", i+1)}
+	}
+	b, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// TestDeezerSearchArtistRefusesAnotherName: a result is not taken for its place
+// in the list, nor for a name that holds the artist's or is held by it (backlog
+// B1930). Every result has a picture of its own, so an answer says which one
+// was taken.
+func TestDeezerSearchArtistRefusesAnotherName(t *testing.T) {
+	for _, c := range []struct{ name, query, list string }{
+		{"a chorus for its orchestra", "London Symphony Chorus", deezerArtists(t, "London Symphony Orchestra")},
+		{"letters inside a word", "Air", deezerArtists(t, "Chairlift")},
+		{"a word around the letters", "Chairlift", deezerArtists(t, "Air")},
+		{"an artist for their quartet", "John Coltrane", deezerArtists(t, "John Coltrane Quartet")},
+		{"a quartet for its leader", "John Coltrane Quartet", deezerArtists(t, "John Coltrane")},
+		{"an orchestra for its brass", "Berliner Philharmoniker", deezerArtists(t, "Berliner Philharmoniker Brass Ensemble")},
+		{"a band for its guest", "Band", deezerArtists(t, "Band feat. Guest")},
+		{"another alphabet", "Кино", deezerArtists(t, "Kino")},
+		{"an article alone", "The The", deezerArtists(t, "The")},
+		{"an article twice", "The", deezerArtists(t, "The The")},
+		{"other symbols", "!!!", deezerArtists(t, "???")},
+		{"a name for symbols", "!!!", deezerArtists(t, "Nobody Else")},
+		{"no name", "Air", `[{"id":1,"picture_xl":"http://x/1.jpg"}]`},
+		{"an empty name", "Air", deezerArtists(t, "")},
+		{"a name of blanks", "Air", deezerArtists(t, "  ")},
+		{"five other artists", "Nirvana", deezerArtists(t, "Foo Fighters", "Pearl Jam", "Soundgarden", "Mudhoney", "Hole")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got, err := deezerAnswer(t, c.query, c.list); got != "" || err != nil {
+				t.Errorf("searching %q took %q (err %v) from %s, want no portrait", c.query, got, err, c.list)
+			}
+		})
+	}
+}
+
+// TestDeezerSearchArtistTakesTheArtistsName: a result whose name is the
+// artist's is taken wherever it stands, here behind an unrelated one: an equal
+// name in any case, symbols and digits alone among them, one that differs in
+// accents, punctuation or "&" alone, and one that differs in a leading article
+// (backlog B1930).
+func TestDeezerSearchArtistTakesTheArtistsName(t *testing.T) {
+	for _, c := range []struct{ name, query, result string }{
+		{"symbols alone", "!!!", "!!!"},
+		{"digits alone", "311", "311"},
+		{"another case", "BJÖRK", "björk"},
+		{"no accent", "Björk", "Bjork"},
+		{"and for &", "Simon & Garfunkel", "Simon and Garfunkel"},
+		{"a curly apostrophe for a straight one", "Destiny's Child", "Destiny’s Child"},
+		{"a straight apostrophe for a curly one", "Destiny’s Child", "Destiny's Child"},
+		{"no article", "The Carpenters", "Carpenters"},
+		{"an article", "Oscar Peterson Trio", "The Oscar Peterson Trio"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			list := deezerArtists(t, "Nobody Else", c.result)
+			if got, err := deezerAnswer(t, c.query, list); got != "http://x/2.jpg" || err != nil {
+				t.Errorf("searching %q took %q (err %v) from %s, want the second one's", c.query, got, err, list)
+			}
+		})
+	}
+}
+
+// TestDeezerSearchArtistTriesTheStricterNameFirst: each pass reads the whole
+// list before the next begins, so a looser match never beats a stricter one
+// that stands behind it, and within a pass the first wins. The result taken is
+// the answer even where it has no picture and a later one has (backlog B1930).
+func TestDeezerSearchArtistTriesTheStricterNameFirst(t *testing.T) {
+	for _, c := range []struct{ name, query, list, want string }{
+		{"an equal name behind a folded one", "Björk", deezerArtists(t, "Bjork", "Björk"), "http://x/2.jpg"},
+		{"a folded name behind one without its article", "The Björk", deezerArtists(t, "Björk", "The Bjork"), "http://x/2.jpg"},
+		{"a name without its article behind an unrelated one", "The Carpenters", deezerArtists(t, "Nobody Else", "Carpenters"), "http://x/2.jpg"},
+		{"two equal names", "Air", deezerArtists(t, "AIR", "Air"), "http://x/1.jpg"},
+		{"two folded names", "Björk", deezerArtists(t, "Bjork", "BJORK"), "http://x/1.jpg"},
+		{"two names without the article", "The Carpenters", deezerArtists(t, "Carpenters", "A Carpenters"), "http://x/1.jpg"},
+		{"an equal name with no picture before one with", "Air",
+			`[{"id":1,"name":"Air","picture_xl":"","picture_big":""},{"id":2,"name":"Air","picture_xl":"http://x/2.jpg"}]`, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got, err := deezerAnswer(t, c.query, c.list); got != c.want || err != nil {
+				t.Errorf("searching %q took %q (err %v) from %s, want %q", c.query, got, err, c.list, c.want)
+			}
+		})
+	}
+}
+
+// TestPickDeezerArtistTakesNothingForABlankName: a blank name is nobody's, so
+// nothing is taken for one, a result with no name or one of blanks included.
+// The picker is asked itself, since SearchArtist sends no request for a blank
+// name and returns before it, which the last check holds (backlog B1930).
+func TestPickDeezerArtistTakesNothingForABlankName(t *testing.T) {
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		io.WriteString(w, `{"data":[]}`)
+	}))
+	defer srv.Close()
+	c := NewDeezerClient(srv.URL, "test", nil, onDeezerSwitches)
+	for _, query := range []string{"", "  ", "\t"} {
+		for _, name := range []string{"", "  ", "\t", "Air"} {
+			if got := pickDeezerArtist([]DeezerArtist{{ID: 1, Name: name, PictureXL: "http://x/1.jpg"}}, query); got != nil {
+				t.Errorf("the result named %q was taken for the name %q", name, query)
+			}
+		}
+		if got, err := c.SearchArtist(context.Background(), query); got != "" || err != nil || asked.Load() != 0 {
+			t.Errorf("searching the name %q answered %q (err %v) with %d request(s), want no portrait and none", query, got, err, asked.Load())
+		}
 	}
 }
 
