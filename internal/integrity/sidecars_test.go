@@ -331,6 +331,32 @@ func TestOrphanSidecarSweeperTickUnlinksOrphans(t *testing.T) {
 	}
 }
 
+// TestOrphanSidecarSweeperLeavesAForeignRecordingAlone: on a drive that holds
+// more than the renditions, the sweep removes a rendition no row names and
+// leaves other music there alone, as `bridge upscale --gc` does. It took any
+// `.flac` for a candidate, and three such files are far below the mass-orphan
+// check's floor of ten, so nothing else stood in front of them. The sweep keeps
+// its production grace here, and every file is older than that.
+func TestOrphanSidecarSweeperLeavesAForeignRecordingAlone(t *testing.T) {
+	dir := t.TempDir()
+	var named []string
+	for i := range 12 {
+		named = append(named, seedTree(t, dir, "Artist/Album/"+strconv.Itoa(10+i)+".flac.upscaled-v2-176400-24.flac")...)
+	}
+	orphan := seedTree(t, dir, "Artist/Removed/01.flac.upscaled-v2-176400-24.flac")[0]
+	foreign := seedTree(t, dir, "Song.flac", "Other music/Song.flac", "Artist/Album/Song.flac")
+	ageFixtures(t, dir)
+
+	s := NewOrphanSidecarSweeper(&fakeSidecarLister{known: pathSet(named)}, staticDir(dir), time.Hour, sweepPercent)
+	if n := s.tick(context.Background()); n != 1 {
+		t.Errorf("the tick unlinked %d file(s), want 1, the rendition no row names", n)
+	}
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Errorf("the rendition no row names is still there: %v", err)
+	}
+	requireKept(t, append(named, foreign...)...)
+}
+
 // A live sidecar whose DB SidecarPath differs from its on-disk (WalkDir)
 // path only in case must NOT be unlinked on a case-insensitive FS. The
 // known-set is case-folded, so the mixed-case on-disk file still matches;

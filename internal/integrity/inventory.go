@@ -273,18 +273,6 @@ func TakeSidecarInventory(ctx context.Context, root string, known map[string]str
 		return SidecarInventory{}, fmt.Errorf("integrity: resolve sidecar directory %q: %w", root, resolveErr)
 	}
 	inv.WalkedRoot = walkRoot
-	// Paths are REPORTED under the configured root, not the resolved one.
-	// KnownSidecarSet keys on the recorded sidecar_path and on
-	// CanonicalSidecarPath(variantsDir, …) — both in the configured
-	// spelling — so emitting resolved paths would miss every one of them
-	// and classify an entire healthy tree as orphans. Cheap because
-	// WalkDir builds each path by joining onto walkRoot, so the prefix is
-	// exact; a no-op when nothing was a symlink. Each listed file keeps
-	// its walked path too, and that is the one a sweep unlinks (see
-	// SidecarInventory.OrphanWalkedPaths).
-	reportPath := func(p string) string {
-		return root + strings.TrimPrefix(p, walkRoot)
-	}
 	walkErr := filepath.WalkDir(walkRoot, func(path string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -359,9 +347,13 @@ func TakeSidecarInventory(ctx context.Context, root string, known map[string]str
 			inv.Unreadable++
 			return nil
 		}
+		reported, err := reportedSidecarPath(root, walkRoot, path)
+		if err != nil {
+			return err
+		}
 		name := d.Name()
 		if opts.Scratch != nil && opts.Scratch(name) {
-			inv.ScratchPaths = append(inv.ScratchPaths, reportPath(path))
+			inv.ScratchPaths = append(inv.ScratchPaths, reported)
 			inv.ScratchWalkedPaths = append(inv.ScratchWalkedPaths, path)
 			return nil
 		}
@@ -369,7 +361,6 @@ func TakeSidecarInventory(ctx context.Context, root string, known map[string]str
 			return nil
 		}
 		inv.Files++
-		reported := reportPath(path)
 		if _, ok := known[KnownSidecarKey(reported)]; ok {
 			inv.Known++
 			return nil
@@ -388,6 +379,17 @@ func TakeSidecarInventory(ctx context.Context, root string, known map[string]str
 		return SidecarInventory{}, walkErr
 	}
 	return inv, nil
+}
+
+// reportedSidecarPath is path, which the walk visited below walkRoot, as the
+// inventory reports it: under root, the configured directory, and not under the
+// one it resolves to. KnownSidecarSet keys on the recorded sidecar_path and on
+// CanonicalSidecarPath(variantsDir, …), both in the configured spelling, so
+// emitting resolved paths would miss every one of them and classify an entire
+// healthy tree as orphans. Each listed file keeps its walked path too, and that
+// is the one a sweep unlinks (see SidecarInventory.OrphanWalkedPaths).
+func reportedSidecarPath(root, walkRoot, path string) (string, error) {
+	return root + strings.TrimPrefix(path, walkRoot), nil
 }
 
 // errInventoryBudget stops the walk at MaxEntries; it never escapes
