@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
 // The bridge's log on Windows is one of two files, by how the bridge was
@@ -156,7 +158,8 @@ func CheckWindowsInstall() WindowsInstall {
 }
 
 // checkWindowsInstall is CheckWindowsInstall over the service manager, the
-// launcher's path and the stat given.
+// launcher's path and the stat given. A launcher on a network folder that
+// cannot be reached is not a missing one (fsutil.NotThere).
 func checkWindowsInstall(sm serviceManager, launcher func() (string, error), stat func(string) (os.FileInfo, error)) WindowsInstall {
 	var inst WindowsInstall
 	inst.Service, inst.ServiceErr = sm.registration(ServiceLabel)
@@ -164,7 +167,7 @@ func checkWindowsInstall(sm serviceManager, launcher func() (string, error), sta
 	if err == nil {
 		_, err = stat(path)
 		inst.Startup = err == nil
-		if errors.Is(err, os.ErrNotExist) {
+		if fsutil.NotThere(err) {
 			err = nil
 		}
 	}

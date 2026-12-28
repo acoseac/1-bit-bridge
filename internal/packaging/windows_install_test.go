@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
 // What the bridge finds installed and what it removes, decided on every host
@@ -123,6 +125,7 @@ func TestAServiceThatCannotBeCheckedIsNotNoService(t *testing.T) {
 // decides the kind whatever lies beside it.
 func TestALauncherThatCannotBeCheckedIsNotNoLauncher(t *testing.T) {
 	errNoPath, errRefused := errors.New("%APPDATA% is unset"), errors.New("the look was refused")
+	errNetPath := standInForAnUnreachableShare(t)
 	for _, c := range []struct {
 		name     string
 		launcher func() (string, error)
@@ -131,6 +134,8 @@ func TestALauncherThatCannotBeCheckedIsNotNoLauncher(t *testing.T) {
 	}{
 		{"its path cannot be made", func() (string, error) { return "", errNoPath }, os.Stat, errNoPath},
 		{"its look fails", launcherAt("launcher.cmd"), func(string) (os.FileInfo, error) { return nil, errRefused }, errRefused},
+		{"its network folder cannot be reached", launcherAt("launcher.cmd"),
+			func(string) (os.FileInfo, error) { return nil, errNetPath }, errNetPath},
 	} {
 		for _, registered := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, the service registered: %t", c.name, registered), func(t *testing.T) {
@@ -144,6 +149,30 @@ func TestALauncherThatCannotBeCheckedIsNotNoLauncher(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// standInForAnUnreachableShare answers an error as Windows gives one for a
+// network path it cannot reach: it matches fs.ErrNotExist, and is no missing
+// file (fsutil.NotThere).
+func standInForAnUnreachableShare(t *testing.T) error {
+	t.Helper()
+	netPath := errors.New("The network path was not found.")
+	t.Cleanup(fsutil.SetUnreachableForTest(func(err error) bool { return errors.Is(err, netPath) }))
+	return fmt.Errorf("stat: %w (%w)", os.ErrNotExist, netPath)
+}
+
+// TestALauncherOutOfReachIsNotRemoved: the removal of a launcher that is not
+// there succeeds, and one whose network folder cannot be reached fails, so that
+// what follows a removal does not take the launcher for gone.
+func TestALauncherOutOfReachIsNotRemoved(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	if _, err := uninstallWindowsStartup(); err != nil {
+		t.Errorf("no launcher: %v; want nil", err)
+	}
+	t.Cleanup(fsutil.SetUnreachableForTest(func(error) bool { return true }))
+	if _, err := uninstallWindowsStartup(); err == nil {
+		t.Error("a launcher whose folder cannot be reached counts as removed")
 	}
 }
 

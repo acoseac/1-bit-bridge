@@ -52,8 +52,9 @@ uninstall. It did for a stop or a deletion that failed, and not for a refusal.
 - In an ordinary Windows terminal beside a service the menu has the service's rows, and no longer offers to start a
   second bridge or to install one. Its start, stop and restart, and `bridge start`, `stop` and `restart`, are refused by
   Windows and say so with "(need admin?)". The three commands used to say that no service was installed.
-- `bridge update` there, once it has installed a version, tries the restart and ends with 1 and that refusal. It used to
-  end with 0 and "no service unit installed". The version stays installed, as before.
+- `bridge update` there, once it has installed a version, offers the restart; with `--yes`, or a yes to its question, it
+  tries it and ends with 1 and that refusal. It used to end with 0 and "no service unit installed". The version stays
+  installed, as before.
 - A check that could not tell leaves the menu the rows of a bridge with no service, as before.
 - On macOS and Linux the first unit file that cannot be checked, the user's and then the system's, decides, even where
   the system's is there. With no home folder known, `bridge start`, `stop` and `restart` say that they could not tell
@@ -114,7 +115,18 @@ One prediction was two cases short on its first run. A declined removal that goe
 `TestMenuDoctorPreviewsSetupOverAnInstallThisUserCannotRead` failed too: another test process beside it had the default
 ports. Run by itself the control reddens its four cases alone.
 
+### After the review
+
+Windows answers a network folder it cannot reach with an error that Go counts as "does not exist". So a Startup folder on
+a share that is away read as no launcher, and the wipe was offered. The check and the launcher's removal now ask
+`fsutil.NotThere`, which knows that error. Two cases more in `TestALauncherThatCannotBeCheckedIsNotNoLauncher` and one
+new test, `TestALauncherOutOfReachIsNotRemoved`, hold it; with the old question put back, the case without a service and
+the new test failed, and nothing else in the package. `TestLifecycleNoService` now simulates its check, where it had
+taken a check that could not tell for no service.
+
 ### Checks
+
+The numbers here are from before the review's change.
 
 On go1.27.5, linux/amd64, with the release tags and `-race`: the new tests twenty times over, all of
 `internal/packaging` (47 pass) and all of `cmd/bridge` (2,018 pass; 9 skip, for want of root, of a volume that folds

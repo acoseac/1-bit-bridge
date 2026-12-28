@@ -1,10 +1,11 @@
 package packaging
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
 // windowsStartupShortcutPath returns the per-user Startup-folder path
@@ -52,13 +53,14 @@ func installWindowsStartup(p Params) (string, error) {
 }
 
 // uninstallWindowsStartup removes the Startup-folder launcher. Missing
-// is not an error (idempotent uninstall).
+// is not an error (idempotent uninstall); a network folder that cannot be
+// reached is one, since the launcher may still be there.
 func uninstallWindowsStartup() (string, error) {
 	path, err := windowsStartupShortcutPath()
 	if err != nil {
 		return "", err
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(path); err != nil && !fsutil.NotThere(err) {
 		return path, err
 	}
 	return path, nil

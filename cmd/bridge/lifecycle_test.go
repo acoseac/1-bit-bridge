@@ -17,9 +17,7 @@ import (
 // uninstalled binary is told to run `bridge init` first rather than
 // seeing a silent no-op.
 func TestLifecycleNoService(t *testing.T) {
-	if kind, _ := packaging.InstalledKind(); kind != packaging.KindNone {
-		t.Skip("test environment has a service unit installed; skipping no-service contract test")
-	}
+	standInForServiceChecks(t, &serviceCheck{kind: packaging.KindNone})
 	cases := []struct {
 		name string
 		fn   func([]string, *bytes.Buffer, *bytes.Buffer) int
