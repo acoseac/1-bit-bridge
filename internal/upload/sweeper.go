@@ -89,6 +89,8 @@ const sessionMaxAge = 7 * 24 * time.Hour
 // in a place of its own, and a staging disk that is away looks like an empty
 // one. A mark goes by age alone, a day after the longest life sessionExpired
 // gives a session, from the time in it, or, where that is no time, the file's.
+// One that neither can be read of, as on a share that fails for a moment, has
+// no age and lives.
 func (m *Manager) markLives(name string, e os.DirEntry, now time.Time) bool {
 	if !e.Type().IsRegular() || !strings.HasPrefix(e.Name(), markPrefix) {
 		return false
@@ -98,7 +100,7 @@ func (m *Manager) markLives(name string, e os.DirEntry, now time.Time) bool {
 	if info, ierr := e.Info(); err != nil && ierr == nil {
 		begun = info.ModTime()
 	}
-	return now.Sub(begun) <= max(sessionMaxAge, m.cfg.SessionTTL)+24*time.Hour
+	return begun.IsZero() || now.Sub(begun) <= max(sessionMaxAge, m.cfg.SessionTTL)+24*time.Hour
 }
 
 func (m *Manager) sessionExpired(doc sessionDoc, e os.DirEntry, now time.Time) bool {

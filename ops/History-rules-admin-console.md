@@ -860,8 +860,9 @@
   own, and a staging disk that is away looks like an empty one. A mark goes by
   its age alone, a day after the longest life `sessionExpired` gives a session
   (`markLives`), by the time in it and not by its file's, which a copy of the
-  library or a restore changes; one whose text is no time goes by its file's.
-  A session that lies in the library has no mark and is asked for none.
+  library or a restore changes; one whose text is no time goes by its file's,
+  and one of which neither can be read, as on a share that fails for a moment,
+  stays. A session that lies in the library has no mark and is asked for none.
 
   Three limits. The mark shows that the library changed after the upload began,
   not that the volume was there when it began: a new, empty library whose disk
@@ -960,7 +961,7 @@
   `TestTheMarkGoesWithItsSession`,
   `TestASweepKeepsTheMarkOfASessionItDoesNotFind`,
   `TestAFolderLeftInTheLibraryTakesNoMarkWithIt`,
-  `TestAMarkGoesByItsAgeAlone`,
+  `TestAMarkGoesByItsAgeAlone`, `TestAMarkThatCannotBeLookedAtStays`,
   `TestASessionInTheLibraryGoesOnBesideAnUnreadableStagingFolder`,
   `TestACreateWhoseFolderGoesMakesNoOther`,
   `TestAChunkOfADiscardedUploadIsNotTaken`,

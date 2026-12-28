@@ -40,7 +40,8 @@ fails, and nothing is made.
   create that fails takes it back.
 - **The sweep does not look for a mark's session.** Two roots can be two names of one folder, each with a part of its own
   in the staging folder, and a staging disk that is away looks like an empty one. A mark goes by its age alone, a day after
-  the longest life a session has. The time in it counts, since a copy of the library or a restore changes the file's.
+  the longest life a session has. The time in it counts, since a copy of the library or a restore changes the file's. A
+  mark whose age cannot be told stays (`TestAMarkThatCannotBeLookedAtStays`): it was read as one of year 1 at first.
 - **A session that lies in the library** has no mark and is asked for none: its parts go away with the volume.
 
 ### What the mark does not show
@@ -61,7 +62,7 @@ leaves a file named as a mark alone until its age, since the setting may have be
 
 Red first: 22 new cases and one that got a stricter look at the data directory failed on the first version, each for the
 reason above; the 44 others of this change passed. `TestACopyThatFailedIsNotSynced` came with the change itself and fails
-on the first version too, with two copies synced.
+on the first version too, with two copies synced. The case of the mark without an age failed before its own fix.
 
 Each of these changes, made alone in the finished code, failed the cases that were predicted for it and no other:
 
