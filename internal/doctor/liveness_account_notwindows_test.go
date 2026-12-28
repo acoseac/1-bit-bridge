@@ -147,7 +147,7 @@ var lsofAccountCases = []lsofAccountCase{
 func requireOwnedPortAccount(t *testing.T, pidFile string, tc lsofAccountCase) {
 	t.Helper()
 	withHiddenListener(t, true, nil)
-	c := checkPort(t.Context(), "port-test", bindPort(t), pidFile)
+	c := checkPort(t.Context(), "port-test", bindPort(t), "", pidFile)
 	want := fmt.Sprintf("in use by a process running as this user (uid %d; %s)", os.Getuid(), tc.account)
 	if c.Status != OK || c.Summary != want {
 		t.Errorf("got %v %q, want ok %q", c.Status, c.Summary, want)
@@ -161,7 +161,7 @@ func requireOwnedPortAccount(t *testing.T, pidFile string, tc lsofAccountCase) {
 func requireUnownedPortAccount(t *testing.T, pidFile string, tc lsofAccountCase) {
 	t.Helper()
 	withHiddenListener(t, false, nil)
-	c := checkPort(t.Context(), "port-test", bindPort(t), pidFile)
+	c := checkPort(t.Context(), "port-test", bindPort(t), "", pidFile)
 	if c.Status != Warn {
 		t.Fatalf("got %v (%s / %s), want warn", c.Status, c.Summary, c.Hint)
 	}
@@ -182,7 +182,7 @@ func TestLivenessArmWithoutLsofGivesTheHostsAccount(t *testing.T) {
 	withoutLsof(t)
 	withHiddenListener(t, false, nil)
 	ppid := os.Getppid()
-	c := checkPort(t.Context(), "port-test", bindPort(t), writePIDFile(t, ppid))
+	c := checkPort(t.Context(), "port-test", bindPort(t), "", writePIDFile(t, ppid))
 	if want := unseenVerdict(runtime.GOOS == "linux"); c.Status != want {
 		t.Fatalf("got %v (%s / %s), want %v", c.Status, c.Summary, c.Hint, want)
 	}
@@ -214,7 +214,7 @@ func TestChosenPortRefusalNamesTheRecordedBridge(t *testing.T) {
 	withPIDAlive(t, true)
 	withHiddenListener(t, false, nil)
 	pidFile := writePIDFile(t, standInPID)
-	c := checkChosenPort(t.Context(), "port-test", bindPort(t), pidFile)
+	c := checkChosenPort(t.Context(), "port-test", bindPort(t), "", pidFile)
 	if c.Status != Fail {
 		t.Fatalf("got %v (%s), want fail", c.Status, c.Summary)
 	}
@@ -304,10 +304,10 @@ func requireVerdictsBeforeTheAccount(t *testing.T, a lsofAnswer, p procAnswer, a
 	found := listed || (missed && p.found)
 	port, chosen := ladderVerdicts(found, failed, alive, missed && p.seen.ruledOut, owned)
 	pidFile, held := writePIDFile(t, standInPID), bindPort(t)
-	if c := checkPort(t.Context(), "port-test", held, pidFile); c.Status != port {
+	if c := checkPort(t.Context(), "port-test", held, "", pidFile); c.Status != port {
 		t.Errorf("checkPort: got %v (%s / %s), want %v", c.Status, c.Summary, c.Hint, port)
 	}
-	if c := checkChosenPort(t.Context(), "port-test", held, pidFile); c.Status != chosen {
+	if c := checkChosenPort(t.Context(), "port-test", held, "", pidFile); c.Status != chosen {
 		t.Errorf("checkChosenPort: got %v (%s / %s), want %v", c.Status, c.Summary, c.Hint, chosen)
 	}
 }

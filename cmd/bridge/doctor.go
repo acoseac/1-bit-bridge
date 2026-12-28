@@ -312,13 +312,16 @@ func buildDoctorDepsRun(ctx context.Context, cfgPath, typed string, absentIsPreS
 	lf := logs.choose()
 	d := doctor.Deps{
 		RootProbes: run,
-		// The ports `bridge init` writes, which a run that finds no config
-		// grades. A config that loads replaces them below. One that was
-		// named or found and did not load leaves them here, and the port
-		// checks then say "not checked" rather than grade a guess with no
-		// pid file behind it (doctor's ungradedConfigPortCheck).
-		APIPort:   7788,
-		AdminPort: 7789,
+		// The ports `bridge init` writes, and the addresses it writes them in,
+		// which a run that finds no config grades. A config that loads
+		// replaces them below. One that was named or found and did not load
+		// leaves them here, and the port checks then say "not checked" rather
+		// than grade a guess with no pid file behind it (doctor's
+		// ungradedConfigPortCheck).
+		APIPort:      7788,
+		AdminPort:    7789,
+		APIAddress:   config.DefaultListenAddress,
+		AdminAddress: config.DefaultAdminAddress,
 		// The log-file-size line's file (doctorLogs): for bridge doctor the
 		// one `bridge logs` reads, its install check, "cannot tell" rule and
 		// fallbacks included, and for the console's doctor the file whose
@@ -488,10 +491,10 @@ func buildDoctorDepsRun(ctx context.Context, cfgPath, typed string, absentIsPreS
 			// (doctor.Deps.PublicMode). init's preflight sets it too.
 			d.PublicMode = cfg.IsPublic()
 			if port, ok := configuredPort(cfg.ListenAddress); ok {
-				d.APIPort = port
+				d.APIPort, d.APIAddress = port, cfg.ListenAddress
 			}
 			if port, ok := configuredPort(cfg.AdminAddress); ok {
-				d.AdminPort = port
+				d.AdminPort, d.AdminAddress = port, cfg.AdminAddress
 			}
 			// `bridge serve` writes this file while it runs
 			// (writeServerPIDFile, keyed off the same DataDir), so on a

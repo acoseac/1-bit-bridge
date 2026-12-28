@@ -136,6 +136,12 @@ func libraryAddCmd(ctx context.Context, args []string, env libraryEnv, stdout, s
 			refused = err
 			return false, err
 		}
+		// A folder that is, or holds, an output folder of the bridge's own
+		// makes a config the next start refuses (B1865).
+		if err := cfg.CheckAddedRoot(resolvedCfgPath, target); err != nil {
+			refused = err
+			return false, err
+		}
 		willTransition = len(cfg.LibraryRoots) == 1
 		if willTransition {
 			// 1 → N: stored path form changes from bare "Artist/…" to

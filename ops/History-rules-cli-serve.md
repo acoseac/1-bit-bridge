@@ -40,6 +40,71 @@
   change still writes the new addresses, and the second pass grades only
   the ports that changed.
 
+- **…and each port check, init's and both doctors', asks for the address
+  the bridge will bind, after 127.0.0.1 and ::1: `doctor.Deps.APIAddress`
+  and `AdminAddress`, as the settings spell them, on the number that is
+  graded; on a rewrite, the address the run will write** (2026-12-28,
+  backlog B1835). The checks tried the port on those two alone and called
+  it free where neither was held, while the bridge binds what its settings
+  name, `:7788` as init writes them. macOS and Windows let 127.0.0.1 be
+  bound beside another program's listener on every address. So the doctor
+  said "free (:7788)", init saved its settings, installed the service and
+  said "Done.", and the bridge stopped at "listen :7788". Linux refuses
+  both binds beside such a listener, and there it took a program on one
+  other address: 127.0.0.2, or the computer's own on its network.
+
+  Where neither of the two is held and at least one is free,
+  `probeConfigured` now asks for the host the settings name, spelled as
+  they spell it: the bind serve itself will make. Its answer is the
+  port's: free, the "not bindable" warning with the error serve would stop
+  at, or in use. "In use" climbs the two ownership ladders (`checkPort`,
+  `checkChosenPort`) as it does from 127.0.0.1, because a running bridge
+  holds that address itself. A failure there and then would fail every
+  doctor run beside a running bridge, and refuse every init run again.
+
+  A wildcard is asked for only where the settings name one. The console is
+  on 127.0.0.1 by default, and a program with its port on another address
+  is not in its way. The comment over `checkPort` gave that as the reason
+  to ask loopback alone for both ports, though the API is on every address
+  by default. 127.0.0.1 and ::1 are bound once: where the settings name one
+  of them, its first answer counts, so `[::1]:7788` on a host without IPv6
+  is the warning and not 127.0.0.1's "free". A host name is asked for
+  nowhere, since a check must not wait on a lookup, and with no address the
+  two answer alone, as before. The port is the number that is graded, so a
+  verdict is always about the port it names.
+
+  On a rewrite the first pass asks where the run will write
+  (`addressARewriteBinds`). Its numbers are the install's (the "…and on a
+  certain rewrite" bullet below), and a rewrite can keep a number and
+  change the host. A console going from `127.0.0.1:7789` to `0.0.0.0:7789`
+  is asked for as 0.0.0.0, and one going back is not refused over an
+  address it leaves. Of the run's two addresses the one that names the
+  number counts, the same role's first: the other role's is for a console
+  that takes over the old API port, or an API that takes the console's.
+  The second pass could not do this, since it clears the pid file (the "is
+  it us?" bullet below) and would refuse a running bridge its own port. It
+  takes the final pair beside the final numbers, and still refuses a
+  rewrite that swaps the two ports while the bridge runs.
+
+  **Don't try a wildcard in place of an address that names one, look a host
+  name up, take the port from the address, answer that try's "in use" ahead
+  of the ownership ladders, or ask on a rewrite for the address the run
+  leaves.** The socket of `adminLANAddress` is not asked for, and a port can
+  still be taken between the check and the start.
+  `TestAPortCheckAsksForTheConfiguredAddress`,
+  `TestAPortHeldOnTheConfiguredAddressClimbsTheSameLadders`,
+  `TestAPortHeldOnEveryAddressIsNotFree`,
+  `TestAPortNothingHoldsIsFreeOnEveryAddress`,
+  `TestAPortNoCheckGradesIsAskedForNowhere`,
+  `TestThePortChecksAreHandedTheAddressesTheBridgeBinds` and
+  `TestAddressARewriteBinds` pin it, and on Linux, over a port held for
+  real, `TestAPortHeldOnOneOtherAddressIsNotFree`,
+  `TestInitRefusesAPortHeldOnAnotherAddress`,
+  `TestInitSkippingTheDoctorTakesAPortHeldOnAnotherAddress`,
+  `TestInitTakesAPortItsOwnBridgeHoldsOnAnotherAddress`,
+  `TestInitRewriteOntoLoopbackIsNotRefusedOverAnotherAddress` and
+  `TestDoctorReadsAPortHeldOnAnotherAddress`.
+
 - **…and where no install's config loads, the preflight grades the ports
   this run WRITES, from the one definition the config is built from**
   (2026-09-28). It kept init's 7788 / 7789 there, on a first install and
