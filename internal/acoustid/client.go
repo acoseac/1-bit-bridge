@@ -42,6 +42,13 @@ var publicHosts = []string{"acoustid.org"}
 // this only stops a hostile or broken upstream streaming forever.
 const maxResponseBytes = 8 << 20
 
+// maxErrorBytes bounds an error status's body. It is read whole up to here for
+// the code its JSON holds, and one that goes on past it holds none.
+const maxErrorBytes = 64 << 10
+
+// errorExcerptBytes is how much of that body an error's text repeats.
+const errorExcerptBytes = 512
+
 // maxDrainBytes bounds how much of a discarded error body we read back before
 // Close so the keep-alive connection returns to the idle pool. Twin of
 // enrich.maxDrainBytes — keep in lockstep.
@@ -149,7 +156,32 @@ type apiErr struct {
 // transient and retried forever (the trap enrich.httpError documents).
 type httpError struct {
 	StatusCode int
-	Body       string
+	Body       string // the start of what the upstream said, without the key
+	Code       int    // the error code its JSON holds, 0 for none
+}
+
+// newHTTPError is the error for a body answered under an error status. The
+// code is read from the whole body and the key taken out of it before the text
+// is cut to errorExcerptBytes: a caller logs that text, and an upstream can
+// repeat the request it was sent (backlog B1824).
+func newHTTPError(status int, body []byte, key string) *httpError {
+	e := &httpError{StatusCode: status}
+	var payload lookupResponse
+	if json.Unmarshal(body, &payload) == nil && payload.Error != nil {
+		e.Code = payload.Error.Code
+	}
+	text := withoutKey(string(body), key)
+	e.Body = strings.TrimSpace(text[:min(len(text), errorExcerptBytes)])
+	return e
+}
+
+// withoutKey is text with the application key taken out of it. The keys
+// AcoustID gives out are letters and digits, which no encoding changes.
+func withoutKey(text, key string) string {
+	if key == "" {
+		return text
+	}
+	return strings.ReplaceAll(text, key, "[key]")
 }
 
 func (e *httpError) Error() string {
@@ -192,6 +224,16 @@ func (e *upstreamError) Error() string {
 const (
 	errCodeInternalError   = 5
 	errCodeTooManyRequests = 14
+)
+
+// The codes that refuse the key and say nothing about the song, from the
+// source of AcoustID's own server: a wrong application key, a wrong user key,
+// and, from 1 January 2027, a lookup sent without a user's key. All three come
+// as an HTTP 400. See KeyRefusal.
+const (
+	errCodeInvalidAPIKey     = 4
+	errCodeInvalidUserAPIKey = 6
+	errCodeUserKeyRequired   = 21
 )
 
 // ErrNoMatch reports that AcoustID answered cleanly and knows nothing about
@@ -411,7 +453,7 @@ func (c *Client) Lookup(ctx context.Context, fp Fingerprint) ([]Result, error) {
 	if payload.Status != "ok" {
 		code, msg := 0, "unknown error"
 		if payload.Error != nil {
-			code, msg = payload.Error.Code, payload.Error.Message
+			code, msg = payload.Error.Code, withoutKey(payload.Error.Message, key)
 		}
 		// Typed, not fmt.Errorf: the CODE is the only thing that says whether
 		// this is worth retrying, and discarding it made every envelope error
@@ -462,9 +504,9 @@ func (c *Client) get(ctx context.Context, endpoint string) (body []byte, err err
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
 		drainBody(resp.Body)
-		herr := &httpError{StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(b))}
+		herr := newHTTPError(resp.StatusCode, b, req.URL.Query().Get("client"))
 		// Surface the upstream's own advice so the caller can honour it
 		// instead of guessing a backoff.
 		if d := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()); d > 0 {
@@ -504,8 +546,15 @@ func (e *RateLimitError) Error() string {
 	return e.err.Error()
 }
 
-// Unwrap returns nil when there is no cause, which errors.Is/As handle.
-func (e *RateLimitError) Unwrap() error { return e.err }
+// Unwrap returns nil when there is no cause, which errors.Is/As handle, and for
+// a nil *RateLimitError, which errors.As unwraps while it looks for another
+// type.
+func (e *RateLimitError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.err
+}
 
 // IsTransient reports whether err is worth retrying later.
 //
@@ -564,6 +613,60 @@ func IsTransient(err error) bool {
 	// Nothing answered. Classifying that persistent is the PR #74 poisoning
 	// class.
 	return neterr.IsOutage(err)
+}
+
+// userKeyRequiredReason is KeyRefusal's reason for code 21, which
+// UserKeyRequired knows it by.
+const userKeyRequiredReason = "a user key is required (code 21)"
+
+// KeyRefusal reports whether err is AcoustID refusing the key a lookup was
+// sent with, and why. Such an answer says nothing about the song, so nothing
+// is kept for it, and every other song would get the same one (backlog B1824).
+//
+// Refused: the three key codes, under HTTP 200 or an error status, and any 401
+// or 403 whatever its body says. Never a rate limit or a 5xx, whatever the
+// body says: those pass on their own. It is decided by type, code and status,
+// never by the message's words: "invalid API key" under another code is no
+// refusal, and a body past maxErrorBytes, or one that is not JSON, holds no
+// code.
+//
+// The reason is this package's own text, for a log line. Don't log the error
+// in its place: that text carries the answer's body, which could repeat the
+// key or the URL.
+func KeyRefusal(err error) (reason string, refused bool) {
+	var rle *RateLimitError
+	if err == nil || neterr.HasNilDNSError(err) || errors.As(err, &rle) {
+		return "", false
+	}
+	status, code := 0, 0
+	var herr *httpError
+	var uerr *upstreamError
+	if errors.As(err, &herr) && herr != nil {
+		status, code = herr.StatusCode, herr.Code
+	} else if errors.As(err, &uerr) && uerr != nil {
+		code = uerr.Code
+	}
+	switch {
+	case status == http.StatusTooManyRequests || status >= 500:
+		return "", false
+	case code == errCodeInvalidAPIKey:
+		return "wrong application key (code 4)", true
+	case code == errCodeInvalidUserAPIKey:
+		return "wrong user key (code 6)", true
+	case code == errCodeUserKeyRequired:
+		return userKeyRequiredReason, true
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return fmt.Sprintf("HTTP %d", status), true
+	}
+	return "", false
+}
+
+// UserKeyRequired reports whether err is the one refusal another application
+// key does not end: a lookup without a user's key, which this bridge does not
+// send yet.
+func UserKeyRequired(err error) bool {
+	reason, _ := KeyRefusal(err)
+	return reason == userKeyRequiredReason
 }
 
 // statusFromMessage recovers the status code from httpError's stable
