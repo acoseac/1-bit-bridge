@@ -212,7 +212,7 @@ func TestARefusedKeyMarksNoSongAsUnmatched(t *testing.T) {
 		reason     string
 	}{
 		{"HTTP 400, code 4", http.StatusBadRequest, refusedKeyAnswer, "invalid", "wrong application key (code 4)"},
-		{"HTTP 400, code 6", http.StatusBadRequest, refusedUserKeyAnswer, "invalid", "wrong user key (code 6)"},
+		{"HTTP 400, code 6", http.StatusBadRequest, refusedUserKeyAnswer, "user_key_invalid", "wrong user key (code 6)"},
 		{"HTTP 400, code 21", http.StatusBadRequest, userKeyRequiredAnswer, "user_key_required", "a user key is required (code 21)"},
 		{"HTTP 400, code 4, in a long answer", http.StatusBadRequest,
 			`{"status":"error","error":{"message":"` + strings.Repeat("client="+wrongKey+" ", 200) + `","code":4}}`,

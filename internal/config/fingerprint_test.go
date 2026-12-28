@@ -1,6 +1,8 @@
 package config
 
 import (
+	"cmp"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -83,6 +85,43 @@ func TestResolvedAPIKeyPrefersEnvironment(t *testing.T) {
 
 	if got := (FingerprintConfig{}).ResolvedAPIKey(); got != "" {
 		t.Errorf("unset must be empty, got %q", got)
+	}
+}
+
+// clearAcoustIDVariables unsets every variable that sets an AcoustID key, for
+// the rest of the test.
+func clearAcoustIDVariables(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"ACOUSTID_API_KEY", "BRIDGE_FINGERPRINT_API_KEY", "ACOUSTID_USER_KEY", "BRIDGE_FINGERPRINT_USER_KEY"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+}
+
+// TestASaveOfAnotherSettingLeavesTheFilesUserKey: the AcoustID user key
+// bridge.yaml holds stays as the file writes it through a save of another
+// setting, whichever variable sets the one this process uses (backlog B1972).
+func TestASaveOfAnotherSettingLeavesTheFilesUserKey(t *testing.T) {
+	for _, variable := range []string{"", "ACOUSTID_USER_KEY", "BRIDGE_FINGERPRINT_USER_KEY"} {
+		t.Run(cmp.Or(variable, "no variable"), func(t *testing.T) {
+			clearAcoustIDVariables(t)
+			if variable != "" {
+				t.Setenv(variable, "from-the-environment")
+			}
+			path := envSaveConfig(t, "fingerprint:\n  userKey: from-the-file\n")
+			if err := bootHolder(t, path).Update(path, func(next *Config) error {
+				next.LibraryName = "Renamed"
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := fileLeaf(t, path, "fingerprint.userKey"); got != "from-the-file" {
+				t.Errorf("after a save of another setting the file holds the user key %v, want its own", got)
+			}
+			if got := loadAt(t, path).LibraryName; got != "Renamed" {
+				t.Errorf("the save left the library's name at %q", got)
+			}
+		})
 	}
 }
 

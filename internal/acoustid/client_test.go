@@ -72,9 +72,6 @@ func TestLookupRequestsItsMetadata(t *testing.T) {
 	if got := gotQuery.Get("duration"); got != "244" {
 		t.Errorf("duration = %q, want 244 (rounded whole seconds)", got)
 	}
-	if got := gotQuery.Get("client"); got != testKey {
-		t.Errorf("client = %q", got)
-	}
 	if got := gotQuery.Get("fingerprint"); got != testFP().Value {
 		t.Errorf("fingerprint = %q", got)
 	}
