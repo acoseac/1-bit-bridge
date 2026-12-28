@@ -823,18 +823,19 @@
   would leave the next one on the bare mount point, reported as committed and
   its part deleted, for the scans to read as what the library holds. Without
   the setting the parts go away with the volume. The copy goes to a new file
-  (`O_EXCL`) directly under the root's `.bridge-upload/`, where no scan looks and where
-  the sweep clears what a crash leaves. It is hashed as it is copied and
-  refused unless its length and hash are what the session recorded. Its sync
-  and its close are both asked, since a share can report a failed write as late
-  as the close. It has the staged part's mode, 0644 under the umask. The part
-  goes after the rename and the sync of the parent, so a crash anywhere leaves
-  the part, or the file in the library, or both, and a second commit neither
-  damages nor removes what landed. A copy is long enough for a file to come to
-  the path by another way than an upload, so the destination is looked at again
-  before the rename, and the upload skipped where a file is there, unless it
-  overwrites. The reason of a failure names no path; a destination on a mount
-  nested in the library fails as before, and says that it is another disk.
+  (`O_EXCL`) directly under the root's `.bridge-upload/`, where no scan looks
+  and where the sweep clears what a crash leaves. It is hashed as it is copied
+  and refused unless its length and hash are what the session recorded. Its
+  sync and its close are both asked, since a share can report a failed write as
+  late as the close. It has the staged part's mode, 0644 under the umask. The
+  part goes after the rename and the sync of the parent, so a crash anywhere
+  leaves the part, or the file in the library, or both, and a second commit
+  neither damages nor removes what landed. A copy is long enough for a file to
+  come to the path by another way than an upload, so the destination is looked
+  at again before the rename, and the upload skipped where a file is there,
+  unless it overwrites. The reason of a failure names no path; a destination on
+  a mount nested in the library fails as before, and says that it is another
+  disk.
 
   **A commit that runs is left alone.** It can take minutes, so it holds its
   session: an abandon is refused (`ErrCommitRunning`, 409 `commit_in_flight`),
