@@ -83,7 +83,7 @@ neighbours, 158 tests and cases. The predicted ones were red, each time, and no 
 ### Not seen
 
 No DLNA player was asked: the tests call the handlers. A player that keeps a stale copy's URL in its queue past the
-rebuild gets the 404. No test was run on Windows or macOS.
+rebuild gets the 404. No test was run on Windows by hand; on macOS only those named at the end.
 
 ### Checks
 
@@ -99,3 +99,7 @@ On go1.27.5, linux/amd64, with the release tags:
 - `go vet ./...`, `go vet` of `cmd/bridge` and `internal/manifest` for Windows, gofmt and `make docs-check`, all clean.
 
 `make test` was not run as one command.
+
+After the review `TestACopyOfAReplacedFileIsNotOffered` also requires the stale copy's record and file to be there still.
+With the file removed after the scan, all four of its cases failed. On macOS the tests of copies and variants in
+`cmd/bridge` and `internal/manifest` passed, 107 with their cases, without `-race`.
