@@ -25,6 +25,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/backup"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/packaging"
+	"github.com/acoseac/1-bit-bridge/internal/updater"
 	"github.com/acoseac/1-bit-bridge/internal/version"
 )
 
@@ -68,8 +69,9 @@ func detectState() menuState {
 	}
 }
 
-// menuStateNow is where menuLoop asks for its state, so that a test can give
-// it one: detectState asks the host which service is installed.
+// menuStateNow is detectState, a seam: a test hands menuLoop a state of its
+// own, where the real lookup could find a service this host runs. Production
+// code MUST NOT mutate it.
 var menuStateNow = detectState
 
 // menuProbeTimeout bounds the run-state dial in detectState.
@@ -444,30 +446,82 @@ func endMenuServe(origin uint64) {
 	menuServeMu.Unlock()
 }
 
+// menuUpdater is the updater of the last serve this menu started that built
+// one. Serve's drain is bounded, so a swap of its can land once serve has
+// returned: actStartNow asks it again before it serves. The menu's goroutine
+// alone reads and writes it.
+var menuUpdater *updater.Updater
+
+// menuStarted is when this process started, by the wall clock, as an install
+// marker's times are. A test sets it.
+var menuStarted = time.Now().Round(0)
+
+// menuUpdateInstalled is what actStartNow says as it ends the menu.
+const menuUpdateInstalled = "\n  An update was installed, and this menu still runs the old version.\n" +
+	"  It closes now: run bridge again to use the new version.\n"
+
+// menuReplaced reports whether this menu runs a program an install has
+// replaced, which its next serve would put back (backlog B1869): the last
+// serve's updater swapped it, or the install marker in the data dir serve
+// would use says so of an install armed since this process started, as
+// `bridge update` in another terminal leaves it. An earlier install is
+// serve's to judge, whose housekeeping puts back a program that really
+// failed. An install or a rollback of that updater's still under way is
+// waited for first (updater.Updater.WaitSwap): this process is the one that
+// finishes it. A marker that updater armed is then no yes: its swap did not
+// land, and the old program is back. It only reads, and answers no where it
+// cannot: serve says why.
+func menuReplaced(cfgPath string) bool {
+	menuUpdater.WaitSwap()
+	if menuUpdater.SwapPending() {
+		return true
+	}
+	cfg, path, _, _, err := loadServeConfigFile(cfgPath)
+	if err != nil || dataDirAway(path, cfg.DataDir) != nil {
+		return false
+	}
+	st, err := updater.LoadState(cfg.DataDir)
+	return err == nil && !menuUpdater.Armed(st) && st.AttemptedAt.After(menuStarted) &&
+		updater.DecideBootAction(st, version.ServerVersion, time.Now()) == updater.BootInstallFailed
+}
+
 // actStartNow drives a foreground serve session. CRITICAL: each
 // invocation gets its own signal.NotifyContext scope so a Ctrl+C
 // cancels just this serve, not the menu's outer ctx. A second
 // invocation works because the previous serveCtx was scoped here.
+//
+// It ends the menu, before that serve or after it, where an install has
+// replaced the program this process runs (menuReplaced).
 func actStartNow(_ context.Context, _ *bufio.Reader, stdout, stderr io.Writer, s menuState) int {
 	if s.cfgPath == "" {
 		fmt.Fprintln(stderr, menuNoConfigHint)
 		return -1
+	}
+	if menuReplaced(s.cfgPath) {
+		fmt.Fprint(stdout, paint(cBrightYellow, menuUpdateInstalled))
+		return 0
 	}
 	origin, prior := beginMenuServe()
 	defer endMenuServe(origin)
 	serveCtx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	fmt.Fprint(stdout, paint(cBrightCyan, "\n  Starting the bridge — Ctrl+C to stop and return to the menu.\n\n"))
-	_ = runServeForMenu(serveCtx, serveOpts{
+	code := runServeForMenu(serveCtx, serveOpts{
 		configPath:             s.cfgPath,
 		menuBackupOrigin:       origin,
 		priorMenuBackupOrigins: prior,
+		updaterBuilt:           func(u *updater.Updater) { menuUpdater = u },
 	}, stdout, stderr)
+	if menuReplaced(s.cfgPath) {
+		fmt.Fprint(stdout, paint(cBrightYellow, menuUpdateInstalled))
+		return code
+	}
 	fmt.Fprint(stdout, paint(cDim, "\n  Bridge stopped. Returning to the menu.\n"))
 	return -1
 }
 
-// actInstallService routes to the existing packaging.Install path.
+// actInstallService routes to the existing packaging.Install path, through
+// initHost, where a test stands in for it.
 // On Windows-non-elevated, the SCM-install option is gated by
 // installAsServiceLabel; if the user picks it anyway, we surface the
 // elevation error inline rather than letting it crash the menu.
@@ -514,6 +568,27 @@ func actInstallService(_ context.Context, in *bufio.Reader, stdout, stderr io.Wr
 	// WorkingDirectory or an unwritable log path — symptoms include
 	// "service installed" success followed by a daemon that never
 	// listens (qodo PR #65 catch).
+	//
+	// Off Windows the data dir is serve's own, made as serve makes it
+	// (prepareKeptDataDir, backlog B1870): systemd and launchd change into
+	// it before they start the bridge. Windows reads no working directory.
+	dataDir := filepath.Join(filepath.Dir(s.cfgPath), "data")
+	if !s.isWindows {
+		// What serve refuses of a config it loads (serveConfigRefusal) comes
+		// first; a config it does not load is prepareKeptDataDir's to refuse.
+		if cfg, path, _, _, err := loadServeConfigFile(s.cfgPath); err == nil {
+			if refusal := serveConfigRefusal(cfg, path); refusal != nil {
+				fmt.Fprintln(stderr, refusal.printed)
+				fmt.Fprintln(stdout, "  service not installed.")
+				return -1
+			}
+		}
+		var ok bool
+		if dataDir, ok = prepareKeptDataDir(s.cfgPath, stdout, stderr); !ok {
+			fmt.Fprintln(stdout, "  service not installed.")
+			return -1
+		}
+	}
 	logPath, err := packaging.DefaultLogPath()
 	if err != nil {
 		fmt.Fprintf(stderr, "  resolve log path: %v\n", err)
@@ -523,18 +598,13 @@ func actInstallService(_ context.Context, in *bufio.Reader, stdout, stderr io.Wr
 		fmt.Fprintf(stderr, "  mkdir log dir: %v\n", err)
 		return -1
 	}
-	// dataDir = sibling of cfgPath: <cfgDir>/data per init.go's
-	// resolution. Re-deriving here rather than loading the full
-	// config keeps the menu lightweight; the resolved path matches
-	// what init.go set as cfg.DataDir at write time.
-	dataDir := filepath.Join(filepath.Dir(s.cfgPath), "data")
 	params := packaging.Params{
 		BinaryPath: binary,
 		ConfigPath: s.cfgPath,
 		WorkingDir: dataDir,
 		LogPath:    logPath,
 	}
-	unitPath, err := packaging.Install(params)
+	unitPath, err := initHost.install(params)
 	if err != nil {
 		fmt.Fprintf(stderr, "  install failed: %v\n", err)
 		return -1

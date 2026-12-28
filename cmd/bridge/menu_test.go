@@ -6,6 +6,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -205,13 +206,16 @@ func TestServeContextNotShared(t *testing.T) {
 		}
 		return 0
 	}
-	state := menuState{initialized: true, cfgPath: "/tmp/bridge.yaml"}
+	state := menuState{initialized: true, cfgPath: filepath.Join(t.TempDir(), "bridge.yaml")}
 	var stdout, stderr bytes.Buffer
 	in := bufio.NewReader(strings.NewReader(""))
 	for i := 0; i < 2; i++ {
 		stdout.Reset()
 		stderr.Reset()
 		_ = actStartNow(context.Background(), in, &stdout, &stderr, state)
+	}
+	if calls != int32(len(seenErrors)) {
+		t.Fatalf("the menu's two starts served %d times, want each to serve once", calls)
 	}
 	for i, err := range seenErrors {
 		if err != nil {
@@ -433,6 +437,20 @@ func TestDetectStateUsesTheProbe(t *testing.T) {
 	} else if called.Load() != 0 {
 		t.Error("probed the admin address before init, when there is no config to read it from")
 	}
+}
+
+// menuAction is what the launcher menu runs where the option it offers under
+// key in state s is picked.
+func menuAction(t *testing.T, s menuState, key rune) func(context.Context, *bufio.Reader, io.Writer, io.Writer, menuState) int {
+	t.Helper()
+	opts := optionsFor(s)
+	for _, o := range opts {
+		if o.key == key && o.action != nil {
+			return o.action
+		}
+	}
+	t.Fatalf("the menu offers nothing to run under %c; got %v", key, optionLabels(opts))
+	return nil
 }
 
 // optionLabels renders an option table for failure messages, so a broken

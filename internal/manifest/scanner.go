@@ -226,6 +226,14 @@ type Scanner struct {
 	// beforeScanLock runs immediately before Scan or ScanSubtree takes mu.
 	// Nil in production.
 	beforeScanLock atomic.Pointer[func()]
+	// beforeHeldWrite runs in writeHeld once the held re-reads are merged
+	// with their stored rows and sorted, before the first of them is written:
+	// the store's lock is not taken yet. Nil in production.
+	beforeHeldWrite atomic.Pointer[func()]
+	// beforeDupeStamps runs in restampDuplicates between the election and the
+	// write of its stamps, with those stamps, before the store's lock is
+	// taken. Nil in production.
+	beforeDupeStamps atomic.Pointer[func([]DupeStamp)]
 
 	// foldingHook, when set, answers in fsutil.FoldingIn's place for how a
 	// folder compares the names in it (Scanner.foldingIn): a test stands in
@@ -535,6 +543,42 @@ func (s *Scanner) noteBeforeScanLock() {
 	(*hook)()
 }
 
+// SetBeforeHeldWriteForTests installs a hook that runs once a scan has merged
+// the re-reads it held with their stored rows, and before it writes the first
+// of them. A nil hook clears it. Production does not call this.
+func (s *Scanner) SetBeforeHeldWriteForTests(hook func()) {
+	if hook == nil {
+		s.beforeHeldWrite.Store(nil)
+		return
+	}
+	s.beforeHeldWrite.Store(&hook)
+}
+
+// noteBeforeHeldWrite runs the test hook, if one is set.
+func (s *Scanner) noteBeforeHeldWrite() {
+	if hook := s.beforeHeldWrite.Load(); hook != nil {
+		(*hook)()
+	}
+}
+
+// SetBeforeDupeStampsForTests installs a hook that runs between a duplicate
+// election and the write of its stamps, and is given them. A nil hook clears
+// it. Production does not call this.
+func (s *Scanner) SetBeforeDupeStampsForTests(hook func([]DupeStamp)) {
+	if hook == nil {
+		s.beforeDupeStamps.Store(nil)
+		return
+	}
+	s.beforeDupeStamps.Store(&hook)
+}
+
+// noteBeforeDupeStamps runs the test hook, if one is set.
+func (s *Scanner) noteBeforeDupeStamps(stamps []DupeStamp) {
+	if hook := s.beforeDupeStamps.Load(); hook != nil {
+		(*hook)(stamps)
+	}
+}
+
 // StartParkedScanForTests installs the after-extract hook and starts Scan.
 // parked closes when the hook runs. The hook then waits until that scan's
 // context is cancelled or release is closed. done receives Scan's error
@@ -775,7 +819,7 @@ func (s *Scanner) setScanRootBase(roots []string, multiRoot bool) {
 // Pipeline: one walker goroutine drives `filepath.WalkDir`, fanning
 // audio paths into a NumCPU-sized worker pool that does the CPU-bound
 // tag extraction. Workers feed completed Tracks into a single writer
-// goroutine that batches via `Store.UpsertTrackBatch` (one BEGIN/COMMIT
+// goroutine that batches via `Store.upsertTrackBatch` (one BEGIN/COMMIT
 // per `scanBatchSize` rows). Folder upserts stay inline on the walker
 // — they're 10× less common than tracks and serialising them avoids a
 // second pipeline. The previous shape was fully serial: a 50k-track
@@ -784,7 +828,7 @@ func (s *Scanner) setScanRootBase(roots []string, multiRoot bool) {
 // throughput, not single-core extract.
 //
 // **Progress semantics**: `s.progress` reflects rows committed (i.e.
-// post-`UpsertTrackBatch`-flush), not rows extracted-but-pending. iOS
+// post-`upsertTrackBatch`-flush), not rows extracted-but-pending. iOS
 // reads this for its "scanning · X tracks" hint, and the older meaning
 // would briefly over-report on a crash mid-batch.
 func (s *Scanner) Scan(ctx context.Context) (int, error) {
@@ -916,7 +960,8 @@ func (s *Scanner) Scan(ctx context.Context) (int, error) {
 	// "deleted from disk" pass. Folders snapshot the same way so the
 	// folder deletion pass can reap rows for directories the walker
 	// no longer encounters (rename / removal upstream of any tracks
-	// the user kept). Both snapshots are read-only post-walk.
+	// the user kept). Both snapshots are read-only once built: the writer
+	// asks the tracks' one beside the walk (hadRow).
 	before, err := s.store.TrackPaths(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("list existing: %w", err)
@@ -924,6 +969,10 @@ func (s *Scanner) Scan(ctx context.Context) (int, error) {
 	beforeSet := make(map[string]struct{}, len(before))
 	for _, p := range before {
 		beforeSet[p] = struct{}{}
+	}
+	hadRow := func(path string) bool {
+		_, had := beforeSet[path]
+		return had
 	}
 	beforeFolders, err := s.store.FolderPaths(ctx)
 	if err != nil {
@@ -1021,7 +1070,7 @@ func (s *Scanner) Scan(ctx context.Context) (int, error) {
 
 	var writerWG sync.WaitGroup
 	writerWG.Add(1)
-	go s.runScanWriter(ctx, writes, committed, backed, &writerWG)
+	go s.runScanWriter(ctx, writes, hadRow, committed, backed, &writerWG)
 
 	// Walker drives `filepath.WalkDir` for each configured root,
 	// enqueuing audio files for the workers. Folder upserts stay inline
@@ -2754,9 +2803,17 @@ func sacdLibraryRelative(msg string, pi pathInfo) string {
 
 // runScanWriter is the single writer goroutine that consumes Tracks
 // from `writes`, batches them into `scanBatchSize`-row chunks, and
-// flushes via `Store.UpsertTrackBatch` (one BEGIN/COMMIT per chunk).
+// flushes via `Store.upsertTrackBatch` (one BEGIN/COMMIT per chunk).
 // `committed` is incremented post-flush so `ScanProgress()` always
 // reflects rows actually persisted to disk.
+//
+// hadRow answers whether a path had a row in the snapshot the scan took
+// before its walk. A worker can read a file, or hold what it read here in
+// the batch, while the console moves that file to the trash and deletes its
+// row, so such a path is written only while it still has one (backlog
+// B1801). A path that had none is new, and is written as it was read. A
+// track the store refused is neither committed nor backed. nil asks it of
+// no path.
 //
 // On a flush error we log and clear the batch — partial rows are lost
 // but the scan continues. The legacy walker had the same behaviour
@@ -2777,10 +2834,12 @@ func sacdLibraryRelative(msg string, pi pathInfo) string {
 // a path a successful upsert or stamp persisted. The workers add a path
 // the skip gate accepted and a path keepUnread kept because it already
 // had a row. The deletion pass reads the set after both have returned. A
-// failed flush, a held reconcile, and a new spelling the worker could not
-// read record nothing, so the case-only rename reap treats that spelling
-// as unseen.
-func (s *Scanner) runScanWriter(ctx context.Context, writes <-chan *Track, committed *atomic.Int64, backed *backedPaths, wg *sync.WaitGroup) {
+// failed flush, a held reconcile, a full write refused because the track's
+// row was deleted since the snapshot, and a new spelling the worker could
+// not read record nothing, so the case-only rename reap treats that spelling
+// as unseen. A version stamp does not say whether it found its row: one
+// deleted since the snapshot is still counted and recorded.
+func (s *Scanner) runScanWriter(ctx context.Context, writes <-chan *Track, hadRow func(path string) bool, committed *atomic.Int64, backed *backedPaths, wg *sync.WaitGroup) {
 	defer wg.Done()
 	batch := make([]*Track, 0, scanBatchSize)
 	flush := func() {
@@ -2816,14 +2875,14 @@ func (s *Scanner) runScanWriter(ctx context.Context, writes <-chan *Track, commi
 		}
 		committedRows := 0
 		if len(full) > 0 {
-			if err := s.store.UpsertTrackBatch(ctx, full); err != nil {
+			written, err := s.store.upsertTrackBatch(ctx, full, hadRow)
+			if err != nil {
 				if failure := ctxerr.WithoutCancellation(ctx, err); failure != nil {
 					scanLogger.Error("upsert batch", "rows", len(full), "err", failure)
 				}
-			} else {
-				committedRows += len(full)
-				backed.addTracks(full)
 			}
+			committedRows += len(written)
+			backed.addTracks(written)
 		}
 		if len(stampRows) > 0 {
 			if err := s.store.StampExtractorVersionBatch(ctx, stampRows); err != nil {
@@ -3039,6 +3098,18 @@ func (s *Scanner) ScanSubtree(ctx context.Context, dir string) (int, error) {
 	for _, p := range beforeTracks {
 		beforeTrackSet[p] = struct{}{}
 	}
+	// The scope can be one audio file, whose own row TrackPathsUnder does not
+	// list: what is below a path never holds the path. The writer has to know
+	// that the file had a row, and the deletion pass has no say over it, so
+	// it is asked apart and beforeTrackSet stays what lies below the scope.
+	scopeRow, err := s.store.GetTrackStat(ctx, relScope)
+	if err != nil {
+		return 0, fmt.Errorf("look up the row of %q: %w", relScope, err)
+	}
+	hadRow := func(path string) bool {
+		_, had := beforeTrackSet[path]
+		return had || (scopeRow != nil && path == relScope)
+	}
 	beforeFolders, err := s.store.FolderPathsUnder(ctx, relScope)
 	if err != nil {
 		return 0, fmt.Errorf("list existing folders under %q: %w", relScope, err)
@@ -3083,7 +3154,7 @@ func (s *Scanner) ScanSubtree(ctx context.Context, dir string) (int, error) {
 
 	var writerWG sync.WaitGroup
 	writerWG.Add(1)
-	go s.runScanWriter(ctx, writes, committed, backed, &writerWG)
+	go s.runScanWriter(ctx, writes, hadRow, committed, backed, &writerWG)
 
 	// Subtree walker: same shape as walkRoot, including the err-
 	// callback's errored-subtree recording so the deletion pass
