@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -128,8 +129,10 @@ func libraryAddCmd(ctx context.Context, args []string, env libraryEnv, stdout, s
 			refused = err
 			return false, err
 		}
-		// Serve's refusal of a root inside another through a link (B796).
-		if err := manifest.CheckNestedRootLinks(newList); err != nil {
+		// Serve's refusal of a root inside another through a link (B796), and
+		// of one that holds the uploads' folder or lies in it (B1946), be it the
+		// one a variable names here or the file's own, which the save keeps.
+		if err := cmp.Or(manifest.CheckNestedRootLinks(newList), cfg.CheckUploadStagingOverlap(target), cfg.CheckFiledStagingOverlap(target)); err != nil {
 			refused = err
 			return false, err
 		}

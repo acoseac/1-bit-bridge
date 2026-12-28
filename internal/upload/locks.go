@@ -30,9 +30,17 @@ func newKeyedLocks() *keyedLocks {
 }
 
 // lock blocks until the caller holds the key, and returns the unlock func.
-func (k *keyedLocks) lock(key string) func() {
+func (k *keyedLocks) lock(key string) func() { return k.take(key, true) }
+
+// take is lock, or nil at once, without wait, where somebody has the key or
+// waits for it.
+func (k *keyedLocks) take(key string, wait bool) func() {
 	k.mu.Lock()
 	e := k.m[key]
+	if e != nil && !wait {
+		k.mu.Unlock()
+		return nil
+	}
 	if e == nil {
 		e = &keyedLockEntry{}
 		k.m[key] = e
@@ -70,7 +78,8 @@ func (k *keyedLocks) forgetPrefix(prefix string) {
 	}
 }
 
-// size is the test seam for "no entry survived".
+// size is how many keys somebody has or waits for: the sweep's question of
+// whether any commit runs, and the test seam for "no entry survived".
 func (k *keyedLocks) size() int {
 	k.mu.Lock()
 	defer k.mu.Unlock()
