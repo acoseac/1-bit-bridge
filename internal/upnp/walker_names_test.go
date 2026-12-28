@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"path"
 	"regexp"
@@ -407,5 +408,32 @@ func TestPlainPathReadsANumberedPathBack(t *testing.T) {
 		if got := PlainPath(p); got != "" {
 			t.Errorf("PlainPath(%q) = %q, want none", p, got)
 		}
+	}
+}
+
+// storedRows are the rows of an earlier import: by path, the object ID of the
+// song each shows.
+type storedRows map[string]string
+
+func (s storedRows) Names(plain string) (names []StoredName, known bool) {
+	for _, p := range slices.Sorted(maps.Keys(s)) {
+		if p == plain || PlainPath(p) == plain {
+			names = append(names, StoredName{Path: p, Details: s[p]})
+		}
+	}
+	return names, true
+}
+
+func (s storedRows) Details(w Walked) any { return w.ObjectID }
+
+// A song that is really called "Intro (2)" and has another path leaves that one
+// free. It is no number for another song all the same.
+func TestBrowseFoldersWalk_ANumberIsNeverTheNameOfAnotherSong(t *testing.T) {
+	d := inFolder(listedSong{id: "a", title: "Intro", size: 1}.row(), listedSong{id: "b", title: "Intro", size: 2}.row(),
+		listedSong{id: "real", title: "Intro (2)", size: 3}.row())
+	got, _, err := walkNames(d, WalkOptions{Stored: storedRows{"Mix/Intro (2) (2).flac": "real"}})
+	want := []string{"Mix/Intro.flac = a.flac", "Mix/Intro (3).flac = b.flac", "Mix/Intro (2) (2).flac = real.flac"}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("the walk yielded %q (%v), want %q", got, err, want)
 	}
 }
