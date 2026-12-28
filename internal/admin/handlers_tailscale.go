@@ -10,8 +10,9 @@ import (
 // Returns the latest auto-pilot snapshot. Cheap (atomic load on the
 // `cmd/bridge` side); the dashboard polls this every 30s, lower than
 // the 3s general-stats poll because Tailscale state is slow-moving
-// (mint runs once per process start + once every 24h, status doesn't
-// change between).
+// (in cli mode the bridge asks the host's Tailscale at its start, on a
+// click and once a day, and again within minutes only while it gets no
+// usable answer).
 //
 // Returns the empty-zero-value status when `Tailscale` provider is
 // nil so the tile can render a "not configured" pill without 503s.
