@@ -1300,11 +1300,21 @@ func buildPCMRenderSpec(track *manifest.Track, absPath, outputDir, tempDir strin
 	return renditionSpec(track, absPath, outputDir, tempDir, sourceHz, sourceBits, target, 24, transcode.JobKindPCMRender), nil
 }
 
-// renditionSpec assembles the JobSpec both rendition kinds share. Channels,
-// duration and the temp dir ride along for every source: a PCM job's -G
-// file lands in that dir and is sized from the duration, and a DSD job's
-// Stage A scratch does too. The DSD flag and compression stay on a DSD
-// source. The nominal DSD rate is SourceSampleRate already.
+// renditionSpec assembles the JobSpec of every on-demand rendition, whatever
+// its kind. Channels, duration and the temp dir ride along for every source:
+// a PCM job's -G file lands in that dir and is sized from the duration, and a
+// DSD job's Stage A scratch does too. The DSD flag and compression stay on a
+// DSD source. The nominal DSD rate is SourceSampleRate already.
+//
+// Don't build one by hand in an enqueuer. EnqueueOne did, without those three,
+// so an upscale's -G file went to the system's temp dir and nothing asked
+// whether it had room there (backlog B1866).
+//
+// `SourceLibraryRel` is the manifest's canonical-case path, NOT the iOS-shaped
+// input. The variant insert hits a `FOREIGN KEY (source_path) REFERENCES
+// tracks(path)` constraint on the case-sensitive PRIMARY KEY; passing the
+// lowercase iOS shape through to UpsertVariant makes the FK fail at write
+// time. Per CLAUDE.md PR #126.
 func renditionSpec(track *manifest.Track, absPath, outputDir, tempDir string, sourceHz, sourceBits, targetRate, targetBits int, kind transcode.JobKind) transcode.JobSpec {
 	spec := transcode.JobSpec{
 		SourceAbsPath:    absPath,
@@ -1533,22 +1543,11 @@ func (a *upscaleEnqueuerAdapter) EnqueueOne(libraryRelativePath string) error {
 	if target == 0 {
 		return api.ErrUpscaleIneligible
 	}
-	// Use the manifest's canonical-case path — NOT the iOS-shaped
-	// input — for `SourceLibraryRel`. The variant insert hits a
-	// `FOREIGN KEY (source_path) REFERENCES tracks(path)` constraint
-	// on the case-sensitive PRIMARY KEY; passing the lowercase iOS
-	// shape through to UpsertVariant makes the FK fail at write
-	// time. Per CLAUDE.md PR #126.
-	spec := transcode.JobSpec{
-		SourceAbsPath:    abs,
-		SourceLibraryRel: track.Path,
-		SourceSampleRate: sourceHz,
-		SourceBits:       srcBits,
-		TargetSampleRate: target,
-		TargetBits:       targetBits,
-		Quality:          transcode.QualityVeryHigh,
-		OutputDir:        a.outputDir(),
-	}
+	// The kind stays empty, which means an upscale: the rendition's name, the
+	// queue's lane and the live switch (renditionGates.admits) all read it
+	// so. transcode.JobKindUpscale would show in the console's list of
+	// running jobs, which names no kind for an upscale, a batch's included.
+	spec := renditionSpec(track, abs, a.outputDir(), a.renderTempDir(), sourceHz, srcBits, target, targetBits, "")
 	return a.finalizeAndEnqueue(spec, track, true)
 }
 
