@@ -94,6 +94,7 @@
   `TestAPortCheckAsksForTheConfiguredAddress`,
   `TestAPortHeldOnTheConfiguredAddressClimbsTheSameLadders`,
   `TestAPortHeldOnEveryAddressIsNotFree`,
+  `TestAPortNothingHoldsIsFreeOnEveryAddress`,
   `TestAPortNoCheckGradesIsAskedForNowhere`,
   `TestThePortChecksAreHandedTheAddressesTheBridgeBinds` and
   `TestAddressARewriteBinds` pin it, and on Linux, over a port held for

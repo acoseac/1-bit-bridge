@@ -55,8 +55,8 @@ them.
 
 ### Tests
 
-Twelve new tests with 132 cases, committed before the fix but for `TestAddressARewriteBinds`, which pins a function that
-came with it.
+Thirteen new tests with 134 cases. Eleven were committed before the fix. `TestAddressARewriteBinds` pins a function that
+came with it, and `TestAPortNothingHoldsIsFreeOnEveryAddress` was added last.
 
 - **The commands, 26 cases, over a port held for real on 127.0.0.2.** Each case first shows that both loopback addresses
   bind beside the holder. On the base 9 were red: the seven of `TestInitRefusesAPortHeldOnAnotherAddress`, and the two
@@ -67,6 +67,9 @@ came with it.
   address is seen on Linux without the fix. The pull request's macOS and Windows jobs run it.
 - **Where the addresses come from, 9 cases**, on every platform. Of the five in
   `TestThePortChecksAreHandedTheAddressesTheBridgeBinds` three were red.
+- **A port that nothing holds, 2 cases**, bound for real on every platform. The check binds the settings' address right
+  after 127.0.0.1 and ::1. If one of its own binds stood in the way of the last on macOS or Windows, every setup there
+  would be refused its own free port, and no older test would have shown it. On Linux it is green without the fix too.
 
 36 calls of `checkPort` and `checkChosenPort` in nine older test files now pass an empty address, and one call of
 `initPreflightDeps` passes two. What those tests expect is unchanged.
@@ -92,6 +95,11 @@ The predicted cases were red each time, and no other, but for one thing in the f
 more in a child process, so the cases of the two searches are among them. It was added to the predictions of the first
 three controls, with its child's own red cases, and the first control ran again.
 
+The test added last has a control of its own, over `internal/doctor` alone. With each try's listener left open its two
+cases are red, and so is the 127.0.0.1 row of `TestAPortHeldOnOneOtherAddressIsNotFree`, which shows the two loopback
+addresses free by the same tries. The first, second, third and fifth control ran again with that test in place, and
+their red cases were the same ones.
+
 ### Checks
 
 The real program, on Linux, with a port held on 127.0.0.2 by another process:
@@ -102,11 +110,11 @@ The real program, on Linux, with a port held on 127.0.0.2 by another process:
   which stayed as they were;
 - `bridge init --yes --force` onto `127.0.0.1:N`, beside the other process, ended with 0.
 
-On go1.27.5, linux/amd64, with the release tags and `-race`: all of `internal/doctor` (214 tests; 3 skip, for want of
+On go1.27.5, linux/amd64, with the release tags and `-race`: all of `internal/doctor` (215 tests; 3 skip, for want of
 root or of sox) and all of `cmd/bridge` (2,063; 9 skip, for want of root, of sox, of a volume that folds case or of
 ports handed out in order). `cmd/bridge` ran in eight parts, four side by side, each test once. The new tests ran ten
 times over. No failure and no race. `go vet ./...` is clean, and so are `go vet` of the two packages for macOS and
 Windows, gofmt and `make docs-check`. `make build-all` builds its six targets.
 
-Not run: anything on macOS or Windows, and `make test`, so no test of a package other than these two but for the guards
-that read the whole tree.
+Not run: anything on macOS or Windows, and `make test`. Of the other packages only the guards that read the whole tree
+ran, and the tests that read `README.md` or use the doctor package.
