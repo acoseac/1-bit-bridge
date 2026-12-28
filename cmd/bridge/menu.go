@@ -8,7 +8,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -26,6 +25,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/backup"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/packaging"
+	"github.com/acoseac/1-bit-bridge/internal/updater"
 	"github.com/acoseac/1-bit-bridge/internal/version"
 )
 
@@ -68,6 +68,11 @@ func detectState() menuState {
 		running: ok && adminRunningProbe(cfgPath),
 	}
 }
+
+// menuStateNow is detectState, a seam: a test hands menuLoop a state of its
+// own, where the real lookup could find a service this host runs. Production
+// code MUST NOT mutate it.
+var menuStateNow = detectState
 
 // menuProbeTimeout bounds the run-state dial in detectState.
 //
@@ -198,27 +203,20 @@ func installAsServiceLabel(s menuState) string {
 // menu — Go contexts can't be un-canceled, so a single shared
 // signal ctx would lock out all subsequent invocations.
 //
-// Termination signals at the menu's input prompt (SIGINT / SIGTERM
-// while the loop is blocked in `in.ReadBytes('\n')`) are handled by
-// Go's default signal disposition — both default to "terminate the
-// process," which is the right UX at a synchronous prompt. We don't
-// wire ctx.Done() into the read loop because cooked-mode bufio reads
-// don't observe ctx anyway; the reader can't unblock until the user
-// presses Enter. PR #65 reviewer flagged the "ctx unused" pattern as
-// a possible disconnect from main's signal-wired ctx — the actions
-// that DO need cancellation (actStartNow) build their own scope, and
-// idle-prompt cancellation is delegated to the runtime's default
-// handler intentionally.
+// SIGINT and SIGTERM at a question of the menu end the process through
+// atPrompt, which registers them for that question. Go's default handling
+// doesn't end it there: main has registered both for every command. Nor
+// does ctx: a cooked-mode bufio read doesn't observe it, and unblocks
+// only when the user presses Enter.
 func menuLoop(ctx context.Context, in *bufio.Reader, stdout, stderr io.Writer) int {
 	for {
-		state := detectState()
+		state := menuStateNow()
 		fmt.Fprintln(stdout)
 		fmt.Fprint(stdout, logo(version.ServerVersion, version.ProtocolVersion))
 		writeStatusLine(stdout, state)
 		opts := optionsFor(state)
 		fmt.Fprint(stdout, renderOptions(opts))
-		fmt.Fprint(stdout, "\n  ", paint(cBoldMagenta, ">"), " ")
-		choice := readMenuChoice(in, opts)
+		choice := readMenuChoice(in, stdout, opts)
 		var picked menuOption
 		for _, o := range opts {
 			if o.key == choice {
@@ -237,8 +235,10 @@ func menuLoop(ctx context.Context, in *bufio.Reader, stdout, stderr io.Writer) i
 		// Action wants the loop to continue. Pause briefly so the
 		// user can read whatever the action printed before the
 		// menu repaints over it.
-		fmt.Fprint(stdout, "\n  ", paint(cDim, "Press Enter to return to the menu..."))
-		_, _ = in.ReadString('\n')
+		_, _ = atPrompt(func() (string, error) {
+			fmt.Fprint(stdout, "\n  ", paint(cDim, "Press Enter to return to the menu..."))
+			return in.ReadString('\n')
+		})
 	}
 }
 
@@ -294,19 +294,22 @@ func renderOptions(opts []menuOption) string {
 	return frame("what would you like to do?", lines)
 }
 
-// readMenuChoice reads a line from the user. Returns the first byte
+// readMenuChoice prints the `>` and reads a line. Returns the first byte
 // of the trimmed input upper-cased, or 0 if the input contained any
 // `\x1b` byte (arrow-key swallow — discard the line and re-prompt
 // silently). Validates against the option set so an unrecognised
 // key falls through to a re-prompt rather than dispatching nil.
 //
-// Documented limitation: bufio.ReadBytes blocks until newline, so
+// Documented limitation: bufio.ReadString blocks until newline, so
 // a bare ↑ press shows nothing until the user presses Enter (then
 // the line containing `\x1b[A` is discarded and the menu repaints).
 // Trade-off for not importing golang.org/x/term raw mode — see
 // PR #64 plan notes. DO NOT file as "menu hangs on arrow key".
-func readMenuChoice(in *bufio.Reader, opts []menuOption) rune {
-	line, err := in.ReadBytes('\n')
+func readMenuChoice(in *bufio.Reader, stdout io.Writer, opts []menuOption) rune {
+	line, err := atPrompt(func() (string, error) {
+		fmt.Fprint(stdout, "\n  ", paint(cBoldMagenta, ">"), " ")
+		return in.ReadString('\n')
+	})
 	if err != nil && len(line) == 0 {
 		// EOF or pipe-closed — exit the loop cleanly.
 		return 'Q'
@@ -314,10 +317,10 @@ func readMenuChoice(in *bufio.Reader, opts []menuOption) rune {
 	// Any arrow-key (or other CSI) escape sequence in the line ⇒
 	// drop the whole line and re-prompt. Returning 0 signals the
 	// loop's "no valid pick, repaint" path.
-	if bytes.ContainsRune(line, '\x1b') {
+	if strings.ContainsRune(line, '\x1b') {
 		return 0
 	}
-	trimmed := bytes.TrimSpace(line)
+	trimmed := strings.TrimSpace(line)
 	if len(trimmed) == 0 {
 		return 0
 	}
@@ -443,30 +446,82 @@ func endMenuServe(origin uint64) {
 	menuServeMu.Unlock()
 }
 
+// menuUpdater is the updater of the last serve this menu started that built
+// one. Serve's drain is bounded, so a swap of its can land once serve has
+// returned: actStartNow asks it again before it serves. The menu's goroutine
+// alone reads and writes it.
+var menuUpdater *updater.Updater
+
+// menuStarted is when this process started, by the wall clock, as an install
+// marker's times are. A test sets it.
+var menuStarted = time.Now().Round(0)
+
+// menuUpdateInstalled is what actStartNow says as it ends the menu.
+const menuUpdateInstalled = "\n  An update was installed, and this menu still runs the old version.\n" +
+	"  It closes now: run bridge again to use the new version.\n"
+
+// menuReplaced reports whether this menu runs a program an install has
+// replaced, which its next serve would put back (backlog B1869): the last
+// serve's updater swapped it, or the install marker in the data dir serve
+// would use says so of an install armed since this process started, as
+// `bridge update` in another terminal leaves it. An earlier install is
+// serve's to judge, whose housekeeping puts back a program that really
+// failed. An install or a rollback of that updater's still under way is
+// waited for first (updater.Updater.WaitSwap): this process is the one that
+// finishes it. A marker that updater armed is then no yes: its swap did not
+// land, and the old program is back. It only reads, and answers no where it
+// cannot: serve says why.
+func menuReplaced(cfgPath string) bool {
+	menuUpdater.WaitSwap()
+	if menuUpdater.SwapPending() {
+		return true
+	}
+	cfg, path, _, _, err := loadServeConfigFile(cfgPath)
+	if err != nil || dataDirAway(path, cfg.DataDir) != nil {
+		return false
+	}
+	st, err := updater.LoadState(cfg.DataDir)
+	return err == nil && !menuUpdater.Armed(st) && st.AttemptedAt.After(menuStarted) &&
+		updater.DecideBootAction(st, version.ServerVersion, time.Now()) == updater.BootInstallFailed
+}
+
 // actStartNow drives a foreground serve session. CRITICAL: each
 // invocation gets its own signal.NotifyContext scope so a Ctrl+C
 // cancels just this serve, not the menu's outer ctx. A second
 // invocation works because the previous serveCtx was scoped here.
+//
+// It ends the menu, before that serve or after it, where an install has
+// replaced the program this process runs (menuReplaced).
 func actStartNow(_ context.Context, _ *bufio.Reader, stdout, stderr io.Writer, s menuState) int {
 	if s.cfgPath == "" {
 		fmt.Fprintln(stderr, menuNoConfigHint)
 		return -1
+	}
+	if menuReplaced(s.cfgPath) {
+		fmt.Fprint(stdout, paint(cBrightYellow, menuUpdateInstalled))
+		return 0
 	}
 	origin, prior := beginMenuServe()
 	defer endMenuServe(origin)
 	serveCtx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	fmt.Fprint(stdout, paint(cBrightCyan, "\n  Starting the bridge — Ctrl+C to stop and return to the menu.\n\n"))
-	_ = runServeForMenu(serveCtx, serveOpts{
+	code := runServeForMenu(serveCtx, serveOpts{
 		configPath:             s.cfgPath,
 		menuBackupOrigin:       origin,
 		priorMenuBackupOrigins: prior,
+		updaterBuilt:           func(u *updater.Updater) { menuUpdater = u },
 	}, stdout, stderr)
+	if menuReplaced(s.cfgPath) {
+		fmt.Fprint(stdout, paint(cBrightYellow, menuUpdateInstalled))
+		return code
+	}
 	fmt.Fprint(stdout, paint(cDim, "\n  Bridge stopped. Returning to the menu.\n"))
 	return -1
 }
 
-// actInstallService routes to the existing packaging.Install path.
+// actInstallService routes to the existing packaging.Install path, through
+// initHost, where a test stands in for it.
 // On Windows-non-elevated, the SCM-install option is gated by
 // installAsServiceLabel; if the user picks it anyway, we surface the
 // elevation error inline rather than letting it crash the menu.
@@ -483,8 +538,10 @@ func actInstallService(_ context.Context, in *bufio.Reader, stdout, stderr io.Wr
 		fmt.Fprintln(stdout, paint(cBrightYellow, "  Running as root will resolve $HOME to /root and"))
 		fmt.Fprintln(stdout, paint(cBrightYellow, "  silently break the bridge config dir at next launch."))
 		fmt.Fprintln(stdout, paint(cBrightYellow, "  Type INSTALL-AS-ROOT to proceed:"))
-		fmt.Fprint(stdout, "  > ")
-		line, _ := in.ReadString('\n')
+		line, _ := atPrompt(func() (string, error) {
+			fmt.Fprint(stdout, "  > ")
+			return in.ReadString('\n')
+		})
 		if strings.TrimSpace(line) != "INSTALL-AS-ROOT" {
 			fmt.Fprintln(stdout, "  cancelled.")
 			return -1
@@ -511,6 +568,27 @@ func actInstallService(_ context.Context, in *bufio.Reader, stdout, stderr io.Wr
 	// WorkingDirectory or an unwritable log path — symptoms include
 	// "service installed" success followed by a daemon that never
 	// listens (qodo PR #65 catch).
+	//
+	// Off Windows the data dir is serve's own, made as serve makes it
+	// (prepareKeptDataDir, backlog B1870): systemd and launchd change into
+	// it before they start the bridge. Windows reads no working directory.
+	dataDir := filepath.Join(filepath.Dir(s.cfgPath), "data")
+	if !s.isWindows {
+		// What serve refuses of a config it loads (serveConfigRefusal) comes
+		// first; a config it does not load is prepareKeptDataDir's to refuse.
+		if cfg, path, _, _, err := loadServeConfigFile(s.cfgPath); err == nil {
+			if refusal := serveConfigRefusal(cfg, path); refusal != nil {
+				fmt.Fprintln(stderr, refusal.printed)
+				fmt.Fprintln(stdout, "  service not installed.")
+				return -1
+			}
+		}
+		var ok bool
+		if dataDir, ok = prepareKeptDataDir(s.cfgPath, stdout, stderr); !ok {
+			fmt.Fprintln(stdout, "  service not installed.")
+			return -1
+		}
+	}
 	logPath, err := packaging.DefaultLogPath()
 	if err != nil {
 		fmt.Fprintf(stderr, "  resolve log path: %v\n", err)
@@ -520,18 +598,13 @@ func actInstallService(_ context.Context, in *bufio.Reader, stdout, stderr io.Wr
 		fmt.Fprintf(stderr, "  mkdir log dir: %v\n", err)
 		return -1
 	}
-	// dataDir = sibling of cfgPath: <cfgDir>/data per init.go's
-	// resolution. Re-deriving here rather than loading the full
-	// config keeps the menu lightweight; the resolved path matches
-	// what init.go set as cfg.DataDir at write time.
-	dataDir := filepath.Join(filepath.Dir(s.cfgPath), "data")
 	params := packaging.Params{
 		BinaryPath: binary,
 		ConfigPath: s.cfgPath,
 		WorkingDir: dataDir,
 		LogPath:    logPath,
 	}
-	unitPath, err := packaging.Install(params)
+	unitPath, err := initHost.install(params)
 	if err != nil {
 		fmt.Fprintf(stderr, "  install failed: %v\n", err)
 		return -1
@@ -549,8 +622,10 @@ func actPair(_ context.Context, in *bufio.Reader, stdout, stderr io.Writer, s me
 		return -1
 	}
 	fmt.Fprintln(stdout)
-	fmt.Fprint(stdout, "  Device name (e.g. \"iPhone 15 Pro\"): ")
-	line, _ := in.ReadString('\n')
+	line, _ := atPrompt(func() (string, error) {
+		fmt.Fprint(stdout, "  Device name (e.g. \"iPhone 15 Pro\"): ")
+		return in.ReadString('\n')
+	})
 	name := strings.TrimSpace(line)
 	if name == "" {
 		fmt.Fprintln(stdout, "  cancelled.")
@@ -631,8 +706,10 @@ func actUninstall(_ context.Context, in *bufio.Reader, stdout, stderr io.Writer,
 	// deferred.
 	serviceStillInstalled := s.kind != packaging.KindNone
 	if s.kind != packaging.KindNone {
-		fmt.Fprintf(stdout, "  Uninstall the %s? [y/N] ", s.kind.Description())
-		line, _ := in.ReadString('\n')
+		line, _ := atPrompt(func() (string, error) {
+			fmt.Fprintf(stdout, "  Uninstall the %s? [y/N] ", s.kind.Description())
+			return in.ReadString('\n')
+		})
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "y") {
 			if _, err := uninstallService(); err != nil {
 				fmt.Fprintf(stderr, "  service uninstall failed: %v\n", err)
@@ -677,8 +754,10 @@ func actUninstall(_ context.Context, in *bufio.Reader, stdout, stderr io.Writer,
 		fmt.Fprintln(stdout, "    Will NOT touch:")
 		fmt.Fprintln(stdout, "      • your music library — this wipe removes only the config dir")
 		fmt.Fprintln(stdout, "        above; --library paths live outside it and are not touched")
-		fmt.Fprint(stdout, "  Type WIPE to confirm: ")
-		line, _ := in.ReadString('\n')
+		line, _ := atPrompt(func() (string, error) {
+			fmt.Fprint(stdout, "  Type WIPE to confirm: ")
+			return in.ReadString('\n')
+		})
 		if strings.TrimSpace(line) == "WIPE" {
 			if err := os.RemoveAll(cfgDir); err != nil {
 				fmt.Fprintf(stderr, "  wipe failed: %v\n", err)

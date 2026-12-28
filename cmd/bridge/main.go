@@ -3382,8 +3382,9 @@ type serveOpts struct {
 	// in for the service. Per invocation for tailscaleCLI's reason.
 	windowsService func() bool
 	// updaterBuilt is handed serve's updater once it is built, before
-	// anything serves. Nil in production; a boot test stands in for an
-	// install of serve's own through it (updater.Updater.NoteArmedForTest).
+	// anything serves. The launcher menu keeps it (actStartNow, backlog
+	// B1869); nil under bridge serve. A boot test stands in for an install of
+	// serve's own through it (updater.Updater.NoteArmedForTest).
 	updaterBuilt func(*updater.Updater)
 	// backupProbeTimeout is how long the early rollback gives its backup to
 	// say its version (backupProbeBound). Zero in production, which gives it

@@ -132,6 +132,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   poisons the diff every tick — and never add a server-computed `elapsedSec`. Expensive snapshots go behind a TTL
   + singleflight and never on a fast tick; a busy/idle gate needs a latch to fire
   one final frame.
+- **The live feed (`GET /api/events`) checks its session (`CheckSession`, `auth-tls.md`) right before each named update and each heartbeat, and ends with it; a feed opened without a session never looks at one** (2026-12-27, backlog B1792). **Don't make the check after a byte of the frame or in `marshalAndPublish` alone, read the deployment mode again, hold the store's lock over a snapshot, a write or a flush, send anything after a check that failed, or promise more.** → History-rules-admin-console.md
 - **Refresh on the pool's DONE+FAILED counters, not a busy→idle edge** — a short
   batch starts and finishes between two frames, so the edge never fires.
 - **A back link is navigation and does not belong in an action row**; a heading

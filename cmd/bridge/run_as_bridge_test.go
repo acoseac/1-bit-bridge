@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/acoseac/1-bit-bridge/internal/backup"
+	"github.com/acoseac/1-bit-bridge/internal/packaging"
 	"github.com/acoseac/1-bit-bridge/internal/updater"
 	"github.com/acoseac/1-bit-bridge/internal/version"
 )
@@ -51,6 +53,12 @@ const (
 	runAsBridgeProbationAskEnv = "CMDBRIDGE_TEST_RUN_AS_BRIDGE_PROBATION_ASK"
 	// runAsBridgeRestoreStallEnv, a file's path, parks the copy's restore.
 	runAsBridgeRestoreStallEnv = "CMDBRIDGE_TEST_RUN_AS_BRIDGE_RESTORE_STALL"
+	// runAsBridgeMenuEnv, a bridge.yaml's path, makes the copy show the
+	// launcher menu over that config, which the bridge itself shows in a
+	// terminal alone. The menu's state is fixed: set up, no service installed,
+	// not running. The host is not asked for it: where a service is installed
+	// there, the menu's first row would start that one.
+	runAsBridgeMenuEnv = "CMDBRIDGE_TEST_RUN_AS_BRIDGE_MENU"
 )
 
 // runAsBridge is the re-exec'd test binary's whole run.
@@ -98,6 +106,15 @@ func runAsBridge() int {
 	// serve the test runs as a process drains as the bridge's does.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// Below that registration, as in main, whose run opens the menu. Above it
+	// the two signals would still end the process by default, and no test
+	// could tell a menu that does nothing about them.
+	if cfgPath := os.Getenv(runAsBridgeMenuEnv); cfgPath != "" {
+		menuStateNow = func() menuState {
+			return menuState{initialized: true, cfgPath: cfgPath, kind: packaging.KindNone, isAdmin: true}
+		}
+		return menuLoop(context.Background(), bufio.NewReader(os.Stdin), os.Stdout, os.Stderr)
+	}
 	return run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 }
 
