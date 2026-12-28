@@ -4610,6 +4610,82 @@ Since backlog B1183, `envBindings` binds no path `envExemptPaths` names: one map
 
 B1183's round 2 refuses what round 1 ignored. Serve and its settings check (`bridge serve --validate-config`) refuse a `BRIDGE_TLS_CERT_PATH` or `BRIDGE_TLS_KEY_PATH` that is set, not empty, and names another path than the one serve would use (`resolveCertPaths`, `BRIDGE_DATA_DIR`'s default included), each resolved as Load resolves the file's paths (`config.ResolvePath`, against the directory of the config's name made absolute and cleaned) and compared exactly, the cert's first, nothing trimmed, opened or followed (`serveConfigRefusal`). Ignored, such a variable let a bridge whose pair it had chosen start on the data dir's pair, or on one it minted, while `serve --validate-config`, the check an updater asks of a candidate before it installs it, passed; the devices that pinned the old certificate then failed their pin. The refusal comes before the data dir's lock, as every refusal from the config does: serve exits 2, or an armed install is rolled back (exit 75), and the reason, `<NAME> differs from the TLS path serve would use. Set tlsCertPath and tlsKeyPath together in bridge.yaml and remove the conflicting variable.`, names the variable and no path. A variable naming the very path serve uses, an empty one and none pass, so a deployment that sets matching ones keeps working; Load, the binding guard, the console's saves and `bridge cert info` are as round 1 left them. `TestServeTLSPathEnvironment` and the TLS row of `TestServeRollsBackAnInstallWhoseVersionRefusesItsSettings` pin it; the record's `### Round 2` has the runs.
 
+## A library folder that holds an output folder is refused before anything changes (backlog B1865, 2026-12-28)
+
+The settings said `upscale.variantsDir: /srv/audio/copies` and the library was
+one folder. `bridge library add /srv/audio` said that the folder was added, and
+so did the console's Library page. The file they saved is one `Config.Validate`
+refuses (`upscale.variantsDir: must not be under a library root`), so the next
+start failed, and so did `bridge scan` and `bridge library remove`: only a text
+editor put it right. Where the folder was the second one, the change from one
+root to two had already wiped the index and unlinked the converted copies, and
+a scan does not bring the copies back. `upscale.tempDir` did the same, with
+upscaling on or off. The other direction was guarded already: the console's
+change of the variants folder asks the library folders twice.
+
+Both ways of adding now ask `Config.CheckAddedRoot` before they change
+anything.
+
+- **It asks about the folder being added alone.** The checks of those two
+  settings are the only ones of `Validate` that one more folder can break, so no
+  candidate config is loaded to find out. It asks `rootContainment`, the
+  predicate `validateVariantsDir` and `validateRenderTempDir` ask, so all three
+  judge a link, an output folder that is not there yet and a volume that folds
+  case alike. A new check of `Validate` that one more folder can break has to be
+  made here as well.
+- **An empty setting refuses nothing.** Its default lies in the data directory,
+  which the scan leaves out, or in the system's temp folder. With the effective
+  variants folder in its place, a folder that holds the data directory would be
+  refused, though the settings load with one.
+- **The words are fixed, and name the setting and no path.** Both ways of
+  adding show them as they are. They do not name `bridge variants move`, which
+  moves the files and leaves the setting: the add would be refused again.
+- **`bridge library add` asks the config its turn of the lock read**, beside the
+  checks of the basename and the links and before it decides on the wipe, never
+  the command's first read: another writer can save an output folder between
+  the two.
+- **The console asks twice, as its change of the variants folder does.** First
+  the settings the bridge runs on, once the folder is found to be one and
+  before `s.mu.Lock()`: a refused folder then costs no running scan, and an
+  output folder on a disk that does not answer holds up that request alone,
+  where under the mutex the console's other changes would wait with it. Then
+  the clone, first of all in the function `UpdateChecked` runs: the variants
+  folder can be saved through this bridge while the add waits for the scanner,
+  and `check()` reads what the save would write only beside another writer's
+  change. Both answer 409 `holds-output-folder`. The second is a `*cfgAbort`,
+  which is why `applyRootAddition` answers through `writeCfgUpdateErr`; the
+  scan under way was stopped by then, so the compensating scan runs after it,
+  as it does after a failed save.
+- **The settings asked are the ones the bridge runs on, not the file's.** Where
+  the variants folder was moved in the file by hand, the bridge writes to the
+  old place until it restarts, and the refusal stands until then. The opposite
+  edit is refused by the turn's `check()` before the wipe, and by the holder
+  before the save.
+- **Every add asks**, the first folder and the third as well as the second.
+
+**Don't refuse for an empty setting's default, ask the command's first read,
+drop either of the console's two questions, move the first under its lock,
+answer the second as a failed save or without the compensating scan, or put a
+path in the refusal.**
+
+Left as they are: a library folder that lies inside an output folder; settings
+the bridge refuses already; a restore that brings such settings back; output
+folders given in the service's environment alone, which a command in another
+shell does not see; and the file's own value where a `BRIDGE_*` variable covers
+it, since the next start reads the variable too.
+
+`cmd/bridge/library_output_folder_test.go` holds the command's half:
+`TestOfflineLibraryAddRefusesAFolderThatHoldsAnOutputFolder`,
+`TestOfflineLibraryAddRefusesAnOutputFolderSavedAfterItsFirstRead` and
+`TestOfflineLibraryAddTakesAFolderBesideTheOutputFolders`.
+`internal/admin/roots_output_folder_test.go` holds the console's:
+`TestTheConsoleRefusesAFolderThatHoldsAnOutputFolder`,
+`TestAFolderRefusedForAnOutputFolderLeavesTheRunningScanAlone` (the first
+question), `TestAnOutputFolderSavedWhileAnAddWaitsRefusesTheAdd` (the second,
+and the compensating scan) and
+`TestTheConsoleTakesAFolderBesideTheOutputFolders`. The record is
+`ops/engineering-log/2026-12/2026-12-28-b1865--fix-b1865-root-holds-output.md`.
+
 ## Config, settings and process lifecycle
 
 - **An install of a target already staged on disk is REFUSED, and the refusal

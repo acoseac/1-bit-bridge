@@ -4351,10 +4351,10 @@ func validateRenderTempDir(tempDir string, libraryRoots []string) error {
 // could say it. Both ways of adding a folder ask this before they change
 // anything, and show its words as they are: they name the setting and no path.
 //
-// The two are the only rules of Validate that one more folder can break, so
-// no candidate config is loaded to find out. An empty setting refuses
-// nothing: its default lies in the data directory, which the scan leaves out,
-// or in the system's temp folder.
+// The checks of those two settings are the only ones of Validate that one
+// more folder can break, so no candidate config is loaded to find out. An
+// empty setting refuses nothing: its default lies in the data directory,
+// which the scan leaves out, or in the system's temp folder.
 func (c *Config) CheckAddedRoot(root string) error {
 	added := []string{root}
 	if dir := c.Upscale.VariantsDir; dir != "" && rootContainment(dir, added) != "" {
