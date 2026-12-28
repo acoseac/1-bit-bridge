@@ -636,28 +636,16 @@ type UploadConfig struct {
 	SessionTTLSeconds int   `yaml:"sessionTtlSeconds,omitempty"`
 	ChunkBytes        int64 `yaml:"chunkBytes,omitempty"`
 
-	// StagingDir is to be the folder uploads are prepared in (backlog B1946).
-	// Declared for its tests: nothing reads it yet.
+	// StagingDir is the folder uploads are prepared in until they are whole,
+	// for a library on a network share, a slow disk or a mounted object store
+	// (backlog B1946). Empty, the default, prepares them in a hidden folder
+	// inside each library root, and a commit is a rename. With a folder named
+	// here a commit copies each file to a temporary name in its root, checks
+	// and syncs the copy, and renames that into place (internal/upload), so it
+	// waits for the copy. Read at startup only: serve refuses to start with
+	// one it cannot use (CheckUploadStagingDir, upload.PrepareStaging).
 	StagingDir string `yaml:"stagingDir,omitempty"`
 }
-
-// CheckUploadStagingDir is to refuse an upload.stagingDir the bridge could not
-// use. Declared for its tests: it refuses nothing yet.
-func (c *Config) CheckUploadStagingDir() error { return nil }
-
-// CheckUploadStagingOverlap is to refuse an upload.stagingDir that is, holds or
-// lies inside another folder of the bridge's, or chosen. Declared for its
-// tests: it refuses nothing yet.
-func (c *Config) CheckUploadStagingOverlap(chosen ...string) error { return nil }
-
-// NOTE: there is deliberately no stagingDir knob. Staging lives inside the
-// target root so that commit is a same-filesystem rename; pointing it at
-// another volume would make every commit a cross-device copy that
-// atomicwrite.RenameWithRetry does not implement (it retries os.Rename and
-// does not handle EXDEV). An inert field that an operator can set and that
-// silently does nothing is worse than no field at all — if the escape hatch is
-// ever wanted, it needs the destination-side temp + copy + fsync + finalize
-// path built with it.
 
 // AtlasConfig governs the optional rich-tier Atlas metadata integration
 // (Phase 2). When Enabled, the bridge accepts metadata pushed by the
@@ -3386,6 +3374,7 @@ func (c *Config) resolvePaths(baseDir string) {
 	// route can set this field without going through Load().
 	c.Upscale.VariantsDir = ResolvePath(baseDir, c.Upscale.VariantsDir)
 	c.Upscale.TempDir = ResolvePath(baseDir, c.Upscale.TempDir)
+	c.Upload.StagingDir = ResolvePath(baseDir, c.Upload.StagingDir)
 	// Direct media's paths (backlog B1004), so a variable's relative or
 	// unclean path resolves and cleans as the file's does, and libraryRoot
 	// compares with libraryRoots as both are written here.
@@ -4350,6 +4339,51 @@ func validateRenderTempDir(tempDir string, libraryRoots []string) error {
 	}
 	if matched := rootContainment(tempDir, libraryRoots); matched != "" {
 		return fmt.Errorf("must not be under a library root, %s (render scratch would land inside the read-only library)", libraryRootIndex(matched, libraryRoots))
+	}
+	return nil
+}
+
+// CheckUploadStagingDir refuses an upload.stagingDir the bridge could not use,
+// naming the setting and the reason but no path. It writes nothing: serve asks
+// it before it makes the folder (upload.PrepareStaging), and so does
+// `serve --validate-config`. A folder that is not there passes where the one
+// above it is, because a start makes its last part, and only that: a disk that
+// is not mounted is then no folder to make.
+func (c *Config) CheckUploadStagingDir() error {
+	dir := c.Upload.StagingDir
+	if dir == "" {
+		return nil
+	}
+	info, err := os.Stat(dir)
+	if _, lerr := os.Lstat(dir); os.IsNotExist(lerr) {
+		info, err = os.Stat(filepath.Dir(dir))
+	}
+	switch at := fsutil.EvalSymlinksOrClean(dir); {
+	case err != nil:
+		return fmt.Errorf("upload.stagingDir: the folder, or the one above it, is not there or cannot be read (%s)", fsutil.ErrorWithoutPath(err))
+	case !info.IsDir():
+		return errors.New("upload.stagingDir: it, or what is above it, is a file and not a folder")
+	case filepath.Dir(at) == at:
+		return errors.New("upload.stagingDir: it must not be the top of a filesystem")
+	}
+	return c.CheckUploadStagingOverlap()
+}
+
+// CheckUploadStagingOverlap refuses an upload.stagingDir that is, holds or
+// lies inside a library root or a folder the bridge keeps its own files in,
+// links resolved on both sides (fsutil.IsUnderAny, which compares a root whose
+// volume is away by its written path). Serve asks it of the config it starts
+// with, and the console and the command line before they add a library root or
+// move the renditions folder: chosen is a folder the config does not name yet.
+func (c *Config) CheckUploadStagingOverlap(chosen ...string) error {
+	at := c.Upload.StagingDir
+	names := append(slices.Repeat([]string{"the folder chosen"}, len(chosen)),
+		"dataDir", "upscale.variantsDir", "upscale.tempDir", "autocert.cacheDir", "a library folder")
+	dirs := slices.Concat(chosen, []string{c.DataDir, c.Upscale.VariantsDir, c.Upscale.TempDir, c.Autocert.CacheDir}, c.LibraryRoots)
+	for i, dir := range dirs {
+		if at != "" && dir != "" && (fsutil.IsUnderAny(at, []string{dir}) != "" || fsutil.IsUnderAny(dir, []string{at}) != "") {
+			return fmt.Errorf("upload.stagingDir and %s must be two separate folders, neither inside the other", names[min(i, len(names)-1)])
+		}
 	}
 	return nil
 }

@@ -126,6 +126,7 @@ The settings in `bridge.yaml` that name paths:
 - `tlsCertPath` and `tlsKeyPath`
 - `autocert.cacheDir`
 - `upscale.variantsDir` and `upscale.tempDir`
+- `upload.stagingDir`
 - `directMedia.libraryRoot`, `directMedia.stateDir`, `directMedia.metricsSocket` and `directMedia.signerSocket`, which a hosted bridge is given through their `BRIDGE_DIRECT_MEDIA_*` variables and never in the file
 
 A relative one resolves against the folder that holds `bridge.yaml`. A `BRIDGE_*` environment variable wins over the setting it names (`BRIDGE_DATA_DIR` over `dataDir`, `BRIDGE_LIBRARY_ROOTS` over `libraryRoots`), and a relative value it gives resolves beside `bridge.yaml` as well. The TLS pair is the exception: a custom `tlsCertPath` and `tlsKeyPath` are set together in `bridge.yaml` (one alone fails validation), and with neither key the pair is `server.crt` and `server.key` in the data directory in effect, which `BRIDGE_DATA_DIR` moves. `BRIDGE_TLS_CERT_PATH` and `BRIDGE_TLS_KEY_PATH` choose nothing: one that is set and not empty must name the path that pair gives, a relative value resolving beside `bridge.yaml` and the two compared as written, with no link followed, or `bridge serve` refuses to start and `bridge serve --validate-config` refuses the settings (exit 78), naming the variable. One that names it may stay.
