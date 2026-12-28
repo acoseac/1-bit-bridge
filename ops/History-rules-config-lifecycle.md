@@ -5070,24 +5070,6 @@ B1183's round 2 refuses what round 1 ignored. Serve and its settings check (`bri
   The updater's and the orphan sweeper's planted nothing and passed with the
   refusal deleted, and backup's had no test.
 
-- **`Uninstall` refuses a system-level install, like `Stop`/`Start`/`Restart` —
-  and the four read ONE predicate.** The condition was spelled out in the first
-  three and missing from the fourth, and the two POSIX uninstallers touch only
-  the fixed USER-level path (`~/Library/LaunchAgents`,
-  `~/.config/systemd/user`) and treat a missing file as success. So against a
-  sudo install `Uninstall` returned `(userPath, nil)`, the menu printed "service
-  uninstalled." with the LaunchDaemon still registered and running, and the same
-  flow then offered `os.RemoveAll(cfgDir)` — config, data, certs and TOKENS —
-  out from under a live bridge. The Windows arm already reasoned about exactly
-  this ("a zombie service reported as a clean uninstall"); the POSIX arms did
-  not. The menu now skips the wipe after a refused uninstall and SAYS SO, since
-  a silently-skipped step reads as the menu being finished.
-  **`NeedsRootFor` is exported so the decision is drivable** — `installedKindForOS`
-  probes absolute paths only root can create, so a behavioural test of the
-  wiring passes on CI whether the call is there or not (verified: the control
-  stayed green). The wiring is pinned structurally by AST across all four entry
-  points; the classification is pinned by table.
-
 - **The folder `upload.stagingDir` names is checked in two steps:
   `CheckUploadStagingDir`, which writes nothing and which serve and its
   settings check both ask (`serveConfigRefusal`), and `upload.PrepareStaging`,
@@ -5148,6 +5130,26 @@ B1183's round 2 refuses what round 1 ignored. Serve and its settings check (`bri
   `TestAPublicServeFinishesAnUploadBesideALibraryItCannotRead`,
   `TestTheCommandLineKeepsOtherFoldersOffTheUploads` and
   `TestAFolderThatOverlapsTheUploadFolderIsRefusedAtTheConsole` pin it.)
+
+- **…and a listing of the backups folder that `os.ReadDir` answers as not
+  there, or as not a directory, asks Lstat before it answers** (2026-10-31,
+  B604's fourth round). `os.ReadDir` opens with `O_DIRECTORY` and answers a
+  regular file with ENOTDIR on every OS, and on Windows `syscall.ENOTDIR`
+  is `Errno(ERROR_PATH_NOT_FOUND)`, which matches `os.ErrNotExist`, so a
+  file where the folder goes listed as no backups on Windows alone: GET
+  /api/backups answered 200 there and 500 elsewhere. `readBackupsDir`,
+  which `List` and the orphan sweep share, takes only Lstat's not-exist for
+  nothing there, and a folder it finds for one made since the listing;
+  another Lstat error is the listing's. Anything else there, a link to
+  nothing included, which listed nothing on every OS until then and through
+  which a snapshot cannot make the folder either (`MkdirAll` answers
+  EEXIST), fails the listing on every OS with one answer naming the folder,
+  `errNotADirectory` (`open <folder>: not a directory`). **Don't take
+  `os.ReadDir`'s not-exist for nothing there where a file can stand in the
+  folder's place, and don't answer a path that is not a folder with
+  `syscall.ENOTDIR`, which on Windows is an absence.**
+  `TestWhatIsWhereTheBackupsFolderGoesListsAlikeOnEveryOS` pins it on every
+  OS: its seam (`SetReadDirForTest`) lists as Windows does.
 
 ## Every stored name is one a pairing code can carry (#1046)
 

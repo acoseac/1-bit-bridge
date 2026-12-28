@@ -196,7 +196,23 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
 - **Env overrides are DERIVED from the Config struct, but no variable sets a path `envExemptPaths` names: the TLS pair is the one `bridge.yaml` names, which paired devices pin, or with neither key `server.crt` and `server.key` in the data dir in effect, and serve refuses a TLS path variable naming another (`serveConfigRefusal`)** (2026-12-07, backlog B1183, two rounds). **Don't bind an exempt path, let such a variable pass, give a list but `libraryRoots` the OS path separator, or drop the two legacy enrich base-URL aliases.** → History-rules-config-lifecycle.md
 - **The three opt-outs, `enrich.enabled`, `enrich.deezerEnabled` and `update.checkEnabled` (since B761's PR 1: the update check's switch, the B761 bullet below), read their variables as their keys read, without regard to case, and a value that reads as neither as off with a Warn naming the variable (`switchEnvPaths`, `readSwitchEnv`); and the holder's save writes each as the file holds it, read in the save's turn, unless the save changed it, then off as false and on as no key, publishing the live value either way (`filedSwitches`), and a writer outside the holder (`config.Edit`, the DAC bind) saves them as the file holds them too (`KeepFiledSwitches`, B761's round 3)** (2026-11-06, backlog B617; the rule is `enrichment.md`'s B617 bullet). **Don't read them by `strconv.ParseBool` with a refusal ignored, or write a variable's value into the file from a save that did not change the switch; every other variable's leaf takes the next bullet's rule (B761).** `TestTheOffSwitchLoads`, `TestAConsoleSaveKeepsTheFilesOwnSwitches`, `TestTheUpdateCheckSwitchLoads`, `TestAConsoleSaveKeepsTheFilesOwnUpdateCheckSwitch`, `TestACLIWritersSaveKeepsTheFilesOwnSwitches` and `TestNoCLIWriterWritesTheOptOutsFromItsEnvironment` pin it.
 - **Every other leaf a `BRIDGE_*` variable set at the start is written by a console save as the file holds it, unless the save changed it: the load records the leaves the variables set (`Config.envSet`, which `Clone` copies), and the holder's save gives each one the update left at its live value, compared by value (`sameValue`: an empty list is none), the file's own value, decoded by `DecodeFile` from the bytes its turn found (`filedEnvValues`, beside `filedSwitches`), and writes it as no key at its zero value, what a file that writes none gives, whatever its tag (`Config.filed`, which `Clone` drops; `Config.marshal` gives such a field of Config's own omitempty on a copy, and every leaf whose tag writes its zero value is one); a leaf the save changed is written and published, and the variable sets it again at the next start, which the Settings page says** (2026-11-08, backlog B761, two rounds). **Don't write a variable's value into the file from a save that left its leaf at that value, or a key for a leaf the file gives only its zero value, read the file's own value but from the turn's bytes through `DecodeFile`, compare a leaf by `reflect.DeepEqual`, leave out a key at another value, re-encode the save through a `yaml.Node`, set a leaf of the saved copy through a pointer the published snapshot holds, or let a clone drop `envSet` or keep `filed`.** → History-rules-config-lifecycle.md
-- **`Uninstall` refuses a system-level install, like `Stop`/`Start`/`Restart` — and the four read ONE predicate.** → History-rules-config-lifecycle.md
+- **`Uninstall` refuses a system-level install, like `Stop`/`Start`/`Restart` —
+  and the four read ONE predicate.** The condition was spelled out in the first
+  three and missing from the fourth, and the two POSIX uninstallers touch only
+  the fixed USER-level path (`~/Library/LaunchAgents`,
+  `~/.config/systemd/user`) and treat a missing file as success. So against a
+  sudo install `Uninstall` returned `(userPath, nil)`, the menu printed "service
+  uninstalled." with the LaunchDaemon still registered and running, and the same
+  flow then offered `os.RemoveAll(cfgDir)` — config, data, certs and TOKENS —
+  out from under a live bridge. The Windows arm already reasoned about exactly
+  this ("a zombie service reported as a clean uninstall"); the POSIX arms did
+  not. The menu now skips the wipe after a refused uninstall and SAYS SO, since
+  a silently-skipped step reads as the menu being finished.
+  **`NeedsRootFor` is exported so the decision is drivable** — `installedKindForOS`
+  probes absolute paths only root can create, so a behavioural test of the
+  wiring passes on CI whether the call is there or not (verified: the control
+  stayed green). The wiring is pinned structurally by AST across all four entry
+  points; the classification is pinned by table.
 - **`POST /api/restart` must invoke the same cancellation closure as
   SIGINT/SIGTERM**, never `os.Exit(0)` — that is what honours the `bgScans`
   WaitGroup (SQLite corruption), cleans up in-flight jobs, and flushes the auth
@@ -503,25 +519,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   first-run cert mint fails. Env overrides apply between defaults and path
   resolution so relative paths keep their config-dir semantics.
 - **`ReapOrphans`-style directory reapers must refuse an empty root, BEFORE anything resolves it — and not because `os.ReadDir("")` reads the working directory, which is false.** **A test of such a refusal must plant something in the working directory** (`t.Chdir` into a temp dir) and require it untouched. → History-rules-config-lifecycle.md
-- **…and a listing of the backups folder that `os.ReadDir` answers as not
-  there, or as not a directory, asks Lstat before it answers** (2026-10-31,
-  B604's fourth round). `os.ReadDir` opens with `O_DIRECTORY` and answers a
-  regular file with ENOTDIR on every OS, and on Windows `syscall.ENOTDIR`
-  is `Errno(ERROR_PATH_NOT_FOUND)`, which matches `os.ErrNotExist`, so a
-  file where the folder goes listed as no backups on Windows alone: GET
-  /api/backups answered 200 there and 500 elsewhere. `readBackupsDir`,
-  which `List` and the orphan sweep share, takes only Lstat's not-exist for
-  nothing there, and a folder it finds for one made since the listing;
-  another Lstat error is the listing's. Anything else there, a link to
-  nothing included, which listed nothing on every OS until then and through
-  which a snapshot cannot make the folder either (`MkdirAll` answers
-  EEXIST), fails the listing on every OS with one answer naming the folder,
-  `errNotADirectory` (`open <folder>: not a directory`). **Don't take
-  `os.ReadDir`'s not-exist for nothing there where a file can stand in the
-  folder's place, and don't answer a path that is not a folder with
-  `syscall.ENOTDIR`, which on Windows is an absence.**
-  `TestWhatIsWhereTheBackupsFolderGoesListsAlikeOnEveryOS` pins it on every
-  OS: its seam (`SetReadDirForTest`) lists as Windows does.
+- **…and a listing of the backups folder that `os.ReadDir` answers as not there, or as not a directory, asks Lstat before it answers** (2026-10-31, B604's fourth round) **Don't take `os.ReadDir`'s not-exist for nothing there where a file can stand in the folder's place, and don't answer a path that is not a folder with `syscall.ENOTDIR`, which on Windows is an absence.** → History-rules-config-lifecycle.md
 - **The retention reap fails closed on an empty live-token set**, and the two
   empty forms are NOT interchangeable: `nil` deletes zero rows while
   `[]string{}` deletes EVERY row — and the caller builds the dangerous spelling.
