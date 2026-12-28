@@ -3859,6 +3859,14 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		fmt.Fprintf(stderr, "config: %v; %s\n", err, nestedRootLinkSteps(err))
 		return 2
 	}
+	// The folder uploads are staged in (backlog B1946), which passed the
+	// settings check above: made where its last part is missing, and tried
+	// with a file. A refusal, never a fall back to the libraries' own folders,
+	// which would fill the disk the operator meant to spare.
+	if err := upload.PrepareStaging(cfg.Upload.StagingDir); err != nil {
+		fmt.Fprintf(stderr, "config: upload.stagingDir: the folder cannot be used: %v\n", err)
+		return 2
+	}
 	// Load reported the configured player's refusal, if any. An override
 	// can introduce a different refusal which still needs its boot warning.
 	var configuredPlayerPlan servePlayerPlan
@@ -6703,6 +6711,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		// had no production caller at all: the option was passed only by two
 		// tests, which is why they were green.
 		upload.WithReclaimable(trashMgr.Reclaimable),
+		upload.WithStagingDir(cfg.Upload.StagingDir),
 		upload.WithDataDir(dataDir),
 		upload.WithRootGuard(writeGuard))
 	// A restore and a commit of one path share the commit's destination lock.

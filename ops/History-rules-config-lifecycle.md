@@ -5070,6 +5070,85 @@ B1183's round 2 refuses what round 1 ignored. Serve and its settings check (`bri
   The updater's and the orphan sweeper's planted nothing and passed with the
   refusal deleted, and backup's had no test.
 
+- **`Uninstall` refuses a system-level install, like `Stop`/`Start`/`Restart` —
+  and the four read ONE predicate.** The condition was spelled out in the first
+  three and missing from the fourth, and the two POSIX uninstallers touch only
+  the fixed USER-level path (`~/Library/LaunchAgents`,
+  `~/.config/systemd/user`) and treat a missing file as success. So against a
+  sudo install `Uninstall` returned `(userPath, nil)`, the menu printed "service
+  uninstalled." with the LaunchDaemon still registered and running, and the same
+  flow then offered `os.RemoveAll(cfgDir)` — config, data, certs and TOKENS —
+  out from under a live bridge. The Windows arm already reasoned about exactly
+  this ("a zombie service reported as a clean uninstall"); the POSIX arms did
+  not. The menu now skips the wipe after a refused uninstall and SAYS SO, since
+  a silently-skipped step reads as the menu being finished.
+  **`NeedsRootFor` is exported so the decision is drivable** — `installedKindForOS`
+  probes absolute paths only root can create, so a behavioural test of the
+  wiring passes on CI whether the call is there or not (verified: the control
+  stayed green). The wiring is pinned structurally by AST across all four entry
+  points; the classification is pinned by table.
+
+- **The folder `upload.stagingDir` names is checked in two steps:
+  `CheckUploadStagingDir`, which writes nothing and which serve and its
+  settings check both ask (`serveConfigRefusal`), and `upload.PrepareStaging`,
+  a real start's alone, which makes its last part and tries a file in it; and
+  whatever adds a library root or moves the renditions asks
+  `CheckUploadStagingOverlap` before it changes anything** (2026-12-28, backlog
+  B1946). The setting names a folder on another disk to prepare uploads in; what
+  an upload does there is `admin-console.md`'s B1946 bullet.
+
+  **The check that writes nothing.** Serve asks it before the data dir's lock,
+  where the early rollback can still put the previous binary back, and
+  `bridge serve --validate-config` asks the same, so an update whose version
+  would refuse the folder is not installed. It refuses a file, a folder whose
+  parent is not there, the top of a filesystem and an overlap, in words that
+  name the setting and no path. A folder of which the last part alone is missing
+  passes, since a start makes it. A missing parent is taken for a disk that is
+  not mounted, and never made.
+
+  **The overlap.** The folder may not be, hold or lie inside a library root,
+  the data dir, `upscale.variantsDir`, `upscale.tempDir` or `autocert.cacheDir`,
+  so that no folder has two owners: a scan walks a library root, and a clean-up
+  of a cache may take what it does not know. Links are resolved on both sides
+  (`fsutil.IsUnderAny`), and of a staging folder that is not there yet, its
+  parent's. A library root whose volume is away is compared by its written path:
+  that it is away is no overlap. The console's add of a root (409) and its move
+  of the renditions (400, both `overlaps-upload-staging`), `bridge library add`
+  and `bridge variants move` ask it before they change anything, since the next
+  start would refuse what they had written.
+
+  **The start's own step.** `runServe` calls `upload.PrepareStaging` after the
+  library roots' checks and before the data dir's lock. It makes the folder's
+  last part, mode 0700, and writes, syncs, renames and deletes one file there.
+  A failure ends the start, exit 2, naming the setting. Nothing falls back to
+  the library's own folder, which would quietly fill the disk the operator
+  meant to spare.
+
+  Accepted: the settings check refuses a parent that is not there, so an update
+  waits while that disk is away. Where the folder's parent is the mount point
+  itself, a start without the mount makes the folder on the disk below it.
+  `bridge library add` knows a folder that only the service's environment names
+  no better than the other settings there: the next start refuses the root.
+
+  **Don't make the folder or try a file in the settings check, make more than
+  its last part, leave out a direction of the overlap or a folder the bridge
+  keeps files in, admit a library root or a folder of the bridge's without
+  asking it, refuse the folder because a library root is away, or start without
+  the folder.**
+  (`TestTheUploadStagingFolderComesFromTheConfig`,
+  `TestAnUploadStagingFolderThatCannotBeUsedIsRefused`,
+  `TestTheUploadStagingFolderStandsApart`,
+  `TestALibraryFolderNamedThroughALinkIsComparedByWhereItLeads`,
+  `TestALibraryThatIsAwayIsComparedByItsWrittenPath`,
+  `TestAFolderChosenLaterIsComparedWithTheUploadStagingFolder`,
+  `TestServeAndItsSettingsCheckRefuseTheSameUploadFolders`,
+  `TestTheSettingsCheckLeavesAMissingUploadFolderMissing`,
+  `TestServeDoesNotStartOverAnUploadFolderItCannotUse`,
+  `TestServePreparesUploadsInTheFolderItIsTold`,
+  `TestAPublicServeFinishesAnUploadBesideALibraryItCannotRead`,
+  `TestTheCommandLineKeepsOtherFoldersOffTheUploads` and
+  `TestAFolderThatOverlapsTheUploadFolderIsRefusedAtTheConsole` pin it.)
+
 ## Every stored name is one a pairing code can carry (#1046)
 
 - **…and every stored name is one a pairing code can CARRY** (#1046). The
