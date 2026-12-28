@@ -5413,6 +5413,27 @@ and the compensating scan) and
   would never reach them. No `log.Printf` anywhere in `internal/`; that is also
   what makes the CodeQL log-injection dismissal sound.
 
+- **On a bridge somebody else runs, hiding a control is not refusing it.**
+  `deployment.managedSettings` covers settings FIELDS;
+  `deployment.managedControls` covers ACTIONS (`restart`, `updates`, `roots`,
+  `variantsDir`, `backups`) — hidden by the console AND refused by the
+  handler, because each is a plain authenticated request a session holder
+  can send by hand. The gate is applied at the ROUTE TABLE, which is where
+  you go to ask what a session can do. **`POST /api/roots` is the one that
+  was a security hole**: it takes any absolute directory that exists (no
+  containment rule, deliberately, for a NAS mount), and the byte routes then
+  serve what is under it — on a shared host, every world-readable file on
+  the box. An unrecognised control name is a no-op PLUS a startup warning,
+  never a config error: refusing would make a binary rolled BACK during an
+  incident fail to start for every tenant at once. The warning names such
+  an entry by its place in the list (`deployment.managedControls[1]`),
+  beside the names this build knows, and never by what it holds, which can
+  be anything (B505's round 4: it logged the entries as written;
+  `UnknownManagedControls`,
+  `TestServeNamesAManagedControlItDoesNotKnowByItsPlace`). The typo guard therefore
+  lives in the program that WRITES the file (the conductor's
+  `managed_controls_test.go`), pinned in both directions.
+
 ## Every stored name is one a pairing code can carry (#1046)
 
 - **…and every stored name is one a pairing code can CARRY** (#1046). The
