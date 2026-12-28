@@ -120,8 +120,9 @@ type DeezerArtist struct {
 	PictureBig string `json:"picture_big"`
 }
 
-// SearchArtist queries Deezer for the best artist image URL. Returns
-// ("", nil) if no match, errNotFound if the API 404s, and
+// SearchArtist queries Deezer for the artist's image URL. Returns
+// ("", nil) if no result is the artist by name (pickDeezerArtist) or the
+// one that is has no picture, errNotFound if the API 404s, and
 // errDeezerIncomplete for an answer it could not take whole.
 func (c *DeezerClient) SearchArtist(ctx context.Context, name string) (imageURL string, err error) {
 	name = strings.TrimSpace(name)
@@ -301,24 +302,27 @@ func hostAllowed(host string, allowed []string) bool {
 	return false
 }
 
-// pickDeezerArtist chooses the best candidate. Exact-name match wins;
-// otherwise the first candidate whose name contains or is contained in
-// the search query.
+// pickDeezerArtist is the result that is query's artist by its name alone, or
+// nil for none, by the passes that accept a MusicBrainz artist by name
+// (indexOfArtist): an equal name, one equal once folded, one equal but for a
+// leading article. A result is not taken for its place in the list, or for a
+// name that holds the query's or is held by it: both stored another artist's
+// photograph under this one's MBID (backlog B1930). Two artists whose names
+// compare equal still pass for one another. Deezer's results carry no score, so
+// pickBestArtist's A4 has no twin here.
+//
+// A blank query is nobody's name and takes nothing. With it refused, no query
+// matches a result that has no name, or only blanks for one.
 func pickDeezerArtist(list []DeezerArtist, query string) *DeezerArtist {
-	q := strings.ToLower(query)
-	for i := range list {
-		if strings.EqualFold(list[i].Name, query) {
-			return &list[i]
-		}
+	if strings.TrimSpace(query) == "" {
+		return nil
 	}
+	names := make([]string, len(list))
 	for i := range list {
-		n := strings.ToLower(list[i].Name)
-		if strings.Contains(n, q) || strings.Contains(q, n) {
-			return &list[i]
-		}
+		names[i] = list[i].Name
 	}
-	if len(list) > 0 {
-		return &list[0]
+	if i := indexOfArtist(names, query); i >= 0 {
+		return &list[i]
 	}
 	return nil
 }

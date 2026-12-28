@@ -715,11 +715,10 @@ func (e *Enricher) searchArtistWithFallbacks(ctx context.Context, attempts []str
 // Baroque, Ensemble" (34 tracks on the production library) resolves through
 // its role-truncated rung — so the MBID names Rachel Podger while the tag
 // names four entities. Handing that tag to Deezer is not merely a worse
-// query: pickDeezerArtist tries exact name, then either-direction substring
-// (under which a candidate literally named "Brecon Baroque" IS contained in
-// the query and wins), and failing both returns list[0] UNCONDITIONALLY. So
-// some artist's portrait gets hardlinked to Rachel Podger's MBID and served
-// by /v1/artist-image from then on.
+// query: pickDeezerArtist takes a result by the name it was asked for, so the
+// tag finds nobody, or an artist of that other name, whose portrait gets
+// hardlinked to Rachel Podger's MBID and served by /v1/artist-image from then
+// on.
 //
 // Before the ladder this could not happen: MusicBrainz was asked with the
 // same string, so a multi-credit tag got no MBID and Deezer was never

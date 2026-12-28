@@ -713,9 +713,9 @@ func (e *Enricher) resolveArtist(ctx context.Context, t *manifest.Track) error {
 	// which re-opens this function's own bug for the one case the on-disk
 	// file doesn't already cover: a sibling whose portrait fetch failed
 	// TRANSIENTLY leaves neither the cached file nor a deezerNegCache entry,
-	// so the retry would query Deezer under the multi-credit tag and
-	// pickDeezerArtist's unconditional list[0] fallback could file some
-	// other artist's portrait under this MBID — permanently.
+	// so the retry would query Deezer under the multi-credit tag, which finds
+	// nobody, or an artist of that other name, whose portrait would be filed
+	// under this MBID — permanently.
 	//
 	// NUL is the separator because it cannot occur in an MBID (hex+dashes)
 	// and the sibling cache-KEY builders already rely on the same property.

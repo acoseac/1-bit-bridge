@@ -1,12 +1,15 @@
 package enrich
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -76,13 +79,12 @@ func TestArtistImageQueryName(t *testing.T) {
 // Rachel Podger while the tag names four entities. resolveArtist then read
 // only res.MBID and handed Deezer the ORIGINAL tag.
 //
-// That is not merely a worse query. pickDeezerArtist tries exact name, then
-// either-direction substring — under which a candidate literally named
-// "Brecon Baroque" IS contained in the tag and wins — and failing both
-// returns list[0] unconditionally. Whatever comes back is hardlinked to
-// Rachel Podger's MBID and served by /v1/artist-image from then on. Before
-// the ladder existed this could not happen: MusicBrainz got the same string,
-// so a multi-credit tag got no MBID and Deezer was never reached.
+// That is not merely a worse query. pickDeezerArtist takes a result by the
+// name it was asked for, so the tag finds nobody, or, as here, an artist of
+// that other name, whose portrait is hardlinked to Rachel Podger's MBID and
+// served by /v1/artist-image from then on. Before the ladder existed this
+// could not happen: MusicBrainz got the same string, so a multi-credit tag got
+// no MBID and Deezer was never reached.
 func TestResolveArtistFetchesPortraitByCanonicalName(t *testing.T) {
 	const (
 		tag       = "Rachel Podger, Conductor, Brecon Baroque, Ensemble"
@@ -101,23 +103,27 @@ func TestResolveArtistFetchesPortraitByCanonicalName(t *testing.T) {
 	}))
 	defer mbSrv.Close()
 
+	// Each result's picture loads, and its bytes say whose it is.
+	jpeg := func(path string) []byte { return append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, path...) }
 	var mu sync.Mutex
-	var deezerQueries []string
+	var deezerQueries, pictures []string
 	deezerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
 		if strings.Contains(r.URL.Path, "search") {
-			mu.Lock()
 			deezerQueries = append(deezerQueries, r.URL.Query().Get("q"))
-			mu.Unlock()
-			// The hazard in miniature: an ensemble named in the tag but
-			// NOT the artist the MBID belongs to. pickDeezerArtist's
-			// substring arm accepts it against the full tag.
+			// The hazard in miniature: beside the artist the MBID belongs
+			// to, an ensemble the tag names and an artist of the tag's
+			// whole name, whom a search by the tag would find.
 			io.WriteString(w, `{"data":[
-				{"id":1,"name":"Brecon Baroque","picture_xl":"`+r.Host+`/wrong.jpg","picture_big":""},
-				{"id":2,"name":"Rachel Podger","picture_xl":"`+r.Host+`/right.jpg","picture_big":""}
+				{"id":1,"name":"Brecon Baroque","picture_xl":"http://`+r.Host+`/ensemble.jpg","picture_big":""},
+				{"id":2,"name":"`+canonical+`","picture_xl":"http://`+r.Host+`/artist.jpg","picture_big":""},
+				{"id":3,"name":"`+tag+`","picture_xl":"http://`+r.Host+`/tag.jpg","picture_big":""}
 			]}`)
 			return
 		}
-		w.Write([]byte{0xFF, 0xD8, 0xFF})
+		pictures = append(pictures, r.URL.Path)
+		w.Write(jpeg(r.URL.Path))
 	}))
 	defer deezerSrv.Close()
 
@@ -128,8 +134,10 @@ func TestResolveArtistFetchesPortraitByCanonicalName(t *testing.T) {
 	}
 	defer func() { _ = store.Close() }()
 
-	e := NewEnricher(store, NewMusicBrainzClient(mbSrv.URL, "t", nil, onSwitches), nil,
-		NewDeezerClient(deezerSrv.URL, "t", nil, onDeezerSwitches), filepath.Join(dir, "artwork"))
+	deezer := NewDeezerClient(deezerSrv.URL, "t", nil, onDeezerSwitches)
+	deezer.SetAllowedImageHostsForTest([]string{"127.0.0.1"})
+	art := filepath.Join(dir, "artwork")
+	e := NewEnricher(store, NewMusicBrainzClient(mbSrv.URL, "t", nil, onSwitches), nil, deezer, art)
 	e.MBMinInterval = 0
 	e.DeezerMinInterval = 0
 
@@ -151,6 +159,17 @@ func TestResolveArtistFetchesPortraitByCanonicalName(t *testing.T) {
 			"so the name handed to Deezer must describe the SAME entity — the raw "+
 			"tag names four", deezerQueries[0], canonical)
 	}
+	if want := []string{"/artist.jpg"}; !slices.Equal(pictures, want) {
+		t.Errorf("Deezer was asked for the pictures %q, want %q, the artist's own alone", pictures, want)
+	}
+	for _, p := range []string{ArtistImagePath(art, mbid), ArtistImagePathByName(art, canonical)} {
+		if got, err := os.ReadFile(p); err != nil || !bytes.Equal(got, jpeg("/artist.jpg")) {
+			t.Errorf("%s holds %q (err %v), want the artist's own picture", filepath.Base(p), got, err)
+		}
+	}
+	if p := ArtistImagePathByName(art, tag); fileExists(p) {
+		t.Errorf("a portrait is stored under the raw tag's name, at %s", filepath.Base(p))
+	}
 }
 
 // TestFetchRecoveredArtistImageSkipsWhenTheMBIDIsNotTheFingerprints is the
@@ -159,15 +178,15 @@ func TestResolveArtistFetchesPortraitByCanonicalName(t *testing.T) {
 // reached pairing a TEXT-resolved MBID with the fingerprint's name — the
 // same mismatch, inverted.
 func TestFetchRecoveredArtistImageSkipsWhenTheMBIDIsNotTheFingerprints(t *testing.T) {
-	var mu sync.Mutex
-	var calls int
-	deezerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		calls++
-		mu.Unlock()
-		io.WriteString(w, `{"data":[{"id":1,"name":"Whoever","picture_xl":"`+r.Host+`/x.jpg","picture_big":""}]}`)
-	}))
-	defer deezerSrv.Close()
+	// Deezer knows the fingerprint's artist by the name asked for, with a
+	// picture that loads.
+	deezerSrv := newCountingUpstream(t, func(u *countingUpstream, w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "search") {
+			io.WriteString(w, `{"data":[{"id":1,"name":"Somebody Else","picture_xl":"`+u.srv.URL+`/x.jpg","picture_big":""}]}`)
+			return
+		}
+		w.Write(switchJPEG)
+	})
 
 	dir := t.TempDir()
 	store, err := manifest.OpenStore(filepath.Join(dir, "bridge.db"))
@@ -176,8 +195,10 @@ func TestFetchRecoveredArtistImageSkipsWhenTheMBIDIsNotTheFingerprints(t *testin
 	}
 	defer func() { _ = store.Close() }()
 
-	e := NewEnricher(store, nil, nil, NewDeezerClient(deezerSrv.URL, "t", nil, onDeezerSwitches),
-		filepath.Join(dir, "artwork"))
+	deezer := NewDeezerClient(deezerSrv.srv.URL, "t", nil, onDeezerSwitches)
+	deezer.SetAllowedImageHostsForTest([]string{"127.0.0.1"})
+	art := filepath.Join(dir, "artwork")
+	e := NewEnricher(store, nil, nil, deezer, art)
 	e.DeezerMinInterval = 0
 
 	textMBID := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -187,23 +208,24 @@ func TestFetchRecoveredArtistImageSkipsWhenTheMBIDIsNotTheFingerprints(t *testin
 	tr := &manifest.Track{Path: "x.flac", ArtistMBID: textMBID}
 	e.fetchRecoveredArtistImage(context.Background(), tr,
 		AcousticMatch{ArtistMBID: fpMBID, ArtistName: "Somebody Else"})
-	mu.Lock()
-	got := calls
-	mu.Unlock()
-	if got != 0 {
-		t.Fatalf("Deezer called %d times; a name that does not describe the MBID it "+
+	if got := deezerSrv.requests(); len(got) != 0 {
+		t.Fatalf("Deezer was asked %q; a name that does not describe the MBID it "+
 			"will be hardlinked under must not be searched", got)
 	}
 
 	// The genuine recovery path — MBID and name from the same match — still
-	// fetches.
+	// fetches: one search, one picture, the portrait stored under that MBID.
 	tr2 := &manifest.Track{Path: "y.flac", ArtistMBID: fpMBID}
 	e.fetchRecoveredArtistImage(context.Background(), tr2,
 		AcousticMatch{ArtistMBID: fpMBID, ArtistName: "Somebody Else"})
-	mu.Lock()
-	got = calls
-	mu.Unlock()
-	if got == 0 {
-		t.Error("the recovered-artist path must still fetch the portrait")
+	want := []string{"GET /search/artist?q=Somebody+Else&limit=5", "GET /x.jpg"}
+	if got := deezerSrv.requests(); !slices.Equal(got, want) {
+		t.Errorf("the recovered artist's portrait was asked for by %q, want %q", got, want)
+	}
+	if got, err := os.ReadFile(ArtistImagePath(art, fpMBID)); err != nil || !bytes.Equal(got, switchJPEG) {
+		t.Errorf("the recovered artist's portrait is %q (err %v), want the picture Deezer gave", got, err)
+	}
+	if fileExists(ArtistImagePath(art, textMBID)) {
+		t.Error("a portrait is stored under the MBID the fingerprint did not name")
 	}
 }

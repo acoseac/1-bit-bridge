@@ -95,6 +95,10 @@ func newPortraitRig(t *testing.T) *portraitRig {
 			http.Redirect(w, req, awayURL, http.StatusFound)
 		case "jpeg/pic":
 			_, _ = w.Write(switchJPEG)
+		case "stranger": // an artist of another name alone, whose picture would load
+			fmt.Fprintf(w, `{"data":[{"id":2,"name":"Somebody Else","picture_xl":%q}]}`, u.srv.URL+"/pic?b=stranger/pic")
+		case "stranger/pic":
+			_, _ = w.Write(append(slices.Clone(switchJPEG), "stranger"...))
 		case "notimage/pic":
 			fmt.Fprint(w, "<html>no picture</html>")
 		case "emptyimage/pic":
@@ -225,6 +229,22 @@ func (r *portraitRig) searches() []string {
 
 func (r *portraitRig) images() int { return r.deezer.count() - len(r.searches()) }
 
+// pictures is every picture Deezer was asked for, by its address, in order:
+// rigPicture for the artist's own, and another one for a stranger's.
+func (r *portraitRig) pictures() []string {
+	var out []string
+	for _, req := range r.deezer.requests() {
+		if address := strings.TrimPrefix(req, "GET "); !strings.HasPrefix(address, "/search/") {
+			out = append(out, address)
+		}
+	}
+	return out
+}
+
+// rigPicture is the address of the picture the rig's Deezer gives an artist
+// whose name answers "jpeg".
+const rigPicture = "/pic?b=jpeg%2Fpic"
+
 // rescanner returns what a rescan does each time path's file changes: the
 // row stored again, unenriched, with its artist tag.
 func (r *portraitRig) rescanner(path, artist string) func() {
@@ -298,6 +318,123 @@ func TestDeferredPortraitSurvivesRestart(t *testing.T) {
 	}
 	if _, names := r.claim("A/1.flac"); names != nil {
 		t.Errorf("the row still waits by %q once its portrait is cached", names)
+	}
+}
+
+// TestAPortraitIsTakenByTheArtistsName: a track's one lookup, whose search
+// finds another artist alone, with a picture that would load, fetches nothing,
+// stores nothing and ends the name: the row waits by none, and neither a second
+// track of the artist nor a restart asks again. Beside it the same lookup finds
+// the artist: one search, one picture and the portrait's two files (backlog
+// B1930). MusicBrainz knows no release here, so the track is stamped as
+// skipped, with its artist.
+func TestAPortraitIsTakenByTheArtistsName(t *testing.T) {
+	for _, c := range []struct {
+		name, answer    string
+		pictures, files []string
+	}{
+		{"another artist alone", "stranger", nil, nil},
+		{"the artist", "jpeg", []string{rigPicture},
+			[]string{ArtistImagePath("", rigArtist), ArtistImagePathByName("", "Dawn")}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			r := newPortraitRig(t)
+			r.deezerOn.Store(true)
+			r.artists["dawn"] = [2]string{rigArtist, "Dawn"}
+			r.answer("Dawn", c.answer)
+			check := func(when string) {
+				t.Helper()
+				if got := r.searches(); !slices.Equal(got, []string{"Dawn"}) {
+					t.Errorf("%s: searched %q, want the artist's name once", when, got)
+				}
+				if got := r.pictures(); !slices.Equal(got, c.pictures) {
+					t.Errorf("%s: asked for the pictures %q, want %q", when, got, c.pictures)
+				}
+				entries, err := os.ReadDir(r.art)
+				var files []string
+				for _, en := range entries {
+					files = append(files, en.Name())
+				}
+				if err != nil || !slices.Equal(files, c.files) {
+					t.Errorf("%s: the cache holds %q (err %v), want %q", when, files, err, c.files)
+				}
+				// A name that ended stays on its row for Retry missing alone
+				// (notePortrait): no probe calls it pending, no page reads it.
+				waits, err := r.store.ArtistMBIDPortraitDeferred(ctx, rigArtist)
+				due, perr := r.store.DeferredPortraitPage(ctx, r.clock().Add(24*time.Hour), 10)
+				if err != nil || perr != nil || waits || len(due) != 0 {
+					t.Errorf("%s: a row still waits by a name: pending %v (err %v), due within a day %+v (err %v)", when, waits, err, due, perr)
+				}
+			}
+
+			var outcomes []string
+			r.e.SetOnOutcomeForTest(func(path string, o Outcome) { outcomes = append(outcomes, path+" "+outcomeName(o)) })
+			r.track("A/1.flac", "dawn", "Album")
+			r.turn()
+			tr, err := r.store.GetTrack(ctx, "A/1.flac")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(outcomes, []string{"A/1.flac skipped"}) || tr.ArtistMBID != rigArtist || stamps(t, r.dbPath, "A/1.flac")[0] == 0 {
+				t.Fatalf("the pass came to %q, artist %q, enriched_at %d; want the track stamped as skipped, with its artist",
+					outcomes, tr.ArtistMBID, stamps(t, r.dbPath, "A/1.flac")[0])
+			}
+			check("after the track's pass")
+			r.track("A/2.flac", "dawn", "Album")
+			r.turn()
+			check("after a second track of the artist")
+			r.reopen()
+			r.rescanner("A/1.flac", "dawn")()
+			r.advance(7 * time.Hour)
+			r.turn()
+			r.turn()
+			check("after a restart and a rescan")
+			if got := unenrichedPaths(t, r.store); len(got) != 0 {
+				t.Errorf("%v still wait for the enricher, so their lookup was never judged", got)
+			}
+		})
+	}
+}
+
+// TestAPortraitIsTakenByTheArtistsSecondName: a search that finds another
+// artist alone ends the one name it was made by. The artist's other name, the
+// fingerprint's, is searched all the same, its picture alone is fetched and
+// stored, and the row waits by no name: in the pass that looks both names up,
+// and in the turn that makes the lookups Deezer's switch held back (backlog
+// B1930).
+func TestAPortraitIsTakenByTheArtistsSecondName(t *testing.T) {
+	for _, leg := range []string{"in the pass", "once Deezer is on"} {
+		t.Run(leg, func(t *testing.T) {
+			r := newPortraitRig(t)
+			r.artists["dawn"] = [2]string{rigArtist, "Dawn"}
+			r.acoustic["A/1.flac"] = AcousticMatch{ArtistMBID: rigArtist, ArtistName: "Dawn Chorus"}
+			r.answer("Dawn", "stranger")
+			r.answer("Dawn Chorus", "jpeg")
+			r.track("A/1.flac", "dawn", "Album")
+			if leg == "once Deezer is on" {
+				r.turn()
+				if _, names := r.claim("A/1.flac"); !slices.Equal(names, []string{"Dawn", "Dawn Chorus"}) {
+					t.Fatalf("with Deezer off the row waits by %q, want both names", names)
+				}
+			}
+			r.deezerOn.Store(true)
+			r.turn()
+			if got := r.searches(); !slices.Equal(got, []string{"Dawn", "Dawn Chorus"}) {
+				t.Errorf("searched %q, want each of the artist's names once", got)
+			}
+			if got := r.pictures(); !slices.Equal(got, []string{rigPicture}) {
+				t.Errorf("asked for the pictures %q, want the artist's own alone, %q", got, rigPicture)
+			}
+			for _, p := range []string{ArtistImagePath(r.art, rigArtist), ArtistImagePathByName(r.art, "Dawn Chorus")} {
+				if got, err := os.ReadFile(p); err != nil || !bytes.Equal(got, switchJPEG) {
+					t.Errorf("%s holds %q (err %v), want the artist's own picture", filepath.Base(p), got, err)
+				}
+			}
+			if _, names := r.claim("A/1.flac"); names != nil {
+				t.Errorf("the row still waits by %q once its portrait is cached", names)
+			}
+		})
 	}
 }
 

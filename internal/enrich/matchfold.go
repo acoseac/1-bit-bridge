@@ -114,10 +114,10 @@ func foldName(s string) string { return foldForMatch(s, false) }
 // "only strip when more than one token remains" was considered and
 // rejected because it would refuse `The Carpenters` -> `carpenters`,
 // the single-token case the feature exists for. And it is applied as a
-// SEPARATE acceptance pass in pickBestArtist, so a non-article match
+// SEPARATE acceptance pass in indexOfArtist, so a non-article match
 // always wins first.
 //
-// Split from foldName rather than folded into it so pickBestArtist can
+// Split from foldName rather than folded into it so indexOfArtist can
 // try the strict form first — see A2/A3 there. That pass derives this
 // from foldName via stripLeadingArticle rather than calling it again,
 // an identity that holds only while the strip is the LAST stage of the
@@ -259,7 +259,7 @@ func foldedTokenContains(a, b string) bool {
 		// every non-alphanumeric rune away: a symbol-only query ("÷",
 		// "†", "!!!") folds to "" and then matches NOTHING, so the album
 		// or artist can never resolve. See acceptFolded in musicbrainz.go
-		// for the raw-equality fallback, and pickBestArtist's A2/A3 for
+		// for the raw-equality fallback, and indexOfArtist's A2/A3 for
 		// the passes that must be skipped outright. Returning true here
 		// instead is not the fix — that accepts everything.
 		return false
