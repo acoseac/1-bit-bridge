@@ -1296,6 +1296,11 @@ type FingerprintSweepCounts struct {
 	Candidates int `json:"candidates"`
 	Resolved   int `json:"resolved"`
 	Requeued   int `json:"requeued"`
+	// KeyRefused says why a pass ended at AcoustID's refusal of the key
+	// (backlog B1824): "invalid", or "user_key_required" where AcoustID asks
+	// for a user's key. Absent for every other pass. The card then says that,
+	// and not the counts: Candidates is what the pass set out to examine.
+	KeyRefused string `json:"keyRefused,omitempty"`
 }
 
 // JobRunState is the minimal last/next-run shape shared by background

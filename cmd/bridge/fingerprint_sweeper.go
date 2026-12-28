@@ -224,6 +224,14 @@ func fingerprintGates(liveCfg func() *config.Config, toolchain *fingerprintToolc
 // switched on while enrich.enabled is off.
 const fingerprintEnrichmentOff = "enrichment_off"
 
+// What a pass AcoustID's refusal of the key ended says of itself
+// (admin.FingerprintSweepCounts.KeyRefused; backlog B1824): the key is wrong,
+// or AcoustID asks for a user's key, which no key saved in Settings answers.
+const (
+	fingerprintKeyInvalid      = "invalid"
+	fingerprintUserKeyRequired = "user_key_required"
+)
+
 // admitted asks enrich.enabled again just before the sweep writes what a
 // lookup taught it (backlog B617): the AcoustID client's own switch and the
 // pass's, through the client (acoustid.Client.Admit). Off, the write is not
@@ -252,13 +260,24 @@ func (s *fingerprintSweeper) sweep(ctx context.Context) *admin.FingerprintSweepC
 	}
 	logger.Info("fingerprint sweep starting", "candidates", len(cands), "workers", s.workers)
 
-	resolved := s.fingerprintAll(ctx, cands)
+	resolved, stopped := s.fingerprintAll(ctx, cands)
 	if ctx.Err() != nil {
 		s.forgetUnqueued(resolved)
 		return nil
 	}
 
 	counts := &admin.FingerprintSweepCounts{Candidates: len(cands), Resolved: len(resolved)}
+	// Said once for the pass, in KeyRefusal's own words: the error carries the
+	// answer's body, which could repeat the key or the URL (backlog B1824).
+	// What the pass matched before the refusal is queued again below, as at
+	// the end of any other pass.
+	if reason, refused := acoustid.KeyRefusal(stopped); refused {
+		logger.Warn("fingerprint: AcoustID refused the key; the pass ends here", "reason", reason)
+		counts.KeyRefused = fingerprintKeyInvalid
+		if acoustid.UserKeyRequired(stopped) {
+			counts.KeyRefused = fingerprintUserKeyRequired
+		}
+	}
 	// Cache writes complete before the re-queue: the enricher must be able to
 	// find an answer for every path it is handed. Reversed, a row could be
 	// picked up on enriched_at=0 before its verdict existed, miss the cache,
@@ -543,12 +562,22 @@ func (s *fingerprintSweeper) resolveCandidates(in []candidate) []candidate {
 // errSweepFull stops the candidate stream once the per-run cap is reached.
 var errSweepFull = errors.New("fingerprint: per-run cap reached")
 
-// fingerprintAll runs the workers and returns the paths that resolved.
-func (s *fingerprintSweeper) fingerprintAll(ctx context.Context, cands []candidate) []manifest.AcoustIDMatch {
+// fingerprintAll runs the workers and returns the paths that resolved, and
+// what ended the pass before its last candidate, nil where nothing did.
+//
+// The workers run on a context of their own, under the pass's (backlog B1824).
+// The first answer that refuses the key cancels theirs, so no worker takes
+// another song, and a decode or a lookup under way stops as at a shutdown. The
+// pass's context stays live, and with it the re-queue of what was matched
+// before the refusal.
+func (s *fingerprintSweeper) fingerprintAll(ctx context.Context, cands []candidate) ([]manifest.AcoustIDMatch, error) {
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
 	jobs := make(chan candidate)
 	var (
 		mu       sync.Mutex
 		resolved []manifest.AcoustIDMatch
+		taken    bool // resolved has been returned: nothing after it is queued
 		wg       sync.WaitGroup
 	)
 
@@ -560,9 +589,16 @@ func (s *fingerprintSweeper) fingerprintAll(ctx context.Context, cands []candida
 				if ctx.Err() != nil {
 					return
 				}
-				if m, ok := s.fingerprintOne(ctx, c); ok {
+				if m, ok := s.fingerprintOne(ctx, c, stop); ok {
 					mu.Lock()
-					resolved = append(resolved, m)
+					if taken {
+						// The grace below ran out on this worker, and nothing
+						// queues its match again. Kept, it would hold the song
+						// out of every later pass (see forgetUnqueued).
+						s.cache.Forget(m.Path)
+					} else {
+						resolved = append(resolved, m)
+					}
 					mu.Unlock()
 				}
 			}
@@ -588,6 +624,7 @@ func (s *fingerprintSweeper) fingerprintAll(ctx context.Context, cands []candida
 	// process blocked in a FUSE syscall sits in uninterruptible sleep and will
 	// not take the signal until the driver unblocks, so a worker can outlive
 	// cancellation and an unbounded wait would hold the bgWriters join open.
+	// A refused key is such a cancellation, on a bridge that goes on running.
 	//
 	// An earlier version applied the grace unconditionally, which capped every
 	// sweep at 60s: the workers kept running past it while the sweep reported
@@ -600,7 +637,8 @@ func (s *fingerprintSweeper) fingerprintAll(ctx context.Context, cands []candida
 
 	mu.Lock()
 	defer mu.Unlock()
-	return append([]manifest.AcoustIDMatch(nil), resolved...)
+	taken = true
+	return append([]manifest.AcoustIDMatch(nil), resolved...), context.Cause(ctx)
 }
 
 // waitForWorkers blocks until the workers finish, or — if the context is
@@ -626,9 +664,9 @@ func waitForWorkers(ctx context.Context, grace time.Duration, done <-chan struct
 	}
 }
 
-// sweeperDrainGrace bounds how long a CANCELLED sweep waits for its workers
-// before giving up on them. It is a shutdown bound, not a sweep budget — a
-// healthy sweep is never subject to it.
+// sweeperDrainGrace bounds how long a CANCELLED sweep, or one a refused key
+// ended, waits for its workers before giving up on them. It is a shutdown
+// bound, not a sweep budget — a healthy sweep is never subject to it.
 const sweeperDrainGrace = 30 * time.Second
 
 // fingerprintDecodeTimeout is how long one fpcalc may run. Measured on
@@ -659,8 +697,9 @@ func (s *fingerprintSweeper) fpcalcBudget() time.Duration {
 
 // fingerprintOne decodes, looks up, and records one track. Returns the match
 // and true when the gate accepted one, which the sweep's re-queue records
-// with the track's provenance (ResetEnrichedByPaths).
-func (s *fingerprintSweeper) fingerprintOne(ctx context.Context, c candidate) (manifest.AcoustIDMatch, bool) {
+// with the track's provenance (ResetEnrichedByPaths). An answer that refuses
+// the key goes to stop, which ends the pass (fingerprintAll).
+func (s *fingerprintSweeper) fingerprintOne(ctx context.Context, c candidate, stop context.CancelCauseFunc) (manifest.AcoustIDMatch, bool) {
 	key := acoustid.Key{Path: c.path, Size: c.size, MTimeNS: c.mtimeNS}
 
 	// The rate-limit pause gates the DECODE, not just the lookup. fpcalc costs
@@ -746,6 +785,15 @@ func (s *fingerprintSweeper) fingerprintOne(ctx context.Context, c candidate) (m
 		// TRANSIENT failures are not cached: the next sweep must retry them,
 		// or a brief outage would permanently mark a whole batch unmatched.
 		if !acoustid.IsTransient(err) && s.admitted(ctx) {
+			// A refused key says nothing about the song (backlog B1824): kept
+			// as a miss, it held every song of the pass out of the later ones,
+			// after the key was put right too. Nothing is kept, and the pass
+			// ends here, since every song left would be read whole and then
+			// refused as well. sweep says so, once.
+			if _, refused := acoustid.KeyRefusal(err); refused {
+				stop(err)
+				return manifest.AcoustIDMatch{}, false
+			}
 			logger.Warn("fingerprint: lookup", "path", c.path, "err", err)
 			s.cache.Set(key, acoustid.Outcome{})
 		}

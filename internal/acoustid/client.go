@@ -194,6 +194,16 @@ const (
 	errCodeTooManyRequests = 14
 )
 
+// The codes that refuse the key and say nothing about the song, from the
+// source of AcoustID's own server: a wrong application key, a wrong user key,
+// and, from 1 January 2027, a lookup sent without a user's key. All three come
+// as an HTTP 400. See KeyRefusal.
+const (
+	errCodeInvalidAPIKey     = 4
+	errCodeInvalidUserAPIKey = 6
+	errCodeUserKeyRequired   = 21
+)
+
 // ErrNoMatch reports that AcoustID answered cleanly and knows nothing about
 // this fingerprint. Distinct from an error: it is a fact about the audio, and
 // callers record it rather than retrying.
@@ -504,8 +514,15 @@ func (e *RateLimitError) Error() string {
 	return e.err.Error()
 }
 
-// Unwrap returns nil when there is no cause, which errors.Is/As handle.
-func (e *RateLimitError) Unwrap() error { return e.err }
+// Unwrap returns nil when there is no cause, which errors.Is/As handle, and for
+// a nil *RateLimitError, which errors.As unwraps while it looks for another
+// type.
+func (e *RateLimitError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.err
+}
 
 // IsTransient reports whether err is worth retrying later.
 //
@@ -564,6 +581,63 @@ func IsTransient(err error) bool {
 	// Nothing answered. Classifying that persistent is the PR #74 poisoning
 	// class.
 	return neterr.IsOutage(err)
+}
+
+// userKeyRequiredReason is KeyRefusal's reason for code 21, which
+// UserKeyRequired knows it by.
+const userKeyRequiredReason = "a user key is required (code 21)"
+
+// KeyRefusal reports whether err is AcoustID refusing the key a lookup was
+// sent with, and why. Such an answer says nothing about the song, so nothing
+// is kept for it, and every other song would get the same one (backlog B1824).
+//
+// Refused: the three key codes, under HTTP 200 or an error status, and any 401
+// or 403 whatever its body says. Never a rate limit or a 5xx, whatever the
+// body says: those pass on their own. It is decided by type, code and status,
+// never by the message's words: "invalid API key" under another code is no
+// refusal, and a body cut short, or one that is not JSON, holds no code.
+//
+// The reason is this package's own text, for a log line. Don't log the error
+// in its place: that text carries the answer's body, which could repeat the
+// key or the URL.
+func KeyRefusal(err error) (reason string, refused bool) {
+	var rle *RateLimitError
+	if err == nil || neterr.HasNilDNSError(err) || errors.As(err, &rle) {
+		return "", false
+	}
+	status, code := 0, 0
+	var herr *httpError
+	var uerr *upstreamError
+	if errors.As(err, &herr) && herr != nil {
+		status = herr.StatusCode
+		var payload lookupResponse
+		if json.Unmarshal([]byte(herr.Body), &payload) == nil && payload.Error != nil {
+			code = payload.Error.Code
+		}
+	} else if errors.As(err, &uerr) && uerr != nil {
+		code = uerr.Code
+	}
+	switch {
+	case status == http.StatusTooManyRequests || status >= 500:
+		return "", false
+	case code == errCodeInvalidAPIKey:
+		return "wrong application key (code 4)", true
+	case code == errCodeInvalidUserAPIKey:
+		return "wrong user key (code 6)", true
+	case code == errCodeUserKeyRequired:
+		return userKeyRequiredReason, true
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return fmt.Sprintf("HTTP %d", status), true
+	}
+	return "", false
+}
+
+// UserKeyRequired reports whether err is the one refusal another application
+// key does not end: a lookup without a user's key, which this bridge does not
+// send yet.
+func UserKeyRequired(err error) bool {
+	reason, _ := KeyRefusal(err)
+	return reason == userKeyRequiredReason
 }
 
 // statusFromMessage recovers the status code from httpError's stable

@@ -417,6 +417,126 @@ func TestIsTransientSurvivesATypedNilEnvelope(t *testing.T) {
 	}
 }
 
+// wantKeyRefusal holds KeyRefusal and UserKeyRequired to one answer: the key
+// refused for reason or, where reason is empty, not refused.
+func wantKeyRefusal(t *testing.T, err error, reason string) {
+	t.Helper()
+	got, refused := KeyRefusal(err)
+	if got != reason || refused != (reason != "") {
+		t.Errorf("KeyRefusal of a %T = (%q, %v), want (%q, %v)", err, got, refused, reason, reason != "")
+	}
+	if got, want := UserKeyRequired(err), reason == "a user key is required (code 21)"; got != want {
+		t.Errorf("UserKeyRequired of a %T = %v, want %v", err, got, want)
+	}
+}
+
+// TestKeyRefusalTellsARefusedKeyFromEveryOtherAnswer asks of each answer as
+// Lookup returns it, and of the same wrapped (backlog B1824). AcoustID's three
+// key codes refuse the key under any status but a rate limit's or a server
+// failure's, and so does a 401 or a 403 whatever its body says. An answer with
+// a Retry-After the client can use, one about the song, and one that only
+// names the key in its message refuse nothing.
+func TestKeyRefusalTellsARefusedKeyFromEveryOtherAnswer(t *testing.T) {
+	const (
+		wrongKey     = "wrong application key (code 4)"
+		wrongUserKey = "wrong user key (code 6)"
+		noUserKey    = "a user key is required (code 21)"
+		page         = "<html><body>invalid API key</body></html>"
+	)
+	envelope := func(code int, message string) string {
+		return fmt.Sprintf(`{"status":"error","error":{"code":%d,"message":%q}}`, code, message)
+	}
+	refused := envelope(4, "invalid API key")
+	for _, tc := range []struct {
+		name       string
+		status     int
+		retryAfter string
+		body       string
+		reason     string
+	}{
+		{"HTTP 400, code 4", 400, "", refused, wrongKey},
+		{"HTTP 400, code 6", 400, "", envelope(6, "invalid user API key"), wrongUserKey},
+		{"HTTP 400, code 21", 400, "", envelope(21, "user key required"), noUserKey},
+		{"HTTP 200, code 4", 200, "", refused, wrongKey},
+		{"HTTP 200, code 6", 200, "", envelope(6, "invalid user API key"), wrongUserKey},
+		{"HTTP 200, code 21", 200, "", envelope(21, "user key required"), noUserKey},
+		{"a bare 401", 401, "", "", "HTTP 401"},
+		{"a bare 403", 403, "", "", "HTTP 403"},
+		{"a 401 with a page of HTML", 401, "", page, "HTTP 401"},
+		{"a 403 with another code", 403, "", envelope(3, "invalid fingerprint"), "HTTP 403"},
+		{"a 401 with a key code", 401, "", refused, wrongKey},
+		{"code 4 with a Retry-After of no use", 400, "0", refused, wrongKey},
+
+		{"a 401 with a Retry-After", 401, "5", "", ""},
+		{"a 403 with a Retry-After", 403, "5", "", ""},
+		{"HTTP 400, code 4, with a Retry-After", 400, "5", refused, ""},
+		{"HTTP 429", 429, "", "", ""},
+		{"HTTP 429, code 4", 429, "", refused, ""},
+		{"HTTP 500, code 4", 500, "", refused, ""},
+		{"HTTP 503", 503, "", "", ""},
+		{"HTTP 503, code 4", 503, "", refused, ""},
+		{"HTTP 200, code 5", 200, "", envelope(5, "internal error"), ""},
+		{"HTTP 200, code 14", 200, "", envelope(14, "rate limit exceeded"), ""},
+		{"HTTP 400, code 3", 400, "", envelope(3, "invalid fingerprint"), ""},
+		{"code 3 whose message names the key", 400, "", envelope(3, "invalid API key"), ""},
+		{"code 4 in a body cut short", 400, "", envelope(4, strings.Repeat("x", 600)), ""},
+		{"HTTP 400 with a page of HTML", 400, "", page, ""},
+		{"HTTP 200 with a page of HTML", 200, "", page, ""},
+		{"a bare 400", 400, "", "", ""},
+		{"an envelope with no error", 400, "", `{"status":"error"}`, ""},
+		{"an error that is only words", 400, "", `{"status":"error","error":"invalid API key"}`, ""},
+		{"a clean no-match", 200, "", `{"status":"ok","results":[]}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				if tc.retryAfter != "" {
+					w.Header().Set("Retry-After", tc.retryAfter)
+				}
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			})
+			_, err := c.Lookup(context.Background(), testFP())
+			if err == nil {
+				t.Fatal("the lookup must fail")
+			}
+			wantKeyRefusal(t, err, tc.reason)
+			wantKeyRefusal(t, fmt.Errorf("lookup: %w", err), tc.reason)
+		})
+	}
+}
+
+// TestKeyRefusalOfAnErrorThatCarriesNoAnswer: the sweeper asks about every
+// error it does not take for a passing one, so an error with no answer of
+// AcoustID's in it refuses nothing, and a typed nil, alone or inside a chain,
+// is no panic.
+func TestKeyRefusalOfAnErrorThatCarriesNoAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"nil", nil},
+		{"a nil *httpError", (*httpError)(nil)},
+		{"a nil *upstreamError", (*upstreamError)(nil)},
+		{"a nil *RateLimitError", (*RateLimitError)(nil)},
+		{"a nil *net.DNSError", (*net.DNSError)(nil)},
+		{"a rate limit with no cause", &RateLimitError{RetryAfter: time.Second}},
+		{"enrichment switched off", enrichgate.ErrOff},
+		{"a cancelled lookup", context.Canceled},
+		{"a lookup out of time", context.DeadlineExceeded},
+		{"a refused connection", &net.OpError{Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}},
+		{"a refusal's words alone", errors.New("acoustid: HTTP 401: invalid API key")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantKeyRefusal(t, tc.err, "")
+			wantKeyRefusal(t, nilCarrier{inner: tc.err}, "")
+		})
+	}
+	// The sweeper asks IsTransient first, which panicked on this one too.
+	if !IsTransient((*RateLimitError)(nil)) {
+		t.Error("a nil *RateLimitError must read as a rate limit, which is transient")
+	}
+}
+
 // TestStatusFromMessageRecognisesWrappedErrors — the fallback path parses the status out of
 // httpError's own stable prefix. It must never read a number that merely
 // appears inside an upstream body.

@@ -14,10 +14,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/acoustid"
 	"github.com/acoseac/1-bit-bridge/internal/admin"
+	"github.com/acoseac/1-bit-bridge/internal/enrichgate"
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 )
 
@@ -443,6 +445,78 @@ func TestARefusedKeyStopsWhatIsUnderWay(t *testing.T) {
 				t.Errorf("the next pass asked for %q, want %q", again, offered)
 			}
 			k.wantKept(t, "with the right key", map[string]string{held: keptMatch, refused: keptMatch})
+		})
+	}
+}
+
+// answeredBy is an AcoustID with no network in between.
+type answeredBy func(*http.Request) (*http.Response, error)
+
+func (f answeredBy) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// TestAWorkerThePassGaveUpOnKeepsNoMatch: a pass the key ended waits
+// sweeperDrainGrace for its workers. One that comes back within it hands its
+// match to the pass, which queues the song again. One that comes back after it
+// finds the pass gone and keeps nothing: a match left in memory, which no pass
+// queues again, would hold its song out of every later one. The two rows
+// differ only in when the worker comes back, on synctest's clock.
+func TestAWorkerThePassGaveUpOnKeepsNoMatch(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		back time.Duration // when the matched worker comes back
+		kept int           // the matches the pass returns, and what stays in memory
+	}{
+		{"within the grace", sweeperDrainGrace / 2, 1},
+		{"after the grace", 2 * sweeperDrainGrace, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var asked atomic.Int64
+				var matched atomic.Bool // the match has been read to its end
+				back := make(chan struct{})
+				acoustID := answeredBy(func(req *http.Request) (*http.Response, error) {
+					if asked.Add(1) > 1 {
+						return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{}, Request: req,
+							Body: io.NopCloser(strings.NewReader(refusedKeyAnswer))}, nil
+					}
+					match := io.NopCloser(strings.NewReader(switchAcoustIDMatch))
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Request: req,
+						Body: &bodyEOFHook{ReadCloser: match, at: func() { matched.Store(true) }}}, nil
+				})
+				// The client asks its switch once it has read an answer: the
+				// worker with the match stays in that ask until back closes.
+				on := func() bool {
+					if matched.CompareAndSwap(true, false) {
+						<-back
+					}
+					return true
+				}
+				s := &fingerprintSweeper{
+					client:  acoustid.NewClient("http://acoustid.test", "k", "ua", &http.Client{Transport: acoustID}, enrichgate.Enrichment(on)),
+					cache:   acoustid.NewCache(16),
+					workers: 2,
+					compute: func(context.Context, string, time.Duration) (acoustid.Fingerprint, error) {
+						return acoustid.Fingerprint{Value: "AQABz0mUaEkSRZEG", Duration: switchDuration, DistinctB64: 40}, nil
+					},
+				}
+				song := func(name string) candidate {
+					return candidate{path: name, absPath: name, size: 5, mtimeNS: 1, durationS: switchDuration, artist: "Some Artist"}
+				}
+
+				time.AfterFunc(tc.back, func() { close(back) })
+				matches, stopped := s.fingerprintAll(context.Background(), []candidate{song("a.flac"), song("b.flac")})
+				if _, refused := acoustid.KeyRefusal(stopped); !refused {
+					t.Errorf("the pass ended on %v, want the refusal of the key", stopped)
+				}
+				if len(matches) != tc.kept {
+					t.Errorf("the pass returned %d match(es), want %d", len(matches), tc.kept)
+				}
+				time.Sleep(2 * tc.back)
+				synctest.Wait()
+				if n := s.cache.Len(); n != tc.kept {
+					t.Errorf("%d song(s) in memory once the worker is back, want %d", n, tc.kept)
+				}
+			})
 		})
 	}
 }
