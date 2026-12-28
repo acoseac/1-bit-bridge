@@ -26,9 +26,9 @@ bridge's own certificate, which it refuses under that name, while the good pair 
   would then record its complete answer, and the next one would be a day off with no name there: the same loss by
   another way. So a miss takes the name away and publishes before it is recorded, and a complete answer sets the name
   and the pair in one step with the wait.
-- **After a mint that a leaving client cut off, the loop checks again within 30 seconds, and mints if it has to.** A click's mint runs on its
-  request's context. The answer is settled by then, so a tab closed during the first mint would have left the bridge
-  without a certificate until the next day. The review of this change found it.
+- **After a mint that a leaving client cut off, the loop checks again within 30 seconds, and mints if it has to.** A
+  click's mint runs on its request's context. The answer is settled by then, so a tab closed during the first mint
+  would have left the bridge without a certificate until the next day. The review of this change found it.
 - **A folder for the certificate that can't be made is a settled answer too.** The name was complete, and asking
   Tailscale again would not make the folder.
 - **No lock across a call, and no time in which an unconfirmed name stays.** A call that hangs would block the button,
