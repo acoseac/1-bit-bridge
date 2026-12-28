@@ -4,10 +4,13 @@ package updater
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
+
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
 // swapFallbacks drives swapBinary over the four combinations of the two
@@ -187,6 +190,45 @@ func TestSwapBinaryPreservesTheInstalledMode(t *testing.T) {
 				t.Errorf("installed mode = %#o, want %#o — an update must not change the binary's permissions", got, 0o755)
 			}
 		})
+	}
+}
+
+// TestASwapAsRootKeepsTheProgramsOwnerAcrossVolumes is
+// TestASwapAsRootKeepsTheProgramsOwner where the new program is copied onto
+// the program's volume, with hardlinks and through the two renames of a file
+// system without them. The settings check's candidate is copied as it is
+// staged for its check (stageForCheck), before this test's root begins.
+func TestASwapAsRootKeepsTheProgramsOwnerAcrossVolumes(t *testing.T) {
+	for _, fb := range []swapFallbacks{
+		{name: "hardlinks", crossDevice: true},
+		{name: "no hardlinks", noHardlink: true, crossDevice: true},
+	} {
+		for _, mode := range []os.FileMode{0o700, 0o750, 0o755} {
+			for _, checked := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s, %#o, the checked candidate: %t", fb.name, mode, checked), func(t *testing.T) {
+					live := fakeBinaryAt(t, t.TempDir(), "bridge", "OLD", mode)
+					newBin := fakeBinary(t, t.TempDir(), "bridge", "NEW")
+					traceOf := installFallbackStubs(t, fb, live)
+					if checked {
+						staged, err := stageForCheck(newBin, live)
+						if err != nil {
+							t.Fatal(err)
+						}
+						newBin = staged
+					}
+					changes, restore := fsutil.SimulateRootForTest(4242, 4243)
+					defer restore()
+					if err := swapBinary(live, newBin, ".bak", nil); err != nil {
+						t.Fatalf("swapBinary: %v", err)
+					}
+					requireSwappedForItsOwner(t, live, mode, changes())
+					trace := traceOf()
+					if indexOf(trace, "copy") < 0 || (indexOf(trace, "vacate") >= 0) != fb.noHardlink {
+						t.Errorf("trace %v: want the copy across volumes, and the two renames only where there is no hardlink", trace)
+					}
+				})
+			}
+		}
 	}
 }
 

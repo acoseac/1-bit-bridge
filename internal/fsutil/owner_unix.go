@@ -85,6 +85,28 @@ func keepOwner(staged *os.File, dst string) error {
 	return giveStaged(s, staged, dst, want)
 }
 
+// keepOwnerOf is keepOwner through a descriptor of its own on the staged file.
+// Who this process is comes first: nobody but root needs the file open.
+func keepOwnerOf(staged, dst string) error {
+	if currentOwnerSeams().euid() != 0 {
+		return nil
+	}
+	f, err := openLockFileNoFollow(staged, 0, false)
+	if err != nil {
+		return fmt.Errorf("open the file staged for %s: %w", dst, err)
+	}
+	err = keepOwner(f, dst)
+	if cerr := f.Close(); cerr != nil {
+		// keepOwner's error in words alone: a caller that goes on past
+		// ErrOwnerChangeRefused does not go on past this.
+		if err != nil {
+			cerr = fmt.Errorf("%w (and before it: %v)", cerr, err)
+		}
+		return fmt.Errorf("close the file staged for %s: %w", dst, cerr)
+	}
+	return err
+}
+
 // keepOwnerIn is keepOwner with dst's owner looked up through r. The path a
 // record or an error names is r's own spelling of it.
 func keepOwnerIn(r *os.Root, staged *os.File, dst string) error {
@@ -110,8 +132,8 @@ func giveStaged(s *ownerSeams, staged *os.File, dst string, want fileOwner) erro
 		return nil
 	}
 	if err := s.chown(staged, dst, want); err != nil {
-		return fmt.Errorf("give the file staged for %s to uid %d gid %d, the owner of what it replaces: %w",
-			dst, want.uid, want.gid, err)
+		return fmt.Errorf("give the file staged for %s to uid %d gid %d, the owner of what it replaces: %w: %w",
+			dst, want.uid, want.gid, ErrOwnerChangeRefused, err)
 	}
 	return nil
 }

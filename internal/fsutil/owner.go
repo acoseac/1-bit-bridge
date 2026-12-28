@@ -1,6 +1,9 @@
 package fsutil
 
-import "os"
+import (
+	"errors"
+	"os"
+)
 
 // KeepOwner gives a file staged for a rename-into-place the owner of the
 // file it will replace, when this process runs as root. Callers are the
@@ -38,6 +41,24 @@ import "os"
 // the chown: the staged file already reports the owner wanted.
 func KeepOwner(staged *os.File, dst string) error {
 	return keepOwner(staged, dst)
+}
+
+// ErrOwnerChangeRefused is what an error of KeepOwner, KeepOwnerIn or
+// KeepOwnerOf matches where the change of owner itself was refused, as a file
+// system or a container that allows none refuses it, and only there. The
+// updater's swap goes on past that one refusal where everybody may run the
+// program (backlog B1834).
+var ErrOwnerChangeRefused = errors.New("the change of owner was refused")
+
+// KeepOwnerOf is KeepOwner for a staged file its writer has closed: the
+// program an update is about to put at dst. A process that is not root opens
+// nothing. Root opens the file without following a link, so that nothing but
+// the entry at staged is ever given away, and refuses a link there, or
+// anything else that is no regular file (ErrLockFileNotAFile). A close that
+// fails is an error too, which never matches ErrOwnerChangeRefused. On Windows
+// it does nothing.
+func KeepOwnerOf(staged, dst string) error {
+	return keepOwnerOf(staged, dst)
 }
 
 // MkdirAll creates path and any parents it lacks, as os.MkdirAll does.

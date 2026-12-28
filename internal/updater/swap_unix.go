@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
 // linkFunc / renameFunc indirect os.Link / os.Rename so tests can force
@@ -70,9 +72,10 @@ var linkFunc = os.Link
 // filesystem mutation and aborts the swap on error; see State.SwapStarted.
 // The window it closes is a Windows one — this path reaches its first
 // mutation in microseconds — but the hook fires on both platforms so the
-// marker's meaning is identical everywhere. The staging, the mode and the
-// capabilities come before it (backlog B898), as Windows' staging and probes
-// do: a step that fails there moved nothing and armed nothing.
+// marker's meaning is identical everywhere. The staging, the mode, the owner
+// (backlog B1834) and the capabilities come before it (backlog B898), as
+// Windows' staging and probes do: a step that fails there moved nothing and
+// armed nothing.
 func swapBinary(dst, newBinary, backupExt string, markSwapStarted func() error) error {
 	bak := dst + backupExt
 	// Stage BEFORE anything is vacated. On this path it changes nothing
@@ -104,6 +107,12 @@ func swapBinary(dst, newBinary, backupExt string, markSwapStarted func() error) 
 		if err := os.Chmod(staged, mode); err != nil {
 			return fmt.Errorf("chmod staged binary: %w", err)
 		}
+	}
+	// Before the capabilities, which Linux takes from a file whose owner
+	// changes, and not in stageForCheck: root still runs the candidate for its
+	// settings check then, and another user could change it.
+	if err := keepInstalledOwner(dst, staged, mode); err != nil {
+		return err
 	}
 	// The operator's setcap on the binary, where this process may set it
 	// (backlog B660's second round).
@@ -183,6 +192,34 @@ func installedMode(dst string) os.FileMode {
 		}
 	}
 	return 0o755
+}
+
+// keepInstalledOwner gives the staged program the owner and group of the one
+// at dst, whose mode it has already. An update run with sudo left root's
+// program at a mode that lets its owner or its group alone run it, and the
+// bridge's user could not start it; nor did the rollback run, which the program
+// makes at its own start (backlog B1834). For a process that is not root this
+// does nothing (fsutil.KeepOwnerOf).
+//
+// An owner that cannot be kept refuses the swap, with one exception: a change
+// of owner that the file system or a container refuses, where mode lets
+// everybody run the program, whoever owns it. Everybody is all three execute
+// bits: the group is judged by its own bit alone, so 0701 shuts it out.
+func keepInstalledOwner(dst, staged string, mode os.FileMode) error {
+	err := fsutil.KeepOwnerOf(staged, dst)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, fsutil.ErrOwnerChangeRefused) && mode&0o111 == 0o111 {
+		logger.Warn("the new program could not be given the owner of the one it replaces; the install goes on, since everybody may run it",
+			"path", dst, "err", err)
+		return nil
+	}
+	if !errors.Is(err, fsutil.ErrOwnerChangeRefused) {
+		// Neither of the two below would help.
+		return fmt.Errorf("%w; nothing was installed", err)
+	}
+	return fmt.Errorf("%w; nothing was installed: update as the user who owns the program, or make the program executable by everybody", err)
 }
 
 // isCrossDeviceErr reports whether a rename failed because the two paths

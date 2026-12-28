@@ -192,6 +192,151 @@ func TestKeepOwnerDecision(t *testing.T) {
 	})
 }
 
+// stagedBeside is a program at dst and the closed file staged to replace it,
+// in one folder.
+func stagedBeside(t *testing.T) (staged, dst string) {
+	t.Helper()
+	dir := t.TempDir()
+	staged, dst = filepath.Join(dir, ".bridge-check-1"), filepath.Join(dir, "bridge")
+	for _, p := range []string{staged, dst} {
+		if err := os.WriteFile(p, []byte(filepath.Base(p)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return staged, dst
+}
+
+// TestKeepOwnerOfOpensNothingForAnOrdinaryUser: a process that is not root
+// has no file to give away, so KeepOwnerOf opens nothing for it and looks
+// nothing up: an update by the bridge's own user needs what it needed before
+// (backlog B1834).
+func TestKeepOwnerOfOpensNothingForAnOrdinaryUser(t *testing.T) {
+	withOwnerSeams(t, &ownerSeams{
+		euid:   func() int { return 501 },
+		target: func(string) (fileOwner, error) { t.Error("an owner was looked up"); return fileOwner{}, nil },
+		chown:  func(*os.File, string, fileOwner) error { t.Error("an owner was changed"); return nil },
+	})
+	dir := t.TempDir()
+	if err := KeepOwnerOf(filepath.Join(dir, "not-there"), filepath.Join(dir, "bridge")); err != nil {
+		t.Errorf("KeepOwnerOf over a staged file that is not there = %v, want nil: it was opened", err)
+	}
+}
+
+// TestKeepOwnerOfGivesAwayTheStagedFile: run as root, KeepOwnerOf changes the
+// owner through a descriptor of the staged file, never of the file it
+// replaces, and gives it that file's user and group, whether both differ or
+// the group alone. A simulated root records only the name it is given, so the
+// descriptor is asked which file it is.
+func TestKeepOwnerOfGivesAwayTheStagedFile(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		uid  int // added to the staged file's own user
+	}{
+		{"another user and group", 1},
+		{"another group alone", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			staged, dst := stagedBeside(t)
+			stagedInfo, err := os.Stat(staged)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := ownerFromInfo(stagedInfo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want.uid += tc.uid
+			want.gid++
+			changed := 0
+			withOwnerSeams(t, &ownerSeams{
+				euid: func() int { return 0 },
+				target: func(p string) (fileOwner, error) {
+					if p != dst {
+						t.Errorf("the owner of %s was looked up, want that of %s", p, dst)
+					}
+					return want, nil
+				},
+				chown: func(f *os.File, p string, o fileOwner) error {
+					changed++
+					if info, err := f.Stat(); err != nil || !os.SameFile(info, stagedInfo) {
+						t.Errorf("the owner of another file than the staged one was changed: %v (%v)", info, err)
+					}
+					if p != dst || o != want {
+						t.Errorf("the staged file was given to %+v for %s, want %+v for %s", o, p, want, dst)
+					}
+					return nil
+				},
+			})
+			if err := KeepOwnerOf(staged, dst); err != nil {
+				t.Fatal(err)
+			}
+			if changed != 1 {
+				t.Errorf("the owner was changed %d times, want once", changed)
+			}
+		})
+	}
+}
+
+// TestOnlyARefusedChangeIsErrOwnerChangeRefused: KeepOwnerOf's error matches
+// ErrOwnerChangeRefused, which the updater's swap may go on past, where the
+// change of owner itself was refused and nothing else went wrong: not where
+// the owner cannot be found, where the staged name holds no regular file or a
+// link to one, or where the staged file does not close, its change refused as
+// well or not. Each error keeps its cause.
+func TestOnlyARefusedChangeIsErrOwnerChangeRefused(t *testing.T) {
+	lost := errors.New("i/o error")
+	replace := func(with func(staged string) error) func(*testing.T, string) {
+		return func(t *testing.T, staged string) {
+			t.Helper()
+			if err := errors.Join(os.Rename(staged, staged+".real"), with(staged)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		lay     func(t *testing.T, staged string) // what the staged name holds; nil: the staged file
+		lookup  error
+		chown   func(f *os.File) error // nil: no change may be tried
+		want    error
+		refused bool
+	}{
+		{name: "a refused change", chown: func(*os.File) error { return syscall.EPERM }, want: syscall.EPERM, refused: true},
+		{name: "an owner that cannot be found", lookup: lost, want: lost},
+		{name: "a link to the staged file", want: ErrLockFileNotAFile,
+			lay: replace(func(staged string) error { return os.Symlink(staged+".real", staged) })},
+		{name: "a folder at the staged name", want: ErrLockFileNotAFile,
+			lay: replace(func(staged string) error { return os.Mkdir(staged, 0o700) })},
+		{name: "nothing at the staged name", want: fs.ErrNotExist,
+			lay: replace(func(string) error { return nil })},
+		{name: "a close that fails", chown: func(f *os.File) error { return f.Close() }, want: os.ErrClosed},
+		{name: "a close that fails after a refused change", want: os.ErrClosed,
+			chown: func(f *os.File) error { return errors.Join(syscall.EPERM, f.Close()) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			staged, dst := stagedBeside(t)
+			if tc.lay != nil {
+				tc.lay(t, staged)
+			}
+			withOwnerSeams(t, &ownerSeams{
+				euid:   func() int { return 0 },
+				target: func(string) (fileOwner, error) { return fileOwner{4242, 4243}, tc.lookup },
+				chown: func(f *os.File, _ string, _ fileOwner) error {
+					if tc.chown == nil {
+						t.Error("an owner was changed")
+						return nil
+					}
+					return tc.chown(f)
+				},
+			})
+			err := KeepOwnerOf(staged, dst)
+			if !errors.Is(err, tc.want) || errors.Is(err, ErrOwnerChangeRefused) != tc.refused {
+				t.Errorf("KeepOwnerOf = %v, want %v, and ErrOwnerChangeRefused: %t", err, tc.want, tc.refused)
+			}
+		})
+	}
+}
+
 // TestKeepOwnerAsRoot gives real files to other owners, so it needs root:
 // run it in a container (CLAUDE.md, dido) with
 // `go test ./internal/fsutil/ -run TestKeepOwnerAsRoot -count=1` as root.
