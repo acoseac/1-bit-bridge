@@ -1617,12 +1617,14 @@ func printFutureLaunchHint(stdout io.Writer, choice launchChoice, binary, cfgPat
 // --- helpers ---
 
 func ask(r *bufio.Reader, w io.Writer, prompt, def string) string {
-	if def != "" {
-		fmt.Fprintf(w, "%s [%s]: ", prompt, def)
-	} else {
-		fmt.Fprintf(w, "%s: ", prompt)
-	}
-	line, err := r.ReadString('\n')
+	line, err := atPrompt(func() (string, error) {
+		if def != "" {
+			fmt.Fprintf(w, "%s [%s]: ", prompt, def)
+		} else {
+			fmt.Fprintf(w, "%s: ", prompt)
+		}
+		return r.ReadString('\n')
+	})
 	if err != nil {
 		return def
 	}
@@ -1638,8 +1640,10 @@ func confirm(r *bufio.Reader, w io.Writer, prompt string, defYes bool) bool {
 	if defYes {
 		hint = "[Y/n]"
 	}
-	fmt.Fprintf(w, "%s %s: ", prompt, hint)
-	line, err := r.ReadString('\n')
+	line, err := atPrompt(func() (string, error) {
+		fmt.Fprintf(w, "%s %s: ", prompt, hint)
+		return r.ReadString('\n')
+	})
 	if err != nil {
 		return defYes
 	}
@@ -1860,8 +1864,10 @@ func resolveLibraryDir(libRoot string) (string, error) {
 // line" — conflating them would let a closed pipe spin the retry loop. No
 // default value: the loop decides what an empty line means.
 func askLine(r *bufio.Reader, w io.Writer, prompt string) (string, error) {
-	fmt.Fprintf(w, "%s: ", prompt)
-	line, err := r.ReadString('\n')
+	line, err := atPrompt(func() (string, error) {
+		fmt.Fprintf(w, "%s: ", prompt)
+		return r.ReadString('\n')
+	})
 	return strings.TrimSpace(line), err
 }
 
