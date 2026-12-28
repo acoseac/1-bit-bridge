@@ -372,6 +372,21 @@ func TestAMarkGoesByItsAgeAlone(t *testing.T) {
 	}
 }
 
+// TestAMarkThatCannotBeLookedAtStays: a share can fail to read a mark and to look
+// at its file in the same moment, which a mark that goes once its name was read
+// stands in for. An age that cannot be told is no old age: it is no debris, and
+// the next sweep asks again.
+func TestAMarkThatCannotBeLookedAtStays(t *testing.T) {
+	r := newStagedRig(t, 1)
+	s := r.staged(t, CreateOptions{}, upFile{"01.flac", []byte("audio")})
+	mark := marked(t, "after the create", r.roots[0], s.ID)
+	entries, err := os.ReadDir(filepath.Dir(mark))
+	must(t, cmp.Or(err, os.Remove(mark)))
+	if len(entries) != 1 || !r.markLives(mark, entries[0], time.Now()) {
+		t.Errorf("the mark, one of %d entries, is taken for debris", len(entries))
+	}
+}
+
 // TestAFileInACopysWayStays: a commit copies to a name nobody has. Where a file
 // has it all the same, its upload fails and that file stays as it is: it is no
 // copy of the commit's to remove.
