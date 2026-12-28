@@ -555,6 +555,9 @@ func TestIngester_Run_SongsOfOneNameWaitWhileTheStoredRowsCannotBeRead(t *testin
 	r.enrich(introPath, secondIntroPath)
 
 	repair := r.damage(otherPaths[0])
+	// The server's update ID stays the same from here on. That skips no import
+	// after this one, which has songs to catch up on.
+	r.server.updateID = "7"
 	r.lists(b, a, added)
 	r.imports(1, 0, 0)
 	repair()
