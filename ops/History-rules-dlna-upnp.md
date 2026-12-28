@@ -777,6 +777,73 @@ declared view, or give an upstream row a codec its header was never read for.**
   `TestIngester_Run_TheNextWalkRepairsARowWithOneCreditInBothFields` and
   `TestIngester_Run_OneArtistIsTheAlbumsToo` pin it.)
 
+- **Every song of one made-up folder has a path of its own, the same at every
+  import: the containers of one parent that come out under one name are one
+  folder, its songs are named together before the first is yielded
+  (`nameSongs`), and a song keeps the path of the stored row that shows it**
+  (2026-12-28, backlog B1823). A media server names its songs and folders but
+  not its files, so the walk makes each path up: the folder titles, then the
+  track number and the title. A genre view with the first song "Intro" of two
+  albums, or two albums called "Greatest Hits" side by side, gave two songs one
+  path, and the path is a song's identity in the store. One of the two was
+  missing from the library. From the second import on, the row could show the
+  one and play the other: each song was compared with the row as the walk had
+  found it, and skipped where the two were equal, but its route was always
+  written. And each import wrote that row again, sent it to the app again and
+  queued it for enrichment again.
+  **A folder is its path, not its object ID.** All songs of one path are named in
+  one place then, so the order of the listing can't matter, and a song that
+  collides with nothing keeps the path it had. A folder never gets a number
+  ("Album (2)"): that would move every song of the second album, and the app
+  would lose its hearts, playlists and downloads there. The cycle check stays
+  each container's own. Its ancestors are the containers it was reached
+  through. With the others of its folder counted in, two albums of one name that
+  list each other would lose the songs below them.
+  The paths are given to the whole folder, one step after the other:
+  1. a song whose details are those of a stored row keeps that row's path, plain
+     or numbered, also when it is alone now (`walkDetails`, the thirteen fields
+     that `walkFieldsEqual` compares);
+  2. then the same by the size alone, since an update of the server, or of the
+     bridge, can change the tags of a whole library at once;
+  3. then the first song left takes the plain path, if that is free;
+  4. and the others take the lowest number from 2 that is free and that no other
+     song of the folder is really called: `01 - Intro (2).flac`.
+
+  Where several songs could have a path, the file's size decides, then the
+  duration, the object ID and the address. Two songs whose size and details are
+  all equal can trade places when the server rebuilds its database, since
+  nothing tells them apart. They are nearly always copies of one file.
+  The details decide and not the stored route, because a row that was mixed
+  before this shows A and plays B. Whoever put a heart on it meant what they
+  saw, so A keeps the row and gets its own route back, and B appears beside it.
+  Within one folder, an object ID that comes again, or a name with the same
+  address, is the same song and is dropped: a server that counts its rows wrong
+  lists some on two pages, and with a number such a repeat would be a song
+  nobody has. An empty object ID says nothing.
+  While the stored rows can't be read, the import goes on, since a failed
+  baseline is never fatal. It leaves out the songs of a folder that share a plain
+  path, and one whose plain path is a number of another's there: two of them
+  could trade their rows for good. Such a walk removes nothing and stores no
+  update ID, so the next one asks again. A song that is alone in its folder then
+  gets the plain path, whatever its row's is.
+  A folder's songs are held until its last container is read. So the walk ends
+  truncated before the next container of a folder, with none of its songs
+  yielded, once it has gathered more songs, or more child containers, than its
+  budgets have left.
+  **Don't number a folder, name songs one at a time or by the listing, let the
+  stored route say whose row it is, count the others of a container's folder as
+  its ancestors, or write the songs that share a name while the stored rows
+  can't be read.**
+  (`TestIngester_Run_TwoSongsOfOneMadeUpPathGetARowEach`,
+  `TestIngester_Run_AMixedRowBecomesTheSongItShows`,
+  `TestIngester_Run_TwoAlbumsOfOneNameAreOneFolder`,
+  `TestIngester_Run_ASongKeepsItsPathWhileOthersComeAndGo`,
+  `TestIngester_Run_SongsWhoseTagsChangeTogetherKeepTheirPaths`,
+  `TestIngester_Run_SongsOfOneNameWaitWhileTheStoredRowsCannotBeRead`,
+  `TestBrowseFoldersWalk_ASongListedTwiceIsOneSong`,
+  `TestBrowseFoldersWalk_ContainersOfOneNameSideBySideAreNoCycle` and
+  `TestBrowseFoldersWalk_AFolderOfSeveralContainersKeepsTheBudgets` pin it.)
+
 ## Strict aliases and cross-package transport (B470 PR 5a2b)
 
 Strict multicast used to select firstOn and only then ask Source, losing a
