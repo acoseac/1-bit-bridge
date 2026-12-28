@@ -65,15 +65,20 @@ func (k ServiceKind) Description() string {
 }
 
 // InstalledKind reports which service-manager artifact (if any) is
-// installed on the current host. Best-effort: file-existence probes
-// on darwin/linux, SCM-then-Startup probe on windows. Returns
-// KindNone with nil error when nothing is found. Errors are surfaced
-// only when a probe failed in a way that prevents detection (e.g.
-// $HOME unresolvable) — a genuine "no service" state is not an error.
+// installed on the current host: file-existence probes on darwin/linux,
+// SCM-then-Startup probe on windows. It asks nothing a standard user may
+// not ask. Returns KindNone with nil error when nothing is found — a
+// genuine "no service" state is not an error.
 //
-// On Windows, SCM is probed first; if SCM access is denied (no admin)
-// the Startup-folder file probe still runs. Both can coexist on the
-// same machine across reinstalls; SCM wins precedence in this report.
+// KindNone with an error is "could not tell", and a service may be there:
+// $HOME unresolvable, a unit file or a launcher whose stat fails for any
+// reason but its absence, an SCM or a service that refuses or does not
+// answer. A caller that changes or removes something reads the error
+// before the kind (B1831: a refusal was read as no service, and the menu
+// offered to delete the settings of one that was still registered).
+//
+// On Windows both artifacts can coexist on the same machine across
+// reinstalls; SCM wins precedence in this report.
 func InstalledKind() (ServiceKind, error) {
 	return installedKindProbe()
 }
@@ -85,22 +90,32 @@ var installedKindProbe = installedKindForOS
 
 // installedUnitKind is installedKindForOS where a service manager reads unit
 // files, launchd's plists or systemd's units: user where the file at userPath
-// is there, else system where the one at systemPath is.
+// is there, else system where the one at systemPath is. Only a file that does
+// not exist is not there: the first that cannot be checked is the answer, as
+// an error, since it could be the install.
 func installedUnitKind(stat func(string) (os.FileInfo, error), userPath func() (string, error), user ServiceKind, systemPath string, system ServiceKind) (ServiceKind, error) {
-	if path, err := userPath(); err == nil {
-		if _, err := stat(path); err == nil {
-			return user, nil
-		}
+	path, err := userPath()
+	if err != nil {
+		return KindNone, err
 	}
-	if _, err := stat(systemPath); err == nil {
-		return system, nil
+	for _, unit := range []struct {
+		path string
+		kind ServiceKind
+	}{{path, user}, {systemPath, system}} {
+		if _, err := stat(unit.path); err == nil {
+			return unit.kind, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return KindNone, err
+		}
 	}
 	return KindNone, nil
 }
 
 // IsInstalled is a convenience wrapper around InstalledKind. Returns
 // true when any non-None kind is detected; swallows the error so
-// callers that only need the boolean can stay terse.
+// callers that only need the boolean can stay terse. False is therefore
+// "not installed, or could not tell": ask InstalledKind before changing or
+// removing anything on the strength of it.
 func IsInstalled() bool {
 	k, _ := InstalledKind()
 	return k != KindNone

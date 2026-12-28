@@ -9,15 +9,15 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
-// installedKindForOS probes the Windows install state. SCM is checked
-// first via mgr.Connect + OpenService — if a service registration is
-// found we return KindWindowsSCM regardless of whether the Startup
-// shortcut also exists (re-installs can leave both behind; SCM wins).
-// On Connect failures other than ERROR_ACCESS_DENIED the function
-// returns the error so a real SCM-down state is visible. On access
-// denied (non-elevated) we fall through to the Startup-folder file
-// probe — that's the user-context install path and is readable
-// without admin.
+// installedKindForOS probes the Windows install state with the install
+// check's question (CheckWindowsInstall), which a standard user may ask. A
+// registered service is KindWindowsSCM regardless of whether the Startup
+// shortcut also exists (re-installs can leave both behind; SCM wins), and
+// only where the service manager says there is none does the shortcut's
+// file decide. A service manager or a service that refuses, or does not
+// answer, is an error. Until B1831 the probe asked for all access, which
+// only an elevated administrator is granted, and took the refusal for no
+// service.
 func installedKindForOS() (ServiceKind, error) {
 	return windowsInstalledKind(hostServiceManager, windowsStartupShortcutPath, os.Stat)
 }

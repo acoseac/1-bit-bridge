@@ -11,44 +11,32 @@ import (
 // Windows's own calls, so that a test on any host runs each decision (backlog
 // B1831).
 
-// The access mgr.Connect and Mgr.OpenService ask for, by Windows's values.
-const (
-	allManagerAccess uint32 = 0xF003F // SC_MANAGER_ALL_ACCESS
-	allServiceAccess uint32 = 0xF01FF // SERVICE_ALL_ACCESS
-)
+// errServiceNotTold is windowsKind's error for a check that could not tell
+// whether the service is registered, and gave no error of its own.
+var errServiceNotTold = errors.New("the check did not say whether the bridge's Windows service is registered")
 
 // windowsInstalledKind is installedKindForOS on Windows, over the service
-// manager, the launcher's path and the stat given.
+// manager, the launcher's path and the stat given. It asks what the install
+// check asks, with the check's rights, which a standard user holds.
 func windowsInstalledKind(sm serviceManager, launcher func() (string, error), stat func(string) (os.FileInfo, error)) (ServiceKind, error) {
-	var inst WindowsInstall
-	manager, err := sm.connect(allManagerAccess)
-	if err == nil {
-		service, openErr := sm.open(manager, ServiceLabel, allServiceAccess)
-		if openErr == nil {
-			sm.release(service)
-			inst.Service = ServiceRegistered
-		}
-		sm.release(manager)
-	} else if !errors.Is(err, os.ErrPermission) {
-		return KindNone, err
-	}
-	if path, err := launcher(); err == nil {
-		_, err = stat(path)
-		inst.Startup = err == nil
-	}
-	return windowsKind(inst)
+	return windowsKind(checkWindowsInstall(sm, launcher, stat))
 }
 
-// windowsKind reads inst as a kind: the service where it is registered, else
-// the launcher where it is there.
+// windowsKind reads inst as a kind: the service where it is registered,
+// whatever was found of the launcher, else the launcher where it is there.
+// What the check could not tell is an error, never an absence.
 func windowsKind(inst WindowsInstall) (ServiceKind, error) {
 	switch {
 	case inst.Service == ServiceRegistered:
 		return KindWindowsSCM, nil
+	case inst.ServiceErr != nil:
+		return KindNone, inst.ServiceErr
+	case inst.Service != ServiceNotRegistered:
+		return KindNone, errServiceNotTold
 	case inst.Startup:
 		return KindWindowsStartup, nil
 	}
-	return KindNone, nil
+	return KindNone, inst.StartupErr
 }
 
 // uninstallWindows removes the service, then the launcher, and answers the

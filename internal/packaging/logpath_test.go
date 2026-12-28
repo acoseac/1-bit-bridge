@@ -213,10 +213,10 @@ func (s *scmStandIn) manager() serviceManager {
 // TestTheInstallCheckAsksOnlyWhatAStandardUserHolds is backlog B618's
 // non-elevated case: a standard user, who holds of the service manager and of
 // the bridge's service only what their default security grants, is told the
-// service is registered, where InstalledKind's mgr.Connect, which asks for
-// all access, is refused and reads as no service. The calls are a connect, an
-// open and their closes: no status query, so a service's state decides
-// nothing.
+// service is registered, where mgr.Connect, which asks for all access, is
+// refused; InstalledKind asked by it until B1831, and read the refusal as no
+// service. The calls are a connect, an open and their closes: no status
+// query, so a service's state decides nothing.
 func TestTheInstallCheckAsksOnlyWhatAStandardUserHolds(t *testing.T) {
 	for _, c := range []struct {
 		name                         string
@@ -241,8 +241,8 @@ func TestTheInstallCheckAsksOnlyWhatAStandardUserHolds(t *testing.T) {
 			}
 		})
 	}
-	// The stand-in refuses what InstalledKind asks a standard user for, as
-	// Windows does: what makes the first row above a finding.
+	// The stand-in refuses a standard user all access, as Windows does: what
+	// makes the first row above a finding.
 	scm := &scmStandIn{managerRights: standardUserManagerRights, serviceRights: standardUserServiceRights,
 		registered: map[string]bool{ServiceLabel: true}}
 	if _, err := scm.manager().connect(scManagerAllAccess); !errors.Is(err, errAccessDeniedHere) {
@@ -308,13 +308,14 @@ func TestTheInstallCheckTellsNotRegisteredFromCannotTell(t *testing.T) {
 // over the other: the service registered and the Startup-folder launcher
 // there are both reported, and bridge logs reads the service's log
 // (chooseWindowsLog); neither, either alone, and a launcher whose path cannot
-// be made each read as they are.
+// be made, which carries why, each read as they are.
 func TestBothInstallArtifactsAreReported(t *testing.T) {
 	launcher := filepath.Join(t.TempDir(), ServiceLabel+".cmd")
 	if err := os.WriteFile(launcher, []byte("@echo off\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	gone := filepath.Join(t.TempDir(), ServiceLabel+".cmd")
+	errNoPath := errors.New("%APPDATA% is unset")
 	registered := map[string]bool{ServiceLabel: true}
 	for _, c := range []struct {
 		name       string
@@ -331,8 +332,8 @@ func TestBothInstallArtifactsAreReported(t *testing.T) {
 		{name: "neither", launcher: func() (string, error) { return gone, nil },
 			want: WindowsInstall{Service: ServiceNotRegistered}},
 		{name: "a launcher whose path cannot be made", registered: registered,
-			launcher: func() (string, error) { return "", errors.New("%APPDATA% is unset") },
-			want:     WindowsInstall{Service: ServiceRegistered}},
+			launcher: func() (string, error) { return "", errNoPath },
+			want:     WindowsInstall{Service: ServiceRegistered, StartupErr: errNoPath}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			scm := &scmStandIn{managerRights: standardUserManagerRights, serviceRights: standardUserServiceRights,

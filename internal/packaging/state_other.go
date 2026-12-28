@@ -14,7 +14,8 @@ import (
 // install location. The system-level path is checked only as a
 // fallback for accidental sudo installs — the menu surfaces these
 // kinds so the operator notices and can move the install back to
-// user context.
+// user context. A location that cannot be checked is an error, never
+// an absence (installedUnitKind).
 func installedKindForOS() (ServiceKind, error) {
 	switch runtime.GOOS {
 	case "darwin":
