@@ -344,16 +344,16 @@ type Store struct {
 // state and the caller's startup flow decides whether to refuse
 // service or proceed.
 func OpenStore(path string) (*Store, error) {
-	return openStore(path, time.Now)
+	return openCredentials(path, time.Now)
 }
 
 // OpenStoreWithClockForTest is OpenStore with now as the store's clock from
 // before its load, which reads it too. Production code never calls it.
 func OpenStoreWithClockForTest(path string, now func() time.Time) (*Store, error) {
-	return openStore(path, now)
+	return openCredentials(path, now)
 }
 
-func openStore(path string, now func() time.Time) (*Store, error) {
+func openCredentials(path string, now func() time.Time) (*Store, error) {
 	s := &Store{
 		path:     path,
 		sessions: make(map[[sha256.Size]byte]*Session),
