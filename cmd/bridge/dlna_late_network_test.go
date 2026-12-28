@@ -42,11 +42,14 @@ const (
 	everyAddress = "0.0.0.0:7790"
 	// searchOn switches the search for players on, under dlna:.
 	searchOn = "  discovery:\n    enabled: true\n"
+	// asksNobody keeps serve from the internet: its library holds a track to
+	// enrich, and a start looks for an update.
+	asksNobody = "enrich:\n  enabled: false\nupdate:\n  checkEnabled: false\n"
 	// healthHost is the address /v1/health names where a test gives it one.
 	healthHost = "192.168.7.7"
 	// lateTrack is the library's one track, and lateArtwork its cover's key.
 	lateTrack   = "Glasswing/Harbour/01 Harbour Light.flac"
-	lateArtwork = "local-5d41402abc4b2a76b9719d911017c5925d41402abc4b2a76b9719d911017c592"
+	lateArtwork = "5d41402a-bc4b-4a76-b971-9d911017c592"
 )
 
 // mediaFeatures are the features of /v1/health that say a MediaServer runs, in
@@ -198,7 +201,7 @@ func bootLate(t *testing.T, c lateCase) *lateBridge {
 			t.Fatal(err)
 		}
 		text := strings.Replace(string(raw), "  listenAddress: "+everyAddress+"\n", "  listenAddress: "+listen+"\n"+c.dlna, 1)
-		if err := os.WriteFile(o.configPath, []byte(text), 0o600); err != nil {
+		if err := os.WriteFile(o.configPath, []byte(text+asksNobody), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if c.with != nil {
@@ -727,7 +730,7 @@ func TestABridgeThatMayServeNoMediaNeverTriesAgain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(file, append(settings, "disableHttp3: true\ndlna:\n  enabled: true\n  listenAddress: "+everyAddress+"\n"+searchOn...), 0o600); err != nil {
+		if err := os.WriteFile(file, append(settings, "disableHttp3: true\ndlna:\n  enabled: true\n  listenAddress: "+everyAddress+"\n"+searchOn+asksNobody...), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithCancel(context.Background())
@@ -848,10 +851,11 @@ func TestAStopEndsTheWaitForANetwork(t *testing.T) {
 // TestAStopWaitsForAnAttemptUnderWay parks an attempt where it opens its SSDP
 // sender, its listener bound, and stops serve. Serve returns only once the
 // attempt has, and with all of it closed. On an ordinary stop serve's context
-// is done, so the attempt announces nothing, nothing shows a MediaServer, and
-// nothing says that a start failed. On an error exit that context is still
-// live, so the attempt starts the MediaServer and its search, and the teardown
-// withdraws what was announced and stops both.
+// is done, so the attempt announces nothing (the teardown's byebye alone goes
+// out), nothing shows a MediaServer, and nothing says that a start failed. On
+// an error exit that context is still live, so the attempt starts the
+// MediaServer and its search, and the teardown withdraws what was announced and
+// stops both.
 func TestAStopWaitsForAnAttemptUnderWay(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -860,7 +864,7 @@ func TestAStopWaitsForAnAttemptUnderWay(t *testing.T) {
 		sent     []string
 		searches int
 	}{
-		{"an ordinary stop", func(b *lateBridge) { b.ps.stop() }, 0, nil, 0},
+		{"an ordinary stop", func(b *lateBridge) { b.ps.stop() }, 0, []string{"eth0 byebye " + movingFrom}, 0},
 		{"an error exit", func(b *lateBridge) { _ = b.console.Close() }, 1, []string{"eth0 alive " + movingFrom, "eth0 byebye " + movingFrom}, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {

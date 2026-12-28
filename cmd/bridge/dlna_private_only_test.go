@@ -295,7 +295,7 @@ func startMediaServerWith(t *testing.T, change func(*config.Config), listenAddre
 	if change != nil {
 		change(cfg)
 	}
-	lc, enabled := startDLNAIfEnabled(ctx, dlnaWiring{
+	lc, out := startDLNAIfEnabled(ctx, dlnaWiring{
 		Cfg:      cfg,
 		Store:    store,
 		Resolver: bridgefs.New([]string{root}),
@@ -303,6 +303,7 @@ func startMediaServerWith(t *testing.T, change func(*config.Config), listenAddre
 		SSDP:     subsystem,
 		Network: &dlnaBootNetwork{Interfaces: hostNow.interfaces, Addrs: hostNow.addresses, Listener: listener,
 			EndpointPasses: passes},
+		Run: &dlnaRun{},
 	})
 	t.Cleanup(func() {
 		stopCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
@@ -311,7 +312,7 @@ func startMediaServerWith(t *testing.T, change func(*config.Config), listenAddre
 		_ = subsystem.Close(stopCtx)
 		cancel()
 	})
-	return &mediaServerRig{lc: lc, enabled: enabled, box: box, ssdp: n, log: rec, port: uint16(port),
+	return &mediaServerRig{lc: lc, enabled: out == dlnaRunning, box: box, ssdp: n, log: rec, port: uint16(port),
 		host: hostNow, subsystem: subsystem, listener: listener, passes: passes, endServe: cancel,
 		id: dlna.TrackID("", rel), body: body, gatedID: dlna.TrackID("", gatedRel)}
 }

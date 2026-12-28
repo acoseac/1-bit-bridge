@@ -34,7 +34,7 @@ type dlnaSearchStarter func() (found api.RendererDiscoverySnapshotter, stop func
 //     the MediaServer being up, so an iOS client seeing the flag
 //     can trust the UDN namespace is coherent.
 //
-// Returns a nil-safe lifecycle in all paths (caller defers
+// Returns a nil-safe lifecycle in all paths (serve's teardown calls
 // `.Stop()` without nil check). Failure to start (interface pick
 // failed, bind error) is logged at WARN + the bridge continues
 // without renderer discovery; matches the "additive features fail

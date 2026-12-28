@@ -67,6 +67,8 @@ type dlnaWiring struct {
 	// TestServeGivesTheMediaServerItsOneSSDPSubsystem reads the wiring.
 	SSDP    *dlna.SSDPSubsystem
 	Network *dlnaBootNetwork
+	// Run is what the attempts of one serve share, never nil.
+	Run *dlnaRun
 }
 
 // dlnaBootNetwork supplies a boot test's host: the interfaces and the
@@ -93,10 +95,111 @@ type dlnaBootNetwork struct {
 	Search dlnaSearchStarter
 }
 
+const (
+	// dlnaRetryInterval is how often serve tries again to start a MediaServer
+	// that found no network or did not start (B1981): as often as one that
+	// runs reads its host (dlna's endpointPollInterval), since one listing of
+	// the interfaces is cheap and nobody waits long for a network's first
+	// half a minute.
+	dlnaRetryInterval = 30 * time.Second
+	// dlnaStartAttempts is how many starts may fail in a run of the bridge,
+	// the first one included. An address that has just appeared can refuse a
+	// bind for a moment (Windows shows one before it can be used), and a port
+	// another program holds must not be tried for ever.
+	dlnaStartAttempts = 10
+)
+
+// dlnaOutcome is how one attempt to start the MediaServer ended.
+type dlnaOutcome int
+
+const (
+	dlnaOff         dlnaOutcome = iota // not asked for, refused, or out of attempts: final
+	dlnaRunning                        // the lifecycle holds the server
+	dlnaNoNetwork                      // nothing to serve on yet
+	dlnaDidNotStart                    // the server was refused or did not start
+)
+
+// again reports whether serve makes another attempt after this one.
+func (o dlnaOutcome) again() bool { return o == dlnaNoNetwork || o == dlnaDidNotStart }
+
+// dlnaRun is what the attempts of one serve share.
+type dlnaRun struct {
+	leftOut *publicLeftOutNote // the first attempt's, said once for all of them
+	missed  string             // why the last attempt without a network had none
+	failed  int                // how many starts have failed
+}
+
+// noNetwork answers an attempt that found nothing to serve on yet. It says why
+// unless the last such attempt ended the same way: a line every half a minute
+// would fill the log.
+func (r *dlnaRun) noNetwork(log *slog.Logger, why string, attrs ...any) (*dlnaLifecycle, dlnaOutcome) {
+	if why != r.missed {
+		r.missed = why
+		log.Warn("DLNA has not started — "+why+"; the bridge keeps looking", attrs...)
+	}
+	return &dlnaLifecycle{log: log}, dlnaNoNetwork
+}
+
+// didNotStart answers an attempt whose step failed with err, the last of a run
+// once dlnaStartAttempts have. A start that serve's own stop cut short, whose
+// ctx has ended, did not fail.
+func (r *dlnaRun) didNotStart(ctx context.Context, log *slog.Logger, step string, err error) (*dlnaLifecycle, dlnaOutcome) {
+	lc := &dlnaLifecycle{log: log}
+	if ctx.Err() != nil {
+		return lc, dlnaDidNotStart
+	}
+	if r.failed++; r.failed < dlnaStartAttempts {
+		log.Warn("DLNA did not start — "+step+" failed; the bridge tries again", slog.String("err", err.Error()))
+		return lc, dlnaDidNotStart
+	}
+	log.Warn("DLNA disabled — "+step+" failed", slog.String("err", err.Error()))
+	return lc, dlnaOff
+}
+
+// keepTryingDLNA makes one attempt after another, dlnaRetryInterval apart,
+// until one answers not to try again, for a serve whose first attempt asked for
+// it (B1981). An attempt runs on the context it was given, serve's: stop ends
+// the wait between two attempts, lets one under way finish, and returns once no
+// other can begin.
+func keepTryingDLNA(ctx context.Context, network *dlnaBootNetwork, attempt func() (again bool)) (stop func()) {
+	waiting, cancel := context.WithCancel(ctx)
+	ended := make(chan struct{})
+	clock := time.Tick(dlnaRetryInterval)
+	var passes <-chan func()
+	if network != nil && network.EndpointPasses != nil {
+		clock, passes = nil, network.EndpointPasses
+	}
+	if network != nil && network.Waiting != nil {
+		network.Waiting(ended)
+	}
+	go func() {
+		defer close(ended)
+		for again := true; again; {
+			done := func() {}
+			select {
+			case <-waiting.Done():
+				return
+			case <-clock:
+			case done = <-passes:
+			}
+			again = waiting.Err() == nil && attempt()
+			done()
+		}
+	}()
+	return func() {
+		cancel()
+		<-ended
+	}
+}
+
 // startDLNAIfEnabled is the single chokepoint for DLNA wiring. Routes
 // the operator's `cfg.DLNA.Enabled` + deployment-mode posture through
 // `dlna.ShouldEnableDLNA` (the load-bearing safety gate that refuses
 // in public mode), then constructs + starts the server.
+//
+// It is one attempt, which serve makes again while the answer asks for it
+// (dlnaOutcome.again, B1981). Whether the MediaServer may run, and on which
+// interface and address, is decided here, at every attempt, and nowhere else.
 //
 // Returns a nil-safe *dlnaLifecycle in all paths — caller defers
 // `.Stop(ctx)` without a nil check. Failure to start (port in use,
@@ -105,15 +208,15 @@ type dlnaBootNetwork struct {
 // open" convention (lossy fallback, never crash the bridge over an
 // optional capability).
 //
-// The returned `enabled` bool tells the api.Server wiring whether to
-// advertise `dlnaServer` in /v1/health.features.
+// Only dlnaRunning has the api.Server wiring advertise `dlnaServer` in
+// /v1/health.features.
 //
 // `artwork` is the cover read path the listener mounts as
 // `/dlna/artwork/{key}` and the CDS advertises as `<upnp:albumArtURI>` —
 // the api server, whose ServeArtwork IS `/v1/artwork/{key}`. Passed in
 // rather than looked up so the api package stays un-imported here and the
 // two listeners provably serve one function. nil leaves both off.
-func startDLNAIfEnabled(ctx context.Context, w dlnaWiring) (lc *dlnaLifecycle, enabled bool) {
+func startDLNAIfEnabled(ctx context.Context, w dlnaWiring) (*dlnaLifecycle, dlnaOutcome) {
 	cfg, store, resolver := w.Cfg, w.Store, w.Resolver
 	artwork, upnpLC, logger := w.Artwork, w.UPnP, w.Logger
 	variantsDir := w.VariantsDir
@@ -138,10 +241,15 @@ func startDLNAIfEnabled(ctx context.Context, w dlnaWiring) (lc *dlnaLifecycle, e
 		if cfg.DLNA.Enabled {
 			logger.Warn("DLNA refused", slog.String("reason", reason))
 		}
-		return &dlnaLifecycle{log: logger.With(slog.String("component", "dlna"))}, false
+		return &dlnaLifecycle{log: logger.With(slog.String("component", "dlna"))}, dlnaOff
 	}
 
 	dlnaLog := logger.With(slog.String("component", "dlna"))
+	run := w.Run
+	later := run.leftOut != nil
+	if !later {
+		run.leftOut = &publicLeftOutNote{log: dlnaLog}
+	}
 
 	// Pick a LAN-eligible interface for SSDP multicast. DLNA serves the
 	// home network only (backlog B48): the listener and SSDP serve only
@@ -175,8 +283,7 @@ func startDLNAIfEnabled(ctx context.Context, w dlnaWiring) (lc *dlnaLifecycle, e
 	}
 	ifaces, listErr := list()
 	if listErr != nil {
-		dlnaLog.Warn("DLNA disabled — no LAN-eligible interface", slog.String("err", "net.Interfaces: "+listErr.Error()))
-		return &dlnaLifecycle{log: dlnaLog}, false
+		return run.noNetwork(dlnaLog, "the interfaces could not be listed", slog.String("err", listErr.Error()))
 	}
 
 	listenAddr := cfg.DLNA.EffectiveDLNAListenAddress()
@@ -185,17 +292,19 @@ func startDLNAIfEnabled(ctx context.Context, w dlnaWiring) (lc *dlnaLifecycle, e
 	bindWildcard := splitErr != nil || isWildcardHost(rawHost)
 	pin := dlna.PinnedPublicAddress(listenAddr)
 
+	// An address dlna.listenAddress names, a private one like the pin, is
+	// waited for: with another interface up, a bind to one this host does not
+	// hold yet would only fail, and use up an attempt (B1981).
 	var iface *net.Interface
-	if pin.IsValid() {
-		if iface = interfaceHolding(ifaces, addrs, pin); iface == nil {
-			dlnaLog.Warn("DLNA disabled — no interface of this host holds the address dlna.listenAddress names")
-			return &dlnaLifecycle{log: dlnaLog}, false
+	if named := dlna.ListenLiteral(listenAddr); named.IsValid() && !named.IsLoopback() {
+		if iface = interfaceHolding(ifaces, addrs, named); iface == nil {
+			return run.noNetwork(dlnaLog, "no interface of this host holds the address dlna.listenAddress names")
 		}
-	} else {
+	}
+	if !pin.IsValid() {
 		var ifaceErr error
 		if iface, ifaceErr = dlna.PickLANEligibleInterfaceOf(ifaces, addrs, dlna.EligibilityOpts{}); ifaceErr != nil {
-			dlnaLog.Warn("DLNA disabled — no LAN-eligible interface", slog.String("err", ifaceErr.Error()))
-			return &dlnaLifecycle{log: dlnaLog}, false
+			return run.noNetwork(dlnaLog, "no LAN-eligible interface", slog.String("err", ifaceErr.Error()))
 		}
 	}
 
@@ -205,21 +314,29 @@ func startDLNAIfEnabled(ctx context.Context, w dlnaWiring) (lc *dlnaLifecycle, e
 	// FIRST interface can't false-bail startup when a LATER interface has
 	// a usable IPv4 (CodeRabbit on PR #328). Both announce a private or
 	// link-local IPv4 address alone, and say once if they leave out
-	// another (leftOut, B687).
-	leftOut := &publicLeftOutNote{log: dlnaLog}
-	endpoints := gatherAdvertiseEndpoints(bindWildcard, ifaces, addrs, port, leftOut, dlnaLog)
+	// another (leftOut, B687). A later attempt gathers without a line and
+	// says what it leaves out, and skips, only where it goes on to start a
+	// server: a miss every half a minute is silent (B1981).
+	leftOut, lines := run.leftOut, dlnaLog
+	if later {
+		lines = slog.New(slog.DiscardHandler)
+		leftOut = &publicLeftOutNote{log: lines}
+	}
+	endpoints := gatherAdvertiseEndpoints(bindWildcard, ifaces, addrs, port, leftOut, lines)
 
 	// Resolve the fallback ServerURL renderers dial for /dlna/file/ + SOAP
 	// control. Prefer a gathered endpoint's IP (any interface with a LAN
 	// IPv4), then a pinned bind host, then the picked interface's LAN IPv4
-	// as a last resort. DLNA disables only when NONE yield a dialable host:
-	// a public IPv4 address is never the fallback.
+	// as a last resort. There is no network for DLNA yet only when NONE yield
+	// a dialable host: a public IPv4 address is never the fallback.
 	serverURL, urlErr := deriveServerURL(rawHost, bindWildcard, port, endpoints, iface, addrs, leftOut)
 	if urlErr != nil {
-		dlnaLog.Warn("DLNA disabled — couldn't resolve a dialable server URL",
+		return run.noNetwork(dlnaLog, "couldn't resolve a dialable server URL",
 			slog.String("iface", iface.Name),
 			slog.String("err", urlErr.Error()))
-		return &dlnaLifecycle{log: dlnaLog}, false
+	}
+	if later {
+		gatherAdvertiseEndpoints(bindWildcard, ifaces, addrs, port, run.leftOut, dlnaLog)
 	}
 
 	// UDN derived from a hash of (DataDir, FriendlyName) — stable
@@ -274,7 +391,7 @@ func startDLNAIfEnabled(ctx context.Context, w dlnaWiring) (lc *dlnaLifecycle, e
 			// The line for a skipped interface is the start's: a reading
 			// every half a minute would repeat it as often.
 			addrs := func(i *net.Interface) ([]net.Addr, error) { return held[i.Index], nil }
-			return gatherAdvertiseEndpoints(true, ifaces, addrs, port, leftOut, slog.New(slog.DiscardHandler)), nil
+			return gatherAdvertiseEndpoints(true, ifaces, addrs, port, run.leftOut, slog.New(slog.DiscardHandler)), nil
 		}
 	}
 
@@ -316,12 +433,10 @@ func startDLNAIfEnabled(ctx context.Context, w dlnaWiring) (lc *dlnaLifecycle, e
 		SSDP:               w.SSDP,
 	})
 	if err != nil {
-		dlnaLog.Warn("DLNA disabled — NewServer failed", slog.String("err", err.Error()))
-		return &dlnaLifecycle{log: dlnaLog}, false
+		return run.didNotStart(ctx, dlnaLog, "NewServer", err)
 	}
 
 	if err := srv.Start(ctx); err != nil {
-		dlnaLog.Warn("DLNA disabled — Start failed", slog.String("err", err.Error()))
 		// Defensive teardown — `dlna.Server.Start` cleans up its own
 		// partial bind on failure (HTTP listener torn down if SSDP
 		// fails mid-init), but a future implementation might miss
@@ -332,7 +447,7 @@ func startDLNAIfEnabled(ctx context.Context, w dlnaWiring) (lc *dlnaLifecycle, e
 		stopCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 		_ = srv.Stop(stopCtx)
 		cancel()
-		return &dlnaLifecycle{log: dlnaLog}, false
+		return run.didNotStart(ctx, dlnaLog, "Start", err)
 	}
 
 	dlnaLog.Info("DLNA MediaServer started",
@@ -342,7 +457,7 @@ func startDLNAIfEnabled(ctx context.Context, w dlnaWiring) (lc *dlnaLifecycle, e
 		slog.String("udn", udn),
 		slog.String("friendlyName", cfg.DLNA.EffectiveDLNAFriendlyName()))
 
-	return &dlnaLifecycle{server: srv, log: dlnaLog}, true
+	return &dlnaLifecycle{server: srv, log: dlnaLog}, dlnaRunning
 }
 
 // newServeSSDP returns serve's one SSDP subsystem (B470 PR 5a1), with no
@@ -547,7 +662,7 @@ func interfaceHolding(ifaces []net.Interface, addrsOf func(*net.Interface) ([]ne
 	return nil
 }
 
-// publicLeftOutNote says, once per DLNA start and without the address, that
+// publicLeftOutNote says, once per run of the bridge and without the address, that
 // the MediaServer's selection left out an address of an interface it
 // looked at because the address is neither private nor link-local: a public
 // IPv4 or IPv6 one, or a tailnet address (B687). The advertise set and the fallback
