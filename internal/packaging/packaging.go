@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"embed"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -125,7 +124,8 @@ func InstallStartup(p Params) (unitPath string, err error) {
 
 // Uninstall reverses Install: stops the service and removes the unit
 // file. Missing files are not an error so `bridge init` can rerun
-// idempotently. Returns (unitPath, err).
+// idempotently. Returns (unitPath, err). Where InstalledKind could not
+// tell what is installed, its error is the answer and nothing is removed.
 func Uninstall() (string, error) {
 	// A system-level install is NOT ours to remove from here, and saying
 	// so is the whole point. Stop / Start / Restart have gated on these
@@ -141,13 +141,28 @@ func Uninstall() (string, error) {
 	// offers os.RemoveAll(cfgDir): config, data, certs and TOKENS, out
 	// from under a live bridge.
 	//
-	// The Windows arm below already reasons about precisely this — it
-	// surfaces the SCM error rather than swallowing it, so that a stuck
-	// stop is not "a zombie service reported as a clean uninstall". The
-	// POSIX arms now make the same distinction.
-	if kind, _ := InstalledKind(); NeedsRootFor(kind) {
+	// Until B1831 the Windows arm did the same with a service it was
+	// refused: it returned nil, and the service stayed. And where the probe
+	// could not tell what is installed, this function dropped its error and
+	// went on.
+	kind, err := InstalledKind()
+	if err != nil {
+		return "", err
+	}
+	if NeedsRootFor(kind) {
 		return "", ErrSystemInstallNeedsRoot
 	}
+	return uninstallOnHost(kind)
+}
+
+// uninstallOnHost is uninstallForOS, which runs this host's own service
+// manager: a seam, so that a test of Uninstall removes nothing. Production
+// code MUST NOT mutate it.
+var uninstallOnHost = uninstallForOS
+
+// uninstallForOS removes the install of the kind given, as this host's
+// service manager has it.
+func uninstallForOS(kind ServiceKind) (string, error) {
 	switch runtime.GOOS {
 	case "darwin":
 		return uninstallLaunchd()
@@ -155,24 +170,12 @@ func Uninstall() (string, error) {
 		return uninstallSystemd()
 	case "windows":
 		// Windows install can land in either of two places (SCM or
-		// startup folder) depending on elevation at install time.
-		// Uninstall tries both — each is idempotent for the
-		// not-installed case, so a fresh-init bridge or a SCM-only
-		// install both clean up correctly. SCM uninstall first
-		// because if the service is registered, removing it before
-		// the Startup shortcut avoids a brief window where the
-		// service tries to start a binary the operator is still
-		// removing.
-		//
-		// The SCM error is surfaced (joined with the Startup result)
-		// rather than swallowed: tryUninstallWindowsService already
-		// returns nil for the benign cases (no admin, not registered),
-		// so a non-nil here is a genuine failure (stuck stop, SCM down)
-		// that would otherwise leave a zombie service reported as a
-		// clean uninstall.
-		scmErr := tryUninstallWindowsService()
-		path, startupErr := uninstallWindowsStartup()
-		return path, errors.Join(scmErr, startupErr)
+		// startup folder) depending on elevation at install time, or in
+		// both, one install after the other. Both removals are idempotent
+		// for the not-installed case, and both report a failure: a
+		// refusal, a stuck stop or a deletion still pending is no clean
+		// uninstall.
+		return uninstallWindows(kind, UninstallWindowsService, uninstallWindowsStartup)
 	default:
 		return "", nil
 	}

@@ -21,8 +21,8 @@ var ErrSystemInstallNeedsRoot = errors.New("system-level install detected; re-ru
 //
 // Exported so the decision is drivable. `installedKindForOS` probes
 // absolute system paths (/Library/LaunchDaemons, /etc/systemd/system)
-// that a test cannot create without root, so a gate expressed only
-// inside Uninstall would be a decision nothing pins.
+// that a test cannot create without root; a test of this package can
+// stand in for the whole probe instead (installedKindProbe).
 func NeedsRootFor(kind ServiceKind) bool {
 	return kind == KindLaunchdSystem || kind == KindSystemdSystem
 }
@@ -31,7 +31,9 @@ func NeedsRootFor(kind ServiceKind) bool {
 // (launchd / systemd / SCM) but leaves the install in place. A
 // follow-up Start (via the OS itself or via Restart below) brings
 // it back. No-op when nothing is installed — returns nil so menu
-// callers can call this without a prior IsInstalled() check.
+// callers can call this without a prior IsInstalled() check. Where
+// InstalledKind could not tell what is installed, its error is the
+// answer, here and in Restart and Start: nil would read as done.
 //
 // On Windows, calling Stop without admin returns the platform's
 // access-denied error wrapped — the menu surfaces this as a
@@ -40,9 +42,9 @@ func NeedsRootFor(kind ServiceKind) bool {
 // On POSIX, calling Stop against a system-level install returns
 // ErrSystemInstallNeedsRoot — see the comment on that sentinel.
 func Stop() error {
-	kind, _ := InstalledKind()
-	if kind == KindNone {
-		return nil
+	kind, err := InstalledKind()
+	if err != nil || kind == KindNone {
+		return err
 	}
 	if NeedsRootFor(kind) {
 		return ErrSystemInstallNeedsRoot
@@ -55,9 +57,9 @@ func Stop() error {
 // dispatcher here just keeps the public surface tidy. Returns nil
 // when nothing is installed; same system-install gate as Stop.
 func Restart() error {
-	kind, _ := InstalledKind()
-	if kind == KindNone {
-		return nil
+	kind, err := InstalledKind()
+	if err != nil || kind == KindNone {
+		return err
 	}
 	if NeedsRootFor(kind) {
 		return ErrSystemInstallNeedsRoot
@@ -75,9 +77,9 @@ func Restart() error {
 // "service should be up". Restart unconditionally bounces. The
 // CLI surface added in this PR exposes both to operators.
 func Start() error {
-	kind, _ := InstalledKind()
-	if kind == KindNone {
-		return nil
+	kind, err := InstalledKind()
+	if err != nil || kind == KindNone {
+		return err
 	}
 	if NeedsRootFor(kind) {
 		return ErrSystemInstallNeedsRoot

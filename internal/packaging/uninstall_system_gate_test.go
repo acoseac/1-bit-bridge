@@ -65,12 +65,16 @@ func TestEveryServiceKindIsClassified(t *testing.T) {
 // and it is the one that would have caught the original defect.
 //
 // The classification is covered exhaustively above, but the bug was not
-// a wrong classification — it was Uninstall never ASKING. That wiring
-// cannot be driven from a test: installedKindForOS probes absolute
-// paths (/Library/LaunchDaemons, /etc/systemd/system) that only root
-// can create, so on any CI host the gate simply never fires and a
-// behavioural test passes whether the call is there or not. (Verified:
-// a negative control removing the gate left such a test green.)
+// a wrong classification — it was Uninstall never ASKING. Over this
+// host that wiring cannot be driven from a test: installedKindForOS
+// probes absolute paths (/Library/LaunchDaemons, /etc/systemd/system)
+// that only root can create, so on any CI host the gate simply never
+// fires and a behavioural test passes whether the call is there or not.
+// (Verified: a negative control removing the gate left such a test
+// green.) Since B1831 InstalledKind has a seam, through which
+// TestUninstallRemovesNothingItCouldNotTell drives Uninstall's; for
+// Stop, Start and Restart a missing gate would run this host's own
+// service manager there.
 //
 // So this walks the AST instead and requires each of the four entry
 // points to reference NeedsRootFor. Anchored on the IDENTIFIER, not a

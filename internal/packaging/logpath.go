@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
 // The bridge's log on Windows is one of two files, by how the bridge was
@@ -123,17 +125,22 @@ const (
 	ServiceRegistered
 )
 
-// WindowsInstall is what the log readers ask of a Windows install: whether
-// the service is registered, and whether the Startup-folder launcher is
-// there. Both can be, since an install of one kind over the other leaves
-// both behind, and the service, which starts at boot, is then the bridge
-// that runs.
+// WindowsInstall is what of the bridge is installed on Windows: whether the
+// service is registered, and whether the Startup-folder launcher is there.
+// Both can be, since an install of one kind over the other leaves both
+// behind, and the service, which starts at boot, is then the bridge that
+// runs.
 type WindowsInstall struct {
 	Service ServiceRegistration
 	// ServiceErr says why the check could not tell; nil where it could.
 	ServiceErr error
 	// Startup says the Startup-folder launcher is there.
 	Startup bool
+	// StartupErr says why the check could not tell whether it is there: its
+	// path could not be made, or the look at it failed for another reason than
+	// its absence. The log readers don't ask, and take such a launcher for not
+	// there.
+	StartupErr error
 }
 
 // CheckWindowsInstall asks what of the bridge is installed on this host,
@@ -141,24 +148,30 @@ type WindowsInstall struct {
 // service manager with SC_MANAGER_CONNECT alone and opens the service with
 // SERVICE_QUERY_STATUS alone, which a standard user holds under the default
 // security Windows gives the manager and a service CreateService registers
-// (Microsoft's "Service Security and Access Rights"). That is why it is not
-// InstalledKind, whose mgr.Connect and OpenService ask for all access, which
-// only an elevated administrator is granted, and which reads any other
-// failure as no service. Off Windows it tells nothing.
+// (Microsoft's "Service Security and Access Rights"). InstalledKind asks the
+// same question since B1831, and answers it with one kind or an error, where
+// the log readers need each half. An install, a start, a stop and a removal
+// ask for all access, which only an elevated administrator is granted. Off
+// Windows it tells nothing.
 func CheckWindowsInstall() WindowsInstall {
 	return checkWindowsInstall(hostServiceManager, windowsStartupShortcutPath, os.Stat)
 }
 
 // checkWindowsInstall is CheckWindowsInstall over the service manager, the
-// launcher's path and the stat given.
+// launcher's path and the stat given. A launcher on a network folder that
+// cannot be reached is not a missing one (fsutil.NotThere).
 func checkWindowsInstall(sm serviceManager, launcher func() (string, error), stat func(string) (os.FileInfo, error)) WindowsInstall {
 	var inst WindowsInstall
 	inst.Service, inst.ServiceErr = sm.registration(ServiceLabel)
-	if path, err := launcher(); err == nil {
-		if _, err := stat(path); err == nil {
-			inst.Startup = true
+	path, err := launcher()
+	if err == nil {
+		_, err = stat(path)
+		inst.Startup = err == nil
+		if fsutil.NotThere(err) {
+			err = nil
 		}
 	}
+	inst.StartupErr = err
 	return inst
 }
 

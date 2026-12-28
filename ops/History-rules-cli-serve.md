@@ -6653,7 +6653,8 @@ is elevated, so a stand-in that grants a standard user's rights and refuses
 more, as Windows does, carries the cases on every host, and windows-latest
 holds its constants to x/sys/windows's and asks the real manager.
 `InstalledKind` is left as it was: its callers are other commands' (B618's
-report names it).
+report names it). Since 2026-12-28 (backlog B1831) it asks this check, with
+the same two rights, and answers an error where the check cannot tell.
 
 *As built.* `chooseWindowsLog` decides from the registration and the
 directories alone: the service's log while the service is registered, the

@@ -243,6 +243,7 @@ func TestEveryQuestionIsAskedWithItsOwnSignals(t *testing.T) {
 		t.Error("the service was uninstalled on an answer that is no yes")
 		return "", nil
 	}
+	standInForServiceChecks(t, &serviceCheck{}) // none is installed, so the wipe is offered
 	action := func(act func(context.Context, *bufio.Reader, io.Writer, io.Writer, menuState) int, change func(*menuState)) question {
 		s := set
 		change(&s)

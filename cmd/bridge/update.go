@@ -211,7 +211,17 @@ func updateCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		"that do not end cleanly, the next start puts the backup back, unless a migration of the store has begun, which `bridge doctor` "+
 		"then reports; and a restart that does not come up as version %s within %s puts the backup back too.\n",
 		binaryPath, st.LatestVersion, updater.ProbationWindow, updater.ProbationFailedStarts, st.LatestVersion, updater.RecencyWindow())
+	return restartAfterInstall(*yes, stdin, stdout, stderr)
+}
 
+// restartService is packaging.Restart, which asks this host's service manager:
+// a seam, so that a test of restartAfterInstall restarts nothing. Production
+// code MUST NOT mutate it.
+var restartService = packaging.Restart
+
+// restartAfterInstall is what `bridge update` does once a version is
+// installed, and answers the command's exit code.
+func restartAfterInstall(yes bool, stdin io.Reader, stdout, stderr io.Writer) int {
 	// Post-install restart hand-off. Three branches:
 	//   --yes / non-interactive (CI / scripts / piped stdin):
 	//       restart immediately if a service unit is installed,
@@ -219,15 +229,16 @@ func updateCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	//       interactivity rules out the prompt.
 	//   interactive on a TTY with a service unit installed:
 	//       prompt "Restart now? [Y/n]" — Enter or 'y' restarts.
-	//   no service unit installed:
+	//   no service unit installed, or none that could be checked:
 	//       can't restart from here (operator is running serve in
-	//       a terminal); print the manual hint as before.
-	kind, _ := packaging.InstalledKind()
+	//       a terminal, or the check could not tell); print the
+	//       manual hint, which says which of the two it is.
+	kind, kindErr := installedKindFunc()
 	hasService := kind != packaging.KindNone
 	stdinIsTTY := isStdinTTY(stdin)
 
-	if hasService && (*yes || stdinIsTTY) {
-		shouldRestart := *yes
+	if hasService && (yes || stdinIsTTY) {
+		shouldRestart := yes
 		if !shouldRestart {
 			// Write the prompt to STDERR, not stdout. `bridge
 			// update >file` from a terminal would otherwise hide
@@ -243,9 +254,9 @@ func updateCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 			shouldRestart = r == "" || r == "y" || r == "yes"
 		}
 		if shouldRestart {
-			if err := packaging.Restart(); err != nil {
+			if err := restartService(); err != nil {
 				fmt.Fprintf(stderr, "restart: %v\n", err)
-				printManualRestartHint(stderr, kind)
+				printManualRestartHint(stderr, kind, kindErr)
 				return 1
 			}
 			fmt.Fprintln(stdout, "bridge: service restart requested.")
@@ -254,7 +265,7 @@ func updateCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	}
 
 	fmt.Fprintln(stdout, "\nRestart the bridge to load the new binary:")
-	printManualRestartHint(stdout, kind)
+	printManualRestartHint(stdout, kind, kindErr)
 	return 0
 }
 
@@ -411,8 +422,10 @@ func reportInstallFailure(stderr io.Writer, err error, cfgPath string) {
 // pre-fix the function emitted launchd + systemd guidance
 // regardless of platform, so Windows SCM operators were told to
 // run launchctl. Now we branch on kind and only emit the line
-// for the actually-installed unit type.
-func printManualRestartHint(w io.Writer, kind packaging.ServiceKind) {
+// for the actually-installed unit type. kindErr is the check's own
+// error: where it could not tell, the hint says that, never that no
+// service is installed (backlog B1831).
+func printManualRestartHint(w io.Writer, kind packaging.ServiceKind, kindErr error) {
 	switch kind {
 	case packaging.KindLaunchdUser:
 		// User-domain LaunchAgent — kickstart against the
@@ -437,7 +450,11 @@ func printManualRestartHint(w io.Writer, kind packaging.ServiceKind) {
 		fmt.Fprintln(w, "    the Startup-folder launcher will spawn a fresh one on next logon")
 		fmt.Fprintln(w, "    (or run `bridge serve` from a terminal now to come up immediately)")
 	default:
-		fmt.Fprintln(w, "  - no service unit installed; run `bridge serve` to start in the foreground")
+		found := "no service unit installed; run"
+		if kindErr != nil {
+			found = fmt.Sprintf("the installed service could not be checked (%v): restart it if there is one, or run", kindErr)
+		}
+		fmt.Fprintf(w, "  - %s `bridge serve` to start in the foreground\n", found)
 	}
 	fmt.Fprintln(w, "  - or hit \"Restart\" in the admin console.")
 }

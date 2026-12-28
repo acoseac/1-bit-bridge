@@ -17,6 +17,7 @@ paths:
   - "cmd/bridge/jobstate*.go"
   - "cmd/bridge/serve_restart*.go"
   - "cmd/bridge/lifecycle*.go"
+  - "cmd/bridge/menu.go"
   - "cmd/bridge/service_*.go"
   - "cmd/bridge/update*.go"
   - "cmd/bridge/variants*.go"
@@ -203,15 +204,17 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   sudo install `Uninstall` returned `(userPath, nil)`, the menu printed "service
   uninstalled." with the LaunchDaemon still registered and running, and the same
   flow then offered `os.RemoveAll(cfgDir)` — config, data, certs and TOKENS —
-  out from under a live bridge. The Windows arm already reasoned about exactly
-  this ("a zombie service reported as a clean uninstall"); the POSIX arms did
-  not. The menu now skips the wipe after a refused uninstall and SAYS SO, since
-  a silently-skipped step reads as the menu being finished.
+  out from under a live bridge. The Windows arm was no better until 2026-12-28
+  (B1831): it read a refusal as no service. The menu now skips the wipe after a
+  refused uninstall and SAYS SO, since a silently-skipped step reads as the menu
+  being finished. **The wipe is offered only after a fresh check found no
+  service, asked again after WIPE; one that could not tell counts as a
+  service.**
   **`NeedsRootFor` is exported so the decision is drivable** — `installedKindForOS`
   probes absolute paths only root can create, so a behavioural test of the
-  wiring passes on CI whether the call is there or not (verified: the control
-  stayed green). The wiring is pinned structurally by AST across all four entry
-  points; the classification is pinned by table.
+  wiring over the host passes on CI whether the call is there or not (verified:
+  the control stayed green). The wiring is pinned structurally by AST across all
+  four entry points; the classification is pinned by table.
 - **`POST /api/restart` must invoke the same cancellation closure as
   SIGINT/SIGTERM**, never `os.Exit(0)` — that is what honours the `bgScans`
   WaitGroup (SQLite corruption), cleans up in-flight jobs, and flushes the auth

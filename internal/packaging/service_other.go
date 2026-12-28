@@ -31,7 +31,3 @@ func EnsureServiceRecovery(string) (bool, error) { return false, nil }
 // the call site is gated on `runtime.GOOS == "windows"`, this stub
 // only exists to keep the symbol resolvable at compile time).
 func tryInstallWindowsService(_ Params) (string, error) { return "", nil }
-
-// tryUninstallWindowsService mirrors tryInstallWindowsService for
-// the uninstall path. Always nil on non-Windows.
-func tryUninstallWindowsService() error { return nil }
