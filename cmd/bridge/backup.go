@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/backup"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/ctxerr"
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/player/dsdstate"
 	servertls "github.com/acoseac/1-bit-bridge/internal/tls"
@@ -453,7 +456,10 @@ var checkRestoreSource = backup.CheckRestoreSource
 // directory its path led to once prepared, sampled before the lock, which its
 // path must still lead to (backlog B1167). The snapshot's bridge.yaml must select
 // that directory in this process's environment, so run it with the
-// BRIDGE_DATA_DIR the bridge's service starts with (restoreEnvHelp).
+// BRIDGE_DATA_DIR the bridge's service starts with (restoreEnvHelp). Once the
+// restore is done, and said to be, it asks whether the bridge.yaml now in place
+// leads the next start to the TLS pair this install has, and says so where it
+// does not (afterRestore, backlog B1812).
 func restoreCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -618,8 +624,117 @@ func restoreCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 		}
 		return 1
 	}
-	fmt.Fprintln(stdout, "Restore complete. Start the bridge service.")
+	// Said before afterRestore reads a file, so a read that waits holds up the
+	// rest of the line alone.
+	fmt.Fprint(stdout, "Restore complete. ")
+	fmt.Fprintln(stdout, afterRestore(ctx, resolvedCfgPath, targets))
 	return 0
+}
+
+// restoreLookWait bounds afterRestore's look as a whole: the command holds the
+// data dir's lock meanwhile, and a path its settings name can lie on a mount
+// that does not answer.
+const restoreLookWait = 5 * time.Second
+
+// What bridge restore says is at a path the restored settings name for the TLS
+// certificate or its key.
+const (
+	tlsNoneThere  = "none there"
+	tlsAnother    = "another one there"
+	tlsSame       = "the same as this pair's"
+	tlsUnreadable = "could not be read"
+)
+
+// afterRestore is what bridge restore says after "Restore complete.": to start
+// the bridge, or, where the next start would not use the TLS pair this install
+// has, not to start it yet, and why (backlog B1812). The restore writes the
+// pair where the config in place before it keeps one (targets), never where
+// the snapshot's says, which could name another program's key; and the
+// snapshot's bridge.yaml, now at configPath, can look elsewhere. A start then
+// makes a new certificate there, uses another or fails, and the phones paired
+// with this pair refuse the bridge. So the notice names both places, what is at
+// the settings' two paths, what a start now does with it
+// (servertls.LoadOrGenerateWithOptions), and how to keep the pair.
+//
+// It only reads: which pair is right is the operator's to decide, since another
+// program may look after the files the settings name. It says what a restore
+// always said where the settings do not load, which the start names itself,
+// where this install has no whole pair to point to, and where the settings
+// lead to the pair, by its paths or by its bytes (a link to each file, or the
+// pair still in place).
+func afterRestore(ctx context.Context, configPath string, targets backup.Targets) string {
+	const start = "Start the bridge service."
+	ctx, cancel := context.WithTimeout(ctx, restoreLookWait)
+	defer cancel()
+	cfg, _ := readBounded(ctx, func() *config.Config { c, _ := config.Load(configPath); return c })
+	if cfg == nil {
+		return start
+	}
+	certPath, keyPath := resolveCertPaths(cfg)
+	if certPath == targets.ServerCert && keyPath == targets.ServerKey {
+		return start
+	}
+	ownCert, ownKey := readPairFile(ctx, targets.ServerCert), readPairFile(ctx, targets.ServerKey)
+	cert, key := readPairFile(ctx, certPath).beside(ownCert), readPairFile(ctx, keyPath).beside(ownKey)
+	says := "\nA start now uses the settings' two files, or fails if that key does not match that certificate."
+	switch {
+	case ownCert.err != nil || ownKey.err != nil, cert == tlsSame && key == tlsSame:
+		return start
+	case cert == tlsUnreadable || key == tlsUnreadable:
+		says = "" // what a start makes of that file is not known here
+	case cert == tlsNoneThere && key == tlsNoneThere:
+		says = "\nA start now makes a new certificate at the settings' paths, and phones paired with this pair refuse it."
+	case cert == tlsNoneThere || key == tlsNoneThere:
+		says = "\nA start now fails: only one of the settings' two files is there."
+	case cert == tlsAnother:
+		says += " Phones paired with this pair refuse any other certificate."
+	}
+	if abs, err := fsutil.AbsAsWritten(configPath); err == nil {
+		configPath = abs
+	}
+	if cert == tlsAnother {
+		word := shellWord(configPath)
+		if runtime.GOOS == "windows" {
+			word = quoteCmd(configPath) // cmd.exe reads no single quotes
+		}
+		says += "\nAnother program may look after the settings' certificate, so first check which certificate the phones know: `bridge cert info --config " + word + "` prints the one the settings select."
+	}
+	return fmt.Sprintf("Don't start the bridge yet.\n"+
+		"The restored settings look for the certificate and key at:\n  certificate: %s (%s)\n  key:         %s (%s)\n"+
+		"The pair this install has (the snapshot's, where it held one) is at:\n  certificate: %s\n  key:         %s%s\n"+
+		"To keep this pair, set both tlsCertPath and tlsKeyPath in %s to its two paths before you start the bridge.",
+		certPath, cert, keyPath, key, targets.ServerCert, targets.ServerKey, says, configPath)
+}
+
+// pairFile is a TLS pair's certificate or key as afterRestore read it.
+type pairFile struct {
+	content []byte
+	err     error
+}
+
+// readPairFile reads the file at path for afterRestore. A named pipe and a file
+// of more than 1 MiB are refused (readSmallFile), and no answer within
+// readBounded's wait is an error too.
+func readPairFile(ctx context.Context, path string) pairFile {
+	f, answered := readBounded(ctx, func() pairFile { b, err := readSmallFile(path, 1<<20); return pairFile{b, err} })
+	if !answered {
+		f.err = context.DeadlineExceeded
+	}
+	return f
+}
+
+// beside is what bridge restore says of f, the file at a path the restored
+// settings name, beside own, the file of this install's pair.
+func (f pairFile) beside(own pairFile) string {
+	switch {
+	case fsutil.NotThere(f.err):
+		return tlsNoneThere
+	case f.err != nil:
+		return tlsUnreadable
+	case bytes.Equal(f.content, own.content):
+		return tlsSame
+	}
+	return tlsAnother
 }
 
 // sayRestoreRefusal says on stderr why a restore was refused at the lock of
@@ -1153,13 +1268,13 @@ type statusRead struct {
 	err error
 }
 
-// readBounded runs read, a read of the backups folder that can wait on a
-// filesystem (a hung mount; a named pipe where a manifest goes), on a
-// goroutine of its own, and waits for it until it answers, or, once ctx has
-// ended, for backup.StopWriteBound more: answered false then, the read left to
-// end on its own, so a stop of the ticker never waits on it longer (backlog
-// B653's third round). The read only reads, and holds nothing past its
-// return.
+// readBounded runs read, a read of the backups folder, or of what a restored
+// bridge.yaml names (afterRestore), that can wait on a filesystem (a hung
+// mount; a named pipe where a manifest goes), on a goroutine of its own, and
+// waits for it until it answers, or, once ctx has ended, for
+// backup.StopWriteBound more: answered false then, the read left to end on its
+// own, so a stop of the ticker never waits on it longer (backlog B653's third
+// round). The read only reads, and holds nothing past its return.
 func readBounded[T any](ctx context.Context, read func() T) (v T, answered bool) {
 	out := make(chan T, 1)
 	go func() { out <- read() }()
