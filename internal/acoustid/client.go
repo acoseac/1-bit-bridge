@@ -1,6 +1,7 @@
 package acoustid
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/net/http/httpguts"
 
 	"github.com/acoseac/1-bit-bridge/internal/enrichgate"
 	"github.com/acoseac/1-bit-bridge/internal/neterr"
@@ -156,32 +159,32 @@ type apiErr struct {
 // transient and retried forever (the trap enrich.httpError documents).
 type httpError struct {
 	StatusCode int
-	Body       string // the start of what the upstream said, without the key
+	Body       string // the start of what the upstream said, without the keys
 	Code       int    // the error code its JSON holds, 0 for none
 }
 
 // newHTTPError is the error for a body answered under an error status. The
-// code is read from the whole body and the key taken out of it before the text
+// code is read from the whole body and the keys taken out of it before the text
 // is cut to errorExcerptBytes: a caller logs that text, and an upstream can
 // repeat the request it was sent (backlog B1824).
-func newHTTPError(status int, body []byte, key string) *httpError {
+func newHTTPError(status int, body []byte, keys Keys) *httpError {
 	e := &httpError{StatusCode: status}
 	var payload lookupResponse
 	if json.Unmarshal(body, &payload) == nil && payload.Error != nil {
 		e.Code = payload.Error.Code
 	}
-	text := withoutKey(string(body), key)
+	text := withoutKeys(string(body), keys)
 	e.Body = strings.TrimSpace(text[:min(len(text), errorExcerptBytes)])
 	return e
 }
 
-// withoutKey is text with the application key taken out of it. The keys
-// AcoustID gives out are letters and digits, which no encoding changes.
-func withoutKey(text, key string) string {
-	if key == "" {
-		return text
-	}
-	return strings.ReplaceAll(text, key, "[key]")
+// withoutKeys is text with the keys a lookup sent taken out of it. The greater
+// of the two is looked for first: where one key begins with the other it is the
+// longer one, of which the shorter's removal would leave the rest standing. The
+// keys AcoustID gives out are letters and digits, which no encoding changes.
+func withoutKeys(text string, sent Keys) string {
+	first, second := max(sent.App, sent.User), cmp.Or(min(sent.App, sent.User), sent.App)
+	return strings.NewReplacer(first, "[key]", second, "[key]").Replace(text)
 }
 
 func (e *httpError) Error() string {
@@ -241,13 +244,29 @@ const (
 // callers record it rather than retrying.
 var ErrNoMatch = errors.New("acoustid: no match")
 
+// Keys are the two keys of one lookup, both free: App names the program that
+// asks, User the person.
+//
+// A lookup without App is never sent. One without User is, with no header for
+// it: whether a lookup needs one is AcoustID's to say, which answers without one
+// until 1 January 2027 and refuses from then on (code 21).
+type Keys struct{ App, User string }
+
+// The errors of a lookup that was not sent because one of its keys holds a byte
+// no header can carry, a line break say; KeyRefusal gives their text as its
+// reason. Sent anyway, net/http refuses the request in an error that reads as
+// one that lasts, which a sweep keeps for the song (backlog B1972).
+var (
+	errUnsentAppKey  = errors.New("acoustid: the application key was not sent: it holds a character no header can carry")
+	errUnsentUserKey = errors.New("acoustid: the user key was not sent: it holds a character no header can carry")
+)
+
 // Client talks to the AcoustID web service.
 type Client struct {
-	base   string
-	apiKey string
-	// liveAPIKey, when non-nil, supersedes apiKey and is read per
-	// request — see WithLiveAPIKey.
-	liveAPIKey func() string
+	base string
+	// lookupKeys gives a lookup its two keys, asked once by each: the
+	// application key NewClient was given alone, or what WithLiveKeys attached.
+	lookupKeys func() Keys
 	userAgent  string
 	http       *http.Client
 	// sw is the client's own switch, enrich.enabled, which its transport
@@ -277,11 +296,6 @@ func NewClient(baseURL, apiKey, userAgent string, httpClient *http.Client, sw en
 		baseURL = DefaultBaseURL
 	}
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	// Trim the key: a trailing space is easy to introduce (Windows `set
-	// VAR=value && ...` captures one, as do many .env editors) and AcoustID
-	// answers a padded key with a bare "invalid API key", which sends you
-	// looking at the key itself rather than the whitespace around it.
-	apiKey = strings.TrimSpace(apiKey)
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 20 * time.Second, Transport: sharedHTTPTransport}
 	}
@@ -293,7 +307,7 @@ func NewClient(baseURL, apiKey, userAgent string, httpClient *http.Client, sw en
 	// the lookup it sends goes out only while sw is on.
 	c := &Client{
 		base:        baseURL,
-		apiKey:      apiKey,
+		lookupKeys:  func() Keys { return Keys{App: apiKey} },
 		userAgent:   userAgent,
 		http:        sw.Client(httpClient),
 		sw:          sw,
@@ -316,13 +330,13 @@ func (c *Client) Admit(ctx context.Context) error {
 // installRedirectGuard refuses any redirect that would leave the configured
 // base origin.
 //
-// Defence in depth rather than a live hole: the base URL is a compile-time
-// constant in production, no Authorization header travels, and a redirect does
-// not carry the query string that holds the key. But this was the only outbound
-// client in the repo following redirects to arbitrary hosts — enrich/deezer,
-// updater/github, upnp/discovery and dlna/discovery all pin theirs — and "the
-// URL is a constant" stops being true the first time someone points the base at
-// a proxy.
+// It is what keeps the two keys with the service they are for. They travel in
+// headers of AcoustID's own, which net/http copies onto every hop, whatever
+// host it names: it withholds an Authorization header from another host, and
+// knows nothing of these. The base URL is a compile-time constant in
+// production, and that stops being true the first time someone points the base
+// at a proxy. enrich/deezer, updater/github, upnp/discovery and dlna/discovery
+// pin their redirects as well.
 //
 // Derived from the client's own base rather than hardcoded to
 // api.acoustid.org, because the base is configurable (tests point it at
@@ -416,22 +430,32 @@ const lookupMeta = "recordings+releasegroups+sources+compress"
 // Lookup submits a fingerprint and returns the matching clusters, best score
 // first (AcoustID orders them, and the gate re-checks rather than assuming).
 //
-// Returns ErrNoMatch when AcoustID answers cleanly with no results.
+// Returns ErrNoMatch when AcoustID answers cleanly with no results, and an
+// error KeyRefusal answers for a key AcoustID refuses or no header can carry.
 func (c *Client) Lookup(ctx context.Context, fp Fingerprint) ([]Result, error) {
 	if fp.Value == "" {
 		return nil, fmt.Errorf("acoustid: empty fingerprint")
 	}
-	// ONE read per lookup, not two. The provider is live now, so a
-	// second call can land after a key change and disagree with the
-	// first — the emptiness guard passing on a key that is no longer the
-	// one sent, or the reverse.
-	key := c.key()
-	if key == "" {
+	// ONE read per lookup, not two, and of both keys at once. The provider is
+	// live, so a second call can land after a key change and disagree with the
+	// first: the guards below passing on a key that is no longer the one sent,
+	// or an old key sent beside a new one.
+	keys := c.lookupKeys()
+	// Trimmed here: a trailing space is easy to introduce (Windows `set
+	// VAR=value && ...` captures one, as do many .env editors) and AcoustID
+	// answers a padded key with a bare "invalid API key", which sends you
+	// looking at the key itself rather than the whitespace around it.
+	keys.App, keys.User = strings.TrimSpace(keys.App), strings.TrimSpace(keys.User)
+	switch {
+	case keys.App == "":
 		return nil, fmt.Errorf("acoustid: no API key configured")
+	case !httpguts.ValidHeaderFieldValue(keys.App):
+		return nil, errUnsentAppKey
+	case !httpguts.ValidHeaderFieldValue(keys.User):
+		return nil, errUnsentUserKey
 	}
 
 	q := url.Values{}
-	q.Set("client", key)
 	q.Set("duration", strconv.Itoa(fp.DurationSeconds()))
 	q.Set("fingerprint", fp.Value)
 	q.Set("format", "json")
@@ -439,7 +463,7 @@ func (c *Client) Lookup(ctx context.Context, fp Fingerprint) ([]Result, error) {
 	// meta parameter uses as its own delimiter, so it is appended raw.
 	endpoint := c.base + "/lookup?" + q.Encode() + "&meta=" + lookupMeta
 
-	body, err := c.get(ctx, endpoint)
+	body, err := c.get(ctx, endpoint, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -453,7 +477,7 @@ func (c *Client) Lookup(ctx context.Context, fp Fingerprint) ([]Result, error) {
 	if payload.Status != "ok" {
 		code, msg := 0, "unknown error"
 		if payload.Error != nil {
-			code, msg = payload.Error.Code, withoutKey(payload.Error.Message, key)
+			code, msg = payload.Error.Code, withoutKeys(payload.Error.Message, keys)
 		}
 		// Typed, not fmt.Errorf: the CODE is the only thing that says whether
 		// this is worth retrying, and discarding it made every envelope error
@@ -468,22 +492,27 @@ func (c *Client) Lookup(ctx context.Context, fp Fingerprint) ([]Result, error) {
 
 // get performs the request and returns the body bytes.
 //
-// The URL is NEVER logged or embedded in an error: it carries `client=<key>`
-// and a multi-kilobyte fingerprint. Errors name the endpoint's status only.
-func (c *Client) get(ctx context.Context, endpoint string) (body []byte, err error) {
+// Both keys go as headers, never in the URL, and a user key that is not there
+// sends none. The URL is NEVER logged or embedded in an error all the same: it
+// carries a multi-kilobyte fingerprint. Errors name the endpoint's status only.
+func (c *Client) get(ctx context.Context, endpoint string, keys Keys) (body []byte, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		// err from NewRequest embeds the URL — replace it wholesale rather
-		// than wrapping, so the API key cannot reach a log.
+		// than wrapping, so the fingerprint cannot reach a log.
 		return nil, fmt.Errorf("acoustid: malformed request URL")
 	}
 	req.Header.Set("User-Agent", c.userAgent)
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Acoustid-App-Key", keys.App)
+	if keys.User != "" {
+		req.Header.Set("Acoustid-User-Key", keys.User)
+	}
 
 	resp, err := c.http.Do(req)
 	if err != nil {
 		// *url.Error stringifies with the full URL. Unwrap to the cause so the
-		// API key and fingerprint never reach a log line.
+		// fingerprint never reaches a log line.
 		var urlErr *url.Error
 		if errors.As(err, &urlErr) {
 			return nil, fmt.Errorf("acoustid: %s: %w", urlErr.Op, urlErr.Err)
@@ -506,7 +535,7 @@ func (c *Client) get(ctx context.Context, endpoint string) (body []byte, err err
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
 		drainBody(resp.Body)
-		herr := newHTTPError(resp.StatusCode, b, req.URL.Query().Get("client"))
+		herr := newHTTPError(resp.StatusCode, b, keys)
 		// Surface the upstream's own advice so the caller can honour it
 		// instead of guessing a backoff.
 		if d := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()); d > 0 {
@@ -615,24 +644,28 @@ func IsTransient(err error) bool {
 	return neterr.IsOutage(err)
 }
 
+// wrongUserKeyReason is KeyRefusal's reason for code 6, which UserKeyRefused
+// knows it by.
+const wrongUserKeyReason = "wrong user key (code 6)"
+
 // userKeyRequiredReason is KeyRefusal's reason for code 21, which
 // UserKeyRequired knows it by.
 const userKeyRequiredReason = "a user key is required (code 21)"
 
-// KeyRefusal reports whether err is AcoustID refusing the key a lookup was
-// sent with, and why. Such an answer says nothing about the song, so nothing
-// is kept for it, and every other song would get the same one (backlog B1824).
+// KeyRefusal reports whether err is a refusal of the keys a lookup had, and
+// why. Such an answer says nothing about the song, so nothing is kept for it,
+// and every other song would get the same one (backlog B1824).
 //
-// Refused: the three key codes, under HTTP 200 or an error status, and any 401
-// or 403 whatever its body says. Never a rate limit or a 5xx, whatever the
-// body says: those pass on their own. It is decided by type, code and status,
-// never by the message's words: "invalid API key" under another code is no
-// refusal, and a body past maxErrorBytes, or one that is not JSON, holds no
-// code.
+// Refused: the three key codes, under HTTP 200 or an error status, any 401 or
+// 403 whatever its body says, and a key Lookup kept back because no header can
+// carry it. Never a rate limit or a 5xx, whatever the body says: those pass on
+// their own. It is decided by type, code and status, never by the message's
+// words: "invalid API key" under another code is no refusal, and a body past
+// maxErrorBytes, or one that is not JSON, holds no code.
 //
 // The reason is this package's own text, for a log line. Don't log the error
 // in its place: that text carries the answer's body, which could repeat the
-// key or the URL.
+// URL, or a key as some encoding writes it.
 func KeyRefusal(err error) (reason string, refused bool) {
 	var rle *RateLimitError
 	if err == nil || neterr.HasNilDNSError(err) || errors.As(err, &rle) {
@@ -649,10 +682,14 @@ func KeyRefusal(err error) (reason string, refused bool) {
 	switch {
 	case status == http.StatusTooManyRequests || status >= 500:
 		return "", false
+	case errors.Is(err, errUnsentAppKey):
+		return errUnsentAppKey.Error(), true
+	case errors.Is(err, errUnsentUserKey):
+		return errUnsentUserKey.Error(), true
 	case code == errCodeInvalidAPIKey:
 		return "wrong application key (code 4)", true
 	case code == errCodeInvalidUserAPIKey:
-		return "wrong user key (code 6)", true
+		return wrongUserKeyReason, true
 	case code == errCodeUserKeyRequired:
 		return userKeyRequiredReason, true
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
@@ -661,12 +698,18 @@ func KeyRefusal(err error) (reason string, refused bool) {
 	return "", false
 }
 
-// UserKeyRequired reports whether err is the one refusal another application
-// key does not end: a lookup without a user's key, which this bridge does not
-// send yet.
+// UserKeyRequired reports whether err is the refusal of a lookup that had no
+// user key.
 func UserKeyRequired(err error) bool {
 	reason, _ := KeyRefusal(err)
 	return reason == userKeyRequiredReason
+}
+
+// UserKeyRefused reports whether err is the refusal of the user key itself: a
+// wrong one, or one no header can carry.
+func UserKeyRefused(err error) bool {
+	reason, _ := KeyRefusal(err)
+	return reason == wrongUserKeyReason || reason == errUnsentUserKey.Error()
 }
 
 // statusFromMessage recovers the status code from httpError's stable
@@ -765,31 +808,18 @@ func parseRetryAfter(header string, now time.Time) time.Duration {
 	return 0
 }
 
-// WithLiveAPIKey attaches a provider consulted per request instead of the
-// key captured at construction.
+// WithLiveKeys attaches a provider of both keys, asked once by each lookup, in
+// place of the application key NewClient was given.
 //
-// It exists so `fingerprint.apiKey` applies without a restart: the key is
-// otherwise read once when the client is built, so an operator pasting a
-// freshly registered AcoustID key would keep getting "no API key
-// configured" until they bounced the bridge — with nothing on screen
-// connecting the two.
+// It exists so `fingerprint.apiKey` and `fingerprint.userKey` apply without a
+// restart: a key is otherwise read once when the client is built, so an operator
+// pasting a freshly registered AcoustID key would keep getting "no API key
+// configured" until they bounced the bridge — with nothing on screen connecting
+// the two.
 //
-// Trimmed on read for the same reason the constructor trims: a trailing
-// space survives most .env editors and Windows `set VAR=value &&`, and
-// AcoustID answers a padded key with a bare "invalid API key", which
-// sends you looking at the key rather than at the whitespace around it.
-//
-// Nil (the default) keeps the captured value, which is what every caller
-// other than the serve path wants.
-func (c *Client) WithLiveAPIKey(f func() string) *Client {
-	c.liveAPIKey = f
+// One provider of the pair, never one of each key: a lookup would otherwise
+// send an old key beside a new one where both change between the two reads.
+func (c *Client) WithLiveKeys(f func() Keys) *Client {
+	c.lookupKeys = f
 	return c
-}
-
-// key resolves the API key, preferring the live provider.
-func (c *Client) key() string {
-	if c.liveAPIKey != nil {
-		return strings.TrimSpace(c.liveAPIKey())
-	}
-	return c.apiKey
 }

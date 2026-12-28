@@ -5252,12 +5252,16 @@ async function renderSettingsPrereqs() {
   // 2026-09-28, so it said "active" beside a switch whose card said
   // degraded, on a bridge without fpcalc: the upscale chip's defect, one
   // switch over.
+  //
+  // The check's one warning is a missing user key, which the gate opens
+  // without (backlog B1972), so for this chip it stands as ok: named as the
+  // cause, it would send its reader after a key that is not in the way.
   const fpJob = jobs?.fingerprint;
   const fp = checks.get("fingerprint-toolchain");
   paint(slots.fingerprint, {
     running: !!(fpJob?.active),
     degradedReason: fpJob?.enabled && !fpJob.active ? (fpJob.degradedReason || "degraded") : "",
-    check: fp,
+    check: fp?.status === "warn" ? { ...fp, status: "ok" } : fp,
     justFound: "fpcalc was just found",
     offLabel: fp?.status === "ok" ? "off" : "off — needs fpcalc and an AcoustID key",
   });
@@ -5443,12 +5447,13 @@ function buildSettingsPayload(form, fd, enrichBases, keepUnconfirmed) {
     // ferry). Restart-required; same checkbox-coerce pattern.
     atlasEnabled: fd.get("atlasEnabled") === "on",
     atlasLyricsEnabled: fd.get("atlasLyricsEnabled") === "on",
-    // Acoustic fingerprinting: toggle + set-only key field. A blank key
-    // input means "keep the current key" — drop the field entirely
+    // Acoustic fingerprinting: toggle + two set-only key fields. A blank
+    // key input means "keep the current key" — drop the field entirely
     // (undefined → removed by JSON.stringify → server pointer stays
     // nil) rather than relying on the server's blank-is-noop guard.
     fingerprintEnabled: fd.get("fingerprintEnabled") === "on",
     fingerprintApiKey: (fd.get("fingerprintApiKey") || "").trim() || undefined,
+    fingerprintUserKey: (fd.get("fingerprintUserKey") || "").trim() || undefined,
     // PR 4 — Tailscale + mDNS hot-reload fields. Tailscale
     // dropdown value is one of "cli" / "tsnet" / "disabled";
     // it stays offered in public mode (tailnet-routed public
@@ -5671,12 +5676,14 @@ function initSettings() {
       const caRaw = form.querySelector('[name="enrichCoverArtBaseURL"]');
       if (mbRaw) mbRaw.value = enrichBases.mb;
       if (caRaw) caRaw.value = enrichBases.ca;
-      // A key was just persisted: clear the secret from the DOM and flip
-      // the placeholder to the on-file state so a later unrelated save
-      // can't re-send it and the UI reflects that a key is stored.
-      const fpKey = form.querySelector('[name="fingerprintApiKey"]');
-      if (fpKey && body.fingerprintApiKey) {
-        fpKey.value = "";
+      // An AcoustID key was just persisted: clear the secret from the DOM
+      // and flip the placeholder to the on-file state so a later unrelated
+      // save can't re-send it and the UI reflects that a key is stored.
+      // A key corrected while this save was out stays for the next one.
+      for (const name of ["fingerprintApiKey", "fingerprintUserKey"]) {
+        const fpKey = form.querySelector(`[name="${name}"]`);
+        if (!fpKey || !body[name]) continue;
+        if (fpKey.value.trim() === body[name]) fpKey.value = "";
         fpKey.placeholder = "key on file — leave blank to keep it";
       }
       // Name the pending fields instead of "some fields": this form
@@ -6715,7 +6722,7 @@ function mountJobTrays() {
         field: "fingerprintEnabled", type: "switch", label: "Fingerprint unmatched tracks",
         hint: "Needs enrichment on, fpcalc on the bridge host and a free AcoustID " +
           "application key; without one of them the card says which, and it starts " +
-          "once all are there, with no restart.",
+          "once all are there, with no restart. From 1 January 2027 AcoustID wants your free user key too.",
       },
     ],
     link: { href: "/settings?tab=enrichment", text: "Fingerprint settings →" },
@@ -6980,16 +6987,20 @@ function formatAutoOptimizeResult(last) {
 
 // formatFingerprintResult renders one fingerprint sweep's outcome.
 //
-// A sweep AcoustID's refusal of the key ended says that instead of its
-// counts, which would read as songs nobody recognised. A reason this page
-// does not know is said as a wrong key, the one the operator can look at.
+// A sweep a refused key ended says that instead of its counts, which would
+// read as songs nobody recognised, and which of the two keys to add or check.
+// A reason this page does not know is said as a wrong application key.
 function formatFingerprintResult(last) {
   if (!last) return "—";
   if (last.keyRefused === "user_key_required") {
-    return "AcoustID now asks for a user key, which this version of the bridge can't send, so this sweep stopped early.";
+    return "AcoustID now asks for a user key, so this sweep stopped early. Add yours in Settings.";
+  }
+  if (last.keyRefused === "user_key_invalid") {
+    return "AcoustID refused the user key, so this sweep stopped early. Check the AcoustID user key in Settings.";
   }
   if (last.keyRefused) {
-    return "AcoustID refused the key, so this sweep stopped early. Check the AcoustID key in Settings.";
+    return "AcoustID refused the application key, so this sweep stopped early. " +
+      "Check the AcoustID application key in Settings.";
   }
   return `${last.candidates} examined · ${last.resolved} identified · ${last.requeued} re-queued`;
 }

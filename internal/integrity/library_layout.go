@@ -21,10 +21,11 @@ type LibraryLayout struct {
 // Overlap says why no forward sweep may unlink in trees, the variants
 // directory as configured and as a walk resolved it, or "" where one may: a
 // library root lies in or at one of them, or one of them in a root. An
-// original recording there has no rendition row, so a sweep reads it as an
-// orphan (backlog B1658). The config's check (validateVariantsDir) refuses a
-// variants directory set inside a root, accepts the reverse, and does not
-// look at the default one, which can be a link into a root.
+// original recording there has no rendition row, so a sweep reads one named
+// like a rendition as an orphan (backlog B1658). The config's check
+// (validateVariantsDir) refuses a variants directory set inside a root,
+// accepts the reverse, and does not look at the default one, which can be a
+// link into a root.
 //
 // One layout is no overlap: a data directory inside a root, with the variants
 // directory in it, where the scan of that root passes over the data directory

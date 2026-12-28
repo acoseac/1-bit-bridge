@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -48,8 +47,10 @@ const keyRefusedLine = "fingerprint: AcoustID refused the key; the pass ends her
 // pass of a case.
 type keyedSweep struct {
 	*sweepSwitchFixture
-	key     atomic.Value // the key in the settings, a string
+	key     atomic.Value // the application key in the settings, a string
 	decodes atomic.Int64
+	mu      sync.Mutex
+	sent    []string // each lookup sent, as "song key"
 }
 
 // newKeyedSweep is newSweepSwitchFixture over an AcoustID answering with
@@ -71,15 +72,23 @@ func (k *keyedSweep) decode(_ context.Context, abs string, _ time.Duration) (aco
 	return acoustid.Fingerprint{Value: filepath.Base(abs), Duration: switchDuration, DistinctB64: 40}, nil
 }
 
-// through sends the sweep's lookups to its AcoustID over rt.
+// through sends the sweep's lookups to its AcoustID over rt, and keeps each on
+// its way out: the key is a header, which the server's log of URLs lacks.
 func (k *keyedSweep) through(rt http.RoundTripper) {
-	k.sweeper.client = acoustid.NewClient(k.acoustid.srv.URL, "", "ua", &http.Client{Transport: rt}, onSwitches).
-		WithLiveAPIKey(func() string { return k.key.Load().(string) })
+	kept := answeredBy(func(req *http.Request) (*http.Response, error) {
+		k.mu.Lock()
+		k.sent = append(k.sent, songOf(req)+" "+keyOf(req))
+		k.mu.Unlock()
+		return rt.RoundTrip(req)
+	})
+	k.sweeper.client = acoustid.NewClient(k.acoustid.srv.URL, "", "ua", &http.Client{Transport: kept}, onSwitches).
+		WithLiveKeys(func() acoustid.Keys { return acoustid.Keys{App: k.key.Load().(string)} })
 }
 
-// songOf and keyOf are the song a lookup is for and the key it carries.
+// songOf and keyOf are the song a lookup is for and the application key it
+// carries.
 func songOf(r *http.Request) string { return r.URL.Query().Get("fingerprint") }
-func keyOf(r *http.Request) string  { return r.URL.Query().Get("client") }
+func keyOf(r *http.Request) string  { return r.Header.Get("Acoustid-App-Key") }
 
 // refusingTheWrongKey answers as AcoustID does: a match for the right key, and
 // refusal with status for any other.
@@ -94,19 +103,12 @@ func refusingTheWrongKey(status int, refusal string) http.HandlerFunc {
 	}
 }
 
-// asked is every lookup so far as "song key", in the order AcoustID heard them.
+// asked is every lookup so far as "song key", in the order they were sent.
 func (k *keyedSweep) asked(t *testing.T) []string {
 	t.Helper()
-	var out []string
-	for _, line := range k.acoustid.requests() {
-		u, err := url.Parse(strings.TrimPrefix(line, "GET "))
-		if err != nil {
-			t.Fatal(err)
-		}
-		r := &http.Request{URL: u}
-		out = append(out, songOf(r)+" "+keyOf(r))
-	}
-	return out
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return slices.Clone(k.sent)
 }
 
 // passResult is what a pass records, read from its JSON as the Jobs page reads
@@ -212,7 +214,7 @@ func TestARefusedKeyMarksNoSongAsUnmatched(t *testing.T) {
 		reason     string
 	}{
 		{"HTTP 400, code 4", http.StatusBadRequest, refusedKeyAnswer, "invalid", "wrong application key (code 4)"},
-		{"HTTP 400, code 6", http.StatusBadRequest, refusedUserKeyAnswer, "invalid", "wrong user key (code 6)"},
+		{"HTTP 400, code 6", http.StatusBadRequest, refusedUserKeyAnswer, "user_key_invalid", "wrong user key (code 6)"},
 		{"HTTP 400, code 21", http.StatusBadRequest, userKeyRequiredAnswer, "user_key_required", "a user key is required (code 21)"},
 		{"HTTP 400, code 4, in a long answer", http.StatusBadRequest,
 			`{"status":"error","error":{"message":"` + strings.Repeat("client="+wrongKey+" ", 200) + `","code":4}}`,

@@ -481,8 +481,9 @@ func buildDoctorDepsRun(ctx context.Context, cfgPath, typed string, absentIsPreS
 			d.DSDRenderEnabled = cfg.Upscale.Enabled && cfg.Upscale.DSDRender.Enabled
 			d.AnalysisEnabled = cfg.Analysis.Enabled
 			d.FingerprintEnabled = cfg.Fingerprint.Enabled
-			// Presence only — the doctor report must never carry the key.
+			// Presence only — the doctor report must never carry a key.
 			d.FingerprintHasAPIKey = cfg.Fingerprint.ResolvedAPIKey() != ""
+			d.FingerprintHasUserKey = cfg.Fingerprint.ResolvedUserKey() != ""
 			// Skips the two checks that are advice for whoever started
 			// the process — see doctor.Deps.Managed.
 			d.Managed = cfg.Deployment.IsManaged()

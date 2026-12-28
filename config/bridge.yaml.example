@@ -223,10 +223,11 @@ libraryName: "My Music Library"
 #   outside Tailscale's), link-local and loopback addresses, within the
 #   socket's address families: ":7790" and "[::]:7790" are dual-stack in Go;
 #   "0.0.0.0:7790" is IPv4-only, so cannot receive IPv6 ULA or ::1 traffic.
-#   Wildcard SSDP announcements name only IPv4 addresses. A public address
-#   on the same network interface is left out, whichever the OS lists
-#   first, and the log says
-#   so once. Write a public address here as an IP literal to serve it:
+#   Wildcard SSDP announcements name only IPv4 addresses. The announced
+#   address follows the network, about 30 seconds behind; a bridge started
+#   with no network still needs a restart. A public address on the same
+#   network interface is left out, whichever the OS lists first, and the log
+#   says so once. Write a public address here as an IP literal to serve it:
 #   the listener then serves that address alone, and anyone who can reach
 #   it (the internet, when it routes there) can browse and stream the
 #   library without signing in. A host name never opts in.

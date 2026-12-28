@@ -7,8 +7,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
 
@@ -171,12 +171,12 @@ func (inv SidecarInventory) OrphanIsRendition(i int) bool {
 // SidecarInventoryOptions configures one inventory pass.
 type SidecarInventoryOptions struct {
 	// Consider reports whether a BASENAME is a file this sweep manages.
-	// nil accepts every file. The variants sweeps and the doctor's
-	// variants-index probe pass ConsiderVariantSidecar, so a foreign
-	// file is not a candidate; the background sweep passes
-	// shouldConsiderSidecarFile and `analyze --gc` its waveform
-	// extension. Until backlog B132 the variants sweeps passed nil, and
-	// a foreign file there was an orphan.
+	// nil accepts every file. Every variants sweep, the background one
+	// included, and the doctor's variants-index probe pass
+	// ConsiderVariantSidecar, so a foreign file is not a candidate;
+	// `analyze --gc` passes its waveform extension. Until backlog B132
+	// `upscale --gc` passed nil, and until backlog B1793 the background
+	// sweep took any `.flac`, so a foreign file could be an orphan.
 	Consider func(name string) bool
 	// Scratch reports whether a basename is the sweep's own half-written
 	// temporary. nil means the family has none.
@@ -273,18 +273,6 @@ func TakeSidecarInventory(ctx context.Context, root string, known map[string]str
 		return SidecarInventory{}, fmt.Errorf("integrity: resolve sidecar directory %q: %w", root, resolveErr)
 	}
 	inv.WalkedRoot = walkRoot
-	// Paths are REPORTED under the configured root, not the resolved one.
-	// KnownSidecarSet keys on the recorded sidecar_path and on
-	// CanonicalSidecarPath(variantsDir, …) — both in the configured
-	// spelling — so emitting resolved paths would miss every one of them
-	// and classify an entire healthy tree as orphans. Cheap because
-	// WalkDir builds each path by joining onto walkRoot, so the prefix is
-	// exact; a no-op when nothing was a symlink. Each listed file keeps
-	// its walked path too, and that is the one a sweep unlinks (see
-	// SidecarInventory.OrphanWalkedPaths).
-	reportPath := func(p string) string {
-		return root + strings.TrimPrefix(p, walkRoot)
-	}
 	walkErr := filepath.WalkDir(walkRoot, func(path string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -359,9 +347,13 @@ func TakeSidecarInventory(ctx context.Context, root string, known map[string]str
 			inv.Unreadable++
 			return nil
 		}
+		reported, err := reportedSidecarPath(root, walkRoot, path)
+		if err != nil {
+			return err
+		}
 		name := d.Name()
 		if opts.Scratch != nil && opts.Scratch(name) {
-			inv.ScratchPaths = append(inv.ScratchPaths, reportPath(path))
+			inv.ScratchPaths = append(inv.ScratchPaths, reported)
 			inv.ScratchWalkedPaths = append(inv.ScratchWalkedPaths, path)
 			return nil
 		}
@@ -369,8 +361,7 @@ func TakeSidecarInventory(ctx context.Context, root string, known map[string]str
 			return nil
 		}
 		inv.Files++
-		reported := reportPath(path)
-		if _, ok := known[KnownSidecarKey(reported)]; ok {
+		if sidecarIsKnown(known, reported, path) {
 			inv.Known++
 			return nil
 		}
@@ -388,6 +379,40 @@ func TakeSidecarInventory(ctx context.Context, root string, known map[string]str
 		return SidecarInventory{}, walkErr
 	}
 	return inv, nil
+}
+
+// sidecarIsKnown reports whether known names the file the walk visited at path
+// and reports as reported. A row usually names it as it is reported, under the
+// configured directory. But a row keeps the path its file was written to, and
+// an owner can put a link to a volume in the place of the folder on it that the
+// setting named: such a row names the file by the path the walk visits, and by
+// neither of the two spellings KnownSidecarSet derives. That path is asked
+// second, so it can only make more files known.
+func sidecarIsKnown(known map[string]struct{}, reported, path string) bool {
+	if _, ok := known[KnownSidecarKey(reported)]; ok {
+		return true
+	}
+	_, ok := known[KnownSidecarKey(path)]
+	return ok
+}
+
+// reportedSidecarPath is path, which the walk visited below walkRoot, as the
+// inventory reports it: under root, the configured directory, and not under the
+// one it resolves to. KnownSidecarSet keys on the recorded sidecar_path and on
+// CanonicalSidecarPath(variantsDir, …), as a rule both in the configured
+// spelling, so emitting resolved paths would miss every one of them and
+// classify an entire healthy tree as orphans (sidecarIsKnown has the exception). Each listed file keeps its walked path too, and that
+// is the one a sweep unlinks (see SidecarInventory.OrphanWalkedPaths).
+//
+// fsutil.PathUnder makes the name, never a cut of walkRoot off path as text: a
+// drive's root ends in a separator (`D:\`), and the cut took it along. So with
+// the variants directory linked to a whole drive, `D:\Artist\…` was reported as
+// `C:\bridge\variantsArtist\…`, which no row names, and a sweep deleted every
+// healthy rendition there (backlog B1793). A path it cannot name is an error,
+// which ends the walk with no list: never the walked path or a guess, which no
+// row names either.
+func reportedSidecarPath(root, walkRoot, path string) (string, error) {
+	return fsutil.PathUnder(root, walkRoot, path)
 }
 
 // errInventoryBudget stops the walk at MaxEntries; it never escapes
@@ -611,11 +636,11 @@ func MassOrphanRefusalFor(inv SidecarInventory, rows, maxOrphanPercent int) stri
 // which the sweep that has any removes whatever the catalog says (once it
 // is older than the grace, OrphanGracePeriod), so an empty catalog puts
 // none at risk. What the Consider takes is each sweep's
-// own: the background sweep takes `.flac` files, `analyze --gc`
-// waveforms, and the variants sweeps renditions
-// (ConsiderVariantSidecar). A `.DS_Store` proceeds on all three. Until
-// backlog B132 the variants sweeps took every file, so a `.DS_Store`
-// still refused there. A rendition no row names still refuses.
+// own: `analyze --gc` takes waveforms, and every variants sweep, the
+// background one included, renditions (ConsiderVariantSidecar). A
+// `.DS_Store` proceeds on them all. Until backlog B132 `upscale --gc` took
+// every file, so a `.DS_Store` still refused there. A rendition no row names
+// still refuses.
 //
 // A directory the walk could not LIST is not weighed: it may hold sidecars
 // or nothing, and the walk reached no file to count. A verdict over part
