@@ -139,6 +139,14 @@ type Deps struct {
 	APIPort int
 	// AdminPort is the loopback admin console port, typically 7789.
 	AdminPort int
+	// APIAddress and AdminAddress are the addresses those two listeners
+	// bind, as the settings spell them (":7788", "127.0.0.1:7789"). A port
+	// check asks for the host named here beside 127.0.0.1 and ::1, since a
+	// port another program holds on another address can be free on both
+	// (backlog B1835), and always on the port above, never on one read from
+	// the address. Empty asks for those two alone.
+	APIAddress   string
+	AdminAddress string
 	// TLSCertPath / TLSKeyPath mirror cfg.TLSCertPath / cfg.TLSKeyPath:
 	// the cert pair `bridge serve` would actually load. BOTH empty (the
 	// usual case, and what `bridge init` passes) falls back to
