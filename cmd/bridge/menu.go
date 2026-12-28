@@ -684,7 +684,7 @@ const (
 // takes the certs, the tokens and the database, the service manager restarts
 // the bridge into an empty config dir, and every paired device breaks on the
 // re-minted cert. So the question is "is a service installed", not "did the
-// uninstall fail" (Gemini HIGH on #980), and not menuState.running: an
+// uninstall fail" (#980), and not menuState.running: an
 // installed-but-stopped service is started by launchd/SCM later and finds the
 // config gone, which is the same broken state one reboot deferred. Nor is it
 // whose settings that service uses: one by the bridge's name is enough.
