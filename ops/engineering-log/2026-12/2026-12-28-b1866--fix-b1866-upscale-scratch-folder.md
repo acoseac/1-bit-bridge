@@ -81,7 +81,27 @@ other:
 - the folder read once and kept: the same test, at its second request alone;
 - the folder not handed on by the command: `TestBridgeUpscaleKeepsItsScratchInTheChosenFolder`.
 
+### Checks
+
+On Linux with go 1.27.5, all passed: `go vet ./...`, and `go vet ./cmd/bridge` for Windows, macOS and 32-bit Linux on
+x86 and ARM; `gofmt` on the changed files; `go test -race` of `cmd/bridge` and `internal/api` whole, in 2606 and 205
+seconds; the tests above ten times over under `-race`, 340 verdicts; `TestRoutesToForegroundLane` and
+`TestJobTimeoutFor`; the native harness tests of `cmd/bridge`, which CI runs through an overlay; the tests of nine other
+packages that read the sources of `cmd/bridge` or walk the whole tree; `make docs-check` and `make check-go-version`.
+`make test` and `make build-all` were not run.
+
+The built program was also run over a library of three files, with the host's own sox and with `upscale.tempDir` set to
+another folder than `TMPDIR`. Asked through `POST /v1/upscale`, and once by the command:
+
+- a file that claims 604,000 seconds, whose scratch would take 928 GB where the disk had 441 GB free, was refused:
+  nothing queued, one under `rejected`, one warning that names no folder by its path, no sox started, no row, no strike;
+- five minutes at 192 kHz were queued, and sox held 460,800,000 bytes in the chosen folder;
+- `bridge upscale` on one minute had sox hold 92,160,000 bytes there.
+
+The same program with the three fields and the command's folder taken out again queued the first request too, and sox
+kept every scratch under `TMPDIR`.
+
 ### Not verified
 
-A volume that is really full, and a run with the real sox: the tests answer for the free space and stand in for sox and
-for the queue. Nothing was run on macOS or on Windows, and no phone asked for anything.
+A volume that fills up while a job runs. In the run of the built program every folder was on one volume, so only the
+tests cover two. Nothing was run on macOS or on Windows, and no phone asked for anything.
