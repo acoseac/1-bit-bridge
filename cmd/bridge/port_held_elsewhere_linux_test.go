@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -177,6 +180,10 @@ var runsOntoTheHeldPort = []portRun{
 		listen: "127.0.0.1:SPARE", admin: "127.0.0.1:FREE",
 		flags: "--force --listen-address :HELD --admin-address 127.0.0.1:FREE",
 		check: "port-api", binds: ":HELD"},
+	{name: "a rewrite that moves the console to another port",
+		listen: "127.0.0.1:FREE", admin: "127.0.0.1:SPARE",
+		flags: "--force " + publicRun + "--listen-address 127.0.0.1:FREE --admin-address 0.0.0.0:HELD",
+		check: "port-admin", binds: "0.0.0.0:HELD"},
 	{name: "a replacement of settings that do not load",
 		broken: true,
 		flags:  "--force --listen-address :HELD --admin-address 127.0.0.1:FREE",
@@ -313,16 +320,21 @@ func TestDoctorReadsAPortHeldOnAnotherAddress(t *testing.T) {
 			})
 			t.Run("its own bridge", func(t *testing.T) {
 				recordBridgePID(t, cfgDir, os.Getpid())
-				askDoctorTwice(t, cfgDir).require(t, 0)
+				said := askDoctorTwice(t, cfgDir)
+				said.require(t, 0)
+				said.requireOK(t, tc.held, fmt.Sprintf("bound by our own bridge (pid %d)", os.Getpid()))
 			})
 			t.Run("nothing", func(t *testing.T) {
-				if err := os.Remove(filepath.Join(cfgDir, "data", serverPIDFileName)); err != nil {
+				err := os.Remove(filepath.Join(cfgDir, "data", serverPIDFileName))
+				if err != nil && !errors.Is(err, fs.ErrNotExist) { // absent when this case runs alone
 					t.Fatal(err)
 				}
 				if err := lis.Close(); err != nil {
 					t.Fatal(err)
 				}
-				askDoctorTwice(t, cfgDir).require(t, 0)
+				said := askDoctorTwice(t, cfgDir)
+				said.require(t, 0)
+				said.requireOK(t, tc.held, fmt.Sprintf("free (:%d)", port))
 			})
 		})
 	}
@@ -379,5 +391,17 @@ func (s doctorTwice) require(t *testing.T, code int, failed ...string) {
 	slices.Sort(printed)
 	if !slices.Equal(printed, failed) || !slices.Equal(asJSON, failed) {
 		t.Errorf("the checks that failed are %v printed and %v as JSON, want %v", printed, asJSON, failed)
+	}
+}
+
+// requireOK requires both reports to answer ok for the check named, the JSON
+// one with this summary.
+func (s doctorTwice) requireOK(t *testing.T, name, summary string) {
+	t.Helper()
+	if line := reportLine(s.printed, name); !strings.Contains(line, summary) || strings.HasPrefix(line, "[WARN]") {
+		t.Errorf("%s is printed as %q, want ok and %q", name, line, summary)
+	}
+	if c := s.checks[name]; c.Status != string(doctor.OK) || c.Summary != summary {
+		t.Errorf("as JSON %s is %s %q, want ok %q", name, c.Status, c.Summary, summary)
 	}
 }
