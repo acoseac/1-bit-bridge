@@ -500,7 +500,7 @@ handler** (403 `managed_by_host`).
 |---|---|---|
 | `restart` | `POST /api/restart` | Lifecycle belongs to whoever supervises the unit. |
 | `updates` | `POST /api/updates/{check,install,rollback}` | A fleet shares one binary path; an install here moves every tenant's version, or fails EROFS. |
-| `roots` | `POST` / `DELETE /api/roots` | The handler accepts **any** absolute directory that exists — no containment rule, deliberately, for a NAS mount — and the byte routes then serve what is under it. |
+| `roots` | `POST` / `DELETE /api/roots` | The handler accepts any absolute directory that exists, a NAS mount included, and the byte routes then serve what is under it. It refuses a folder that is or holds a set output folder (`upscale.variantsDir`, `upscale.tempDir`), one that nests with another library folder through a link, and one that overlaps `upload.stagingDir`; none of these keeps a library folder to one part of the host. |
 | `variantsDir` | `POST /api/upscale/variants-dir` | Same shape, on the write side. |
 | `backups` | `POST /api/backups` | Restoring one is a CLI command the reader cannot run; the host's own snapshots are the ones that would be restored from. |
 

@@ -148,12 +148,14 @@ func sameAbsAsRecorded(recorded, now string, folding []CaseFolding, resolve func
 // "" when candidate is safely outside every root. Empty root entries and
 // cross-volume Rel errors (different Windows volumes) are skipped.
 //
-// This is the single canonical containment check shared by the three sites
-// that must stay in lockstep: config.validateVariantsDir, the admin
-// variants-dir handler (assertNotUnderLibraryRoots), and the `bridge variants
-// move` CLI. A `rel` of ".." or one starting with "../" (or "..\\") means
-// candidate is ABOVE the root; anything else — including "." (equal to root)
-// and dot-prefixed subpaths like ".cache/x" — means AT-or-UNDER.
+// This is the single canonical containment check shared by the sites that
+// must stay in lockstep: config.validateVariantsDir and
+// config.validateRenderTempDir, config.Config.CheckAddedRoot (a folder being
+// added to the library), the admin variants-dir handler
+// (assertNotUnderLibraryRoots), and the `bridge variants move` CLI. A `rel`
+// of ".." or one starting with "../" (or "..\\") means candidate is ABOVE the
+// root; anything else — including "." (equal to root) and dot-prefixed
+// subpaths like ".cache/x" — means AT-or-UNDER.
 func IsUnderAny(candidate string, roots []string) string {
 	cleaned := EvalSymlinksOrClean(candidate)
 	for _, root := range roots {
