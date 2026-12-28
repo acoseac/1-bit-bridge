@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/acoseac/1-bit-bridge/internal/api"
 	"github.com/acoseac/1-bit-bridge/internal/doctor"
 )
 
@@ -350,9 +351,14 @@ type doctorTwice struct {
 }
 
 // askDoctorTwice runs `bridge doctor` over the install at cfgDir, once printed
-// and once as JSON.
+// and once as JSON. The player checklist is left out, as off Linux: on a
+// machine that runs MPD its lines are about that machine's DAC and MPD, and
+// require counts every check that failed.
 func askDoctorTwice(t *testing.T, cfgDir string) doctorTwice {
 	t.Helper()
+	prev := doctorOutputsSeam
+	doctorOutputsSeam = func(c *api.LocalOutputsConfig) { c.GOOS = "darwin" }
+	defer func() { doctorOutputsSeam = prev }()
 	path := filepath.Join(cfgDir, "bridge.yaml")
 	var out, asJSON, errOut strings.Builder
 	said := doctorTwice{checks: map[string]jsonDoctorCheck{}}
