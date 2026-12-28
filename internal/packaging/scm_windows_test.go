@@ -3,6 +3,9 @@
 package packaging
 
 import (
+	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -47,6 +50,59 @@ func TestTheServiceManagerAnswersTheInstallCheck(t *testing.T) {
 	const none = ServiceLabel + ".b618-not-registered"
 	if got, err := hostServiceManager.registration(none); got != ServiceNotRegistered || err != nil {
 		t.Errorf("registration of %s = %v, %v; want not registered", none, got, err)
+	}
+}
+
+// TestOnlyDoesNotExistIsAMissingService: of the errors an open answers, wrapped
+// or not, ERROR_SERVICE_DOES_NOT_EXIST alone says that there is no service. The
+// refusal matches os.ErrPermission, as the stand-in's does.
+func TestOnlyDoesNotExistIsAMissingService(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want bool
+	}{
+		{windows.ERROR_SERVICE_DOES_NOT_EXIST, true},
+		{fmt.Errorf(scmOpenSvcErr, windows.ERROR_SERVICE_DOES_NOT_EXIST), true},
+		{windows.ERROR_ACCESS_DENIED, false},
+		{windows.RPC_S_SERVER_UNAVAILABLE, false},
+		{windows.ERROR_SERVICE_MARKED_FOR_DELETE, false},
+	} {
+		if got := isServiceMissing(c.err); got != c.want {
+			t.Errorf("isServiceMissing(%v) = %t, want %t", c.err, got, c.want)
+		}
+	}
+	if !errors.Is(windows.ERROR_ACCESS_DENIED, os.ErrPermission) {
+		t.Error("Windows's refusal does not match os.ErrPermission")
+	}
+}
+
+// TestInstalledKindAsksWindowsItself runs InstalledKind over Windows's own
+// service manager, which it only asks, and a Startup folder of the test's own:
+// no launcher, a launcher, and a folder that is not known.
+func TestInstalledKindAsksWindowsItself(t *testing.T) {
+	if got, _ := hostServiceManager.registration(ServiceLabel); got == ServiceRegistered {
+		t.Skip("the bridge's service is registered on this host")
+	}
+	t.Setenv("APPDATA", t.TempDir())
+	got, err := InstalledKind()
+	wantKind(t, got, err, KindNone, nil)
+
+	launcher, err := windowsStartupShortcutPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(launcher), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(launcher, []byte("@echo off\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err = InstalledKind()
+	wantKind(t, got, err, KindWindowsStartup, nil)
+
+	t.Setenv("APPDATA", "")
+	if got, err := InstalledKind(); got != KindNone || err == nil {
+		t.Errorf("with no APPDATA the kind is %q, error %v; want none told, and an error", got.Description(), err)
 	}
 }
 

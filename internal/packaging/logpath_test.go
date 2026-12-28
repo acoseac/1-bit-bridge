@@ -146,9 +146,10 @@ const (
 )
 
 // errAccessDeniedHere and errNoSuchServiceHere stand in for Windows's
-// ERROR_ACCESS_DENIED and ERROR_SERVICE_DOES_NOT_EXIST.
+// ERROR_ACCESS_DENIED, which matches os.ErrPermission as this one does, and
+// ERROR_SERVICE_DOES_NOT_EXIST.
 var (
-	errAccessDeniedHere  = errors.New("Access is denied.")
+	errAccessDeniedHere  = fmt.Errorf("Access is denied. (%w)", os.ErrPermission)
 	errNoSuchServiceHere = errors.New("The specified service does not exist as an installed service.")
 )
 
