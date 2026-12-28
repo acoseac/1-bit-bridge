@@ -119,7 +119,7 @@ func TestASetHoldingARefusedURLChangesNothing(t *testing.T) {
 // TestAStopDuringAReadingLeavesItUnused pins the look at the context between
 // a reading and its Update (B1820): what a reading answers once the stop has
 // come is not handed on, so no socket opens for it and nothing names it, not
-// even the stop's byebye.
+// even the stop's byebye. The stop returns only once that pass has ended.
 func TestAStopDuringAReadingLeavesItUnused(t *testing.T) {
 	n := newFakeNet()
 	ctx, endParent := context.WithCancel(context.Background())
@@ -129,6 +129,8 @@ func TestAStopDuringAReadingLeavesItUnused(t *testing.T) {
 	s.cfg.CurrentEndpoints = func() ([]AdvertiseEndpoint, error) {
 		close(reading)
 		<-stopping
+		// Longer than a stop that does not wait for the pass takes.
+		time.Sleep(200 * time.Millisecond)
 		return []AdvertiseEndpoint{elsewhere}, nil
 	}
 	end := s.ssdpCancel
@@ -136,7 +138,7 @@ func TestAStopDuringAReadingLeavesItUnused(t *testing.T) {
 		end()
 		close(stopping)
 	}
-	beginPass(t, passes)
+	done := beginPass(t, passes)
 	select {
 	case <-reading:
 	case <-time.After(10 * time.Second):
@@ -144,6 +146,11 @@ func TestAStopDuringAReadingLeavesItUnused(t *testing.T) {
 	}
 	if err := s.Stop(context.Background()); err != nil {
 		t.Errorf("Stop: %v", err)
+	}
+	select {
+	case <-done:
+	default:
+		t.Error("Stop returned before the pass had ended")
 	}
 	n.mu.Lock()
 	listens := n.listens
