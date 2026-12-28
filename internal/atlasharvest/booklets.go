@@ -182,7 +182,9 @@ func (c *Client) checkBookletChunk(ctx context.Context, st State, chunk []string
 		// check rotation. Marking it first meant a failing tag stamp
 		// left the row available = 1 with NO tag — permanently outside
 		// the queue, so the booklet stayed invisible to iOS with no
-		// recovery short of editing the DB by hand.
+		// recovery short of editing the DB by hand. The tag repair
+		// (repairBookletTags) would find such a release now, but this
+		// order leaves none to find.
 		//
 		// Stamping first makes both failure modes self-heal: a failed
 		// stamp returns before availability is touched, and a failed
