@@ -100,7 +100,9 @@ func serveRootsRefusal(cfg *config.Config, checkRoots func(*config.Config) []*co
 // keeps a public install's roots without asking serve's rules of them, and a
 // config that is kept can be edited while init asks. It answers serve's own
 // lines, "" where serve takes them. The launcher menu asks the same through
-// prepareServiceDataDir.
+// prepareServiceDataDir. It does not ask what serve finds out later on: a
+// public install's admin login, which the service's own environment may bring,
+// the certificate files, and the settings of the certificate service.
 func serviceStartRefusal(cfgPath string) string {
 	cfg, path, _, _, err := loadServeConfigFile(cfgPath)
 	if err != nil {

@@ -251,9 +251,9 @@ func systemdUnitPath() (string, error) {
 // one that runs alone, so a bridge already running went on with the settings
 // it had started with while init said the service was installed. restart starts
 // a stopped unit too, so a first install is as it was. It stops a bridge that
-// works, so init over a config it keeps, and the menu, first ask what serve
-// would refuse (cmd/bridge's prepareServiceDataDir). A step that fails ends the
-// install.
+// works, so init and the menu first ask what serve would refuse of the settings
+// and the library folders (cmd/bridge's serviceStartRefusal and
+// prepareServiceDataDir). A step that fails ends the install.
 func installSystemd(p Params) (string, error) {
 	body, err := render("systemd.service.tmpl", p)
 	if err != nil {
