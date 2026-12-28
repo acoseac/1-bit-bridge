@@ -4321,6 +4321,29 @@ func libraryRootIndex(matched string, roots []string) string {
 	return "libraryRoots"
 }
 
+// CheckAddedRoot refuses a folder about to join the library where
+// upscale.variantsDir or upscale.tempDir, when set, is that folder or lies in
+// it (backlog B1865). Validate refuses such a config, but a load finds it too
+// late: the bridge does not start on it, and a library that went from one
+// folder to two has dropped its index and unlinked its converted copies by
+// then. Both ways of adding a folder ask this before they change anything,
+// and show its words as they are: they name the setting and no path.
+//
+// The checks of those two settings are the only ones of Validate that one
+// more folder can break, so no candidate config is loaded to find out. An
+// empty setting refuses nothing: its default lies in the data directory,
+// which the scan leaves out, or in the system's temp folder.
+func (c *Config) CheckAddedRoot(root string) error {
+	added := []string{root}
+	if dir := c.Upscale.VariantsDir; dir != "" && rootContainment(dir, added) != "" {
+		return errors.New("this folder is, or holds, the folder for converted files (upscale.variantsDir), and the bridge would not start with it in the library: choose another folder, or set upscale.variantsDir to one outside it first")
+	}
+	if dir := c.Upscale.TempDir; dir != "" && rootContainment(dir, added) != "" {
+		return errors.New("this folder is, or holds, the folder the bridge renders in (upscale.tempDir), and the bridge would not start with it in the library: choose another folder, or set upscale.tempDir to one outside it first")
+	}
+	return nil
+}
+
 // validateRenderTempDir checks `upscale.tempDir` against the same two
 // constraints as validateVariantsDir, for the same reasons: a relative
 // path resolves differently under `bridge serve` and the CLI, and a
@@ -4339,29 +4362,6 @@ func validateRenderTempDir(tempDir string, libraryRoots []string) error {
 	}
 	if matched := rootContainment(tempDir, libraryRoots); matched != "" {
 		return fmt.Errorf("must not be under a library root, %s (render scratch would land inside the read-only library)", libraryRootIndex(matched, libraryRoots))
-	}
-	return nil
-}
-
-// CheckAddedRoot refuses a folder about to join the library where
-// upscale.variantsDir or upscale.tempDir, when set, is that folder or lies in
-// it (backlog B1865). Validate refuses a config that says so, and the bridge
-// would not start on it, but a library that goes from one folder to more has
-// dropped its index and unlinked its converted copies before a save or a load
-// could say it. Both ways of adding a folder ask this before they change
-// anything, and show its words as they are: they name the setting and no path.
-//
-// The checks of those two settings are the only ones of Validate that one
-// more folder can break, so no candidate config is loaded to find out. An
-// empty setting refuses nothing: its default lies in the data directory,
-// which the scan leaves out, or in the system's temp folder.
-func (c *Config) CheckAddedRoot(root string) error {
-	added := []string{root}
-	if dir := c.Upscale.VariantsDir; dir != "" && rootContainment(dir, added) != "" {
-		return errors.New("this folder is, or holds, the folder for converted files (upscale.variantsDir), and the bridge would not start with it in the library: choose another folder, or set upscale.variantsDir to one outside it first")
-	}
-	if dir := c.Upscale.TempDir; dir != "" && rootContainment(dir, added) != "" {
-		return errors.New("this folder is, or holds, the folder the bridge renders in (upscale.tempDir), and the bridge would not start with it in the library: choose another folder, or set upscale.tempDir to one outside it first")
 	}
 	return nil
 }
