@@ -196,6 +196,16 @@ type ServerConfig struct {
 	// Interface + ServerURL — the original single-interface behaviour,
 	// preserved for callers that pin a specific bind host.
 	AdvertiseEndpoints []AdvertiseEndpoint
+	// CurrentEndpoints, for a wildcard ListenAddress alone, answers what
+	// AdvertiseEndpoints would be if the server started now, or an error
+	// when the host could not be read. nil announces the start's endpoints
+	// until Stop, as a ListenAddress pinned to one address must: it follows
+	// no other lease.
+	CurrentEndpoints func() ([]AdvertiseEndpoint, error)
+	// EndpointPasses, in tests, takes the clock's place: the server reads
+	// CurrentEndpoints once for each function received, and calls it when
+	// that pass is done.
+	EndpointPasses <-chan func()
 
 	// SSDP is the subsystem the MediaServer registers its SSDP device with
 	// (B470 PR 5a1). cmd/bridge's wiring MUST pass serve's own, the one
@@ -255,6 +265,9 @@ type Server struct {
 	ssdpOwned  bool
 	ssdpHandle *SSDPHandle
 	ssdpActive int
+	// ssdpCancel ends the poll of CurrentEndpoints, which ssdpPoll waits for.
+	ssdpCancel context.CancelFunc
+	ssdpPoll   sync.WaitGroup
 
 	// GENA initial-NOTIFY lifecycle. `notifyCtx` is cancelled by Stop so
 	// an in-flight best-effort NOTIFY POST can't outlive the server;
@@ -617,7 +630,24 @@ func (s *Server) registerSSDP(ctx context.Context, endpoints []AdvertiseEndpoint
 		return fmt.Errorf("dlna: SSDP start: %w", err)
 	}
 	s.ssdpHandle, s.ssdpActive = h, len(res.Active)
+	ctx, s.ssdpCancel = context.WithCancel(ctx)
+	if s.cfg.CurrentEndpoints != nil {
+		s.ssdpPoll.Go(func() { s.followEndpoints(ctx) })
+	}
 	return nil
+}
+
+// followEndpoints takes each pass a test asks for and does nothing with it:
+// the server ignores CurrentEndpoints still.
+func (s *Server) followEndpoints(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case done := <-s.cfg.EndpointPasses:
+			done()
+		}
+	}
 }
 
 // mediaServerRegistration is the MediaServer's SSDP registration: one
@@ -823,6 +853,8 @@ func (s *Server) WithdrawSSDP(ctx context.Context) { s.withdrawSSDP(ctx) }
 // out of time, which cut sends short, is a Warn.
 func (s *Server) withdrawSSDP(ctx context.Context) {
 	if s.ssdpHandle != nil {
+		s.ssdpCancel()
+		s.ssdpPoll.Wait()
 		if err := s.ssdpHandle.Withdraw(ctx); err != nil {
 			if errors.Is(err, context.DeadlineExceeded) {
 				s.log.Warn("DLNA SSDP withdrawal ran out of time; its byebye may not have gone out",

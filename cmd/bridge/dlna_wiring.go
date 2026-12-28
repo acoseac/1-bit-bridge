@@ -74,11 +74,13 @@ type dlnaWiring struct {
 // the ServerURL) and its served addresses read, and the HTTP listener it
 // holds. There is no seam for the selection itself, so a test runs the one
 // production runs. A nil field retains the host's (net.Interfaces, each
-// interface's Addrs, a bind of dlna.listenAddress).
+// interface's Addrs, a bind of dlna.listenAddress, the clock between two
+// readings of the host).
 type dlnaBootNetwork struct {
-	Interfaces func() ([]net.Interface, error)
-	Addrs      func(*net.Interface) ([]net.Addr, error)
-	Listener   net.Listener
+	Interfaces     func() ([]net.Interface, error)
+	Addrs          func(*net.Interface) ([]net.Addr, error)
+	Listener       net.Listener
+	EndpointPasses <-chan func()
 }
 
 // startDLNAIfEnabled is the single chokepoint for DLNA wiring. Routes
@@ -244,11 +246,35 @@ func startDLNAIfEnabled(ctx context.Context, w dlnaWiring) (lc *dlnaLifecycle, e
 		}
 	}
 
+	// What the start read once, read again (B1820): the same listing, pick
+	// and URLs over the addresses each interface has now. A read that fails
+	// says nothing of the address it hides, so it fails the whole reading. A
+	// pinned bind keeps the one it was given.
+	var current func() ([]dlna.AdvertiseEndpoint, error)
+	if bindWildcard {
+		current = func() ([]dlna.AdvertiseEndpoint, error) {
+			ifaces, err := list()
+			held := make(map[int][]net.Addr, len(ifaces))
+			for i := 0; i < len(ifaces) && err == nil; i++ {
+				held[ifaces[i].Index], err = addrs(&ifaces[i])
+			}
+			if err != nil {
+				return nil, err
+			}
+			// The line for a skipped interface is the start's: a reading
+			// every half a minute would repeat it as often.
+			addrs := func(i *net.Interface) ([]net.Addr, error) { return held[i.Index], nil }
+			return gatherAdvertiseEndpoints(true, ifaces, addrs, port, leftOut, slog.New(slog.DiscardHandler)), nil
+		}
+	}
+
 	var listener net.Listener
 	var interfaces func() ([]net.Interface, error)
+	var passes <-chan func()
 	if w.Network != nil {
 		listener = w.Network.Listener
 		interfaces = w.Network.Interfaces
+		passes = w.Network.EndpointPasses
 	}
 	srv, err := dlna.NewServer(dlna.ServerConfig{
 		Listener:           listener,
@@ -270,6 +296,8 @@ func startDLNAIfEnabled(ctx context.Context, w dlnaWiring) (lc *dlnaLifecycle, e
 		ServerURL:          serverURL,
 		Interface:          iface,
 		AdvertiseEndpoints: endpoints,
+		CurrentEndpoints:   current,
+		EndpointPasses:     passes,
 		TelemetryStore:     telemetry,
 		Logger:             dlnaLog,
 		SSDP:               w.SSDP,

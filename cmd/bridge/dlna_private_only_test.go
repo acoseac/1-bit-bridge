@@ -40,26 +40,85 @@ type hostIface struct {
 	cidrs []string
 }
 
-// standInHost turns interfaces, in the order the OS would list them, into
-// the listing and the address reader dlnaBootNetwork takes. Each interface's
-// index is its place in the list plus two (1 is the loopback's on Linux).
-func standInHost(t *testing.T, ifs ...hostIface) (func() ([]net.Interface, error), func(*net.Interface) ([]net.Addr, error)) {
+// hostLink is one interface of a standInHost and the index the host knows it
+// by, which it keeps while others come and go.
+type hostLink struct {
+	index int
+	iface hostIface
+}
+
+// standInHost is the host dlnaBootNetwork's listing and address reader read:
+// interfaces in the order the OS would list them, and the readings that
+// fail. A test changes it while the MediaServer runs.
+type standInHost struct {
+	mu     sync.Mutex
+	ifaces []net.Interface
+	held   map[int][]net.Addr
+	// listErr fails the listing, and addrErr the address read of the
+	// interface with that index.
+	listErr error
+	addrErr map[int]error
+}
+
+// newStandInHost is a host of ifs, each one's index its place in the list
+// plus two (1 is the loopback's on Linux).
+func newStandInHost(t *testing.T, ifs ...hostIface) *standInHost {
 	t.Helper()
-	ifaces := make([]net.Interface, len(ifs))
-	byIndex := map[int][]net.Addr{}
+	links := make([]hostLink, len(ifs))
 	for i, f := range ifs {
-		ifaces[i] = net.Interface{Index: i + 2, Name: f.name, Flags: f.flags}
-		for _, c := range f.cidrs {
+		links[i] = hostLink{i + 2, f}
+	}
+	h := &standInHost{}
+	h.set(t, links...)
+	return h
+}
+
+// set gives the host links in place of the interfaces it had.
+func (h *standInHost) set(t *testing.T, links ...hostLink) {
+	t.Helper()
+	ifaces, held := make([]net.Interface, len(links)), map[int][]net.Addr{}
+	for i, l := range links {
+		ifaces[i] = net.Interface{Index: l.index, Name: l.iface.name, Flags: l.iface.flags}
+		for _, c := range l.iface.cidrs {
 			ip, n, err := net.ParseCIDR(c)
 			if err != nil {
 				t.Fatalf("parse %s: %v", c, err)
 			}
 			n.IP = ip
-			byIndex[i+2] = append(byIndex[i+2], n)
+			held[l.index] = append(held[l.index], n)
 		}
 	}
-	return func() ([]net.Interface, error) { return slices.Clone(ifaces), nil },
-		func(ifi *net.Interface) ([]net.Addr, error) { return slices.Clone(byIndex[ifi.Index]), nil }
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.ifaces, h.held = ifaces, held
+}
+
+// fail sets the readings that fail from now on: the listing with listErr,
+// and the address read of each interface in addrErr. Nil heals them.
+func (h *standInHost) fail(listErr error, addrErr map[int]error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.listErr, h.addrErr = listErr, addrErr
+}
+
+// interfaces is the listing, as net.Interfaces answers it.
+func (h *standInHost) interfaces() ([]net.Interface, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.listErr != nil {
+		return nil, h.listErr
+	}
+	return slices.Clone(h.ifaces), nil
+}
+
+// addresses is the address reader, as net.Interface's Addrs answers it.
+func (h *standInHost) addresses(ifi *net.Interface) ([]net.Addr, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.addrErr[ifi.Index]; err != nil {
+		return nil, err
+	}
+	return slices.Clone(h.held[ifi.Index]), nil
 }
 
 // standInListener is the MediaServer's listener as a test holds it: it
@@ -127,6 +186,13 @@ type mediaServerRig struct {
 	ssdp    *ssdptest.Network
 	log     *loggingtest.Recorder
 	port    uint16
+	// host is what the wiring and the server read; subsystem and listener
+	// are what the server was given; and it reads host again only when a
+	// function comes on passes, which it calls once that pass is done.
+	host      *standInHost
+	subsystem *dlna.SSDPSubsystem
+	listener  *standInListener
+	passes    chan func()
 	// id and body are the library's one track: its DLNA id and its bytes.
 	id   string
 	body []byte
@@ -214,7 +280,7 @@ func startMediaServerWith(t *testing.T, change func(*config.Config), listenAddre
 	}
 	listener := newStandInListener(t, net.TCPAddrFromAddrPort(netip.AddrPortFrom(bound, uint16(port))), inner...)
 
-	list, addrs := standInHost(t, ifs...)
+	hostNow, passes := newStandInHost(t, ifs...), make(chan func())
 	n := ssdptest.New()
 	rec := loggingtest.NewRecorder()
 	logger := rec.Logger()
@@ -232,7 +298,8 @@ func startMediaServerWith(t *testing.T, change func(*config.Config), listenAddre
 		Resolver: bridgefs.New([]string{root}),
 		Logger:   logger,
 		SSDP:     subsystem,
-		Network:  &dlnaBootNetwork{Interfaces: list, Addrs: addrs, Listener: listener},
+		Network: &dlnaBootNetwork{Interfaces: hostNow.interfaces, Addrs: hostNow.addresses, Listener: listener,
+			EndpointPasses: passes},
 	})
 	t.Cleanup(func() {
 		stopCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
@@ -242,6 +309,7 @@ func startMediaServerWith(t *testing.T, change func(*config.Config), listenAddre
 		cancel()
 	})
 	return &mediaServerRig{lc: lc, enabled: enabled, box: box, ssdp: n, log: rec, port: uint16(port),
+		host: hostNow, subsystem: subsystem, listener: listener, passes: passes,
 		id: dlna.TrackID("", rel), body: body, gatedID: dlna.TrackID("", gatedRel)}
 }
 
