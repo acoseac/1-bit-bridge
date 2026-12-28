@@ -513,14 +513,19 @@ func TestKeyRefusalTellsARefusedKeyFromEveryOtherAnswer(t *testing.T) {
 func TestAnErrorAnswerNeverRepeatsTheKey(t *testing.T) {
 	const key = "sEcReTkEy1"
 	for _, tc := range []struct {
-		name, body string
+		name   string
+		status int
+		body   string
+		prefix string // what the text opens with
 	}{
-		{"at the start", "no such client " + key + ", go away"},
-		{"across the cut", strings.Repeat("x", errorExcerptBytes-len(key)/2) + key},
+		{"at the start", http.StatusBadRequest, "no such client " + key + ", go away", "acoustid: HTTP 400: "},
+		{"across the cut", http.StatusBadRequest, strings.Repeat("x", errorExcerptBytes-len(key)/2) + key, "acoustid: HTTP 400: "},
+		{"in an envelope under HTTP 200", http.StatusOK,
+			`{"status":"error","error":{"code":2,"message":"no such client ` + key + `"}}`, "acoustid: upstream error 2: no such client "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusBadRequest)
+				w.WriteHeader(tc.status)
 				fmt.Fprint(w, tc.body)
 			}))
 			defer srv.Close()
@@ -528,7 +533,7 @@ func TestAnErrorAnswerNeverRepeatsTheKey(t *testing.T) {
 			if err == nil {
 				t.Fatal("the lookup must fail")
 			}
-			if text := err.Error(); strings.Contains(text, key[:len(key)/2]) || !strings.HasPrefix(text, "acoustid: HTTP 400: ") {
+			if text := err.Error(); strings.Contains(text, key[:len(key)/2]) || !strings.HasPrefix(text, tc.prefix) {
 				t.Errorf("the error reads %.80q…, want the status and no part of the key", text)
 			}
 		})
