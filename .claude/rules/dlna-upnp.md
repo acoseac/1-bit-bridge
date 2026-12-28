@@ -840,6 +840,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   and the enricher-owned MBID fields (including them marks every enriched row
   changed forever). The ROUTING row is still upserted every walk. Baseline load
   failure degrades to nil, never fatal.
+- **Every song of one made-up folder has a path of its own, the same at every import: the containers of one parent that come out under one name are one folder, its songs are named together before the first is yielded (`nameSongs`), and a song keeps the path of the stored row that shows it** (2026-12-28, backlog B1823). **Don't number a folder, name songs one at a time or by the listing, let the stored route say whose row it is, count the others of a container's folder as its ancestors, or write the songs that share a name while the stored rows can't be read.** → History-rules-dlna-upnp.md
 - **A reap grace expires for a fact about the UPSTREAM, never about our own
   READ.** `walkLooksImplausible` is true for two reasons — the upstream reported
   far fewer tracks than we last saw, and `ListUPnPTracksByServer` failed so the
