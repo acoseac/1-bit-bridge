@@ -122,8 +122,9 @@ type Track struct {
 	// cache-busting (it changes when the booklet's bytes change upstream).
 	// COLUMN-derived exactly like ArtworkVersion (spliced from the
 	// booklet_tag column at read time, never persisted into tags_json; set
-	// only by the Atlas booklet availability loop, which also bumps
-	// indexed_at so delta-sync surfaces the change). Keyed by
+	// only by the Atlas harvest worker, its availability check and its tag
+	// repair, which also bump indexed_at so delta-sync surfaces the change).
+	// Keyed by
 	// MusicBrainzAlbumID, NOT ArtworkMBID — a locally-curated cover doesn't
 	// preclude a booklet. Additive (omitempty); no ProtocolVersion bump.
 	BookletTag string `json:"bookletTag,omitempty"`

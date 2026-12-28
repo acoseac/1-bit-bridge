@@ -259,9 +259,10 @@ func (l lyricsSinkAdapter) MarkAtlasLyricsAttempt(ctx context.Context, path, alb
 }
 
 // bookletSinkAdapter adapts *manifest.Store to the harvest client's
-// BookletSink — a pass-through except BookletsToFetch, whose row type is
-// narrowed to the (mbid, etag) pair the fetch sweep needs (keeps the
-// atlasharvest package from importing internal/manifest).
+// BookletSink — a pass-through except BookletsToFetch and
+// BookletTagsToRepair, whose row type is narrowed to the (mbid, etag) pair
+// the fetch sweep and the tag repair need (keeps the atlasharvest package
+// from importing internal/manifest).
 type bookletSinkAdapter struct{ store *manifest.Store }
 
 func (b bookletSinkAdapter) DistinctAlbumReleaseMBIDs(ctx context.Context) ([]string, error) {
@@ -281,7 +282,19 @@ func (b bookletSinkAdapter) SetBookletTagAndBumpIndex(ctx context.Context, relea
 }
 
 func (b bookletSinkAdapter) BookletsToFetch(ctx context.Context, limit, maxAttempts int) ([]atlasharvest.BookletFetchItem, error) {
-	rows, err := b.store.BookletsToFetch(ctx, limit, maxAttempts)
+	return bookletItems(b.store.BookletsToFetch(ctx, limit, maxAttempts))
+}
+
+func (b bookletSinkAdapter) BookletTagsToRepair(ctx context.Context) ([]atlasharvest.BookletFetchItem, error) {
+	return bookletItems(b.store.BookletTagsToRepair(ctx))
+}
+
+func (b bookletSinkAdapter) LibraryWatermark(ctx context.Context) (int64, bool, error) {
+	return b.store.LibraryWatermark(ctx)
+}
+
+// bookletItems narrows the store's booklet rows to the harvest's pairs.
+func bookletItems(rows []manifest.BookletRow, err error) ([]atlasharvest.BookletFetchItem, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -5259,6 +5272,9 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 			ScanInProgress: scanner.IsScanning,
 			HTTP:           opts.harvestHTTP,
 			PollInterval:   opts.harvestPoll,
+			// The booklet tag repair stands down for a scan of one folder
+			// too, which IsScanning leaves out (backlog B1797).
+			ScanInFlight: scanner.ScanInFlight,
 		}
 		// PDF booklet check + fetch loops (v1.8) ride the same harvest
 		// credential. The cache dir failing to create degrades to

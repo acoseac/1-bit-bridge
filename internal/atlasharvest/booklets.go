@@ -12,8 +12,8 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/ctxerr"
 )
 
-// PDF album booklets (v1.8). Two loops ride the harvest client's existing
-// tick, both no-ops without a wired BookletSink:
+// PDF album booklets (v1.8). Three steps ride the harvest client's existing
+// tick, all no-ops without a wired BookletSink:
 //
 //   - The CHECK cycle (SubmitInterval cadence, like the library submit)
 //     asks Atlas which of the library's release MBIDs have a booklet
@@ -21,19 +21,24 @@ import (
 //     the wire tag on availability flips (which bumps indexed_at so iOS
 //     delta-sync picks the change up), and GC's rows+files for releases
 //     that left the library.
+//   - The REPAIR (repairBookletTags; its own pace, and most ticks nothing to
+//     do) stamps the wire tag of a known booklet again on the tracks that
+//     lack it, as every row the scanner writes anew does.
 //   - The FETCH sweep (every tick, budget-bounded) downloads available
 //     booklets (GET /v1/atlas/release/{mbid}/booklet with the harvest
 //     bearer) into the local cache dir so /v1/booklet serves from disk.
 //     The API handler nudges a priority channel on a 202 so a tapped
 //     booklet jumps the queue.
 
-// BookletSink is the manifest-store surface the booklet loops consume.
-// *manifest.Store satisfies it directly.
+// BookletSink is the manifest-store surface the booklet steps consume,
+// *manifest.Store's behind an adapter in cmd/bridge.
 type BookletSink interface {
 	DistinctAlbumReleaseMBIDs(ctx context.Context) ([]string, error)
 	BookletsToCheck(ctx context.Context, candidates []string, maxAttempts int) ([]string, error)
 	UpsertBookletAvailability(ctx context.Context, mbid string, available bool, etag string, size int64) error
 	SetBookletTagAndBumpIndex(ctx context.Context, releaseMBID, tag string) (int64, error)
+	BookletTagsToRepair(ctx context.Context) ([]BookletFetchItem, error)
+	LibraryWatermark(ctx context.Context) (int64, bool, error)
 	BookletsToFetch(ctx context.Context, limit, maxAttempts int) ([]BookletFetchItem, error)
 	MarkBookletFetched(ctx context.Context, mbid string) error
 	MarkBookletFetchFailed(ctx context.Context, mbid string) error
@@ -41,7 +46,8 @@ type BookletSink interface {
 	DeleteBookletsNotIn(ctx context.Context, universe []string) ([]string, error)
 }
 
-// BookletFetchItem is the (mbid, etag) pair the fetch sweep downloads.
+// BookletFetchItem is the (mbid, etag) pair the fetch sweep downloads and the
+// tag repair stamps.
 type BookletFetchItem struct {
 	ReleaseMBID string
 	Etag        string
@@ -83,6 +89,12 @@ const (
 	// against the operator's own Atlas while a large backlog drains
 	// (hundreds of booklets ≈ a few hours).
 	bookletFetchPerTick = 3
+	// bookletTagRepairInterval is the least time between two attempts of the
+	// tag repair. An enrichment under way moves the library's watermark all
+	// the time, and a repair goes through every album with a booklet, so the
+	// watermark alone would have it do that on every tick for as long as the
+	// enrichment runs.
+	bookletTagRepairInterval = 5 * time.Minute
 	// maxBookletBytes caps a single PDF download — mirrors Atlas's own
 	// 64 MiB goodie-fetch cap.
 	maxBookletBytes = 64 << 20
@@ -170,7 +182,9 @@ func (c *Client) checkBookletChunk(ctx context.Context, st State, chunk []string
 		// check rotation. Marking it first meant a failing tag stamp
 		// left the row available = 1 with NO tag — permanently outside
 		// the queue, so the booklet stayed invisible to iOS with no
-		// recovery short of editing the DB by hand.
+		// recovery short of editing the DB by hand. The tag repair
+		// (repairBookletTags) would find such a release now, but this
+		// order leaves none to find.
 		//
 		// Stamping first makes both failure modes self-heal: a failed
 		// stamp returns before availability is touched, and a failed
@@ -192,6 +206,12 @@ func (c *Client) checkBookletChunk(ctx context.Context, st State, chunk []string
 // = never). Gates the booklet orphan GC — see gcBooklets.
 func (c *Client) scanInProgress() bool {
 	return c.ScanInProgress != nil && c.ScanInProgress()
+}
+
+// scanInFlight reports whether any scan is running, of the whole library or
+// of one folder (nil hook = never). Gates the tag repair.
+func (c *Client) scanInFlight() bool {
+	return c.ScanInFlight != nil && c.ScanInFlight()
 }
 
 // gcBooklets removes rows + cached PDFs for releases no longer in the
@@ -232,6 +252,70 @@ func (c *Client) gcBooklets(ctx context.Context, universe []string) {
 		}
 	}
 	c.log().InfoContext(ctx, "atlasharvest.booklets_gc", "removed", len(orphans))
+}
+
+// repairBookletTags stamps again each release that has a booklet and a track
+// without that booklet's tag (backlog B1797). The tag is a copy on the track's
+// own row. A renamed or moved album folder, a library folder added or taken
+// away, and a song added to an album all write new rows, which have none, and
+// the check never asks again about a release whose booklet it has found.
+//
+// It does nothing while any scan is running, within bookletTagRepairInterval
+// of its last attempt, or while the library's watermark is the one read just
+// before its last repair that ended well: nothing has been indexed since. A
+// library with no watermark holds no track. Both marks live in memory, so a
+// start repairs once. A repair that stamped something moves the watermark
+// itself, so one more read follows it and finds nothing to do.
+//
+// The time an attempt began stands whatever comes of it, and only one that
+// ended well marks the watermark. So where the store failed, at any of the
+// three calls, or a scan cut the stamps short, the next attempt comes an
+// interval later whether or not the library has changed by then.
+//
+// No lock spans the read and the stamps. Everything that calls
+// SetBookletTagAndBumpIndex or MarkBookletUnavailable is a leg of this worker,
+// and Run's one goroutine runs the legs one after another, so no booklet is
+// withdrawn in between. The scan is asked about again before each stamp as a
+// courtesy, not a lock: a track stamped beside a scan that writes it is sent
+// to every device twice.
+//
+// One limit is accepted. fetchOneBooklet withdraws a booklet in two writes.
+// Where the first is refused and the second is not, the release still counts
+// as available, and this shows its tag again until the next download of it
+// meets the 404 again. BookletsToFetch brings that download by itself, unless
+// the PDF was fetched before or the release's attempts are used up: then it
+// comes with the next request for the booklet, through the priority queue.
+func (c *Client) repairBookletTags(ctx context.Context) {
+	began := c.now()
+	if c.scanInFlight() || began.Sub(c.tagRepairBegan) < bookletTagRepairInterval {
+		return
+	}
+	watermark, ok, err := c.Booklets.LibraryWatermark(ctx)
+	if err == nil && (!ok || watermark == c.tagRepairWatermark) {
+		return
+	}
+	c.tagRepairBegan = began
+	var items []BookletFetchItem
+	if err == nil {
+		items, err = c.Booklets.BookletTagsToRepair(ctx)
+	}
+	var releases, tracks int64
+	next := 0
+	for ; err == nil && next < len(items) && !c.scanInFlight(); next++ {
+		var n int64
+		if n, err = c.Booklets.SetBookletTagAndBumpIndex(ctx, items[next].ReleaseMBID, items[next].Etag); n > 0 {
+			releases, tracks = releases+1, tracks+n
+		}
+	}
+	if releases > 0 {
+		c.log().InfoContext(ctx, "atlasharvest.booklet_tags_repaired", "releases", releases, "tracks", tracks)
+	}
+	if failure := ctxerr.WithoutCancellation(ctx, err); failure != nil {
+		c.log().WarnContext(ctx, "atlasharvest.booklet_tag_repair_failed", "error", failure)
+	}
+	if err == nil && next == len(items) {
+		c.tagRepairWatermark = watermark
+	}
 }
 
 // fetchBooklets downloads a budget-bounded batch of available booklets.

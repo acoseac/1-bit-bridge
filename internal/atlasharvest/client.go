@@ -143,6 +143,19 @@ type Client struct {
 	Log            *slog.Logger
 	Now            func() time.Time
 
+	// ScanInFlight reports whether any scan is running, a scan of one folder
+	// included, which ScanInProgress leaves out. Optional (nil = none). Wired
+	// to manifest.Scanner.ScanInFlight in cmd/bridge; the booklet tag repair
+	// stands down while it holds. See repairBookletTags.
+	ScanInFlight func() bool
+
+	// tagRepairBegan is when the last attempt at the booklet tag repair began,
+	// and tagRepairWatermark the library's watermark as read just before the
+	// last one that ended well, both zero until then. No lock: the run loop's
+	// goroutine alone touches them.
+	tagRepairBegan     time.Time
+	tagRepairWatermark int64
+
 	// bookletPriority channel plumbing (lazily built; see bookletPriority).
 	bookletPriorityOnce sync.Once
 	bookletPriorityCh   chan string
@@ -356,7 +369,8 @@ func (c *Client) tick(ctx context.Context) {
 // availability check (stamped on success AND on endpoint-missing so a
 // pre-booklet Atlas is probed once per interval, never per tick; transient
 // errors leave the stamp alone → retried next tick, mirroring the submit
-// leg) followed by the budget-bounded fetch sweep.
+// leg), the tag repair, which keeps a pace of its own, and the budget-bounded
+// fetch sweep.
 func (c *Client) tickBooklets(ctx context.Context, st State) {
 	if bookletsCheckDue(st, c.now(), c.submitInterval()) {
 		err := c.checkBooklets(ctx, st)
@@ -373,6 +387,8 @@ func (c *Client) tickBooklets(ctx context.Context, st State) {
 			}
 		}
 	}
+	// Whatever came of the check: the repair asks Atlas nothing.
+	c.repairBookletTags(ctx)
 	// The fetch leg returns errUnauthorized when Atlas rejects the token on a
 	// PDF fetch — route it through handleErr so the credential is wiped, the
 	// same as the check leg above and the submit/poll legs. Pre-fix the fetch
