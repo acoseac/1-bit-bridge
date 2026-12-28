@@ -749,7 +749,7 @@ func TestARemintClickAndTheTailscaleScheduleShareTheOutcome(t *testing.T) {
 			c.wantRoute(t, true)
 		})
 
-	// clickAndLeave is a click whose client goes away 5 seconds into the check.
+	// clickAndLeave is a click whose client goes away 5 seconds later.
 	clickAndLeave := func(t *testing.T, c *tailscaleChecks) {
 		t.Helper()
 		ctx, cancel := context.WithCancel(t.Context())
@@ -778,6 +778,31 @@ func TestARemintClickAndTheTailscaleScheduleShareTheOutcome(t *testing.T) {
 			c.at(30 * time.Second)
 			c.wantAsked(t, 0, 10*time.Second, 30*time.Second)
 			c.wantRoute(t, true)
+		})
+
+	// The click has found Tailscale again and only its mint is cut off. The loop
+	// makes the next one within the first wait, not a day later.
+	tailscaleCase(t, "a client that leaves in the mint",
+		tailscaleScript{
+			answers: []tailscaleAnswer{tailscaleDown, tailscaleUp},
+			mints:   []tailscaleMint{mintHangs, mintsAPair},
+			disk:    emptyDisk,
+		},
+		func(t *testing.T, c *tailscaleChecks) {
+			c.at(10 * time.Second)
+			clickAndLeave(t, c)
+			c.wantRoute(t, false)
+
+			c.at(45 * time.Second)
+			c.wantAsked(t, 0, 10*time.Second, 45*time.Second)
+			c.wantMinted(t, 10*time.Second, 45*time.Second)
+			c.wantRoute(t, true)
+			if snap := c.a.Snapshot(); !snap.CertPresent || snap.LastError != "" {
+				t.Errorf("after the loop's mint the snapshot is %+v", snap)
+			}
+
+			c.at(45*time.Second + tailscaleDay)
+			c.wantAsked(t, 0, 10*time.Second, 45*time.Second, 45*time.Second+tailscaleDay)
 		})
 
 	tailscaleCase(t, "an answer the mint limit holds back",
