@@ -33,7 +33,8 @@ A create leaves a small file in the root's own `.bridge-upload/`, `.begun-<sessi
 created. It says that this folder is the one the upload was begun for. The commit asks for it at its start, after the
 guard. Without it the whole commit is refused as the guard refuses (409 `root_not_mounted`), and the session stays. It
 asks again for each file, before the copy, and after the copy right before the album's folder is made. That file then
-fails, and nothing is made.
+fails, and nothing is made. The words of a refusal can only guess at the reason. The bridge's log has the error that kept
+the mark from being read, so a folder it may no longer enter is told from a volume that is away.
 
 - **Why not the number of the device:** it changes with a remount and a restart, and an upload should go on after both.
 - **It is written before the manifest and removed after the session**, so no session that can be found is without one. A
@@ -62,7 +63,8 @@ leaves a file named as a mark alone until its age, since the setting may have be
 
 Red first: 22 new cases and one that got a stricter look at the data directory failed on the first version, each for the
 reason above; the 44 others of this change passed. `TestACopyThatFailedIsNotSynced` came with the change itself and fails
-on the first version too, with two copies synced. The case of the mark without an age failed before its own fix.
+on the first version too, with two copies synced. The case of the mark without an age, and the look into the log for what
+kept a mark from being read, failed before their own fixes.
 
 Each of these changes, made alone in the finished code, failed the cases that were predicted for it and no other:
 
@@ -78,7 +80,23 @@ Each of these changes, made alone in the finished code, failed the cases that we
 | A writer beside the bridge does not put the file's folder back | `TestACLIWritersSaveKeepsTheUploadFolderTheFileNames` and `TestAWriterKeepsTheUploadFolderTheFileNames`: the shell's folder is in the file |
 
 In the cases of the mark the guard is the scanner's own, over a real index, and the volume goes away by a rename that
-leaves an empty folder in its place, since a test cannot unmount.
+leaves an empty folder in its place.
+
+The built bridge was also run on Linux over a library that is a mount of its own (rclone through FUSE), and the mount was
+taken away under it:
+
+| When the volume went away | The first version | Now |
+|---|---|---|
+| 41 of 600 MiB into the second of four files, nothing indexed | the second failed; the third and fourth were committed onto the bare mount point | the second, third and fourth failed; the mount point stayed empty |
+| The same with a track in the index | the same | the same, the third and fourth refused by the guard |
+| Before the commit of two files, nothing indexed | both were committed onto the bare mount point | 409; with the volume back the same upload landed both |
+
+Once the volume was mounted again and the bridge restarted, the half copy was gone, and the failed files landed when they
+were uploaded again.
+
+One option of such a mount does not go well with the mark. With its folder cache set to zero (`--dir-cache-time 0`), rclone
+left a file it had just taken out of sight for some seconds, in five of six runs. A commit in that time was refused, its
+upload stayed, and a second commit landed it. With the default it did not happen in five runs.
 
 ### Moved for the budgets
 
