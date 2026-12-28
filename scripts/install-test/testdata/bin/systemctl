@@ -46,7 +46,9 @@ bus_up() {
 	[ -n "${STUB_BUS_RUNTIME:-}" ] && [ "${XDG_RUNTIME_DIR:-}" = "${STUB_BUS_RUNTIME:-}" ]
 }
 
-start_unit() {
+# find_unit sets unit to the bridge's unit file in HOME. Any other unit, or one
+# whose file is not there, is not found.
+find_unit() {
 	case ${1:-} in
 	"$UNIT" | com.acoseac.1-bit-bridge) ;;
 	*)
@@ -59,6 +61,10 @@ start_unit() {
 		printf 'Unit %s not found.\n' "$UNIT" >&2
 		return 5
 	fi
+}
+
+start_unit() {
+	find_unit "${1:-}" || return "$?"
 	if [ -n "${STUB_SERVICE_FAILS:-}" ]; then
 		rm -f "$state/active"
 		return 0
@@ -199,11 +205,8 @@ daemon-reload)
 	render_unit >"$state/loaded"
 	;;
 enable)
-	if [ "${2:-}" != --now ]; then
-		echo 'stub systemctl: enable takes --now here' >&2
-		exit 1
-	fi
-	start_unit "${3:-}" || exit "$?"
+	# This starts nothing, as systemctl enable does without --now.
+	find_unit "${2:-}" || exit "$?"
 	;;
 start)
 	start_unit "${2:-}" || exit "$?"
