@@ -60,7 +60,8 @@ these:
 
 Two more were made for the bound. With a plain read in place of `readSmallFile`, which refuses a named pipe, the command
 still ended, after seven seconds, and said that the file could not be read. With no bound either, it had not ended after a
-minute.
+minute. A case added after the review, a file of more than 1 MiB at the certificate's path, is red at once with that plain
+read.
 
 ### Left as it is
 

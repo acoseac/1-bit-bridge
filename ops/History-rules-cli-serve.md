@@ -7218,7 +7218,8 @@ The record is in
   `TestBridgeRestoreOfASnapshotWithoutThePair`,
   `TestARefusedBridgeRestoreSaysNothingOfThePair`,
   `TestBridgeRestoreNamesItsConfigByItsFullPath`,
-  `TestBridgeRestoreSaysItIsCompleteBeforeItLooksForThePair` and
+  `TestBridgeRestoreSaysItIsCompleteBeforeItLooksForThePair`,
+  `TestBridgeRestoreReadsNoFileOverOneMiBWhereItsSettingsLook` and
   `TestBridgeRestoreEndsBesideANamedPipeWhereItsSettingsLook` pin it.
 
 *What was true.* `buildRestoreTargets` takes the pair's two destinations from
@@ -7268,7 +7269,7 @@ a pipe, and a file of more than 1 MiB. Every read goes through `readBounded`,
 the load of the settings too, since it resolves the library folders where
 `upscale.variantsDir` or `upscale.tempDir` is set. They share five seconds, and
 each one left after that has two more (`backup.StopWriteBound`), so the look
-ends within about 13 seconds whatever hangs. No answer reads as a file that
+ends within about 15 seconds whatever hangs. No answer reads as a file that
 could not be read, and for the load as settings that do not load. "Restore
 complete." is out before the first of them.
 
