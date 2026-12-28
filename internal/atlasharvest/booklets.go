@@ -282,8 +282,9 @@ func (c *Client) gcBooklets(ctx context.Context, universe []string) {
 // One limit is accepted. fetchOneBooklet withdraws a booklet in two writes.
 // Where the first is refused and the second is not, the release still counts
 // as available, and this shows its tag again until the next download of it
-// meets the 404 again: a 404 burns no attempt, so the release stays in
-// BookletsToFetch.
+// meets the 404 again. BookletsToFetch brings that download by itself, unless
+// the PDF was fetched before or the release's attempts are used up: then it
+// comes with the next request for the booklet, through the priority queue.
 func (c *Client) repairBookletTags(ctx context.Context) {
 	began := c.now()
 	if c.scanInFlight() || began.Sub(c.tagRepairBegan) < bookletTagRepairInterval {

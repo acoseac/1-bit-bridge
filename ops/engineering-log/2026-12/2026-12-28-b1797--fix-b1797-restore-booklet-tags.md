@@ -69,7 +69,8 @@ Each is one change to the committed code, and each turned the case named for it 
 - no question before each stamp, or the watermark marked after a repair cut short: `TestAScanEndsABookletRepair`;
 - shutdown's own failure reported: `TestABookletStepStoppedByShutdownReportsNothing`, its three new rows;
 - the adapter without its read or its watermark: `TestTheBookletTagRepairReachesTheStoreAndItsScanner`;
-- the step never called, or given nothing to read: `TestServeGivesAKnownBookletBackToItsSong`.
+- the step never called, or given nothing to read: `TestServeGivesAKnownBookletBackToItsSong`;
+- a missing watermark not asked about: `TestALibraryWithNoWatermarkIsNotRepaired`, its second half, added after review.
 
 ### Checks
 

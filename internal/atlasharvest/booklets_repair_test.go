@@ -497,7 +497,8 @@ func TestAScanEndsABookletRepair(t *testing.T) {
 
 // TestALibraryWithNoWatermarkIsNotRepaired: a store that has no watermark to
 // give holds no track. Nothing is read, and no attempt is noted, so the first
-// tick that finds one repairs, though no time has passed.
+// tick that finds one repairs, though no time has passed. The same holds after
+// a repair that ended well, whose watermark is not the zero of a start.
 func TestALibraryWithNoWatermarkIsNotRepaired(t *testing.T) {
 	r := newRepairRig(t)
 	r.index(t, firstSong, repairRelease)
@@ -508,6 +509,11 @@ func TestALibraryWithNoWatermarkIsNotRepaired(t *testing.T) {
 	r.noWatermark = false
 	r.tick(0)
 	r.requireTags(t, "once there is one", map[string]string{firstSong: "etag-a"})
+	r.tick(bookletTagRepairInterval)
+	r.requireReads(t, "after the read that follows a repair", 2)
+	r.noWatermark = true
+	r.tick(bookletTagRepairInterval)
+	r.requireReads(t, "with no watermark again", 2)
 }
 
 // TestAWithdrawnBookletWhoseRecordWasRefused: Atlas answers 404 for a known
