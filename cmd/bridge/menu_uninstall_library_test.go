@@ -31,7 +31,8 @@ const recordingHolds = "the test's recording\n"
 // home and "@" the settings folder.
 type wipeHome struct {
 	home, settings, recording string
-	painted, atWipe           func() // called once the menu is painted, and as the line with WIPE is read
+	painted, atWipe           func()            // called once the menu is painted, and as the line with WIPE is read
+	files                     map[string]string // what the home holds before the row runs, and after the test changed something in it since
 }
 
 // newWipeHome makes a home whose folder music holds the recording, as
@@ -111,15 +112,16 @@ func (h *wipeHome) uninstall(t *testing.T, service bool) (out uninstallOutcome) 
 	state := detectState()
 	act := menuAction(t, state, row)
 	h.painted()
-	before := filesBelow(t, h.home)
+	h.files = filesBelow(t, h.home)
 	typed.atWipe = func() {
 		h.atWipe()
-		before = filesBelow(t, h.home)
+		h.files = filesBelow(t, h.home)
 	}
 	var printed bytes.Buffer
 	out.code = act(context.Background(), bufio.NewReader(typed), &printed, &printed, state)
 	out.printed = strings.Join(strings.Fields(printed.String()), " ")
 
+	before := h.files
 	out.settings = "kept"
 	if _, err := os.Lstat(h.settings); errors.Is(err, os.ErrNotExist) {
 		out.settings = "wiped"
@@ -276,6 +278,7 @@ func TestALibraryNamedDuringTheComparisonIsKept(t *testing.T) {
 				if asked <= len(c.names) {
 					h.name(t, c.names[asked-1]...)
 				}
+				h.files = filesBelow(t, h.home)
 				return real(layout, trees...)
 			}
 			t.Cleanup(func() { libraryOverlaps = real })

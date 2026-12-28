@@ -1574,7 +1574,7 @@ print_uninstall() {
 		pu_found=1
 		say "" "That leaves your music, and the bridge's settings and data in $CONFIG_DIR: its identity, the phones" \
 			"paired with it and its library index. To remove those too, once the service is gone (a phone pairs" \
-			"again after a reinstall):" "    $(command_line rm -rf "$CONFIG_DIR")"
+			"again after a reinstall; music kept in that folder goes with it, so move it out first):" "    $(command_line rm -rf "$CONFIG_DIR")"
 	fi
 	if [ -e "$LOG_DIR" ]; then
 		say "" "Its log:" "    $(command_line rm -rf "$LOG_DIR")"

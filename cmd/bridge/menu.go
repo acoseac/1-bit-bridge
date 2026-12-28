@@ -8,6 +8,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -29,6 +30,8 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/packaging"
 	"github.com/acoseac/1-bit-bridge/internal/updater"
 	"github.com/acoseac/1-bit-bridge/internal/version"
+
+	"gopkg.in/yaml.v3"
 )
 
 // menuState bundles everything renderMenu and dispatch need to know.
@@ -729,10 +732,15 @@ var libraryOverlaps = integrity.LibraryLayout.Overlap
 // list alone can hide the one that holds the music. They are compared as before
 // the bridge's other deletions (integrity.LibraryLayout.Overlap), one at a time
 // so that the reason can name the folder: Overlap's own words speak of the
-// variants directory. It passes over a folder with no name, so one of those
-// counts as settings that cannot be read, and these keep everything, since they
-// do not say where the music is. The reason given for them quotes neither the
-// file nor the error of its read: both can hold a secret.
+// variants directory. It passes over a folder with no name, and the settings'
+// decoder over an entry with no value (namelessRoot), so one of either counts
+// as settings that cannot be read, and these keep everything, since they do not
+// say where the music is. The reason given for them quotes neither the file nor
+// the error of its read: both can hold a secret.
+//
+// A disk that is slow to answer can hold a comparison up while the console adds
+// a folder, so the file is read once more behind them, and other settings than
+// the ones compared are asked about anew.
 func libraryKeepsSettings(s menuState) string {
 	var roots []string
 	raw, err := config.ReadConfigBytes(s.cfgPath)
@@ -741,7 +749,7 @@ func libraryKeepsSettings(s menuState) string {
 	}
 	layout, err := libraryLayoutIn(&config.Config{LibraryRoots: roots}, s.cfgPath, raw, err)
 	dir, dirErr := filepath.Abs(filepath.Dir(s.cfgPath))
-	if err != nil || dirErr != nil || slices.Contains(layout.Roots, "") {
+	if err != nil || dirErr != nil || slices.Contains(layout.Roots, "") || namelessRoot(raw) {
 		return fmt.Sprintf(wipeKeptUnread, s.cfgPath)
 	}
 	for _, root := range layout.Roots {
@@ -749,7 +757,21 @@ func libraryKeepsSettings(s menuState) string {
 			return fmt.Sprintf(wipeKeptLibrary, root, dir)
 		}
 	}
+	if now, err := config.ReadConfigBytes(s.cfgPath); err != nil || !bytes.Equal(now, raw) {
+		return libraryKeepsSettings(s)
+	}
 	return ""
+}
+
+// namelessRoot is whether raw, a settings file's text, lists a library folder
+// with no value, as `- ` and `- null` do. yaml.v3 leaves such an entry out of a
+// list of strings and says nothing of it, so the settings as decoded are those
+// of a file that never had it; in a list of pointers it stays, as nil.
+func namelessRoot(raw []byte) bool {
+	var file struct {
+		LibraryRoots []*string `yaml:"libraryRoots"`
+	}
+	return yaml.Unmarshal(raw, &file) != nil || slices.Contains(file.LibraryRoots, nil)
 }
 
 // withholdWipe says why the wipe is withheld, and answers the menu's exit

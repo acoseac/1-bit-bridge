@@ -6144,10 +6144,11 @@ that test's own. The record says how that was settled:
 
 ## B1948 — the menu's wipe never takes a music library kept in the settings folder (2026-12-28)
 
-- **The menu offers the wipe of the settings folder, and carries it out, only where every library folder the settings name lies outside that folder (`libraryKeepsSettings`, asked just before the offer and again once WIPE was read, each time of the settings file as it is then): the folders in effect and the ones the file names itself (`libraryLayoutIn`), each compared by `integrity.LibraryLayout.Overlap`; one that is the settings folder, lies in it, holds it or cannot be compared withholds the wipe, and so do settings that cannot be read or that hold a library folder with no name** (2026-12-28, backlog B1948). **Don't ask of one of the two lists alone, compare the paths by their text, keep the first answer for the second, quote the file or its read's error in the reason, hand `os.RemoveAll` the folder a link leads to, or let the prompt say more than was checked.** The wipe's other rule, that no service may be there, is in `config-lifecycle.md` (the entry on `Uninstall`); its check stays the last one before the deletion.
+- **The menu offers the wipe of the settings folder, and carries it out, only where every library folder the settings name lies outside that folder (`libraryKeepsSettings`, asked just before the offer and again once WIPE was read, each time of the settings file as it is then): the folders in effect and the ones the file names itself (`libraryLayoutIn`), each compared by `integrity.LibraryLayout.Overlap`; one that is the settings folder, lies in it, holds it or cannot be compared withholds the wipe, and so do settings that cannot be read or that hold a library folder with no name or no value (`namelessRoot`); settings that changed while the folders were compared are asked about anew** (2026-12-28, backlog B1948). **Don't ask of one of the two lists alone, trust a decoded list to hold every entry of the file, drop the read behind the comparison, compare the paths by their text, keep the first answer for the second, quote the file or its read's error in the reason, hand `os.RemoveAll` the folder a link leads to, or let the prompt say more than was checked.** The wipe's other rule, that no service may be there, is in `config-lifecycle.md` (the entry on `Uninstall`); its check stays the last one before the deletion.
   `TestTheWipeIsWithheldWhereTheLibraryCanBeInTheSettingsFolder`,
   `TestTheWipeIsWithheldWhereTheSettingsDoNotSayWhereTheLibraryIs`,
-  `TestALibraryNamedBetweenTheOfferAndWIPEIsKept` and
+  `TestALibraryNamedBetweenTheOfferAndWIPEIsKept`,
+  `TestALibraryNamedDuringTheComparisonIsKept` and
   `TestTheWipeIsCarriedOutWhereTheLibraryLiesOutside` pin it.
 
 *What was true.* The menu's uninstall row offered to delete the settings
@@ -6189,16 +6190,21 @@ and the wipe does not reach it.
 
 *Settings that do not say where the library is* withhold it too: a file that
 is gone or empty, one that is no YAML or holds a key this build does not know,
-and a library folder with no name, which `Overlap` passes over. The reason
+and a library folder with no name, which `Overlap` passes over. An entry with
+no value counts too (`- `, `- null`): yaml.v3 leaves it out of a list of
+strings and says nothing, so the decoded settings are those of a file that
+never had it, and only a list of pointers shows it (`namelessRoot`). The reason
 names the file and says what to do. It quotes neither the file nor the error,
 since yaml.v3 puts the text it refuses into its errors.
 
 *When it asks.* Once the service is gone and "service uninstalled." is said,
 just before the offer, so that nothing is offered which would then be
 refused. And again once WIPE was read, of the file as it is then: the question
-can stand open while the console or another terminal changes the settings. The
-look for a service comes after that second one, so it stays the last thing
-before the deletion, as B1831 left it.
+can stand open while the console or another terminal changes the settings. A
+comparison can last as well, over a disk that is slow to answer, so each time
+the file is read once more behind it, and where it changed, the new settings
+are asked about in the same way. The look for a service comes after all of
+that, so it stays the last thing before the deletion, as B1831 left it.
 
 *What the prompt says.* What was checked and no more: the wipe removes the
 settings folder named above it, and the library folders in the settings lie
@@ -6214,8 +6220,10 @@ leads to, is refused, although the wipe would take the link alone. A library
 folder on a network disk that does not answer holds the check up, and the menu
 with it, for as long as that disk does; nothing is deleted meanwhile. Not seen
 are a folder that is in the settings folder and in the library through a bind
-mount, which neither a path nor an identity shows, and settings that change
-between the last check and the deletion.
+mount, which neither a path nor an identity shows, settings that change
+between the last read of them and the deletion, and a library that only the
+removed service's own environment named: the menu sees its own
+`BRIDGE_LIBRARY_ROOTS`, not a unit's.
 
 *Not taken.* A warning in `bridge init` and `bridge library add` about such a
 folder: a change of its own, and no help to an owner who has one already. A
@@ -6227,8 +6235,9 @@ the menu, its questions or its uninstall row: no check before the offer; none
 after WIPE; the folders in effect left out; the file's own left out; the paths
 compared by their text; a folder with no name passed over; settings that
 cannot be read taken for none; the decoder's error printed; the folder a link
-leads to removed; and "service uninstalled." said after the check. The record
-is in `ops/engineering-log/2026-12/2026-12-28-b1948--fix-b1948-wipe-keeps-music.md`.
+leads to removed; and "service uninstalled." said after the check. Four more
+did the same for the entries with no value and the read behind the comparison.
+The record is in `ops/engineering-log/2026-12/2026-12-28-b1948--fix-b1948-wipe-keeps-music.md`.
 
 ## B650 — the doctor's bound on a library root (2026-11-13)
 
