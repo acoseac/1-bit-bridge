@@ -4611,6 +4611,122 @@ Since backlog B1183, `envBindings` binds no path `envExemptPaths` names: one map
 
 B1183's round 2 refuses what round 1 ignored. Serve and its settings check (`bridge serve --validate-config`) refuse a `BRIDGE_TLS_CERT_PATH` or `BRIDGE_TLS_KEY_PATH` that is set, not empty, and names another path than the one serve would use (`resolveCertPaths`, `BRIDGE_DATA_DIR`'s default included), each resolved as Load resolves the file's paths (`config.ResolvePath`, against the directory of the config's name made absolute and cleaned) and compared exactly, the cert's first, nothing trimmed, opened or followed (`serveConfigRefusal`). Ignored, such a variable let a bridge whose pair it had chosen start on the data dir's pair, or on one it minted, while `serve --validate-config`, the check an updater asks of a candidate before it installs it, passed; the devices that pinned the old certificate then failed their pin. The refusal comes before the data dir's lock, as every refusal from the config does: serve exits 2, or an armed install is rolled back (exit 75), and the reason, `<NAME> differs from the TLS path serve would use. Set tlsCertPath and tlsKeyPath together in bridge.yaml and remove the conflicting variable.`, names the variable and no path. A variable naming the very path serve uses, an empty one and none pass, so a deployment that sets matching ones keeps working; Load, the binding guard, the console's saves and `bridge cert info` are as round 1 left them. `TestServeTLSPathEnvironment` and the TLS row of `TestServeRollsBackAnInstallWhoseVersionRefusesItsSettings` pin it; the record's `### Round 2` has the runs.
 
+## A library folder that holds an output folder is refused before anything changes (backlog B1865, 2026-12-28)
+
+The settings said `upscale.variantsDir: /srv/audio/copies` and the library was
+one folder. `bridge library add /srv/audio` said that the folder was added, and
+so did the console's Library page. The file they saved is one `Config.Validate`
+refuses (`upscale.variantsDir: must not be under a library root`), so the next
+start failed, and so did `bridge scan` and `bridge library remove`: once the
+bridge had stopped, only a text editor put it right. One that still ran could
+take the folder out again in its console. Where the folder was the second one,
+the change from one root to two had already wiped the index and unlinked the
+converted copies, and a scan does not bring the copies back. `upscale.tempDir`
+did the same, with upscaling on or off. The other direction was guarded
+already: the console's change of the variants folder asks the library folders
+twice.
+
+Both ways of adding now ask `Config.CheckAddedRoot` before they change
+anything.
+
+- **It asks about the folder being added alone.** The checks of those two
+  settings are the only ones of `Validate` that one more folder can break, so no
+  candidate config is loaded to find out. It asks `rootContainment`, the
+  predicate `validateVariantsDir` and `validateRenderTempDir` ask, so all three
+  judge a link, an output folder that is not there yet and a volume that folds
+  case alike. A new check of `Validate` that one more folder can break has to be
+  made here as well.
+- **An empty setting refuses nothing.** Its default lies in the data directory,
+  which the scan leaves out, or in the system's temp folder. With the effective
+  variants folder in its place, a folder that holds the data directory would be
+  refused, though the settings load with one.
+- **It asks for each output folder as the config asked holds it, and as this
+  process's environment sets it at a start** (round 2). The two differ once the
+  console has changed a setting that a `BRIDGE_*` variable gave, since the
+  variable counts again at the next start. A bridge started with
+  `BRIDGE_UPSCALE_VARIANTS_DIR=/srv/audio/copies`, whose console has moved the
+  folder to `/srv/other/copies`, writes to the second, and its next start reads
+  the first. Asked for the running folder alone, the console took `/srv/audio`:
+  the index and the converted copies went, and the bridge did not start again.
+  Either of the two refuses, since the running bridge writes to the one and the
+  next start reads the other. The variables are taken as `loadsAtNextStart`
+  takes them (`applyEnvOverridesAs`, `resolvePaths`), on a config of their own
+  and without a word, a relative value resolved against the folder of
+  `bridge.yaml`, whose path the question is given for that. The file is not
+  loaded again, and no other setting is asked about. A folder both name is
+  looked up once. The command's config has the variables applied already, so
+  there the two are one, and so they are for `upscale.tempDir`, which no route
+  changes.
+- **The words are fixed, and name the setting and no path.** Both ways of
+  adding show them as they are, and the words of the two settings are written
+  once. They say to set the setting outside the folder wherever it is set, and
+  that a running bridge takes a change made in `bridge.yaml` or in a `BRIDGE_*`
+  variable only when it restarts (round 2). Without that, somebody who had
+  corrected the file met the same refusal again, and where only the variable's
+  folder lies in the one added, the settings page shows nothing to correct.
+  They do not name `bridge variants move`, which moves the files and leaves the
+  setting: the add would be refused again.
+- **`bridge library add` asks the config its turn of the lock read**, beside the
+  checks of the basename and the links and before it decides on the wipe, never
+  the command's first read: another writer can save an output folder between
+  the two.
+- **The console asks twice, as its change of the variants folder does.** First
+  the settings the bridge runs on, once the folder is found to be one and
+  before `s.mu.Lock()`: a refused folder then costs no running scan, and an
+  output folder on a disk that does not answer holds up that request alone,
+  where under the mutex the console's other changes would wait with it. Then
+  the clone, first of all in the function `UpdateChecked` runs: the variants
+  folder can be saved through this bridge while the add waits for the scanner,
+  and `check()` reads what the save would write only beside another writer's
+  change. Both answer 409 `holds-output-folder`. The second is a `*cfgAbort`,
+  which is why `applyRootAddition` answers through `writeCfgUpdateErr`; the
+  scan under way was stopped by then, so the compensating scan runs after it,
+  as it does after a failed save.
+- **The settings asked are the ones the bridge runs on, and the variables',
+  never the file's.** Where the variants folder was moved in the file by hand,
+  the bridge writes to the old place until it restarts, and the refusal stands
+  until then. The opposite edit is refused by the turn's `check()` before the
+  wipe, and by the holder before the save.
+- **Every add asks**, the first folder and the third as well as the second.
+
+**Don't refuse for an empty setting's default, ask for the config's folder or
+the variable's alone, take a variable's value unresolved, ask the command's
+first read, drop either of the console's two questions, move the first under
+its lock, answer the second as a failed save or without the compensating scan,
+or put a path or a value in the refusal.**
+
+A limit: the console's second question looks the folders up while the
+console's, the scanner's and the settings file's locks are held, so an output
+folder on a disk that does not answer then holds up whatever waits for them.
+The first question has looked the folders up before any lock, so it takes a
+disk that stops answering in between, or a folder saved in between. It stays:
+the check for roots nested through a link (`CheckNestedRootLinks`) looks at
+disks under the console's lock, and the load of a file another writer changed
+under all three; and a comparison of the names alone would miss a link that
+was pointed elsewhere while the add waited.
+
+Left as they are: a library folder that lies inside an output folder; settings
+the bridge refuses already; a restore that brings such settings back; output
+folders given in the service's environment alone, which a command in another
+shell does not see; and the file's own value where a `BRIDGE_*` variable covers
+it, since the next start reads the variable too.
+
+`cmd/bridge/library_output_folder_test.go` holds the command's half:
+`TestOfflineLibraryAddRefusesAFolderThatHoldsAnOutputFolder`,
+`TestOfflineLibraryAddRefusesAnOutputFolderSavedAfterItsFirstRead` and
+`TestOfflineLibraryAddTakesAFolderBesideTheOutputFolders`.
+`internal/admin/roots_output_folder_test.go` holds the console's:
+`TestTheConsoleRefusesAFolderThatHoldsAnOutputFolder`,
+`TestAFolderRefusedForAnOutputFolderLeavesTheRunningScanAlone` (the first
+question), `TestAnOutputFolderSavedWhileAnAddWaitsRefusesTheAdd` (the second,
+and the compensating scan),
+`TestTheConsoleAsksForTheOutputFolderOfThisRunAndOfTheNextStart` (the
+variables) and `TestTheConsoleTakesAFolderBesideTheOutputFolders`.
+`internal/config/added_root_test.go` holds the question itself:
+`TestCheckAddedRootLooksUpEachOutputFolderOnce` and
+`TestCheckAddedRootRefusesTheFolderAVariableNames`. The record is
+`ops/engineering-log/2026-12/2026-12-28-b1865--fix-b1865-root-holds-output.md`.
+
 ## Config, settings and process lifecycle
 
 - **An install of a target already staged on disk is REFUSED, and the refusal
@@ -5073,6 +5189,69 @@ B1183's round 2 refuses what round 1 ignored. Serve and its settings check (`bri
   bullet under **The wire contract**, and the manual-URL one under **DLNA,
   UPnP and discovery**).
 
+- **When a change cannot take effect, say so** — but only when the outcome
+  depended on THIS bridge's runtime state (a Tailscale mode's transition;
+  applied-but-inert because a toolchain is missing; no sweeper wired, which
+  only a harness is since #781). NOT for "listeners bind once", which is true
+  everywhere; twenty near-identical strings is how the two that carry
+  information get skipped. The verdict is computed inside the update closure,
+  never from a static table, because a table cannot see this bridge's wiring.
+
+- **…and a setting's answer comes from what this process runs, where that can
+  differ from what was saved last: `tailscale.mode` to `disabled` asks
+  `Deps.TailscaleRunning`** (2026-12-28, backlog B1839). The change is live where
+  the `cli` auto-pilot runs, and a restart where the built-in node of `tsnet`
+  was built. Serve builds one of the two at startup and never the other, while
+  Settings can save one mode after another before the next start. Until this
+  change the handler decided by the mode saved last. On a bridge that ran its
+  built-in node, `cli` and then `disabled` answered `live`: the page said
+  "Saved.", the tile said "Disabled", and the library stayed reachable over the
+  tailnet until the next restart. On one that ran the auto-pilot, `tsnet` and
+  then `disabled` asked for a restart and left the auto-pilot running until it
+  came. `disabled` picked at once over the built-in node did ask for the
+  restart, but the tile said "Disabled" there too.
+
+  **Who answers.** `tailscaleAdminSource` (`cmd/bridge/tsnet.go`) holds both
+  backends, and its `running` says `cli` until the auto-pilot is disabled,
+  `tsnet` where the node was built, and `disabled` otherwise. It reads memory
+  alone: no status call, no network, no look-up of the `tailscale` program, and
+  never the configured mode. A node that is still starting, or whose start
+  failed, counts, since it is wired until the process ends.
+
+  **The answer** (`reportTailscaleOff`, `internal/admin/handlers_api.go`). Where
+  the auto-pilot runs it is `live`, and `Deps.TailscaleDisable` is called once,
+  after the save is published, where it was called before: a save that is refused
+  leaves the auto-pilot running, and the callback reads the mode it was called
+  for. Where the node was built it is `restart`. Its reason says that the bridge
+  may stay reachable through the node until then, not that the node is on, which
+  is not so where its start failed. Where neither runs it is `live`, with
+  nothing to call. Where nothing says what runs, or nothing is there to stop the
+  auto-pilot with, it is `restart` in words that do not name the node, so that
+  neither a reader nor a test takes a wire left out for a node that is there.
+
+  **The tile.** `stamp`, which every status passes, sets `disablePending` while
+  the configured mode is `disabled` and the node is built; `mode` stays the
+  configured one. The tile asks it before the mode and says "Off after a
+  restart", with the status's error or, where there is none, a sentence of its
+  own. A public bridge hides the tile, but `tsnet` works there, so with
+  `disablePending` the tile is shown there too.
+
+  **As before.** A change into `cli` or `tsnet` is a restart, one back to the
+  backend that still runs included. The same mode saved again is `unchanged`,
+  also while its off still waits. Nothing stops the built-in node while the
+  bridge runs. **Don't decide it by the mode saved before, stop the auto-pilot
+  before the save is published, promise a stop nothing wired can make, or say
+  "Disabled" while the built-in node waits for a restart (`disablePending`).**
+  Pinned by `TestTurningTailscaleOffAnswersFromWhatTheProcessRuns`,
+  `TestTurningTailscaleOffPromisesNoStopItCannotMake`,
+  `TestARefusedSaveLeavesTheTailscaleHelperRunning` and
+  `TestTheTailscaleTileSaysOffAfterARestart` in `internal/admin`, and by
+  `TestWhichTailscaleBackendRunsIsReadFromMemory`,
+  `TestTheStatusSaysWhenOffWaitsForARestart` and, through the real serve,
+  `TestTurningTailscaleOffSaysTheBuiltInNodeStaysUntilARestart` and
+  `TestTurningTailscaleOffStopsTheCLIHelperThatRuns` in `cmd/bridge`. The record
+  is `ops/engineering-log/2026-12/2026-12-28-b1839--fix-b1839-tailscale-off-says-restart.md`.
+
 - **…and a loop whose cadence is 0 parks BEFORE its boot pass: starting it
   unconditionally must not run it once** (2026-10-02, backlog B209).
   `runSweepLoop` swept after its settle delay and read the interval after, and
@@ -5336,6 +5515,30 @@ B1183's round 2 refuses what round 1 ignored. Serve and its settings check (`bri
   every logger to the pre-Init handler forever and Windows service log redirects
   would never reach them. No `log.Printf` anywhere in `internal/`; that is also
   what makes the CodeQL log-injection dismissal sound.
+
+- **On a bridge somebody else runs, hiding a control is not refusing it.**
+  `deployment.managedSettings` covers settings FIELDS;
+  `deployment.managedControls` covers ACTIONS (`restart`, `updates`, `roots`,
+  `variantsDir`, `backups`) — hidden by the console AND refused by the
+  handler, because each is a plain authenticated request a session holder
+  can send by hand. The gate is applied at the ROUTE TABLE, which is where
+  you go to ask what a session can do. **`POST /api/roots` is the one that
+  was a security hole**: it takes any absolute directory that exists, a NAS
+  mount included, and the byte routes then serve what is under it — on a
+  shared host, every world-readable file on the box. It refuses a folder that
+  is or holds a set output folder (B1865), one that nests with another root
+  through a link (B796) and one that overlaps the uploads' folder (B1946);
+  none of these keeps a root to one part of the host.
+  An unrecognised control name is a no-op PLUS a startup warning,
+  never a config error: refusing would make a binary rolled BACK during an
+  incident fail to start for every tenant at once. The warning names such
+  an entry by its place in the list (`deployment.managedControls[1]`),
+  beside the names this build knows, and never by what it holds, which can
+  be anything (B505's round 4: it logged the entries as written;
+  `UnknownManagedControls`,
+  `TestServeNamesAManagedControlItDoesNotKnowByItsPlace`). The typo guard therefore
+  lives in the program that WRITES the file (the conductor's
+  `managed_controls_test.go`), pinned in both directions.
 
 ## Every stored name is one a pairing code can carry (#1046)
 

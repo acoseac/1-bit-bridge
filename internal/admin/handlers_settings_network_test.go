@@ -3,12 +3,20 @@ package admin
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/acoseac/1-bit-bridge/internal/config"
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 )
 
 // patchSettingsExpect issues a JSON PATCH to /api/settings and asserts the
@@ -73,10 +81,12 @@ func TestSettingsGetReturnsTailscaleModeAndMDNS(t *testing.T) {
 }
 
 // TestSettingsPatchTailscaleToDisabledFiresHotReload pins the
-// hot-reload contract: any → disabled transition fires the
-// TailscaleDisable callback AND does NOT mark RestartRequired.
+// hot-reload contract: while the CLI auto-pilot runs, a change to
+// disabled fires the TailscaleDisable callback AND does NOT mark
+// RestartRequired.
 func TestSettingsPatchTailscaleToDisabledFiresHotReload(t *testing.T) {
 	srv, _, _ := newTestServer(t)
+	srv.deps.TailscaleRunning = func() config.TailscaleMode { return config.TailscaleModeCLI }
 	var called atomic.Int32
 	srv.deps.TailscaleDisable = func() { called.Add(1) }
 	ts := httptest.NewServer(srv.Handler())
@@ -216,6 +226,7 @@ func TestSettingsPatchTailscaleTsnetToDisabledRequiresRestart(t *testing.T) {
 	srv, cfg, _ := newTestServer(t)
 	cfg.Tailscale.Mode = "tsnet"
 	srv.deps.CfgHolder.Store(cfg)
+	srv.deps.TailscaleRunning = func() config.TailscaleMode { return config.TailscaleModeTsnet }
 	var calls atomic.Int32
 	srv.deps.TailscaleDisable = func() { calls.Add(1) }
 	ts := httptest.NewServer(srv.Handler())
@@ -259,6 +270,209 @@ func TestSettingsPatchTailscaleInvalidModeRejected(t *testing.T) {
 	}
 	if calls.Load() != 0 {
 		t.Errorf("TailscaleDisable fired %d times despite invalid mode", calls.Load())
+	}
+}
+
+// builtInNodeWaits is the reason given for a save that turns Tailscale off
+// while the built-in node is wired: it stays until the restart. It does not
+// say that the node is on, since one whose start failed is wired too.
+const builtInNodeWaits = "turning the built-in Tailscale node off takes effect at the next restart; " +
+	"until then the bridge may stay reachable through it"
+
+// tailscaleRig is a console over a bridge that started with one of its two
+// Tailscale backends, or with neither. What the process still runs is held
+// here, apart from the configured mode, as serve holds it: a save changes the
+// one, and the console's stop of the cli helper the other.
+type tailscaleRig struct {
+	srv     *Server
+	ts      *httptest.Server
+	cfgPath string
+
+	mu      sync.Mutex
+	running config.TailscaleMode
+	// stops is, for each stop the console asked for, the mode the published
+	// settings and the file held as it asked.
+	stops []string
+}
+
+// startTailscaleRig starts the console of a bridge whose settings file says
+// mode, and whose process runs what that mode builds at a start.
+func startTailscaleRig(t *testing.T, mode config.TailscaleMode) *tailscaleRig {
+	t.Helper()
+	srv, cfg, cfgPath := newTestServer(t)
+	cfg.Tailscale.Mode = string(mode)
+	if err := saveConfigAt(cfg, cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	srv.deps.CfgHolder.Store(cfg)
+	recordBootRead(t, srv, cfgPath)
+	r := &tailscaleRig{srv: srv, cfgPath: cfgPath, running: mode}
+	srv.deps.TailscaleRunning, srv.deps.TailscaleDisable = r.runs, r.stop
+	r.ts = httptest.NewServer(srv.Handler())
+	t.Cleanup(r.ts.Close)
+	return r
+}
+
+// runs is the console's TailscaleRunning: what the process runs now.
+func (r *tailscaleRig) runs() config.TailscaleMode {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.running
+}
+
+// stop is the console's TailscaleDisable: it ends the cli helper, and notes
+// the settings as they stand when it is called. It runs on the handler's
+// goroutine, so it fails nothing itself.
+func (r *tailscaleRig) stop() {
+	saved := "nothing that loads"
+	if cfg, err := config.Load(r.cfgPath); err == nil {
+		saved = cfg.Tailscale.Mode
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stops = append(r.stops, fmt.Sprintf("published %s, saved %s", r.srv.deps.CfgHolder.Load().Tailscale.Mode, saved))
+	r.running = config.TailscaleModeDisabled
+}
+
+// stopped is what each stop asked for so far saw.
+func (r *tailscaleRig) stopped() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.stops)
+}
+
+// TestTurningTailscaleOffAnswersFromWhatTheProcessRuns: a save that turns
+// Tailscale off is answered from the backend this process still runs, whatever
+// mode the save before it left in the settings (backlog B1839). The built-in
+// node is wired until a restart, so the answer asks for one and says why; the
+// cli helper stops with the save, told once, after the settings are saved and
+// published; and where neither runs there is nothing to stop. Every other
+// change of the mode asks for a restart and stops nothing.
+func TestTurningTailscaleOffAnswersFromWhatTheProcessRuns(t *testing.T) {
+	const cli, tsnet, off = config.TailscaleModeCLI, config.TailscaleModeTsnet, config.TailscaleModeDisabled
+	type save struct {
+		mode   config.TailscaleMode
+		status applyStatus
+		reason string // what the reason says, "" where none is given
+		stops  int    // the stops asked for by then, this save's included
+	}
+	for _, tc := range []struct {
+		name  string
+		runs  config.TailscaleMode
+		saves []save
+	}{
+		{"the built-in node, by way of cli", tsnet, []save{
+			{cli, applyRestart, "tsnet → cli", 0}, {off, applyRestart, builtInNodeWaits, 0}}},
+		{"the built-in node, directly and once more", tsnet, []save{
+			{off, applyRestart, builtInNodeWaits, 0}, {off, applyUnchanged, "", 0}}},
+		{"the cli helper, by way of tsnet", cli, []save{
+			{tsnet, applyRestart, "cli → tsnet", 0}, {off, applyLive, "", 1}}},
+		{"the cli helper, directly", cli, []save{
+			{off, applyLive, "", 1}}},
+		{"the cli helper, once it has been stopped", cli, []save{
+			{off, applyLive, "", 1}, {cli, applyRestart, "disabled → cli", 1}, {off, applyLive, "", 1}}},
+		{"neither, by way of cli", off, []save{
+			{cli, applyRestart, "disabled → cli", 0}, {off, applyLive, "", 0}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := startTailscaleRig(t, tc.runs)
+			for i, s := range tc.saves {
+				got, _ := patchSettingsExpect(t, r.ts, fmt.Sprintf(`{"tailscaleMode":%q}`, s.mode), http.StatusOK)
+				step, answer := fmt.Sprintf("save %d, %s", i+1, s.mode), got.Fields["tailscaleMode"]
+				if answer.Status != s.status {
+					t.Errorf("%s: the answer is %q, want %q", step, answer.Status, s.status)
+				}
+				if (answer.Reason == "") != (s.reason == "") || !strings.Contains(answer.Reason, s.reason) {
+					t.Errorf("%s: the reason is %q, want %q", step, answer.Reason, s.reason)
+				}
+				if want := s.status == applyRestart; got.RestartRequired != want {
+					t.Errorf("%s: restartRequired is %t, want %t", step, got.RestartRequired, want)
+				}
+				if stops := r.stopped(); len(stops) != s.stops {
+					t.Errorf("%s: %d stops of the helper asked for by then, want %d", step, len(stops), s.stops)
+				}
+			}
+			for _, seen := range r.stopped() {
+				if seen != "published disabled, saved disabled" {
+					t.Errorf("the helper was told to stop with the settings %s, want both disabled", seen)
+				}
+			}
+		})
+	}
+}
+
+// TestTurningTailscaleOffPromisesNoStopItCannotMake: with nothing wired that
+// says what the process runs, or with the cli helper running and nothing wired
+// that stops it, a save that turns Tailscale off asks for a restart and stops
+// nothing. The reason does not name the built-in node, so a wire left out of
+// serve is not taken for a node that is there.
+func TestTurningTailscaleOffPromisesNoStopItCannotMake(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		unwire func(*Deps)
+	}{
+		{"nothing says what runs", func(d *Deps) { d.TailscaleRunning = nil }},
+		{"nothing stops the cli helper", func(d *Deps) { d.TailscaleDisable = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _, _ := newTestServer(t)
+			var stops atomic.Int32
+			srv.deps.TailscaleRunning = func() config.TailscaleMode { return config.TailscaleModeCLI }
+			srv.deps.TailscaleDisable = func() { stops.Add(1) }
+			tc.unwire(&srv.deps)
+			ts := httptest.NewServer(srv.Handler())
+			defer ts.Close()
+
+			got, _ := patchSettingsExpect(t, ts, `{"tailscaleMode":"disabled"}`, http.StatusOK)
+			answer := got.Fields["tailscaleMode"]
+			if answer.Status != applyRestart {
+				t.Errorf("the answer is %q, want %q", answer.Status, applyRestart)
+			}
+			if answer.Reason == "" || strings.Contains(answer.Reason, "built-in") {
+				t.Errorf("the reason is %q, want one that does not name the built-in node", answer.Reason)
+			}
+			if !got.RestartRequired {
+				t.Error("restartRequired is false, want true")
+			}
+			if n := stops.Load(); n != 0 {
+				t.Errorf("the helper was told to stop %d times, want none", n)
+			}
+		})
+	}
+}
+
+// TestARefusedSaveLeavesTheTailscaleHelperRunning: a save that turns Tailscale
+// off and is refused once the update's own function has run, another program
+// having written the file in the save's turn, stops nothing and leaves the
+// published settings as they were.
+func TestARefusedSaveLeavesTheTailscaleHelperRunning(t *testing.T) {
+	logs := loggingtest.Record(t)
+	r := startTailscaleRig(t, config.TailscaleModeCLI)
+	raw := readFileOrNil(r.cfgPath)
+	var staged atomic.Int32
+	t.Cleanup(config.OnSaveStagedForTest(r.cfgPath, func() {
+		staged.Add(1)
+		if err := os.WriteFile(r.cfgPath, append(raw, "# edited in the turn\n"...), 0o600); err != nil {
+			t.Error(err)
+		}
+	}))
+	held := r.srv.deps.CfgHolder.Load()
+
+	_, data := patchSettingsExpect(t, r.ts, `{"tailscaleMode":"disabled"}`, http.StatusInternalServerError)
+
+	var body saveRefusalBody
+	if err := json.Unmarshal(data, &body); err != nil {
+		t.Fatalf("the refusal is not JSON: %v: %s", err, data)
+	}
+	requireSaveRefusal(t, logs, http.StatusInternalServerError, body, filepath.Dir(r.cfgPath), "restart the bridge")
+	if staged.Load() == 0 {
+		t.Error("the save was refused before it was staged, so this run says nothing of a refusal after the update's function")
+	}
+	if stops := r.stopped(); len(stops) != 0 {
+		t.Errorf("the refused save told the helper to stop: %q", stops)
+	}
+	if now := r.srv.deps.CfgHolder.Load(); now != held || now.Tailscale.Mode != string(config.TailscaleModeCLI) {
+		t.Errorf("the refused save published other settings, tailscale.mode %q", now.Tailscale.Mode)
 	}
 }
 

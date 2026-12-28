@@ -46,7 +46,8 @@
 // than on a static property of the field. Two shapes qualify:
 //
 //   - The status itself could have been different elsewhere.
-//     `tailscaleMode` naming which transition this was;
+//     `tailscaleMode` naming which transition this was, or, for a change
+//     to disabled, what this process still runs (reportTailscaleOff);
 //     `autoOptimizeEnabled` answering `restart` because no sweeper is
 //     wired here (a harness's case: serve wires the sweeper on every
 //     bridge since #781).

@@ -1192,8 +1192,12 @@ async function refreshCertInfo() {
 
 // renderTailscaleTile updates the Status / Node / Cert dl rows and the
 // "iOS clients reach the bridge over Tailscale at <url>" hint. State
-// machine matches the plan's 5-cell breakdown:
+// machine matches the plan's 5-cell breakdown, and what was added since:
 //
+//   • disablePending=true                    → "Off after a restart": the mode is saved as
+//                                              disabled, but this process still has its
+//                                              built-in node (backlog B1839). Shown on a
+//                                              public bridge too, which hides the rest
 //   • CLIAvailable=false, lastError empty    → tile hidden (host has no Tailscale)
 //   • CLIAvailable=false, lastError set      → tile shown with the recovery message
 //                                              (e.g. tailscale.mode=disabled sentinel)
@@ -1215,8 +1219,9 @@ function renderTailscaleTile(s) {
   // (the bridge serves an LE cert on its public domain, not a tailnet
   // magic-DNS cert). Hide the tile entirely so it can never render a
   // misleading "Disabled" badge on a VPS where Tailscale was never the
-  // point.
-  if (s?.publicMode) {
+  // point. The built-in node works there, though, so an off that waits for
+  // a restart is said.
+  if (s?.publicMode && !s.disablePending) {
     panel.hidden = true;
     return;
   }
@@ -1244,14 +1249,22 @@ function renderTailscaleTile(s) {
   // set cliAvailable=true with an error suffix).
   // The configured mode (s.mode) disambiguates two states that used to
   // collapse into an identical misleading "Disabled" badge:
-  //   - mode === "disabled": the operator genuinely turned it off.
+  //   - mode === "disabled": the operator genuinely turned it off. With
+  //     disablePending the built-in node goes only at the next restart,
+  //     so that comes first, in words that hold for a node that runs,
+  //     starts or failed.
   //   - mode === "cli"/"tsnet" but !cliAvailable: the mode is set but the
   //     auto-pilot isn't running (tailscale CLI missing on this host, or
   //     a mode change in Settings that needs a restart to apply). The
   //     server's lastError now spells out which — show it, but don't call
   //     it "Disabled" (it isn't), which sent operators chasing the wrong fix.
   let badgeClass = "idle", badgeText = "Detecting…", suffix = "";
-  if (s.mode === "disabled") {
+  if (s.disablePending) {
+    badgeClass = "warn";
+    badgeText = "Off after a restart";
+    const why = s.lastError || "Until then the bridge may stay reachable through its built-in Tailscale node.";
+    suffix = ` <span class="hint">${escapeHTML(why)}</span>`;
+  } else if (s.mode === "disabled") {
     badgeClass = "idle";
     badgeText = "Disabled";
     if (s.lastError) suffix = ` <span class="hint">${escapeHTML(s.lastError)}</span>`;
@@ -1282,7 +1295,8 @@ function renderTailscaleTile(s) {
   }
 
   if (certEl) {
-    if (!s.certPresent) {
+    // The built-in node says it has a certificate, not when it ends.
+    if (!s.certPresent || !s.certNotAfter) {
       certEl.textContent = "—";
     } else {
       const when = new Date(s.certNotAfter);
@@ -5438,7 +5452,10 @@ function buildSettingsPayload(form, fd, enrichBases, keepUnconfirmed) {
     // PR 4 — Tailscale + mDNS hot-reload fields. Tailscale
     // dropdown value is one of "cli" / "tsnet" / "disabled";
     // it stays offered in public mode (tailnet-routed public
-    // bridges are legitimate). The mDNS checkbox is the
+    // bridges are legitimate). A change to "disabled" stops the
+    // cli helper at once and the built-in node at the next
+    // restart; one into "cli" or "tsnet" waits for a restart
+    // (the answer's `fields` say which). The mDNS checkbox is the
     // FormData "on"/null shape, coerced to bool — and in
     // public mode its field is hidden, which dropUnofferedFields
     // below now turns into an omission. This comment used to say
@@ -5693,6 +5710,12 @@ function initSettings() {
       // frame (renderUpdateTile writes every row from what it is handed).
       if (r?.fields?.updateCheckEnabled?.status === "live") {
         void API.get("/api/updates").then(renderUpdateTile).catch(() => {});
+      }
+      // The Tailscale mode changed (backlog B1839): the tile below says what
+      // that did now, rather than at the next tailscale frame, which does not
+      // come at all when the status is the one the stream sent last.
+      if (["live", "restart"].includes(r?.fields?.tailscaleMode?.status)) {
+        void API.get("/api/tailscale/status").then(renderTailscaleTile).catch(() => {});
       }
     } catch (err) {
       // A 4xx with a code is the bridge's own refusal, which wrote nothing:

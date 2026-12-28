@@ -153,7 +153,8 @@ type tailscaleAdminSource struct {
 	// stamped onto every snapshot so the admin tile can distinguish
 	// "operator set mode=disabled" from "mode=cli but tailscale CLI
 	// missing" and hide itself in public mode (where the auto-pilot
-	// doesn't apply). Nil-safe in stamp().
+	// doesn't apply), and say when an off waits for a restart. Nil-safe
+	// in stamp().
 	configPath string // absolute path of the runtime config
 	// file (post-filepath.Abs); surfaced in the disabled-mode recovery
 	// message so operators running with --config <other> see the actual
@@ -177,10 +178,28 @@ func newTailscaleAdminSource(cli *tailscaleAutoPilot, ts tsnetStatusSource, conf
 	return tailscaleAdminSource{cli: cli, tsnet: ts, configPath: configPath, cfg: cfg}
 }
 
+// running says which of the two backends this process still runs: the CLI
+// auto-pilot until it is disabled, the built-in node from its construction to
+// the restart (one that is starting, or whose start failed, is wired too), or
+// neither, which is disabled. It reads memory alone, and never the configured
+// mode: the owner may have saved another since serve built one of the two.
+func (s tailscaleAdminSource) running() config.TailscaleMode {
+	switch {
+	case s.cli != nil && !s.cli.disabled.Load():
+		return config.TailscaleModeCLI
+	case s.tsnet != nil:
+		return config.TailscaleModeTsnet
+	default:
+		return config.TailscaleModeDisabled
+	}
+}
+
 // stamp annotates a computed snapshot with the configured Tailscale mode
-// and the public-mode posture, both read live from cfg. This is the
-// single source of truth that lets the admin tile tell apart
-// "operator-disabled" from "cli-mode-but-no-CLI" and grey itself out in
+// and the public-mode posture, both read live from cfg, and with whether an
+// off is still to come: the mode reads disabled while this process has its
+// built-in node, whatever that node's own status says (backlog B1839). This
+// is the single source of truth that lets the admin tile tell apart
+// "operator-disabled" from "cli-mode-but-no-CLI" and hide itself in
 // public mode. Nil-safe so test wiring without a cfgHolder still works.
 func (s tailscaleAdminSource) stamp(out admin.TailscaleStatus) admin.TailscaleStatus {
 	if s.cfg == nil {
@@ -192,6 +211,7 @@ func (s tailscaleAdminSource) stamp(out admin.TailscaleStatus) admin.TailscaleSt
 	}
 	if mode, err := cfg.Tailscale.EffectiveMode(); err == nil {
 		out.Mode = string(mode)
+		out.DisablePending = mode == config.TailscaleModeDisabled && s.running() == config.TailscaleModeTsnet
 	}
 	out.PublicMode = cfg.IsPublic()
 	return out

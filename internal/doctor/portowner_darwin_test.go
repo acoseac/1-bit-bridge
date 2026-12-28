@@ -133,7 +133,7 @@ func TestABlindedLsofRulesNoBridgeOut(t *testing.T) {
 		{"a port another process holds", held},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if c := checkPort(t.Context(), "port-test", tc.port, pidFile); c.Status != Warn {
+			if c := checkPort(t.Context(), "port-test", tc.port, "", pidFile); c.Status != Warn {
 				t.Errorf("got %v (%s / %s), want warn: a blinded lsof lists nothing, which rules nothing out",
 					c.Status, c.Summary, c.Hint)
 			}

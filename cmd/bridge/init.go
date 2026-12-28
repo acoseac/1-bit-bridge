@@ -290,6 +290,23 @@ func portsARewriteAbandons(installAPI, installAdmin, runAPI, runAdmin int) []int
 	return out
 }
 
+// addressARewriteBinds is where a rewrite binds port, one of the install's
+// that the preflight grades: the address of its listener in the same role
+// where that one names the port, and otherwise the other listener's, an API
+// moving onto the old admin port say. Asked for on the install's own address
+// (installAddr), a console moving from 127.0.0.1 to 0.0.0.0 would find its
+// port free beside a program that stops it there, and one moving back would
+// be refused over an address it is leaving (backlog B1835). A port the
+// rewrite abandons keeps installAddr, which no check asks for.
+func addressARewriteBinds(installAddr string, port int, sameRole, otherRole string) string {
+	for _, addr := range []string{sameRole, otherRole} {
+		if p, ok := configuredPort(addr); ok && p == port {
+			return addr
+		}
+	}
+	return installAddr
+}
+
 // initCmd walks a first-time operator through the minimum answers needed
 // to get a running bridge: config dir, library root, then writes
 // bridge.yaml, mints the TLS cert, installs a launchd/systemd user unit,
@@ -703,11 +720,14 @@ func initCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		// refused above unless it passes the config's check.
 		apiPort, _ := configuredPort(listenAddr)
 		adminPort, _ := configuredPort(adminAddr)
-		d := initPreflightDeps(cfgDir, dataDir, namedRoots, apiPort, adminPort)
+		d := initPreflightDeps(cfgDir, dataDir, namedRoots, apiPort, adminPort, listenAddr, adminAddr)
 		installPorts := withExistingInstallDeps(&d, cfgPath)
 		rewriting := installPorts && replace
 		if rewriting {
 			d.AbandonedPorts = portsARewriteAbandons(d.APIPort, d.AdminPort, apiPort, adminPort)
+			// A port it keeps is asked for where the bridge will bind it next.
+			d.APIAddress = addressARewriteBinds(d.APIAddress, d.APIPort, listenAddr, adminAddr)
+			d.AdminAddress = addressARewriteBinds(d.AdminAddress, d.AdminPort, adminAddr, listenAddr)
 		}
 		preflightDeps = d
 		if report, code := ensureDoctorClean(stdout, d); code != 0 {
@@ -916,6 +936,7 @@ func initCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		adminChanged := adminOK && adminPort != d.AdminPort
 		if apiChanged || adminChanged {
 			d.APIPort, d.AdminPort = apiPort, adminPort
+			d.APIAddress, d.AdminAddress = cfg.ListenAddress, cfg.AdminAddress
 			if !d.OwnPIDPortsUnknown {
 				d.OwnPIDFile = ""
 			}
@@ -1672,7 +1693,7 @@ func confirm(r *bufio.Reader, w io.Writer, prompt string, defYes bool) bool {
 // B650): the launcher's Setup runs this preflight in the launcher's process,
 // as often as the operator runs Setup, and a root that never answered is
 // still out there.
-func initPreflightDeps(cfgDir, dataDir string, roots []string, apiPort, adminPort int) doctor.Deps {
+func initPreflightDeps(cfgDir, dataDir string, roots []string, apiPort, adminPort int, apiAddr, adminAddr string) doctor.Deps {
 	return doctor.Deps{
 		ConfigDir:    cfgDir,
 		DataDir:      dataDir,
@@ -1680,6 +1701,8 @@ func initPreflightDeps(cfgDir, dataDir string, roots []string, apiPort, adminPor
 		RootProbes:   cliRootProbes.BeginRun(),
 		APIPort:      apiPort,
 		AdminPort:    adminPort,
+		APIAddress:   apiAddr,
+		AdminAddress: adminAddr,
 		InContainer:  inContainerFunc(),
 	}
 }
@@ -1746,8 +1769,8 @@ func initPreflightDeps(cfgDir, dataDir string, roots []string, apiPort, adminPor
 // the one init writes.
 //
 // It reports whether the install's config loaded, which is whether the
-// ports in d are now the install's. Where it did not, they are still the
-// caller's.
+// ports in d, and the addresses they are bound on, are now the install's.
+// Where it did not, they are still the caller's.
 func withExistingInstallDeps(d *doctor.Deps, cfgPath string) (loaded bool) {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
@@ -1792,12 +1815,12 @@ func withExistingInstallDeps(d *doctor.Deps, cfgPath string) (loaded bool) {
 	// guards is absent. `bridge doctor` has read them from the config
 	// since it learned to (buildDoctorDeps); this helper copied the cert
 	// fields beside them and not these, so the two commands graded the
-	// same host differently.
+	// same host differently. Each comes with the address it is bound on.
 	if port, ok := configuredPort(cfg.ListenAddress); ok {
-		d.APIPort = port
+		d.APIPort, d.APIAddress = port, cfg.ListenAddress
 	}
 	if port, ok := configuredPort(cfg.AdminAddress); ok {
-		d.AdminPort = port
+		d.AdminPort, d.AdminAddress = port, cfg.AdminAddress
 	}
 	// And the pid file `bridge serve` writes while it runs, without
 	// which checkPort cannot run its "is that bound port US?" ladder at

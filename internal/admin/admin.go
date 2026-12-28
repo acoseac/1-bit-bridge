@@ -905,13 +905,21 @@ type Deps struct {
 	// state doesn't flip — operator restart picks it up.
 	MDNSToggle func(enabled bool)
 
-	// TailscaleDisable is the hot-reload callback for the
-	// Tailscale auto-pilot. The Settings PATCH handler fires it
-	// on the any→disabled transition so the running auto-pilot
-	// cancels its ctx + clears the LE cert from certManager.
-	// Transitions INTO cli/tsnet still require restart (auto-
-	// pilot + listener composition need a clean boot).
+	// TailscaleDisable stops the cli auto-pilot: it cancels its
+	// ctx + clears the LE cert from certManager. The Settings PATCH
+	// handler fires it once a change to disabled is saved and
+	// published, and only where TailscaleRunning says that the
+	// auto-pilot runs. It stops no built-in node, which runs until
+	// the process ends, and transitions INTO cli/tsnet still require
+	// restart (auto-pilot + listener composition need a clean boot).
 	TailscaleDisable func()
+
+	// TailscaleRunning says which Tailscale backend this process still
+	// runs: cli (the auto-pilot, until it is stopped), tsnet (the built-in
+	// node, until the process ends) or disabled (neither). It reads memory
+	// alone and never the configured mode, which a save can have moved away
+	// from what serve started. Nil where nothing is wired.
+	TailscaleRunning func() config.TailscaleMode
 
 	// UPnPUpstream is the admin-side gateway to the upstream
 	// MediaServer feature (bridge PR E). Wired to an adapter around
@@ -1347,10 +1355,15 @@ type TailscaleStatus struct {
 	// an identical misleading "Disabled" badge because the tile read
 	// only runtime CLI detection. Empty only in legacy snapshots.
 	Mode string `json:"mode,omitempty"`
+	// DisablePending reports that Mode is "disabled" while this process
+	// still has its built-in node, which only a restart takes down: until
+	// then the bridge may stay reachable through it.
+	DisablePending bool `json:"disablePending,omitempty"`
 	// PublicMode reports whether the bridge is in public/autocert mode,
 	// where the Tailscale auto-pilot doesn't apply at all. The tile
-	// greys out / hides itself in that case rather than showing a
-	// "Disabled" badge that reads as a misconfiguration.
+	// hides itself in that case rather than showing a "Disabled"
+	// badge that reads as a misconfiguration, unless DisablePending:
+	// the built-in node works there too.
 	PublicMode        bool       `json:"publicMode"`
 	NodeName          string     `json:"nodeName,omitempty"`
 	MagicDNSName      string     `json:"magicDNSName,omitempty"`
