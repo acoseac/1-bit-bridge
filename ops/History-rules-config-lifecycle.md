@@ -4699,6 +4699,56 @@ B1183's round 2 refuses what round 1 ignored. Serve and its settings check (`bri
   root owns that is not shared, where the service's own attempt would fail
   too.
 
+- **…and an update by root gives the program its old owner, before its
+  capabilities, or is refused** (2026-12-28, backlog B1834). #1048 kept the
+  owner of the files beside the program, the updater's marker among them, and
+  not the program's own: on macOS and Linux `swapBinary` gave the staged file
+  `dst`'s mode and left it the owner it was written with, root under `sudo
+  bridge update`. Where the bridge runs as `music` over a program of
+  `music:music` 0700, or of `root:music` 0750, that user could not start the
+  new one. The update said "Installed", the bridge stayed down from its next
+  restart, and nothing brought the old program back: the rollback runs in the
+  program, at its start. `keepInstalledOwner` now gives the staged file `dst`'s
+  owner and group, whichever way it was staged, as the copy the settings check
+  ran or as the one the swap makes.
+  **Its place is fixed from both sides.** It comes after the mode and before
+  `carryCapabilities`, since Linux takes a file's capabilities away when its
+  owner changes. It comes before `armSwap`, so that a refusal leaves the
+  program, an earlier `.bak` and the install's marker as they were. And
+  `stageForCheck` does not give the owner already: root still runs that file
+  for the settings check, and its new owner could change it.
+  `fsutil.KeepOwnerOf` is `KeepOwner` for a staged file that is closed by then.
+  It asks first who runs, and opens nothing for anybody but root, so an update
+  that is not root's needs nothing it did not need before. Root opens the file
+  without following a link and changes its owner through that descriptor, never
+  by path.
+  **An owner that cannot be kept refuses the update**, and the error says what
+  to do: update as the user who owns the program, or make the program
+  executable by everybody. One case goes on as it did before, with a warning in
+  the log: the change of owner itself is refused, as a file system or a
+  container that allows none refuses it (`fsutil.ErrOwnerChangeRefused`), and
+  everybody may run the program. That is all three execute bits,
+  `mode&0o111 == 0o111`, and not the last one alone: 0701 shuts out a member of
+  the file's group, who is judged by the group's bit. An old owner that cannot
+  be looked up, a staged path that is a link or no regular file, and a staged
+  file whose close fails refuse the update at every mode. A close that fails
+  after a refused change carries that refusal in words alone. Joined, it would
+  match `ErrOwnerChangeRefused` and go through at 0755.
+  The owner kept is the one the program has, so a program that an earlier
+  update left root's stays root's until it is given back by hand.
+  `TestASwapAsRootKeepsTheProgramsOwner`,
+  `TestASwapAsRootKeepsTheProgramsOwnerAcrossVolumes`,
+  `TestASwapAsRootGivesTheOwnerBeforeTheCapabilities`,
+  `TestAnInstallThatCannotKeepTheProgramsOwnerChangesNothing`,
+  `TestAnInstallGoesOnPastARefusedOwnerWhereEverybodyMayRunTheProgram`,
+  `TestOnlyARefusedChangeOfOwnerLetsASwapGoOn`,
+  `TestTheCandidateKeepsItsOwnerUntilItsSettingsCheckHasEnded` and fsutil's
+  `TestKeepOwnerOfOpensNothingForAnOrdinaryUser`,
+  `TestKeepOwnerOfGivesAwayTheStagedFile` and
+  `TestOnlyARefusedChangeIsErrOwnerChangeRefused` pin it, with root simulated: a
+  real change of owner needs root. The record is
+  `ops/engineering-log/2026-12/2026-12-28-b1834--fix-b1834-update-keeps-owner.md`.
+
 - **No refusal, warning or log line of the config path prints a value that
   can hold a secret or text pasted where it does not belong: a password, a
   token, a serial, a URL's credentials, a value a setting refused, an entry
