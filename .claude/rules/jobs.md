@@ -108,6 +108,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
 - **…and a rendition is published only WHOLE, read from its frames, whatever the tool's exit status** (2026-10-02, backlog B264) → History-rules-jobs.md
 - **…and the published file's bit depth is the depth its STREAMINFO names, compared with the job's target before the publish** (2026-10-11, backlog B271) → History-rules-jobs.md
 - **A PCM job's `-G` file lands in the configured temp dir, and a short rendition whose temp volume cannot hold it is the host's** (2026-10-08, backlog B270) → History-rules-jobs.md
+- **…and an on-demand rendition's job is built by `renditionSpec` and nowhere else, whatever its kind, so that it names that folder and carries the duration and the channels its room is counted from** (2026-12-28, backlog B1866) → History-rules-jobs.md
 - **A DSD render holds two Stage A scratches while it surveys, and every pre-flight reserves both** (2026-10-09, backlog B210) → History-rules-jobs.md
 - **A NEGATED condition over a LEFT JOIN needs COALESCE, and the sibling terms that do not are why it is easy to miss.** → History-rules-jobs.md
 - **The auto-optimize candidate query is its own thing, not the Inspector's** → History-rules-jobs.md
