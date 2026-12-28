@@ -1,6 +1,9 @@
 package fsutil
 
-import "os"
+import (
+	"errors"
+	"os"
+)
 
 // KeepOwner gives a file staged for a rename-into-place the owner of the
 // file it will replace, when this process runs as root. Callers are the
@@ -39,6 +42,14 @@ import "os"
 func KeepOwner(staged *os.File, dst string) error {
 	return keepOwner(staged, dst)
 }
+
+// ErrOwnerChangeRefused will mark the one refusal a caller may go on past:
+// that of the change of owner itself. Nothing returns it yet.
+var ErrOwnerChangeRefused = errors.New("the change of owner was refused")
+
+// KeepOwnerOf will be KeepOwner for a staged file that is closed already. It
+// does nothing yet: its tests say what it owes.
+func KeepOwnerOf(string, string) error { return nil }
 
 // MkdirAll creates path and any parents it lacks, as os.MkdirAll does.
 // Run as root, it gives each directory it creates the owner of the
