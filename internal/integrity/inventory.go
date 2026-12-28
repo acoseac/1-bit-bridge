@@ -7,8 +7,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
 
@@ -388,8 +388,16 @@ func TakeSidecarInventory(ctx context.Context, root string, known map[string]str
 // emitting resolved paths would miss every one of them and classify an entire
 // healthy tree as orphans. Each listed file keeps its walked path too, and that
 // is the one a sweep unlinks (see SidecarInventory.OrphanWalkedPaths).
+//
+// fsutil.PathUnder makes the name, never a cut of walkRoot off path as text: a
+// drive's root ends in a separator (`D:\`), and the cut took it along. So with
+// the variants directory linked to a whole drive, `D:\Artist\…` was reported as
+// `C:\bridge\variantsArtist\…`, which no row names, and a sweep deleted every
+// healthy rendition there (backlog B1793). A path it cannot name is an error,
+// which ends the walk with no list: never the walked path or a guess, which no
+// row names either.
 func reportedSidecarPath(root, walkRoot, path string) (string, error) {
-	return root + strings.TrimPrefix(path, walkRoot), nil
+	return fsutil.PathUnder(root, walkRoot, path)
 }
 
 // errInventoryBudget stops the walk at MaxEntries; it never escapes

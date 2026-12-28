@@ -207,7 +207,7 @@ func walkResolvedChain(walkPath string, fn fs.WalkDirFunc) (bool, error) {
 	}
 	resolved = resolvedWalkRoot(resolved)
 	report := func(path string, d fs.DirEntry, err error) error {
-		reported, repErr := pathUnder(walkPath, resolved, path)
+		reported, repErr := PathUnder(walkPath, resolved, path)
 		if repErr != nil {
 			return repErr
 		}
@@ -234,10 +234,17 @@ func resolvedWalkRoot(resolved string) string {
 	return trimmed
 }
 
-// pathUnder is path spelled under walkPath. The root entry is walkPath
-// itself, so a caller that compares the root callback with the string
-// WalkableRoot returned still matches.
-func pathUnder(walkPath, resolved, path string) (string, error) {
+// PathUnder is path, at or below resolved, spelled under walkPath instead:
+// WalkConfigured's naming, and the sidecar inventory's (backlog B1793). The
+// root entry is walkPath itself, so a caller that compares the root callback
+// with the string WalkableRoot returned still matches.
+//
+// The part below resolved is filepath.Rel's, never what is left when resolved
+// is cut off path as text: a volume's root ends in a separator ("/", `D:\`)
+// where any other directory ends in none, and the cut takes that separator
+// along. A path that is not at or below resolved is an error, never path
+// itself.
+func PathUnder(walkPath, resolved, path string) (string, error) {
 	if path == resolved {
 		return walkPath, nil
 	}
