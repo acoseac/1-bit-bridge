@@ -184,18 +184,22 @@ func EnsureServiceRecovery(name string) (bool, error) {
 }
 
 // UninstallWindowsService stops and removes the SCM service. Missing
-// service is not an error — idempotent uninstall.
+// service is not an error — idempotent uninstall. One it may not open is,
+// and so is one that is still there ten seconds after its deletion was
+// asked for: a handle some other program holds keeps it, marked for
+// deletion (B1831).
 func UninstallWindowsService() error {
-	m, err := mgr.Connect()
-	if err != nil {
-		return fmt.Errorf(scmConnectErr, err)
-	}
-	defer m.Disconnect()
+	var m *mgr.Mgr
 	var s *mgr.Service
+	defer func() {
+		if m != nil {
+			m.Disconnect()
+		}
+	}()
 	return removeWindowsService(serviceRemoval{
 		open: func() (missing bool, err error) {
-			s, err = m.OpenService(ServiceLabel)
-			return isServiceMissing(err), err
+			m, s, missing, err = openBridgeServiceForSCM()
+			return missing, err
 		},
 		// Stop first so the Delete call doesn't leave a zombie process.
 		// Ignore stop errors — the service might already be stopped, or
@@ -227,10 +231,11 @@ func UninstallWindowsService() error {
 
 // waitForServiceGone polls the SCM until OpenService returns "service
 // does not exist", or the timeout expires. Protects Install from racing
-// the SCM's async Delete. Returns an error on timeout so the caller can
-// surface a genuinely-stuck delete (e.g. a monitoring tool holding a
-// handle) instead of silently proceeding into a CreateService that would
-// fail with ERROR_SERVICE_MARKED_FOR_DELETE.
+// the SCM's async Delete, and an uninstall from calling a service removed
+// that is only marked for deletion. Returns an error on timeout so the
+// caller can surface a genuinely-stuck delete (e.g. a monitoring tool
+// holding a handle) instead of silently proceeding into a CreateService
+// that would fail with ERROR_SERVICE_MARKED_FOR_DELETE.
 func waitForServiceGone(m *mgr.Mgr, name string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -348,21 +353,4 @@ func tryInstallWindowsService(p Params) (string, error) {
 	// We're elevated — proceed with the real install. Any error
 	// from here is operator-actionable.
 	return InstallWindowsService(p)
-}
-
-// tryUninstallWindowsService mirrors `tryInstallWindowsService` for
-// the uninstall path. SCM access denied → return nil (no service
-// to remove from a non-elevated context); other Connect errors
-// bubble up so a genuine SCM-down state is visible. Idempotent:
-// a not-registered service is also nil.
-func tryUninstallWindowsService() error {
-	m, err := mgr.Connect()
-	if err != nil {
-		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-			return nil
-		}
-		return fmt.Errorf(scmConnectErr, err)
-	}
-	m.Disconnect()
-	return UninstallWindowsService()
 }
