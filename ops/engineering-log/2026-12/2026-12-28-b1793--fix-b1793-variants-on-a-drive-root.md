@@ -37,6 +37,8 @@ resolves, and the reasoning in their long form, `ops/History-rules-jobs.md`.
 - In any variants directory, the background sweep leaves a `.flac` alone that is not named as a rendition. The README
   and two of the sweep's log lines said otherwise, and now say what it takes.
 - Its mass-orphan ratio is over renditions alone, as for `--gc`.
+- A name costs about 0.3 µs more than the cut did. A walk of 20,000 renditions, as many entries as the doctor looks at,
+  took 43 ms on the Linux host that ran the tests, and 34 ms with the old cut in its place.
 
 ### Tests
 
@@ -81,8 +83,9 @@ On Linux with go 1.27.5 and the release tags, all passed:
 - the four new tests that run here, ten times over under `-race` (120 pass);
 - the tests of `cmd/bridge` that read the tree's sources, with those of its `--gc`, sweeps and library (1137 pass), and
   the README's settings test in `internal/config`;
-- `go vet ./...`, and `go vet ./internal/... ./cmd/...` for Windows; gofmt on the three packages; `go test -c` of
-  `internal/integrity` for Windows; `scripts/qualification-version` and `make docs-check`.
+- `go vet ./...`, `go vet ./internal/... ./cmd/...` for Windows, and `go vet` of the three packages for macOS and for
+  32-bit Linux; gofmt on the three; `go test -c` of `internal/integrity` for Windows; `scripts/qualification-version`
+  and `make docs-check`.
 
 `make test` and `make build-all` were not run.
 
