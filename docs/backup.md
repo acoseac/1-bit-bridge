@@ -332,7 +332,7 @@ no other: `bridge.db`; `tokens.json`, `adminauth.json`, `atlas-harvest.json`
 and `player-dsd.json` in the data directory; `bridge.yaml`, over the
 configuration file `bridge restore` read as it started; the TLS pair, at the
 paths that file names, or as `server.crt` and `server.key` in the data
-directory where it names none;
+directory where it names none (see below);
 and the player's identity and floor (below). The console account is written
 signed out, ending every console session, and `player-dsd.json` without what
 the snapshot's box observed (as the snapshot holds it, where it does not
@@ -342,6 +342,14 @@ holds, among them: the install marker (next);
 `player-initialized`, beside a restored floor and to complete a discard seal
 the box left incomplete, whether or not the snapshot holds an identity; and
 `player-queue.json`, removed for a restored identity not the box's (below).
+
+So the TLS pair goes where this install keeps its own, while the restored
+`bridge.yaml` can look for it elsewhere, for instance at the paths the old
+machine kept it at. Where the pair is not there too, restore ends with "Don't
+start the bridge yet", and says where the pair is, what is at the settings'
+paths and what a start would do. To keep the pair, set both `tlsCertPath` and
+`tlsKeyPath` in `bridge.yaml` to its two paths before you start the bridge:
+phones paired with it refuse any other certificate.
 
 Restore makes most checks before it writes anything: a refusal there restored
 nothing. Its writes include, in this order: where it replaces `bridge.db`, the

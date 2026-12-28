@@ -126,11 +126,34 @@ The settings in `bridge.yaml` that name paths:
 - `tlsCertPath` and `tlsKeyPath`
 - `autocert.cacheDir`
 - `upscale.variantsDir` and `upscale.tempDir`
+- `upload.stagingDir`
 - `directMedia.libraryRoot`, `directMedia.stateDir`, `directMedia.metricsSocket` and `directMedia.signerSocket`, which a hosted bridge is given through their `BRIDGE_DIRECT_MEDIA_*` variables and never in the file
 
 A relative one resolves against the folder that holds `bridge.yaml`. A `BRIDGE_*` environment variable wins over the setting it names (`BRIDGE_DATA_DIR` over `dataDir`, `BRIDGE_LIBRARY_ROOTS` over `libraryRoots`), and a relative value it gives resolves beside `bridge.yaml` as well. The TLS pair is the exception: a custom `tlsCertPath` and `tlsKeyPath` are set together in `bridge.yaml` (one alone fails validation), and with neither key the pair is `server.crt` and `server.key` in the data directory in effect, which `BRIDGE_DATA_DIR` moves. `BRIDGE_TLS_CERT_PATH` and `BRIDGE_TLS_KEY_PATH` choose nothing: one that is set and not empty must name the path that pair gives, a relative value resolving beside `bridge.yaml` and the two compared as written, with no link followed, or `bridge serve` refuses to start and `bridge serve --validate-config` refuses the settings (exit 78), naming the variable. One that names it may stay.
 
 The renditions directory (`upscale.variantsDir`, by default `transcoded` in the data directory) is for the files the bridge makes. Neither `upscale.variantsDir` nor `upscale.tempDir`, when set, can be a music folder or lie inside one. A clean-up of the renditions directory (`bridge upscale --gc` and its sister commands, or the background one) refuses to run while a library folder overlaps it, but it knows only the library folders the settings name. So move your own recordings out of the renditions directory before you take such a library folder out of `bridge.yaml`, whether or not the bridge still runs. From then on the commands can delete a recording there whose name looks like a rendition's. The background clean-up can delete any `.flac` file there, from the bridge's next start at the latest.
+
+## Preparing uploads on another disk
+
+The console's upload page sends a file in pieces. The bridge writes each piece, as it arrives, into a hidden folder inside the library folder (`.bridge-upload`), and at the end renames the finished file into its place. That is quick on a local disk. On a network share, a slow disk or a mounted object store, every piece is a slow write.
+
+To prepare uploads on a faster disk instead, name a folder there in `bridge.yaml`, or in the `BRIDGE_UPLOAD_STAGING_DIR` variable, and restart the bridge:
+
+```yaml
+upload:
+  stagingDir: /srv/bridge-uploads
+```
+
+The library's disk then gets each file once, at the end of the upload. The bridge copies it there under a temporary name, compares the bytes it writes with what was uploaded, waits until the disk says it has them, and renames the copy into its place. It does not read the copy back from that disk. Until the rename the library holds the old file, or none.
+
+- **The end of an upload waits for that copy.** On a library that takes minutes per file, a proxy in front of the console may give up before the bridge answers. The bridge goes on and finishes, and the files appear after the scan that follows. Look there before you send them again.
+- **The library keeps a mark of the upload.** When an upload begins, the bridge leaves a small file in the library's `.bridge-upload` folder, and at the end it copies nothing without it. If the mark is missing, the library's disk is not mounted, or that folder was cleared. Mount the disk and finish the upload, or discard the upload and start it again. The mark only shows what changed after the upload began, so before the first upload into a new, empty library, make sure its disk is mounted.
+- **The folder stands apart.** It must not be, hold or lie inside a library folder, the data directory, or the folders of `upscale.variantsDir`, `upscale.tempDir` and `autocert.cacheDir`, and it must not be the top of a filesystem (`/`, `C:\`).
+- **It has to be there at the start.** The bridge makes the folder where only its last part is missing. It does not start with a folder it cannot use, and it never goes back to the library's disk by itself. If the folder is on a disk of its own, mount that disk before the bridge starts.
+- **Both disks need room** for the whole upload. Where one disk holds the folder and the library, it needs the room twice.
+- **Finish or discard open uploads before you change the setting or take it out.** An upload begun in one folder is not looked for in another. One begun in the library before you set it is still found and finished.
+- **Choose a folder the system does not empty at a restart**, or an interrupted upload cannot be carried on.
+- **Going back to an older version:** a bridge from before this setting does not start with a `bridge.yaml` that holds it. Take it out first. The variable needs no such step.
 
 ## Upgrading a bridge whose TLS pair a variable chose
 

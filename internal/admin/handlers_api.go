@@ -2034,6 +2034,11 @@ func (s *Server) apiRootsAdd(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "nested-through-link", errMsgRootThroughALink)
 		return
 	}
+	// A root that holds the uploads' folder or lies in it (backlog B1946).
+	if err := s.deps.CfgHolder.Load().CheckUploadStagingOverlap(abs); err != nil {
+		writeError(w, http.StatusConflict, "overlaps-upload-staging", err.Error())
+		return
+	}
 
 	// 1 → N flips the stored path form. The wipe, the save and SetRoots
 	// run only after a scan that already read the previous roots has

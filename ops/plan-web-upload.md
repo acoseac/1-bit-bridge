@@ -62,12 +62,16 @@ a B2 FUSE mount, so every commit would be a cross-device `EXDEV` copy, writing
 every byte twice. `updater.copyAndRename` exists for exactly that case and is the
 wrong tool here.
 
-**There is deliberately no `upload.stagingDir` escape hatch.** It was planned,
-and then removed before it shipped: pointing staging at another volume makes
-every commit a cross-device copy, and `atomicwrite.RenameWithRetry` retries
-`os.Rename` — it does not handle `EXDEV`. An inert knob an operator can set and
-that silently does nothing is worse than none. If the hatch is ever wanted it
-needs the destination-side temp + copy + fsync + finalize path built with it.
+**`upload.stagingDir` is the escape hatch, since 2026-12-28 (B1946), off unless
+set.** It was planned here, and then removed before the uploader shipped:
+pointing staging at another volume makes every commit a cross-device copy, and
+`atomicwrite.RenameWithRetry` retries `os.Rename` — it does not handle `EXDEV`.
+An inert knob an operator can set and that silently does nothing is worse than
+none. It came back with what it needs, a copy to a hidden name in the library's
+own staging folder, hashed as it is written, synced and renamed into place, and
+a mark of the upload in the library, which the commit asks for
+(`internal/upload/staging.go`, the record in `ops/engineering-log/2026-12/`),
+for libraries where every chunk is a remote write.
 
 **Partial files never carry an audio extension.** `.part` is not in
 `manifest.Ext`, so even if a staging path were somehow walked,
@@ -463,7 +467,7 @@ with a reason is more honest than that.
 | `library.trashTTL` | 7d | Purge window; the same sweeper handles it |
 | `upload.chunkBytes` | 4 MiB | Hint only — the server accepts any size |
 
-There is no `stagingDir` knob; see D1.
+`upload.stagingDir`, empty by default, names another folder to stage in; see D1.
 
 Disk is pre-flighted at session create against the declared total via
 `transcode.AvailableDiskSpaceNearest` (walks to the nearest existing ancestor —
@@ -734,6 +738,7 @@ leverage for the cloud product. Worth its own plan.
 1. **Staging inside the root** — settled, all three passes agreed. The planned
    `upload.stagingDir` override was REMOVED rather than shipped inert: it would
    make commit a cross-device copy that `RenameWithRetry` does not implement.
+   (It was built with that copy in December 2026, B1946; see D1.)
 2. **Chunk size** — **4 MiB**, and the point is mostly moot because the server is
    chunk-agnostic (see **Wire shape**). The two passes split 8 vs 4; 4 wins on the
    arithmetic. On a relay at ~200 ms RTT, one round trip per chunk is negligible

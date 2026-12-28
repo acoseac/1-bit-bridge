@@ -110,8 +110,12 @@ func scalarNode(value, tag string) *yaml.Node {
 // variable the service's does not, wrote the variable's value into the file,
 // update.checkEnabled: true among them, which a release from before the
 // switch refuses as it refuses false, so that a crash rollback to it would
-// not put it back (backlog B761's round 3). Only these three fields of c are
-// set.
+// not put it back (backlog B761's round 3). upload.stagingDir, a key as new to
+// an older release, is kept likewise, as the file writes it (backlog B1946).
+// Only these four fields of c are set.
 func (c *Config) KeepFiledSwitches(before *Config, file []byte) {
 	filedSwitches(c, before, file)
+	if c.Upload.StagingDir == before.Upload.StagingDir {
+		c.Upload.StagingDir = c.filedStagingDir
+	}
 }

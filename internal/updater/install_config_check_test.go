@@ -6,12 +6,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 )
 
 // The settings check, through the real Install (backlog B613): the archive's
@@ -391,6 +396,132 @@ func TestARefusalKeepsTheMarkersInstallBookkeeping(t *testing.T) {
 	}
 	if st.RejectedVersion != "0.2.0" {
 		t.Errorf("RejectedVersion = %q, want 0.2.0", st.RejectedVersion)
+	}
+}
+
+// refuseTheProgramsOwner makes this test's process a root that may not change
+// the program's owner, 4242:4243, as a file system or a container that allows
+// no change of owner refuses it. The install marker's own is left alone: its
+// write keeps its owner too, and its refusal would end the install before the
+// swap.
+func (c *checkedInstall) refuseTheProgramsOwner(t *testing.T) {
+	t.Helper()
+	t.Cleanup(fsutil.SimulateRootRefusingForTest(4242, 4243, func(dst string) bool { return dst == c.live }, syscall.EPERM))
+}
+
+// TestAnInstallThatCannotKeepTheProgramsOwnerChangesNothing: where the
+// program's owner cannot be kept and its mode does not let everybody run it,
+// an install by root is refused before its swap is started, with the cause and
+// what to do: the program and the backup beside it are as they were, nothing
+// staged is left, no restart is owed, and the install marker reads as before,
+// or is none where there was none (backlog B1834). 0701 is no mode for
+// everybody: the program's group may not run it.
+func TestAnInstallThatCannotKeepTheProgramsOwnerChangesNothing(t *testing.T) {
+	installedAt := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	prior := State{Status: "installed", TargetVersion: "0.1.0", PreviousVersion: "0.0.9",
+		AttemptedAt: installedAt, InstalledAt: installedAt, SwapStarted: true}
+	for _, mode := range []os.FileMode{0o750, 0o701} {
+		for _, marked := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%#o, a marker before: %t", mode, marked), func(t *testing.T) {
+				c := newCheckedInstall(t, "0.2.0", map[string]string{"check": "valid"})
+				if err := os.Chmod(c.live, mode); err != nil {
+					t.Fatal(err)
+				}
+				fakeBinary(t, c.dir, "bridge.bak", "bridge-binary-0.0.9")
+				if marked {
+					if err := SaveState(c.dir, prior); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before, err := LoadState(c.dir)
+				if err != nil || (before != State{}) != marked {
+					t.Fatalf("the marker before the install = %+v (%v)", before, err)
+				}
+				c.refuseTheProgramsOwner(t)
+				started := 0
+				opts := c.opts()
+				opts.swap = func(dst, newBinary, backupExt string, markSwapStarted func() error) error {
+					return swapBinary(dst, newBinary, backupExt, func() error {
+						started++
+						return markSwapStarted()
+					})
+				}
+
+				upd := c.updater(t, Options{})
+				_, err = upd.Install(context.Background(), opts)
+				if !errors.Is(err, syscall.EPERM) {
+					t.Fatalf("Install = %v, want the refused change of owner", err)
+				}
+				for _, want := range []string{"the user who owns", "executable by everybody"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("the refusal does not say %q: %v", want, err)
+					}
+				}
+				if started != 0 || upd.SwapPending() {
+					t.Errorf("the swap was started %d times, a restart is owed: %t; want neither", started, upd.SwapPending())
+				}
+				fi, err := os.Stat(c.live)
+				if err != nil || fi.Mode().Perm() != mode || readFile(t, c.live) != "bridge-binary-0.1.0" {
+					t.Errorf("the program = %v (%v), want the 0.1.0 it was at %v", fi, err, mode)
+				}
+				if bak := readFile(t, c.live+".bak"); bak != "bridge-binary-0.0.9" {
+					t.Errorf("the backup = %q, want the 0.0.9 it was", bak)
+				}
+				requireNothingStaged(t, c.dir)
+				if after, err := LoadState(c.dir); err != nil || after != before {
+					t.Errorf("the marker = %+v (%v), want it as it was: %+v", after, err, before)
+				}
+			})
+		}
+	}
+}
+
+// TestAnInstallGoesOnPastARefusedOwnerWhereEverybodyMayRunTheProgram: at 0755
+// the bridge's user may start the new program whoever owns it, so an install
+// by root where no change of owner is allowed is made as it was before the
+// owner was kept, with one warning that names the program and the cause.
+func TestAnInstallGoesOnPastARefusedOwnerWhereEverybodyMayRunTheProgram(t *testing.T) {
+	c := newCheckedInstall(t, "0.2.0", map[string]string{"check": "valid"})
+	if err := os.Chmod(c.live, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c.refuseTheProgramsOwner(t)
+	rec := loggingtest.Record(t)
+	if _, err := c.updater(t, Options{}).Install(context.Background(), c.opts()); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if got := readFile(t, c.live); got != string(candidateScript(t)) {
+		t.Errorf("live = %q, want the candidate", got)
+	}
+	warnings := rec.Failures()
+	if len(warnings) != 1 || !strings.Contains(warnings[0], " path="+c.live+" ") || !strings.Contains(warnings[0], syscall.EPERM.Error()) {
+		t.Errorf("warnings = %q, want one, naming %s and %v", warnings, c.live, syscall.EPERM)
+	}
+}
+
+// TestTheCandidateKeepsItsOwnerUntilItsSettingsCheckHasEnded: root runs the
+// candidate for its settings check, so it is not given to the program's owner,
+// who could then change what root runs, before the check has answered.
+func TestTheCandidateKeepsItsOwnerUntilItsSettingsCheckHasEnded(t *testing.T) {
+	c := newCheckedInstall(t, "0.2.0", map[string]string{"check": "valid"})
+	changes, restore := fsutil.SimulateRootForTest(4242, 4243)
+	defer restore()
+	checks := 0
+	opts := c.opts()
+	opts.ConfigCheck = func(_ context.Context, candidate, _ string) ConfigCheck {
+		checks++
+		for _, ch := range changes() {
+			if ch.Dst == c.live || ch.Dst == candidate {
+				t.Errorf("an owner was changed before the settings check: %+v", ch)
+			}
+		}
+		return ConfigCheck{Verdict: ConfigValid}
+	}
+	if _, err := c.updater(t, Options{}).Install(context.Background(), opts); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if checks != 1 {
+		t.Errorf("the settings check ran %d times, want once", checks)
 	}
 }
 

@@ -166,6 +166,10 @@ func writeUploadError(w http.ResponseWriter, err error) {
 	}
 	var ns *upload.NoSpace
 	if errors.As(err, &ns) {
+		msg := "Your library is full. Free up space or remove something, then try again."
+		if ns.Staging {
+			msg = "The bridge's upload folder is full. Free up space on its disk, then try again."
+		}
 		// reclaimableBytes is what lets the UI turn a dead end into "empty
 		// trash and resume" rather than just reporting failure.
 		w.Header().Set("Content-Type", "application/json")
@@ -177,8 +181,10 @@ func writeUploadError(w http.ResponseWriter, err error) {
 			// need to, because "your library is full" is true of both and
 			// actionable in a way "insufficient free space" is not. On a
 			// hosted library the quota IS the library's size, so the old
-			// wording described a machine the reader has no access to.
-			"message":          "Your library is full. Free up space or remove something, then try again.",
+			// wording described a machine the reader has no access to. The
+			// folder upload.stagingDir names is a disk the operator chose, so
+			// its own sentence says which one is full.
+			"message":          msg,
 			"freeBytes":        ns.FreeBytes,
 			"neededBytes":      ns.NeedBytes,
 			"reclaimableBytes": ns.ReclaimableBytes,
@@ -194,7 +200,11 @@ func writeUploadError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusRequestEntityTooLarge, "too_large", err.Error())
 	case errors.Is(err, upload.ErrDigestMismatch):
 		writeError(w, http.StatusBadRequest, "digest_mismatch", err.Error())
-	case errors.Is(err, upload.ErrLibraryNotWritable):
+	case errors.Is(err, manifest.ErrRootNotMounted): // a commit without its upload's mark
+		writeError(w, http.StatusConflict, errCodeRootNotMounted, err.Error())
+	case errors.Is(err, upload.ErrCommitRunning):
+		writeError(w, http.StatusConflict, "commit_in_flight", "The bridge is finishing this upload right now. Wait until it is done.")
+	case errors.Is(err, upload.ErrLibraryNotWritable), errors.Is(err, upload.ErrStagingNotWritable):
 		// 503, not 500: the bridge is fine, the deployment cannot accept
 		// uploads as configured — the same shape as an unwired subsystem. The
 		// message carries the cause and the remedy, because the alternative is
