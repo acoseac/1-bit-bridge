@@ -158,6 +158,8 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
 
 - **A recorded sidecar path is a CLAIM about where the file was, never proof that it is gone.** → History-rules-jobs.md
 - **A sidecar walk that feeds a deletion RESOLVES ITS ROOT, and reports under the configured one.** → History-rules-jobs.md
+- **…and it names each walked path under the configured folder with `fsutil.PathUnder`, and a path it cannot name ends the walk with no list** (2026-12-28, backlog B1793) **Don't cut the walked root off a path as text (a drive's root ends in a separator), and don't fall back to the walked path.** → History-rules-jobs.md
+- **…and every variants sweep, the background one included, removes renditions only, by `integrity.ConsiderVariantSidecar`** (2026-12-28, backlog B1793) **Don't give the background sweep a wider test of its own.** → History-rules-jobs.md
 - **A sweep that would reap more than `integrity.variantSweepMaxDeletePercent` (default 20, floor 10 rows) of the catalog while the tree still holds sidecar-shaped files is REFUSED, and every tick that saw rows logs one summary line** → History-rules-jobs.md
 - **…and the watcher's refusal goes through the orphan sweep's latch** (2026-09-29, backlog B65) → History-rules-jobs.md
 - **…and the mount-loss skip is the latch's second kind, and both of the watcher's refusals reach the Jobs card** (2026-09-29, backlog B131) → History-rules-jobs.md
