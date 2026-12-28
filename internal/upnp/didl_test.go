@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/acoseac/1-bit-bridge/internal/dlna"
 )
 
 // wrapBrowse builds a Browse SOAP response with the DIDL document
@@ -142,6 +144,89 @@ func TestParseDIDL_RealItem_AllFields(t *testing.T) {
 	}
 	if it.BitsPerSample != 0 {
 		t.Errorf("BitsPerSample = %d; want 0 (absent for FLAC)", it.BitsPerSample)
+	}
+}
+
+// TestParseDIDL_ReadsBothArtistCreditsByRole: an item may name its artists in
+// several elements, and only a role says which of them is the album's. Each
+// case holds the track's credit and the album's.
+func TestParseDIDL_ReadsBothArtistCreditsByRole(t *testing.T) {
+	plain := func(name string) string { return `<upnp:artist>` + name + `</upnp:artist>` }
+	as := func(role, name string) string {
+		return `<upnp:artist role="` + role + `">` + name + `</upnp:artist>`
+	}
+	for _, c := range []struct{ name, elements, artist, albumArtist string }{
+		{"a name, then the album's artist",
+			plain("Ana") + as("AlbumArtist", "Various Artists"), "Ana", "Various Artists"},
+		{"the album's artist, then a name",
+			as("AlbumArtist", "Various Artists") + plain("Ana"), "Ana", "Various Artists"},
+		{"a Performer, then a name", as("Performer", "Bo") + plain("Ana"), "Ana", ""},
+		{"a name, then a Performer", plain("Ana") + as("Performer", "Bo"), "Ana", ""},
+		{"a Performer, then the album's artist",
+			as("Performer", "Ana") + as("AlbumArtist", "Various Artists"), "Ana", "Various Artists"},
+		{"the album's artist, then a Performer",
+			as("AlbumArtist", "Various Artists") + as("Performer", "Ana"), "Ana", "Various Artists"},
+		{"an unknown role, then the album's artist",
+			as("Author", "Ana") + as("AlbumArtist", "Various Artists"), "Ana", "Various Artists"},
+		{"the album's artist, then an unknown role",
+			as("AlbumArtist", "Various Artists") + as("Author", "Ana"), "Ana", "Various Artists"},
+		{"an unknown role, then an empty name", as("Author", "Ana") + plain(""), "Ana", ""},
+		{"several names", plain("Ana") + plain("Bo") + plain("Cy"), "Ana; Bo; Cy", ""},
+		{"several Performers", as("Performer", "Ana") + as("Performer", "Bo"), "Ana; Bo", ""},
+		{"several artists of the album",
+			plain("Cy") + as("AlbumArtist", "Ana") + as("AlbumArtist", "Bo"), "Cy", "Ana; Bo"},
+		{"several unknown roles", as("Author", "Ana") + as("Composer", "Bo"), "Bo", ""},
+		{"a name repeated within each credit",
+			plain("Ana") + plain("Bo") + plain(" Ana ") + as("AlbumArtist", "Cy") + as("AlbumArtist", "Cy"),
+			"Ana; Bo", "Cy"},
+		{"a name in both credits", plain("Ana") + plain("Bo") + as("AlbumArtist", "Ana"), "Ana; Bo", "Ana"},
+		{"roles in another letter case and with spaces",
+			as(" PERFORMER ", "Ana") + as(" albumartist ", "Bo"), "Ana", "Bo"},
+		{"a role of spaces is no role", as(" ", "Ana") + as("Performer", "Bo"), "Ana", ""},
+		{"an empty name after a name", plain("Ana") + plain(" ") + as("AlbumArtist", ""), "Ana", ""},
+		{"names with an escaped character",
+			plain("Ana &amp; Bo") + as("AlbumArtist", "Cy &amp; Di"), "Ana & Bo", "Cy & Di"},
+		{"a name is never split at a semicolon or a comma",
+			plain("Ana; Bo") + plain("Ana") + as("AlbumArtist", "Cy, Di") + as("AlbumArtist", "Cy"),
+			"Ana; Bo; Ana", "Cy, Di; Cy"},
+		{"only the album's artist", as("AlbumArtist", "Ana"), "Ana", "Ana"},
+		{"only the album's artists", as("AlbumArtist", "Ana") + as("AlbumArtist", "Bo"), "Ana; Bo", "Ana; Bo"},
+		{"only an unknown role", as("Author", "Ana"), "Ana", ""},
+		{"no artist, only a creator", `<dc:creator>Ana</dc:creator>`, "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res, err := parseDIDL(`<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">` +
+				`<item id="1" parentID="0"><dc:title>T</dc:title>` + c.elements + `</item></DIDL-Lite>`)
+			if err != nil {
+				t.Fatalf("parseDIDL: %v", err)
+			}
+			if len(res.Items) != 1 {
+				t.Fatalf("got %d items; want 1", len(res.Items))
+			}
+			if it := res.Items[0]; it.Artist != c.artist || it.AlbumArtist != c.albumArtist {
+				t.Errorf("artist %q, album artist %q; want %q, %q", it.Artist, it.AlbumArtist, c.artist, c.albumArtist)
+			}
+		})
+	}
+}
+
+// TestParseDIDL_ReadsBackTheCreditsOurServerWrites: a bridge that reads
+// another bridge's MediaServer gets both credits that one wrote.
+func TestParseDIDL_ReadsBackTheCreditsOurServerWrites(t *testing.T) {
+	track := dlna.TrackInfo{
+		TrackID: "t1", Title: "One", Artist: "Ana & Bo", AlbumArtist: "Various Artists",
+		Album: "Compilation", FileExtension: ".flac", Size: 999,
+	}
+	item := track.DIDLItem(dlna.DIDLItemOpts{TrackBase: "http://h:7790", ParentID: "0"})
+	res, err := parseDIDL(dlna.WrapDIDLLite(item))
+	if err != nil {
+		t.Fatalf("parseDIDL: %v", err)
+	}
+	if len(res.Items) != 1 {
+		t.Fatalf("got %d items; want 1", len(res.Items))
+	}
+	if it := res.Items[0]; it.Artist != track.Artist || it.AlbumArtist != track.AlbumArtist {
+		t.Errorf("artist %q, album artist %q; want %q, %q", it.Artist, it.AlbumArtist, track.Artist, track.AlbumArtist)
 	}
 }
 

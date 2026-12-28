@@ -89,6 +89,7 @@ type Object struct {
 	ParentID      string
 	Title         string
 	Artist        string
+	AlbumArtist   string
 	Album         string
 	Creator       string
 	Genre         string

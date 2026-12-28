@@ -47,6 +47,7 @@ type Walked struct {
 	// Metadata fields populated from DIDL.
 	Title       string
 	Artist      string
+	AlbumArtist string
 	Album       string
 	Genre       string
 	Date        string
