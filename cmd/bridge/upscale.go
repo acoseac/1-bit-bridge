@@ -74,8 +74,8 @@ type transcodeBootstrapResult struct {
 	quality   transcode.Quality
 	outputDir string
 	resolver  *bridgefs.Resolver
-	// tempDir is `upscale.tempDir` — where DSD-render scratch lives, and
-	// therefore what `--gc` purges stale scratch from.
+	// tempDir is `upscale.tempDir` — where a DSD render's scratch and a PCM
+	// job's -G file live, and what `--gc` purges the first's leftovers from.
 	tempDir string
 	// library is where the library lies, which `--gc` asks before it
 	// removes anything, and libraryNow where the settings, read again, say it
@@ -388,6 +388,7 @@ func upscaleCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		dryRun:         *dryRun,
 		force:          *force,
 		outputDir:      r.outputDir,
+		tempDir:        r.tempDir,
 	})
 }
 
@@ -428,8 +429,9 @@ type runUpscaleParams struct {
 	dsdCaps transcode.DSDRenderCaps
 
 	// tempDir is upscale.tempDir — where a DSD render stages its Stage A
-	// scratch. Empty means the OS temp dir. Carried on every spec (the
-	// non-DSD kinds ignore it) so the CLI stages where the server does.
+	// scratch, and sox keeps a PCM job's -G file, an upscale's included.
+	// Empty means the OS temp dir. Carried on every spec, so every command
+	// passes it and the CLI stages where the server does.
 	tempDir string
 }
 

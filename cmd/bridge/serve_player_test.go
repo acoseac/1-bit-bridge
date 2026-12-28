@@ -643,6 +643,22 @@ func availableOutput(t *testing.T, eng *engine.Engine) {
 	awaitEngine(t, eng, "the output available", func(s *engine.Snapshot) bool { return s.Output().Known && s.Output().Available })
 }
 
+// playOnceBack plays on an output the live config has just given back. A
+// reading the watcher took before that change can be published after the
+// output was restated, and withholds it until the watcher's next one, which
+// can only stop playback (playerOutput). So a Play refused for want of the
+// output is asked once more when the output is back; a second refusal, or any
+// other, is the caller's to report.
+func playOnceBack(t *testing.T, eng *engine.Engine) error {
+	t.Helper()
+	err := eng.Play(context.Background())
+	if engine.ReasonOf(err) != engine.ReasonOutputUnavailable {
+		return err
+	}
+	availableOutput(t, eng)
+	return eng.Play(context.Background())
+}
+
 // queue inserts ref at the head of the engine's queue and returns its ID,
 // as a controller's insert will (5a).
 func queue(t *testing.T, eng *engine.Engine, after uint32, ref engine.Reference) uint32 {
@@ -1136,7 +1152,7 @@ func TestALiveDisableReportsThePlayersOutputUnavailable(t *testing.T) {
 	if _, _, starts := standIn.counts(); s.State() != engine.Stopped || starts != 1 {
 		t.Errorf("the output's return: %s with %d starts, want stopped with the first start alone", s.State(), starts)
 	}
-	if err := eng.Play(context.Background()); err != nil {
+	if err := playOnceBack(t, eng); err != nil {
 		t.Errorf("play once the player is on again: %v", err)
 	}
 	if code := ps.stopServe(t); code != 0 {
@@ -1187,7 +1203,7 @@ func TestALiveBindingChangeReportsThePlayersOutputUnavailable(t *testing.T) {
 	if _, _, starts := standIn.counts(); s.State() != engine.Stopped || starts != 1 {
 		t.Errorf("the binding put back: %s with %d starts, want stopped with the first start alone", s.State(), starts)
 	}
-	if err := eng.Play(context.Background()); err != nil {
+	if err := playOnceBack(t, eng); err != nil {
 		t.Errorf("play on the boot binding again: %v", err)
 	}
 	if code := ps.stopServe(t); code != 0 {
