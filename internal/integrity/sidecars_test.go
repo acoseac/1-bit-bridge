@@ -78,10 +78,10 @@ func pathSet(paths ...[]string) map[string]struct{} {
 	return out
 }
 
-// seedTestSidecarTree writes `n` `.flac` files into outputDir, named
-// `<prefix><i>.flac` with `i` left-padded to 4 digits for lexical
-// ordering predictability. Returns the absolute paths in lexical
-// order. Test helper, not a sweeper concern.
+// seedTestSidecarTree writes `n` renditions into outputDir, named
+// `<prefix><i>.flac.upscaled-v2-176400-24.flac` with `i` left-padded to 4
+// digits for lexical ordering predictability. Returns the absolute paths
+// in lexical order. Test helper, not a sweeper concern.
 func seedTestSidecarTree(t *testing.T, outputDir, prefix string, n int) []string {
 	t.Helper()
 	if err := os.MkdirAll(outputDir, 0o755); err != nil {
@@ -95,7 +95,7 @@ func seedTestSidecarTree(t *testing.T, outputDir, prefix string, n int) []string
 		for len(istr) < 4 {
 			istr = "0" + istr
 		}
-		name += istr + ".flac"
+		name += istr + ".flac.upscaled-v2-176400-24.flac"
 		full := filepath.Join(outputDir, name)
 		if err := os.WriteFile(full, []byte{0}, 0o644); err != nil {
 			t.Fatalf("write %s: %v", full, err)
@@ -189,36 +189,6 @@ func rowsNaming(paths ...[]string) []VariantSnapshot {
 		}
 	}
 	return out
-}
-
-// TestShouldConsiderSidecarFile pins the pure file-type predicate.
-// `.flac` is the only extension considered today; mismatched
-// extensions (incl. case variation) are skipped. TakeSidecarInventory
-// hands it BASENAMES, so the bare names must answer as their paths do.
-func TestShouldConsiderSidecarFile(t *testing.T) {
-	cases := []struct {
-		path string
-		want bool
-	}{
-		{"/tmp/transcoded/Album/01.flac", true},
-		{"/tmp/transcoded/Album/01.FLAC", false}, // case-sensitive ext match
-		{"/tmp/transcoded/Album/01.flac.tmp", false},
-		{"/tmp/transcoded/Album/01.mp3", false},
-		{"/tmp/transcoded/Album/01.wav", false},
-		{"/tmp/transcoded/Album/01", false},
-		{"", false},
-		{"01.flac", true},
-		{"01 Track.flac.upscaled-v2-176400-24.flac", true},
-		{"01 Track.flac.upscaled-v2-176400-24.flac.tmp", false},
-	}
-	for _, c := range cases {
-		t.Run(c.path, func(t *testing.T) {
-			if got := shouldConsiderSidecarFile(c.path); got != c.want {
-				t.Errorf("shouldConsiderSidecarFile(%q) = %v, want %v",
-					c.path, got, c.want)
-			}
-		})
-	}
 }
 
 // TestOrphanSidecarSweeperWalksTheLiveVariantsDir — the tree to walk is
@@ -367,13 +337,13 @@ func TestOrphanSidecarSweeperCaseInsensitive(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	sidecar := filepath.Join(dir, "Track.flac")
+	sidecar := filepath.Join(dir, "Track.flac.upscaled-v2-176400-24.flac")
 	if err := os.WriteFile(sidecar, []byte{0}, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// DB records the SAME file under a different-cased path (as if written
 	// on a case-insensitive FS with mixed casing).
-	dbPath := filepath.Join(outputDir, "artist", "album", "track.flac")
+	dbPath := filepath.Join(outputDir, "artist", "album", "track.flac.upscaled-v2-176400-24.flac")
 	lister := &fakeSidecarLister{known: map[string]struct{}{dbPath: {}}}
 
 	s := NewOrphanSidecarSweeper(lister, staticDir(outputDir), 1*time.Hour, sweepPercent)
@@ -971,7 +941,7 @@ func TestReclaimOrphanLeavesALinkToADirectory(t *testing.T) {
 func TestOrphanSidecarSweeperWalksASymlinkedVariantsDir(t *testing.T) {
 	base := t.TempDir()
 	target := filepath.Join(base, "volume", "variants")
-	paths := seedTree(t, target, "Artist/Album/01.flac.upscaled-v2-176400-24.flac", "Artist/Album/orphan.flac")
+	paths := seedTree(t, target, "Artist/Album/01.flac.upscaled-v2-176400-24.flac", "Artist/Album/orphan.flac.upscaled-v2-176400-24.flac")
 	link := filepath.Join(base, "variants")
 	if err := os.Symlink(target, link); err != nil {
 		t.Skipf("symlink: %v", err)
@@ -1006,7 +976,7 @@ func TestOrphanSidecarSweeperWalksASymlinkedVariantsDir(t *testing.T) {
 // was taken over the first tree (CodeRabbit on #1063).
 func TestAnOrphanSweepUnlinksInTheTreeItWalked(t *testing.T) {
 	base := t.TempDir()
-	rels := []string{"Artist/Album/01.flac.upscaled-v2-176400-24.flac", "Artist/Album/orphan.flac"}
+	rels := []string{"Artist/Album/01.flac.upscaled-v2-176400-24.flac", "Artist/Album/orphan.flac.upscaled-v2-176400-24.flac"}
 	first := filepath.Join(base, "first", "variants")
 	second := filepath.Join(base, "second", "variants")
 	firstPaths := seedTree(t, first, rels...)
@@ -1137,7 +1107,7 @@ func TestOrphanSidecarSweeperPreservesNonFlacFiles(t *testing.T) {
 	// extensions (must survive).
 	nonFlacFiles := []string{
 		"readme.txt",
-		"partial.flac.tmp",
+		"partial.flac.upscaled-v2-176400-24.flac.tmp",
 		"backup.bak",
 		"manifest.json",
 	}
@@ -1147,7 +1117,7 @@ func TestOrphanSidecarSweeperPreservesNonFlacFiles(t *testing.T) {
 			t.Fatalf("write %s: %v", full, err)
 		}
 	}
-	flacOrphan := filepath.Join(outputDir, "track.flac")
+	flacOrphan := filepath.Join(outputDir, "track.flac.upscaled-v2-176400-24.flac")
 	if err := os.WriteFile(flacOrphan, []byte{0}, 0o644); err != nil {
 		t.Fatalf("write flac: %v", err)
 	}
@@ -1195,7 +1165,7 @@ func TestOrphanSidecarSweeperPreservesNonFlacFiles(t *testing.T) {
 // past the grace, sweep again, assert it's gone.
 func TestOrphanSidecarSweeperGracePeriodProtectsConcurrentWrites(t *testing.T) {
 	outputDir := t.TempDir()
-	flacFile := filepath.Join(outputDir, "in-flight.flac")
+	flacFile := filepath.Join(outputDir, "in-flight.flac.upscaled-v2-176400-24.flac")
 	if err := os.WriteFile(flacFile, []byte{0}, 0o644); err != nil {
 		t.Fatalf("write fresh file: %v", err)
 	}
@@ -1501,7 +1471,7 @@ func TestEmptyCatalogRefusalCountsWhatTheSweepWouldRemove(t *testing.T) {
 // TestOrphanSidecarSweepSkipsDotDirectories — `bridge upscale --gc` has pruned
 // these since it was written; this sweeper, the same walk unattended on a
 // timer, did not. With `variantsDir` on a dedicated volume, `.Trashes/<uid>/`
-// and `.Trash-1000/` sit under the walk root, so any `.flac` inside one is
+// and `.Trash-1000/` sit under the walk root, so any rendition inside one is
 // missing from the catalog and older than the grace: files an operator put in
 // the Trash specifically so they could get them back. Pruned now by the walk
 // the sweep shares with `--gc` (TakeSidecarInventory).
@@ -1514,7 +1484,7 @@ func TestOrphanSidecarSweepSkipsDotDirectories(t *testing.T) {
 	if err := os.MkdirAll(trash, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	rescued := filepath.Join(trash, "someones-album.flac")
+	rescued := filepath.Join(trash, "someones-album.flac.upscaled-v2-176400-24.flac")
 	if err := os.WriteFile(rescued, []byte("recoverable"), 0o644); err != nil {
 		t.Fatal(err)
 	}

@@ -866,9 +866,10 @@ func TestEmptyCatalogOrphansCountsOnlyWhatAnEmptyCatalogPutsAtRisk(t *testing.T)
 	if err := os.MkdirAll(filepath.Join(root, "Artist", "Album"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	seedTree(t, root, ".DS_Store", "Artist/cover.jpg", "Artist/Album/half.flac.tmp", ".Trashes/501/Album/01.flac")
+	seedTree(t, root, ".DS_Store", "Artist/cover.jpg", "Artist/Album/half.flac.upscaled-v2-176400-24.flac.tmp",
+		".Trashes/501/Album/01.flac.upscaled-v2-176400-24.flac")
 	opts := SidecarInventoryOptions{
-		Consider: shouldConsiderSidecarFile,
+		Consider: ConsiderVariantSidecar,
 		Scratch:  func(name string) bool { return strings.HasSuffix(name, ".tmp") },
 	}
 	inv, err := TakeSidecarInventory(context.Background(), root, map[string]struct{}{}, opts)
@@ -878,7 +879,7 @@ func TestEmptyCatalogOrphansCountsOnlyWhatAnEmptyCatalogPutsAtRisk(t *testing.T)
 	if orphans, _ := EmptyCatalogOrphans(inv, 0); orphans != 0 {
 		t.Errorf("a tree holding nothing the sweep removes: %d orphan(s), want 0 (inventory %+v)", orphans, inv)
 	}
-	seedTree(t, root, "Artist/Album/01.flac")
+	seedTree(t, root, "Artist/Album/01.flac.upscaled-v2-176400-24.flac")
 	if inv, err = TakeSidecarInventory(context.Background(), root, map[string]struct{}{}, opts); err != nil {
 		t.Fatal(err)
 	}

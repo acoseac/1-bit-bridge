@@ -171,12 +171,12 @@ func (inv SidecarInventory) OrphanIsRendition(i int) bool {
 // SidecarInventoryOptions configures one inventory pass.
 type SidecarInventoryOptions struct {
 	// Consider reports whether a BASENAME is a file this sweep manages.
-	// nil accepts every file. The variants sweeps and the doctor's
-	// variants-index probe pass ConsiderVariantSidecar, so a foreign
-	// file is not a candidate; the background sweep passes
-	// shouldConsiderSidecarFile and `analyze --gc` its waveform
-	// extension. Until backlog B132 the variants sweeps passed nil, and
-	// a foreign file there was an orphan.
+	// nil accepts every file. Every variants sweep, the background one
+	// included, and the doctor's variants-index probe pass
+	// ConsiderVariantSidecar, so a foreign file is not a candidate;
+	// `analyze --gc` passes its waveform extension. Until backlog B132
+	// `upscale --gc` passed nil, and until backlog B1793 the background
+	// sweep took any `.flac`, so a foreign file could be an orphan.
 	Consider func(name string) bool
 	// Scratch reports whether a basename is the sweep's own half-written
 	// temporary. nil means the family has none.
@@ -613,11 +613,11 @@ func MassOrphanRefusalFor(inv SidecarInventory, rows, maxOrphanPercent int) stri
 // which the sweep that has any removes whatever the catalog says (once it
 // is older than the grace, OrphanGracePeriod), so an empty catalog puts
 // none at risk. What the Consider takes is each sweep's
-// own: the background sweep takes `.flac` files, `analyze --gc`
-// waveforms, and the variants sweeps renditions
-// (ConsiderVariantSidecar). A `.DS_Store` proceeds on all three. Until
-// backlog B132 the variants sweeps took every file, so a `.DS_Store`
-// still refused there. A rendition no row names still refuses.
+// own: `analyze --gc` takes waveforms, and every variants sweep, the
+// background one included, renditions (ConsiderVariantSidecar). A
+// `.DS_Store` proceeds on them all. Until backlog B132 `upscale --gc` took
+// every file, so a `.DS_Store` still refused there. A rendition no row names
+// still refuses.
 //
 // A directory the walk could not LIST is not weighed: it may hold sidecars
 // or nothing, and the walk reached no file to count. A verdict over part
