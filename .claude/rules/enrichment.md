@@ -313,6 +313,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   persist; a lookup error is a fact about the upstream and must not sideline a
   file. Retry must clear the in-process cache AND the SQLite rows, or everything
   answered this session stays suppressed until a restart.
+- **A key AcoustID refuses says nothing about the song: the sweep keeps nothing for it and ends the pass there, and what the pass had matched is still queued again** (2026-12-28, backlog B1824) **Don't keep an outcome for a refused key (`acoustid.KeyRefusal`), tell one by its message's words, cancel the pass's own context for one, keep a match no pass queued again, or log the error itself, whose text can repeat the key.** → History-rules-enrichment.md
 - **One fpcalc gets its own deadline, and a file that uses it up stays eligible**
   (2026-10-12, backlog B214). `fingerprintOne` called `acoustid.Compute` on the
   sweep context, and `fingerprintAll` waits for its workers with no budget of

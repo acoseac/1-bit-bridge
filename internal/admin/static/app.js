@@ -6978,6 +6978,22 @@ function formatAutoOptimizeResult(last) {
   return text;
 }
 
+// formatFingerprintResult renders one fingerprint sweep's outcome.
+//
+// A sweep AcoustID's refusal of the key ended says that instead of its
+// counts, which would read as songs nobody recognised. A reason this page
+// does not know is said as a wrong key, the one the operator can look at.
+function formatFingerprintResult(last) {
+  if (!last) return "—";
+  if (last.keyRefused === "user_key_required") {
+    return "AcoustID now asks for a user key, which this version of the bridge can't send, so this sweep stopped early.";
+  }
+  if (last.keyRefused) {
+    return "AcoustID refused the key, so this sweep stopped early. Check the AcoustID key in Settings.";
+  }
+  return `${last.candidates} examined · ${last.resolved} identified · ${last.requeued} re-queued`;
+}
+
 function setBadge(id, cls, text) {
   const el = document.getElementById(id);
   if (!el) return;
@@ -7097,9 +7113,7 @@ function renderJobCards(j) {
       fp.enabled && !fp.active ? jobDegradedLabel(fp.degradedReason) : "", "Sweep now");
     setText("job-fp-last", fp.running ? "sweeping now" : agoOrDash(fp.lastFinishedAt));
     setText("job-fp-next", formatInFuture(fp.nextDueAt));
-    setText("job-fp-counts", fp.last
-      ? `${fp.last.candidates} examined · ${fp.last.resolved} identified · ${fp.last.requeued} re-queued`
-      : "—");
+    setText("job-fp-counts", formatFingerprintResult(fp.last));
   }
 
   // CarPlay pre-generation (auto-optimize). The whole card stays hidden

@@ -121,10 +121,10 @@ func TestSweeperRateLimitStallsTheWholePool(t *testing.T) {
 	}
 	base := candidate{absPath: "/nonexistent/a.flac", durationS: dur, artist: "Some Artist"}
 
-	// One worker takes the 429.
+	// One worker takes the 429. Nothing here ends the pass, so stop is nil.
 	first := base
 	first.path = "a.flac"
-	if _, matched := s.fingerprintOne(context.Background(), first); matched {
+	if _, matched := s.fingerprintOne(context.Background(), first, nil); matched {
 		t.Fatal("a rate-limited lookup must not report a match")
 	}
 
@@ -136,7 +136,7 @@ func TestSweeperRateLimitStallsTheWholePool(t *testing.T) {
 			defer wg.Done()
 			c := base
 			c.path = fmt.Sprintf("b-%d.flac", i)
-			s.fingerprintOne(context.Background(), c)
+			s.fingerprintOne(context.Background(), c, nil)
 		}()
 	}
 	wg.Wait()
