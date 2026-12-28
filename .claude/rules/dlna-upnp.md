@@ -876,6 +876,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   terms, which resolves *some* release for "Unknown Artist" and attributes its
   cover, bio and booklet to an arbitrary track — a wrong answer that looks like
   a right one, so nobody reports it.
+- **A walked item's artists are read by their roles, once, in `parseDIDL`: the track's artist is the names without a role, else the `Performer`s, else the last name of a role we don't know; the album's is the `AlbumArtist`s; and one stands in for the other only where the server sent none** (2026-12-28, backlog B1821). **Don't put an album credit into the track's artist while a track credit exists, split a name at a comma or a semicolon, take an artist from `dc:creator`, guess a compilation from a name, or leave `AlbumArtist` to `fillFromContainerPath` alone.** → History-rules-dlna-upnp.md
 - **A routed track's variant-skip reason says "routed", and that case comes
   FIRST** — DIDL supplies no bit depth, so every routed FLAC otherwise reports
   "format unreadable" about a file whose format is perfectly well known.
