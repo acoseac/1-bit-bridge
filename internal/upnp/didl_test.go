@@ -182,6 +182,8 @@ func TestParseDIDL_ReadsBothArtistCreditsByRole(t *testing.T) {
 		{"a name in both credits", plain("Ana") + plain("Bo") + as("AlbumArtist", "Ana"), "Ana; Bo", "Ana"},
 		{"roles in another letter case and with spaces",
 			as(" PERFORMER ", "Ana") + as(" albumartist ", "Bo"), "Ana", "Bo"},
+		{"a Performer in another letter case, then an unknown role",
+			as("PERFORMER", "Ana") + as("Author", "Bo"), "Ana", ""},
 		{"a role of spaces is no role", as(" ", "Ana") + as("Performer", "Bo"), "Ana", ""},
 		{"an empty name after a name", plain("Ana") + plain(" ") + as("AlbumArtist", ""), "Ana", ""},
 		{"names with an escaped character",

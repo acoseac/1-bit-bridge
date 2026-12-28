@@ -23,16 +23,17 @@ album from the container path, and the reasoning in its long form, `ops/History-
   of those either, the last name of a role we don't know, as before. **The album's** is the `AlbumArtist`s. One stands
   in for the other only where the server sent none.
 - **Several names of one credit** are joined with `"; "` in the server's order, as the several artists of a file are,
-  and the album is grouped by the first of them. An exact repeat is dropped within one credit only: a name may stand in
+  and the album is grouped by the first of them ("Various Artists" is taken whole). An exact repeat is dropped within one credit only: a name may stand in
   both.
 - **No name is split** at a comma or a semicolon, none is taken from `dc:creator`, and no compilation is guessed from a
   name.
 - **A library imported before this repairs itself.** The walk compares both fields with the stored row, and the update
   IDs are kept in memory, so the first walk after the update is not skipped and writes the rows whose credits differ.
   There is no migration, and no new scanner or extractor version.
-- **Two effects of that are accepted.** A row that is written again is queued for enrichment and loses the cover that
-  enrichment had found, until it is found again, or for good where enrichment is switched off or finds no match. And an
-  album whose artist changes is another album to the app, so a heart on it no longer resolves.
+- **Two effects of that are accepted.** A row that is written again is queued for enrichment and loses what
+  enrichment had found, the cover and the MusicBrainz IDs, until it is found again, or for good where enrichment is
+  switched off or finds no match. And where the artist an album is grouped by changes, it is another album to the app,
+  so a heart on it no longer resolves. An album that only gains names after its first keeps its heart.
 - **Not in this change:** several genres, creators or cover addresses in one item, of which the last still wins; and a
   server that sends two artists without a role, one of them the album's. Such a track now has both names, where it had
   the last.
@@ -42,7 +43,8 @@ album from the container path, and the reasoning in its long form, `ops/History-
 Five tests are new, and no older one was edited. A first commit holds them beside the two new fields, still empty, so
 what was red there was red by a wrong name. On 096be1f7's code:
 
-- `TestParseDIDL_ReadsBothArtistCreditsByRole` was red in 20 of its 24 cases. Green were a `Performer` before a name
+- `TestParseDIDL_ReadsBothArtistCreditsByRole` was red in 21 of its 25 cases (one of them, a `Performer` in another
+  letter case before an unknown role, came in review: without it, a parser that misses that spelling stays green). Green were a `Performer` before a name
   without a role, several unknown roles, an unknown role alone, and no artist at all.
 - `TestParseDIDL_ReadsBackTheCreditsOurServerWrites`, an item the bridge's own builder writes, was red.
 - `TestIngester_Run_ACompilationKeepsItsPerformersAndItsAlbum`, two tracks by two people through a whole walk into a
@@ -50,7 +52,8 @@ what was red there was red by a wrong name. On 096be1f7's code:
 - `TestIngester_Run_TheNextWalkRepairsARowWithOneCreditInBothFields` was red. It puts the damage into two stored rows by
   hand, gives all three a cover, and walks again as the bridge does after its update: the two are repaired, queued for
   enrichment and without their covers, the third is as it was, a delta names the two and no deletion, and the walk after
-  that writes no track.
+  that writes no track. The server gives the same update ID before and after that update, so the repair needs the new
+  start: the same ingester skips such a walk.
 - `TestIngester_Run_OneArtistIsTheAlbumsToo` was green, and holds what has to stay.
 
 ### Controls

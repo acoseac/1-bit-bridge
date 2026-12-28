@@ -766,9 +766,11 @@ declared view, or give an upstream row a codec its header was never read for.**
   both fields, and the update IDs are kept in memory, so the first walk after
   the update is not skipped and writes the rows whose credits differ. Two
   things follow, and both are accepted. Such a row is queued for enrichment and
-  loses the cover enrichment had found, until it is found again, or for good
-  where enrichment is switched off or finds no match. And an album whose artist
-  changes is another album to the app, so a heart on it no longer resolves.
+  loses what enrichment had found, the cover and the MusicBrainz IDs, until it
+  is found again, or for good where enrichment is switched off or finds no
+  match. And where the artist an album is grouped by changes
+  (`primaryAlbumArtistForGrouping`: the first of several, "Various Artists"
+  whole), it is another album to the app, so a heart on it no longer resolves.
   (`TestParseDIDL_ReadsBothArtistCreditsByRole`,
   `TestParseDIDL_ReadsBackTheCreditsOurServerWrites`,
   `TestIngester_Run_ACompilationKeepsItsPerformersAndItsAlbum`,

@@ -21,11 +21,10 @@ const variousArtists = `<upnp:artist role="AlbumArtist">Various Artists</upnp:ar
 
 // addCreditRoutes queues one full walk's exchange as addWalkRoutes does, its
 // one album holding a track for each of artists, the artist elements of that
-// track's item as they are given. The update ID is "0", which the skip gate
-// never trusts.
-func addCreditRoutes(stub *stubSOAP, artists []string) {
+// track's item as they are given, and the server's update ID is updateID.
+func addCreditRoutes(stub *stubSOAP, updateID string, artists []string) {
 	const head = `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">`
-	stub.addRoute("GetSystemUpdateID", wrapSystemUpdateID("0"))
+	stub.addRoute("GetSystemUpdateID", wrapSystemUpdateID(updateID))
 	for _, c := range []struct{ id, parent, title string }{
 		{"64$0", "64", "Music"}, {"64$0$0", "64$0", "Folder"}, {"64$0$0$0", "64$0$0", "Album"},
 	} {
@@ -52,9 +51,9 @@ func creditPath(n int) string {
 // walkCredits runs one walk of ing over addCreditRoutes' answers, its clock
 // standing at now, and fails the test unless the walk ran whole and reaped
 // nothing.
-func walkCredits(t *testing.T, ing *Ingester, stub *stubSOAP, now time.Time, artists []string) ServerIngestResult {
+func walkCredits(t *testing.T, ing *Ingester, stub *stubSOAP, now time.Time, updateID string, artists []string) ServerIngestResult {
 	t.Helper()
-	addCreditRoutes(stub, artists)
+	addCreditRoutes(stub, updateID, artists)
 	res, err := ing.Run(context.Background(), Options{Now: func() time.Time { return now }})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -93,7 +92,7 @@ func TestIngester_Run_ACompilationKeepsItsPerformersAndItsAlbum(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			store, stub := openIngestTestStore(t), newStubSOAP()
-			walkCredits(t, newSkipTestIngester(t, stub, store), stub, time.Unix(1000, 0), artists)
+			walkCredits(t, newSkipTestIngester(t, stub, store), stub, time.Unix(1000, 0), "7", artists)
 
 			rows := creditRows(t, store)
 			var albums []string
@@ -127,7 +126,7 @@ func TestIngester_Run_TheNextWalkRepairsARowWithOneCreditInBothFields(t *testing
 	}
 	store, stub := openIngestTestStore(t), newStubSOAP()
 	start := time.Unix(1_000_000, 0)
-	walkCredits(t, newSkipTestIngester(t, stub, store), stub, start, artists)
+	walkCredits(t, newSkipTestIngester(t, stub, store), stub, start, "7", artists)
 
 	// The album's artist in both fields of the first row, the performer in
 	// both of the second, the third as the walk wrote it. Then all three are
@@ -157,10 +156,11 @@ func TestIngester_Run_TheNextWalkRepairsARowWithOneCreditInBothFields(t *testing
 		t.Fatalf("LibraryWatermark: %v, %v", ok, err)
 	}
 
-	// The bridge after its update: a new ingester, which holds no update ID.
+	// The bridge after its update: a new ingester, which holds no update ID,
+	// so a server that says nothing has changed since is walked all the same.
 	stub = newStubSOAP()
 	ing := newSkipTestIngester(t, stub, store)
-	if pr := walkCredits(t, ing, stub, start.Add(time.Hour), artists); pr.Unchanged != 1 {
+	if pr := walkCredits(t, ing, stub, start.Add(time.Hour), "7", artists); pr.Unchanged != 1 {
 		t.Errorf("the repairing walk found %d rows unchanged; want 1", pr.Unchanged)
 	}
 	repaired := []string{creditPath(1), creditPath(2)}
@@ -226,8 +226,9 @@ func TestIngester_Run_TheNextWalkRepairsARowWithOneCreditInBothFields(t *testing
 	if err != nil {
 		t.Fatalf("LibraryWatermark after the repair: %v", err)
 	}
+	// This ingester holds the update ID by now: only a new one gets it to walk.
 	last := start.Add(2 * time.Hour)
-	if pr := walkCredits(t, ing, stub, last, artists); pr.Unchanged != len(artists) {
+	if pr := walkCredits(t, ing, stub, last, "8", artists); pr.Unchanged != len(artists) {
 		t.Errorf("the walk after the repair found %d rows unchanged; want all %d", pr.Unchanged, len(artists))
 	}
 	if mark, _, err := store.LibraryWatermark(ctx); err != nil || mark != settled {
@@ -248,7 +249,7 @@ func TestIngester_Run_TheNextWalkRepairsARowWithOneCreditInBothFields(t *testing
 // of the album, the track's stands in for it, not the folder's name.
 func TestIngester_Run_OneArtistIsTheAlbumsToo(t *testing.T) {
 	store, stub := openIngestTestStore(t), newStubSOAP()
-	walkCredits(t, newSkipTestIngester(t, stub, store), stub, time.Unix(1000, 0),
+	walkCredits(t, newSkipTestIngester(t, stub, store), stub, time.Unix(1000, 0), "7",
 		[]string{`<upnp:artist>Ana</upnp:artist>`})
 	if row := creditRows(t, store)[creditPath(1)]; row.Artist != "Ana" || row.AlbumArtist != "Ana" || row.Album != "Album" {
 		t.Errorf("artist %q, album artist %q, album %q; want %q, %q, %q",
