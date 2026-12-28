@@ -112,7 +112,10 @@ func (d sessionDoc) staged() bool { return filepath.Dir(d.dir) != filepath.Dir(d
 // what the refusal says to do, and the log has what kept the mark from being
 // read.
 func (d sessionDoc) here(todo string) error {
-	if _, err := os.ReadFile(d.mark()); err != nil && d.staged() {
+	if !d.staged() {
+		return nil
+	}
+	if _, err := os.ReadFile(d.mark()); err != nil {
 		logger.Info("the library folder is without the upload's mark", "root", d.Root, "session", filepath.Base(d.dir), "err", err)
 		return fmt.Errorf("the library folder is not the one the upload was begun in: the %w, or its %s folder was cleared; %s", manifest.ErrRootNotMounted, StagingDirName, todo)
 	}
