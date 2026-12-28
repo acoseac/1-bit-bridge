@@ -935,7 +935,6 @@ func (m *Manager) Commit(sid string) (*CommitResult, error) {
 		return nil, err
 	}
 	if err := doc.here("mount it and finish the upload, or discard the upload and start it again"); err != nil {
-		logger.Info("commit refused: the library folder is without the upload's mark", "root", doc.Root, "session", sid)
 		return nil, err
 	}
 	if err := m.refuseDataDir(doc.Root, targets...); err != nil {

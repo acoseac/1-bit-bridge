@@ -224,7 +224,7 @@ func TestACommitIsRefusedOnceTheLibrarysStagingFolderIsCleared(t *testing.T) {
 	_, cause := os.ReadFile(filepath.Join(r.roots[0], markOf(s.ID)))
 	rec, line := loggingtest.Record(t), "the library folder is without the upload's mark"
 	wantLines(t, "the commit", reportOf(r.Commit(s.ID)), []string{"refused: " + refusedWhole})
-	wantLines(t, "the log", rec.Lines(line), []string{fmt.Sprintf("INFO %s root=%s session=%s err=%v", line, r.roots[0], s.ID, cause)})
+	wantLines(t, "the log", rec.Lines(line), []string{fmt.Sprintf("INFO %s component=upload root=%s session=%s err=%v", line, r.roots[0], s.ID, cause)})
 	wantLines(t, "the library", treeOf(t, r.roots[0]), nil)
 	must(t, r.Abandon(s.ID))
 	wantLines(t, "the staging folder after the discard", treeOf(t, r.staging), []string{filepath.Base(r.partOf(r.roots[0]))})

@@ -109,12 +109,14 @@ func (d sessionDoc) staged() bool { return filepath.Dir(d.dir) != filepath.Dir(d
 // what the index and the folder hold, so it takes a bare mount point for the
 // library where nothing is indexed yet, or once something was written there. A
 // session that lies in the library has no mark and is asked for none. todo is
-// what the refusal says to do.
+// what the refusal says to do, and the log has what kept the mark from being
+// read.
 func (d sessionDoc) here(todo string) error {
-	if _, err := os.ReadFile(d.mark()); err == nil || !d.staged() {
-		return nil
+	if _, err := os.ReadFile(d.mark()); err != nil && d.staged() {
+		logger.Info("the library folder is without the upload's mark", "root", d.Root, "session", filepath.Base(d.dir), "err", err)
+		return fmt.Errorf("the library folder is not the one the upload was begun in: the %w, or its %s folder was cleared; %s", manifest.ErrRootNotMounted, StagingDirName, todo)
 	}
-	return fmt.Errorf("the library folder is not the one the upload was begun in: the %w, or its %s folder was cleared; %s", manifest.ErrRootNotMounted, StagingDirName, todo)
+	return nil
 }
 
 func readJSONFile(path string, dst any) error {
