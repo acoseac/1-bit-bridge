@@ -6142,6 +6142,94 @@ else red there, but for one case of an older backup test in one run, a race of
 that test's own. The record says how that was settled:
 `ops/engineering-log/2026-12/2026-12-27-b1869--fix-b1869-menu-update.md`.
 
+## B1948 — the menu's wipe never takes a music library kept in the settings folder (2026-12-28)
+
+- **The menu offers the wipe of the settings folder, and carries it out, only where every library folder the settings name lies outside that folder (`libraryKeepsSettings`, asked just before the offer and again once WIPE was read, each time of the settings file as it is then): the folders in effect and the ones the file names itself (`libraryLayoutIn`), each compared by `integrity.LibraryLayout.Overlap`; one that is the settings folder, lies in it, holds it or cannot be compared withholds the wipe, and so do settings that cannot be read or that hold a library folder with no name** (2026-12-28, backlog B1948). **Don't ask of one of the two lists alone, compare the paths by their text, keep the first answer for the second, quote the file or its read's error in the reason, hand `os.RemoveAll` the folder a link leads to, or let the prompt say more than was checked.** The wipe's other rule, that no service may be there, is in `config-lifecycle.md` (the entry on `Uninstall`); its check stays the last one before the deletion.
+  `TestTheWipeIsWithheldWhereTheLibraryCanBeInTheSettingsFolder`,
+  `TestTheWipeIsWithheldWhereTheSettingsDoNotSayWhereTheLibraryIs`,
+  `TestALibraryNamedBetweenTheOfferAndWIPEIsKept` and
+  `TestTheWipeIsCarriedOutWhereTheLibraryLiesOutside` pin it.
+
+*What was true.* The menu's uninstall row offered to delete the settings
+folder and said that the music library is not touched, since library folders
+lie outside it. Nothing holds an owner to that. `bridge init` and `bridge
+library add` take a folder in the settings folder for the library, and a link
+that leads into it, and say nothing of where it lies. `WIPE` then deleted the
+recordings with the settings, by `os.RemoveAll`, so no trash had them.
+
+*Which folders it asks about.* Each call reads the settings file once and
+takes two lists from the same bytes: the folders in effect
+(`config.LibraryRootsOf`), and those the file names itself
+(`libraryLayoutIn`, which `--gc` and the orphan sweep ask for the same
+reason). `BRIDGE_LIBRARY_ROOTS` replaces the file's list. With it set, a
+folder that only the file names is not in effect and still holds the owner's
+music, and one that only the variable names is in no file. Nothing is
+validated, so settings that name no library folder read as such, and the wipe
+goes on.
+
+*The comparison* is the one before the bridge's other deletions (B1658),
+`integrity.LibraryLayout.Overlap`, with the settings folder for its tree. It
+resolves links on both sides, compares folders by identity where two
+spellings can name one, and answers with a reason where a path does not
+resolve. So a library folder outside that is a link into the settings folder
+counts, and a link in the settings folder that leads out does not: the wipe
+takes that link and leaves the music. It is asked of one library folder at a
+time, because the menu's reason names the folder, and only whether it answers
+counts, because its own words speak of the variants directory. `DataDir` stays
+empty. The one exception it knows, a data directory that a root's scan passes
+over, is about what a sweep takes for an orphan, and says nothing about the
+deletion of a whole folder.
+
+*What withholds the wipe.* A library folder that is the settings folder, lies
+in it or holds it, one that is missing below it among them, and one that
+cannot be compared. The menu gives one reason for all of these, and it is true
+of each: the two overlap, or the bridge cannot tell whether they do. A library
+folder that is missing and lies elsewhere withholds nothing. Its disk is away,
+and the wipe does not reach it.
+
+*Settings that do not say where the library is* withhold it too: a file that
+is gone or empty, one that is no YAML or holds a key this build does not know,
+and a library folder with no name, which `Overlap` passes over. The reason
+names the file and says what to do. It quotes neither the file nor the error,
+since yaml.v3 puts the text it refuses into its errors.
+
+*When it asks.* Once the service is gone and "service uninstalled." is said,
+just before the offer, so that nothing is offered which would then be
+refused. And again once WIPE was read, of the file as it is then: the question
+can stand open while the console or another terminal changes the settings. The
+look for a service comes after that second one, so it stays the last thing
+before the deletion, as B1831 left it.
+
+*What the prompt says.* What was checked and no more: the wipe removes the
+settings folder named above it, and the library folders in the settings lie
+outside that folder.
+
+*What stays as it was.* The two questions and the word to type. The removal of
+the service, which a refusal does not undo. And what `os.RemoveAll` is given,
+the settings folder by its own name: of a settings folder that is a link it
+takes the link, and the folder it leads to stays with all it holds.
+
+*Accepted.* A settings folder that is a link, with the library in the folder it
+leads to, is refused, although the wipe would take the link alone. A library
+folder on a network disk that does not answer holds the check up, and the menu
+with it, for as long as that disk does; nothing is deleted meanwhile. Not seen
+are a folder that is in the settings folder and in the library through a bind
+mount, which neither a path nor an identity shows, and settings that change
+between the last check and the deletion.
+
+*Not taken.* A warning in `bridge init` and `bridge library add` about such a
+folder: a change of its own, and no help to an owner who has one already. A
+search of the settings folder for music that no setting names.
+
+Pinned by the tests the line names. Ten controls, each with its red cases
+predicted by name before it ran, turned those cases red and no other test of
+the menu, its questions or its uninstall row: no check before the offer; none
+after WIPE; the folders in effect left out; the file's own left out; the paths
+compared by their text; a folder with no name passed over; settings that
+cannot be read taken for none; the decoder's error printed; the folder a link
+leads to removed; and "service uninstalled." said after the check. The record
+is in `ops/engineering-log/2026-12/2026-12-28-b1948--fix-b1948-wipe-keeps-music.md`.
+
 ## B650 — the doctor's bound on a library root (2026-11-13)
 
 - **`bridge doctor` and the console's doctor wait on no library root without a bound: every step of a run that touches a root or anything below it is a work of the runner's `doctor.RootProbes`, on a goroutine of its own, waited for five seconds from when it began (each root's stat and listing; the watch-budget counts; the config's load, which validates the bytes it is keyed by (B1172) and resolves every root where `upscale.variantsDir` or `upscale.tempDir` is set, beside a probe of each root the file names, `config.LibraryRootsOf`; and B796's check of the roots' layout, `ProbeRun.Topology`, its own kind in the roots' class, keyed by the roots in effect, asked of two roots or more and of each run's own `ProbeRun` through `Deps.RootTopology`); a root that does not answer is a fail naming it as configured, a load that does not finish fails config-file, a count that does not finish is never a low one, a layout check with no answer warns why (`Wait.Unanswered`: the limit, a stop or the bound), and the run goes on to every other check; the console's runner keeps its works across its runs (`adminDoctorRunnerWith`), one for a key until its worker returns, at most sixteen on the roots and four loads, and the CLI's commands share one for their process (`cliRootProbes`); a confirmed layout conflict alone names paths, the configured roots and the one spelling its edit derives, to a reader with a shell (install-layout names configured paths alone), and none to a managed deployment's, whose fail names its operator** (2026-11-13, backlog B650; B796, 2026-12-04). **Don't touch a root on a run's goroutine, keep the works anywhere but the runner, begin a second work for a key while one is out, say a root is stuck where the run's caller stopped the run, or name a path below a root but a confirmed layout conflict's to a reader with a shell, never a child a probe found or a filesystem error's words.** → History-rules-cli-serve.md
