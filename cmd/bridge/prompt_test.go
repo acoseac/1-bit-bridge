@@ -46,13 +46,19 @@ type question func(in *bufio.Reader, out io.Writer) string
 // standInForSignals puts an askedQuestions in the place of promptSignals for
 // the test. Its exit never returns, as the real one does not: it parks until
 // the test's cleanup and then ends its goroutine, and the question that waited
-// for that ends its own as it gives its channel back.
+// for that ends its own as it gives its channel back. The cleanup fails the
+// test for each fault it recorded.
 func standInForSignals(t *testing.T) *askedQuestions {
 	t.Helper()
 	q := &askedQuestions{registered: make(chan chan<- os.Signal, 16), exited: make(chan os.Signal, 16),
 		waited: make(chan struct{}, 16)}
 	orig, testOver := promptSignals, make(chan struct{})
 	t.Cleanup(func() {
+		q.mu.Lock()
+		for _, fault := range q.faults {
+			t.Error(fault)
+		}
+		q.mu.Unlock()
 		promptSignals = orig
 		close(testOver)
 	})
@@ -289,9 +295,6 @@ func TestEveryQuestionIsAskedWithItsOwnSignals(t *testing.T) {
 				}
 				if !slices.Equal(q.texts, c.texts) {
 					t.Errorf("asked %q with its signals registered, want %q", q.texts, c.texts)
-				}
-				if len(q.faults) > 0 {
-					t.Error(strings.Join(q.faults, "; "))
 				}
 			})
 		}
