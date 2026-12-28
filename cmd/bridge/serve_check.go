@@ -85,9 +85,9 @@ func serveConfigRefusal(cfg *config.Config, path string) *serveRefusal {
 // root can be reached (CheckLibraryRootsAccessible): that is the host's
 // state at the moment, and the state of the user who runs the check, which
 // `sudo bridge update` makes root; never the settings'. It does look whether
-// the folder upload.stagingDir names, or the one above it, is there, and
-// leaves the making of it, and the proof that serve may write there, to a
-// start (upload.PrepareStaging).
+// the folder upload.stagingDir names, or the one above it, is there. Only a
+// start makes it, proves that serve may write there (upload.PrepareStaging),
+// and sees whether a library root, a link to nothing till then, leads to it.
 //
 // The codes and the prefix are a contract with every updater that runs this
 // binary as a candidate, this release's and the earlier ones that have the

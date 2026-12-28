@@ -5111,7 +5111,8 @@ B1183's round 2 refuses what round 1 ignored. Serve and its settings check (`bri
   meant to spare. A public bridge starts over a library root that is a link to
   nothing, and the folder just made can be what the link leads to. So the
   overlap is asked once more right after `PrepareStaging`, before the folder is
-  used, and ends the start in the same way (round 2).
+  used, and ends the start in the same way (round 2). The settings check makes
+  no folder, so it takes such settings until a start has made it.
 
   **The file another writer changed** (round 2). The console's add of a root
   and its move of the renditions ask the live config, but the save merges what

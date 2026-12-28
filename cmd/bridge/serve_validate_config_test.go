@@ -164,12 +164,12 @@ func readFileBytes(t *testing.T, path string) []byte {
 // TestTheSettingsCheckRefusesWhatServeRefuses holds the check to serve: each
 // config serve refuses at its start the check refuses too, and serve refuses
 // it before it writes anything to the data dir, which is where the early
-// rollback must find the data dir untouched. Two refusals of serve's the check
-// does not make, both of them the host's state at that moment and the user's
-// who runs the check, never the settings': a library root it cannot reach
-// (CheckLibraryRootsAccessible, under Config in config-lifecycle.md), and an
-// upload.stagingDir that is there and takes no file (upload.PrepareStaging,
-// backlog B1946).
+// rollback must find the data dir untouched. Three refusals of serve's the
+// check does not make, all of them the host's state at that moment and the
+// user's who runs the check, never the settings': a library root it cannot
+// reach (CheckLibraryRootsAccessible, under Config in config-lifecycle.md), an
+// upload.stagingDir that takes no file (upload.PrepareStaging, backlog B1946),
+// and one a library root leads to, a link to nothing until the start made it.
 func TestTheSettingsCheckRefusesWhatServeRefuses(t *testing.T) {
 	for _, tc := range refusedSettings {
 		t.Run(tc.name, func(t *testing.T) {
