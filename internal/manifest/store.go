@@ -9853,10 +9853,12 @@ func (s *Store) SetArtworkVersionAndBumpIndex(ctx context.Context, artworkMBID, 
 	return n, nil
 }
 
-// variantRowSelect is the column list EVERY VariantRow reader selects
-// and scanVariantRow the one scanner for it — one definition, so the v43
-// gain columns (and any column added later) reach all six readers or
-// none of them, rather than the four that were remembered. The six
+// variantRowSelect is the column list the six VariantRow readers below
+// select and scanVariantRow the one scanner for it — one definition, so
+// the v43 gain columns (and any column added later) reach all six or
+// none of them, rather than the four that were remembered. The catalog's
+// own reader (variantChunkForPaths, catalog_refs.go) is not one of them:
+// it names nine columns and leaves the gain columns out. The six
 // query constants below are named rather than built at the call site so
 // they stay compile-time constants (the go:S2077 shape).
 const variantRowSelect = `

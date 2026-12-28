@@ -205,6 +205,19 @@ func (l *copiesLibrary) requireUnknown(t *testing.T, url string) {
 	}
 }
 
+// requireKept requires the copy id of rel to be recorded still, and its file to
+// hold content: a stale copy is no longer offered, and nothing else happens to it.
+func (l *copiesLibrary) requireKept(t *testing.T, rel, id, content string) {
+	t.Helper()
+	row, err := l.store.GetVariant(context.Background(), rel, id)
+	if err != nil || row == nil {
+		t.Fatalf("the copy %s of %s is recorded no longer: %v, %v", id, rel, row, err)
+	}
+	if got, err := os.ReadFile(row.SidecarPath); err != nil || string(got) != content {
+		t.Errorf("the file of the copy %s of %s holds %q (%v), want %q", id, rel, got, err, content)
+	}
+}
+
 // requireWhole requires every container a player can open to hold what it held
 // from the start: the two tracks in All Tracks and in their folder, and the two
 // folders.
@@ -278,6 +291,7 @@ func TestACopyOfAReplacedFileIsNotOffered(t *testing.T) {
 			l.requireListed(t, copiedTrack, tc.title)
 			l.requireOriginalServed(t, urls[0], copiedTrack)
 			l.requireUnknown(t, urls[1])
+			l.requireKept(t, copiedTrack, upscaledCopy, firstCopy)
 			beside := l.requireListed(t, copiedNeighbour, "Harbour Wall", upscaledCopy)
 			l.requireServed(t, beside[1], []byte(neighbourCopy))
 			l.requireWhole(t)
