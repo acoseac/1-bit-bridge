@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/atlasharvest"
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
 
@@ -119,13 +120,35 @@ func harvestClientFields(t *testing.T) map[string]string {
 	return fields
 }
 
+// untilServe waits until serve has come to what cond asks for, or the test's
+// deadline.
+func untilServe(t *testing.T, b *consoleBridge, what string, cond func() bool) {
+	t.Helper()
+	for deadline := serveGiveUpTime(t); !cond(); time.Sleep(5 * time.Millisecond) {
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			t.Fatalf("serve has not come to %s; stderr=%s\nserve's goroutines:\n%s", what, b.stderr.String(), serveStacks())
+		}
+	}
+}
+
 // TestServeGivesAKnownBookletBackToItsSong: serve starts over a library whose
 // booklet an earlier run found and whose song does not have its tag. The song
 // advertises the booklet again on /v1/manifest, with Atlas asked about no
 // booklet.
+//
+// Atlas holds the worker at its first request until serve's first scan has
+// ended. A scan that began during the repair would end it, and the next one
+// comes five minutes later.
 func TestServeGivesAKnownBookletBackToItsSong(t *testing.T) {
 	persistentMedium(t)
-	atlas := &switchCounter{}
+	logs := loggingtest.Record(t)
+	scanned := make(chan struct{})
+	atlas := &switchCounter{hold: func(r *http.Request) {
+		select {
+		case <-scanned:
+		case <-r.Context().Done():
+		}
+	}}
 	atlas.srv = httptest.NewTLSServer(atlas.handler(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/atlas/harvest/submit":
@@ -169,17 +192,31 @@ func TestServeGivesAKnownBookletBackToItsSong(t *testing.T) {
 		o.harvestPoll = 20 * time.Millisecond
 	})
 
-	token := mintedToken(t, b)
-	eventually(t, func() bool {
-		var library struct {
-			Tracks []struct {
-				Path       string `json:"path"`
-				BookletTag string `json:"bookletTag"`
-			} `json:"tracks"`
+	untilServe(t, b, "the worker's first request and the end of its first scan", func() bool {
+		var stats struct {
+			IsScanning   bool       `json:"isScanning"`
+			LastFullScan *time.Time `json:"lastFullScan"`
 		}
-		getJSON(t, b.phone, b.apiBase+"/v1/manifest", token, &library)
-		return len(library.Tracks) == 1 && library.Tracks[0].Path == repairedSong && library.Tracks[0].BookletTag == repairedEtag
-	}, "the song to advertise its album's booklet again")
+		getJSON(t, b.console, b.adminBase+"/api/stats", "", &stats)
+		return stats.LastFullScan != nil && !stats.IsScanning && atlas.count() > 0
+	})
+	const repaired = "atlasharvest.booklet_tags_repaired"
+	if early := logs.Lines(repaired); len(early) != 0 {
+		t.Fatalf("the worker, held at its first request, wrote %q", early)
+	}
+	close(scanned)
+	untilServe(t, b, "the repair", func() bool { return len(logs.Lines(repaired)) > 0 })
+
+	var library struct {
+		Tracks []struct {
+			Path       string `json:"path"`
+			BookletTag string `json:"bookletTag"`
+		} `json:"tracks"`
+	}
+	getJSON(t, b.phone, b.apiBase+"/v1/manifest", mintedToken(t, b), &library)
+	if len(library.Tracks) != 1 || library.Tracks[0].Path != repairedSong || library.Tracks[0].BookletTag != repairedEtag {
+		t.Errorf("the phone is given %+v, want the one song with its booklet's tag %q", library.Tracks, repairedEtag)
+	}
 	if n := atlas.asked("POST /v1/atlas/harvest/booklets/check"); n != 0 {
 		t.Errorf("Atlas was asked about booklets %d time(s), and it was known already", n)
 	}
