@@ -5070,6 +5070,81 @@ B1183's round 2 refuses what round 1 ignored. Serve and its settings check (`bri
   The updater's and the orphan sweeper's planted nothing and passed with the
   refusal deleted, and backup's had no test.
 
+- **…and a listing of the backups folder that `os.ReadDir` answers as not
+  there, or as not a directory, asks Lstat before it answers** (2026-10-31,
+  B604's fourth round). `os.ReadDir` opens with `O_DIRECTORY` and answers a
+  regular file with ENOTDIR on every OS, and on Windows `syscall.ENOTDIR`
+  is `Errno(ERROR_PATH_NOT_FOUND)`, which matches `os.ErrNotExist`, so a
+  file where the folder goes listed as no backups on Windows alone: GET
+  /api/backups answered 200 there and 500 elsewhere. `readBackupsDir`,
+  which `List` and the orphan sweep share, takes only Lstat's not-exist for
+  nothing there, and a folder it finds for one made since the listing;
+  another Lstat error is the listing's. Anything else there, a link to
+  nothing included, which listed nothing on every OS until then and through
+  which a snapshot cannot make the folder either (`MkdirAll` answers
+  EEXIST), fails the listing on every OS with one answer naming the folder,
+  `errNotADirectory` (`open <folder>: not a directory`). **Don't take
+  `os.ReadDir`'s not-exist for nothing there where a file can stand in the
+  folder's place, and don't answer a path that is not a folder with
+  `syscall.ENOTDIR`, which on Windows is an absence.**
+  `TestWhatIsWhereTheBackupsFolderGoesListsAlikeOnEveryOS` pins it on every
+  OS: its seam (`SetReadDirForTest`) lists as Windows does.
+
+- **On Linux `bridge init` enables the unit and then restarts it
+  (`installSystemd`), so a run that succeeds restarts a running bridge, also
+  when nothing changed: a stream that is playing breaks off for a moment**
+  (2026-12-28, backlog B1832). The install ran `systemctl --user enable
+  --now`, which starts a unit that is stopped and leaves one that runs alone.
+  So `bridge init` run again over a bridge that runs, with another library
+  folder or another address, saved the new settings, said "Service installed
+  at:" and printed the console's new address, and the old process went on with
+  the settings it had started with. The console could be missing at the address
+  just printed. The install now runs `daemon-reload`, `enable <unit>` and
+  `restart <unit>`, each a call of its own. `restart` starts a stopped unit
+  too, so a first install is as it was. macOS never had the fault:
+  `installLaunchd` boots the old job out first. A step that fails ends the
+  install, so a unit that cannot be enabled is not restarted. Its error names
+  the step and carries systemctl's words, and the unit's path is answered
+  beside it.
+  **A restart stops a bridge that works, so what serve refuses of the config is
+  asked before it.** Over a config the run keeps, and for the launcher menu's
+  install, `prepareServiceDataDir` (cmd/bridge) asks `serveConfigRefusal` right
+  after the load, before the data directory is made and before any service work
+  (backlog B664 and B1870, in cli-serve.md). Two library roots with one folder
+  name, say, end the run with serve's own line, and the bridge goes on running.
+  It does not ask the folders themselves (`CheckLibraryRootsAccessible`,
+  `manifest.CheckNestedRootLinks`), which serve asks at its start, and the
+  preflight grades only a folder the run names. So over a kept config that names
+  a folder that is away, the run restarts the bridge, and a loopback serve then
+  refuses to start while the folder is away.
+  The unit is `Type=simple`: `restart` waits until the old process has stopped,
+  and not until the new one answers, so the page init opens can come before the
+  bridge does.
+  **Don't go back to `enable --now`, which leaves a running bridge on its old
+  settings, or install over a kept config before `prepareServiceDataDir` has
+  asked what serve refuses.**
+  `TestTheSystemdInstallEnablesAndThenRestartsTheUnit`,
+  `TestASystemctlStepThatFailsEndsTheInstall` and cmd/bridge's
+  `TestAKeptConfigsRunRestartsTheBridge` pin it. The record is
+  `ops/engineering-log/2026-12/2026-12-28-b1832--fix-b1832-autostart.md`.
+
+- **The Windows Startup launcher sets cmd.exe to UTF-8 (`chcp 65001 >nul`) on
+  its second line, before its first path** (2026-12-28, backlog B1833). The
+  launcher is written in UTF-8, and cmd.exe reads a batch file in its console's
+  code page, 437, 850 or another. A path such as `C:\Users\Jürgen\…` was
+  misread, so the bridge started at no sign-in, though init had said that it
+  would. cmd.exe reads the lines after the `chcp` as UTF-8. What stands before
+  them has to be ASCII: `@echo off` and the `chcp` itself, with no byte-order
+  mark, which cmd.exe would take for a part of its first command. `bridge init`
+  writes the launcher and an update leaves it as it is, so one that is installed
+  already keeps its old text until `bridge init` is run again. **Don't put a
+  path, a byte beyond ASCII or a byte-order mark before that line.**
+  `TestRenderStartupCmd_Windows` pins the text.
+  `TestTheStartupLauncherStartsABridgeInAFolderBeyondASCII`, which runs on
+  Windows alone, starts a copy of its own program through the launcher, in a
+  console set to code page 437. The record is
+  `ops/engineering-log/2026-12/2026-12-28-b1832--fix-b1832-autostart.md`.
+
 ## Every stored name is one a pairing code can carry (#1046)
 
 - **…and every stored name is one a pairing code can CARRY** (#1046). The

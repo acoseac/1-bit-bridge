@@ -20,7 +20,7 @@ import (
 // bridge, so over an install whose data directory is elsewhere the menu said
 // "service installed" and the bridge never came up. Off Windows the menu now
 // asks for the data directory as a bridge init that keeps the config does
-// (prepareKeptDataDir), and installs nothing where serve would not start. No
+// (prepareServiceDataDir), and installs nothing where serve would not start. No
 // test here reaches the host's service manager (standInForInitHost).
 
 // menuInstall picks the service install the launcher menu offers in state s,
