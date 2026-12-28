@@ -231,7 +231,7 @@ func TestEveryQuestionIsAskedWithItsOwnSignals(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	resetColorState(t)
 	cfgPath := filepath.Join(t.TempDir(), "bridge.yaml")
-	if err := os.WriteFile(cfgPath, nil, 0o600); err != nil {
+	if err := os.WriteFile(cfgPath, []byte("libraryRoots: []\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	set := menuState{initialized: true, cfgPath: cfgPath, kind: packaging.KindNone, isAdmin: true}

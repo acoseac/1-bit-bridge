@@ -8,6 +8,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -24,9 +26,12 @@ import (
 
 	"github.com/acoseac/1-bit-bridge/internal/backup"
 	"github.com/acoseac/1-bit-bridge/internal/config"
+	"github.com/acoseac/1-bit-bridge/internal/integrity"
 	"github.com/acoseac/1-bit-bridge/internal/packaging"
 	"github.com/acoseac/1-bit-bridge/internal/updater"
 	"github.com/acoseac/1-bit-bridge/internal/version"
+
+	"gopkg.in/yaml.v3"
 )
 
 // menuState bundles everything renderMenu and dispatch need to know.
@@ -662,7 +667,9 @@ var uninstallService = packaging.Uninstall
 
 // Why the uninstall row withholds the wipe. Each says what is known in its
 // case and no more: a removal that failed can have taken the service and left
-// the Startup launcher, so its reason does not call the service installed.
+// the Startup launcher, so its reason does not call the service installed, and
+// the one over a library folder is true of a folder that overlaps the settings
+// folder and of one that could not be compared with it.
 const (
 	wipeKeptInstalled = "  Skipping the config + data wipe while the service is still installed —\n" +
 		"  it would delete the certs, tokens and database from under a service the\n" +
@@ -673,6 +680,17 @@ const (
 		"  %v\n" +
 		"  If one is installed, the wipe would delete the certs, tokens and database\n" +
 		"  from under it.\n"
+	wipeKeptLibrary = "  Skipping the config + data wipe: the library folder\n" +
+		"    %s\n" +
+		"  and the settings folder\n" +
+		"    %s\n" +
+		"  overlap, or the bridge cannot tell whether they do, so the wipe could\n" +
+		"  delete your music. Move the music somewhere else and give the bridge the\n" +
+		"  new place, or delete the bridge's own files by hand.\n"
+	wipeKeptUnread = "  Skipping the config + data wipe: the library's place could not be read from\n" +
+		"    %s\n" +
+		"  so the wipe could delete your music. Repair that file, or move the whole\n" +
+		"  settings folder aside by hand.\n"
 )
 
 // serviceKeepsSettings asks anew what service is installed, keeps a kind it
@@ -699,6 +717,63 @@ func serviceKeepsSettings(s *menuState) string {
 	return wipeKeptInstalled
 }
 
+// libraryOverlaps is integrity.LibraryLayout.Overlap, as a variable so that a
+// test can change the settings while a comparison runs.
+var libraryOverlaps = integrity.LibraryLayout.Overlap
+
+// libraryKeepsSettings reads the settings file anew, and answers why the wipe
+// must not run: "" where every library folder that the settings name lies apart
+// from the settings folder, and only there (backlog B1948).
+//
+// Nothing stops an owner from keeping the music in the settings folder, and
+// os.RemoveAll(cfgDir) takes it with the settings, with no trash behind it. The
+// folders asked about are those in effect and those the file names itself
+// (libraryLayoutIn): BRIDGE_LIBRARY_ROOTS replaces the file's list, so either
+// list alone can hide the one that holds the music. They are compared as before
+// the bridge's other deletions (integrity.LibraryLayout.Overlap), one at a time
+// so that the reason can name the folder: Overlap's own words speak of the
+// variants directory. It passes over a folder with no name, and the settings'
+// decoder over an entry with no value (namelessRoot), so one of either counts
+// as settings that cannot be read, and these keep everything, since they do not
+// say where the music is. The reason given for them quotes neither the file nor
+// the error of its read: both can hold a secret.
+//
+// A disk that is slow to answer can hold a comparison up while the console adds
+// a folder, so the file is read once more behind them, and other settings than
+// the ones compared are asked about anew.
+func libraryKeepsSettings(s menuState) string {
+	var roots []string
+	raw, err := config.ReadConfigBytes(s.cfgPath)
+	if err == nil {
+		roots, err = config.LibraryRootsOf(s.cfgPath, raw)
+	}
+	layout, err := libraryLayoutIn(&config.Config{LibraryRoots: roots}, s.cfgPath, raw, err)
+	dir, dirErr := filepath.Abs(filepath.Dir(s.cfgPath))
+	if err != nil || dirErr != nil || slices.Contains(layout.Roots, "") || namelessRoot(raw) {
+		return fmt.Sprintf(wipeKeptUnread, s.cfgPath)
+	}
+	for _, root := range layout.Roots {
+		if libraryOverlaps(integrity.LibraryLayout{Roots: []string{root}}, dir) != "" {
+			return fmt.Sprintf(wipeKeptLibrary, root, dir)
+		}
+	}
+	if now, err := config.ReadConfigBytes(s.cfgPath); err != nil || !bytes.Equal(now, raw) {
+		return libraryKeepsSettings(s)
+	}
+	return ""
+}
+
+// namelessRoot is whether raw, a settings file's text, lists a library folder
+// with no value, as `- ` and `- null` do. yaml.v3 leaves such an entry out of a
+// list of strings and says nothing of it, so the settings as decoded are those
+// of a file that never had it; in a list of pointers it stays, as nil.
+func namelessRoot(raw []byte) bool {
+	var file struct {
+		LibraryRoots []*string `yaml:"libraryRoots"`
+	}
+	return yaml.Unmarshal(raw, &file) != nil || slices.Contains(file.LibraryRoots, nil)
+}
+
 // withholdWipe says why the wipe is withheld, and answers the menu's exit
 // code for it. Not merely skipping the prompt: an operator reads a missing
 // step as the menu being done. Where the kind found last is the Windows
@@ -718,10 +793,12 @@ func withholdWipe(stdout io.Writer, s menuState, reason string) int {
 //
 // An uninstall that was declined or that failed withholds the wipe. So
 // does a service that is there, or one that could not be checked, when
-// serviceKeepsSettings asks: just before the offer, whatever the menu saw
-// as it was painted, and once more after WIPE was read, just before the
+// serviceKeepsSettings asks: before the offer, whatever the menu saw as
+// it was painted, and once more after WIPE was read, just before the
 // deletion. "service uninstalled." is said only once the first of the two
-// has found none.
+// has found none. And so does a library folder that overlaps the settings
+// folder, or can, when libraryKeepsSettings asks: just before the offer,
+// and again after WIPE was read, ahead of that last look for a service.
 //
 // The wipe prompt requires the operator to type the literal string
 // "WIPE" before any deletion happens — a plain `[y/N]` prefix-match
@@ -730,12 +807,14 @@ func withholdWipe(stdout io.Writer, s menuState, reason string) int {
 //
 // **Library files are never touched BY THIS COMMAND** — the wipe
 // is `os.RemoveAll(cfgDir)` where `cfgDir` is the platform config
-// dir (`~/Library/Application Support/1-bit-bridge` on macOS, etc.)
-// containing only `bridge.yaml` + the `data/` subdirectory. The
-// user-supplied `--library` path lives outside that tree and is
-// referenced by yaml text, not joined into any bridge-owned
-// filesystem location. The reassurance is printed to the operator
-// here because at least one user reached out asking exactly this.
+// dir (`~/Library/Application Support/1-bit-bridge` on macOS, etc.).
+// The bridge keeps `bridge.yaml` and the `data/` subdirectory there,
+// but the owner can keep the music there too, so the wipe is offered
+// only once libraryKeepsSettings has found the library folders of the
+// settings outside it. Of a link, in that folder or at it, RemoveAll
+// takes the link and nothing it leads to. The reassurance is printed
+// to the operator here because at least one user reached out asking
+// exactly this, and it says what was checked and no more.
 //
 // The wording used to make the stronger claim: that the bridge itself
 // could not delete library files at all, being read-only by design.
@@ -778,6 +857,9 @@ func actUninstall(_ context.Context, in *bufio.Reader, stdout, stderr io.Writer,
 		fmt.Fprintln(stdout, "  service uninstalled.")
 	}
 	if s.cfgPath != "" {
+		if reason := libraryKeepsSettings(s); reason != "" {
+			return withholdWipe(stdout, s, reason)
+		}
 		// Derive the config dir from `s.cfgPath`'s parent rather
 		// than `packaging.DefaultConfigDir()`. The two would diverge
 		// when the bridge was initialized via a non-default
@@ -794,13 +876,17 @@ func actUninstall(_ context.Context, in *bufio.Reader, stdout, stderr io.Writer,
 		fmt.Fprintln(stdout, "    Will delete:")
 		fmt.Fprintf(stdout, "      • %s/ (config, data, certs, tokens)\n", cfgDir)
 		fmt.Fprintln(stdout, "    Will NOT touch:")
-		fmt.Fprintln(stdout, "      • your music library — this wipe removes only the config dir")
-		fmt.Fprintln(stdout, "        above; --library paths live outside it and are not touched")
+		fmt.Fprintln(stdout, "      • your music library — this wipe removes only the settings folder")
+		fmt.Fprintln(stdout, "        named above; the library folders in your settings lie outside it")
+		fmt.Fprintln(stdout, "        and are not touched")
 		line, _ := atPrompt(func() (string, error) {
 			fmt.Fprint(stdout, "  Type WIPE to confirm: ")
 			return in.ReadString('\n')
 		})
 		if strings.TrimSpace(line) == "WIPE" {
+			if reason := libraryKeepsSettings(s); reason != "" {
+				return withholdWipe(stdout, s, reason)
+			}
 			if reason := serviceKeepsSettings(&s); reason != "" {
 				return withholdWipe(stdout, s, reason)
 			}
