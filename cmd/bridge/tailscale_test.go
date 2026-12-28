@@ -4,10 +4,14 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	servertailscale "github.com/acoseac/1-bit-bridge/internal/tailscale"
@@ -391,5 +395,671 @@ func TestAMintedTailscaleCertIsReportedOnServesStdout(t *testing.T) {
 	}
 	if s := stdout.String(); !strings.Contains(s, "tailscale (admin): minted LE cert for bridge.example.ts.net") {
 		t.Errorf("the mint was not reported on serve's stdout: %q", s)
+	}
+}
+
+// The cases below run the auto-pilot through its real Start, RefreshNow and
+// Disable over a scripted Tailscale, each in a synctest bubble: a day of
+// waiting takes no time there, and a check comes at the instant its wait ends
+// or not at all. The waits are written out, not read from the code.
+
+// tailscaleDay is the wait after a settled answer.
+const tailscaleDay = 24 * time.Hour
+
+// tailscaleAnswer is what one `tailscale status` answers.
+type tailscaleAnswer func(ctx context.Context) (servertailscale.NodeInfo, error)
+
+// tailscaleMint is what one `tailscale cert` does.
+type tailscaleMint func(ctx context.Context, certPath, keyPath string) error
+
+// tailscaleSays is a `tailscale status` that answers at once.
+func tailscaleSays(info servertailscale.NodeInfo, err error) tailscaleAnswer {
+	return func(context.Context) (servertailscale.NodeInfo, error) { return info, err }
+}
+
+// tailscaleFails is a `tailscale status` that ends with this error at once.
+func tailscaleFails(text string) tailscaleAnswer {
+	return tailscaleSays(servertailscale.NodeInfo{
+		CLIAvailable: true, BinaryPath: "/fake/tailscale", LastError: text,
+	}, errors.New(text))
+}
+
+// tailscaleAfter is an answer that takes d to come, whatever its context does.
+func tailscaleAfter(d time.Duration, answer tailscaleAnswer) tailscaleAnswer {
+	return func(ctx context.Context) (servertailscale.NodeInfo, error) {
+		time.Sleep(d)
+		return answer(ctx)
+	}
+}
+
+// tailscaleHangs is a `tailscale status` that ends only when its context does.
+func tailscaleHangs(ctx context.Context) (servertailscale.NodeInfo, error) {
+	<-ctx.Done()
+	return tailscaleFails("tailscale status: signal: killed")(ctx)
+}
+
+var (
+	tailscaleUp   = tailscaleSays(fakeNodeInfo(), nil)
+	tailscaleDown = tailscaleFails("tailscale status: exit status 1")
+
+	// The two answers without an error that hold no usable name, as a daemon
+	// gives them that is still starting.
+	tailscaleNoSuffix = tailscaleSays(servertailscale.NodeInfo{
+		CLIAvailable: true, BinaryPath: "/fake/tailscale", NodeName: "bridge",
+		LastError: "MagicDNS not enabled in tailnet",
+	}, nil)
+	tailscaleNoName = tailscaleSays(servertailscale.NodeInfo{
+		CLIAvailable: true, BinaryPath: "/fake/tailscale", TailnetSuffix: "example.ts.net",
+	}, nil)
+
+	tailscaleNotInstalled = tailscaleSays(servertailscale.NodeInfo{}, nil)
+)
+
+// mintsAPair is a `tailscale cert` that writes a fresh pair.
+func mintsAPair(_ context.Context, certPath, keyPath string) error {
+	return servertls.Generate(certPath, keyPath, "bridge.example.ts.net")
+}
+
+// mintRefused is the `tailscale cert` of a tailnet without HTTPS certificates.
+func mintRefused(context.Context, string, string) error {
+	return servertailscale.ErrHTTPSCertsDisabled
+}
+
+// mintHangs is a `tailscale cert` that ends only when its context does.
+func mintHangs(ctx context.Context, _, _ string) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// tailscaleScript is what Tailscale does in one case: its answers one after
+// another, the last one for every later check, and its mints the same way.
+type tailscaleScript struct {
+	answers []tailscaleAnswer
+	mints   []tailscaleMint                    // nil: each writes a fresh pair
+	disk    func(t *testing.T, dataDir string) // nil: freshPairOnDisk
+}
+
+// freshPairOnDisk puts a pair where the mint would, fresh enough to end a pass
+// before it mints.
+func freshPairOnDisk(t *testing.T, dataDir string) {
+	t.Helper()
+	certPath, keyPath := servertailscale.LECertPaths(dataDir)
+	if err := mintsAPair(t.Context(), certPath, keyPath); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// emptyDisk leaves no pair, so a complete answer goes on to its mint.
+func emptyDisk(*testing.T, string) { /* nothing to put there */ }
+
+// nth is a list's nth item, and its last one past the end.
+func nth[T any](items []T, n int) T { return items[min(n, len(items))-1] }
+
+// tailscaleChecks is an auto-pilot started over a script, and the instants at
+// which it asked Tailscale and minted, counted from its start.
+type tailscaleChecks struct {
+	a              *tailscaleAutoPilot
+	own            *tls.Certificate // the bridge's own certificate
+	dataDir        string
+	stdout, stderr *safeBuffer
+	began          time.Time
+	cancel         context.CancelFunc // ends the context Start was given
+	ended          chan struct{}      // closed once what Start joins on its WaitGroup has ended
+
+	mu            sync.Mutex
+	asked, minted []time.Duration
+}
+
+// startTailscaleChecks starts an auto-pilot over the script and lets its first
+// pass run as far as it goes. The case's end stops the auto-pilot and joins it.
+func startTailscaleChecks(t *testing.T, s tailscaleScript) *tailscaleChecks {
+	t.Helper()
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &tailscaleChecks{
+		own:     loadTestCert(t, dir, "self", "localhost"),
+		dataDir: filepath.Join(dir, "data"),
+		stdout:  &safeBuffer{},
+		stderr:  &safeBuffer{},
+		began:   time.Now(),
+		cancel:  cancel,
+		ended:   make(chan struct{}),
+	}
+	if s.mints == nil {
+		s.mints = []tailscaleMint{mintsAPair}
+	}
+	if s.disk == nil {
+		s.disk = freshPairOnDisk
+	}
+	s.disk(t, c.dataDir)
+	c.a = newTailscaleAutoPilot(c.dataDir, "127.0.0.1:7788", servertls.NewManager(c.own), scriptedCLI{
+		detect: func(ctx context.Context) (servertailscale.NodeInfo, error) {
+			return nth(s.answers, c.note(&c.asked))(ctx)
+		},
+		mint: func(ctx context.Context, certPath, keyPath string) error {
+			return nth(s.mints, c.note(&c.minted))(ctx, certPath, keyPath)
+		},
+	}, c.stdout, c.stderr)
+	var wg sync.WaitGroup
+	c.a.Start(ctx, &wg)
+	go func() {
+		wg.Wait()
+		close(c.ended)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-c.ended
+	})
+	synctest.Wait()
+	return c
+}
+
+// tailscaleCase plays one case in a bubble of its own.
+func tailscaleCase(t *testing.T, name string, s tailscaleScript, play func(t *testing.T, c *tailscaleChecks)) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) { play(t, startTailscaleChecks(t, s)) })
+	})
+}
+
+// note adds this instant to a list and returns the list's length.
+func (c *tailscaleChecks) note(list *[]time.Duration) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	*list = append(*list, time.Since(c.began))
+	return len(*list)
+}
+
+// at moves the clock to when and lets what is due by then finish.
+func (c *tailscaleChecks) at(when time.Duration) {
+	time.Sleep(time.Until(c.began.Add(when)))
+	synctest.Wait()
+}
+
+// wantAsked requires that Tailscale was asked at these instants and no others.
+func (c *tailscaleChecks) wantAsked(t *testing.T, want ...time.Duration) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !slices.Equal(c.asked, want) {
+		t.Errorf("by %v Tailscale was asked at %v, want %v", time.Since(c.began), c.asked, want)
+	}
+}
+
+// wantMinted requires that a certificate was asked for at these instants and
+// no others.
+func (c *tailscaleChecks) wantMinted(t *testing.T, want ...time.Duration) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !slices.Equal(c.minted, want) {
+		t.Errorf("by %v a certificate was minted at %v, want %v", time.Since(c.began), c.minted, want)
+	}
+}
+
+// wantRoute requires that a handshake for the name Tailscale gave the bridge
+// gets the pair on disk or, with there false, the bridge's own certificate. A
+// handshake on the home network gets the bridge's own either way.
+func (c *tailscaleChecks) wantRoute(t *testing.T, there bool) {
+	t.Helper()
+	if servedFor(t, c.a, "bridge.local") != c.own {
+		t.Errorf("at %v a handshake on the home network does not get the bridge's own certificate", time.Since(c.began))
+	}
+	got := servedFor(t, c.a, "bridge.example.ts.net")
+	if !there {
+		if got != c.own {
+			t.Errorf("at %v a handshake for the Tailscale name does not get the bridge's own certificate", time.Since(c.began))
+		}
+		return
+	}
+	pair, err := servertls.LoadTailscaleCertFromDisk(servertailscale.LECertPaths(c.dataDir))
+	if err != nil {
+		t.Errorf("at %v there is no pair on disk to serve: %v", time.Since(c.began), err)
+		return
+	}
+	if !got.Leaf.Equal(pair.Leaf) {
+		t.Errorf("at %v a handshake for the Tailscale name does not get the pair on disk", time.Since(c.began))
+	}
+}
+
+// wantEnded requires that what Start joins on its WaitGroup has ended.
+func (c *tailscaleChecks) wantEnded(t *testing.T) {
+	t.Helper()
+	select {
+	case <-c.ended:
+	default:
+		t.Errorf("at %v the auto-pilot still runs", time.Since(c.began))
+	}
+}
+
+// wantLines requires that a stream holds these lines and nothing else.
+func wantLines(t *testing.T, stream string, got *safeBuffer, want ...string) {
+	t.Helper()
+	if lines := strings.Join(append(want, ""), "\n"); got.String() != lines {
+		t.Errorf("%s holds %q, want %q", stream, got.String(), lines)
+	}
+}
+
+// TestTheBridgeAsksTailscaleAgainAfterAMissedStart pins what a reboot needs:
+// the bridge is up before Tailscale is, its first check misses, and 30 seconds
+// later it asks again and serves the certificate that was on disk all along.
+// The daemon's answer while it starts may be an error, or no error and no name
+// yet.
+func TestTheBridgeAsksTailscaleAgainAfterAMissedStart(t *testing.T) {
+	for _, first := range []struct {
+		name   string
+		answer tailscaleAnswer
+	}{
+		{"an error", tailscaleDown},
+		{"no suffix yet", tailscaleNoSuffix},
+		{"a suffix and no name yet", tailscaleNoName},
+	} {
+		tailscaleCase(t, first.name, tailscaleScript{answers: []tailscaleAnswer{first.answer, tailscaleUp}},
+			func(t *testing.T, c *tailscaleChecks) {
+				c.wantRoute(t, false)
+				c.at(29 * time.Second)
+				c.wantAsked(t, 0)
+				c.wantRoute(t, false)
+
+				c.at(30 * time.Second)
+				c.wantAsked(t, 0, 30*time.Second)
+				c.wantMinted(t)
+				c.wantRoute(t, true)
+				snap := c.a.Snapshot()
+				if snap.MagicDNSName != "bridge.example.ts.net" || !snap.CertPresent || snap.LastError != "" {
+					t.Errorf("once Tailscale has answered the snapshot is %+v", snap)
+				}
+			})
+	}
+}
+
+// TestAMissedDailyTailscaleCheckIsAskedAgain pins the same for a Tailscale that
+// restarts while the daily check runs.
+func TestAMissedDailyTailscaleCheckIsAskedAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := startTailscaleChecks(t, tailscaleScript{
+			answers: []tailscaleAnswer{tailscaleUp, tailscaleDown, tailscaleUp},
+		})
+		c.wantRoute(t, true)
+
+		c.at(tailscaleDay)
+		c.wantAsked(t, 0, tailscaleDay)
+		c.wantRoute(t, false)
+
+		c.at(tailscaleDay + 30*time.Second)
+		c.wantAsked(t, 0, tailscaleDay, tailscaleDay+30*time.Second)
+		c.wantMinted(t)
+		c.wantRoute(t, true)
+	})
+}
+
+// TestARemintClickAndTheTailscaleScheduleShareTheOutcome pins what the
+// console's button does to the waits. A click that finds Tailscale gone, or
+// back, sets the next check as the schedule's own answer would, and no other
+// click moves it.
+func TestARemintClickAndTheTailscaleScheduleShareTheOutcome(t *testing.T) {
+	tailscaleCase(t, "a miss in the daily wait",
+		tailscaleScript{answers: []tailscaleAnswer{tailscaleUp, tailscaleDown, tailscaleUp}},
+		func(t *testing.T, c *tailscaleChecks) {
+			c.at(12 * time.Hour)
+			c.a.RefreshNow(t.Context())
+			c.wantRoute(t, false)
+
+			c.at(12*time.Hour + 30*time.Second)
+			c.wantAsked(t, 0, 12*time.Hour, 12*time.Hour+30*time.Second)
+			c.wantRoute(t, true)
+		})
+
+	tailscaleCase(t, "an answer in a short wait",
+		tailscaleScript{answers: []tailscaleAnswer{tailscaleDown, tailscaleUp}},
+		func(t *testing.T, c *tailscaleChecks) {
+			c.at(10 * time.Second)
+			c.a.RefreshNow(t.Context())
+			c.wantRoute(t, true)
+			wantLines(t, "stdout", c.stdout, "tailscale (admin): bridge.example.ts.net is back")
+
+			c.at(10*time.Second + tailscaleDay)
+			c.wantAsked(t, 0, 10*time.Second, 10*time.Second+tailscaleDay)
+		})
+
+	tailscaleCase(t, "three misses in a short wait",
+		tailscaleScript{answers: append(slices.Repeat([]tailscaleAnswer{tailscaleDown}, 5), tailscaleUp)},
+		func(t *testing.T, c *tailscaleChecks) {
+			for _, when := range []time.Duration{5 * time.Second, 10 * time.Second, 15 * time.Second} {
+				c.at(when)
+				c.a.RefreshNow(t.Context())
+			}
+			c.at(90 * time.Second)
+			c.wantAsked(t, 0, 5*time.Second, 10*time.Second, 15*time.Second, 30*time.Second, 90*time.Second)
+			c.wantRoute(t, true)
+		})
+
+	// clickAndLeave is a click whose client goes away 5 seconds into the check.
+	clickAndLeave := func(t *testing.T, c *tailscaleChecks) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		time.AfterFunc(5*time.Second, cancel)
+		c.a.RefreshNow(ctx)
+	}
+	tailscaleCase(t, "a client that leaves in the daily wait",
+		tailscaleScript{answers: []tailscaleAnswer{tailscaleUp, tailscaleHangs, tailscaleUp}},
+		func(t *testing.T, c *tailscaleChecks) {
+			c.at(12 * time.Hour)
+			clickAndLeave(t, c)
+			c.wantRoute(t, true)
+
+			c.at(tailscaleDay)
+			c.wantAsked(t, 0, 12*time.Hour, tailscaleDay)
+			c.wantRoute(t, true)
+		})
+	tailscaleCase(t, "a client that leaves in a short wait",
+		tailscaleScript{answers: []tailscaleAnswer{tailscaleDown, tailscaleHangs, tailscaleUp}},
+		func(t *testing.T, c *tailscaleChecks) {
+			c.at(10 * time.Second)
+			clickAndLeave(t, c)
+			c.wantRoute(t, false)
+
+			c.at(30 * time.Second)
+			c.wantAsked(t, 0, 10*time.Second, 30*time.Second)
+			c.wantRoute(t, true)
+		})
+
+	tailscaleCase(t, "an answer the mint limit holds back",
+		tailscaleScript{
+			answers: []tailscaleAnswer{tailscaleUp, tailscaleDown, tailscaleUp},
+			mints:   []tailscaleMint{mintRefused, mintsAPair},
+			disk:    emptyDisk,
+		},
+		func(t *testing.T, c *tailscaleChecks) {
+			c.at(10 * time.Second)
+			missed := c.a.RefreshNow(t.Context())
+			c.at(20 * time.Second)
+			if got := c.a.RefreshNow(t.Context()); !reflect.DeepEqual(got, missed) {
+				t.Errorf("a click inside the mint limit was answered with %+v, want the last snapshot, %+v", got, missed)
+			}
+
+			c.at(40 * time.Second)
+			c.wantAsked(t, 0, 10*time.Second, 20*time.Second, 40*time.Second)
+			c.wantMinted(t, 0, 40*time.Second)
+			c.wantRoute(t, true)
+		})
+
+	tailscaleCase(t, "a miss while a scheduled mint runs",
+		tailscaleScript{
+			answers: []tailscaleAnswer{tailscaleUp, tailscaleDown, tailscaleUp},
+			mints: []tailscaleMint{func(ctx context.Context, certPath, keyPath string) error {
+				time.Sleep(20 * time.Second)
+				return mintsAPair(ctx, certPath, keyPath)
+			}},
+			disk: emptyDisk,
+		},
+		func(t *testing.T, c *tailscaleChecks) {
+			c.at(10 * time.Second)
+			c.a.RefreshNow(t.Context())
+			c.at(20 * time.Second)
+			c.wantRoute(t, false)
+
+			c.at(50 * time.Second)
+			c.wantAsked(t, 0, 10*time.Second, 50*time.Second)
+			c.wantMinted(t, 0)
+			c.wantRoute(t, true)
+		})
+
+	tailscaleCase(t, "a miss while a scheduled check runs and misses too",
+		tailscaleScript{answers: []tailscaleAnswer{
+			tailscaleUp, tailscaleAfter(10*time.Second, tailscaleDown), tailscaleDown, tailscaleUp,
+		}},
+		func(t *testing.T, c *tailscaleChecks) {
+			c.at(tailscaleDay + 5*time.Second)
+			c.a.RefreshNow(t.Context())
+
+			c.at(tailscaleDay + 70*time.Second)
+			c.wantAsked(t, 0, tailscaleDay, tailscaleDay+5*time.Second, tailscaleDay+70*time.Second)
+			c.wantRoute(t, true)
+		})
+}
+
+// TestTailscaleIsAskedLessOftenTheLongerItIsDown pins the waits: 30 seconds
+// after a first miss, twice as long after each further one, 15 minutes at most
+// for as long as it takes, a day after an answer, and 30 seconds again at the
+// next miss.
+func TestTailscaleIsAskedLessOftenTheLongerItIsDown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := startTailscaleChecks(t, tailscaleScript{answers: append(
+			slices.Repeat([]tailscaleAnswer{tailscaleDown}, 8), tailscaleUp, tailscaleDown, tailscaleUp)})
+		asked := []time.Duration{0}
+		for _, wait := range []time.Duration{
+			30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute,
+			15 * time.Minute, 15 * time.Minute, 15 * time.Minute, tailscaleDay, 30 * time.Second,
+		} {
+			asked = append(asked, asked[len(asked)-1]+wait)
+		}
+		c.at(asked[len(asked)-1])
+		c.wantAsked(t, asked...)
+		c.wantRoute(t, true)
+	})
+}
+
+// TestASettledTailscaleAnswerWaitsForTheDailyCheck pins the answers after which
+// asking sooner would gain nothing: a host without Tailscale, and a complete
+// answer whatever became of the certificate after it, since mints have a quota.
+// Each ends a row of misses too.
+func TestASettledTailscaleAnswerWaitsForTheDailyCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		script        tailscaleScript
+		asked, minted []time.Duration
+	}{
+		{
+			name:   "no Tailscale on the host",
+			script: tailscaleScript{answers: []tailscaleAnswer{tailscaleNotInstalled}},
+			asked:  []time.Duration{0, tailscaleDay},
+		},
+		{
+			name: "a mint that is refused",
+			script: tailscaleScript{
+				answers: []tailscaleAnswer{tailscaleUp},
+				mints:   []tailscaleMint{mintRefused},
+				disk:    emptyDisk,
+			},
+			asked:  []time.Duration{0, tailscaleDay},
+			minted: []time.Duration{0, tailscaleDay},
+		},
+		{
+			name:   "no Tailscale on the host after a miss",
+			script: tailscaleScript{answers: []tailscaleAnswer{tailscaleDown, tailscaleNotInstalled}},
+			asked:  []time.Duration{0, 30 * time.Second, 30*time.Second + tailscaleDay},
+		},
+		{
+			name: "no folder for the certificate after a miss",
+			script: tailscaleScript{
+				answers: []tailscaleAnswer{tailscaleDown, tailscaleUp},
+				disk: func(t *testing.T, dataDir string) {
+					t.Helper()
+					if err := os.MkdirAll(dataDir, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dataDir, "tls"), nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+			asked: []time.Duration{0, 30 * time.Second, 30*time.Second + tailscaleDay},
+		},
+	} {
+		tailscaleCase(t, tc.name, tc.script, func(t *testing.T, c *tailscaleChecks) {
+			c.at(tc.asked[len(tc.asked)-1])
+			c.wantAsked(t, tc.asked...)
+			c.wantMinted(t, tc.minted...)
+		})
+	}
+}
+
+// TestATailscaleCallThatHangsEndsWithItsLimit pins the two limits that keep one
+// call from ending every later check: 30 seconds for the check, which is then a
+// miss, and 10 minutes for the mint, which is then a failed mint.
+func TestATailscaleCallThatHangsEndsWithItsLimit(t *testing.T) {
+	tailscaleCase(t, "the check",
+		tailscaleScript{answers: []tailscaleAnswer{tailscaleHangs, tailscaleUp}},
+		func(t *testing.T, c *tailscaleChecks) {
+			c.at(29 * time.Second)
+			wantLines(t, "stderr", c.stderr)
+			c.at(30 * time.Second)
+			wantLines(t, "stderr", c.stderr, "tailscale (startup): detect failed: tailscale status: signal: killed")
+
+			c.at(60 * time.Second)
+			c.wantAsked(t, 0, 60*time.Second)
+			c.wantRoute(t, true)
+		})
+
+	tailscaleCase(t, "the first mint",
+		tailscaleScript{
+			answers: []tailscaleAnswer{tailscaleUp},
+			mints:   []tailscaleMint{mintHangs, mintsAPair},
+			disk:    emptyDisk,
+		},
+		func(t *testing.T, c *tailscaleChecks) {
+			c.at(10*time.Minute - time.Second)
+			wantLines(t, "stderr", c.stderr)
+			c.at(10 * time.Minute)
+			wantLines(t, "stderr", c.stderr, "tailscale (startup): mint failed: context deadline exceeded")
+
+			c.at(10*time.Minute + tailscaleDay)
+			c.wantAsked(t, 0, 10*time.Minute+tailscaleDay)
+			c.wantMinted(t, 0, 10*time.Minute+tailscaleDay)
+			c.wantRoute(t, true)
+		})
+}
+
+// TestMissedTailscaleChecksKeepTheLogShort pins what a Tailscale that is down
+// for hours writes: its first miss, a later one only where its text is another,
+// every miss of the button, and one line once the name is back. An answer with
+// no name in it writes nothing, before or after.
+func TestMissedTailscaleChecksKeepTheLogShort(t *testing.T) {
+	const (
+		down   = "tailscale (startup): detect failed: tailscale status: exit status 1"
+		isBack = "tailscale (retry): bridge.example.ts.net is back"
+	)
+	tailscaleCase(t, "ten equal misses then another one",
+		tailscaleScript{answers: append(slices.Repeat([]tailscaleAnswer{tailscaleDown}, 10),
+			tailscaleFails("tailscale status: exit status 2"), tailscaleUp)},
+		func(t *testing.T, c *tailscaleChecks) {
+			c.at(75*time.Minute + 30*time.Second) // the tenth
+			wantLines(t, "stderr", c.stderr, down)
+			c.at(90*time.Minute + 30*time.Second)
+			wantLines(t, "stderr", c.stderr, down, "tailscale (retry): detect failed: tailscale status: exit status 2")
+			wantLines(t, "stdout", c.stdout)
+			c.at(105*time.Minute + 30*time.Second)
+			wantLines(t, "stdout", c.stdout, isBack)
+		})
+
+	tailscaleCase(t, "ten answers with no name",
+		tailscaleScript{answers: append(slices.Repeat([]tailscaleAnswer{tailscaleNoSuffix}, 10), tailscaleUp)},
+		func(t *testing.T, c *tailscaleChecks) {
+			c.at(90*time.Minute + 30*time.Second)
+			c.wantRoute(t, true)
+			wantLines(t, "stderr", c.stderr)
+			wantLines(t, "stdout", c.stdout)
+		})
+
+	tailscaleCase(t, "an answer with no name between two equal misses",
+		tailscaleScript{answers: []tailscaleAnswer{tailscaleDown, tailscaleNoSuffix, tailscaleDown, tailscaleUp}},
+		func(t *testing.T, c *tailscaleChecks) {
+			c.at(3*time.Minute + 30*time.Second)
+			wantLines(t, "stderr", c.stderr, down)
+			wantLines(t, "stdout", c.stdout, isBack)
+		})
+
+	tailscaleCase(t, "an equal miss of the button",
+		tailscaleScript{answers: append(slices.Repeat([]tailscaleAnswer{tailscaleDown}, 3), tailscaleUp)},
+		func(t *testing.T, c *tailscaleChecks) {
+			c.at(10 * time.Second)
+			c.a.RefreshNow(t.Context())
+			c.at(90 * time.Second)
+			wantLines(t, "stderr", c.stderr, down, "tailscale (admin): detect failed: tailscale status: exit status 1")
+			wantLines(t, "stdout", c.stdout, isBack)
+		})
+
+	tailscaleCase(t, "the same miss a day later",
+		tailscaleScript{answers: []tailscaleAnswer{tailscaleDown, tailscaleUp, tailscaleDown, tailscaleUp}},
+		func(t *testing.T, c *tailscaleChecks) {
+			c.at(60*time.Second + tailscaleDay)
+			wantLines(t, "stderr", c.stderr, down, "tailscale (renew): detect failed: tailscale status: exit status 1")
+			wantLines(t, "stdout", c.stdout, isBack, isBack)
+		})
+}
+
+// TestAStoppedTailscaleCheckAsksNothingMore pins the stop, in a short wait and
+// while a check runs: serve's own, which leaves the snapshot as it was, and
+// Disable, whose snapshot stays. Neither is followed by a check, a certificate
+// or a line, and a click that Disable overtakes changes nothing either.
+func TestAStoppedTailscaleCheckAsksNothingMore(t *testing.T) {
+	switchedOff := tailscaleStatus{
+		LastError: "Tailscale integration disabled by operator (Settings → Networking → tailscale.mode)",
+	}
+	for _, during := range []struct {
+		name   string
+		answer tailscaleAnswer
+	}{
+		{"a short wait", tailscaleDown},
+		{"a check", tailscaleHangs},
+	} {
+		for _, stop := range []struct {
+			name string
+			do   func(c *tailscaleChecks)
+			want func(before tailscaleStatus) tailscaleStatus
+		}{
+			{
+				"a cancelled context", func(c *tailscaleChecks) { c.cancel() },
+				func(before tailscaleStatus) tailscaleStatus { return before },
+			},
+			{
+				"Disable", func(c *tailscaleChecks) { c.a.Disable() },
+				func(tailscaleStatus) tailscaleStatus { return switchedOff },
+			},
+		} {
+			tailscaleCase(t, stop.name+" in "+during.name,
+				tailscaleScript{answers: []tailscaleAnswer{during.answer, tailscaleUp}},
+				func(t *testing.T, c *tailscaleChecks) {
+					c.at(10 * time.Second)
+					want, said := stop.want(c.a.Snapshot()), c.stderr.String()
+					stop.do(c)
+					synctest.Wait()
+					c.wantEnded(t)
+
+					c.at(48 * time.Hour)
+					c.wantAsked(t, 0)
+					c.wantRoute(t, false)
+					if got := c.a.Snapshot(); !reflect.DeepEqual(got, want) {
+						t.Errorf("after the stop the snapshot is %+v, want %+v", got, want)
+					}
+					if got := c.stdout.String() + c.stderr.String(); got != said {
+						t.Errorf("the stop left the log at %q, and it now holds %q", said, got)
+					}
+				})
+		}
+	}
+
+	for _, late := range []struct {
+		name   string
+		answer tailscaleAnswer
+	}{
+		{"misses", tailscaleDown},
+		{"is answered", tailscaleUp},
+	} {
+		tailscaleCase(t, "Disable during a click that then "+late.name,
+			tailscaleScript{answers: []tailscaleAnswer{tailscaleUp, tailscaleAfter(20*time.Second, late.answer)}},
+			func(t *testing.T, c *tailscaleChecks) {
+				time.AfterFunc(10*time.Second, c.a.Disable)
+				c.a.RefreshNow(t.Context())
+				c.wantEnded(t)
+				c.wantRoute(t, false)
+				if got := c.a.Snapshot(); !reflect.DeepEqual(got, switchedOff) {
+					t.Errorf("after Disable the snapshot is %+v, want %+v", got, switchedOff)
+				}
+				wantLines(t, "stderr", c.stderr)
+				wantLines(t, "stdout", c.stdout)
+			})
 	}
 }

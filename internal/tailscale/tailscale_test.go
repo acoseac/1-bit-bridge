@@ -263,6 +263,62 @@ func TestDetect_MagicDNSDisabledReportsLastError(t *testing.T) {
 	}
 }
 
+// --- both calls' environment ---
+
+// TestBothCallsAskTailscaleForItsCommandLine pins TAILSCALE_BE_CLI=1 in the
+// environment of both calls, over another value the bridge was started with and
+// beside the rest of that environment. On macOS the program may be the
+// Tailscale app itself, which decides from its surroundings whether to act as a
+// command or to open, and a LaunchAgent gives it neither TERM nor SHLVL to go by.
+func TestBothCallsAskTailscaleForItsCommandLine(t *testing.T) {
+	skipOnNoSh(t)
+	dir := t.TempDir()
+	stub, seen := filepath.Join(dir, "tailscale"), filepath.Join(dir, "seen")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TAILSCALE_BE_CLI", "0")
+	t.Setenv("KEPT", "kept")
+	// Not fakeCmd, which quotes its text and would print the two names: this
+	// script reads the variables its own process was given.
+	orig := commandContext
+	commandContext = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		return exec.CommandContext(ctx, "/bin/sh", "-c",
+			`printf '%s %s' "$TAILSCALE_BE_CLI" "$KEPT" > "$0" && echo '{}'`, seen)
+	}
+	t.Cleanup(func() { commandContext = orig })
+
+	for _, call := range []struct {
+		name string
+		run  func() error
+	}{
+		{"status", func() error {
+			_, err := Detect(t.Context())
+			return err
+		}},
+		{"cert", func() error {
+			return MintCert(t.Context(), stub, "bridge.example.ts.net", filepath.Join(dir, "cert"), filepath.Join(dir, "key"))
+		}},
+	} {
+		t.Run(call.name, func(t *testing.T) {
+			if err := call.run(); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(seen)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != "1 kept" {
+				t.Errorf("the process saw %q, want TAILSCALE_BE_CLI=1 and the bridge's own KEPT=kept", got)
+			}
+			if err := os.Remove(seen); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 // --- LECertPaths / EnsureCertDir ---
 
 func TestLECertPaths_FixedFilenameNotMagicDNSKeyed(t *testing.T) {
