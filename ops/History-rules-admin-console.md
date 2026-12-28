@@ -818,8 +818,12 @@
   (`logStaging`), since a root taken out by mistake comes back.
 
   **The copy** (`copyIn`, in `commitOne`) stands in the rename's place, under
-  the same locks and after the same checks. It goes to a new file (`O_EXCL`)
-  directly under the root's `.bridge-upload/`, where no scan looks and where
+  the same locks and after the same checks. Each copy asks B776's guard again:
+  the commit asked when it began, and a volume that goes away between two files
+  would leave the next one on the bare mount point, reported as committed and
+  its part deleted, for the scans to read as what the library holds. Without
+  the setting the parts go away with the volume. The copy goes to a new file
+  (`O_EXCL`) directly under the root's `.bridge-upload/`, where no scan looks and where
   the sweep clears what a crash leaves. It is hashed as it is copied and
   refused unless its length and hash are what the session recorded. Its sync
   and its close are both asked, since a share can report a failed write as late
@@ -855,11 +859,12 @@
   The check of the folder is `config-lifecycle.md`'s.
 
   **Don't write under a file's final name or remove first what it replaces,
-  tell a session's root by its manifest, look for a session anywhere but in
-  `places`, let a place that cannot be read hide a session in another, let the
-  sweep or an abandon touch a session whose commit runs, remove from that
-  folder anything but an expired session of a configured root, or fall back to
-  the library where the folder cannot be used.**
+  copy a file without asking for its library again, tell a session's root by
+  its manifest, look for a session anywhere but in `places`, let a place that
+  cannot be read hide a session in another, let the sweep or an abandon touch a
+  session whose commit runs, remove from that folder anything but an expired
+  session of a configured root, or fall back to the library where the folder
+  cannot be used.**
   (`TestAnUploadIsPreparedOutsideItsLibrary`,
   `TestAStagedSessionIsFinishedAfterARestart`,
   `TestAStagedSessionsRootIsToldByItsFolder`,
@@ -875,6 +880,7 @@
   `TestNobodySeesAHalfCopiedFile`,
   `TestACopyThatFailsLeavesTheLibraryAsItWas`,
   `TestAStagedFileChangedAfterItsUploadIsNotCopiedIn`,
+  `TestAFileIsNotCopiedToWhereItsLibraryWas`,
   `TestAKilledCommitIsFinishedByTheNext`,
   `TestTheSweepLeavesARunningCommitAlone`,
   `TestAnAbandonIsRefusedWhileTheCommitRuns`,

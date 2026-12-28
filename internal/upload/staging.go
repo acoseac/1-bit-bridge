@@ -106,7 +106,15 @@ type copyFile interface {
 // own staging folder, and answers nil only for a copy that is whole, is what
 // the session recorded, and is on the disk. What a failed one leaves is the
 // caller's to remove.
-func (m *Manager) copyIn(part, to string, want fileState) error {
+//
+// It asks for the library first. The commit asked when it began, which can be
+// long ago, and a volume that went away since then leaves its mount point: a
+// copy there, and then the file at dest, would be read as what the library
+// holds (backlog B776).
+func (m *Manager) copyIn(part, to, dest string, want fileState) error {
+	if m.guard([]string{to, dest}) != nil {
+		return errors.New("the library folder reads as a volume that is not mounted; upload the file again once it is")
+	}
 	src, err := os.Open(part)
 	if err != nil {
 		return err
@@ -123,11 +131,9 @@ func (m *Manager) copyIn(part, to string, want fileState) error {
 	if err == nil && (n != want.Offset || hex.EncodeToString(h.Sum(nil)) != want.SHA256) {
 		err = errors.New("the staged file is not what was uploaded; upload it again")
 	}
-	if err == nil {
-		err = dst.Sync()
-	}
-	// A network share can report a failed write as late as the close.
-	return cmp.Or(err, dst.Close())
+	// The first that failed. A network share can report a failed write as late
+	// as the close.
+	return cmp.Or(err, dst.Sync(), dst.Close())
 }
 
 // pathless says why a copy did not land, naming no path. A mount nested in the

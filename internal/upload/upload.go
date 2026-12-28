@@ -189,8 +189,9 @@ func WithReclaimable(fn func(root string) int64) Option {
 // every path a request would write (a create's staging and its declared
 // destinations, a chunk's staging, a commit's destinations), and for every
 // root when a session is in none, and an answer that is not nil refuses the
-// whole request with it. cmd/bridge passes the scanner's
-// (manifest.Scanner.WriteGuard).
+// whole request with it. A commit that copies its files asks again before each
+// one, and there the answer refuses that file alone (copyIn). cmd/bridge passes
+// the scanner's (manifest.Scanner.WriteGuard).
 func WithRootGuard(fn func(paths []string) error) Option {
 	return func(m *Manager) { m.rootGuard = fn }
 }
@@ -1031,7 +1032,7 @@ func (m *Manager) commitOne(doc sessionDoc, sid string, fd fileDoc) (CommitOutco
 	if filepath.Dir(part) != filepath.Join(own, sid) {
 		from, reason = filepath.Join(own, "."+newID()+".tmp"), pathless
 		defer func() { _ = os.Remove(from) }() // of a copy that landed, nothing is left there
-		if err := m.copyIn(part, from, st); err != nil {
+		if err := m.copyIn(part, from, dest, st); err != nil {
 			out.Status, out.Reason = "failed", reason(err)
 			return out, ""
 		}
