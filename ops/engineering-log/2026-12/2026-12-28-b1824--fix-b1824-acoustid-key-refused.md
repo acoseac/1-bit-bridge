@@ -88,11 +88,12 @@ build-all` and `make docs-check` are clean. The other packages' tests were not r
 
 ### After the review
 
-Three faults of the first round, each red first in a commit of its own, then corrected:
+Four faults of the first round, each red first in a commit of its own, then corrected:
 
 - **A refusal longer than 512 bytes passed for an ordinary error.** `get` kept the first 512 bytes of an error status's
   body and `KeyRefusal` read the code out of those, so the song was kept as unmatched and the text, which can repeat the
   key, was logged. The code is now read from up to 64 KiB, and the key is taken out before the text is cut.
+- **An error under HTTP 200 repeated its message as it came.** The key is taken out of that too.
 - **A late worker could drop a newer pass's match.** It put its own match in memory first and forgot the song when it
   found its pass gone. Now `fingerprintAll` keeps a match, under the lock that says whether the pass still takes one.
 - **A rate limit was lost when another worker's refusal ended the pass.** It is noted before anything else is asked.
@@ -107,5 +108,5 @@ the log has both lines.
 
 ### Not verified
 
-AcoustID was not asked. The Jobs page was not opened in a browser; its script ran under node. No test ran on macOS or on
-Windows.
+AcoustID was not asked. The Jobs page was not opened in a browser; its script ran under node. No test ran on
+Windows, and on macOS only those named under "After the review".

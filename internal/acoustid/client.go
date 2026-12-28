@@ -170,12 +170,18 @@ func newHTTPError(status int, body []byte, key string) *httpError {
 	if json.Unmarshal(body, &payload) == nil && payload.Error != nil {
 		e.Code = payload.Error.Code
 	}
-	text := string(body)
-	if key != "" {
-		text = strings.ReplaceAll(text, key, "[key]")
-	}
+	text := withoutKey(string(body), key)
 	e.Body = strings.TrimSpace(text[:min(len(text), errorExcerptBytes)])
 	return e
+}
+
+// withoutKey is text with the application key taken out of it. The keys
+// AcoustID gives out are letters and digits, which no encoding changes.
+func withoutKey(text, key string) string {
+	if key == "" {
+		return text
+	}
+	return strings.ReplaceAll(text, key, "[key]")
 }
 
 func (e *httpError) Error() string {
@@ -447,7 +453,7 @@ func (c *Client) Lookup(ctx context.Context, fp Fingerprint) ([]Result, error) {
 	if payload.Status != "ok" {
 		code, msg := 0, "unknown error"
 		if payload.Error != nil {
-			code, msg = payload.Error.Code, payload.Error.Message
+			code, msg = payload.Error.Code, withoutKey(payload.Error.Message, key)
 		}
 		// Typed, not fmt.Errorf: the CODE is the only thing that says whether
 		// this is worth retrying, and discarding it made every envelope error
