@@ -590,7 +590,8 @@ type signOutOthersResponse struct {
 //
 // The session middleware has validated the caller's session by the time
 // this runs, so a refusal here is a race with a sign-out from elsewhere.
-// The ended sessions are refused from their next request on.
+// The ended sessions are refused from their next request on, and a live feed
+// one of them opened ends at its next check.
 func (s *Server) apiSignOutOtherSessions(w http.ResponseWriter, r *http.Request) {
 	if s.deps.AdminAuth == nil {
 		writeError(w, http.StatusServiceUnavailable, "auth_disabled", msgAuthNotConfigured)
@@ -686,8 +687,8 @@ func (s *Server) cookieSecure() bool {
 
 // requireSession enforces an authenticated session. Used by the
 // sessionMiddleware as the common gate; not registered as a route
-// handler directly. Returns the session info via context for
-// downstream handlers that want to log the operator's identity.
+// handler directly. It returns a copy of the session, and the middleware
+// tells downstream handlers only that one was there (sessionAdmittedKey).
 func (s *Server) requireSession(r *http.Request) (*adminauth.Session, error) {
 	if s.deps.AdminAuth == nil {
 		return nil, errors.New("admin auth not configured")
