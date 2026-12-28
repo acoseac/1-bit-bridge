@@ -551,10 +551,12 @@ explicitly in `bridge.yaml` — deterministic regardless of the
 container's CPU-limit flavor. Docker `--cpus` / `--cpuset-cpus` are a
 useful complementary throttle on top.
 
-> Optional hygiene: mounting `/tmp` as `tmpfs` is fine, but note it's
-> not the bottleneck here — the sox pipeline writes its `.tmp` sidecar
-> under `variantsDir` (atomic rename) and analysis decodes stream over
-> stdout pipes, so the heavy write path is the `variantsDir` volume.
+> Optional hygiene: `/tmp` can be a `tmpfs`, but conversions may need more
+> room than it has. While sox writes a copy under `variantsDir`, it also
+> keeps a scratch file in `/tmp`: about 460 MB for five minutes of stereo
+> at 192 kHz, twice that at 384 kHz, for each worker. `upscale.tempDir`
+> moves these files to another folder, which belongs on a local disk.
+> Analysis keeps none: its decodes stream over stdout pipes.
 
 ## Admin console access
 
@@ -734,6 +736,9 @@ scanIntervalSec: 21600        # 6h (the default) — keep it high on a
 upscale:
   enabled: true
   variantsDir: /transcoded    # matches the volume above; absolute, off /data
+  # tempDir: /scratch         # sox's scratch, if /tmp is too small: a mounted
+                              # local volume, chowned like the one above, not
+                              # inside the library and not on a network mount
   workers: 2                  # deterministic bound (optional)
 analysis:
   enabled: true
