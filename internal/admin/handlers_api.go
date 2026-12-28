@@ -2003,6 +2003,16 @@ func (s *Server) apiRootsAdd(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "not-a-dir", errMsgRootNotAFolder)
 		return
 	}
+	// A folder that is, or holds, one of the bridge's own output folders
+	// (backlog B1865), in fixed words, asked of the settings the bridge runs
+	// on. It comes before the console's lock and before the change of roots
+	// stops a scan: a folder refused here costs no scan, and an output folder
+	// on a disk that does not answer holds up this request alone.
+	// applyRootAddition asks again in the save's turn.
+	if err := s.deps.CfgHolder.Load().CheckAddedRoot(abs); err != nil {
+		writeError(w, http.StatusConflict, "holds-output-folder", err.Error())
+		return
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2034,10 +2044,11 @@ func (s *Server) apiRootsAdd(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// applyRootAddition wipes on a single-to-multi flip, in the save's turn of
-// bridge.yaml's lock and after its comparison of the file, saves the root
-// list and points the scanner at it. CommitRootChange calls it while it
-// holds the scanner lock, after the previous scan has stopped writing.
+// applyRootAddition asks CheckAddedRoot again and wipes on a single-to-multi
+// flip, both in the save's turn of bridge.yaml's lock and after its
+// comparison of the file, saves the root list and points the scanner at it.
+// CommitRootChange calls it while it holds the scanner lock, after the
+// previous scan has stopped writing.
 func (s *Server) applyRootAddition(w http.ResponseWriter, r *http.Request, abs string, newList, current []string, willTransition bool) {
 	// A single↔multi transition changes the stored path form
 	// (bare "Artist/…" vs "<basename>/Artist/…"), so filesystem tracks
@@ -2068,7 +2079,12 @@ func (s *Server) applyRootAddition(w http.ResponseWriter, r *http.Request, abs s
 	// before the wipe starts (check): it reads the file again, and refuses a
 	// root list another writer changed too, and a file the save would write
 	// that the next start would refuse (another writer's variants folder
-	// below the added root), before anything is unlinked (backlog B535). No
+	// below the added root), before anything is unlinked (backlog B535). An
+	// output folder saved through this bridge since apiRootsAdd asked is no
+	// other writer's change, and check reads what the save would write only
+	// beside one: it is in the settings the clone was taken from, and
+	// CheckAddedRoot, asked of the clone ahead of all this, refuses the add
+	// for it (backlog B1865). No
 	// destructive step runs before a check that could refuse it: an add
 	// that takes the library past two roots wipes nothing, and the holder
 	// checks its file again once fn returns, before the save. The one
@@ -2090,6 +2106,9 @@ func (s *Server) applyRootAddition(w http.ResponseWriter, r *http.Request, abs s
 	// can't be silently dropped by our Save. If Save fails the clone
 	// is discarded — no manual rollback required.
 	err := s.deps.CfgHolder.UpdateChecked(s.deps.CfgPath, func(next *config.Config, check func() error) error {
+		if err := next.CheckAddedRoot(abs); err != nil {
+			return &cfgAbort{status: http.StatusConflict, code: "holds-output-folder", msg: err.Error()}
+		}
 		next.LibraryRoots = newList
 		if willTransition {
 			if err := check(); err != nil {
@@ -2120,8 +2139,9 @@ func (s *Server) applyRootAddition(w http.ResponseWriter, r *http.Request, abs s
 		// until the next scheduled/manual scan. Kick off a best-effort
 		// scan against the RESTORED
 		// (previous) roots so the outage is bounded by one scan-duration
-		// rather than one scan-interval. The 500 the user sees is the
-		// real failure (Save); a compensating-scan failure is an
+		// rather than one scan-interval. The answer the user sees is the
+		// real failure (Save's 500, or CheckAddedRoot's 409, which comes
+		// before the wipe); a compensating-scan failure is an
 		// additional recovery attempt, so we log (not return) any
 		// error it produces for server-side observability.
 		if wiped {
@@ -2131,9 +2151,9 @@ func (s *Server) applyRootAddition(w http.ResponseWriter, r *http.Request, abs s
 			s.deps.Manifest.RetargetFirstIndexedCarry(r.Context(), carryGen, false)
 		}
 		// The in-flight scan was cancelled. Redo it against the roots
-		// still configured: the save did not move them.
+		// still configured: neither a failed save nor a refusal moved them.
 		s.spawnBackgroundScan("compensating-scan (add)")
-		writeSaveConfigErr(w, err)
+		writeCfgUpdateErr(w, err)
 		return
 	}
 	s.deps.Scanner.SetRoots(newList)

@@ -4281,28 +4281,30 @@ func validateVariantsDir(variantsDir string, libraryRoots []string) error {
 	// Major on PR D1): a lexical-only check could be bypassed by a symlink in
 	// either the variantsDir OR a library root that resolves into the other
 	// tree, and on Windows by a junction, which fsutil resolves too since
-	// filepath.EvalSymlinks stopped following one (Go 1.23). fsutil.IsUnderAny is the single canonical form, shared with the
-	// admin handler + the `bridge variants move` CLI so all three stay in
-	// lockstep.
+	// filepath.EvalSymlinks stopped following one (Go 1.23). fsutil.IsUnderAny is the single canonical form, shared with
+	// CheckAddedRoot, the admin handler + the `bridge variants move` CLI so
+	// all of them stay in lockstep.
 	if matched := rootContainment(variantsDir, libraryRoots); matched != "" {
 		return fmt.Errorf("must not be under a library root, %s (variants would tangle with source files)", libraryRootIndex(matched, libraryRoots))
 	}
 	return nil
 }
 
-// rootContainment is how Validate asks whether a directory setting resolves
-// under a library root: fsutil.IsUnderAny, which resolves each root, so a
-// load of a config that sets upscale.variantsDir or upscale.tempDir waits on
-// every root, one whose mount does not answer included (bridge doctor bounds
-// its load for that, backlog B650). SetRootContainmentForTest replaces it.
+// rootContainment is how Validate and CheckAddedRoot ask whether a directory
+// setting resolves under a library root: fsutil.IsUnderAny, which resolves
+// each root, so a load of a config that sets upscale.variantsDir or
+// upscale.tempDir waits on every root, one whose mount does not answer
+// included (bridge doctor bounds its load for that, backlog B650).
+// SetRootContainmentForTest replaces it.
 var rootContainment = fsutil.IsUnderAny
 
 // SetRootContainmentForTest makes Validate's checks of upscale.variantsDir
-// and upscale.tempDir against the library roots ask fn in place of
-// fsutil.IsUnderAny, and returns what puts it back: a test stands in for a
-// root whose resolution does not answer, which no filesystem a test can make
-// provides. Tests only, and process-global: a test that sets it does not call
-// t.Parallel, and puts it back once every load it started has returned.
+// and upscale.tempDir against the library roots, and CheckAddedRoot's against
+// a folder being added, ask fn in place of fsutil.IsUnderAny, and returns what
+// puts it back: a test stands in for a root whose resolution does not answer,
+// which no filesystem a test can make provides. Tests only, and
+// process-global: a test that sets it does not call t.Parallel, and puts it
+// back once every load it started has returned.
 func SetRootContainmentForTest(fn func(candidate string, roots []string) string) (restore func()) {
 	prev := rootContainment
 	rootContainment = fn
@@ -4337,6 +4339,29 @@ func validateRenderTempDir(tempDir string, libraryRoots []string) error {
 	}
 	if matched := rootContainment(tempDir, libraryRoots); matched != "" {
 		return fmt.Errorf("must not be under a library root, %s (render scratch would land inside the read-only library)", libraryRootIndex(matched, libraryRoots))
+	}
+	return nil
+}
+
+// CheckAddedRoot refuses a folder about to join the library where
+// upscale.variantsDir or upscale.tempDir, when set, is that folder or lies in
+// it (backlog B1865). Validate refuses a config that says so, and the bridge
+// would not start on it, but a library that goes from one folder to more has
+// dropped its index and unlinked its converted copies before a save or a load
+// could say it. Both ways of adding a folder ask this before they change
+// anything, and show its words as they are: they name the setting and no path.
+//
+// The two are the only rules of Validate that one more folder can break, so
+// no candidate config is loaded to find out. An empty setting refuses
+// nothing: its default lies in the data directory, which the scan leaves out,
+// or in the system's temp folder.
+func (c *Config) CheckAddedRoot(root string) error {
+	added := []string{root}
+	if dir := c.Upscale.VariantsDir; dir != "" && rootContainment(dir, added) != "" {
+		return errors.New("this folder is, or holds, the folder for converted files (upscale.variantsDir), and the bridge would not start with it in the library: choose another folder, or set upscale.variantsDir to one outside it first")
+	}
+	if dir := c.Upscale.TempDir; dir != "" && rootContainment(dir, added) != "" {
+		return errors.New("this folder is, or holds, the folder the bridge renders in (upscale.tempDir), and the bridge would not start with it in the library: choose another folder, or set upscale.tempDir to one outside it first")
 	}
 	return nil
 }
