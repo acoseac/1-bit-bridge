@@ -1,6 +1,7 @@
 package upnpingest
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -769,8 +770,10 @@ func buildTrackAndRouting(w upnp.Walked, serverUDN string, walkStart time.Time) 
 		Genre:       w.Genre,
 		Codec:       codecFromExtension(w.Path),
 		Enriched:    &enriched,
-		AlbumArtist: w.Artist, // best-effort fallback; the DIDL rarely separates
+		AlbumArtist: cmp.Or(w.AlbumArtist, w.Artist), // the track's where the server names none
 	}
+	// Leaves a row that has an artist and an album as it is, which is why
+	// the album's artist is set above.
 	fillFromContainerPath(tr)
 	if w.TrackNumber > 0 {
 		tn := w.TrackNumber
