@@ -409,6 +409,32 @@ libraryName: "My Music Library"
 # artwork:
 #   cacheMaxBytes: 2147483648   # 2 GiB
 
+# upload: where the console's uploads are prepared. By default the bridge
+#   writes each piece of a file, as it arrives, into a hidden folder inside the
+#   library folder (.bridge-upload), and at the end renames the finished file
+#   into its place. For a library on a network share, a slow disk or a mounted
+#   object store, stagingDir names a folder on another disk for those pieces:
+#   the library then gets each file once, as a copy whose bytes are compared
+#   with the upload's as they are written, and which is then renamed into its
+#   place. An upload leaves a small mark in the library's .bridge-upload folder
+#   as it begins, and nothing is copied without it: then the library's disk is
+#   not mounted, or that folder was cleared. The end of an upload waits for the
+#   copy: on a library that takes minutes per file, a proxy in front of the
+#   console may give up while the bridge goes on and finishes, and the files
+#   then appear after the scan. A relative path resolves beside this file. The
+#   folder must not be, hold or lie inside a library folder, dataDir,
+#   upscale.variantsDir, upscale.tempDir or autocert.cacheDir. The bridge makes
+#   its last part where that alone is missing, and does not start with a folder
+#   it cannot use, so mount its disk first. Both disks need room for an upload,
+#   and one disk that holds both needs it twice. Read at start-up: a change
+#   takes a restart, and an upload begun in one folder is not looked for in
+#   another. A release from before this key refuses a file that writes it:
+#   delete the key before rolling back to one. BRIDGE_UPLOAD_STAGING_DIR sets
+#   it too, and costs no rollback. README, "Preparing uploads on another disk",
+#   has the rest.
+# upload:
+#   stagingDir: "/srv/bridge-uploads"
+
 # demo: read-only public demo posture (the bridge.1-bit.app fixture the
 #   iOS app's "Add demo bridge" action points at). When enabled, playlist
 #   backup, favorites and playback-history uploads are DISABLED (their

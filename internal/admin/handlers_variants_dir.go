@@ -148,6 +148,9 @@ func (s *Server) apiVariantsDirPatch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		next.Upscale.VariantsDir = req.Path
+		if err := next.CheckUploadStagingOverlap(); err != nil {
+			return &cfgAbort{status: http.StatusBadRequest, code: "overlaps-upload-staging", msg: err.Error()}
+		}
 		return nil
 	})
 	if err != nil {

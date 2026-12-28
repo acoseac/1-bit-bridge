@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"path/filepath"
 	"reflect"
@@ -297,14 +298,16 @@ func (c *Config) normalizeSettings() error {
 // process was started with applied, its relative paths resolved against the
 // directory Load takes from path, then normalized and validated, all without
 // a word, so a refused candidate neither logs nor moves the player-off reason
-// (NormalizeAndValidateQuiet). The next start reads those variables too, so a
-// variable that gives what the file leaves out (BRIDGE_LIBRARY_ROOTS's roots)
-// or sets a value the file holds counts here as it will then: without them, a
-// file whose roots a variable gives would never load (B535's round 3). An
-// OpenHome surface on a port another listener of serve binds is taken, as
-// Load takes it, turning the player off over it (openHomeClashes says which),
-// and the file another writer left and the merged file are loaded alike, so
-// their clashes compare like for like. Its error says why, naming no value.
+// (NormalizeAndValidateQuiet). Serve's own refusal of an upload.stagingDir that
+// overlaps another folder counts with them (CheckUploadStagingOverlap, backlog
+// B1946). The next start reads those variables too, so a variable that gives
+// what the file leaves out (BRIDGE_LIBRARY_ROOTS's roots) or sets a value the
+// file holds counts here as it will then: without them, a file whose roots a
+// variable gives would never load (B535's round 3). An OpenHome surface on a
+// port another listener of serve binds is taken, as Load takes it, turning the
+// player off over it (openHomeClashes says which), and the file another writer
+// left and the merged file are loaded alike, so their clashes compare like for
+// like. Its error says why, naming no value.
 func loadsAtNextStart(path string, data []byte) (*Config, error) {
 	var c Config
 	if err := DecodeFile(data, &c); err != nil {
@@ -317,7 +320,7 @@ func loadsAtNextStart(path string, data []byte) (*Config, error) {
 		return nil, fmt.Errorf("abs config path: %w", err)
 	}
 	c.resolvePaths(filepath.Dir(abs))
-	if err := c.NormalizeAndValidateQuiet(); err != nil {
+	if err := cmp.Or(c.NormalizeAndValidateQuiet(), c.CheckUploadStagingOverlap()); err != nil {
 		return nil, err
 	}
 	return &c, nil

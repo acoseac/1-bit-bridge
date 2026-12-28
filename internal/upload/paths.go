@@ -11,7 +11,9 @@
 //     makes commit a same-filesystem rename. The obvious alternative — staging
 //     under the data dir — is a cross-device copy wherever the library is a
 //     separate mount, which is the norm (the reference deployment has its data
-//     dir on the root disk and its library on a B2 FUSE mount).
+//     dir on the root disk and its library on a B2 FUSE mount). Where the
+//     operator names another folder (upload.stagingDir, staging.go), a commit
+//     copies each file into that dot-directory and renames it from there.
 //
 //   - A staged file NEVER carries an audio extension. ".part" is not in
 //     manifest.Ext, so even a staging path that somehow got walked could not be

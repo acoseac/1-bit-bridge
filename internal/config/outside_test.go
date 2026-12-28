@@ -422,6 +422,8 @@ func TestAMergedSaveTheNextStartWouldRefuseIsRefused(t *testing.T) {
 // leaves is the one it found. Load takes an OpenHome surface on a port
 // another listener binds, turning the player off over it, and so does
 // loadsAtNextStart: whether a save adds such a clash is refuseMerge's to say.
+// It refuses one thing that Load takes and serve does not, an
+// upload.stagingDir that overlaps another folder (backlog B1946).
 func TestTheMergedFileIsLoadedAsTheNextStartLoadsItWithoutAWord(t *testing.T) {
 	t.Setenv("BRIDGE_SMART_PLAYLISTS_ENABLED", "now and then")
 	for _, tc := range []struct {

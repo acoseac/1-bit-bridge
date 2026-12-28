@@ -134,6 +134,12 @@ func variantsMoveCmd(ctx context.Context, args []string, stdout, stderr io.Write
 		fmt.Fprintf(stderr, "--to must not be under library root %q\n", conflictingRoot)
 		return 2
 	}
+	// Nor in the uploads' folder, or around it: serve would refuse the config
+	// that names it (backlog B1946).
+	if err := cfg.CheckUploadStagingOverlap(*to); err != nil {
+		fmt.Fprintf(stderr, "--to: %v\n", err)
+		return 2
+	}
 
 	store, err := manifest.OpenStore(manifest.DefaultDBPath(cfg.DataDir))
 	if err != nil {

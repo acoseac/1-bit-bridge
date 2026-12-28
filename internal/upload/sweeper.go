@@ -3,6 +3,7 @@ package upload
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -21,10 +22,14 @@ import (
 // An orphan whose manifest does not parse falls back to the directory's own
 // mtime against the idle window. Age is never taken from a staged payload's
 // stat: see removeExpiredTrash for the same rule stated where it bites hardest.
+//
+// A session whose commit runs is left alone. In the folder upload.stagingDir
+// names nothing goes but the sessions of configured roots: what else is there
+// is not the bridge's.
 func (m *Manager) Sweep() (removed int, err error) {
 	now := m.now()
-	for _, root := range m.roots() {
-		base := filepath.Join(root, StagingDirName)
+	for _, p := range m.places(m.roots()...) {
+		root, base := p.root, p.dir
 		entries, rerr := os.ReadDir(base)
 		if rerr != nil {
 			if os.IsNotExist(rerr) {
@@ -34,16 +39,31 @@ func (m *Manager) Sweep() (removed int, err error) {
 			continue
 		}
 		for _, e := range entries {
+			// Not a session's folder in the staging folder is not ours. A file
+			// in a library's own folder may be the copy a commit is making; one
+			// that began since the entries were read has none among them. Or it
+			// is the mark of an upload.
+			doc := sessionDoc{Root: root, dir: filepath.Join(base, e.Name())}
+			if !p.inside && (!e.IsDir() || len(e.Name()) != idLen || strings.Trim(e.Name(), "0123456789abcdef") != "") ||
+				!e.IsDir() && (m.commits.size() > 0 || m.markLives(doc.dir, e, now)) {
+				continue
+			}
 			if !e.IsDir() {
 				// A stray file directly under the staging root is debris by
 				// construction — every session is a directory.
 				_ = os.Remove(filepath.Join(base, e.Name()))
 				continue
 			}
-			if !m.sessionExpired(root, e, now) {
+			if !m.sessionExpired(doc, e, now) {
 				continue
 			}
-			if rmErr := m.removeSession(root, e.Name()); rmErr != nil {
+			release := m.hold(e.Name(), false)
+			if release == nil {
+				continue
+			}
+			rmErr := m.removeSession(doc, e.Name())
+			release()
+			if rmErr != nil {
 				logger.Warn("sweep staging dir", "root", root, "session", e.Name(), "err", rmErr)
 				err = rmErr
 				continue
@@ -63,10 +83,29 @@ func (m *Manager) Sweep() (removed int, err error) {
 // the bound never fires inside the idle window the operator set.
 const sessionMaxAge = 7 * 24 * time.Hour
 
-func (m *Manager) sessionExpired(root string, e os.DirEntry, now time.Time) bool {
+// markLives is whether the file e, at name in a library's own staging folder,
+// is an upload's mark (sessionDoc.mark) that is not debris yet. Its session is
+// not looked for: two roots can be two names of one folder, each with sessions
+// in a place of its own, and a staging disk that is away looks like an empty
+// one. A mark goes by age alone, a day after the longest life sessionExpired
+// gives a session, from the time in it, or, where that is no time, the file's.
+// One that neither can be read of, as on a share that fails for a moment, has
+// no age and lives.
+func (m *Manager) markLives(name string, e os.DirEntry, now time.Time) bool {
+	if !e.Type().IsRegular() || !strings.HasPrefix(e.Name(), markPrefix) {
+		return false
+	}
+	b, _ := os.ReadFile(name)
+	begun, err := time.Parse(time.RFC3339Nano, string(b))
+	if info, ierr := e.Info(); err != nil && ierr == nil {
+		begun = info.ModTime()
+	}
+	return begun.IsZero() || now.Sub(begun) <= max(sessionMaxAge, m.cfg.SessionTTL)+24*time.Hour
+}
+
+func (m *Manager) sessionExpired(doc sessionDoc, e os.DirEntry, now time.Time) bool {
 	idle := now.Add(-m.cfg.SessionTTL)
-	var doc sessionDoc
-	if rerr := readJSONFile(m.manifestPath(root, e.Name()), &doc); rerr != nil {
+	if rerr := readJSONFile(doc.path("manifest.json"), &doc); rerr != nil {
 		// No readable manifest: an orphan. Fall back to the directory's own
 		// mtime, which is meaningful here because the directory was created
 		// when the session started.
@@ -83,7 +122,7 @@ func (m *Manager) sessionExpired(root string, e os.DirEntry, now time.Time) bool
 	if !doc.CreatedAt.IsZero() && doc.CreatedAt.Before(now.Add(-bound)) {
 		return true
 	}
-	activity, ok := m.sessionActivity(root, e.Name(), doc)
+	activity, ok := sessionActivity(doc)
 	if !ok {
 		return false
 	}
@@ -95,11 +134,11 @@ func (m *Manager) sessionExpired(root string, e os.DirEntry, now time.Time) bool
 // mtime stands in for it. A missing meta means that file has taken no chunk
 // yet. ok is false when a meta cannot be read: the idle check then stands
 // down, and the absolute cap above still applies.
-func (m *Manager) sessionActivity(root, sid string, doc sessionDoc) (time.Time, bool) {
+func sessionActivity(doc sessionDoc) (time.Time, bool) {
 	latest := doc.CreatedAt
 	ok := true
 	for _, f := range doc.Files {
-		st, err := m.readState(root, sid, f.ID)
+		st, err := doc.readState(f.ID)
 		if err != nil {
 			ok = false
 			continue
@@ -110,7 +149,7 @@ func (m *Manager) sessionActivity(root, sid string, doc sessionDoc) (time.Time, 
 			}
 			continue
 		}
-		info, err := os.Stat(m.statePath(root, sid, f.ID))
+		info, err := os.Stat(doc.path(f.ID + ".meta"))
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
@@ -132,6 +171,9 @@ func (m *Manager) sessionActivity(root, sid string, doc sessionDoc) (time.Time, 
 func (m *Manager) RunSweeper(ctx interface{ Done() <-chan struct{} }, every time.Duration) {
 	if every <= 0 {
 		every = time.Hour
+	}
+	if m.stagingDir != "" {
+		m.logStaging()
 	}
 	if _, err := m.Sweep(); err != nil {
 		logger.Warn("upload sweep (startup)", "err", err)
