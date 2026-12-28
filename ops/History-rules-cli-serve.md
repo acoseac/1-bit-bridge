@@ -1654,6 +1654,49 @@ mentions across the four `ops/audit-*.md` files.
   has EXITED (`proctest.Exited`), not whether kill(pid, 0) still finds it,
   which a zombie is (#1024, under Build, CI, and test discipline).
 
+- **A Tailscale check with no usable answer is made again after 30 seconds,
+  then after 1, 2, 4 and 8 minutes and every 15 until an answer comes; a
+  complete answer, whatever its mint does, and a host without Tailscale wait
+  for the daily check (`tailscaleAutoPilot.record`)** (2026-12-28, backlog
+  B1808). A music server that was up before its Tailscale after a reboot
+  missed the one check of its day. The pass took the `*.ts.net` name and
+  certificate away, which is right for that moment, and nothing asked again
+  for up to 24 hours, with the good pair on disk all along. A miss is a call
+  that failed, or one that found the program and no name, as while the daemon
+  starts. A tailnet with MagicDNS off answers the same and is asked every 15
+  minutes too: one local process each time. A refused mint is not asked for
+  sooner, since mints have a quota. A Tailscale that comes back may try one.
+  One goroutine makes every scheduled check (`runRenewer`, on
+  `runSweepLoop`), so a call that hangs would be its last: the check has 30
+  seconds and the mint 10 minutes. A call that ran out of time failed, so
+  `passCancelled` is asked with the pass's context. The check's own has always
+  ended by then, and every failure would read as a cancelled pass.
+  A click on "Re-mint cert" and a scheduled check may overlap, and no lock is
+  held across a call, since one that hangs would block the button. `record`
+  is called where the answer is known, so the last answer decides and not the
+  last pass to end: a click that misses while a scheduled mint runs is not
+  hidden by that mint's success. A miss takes the name away and publishes its
+  snapshot before it is recorded. A complete answer sets the name and the pair
+  from disk once more in one step with the wait, and publishes after. So a
+  day's wait never begins beside what an older miss left. Only the loop's own
+  misses lengthen the wait. A click changes it, and wakes the loop, where it
+  turns a miss into an answer or an answer into a miss.
+  A row of misses logs its first line, then only a line whose text differs and
+  every miss of the button, and one line once the name is back. An answer
+  without a name logs nothing.
+  **Don't record the answer at the end of the pass, take a refused mint for a
+  miss, let a click lengthen the wait, ask `passCancelled` with the check's
+  own context, leave either call without its limit, or hold `a.mu` across
+  one.** `TestTheBridgeAsksTailscaleAgainAfterAMissedStart`,
+  `TestAMissedDailyTailscaleCheckIsAskedAgain`,
+  `TestARemintClickAndTheTailscaleScheduleShareTheOutcome`,
+  `TestAMissBesideACompleteAnswerLeavesTheName`,
+  `TestTailscaleIsAskedLessOftenTheLongerItIsDown`,
+  `TestASettledTailscaleAnswerWaitsForTheDailyCheck`,
+  `TestATailscaleCallThatHangsEndsWithItsLimit`,
+  `TestMissedTailscaleChecksKeepTheLogShort` and
+  `TestAStoppedTailscaleCheckAsksNothingMore` pin it.
+
 - **A cancelled pass is not a failed one, and a join makes the difference
   visible.** `detectAndMint`'s context is cancelled by shutdown, by
   `Disable()` and by an admin client leaving mid-"Re-mint now" (RefreshNow
