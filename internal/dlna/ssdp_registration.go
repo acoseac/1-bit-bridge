@@ -891,7 +891,8 @@ func waitUntil(deadline time.Time, wait func()) bool {
 
 // Update replaces the registration's endpoints with eps, the caller's whole
 // new snapshot, in order (the subsystem never enumerates the host's
-// interfaces itself; PR 5a2 calls this as the Source's addresses change).
+// interfaces itself; the Source and the MediaServer call this as their
+// host's addresses change).
 // An endpoint equal to an active one (sameEndpoint: interface index and
 // name, incarnation, local address, LOCATION) is kept as it is, with its
 // sender, timer, responder slots and membership, answering throughout; a
