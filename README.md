@@ -98,7 +98,7 @@ Before (or any time after) running `bridge init`, `bridge doctor` prints a punch
 [ok]   browser-opener      open
 ```
 
-`bridge init` runs doctor automatically and bails on `fail` (use `--skip-doctor` to override — not recommended). The `port-api` and `port-admin` lines also try the address your settings name, so a port that another program already uses there shows up here and not when the bridge starts.
+`bridge init` runs doctor automatically and bails on `fail` (use `--skip-doctor` to override — not recommended). The `port-api` and `port-admin` lines also try the IP address your settings name (a host name is not looked up), so a port that another program already uses there normally shows up here and not when the bridge starts.
 
 **Admin console** — [http://127.0.0.1:7789/](http://127.0.0.1:7789/). Add/remove library folders, pair iOS devices (QR + copy-buttons), revoke tokens, view scan state + stats, and run the preflight checks + read operational counters from the **Diagnostics** page. Loopback-only, no auth — anyone on the machine already has filesystem access to the token store. (For internet-exposed deployments, see `bridge init --public` in [the public-deployment docs](https://1-bit.swiss/bridge/features/#public-mode) — that profile binds the admin console to a routable interface and adds a single-user password login.)
 
