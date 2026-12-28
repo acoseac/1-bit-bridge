@@ -698,6 +698,34 @@ func TestACommitWaitsForItsLibraryToComeBack(t *testing.T) {
 	wantFile(t, filepath.Join(root, "Album", "01.flac"), song)
 }
 
+// TestAFileIsNotCopiedToWhereItsLibraryWas: a commit that copies can take long
+// enough for the library's volume to go away between two of its files. Each
+// file asks for its library again before its copy, so the next one fails, in
+// words that name no path, and nothing is written on the bare mount point,
+// where the scans would take it for what the library holds.
+func TestAFileIsNotCopiedToWhereItsLibraryWas(t *testing.T) {
+	away := false
+	var r *stagedRig
+	r = newStagedRig(t, 1, WithRootGuard(func([]string) error {
+		if away {
+			return errors.New(r.roots[0] + " is not mounted")
+		}
+		return nil
+	}))
+	root, volume, song := r.roots[0], filepath.Join(t.TempDir(), "volume"), pattern(1, 5000)
+	s := r.staged(t, CreateOptions{}, upFile{"Album/01.flac", song}, upFile{"Album/02.flac", pattern(2, 5000)})
+	onRename(t, filepath.Join(root, "Album", "01.flac"), func() error { return nil }, func() error {
+		away = true
+		return cmp.Or(os.Rename(root, volume), os.Mkdir(root, 0o755))
+	})
+
+	wantLines(t, "the commit", reportOf(r.Commit(s.ID)), []string{"committed Album/01.flac",
+		"failed Album/02.flac: the library folder reads as a volume that is not mounted; upload the file again once it is"})
+	wantLines(t, "the bare mount point", treeOf(t, root), nil)
+	wantLines(t, "the library", treeOf(t, volume), []string{StagingDirName, "Album", "Album/01.flac"})
+	wantFile(t, filepath.Join(volume, "Album", "01.flac"), song)
+}
+
 // TestACommitMakesTheLibrarysStagingFolderAgain: the folder a create left empty
 // in the library may have been tidied away by the time of the commit, which
 // makes it again for the bridge's user alone.
