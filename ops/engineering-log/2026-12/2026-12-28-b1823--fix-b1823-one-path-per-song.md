@@ -27,7 +27,7 @@ its long form, `ops/History-rules-dlna-upnp.md`.
 - **A song keeps the path of the stored row that shows it** (`nameSongs`). The paths are given to the whole folder in
   four steps: by the details of a stored row, by the size alone, the plain path to the first song left, and the lowest
   free number to each of the others. A song that is alone now keeps its number, so a listing that is short for one
-  evening moves nothing.
+  evening moves nothing by itself.
 - **The details decide, and not the stored route.** A row that was mixed before this shows A and plays B. A heart was
   given to what could be seen, so A keeps the row and B appears beside it.
 - **The walk asks the import through one small interface**, `StoredSongs`, answered from the rows the import has read
@@ -38,9 +38,9 @@ its long form, `ops/History-rules-dlna-upnp.md`.
   their folder: named without those rows, two of them could trade places for good. It leaves out one more kind, a song
   whose plain path is a number of another's there ("Intro (2)" beside "Intro"), since that path can be the other's row.
   Such an import removes nothing and stores no update ID, so the next one is not skipped.
-- **A song listed twice is one song**: by an object ID that comes again in the folder, or by the same name with the same
-  address. With numbers, an overlap of two pages would have become a song nobody has. An empty object ID says nothing.
-  A container that its parent lists twice is walked once.
+- **A song listed twice is one song**: the same name with the same object ID or the same address. With numbers, an
+  overlap of two pages would have become a song nobody has. An empty object ID says nothing, and neither does one that
+  comes again under another name. A container that its parent lists twice under one title is walked once.
 - **The cycle check stays each container's own.** Its ancestors are the containers it was reached through, and the
   others of its folder are none.
 - **A folder of several containers gathers no more than the walk can still use.** The walk ends truncated before the
@@ -59,10 +59,15 @@ its long form, `ops/History-rules-dlna-upnp.md`.
 
 - Two songs whose size and details are all equal can trade places once the server has rebuilt its database. They are
   nearly always copies of one file.
-- A song whose tags and size have both changed at the server can change places with another of its name.
+- A song whose tags and size have both changed at the server can change places with another of its name. So can two
+  songs of one size, or of a server that sends no sizes, once their tags change.
+- A song that is missing from one listing loses its path to a new song of its name in the same listing.
 - While the stored rows can't be read, a song that is alone in its folder gets the plain path though its row may have a
-  number, and it keeps the plain one from then on.
-- A server that gives different songs of one folder the same object ID loses all but the first of them.
+  number, and it keeps the plain one from then on. Where the other song of its name was only missing from that listing,
+  the two have changed places.
+- One stored row that can't be decoded makes all of a server's rows unreadable. If it is of a song that shares its name,
+  the import doesn't write it again, so songs of one name stay left out until that row is repaired.
+- Two songs of one name and one object ID in a folder count as one.
 
 ### Measured
 
@@ -80,14 +85,16 @@ moved while it was listed. That test is not committed.
 
 ### Tests
 
-21 new tests, which pass 49 times with their cases. No older test was edited. `internal/upnpingest/ingest_names_test.go`
+22 new tests, which pass 52 times with their cases. No older test was edited. `internal/upnpingest/ingest_names_test.go`
 runs whole imports into a real store and asks for each path what its row shows and what its route plays;
 `internal/upnp/walker_names_test.go` runs the walk alone. With 64b2db06's two files in the place of the new ones, 17 of
-the 21 were red. The other four:
+the 22 were red. The other five:
 
 - `TestBrowseFoldersWalk_AnOrdinaryTreeKeepsItsPathsAndOrder` was green, and has to be: its paths were recorded from
   that code;
 - so was `TestWalkFieldsEqual_AMissingValueIsNotAZero`;
+- `TestBrowseFoldersWalk_OneObjectIDUnderTwoNamesIsNoRepeat` came with the review: that code kept such songs, and the
+  first form of this change dropped the second one;
 - `TestPlainPathReadsANumberedPathBack` and `TestBrowseFoldersWalk_ANumberIsNeverTheNameOfAnotherSong` use what that
   code doesn't have, so they can't be built there.
 
@@ -128,7 +135,11 @@ On Linux with go 1.27.5 and the release tags, all passed:
 
 `make test` and `make build-all` were not run.
 
+After the review's correction of repeats, `internal/upnp` (218 pass with their cases) and `internal/upnpingest` (106) ran
+again whole on macOS, under `-race`. The new case for one object ID under two names is red with the first form of this
+change.
+
 ### Not verified
 
 No media server was asked, so what real ones list is not known from this. How the app shows the second song was not
-looked at. Nothing was run on macOS or Windows.
+looked at. Nothing was run on Windows.

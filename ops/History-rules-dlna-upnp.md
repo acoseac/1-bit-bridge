@@ -856,16 +856,18 @@ declared view, or give an upstream row a codec its header was never read for.**
   The details decide and not the stored route, because a row that was mixed
   before this shows A and plays B. Whoever put a heart on it meant what they
   saw, so A keeps the row and gets its own route back, and B appears beside it.
-  Within one folder, an object ID that comes again, or a name with the same
-  address, is the same song and is dropped: a server that counts its rows wrong
+  Within one folder, a name that comes again with the same object ID or the same
+  address is the same song and is dropped: a server that counts its rows wrong
   lists some on two pages, and with a number such a repeat would be a song
-  nobody has. An empty object ID says nothing.
+  nobody has. An empty object ID says nothing, and neither does one that comes
+  again under another name.
   While the stored rows can't be read, the import goes on, since a failed
   baseline is never fatal. It leaves out the songs of a folder that share a plain
   path, and one whose plain path is a number of another's there: two of them
   could trade their rows for good. Such a walk removes nothing and stores no
   update ID, so the next one asks again. A song that is alone in its folder then
-  gets the plain path, whatever its row's is.
+  gets the plain path, whatever its row's is. Where the other song of its name
+  was only missing from that listing, the two have changed places.
   A folder's songs are held until its last container is read. So the walk ends
   truncated before the next container of a folder, with none of its songs
   yielded, once it has gathered more songs, or more child containers, than its

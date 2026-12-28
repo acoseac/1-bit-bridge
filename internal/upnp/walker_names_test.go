@@ -230,6 +230,21 @@ func TestBrowseFoldersWalk_SongsWithoutAnObjectIDStayApart(t *testing.T) {
 	}
 }
 
+// Object IDs are a server's own, and one that gives two songs or two albums the
+// same one still names them apart.
+func TestBrowseFoldersWalk_OneObjectIDUnderTwoNamesIsNoRepeat(t *testing.T) {
+	t.Run("songs", func(t *testing.T) {
+		wantNames(t, inFolder(
+			listedSong{id: "1", title: "Intro", file: "a"}.row(), listedSong{id: "1", title: "Coda", file: "b"}.row()),
+			"Mix/Intro.flac = a.flac", "Mix/Coda.flac = b.flac")
+	})
+	t.Run("containers", func(t *testing.T) {
+		d := inFolder(listedSong{id: "1", title: "Intro"}.row())
+		d.pages["r"] = onePage(folderRow("m", "Mix"), folderRow("m", "Live"))
+		wantNames(t, d, "Mix/Intro.flac = 1.flac", "Live/Intro.flac = 1.flac")
+	})
+}
+
 func TestBrowseFoldersWalk_SongsOfOneNameAreNumbered(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

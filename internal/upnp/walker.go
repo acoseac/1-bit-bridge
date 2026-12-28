@@ -301,7 +301,7 @@ type folder struct {
 // listing is what the containers of one folder list.
 type listing struct {
 	songs    []Walked
-	seen     map[[2]string]bool // what addSong knows each song by
+	seen     map[[3]string]bool // what addSong knows each song by
 	folders  []*folder          // in the order they were first listed
 	byPath   map[string]*folder
 	children int // the containers in folders
@@ -310,7 +310,7 @@ type listing struct {
 // recurse walks one folder: its containers are Browsed, their songs named and
 // yielded, then the folders in it walked.
 func (w *walker) recurse(ctx context.Context, f *folder, depth int) error {
-	l := &listing{seen: map[[2]string]bool{}, byPath: map[string]*folder{}}
+	l := &listing{seen: map[[3]string]bool{}, byPath: map[string]*folder{}}
 	for _, chain := range f.containers {
 		// A folder's songs are held until its last container is read, so it may
 		// gather no more than the walk could still use.
@@ -385,8 +385,8 @@ func (w *walker) browse(ctx context.Context, f *folder, chain []string, depth in
 // addSong adds an item to the songs of the folder at pathSoFar, under its plain
 // path, unless it is none or is there already. A server that counts its rows
 // wrong lists some on two pages, and with a number of its own such a repeat
-// would be a song nobody has. An empty object ID makes no repeat: a server that
-// sends none lists different songs that way.
+// would be a song nobody has. An object ID makes a repeat only under the same
+// name, and an empty one never: some servers send none, or one for two songs.
 func (l *listing) addSong(pathSoFar string, it Object) {
 	if !looksLikeAudioItem(it) {
 		return
@@ -396,7 +396,7 @@ func (l *listing) addSong(pathSoFar string, it Object) {
 		return
 	}
 	trackPath := joinPath(pathSoFar, filename)
-	byRes, byID := [2]string{trackPath, it.Res}, [2]string{"", it.ID}
+	byRes, byID := [3]string{trackPath, it.Res}, [3]string{trackPath, "", it.ID}
 	repeat := l.seen[byRes] || l.seen[byID]
 	l.seen[byRes], l.seen[byID] = true, it.ID != ""
 	if repeat {
@@ -428,7 +428,7 @@ func (l *listing) addSong(pathSoFar string, it Object) {
 // addFolders adds the containers that the last one of chain lists to the
 // folders below pathSoFar. `atRoot` flips the SkipContainerTitles gate on/off.
 func (w *walker) addFolders(l *listing, pathSoFar string, chain []string, containers []Container, atRoot bool) {
-	listed := map[string]bool{}
+	listed := map[[2]string]bool{}
 	for _, ct := range containers {
 		if atRoot {
 			if _, drop := w.skip[strings.ToLower(strings.TrimSpace(ct.Title))]; drop {
@@ -445,11 +445,12 @@ func (w *walker) addFolders(l *listing, pathSoFar string, chain []string, contai
 			continue
 		}
 		// One container listed twice is one, as one song is (addSong).
-		if listed[ct.ID] {
+		childPath := joinPath(pathSoFar, containerPathComponent(ct.Title, ct.ID))
+		byID := [2]string{childPath, ct.ID}
+		if listed[byID] {
 			continue
 		}
-		listed[ct.ID] = ct.ID != ""
-		childPath := joinPath(pathSoFar, containerPathComponent(ct.Title, ct.ID))
+		listed[byID] = ct.ID != ""
 		child := l.byPath[childPath]
 		if child == nil {
 			child = &folder{path: childPath}
@@ -468,10 +469,10 @@ func (w *walker) addFolders(l *listing, pathSoFar string, chain []string, contai
 // whole folder before the next:
 //
 //  1. A song whose details are those of a stored row keeps that row's path, also
-//     one that is alone now. So a short listing moves nothing, and a new song
-//     that is really called "Intro (2)" pushes no other out. The details decide
-//     and never the stored route: such a path once stood for both songs, and its
-//     row can show the one and play the other.
+//     one that is alone now. So a short listing moves nothing by itself, and a
+//     new song that is really called "Intro (2)" pushes no other out. The
+//     details decide and never the stored route: such a path once stood for both
+//     songs, and its row can show the one and play the other.
 //  2. Then the same by the size alone, since the tags of a whole library change
 //     at once with an update of the server, or of how the bridge reads it.
 //  3. The first song left takes the plain path, if that is free.
