@@ -4,6 +4,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestRenderLaunchdTemplate(t *testing.T) {
@@ -326,6 +327,41 @@ func TestRenderStartupCmd_Windows(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Errorf("rendered startup.cmd missing %q\n--\n%s", want, s)
 		}
+	}
+
+	// A path beyond ASCII (backlog B1833). The launcher is written in UTF-8,
+	// and cmd.exe reads each line of it in its console's code page, 437 or 850
+	// or another, until a line has set that to UTF-8's: the second line, ahead
+	// of every path. cmd.exe reads what comes before in that other page, so all
+	// of it is ASCII, with no byte-order mark, which cmd.exe would take for the
+	// start of a command.
+	body, err = render("startup.cmd.tmpl", Params{
+		BinaryPath: `C:\Users\Jürgen\bridge.exe`,
+		ConfigPath: `C:\Users\Jürgen\AppData\Local\1-bit-bridge\bridge.yaml`,
+		LogPath:    `C:\Users\Jürgen\AppData\Local\1-bit-bridge\bridge.log`,
+	})
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	s = string(body)
+	const utf8Page = "chcp 65001 >nul"
+	for i, line := range strings.SplitN(s, "\n", 3)[:2] {
+		if got, want := strings.TrimSuffix(line, "\r"), []string{"@echo off", utf8Page}[i]; got != want {
+			t.Errorf("line %d of the launcher is %q, want %q", i+1, got, want)
+		}
+	}
+	if n := strings.Count(s, utf8Page); n != 1 {
+		t.Errorf("%q stands %d times in the launcher, want once\n--\n%s", utf8Page, n, s)
+	}
+	before, _, _ := strings.Cut(s, utf8Page)
+	if i := strings.IndexFunc(before, func(r rune) bool { return r >= utf8.RuneSelf }); i >= 0 {
+		t.Errorf("the launcher holds %q before cmd.exe reads it as UTF-8", before[i:])
+	}
+	if strings.HasPrefix(s, "\xef\xbb\xbf") {
+		t.Error("the launcher begins with a byte-order mark")
+	}
+	if n := strings.Count(s, "\\J\xc3\xbcrgen\\"); n != 3 {
+		t.Errorf("the name's UTF-8 bytes stand in %d of the launcher's three paths\n--\n%q", n, s)
 	}
 }
 

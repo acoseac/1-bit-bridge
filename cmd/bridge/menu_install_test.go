@@ -204,6 +204,31 @@ func TestTheMenuInstallsNoServiceServeWouldRefuse(t *testing.T) {
 	}
 }
 
+// TestTheMenuSaysServesRefusalAndNoMore (a guard, backlog B1832): over a config
+// serve loads and refuses, the menu prints serve's line on stderr and that the
+// service is not installed on stdout, and nothing else: none of what a bridge
+// init that keeps the config adds to it. Green on main too.
+func TestTheMenuSaysServesRefusalAndNoMore(t *testing.T) {
+	standInForInitHost(t)
+	k := newKeptInstall(t)
+	other := filepath.Join(k.base, "Other", filepath.Base(k.lib))
+	mkdirs(t, other)
+	k.writeConfig(t, "  - "+other+"\n", "")
+	cfg, path, _, _, err := loadServeConfigFile(k.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := serveConfigRefusal(cfg, path)
+	if refusal == nil {
+		t.Fatal("serve takes the config, so the menu has no refusal to say")
+	}
+
+	want := "--- stdout ---\n  service not installed.\n\n--- stderr ---\n" + refusal.printed + "\n"
+	if out := menuInstall(t, menuState{cfgPath: k.cfg}, ""); out != want {
+		t.Errorf("the menu says\n%s\nwant\n%s", out, want)
+	}
+}
+
 // TestTheMenuPreparesNothingBeforeItsOwnRefusals: as root, its question
 // answered with anything but the words it asks for, and on Windows without
 // Administrator, the install ends before it asks for a data directory: none is
