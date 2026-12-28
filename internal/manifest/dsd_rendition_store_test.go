@@ -111,8 +111,9 @@ func TestMigrationV43AddsColumnsIdempotently(t *testing.T) {
 }
 
 // TestUpsertVariantRoundTripsGainColumns — the gain facts survive every
-// one of the five VariantRow readers, a PCM row reads back nil on both,
-// and a re-upsert without them CLEARS them (the DO UPDATE arm).
+// VariantRow reader (FreshVariants, the sixth, has a test of its own that
+// compares whole rows), a PCM row reads back nil on both, and a re-upsert
+// without them CLEARS them (the DO UPDATE arm).
 func TestUpsertVariantRoundTripsGainColumns(t *testing.T) {
 	s := openTempStore(t)
 	ctx := context.Background()

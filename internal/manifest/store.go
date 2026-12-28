@@ -9855,8 +9855,8 @@ func (s *Store) SetArtworkVersionAndBumpIndex(ctx context.Context, artworkMBID, 
 
 // variantRowSelect is the column list EVERY VariantRow reader selects
 // and scanVariantRow the one scanner for it — one definition, so the v43
-// gain columns (and any column added later) reach all five readers or
-// none of them, rather than the four that were remembered. The five
+// gain columns (and any column added later) reach all six readers or
+// none of them, rather than the four that were remembered. The six
 // query constants below are named rather than built at the call site so
 // they stay compile-time constants (the go:S2077 shape).
 const variantRowSelect = `
@@ -9873,6 +9873,11 @@ const (
 		WHERE unicode_lower(source_path) = unicode_lower(?) AND variant_id = ?
 		LIMIT 2`
 	allVariantsSQL = variantRowSelect + `
+		ORDER BY source_path ASC, variant_id ASC`
+	freshVariantsSQL = variantRowSelect + ` tv
+		WHERE EXISTS (SELECT 1 FROM tracks t
+		               WHERE t.path = tv.source_path
+		                 AND ` + renditionFreshSQL + `)
 		ORDER BY source_path ASC, variant_id ASC`
 	listVariantsByPathPrefixSQL = variantRowSelect + `
 		WHERE unicode_lower(source_path) LIKE unicode_lower(?) ESCAPE '\'
@@ -9998,13 +10003,14 @@ func (s *Store) lookupVariantByLowerCase(ctx context.Context, cleanedSourcePath,
 	return &v, nil
 }
 
-// AllVariants returns every row in track_variants. Used by `bridge
-// upscale --gc` to drive the mark-and-sweep against the on-disk
+// AllVariants returns every row in track_variants, fresh or stale. Used
+// by `bridge upscale --gc` to drive the mark-and-sweep against the on-disk
 // variants directory, by the integrity watchers (both sweeps read the
 // full row now — the forward one used to take a bare `sidecar_path`
 // projection, AllSidecarPaths, which could not carry the source identity
-// its known set needs to name each row's canonical path), and by the
-// DLNA adapter.
+// its known set needs to name each row's canonical path), by the deletion
+// of every variant, by `bridge variants move` and by `bridge doctor`. What
+// a DLNA player is offered is FreshVariants'.
 //
 // **Why a single SELECT, no explicit transaction**: SQLite in WAL
 // mode (the project default — see `internal/manifest/migrations`) gives
@@ -10015,7 +10021,26 @@ func (s *Store) lookupVariantByLowerCase(ctx context.Context, cleanedSourcePath,
 // multi-statement consistency, which this single projection doesn't
 // need.
 func (s *Store) AllVariants(ctx context.Context) ([]VariantRow, error) {
-	rows, err := s.db.QueryContext(ctx, allVariantsSQL)
+	return s.listVariantRows(ctx, allVariantsSQL)
+}
+
+// FreshVariants returns AllVariants' rows, in its order, less the stale
+// ones: a rendition is fresh while its track row records the version of the
+// source it was made from (renditionFreshSQL). A file that was replaced or
+// retagged and then scanned leaves its renditions stale until they are
+// rendered again, and a stale one can hold another recording than the title
+// it stands under, so this is what the DLNA adapter reads (backlog B1862).
+//
+// The track is asked for in an EXISTS, not joined: `tracks` has columns of
+// the same names, which would make variantRowSelect's ambiguous.
+func (s *Store) FreshVariants(ctx context.Context) ([]VariantRow, error) {
+	return s.listVariantRows(ctx, freshVariantsSQL)
+}
+
+// listVariantRows reads every row query selects, one of the two statements
+// above.
+func (s *Store) listVariantRows(ctx context.Context, query string) ([]VariantRow, error) {
+	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}

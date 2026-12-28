@@ -25,7 +25,8 @@ package manifest
 //
 // Every coverage read composes it, through the EXISTS below or, where a
 // read aggregates `track_variants` rows itself (variantPresenceSelect),
-// directly. Never write the comparison out at a site.
+// directly. FreshVariants, the renditions a DLNA player is offered, composes
+// it too (backlog B1862). Never write the comparison out at a site.
 const renditionFreshSQL = `(tv.source_mtime_ns = t.mtime_ns AND tv.source_size = t.size)`
 
 // freshRenditionOfKind / freshRenditionOfKindEnd are the ONE "this track
