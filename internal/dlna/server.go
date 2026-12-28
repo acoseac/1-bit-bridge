@@ -31,6 +31,12 @@ const (
 	// How many initial NOTIFY deliveries may be in flight at once.
 	genaNotifyPool = 8
 
+	// How long Start may take to bind (B1981). Only the lookup of a host
+	// name in the listen address can wait, and serve's stop waits for a
+	// Start under way. Go's resolver gives a name server five seconds
+	// before it asks the next one, which this leaves time to answer.
+	bindTimeout = 8 * time.Second
+
 	// How long the listener waits for request headers.
 	dlnaReadHeaderTimeout = 10 * time.Second
 
@@ -481,7 +487,9 @@ func (s *Server) Start(ctx context.Context) error {
 	bound := s.cfg.Listener
 	var err error
 	if bound == nil {
-		bound, err = net.Listen("tcp", s.cfg.ListenAddress)
+		bindCtx, cancel := context.WithTimeout(ctx, bindTimeout)
+		bound, err = (&net.ListenConfig{}).Listen(bindCtx, "tcp", s.cfg.ListenAddress)
+		cancel()
 	}
 	if err != nil {
 		return fmt.Errorf("dlna: bind %s: %w", s.cfg.ListenAddress, err)
@@ -583,6 +591,9 @@ func (s *Server) Start(ctx context.Context) error {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = s.httpServer.Shutdown(shutdownCtx)
+		// Shutdown closes a listener Serve has taken; one it has not taken
+		// yet would hold the port past this return (B1981).
+		_ = bound.Close()
 		return err
 	}
 
@@ -603,9 +614,9 @@ func (s *Server) Start(ctx context.Context) error {
 // child of ctx, withdrawSSDP cancels. An endpoint that fails (no multicast
 // permission on that NIC, a transient flap) is logged and skipped, so the
 // bridge advertises on whatever interfaces DID bind; with none, the private
-// subsystem is closed again and the error is the one the wiring reads as
-// "DLNA disabled". A server given CurrentEndpoints follows its host from
-// here on (followEndpoints).
+// subsystem is closed again and the error is the one the wiring reads as a
+// MediaServer that did not start. A server given CurrentEndpoints follows its
+// host from here on (followEndpoints).
 func (s *Server) registerSSDP(ctx context.Context, endpoints []AdvertiseEndpoint) error {
 	s.ssdp, s.ssdpOwned = s.cfg.SSDP, false
 	if s.ssdp == nil {
