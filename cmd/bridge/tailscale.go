@@ -24,31 +24,30 @@ import (
 // `(%s)` carries the trigger label, `%s\n` the error message.
 const tailscaleStderrFormat = "tailscale (%s): %s\n"
 
-// tailscaleDailyCheck is the wait after a settled answer (record says which
-// those are). A certificate is renewed from two weeks before it ends
-// (servertailscale.FreshnessThreshold), so one check a day leaves many tries
-// at it, and a mint that was refused isn't asked for sooner either: mints
-// have a quota.
-const tailscaleDailyCheck = 24 * time.Hour
-
-// tailscaleFirstRetry is the wait after the first check that got no usable
-// answer. Most often the bridge was up before Tailscale was, and 30 seconds
-// later a boot is over. Each further miss doubles the wait.
-const tailscaleFirstRetry = 30 * time.Second
-
-// tailscaleMaxRetry is where the doubling ends. A check is one short local
-// process, and once Tailscale is back a phone away from home waits at most
-// this long for the bridge.
-const tailscaleMaxRetry = 15 * time.Minute
-
-// tailscaleDetectLimit ends a `tailscale status` that hangs, as one can while
-// the daemon starts. One goroutine makes every scheduled check, so without a
-// limit that call would be the last one it makes.
-const tailscaleDetectLimit = 30 * time.Second
-
-// tailscaleMintLimit does the same for `tailscale cert`, which waits for
-// Let's Encrypt and may take minutes.
-const tailscaleMintLimit = 10 * time.Minute
+// When the bridge asks the host's Tailscale, and how long one call may take.
+const (
+	// tailscaleDailyCheck is the wait after a settled answer (record says which
+	// those are). A certificate is renewed from two weeks before it ends
+	// (servertailscale.FreshnessThreshold), so one check a day leaves many tries
+	// at it, and a mint that was refused isn't asked for sooner either: mints
+	// have a quota.
+	tailscaleDailyCheck = 24 * time.Hour
+	// tailscaleFirstRetry is the wait after the first check that got no usable
+	// answer. Most often the bridge was up before Tailscale was, and 30 seconds
+	// later a boot is over. Each further miss doubles the wait.
+	tailscaleFirstRetry = 30 * time.Second
+	// tailscaleMaxRetry is where the doubling ends. A check is one short local
+	// process, and once Tailscale is back a phone away from home waits at most
+	// this long for the bridge.
+	tailscaleMaxRetry = 15 * time.Minute
+	// tailscaleDetectLimit ends a `tailscale status` that hangs, as one can while
+	// the daemon starts. One goroutine makes every scheduled check, so without a
+	// limit that call would be the last one it makes.
+	tailscaleDetectLimit = 30 * time.Second
+	// tailscaleMintLimit does the same for `tailscale cert`, which waits for
+	// Let's Encrypt and may take minutes.
+	tailscaleMintLimit = 10 * time.Minute
+)
 
 // tailscaleStatus is the snapshot the admin tile reads. Threaded
 // through `*tailscaleAutoPilot` so a single struct owns "everything
@@ -159,14 +158,12 @@ type tailscaleAutoPilot struct {
 	mu              sync.Mutex
 	lastMintAttempt time.Time
 	lastSnapshot    atomic.Pointer[tailscaleStatus]
-
 	// What the last answer left behind. record alone writes the two, under
 	// mu: retryWait is the wait before the next check while Tailscale gives
 	// no usable answer (0 is the daily check), and loggedMiss the last line
 	// logged in the present row of misses ("" is none).
 	retryWait  time.Duration
 	loggedMiss string
-
 	// rearm tells the loop, in the middle of its wait, that a click changed
 	// retryWait. One token is enough: the loop reads the wait anew.
 	rearm chan struct{}
