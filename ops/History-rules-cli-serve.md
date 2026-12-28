@@ -7210,6 +7210,76 @@ the path compared before the epoch alone.
 The record is in
 `ops/engineering-log/2026-12/2026-12-23-b1178--fix-b1178-restore-keeps-its-directory.md`.
 
+## B1812 — a restore says when its settings lead the next start to another TLS pair (2026-12-28)
+
+- **A restore writes the TLS pair where the config in place before it keeps one, never where the snapshot's `bridge.yaml` says; once it is done it asks where the `bridge.yaml` now in place leads the next start (`afterRestore`), and where that is not this install's pair, by its paths or byte for byte, it says, in place of "Start the bridge service.", not to start yet, what is at both places, what a start now does and how to keep the pair** (2026-12-28, backlog B1812). **Don't refuse such a restore, write or move the pair where the snapshot says or edit `bridge.yaml` for it, change the one line a restore ends with where the settings lead to the pair or this install has no whole pair, read anything before "Restore complete." is out or but through `readBounded`, read one of the four files but through `readSmallFile`, forecast a start over a file that could not be read, or print anything of the key.**
+  `TestBridgeRestoreSaysItsSettingsLookElsewhereForThePair`,
+  `TestBridgeRestoreEndsAsBeforeWhereItsSettingsLeadToThePair`,
+  `TestBridgeRestoreOfASnapshotWithoutThePair`,
+  `TestARefusedBridgeRestoreSaysNothingOfThePair`,
+  `TestBridgeRestoreNamesItsConfigByItsFullPath`,
+  `TestBridgeRestoreSaysItIsCompleteBeforeItLooksForThePair` and
+  `TestBridgeRestoreEndsBesideANamedPipeWhereItsSettingsLook` pin it.
+
+*What was true.* `buildRestoreTargets` takes the pair's two destinations from
+the config in place before the restore. The restore then puts back the
+snapshot's `bridge.yaml`, which can name other paths, and said to start the
+bridge either way. The next start asks that file (`resolveCertPaths`, then
+`servertls.LoadOrGenerateWithOptions`). With nothing at its paths it makes a
+new pair there, the folder included, and the phones, which pinned the old
+certificate, refused the bridge, while the right pair lay unused where the
+restore had put it. It ended so with paths of its own on the machine that is
+gone and none here, the other way round, and with two different places.
+
+*What the restore does not do.* It goes through as before, with exit code 0:
+on the same machine the old pair is often still in place, and then the start is
+right. It does not write the pair where the snapshot's settings say. The caller
+chooses a restore's destinations (`backup.Targets`), and a snapshot that chose
+them could replace the key of another program. And it corrects nothing by
+itself: another program may look after the files the settings name, so which
+pair is right is the operator's decision.
+
+*When it speaks.* It loads the file the restore wrote, as the start will, and
+compares its two paths with the two targets. A load gives both as full paths,
+so the file's spelling of them makes no difference. Where they differ it
+compares the files: a link to each of the two, or the pair still in place, is no
+fault. It keeps to the old line where the settings do not load, since the start
+names that fault itself, and where one of this install's two files is not there
+or cannot be read, since there is then no pair to point to. The load is
+`loadCLIConfig`'s, given the path already resolved:
+`TestNoSubcommandTailBypassesLoadCLIConfig` refuses `config.Load` here, and its
+list of exceptions takes whole files.
+
+*What it says.* What is at each of the settings' two paths; where the pair is;
+what a start now does; and one instruction, both settings set to the pair's two
+paths, which is right in every case. "Or remove both settings" is not: on an
+install with paths of its own the data directory is not where the pair is. With
+two files there the forecast says that a start uses them or fails, since the
+start refuses a key that does not match its certificate and the restore does
+not check that. A file that could not be read gets no forecast. Only where
+another certificate is at the settings' path does it say to check first which
+one the phones know, with `bridge cert info --config` and the config quoted for
+a shell: macOS's default folder has a space in its name.
+
+*The reads.* The command holds the data directory's lock and the store's until
+it returns, and the paths come from a file that was just restored, so each can
+be a named pipe or lie on a mount that does not answer. `readSmallFile` refuses
+a pipe, and a file of more than 1 MiB. Every read goes through `readBounded`,
+the load of the settings too, since it resolves the library folders where
+`upscale.variantsDir` or `upscale.tempDir` is set. They share five seconds, and
+each one left after that has two more (`backup.StopWriteBound`), so the look
+ends within about 13 seconds whatever hangs. No answer reads as a file that
+could not be read, and for the load as settings that do not load. "Restore
+complete." is out before the first of them.
+
+*What it does not see.* A pair here whose key does not match its certificate,
+and half a pair in the snapshot. A file that changes between the look and the
+start. The same certificate written as another text, which it calls another one.
+A warning that a load of the settings logs now comes up once more on stderr,
+after the restore.
+The record is in
+`ops/engineering-log/2026-12/2026-12-28-b1812--fix-b1812-restore-tls-notice.md`.
+
 ## B1867 — a question of the menu or of `bridge init` ends on Ctrl-C and on a plain kill (2026-12-27)
 
 - **A question of the launcher menu or of `bridge init` is printed and read through `atPrompt` (`cmd/bridge/prompt.go`), which registers SIGINT and SIGTERM for that question alone, before it prints, ends the process with 130 or 143 on one, and never returns once it has taken one; `main`'s registration for every command stays** (2026-12-27, backlog B1867). **Don't print or read a question of theirs outside it, run one inside another, let one answer once a signal is taken, or drop the wait for its goroutine or the last look after `signal.Stop`.**
