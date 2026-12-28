@@ -54,7 +54,9 @@ rather than on a static property of the field. Two shapes qualify:
 
 - `autoOptimizeEnabled` → `restart` because no sweeper is wired here.
 - `mdnsEnabled` → `restart` because no mDNS lifecycle is wired.
-- `tailscaleMode` → `restart`, naming which transition it was.
+- `tailscaleMode` → `restart`, naming which transition it was. A change to
+  `disabled` is `live` or `restart` by what this process runs, and a `restart`
+  says why.
 
 **The status is `live` and the change applied, but the feature is inert for a
 reason the operator can act on.**
@@ -159,7 +161,7 @@ Classes describe *how the value is consumed*, not how important it is.
 | `duplicatesFilter` | A | `live` | Closure over the holder, read per stamping pass; the PATCH nudges `TriggerDuplicatesPass`. |
 | `autoOptimizeEnabled` | A | `live` (+reason when sox is unusable) / `restart`+reason | Shared `enabledFn` read per sweep; nudged in both directions. `restart` with a reason when no sweeper is wired. The sweeper's gate is the CarPlay kind's live gate (the upscale gate, sox included) AND this flag; until 2026-09-28 it read the three switches alone, so on a bridge without sox every sweep queued jobs that failed and struck their files. |
 | `mdnsEnabled` | A | `live` / `restart`+reason | `mdnsLifecycle.Set(bool)` — a real start/stop. `restart` with a reason when no lifecycle is wired. |
-| `tailscaleMode` | A / C | `live` (cli→disabled) / `restart`+reason | Only `cli → disabled` hot-applies, via `TailscaleDisable`. Every other transition rewires the auto-pilot and the listener composition; the reason names which transition it was. |
+| `tailscaleMode` | A / C | `live` / `restart`+reason | A change into `cli` or `tsnet` is `restart`: it rewires the auto-pilot and the listener composition, and the reason names which transition it was. A change to `disabled` is answered from what this process runs (`admin.Deps.TailscaleRunning`), never from the mode saved last, since serve builds one of the two backends at startup and a save moves neither (backlog B1839). It is `live` where the `cli` auto-pilot runs, which `TailscaleDisable` stops once the change is saved and published, and where neither runs. It is `restart` where the built-in node was built, whether it runs, starts or failed to: nothing stops it before the process ends, and the reason says that the bridge may stay reachable through it until then. It is `restart` with other words where nothing says what runs, or nothing is there to stop the auto-pilot with, which is a wiring fault. While an off waits for the built-in node, the status carries `disablePending` and the tile says "Off after a restart", on a public bridge too, where the tile is hidden otherwise. Until 2026-12-28 the mode saved last decided: on a bridge that ran the built-in node, `cli` and then `disabled` answered `live` while the node went on. |
 | `tailscaleUploadDiagnosticLogs` | D | `restart` | `tailscale.uploadDiagnosticLogs`, the operator's consent to the embedded node uploading Tailscale's diagnostic logs (backlog B749); off unless true. Serve applies it to its process (`TS_NO_LOGS_NO_SUPPORT`) as it builds the node at startup, and upstream chooses the node's log transport as the node starts, so a change waits for a process restart in every mode, and does nothing outside `tsnet` mode. Once a node has run with it off, the process keeps the variable set until it exits, so turning it on applies at the bridge's next launch: quit the bridge, its menu included, and launch it again, or restart its service; the menu's Start now, and the start `bridge init` offers, run serve in their own process. So does a stop that gave up on a node whose start, the setting on, had stalled: no new upload starts after it (backlog B830). A tailnet that requires the logs refuses a node without them, and the Tailscale tile says what to change, and, where the setting is on and the uploads are off all the same, what holds them off. |
 | `listenAddress` | D | `restart` | The `/v1` listener bind. While `output.player.openhome` is on, an address on the OpenHome surface's port is refused, 409 `openhome-port-clash`, nothing written: the next start would turn the player off over it (B612). |
 | `adminAddress` | D | `restart` | The admin listener bind, and the loopback-only enforcement point. Refused on the OpenHome surface's port as `listenAddress` is. |
@@ -535,7 +537,7 @@ process, `log-file-size`, the log export, and the Diagnostics `/metrics` pointer
 | `dlnaEnabled` | HTTP listener + per-interface SSDP advertisers | Irrelevant to a cloud tenant: no LAN to advertise on |
 | `libraryWatchEnabled` | fsnotify watcher behind a `scanWG` / `closing` drain guarding a SQLite-corruption vector | The one deliberate maybe — see below |
 | `atlasEnabled` | An API field *and* a file-backed harvest state store; converting one half is what rule 1 forbids | Convertible, but as a whole-field lifecycle change |
-| `tailscaleMode` | Every transition except `cli → disabled` rewires the auto-pilot and the listener composition | Provisioning-time setting |
+| `tailscaleMode` | A change into `cli` or `tsnet` rewires the auto-pilot and the listener composition, and the built-in node of `tsnet` runs until the process ends. Only a change to `disabled` applies live, and only on a bridge that did not start with that node | Provisioning-time setting |
 | `tailscaleUploadDiagnosticLogs` | A process-wide setting of Tailscale's code, applied as serve builds the embedded node and kept set until the process exits once a node ran with it off; upstream chooses the node's log transport as it starts | The operator's consent, provisioning-time; it applies at a process restart |
 
 Two of them (`listenAddress`, `adminAddress`) will never convert, and
@@ -603,6 +605,7 @@ rewritten around a hook that parks a dispatch at exactly the right instant.
 | `TestUnchangedCadenceDoesNotFireTheRearm` | A same-value save cannot push the next run out by a full interval. |
 | `TestLiveProvidersOverrideStaticOptions` / `TestLiveCheckIntervalIsClamped` / `TestNilLiveProvidersKeepStaticBehaviour` | The updater reads its three settings at decision time, clamped, without regressing callers that pass none. |
 | `TestTheSettingsCarryTheUpdateCheckSwitch` / `TestServeTurnsUpdateChecksOffLiveAndShowsNoUpdate` / `TestServeStopsAnUpdateCheckUnderWayWhenChecksGoOff` | `updateCheckEnabled` is live end to end (backlog B761): the PATCH tells the updater once its change is published and never after a save that failed, and serve's updater, its console and `/v1/health` refuse, stop and show what the switch says. |
+| `TestTurningTailscaleOffAnswersFromWhatTheProcessRuns` / `TestTurningTailscaleOffSaysTheBuiltInNodeStaysUntilARestart` / `TestTurningTailscaleOffStopsTheCLIHelperThatRuns` | A change of `tailscaleMode` to `disabled` is answered from what the process runs (backlog B1839): in the handler for each backend and for none, and in the real serve with the built-in node and with the cli auto-pilot. |
 
 All of the above are negative-control-verified: each was run against a mutated
 build and confirmed to fail. Two failure modes to watch for, both hit while
