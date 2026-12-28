@@ -635,7 +635,20 @@ type UploadConfig struct {
 	MinFreeBytes      int64 `yaml:"minFreeBytes,omitempty"`
 	SessionTTLSeconds int   `yaml:"sessionTtlSeconds,omitempty"`
 	ChunkBytes        int64 `yaml:"chunkBytes,omitempty"`
+
+	// StagingDir is to be the folder uploads are prepared in (backlog B1946).
+	// Declared for its tests: nothing reads it yet.
+	StagingDir string `yaml:"stagingDir,omitempty"`
 }
+
+// CheckUploadStagingDir is to refuse an upload.stagingDir the bridge could not
+// use. Declared for its tests: it refuses nothing yet.
+func (c *Config) CheckUploadStagingDir() error { return nil }
+
+// CheckUploadStagingOverlap is to refuse an upload.stagingDir that is, holds or
+// lies inside another folder of the bridge's, or chosen. Declared for its
+// tests: it refuses nothing yet.
+func (c *Config) CheckUploadStagingOverlap(chosen ...string) error { return nil }
 
 // NOTE: there is deliberately no stagingDir knob. Staging lives inside the
 // target root so that commit is a same-filesystem rename; pointing it at

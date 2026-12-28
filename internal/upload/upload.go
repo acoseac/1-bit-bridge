@@ -47,6 +47,13 @@ var (
 	// server log. A read-only library is a perfectly reasonable setup to have
 	// and an easy one to forget you chose.
 	ErrLibraryNotWritable = errors.New("upload: the library root is not writable")
+
+	// ErrStagingNotWritable is its like for the folder upload.stagingDir names.
+	ErrStagingNotWritable = errors.New("upload: the folder upload.stagingDir names is not writable")
+
+	// ErrCommitRunning refuses an abandon while the session's commit copies
+	// its files into the library.
+	ErrCommitRunning = errors.New("upload: the session is being finished or removed")
 )
 
 // OffsetMismatch carries the offset the server actually holds, so a client
@@ -64,6 +71,7 @@ type NoSpace struct {
 	FreeBytes        int64
 	NeedBytes        int64
 	ReclaimableBytes int64
+	Staging          bool // the disk of upload.stagingDir is short, not the library's
 }
 
 func (e *NoSpace) Error() string {
@@ -141,6 +149,16 @@ type Manager struct {
 	rootGuard func(paths []string) error
 	dataDir   fsutil.DataDir // the bridge's own (WithDataDir)
 
+	// stagingDir is where new sessions are staged, empty for each root's own
+	// folder (WithStagingDir). The three below serve that setting alone: what
+	// a commit, an abandon and the sweep hold a session by, the file a commit
+	// copies into, and whether the folder and a root share a disk. All four are
+	// declared for their tests: nothing uses them yet.
+	stagingDir string
+	commits    *keyedLocks
+	openCopy   func(name string) (copyFile, error)
+	oneVolume  func(a, b string) (bool, error)
+
 	now func() time.Time
 }
 
@@ -188,7 +206,11 @@ func NewManager(cfg Config, roots func() []string, opts ...Option) *Manager {
 		destLocks: newKeyedLocks(),
 		roots:     roots,
 		freeBytes: defaultFreeBytes,
+		commits:   newKeyedLocks(),
 		now:       time.Now,
+		openCopy: func(name string) (copyFile, error) {
+			return os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		},
 	}
 	for _, o := range opts {
 		o(m)
