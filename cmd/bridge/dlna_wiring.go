@@ -74,12 +74,13 @@ type dlnaWiring struct {
 // the ServerURL) and its served addresses read, and the HTTP listener it
 // holds. There is no seam for the selection itself, so a test runs the one
 // production runs. A nil field retains the host's (net.Interfaces, each
-// interface's Addrs, a bind of dlna.listenAddress, the clock between two
-// readings of the host).
+// interface's Addrs, a bind of dlna.listenAddress).
 type dlnaBootNetwork struct {
-	Interfaces     func() ([]net.Interface, error)
-	Addrs          func(*net.Interface) ([]net.Addr, error)
-	Listener       net.Listener
+	Interfaces func() ([]net.Interface, error)
+	Addrs      func(*net.Interface) ([]net.Addr, error)
+	Listener   net.Listener
+	// EndpointPasses is dlna.ServerConfig's: the passes a test asks for,
+	// in place of the clock's. nil retains the clock.
 	EndpointPasses <-chan func()
 }
 

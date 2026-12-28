@@ -2,6 +2,7 @@ package dlna
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -10,14 +11,22 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 )
 
-// followingServer starts a MediaServer that announces 192.168.1.20 on en0
-// through sub, and reads current at each pass a test sends on the channel.
-// The recorder holds the server's own lines, not the subsystem's.
-func followingServer(t *testing.T, sub *SSDPSubsystem, current ...AdvertiseEndpoint) (*Server, chan<- func(), *loggingtest.Recorder) {
+// atHome and elsewhere are two addresses of a host, each on an adapter of
+// its own, announced as msOnEn0 and msOnEn1.
+var (
+	atHome    = AdvertiseEndpoint{Interface: en0, ServerURL: "http://192.168.1.20:7790"}
+	elsewhere = AdvertiseEndpoint{Interface: en1, ServerURL: "http://10.0.0.5:7790"}
+)
+
+// followingServer starts a MediaServer that announces start through sub, and
+// reads current at each pass a test sends on the channel. The recorder holds
+// the server's own lines, not the subsystem's.
+func followingServer(t *testing.T, sub *SSDPSubsystem, start, current []AdvertiseEndpoint) (*Server, chan<- func(), *loggingtest.Recorder) {
 	t.Helper()
 	s, _ := fakeServer(t, sub)
 	rec, passes := loggingtest.NewRecorder(), make(chan func())
 	s.log = rec.Logger()
+	s.cfg.AdvertiseEndpoints = start
 	s.cfg.CurrentEndpoints = func() ([]AdvertiseEndpoint, error) { return current, nil }
 	s.cfg.EndpointPasses = passes
 	if err := s.Start(context.Background()); err != nil {
@@ -40,22 +49,61 @@ func beginPass(t *testing.T, passes chan<- func()) <-chan struct{} {
 	return done
 }
 
+// onePass has the server make one pass and waits until it is done.
+func onePass(t *testing.T, passes chan<- func()) {
+	t.Helper()
+	select {
+	case <-beginPass(t, passes):
+	case <-time.After(10 * time.Second):
+		t.Fatal("the pass did not end")
+	}
+}
+
+// TestAnEndpointTheStartCouldNotOpenIsTriedAgain pins an adapter whose
+// sender does not open at the start (B1820). The start says so, the readings
+// that try it again do not repeat it, and the first one after the sender
+// opens announces it, sending nothing on the adapter that was announced
+// already.
+func TestAnEndpointTheStartCouldNotOpenIsTriedAgain(t *testing.T) {
+	n := newFakeNet()
+	n.senderErr["en1"] = errors.New("the sender a test broke")
+	both := []AdvertiseEndpoint{atHome, elsewhere}
+	_, passes, rec := followingServer(t, fakeSubsystem(t, n), both, both)
+	from := len(n.snapshot())
+	onePass(t, passes)
+	if sent := n.snapshot()[from:]; len(sent) != 0 {
+		t.Errorf("a reading that could announce nothing new sent %d datagrams", len(sent))
+	}
+	n.mu.Lock()
+	delete(n.senderErr, "en1")
+	n.mu.Unlock()
+	onePass(t, passes)
+	alive := notifies(n, from, "ssdp:alive")
+	if all := len(n.snapshot()) - from; len(alive) != len(NotifyTargetsFor(msUDN)) || all != len(alive) {
+		t.Errorf("once the sender opened the server sent %d datagrams, %d of them alives, want one alive a target", all, len(alive))
+	}
+	for _, a := range alive {
+		if !strings.HasPrefix(a, msOnEn1+" "+msUDN) {
+			t.Errorf("it announced %q, want this device at %s", a, msOnEn1)
+		}
+	}
+	if got := rec.Failures(); len(got) != 1 {
+		t.Errorf("%d warnings, want the start's one:\n%s", len(got), strings.Join(got, "\n"))
+	}
+}
+
 // TestASetHoldingARefusedURLChangesNothing pins that a pass judges each URL
 // as NewServer judges the start's (B1820): one the listener would not serve
 // fails the pass whole, so the good one beside it is not announced either,
 // what was announced stays, and one line says so however often it is read.
 func TestASetHoldingARefusedURLChangesNothing(t *testing.T) {
 	n := newFakeNet()
-	_, passes, rec := followingServer(t, fakeSubsystem(t, n),
-		AdvertiseEndpoint{Interface: en0, ServerURL: "http://192.168.1.21:7790"},
-		AdvertiseEndpoint{Interface: en1, ServerURL: "http://203.0.113.5:7790"})
+	_, passes, rec := followingServer(t, fakeSubsystem(t, n), []AdvertiseEndpoint{atHome}, []AdvertiseEndpoint{
+		{Interface: en0, ServerURL: "http://192.168.1.21:7790"},
+		{Interface: en1, ServerURL: "http://203.0.113.5:7790"}})
 	from := len(n.snapshot())
 	for range 2 {
-		select {
-		case <-beginPass(t, passes):
-		case <-time.After(10 * time.Second):
-			t.Fatal("the pass did not end")
-		}
+		onePass(t, passes)
 	}
 	if sent := n.snapshot()[from:]; len(sent) != 0 {
 		t.Errorf("a set holding a refused URL sent %d datagrams, the first\n%s", len(sent), sent[0].pkt)
@@ -76,7 +124,7 @@ func TestASetHoldingARefusedURLChangesNothing(t *testing.T) {
 func TestAStopDuringAPassLeavesNoRegistration(t *testing.T) {
 	n := newFakeNet()
 	sub := fakeSubsystem(t, n)
-	s, passes, _ := followingServer(t, sub, AdvertiseEndpoint{Interface: en1, ServerURL: "http://10.0.0.5:7790"})
+	s, passes, _ := followingServer(t, sub, []AdvertiseEndpoint{atHome}, []AdvertiseEndpoint{elsewhere})
 	withdrawing, once := make(chan struct{}), sync.Once{}
 	n.mu.Lock()
 	n.blockSends["en0"] = true

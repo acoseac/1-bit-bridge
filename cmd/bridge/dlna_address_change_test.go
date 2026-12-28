@@ -329,7 +329,7 @@ func TestTheMediaServerTriesAnAddressItCouldNotAnnounceAgain(t *testing.T) {
 
 // TestTheMediaServerMovesThoughItsByebyeFails pins the byebye of an address
 // that is gone, which often cannot be sent (B1820): the new address is
-// announced, and no warning is written for it.
+// announced, and the failure is a Debug line and no warning.
 func TestTheMediaServerMovesThoughItsByebyeFails(t *testing.T) {
 	rig := startMovingMediaServer(t)
 	rig.ssdp.Configure(func(n *ssdptest.Network) { n.WriteErr["eth0"] = errors.New("the network is unreachable") })
@@ -337,6 +337,9 @@ func TestTheMediaServerMovesThoughItsByebyeFails(t *testing.T) {
 	from := rig.move(t, lanLink(3, "eth1", otherSubnet+"/24"))
 	rig.requireBursts(t, from, "eth1 alive "+otherSubnet)
 	rig.requireOpen(t, 1, 1)
+	if got := rig.log.Lines("DLNA SSDP byebye failed"); len(got) != 1 {
+		t.Errorf("%d lines say that the byebye failed, want 1", len(got))
+	}
 	rig.requireWarnings(t, 0)
 }
 
@@ -497,6 +500,7 @@ func TestAStopEndsTheMediaServersPassUnderWay(t *testing.T) {
 			if _, res, err := rig.subsystem.Register(ctx, device()); !errors.Is(err, tc.after) || (err == nil && len(res.Active) != 1) {
 				t.Errorf("after the stop the subsystem answers a new device %v, want %v", err, tc.after)
 			}
+			rig.requireWarnings(t, 0)
 		})
 	}
 }
