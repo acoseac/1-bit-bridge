@@ -1295,7 +1295,8 @@ function renderTailscaleTile(s) {
   }
 
   if (certEl) {
-    if (!s.certPresent) {
+    // The built-in node says it has a certificate, not when it ends.
+    if (!s.certPresent || !s.certNotAfter) {
       certEl.textContent = "—";
     } else {
       const when = new Date(s.certNotAfter);
@@ -5709,6 +5710,12 @@ function initSettings() {
       // frame (renderUpdateTile writes every row from what it is handed).
       if (r?.fields?.updateCheckEnabled?.status === "live") {
         void API.get("/api/updates").then(renderUpdateTile).catch(() => {});
+      }
+      // The Tailscale mode changed (backlog B1839): the tile below says what
+      // that did now, rather than at the next tailscale frame, which does not
+      // come at all when the status is the one the stream sent last.
+      if (["live", "restart"].includes(r?.fields?.tailscaleMode?.status)) {
+        void API.get("/api/tailscale/status").then(renderTailscaleTile).catch(() => {});
       }
     } catch (err) {
       // A 4xx with a code is the bridge's own refusal, which wrote nothing:

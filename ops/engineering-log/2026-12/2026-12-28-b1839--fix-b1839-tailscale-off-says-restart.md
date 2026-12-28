@@ -80,8 +80,11 @@ and on these:
 - **The helper runs; `tsnet`, then `disabled`.** The page asked for a restart. Now it says "Saved." and the tile says
   "Disabled".
 
-The tile follows the console's status feed, so it changes up to 30 seconds after a save, as before. That look is not
-committed.
+In that look the tile changed up to 30 seconds after a save, with the console's status feed. Since then a save of the
+mode reads the status again at once, checked by its text alone and not in a browser. That look is not committed.
+
+The review also found an older fault in the tile: the built-in node says it has a certificate and never when it ends,
+and the Cert row read "expired NaN days ago (Invalid Date)". It now shows a dash.
 
 ### Not verified
 

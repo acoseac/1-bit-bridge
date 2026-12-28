@@ -18,7 +18,9 @@ for (const status of input.statuses) {
   const panel = new Map(input.ids.map((id) => [id, { innerHTML: "", textContent: "", hidden: true }]));
   globalThis.document = { getElementById: (id) => panel.get(id) ?? null };
   renderTailscaleTile(status);
-  shown.push({ hidden: panel.get("tailscale-panel").hidden, status: panel.get("tailscale-status").innerHTML });
+  const cert = panel.get("tailscale-cert");
+  shown.push({ hidden: panel.get("tailscale-panel").hidden, status: panel.get("tailscale-status").innerHTML,
+    cert: cert.textContent || cert.innerHTML });
 }
 console.log(JSON.stringify(shown));
 `
@@ -30,8 +32,10 @@ console.log(JSON.stringify(shown));
 // for a node that runs, starts or failed. It says "Disabled" only once nothing
 // is wired, and "Inactive" for a cli mode with no program. A public bridge
 // hides the tile, but while such a node waits for the restart. An error's
-// markup is text. Each status is held to the names the server marshals too, so
-// the tile cannot read one that no bridge sends.
+// markup is text. The built-in node says it has a certificate and never when it
+// ends, so no status here gives a date, and the Cert row reads none. Each status
+// is held to the names the server marshals too, so the tile cannot read one that
+// no bridge sends. The Settings form's save of the mode redraws the tile.
 func TestTheTailscaleTileSaysOffAfterARestart(t *testing.T) {
 	src := readConsoleJS(t, "static/app.js")
 	harness := jsStatement(t, src, "const CERT_EXPIRY_WARNING_MS = ") +
@@ -68,6 +72,9 @@ func TestTheTailscaleTileSaysOffAfterARestart(t *testing.T) {
 		{"cli, its program not there",
 			`{"mode":"cli","cliAvailable":false,"lastError":"tailscale CLI not found"}`,
 			false, "Inactive tailscale CLI not found"},
+		{"the node in use, its certificate there",
+			`{"mode":"tsnet","cliAvailable":true,"magicDNSName":"bridge.example.ts.net","certPresent":true}`,
+			false, "HTTPS certs enabled"},
 		{"a public bridge, off, nothing wired",
 			`{"mode":"disabled","publicMode":true,"cliAvailable":false,"lastError":"Tailscale integration disabled by operator"}`,
 			true, ""},
@@ -75,7 +82,7 @@ func TestTheTailscaleTileSaysOffAfterARestart(t *testing.T) {
 			`{"mode":"tsnet","publicMode":true,"cliAvailable":true,"magicDNSName":"bridge.example.ts.net"}`,
 			true, ""},
 		{"a public bridge, off, the node wired",
-			`{"mode":"disabled","publicMode":true,"disablePending":true,"cliAvailable":true}`,
+			`{"mode":"disabled","publicMode":true,"disablePending":true,"cliAvailable":true,"certPresent":true}`,
 			false, waits + " " + untilThen},
 	}
 	statuses := make([]json.RawMessage, 0, len(cases))
@@ -91,6 +98,7 @@ func TestTheTailscaleTileSaysOffAfterARestart(t *testing.T) {
 	var shown []struct {
 		Hidden bool   `json:"hidden"`
 		Status string `json:"status"`
+		Cert   string `json:"cert"`
 	}
 	raw := runScriptUnderNode(t, barNode(t), script, map[string]any{"ids": ids, "statuses": statuses})
 	if err := json.Unmarshal(raw, &shown); err != nil || len(shown) != len(cases) {
@@ -100,6 +108,14 @@ func TestTheTailscaleTileSaysOffAfterARestart(t *testing.T) {
 		if got := shown[i]; got.Hidden != tc.hidden || pageText(got.Status) != tc.text {
 			t.Errorf("%s: the tile is hidden %t and its status reads %q, want %t and %q (its markup: %s)",
 				tc.name, got.Hidden, pageText(got.Status), tc.hidden, tc.text, got.Status)
+		} else if !tc.hidden && got.Cert != "—" {
+			t.Errorf("%s: the Cert row reads %q of a certificate with no date", tc.name, got.Cert)
 		}
+	}
+
+	settings := stripJSComments(extractJSFunction(t, src, "initSettings"))
+	if !strings.Contains(settings, `if (["live", "restart"].includes(r?.fields?.tailscaleMode?.status)) {`) ||
+		!strings.Contains(settings, `void API.get("/api/tailscale/status").then(renderTailscaleTile).catch(() => {});`) {
+		t.Error("the Settings form's save of tailscaleMode does not redraw the Tailscale tile from a status it reads")
 	}
 }

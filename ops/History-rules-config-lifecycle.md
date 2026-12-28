@@ -5073,6 +5073,14 @@ B1183's round 2 refuses what round 1 ignored. Serve and its settings check (`bri
   bullet under **The wire contract**, and the manual-URL one under **DLNA,
   UPnP and discovery**).
 
+- **When a change cannot take effect, say so** — but only when the outcome
+  depended on THIS bridge's runtime state (a Tailscale mode's transition;
+  applied-but-inert because a toolchain is missing; no sweeper wired, which
+  only a harness is since #781). NOT for "listeners bind once", which is true
+  everywhere; twenty near-identical strings is how the two that carry
+  information get skipped. The verdict is computed inside the update closure,
+  never from a static table, because a table cannot see this bridge's wiring.
+
 - **…and a setting's answer comes from what this process runs, where that can
   differ from what was saved last: `tailscale.mode` to `disabled` asks
   `Deps.TailscaleRunning`** (2026-12-28, backlog B1839). The change is live where
