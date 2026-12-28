@@ -631,9 +631,10 @@ func restoreCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	return 0
 }
 
-// restoreLookWait bounds afterRestore's look as a whole: the command holds the
-// data dir's lock meanwhile, and a path its settings name can lie on a mount
-// that does not answer.
+// restoreLookWait is the time afterRestore's reads share: past it, each one left
+// gets backup.StopWriteBound alone (readBounded). The command holds the data
+// dir's lock meanwhile, and a path the settings name can lie on a mount that
+// does not answer.
 const restoreLookWait = 5 * time.Second
 
 // What bridge restore says is at a path the restored settings name for the TLS
@@ -666,7 +667,7 @@ func afterRestore(ctx context.Context, configPath string, targets backup.Targets
 	const start = "Start the bridge service."
 	ctx, cancel := context.WithTimeout(ctx, restoreLookWait)
 	defer cancel()
-	cfg, _ := readBounded(ctx, func() *config.Config { c, _ := config.Load(configPath); return c })
+	cfg, _ := readBounded(ctx, func() *config.Config { c, _, _ := loadCLIConfig(configPath); return c })
 	if cfg == nil {
 		return start
 	}
@@ -1268,13 +1269,13 @@ type statusRead struct {
 	err error
 }
 
-// readBounded runs read, a read of the backups folder, or of what a restored
-// bridge.yaml names (afterRestore), that can wait on a filesystem (a hung
-// mount; a named pipe where a manifest goes), on a goroutine of its own, and
-// waits for it until it answers, or, once ctx has ended, for
-// backup.StopWriteBound more: answered false then, the read left to end on its
-// own, so a stop of the ticker never waits on it longer (backlog B653's third
-// round). The read only reads, and holds nothing past its return.
+// readBounded runs read, a read of the backups folder or one afterRestore
+// makes, that can wait on a filesystem (a hung mount; a named pipe where a
+// manifest goes), on a goroutine of its own, and waits for it until it answers,
+// or, once ctx has ended, for backup.StopWriteBound more: answered false then,
+// the read left to end on its own, so a stop of the ticker never waits on it
+// longer (backlog B653's third round). The read only reads, and holds nothing
+// past its return.
 func readBounded[T any](ctx context.Context, read func() T) (v T, answered bool) {
 	out := make(chan T, 1)
 	go func() { out <- read() }()
