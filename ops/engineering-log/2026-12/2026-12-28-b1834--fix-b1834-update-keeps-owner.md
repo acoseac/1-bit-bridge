@@ -97,7 +97,17 @@ never held one. Their red cases were written down by name before the first of th
 - the close's error joined to the refusal: the close that fails after one;
 - the close's error dropped: both cases of a close that fails.
 
+### Checks
+
+On go1.27.5, linux/amd64, with the release tags and `-race`: every test of `internal/updater` (302 pass), of
+`internal/fsutil` (117 pass; 4 skip, for want of root or of a volume that folds case) and of `cmd/bridge` (2,030 pass; 9
+skip, for want of root, of sox, of such a volume, or of ports handed out in order), the last in parallel processes, each
+test once, and the new tests ten times over. No failure and no race. Without `-race`, the other packages whose writers
+keep an owner: `internal/adminauth`, `analyze`, `atomicwrite`, `auth`, `backup`, `config`, `manifest`, `tls` and
+`transcode`. `go vet ./...` is clean, and so are `go vet` of the two changed packages for macOS, of them and `cmd/bridge`
+for Windows, gofmt and `make docs-check`. `make test` and `make build-all` were not run.
+
 ### Not verified
 
 A real change of owner. It needs root, which these runs did not have: the tests stand in for root, and record what would
-be changed or refuse it. No update was run with sudo. macOS and Windows were vetted here and not run.
+be changed or refuse it. No update was run with sudo, and nothing was run on macOS or on Windows.
