@@ -197,7 +197,8 @@ func TestAnUpdateToNothingParksAndALaterOneRecovers(t *testing.T) {
 // TestANewIncarnationGetsAListenerOfItsOwn pins the listener key: an
 // interface recreated under the same index and name is a new identity when
 // the caller says so (Incarnation), with a listener and a membership of its
-// own, beside the old one the MediaServer, which never updates, still holds.
+// own, beside the old one the MediaServer, whose incarnation is always 0,
+// still holds.
 func TestANewIncarnationGetsAListenerOfItsOwn(t *testing.T) {
 	n := newFakeNet()
 	sub := fakeSubsystem(t, n)

@@ -5,7 +5,8 @@
 **Every advertised device registers with serve's one SSDP subsystem (B470 PR
 5a1).** Listeners are shared by (interface index, name, incarnation), reference
 counted, and opened/closed outside the subsystem's lock. The MediaServer keeps
-its startup endpoints and incarnation 0. An updating registration stages
+incarnation 0, and its startup endpoints only where `dlna.listenAddress` pins
+one address (B1820, the next paragraph). An updating registration stages
 additions before withdrawing removals, then announces additions and repeats
 alive on retained endpoints after a removal. A failed addition is never
 substituted; an empty update parks the registration. Dispatch selects one
@@ -13,6 +14,45 @@ endpoint and matched target set per registration, then takes that endpoint's
 responder slot. A strict registration requires destination/arrival reporting,
 multicast receive confinement and a pinned NOTIFY sender. Its source hook is
 pure and non-blocking. No second SSDP stack belongs beside this one in serve.
+
+**On a wildcard bind the MediaServer announces the addresses its host has now**
+(2026-12-28, backlog B1820). Its listener judged each connection by the host's
+current addresses, while its endpoints were gathered once, at the start: a
+bridge the router gave another address answered there and went on naming the
+old one, in every NOTIFY and every answer to a search, until a restart. The
+wiring now gives `dlna.ServerConfig.CurrentEndpoints`, which lists the
+interfaces once, reads the addresses of each once and runs the start's own
+`gatherAdvertiseEndpoints` over that reading, so the pick and the URL cannot
+disagree. The server calls it every 30 seconds (`endpointPollInterval`: far
+under the 14 minutes between repeats and the 30 a player keeps an entry for) and
+hands `Update` the whole set. That is the only comparison: what is unchanged is
+kept without a datagram, and what did not open, at the start too, is tried
+again. A listing or an address read that fails, or a URL `NewServer` would
+refuse, fails the reading whole and leaves the last set announced; a host read
+successfully and found empty parks the registration, no SSDP socket open, until
+an address comes back. One Warn stands for a run of failed readings, and one for
+each change of which endpoints did not open; the byebye of an address that is
+gone often fails and is a Debug line; a reading that changes nothing writes no
+line, the start's one for a skipped interface included.
+
+The registration and the poll run on one child of Start's context. A withdrawal
+cancels it, which stops an Update under way before its next alive and cuts no
+byebye, waits for the poll, and only then withdraws. The wait is two seconds of
+Update (`endpointUpdateTimeout`) and one of a write under way
+(`ssdpBurstDeadline`), inside serve's five. A pinned listener is given no
+function and no poll: it follows no other lease. A start that finds no usable
+network still leaves DLNA off until a restart. Tests ask for each reading
+(`EndpointPasses`) and never wait for the clock.
+`TestTheMediaServerAnnouncesTheAddressItsHostMovesTo`,
+`TestTheMediaServerFollowsAnAdapterThatComesAndGoes`,
+`TestTheMediaServerAnnouncesNothingUntilAnAddressComesBack`,
+`TestTheMediaServerKeepsItsAddressWhereItsHostCannotBeRead`,
+`TestTheMediaServerTriesAnAddressItCouldNotAnnounceAgain`,
+`TestTheMediaServerIsQuietOverAnUnchangedHost`,
+`TestAPinnedMediaServerFollowsNoOtherAddress`,
+`TestAStopEndsTheMediaServersPassUnderWay` and, in internal/dlna,
+`TestASetHoldingARefusedURLChangesNothing` and
+`TestAStopDuringAReadingLeavesItUnused` pin it.
 
 **Close owns staged endpoints and withdrawals through their last socket
 release, under its one deadline** (round 2). It stores the earlier of the
