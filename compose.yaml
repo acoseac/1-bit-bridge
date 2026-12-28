@@ -51,10 +51,16 @@ services:
       # "Audio features".
       BRIDGE_UPSCALE_ENABLED: "${BRIDGE_UPSCALE_ENABLED:-false}"
       BRIDGE_ANALYSIS_ENABLED: "${BRIDGE_ANALYSIS_ENABLED:-false}"
-      # Acoustic fingerprinting also needs a free AcoustID application key;
-      # enabling it without one degrades to off with a line in the log.
+      # Acoustic fingerprinting also needs two free AcoustID keys: an application
+      # key, which names the program (https://acoustid.org/new-application), and
+      # your own user key, which names you (https://acoustid.org/api-key, signed
+      # in). Without the first, enabling it degrades to off with a line in the
+      # log; without the second, AcoustID refuses its lookups from 1 January
+      # 2027. A changed key takes recreating the container
+      # (docker compose up -d); a restart keeps its environment.
       BRIDGE_FINGERPRINT_ENABLED: "${BRIDGE_FINGERPRINT_ENABLED:-false}"
       ACOUSTID_API_KEY: "${ACOUSTID_API_KEY:-}"
+      ACOUSTID_USER_KEY: "${ACOUSTID_USER_KEY:-}"
       # tsnet mode: consent to the embedded Tailscale node uploading Tailscale's
       # diagnostic logs (tailscale.uploadDiagnosticLogs). Empty leaves what
       # bridge.yaml says. A change takes recreating the container
