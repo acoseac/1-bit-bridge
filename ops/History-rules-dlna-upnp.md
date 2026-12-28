@@ -734,6 +734,47 @@ declared view, or give an upstream row a codec its header was never read for.**
   `TestACopyRenderedAgainIsOfferedAgain` and
   `TestFreshVariantsAreAllVariantsLessTheStaleOnes` pin it.)
 
+- **A walked item's artists are read by their roles, once, in `parseDIDL`: the
+  track's artist is the names without a role, else the `Performer`s, else the
+  last name of a role we don't know; the album's is the `AlbumArtist`s; and one
+  stands in for the other only where the server sent none** (2026-12-28,
+  backlog B1821). An item may name its artists in several `<upnp:artist>`
+  elements, and only their `role` says which of them is the album's.
+  `didlItem.Artist` was one string, so Go's decoder kept the last of them,
+  whatever its role, and the import wrote that one name into the track's artist
+  and the album's. From a server that sends the performer first, as the
+  bridge's own MediaServer does, every track of a compilation was by "Various
+  Artists"; from one that sends the album's artist first, the album was stored
+  under each performer and fell apart into one album for each.
+  `pickArtists` reads the list once, and `Object` and `Walked` carry both
+  credits from there. Names and roles are trimmed, an empty name is skipped,
+  and roles are compared without letter case. Several names of one credit are
+  joined with `"; "` in the server's order, as the several artists of a file
+  are, and the album is grouped by the first of them
+  (`primaryAlbumArtistForGrouping`, which takes a credit that begins with
+  "Various Artists" whole). An exact repeat is dropped within one credit only:
+  a name may stand in both. The last name of a role we don't know is what the
+  parser took before. Where the item has an album credit alone, the track's
+  artist is that credit, whole.
+  **Don't put an album credit into the track's artist while a track credit
+  exists, split a name at a comma or a semicolon, take an artist from
+  `dc:creator`, guess a compilation from a name, or leave `AlbumArtist` to
+  `fillFromContainerPath` alone.** `Earth, Wind & Fire` is one artist. And
+  `fillFromContainerPath` returns at once for a row that has an artist and an
+  album, so a row whose server names one artist would have none for its album.
+  A library imported before this repairs itself. `walkFieldsEqual` compares
+  both fields, and the update IDs are kept in memory, so the first walk after
+  the update is not skipped and writes the rows whose credits differ. Two
+  things follow, and both are accepted. Such a row is queued for enrichment and
+  loses the cover enrichment had found, until it is found again, or for good
+  where enrichment is switched off or finds no match. And an album whose artist
+  changes is another album to the app, so a heart on it no longer resolves.
+  (`TestParseDIDL_ReadsBothArtistCreditsByRole`,
+  `TestParseDIDL_ReadsBackTheCreditsOurServerWrites`,
+  `TestIngester_Run_ACompilationKeepsItsPerformersAndItsAlbum`,
+  `TestIngester_Run_TheNextWalkRepairsARowWithOneCreditInBothFields` and
+  `TestIngester_Run_OneArtistIsTheAlbumsToo` pin it.)
+
 ## Strict aliases and cross-package transport (B470 PR 5a2b)
 
 Strict multicast used to select firstOn and only then ask Source, losing a
