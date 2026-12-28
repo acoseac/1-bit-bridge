@@ -404,9 +404,9 @@ func mustFreePort(t *testing.T) int {
 	return port
 }
 
-// TestCheckFingerprintToolchain covers the three states an operator can be in.
+// TestCheckFingerprintToolchain covers the four states an operator can be in.
 //
-// The middle one is the reason this check exists: fpcalc present but no
+// The second one is the reason this check exists: fpcalc present but no
 // AcoustID key is a quiet failure. The feature stays inactive with one
 // stderr line per process that scrolls away, so without a doctor entry the
 // CLI shows no symptom but fingerprinting never resolving anything.
@@ -438,11 +438,26 @@ func TestCheckFingerprintToolchain(t *testing.T) {
 		}
 	})
 
+	t.Run("enabled without a user key warns, from when and where to get one", func(t *testing.T) {
+		if _, err := acoustid.Probe(context.Background()); err != nil {
+			t.Skip("fpcalc not installed; this case needs a working binary to reach the key check")
+		}
+		c := checkFingerprintToolchain(t.Context(), Deps{FingerprintEnabled: true, FingerprintHasAPIKey: true})
+		if c.Status != Warn {
+			t.Fatalf("status = %v, want Warn: AcoustID answers without a user key until the date", c.Status)
+		}
+		for _, words := range []string{"1 January 2027", "https://acoustid.org/api-key"} {
+			if !strings.Contains(c.Hint, words) {
+				t.Errorf("the hint must say %q, got %q", words, c.Hint)
+			}
+		}
+	})
+
 	t.Run("enabled with everything present passes", func(t *testing.T) {
 		if _, err := acoustid.Probe(context.Background()); err != nil {
 			t.Skip("fpcalc not installed")
 		}
-		c := checkFingerprintToolchain(t.Context(), Deps{FingerprintEnabled: true, FingerprintHasAPIKey: true})
+		c := checkFingerprintToolchain(t.Context(), Deps{FingerprintEnabled: true, FingerprintHasAPIKey: true, FingerprintHasUserKey: true})
 		if c.Status != OK {
 			t.Fatalf("status = %v, want OK: %s / %s", c.Status, c.Summary, c.Hint)
 		}

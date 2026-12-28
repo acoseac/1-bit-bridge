@@ -5794,12 +5794,12 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	sweeper := &fingerprintSweeper{
 		store:    manifestStore,
 		resolver: apiSrv.Resolver(),
-		// Live API key: it is otherwise read once here, so an operator
+		// Live keys: they are otherwise read once here, so an operator
 		// pasting a freshly registered AcoustID key would keep getting
 		// "no API key configured" until they bounced the bridge. The client
 		// holds enrich.enabled as the enricher's clients do (backlog B617).
 		client: acoustid.NewClient("", "", userAgent, nil, enrichgate.Enrichment(enrichmentOn)).
-			WithLiveAPIKey(func() string { return liveCfg().Fingerprint.ResolvedAPIKey() }),
+			WithLiveKeys(liveAcoustIDKeys(liveCfg)),
 		cache:     fingerprintCache,
 		workers:   cfg.Fingerprint.EffectiveWorkers(),
 		maxPerRun: cfg.Fingerprint.EffectiveMaxPerRun(),

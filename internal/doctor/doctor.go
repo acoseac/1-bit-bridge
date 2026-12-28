@@ -281,14 +281,16 @@ type Deps struct {
 	DSDRenderEnabled bool
 
 	// FingerprintEnabled mirrors cfg.Fingerprint.Enabled. When true,
-	// checkFingerprintToolchain verifies fpcalc is present AND an AcoustID key
-	// is configured. False → the check is a no-op "not enabled".
+	// checkFingerprintToolchain verifies fpcalc is present AND an AcoustID
+	// application key is configured, and warns where the user key is not. False
+	// → the check is a no-op "not enabled".
 	FingerprintEnabled bool
-	// FingerprintHasAPIKey reports whether a key resolved from either the
-	// environment or the config. The doctor never sees the key itself: there
-	// is no reason for a diagnostic report to carry a credential, and reports
-	// get pasted into issues.
-	FingerprintHasAPIKey bool
+	// FingerprintHasAPIKey and FingerprintHasUserKey report whether each
+	// AcoustID key resolved from either the environment or the config. The
+	// doctor never sees a key itself: there is no reason for a diagnostic
+	// report to carry a credential, and reports get pasted into issues.
+	FingerprintHasAPIKey  bool
+	FingerprintHasUserKey bool
 
 	// LibraryHasCodec answers "does the indexed library contain any track
 	// with this codec?". Optional: nil (a caller with no manifest to hand —
@@ -1803,6 +1805,10 @@ func libraryHasDSD(ctx context.Context, d Deps) (bool, error) {
 // feature degraded to off at startup until 2026-09-29, a startup verdict
 // the live gate retired.
 //
+// The operator's own user key is no third one: the gate opens without it, and
+// AcoustID answers without it until 1 January 2027. From then on it refuses,
+// which would end every sweep, so its absence is a warning, whatever the date.
+//
 // Mirrors checkAudioToolchain's shape, including the no-op when the feature is
 // off — a host that will never fingerprint should not be nagged about a binary
 // it does not need.
@@ -1828,6 +1834,11 @@ func checkFingerprintToolchain(ctx context.Context, d Deps) Check {
 			"fingerprinting is enabled and fpcalc works, but no AcoustID key is configured; "+
 				"register a free application key at https://acoustid.org/new-application and set "+
 				"ACOUSTID_API_KEY (preferred) or fingerprint.apiKey in bridge.yaml")
+	}
+	if !d.FingerprintHasUserKey {
+		return warn(checkNameFingerprint, "no AcoustID user key",
+			"from 1 January 2027 AcoustID refuses lookups without one; copy yours, signed in, from https://acoustid.org/api-key "+
+				"and set ACOUSTID_USER_KEY (preferred) or fingerprint.userKey in bridge.yaml, or save it in the console's Settings")
 	}
 	if info.Version != "" {
 		return ok(checkNameFingerprint, fmt.Sprintf("fpcalc %s, API key configured", info.Version))
