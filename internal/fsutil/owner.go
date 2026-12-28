@@ -43,13 +43,23 @@ func KeepOwner(staged *os.File, dst string) error {
 	return keepOwner(staged, dst)
 }
 
-// ErrOwnerChangeRefused will mark the one refusal a caller may go on past:
-// that of the change of owner itself. Nothing returns it yet.
+// ErrOwnerChangeRefused is what an error of KeepOwner, KeepOwnerIn or
+// KeepOwnerOf matches where the change of owner itself was refused, as a file
+// system or a container that allows none refuses it, and only there. The
+// updater's swap goes on past that one refusal where everybody may run the
+// program (backlog B1834).
 var ErrOwnerChangeRefused = errors.New("the change of owner was refused")
 
-// KeepOwnerOf will be KeepOwner for a staged file that is closed already. It
-// does nothing yet: its tests say what it owes.
-func KeepOwnerOf(string, string) error { return nil }
+// KeepOwnerOf is KeepOwner for a staged file its writer has closed: the
+// program an update is about to put at dst. A process that is not root opens
+// nothing. Root opens the file without following a link, so that nothing but
+// the entry at staged is ever given away, and refuses a link there, or
+// anything else that is no regular file (ErrLockFileNotAFile). A close that
+// fails is an error too, which never matches ErrOwnerChangeRefused. On Windows
+// it does nothing.
+func KeepOwnerOf(staged, dst string) error {
+	return keepOwnerOf(staged, dst)
+}
 
 // MkdirAll creates path and any parents it lacks, as os.MkdirAll does.
 // Run as root, it gives each directory it creates the owner of the
