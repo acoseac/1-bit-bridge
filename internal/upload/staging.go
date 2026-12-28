@@ -1,27 +1,144 @@
 package upload
 
-import "io"
+import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"syscall"
 
-// This file is where upload.stagingDir's part of the package goes (backlog
-// B1946). It holds what its tests compile against, and no more: nothing uses
-// any of it yet.
+	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
+)
 
-// WithStagingDir names the folder new sessions are to be staged in.
+// This file is what upload.stagingDir adds (backlog B1946): uploads prepared in
+// a folder that may be on another disk than the library's, and the copy that
+// brings each file of a commit into the library, which a rename cannot.
+
+// WithStagingDir names the folder new sessions are staged in, which
+// PrepareStaging has made. Empty stages them inside each library root.
 func WithStagingDir(dir string) Option { return func(m *Manager) { m.stagingDir = dir } }
 
 // WithSameVolume overrides the check of whether the staging folder and a
-// library root share a disk.
+// library root share a disk (transcode.SameVolume).
 func WithSameVolume(fn func(a, b string) (bool, error)) Option {
 	return func(m *Manager) { m.oneVolume = fn }
 }
 
-// PrepareStaging is to make the folder upload.stagingDir names and prove that
-// it takes files.
-func PrepareStaging(dir string) error { return nil }
+// place is a folder that holds sessions of root: the root's own
+// (StagingDirName) where inside is set, else its part of the staging folder.
+type place struct {
+	root, dir string
+	inside    bool
+}
 
-// copyFile is the file a commit is to copy into. A test wraps it to fail or to
+// places lists the folders the sessions of roots can be in, and is the one
+// list everything goes by: first each root's part of the staging folder, where
+// new sessions go, then each root's own folder, which holds every session
+// without the setting and those begun before it was set. A root's part is
+// named by a hash of the root as configured, so a session's root is told by
+// where the session lies, never by what its manifest says.
+func (m *Manager) places(roots ...string) (out []place) {
+	var own []place
+	for _, root := range roots {
+		if m.stagingDir != "" {
+			key := sha256.Sum256([]byte(filepath.Clean(root)))
+			out = append(out, place{root: root, dir: filepath.Join(m.stagingDir, hex.EncodeToString(key[:]))})
+		}
+		own = append(own, place{root: root, dir: filepath.Join(root, StagingDirName), inside: true})
+	}
+	return append(out, own...)
+}
+
+// PrepareStaging makes the folder upload.stagingDir names, where its last part
+// alone is missing, and proves that a file can be written, synced, renamed and
+// deleted in it. Serve calls it at a real start, once
+// config.CheckUploadStagingDir has passed.
+func PrepareStaging(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	probe := filepath.Join(dir, ".probe-"+newID())
+	return cmp.Or(atomicwrite.WriteBytesInExisting(probe, []byte("bridge"), ".probe-"), os.Remove(probe))
+}
+
+// logStaging says, once a start, which folder uploads are staged in, how many
+// sessions still lie in the libraries' own folders, begun before the setting,
+// and how many in the staging folder belong to no configured root: those are
+// left as they are, since a root taken out by mistake comes back.
+func (m *Manager) logStaging() {
+	all, _ := fs.Glob(os.DirFS(m.stagingDir), "*/*/manifest.json")
+	found := map[bool]int{}
+	for _, p := range m.places(m.roots()...) {
+		here, _ := fs.Glob(os.DirFS(p.dir), "*/manifest.json")
+		found[p.inside] += len(here)
+	}
+	logger.Info("uploads are staged in the folder upload.stagingDir names", "dir", m.stagingDir,
+		"sessionsInLibraries", found[true], "sessionsOfRemovedRoots", len(all)-found[false])
+}
+
+// hold takes a session for its commit, which waits for it, or for what removes
+// it, an abandon or the sweep, which does not: they get nil while a commit
+// runs, since with files to copy that can take minutes. It answers what lets
+// the session go. Without the setting nothing is held.
+func (m *Manager) hold(sid string, wait bool) func() {
+	if m.stagingDir == "" {
+		return func() {}
+	}
+	return m.commits.take(sid, wait)
+}
+
+// copyFile is the file a commit copies into. A test wraps it to fail or to
 // hold a copy half way.
 type copyFile interface {
 	io.WriteCloser
 	Sync() error
+}
+
+// copyIn copies the staged file part to the new file to, in a library root's
+// own staging folder, and answers nil only for a copy that is whole, is what
+// the session recorded, and is on the disk. What a failed one leaves is the
+// caller's to remove.
+func (m *Manager) copyIn(part, to string, want fileState) error {
+	src, err := os.Open(part)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = src.Close() }()
+	_ = os.Mkdir(filepath.Dir(to), 0o700) // Create made it; somebody may have tidied it away
+	dst, err := m.openCopy(to)
+	if err != nil {
+		return err
+	}
+	h := sha256.New()
+	// One byte past the length tells a file that grew without reading it all.
+	n, err := io.CopyBuffer(io.MultiWriter(dst, h), io.LimitReader(src, want.Offset+1), make([]byte, 1<<20))
+	if err == nil && (n != want.Offset || hex.EncodeToString(h.Sum(nil)) != want.SHA256) {
+		err = errors.New("the staged file is not what was uploaded; upload it again")
+	}
+	if err == nil {
+		err = dst.Sync()
+	}
+	// A network share can report a failed write as late as the close.
+	return cmp.Or(err, dst.Close())
+}
+
+// pathless says why a copy did not land, naming no path. A mount nested in the
+// library is another disk than the root the copy lies in, and no rename
+// crosses that, which Windows says in plain words of its own.
+func pathless(err error) string {
+	if errors.Is(err, syscall.EXDEV) {
+		return "the destination is on another disk than its library folder"
+	}
+	if link := (*os.LinkError)(nil); errors.As(err, &link) {
+		return link.Op + ": " + link.Err.Error()
+	}
+	return fsutil.ErrorWithoutPath(err)
 }

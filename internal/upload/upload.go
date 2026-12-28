@@ -20,6 +20,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/logging"
+	"github.com/acoseac/1-bit-bridge/internal/transcode"
 )
 
 var logger = logging.Component("upload")
@@ -41,18 +42,18 @@ var (
 
 	// ErrLibraryNotWritable is a CONFIGURATION fault, not a server fault, and
 	// it is worth its own sentinel because the generic answer is actively
-	// unhelpful: staging lives inside the library root, so a read-only mount
-	// fails every session at the first mkdir, and the operator sees "upload
-	// failed" with the real cause — "read-only file system" — only in the
-	// server log. A read-only library is a perfectly reasonable setup to have
-	// and an easy one to forget you chose.
+	// unhelpful: every session begins with a folder made inside the library
+	// root, wherever it is staged then, so a read-only mount fails it at the
+	// first mkdir, and the operator sees "upload failed" with the real cause —
+	// "read-only file system" — only in the server log. A read-only library is
+	// a perfectly reasonable setup to have and an easy one to forget you chose.
 	ErrLibraryNotWritable = errors.New("upload: the library root is not writable")
 
 	// ErrStagingNotWritable is its like for the folder upload.stagingDir names.
 	ErrStagingNotWritable = errors.New("upload: the folder upload.stagingDir names is not writable")
 
 	// ErrCommitRunning refuses an abandon while the session's commit copies
-	// its files into the library.
+	// its files into the library (Manager.hold).
 	ErrCommitRunning = errors.New("upload: the session is being finished or removed")
 )
 
@@ -152,8 +153,7 @@ type Manager struct {
 	// stagingDir is where new sessions are staged, empty for each root's own
 	// folder (WithStagingDir). The three below serve that setting alone: what
 	// a commit, an abandon and the sweep hold a session by, the file a commit
-	// copies into, and whether the folder and a root share a disk. All four are
-	// declared for their tests: nothing uses them yet.
+	// copies into, and whether the folder and a root share a disk.
 	stagingDir string
 	commits    *keyedLocks
 	openCopy   func(name string) (copyFile, error)
@@ -207,7 +207,10 @@ func NewManager(cfg Config, roots func() []string, opts ...Option) *Manager {
 		roots:     roots,
 		freeBytes: defaultFreeBytes,
 		commits:   newKeyedLocks(),
+		oneVolume: transcode.SameVolume,
 		now:       time.Now,
+		// A new file, never one that is there. Its mode is a staged file's
+		// (openStagedFile), and the one it keeps in the library.
 		openCopy: func(name string) (copyFile, error) {
 			return os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		},
@@ -420,9 +423,24 @@ func (m *Manager) Create(decls []FileDecl, opts CreateOptions) (*Session, error)
 		return nil, err
 	}
 
-	dir := m.sessionDir(root, doc.ID)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	// With the setting this folder is made and taken back, so that a library
+	// the bridge may not write to is told here, as it is without the setting,
+	// and not by a commit once everything is uploaded.
+	dir := filepath.Join(root, StagingDirName, doc.ID)
+	if err := os.MkdirAll(dir, 0o700); err != nil && m.stagingDir != "" {
+		return nil, fmt.Errorf("%w: every upload ends in %q, and the bridge cannot write there. Check that it is mounted read-write, and its ownership and mode", ErrLibraryNotWritable, root)
+	} else if err != nil {
 		return nil, classifyStagingError(root, err)
+	}
+	if m.stagingDir != "" {
+		// The staging folder itself is not made: where it is gone, its disk is
+		// away.
+		_ = os.Remove(dir)
+		dir = filepath.Join(m.places(root)[0].dir, doc.ID)
+		_ = os.Mkdir(filepath.Dir(dir), 0o700)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return nil, classifyStagingError("", err)
+		}
 	}
 	b, err := json.Marshal(doc)
 	if err != nil {
@@ -445,15 +463,29 @@ func validPick(p string) bool {
 
 // checkSpace fails CLOSED. A probe error means no way to honour the floor, and
 // a refused session costs a retry while a wrong guess fills the volume.
+//
+// With a staging folder set, the files must fit on its disk too, which is asked
+// first, by this same function; no emptied trash frees anything there. One disk
+// for both holds each file twice until the commit is over, so the files count
+// twice there, and the floor once.
 func (m *Manager) checkSpace(root string, need int64) error {
+	if m.stagingDir != "" && root != m.stagingDir {
+		if one, err := m.oneVolume(m.stagingDir, root); err != nil {
+			return fmt.Errorf("%w: volume probe failed: %v", ErrNoSpace, err)
+		} else if one {
+			need *= 2
+		} else if err := m.checkSpace(m.stagingDir, need); err != nil {
+			return err
+		}
+	}
 	free, err := m.freeBytes(root)
 	if err != nil {
 		logger.Error("free-space probe failed; refusing upload", "root", root, "err", err)
 		return fmt.Errorf("%w: free-space probe failed: %v", ErrNoSpace, err)
 	}
 	if free-need < m.cfg.MinFreeBytes {
-		e := &NoSpace{FreeBytes: free, NeedBytes: need + m.cfg.MinFreeBytes}
-		if m.reclaimable != nil {
+		e := &NoSpace{FreeBytes: free, NeedBytes: need + m.cfg.MinFreeBytes, Staging: root == m.stagingDir}
+		if m.reclaimable != nil && !e.Staging {
 			e.ReclaimableBytes = m.reclaimable(root)
 		}
 		return e
@@ -491,22 +523,25 @@ func (m *Manager) view(doc sessionDoc) *Session {
 	return s
 }
 
-// findSession locates a session across every configured root.
+// findSession locates a session in every place of every configured root. A
+// place that cannot be read hides no session in another: its error is the
+// answer only where the session is in none of the rest.
 func (m *Manager) findSession(sid string) (sessionDoc, error) {
 	if sid == "" || strings.ContainsAny(sid, `/\.`) {
 		return sessionDoc{}, ErrNotFound
 	}
-	for _, root := range m.roots() {
+	missing := ErrNotFound
+	for _, p := range m.places(m.roots()...) {
 		var doc sessionDoc
-		err := readJSONFile(m.manifestPath(root, sid), &doc)
+		err := readJSONFile(filepath.Join(p.dir, sid, "manifest.json"), &doc)
 		if err == nil {
 			// The manifest records its own root; trust the location we
 			// found it in, so a hand-edited Root cannot redirect a commit.
-			doc.Root = root
+			doc.Root = p.root
 			return doc, nil
 		}
 		if !os.IsNotExist(err) {
-			return sessionDoc{}, err
+			missing = err
 		}
 	}
 	// A session staged on a volume that is away is in no root the bridge can
@@ -518,7 +553,7 @@ func (m *Manager) findSession(sid string) (sessionDoc, error) {
 	if err := m.guard(m.roots()); err != nil {
 		return sessionDoc{}, err
 	}
-	return sessionDoc{}, ErrNotFound
+	return sessionDoc{}, missing
 }
 
 // guard asks the root guard (WithRootGuard) about paths, nil without one.
@@ -550,7 +585,8 @@ func (m *Manager) refuseDataDir(root string, targets ...string) error {
 	return nil
 }
 
-// createTargets is what a session's create would write: its staging, and
+// createTargets is what a session's create would write in its root: the
+// folder it makes there, whether or not the session is staged elsewhere, and
 // every destination it declares, which its commit writes.
 func (m *Manager) createTargets(root string, doc sessionDoc) []string {
 	out := make([]string, 0, len(doc.Files)+1)
@@ -563,10 +599,10 @@ func (m *Manager) createTargets(root string, doc sessionDoc) []string {
 
 // commitTargets is what a session's commit would write: every destination
 // whose path validates, joined onto the root the session was found in, and
-// that root's staging, which the commit empties.
+// that root's own staging folder, which the commit empties or copies through.
 func (m *Manager) commitTargets(doc sessionDoc) []string {
 	out := make([]string, 0, len(doc.Files)+1)
-	out = append(out, m.sessionDir(doc.Root, doc.ID))
+	out = append(out, filepath.Join(doc.Root, StagingDirName, doc.ID))
 	for _, f := range doc.Files {
 		if clean, err := ValidateRelPath(f.RelPath); err == nil {
 			out = append(out, filepath.Join(doc.Root, filepath.FromSlash(clean)))
@@ -585,28 +621,34 @@ func (m *Manager) Get(sid string) (*Session, error) {
 	return m.view(doc), nil
 }
 
-// List returns every live session across every root.
+// List returns every live session across every root. A place that cannot be
+// read fails the list only where no session was found in the rest.
 func (m *Manager) List() ([]*Session, error) {
 	var out []*Session
-	for _, root := range m.roots() {
-		entries, err := os.ReadDir(filepath.Join(root, StagingDirName))
+	var unread error
+	for _, p := range m.places(m.roots()...) {
+		entries, err := os.ReadDir(p.dir)
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
 			}
-			return nil, err
+			unread = err
+			continue
 		}
 		for _, e := range entries {
 			if !e.IsDir() {
 				continue
 			}
 			var doc sessionDoc
-			if err := readJSONFile(m.manifestPath(root, e.Name()), &doc); err != nil {
+			if err := readJSONFile(filepath.Join(p.dir, e.Name(), "manifest.json"), &doc); err != nil {
 				continue // orphan; the sweeper reaps it
 			}
-			doc.Root = root
+			doc.Root = p.root
 			out = append(out, m.view(doc))
 		}
+	}
+	if len(out) == 0 && unread != nil {
+		return nil, unread
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out, nil
@@ -674,7 +716,9 @@ func (m *Manager) WriteChunk(sid, fid string, offset int64, r io.Reader, chunkDi
 	// its staging folder while its library content went, and an old session's
 	// staging left on a bare mount point, both read as a volume not mounted.
 	// Every chunk asks the root its staging is in before it writes, and the
-	// answer is never kept: a look a chunk (backlog B776's round 2).
+	// answer is never kept: a look a chunk (backlog B776's round 2). The folder
+	// upload.stagingDir names is in no root, so there an upload goes on while
+	// its library is away, and the commit asks.
 	if err := m.guard([]string{m.sessionDir(doc.Root, sid)}); err != nil {
 		return 0, err
 	}
@@ -796,7 +840,9 @@ func (m *Manager) WriteChunk(sid, fid string, offset int64, r io.Reader, chunkDi
 	if err != nil {
 		return st.Offset, err
 	}
-	if err := atomicwrite.WriteBytes(m.statePath(doc.Root, sid, fid), b, ".meta-"); err != nil {
+	// Beside the part it speaks of: a session abandoned meanwhile is no longer
+	// found where it was, and a look for it would end in the library.
+	if err := atomicwrite.WriteBytes(strings.TrimSuffix(part, PartSuffix)+".meta", b, ".meta-"); err != nil {
 		return st.Offset, fmt.Errorf("persist upload offset: %w", err)
 	}
 	if copyErr != nil && !errors.Is(copyErr, io.EOF) {
@@ -807,8 +853,14 @@ func (m *Manager) WriteChunk(sid, fid string, offset int64, r io.Reader, chunkDi
 	return next, nil
 }
 
-// Abandon removes a session's staging directory.
+// Abandon removes a session's staging directory, or answers ErrCommitRunning
+// while its commit copies it into the library.
 func (m *Manager) Abandon(sid string) error {
+	release := m.hold(sid, false)
+	if release == nil {
+		return ErrCommitRunning
+	}
+	defer release()
 	doc, err := m.findSession(sid)
 	if err != nil {
 		return err
@@ -842,12 +894,16 @@ type CommitResult struct {
 	Failed    int
 }
 
-// Commit renames every complete staged file into the library.
+// Commit brings every complete staged file into the library: by a rename, or,
+// where the session is staged elsewhere (WithStagingDir), by a copy and a
+// rename. A second commit of that session waits for this one and finds the
+// session gone.
 //
 // Per-file best-effort with an honest report: files that landed are real files,
 // so a partial album is incomplete rather than corrupt, and the caller is told
 // exactly which failed and why.
 func (m *Manager) Commit(sid string) (*CommitResult, error) {
+	defer m.hold(sid, true)()
 	doc, err := m.findSession(sid)
 	if err != nil {
 		return nil, err
@@ -906,8 +962,14 @@ func (m *Manager) Commit(sid string) (*CommitResult, error) {
 	return res, nil
 }
 
-// commitOne renames ONE staged file into the library. The caller holds this
+// commitOne brings ONE staged file into the library. The caller holds this
 // file's lock.
+//
+// One staged outside its root is first copied to a temporary name in the
+// root's own staging folder, which the scanner skips, and renamed from there:
+// the destination is never written under its own name, and what it replaces
+// stands until the rename. Its part goes last, so a crash anywhere leaves the
+// part, or the file in the library, or both.
 func (m *Manager) commitOne(doc sessionDoc, sid string, fd fileDoc) (CommitOutcome, string) {
 	out := CommitOutcome{Path: fd.RelPath, Bytes: fd.Size}
 	st, err := m.readState(doc.Root, sid, fd.ID)
@@ -964,17 +1026,39 @@ func (m *Manager) commitOne(doc sessionDoc, sid string, fd fileDoc) (CommitOutco
 			return out, ""
 		}
 	}
+	part, reason := m.partPath(doc.Root, sid, fd.ID), error.Error
+	from, own := part, filepath.Join(doc.Root, StagingDirName)
+	if filepath.Dir(part) != filepath.Join(own, sid) {
+		from, reason = filepath.Join(own, "."+newID()+".tmp"), pathless
+		defer func() { _ = os.Remove(from) }() // of a copy that landed, nothing is left there
+		if err := m.copyIn(part, from, st); err != nil {
+			out.Status, out.Reason = "failed", reason(err)
+			return out, ""
+		}
+		// Asked again: a copy takes long enough for a file to come here by
+		// another way than an upload, which the lock above keeps out.
+		if there, why := fsutil.StatDestination(m.destStat, dest); !doc.Overwrite && there != fsutil.DestAbsent {
+			if out.Status, out.Reason = "failed", why; there == fsutil.DestPresent {
+				out.Status, out.Reason = "skipped", "a file came to this path during the copy"
+			}
+			return out, ""
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		out.Status, out.Reason = "failed", err.Error()
+		out.Status, out.Reason = "failed", reason(err)
 		return out, ""
 	}
 	// RenameWithRetry absorbs the Windows scan-on-close window.
-	if err := atomicwrite.RenameWithRetry(m.partPath(doc.Root, sid, fd.ID), dest); err != nil {
-		out.Status, out.Reason = "failed", err.Error()
+	if err := atomicwrite.RenameWithRetry(from, dest); err != nil {
+		out.Status, out.Reason = "failed", reason(err)
 		return out, ""
 	}
 	if err := fsutil.SyncParentDir(dest); err != nil {
 		logger.Warn("sync parent dir after commit", "path", dest, "err", err)
+	}
+	if from != part {
+		_ = os.Remove(part)
+		logger.Info("upload copied into the library", "path", clean, "bytes", fd.Size, "sha256", st.SHA256)
 	}
 	out.Status = "committed"
 	if d := path.Dir(clean); d != "." {
@@ -1031,9 +1115,13 @@ func openStagedFile(path string) (*os.File, error) {
 // This is the first thing every session does, so it is where a read-only or
 // unwritable library surfaces — before a single byte has been uploaded. Both
 // cases are configuration, not a bridge fault, so they get their own sentinel
-// rather than falling through to a 500 whose message names nothing.
+// rather than falling through to a 500 whose message names nothing. An empty
+// root stands for the folder upload.stagingDir names, which can also be gone,
+// with the disk it is on.
 func classifyStagingError(root string, err error) error {
 	switch {
+	case root == "" && (errors.Is(err, syscall.EROFS) || errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist)):
+		return fmt.Errorf("%w: check that its disk is mounted and that the bridge may write there", ErrStagingNotWritable)
 	case errors.Is(err, syscall.EROFS):
 		return fmt.Errorf("%w: %q is mounted read-only, and uploads stage inside the "+
 			"library root so that committing a file is an instant rename rather than a "+

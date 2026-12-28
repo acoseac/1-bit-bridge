@@ -76,8 +76,17 @@ func newID() string {
 	return hex.EncodeToString(b[:])
 }
 
+// sessionDir is where session sid of root lies: in the root's part of the
+// staging folder where that has it, else in the root's own folder, which
+// without the setting is not looked for first.
 func (m *Manager) sessionDir(root, sid string) string {
-	return filepath.Join(root, StagingDirName, sid)
+	at := m.places(root)
+	if len(at) > 1 {
+		if _, err := os.Lstat(filepath.Join(at[0].dir, sid)); os.IsNotExist(err) {
+			at = at[1:]
+		}
+	}
+	return filepath.Join(at[0].dir, sid)
 }
 
 func (m *Manager) manifestPath(root, sid string) string {

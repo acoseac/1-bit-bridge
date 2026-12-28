@@ -787,6 +787,106 @@
   `TestUploadSessionCarriesItsPick` and
   `TestUploadCreateRefusesAMalformedPick` pin it.)
 
+- **With `upload.stagingDir` set, a new session is staged in that folder under
+  a hash of its root, and its commit copies each file to a new hidden one in
+  the root's own `.bridge-upload/`, checks its length and SHA-256, syncs,
+  closes, renames it into place and deletes the part last** (2026-12-28,
+  backlog B1946). Staging inside the root makes a commit a rename, and makes
+  every chunk and every resume a write on the library's disk, cut back to its
+  offset and synced there. On a network share, a slow disk or a mounted object
+  store that is where an upload's time goes. The setting is off unless an
+  operator names a folder. Without it the code path is the old one, the rename
+  included: nothing is held (`hold`), no other place is looked at
+  (`sessionDir`), and the sweep clears stray files as before.
+
+  **Where a session lives.** In `<stagingDir>/<hex SHA-256 of the configured
+  root>/<sid>/`, with the same three kinds of file. `places`
+  (`internal/upload/staging.go`) is the one list everything goes by: each
+  root's part of the staging folder, then each root's own folder, which holds
+  the sessions begun before the setting; those are still found, finished by a
+  rename and swept. A session's root is told by where it lies, so a path
+  written into a manifest redirects nothing. A place that cannot be read hides
+  no session in another: its error is the answer only where the session is in
+  none of the rest, and a root that reads as not mounted still answers B776's
+  refusal before it. A create makes the root's part and the session's folder
+  and never the staging folder itself: where that is gone, its disk is away,
+  and making it would fill the bare mount point. It first makes the session's
+  folder in the library and takes it back, so that a library the bridge may not
+  write to is refused before the transfer, as it is without the setting, and
+  not by the commit. A session of a root that is no longer configured is in no
+  place: not listed, committed or swept, and counted in the line a start logs
+  (`logStaging`), since a root taken out by mistake comes back.
+
+  **The copy** (`copyIn`, in `commitOne`) stands in the rename's place, under
+  the same locks and after the same checks. It goes to a new file (`O_EXCL`)
+  directly under the root's `.bridge-upload/`, where no scan looks and where
+  the sweep clears what a crash leaves. It is hashed as it is copied and
+  refused unless its length and hash are what the session recorded. Its sync
+  and its close are both asked, since a share can report a failed write as late
+  as the close. It has the staged part's mode, 0644 under the umask. The part
+  goes after the rename and the sync of the parent, so a crash anywhere leaves
+  the part, or the file in the library, or both, and a second commit neither
+  damages nor removes what landed. A copy is long enough for a file to come to
+  the path by another way than an upload, so the destination is looked at again
+  before the rename, and the upload skipped where a file is there, unless it
+  overwrites. The reason of a failure names no path; a destination on a mount
+  nested in the library fails as before, and says that it is another disk.
+
+  **A commit that runs is left alone.** It can take minutes, so it holds its
+  session: an abandon is refused (`ErrCommitRunning`, 409 `commit_in_flight`),
+  the sweep passes the session over, and a second commit waits for it and then
+  finds no session. While any commit runs, the sweep leaves every stray file in
+  the roots' own folders, one of which may be that commit's copy; they go with
+  the next pass. In the staging folder it removes only an expired session of a
+  configured root, in a folder named as sessions are: whatever else is there is
+  the operator's.
+
+  **Room.** The declared bytes and the floor must fit on both disks, the
+  staging disk asked first. On one disk for both the declared bytes count twice
+  and the floor once, since each file stands there twice until its part goes. A
+  short staging disk is said in a sentence of its own, with nothing to reclaim:
+  an emptied trash frees nothing there.
+
+  Accepted: the commit answers only once the copy is over, so a proxy in front
+  of the console may give up first, and the bridge finishes all the same. One
+  attempt ends the session, and a file that failed is uploaded again, as
+  before. A chunk staged in that folder is taken while its library's volume is
+  away, since it writes nothing there; the create and the commit ask (B776).
+  The check of the folder is `config-lifecycle.md`'s.
+
+  **Don't write under a file's final name or remove first what it replaces,
+  tell a session's root by its manifest, look for a session anywhere but in
+  `places`, let a place that cannot be read hide a session in another, let the
+  sweep or an abandon touch a session whose commit runs, remove from that
+  folder anything but an expired session of a configured root, or fall back to
+  the library where the folder cannot be used.**
+  (`TestAnUploadIsPreparedOutsideItsLibrary`,
+  `TestAStagedSessionIsFinishedAfterARestart`,
+  `TestAStagedSessionsRootIsToldByItsFolder`,
+  `TestASessionBegunInTheLibraryIsFinishedThere`,
+  `TestASessionOfARemovedRootIsLeftAsItIs`,
+  `TestAStartSaysWhereUploadsAreStaged`,
+  `TestTheSweepTakesOnlyExpiredSessionsFromTheStagingFolder`,
+  `TestAnUploadNeedsRoomOnBothDisks`,
+  `TestAPlaceThatCannotBeReadHidesNoSession`,
+  `TestAStagingFolderTheBridgeCannotWriteToIsNamed`,
+  `TestALibraryTheBridgeCannotWriteToIsToldAtTheCreate`,
+  `TestAChunkOfAnAbandonedSessionWritesNothingIntoTheLibrary`,
+  `TestNobodySeesAHalfCopiedFile`,
+  `TestACopyThatFailsLeavesTheLibraryAsItWas`,
+  `TestAStagedFileChangedAfterItsUploadIsNotCopiedIn`,
+  `TestAKilledCommitIsFinishedByTheNext`,
+  `TestTheSweepLeavesARunningCommitAlone`,
+  `TestAnAbandonIsRefusedWhileTheCommitRuns`,
+  `TestASecondCommitWaitsForTheFirst`,
+  `TestTwoStagedUploadsToOnePathLandOne`,
+  `TestChunksGoOnBesideARunningCommit`,
+  `TestAFileThatComesDuringTheCopyIsKept`,
+  `TestACommitWaitsForItsLibraryToComeBack`,
+  `TestACommitMakesTheLibrarysStagingFolderAgain`,
+  `TestACopyIsNeverAFileThatIsThere` and `TestACommitCrossesRealDisks` pin
+  it.)
+
 - **An upload may name a dot-named folder where a scan walks it ("...And
   Justice for All", ".38 Special") and no other: each folder of its path is
   asked `fsutil.HiddenDir`, and the file its leading dot alone, since a scan
@@ -848,3 +948,35 @@
   The JS root is scoped to ONE function: `applyStats`'s
   parameter is `s` and app.js has seven one-argument functions whose parameter
   is `s`, so an unscoped root is a false PASS. (#948)
+
+- **A resumed upload matches a version of the file** (2026-10-09, backlog
+  B176). The console matched a stopped session to a new pick by path and
+  size, and sent no whole-file digest, so the check in `WriteChunk`
+  (`fd.Digest != ""`) never ran. A file retagged in place, same size,
+  kept the staged prefix and took the new bytes for the rest. Each
+  chunk's `Content-Digest` matched the bytes in that request, the running
+  hash was of the splice, and with nothing declared the commit reported
+  `committed`. The bridge then serves that file bit-exact. The session
+  records, at create, the client's `File.lastModified` in unix
+  milliseconds (`modified`) and a fingerprint, `hex(sha256(head))`
+  concatenated with `hex(sha256(tail))` over a 64 KiB window at each end
+  (`fingerprint`, 128 hex characters). `sessionKey` is path, size,
+  modified and fingerprint, and it returns null when any entry lacks a
+  positive modified and a 128-character fingerprint, so a session written
+  before those fields, or a pick the browser could not identify, starts
+  over. The fingerprint is a 128 KiB read. The owner declined an up-front
+  whole-file hash (about 82 MB/s in the page, about 13 s per GB): a new
+  session declares no `digest`. A client that does declare one still gets
+  the completion check (`digest_mismatch`), and chunk `Content-Digest`
+  is unchanged. `modified` (`File.lastModified`) is a separate identity
+  field `sessionKey` checks, so an mtime change starts a new session on
+  its own. The fingerprint covers the head and the tail: a FLAC tag at
+  the head, a DSF or WAV tag at the tail, and an M4A `moov` at either
+  end. The residual is a change only in the middle, with the size and
+  the mtime preserved: that pick resumes, and with no declared digest the
+  splice commits. (`TestASameSizeEditDoesNotResume`,
+  `TestUploadSHA256MatchesNode`,
+  `TestANewSessionReadsOnlyTheFingerprint`,
+  `TestCreateKeepsTheResumeIdentity`,
+  `TestASplicedUploadWithADeclaredDigestIsNotCommitted`,
+  `TestUploadSessionListsTheResumeIdentity`.)

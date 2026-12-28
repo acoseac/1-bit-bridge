@@ -3,6 +3,7 @@ package upload
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -21,10 +22,14 @@ import (
 // An orphan whose manifest does not parse falls back to the directory's own
 // mtime against the idle window. Age is never taken from a staged payload's
 // stat: see removeExpiredTrash for the same rule stated where it bites hardest.
+//
+// A session whose commit runs is left alone. In the folder upload.stagingDir
+// names nothing goes but the sessions of configured roots: what else is there
+// is not the bridge's.
 func (m *Manager) Sweep() (removed int, err error) {
 	now := m.now()
-	for _, root := range m.roots() {
-		base := filepath.Join(root, StagingDirName)
+	for _, p := range m.places(m.roots()...) {
+		root, base := p.root, p.dir
 		entries, rerr := os.ReadDir(base)
 		if rerr != nil {
 			if os.IsNotExist(rerr) {
@@ -34,6 +39,13 @@ func (m *Manager) Sweep() (removed int, err error) {
 			continue
 		}
 		for _, e := range entries {
+			// Not a session's folder in the staging folder is not ours. A file
+			// in a library's own folder may be the copy a commit is making; one
+			// that began since the entries were read has none among them.
+			if !p.inside && (!e.IsDir() || len(e.Name()) != 32 || strings.Trim(e.Name(), "0123456789abcdef") != "") ||
+				!e.IsDir() && m.commits.size() > 0 {
+				continue
+			}
 			if !e.IsDir() {
 				// A stray file directly under the staging root is debris by
 				// construction — every session is a directory.
@@ -43,7 +55,13 @@ func (m *Manager) Sweep() (removed int, err error) {
 			if !m.sessionExpired(root, e, now) {
 				continue
 			}
-			if rmErr := m.removeSession(root, e.Name()); rmErr != nil {
+			release := m.hold(e.Name(), false)
+			if release == nil {
+				continue
+			}
+			rmErr := m.removeSession(root, e.Name())
+			release()
+			if rmErr != nil {
 				logger.Warn("sweep staging dir", "root", root, "session", e.Name(), "err", rmErr)
 				err = rmErr
 				continue
@@ -132,6 +150,9 @@ func (m *Manager) sessionActivity(root, sid string, doc sessionDoc) (time.Time, 
 func (m *Manager) RunSweeper(ctx interface{ Done() <-chan struct{} }, every time.Duration) {
 	if every <= 0 {
 		every = time.Hour
+	}
+	if m.stagingDir != "" {
+		m.logStaging()
 	}
 	if _, err := m.Sweep(); err != nil {
 		logger.Warn("upload sweep (startup)", "err", err)

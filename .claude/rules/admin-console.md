@@ -154,7 +154,9 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
 - **Staging and trash live INSIDE the target root as dot-directories**, skipped
   before the walker upserts anything, which is what makes commit and delete
   same-filesystem renames. Staging under `dataDir` is a cross-device copy
-  wherever the library is a separate mount — the normal case.
+  wherever the library is a separate mount — the normal case. Only
+  `upload.stagingDir`, off unless set, stages elsewhere (the next bullet).
+- **With `upload.stagingDir` set, a new session is staged in that folder under a hash of its root, and its commit copies each file to a new hidden one in the root's own `.bridge-upload/`, checks its length and SHA-256, syncs, closes, renames it into place and deletes the part last** (2026-12-28, backlog B1946) **Don't write under a file's final name or remove first what it replaces, tell a session's root by its manifest, look for a session anywhere but in `places`, let a place that cannot be read hide a session in another, let the sweep or an abandon touch a session whose commit runs, remove from that folder anything but an expired session of a configured root, or fall back to the library where the folder cannot be used.** → History-rules-admin-console.md
 - **An upload may name a dot-named folder where a scan walks it ("...And Justice for All", ".38 Special") and no other: each folder of its path is asked `fsutil.HiddenDir`, and the file its leading dot alone, since a scan takes no dot-named file** (2026-12-23, backlog B1651) **Don't take a segment's role from anything but its place in the path, ask `HiddenDir` of the file, or ask `ValidateRelPath` or `IsUnderStaging` about a folder's path alone.** → History-rules-admin-console.md
 - **The durable upload offset is the meta record, never the staged file's
   size**; ordering is bytes → fsync → offset → fsync, and every open truncates
@@ -162,37 +164,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   session-wide lock passes every locking test while quietly serialising a folder
   upload.
 - **An upload session is aged from its last accepted chunk** (2026-10-09, backlog B213); an absolute cap of seven days, or the configured TTL when that is longer, still sweeps it, and an empty write to a file that is still short does not refresh it. → History-rules-admin-console.md
-- **A resumed upload matches a version of the file** (2026-10-09, backlog
-  B176). The console matched a stopped session to a new pick by path and
-  size, and sent no whole-file digest, so the check in `WriteChunk`
-  (`fd.Digest != ""`) never ran. A file retagged in place, same size,
-  kept the staged prefix and took the new bytes for the rest. Each
-  chunk's `Content-Digest` matched the bytes in that request, the running
-  hash was of the splice, and with nothing declared the commit reported
-  `committed`. The bridge then serves that file bit-exact. The session
-  records, at create, the client's `File.lastModified` in unix
-  milliseconds (`modified`) and a fingerprint, `hex(sha256(head))`
-  concatenated with `hex(sha256(tail))` over a 64 KiB window at each end
-  (`fingerprint`, 128 hex characters). `sessionKey` is path, size,
-  modified and fingerprint, and it returns null when any entry lacks a
-  positive modified and a 128-character fingerprint, so a session written
-  before those fields, or a pick the browser could not identify, starts
-  over. The fingerprint is a 128 KiB read. The owner declined an up-front
-  whole-file hash (about 82 MB/s in the page, about 13 s per GB): a new
-  session declares no `digest`. A client that does declare one still gets
-  the completion check (`digest_mismatch`), and chunk `Content-Digest`
-  is unchanged. `modified` (`File.lastModified`) is a separate identity
-  field `sessionKey` checks, so an mtime change starts a new session on
-  its own. The fingerprint covers the head and the tail: a FLAC tag at
-  the head, a DSF or WAV tag at the tail, and an M4A `moov` at either
-  end. The residual is a change only in the middle, with the size and
-  the mtime preserved: that pick resumes, and with no declared digest the
-  splice commits. (`TestASameSizeEditDoesNotResume`,
-  `TestUploadSHA256MatchesNode`,
-  `TestANewSessionReadsOnlyTheFingerprint`,
-  `TestCreateKeepsTheResumeIdentity`,
-  `TestASplicedUploadWithADeclaredDigestIsNotCommitted`,
-  `TestUploadSessionListsTheResumeIdentity`.)
+- **A resumed upload matches a version of the file** (2026-10-09, backlog B176) → History-rules-admin-console.md
 - **Committed files are 0644** (the staged mode survives the rename), and trash
   age comes from the `<stamp>` DIRECTORY NAME — `os.Rename` preserves mtime, so
   an mtime-driven sweeper purges oldest-content-first the instant it lands.
@@ -274,7 +246,8 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   (round 2: a session found is no proof its root reads as it did, a root that
   kept its staging folder while its library content went, or an old session's
   staging left on a bare mount point; asked at every chunk, the answer never
-  kept), a commit's destinations (`commitTargets`), a restore's
+  kept; staging in `upload.stagingDir`'s folder is in no root, so its chunks
+  are taken, B1946), a commit's destinations (`commitTargets`), a restore's
   (`guardRestore`). A session in no root, or a restore entry in no root's
   trash, asks every root's own look, since its id names no root: with more
   than one root, one gone for good is then answered so too while any root's
