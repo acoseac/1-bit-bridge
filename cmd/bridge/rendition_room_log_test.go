@@ -128,6 +128,23 @@ func TestARenditionTheVolumesRefuseNamesNoDirectory(t *testing.T) {
 			t.Errorf("a line names the variants directory:\n%s", strings.Join(leaked, "\n"))
 		}
 	})
+	t.Run("an upscale request finds no room for its scratch", func(t *testing.T) {
+		logs := loggingtest.Record(t)
+		b := newEmptyStampBridge(t)
+		b.seedFiveMinutes(t, stampPCM)
+		root := filepath.Join(t.TempDir(), "Private Volume")
+		b.adapter.tempDir = func() string { return root }
+		b.scratchOnItsOwnVolume().Store(1)
+		b.requestRefused(t, stampPCM, "upscale")
+		if queued := b.queue.since(0); len(queued) != 0 {
+			t.Errorf("the refused request queued %v", queued)
+		}
+		requireLine(t, logs, "upscale: not enough free space for the rendition; nothing queued for it", slog.LevelWarn,
+			transcode.ProbeRoleScratch, "1 available")
+		if leaked := logs.Carrying(root); len(leaked) != 0 {
+			t.Errorf("a line names the scratch folder:\n%s", strings.Join(leaked, "\n"))
+		}
+	})
 	t.Run("the request cannot probe the variants volume", func(t *testing.T) {
 		logs := loggingtest.Record(t)
 		b := newStampBridge(t)

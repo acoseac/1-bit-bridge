@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"github.com/acoseac/1-bit-bridge/internal/dsdtone"
 	"github.com/acoseac/1-bit-bridge/internal/formatgate"
 	bridgefs "github.com/acoseac/1-bit-bridge/internal/fs"
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/transcode"
 	"github.com/acoseac/1-bit-bridge/internal/urlquery"
@@ -104,6 +106,7 @@ const (
 	stampPCM         = "Fixture/PCM/01.flac"
 	stampDSD         = "Fixture/DSD/01.dsf"
 	stampPCMCompact  = "optimized-v2-48000-16"
+	stampPCMUpscaled = "upscaled-v2-192000-24"
 	stampDSDCompact  = "optimized-dsd-" + transcode.DSDRenditionSchemaVersion + "-44100-16"
 	stampDSDFaithful = "pcm-" + transcode.DSDRenditionSchemaVersion + "-176400-24"
 )
@@ -288,6 +291,31 @@ func (b *stampBridge) seed(t *testing.T, rel string, tr *manifest.Track) {
 	isDSD := tr.Codec == "DSF"
 	tr.Path, tr.IsDSD = rel, &isDSD
 	b.scanReads(t, rel, tr)
+}
+
+// seedFiveMinutes is seed for a 96 kHz / 24-bit FLAC whose row has its length
+// and its channels too, five minutes of stereo: an upscale of it to 192 kHz
+// keeps 460,800,000 bytes in the scratch folder.
+func (b *stampBridge) seedFiveMinutes(t *testing.T, rel string) {
+	t.Helper()
+	rate, bits, channels, duration := 96000.0, 24, 2, 300.0
+	b.seed(t, rel, &manifest.Track{Codec: "FLAC", SampleRate: &rate, BitsPerSample: &bits,
+		Channels: &channels, Duration: &duration})
+}
+
+// scratchOnItsOwnVolume puts the scratch folder on a volume apart from the
+// variants directory's, which has all the room asked of it. The scratch
+// volume's free bytes are what the test stores in the answer.
+func (b *stampBridge) scratchOnItsOwnVolume() *atomic.Int64 {
+	free := &atomic.Int64{}
+	b.adapter.sameVolume = func(string, string) (bool, error) { return false, nil }
+	b.adapter.diskFree = func(dir string) (int64, error) {
+		if dir == transcode.RenderScratchDir(b.adapter.renderTempDir()) {
+			return free.Load(), nil
+		}
+		return 1 << 40, nil
+	}
+	return free
 }
 
 // scanReads writes the row a scan writes for rel: the file's size and mtime
@@ -544,6 +572,51 @@ func TestARefusedRequestRescansTheFileSoTheNextOneRenders(t *testing.T) {
 	if row.SourceMTimeNS != later.UnixNano() {
 		t.Errorf("the rendition records mtime %d, want the version the rescan read, %d", row.SourceMTimeNS, later.UnixNano())
 	}
+}
+
+// TestAStaleUpscaleIsRepairedOnlyWithRoomForItsScratch: a download that finds
+// an upscale stale has it rendered again through the entry point a request
+// for one reaches, so the repair too waits for room for the file sox's gain
+// guard keeps in the scratch folder. It was queued whatever room there was
+// (backlog B1866). The refusal is said at Debug, naming the folder by its
+// role, and leaves the song free to be asked for again: the first download
+// once there is room queues the one repair, and the next one is served it.
+func TestAStaleUpscaleIsRepairedOnlyWithRoomForItsScratch(t *testing.T) {
+	logs := loggingtest.Record(t)
+	b := newEmptyStampBridge(t)
+	b.seedFiveMinutes(t, stampPCM)
+	scratchFree := b.scratchOnItsOwnVolume()
+	scratchFree.Store(1 << 30)
+	if n := b.request(t, stampPCM, "upscale"); n != 1 {
+		t.Fatalf("the request queued %d jobs, want the upscale", n)
+	}
+	b.wantServed(t, "after the request", b.queue.since(0))
+
+	b.change(t, stampPCM)
+	b.scanReads(t, stampPCM, nil)
+	if tr := b.row(t, stampPCM); tr.Duration == nil || *tr.Duration != 300 {
+		t.Fatalf("the row the scan wrote has the duration %v, want 300 s: without one no room is asked for", tr.Duration)
+	}
+	stale := b.queue.count()
+	for _, step := range []struct {
+		when    string
+		free    int64
+		code    int
+		repairs int
+	}{
+		{"with no room for the scratch", 50 << 20, http.StatusGone, 0},
+		{"once there is room", 1 << 30, http.StatusGone, 1},
+		{"after the repair", 1 << 30, http.StatusOK, 1},
+	} {
+		scratchFree.Store(step.free)
+		if code := b.download(t, stampPCM, stampPCMUpscaled); code != step.code {
+			t.Errorf("the download %s answers %d, want %d", step.when, code, step.code)
+		}
+		if got := b.queue.since(stale); len(got) != step.repairs {
+			t.Errorf("after the download %s the repairs queued are %v, want %d", step.when, got, step.repairs)
+		}
+	}
+	requireLine(t, logs, "a download found a rendition stale; no room to render it again", slog.LevelDebug, transcode.ProbeRoleScratch)
 }
 
 // underRoot is a one-root resolver for the rescanner's tests: a
