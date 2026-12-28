@@ -86,6 +86,25 @@ want of fpcalc and one that asks the real service) and of `internal/doctor`; and
 failure and no race. `go vet ./...`, `go vet` of `cmd/bridge` and `internal/acoustid` for Windows, gofmt, `make
 build-all` and `make docs-check` are clean. The other packages' tests were not run.
 
+### After the review
+
+Three faults of the first round, each red first in a commit of its own, then corrected:
+
+- **A refusal longer than 512 bytes passed for an ordinary error.** `get` kept the first 512 bytes of an error status's
+  body and `KeyRefusal` read the code out of those, so the song was kept as unmatched and the text, which can repeat the
+  key, was logged. The code is now read from up to 64 KiB, and the key is taken out before the text is cut.
+- **A late worker could drop a newer pass's match.** It put its own match in memory first and forgot the song when it
+  found its pass gone. Now `fingerprintAll` keeps a match, under the lock that says whether the pass still takes one.
+- **A rate limit was lost when another worker's refusal ended the pass.** It is noted before anything else is asked.
+
+The warning for a worker that does not come back no longer speaks of a shutdown, since a refused key stops a pass too.
+Three controls, each red where it should be and nowhere else: a match kept although the pass has gone 2, the key left in
+the text 2, the code read from the cut text 2. Those tests ran on go1.27.5, darwin/arm64.
+
+Left as they are: a clean "no match" that meets another worker's refusal at that moment is remembered until a restart
+only, which costs one more read; and where re-queueing fails in the same pass, the page keeps the pass before it, while
+the log has both lines.
+
 ### Not verified
 
 AcoustID was not asked. The Jobs page was not opened in a browser; its script ran under node. No test ran on macOS or on

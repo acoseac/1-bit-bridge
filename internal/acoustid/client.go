@@ -156,7 +156,26 @@ type apiErr struct {
 // transient and retried forever (the trap enrich.httpError documents).
 type httpError struct {
 	StatusCode int
-	Body       string
+	Body       string // the start of what the upstream said, without the key
+	Code       int    // the error code its JSON holds, 0 for none
+}
+
+// newHTTPError is the error for a body answered under an error status. The
+// code is read from the whole body and the key taken out of it before the text
+// is cut to errorExcerptBytes: a caller logs that text, and an upstream can
+// repeat the request it was sent (backlog B1824).
+func newHTTPError(status int, body []byte, key string) *httpError {
+	e := &httpError{StatusCode: status}
+	var payload lookupResponse
+	if json.Unmarshal(body, &payload) == nil && payload.Error != nil {
+		e.Code = payload.Error.Code
+	}
+	text := string(body)
+	if key != "" {
+		text = strings.ReplaceAll(text, key, "[key]")
+	}
+	e.Body = strings.TrimSpace(text[:min(len(text), errorExcerptBytes)])
+	return e
 }
 
 func (e *httpError) Error() string {
@@ -479,9 +498,9 @@ func (c *Client) get(ctx context.Context, endpoint string) (body []byte, err err
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
 		drainBody(resp.Body)
-		herr := &httpError{StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(b))}
+		herr := newHTTPError(resp.StatusCode, b, req.URL.Query().Get("client"))
 		// Surface the upstream's own advice so the caller can honour it
 		// instead of guessing a backoff.
 		if d := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()); d > 0 {
@@ -602,7 +621,8 @@ const userKeyRequiredReason = "a user key is required (code 21)"
 // or 403 whatever its body says. Never a rate limit or a 5xx, whatever the
 // body says: those pass on their own. It is decided by type, code and status,
 // never by the message's words: "invalid API key" under another code is no
-// refusal, and a body cut short, or one that is not JSON, holds no code.
+// refusal, and a body past maxErrorBytes, or one that is not JSON, holds no
+// code.
 //
 // The reason is this package's own text, for a log line. Don't log the error
 // in its place: that text carries the answer's body, which could repeat the
@@ -616,11 +636,7 @@ func KeyRefusal(err error) (reason string, refused bool) {
 	var herr *httpError
 	var uerr *upstreamError
 	if errors.As(err, &herr) && herr != nil {
-		status = herr.StatusCode
-		var payload lookupResponse
-		if json.Unmarshal([]byte(herr.Body), &payload) == nil && payload.Error != nil {
-			code = payload.Error.Code
-		}
+		status, code = herr.StatusCode, herr.Code
 	} else if errors.As(err, &uerr) && uerr != nil {
 		code = uerr.Code
 	}
