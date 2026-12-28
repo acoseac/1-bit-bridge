@@ -855,7 +855,7 @@ func TestAStopEndsTheWaitForANetwork(t *testing.T) {
 // out), nothing shows a MediaServer, and nothing says that a start failed. On
 // an error exit that context is still live, so the attempt starts the
 // MediaServer and its search, and the teardown withdraws what was announced and
-// stops both.
+// stops both, with all of its time for that still ahead.
 func TestAStopWaitsForAnAttemptUnderWay(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -870,6 +870,8 @@ func TestAStopWaitsForAnAttemptUnderWay(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			opening, hold := make(chan struct{}), newGate()
 			b := bootLate(t, lateCase{dlna: searchOn, with: func(_ *lateBridge, o *serveOpts) {
+				// Less than the attempt is held for, which must not use it up.
+				o.ssdpStopTimeout = 900 * time.Millisecond
 				open, first := o.ssdpNetwork.OpenSender, sync.OnceFunc(func() { close(opening) })
 				o.ssdpNetwork.OpenSender = func(ifi *net.Interface) (dlna.SSDPSender, error, error) {
 					first()
