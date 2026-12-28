@@ -6,6 +6,8 @@ import (
 	"io"
 	"io/fs"
 	"os"
+
+	"github.com/acoseac/1-bit-bridge/internal/config"
 )
 
 // keptConfigNotChanged closes each refusal of a run that keeps the config
@@ -16,7 +18,7 @@ const keptConfigNotChanged = "the config was NOT changed, and no service was ins
 // keeps the config at cfgPath (--yes without --force, or a no at "Overwrite?"),
 // which asks it before its preflight and any service work (backlog B664).
 func prepareKeptDataDir(cfgPath string, stdout, stderr io.Writer) (string, bool) {
-	return prepareServiceDataDir(cfgPath, keptConfigNotChanged+"\n", stdout, stderr)
+	return prepareServiceDataDir(cfgPath, keptConfigNotChanged+"\n", false, stdout, stderr)
 }
 
 // prepareServiceDataDir is what an install of the service on the config at
@@ -30,8 +32,12 @@ func prepareKeptDataDir(cfgPath string, stdout, stderr io.Writer) (string, bool)
 //
 // Right after the load comes what serve refuses of a config it has loaded
 // (serveConfigRefusal), in serve's own line and before anything is made.
-// closing follows that line and no other: init's closing words, or none for the
-// menu, which says itself that it installed no service.
+// With askRoots, what serve refuses of its library roots on the disk
+// (serveRootsRefusal) comes next: the menu asks it here, and init right before
+// its install (serviceStartRefusal), since a run with --no-service, which
+// installs nothing, may keep a config whose folder is away.
+// closing follows those lines and no other: init's closing words, or none for
+// the menu, which says itself that it installed no service.
 //
 // The data directory is serve's: the config loaded as serve loads it
 // (loadServeConfigFile: the file and the BRIDGE_ variables, BRIDGE_DATA_DIR
@@ -58,7 +64,7 @@ func prepareKeptDataDir(cfgPath string, stdout, stderr io.Writer) (string, bool)
 // the user who runs it (systemd's and launchd's user units, Windows' Startup
 // launcher), so what this user may not read or make its serve may not either,
 // and those refusals say to run init as the user the bridge runs as.
-func prepareServiceDataDir(cfgPath, closing string, stdout, stderr io.Writer) (string, bool) {
+func prepareServiceDataDir(cfgPath, closing string, askRoots bool, stdout, stderr io.Writer) (string, bool) {
 	cfg, path, _, _, err := loadServeConfigFile(cfgPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "init: bridge serve does not start on the config this run keeps: %v\n", err)
@@ -73,6 +79,12 @@ func prepareServiceDataDir(cfgPath, closing string, stdout, stderr io.Writer) (s
 	if refusal := serveConfigRefusal(cfg, path); refusal != nil {
 		fmt.Fprintf(stderr, "%s\n%s", refusal.printed, closing)
 		return "", false
+	}
+	if askRoots {
+		if refusal := serveRootsRefusal(cfg, (*config.Config).CheckLibraryRootsAccessible); refusal != "" {
+			fmt.Fprint(stderr, refusal+closing)
+			return "", false
+		}
 	}
 	if refuseDataDirAway("init", cfgPath, cfg.DataDir, stderr) {
 		fmt.Fprintln(stderr, keptConfigNotChanged)

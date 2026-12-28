@@ -215,6 +215,8 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   wiring over the host passes on CI whether the call is there or not (verified:
   the control stayed green). The wiring is pinned structurally by AST across all
   four entry points; the classification is pinned by table.
+- **On Linux `bridge init` enables the unit, then restarts it (`installSystemd`), so a run that succeeds restarts a running bridge, also when nothing changed** (2026-12-28, backlog B1832). **Don't go back to `enable --now`, which leaves a running bridge on its old settings, or install off Windows before asking what serve refuses of the config and its library roots (`serviceStartRefusal` in init, `prepareServiceDataDir` in the menu).** → History-rules-config-lifecycle.md
+- **The Windows Startup launcher sets cmd.exe to UTF-8 (`chcp 65001 >nul`) before its first path, and each of its lines ends in CR LF** (2026-12-28, backlog B1833). **Don't put a path, a byte beyond ASCII or a byte-order mark before that line, or write bare LFs.** An installed launcher keeps its old text until `bridge init` runs again. → History-rules-config-lifecycle.md
 - **`POST /api/restart` must invoke the same cancellation closure as
   SIGINT/SIGTERM**, never `os.Exit(0)` — that is what honours the `bgScans`
   WaitGroup (SQLite corruption), cleans up in-flight jobs, and flushes the auth

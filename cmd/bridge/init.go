@@ -1451,6 +1451,12 @@ func finishInit(in *bufio.Reader, nonInteractive bool, stdout, stderr io.Writer,
 		if runtime.GOOS == "windows" {
 			unitPath, err = initHost.installStartup(params)
 		} else {
+			if refusal := serviceStartRefusal(cfgPath); refusal != "" {
+				fmt.Fprintf(stderr, "bridge serve does not start on %s:\n%s", cfgPath, refusal)
+				fmt.Fprintln(stderr, "no service was installed or started, and a bridge that runs was left running. "+
+					"Put this right, then run init again.")
+				return 1
+			}
 			unitPath, err = initHost.install(params)
 		}
 		if err != nil {

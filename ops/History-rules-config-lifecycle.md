@@ -5112,21 +5112,34 @@ B1183's round 2 refuses what round 1 ignored. Serve and its settings check (`bri
   after the load, before the data directory is made and before any service work
   (backlog B664 and B1870, in cli-serve.md). Two library roots with one folder
   name, say, end the run with serve's own line, and the bridge goes on running.
-  It does not ask the folders themselves (`CheckLibraryRootsAccessible`,
-  `manifest.CheckNestedRootLinks`), which serve asks at its start, and the
-  preflight grades only a folder the run names. So over a kept config that names
-  a folder that is away, the run restarts the bridge, and a loopback serve then
-  refuses to start while the folder is away.
+  **Right before the install, off Windows, init asks once more, of the config as
+  it is on the disk then (`serviceStartRefusal`)**: the load, `serveConfigRefusal`
+  and what serve refuses of the library roots themselves (`serveRootsRefusal`,
+  which serve asks too: a root a loopback serve cannot reach, and on any install
+  a root inside another through a link). The earlier question misses three
+  things: a folder that is away, since the preflight grades only a folder the
+  run names; the roots a public rewrite keeps, which nothing had asked serve's
+  rules of; and an edit made while init asks its questions. The menu asks the
+  roots through `prepareServiceDataDir`, before it makes anything.
+  So on Linux and macOS a loopback install made while a library folder is away
+  is refused, and the bridge that runs is left running. Before, the unit was
+  installed, and `Restart=always` started serve until the folder was back or
+  systemd gave up. A public serve starts without the folder, so its install goes
+  on. A variable of init's own environment (`BRIDGE_LIBRARY_ROOTS`, say) counts
+  in each of these questions, though the service does not get it, so one that
+  names good folders hides bad ones in the file.
   The unit is `Type=simple`: `restart` waits until the old process has stopped,
-  and not until the new one answers. init then waits two seconds at most for the
-  console's port (`packaging.WaitForListen`) before it opens the page, as
+  and not until the new one answers. init then polls for about two seconds for
+  the console's port (`packaging.WaitForListen`) before it opens the page, as
   before, so a bridge that takes longer to start again comes after its page.
   **Don't go back to `enable --now`, which leaves a running bridge on its old
-  settings, or install over a kept config before `prepareServiceDataDir` has
-  asked what serve refuses.**
+  settings, or install off Windows before asking what serve refuses of the
+  config and its library roots (`serviceStartRefusal` in init,
+  `prepareServiceDataDir` in the menu).**
   `TestTheSystemdInstallEnablesAndThenRestartsTheUnit`,
   `TestASystemctlStepThatFailsEndsTheInstall` and cmd/bridge's
-  `TestAKeptConfigsRunRestartsTheBridge` pin it. The record is
+  `TestARunOfInitRestartsTheBridgeWhereServeStarts` and
+  `TestTheMenuInstallsNoServiceServeWouldRefuse` pin it. The record is
   `ops/engineering-log/2026-12/2026-12-28-b1832--fix-b1832-autostart.md`.
 
 - **The Windows Startup launcher sets cmd.exe to UTF-8 (`chcp 65001 >nul`) on

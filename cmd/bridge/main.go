@@ -3839,24 +3839,17 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	if opts.rootsCheck != nil {
 		checkRoots = opts.rootsCheck
 	}
-	if rootErrs := checkRoots(cfg); len(rootErrs) > 0 {
-		if cfg.IsPublic() {
-			for _, e := range rootErrs {
-				logger.Warn("library root not accessible at startup — scan will retry, manifest will reflect what's currently visible",
-					"path", e.Path, "err", e.Err)
-			}
-		} else {
-			for _, e := range rootErrs {
-				fmt.Fprintf(stderr, "config: %v\n", e)
-			}
-			return 2
+	if cfg.IsPublic() {
+		for _, e := range checkRoots(cfg) {
+			logger.Warn("library root not accessible at startup — scan will retry, manifest will reflect what's currently visible",
+				"path", e.Path, "err", e.Err)
 		}
 	}
-	// A library root inside another through a link (backlog B796), refused
-	// public or not, before the data dir's lock, the start's count and the
-	// console: its scans and writes would put rows the volume holds at risk.
-	if err := manifest.CheckNestedRootLinks(cfg.LibraryRoots); err != nil {
-		fmt.Fprintf(stderr, "config: %v; %s\n", err, nestedRootLinkSteps(err))
+	// Before the data dir's lock, the start's count and the console: the scans
+	// and writes of a library root inside another through a link (backlog B796)
+	// would put rows the volume holds at risk.
+	if refusal := serveRootsRefusal(cfg, checkRoots); refusal != "" {
+		fmt.Fprint(stderr, refusal)
 		return 2
 	}
 	// Load reported the configured player's refusal, if any. An override

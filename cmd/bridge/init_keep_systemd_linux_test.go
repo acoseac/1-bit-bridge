@@ -21,7 +21,7 @@ const systemctlStandIn = `#!/bin/sh
 printf '%s\n' "$*" >>"$SYSTEMCTL_STAND_IN_CALLS"
 `
 
-// TestAKeptConfigsRunRestartsTheBridge (backlog B1832) runs init into the
+// TestARunOfInitRestartsTheBridgeWhereServeStarts (backlog B1832) runs init into the
 // install itself (packaging.Install), in the home standInForInitHost gives the
 // test and with a stand-in for systemctl alone on PATH, so that neither this
 // host's service manager nor its unit files can be reached. Over a config serve
@@ -29,23 +29,51 @@ printf '%s\n' "$*" >>"$SYSTEMCTL_STAND_IN_CALLS"
 // goes on with the settings as they are now: on main it was left on the ones it
 // had started with. Over one serve refuses, it answers 1 in serve's words
 // having called systemctl for nothing, the preflight's question included, and
-// having written no unit, so that a bridge that runs goes on running.
-func TestAKeptConfigsRunRestartsTheBridge(t *testing.T) {
+// having written no unit, so that a bridge that runs goes on running. The last
+// three refusals are asked at the install alone (serviceStartRefusal): a library folder
+// that is away, which only a loopback serve refuses, one folder inside another
+// through a link, and the roots a public rewrite keeps.
+func TestARunOfInitRestartsTheBridgeWhereServeStarts(t *testing.T) {
 	const unit = packaging.ServiceLabel + ".service"
+	restarted := []string{"--user daemon-reload", "--user enable " + unit, "--user restart " + unit}
+	sameName := func(t *testing.T, k keptInstall) string {
+		other := filepath.Join(k.base, "Other", filepath.Base(k.lib))
+		mkdirs(t, other)
+		return other
+	}
+	away := func(_ *testing.T, k keptInstall) string { return filepath.Join(k.base, "Away") }
+	linked := func(t *testing.T, k keptInstall) string {
+		link := filepath.Join(k.base, "Jazz")
+		mkdirs(t, filepath.Join(k.lib, "Jazz albums"))
+		if err := os.Symlink(filepath.Join(k.lib, "Jazz albums"), link); err != nil {
+			t.Fatal(err)
+		}
+		return link
+	}
 	for _, tc := range []struct {
 		name string
-		// twoRoots gives the config a second library root, its folder named as
-		// the first one's is, which serve refuses.
-		twoRoots bool
-		flags    []string
-		code     int
-		says     string
-		calls    []string
+		// second lays out a second library root of the config and names it.
+		second func(t *testing.T, k keptInstall) string
+		public bool
+		flags  []string
+		code   int
+		says   string
+		calls  []string
 	}{
 		{name: "a config serve takes", flags: []string{"--yes", "--skip-doctor"}, says: "Service installed at:",
-			calls: []string{"--user daemon-reload", "--user enable " + unit, "--user restart " + unit}},
-		{name: "two library roots with one folder name", twoRoots: true, flags: []string{"--yes"}, code: 1,
+			calls: restarted},
+		{name: "two library roots with one folder name", second: sameName, flags: []string{"--yes"}, code: 1,
 			says: `config: duplicate library-root basename "Music"`},
+		{name: "a library folder that is away", second: away, flags: []string{"--yes", "--skip-doctor"}, code: 1,
+			says: "a bridge that runs was left running"},
+		{name: "a public install's library folder that is away", second: away, public: true,
+			flags: []string{"--yes", "--skip-doctor"}, says: "Service installed at:", calls: restarted},
+		{name: "a library folder inside another through a link", second: linked, flags: []string{"--yes", "--skip-doctor"},
+			code: 1, says: "a bridge that runs was left running"},
+		{name: "a public rewrite that keeps two library roots with one folder name", second: sameName, public: true,
+			flags: []string{"--yes", "--skip-doctor", "--force", "--public", "--domain", "localhost", "--admin-tls-proxy",
+				"--listen-address", "127.0.0.1:0", "--admin-address", "127.0.0.1:0"},
+			code: 1, says: `config: duplicate library-root basename "Music"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			standInForInitHost(t)
@@ -61,15 +89,20 @@ func TestAKeptConfigsRunRestartsTheBridge(t *testing.T) {
 			t.Setenv("SYSTEMCTL_STAND_IN_CALLS", log)
 
 			k := newKeptInstall(t)
-			roots := ""
-			if tc.twoRoots {
-				other := filepath.Join(k.base, "Other", filepath.Base(k.lib))
-				mkdirs(t, other)
-				roots = "  - " + other + "\n"
+			roots, extra := "", ""
+			if tc.second != nil {
+				roots = "  - " + tc.second(t, k) + "\n"
 			}
-			k.writeConfig(t, roots, "")
+			if tc.public {
+				extra = "deployment:\n  mode: public\n  adminTLSTerminatedByProxy: true\nautocert:\n  domain: localhost\n"
+			}
+			k.writeConfig(t, roots, extra)
 
-			code, out := k.keep(t, "", tc.flags...)
+			run := k.keep
+			if slices.Contains(tc.flags, "--force") {
+				run = k.rewrite
+			}
+			code, out := run(t, "", tc.flags...)
 			defer logRunOnFailure(t, out)
 			if code != tc.code {
 				t.Errorf("the run exited %d, want %d", code, tc.code)

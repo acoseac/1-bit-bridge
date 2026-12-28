@@ -259,6 +259,14 @@ func (k keptInstall) keep(t *testing.T, stdin string, flags ...string) (int, str
 	return code, stripANSI("--- stdout ---\n" + out.String() + "\n--- stderr ---\n" + errOut.String())
 }
 
+// rewrite is keep for a run that names no library, which a public rewrite may.
+func (k keptInstall) rewrite(t *testing.T, stdin string, flags ...string) (int, string) {
+	t.Helper()
+	var out, errOut strings.Builder
+	code := initCmd(append([]string{"--dir", k.cfgDir}, flags...), strings.NewReader(stdin), &out, &errOut)
+	return code, stripANSI("--- stdout ---\n" + out.String() + "\n--- stderr ---\n" + errOut.String())
+}
+
 // keepRuns are the three ways a run keeps the config: --yes without --force,
 // a no at "Overwrite?", and --yes with --skip-doctor, which skips the
 // preflight and never the data directory's check.

@@ -6,10 +6,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	bridgefs "github.com/acoseac/1-bit-bridge/internal/fs"
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
+	"github.com/acoseac/1-bit-bridge/internal/manifest"
 	"github.com/acoseac/1-bit-bridge/internal/updater"
 	"github.com/acoseac/1-bit-bridge/internal/version"
 )
@@ -66,6 +68,48 @@ func serveConfigRefusal(cfg *config.Config, path string) *serveRefusal {
 		}
 	}
 	return nil
+}
+
+// serveRootsRefusal is what serve refuses, on the disk, of the library roots of
+// a config it has taken (serveConfigRefusal), as serve prints it: on a loopback
+// install each root checkRoots cannot reach, and on any install a root inside
+// another through a link (backlog B796). A public serve starts without a root
+// it cannot reach, which may be a mount that is not up yet. "" when serve takes
+// them. Apart from serveConfigRefusal, since a release's settings check
+// (checkServeConfig) is of the settings and not of what is mounted.
+func serveRootsRefusal(cfg *config.Config, checkRoots func(*config.Config) []*config.LibraryRootError) string {
+	var b strings.Builder
+	if !cfg.IsPublic() {
+		for _, e := range checkRoots(cfg) {
+			fmt.Fprintf(&b, "config: %v\n", e)
+		}
+	}
+	if b.Len() == 0 {
+		if err := manifest.CheckNestedRootLinks(cfg.LibraryRoots); err != nil {
+			fmt.Fprintf(&b, "config: %v; %s\n", err, nestedRootLinkSteps(err))
+		}
+	}
+	return b.String()
+}
+
+// serviceStartRefusal is what bridge init asks of the config at cfgPath right
+// before it installs the service on Linux or macOS: that install stops a bridge
+// that runs (backlog B1832), so where serve would refuse the config as it is
+// now, on its settings or its library roots, it is not made and the bridge goes
+// on running. It is the last question, whatever was asked before: a rewrite
+// keeps a public install's roots without asking serve's rules of them, and a
+// config that is kept can be edited while init asks. It answers serve's own
+// lines, "" where serve takes them. The launcher menu asks the same through
+// prepareServiceDataDir.
+func serviceStartRefusal(cfgPath string) string {
+	cfg, path, _, _, err := loadServeConfigFile(cfgPath)
+	if err != nil {
+		return fmt.Sprintf("config: %v\n", err)
+	}
+	if refusal := serveConfigRefusal(cfg, path); refusal != nil {
+		return refusal.printed + "\n"
+	}
+	return serveRootsRefusal(cfg, (*config.Config).CheckLibraryRootsAccessible)
 }
 
 // checkServeConfig is `bridge serve --validate-config`: the settings check a

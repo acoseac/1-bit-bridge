@@ -582,13 +582,14 @@ func actInstallService(_ context.Context, in *bufio.Reader, stdout, stderr io.Wr
 	// listens (qodo PR #65 catch).
 	//
 	// Off Windows the data dir is serve's own, made as serve makes it, on a
-	// config serve takes (prepareServiceDataDir, backlog B1870): systemd and
-	// launchd change into it before they start the bridge. Windows reads no
-	// working directory.
+	// config and library roots serve takes (prepareServiceDataDir, backlog
+	// B1870 and B1832): systemd and launchd change into it before they start
+	// the bridge, and the install stops one that runs. Windows reads no working
+	// directory.
 	dataDir := filepath.Join(filepath.Dir(s.cfgPath), "data")
 	if !s.isWindows {
 		var ok bool
-		if dataDir, ok = prepareServiceDataDir(s.cfgPath, "", stdout, stderr); !ok {
+		if dataDir, ok = prepareServiceDataDir(s.cfgPath, "", true, stdout, stderr); !ok {
 			fmt.Fprintln(stdout, "  service not installed.")
 			return -1
 		}

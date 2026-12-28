@@ -179,6 +179,11 @@ func TestTheMenuInstallsNoServiceServeWouldRefuse(t *testing.T) {
 				t.Setenv("BRIDGE_TLS_KEY_PATH", filepath.Join(k.base, "other.key"))
 			},
 			says: "BRIDGE_TLS_KEY_PATH differs from the TLS path serve would use."},
+		{name: "a library folder that is not there",
+			lay: func(t *testing.T, k keptInstall, _ string) {
+				k.writeConfig(t, "  - "+filepath.Join(k.base, "away")+"\n", "")
+			},
+			says: "away"},
 		{name: "a data directory its record refuses",
 			lay: func(t *testing.T, k keptInstall, dataDir string) {
 				writeRecordWithIdentity(t, k.cfg, dataDir, "0123456789abcdef0123456789abcdef")
