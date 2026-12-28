@@ -2005,11 +2005,12 @@ func (s *Server) apiRootsAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	// A folder that is, or holds, one of the bridge's own output folders
 	// (backlog B1865), in fixed words, asked of the settings the bridge runs
-	// on. It comes before the console's lock and before the change of roots
-	// stops a scan: a folder refused here costs no scan, and an output folder
-	// on a disk that does not answer holds up this request alone.
+	// on and of what a BRIDGE_* variable makes of them at its next start. It
+	// comes before the console's lock and before the change of roots stops a
+	// scan: a folder refused here costs no scan, and an output folder on a
+	// disk that does not answer holds up this request alone.
 	// applyRootAddition asks again in the save's turn.
-	if err := s.deps.CfgHolder.Load().CheckAddedRoot(abs); err != nil {
+	if err := s.deps.CfgHolder.Load().CheckAddedRoot(s.deps.CfgPath, abs); err != nil {
 		writeError(w, http.StatusConflict, "holds-output-folder", err.Error())
 		return
 	}
@@ -2111,7 +2112,7 @@ func (s *Server) applyRootAddition(w http.ResponseWriter, r *http.Request, abs s
 	// can't be silently dropped by our Save. If Save fails the clone
 	// is discarded — no manual rollback required.
 	err := s.deps.CfgHolder.UpdateChecked(s.deps.CfgPath, func(next *config.Config, check func() error) error {
-		if err := next.CheckAddedRoot(abs); err != nil {
+		if err := next.CheckAddedRoot(s.deps.CfgPath, abs); err != nil {
 			return &cfgAbort{status: http.StatusConflict, code: "holds-output-folder", msg: err.Error()}
 		}
 		next.LibraryRoots = newList

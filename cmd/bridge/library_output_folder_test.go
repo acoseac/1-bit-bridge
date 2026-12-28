@@ -19,8 +19,8 @@ import (
 // folders, whole: it names the setting and what to do, and no path. The
 // console answers with the same words.
 const (
-	holdsCopiesRefusal = "this folder is, or holds, the folder for converted files (upscale.variantsDir), and the bridge would not start with it in the library: choose another folder, or set upscale.variantsDir to one outside it first"
-	holdsRenderRefusal = "this folder is, or holds, the folder the bridge renders in (upscale.tempDir), and the bridge would not start with it in the library: choose another folder, or set upscale.tempDir to one outside it first"
+	holdsCopiesRefusal = "this folder is, or holds, the folder for converted files (upscale.variantsDir), and the bridge would not start with it in the library: choose another folder, or first set upscale.variantsDir to a folder outside this one, wherever it is set. A running bridge takes a change made in bridge.yaml or in a BRIDGE_* variable only when it restarts"
+	holdsRenderRefusal = "this folder is, or holds, the folder the bridge renders in (upscale.tempDir), and the bridge would not start with it in the library: choose another folder, or first set upscale.tempDir to a folder outside this one, wherever it is set. A running bridge takes a change made in bridge.yaml or in a BRIDGE_* variable only when it restarts"
 )
 
 // keptCopyID is the variant id of a stoppedLibrary's converted copy.
@@ -168,6 +168,7 @@ func TestOfflineLibraryAddRefusesAFolderThatHoldsAnOutputFolder(t *testing.T) {
 		key      string   // the output folder's setting, under upscale
 		output   string   // the output folder
 		notThere bool     // the output folder is not there yet, only its parent
+		variable string   // the folder BRIDGE_UPSCALE_VARIANTS_DIR names in place of it
 		link     string   // a link that leads to the output folder's parent
 		add      string   // the folder added
 		refusal  string
@@ -186,6 +187,8 @@ func TestOfflineLibraryAddRefusesAFolderThatHoldsAnOutputFolder(t *testing.T) {
 			output: "audio/copies", link: "shelf", add: "shelf", refusal: holdsCopiesRefusal},
 		{name: "not there yet", library: []string{"Music"}, key: "variantsDir",
 			output: "audio/copies", notThere: true, add: "audio", refusal: holdsCopiesRefusal},
+		{name: "a variable's folder", library: []string{"Music"}, key: "variantsDir",
+			output: "other/copies", variable: "audio/copies", add: "audio", refusal: holdsCopiesRefusal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := t.TempDir()
@@ -194,6 +197,10 @@ func TestOfflineLibraryAddRefusesAFolderThatHoldsAnOutputFolder(t *testing.T) {
 				mkdirsUnder(t, base, tc.output)
 			}
 			output := filepath.Join(base, filepath.FromSlash(tc.output))
+			if tc.variable != "" {
+				mkdirsUnder(t, base, tc.variable)
+				t.Setenv("BRIDGE_UPSCALE_VARIANTS_DIR", filepath.Join(base, filepath.FromSlash(tc.variable)))
+			}
 			if tc.link != "" {
 				linkCacheDirOrSkip(t, filepath.Dir(output), filepath.Join(base, tc.link))
 			}

@@ -23,8 +23,8 @@ import (
 // folders, whole: it names the setting and what to do, and no path. `bridge
 // library add` prints the same words.
 const (
-	holdsCopiesRefusal = "this folder is, or holds, the folder for converted files (upscale.variantsDir), and the bridge would not start with it in the library: choose another folder, or set upscale.variantsDir to one outside it first"
-	holdsRenderRefusal = "this folder is, or holds, the folder the bridge renders in (upscale.tempDir), and the bridge would not start with it in the library: choose another folder, or set upscale.tempDir to one outside it first"
+	holdsCopiesRefusal = "this folder is, or holds, the folder for converted files (upscale.variantsDir), and the bridge would not start with it in the library: choose another folder, or first set upscale.variantsDir to a folder outside this one, wherever it is set. A running bridge takes a change made in bridge.yaml or in a BRIDGE_* variable only when it restarts"
+	holdsRenderRefusal = "this folder is, or holds, the folder the bridge renders in (upscale.tempDir), and the bridge would not start with it in the library: choose another folder, or first set upscale.tempDir to a folder outside this one, wherever it is set. A running bridge takes a change made in bridge.yaml or in a BRIDGE_* variable only when it restarts"
 )
 
 // servedSince is when a servedLibrary's track was first indexed.

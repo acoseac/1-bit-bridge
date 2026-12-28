@@ -4342,17 +4342,36 @@ func libraryRootIndex(matched string, roots []string) string {
 // then. Both ways of adding a folder ask this before they change anything,
 // and show its words as they are: they name the setting and no path.
 //
+// It asks for each folder as c holds it and as a BRIDGE_* variable of this
+// process sets it at a start of the config at path, the variables taken as
+// loadsAtNextStart takes them: without a word, and a relative one resolved
+// against that file's folder. The two differ once the console has changed a
+// setting a variable gave: the running bridge uses the change, and the next
+// start the variable. One folder named twice is looked up once.
+//
 // The checks of those two settings are the only ones of Validate that one
 // more folder can break, so no candidate config is loaded to find out. An
 // empty setting refuses nothing: its default lies in the data directory,
 // which the scan leaves out, or in the system's temp folder.
-func (c *Config) CheckAddedRoot(root string) error {
-	added := []string{root}
-	if dir := c.Upscale.VariantsDir; dir != "" && rootContainment(dir, added) != "" {
-		return errors.New("this folder is, or holds, the folder for converted files (upscale.variantsDir), and the bridge would not start with it in the library: choose another folder, or set upscale.variantsDir to one outside it first")
+func (c *Config) CheckAddedRoot(path, root string) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("abs config path: %w", err)
 	}
-	if dir := c.Upscale.TempDir; dir != "" && rootContainment(dir, added) != "" {
-		return errors.New("this folder is, or holds, the folder the bridge renders in (upscale.tempDir), and the bridge would not start with it in the library: choose another folder, or set upscale.tempDir to one outside it first")
+	var start Config
+	start.applyEnvOverridesAs(false)
+	start.resolvePaths(filepath.Dir(abs))
+	for _, out := range []struct{ folder, setting, now, atStart string }{
+		{"the folder for converted files", "upscale.variantsDir", c.Upscale.VariantsDir, start.Upscale.VariantsDir},
+		{"the folder the bridge renders in", "upscale.tempDir", c.Upscale.TempDir, start.Upscale.TempDir},
+	} {
+		for _, dir := range slices.Compact([]string{out.now, out.atStart}) {
+			if dir != "" && rootContainment(dir, []string{root}) != "" {
+				return fmt.Errorf("this folder is, or holds, %s (%s), and the bridge would not start with it in the library: "+
+					"choose another folder, or first set %[2]s to a folder outside this one, wherever it is set. A running bridge "+
+					"takes a change made in bridge.yaml or in a BRIDGE_* variable only when it restarts", out.folder, out.setting)
+			}
+		}
 	}
 	return nil
 }
