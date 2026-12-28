@@ -358,12 +358,20 @@ func TestTheFingerprintChipReadsTheGateNotTheSwitch(t *testing.T) {
 		{"jobs": jobs(FingerprintJobState{Enabled: true, Active: true}),
 			"doctor": doctor("ok", "fpcalc 1.5.1, API key configured")},
 		{"jobs": jobs(FingerprintJobState{}), "doctor": doctor("ok", "not enabled (fpcalc not required)")},
+		// The gate opens without a user key (backlog B1972), so the doctor's
+		// warning of a missing one is never why it is closed.
+		{"jobs": jobs(FingerprintJobState{Enabled: true, DegradedReason: "fpcalc_missing"}),
+			"doctor": doctor("warn", "no AcoustID user key")},
+		{"jobs": jobs(FingerprintJobState{Enabled: true, Active: true}),
+			"doctor": doctor("warn", "no AcoustID user key")},
 	}
 	want := []jobsToolStateChip{
 		{State: "warn", Text: "not running — fpcalc not found"},
 		{State: "warn", Text: "not running yet — fpcalc was just found; picked up within a minute"},
 		{State: "ok", Text: "active"},
 		{State: "off", Text: "off"},
+		{State: "warn", Text: "not running yet — fpcalc was just found; picked up within a minute"},
+		{State: "ok", Text: "active"},
 	}
 	out := runJobsToolStateUnderNode(t, node, nil, chips)
 	if len(out.Chips) != len(want) {

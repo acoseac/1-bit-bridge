@@ -290,7 +290,7 @@
         Identifies tracks whose tags no text match can fix by fingerprinting
         the audio (fpcalc → AcoustID), then hands the recovered names back to
         the enricher above. Needs <code>fpcalc</code> (Chromaprint) installed
-        on the bridge host and a free AcoustID application key — the lookup
+        on the bridge host and two free AcoustID keys — the lookup
         goes to AcoustID's own matching service; a self-hosted Atlas mirror
         holds no fingerprints and can't answer it.
       </p>
@@ -310,6 +310,20 @@
           Registered free at
           <a href="https://acoustid.org/new-application" target="_blank" rel="noopener">acoustid.org/new-application</a>.
           Stored in <code>bridge.yaml</code>; the <code>ACOUSTID_API_KEY</code>
+          environment variable, when set, wins over the stored value. Leaving
+          the field blank keeps the current key.
+        </small>
+      </div>
+      <div class="field">
+        <label>AcoustID user key
+          <input name="fingerprintUserKey" type="password" autocomplete="off"
+                 placeholder="{{if .Data.FingerprintUserKeySet}}key on file — leave blank to keep it{{else}}paste your key from acoustid.org/api-key{{end}}">
+        </label>
+        <small class="hint">
+          Your own, free: sign in and copy it from
+          <a href="https://acoustid.org/api-key" target="_blank" rel="noopener">acoustid.org/api-key</a>.
+          From 1 January 2027 AcoustID refuses lookups without one.
+          Stored in <code>bridge.yaml</code>; the <code>ACOUSTID_USER_KEY</code>
           environment variable, when set, wins over the stored value. Leaving
           the field blank keeps the current key.
         </small>
