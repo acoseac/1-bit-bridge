@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -477,6 +478,7 @@ type tailscaleScript struct {
 	answers []tailscaleAnswer
 	mints   []tailscaleMint                    // nil: each writes a fresh pair
 	disk    func(t *testing.T, dataDir string) // nil: freshPairOnDisk
+	slowLog bool                               // stderr takes a minute for each line
 }
 
 // freshPairOnDisk puts a pair where the mint would, fresh enough to end a pass
@@ -510,6 +512,15 @@ type tailscaleChecks struct {
 	asked, minted []time.Duration
 }
 
+// slowLog is a stream that takes a minute for each line, as a full pipe whose
+// reader is behind.
+type slowLog struct{ io.Writer }
+
+func (s slowLog) Write(p []byte) (int, error) {
+	time.Sleep(time.Minute)
+	return s.Writer.Write(p)
+}
+
 // startTailscaleChecks starts an auto-pilot over the script and lets its first
 // pass run as far as it goes. The case's end stops the auto-pilot and joins it.
 func startTailscaleChecks(t *testing.T, s tailscaleScript) *tailscaleChecks {
@@ -525,6 +536,10 @@ func startTailscaleChecks(t *testing.T, s tailscaleScript) *tailscaleChecks {
 		cancel:  cancel,
 		ended:   make(chan struct{}),
 	}
+	var stderr io.Writer = c.stderr
+	if s.slowLog {
+		stderr = slowLog{c.stderr}
+	}
 	if s.mints == nil {
 		s.mints = []tailscaleMint{mintsAPair}
 	}
@@ -539,7 +554,7 @@ func startTailscaleChecks(t *testing.T, s tailscaleScript) *tailscaleChecks {
 		mint: func(ctx context.Context, certPath, keyPath string) error {
 			return nth(s.mints, c.note(&c.minted))(ctx, certPath, keyPath)
 		},
-	}, c.stdout, c.stderr)
+	}, c.stdout, stderr)
 	var wg sync.WaitGroup
 	c.a.Start(ctx, &wg)
 	go func() {
@@ -804,6 +819,21 @@ func TestARemintClickAndTheTailscaleScheduleShareTheOutcome(t *testing.T) {
 			c.wantAsked(t, 0, 10*time.Second, 50*time.Second)
 			c.wantMinted(t, 0)
 			c.wantRoute(t, true)
+		})
+
+	// A miss has taken the name away and shown itself on the tile before it
+	// moves the schedule, so nothing of it is still to come when a later answer
+	// brings the name back for a day.
+	tailscaleCase(t, "a miss whose log line is held up",
+		tailscaleScript{answers: []tailscaleAnswer{tailscaleUp, tailscaleDown, tailscaleUp}, slowLog: true},
+		func(t *testing.T, c *tailscaleChecks) {
+			c.at(12 * time.Hour)
+			c.a.RefreshNow(t.Context()) // returns a minute later, with the next check done
+			c.wantAsked(t, 0, 12*time.Hour, 12*time.Hour+30*time.Second)
+			c.wantRoute(t, true)
+			if snap := c.a.Snapshot(); !snap.CertPresent || snap.LastError != "" {
+				t.Errorf("after the later answer the snapshot is %+v", snap)
+			}
 		})
 
 	tailscaleCase(t, "a miss while a scheduled check runs and misses too",
