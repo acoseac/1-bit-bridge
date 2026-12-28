@@ -89,7 +89,7 @@ func TestTLSCertCheck_PartialStateFails(t *testing.T) {
 func TestPortCheck_FreePasses(t *testing.T) {
 	// Find a free port, tell doctor about it, expect ok.
 	port := mustFreePort(t)
-	c := checkPort(t.Context(), "port-test", port, "")
+	c := checkPort(t.Context(), "port-test", port, "", "")
 	if c.Status != OK {
 		t.Errorf("free port %d: %v %s", port, c.Status, c.Summary)
 	}
@@ -113,7 +113,7 @@ func TestPortCheck_BusyFailsWithoutOwnPID(t *testing.T) {
 	}
 	defer lis.Close()
 	addr := lis.Addr().(*net.TCPAddr)
-	c := checkPort(t.Context(), "port-test", addr.Port, "")
+	c := checkPort(t.Context(), "port-test", addr.Port, "", "")
 	if c.Status != Fail {
 		t.Errorf("bound port %d without own-pidfile: got %v (%s / %s), want fail",
 			addr.Port, c.Status, c.Summary, c.Hint)
@@ -132,7 +132,7 @@ func TestPortCheck_NonAddrInUseErrorWarns(t *testing.T) {
 	listenFunc = func(network, address string) (net.Listener, error) {
 		return nil, &net.OpError{Op: "listen", Net: network, Err: os.NewSyscallError("bind", syscall.EACCES)}
 	}
-	c := checkPort(t.Context(), "port-test", 443, "")
+	c := checkPort(t.Context(), "port-test", 443, "", "")
 	if c.Status != Warn {
 		t.Errorf("non-EADDRINUSE bind error: got %q (%s / %s), want warn", c.Status, c.Summary, c.Hint)
 	}
@@ -249,7 +249,7 @@ func TestPortCheck_AddrInUseStillReachesOwnerProbe(t *testing.T) {
 	listenFunc = func(network, address string) (net.Listener, error) {
 		return nil, &net.OpError{Op: "listen", Net: network, Err: os.NewSyscallError("bind", syscall.EADDRINUSE)}
 	}
-	c := checkPort(t.Context(), "port-test", 7788, "")
+	c := checkPort(t.Context(), "port-test", 7788, "", "")
 	if c.Status != Fail {
 		t.Errorf("EADDRINUSE (no ownPID): got %q (%s), want fail", c.Status, c.Summary)
 	}
@@ -282,7 +282,7 @@ func TestPortCheck_OwnPIDMatches(t *testing.T) {
 	if err := os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c := checkPort(t.Context(), "port-test", addr.Port, pidFile)
+	c := checkPort(t.Context(), "port-test", addr.Port, "", pidFile)
 	// The summary, not only the status: on Linux the liveness arm also
 	// answers ok for this listener (its uid is ours), so an ok alone would
 	// pass with the match broken.
@@ -467,7 +467,7 @@ func TestCheckPortDetectsIPv6OnlyBinding(t *testing.T) {
 		return prev(network, "127.0.0.1:0") // IPv4 is free
 	}
 
-	c := checkPort(t.Context(), "api", 7788, "")
+	c := checkPort(t.Context(), "api", 7788, "", "")
 	if c.Status == OK {
 		t.Fatalf("checkPort = %s (%q), want not-OK — the port is held on "+
 			"IPv6 and binding only 127.0.0.1 cannot see it", c.Status, c.Summary)
@@ -489,7 +489,7 @@ func TestCheckPortIPv6UnavailableIsStillFree(t *testing.T) {
 		return prev(network, "127.0.0.1:0")
 	}
 
-	c := checkPort(t.Context(), "api", 7788, "")
+	c := checkPort(t.Context(), "api", 7788, "", "")
 	if c.Status != OK {
 		t.Errorf("checkPort = %s (%q), want OK — a v4-only host must not "+
 			"report its free port as a problem", c.Status, c.Summary)

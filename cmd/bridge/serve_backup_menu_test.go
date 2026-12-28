@@ -1622,10 +1622,15 @@ func TestMenuRestartBackupScheduleAndRearmWhileParked(t *testing.T) {
 			t.Fatal("scheduled pass lastStart is zero right after backup (scheduled): wrote")
 		}
 		lastStart := lastStartRaw.UTC().Round(0)
-		earliest := tWait.Add(intervalI)
+		// The timer runs on the monotonic clock and both stamps are wall time,
+		// which can be slewed meanwhile: Windows CI measured 5.9999903s for I.
+		// A deadline armed anew at the reconsideration is I/2 late, far past
+		// this allowance and past latest.
+		const clockSlack = 50 * time.Millisecond
+		earliest := tWait.Add(intervalI - clockSlack)
 		latest := tWait.Add(5 * intervalI / 4)
 		if lastStart.Before(earliest) || !lastStart.Before(latest) {
-			t.Fatalf("scheduled lastStart=%s outside [tWait+I, tWait+5*I/4) = [%s, %s) (tWait=%s, delta=%s, I=%s)",
+			t.Fatalf("scheduled lastStart=%s outside [tWait+I-50ms, tWait+5*I/4) = [%s, %s) (tWait=%s, delta=%s, I=%s)",
 				lastStart.Format(time.RFC3339Nano), earliest.Format(time.RFC3339Nano), latest.Format(time.RFC3339Nano),
 				tWait.Format(time.RFC3339Nano), lastStart.Sub(tWait), intervalI)
 		}

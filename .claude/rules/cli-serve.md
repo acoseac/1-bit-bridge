@@ -25,6 +25,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
 
 - **`bridge init`'s preflight grades the install that is THERE — all of it, not just its certs.** → History-rules-cli-serve.md
 - **…and grades the ports it is about to SAVE, which is a different question** (#970) → History-rules-cli-serve.md
+- **…and each port check, init's and both doctors', asks for the address the bridge will bind, after 127.0.0.1 and ::1: `doctor.Deps.APIAddress` and `AdminAddress`, as the settings spell them, on the number that is graded; on a rewrite, the address the run will write** (2026-12-28, backlog B1835). **Don't try a wildcard in place of an address that names one, look a host name up, take the port from the address, answer that try's "in use" ahead of the ownership ladders, or ask on a rewrite for the address the run leaves.** → History-rules-cli-serve.md
 - **…and where no install's config loads, the preflight grades the ports this run WRITES, from the one definition the config is built from** (2026-09-28) **Don't seed the preflight from anything else, or build the config's addresses anywhere else** → History-rules-cli-serve.md
 - **…and on a certain rewrite of an install whose config loads (`--yes --force`, or an interactive yes), the preflight grades only the install's ports the rewrite KEEPS** (2026-09-28) **Don't compare a stat** → History-rules-cli-serve.md
 - **The "is it us?" fallback must NOT reach a port the run is choosing.** → History-rules-cli-serve.md

@@ -95,7 +95,7 @@ func TestLivenessArmNamesTheListenerThePlatformProbeSaw(t *testing.T) {
 	account, ruledOut := realHolderAccount(t)
 	withHiddenListener(t, false, nil)
 	ppid := os.Getppid()
-	c := checkPort(t.Context(), "port-test", bindPort(t), writePIDFile(t, ppid))
+	c := checkPort(t.Context(), "port-test", bindPort(t), "", writePIDFile(t, ppid))
 	if want := unseenVerdict(ruledOut); c.Status != want {
 		t.Fatalf("got %v (%s / %s), want %v", c.Status, c.Summary, c.Hint, want)
 	}
@@ -134,7 +134,7 @@ func TestPortCheckFailsAPortTheLiveBridgeIsRuledOutOf(t *testing.T) {
 	realProbeUsesTheTestDeadline(t)
 	_, ruledOut := realHolderAccount(t)
 	port := bindPort(t)
-	c := checkPort(t.Context(), "port-test", port, writePIDFile(t, os.Getppid()))
+	c := checkPort(t.Context(), "port-test", port, "", writePIDFile(t, os.Getppid()))
 	if want := unseenVerdict(ruledOut); c.Status != want {
 		t.Fatalf("got %v (%s / %s), want %v", c.Status, c.Summary, c.Hint, want)
 	}
@@ -165,7 +165,7 @@ func TestPortCheckFailsAPortTheLiveBridgeListensBeside(t *testing.T) {
 	account, ruledOut := ownListenerAccount(t, bridge, bridgePort)
 	port, pidFile := bindPort(t), writePIDFile(t, bridge)
 
-	c := checkPort(t.Context(), "port-test", port, pidFile)
+	c := checkPort(t.Context(), "port-test", port, "", pidFile)
 	if want := unseenVerdict(ruledOut); c.Status != want {
 		t.Fatalf("got %v (%s / %s), want %v", c.Status, c.Summary, c.Hint, want)
 	}
@@ -175,7 +175,7 @@ func TestPortCheckFailsAPortTheLiveBridgeListensBeside(t *testing.T) {
 	requireNoCapabilityClaim(t, c.Hint, ruledOut)
 	requireAdviceFitsTheAccount(t, c.Hint, ruledOut)
 
-	chosen := checkChosenPort(t.Context(), "port-test", port, pidFile)
+	chosen := checkChosenPort(t.Context(), "port-test", port, "", pidFile)
 	if chosen.Status != Fail {
 		t.Fatalf("checkChosenPort: got %v (%s / %s), want fail", chosen.Status, chosen.Summary, chosen.Hint)
 	}
@@ -195,7 +195,7 @@ func TestChosenPortRefusalOfAPortTheProbeSawAnotherHold(t *testing.T) {
 	account, ruledOut := realHolderAccount(t)
 	ppid := os.Getppid()
 	pidFile := writePIDFile(t, ppid)
-	c := checkChosenPort(t.Context(), "port-test", bindPort(t), pidFile)
+	c := checkChosenPort(t.Context(), "port-test", bindPort(t), "", pidFile)
 	if c.Status != Fail {
 		t.Fatalf("got %v (%s / %s), want fail", c.Status, c.Summary, c.Hint)
 	}
@@ -346,10 +346,10 @@ func requireLadderVerdicts(t *testing.T, a probeAnswer, alive, owned bool) {
 	withHiddenListener(t, owned, nil)
 	port, chosen := ladderVerdicts(a.found, a.err != nil, alive, a.seen.ruledOut, owned)
 	pidFile, held := writePIDFile(t, standInPID), bindPort(t)
-	if c := checkPort(t.Context(), "port-test", held, pidFile); c.Status != port {
+	if c := checkPort(t.Context(), "port-test", held, "", pidFile); c.Status != port {
 		t.Errorf("checkPort: got %v (%s / %s), want %v", c.Status, c.Summary, c.Hint, port)
 	}
-	if c := checkChosenPort(t.Context(), "port-test", held, pidFile); c.Status != chosen {
+	if c := checkChosenPort(t.Context(), "port-test", held, "", pidFile); c.Status != chosen {
 		t.Errorf("checkChosenPort: got %v (%s / %s), want %v", c.Status, c.Summary, c.Hint, chosen)
 	}
 }

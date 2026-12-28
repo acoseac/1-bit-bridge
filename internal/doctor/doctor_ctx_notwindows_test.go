@@ -156,7 +156,7 @@ func TestCheckPortPropagatesCancellationToOwnerProbe(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	c := checkPort(ctx, "port-test", 7788, writePIDFile(t, os.Getpid()))
+	c := checkPort(ctx, "port-test", 7788, "", writePIDFile(t, os.Getpid()))
 	elapsed := time.Since(start)
 
 	if elapsed > cancelPropagationBudget {

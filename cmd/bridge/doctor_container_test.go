@@ -25,7 +25,7 @@ func TestDoctorAndInitCarryTheContainerVerdict(t *testing.T) {
 		if d.InContainer != want {
 			t.Errorf("doctor's report: InContainer = %v, want %v", d.InContainer, want)
 		}
-		if got := initPreflightDeps(t.TempDir(), t.TempDir(), nil, 7788, 7789).InContainer; got != want {
+		if got := initPreflightDeps(t.TempDir(), t.TempDir(), nil, 7788, 7789, "", "").InContainer; got != want {
 			t.Errorf("init's preflight: InContainer = %v, want %v", got, want)
 		}
 		rep := doctor.Run(context.Background(), d)
