@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	cryptotls "crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -17,9 +19,36 @@ import (
 )
 
 // tailscaleStderrFormat is the operator-visible stderr line the
-// tailscale auto-pilot emits on every error edge during a refresh.
+// tailscale auto-pilot emits on an error edge during a refresh (a check
+// that misses as the one before it did prints none: see record).
 // `(%s)` carries the trigger label, `%s\n` the error message.
 const tailscaleStderrFormat = "tailscale (%s): %s\n"
+
+// tailscaleDailyCheck is the wait after a settled answer (record says which
+// those are). A certificate is renewed from two weeks before it ends
+// (servertailscale.FreshnessThreshold), so one check a day leaves many tries
+// at it, and a mint that was refused isn't asked for sooner either: mints
+// have a quota.
+const tailscaleDailyCheck = 24 * time.Hour
+
+// tailscaleFirstRetry is the wait after the first check that got no usable
+// answer. Most often the bridge was up before Tailscale was, and 30 seconds
+// later a boot is over. Each further miss doubles the wait.
+const tailscaleFirstRetry = 30 * time.Second
+
+// tailscaleMaxRetry is where the doubling ends. A check is one short local
+// process, and once Tailscale is back a phone away from home waits at most
+// this long for the bridge.
+const tailscaleMaxRetry = 15 * time.Minute
+
+// tailscaleDetectLimit ends a `tailscale status` that hangs, as one can while
+// the daemon starts. One goroutine makes every scheduled check, so without a
+// limit that call would be the last one it makes.
+const tailscaleDetectLimit = 30 * time.Second
+
+// tailscaleMintLimit does the same for `tailscale cert`, which waits for
+// Let's Encrypt and may take minutes.
+const tailscaleMintLimit = 10 * time.Minute
 
 // tailscaleStatus is the snapshot the admin tile reads. Threaded
 // through `*tailscaleAutoPilot` so a single struct owns "everything
@@ -85,8 +114,9 @@ func (hostTailscaleCLI) MintCert(ctx context.Context, binary, magicDNS, certPath
 // tailscaleAutoPilot owns the auto-mint + auto-renew lifecycle and
 // surfaces the status snapshot for the admin tile. One instance per
 // `bridge serve` process; threadsafe — admin handlers read via
-// Snapshot, the renewer goroutine writes via doDetectAndMint /
-// Snapshot.
+// Snapshot, one goroutine (runRenewer) makes every scheduled check, and
+// RefreshNow makes the button's on its caller's goroutine, so two checks
+// may overlap.
 type tailscaleAutoPilot struct {
 	dataDir     string
 	listenAddr  string
@@ -104,7 +134,7 @@ type tailscaleAutoPilot struct {
 	// cancelLocal is the cancel function for the per-auto-pilot
 	// context derived from the caller's Start ctx. Start replaces
 	// the bare `ctx` propagation with a child ctx so Disable() can
-	// stop ONLY the auto-pilot goroutines (startup + renewer)
+	// stop ONLY the auto-pilot's goroutine (the scheduled checks)
 	// without affecting the shared scanCtx that drives the rest of
 	// the periodic workers. PR 4 hot-reload from the admin Settings
 	// `tailscale.mode: disabled` patch fires Disable while this
@@ -129,10 +159,21 @@ type tailscaleAutoPilot struct {
 	mu              sync.Mutex
 	lastMintAttempt time.Time
 	lastSnapshot    atomic.Pointer[tailscaleStatus]
+
+	// What the last answer left behind. record alone writes the two, under
+	// mu: retryWait is the wait before the next check while Tailscale gives
+	// no usable answer (0 is the daily check), and loggedMiss the last line
+	// logged in the present row of misses ("" is none).
+	retryWait  time.Duration
+	loggedMiss string
+
+	// rearm tells the loop, in the middle of its wait, that a click changed
+	// retryWait. One token is enough: the loop reads the wait anew.
+	rearm chan struct{}
 }
 
 // newTailscaleAutoPilot wires the auto-pilot against an existing
-// cert manager. Caller is responsible for kicking the goroutines
+// cert manager. Caller is responsible for kicking the goroutine
 // (Start). Construction is free — actual work happens on Start.
 //
 // `listenAddr` is `cfg.ListenAddress` ("[host]:port" form). Used
@@ -155,6 +196,7 @@ func newTailscaleAutoPilot(dataDir, listenAddr string, mgr *servertls.Manager, c
 		stdout:          stdout,
 		stderr:          stderr,
 		minMintInterval: 30 * time.Second,
+		rearm:           make(chan struct{}, 1),
 	}
 }
 
@@ -173,12 +215,13 @@ func (a *tailscaleAutoPilot) magicDNSURL(magicDNS string) string {
 	return "https://" + magicDNS + ":" + port
 }
 
-// Start kicks the initial detect+mint goroutine and the renewer
-// ticker. Both honour ctx.Done so SIGINT clears them out cleanly
-// alongside the rest of the periodic workers.
+// Start kicks the goroutine that makes the first detect+mint pass and
+// every scheduled one after it, and returns at once. It honours ctx.Done
+// so SIGINT clears it out cleanly alongside the rest of the periodic
+// workers.
 //
-// Both are joined on wg, which runServe waits on, grace-bounded, before
-// it returns. They WRITE: the mint's `tailscale cert` puts the LE pair
+// It is joined on wg, which runServe waits on, grace-bounded, before
+// it returns. It WRITES: the mint's `tailscale cert` puts the LE pair
 // in <dataDir>/tls. Launched bare, a mint still running at shutdown
 // finished after runServe had returned (in 23 of 36 instrumented runs,
 // by up to 9 ms), and on a host running tailscaled a boot test's
@@ -188,7 +231,7 @@ func (a *tailscaleAutoPilot) magicDNSURL(magicDNS string) string {
 // that it has stopped.
 //
 // PR 4: derives a child ctx so Disable() can cancel ONLY the
-// auto-pilot's two goroutines without affecting the caller's
+// auto-pilot's goroutine without affecting the caller's
 // shared scanCtx. The child ctx is also cancelled when the
 // parent fires (SIGINT path stays correct).
 func (a *tailscaleAutoPilot) Start(ctx context.Context, wg *sync.WaitGroup) {
@@ -196,11 +239,7 @@ func (a *tailscaleAutoPilot) Start(ctx context.Context, wg *sync.WaitGroup) {
 	a.mu.Lock()
 	a.cancelLocal = cancel
 	a.mu.Unlock()
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		a.runStartup(childCtx)
-	}()
+	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		a.runRenewer(childCtx)
@@ -208,7 +247,7 @@ func (a *tailscaleAutoPilot) Start(ctx context.Context, wg *sync.WaitGroup) {
 }
 
 // Disable cancels the per-auto-pilot child ctx (stopping the
-// startup + renewer goroutines) and clears the Tailscale cert +
+// goroutine of the scheduled checks) and clears the Tailscale cert +
 // MagicDNS suffix from the certManager so the SNI switcher no
 // longer routes traffic through the LE cert. Idempotent — calling
 // twice is a cheap pair of no-ops.
@@ -252,35 +291,90 @@ func (a *tailscaleAutoPilot) Disable() {
 	})
 }
 
-// runStartup performs the first detection + mint pass. Runs in a
-// goroutine so a slow Tailscale CLI / LE round-trip doesn't block
-// `bridge serve`'s listen step.
-func (a *tailscaleAutoPilot) runStartup(ctx context.Context) {
-	a.detectAndMint(ctx, "startup")
+// runRenewer makes every scheduled check: one at once, on this goroutine so
+// that a slow Tailscale CLI or a slow mint doesn't hold up `bridge serve`'s
+// listen step, and then one after each wait nextWait gives. The daily one
+// mints again once the pair on disk is within the freshness threshold. A
+// check that follows a miss is labelled "retry" in the log.
+func (a *tailscaleAutoPilot) runRenewer(ctx context.Context) {
+	runSweepLoop[struct{}](ctx, nil, 0, a.nextWait, nil, a.rearm, func(boot bool) {
+		trigger := "renew"
+		if boot {
+			trigger = "startup"
+		} else if a.nextWait() != tailscaleDailyCheck {
+			trigger = "retry"
+		}
+		a.detectAndMint(ctx, trigger)
+	})
 }
 
-// runRenewer wakes every 24h to check whether the on-disk LE cert is
-// within the freshness threshold (default 14d) and re-mints if so.
-// Cheap: a re-mint when nothing's due is idempotent (Tailscale serves
-// a cached LE response).
-func (a *tailscaleAutoPilot) runRenewer(ctx context.Context) {
-	t := time.NewTicker(24 * time.Hour)
-	defer t.Stop()
-	for {
+// nextWait is how long runRenewer waits before its next check.
+func (a *tailscaleAutoPilot) nextWait() time.Duration {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return cmp.Or(a.retryWait, tailscaleDailyCheck)
+}
+
+// record keeps what one check came to, and with it when Tailscale is asked
+// next. A miss is an answer nobody can use: the call failed, or the program
+// is there and gave no name yet, as while Tailscale starts. After a miss the
+// loop asks again within minutes. Everything else is settled and waits for
+// the daily check: a complete answer, whatever its mint does afterwards, and
+// a host with no Tailscale on it.
+//
+// detectAndMint calls it where it knows the answer, never at the end of the
+// pass, because a click and a scheduled check may overlap. The last answer
+// then decides, not the last pass to end: a click that misses while a
+// scheduled mint runs is not hidden by that mint's success. The daily wait
+// must also never begin beside what an older miss left. So a miss takes the
+// name away and publishes its snapshot before it is recorded, and a complete
+// answer sets its name and its pair from disk once more in here, in one step
+// with the wait, and publishes afterwards.
+//
+// Only the loop's own misses lengthen the wait. A click changes it by turning
+// settled into a miss or a miss into settled, and then wakes the loop.
+//
+// line is what a miss logs ("" for nothing), suffix is empty for all but a
+// complete answer, and pair is nil unless this check read one from disk.
+// record reports whether the caller has a line to print: a miss's own, where
+// it differs from the last one logged or came from a click, or that the name
+// is back, where a row of misses with a logged line has ended. After Disable
+// it keeps nothing and answers no.
+func (a *tailscaleAutoPilot) record(trigger string, missed bool, line, suffix string, pair *cryptotls.Certificate) (say bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.disabled.Load() {
+		return false
+	}
+	a.certManager.SetMagicDNSSuffix(suffix)
+	if pair != nil {
+		a.certManager.SetTailscaleCert(pair)
+	}
+	click := trigger == "admin"
+	if line != "" || !missed {
+		say = line != a.loggedMiss || (click && missed)
+		a.loggedMiss = line
+	}
+	was := a.retryWait
+	if !missed {
+		a.retryWait = 0
+	} else if was == 0 || !click {
+		a.retryWait = min(max(2*was, tailscaleFirstRetry), tailscaleMaxRetry)
+	}
+	if click && a.retryWait != was {
 		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			a.detectAndMint(ctx, "renew")
+		case a.rearm <- struct{}{}:
+		default:
 		}
 	}
+	return say
 }
 
 // detectAndMint is the unified "look at the world, mint if needed,
-// publish snapshot" routine called from both startup + renewer +
-// admin "Re-mint now" paths. The trigger string lands in the
-// startup log so operators can tell which path produced a given
-// stderr message.
+// publish snapshot" routine called from the scheduled checks
+// (runRenewer) and the admin "Re-mint now" path. The trigger string
+// lands in the log so operators can tell which path produced a given
+// line.
 //
 // Returns the resulting snapshot so the admin Re-mint handler can
 // reply with the post-action state synchronously.
@@ -298,20 +392,26 @@ func (a *tailscaleAutoPilot) detectAndMint(ctx context.Context, trigger string) 
 	now := time.Now().UTC()
 	snap := tailscaleStatus{LastChecked: &now}
 
-	info, err := a.cli.Detect(ctx)
+	// passCancelled below asks the pass's own context: this one has always
+	// ended by then.
+	detectCtx, cancel := context.WithTimeout(ctx, tailscaleDetectLimit)
+	info, err := a.cli.Detect(detectCtx)
+	cancel()
 	if err != nil {
 		if passCancelled(ctx) {
 			return a.Snapshot()
 		}
 		snap.CLIAvailable = info.CLIAvailable
 		snap.LastError = info.LastError
-		fmt.Fprintf(a.stderr, "tailscale (%s): detect failed: %v\n", trigger, err)
 		// Detect-side failure is "we don't know what state we're in" —
 		// safer to clear cached LE state than to keep serving a
 		// possibly-stale LE cert under a since-rotated SNI suffix.
 		a.certManager.SetMagicDNSSuffix("")
 		a.certManager.SetTailscaleCert(nil)
 		a.publish(snap)
+		if line := fmt.Sprintf("detect failed: %v", err); a.record(trigger, true, line, "", nil) {
+			fmt.Fprintf(a.stderr, tailscaleStderrFormat, trigger, line)
+		}
 		return snap
 	}
 	snap.CLIAvailable = info.CLIAvailable
@@ -328,6 +428,7 @@ func (a *tailscaleAutoPilot) detectAndMint(ctx context.Context, trigger string) 
 		a.certManager.SetTailscaleCert(nil)
 		snap.LastError = info.LastError
 		a.publish(snap)
+		a.record(trigger, false, "", "", nil) // no name is back, so nothing to print
 		return snap
 	}
 	// Treat empty TailnetSuffix as the canonical "MagicDNS off" state
@@ -336,7 +437,9 @@ func (a *tailscaleAutoPilot) detectAndMint(ctx context.Context, trigger string) 
 	// a name without a suffix; the SNI switcher needs the suffix to
 	// classify connections, so an empty suffix means "fall through to
 	// self-signed for everything"). Equivalent to the
-	// !info.CLIAvailable branch from a routing-state perspective.
+	// !info.CLIAvailable branch from a routing-state perspective, but
+	// not for the schedule: Tailscale gives the same answer while it is
+	// still starting, so this one is a miss.
 	if info.TailnetSuffix == "" || info.MagicDNSName == "" {
 		a.certManager.SetMagicDNSSuffix("")
 		a.certManager.SetTailscaleCert(nil)
@@ -345,6 +448,7 @@ func (a *tailscaleAutoPilot) detectAndMint(ctx context.Context, trigger string) 
 			snap.LastError = "no MagicDNS name detected"
 		}
 		a.publish(snap)
+		a.record(trigger, true, "", "", nil) // a miss that logs nothing
 		return snap
 	}
 
@@ -368,9 +472,16 @@ func (a *tailscaleAutoPilot) detectAndMint(ctx context.Context, trigger string) 
 	a.certManager.SetMagicDNSSuffix(info.TailnetSuffix)
 	a.mu.Unlock()
 
+	// settled records the complete answer with the pair it found on disk.
+	settled := func(pair *cryptotls.Certificate) {
+		if a.record(trigger, false, "", info.TailnetSuffix, pair) {
+			fmt.Fprintf(a.stdout, "tailscale (%s): %s is back\n", trigger, info.MagicDNSName)
+		}
+	}
 	certPath, keyPath := servertailscale.LECertPaths(a.dataDir)
 	snap.CertPath = certPath
 	if err := servertailscale.EnsureCertDir(a.dataDir); err != nil {
+		settled(nil)
 		snap.LastError = fmt.Sprintf("create %s/tls: %v", a.dataDir, err)
 		fmt.Fprintf(a.stderr, tailscaleStderrFormat, trigger, snap.LastError)
 		a.publish(snap)
@@ -385,10 +496,11 @@ func (a *tailscaleAutoPilot) detectAndMint(ctx context.Context, trigger string) 
 	// though we had a still-unexpired cert on disk. Now: install
 	// what we have so connections keep working, then attempt re-mint
 	// to refresh; if mint succeeds we swap to the new cert below,
-	// otherwise the existing one keeps serving until next renewer
-	// tick. Skip-mint short-circuit only kicks in when the cert is
+	// otherwise the existing one keeps serving until the next daily
+	// check. Skip-mint short-circuit only kicks in when the cert is
 	// outside the renewal window.
-	if existing, err := servertls.LoadTailscaleCertFromDisk(certPath, keyPath); err == nil && existing.Leaf != nil {
+	existing, err := servertls.LoadTailscaleCertFromDisk(certPath, keyPath)
+	if err == nil && existing.Leaf != nil {
 		a.mu.Lock()
 		if a.disabled.Load() { // Disable() may have landed during the load
 			a.mu.Unlock()
@@ -401,6 +513,7 @@ func (a *tailscaleAutoPilot) detectAndMint(ctx context.Context, trigger string) 
 		snap.CertNotAfter = &expiry
 		snap.HTTPSCertsEnabled = true
 		if time.Until(existing.Leaf.NotAfter) > servertailscale.FreshnessThreshold {
+			settled(existing)
 			// Cert is fresh enough to skip the mint, but still
 			// warn if we're under the 30-day window (cert is in
 			// the 14d-30d zone). Tailscale's auto-renew should
@@ -436,8 +549,11 @@ func (a *tailscaleAutoPilot) detectAndMint(ctx context.Context, trigger string) 
 	}
 	a.lastMintAttempt = time.Now()
 	a.mu.Unlock()
+	settled(existing)
 
-	if err := a.cli.MintCert(ctx, info.BinaryPath, info.MagicDNSName, certPath, keyPath); err != nil {
+	mintCtx, cancel := context.WithTimeout(ctx, tailscaleMintLimit)
+	defer cancel()
+	if err := a.cli.MintCert(mintCtx, info.BinaryPath, info.MagicDNSName, certPath, keyPath); err != nil {
 		if passCancelled(ctx) {
 			return a.Snapshot()
 		}
