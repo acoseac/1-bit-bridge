@@ -1395,7 +1395,10 @@ const (
 	// accepts any absolute directory that exists — deliberately, for
 	// a self-hosted operator pointing at a NAS mount — and the byte
 	// routes then serve what is under it. On a shared host that is
-	// every world-readable file on the box.
+	// every world-readable file on the box. What it does refuse (a folder
+	// that is or holds an output folder, nests with another root through a
+	// link or overlaps the uploads' folder) guards this bridge's own files,
+	// not the host's.
 	ManagedControlRoots = "roots"
 
 	// ManagedControlVariantsDir covers POST /api/upscale/variants-dir,

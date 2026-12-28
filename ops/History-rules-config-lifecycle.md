@@ -4617,12 +4617,14 @@ The settings said `upscale.variantsDir: /srv/audio/copies` and the library was
 one folder. `bridge library add /srv/audio` said that the folder was added, and
 so did the console's Library page. The file they saved is one `Config.Validate`
 refuses (`upscale.variantsDir: must not be under a library root`), so the next
-start failed, and so did `bridge scan` and `bridge library remove`: only a text
-editor put it right. Where the folder was the second one, the change from one
-root to two had already wiped the index and unlinked the converted copies, and
-a scan does not bring the copies back. `upscale.tempDir` did the same, with
-upscaling on or off. The other direction was guarded already: the console's
-change of the variants folder asks the library folders twice.
+start failed, and so did `bridge scan` and `bridge library remove`: once the
+bridge had stopped, only a text editor put it right. One that still ran could
+take the folder out again in its console. Where the folder was the second one,
+the change from one root to two had already wiped the index and unlinked the
+converted copies, and a scan does not bring the copies back. `upscale.tempDir`
+did the same, with upscaling on or off. The other direction was guarded
+already: the console's change of the variants folder asks the library folders
+twice.
 
 Both ways of adding now ask `Config.CheckAddedRoot` before they change
 anything.
@@ -4638,9 +4640,32 @@ anything.
   which the scan leaves out, or in the system's temp folder. With the effective
   variants folder in its place, a folder that holds the data directory would be
   refused, though the settings load with one.
+- **It asks for each output folder as the config asked holds it, and as this
+  process's environment sets it at a start** (round 2). The two differ once the
+  console has changed a setting that a `BRIDGE_*` variable gave, since the
+  variable counts again at the next start. A bridge started with
+  `BRIDGE_UPSCALE_VARIANTS_DIR=/srv/audio/copies`, whose console has moved the
+  folder to `/srv/other/copies`, writes to the second, and its next start reads
+  the first. Asked for the running folder alone, the console took `/srv/audio`:
+  the index and the converted copies went, and the bridge did not start again.
+  Either of the two refuses, since the running bridge writes to the one and the
+  next start reads the other. The variables are taken as `loadsAtNextStart`
+  takes them (`applyEnvOverridesAs`, `resolvePaths`), on a config of their own
+  and without a word, a relative value resolved against the folder of
+  `bridge.yaml`, whose path the question is given for that. The file is not
+  loaded again, and no other setting is asked about. A folder both name is
+  looked up once. The command's config has the variables applied already, so
+  there the two are one, and so they are for `upscale.tempDir`, which no route
+  changes.
 - **The words are fixed, and name the setting and no path.** Both ways of
-  adding show them as they are. They do not name `bridge variants move`, which
-  moves the files and leaves the setting: the add would be refused again.
+  adding show them as they are, and the words of the two settings are written
+  once. They say to set the setting outside the folder wherever it is set, and
+  that a running bridge takes a change made in `bridge.yaml` or in a `BRIDGE_*`
+  variable only when it restarts (round 2). Without that, somebody who had
+  corrected the file met the same refusal again, and where only the variable's
+  folder lies in the one added, the settings page shows nothing to correct.
+  They do not name `bridge variants move`, which moves the files and leaves the
+  setting: the add would be refused again.
 - **`bridge library add` asks the config its turn of the lock read**, beside the
   checks of the basename and the links and before it decides on the wipe, never
   the command's first read: another writer can save an output folder between
@@ -4657,17 +4682,28 @@ anything.
   which is why `applyRootAddition` answers through `writeCfgUpdateErr`; the
   scan under way was stopped by then, so the compensating scan runs after it,
   as it does after a failed save.
-- **The settings asked are the ones the bridge runs on, not the file's.** Where
-  the variants folder was moved in the file by hand, the bridge writes to the
-  old place until it restarts, and the refusal stands until then. The opposite
-  edit is refused by the turn's `check()` before the wipe, and by the holder
-  before the save.
+- **The settings asked are the ones the bridge runs on, and the variables',
+  never the file's.** Where the variants folder was moved in the file by hand,
+  the bridge writes to the old place until it restarts, and the refusal stands
+  until then. The opposite edit is refused by the turn's `check()` before the
+  wipe, and by the holder before the save.
 - **Every add asks**, the first folder and the third as well as the second.
 
-**Don't refuse for an empty setting's default, ask the command's first read,
-drop either of the console's two questions, move the first under its lock,
-answer the second as a failed save or without the compensating scan, or put a
-path in the refusal.**
+**Don't refuse for an empty setting's default, ask for the config's folder or
+the variable's alone, take a variable's value unresolved, ask the command's
+first read, drop either of the console's two questions, move the first under
+its lock, answer the second as a failed save or without the compensating scan,
+or put a path or a value in the refusal.**
+
+A limit: the console's second question looks the folders up while the
+console's, the scanner's and the settings file's locks are held, so an output
+folder on a disk that does not answer then holds up whatever waits for them.
+The first question has looked the folders up before any lock, so it takes a
+disk that stops answering in between, or a folder saved in between. It stays:
+the check for roots nested through a link (`CheckNestedRootLinks`) looks at
+disks under the console's lock, and the load of a file another writer changed
+under all three; and a comparison of the names alone would miss a link that
+was pointed elsewhere while the add waited.
 
 Left as they are: a library folder that lies inside an output folder; settings
 the bridge refuses already; a restore that brings such settings back; output
@@ -4683,8 +4719,12 @@ it, since the next start reads the variable too.
 `TestTheConsoleRefusesAFolderThatHoldsAnOutputFolder`,
 `TestAFolderRefusedForAnOutputFolderLeavesTheRunningScanAlone` (the first
 question), `TestAnOutputFolderSavedWhileAnAddWaitsRefusesTheAdd` (the second,
-and the compensating scan) and
-`TestTheConsoleTakesAFolderBesideTheOutputFolders`. The record is
+and the compensating scan),
+`TestTheConsoleAsksForTheOutputFolderOfThisRunAndOfTheNextStart` (the
+variables) and `TestTheConsoleTakesAFolderBesideTheOutputFolders`.
+`internal/config/added_root_test.go` holds the question itself:
+`TestCheckAddedRootLooksUpEachOutputFolderOnce` and
+`TestCheckAddedRootRefusesTheFolderAVariableNames`. The record is
 `ops/engineering-log/2026-12/2026-12-28-b1865--fix-b1865-root-holds-output.md`.
 
 ## Config, settings and process lifecycle
@@ -5420,10 +5460,13 @@ and the compensating scan) and
   handler, because each is a plain authenticated request a session holder
   can send by hand. The gate is applied at the ROUTE TABLE, which is where
   you go to ask what a session can do. **`POST /api/roots` is the one that
-  was a security hole**: it takes any absolute directory that exists (no
-  containment rule, deliberately, for a NAS mount), and the byte routes then
-  serve what is under it — on a shared host, every world-readable file on
-  the box. An unrecognised control name is a no-op PLUS a startup warning,
+  was a security hole**: it takes any absolute directory that exists, a NAS
+  mount included, and the byte routes then serve what is under it — on a
+  shared host, every world-readable file on the box. It refuses a folder that
+  is or holds a set output folder (B1865), one that nests with another root
+  through a link (B796) and one that overlaps the uploads' folder (B1946);
+  none of these keeps a root to one part of the host.
+  An unrecognised control name is a no-op PLUS a startup warning,
   never a config error: refusing would make a binary rolled BACK during an
   incident fail to start for every tenant at once. The warning names such
   an entry by its place in the list (`deployment.managedControls[1]`),

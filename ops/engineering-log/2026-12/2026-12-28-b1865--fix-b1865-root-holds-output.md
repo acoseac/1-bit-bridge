@@ -56,3 +56,38 @@ tests as well. The predicted ones were red, each time, and no other:
 
 One of the 18, `TestJobCLIsRunAsRootKeepTheInstallOwner`, needs root and was skipped. The tests ran on Linux. An output
 folder on a disk that does not answer was not tried.
+
+### Round 2
+
+The first round asked for the two folders as the running bridge has them. Its next start can read others.
+
+- **What was missed.** A bridge is started with `BRIDGE_UPSCALE_VARIANTS_DIR`, and its console then moves the folder: the
+  running bridge uses the new one, and the variable counts again at the next start. With main at 99bbc566 merged in and
+  the question as it was, the console took a second folder that held the variable's. It answered 201, the track, the
+  copy's row and the copy's file were gone, and the settings file did not load in the same environment. A variable that
+  holds a relative path did the same.
+- **Both are asked for, and either refuses.** `CheckAddedRoot` takes the settings file's path and reads the variables as a
+  start does, on a config of their own. It reads them when it is asked, where recording them at the load would have
+  needed a field in the config: a process's environment does not change. The command's settings have the variables
+  applied already, so its answers are what they were.
+- **`upscale.tempDir` cannot differ today.** The load alone sets it, and no route of the console changes it. The question
+  treats the two settings alike, which a test of the question itself holds.
+- **The words say where and when.** Somebody who had corrected `bridge.yaml` met the same refusal until the bridge had
+  restarted, and nothing said why. They now say to change the setting wherever it is set, and that a running bridge takes
+  a change made in the file or in a variable only when it restarts.
+- **The second question stays where it is**, though it looks the folders up while the console's, the scanner's and the
+  settings file's locks are held. The long form names that as a limit, with the reason.
+- **The documents.** "Only a text editor put it right" holds for a bridge that has stopped: one that still runs can take
+  the folder out again in its console. And the console's add was described in four places as taking any folder that
+  exists; they name the three kinds it refuses now.
+
+Three new tests have nine cases, and `TestTheConsoleTakesAFolderBesideTheOutputFolders` and
+`TestOfflineLibraryAddRefusesAFolderThatHoldsAnOutputFolder` one more each. Before the fix two were red, the variable's
+folder in the one added, by an absolute and by a relative name. Three were green and hold what has to stay: the running
+folder in the one added and the variable's elsewhere, both elsewhere, and the command with the variable in its own
+environment. The six in `internal/config/added_root_test.go` call the question as it is now and came with the fix. Of the
+first round's tests only the words they expect changed.
+
+Four more controls ran as the first eight did, and reddened what was written down for each, and nothing else: the
+question without the variables' values, without the running folder where a variable is set, with a variable's value left
+unresolved, and with a folder that both name looked up twice.
