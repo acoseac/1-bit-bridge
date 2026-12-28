@@ -56,7 +56,9 @@ them.
 ### Tests
 
 Thirteen new tests with 134 cases. Eleven were committed before the fix. `TestAddressARewriteBinds` pins a function that
-came with it, and `TestAPortNothingHoldsIsFreeOnEveryAddress` was added last.
+came with it, and `TestAPortNothingHoldsIsFreeOnEveryAddress` was added last. After the review a row for a rewrite that
+moves the console to another port joined the seven below, 136 cases with it, and the doctor's two passing cases ask for
+the exact answer.
 
 - **The commands, 26 cases, over a port held for real on 127.0.0.2.** Each case first shows that both loopback addresses
   bind beside the holder. On the base 9 were red: the seven of `TestInitRefusesAPortHeldOnAnotherAddress`, and the two
@@ -88,7 +90,8 @@ menu or a rewrite.
 - **The install's address kept on a rewrite**: the two that widen, the three that go back to 127.0.0.1, and three cases
   of `TestAddressARewriteBinds`.
 - **The wildcard tried for every address**: 23 cases of the package, and the three that go back to 127.0.0.1.
-- **The second pass without the final addresses**: the rewrite that moves the API to another port.
+- **The second pass without the final addresses**: the rewrite that moves the API to another port. Without the final
+  console address alone, the row added after the review: init saved the settings.
 
 The predicted cases were red each time, and no other, but for one thing in the first run of the first control:
 `TestStandInTestsHoldWhenTheStandInIsThisProcess` was red as well. It runs every test that records a stand-in pid once
