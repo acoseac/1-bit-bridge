@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"embed"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -125,7 +124,8 @@ func InstallStartup(p Params) (unitPath string, err error) {
 
 // Uninstall reverses Install: stops the service and removes the unit
 // file. Missing files are not an error so `bridge init` can rerun
-// idempotently. Returns (unitPath, err).
+// idempotently. Returns (unitPath, err). Where InstalledKind could not
+// tell what is installed, its error is the answer and nothing is removed.
 func Uninstall() (string, error) {
 	// A system-level install is NOT ours to remove from here, and saying
 	// so is the whole point. Stop / Start / Restart have gated on these
@@ -141,13 +141,28 @@ func Uninstall() (string, error) {
 	// offers os.RemoveAll(cfgDir): config, data, certs and TOKENS, out
 	// from under a live bridge.
 	//
-	// The Windows arm below already reasons about precisely this — it
-	// surfaces the SCM error rather than swallowing it, so that a stuck
-	// stop is not "a zombie service reported as a clean uninstall". The
-	// POSIX arms now make the same distinction.
-	if kind, _ := InstalledKind(); NeedsRootFor(kind) {
+	// Until B1831 the Windows arm did the same with a service it was
+	// refused: it returned nil, and the service stayed. And where the probe
+	// could not tell what is installed, this function dropped its error and
+	// went on.
+	kind, err := InstalledKind()
+	if err != nil {
+		return "", err
+	}
+	if NeedsRootFor(kind) {
 		return "", ErrSystemInstallNeedsRoot
 	}
+	return uninstallOnHost(kind)
+}
+
+// uninstallOnHost is uninstallForOS, which runs this host's own service
+// manager: a seam, so that a test of Uninstall removes nothing. Production
+// code MUST NOT mutate it.
+var uninstallOnHost = uninstallForOS
+
+// uninstallForOS removes the install of the kind given, as this host's
+// service manager has it.
+func uninstallForOS(kind ServiceKind) (string, error) {
 	switch runtime.GOOS {
 	case "darwin":
 		return uninstallLaunchd()
@@ -155,24 +170,12 @@ func Uninstall() (string, error) {
 		return uninstallSystemd()
 	case "windows":
 		// Windows install can land in either of two places (SCM or
-		// startup folder) depending on elevation at install time.
-		// Uninstall tries both — each is idempotent for the
-		// not-installed case, so a fresh-init bridge or a SCM-only
-		// install both clean up correctly. SCM uninstall first
-		// because if the service is registered, removing it before
-		// the Startup shortcut avoids a brief window where the
-		// service tries to start a binary the operator is still
-		// removing.
-		//
-		// The SCM error is surfaced (joined with the Startup result)
-		// rather than swallowed: tryUninstallWindowsService already
-		// returns nil for the benign cases (no admin, not registered),
-		// so a non-nil here is a genuine failure (stuck stop, SCM down)
-		// that would otherwise leave a zombie service reported as a
-		// clean uninstall.
-		scmErr := tryUninstallWindowsService()
-		path, startupErr := uninstallWindowsStartup()
-		return path, errors.Join(scmErr, startupErr)
+		// startup folder) depending on elevation at install time, or in
+		// both, one install after the other. Both removals are idempotent
+		// for the not-installed case, and both report a failure: a
+		// refusal, a stuck stop or a deletion still pending is no clean
+		// uninstall.
+		return uninstallWindows(kind, UninstallWindowsService, uninstallWindowsStartup)
 	default:
 		return "", nil
 	}
@@ -243,6 +246,14 @@ func systemdUnitPath() (string, error) {
 	return filepath.Join(home, ".config", "systemd", "user", ServiceLabel+systemdUnitSuffix), nil
 }
 
+// installSystemd writes the user unit, enables it and restarts it (backlog
+// B1832). enable --now, which it used, starts a unit that is stopped and leaves
+// one that runs alone, so a bridge already running went on with the settings
+// it had started with while init said the service was installed. restart starts
+// a stopped unit too, so a first install is as it was. It stops a bridge that
+// works, so init and the menu first ask what serve would refuse of the settings
+// and the library folders (cmd/bridge's serviceStartRefusal and
+// prepareServiceDataDir). A step that fails ends the install.
 func installSystemd(p Params) (string, error) {
 	body, err := render("systemd.service.tmpl", p)
 	if err != nil {
@@ -258,11 +269,16 @@ func installSystemd(p Params) (string, error) {
 	if err := os.WriteFile(path, body, 0o644); err != nil {
 		return path, err
 	}
-	if out, err := exec.Command("systemctl", systemdUserFlag, "daemon-reload").CombinedOutput(); err != nil {
-		return path, fmt.Errorf("systemctl daemon-reload: %v: %s", err, string(out))
+	systemctl, err := exec.LookPath("systemctl")
+	if err != nil {
+		return path, fmt.Errorf("systemctl daemon-reload: %v", err)
 	}
-	if out, err := exec.Command("systemctl", systemdUserFlag, "enable", "--now", ServiceLabel+systemdUnitSuffix).CombinedOutput(); err != nil {
-		return path, fmt.Errorf("systemctl enable --now: %v: %s", err, string(out))
+	unit := ServiceLabel + systemdUnitSuffix
+	for _, step := range [][]string{{"daemon-reload"}, {"enable", unit}, {"restart", unit}} {
+		args := append([]string{systemdUserFlag}, step...)
+		if out, err := exec.Command(systemctl, args...).CombinedOutput(); err != nil {
+			return path, fmt.Errorf("systemctl %s: %v: %s", step[0], err, string(out))
+		}
 	}
 	return path, nil
 }
@@ -423,7 +439,24 @@ func render(name string, p Params) ([]byte, error) {
 	if err := t.Execute(&buf, p); err != nil {
 		return nil, fmt.Errorf("render %s: %w", name, err)
 	}
+	if name == startupCmdTemplate {
+		return crlfLines(buf.Bytes()), nil
+	}
 	return buf.Bytes(), nil
+}
+
+// startupCmdTemplate is the one template that cmd.exe reads.
+const startupCmdTemplate = "startup.cmd.tmpl"
+
+// crlfLines ends every line of body with CR LF, whatever the checkout the
+// template was embedded from had. cmd.exe needs both the launcher's chcp line
+// and these ends (backlog B1833): in a file of bare LFs it goes on, after a
+// line, at a place it has counted in characters and not in bytes, so each
+// letter beyond ASCII in the lines ahead puts it further into the middle of a
+// line, and it runs what is left of that line as a command.
+func crlfLines(body []byte) []byte {
+	body = bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
+	return bytes.ReplaceAll(body, []byte("\n"), []byte("\r\n"))
 }
 
 // CmdEscape prepares a string for use as a double-quoted argument inside a

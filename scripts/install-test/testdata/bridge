@@ -119,10 +119,12 @@ do_init() {
 	mkdir -p "$unit_dir"
 	write_unit "$unit_dir/$UNIT" "$(self_path)" "$config" "$config_dir/data"
 	systemctl --user daemon-reload || exit 1
-	if ! systemctl --user enable --now "$UNIT"; then
-		echo 'service install: systemctl --user enable --now failed' >&2
-		exit 1
-	fi
+	for step in enable restart; do
+		if ! systemctl --user "$step" "$UNIT"; then
+			echo "service install: systemctl --user $step failed" >&2
+			exit 1
+		fi
+	done
 	echo 'Admin console: http://127.0.0.1:7789/'
 }
 

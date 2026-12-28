@@ -107,6 +107,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   stops matching what it lists; **never re-implement the grammar; and never
   drop a routed row for its path's shape**, since the proxy serves it
   (`TestTheContentDirectoryListsNoSACDVirtualTrack`).
+- **The ContentDirectory lists, and the file route serves, only a converted copy made from the file as the index records it (`Store.FreshVariants`, by `renditionFreshSQL`)** (2026-12-28, backlog B1862). **Don't read `AllVariants` for what a renderer is offered, check the live file at a request, answer a stale copy's URL with the original, or start a render from the DLNA listener.** → History-rules-dlna-upnp.md
 - **`upnpproxy` relays verbatim** (that IS its bit-exact contract) and sets
   `CheckRedirect: ErrUseLastResponse` — without it a rogue LAN upstream can aim
   a `<res>` fetch at the bridge's own no-auth loopback admin API, reachable

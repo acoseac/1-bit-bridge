@@ -14,31 +14,16 @@ import (
 // install location. The system-level path is checked only as a
 // fallback for accidental sudo installs — the menu surfaces these
 // kinds so the operator notices and can move the install back to
-// user context.
+// user context. A location that cannot be checked is an error, never
+// an absence (installedUnitKind).
 func installedKindForOS() (ServiceKind, error) {
 	switch runtime.GOOS {
 	case "darwin":
-		if userPath, err := launchdPlistPath(); err == nil {
-			if _, statErr := os.Stat(userPath); statErr == nil {
-				return KindLaunchdUser, nil
-			}
-		}
-		// /Library/LaunchDaemons is OS-managed; readable by any
-		// process. A stat failure here just means "not present".
-		systemPath := filepath.Join("/Library", "LaunchDaemons", ServiceLabel+".plist")
-		if _, err := os.Stat(systemPath); err == nil {
-			return KindLaunchdSystem, nil
-		}
+		return installedUnitKind(os.Stat, launchdPlistPath, KindLaunchdUser,
+			filepath.Join("/Library", "LaunchDaemons", ServiceLabel+".plist"), KindLaunchdSystem)
 	case "linux":
-		if userPath, err := systemdUnitPath(); err == nil {
-			if _, statErr := os.Stat(userPath); statErr == nil {
-				return KindSystemdUser, nil
-			}
-		}
-		systemPath := filepath.Join("/etc", "systemd", "system", ServiceLabel+".service")
-		if _, err := os.Stat(systemPath); err == nil {
-			return KindSystemdSystem, nil
-		}
+		return installedUnitKind(os.Stat, systemdUnitPath, KindSystemdUser,
+			filepath.Join("/etc", "systemd", "system", ServiceLabel+".service"), KindSystemdSystem)
 	}
 	return KindNone, nil
 }

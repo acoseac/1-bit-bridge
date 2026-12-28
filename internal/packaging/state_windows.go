@@ -3,48 +3,23 @@
 package packaging
 
 import (
-	"errors"
 	"os"
 	"sync"
 
-	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
-// installedKindForOS probes the Windows install state. SCM is checked
-// first via mgr.Connect + OpenService — if a service registration is
-// found we return KindWindowsSCM regardless of whether the Startup
-// shortcut also exists (re-installs can leave both behind; SCM wins).
-// On Connect failures other than ERROR_ACCESS_DENIED the function
-// returns the error so a real SCM-down state is visible. On access
-// denied (non-elevated) we fall through to the Startup-folder file
-// probe — that's the user-context install path and is readable
-// without admin.
+// installedKindForOS probes the Windows install state with the install
+// check's question (CheckWindowsInstall), which a standard user may ask. A
+// registered service is KindWindowsSCM regardless of whether the Startup
+// shortcut also exists (re-installs can leave both behind; SCM wins), and
+// only where the service manager says there is none does the shortcut's
+// file decide. A service manager or a service that refuses, or does not
+// answer, is an error. Until B1831 the probe asked for all access, which
+// only an elevated administrator is granted, and took the refusal for no
+// service.
 func installedKindForOS() (ServiceKind, error) {
-	m, err := mgr.Connect()
-	if err == nil {
-		s, openErr := m.OpenService(ServiceLabel)
-		if openErr == nil {
-			s.Close()
-			m.Disconnect()
-			return KindWindowsSCM, nil
-		}
-		m.Disconnect()
-		// Service not registered with SCM — fall through to the
-		// Startup-folder probe.
-	} else if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-		return KindNone, err
-	}
-	path, err := windowsStartupShortcutPath()
-	if err != nil {
-		// Could not even resolve the Startup-folder path
-		// (e.g. %APPDATA% unset). Treat as "no install we can see".
-		return KindNone, nil
-	}
-	if _, err := os.Stat(path); err == nil {
-		return KindWindowsStartup, nil
-	}
-	return KindNone, nil
+	return windowsInstalledKind(hostServiceManager, windowsStartupShortcutPath, os.Stat)
 }
 
 // adminProbe holds the cached result of IsAdmin's filesystem probe.

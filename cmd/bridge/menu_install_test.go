@@ -20,7 +20,7 @@ import (
 // bridge, so over an install whose data directory is elsewhere the menu said
 // "service installed" and the bridge never came up. Off Windows the menu now
 // asks for the data directory as a bridge init that keeps the config does
-// (prepareKeptDataDir), and installs nothing where serve would not start. No
+// (prepareServiceDataDir), and installs nothing where serve would not start. No
 // test here reaches the host's service manager (standInForInitHost).
 
 // menuInstall picks the service install the launcher menu offers in state s,
@@ -179,6 +179,11 @@ func TestTheMenuInstallsNoServiceServeWouldRefuse(t *testing.T) {
 				t.Setenv("BRIDGE_TLS_KEY_PATH", filepath.Join(k.base, "other.key"))
 			},
 			says: "BRIDGE_TLS_KEY_PATH differs from the TLS path serve would use."},
+		{name: "a library folder that is not there",
+			lay: func(t *testing.T, k keptInstall, _ string) {
+				k.writeConfig(t, "  - "+filepath.Join(k.base, "away")+"\n", "")
+			},
+			says: "away"},
 		{name: "a data directory its record refuses",
 			lay: func(t *testing.T, k keptInstall, dataDir string) {
 				writeRecordWithIdentity(t, k.cfg, dataDir, "0123456789abcdef0123456789abcdef")
@@ -201,6 +206,31 @@ func TestTheMenuInstallsNoServiceServeWouldRefuse(t *testing.T) {
 			}
 			requireMenuInstallsNothing(t, calls, k, menuState{}, "", tc.says, "  service not installed.")
 		})
+	}
+}
+
+// TestTheMenuSaysServesRefusalAndNoMore (a guard, backlog B1832): over a config
+// serve loads and refuses, the menu prints serve's line on stderr and that the
+// service is not installed on stdout, and nothing else: none of what a bridge
+// init that keeps the config adds to it. Green on main too.
+func TestTheMenuSaysServesRefusalAndNoMore(t *testing.T) {
+	standInForInitHost(t)
+	k := newKeptInstall(t)
+	other := filepath.Join(k.base, "Other", filepath.Base(k.lib))
+	mkdirs(t, other)
+	k.writeConfig(t, "  - "+other+"\n", "")
+	cfg, path, _, _, err := loadServeConfigFile(k.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := serveConfigRefusal(cfg, path)
+	if refusal == nil {
+		t.Fatal("serve takes the config, so the menu has no refusal to say")
+	}
+
+	want := "--- stdout ---\n  service not installed.\n\n--- stderr ---\n" + refusal.printed + "\n"
+	if out := menuInstall(t, menuState{cfgPath: k.cfg}, ""); out != want {
+		t.Errorf("the menu says\n%s\nwant\n%s", out, want)
 	}
 }
 

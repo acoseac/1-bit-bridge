@@ -94,6 +94,8 @@ func TestUninstallStillWipesWhenTheServiceIsGone(t *testing.T) {
 	orig := uninstallService
 	uninstallService = func() (string, error) { return "/tmp/fake.plist", nil }
 	t.Cleanup(func() { uninstallService = orig })
+	// The service is gone, whatever this host runs.
+	standInForServiceChecks(t, &serviceCheck{})
 
 	var stdout, stderr bytes.Buffer
 	// "y" to uninstall, then the exact phrase at the wipe prompt.

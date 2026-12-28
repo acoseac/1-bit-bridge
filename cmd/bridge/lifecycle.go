@@ -68,10 +68,11 @@ func restartCmd(args []string, _ io.Writer, stderr io.Writer) int {
 	return 0
 }
 
-// installedKindFunc is the InstalledKind probe, overridable in tests to
-// exercise ensureInstalled's error branch — the real InstalledKind reads
-// live system state and can't be forced to error otherwise. Production
-// code MUST NOT mutate this; same convention as renameFunc / commandContext.
+// installedKindFunc is the InstalledKind probe as the lifecycle commands,
+// the menu and `bridge update` ask it, overridable in tests to exercise
+// each answer and its error — the real InstalledKind reads live system
+// state and can't be forced to error otherwise. Production code MUST NOT
+// mutate this; same convention as renameFunc / commandContext.
 var installedKindFunc = packaging.InstalledKind
 
 // ensureInstalled prints a friendly error and returns false when no

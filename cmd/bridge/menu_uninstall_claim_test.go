@@ -42,6 +42,9 @@ func TestUninstallPromptDoesNotClaimDeletionIsImpossible(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The wipe is offered where a check finds no service, whatever this host runs.
+	standInForServiceChecks(t, &serviceCheck{})
+
 	var stdout, stderr bytes.Buffer
 	// "no" at the WIPE prompt: the exact-phrase check refuses it, so nothing
 	// is deleted and we still get the whole prompt on stdout.

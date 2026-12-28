@@ -17,6 +17,7 @@ paths:
   - "cmd/bridge/jobstate*.go"
   - "cmd/bridge/serve_restart*.go"
   - "cmd/bridge/lifecycle*.go"
+  - "cmd/bridge/menu.go"
   - "cmd/bridge/service_*.go"
   - "cmd/bridge/update*.go"
   - "cmd/bridge/variants*.go"
@@ -185,15 +186,19 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   sudo install `Uninstall` returned `(userPath, nil)`, the menu printed "service
   uninstalled." with the LaunchDaemon still registered and running, and the same
   flow then offered `os.RemoveAll(cfgDir)` — config, data, certs and TOKENS —
-  out from under a live bridge. The Windows arm already reasoned about exactly
-  this ("a zombie service reported as a clean uninstall"); the POSIX arms did
-  not. The menu now skips the wipe after a refused uninstall and SAYS SO, since
-  a silently-skipped step reads as the menu being finished.
+  out from under a live bridge. The Windows arm was no better until 2026-12-28
+  (B1831): it read a refusal as no service. The menu now skips the wipe after a
+  refused uninstall and SAYS SO, since a silently-skipped step reads as the menu
+  being finished. **The wipe is offered only after a fresh check found no
+  service, asked again after WIPE; one that could not tell counts as a
+  service.**
   **`NeedsRootFor` is exported so the decision is drivable** — `installedKindForOS`
   probes absolute paths only root can create, so a behavioural test of the
-  wiring passes on CI whether the call is there or not (verified: the control
-  stayed green). The wiring is pinned structurally by AST across all four entry
-  points; the classification is pinned by table.
+  wiring over the host passes on CI whether the call is there or not (verified:
+  the control stayed green). The wiring is pinned structurally by AST across all
+  four entry points; the classification is pinned by table.
+- **On Linux `bridge init` enables the unit, then restarts it (`installSystemd`), so a run that succeeds restarts a running bridge, also when nothing changed** (2026-12-28, backlog B1832). **Don't go back to `enable --now`, which leaves a running bridge on its old settings, or install off Windows before asking what serve refuses of the config and its library roots (`serviceStartRefusal` in init, `prepareServiceDataDir` in the menu).** → History-rules-config-lifecycle.md
+- **The Windows Startup launcher sets cmd.exe to UTF-8 (`chcp 65001 >nul`) before its first path, and each of its lines ends in CR LF** (2026-12-28, backlog B1833). **Don't put a path, a byte beyond ASCII or a byte-order mark before that line, or write bare LFs.** An installed launcher keeps its old text until `bridge init` runs again. → History-rules-config-lifecycle.md
 - **`POST /api/restart` must invoke the same cancellation closure as
   SIGINT/SIGTERM**, never `os.Exit(0)` — that is what honours the `bgScans`
   WaitGroup (SQLite corruption), cleans up in-flight jobs, and flushes the auth

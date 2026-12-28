@@ -231,7 +231,7 @@ func TestEveryQuestionIsAskedWithItsOwnSignals(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	resetColorState(t)
 	cfgPath := filepath.Join(t.TempDir(), "bridge.yaml")
-	if err := os.WriteFile(cfgPath, nil, 0o600); err != nil {
+	if err := os.WriteFile(cfgPath, []byte("libraryRoots: []\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	set := menuState{initialized: true, cfgPath: cfgPath, kind: packaging.KindNone, isAdmin: true}
@@ -243,6 +243,7 @@ func TestEveryQuestionIsAskedWithItsOwnSignals(t *testing.T) {
 		t.Error("the service was uninstalled on an answer that is no yes")
 		return "", nil
 	}
+	standInForServiceChecks(t, &serviceCheck{}) // none is installed, so the wipe is offered
 	action := func(act func(context.Context, *bufio.Reader, io.Writer, io.Writer, menuState) int, change func(*menuState)) question {
 		s := set
 		change(&s)

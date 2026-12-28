@@ -22,8 +22,8 @@ func isServiceMissing(err error) bool {
 }
 
 // openBridgeServiceForSCM is the shared connect-SCM + open-service
-// preamble for every lifecycle action (stop / restart / start). Returns
-// `(manager, service, isMissing, err)`:
+// preamble for every lifecycle action (stop / restart / start) and for
+// the uninstall. Returns `(manager, service, isMissing, err)`:
 //   - On success, the caller defers `m.Disconnect()` AND `s.Close()` and
 //     proceeds with the lifecycle command (`Stop` / `Start`).
 //   - `isMissing == true` is the idempotent "service not installed" case;

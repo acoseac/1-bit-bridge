@@ -859,17 +859,23 @@ func (a *manifestLibraryAdapter) Generation() uint64 {
 	return a.generation
 }
 
-// loadVariantsBySource bulk-reads every offline variant row (sidecar
-// paths + metadata) and groups by source path. Cheaper than an N+1
-// LookupVariant per track during the rebuild loop, runs at most once
-// per cache TTL. Failure is non-fatal: we log and return an empty map
-// (DIDL renders source-only for this rebuild; CDS still serves
+// loadVariantsBySource bulk-reads the FRESH offline variant rows (sidecar
+// paths + metadata) and groups by source path. A stale one was made from an
+// earlier version of the file and can hold another recording than the
+// track's title names, so no view has it: the CDS does not list it, and the
+// file route answers its URL 404 (backlog B1862). The index's stamps decide,
+// never the file on the disk: a change no scan has seen yet stops nobody
+// midway through a queue.
+//
+// Cheaper than an N+1 LookupVariant per track during the rebuild loop, runs
+// at most once per cache TTL. Failure is non-fatal: we log and return an
+// empty map (DIDL renders source-only for this rebuild; CDS still serves
 // originals). Extracted from `rebuild()` to keep its cognitive
 // complexity below the SonarCloud S3776 threshold (Sonar CRITICAL on
 // PR #356 round-2).
 func (a *manifestLibraryAdapter) loadVariantsBySource(ctx context.Context) map[string][]manifest.VariantRow {
 	out := map[string][]manifest.VariantRow{}
-	rows, err := a.store.AllVariants(ctx)
+	rows, err := a.store.FreshVariants(ctx)
 	if err != nil {
 		a.log.Warn("manifest variant list failed — DLNA serves source-only", slog.String("err", err.Error()))
 		return out
