@@ -79,6 +79,9 @@ type dlnaBootNetwork struct {
 	Interfaces func() ([]net.Interface, error)
 	Addrs      func(*net.Interface) ([]net.Addr, error)
 	Listener   net.Listener
+	// EndpointPasses is dlna.ServerConfig's: the passes a test asks for,
+	// in place of the clock's. nil retains the clock.
+	EndpointPasses <-chan func()
 }
 
 // startDLNAIfEnabled is the single chokepoint for DLNA wiring. Routes
@@ -244,11 +247,35 @@ func startDLNAIfEnabled(ctx context.Context, w dlnaWiring) (lc *dlnaLifecycle, e
 		}
 	}
 
+	// What the start read once, read again (B1820): the same listing, pick
+	// and URLs over the addresses each interface has now. A read that fails
+	// says nothing of the address it hides, so it fails the whole reading. A
+	// pinned bind keeps the one it was given.
+	var current func() ([]dlna.AdvertiseEndpoint, error)
+	if bindWildcard {
+		current = func() ([]dlna.AdvertiseEndpoint, error) {
+			ifaces, err := list()
+			held := make(map[int][]net.Addr, len(ifaces))
+			for i := 0; i < len(ifaces) && err == nil; i++ {
+				held[ifaces[i].Index], err = addrs(&ifaces[i])
+			}
+			if err != nil {
+				return nil, err
+			}
+			// The line for a skipped interface is the start's: a reading
+			// every half a minute would repeat it as often.
+			addrs := func(i *net.Interface) ([]net.Addr, error) { return held[i.Index], nil }
+			return gatherAdvertiseEndpoints(true, ifaces, addrs, port, leftOut, slog.New(slog.DiscardHandler)), nil
+		}
+	}
+
 	var listener net.Listener
 	var interfaces func() ([]net.Interface, error)
+	var passes <-chan func()
 	if w.Network != nil {
 		listener = w.Network.Listener
 		interfaces = w.Network.Interfaces
+		passes = w.Network.EndpointPasses
 	}
 	srv, err := dlna.NewServer(dlna.ServerConfig{
 		Listener:           listener,
@@ -270,6 +297,8 @@ func startDLNAIfEnabled(ctx context.Context, w dlnaWiring) (lc *dlnaLifecycle, e
 		ServerURL:          serverURL,
 		Interface:          iface,
 		AdvertiseEndpoints: endpoints,
+		CurrentEndpoints:   current,
+		EndpointPasses:     passes,
 		TelemetryStore:     telemetry,
 		Logger:             dlnaLog,
 		SSDP:               w.SSDP,
