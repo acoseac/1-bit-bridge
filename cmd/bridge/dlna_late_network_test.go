@@ -181,26 +181,30 @@ func bootLate(t *testing.T, c lateCase) *lateBridge {
 	if listen == "" {
 		listen = everyAddress
 	}
-	web := lantest.NewMemory(t)
-	rebind := func(l net.Listener) net.Listener {
+	// The boot rig's listeners are pipes, on which each end of a TLS connection
+	// waits, five seconds at most, for the other to read its goodbye: a stop
+	// that meets a request takes that long. These are the loopback's sockets.
+	var moved []string
+	onLoopback := func(l net.Listener) net.Listener {
 		t.Helper()
-		in, _, err := web.Listen(context.Background(), netip.MustParseAddrPort(l.Addr().String()), lan.Address{})
+		in, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = in.Close() })
+		moved = append(moved, l.Addr().String(), in.Addr().String())
 		return in
 	}
-	b.web = web.Client(netip.MustParseAddr("127.0.0.1"))
-	b.web.Timeout = 30 * time.Second
-	b.web.Transport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	b.web = webClient(t)
 	b.ps, b.surface = bootDiscoveryServe(t, root, !c.off, player, "linux", b.surfaceBox, b.ssdp, func(o *serveOpts) {
-		o.lanListener, o.adminListener = rebind(o.lanListener), rebind(o.adminListener)
+		o.lanListener, o.adminListener = onLoopback(o.lanListener), onLoopback(o.adminListener)
 		b.console, o.dlnaNetwork = o.adminListener, b.network(t, listen)
 		raw, err := os.ReadFile(o.configPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		text := strings.Replace(string(raw), "  listenAddress: "+everyAddress+"\n", "  listenAddress: "+listen+"\n"+c.dlna, 1)
+		text := strings.NewReplacer(moved...).Replace(string(raw))
+		text = strings.Replace(text, "  listenAddress: "+everyAddress+"\n", "  listenAddress: "+listen+"\n"+c.dlna, 1)
 		if err := os.WriteFile(o.configPath, []byte(text+asksNobody), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -209,6 +213,16 @@ func bootLate(t *testing.T, c lateCase) *lateBridge {
 		}
 	})
 	return b
+}
+
+// webClient is an HTTPS client for one goroutine, whose requests come one
+// after another. Two goroutines on one client can leave it a connection that
+// carries no request, which a server that stops waits five seconds for.
+func webClient(t *testing.T) *http.Client {
+	t.Helper()
+	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	t.Cleanup(tr.CloseIdleConnections)
+	return &http.Client{Timeout: 30 * time.Second, Transport: tr}
 }
 
 // standInSearch stands in for the search clients on the host's interfaces:
@@ -261,13 +275,13 @@ func (s *standInSearch) requireRuns(t *testing.T, starts, stops int) {
 }
 
 // get asks the API for path with the phone's token.
-func (b *lateBridge) get(path string) (int, []byte, error) {
+func (b *lateBridge) get(web *http.Client, path string) (int, []byte, error) {
 	req, err := http.NewRequest(http.MethodGet, "https://"+b.ps.addr+path, nil)
 	if err != nil {
 		return 0, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+b.token)
-	return answerOf(b.web.Do(req))
+	return answerOf(web.Do(req))
 }
 
 // answerOf reads an answer whole and closes it.
@@ -291,7 +305,7 @@ func mediaFeaturesOf(body []byte) ([]string, error) {
 // of mediaFeatures.
 func (b *lateBridge) requireFeatures(t *testing.T, want ...string) {
 	t.Helper()
-	status, body, err := b.get("/v1/health")
+	status, body, err := b.get(b.web, "/v1/health")
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("GET /v1/health = %d (%v)", status, err)
 	}
@@ -304,7 +318,7 @@ func (b *lateBridge) requireFeatures(t *testing.T, want ...string) {
 // the players named want in a list that is never null.
 func (b *lateBridge) requireRenderers(t *testing.T, status int, want ...string) {
 	t.Helper()
-	got, body, err := b.get("/v1/renderers")
+	got, body, err := b.get(b.web, "/v1/renderers")
 	if err != nil || got != status {
 		t.Fatalf("GET /v1/renderers = %d %s (%v), want %d", got, body, err, status)
 	}
@@ -449,12 +463,13 @@ func (b *lateBridge) keepReading(t *testing.T) func() []string {
 	var mu sync.Mutex
 	shown, stop := map[string]bool{}, make(chan struct{})
 	for _, path := range []string{"/v1/health", "/v1/renderers"} {
+		web := webClient(t)
 		answered.Add(1)
 		readers.Go(func() {
 			first := sync.OnceFunc(answered.Done)
 			defer first()
 			for !closedNow(stop) {
-				status, body, err := b.get(path)
+				status, body, err := b.get(web, path)
 				if err != nil {
 					return
 				}
@@ -852,20 +867,23 @@ func TestAStopEndsTheWaitForANetwork(t *testing.T) {
 // sender, its listener bound, and stops serve. Serve returns only once the
 // attempt has, and with all of it closed. On an ordinary stop serve's context
 // is done, so the attempt announces nothing (the teardown's byebye alone goes
-// out), nothing shows a MediaServer, and nothing says that a start failed. On
-// an error exit that context is still live, so the attempt starts the
+// out), nothing shows a MediaServer, and nothing says that a start failed, not
+// even where its sender then does not open: serve's stop ended that one. On an
+// error exit that context is still live, so the attempt starts the
 // MediaServer and its search, and the teardown withdraws what was announced and
 // stops both, with all of its time for that still ahead.
 func TestAStopWaitsForAnAttemptUnderWay(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		stop     func(*lateBridge)
+		refused  error // the sender's opening, once serve has been stopped
 		code     int
 		sent     []string
 		searches int
 	}{
-		{"an ordinary stop", func(b *lateBridge) { b.ps.stop() }, 0, []string{"eth0 byebye " + movingFrom}, 0},
-		{"an error exit", func(b *lateBridge) { _ = b.console.Close() }, 1, []string{"eth0 alive " + movingFrom, "eth0 byebye " + movingFrom}, 1},
+		{"an ordinary stop", func(b *lateBridge) { b.ps.stop() }, nil, 0, []string{"eth0 byebye " + movingFrom}, 0},
+		{"a stop that ends the start", func(b *lateBridge) { b.ps.stop() }, errors.New("network is down"), 0, nil, 0},
+		{"an error exit", func(b *lateBridge) { _ = b.console.Close() }, nil, 1, []string{"eth0 alive " + movingFrom, "eth0 byebye " + movingFrom}, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			opening, hold := make(chan struct{}), newGate()
@@ -876,6 +894,9 @@ func TestAStopWaitsForAnAttemptUnderWay(t *testing.T) {
 				o.ssdpNetwork.OpenSender = func(ifi *net.Interface) (dlna.SSDPSender, error, error) {
 					first()
 					hold.wait()
+					if c.refused != nil {
+						return nil, nil, c.refused
+					}
 					return open(ifi)
 				}
 			}})
