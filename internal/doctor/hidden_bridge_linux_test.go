@@ -264,7 +264,7 @@ func TestPortCheckFailsAPortAHiddenBridgeIsRuledOutOfByItsHolder(t *testing.T) {
 	realProbeUsesTheTestDeadline(t)
 	bridge, _ := startUndumpable(t, false)
 	port := bindPort(t)
-	c := checkPort(t.Context(), "port-test", port, writePIDFile(t, bridge))
+	c := checkPort(t.Context(), "port-test", port, "", writePIDFile(t, bridge))
 	if c.Status != Fail {
 		t.Fatalf("got %v (%s / %s), want fail", c.Status, c.Summary, c.Hint)
 	}
@@ -290,7 +290,7 @@ func TestPortCheckKeepsAHiddenBridgeOnItsOwnPortOK(t *testing.T) {
 	}
 	realProbeUsesTheTestDeadline(t)
 	bridge, port := startUndumpable(t, true)
-	c := checkPort(t.Context(), "port-test", port, writePIDFile(t, bridge))
+	c := checkPort(t.Context(), "port-test", port, "", writePIDFile(t, bridge))
 	if c.Status != OK {
 		t.Fatalf("got %v (%s / %s), want ok", c.Status, c.Summary, c.Hint)
 	}
@@ -313,7 +313,7 @@ func TestChosenPortRefusalOfAPortAHiddenBridgeIsRuledOutOf(t *testing.T) {
 	}
 	realProbeUsesTheTestDeadline(t)
 	bridge, _ := startUndumpable(t, false)
-	c := checkChosenPort(t.Context(), "port-test", bindPort(t), writePIDFile(t, bridge))
+	c := checkChosenPort(t.Context(), "port-test", bindPort(t), "", writePIDFile(t, bridge))
 	if c.Status != Fail {
 		t.Fatalf("got %v (%s / %s), want fail", c.Status, c.Summary, c.Hint)
 	}
@@ -398,7 +398,7 @@ func runPortCheck(t *testing.T, spec string) {
 	// The child is a fresh process, so a probeLimit set in the parent
 	// does not reach this checkPort.
 	realProbeUsesTheTestDeadline(t)
-	if err := json.NewEncoder(os.Stdout).Encode(checkPort(t.Context(), "port-test", port, pidFile)); err != nil {
+	if err := json.NewEncoder(os.Stdout).Encode(checkPort(t.Context(), "port-test", port, "", pidFile)); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

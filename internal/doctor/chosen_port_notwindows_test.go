@@ -32,13 +32,13 @@ func TestChosenPortFailsWhenTheOwnerProbeFails(t *testing.T) {
 	withPIDAlive(t, true)
 	port, pidFile := bindPort(t), writePIDFile(t, os.Getpid())
 
-	if c := checkChosenPort(t.Context(), "port-test", port, pidFile); c.Status != Fail ||
+	if c := checkChosenPort(t.Context(), "port-test", port, "", pidFile); c.Status != Fail ||
 		!strings.Contains(c.Hint, "owner probe failed") {
 		t.Errorf("owner probe failed, ports unknown: got %v (%s / %s), want a fail naming the probe",
 			c.Status, c.Summary, c.Hint)
 	}
 	// The control: the same facts through the ordinary ladder warn.
-	if c := checkPort(t.Context(), "port-test", port, pidFile); c.Status != Warn {
+	if c := checkPort(t.Context(), "port-test", port, "", pidFile); c.Status != Warn {
 		t.Errorf("owner probe failed, config read: got %v (%s), want warn", c.Status, c.Summary)
 	}
 }

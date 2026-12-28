@@ -92,7 +92,7 @@ func TestPortCheckWithoutLsofFailsAPortNoLiveBridgeOfOursHolds(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			withoutLsof(t)
 			port := bindPort(t)
-			c := checkPort(t.Context(), "port-test", port, tc.pidFile(t))
+			c := checkPort(t.Context(), "port-test", port, "", tc.pidFile(t))
 			if c.Status != Fail {
 				t.Errorf("bound port, no live pid of ours, no lsof: got %v (%s / %s), want fail",
 					c.Status, c.Summary, c.Hint)
@@ -127,7 +127,7 @@ func TestPortCheckWithoutLsofStillAnswersALiveRecordedPID(t *testing.T) {
 			withPIDAlive(t, true)
 			withHiddenListener(t, tc.owned, nil)
 			port := bindPort(t)
-			c := checkPort(t.Context(), "port-test", port, writePIDFile(t, standInPID))
+			c := checkPort(t.Context(), "port-test", port, "", writePIDFile(t, standInPID))
 			if c.Status != tc.want {
 				t.Errorf("bound port, recorded pid alive, no lsof: got %v (%s / %s), want %v",
 					c.Status, c.Summary, c.Hint, tc.want)
@@ -147,7 +147,7 @@ func TestPortCheckWithoutLsofAttributesALiveBridgeFromProc(t *testing.T) {
 		t.Skip("attribution without lsof reads /proc, which only Linux has")
 	}
 	withoutLsof(t)
-	c := checkPort(t.Context(), "port-test", bindPort(t), writePIDFile(t, os.Getpid()))
+	c := checkPort(t.Context(), "port-test", bindPort(t), "", writePIDFile(t, os.Getpid()))
 	if c.Status != OK || !strings.Contains(c.Summary, "bound by our own bridge") {
 		t.Errorf("our own listener, no lsof: got %v (%s), want ok \"bound by our own bridge\"", c.Status, c.Summary)
 	}
@@ -164,7 +164,7 @@ func TestChosenPortWithoutLsofRecognisesTheRecordedBridge(t *testing.T) {
 		t.Skip("attribution without lsof reads /proc, which only Linux has")
 	}
 	withoutLsof(t)
-	c := checkChosenPort(t.Context(), "port-test", bindPort(t), writePIDFile(t, os.Getpid()))
+	c := checkChosenPort(t.Context(), "port-test", bindPort(t), "", writePIDFile(t, os.Getpid()))
 	if c.Status != OK {
 		t.Errorf("the recorded bridge holds the port, no lsof: got %v (%s / %s), want ok", c.Status, c.Summary, c.Hint)
 	}
