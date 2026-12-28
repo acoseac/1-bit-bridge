@@ -1045,13 +1045,13 @@ const orphanEmptyCatalogHint = "nothing was unlinked. With no row naming a sidec
 // orphanLibraryRootHint is the advice of a refusal for a library root that
 // overlaps the variants directory, beside the reason's own, which names the
 // root and says what to move or set.
-const orphanLibraryRootHint = "nothing was unlinked. A recording that lies in both has no variant row and would read as an orphan. " +
+const orphanLibraryRootHint = "nothing was unlinked. A recording that lies in both has no variant row, and one named like a rendition would read as an orphan. " +
 	"This sweep has no override; it logs this when it starts refusing and once a day while it keeps refusing."
 
 // orphanSettingsFileHint is what a refusal for the settings file says beside
 // its reason. What to do is the reason's alone: it depends on the cause, and
 // a restart can lose the folder (SetLibraryLayout).
-const orphanSettingsFileHint = "nothing was unlinked. A recording in a library folder this sweep does not know of has no variant row and would read as an orphan. " +
+const orphanSettingsFileHint = "nothing was unlinked. A recording in a library folder this sweep does not know of has no variant row, and one named like a rendition would read as an orphan. " +
 	"This sweep has no override; it logs this when it starts refusing and once a day while it keeps refusing."
 
 // The orphan sweep's refusal lines: the latched WARN of each kind, and the
