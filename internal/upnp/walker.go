@@ -47,7 +47,7 @@ type Walked struct {
 	// Metadata fields populated from DIDL.
 	Title       string
 	Artist      string
-	AlbumArtist string
+	AlbumArtist string // "" when the server names none
 	Album       string
 	Genre       string
 	Date        string
@@ -320,6 +320,7 @@ func (w *walker) recurse(ctx context.Context, objectID, pathSoFar string, depth 
 			Channels:       it.Channels,
 			Title:          it.Title,
 			Artist:         it.Artist,
+			AlbumArtist:    it.AlbumArtist,
 			Album:          it.Album,
 			Genre:          it.Genre,
 			Date:           it.Date,

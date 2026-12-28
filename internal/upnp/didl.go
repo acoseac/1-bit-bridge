@@ -2,6 +2,7 @@ package upnp
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -89,7 +90,7 @@ type Object struct {
 	ParentID      string
 	Title         string
 	Artist        string
-	AlbumArtist   string
+	AlbumArtist   string // "" when the server names none; see pickArtists
 	Album         string
 	Creator       string
 	Genre         string
@@ -172,7 +173,6 @@ type didlItem struct {
 	ID          string    `xml:"id,attr"`
 	ParentID    string    `xml:"parentID,attr"`
 	Title       string    `xml:"title"`
-	Artist      string    `xml:"artist"`
 	Album       string    `xml:"album"`
 	Creator     string    `xml:"creator"`
 	Genre       string    `xml:"genre"`
@@ -181,6 +181,13 @@ type didlItem struct {
 	TrackNumber string    `xml:"originalTrackNumber"`
 	AlbumArtURI string    `xml:"albumArtURI"`
 	Res         []didlRes `xml:"res"`
+	// A list: a string field would keep the last artist, whatever its role.
+	Artists []didlArtist `xml:"artist"`
+}
+
+type didlArtist struct {
+	Role string `xml:"role,attr"`
+	Name string `xml:",chardata"`
 }
 
 type didlRes struct {
@@ -265,11 +272,13 @@ func parseDIDL(didl string) (BrowseResult, error) {
 		})
 	}
 	for _, it := range doc.Items {
+		artist, albumArtist := pickArtists(it.Artists)
 		obj := Object{
 			ID:          strings.TrimSpace(it.ID),
 			ParentID:    strings.TrimSpace(it.ParentID),
 			Title:       strings.TrimSpace(it.Title),
-			Artist:      strings.TrimSpace(it.Artist),
+			Artist:      artist,
+			AlbumArtist: albumArtist,
 			Album:       strings.TrimSpace(it.Album),
 			Creator:     strings.TrimSpace(it.Creator),
 			Genre:       strings.TrimSpace(it.Genre),
@@ -339,6 +348,52 @@ func pickAudioRes(res []didlRes) (didlRes, bool) {
 		return *fallback, true
 	}
 	return didlRes{}, false
+}
+
+// pickArtists reads the track's artist and the album's from an item's
+// <upnp:artist> elements, which nothing but their roles tells apart.
+//
+// The album's is every AlbumArtist, "" where there is none. The track's is
+// every name without a role; where there is none, every Performer; where
+// there is none either, the last name of a role we don't know; and the
+// album's, whole, where the item names nobody else.
+func pickArtists(artists []didlArtist) (track, album string) {
+	var plain, performers, albumArtists []string
+	var other string
+	for _, a := range artists {
+		name := strings.TrimSpace(a.Name)
+		if name == "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(a.Role)) {
+		case "":
+			plain = append(plain, name)
+		case "performer":
+			performers = append(performers, name)
+		case "albumartist":
+			albumArtists = append(albumArtists, name)
+		default:
+			other = name
+		}
+	}
+	album = joinCredit(albumArtists)
+	return cmp.Or(joinCredit(plain), joinCredit(performers), other, album), album
+}
+
+// joinCredit joins one credit's names with "; ", as the bridge stores the
+// several artists of a file (PROTOCOL.md, "Multi-value artist preservation"),
+// in the server's order and an exact repeat dropped. It splits no name. The
+// set keeps it linear: one page can hold hundreds of thousands of names.
+func joinCredit(names []string) string {
+	seen := make(map[string]bool, len(names))
+	var kept []string
+	for _, name := range names {
+		if !seen[name] {
+			seen[name] = true
+			kept = append(kept, name)
+		}
+	}
+	return strings.Join(kept, "; ")
 }
 
 func atoiOr(s string, def int) int {
