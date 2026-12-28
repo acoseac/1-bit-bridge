@@ -122,3 +122,18 @@ func TestASystemctlStepThatFailsEndsTheInstall(t *testing.T) {
 		})
 	}
 }
+
+// TestAnInstallWithoutSystemctlSaysThatItIsNotThere (a guard): on a host with
+// no systemctl on PATH the install fails at its first step, as it always has,
+// and says which program it did not find.
+func TestAnInstallWithoutSystemctlSaysThatItIsNotThere(t *testing.T) {
+	unitPath, _ := standInForSystemctl(t, "")
+	t.Setenv("PATH", t.TempDir())
+	got, err := installSystemdForTest()
+	if want := `systemctl daemon-reload: exec: "systemctl": executable file not found`; err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("the error is %v, want one that begins %s", err, want)
+	}
+	if got != unitPath {
+		t.Errorf("the install answers the unit at %q, want %s", got, unitPath)
+	}
+}

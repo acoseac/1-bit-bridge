@@ -581,22 +581,14 @@ func actInstallService(_ context.Context, in *bufio.Reader, stdout, stderr io.Wr
 	// "service installed" success followed by a daemon that never
 	// listens (qodo PR #65 catch).
 	//
-	// Off Windows the data dir is serve's own, made as serve makes it
-	// (prepareKeptDataDir, backlog B1870): systemd and launchd change into
-	// it before they start the bridge. Windows reads no working directory.
+	// Off Windows the data dir is serve's own, made as serve makes it, on a
+	// config serve takes (prepareServiceDataDir, backlog B1870): systemd and
+	// launchd change into it before they start the bridge. Windows reads no
+	// working directory.
 	dataDir := filepath.Join(filepath.Dir(s.cfgPath), "data")
 	if !s.isWindows {
-		// What serve refuses of a config it loads (serveConfigRefusal) comes
-		// first; a config it does not load is prepareKeptDataDir's to refuse.
-		if cfg, path, _, _, err := loadServeConfigFile(s.cfgPath); err == nil {
-			if refusal := serveConfigRefusal(cfg, path); refusal != nil {
-				fmt.Fprintln(stderr, refusal.printed)
-				fmt.Fprintln(stdout, "  service not installed.")
-				return -1
-			}
-		}
 		var ok bool
-		if dataDir, ok = prepareKeptDataDir(s.cfgPath, stdout, stderr); !ok {
+		if dataDir, ok = prepareServiceDataDir(s.cfgPath, "", stdout, stderr); !ok {
 			fmt.Fprintln(stdout, "  service not installed.")
 			return -1
 		}

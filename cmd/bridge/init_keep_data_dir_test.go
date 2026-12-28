@@ -31,7 +31,7 @@ import (
 
 // installCall is a unit init asked its host to install, and whether its
 // working directory was a directory then: systemd and launchd change into it
-// as they start the unit, which `systemctl --user enable --now` and `launchctl
+// as they start the unit, which `systemctl --user restart` and `launchctl
 // bootstrap` do as init installs it.
 type installCall struct {
 	params          packaging.Params

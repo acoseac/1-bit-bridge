@@ -138,8 +138,8 @@ func TestRenderSystemdTemplate_EscapesBadChars(t *testing.T) {
 // documents it for Exec*= only. Their parsers pass the raw rvalue to
 // path_simplify_and_warn with PATH_CHECK_ABSOLUTE|PATH_CHECK_FATAL, so a
 // leading `"` makes the path non-absolute and the whole unit fails to
-// load — `bridge init --service` on Linux then reports a
-// `systemctl enable --now` failure and leaves no running service.
+// load — `bridge init --service` on Linux then reports systemctl's
+// failure and leaves no running service.
 //
 // Asserts on the RENDERED OUTPUT (not the template text) and covers the
 // awkward-but-legal path shape: a space (a path setting takes the rest of
