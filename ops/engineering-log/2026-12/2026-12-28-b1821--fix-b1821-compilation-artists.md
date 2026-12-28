@@ -62,8 +62,8 @@ Seven, each one change to the committed code, the files put back after it. Their
 before the first of them ran, and each ran every test of `internal/upnp` and `internal/upnpingest`. The predicted ones
 were red, each time, and no other:
 
-- the last artist taken for the track's, whatever its role: 16 parser cases, the item from our own builder, the
-  compilation with the performer first, and the old library;
+- the last artist taken for the track's, whatever its role and even when it is empty: 16 parser cases (17 with the one
+  that came in review), the item from our own builder, the compilation with the performer first, and the old library;
 - a `Performer` ahead of a name without a role: the two parser cases with both, and the one with a role of spaces;
 - the album's artist left out of the walker's record: the compilation in both orders, and the old library;
 - the track's artist written into both fields, as before: the same three;
