@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/atomicwrite"
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 )
 
@@ -551,7 +552,9 @@ func TestAPlaceThatCannotBeReadHidesNoSession(t *testing.T) {
 // folder whose disk is away, or which the bridge may not write to or enter,
 // names the setting and neither the library nor a path, and puts nothing in the
 // library. A folder that is gone is not made again: what is left of it is the
-// bare mount point.
+// bare mount point. The bridge has a data directory, as serve gives it one: its
+// fence asks where a create's folders lead, and a staging folder it may not look
+// into is not the fence's to answer for.
 func TestAStagingFolderTheBridgeCannotWriteToIsNamed(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -566,9 +569,13 @@ func TestAStagingFolderTheBridgeCannotWriteToIsNamed(t *testing.T) {
 		{"it may not be entered", func(t *testing.T, staging string) { chmodOrSkip(t, staging, 0) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newStagedRig(t, 1)
+			dataDir, err := fsutil.IdentifyDataDir(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := newStagedRig(t, 1, WithDataDir(dataDir))
 			tc.spoil(t, r.staging)
-			_, err := r.Create([]FileDecl{{Path: "01.flac", Size: 1}}, CreateOptions{})
+			_, err = r.Create([]FileDecl{{Path: "01.flac", Size: 1}}, CreateOptions{})
 			if !errors.Is(err, ErrStagingNotWritable) || errors.Is(err, ErrLibraryNotWritable) {
 				t.Fatalf("the create answers %v, want %v", err, ErrStagingNotWritable)
 			}

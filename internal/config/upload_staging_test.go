@@ -50,6 +50,50 @@ func TestTheUploadStagingFolderComesFromTheConfig(t *testing.T) {
 	}
 }
 
+// TestACLIWritersSaveKeepsTheUploadFolderTheFileNames: a writer outside the live
+// holder, config.Edit's, saves upload.stagingDir as the file writes it, be that
+// no folder, a relative path or an absolute one, never as a variable of the
+// shell that runs it has it: a release from before the setting refuses a file
+// that names it. A folder the writer names itself lands.
+func TestACLIWritersSaveKeepsTheUploadFolderTheFileNames(t *testing.T) {
+	const env = "BRIDGE_UPLOAD_STAGING_DIR"
+	top := t.TempDir()
+	elsewhere, own, chosen := filepath.Join(top, "elsewhere"), filepath.Join(top, "own"), filepath.Join(top, "chosen")
+	for _, tc := range []struct {
+		name, file, variable, sets string
+		want                       any // nil where the file is to name none
+	}{
+		{"the file names none", "", elsewhere, "", nil},
+		{"the file's own is relative", "upload:\n  stagingDir: uploads\n", elsewhere, "", "uploads"},
+		{"the file's own is absolute", "upload:\n  stagingDir: " + yamlStr(own) + "\n", elsewhere, "", own},
+		{"there is no variable", "upload:\n  stagingDir: uploads\n", "", "", "uploads"},
+		{"the writer names another", "upload:\n  stagingDir: uploads\n", elsewhere, chosen, chosen},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(env, tc.variable)
+			if tc.variable == "" {
+				os.Unsetenv(env)
+			}
+			path := envSaveConfig(t, tc.file)
+			if err := Edit(path, func(cfg *Config) (bool, error) {
+				cfg.LibraryName = "Edited"
+				if tc.sets != "" {
+					cfg.Upload.StagingDir = tc.sets
+				}
+				return true, nil
+			}); err != nil {
+				t.Fatalf("Edit = %v", err)
+			}
+			if got, _ := fileLeaf(t, path, "libraryName"); got != "Edited" {
+				t.Fatalf("the edit was not saved: libraryName = %#v", got)
+			}
+			if got, there := fileLeaf(t, path, "upload.stagingDir"); got != tc.want || there != (tc.want != nil) {
+				t.Errorf("the save wrote upload.stagingDir = %#v (there %t), want %#v", got, there, tc.want)
+			}
+		})
+	}
+}
+
 // TestAnUploadStagingFolderThatCannotBeUsedIsRefused: a folder that is there
 // passes, and so does one whose last part alone is missing, which the check
 // does not make. A missing parent, a file, a link to nothing and the top of a

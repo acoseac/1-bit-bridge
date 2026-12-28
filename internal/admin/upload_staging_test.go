@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +21,8 @@ import (
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/config"
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 	"github.com/acoseac/1-bit-bridge/internal/upload"
 )
 
@@ -229,6 +233,157 @@ func TestAFolderThatOverlapsTheUploadFolderIsRefusedAtTheConsole(t *testing.T) {
 	srvBgScansWait(t, srv)
 }
 
+// setUploadFolderBesideTheConsole tells the console's holder the config file as
+// serve's boot read leaves it, then sets upload.stagingDir in the file as
+// another writer does, and returns what that writer left.
+func setUploadFolderBesideTheConsole(t *testing.T, srv *Server, cfgPath, staging string) []byte {
+	t.Helper()
+	recordBootRead(t, srv, cfgPath)
+	if err := config.Edit(cfgPath, func(c *config.Config) (bool, error) {
+		c.Upload.StagingDir = staging
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return readFileOrNil(cfgPath)
+}
+
+// TestARootAddedOverAnUploadFolderSetSinceWipesNothing: another writer sets
+// upload.stagingDir inside a folder the console then adds as the second root.
+// The live config names no such folder, so only the file the save would write
+// shows that the next start would refuse it, and it is asked before the wipe
+// that a library going from one root to two takes.
+func TestARootAddedOverAnUploadFolderSetSinceWipesNothing(t *testing.T) {
+	rec := loggingtest.Record(t)
+	srv, dataDir, cfgPath, _, _, _ := seedSingleRootTrack(t)
+	sidecar := seedRendition(t, srv, dataDir, singleRootSong)
+	roots := slices.Clone(srv.deps.Scanner.Roots())
+	extra := emptyExtraRoot(t, dataDir)
+	edited := setUploadFolderBesideTheConsole(t, srv, cfgPath, filepath.Join(extra, "uploads"))
+	requireTheRootChangeRefused(t, srv, dataDir, cfgPath, http.MethodPost, map[string]string{"path": extra}, sidecar, roots,
+		func() []byte { return edited })
+	if len(rec.Carrying("upload.stagingDir and a library folder")) == 0 {
+		t.Error("the log does not say which two folders overlap")
+	}
+}
+
+// TestARenditionsMoveOverAnUploadFolderSetSinceIsRefused: the same for the
+// folder the renditions are moved to, which nothing but the save asks about: the
+// file and the live config stay as they were.
+func TestARenditionsMoveOverAnUploadFolderSetSinceIsRefused(t *testing.T) {
+	rec := loggingtest.Record(t)
+	srv, dataDir, cfgPath, _, _, _ := seedSingleRootTrack(t)
+	sidecar := seedRendition(t, srv, dataDir, singleRootSong)
+	live := srv.deps.CfgHolder.Load().Upscale.VariantsDir
+	staging := filepath.Join(t.TempDir(), "parent", "uploads")
+	edited := setUploadFolderBesideTheConsole(t, srv, cfgPath, staging)
+	for _, dir := range []string{staging, filepath.Join(staging, "inside"), filepath.Dir(staging)} {
+		var out map[string]any
+		if code := doJSON(t, srv.Handler(), http.MethodPost, "/api/upscale/variants-dir", map[string]string{"path": dir}, &out); code != http.StatusInternalServerError {
+			t.Errorf("a renditions folder over the uploads' = %d, %v, want 500", code, out)
+		}
+		if got := readFileOrNil(cfgPath); !bytes.Equal(got, edited) {
+			t.Errorf("the refused move wrote the config:\n%s", got)
+		}
+		if got := srv.deps.CfgHolder.Load().Upscale.VariantsDir; got != live {
+			t.Errorf("the refused move is live: %q, want %q", got, live)
+		}
+	}
+	if _, err := os.Stat(sidecar); err != nil {
+		t.Errorf("a refused move takes a rendition: %v", err)
+	}
+	if len(rec.Carrying("upload.stagingDir and upscale.variantsDir")) == 0 {
+		t.Error("the log does not say which two folders overlap")
+	}
+}
+
+// TestACommitWithoutItsLibraryIsRefusedAtTheConsole: the volume of a library
+// nothing is indexed of goes away before the commit, and the guard takes the
+// folder left there for the library. The commit is refused with the guard's own
+// code, for which the page offers to try again, in words that name no path; and
+// the same session lands its file once the volume is back.
+func TestACommitWithoutItsLibraryIsRefusedAtTheConsole(t *testing.T) {
+	srv, cfg, _ := newTestServer(t)
+	stageElsewhere(t, srv, upload.WithRootGuard(srv.deps.Scanner.WriteGuard(srv.deps.ScanCtx)))
+	root, aside, song := cfg.LibraryRoots[0], filepath.Join(t.TempDir(), "volume"), silence(20_000)
+	sess := createSession(t, srv, []map[string]any{{"path": "Album/01.wav", "size": len(song)}}, nil)
+	sid, _ := sess["id"].(string)
+	fid, _ := firstFile(t, sess)["id"].(string)
+	if code, body := putChunk(t, srv.Handler(), sid, fid, 0, song, nil); code != http.StatusOK {
+		t.Fatalf("chunk = %d, %v", code, body)
+	}
+	commit := func() (int, map[string]any) {
+		var out map[string]any
+		return doJSON(t, srv.Handler(), http.MethodPost, "/api/upload/sessions/"+sid+"/commit", nil, &out), out
+	}
+
+	if err := cmp.Or(os.Rename(root, aside), os.Mkdir(root, 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	code, out := commit()
+	said, _ := out["message"].(string)
+	if code != http.StatusConflict || out["error"] != "root_not_mounted" ||
+		!strings.Contains(said, "not the one the upload was begun in") || strings.Contains(said, filepath.Dir(root)) {
+		t.Errorf("the commit = %d, %v, want 409 root_not_mounted with what to do and no path", code, out)
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Fatalf("the refused commit left %v where the volume was (%v)", entries, err)
+	}
+	if err := cmp.Or(os.Remove(root), os.Rename(aside, root)); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := commit(); code != http.StatusOK {
+		t.Errorf("the commit once the volume is back = %d, %v, want 200", code, out)
+	}
+	if got := readFileOrNil(filepath.Join(root, "Album", "01.wav")); !bytes.Equal(got, song) {
+		t.Errorf("the library's file has %d bytes, want the %d uploaded", len(got), len(song))
+	}
+	srvBgScansWait(t, srv)
+}
+
+// TestAListOfUploadsThatMissesAPlaceIsAnErrorAtTheConsole: the page takes a list
+// for all there is, and loses an upload that one leaves out. With a place that
+// cannot be read the answer is 500, for which the page keeps what it had, and the
+// log names the place, which the answer does not.
+func TestAListOfUploadsThatMissesAPlaceIsAnErrorAtTheConsole(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a file in the place of a folder reads as nothing there")
+	}
+	rec := loggingtest.Record(t)
+	srv, cfg, _ := newTestServer(t)
+	stageElsewhere(t, srv)
+	sess := createSession(t, srv, []map[string]any{{"path": "01.wav", "size": 100}}, nil)
+	own, aside := filepath.Join(cfg.LibraryRoots[0], upload.StagingDirName), filepath.Join(t.TempDir(), "aside")
+	// The answer, with its status and, of a list, the ids alone.
+	list := func() string {
+		var out any
+		code := doJSON(t, srv.Handler(), http.MethodGet, "/api/upload/sessions", nil, &out)
+		if uploads, ok := out.([]any); ok {
+			for i := range uploads {
+				up, _ := uploads[i].(map[string]any)
+				uploads[i] = up["id"]
+			}
+		}
+		return fmt.Sprint(code, out)
+	}
+
+	if err := cmp.Or(os.Rename(own, aside), os.WriteFile(own, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := list(), fmt.Sprint(500, map[string]any{"error": "internal", "message": "upload failed"}); got != want {
+		t.Errorf("a list with a place that cannot be read = %s, want %s", got, want)
+	}
+	if len(rec.Carrying(own)) == 0 {
+		t.Error("the log does not name the place that cannot be read")
+	}
+	if err := cmp.Or(os.Remove(own), os.Rename(aside, own)); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := list(), fmt.Sprint(200, []any{sess["id"]}); got != want {
+		t.Errorf("a list once the place can be read again = %s, want %s", got, want)
+	}
+}
+
 // TestAFullUploadFolderIsToldFromAFullLibrary: the answer to an upload there is
 // no room for keeps its code and its numbers. Its sentence says which disk is
 // full, and only a full library names what its trash could free.
@@ -283,6 +438,33 @@ func TestAnUploadFolderThatIsGoneIsToldAsASetting(t *testing.T) {
 	if err := os.Remove(staging); err != nil {
 		t.Fatal(err)
 	}
+	requireTheUploadFolderIsNamed(t, srv, staging)
+}
+
+// TestAnUploadFolderTheBridgeMayNotEnterIsToldAsASetting: so is one into a
+// staging folder the bridge may not enter, with the data directory fenced off as
+// serve fences it, whose look at where an upload leads that folder is none of.
+func TestAnUploadFolderTheBridgeMayNotEnterIsToldAsASetting(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a folder's mode stops nobody here")
+	}
+	srv, cfg, _ := newTestServer(t)
+	dataDir, err := fsutil.IdentifyDataDir(cfg.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staging := stageElsewhere(t, srv, upload.WithDataDir(dataDir))
+	if err := os.Chmod(staging, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(staging, 0o700) })
+	requireTheUploadFolderIsNamed(t, srv, staging)
+}
+
+// requireTheUploadFolderIsNamed asks srv for an upload it cannot stage in
+// staging.
+func requireTheUploadFolderIsNamed(t *testing.T, srv *Server, staging string) {
+	t.Helper()
 	var out map[string]any
 	code := doJSON(t, srv.Handler(), http.MethodPost, "/api/upload/sessions",
 		map[string]any{"files": []map[string]any{{"path": "01.wav", "size": 100}}}, &out)

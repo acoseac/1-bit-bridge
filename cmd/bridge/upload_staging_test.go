@@ -126,6 +126,40 @@ func TestServeDoesNotStartOverAnUploadFolderItCannotUse(t *testing.T) {
 	}
 }
 
+// TestAPublicStartIsRefusedWhoseLibraryLeadsToTheUploadFolderItMakes: a public
+// bridge starts over a library root that is a link to nothing, and the folder
+// the start makes for uploads can be what the link leads to. The two are one
+// folder then, so the start is refused as soon as it has made it.
+func TestAPublicStartIsRefusedWhoseLibraryLeadsToTheUploadFolderItMakes(t *testing.T) {
+	cfgDir, lib := t.TempDir(), libraryDir(t, "Music")
+	if code, out := publicInit(t, cfgDir, pickPublicInitPorts(t), "Live", "--library", lib); code != 0 {
+		t.Fatalf("bridge init --public = %d:\n%s", code, out)
+	}
+	cfg := filepath.Join(cfgDir, "bridge.yaml")
+	appendToFile(t, cfg, "disableHttp3: true\nupload:\n  enabled: true\n")
+	staging, link := filepath.Join(cfgDir, "uploads"), filepath.Join(cfgDir, "link")
+	if err := os.Symlink(staging, link); err != nil {
+		t.Skipf("this host cannot make a symbolic link: %v", err)
+	}
+	if err := config.Edit(cfg, func(c *config.Config) (bool, error) {
+		c.LibraryRoots, c.Upload.StagingDir = []string{link}, staging
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Should serve start all the same, it ends with the context.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var out, errs bytes.Buffer
+	code := runServe(ctx, serveOpts{configPath: cfg}, &out, &errs)
+	if code != 2 || !strings.Contains(errs.String(), "upload.stagingDir and a library folder must be two separate folders") {
+		t.Errorf("serve = %d, %q, want 2 and which two folders are one", code, errs.String())
+	}
+	if got := namesIn(t, staging); len(got) != 0 {
+		t.Errorf("the refused start left %q in the folder it made", got)
+	}
+}
+
 // uploadStep makes one request of an upload and answers its body, which must
 // come with the status wanted.
 func uploadStep(t *testing.T, do func(method, path, body string) *http.Response, method, path, body string, want int) map[string]any {
@@ -265,6 +299,88 @@ func TestAPublicServeFinishesAnUploadBesideALibraryItCannotRead(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(lib, "Album", "01.flac")); string(got) != "song" {
 		t.Errorf("the library's file holds %q (%v)", got, err)
+	}
+}
+
+// TestAWriterKeepsTheUploadFolderTheFileNames: each command that writes
+// bridge.yaml beside the running bridge leaves upload.stagingDir as the file has
+// it, with BRIDGE_UPLOAD_STAGING_DIR naming another folder in its shell.
+func TestAWriterKeepsTheUploadFolderTheFileNames(t *testing.T) {
+	var ran []string
+	for _, tc := range configWriterCases() {
+		if !slices.Contains([]string{"library add", "library remove", "output dac bind"}, tc.name) {
+			continue
+		}
+		ran = append(ran, tc.name)
+		for _, own := range []any{nil, "uploads"} {
+			t.Run(fmt.Sprintf("%s, the file's own is %v", tc.name, own), func(t *testing.T) {
+				cfg, run := tc.setup(t)
+				if own != nil {
+					appendToFile(t, cfg, fmt.Sprintf("upload:\n  stagingDir: %v\n", own))
+				}
+				before := readFileBytes(t, cfg)
+				t.Setenv("BRIDGE_UPLOAD_STAGING_DIR", filepath.Join(t.TempDir(), "elsewhere"))
+				if code, out := run(); code != 0 || bytes.Equal(readFileBytes(t, cfg), before) {
+					t.Fatalf("the command = %d, and must have written the settings:\n%s", code, out)
+				}
+				block, _ := topLevelInFile(t, cfg, "upload")
+				keys, _ := block.(map[string]any)
+				if got := keys["stagingDir"]; got != own {
+					t.Errorf("the file names %v for uploads, want its own %v", got, own)
+				}
+			})
+		}
+	}
+	if len(ran) != 3 {
+		t.Errorf("the writers asked are %q, want three", ran)
+	}
+}
+
+// TestLibraryAddAsksForTheUploadFolderTheFileNames: the file names one folder
+// for uploads, resolved beside it, and a variable of this shell another. The
+// save keeps the file's, so a root that holds it is refused too, in the
+// setting's name, before the settings, a row of the index or a rendition goes.
+func TestLibraryAddAsksForTheUploadFolderTheFileNames(t *testing.T) {
+	cfg, dataDir := lockTestConfig(t, []string{libraryDir(t, "Music")}, "upload:\n  stagingDir: Extra/uploads\n")
+	extra, sidecar := filepath.Join(filepath.Dir(cfg), "Extra"), filepath.Join(dataDir, "variants", "01.flac")
+	for _, dir := range []string{extra, filepath.Dir(sidecar)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(sidecar, []byte("a rendition"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store, err := manifest.OpenStore(manifest.DefaultDBPath(dataDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.UpsertTrack(t.Context(), &manifest.Track{Path: "01.flac", Size: 1, ModTime: time.Unix(0, 0).UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertVariant(t.Context(), manifest.VariantRow{
+		SourcePath: "01.flac", VariantID: "upscaled-v2-176400-24", SidecarPath: sidecar,
+		Format: "flac", SampleRate: 176400, BitsPerSample: 24, SizeBytes: 11,
+		SourceMTimeNS: 1, SourceSize: 1, SoxSettings: "{}", CreatedAt: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	before := readFileBytes(t, cfg)
+	t.Setenv("BRIDGE_UPLOAD_STAGING_DIR", filepath.Join(t.TempDir(), "elsewhere"))
+	code, out := runLibraryCapture(libraryEnv{}, "add", "--config", cfg, extra)
+	if code != 1 || !strings.Contains(out, "upload.stagingDir and the folder chosen must be two separate folders") {
+		t.Errorf("bridge library add = %d, %q, want 1 and the setting's name", code, out)
+	}
+	if after := readFileBytes(t, cfg); !bytes.Equal(after, before) {
+		t.Errorf("the settings changed:\n%s", after)
+	}
+	if rows, err := store.TrackPaths(t.Context()); err != nil || !slices.Equal(rows, []string{"01.flac"}) {
+		t.Errorf("the index holds %q (%v), want it as it was", rows, err)
+	}
+	if _, err := os.Stat(sidecar); err != nil {
+		t.Errorf("the rendition is gone: %v", err)
 	}
 }
 
