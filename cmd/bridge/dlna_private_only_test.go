@@ -193,6 +193,9 @@ type mediaServerRig struct {
 	subsystem *dlna.SSDPSubsystem
 	listener  *standInListener
 	passes    chan func()
+	// endServe ends the context serve would give the wiring, which outlives
+	// the server's stop.
+	endServe context.CancelFunc
 	// id and body are the library's one track: its DLNA id and its bytes.
 	id   string
 	body []byte
@@ -309,7 +312,7 @@ func startMediaServerWith(t *testing.T, change func(*config.Config), listenAddre
 		cancel()
 	})
 	return &mediaServerRig{lc: lc, enabled: enabled, box: box, ssdp: n, log: rec, port: uint16(port),
-		host: hostNow, subsystem: subsystem, listener: listener, passes: passes,
+		host: hostNow, subsystem: subsystem, listener: listener, passes: passes, endServe: cancel,
 		id: dlna.TrackID("", rel), body: body, gatedID: dlna.TrackID("", gatedRel)}
 }
 

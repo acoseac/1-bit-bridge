@@ -18,10 +18,10 @@ var (
 	elsewhere = AdvertiseEndpoint{Interface: en1, ServerURL: "http://10.0.0.5:7790"}
 )
 
-// followingServer starts a MediaServer that announces start through sub, and
-// reads current at each pass a test sends on the channel. The recorder holds
-// the server's own lines, not the subsystem's.
-func followingServer(t *testing.T, sub *SSDPSubsystem, start, current []AdvertiseEndpoint) (*Server, chan<- func(), *loggingtest.Recorder) {
+// followingServer starts a MediaServer on ctx that announces start through
+// sub, and reads current at each pass a test sends on the channel. The
+// recorder holds the server's own lines, not the subsystem's.
+func followingServer(ctx context.Context, t *testing.T, sub *SSDPSubsystem, start, current []AdvertiseEndpoint) (*Server, chan<- func(), *loggingtest.Recorder) {
 	t.Helper()
 	s, _ := fakeServer(t, sub)
 	rec, passes := loggingtest.NewRecorder(), make(chan func())
@@ -29,7 +29,7 @@ func followingServer(t *testing.T, sub *SSDPSubsystem, start, current []Advertis
 	s.cfg.AdvertiseEndpoints = start
 	s.cfg.CurrentEndpoints = func() ([]AdvertiseEndpoint, error) { return current, nil }
 	s.cfg.EndpointPasses = passes
-	if err := s.Start(context.Background()); err != nil {
+	if err := s.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	t.Cleanup(func() { _ = s.Stop(context.Background()) })
@@ -68,7 +68,7 @@ func TestAnEndpointTheStartCouldNotOpenIsTriedAgain(t *testing.T) {
 	n := newFakeNet()
 	n.senderErr["en1"] = errors.New("the sender a test broke")
 	both := []AdvertiseEndpoint{atHome, elsewhere}
-	_, passes, rec := followingServer(t, fakeSubsystem(t, n), both, both)
+	_, passes, rec := followingServer(t.Context(), t, fakeSubsystem(t, n), both, both)
 	from := len(n.snapshot())
 	onePass(t, passes)
 	if sent := n.snapshot()[from:]; len(sent) != 0 {
@@ -98,7 +98,7 @@ func TestAnEndpointTheStartCouldNotOpenIsTriedAgain(t *testing.T) {
 // what was announced stays, and one line says so however often it is read.
 func TestASetHoldingARefusedURLChangesNothing(t *testing.T) {
 	n := newFakeNet()
-	_, passes, rec := followingServer(t, fakeSubsystem(t, n), []AdvertiseEndpoint{atHome}, []AdvertiseEndpoint{
+	_, passes, rec := followingServer(t.Context(), t, fakeSubsystem(t, n), []AdvertiseEndpoint{atHome}, []AdvertiseEndpoint{
 		{Interface: en0, ServerURL: "http://192.168.1.21:7790"},
 		{Interface: en1, ServerURL: "http://203.0.113.5:7790"}})
 	from := len(n.snapshot())
@@ -124,7 +124,9 @@ func TestASetHoldingARefusedURLChangesNothing(t *testing.T) {
 func TestAStopDuringAPassLeavesNoRegistration(t *testing.T) {
 	n := newFakeNet()
 	sub := fakeSubsystem(t, n)
-	s, passes, _ := followingServer(t, sub, []AdvertiseEndpoint{atHome}, []AdvertiseEndpoint{elsewhere})
+	ctx, endParent := context.WithCancel(context.Background())
+	defer endParent()
+	s, passes, _ := followingServer(ctx, t, sub, []AdvertiseEndpoint{atHome}, []AdvertiseEndpoint{elsewhere})
 	withdrawing, once := make(chan struct{}), sync.Once{}
 	n.mu.Lock()
 	n.blockSends["en0"] = true
@@ -143,8 +145,15 @@ func TestAStopDuringAPassLeavesNoRegistration(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the pass came to no byebye")
 	}
+	// A Stop that waits for a poll nothing has ended returns with its
+	// parent's context, too late, rather than never.
+	defer time.AfterFunc(10*time.Second, endParent).Stop()
+	began := time.Now()
 	if err := s.Stop(context.Background()); err != nil {
 		t.Errorf("Stop: %v", err)
+	}
+	if took := time.Since(began); took >= 4*time.Second {
+		t.Errorf("Stop took %v, want under four seconds", took)
 	}
 	sub.mu.Lock()
 	closed, handles := sub.closed, len(sub.handles)

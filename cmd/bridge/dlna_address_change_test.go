@@ -478,6 +478,9 @@ func TestAStopEndsTheMediaServersPassUnderWay(t *testing.T) {
 
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
+			// A stop that waits for a poll nothing has ended returns with
+			// serve's context, too late, rather than never.
+			defer time.AfterFunc(10*time.Second, rig.endServe).Stop()
 			began := time.Now()
 			if err := tc.stop(ctx, rig); err != nil {
 				t.Errorf("the stop answered %v", err)
