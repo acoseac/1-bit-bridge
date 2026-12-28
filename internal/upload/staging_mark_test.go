@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/fsutil"
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
 
@@ -212,13 +214,17 @@ func TestACommitWithoutItsLibraryIsRefusedWhole(t *testing.T) {
 // TestACommitIsRefusedOnceTheLibrarysStagingFolderIsCleared: somebody who tidies
 // the hidden folder away takes the mark with it. The library cannot be told
 // from another then, so the commit is refused, the folder is not made again, and
-// the session stays for its owner to discard.
+// the session stays for its owner to discard. The log says what kept the mark
+// from being read, which the refusal can only guess at.
 func TestACommitIsRefusedOnceTheLibrarysStagingFolderIsCleared(t *testing.T) {
 	r := newStagedRig(t, 1)
 	r.guarded(t)
 	s := r.staged(t, CreateOptions{}, upFile{"01.flac", []byte("audio")})
 	must(t, os.RemoveAll(filepath.Join(r.roots[0], StagingDirName)))
+	_, cause := os.ReadFile(filepath.Join(r.roots[0], markOf(s.ID)))
+	rec, line := loggingtest.Record(t), "the library folder is without the upload's mark"
 	wantLines(t, "the commit", reportOf(r.Commit(s.ID)), []string{"refused: " + refusedWhole})
+	wantLines(t, "the log", rec.Lines(line), []string{fmt.Sprintf("INFO %s root=%s session=%s err=%v", line, r.roots[0], s.ID, cause)})
 	wantLines(t, "the library", treeOf(t, r.roots[0]), nil)
 	must(t, r.Abandon(s.ID))
 	wantLines(t, "the staging folder after the discard", treeOf(t, r.staging), []string{filepath.Base(r.partOf(r.roots[0]))})
