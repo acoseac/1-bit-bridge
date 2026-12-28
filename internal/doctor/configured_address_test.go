@@ -15,8 +15,8 @@ import (
 // Backlog B1835: the port checks bound a port on 127.0.0.1 and ::1 and called
 // it free where both took it, while the bridge binds the address its settings
 // name, :7788 as `bridge init` writes them. A program that holds the port on
-// another address of the host, or, on macOS and Windows, on every address,
-// lets both of those binds through and stops the bridge's.
+// every address on macOS or Windows, or on one other address on Linux, lets
+// both of those binds through and stops the bridge's.
 
 // bothPortChecks are the two listeners' checks, which climb one ladder.
 var bothPortChecks = []string{checkNamePortAPI, checkNamePortAdmin}

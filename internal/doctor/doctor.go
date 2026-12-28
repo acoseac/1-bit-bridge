@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -938,11 +939,11 @@ func RunPortChecks(ctx context.Context, d Deps, api, admin bool) Report {
 }
 
 func checkAPIPort(ctx context.Context, d Deps) Check {
-	return checkListenPort(ctx, d, checkNamePortAPI, d.APIPort)
+	return checkListenPort(ctx, d, checkNamePortAPI, d.APIPort, d.APIAddress)
 }
 
 func checkAdminPort(ctx context.Context, d Deps) Check {
-	return checkListenPort(ctx, d, checkNamePortAdmin, d.AdminPort)
+	return checkListenPort(ctx, d, checkNamePortAdmin, d.AdminPort, d.AdminAddress)
 }
 
 // checkListenPort is the ladder both port checks climb, for the port it is
@@ -950,9 +951,9 @@ func checkAdminPort(ctx context.Context, d Deps) Check {
 // (ungradedConfigPortCheck), then a port the caller bound answers
 // (ownedPortCheck), then a port the caller's run abandons declines
 // (abandonedPortCheck), then the bind probe (checkPort, or checkChosenPort
-// when the recorded bridge's ports are unknown). The port is passed, never
-// derived from the name, for the reason ownedPortCheck gives.
-func checkListenPort(ctx context.Context, d Deps, name string, port int) Check {
+// when the recorded bridge's ports are unknown). The port and its address are
+// passed, never derived from the name, for the reason ownedPortCheck gives.
+func checkListenPort(ctx context.Context, d Deps, name string, port int, address string) Check {
 	if c := ungradedConfigPortCheck(name, d.ConfigFile); c != nil {
 		return *c
 	}
@@ -963,9 +964,9 @@ func checkListenPort(ctx context.Context, d Deps, name string, port int) Check {
 		return *c
 	}
 	if d.OwnPIDPortsUnknown {
-		return checkChosenPort(ctx, name, port, d.OwnPIDFile)
+		return checkChosenPort(ctx, name, port, address, d.OwnPIDFile)
 	}
-	return checkPort(ctx, name, port, d.OwnPIDFile)
+	return checkPort(ctx, name, port, address, d.OwnPIDFile)
 }
 
 // ungradedConfigPortCheck answers a port check whose port no config set:
@@ -1070,8 +1071,9 @@ func abandonedPortCheck(name string, port int, abandoned []int) *Check {
 var listenFunc = net.Listen
 
 // probeBind attempts a bind and immediately releases it, returning the
-// bind error (nil when the address was free). Split out so checkPort can
-// ask the same question of each address family.
+// bind error (nil when the address was free). Split out so bindVerdict can
+// ask the same question of each address family, and probeConfigured of the
+// address the bridge binds.
 func probeBind(addr string) error {
 	lis, err := listenFunc("tcp", addr)
 	if err == nil {
@@ -1080,25 +1082,28 @@ func probeBind(addr string) error {
 	return err
 }
 
-// checkPort probes `port` on 127.0.0.1. If the bind succeeds the port is
-// reported free; if it fails with "address already in use" and the
-// holding PID matches our OwnPIDFile, we report ok — doctor is
-// idempotent while the server is running. Any other binder is a fail,
-// except behind a recorded bridge that is alive and that the owner probe
-// could neither name nor rule out: that one may be ours unseen, and gets
-// ok or warn (the liveness arm, liveUnseenVerdict). A bind failure that
-// ISN'T EADDRINUSE (e.g. EACCES on a privileged port without elevation) is
-// a Warn, not a Fail — it's a privilege/environment issue, not a port
-// conflict.
+// checkPort probes `port` on loopback, then on the address the bridge binds
+// it on (bindVerdict). If the binds succeed the port is reported free; if
+// one fails with "address already in use" and the holding PID matches our
+// OwnPIDFile, we report ok — doctor is idempotent while the server is
+// running. Any other binder is a fail, except behind a recorded bridge that
+// is alive and that the owner probe could neither name nor rule out: that
+// one may be ours unseen, and gets ok or warn (the liveness arm,
+// liveUnseenVerdict). A bind failure that ISN'T EADDRINUSE (e.g. EACCES on
+// a privileged port without elevation) is a Warn, not a Fail — it's a
+// privilege/environment issue, not a port conflict.
 //
-// Limitation: this probes loopback ONLY, so a conflict bound to a
-// specific non-loopback interface (e.g. 192.168.1.5:port) isn't detected
-// here and would surface later as EADDRINUSE from `bridge serve`'s
-// wildcard bind. The loopback-only probe is deliberate: the admin port
-// binds loopback, so a wildcard probe here would false-fail it whenever
-// any unrelated service holds the same port on another interface.
-func checkPort(ctx context.Context, name string, port int, ownPIDFile string) Check {
-	if c, inUse := bindVerdict(name, port); !inUse {
+// The address is asked for as the settings spell it, never a wildcard in
+// its place: the admin port binds loopback by default, and a wildcard probe
+// would false-fail it whenever any unrelated service holds the same port on
+// another interface. Until 2026-12-28 this comment gave that as the reason
+// to probe loopback ONLY, for the API's port too, which binds a wildcard by
+// default. A port another program held on every address then read "free" on
+// macOS and Windows, which let 127.0.0.1 be bound beside it, and on Linux
+// so did one held on a single other address, and `bridge serve` failed at
+// its own bind (backlog B1835).
+func checkPort(ctx context.Context, name string, port int, address, ownPIDFile string) Check {
+	if c, inUse := bindVerdict(name, port, address); !inUse {
 		return c
 	}
 	// Port is in use. Is it us?
@@ -1271,8 +1276,8 @@ func chosenUnseenHint(ownPIDFile string, ownPID int, s ownerSighting) string {
 // So the verdict turns on attribution alone. A probe that failed is a FAIL
 // too, since nothing else says the recorded bridge binds this port, and
 // liveness only picks the hint.
-func checkChosenPort(ctx context.Context, name string, port int, ownPIDFile string) Check {
-	c, inUse := bindVerdict(name, port)
+func checkChosenPort(ctx context.Context, name string, port int, address, ownPIDFile string) Check {
+	c, inUse := bindVerdict(name, port, address)
 	if !inUse {
 		return c
 	}
@@ -1310,7 +1315,8 @@ const portZeroHint = "the address names port 0, so the system picks a free port 
 // bindVerdict is the bind probe both port ladders start from (checkPort
 // and checkChosenPort). It returns inUse when something holds the port,
 // and otherwise the check to report: free, not bindable, or no port set.
-func bindVerdict(name string, port int) (Check, bool) {
+// address is the one the bridge binds the port on, "" to ask loopback alone.
+func bindVerdict(name string, port int, address string) (Check, bool) {
 	if port == 0 {
 		return warn(name, "no port set", portZeroHint), false
 	}
@@ -1324,19 +1330,23 @@ func bindVerdict(name string, port int) (Check, bool) {
 	v6err := probeBind(net.JoinHostPort("::1", strconv.Itoa(port)))
 
 	inUse := IsAddrInUse(v4err) || IsAddrInUse(v6err)
-	if !inUse && (v4err == nil || v6err == nil) {
-		// At least one family bound cleanly and neither reported a
-		// conflict. The other family failing is an environment fact, not
-		// a conflict — a v4-only host returns EADDRNOTAVAIL for ::1 —
-		// and must not be reported as a problem.
-		return ok(name, fmt.Sprintf("free (:%d)", port)), false
-	}
-	// Neither family bound. Report against whichever error is
+	// Where neither family bound, report against whichever error is
 	// informative, preferring IPv4 since that is the one an operator
 	// will recognise.
 	err := v4err
 	if err == nil {
 		err = v6err
+	}
+	if !inUse && (v4err == nil || v6err == nil) {
+		// At least one family bound cleanly and neither reported a
+		// conflict. The other family failing is an environment fact, not
+		// a conflict — a v4-only host returns EADDRNOTAVAIL for ::1 —
+		// and must not be reported as a problem. The address the bridge
+		// binds then answers for the port.
+		if err = probeConfigured(address, port, v4err, v6err); err == nil {
+			return ok(name, fmt.Sprintf("free (:%d)", port)), false
+		}
+		inUse = IsAddrInUse(err)
 	}
 	// Only "address already in use" means the port is genuinely occupied.
 	// Other bind failures — EACCES (a privileged port <1024 without
@@ -1362,6 +1372,27 @@ func bindVerdict(name string, port int) (Check, bool) {
 				"ports below 1024 need elevation, or the configured address may be invalid — check bridge.yaml"), false
 	}
 	return Check{}, true
+}
+
+// probeConfigured asks for port on the host address names, as the settings
+// spell it, once 127.0.0.1 and ::1 have answered v4err and v6err. No address,
+// or a host name, is asked for nowhere, since a check must not wait on a name
+// lookup: the two answers are then all there is. Where the host is one of
+// those two, its answer is given again and nothing is bound twice, so a
+// bridge set to [::1] on a host without IPv6 gets the error it would stop at,
+// not 127.0.0.1's "free".
+func probeConfigured(address string, port int, v4err, v6err error) error {
+	host, _, err := net.SplitHostPort(address)
+	_, notIP := netip.ParseAddr(host)
+	switch {
+	case err != nil, host != "" && notIP != nil:
+		return nil
+	case host == "127.0.0.1":
+		return v4err
+	case host == "::1":
+		return v6err
+	}
+	return probeBind(net.JoinHostPort(host, strconv.Itoa(port)))
 }
 
 // checkLibraryRoots grades every configured root by a stat and a listing of

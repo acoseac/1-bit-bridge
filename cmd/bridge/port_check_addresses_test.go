@@ -23,7 +23,7 @@ func TestThePortChecksAreHandedTheAddressesTheBridgeBinds(t *testing.T) {
 	// overInstall is what init hands its preflight over the install at dir, for
 	// a run that writes 192.0.2.1:7803 and 127.0.0.2:7804.
 	overInstall := func(dir string) doctor.Deps {
-		d := doctor.Deps{APIPort: 7803, APIAddress: "192.0.2.1:7803", AdminPort: 7804, AdminAddress: "127.0.0.2:7804"}
+		d := initPreflightDeps(dir, filepath.Join(dir, "data"), nil, 7803, 7804, "192.0.2.1:7803", "127.0.0.2:7804")
 		withExistingInstallDeps(&d, filepath.Join(dir, "bridge.yaml"))
 		return d
 	}
@@ -49,6 +49,29 @@ func TestThePortChecksAreHandedTheAddressesTheBridgeBinds(t *testing.T) {
 			}
 			if port, ok := configuredPort(tc.d.AdminAddress); !ok || port != tc.d.AdminPort {
 				t.Errorf("port-admin grades %d and asks for %q", tc.d.AdminPort, tc.d.AdminAddress)
+			}
+		})
+	}
+}
+
+// TestAddressARewriteBinds pins where init's preflight asks for a port of the
+// install's on a rewrite: on the address the rewrite binds it on, which its
+// listener in the same role gives where that one names the port, and the other
+// listener only where that one does not.
+func TestAddressARewriteBinds(t *testing.T) {
+	const installed = "192.0.2.1:7001"
+	for _, tc := range []struct {
+		name, sameRole, otherRole, want string
+	}{
+		{"the listener keeps its port", ":7001", "127.0.0.1:7002", ":7001"},
+		{"the other listener takes the port over", "127.0.0.1:7003", "0.0.0.0:7001", "0.0.0.0:7001"},
+		{"both name the port", "127.0.0.1:7001", "127.0.0.2:7001", "127.0.0.1:7001"},
+		{"the rewrite leaves the port", ":7003", "127.0.0.1:7002", installed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := addressARewriteBinds(installed, 7001, tc.sameRole, tc.otherRole); got != tc.want {
+				t.Errorf("addressARewriteBinds(%q, 7001, %q, %q) = %q, want %q",
+					installed, tc.sameRole, tc.otherRole, got, tc.want)
 			}
 		})
 	}
