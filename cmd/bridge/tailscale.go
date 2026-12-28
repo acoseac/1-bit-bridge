@@ -107,7 +107,8 @@ type tailscaleAutoPilot struct {
 	// stop ONLY the auto-pilot goroutines (startup + renewer)
 	// without affecting the shared scanCtx that drives the rest of
 	// the periodic workers. PR 4 hot-reload from the admin Settings
-	// `tailscale.mode: disabled` patch fires Disable.
+	// `tailscale.mode: disabled` patch fires Disable while this
+	// auto-pilot runs, whatever mode was saved before it.
 	cancelLocal context.CancelFunc
 
 	// disabled is the monotonic post-Disable gate. detectAndMint
@@ -212,8 +213,10 @@ func (a *tailscaleAutoPilot) Start(ctx context.Context, wg *sync.WaitGroup) {
 // longer routes traffic through the LE cert. Idempotent — calling
 // twice is a cheap pair of no-ops.
 //
-// Used by the admin Settings hot-reload path
-// (tailscale.mode any→disabled). Restart-into-cli|tsnet is NOT
+// Used by the admin Settings hot-reload path: a saved change of
+// tailscale.mode to disabled, while this auto-pilot runs (the
+// built-in node of tsnet mode has no such stop and runs until the
+// restart). Restart-into-cli|tsnet is NOT
 // the inverse — it requires a fresh `bridge serve` start because
 // the listener composition + provider wiring need a clean boot.
 func (a *tailscaleAutoPilot) Disable() {

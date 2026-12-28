@@ -113,13 +113,8 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
 - **…and every stored name is one a pairing code can CARRY** (#1046). **The cap, `config.MaxLibraryNameLength`, is 256 RUNES. Refuse what the operator types, repair what is already stored** (`config.CheckLibraryName`, `config.RepairLibraryName`). **Don't count bytes, cut a typed name in the PATCH, or give the console's name box a `maxlength`.** → History-rules-config-lifecycle.md
 - **…and a library name loses its control characters, the runes U+0000 to U+001F, U+007F and U+0080 to U+009F read after decoding, wherever it is set: what is typed (`config.CleanTypedLibraryName`: init's `--name` and its prompt, the console's save) after the refusal of bytes that are not UTF-8 and before its length is counted, and what loads (`RepairLibraryName`: the file, `BRIDGE_LIBRARY_NAME`, a prior install's name, with the repair's WARN), so a name served live is the name served after a restart; the Bonjour instance strips by the same definition (`config.WithoutControlCharacters`)** (2026-11-07, backlog B744). **Don't strip bytes rather than runes, strip before the UTF-8 refusal, count a typed name's length before its controls are gone, or give an entry a strip of its own.** → History-rules-config-lifecycle.md
 - **A configured URL is named in every refusal and warning by its field, its scheme and its host, never its value** (backlog B54). **A URL with no host part renders as NOTHING, scheme included.** **Search for a leaked secret without regard to case.** → History-rules-config-lifecycle.md
-- **When a change cannot take effect, say so** — but only when the outcome
-  depended on THIS bridge's runtime state (a Tailscale mode's transition;
-  applied-but-inert because a toolchain is missing; no sweeper wired, which
-  only a harness is since #781). NOT for "listeners bind once", which is true
-  everywhere; twenty near-identical strings is how the two that carry
-  information get skipped. The verdict is computed inside the update closure,
-  never from a static table, because a table cannot see this bridge's wiring.
+- **When a change cannot take effect, say so, but only where THIS bridge's runtime state decided it, judged inside the update closure, never from a static table** → History-rules-config-lifecycle.md
+- **…and a setting's answer comes from what this process runs, where that can differ from what was saved last: `tailscale.mode` to `disabled` asks `Deps.TailscaleRunning`** (B1839). **Don't decide it by the mode saved before, stop the auto-pilot before the save is published, promise a stop nothing wired can make, or say "Disabled" while the built-in node waits for a restart (`disablePending`).** → History-rules-config-lifecycle.md
 - **A cadence provider needs a rearm, or `live` is a lie.** Every loop reads a
   `func() time.Duration` before each wait (a timer per iteration — a ticker
   cannot change period), and the rearm fires only on an actual change. A zero
