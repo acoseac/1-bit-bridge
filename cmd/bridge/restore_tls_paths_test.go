@@ -403,6 +403,18 @@ func TestBridgeRestoreOfASnapshotWithoutThePair(t *testing.T) {
 	}
 }
 
+// TestBridgeRestoreReadsNoFileOverOneMiBWhereItsSettingsLook (backlog B1812): a
+// path the restored settings name can hold any file. One of more than 1 MiB is
+// said not to be readable (readSmallFile), so no start is forecast over it.
+func TestBridgeRestoreReadsNoFileOverOneMiBWhereItsSettingsLook(t *testing.T) {
+	r := newTLSRestore(t, tlsOld, tlsPlace{}, true)
+	r.leave(t, tlsOld, saidNone, saidNone)
+	cert, _ := r.at(tlsOld)
+	ddMkdir(t, filepath.Dir(cert))
+	ddWrite(t, cert, strings.Repeat("x", 1<<20+1))
+	r.requireNotice(t, tlsOld, tlsPlace{}, saidUnread, saidNone, "")
+}
+
 // TestARefusedBridgeRestoreSaysNothingOfThePair: a restore that is refused,
 // here for a snapshot whose settings select another data directory, prints
 // neither that it is complete nor the notice, though its settings look
