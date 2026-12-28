@@ -65,6 +65,25 @@ Nine, each one change to the fix as committed, with the red cases written down f
 - the new branch's error text not escaped: the row with markup in it;
 - the public bridge's tile hidden as before: the row in which an off waits there.
 
+### Checks
+
+On go1.27.5 and node v24.24.0, linux/amd64, with the release tags and `-race`: every test of `internal/admin` (1,590 pass;
+1 skips) and of `cmd/bridge` (2,053 pass; 7 skip), and the eight new ones ten times over. What skips wants root, a volume
+that folds case, or TCP ports handed out in order. No failure and no race. `go vet ./...` is clean, and so are `go vet` of
+both packages for Windows and for macOS, gofmt and `make docs-check`. `make test` and `make build-all` were not run.
+
+The Settings page was looked at in headless Chromium too, over the real `serve` with the same stand-ins, on the old files
+and on these:
+
+- **The node runs; `cli`, then `disabled`.** The page said "Saved." and the tile "Disabled". Now the page asks for a
+  restart and the tile says "Off after a restart". The node's own listener answered `/v1/health` both times.
+- **The helper runs; `tsnet`, then `disabled`.** The page asked for a restart. Now it says "Saved." and the tile says
+  "Disabled".
+
+The tile follows the console's status feed, so it changes up to 30 seconds after a save, as before. That look is not
+committed.
+
 ### Not verified
 
-No real tailnet: the node and the helper of these tests are stand-ins. The tile ran under node, not in a browser.
+No real tailnet: the node and the helper of these tests are stand-ins. A public bridge's tile ran under node, not in a
+browser. Nothing was run on Windows or macOS.
