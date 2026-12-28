@@ -215,11 +215,18 @@ leaves `fpcalc` absent. **On Windows, winget edits the machine PATH but an exist
 shell keeps the old one**, so a fresh SSH session sees no `fpcalc` until it
 reconnects; `$env:LOCALAPPDATA\Microsoft\WinGet\Links` is where it lands.
 
-Fingerprinting also needs a free AcoustID application key
-(https://acoustid.org/new-application), set as `ACOUSTID_API_KEY` or
-`fingerprint.apiKey`. With the feature enabled but either prerequisite missing the
-bridge boots normally and disables it with one stderr line — `bridge doctor`'s
-`fingerprint-toolchain` check is the durable place to see why.
+Fingerprinting also needs two free AcoustID keys. The **application key** names the
+program that asks (https://acoustid.org/new-application) and is set as
+`ACOUSTID_API_KEY` or `fingerprint.apiKey`; the **user key** names the operator, who
+copies it, signed in, from https://acoustid.org/api-key, and is set as
+`ACOUSTID_USER_KEY` or `fingerprint.userKey`. Both can be saved in the console's
+Settings too, where they apply at once; a variable that is set wins over the file. A
+container must be recreated for a changed variable (`docker compose up -d`, or a new
+`docker run`): a restart keeps the environment it was created with. With the feature
+enabled but `fpcalc` or the application key missing the bridge boots normally and
+disables it with one stderr line. Without a user key it runs, and from 1 January 2027
+AcoustID refuses its lookups. `bridge doctor`'s `fingerprint-toolchain` check is the
+durable place to see why: it fails for the first two and warns for the user key.
 
 **Cost note for `bridge.ars.md` specifically.** Its library is an rclone/B2 FUSE
 mount, and fingerprinting decodes the first 120s of each candidate. rclone's default

@@ -508,6 +508,9 @@ type settingsResponse struct {
 	// WITHOUT echoing it — the key is a credential and never travels back
 	// out on this surface.
 	FingerprintKeySet bool `json:"fingerprintKeySet"`
+	// FingerprintUserKeySet reports the same of the AcoustID user key
+	// (ACOUSTID_USER_KEY, ResolvedUserKey), and never the key either.
+	FingerprintUserKeySet bool `json:"fingerprintUserKeySet"`
 	// DuplicatesFilter is the RESOLVED duplicates.filter policy
 	// (highest-quality | same-format | off; empty config resolves to the
 	// default). Hot-applied — a PATCH re-runs the stamping pass via
@@ -697,8 +700,8 @@ func (s *Server) apiStats(w http.ResponseWriter, r *http.Request) {
 // compositionDBTimeout.)
 const snapshotDBTimeout = 2 * time.Second
 
-// maxFingerprintKeyLen bounds the AcoustID application key accepted by the
-// settings PATCH. Real keys are ~10-char tokens; the cap only rejects
+// maxFingerprintKeyLen bounds each AcoustID key accepted by the settings
+// PATCH. Real keys are ~10-char tokens; the cap only rejects
 // obviously-wrong pastes (a URL, a whole config file) with a clear 400
 // instead of persisting garbage the sweeper would then fail with.
 const maxFingerprintKeyLen = 128
@@ -2550,6 +2553,7 @@ func settingsResponseFromConfig(cfg *config.Config, isSupervised bool) settingsR
 		AtlasLyricsEnabled:       cfg.Atlas.LyricsEnabled,
 		FingerprintEnabled:       cfg.Fingerprint.Enabled,
 		FingerprintKeySet:        cfg.Fingerprint.ResolvedAPIKey() != "",
+		FingerprintUserKeySet:    cfg.Fingerprint.ResolvedUserKey() != "",
 		DuplicatesFilter:         resolvedDuplicatesFilter(cfg),
 		IsSupervised:             isSupervised,
 		BackupIntervalHours:      cfg.Backup.EffectiveIntervalHours(),
@@ -2762,6 +2766,8 @@ type settingsPatch struct {
 	// the stored key. Clearing is deliberately a YAML edit. Trimmed before
 	// compare; never echoed back by GET (see FingerprintKeySet).
 	FingerprintAPIKey *string `json:"fingerprintApiKey,omitempty"`
+	// FingerprintUserKey SETS the stored AcoustID user key by the same rules.
+	FingerprintUserKey *string `json:"fingerprintUserKey,omitempty"`
 	// PR 4: TailscaleMode dropdown (cli|tsnet|disabled).
 	//   - into cli or tsnet: RestartRequired:true (the auto-pilot, the
 	//                        built-in node and the listener composition
@@ -3451,7 +3457,11 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 				report.unchanged("duplicatesFilter")
 			}
 		}
-		if p.FingerprintAPIKey != nil {
+		// The two AcoustID keys, by one set of rules.
+		applyAcoustIDKey := func(field string, in *string, dst *string) error {
+			if in == nil {
+				return nil
+			}
 			// Blank = keep current (the form always submits the field);
 			// clearing a stored key is deliberately a YAML edit. Both the
 			// blank case and a re-submit of the stored key report
@@ -3459,21 +3469,29 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			// alternative (omitting the field) would leave a caller unable
 			// to distinguish "you sent it and it was a no-op" from "you
 			// forgot to send it".
-			report.unchanged("fingerprintApiKey")
-			if v := strings.TrimSpace(*p.FingerprintAPIKey); v != "" && v != next.Fingerprint.APIKey {
+			report.unchanged(field)
+			if v := strings.TrimSpace(*in); v != "" && v != *dst {
 				if len(v) > maxFingerprintKeyLen {
 					return &cfgAbort{status: http.StatusBadRequest, code: "validate",
-						msg: fmt.Sprintf("fingerprintApiKey: implausibly long (%d bytes; AcoustID application keys are short tokens)", len(v))}
+						msg: fmt.Sprintf("%s: implausibly long (%d bytes; AcoustID keys are short tokens)", field, len(v))}
 				}
-				next.Fingerprint.APIKey = v
-				// HOT: the AcoustID client reads the key per request, so
-				// a freshly registered key binds on the next lookup —
+				*dst = v
+				// HOT: the AcoustID client reads both keys per lookup, so
+				// a freshly registered key binds on the next one —
 				// including on a bridge that booted with no key at all,
 				// where the sweeper simply reported itself degraded.
-				// ACOUSTID_API_KEY env, when set, still wins over this
-				// stored value (ResolvedAPIKey).
-				report.live("fingerprintApiKey")
+				// ACOUSTID_API_KEY and ACOUSTID_USER_KEY env, when set,
+				// still win over the stored values (ResolvedAPIKey,
+				// ResolvedUserKey).
+				report.live(field)
 			}
+			return nil
+		}
+		if err := applyAcoustIDKey("fingerprintApiKey", p.FingerprintAPIKey, &next.Fingerprint.APIKey); err != nil {
+			return err
+		}
+		if err := applyAcoustIDKey("fingerprintUserKey", p.FingerprintUserKey, &next.Fingerprint.UserKey); err != nil {
+			return err
 		}
 		// Both forms report under `customEndpoints`: the array form wins
 		// when both are sent, so reporting the textarea form under its own
