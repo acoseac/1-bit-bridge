@@ -5189,6 +5189,69 @@ variables) and `TestTheConsoleTakesAFolderBesideTheOutputFolders`.
   bullet under **The wire contract**, and the manual-URL one under **DLNA,
   UPnP and discovery**).
 
+- **When a change cannot take effect, say so** — but only when the outcome
+  depended on THIS bridge's runtime state (a Tailscale mode's transition;
+  applied-but-inert because a toolchain is missing; no sweeper wired, which
+  only a harness is since #781). NOT for "listeners bind once", which is true
+  everywhere; twenty near-identical strings is how the two that carry
+  information get skipped. The verdict is computed inside the update closure,
+  never from a static table, because a table cannot see this bridge's wiring.
+
+- **…and a setting's answer comes from what this process runs, where that can
+  differ from what was saved last: `tailscale.mode` to `disabled` asks
+  `Deps.TailscaleRunning`** (2026-12-28, backlog B1839). The change is live where
+  the `cli` auto-pilot runs, and a restart where the built-in node of `tsnet`
+  was built. Serve builds one of the two at startup and never the other, while
+  Settings can save one mode after another before the next start. Until this
+  change the handler decided by the mode saved last. On a bridge that ran its
+  built-in node, `cli` and then `disabled` answered `live`: the page said
+  "Saved.", the tile said "Disabled", and the library stayed reachable over the
+  tailnet until the next restart. On one that ran the auto-pilot, `tsnet` and
+  then `disabled` asked for a restart and left the auto-pilot running until it
+  came. `disabled` picked at once over the built-in node did ask for the
+  restart, but the tile said "Disabled" there too.
+
+  **Who answers.** `tailscaleAdminSource` (`cmd/bridge/tsnet.go`) holds both
+  backends, and its `running` says `cli` until the auto-pilot is disabled,
+  `tsnet` where the node was built, and `disabled` otherwise. It reads memory
+  alone: no status call, no network, no look-up of the `tailscale` program, and
+  never the configured mode. A node that is still starting, or whose start
+  failed, counts, since it is wired until the process ends.
+
+  **The answer** (`reportTailscaleOff`, `internal/admin/handlers_api.go`). Where
+  the auto-pilot runs it is `live`, and `Deps.TailscaleDisable` is called once,
+  after the save is published, where it was called before: a save that is refused
+  leaves the auto-pilot running, and the callback reads the mode it was called
+  for. Where the node was built it is `restart`. Its reason says that the bridge
+  may stay reachable through the node until then, not that the node is on, which
+  is not so where its start failed. Where neither runs it is `live`, with
+  nothing to call. Where nothing says what runs, or nothing is there to stop the
+  auto-pilot with, it is `restart` in words that do not name the node, so that
+  neither a reader nor a test takes a wire left out for a node that is there.
+
+  **The tile.** `stamp`, which every status passes, sets `disablePending` while
+  the configured mode is `disabled` and the node is built; `mode` stays the
+  configured one. The tile asks it before the mode and says "Off after a
+  restart", with the status's error or, where there is none, a sentence of its
+  own. A public bridge hides the tile, but `tsnet` works there, so with
+  `disablePending` the tile is shown there too.
+
+  **As before.** A change into `cli` or `tsnet` is a restart, one back to the
+  backend that still runs included. The same mode saved again is `unchanged`,
+  also while its off still waits. Nothing stops the built-in node while the
+  bridge runs. **Don't decide it by the mode saved before, stop the auto-pilot
+  before the save is published, promise a stop nothing wired can make, or say
+  "Disabled" while the built-in node waits for a restart (`disablePending`).**
+  Pinned by `TestTurningTailscaleOffAnswersFromWhatTheProcessRuns`,
+  `TestTurningTailscaleOffPromisesNoStopItCannotMake`,
+  `TestARefusedSaveLeavesTheTailscaleHelperRunning` and
+  `TestTheTailscaleTileSaysOffAfterARestart` in `internal/admin`, and by
+  `TestWhichTailscaleBackendRunsIsReadFromMemory`,
+  `TestTheStatusSaysWhenOffWaitsForARestart` and, through the real serve,
+  `TestTurningTailscaleOffSaysTheBuiltInNodeStaysUntilARestart` and
+  `TestTurningTailscaleOffStopsTheCLIHelperThatRuns` in `cmd/bridge`. The record
+  is `ops/engineering-log/2026-12/2026-12-28-b1839--fix-b1839-tailscale-off-says-restart.md`.
+
 - **…and a loop whose cadence is 0 parks BEFORE its boot pass: starting it
   unconditionally must not run it once** (2026-10-02, backlog B209).
   `runSweepLoop` swept after its settle delay and read the interval after, and

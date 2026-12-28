@@ -6772,6 +6772,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		AutocertStatus:       autocertStatusClosure,
 		MDNSToggle:           mdnsToggleCallback,
 		TailscaleDisable:     tailscaleDisableCallback,
+		TailscaleRunning:     tailscaleAdminSrc.running,
 		StartedAt:            time.Now().UTC(),
 		ScanCtx:              scanCtx,
 		// The same cancel SIGINT and SIGTERM reach, marked so serve exits

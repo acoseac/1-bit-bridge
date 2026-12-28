@@ -642,7 +642,7 @@
         </select>
         <small class="hint">
           {{if .Data.IsPublic}}Default <code>disabled</code> in public mode (VPS deployments rarely run Tailscale). {{end}}
-          Switching <em>away from disabled</em> requires a restart (auto-pilot + listener wiring need a clean boot). Switching <em>to disabled</em> hot-reloads — the auto-pilot stops and the LE cert is cleared from the SNI switcher.
+          Switching to <code>cli</code> or <code>tsnet</code> requires a restart (auto-pilot + listener wiring need a clean boot). Switching to <code>disabled</code> stops the <code>cli</code> auto-pilot at once and clears its LE cert from the SNI switcher; the embedded node of <code>tsnet</code> is turned off at the next restart, and until then the bridge may stay reachable through it.
         </small>
       </div>
 
