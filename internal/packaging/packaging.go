@@ -246,6 +246,14 @@ func systemdUnitPath() (string, error) {
 	return filepath.Join(home, ".config", "systemd", "user", ServiceLabel+systemdUnitSuffix), nil
 }
 
+// installSystemd writes the user unit, enables it and restarts it (backlog
+// B1832). enable --now, which it used, starts a unit that is stopped and leaves
+// one that runs alone, so a bridge already running went on with the settings
+// it had started with while init said the service was installed. restart starts
+// a stopped unit too, so a first install is as it was. It stops a bridge that
+// works, so init and the menu first ask what serve would refuse of the settings
+// and the library folders (cmd/bridge's serviceStartRefusal and
+// prepareServiceDataDir). A step that fails ends the install.
 func installSystemd(p Params) (string, error) {
 	body, err := render("systemd.service.tmpl", p)
 	if err != nil {
@@ -261,11 +269,16 @@ func installSystemd(p Params) (string, error) {
 	if err := os.WriteFile(path, body, 0o644); err != nil {
 		return path, err
 	}
-	if out, err := exec.Command("systemctl", systemdUserFlag, "daemon-reload").CombinedOutput(); err != nil {
-		return path, fmt.Errorf("systemctl daemon-reload: %v: %s", err, string(out))
+	systemctl, err := exec.LookPath("systemctl")
+	if err != nil {
+		return path, fmt.Errorf("systemctl daemon-reload: %v", err)
 	}
-	if out, err := exec.Command("systemctl", systemdUserFlag, "enable", "--now", ServiceLabel+systemdUnitSuffix).CombinedOutput(); err != nil {
-		return path, fmt.Errorf("systemctl enable --now: %v: %s", err, string(out))
+	unit := ServiceLabel + systemdUnitSuffix
+	for _, step := range [][]string{{"daemon-reload"}, {"enable", unit}, {"restart", unit}} {
+		args := append([]string{systemdUserFlag}, step...)
+		if out, err := exec.Command(systemctl, args...).CombinedOutput(); err != nil {
+			return path, fmt.Errorf("systemctl %s: %v: %s", step[0], err, string(out))
+		}
 	}
 	return path, nil
 }
@@ -426,7 +439,24 @@ func render(name string, p Params) ([]byte, error) {
 	if err := t.Execute(&buf, p); err != nil {
 		return nil, fmt.Errorf("render %s: %w", name, err)
 	}
+	if name == startupCmdTemplate {
+		return crlfLines(buf.Bytes()), nil
+	}
 	return buf.Bytes(), nil
+}
+
+// startupCmdTemplate is the one template that cmd.exe reads.
+const startupCmdTemplate = "startup.cmd.tmpl"
+
+// crlfLines ends every line of body with CR LF, whatever the checkout the
+// template was embedded from had. cmd.exe needs both the launcher's chcp line
+// and these ends (backlog B1833): in a file of bare LFs it goes on, after a
+// line, at a place it has counted in characters and not in bytes, so each
+// letter beyond ASCII in the lines ahead puts it further into the middle of a
+// line, and it runs what is left of that line as a command.
+func crlfLines(body []byte) []byte {
+	body = bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
+	return bytes.ReplaceAll(body, []byte("\n"), []byte("\r\n"))
 }
 
 // CmdEscape prepares a string for use as a double-quoted argument inside a

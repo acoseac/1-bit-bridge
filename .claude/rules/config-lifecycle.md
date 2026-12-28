@@ -215,6 +215,8 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   wiring over the host passes on CI whether the call is there or not (verified:
   the control stayed green). The wiring is pinned structurally by AST across all
   four entry points; the classification is pinned by table.
+- **On Linux `bridge init` enables the unit, then restarts it (`installSystemd`), so a run that succeeds restarts a running bridge, also when nothing changed** (2026-12-28, backlog B1832). **Don't go back to `enable --now`, which leaves a running bridge on its old settings, or install off Windows before asking what serve refuses of the config and its library roots (`serviceStartRefusal` in init, `prepareServiceDataDir` in the menu).** → History-rules-config-lifecycle.md
+- **The Windows Startup launcher sets cmd.exe to UTF-8 (`chcp 65001 >nul`) before its first path, and each of its lines ends in CR LF** (2026-12-28, backlog B1833). **Don't put a path, a byte beyond ASCII or a byte-order mark before that line, or write bare LFs.** An installed launcher keeps its old text until `bridge init` runs again. → History-rules-config-lifecycle.md
 - **`POST /api/restart` must invoke the same cancellation closure as
   SIGINT/SIGTERM**, never `os.Exit(0)` — that is what honours the `bgScans`
   WaitGroup (SQLite corruption), cleans up in-flight jobs, and flushes the auth
@@ -521,25 +523,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   first-run cert mint fails. Env overrides apply between defaults and path
   resolution so relative paths keep their config-dir semantics.
 - **`ReapOrphans`-style directory reapers must refuse an empty root, BEFORE anything resolves it — and not because `os.ReadDir("")` reads the working directory, which is false.** **A test of such a refusal must plant something in the working directory** (`t.Chdir` into a temp dir) and require it untouched. → History-rules-config-lifecycle.md
-- **…and a listing of the backups folder that `os.ReadDir` answers as not
-  there, or as not a directory, asks Lstat before it answers** (2026-10-31,
-  B604's fourth round). `os.ReadDir` opens with `O_DIRECTORY` and answers a
-  regular file with ENOTDIR on every OS, and on Windows `syscall.ENOTDIR`
-  is `Errno(ERROR_PATH_NOT_FOUND)`, which matches `os.ErrNotExist`, so a
-  file where the folder goes listed as no backups on Windows alone: GET
-  /api/backups answered 200 there and 500 elsewhere. `readBackupsDir`,
-  which `List` and the orphan sweep share, takes only Lstat's not-exist for
-  nothing there, and a folder it finds for one made since the listing;
-  another Lstat error is the listing's. Anything else there, a link to
-  nothing included, which listed nothing on every OS until then and through
-  which a snapshot cannot make the folder either (`MkdirAll` answers
-  EEXIST), fails the listing on every OS with one answer naming the folder,
-  `errNotADirectory` (`open <folder>: not a directory`). **Don't take
-  `os.ReadDir`'s not-exist for nothing there where a file can stand in the
-  folder's place, and don't answer a path that is not a folder with
-  `syscall.ENOTDIR`, which on Windows is an absence.**
-  `TestWhatIsWhereTheBackupsFolderGoesListsAlikeOnEveryOS` pins it on every
-  OS: its seam (`SetReadDirForTest`) lists as Windows does.
+- **…and a listing of the backups folder that `os.ReadDir` answers as not there, or as not a directory, asks Lstat before it answers** (2026-10-31, B604's fourth round) **Don't take `os.ReadDir`'s not-exist for nothing there where a file can stand in the folder's place, and don't answer a path that is not a folder with `syscall.ENOTDIR`, which on Windows is an absence.** → History-rules-config-lifecycle.md
 - **The retention reap fails closed on an empty live-token set**, and the two
   empty forms are NOT interchangeable: `nil` deletes zero rows while
   `[]string{}` deletes EVERY row — and the caller builds the dangerous spelling.

@@ -5830,7 +5830,7 @@ stands over a stop, since it says more. The record is
 
 ## B664 — a `bridge init` run that keeps the config prepares the data dir serve will use (2026-11-13)
 
-- **A `bridge init` run that keeps the config (`--yes` without `--force`, or a no at "Overwrite?") prepares the data dir serve will use before its preflight and any service work, and installs the unit on it: the config loaded as serve loads it (`loadServeConfigFile`, `BRIDGE_DATA_DIR` and a relative or default `dataDir` included), the record's check (`refuseDataDirAway`), then serve's preparation (`prepareServeDataDir`), the two steps serve takes before its lock; a config that does not load, a data dir its record refuses and one serve cannot make or use exit 1 with nothing made or installed, a permission error saying to run init as the bridge's user (`prepareKeptDataDir`)** (2026-11-13, backlog B664). **Don't make the data dir before the record's check, take it from the file without the environment or from init's own default, make one for a config that does not load, ask what serve's preparation does not ask (whether it can be written), let `--skip-doctor` skip it, or install the unit on another directory than the one prepared.** `TestAKeptConfigsDataDirIsMadeBeforeItsServiceIsInstalled`, `TestAKeptConfigWhoseDataDirServeRefusesInstallsNoService`, `TestAKeptConfigWhoseDataDirsRecordRefusesItInstallsNoService`, `TestAKeptConfigThatDoesNotLoadInstallsNoService`, `TestAKeptConfigWhoseDataDirThisUserCannotMakeInstallsNoService`, `TestAKeptConfigsDataDirThisUserCannotWriteIsTaken`, `TestAKeptConfigWithAGoodDataDirIsKeptAsItIs` and `TestANewConfigsDataDirIsMadeBeforeItsServiceIsInstalled` pin it, through a stand-in for init's host (`initHost`, which the suite's TestMain refuses). → History-rules-cli-serve.md
+- **A `bridge init` run that keeps the config (`--yes` without `--force`, or a no at "Overwrite?") prepares the data dir serve will use before its preflight and any service work, and installs the unit on it: the config loaded as serve loads it (`loadServeConfigFile`, `BRIDGE_DATA_DIR` and a relative or default `dataDir` included), what serve refuses of a config it has loaded (`serveConfigRefusal`, in serve's own line; since B1832), the record's check (`refuseDataDirAway`), then serve's preparation (`prepareServeDataDir`), the two steps serve takes before its lock; a config that does not load or that serve refuses, a data dir its record refuses and one serve cannot make or use exit 1 with nothing made or installed, a permission error saying to run init as the bridge's user (`prepareKeptDataDir`; it and the menu's install both ask `prepareServiceDataDir`)** (2026-11-13, backlog B664; 2026-12-28, backlog B1832). **Don't make the data dir before serve's refusals of the config and the record's check, take it from the file without the environment or from init's own default, make one for a config that does not load or that serve refuses, ask what serve's preparation does not ask (whether it can be written), let `--skip-doctor` skip it, or install the unit on another directory than the one prepared.** `TestAKeptConfigsDataDirIsMadeBeforeItsServiceIsInstalled`, `TestAKeptConfigWhoseDataDirServeRefusesInstallsNoService`, `TestAKeptConfigWhoseDataDirsRecordRefusesItInstallsNoService`, `TestAKeptConfigThatDoesNotLoadInstallsNoService`, `TestAKeptConfigServeRefusesInstallsNoService`, `TestAKeptConfigWhoseDataDirThisUserCannotMakeInstallsNoService`, `TestAKeptConfigsDataDirThisUserCannotWriteIsTaken`, `TestAKeptConfigWithAGoodDataDirIsKeptAsItIs` and `TestANewConfigsDataDirIsMadeBeforeItsServiceIsInstalled` pin it, through a stand-in for init's host (`initHost`, which the suite's TestMain refuses). → History-rules-cli-serve.md
 
 *The gap.* `bridge init` run again over a config it keeps (`--yes` without
 `--force`, or a no at "Overwrite?": the re-run after an upgrade, after the
@@ -5884,7 +5884,8 @@ checks and prepares itself as it starts.
 *The exit policy.* Every refusal exits 1 before the preflight and any service
 work, the config not changed and no unit installed or started, each saying how
 to go on. Definite blockers, which serve refuses for any user: a config that
-does not load; the record's refusals (the volume away, B651; the identity
+does not load; since B1832 one that serve loads and refuses (below); the
+record's refusals (the volume away, B651; the identity
 missing or another's, a marker or a record that does not read, B741); an entry
 in the data directory's way (a regular file, a link to one or a link to
 nothing, at it or above it, B606). Permission uncertainty, which the doctor
@@ -5939,11 +5940,29 @@ systemd and launchd change into it when the unit starts; the suite's TestMain
 puts one that refuses, and fails the suite on any ask, so no test reaches the
 host's service manager.
 
+*What serve refuses of the config (2026-12-28, backlog B1832).* On Linux the
+install now restarts a bridge that runs, as on macOS it always stopped one
+first (config-lifecycle.md). So a run that kept a config serve loads and then
+refuses would have stopped a bridge that works for one that does not start. The
+run asks `serveConfigRefusal` right after the load: two library roots with one
+folder name, or a TLS path variable naming another path than serve's. The
+refusal is serve's own line, with init's closing words after it, and it comes
+before the record's check, so nothing is made. Every run
+that keeps the config asks, `--no-service` and Windows among them, as every one
+stops at a config that does not load. The variables are those of init's own
+environment, which the service does not get: a serve in that shell would refuse
+them. The menu's install asks the same function, `prepareServiceDataDir`, and
+prints serve's line alone, then its own.
+
 *Not taken.* Reporting alone, for the reason above. Making the data directory
 before the record's check: a volume not mounted. A probe of whether it can be
-written: B659. Asking `serveConfigRefusal` and the roots' reach
-(`CheckLibraryRootsAccessible`), which serve refuses at its start too, before
-its data directory: beyond the data directory, and named as a follow-up.
+written: B659. The roots' reach (`CheckLibraryRootsAccessible`) and a root
+inside another through a link (`manifest.CheckNestedRootLinks`), which serve
+refuses at its start too, before its data directory: both look at the folders on
+the disk, and a run with `--no-service` may keep a config whose folder is away.
+They are asked with B1832, for the install alone: by init right before it
+(`serviceStartRefusal`), and by the menu here (`askRoots`). `serveConfigRefusal`,
+which this PR left as a follow-up beside them, came with B1832 too.
 
 Pinned by the tests the line names; six negative controls, each predicted by
 name, turned their rows red (the gate's call removed, the record's check
@@ -5954,7 +5973,7 @@ directory not handed to the unit, the gate moved after the preflight,
 
 ## B1869 and B1870 — the launcher menu keeps an installed update, and installs its service on serve's data dir (2026-12-27)
 
-- **The launcher menu's "Start the bridge now" ends the menu, before its serve or after it, once an install has replaced the program the menu runs, and off Windows the menu's "Install as a background service" installs nothing where `serveConfigRefusal` or `prepareKeptDataDir` refuses, and gives the unit the data dir serve uses** (2026-12-27, backlog B1869, B1870). **`actStartNow` must ask `menuReplaced` (its last serve's updater, then the install marker) before it serves and again once serve has returned, and never serve over a yes: that start would put the old program back.** A yes before a serve prints two lines and returns 0. A yes after one prints the same lines and returns serve's own code, a stop's 0 as a restart's 75. Either ends the menu, and every other case, an exit 75 with no install included, goes back to it. **A menu started after the install must serve, since serve's housekeeping is what puts a program back after an install that really failed: never take a marker armed before this process started (`menuStarted`) for a yes.** **Never end the menu by the exit code alone, or keep an answer from before serve returned for the one after it.** **`menuReplaced` must first wait for an install or rollback of the menu's own still under way (`Updater.WaitSwap`): ending this process between its renames can leave no program in its place, and a serve over it puts the old program back.** **The question must only read: never take the marker's lock, make a file, or read the marker of a data dir that is away (`dataDirAway`).** **Off Windows the install must ask `serveConfigRefusal`, then `prepareKeptDataDir`, before it makes the log's folder, and give the unit the data dir that answers, never a guessed `<config folder>/data`.** It asks both after the root question and the Administrator refusal. The unit does not carry `BRIDGE_DATA_DIR` on: where the service manager lacks it, serve runs on the file's `dataDir`.
+- **The launcher menu's "Start the bridge now" ends the menu, before its serve or after it, once an install has replaced the program the menu runs, and off Windows the menu's "Install as a background service" installs nothing where `prepareServiceDataDir` refuses (a config serve does not load or refuses, a library root serve refuses, a data dir serve would not use), and gives the unit the data dir serve uses** (2026-12-27, backlog B1869, B1870; one function since 2026-12-28, B1832). **`actStartNow` must ask `menuReplaced` (its last serve's updater, then the install marker) before it serves and again once serve has returned, and never serve over a yes: that start would put the old program back.** A yes before a serve prints two lines and returns 0. A yes after one prints the same lines and returns serve's own code, a stop's 0 as a restart's 75. Either ends the menu, and every other case, an exit 75 with no install included, goes back to it. **A menu started after the install must serve, since serve's housekeeping is what puts a program back after an install that really failed: never take a marker armed before this process started (`menuStarted`) for a yes.** **Never end the menu by the exit code alone, or keep an answer from before serve returned for the one after it.** **`menuReplaced` must first wait for an install or rollback of the menu's own still under way (`Updater.WaitSwap`): ending this process between its renames can leave no program in its place, and a serve over it puts the old program back.** **The question must only read: never take the marker's lock, make a file, or read the marker of a data dir that is away (`dataDirAway`).** **Off Windows the install must ask `prepareServiceDataDir` before it makes the log's folder, and give the unit the data dir that answers, never a guessed `<config folder>/data`.** It asks after the root question and the Administrator refusal. The unit does not carry `BRIDGE_DATA_DIR` on: where the service manager lacks it, serve runs on the file's `dataDir`.
   `TestAMenuStartEndsTheMenuOnceItsServeInstalledAnUpdate`,
   `TestTheMenuStartsNoSecondServeOverAnInstalledUpdate`,
   `TestTheMenuServesNothingOverAnUpdateInstalledElsewhere`,
@@ -6074,17 +6093,17 @@ gap over a config it keeps until B664. Nor did the bridge listen where serve
 refuses the config at every start, as it does over two library roots with one
 folder name.
 
-*What the install asks.* Two functions, with no rule of the menu's own.
-`serveConfigRefusal` comes first, on the config loaded as serve loads it: two
-library roots with one folder name, or a TLS path variable naming another path
-than serve's. It refuses in serve's words. `prepareKeptDataDir` comes next, as
-in that run of init: the config loaded again, the record's check, then serve's
-preparation. It refuses in init's words, a config that does not load among
-them, one naming an unknown Tailscale mode included. After either the menu
-says "service not installed." and goes on. So the config is read twice, a
-moment apart.
+*What the install asks.* One function, with no rule of the menu's own:
+`prepareServiceDataDir`, which that run of init asks too. It loads the config
+as serve loads it. `serveConfigRefusal` comes first: two library roots with one
+folder name, or a TLS path variable naming another path than serve's. It
+refuses in serve's words, and the menu adds none of init's. The record's check
+and serve's preparation come next, and refuse in init's words, as does a config
+that does not load, one naming an unknown Tailscale mode included. After any of
+them the menu says "service not installed." and goes on. Until B1832 the menu
+asked `serveConfigRefusal` itself and read the config twice, a moment apart.
 
-*What a refusal leaves.* Both come after the root question and the
+*What a refusal leaves.* The question comes after the root question and the
 Administrator refusal, so an owner who backs out there has had nothing
 prepared, and before the folder of the service's log is made. In each refusal
 the tests lay out, nothing is installed and the disk is afterwards as it was,
@@ -6121,9 +6140,9 @@ behind the marker's lock for an install under way. Running the new version in
 the menu's place: a change of its own. The roots' reach
 (`CheckLibraryRootsAccessible`) and a root inside another through a link
 (`manifest.CheckNestedRootLinks`), which serve refuses at its start too: both
-look at the roots on the disk, and `prepareKeptDataDir` asks neither. Asking
-`serveConfigRefusal` in `bridge init` too, which is as it was: B664 names that
-as a follow-up.
+look at the roots on the disk, and `prepareServiceDataDir` asks neither. Asking
+`serveConfigRefusal` in `bridge init` too, which B664 names as a follow-up, came
+with B1832.
 
 Pinned by the tests the line names. Twenty-one controls, each with its red
 cases predicted by name before it ran, turned those cases red: the updater's

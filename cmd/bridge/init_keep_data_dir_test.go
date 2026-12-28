@@ -31,7 +31,7 @@ import (
 
 // installCall is a unit init asked its host to install, and whether its
 // working directory was a directory then: systemd and launchd change into it
-// as they start the unit, which `systemctl --user enable --now` and `launchctl
+// as they start the unit, which `systemctl --user restart` and `launchctl
 // bootstrap` do as init installs it.
 type installCall struct {
 	params          packaging.Params
@@ -256,6 +256,14 @@ func (k keptInstall) keep(t *testing.T, stdin string, flags ...string) (int, str
 	t.Helper()
 	var out, errOut strings.Builder
 	code := initCmd(append([]string{"--dir", k.cfgDir, "--library", k.lib}, flags...), strings.NewReader(stdin), &out, &errOut)
+	return code, stripANSI("--- stdout ---\n" + out.String() + "\n--- stderr ---\n" + errOut.String())
+}
+
+// rewrite is keep for a run that names no library, which a public rewrite may.
+func (k keptInstall) rewrite(t *testing.T, stdin string, flags ...string) (int, string) {
+	t.Helper()
+	var out, errOut strings.Builder
+	code := initCmd(append([]string{"--dir", k.cfgDir}, flags...), strings.NewReader(stdin), &out, &errOut)
 	return code, stripANSI("--- stdout ---\n" + out.String() + "\n--- stderr ---\n" + errOut.String())
 }
 
@@ -562,6 +570,71 @@ func TestAKeptConfigThatDoesNotLoadInstallsNoService(t *testing.T) {
 				requireNoServiceWork(t, calls)
 				if after := entriesUnder(t, k.base); !slices.Equal(before, after) {
 					t.Errorf("the run changed what is there:\nbefore %q\nafter  %q", before, after)
+				}
+			})
+		}
+	}
+}
+
+// TestAKeptConfigServeRefusesInstallsNoService (backlog B1832): a run that
+// keeps a config serve loads and then refuses (two library roots with one
+// folder name, a variable of init's environment naming another TLS path than
+// serve's) exits 1 in serve's own words, and makes and installs nothing, kept
+// each way: neither the data directory nor the folder of the service's log. The
+// install restarts a bridge that runs, so one that went on here would stop a
+// bridge that works for one that does not start. On main the run made the data
+// directory and installed the service.
+func TestAKeptConfigServeRefusesInstallsNoService(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// lay makes the config of the install k, whose data directory is
+		// dataDir, one serve refuses.
+		lay  func(t *testing.T, k keptInstall, dataDir string)
+		says string
+	}{
+		{name: "two library roots with one folder name",
+			lay: func(t *testing.T, k keptInstall, dataDir string) {
+				other := filepath.Join(k.base, "Other", filepath.Base(k.lib))
+				mkdirs(t, other)
+				k.writeConfig(t, "  - "+other+"\ndataDir: "+dataDir+"\n", "")
+			},
+			says: `config: duplicate library-root basename "Music"`},
+		{name: "BRIDGE_TLS_CERT_PATH naming another path than serve's",
+			lay: func(t *testing.T, k keptInstall, _ string) {
+				t.Setenv("BRIDGE_TLS_CERT_PATH", filepath.Join(k.base, "other.crt"))
+			},
+			says: "config: BRIDGE_TLS_CERT_PATH differs from the TLS path serve would use."},
+		{name: "BRIDGE_TLS_KEY_PATH naming another path than serve's",
+			lay: func(t *testing.T, k keptInstall, _ string) {
+				t.Setenv("BRIDGE_TLS_KEY_PATH", filepath.Join(k.base, "other.key"))
+			},
+			says: "config: BRIDGE_TLS_KEY_PATH differs from the TLS path serve would use."},
+	} {
+		for _, run := range keepRuns {
+			t.Run(tc.name+", "+run.name, func(t *testing.T) {
+				calls := standInForInitHost(t)
+				k := newKeptInstall(t)
+				dataDir := filepath.Join(k.base, "disk", "bridge")
+				k.writeConfig(t, "dataDir: "+dataDir+"\n", "")
+				tc.lay(t, k, dataDir)
+				before := entriesUnder(t, k.base)
+
+				code, out := k.keep(t, run.stdin, run.flags...)
+				defer logRunOnFailure(t, out)
+				if code != 1 {
+					t.Errorf("a run keeping a config serve refuses exited %d, want 1", code)
+				}
+				for _, want := range []string{tc.says, keptConfigWords} {
+					if !strings.Contains(out, want) {
+						t.Errorf("the run does not say %q", want)
+					}
+				}
+				requireNoServiceWork(t, calls)
+				if after := entriesUnder(t, k.base); !slices.Equal(before, after) {
+					t.Errorf("the run changed what is there:\nbefore %q\nafter  %q", before, after)
+				}
+				if menuLogDirIsThere(t) {
+					t.Error("the run made the folder of the service's log")
 				}
 			})
 		}

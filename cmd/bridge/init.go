@@ -604,13 +604,14 @@ func initCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	// A run that keeps the config installs and starts the service on it, which
-	// needs its data directory: the data directory serve uses, checked against
-	// its record and prepared as serve prepares it, or the run refuses, as
-	// serve would, before the preflight grades a certificate in a data
-	// directory serve refuses and before any service work (prepareKeptDataDir,
-	// backlog B664). --skip-doctor skips the preflight alone: serve takes no
-	// flag past its own refusals, and a unit installed past one fails at every
-	// start.
+	// needs a config serve takes (backlog B1832) and its data directory: the
+	// data directory serve uses, checked against its record and prepared as
+	// serve prepares it, or the run refuses, as serve would, before the
+	// preflight grades a certificate in a data directory serve refuses and
+	// before any service work, which on Linux and macOS stops a bridge that
+	// runs (prepareKeptDataDir, backlog B664). --skip-doctor skips the
+	// preflight alone: serve takes no flag past its own refusals, and a unit
+	// installed past one fails at every start.
 	if keep {
 		if *nonInteractive {
 			fmt.Fprintf(stdout, "config file already exists at %s; keeping it\n", cfgPath)
@@ -1450,6 +1451,12 @@ func finishInit(in *bufio.Reader, nonInteractive bool, stdout, stderr io.Writer,
 		if runtime.GOOS == "windows" {
 			unitPath, err = initHost.installStartup(params)
 		} else {
+			if refusal := serviceStartRefusal(cfgPath); refusal != "" {
+				fmt.Fprintf(stderr, "bridge serve does not start on %s:\n%s", cfgPath, refusal)
+				fmt.Fprintln(stderr, "no service was installed or started, and a bridge that runs was left running. "+
+					"Put this right, then run init again.")
+				return 1
+			}
 			unitPath, err = initHost.install(params)
 		}
 		if err != nil {
@@ -1459,10 +1466,11 @@ func finishInit(in *bufio.Reader, nonInteractive bool, stdout, stderr io.Writer,
 			return 1
 		}
 		fmt.Fprintf(stdout, "Service installed at:\n  %s\n", unitPath)
-		// macOS launchd `bootstrap` / Linux systemctl `enable --now`
-		// started the daemon as part of install. On Windows the Startup
-		// .cmd only runs at next logon, so we spawn a detached child
-		// here if the user asked for Mode 1.
+		// macOS launchd `bootstrap` / Linux systemctl `restart` started
+		// the daemon as part of install, and a bridge that was running
+		// has been stopped for it. On Windows the Startup .cmd only
+		// runs at next logon, so we spawn a detached child here if the
+		// user asked for Mode 1.
 		switch runtime.GOOS {
 		case "darwin", "linux":
 			serverIsLive = true
