@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/adminauth"
 )
 
 // --- GET /api/events ---
@@ -35,6 +37,14 @@ import (
 // awake and gives the client a way to detect a half-open connection
 // even when no real data has changed. Comment lines (leading `:`)
 // are silently ignored by the EventSource parser.
+//
+// Session: a feed opened with a console session checks that session right
+// before each named update and each heartbeat, and ends with it. After a
+// check that failed the feed sends nothing and logs nothing; an update or a
+// heartbeat whose check had passed may still arrive, since the credential
+// store's lock is let go before the write starts. A check is no use of the
+// session. What admitted the opening request holds for the feed's whole
+// life (feedSession).
 //
 // Shutdown: `r.Context()` derives from the http.Server's BaseContext,
 // which Serve wires to the parent context passed by serveCmd. When the
@@ -84,6 +94,7 @@ func (s *Server) apiEvents(w http.ResponseWriter, r *http.Request) {
 			"streaming not supported on this connection")
 		return
 	}
+	checkSession := s.feedSession(r)
 
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -117,7 +128,8 @@ func (s *Server) apiEvents(w http.ResponseWriter, r *http.Request) {
 		lastAnalysis    []byte
 	)
 
-	// publish writes one named SSE frame and flushes. Returns the
+	// publish checks the session, then writes one named SSE frame and
+	// flushes. Returns the check's error, with nothing written, or the
 	// underlying write error (if any) so the loop can break out
 	// when the client has dropped — the ctx.Done() select will catch
 	// it on the next tick anyway, but bailing immediately on a
@@ -131,6 +143,9 @@ func (s *Server) apiEvents(w http.ResponseWriter, r *http.Request) {
 	// defense in depth against a future caller using `MarshalIndent`
 	// or embedding raw bytes (Gemini on PR #107).
 	publish := func(event string, data []byte) error {
+		if err := checkSession(); err != nil {
+			return err
+		}
 		if _, err := fmt.Fprintf(w, "event: %s\n", event); err != nil {
 			return err
 		}
@@ -431,10 +446,30 @@ func (s *Server) apiEvents(w http.ResponseWriter, r *http.Request) {
 			// but keeps the connection visibly alive for proxies and
 			// gives the client TCP a chance to detect a half-open
 			// connection between real data frames.
+			if err := checkSession(); err != nil {
+				return
+			}
 			if _, err := io.WriteString(w, ": heartbeat\n\n"); err != nil {
 				return
 			}
 			flusher.Flush()
 		}
 	}
+}
+
+// feedSession returns the check a live feed makes before each write: whether
+// the session r was admitted with still stands. The deployment mode is not
+// read again: a feed admitted without a session (the loopback and
+// home-network consoles) never looks at one. One admitted with a session,
+// and with no cookie or no store to ask about it, fails every check.
+func (s *Server) feedSession(r *http.Request) func() error {
+	if admitted, _ := r.Context().Value(sessionAdmittedKey{}).(bool); !admitted {
+		return func() error { return nil }
+	}
+	c, err := r.Cookie(sessionCookieName)
+	store := s.deps.AdminAuth
+	if err != nil || store == nil {
+		return func() error { return adminauth.ErrSessionNotFound }
+	}
+	return func() error { return store.CheckSession(c.Value) }
 }
