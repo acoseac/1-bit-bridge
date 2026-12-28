@@ -5136,10 +5136,16 @@ B1183's round 2 refuses what round 1 ignored. Serve and its settings check (`bri
   misread, so the bridge started at no sign-in, though init had said that it
   would. cmd.exe reads the lines after the `chcp` as UTF-8. What stands before
   them has to be ASCII: `@echo off` and the `chcp` itself, with no byte-order
-  mark, which cmd.exe would take for a part of its first command. `bridge init`
+  mark, which cmd.exe would take for a part of its first command. **Every line
+  of the launcher ends in CR LF, which `render` sees to whatever the checkout
+  had**: in a file of bare LFs cmd.exe goes on, after a line, at a place it has
+  counted in characters and not in bytes, so a letter beyond ASCII further down
+  puts it into the middle of a line, and the `chcp` alone started nothing on a
+  real Windows machine. `bridge init`
   writes the launcher and an update leaves it as it is, so one that is installed
   already keeps its old text until `bridge init` is run again. **Don't put a
-  path, a byte beyond ASCII or a byte-order mark before that line.**
+  path, a byte beyond ASCII or a byte-order mark before that line, and don't
+  write the launcher with bare LFs.**
   `TestRenderStartupCmd_Windows` pins the text.
   `TestTheStartupLauncherStartsABridgeInAFolderBeyondASCII`, which runs on
   Windows alone, starts a copy of its own program through the launcher, in a
