@@ -694,6 +694,46 @@ declared view, or give an upstream row a codec its header was never read for.**
   `TestTheConsoleTakesAServerThatIsNoOther`,
   `TestAFileThatHoldsAServerUnderEveryIdentityIsLeftAsItIs`.)
 
+- **The ContentDirectory lists, and the file route serves, only a converted
+  copy made from the file as the index records it (`Store.FreshVariants`, by
+  `renditionFreshSQL`)** (2026-12-28, backlog B1862). The adapter's rebuild
+  (`loadVariantsBySource`) read every row of `track_variants` (`AllVariants`)
+  and attached it by path alone. Where an album's files are replaced in place
+  and scanned again, the rows of the old files' copies stay: clean-up removes a
+  row whose copy is gone, not one whose copy is stale, and the sweep that can
+  render one again, automatic optimizing, is off by default. So the item had
+  the new title, the original first and the old copy as a further `<res>`, and
+  a player that picked the copy played the old recording under the new title
+  for as long as nobody rendered it again.
+  `FreshVariants` is `AllVariants`' rows, in its order, for which the track's
+  row has the time and the size the copy was made from. The test is the one the
+  batches and the coverage bars ask (B100's entry in `History-rules-jobs.md`),
+  in an EXISTS: `tracks` has columns of the same names, so a join would make
+  the column list every reader shares ambiguous. `AllVariants` goes on
+  answering every row to the clean-up, the deletion, the doctor and the
+  watchers, which have to see the stale ones.
+  **The index decides, never the file on the disk.** Until the scan the list
+  still names the old recording, so an old copy under the old title is what the
+  listener was shown, and a live check would stop a player midway through a
+  queue as soon as somebody changed the files' tags. **Once the index is
+  rebuilt, a stale copy's URL answers 404, as any unknown copy's does, and
+  never the original**: the player chose a format and a length. **Changed tags
+  make a copy stale too**, though it sounds the same, so a DLNA player sees the
+  original alone until the copy is rendered again. The phone's download
+  compares with the live file and forgives two seconds (`freshVariant`, in
+  `internal/api/files.go`), so for a time that moved by less DLNA is the
+  stricter one, on purpose. A scan that lands between the rebuild's two bulk
+  reads can pair a track with a copy of its other version, as it can pair a
+  title with the other file, until the next rebuild that succeeds.
+  **Don't read `AllVariants` for what a renderer is offered, check the live
+  file at a request, answer a stale copy's URL with the original, or start a
+  render from the DLNA listener**, which asks for no sign-in.
+  (`TestAFreshCopyIsOfferedAfterItsOriginal`,
+  `TestACopyOfAReplacedFileIsNotOffered`,
+  `TestOfTwoCopiesOnlyTheFreshOneIsOffered`,
+  `TestACopyRenderedAgainIsOfferedAgain` and
+  `TestFreshVariantsAreAllVariantsLessTheStaleOnes` pin it.)
+
 ## Strict aliases and cross-package transport (B470 PR 5a2b)
 
 Strict multicast used to select firstOn and only then ask Source, losing a

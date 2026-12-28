@@ -123,8 +123,9 @@ type cdsContainer struct {
 }
 
 type cdsItem struct {
-	ID    string `xml:"id,attr"`
-	Title string `xml:"title"`
+	ID    string   `xml:"id,attr"`
+	Title string   `xml:"title"`
+	Res   []string `xml:"res"` // the <res> URLs, in the order listed
 }
 
 // cdsCall posts one ContentDirectory action with its arguments and decodes
