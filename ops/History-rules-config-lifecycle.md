@@ -551,9 +551,10 @@ Windows-runner check, distinct from portable race-test results.
   writer's in silence; and a merged file the next start would not load
   (`loadsAtNextStart`: Load's steps in Load's order, quietly, the variables
   applied, and the OpenHome port clash the settings PATCH refuses and `Load`
-  leaves to the player), at the save's `check` and again once `fn` returns,
-  for every writer. A live reload was weighed and not taken: it would
-  publish settings no subsystem applied (roots without `SetRoots` and the
+  leaves to the player; since B1946 also the overlap of `upload.stagingDir`,
+  which serve refuses and `Load` takes), at the save's `check` and again once
+  `fn` returns, for every writer. A live reload was weighed and not taken: it
+  would publish settings no subsystem applied (roots without `SetRoots` and the
   wipe between one root and several, the listeners, the data dir), and the
   player's watcher would follow a hand edit at once. Red at the base,
   `d4c5d062`, each refused by the bytes: a rename and a second save beside
