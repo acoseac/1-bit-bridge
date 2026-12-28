@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -446,9 +447,13 @@ func (i *Ingester) ingestOne(ctx context.Context, srv config.UPnPUpstreamServerC
 	// upstream mtime to compare, so it compares the walked metadata
 	// fields instead (walkFieldsEqual).
 	//
+	// The walk asks the same rows which path each song had, so that two
+	// songs of one name keep theirs (storedSongs, backlog B1823).
+	//
 	// A baseline load failure degrades to nil (= no skips, the legacy
 	// rewrite-everything behaviour) rather than failing the server —
-	// upserts are ON CONFLICT keyed so correctness is unaffected.
+	// upserts are ON CONFLICT keyed so correctness is unaffected, and the
+	// walk leaves out the songs it could then give another's path.
 	baseline, baselineErr := i.store.ListUPnPTracksByServer(ctx, udn)
 	if baselineErr != nil {
 		baseline = nil
@@ -491,6 +496,7 @@ func (i *Ingester) ingestOne(ctx context.Context, srv config.UPnPUpstreamServerC
 			PathPrefix:          prefix,
 			SkipContainerTitles: srv.SkipTopLevelContainers,
 			MaxItems:            maxItems, // 0 → walker's built-in 50k default
+			Stored:              newStoredSongs(baseline, baselineErr == nil),
 		},
 		func(w upnp.Walked) error {
 			tr, rt := buildTrackAndRouting(w, udn, walkStart)
@@ -900,31 +906,72 @@ func fillFromContainerPath(tr *manifest.Track) {
 // writers are the file extractors, which never touch UPnP-routed
 // rows), so the diff can't treadmill.
 func walkFieldsEqual(existing, fresh *manifest.Track) bool {
-	if existing == nil || fresh == nil {
-		return false
-	}
-	return existing.Size == fresh.Size &&
-		existing.Title == fresh.Title &&
-		existing.Artist == fresh.Artist &&
-		existing.AlbumArtist == fresh.AlbumArtist &&
-		existing.Album == fresh.Album &&
-		existing.Genre == fresh.Genre &&
-		existing.Codec == fresh.Codec &&
-		ptrEqual(existing.TrackNumber, fresh.TrackNumber) &&
-		ptrEqual(existing.Year, fresh.Year) &&
-		ptrEqual(existing.Duration, fresh.Duration) &&
-		ptrEqual(existing.SampleRate, fresh.SampleRate) &&
-		ptrEqual(existing.BitsPerSample, fresh.BitsPerSample) &&
-		ptrEqual(existing.IsDSD, fresh.IsDSD)
+	return existing != nil && fresh != nil && detailsOf(existing) == detailsOf(fresh)
 }
 
-// ptrEqual compares two optional values: both nil, or both non-nil and
-// pointee-equal.
-func ptrEqual[T comparable](a, b *T) bool {
-	if a == nil || b == nil {
-		return a == b
+// walkDetails holds the fields walkFieldsEqual compares, and storedSongs finds
+// a song's row by, as one comparable value. The fields that a server may leave
+// out are nil then, which is not a zero.
+type walkDetails struct {
+	size                                                          int64
+	title, artist, albumArtist, album, genre, codec               string
+	trackNumber, year, duration, sampleRate, bitsPerSample, isDSD any
+}
+
+func detailsOf(tr *manifest.Track) walkDetails {
+	return walkDetails{
+		size: tr.Size, title: tr.Title, artist: tr.Artist, albumArtist: tr.AlbumArtist,
+		album: tr.Album, genre: tr.Genre, codec: tr.Codec,
+		trackNumber: valueOf(tr.TrackNumber), year: valueOf(tr.Year), duration: valueOf(tr.Duration),
+		sampleRate: valueOf(tr.SampleRate), bitsPerSample: valueOf(tr.BitsPerSample), isDSD: valueOf(tr.IsDSD),
 	}
-	return *a == *b
+}
+
+func valueOf[T comparable](p *T) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+// storedSongs answers a walk from the rows the import began with
+// (upnp.StoredSongs).
+type storedSongs struct {
+	rows     map[string]*manifest.Track // by path
+	known    bool                       // whether the store could read them
+	numbered map[string][]string        // the numbered paths among them by their plain one
+}
+
+func newStoredSongs(rows map[string]*manifest.Track, known bool) *storedSongs {
+	s := &storedSongs{rows: rows, known: known, numbered: map[string][]string{}}
+	for p := range rows {
+		if plain := upnp.PlainPath(p); plain != "" {
+			s.numbered[plain] = append(s.numbered[plain], p)
+		}
+	}
+	for _, paths := range s.numbered {
+		// By their numbers: of two that differ in nothing else, the longer is higher.
+		slices.SortFunc(paths, func(a, b string) int { return cmp.Or(cmp.Compare(len(a), len(b)), strings.Compare(a, b)) })
+	}
+	return s
+}
+
+// Names answers with every stored path of plain, whichever numbers are missing.
+func (s *storedSongs) Names(plain string) ([]upnp.StoredName, bool) {
+	var names []upnp.StoredName
+	for _, p := range slices.Concat([]string{plain}, s.numbered[plain]) {
+		if tr := s.rows[p]; tr != nil {
+			names = append(names, upnp.StoredName{Path: p, Size: tr.Size, Details: detailsOf(tr)})
+		}
+	}
+	return names, s.known
+}
+
+// Details answers with what the row of w would hold, whichever of its paths w
+// gets: a number changes neither its folder nor its extension.
+func (s *storedSongs) Details(w upnp.Walked) any {
+	tr, _ := buildTrackAndRouting(w, "", time.Time{})
+	return detailsOf(tr)
 }
 
 // decideSkipWalk is the pure skip-gate decision. It returns true ONLY
