@@ -54,6 +54,10 @@ type tsnetNode interface {
 // interactive auth included. The LAN listener serves regardless.
 const tsnetStartTimeout = 5 * time.Minute
 
+// tsnetStartNotice is how long serve waits for the embedded node before it
+// says that the node isn't up yet.
+const tsnetStartNotice = 5 * time.Minute
+
 // tsnetStatusTimeout bounds the status query the tailnet HTTP/3 bind makes
 // right after Start. Status can take a few hundred ms to settle.
 const tsnetStatusTimeout = 5 * time.Second
@@ -63,7 +67,7 @@ const tsnetStatusTimeout = 5 * time.Second
 // tailnet. One the shutdown stopped is not reported. ctx is serve's; the
 // start's own timeout derives from it, so a start that ran out of time is
 // still a failure.
-func bringTsnetUp(ctx context.Context, node interface{ Start(context.Context) error }, stderr io.Writer) bool {
+func bringTsnetUp(ctx context.Context, node interface{ Start(context.Context) error }, notice time.Duration, stderr io.Writer) bool {
 	startCtx, cancel := context.WithTimeout(ctx, tsnetStartTimeout)
 	defer cancel()
 	if err := node.Start(startCtx); err != nil {
@@ -168,6 +172,7 @@ type tsnetFront struct {
 	handler  http.Handler
 	addr     string // cfg.ListenAddress: where HTTPS listens, and the HTTP/3 port
 	useHTTP3 bool   // !cfg.DisableHTTP3
+	notice   time.Duration
 	stderr   io.Writer
 
 	// serveErr carries the HTTPS server's Serve result to runServe's
@@ -189,13 +194,14 @@ type tsnetFront struct {
 // startTsnetFront starts serve's tailnet side on node. ctx is serve's; the
 // goroutine's context derives from it, so a shutdown reaches the goroutine
 // before stop does.
-func startTsnetFront(ctx context.Context, node tsnetNode, handler http.Handler, addr string, useHTTP3 bool, stderr io.Writer) *tsnetFront {
+func startTsnetFront(ctx context.Context, node tsnetNode, handler http.Handler, addr string, useHTTP3 bool, notice time.Duration, stderr io.Writer) *tsnetFront {
 	runCtx, cancel := context.WithCancel(ctx)
 	f := &tsnetFront{
 		node:     node,
 		handler:  handler,
 		addr:     addr,
 		useHTTP3: useHTTP3,
+		notice:   notice,
 		stderr:   stderr,
 		serveErr: make(chan error, 1),
 		cancel:   cancel,
@@ -215,7 +221,7 @@ func startTsnetFront(ctx context.Context, node tsnetNode, handler http.Handler, 
 // AuthURL. A failure anywhere here is logged and non-fatal — the LAN
 // listener keeps the bridge usable even if the tailnet never comes up.
 func (f *tsnetFront) run(ctx context.Context) {
-	if !bringTsnetUp(ctx, f.node, f.stderr) {
+	if !bringTsnetUp(ctx, f.node, f.notice, f.stderr) {
 		return
 	}
 	// Wire the metrics tsnet collector so /metrics +

@@ -132,6 +132,49 @@ func TestStartThenCloseClosesTheNodeOnce(t *testing.T) {
 	mustNotBeStarted(t, s)
 }
 
+// TestStatusOfANodeThatIsNotUp: Status answers ErrNotUp before the start, while
+// it runs, once it has failed and after Close, so that the console tells a node
+// that is on its way from one whose status fails. A node that is up answers for
+// itself.
+func TestStatusOfANodeThatIsNotUp(t *testing.T) {
+	mustNotBeUp := func(when string, s *Server) {
+		t.Helper()
+		if st, err := s.Status(t.Context()); st != nil || !errors.Is(err, ErrNotUp) {
+			t.Errorf("%s: Status = %v, %v, want nil, %v", when, st, err, ErrNotUp)
+		}
+	}
+	entered, answer := make(chan struct{}), make(chan error, 1)
+	s := newFakeNodeServer(t, &fakeNode{up: func(context.Context) (*ipnstate.Status, error) {
+		close(entered)
+		return nil, <-answer
+	}})
+	mustNotBeUp("before the start", s)
+	started := startInBackground(t, s)
+	select {
+	case <-entered:
+	case err := <-started:
+		t.Fatalf("the start ended before it reached the node: %v", err)
+	}
+	mustNotBeUp("while the start runs", s)
+	answer <- errors.New("refused")
+	if err := <-started; err == nil {
+		t.Error("a refused start reported the node up")
+	}
+	mustNotBeUp("once the start has failed", s)
+
+	up := newFakeNodeServer(t, &fakeNode{})
+	if err := up.Start(context.Background()); err != nil {
+		t.Fatalf("Start = %v, want nil", err)
+	}
+	if _, err := up.Status(t.Context()); err == nil || errors.Is(err, ErrNotUp) {
+		t.Errorf("Status of a node that is up = %v, want the node's own answer", err)
+	}
+	if err := up.Close(); err != nil {
+		t.Errorf("Close = %v, want nil", err)
+	}
+	mustNotBeUp("after Close", up)
+}
+
 // newFakeNodeServer is a Server whose upstream node is n. Whatever Start
 // publishes is closed when the test ends.
 func newFakeNodeServer(t *testing.T, n *fakeNode) *Server {

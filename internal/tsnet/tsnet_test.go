@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // silentLogger is a slog.Logger writing to io.Discard — used by tests
@@ -188,7 +189,7 @@ func TestUserLogfDoesNotCaptureNonURL(t *testing.T) {
 func TestNoisyLogfFromSlogDropsKeepalives(t *testing.T) {
 	var buf bytes.Buffer
 	log := captureLogger(&buf)
-	logf := noisyLogfFromSlog(log)
+	logf := noisyLogfFromSlog(log, &logLimiter{now: time.Now})
 
 	logf("magicsock: derp-3 (San Francisco) keepalive")
 	logf("netcheck: probing 1ms")
@@ -212,7 +213,7 @@ func TestNoisyLogfFromSlogPropagatesErrors(t *testing.T) {
 	for _, c := range cases {
 		var buf bytes.Buffer
 		log := captureLogger(&buf)
-		noisyLogfFromSlog(log)(c)
+		noisyLogfFromSlog(log, &logLimiter{now: time.Now})(c)
 		if buf.Len() == 0 {
 			t.Errorf("noisyLogf dropped error-flavoured line: %q", c)
 		}

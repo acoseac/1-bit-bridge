@@ -102,6 +102,9 @@ type Server struct {
 	// refusal of a tailnet that requires the logs words its advice from.
 	uploads Uploads
 
+	links logLimiter // the login links userLogf has written
+	lines logLimiter // the backend's error lines noisyLogfFromSlog has written
+
 	// lifecycleMu protects everything from here to authMu.
 	lifecycleMu sync.Mutex
 	server      node
@@ -241,6 +244,8 @@ func NewServer(cfg Config) (*Server, error) {
 		log:     cfg.Logger,
 		newNode: func(ts *tsnet.Server) node { return ts },
 		uploads: uploads,
+		links:   logLimiter{now: time.Now},
+		lines:   logLimiter{now: time.Now},
 	}, nil
 }
 
@@ -393,7 +398,7 @@ func (s *Server) startUnlocked(ctx context.Context) (node, error) {
 		AuthKey:   authKey,
 		Ephemeral: false,
 		UserLogf:  s.userLogf(),
-		Logf:      noisyLogfFromSlog(s.log),
+		Logf:      noisyLogfFromSlog(s.log, &s.lines),
 	}
 	server := s.newNode(upstream)
 	if s.cfg.BeforeStart != nil {
@@ -463,6 +468,9 @@ func (s *Server) ListenTLS(addr string) (net.Listener, error) {
 	}
 	return server.ListenTLS("tcp", addr)
 }
+
+// ErrNotUp is what Status answers for a node that isn't up.
+var ErrNotUp = errors.New("tsnet: the node isn't up")
 
 // Status returns the live tailnet view (peer reachability, magic-DNS
 // hostname, assigned IPs). Returned shape is the upstream
@@ -626,7 +634,7 @@ func (s *Server) userLogf() func(string, ...any) {
 // error-flavoured lines and drop the rest. On a quiet steady-state
 // connection this discards essentially everything; on a pathological
 // connection it surfaces the real failure.
-func noisyLogfFromSlog(log *slog.Logger) func(string, ...any) {
+func noisyLogfFromSlog(log *slog.Logger, lines *logLimiter) func(string, ...any) {
 	return func(format string, args ...any) {
 		msg := fmt.Sprintf(format, args...)
 		// Match case-insensitively WITHOUT allocating a lowercased copy

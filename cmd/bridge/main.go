@@ -3211,6 +3211,11 @@ type serveOpts struct {
 	// which pass a fake so a start or a listen can be held open across a
 	// shutdown, with no tailnet. Per invocation for tailscaleCLI's reason.
 	tsnetNode tsnetNode
+	// tsnetNotice stands in for tsnetStartNotice, serve's wait before it says
+	// that the embedded node isn't up yet. Zero (the constant) everywhere but
+	// the boot tests, which cannot wait five minutes. Per invocation for
+	// tailscaleCLI's reason.
+	tsnetNotice time.Duration
 	// wrapAPIHandler wraps the API handler every listener serves: LAN
 	// HTTPS, LAN HTTP/3 and the tailnet's. Nil (the handler as built)
 	// everywhere but the boot tests, which add a route that ignores its
@@ -7569,7 +7574,8 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	var tsFront *tsnetFront
 	var tsnetServeErr <-chan error // nil outside tsnet mode, so never ready
 	if tsnetServer != nil {
-		tsFront = startTsnetFront(ctx, tsnetServer, apiHandler(), cfg.ListenAddress, !cfg.DisableHTTP3, stderr)
+		tsFront = startTsnetFront(ctx, tsnetServer, apiHandler(), cfg.ListenAddress, !cfg.DisableHTTP3,
+			cmp.Or(opts.tsnetNotice, tsnetStartNotice), stderr)
 		defer func() {
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 			defer cancel()
