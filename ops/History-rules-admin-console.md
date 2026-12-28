@@ -788,16 +788,22 @@
   `TestUploadCreateRefusesAMalformedPick` pin it.)
 
 - **With `upload.stagingDir` set, a new session is staged in that folder under
-  a hash of its root, and its commit copies each file to a new hidden one in
-  the root's own `.bridge-upload/`, checks its length and SHA-256, syncs,
-  closes, renames it into place and deletes the part last** (2026-12-28,
-  backlog B1946). Staging inside the root makes a commit a rename, and makes
-  every chunk and every resume a write on the library's disk, cut back to its
-  offset and synced there. On a network share, a slow disk or a mounted object
-  store that is where an upload's time goes. The setting is off unless an
-  operator names a folder. Without it the code path is the old one, the rename
-  included: nothing is held (`hold`), no other place is looked at
-  (`sessionDir`), and the sweep clears stray files as before.
+  a hash of its root and leaves a mark in the root's own `.bridge-upload/`
+  (`sessionDoc.mark`); its commit asks for the mark at its start and for each
+  file, copies the file to a new hidden one there, hashing what it writes and
+  reading nothing back, syncs, closes, asks for the mark again, renames the
+  copy into place and deletes the part last** (2026-12-28, backlog B1946, two
+  rounds). Staging inside the root makes a commit a rename, and makes every
+  chunk and every resume a write on the library's disk, cut back to its offset
+  and synced there. On a network share, a slow disk or a mounted object store
+  that is where an upload's time goes. The setting is off unless an operator
+  names a folder. Without it a commit is the rename it was, nothing is held
+  (`hold`), no mark is made or asked for, and no other place is looked at.
+  Three things changed for such a bridge too: a root whose folder cannot be
+  read hides no session in another (`findSession`), a session's manifest and a
+  chunk's progress go only into a folder that is there
+  (`atomicwrite.WriteBytesInExisting`), and the sweep leaves a file named as a
+  mark alone until its age, since the setting may have been on before.
 
   **Where a session lives.** In `<stagingDir>/<hex SHA-256 of the configured
   root>/<sid>/`, with the same three kinds of file. `places`
@@ -817,25 +823,74 @@
   place: not listed, committed or swept, and counted in the line a start logs
   (`logStaging`), since a root taken out by mistake comes back.
 
+  **A session is looked for once** (round 2). It carries the folder its
+  manifest was found in (`sessionDoc.dir`, never written to disk), and every
+  later step goes by that one: its progress, a chunk, the guard's question,
+  the commit, an abandon and the sweep's ageing. The first version looked for
+  the folder again at each step and took any error but "not there" for the
+  staging folder. Beside a staging folder that could not be read, a half-sent
+  session in the library then read as empty and took no further chunk. A
+  create writes the manifest into the folder it has just made, and a chunk its
+  progress into the one its session was found in, neither ever making one: a
+  folder that is gone is an error. So a create whose folder goes leaves no
+  session in the library, and a chunk that ends after its upload was discarded
+  is not acknowledged and brings no folder back. A list is no search: a place
+  that cannot be read fails it (500, the place named in the log alone), since
+  the console takes a list for all there is, and an upload that it leaves out
+  can no longer be resumed there.
+
+  **The mark** (round 2). B776's guard goes by what the index and the folder
+  hold, so it takes a bare mount point for the library in two states: while
+  nothing is indexed, as at the first upload into a new library, and once
+  something was written there. The second follows from a copy: an open file
+  outlives a lazy unmount, so a copy can end well after its disk is gone, and
+  `os.MkdirAll` then makes the album's folder on the bare mount point. So a
+  create leaves a small file in the root's own `.bridge-upload/`,
+  `.begun-<sid>`, that holds the time the session was created. It is written
+  before the manifest, so that no session that can be found is without one,
+  and a create that fails takes it back. The commit asks for it
+  (`sessionDoc.here`) once at its start, after the guard, and refuses the
+  whole commit without it as the guard does (`manifest.ErrRootNotMounted`, 409
+  `root_not_mounted`): the session stays, and lands every file once the volume
+  is back. It asks again for each file, before the copy, and after the copy
+  right before `os.MkdirAll`: that file then fails, and nothing is made. A
+  mark outlives a remount and a restart, which a device's number does not. It
+  goes with its session, after it. The sweep looks for no mark's session: two
+  roots can be two names of one folder, each with sessions in a part of its
+  own, and a staging disk that is away looks like an empty one. A mark goes by
+  its age alone, a day after the longest life `sessionExpired` gives a session
+  (`markLives`), by the time in it and not by its file's, which a copy of the
+  library or a restore changes; one whose text is no time goes by its file's.
+  A session that lies in the library has no mark and is asked for none.
+
+  Three limits. The mark shows that the library changed after the upload began,
+  not that the volume was there when it began: a new, empty library whose disk
+  is away at the create gets its mark on the bare mount point. A disk that goes
+  between the last look and `os.MkdirAll` is not seen. A volume nested in the
+  library is covered by the guard alone, as before.
+
   **The copy** (`copyIn`, in `commitOne`) stands in the rename's place, under
-  the same locks and after the same checks. Each copy asks B776's guard again:
-  the commit asked when it began, and a volume that goes away between two files
-  would leave the next one on the bare mount point, reported as committed and
-  its part deleted, for the scans to read as what the library holds. Without
-  the setting the parts go away with the volume. The copy goes to a new file
-  (`O_EXCL`) directly under the root's `.bridge-upload/`, where no scan looks
-  and where the sweep clears what a crash leaves. It is hashed as it is copied
-  and refused unless its length and hash are what the session recorded. Its
-  sync and its close are both asked, since a share can report a failed write as
-  late as the close. It has the staged part's mode, 0644 under the umask. The
-  part goes after the rename and the sync of the parent, so a crash anywhere
-  leaves the part, or the file in the library, or both, and a second commit
-  neither damages nor removes what landed. A copy is long enough for a file to
-  come to the path by another way than an upload, so the destination is looked
-  at again before the rename, and the upload skipped where a file is there,
-  unless it overwrites. The reason of a failure names no path; a destination on
-  a mount nested in the library fails as before, and says that it is another
-  disk.
+  the same locks and after the same checks. Each copy asks B776's guard again,
+  and then for the mark: the commit asked when it began, and a volume that
+  goes away between two files would leave the next one on the bare mount
+  point, reported as committed and its part deleted, for the scans to read as
+  what the library holds. Without the setting the parts go away with the
+  volume. The copy goes to a new file (`O_EXCL`) directly under the root's
+  `.bridge-upload/`, where no scan looks and where the sweep clears what a
+  crash leaves. A file that has that name already is refused and stays. The
+  bytes are hashed as they are written, and the copy refused unless its length
+  and hash are what the session recorded; nothing is read back from the
+  library's disk. Its sync and its close are both asked, since a share can
+  report a failed write as late as the close; a copy that failed is closed and
+  removed without a sync. It has the staged part's mode, 0644 under the umask.
+  The part goes after the rename and the sync of the parent, so a crash
+  anywhere leaves the part, or the file in the library, or both, and a second
+  commit neither damages nor removes what landed. A copy is long enough for a
+  file to come to the path by another way than an upload, so the destination
+  is looked at again before the rename, and the upload skipped where a file is
+  there, unless it overwrites. The reason of a failure names no path; a
+  destination on a mount nested in the library fails as before, and says that
+  it is another disk.
 
   **A commit that runs is left alone.** It can take minutes, so it holds its
   session: an abandon is refused (`ErrCommitRunning`, 409 `commit_in_flight`),
@@ -855,15 +910,22 @@
   Accepted: the commit answers only once the copy is over, so a proxy in front
   of the console may give up first, and the bridge finishes all the same. One
   attempt ends the session, and a file that failed is uploaded again, as
-  before. A chunk staged in that folder is taken while its library's volume is
-  away, since it writes nothing there; the create and the commit ask (B776).
-  The check of the folder is `config-lifecycle.md`'s.
+  before. An overwrite finished after a crash calls a file failed where the
+  killed commit had landed it and removed its part. A chunk staged in that
+  folder is taken while its library's volume is away, since it writes nothing
+  there; the create and the commit ask (B776). The check of the folder is
+  `config-lifecycle.md`'s.
 
   **Don't write under a file's final name or remove first what it replaces,
-  copy a file without asking for its library again, tell a session's root by
-  its manifest, look for a session anywhere but in `places`, let a place that
-  cannot be read hide a session in another, let the sweep or an abandon touch a
-  session whose commit runs, remove from that folder anything but an expired
+  copy a file without asking the guard and for the mark, make a folder in the
+  library after a copy without asking for the mark again, take a mark away
+  before its session or because its session is not found (it goes by its age),
+  claim the mark shows more than that the library changed after the upload
+  began, tell a session's root by its manifest, look for a session anywhere but
+  in `places`, look again for the folder a session was found in
+  (`sessionDoc.dir`) or make it again, let a place that cannot be read hide a
+  session in another or a list leave one out, let the sweep or an abandon touch
+  a session whose commit runs, remove from that folder anything but an expired
   session of a configured root, or fall back to the library where the folder
   cannot be used.**
   (`TestAnUploadIsPreparedOutsideItsLibrary`,
@@ -890,7 +952,21 @@
   `TestChunksGoOnBesideARunningCommit`,
   `TestAFileThatComesDuringTheCopyIsKept`,
   `TestACommitWaitsForItsLibraryToComeBack`,
+  `TestNoCopyIsMadeOnABareMountPoint`,
+  `TestACopyThatOutlivesItsVolumeMakesNoFolder`,
+  `TestACommitWithoutItsLibraryIsRefusedWhole`,
+  `TestACommitWithoutItsLibraryIsRefusedAtTheConsole`,
   `TestACommitIsRefusedOnceTheLibrarysStagingFolderIsCleared`,
+  `TestTheMarkGoesWithItsSession`,
+  `TestASweepKeepsTheMarkOfASessionItDoesNotFind`,
+  `TestAFolderLeftInTheLibraryTakesNoMarkWithIt`,
+  `TestAMarkGoesByItsAgeAlone`,
+  `TestASessionInTheLibraryGoesOnBesideAnUnreadableStagingFolder`,
+  `TestACreateWhoseFolderGoesMakesNoOther`,
+  `TestAChunkOfADiscardedUploadIsNotTaken`,
+  `TestAListThatCannotReadAPlaceIsAnError`,
+  `TestAListOfUploadsThatMissesAPlaceIsAnErrorAtTheConsole`,
+  `TestAFileInACopysWayStays`, `TestACopyThatFailedIsNotSynced`,
   `TestACopyIsNeverAFileThatIsThere` and `TestACommitCrossesRealDisks` pin
   it.)
 

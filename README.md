@@ -144,9 +144,10 @@ upload:
   stagingDir: /srv/bridge-uploads
 ```
 
-The library's disk then gets each file once, at the end of the upload: the bridge copies it there under a temporary name, checks the copy against what was uploaded, and renames it into its place. Until then the library holds the old file, or none.
+The library's disk then gets each file once, at the end of the upload. The bridge copies it there under a temporary name, compares the bytes it writes with what was uploaded, waits until the disk says it has them, and renames the copy into its place. It does not read the copy back from that disk. Until the rename the library holds the old file, or none.
 
 - **The end of an upload waits for that copy.** On a library that takes minutes per file, a proxy in front of the console may give up before the bridge answers. The bridge goes on and finishes, and the files appear after the scan that follows. Look there before you send them again.
+- **The library keeps a mark of the upload.** When an upload begins, the bridge leaves a small file in the library's `.bridge-upload` folder, and at the end it copies nothing without it. If the mark is missing, the library's disk is not mounted, or that folder was cleared. Mount the disk and finish the upload, or discard the upload and start it again. The mark only shows what changed after the upload began, so before the first upload into a new, empty library, make sure its disk is mounted.
 - **The folder stands apart.** It must not be, hold or lie inside a library folder, the data directory, or the folders of `upscale.variantsDir`, `upscale.tempDir` and `autocert.cacheDir`, and it must not be the top of a filesystem (`/`, `C:\`).
 - **It has to be there at the start.** The bridge makes the folder where only its last part is missing. It does not start with a folder it cannot use, and it never goes back to the library's disk by itself. If the folder is on a disk of its own, mount that disk before the bridge starts.
 - **Both disks need room** for the whole upload. Where one disk holds the folder and the library, it needs the room twice.

@@ -5073,11 +5073,15 @@ B1183's round 2 refuses what round 1 ignored. Serve and its settings check (`bri
 - **The folder `upload.stagingDir` names is checked in two steps:
   `CheckUploadStagingDir`, which writes nothing and which serve and its
   settings check both ask (`serveConfigRefusal`), and `upload.PrepareStaging`,
-  a real start's alone, which makes its last part and tries a file in it; and
-  whatever adds a library root or moves the renditions asks
-  `CheckUploadStagingOverlap` before it changes anything** (2026-12-28, backlog
-  B1946). The setting names a folder on another disk to prepare uploads in; what
-  an upload does there is `admin-console.md`'s B1946 bullet.
+  a real start's alone, which makes its last part and tries a file in it, the
+  overlap asked again right after; whatever adds a library root or moves the
+  renditions asks `CheckUploadStagingOverlap` before it changes anything, a
+  console save also of the merged file (`loadsAtNextStart`) and `library add`
+  also of the folder the file itself names (`CheckFiledStagingOverlap`); and a
+  writer outside the holder saves that leaf as the file writes it
+  (`KeepFiledSwitches`)** (2026-12-28, backlog B1946, two rounds). The setting
+  names a folder on another disk to prepare uploads in; what an upload does
+  there is `admin-console.md`'s B1946 bullet.
 
   **The check that writes nothing.** Serve asks it before the data dir's lock,
   where the early rollback can still put the previous binary back, and
@@ -5104,7 +5108,29 @@ B1183's round 2 refuses what round 1 ignored. Serve and its settings check (`bri
   last part, mode 0700, and writes, syncs, renames and deletes one file there.
   A failure ends the start, exit 2, naming the setting. Nothing falls back to
   the library's own folder, which would quietly fill the disk the operator
-  meant to spare.
+  meant to spare. A public bridge starts over a library root that is a link to
+  nothing, and the folder just made can be what the link leads to. So the
+  overlap is asked once more right after `PrepareStaging`, before the folder is
+  used, and ends the start in the same way (round 2).
+
+  **The file another writer changed** (round 2). The console's add of a root
+  and its move of the renditions ask the live config, but the save merges what
+  another writer changed in `bridge.yaml` since (B535). A folder for uploads
+  set there after the start was then saved beside a root that holds it, and
+  the next start refused the file. `loadsAtNextStart`, which reads the merged
+  file before the wipe that a library going from one root to two takes, and
+  before the save, asks for the overlap too.
+
+  **A variable stays a variable** (round 2). `bridge library add`, `library
+  remove` and `bridge output dac bind` save a config that was loaded with
+  their shell's `BRIDGE_*` variables over it. `BRIDGE_UPLOAD_STAGING_DIR` was
+  so written into the file, and a release from before the setting refuses a
+  file that names it. `KeepFiledSwitches` puts the leaf back as the file
+  writes it, a relative folder as a relative one, where the writer left it as
+  loaded. This leaf alone: the other variables such a writer saves are an
+  older matter. The folder the file names is then the one the next start may
+  use, so `library add` asks for it as well, resolved beside the file as the
+  load does it, under the lock and before the wipe.
 
   Accepted: the settings check refuses a parent that is not there, so an update
   waits while that disk is away. Where the folder's parent is the mount point
@@ -5115,8 +5141,8 @@ B1183's round 2 refuses what round 1 ignored. Serve and its settings check (`bri
   **Don't make the folder or try a file in the settings check, make more than
   its last part, leave out a direction of the overlap or a folder the bridge
   keeps files in, admit a library root or a folder of the bridge's without
-  asking it, refuse the folder because a library root is away, or start without
-  the folder.**
+  asking it, write a variable's folder into the file, refuse the folder because
+  a library root is away, or start without the folder.**
   (`TestTheUploadStagingFolderComesFromTheConfig`,
   `TestAnUploadStagingFolderThatCannotBeUsedIsRefused`,
   `TestTheUploadStagingFolderStandsApart`,
@@ -5128,8 +5154,14 @@ B1183's round 2 refuses what round 1 ignored. Serve and its settings check (`bri
   `TestServeDoesNotStartOverAnUploadFolderItCannotUse`,
   `TestServePreparesUploadsInTheFolderItIsTold`,
   `TestAPublicServeFinishesAnUploadBesideALibraryItCannotRead`,
-  `TestTheCommandLineKeepsOtherFoldersOffTheUploads` and
-  `TestAFolderThatOverlapsTheUploadFolderIsRefusedAtTheConsole` pin it.)
+  `TestTheCommandLineKeepsOtherFoldersOffTheUploads`,
+  `TestAFolderThatOverlapsTheUploadFolderIsRefusedAtTheConsole`,
+  `TestAPublicStartIsRefusedWhoseLibraryLeadsToTheUploadFolderItMakes`,
+  `TestARootAddedOverAnUploadFolderSetSinceWipesNothing`,
+  `TestARenditionsMoveOverAnUploadFolderSetSinceIsRefused`,
+  `TestACLIWritersSaveKeepsTheUploadFolderTheFileNames`,
+  `TestAWriterKeepsTheUploadFolderTheFileNames` and
+  `TestLibraryAddAsksForTheUploadFolderTheFileNames` pin it.)
 
 - **…and a listing of the backups folder that `os.ReadDir` answers as not
   there, or as not a directory, asks Lstat before it answers** (2026-10-31,
@@ -5150,6 +5182,27 @@ B1183's round 2 refuses what round 1 ignored. Serve and its settings check (`bri
   `syscall.ENOTDIR`, which on Windows is an absence.**
   `TestWhatIsWhereTheBackupsFolderGoesListsAlikeOnEveryOS` pins it on every
   OS: its seam (`SetReadDirForTest`) lists as Windows does.
+
+- **…and a DEFAULT splits the halves too, when a writer can store what `Load`
+  would replace** (#1042). `applyDefaults` runs in `Load` alone, and before
+  the `BRIDGE_*` overrides, so its `if c.LibraryName == ""` reached neither
+  the settings PATCH nor an override: `PATCH {"libraryName":""}` answered
+  `live`, the running bridge served `""` in `/v1/health` and in every pairing
+  QR's `name=` (which the app refuses), and a restart served
+  `DefaultLibraryName`. The default now lives in `Normalize`, which every
+  writer runs before it saves, so no writer can store a name `Load` would
+  serve differently. **Refuse a blank that would replace a name, default one
+  that loses nothing**: the PATCH answers a blank name with 400 `validate`,
+  because defaulting it would replace the operator's name with one nobody
+  chose, while init treats a blank `--name` as none (the kept or host name,
+  as `--name ""` and Enter at the prompt). **Trim with
+  `config.TrimLibraryName`, never `strings.TrimSpace`**: the app's pairing
+  parser refuses a `name=` that its `.whitespacesAndNewlines` trim changes,
+  and that set is `unicode.IsSpace` plus U+200B ZERO WIDTH SPACE (every
+  scalar enumerated on both sides). Don't move the default back into
+  `applyDefaults`, and don't turn it into a `Validate` refusal: a
+  `BRIDGE_LIBRARY_NAME` of spaces would then stop a bridge from starting
+  after an update, over a display name.
 
 ## Every stored name is one a pairing code can carry (#1046)
 

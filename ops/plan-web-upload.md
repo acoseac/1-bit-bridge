@@ -68,7 +68,8 @@ pointing staging at another volume makes every commit a cross-device copy, and
 `atomicwrite.RenameWithRetry` retries `os.Rename` — it does not handle `EXDEV`.
 An inert knob an operator can set and that silently does nothing is worse than
 none. It came back with what it needs, a copy to a hidden name in the library's
-own staging folder, checked, synced and renamed into place
+own staging folder, hashed as it is written, synced and renamed into place, and
+a mark of the upload in the library, which the commit asks for
 (`internal/upload/staging.go`, the record in `ops/engineering-log/2026-12/`),
 for libraries where every chunk is a remote write.
 

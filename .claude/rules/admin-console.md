@@ -156,7 +156,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   same-filesystem renames. Staging under `dataDir` is a cross-device copy
   wherever the library is a separate mount — the normal case. Only
   `upload.stagingDir`, off unless set, stages elsewhere (the next bullet).
-- **With `upload.stagingDir` set, a new session is staged in that folder under a hash of its root, and its commit copies each file to a new hidden one in the root's own `.bridge-upload/`, checks its length and SHA-256, syncs, closes, renames it into place and deletes the part last** (2026-12-28, backlog B1946) **Don't write under a file's final name or remove first what it replaces, copy a file without asking for its library again, tell a session's root by its manifest, look for a session anywhere but in `places`, let a place that cannot be read hide a session in another, let the sweep or an abandon touch a session whose commit runs, remove from that folder anything but an expired session of a configured root, or fall back to the library where the folder cannot be used.** → History-rules-admin-console.md
+- **With `upload.stagingDir` set, a new session is staged in that folder under a hash of its root and leaves a mark in the root's own `.bridge-upload/` (`sessionDoc.mark`); its commit asks for the mark at its start and for each file, copies the file to a new hidden one there, hashing what it writes and reading nothing back, syncs, closes, asks for the mark again, renames the copy into place and deletes the part last** (2026-12-28, backlog B1946, two rounds) **Don't write under a file's final name or remove first what it replaces, copy a file without asking the guard and for the mark, make a folder in the library after a copy without asking for the mark again, take a mark away before its session or because its session is not found (it goes by its age), claim the mark shows more than that the library changed after the upload began, tell a session's root by its manifest, look for a session anywhere but in `places`, look again for the folder a session was found in (`sessionDoc.dir`) or make it again, let a place that cannot be read hide a session in another or a list leave one out, let the sweep or an abandon touch a session whose commit runs, remove from that folder anything but an expired session of a configured root, or fall back to the library where the folder cannot be used.** → History-rules-admin-console.md
 - **An upload may name a dot-named folder where a scan walks it ("...And Justice for All", ".38 Special") and no other: each folder of its path is asked `fsutil.HiddenDir`, and the file its leading dot alone, since a scan takes no dot-named file** (2026-12-23, backlog B1651) **Don't take a segment's role from anything but its place in the path, ask `HiddenDir` of the file, or ask `ValidateRelPath` or `IsUnderStaging` about a folder's path alone.** → History-rules-admin-console.md
 - **The durable upload offset is the meta record, never the staged file's
   size**; ordering is bytes → fsync → offset → fsync, and every open truncates
@@ -248,7 +248,9 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   staging left on a bare mount point; asked at every chunk, the answer never
   kept; staging in `upload.stagingDir`'s folder is in no root, so its chunks
   are taken, B1946), a commit's destinations (`commitTargets`; one that copies
-  asks again before each file, `copyIn`, B1946), a restore's
+  asks again before each file, `copyIn`, and for the upload's mark as well,
+  since this guard takes a bare mount point for a library nothing is indexed
+  of, B1946), a restore's
   (`guardRestore`). A session in no root, or a restore entry in no root's
   trash, asks every root's own look, since its id names no root: with more
   than one root, one gone for good is then answered so too while any root's
