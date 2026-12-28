@@ -84,6 +84,10 @@ On go1.27.5, linux/amd64, with the release tags: `go test -race` of `internal/ta
 pass), and of the ten new ones twenty times over. No failure, no skip and no race. gofmt, `go vet ./...`, `go vet` of
 `internal` and `cmd` for Windows and of the two packages for macOS, and `make docs-check` are clean.
 
+Without the race detector, every test of `cmd/bridge` (2,084 pass; seven skip, for want of root, of a volume that folds
+case, or of TCP ports handed out in sequence), `internal/admin`, `internal/config`, `scripts` and `deploy/windows`: no
+failure. `make test`, which is the whole suite with that detector, and `make build-all` were not run.
+
 ### Not verified
 
 A real boot, a real restart of Tailscale, and the Mac app started by a LaunchAgent: Tailscale is a stand-in in every
