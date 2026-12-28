@@ -5118,8 +5118,9 @@ B1183's round 2 refuses what round 1 ignored. Serve and its settings check (`bri
   a folder that is away, the run restarts the bridge, and a loopback serve then
   refuses to start while the folder is away.
   The unit is `Type=simple`: `restart` waits until the old process has stopped,
-  and not until the new one answers, so the page init opens can come before the
-  bridge does.
+  and not until the new one answers. init then waits two seconds at most for the
+  console's port (`packaging.WaitForListen`) before it opens the page, as
+  before, so a bridge that takes longer to start again comes after its page.
   **Don't go back to `enable --now`, which leaves a running bridge on its old
   settings, or install over a kept config before `prepareServiceDataDir` has
   asked what serve refuses.**
