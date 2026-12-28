@@ -17,9 +17,12 @@ import (
 //
 // Env-gated and skipped in CI. Run it by hand against a real library:
 //
-//	ACOUSTID_API_KEY=<key> \
+//	ACOUSTID_API_KEY=<key> ACOUSTID_USER_KEY=<your user key> \
 //	BRIDGE_ACOUSTID_CONTROL_DIR=/path/to/audio \
 //	go test ./internal/acoustid/ -run TestAcoustIDCoverageControl -v -count=1 -timeout 60m
+//
+// Without the user key it runs until 1 January 2027, from when AcoustID
+// refuses every lookup that has none.
 //
 // # Why this is a test and not a script
 //
@@ -76,7 +79,8 @@ func TestAcoustIDCoverageControl(t *testing.T) {
 	}
 	t.Logf("control set: %d file(s) under %s", len(files), dir)
 
-	client := NewClient("", key, "1-bit-bridge-control/0 (+https://github.com/acoseac/1-bit-bridge)", nil, onSwitches)
+	client := NewClient("", key, "1-bit-bridge-control/0 (+https://github.com/acoseac/1-bit-bridge)", nil, onSwitches).
+		WithLiveKeys(func() Keys { return Keys{App: key, User: os.Getenv("ACOUSTID_USER_KEY")} })
 	ctx := context.Background()
 
 	var tally controlTally

@@ -222,9 +222,10 @@ func TestLookupRateLimitCarriesRetryAfter(t *testing.T) {
 	}
 }
 
-// TestLookupNeverLeaksTheAPIKey — the request URL carries `client=<key>` and a
-// multi-kilobyte fingerprint. net/url's own error type stringifies with the
-// full URL, so any error path that wraps it naively leaks the key into logs.
+// TestLookupNeverLeaksTheAPIKey — the request URL carries a multi-kilobyte
+// fingerprint, and carried the key until backlog B1972 moved it to a header.
+// net/url's own error type stringifies with the full URL, so any error path
+// that wraps it naively puts what it holds into the logs.
 func TestLookupNeverLeaksTheAPIKey(t *testing.T) {
 	t.Run("transport failure", func(t *testing.T) {
 		// No listener can own port zero, unlike a released ephemeral port.
@@ -257,13 +258,12 @@ func TestLookupNeverLeaksTheAPIKey(t *testing.T) {
 	})
 }
 
-// TestLookupRedirectGuard — this was the only outbound client in the repo
-// following redirects to arbitrary hosts (enrich/deezer, updater/github,
-// upnp/discovery and dlna/discovery all pin theirs). Defence in depth rather
-// than a live hole — the production base URL is a constant, no Authorization
-// header travels, and a redirect does not carry the query string that holds the
-// key — but "the base is a constant" stops being true the first time someone
-// points it at a proxy.
+// TestLookupRedirectGuard — the keys travel in headers of AcoustID's own, which
+// net/http copies onto every hop, whatever host it names, so the guard is what
+// keeps them with the service (enrich/deezer, updater/github, upnp/discovery
+// and dlna/discovery all pin their redirects). The production base URL is a
+// constant, and "the base is a constant" stops being true the first time
+// someone points it at a proxy.
 func TestLookupRedirectGuard(t *testing.T) {
 	// NOTE both servers are on 127.0.0.1 and differ only by PORT, which is the
 	// realistic shape of the thing being guarded against — a redirect naming
@@ -299,14 +299,17 @@ func TestLookupRedirectGuard(t *testing.T) {
 
 	t.Run("still follows a hop within the base host", func(t *testing.T) {
 		// Host-scoped, not a blanket ban: a same-host redirect is ordinary
-		// server behaviour and must keep working.
+		// server behaviour and must keep working, and both keys go with it.
 		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 			if !strings.HasSuffix(r.URL.Path, "/moved") {
 				http.Redirect(w, r, r.URL.Path+"/moved?"+r.URL.RawQuery, http.StatusFound)
 				return
 			}
+			if got := keysOf(r); got != bothKeys {
+				t.Errorf("the hop came with %+v, want %+v", got, bothKeys)
+			}
 			fmt.Fprint(w, `{"status":"ok","results":[{"id":"x","score":0.9}]}`)
-		})
+		}).WithLiveKeys(func() Keys { return bothKeys })
 		res, err := c.Lookup(context.Background(), testFP())
 		if err != nil {
 			t.Fatalf("Lookup across a same-host redirect: %v", err)
@@ -414,8 +417,8 @@ func TestIsTransientSurvivesATypedNilEnvelope(t *testing.T) {
 	}
 }
 
-// wantKeyRefusal holds KeyRefusal and UserKeyRequired to one answer: the key
-// refused for reason or, where reason is empty, not refused.
+// wantKeyRefusal holds KeyRefusal, UserKeyRequired and UserKeyRefused to one
+// answer: a key refused for reason or, where reason is empty, none refused.
 func wantKeyRefusal(t *testing.T, err error, reason string) {
 	t.Helper()
 	got, refused := KeyRefusal(err)
@@ -424,6 +427,9 @@ func wantKeyRefusal(t *testing.T, err error, reason string) {
 	}
 	if got, want := UserKeyRequired(err), reason == "a user key is required (code 21)"; got != want {
 		t.Errorf("UserKeyRequired of a %T = %v, want %v", err, got, want)
+	}
+	if got, want := UserKeyRefused(err), reason == "wrong user key (code 6)" || reason == userKeyNotSent; got != want {
+		t.Errorf("UserKeyRefused of a %T = %v, want %v", err, got, want)
 	}
 }
 
@@ -714,9 +720,9 @@ func TestRateLimitErrorIsNilSafe(t *testing.T) {
 // either way until the moment the two disagree.
 func TestLookupReadsTheLiveKeyOnce(t *testing.T) {
 	var reads int
-	c := NewClient("", "", "ua", nil, onSwitches).WithLiveAPIKey(func() string {
+	c := NewClient("", "", "ua", nil, onSwitches).WithLiveKeys(func() Keys {
 		reads++
-		return "k"
+		return Keys{App: "k"}
 	})
 	// A dead base URL: the request fails, but only AFTER the key has been
 	// read and the query built, which is the part under test.
@@ -733,7 +739,7 @@ func TestLookupReadsTheLiveKeyOnce(t *testing.T) {
 func TestLookupRefusesAnEmptyLiveKey(t *testing.T) {
 	key := ""
 	c := NewClient("", "constructed-key", "ua", nil, onSwitches).
-		WithLiveAPIKey(func() string { return key })
+		WithLiveKeys(func() Keys { return Keys{App: key, User: "a-user-key"} })
 	_, err := c.Lookup(t.Context(), Fingerprint{Value: "AQAA", Duration: 30})
 	if err == nil || !strings.Contains(err.Error(), "no API key") {
 		t.Errorf("err = %v, want the no-API-key refusal — the live empty value must beat "+

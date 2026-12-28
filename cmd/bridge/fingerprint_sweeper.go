@@ -224,12 +224,23 @@ func fingerprintGates(liveCfg func() *config.Config, toolchain *fingerprintToolc
 // switched on while enrich.enabled is off.
 const fingerprintEnrichmentOff = "enrichment_off"
 
-// What a pass AcoustID's refusal of the key ended says of itself
-// (admin.FingerprintSweepCounts.KeyRefused; backlog B1824): the key is wrong,
-// or AcoustID asks for a user's key, which no key saved in Settings answers.
+// liveAcoustIDKeys gives serve's AcoustID client the keys of the config in
+// effect, both of one read of it: with a read for each, a save between the two
+// would pair an old key with a new one (backlog B1972).
+func liveAcoustIDKeys(liveCfg func() *config.Config) func() acoustid.Keys {
+	return func() acoustid.Keys {
+		live := liveCfg().Fingerprint
+		return acoustid.Keys{App: live.ResolvedAPIKey(), User: live.ResolvedUserKey()}
+	}
+}
+
+// What a pass a refused key ended says of itself
+// (admin.FingerprintSweepCounts.KeyRefused; backlog B1824), by what its
+// operator has to do: check the application key, or add or check the user key.
 const (
 	fingerprintKeyInvalid      = "invalid"
 	fingerprintUserKeyRequired = "user_key_required"
+	fingerprintUserKeyInvalid  = "user_key_invalid"
 )
 
 // admitted asks enrich.enabled again just before the sweep writes what a
@@ -276,6 +287,8 @@ func (s *fingerprintSweeper) sweep(ctx context.Context) *admin.FingerprintSweepC
 		counts.KeyRefused = fingerprintKeyInvalid
 		if acoustid.UserKeyRequired(stopped) {
 			counts.KeyRefused = fingerprintUserKeyRequired
+		} else if acoustid.UserKeyRefused(stopped) {
+			counts.KeyRefused = fingerprintUserKeyInvalid
 		}
 	}
 	// Cache writes complete before the re-queue: the enricher must be able to

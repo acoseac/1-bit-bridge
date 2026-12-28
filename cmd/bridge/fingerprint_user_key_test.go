@@ -1,17 +1,30 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/acoseac/1-bit-bridge/internal/acoustid"
+	"github.com/acoseac/1-bit-bridge/internal/admin"
+	"github.com/acoseac/1-bit-bridge/internal/auth"
+	"github.com/acoseac/1-bit-bridge/internal/config"
+	bridgefs "github.com/acoseac/1-bit-bridge/internal/fs"
+	"github.com/acoseac/1-bit-bridge/internal/logging/loggingtest"
+	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
 
-// The AcoustID user key in the commands (backlog B1972): `bridge fingerprint`
-// sends it beside the application key, and `bridge doctor` warns while there
-// is none, since from 1 January 2027 AcoustID refuses a lookup without one.
+// The AcoustID user key (backlog B1972): serve's fingerprint sweep and
+// `bridge fingerprint` send it beside the application key, and `bridge doctor`
+// warns while there is none, since from 1 January 2027 AcoustID refuses a
+// lookup without one.
 
 // The two keys the cases here hold, so that a key that turns up where it must
 // not is known by its own words.
@@ -44,6 +57,199 @@ func requireNeitherKey(t *testing.T, where, text string) {
 			t.Errorf("%s holds %s:\n%s", where, key, text)
 		}
 	}
+}
+
+// TestServesLookupsTakeBothKeysFromOneReadOfTheSettings: the settings hold
+// another pair at every read, so a pair of two reads would show.
+func TestServesLookupsTakeBothKeysFromOneReadOfTheSettings(t *testing.T) {
+	setAcoustIDVariables(t, "", "")
+	reads := 0
+	keys := liveAcoustIDKeys(func() *config.Config {
+		reads++
+		return &config.Config{Fingerprint: config.FingerprintConfig{
+			APIKey: fmt.Sprintf("app-%d", reads), UserKey: fmt.Sprintf("user-%d", reads),
+		}}
+	})
+	for lookup := 1; lookup <= 2; lookup++ {
+		want := acoustid.Keys{App: fmt.Sprintf("app-%d", lookup), User: fmt.Sprintf("user-%d", lookup)}
+		if got := keys(); got != want {
+			t.Errorf("lookup %d has %+v, want %+v, both of one read", lookup, got, want)
+		}
+	}
+}
+
+// acoustIDFrom2027 answers as AcoustID does from 1 January 2027: a match for
+// the right two keys, and for any others the refusal of the first that is
+// wrong or missing.
+func acoustIDFrom2027(w http.ResponseWriter, r *http.Request) {
+	answer := switchAcoustIDMatch
+	switch user := r.Header.Get("Acoustid-User-Key"); {
+	case keyOf(r) != sentinelAppKey:
+		answer = refusedKeyAnswer
+	case user == "":
+		answer = userKeyRequiredAnswer
+	case user != sentinelUserKey:
+		answer = refusedUserKeyAnswer
+	}
+	if answer != switchAcoustIDMatch {
+		w.WriteHeader(http.StatusBadRequest)
+	}
+	_, _ = io.WriteString(w, answer)
+}
+
+// sweptByConsole is what serve makes of the two keys: the fingerprint sweep,
+// whose client reads them from the live settings, and the console that saves
+// them there, starts a pass and shows what the last one came to.
+type sweptByConsole struct {
+	*keyedSweep
+	console http.Handler
+}
+
+// newSweptByConsole runs the sweep over one song and a bridge.yaml that holds
+// app and user, and returns once its first pass has ended.
+func newSweptByConsole(t *testing.T, answer http.HandlerFunc, app, user string) *sweptByConsole {
+	t.Helper()
+	setAcoustIDVariables(t, "", "")
+	cfgPath, dataDir := lockTestConfig(t, []string{libraryDir(t, "Music")},
+		fmt.Sprintf("fingerprint:\n  enabled: true\n  apiKey: %q\n  userKey: %q\n", app, user))
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder := config.NewRuntimeConfig(cfg)
+	k := newKeyedSweep(t, answer, "a.flac")
+	k.sweeper.client = acoustid.NewClient(k.acoustid.srv.URL, "", "ua", k.acoustid.srv.Client(), onSwitches).
+		WithLiveKeys(liveAcoustIDKeys(holder.Load))
+
+	tokens, err := auth.OpenStore(filepath.Join(dataDir, "tokens.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sweepNow := make(chan struct{}, 1)
+	status := &sweepStatus[admin.FingerprintSweepCounts]{}
+	console, err := admin.New(admin.Deps{
+		CfgHolder: holder, CfgPath: cfgPath, Auth: tokens,
+		Manifest: k.store, Scanner: manifest.NewScanner(cfg.LibraryRoots, k.store, ""), Resolver: bridgefs.New(cfg.LibraryRoots),
+		StartedAt: time.Now(), Restart: func() {},
+		FingerprintState:        fingerprintStateClosure(alwaysOn, alwaysOn, nil, status),
+		TriggerFingerprintSweep: nudgeTriggerClosure(sweepNow),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSwitchSweeper(t, k.sweeper, alwaysOn, alwaysOn, sweepNow, status)
+	sweepEnded(t, status)
+	return &sweptByConsole{keyedSweep: k, console: console.Handler()}
+}
+
+// ask sends the console a request, which it must answer with want, and returns
+// the answer, in which neither key may stand.
+func (k *sweptByConsole) ask(t *testing.T, method, path, body string, want int) []byte {
+	t.Helper()
+	req := httptest.NewRequest(method, "http://127.0.0.1:7789"+path, strings.NewReader(body))
+	req.RemoteAddr = "127.0.0.1:50000"
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	k.console.ServeHTTP(rec, req)
+	if rec.Code != want {
+		t.Fatalf("%s %s answered %d, want %d:\n%s", method, path, rec.Code, want, rec.Body)
+	}
+	requireNeitherKey(t, "the answer to "+method+" "+path, rec.Body.String())
+	return rec.Body.Bytes()
+}
+
+// lastPass is what the Jobs page is told of the last pass.
+func (k *sweptByConsole) lastPass(t *testing.T) passResult {
+	t.Helper()
+	var jobs struct {
+		Fingerprint struct {
+			Last passResult `json:"last"`
+		} `json:"fingerprint"`
+	}
+	if err := json.Unmarshal(k.ask(t, http.MethodGet, "/api/jobs", "", http.StatusOK), &jobs); err != nil {
+		t.Fatal(err)
+	}
+	return jobs.Fingerprint.Last
+}
+
+// theSongWasFound is what the Jobs page is told of a pass that found the one
+// song.
+var theSongWasFound = passResult{Candidates: 1, Resolved: 1, Requeued: 1}
+
+// TestTheNextPassUsesTheKeySavedInTheConsole: a pass whose keys AcoustID
+// refuses, or that holds a key no header can carry, stops, keeps nothing for
+// the song and says which key it was. Once that key is saved in Settings, the
+// next pass of the same process finds the song. No answer and no line of the
+// log holds either key.
+func TestTheNextPassUsesTheKeySavedInTheConsole(t *testing.T) {
+	const (
+		saveAppKey  = `{"fingerprintApiKey":"` + sentinelAppKey + `"}`
+		saveUserKey = `{"fingerprintUserKey":"` + sentinelUserKey + `"}`
+	)
+	for _, tc := range []struct {
+		name       string
+		app, user  string // in bridge.yaml at first
+		asked      int    // the lookups of the first pass
+		keyRefused string // what that pass says of itself
+		reason     string // and logs
+		save       string // the right key, as the Settings page sends it
+	}{
+		{"no user key", sentinelAppKey, "", 1,
+			"user_key_required", "a user key is required (code 21)", saveUserKey},
+		{"a wrong user key", sentinelAppKey, sentinelUserKey + "-wrong", 1,
+			"user_key_invalid", "wrong user key (code 6)", saveUserKey},
+		{"a line break in the user key", sentinelAppKey, sentinelUserKey + "\nmore", 0,
+			"user_key_invalid", "the user key was not sent", saveUserKey},
+		{"a line break in the application key", sentinelAppKey + "\nmore", sentinelUserKey, 0,
+			"invalid", "the application key was not sent", saveAppKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := loggingtest.Record(t)
+			k := newSweptByConsole(t, acoustIDFrom2027, tc.app, tc.user)
+			if got, want := k.lastPass(t), (passResult{Candidates: 1, KeyRefused: tc.keyRefused}); got != want {
+				t.Errorf("the Jobs page is told %+v of the first pass, want %+v", got, want)
+			}
+			if n := k.acoustid.count(); n != tc.asked {
+				t.Errorf("AcoustID heard %d lookups in the first pass, want %d", n, tc.asked)
+			}
+			k.wantKept(t, "after the first pass", map[string]string{"a.flac": keptNothing})
+			if lines := rec.Failures(); len(lines) != 1 || !strings.Contains(lines[0], keyRefusedLine) || !strings.Contains(lines[0], tc.reason) {
+				t.Errorf("the first pass logged, want one line, %q with %q:\n%s", keyRefusedLine, tc.reason, strings.Join(lines, "\n"))
+			}
+
+			k.ask(t, http.MethodPatch, "/api/settings", tc.save, http.StatusOK)
+			k.ask(t, http.MethodPost, "/api/fingerprint/sweep", "", http.StatusAccepted)
+			eventually(t, func() bool { return k.lastPass(t) == theSongWasFound }, "the Jobs page to be told of a pass that found the song")
+			k.wantKept(t, "after the next pass", map[string]string{"a.flac": keptMatch})
+			if n := k.acoustid.count(); n != tc.asked+1 {
+				t.Errorf("AcoustID heard %d lookups in both passes, want %d", n, tc.asked+1)
+			}
+			for _, page := range []string{"/api/settings", "/settings", "/jobs"} {
+				k.ask(t, http.MethodGet, page, "", http.StatusOK)
+			}
+			if lines := rec.Carrying(sentinelAppKey, sentinelUserKey); len(lines) != 0 {
+				t.Errorf("a key reached the log:\n%s", strings.Join(lines, "\n"))
+			}
+		})
+	}
+}
+
+// TestAnApplicationKeyAloneFindsTheSongWhereAcoustIDTakesIt: whether a lookup
+// needs a user key is AcoustID's to say, so until it asks for one a bridge
+// without it finds its songs as before.
+func TestAnApplicationKeyAloneFindsTheSongWhereAcoustIDTakesIt(t *testing.T) {
+	k := newSweptByConsole(t, func(w http.ResponseWriter, r *http.Request) {
+		if _, sent := r.Header["Acoustid-User-Key"]; sent || keyOf(r) != sentinelAppKey {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, refusedKeyAnswer)
+			return
+		}
+		_, _ = io.WriteString(w, switchAcoustIDMatch)
+	}, sentinelAppKey, "")
+	if got := k.lastPass(t); got != theSongWasFound {
+		t.Errorf("the Jobs page is told %+v of the pass, want %+v", got, theSongWasFound)
+	}
+	k.wantKept(t, "after the pass", map[string]string{"a.flac": keptMatch})
 }
 
 // TestBridgeFingerprintSendsBothKeys: each key is its flag's, else its
@@ -97,6 +303,35 @@ func TestBridgeFingerprintSendsBothKeys(t *testing.T) {
 			}
 			if !strings.Contains(stdout, "no such keys: ") {
 				t.Errorf("the report does not say what AcoustID answered:\n%s", stdout)
+			}
+			requireNeitherKey(t, "the report", stdout)
+			requireNeitherKey(t, "stderr", stderr)
+		})
+	}
+}
+
+// TestBridgeFingerprintSendsNoKeyAHeaderCannotCarry: a key with a line break
+// inside, which a variable can hold, is not sent, and the report says which
+// key it was without repeating either.
+func TestBridgeFingerprintSendsNoKeyAHeaderCannotCarry(t *testing.T) {
+	installWarmFpcalcStandIn(t)
+	for _, c := range []struct{ name, appVar, userVar, says string }{
+		{"the application key", sentinelAppKey + "\nmore", sentinelUserKey, "the application key was not sent"},
+		{"the user key", sentinelAppKey, sentinelUserKey + "\nmore", "the user key was not sent"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fingerprintSwitchCase{name: c.name}.setUp(t)
+			setAcoustIDVariables(t, c.appVar, c.userVar)
+			f := newLookupRun(t, func(_ int64, w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, switchAcoustIDMatch)
+			})
+			stdout, stderr, code := runCapture(t, "fingerprint", filepath.Join(f.dir, "lookup-1.flac"))
+			requireTheProbePassed(t, code, stderr)
+			if n := f.asked.Load(); n != 0 {
+				t.Errorf("AcoustID heard %d lookups, want none", n)
+			}
+			if !strings.Contains(stdout, c.says) {
+				t.Errorf("the report does not say %q:\n%s", c.says, stdout)
 			}
 			requireNeitherKey(t, "the report", stdout)
 			requireNeitherKey(t, "stderr", stderr)
