@@ -1705,9 +1705,15 @@
   `PathUnder` is what `WalkConfigured` names the library's paths with, by
   `filepath.Rel` and a join, so the rule has no second copy. A path that is
   not under the walked root is an error, and it ends the walk as any other
-  walk error does: the inventory is empty and no sweep removes anything. The
-  walked path in its place, or a guess, would be the defect again, since no
-  row names either. What a sweep unlinks is still the walked path.
+  walk error does: the inventory is empty and no sweep removes a rendition
+  or scratch it lists. The walked path in its place, or a guess, would be
+  the defect again. What a sweep unlinks is still the walked path.
+  **A file is known by its walked path too, asked second
+  (`sidecarIsKnown`).** Where the folder was `D:\old` and is now a junction
+  to `D:\`, the rows still record `D:\old\Artist\…`: the path the walk
+  visits, and neither the reported nor the canonical one, so every healthy
+  rendition was an orphan. **Don't look a file up by its reported name
+  alone.** `TestSidecarInventoryKnowsAFileByThePathItWalked` holds it.
   **Don't cut the walked root off a path as text (a drive's root ends in a
   separator), and don't fall back to the walked path.** The naming is a
   function of its own (`reportedSidecarPath`), because no test can walk a

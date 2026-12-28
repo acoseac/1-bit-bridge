@@ -25,7 +25,14 @@ resolves, and the reasoning in their long form, `ops/History-rules-jobs.md`.
 - **The inventory names a path with `fsutil.PathUnder`.** It was `pathUnder`, and names the paths of a library walk
   already, by `filepath.Rel` and a join. There is no second copy of the rule.
 - **A path that is not under the walked root ends the walk with an error.** The inventory is then empty, as after any
-  other walk error, and no sweep deletes anything. The walked path in its place would read as an orphan again.
+  other walk error, and no sweep deletes a rendition or scratch it lists. (A `--gc` of renditions has purged the DSD
+  render's stale scratch by then, before its walk.) The walked path in its place would read as an orphan again.
+- **A file is known by the path the walk visited too**, asked after the one it is reported by (`sidecarIsKnown`). An
+  owner whose folder was `D:\old` can put a junction to `D:\` in its place: the rows still record `D:\old\Artist\…`,
+  which is where the walk finds the files, and neither the reported name nor the canonical path is that. Every one was
+  an orphan, before this change as well. While the background sweep counted any `.flac`, one ordinary recording there
+  made more orphans than rows, and it refused; with renditions alone it would have deleted them all. Asking twice can
+  only make more files known.
 - **The naming is a function of its own**, `reportedSidecarPath`: no test can walk a drive's root, but a test can ask
   the function about one. The walk calls it once, for scratch files and candidates alike.
 - **The background sweep takes renditions only**, by the same `ConsiderVariantSidecar` as the others. Its own, wider
@@ -42,8 +49,8 @@ resolves, and the reasoning in their long form, `ops/History-rules-jobs.md`.
 
 ### Tests
 
-Five new tests. A first commit holds them beside the old cut, which it only moves into the new function. The four that
-run on Linux were red there:
+Six new tests. A first commit holds five of them beside the old cut, which it only moves into the new function. The four
+that run on Linux were red there:
 
 - `TestAWalkedPathIsReportedUnderTheConfiguredFolder`: the row of a walked root that ends in a separator, `/`. Its three
   other rows hold what was right already;
@@ -54,6 +61,10 @@ run on Linux were red there:
 
 The fifth, `TestAWalkOfAWholeVolumeIsReportedUnderTheConfiguredFolder`, asks the function for Windows' own spellings of
 such a root: a drive's, a volume's by its GUID and a share's. It was compiled here and not run.
+
+The sixth, `TestSidecarInventoryKnowsAFileByThePathItWalked`, came with the review: three renditions recorded in a folder
+of a volume, and the variants directory a link to the volume. Before `sidecarIsKnown` it was red, with all four files
+listed; now only the one without a row is.
 
 Eight older tests, and the helper that fills their folders, write files named as renditions now, since the sweep takes
 no others. Their assertions are as they were. The test of the wider rule went with it.
@@ -86,6 +97,10 @@ On Linux with go 1.27.5 and the release tags, all passed:
 - `go vet ./...`, `go vet ./internal/... ./cmd/...` for Windows, and `go vet` of the three packages for macOS and for
   32-bit Linux; gofmt on the three; `go test -c` of `internal/integrity` for Windows; `scripts/qualification-version`
   and `make docs-check`.
+
+After the review's change, on a Mac with the same go: `internal/integrity` and `internal/fsutil` whole and the tests of
+`cmd/bridge` that match `Sidecar|Orphan|Variant|Walk|Junction|GC`, under `-race`, and `go vet` of `internal/integrity`
+for Windows.
 
 `make test` and `make build-all` were not run.
 
