@@ -23,8 +23,8 @@ album from the container path, and the reasoning in its long form, `ops/History-
   of those either, the last name of a role we don't know, as before. **The album's** is the `AlbumArtist`s. One stands
   in for the other only where the server sent none.
 - **Several names of one credit** are joined with `"; "` in the server's order, as the several artists of a file are,
-  and the album is grouped by the first of them ("Various Artists" is taken whole). An exact repeat is dropped within one credit only: a name may stand in
-  both.
+  and the album is grouped by the first of them ("Various Artists" is taken whole). An exact repeat is dropped within
+  one credit only: a name may stand in both.
 - **No name is split** at a comma or a semicolon, none is taken from `dc:creator`, and no compilation is guessed from a
   name.
 - **A library imported before this repairs itself.** The walk compares both fields with the stored row, and the update
@@ -44,8 +44,9 @@ Five tests are new, and no older one was edited. A first commit holds them besid
 what was red there was red by a wrong name. On 096be1f7's code:
 
 - `TestParseDIDL_ReadsBothArtistCreditsByRole` was red in 21 of its 25 cases (one of them, a `Performer` in another
-  letter case before an unknown role, came in review: without it, a parser that misses that spelling stays green). Green were a `Performer` before a name
-  without a role, several unknown roles, an unknown role alone, and no artist at all.
+  letter case before an unknown role, came in review: without it, a parser that misses that spelling stays green).
+  Green were a `Performer` before a name without a role, several unknown roles, an unknown role alone, and no artist at
+  all.
 - `TestParseDIDL_ReadsBackTheCreditsOurServerWrites`, an item the bridge's own builder writes, was red.
 - `TestIngester_Run_ACompilationKeepsItsPerformersAndItsAlbum`, two tracks by two people through a whole walk into a
   real store, was red in both orders of the elements.
