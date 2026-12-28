@@ -205,6 +205,38 @@ func TestAPortHeldOnEveryAddressIsNotFree(t *testing.T) {
 	}
 }
 
+// TestAPortNothingHoldsIsFreeOnEveryAddress is the other side of a held port,
+// for real and on every platform. A check binds 127.0.0.1, then ::1, then the
+// address the settings name, and lets each go before the next, so none of them
+// stands in the way of the last. If one did, a bridge set as `bridge init` sets
+// it would never find its port free. A draw whose port another process takes
+// once this test lets it go says nothing, and another is made.
+func TestAPortNothingHoldsIsFreeOnEveryAddress(t *testing.T) {
+	for _, tc := range []struct{ name, host string }{
+		{"every address", ""},
+		{"every IPv4 address", "0.0.0.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for range 20 {
+				lis, err := net.Listen("tcp", ":0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				port := lis.Addr().(*net.TCPAddr).Port
+				if err := lis.Close(); err != nil {
+					t.Fatal(err)
+				}
+				c := gradePort(t, Deps{}, checkNamePortAPI, port, net.JoinHostPort(tc.host, strconv.Itoa(port)))
+				if c == ok(checkNamePortAPI, fmt.Sprintf("free (:%d)", port)) {
+					return
+				}
+				t.Logf("drawing another port: %+v", c)
+			}
+			t.Error("none of 20 ports was free, each just let go by this test")
+		})
+	}
+}
+
 // TestAPortNoCheckGradesIsAskedForNowhere: naming an address brings no bind to
 // a port the ladder answers before it asks: port 0, one the run leaves, one
 // the caller bound, and the defaults that stand in for settings that do not
