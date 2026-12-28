@@ -5330,6 +5330,13 @@ B1183's round 2 refuses what round 1 ignored. Serve and its settings check (`bri
   console set to code page 437. The record is
   `ops/engineering-log/2026-12/2026-12-28-b1832--fix-b1832-autostart.md`.
 
+- **`logging.Component` resolves `slog.Default()` at LOG time, not construction.**
+  Package-level `var logger = logging.Component(...)` runs during package init,
+  before `main()` calls `logging.Init()` — a captured-handler shape would lock
+  every logger to the pre-Init handler forever and Windows service log redirects
+  would never reach them. No `log.Printf` anywhere in `internal/`; that is also
+  what makes the CodeQL log-injection dismissal sound.
+
 ## Every stored name is one a pairing code can carry (#1046)
 
 - **…and every stored name is one a pairing code can CARRY** (#1046). The

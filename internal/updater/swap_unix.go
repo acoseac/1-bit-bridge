@@ -215,6 +215,10 @@ func keepInstalledOwner(dst, staged string, mode os.FileMode) error {
 			"path", dst, "err", err)
 		return nil
 	}
+	if !errors.Is(err, fsutil.ErrOwnerChangeRefused) {
+		// Neither of the two below would help.
+		return fmt.Errorf("%w; nothing was installed", err)
+	}
 	return fmt.Errorf("%w; nothing was installed: update as the user who owns the program, or make the program executable by everybody", err)
 }
 

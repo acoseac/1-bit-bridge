@@ -41,7 +41,7 @@ down. The rule is in `.claude/rules/config-lifecycle.md`, beside the entry of #1
 
 Over a program that not everybody may run, on a file system or in a container that allows no change of owner, an update
 by root is now refused also where the bridge itself runs as root and could have started the new program. Before, it was
-installed. A program that is root's already needs no change and is not concerned.
+installed. A program whose owner and group are root's already needs no change and is not concerned.
 
 ### Known and left open
 
