@@ -913,6 +913,13 @@ type Deps struct {
 	// pilot + listener composition need a clean boot).
 	TailscaleDisable func()
 
+	// TailscaleRunning says which Tailscale backend this process still
+	// runs: cli (the auto-pilot, until it is stopped), tsnet (the built-in
+	// node, until the process ends) or disabled (neither). It reads memory
+	// alone and never the configured mode, which a save can have moved away
+	// from what serve started. Nil where nothing is wired.
+	TailscaleRunning func() config.TailscaleMode
+
 	// UPnPUpstream is the admin-side gateway to the upstream
 	// MediaServer feature (bridge PR E). Wired to an adapter around
 	// the cmd/bridge upnpUpstreamLifecycle so the Devices page can
@@ -1342,6 +1349,10 @@ type TailscaleStatus struct {
 	// an identical misleading "Disabled" badge because the tile read
 	// only runtime CLI detection. Empty only in legacy snapshots.
 	Mode string `json:"mode,omitempty"`
+	// DisablePending reports that Mode is "disabled" while this process
+	// still has its built-in node, which only a restart takes down: until
+	// then the bridge may stay reachable through it.
+	DisablePending bool `json:"disablePending,omitempty"`
 	// PublicMode reports whether the bridge is in public/autocert mode,
 	// where the Tailscale auto-pilot doesn't apply at all. The tile
 	// greys out / hides itself in that case rather than showing a

@@ -304,10 +304,17 @@ func startTailscaleRig(t *testing.T, mode config.TailscaleMode) *tailscaleRig {
 	srv.deps.CfgHolder.Store(cfg)
 	recordBootRead(t, srv, cfgPath)
 	r := &tailscaleRig{srv: srv, cfgPath: cfgPath, running: mode}
-	srv.deps.TailscaleDisable = r.stop
+	srv.deps.TailscaleRunning, srv.deps.TailscaleDisable = r.runs, r.stop
 	r.ts = httptest.NewServer(srv.Handler())
 	t.Cleanup(r.ts.Close)
 	return r
+}
+
+// runs is the console's TailscaleRunning: what the process runs now.
+func (r *tailscaleRig) runs() config.TailscaleMode {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.running
 }
 
 // stop is the console's TailscaleDisable: it ends the cli helper, and notes
@@ -386,6 +393,46 @@ func TestTurningTailscaleOffAnswersFromWhatTheProcessRuns(t *testing.T) {
 				if seen != "published disabled, saved disabled" {
 					t.Errorf("the helper was told to stop with the settings %s, want both disabled", seen)
 				}
+			}
+		})
+	}
+}
+
+// TestTurningTailscaleOffPromisesNoStopItCannotMake: with nothing wired that
+// says what the process runs, or with the cli helper running and nothing wired
+// that stops it, a save that turns Tailscale off asks for a restart and stops
+// nothing. The reason does not name the built-in node, so a wire left out of
+// serve is not taken for a node that is there.
+func TestTurningTailscaleOffPromisesNoStopItCannotMake(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		unwire func(*Deps)
+	}{
+		{"nothing says what runs", func(d *Deps) { d.TailscaleRunning = nil }},
+		{"nothing stops the cli helper", func(d *Deps) { d.TailscaleDisable = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _, _ := newTestServer(t)
+			var stops atomic.Int32
+			srv.deps.TailscaleRunning = func() config.TailscaleMode { return config.TailscaleModeCLI }
+			srv.deps.TailscaleDisable = func() { stops.Add(1) }
+			tc.unwire(&srv.deps)
+			ts := httptest.NewServer(srv.Handler())
+			defer ts.Close()
+
+			got, _ := patchSettingsExpect(t, ts, `{"tailscaleMode":"disabled"}`, http.StatusOK)
+			answer := got.Fields["tailscaleMode"]
+			if answer.Status != applyRestart {
+				t.Errorf("the answer is %q, want %q", answer.Status, applyRestart)
+			}
+			if answer.Reason == "" || strings.Contains(answer.Reason, "built-in") {
+				t.Errorf("the reason is %q, want one that does not name the built-in node", answer.Reason)
+			}
+			if !got.RestartRequired {
+				t.Error("restartRequired is false, want true")
+			}
+			if n := stops.Load(); n != 0 {
+				t.Errorf("the helper was told to stop %d times, want none", n)
 			}
 		})
 	}

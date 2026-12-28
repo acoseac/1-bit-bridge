@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -12,6 +15,9 @@ import (
 	"strings"
 	"testing"
 
+	"tailscale.com/ipn/ipnstate"
+
+	"github.com/acoseac/1-bit-bridge/internal/admin"
 	"github.com/acoseac/1-bit-bridge/internal/config"
 )
 
@@ -54,6 +60,85 @@ func TestTailscaleAdminSourceStampsModeAndPublic(t *testing.T) {
 	}
 	if !strings.Contains(st2.LastError, "set tailscale.mode to") {
 		t.Errorf("disabled mode should keep the recovery hint, got %q", st2.LastError)
+	}
+}
+
+// failingTsnetNode is a built-in node whose own status fails.
+type failingTsnetNode struct{ *fakeTsnetNode }
+
+func (failingTsnetNode) Status(context.Context) (*ipnstate.Status, error) {
+	return nil, errors.New("failingTsnetNode: no status")
+}
+
+// TestTheStatusSaysWhenOffWaitsForARestart: with Tailscale saved off while the
+// built-in node is built, the status says disablePending, read or refreshed,
+// and also where the node's own status fails (backlog B1839). Without the node,
+// or with another mode saved, the key is not there. The mode is the saved one
+// throughout.
+func TestTheStatusSaysWhenOffWaitsForARestart(t *testing.T) {
+	node := newFakeTsnetNode()
+	for _, tc := range []struct {
+		name, saved string
+		node        tsnetStatusSource
+		pending     bool
+	}{
+		{"off, the node built", "disabled", node, true},
+		{"off, the node built and its status failing", "disabled", failingTsnetNode{node}, true},
+		{"off, no node", "disabled", nil, false},
+		{"tsnet, the node built", "tsnet", node, false},
+		{"cli, the node built", "cli", node, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.Tailscale.Mode = tc.saved
+			src := newTailscaleAdminSource(nil, tc.node, "", config.NewRuntimeConfig(cfg))
+			for asked, st := range map[string]admin.TailscaleStatus{
+				"read":      src.StatusContext(t.Context()),
+				"refreshed": src.RefreshNow(t.Context()),
+			} {
+				raw, err := json.Marshal(st)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var sent map[string]any
+				if err := json.Unmarshal(raw, &sent); err != nil {
+					t.Fatal(err)
+				}
+				if pending, there := sent["disablePending"]; there != tc.pending || there && pending != true {
+					t.Errorf("%s: disablePending is %v (there: %t), want there: %t; the status: %s", asked, pending, there, tc.pending, raw)
+				}
+				if sent["mode"] != tc.saved {
+					t.Errorf("%s: the mode is %v, want the saved %q", asked, sent["mode"], tc.saved)
+				}
+			}
+		})
+	}
+}
+
+// TestWhichTailscaleBackendRunsIsReadFromMemory: the process runs the cli
+// helper until it is stopped, the built-in node for as long as it was built,
+// or neither, whatever mode the settings hold by then (backlog B1839). Asking
+// calls neither of them: a call to either stand-in here panics.
+func TestWhichTailscaleBackendRunsIsReadFromMemory(t *testing.T) {
+	const cli, tsnet, neither = config.TailscaleModeCLI, config.TailscaleModeTsnet, config.TailscaleModeDisabled
+	for _, saved := range []config.TailscaleMode{cli, tsnet, neither} {
+		cfg := &config.Config{}
+		cfg.Tailscale.Mode = string(saved)
+		holder := config.NewRuntimeConfig(cfg)
+		check := func(what string, src tailscaleAdminSource, want config.TailscaleMode) {
+			t.Helper()
+			if got := src.running(); got != want {
+				t.Errorf("%s, %q saved: the process runs %q, want %q", what, saved, got, want)
+			}
+		}
+
+		helper := newTailscaleAutoPilot("", "", nil, scriptedCLI{}, io.Discard, io.Discard)
+		helped := newTailscaleAdminSource(helper, nil, "", holder)
+		check("the cli helper", helped, cli)
+		helper.Disable()
+		check("the cli helper, stopped", helped, neither)
+		check("the built-in node", newTailscaleAdminSource(nil, struct{ tsnetStatusSource }{}, "", holder), tsnet)
+		check("neither built", newTailscaleAdminSource(nil, nil, "", holder), neither)
 	}
 }
 

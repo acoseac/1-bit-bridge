@@ -177,6 +177,22 @@ func newTailscaleAdminSource(cli *tailscaleAutoPilot, ts tsnetStatusSource, conf
 	return tailscaleAdminSource{cli: cli, tsnet: ts, configPath: configPath, cfg: cfg}
 }
 
+// running says which of the two backends this process still runs: the CLI
+// auto-pilot until it is disabled, the built-in node from its construction to
+// the restart (one that is starting, or whose start failed, is wired too), or
+// neither, which is disabled. It reads memory alone, and never the configured
+// mode: the owner may have saved another since serve built one of the two.
+func (s tailscaleAdminSource) running() config.TailscaleMode {
+	switch {
+	case s.cli != nil && !s.cli.disabled.Load():
+		return config.TailscaleModeCLI
+	case s.tsnet != nil:
+		return config.TailscaleModeTsnet
+	default:
+		return config.TailscaleModeDisabled
+	}
+}
+
 // stamp annotates a computed snapshot with the configured Tailscale mode
 // and the public-mode posture, both read live from cfg. This is the
 // single source of truth that lets the admin tile tell apart
