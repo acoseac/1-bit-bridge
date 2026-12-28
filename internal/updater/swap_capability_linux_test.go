@@ -6,9 +6,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/acoseac/1-bit-bridge/internal/fsutil"
 )
 
 // standInCapabilities makes the swap read dst's capabilities as carried and
@@ -84,6 +87,38 @@ func TestASwapThatCannotSetTheCapabilitiesStillSwaps(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(dst); string(b) != "bridge-binary-new" {
 		t.Errorf("dst = %q after the swap, want the new binary", b)
+	}
+}
+
+// TestASwapAsRootGivesTheOwnerBeforeTheCapabilities: Linux takes a file's
+// capabilities away when its owner changes, so a swap by root gives the staged
+// program its owner first, then dst's capabilities, and both before the swap
+// is started (backlog B1834).
+func TestASwapAsRootGivesTheOwnerBeforeTheCapabilities(t *testing.T) {
+	dst, _ := swapLayout(t)
+	checked := filepath.Join(filepath.Dir(dst), checkStagePrefix+"1")
+	if err := os.WriteFile(checked, []byte("bridge-binary-new"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var steps []string
+	standInCapabilities(t, dst, []byte("cap_net_bind_service"), nil)
+	capabilityXattr.set = func(string, []byte) error {
+		steps = append(steps, "capabilities")
+		return nil
+	}
+	// It refuses nothing: it is asked at each change, which is the step noted.
+	defer fsutil.SimulateRootRefusingForTest(4242, 4243, func(string) bool {
+		steps = append(steps, "owner")
+		return false
+	}, nil)()
+	if err := swapBinary(dst, checked, ".bak", func() error {
+		steps = append(steps, "swap started")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"owner", "capabilities", "swap started"}; !slices.Equal(steps, want) {
+		t.Errorf("the swap's steps = %q, want %q", steps, want)
 	}
 }
 

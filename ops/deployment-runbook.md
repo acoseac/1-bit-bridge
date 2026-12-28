@@ -1056,6 +1056,11 @@ reached.
   `sudo bridge update`. On an SELinux host whose policy labels the binary,
   run `restorecon` on it after an update. What else an update does not carry
   is backlog B760's.
+- **The program's owner**: an update run as root gives the new program the
+  owner and group of the one it replaces (backlog B1834); where it cannot, it
+  leaves the old program in place and says what to do, unless only the change
+  of owner is refused and everybody may run the program (mode 0755, say),
+  which it installs with a warning in the log.
 
 **A data dir whose filesystem cannot fsync a directory.** Linux's NFS and
 CIFS/SMB clients treat a directory's fsync as a successful no-op, and its

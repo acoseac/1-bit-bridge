@@ -9,6 +9,9 @@ import "os"
 // replacement does.
 func keepOwner(*os.File, string) error { return nil }
 
+// keepOwnerOf does nothing on Windows, as keepOwner does.
+func keepOwnerOf(string, string) error { return nil }
+
 // mkdirAll is os.MkdirAll on Windows, where a directory takes its
 // parent's ACL. See the POSIX version.
 func mkdirAll(path string, perm os.FileMode, _ dirOwnerPolicy, _ string) error {

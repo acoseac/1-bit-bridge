@@ -475,12 +475,8 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
 - **…and a debounced write that FAILS starts the next window too, and a store the running bridge cannot read is reported once each way** (#1047) → History-rules-config-lifecycle.md
 - **A CLI write run as root keeps the owner of the file it replaces** (#1048) → History-rules-config-lifecycle.md
 - **…and a job or database CLI run as root gives every entry it CREATES the install's owner** (2026-09-28, backlog B17) → History-rules-config-lifecycle.md
-- **`logging.Component` resolves `slog.Default()` at LOG time, not construction.**
-  Package-level `var logger = logging.Component(...)` runs during package init,
-  before `main()` calls `logging.Init()` — a captured-handler shape would lock
-  every logger to the pre-Init handler forever and Windows service log redirects
-  would never reach them. No `log.Printf` anywhere in `internal/`; that is also
-  what makes the CodeQL log-injection dismissal sound.
+- **…and an update by root gives the program its old owner, before its capabilities, or is refused** (B1834). **Don't give the owner in `stageForCheck`, by path or once the swap is armed.** → History-rules-config-lifecycle.md
+- **`logging.Component` resolves `slog.Default()` at LOG time, not construction; no `log.Printf` anywhere in `internal/`** → History-rules-config-lifecycle.md
 - **Never set the `log` package's output, flags or prefix after `logging.Init`**
   (B1815). Init puts `flacNoteFilter` around slog's writer there: it drops the
   FLAC library's note, one line per frame at 176.4 and 24 kHz, and knows it by
