@@ -55,7 +55,7 @@ type menuState struct {
 // / false rather than killing the menu loop.
 func detectState() menuState {
 	cfgPath, ok := packaging.IsInitialized()
-	kind, _ := packaging.InstalledKind()
+	kind, _ := installedKindFunc()
 	return menuState{
 		initialized: ok,
 		cfgPath:     cfgPath,

@@ -191,31 +191,38 @@ func UninstallWindowsService() error {
 		return fmt.Errorf(scmConnectErr, err)
 	}
 	defer m.Disconnect()
-	s, err := m.OpenService(ServiceLabel)
-	if err != nil {
-		// Missing = already uninstalled.
-		return nil
-	}
-	defer s.Close()
-	// Stop first so the Delete call doesn't leave a zombie process.
-	// Ignore stop errors — the service might already be stopped, or
-	// be in a stopping state.
-	//
-	// Note: svc.Stop is the Go-side constant for SERVICE_CONTROL_STOP
-	// (= 1). The earlier `s.Control(6)` here sent SERVICE_CONTROL_
-	// PARAMCHANGE instead, which is a no-op for a service that
-	// doesn't handle it — Delete then deferred, uninstall effectively
-	// silently no-oped until the next reboot.
-	sendStopIfRunning(s)
-	if werr := waitForServiceStopped(s, 10*time.Second); werr != nil {
-		// Same rationale as install: Delete waits for Stopped, so a
-		// failed-to-stop service will reproduce the marked-for-delete
-		// bug. Bubble the error so the operator sees why and can
-		// intervene (kill the process, reboot) rather than the
-		// uninstall silently completing + the service coming back.
-		return fmt.Errorf("stop service %q: %w", ServiceLabel, werr)
-	}
-	return s.Delete()
+	var s *mgr.Service
+	return removeWindowsService(serviceRemoval{
+		open: func() (missing bool, err error) {
+			s, err = m.OpenService(ServiceLabel)
+			return isServiceMissing(err), err
+		},
+		// Stop first so the Delete call doesn't leave a zombie process.
+		// Ignore stop errors — the service might already be stopped, or
+		// be in a stopping state.
+		//
+		// Note: svc.Stop is the Go-side constant for SERVICE_CONTROL_STOP
+		// (= 1). The earlier `s.Control(6)` here sent SERVICE_CONTROL_
+		// PARAMCHANGE instead, which is a no-op for a service that
+		// doesn't handle it — Delete then deferred, uninstall effectively
+		// silently no-oped until the next reboot.
+		stop: func() error {
+			sendStopIfRunning(s)
+			if err := waitForServiceStopped(s, 10*time.Second); err != nil {
+				// Same rationale as install: Delete waits for Stopped, so a
+				// failed-to-stop service will reproduce the marked-for-delete
+				// bug. Bubble the error so the operator sees why and can
+				// intervene (kill the process, reboot) rather than the
+				// uninstall silently completing + the service coming back.
+				return fmt.Errorf("stop service %q: %w", ServiceLabel, err)
+			}
+			return nil
+		},
+		delete:      func() error { return s.Delete() },
+		marked:      windows.ERROR_SERVICE_MARKED_FOR_DELETE,
+		closeHandle: func() { s.Close() },
+		waitGone:    func() error { return waitForServiceGone(m, ServiceLabel, 10*time.Second) },
+	})
 }
 
 // waitForServiceGone polls the SCM until OpenService returns "service

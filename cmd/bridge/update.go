@@ -211,7 +211,17 @@ func updateCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		"that do not end cleanly, the next start puts the backup back, unless a migration of the store has begun, which `bridge doctor` "+
 		"then reports; and a restart that does not come up as version %s within %s puts the backup back too.\n",
 		binaryPath, st.LatestVersion, updater.ProbationWindow, updater.ProbationFailedStarts, st.LatestVersion, updater.RecencyWindow())
+	return restartAfterInstall(*yes, stdin, stdout, stderr)
+}
 
+// restartService is packaging.Restart, which asks this host's service manager:
+// a seam, so that a test of restartAfterInstall restarts nothing. Production
+// code MUST NOT mutate it.
+var restartService = packaging.Restart
+
+// restartAfterInstall is what `bridge update` does once a version is
+// installed, and answers the command's exit code.
+func restartAfterInstall(yes bool, stdin io.Reader, stdout, stderr io.Writer) int {
 	// Post-install restart hand-off. Three branches:
 	//   --yes / non-interactive (CI / scripts / piped stdin):
 	//       restart immediately if a service unit is installed,
@@ -222,12 +232,12 @@ func updateCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	//   no service unit installed:
 	//       can't restart from here (operator is running serve in
 	//       a terminal); print the manual hint as before.
-	kind, _ := packaging.InstalledKind()
+	kind, _ := installedKindFunc()
 	hasService := kind != packaging.KindNone
 	stdinIsTTY := isStdinTTY(stdin)
 
-	if hasService && (*yes || stdinIsTTY) {
-		shouldRestart := *yes
+	if hasService && (yes || stdinIsTTY) {
+		shouldRestart := yes
 		if !shouldRestart {
 			// Write the prompt to STDERR, not stdout. `bridge
 			// update >file` from a terminal would otherwise hide
@@ -243,7 +253,7 @@ func updateCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 			shouldRestart = r == "" || r == "y" || r == "yes"
 		}
 		if shouldRestart {
-			if err := packaging.Restart(); err != nil {
+			if err := restartService(); err != nil {
 				fmt.Fprintf(stderr, "restart: %v\n", err)
 				printManualRestartHint(stderr, kind)
 				return 1

@@ -3,11 +3,9 @@
 package packaging
 
 import (
-	"errors"
 	"os"
 	"sync"
 
-	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
@@ -21,30 +19,7 @@ import (
 // probe — that's the user-context install path and is readable
 // without admin.
 func installedKindForOS() (ServiceKind, error) {
-	m, err := mgr.Connect()
-	if err == nil {
-		s, openErr := m.OpenService(ServiceLabel)
-		if openErr == nil {
-			s.Close()
-			m.Disconnect()
-			return KindWindowsSCM, nil
-		}
-		m.Disconnect()
-		// Service not registered with SCM — fall through to the
-		// Startup-folder probe.
-	} else if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-		return KindNone, err
-	}
-	path, err := windowsStartupShortcutPath()
-	if err != nil {
-		// Could not even resolve the Startup-folder path
-		// (e.g. %APPDATA% unset). Treat as "no install we can see".
-		return KindNone, nil
-	}
-	if _, err := os.Stat(path); err == nil {
-		return KindWindowsStartup, nil
-	}
-	return KindNone, nil
+	return windowsInstalledKind(hostServiceManager, windowsStartupShortcutPath, os.Stat)
 }
 
 // adminProbe holds the cached result of IsAdmin's filesystem probe.

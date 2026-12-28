@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"embed"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -145,9 +144,21 @@ func Uninstall() (string, error) {
 	// surfaces the SCM error rather than swallowing it, so that a stuck
 	// stop is not "a zombie service reported as a clean uninstall". The
 	// POSIX arms now make the same distinction.
-	if kind, _ := InstalledKind(); NeedsRootFor(kind) {
+	kind, _ := InstalledKind()
+	if NeedsRootFor(kind) {
 		return "", ErrSystemInstallNeedsRoot
 	}
+	return uninstallOnHost(kind)
+}
+
+// uninstallOnHost is uninstallForOS, which runs this host's own service
+// manager: a seam, so that a test of Uninstall removes nothing. Production
+// code MUST NOT mutate it.
+var uninstallOnHost = uninstallForOS
+
+// uninstallForOS removes the install of the kind given, as this host's
+// service manager has it.
+func uninstallForOS(kind ServiceKind) (string, error) {
 	switch runtime.GOOS {
 	case "darwin":
 		return uninstallLaunchd()
@@ -170,9 +181,7 @@ func Uninstall() (string, error) {
 		// so a non-nil here is a genuine failure (stuck stop, SCM down)
 		// that would otherwise leave a zombie service reported as a
 		// clean uninstall.
-		scmErr := tryUninstallWindowsService()
-		path, startupErr := uninstallWindowsStartup()
-		return path, errors.Join(scmErr, startupErr)
+		return uninstallWindows(kind, tryUninstallWindowsService, uninstallWindowsStartup)
 	default:
 		return "", nil
 	}

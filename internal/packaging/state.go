@@ -75,7 +75,27 @@ func (k ServiceKind) Description() string {
 // the Startup-folder file probe still runs. Both can coexist on the
 // same machine across reinstalls; SCM wins precedence in this report.
 func InstalledKind() (ServiceKind, error) {
-	return installedKindForOS()
+	return installedKindProbe()
+}
+
+// installedKindProbe is installedKindForOS, which reads this host: a seam, so
+// that a test drives what Stop, Start, Restart and Uninstall do with an answer
+// this host does not give. Production code MUST NOT mutate it.
+var installedKindProbe = installedKindForOS
+
+// installedUnitKind is installedKindForOS where a service manager reads unit
+// files, launchd's plists or systemd's units: user where the file at userPath
+// is there, else system where the one at systemPath is.
+func installedUnitKind(stat func(string) (os.FileInfo, error), userPath func() (string, error), user ServiceKind, systemPath string, system ServiceKind) (ServiceKind, error) {
+	if path, err := userPath(); err == nil {
+		if _, err := stat(path); err == nil {
+			return user, nil
+		}
+	}
+	if _, err := stat(systemPath); err == nil {
+		return system, nil
+	}
+	return KindNone, nil
 }
 
 // IsInstalled is a convenience wrapper around InstalledKind. Returns
