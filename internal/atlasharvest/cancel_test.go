@@ -34,6 +34,7 @@ const (
 	msgMarkUnavail    = "atlasharvest.booklet_mark_unavailable"
 	msgClearTag       = "atlasharvest.booklet_clear_tag"
 	msgMarkFetched    = "atlasharvest.booklet_mark_fetched"
+	msgTagRepair      = "atlasharvest.booklet_tag_repair_failed"
 	msgStampFailed    = "atlaslyrics.stamp_failed"
 	cancelRelease     = "44444444-4444-4444-8444-444444444444"
 	cancelArtistMBID  = "55555555-5555-4555-8555-555555555555"
@@ -143,8 +144,8 @@ func TestACoverRefetchThatFailsIsStillReported(t *testing.T) {
 // TestABookletStepStoppedByShutdownReportsNothing covers the booklet legs'
 // store writes, one per case: the orphan GC, the fetch listing, the two
 // writes after Atlas says a booklet is gone (the shutdown landing in each),
-// and the one after a booklet lands. In each, the named write is where the
-// shutdown lands.
+// the one after a booklet lands, and the tag repair's two reads and its
+// stamp. In each, the named call is where the shutdown lands.
 func TestABookletStepStoppedByShutdownReportsNothing(t *testing.T) {
 	for _, tc := range bookletCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -229,6 +230,26 @@ var bookletCases = []struct {
 			_ = bookletClient(t, srv, s).fetchBooklets(ctx)
 		},
 	},
+	{
+		name: "the tag repair, in its first read", at: "LibraryWatermark",
+		msgs: []string{msgTagRepair}, twinMsgs: []string{msgTagRepair},
+		sink: withOneToRepair, run: repairOnce,
+	},
+	{
+		name: "the tag repair, in its second read", at: "BookletTagsToRepair",
+		msgs: []string{msgTagRepair}, twinMsgs: []string{msgTagRepair},
+		sink: withOneToRepair, run: repairOnce,
+	},
+	{
+		name: "the tag repair, in its stamp", at: "SetBookletTagAndBumpIndex",
+		msgs: []string{msgTagRepair}, twinMsgs: []string{msgTagRepair},
+		sink: withOneToRepair, run: repairOnce,
+	},
+}
+
+// repairOnce runs one tag repair over s.
+func repairOnce(t *testing.T, ctx context.Context, s *stoppingBooklets) {
+	bookletClient(t, nil, s).repairBookletTags(ctx)
 }
 
 // TestALyricsStampStoppedByShutdownReportsNothing: the shutdown lands in the
@@ -320,6 +341,20 @@ func (s *stoppingBooklets) SetBookletTagAndBumpIndex(ctx context.Context, mbid, 
 	return s.fakeBookletSink.SetBookletTagAndBumpIndex(ctx, mbid, tag)
 }
 
+func (s *stoppingBooklets) BookletTagsToRepair(ctx context.Context) ([]BookletFetchItem, error) {
+	if err := s.step(ctx, "BookletTagsToRepair"); err != nil {
+		return nil, err
+	}
+	return s.fakeBookletSink.BookletTagsToRepair(ctx)
+}
+
+func (s *stoppingBooklets) LibraryWatermark(ctx context.Context) (int64, bool, error) {
+	if err := s.step(ctx, "LibraryWatermark"); err != nil {
+		return 0, false, err
+	}
+	return s.fakeBookletSink.LibraryWatermark(ctx)
+}
+
 func (s *stoppingBooklets) DeleteBookletsNotIn(ctx context.Context, universe []string) ([]string, error) {
 	if err := s.step(ctx, "DeleteBookletsNotIn"); err != nil {
 		return nil, err
@@ -354,6 +389,14 @@ func (f refetcherFunc) RefetchPremium(ctx context.Context, releaseMBID string) (
 func withOneToFetch() *fakeBookletSink {
 	s := newFakeBookletSink()
 	s.toFetch = []BookletFetchItem{{ReleaseMBID: cancelRelease}}
+	return s
+}
+
+// withOneToRepair is a sink one release of which has a track without its
+// booklet's tag.
+func withOneToRepair() *fakeBookletSink {
+	s := newFakeBookletSink()
+	s.toRepair = []BookletFetchItem{{ReleaseMBID: cancelRelease, Etag: "etag"}}
 	return s
 }
 
