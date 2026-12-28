@@ -79,9 +79,18 @@ type dlnaBootNetwork struct {
 	Interfaces func() ([]net.Interface, error)
 	Addrs      func(*net.Interface) ([]net.Addr, error)
 	Listener   net.Listener
+	// Listen hands out, in Listener's place, a listener for each attempt at
+	// a start that binds one: an attempt that fails closes its own.
+	Listen func() net.Listener
 	// EndpointPasses is dlna.ServerConfig's: the passes a test asks for,
 	// in place of the clock's. nil retains the clock.
 	EndpointPasses <-chan func()
+	// Waiting is told, before serve listens, that serve goes on trying to
+	// start the MediaServer; ended is closed once it has stopped.
+	Waiting func(ended <-chan struct{})
+	// Search is the search for players, behind its own two switches, in
+	// place of clients on the host's interfaces.
+	Search dlnaSearchStarter
 }
 
 // startDLNAIfEnabled is the single chokepoint for DLNA wiring. Routes
@@ -274,6 +283,9 @@ func startDLNAIfEnabled(ctx context.Context, w dlnaWiring) (lc *dlnaLifecycle, e
 	var passes <-chan func()
 	if w.Network != nil {
 		listener = w.Network.Listener
+		if w.Network.Listen != nil {
+			listener = w.Network.Listen()
+		}
 		interfaces = w.Network.Interfaces
 		passes = w.Network.EndpointPasses
 	}

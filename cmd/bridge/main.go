@@ -5563,7 +5563,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// coherent. When disabled, the lifecycle is a no-op + the
 	// api.Server's `rendererDiscovery` slot stays nil + the
 	// `/v1/renderers` handler returns 404.
-	discLC := startDLNADiscoveryIfEnabled(ctx, cfg, dlnaEnabled, logger)
+	discLC := startDLNADiscoveryIfEnabled(ctx, cfg, dlnaEnabled, logger, opts.dlnaNetwork)
 	defer discLC.Stop()
 	if discLC.snapshotter != nil {
 		apiSrv.WithRendererDiscovery(discLC.snapshotter)
