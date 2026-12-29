@@ -343,12 +343,24 @@ func TestASwitchToThisBrowserShowsTheCoverOfTheTrackThatSurvives(t *testing.T) {
 // link to /now, the same element across renders and both outputs, renamed
 // with the track, not drawn on this browser's empty strip, named Now playing
 // there, and drawn with the bridge's player chosen, an entry heard or none;
-// the cover holds no link; in the three zones a fine pointer keeps from 769px,
-// and a finger's window at 768.5px, the title is its album's
-// link beside the opener, and where the bar is one row (matchMedia's answer)
-// its words alone, the opener the bar's one link; and a press asks nothing of
+// the cover holds no link; in the three zones the title is its album's link
+// beside the opener, and where the bar is one row (matchMedia's answer: a
+// mouse's window up to 1199px, 768.5px included, half a pixel on the three
+// zones, and a finger's at every width, B1995) its words alone, the opener the
+// bar's one link but the button's that shows it; and a press asks nothing of
 // audio.js or output.js.
-func TestTheBarsOpenerIsOneLinkToNow(t *testing.T) { barScenario(t, 11) }
+func TestTheBarsOpenerIsOneLinkToNow(t *testing.T) { barScenario(t, 13) }
+
+// TestTheBarsButtonOpensNowPlayingWhereTheOpenerDoes (B1995): the bar holds one
+// button that shows how Now Playing opens, a player link to /now named and
+// titled "Open Now Playing", one of its small buttons, the extras' first after
+// the chip, drawn with the sprite's i-np-expand; it is hidden and shown with
+// the opener in every state of the bar (this browser's empty strip, its track,
+// its queue cleared, the bridge's entry heard, the bridge stopped with none),
+// the same element throughout; and a press asks nothing of audio.js or
+// output.js. That it is not drawn on Now Playing is player.css's
+// (TestNowLaysTheBarOutInTheContentWell).
+func TestTheBarsButtonOpensNowPlayingWhereTheOpenerDoes(t *testing.T) { barScenario(t, 8) }
 
 // TestTheAlbumLinkKeepsTheFocusAcrossPlaybackUpdates (CON025): the title's
 // album link, focused, is the same element through what playback repaints:
@@ -379,12 +391,16 @@ func TestTheAlbumLinkKeepsTheFocusAcrossPlaybackUpdates(t *testing.T) {
 // turns the focused album's link into words and leaves the focus on Play, or
 // on the opener; leaving Now Playing, the focus in its closed queue goes to
 // More, which holds the folded Queue, and on its album's link to the opener;
-// entering it, the focus in the closed output menu goes to Output; a finger's
-// window zoomed from 769px to 768.5px, between the breakpoints, which matches
-// neither width's rules and changes no other condition, moves More's focus to
-// Play, and so does a main pointer that stops hovering, alone, the volume's.
-// Where what holds the focus stays shown (the empty strip's Output, the three
-// zones' Shuffle and album link) it stays.
+// entering it, the focus in the closed output menu goes to Output; a main
+// pointer that stops hovering, alone, moves the volume's focus to Play; a
+// mouse's window widened from 1199px to 1199.5px, past the one row, folds what
+// More laid out and moves More's focus to Play; and the button that opens Now
+// Playing (B1995) hands its focus to the opener where the row folds it behind
+// More, or More's rows in a short window leave it out, and where the opener's
+// goes as Now Playing comes or the queue empties. Where what holds the focus
+// stays shown (the empty strip's Output, the three zones' Shuffle and album
+// link, More in a window zoomed from 769px to 768.5px, one row under a finger
+// and under a mouse, the button in a row that holds it) it stays.
 func TestTheFocusLeavesWhatTheBarFoldsOrHides(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -393,7 +409,8 @@ func TestTheFocusLeavesWhatTheBarFoldsOrHides(t *testing.T) {
 		{"TheRowChanging", 3}, {"LeavingNow", 3}, {"TheThreeZonesAndTheStripKeepTheirs", 4},
 		{"ARotationUnderAFinger", 2}, {"APlayItCannotTakeIsPassedOver", 2},
 		{"TheBridgeStoppingTurnsTheAlbumsLinkToWords", 1}, {"ATrackWithNoAlbumTurnsItsLinkToWords", 1},
-		{"AWidthBetweenTheBreakpoints", 1}, {"AMainPointerThatNoLongerHovers", 1},
+		{"AWidthBetweenTheBreakpoints", 2}, {"AMainPointerThatNoLongerHovers", 1},
+		{"AWindowWidenedPastTheOneRow", 1}, {"TheButtonThatOpensNowPlaying", 5},
 	} {
 		t.Run(c.name, func(t *testing.T) { barScenario(t, c.checks) })
 	}

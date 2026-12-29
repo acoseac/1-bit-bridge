@@ -41,25 +41,25 @@ func mediaRulesOf(t *testing.T, path, query string) []touchRule {
 
 // TestEveryControlTakesAFingerWhereACoarsePointerIs pins B1021's touch sizes
 // at the source: in an (any-pointer: coarse) block of each stylesheet, which
-// holds at every width, the bar's buttons, the output menu's picks, the queue
-// panel's entries and Remove, and the player's sections and crumbs are at
-// least 44px, a crumb at least 44px wide with its words at its middle, the
-// transport's buttons, the queue's entries and a trail's wrapped rows of
-// crumbs 8px apart; and app.css's operator controls (a button, an <a
-// class="btn"> made an inline-block that a min-height grows, a select, a
-// switch's row, the gear, a summary row) are 44px, a radio's glyph 24px in a
-// 44px label row, the Player page's radio, which no label holds, a 44px target
-// itself, and the buttons of a row of actions (the UPnP page's, a page's or a
-// dialog's row-actions) 8px apart, where 6.4px and a space's 4.3px stood.
+// holds at every width, the output menu's picks, the queue panel's entries and
+// Remove, and the player's sections and crumbs are at least 44px, a crumb at
+// least 44px wide with its words at its middle, the transport's buttons, the
+// extras', the queue's entries and a trail's wrapped rows of crumbs 8px apart
+// (the bar's buttons are 44px whatever the pointer, B1995:
+// TestEveryButtonOfTheBarIs44PixelsWhateverThePointer); and app.css's operator
+// controls (a button, an <a class="btn"> made an inline-block that a
+// min-height grows, a select, a switch's row, the gear, a summary row) are
+// 44px, a radio's glyph 24px in a 44px label row, the Player page's radio,
+// which no label holds, a 44px target itself, and the buttons of a row of
+// actions (the UPnP page's, a page's or a dialog's row-actions) 8px apart,
+// where 6.4px and a space's 4.3px stood.
 func TestEveryControlTakesAFingerWhereACoarsePointerIs(t *testing.T) {
 	for _, file := range []struct {
 		path  string
 		wants [][3]string
 	}{
 		{"static/player.css", [][3]string{
-			{".np-btn", "min-width", "44px"}, {".np-btn", "min-height", "44px"},
-			{".np-btn-sm", "min-width", "44px"}, {".np-btn-sm", "min-height", "44px"},
-			{".np-transport", "gap", "var(--space-2)"},
+			{".np-transport", "gap", "var(--space-2)"}, {".np-extra", "gap", "var(--space-2)"},
 			{".np-pick", "min-height", "44px"},
 			{".np-queue-list", "gap", "var(--space-2)"},
 			{".np-queue-title", "min-height", "44px"},
@@ -127,49 +127,43 @@ func TestTheOutputMenuScrollsRatherThanSqueezeAPick(t *testing.T) {
 	}
 }
 
-// TestTheBarIsOneRowAndItsMoreLaysOutTheRest pins the bar wherever a finger
-// may be (CON025) at the source: up to 768px whatever the pointer, and from
-// 769px under a coarse pointer, it is one row of its controls (up to 768px the
-// words, Play and Next, Output and More, over the times' row; from 769px the
-// words, Previous, Play and Next, the extras, the rail on its top edge), each
-// layout leaving out of the folded bar what its row has no room for (the
-// toggles, Previous, Stop, the queue's button and Mute up to 768px; the times
-// and the seek, the toggles, Stop, Mute, the volume and the chip from 769px,
-// where a player page's bar can be 556px wide), which its More lays out again
-// in rows of the bar's own nodes, 8px apart, by one template and one override
-// after it for a window 500px tall or less, so no window height falls between
-// two blocks (500.5px fell between 500 and 501); up to 768px that override,
-// every control in one row, only from 720px, where the bridge's ten buttons
-// leave its words 80px (at 641px they left none, and below it eight buttons
-// overlapped the transport at 375px). More is no control of the bar's three
-// zones or of the empty strip, and the rows B1021 gave the folded bar under a
-// coarse pointer from 641px and on a phone up to 480px are gone.
+// TestTheBarIsOneRowAndItsMoreLaysOutTheRest pins the bar's one row (CON025,
+// B1995) at the source. One block holds it wherever the three zones do not
+// fit, whatever the pointer, and wherever a finger may be (barRowQuery): the
+// words, the transport and the extras over a row of the times with the seek
+// between them, the folded bar leaving out what its row has no room for (the
+// toggles, Stop, the button that opens Now Playing, Mute, the volume and the
+// chip). Two blocks after it, in this order, change what they must: a coarse
+// pointer's leaves the times and the seek to More and draws the rail on the
+// bar's top edge; and up to 768px, whatever the pointer, the times' row is the
+// folded bar's again, and Previous and the queue's button are More's too.
+// More lays out again what the folded bar leaves out, in rows of the bar's own
+// nodes, 8px apart, by one template and one override after it for a window
+// 500px tall or less, so no window height falls between two blocks (500.5px
+// fell between 500 and 501); up to 768px that override, every control in one
+// row, only from 720px, where the bridge's ten buttons leave its words 80px
+// (at 641px they left none, and below it eight buttons overlapped the
+// transport at 375px). More is no control of the bar's three zones or of the
+// empty strip, and the rows B1021 gave the folded bar under a coarse pointer
+// from 641px and on a phone up to 480px are gone.
 func TestTheBarIsOneRowAndItsMoreLaysOutTheRest(t *testing.T) {
 	const (
+		finger     = "(any-pointer: coarse)"
 		phone      = "(max-width: 768px)"
 		phoneShort = "(min-width: 720px) and (max-width: 768px) and (max-height: 500px)"
-		wide       = "(any-pointer: coarse) and (min-width: 769px)"
-		wideShort  = "(any-pointer: coarse) and (min-width: 769px) and (max-height: 500px)"
 	)
 	for _, c := range []struct {
 		query  string
 		rows   []string
 		leaves []string
 	}{
-		{phone, []string{"now ctl extra", "scrub scrub scrub"}, []string{".np-btn-toggle", ".np-prev", ".np-stop", ".np-queue-toggle", ".np-mute"}},
-		{wide, []string{"now ctl extra"}, []string{".np-scrub", ".np-btn-toggle", ".np-stop", ".np-mute", ".np-vol", ".np-chip"}},
+		{barRowQuery, []string{"now ctl extra", "scrub scrub scrub"}, []string{".np-btn-toggle", ".np-stop", ".np-expand", ".np-mute", ".np-vol", ".np-chip"}},
+		{finger, []string{"now ctl extra"}, []string{".np-scrub"}},
+		{phone, []string{"now ctl extra", "scrub scrub scrub"}, []string{".np-prev", ".np-queue-toggle"}},
 	} {
 		rules := mediaRulesOf(t, "static/player.css", c.query)
 		if areas, rows := areasOf(rules, ".npbar"); strings.Join(rows, "|") != strings.Join(c.rows, "|") {
 			t.Errorf("%s: the folded bar's rows are %q, want one row of its controls %q", c.query, areas, c.rows)
-		}
-		for _, w := range [][3]string{
-			{".np-center", "display", "contents"}, {".np-now", "grid-area", "now"}, {".np-transport", "grid-area", "ctl"},
-			{".np-scrub", "grid-area", "scrub"}, {".np-extra", "grid-area", "extra"}, {".np-more", "display", "grid"},
-		} {
-			if !anyRule(rules, w[0], w[1], w[2]) {
-				t.Errorf("%s: %s does not set %s: %s", c.query, w[0], w[1], w[2])
-			}
 		}
 		for _, cls := range c.leaves {
 			if !anyRule(rules, ".npbar:not(.npbar-more) "+cls, "display", "none") {
@@ -177,29 +171,39 @@ func TestTheBarIsOneRowAndItsMoreLaysOutTheRest(t *testing.T) {
 			}
 		}
 	}
-	wideRules := mediaRulesOf(t, "static/player.css", wide)
-	if !anyRule(wideRules, ".npbar", "grid-template-columns", "minmax(0, 1fr) auto auto") {
-		t.Error("from 769px under a coarse pointer the words do not take the row's room the transport and the extras leave")
+	row := mediaRulesOf(t, "static/player.css", barRowQuery)
+	for _, w := range [][3]string{
+		{".npbar", "grid-template-columns", "minmax(0, 1fr) auto auto"},
+		{".np-center", "display", "contents"}, {".np-now", "grid-area", "now"}, {".np-transport", "grid-area", "ctl"},
+		{".np-scrub", "grid-area", "scrub"}, {".np-extra", "grid-area", "extra"}, {".np-more", "display", "grid"},
+		{".npbar.npbar-more", "row-gap", "var(--space-2)"},
+	} {
+		if !anyRule(row, w[0], w[1], w[2]) {
+			t.Errorf("%s: %s does not set %s: %s", barRowQuery, w[0], w[1], w[2])
+		}
 	}
-	if !anyRule(wideRules, ".npbar:not(.npbar-more):not(.npbar-empty) .np-rail", "display", "block") {
-		t.Error("from 769px under a coarse pointer the folded bar, holding no seek, does not show where the track is on its rail")
+	if !anyRule(mediaRulesOf(t, "static/player.css", finger), ".npbar:not(.npbar-more):not(.npbar-empty) .np-rail", "display", "block") {
+		t.Error("under a coarse pointer the folded bar, holding no seek, does not show where the track is on its rail")
+	}
+	if !anyRule(mediaRulesOf(t, "static/player.css", phone), ".npbar:not(.npbar-more) .np-scrub", "display", "flex") {
+		t.Error("up to 768px the folded bar's times, which a coarse pointer's block leaves to More, are not in their row again")
 	}
 	for _, c := range []struct {
 		query string
 		rows  []string
 	}{
+		{barRowQuery, []string{"now now extra", "ctl ctl ctl", "scrub scrub scrub"}},
+		{barRowShortQuery, []string{"now ctl", "scrub extra"}},
 		{phone, []string{"now now extra", "ctl ctl ctl", "scrub scrub scrub"}},
 		{phoneShort, []string{"now ctl extra", "scrub scrub scrub"}},
-		{wide, []string{"now now extra", "ctl ctl ctl", "scrub scrub scrub"}},
-		{wideShort, []string{"now ctl", "scrub extra"}},
 	} {
 		if areas, rows := areasOf(mediaRulesOf(t, "static/player.css", c.query), ".npbar.npbar-more"); strings.Join(rows, "|") != strings.Join(c.rows, "|") {
 			t.Errorf("%s: More lays the bar out in %q, want %q", c.query, areas, c.rows)
 		}
 	}
-	for _, q := range []string{phone, wide} {
-		if !anyRule(mediaRulesOf(t, "static/player.css", q), ".npbar.npbar-more", "row-gap", "var(--space-2)") {
-			t.Errorf("%s: More's rows do not stand 8px apart, the extras 4px over the transport", q)
+	for _, r := range stylesheetRules(t, "static/player.css") {
+		if r.query != barRowQuery && r.selects(".npbar.npbar-more") && (r.sets("gap") || r.sets("row-gap")) {
+			t.Errorf("%q (in %q) sets More's rows apart by a gap of its own (%s): they stand 8px apart in every window", r.sel, r.query, strings.TrimSpace(r.decl))
 		}
 	}
 	css := cssCommentRe.ReplaceAllString(readFile(t, "static/player.css"), "")
@@ -213,13 +217,20 @@ func TestTheBarIsOneRowAndItsMoreLaysOutTheRest(t *testing.T) {
 	if strings.Contains(css, "(min-height: 501px)") {
 		t.Error("a block for windows taller than 500px is back: a template by two height blocks leaves the heights between them none")
 	}
-	// What the cascade gives a short window is the last of these declarations:
-	// each once in the template's block, then once in the short window's, so a
-	// second copy of the template after the override, which leaves both blocks'
-	// own rules as they are, is told.
-	for _, pair := range [][2]string{{phone, phoneShort}, {wide, wideShort}} {
-		if got := barDeclarations(css, ".npbar.npbar-more", "grid-template-areas", pair[0], pair[1]); strings.Join(got, " | ") != pair[0]+" | "+pair[1] {
-			t.Errorf("More's rows are set in %q, want once in %s's block and then once in its short window's", got, pair[0])
+	// What the cascade gives a window is the last of these declarations its
+	// queries hold: each once, in this order, so a second copy of a template
+	// after an override, which leaves every block's own rules as they are, is
+	// told, as a coarse pointer's block after the phone's is, where a phone's
+	// folded bar would lose its times' row.
+	for _, c := range []struct {
+		sel     string
+		queries []string
+	}{
+		{".npbar", []string{barRowQuery, finger, phone}},
+		{".npbar.npbar-more", []string{barRowQuery, barRowShortQuery, phone, phoneShort}},
+	} {
+		if got := barDeclarations(css, c.sel, "grid-template-areas", c.queries...); !slices.Equal(got, c.queries) {
+			t.Errorf("%s's rows are set in %q, want once in each block of %q, in that order", c.sel, got, c.queries)
 		}
 	}
 	rest := css
@@ -243,84 +254,91 @@ func TestTheBarIsOneRowAndItsMoreLaysOutTheRest(t *testing.T) {
 	}
 }
 
-// TestMoresChipLeavesTheTitleItsSquare pins at the source (CON025) that with
-// More open under a coarse pointer from 769px the format chip takes a box 9em
-// wide and wraps, its whole text on two lines at most, its lines ending by
+// TestMoresChipLeavesTheTitleItsSquare pins at the source (CON025, B1995)
+// that the docked bar's format chip has one box, 9em wide, in every layout,
+// and wraps in it, its whole text on two lines at most, its lines ending by
 // the extras: the extras' auto column takes its whole width first, and on one
 // line the bridge's "DSD converted to PCM 176.4/24", 195px in the rendered
-// font, left the words' block 0px of a 1024px player page's bar, so the
-// title link had no square and the cover ran onto the chip. The short
-// window's override sets no chip of its own, so the bound holds there too.
-// The square and the lines are the browser's measurement, which no Go guard
-// can see.
+// font, left the words' block 0px of a 1024px player page's bar with More
+// open, so the title link had no square and the cover ran onto the chip, and
+// in the three zones ran over the transport's last buttons. No block sets a
+// box of its own for it, More's nor its short window's, so the bound holds
+// there too. The square and the lines are the browser's measurement, which no
+// Go guard can see.
 func TestMoresChipLeavesTheTitleItsSquare(t *testing.T) {
-	const wide = "(any-pointer: coarse) and (min-width: 769px)"
-	rules := mediaRulesOf(t, "static/player.css", wide)
-	for _, w := range [][3]string{
-		{".npbar-more .np-chip", "max-width", "9em"}, {".npbar-more .np-chip", "white-space", "normal"},
-		{".npbar-more .np-chip", "text-align", "end"},
-	} {
-		if !anyRule(rules, w[0], w[1], w[2]) {
-			t.Errorf("%s: %s does not set %s: %s, so a long chip takes the title's column", wide, w[0], w[1], w[2])
+	bounds := 0
+	for _, r := range stylesheetRules(t, "static/player.css") {
+		if !strings.Contains(r.sel, ".np-chip") || strings.Contains(r.sel, nowKey) {
+			continue
+		}
+		if r.query == "" && r.sel == ".np-chip" && r.declares("max-width", "9em") && r.declares("text-align", "end") {
+			bounds++
+			continue
+		}
+		for _, p := range []string{"width", "min-width", "max-width", "white-space", "text-align"} {
+			if v := r.declValue(p); v != "" {
+				t.Errorf("%q (in %q) sets the chip's %s: %s, which its one bound, 9em for every layout, alone sizes", r.sel, r.query, p, v)
+			}
 		}
 	}
-	for _, r := range mediaRulesOf(t, "static/player.css", wide+" and (max-height: 500px)") {
-		if strings.Contains(r.sel, ".np-chip") {
-			t.Errorf("the short window's override sets the chip (%s { %s }), which More's bound alone sizes", r.sel, strings.TrimSpace(r.decl))
-		}
+	if bounds != 1 {
+		t.Errorf("%d rules outside every @media block bound the chip to 9em, its lines ending by the extras, want one: a long chip takes the title's column", bounds)
 	}
 }
 
 // TestMoresColumnsKeepTheTitlesSquare pins at the source (CON025) that with
-// More open under a coarse pointer from 769px the words' column is the
+// More open in the bar's one row from 769px the words' column is the
 // layout's to keep: 104px at least where More takes three rows (the cover's
 // 48, its 12px gap and the title link's 44px square) and 160px where the
 // window is 500px tall or less, where the column holds the times and the
 // seek too (two times past an hour and a 44px seek with their gaps, 155.4px
 // in the rendered font); and that the bridge's volume, fixed while its player
-// is chosen and so disabled, gives More its room. With a classic scrollbar a
-// 1024px player page's bar is 541px, and the column, sized by what the
-// extras left, held the title link's square to 33.5px beside the bridge's
-// chip. The folded bar's columns are as they were. The square and the
-// columns are the browser's measurement, which no Go guard can see.
+// is chosen and so disabled, gives its room to More and to the three zones.
+// With a classic scrollbar a 1024px player page's bar is 541px, and the
+// column, sized by what the extras left, held the title link's square to
+// 33.5px beside the bridge's chip. The folded bar's columns are as they were,
+// and up to 768px so are More's. The square and the columns are the browser's
+// measurement, which no Go guard can see.
 func TestMoresColumnsKeepTheTitlesSquare(t *testing.T) {
-	const (
-		wide      = "(any-pointer: coarse) and (min-width: 769px)"
-		wideShort = "(any-pointer: coarse) and (min-width: 769px) and (max-height: 500px)"
-	)
-	for _, c := range []struct{ query, sel, prop, value string }{
-		{wide, ".npbar", "grid-template-columns", "minmax(0, 1fr) auto auto"},
-		{wide, ".npbar.npbar-more", "grid-template-columns", "minmax(104px, 1fr) auto auto"},
-		{wideShort, ".npbar.npbar-more", "grid-template-columns", "minmax(160px, 1fr) auto"},
-		{wide, `.npbar[data-output="bridge"] .np-vol`, "display", "none"},
+	const phone = "(max-width: 768px)"
+	for _, c := range []struct{ query, sel, value string }{
+		{barRowQuery, ".npbar", "minmax(0, 1fr) auto auto"},
+		{barRowQuery, ".npbar.npbar-more", "minmax(104px, 1fr) auto auto"},
+		{barRowShortQuery, ".npbar.npbar-more", "minmax(160px, 1fr) auto"},
+		{phone, ".npbar.npbar-more", "minmax(0, 1fr) auto auto"},
 	} {
-		if !anyRule(mediaRulesOf(t, "static/player.css", c.query), c.sel, c.prop, c.value) {
-			t.Errorf("%s: %s does not set %s: %s", c.query, c.sel, c.prop, c.value)
+		if !anyRule(mediaRulesOf(t, "static/player.css", c.query), c.sel, "grid-template-columns", c.value) {
+			t.Errorf("%s: %s does not set grid-template-columns: %s", c.query, c.sel, c.value)
 		}
 	}
 	css := cssCommentRe.ReplaceAllString(readFile(t, "static/player.css"), "")
-	// What the cascade gives More's columns is the last declaration: once in the
-	// template's block, then once in the short window's.
-	if got := barDeclarations(css, ".npbar.npbar-more", "grid-template-columns", wide, wideShort); strings.Join(got, " | ") != wide+" | "+wideShort {
-		t.Errorf("More's columns are set in %q, want once in %s's block and then once in its short window's", got, wide)
+	if !anyRule(touchRulesOf(outsideMedia(css)), `.npbar[data-output="bridge"] .np-vol`, "display", "none") {
+		t.Error("the bridge's volume, disabled while its player is chosen, takes More's room")
+	}
+	// What the cascade gives More's columns is the last declaration its queries
+	// hold: once in the template's block, then once in the short window's, then
+	// once in the phone's.
+	want := []string{barRowQuery, barRowShortQuery, phone}
+	if got := barDeclarations(css, ".npbar.npbar-more", "grid-template-columns", want...); !slices.Equal(got, want) {
+		t.Errorf("More's columns are set in %q, want once in each block of %q, in that order", got, want)
 	}
 }
 
 // TestMoresSeekTakesAFingerBothWays pins at the source (CON025) that with
-// More open under a coarse pointer from 769px the seek, which the folded bar
-// hides with the times, is shown and takes a finger's 44px in width as in
-// height, and that the times keep their words' width: a time past an hour
-// (h:mm:ss) shrank to its 3.2em minimum and ran its words over the seek, and
-// at 1024 by 500 the seek was 40.9px wide, 25.9px beside a classic scrollbar.
-// No rule in a block whose query names a coarse pointer, whatever else it
-// names and in whatever order, hides the seek or its row with More open, the
-// short window's block among them; the phone's own hiding up to 768px names
-// no pointer and is the phone's. Its width in a window is the browser's
+// More open in the bar's one row from 769px the seek, which a coarse
+// pointer's folded bar hides with the times, is shown and takes a finger's
+// 44px in width, and under a coarse pointer in height, and that the times keep
+// their words' width: a time past an hour (h:mm:ss) shrank to its 3.2em
+// minimum and ran its words over the seek, and at 1024 by 500 the seek was
+// 40.9px wide, 25.9px beside a classic scrollbar. No rule in a block whose
+// query names a coarse pointer, whatever else it names and in whatever order,
+// hides the seek or its row with More open, the one row's own block and its
+// short window's among them; the phone's own hiding up to 768px names no
+// pointer and is the phone's. Its width in a window is the browser's
 // measurement, which no Go guard can see.
 func TestMoresSeekTakesAFingerBothWays(t *testing.T) {
-	const wide = "(any-pointer: coarse) and (min-width: 769px)"
-	if !anyRule(mediaRulesOf(t, "static/player.css", wide), ".npbar-more .np-seek", "min-width", "44px") {
-		t.Errorf("%s: More's seek takes no finger's width", wide)
+	if !anyRule(mediaRulesOf(t, "static/player.css", barRowQuery), ".npbar-more .np-seek", "min-width", "44px") {
+		t.Errorf("%s: More's seek takes no finger's width", barRowQuery)
 	}
 	if !anyRule(mediaRulesOf(t, "static/player.css", "(any-pointer: coarse)"), ".np-seek", "height", "44px") {
 		t.Error("(any-pointer: coarse): the seek takes no finger's height")
@@ -330,7 +348,7 @@ func TestMoresSeekTakesAFingerBothWays(t *testing.T) {
 		t.Error("a time shrinks below its words' width, so a time past an hour runs over the seek")
 	}
 	queries, blocks := coarseMediaBlocks(css)
-	for _, q := range []string{"(any-pointer: coarse)", wide, wide + " and (max-height: 500px)"} {
+	for _, q := range []string{"(any-pointer: coarse)", barRowQuery, barRowShortQuery} {
 		if !slices.Contains(queries, q) {
 			t.Fatalf("the scan of the coarse pointer's blocks did not reach %s (it read %q): the reader has stopped finding them", q, queries)
 		}

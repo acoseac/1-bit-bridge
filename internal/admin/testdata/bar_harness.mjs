@@ -5752,19 +5752,19 @@ S.TestASwitchToThisBrowserShowsTheCoverOfTheTrackThatSurvives = async () => {
 
 // ---- CON025 PR 2: the bar's opener of Now Playing ----
 
-// media stands in for matchMedia: the window's width, whether any pointer is
-// coarse and whether the main one hovers, each set apart by the case (set); a
-// query, a list of parts any of which matches, each its conditions joined by
-// "and", all of which hold, answers from them as it is read, as a browser's
-// does, and a change tells each list whose answer it changed, and no other
-// (CON025: a phone turned from 844px to 390px under a finger still matches the
-// one-row query, while 768px folds its Queue).
+// media stands in for matchMedia: the window's width and height, whether any
+// pointer is coarse and whether the main one hovers, each set apart by the
+// case (set); a query, a list of parts any of which matches, each its
+// conditions joined by "and", all of which hold, answers from them as it is
+// read, as a browser's does, and a change tells each list whose answer it
+// changed, and no other (CON025: a phone turned from 844px to 390px under a
+// finger still matches the one-row query, while 768px folds its Queue).
 function media(o = {}) {
-  const m = { width: 1440, coarse: false, hover: true, ...o };
+  const m = { width: 1440, height: 900, coarse: false, hover: true, ...o };
   const lists = [];
   const holds = (c) => {
-    const w = /^\((max|min)-width: (\d+)px\)$/.exec(c);
-    if (w) return w[1] === "max" ? m.width <= Number(w[2]) : m.width >= Number(w[2]);
+    const s = /^\((max|min)-(width|height): (\d+)px\)$/.exec(c);
+    if (s) return s[1] === "max" ? m[s[2]] <= Number(s[3]) : m[s[2]] >= Number(s[3]);
     if (c === "(any-pointer: coarse)") return m.coarse;
     if (c === "(hover: hover)") return m.hover;
     throw new Error(`the media model answers no condition ${c}`);
@@ -5787,16 +5787,20 @@ function media(o = {}) {
   return m;
 }
 
+// linksToNow is the bar's links to /now of a class: the opener over the cover
+// (np-open), and the button in the extras that shows it (np-expand, B1995).
+const linksToNow = (r, cls) => findAll(r.bar, (n) => n.tagName === "A" && n.getAttribute("href") === "/now" && n.classList.contains(cls));
+
 S.TestTheBarsOpenerIsOneLinkToNow = async () => {
-  // A fine pointer from 769px first: the three zones, the opener over the cover alone.
+  // A mouse's wide window first: the three zones, the opener over the cover alone.
   const mq = media({ width: 1440 });
   const r = await barPage();
   r.out.subscribe(() => {});
   await settle();
-  const toNow = () => findAll(r.bar, (n) => n.tagName === "A" && n.getAttribute("href") === "/now");
+  const toNow = () => linksToNow(r, "np-open");
   const titleLinks = () => findAll(r.byClass("np-title"), (n) => n.tagName === "A");
   const opener = toNow()[0] || null;
-  check("the bar holds one link to /now, a player link", toNow().length === 1 && opener.hasAttribute("data-route"), toNow().length);
+  check("the bar holds one opener, a player link to /now", toNow().length === 1 && opener.hasAttribute("data-route"), toNow().length);
   check("not drawn on this browser's empty strip", opener?.hidden === true, opener?.hidden);
   r.audio.playQueue([flac(1, { albumId: "q1" }), flac(2, { albumId: "q2" })], 0);
   r.el.metadata(200);
@@ -5807,19 +5811,31 @@ S.TestTheBarsOpenerIsOneLinkToNow = async () => {
     [titleLinks().map((a) => a.getAttribute("href")), findAll(r.byClass("np-art"), (n) => n.tagName === "A").length]);
   mq.set({ width: 700 });
   await settle();
-  const links = () => findAll(r.bar, (n) => n.tagName === "A");
-  check("one row: the opener the bar's one link, the title its words alone", links().length === 1 && links()[0] === opener && titleLinks().length === 0 &&
+  const links = () => findAll(r.bar, (n) => n.tagName === "A" && !n.classList.contains("np-expand"));
+  check("one row: the opener the bar's one link but its button's, the title its words alone", links().length === 1 && links()[0] === opener && titleLinks().length === 0 &&
     r.byClass("np-title").textContent === "T1", [links().map((a) => a.getAttribute("href")), r.byClass("np-title").textContent]);
   r.audio.advance(1);
   await settle();
   check("the same element renamed with the track", toNow()[0] === opener && toNow().length === 1 && opener.getAttribute("aria-label") === "Now playing: «T2»",
     opener?.getAttribute("aria-label"));
-  // A finger's window zoomed to 768.5px, between the breakpoints, where no
-  // one-row layout holds (player.css): the three zones.
-  mq.set({ width: 768.5, coarse: true });
+  // Where the bar is one row (player.css): a window zoomed to 768.5px, right
+  // past the phone's layout, under a finger and under a mouse; a mouse's up to
+  // 1199px; and a finger's at every width.
+  const wordsAt = async (to) => {
+    mq.set(to);
+    await settle();
+    return titleLinks().length === 0 && r.byClass("np-title").textContent === "T2" && r.byClass("np-title").getAttribute("aria-hidden") === "true";
+  };
+  const zoomed = [await wordsAt({ width: 768.5, coarse: true }), await wordsAt({ coarse: false })];
+  check("768.5px, one row under a finger and under a mouse: the title its words alone", zoomed.every(Boolean), zoomed);
+  const narrow = await wordsAt({ width: 1199 });
+  mq.set({ width: 1199.5 });
   await settle();
-  check("768.5px under a finger, three zones: the title its album's link", titleLinks().length === 1 && titleLinks()[0].getAttribute("href") === "/album/q2" &&
-    !r.byClass("np-title").hasAttribute("aria-hidden"), [titleLinks().map((a) => a.getAttribute("href")), r.byClass("np-title").getAttribute("aria-hidden")]);
+  check("a mouse's window: words alone at 1199px, half a pixel on the three zones, the title its album's link",
+    narrow && titleLinks().length === 1 && titleLinks()[0].getAttribute("href") === "/album/q2" && !r.byClass("np-title").hasAttribute("aria-hidden"),
+    [narrow, titleLinks().map((a) => a.getAttribute("href")), r.byClass("np-title").getAttribute("aria-hidden")]);
+  const wide = await wordsAt({ width: 1920, coarse: true });
+  check("a finger's window 1920px wide: one row, words alone", wide, [titleLinks().map((a) => a.getAttribute("href"))]);
   mq.set({ width: 700, coarse: false });
   await settle();
   const asked = r.s.log.length;
@@ -5850,6 +5866,51 @@ S.TestTheBarsOpenerIsOneLinkToNow = async () => {
     r.byClass("np-title").textContent === "Stopped", [opener?.hidden, opener?.getAttribute("aria-label"), r.byClass("np-title").textContent]);
 };
 
+S.TestTheBarsButtonOpensNowPlayingWhereTheOpenerDoes = async () => {
+  // The button that shows how Now Playing opens (B1995): the opener's own
+  // link, in the extras, drawn and hidden with it in every state of the bar.
+  media({ width: 1440 });
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  await settle();
+  const button = () => findAll(r.bar, (n) => n.classList.contains("np-expand"));
+  const b = button()[0] || null;
+  const opener = linksToNow(r, "np-open")[0] || null;
+  const both = (hidden) => !!b && button().length === 1 && button()[0] === b && b.hidden === hidden && opener.hidden === hidden;
+  const say = () => [button().length, b?.hidden, opener?.hidden];
+  check("one button, a player link to /now, named and titled for what it opens", button().length === 1 && linksToNow(r, "np-expand")[0] === b && b.hasAttribute("data-route") &&
+    b.getAttribute("aria-label") === "Open Now Playing" && b.getAttribute("title") === "Open Now Playing",
+    [button().length, b?.tagName, b?.getAttribute("href"), b?.getAttribute("aria-label"), b?.getAttribute("title")]);
+  const extra = r.byClass("np-extra").children;
+  const glyph = b && findAll(b, (n) => n.tagName === "USE")[0]?.getAttribute("href");
+  check("a small button of the bar, the extras' first after the chip, with a glyph of its own", !!b && b.classList.contains("np-btn") && b.classList.contains("np-btn-sm") &&
+    extra.indexOf(b) === 1 && extra[0] === r.byClass("np-chip") && glyph === "#i-np-expand", [b?.className, extra.indexOf(b), glyph]);
+  check("this browser's empty strip: hidden, as the opener is", both(true), say());
+  r.audio.playQueue([flac(1, { albumId: "q1" })], 0);
+  r.el.metadata(200);
+  await settle();
+  check("a track in this browser: drawn, as the opener is", both(false), say());
+  const asked = r.s.log.length;
+  const plays = r.el.plays.length;
+  const was = () => JSON.stringify([r.audio.snapshot().playing, r.audio.snapshot().index, r.el.paused, r.el.currentTime, r.out.view().output, r.bar.className]);
+  const before = was();
+  b?.fire("click");
+  await settle();
+  check("a press calls nothing of audio.js or output.js and lays nothing out", !!b && r.s.log.length === asked && r.el.plays.length === plays && was() === before,
+    [r.s.log.slice(asked).map((e) => e.path), was(), before]);
+  r.audio.clearQueue();
+  await settle();
+  check("the queue cleared: hidden again with it", both(true), say());
+  await r.out.pick("bridge");
+  r.s.on("GET", ROUTES.queue, async () => ({ body: { epoch: E1, readAt: 4, queueRev: 4, token: 2, selected: 11, entries: coveredQueue } }));
+  r.frame(heardAt(11, { revision: 4 }));
+  await settle();
+  check("the bridge's player, an entry heard: drawn with it", r.bar.dataset.output === "bridge" && both(false), say());
+  r.frame(pub({ revision: 5, queueRev: 4, length: 4, selected: 11 }));
+  await settle();
+  check("the bridge stopped, no entry heard: still drawn with it", r.byClass("np-title").textContent === "Stopped" && both(false), [r.byClass("np-title").textContent, ...say()]);
+};
+
 // ---- CON025 PR 2: what a render keeps of the title, and where the focus goes ----
 
 // titleLink is the title's album link, where it is one.
@@ -5858,18 +5919,19 @@ const titleLink = (r) => findAll(r.byClass("np-title"), (n) => n.tagName === "A"
 const shown = (n) => !!n && n.getClientRects().length > 0;
 // focusName says where the focus is, for a check's detail.
 const focusName = () => { const f = document.activeElement; return f === document.body ? "body" : [f?.tagName, f?.getAttribute?.("aria-label") || f?.getAttribute?.("href") || f?.textContent]; };
-// openerOf is the bar's link to /now.
-const openerOf = (r) => findAll(r.bar, (n) => n.tagName === "A" && n.getAttribute("href") === "/now")[0] || null;
+// openerOf is the bar's opener of /now, and expandOf the button that shows it.
+const openerOf = (r) => linksToNow(r, "np-open")[0] || null;
+const expandOf = (r) => linksToNow(r, "np-expand")[0] || null;
 
 // nowRoutes is the page as a route or a swap of main leaves it for the bar: a
 // player view named for the route it renders, the bar told (syncNow) with the
 // focus where the case put it (route() moves it to its heading first, a swap
 // to its own), and what player.css draws on each page, which no script here
-// computes: on Now Playing every control and neither More nor the opener; on
-// another page the opener, and where the bar is one row (`row`) More, with
-// the row's folded controls behind it. The page's heading stands before the
-// view and outside it, taking the focus by its tabindex, as player.html draws
-// it.
+// computes: on Now Playing every control and neither More nor the opener nor
+// the button beside it; on another page the opener, and where the bar is one
+// row (`row`) More, with the row's folded controls, that button among them,
+// behind it, else the button. The page's heading stands before the view and
+// outside it, taking the focus by its tabindex, as player.html draws it.
 async function nowRoutes(r, { row, folds }) {
   const np = await import(new URL("nowplaying.js", dirURL));
   const heading = document.createElement("h1");
@@ -5885,13 +5947,15 @@ async function nowRoutes(r, { row, folds }) {
     for (const c of folds) c.folded = !now;
     r.find("More controls").folded = now || !row;
     openerOf(r).folded = now;
+    const expand = expandOf(r);
+    if (expand) expand.folded = now || row;
     np.syncNow();
     await settle();
   };
 }
 
 S["TestTheAlbumLinkKeepsTheFocusAcrossPlaybackUpdates/ThisBrowser"] = async () => {
-  // The three zones a fine pointer keeps from 769px, the title its album's link.
+  // A mouse's wide window, three zones, the title its album's link.
   media({ width: 1440 });
   const r = await barPage();
   r.out.subscribe(() => {});
@@ -5933,7 +5997,7 @@ S["TestTheAlbumLinkKeepsTheFocusAcrossPlaybackUpdates/TheBridgesPlayer"] = async
 };
 
 S["TestTheFocusLeavesWhatTheBarFoldsOrHides/TheRowChanging"] = async () => {
-  // The three zones first: every control drawn, More not (player.css).
+  // A mouse's wide window first, three zones: every control drawn, More not (player.css).
   const mq = media({ width: 1440 });
   const r = await barPage();
   r.out.subscribe(() => {});
@@ -5947,7 +6011,7 @@ S["TestTheFocusLeavesWhatTheBarFoldsOrHides/TheRowChanging"] = async () => {
   const row = async (one) => {
     more.folded = !one;
     for (const c of folds) c.folded = one;
-    mq.set({ width: one ? 700 : 1024 });
+    mq.set({ width: one ? 700 : 1280 });
     await settle();
   };
   await row(false);
@@ -6000,7 +6064,7 @@ S["TestTheFocusLeavesWhatTheBarFoldsOrHides/LeavingNow"] = async () => {
 };
 
 S["TestTheFocusLeavesWhatTheBarFoldsOrHides/TheThreeZonesAndTheStripKeepTheirs"] = async () => {
-  // A fine pointer from 769px, this browser's empty strip on a box that offers its player.
+  // A mouse's wide window, this browser's empty strip on a box that offers its player.
   media({ width: 1440 });
   const r = await barPage();
   r.out.subscribe(() => {});
@@ -6082,11 +6146,11 @@ S["TestTheFocusLeavesWhatTheBarFoldsOrHides/APlayItCannotTakeIsPassedOver"] = as
   const onMore = document.activeElement === more;
   play.focus();
   check("the disabled Play takes no focus, as a browser's does not", play.disabled && document.activeElement === more, [play.disabled, focusName()]);
-  // Widened past 768px: the three zones, which draw no More.
+  // Widened past the one row: the three zones, which draw no More.
   more.folded = true;
-  mq.set({ width: 1024 });
+  mq.set({ width: 1280 });
   await settle();
-  check("widened past 768px: the focus on More, which the three zones do not draw, passes the disabled Play for Output",
+  check("widened to 1280px: the focus on More, which the three zones do not draw, passes the disabled Play for Output",
     onMore && document.activeElement === output && shown(output) && !output.disabled, [onMore, focusName()]);
 };
 
@@ -6111,7 +6175,7 @@ S["TestTheFocusLeavesWhatTheBarFoldsOrHides/TheBridgeStoppingTurnsTheAlbumsLinkT
 };
 
 S["TestTheFocusLeavesWhatTheBarFoldsOrHides/ATrackWithNoAlbumTurnsItsLinkToWords"] = async () => {
-  // The three zones a fine pointer keeps from 769px, the title its album's link.
+  // A mouse's wide window, three zones, the title its album's link.
   media({ width: 1440 });
   const r = await barPage();
   r.out.subscribe(() => {});
@@ -6130,9 +6194,35 @@ S["TestTheFocusLeavesWhatTheBarFoldsOrHides/ATrackWithNoAlbumTurnsItsLinkToWords
 };
 
 S["TestTheFocusLeavesWhatTheBarFoldsOrHides/AWidthBetweenTheBreakpoints"] = async () => {
-  // A finger's window 769px wide: the one row player.css gives a coarse
-  // pointer from 769px, More drawn; this browser playing.
+  // 768.5px, a zoomed window's width: past the phone's layout and short of
+  // 769px, and one row under every pointer (player.css), as at 769px, so More
+  // is drawn throughout; this browser playing.
   const mq = media({ width: 769, coarse: true, hover: false });
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  r.audio.playQueue([flac(1, { albumId: "q1" })], 0);
+  r.el.metadata(200);
+  await settle();
+  const more = r.find("More controls");
+  const zoomed = async (pointers) => {
+    mq.set({ width: 769, ...pointers });
+    await settle();
+    document.activeElement = document.body;
+    more.focus();
+    const onMore = document.activeElement === more && !titleLink(r);
+    mq.set({ width: 768.5 });
+    await settle();
+    return onMore && document.activeElement === more && !titleLink(r) && r.byClass("np-title").getAttribute("aria-hidden") === "true";
+  };
+  check("a finger's window zoomed from 769px to 768.5px stays one row: the focus stays on More, the title its words under the opener",
+    await zoomed({ coarse: true, hover: false }), [focusName(), !!titleLink(r)]);
+  check("a mouse's window does the same", await zoomed({ coarse: false, hover: true }), [focusName(), !!titleLink(r)]);
+};
+
+S["TestTheFocusLeavesWhatTheBarFoldsOrHides/AWindowWidenedPastTheOneRow"] = async () => {
+  // A mouse's window at the one row's last width, its controls laid out by
+  // More; half a pixel on, the three zones, which draw no More.
+  const mq = media({ width: 1199 });
   const r = await barPage();
   r.out.subscribe(() => {});
   r.audio.playQueue([flac(1, { albumId: "q1" })], 0);
@@ -6141,18 +6231,98 @@ S["TestTheFocusLeavesWhatTheBarFoldsOrHides/AWidthBetweenTheBreakpoints"] = asyn
   const more = r.find("More controls");
   const play = r.byClass("np-btn-play");
   more.focus();
-  const onMore = document.activeElement === more;
-  // Zoomed to 768.5px: neither 768px's rules nor the coarse block from 769px
-  // hold, so More is not drawn, and only the 769px condition changes.
-  more.folded = true;
-  mq.set({ width: 768.5 });
+  more.click();
   await settle();
-  check("a finger's window zoomed from 769px to 768.5px, between the breakpoints: the focus on More, no longer drawn, goes to Play",
-    onMore && document.activeElement === play && shown(play), [onMore, focusName()]);
+  const open = r.bar.classList.contains("npbar-more") && document.activeElement === more;
+  more.folded = true;
+  mq.set({ width: 1199.5 });
+  await settle();
+  check("a mouse's window widened from 1199px to 1199.5px: what More laid out folds with the row, the focus on More goes to Play",
+    open && !r.bar.classList.contains("npbar-more") && more.getAttribute("aria-expanded") === "false" && document.activeElement === play && shown(play),
+    [open, r.bar.className, more.getAttribute("aria-expanded"), focusName()]);
+};
+
+S["TestTheFocusLeavesWhatTheBarFoldsOrHides/TheButtonThatOpensNowPlaying"] = async () => {
+  // A mouse's wide window, three zones, the button drawn; this browser playing.
+  const mq = media({ width: 1440 });
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  const play = async () => {
+    r.audio.playQueue([flac(1, { albumId: "q1" })], 0);
+    r.el.metadata(200);
+    await settle();
+  };
+  await play();
+  const button = expandOf(r);
+  const opener = openerOf(r);
+  const more = r.find("More controls");
+  more.folded = true;
+  button?.focus();
+  const on = !!button && document.activeElement === button;
+  // What player.css draws as the window narrows, which no script here
+  // computes: at 1100px one row that holds the button; under 1080px, at 1023px
+  // and under 820px one that folds it behind More, or gives it back.
+  more.folded = false;
+  mq.set({ width: 1100 });
+  await settle();
+  check("narrowed to 1100px, one row that holds the button: the focus stays on it", on && document.activeElement === button, [on, focusName()]);
+  const folds = [];
+  for (const [from, to] of [[1080, 1079.5], [820, 819.5], [641, 640.5]]) {
+    if (button) button.folded = false;
+    mq.set({ width: from });
+    await settle();
+    document.activeElement = document.body;
+    button?.focus();
+    const held = !!button && document.activeElement === button;
+    if (button) button.folded = true;
+    mq.set({ width: to });
+    await settle();
+    folds.push(held && document.activeElement === opener && shown(opener));
+  }
+  check("half a pixel under 1080, 820 and 641px the row folds it behind More: the focus goes to the opener, shown", folds.length === 3 && folds.every(Boolean), [folds, focusName()]);
+  // More's rows in a short window from 720px have no room for it either.
+  if (button) button.folded = false;
+  mq.set({ width: 1100, height: 501 });
+  more.click();
+  await settle();
+  document.activeElement = document.body;
+  button?.focus();
+  const inMore = !!button && document.activeElement === button;
+  if (button) button.folded = true;
+  mq.set({ height: 500 });
+  await settle();
+  check("More's rows in a window that becomes 500px tall leave it out: the focus goes to the opener", inMore && document.activeElement === opener && shown(opener), [inMore, focusName()]);
+  more.click();
+  mq.set({ width: 1440, height: 900 });
+  // Into Now Playing, which draws neither link, and as the queue empties: where
+  // the opener's focus goes.
+  const routeTo = await nowRoutes(r, { row: false, folds: [] });
+  const into = async (link) => {
+    await routeTo("albums");
+    link?.focus();
+    const held = !!link && document.activeElement === link;
+    await routeTo("now");
+    return held && shown(document.activeElement) ? document.activeElement : null;
+  };
+  const fromOpener = await into(opener);
+  const fromButton = await into(button);
+  check("into Now Playing: the button's focus goes where the opener's does, to a control it draws", !!fromOpener && fromButton === fromOpener, [fromOpener?.className, fromButton?.className]);
+  await routeTo("albums");
+  const emptied = async (link) => {
+    await play();
+    link?.focus();
+    const held = !!link && document.activeElement === link;
+    r.audio.clearQueue();
+    await settle();
+    return held && shown(document.activeElement) ? document.activeElement : null;
+  };
+  const byOpener = await emptied(opener);
+  const byButton = await emptied(button);
+  check("the queue emptied, both hidden with it: the button's focus goes where the opener's does", !!byOpener && byButton === byOpener, [byOpener?.className, byButton?.className]);
 };
 
 S["TestTheFocusLeavesWhatTheBarFoldsOrHides/AMainPointerThatNoLongerHovers"] = async () => {
-  // The three zones a mouse keeps from 769px, the volume drawn while the main
+  // A mouse's wide window, three zones, the volume drawn while the main
   // pointer hovers; this browser playing.
   const mq = media({ width: 1440 });
   const r = await barPage();
@@ -6399,8 +6569,8 @@ S["TestADisabledControlHandsItsFocusOn/APlayTheEngineNoLongerTakes"] = async () 
 };
 
 S["TestADisabledControlHandsItsFocusOn/ASwitchUnderWayLeavesItToSetDisabled"] = async () => {
-  // The three zones a fine pointer keeps from 769px, which draw no More; the
-  // bridge's player playing, its Play (named Pause) focused.
+  // A mouse's wide window, three zones, which draw no More; the bridge's
+  // player playing, its Play (named Pause) focused.
   media({ width: 1440 });
   store.set(OUTPUT_KEY, "bridge");
   const r = await barPage({ latest: playing({ revision: 3 }), controls: true });

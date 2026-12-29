@@ -384,9 +384,19 @@ func TestAKeyOfTheWheelShowsEveryTrackOfIt(t *testing.T) {
 // its crumb Albums; Back, and its crumb on a second visit, put row 150 back at
 // its delta; its title opens the album with one entry and the album's crumb
 // stays Albums, and opened from that album its crumb is the album, which goes
-// back one entry.
+// back one entry; and the button that shows how Now Playing opens (B1995) does
+// each of these as the opener does.
 func TestTheBarsOpenerOpensNowOnAPlayerPage(t *testing.T) {
-	listScenario(t, 11, boostScriptFile(t))
+	byEachLinkToNow(t, 11, boostScriptFile(t))
+}
+
+// byEachLinkToNow runs the case's scenario once for each of the bar's links to
+// Now Playing: the opener over the cover, and the button in the extras.
+func byEachLinkToNow(t *testing.T, checks int, args ...string) {
+	t.Helper()
+	for _, link := range []string{"TheOpener", "TheButton"} {
+		t.Run(link, func(t *testing.T) { listScenario(t, checks, args...) })
+	}
 }
 
 // TestTheBarsOpenerOpensNowFromAnOperatorPage (CON025): from Stats, the
@@ -396,6 +406,7 @@ func TestTheBarsOpenerOpensNowOnAPlayerPage(t *testing.T) {
 // page is never a crumb, and Back returns to Stats in one step; with this
 // browser's output and the bridge's, and with the router's listener added
 // before boot.js's; and with boost off the click is the browser's own load.
+// The button that shows how Now Playing opens (B1995) does the same in each.
 func TestTheBarsOpenerOpensNowFromAnOperatorPage(t *testing.T) {
 	boost := boostScriptFile(t)
 	for _, c := range []struct {
@@ -408,8 +419,18 @@ func TestTheBarsOpenerOpensNowFromAnOperatorPage(t *testing.T) {
 		{"TheBridgesPlayer", 6, []string{boost}},
 		{"TheBoostRouterOff", 2, nil},
 	} {
-		t.Run(c.name, func(t *testing.T) { listScenario(t, c.checks, c.args...) })
+		t.Run(c.name, func(t *testing.T) { byEachLinkToNow(t, c.checks, c.args...) })
 	}
+}
+
+// TestAClickWithAModifierOnALinkToNowIsTheBrowsers (B1995): a click with Cmd,
+// Ctrl, Shift or Alt on the bar's opener, or on the button in the extras, is
+// the browser's own (a tab, a window), on an operator page and on a player
+// page: neither the boost router nor the player's navigation prevents it,
+// pushes an entry or asks for a page; a plain click after them opens Now
+// Playing.
+func TestAClickWithAModifierOnALinkToNowIsTheBrowsers(t *testing.T) {
+	byEachLinkToNow(t, 3, boostScriptFile(t))
 }
 
 // TestLeavingNowDocksTheBar (CON025): Back, the crumb, the title, a nav link
