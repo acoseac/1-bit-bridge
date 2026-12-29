@@ -45,33 +45,17 @@ func (s *Store) UpsertUPnPRouting(ctx context.Context, r *UPnPRouting) error {
 	if r.ServerUDN == "" {
 		return errors.New("manifest: empty UPnPRouting.ServerUDN")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO upnp_track_routing(source_path, server_udn, object_id, parent_object_id, res_url, protocol_info, last_seen_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(source_path) DO UPDATE SET
-			server_udn       = excluded.server_udn,
-			object_id        = excluded.object_id,
-			parent_object_id = excluded.parent_object_id,
-			res_url          = excluded.res_url,
-			protocol_info    = excluded.protocol_info,
-			last_seen_at     = excluded.last_seen_at
-	`,
-		r.SourcePath,
-		r.ServerUDN,
-		r.ObjectID,
-		r.ParentObjectID,
-		r.ResURL,
-		r.ProtocolInfo,
-		r.LastSeenAt.UnixNano(),
-	)
-	return err
+	return s.UpsertUPnPRoutingBatch(ctx, []*UPnPRouting{r})
 }
 
 // UpsertUPnPRoutingBatch is the bulk-write twin used by the ingest
 // layer; matches UpsertTrackBatch's "all under one transaction" shape.
 // Empty input is a no-op.
+//
+// Every walk writes every route again for its last_seen_at, so a route that
+// has a row is updated and only a new one reaches the INSERT: a row added is
+// what takes a song's folder off the console's library page, and UnmarkedWrites
+// moves for it alone.
 func (s *Store) UpsertUPnPRoutingBatch(ctx context.Context, rs []*UPnPRouting) error {
 	if len(rs) == 0 {
 		return nil
@@ -88,30 +72,52 @@ func (s *Store) UpsertUPnPRoutingBatch(ctx context.Context, rs []*UPnPRouting) e
 		return fmt.Errorf("manifest: begin UpsertUPnPRoutingBatch tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	stmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO upnp_track_routing(source_path, server_udn, object_id, parent_object_id, res_url, protocol_info, last_seen_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(source_path) DO UPDATE SET
-			server_udn       = excluded.server_udn,
-			object_id        = excluded.object_id,
-			parent_object_id = excluded.parent_object_id,
-			res_url          = excluded.res_url,
-			protocol_info    = excluded.protocol_info,
-			last_seen_at     = excluded.last_seen_at
+	update, err := tx.PrepareContext(ctx, `
+		UPDATE upnp_track_routing SET
+			server_udn       = ?2,
+			object_id        = ?3,
+			parent_object_id = ?4,
+			res_url          = ?5,
+			protocol_info    = ?6,
+			last_seen_at     = ?7
+		 WHERE source_path = ?1
 	`)
 	if err != nil {
 		return fmt.Errorf("manifest: prepare UpsertUPnPRoutingBatch: %w", err)
 	}
-	defer func() { _ = stmt.Close() }()
+	defer func() { _ = update.Close() }()
+	insert, err := tx.PrepareContext(ctx, `
+		INSERT INTO upnp_track_routing(source_path, server_udn, object_id, parent_object_id, res_url, protocol_info, last_seen_at)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+	`)
+	if err != nil {
+		return fmt.Errorf("manifest: prepare UpsertUPnPRoutingBatch: %w", err)
+	}
+	defer func() { _ = insert.Close() }()
+	added := false
 	for _, r := range rs {
-		if _, err := stmt.ExecContext(ctx,
+		row := []any{
 			r.SourcePath, r.ServerUDN, r.ObjectID, r.ParentObjectID,
 			r.ResURL, r.ProtocolInfo, r.LastSeenAt.UnixNano(),
-		); err != nil {
+		}
+		var known int64
+		res, err := update.ExecContext(ctx, row...)
+		if err == nil {
+			known, err = res.RowsAffected()
+		}
+		if err == nil && known == 0 {
+			added = true
+			_, err = insert.ExecContext(ctx, row...)
+		}
+		if err != nil {
 			return fmt.Errorf("manifest: UpsertUPnPRoutingBatch row %q: %w", r.SourcePath, err)
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	err = tx.Commit()
+	if added {
+		s.unmarkedWrites.Add(1)
+	}
+	if err != nil {
 		return fmt.Errorf("manifest: commit UpsertUPnPRoutingBatch: %w", err)
 	}
 	return nil
