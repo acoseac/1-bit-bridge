@@ -29,8 +29,8 @@ import (
 	"tailscale.com/ipn/ipnstate"
 )
 
-// serve's tailnet side runs on one goroutine: the embedded node's start (up
-// to five minutes, interactive auth included), the status query and binds
+// serve's tailnet side runs on one goroutine: the embedded node's start (as
+// long as it takes, interactive auth included), the status query and binds
 // for HTTP/3, then the HTTPS listen and Serve. Until #1009 nothing joined
 // it: serve's teardown closed the node while the goroutine could still be
 // starting it, binding, or opening a listener, and on an error exit its

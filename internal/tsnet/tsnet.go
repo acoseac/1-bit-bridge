@@ -102,6 +102,9 @@ type Server struct {
 	// refusal of a tailnet that requires the logs words its advice from.
 	uploads Uploads
 
+	links logLimiter // the sign-in links userLogf has written
+	lines logLimiter // the backend's error lines noisyLogfFromSlog has written
+
 	// lifecycleMu protects everything from here to authMu.
 	lifecycleMu sync.Mutex
 	server      node
@@ -183,8 +186,8 @@ type Config struct {
 	StateDir string
 	// Logger receives both UserLogf (operator-facing AuthURL +
 	// status) and Logf (verbose backend). The two channels are
-	// adapted into different slog levels — see logfFromSlog and
-	// noisyLogfFromSlog.
+	// adapted into different slog levels, and what a node that waits
+	// repeats is held back — see userLogf and noisyLogfFromSlog.
 	Logger *slog.Logger
 	// UploadDiagnosticLogs is tailscale.uploadDiagnosticLogs: whether the
 	// node may upload Tailscale's diagnostic logs. NewServer applies it to
@@ -241,6 +244,8 @@ func NewServer(cfg Config) (*Server, error) {
 		log:     cfg.Logger,
 		newNode: func(ts *tsnet.Server) node { return ts },
 		uploads: uploads,
+		links:   logLimiter{now: time.Now},
+		lines:   logLimiter{now: time.Now},
 	}, nil
 }
 
@@ -263,7 +268,9 @@ func NewServer(cfg Config) (*Server, error) {
 //
 // Start builds nothing on a context that is already done (it returns
 // the context's error) or after Close, and a Close that lands while
-// it runs stops it: see Server.
+// it runs stops it: see Server. It has no limit of its own: upstream
+// tries again by itself until the node is up, is refused, or ctx ends,
+// and serve's ctx ends with serve alone (backlog B1982).
 func (s *Server) Start(ctx context.Context) error {
 	// Phase 1: short critical section to claim the start slot.
 	s.lifecycleMu.Lock()
@@ -292,7 +299,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.lifecycleMu.Unlock()
 
 	// Phase 2: do the actual work without holding the mutex —
-	// tsnet.Server.Up() can block on interactive auth for minutes,
+	// tsnet.Server.Up() can block on interactive auth for days,
 	// and userLogf (which writes authURL) runs from tsnet's own
 	// goroutines during this window. Holding lifecycleMu through
 	// Up would deadlock against any concurrent AuthURL() read.
@@ -393,7 +400,7 @@ func (s *Server) startUnlocked(ctx context.Context) (node, error) {
 		AuthKey:   authKey,
 		Ephemeral: false,
 		UserLogf:  s.userLogf(),
-		Logf:      noisyLogfFromSlog(s.log),
+		Logf:      noisyLogfFromSlog(s.log, &s.lines),
 	}
 	server := s.newNode(upstream)
 	if s.cfg.BeforeStart != nil {
@@ -405,10 +412,33 @@ func (s *Server) startUnlocked(ctx context.Context) (node, error) {
 	if err := s.startUpstream(server); err != nil {
 		return server, fmt.Errorf("tsnet: server start: %w", err)
 	}
-	if _, err := server.Up(ctx); err != nil {
+	if err := waitUntilUp(ctx, server); err != nil {
 		return server, fmt.Errorf("tsnet: bring node up: %w", err)
 	}
 	return server, nil
+}
+
+// rateLimitedText is the part the bridge matches of the error upstream's Up
+// returns where Tailscale's server holds sign-ins back for a while (HTTP 429,
+// or 503 with a Retry-After). TestTheHeldBackSignInIsUpstreamsWords pins it to
+// the tailscale.com source the build resolves.
+const rateLimitedText = "node registration rate limited"
+
+// waitUntilUp waits for a started node to be up, and returns the error that
+// ends the wait: a refusal, or ctx's end. A sign-in held back for a while is
+// neither. Upstream's Up returns there, although the node itself waits as long
+// as the server asks and tries again, so the same node is waited for again
+// (backlog B1982). Up says each such answer once, so this doesn't spin.
+func waitUntilUp(ctx context.Context, server node) error {
+	for {
+		_, err := server.Up(ctx)
+		if err == nil || !strings.Contains(err.Error(), rateLimitedText) {
+			return err
+		}
+		if ended := ctx.Err(); ended != nil {
+			return ended
+		}
+	}
 }
 
 // startUpstream runs the node's Start, the part of upstream's start that
@@ -464,16 +494,21 @@ func (s *Server) ListenTLS(addr string) (net.Listener, error) {
 	return server.ListenTLS("tcp", addr)
 }
 
+// ErrNotUp is what Status answers for a node that isn't up: one that hasn't
+// started, is starting, failed to start (LastStartError says why) or is closed.
+var ErrNotUp = errors.New("tsnet: the node isn't up")
+
 // Status returns the live tailnet view (peer reachability, magic-DNS
 // hostname, assigned IPs). Returned shape is the upstream
 // ipnstate.Status so admin templates that already parse `tailscale
-// status --json` output don't need a translation layer.
+// status --json` output don't need a translation layer. For a node
+// that isn't up it is ErrNotUp.
 func (s *Server) Status(ctx context.Context) (*ipnstate.Status, error) {
 	s.lifecycleMu.Lock()
 	server, started := s.server, s.started
 	s.lifecycleMu.Unlock()
 	if !started || server == nil {
-		return nil, errors.New("tsnet: Status called before Start")
+		return nil, ErrNotUp
 	}
 	lc, err := server.LocalClient()
 	if err != nil {
@@ -596,8 +631,10 @@ func (s *Server) Close() error {
 
 // userLogf returns a logger.Logf-shaped adapter that:
 //   - captures any line that looks like an interactive-auth URL into
-//     s.authURL (so AuthURL() can echo it later)
-//   - forwards the line to slog at INFO level
+//     s.authURL (so AuthURL() can echo it later), always the latest
+//   - forwards the line to slog at INFO level, one with such a URL only
+//     when the URL is new or was last written an hour ago: a node that
+//     waits prints it every five seconds (logLimiter)
 //
 // String-matching the AuthURL is fragile against tsnet upstream
 // wording changes; the failure mode is "AuthURL() returns empty
@@ -615,6 +652,9 @@ func (s *Server) userLogf() func(string, ...any) {
 			s.authMu.Lock()
 			s.authURL = u
 			s.authMu.Unlock()
+			if !s.links.allow(u) {
+				return
+			}
 		}
 		s.log.Info(msg, slog.String("source", "tsnet.user"))
 	}
@@ -625,8 +665,12 @@ func (s *Server) userLogf() func(string, ...any) {
 // Logf doesn't carry log levels, so we string-match for
 // error-flavoured lines and drop the rest. On a quiet steady-state
 // connection this discards essentially everything; on a pathological
-// connection it surfaces the real failure.
-func noisyLogfFromSlog(log *slog.Logger) func(string, ...any) {
+// connection it surfaces the real failure. A node that can't reach
+// Tailscale says so at each attempt, for days if need be: lines holds
+// back an error line it wrote within the hour, two that differ in a
+// port alone being the same (portLike). A panic or a fatal one is
+// always written.
+func noisyLogfFromSlog(log *slog.Logger, lines *logLimiter) func(string, ...any) {
 	return func(format string, args ...any) {
 		msg := fmt.Sprintf(format, args...)
 		// Match case-insensitively WITHOUT allocating a lowercased copy
@@ -639,7 +683,9 @@ func noisyLogfFromSlog(log *slog.Logger) func(string, ...any) {
 		case containsFold(msg, "panic"), containsFold(msg, "fatal"):
 			log.Error(msg, slog.String("source", "tsnet.backend"))
 		case containsFold(msg, "error"), containsFold(msg, "failed"):
-			log.Warn(msg, slog.String("source", "tsnet.backend"))
+			if lines.allow(portLike.ReplaceAllString(msg, "0000")) {
+				log.Warn(msg, slog.String("source", "tsnet.backend"))
+			}
 		default:
 			// Drop on floor. 90%+ of tsnet's backend logs land here.
 		}

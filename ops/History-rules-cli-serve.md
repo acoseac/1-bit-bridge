@@ -6900,6 +6900,160 @@ predicted, were red where predicted: the check asked only within the bound
 without `Oversized` (the row past it). The record is in
 `ops/engineering-log.md`, 2026-11-13, B828 round 2.
 
+## B1982 — the built-in node keeps trying until it is up (2026-12-29)
+
+- **…and serve gives the node's start no limit: it ends when the node is up, when the start returns an error, which is final, or when `tsnetFront.run`'s own context ends, as it does at every exit of serve; a sign-in that Tailscale's server holds back for a while (HTTP 429, or 503 with a Retry-After) is no such error, and the same node is waited for again (`waitUntilUp`); one line after `tsnetStartNotice` says that the bridge keeps trying; the log gets a sign-in link and a backend error when they are new and again after an hour (`logLimiter`), a panic or a fatal one always; Settings says "Starting…" (`TailscaleStatus.Starting`), and one fixed sentence for a start that failed, both with what to choose on the Diagnostics page to read the log; and a redacted download loses the link** (2026-12-29, backlog B1982). **Don't give the start a deadline or serve's context, repeat a start that failed, build a new node for a sign-in held back, write the notice once the stop has begun or the start has answered, or let it outlive `bringTsnetUp`; don't hold the limiter's lock across the logger's call, let one limiter serve the links and the errors, or fold a link's digits; and don't put an upstream error, a path, a key or a link in the tile of a node that is starting or whose start failed, words for a start that goes on in `LastError`, or a `BackendState` beside `Starting`.**
+  `TestTheEmbeddedNodesStartHasNoLimit`,
+  `TestServeTakesUpANodeThatComesUpLate`,
+  `TestServeStopsANodeThatKeepsTrying`,
+  `TestNothingIsSaidOnceTheStartHasEnded`,
+  `TestTheNoticeIsWrittenBeforeTheStartsEndIsTold`,
+  `TestNothingIsSaidOnceTheStopHasBegun`, `TestARefusedStartIsFinal`,
+  `TestTheTileFollowsTheNodesStart`, `TestTheTwoRefusalsKeepTheirWords` and
+  `TestTsnetAuthStillPrintsTheSignInLink` pin it; internal/tsnet's
+  `TestStatusOfANodeThatIsNotUp`, `TestASignInLinkIsWrittenOnceAnHour`,
+  `TestABackendErrorIsWrittenOnceAnHour`,
+  `TestTheLogRemembersSixtyFourErrors`, `TestManyGoroutinesWriteALineOnce` and
+  `TestALineIsWrittenOutsideTheLimitersLock` pin the log's half, and
+  `TestAHeldBackSignInIsWaitedFor` and `TestTheHeldBackSignInIsUpstreamsWords`
+  the sign-in that is held back; and internal/admin's
+  `TestTheRedactedDownloadsLoseTheSignInLink`,
+  `TestTheSignInLinkRuleTakesTheLinkAlone`,
+  `TestTheTailscaleTileSaysOffAfterARestart` and
+  `TestTheStartingTileNamesTheExportsChoices` pin the redaction and the tile.
+
+*What was true.* Serve gave the node's start five minutes
+(`tsnetStartTimeout`) and closed the node when they were over, and the
+goroutine that had started it returned for good. After a power cut the bridge
+is up at once, and the internet can take longer than that. Such a bridge
+served the home network and stayed off the tailnet until somebody at home
+restarted it. A sign-in link opened after the five minutes led to a node that
+was gone.
+
+*Why no loop of new starts.* Upstream tries again by itself for as long as its
+start lives (tailscale.com v1.106.4). `Up` (tsnet/tsnet.go, 597) returns once
+the node runs, once its backend reports an error meant for the user (614), or
+once its context ends. The sign-in routine (`authRoutine`,
+control/controlclient/auto.go, 315) waits up to about 45 seconds between two
+attempts (30, and a random part of it more or less), or as long as the server
+asks, and follows one login link until Tailscale gives a new one. It rests
+while the host has no network at all, and goes on at once when there is one
+again (`SetPaused`, 220). Measured before the change, with this bridge's node
+against Tailscale's own stand-in control server: with the server away for 330
+seconds, a start that was left alone was up 19 seconds after it came back, and
+a link opened after 331 seconds signed the node in at once. New starts in a
+loop would each make a new link, and would need a second rule about which
+errors may be repeated.
+
+*The context.* The start gets the one `tsnetFront.run` is given, as it is.
+`stop` cancels it at every exit of serve. Serve's own context does not do for
+this: at an error exit it is live until the teardown is over, so the stop
+would wait its whole grace for the start and then give up on it. A start that
+has waited for days ends as fast as one that has waited for seconds.
+
+*The notice.* After `tsnetStartNotice`, five minutes, one line on stderr says
+that the built-in Tailscale isn't up yet, that the bridge keeps trying, and
+where the link is if a sign-in is needed. A timer's function writes it, after
+a look at whether the stop has begun or the start has answered. `bringTsnetUp`
+stops the timer when the start answers, and where the function runs already it
+waits for it. So the line stands before anything that is said of the start's
+end, and none can come once the front has ended. The delay is an argument, and
+a boot test's comes through `serveOpts.tsnetNotice`.
+
+*What stays final.* Every error the start returns, with the line on stderr it
+had: a refused key, a tailnet that requires the logs, a state file that holds
+nothing, a folder that can't be written. They come from the setup, which only
+a person changes.
+
+*A sign-in held back.* Tailscale's server can answer a sign-in with HTTP 429, or
+with 503 and a Retry-After, when there were too many (`doLogin`,
+control/controlclient/direct.go, 832). Upstream's routine waits as long as it
+is told and tries again, but it also reports the answer as an error meant for
+the user, on which `Up` returns. The bridge closed the node there, for good, and that is
+the fault this entry is about. So `waitUntilUp` calls `Up` again on the
+same node, for as long as the error holds upstream's words for this answer
+(`rateLimitedText`, pinned to the source the build resolves). `Up` starts
+nothing twice, and it reports each answer once, so nothing spins: against
+Tailscale's stand-in control server, three such answers with a Retry-After of
+three seconds made four sign-ins and three calls of `Up`, and the node was up
+after 9.4 seconds. The code before gave up after 3.1. A stop in between ends the
+wait at once.
+
+*The log.* A node that waits for its sign-in prints the link every five
+seconds, 17,000 lines a day. One that can't reach Tailscale says so at each
+attempt, thousands of lines a day. Now a link, and an error line of the
+backend, are written when they are new and again at most once an hour
+(`logAgainAfter`), so that somebody who looks a day later still finds them.
+`logLimiter` remembers 64 lines and forgets the one written longest ago first.
+A node has two of them, for the links and for the errors, so that neither
+makes it forget the other. Two error lines are the same where they differ only
+in runs of four or more digits, as a port is. A status code and an IPv4
+address have shorter ones, so they keep two lines apart. The digits of a link
+are never folded: two links can differ in nothing else. The lock covers the
+look-up and never the logger's call, since the node prints from many
+goroutines and a log that takes one line slowly must not hold the others up. A
+panic or a fatal error is always written, and so is each line the node prints
+for its user without a link. `AuthURL` is always the latest link, written or
+not.
+
+*The tile.* While the node was not up, Settings showed a red "Error" with
+"tsnet: Status called before Start". `Status` now answers `ErrNotUp` for such
+a node, and `tsnetAdminStatus`, which reads `LastStartError` first as it did,
+makes one of two answers of it. Where no start has failed: `starting`, with no
+error and no backend state, and the words are the page's. Where one has: one
+fixed sentence in `LastError` that sends the reader to the log, but for the
+two refusals that have words of their own. Both name the Diagnostics page's
+Export logs and what to choose there. Its own choices are warnings of the last
+hour, and they stay, while the link is an info line and a failed start's reason
+a line without a level, which only "Everything" keeps. Upstream's error is in
+neither. It can hold a path, a key or a link, and every signed-in console gets
+the tile, where a link lets its reader add this node to a tailnet of their own.
+A node that is up and whose status can't be read keeps its answer from before,
+`tsnet status:` and the error. The
+page's branch for a node that goes off at the next restart comes before the
+new one, so it keeps its words.
+
+*The redaction.* A redacted log download and a bug report have
+`<sign-in link>` in the place of an address under
+`https://login.tailscale.com/`, since they are made to be pasted in public,
+and the report's header and the Diagnostics page say so. The plain download
+keeps the link, and that is where Settings sends its reader. The rule comes
+right after the DAC's two, before which none may run (B882L,
+`admin-console.md`).
+
+*What stays as it was.* `bridge tsnet auth` and `status` have their limits,
+since somebody waits at a terminal, and `auth` prints the link itself, from
+`AuthURL`. The stop's grace, `AbandonStart` and what a stop that gives up does
+to the uploads are the same. The addresses `/v1/health` gives out ask for the
+backend state "Running", which a node that is starting doesn't have, and the
+metrics read the node once it is up.
+
+*Accepted.* A start that fails between the tile's two readings shows as
+starting once, and the next reading corrects it. In serve's last moments the
+tile can show a node the stop closed as starting, and a start the stop ended
+as failed. An address under Tailscale's login host that is no sign-in link,
+such as the admin page the `cli` mode's words name, is replaced as well. In an
+IPv6 address a group of four decimal digits folds as a port does. And a host
+that can't resolve names still writes about fifty lines an hour. Upstream asks
+name servers of its own then, six of 46 addresses at each attempt, and logs a
+line for each that does not answer. The 64 remembered lines have room for
+those.
+
+*Red first and the controls.* The cases came first, with the seams they need
+unused. Fourteen of the nineteen tests above were red then, each for its own
+reason. The other five can't be: there was no notice to hold back and no lock,
+and a refusal was final already. Then twenty-one changes, each made alone to
+the fix as committed, its red cases written down before it ran: the limit put
+back; the start given `context.Background()`, and serve's context; the notice
+not ended with the start, said after the stop, and not joined; every digit
+compared, a status code folded, and a link's digits folded; no bound, no hour,
+one limiter for both, the lock held across the logger's call, a panic held
+back, and the latest link lost where its line is held back; upstream's error
+shown, the last start's error not read, the words put into `LastError`, and
+`starting` asked first; the redaction's rule left out, and its words. Each
+turned exactly those cases red. The record is in
+`ops/engineering-log/2026-12/2026-12-29-b1982--fix-b1982-tailscale-keeps-trying.md`.
+
 ## B618 — on Windows, bridge logs reads the file the installed bridge writes (2026-11-13)
 
 - **On Windows `bridge logs` and bridge doctor from a shell read the file the installed bridge writes: the service's log (`WindowsLogDirs.ServiceLog`, which `redirectServiceIO` opens) while `packaging.CheckWindowsInstall` finds the service registered, running or not, the user's (DefaultLogPath's) otherwise, one line on stderr naming the one read where both are there; where the check cannot tell, the service's log where it is there, else the user's, either said; the console and its doctor take that choice with "this process is the service" for the check** (2026-11-13, backlog B618; rounds 2 and 3, 2026-11-14). **Don't ask the service manager for more than `SC_MANAGER_CONNECT` and `SERVICE_QUERY_STATUS`, read any failure but `ERROR_SERVICE_DOES_NOT_EXIST` as no service, choose by modification time, take the user's log in silence where the check cannot tell, let the console's doctor ask it, grade a log no path names as an empty path's ok from a shell on Windows, make the service log's path but through `WindowsLogDirs`, name `bridge serve`, `start` or `status` as what writes or checks it, or change macOS's and Linux's words but for two, each pinned here word for word since 2026-11-18: `bridge logs`' hint where the file is not there, "where the bridge's service writes this file, the service manager creates it when it starts the service, so run `bridge start` and retry; where a systemd unit sends the bridge's output to the journal instead, read it with journalctl.", and the doctor's line where no log path was made, "no log file path was made for this process, so there is no file to check".** → History-rules-cli-serve.md
