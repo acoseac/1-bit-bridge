@@ -793,19 +793,23 @@ func TestTheFoldersPageAsksThePreparedQuestion(t *testing.T) {
 func TestAFolderRootThatCannotBePreparedIsOneLine(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 	browseTestSeed(t, srv)
-	countFolderQueries(t, srv).failQuery("browse-folders")
+	index := countFolderQueries(t, srv)
 	lines := loggingtest.Record(t)
 	const line = "browse: the first page of Folders was not prepared; its first reader waits for it"
-	srv.PrepareFolderRoot(t.Context())
-	if n := len(lines.Lines(line)); n != 1 {
-		t.Errorf("a root that could not be prepared left %d lines, want one", n)
+	prepare := func(ctx context.Context, want int, what string) {
+		t.Helper()
+		before, all := len(lines.Lines(line)), len(lines.All())
+		srv.PrepareFolderRoot(ctx)
+		if n, others := len(lines.Lines(line))-before, len(lines.All())-all; n != want || others != want {
+			t.Errorf("%s left %d such lines among %d, want %d: %q", what, n, others, want, lines.All()[all:])
+		}
 	}
 	stopped, stop := context.WithCancel(t.Context())
 	stop()
-	srv.PrepareFolderRoot(stopped)
-	if n := len(lines.Lines(line)); n != 1 {
-		t.Errorf("a preparation that a shutdown cut short left %d more lines, want none", n-1)
-	}
+	prepare(stopped, 0, "a preparation that a shutdown cut short")
+	index.failQuery("browse-folders")
+	prepare(t.Context(), 1, "a root that could not be prepared")
+	prepare(stopped, 1, "one that failed for a reason of its own as a shutdown began")
 }
 
 // TestTheDecoderCheckReadsTheExtensionAlone: a kept answer asks the check about a

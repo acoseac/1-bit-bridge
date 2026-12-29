@@ -25,6 +25,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/acoseac/1-bit-bridge/internal/ctxerr"
 	"github.com/acoseac/1-bit-bridge/internal/manifest"
 )
 
@@ -117,6 +118,8 @@ type browseError struct {
 	error
 }
 
+func (e browseError) Unwrap() error { return e.error }
+
 // folderFactsNow reads the facts. Beside an error they hold what could be read,
 // and an answer computed from them is what it always was in that case: with no
 // upscale target the eligible counts cover what is rendered already and no more
@@ -137,8 +140,8 @@ func (s *Server) folderFactsNow(ctx context.Context) (folderFacts, error) {
 func (s *Server) folderAnswer(ctx context.Context, q folderQuestion) (*keptFolder, error) {
 	f, err := s.folderFactsNow(ctx)
 	if err != nil {
-		if ctx.Err() == nil {
-			logger.Warn("browse: the answer is not kept, a fact it is computed from cannot be read; without the upscale target the eligible counts degrade to covered-only", "err", err)
+		if failure := ctxerr.WithoutCancellation(ctx, err); failure != nil {
+			logger.Warn("browse: the answer is not kept, a fact it is computed from cannot be read; without the upscale target the eligible counts degrade to covered-only", "err", failure)
 		}
 		return s.buildFolder(ctx, q, f)
 	}
@@ -267,7 +270,8 @@ func (s *Server) WaitForFolderAnswers() {
 // it. Serve calls it once the catalog is warm after a start, and again after
 // each full scan, which leaves the answer before it out of date.
 func (s *Server) PrepareFolderRoot(ctx context.Context) {
-	if _, err := s.folderAnswer(ctx, folderRoot); err != nil && ctx.Err() == nil {
+	_, err := s.folderAnswer(ctx, folderRoot)
+	if err = ctxerr.WithoutCancellation(ctx, err); err != nil {
 		logger.Warn("browse: the first page of Folders was not prepared; its first reader waits for it", "err", err)
 	}
 }
