@@ -573,11 +573,30 @@ func TestAStartThatSucceedsClearsTheLastStartError(t *testing.T) {
 }
 
 // TestTheLogsRequirementIsUpstreamsWords pins the part of upstream's refusal
-// the bridge matches on to the tailscale.com source this build resolves
-// (go list -m, which reads go.mod and the module cache and needs no network,
-// GOPROXY=off included): a dependency bump that rewords it fails here, which a
-// literal copied into a test cannot.
+// the bridge matches on to the tailscale.com source this build resolves: a
+// dependency bump that rewords it fails here, which a literal copied into a
+// test cannot.
 func TestTheLogsRequirementIsUpstreamsWords(t *testing.T) {
+	if dir, src := upstreamsSource(t, "ipn", "ipnlocal", "local.go"); !strings.Contains(src, logsRequiredText) {
+		t.Errorf("tailscale.com at %s no longer words the refusal of a node without logs as %q: "+
+			"the bridge would not recognise it, and the tile would show upstream's tailscaled advice", dir, logsRequiredText)
+	}
+}
+
+// TestTheHeldBackSignInIsUpstreamsWords does the same for the error of a
+// sign-in the server holds back for a while.
+func TestTheHeldBackSignInIsUpstreamsWords(t *testing.T) {
+	if dir, src := upstreamsSource(t, "control", "controlclient", "direct.go"); !strings.Contains(src, rateLimitedText) {
+		t.Errorf("tailscale.com at %s no longer words a sign-in held back for a while as %q: "+
+			"the bridge would take it for a refusal and give the node up", dir, rateLimitedText)
+	}
+}
+
+// upstreamsSource is a file of the tailscale.com source this build resolves,
+// and that module's directory (go list -m, which reads go.mod and the module
+// cache and needs no network, GOPROXY=off included).
+func upstreamsSource(t *testing.T, path ...string) (dir, src string) {
+	t.Helper()
 	goBin, err := exec.LookPath("go")
 	if err != nil || !filepath.IsAbs(goBin) {
 		t.Fatalf("the go command is not on PATH (%v): the pin needs it to resolve the tailscale.com module", err)
@@ -586,18 +605,14 @@ func TestTheLogsRequirementIsUpstreamsWords(t *testing.T) {
 	if err != nil {
 		t.Fatalf("go list -m tailscale.com: %v", err)
 	}
-	dir := strings.TrimSpace(string(out))
-	if dir == "" {
+	if dir = strings.TrimSpace(string(out)); dir == "" {
 		t.Fatal("go list -m gave tailscale.com no module directory")
 	}
-	src, err := os.ReadFile(filepath.Join(dir, "ipn", "ipnlocal", "local.go"))
+	raw, err := os.ReadFile(filepath.Join(append([]string{dir}, path...)...))
 	if err != nil {
-		t.Fatalf("read upstream's ipnlocal: %v", err)
+		t.Fatalf("read upstream's source: %v", err)
 	}
-	if !strings.Contains(string(src), logsRequiredText) {
-		t.Errorf("tailscale.com at %s no longer words the refusal of a node without logs as %q: "+
-			"the bridge would not recognise it, and the tile would show upstream's tailscaled advice", dir, logsRequiredText)
-	}
+	return dir, string(raw)
 }
 
 // TestTheNoLogsVariableIsUpstreams holds NoLogsEnv to the variable upstream's

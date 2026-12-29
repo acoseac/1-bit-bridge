@@ -45,7 +45,7 @@ const (
 )
 
 // TestATsnetStartStoppedByShutdownReportsNothing: the node is still coming
-// up (interactive auth can hold it for minutes) when the shutdown lands.
+// up (interactive auth can hold it for days) when the shutdown lands.
 func TestATsnetStartStoppedByShutdownReportsNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	node := &blockingTsnetNode{entered: make(chan struct{})}
@@ -54,7 +54,7 @@ func TestATsnetStartStoppedByShutdownReportsNothing(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		up.Store(bringTsnetUp(ctx, node, &stderr))
+		up.Store(bringTsnetUp(ctx, node, tsnetStartNotice, &stderr))
 	}()
 	drainLoopOnCleanup(t, cancel, done, "the tsnet start")
 
@@ -73,7 +73,7 @@ func TestATsnetStartStoppedByShutdownReportsNothing(t *testing.T) {
 func TestATsnetStartThatFailsIsStillReported(t *testing.T) {
 	node := &blockingTsnetNode{fail: errors.New("tsnet.Up: backend: NeedsLogin")}
 	var stderr bytes.Buffer
-	if bringTsnetUp(context.Background(), node, &stderr) {
+	if bringTsnetUp(context.Background(), node, tsnetStartNotice, &stderr) {
 		t.Fatal("a failed start reported the node up")
 	}
 	if got := stderr.String(); !strings.Contains(got, "tsnet: bring node up: tsnet.Up: backend: NeedsLogin") {

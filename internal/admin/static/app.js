@@ -1198,6 +1198,8 @@ async function refreshCertInfo() {
 //                                              disabled, but this process still has its
 //                                              built-in node (backlog B1839). Shown on a
 //                                              public bridge too, which hides the rest
+//   • starting=true                          → "Starting…": the built-in node isn't up yet
+//                                              and the bridge keeps trying (backlog B1982)
 //   • CLIAvailable=false, lastError empty    → tile hidden (host has no Tailscale)
 //   • CLIAvailable=false, lastError set      → tile shown with the recovery message
 //                                              (e.g. tailscale.mode=disabled sentinel)
@@ -1268,6 +1270,10 @@ function renderTailscaleTile(s) {
     badgeClass = "idle";
     badgeText = "Disabled";
     if (s.lastError) suffix = ` <span class="hint">${escapeHTML(s.lastError)}</span>`;
+  } else if (s.starting) {
+    badgeClass = "warn";
+    badgeText = "Starting…";
+    suffix = ` <span class="hint">Not connected yet. The bridge keeps trying. If Tailscale asks for a sign-in, open the latest link in the bridge's log. To read it, open Diagnostics, Export logs, choose Everything and Last 24 hours, leave redaction off and download the log. If it asks for approval, approve this device in Tailscale's admin console.</span>`;
   } else if (!s.cliAvailable && s.lastError) {
     badgeClass = "idle";
     badgeText = "Inactive";
