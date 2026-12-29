@@ -308,6 +308,32 @@ func TestWhatCountsTowardsTheLimit(t *testing.T) {
 	}
 }
 
+// TestTheDataDirectoryIsLeftOutHoweverItIsReached: a library and the data
+// directory may be configured through two spellings, one of them a link, and the
+// bridge's own files are not the library's either way. One that cannot be looked
+// at would be taken for the library's.
+func TestTheDataDirectoryIsLeftOutHoweverItIsReached(t *testing.T) {
+	r := newLimitedRig(t, 1, 2000)
+	library, link := r.roots[0], filepath.Join(t.TempDir(), "music")
+	putFile(t, filepath.Join(library, "Album", "01.flac"), pattern(1, 1000))
+	putFile(t, filepath.Join(library, "bridge-data", "bridge.db"), pattern(2, 7000))
+	linkOrSkip(t, library, link)
+	for _, c := range []struct{ what, root, dataIn string }{
+		{"a library through a link", link, library},
+		{"a data directory through a link", library, link},
+	} {
+		own, err := fsutil.IdentifyDataDir(filepath.Join(c.dataIn, "bridge-data"))
+		must(t, err)
+		r.dataDir, r.roots = own, []string{c.root}
+		wantFull(t, c.what+", one byte too many", r.create("Album/02.flac", 1001), 1000, 1001)
+		wantTaken(t, c.what+", what fits exactly", r.create("Album/02.flac", 1000))
+	}
+
+	r.later(countKept)
+	must(t, os.Rename(filepath.Join(library, "bridge-data"), filepath.Join(library, "moved")))
+	wantUnavailable(t, "a create while the data directory is not where it was", r.create("Album/02.flac", 1))
+}
+
 // TestALinkIsFollowedAtARootAndNotBelowOne: a library reached through a link is
 // counted, what a link below it leads to is not. A root whose link leads nowhere
 // is no empty library.

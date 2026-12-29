@@ -30,16 +30,18 @@ removes its session and answers 200 even where files failed, so the wrong place 
 
 - `Manager.hold` did nothing without a staging folder, so a sweep or an abandon could have taken a session away while its
   commit waited for its turn. With a limit set the commit holds it.
-- A walk that asks what to leave out only below a root counts the bridge's own files where a root is the data directory
-  itself. The count asks it of the root as well.
+- A scan tells the bridge's data directory by its name alone. Where the library and the data directory are configured
+  through two spellings, one of them a link, that would have counted the bridge's own files as the library's. The count
+  tells it by its identity, and asks it of the root itself as well.
 
 ### How it was checked
 
 The tests in `internal/upload/limit_test.go` were written first and run on code that had the option and called nothing:
-16 of 19 failed, the other three being there against refusing too much. The console's half runs the real handlers, and the
-shipped page under node: after a 507 and after a 503 at the commit the upload is on the page's list, the sentence is
-shown, and Try again finishes the same session with nothing sent twice. The page's script needed no change. One test goes
-through a real serve, into a library folder its first upload makes.
+16 of 19 failed, the other three being there against refusing too much. A twentieth, red before its fix, came with the
+data directory's identity. The console's half runs the real handlers, and the shipped page under node: after a 507 and
+after a 503 at the commit the upload is on the page's list, the sentence is shown, and Try again finishes the same
+session with nothing sent twice. The page's script needed no change. One test goes through a real serve, into a library
+folder its first upload makes.
 
 Each break below was made alone on a copy built in through `go test -overlay`, and turned its test red:
 
@@ -51,6 +53,8 @@ Each break below was made alone on a copy built in through `go test -overlay`, a
 | a refusal from the kept count | `TestAnEmptiedTrashIsRoomAtOnce` |
 | a failed walk read as zero | `TestALibraryThatCannotBeReadWholeTakesNoUpload` |
 | a root that is the data directory counted | `TestWhatCountsTowardsTheLimit` |
+| the data directory told by its name | `TestTheDataDirectoryIsLeftOutHoweverItIsReached` |
+| a data directory that cannot be looked at passed over | `TestTheDataDirectoryIsLeftOutHoweverItIsReached` |
 | a count kept that a commit ran beside | `TestACountACommitRanBesideIsNotKept` |
 | no hold without a staging folder | `TestACommitThatWaitsItsTurnKeepsItsSession` |
 | a root counted without asking its guard | `TestALibraryWhoseVolumeIsAwayIsNoRoomForAnother` |

@@ -1006,7 +1006,9 @@
   that goes during the walk can leave an empty folder and no error. A root its
   first upload makes holds nothing. Whatever else cannot be read, but for what
   vanished below a root meanwhile, leaves no number: what is missing from a
-  count would pass for room.
+  count would pass for room. The data directory and a nested root are told by
+  their identity, not by name as a scan tells the first, since a link can lead
+  to either.
 
   **A kept count may only say yes.** It belongs to its list of roots and grows
   by a commit's whole declared sizes as that commit begins, so it is never under
@@ -1030,13 +1032,15 @@
   check charges it. **Don't refuse a file of a commit that has begun, refuse
   from a kept count, keep a count a commit ran beside, take a missing or
   malformed limit file for no limit or for the last one, take a failed walk for
-  zero, count a root without asking its guard, name the limit's file or a path
-  in an answer, or read, count or hold anything while the setting is off.**
+  zero, count a root without asking its guard, tell the data directory by its
+  name, put the limit's file or a path in an answer, or read, count or hold
+  anything while the setting is off.**
   (`TestWithNoLimitFileNothingIsReadCountedOrHeld`,
   `TestALimitFileThatHoldsNoNumberTakesNoUpload`,
   `TestALimitIsReadAsItsHostWritesIt`,
   `TestALibraryIsFilledToItsLimitAndNotPastIt`,
   `TestWhatCountsTowardsTheLimit`,
+  `TestTheDataDirectoryIsLeftOutHoweverItIsReached`,
   `TestALinkIsFollowedAtARootAndNotBelowOne`,
   `TestARootInsideAnotherCountsOnce`,
   `TestALibraryThatCannotBeReadWholeTakesNoUpload`,

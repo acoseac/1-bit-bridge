@@ -176,6 +176,12 @@ func (m *Manager) countLibrary(roots []string) (int64, error) {
 		return 0, ErrStorageUnavailable
 	}
 
+	// Told by its identity and not, as a scan does, by its name: it and a root
+	// may be configured through two spellings, one of them a link.
+	dataDir, err := fsutil.DirIdentity(m.dataDir.Dir)
+	if err != nil && m.dataDir.Dir != "" {
+		return fail(m.dataDir.Dir, m.dataDir.Dir, err)
+	}
 	var found []string
 	var folders []fs.FileInfo
 	isRoot := func(info fs.FileInfo) bool {
@@ -219,7 +225,7 @@ func (m *Manager) countLibrary(roots []string) (int64, error) {
 				case d.Type().IsRegular():
 					sum = addCapped(sum, info.Size())
 				case d.IsDir():
-					if path == filepath.Join(root, StagingDirName) || m.dataDir.Names(root, path) || path != top && isRoot(info) {
+					if path == filepath.Join(root, StagingDirName) || os.SameFile(info, dataDir) || path != top && isRoot(info) {
 						return fs.SkipDir
 					}
 				}
