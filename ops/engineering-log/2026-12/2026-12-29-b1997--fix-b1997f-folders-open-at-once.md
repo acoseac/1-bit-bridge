@@ -156,11 +156,16 @@ Each ran over the 15 tests of `internal/admin`, and was red in:
 
 ### Checks
 
-On Linux with go 1.27.5, all passed: `internal/admin`, `internal/manifest`, `internal/upnpingest` and `cmd/bridge` whole
-with `-race`, `go vet` of the four, `gofmt`, and `make docs-check`. In these runs the lookup of the `tailscale` command
-answered "not installed" for whatever a test had not put there itself.
+On Linux with go 1.27.5, all passed:
+
+- each of the 25 packages whose tests link `internal/manifest`, `internal/admin` or `cmd/bridge`, whole and with `-race`.
+  In these runs the lookup of the `tailscale` command answered "not installed" for whatever a test had not put there
+  itself;
+- `go vet` of the tree, and of `internal/manifest`, `internal/admin`, `internal/upnpingest` and `cmd/bridge` for Windows,
+  macOS and 32-bit Linux;
+- the builds for the six release targets, `gofmt`, and `make docs-check`.
 
 ### Not verified
 
-The new times on a Raspberry Pi, and anything in a browser. Nothing was run on macOS or Windows, and `make test` and
-`make build-all` were not run.
+The new times on a Raspberry Pi, and anything in a browser. Nothing was run on macOS or Windows. The packages that link
+none of the changed code were not tested again.
