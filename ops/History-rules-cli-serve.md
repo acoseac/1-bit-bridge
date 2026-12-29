@@ -6876,7 +6876,7 @@ restarted it. A sign-in link opened after the five minutes led to a node that
 was gone.
 
 *Why no loop of new starts.* Upstream tries again by itself for as long as its
-start lives (tailscale.com v1.106.4). `Up` (tsnet/tsnet.go, 597) returns once
+start lives (tailscale.com v1.106.7). `Up` (tsnet/tsnet.go, 597) returns once
 the node runs, once its backend reports an error meant for the user (614), or
 once its context ends. The sign-in routine (`authRoutine`,
 control/controlclient/auto.go, 315) waits up to about 45 seconds between two
