@@ -48,28 +48,29 @@ export function setDisabled(control, disabled) {
 }
 
 /**
- * An <svg><use> pointing at one of layout.html's transport sprite symbols.
+ * An <svg><use> pointing at one of layout.html's sprite symbols: the
+ * transport set's, or with `set` the set whose ids begin so ("i-" the nav's).
  *
  * createElement cannot make SVG, so this goes through createElementNS and
  * setAttribute — which also means `cls` never reaches
- * TestPlayerEmittedClassesAreStyled's `class:` literal scrape, so a class
- * passed here needs a rule that nothing will check for. nowplaying.js's
- * iconButton documents the same gap for the same reason; it is left
- * alone rather than folded in here, because its OTHER classes are written
- * as per-branch literals precisely so that scrape can see them.
+ * TestPlayerEmittedClassesAreStyled's `class:` literal scrape. That test reads
+ * the class at this function's call sites instead, so write it there as a
+ * literal. nowplaying.js's iconButton has the same gap and no such reader; it
+ * is left alone rather than folded in here, because its OTHER classes are
+ * written as per-branch literals precisely so that scrape can see them.
  *
  * Presentation belongs on this host element, never on the sprite's source
  * <g>: a rule matching the original does not cross into the shadow tree
  * that <use> builds from it.
  */
-export function spriteIcon(name, cls) {
+export function spriteIcon(name, cls, set = "i-np-") {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("class", cls);
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("focusable", "false");
   const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
-  use.setAttribute("href", `#i-np-${name}`);
+  use.setAttribute("href", `#${set}${name}`);
   svg.appendChild(use);
   return svg;
 }
