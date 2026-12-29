@@ -1981,7 +1981,9 @@ func New(deps Deps) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("admin: parse login.html: %w", err)
 	}
-	return &Server{deps: deps, pageTmpls: tmpls, loginTmpl: loginTmpl}, nil
+	srv := &Server{deps: deps, pageTmpls: tmpls, loginTmpl: loginTmpl}
+	srv.warmAsk = make(chan struct{}, 1)
+	return srv, nil
 }
 
 // Handler returns the root http.Handler for the admin console. Exposed

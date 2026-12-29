@@ -214,13 +214,7 @@ func TestAnOldCatalogAfterAnIdleScanIsServedAndRefreshedBehind(t *testing.T) {
 	first := readCatalog(t, srv)
 	builtAt := ageCatalog(t, srv)
 
-	builds := countCatalogBuilds(t, srv)
-	count := catalogBuiltHookForTests
-	release := make(chan struct{})
-	letGo := sync.OnceFunc(func() { close(release) })
-	catalogBuiltHookForTests = func() { count(); <-release }
-	t.Cleanup(letGo) // before countCatalogBuilds' own, which waits for the refresh
-
+	builds, _, letGo := holdCatalogBuilds(t, srv)
 	fullScan(t, srv)
 	var got *librarycat.Catalog
 	var err error
@@ -280,15 +274,16 @@ func TestASongWrittenDuringABuildIsInTheNextCatalog(t *testing.T) {
 	}
 }
 
-// swapWhenAsked runs swap the first time anybody asks its context for an error:
-// a reader does between reading the stored catalog and storing it again.
-type swapWhenAsked struct {
+// tellsWhenAsked calls tell whenever anybody asks its context for an error,
+// which a reader does once it has read the watermark: between its look at the
+// stored catalog and its storing that one again, or asking for a build.
+type tellsWhenAsked struct {
 	context.Context
-	swap func()
+	tell func()
 }
 
-func (c swapWhenAsked) Err() error {
-	c.swap()
+func (c tellsWhenAsked) Err() error {
+	c.tell()
 	return c.Context.Err()
 }
 
@@ -307,7 +302,7 @@ func TestABuildThatEndsWhileACatalogIsKeptWins(t *testing.T) {
 		cat: &librarycat.Catalog{}, epoch: srv.catalogEpoch.Load(), builtAt: time.Now(),
 		watermark: srv.catalog.Load().watermark,
 	}
-	ctx := swapWhenAsked{context.Background(), sync.OnceFunc(func() { srv.catalog.Store(newer) })}
+	ctx := tellsWhenAsked{context.Background(), sync.OnceFunc(func() { srv.catalog.Store(newer) })}
 	got, err := srv.libraryCatalog(ctx)
 	if err != nil {
 		t.Fatal(err)

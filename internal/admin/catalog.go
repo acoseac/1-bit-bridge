@@ -67,18 +67,18 @@ type cachedCatalog struct {
 // non-blocking: it bumps a counter, and the NEXT reader asks the store
 // whether the library changed (standingCatalog) and rebuilds if it did.
 //
-// Its callers are every successful full scan (postScanNudges, through
-// cmd/bridge's startCatalogInvalidator), a delete once its rows are
-// retired (retireAndRescan), and the console's own folder scans, after
-// each folder and before the next one's scan (upload_scan.go). A folder
-// scan of the file watcher does not call it: what one changed is in the
-// catalog after the next full scan, or after the refresh that follows
-// catalogCacheTTL.
+// Its callers are LibraryScanned, at the end of every successful full
+// scan, a delete once its rows are retired (retireAndRescan), and the
+// console's own folder scans, after each folder and before the next one's
+// scan (upload_scan.go). A folder scan of the file watcher does not call
+// it: what one changed is in the catalog after the next full scan, or
+// after the refresh that follows catalogCacheTTL.
 //
-// That laziness IS the debounce. An upload into eight folders bumps the
-// epoch eight times, and an eager rebuild would re-fold the whole
-// library at each. Here a burst costs one rebuild — and if nobody is
-// looking at the player, it costs none at all.
+// That laziness IS the debounce of all but the full scan, which asks for a
+// warm as well. An upload into eight folders bumps the epoch eight times,
+// and an eager rebuild would re-fold the whole library at each. Here a
+// burst costs one rebuild — and if nobody is looking at the player, it
+// costs none at all.
 func (s *Server) InvalidateLibraryCatalog() {
 	s.catalogEpoch.Add(1)
 }
@@ -105,11 +105,12 @@ func (s *Server) InvalidateLibraryCatalog() {
 //     an occasional visitor pay a full fold on essentially every visit.
 //
 // Cold (no snapshot at all) stays synchronous — there is nothing to
-// serve. `WarmLibraryCatalog` exists so that case is normally paid at
-// boot rather than by a person waiting on a page.
+// serve. `KeepCatalogWarm` exists so that this case, and a full scan that
+// changed the library, are normally paid at boot and at the scan's end
+// rather than by a person waiting on a page.
 //
 // EVERY path into a build goes through `catalogSF.Do("catalog", …)` —
-// boot warm, cold request, and background refresh alike. That is what
+// warm, cold request, and background refresh alike. That is what
 // makes a request arriving mid-warm ATTACH to the running flight
 // instead of starting a second fold of the same library, and it is the
 // entire reason the singleflight is keyed on a constant.
@@ -316,29 +317,88 @@ func (s *Server) refreshCatalogAsync(ctx context.Context) {
 	}()
 }
 
-// WarmLibraryCatalog builds the snapshot ahead of the first request.
+// LibraryScanned is the end of a successful full scan (cmd/bridge's
+// startCatalogInvalidator): it marks the snapshot stale, and asks
+// KeepCatalogWarm to look at once whether a new one is needed, where
+// InvalidateLibraryCatalog leaves that to the next reader.
 //
-// Without it the first person to open the player after a restart pays
-// the whole fold synchronously. It routes through libraryCatalog, so a
-// request that lands mid-warm joins this flight rather than starting a
-// second one.
-//
-// Deliberately NOT re-run on the post-scan nudge: catalog.go's
-// invalidation docblock is right that laziness is the debounce, and a
-// bulk import or a noisy inotify burst must not re-fold the library
-// once per event. This is a one-shot at boot.
-func (s *Server) WarmLibraryCatalog(ctx context.Context) {
-	start := time.Now()
-	cat, err := s.libraryCatalog(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			logger.Warn("warm library catalog", "err", err)
-		}
-		return
+// Only a full scan asks. There are few of them, one every six hours by
+// default, and each request it leaves is one of at most one waiting, so a
+// bulk import still costs one build for each full scan. The console's own
+// folder scans move the epoch once for each folder of an upload, and what
+// was always said of them holds: laziness is their debounce.
+func (s *Server) LibraryScanned() {
+	s.InvalidateLibraryCatalog()
+	select {
+	case s.warmAsk <- struct{}{}:
+	default: // one is waiting, and will find this scan's epoch
 	}
-	logger.Info("library catalog warm",
-		"albums", len(cat.Albums), "artists", len(cat.Artists),
-		"took", time.Since(start).Round(time.Millisecond))
+}
+
+// KeepCatalogWarm warms the snapshot at its start and after every full scan
+// (LibraryScanned), until ctx ends.
+//
+// It runs beside the loop that moves the epoch, never in it: a scan that ends
+// while a build runs has to move the epoch then and there, or that build, of
+// the library before the scan, would be stored as current. A build reads the
+// store, so the caller waits for this to end before it closes the store.
+func (s *Server) KeepCatalogWarm(ctx context.Context) {
+	for {
+		s.WarmLibraryCatalog(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.warmAsk:
+		}
+	}
+}
+
+// catalogWarmBuilds is how many builds one warm makes, or waits for, before
+// it leaves a library that keeps changing under them to the next scan's.
+const catalogWarmBuilds = 3
+
+// WarmLibraryCatalog builds the snapshot ahead of the next request, unless
+// the one that stands is of the library as it is and still fresh.
+//
+// Without it the first person to open the player after a restart, or after a
+// scan that found something, pays the whole fold synchronously. Until
+// 2026-12-29 it was a one-shot at boot, on the reasoning that laziness is the
+// debounce; that is true of the folder scans, which still ask for no warm, and
+// was never true of a full scan (LibraryScanned).
+//
+// It routes through rebuildCatalog, so a request that lands mid-warm joins
+// this flight rather than starting a second one. A flight that a scan overtook
+// stores nothing, whoever leads it, so the warm looks afterwards whether a
+// snapshot of the epoch it was asked for, or of a later one, stands. Never
+// through refreshCatalogAsync: a build behind an old snapshot is waited for
+// here, since nothing waits for a refresher begun after the console's own stop
+// has asked WaitForCatalogRefresh.
+func (s *Server) WarmLibraryCatalog(ctx context.Context) {
+	start, asked := time.Now(), s.catalogEpoch.Load()
+	// First of all what a scan that found nothing needs, before any build: the
+	// readers of the next seconds get the kept snapshot.
+	if _, err := s.standingCatalog(ctx); err != nil {
+		return // the stop
+	}
+	stands := func() bool {
+		c := s.catalog.Load()
+		return c != nil && c.epoch >= asked && time.Since(c.builtAt) < catalogCacheTTL
+	}
+	for builds := 0; !stands() && builds < catalogWarmBuilds; builds++ {
+		if ctx.Err() != nil {
+			return
+		}
+		cat, err := s.rebuildCatalog(ctx)
+		if err != nil {
+			logger.Warn("warm library catalog", "err", err)
+			return
+		}
+		if stands() {
+			logger.Info("library catalog warm",
+				"albums", len(cat.Albums), "artists", len(cat.Artists),
+				"took", time.Since(start).Round(time.Millisecond))
+		}
+	}
 }
 
 // WaitForCatalogRefresh drains any in-flight background refresh. Called
@@ -358,6 +418,10 @@ type catalogState struct {
 	catalogRefreshing atomic.Bool
 	// bgRefresh lets shutdown wait for that refresher.
 	bgRefresh sync.WaitGroup
+
+	// warmAsk holds a full scan's request for a warm, one at most; see
+	// LibraryScanned.
+	warmAsk chan struct{}
 }
 
 // catalogBuiltHookForTests fires after each successful fold. Production

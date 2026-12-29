@@ -7249,16 +7249,15 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	consoleLANServer.Store(adminSrv)
 	startCatalogInvalidator(scanCtx, catalogNudge, adminSrv)
 
-	// Build the player's library snapshot ahead of the first request.
-	// Without this the first person to open the console after a restart
-	// pays the whole fold synchronously — and since the snapshot is
-	// invalidated lazily, an operator who visits occasionally pays it on
-	// essentially every visit. Joined to bgWriters so the fold cannot
-	// still be streaming the store after Store.Close.
+	// Build the player's library snapshot ahead of its readers, now and
+	// after each full scan the loop above hears of. Without this the first
+	// person to open the console after a restart or a scan pays the whole
+	// fold synchronously. Joined to bgWriters so the fold cannot still be
+	// streaming the store after Store.Close.
 	bgWriters.Add(1)
 	go func() {
 		defer bgWriters.Done()
-		adminSrv.WarmLibraryCatalog(scanCtx)
+		adminSrv.KeepCatalogWarm(scanCtx)
 	}()
 
 	adminCtx, adminCancel := context.WithCancel(context.Background())

@@ -76,14 +76,16 @@ func playerSessionAdapter(t *updater.Tracker) func() func() {
 	}
 }
 
-// startCatalogInvalidator drains the post-scan nudge and marks the
-// player's library catalog stale.
+// startCatalogInvalidator drains the post-scan nudge and tells the console
+// that a full scan ended (LibraryScanned): the player's library catalog is
+// marked stale, and a warm of it is asked for.
 //
-// Invalidation is deliberately LAZY — it bumps an epoch and the next
-// reader rebuilds — so this goroutine does no work beyond the wakeup.
-// That laziness is also the debounce: postScanNudges fires after every
-// successful FULL scan, so a bulk import coalesces into one rebuild, and
-// into none at all if nobody has the player open.
+// Until 2026-12-29 (backlog B1997) it only marked the catalog stale, and the
+// next reader rebuilt it. That cost nothing while nobody had the player open,
+// and the first person who did, after every full scan, waited for the whole
+// fold: 4.7 s on a Raspberry Pi with 22,000 songs. A bulk import still costs
+// one build and not one for each folder: postScanNudges fires once after a
+// successful FULL scan, and this channel holds one nudge.
 //
 // A folder scan (ScanSubtree) does not fire it: the scanner's post-scan
 // hook is full-scan-only. The console's own two, after an upload and after
@@ -93,9 +95,12 @@ func playerSessionAdapter(t *updater.Tracker) func() func() {
 // after the snapshot's TTL; this comment said otherwise until 2026-09-29
 // (backlog B83).
 //
-// Not joined to bgWriters: it writes nothing, so it has no ordering
-// relationship with Store.Close. scanCtx cancellation is its whole
-// lifecycle.
+// Not joined to bgWriters: this loop moves an epoch and leaves a request, so
+// it neither reads nor writes the store and has no ordering relationship with
+// Store.Close. scanCtx cancellation is its whole lifecycle. The warm it asks
+// for does read the store: that runs beside this loop, in KeepCatalogWarm,
+// which bgWriters joins, and so a second nudge moves the epoch while the
+// first one's build is still under way.
 func startCatalogInvalidator(ctx context.Context, nudge <-chan struct{}, srv *admin.Server) {
 	if nudge == nil || srv == nil {
 		return
@@ -114,7 +119,7 @@ func startCatalogInvalidator(ctx context.Context, nudge <-chan struct{}, srv *ad
 				if !ok {
 					return
 				}
-				srv.InvalidateLibraryCatalog()
+				srv.LibraryScanned()
 			}
 		}
 	}()
