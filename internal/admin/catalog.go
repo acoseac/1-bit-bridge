@@ -57,10 +57,15 @@ type cachedCatalog struct {
 	cat     *librarycat.Catalog
 	epoch   uint64
 	builtAt time.Time
+	// watermark is the store's LibraryWatermark as read BEFORE the build
+	// began, and 0 where it could not be read. standingCatalog says what it
+	// decides.
+	watermark int64
 }
 
 // InvalidateLibraryCatalog marks the snapshot stale. Cheap and
-// non-blocking: it bumps a counter, and the NEXT reader rebuilds.
+// non-blocking: it bumps a counter, and the NEXT reader asks the store
+// whether the library changed (standingCatalog) and rebuilds if it did.
 //
 // Its callers are every successful full scan (postScanNudges, through
 // cmd/bridge's startCatalogInvalidator), a delete once its rows are
@@ -84,11 +89,15 @@ func (s *Server) InvalidateLibraryCatalog() {
 // Staleness has TWO causes and they are not the same question, so they
 // no longer get the same answer:
 //
-//   - EPOCH CHANGED — a scan actually happened, and the snapshot is
-//     known-wrong. Rebuild SYNCHRONOUSLY. This is the case the original
+//   - EPOCH CHANGED — a scan actually happened. Where the store's
+//     watermark says that it changed the library, the snapshot is
+//     known-wrong: rebuild SYNCHRONOUSLY. This is the case the original
 //     design protects: "I scanned, I refreshed, my new album isn't
 //     there" is a real complaint, and making the one unlucky caller wait
-//     a fraction of a second is the right trade.
+//     a fraction of a second is the right trade. Most scans find nothing,
+//     and then the snapshot stands (standingCatalog): until 2026-12-29
+//     each of them cost the next reader the whole fold, 4.7 s over 22,000
+//     tracks on a Raspberry Pi 400.
 //   - TTL EXPIRED, epoch unchanged — nothing told us anything moved;
 //     the TTL is a GUESS that an unnudged writer (enrichment, a dupe
 //     restamp) might have. Serve the snapshot we have and refresh
@@ -105,17 +114,66 @@ func (s *Server) InvalidateLibraryCatalog() {
 // instead of starting a second fold of the same library, and it is the
 // entire reason the singleflight is keyed on a constant.
 func (s *Server) libraryCatalog(ctx context.Context) (*librarycat.Catalog, error) {
-	epoch := s.catalogEpoch.Load()
-	if c := s.catalog.Load(); c != nil && c.epoch == epoch {
-		if time.Since(c.builtAt) < catalogCacheTTL {
-			return c.cat, nil
-		}
+	c, err := s.standingCatalog(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if c == nil {
+		return s.rebuildCatalog(ctx)
+	}
+	if time.Since(c.builtAt) >= catalogCacheTTL {
 		// Stale by the clock only. Hand back what we have and refresh
 		// out of band.
 		s.refreshCatalogAsync(ctx)
-		return c.cat, nil
 	}
-	return s.rebuildCatalog(ctx)
+	return c.cat, nil
+}
+
+// standingCatalog is the stored snapshot, whatever its age, where it answers
+// for the epoch as it stands, and nil where a build is needed. A reader who
+// left gets its context's error, which starts no build.
+//
+// A snapshot of an older epoch still answers while the store's watermark is
+// the one read before its build. Every write that changes a served row's
+// path, tags, stat or cover, or takes a row out of the served set, moves the
+// watermark strictly up, in the write's own transaction, so two equal
+// readings mean that none landed between them, and the build read the rows
+// after the first. It is stored again under the new epoch with the time it
+// was BUILT, never the time it was kept: the clock's refresh is what finds
+// the one thing the catalog reads that no watermark tells of, which upstream
+// a track comes from, and a scan every few minutes would otherwise put that
+// refresh off for good.
+//
+// Equal, and nothing weaker: a tombstone that is cleared or pruned can bring
+// the watermark down, and what that says is that something was written.
+func (s *Server) standingCatalog(ctx context.Context) (*cachedCatalog, error) {
+	for {
+		// The epoch first. A scan that ends between the two readings leaves
+		// the snapshot under the epoch before it, and the next reader looks
+		// again; the other way round, the scan's epoch would cover a
+		// watermark read before its writes.
+		epoch := s.catalogEpoch.Load()
+		c := s.catalog.Load()
+		if c == nil || c.epoch == epoch {
+			return c, nil
+		}
+		if c.watermark == 0 {
+			return nil, nil
+		}
+		mark, ok, err := s.deps.Manifest.LibraryWatermark(ctx)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil || !ok || mark != c.watermark {
+			return nil, nil
+		}
+		kept := &cachedCatalog{cat: c.cat, epoch: epoch, builtAt: c.builtAt, watermark: mark}
+		if s.catalog.CompareAndSwap(c, kept) {
+			return kept, nil
+		}
+		// Another reader kept it, or a build ended, since the snapshot was
+		// read. What is stored now is judged as this one was.
+	}
 }
 
 // rebuildCatalog is the single owner of the catalog singleflight. Both
@@ -137,17 +195,16 @@ func (s *Server) rebuildCatalog(ctx context.Context) (*librarycat.Catalog, error
 		}
 		buildCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), catalogBuildTimeout)
 		defer cancel()
+		// BEFORE the build, so that a write the build may or may not have
+		// read leaves the two readings unequal: read after it, the
+		// watermark would vouch for a row the snapshot does not hold.
+		mark, ok, err := s.deps.Manifest.LibraryWatermark(buildCtx)
+		if err != nil || !ok {
+			mark = 0
+		}
 		cat, err := s.buildLibraryCatalog(buildCtx)
 		if err != nil {
 			return nil, err // errors are never cached
-		}
-		// Test seam (nil in production — one nil-check on a path that
-		// just folded the whole library, so the cost is genuinely
-		// nothing). It exists because "how many rebuilds happened" is
-		// otherwise unobservable from outside, and a test that cannot
-		// count them cannot tell real coalescing from luck.
-		if h := catalogBuiltHookForTests; h != nil {
-			h()
 		}
 		// Fence on the epoch captured BEFORE the build. libMetaCache
 		// documents why IT doesn't fence — its retry writes nothing the
@@ -159,7 +216,7 @@ func (s *Server) rebuildCatalog(ctx context.Context) (*librarycat.Catalog, error
 		// consistent snapshot, merely not the newest); it just isn't
 		// stored.
 		if s.catalogEpoch.Load() == cur {
-			s.catalog.Store(&cachedCatalog{cat: cat, epoch: cur, builtAt: time.Now()})
+			s.catalog.Store(&cachedCatalog{cat: cat, epoch: cur, builtAt: time.Now(), watermark: mark})
 		}
 		return cat, nil
 	})
@@ -205,7 +262,19 @@ func (s *Server) buildLibraryCatalog(ctx context.Context) (*librarycat.Catalog, 
 	if err != nil {
 		return nil, err
 	}
-	return b.Build(time.Now()), nil
+	cat := b.Build(time.Now())
+	// Test seam (nil in production — one nil-check on a path that
+	// just folded the whole library, so the cost is genuinely
+	// nothing). It exists because "how many rebuilds happened" is
+	// otherwise unobservable from outside, and a test that cannot
+	// count them cannot tell real coalescing from luck. It is here,
+	// at the fold's end, so that whatever its caller reads after the
+	// build is read after the hook too: a test that writes a song in
+	// it catches a watermark read on the wrong side of the fold.
+	if h := catalogBuiltHookForTests; h != nil {
+		h()
+	}
+	return cat, nil
 }
 
 // refreshCatalogAsync rebuilds the snapshot behind a request that was
