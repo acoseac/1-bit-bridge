@@ -66,13 +66,15 @@ func WithLibraryLimitFile(name string) Option { return func(m *Manager) { m.limi
 // disk before it is refused, so room made since, an emptied trash above all,
 // counts at once, and neither the trash nor a restore has to tell anybody.
 //
-// Three things are left as they are. A file moved to the trash between a
+// Four things are left as they are. A file moved to the trash between a
 // commit's question and its rename is there twice, so the library can end over
 // the limit by that commit's files, and the next upload that adds bytes is
-// refused. The small record beside a trashed file counts, and nothing foresees
-// it. And a file the library holds at another path, with the same name and
-// size, is charged at the upload's first create, as the disk check charges it:
-// the page leaves it out only after that.
+// refused. A file that is moved as the library is counted can be missed, and
+// one copied in by other means is not in a kept count: either is room that is
+// not there, for as long as the count is kept. The small record beside a
+// trashed file counts, and nothing foresees it. And a file the library holds at
+// another path, with the same name and size, is charged at the upload's first
+// create, as the disk check charges it: the page leaves it out only after that.
 func (m *Manager) checkLimit(doc sessionDoc) error {
 	if m.limit.file == "" {
 		return nil
@@ -100,7 +102,7 @@ func (m *Manager) checkLimit(doc sessionDoc) error {
 	}
 	e := &NoSpace{FreeBytes: max(limit-count, 0), NeedBytes: need}
 	if m.reclaimable != nil {
-		e.ReclaimableBytes = m.reclaimable(doc.Root)
+		e.ReclaimableBytes = m.reclaimable("") // the limit is on every root together
 	}
 	return e
 }
@@ -108,22 +110,31 @@ func (m *Manager) checkLimit(doc sessionDoc) error {
 // growth is how many bytes doc's files add to the library as it is now. A file
 // that overwrites adds what it is longer than the regular file it replaces,
 // asked with Lstat, since the rename replaces a link and frees nothing of what
-// the link leads to; one that cannot be read replaces nothing. Without
-// overwriting, a file whose destination is there adds nothing: the commit
-// skips it.
+// the link leads to; one that cannot be read, or that a link on its way puts
+// outside the root, replaces nothing. Without overwriting, a file whose
+// destination is there adds nothing: the commit skips it.
 func (m *Manager) growth(doc sessionDoc) (sum int64) {
+	var in *os.Root
+	if doc.Overwrite {
+		if root, err := fsutil.OpenRoot(doc.Root); err == nil {
+			in = root
+			defer in.Close()
+		}
+	}
 	for _, f := range doc.Files {
 		clean, err := ValidateRelPath(f.RelPath)
 		if err != nil {
 			continue // the commit refuses it
 		}
-		size, dest := f.Size, filepath.Join(doc.Root, filepath.FromSlash(clean))
-		if doc.Overwrite {
-			if old, err := os.Lstat(dest); err == nil && old.Mode().IsRegular() {
+		size, name := f.Size, filepath.FromSlash(clean)
+		if in != nil {
+			if old, err := in.Lstat(name); err == nil && old.Mode().IsRegular() {
 				size -= old.Size()
 			}
-		} else if there, _ := fsutil.StatDestination(m.destStat, dest); there == fsutil.DestPresent {
-			size = 0
+		} else if !doc.Overwrite {
+			if there, _ := fsutil.StatDestination(m.destStat, filepath.Join(doc.Root, name)); there == fsutil.DestPresent {
+				size = 0
+			}
 		}
 		sum = addCapped(sum, size)
 	}
@@ -140,8 +151,7 @@ func (l *libraryLimit) kept(roots []string, now time.Time) (count int64, ok bool
 
 // moved tells the count that a commit begins to add files or, with none, that
 // it has ended. The kept count grows by their whole sizes at once, so it is
-// never under what the library holds; what it is over costs a count, not a
-// refusal.
+// never under for a commit; what it is over costs a count, not a refusal.
 func (l *libraryLimit) moved(files []fileDoc) {
 	if l.file == "" {
 		return
@@ -161,9 +171,10 @@ func (l *libraryLimit) moved(files []fileDoc) {
 // one is not.
 //
 // Whatever cannot be read fails the whole count, with ErrStorageUnavailable:
-// what is missing from it would pass for room. Two absences are none: a root
-// whose folder its first upload makes, and a file or a folder below a root that
-// went away meanwhile.
+// what is missing from it would pass for room. Three absences are none: a root
+// whose folder its first upload makes, a file or a folder below a root that
+// went away meanwhile, and a folder that the root's own volume keeps for itself
+// (volumesOwn).
 func (m *Manager) countLibrary(roots []string) (int64, error) {
 	l := &m.limit
 	l.mu.Lock()
@@ -220,6 +231,8 @@ func (m *Manager) countLibrary(roots []string) (int64, error) {
 				switch {
 				case err != nil && path != top && errors.Is(err, fs.ErrNotExist):
 					return nil // gone since its folder was read
+				case errors.Is(err, fs.ErrPermission) && d != nil && d.IsDir() && filepath.Dir(path) == top && volumesOwn(d.Name()):
+					return fs.SkipDir
 				case err != nil:
 					return err
 				case d.Type().IsRegular():
@@ -250,6 +263,19 @@ func (m *Manager) countLibrary(roots []string) (int64, error) {
 		l.count, l.roots, l.at = sum, roots, m.now()
 	}
 	return sum, nil
+}
+
+// volumesOwn reports a folder that ext4, Windows or macOS makes at the top of a
+// volume and lets nobody open but the system. A library that has a volume to
+// itself holds one, with nothing of the library's in it. Only these: what cannot
+// be read in any other folder may be the library's.
+func volumesOwn(name string) bool {
+	switch name {
+	case "lost+found", "System Volume Information", ".Trashes", ".Spotlight-V100", ".fseventsd",
+		".DocumentRevisions-V100", ".TemporaryItems":
+		return true
+	}
+	return false
 }
 
 // readLimit reads the one number name holds, a regular file and no link. No

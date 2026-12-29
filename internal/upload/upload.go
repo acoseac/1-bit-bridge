@@ -943,19 +943,28 @@ func (m *Manager) Commit(sid string) (*CommitResult, error) {
 	// stays as it is, and its commit once the volume is back lands every file
 	// (backlog B776).
 	targets := m.commitTargets(doc)
-	if err := m.guard(targets); err != nil {
-		return nil, err
+	ready := func() error {
+		if err := m.guard(targets); err != nil {
+			return err
+		}
+		return doc.here("mount it and finish the upload, or discard the upload and start it again")
 	}
-	if err := doc.here("mount it and finish the upload, or discard the upload and start it again"); err != nil {
+	if err := ready(); err != nil {
 		return nil, err
 	}
 	if err := m.refuseDataDir(doc.Root, targets...); err != nil {
 		return nil, err
 	}
-	// Refused whole too, and asked last: a refusal once a file has landed would
-	// end the session, and lose what was sent with it.
+	// Refused whole too, before the first file: a refusal once one has landed
+	// would end the session, and lose what was sent with it. Counting a library
+	// can take minutes, so the volumes are asked for again after it.
 	if err := m.checkLimit(doc); err != nil {
 		return nil, err
+	}
+	if m.limit.file != "" {
+		if err := ready(); err != nil {
+			return nil, err
+		}
 	}
 	m.limit.moved(doc.Files)
 	defer m.limit.moved(nil)

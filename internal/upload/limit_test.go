@@ -409,6 +409,66 @@ func TestALibraryThatCannotBeReadWholeTakesNoUpload(t *testing.T) {
 	r.wantCommit(t, "the commit once the folder is open", s.ID, "committed Album/01.flac")
 }
 
+// TestTheVolumesOwnFoldersAreNotTheLibrarys: a library at the root of a volume of
+// its own holds the folder its filesystem keeps for itself, which only root may
+// open. It holds nothing of the library's, so uploads go on; nobody else's
+// folder, and none deeper down, is passed over for its name.
+func TestTheVolumesOwnFoldersAreNotTheLibrarys(t *testing.T) {
+	for _, own := range []string{"lost+found", "System Volume Information", ".Trashes", ".Spotlight-V100"} {
+		t.Run(own, func(t *testing.T) {
+			r := newLimitedRig(t, 1, 10_000)
+			putFile(t, filepath.Join(r.roots[0], "Album", "01.flac"), pattern(1, 3000))
+			putFile(t, filepath.Join(r.roots[0], own, "#12"), pattern(2, 10))
+			chmodOrSkip(t, filepath.Join(r.roots[0], own), 0)
+			wantFull(t, "one byte too many", r.create("02.flac", 7001), 7000, 7001)
+			wantTaken(t, "what fits exactly", r.create("02.flac", 7000))
+		})
+	}
+	for _, shut := range []string{"Album/lost+found", ".bridge-trash", "#recycle"} {
+		t.Run(shut, func(t *testing.T) {
+			r := newLimitedRig(t, 1, 10_000)
+			at := filepath.Join(r.roots[0], filepath.FromSlash(shut))
+			putFile(t, filepath.Join(at, "01.flac"), pattern(1, 3000))
+			chmodOrSkip(t, at, 0)
+			wantUnavailable(t, "a create", r.create("02.flac", 1))
+		})
+	}
+}
+
+// TestAVolumeThatGoesAsTheLibraryIsCountedKeepsTheUpload: the count can take
+// minutes, so the commit asks again after it whether the library is there. A
+// commit that went on would fail each file, and end the session with them.
+func TestAVolumeThatGoesAsTheLibraryIsCountedKeepsTheUpload(t *testing.T) {
+	r := newLimitedRig(t, 2, 100_000)
+	r.stagingDir = r.staging
+	putFile(t, filepath.Join(r.roots[0], "Album", "01.wav"), wav(1, 8000))
+	if n := r.guarded(t); n != 1 {
+		t.Fatalf("the index holds %d tracks, want 1", n)
+	}
+	v, song := r.volume(t), pattern(2, 3000)
+	s := r.staged(t, CreateOptions{Root: r.roots[0]}, upFile{"Album/02.flac", song})
+	r.later(countKept)
+	walk, left := r.limit.walk, false
+	r.limit.walk = func(at string, fn fs.WalkDirFunc) error {
+		err := walk(at, fn)
+		if at == r.roots[1] && !left { // the first library is counted by then
+			left = true
+			must(t, v.away())
+		}
+		return err
+	}
+	res, err := r.Commit(s.ID)
+	if err == nil {
+		t.Errorf("the commit goes on without its library: %q", reportOf(res, err))
+	}
+	if !left {
+		t.Fatal("the volume never went")
+	}
+	must(t, v.back())
+	r.wantCommit(t, "the commit once the volume is back", s.ID, "committed Album/02.flac")
+	wantFile(t, filepath.Join(r.roots[0], "Album", "02.flac"), song)
+}
+
 // TestALibraryWhoseVolumeIsAwayIsNoRoomForAnother: two libraries share the
 // limit, and the first is on a volume that goes away, before it is counted or
 // while it is. What is left of it never passes for an empty library.
@@ -551,7 +611,12 @@ func TestALimitLoweredBeforeTheCommitKeepsTheUpload(t *testing.T) {
 			if elsewhere {
 				r.stagingDir = r.staging
 			}
-			r.reclaimable = func(string) int64 { return 77 }
+			r.reclaimable = func(root string) int64 {
+				if root != "" { // the limit is on every library together, so is their trash
+					t.Errorf("the refusal asks what the trash of %s alone holds", root)
+				}
+				return 77
+			}
 			one, two := pattern(1, 3000), pattern(2, 2000)
 			s := r.staged(t, CreateOptions{}, upFile{"Album/01.flac", one}, upFile{"Album/02.flac", two})
 			library, staging := treeOf(t, r.roots[0]), treeOf(t, r.staging)
@@ -694,6 +759,8 @@ func TestAnOverwriteIsChargedForWhatItAdds(t *testing.T) {
 	putFile(t, elsewhere, pattern(4, 3000))
 	linkOrSkip(t, elsewhere, filepath.Join(r.roots[0], "Album", "02.flac"))
 	wantFull(t, "a file in place of a link", r.create("Album/02.flac", 2000, over), 0, 2000)
+	linkOrSkip(t, filepath.Dir(elsewhere), filepath.Join(r.roots[0], "Out"))
+	wantFull(t, "a file behind a link that leads out of the library", r.create("Out/02.flac", 2000, over), 0, 2000)
 }
 
 // TestAFileThatIsThereAlreadyCostsNothing: the commit skips it. So a commit that
