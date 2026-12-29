@@ -86,10 +86,11 @@ func (m *Manager) logStaging() {
 
 // hold takes a session for its commit, which waits for it, or for what removes
 // it, an abandon or the sweep, which does not: they get nil while a commit
-// runs, since with files to copy that can take minutes. It answers what lets
-// the session go. Without the setting nothing is held.
+// runs, since with files to copy, or a library to count and other commits to
+// wait for, that can take minutes. It answers what lets the session go. With
+// neither a staging folder nor a limit nothing is held.
 func (m *Manager) hold(sid string, wait bool) func() {
-	if m.stagingDir == "" {
+	if m.stagingDir == "" && m.limit.file == "" {
 		return func() {}
 	}
 	return m.commits.take(sid, wait)
