@@ -6847,7 +6847,7 @@ without `Oversized` (the row past it). The record is in
 
 ## B1982 — the built-in node keeps trying until it is up (2026-12-29)
 
-- **…and serve gives the node's start no limit: it ends when the node is up, when the start returns an error, which is final, or when `tsnetFront.run`'s own context ends, as it does at every exit of serve; a sign-in that Tailscale's server holds back for a while (HTTP 429, or 503 with a Retry-After) is no such error, and the same node is waited for again (`waitUntilUp`); one line after `tsnetStartNotice` says that the bridge keeps trying; the log gets a sign-in link and a backend error when they are new and again after an hour (`logLimiter`), a panic or a fatal one always; Settings says "Starting…" (`TailscaleStatus.Starting`), and one fixed sentence for a start that failed, both with what to choose on the Diagnostics page to read the log; and a redacted download loses the link** (2026-12-29, backlog B1982). **Don't give the start a deadline or serve's context, repeat a start that failed, build a new node for a sign-in held back, write the notice once the stop has begun or the start has answered, or let it outlive `bringTsnetUp`; don't hold the limiter's lock across the logger's call, let one limiter serve the links and the errors, or fold a link's digits; and don't put an upstream error, a path, a key or a link in the tile, words for a start that goes on in `LastError`, or a `BackendState` beside `Starting`.**
+- **…and serve gives the node's start no limit: it ends when the node is up, when the start returns an error, which is final, or when `tsnetFront.run`'s own context ends, as it does at every exit of serve; a sign-in that Tailscale's server holds back for a while (HTTP 429, or 503 with a Retry-After) is no such error, and the same node is waited for again (`waitUntilUp`); one line after `tsnetStartNotice` says that the bridge keeps trying; the log gets a sign-in link and a backend error when they are new and again after an hour (`logLimiter`), a panic or a fatal one always; Settings says "Starting…" (`TailscaleStatus.Starting`), and one fixed sentence for a start that failed, both with what to choose on the Diagnostics page to read the log; and a redacted download loses the link** (2026-12-29, backlog B1982). **Don't give the start a deadline or serve's context, repeat a start that failed, build a new node for a sign-in held back, write the notice once the stop has begun or the start has answered, or let it outlive `bringTsnetUp`; don't hold the limiter's lock across the logger's call, let one limiter serve the links and the errors, or fold a link's digits; and don't put an upstream error, a path, a key or a link in the tile of a node that is starting or whose start failed, words for a start that goes on in `LastError`, or a `BackendState` beside `Starting`.**
   `TestTheEmbeddedNodesStartHasNoLimit`,
   `TestServeTakesUpANodeThatComesUpLate`,
   `TestServeStopsANodeThatKeepsTrying`,
@@ -6949,10 +6949,12 @@ error and no backend state, and the words are the page's. Where one has: one
 fixed sentence in `LastError` that sends the reader to the log, but for the
 two refusals that have words of their own. Both name the Diagnostics page's
 Export logs and what to choose there. Its own choices are warnings of the last
-hour, and they stay, while the link is an info line and a failed
-start's reason a line without a level, which only "Everything" keeps. Upstream's error is in neither. It
-can hold a path, a key or a link, and every signed-in console gets the tile,
-where a link lets its reader add this node to a tailnet of their own. The
+hour, and they stay, while the link is an info line and a failed start's reason
+a line without a level, which only "Everything" keeps. Upstream's error is in
+neither. It can hold a path, a key or a link, and every signed-in console gets
+the tile, where a link lets its reader add this node to a tailnet of their own.
+A node that is up and whose status can't be read keeps its answer from before,
+`tsnet status:` and the error. The
 page's branch for a node that goes off at the next restart comes before the
 new one, so it keeps its words.
 

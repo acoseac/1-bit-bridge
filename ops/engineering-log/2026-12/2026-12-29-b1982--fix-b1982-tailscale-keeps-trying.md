@@ -97,6 +97,19 @@ written down first, and red were exactly those:
 | the redaction's rule left out | the link in the report and the redacted download |
 | the report's header does not say it | the sentence missing |
 
+Eight more for the corrections after the first round, on a Mac:
+
+| Change | Red |
+| --- | --- |
+| a sign-in held back ends the start | the node waited for once, in all three cases |
+| the stop not looked at | the stopped start waited for a third time |
+| every error waited for | the test run ends in a panic: a refused start goes on |
+| other words for the answer | the three cases, and the test that reads upstream's source |
+| the page's text without the choices | both tests of the tile |
+| the Diagnostics page's period renamed | the new test alone |
+| the notice does not ask whether the stop has begun | the notice after the stop |
+| the old words of a failed start | the tile after a failed start |
+
 ### Checks
 
 On go1.27.5 and node v24.24.0, linux/amd64, with the release tags and `-race`: every test of `internal/tsnet` (142
@@ -106,6 +119,11 @@ or CI. No failure and no race. The packages beside them passed without `-race`. 
 `go vet` of `internal` and `cmd` for Windows and of the three packages for macOS and 32-bit Linux, gofmt and
 `make docs-check`. `make test` and `make build-all` were not run.
 
+After the corrections, merged with main at 6bce12477, on a Mac with go 1.27.1: with the race detector,
+`internal/tsnet` and `internal/metrics` whole, the 354 tests of `cmd/bridge` and the 45 of `internal/admin` that touch
+the node, the sign-in, the tile, the log export or the serve; without it, `internal/admin` whole; `go vet` for Linux,
+Windows and macOS, gofmt and `make docs-check`. All pass.
+
 The Settings page was looked at in headless Chromium too, over the real `serve` with a stand-in node. While the node
 starts, the tile says "Starting…" in the warning colour, with its words. Left alone, the page follows the node within
 half a minute: its name once it is up, or "Error" with the fixed sentence once its start has failed. With `disabled`
@@ -114,4 +132,4 @@ saved while it starts, it says "Off after a restart".
 ### Not verified
 
 - A real tailnet, a real sign-in and a real outage. No test starts a real node or reaches the internet.
-- Windows and macOS, beyond `go vet`.
+- Windows, beyond `go vet` and GitHub's own checks.
