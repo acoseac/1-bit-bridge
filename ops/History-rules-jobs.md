@@ -1611,7 +1611,7 @@
   its `mkdir`, the songs were left out for 30 days after the third failure,
   and `bridge variants move` left the album behind. Measured with Linux
   7.0's vfat and exfat drivers: a folder with a control character or any of
-  `: ? " | * < \` in its name is refused (EINVAL), `R.E.M.` is stored as
+  `: ? " | * < > \` in its name is refused (EINVAL), `R.E.M.` is stored as
   `R.E.M` and opens under either name, vfat refuses a final space and exfat
   keeps it, and two names that differ in case alone are one folder. macOS
   takes and keeps every one

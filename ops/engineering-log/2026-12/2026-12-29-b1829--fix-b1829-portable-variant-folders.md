@@ -130,6 +130,22 @@ On Linux with go 1.27.5 and the release tags:
 
 `make test` and `make build-all` were not run.
 
+After the review's corrections, merged with main at 6bce12477, on a Mac with go 1.27.1:
+
+- under `-race`, `internal/fsutil`, `internal/transcode` and `internal/integrity` whole, and the tests of `cmd/bridge`
+  and `internal/manifest` that touch a copy's path, its row, the move or a sweep: they pass;
+- `go vet` for Linux, Windows and macOS, gofmt and `make docs-check`: clean.
+
+**On real drives**, a FAT32 and an exFAT image mounted by Linux 7.0, by tests that are not committed. The code before
+this change fails every case on both, and this one passes them all.
+
+| Case | Before | Now |
+| --- | --- | --- |
+| a render into 20 folders, under an artist whose name holds a colon | all 20 refused | all 20 written at the first go |
+| `bridge upscale --gc` over copies made before | 2 of 3 live copies deleted on FAT32, 3 of 5 on exFAT | all kept |
+| `bridge analyze --gc` over waveforms in `R.E.M.` and `Live.` | both deleted | both kept |
+| `bridge variants move` of 11 albums | 6 left behind on FAT32, 5 on exFAT; `R.E.M.` got the copy of `R.E.M` | all moved, each with its own bytes, after a sweep too |
+
 ### Not verified
 
 Nothing was run on Windows.
