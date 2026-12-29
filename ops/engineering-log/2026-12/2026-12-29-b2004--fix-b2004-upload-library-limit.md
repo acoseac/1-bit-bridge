@@ -61,7 +61,11 @@ Each break below was made alone on a copy built in through `go test -overlay`, a
 
 A made-up library of 25,000 files in 2,000 folders on ext4: 113 ms for the first count of a process and 111 ms in the
 median of fifty more (98 to 142 ms), all with the tree in the kernel's memory (no block came from the disk). A yes from
-the kept count takes 12 µs. A count from a cold disk was not measured, since dropping the kernel's caches takes root.
+the kept count takes 12 µs.
+
+Dropping the kernel's caches takes root, so the cold count was timed on trees that nobody had read lately: two of about
+17,600 files in 4,061 folders took 372 and 555 ms with 22 MB read from the disk, and 78 ms right after. A spinning disk,
+where each folder can cost a seek, was not measured.
 
 ### Left open
 
