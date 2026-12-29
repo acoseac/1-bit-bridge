@@ -23,15 +23,21 @@ start whose sign-in link was opened after those five minutes ended the same way.
 - **The start's context is the front's own**, which ends at every exit of serve. Serve's is still live at an error exit.
 - **After five minutes stderr says once that the bridge keeps trying.** What waits for them is joined before the front
   goes on, so the line never comes late.
-- **Every error the start returns stays final.** It comes from the setup, and only a person changes that. Upstream's
-  `Up` also ends on a sign-in that the server rate limits, so that one is final too.
+- **Every error the start returns stays final.** It comes from the setup, and only a person changes that.
+- **A sign-in that Tailscale's server holds back for a while is no such error** (HTTP 429, or 503 with a Retry-After).
+  Upstream's `Up` returns there, although the node itself waits and tries again, so the bridge waits for the same node
+  once more. The first round had left it final. Measured against the stand-in control server, three such answers with a
+  Retry-After of three seconds: the code before gave up after 3.1 seconds, this one was up after 9.4, with four sign-ins
+  and three calls of `Up`.
 - **The log gets a link, and an error of the backend, when they are new, and again after an hour.** One small type,
   `logLimiter`, does both and remembers 64 lines. A node has two of them, since 64 errors would otherwise push the link
   out, and its next print would be written as a new one.
 - **Two error lines that differ in a port alone are one.** Only runs of four or more digits are taken for equal, so a
   status code and an IPv4 address keep two lines apart. The digits of a link always count.
 - **Settings says "Starting…" while the node is on its way**, and one fixed sentence once its start has failed. Neither
-  shows upstream's error, which can hold a path, a key or a link: every signed-in console gets the tile.
+  shows upstream's error, which can hold a path, a key or a link: every signed-in console gets the tile. Both say
+  where the log is read and what to choose there, since the download's own choices, warnings of the last hour, leave out
+  the link and the reason of a failed start. Those choices stay as they are.
 - **A download made to be pasted in public has no sign-in link.** Whoever opens one can add this node to a tailnet of
   their own. The plain download keeps it, since that is where Settings sends the owner.
 
@@ -47,7 +53,8 @@ start whose sign-in link was opened after those five minutes ended the same way.
 
 ### Tests
 
-Eighteen new tests: ten in `cmd/bridge/tsnet_keeps_trying_test.go`, six in `internal/tsnet` and two in `internal/admin`.
+The first round: eighteen new tests, ten in `cmd/bridge/tsnet_keeps_trying_test.go`, six in `internal/tsnet` and two in
+`internal/admin`.
 `TestTheTailscaleTileSaysOffAfterARestart` has five more rows. The first commit holds them all, with the seams they need
 unused. Fourteen of the nineteen were red there, each for its own reason. The other five can't be: two hold back a
 notice that was not there, one a lock that was not there, and two the refusals, which were final already.
@@ -55,6 +62,11 @@ notice that was not there, one a lock that was not there, and two the refusals, 
 No older test lost an assertion. Three files pass a new argument, two comments that spoke of minutes speak of days, one
 no longer names five minutes as the start's limit, and `TestTheBundleAndTheConsoleSayWhatTheRedactionDrops` asks for the
 new sentence in the report's header and on the Diagnostics page.
+
+After the first round three more: `TestAHeldBackSignInIsWaitedFor` and `TestTheHeldBackSignInIsUpstreamsWords` in
+`internal/tsnet`, and `TestTheStartingTileNamesTheExportsChoices` in `internal/admin`.
+`TestNothingIsSaidOnceTheStopHasBegun` no longer counts on which of two things comes first, and
+`TestServeTakesUpANodeThatComesUpLate` no longer counts on what an earlier test left behind.
 
 ### Controls
 
