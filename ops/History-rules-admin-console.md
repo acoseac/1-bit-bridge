@@ -396,6 +396,10 @@
   turn at the window's width, and their bounds were measured beside both columns
   wide, so a folded one only gives the bar room.
 
+  A strip is as wide whatever the browser's font size, so what stands in it has
+  its sides in px. The space meter's are in rem while the menu is wide, and in
+  the strip they left its bar no width at a font of 32px.
+
   A word is clipped as `.sr-only` clips. Taken out, its link would have no name,
   and a label in its place would silence the pairing count and a media server's
   status. A control that takes the focus and is only clipped leaves a keyboard

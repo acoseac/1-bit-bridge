@@ -51,9 +51,14 @@ The left edge of the page and of the bar, in px:
 | Devices and Now Playing from 1024px | 284 / 248 | 100 / 64 | 284 / 248 | 100 / 64 |
 
 - **Pages.** Albums, one album, Folders, Now Playing, Devices and Settings at those eight widths, in the four states,
-  light and dark, and again with a long library name, two media servers, a pairing request and space to reclaim: 864
+  light and dark, and again with a long library name, two media servers, a pairing request and space to reclaim: 768
   cases, no script error, no icon cut off, every folded link and both buttons 44px high at least, nothing of the bar
   outside it. Settings alone runs sideways, as it did.
+- **A larger browser font.** At 16, 20, 24 and 32px, from 1440 down to 769px, in the four states and with all of the
+  above in the menu, 80 cases: nothing leaves its column, and the folded links and both buttons are whole, on top and
+  44px high at least. The first pictures at 32px showed the folded menu's space meter without its bar, since the meter's
+  sides are in rem and the strip is 64px at every size. While the menu is folded they are in px now, and the bar is 40px
+  wide.
 - **The bar.** Its layouts turn at the window's width, and a folded column makes it wider. From 1440 down to 769px, in
   both outputs, More folded and open: 120 cases, nothing cut off or over another. At 1280px it is 797px wide beside both
   columns and 1101px with both folded.
@@ -66,8 +71,8 @@ The left edge of the page and of the bar, in px:
 - **A press on a scrolled page.** By mouse, Enter and Space from 769 to 1440px, 54 cases: the button is in view, on top,
   works and keeps the focus, with its ring for the keys. The browser holds the list where the reader has it, and
   unfolding returns to the exact scroll position.
-- **The Tab key.** It stops at the folded menu's button and links and at the Browse column's button and eight links, each
-  in view with a ring. In the browser's accessibility tree every link has the name it has wide.
+- **The Tab key.** It stops at the folded menu's button and links and at the Browse column's button and eight links,
+  each in view with a ring. In the browser's accessibility tree every link has the name it has wide.
 
 ### Left as it is
 
@@ -75,33 +80,37 @@ The left edge of the page and of the bar, in px:
   44px high.
 - With the button beside it a long library name is cut a little earlier while the menu is wide.
 - An operator page is 1240px wide at most, so on a wide window part of the room a folded menu gives stays empty.
-- Settings runs sideways: by up to 74px at 1024px, 65px at 769px and 134px at 390px. With the menu folded it fits at
-  1024px.
+- Settings runs sideways while Tailscale is off, as it did: the hint there names the whole path of `bridge.yaml`, which
+  cannot break, so how far depends on the path. Here it was up to 74px at 1024px, 65px at 769px and 134px at 390px. With
+  the menu folded it fits at 1024px.
 - Several tabs do not follow each other's choice.
 
 ### Tests
 
 `columns_fold_test.go` is new and has twelve tests. Ten run the page's own scripts under node, over the page the console
 serves, with its inline script, its sprite and what its two stylesheets hide or clip. Two read the stylesheets: each
-choice's rules stand under its column's own width, and the Browse column sticks as above. All twelve were red on the
-base's files. `TestWhatStandsBesideTheSidebarFlipsWithTheShell`, which lets app.css name the shell's breakpoint in one
-form alone, takes that query's complement too.
+choice's rules stand under its column's own width, the folded meter's sides are in px, and the Browse column sticks as
+above. All twelve were red on the base's files, and the meter's sides again before their fix.
+`TestWhatStandsBesideTheSidebarFlipsWithTheShell`, which lets app.css name the shell's breakpoint in one form alone,
+takes that query's complement too.
 
 A first version hid Manage with a rule that lost to `#primary-nav a`, which gives every link of the menu its `display`:
 it stayed on the strip and in the Tab order. `TestNothingThatTakesTheFocusIsOnlyClipped` found it.
 
 ### Controls
 
-Twenty-seven, each one mistake made alone in the committed code. Twenty-six turn the test named here red:
+Twenty-eight, each one mistake made alone in the committed code. Twenty-seven turn the test named here red:
 
 - the menu's words, and the sections', out of the page with `display: none`: `TestAFoldedLinkKeepsItsAccessibleName`;
-- the menu's width set at every width, and the sections'; folded links lower than 44px:
+- the menu's width set at every width, and the sections'; folded links lower than 44px; the space meter's sides in rem:
   `TestAFoldedColumnsRulesHoldOnlyWhereItIsAColumn`;
-- the titles set at the first page alone, and the listeners registered at every page: `TestTheBrowseColumnAfterAPageSwap`;
+- the titles set at the first page alone, and the listeners registered at every page:
+  `TestTheBrowseColumnAfterAPageSwap`;
 - one `try` around both stored choices, and any stored value folding:
   `TestTheInlineScriptFoldsEachColumnOnlyForItsStoredChoice`;
 - the choice written with no `try`: `TestAColumnFoldsWhereTheChoiceCannotBeKept`;
-- a value stored for wide, the button not renamed, and the focus given away: `TestAPressFoldsAColumnAndAnotherUnfoldsIt`;
+- a value stored for wide, the button not renamed, and the focus given away:
+  `TestAPressFoldsAColumnAndAnotherUnfoldsIt`;
 - a server's own title written over or taken, the titles following the stored choice, and no listener for the width:
   `TestAFoldedColumnsLinksCarryTheirWordsAsTitles`;
 - an icon from the wrong set, a glyph the sprite lacks, and the icons drawn while wide:
@@ -116,9 +125,10 @@ link has a title of its own today. The call is there for a link that comes witho
 
 ### Checks
 
-On go1.27.5, linux/amd64: all of `internal/admin` passes, as one run without `-race`. gofmt, `go vet` of the package and
-the checks of the documents are clean. Of `cmd/bridge` only the tests that read the repository's sources ran.
-`make test`, which is the whole suite, and `make build-all` were not run.
+On go1.27.5, linux/amd64: all of `internal/admin` passes without `-race`, 1,630 tests, one of them skipped for want of a
+volume that ignores letter case. The new tests pass with `-race` too. gofmt, `go vet` of the package and the checks of
+the documents are clean. Of `cmd/bridge` only four tests that read the repository's sources ran. `make test`, which is
+the whole suite, and `make build-all` were not run.
 
 ### Not verified
 
