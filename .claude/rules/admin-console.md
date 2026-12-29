@@ -5,6 +5,7 @@ paths:
   - "internal/trash/**"
   - "cmd/bridge/status*.go"
   - "internal/librarycat/quality.go"
+  - "internal/manifest/unmarked_writes*.go"
 ---
 # Admin console and the web player
 
@@ -62,6 +63,7 @@ Moved verbatim from CLAUDE.md on 2026-10-18, under the section titles it had the
   Invalidation is LAZY (an epoch bump; the next reader rebuilds) — that IS the
   debounce, because an eager rebuild re-folds the library at every bump: a full
   scan's end, a delete's retired rows, each folder the console scans (B1838).
+- **The folder browser gives a kept answer again only while every fact it was computed from reads the same (`folder_answers.go`)** (2026-12-29, backlog B1997). **Don't write a table its queries read without moving the watermark or `Store.UnmarkedWrites`, let anything reach an answer past its question, its facts and its decoder verdicts, keep one whose count failed or that a write overtook, or share a computation by its question alone.** → History-rules-admin-console.md
 - **An album is a SET of tracks, never a path prefix.** `FolderPath` is the
   common directory, and on a real library ~8% of albums share one — so a prefix
   submit enqueues every neighbour and a prefix delete reclaims their sidecars. A

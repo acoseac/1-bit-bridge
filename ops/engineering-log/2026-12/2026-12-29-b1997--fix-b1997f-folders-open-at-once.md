@@ -92,6 +92,9 @@ are computed again for nothing.
 - Only a full scan has the page prepared again. After an upload, a deletion or the scan of one folder, the next visitor
   waits once.
 - What another process writes without moving the watermark shows after 30 seconds and one visit more.
+- A full scan puts every kept answer out of date, also one that finds nothing new, and only the first page is prepared
+  again. So each other folder is computed once more after it.
+- An answer that is still being computed when serve stops is waited for as the album list is, five seconds at most.
 
 ### Measured
 

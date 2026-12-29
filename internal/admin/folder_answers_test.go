@@ -354,6 +354,8 @@ func TestEveryWriteShowsInTheVeryNextFolderAnswer(t *testing.T) {
 		{"the ALAC decoder back", "?path=MusicD", func() error { alacDecoder.Store(true); return nil }},
 	} {
 		t.Run(step.name, func(t *testing.T) {
+			// Nothing is left of the step before, whose failure would else be this one's.
+			srv.folders.kept = nil
 			before := folderBody(t, srv, step.query)
 			asked := q.asked.Load()
 			if again := folderBody(t, srv, step.query); again != before || q.asked.Load() != asked {
