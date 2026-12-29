@@ -74,9 +74,12 @@ classic scrollbar on Linux, so its windows were 15px wider inside.
 ### Left as it is
 
 - The heights of the seek and the volume, the menu's picks, the queue's rows, the sections and the crumbs.
-- The seek of the three zones is shorter: 171px in this browser and 182px with the bridge at 1440px, where it was
-  342px. The centre is as wide as its transport until the words and the extras have theirs.
-- Beside this browser's longest chip the transport stands 24px from the bar's middle at 1440px.
+- The seek of the three zones is shorter on a player page: 171px in this browser and 182px with the bridge at 1440px,
+  where it was 342px, and 136px at the least, this browser's at 1220 and 1310px. The centre is as wide as its transport
+  until the words and the extras have theirs.
+- The transport leaves the bar's middle where the extras need more than their side: on a player page, beside this
+  browser's longest chip, by 26px at 1220px, 18px at 1280px, 67px at 1310px, where the volume has just come, and 24px
+  at 1440px; with the bridge's chip by 51px at 1310px and not at all at 1440px.
 - With More open the title keeps 56px at the least, in a touch laptop's window of 769 or 1024px (95 and 86px before).
   The words' column there is 104px with the cover, as it was.
 - The columns on the left have rules of their own from 769px, so a page zoomed to 768.5px still has a gap there.
