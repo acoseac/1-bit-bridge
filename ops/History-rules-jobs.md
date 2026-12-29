@@ -1558,8 +1558,9 @@
   `TestArtworkWalksWalkACacheNamedLikeASkippedDirectory`).
 
 - **…and a forward sweep compares a walked file with its rows in ONE
-  spelling, `integrity.KnownSidecarKey`: cleaned, NFC-composed, THEN
-  lowercased** (2026-10-02, backlog B206). HFS+ stores every name
+  spelling, `integrity.KnownSidecarKey`: cleaned, each name without the
+  dots and spaces at its end (2026-12-29, backlog B1829), NFC-composed,
+  THEN lowercased** (2026-10-02, backlog B206). HFS+ stores every name
   decomposed whatever spelling created it (its own canonical
   decomposition: NFD but for a few ranges it leaves as they are, TN1150),
   and APFS keeps a decomposed name it is given (a tree copied from HFS+)
@@ -1581,6 +1582,15 @@
   `strings.ToLower` maps rune by rune and does not commute with
   decomposition (U+0130 lowers to "i", I+U+0307 to "i"+U+0307), so the
   other order keys one name two ways (`TestKnownSidecarKeyIsOneKeyPerName`).
+  **The dots and spaces at a name's end** go for a drive that drops them:
+  FAT32 and exFAT under Linux store `R.E.M.` as `R.E.M` and open it under
+  either name, so the walk handed back another folder than the row named,
+  and `upscale --gc`, the background sweep and `analyze --gc` unlinked
+  that artist's live files. They are taken off after `filepath.Clean`; a
+  name of dots and spaces only stays as it is, `..` among them
+  (`TestKnownSidecarKeyDropsTheDotsAndSpacesAtANamesEnd`,
+  `TestTheSweepKeepsACopyInAFolderStoredWithoutItsLastDots`,
+  `TestEveryGCSweepKeepsAFileInAFolderStoredWithoutItsLastDots`).
   **A fold only makes more files known**, the safe direction for a sweep
   that unlinks the rest: where a name is looked up by its bytes (ext4, NTFS)
   a file spelt like a row's in the other form is kept until the reverse
@@ -1590,6 +1600,66 @@
   an `hdiutil create -fs HFS+` image (`go test` builds in TMPDIR too, and a
   small image fills: the linker's `ftruncate` failed with ENOSPC)
   (`TestTheKnownSetMatchesASidecarInEitherNormalization`).
+
+- **Every folder of a copy's path has a name that a FAT32 or exFAT drive
+  takes, from `transcode.VariantSidecarPath` alone, and a copy under the
+  layout before it is looked for and kept only while its row doesn't
+  record the new one** (2026-12-29, backlog B1829). The song's file name
+  was made safe for such a drive already; the folders above it were not,
+  because the source's filesystem takes them. With the library on ext4 and
+  the copies on such a drive under Linux, every render into `A:B` failed at
+  its `mkdir`, the songs were left out for 30 days after the third failure,
+  and `bridge variants move` left the album behind. Measured with Linux
+  7.0's vfat and exfat drivers: a folder with a control character or any of
+  `: ? " | * < > \` in its name is refused (EINVAL), `R.E.M.` is stored as
+  `R.E.M` and opens under either name, vfat refuses a final space and exfat
+  keeps it, and two names that differ in case alone are one folder. macOS
+  takes and keeps every one
+  of them on both. **Don't build a copy's path anywhere else**: the pool,
+  the CLI, the mover and the integrity checks all ask this one function. It
+  is pure arithmetic and can't know the drive, so it answers alike for all
+  of them, and a tree of copies can go from one to another. A folder's name
+  stays as it is where `fsutil.SanitiseForFAT` leaves it alone, it holds no
+  control character (a file's name keeps those), ends in no dot or space, has at most 255 bytes and doesn't end in `~` and eight
+  hex digits (`portableFolder`). Any other becomes the sanitised name
+  without its final dots and spaces, cut to fit, then `~` and the first
+  eight hex digits of the SHA-256 of the name as the library has it.
+  **Don't hash the changed name**: `A:B`, `A?B` and `A*B` would share one
+  folder. **Don't let a name that ends like a changed one through as it
+  is**: a real folder `A_B~5a33e15d` would share the one of `A:B`
+  (`TestEveryFolderOfACopysPathIsOneEveryDriveTakes`,
+  `TestFoldersThatDifferGiveCopiesPlacesThatDiffer`; what must not change,
+  clean folders and every file name, is pinned by
+  `TestACopysPathIsAsItWasWhereEveryDriveTakesItsFolders`). **The layout
+  before stays readable** (`PreviousVariantSidecarPath`, made by the same
+  builder). A copy keeps its recorded path and is found by it, and nothing
+  is rendered again because the canonical path changed:
+  `upscaleResumeDecision`, `finalizeAndEnqueue`, a batch and
+  `ListAutoOptimizeCandidates` go by the row
+  (`TestACopyUnderTheLayoutBeforeIsNotRenderedAgain`). But an owner can
+  copy the whole tree to another drive and point the setting at it, and the
+  files then stand under the new directory in folders named as before. So
+  `LocateSidecar` asks the recorded path, the canonical one, then the
+  previous one, and goes on only after ENOENT, and `KnownSidecarSet` holds
+  all three, or a sweep deletes the moved files before anyone asks for one
+  (`TestATreeMovedUnderThePreviousLayoutIsKnownAndFound`,
+  `TestACopyIsLookedForAtEachPlaceInTurn`). Both only while the recorded
+  path doesn't end in the new layout's relative path, whichever directory it
+  names (`previousSidecarPath`): after a new render the old file is a
+  leftover like any stray, and protected for ever it would never be cleaned
+  up (`TestTheCopyANewRenderLeftBehindIsALeftover`). **Never point a row at a
+  copy once it names another path than the one that was read.**
+  `Store.UpdateVariantSidecarPath` takes that path and answers
+  `ErrVariantChanged` for a row that names another one or is gone, as
+  `DeleteVariantIfUnchanged` does. A render and an adoption used to write
+  one path; with two layouts, `--gc`, which judges every row first and
+  adopts at the end, pointed a row that a render had rewritten in between
+  back at the older file (`TestAnAdoptionLeavesARowThatARenderRewrote`).
+  Accepted: an old tree restored under rows that name the new paths is
+  rendered again, and so is a tree that such a drive stored as `R.E.M` once
+  it is copied to a drive that keeps dots. The strikes of songs that failed
+  before are left as they are, since they don't say why a render failed;
+  `docs/docker.md` names the button.
 
 - **Every consumer of `variantsDir` resolves it LIVE — the integrity
   watchers included.** `POST /api/upscale/variants-dir` is hot, and the
@@ -1643,6 +1713,12 @@
   a size MISMATCH is a copy in flight → keep the row, adopt nothing,
   delete nothing (the serve lookup answers `api.ErrVariantSidecarUnavailable`
   → 410 without the reap); delete only when NEITHER location has the file.
+  A copy has a third location since 2026-12-29, the one that the layout
+  before gave it (the B1829 bullet above); a waveform has none.
+  **`variants move` reads the row again just before a copy takes its final
+  name** (`moveOneVariant`): a render's new copy goes to the path the old
+  one would move to, and the row's own conditional update comes after the
+  file (`TestAMoveLeavesTheCopyARenderPutAtItsDestination`).
 
 - **A sidecar walk that feeds a deletion RESOLVES ITS ROOT, and reports
   under the configured one.** `filepath.WalkDir` `Lstat`s its root and

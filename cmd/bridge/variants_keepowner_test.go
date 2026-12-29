@@ -105,7 +105,7 @@ func TestACrossDeviceCopyAsRootKeepsTheMovedFilesOwner(t *testing.T) {
 	dst := filepath.Join(dir, "dst.flac")
 	changes, restore := fsutil.SimulateRootForTest(4242, 4243)
 	defer restore()
-	if err := copyAndFsync(src, dst); err != nil {
+	if err := copyAndFsync(src, dst, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	want := fsutil.OwnerChange{Dst: src, UID: 4242, GID: 4243}

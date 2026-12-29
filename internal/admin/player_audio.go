@@ -766,7 +766,7 @@ func (s *Server) locateVariantSidecar(ctx context.Context, variantsDir string, v
 		}
 		return ""
 	}
-	if err := s.deps.Manifest.UpdateVariantSidecarPath(ctx, v.SourcePath, v.VariantID, loc.Canonical); err != nil {
+	if err := s.deps.Manifest.UpdateVariantSidecarPath(ctx, v.SourcePath, v.VariantID, v.SidecarPath, loc.Canonical); err != nil {
 		logger.Warn("player audio: adopting relocated sidecar failed; serving it anyway",
 			"source_path", v.SourcePath, "variant_id", v.VariantID,
 			"canonical", loc.Canonical, "err", err)

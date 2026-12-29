@@ -118,7 +118,7 @@ func CanonicalWaveformPath(waveformDir string, row WaveformSnapshot) string {
 // file is adopted or stranded. All this function owns is WHERE a
 // waveform belongs; the classifier owns what the answer means.
 func LocateWaveform(waveformDir string, row WaveformSnapshot) SidecarLocation {
-	return locateRecordedFile(row.WaveformPath, CanonicalWaveformPath(waveformDir, row), row.SizeBytes)
+	return locateRecordedFile(row.WaveformPath, CanonicalWaveformPath(waveformDir, row), "", row.SizeBytes)
 }
 
 // WaveformAction is what a lookup does about a row's curve, given the
@@ -189,7 +189,7 @@ func (d WaveformDecision) Regenerates() bool {
 // ways.
 func DecideWaveform(waveformDir string, row WaveformSnapshot) WaveformDecision {
 	canonical := CanonicalWaveformPath(waveformDir, row)
-	loc := locateRecordedFile(row.WaveformPath, canonical, row.SizeBytes)
+	loc := locateRecordedFile(row.WaveformPath, canonical, "", row.SizeBytes)
 	d := WaveformDecision{SidecarLocation: loc}
 	switch loc.Verdict {
 	case SidecarPresent:

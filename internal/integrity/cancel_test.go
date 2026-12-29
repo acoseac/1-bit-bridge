@@ -269,7 +269,7 @@ type stoppingReconciler struct {
 
 func (s stoppingReconciler) DeleteVariantIfUnchanged(VariantSnapshot) error { return s.stop() }
 
-func (s stoppingReconciler) AdoptVariantSidecar(string, string, string) error { return s.stop() }
+func (s stoppingReconciler) AdoptVariantSidecar(VariantSnapshot, string) error { return s.stop() }
 
 // stop answers one write.
 func (s stoppingReconciler) stop() error {

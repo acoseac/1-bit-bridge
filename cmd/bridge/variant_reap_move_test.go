@@ -153,7 +153,7 @@ func TestADownloadWhoseRowMovesBeforeTheReapKeepsIt(t *testing.T) {
 		if rec.SourcePath != d.source || rec.VariantID != d.variant {
 			return
 		}
-		if err := d.store.UpdateVariantSidecarPath(context.Background(), rec.SourcePath, rec.VariantID, d.newPath); err != nil {
+		if err := d.store.UpdateVariantSidecarPath(context.Background(), rec.SourcePath, rec.VariantID, rec.SidecarPath, d.newPath); err != nil {
 			t.Errorf("rewrite: %v", err)
 		}
 	})
