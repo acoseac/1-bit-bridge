@@ -233,7 +233,8 @@ Found a vulnerability? Please report privately via GitHub's [Security Advisories
 The bridge offers three Tailscale integration modes via the `tailscale.mode` key in `bridge.yaml`:
 
 - **`cli`** *(default)* — shells out to the host's installed `tailscale` binary for status detection and Let's Encrypt cert provisioning on `*.ts.net` connections. Requires Tailscale to be installed and running on the host.
-- **`tsnet`** — embeds a tailnet node directly in the bridge process via `tailscale.com/tsnet`. No Tailscale binary required; LE cert is renewed in-process. Authenticate with `bridge tsnet auth` on first run, or set `tailscale.authKey` for unattended deployments. The bridge keeps trying until the node is up: internet that comes back late needs no restart, and while the bridge waits for a sign-in, the latest login link in its log can be used.
+- **`tsnet`** — embeds a tailnet node directly in the bridge process via `tailscale.com/tsnet`. No Tailscale binary required; LE cert is renewed in-process. Authenticate with `bridge tsnet auth` on first run, or set `tailscale.authKey` for unattended deployments.
+  The bridge keeps trying until the node is up: internet that comes back late needs no restart, and while the bridge waits for a sign-in, the latest login link in its log can be used.
 - **`disabled`** — turns off both the CLI auto-pilot and the embedded tsnet node. Use this for LAN-only deployments. The admin tile renders a one-line explanation so operators who flipped to `disabled` accidentally can recover.
 
 A change to `cli` or `tsnet`, and any change made in `bridge.yaml` itself, takes a bridge restart. `disabled` picked in the console's Settings stops the `cli` auto-pilot at once; the embedded node of `tsnet` mode is turned off only at the next restart, so until then the bridge may stay reachable through it, and the admin tile says `Off after a restart`. The admin tile shows the current Tailscale state and any errors from the active path.
