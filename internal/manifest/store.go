@@ -5120,6 +5120,11 @@ func (s *Store) GetTrack(ctx context.Context, path string) (*Track, error) {
 	return &t, nil
 }
 
+// FinishedTrack is a stub: the read comes with the next change.
+func (s *Store) FinishedTrack(ctx context.Context, path string, version int64) (*Track, error) {
+	return nil, nil
+}
+
 // LookupTrack fetches a single track by an iOS-shaped path —
 // lowercase + leading slash from `share.normalize(path:)` — and
 // resolves it against the manifest's case-preserved canonical

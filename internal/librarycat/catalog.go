@@ -588,6 +588,18 @@ func (b *Builder) settleDoubtfulVotes() {
 	}
 }
 
+// WrongArtistIDs is a stub: the list comes with the next change.
+type WrongArtistIDs struct{}
+
+// NewWrongArtistIDs returns an empty WrongArtistIDs.
+func NewWrongArtistIDs() *WrongArtistIDs { return &WrongArtistIDs{} }
+
+// Add takes one row in.
+func (w *WrongArtistIDs) Add(r Row) {}
+
+// Rows returns the rows whose stored id is the album artist's.
+func (w *WrongArtistIDs) Rows() []enrich.StoredArtistID { return nil }
+
 // artistSegmentsFor returns the deduped credit segments for one row —
 // album artist first so it wins the display vote on ties.
 func artistSegmentsFor(res dupes.Resolved) []string {
