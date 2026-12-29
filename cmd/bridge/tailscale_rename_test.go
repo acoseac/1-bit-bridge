@@ -105,6 +105,10 @@ func mintAfter(d time.Duration, mint tailscaleMint) tailscaleMint {
 	}
 }
 
+// mintOverwritten is a `tailscale cert` whose pair another call has replaced by
+// the time the bridge reads it: the files stay as that one left them.
+func mintOverwritten(context.Context, string, string, string) error { return nil }
+
 // tailscaleNames is a `tailscale status` that gives the bridge this name.
 func tailscaleNames(name string) tailscaleAnswer {
 	info := fakeNodeInfo()
@@ -470,14 +474,15 @@ func TestALateMintForTheOldNameChangesNothing(t *testing.T) {
 		then  time.Duration // the end of the pair that serves after the next check
 	}{
 		// This one leaves its pair on disk, so the next check asks for another.
-		{"succeeds", mintAfter(5*time.Minute, pairUntil(80*tailscaleDay)), 5 * time.Minute, 100 * tailscaleDay},
+		{"succeeds", mintAfter(5*time.Minute, pairUntil(80*tailscaleDay)), 5 * time.Minute, 91 * tailscaleDay},
+		{"finds the click's pair in its files", mintAfter(5*time.Minute, mintOverwritten), 5 * time.Minute, nextEnd},
 		{"is refused", mintAfter(5*time.Minute, mintRefused), 5 * time.Minute, nextEnd},
 		{"runs to its limit", mintHangs, 10 * time.Minute, nextEnd},
 	} {
 		tailscaleCase(t, "a daily check whose mint "+late.how,
 			tailscaleScript{
 				answers: answers,
-				mints:   []tailscaleMint{late.mint, pairUntil(nextEnd), pairUntil(100 * tailscaleDay)},
+				mints:   []tailscaleMint{late.mint, pairUntil(nextEnd), pairUntil(91 * tailscaleDay)},
 				disk:    pairOnDisk(dueInADay, nameBefore),
 			},
 			func(t *testing.T, c *tailscaleChecks) {
