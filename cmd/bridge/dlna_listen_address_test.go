@@ -169,14 +169,15 @@ func TestTheMediaServerServesAPinnedNameOnlyOnItsBoundAddress(t *testing.T) {
 
 // TestTheMediaServerRefusesAPinNoInterfaceHolds is the opt-in's last edge: a
 // public address no interface of this host holds has nowhere to advertise
-// from, and DLNA does not start (the bind would fail too).
+// from, and DLNA does not start (the bind would fail too): there is no network
+// for it yet, and serve keeps looking for that address (B1981).
 func TestTheMediaServerRefusesAPinNoInterfaceHolds(t *testing.T) {
 	rig := startMediaServerOn(t, "203.0.113.77:7790", []string{"203.0.113.77"},
 		hostIface{"eth0", mediaServerLANFlags, []string{"192.168.1.20/24", "203.0.113.5/24"}})
 	if rig.enabled {
 		t.Error("DLNA started on a public address no interface holds")
 	}
-	const why = "DLNA disabled — no interface of this host holds the address dlna.listenAddress names"
+	const why = "DLNA has not started — no interface of this host holds the address dlna.listenAddress names; the bridge keeps looking"
 	if n := len(rig.log.Lines(why)); n != 1 {
 		t.Errorf("%d lines say why DLNA did not start, want one:\n%s", n, strings.Join(rig.log.All(), "\n"))
 	}

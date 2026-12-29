@@ -2790,8 +2790,9 @@ type settingsPatch struct {
 	// Validate refuses public+true (no LAN to advertise on).
 	MDNSEnabled *bool `json:"mdnsEnabled,omitempty"`
 	// DLNAEnabled toggles the UPnP/DLNA server. Restart-required:
-	// the listener + SSDP advertisers are wired once at `bridge
-	// serve` startup (same rationale as UpscaleEnabled).
+	// a run of `bridge serve` reads the switch once, as it starts,
+	// though the server itself may start later in that run, once there
+	// is a network (same rationale as UpscaleEnabled).
 	DLNAEnabled *bool `json:"dlnaEnabled,omitempty"`
 }
 
@@ -3581,8 +3582,9 @@ func (s *Server) apiSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		if p.DLNAEnabled != nil {
 			if *p.DLNAEnabled != next.DLNA.Enabled {
 				next.DLNA.Enabled = *p.DLNAEnabled
-				// The DLNA HTTP listener + SSDP advertisers bind once at
-				// `bridge serve` startup (dlna_wiring.startDLNAIfEnabled).
+				// `bridge serve` reads the switch once, as it starts, and
+				// binds the DLNA HTTP listener + SSDP advertisers then or
+				// once there is a network (dlna_wiring.startDLNAIfEnabled).
 				// A live flip would have to spin up / tear down the
 				// listener and the per-interface SSDP advertisers — same
 				// startup-wired shape as upscaleEnabled, so restart-required
