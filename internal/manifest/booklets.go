@@ -217,13 +217,47 @@ func (s *Store) BookletsToFetch(ctx context.Context, limit, maxAttempts int) ([]
 	if maxAttempts <= 0 {
 		maxAttempts = math.MaxInt32
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	return s.queryBooklets(ctx, `
 		SELECT release_mbid, available, etag, bytes, check_attempts, checked_at, fetched_at
 		  FROM booklets
 		 WHERE available = 1 AND fetched_at IS NULL AND check_attempts < ?
 		 ORDER BY checked_at ASC
 		 LIMIT ?
 	`, maxAttempts, limit)
+}
+
+// bookletTagsToRepairSQL finds the tracks of a release exactly as
+// setBookletTagSQL does, by the release id in the track's tags, so a release
+// it reads is one that write has a row to stamp for.
+//
+// The + before release_mbid is what lets it use the tracks' release index
+// (idx_tracks_release_mbid). The column has TEXT affinity and json_extract's
+// value has none, so SQLite would convert that value before it compared the
+// two, which the index does not hold converted, and would read every track
+// and its tags instead. The + takes the affinity away, as the writer's bound
+// parameter has none. CROSS JOIN keeps the order written here: the booklets,
+// and for each its tracks through the index.
+const bookletTagsToRepairSQL = `
+		SELECT DISTINCT b.release_mbid, b.available, b.etag, b.bytes, b.check_attempts, b.checked_at, b.fetched_at
+		  FROM booklets b CROSS JOIN tracks t
+		 WHERE b.available = 1 AND b.etag <> ''
+		   AND json_extract(t.tags_json, '$.musicBrainzAlbumID') = +b.release_mbid
+		   AND COALESCE(t.booklet_tag, '') <> b.etag`
+
+// BookletTagsToRepair returns each release that has a booklet and at least
+// one track whose tag is not the booklet's, a track with none included, once
+// whatever the number of its tracks: what to hand SetBookletTagAndBumpIndex.
+// The tag is a copy on the track's own row, so a row the scanner writes anew
+// has none, and BookletsToCheck leaves its release out for being available
+// already (backlog B1797). Read-only, no s.mu.
+func (s *Store) BookletTagsToRepair(ctx context.Context) ([]BookletRow, error) {
+	return s.queryBooklets(ctx, bookletTagsToRepairSQL)
+}
+
+// queryBooklets reads whole booklets rows, the columns scanBookletRow takes,
+// and has closed the read when it returns.
+func (s *Store) queryBooklets(ctx context.Context, query string, args ...any) ([]BookletRow, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

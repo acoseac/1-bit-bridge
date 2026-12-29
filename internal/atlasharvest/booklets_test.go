@@ -20,6 +20,7 @@ type fakeBookletSink struct {
 	universe  []string
 	toCheck   []string // returned by BookletsToCheck
 	toFetch   []BookletFetchItem
+	toRepair  []BookletFetchItem
 	available map[string]string // mbid → etag recorded available
 	missed    map[string]int    // mbid → miss count
 	tags      map[string]string // mbid → last stamped tag
@@ -80,6 +81,16 @@ func (f *fakeBookletSink) BookletsToFetch(_ context.Context, limit, _ int) ([]Bo
 		return f.toFetch[:limit], nil
 	}
 	return f.toFetch, nil
+}
+
+// BookletTagsToRepair and LibraryWatermark are the tag repair's two reads.
+// The library has a watermark only while a test puts something to repair in
+// it, so a tick of any other test runs no repair.
+func (f *fakeBookletSink) BookletTagsToRepair(context.Context) ([]BookletFetchItem, error) {
+	return f.toRepair, nil
+}
+func (f *fakeBookletSink) LibraryWatermark(context.Context) (int64, bool, error) {
+	return 1, len(f.toRepair) > 0, nil
 }
 func (f *fakeBookletSink) MarkBookletFetched(_ context.Context, mbid string) error {
 	f.fetched = append(f.fetched, mbid)

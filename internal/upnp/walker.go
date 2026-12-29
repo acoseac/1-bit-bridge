@@ -1,10 +1,14 @@
 package upnp
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -21,6 +25,11 @@ type Walked struct {
 	// (the upstream's DIDL never exposes the source filename). Stable
 	// across MiniDLNA DB rebuilds + reboots; CHANGES when the user
 	// edits a title tag (rare, acceptable per the plan).
+	//
+	// Different songs of one folder can come out alike. Each has a Path of
+	// its own all the same: the plain one, then "<NN - Title> (2).<ext>" and
+	// so on, and a song keeps the one its stored row has (nameSongs, backlog
+	// B1823).
 	Path string
 
 	// ObjectID is the ContentDirectory item id at walk time. VOLATILE
@@ -106,6 +115,29 @@ type WalkOptions struct {
 	// `System Volume Information` alongside `Music` and we don't want
 	// to walk it. Matched only against direct children of RootObjectID.
 	SkipContainerTitles []string
+
+	// Stored answers for the songs an earlier import stored, so that each
+	// keeps its path (nameSongs). Optional: nil says there are none.
+	Stored StoredSongs
+}
+
+// StoredSongs is what a walk asks the import about the rows it stored.
+type StoredSongs interface {
+	// Names returns the stored paths that belong to a plain one: that path
+	// and its numbered forms (PlainPath), in the order of their numbers,
+	// whichever are missing between. known is false where the rows could not
+	// be read, which is another answer than none.
+	Names(plain string) (names []StoredName, known bool)
+	// Details is all the import stores of a song, as one comparable value: a
+	// StoredName's is equal where its row shows that song already.
+	Details(w Walked) any
+}
+
+// StoredName is a stored path with what its row says of the song.
+type StoredName struct {
+	Path    string
+	Size    int64
+	Details any
 }
 
 // WalkStats is the post-walk summary (logging + telemetry).
@@ -154,12 +186,15 @@ func (e walkBudgetError) Is(target error) bool { return target == ErrWalkTruncat
 // tiny; parallel Browse bursts cause socket timeouts).
 //
 // For each track item it builds a stable Path from the directory chain
-// + a synthesized filename (NN - Title.ext). For each container it
-// recurses with the container's title appended to the chain. ctx
-// cancellation is honored between every Browse call.
+// + a synthesized filename (NN - Title.ext). Child containers recurse
+// with their title appended to the chain, and those of one parent whose
+// titles come out alike are one folder: their songs share its path, so
+// they are gathered and named together (nameSongs). ctx cancellation is
+// honored between every Browse call.
 //
-// Pure-data callback (yield) so the ingest layer can stream upserts to
-// the manifest store without buffering the whole library in RAM.
+// Pure-data callback (yield), a folder at a time, so the ingest layer can
+// stream upserts to the manifest store without buffering the whole
+// library in RAM.
 func BrowseFoldersWalk(
 	ctx context.Context,
 	client *ContentDirectoryClient,
@@ -217,7 +252,6 @@ func BrowseFoldersWalk(
 		stats:      &stats,
 		now:        now,
 		deadline:   now().Add(opts.MaxDuration),
-		ancestors:  map[string]struct{}{},
 	}
 	// The time budget also bounds a single container's pages: BrowseAll
 	// follows one container's pages until the server says it is done (up to
@@ -229,7 +263,7 @@ func BrowseFoldersWalk(
 	walkCtx, cancelWalk := context.WithDeadline(ctx, time.Now().Add(opts.MaxDuration))
 	defer cancelWalk()
 	w.parent = ctx
-	if err := w.recurse(walkCtx, opts.RootObjectID, prefix, 0, true); err != nil {
+	if err := w.recurse(walkCtx, &folder{path: prefix, containers: [][]string{{opts.RootObjectID}}}, 0); err != nil {
 		if errors.Is(err, ErrWalkTruncated) {
 			stats.Truncated = true
 			return stats, err
@@ -252,15 +286,65 @@ type walker struct {
 	// caller's with the time budget's deadline, and only an expiry the
 	// caller's does not share is the budget's (timeBudgetSpent).
 	parent context.Context
-	// ancestors holds the ids of the containers on the path being walked,
-	// the one being Browsed included (backlog B164).
-	ancestors map[string]struct{}
 }
 
-// recurse Browses one container, recurses into child containers, yields
-// child items. `pathSoFar` is the joined directory chain (no leading /).
-// `atRoot` flips the SkipContainerTitles gate on/off.
-func (w *walker) recurse(ctx context.Context, objectID, pathSoFar string, depth int, atRoot bool) error {
+// folder is a path of the walk and the containers that make it up: those of one
+// parent folder whose titles come out as one path component.
+type folder struct {
+	path string // the joined directory chain (no leading /)
+	// containers holds each container's own id last, behind the ids of those
+	// it was reached through: its ancestors (backlog B164). The others of its
+	// folder are none, so each has a chain of its own.
+	containers [][]string
+}
+
+// listing is what the containers of one folder list.
+type listing struct {
+	songs    []Walked
+	seen     map[[3]string]bool // what addSong knows each song by
+	folders  []*folder          // in the order they were first listed
+	byPath   map[string]*folder
+	children int // the containers in folders
+}
+
+// recurse walks one folder: its containers are Browsed, their songs named and
+// yielded, then the folders in it walked.
+func (w *walker) recurse(ctx context.Context, f *folder, depth int) error {
+	l := &listing{seen: map[[3]string]bool{}, byPath: map[string]*folder{}}
+	for _, chain := range f.containers {
+		// A folder's songs are held until its last container is read, so it may
+		// gather no more than the walk could still use.
+		if len(l.songs) > w.opts.MaxItems-w.stats.Items {
+			return ErrWalkTruncated
+		}
+		if l.children > w.opts.MaxContainers-w.stats.Containers {
+			return ErrWalkContainerBudget
+		}
+		if err := w.browse(ctx, f, chain, depth, l); err != nil {
+			return err
+		}
+	}
+	// Yield items first so the parent re-resolution path can heal
+	// sibling tracks in one round-trip after a DB rebuild.
+	for _, song := range w.nameSongs(l.songs) {
+		if w.stats.Items >= w.opts.MaxItems {
+			return ErrWalkTruncated
+		}
+		if err := w.yield(song); err != nil {
+			return fmt.Errorf("upnp: yield: %w", err)
+		}
+		w.stats.Items++
+	}
+	for _, child := range l.folders {
+		if err := w.recurse(ctx, child, depth+1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// browse reads one container of f, the last of chain, into l.
+func (w *walker) browse(ctx context.Context, f *folder, chain []string, depth int, l *listing) error {
 	if err := ctx.Err(); err != nil {
 		if w.timeBudgetSpent(ctx) {
 			return ErrWalkTimeBudget
@@ -268,7 +352,7 @@ func (w *walker) recurse(ctx context.Context, objectID, pathSoFar string, depth 
 		return err
 	}
 	if depth > w.opts.MaxDepth {
-		return fmt.Errorf("upnp: walk exceeded MaxDepth=%d at %q", w.opts.MaxDepth, pathSoFar)
+		return fmt.Errorf("upnp: walk exceeded MaxDepth=%d at %q", w.opts.MaxDepth, f.path)
 	}
 	if w.stats.Containers >= w.opts.MaxContainers {
 		return ErrWalkContainerBudget
@@ -277,9 +361,8 @@ func (w *walker) recurse(ctx context.Context, objectID, pathSoFar string, depth 
 		return ErrWalkTimeBudget
 	}
 	w.stats.Containers++
-	w.ancestors[objectID] = struct{}{}
-	defer delete(w.ancestors, objectID)
 
+	objectID := chain[len(chain)-1]
 	containers, items, err := w.client.BrowseAll(ctx, w.controlURL, objectID)
 	if err != nil && w.timeBudgetSpent(ctx) {
 		return ErrWalkTimeBudget
@@ -292,47 +375,60 @@ func (w *walker) recurse(ctx context.Context, objectID, pathSoFar string, depth 
 	if errors.Is(err, ErrBrowseLimit) {
 		w.stats.Truncated = true
 	}
-
-	// Yield items first so the parent re-resolution path can heal
-	// sibling tracks in one round-trip after a DB rebuild.
 	for _, it := range items {
-		if w.stats.Items >= w.opts.MaxItems {
-			return ErrWalkTruncated
-		}
-		if !looksLikeAudioItem(it) {
-			continue
-		}
-		filename := synthesizeFilename(it)
-		if filename == "" {
-			continue
-		}
-		trackPath := joinPath(pathSoFar, filename)
-		if err := w.yield(Walked{
-			Path:           trackPath,
-			ObjectID:       it.ID,
-			ParentObjectID: it.ParentID,
-			Res:            it.Res,
-			ProtocolInfo:   it.ProtocolInfo,
-			Size:           it.Size,
-			Duration:       it.Duration,
-			SampleRate:     it.SampleRate,
-			BitsPerSample:  it.BitsPerSample,
-			Channels:       it.Channels,
-			Title:          it.Title,
-			Artist:         it.Artist,
-			AlbumArtist:    it.AlbumArtist,
-			Album:          it.Album,
-			Genre:          it.Genre,
-			Date:           it.Date,
-			TrackNumber:    it.TrackNumber,
-			AlbumArtURI:    it.AlbumArtURI,
-			AlbumPath:      pathSoFar,
-		}); err != nil {
-			return fmt.Errorf("upnp: yield: %w", err)
-		}
-		w.stats.Items++
+		l.addSong(f.path, it)
 	}
+	w.addFolders(l, f.path, chain, containers, depth == 0)
+	return nil
+}
 
+// addSong adds an item to the songs of the folder at pathSoFar, under its plain
+// path, unless it is none or is there already. A server that counts its rows
+// wrong lists some on two pages, and with a number of its own such a repeat
+// would be a song nobody has. An object ID makes a repeat only under the same
+// name, and an empty one never: some servers send none, or one for two songs.
+func (l *listing) addSong(pathSoFar string, it Object) {
+	if !looksLikeAudioItem(it) {
+		return
+	}
+	filename := synthesizeFilename(it)
+	if filename == "" {
+		return
+	}
+	trackPath := joinPath(pathSoFar, filename)
+	byRes, byID := [3]string{trackPath, it.Res}, [3]string{trackPath, "", it.ID}
+	repeat := l.seen[byRes] || l.seen[byID]
+	l.seen[byRes], l.seen[byID] = true, it.ID != ""
+	if repeat {
+		return
+	}
+	l.songs = append(l.songs, Walked{
+		Path:           trackPath,
+		ObjectID:       it.ID,
+		ParentObjectID: it.ParentID,
+		Res:            it.Res,
+		ProtocolInfo:   it.ProtocolInfo,
+		Size:           it.Size,
+		Duration:       it.Duration,
+		SampleRate:     it.SampleRate,
+		BitsPerSample:  it.BitsPerSample,
+		Channels:       it.Channels,
+		Title:          it.Title,
+		Artist:         it.Artist,
+		AlbumArtist:    it.AlbumArtist,
+		Album:          it.Album,
+		Genre:          it.Genre,
+		Date:           it.Date,
+		TrackNumber:    it.TrackNumber,
+		AlbumArtURI:    it.AlbumArtURI,
+		AlbumPath:      pathSoFar,
+	})
+}
+
+// addFolders adds the containers that the last one of chain lists to the
+// folders below pathSoFar. `atRoot` flips the SkipContainerTitles gate on/off.
+func (w *walker) addFolders(l *listing, pathSoFar string, chain []string, containers []Container, atRoot bool) {
+	listed := map[[2]string]bool{}
 	for _, ct := range containers {
 		if atRoot {
 			if _, drop := w.skip[strings.ToLower(strings.TrimSpace(ct.Title))]; drop {
@@ -344,16 +440,170 @@ func (w *walker) recurse(ctx context.Context, objectID, pathSoFar string, depth 
 		// cycle with two ways round multiplies at every level. The same
 		// container under two different parents is not a cycle and is still
 		// walked under each (backlog B164).
-		if _, cycle := w.ancestors[ct.ID]; cycle {
+		if slices.Contains(chain, ct.ID) {
 			w.stats.CyclesSkipped++
 			continue
 		}
+		// One container listed twice is one, as one song is (addSong).
 		childPath := joinPath(pathSoFar, containerPathComponent(ct.Title, ct.ID))
-		if err := w.recurse(ctx, ct.ID, childPath, depth+1, false); err != nil {
-			return err
+		byID := [2]string{childPath, ct.ID}
+		if listed[byID] {
+			continue
+		}
+		listed[byID] = ct.ID != ""
+		child := l.byPath[childPath]
+		if child == nil {
+			child = &folder{path: childPath}
+			l.byPath[childPath], l.folders = child, append(l.folders, child)
+		}
+		child.containers = append(child.containers, append(slices.Clip(chain), ct.ID))
+		l.children++
+	}
+}
+
+// nameSongs gives each song of one folder a Path of its own, the same at every
+// import (backlog B1823). They come with the plain one, which synthesizeFilename
+// makes of a title and a number, so that a genre view with the first song
+// "Intro" of two albums has one path for both. The first song keeps that, and
+// the others get a number before the extension. In this order, each step for the
+// whole folder before the next:
+//
+//  1. A song whose details are those of a stored row keeps that row's path, also
+//     one that is alone now. So a short listing moves nothing by itself, and a
+//     new song that is really called "Intro (2)" pushes no other out. The
+//     details decide and never the stored route: such a path once stood for both
+//     songs, and its row can show the one and play the other.
+//  2. Then the same by the size alone, since the tags of a whole library change
+//     at once with an update of the server, or of how the bridge reads it.
+//  3. The first song left takes the plain path, if that is free.
+//  4. The others take the lowest number from 2 that is free and that no other
+//     song of the folder is really called.
+//
+// Where several songs could have a path, bySize says which one is first, never
+// the listing. Two songs whose size and details are all equal can trade places
+// when the server rebuilds its database: nothing tells them apart, and they are
+// nearly always copies of one file.
+//
+// The songs askStored leaves out are missing from the answer.
+func (w *walker) nameSongs(songs []Walked) []Walked {
+	n := &naming{w.opts.Stored, map[string][]*Walked{}, map[string][]StoredName{}, map[string]bool{}}
+	for i := range songs {
+		n.songs[songs[i].Path] = append(n.songs[songs[i].Path], &songs[i])
+	}
+	inTurn := slices.Sorted(maps.Keys(n.songs))
+	for _, step := range []func(plain string){n.askStored, n.keepByDetails, n.keepBySize, n.takePlain, n.takeNumbers} {
+		for _, plain := range inTurn {
+			step(plain)
 		}
 	}
-	return nil
+	return slices.DeleteFunc(songs, func(song Walked) bool { return song.Path == "" })
+}
+
+// naming is nameSongs' work on one folder.
+type naming struct {
+	stored StoredSongs
+	songs  map[string][]*Walked    // by plain path, those without a path of their own yet
+	names  map[string][]StoredName // by plain path, the stored ones that belong to it
+	taken  map[string]bool         // the paths given so far
+}
+
+// askStored puts the songs of one plain path in order and gets the stored paths
+// they may keep. While the stored rows can't be read, it leaves out of the walk,
+// with no Path, songs that share a plain one: named without a look at their
+// rows, two of them could trade those for good. So could a song whose plain path
+// is a number of another's.
+func (n *naming) askStored(plain string) {
+	slices.SortFunc(n.songs[plain], bySize)
+	known := true
+	if n.stored != nil {
+		n.names[plain], known = n.stored.Names(plain)
+	}
+	_, another := n.songs[PlainPath(plain)]
+	if known || len(n.songs[plain]) == 1 && !another {
+		return
+	}
+	for _, song := range n.songs[plain] {
+		song.Path = ""
+	}
+	n.songs[plain] = nil
+}
+
+func (n *naming) keepByDetails(plain string) {
+	n.keep(plain, func(name StoredName) any { return name.Details }, func(song *Walked) any { return n.stored.Details(*song) })
+}
+
+func (n *naming) keepBySize(plain string) {
+	n.keep(plain, func(name StoredName) any { return name.Size }, func(song *Walked) any { return song.Size })
+}
+
+// keep gives each song of one plain path the first free stored one whose row has
+// the same key. A size of zero is no key: the server sent none.
+func (n *naming) keep(plain string, ofName func(StoredName) any, ofSong func(*Walked) any) {
+	free := map[any][]string{}
+	for _, name := range n.names[plain] {
+		if key := ofName(name); !n.taken[name.Path] && key != any(int64(0)) {
+			free[key] = append(free[key], name.Path)
+		}
+	}
+	if len(free) == 0 {
+		return
+	}
+	var left []*Walked
+	for _, song := range n.songs[plain] {
+		key := ofSong(song)
+		if len(free[key]) == 0 {
+			left = append(left, song)
+			continue
+		}
+		song.Path, free[key] = free[key][0], free[key][1:]
+		n.taken[song.Path] = true
+	}
+	n.songs[plain] = left
+}
+
+func (n *naming) takePlain(plain string) {
+	if left := n.songs[plain]; len(left) > 0 && !n.taken[plain] {
+		n.taken[plain], n.songs[plain] = true, left[1:] // the first has it already
+	}
+}
+
+func (n *naming) takeNumbers(plain string) {
+	left := n.songs[plain]
+	for number := 2; len(left) > 0; number++ {
+		p := numberedPath(plain, number)
+		if _, another := n.songs[p]; !another && !n.taken[p] {
+			n.taken[p], left[0].Path = true, p
+			left = left[1:]
+		}
+	}
+}
+
+// bySize orders songs of one plain path by their files, then by what is left to
+// tell them apart: never by the listing. The duration is the server's own text,
+// which will do, since the order has only to be the same each time.
+func bySize(a, b *Walked) int {
+	return cmp.Or(cmp.Compare(a.Size, b.Size), strings.Compare(a.Duration, b.Duration),
+		strings.Compare(a.ObjectID, b.ObjectID), strings.Compare(a.Res, b.Res))
+}
+
+// numberedPath is the path of another song of a plain one: "Intro (2).flac".
+func numberedPath(plain string, number int) string {
+	ext := path.Ext(plain)
+	return fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(plain, ext), number, ext)
+}
+
+// PlainPath reads numberedPath back: it returns the plain path that p is a
+// numbered one of, and "" where p is none.
+func PlainPath(p string) string {
+	ext := path.Ext(p)
+	stem := strings.TrimSuffix(p, ext)
+	at := max(strings.LastIndex(stem, " ("), 0)
+	plain := stem[:at] + ext
+	number, _ := strconv.Atoi(strings.Trim(stem[at:], " ()"))
+	if number < 2 || numberedPath(plain, number) != p {
+		return ""
+	}
+	return plain
 }
 
 // timeBudgetSpent reports whether the walk's context has expired while the

@@ -3445,8 +3445,8 @@ func marshalForStorage(t *Track) ([]byte, error) {
 	// stale version) AND can't have UpsertTrack's tags_json clobber the column.
 	clone.ArtworkVersion = ""
 	// BookletTag is column-derived exactly like ArtworkVersion (spliced from
-	// the booklet_tag column at read time, set only by the booklet
-	// availability loop) — same zero-before-marshal contract.
+	// the booklet_tag column at read time, set only by the harvest worker's
+	// availability check and tag repair) — same zero-before-marshal contract.
 	clone.BookletTag = ""
 	// FirstIndexedAt is spliced from tracks.first_indexed_at. A round trip
 	// through tags_json would freeze a column the next read overwrites.
