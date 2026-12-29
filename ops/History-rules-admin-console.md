@@ -1191,3 +1191,27 @@
   apart from its gate, and `TestTheJobsCardsSayNoNextSweepWhileTheirGateIsClosed`
   runs the shipped renderJobCards and applyAnalysisStats under node over
   the payloads served.
+
+- **A tray redraws the page only through its spec's `onSaved`, and a page
+  redraws only for a switch it draws from** (2026-09-28, CodeRabbit on
+  #1068). A feature tray saves one switch and repaints nothing else, so
+  after the CarPlay kind's tray said "Saved." the row beside it still said
+  "switched off" over a disabled button until the next render.
+  `saveTrayField` calls `onSaved(field)` once for a save the server
+  answered `live` (with a reason or without), after the snapshot, the
+  status line and every other tray have the new value, and outside the
+  `try`, so a callback that throws cannot turn a save that landed into
+  "Save failed". Never for `restart` or `unchanged`: nothing on the page
+  moved, and a redraw that took the tray would take the restart
+  instruction in it with it. The variant panel's trays call its own
+  redraw (the bullet on the panel's in-place redraw, below): the CarPlay
+  kind's tray for its one switch, and the panel-wide tray for
+  `upscaleEnabled`, and for `optimizeEnabled` once generation is on:
+  while it is off nothing the panel draws depends on the CarPlay switch,
+  so a redraw for it would fetch and repaint the same panel for nothing,
+  the reason Generate does not redraw either. **Don't make a tray redraw
+  by itself, or a page redraw for every field.**
+  `TestATrayCallsOnSavedOnlyAfterASaveTheServerAppliedLive` runs the
+  shipped `buildFeatureTray` and save under node, and
+  `TestAVariantTraySaveRedrawsThePanelWhereTheSwitchChangesIt` the shipped
+  panel on the summaries the album detail serves.
