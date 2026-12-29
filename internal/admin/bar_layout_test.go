@@ -19,11 +19,11 @@ import (
 // width the three zones do not fit, whatever the pointer, and wherever a
 // pointer is coarse. player.css's opener and nowplaying.js's refs.row hold it
 // too (TestTheOpenerCoversTheWordsWhereTheBarIsOneRow).
-const barRowQuery = "(max-width: 1199px), (any-pointer: coarse)"
+const barRowQuery = "(max-width: 1219px), (any-pointer: coarse)"
 
 // barRowShortQuery is that query in a window 500px tall or less, where More
 // lays the one row out in two rows.
-const barRowShortQuery = "(max-width: 1199px) and (max-height: 500px), (any-pointer: coarse) and (max-height: 500px)"
+const barRowShortQuery = "(max-width: 1219px) and (max-height: 500px), (any-pointer: coarse) and (max-height: 500px)"
 
 // barWindow is a window as player.css's @media queries ask of it, and the bar
 // docked in it with a track: on the bridge's player or this browser, laid out
@@ -431,22 +431,28 @@ func TestEachLayoutOfTheBarDrawsItsOwnControls(t *testing.T) {
 // the words' the rest, 180px at least with the cover; the side columns are
 // equal, and so the transport centred, wherever the centre leaves each of
 // them the extras' own width (--np-sides, both together: with the volume and
-// the bridge's chip, and without them up to 1309px). The extras stand in the
-// third column with the centre hidden too, on this browser's empty strip, and
-// the buttons 2px apart. The chip's own bound is
-// TestMoresChipLeavesTheTitleItsSquare's.
+// the bridge's chip, and without them up to 1309px). The centre's floor is
+// min-content, which the seek under the transport, as wide as its column, adds
+// nothing to: max-content counts the width a range input has by default, which
+// is each browser's own, and one wider than Chrome's would lay the zones past
+// the bar.
+// The extras stand in the third column with the centre hidden too, on this
+// browser's empty strip, the buttons 2px apart and the chip's words 6px more
+// from the button beside them, whose focus ring reaches 4px out. The chip's
+// own bound is TestMoresChipLeavesTheTitleItsSquare's.
 func TestTheThreeZonesGiveTheirControlsTheRoomTheyNeed(t *testing.T) {
 	top := touchRulesOf(outsideMedia(cssCommentRe.ReplaceAllString(readFile(t, "static/player.css"), "")))
 	for _, w := range [][3]string{
-		{".npbar", "grid-template-columns", "minmax(180px, 1fr) minmax(max-content, min(560px, 100% - var(--np-sides, 640px))) minmax(max-content, 1fr)"},
+		{".npbar", "grid-template-columns", "minmax(180px, 1fr) minmax(min-content, min(560px, 100% - var(--np-sides, 650px))) minmax(max-content, 1fr)"},
+		{".np-seek", "width", "100%"},
 		{".np-extra", "grid-column", "3"},
-		{".np-transport", "gap", "2px"}, {".np-extra", "gap", "2px"},
+		{".np-transport", "gap", "2px"}, {".np-extra", "gap", "2px"}, {".np-chip", "margin-inline-end", "6px"},
 	} {
 		if !anyRule(top, w[0], w[1], w[2]) {
 			t.Errorf("%s does not set %s: %s outside every @media block", w[0], w[1], w[2])
 		}
 	}
-	if !anyRule(mediaRulesOf(t, "static/player.css", "(max-width: 1309px)"), ".npbar", "--np-sides", "480px") {
+	if !anyRule(mediaRulesOf(t, "static/player.css", "(max-width: 1309px)"), ".npbar", "--np-sides", "490px") {
 		t.Error("up to 1309px, with no volume and no chip of the bridge's, the centre still leaves the side columns their width")
 	}
 }

@@ -5820,7 +5820,7 @@ S.TestTheBarsOpenerIsOneLinkToNow = async () => {
     opener?.getAttribute("aria-label"));
   // Where the bar is one row (player.css): a window zoomed to 768.5px, right
   // past the phone's layout, under a finger and under a mouse; a mouse's up to
-  // 1199px; and a finger's at every width.
+  // 1219px; and a finger's at every width.
   const wordsAt = async (to) => {
     mq.set(to);
     await settle();
@@ -5828,10 +5828,10 @@ S.TestTheBarsOpenerIsOneLinkToNow = async () => {
   };
   const zoomed = [await wordsAt({ width: 768.5, coarse: true }), await wordsAt({ coarse: false })];
   check("768.5px, one row under a finger and under a mouse: the title its words alone", zoomed.every(Boolean), zoomed);
-  const narrow = await wordsAt({ width: 1199 });
-  mq.set({ width: 1199.5 });
+  const narrow = await wordsAt({ width: 1219 });
+  mq.set({ width: 1219.5 });
   await settle();
-  check("a mouse's window: words alone at 1199px, half a pixel on the three zones, the title its album's link",
+  check("a mouse's window: words alone at 1219px, half a pixel on the three zones, the title its album's link",
     narrow && titleLinks().length === 1 && titleLinks()[0].getAttribute("href") === "/album/q2" && !r.byClass("np-title").hasAttribute("aria-hidden"),
     [narrow, titleLinks().map((a) => a.getAttribute("href")), r.byClass("np-title").getAttribute("aria-hidden")]);
   const wide = await wordsAt({ width: 1920, coarse: true });
@@ -6222,7 +6222,7 @@ S["TestTheFocusLeavesWhatTheBarFoldsOrHides/AWidthBetweenTheBreakpoints"] = asyn
 S["TestTheFocusLeavesWhatTheBarFoldsOrHides/AWindowWidenedPastTheOneRow"] = async () => {
   // A mouse's window at the one row's last width, its controls laid out by
   // More; half a pixel on, the three zones, which draw no More.
-  const mq = media({ width: 1199 });
+  const mq = media({ width: 1219 });
   const r = await barPage();
   r.out.subscribe(() => {});
   r.audio.playQueue([flac(1, { albumId: "q1" })], 0);
@@ -6235,9 +6235,9 @@ S["TestTheFocusLeavesWhatTheBarFoldsOrHides/AWindowWidenedPastTheOneRow"] = asyn
   await settle();
   const open = r.bar.classList.contains("npbar-more") && document.activeElement === more;
   more.folded = true;
-  mq.set({ width: 1199.5 });
+  mq.set({ width: 1219.5 });
   await settle();
-  check("a mouse's window widened from 1199px to 1199.5px: what More laid out folds with the row, the focus on More goes to Play",
+  check("a mouse's window widened from 1219px to 1219.5px: what More laid out folds with the row, the focus on More goes to Play",
     open && !r.bar.classList.contains("npbar-more") && more.getAttribute("aria-expanded") === "false" && document.activeElement === play && shown(play),
     [open, r.bar.className, more.getAttribute("aria-expanded"), focusName()]);
 };

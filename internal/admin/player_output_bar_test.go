@@ -345,7 +345,7 @@ func TestASwitchToThisBrowserShowsTheCoverOfTheTrackThatSurvives(t *testing.T) {
 // there, and drawn with the bridge's player chosen, an entry heard or none;
 // the cover holds no link; in the three zones the title is its album's link
 // beside the opener, and where the bar is one row (matchMedia's answer: a
-// mouse's window up to 1199px, 768.5px included, half a pixel on the three
+// mouse's window up to 1219px, 768.5px included, half a pixel on the three
 // zones, and a finger's at every width, B1995) its words alone, the opener the
 // bar's one link but the button's that shows it; and a press asks nothing of
 // audio.js or output.js.
@@ -393,7 +393,7 @@ func TestTheAlbumLinkKeepsTheFocusAcrossPlaybackUpdates(t *testing.T) {
 // More, which holds the folded Queue, and on its album's link to the opener;
 // entering it, the focus in the closed output menu goes to Output; a main
 // pointer that stops hovering, alone, moves the volume's focus to Play; a
-// mouse's window widened from 1199px to 1199.5px, past the one row, folds what
+// mouse's window widened from 1219px to 1219.5px, past the one row, folds what
 // More laid out and moves More's focus to Play; and the button that opens Now
 // Playing (B1995) hands its focus to the opener where the row folds it behind
 // More, or More's rows in a short window leave it out, and where the opener's

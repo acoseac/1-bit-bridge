@@ -27,7 +27,7 @@
 // offers its player the bar stays, as an empty strip, with nothing chosen,
 // so the bridge's player can be picked before any track is (§7.1).
 //
-// Where its three zones do not fit (up to 1199px, B1995, and under a coarse
+// Where its three zones do not fit (up to 1219px, B1995, and under a coarse
 // pointer at every width) the bar is one row of its controls (CON025), and
 // More, the last of its extras, lays its own nodes out again in rows to reach
 // the rest: no second set of controls, and More calls neither audio.js nor
@@ -89,14 +89,14 @@ export function mount() {
   // Where the opener covers the words the title is its words alone, never a
   // second link under it nor read twice; elsewhere, and on /now, its album's
   // (paintTitle). The bar is one row there: player.css's query, the same string.
-  refs.row = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 1199px), (any-pointer: coarse)") : null;
+  refs.row = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 1219px), (any-pointer: coarse)") : null;
   // Each condition player.css hides a control of the bar's or Now Playing's
   // by: a change of any keeps the focus on what the bar shows. The row's own
   // query cannot stand for them: a phone turned from 844px to 390px under a
   // finger matches it throughout, while 768px folds its Queue (CON025). The
   // last two are for the button that opens Now Playing: where the row holds
   // it, and where More's rows do not (B1995).
-  if (refs.row) for (const q of ["(max-width: 768px)", "(max-width: 1199px)", "(max-width: 1309px)", "(max-width: 640px)", "(any-pointer: coarse)", "(hover: hover)",
+  if (refs.row) for (const q of ["(max-width: 768px)", "(max-width: 1219px)", "(max-width: 1309px)", "(max-width: 640px)", "(any-pointer: coarse)", "(hover: hover)",
     "(min-width: 641px) and (max-width: 768px), (min-width: 820px) and (max-width: 1023px), (min-width: 1080px)", "(min-width: 720px) and (max-height: 500px)"]) {
     window.matchMedia(q).addEventListener?.("change", () => keepFocus(render));
   }

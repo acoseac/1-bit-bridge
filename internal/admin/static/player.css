@@ -729,7 +729,7 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
  * far-right cluster with nothing relating them to the transport they
  * modify. The centre column is as wide as the window alone decides, so the
  * transport stays optically centred whatever the title length. The zones are
- * a mouse's from 1200px: narrower, and under a finger at every width, the bar
+ * a mouse's from 1220px: narrower, and under a finger at every width, the bar
  * is one row (below).
  * ---------------------------------------------------------------------- */
 
@@ -754,8 +754,10 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
    * width first, so its bound leaves --np-sides to the other two, half of it
    * past what the extras hold: the two are equal, and the transport stands in
    * the bar's middle. Sides equal at any cost, as they were, laid the bridge's
-   * format chip over Stop and Repeat. */
-  display: grid; grid-template-columns: minmax(180px, 1fr) minmax(max-content, min(560px, 100% - var(--np-sides, 640px))) minmax(max-content, 1fr);
+   * format chip over Stop and Repeat. The centre's floor is min-content, which
+   * the seek adds nothing to: max-content counts the width a range input has
+   * by default, which is each browser's own. */
+  display: grid; grid-template-columns: minmax(180px, 1fr) minmax(min-content, min(560px, 100% - var(--np-sides, 650px))) minmax(max-content, 1fr);
   gap: var(--space-4); align-items: center;
   background: var(--np-bg); color: var(--np-fg);
   border-top: 1px solid var(--np-border); box-shadow: var(--elev-3);
@@ -999,14 +1001,15 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
 /* The format chip, a box 9em wide in every layout, its whole text on as many
  * lines as it needs, ending by the extras: on one line the bridge's "DSD256
  * converted to PCM 176.4/24" took the title's room in More's rows (CON025)
- * and lay over the transport in the three zones (B1995). */
-.np-chip { font-size: var(--text-xs); color: var(--np-muted); max-width: 9em; text-align: end; }
+ * and lay over the transport in the three zones (B1995). Its words stay clear
+ * of the focus ring of the button beside it, 4px out. */
+.np-chip { font-size: var(--text-xs); color: var(--np-muted); max-width: 9em; margin-inline-end: 6px; text-align: end; }
 /* Up to 1309px the three zones have no room for this browser's volume, its
  * Mute staying, nor for the bridge's chip, the longer one (B1995): with them
  * a player page, both columns on the left and a classic scrollbar there, needs
- * 1275 and 1301px. The extras hold less, so the centre leaves the sides less. */
+ * 1301 and 1307px. The extras hold less, so the centre leaves the sides less. */
 @media (max-width: 1309px) {
-  .npbar { --np-sides: 480px; }
+  .npbar { --np-sides: 490px; }
   .npbar:not(.npbar-more) .np-vol, .npbar[data-output="bridge"]:not(.npbar-more) .np-chip { display: none; }
 }
 
@@ -1172,14 +1175,15 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
 
 /* ---- The bar in one row (CON025, B1995) ---------------------------------
  *
- * Where its three zones do not fit: up to 1199px whatever the pointer (on a
- * player page with both columns on the left and a classic scrollbar, the
- * bridge's six 44px buttons, its four extras and 180px of words need 1195px),
- * and under a finger, whose buttons stand 8px apart, at every width. This
- * query is nowplaying.js's refs.row too, one string, so the opener covers the
- * words exactly where the title is no link of its own; and it takes in the
- * phone's (below), so no width falls between two layouts (768.5px, a zoomed
- * window's, met the three zones).
+ * Where its three zones do not fit: up to 1219px whatever the pointer (on a
+ * player page with both columns on the left and a classic scrollbar, 180px of
+ * words and this browser's 44px buttons beside its longest chip need 1215px,
+ * the bridge's six and its four extras 1195px), and under a finger, whose
+ * buttons stand 8px apart, at every width. This query is nowplaying.js's
+ * refs.row too, one string, so the opener covers the words exactly where the
+ * title is no link of its own; and it takes in the phone's (below), so no
+ * width falls between two layouts (768.5px, a zoomed window's, met the three
+ * zones).
  *
  * The row holds the words, Previous, Play and Next, the bridge's Queue,
  * Output and More. What it has no room for (the toggles, Stop, Mute, the
@@ -1191,7 +1195,7 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
  *
  * The times and the seek keep a row of their own under the buttons, since a
  * mouse seeks by it; the finger's block below hides them. */
-@media (max-width: 1199px), (any-pointer: coarse) {
+@media (max-width: 1219px), (any-pointer: coarse) {
   .np-open { inset: 0; width: auto; height: auto; translate: none; }
   .npbar {
     grid-template-columns: minmax(0, 1fr) auto auto; gap: 2px var(--space-3);
@@ -1234,7 +1238,7 @@ body.has-player-bar { --az-foot: var(--player-bottom-inset); }
  * across a third column widened the transport's. The words' column holds the
  * times and the seek here too, so it keeps 160px: two times past an hour,
  * their two 8px gaps and the seek's 44px (155.4px in DejaVu Sans; CON025). */
-@media (max-width: 1199px) and (max-height: 500px), (any-pointer: coarse) and (max-height: 500px) {
+@media (max-width: 1219px) and (max-height: 500px), (any-pointer: coarse) and (max-height: 500px) {
   .npbar.npbar-more { grid-template-columns: minmax(160px, 1fr) auto; grid-template-areas: "now ctl" "scrub extra"; }
 }
 /* A finger's folded bar has no seek, only the rail: a seek lands at its
@@ -1896,7 +1900,7 @@ body:has(#player-view[data-view="now"]) .np-title a::after { content: ""; positi
 body:has(#player-view[data-view="now"]) .np-title:has(a:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 body:has(#player-view[data-view="now"]) .np-title a:focus-visible { outline: none; }
 body:has(#player-view[data-view="now"]) :is(.np-sub, .np-notice) { font-size: var(--text-sm); }
-body:has(#player-view[data-view="now"]) .np-chip { grid-area: chip; max-width: none; text-align: center; }
+body:has(#player-view[data-view="now"]) .np-chip { grid-area: chip; max-width: none; margin: 0; text-align: center; }
 body:has(#player-view[data-view="now"]) .np-transport { grid-area: ctl; justify-content: center; gap: var(--space-3); }
 body:has(#player-view[data-view="now"]) .np-ico { width: 24px; height: 24px; }
 body:has(#player-view[data-view="now"]) .np-btn-play { min-width: 64px; min-height: 64px; }

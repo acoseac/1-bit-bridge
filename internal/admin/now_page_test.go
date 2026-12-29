@@ -348,8 +348,8 @@ func TestTheOpenerCoversTheWordsWhereTheBarIsOneRow(t *testing.T) {
 		coarse bool
 		row    bool
 	}{
-		{768, false, true}, {768.5, false, true}, {769, false, true}, {1199, false, true}, {1199.5, false, false}, {1200, false, false},
-		{768, true, true}, {768.5, true, true}, {769, true, true}, {1199.5, true, true}, {1920, true, true},
+		{768, false, true}, {768.5, false, true}, {769, false, true}, {1219, false, true}, {1219.5, false, false}, {1220, false, false},
+		{768, true, true}, {768.5, true, true}, {769, true, true}, {1219.5, true, true}, {1920, true, true},
 	} {
 		if got := (barWindow{w: w.w, h: 900, coarse: w.coarse}).holds(t, barRowQuery); got != w.row {
 			t.Errorf("at %gpx (a coarse pointer %t) the bar is one row: %t, want %t", w.w, w.coarse, got, w.row)
