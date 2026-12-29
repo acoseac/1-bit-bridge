@@ -531,16 +531,23 @@ type Track struct {
 	// (yearRecordOnly), which changes nothing a client reads, is made only
 	// at the version its re-read was merged with, and which MarkEnriched
 	// carries forward. Every store reader that returns a Track records the
-	// version it read (GetTrack, LookupTrack, UnenrichedTracks, the list,
-	// stream and page readers, the UPnP baseline), and UpsertTrack and
-	// MarkEnriched the version they wrote. MarkEnriched and the
-	// reconciliation writer (applyReconciledTracks) write back a row they
-	// read earlier, whole, so they write only while the row still has this
-	// version (ErrTrackChanged otherwise), and refuse a Track that has none
-	// (hasRowVersion false: one built by hand, which no read backs).
-	// Unexported, never marshaled (the versionStampOnly shape).
+	// version it read (GetTrack, FinishedTrack, LookupTrack,
+	// UnenrichedTracks, the list, stream and page readers, the UPnP
+	// baseline), and UpsertTrack and MarkEnriched the version they wrote.
+	// MarkEnriched and the reconciliation writer (applyReconciledTracks)
+	// write back a row they read earlier, whole, so they write only while
+	// the row still has this version (ErrTrackChanged otherwise), and refuse
+	// a Track that has none (hasRowVersion false: one built by hand, which
+	// no read backs). Unexported, never marshaled (the versionStampOnly
+	// shape).
 	rowVersion    int64
 	hasRowVersion bool
+	// readFinished says that FinishedTrack read this Track, from a row that was
+	// finished (enriched_at not 0). What queues a row for enrichment again
+	// (ResetEnrichedByArtistMBIDs and its like) moves no indexed_at, so
+	// MarkEnriched asks such a row's enriched_at beside its version: a stamp
+	// would take that lookup away (backlog B1911b). Unexported, never marshaled.
+	readFinished bool
 	// portrait is what the enricher's pass learnt of the row's Deezer
 	// portrait lookups, which MarkEnriched merges into its claim (backlog
 	// B761, DeferPortrait). Unexported, never marshaled.

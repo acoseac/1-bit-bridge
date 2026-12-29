@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/acoseac/1-bit-bridge/internal/dupes"
 	"github.com/acoseac/1-bit-bridge/internal/enrich"
 )
 
@@ -102,5 +103,60 @@ func TestWrongArtistIDsListsWhatTheCatalogLeavesOut(t *testing.T) {
 				t.Errorf("listed %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+// TestTheListAndTheCatalogAgree: both judge by one evidence, so the id an artist
+// shows was stored for them on a row that is not listed. A performer whose every row
+// with an id is listed shows none, as the tenor does here, and a listed row's id is
+// shown only where another row keeps it, as the compilation keeps the soprano's. Both
+// helpers take the rows in two orders.
+func TestTheListAndTheCatalogAgree(t *testing.T) {
+	const singerID = "44444444-4444-4444-8444-444444444444"
+	rows := []Row{
+		{Path: "K/Overtures/1.flac", Album: "Overtures", AlbumArtist: "Karajan", Artist: "Karajan", ArtistMBID: mainArtistID},
+		{Path: "K/Arias/1.flac", Album: "Arias", AlbumArtist: "Karajan", Artist: "Obscure Soprano", ArtistMBID: mainArtistID},
+		{Path: "V/Gala/1.flac", Album: "Gala", AlbumArtist: "Various Artists", Artist: "Obscure Soprano", ArtistMBID: mainArtistID},
+		{Path: "K/Arias/2.flac", Album: "Arias", AlbumArtist: "Karajan", Artist: "Unheard Tenor; Karajan", ArtistMBID: mainArtistID},
+		{Path: "K/Mass/1.flac", Album: "Mass", AlbumArtist: "Karajan", Artist: "Unheard Tenor", ArtistMBID: mainArtistID},
+		{Path: "K/Arias/3.flac", Album: "Arias", AlbumArtist: "Karajan", Artist: "CD 01", ArtistMBID: mainArtistID},
+		// The lead credit of the first keeps its vote, by the second.
+		{Path: "K/Arias/4.flac", Album: "Arias", AlbumArtist: "Karajan", Artist: "Marian Gold, Vocals; Marian Gold", ArtistMBID: mainArtistID},
+		{Path: "G/Songs/1.flac", Album: "Songs", AlbumArtist: "Marian Gold", Artist: "Marian Gold", ArtistMBID: mainArtistID},
+		// Two ids on Marriner's own rows prove nothing about the bass's.
+		{Path: "M/Suites/1.flac", Album: "Suites", AlbumArtist: "Marriner", Artist: "Marriner", ArtistMBID: conductorID},
+		{Path: "M/Suites/2.flac", Album: "Suites", AlbumArtist: "Marriner", Artist: "Marriner", ArtistMBID: guestArtistID},
+		{Path: "M/Messiah/1.flac", Album: "Messiah", AlbumArtist: "Marriner", Artist: "Unheard Bass", ArtistMBID: conductorID},
+		{Path: "B/Homogenic/1.flac", Album: "Homogenic", AlbumArtist: "Björk", Artist: "Björk", ArtistMBID: singerID},
+		{Path: "B/Vespertine/1.flac", Album: "Vespertine", AlbumArtist: "Björk", Artist: "Bjork", ArtistMBID: singerID},
+	}
+	wantArtistIDs(t, map[string]string{
+		"Karajan": mainArtistID, "CD 01": "", "Various Artists": "",
+		"Obscure Soprano": mainArtistID, "Unheard Tenor": "",
+		"Marian Gold, Vocals": "", "Marian Gold": mainArtistID,
+		"Marriner": guestArtistID, "Unheard Bass": conductorID,
+		"Björk": singerID, "Bjork": singerID,
+	}, rows...)
+
+	var listed []string
+	for _, r := range wrongIDs(t, rows...) {
+		listed = append(listed, r.Path)
+	}
+	if want := []string{"K/Arias/1.flac", "K/Arias/2.flac", "K/Mass/1.flac"}; !slices.Equal(listed, want) {
+		t.Errorf("listed %v, want %v", listed, want)
+	}
+	kept := map[string][]string{} // by artist row, the ids its rows off the list hold for it
+	for _, r := range rows {
+		if slices.Contains(listed, r.Path) {
+			continue
+		}
+		for _, key := range artistIDOwners(r, dupes.Resolve(r.dupeRow())) {
+			kept[HashID(key)] = append(kept[HashID(key)], r.ArtistMBID)
+		}
+	}
+	for _, a := range build(rows...).Artists {
+		if a.ArtistMBID != "" && !slices.Contains(kept[a.ID], a.ArtistMBID) {
+			t.Errorf("%s shows %s, an id that only listed rows hold for them", a.Name, a.ArtistMBID)
+		}
 	}
 }

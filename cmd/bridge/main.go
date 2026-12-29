@@ -4595,6 +4595,11 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		}
 		return nil
 	})
+	// Once per library, with nothing else to look up and no scan running: the
+	// artist ids that the library itself proves wrong (backlog B1911b).
+	enricher.WithStoredArtistIDs(func(ctx context.Context) ([]enrich.StoredArtistID, error) {
+		return wrongArtistIDs(ctx, manifestStore)
+	}, scanner.ScanInFlight)
 	if opts.enricherPoll > 0 {
 		enricher.PollInterval = opts.enricherPoll
 	}

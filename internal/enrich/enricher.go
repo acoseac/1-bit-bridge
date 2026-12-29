@@ -232,6 +232,9 @@ type Enricher struct {
 	// Run's wait. Both set before Run starts (backlog B761).
 	now  func() time.Time
 	wake func() <-chan struct{}
+	// storedIDs is the pass over the artist ids the old lookup stored wrong, nil
+	// where none is wired (WithStoredArtistIDs, backlog B1911b).
+	storedIDs *storedIDPass
 
 	// skipReasons counts markSkipped calls per bounded reason key. The
 	// keys are the skipReason* constants ONLY — never a formatted error
@@ -351,7 +354,10 @@ func (e *Enricher) WithPremiumCovers(f PremiumCoverFetcher) *Enricher {
 // cancelled within a second (a cover whose body ended inside that second may
 // be in the cache; nothing further goes out), and what the batch was
 // enriching stays at enriched_at = 0 for the turn that follows the switch's.
+// Off, or at the end, the stored artist ids' pass throws its list away: the
+// library may change before the next turn (correctStoredIDs).
 func (e *Enricher) Run(ctx context.Context) {
+	defer e.storedIDs.drop()
 	var report switchReport
 	for {
 		if ctx.Err() != nil {
@@ -366,6 +372,8 @@ func (e *Enricher) Run(ctx context.Context) {
 		pause := e.PollInterval
 		if on {
 			pause = e.turn(ctx)
+		} else {
+			e.storedIDs.drop()
 		}
 		if e.onIdle != nil {
 			e.onIdle()
@@ -376,12 +384,19 @@ func (e *Enricher) Run(ctx context.Context) {
 	}
 }
 
-// runBatch enriches one batch on a context the switch cancels, and returns
-// how long Run waits before the next.
+// runBatch enriches one batch on a context the switch cancels, or, where no
+// track waits, takes a turn of the stored artist ids' pass, and returns how
+// long Run waits before the next.
 func (e *Enricher) runBatch(ctx context.Context) time.Duration {
 	ctx, release := enrichgate.CancelWhenOff(ctx, e.on, e.switchEvery)
 	defer release()
 	batch, err := e.store.UnenrichedTracks(ctx, e.BatchLimit)
+	if err != nil || len(batch) > 0 {
+		// That pass's list is only as good as the library it was made from. A
+		// track that waits changes it, and so can a scan in the long wait that
+		// follows a failed listing.
+		e.storedIDs.drop()
+	}
 	if err != nil {
 		// A listing the shutdown or the switch stopped is not a failed one.
 		if failure := ctxerr.WithoutCancellation(ctx, err); failure != nil {
@@ -390,7 +405,7 @@ func (e *Enricher) runBatch(ctx context.Context) time.Duration {
 		return e.PollInterval
 	}
 	if len(batch) == 0 {
-		return e.PollInterval
+		return e.correctStoredIDs(ctx)
 	}
 	for i := range batch {
 		if ctx.Err() != nil {
