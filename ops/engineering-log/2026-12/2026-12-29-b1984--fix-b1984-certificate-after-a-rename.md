@@ -90,9 +90,9 @@ and of the nine new ones twenty times over. No race. gofmt, `go vet ./...`, `go 
 and of the two changed packages for macOS, and `make docs-check` are clean. `make test`, which is the whole suite, and
 `make build-all` were not run.
 
-The tests ran behind a closed proxy, so that none could reach the internet: some older ones start serve with its update
-check on. `TestProbeBridgeNeverReportsDownOnAMalformedAddress` takes that proxy's refusal for a stopped bridge. It
-failed behind it and passes with the proxy left to HTTPS alone.
+The tests ran behind a closed proxy, so that none could reach the internet. Many older ones start serve with its update
+check on, and one run of `cmd/bridge` asked GitHub 486 times. `TestProbeBridgeNeverReportsDownOnAMalformedAddress` takes
+that proxy's refusal for a stopped bridge. It failed behind it and passes with the proxy left to HTTPS alone.
 
 ### Not verified
 
