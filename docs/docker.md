@@ -537,6 +537,18 @@ Upscaled/optimized FLAC sidecars are written under
 dedicated volume. It **must be an absolute path and must not resolve
 under any library root** — the bridge refuses to start otherwise.
 
+That volume can be a FAT32 or exFAT drive. Such a drive refuses a `:`, a
+`?` and a few other characters in a folder's name, and drops the dots at
+its end. So the copies of an album in such a folder go to one with a
+changed name, whatever the drive: `A:B` becomes `A_B~5a33e15d`. Your
+music folders keep their names. Copies that an earlier version made stay
+where they are and keep playing.
+
+An album that an earlier version could not convert because of its
+folder's name is left out of later runs for 30 days. To convert it now,
+press **Retry failed transcodes** on the console's **Library** page, then
+**Generate** on the album.
+
 **Permissions gotcha (non-root user):** the container runs as the
 non-root system user `bridge` (UID 100 — the value the
 [Troubleshooting](#troubleshooting) section cites; confirm with
