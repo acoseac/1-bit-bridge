@@ -287,7 +287,7 @@ func TestMoresChipLeavesTheTitleItsSquare(t *testing.T) {
 }
 
 // TestMoresColumnsKeepTheTitlesSquare pins at the source (CON025) that with
-// More open in the bar's one row from 769px the words' column is the
+// More open in the bar's one row past 768px the words' column is the
 // layout's to keep: 104px at least where More takes three rows (the cover's
 // 48, its 12px gap and the title link's 44px square) and 160px where the
 // window is 500px tall or less, where the column holds the times and the
@@ -325,7 +325,7 @@ func TestMoresColumnsKeepTheTitlesSquare(t *testing.T) {
 }
 
 // TestMoresSeekTakesAFingerBothWays pins at the source (CON025) that with
-// More open in the bar's one row from 769px the seek, which a coarse
+// More open in the bar's one row past 768px the seek, which a coarse
 // pointer's folded bar hides with the times, is shown and takes a finger's
 // 44px in width, and under a coarse pointer in height, and that the times keep
 // their words' width: a time past an hour (h:mm:ss) shrank to its 3.2em
@@ -465,9 +465,10 @@ func barDeclarations(css, sel, prop string, queries ...string) []string {
 
 // TestTheVolumeTakesAFingerAndLooksDisabledWhileItIs pins the bar's volume at
 // the source: under a coarse pointer, where a pointer that hovers keeps it
-// from 769px (a touch laptop), it is 44px tall, where it stood 16px; and
-// disabled, as it is with the bridge's player chosen (its level is fixed), it
-// looks it, as the seek does, where it kept a live slider's look.
+// past 768px (a touch laptop), it is 44px tall, where it stood 16px; and
+// disabled, as it is with the bridge's player chosen (its level is fixed, and
+// since B1995 no layout draws it then), it looks it, as the seek does, where
+// it kept a live slider's look.
 func TestTheVolumeTakesAFingerAndLooksDisabledWhileItIs(t *testing.T) {
 	if !anyRule(mediaRulesOf(t, "static/player.css", "(any-pointer: coarse)"), ".np-vol", "height", "44px") {
 		t.Error("under a coarse pointer the volume keeps its 16px height")
