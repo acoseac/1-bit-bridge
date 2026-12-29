@@ -5549,7 +5549,6 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		if out == dlnaRunning {
 			playerHostsDLNA(lc.server)
 			playerControl.setDLNA(lc.server)
-			apiSrv.WithDLNA(true)
 		}
 		// SSDP MediaRenderer discovery — opt-in via
 		// `dlna.discovery.enabled` in bridge.yaml. Gated AND-wise on
@@ -5561,6 +5560,11 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		discLC = startDLNADiscoveryIfEnabled(ctx, cfg, out == dlnaRunning, logger, opts.dlnaNetwork)
 		if discLC.snapshotter != nil {
 			apiSrv.WithRendererDiscovery(discLC.snapshotter)
+		}
+		// Last: from here a health response names all of a late start's
+		// features, and before it none.
+		if out == dlnaRunning {
+			apiSrv.WithDLNA(true)
 		}
 		return false
 	}

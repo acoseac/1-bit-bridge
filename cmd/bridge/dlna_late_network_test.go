@@ -50,6 +50,10 @@ const (
 	// lateTrack is the library's one track, and lateArtwork its cover's key.
 	lateTrack   = "Glasswing/Harbour/01 Harbour Light.flac"
 	lateArtwork = "5d41402a-bc4b-4a76-b971-9d911017c592"
+	// lateImport is a track of another MediaServer, imported in an earlier run,
+	// and lateCopy one that has since got a file of its own in the library.
+	lateImport = "Lantern/Harbour/02 Harbour Lantern.flac"
+	lateCopy   = "Lantern/Harbour/03 Harbour Bell.flac"
 )
 
 // mediaFeatures are the features of /v1/health that say a MediaServer runs, in
@@ -83,13 +87,14 @@ type lateBridge struct {
 
 // lateCase is what a test gives bootLate: dlna.listenAddress (everyAddress
 // for ""), the lines beside it, whether the MediaServer is switched off,
-// whether the player runs with its OpenHome surface, the adapters the host
-// has as serve starts, and a last change to what serve is given.
+// whether the player runs with its OpenHome surface, whether the library has
+// lateImport and lateCopy too, the adapters the host has as serve starts, and a
+// last change to what serve is given.
 type lateCase struct {
-	listen, dlna  string
-	off, openhome bool
-	links         []hostLink
-	with          func(*lateBridge, *serveOpts)
+	listen, dlna            string
+	off, openhome, imported bool
+	links                   []hostLink
+	with                    func(*lateBridge, *serveOpts)
 }
 
 func newLateBridge(t *testing.T) *lateBridge {
@@ -162,7 +167,24 @@ func bootLate(t *testing.T, c lateCase) *lateBridge {
 		t.Fatal(err)
 	}
 	if err := errors.Join(store.UpsertTrack(context.Background(), &manifest.Track{Path: lateTrack, Size: info.Size(), ModTime: info.ModTime(),
-		Title: "Harbour Light", Artist: "Glasswing", Album: "Harbour", Codec: "FLAC", ArtworkMBID: lateArtwork}), store.Close()); err != nil {
+		Title: "Harbour Light", Artist: "Glasswing", Album: "Harbour", Codec: "FLAC", ArtworkMBID: lateArtwork})); err != nil {
+		t.Fatal(err)
+	}
+	if c.imported {
+		for _, p := range []string{lateImport, lateCopy} {
+			if err := errors.Join(store.UpsertTrack(context.Background(), &manifest.Track{Path: p, Size: info.Size(), ModTime: info.ModTime(),
+				Title: "Harbour of " + p, Artist: "Lantern", Album: "Harbour", Codec: "FLAC"}),
+				store.UpsertUPnPRouting(context.Background(), &manifest.UPnPRouting{SourcePath: p, ServerUDN: "uuid:other", ObjectID: p,
+					ResURL: "http://" + movingPlayer + ":8200/1.flac", ProtocolInfo: "http-get:*:audio/x-flac:*", LastSeenAt: info.ModTime()})); err != nil {
+				t.Fatal(err)
+			}
+		}
+		at := filepath.Join(root, "Music", filepath.FromSlash(lateCopy))
+		if err := errors.Join(os.MkdirAll(filepath.Dir(at), 0o700), os.WriteFile(at, b.body, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
 	tokens, err := auth.OpenStore(filepath.Join(data, tokensFileName))
@@ -233,10 +255,14 @@ type standInSearch struct {
 	broken                    bool
 	found                     []api.RendererInfo
 	sent                      func() int
+	starting                  func() // called as each start begins
 	starts, stops, sentAtStop int
 }
 
 func (s *standInSearch) start() (api.RendererDiscoverySnapshotter, func()) {
+	if s.starting != nil {
+		s.starting()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.starts++
@@ -311,6 +337,21 @@ func (b *lateBridge) requireFeatures(t *testing.T, want ...string) {
 	}
 	if got, err := mediaFeaturesOf(body); err != nil || !slices.Equal(got, want) {
 		t.Fatalf("/v1/health names %q of the MediaServer (%v), want %q", got, err, want)
+	}
+}
+
+// requireShown requires one /v1/health response to name want, each after a
+// space, and no other of mediaFeatures. Unlike requireFeatures it may run on
+// any goroutine.
+func (b *lateBridge) requireShown(t *testing.T, want string) {
+	t.Helper()
+	status, body, err := b.get(b.web, "/v1/health")
+	if err != nil || status != http.StatusOK {
+		t.Errorf("GET /v1/health = %d (%v)", status, err)
+		return
+	}
+	if got, err := mediaFeaturesOf(body); err != nil || strings.Join(got, " ") != want {
+		t.Errorf("/v1/health names %q of the MediaServer (%v), want %q", got, err, want)
 	}
 }
 
@@ -531,6 +572,36 @@ func TestTheMediaServerStartsOnceItsNetworkIsThere(t *testing.T) {
 	stopDiscoveryServe(t, b.ps)
 }
 
+// TestALateMediaServerListsOnlyWhatItCanPlay: the import from other
+// MediaServers looks for its network once, as serve starts, so a MediaServer
+// that starts later has no proxy for the tracks an earlier run imported. It
+// lists none of them but one with a file of its own here: a player told to play
+// another would get a 404.
+func TestALateMediaServerListsOnlyWhatItCanPlay(t *testing.T) {
+	b := bootLate(t, lateCase{imported: true})
+	ended := b.keepsTrying(t)
+	b.move(t, lanLink(2, "eth0", movingFrom+"/24"))
+	requireEnded(t, ended)
+	b.requireServed(t, movingFrom)
+	hits := cdsSearch(t, func(w http.ResponseWriter, r *http.Request) {
+		req, err := http.NewRequest(r.Method, "http://"+b.at(movingFrom).String()+r.URL.Path, r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header = r.Header
+		status, body, err := answerOf(b.box.Client(netip.MustParseAddr(movingPlayer)).Do(req))
+		if err != nil {
+			t.Fatalf("a search on %s: %v", movingFrom, err)
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
+	}, "Harbour")
+	if got, want := cdsItemIDs(hits.items), dlnaIDsOf([]string{lateTrack, lateCopy}); !slices.Equal(got, want) || hits.totalMatches != len(want) {
+		t.Errorf("a search lists %q of %d, want the two tracks with a file, %q", got, hits.totalMatches, want)
+	}
+	stopDiscoveryServe(t, b.ps)
+}
+
 // TestAMediaServerNamedByAnAddressWaitsForIt: while no interface holds the
 // private address dlna.listenAddress names, serve has no network for the
 // MediaServer yet, though another interface is up. It tries no bind, however
@@ -571,7 +642,10 @@ func TestTheSearchForPlayersStartsWithALateMediaServer(t *testing.T) {
 		{"does not start", searchOn, true, 1, mediaFeatures[:3]},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			b := bootLate(t, lateCase{dlna: c.dlna, with: func(b *lateBridge, _ *serveOpts) { b.finder.broken = c.broken }})
+			b := bootLate(t, lateCase{dlna: c.dlna, with: func(b *lateBridge, _ *serveOpts) {
+				b.finder.broken = c.broken
+				b.finder.starting = func() { b.requireShown(t, "") }
+			}})
 			b.requireRenderers(t, http.StatusNotFound)
 			ended := b.keepsTrying(t)
 			b.pass(t)
@@ -795,10 +869,16 @@ func TestAMediaServerThatDoesNotStartIsTriedTenTimes(t *testing.T) {
 		b.move(t) // the adapter goes for one pass
 		b.requireBinds(t, 1, 0)
 		b.host.set(t, home)
-		for tried := 2; tried < 10; tried++ {
+		for tried := 2; tried < 9; tried++ {
 			b.pass(t)
 			b.requireBinds(t, tried, 0)
 		}
+		b.requireSaidTimes(t, 1, "no LAN-eligible interface")
+		b.move(t) // it goes again, which is news after the starts that failed
+		b.requireSaidTimes(t, 2, "no LAN-eligible interface")
+		b.host.set(t, home)
+		b.pass(t)
+		b.requireBinds(t, 9, 0)
 		if closedNow(ended) {
 			t.Fatal("serve gave the MediaServer up after nine attempts")
 		}
@@ -955,9 +1035,8 @@ func TestALateMediaServerIsStoppedWithServe(t *testing.T) {
 	if b.finder.sentAtStop != from {
 		t.Errorf("%d datagrams were sent before the search was stopped, want the %d from before serve's stop", b.finder.sentAtStop, from)
 	}
-	server, both := strings.Join(mediaFeatures[:3], " "), strings.Join(mediaFeatures, " ")
 	for _, set := range shown() {
-		if set != "" && set != server && set != both {
+		if set != "" && set != strings.Join(mediaFeatures, " ") {
 			t.Errorf("a health response named %q of the MediaServer, neither all of it nor nothing", set)
 		}
 	}

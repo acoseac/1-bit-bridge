@@ -148,6 +148,7 @@ func (r *dlnaRun) didNotStart(ctx context.Context, log *slog.Logger, step string
 	if ctx.Err() != nil {
 		return lc, dlnaDidNotStart
 	}
+	r.missed = "" // there was a network: the next miss is news again
 	if r.failed++; r.failed < dlnaStartAttempts {
 		log.Warn("DLNA did not start — "+step+" failed; the bridge tries again", slog.String("err", err.Error()))
 		return lc, dlnaDidNotStart
@@ -372,6 +373,7 @@ func startDLNAIfEnabled(ctx context.Context, w dlnaWiring) (*dlnaLifecycle, dlna
 			dlnaUPnPProxy = upnpproxy.New(hr, dlnaLog)
 		}
 	}
+	library.noProxy = dlnaUPnPProxy == nil
 
 	// What the start read once, read again (B1820): the same listing, pick
 	// and URLs over the addresses each interface has now. A read that fails
@@ -754,7 +756,13 @@ type manifestLibraryAdapter struct {
 	// read (previously a per-track `GetUPnPRouting` point query that
 	// N+1'd under the 10 s rebuild context deadline — Gemini HIGH on
 	// PR #356).
-	log *slog.Logger
+	//
+	// noProxy leaves out each of those tracks that has no file here: the
+	// MediaServer runs without the proxy that would play it, as one does
+	// whose network came after the import from other media servers looked
+	// for one (B1981).
+	noProxy bool
+	log     *slog.Logger
 
 	// `mu` guards the cached* slots for reads (Snapshot path) and the
 	// cachedAt timestamp. Brief — held only for the slot copy / read.
@@ -803,7 +811,8 @@ func newManifestLibraryAdapter(
 
 // ListTrackInfos returns the tracks the ContentDirectory lists, as
 // `dlna.TrackInfo` values: the manifest's served set, less what rebuild
-// leaves out (a resolver miss nothing routes, an SACD virtual track).
+// leaves out (a resolver miss nothing routes, an SACD virtual track, a routed
+// track with neither a proxy nor a file).
 // Returns nil on transient store error (logged); renderers handle empty
 // Browse responses gracefully.
 func (a *manifestLibraryAdapter) ListTrackInfos() []dlna.TrackInfo {
@@ -934,6 +943,14 @@ func (a *manifestLibraryAdapter) rebuild() {
 		// path's shape, as before: the proxy serves it.
 		if !routed && manifest.IsSACDVirtualPath(t.Path) {
 			continue
+		}
+		// With no proxy a routed track plays only from a file of its own,
+		// which the file route falls back to. Resolve says nothing of the
+		// file: with one library root it resolves every path.
+		if routed && a.noProxy {
+			if _, _, err := a.resolver.ResolveChecked(t.Path); err != nil {
+				continue
+			}
 		}
 		absPath, resolveErr := a.resolver.Resolve(t.Path)
 		if resolveErr != nil {

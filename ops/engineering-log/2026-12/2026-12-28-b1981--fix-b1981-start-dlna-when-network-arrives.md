@@ -26,10 +26,15 @@ list of players either. The rule is a line in `.claude/rules/dlna-upnp.md`, and 
 - **A named private address is waited for.** Only a named public one was looked for on the interfaces until now. With
   another adapter up, a bind to one that is not there yet would fail ten times and end the tries.
 - **A line for a new reason, none for the same one.** The reason is the way out an attempt took, not the text of its
-  error. A network that goes back and forth between two reasons writes a line at each change.
+  error. A network that goes back and forth between two reasons writes a line at each change, and one that goes again
+  after a failed start writes its own again.
 - **One function for what follows a start,** whichever attempt made it: the hosts an OpenHome Insert may name, the
-  console's artwork, the health flags, then the search for players.
-- **The health flag is read once a response.** It decides four features, and a server may start between two of them.
+  console's artwork, the search for players, then the health flags.
+- **The health flag is read once a response, and set last.** It decides four features, and a server may start between
+  two of them. Set before the search, it showed three of the four for a moment.
+- **An imported track that nothing here can play is not listed.** The import looks for its network once, so a late
+  server has no proxy for the tracks an earlier run imported, and a player told to play one got a 404. One with a file
+  of its own at its path stays listed. The same holds for the tracks an import left behind when it was switched off.
 - **The server lives on serve's context, the wait on one of its own.** The teardown ends the wait, joins the
   goroutine, and reads only then who owns the server and the search. An attempt under way may finish, and the time to
   say goodbye begins after it.
@@ -40,10 +45,10 @@ list of players either. The rule is a line in `.claude/rules/dlna-upnp.md`, and 
 
 ### Tests
 
-Ten in `cmd/bridge/dlna_late_network_test.go` run the real serve on a stand-in host whose network comes later, and one
+Eleven in `cmd/bridge/dlna_late_network_test.go` run the real serve on a stand-in host whose network comes later, and one
 in `internal/api/health_late_dlna_test.go` has the server start inside a health response. A test asks for each attempt
-and waits until everything that follows it is done; none waits for the clock. Before the fix nine of the ten failed,
-and the one in `internal/api`. The tenth, a bridge that may serve no media, asserts that nothing is tried and could
+and waits until everything that follows it is done; none waits for the clock. Before the fix ten of the eleven failed,
+and the one in `internal/api`. The other, a bridge that may serve no media, asserts that nothing is tried and could
 not fail.
 
 Each of these was made alone, and turned the case named for it red:
@@ -68,6 +73,10 @@ Each of these was made alone, and turned the case named for it red:
 | a start that the stop cut short counted as failed | the stop during an attempt: "did not start" |
 | the features set although serve had ended | the stop during an attempt: the search was started |
 | a failed start's listener left to `Shutdown` | ten times: one listener still open |
+| the health flag set before the search | the search: three of the four features as it starts |
+| the reason of the last miss kept over a failed start | ten times: a line too few |
+| an imported track listed without a proxy | what it can play: a track too many |
+| every imported track left out without a proxy | what it can play: the one with a file is missing |
 
 The one for a start that the stop cut short left every test green at first. The stop's test has a row for it since, in
 which the attempt fails once serve has been stopped.
