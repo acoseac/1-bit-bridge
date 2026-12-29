@@ -989,7 +989,9 @@
   its files, so refusing one file in `commitOne` would throw away what was an
   hour on its way. `Commit` asks once, after its other whole refusals and before
   its first file, and leaves the session, its parts and its manifest as they
-  were. The page shows the sentence with Try again, which commits the same
+  were. A count can take minutes, so the root guard and the session's mark are
+  asked again after it: a volume that went meanwhile would fail every file, and
+  the session end with them. The page shows the sentence with Try again, which commits the same
   session with nothing sent twice; its script needed no change for that.
 
   **What an upload adds** (`growth`): each file's declared size, less the
@@ -1006,27 +1008,35 @@
   that goes during the walk can leave an empty folder and no error. A root its
   first upload makes holds nothing. Whatever else cannot be read, but for what
   vanished below a root meanwhile, leaves no number: what is missing from a
-  count would pass for room. The data directory and a nested root are told by
+  count would pass for room. The one exception is a folder that ext4, Windows or
+  macOS keeps for itself directly under a root (`volumesOwn`: `lost+found`,
+  `System Volume Information`, `.Trashes` and their like) and lets nobody else
+  open: a library with a disk of its own holds one, and would take no upload
+  ever again. The bridge's own trash that cannot be read still fails the count. The data directory and a nested root are told by
   their identity, not by name as a scan tells the first, since a link can lead
   to either.
 
   **A kept count may only say yes.** It belongs to its list of roots and grows
-  by a commit's whole declared sizes as that commit begins, so it is never under
-  what is there. What does not fit by it is counted again before it is refused:
+  by a commit's whole declared sizes as that commit begins, so no commit makes
+  it short. What does not fit by it is counted again before it is refused:
   an emptied trash is room at once, and neither the trash nor a restore has to
   tell anybody. A count that a commit ran or ended beside answers its own
   question and is not kept, since it may have passed a folder before a file
   landed there (`moves`, odd while a commit adds).
 
   **The answers.** A full library is the 507 of a full disk, in the same words,
-  with the room left under the limit and what the upload adds as its numbers. A
+  with the room left under the limit, what the upload adds and what the trash of
+  every root holds as its numbers. A
   limit or a library that cannot be read is 503 `storage_unavailable` in fixed
   words, the file, the place and the reason in the log. It pauses uploads and
   never stops a start.
 
   **Left as they are.** A file moved to the trash between a commit's question
   and its rename is there twice, so the library can end over the limit by that
-  commit's files, and the next upload that adds bytes is refused. The small
+  commit's files, and the next upload that adds bytes is refused. A file moved
+  as the library is counted (to the trash, or back) can be missed, and one
+  copied in by other means is not in a kept count: room that is not there, for
+  two minutes at most. The small
   record beside a trashed file counts, and nothing foresees it. A file the
   library holds under another path is charged at the first create, as the disk
   check charges it. **Don't refuse a file of a commit that has begun, refuse

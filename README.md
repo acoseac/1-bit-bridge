@@ -167,10 +167,11 @@ upload:
 
 The file holds one whole number and nothing else, for example `500000000000` for 500 GB. An upload in the console that would take the library over it is refused before anything is sent, and the bridge asks again before it adds what was sent to the library.
 
-- **What counts:** every file in the library's folders, all of them together, the trash and files the bridge does not list included. Uploads still on their way, the bridge's own data and what a link inside a library folder leads to do not count.
-- **To change the number**, write a new file beside the old one and rename it over it. The next upload goes by it, without a restart. In a container, mount the folder that holds the file, since a file mounted by itself stays the old one after such a rename.
+- **What counts:** every file in the library's folders, all of them together, the trash and files the bridge does not list included. Uploads still on their way, the bridge's own data, what a link inside a library folder leads to and the system's own folders at the top of a disk, such as `lost+found`, do not count.
+- **To change the number**, write a new file beside the old one and rename it over it. The next upload goes by it, without a restart. The file has to be the file itself: a link to one is refused. In a container, mount the folder that holds the file, since a file mounted by itself stays the old one after such a rename.
 - **What people see:** "Your library is full. Free up space or remove something, then try again." If that comes at the end of an upload, nothing that was sent is lost: once there is room, **Try again** adds the files. Emptying the trash makes room at once.
 - **The limit only pauses uploads.** It removes nothing, also where the number is below what the library holds already, and playback, downloads and files you copy into the folders yourself go on.
+- **It is not to the byte.** What the library holds is counted from the disk and kept for two minutes, so files copied in by other means can be missed for that long. An upload that does not fit is always counted afresh.
 - **Without a number, uploads wait.** While the file is missing or holds anything else, or a library folder cannot be read, the page says "The library can't take more files just now. Try again shortly." and the bridge's log says why.
 - **Going back to an older version** is as for `upload.stagingDir` above.
 

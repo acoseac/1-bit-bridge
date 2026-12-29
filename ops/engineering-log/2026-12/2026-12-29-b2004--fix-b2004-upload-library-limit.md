@@ -71,7 +71,22 @@ Dropping the kernel's caches takes root, so the cold count was timed on trees th
 17,600 files in 4,061 folders took 372 and 555 ms with 22 MB read from the disk, and 78 ms right after. A spinning disk,
 where each folder can cost a seek, was not measured.
 
+### What the review of the pull request changed
+
+- **A library at the root of an ext4 disk could take no upload.** `lost+found` belongs to root there and cannot be listed,
+  and what cannot be read fails the count. That folder and its like on Windows and macOS are passed over, directly under a
+  root and only where they cannot be opened.
+- **A volume that went away as the library was counted cost the upload.** The commit had asked for it before the count,
+  failed each file after it, and removed the session. It asks again.
+- The room an emptied trash would give was the session's root's alone, while the limit is on every root.
+- What an overwrite replaces was looked up by a joined path, so a link on the way could name a file outside the library.
+  It is looked up inside the root (`os.Root`), and what a link leads out to replaces nothing.
+
+Each was seen to fail first, and each fix, broken alone again, turned its test red.
+
 ### Left open
+
+- What a count is short by for up to two minutes: a file moved as it runs, and one copied in by other means after it.
 
 - Creates that do not fit by the kept count each walk for themselves; there is no shared walk.
 - A volume mounted at a folder below a root, and not configured as a root, is unknown to the root guard. While it is away
