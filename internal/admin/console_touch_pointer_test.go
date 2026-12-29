@@ -256,15 +256,16 @@ func TestTheBarIsOneRowAndItsMoreLaysOutTheRest(t *testing.T) {
 
 // TestMoresChipLeavesTheTitleItsSquare pins at the source (CON025, B1995)
 // that the docked bar's format chip has one box, 9em wide, in every layout,
-// and wraps in it, its whole text on two lines at most, its lines ending by
-// the extras: the extras' auto column takes its whole width first, and on one
-// line the bridge's "DSD converted to PCM 176.4/24", 195px in the rendered
-// font, left the words' block 0px of a 1024px player page's bar with More
-// open, so the title link had no square and the cover ran onto the chip, and
-// in the three zones ran over the transport's last buttons. No block sets a
-// box of its own for it, More's nor its short window's, so the bound holds
-// there too. The square and the lines are the browser's measurement, which no
-// Go guard can see.
+// and wraps in it, its whole text on as many lines as it needs (three for the
+// bridge's longest, "DSD256 converted to PCM 176.4/24", in the rendered font),
+// its lines ending by the extras: the extras' auto column takes its whole
+// width first, and on one line the bridge's "DSD converted to PCM 176.4/24",
+// 195px in the rendered font, left the words' block 0px of a 1024px player
+// page's bar with More open, so the title link had no square and the cover ran
+// onto the chip, and in the three zones ran over the transport's last buttons.
+// No block sets a box of its own for it, More's nor its short window's, so the
+// bound holds there too. The square and the lines are the browser's
+// measurement, which no Go guard can see.
 func TestMoresChipLeavesTheTitleItsSquare(t *testing.T) {
 	bounds := 0
 	for _, r := range stylesheetRules(t, "static/player.css") {

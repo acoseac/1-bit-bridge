@@ -390,7 +390,7 @@ func TestAMouseKeepsItsSeekWhereverTheBarIsDocked(t *testing.T) {
 // TestEachLayoutOfTheBarDrawsItsOwnControls (B1995) says what the bar draws
 // beside its seek, window by window. The one row (barRowQuery) keeps Play,
 // Next, Output and More, and past 768px Previous and the bridge's Queue, and
-// More lays out the rest; the three zones draw every control but More. The
+// More lays out the rest; the three zones draw every button but More. The
 // button that opens Now Playing stands in the row only where the words keep
 // 120px beside the cover on a player page with either output (measured: 641
 // to 768px, 820 to 1023px, from 1080px), else in More, but for a short
