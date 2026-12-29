@@ -21,6 +21,7 @@ package enrich
 import (
 	"cmp"
 	"context"
+	"errors"
 	"regexp"
 	"strings"
 
@@ -666,11 +667,13 @@ func buildArtistLadder(artist, albumArtist string) []string {
 //	ABDULLAH IBRAHIM, Composer feat. Noah Jackson, Soloist     26   head + role
 //	Madeleine Peyroux, Guitar, Vocalist                        24   role cut
 //
-// ERROR SEMANTICS MIRROR THE ALBUM LADDER EXACTLY: a rung runs only after
-// a clean (nil, nil) "no plausible match". Any error — transient or
-// persistent — returns immediately, so resolveArtist's transient-retry,
+// ERROR SEMANTICS MIRROR THE ALBUM LADDER, with one exception: a rung runs
+// only after a clean (nil, nil) "no plausible match". Any error — transient
+// or persistent — returns immediately, so resolveArtist's transient-retry,
 // ctx-cancel and negative-cache branches all still see what they saw when
-// this was a single call.
+// this was a single call. The exception is an answer without a list
+// (errNoArtistList): the next rung runs, as after a clean no, and where no
+// rung matches, the error is returned instead of a clean no.
 //
 // Takes the ladder rather than building it, so resolveArtist can decide what
 // an empty one means before recording a cache miss for a track that will
@@ -681,12 +684,17 @@ func buildArtistLadder(artist, albumArtist string) []string {
 // the tag, and the Deezer portrait is fetched by name — see
 // artistImageQueryName.
 func (e *Enricher) searchArtistWithFallbacks(ctx context.Context, attempts []string, t *manifest.Track) (*SearchResult, string, error) {
+	var noList error
 	for i, name := range attempts {
 		// Pace EVERY rung — the politeness contract is per-request.
 		if !sleepCtx(ctx, e.mbMinInterval()) {
 			return nil, "", ctx.Err()
 		}
 		res, err := e.mb.SearchArtist(ctx, name)
+		if errors.Is(err, errNoArtistList) {
+			noList = err
+			continue
+		}
 		if err != nil {
 			return nil, "", err
 		}
@@ -704,7 +712,7 @@ func (e *Enricher) searchArtistWithFallbacks(ctx context.Context, attempts []str
 			return res, name, nil
 		}
 	}
-	return nil, "", nil
+	return nil, "", noList
 }
 
 // artistImageQueryName picks the name to hand Deezer for the portrait that

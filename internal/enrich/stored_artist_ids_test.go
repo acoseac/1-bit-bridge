@@ -659,6 +659,78 @@ func TestARefusalAloneSettlesNothing(t *testing.T) {
 		r.wantSearched(tenor, soprano)
 		r.wantPass(1, false)
 	})
+	t.Run("the other tag names nobody", func(t *testing.T) {
+		// The web player's evidence lists no such row, so this list is the test's own.
+		r := newStoredIDs(t)
+		unnamed := song(aria2, "CD 01")
+		unnamed.AlbumArtist = ""
+		r.finished(karajanID, song(aria1, soprano), unnamed)
+		rows := r.rows()
+		r.e.WithStoredArtistIDs(func(context.Context) ([]enrich.StoredArtistID, error) {
+			return []enrich.StoredArtistID{
+				{Path: aria1, IndexedAt: rows[aria1].at, ArtistMBID: karajanID},
+				{Path: aria2, IndexedAt: rows[aria2].at, ArtistMBID: karajanID}}, nil
+		}, r.scanning.Load)
+		r.mb.set(func() { r.mb.answers[soprano] = refuses })
+		r.turn()
+		r.wantIDs(map[string]string{aria1: karajanID, aria2: ""})
+		r.wantSearched(soprano)
+		r.wantPass(0, false)
+	})
+}
+
+// TestAnEarlierAnswerSettlesARefusal: an answer says that the address is MusicBrainz's.
+// That outlives a list that is thrown away and the end of a pass, so a refused name settles
+// its row in a list that has no answer of its own.
+func TestAnEarlierAnswerSettlesARefusal(t *testing.T) {
+	refuses := answerWith(http.StatusBadRequest, "")
+	t.Run("before the list was thrown away", func(t *testing.T) {
+		const last = "K/Lieder/1.flac"
+		r := newStoredIDs(t)
+		names, tracks := choir(20)
+		r.finished(karajanID, append(tracks, song(last, soprano), song(overture, "Karajan"))...)
+		before := r.rows()
+		r.mb.set(func() { r.mb.answers[soprano] = refuses })
+		r.turn()
+		r.wantSearched(names...)
+		r.scanning.Store(true)
+		r.turn()
+		r.scanning.Store(false)
+		r.turn()
+		r.wantUnmoved(before, last)
+		r.wantSearched(append(names, soprano)...)
+		r.wantPass(2, true)
+	})
+	t.Run("in an earlier pass", func(t *testing.T) {
+		r := newStoredIDs(t)
+		r.finished(karajanID, song(aria1, soprano), song(tenorAria, tenor), song(overture, "Karajan"))
+		r.mb.set(func() { r.mb.answers[soprano] = answerWith(http.StatusServiceUnavailable, "") })
+		r.turn()
+		r.wantPass(1, false)
+		r.mb.set(func() { r.mb.answers[soprano] = refuses })
+		r.after(time.Hour)
+		r.turn()
+		r.wantIDs(map[string]string{aria1: karajanID, tenorAria: "", overture: karajanID})
+		r.wantSearched(soprano, tenor, soprano)
+		r.wantPass(2, true)
+	})
+}
+
+// TestRefusedNamesEndNoPass: MusicBrainz is not down while it refuses names, so three in a
+// row do not keep the pass from the fourth performer, whose answer settles them all.
+func TestRefusedNamesEndNoPass(t *testing.T) {
+	r := newStoredIDs(t)
+	names, tracks := choir(4)
+	r.finished(karajanID, append(tracks, song(overture, "Karajan"))...)
+	r.mb.set(func() {
+		for _, name := range names[:3] {
+			r.mb.answers[name] = answerWith(http.StatusBadRequest, "")
+		}
+	})
+	r.turn()
+	r.wantSearched(names...)
+	r.wantPass(1, true)
+	r.wantLines("listed=4 another=0 cleared=1 confirmed=0 left=3")
 }
 
 // TestARefusalSettlesForItsAddressAlone: MusicBrainz's address can change while the
@@ -774,6 +846,78 @@ func TestAFailedSearchIsNoAnswer(t *testing.T) {
 	}
 }
 
+// TestASearchWithAListMissingIsNoAnswer: a tag with two credits is searched for whole, then
+// by its first. Where one of the two answers has no list, nobody can say that MusicBrainz
+// does not know her, unless the other answer names her.
+func TestASearchWithAListMissingIsNoAnswer(t *testing.T) {
+	const both = soprano + "; " + tenor
+	noList := answerWith(http.StatusOK, `{}`)
+	for _, tc := range []struct {
+		name, missing string // missing is the search that is answered without a list
+		id, want      string // hers in the other answer, and what her track then has
+		marked        bool
+	}{
+		{"the first, and the second names her", both, sopranoID, sopranoID, true},
+		{"the first, and the second names nobody", both, "", karajanID, false},
+		{"the second, and the first names nobody", soprano, "", karajanID, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newStoredIDs(t)
+			r.finished(karajanID, song(aria1, both), song(overture, "Karajan"))
+			r.mb.set(func() { r.mb.answers[tc.missing], r.mb.ids[soprano] = noList, tc.id })
+			r.turn()
+			r.wantIDs(map[string]string{aria1: tc.want, overture: karajanID})
+			r.wantSearched(both, soprano)
+			r.wantPass(1, tc.marked)
+		})
+	}
+}
+
+// TestAnAnswerWithoutAListIsAMissToAnOrdinaryLookup: only the pass tells an answer without a
+// list from one that names nobody. An ordinary lookup goes on to the next of the tag's
+// credits, logs nothing and keeps nothing for the performer's other tracks.
+func TestAnAnswerWithoutAListIsAMissToAnOrdinaryLookup(t *testing.T) {
+	const both = soprano + "; " + tenor
+	r := newStoredIDs(t)
+	r.arrives(song(aria1, both), song(aria2, both))
+	r.mb.set(func() { r.mb.answers[""] = answerWith(http.StatusOK, `{}`) })
+	r.turn()
+	r.wantIDs(map[string]string{aria1: "", aria2: ""})
+	r.wantSearched(both, soprano, both, soprano)
+	r.wantNoFailure()
+	if got := r.log.Lines("MB artist search"); len(got) != 0 {
+		t.Errorf("logged %q for the searches, want nothing", got)
+	}
+}
+
+// TestAListOfOtherArtistsNamesNobody: MusicBrainz answers with its nearest names, none of
+// them the soprano's. That is an answer: it knows no such soprano.
+func TestAListOfOtherArtistsNamesNobody(t *testing.T) {
+	r := newStoredIDs(t)
+	r.finished(karajanID, song(aria1, soprano), song(overture, "Karajan"))
+	r.mb.set(func() {
+		r.mb.answers[soprano] = answerWith(http.StatusOK, `{"artists":[{"id":"`+secondID+`","name":"Another Soprano","score":60}]}`)
+	})
+	r.turn()
+	r.wantIDs(map[string]string{aria1: "", overture: karajanID})
+	r.wantPass(1, true)
+}
+
+// TestThePassKeepsNoFailureForOrdinaryLookups: a search of the pass's own fails. A new track
+// of the soprano's is then looked up as if the pass had never asked for her.
+func TestThePassKeepsNoFailureForOrdinaryLookups(t *testing.T) {
+	r := newStoredIDs(t)
+	r.finished(karajanID, song(aria1, soprano), song(overture, "Karajan"))
+	r.mb.set(func() { r.mb.answers[soprano] = answerWith(http.StatusNotFound, "") })
+	r.turn()
+	r.wantPass(1, false)
+	r.arrives(song(aria2, soprano))
+	r.mb.set(func() { r.mb.answers, r.mb.ids[soprano] = nil, sopranoID })
+	r.turn()
+	r.wantIDs(map[string]string{aria1: karajanID, aria2: sopranoID, overture: karajanID})
+	r.wantSearched(soprano, soprano)
+}
+
 // TestACachedFailureDoesNotKeepThePassFromAsking: an ordinary track of the soprano's was
 // looked up while MusicBrainz answered 404, which the enricher keeps until the process
 // ends, so that her other tracks don't ask again. The pass asks for her all the same.
@@ -822,9 +966,10 @@ func TestAPerformerIsAskedForOnceInAPass(t *testing.T) {
 // TestANewListAsksForNoFailedNameAgain: a scan throws the list away after the soprano's
 // search failed. The list made after it belongs to the same pass: it does not ask for
 // her again, her rows still keep the library from its mark, and she is asked for once
-// the hour has passed.
+// the hour has passed. A name MusicBrainz refuses is not asked for again either, and does
+// not keep the mark away.
 func TestANewListAsksForNoFailedNameAgain(t *testing.T) {
-	for _, status := range []int{http.StatusServiceUnavailable, http.StatusNotFound} {
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusNotFound, http.StatusBadRequest} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			r := newStoredIDs(t)
 			names, tracks := choir(25)
@@ -841,8 +986,11 @@ func TestANewListAsksForNoFailedNameAgain(t *testing.T) {
 			searched := append([]string{soprano}, names...)
 			r.wantSearched(searched...)
 			r.wantUnmoved(before, aria1, aria2, tenorAria)
-			r.wantPass(2, false)
+			r.wantPass(2, status == http.StatusBadRequest)
 			r.wantLines("listed=28 another=0 cleared=17 confirmed=0 left=11", "listed=11 another=0 cleared=8 confirmed=0 left=3")
+			if status == http.StatusBadRequest {
+				return
+			}
 
 			r.mb.set(func() { r.mb.answers = nil })
 			r.after(time.Hour)
@@ -1102,6 +1250,32 @@ func TestARowThatMovedSinceTheListIsNotLookedUp(t *testing.T) {
 			r.wantPass(2, true)
 		})
 	}
+}
+
+// TestRowsThatMovedAreNoFailures: three rows are written anew between the list and their
+// turn. That says nothing about MusicBrainz or the database, so the pass goes on to the
+// fourth, which did not move, and corrects it in the same turn.
+func TestRowsThatMovedAreNoFailures(t *testing.T) {
+	r := newStoredIDs(t)
+	names, tracks := choir(4)
+	r.finished(karajanID, append(tracks, song(overture, "Karajan"))...)
+	var moved map[string]storedRow
+	r.onList = func() {
+		_, again := choir(3)
+		r.finished(karajanID, again...)
+		moved = r.rows()
+	}
+	r.turn()
+	if moved == nil {
+		t.Fatal("no list was made")
+	}
+	for _, track := range tracks[:3] {
+		r.wantUnmoved(moved, track.Path)
+	}
+	r.wantSearched(names[3])
+	r.wantPass(1, false)
+	r.wantLines("listed=4 another=0 cleared=1 confirmed=0 left=3")
+	r.wantNoFailure()
 }
 
 // TestARowQueuedAgainDuringItsSearchStaysQueued: the owner's Retry missing, or a

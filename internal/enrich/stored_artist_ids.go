@@ -3,6 +3,7 @@ package enrich
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -27,6 +28,12 @@ import (
 // between leaves it as it was, and the closed set of functions that reset enriched_at
 // stays closed. MarkEnriched moves indexed_at, so a phone gets the row with its next
 // sync, where a finished row with no artist id is a valid answer.
+//
+// Only an answer changes a row: an id, or a list in which nobody is the performer. After a
+// search that failed the row keeps its id, and the library gets no mark, so a later pass
+// asks again. A name MusicBrainz refuses (HTTP 400) keeps its id too, but every search for
+// it ends so, and it does not keep the library from its mark (settled). One name is asked
+// for once in a pass, so three failures in a row are three names.
 //
 // Accepted: a performer who is the album artist under a name the comparison does not
 // match (a former name, initials) loses the right id where the lookup does not find it
@@ -66,12 +73,21 @@ type storedIDPass struct {
 	asked     bool      // the mark was read, once per process
 	done      bool      // the library is marked
 	notBefore time.Time // when the next pass may begin
-	// missed is the lookups that found nobody, which the enricher does not cache, by
-	// artistCacheKey: an album of twenty tracks asks once. It outlives a list that is
-	// thrown away and a stop, and goes when the pass ends.
-	missed map[string]struct{}
+	// searched is how the searches that gave no id ended, by artistCacheKey, so that one
+	// name is asked for once in a pass. It outlives a list that is thrown away and a stop,
+	// and goes when the pass ends.
+	searched map[string]storedIDSearch
+	// answered is the addresses that answered a search the pass sent (settled). It
+	// outlives the pass too, and goes with the process.
+	answered map[string]bool
 
 	storedIDList
+}
+
+// storedIDSearch is how a search that gave no id ended. The zero value is no answer.
+type storedIDSearch struct {
+	nobody    bool   // MusicBrainz knows no such artist, or there is nothing to ask for
+	refusedBy string // the address that refused the name itself, with HTTP 400
 }
 
 // storedIDList is the rows a pass works through and what came of them.
@@ -80,15 +96,16 @@ type storedIDList struct {
 
 	listed, another, cleared, confirmed int
 
-	failures  int  // in a row
-	unsettled bool // a row had no answer, had moved or was not written: no mark
+	failures  int      // in a row
+	unsettled bool     // a row had no answer, had moved or was not written: no mark
+	refusedBy []string // the address that refused the name, for each such row
 }
 
 // WithStoredArtistIDs attaches the pass over the artist ids the old lookup stored
 // wrong: list finds the rows, and the pass waits while scanning says that a scan is
 // running. Without it there is no pass. Call it before Run starts.
 func (e *Enricher) WithStoredArtistIDs(list func(context.Context) ([]StoredArtistID, error), scanning func() bool) *Enricher {
-	e.storedIDs = &storedIDPass{list: list, scanning: scanning, missed: map[string]struct{}{}}
+	e.storedIDs = &storedIDPass{list: list, scanning: scanning, searched: map[string]storedIDSearch{}, answered: map[string]bool{}}
 	return e
 }
 
@@ -122,7 +139,7 @@ func (e *Enricher) correctStoredIDs(ctx context.Context) time.Duration {
 		p.rows = p.rows[1:]
 		err = p.note(ctx, row.Path, e.correctStoredID(ctx, p, row))
 	}
-	if err == nil && !p.unsettled && !p.done {
+	if err == nil && !p.done && e.settled(p) {
 		err = e.store.SetScanState(ctx, storedArtistIDsMark, e.clock().UTC().Format(time.RFC3339))
 		p.done = err == nil
 	}
@@ -133,9 +150,19 @@ func (e *Enricher) correctStoredIDs(ctx context.Context) time.Duration {
 		}
 		logger.Error("correct stored artist ids", "err", ctxerr.WithoutCancellation(ctx, err))
 	}
-	clear(p.missed)
+	clear(p.searched)
 	p.notBefore = e.clock().Add(storedIDRetry)
 	return e.PollInterval
+}
+
+// settled reports whether every row of the list is done with. A refused name is done with
+// only beside an answer to the pass from the address that refused it, while that address
+// is the one configured: a wrong address can refuse every name, and the address can change
+// while the bridge runs.
+func (e *Enricher) settled(p *storedIDPass) bool {
+	return !p.unsettled && !slices.ContainsFunc(p.refusedBy, func(at string) bool {
+		return !p.answered[at] || at != e.mb.resolveBase().root
+	})
 }
 
 // listStoredIDs makes a list where the pass has none and the library is not marked. It
@@ -169,7 +196,8 @@ func (e *Enricher) listStoredIDs(ctx context.Context, p *storedIDPass) error {
 }
 
 // correctStoredID looks the performer of one listed row up again and stamps the row
-// with the answer. Nil is a settled row, or a lookup with no answer, which it counts.
+// with the answer. Nil is a row with its answer, or one that keeps its id because there is
+// none, which it notes for the end of the list.
 func (e *Enricher) correctStoredID(ctx context.Context, p *storedIDPass, row StoredArtistID) error {
 	t, err := e.store.FinishedTrack(ctx, row.Path, row.IndexedAt)
 	if err != nil {
@@ -179,45 +207,76 @@ func (e *Enricher) correctStoredID(ctx context.Context, p *storedIDPass, row Sto
 		return manifest.ErrTrackChanged
 	}
 	t.ArtistMBID = "" // on this copy alone: the row keeps its id until the answer is here
-	key := artistCacheKey(t.Artist, t.AlbumArtist)
-	_, missed := p.missed[key]
-	cached := e.artistCache.Has(key)
-	if cached || !missed {
-		err = e.resolveArtist(ctx, t)
-	}
+	asked, end, err := e.lookUpAgain(ctx, p, t)
 	switch {
-	case enrichgate.Refused(err) != nil:
-		return err
-	case ctx.Err() != nil:
-		return ctx.Err() // after a nil too: a stop during the portrait's half is one
 	case err != nil:
-		// A failure that may pass, which the lookup has logged.
+		return err
+	case t.ArtistMBID == "" && end.refusedBy != "":
+		// Whether that settles the row is decided at the end of the list (settled).
+		p.refusedBy = append(p.refusedBy, end.refusedBy)
+	case t.ArtistMBID == "" && !end.nobody:
+		// No answer. The search has logged why, and its further rows count no failure.
 		p.unsettled = true
-		p.failures++
+		if asked {
+			p.failures++
+		}
 		return nil
-	case t.ArtistMBID == "" && e.artistCache.Has(key):
-		// A failure that will repeat: the row keeps its id, and one name does not keep
-		// the pass from ending.
 	case strings.EqualFold(t.ArtistMBID, row.ArtistMBID):
 		p.confirmed++
 	default:
-		if err := e.stampAnswer(ctx, p, key, t); err != nil {
+		if err := e.stampAnswer(ctx, p, t); err != nil {
 			return err
 		}
 	}
-	if !cached && !missed {
+	if asked {
 		p.failures = 0
 	}
 	return nil
 }
 
+// lookUpAgain is today's lookup of t's performer. It sets t's id, or says how the search
+// ended without one. asked is whether this row's lookup sent a request: an id the enricher
+// has comes from its cache, and a name the pass has searched for in vain is not asked for
+// again. An error is the switch or a shutdown.
+func (e *Enricher) lookUpAgain(ctx context.Context, p *storedIDPass, t *manifest.Track) (asked bool, end storedIDSearch, err error) {
+	if t.Artist == "" || len(buildArtistLadder(t.Artist, t.AlbumArtist)) == 0 {
+		return false, storedIDSearch{nobody: true}, nil
+	}
+	key := artistCacheKey(t.Artist, t.AlbumArtist)
+	cached, _ := e.artistCache.Get(key)
+	if was, known := p.searched[key]; known && cached == "" {
+		return false, was, nil
+	}
+	asked = cached == ""
+	at := e.mb.resolveBase().root
+	err = e.lookUpArtist(ctx, t, true)
+	same := at == e.mb.resolveBase().root // else the answer is not known to be that address's
+	if asked && same && (err == nil || t.ArtistMBID != "") {
+		p.answered[at] = true
+	}
+	var status *httpError
+	switch {
+	case enrichgate.Refused(err) != nil:
+		return asked, end, err
+	case err != nil && ctx.Err() != nil:
+		return asked, end, ctx.Err()
+	case t.ArtistMBID != "":
+		return asked, end, ctx.Err() // a stop during the portrait's half is one too
+	case err == nil:
+		end.nobody = true
+	case errors.As(err, &status) && status.StatusCode == http.StatusBadRequest && same:
+		end.refusedBy = at
+	}
+	p.searched[key] = end
+	return asked, end, ctx.Err()
+}
+
 // stampAnswer writes t, a finished row's copy that has the answer for its artist: an id
-// of the performer's own, or none where the lookup by key found nobody.
-func (e *Enricher) stampAnswer(ctx context.Context, p *storedIDPass, key string, t *manifest.Track) error {
+// of the performer's own, or none where the search found nobody.
+func (e *Enricher) stampAnswer(ctx context.Context, p *storedIDPass, t *manifest.Track) error {
 	counted := &p.another
 	if t.ArtistMBID == "" {
 		counted = &p.cleared
-		p.missed[key] = struct{}{}
 	}
 	if !e.stampAdmitted(ctx) {
 		return enrichgate.ErrOff
