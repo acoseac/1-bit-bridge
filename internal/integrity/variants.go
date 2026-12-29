@@ -47,12 +47,13 @@ var stopGrace = 5 * time.Second
 //
 // A miss at the RECORDED path is not yet a disappearance. The
 // sweep first asks LocateSidecar (locate.go) whether the file
-// sits at its canonical place under the CURRENT variants dir
+// sits at its canonical place under the CURRENT variants dir,
+// or at the one the layout before gave it there (backlog B1829),
 // with the recorded size — the state every row is in after the
 // database and the tree move hosts together — and if so ADOPTS
 // the row (rewrites `sidecar_path`; no `indexed_at` bump, nothing
 // on the wire, because nothing changed for a client). Only a row
-// whose file is at neither location is removed via the supplied
+// whose file is at none of them is removed via the supplied
 // reconciler (bumps `tracks.indexed_at` so iOS delta-sync sees
 // the disappearance), and only while the row is still the one the
 // tick listed (VariantReconciler.DeleteVariantIfUnchanged: a row
@@ -172,11 +173,14 @@ type VariantLister interface {
 // continues on per-row failure, but still publishes the events for the
 // rows that DID delete.
 //
-// AdoptVariantSidecar rewrites one row's `sidecar_path` to the
-// canonical location LocateSidecar found the file at. The Store's
-// UpdateVariantSidecarPath deliberately does NOT bump `indexed_at`
-// — a path-only change is invisible to a client — which is what
-// makes adopting a whole relocated catalog free on the wire.
+// AdoptVariantSidecar rewrites the `sidecar_path` of the row r was listed from
+// to the location LocateSidecar found the file at, only while the row still
+// records r.SidecarPath, and otherwise writes nothing and returns an error
+// wrapping manifest.ErrVariantChanged: a render that finished since the
+// listing has recorded its own copy, which is not always where the tick found
+// one (backlog B1829). The Store's UpdateVariantSidecarPath deliberately does
+// NOT bump `indexed_at` — a path-only change is invisible to a client — which
+// is what makes adopting a whole relocated catalog free on the wire.
 //
 // One interface rather than an optional upgrade on the deleter: a
 // `.(VariantAdopter)` type assertion that the production adapter
@@ -185,7 +189,7 @@ type VariantLister interface {
 // The compiler enforces the wiring instead.
 type VariantReconciler interface {
 	DeleteVariantIfUnchanged(r VariantSnapshot) error
-	AdoptVariantSidecar(sourcePath, variantID, newSidecarPath string) error
+	AdoptVariantSidecar(r VariantSnapshot, newSidecarPath string) error
 }
 
 // PublishFunc is the domain-specific publish callback fired
@@ -239,10 +243,10 @@ type SweepReport struct {
 	// on — each kept as it was, each logged, none a deletion.
 	Failed  int
 	Refused int
-	// Changed counts rows pass two found missing whose delete found the
-	// row no longer the one the tick listed (manifest.ErrVariantChanged):
-	// another writer moved, re-rendered or removed it during the tick.
-	// Kept, for the next tick to judge as it is then (backlog B204).
+	// Changed counts rows whose adoption, or whose delete in pass two, found
+	// the row no longer the one the tick listed (manifest.ErrVariantChanged):
+	// another writer moved, re-rendered or removed it during the tick. Kept,
+	// for the next tick to judge as it is then (backlog B204).
 	Changed int
 	// Skipped is true when the tick did not sweep at all — the
 	// mount-loss guard fired, or the catalog query failed.
@@ -658,10 +662,10 @@ func (w *VariantWatcher) classifyRow(ctx context.Context, dir string, r VariantS
 // through the latch, since an unmount is what it looks like, and the
 // tick's summary with the rows it had found missing counted as refused.
 // The adoptions it made stand: each pointed a row at its canonical path
-// under the variants directory, where a file of the recorded size was, and
-// that path is where the row belongs whichever directory answered it. If
-// the file is not there once the volume is, the next tick finds the row
-// missing at both places, as it would have without the adoption.
+// under the variants directory, or at its previous one, where a file of the
+// recorded size was, and a row's file belongs at either whichever directory
+// answered it. If the file is not there once the volume is, the next tick
+// finds the row missing, as it would have without the adoption.
 func (w *VariantWatcher) refuseChangedDir(tickStart time.Time, dir, reason string, missing int, report SweepReport) SweepReport {
 	report.Refused = missing
 	w.noteRefusal(tickStart, dir, VariantRefusalVariantsDir, reason, report.Rows)
@@ -696,11 +700,13 @@ func (d *deletions) add(r VariantSnapshot) {
 	d.paths = append(d.paths, r.SourcePath)
 }
 
-// adoptRelocated points r's row at its canonical sidecar, counting and
-// logging the outcome in report. It reports whether the shutdown stopped
-// the adoption, which ends the tick rather than counting as a failure.
+// adoptRelocated points r's row at the sidecar LocateSidecar found, counting
+// and logging the outcome in report. It reports whether the shutdown stopped
+// the adoption, which ends the tick rather than counting as a failure. A row
+// that is no longer the one the tick listed is kept and counted as changed, as
+// deleteMissing does.
 func (w *VariantWatcher) adoptRelocated(ctx context.Context, r VariantSnapshot, loc SidecarLocation, report *SweepReport, sample *logSampler) (stopped bool) {
-	err := w.reconciler.AdoptVariantSidecar(r.SourcePath, r.VariantID, loc.Canonical)
+	err := w.reconciler.AdoptVariantSidecar(r, loc.Canonical)
 	switch {
 	case err == nil:
 		report.Adopted++
@@ -709,6 +715,13 @@ func (w *VariantWatcher) adoptRelocated(ctx context.Context, r VariantSnapshot, 
 			slog.String("variant_id", r.VariantID),
 			slog.String("from", r.SidecarPath),
 			slog.String("to", loc.Canonical),
+		)
+	case errors.Is(err, manifest.ErrVariantChanged):
+		report.Changed++
+		sample.log(slog.LevelInfo, msgVariantRowChanged,
+			slog.String("source_path", r.SourcePath),
+			slog.String("variant_id", r.VariantID),
+			slog.String("listed", r.SidecarPath),
 		)
 	case ctxerr.WithoutCancellation(ctx, err) == nil:
 		return true

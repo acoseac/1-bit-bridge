@@ -50,12 +50,20 @@ func (l *listThenAct) AllVariants() ([]integrity.VariantSnapshot, error) {
 // the store's cleanup closes the store.
 func runOneVariantSweep(t *testing.T, store *manifest.Store, lister integrity.VariantLister, dir string) (integrity.SweepReport, []string) {
 	t.Helper()
+	return runOneVariantSweepThrough(t, &integrityVariantReconcilerAdapter{store: store}, lister, dir)
+}
+
+// runOneVariantSweepThrough is runOneVariantSweep with the writes made through
+// reconciler, for a test that acts between the tick's look at a row and what the
+// tick writes about it.
+func runOneVariantSweepThrough(t *testing.T, reconciler integrity.VariantReconciler, lister integrity.VariantLister, dir string) (integrity.SweepReport, []string) {
+	t.Helper()
 	var (
 		mu        sync.Mutex
 		published []string
 	)
 	w := integrity.NewVariantWatcher(lister,
-		&integrityVariantReconcilerAdapter{store: store},
+		reconciler,
 		func(paths, _ []string) {
 			mu.Lock()
 			defer mu.Unlock()
