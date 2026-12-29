@@ -1705,11 +1705,66 @@ mentions across the four `ops/audit-*.md` files.
   `TestMissedTailscaleChecksKeepTheLogShort` and
   `TestAStoppedTailscaleCheckAsksNothingMore` pin it.
 
+- **A Tailscale certificate counts only while it is valid for the name
+  Tailscale gives now (`servesName`): the one in memory, the one on disk and
+  the one a mint leaves are each asked, one that isn't is neither served nor
+  reported, and the same check asks for a new one; a new name is published
+  at once, with no certificate, and a check that got an older one changes
+  nothing more, however its mint ends (`tailscaleAutoPilot.latestName`)**
+  (2026-12-29, backlog B1984). The pair's files keep their names through a
+  rename, which leaves no orphans, and nothing asked whose certificate they
+  hold. After a machine or a tailnet was renamed in Tailscale the bridge gave
+  out the new name and served the old one's certificate under it, which every
+  client refuses. With more than 14 days left it skipped the mint as well, so
+  neither a restart nor "Re-mint cert" helped, for up to eleven weeks.
+  `servesName` asks what a client asks, `VerifyHostname`, so a wildcard and
+  another letter case are fine, and whether the certificate has ended. It
+  goes by the clock and not by the start of the pass, which a mint can leave
+  ten minutes behind. A pair that had ended and could not be renewed was
+  still reported, so the bridge gave out a name that `Manager.Get` answers
+  with its own certificate. The first day is left out: a small computer
+  without a clock starts in the past.
+  Memory is asked first, before the suffix is set. A renamed machine keeps
+  its tailnet and so its suffix, and the old certificate would go on
+  answering for the new name through every early return and a mint that is
+  refused. An unfit pair on disk is as good as none, and stays there until
+  the mint overwrites it; handed to `settled`, it would be back in memory. A
+  valid one near its end serves through a refused mint, as before. A minted
+  pair for another name is an error, like one that can't be read.
+  A mint takes up to ten minutes, and a rename can fall into it.
+  `latestName` is the name in the latest complete answer, and a miss leaves
+  it alone. A new one is published in the step that finds it: the snapshot
+  before it would give out the dead name for as long as the mint takes, or
+  for longer after one that was cut off. The first name of all replaces none
+  and waits for the end of the pass, so a cancelled first pass still
+  publishes nothing. Before each change a pass asks whether its name is still
+  the latest, in one step with the change under `a.mu`. One that has been
+  overtaken changes nothing and answers with the latest snapshot. A new name
+  also clears `lastMintAttempt`: otherwise a click soon after the old name's
+  mint would clear the certificate and then be held back, with the next check
+  a day away.
+  Accepted: a late mint may leave the old name's pair on disk. The new one
+  serves from memory, and the next start or daily check asks for another.
+  **Don't install or report a pair, or hand one to `settled`, without asking
+  it, refuse one for a first day that has not come, set the suffix before an
+  unfit one has left memory, let a check with an older name install, publish,
+  print or shorten the wait, or hold a new name to the old one's 30 seconds
+  between mints.** `TestAStartAfterARenameGetsACertificateForTheNewName`,
+  `TestARenameWhileTheBridgeRunsGetsACertificateForTheNewName`,
+  `TestARenameLeavesNoCertificateForTheOldName`,
+  `TestACertificateThatHasEndedIsNotReported`,
+  `TestAMintedCertificateForAnotherNameIsNotServed`,
+  `TestACertificateValidForTheNameStays`,
+  `TestALateMintForTheOldNameChangesNothing`,
+  `TestAClickAfterARenameIsNotHeldBackByTheLastMint` and
+  `TestDisableDuringAMintLeavesNothingOfIt` pin it.
+
 - **A cancelled pass is not a failed one, and a join makes the difference
   visible.** `detectAndMint`'s context is cancelled by shutdown, by
   `Disable()` and by an admin client leaving mid-"Re-mint now" (RefreshNow
-  runs on the request's context). `passCancelled` returns the snapshot it
-  found and logs and publishes nothing, because the Detect error branch
+  runs on the request's context). `passCancelled` returns the latest snapshot
+  and logs and publishes nothing (a new name was published before its mint
+  began, B1984), because the Detect error branch
   UNLOADS the LE cert and the MagicDNS suffix: a cancel read as a failure left
   every `*.ts.net` client on the self-signed cert until the next good pass,
   up to a day later. A DEADLINE is still a failure. **Only an ERROR the

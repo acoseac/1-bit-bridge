@@ -399,8 +399,11 @@ func trimPartialTrailingRune(s string) string {
 // LECertPaths returns the canonical on-disk paths for the LE cert + key.
 // Fixed filenames (NOT magicDNS-keyed) so a tailnet/host rename or
 // reinstallation doesn't leave orphan files in dataDir; matches the
-// `server.crt` / `server.key` convention. Lives under <dataDir>/tls/
-// (created 0o700 by the caller).
+// `server.crt` / `server.key` convention. The names therefore don't say
+// whose pair the files hold: after a rename it is the old name's, until a
+// mint overwrites it. Ask the certificate whether it is valid for the name
+// Tailscale gives now before serving or reporting it (cmd/bridge's
+// servesName). Lives under <dataDir>/tls/ (created 0o700 by the caller).
 func LECertPaths(dataDir string) (certPath, keyPath string) {
 	dir := filepath.Join(dataDir, "tls")
 	return filepath.Join(dir, "tailscale.crt"), filepath.Join(dir, "tailscale.key")
