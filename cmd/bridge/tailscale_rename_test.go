@@ -556,26 +556,45 @@ func TestDisableDuringAMintLeavesNothingOfIt(t *testing.T) {
 // TestAClickAfterARenameIsNotHeldBackByTheLastMint pins the button's 30 seconds
 // between two mints, which hold for one name: a click 10 seconds after a refused
 // mint for the old name asks for the new one's certificate, and a second click
-// for that name does not.
+// for that name does not. A missed check between them says nothing of the name,
+// so the old one is still the one to compare with.
 func TestAClickAfterARenameIsNotHeldBackByTheLastMint(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		c := startTailscaleChecks(t, tailscaleScript{
+	click := func(t *testing.T, c *tailscaleChecks, when time.Duration) {
+		c.at(when)
+		c.a.RefreshNow(t.Context())
+	}
+	tailscaleCase(t, "right after it",
+		tailscaleScript{
 			answers: []tailscaleAnswer{tailscaleUp, tailscaleNames(renamedMachine)},
 			mints:   []tailscaleMint{mintRefused},
 			disk:    emptyDisk,
+		},
+		func(t *testing.T, c *tailscaleChecks) {
+			c.wantReport(t, nameBefore, noPair, mintRefusal)
+
+			click(t, c, 10*time.Second)
+			c.wantMinted(t, 0, 10*time.Second)
+			c.wantMintedFor(t, nameBefore, renamedMachine)
+			c.wantReport(t, renamedMachine, noPair, mintRefusal)
+
+			click(t, c, 25*time.Second)
+			c.wantAsked(t, 0, 10*time.Second, 25*time.Second)
+			c.wantMinted(t, 0, 10*time.Second)
+			c.wantReport(t, renamedMachine, noPair, mintRefusal)
 		})
-		c.wantReport(t, nameBefore, noPair, mintRefusal)
 
-		c.at(10 * time.Second)
-		c.a.RefreshNow(t.Context())
-		c.wantMinted(t, 0, 10*time.Second)
-		c.wantMintedFor(t, nameBefore, renamedMachine)
-		c.wantReport(t, renamedMachine, noPair, mintRefusal)
-
-		c.at(25 * time.Second)
-		c.a.RefreshNow(t.Context())
-		c.wantAsked(t, 0, 10*time.Second, 25*time.Second)
-		c.wantMinted(t, 0, 10*time.Second)
-		c.wantReport(t, renamedMachine, noPair, mintRefusal)
-	})
+	tailscaleCase(t, "after a missed check",
+		tailscaleScript{
+			answers: []tailscaleAnswer{tailscaleUp, tailscaleDown, tailscaleNames(renamedMachine)},
+			mints:   []tailscaleMint{mintRefused},
+			disk:    emptyDisk,
+		},
+		func(t *testing.T, c *tailscaleChecks) {
+			click(t, c, 5*time.Second)
+			click(t, c, 10*time.Second)
+			c.wantAsked(t, 0, 5*time.Second, 10*time.Second)
+			c.wantMinted(t, 0, 10*time.Second)
+			c.wantMintedFor(t, nameBefore, renamedMachine)
+			c.wantReport(t, renamedMachine, noPair, mintRefusal)
+		})
 }
