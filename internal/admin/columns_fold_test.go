@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -289,22 +290,32 @@ func TestAFoldedColumnsRulesHoldOnlyWhereItIsAColumn(t *testing.T) {
 // there is one, by the height every other sticky head clears it by
 // (--list-head-top). Until B1998 the list alone stuck, 16px down, and at a
 // tablet's width its first entries went under the 65px bar. In a window of
-// 500px or less, too short for the whole column, that is what it still does: on
-// a phone held sideways, 932x430, the last two sections of a column stuck whole
-// lay below the window, where no scrolling reached them.
+// 500px or less, too short for the whole column, the wide one still does that:
+// on a phone held sideways, 932x430, the last two sections of a wide column
+// stuck whole lay below the window until the page's very end.
+//
+// A folded column has one height at any font size, its button's 44px and 44px
+// for each section's link with 2px between the links, so it sticks whole at
+// every height, in a window too low for that with its last icon on the window's
+// foot. Its list by itself, 16px down, had its first icon under the top bar.
 func TestTheBrowseColumnSticksUnderTheShellsTopBar(t *testing.T) {
+	const folded = `:root[data-sections="icons"] `
+	sections := len(parseSectionHrefs(t, readConsoleJS(t, "static/player/boot.js")))
 	want := []string{
-		"(min-width: 769px) .player-nav: sticky at calc(var(--list-head-top) + var(--space-4))",
-		"(min-width: 769px) .player-nav nav: relative at 0",
-		"(max-height: 500px) .player-nav: static at ",
-		"(max-height: 500px) .player-nav nav: sticky at var(--space-4)",
+		"(min-width: 769px) .player-nav: sticky at calc(var(--list-head-top) + var(--space-4)), start",
+		"(min-width: 769px) .player-nav nav: relative at 0, ",
+		"(max-height: 500px) .player-nav: static at , stretch",
+		"(max-height: 500px) .player-nav nav: sticky at var(--space-4), ",
+		fmt.Sprintf("(min-width: 769px) %s.player-nav: sticky at min(var(--list-head-top) + var(--space-4), 100dvh - %dpx), start", folded, 44+44*sections+2*(sections-1)),
+		"(min-width: 769px) " + folded + ".player-nav nav: relative at 0, ",
 	}
 	var got []string
 	for _, r := range stylesheetRules(t, "static/player.css") {
 		for _, s := range topLevelSelectors(r.sel) {
+			part := strings.TrimPrefix(s, folded)
 			// Not the plain rules, a phone's strip, nor the phone's own.
-			if p := r.declValue("position"); p != "" && (s == ".player-nav" || s == ".player-nav nav") && r.query != "" && r.query != "(max-width: 768px)" {
-				got = append(got, r.query+" "+s+": "+p+" at "+r.declValue("top"))
+			if p := r.declValue("position"); p != "" && (part == ".player-nav" || part == ".player-nav nav") && r.query != "" && r.query != "(max-width: 768px)" {
+				got = append(got, r.query+" "+s+": "+p+" at "+r.declValue("top")+", "+r.declValue("align-self"))
 			}
 		}
 	}

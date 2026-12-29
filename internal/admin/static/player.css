@@ -142,7 +142,8 @@ body.has-player-bar main { padding-bottom: var(--player-bottom-inset); }
   body:has(.player-nav) { --npbar-left: calc(var(--shell-gutter) + var(--nav-w) + 12px); }
 }
 /* In a window too short for the whole column the list sticks by itself, as it
- * did before its button: stuck whole, its last sections were out of reach. */
+ * did before its button: stuck whole, its last sections lay below the window
+ * until the page's very end. Folded, it has a rule of its own (B1998, below). */
 @media (max-height: 500px) {
   .player-nav { position: static; align-self: stretch; }
   .player-nav nav { position: sticky; top: var(--space-4); }
@@ -197,7 +198,14 @@ body.has-player-bar main { padding-bottom: var(--player-bottom-inset); }
 @media (min-width: 769px) {
   .sections-fold { display: grid; margin-left: -3px; }
   :root[data-sections="icons"] { --nav-w: 52px; }
-  :root[data-sections="icons"] .player-nav { margin-inline: calc((12px - var(--shell-gutter)) / 2) calc((var(--shell-gutter) - 12px) / 2); }
+  /* A button and eight links, 410px at any font size: the column sticks whole
+   * whatever the window's height, under the top bar, or, where that leaves it
+   * too little room, with its last icon on the window's foot. */
+  :root[data-sections="icons"] .player-nav {
+    position: sticky; align-self: start; top: min(var(--list-head-top) + var(--space-4), 100dvh - 410px);
+    margin-inline: calc((12px - var(--shell-gutter)) / 2) calc((var(--shell-gutter) - 12px) / 2);
+  }
+  :root[data-sections="icons"] .player-nav nav { position: relative; top: 0; }
   :root[data-sections="icons"] .sections-fold { width: 100%; margin: 0; }
   :root[data-sections="icons"] .player-nav nav::before { content: none; }
   :root[data-sections="icons"] .player-section { display: grid; place-items: center; min-height: 44px; padding: 0; }
