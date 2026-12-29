@@ -4,7 +4,7 @@ With a mouse on a wide window the buttons of the web player's bar were small, No
 showed how to open Now Playing: a user had found it by clicking on the cover. Every button of both is 44px at least
 now, whatever the pointer, and the bar has one that opens Now Playing. The rule is in `.claude/rules/admin-console.md`,
 "Every button of the bar, on Now Playing too, is 44px at least", and its reasons are in
-`ops/History-rules-admin-console.md`.
+`ops/History-rules-admin-console.md`; what changed for Now Playing is in both files' entry on that page.
 
 ### On 4b341152d, which this builds on
 
@@ -31,11 +31,16 @@ Measuring the base showed two more faults:
 - **Two bounds, 1220 and 1310px.** The zones begin at the first. This browser's volume and the bridge's chip come at the
   second: with them the zones would begin past 1280px, the width of many laptops. Mute stays, and Now Playing shows
   both.
+- **The bar's spacing keeps its pixels whatever the browser's font size.** `.npbar`'s own rule sets app.css's spacing
+  scale, which is in rem, to the pixels it has at a 16px root, for the bar and Now Playing. The output menu and the
+  queue, which stand beside the bar, keep the page's scale.
 - **The bridge's volume is drawn nowhere.** It is disabled while the bridge's player is chosen and took 84px.
 - **The button is the opener's link made again,** so every router takes it as it takes the opener. The one row draws it
   only where the words keep 120px beside the cover. Elsewhere it is in More's rows, but for a short window's from 720px,
   where it would cost the words their floor.
-- **The focus on it goes to the opener** when a layout hides it, since that opens the same page.
+- **The focus on it goes to the opener** when a layout hides it, since that opens the same page. A press of More runs
+  through `keepFocus` for that: a browser may focus no button a click presses, so with More opened in a short window the
+  focus had stayed on the button its rows leave out.
 - **A window widened past the one row folds More,** which the three zones do not draw.
 - **The extras stand in the third column by name.** This browser's empty strip draws no centre, so its Output had stood
   up to 259px in from the bar's right end.
@@ -44,6 +49,32 @@ Two things came out of measuring the first version again with each output's long
 from the new button, inside its focus ring; they stand 8px clear. And the centre's floor was `max-content`, which counts
 the width a range input has by default, each browser's own; it is `min-content`, which the seek adds nothing to. The
 first bound had been 1200px, 15px short for this browser's longest chip.
+
+### With a larger font
+
+The bounds were measured at a font of 16px, and a browser can have its own set larger. The bar's padding and gaps were
+steps of a scale in rem, so they grew where the buttons and the widths the layouts turn at did not, and the bar clips
+what does not fit. On a player page with both columns on the left and a classic scrollbar, each output's longest chip
+and times past an hour, 32 cases at each size: a mouse from 1220 to 1440px, and a finger and a touch laptop at 769 and
+1024 by 500px, More folded and open.
+
+| The browser's font | 16px | 20px | 24px | 32px |
+|---|---|---|---|---|
+| A control in the bar's padding or cut off, before | 0 | 3 | 8 | 14 |
+| Of those, cut off | 0 | 0 | 2 | 9 |
+| Either, after | 0 | 0 | 0 | 0 |
+
+At 32px the bar cut 25.6px of this browser's Mute off at 1220px, 28.5px of the bridge's at 1310px and, with More open at
+1024 by 500, 16px of Repeat and of More under a finger and 31px on a touch laptop. Now Playing ran 14px sideways at
+320×568 and 55px at 568×320. A wider sweep, windows from 320 to 1920px wide and from 320 to 900px tall, had 49 of its
+2,496 cases wrong and has none now. Now Playing and the docked bar at a font of 32px, the menu and the queue opened in
+each window, had 8 of 290 wrong, all of them Now Playing's, and have none now.
+
+At 16px nothing moved: in 946 cases every box of the bar and of Now Playing stands where it stood, to a thousandth of a
+pixel.
+
+Writing the pixels into each rule that takes a step was tried too, and left out the phone's own gaps: at 320px with a
+32px font More's transport still ran 7.5px into the padding at both ends. One rule sets them all now.
 
 ### Measured
 
@@ -87,28 +118,39 @@ classic scrollbar on Linux, so its windows were 15px wider inside.
 ### Tests
 
 `bar_layout_test.go` is new. It reads from player.css's own cascade what the bar draws in a window, for each pointer
-and output, More folded and open, so a width that no block covers is told. Its six tests hold the floor and the glyphs,
-a mouse's seek, each layout's controls, the zones' columns, the conditions nowplaying.js listens to, and the button's
-glyph. Two more run the page's own scripts under node: `TestTheBarsButtonOpensNowPlayingWhereTheOpenerDoes` and
-`TestAClickWithAModifierOnALinkToNowIsTheBrowsers`. The opener's scenarios run for the button too, and the focus has two
-cases more.
+and output, More folded and open, so a width that no block covers is told. Its seven tests hold the floor and the
+glyphs, a mouse's seek, each layout's controls, the zones' columns, the bar's room at every font size, the conditions
+nowplaying.js listens to, and the button's glyph. Two more run the page's own scripts under node:
+`TestTheBarsButtonOpensNowPlayingWhereTheOpenerDoes` and `TestAClickWithAModifierOnALinkToNowIsTheBrowsers`. The
+opener's scenarios run for the button too, and the focus has three cases more.
 
-Thirteen older tests say the new rule where they said the old one. With the tests as they are now, 20 are red on the
-base's files: those thirteen and seven of the eight new ones. The eighth,
+The readers of the stylesheet are stricter than they first were, each after a defect passed the test that is there for
+it: the chip's own rule is read for every property that could bring its one line back, Next is among the controls each
+layout must draw, an `:is(…)` is read name by name, and two neighbouring heights are compared as two widths are.
+
+Thirteen older tests say the new rule where they said the old one. With the tests as they are now, 21 are red on the
+base's files: those thirteen and eight of the nine new ones. The ninth,
 `TestTheBarHearsEveryChangeOfWhatItDraws`, is green there, since the old layouts' conditions were all listened to; it
-holds the new ones, as its control shows.
+holds the new ones, as its controls show.
 
 ### Controls
 
-Twelve, each one change to a copy of the tree, each red on the test named for it, the unchanged copy green:
+Twenty-five, each one change to a copy of the tree, each red on the test named for it, the unchanged copy green:
 
-- `.np-btn-sm` back at 32px: `TestEveryButtonOfTheBarIs44PixelsWhateverThePointer`;
+- `.np-btn-sm` back at 32px, and a floor of 32px in three `:is(…)` rules, Now Playing's mixed one, one of Output's
+  attribute alone and one with that attribute first: `TestEveryButtonOfTheBarIs44PixelsWhateverThePointer`;
+- the spacing scale left to the page, one step of it back in rem, a step set again under a finger, and a gap of the
+  bar's own in rem: `TestTheBarsRoomIsTheSameAtEveryFontSize`;
 - the button shown on the empty strip: `TestTheBarsButtonOpensNowPlayingWhereTheOpenerDoes`;
 - the button outside what the player's navigation listens to: `TestTheBarsOpenerOpensNowOnAPlayerPage`;
-- the button left out of the focus's fallback: `TestTheFocusLeavesWhatTheBarFoldsOrHides`;
+- the button left out of the focus's fallback, More's press outside `keepFocus`, and a listener for 1024px where the
+  stylesheet says 1023px: `TestTheFocusLeavesWhatTheBarFoldsOrHides`;
 - `refs.row` with the old query: `TestTheOpenerCoversTheWordsWhereTheBarIsOneRow`;
 - the seek hidden in a mouse's one row, and the rail drawn beside it: `TestAMouseKeepsItsSeekWhereverTheBarIsDocked`;
-- the button's own widths not listened to: `TestTheBarHearsEveryChangeOfWhatItDraws`;
+- the button's own widths not listened to, and a listener for 501px where the stylesheet says 500px:
+  `TestTheBarHearsEveryChangeOfWhatItDraws`;
+- Next left out of the phone's bar, alone and in one `:is(…)` with Output: `TestEachLayoutOfTheBarDrawsItsOwnControls`;
+- `white-space: nowrap` in the chip's rule: `TestMoresChipLeavesTheTitleItsSquare`;
 - the button drawn on Now Playing: `TestNowLaysTheBarOutInTheContentWell`;
 - the button with More's glyph: `TestTheSpriteHoldsTheButtonsOwnGlyph`;
 - the extras' column free to shrink, and the centre's floor at `max-content`:
@@ -116,12 +158,13 @@ Twelve, each one change to a copy of the tree, each red on the test named for it
 
 ### Checks
 
-On go1.27.5, linux/amd64, with the release tags: `go test -race` of all of `internal/admin`, in sixteen parts from one
-binary (1,617 tests, 3,407 with their cases; seven skip, for want of a volume that folds case or Unicode forms), and the
-bar's 39 tests ten times over with `-race`. No race. gofmt, `go vet ./...` and `make docs-check` are clean. Of
-`cmd/bridge` only the tests that read the repository's sources ran. `make test`, which is the whole suite, and
-`make build-all` were not run.
+On go1.27.5, linux/amd64, with the release tags: all of `internal/admin`, in parts from one binary (1,618 tests, 3,409
+with their cases; seven skip, for want of a volume that folds case or Unicode forms). It ran with `-race` before the
+bar's spacing and More's press changed, and the bar's 39 tests of then ten times over: no race. gofmt, `go vet ./...`
+and `make docs-check` are clean. Of `cmd/bridge` only the tests that read the repository's sources ran. `make test`,
+which is the whole suite, and `make build-all` were not run.
 
 ### Not verified
 
-Safari, Firefox and a real finger, and the bridge's player with a real DAC: its answers came from the script.
+Safari, Firefox and a real finger, and the bridge's player with a real DAC: its answers came from the script. The larger
+fonts were set as Chrome's own font size, through its DevTools; no other browser was tried with one.
