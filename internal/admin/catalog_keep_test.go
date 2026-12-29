@@ -41,6 +41,24 @@ func readCatalog(t *testing.T, srv *Server) *librarycat.Catalog {
 	return cat
 }
 
+// readBesideABuild is what a reader gets while the test holds a build. One that
+// waits for that build fails the test, and does not hang it.
+func readBesideABuild(t *testing.T, srv *Server) *librarycat.Catalog {
+	t.Helper()
+	var cat *librarycat.Catalog
+	var err error
+	answered := make(chan struct{})
+	go func() {
+		defer close(answered)
+		cat, err = srv.libraryCatalog(context.Background())
+	}()
+	waitClosed(t, answered, "the reader's answer while a build is under way")
+	if err != nil {
+		t.Fatalf("library catalog: %v", err)
+	}
+	return cat
+}
+
 // fullScan runs one full scan and moves the epoch after it, as serve does.
 func fullScan(t *testing.T, srv *Server) {
 	t.Helper()
@@ -216,16 +234,8 @@ func TestAnOldCatalogAfterAnIdleScanIsServedAndRefreshedBehind(t *testing.T) {
 
 	builds, _, letGo := holdCatalogBuilds(t, srv)
 	fullScan(t, srv)
-	var got *librarycat.Catalog
-	var err error
-	answered := make(chan struct{})
-	go func() {
-		defer close(answered)
-		got, err = srv.libraryCatalog(context.Background())
-	}()
-	waitClosed(t, answered, "the reader's answer while a build is under way")
-	if err != nil || got != first {
-		t.Fatalf("the reader got another catalog than the one that stood (%v)", err)
+	if readBesideABuild(t, srv) != first {
+		t.Fatal("the reader got another catalog than the one that stood")
 	}
 	if kept := srv.catalog.Load(); !kept.builtAt.Equal(builtAt) {
 		t.Errorf("the catalog kept says it was built at %v, want %v: its refresh would never come", kept.builtAt, builtAt)

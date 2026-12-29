@@ -52,6 +52,17 @@ func runUntilStopped(t *testing.T, run func(context.Context), letGo func()) (sto
 	return cancel, done
 }
 
+// waitAll waits for a group as waitClosed does for a channel.
+func waitAll(t *testing.T, group *sync.WaitGroup, what string) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		group.Wait()
+	}()
+	waitClosed(t, done, what)
+}
+
 // scanEnded is a full scan's end as serve's loop takes it. It has to return at
 // once, whatever the warm is doing.
 func scanEnded(t *testing.T, srv *Server) {
@@ -132,7 +143,7 @@ func TestAnIdleScansWarmBuildsOnlyForAnOldCatalog(t *testing.T) {
 			}()
 			if tc.old {
 				waitClosed(t, held, "the build behind the old catalog")
-				if readCatalog(t, srv) != first {
+				if readBesideABuild(t, srv) != first {
 					t.Error("a reader during that build did not get the catalog that stood")
 				}
 				select {
@@ -232,14 +243,9 @@ func TestAReaderDuringTheWarmJoinsItsBuild(t *testing.T) {
 			}
 		})
 	}
-	all := make(chan struct{})
-	go func() {
-		defer close(all)
-		looked.Wait()
-	}()
-	waitClosed(t, all, "the readers' look at the watermark")
+	waitAll(t, &looked, "the readers' look at the watermark")
 	letGo()
-	answered.Wait()
+	waitAll(t, &answered, "the readers' answers")
 	for i := range readers {
 		if want := []string{albumA, albumB}; errs[i] != nil || !slices.Equal(got[i], want) {
 			t.Errorf("reader %d got %q (%v), want %q", i, got[i], errs[i], want)
@@ -300,11 +306,16 @@ func TestAWarmThatIsAlwaysOvertakenGivesUp(t *testing.T) {
 	seedAndScan(t, srv, root, albumA)
 	builds := countCatalogBuilds(t, srv)
 	count := catalogBuiltHookForTests
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	catalogBuiltHookForTests = func() {
 		count()
 		srv.InvalidateLibraryCatalog()
+		if builds.Load() == 10 {
+			cancel() // the end of a warm that never gives up
+		}
 	}
-	srv.WarmLibraryCatalog(context.Background())
+	srv.WarmLibraryCatalog(ctx)
 	if n := builds.Load(); n != 3 {
 		t.Errorf("%d builds, want 3", n)
 	}

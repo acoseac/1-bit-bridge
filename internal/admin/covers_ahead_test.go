@@ -325,8 +325,7 @@ func TestACopyARequestsFlightWroteIsNotThePasss(t *testing.T) {
 	held, letGo := r.hold(t, "asked")
 	joining := r.secondAsk(key)
 
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- fetchArtwork(t, r.srv, "/api/library/artwork/"+key+"?size=500") }()
+	answered := r.request(t, key)
 	waitClosed(t, held, "the request's copy")
 	passed := make(chan struct{})
 	go func() {
@@ -337,7 +336,7 @@ func TestACopyARequestsFlightWroteIsNotThePasss(t *testing.T) {
 	time.Sleep(50 * time.Millisecond) // from its last step to the flight; a pass that comes later finds the copy
 	letGo()
 	waitClosed(t, passed, "the end of the pass")
-	if rw := <-answered; rw.Code != http.StatusOK || longestSide(t, rw.Body.Bytes()) != 500 {
+	if rw := answerOf(t, answered); rw.Code != http.StatusOK || longestSide(t, rw.Body.Bytes()) != 500 {
 		t.Errorf("the request was answered %d with %d bytes, want a 500 px cover", rw.Code, rw.Body.Len())
 	}
 	if got := r.done(); !slices.Equal(got, []string{"asked"}) {
@@ -345,6 +344,26 @@ func TestACopyARequestsFlightWroteIsNotThePasss(t *testing.T) {
 	}
 	if len(r.rests) != 0 || len(logs.Lines(coversMadeLine)) != 0 {
 		t.Errorf("the pass rested %v and logged %q for a copy it did not write", r.rests, logs.Lines(coversMadeLine))
+	}
+}
+
+// request asks for key's cover as the Albums page does, beside whatever runs.
+func (r *coverRig) request(t *testing.T, key string) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- fetchArtwork(t, r.srv, "/api/library/artwork/"+key+"?size=500") }()
+	return answered
+}
+
+// answerOf waits for a request's answer, within a bound.
+func answerOf(t *testing.T, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	select {
+	case rw := <-answered:
+		return rw
+	case <-time.After(bgScansWaitBound):
+		t.Fatalf("the request was not answered within %v", bgScansWaitBound)
+		return nil
 	}
 }
 
@@ -380,8 +399,7 @@ func TestARequestForTheCoverInHandWaitsForItAndGetsIt(t *testing.T) {
 	r.srv.askCovers()
 	waitClosed(t, held, "the pass's copy")
 
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- fetchArtwork(t, r.srv, "/api/library/artwork/"+key+"?size=500") }()
+	answered := r.request(t, key)
 	waitClosed(t, joining, "the request for the cover in hand")
 	select {
 	case rw := <-answered:
@@ -389,13 +407,8 @@ func TestARequestForTheCoverInHandWaitsForItAndGetsIt(t *testing.T) {
 	case <-time.After(50 * time.Millisecond): // one that does not wait has its answer by now
 	}
 	letGo()
-	select {
-	case rw := <-answered:
-		if rw.Code != http.StatusOK || !bytes.Equal(rw.Body.Bytes(), r.copyOf(t, key)) {
-			t.Errorf("the request was answered %d with %d bytes, want the copy the pass made", rw.Code, rw.Body.Len())
-		}
-	case <-time.After(bgScansWaitBound):
-		t.Fatal("the request was not answered once the copy was made")
+	if rw := answerOf(t, answered); rw.Code != http.StatusOK || !bytes.Equal(rw.Body.Bytes(), r.copyOf(t, key)) {
+		t.Errorf("the request was answered %d with %d bytes, want the copy the pass made", rw.Code, rw.Body.Len())
 	}
 	if got := r.done(); !slices.Equal(got, []string{"in hand"}) {
 		t.Errorf("copies made: %q, want one for the pass and the request together", got)
