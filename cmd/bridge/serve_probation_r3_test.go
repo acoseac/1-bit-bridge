@@ -322,7 +322,7 @@ func TestATailnetListenerThatFailsIsAFailedStart(t *testing.T) {
 // a closed listener alone is no proof of either.
 func TestOnlyACloseServeBeganEndsItsTailnetListenerCleanly(t *testing.T) {
 	closed := fmt.Errorf("tsnet: %w", net.ErrClosed)
-	running := startTsnetFront(context.Background(), newFakeTsnetNode(), http.NotFoundHandler(), "127.0.0.1:0", false, io.Discard)
+	running := startTsnetFront(context.Background(), newFakeTsnetNode(), http.NotFoundHandler(), "127.0.0.1:0", false, tsnetStartNotice, io.Discard)
 	t.Cleanup(func() { running.stop(context.Background()) })
 	if tailnetEndIsServes(running, closed) {
 		t.Error("a closed listener with no close of serve's ends the start cleanly")
@@ -330,7 +330,7 @@ func TestOnlyACloseServeBeganEndsItsTailnetListenerCleanly(t *testing.T) {
 	if !tailnetEndIsServes(running, http.ErrServerClosed) {
 		t.Error("the server's own closed answer does not end the start cleanly")
 	}
-	stopping := startTsnetFront(context.Background(), newFakeTsnetNode(), http.NotFoundHandler(), "127.0.0.1:0", false, io.Discard)
+	stopping := startTsnetFront(context.Background(), newFakeTsnetNode(), http.NotFoundHandler(), "127.0.0.1:0", false, tsnetStartNotice, io.Discard)
 	stopping.stop(context.Background())
 	if !tailnetEndIsServes(stopping, closed) {
 		t.Error("a closed listener once serve's stop of the tailnet had begun does not end the start cleanly")

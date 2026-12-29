@@ -836,6 +836,9 @@ Notes:
 - The tailnet identity persists at `<dataDir>/tailscale` on the `/data`
   volume, so `TS_AUTHKEY` is only needed on the **first** start — later
   restarts reuse the saved node state.
+- The bridge keeps trying until the node is up, however late the internet
+  comes back, and while it waits for a sign-in, the latest login link in its
+  log can be used.
 - Without `tailscale.hostname`, a node already registered keeps its name and
   a new one registers as `1-bit-bridge`; a library rename never renames it.
 - The node uploads **no Tailscale diagnostic logs** (and no network flow

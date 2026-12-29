@@ -1361,6 +1361,10 @@ type TailscaleStatus struct {
 	// still has its built-in node, which only a restart takes down: until
 	// then the bridge may stay reachable through it.
 	DisablePending bool `json:"disablePending,omitempty"`
+	// Starting reports that the built-in node isn't up yet and that no start
+	// of it has failed: the bridge keeps trying. The words are the page's
+	// (renderTailscaleTile), and no error stands beside it.
+	Starting bool `json:"starting,omitempty"`
 	// PublicMode reports whether the bridge is in public/autocert mode,
 	// where the Tailscale auto-pilot doesn't apply at all. The tile
 	// hides itself in that case rather than showing a "Disabled"

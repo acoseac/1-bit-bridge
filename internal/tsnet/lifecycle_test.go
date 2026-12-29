@@ -17,7 +17,7 @@ import (
 // Start and Close, when Close lands while Start is still bringing the node
 // up. Upstream's Close "must not be called before or concurrently with
 // Start", and the wrapper's Start runs the long part of upstream's start
-// (interactive auth can hold it for minutes) outside its lock, so a Close in
+// (interactive auth can hold it for days) outside its lock, so a Close in
 // that window found nothing published and closed nothing. The start then
 // published a node nothing would ever close. Each test drives the real Start
 // and Close with a fake upstream node (Server.newNode).
@@ -130,6 +130,49 @@ func TestStartThenCloseClosesTheNodeOnce(t *testing.T) {
 	}
 	n.mustHaveBeenClosedOnceAfterItsStart(t)
 	mustNotBeStarted(t, s)
+}
+
+// TestStatusOfANodeThatIsNotUp: Status answers ErrNotUp before the start, while
+// it runs, once it has failed and after Close, so that the console tells a node
+// that is on its way from one whose status fails. A node that is up answers for
+// itself.
+func TestStatusOfANodeThatIsNotUp(t *testing.T) {
+	mustNotBeUp := func(when string, s *Server) {
+		t.Helper()
+		if st, err := s.Status(t.Context()); st != nil || !errors.Is(err, ErrNotUp) {
+			t.Errorf("%s: Status = %v, %v, want nil, %v", when, st, err, ErrNotUp)
+		}
+	}
+	entered, answer := make(chan struct{}), make(chan error, 1)
+	s := newFakeNodeServer(t, &fakeNode{up: func(context.Context) (*ipnstate.Status, error) {
+		close(entered)
+		return nil, <-answer
+	}})
+	mustNotBeUp("before the start", s)
+	started := startInBackground(t, s)
+	select {
+	case <-entered:
+	case err := <-started:
+		t.Fatalf("the start ended before it reached the node: %v", err)
+	}
+	mustNotBeUp("while the start runs", s)
+	answer <- errors.New("refused")
+	if err := <-started; err == nil {
+		t.Error("a refused start reported the node up")
+	}
+	mustNotBeUp("once the start has failed", s)
+
+	up := newFakeNodeServer(t, &fakeNode{})
+	if err := up.Start(context.Background()); err != nil {
+		t.Fatalf("Start = %v, want nil", err)
+	}
+	if _, err := up.Status(t.Context()); err == nil || errors.Is(err, ErrNotUp) {
+		t.Errorf("Status of a node that is up = %v, want the node's own answer", err)
+	}
+	if err := up.Close(); err != nil {
+		t.Errorf("Close = %v, want nil", err)
+	}
+	mustNotBeUp("after Close", up)
 }
 
 // newFakeNodeServer is a Server whose upstream node is n. Whatever Start
@@ -286,5 +329,56 @@ func (n *fakeNode) mustHaveBeenClosedOnceAfterItsStart(t *testing.T) {
 	}
 	if overlap {
 		t.Error("the node was closed while its start was still running, which upstream forbids")
+	}
+}
+
+// TestAHeldBackSignInIsWaitedFor: Tailscale's server can answer a sign-in with
+// "too many, try later". The node waits as long as it is told and tries again
+// by itself, while upstream's Up returns. So Start waits for the same node
+// again, until it is up, is refused, or the start is stopped.
+func TestAHeldBackSignInIsWaitedFor(t *testing.T) {
+	heldBack := errors.New("tsnet.Up: backend: node registration rate limited; will retry after 30s")
+	refused := errors.New("tsnet.Up: backend: invalid key: unable to validate API key")
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	for _, c := range []struct {
+		name  string
+		ctx   context.Context
+		ups   []func() error // what each wait for the node answers
+		wants error
+	}{
+		{"then it is up", t.Context(), []func() error{
+			func() error { return heldBack }, func() error { return heldBack }, func() error { return nil }}, nil},
+		{"then its key is refused", t.Context(), []func() error{
+			func() error { return heldBack }, func() error { return refused }}, refused},
+		{"then the start is stopped", ctx, []func() error{
+			func() error { return heldBack }, func() error { stop(); return heldBack }}, context.Canceled},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			waits := 0
+			n := &fakeNode{up: func(context.Context) (*ipnstate.Status, error) {
+				if waits++; waits > len(c.ups) {
+					return nil, errors.New("waited for once more than this case has answers")
+				}
+				if err := c.ups[waits-1](); err != nil {
+					return nil, err
+				}
+				return &ipnstate.Status{}, nil
+			}}
+			s := newFakeNodeServer(t, n)
+			if err := s.Start(c.ctx); !errors.Is(err, c.wants) {
+				t.Errorf("Start = %v, want %v", err, c.wants)
+			}
+			if waits != len(c.ups) {
+				t.Errorf("the node was waited for %d time(s), want %d", waits, len(c.ups))
+			}
+			if built := n.built(); built != 1 {
+				t.Errorf("%d nodes were built, want one", built)
+			}
+			if err := s.Close(); err != nil {
+				t.Errorf("Close = %v", err)
+			}
+			n.mustHaveBeenClosedOnceAfterItsStart(t)
+		})
 	}
 }

@@ -214,6 +214,10 @@ var (
 	// IDs, then a space or its end, is matched, and the IDs are kept.
 	dacTextRe = regexp.MustCompile(`(^|\s)(dac\s*=\s*)"([0-9a-fA-F]{4}:[0-9a-fA-F]{4})(?: (?:[^"\\]|\\.)*)?"`)
 	dacJSONRe = regexp.MustCompile(`(^|[\s{,])("dac"\s*:\s*)"([0-9a-fA-F]{4}:[0-9a-fA-F]{4})(?: (?:[^"\\]|\\.)*)?"`)
+	// signInLinkRe matches an address under Tailscale's login host, as the
+	// built-in node prints its sign-in link, to white space, a quote or an
+	// escape.
+	signInLinkRe = regexp.MustCompile(`https://login\.tailscale\.com/[^\s"\\]*`)
 	// quotedPathRe matches an absolute path inside a quoted value, to the
 	// CLOSING QUOTE rather than to the first space.
 	//
@@ -280,7 +284,9 @@ var (
 //
 // Beside those, it drops a DAC's product string from the player's lines that
 // name a DAC and keeps the DAC's USB IDs (dacTextRe, dacJSONRe; B882L): a
-// unit's product string can hold its serial and its port.
+// unit's product string can hold its serial and its port. And it replaces
+// Tailscale's sign-in links (signInLinkRe; B1982): whoever opens one can add
+// this bridge's node to a tailnet of their own.
 //
 // Known limitation, stated rather than hidden: an UNQUOTED absolute path
 // containing a space leaves its tail behind, because the unquoted rule stops
@@ -301,6 +307,7 @@ func redactLogLine(line string) string {
 	// goes as its handler wrote it, before a path rule has read any of it.
 	line = dacTextRe.ReplaceAllString(line, `${1}${2}"${3}"`)
 	line = dacJSONRe.ReplaceAllString(line, `${1}${2}"${3}"`)
+	line = signInLinkRe.ReplaceAllString(line, "<sign-in link>")
 	// Quoted first: it is the more specific rule, and once it has replaced a
 	// value there is no '/' left inside for the unquoted rules to re-match.
 	line = escapedPathRe.ReplaceAllString(line, `\"<path>\"`)

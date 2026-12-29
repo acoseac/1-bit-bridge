@@ -31,8 +31,10 @@ console.log(JSON.stringify(shown));
 // error, or, where there is none, what that means until then: words that hold
 // for a node that runs, starts or failed. It says "Disabled" only once nothing
 // is wired, and "Inactive" for a cli mode with no program. A public bridge
-// hides the tile, but while such a node waits for the restart. An error's
-// markup is text. The built-in node says it has a certificate and never when it
+// hides the tile, but while such a node waits for the restart. A node that isn't
+// up yet and that nothing turned off is "Starting…", a warning and no error,
+// with what Tailscale may ask of the owner (backlog B1982). An error's markup
+// is text. The built-in node says it has a certificate and never when it
 // ends, so no status here gives a date, and the Cert row reads none. Each status
 // is held to the names the server marshals too, so the tile cannot read one that
 // no bridge sends. The Settings form's save of the mode redraws the tile.
@@ -52,6 +54,11 @@ func TestTheTailscaleTileSaysOffAfterARestart(t *testing.T) {
 	}
 
 	const waits, untilThen = "Off after a restart", "Until then the bridge may stay reachable through its built-in Tailscale node."
+	const starts, notYet = "Starting…", "Not connected yet. The bridge keeps trying. If Tailscale asks for a sign-in, " +
+		"open the latest link in the bridge's log. To read it, open Diagnostics, Export logs, choose Everything and " +
+		"Last 24 hours, leave redaction off and download the log. " +
+		"If it asks for approval, approve this device in Tailscale's admin console."
+	const failed = "Tailscale didn't start. The reason is in the bridge's log."
 	cases := []struct {
 		name, status string
 		hidden       bool
@@ -84,6 +91,21 @@ func TestTheTailscaleTileSaysOffAfterARestart(t *testing.T) {
 		{"a public bridge, off, the node wired",
 			`{"mode":"disabled","publicMode":true,"disablePending":true,"cliAvailable":true,"certPresent":true}`,
 			false, waits + " " + untilThen},
+		{"the node not up yet",
+			`{"mode":"tsnet","starting":true,"cliAvailable":true}`,
+			false, starts + " " + notYet},
+		{"the node's start failed",
+			`{"mode":"tsnet","cliAvailable":true,"lastError":"` + failed + `"}`,
+			false, "Error " + failed},
+		{"off, the wired node not up yet",
+			`{"mode":"disabled","disablePending":true,"starting":true,"cliAvailable":true}`,
+			false, waits + " " + untilThen},
+		{"a public bridge, the node not up yet",
+			`{"mode":"tsnet","publicMode":true,"starting":true,"cliAvailable":true}`,
+			true, ""},
+		{"a public bridge, off, the wired node not up yet",
+			`{"mode":"disabled","publicMode":true,"disablePending":true,"starting":true,"cliAvailable":true}`,
+			false, waits + " " + untilThen},
 	}
 	statuses := make([]json.RawMessage, 0, len(cases))
 	for _, tc := range cases {
@@ -110,6 +132,8 @@ func TestTheTailscaleTileSaysOffAfterARestart(t *testing.T) {
 				tc.name, got.Hidden, pageText(got.Status), tc.hidden, tc.text, got.Status)
 		} else if !tc.hidden && got.Cert != "—" {
 			t.Errorf("%s: the Cert row reads %q of a certificate with no date", tc.name, got.Cert)
+		} else if strings.HasPrefix(tc.text, starts) && !strings.Contains(got.Status, `<span class="badge warn">`) {
+			t.Errorf("%s: its badge is not in the warning colour: %s", tc.name, got.Status)
 		}
 	}
 
@@ -117,5 +141,35 @@ func TestTheTailscaleTileSaysOffAfterARestart(t *testing.T) {
 	if !strings.Contains(settings, `if (["live", "restart"].includes(r?.fields?.tailscaleMode?.status)) {`) ||
 		!strings.Contains(settings, `void API.get("/api/tailscale/status").then(renderTailscaleTile).catch(() => {});`) {
 		t.Error("the Settings form's save of tailscaleMode does not redraw the Tailscale tile from a status it reads")
+	}
+}
+
+// TestTheStartingTileNamesTheExportsChoices: the sign-in link is an info line,
+// which the log download's own choices, warnings of the last hour, leave out.
+// So the tile says what to choose, in the words the Diagnostics page has.
+func TestTheStartingTileNamesTheExportsChoices(t *testing.T) {
+	var said string
+	for line := range strings.Lines(readConsoleJS(t, "static/app.js")) {
+		if strings.Contains(line, "open the latest link in the bridge's log") {
+			said += line
+		}
+	}
+	page, err := os.ReadFile("templates/diagnostics.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for words, control := range map[string]string{
+		"Export logs":   "<h2>Export logs</h2>",
+		"Everything":    `<option value="all">Everything</option>`,
+		"Last 24 hours": `<option value="24h">Last 24 hours</option>`,
+		"redaction":     `id="logs-redact"`,
+		"download":      "Download log",
+	} {
+		if !strings.Contains(said, words) {
+			t.Errorf("the tile of a node that is starting does not say %q: %q", words, said)
+		}
+		if !strings.Contains(string(page), control) {
+			t.Errorf("the Diagnostics page has no %q, which the tile sends its reader to", control)
+		}
 	}
 }
