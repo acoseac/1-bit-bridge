@@ -17,8 +17,13 @@ import (
 type dlnaDiscoveryLifecycle struct {
 	clients     []*discovery.SSDPDiscoveryClient // one per LAN-eligible interface
 	snapshotter api.RendererDiscoverySnapshotter
+	stop        func() // a stand-in search's (dlnaBootNetwork.Search)
 	log         *slog.Logger
 }
+
+// dlnaSearchStarter starts a search for players: what it finds, nil where it
+// did not start, and its stop.
+type dlnaSearchStarter func() (found api.RendererDiscoverySnapshotter, stop func())
 
 // startDLNADiscoveryIfEnabled wires the SSDP MediaRenderer
 // discovery client when the operator opted in via
@@ -29,7 +34,7 @@ type dlnaDiscoveryLifecycle struct {
 //     the MediaServer being up, so an iOS client seeing the flag
 //     can trust the UDN namespace is coherent.
 //
-// Returns a nil-safe lifecycle in all paths (caller defers
+// Returns a nil-safe lifecycle in all paths (serve's teardown calls
 // `.Stop()` without nil check). Failure to start (interface pick
 // failed, bind error) is logged at WARN + the bridge continues
 // without renderer discovery; matches the "additive features fail
@@ -39,6 +44,7 @@ func startDLNADiscoveryIfEnabled(
 	cfg *config.Config,
 	dlnaEnabled bool,
 	logger *slog.Logger,
+	network *dlnaBootNetwork,
 ) *dlnaDiscoveryLifecycle {
 	log := logger.With(slog.String("component", "dlna-discovery"))
 	if !cfg.DLNA.Discovery.Enabled {
@@ -51,6 +57,10 @@ func startDLNADiscoveryIfEnabled(
 		// `rendererDiscovery` feature-flag contract.
 		log.Warn("DLNA renderer discovery refused — MediaServer is not enabled (gated AND-wise)")
 		return &dlnaDiscoveryLifecycle{log: log}
+	}
+	if network != nil && network.Search != nil {
+		found, stop := network.Search()
+		return &dlnaDiscoveryLifecycle{snapshotter: found, stop: stop, log: log}
 	}
 
 	// LAN-eligible interface set — symmetric with the server-side SSDP
@@ -112,6 +122,9 @@ func (d *dlnaDiscoveryLifecycle) Stop() {
 	}
 	for _, c := range d.clients {
 		c.Stop()
+	}
+	if d.stop != nil {
+		d.stop()
 	}
 }
 

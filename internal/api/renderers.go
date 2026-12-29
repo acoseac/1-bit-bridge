@@ -24,7 +24,8 @@ import (
 // clients without `BridgeRendererDiscovery` (PR 6) simply ignore
 // the flag + never call the endpoint.
 func (s *Server) renderers(w http.ResponseWriter, _ *http.Request) {
-	if s.rendererDiscovery == nil {
+	found := s.rendererDiscovery.Load()
+	if found == nil {
 		// API-shaped JSON 404 (NOT http.NotFound's plain-text
 		// body) so iOS-side error parsing stays consistent with
 		// every other /v1 endpoint. Per CodeRabbit MINOR
@@ -36,7 +37,7 @@ func (s *Server) renderers(w http.ResponseWriter, _ *http.Request) {
 	// Snapshot is a stable-sorted copy of the cache; cheap (RLock
 	// + slice copy of typically <20 entries). The cache itself
 	// stays live; we return a defensive copy.
-	resp := RenderersResponse{Renderers: s.rendererDiscovery.Snapshot()}
+	resp := RenderersResponse{Renderers: (*found).Snapshot()}
 	if resp.Renderers == nil {
 		resp.Renderers = []RendererInfo{}
 	}

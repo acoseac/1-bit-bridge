@@ -42,9 +42,7 @@ func TestRenderersHandler_404WhenDiscoveryNotWired(t *testing.T) {
 }
 
 func TestRenderersHandler_200WithEmptyCache(t *testing.T) {
-	s := &Server{
-		rendererDiscovery: &stubRendererDiscovery{entries: nil},
-	}
+	s := (&Server{}).WithRendererDiscovery(&stubRendererDiscovery{entries: nil})
 	rec := httptest.NewRecorder()
 	s.renderers(rec, httptest.NewRequest(http.MethodGet, "/v1/renderers", nil))
 	if rec.Code != http.StatusOK {
@@ -58,19 +56,17 @@ func TestRenderersHandler_200WithEmptyCache(t *testing.T) {
 }
 
 func TestRenderersHandler_200WithPopulatedCache(t *testing.T) {
-	s := &Server{
-		rendererDiscovery: &stubRendererDiscovery{entries: []RendererInfo{
-			{
-				UDN:               "uuid:test-1",
-				FriendlyName:      "Chord 2go",
-				Manufacturer:      "Chord Electronics",
-				ControlURL:        "http://192.168.1.42:8080/avt/control",
-				EventURL:          "http://192.168.1.42:8080/avt/event",
-				SinkProtocolInfos: []string{"http-get:*:audio/x-dsf:*"},
-				LastSeenAt:        time.Date(2026, 5, 26, 12, 0, 0, 0, time.UTC),
-			},
-		}},
-	}
+	s := (&Server{}).WithRendererDiscovery(&stubRendererDiscovery{entries: []RendererInfo{
+		{
+			UDN:               "uuid:test-1",
+			FriendlyName:      "Chord 2go",
+			Manufacturer:      "Chord Electronics",
+			ControlURL:        "http://192.168.1.42:8080/avt/control",
+			EventURL:          "http://192.168.1.42:8080/avt/event",
+			SinkProtocolInfos: []string{"http-get:*:audio/x-dsf:*"},
+			LastSeenAt:        time.Date(2026, 5, 26, 12, 0, 0, 0, time.UTC),
+		},
+	}})
 	rec := httptest.NewRecorder()
 	s.renderers(rec, httptest.NewRequest(http.MethodGet, "/v1/renderers", nil))
 	if rec.Code != http.StatusOK {

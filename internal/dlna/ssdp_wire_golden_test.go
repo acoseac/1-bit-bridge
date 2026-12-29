@@ -365,7 +365,7 @@ func (l *closeObservedListener) Close() error {
 // TestTheMediaServerStartsOnTheEndpointsThatBind pins what Start makes of an
 // endpoint that cannot join the group: it is logged and skipped, and the
 // server starts, announces and reports on the others; with none left, Start
-// fails with the error the wiring reads as "DLNA disabled" and takes the
+// fails with the error the wiring reads as a start that failed and takes the
 // HTTP listener back down.
 func TestTheMediaServerStartsOnTheEndpointsThatBind(t *testing.T) {
 	t.Run("one_of_two_binds", func(t *testing.T) {

@@ -148,8 +148,8 @@ type Server struct {
 	upscaleEnabled         func() bool                  // LIVE; mirrors cfg.Upscale.Enabled AND the sox probe
 	carPlayOptimizeEnabled func() bool                  // LIVE predicate; gated AND-wise on upscaleEnabled by the wiring layer
 	dsdRenderEnabled       func() bool                  // LIVE predicate: the DSD-render caps (operator flag ∧ ffmpeg decoders), gated AND-wise on upscaleEnabled by the wiring layer
-	dlnaEnabled            bool                         // mirrors cfg.DLNA.Enabled AND shouldEnableDLNA(...) — opt-in LAN-only DLNA MediaServer
-	rendererDiscovery      RendererDiscoverySnapshotter // nil unless WithRendererDiscovery wired — opt-in SSDP MediaRenderer cache for /v1/renderers
+	dlnaEnabled            atomic.Bool                  // the opt-in LAN-only DLNA MediaServer runs; serve may set it while requests are answered (B1981)
+	rendererDiscovery      atomicRendererDiscoveryCache // nil unless WithRendererDiscovery wired — opt-in SSDP MediaRenderer cache for /v1/renderers
 	upscaleEnqueuer        UpscaleEnqueuer              // nil unless WithUpscaleEnqueuer wired (Phase 2.5)
 	walkableRootForTest    func(string) (string, error) // nil in production; a test's stand-in for fsutil.WalkableRoot (folderWalkPath)
 	upscaleStatsProvider   UpscaleStatsProvider         // nil unless WithUpscaleStats wired (v1.2 management UI)
@@ -932,9 +932,9 @@ func (s *Server) dsdRenderActive() bool {
 // the DLNA listener as its ArtworkSource whenever it starts the listener,
 // so "listener up" is also "route mounted"; the second term is what keeps
 // the flag honest on a bridge whose artwork dir is unwired (ServeArtwork
-// would 503).
-func (s *Server) dlnaArtworkActive() bool {
-	return s.dlnaEnabled && s.artworkDirs != nil
+// would 503). dlnaOn is the health response's one reading of the first.
+func (s *Server) dlnaArtworkActive(dlnaOn bool) bool {
+	return dlnaOn && s.artworkDirs != nil
 }
 
 // WithDLNA toggles the `dlnaServer` advertisement in
@@ -952,9 +952,10 @@ func (s *Server) dlnaArtworkActive() bool {
 // with `enabled = true`. Passing `true` from a public-mode deploy
 // would advertise a capability the actual server refuses to bind —
 // the upstream gate enforces the safety invariant; this method is
-// the bookkeeping for the capability advertisement.
+// the bookkeeping for the capability advertisement. Serve calls it once
+// the MediaServer runs, which may be while requests are answered (B1981).
 func (s *Server) WithDLNA(enabled bool) *Server {
-	s.dlnaEnabled = enabled
+	s.dlnaEnabled.Store(enabled)
 	return s
 }
 
@@ -979,6 +980,10 @@ type RendererDiscoverySnapshotter interface {
 	// when no renderers are cached.
 	Snapshot() []RendererInfo
 }
+
+// atomicRendererDiscoveryCache holds what WithRendererDiscovery wired, nil
+// without it: requests read it while serve may set it (B1981).
+type atomicRendererDiscoveryCache = atomic.Pointer[RendererDiscoverySnapshotter]
 
 // RendererInfo is the api-package-local wire shape for
 // `GET /v1/renderers`. Structurally mirrors
@@ -1018,9 +1023,14 @@ type RenderersResponse struct {
 // (sibling DLNA MediaServer must be running) so iOS clients get
 // a consistent capability picture — running renderer discovery
 // without the MediaServer is a coherent operator choice but
-// outside the v1 supported surface.
+// outside the v1 supported surface. Like WithDLNA, it may be called
+// while requests are answered.
 func (s *Server) WithRendererDiscovery(snap RendererDiscoverySnapshotter) *Server {
-	s.rendererDiscovery = snap
+	var found *RendererDiscoverySnapshotter
+	if snap != nil {
+		found = &snap
+	}
+	s.rendererDiscovery.Store(found)
 	return s
 }
 
@@ -2149,6 +2159,10 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	if s.mediaResolver != nil {
 		feats = append(feats, "directMediaV1")
 	}
+	// Read once for the four features that need the DLNA MediaServer: it may
+	// start while this response is built (B1981), which then shows all of
+	// them or none.
+	dlnaOn := s.dlnaEnabled.Load()
 	// `dlnaArtwork` advertises `/dlna/artwork/{key}` on the DLNA listener:
 	// the same bytes as `/v1/artwork/{key}`, unauthenticated on the LAN
 	// like `/dlna/file/`, so a renderer — which cannot send a bearer
@@ -2160,7 +2174,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	// up (the route lives on its mux) and the artwork read path must be
 	// wired (without it ServeArtwork answers 503 to every key). Alpha-sorts
 	// between `diagnosticsSummary` and `dlnaServer` (dia < dlnaA < dlnaS).
-	if s.dlnaArtworkActive() {
+	if s.dlnaArtworkActive(dlnaOn) {
 		feats = append(feats, "dlnaArtwork")
 	}
 	// `dlnaServer` advertises the bridge's opt-in LAN-only DLNA
@@ -2170,7 +2184,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	// SSDP-discovered renderers and bridge-routed DLNA delivery; the
 	// actual MediaServer binding lives in cmd/bridge/main.go and refuses
 	// to start in public deployment mode regardless of this flag.
-	if s.dlnaEnabled {
+	if dlnaOn {
 		feats = append(feats, "dlnaServer")
 	}
 	// `dsdRender` advertises the DSD → PCM renditions: `POST /v1/upscale`
@@ -2189,7 +2203,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	// Same gate as `dlnaServer`: the route lives on the DLNA listener,
 	// which public mode never starts. Alpha-sorts between `dsdRender`
 	// and `favorites` (dsdR < dsdS < f).
-	if s.dlnaEnabled {
+	if dlnaOn {
 		feats = append(feats, "dsdSilence")
 	}
 	// `favorites` advertises GET/PUT /v1/favorites (the user-wide track +
@@ -2316,7 +2330,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	// = true` AND the LAN-eligible interface picker succeeded).
 	// Alpha-sorted between `pushEventsSupported` and
 	// `upscaleCompleteEvents` (p < r < u).
-	if s.dlnaEnabled && s.rendererDiscovery != nil {
+	if dlnaOn && s.rendererDiscovery.Load() != nil {
 		feats = append(feats, "rendererDiscovery")
 	}
 	// sampleFormat is a library fact, like firstIndexedAt (backlog B513):

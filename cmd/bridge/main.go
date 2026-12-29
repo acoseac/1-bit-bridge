@@ -5481,10 +5481,12 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// deployment mode by `dlna.ShouldEnableDLNA` regardless of the
 	// operator's `cfg.DLNA.Enabled` value — the gate is non-
 	// overridable. nil-safe lifecycle: when disabled or setup fails,
-	// the returned wrapper's Stop is a no-op and `dlnaEnabled` is
-	// false. The `dlnaEnabled` flag flows into `apiSrv.WithDLNA(...)`
-	// below so /v1/health.features advertises `dlnaServer` and
-	// `dsdSilence` in lockstep with the actual running listener.
+	// the returned wrapper's Stop is a no-op. Where the computer has no
+	// network yet, serve goes on without one and tries again until the
+	// MediaServer runs (B1981); each attempt is `tryDLNA`'s, below, and
+	// `apiSrv.WithDLNA(...)` is told there, so /v1/health.features
+	// advertises `dlnaServer` and `dsdSilence` in lockstep with the actual
+	// running listener.
 	// UPnP UPSTREAM ingestion + file-serving proxy. Opt-in via
 	// `upnpUpstream.enabled` in bridge.yaml. Walks each configured
 	// MediaServer's "Browse Folders" tree into the manifest at the
@@ -5517,7 +5519,7 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// apiSrv doubles as the DLNA listener's ArtworkSource: its ServeArtwork
 	// IS /v1/artwork/{key}, so /dlna/artwork/{key} serves the same bytes by
 	// construction, and `dlnaArtwork` in /v1/health advertises exactly that.
-	dlnaLC, dlnaEnabled := startDLNAIfEnabled(ctx, dlnaWiring{
+	dlnaWires := dlnaWiring{
 		Cfg:         cfg,
 		Store:       manifestStore,
 		Resolver:    apiSrv.Resolver(),
@@ -5527,14 +5529,54 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 		Logger:      logger,
 		SSDP:        ssdpSubsystem,
 		Network:     opts.dlnaNetwork,
-	})
-	dlnaOwner := dlnaLC
-	if dlnaLC != nil && dlnaLC.server != nil {
-		playerHostsDLNA(dlnaLC.server)
-		playerControl.setDLNA(dlnaLC.server)
+		Run:         &dlnaRun{},
 	}
+	var dlnaLC *dlnaLifecycle
+	var discLC *dlnaDiscoveryLifecycle
+	// tryDLNA is one attempt at the MediaServer and everything that follows
+	// from its answer, whether serve makes it here or later; it reports
+	// whether to make another. What an attempt started is the teardown's from
+	// then on, and all of it where serve's context has ended meanwhile.
+	tryDLNA := func() (again bool) {
+		lc, out := startDLNAIfEnabled(ctx, dlnaWires)
+		dlnaLC = lc
+		if ctx.Err() != nil {
+			return false
+		}
+		if out.again() {
+			return true
+		}
+		if out == dlnaRunning {
+			playerHostsDLNA(lc.server)
+			playerControl.setDLNA(lc.server)
+		}
+		// SSDP MediaRenderer discovery — opt-in via
+		// `dlna.discovery.enabled` in bridge.yaml. Gated AND-wise on
+		// the DLNA MediaServer being up so the `rendererDiscovery`
+		// feature flag in /v1/health stays coherent, and refused, with a
+		// line, once the MediaServer is off for good. When disabled, the
+		// lifecycle is a no-op + the api.Server's `rendererDiscovery` slot
+		// stays nil + the `/v1/renderers` handler returns 404.
+		discLC = startDLNADiscoveryIfEnabled(ctx, cfg, out == dlnaRunning, logger, opts.dlnaNetwork)
+		if discLC.snapshotter != nil {
+			apiSrv.WithRendererDiscovery(discLC.snapshotter)
+		}
+		// Last: from here a health response names all of a late start's
+		// features, and before it none.
+		if out == dlnaRunning {
+			apiSrv.WithDLNA(true)
+		}
+		return false
+	}
+	stopTryingDLNA := func() {}
 	defer func() {
 		discoveryStopped = true
+		// Who owns the MediaServer and the search for players is known only
+		// once no attempt can come and the last one has ended, however long
+		// that one took: the devices' withdrawal has its budget from here.
+		stopTryingDLNA()
+		dlnaOwner := dlnaLC
+		discLC.Stop()
 		budget := shutdownGrace
 		if opts.ssdpStopTimeout > 0 && opts.ssdpStopTimeout < budget {
 			budget = opts.ssdpStopTimeout
@@ -5570,19 +5612,8 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 			playerControl.stop()
 		}
 	}()
-	apiSrv.WithDLNA(dlnaEnabled)
-
-	// SSDP MediaRenderer discovery — opt-in via
-	// `dlna.discovery.enabled` in bridge.yaml. Gated AND-wise on
-	// the DLNA MediaServer being up (`dlnaEnabled` above) so the
-	// `rendererDiscovery` feature flag in /v1/health stays
-	// coherent. When disabled, the lifecycle is a no-op + the
-	// api.Server's `rendererDiscovery` slot stays nil + the
-	// `/v1/renderers` handler returns 404.
-	discLC := startDLNADiscoveryIfEnabled(ctx, cfg, dlnaEnabled, logger)
-	defer discLC.Stop()
-	if discLC.snapshotter != nil {
-		apiSrv.WithRendererDiscovery(discLC.snapshotter)
+	if tryDLNA() {
+		stopTryingDLNA = keepTryingDLNA(ctx, opts.dlnaNetwork, tryDLNA)
 	}
 
 	// (UPnP upstream wiring moved above the DLNA wiring so the DLNA
