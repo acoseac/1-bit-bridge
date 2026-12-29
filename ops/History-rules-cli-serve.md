@@ -36,9 +36,11 @@
   the ports that CHANGED, since an unchanged one was already graded
   correctly. Since backlog B125 a same-posture rewrite that names neither
   address flag keeps the install's listen and admin addresses, so that
-  first pass already grades what will be saved. A named flag or a posture
-  change still writes the new addresses, and the second pass grades only
-  the ports that changed.
+  first pass already grades what will be saved; it keeps a public console's
+  only while the same side, the bridge or a proxy, ends its TLS (backlog
+  B1875, the "A rewrite replaces the SETTINGS" bullet below). A named flag,
+  a posture change, or a console whose TLS changes sides still writes the
+  new addresses, and the second pass grades only the ports that changed.
 
 - **…and each port check, init's and both doctors', asks for the address
   the bridge will bind, after 127.0.0.1 and ::1: `doctor.Deps.APIAddress`
@@ -121,7 +123,8 @@
   where the config loads (and reports whether it did). A same-posture
   rewrite that names neither address flag overlays the file's addresses
   onto the same variables before the preflight (`addressesARewriteKeeps`,
-  backlog B125), so the preflight and the saved config still share one
+  backlog B125; a public console's only while the same side ends its TLS,
+  backlog B1875), so the preflight and the saved config still share one
   pair. **Don't seed the preflight from anything else, or build the
   config's addresses anywhere else**: a divergence reaches only the second
   pass, which runs after init has made its data dir. Where no config loads that pass now grades
@@ -160,9 +163,11 @@
   moves off :X", with no probe; the second pass grades what the rewrite
   writes in their place, as before. Since backlog B125 a same-posture
   rewrite that names neither address flag keeps both, so that list is
-  empty and the install's ports are graded as its own. A rewrite moves a
+  empty and the install's ports are graded as its own, but for the
+  console's where its TLS changes sides (below). A rewrite moves a
   port when it names `--listen-address` or `--admin-address`, or changes
-  posture. **Build that list over both roles,
+  posture, or moves a public console's TLS between the bridge and a proxy
+  (backlog B1875). **Build that list over both roles,
   never per role**: a rewrite moving the console onto the old API port
   binds that port again, and a per-role list names it, so the second pass,
   which carries the same Deps while it grades that port as the new admin
@@ -734,7 +739,8 @@
   rewrite, and `libraryRoots` when the run names no `--library` (#1040),
   and `libraryName` when it names no `--name` (#1041), and `listenAddress`
   and `adminAddress` when the run names neither address flag and the
-  posture does not change (backlog B125). It
+  posture does not change (backlog B125), a public install's `adminAddress`
+  only while the same side ends its console's TLS (backlog B1875). It
   built `bridge.yaml` from `baseConfig` and the flags and kept nothing.
   Measured with the real binary: a config naming its pair outside the data
   dir lost it, init minted a new one there and printed it as "Stable across
@@ -772,7 +778,8 @@
   in `readPriorInstall` the way it defaults `dataDir`, whose `Load` default
   is init's own. The rest (features and cadences) is the documented
   overwrite. The ports are kept when the run names neither address flag
-  and the posture does not change, read from the file and defaulted as
+  and the posture does not change (a public console's has one more
+  condition, below), read from the file and defaulted as
   `Load` defaults them (the admin address only on a loopback install). A
   posture change writes the new posture's ports. Naming either flag writes
   that address and the posture's address for the one it does not name, so
@@ -780,7 +787,61 @@
   A script that re-runs `bridge init --yes --force` expecting `:7788`
   keeps the old port. `printKept` lists an address only when a first
   install of this posture would have written another, so a default-port
-  rewrite says nothing. **A kept endpoint
+  rewrite says nothing. **A public install's console keeps its address only
+  while the same side ends its TLS, the bridge or a proxy** (2026-12-29,
+  backlog B1875). The two kinds have defaults of their own, for the reason
+  `initAddresses` gives: `0.0.0.0:7789` where the bridge ends it, and
+  `127.0.0.1:7789` where a proxy does. A rewrite that names no address and
+  moves the TLS from one side to the other gives the console the address a
+  first install of its new kind gets, whatever port the old one was on, as
+  a posture change does: the address the documentation names, and no port
+  carried over to a host it was not chosen for. The API's address is kept
+  both ways, so the comparison is the console's alone
+  (`addressesARewriteKeeps`). In the early return above it, it would give up
+  the API's as well. It is asked of a public run only: a loopback run writes
+  no proxy setting, and a stray `--admin-tls-proxy` must not cost its
+  console the port. Both addresses are final before the preflight, which so
+  asks for the new one, on its new host, and they reach the file with the
+  proxy setting in the one locked save. After that save the run names the
+  new address (`warnConsoleAddressMoved`), since a proxy, a firewall rule or
+  a bookmark can point at the old one. It names the old one by its port
+  alone, and only where it is an address the bridge would bind
+  (`config.ValidateBindAddress`): the file it was read from has passed no
+  check, so it can be any text, and `configuredPort` takes a number past the
+  last port. **Where the console's default is on the port of the address the
+  API keeps, the run ends before the preflight and before anything is
+  written** (`refuseConsoleOnTheAPIsPort`, exit 1, `--skip-doctor` or not):
+  the port checks take the two one after the other and pass both, and the
+  bridge may then not start. It asks only where this rule chose the
+  console's address, and compares the numbers alone. An API and a console on
+  two addresses may share a port on purpose, so a run that names both goes
+  through, and no other run is asked. It goes by whether the console moved and
+  not by the old address, which a public install's file can leave out. The
+  proxy setting's variable,
+  `BRIDGE_DEPLOYMENT_ADMIN_TLS_TERMINATED_BY_PROXY`, wins over the file at
+  each start. Where it says a proxy, a rewrite to the bridge's own TLS leaves
+  the console answering plain HTTP, so nothing moved and the console keeps its
+  address, rather than get the one other machines reach (`consoleTLSMoves`,
+  `config.AdminTLSProxyFromEnv`). Where the file names no address to keep, it
+  gets the one for a proxy. A rewrite to a proxy moves it whatever the
+  variable says. **Don't keep a public console's
+  address where the run moves its TLS between the bridge and a proxy (it
+  gets its new kind's default, the API keeps its own), ask that of a
+  loopback run, print the old address but for its port, or save where that
+  default is on the port the API keeps.**
+  (`TestTheConsolesAddressFollowsTheProxySetting`,
+  `TestTheAPIsAddressStaysWhereTheConsolesFollowsItsTLS`,
+  `TestTheConsolesAddressStaysWhereItsTLSDoes`,
+  `TestAnAddressFlagStillWinsWhereTheConsolesTLSChanges`,
+  `TestTheConsoleKeepsItsAddressWhereTheEnvironmentKeepsItsProxy`,
+  `TestARunThatKeepsTheConfigKeepsTheConsolesAddress`,
+  `TestALoopbackRewriteKeepsTheConsolesAddressWhateverTheProxyFlag`,
+  `TestARewriteNeverPrintsTheConsolesOldAddress`,
+  `TestThePreflightAsksForTheConsolesNewAddress`, on Linux
+  `TestInitAsksForTheConsoleWhereItsNewTLSPutsIt`, and
+  `TestAConsoleThatWouldGetTheAPIsPortRefusesTheRewrite`. The record is
+  `ops/engineering-log/2026-12/2026-12-29-b1875--fix-b1875-console-address-follows-proxy.md`.)
+  **A kept endpoint
   that names the port the rewrite moves the API off is kept, and named in
   a warning** (`warnKeptEndpointsOnAMovedPort`, 2026-09-29, backlog B61):
   measured, an install on 127.0.0.1:X listing `https://nas…:X`, rewritten
@@ -5998,6 +6059,56 @@ closed list alone: `fs.ErrNotExist`, `syscall.ENOTDIR`, or a folder that a stat
 after the failed read finds in the manifest's place. An error the look found
 stands over a stop, since it says more. The record is
 `ops/engineering-log/2026-12/2026-12-25-b871--fix-b871-restore-look.md`.
+
+## B1875 — a public console behind a proxy, and the address it listens on (2026-12-29)
+
+- **`bridge init`, serve and both doctors say once, in one set of fixed words, and never refuse, that a public bridge's console is set to answer plain HTTP for a proxy at an address that is neither a loopback IP nor `localhost` (`plainConsoleBeyondLoopback`; the doctors' line is `console-proxy`)** (2026-12-29, backlog B1875). **Don't look a name up, put a value of the config in the words, change an exit code or `serve --validate-config`'s answer over it, or give a doctor line where there is nothing to say, to a managed bridge or to init's preflight.** → History-rules-cli-serve.md
+
+*The question.* With `deployment.adminTLSTerminatedByProxy` on, the console
+itself answers plain HTTP and a proxy puts HTTPS in front. `bridge init` gives
+it `127.0.0.1:7789`, which a proxy on the same machine reaches. A proxy on
+another machine or in a container needs another address, so the config takes
+any, and nothing here refuses one (`TestValidatePublicModeAllowsNonLoopbackAdmin`).
+`plainConsoleBeyondLoopback` asks the loaded config three things: whether it is
+public, whether the proxy setting is on, and whether
+`config.ValidateLoopbackAddress` refuses `adminAddress`. That last one is the
+rule a loopback install's console is held to: a loopback IP, any of them, or
+exactly `localhost`. It looks no name up.
+
+*The words.* They are fixed and hold no value from the config. init and serve
+say them whole (`consoleProxyNotice`), and the doctors' line has their first
+sentence for its summary and the second for its hint. They say no more than
+the settings show. "Is set to" and "may reach": a name can lead back to this
+machine, and a doctor reads the settings and not the listener. "If the proxy
+can reach 127.0.0.1": one in a container may not. `BRIDGE_ADMIN_ADDRESS` stands
+beside `adminAddress` because the environment can set the address in the file's
+place.
+
+*Where each says it.* init on stderr, in `finishInit`, which every run that
+succeeds passes once, with a file it wrote or one it kept, with the preflight
+or without, and with `--no-service` too. Its preflight has no such line
+(`initPreflightDeps`), so a run says it once. serve in its journal at Warn, once
+at each start, right after the install layout's line, for the config it starts
+from, the environment's overrides included. `bridge doctor` and the console's
+doctor in a warn line of its own, right after install-layout
+(`doctor.Deps.ConsoleProxy`, from `doctorConsoleProxy`), and with no line at all
+where there is nothing to say, so that every other report is what it was. A
+managed bridge's report leaves it out as it leaves out install-layout, since the
+address and the proxy are its host's to set.
+
+*What it doesn't do.* It changes no exit code, and `serve --validate-config`
+still succeeds: an update asks that before it installs, and must not be held
+back by a notice. No setting silences the line. Whoever chose such an address on
+purpose reads it at each start.
+
+*The tests.* `TestInitSaysOnceThatItsConsoleIsForAProxy`,
+`TestServeSaysOnceThatItsConsoleIsForAProxy`,
+`TestAServeThatRunsSaysOnceThatItsConsoleIsForAProxy`,
+`TestBothDoctorsSayOnceThatTheConsoleIsForAProxy`,
+`TestTheConsoleProxyLineChangesNoAnswer` and
+`TestTheConsoleProxyNoticeIsAPublicBridgesAlone`, and in internal/doctor
+`TestRunPrintsTheConsoleProxyLineAfterTheInstallLayoutLine`. The record is
+`ops/engineering-log/2026-12/2026-12-29-b1875--fix-b1875-console-address-follows-proxy.md`.
 
 ## B664 — a `bridge init` run that keeps the config prepares the data dir serve will use (2026-11-13)
 
