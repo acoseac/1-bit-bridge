@@ -112,7 +112,9 @@ var errThumbNotNeeded = errors.New("artwork already within the requested tier")
 func ErrThumbNotNeeded(err error) bool { return errors.Is(err, errThumbNotNeeded) }
 
 // EnsureThumb makes dst a JPEG of src whose longest side is at most
-// targetPx, and reports whether dst is usable.
+// targetPx. dst is usable when the error is nil; wrote says whether this
+// call wrote it or found it fresh, which the console's covers-ahead pass
+// counts and rests by.
 //
 // It is idempotent and cheap on the hot path: an existing, fresh dst
 // costs two stats and no decode. A derivation costs one decode+encode
@@ -129,37 +131,37 @@ func ErrThumbNotNeeded(err error) bool { return errors.Is(err, errThumbNotNeeded
 // its old thumbnail forever. `RunArtworkRescaleOnce` rewrites sources
 // atomically and therefore bumps their mtime, so the first request after
 // it re-derives each thumb once — correct, and self-limiting.
-func EnsureThumb(src, dst string, targetPx int) error {
+func EnsureThumb(src, dst string, targetPx int) (wrote bool, err error) {
 	if targetPx <= 0 {
-		return fmt.Errorf("artwork thumb: non-positive target %d", targetPx)
+		return false, fmt.Errorf("artwork thumb: non-positive target %d", targetPx)
 	}
 	srcInfo, err := os.Stat(src)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if dstInfo, err := os.Stat(dst); err == nil && !srcInfo.ModTime().After(dstInfo.ModTime()) {
-		return nil // fresh enough — the common path
+		return false, nil // fresh enough — the common path
 	}
 
 	// Header-only read: a source already within the tier has nothing
 	// smaller to give, and saying so costs a few KB rather than a full
 	// decode.
 	if dims, ok := jpegHeaderDimensions(src); ok && dims.X <= targetPx && dims.Y <= targetPx {
-		return errThumbNotNeeded
+		return false, errThumbNotNeeded
 	}
 	if srcInfo.Size() > maxArtworkBytes {
 		// Larger than anything this cache's writers ever produce; treat
 		// it as foreign and leave it to the serve ladder untouched — the
 		// same posture rescaleOneArtworkFile takes.
-		return errThumbNotNeeded
+		return false, errThumbNotNeeded
 	}
 	data, err := fsutil.ReadAsFile(src)
 	if err != nil {
-		return err
+		return false, err
 	}
 	scaled, err := scaleLocalArtworkImpl(data, true, targetPx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// scaleLocalArtworkImpl returns the input VERBATIM on its passthrough
 	// paths (a JPEG whose pixels Go can't decode, or one over the
@@ -176,13 +178,13 @@ func EnsureThumb(src, dst string, targetPx int) error {
 	// out, refused. Pinned by
 	// TestEnsureThumbWritesEvenWhenTheScaledFileIsLarger.
 	if px, ok := longestSideOf(scaled); !ok || px > targetPx {
-		return errThumbNotNeeded
+		return false, errThumbNotNeeded
 	}
 	if err := fsutil.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-		return err
+		return false, err
 	}
 	if err := atomicwrite.WriteBytes(dst, scaled, ".thumb-*.jpg.tmp"); err != nil {
-		return err
+		return false, err
 	}
 	// A derived tier must never look older than its source, or the
 	// freshness check above would re-derive it on every request. Rename
@@ -192,7 +194,7 @@ func EnsureThumb(src, dst string, targetPx int) error {
 	if srcInfo.ModTime().After(time.Now()) {
 		_ = os.Chtimes(dst, srcInfo.ModTime(), srcInfo.ModTime().Add(time.Second))
 	}
-	return nil
+	return true, nil
 }
 
 // ArtworkFileVersion derives a short content token for an image the

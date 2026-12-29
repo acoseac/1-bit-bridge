@@ -28,8 +28,8 @@ func TestEnsureThumbDerivesSmallerTier(t *testing.T) {
 	srcBytes := writeArtFixture(t, src, 1200, 1200, 90)
 	dst := filepath.Join(dir, ThumbsDirName, "local-abc-250.jpg")
 
-	if err := EnsureThumb(src, dst, 250); err != nil {
-		t.Fatalf("EnsureThumb: %v", err)
+	if wrote, err := EnsureThumb(src, dst, 250); err != nil || !wrote {
+		t.Fatalf("EnsureThumb = %v, %v; want it to say it wrote the thumb", wrote, err)
 	}
 	out, err := os.ReadFile(dst)
 	if err != nil {
@@ -63,9 +63,9 @@ func TestEnsureThumbNeverUpscales(t *testing.T) {
 	writeArtFixture(t, src, 200, 200, 85)
 	dst := filepath.Join(dir, ThumbsDirName, "small-500.jpg")
 
-	err := EnsureThumb(src, dst, 500)
-	if !ErrThumbNotNeeded(err) {
-		t.Fatalf("EnsureThumb err = %v, want errThumbNotNeeded", err)
+	wrote, err := EnsureThumb(src, dst, 500)
+	if wrote || !ErrThumbNotNeeded(err) {
+		t.Fatalf("EnsureThumb = %v, %v; want nothing written and errThumbNotNeeded", wrote, err)
 	}
 	if _, statErr := os.Stat(dst); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("a thumb was written for an already-small source; stat err = %v", statErr)
@@ -85,7 +85,7 @@ func TestEnsureThumbRederivesWhenSourceIsNewer(t *testing.T) {
 	writeArtFixture(t, src, 1000, 1000, 90)
 	dst := filepath.Join(dir, ThumbsDirName, "artist-x-250.jpg")
 
-	if err := EnsureThumb(src, dst, 250); err != nil {
+	if _, err := EnsureThumb(src, dst, 250); err != nil {
 		t.Fatalf("first derive: %v", err)
 	}
 	first, err := os.ReadFile(dst)
@@ -109,8 +109,8 @@ func TestEnsureThumbRederivesWhenSourceIsNewer(t *testing.T) {
 	if err := os.Chtimes(dst, now, now); err != nil {
 		t.Fatalf("chtimes sentinel: %v", err)
 	}
-	if err := EnsureThumb(src, dst, 250); err != nil {
-		t.Fatalf("second derive: %v", err)
+	if wrote, err := EnsureThumb(src, dst, 250); err != nil || wrote {
+		t.Fatalf("second derive = %v, %v; want a fresh thumb found and nothing written", wrote, err)
 	}
 	got, err := os.ReadFile(dst)
 	if err != nil {
@@ -134,8 +134,8 @@ func TestEnsureThumbRederivesWhenSourceIsNewer(t *testing.T) {
 	if err := os.Chtimes(src, future, future); err != nil {
 		t.Fatalf("chtimes: %v", err)
 	}
-	if err := EnsureThumb(src, dst, 250); err != nil {
-		t.Fatalf("re-derive: %v", err)
+	if wrote, err := EnsureThumb(src, dst, 250); err != nil || !wrote {
+		t.Fatalf("re-derive = %v, %v; want it to say it wrote the thumb again", wrote, err)
 	}
 	second, err := os.ReadFile(dst)
 	if err != nil {
@@ -164,9 +164,9 @@ func TestEnsureThumbDeclinesPassthroughBytes(t *testing.T) {
 	writeArtFixture(t, src, 16_001, 4, 60)
 	dst := filepath.Join(dir, ThumbsDirName, "huge-250.jpg")
 
-	err := EnsureThumb(src, dst, 250)
-	if !ErrThumbNotNeeded(err) {
-		t.Fatalf("EnsureThumb err = %v, want errThumbNotNeeded", err)
+	wrote, err := EnsureThumb(src, dst, 250)
+	if wrote || !ErrThumbNotNeeded(err) {
+		t.Fatalf("EnsureThumb = %v, %v; want nothing written and errThumbNotNeeded", wrote, err)
 	}
 	if _, statErr := os.Stat(dst); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("passthrough bytes were written as a thumb; stat err = %v", statErr)
@@ -188,7 +188,7 @@ func TestEnsureThumbWritesEvenWhenTheScaledFileIsLarger(t *testing.T) {
 	source := writeArtFixture(t, src, 400, 400, 5) // tiny bytes, 400 px
 	dst := filepath.Join(dir, ThumbsDirName, "flat-250.jpg")
 
-	if err := EnsureThumb(src, dst, 250); err != nil {
+	if _, err := EnsureThumb(src, dst, 250); err != nil {
 		t.Fatalf("EnsureThumb: %v", err)
 	}
 	out, err := os.ReadFile(dst)
@@ -215,8 +215,8 @@ func TestEnsureThumbWritesEvenWhenTheScaledFileIsLarger(t *testing.T) {
 
 func TestEnsureThumbMissingSourceIsAnError(t *testing.T) {
 	dir := t.TempDir()
-	err := EnsureThumb(filepath.Join(dir, "nope.jpg"), filepath.Join(dir, "t.jpg"), 250)
-	if err == nil || ErrThumbNotNeeded(err) {
-		t.Fatalf("EnsureThumb on a missing source err = %v, want a real error", err)
+	wrote, err := EnsureThumb(filepath.Join(dir, "nope.jpg"), filepath.Join(dir, "t.jpg"), 250)
+	if wrote || err == nil || ErrThumbNotNeeded(err) {
+		t.Fatalf("EnsureThumb on a missing source = %v, %v; want a real error", wrote, err)
 	}
 }

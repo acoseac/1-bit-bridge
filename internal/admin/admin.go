@@ -1925,6 +1925,10 @@ type Server struct {
 	// these rarely coalesce; what it prevents is a reload landing
 	// mid-derive and decoding the same image a second time.
 	thumbSF singleflight.Group
+
+	// ensureThumb is manifest.EnsureThumb, but in a test that holds a copy
+	// or has one fail.
+	ensureThumb func(src, dst string, targetPx int) (wrote bool, err error)
 }
 
 // pages maps the URL-friendly page name to its template filename.
@@ -1983,6 +1987,7 @@ func New(deps Deps) (*Server, error) {
 	}
 	srv := &Server{deps: deps, pageTmpls: tmpls, loginTmpl: loginTmpl}
 	srv.warmAsk = make(chan struct{}, 1)
+	srv.ensureThumb = manifest.EnsureThumb
 	return srv, nil
 }
 
