@@ -397,10 +397,13 @@ func TestTheAlbumLinkKeepsTheFocusAcrossPlaybackUpdates(t *testing.T) {
 // More laid out and moves More's focus to Play; and the button that opens Now
 // Playing (B1995) hands its focus to the opener where the row folds it behind
 // More, or More's rows in a short window leave it out, and where the opener's
-// goes as Now Playing comes or the queue empties. Where what holds the focus
-// stays shown (the empty strip's Output, the three zones' Shuffle and album
-// link, More in a window zoomed from 769px to 768.5px, one row under a finger
-// and under a mouse, the button in a row that holds it) it stays.
+// goes as Now Playing comes or the queue empties. A click on More in a browser
+// that focuses no button it presses hands on a focus it hides: that button's to
+// the opener as a short window's rows open, and a control's of the rows to More
+// as they fold. Where what holds the focus stays shown (the empty strip's
+// Output, the three zones' Shuffle and album link, More in a window zoomed from
+// 769px to 768.5px, one row under a finger and under a mouse, the button in a
+// row that holds it) it stays.
 func TestTheFocusLeavesWhatTheBarFoldsOrHides(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -411,6 +414,7 @@ func TestTheFocusLeavesWhatTheBarFoldsOrHides(t *testing.T) {
 		{"TheBridgeStoppingTurnsTheAlbumsLinkToWords", 1}, {"ATrackWithNoAlbumTurnsItsLinkToWords", 1},
 		{"AWidthBetweenTheBreakpoints", 2}, {"AMainPointerThatNoLongerHovers", 1},
 		{"AWindowWidenedPastTheOneRow", 1}, {"TheButtonThatOpensNowPlaying", 5},
+		{"AClickOnMoreThatMovesNoFocus", 2},
 	} {
 		t.Run(c.name, func(t *testing.T) { barScenario(t, c.checks) })
 	}

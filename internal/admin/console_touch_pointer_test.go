@@ -264,19 +264,21 @@ func TestTheBarIsOneRowAndItsMoreLaysOutTheRest(t *testing.T) {
 // page's bar with More open, so the title link had no square and the cover ran
 // onto the chip, and in the three zones ran over the transport's last buttons.
 // No block sets a box of its own for it, More's nor its short window's, so the
-// bound holds there too. The square and the lines are the browser's
-// measurement, which no Go guard can see.
+// bound holds there too, and the bound's own rule sets no other width, nor a
+// nowrap, which is that one line again. The square and the lines are the
+// browser's measurement, which no Go guard can see.
 func TestMoresChipLeavesTheTitleItsSquare(t *testing.T) {
 	bounds := 0
 	for _, r := range stylesheetRules(t, "static/player.css") {
 		if !strings.Contains(r.sel, ".np-chip") || strings.Contains(r.sel, nowKey) {
 			continue
 		}
-		if r.query == "" && r.sel == ".np-chip" && r.declares("max-width", "9em") && r.declares("text-align", "end") {
+		others := []string{"width", "min-width", "white-space", "max-width", "text-align"}
+		if r.query == "" && r.sel == ".np-chip" && r.declValue("max-width") == "9em" && r.declValue("text-align") == "end" {
 			bounds++
-			continue
+			others = others[:3]
 		}
-		for _, p := range []string{"width", "min-width", "max-width", "white-space", "text-align"} {
+		for _, p := range others {
 			if v := r.declValue(p); v != "" {
 				t.Errorf("%q (in %q) sets the chip's %s: %s, which its one bound, 9em for every layout, alone sizes", r.sel, r.query, p, v)
 			}

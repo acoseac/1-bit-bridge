@@ -89,14 +89,16 @@ func (win barWindow) holds(t *testing.T, query string) bool {
 }
 
 // barNodes is the bar as mount() builds it: each part a case asks after, with
-// the classes it carries and then those of each node around it, up to the
-// bar's own child.
+// what a selector can name it by (its classes and, for Next and Output, which
+// have no class of their own, the attribute mount() gives them), then the same
+// of each node around it, up to the bar's own child.
 var barNodes = map[string][]string{
 	"rail":     {"np-rail"},
 	"opener":   {"np-open", "np-now"},
 	"shuffle":  {"np-btn np-btn-toggle np-shuffle", "np-transport", "np-center"},
 	"previous": {"np-btn np-prev", "np-transport", "np-center"},
 	"play":     {"np-btn np-btn-play", "np-transport", "np-center"},
+	"next":     {`np-btn [aria-label="Next"]`, "np-transport", "np-center"},
 	"stop":     {"np-btn np-stop", "np-transport", "np-center"},
 	"repeat":   {"np-btn np-btn-toggle", "np-transport", "np-center"},
 	"times":    {"np-time", "np-scrub", "np-center"},
@@ -104,7 +106,7 @@ var barNodes = map[string][]string{
 	"chip":     {"np-chip", "np-extra"},
 	"expand":   {"np-btn np-btn-sm np-expand", "np-extra"},
 	"queue":    {"np-btn np-btn-sm np-queue-toggle", "np-extra"},
-	"output":   {"np-btn np-btn-sm", "np-extra"},
+	"output":   {`np-btn np-btn-sm [aria-controls="np-output-menu"]`, "np-extra"},
 	"mute":     {"np-btn np-btn-sm np-mute", "np-extra"},
 	"volume":   {"np-vol", "np-extra"},
 	"more":     {"np-btn np-btn-sm np-more", "np-extra"},
@@ -123,15 +125,18 @@ type barCascade struct {
 	seen    map[barWindow]map[string]bool
 }
 
-// barClass is a class of the bar's own nodes.
-var barClass = regexp.MustCompile(`\.np(bar)?-?[\w-]*`)
+// barUnclassed is how a rule names the buttons of the bar that have no class of
+// their own, and barNamed how it names any node of the bar's.
+const barUnclassed = `\[aria-label="Next"\]|\[aria-controls="np-output-menu"\]`
+
+var barNamed = regexp.MustCompile(`\.np[\w-]*|` + barUnclassed)
 
 func barCascadeOf(t *testing.T) *barCascade {
 	t.Helper()
 	c := &barCascade{parts: map[[2]bool]map[string][][]barRule{}, seen: map[barWindow]map[string]bool{}}
 	var rules []queriedRule
 	for _, r := range stylesheetRules(t, "static/player.css") {
-		if v := r.declValue("display"); v != "" && barClass.MatchString(r.sel) && !strings.Contains(r.sel, nowKey) {
+		if v := r.declValue("display"); v != "" && barNamed.MatchString(r.sel) && !strings.Contains(r.sel, nowKey) {
 			if strings.Contains(v, "!important") {
 				t.Fatalf("%s sets display %s, which this reader does not weigh", r.sel, v)
 			}
@@ -145,7 +150,10 @@ func barCascadeOf(t *testing.T) *barCascade {
 	c.queries = slices.Compact(c.queries)
 	for i := range 4 {
 		win := barWindow{bridge: i&1 != 0, more: i&2 != 0}
-		bar := "npbar"
+		bar := `npbar [data-output="browser"]`
+		if win.bridge {
+			bar = `npbar [data-output="bridge"]`
+		}
 		if win.more {
 			bar += " npbar-more"
 		}
@@ -156,7 +164,7 @@ func barCascadeOf(t *testing.T) *barCascade {
 				for _, r := range rules {
 					heaviest := -1
 					for _, s := range topLevelSelectors(r.sel) {
-						if n, ok := win.weigh(s, chain); ok {
+						if n, ok := weigh(s, chain); ok {
 							heaviest = max(heaviest, n)
 						}
 					}
@@ -176,54 +184,82 @@ func barCascadeOf(t *testing.T) *barCascade {
 	return c
 }
 
-// barCondition is one condition of a compound as the bar's rules write them:
-// a class, an attribute's value, or the absence of a class.
-var barCondition = regexp.MustCompile(`^(?:\.([\w-]+)|\[([\w-]+)="([^"]*)"\]|:not\(\.([\w-]+)\))`)
+// barCondition is one condition of a selector as the bar's rules write them: a
+// class, an attribute's value, or the absence of a class.
+var barCondition = regexp.MustCompile(`\.([\w-]+)|(\[[\w-]+="[^"]*"\])|:not\(\.([\w-]+)\)`)
 
-// weigh reports whether the selector selects the node at the head of chain
-// (its classes, then each ancestor's, the bar's last) and how many conditions
-// it has, each a class's weight. One with a state or a pseudo-element of its
-// own (:hover, ::after) selects no node at rest.
-func (win barWindow) weigh(sel string, chain []string) (int, bool) {
-	compounds := strings.Fields(sel)
-	weight, at := 0, 0
-	for i := len(compounds) - 1; i >= 0; i-- {
-		found := false
-		for ; at < len(chain) && !found; at++ {
-			n, ok := win.meetsAll(compounds[i], chain[at], at == len(chain)-1)
-			if found = ok; ok {
-				weight += n
-			}
-			if i == len(compounds)-1 && !ok {
-				return 0, false
+// alternatives is a list's selectors, each :is(…) in one written out, a
+// selector for each of its own list's. A list inside another pseudo-class
+// (:not(), :has()) stays as it is.
+func alternatives(list string) (out []string) {
+next:
+	for _, sel := range topLevelSelectors(list) {
+		depth, from := 0, -1
+		for i, c := range sel {
+			switch c {
+			case '(':
+				if depth++; depth == 1 && strings.HasSuffix(sel[:i], ":is") {
+					from = i
+				}
+			case ')':
+				if depth--; depth == 0 && from >= 0 {
+					for _, s := range topLevelSelectors(sel[from+1 : i]) {
+						out = append(out, alternatives(strings.TrimSuffix(sel[:from], ":is")+s+sel[i+1:])...)
+					}
+					continue next
+				}
 			}
 		}
-		if !found {
-			return 0, false
-		}
+		out = append(out, sel)
 	}
-	return weight, true
+	return out
 }
 
-// meetsAll reports whether a node of these classes meets every condition of
-// the compound, and how many it has. The bar alone says its output.
-func (win barWindow) meetsAll(compound, classes string, bar bool) (int, bool) {
-	n, has := 0, strings.Fields(classes)
-	for ; compound != ""; n++ {
+// weigh reports how many conditions the selector has, each a class's weight, an
+// :is(…) those of the heaviest in its list, and whether it selects the node at
+// the head of chain (what names it, then what names each ancestor, the bar's
+// last). One with a state or a pseudo-element of its own (:hover, ::after)
+// selects no node at rest.
+func weigh(sel string, chain []string) (weight int, selects bool) {
+	for _, s := range alternatives(sel) {
+		weight = max(weight, len(barCondition.FindAllString(s, -1)))
+		selects = selects || selectsHead(strings.Fields(s), chain)
+	}
+	return weight, selects
+}
+
+// selectsHead reports whether the compounds, each a descendant's of the one
+// before it, select the node at the head of chain.
+func selectsHead(compounds, chain []string) bool {
+	last := len(compounds) - 1
+	if !meetsAll(compounds[last], chain[0]) {
+		return false
+	}
+	for _, c := range slices.Backward(compounds[:last]) {
+		i := slices.IndexFunc(chain[1:], func(node string) bool { return meetsAll(c, node) })
+		if i < 0 {
+			return false
+		}
+		chain = chain[i+1:]
+	}
+	return true
+}
+
+// meetsAll reports whether a node that carries these classes and attributes
+// meets every condition of the compound.
+func meetsAll(compound, node string) bool {
+	has := strings.Fields(node)
+	for compound != "" {
 		m := barCondition.FindStringSubmatch(compound)
-		if m == nil {
-			return 0, false
+		if m == nil || !strings.HasPrefix(compound, m[0]) || slices.Contains(has, m[3]) {
+			return false
+		}
+		if want := m[1] + m[2]; want != "" && !slices.Contains(has, want) {
+			return false
 		}
 		compound = compound[len(m[0]):]
-		output := map[bool]string{true: "bridge", false: "browser"}[win.bridge]
-		switch {
-		case m[1] != "" && !slices.Contains(has, m[1]),
-			m[2] != "" && (!bar || m[2] != "data-output" || m[3] != output),
-			m[4] != "" && slices.Contains(has, m[4]):
-			return 0, false
-		}
 	}
-	return n, true
+	return true
 }
 
 // drawn is the parts of the bar the window draws: those whose display, and
@@ -293,12 +329,12 @@ func barWindows(t *testing.T, c *barCascade) []barWindow {
 // the bar's buttons, 44px both ways, stands in .np-btn's own rule, outside
 // every @media block, so a mouse's window has it as a finger's does, on the
 // bar and on Now Playing; no rule of player.css, in a block or outside, gives
-// a button of the bar (every one a .np-btn, the small ones .np-btn-sm) a size
-// under it, or one in any other unit than px; and no block sets the floor a
-// second time. Until then a mouse met 40 and 32px, the floors conditional on a
-// phone's width or a coarse pointer. The glyphs are the ones the sizes were
-// drawn for: 22px, 20px in a small button, and on Now Playing 24px, Play's
-// 28px.
+// a button of the bar (every one a .np-btn, the small ones .np-btn-sm; named by
+// a class or, Next and Output, by an attribute, in an :is(…) too) a size under
+// it, or one in any other unit than px; and no block sets the floor a second
+// time. Until then a mouse met 40 and 32px, the floors conditional on a phone's
+// width or a coarse pointer. The glyphs are the ones the sizes were drawn for:
+// 22px, 20px in a small button, and on Now Playing 24px, Play's 28px.
 func TestEveryButtonOfTheBarIs44PixelsWhateverThePointer(t *testing.T) {
 	rules := stylesheetRules(t, "static/player.css")
 	top := func(sel, prop string) (v string) {
@@ -316,12 +352,11 @@ func TestEveryButtonOfTheBarIs44PixelsWhateverThePointer(t *testing.T) {
 	}
 	// A rule's subject is its last compound: the button itself, not its glyph
 	// (.np-btn-sm .np-ico) nor the ring it draws (.np-btn-busy::after).
-	button := regexp.MustCompile(`(\.np-(btn[\w-]*|expand|more|prev|stop|shuffle|mute|queue-toggle)|\[aria-controls="np-output-menu"\])([^\s>+~]*)$`)
+	button := regexp.MustCompile(`(\.np-(btn[\w-]*|expand|more|prev|stop|shuffle|mute|queue-toggle)|` + barUnclassed + `)([^\s>+~]*)$`)
 	px := regexp.MustCompile(`^(\d+(?:\.\d+)?)px$`)
 	buttons := 0
 	for _, r := range rules {
-		for _, s := range topLevelSelectors(r.sel) {
-			s = strings.TrimSuffix(s, ")")
+		for _, s := range alternatives(r.sel) {
 			if !button.MatchString(s) || strings.Contains(s, "::") {
 				continue
 			}
@@ -406,7 +441,7 @@ func TestEachLayoutOfTheBarDrawsItsOwnControls(t *testing.T) {
 		folded, wide := row && !win.more, !row && win.w > 1309
 		room := win.w >= 641 && phone || win.w >= 820 && win.w <= 1023 || win.w >= 1080
 		want := map[string]bool{
-			"opener": true, "play": true, "output": true, "more": row,
+			"opener": true, "play": true, "next": true, "output": true, "more": row,
 			"previous": !(folded && phone), "queue": win.bridge && !(folded && phone),
 			"shuffle": !folded && !narrow, "mute": !folded && !narrow, "repeat": !folded, "stop": win.bridge && !folded,
 			"expand": !row || (folded && room) || (win.more && (win.w < 720 || win.h > 500)),
@@ -457,10 +492,74 @@ func TestTheThreeZonesGiveTheirControlsTheRoomTheyNeed(t *testing.T) {
 	}
 }
 
+// TestTheBarsRoomIsTheSameAtEveryFontSize (B1995): the bar's layouts turn at
+// widths in px and hold buttons in px, so its padding and its gaps are in px
+// too, whatever size the browser's font is set to. All that the rules of the
+// bar's own nodes take from the root font, a font's size aside, is steps of
+// app.css's spacing scale, and .npbar's own rule, outside every @media block,
+// sets each step they take to the pixels it has at a 16px root, for the bar,
+// every node in it and Now Playing, no other rule of theirs setting it again.
+// Until then a 32px font doubled them, and in a 1220px window the bar's clip cut
+// 26px of Mute off. The output menu and the queue, which stand beside the bar,
+// keep the page's scale. What then fits is a browser's measurement.
+func TestTheBarsRoomIsTheSameAtEveryFontSize(t *testing.T) {
+	rem, property := regexp.MustCompile(`[\d.]+rem\b`), regexp.MustCompile(`--[\w-]+`)
+	panel := regexp.MustCompile(`\.np-(menu|pick|queue)`)
+	ofTheBar := func(s string) bool {
+		s = strings.ReplaceAll(s, ".np-queue-toggle", ".np-btn") // the queue's button is the bar's
+		return barNamed.MatchString(s) && !panel.MatchString(s)
+	}
+	// The custom properties the page sets, those .npbar's own rule does, and
+	// those a rule of the bar's takes, each with that rule.
+	page, own, takes, nodes := map[string]string{}, map[string]string{}, map[string]string{}, 0
+	for _, r := range append(stylesheetRules(t, "static/app.css"), stylesheetRules(t, "static/player.css")...) {
+		bar, base := slices.ContainsFunc(alternatives(r.sel), ofTheBar), r.query == "" && r.sel == ".npbar"
+		if bar {
+			nodes++
+		}
+		for _, d := range strings.Split(r.decl, ";") {
+			k, v, _ := strings.Cut(strings.TrimSpace(d), ":")
+			switch v = strings.TrimSpace(v); {
+			case !bar && strings.HasPrefix(k, "--"):
+				page[k] = v
+			case !bar || k == "font-size":
+			case rem.MatchString(v):
+				t.Errorf("%q (in %q) sets %s: %s, which grows with the browser's font as the bar's px do not", r.sel, r.query, k, v)
+			case base && strings.HasPrefix(k, "--"):
+				own[k] = v
+			case rem.MatchString(page[k]):
+				t.Errorf("%q (in %q) sets %s: %s again: .npbar's own rule sets it once, for every window", r.sel, r.query, k, v)
+			default:
+				for _, name := range property.FindAllString(v, -1) {
+					takes[name] = r.sel
+				}
+			}
+		}
+	}
+	if nodes < 60 || len(takes) < 10 {
+		t.Fatalf("player.css holds %d rules of the bar's nodes, which take %d custom properties: the reader has stopped finding them", nodes, len(takes))
+	}
+	for _, name := range slices.Sorted(maps.Keys(takes)) {
+		if !rem.MatchString(page[name]) {
+			continue
+		}
+		want := rem.ReplaceAllStringFunc(page[name], func(v string) string {
+			n, err := strconv.ParseFloat(strings.TrimSuffix(v, "rem"), 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return strconv.FormatFloat(16*n, 'f', -1, 64) + "px"
+		})
+		if own[name] != want {
+			t.Errorf(".npbar's own rule sets %s to %q, not %s: %q takes it, %s on the page, so the bar's room grows with the browser's font", name, own[name], want, takes[name], page[name])
+		}
+	}
+}
+
 // TestTheBarHearsEveryChangeOfWhatItDraws (B1995): between any two windows
-// that differ in one thing (the width across a breakpoint of player.css, half
-// a pixel included, the height across 500px, the coarse pointer, the hover)
-// and draw different parts of the bar, one of the queries mount() listens to
+// that differ in one thing (the width across a breakpoint of player.css or the
+// height across 500px, half a pixel included in both, the coarse pointer, the
+// hover) and draw different parts of the bar, one of the queries mount() listens to
 // changes its answer, so the bar is drawn again and a focus on what went
 // moves (keepFocus). A condition player.css hides a control by and mount()
 // does not listen to leaves the focus on a control that is not there.
@@ -488,13 +587,16 @@ func TestTheBarHearsEveryChangeOfWhatItDraws(t *testing.T) {
 	}
 	last := map[barWindow]barWindow{}
 	for _, win := range barWindows(t, css) {
-		// The window beside it: the last one narrower, all else as it is.
-		key := win
-		key.w = 0
-		if was, ok := last[key]; ok {
-			hears(was, win)
+		// The windows beside it: the last one narrower and the last one shorter,
+		// all else as it is.
+		narrower, shorter := win, win
+		narrower.w, shorter.h = 0, 0
+		for _, key := range []barWindow{narrower, shorter} {
+			if was, ok := last[key]; ok {
+				hears(was, win)
+			}
+			last[key] = win
 		}
-		last[key] = win
 		for _, f := range []func(*barWindow){
 			func(o *barWindow) { o.h = 900 },
 			func(o *barWindow) { o.coarse = !o.coarse },

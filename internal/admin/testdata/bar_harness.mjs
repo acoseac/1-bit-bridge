@@ -6260,14 +6260,14 @@ S["TestTheFocusLeavesWhatTheBarFoldsOrHides/TheButtonThatOpensNowPlaying"] = asy
   button?.focus();
   const on = !!button && document.activeElement === button;
   // What player.css draws as the window narrows, which no script here
-  // computes: at 1100px one row that holds the button; under 1080px, at 1023px
-  // and under 820px one that folds it behind More, or gives it back.
+  // computes: at 1100px one row that holds the button; between 1080 and 1023px,
+  // between 820 and 768px and under 641px one that folds it behind More.
   more.folded = false;
   mq.set({ width: 1100 });
   await settle();
   check("narrowed to 1100px, one row that holds the button: the focus stays on it", on && document.activeElement === button, [on, focusName()]);
   const folds = [];
-  for (const [from, to] of [[1080, 1079.5], [820, 819.5], [641, 640.5]]) {
+  for (const [from, to] of [[1080, 1079.5], [1023, 1023.5], [820, 819.5], [641, 640.5]]) {
     if (button) button.folded = false;
     mq.set({ width: from });
     await settle();
@@ -6279,7 +6279,7 @@ S["TestTheFocusLeavesWhatTheBarFoldsOrHides/TheButtonThatOpensNowPlaying"] = asy
     await settle();
     folds.push(held && document.activeElement === opener && shown(opener));
   }
-  check("half a pixel under 1080, 820 and 641px the row folds it behind More: the focus goes to the opener, shown", folds.length === 3 && folds.every(Boolean), [folds, focusName()]);
+  check("half a pixel under 1080, 820 and 641px, and over 1023px, the row folds it behind More: the focus goes to the opener, shown", folds.length === 4 && folds.every(Boolean), [folds, focusName()]);
   // More's rows in a short window from 720px have no room for it either.
   if (button) button.folded = false;
   mq.set({ width: 1100, height: 501 });
@@ -6319,6 +6319,38 @@ S["TestTheFocusLeavesWhatTheBarFoldsOrHides/TheButtonThatOpensNowPlaying"] = asy
   const byOpener = await emptied(opener);
   const byButton = await emptied(button);
   check("the queue emptied, both hidden with it: the button's focus goes where the opener's does", !!byOpener && byButton === byOpener, [byOpener?.className, byButton?.className]);
+};
+
+S["TestTheFocusLeavesWhatTheBarFoldsOrHides/AClickOnMoreThatMovesNoFocus"] = async () => {
+  // A mouse's window, 1100 by 500: one row that holds the button that opens Now
+  // Playing. More's rows there leave it out and lay out Shuffle, which the row
+  // folds. What player.css draws of the two follows the bar's own class here, so
+  // it changes within the click, with no change of the window and no repaint
+  // after it. The click moves no focus, as in a browser that focuses no button
+  // it presses.
+  media({ width: 1100, height: 500 });
+  const r = await barPage();
+  r.out.subscribe(() => {});
+  r.audio.playQueue([flac(1, { albumId: "q1" })], 0);
+  r.el.metadata(200);
+  await settle();
+  const button = expandOf(r);
+  const opener = openerOf(r);
+  const more = r.find("More controls");
+  const shuffle = r.find("Shuffle");
+  const open = () => r.bar.classList.contains("npbar-more");
+  Object.defineProperty(button, "folded", { get: open });
+  Object.defineProperty(shuffle, "folded", { get: () => !open() });
+  button.focus();
+  const onButton = document.activeElement === button;
+  more.click();
+  check("More opened, its rows without the button that held the focus: the focus goes to the opener, shown",
+    onButton && open() && !shown(button) && document.activeElement === opener && shown(opener), [onButton, open(), focusName()]);
+  shuffle.focus();
+  const onShuffle = document.activeElement === shuffle;
+  more.click();
+  check("More folded, the row without the Shuffle that held the focus: the focus goes to More",
+    onShuffle && !open() && !shown(shuffle) && document.activeElement === more && shown(more), [onShuffle, open(), focusName()]);
 };
 
 S["TestTheFocusLeavesWhatTheBarFoldsOrHides/AMainPointerThatNoLongerHovers"] = async () => {
