@@ -828,12 +828,13 @@ func safeVariantFilename(srcBase, variantID string) string {
 
 // portableFolder is the name a copy's path gives a folder that is called name
 // in the library, one every drive the copies may go to takes. On Linux a FAT32
-// or exFAT drive refuses a folder with any of `: * ? " < > | \` in its name and
-// stores `R.E.M.` as `R.E.M`; FAT32 refuses a final space as well, and Windows
-// drops final dots and spaces itself.
+// or exFAT drive refuses a folder with a control character or any of
+// `: * ? " < > | \` in its name and stores `R.E.M.` as `R.E.M`; FAT32 refuses a
+// final space as well, and Windows drops final dots and spaces itself.
 //
 // A name with none of that stays as it is. Any other gets `_` for each of those
-// characters (fsutil.SanitiseForFAT), loses its final dots and spaces, is cut to
+// characters (fsutil.SanitiseForFAT leaves the control characters, and a file's
+// name keeps them, or its copy would move), loses its final dots and spaces, is cut to
 // fit 255 bytes, and ends in `~` and nameHash of the name as it was in the
 // library. That hash is what keeps `A:B`, `A?B` and `A_B` three folders, on a
 // drive that takes `A:B` and `a:b` for one name too; made from the changed name
@@ -841,7 +842,12 @@ func safeVariantFilename(srcBase, variantID string) string {
 // folder `A_B~5a33e15d` would otherwise get the copies of `A:B` beside its own.
 func portableFolder(name string) string {
 	const nameCap = 255 // ext4's limit in bytes; exFAT and NTFS count UTF-16 units, never more
-	safe := fsutil.SanitiseForFAT(name)
+	safe := strings.Map(func(r rune) rune {
+		if r < ' ' {
+			return '_'
+		}
+		return r
+	}, fsutil.SanitiseForFAT(name))
 	if safe == name && strings.TrimRight(name, ". ") == name && len(name) <= nameCap && !endsInNameHash(name) {
 		return name
 	}

@@ -49,7 +49,12 @@ it for leftovers and deleted them. The rule is in `.claude/rules/jobs.md`, after
 - `bridge upscale --gc` names each row it left alone because it had changed, and counts it with the ones its delete
   leaves alone for that reason. The background check counts it the same way. Neither takes it for a failure.
 - A row that changes while `bridge variants move` copies its file is an error now. Both files stay, the command ends in
-  1, and the next run goes by the row as it is then. Before, the move overwrote what the render had recorded.
+  1, and the next run goes by the row as it is then. Before, the move overwrote what the render had recorded. The row's
+  own update could not keep the files: it comes after them, and a render's new copy goes to the very path the old one
+  would move to. So the row is read again just before a copy takes its final name.
+- `bridge variants move` finds a tree that was moved by hand first, in folders named as the library's. The row is
+  pointed at the file it found, and then moved as any other.
+- A control character in a folder's name counts as one a drive refuses.
 
 ### What stays open
 
@@ -57,18 +62,23 @@ it for leftovers and deleted them. The rule is in `.claude/rules/jobs.md`, after
   drive stored as `R.E.M`, once it is copied to a drive that keeps dots.
 - Two folders whose names differ in case alone are one folder on such a drive, as before.
 - The folders of the waveforms keep the library's names.
-- A folder's name that is not valid UTF-8 is not made safe.
+- A folder's name that is not valid UTF-8 is not made safe. A song's file name keeps its control characters, or its copy
+  would be looked for at another path.
+- A render writes its file a moment before its row. A move that takes the final name in between still lays the old copy
+  over the new one.
+- A library folder whose own name ends in the hash that another folder's name gives still has its older copies where the
+  other folder's new ones go.
 - Two first plays of one moved song at the same moment can log a warning that the adoption failed: the second one finds
   the row changed. The song plays.
 
 ### Tests
 
-16 new tests, in `internal/transcode/sidecar_folders_test.go`, `internal/integrity/previous_layout_test.go`,
+18 new tests, in `internal/transcode/sidecar_folders_test.go`, `internal/integrity/previous_layout_test.go`,
 `internal/manifest/update_variant_sidecar_test.go` and `cmd/bridge/variants_folder_names_test.go`. An ordinary drive
 refuses no folder, so a file stands in the tree of copies where the folder would be under its own name. No test needs a
 mount, root rights, sox or ffmpeg.
 
-Ten were red before the fix. The other six can't be:
+Twelve were red before the fix. The other six can't be:
 
 - `TestACopysPathIsAsItWasWhereEveryDriveTakesItsFolders` pins what must not change;
 - in `TestATreeMovedUnderThePreviousLayoutIsKnownAndFound`,
@@ -97,6 +107,9 @@ one. What each should turn red was written down before it ran, and all of them d
 - the recorded path left out of the update's condition; a changed row counted as a failure by `bridge upscale --gc`, or
   by the background check: the adoption beside a render.
 
+Three more, after the review, each red in its one test: the row not read again before the final name; the tree moved by
+hand not looked for; control characters let through.
+
 ### Checks
 
 On Linux with go 1.27.5 and the release tags:
@@ -119,5 +132,4 @@ On Linux with go 1.27.5 and the release tags:
 
 ### Not verified
 
-No FAT32 or exFAT drive was mounted with this code. What they do was measured before it was written, with the drivers of
-Linux 7.0, and the tests imitate it. Nothing was run on Windows or macOS.
+Nothing was run on Windows.

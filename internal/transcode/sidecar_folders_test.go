@@ -37,6 +37,7 @@ func copyFolders() []copyFolder {
 		{"A>B", "A_B~647fcefd"},
 		{"A|B", "A_B~cfb6e883"},
 		{"a:b", "a_b~6783a31e"},
+		{"Live\tSession", "Live_Session~ab03b58e"},
 
 		{"R.E.M.", "R.E.M~f9f67a3f"},
 		{"Live.", "Live~ea72b3dd"},
@@ -86,7 +87,8 @@ func foldersNoDriveKeeps() []string {
 // of this name, or stores it under another.
 func noDriveKeeps(name string) bool {
 	return name == "" || len(name) > 255 || !utf8.ValidString(name) ||
-		strings.ContainsAny(name, `:*?"<>|\`) || strings.TrimRight(name, ". ") != name
+		strings.ContainsAny(name, `:*?"<>|\`) || strings.ContainsFunc(name, func(r rune) bool { return r < ' ' }) ||
+		strings.TrimRight(name, ". ") != name
 }
 
 // TestEveryFolderOfACopysPathIsOneEveryDriveTakes: the folder at the library's

@@ -544,10 +544,11 @@ changed name, whatever the drive: `A:B` becomes `A_B~5a33e15d`. Your
 music folders keep their names. Copies that an earlier version made stay
 where they are and keep playing.
 
-An album that an earlier version could not convert because of its
-folder's name is left out of later runs for 30 days. To convert it now,
-press **Retry failed transcodes** on the console's **Library** page, then
-**Generate** on the album.
+A song that an earlier version failed to convert three times in a row,
+because of its folder's name, is left out of later runs for 30 days. To
+convert it now, press **Retry failed transcodes** on the console's
+**Library** page, which clears the failures of the whole library, then
+**Generate hi-res** on the album.
 
 **Permissions gotcha (non-root user):** the container runs as the
 non-root system user `bridge` (UID 100 — the value the

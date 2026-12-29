@@ -1610,16 +1610,17 @@
   the copies on such a drive under Linux, every render into `A:B` failed at
   its `mkdir`, the songs were left out for 30 days after the third failure,
   and `bridge variants move` left the album behind. Measured with Linux
-  7.0's vfat and exfat drivers: a folder with any of `: ? " | * < \` in its
-  name is refused (EINVAL), `R.E.M.` is stored as `R.E.M` and opens under
-  either name, vfat refuses a final space and exfat keeps it, and two names
-  that differ in case alone are one folder. macOS takes and keeps every one
+  7.0's vfat and exfat drivers: a folder with a control character or any of
+  `: ? " | * < \` in its name is refused (EINVAL), `R.E.M.` is stored as
+  `R.E.M` and opens under either name, vfat refuses a final space and exfat
+  keeps it, and two names that differ in case alone are one folder. macOS
+  takes and keeps every one
   of them on both. **Don't build a copy's path anywhere else**: the pool,
   the CLI, the mover and the integrity checks all ask this one function. It
   is pure arithmetic and can't know the drive, so it answers alike for all
   of them, and a tree of copies can go from one to another. A folder's name
-  stays as it is where `fsutil.SanitiseForFAT` leaves it alone, it ends in
-  no dot or space, has at most 255 bytes and doesn't end in `~` and eight
+  stays as it is where `fsutil.SanitiseForFAT` leaves it alone, it holds no
+  control character (a file's name keeps those), ends in no dot or space, has at most 255 bytes and doesn't end in `~` and eight
   hex digits (`portableFolder`). Any other becomes the sanitised name
   without its final dots and spaces, cut to fit, then `~` and the first
   eight hex digits of the SHA-256 of the name as the library has it.
@@ -1714,6 +1715,10 @@
   → 410 without the reap); delete only when NEITHER location has the file.
   A copy has a third location since 2026-12-29, the one that the layout
   before gave it (the B1829 bullet above); a waveform has none.
+  **`variants move` reads the row again just before a copy takes its final
+  name** (`moveOneVariant`): a render's new copy goes to the path the old
+  one would move to, and the row's own conditional update comes after the
+  file (`TestAMoveLeavesTheCopyARenderPutAtItsDestination`).
 
 - **A sidecar walk that feeds a deletion RESOLVES ITS ROOT, and reports
   under the configured one.** `filepath.WalkDir` `Lstat`s its root and

@@ -384,3 +384,93 @@ func TestAnAdoptionLeavesARowThatARenderRewrote(t *testing.T) {
 		}
 	})
 }
+
+// TestVariantsMoveTakesATreeMovedByHand: the owner moved the whole tree first
+// and named its new place to the command afterwards. The rows name the old one,
+// and the files stand in folders named as the library's. The command finds
+// them, as it did while both layouts were one.
+func TestVariantsMoveTakesATreeMovedByHand(t *testing.T) {
+	const variant = "upscaled-v2-176400-24"
+	for _, album := range renamedAlbums() {
+		t.Run(album.library, func(t *testing.T) {
+			base := t.TempDir()
+			cfgDir := filepath.Join(base, "install")
+			if code, out := loopbackInit(t, cfgDir, testLibrary(t), "Moves"); code != 0 {
+				t.Fatalf("bridge init = %d:\n%s", code, out)
+			}
+			cfg := loadInstallConfig(t, cfgDir)
+			store, err := manifest.OpenStore(manifest.DefaultDBPath(cfg.DataDir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			ctx := context.Background()
+			if err := store.UpsertTrack(ctx, &manifest.Track{Path: album.song(), Size: 100, ModTime: time.Now().Add(-time.Hour)}); err != nil {
+				t.Fatal(err)
+			}
+			to := filepath.Join(base, "new-drive", "copies")
+			recorded := copyBefore(cfg.Upscale.EffectiveVariantsDir(cfg.DataDir), album.song(), variant)
+			stands := copyBefore(to, album.song(), variant)
+			if err := recordCopyAt(store, album.song(), variant, recorded, stands); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			if code := variantsMoveCmd(ctx, []string{"--config", filepath.Join(cfgDir, "bridge.yaml"),
+				"--to", to, "--confirm", "MOVE"}, &stdout, &stderr); code != 0 {
+				t.Errorf("variants move = %d\n%s%s", code, stdout.String(), stderr.String())
+			}
+			requireRowAt(t, store, album.song(), variant, album.copyIn(to, variant))
+			if _, err := os.Stat(stands); !os.IsNotExist(err) {
+				t.Errorf("the copy is still in the folder named as before (%v)", err)
+			}
+		})
+	}
+}
+
+// TestAMoveLeavesTheCopyARenderPutAtItsDestination: the bridge renders a song
+// again after the command listed its copy, and the new copy goes to the path
+// the old one would move to. Moved over it, the old one's bytes would play under
+// the new one's row.
+func TestAMoveLeavesTheCopyARenderPutAtItsDestination(t *testing.T) {
+	const variant = "upscaled-v2-176400-24"
+	source, ctx := renamedAlbum.song(), context.Background()
+	for _, ends := range []string{"before the move", "while the move copies"} {
+		t.Run(ends, func(t *testing.T) {
+			store, dir := emptyCatalogStore(t), t.TempDir()
+			if err := store.UpsertTrack(ctx, &manifest.Track{Path: source, Size: 100, ModTime: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			from, to := copyBefore(dir, source, variant), renamedAlbum.copyIn(dir, variant)
+			if err := recordCopyAt(store, source, variant, from, from); err != nil {
+				t.Fatal(err)
+			}
+			row, err := store.GetVariant(ctx, source, variant)
+			if err != nil || row == nil {
+				t.Fatalf("the copy's row: %v, %v", row, err)
+			}
+			render := func() error { return recordCopyAt(store, source, variant, to, to) }
+			if ends == "before the move" {
+				err = render()
+			} else {
+				prev := linkSidecar
+				t.Cleanup(func() { linkSidecar = prev })
+				linkSidecar = func(string, string) error {
+					err = render()
+					return errors.New("cross-device")
+				}
+			}
+			moveErr := moveOneVariant(ctx, store, *row, to)
+			if err != nil {
+				t.Fatalf("the render: %v", err)
+			}
+			if !errors.Is(moveErr, manifest.ErrVariantChanged) {
+				t.Errorf("the move answers %v, want %v", moveErr, manifest.ErrVariantChanged)
+			}
+			want := "the copy at " + renamedAlbum.copies
+			if body, err := os.ReadFile(to); err != nil || string(body) != want {
+				t.Errorf("the render's copy holds %q (%v), want %q", body, err, want)
+			}
+			requireRowAt(t, store, source, variant, to)
+		})
+	}
+}
