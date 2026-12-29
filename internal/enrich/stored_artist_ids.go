@@ -35,7 +35,7 @@ import (
 // search that failed the row keeps its id, and the library gets no mark, so a later pass
 // asks again. A name MusicBrainz refuses (HTTP 400) keeps its id too, but every search for
 // it ends so, and it does not keep the library from its mark (settled). One name is asked
-// for once in a pass, so three failures in a row are three names.
+// for once in a pass, so three searches that fail in a row are three names.
 //
 // Accepted: a performer who is the album artist under a name the comparison does not
 // match (a former name, initials) loses the right id where the lookup does not find it
@@ -266,6 +266,8 @@ func (e *Enricher) lookUpAgain(ctx context.Context, p *storedIDPass, t *manifest
 		return asked, end, ctx.Err() // a stop during the portrait's half is one too
 	case err == nil:
 		end.nobody = true
+	case errors.Is(err, errNoArtistList):
+		// No answer for one of the tag's names, whatever another's was.
 	case errors.As(err, &status) && status.StatusCode == http.StatusBadRequest && same:
 		end.refusedBy = at
 	}

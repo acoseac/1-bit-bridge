@@ -879,18 +879,34 @@ func TestASearchWithAListMissingIsNoAnswer(t *testing.T) {
 
 // TestAnAnswerWithoutAListIsAMissToAnOrdinaryLookup: only the pass tells an answer without a
 // list from one that names nobody. An ordinary lookup goes on to the next of the tag's
-// credits, logs nothing and keeps nothing for the performer's other tracks.
+// credits, logs nothing and keeps nothing for the performer's other tracks. Where that
+// credit is refused, it says and keeps the refusal alone.
 func TestAnAnswerWithoutAListIsAMissToAnOrdinaryLookup(t *testing.T) {
 	const both = soprano + "; " + tenor
-	r := newStoredIDs(t)
-	r.arrives(song(aria1, both), song(aria2, both))
-	r.mb.set(func() { r.mb.answers[""] = answerWith(http.StatusOK, `{}`) })
-	r.turn()
-	r.wantIDs(map[string]string{aria1: "", aria2: ""})
-	r.wantSearched(both, soprano, both, soprano)
-	r.wantNoFailure()
-	if got := r.log.Lines("MB artist search"); len(got) != 0 {
-		t.Errorf("logged %q for the searches, want nothing", got)
+	type answers = map[string]http.HandlerFunc
+	noList, refuses := answerWith(http.StatusOK, `{}`), answerWith(http.StatusBadRequest, "")
+	for _, tc := range []struct {
+		name          string
+		answers       answers
+		asked, logged []string
+	}{
+		{"for each credit", answers{"": noList}, []string{both, soprano, both, soprano}, nil},
+		{
+			"for the first, and the second is refused", answers{both: noList, soprano: refuses}, []string{both, soprano},
+			[]string{"ERROR MB artist search component=enricher artist=" + both + " err=musicbrainz: HTTP 400: "},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newStoredIDs(t)
+			r.arrives(song(aria1, both), song(aria2, both))
+			r.mb.set(func() { r.mb.answers = tc.answers })
+			r.turn()
+			r.wantIDs(map[string]string{aria1: "", aria2: ""})
+			r.wantSearched(tc.asked...)
+			if got := r.log.Lines("MB artist search"); !slices.Equal(got, tc.logged) {
+				t.Errorf("logged %q for the searches, want %q", got, tc.logged)
+			}
+		})
 	}
 }
 

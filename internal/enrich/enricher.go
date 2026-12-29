@@ -780,7 +780,7 @@ func (e *Enricher) lookUpArtist(ctx context.Context, t *manifest.Track, again bo
 		// Pacing now lives inside searchArtistWithFallbacks, which paces
 		// EVERY rung — the politeness contract is per-request, and a
 		// ladder that paced only its first rung would burst.
-		res, matchedQuery, err := e.searchArtistWithFallbacks(ctx, attempts, t)
+		res, matchedQuery, err := e.searchArtistWithFallbacks(ctx, attempts, t, again)
 		if err != nil {
 			// To an ordinary lookup an answer without a list is a miss like
 			// any other, neither logged nor cached.
