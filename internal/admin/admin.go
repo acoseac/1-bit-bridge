@@ -1920,6 +1920,9 @@ type Server struct {
 	// library catalog snapshot for /api/player/*; see catalog.go
 	catalogState
 
+	// folders keeps the folder browser's answers; see folder_answers.go
+	folders folderAnswers
+
 	// thumbSF single-flights artwork thumbnail derivation, keyed on the
 	// destination path. A grid paint is a dozen DIFFERENT covers so
 	// these rarely coalesce; what it prevents is a reload landing
@@ -2464,9 +2467,12 @@ func (s *Server) ServeListener(ctx context.Context, lis net.Listener) error {
 		// healthy scan honours the cancel and drains promptly.
 		// The background catalog refresher joins this drain: it STREAMS
 		// the store, so letting it outlive Store.Close is the same
-		// reader-after-close class the scan wait exists for.
+		// reader-after-close class the scan wait exists for. So do the
+		// folder browser's refreshes, whose wait comes first because it
+		// also lets no more of them start.
 		drained := make(chan struct{})
 		go func() {
+			s.WaitForFolderAnswers()
 			s.bgScans.Wait()
 			s.WaitForCatalogRefresh()
 			s.WaitForBackupJobs()

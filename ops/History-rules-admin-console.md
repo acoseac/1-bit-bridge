@@ -1165,6 +1165,59 @@
   `TestASplicedUploadWithADeclaredDigestIsNotCommitted`,
   `TestUploadSessionListsTheResumeIdentity`.)
 
+- **The folder browser gives a kept answer again only while every fact it was
+  computed from reads the same (`folder_answers.go`)** (2026-12-29, backlog
+  B1997). One answer of `GET /api/library/browse` walks the index up to seven
+  times, and none was kept: with 22,000 made-up songs on a Raspberry Pi 400 the
+  first page of Folders took a second at every visit, two thirds of it for the
+  counts behind marks like "Hi-res 3/12". The console now keeps the last 16
+  answers, as the bytes it sends, none of them over 1 MiB, and the one asked for
+  longest ago makes room. **The question** (`folderQuestion`) is the key: the
+  path, first page or not, folders and songs or one of them, both cursors, the
+  clamped limit. **The facts** (`folderFacts`) are read at every request, two
+  small reads in place of the walks: the catalog's epoch, `LibraryWatermark`,
+  `Store.UnmarkedWrites`, the resolved upscale target and the eligibility
+  options. Where one cannot be read the answer is computed as before and not
+  kept. **They are read before the computation and again before the keeping**: a
+  write that lands while the index is read leaves an answer nobody may be given
+  again. The three marks only go up, so two equal readings mean that nothing
+  this process wrote came between them. **`UnmarkedWrites` counts the commits
+  the watermark does not tell of**: a row of `folders` added or removed, a
+  song's upstream route added (songs and routes are committed apart), and
+  `DeleteTrack`'s row, which goes one commit after its journal entry. It moves
+  after the commit: before it, a reader in between would keep the old answer
+  under the new number. A scan's update of a folder's time and a walk's update
+  of a route are no change and move nothing, or no answer could be given again
+  while a scan runs. **The decoder verdicts** behind `skipReason` come from the
+  tools on the host, which no fact covers, so an answer remembers the verdict of
+  each extension in it and a hit asks for them again; `transcode.DecodeCheck`
+  reads nothing else of a path. **A shared computation is keyed by the question and
+  the facts**, so that a request made after a write never joins one that began
+  before it. It belongs to none of its readers: it goes on when the one who
+  started it leaves, for a minute at most. An answer with a failed count goes to
+  who asked for it and is not kept. **The clock is the net for another process's
+  write alone** (a `bridge` command run beside the server): an answer older than
+  30 seconds is given once more and computed again behind its reader. It leaves
+  the kept answers as it is given, so nobody gets it twice, whatever becomes of
+  the refresh. Serve computes the first page once the catalog is warm and again
+  after each full scan (`warmConsole`), with the page's own question, and waits
+  for no scan. The refreshes have a gate of their own at shutdown
+  (`WaitForFolderAnswers`), since a wait group alone lets one start beside the
+  wait. **Don't write a table its queries read without moving the watermark or
+  `Store.UnmarkedWrites`, let anything reach an answer past its question, its
+  facts and its decoder verdicts, keep one whose count failed or that a write
+  overtook, or share a computation by its question alone.**
+  (`TestAKeptFolderAnswerIsTheComputedOneByteForByte`,
+  `TestEveryWriteShowsInTheVeryNextFolderAnswer`,
+  `TestAFolderAnswerOvertakenByAWriteIsNotKept`,
+  `TestARequestAfterAWriteDoesNotJoinTheComputationBeforeIt`,
+  `TestAFolderAnswerWithAFailedPartIsNotKept`,
+  `TestAnOldFolderAnswerIsGivenOnceAndRefreshedOnce`,
+  `TestTheDecoderCheckReadsTheExtensionAlone`,
+  `TestUnmarkedWritesMovesWithWhatTheWatermarkDoesNotSee`, and
+  `TestEveryWriterOfTheFolderBrowsersTablesIsKnown`, which fails on a new writer
+  of `folders`, `track_variants` or `upnp_track_routing` until it is entered
+  there with what makes a reader see it.)
 - **…and a card says when its next sweep is due only while its gate is
   open** (2026-09-29, backlog B156). Every sweeper loop runs on every
   bridge whatever its gate says (#781), and `runSweepLoop` arms the next

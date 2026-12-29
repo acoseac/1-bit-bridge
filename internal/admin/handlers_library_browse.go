@@ -24,7 +24,10 @@
 package admin
 
 import (
+	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -32,6 +35,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/acoseac/1-bit-bridge/internal/config"
 	"github.com/acoseac/1-bit-bridge/internal/formatgate"
@@ -308,6 +312,9 @@ func scrubForLog(s string) string {
 //
 // Returns one level of children under `path`. Empty / missing
 // `path` returns the top-level folders + any root-level tracks.
+//
+// It reads the question and writes the answer, which may be one kept
+// from an earlier visit (folder_answers.go).
 func (s *Server) apiLibraryBrowse(w http.ResponseWriter, r *http.Request) {
 	// Harmonic-key filter view (the coverage wheel's click-to-scope
 	// deep-link): a flat, library-wide list of analyzed tracks in one
@@ -350,7 +357,7 @@ func (s *Server) apiLibraryBrowse(w http.ResponseWriter, r *http.Request) {
 	fetchFolders := isFirstPage || hasAfterFolder
 	fetchTracks := isFirstPage || hasAfterTrack
 
-	limit := 500
+	limit := folderPage
 	if v := q.Get("limit"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			if n > 2000 {
@@ -360,77 +367,90 @@ func (s *Server) apiLibraryBrowse(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	k, err := s.folderAnswer(r.Context(), folderQuestion{
+		path: normalised, first: isFirstPage, folders: fetchFolders, tracks: fetchTracks,
+		afterFolder: afterFolder, afterTrack: afterTrack, limit: limit,
+	})
+	if err != nil {
+		var failed browseError
+		errors.As(err, &failed)
+		writeError(w, http.StatusInternalServerError, failed.code, err.Error())
+		return
+	}
+	// writeJSON's reply, but for the encoding, which buildFolder has done.
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(k.body)
+}
+
+// buildFolder computes the answer to q from the facts: one level of children
+// under q.path, encoded as apiLibraryBrowse sends it. Beside them it reads the
+// index, whose every write moves one of the facts, and this host's decoder
+// check, whose verdicts it records. So folder_answers.go can tell when the
+// answer is out of date, and whatever a change here comes to read belongs in
+// the question, the facts or those verdicts.
+func (s *Server) buildFolder(ctx context.Context, q folderQuestion, facts folderFacts) (*keptFolder, error) {
+	k := &keptFolder{question: q, facts: facts, at: time.Now(), decodes: map[string]bool{}, whole: true}
+	index := cmp.Or[folderLibrary](s.folders.library, s.deps.Manifest)
 	var (
 		folders []manifest.ChildFolderRollup
 		tracks  []manifest.ChildTrack
 		err     error
 	)
-	if fetchFolders {
-		folders, err = s.deps.Manifest.ListChildFoldersPage(r.Context(), normalised, afterFolder, limit)
+	if q.folders {
+		folders, err = index.ListChildFoldersPage(ctx, q.path, q.afterFolder, q.limit)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "browse-folders", err.Error())
-			return
+			return nil, browseError{"browse-folders", err}
 		}
 	}
-	if fetchTracks {
-		tracks, err = s.deps.Manifest.ListChildTracksPage(r.Context(), normalised, afterTrack, limit)
+	if q.tracks {
+		tracks, err = index.ListChildTracksPage(ctx, q.path, q.afterTrack, q.limit)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "browse-tracks", err.Error())
-			return
+			return nil, browseError{"browse-tracks", err}
 		}
 	}
-	totalFolders, err := s.deps.Manifest.CountChildFolders(r.Context(), normalised)
+	totalFolders, err := index.CountChildFolders(ctx, q.path)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "count-folders", err.Error())
-		return
+		return nil, browseError{"count-folders", err}
 	}
-	totalTracks, err := s.deps.Manifest.CountChildTracks(r.Context(), normalised)
+	totalTracks, err := index.CountChildTracks(ctx, q.path)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "count-tracks", err.Error())
-		return
+		return nil, browseError{"count-tracks", err}
 	}
 	resp := browseResponse{
-		Path:         normalised,
+		Path:         q.path,
 		Folders:      make([]browseFolderRow, 0, len(folders)),
 		Tracks:       make([]browseTrackRow, 0, len(tracks)),
 		TotalFolders: totalFolders,
 		TotalTracks:  totalTracks,
-		Limit:        limit,
+		Limit:        q.limit,
 	}
-	// Eligible-denominator counts for the coverage bars. Target
-	// resolution and the counts themselves DEGRADE rather than fail
-	// the browse: on any error the denominators stay zero and the JS
-	// falls back to trackCount (the pre-eligibility rendering). A
-	// zero/unresolved upscale target likewise collapses the upscale
-	// arm to covered-only inside the SQL — see upscaleEligibleSQL.
-	targetRate, targetBits := 0, 0
-	if cfg := s.deps.CfgHolder.Load(); cfg != nil {
-		if tr, tb, err := s.resolveUpscaleTarget(r.Context(), cfg); err == nil {
-			targetRate, targetBits = tr, tb
-		} else {
-			logger.Warn("browse: upscale target unresolved; eligible counts degrade to covered-only", "err", err)
-		}
-	}
+	// Eligible-denominator counts for the coverage bars. They DEGRADE
+	// rather than fail the browse: on any error the denominators stay
+	// away and the JS falls back to trackCount (the pre-eligibility
+	// rendering). A zero/unresolved upscale target likewise collapses
+	// the upscale arm to covered-only inside the SQL — see
+	// upscaleEligibleSQL.
 	var eligible map[string]manifest.EligibleCounts
 	if len(folders) > 0 {
 		paths := make([]string, len(folders))
 		for i, f := range folders {
 			paths[i] = f.Path
 		}
-		eligible, err = s.deps.Manifest.EligibleCountsForFolders(r.Context(), paths, targetRate, targetBits, s.eligibilityOpts())
+		eligible, err = index.EligibleCountsForFolders(ctx, paths, facts.rate, facts.bits, facts.opts)
 		if err != nil {
 			logger.Warn("browse: eligible counts unavailable; tiles fall back to all-tracks denominators", "err", err)
-			eligible = nil
+			eligible, k.whole = nil, false
 		}
 	}
 	// Recursive subtree rollup for the whole node — only on the first page
 	// (the client caches it from there; load-more pages don't use it, so
 	// re-walking the subtree per follow-up page would be wasted work).
-	if isFirstPage {
-		rollup, err := s.deps.Manifest.RollupByPrefix(r.Context(), normalised)
+	if q.first {
+		rollup, err := index.RollupByPrefix(ctx, q.path)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "browse-rollup", err.Error())
-			return
+			return nil, browseError{"browse-rollup", err}
 		}
 		resp.SubtreeTracks = rollup.TrackCount
 		resp.SubtreeUpscaled = rollup.UpscaledTrackCount
@@ -438,11 +458,12 @@ func (s *Server) apiLibraryBrowse(w http.ResponseWriter, r *http.Request) {
 		resp.SubtreeUpscaledStale = rollup.UpscaledStaleCount
 		resp.SubtreeOptimizedStale = rollup.OptimizedStaleCount
 		resp.SubtreeSizeBytes = rollup.TotalSizeBytes
-		if ec, err := s.deps.Manifest.EligibleRollupByPrefix(r.Context(), normalised, targetRate, targetBits, s.eligibilityOpts()); err == nil {
+		if ec, err := index.EligibleRollupByPrefix(ctx, q.path, facts.rate, facts.bits, facts.opts); err == nil {
 			resp.SubtreeUpscaleEligible = intPtr(ec.Upscale)
 			resp.SubtreeOptimizeEligible = intPtr(ec.Optimize)
 		} else {
 			logger.Warn("browse: eligible rollup unavailable; panel header falls back", "err", err)
+			k.whole = false
 		}
 	}
 	for _, f := range folders {
@@ -467,6 +488,13 @@ func (s *Server) apiLibraryBrowse(w http.ResponseWriter, r *http.Request) {
 	// re-deriving per row could badge two tracks in the same listing from
 	// different probe results.
 	canDecode := s.soxCanDecode()
+	if check := canDecode; check != nil {
+		canDecode = func(p string) bool {
+			ok := check(p)
+			k.decodes[strings.ToLower(path.Ext(p))] = ok
+			return ok
+		}
+	}
 	for _, t := range tracks {
 		resp.Tracks = append(resp.Tracks, toBrowseTrackRow(t, canDecode))
 	}
@@ -478,13 +506,18 @@ func (s *Server) apiLibraryBrowse(w http.ResponseWriter, r *http.Request) {
 	// trip — the next request will return 0 rows and the frontend
 	// stops; acceptable v1 vs the alternative of an extra COUNT
 	// query per page advance.
-	if len(folders) == limit && fetchFolders {
+	if len(folders) == q.limit && q.folders {
 		resp.NextFolderCursor = folders[len(folders)-1].Path
 	}
-	if len(tracks) == limit && fetchTracks {
+	if len(tracks) == q.limit && q.tracks {
 		resp.NextTrackCursor = tracks[len(tracks)-1].Path
 	}
-	writeJSON(w, http.StatusOK, resp)
+	var body bytes.Buffer
+	if err := json.NewEncoder(&body).Encode(resp); err != nil {
+		k.whole = false // sent without a body, as writeJSON sends one it cannot encode
+	}
+	k.body = body.Bytes()
+	return k, nil
 }
 
 // pitchNames maps keyRoot 0..11 (C=0) to its pitch-class name for the
