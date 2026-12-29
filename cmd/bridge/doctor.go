@@ -418,6 +418,9 @@ func buildDoctorDepsRun(ctx context.Context, cfgPath, typed string, absentIsPreS
 			// roots, lexically and touching nothing (backlog B884): a line
 			// only where one of them lies inside a root.
 			d.InstallLayout = doctorInstallLayout(d.ConfigFile.Path, cfg)
+			// A public console that answers plain HTTP for a proxy at an address
+			// other machines may reach (backlog B1875): a line only there.
+			d.ConsoleProxy = doctorConsoleProxy(cfg)
 			// An install of this version that awaits its confirmation (backlog
 			// B660), from the marker in that data dir, for the CLI and the
 			// console alike.

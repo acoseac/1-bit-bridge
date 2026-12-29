@@ -3852,6 +3852,10 @@ func runServe(ctx context.Context, opts serveOpts, stdout, stderr io.Writer) (co
 	// resolves each root's links, and a root whose mount does not answer
 	// holds that load, and this line with it. Never a refusal.
 	logInstallLayout(*configPath, cfg)
+	// A public console that answers plain HTTP for a proxy at an address other
+	// machines may reach (backlog B1875), said once at each start too, and
+	// never a refusal: a proxy on another machine needs such an address.
+	logConsoleProxy(cfg)
 
 	checkRoots := (*config.Config).CheckLibraryRootsAccessible
 	if opts.rootsCheck != nil {

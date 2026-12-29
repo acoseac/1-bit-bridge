@@ -285,6 +285,26 @@ func TestInitRewriteOntoLoopbackIsNotRefusedOverAnotherAddress(t *testing.T) {
 	}
 }
 
+// TestInitAsksForTheConsoleWhereItsNewTLSPutsIt: a rewrite that hands the
+// console's TLS to a proxy, naming no address, moves the console from every
+// address to 127.0.0.1 on the port it has, beside the program at 127.0.0.2
+// (backlog B1875). The preflight asks for the address the run writes, so the
+// run goes through.
+func TestInitAsksForTheConsoleWhereItsNewTLSPutsIt(t *testing.T) {
+	_, port := holdPortElsewhere(t)
+	cfgDir := filepath.Join(t.TempDir(), "cfg")
+	api, console := loopbackAddr(freeLoopbackPortOtherThan(t, port)), loopbackAddr(port)
+	tlsByProxy.defaultAt(t, console)
+	tlsByBridge.install(t, cfgDir, api, "0.0.0.0:"+strconv.Itoa(port))
+
+	code, out := forceRewrite(t, cfgDir, tlsByProxy.flags...)
+	defer logRunOnFailure(t, out)
+	if code != 0 {
+		t.Fatalf("the rewrite exited %d, and its console binds %s beside the program at 127.0.0.2", code, console)
+	}
+	tlsByProxy.requireSaved(t, cfgDir, api, console)
+}
+
 // TestDoctorReadsAPortHeldOnAnotherAddress: `bridge doctor` over settings
 // whose bridge cannot bind its port beside the program at 127.0.0.2 fails that
 // listener's line and no other, exit 1, printed and as JSON. With the bridge

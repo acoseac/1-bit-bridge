@@ -373,6 +373,16 @@ func UpdateCheckEnabledFromEnv() (on, set bool) {
 	return on, true
 }
 
+// AdminTLSProxyFromEnv is deployment.adminTLSTerminatedByProxy as its variable
+// alone sets it, read as Load reads it, without Load's warning about a value it
+// cannot read; set is false where the variable is absent or says nothing. For
+// bridge init, which chooses the console's address by the setting the next start
+// will use, and not only by the one it writes (backlog B1875).
+func AdminTLSProxyFromEnv() (on, set bool) {
+	on, err := strconv.ParseBool(os.Getenv(envName("deployment.adminTLSTerminatedByProxy")))
+	return on, err == nil
+}
+
 // applyEnvValue sets the leaf b names from raw, the value of the variable
 // name, and reports whether it set it: false for a value it ignores (one
 // that does not read as the leaf's boolean or whole number, an opt-out's

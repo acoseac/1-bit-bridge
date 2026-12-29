@@ -358,6 +358,16 @@ type Deps struct {
 	// data-dir line.
 	InstallLayout func(ctx context.Context) []Check
 
+	// ConsoleProxy is the line on a public bridge's console that answers plain
+	// HTTP for a proxy at an address other machines may reach (backlog B1875;
+	// cmd/bridge's doctorConsoleProxy): a warn with what to set, and no line at
+	// all for any other console. It reads the settings alone, looks no name up
+	// and never fails a run. A nil func skips it, as `bridge init`'s preflight
+	// does (init says it once, in a line of its own), and a managed bridge
+	// skips it as it skips InstallLayout: the address and the proxy are the
+	// host's. Run places it right after that line.
+	ConsoleProxy func(ctx context.Context) []Check
+
 	// InstallProbation is the line on an install of this version that awaits
 	// its confirmation, named install-probation (cmd/bridge's
 	// doctorInstallProbation over updater.ProbationStatus, backlog B660, one
@@ -597,6 +607,9 @@ func Run(ctx context.Context, d Deps) Report {
 	}
 	if d.InstallLayout != nil && !d.Managed {
 		out = append(out, d.InstallLayout(ctx)...)
+	}
+	if d.ConsoleProxy != nil && !d.Managed {
+		out = append(out, d.ConsoleProxy(ctx)...)
 	}
 	if d.InstallProbation != nil {
 		out = append(out, d.InstallProbation(ctx)...)
