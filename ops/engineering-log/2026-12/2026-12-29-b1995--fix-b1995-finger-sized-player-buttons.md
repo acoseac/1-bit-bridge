@@ -71,7 +71,9 @@ At 32px the bar cut 25.6px of this browser's Mute off at 1220px, 28.5px of the b
 each window, had 8 of 290 wrong, all of them Now Playing's, and have none now.
 
 At 16px nothing moved: in 946 cases every box of the bar and of Now Playing stands where it stood, to a thousandth of a
-pixel.
+pixel. The title's own size is in rem and still grows, as a reader with a larger font wants: at 32px this browser's
+three lines of words make the bar 97px tall, where it is 81px at 16px, and the output menu stands 8px above it all the
+same.
 
 Writing the pixels into each rule that takes a step was tried too, and left out the phone's own gaps: at 320px with a
 32px font More's transport still ran 7.5px into the padding at both ends. One rule sets them all now.
