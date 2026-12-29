@@ -131,6 +131,15 @@ type Track struct {
 	// ArtistMBID is set by the enricher when a matching MusicBrainz artist
 	// was found. Used for artist-image endpoints (PR #9).
 	ArtistMBID string `json:"artistMBID,omitempty"`
+	// ArtistMBIDWithdrawn is the artist id this row carried until the bridge found
+	// that it is another artist's (backlog B1911b). A client that keeps one id for an
+	// artist drops it by this field: a row that only arrives without an id cannot say
+	// that the old one was wrong. The enricher's pass over the stored artist ids alone
+	// gives it a value, in the stamp that takes the id off the row. It never equals
+	// ArtistMBID (MarkEnriched), and a file read again keeps it only for the same
+	// performer (mergePostScanFields). Absent says nothing. Additive (omitempty); no
+	// ProtocolVersion bump.
+	ArtistMBIDWithdrawn string `json:"artistMBIDWithdrawn,omitempty"`
 
 	// Enriched reports whether the bridge's enrichment loop has finished
 	// processing this track (regardless of outcome — empty MBID lookups
@@ -531,16 +540,23 @@ type Track struct {
 	// (yearRecordOnly), which changes nothing a client reads, is made only
 	// at the version its re-read was merged with, and which MarkEnriched
 	// carries forward. Every store reader that returns a Track records the
-	// version it read (GetTrack, LookupTrack, UnenrichedTracks, the list,
-	// stream and page readers, the UPnP baseline), and UpsertTrack and
-	// MarkEnriched the version they wrote. MarkEnriched and the
-	// reconciliation writer (applyReconciledTracks) write back a row they
-	// read earlier, whole, so they write only while the row still has this
-	// version (ErrTrackChanged otherwise), and refuse a Track that has none
-	// (hasRowVersion false: one built by hand, which no read backs).
-	// Unexported, never marshaled (the versionStampOnly shape).
+	// version it read (GetTrack, FinishedTrack, LookupTrack,
+	// UnenrichedTracks, the list, stream and page readers, the UPnP
+	// baseline), and UpsertTrack and MarkEnriched the version they wrote.
+	// MarkEnriched and the reconciliation writer (applyReconciledTracks)
+	// write back a row they read earlier, whole, so they write only while
+	// the row still has this version (ErrTrackChanged otherwise), and refuse
+	// a Track that has none (hasRowVersion false: one built by hand, which
+	// no read backs). Unexported, never marshaled (the versionStampOnly
+	// shape).
 	rowVersion    int64
 	hasRowVersion bool
+	// readFinished says that FinishedTrack read this Track, from a row that was
+	// finished (enriched_at not 0). What queues a row for enrichment again
+	// (ResetEnrichedByArtistMBIDs and its like) moves no indexed_at, so
+	// MarkEnriched asks such a row's enriched_at beside its version: a stamp
+	// would take that lookup away (backlog B1911b). Unexported, never marshaled.
+	readFinished bool
 	// portrait is what the enricher's pass learnt of the row's Deezer
 	// portrait lookups, which MarkEnriched merges into its claim (backlog
 	// B761, DeferPortrait). Unexported, never marshaled.

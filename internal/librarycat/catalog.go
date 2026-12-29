@@ -262,7 +262,9 @@ type Builder struct {
 	// B1911). Before B1825 the lookup of a performer MusicBrainz did not know went
 	// on to the album artist, and a row with an id is as a rule not looked up
 	// again. The row does not say so; the album artist's own tracks can. Nothing
-	// of the maps goes into the Catalog.
+	// of the maps goes into the Catalog. The enricher looks each row this proves
+	// wrong up once more (WrongArtistIDs, backlog B1911b); the votes are left out
+	// all the same, for a row it has not reached and for one that comes later.
 	//
 	// witnesses: by artist key, the ids the artist's own tracks carry (witnessKey).
 	// doubtful: how often a performer got an id on the albums of one artist who is
@@ -274,9 +276,12 @@ type Builder struct {
 	// does not match (initials, another spelling, a former name) loses the right
 	// picture where every vote is from that artist's albums. No picture is better
 	// than another artist's. An id a fingerprint gave is judged like any other.
-	witnesses map[string]map[string]struct{}
+	witnesses witnesses
 	doubtful  map[doubtfulVote]int
 }
+
+// witnesses is, by artist key, the ids the artist's own tracks carry.
+type witnesses map[string]map[string]struct{}
 
 // doubtfulVote is a performer's vote for id on an album of albumArtist, by key.
 type doubtfulVote struct{ performer, albumArtist, id string }
@@ -357,7 +362,7 @@ func New() *Builder {
 		genres:       map[string]*axisAcc{},
 		composers:    map[string]*axisAcc{},
 		sourceTracks: map[string]int{},
-		witnesses:    map[string]map[string]struct{}{},
+		witnesses:    witnesses{},
 		doubtful:     map[doubtfulVote]int{},
 	}
 }
@@ -438,12 +443,7 @@ func (b *Builder) Add(r Row) {
 	albumArtist := ""
 	if r.ArtistMBID != "" {
 		albumArtist = soleCredit(r.AlbumArtist)
-		if key := witnessKey(r, albumArtist); key != "" {
-			if b.witnesses[key] == nil {
-				b.witnesses[key] = map[string]struct{}{}
-			}
-			b.witnesses[key][strings.ToLower(r.ArtistMBID)] = struct{}{}
-		}
+		b.witnesses.note(r, albumArtist)
 	}
 	for _, name := range artistSegmentsFor(res) {
 		key := dupes.Normalize(name)
@@ -531,16 +531,38 @@ func leadCreditKey(artist string) string {
 	return dupes.Normalize(name)
 }
 
-// voteForID gives ar its row's artist id: as a vote, or as a doubtful one where
-// albumArtist, the row's soleCredit, is another artist by name. name is the one
-// credit, never the whole artist tag: "Obscure Soprano; Karajan" matches Karajan.
+// voteForID gives ar its row's artist id: as a vote, or as a doubtful one.
 func (b *Builder) voteForID(ar *artistAcc, name, albumArtist, id string) {
-	key := dupes.Normalize(albumArtist)
-	if key == "" || key == ar.id || enrich.MayBeOneArtist(name, albumArtist) {
-		ar.mbidVotes.add(id)
+	if v, doubtful := doubtfulVoteOf(ar.id, name, albumArtist, id); doubtful {
+		b.doubtful[v]++
 		return
 	}
-	b.doubtful[doubtfulVote{performer: ar.id, albumArtist: key, id: id}]++
+	ar.mbidVotes.add(id)
+}
+
+// doubtfulVoteOf returns the vote for id of the performer with that key, where it
+// is a doubtful one: albumArtist, the row's soleCredit, is another artist by name.
+// name is the performer's one credit, never the whole artist tag: "Obscure
+// Soprano; Karajan" matches Karajan.
+func doubtfulVoteOf(performer, name, albumArtist, id string) (v doubtfulVote, doubtful bool) {
+	key := dupes.Normalize(albumArtist)
+	if key == "" || key == performer || enrich.MayBeOneArtist(name, albumArtist) {
+		return doubtfulVote{}, false
+	}
+	return doubtfulVote{performer: performer, albumArtist: key, id: id}, true
+}
+
+// note takes in the id of r, where r is an artist's own track. albumArtist is the
+// album artist tag's soleCredit.
+func (w witnesses) note(r Row, albumArtist string) {
+	key := witnessKey(r, albumArtist)
+	if key == "" {
+		return
+	}
+	if w[key] == nil {
+		w[key] = map[string]struct{}{}
+	}
+	w[key][strings.ToLower(r.ArtistMBID)] = struct{}{}
 }
 
 // witnessKey returns the key of the artist whose own track a row with an id is,
@@ -574,18 +596,83 @@ func soleCredit(tag string) string {
 	return credits[0]
 }
 
+// disprove reports whether v is a vote for the album artist's id: that artist's own
+// tracks hold it and no other, and the performer's own do not hold it. No artist id
+// is read from a file's tags: one is stored as the service that gave it wrote it, so
+// ids are compared in one letter case.
+func (w witnesses) disprove(v doubtfulVote) bool {
+	id := strings.ToLower(v.id)
+	_, theirs := w[v.albumArtist][id]
+	_, own := w[v.performer][id]
+	return theirs && !own && len(w[v.albumArtist]) == 1
+}
+
 // settleDoubtfulVotes counts the doubtful votes, once every row is in, except
-// those for an id that the witnesses say is the album artist's. A file's own id
-// is stored as it was tagged, so ids are compared in one letter case.
+// those the witnesses disprove.
 func (b *Builder) settleDoubtfulVotes() {
 	for v, n := range b.doubtful {
-		id := strings.ToLower(v.id)
-		_, theirs := b.witnesses[v.albumArtist][id]
-		_, own := b.witnesses[v.performer][id]
-		if !theirs || own || len(b.witnesses[v.albumArtist]) > 1 {
+		if !b.witnesses.disprove(v) {
 			b.artists[v.performer].mbidVotes[v.id] += n
 		}
 	}
+}
+
+// WrongArtistIDs finds the rows whose stored artist id the library proves wrong, for
+// the enricher to look up once more (backlog B1911b). It reads the evidence by which
+// Build settles an artist's id, and nothing else of a row: a row is wrong where the
+// catalog leaves out every vote it gives its id. One vote that counts keeps it off
+// the list. Not safe for concurrent use.
+type WrongArtistIDs struct {
+	witnesses witnesses
+	doubtful  []doubtfulRow
+}
+
+// doubtfulRow is a row whose every vote for its id is a doubtful one.
+type doubtfulRow struct {
+	row   enrich.StoredArtistID
+	votes []doubtfulVote
+}
+
+// NewWrongArtistIDs returns a WrongArtistIDs with no row in it.
+func NewWrongArtistIDs() *WrongArtistIDs { return &WrongArtistIDs{witnesses: witnesses{}} }
+
+// Add takes one row in. The order of the rows makes no difference.
+func (w *WrongArtistIDs) Add(r Row) {
+	if r.ArtistMBID == "" {
+		return
+	}
+	albumArtist := soleCredit(r.AlbumArtist)
+	w.witnesses.note(r, albumArtist)
+	res := dupes.Resolve(r.dupeRow())
+	idOwners := artistIDOwners(r, res)
+	var votes []doubtfulVote
+	for _, name := range artistSegmentsFor(res) {
+		key := dupes.Normalize(name)
+		if !slices.Contains(idOwners, key) {
+			continue
+		}
+		v, doubtful := doubtfulVoteOf(key, name, albumArtist, r.ArtistMBID)
+		if !doubtful {
+			return
+		}
+		votes = append(votes, v)
+	}
+	if len(votes) > 0 {
+		row := enrich.StoredArtistID{Path: r.Path, IndexedAt: r.IndexedAt, ArtistMBID: r.ArtistMBID}
+		w.doubtful = append(w.doubtful, doubtfulRow{row: row, votes: votes})
+	}
+}
+
+// Rows returns the wrong rows among those taken in, by path.
+func (w *WrongArtistIDs) Rows() []enrich.StoredArtistID {
+	var rows []enrich.StoredArtistID
+	for _, d := range w.doubtful {
+		if !slices.ContainsFunc(d.votes, func(v doubtfulVote) bool { return !w.witnesses.disprove(v) }) {
+			rows = append(rows, d.row)
+		}
+	}
+	slices.SortFunc(rows, func(a, b enrich.StoredArtistID) int { return strings.Compare(a.Path, b.Path) })
+	return rows
 }
 
 // artistSegmentsFor returns the deduped credit segments for one row —

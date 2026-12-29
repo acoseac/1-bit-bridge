@@ -232,6 +232,9 @@ type Enricher struct {
 	// Run's wait. Both set before Run starts (backlog B761).
 	now  func() time.Time
 	wake func() <-chan struct{}
+	// storedIDs is the pass over the artist ids the old lookup stored wrong, nil
+	// where none is wired (WithStoredArtistIDs, backlog B1911b).
+	storedIDs *storedIDPass
 
 	// skipReasons counts markSkipped calls per bounded reason key. The
 	// keys are the skipReason* constants ONLY — never a formatted error
@@ -351,7 +354,10 @@ func (e *Enricher) WithPremiumCovers(f PremiumCoverFetcher) *Enricher {
 // cancelled within a second (a cover whose body ended inside that second may
 // be in the cache; nothing further goes out), and what the batch was
 // enriching stays at enriched_at = 0 for the turn that follows the switch's.
+// Off, or at the end, the stored artist ids' pass throws its list away: the
+// library may change before the next turn (correctStoredIDs).
 func (e *Enricher) Run(ctx context.Context) {
+	defer e.storedIDs.drop()
 	var report switchReport
 	for {
 		if ctx.Err() != nil {
@@ -366,6 +372,8 @@ func (e *Enricher) Run(ctx context.Context) {
 		pause := e.PollInterval
 		if on {
 			pause = e.turn(ctx)
+		} else {
+			e.storedIDs.drop()
 		}
 		if e.onIdle != nil {
 			e.onIdle()
@@ -376,12 +384,19 @@ func (e *Enricher) Run(ctx context.Context) {
 	}
 }
 
-// runBatch enriches one batch on a context the switch cancels, and returns
-// how long Run waits before the next.
+// runBatch enriches one batch on a context the switch cancels, or, where no
+// track waits, takes a turn of the stored artist ids' pass, and returns how
+// long Run waits before the next.
 func (e *Enricher) runBatch(ctx context.Context) time.Duration {
 	ctx, release := enrichgate.CancelWhenOff(ctx, e.on, e.switchEvery)
 	defer release()
 	batch, err := e.store.UnenrichedTracks(ctx, e.BatchLimit)
+	if err != nil || len(batch) > 0 {
+		// That pass's list is only as good as the library it was made from. A
+		// track that waits changes it, and so can a scan in the long wait that
+		// follows a failed listing.
+		e.storedIDs.drop()
+	}
 	if err != nil {
 		// A listing the shutdown or the switch stopped is not a failed one.
 		if failure := ctxerr.WithoutCancellation(ctx, err); failure != nil {
@@ -390,7 +405,7 @@ func (e *Enricher) runBatch(ctx context.Context) time.Duration {
 		return e.PollInterval
 	}
 	if len(batch) == 0 {
-		return e.PollInterval
+		return e.correctStoredIDs(ctx)
 	}
 	for i := range batch {
 		if ctx.Err() != nil {
@@ -699,6 +714,16 @@ func (e *Enricher) enrichOne(ctx context.Context, t *manifest.Track) {
 // cached locally. Best-effort: missing Deezer or missing MBID is not a
 // failure. Sibling tracks by the same artist share one round-trip each.
 func (e *Enricher) resolveArtist(ctx context.Context, t *manifest.Track) error {
+	return e.lookUpArtist(ctx, t, false)
+}
+
+// lookUpArtist is resolveArtist, and with again it is the lookup of the pass
+// over stored artist ids, which must tell why a search gave no id. An empty
+// value in the cache then does not keep it from asking, and every failure is
+// returned, an answer without a list included, and none is cached: the pass
+// keeps its own account of them (storedIDPass), and an ordinary lookup asks
+// for the artist as if the pass had not.
+func (e *Enricher) lookUpArtist(ctx context.Context, t *manifest.Track, again bool) error {
 	if t.Artist == "" {
 		return nil
 	}
@@ -722,7 +747,7 @@ func (e *Enricher) resolveArtist(ctx context.Context, t *manifest.Track) error {
 	// A value with no NUL is read as a bare MBID so the decode is robust to
 	// any entry written by a different path.
 	imageName := t.Artist
-	if cached, ok := e.artistCache.Get(key); ok {
+	if cached, ok := e.artistCache.Get(key); ok && (cached != "" || !again) {
 		metrics.RecordMBCache("artist", true)
 		artistMBID, imageName = decodeArtistCacheValue(cached, imageName)
 	} else {
@@ -755,8 +780,13 @@ func (e *Enricher) resolveArtist(ctx context.Context, t *manifest.Track) error {
 		// Pacing now lives inside searchArtistWithFallbacks, which paces
 		// EVERY rung — the politeness contract is per-request, and a
 		// ladder that paced only its first rung would burst.
-		res, matchedQuery, err := e.searchArtistWithFallbacks(ctx, attempts, t)
+		res, matchedQuery, err := e.searchArtistWithFallbacks(ctx, attempts, t, again)
 		if err != nil {
+			// To an ordinary lookup an answer without a list is a miss like
+			// any other, neither logged nor cached.
+			if !again && errors.Is(err, errNoArtistList) {
+				return nil
+			}
 			// A switch's refusal is no answer, whatever the context says
 			// (enrichgate.Refused; backlog B617): nothing is cached or
 			// logged, and enrichOne leaves the track unstamped.
@@ -784,7 +814,7 @@ func (e *Enricher) resolveArtist(ctx context.Context, t *manifest.Track) error {
 			// mirrors the album SearchRelease invariant. Persistent errors
 			// (404 / decode) fall through to nil so the track is stamped
 			// enriched and doesn't spin.
-			if IsTransient(err) {
+			if again || IsTransient(err) {
 				return err
 			}
 			// Persistent failure (4xx / decode): cache the empty

@@ -3382,6 +3382,7 @@ func coerceStoredUTF8(t *Track) {
 	t.MusicBrainzAlbumID = strings.ToValidUTF8(t.MusicBrainzAlbumID, repl)
 	t.ArtworkMBID = strings.ToValidUTF8(t.ArtworkMBID, repl)
 	t.ArtistMBID = strings.ToValidUTF8(t.ArtistMBID, repl)
+	t.ArtistMBIDWithdrawn = strings.ToValidUTF8(t.ArtistMBIDWithdrawn, repl)
 	t.Codec = strings.ToValidUTF8(t.Codec, repl)
 	t.Compression = strings.ToValidUTF8(t.Compression, repl)
 	t.Composer = strings.ToValidUTF8(t.Composer, repl)
@@ -3522,9 +3523,9 @@ type storedTrackWithRecord struct {
 //
 // The Path it gives is the stored copy, one U+FFFD for each run of bytes that
 // are not UTF-8 (marshalForStorage). For such a name that is no row's path, or
-// the path of another file really named so. UnenrichedTracks, GetTrack and
-// streamTracksToReconcile, whose Tracks are written back by their Path, put
-// their row's in its place. The list, the streams and the pages
+// the path of another file really named so. UnenrichedTracks, GetTrack,
+// FinishedTrack and streamTracksToReconcile, whose Tracks are written back by
+// their Path, put their row's in its place. The list, the streams and the pages
 // (scanListedTrack) keep the copy, which is what a client is sent and a page's
 // cursor is made of.
 func decodeStoredTrack(raw []byte, t *Track) error {
@@ -3560,9 +3561,10 @@ func decodeStoredRecord(raw []byte) (*yearRecord, error) {
 
 // ErrTrackChanged answers a write back of a row that is no longer the row
 // the Track was read from (Track.rowVersion): another writer rewrote it in
-// between, or it was deleted. Nothing was written. MarkEnriched returns it,
-// and the enricher then leaves the row as it is, unenriched, for its next
-// batch to read again.
+// between, it was deleted, or, for a Track FinishedTrack gave, it was queued
+// for enrichment again. Nothing was written. MarkEnriched returns it, and the
+// enricher then leaves the row as it is: an unenriched one is in its next
+// batch, read again.
 var ErrTrackChanged = errors.New("manifest: track changed since it was read")
 
 // errTrackNotRead refuses a write back of a Track the store did not hand
@@ -3595,7 +3597,7 @@ const markEnrichedSQL = `
 // stamps enriched_at so the worker won't re-process it.
 //
 // It writes only while the row is still the one t was read from
-// (t.rowVersion, recorded by UnenrichedTracks or GetTrack), and otherwise
+// (t.rowVersion, recorded by the store's read), and otherwise
 // writes nothing and returns ErrTrackChanged. It writes back the WHOLE
 // tags_json it read, and until backlog B187 it did so whatever had happened
 // to the row since: a file retagged while the enricher worked on it kept its
@@ -3607,15 +3609,26 @@ const markEnrichedSQL = `
 // out has no version to compare, and is refused (errTrackNotRead). On
 // success t records the version it wrote.
 //
+// A Track FinishedTrack gave is written only while its row is still finished,
+// too, and otherwise answers ErrTrackChanged as well (Track.readFinished).
+//
+// A row never holds an artist id and says it was withdrawn: a stamp that gives the
+// row the withdrawn id as its own again, letter case aside, clears that mention
+// (Track.ArtistMBIDWithdrawn).
+//
 // Holds `s.mu` for the SQL exec so an in-flight enrichment update never
 // races a `UpsertTrackBatch` from the scanner — both are writers and
 // the contract documented on the Store type forbids them from
 // overlapping in SQLite. JSON marshalling stays outside the lock, but for
 // the rare row whose year record was written since t was read, so the
-// critical section is the record's read and the one statement.
+// critical section is the reads of what the row holds by now and the one
+// statement.
 func (s *Store) MarkEnriched(ctx context.Context, t *Track) error {
 	if !t.hasRowVersion {
 		return fmt.Errorf("MarkEnriched %s: %w", t.Path, errTrackNotRead)
+	}
+	if strings.EqualFold(t.ArtistMBIDWithdrawn, t.ArtistMBID) {
+		t.ArtistMBIDWithdrawn = ""
 	}
 	raw, err := marshalForStorage(t)
 	if err != nil {
@@ -3623,6 +3636,17 @@ func (s *Store) MarkEnriched(ctx context.Context, t *Track) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if t.readFinished {
+		// A row queued for enrichment again keeps its indexed_at, so the
+		// compare-and-set below cannot see that it waits for its lookup.
+		var finished int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tracks WHERE path = ? AND enriched_at != 0`, t.Path).Scan(&finished); err != nil {
+			return err
+		}
+		if finished == 0 {
+			return ErrTrackChanged
+		}
+	}
 	// The year pass's record is the row's, never t's: a record written alone
 	// since t was read (the stamp leg's yearRecordOnly write, backlog B756
 	// round 3) moved no indexed_at, so the compare-and-set below cannot see
@@ -5098,11 +5122,34 @@ func (s *Store) GetTrackWithStat(ctx context.Context, path string) (*Track, int6
 // require the row to still have when they write it back. Its Path is the
 // row's, path itself, not tags_json's copy (decodeStoredTrack).
 func (s *Store) GetTrack(ctx context.Context, path string) (*Track, error) {
+	return trackOfRow(path, s.db.QueryRowContext(ctx,
+		`SELECT tags_json, indexed_at, first_indexed_at, sample_format FROM tracks WHERE path = ?`, path))
+}
+
+// FinishedTrack is GetTrack for a row that is finished (enriched_at is not 0)
+// and still at version, the indexed_at it was listed at. It returns (nil, nil)
+// where the row is no longer both, or is gone.
+//
+// MarkEnriched writes a Track read here only while its row is still finished
+// (Track.readFinished): a row whose lookup was asked for again in between keeps
+// that lookup.
+func (s *Store) FinishedTrack(ctx context.Context, path string, version int64) (*Track, error) {
+	t, err := trackOfRow(path, s.db.QueryRowContext(ctx,
+		`SELECT tags_json, indexed_at, first_indexed_at, sample_format FROM tracks WHERE path = ? AND indexed_at = ? AND enriched_at != 0`, path, version))
+	if t != nil {
+		t.readFinished = true
+	}
+	return t, err
+}
+
+// trackOfRow is the Track the row at path holds, for GetTrack and FinishedTrack,
+// and (nil, nil) where their query found none.
+func trackOfRow(path string, row *sql.Row) (*Track, error) {
 	var raw []byte
 	var version int64
 	var firstNS sql.NullInt64
 	var sampleFmt sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT tags_json, indexed_at, first_indexed_at, sample_format FROM tracks WHERE path = ?`, path).Scan(&raw, &version, &firstNS, &sampleFmt)
+	err := row.Scan(&raw, &version, &firstNS, &sampleFmt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

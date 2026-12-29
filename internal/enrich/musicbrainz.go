@@ -191,6 +191,9 @@ func (c *MusicBrainzClient) ReleaseGroupMBID(ctx context.Context, releaseMBID st
 
 // SearchArtist returns the best-matching artist MBID for the given
 // artist name. Used for artist-image lookup in a later PR.
+//
+// (nil, nil) means that nobody in MusicBrainz's list matches. An answer with
+// no list in it says nothing about the artist: that is errNoArtistList.
 func (c *MusicBrainzClient) SearchArtist(ctx context.Context, artist string) (*SearchResult, error) {
 	artist = strings.TrimSpace(artist)
 	if artist == "" {
@@ -206,6 +209,9 @@ func (c *MusicBrainzClient) SearchArtist(ctx context.Context, artist string) (*S
 	var body artistSearchResponse
 	if err := c.get(ctx, c.resolveBase(), path, &body); err != nil {
 		return nil, err
+	}
+	if body.Artists == nil {
+		return nil, errNoArtistList
 	}
 	best := pickBestArtist(body.Artists, artist)
 	if best == nil {
@@ -408,6 +414,10 @@ var errNotFound = errors.New("not found")
 
 // IsNotFound reports whether err indicates the lookup returned 404.
 func IsNotFound(err error) bool { return errors.Is(err, errNotFound) }
+
+// errNoArtistList is an artist search answered with HTTP 200 and no list of
+// artists: an empty object, null, or an error in the body.
+var errNoArtistList = errors.New("musicbrainz: the answer has no list of artists")
 
 // IsTransient reports whether err is a transient infrastructure
 // failure (network blip, timeout, server overload) that the

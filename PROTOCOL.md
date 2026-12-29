@@ -490,6 +490,10 @@ A client renders a per-track "pending / matched / no-cover" badge purely from th
 
 **While enrichment is off.** An operator can switch the bridge's enrichment off (`enrich.enabled: false`, backlog B617): the enricher then takes no turn and stamps no row, so a row it has not processed stays `enriched: false`, and its **pending** means queued for a turn that comes only once enrichment is on again, not that a cover may still appear. Nothing already fetched is removed or hidden: `enriched`, `artworkMBID`, `artistMBID` and the covers and portraits the bridge cached stay as they are, and are served. A shipped app needs nothing: the wire shape is unchanged, and the rows that waited are processed when enrichment is on again.
 
+#### Withdrawn artist id — `artistMBIDWithdrawn` (additive)
+
+`artistMBIDWithdrawn` (string, `omitempty`) is the artist id this row carried until the bridge found that it is another artist's: an older bridge that did not find a performer took the album artist's id for the performer's tracks. The row's `artistMBID` is now the performer's own id, or absent, and never equals this one. The field comes with the corrected row in an ordinary delta, since the correction advances `indexed_at`, and in every full manifest. **A client that keeps one id per artist drops this id, with the picture and the text it fetched by it, for the artist the row credits (`artist`), unless another row of that artist still carries it as its `artistMBID`.** Its absence says nothing: the bridge may have found no wrong id on the row, may predate the field, or may have read the file again since its content changed. `ProtocolVersion` stays `1`, and a client that predates the field ignores it. A client that gains the field on an existing pairing reads one full manifest, or one delta from a cursor before 2026-12-29 (no bridge sent the field earlier), because the deltas it took before may have carried corrections it ignored.
+
 #### Manifest-level `enrichmentProgress` (additive, since v1.1)
 
 `enrichmentProgress` is a snapshot of library-wide enrichment status at manifest-build time:

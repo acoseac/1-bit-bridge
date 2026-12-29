@@ -2308,6 +2308,10 @@ func sameYearRecord(a, b *yearRecord) bool {
 // took the full upsert on every bump: it served the file's value again and
 // was re-enriched.
 //
+// ArtistMBIDWithdrawn (backlog B1911b) is withdrawn for the performer the file
+// names, so it is kept only while the file still names them: a file retagged to
+// the id's real owner must not take the picture away from that owner.
+//
 // Maintenance contract: a future post-scan writer that gains a NEW
 // field must be added here. Missing it makes the merged row DIFFER
 // from the stored one, so the row takes the full-upsert leg and the
@@ -2343,6 +2347,9 @@ func mergePostScanFields(fresh, old *Track) {
 	}
 	if fresh.ArtistMBID == "" {
 		fresh.ArtistMBID = old.ArtistMBID
+	}
+	if fresh.Artist == old.Artist {
+		fresh.ArtistMBIDWithdrawn = old.ArtistMBIDWithdrawn
 	}
 	if !IsValidMBID(fresh.MusicBrainzAlbumID) {
 		fresh.MusicBrainzAlbumID = old.MusicBrainzAlbumID
